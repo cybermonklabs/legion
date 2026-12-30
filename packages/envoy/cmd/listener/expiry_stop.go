@@ -88,18 +88,13 @@ func (e *stopEvidence) heardNoAnswer() bool {
 
 func (e *stopEvidence) judgement(look expiryLook) session.ExpiryRead {
 	read := e.relays.expiryReadOf(e.sessionID, look)
-	standing := read.Answered
-	read.Answered = func(sequence uint64) bool {
-		return e.hasAnswered(session.ExpiryKey{StreamID: read.StreamID, Sequence: sequence}) || standing(sequence)
-	}
 	e.relays.framesMu.Lock()
 	defer e.relays.framesMu.Unlock()
 	if e.last != nil && e.last.expiry.streamID == read.StreamID {
 		old := expiryOld(read.Now, read.MaxAge)
 		read.Unanswered = append(read.Unanswered, e.last.expiry.progress.Unanswered(old)...)
-		read.Proof = e.last.expiry.progress.Limit(read.Proof, old)
+		read.Proof = e.last.expiry.progress.Limit(read.Proof, read.First, old)
 	}
-	read.Unanswered = slices.DeleteFunc(read.Unanswered, func(message session.ExpiryCandidate) bool { return e.hasAnsweredLocked(message.Key()) })
 	return read
 }
 
@@ -146,7 +141,7 @@ func (m *sessionRelays) judgeStop(ctx context.Context, readEntry sessionEntryRea
 		if record.Expiry == nil {
 			record.Expiry = &session.KnownExpiry{StreamID: read.StreamID}
 		}
-		record.Expiry.Reconcile(m.writtenExpiry(read))
+		record.Expiry.Reconcile(m.writtenExpiry(sessionID, read))
 		record.Expiry.KeepSettled(session.ExpirySettled{StreamID: read.StreamID, FirstSequence: max(look.stream.First, walk.Through+1), Sequence: look.answer.Position.Floor})
 		record.Expiry.Stop()
 		return nil

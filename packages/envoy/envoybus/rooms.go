@@ -27,13 +27,13 @@ type Rooms struct {
 	rooms *bus.Rooms
 }
 
-func ConnectRooms(name string, urls []string, environment func(string) (string, bool), credential natscred.Credential, keys [][]byte) (*Rooms, error) {
+func ConnectRooms(name string, urls []string, environment func(string) (string, bool), credential natscred.Credential, keys [][]byte, options ...bus.ConnectOption) (*Rooms, error) {
 	option, err := bus.WithProcessCredential(credential)
 	if err != nil {
 		return nil, err
 	}
-	options := append(connectOptions(name, environment), bus.WithWriteDeadline(roomWriteDeadline), option)
-	rooms, err := bus.ConnectRooms(urls, keys, options...)
+	options = append(options, connectOptions(name, environment)...)
+	rooms, err := bus.ConnectRooms(urls, keys, append(options, bus.WithWriteDeadline(roomWriteDeadline), option)...)
 	if err != nil {
 		return nil, err
 	}
