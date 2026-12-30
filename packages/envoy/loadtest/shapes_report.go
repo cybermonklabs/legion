@@ -43,20 +43,21 @@ var shapeRunKinds = []shapeRunKind{shapeKindFirst, shapeKindSecond, shapeKindCon
 func (k shapeRunKind) control() bool { return k == shapeKindControl || k == shapeKindControlDelay }
 
 type shapeRunRecord struct {
-	DumpSnapshot          time.Time       `json:"dump_snapshot"`
-	Copy                  string          `json:"copy"`
-	CloneOf               string          `json:"clone_of,omitempty"`
-	Wave                  int             `json:"wave"`
-	Kind                  shapeRunKind    `json:"kind"`
-	Layout                string          `json:"layout"`
-	ReplayStart           *time.Time      `json:"replay_start"`
-	ServerCommit          string          `json:"server_commit"`
-	HarnessCommit         string          `json:"harness_commit"`
-	Fleet                 json.RawMessage `json:"fleet,omitempty"`
-	SQLProxy              *shapeSQLProxy  `json:"sql_proxy"`
-	Warmup                *campaignWarmup `json:"warmup,omitempty"`
-	HarnessImageRef       string          `json:"harness_image_ref"`
-	HarnessIdentityUnread string          `json:"harness_identity_unread,omitempty"`
+	DumpSnapshot          time.Time         `json:"dump_snapshot"`
+	Copy                  string            `json:"copy"`
+	CloneOf               string            `json:"clone_of,omitempty"`
+	Wave                  int               `json:"wave"`
+	Kind                  shapeRunKind      `json:"kind"`
+	Layout                string            `json:"layout"`
+	ReplayStart           *time.Time        `json:"replay_start"`
+	ServerCommit          string            `json:"server_commit"`
+	HarnessCommit         string            `json:"harness_commit"`
+	Fleet                 json.RawMessage   `json:"fleet,omitempty"`
+	SQLProxy              *shapeSQLProxy    `json:"sql_proxy"`
+	Warmup                *campaignWarmup   `json:"warmup,omitempty"`
+	HarnessImageRef       string            `json:"harness_image_ref"`
+	HarnessIdentityUnread string            `json:"harness_identity_unread,omitempty"`
+	ProductionSettings    []campaignSetting `json:"production_settings"`
 }
 
 const (
@@ -65,6 +66,42 @@ const (
 )
 
 func (r shapeRunRecord) checkedCopy() string { return cmp.Or(r.CloneOf, r.Copy) }
+
+func (r shapeRunRecord) versionPass() (campaignSetting, bool) {
+	i := slices.IndexFunc(r.ProductionSettings, func(s campaignSetting) bool { return s.Name == tableVersionPassEnv && s.Value != "" })
+	if i < 0 {
+		return campaignSetting{}, false
+	}
+	return r.ProductionSettings[i], true
+}
+
+// versionPassUnknown is why a run does not show that its servers ran the version pass as production's
+// do. The base's build may be older than the setting, and such a build runs no pass. A run judged at
+// the end of its measured step has no shape.json yet, so the value it was started with stands until
+// that record says that its build did not take it.
+func (r shapeRunRecord) versionPassUnknown() string {
+	pass, ok := r.versionPass()
+	switch {
+	case !ok:
+		return fmt.Sprintf("%s's production_settings holds no value of %s, so it does not count", shapeRunRecordFile, tableVersionPassEnv)
+	case r.Kind != shapeKindControl && pass.Set != nil && !*pass.Set:
+		return fmt.Sprintf("its servers did not take %s=%s, so it does not count: %s", pass.Name, pass.Value, cmp.Or(pass.Why, "no reason recorded"))
+	}
+	return ""
+}
+
+func (r shapeRunRecord) versionPassText() string {
+	pass, ok := r.versionPass()
+	switch {
+	case !ok:
+		return "absent"
+	case pass.Set == nil:
+		return pass.Value + ", not confirmed"
+	case !*pass.Set:
+		return pass.Value + ", not taken"
+	}
+	return pass.Value
+}
 
 func (r shapeRunRecord) check() error {
 	switch {
@@ -1772,7 +1809,9 @@ func summarizeShapes(args shapeRunArgs, in shapesInputs) (shapesSummary, error) 
 		}
 	}
 	for i := range judged {
-		if r := &judged[i].run; !r.Record.Kind.control() && r.Record.ServerCommit != commit {
+		r := &judged[i].run
+		r.NotCounted = r.Record.versionPassUnknown()
+		if !r.Record.Kind.control() && r.Record.ServerCommit != commit {
 			r.NotCounted = fmt.Sprintf("its server commit %s is not the campaign's, %s, so it no longer counts",
 				cmp.Or(r.Record.ServerCommit, "none"), cmp.Or(commit, "none"))
 		}
@@ -3007,8 +3046,8 @@ func renderShapesMarkdown(sum shapesSummary) string {
 	for _, r := range sum.NextDumpRoutes {
 		fmt.Fprintf(&b, "| %s | %s | %s | %s |\n", r.Shape, r.Route, r.DiskType, r.Reason)
 	}
-	b.WriteString("\n## Runs\n\n| Shape | Run | Copy | Dump | Wave | Kind | Server commit | Harness commit | Harness image | Fleet | Edition | Disk | Data cache | Warm-up | Late | Void | Counted | CPU | Search | Passes | Why |\n")
-	b.WriteString("| --- | --- | --- | --- | ---: | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
+	b.WriteString("\n## Runs\n\n| Shape | Run | Copy | Dump | Wave | Kind | Server commit | Harness commit | Harness image | Fleet | Version pass | Edition | Disk | Data cache | Warm-up | Late | Void | Counted | CPU | Search | Passes | Why |\n")
+	b.WriteString("| --- | --- | --- | --- | ---: | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
 	runRow := func(name string, r shapeRun) {
 		why := strings.Join(append(slices.Clone(r.VoidReasons), r.Reasons...), "; ")
 		why = cmp.Or(r.LateRule, r.NotCounted, r.Pending, why)
@@ -3024,9 +3063,9 @@ func renderShapesMarkdown(sum shapesSummary) string {
 		if r.Record.HarnessIdentityUnread != "" {
 			why += "; " + r.Record.HarnessIdentityUnread
 		}
-		fmt.Fprintf(&b, "| %s | %s | %s | %s | %d | %s | %s | %s | %s | %s | %s | %s %s GB | %s | %s | %s | %s | %s | %s | %s | %s | %s |\n", name, r.Dir, r.Record.Copy,
+		fmt.Fprintf(&b, "| %s | %s | %s | %s | %d | %s | %s | %s | %s | %s | %s | %s | %s %s GB | %s | %s | %s | %s | %s | %s | %s | %s | %s |\n", name, r.Dir, r.Record.Copy,
 			stamp(r.Record.DumpSnapshot), r.Record.Wave, r.Record.Kind, cmp.Or(r.Record.ServerCommit, "-"), cmp.Or(r.Record.HarnessCommit, "absent"),
-			cmp.Or(r.Record.HarnessImageRef, "absent"), cmp.Or(string(r.Record.Fleet), "-"),
+			cmp.Or(r.Record.HarnessImageRef, "absent"), cmp.Or(string(r.Record.Fleet), "-"), r.Record.versionPassText(),
 			r.Instance.Edition, r.Instance.DataDiskType, r.Instance.DataDiskSizeGb, r.dataCacheText(), r.warmupText(), yes(r.Late), yes(r.Void),
 			yes(r.Counted), yes(r.CPU), yes(r.Search), yes(r.Passes), why)
 	}
@@ -3037,8 +3076,8 @@ func renderShapesMarkdown(sum shapesSummary) string {
 	}
 	if len(sum.Controls) > 0 {
 		b.WriteString("\n## Controls\n\nA control runs beside the shapes, judged as any run is, and counts in no shape; the base's build's (kind control) skips the void clauses of walkable graphs and degraded answers.\n\n")
-		b.WriteString("| Control | Run | Copy | Dump | Wave | Kind | Server commit | Harness commit | Harness image | Fleet | Edition | Disk | Data cache | Warm-up | Late | Void | Counted | CPU | Search | Passes | Why |\n")
-		b.WriteString("| --- | --- | --- | --- | ---: | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
+		b.WriteString("| Control | Run | Copy | Dump | Wave | Kind | Server commit | Harness commit | Harness image | Fleet | Version pass | Edition | Disk | Data cache | Warm-up | Late | Void | Counted | CPU | Search | Passes | Why |\n")
+		b.WriteString("| --- | --- | --- | --- | ---: | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
 		for _, c := range sum.Controls {
 			runRow(c.Name, c.shapeRun)
 		}
@@ -3267,7 +3306,9 @@ A shape alone is priced with the instances its neighbours would then take (-alon
 shape's runs share a tier and every other setting of their instance and shape.json: a run that
 differs is refused, since a setting changed during a campaign makes a new shape under a NAME of
 its own. A shape's runs count together only on the campaign's server commit, the last run's on the
-head's build (any but kind control): a run of another commit counts for nothing (not_counted). A
+head's build (any but kind control): a run of another commit counts for nothing (not_counted).
+So does a run whose run.json holds no value of DISPATCH_VERSION_PASS in production_settings, or one
+that shape.json says its build did not take: its versions were written otherwise than production's. A
 control (kind control or control-delay) is judged as any run is and counts in no shape.
 The recall check: each -recall is cluster.sh recall's recall.json for one copy (as run.json's copy
 names it) on one dump, with the server_commit it ran on and that commit's depths; the run at the
