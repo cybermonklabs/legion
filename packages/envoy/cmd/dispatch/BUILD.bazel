@@ -914,6 +914,7 @@ go_test(
         "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/legionclaim",
+        "//packages/envoy/internal/listenertest",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/mergestate",
