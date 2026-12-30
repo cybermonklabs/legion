@@ -517,8 +517,10 @@ func (p *postgresProxy) Serve(client net.Conn) {
 	var pid atomic.Uint32
 	var dropping atomic.Bool
 	p.served.Go(func() {
-		defer func() { _ = client.Close() }()
 		p.Answer(upstream, client, &pid, &dropping)
+		if !dropping.Load() {
+			_ = client.Close()
+		}
 	})
 	for {
 		message, err := readTypedMessage(reader)

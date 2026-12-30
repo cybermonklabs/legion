@@ -281,6 +281,7 @@ func TestAnErrorAfterAnEditsStoredCommitKeepsTheRoom(t *testing.T) {
 			}
 			roomFailed := watchRoomFailed(t, service, artifactID)
 			alice := model.Actor{Kind: "user", ID: "alice"}
+			head := storedHead(t, database, artifactID)
 
 			fault.Arm(commitfaulttest.ErrorAfter, "insert into doc_updates")
 			request := aborttest.Serve(t, func(ctx context.Context) error {
@@ -310,6 +311,9 @@ func TestAnErrorAfterAnEditsStoredCommitKeepsTheRoom(t *testing.T) {
 				t.Fatal(err)
 			}
 			settleCurrentGeneration(t, service, artifactID)
+			if stored := storedHead(t, database, artifactID); stored != head+1 {
+				t.Errorf("the stored history stands at %d, want %d: the edit once", stored, head+1)
+			}
 			if _, text, authors := latestDocumentVersion(t, database, artifactID); text != want || !reflect.DeepEqual(authors, []model.Actor{alice}) {
 				t.Errorf("settled document = %q by %+v, want %q by the client who left", text, authors, want)
 			}
@@ -566,8 +570,8 @@ func TestAnUnsentSettlementCommitKeepsTheBrowserUpdateOwed(t *testing.T) {
 }
 
 // A settlement stores a browser's update whose own append still waits. PostgreSQL refuses its COMMIT,
-// so nothing of it is stored: the room stands, the settlement asks for another try, and the next one
-// stores the words and their author once.
+// so nothing of it is stored: the room stands and the settlement asks for another try. The append then
+// stores the words, once, and the next settlement writes their version with their author.
 //
 // Control: CommitStoredNothing without PostgreSQL's ERROR as a proof in commitSettlement, and the
 // room fails.
@@ -631,6 +635,9 @@ func TestASettlementWhoseCommitPostgresRefusesKeepsTheBrowserUpdateOwed(t *testi
 				t.Errorf("pending authors = %+v, want the browser still owed", owed)
 			}
 			settleCurrentGeneration(t, service, artifactID)
+			if stored := storedHead(t, database, artifactID); stored != head+1 {
+				t.Errorf("the stored history stands at %d, want %d: the browser's update once", stored, head+1)
+			}
 			_, text, authors := latestDocumentVersion(t, database, artifactID)
 			if text != "First.\n\nBrowser words.\n" || !reflect.DeepEqual(authors, []model.Actor{alice}) {
 				t.Errorf("settled document = %q by %+v, want the browser's words once and its credit", text, authors)

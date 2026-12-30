@@ -2348,9 +2348,9 @@ func (e *CommitNotSentError) Unwrap() error { return e.Err }
 // records the commit: a deferred constraint or trigger that refuses the transaction, a serialization
 // failure, a deadlock, a lock_timeout or a cancel. A cancel proves it only because Commit answers no
 // error once PostgreSQL has answered COMMIT, since PostgreSQL can raise one after that answer. Every
-// other error leaves the outcome unknown: PostgreSQL's own work after the commit, such as the report
-// of statistics, can fail before that answer, a session ended while it waits for a synchronous standby
-// has committed already, and a cancellation without PostgreSQL's answer says nothing.
+// other error leaves the outcome unknown, since this list names only errors that are known to come
+// before the commit's record: a session ended while it waits for a synchronous standby has committed
+// already, and a cancellation without PostgreSQL's answer says nothing.
 // Use it only on an error of Commit, or of a COMMIT whose tag was read the same way (AnsweredCommit),
 // not on an arbitrary statement error, whose transaction can still commit. The proof does not
 // authorize a retry.
