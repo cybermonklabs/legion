@@ -2918,7 +2918,8 @@ func (r *listenerCIRig) unmarked(owner, repo string, number int, sha, name strin
 		r.t.Fatalf("write the unmarked record's suite of %s/%s#%d: %v", owner, repo, number, err)
 	}
 	if status == "completed" {
-		if _, err := writer.RecordSuite(testnats.Context(r.t), ciSuiteCompleted(owner, repo, number, sha, id, conclusion, observed)); err != nil {
+		observation := ciSuiteCompleted(owner, repo, number, sha, id, conclusion, observed)
+		if _, err := writer.RecordHeadEvidence(testnats.Context(r.t), head, []contracts.CIObservation{observation}, nil); err != nil {
 			r.t.Fatalf("write the unmarked record's check suite of %s/%s#%d: %v", owner, repo, number, err)
 		}
 	}
@@ -2926,9 +2927,11 @@ func (r *listenerCIRig) unmarked(owner, repo string, number int, sha, name strin
 
 func (r *listenerCIRig) status(owner, repo string, number int, sha, context, state string) {
 	r.t.Helper()
-	if _, err := r.writer().RecordStatus(testnats.Context(r.t), contracts.StatusObservation{Owner: owner, Repo: repo,
-		Number: strconv.Itoa(number), SHA: sha, Context: context, State: state, CreatedAt: ciRunCompletedAt,
-		URL: "https://example.test/status"}); err != nil {
+	head := contracts.CIHead{Owner: owner, Repo: repo, Number: strconv.Itoa(number), SHA: sha}
+	if _, err := r.writer().RecordHeadEvidence(testnats.Context(r.t), head, nil, []contracts.StatusObservation{{
+		Owner: owner, Repo: repo, Number: head.Number, SHA: sha,
+		Context: context, State: state, CreatedAt: ciRunCompletedAt, URL: "https://example.test/status",
+	}}); err != nil {
 		r.t.Fatalf("write the status of %s/%s#%d: %v", owner, repo, number, err)
 	}
 }
