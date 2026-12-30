@@ -140,10 +140,8 @@ func TestRouteStatusIsUnknownWithoutAConfiguredListener(t *testing.T) {
 // no route cost no listener call: the detail and the page of a listing (finishIssueListing reads the
 // roster only for a routed row). The unpaged listings (`?project=TEST`, the pinned list) stream,
 // and a stream resolves the roster once before it holds its connection, whether or not a row is
-// routed (routeRosterOrUnknown; the plan's decision "The roster of a streamed listing",
-// dispatch://INFRA-7548/comment/cf63abcf-596d-4120-b066-ffdedb88b970): each of those
-// two reads makes one listener call, where the TTLs of this server are zero, and shows the issue
-// with a null route_status as before.
+// routed: each of those two reads makes one listener call, where the TTLs of this server are zero,
+// and shows the issue with a null route_status as before.
 func TestUnroutedIssueHasNoRouteStatusAndCostsNoListenerCall(t *testing.T) {
 	t.Parallel()
 	roster := &apitest.FakeRoster{}
@@ -568,6 +566,7 @@ func TestTwoServersJudgeARouteAgainstTheOneStoredListenerAnswer(t *testing.T) {
 	if got := apitest.DetailReach(t, handler, key); got != "live ses-sre" {
 		t.Fatalf("the first server reads %s, want live ses-sre", got)
 	}
+	testwait.Returns(t, "the storage of the listener's answer to end", served.ReadWorkers.Wait)
 	roster.End("ses-sre")
 	if got := apitest.DetailReach(t, other, key); got != "live ses-sre" {
 		t.Fatalf("the second server reads %s inside the TTL of the answer the first stored, want live ses-sre", got)
@@ -596,6 +595,7 @@ func TestAListenerFailureOneServerMetReadsUnknownOnTheOther(t *testing.T) {
 	if got := apitest.DetailReach(t, handler, key); got != "unknown null" {
 		t.Fatalf("the first server reads %s with the listener down, want unknown null", got)
 	}
+	testwait.Returns(t, "the storage of the listener's failure to end", served.ReadWorkers.Wait)
 	roster.Down.Store(false)
 	roster.Set("ses-sre", "sre")
 	if got := apitest.DetailReach(t, other, key); got != "unknown null" {
@@ -628,6 +628,7 @@ func TestARefillOneServerMetIsARefillOnTheOther(t *testing.T) {
 	key := apitest.RoutedIssueKey(t, handler, "role:sre")
 
 	requireReach(t, handler, key, "unknown", "", "refilling")
+	testwait.Returns(t, "the storage of the listener's refill to end", served.ReadWorkers.Wait)
 	requireReach(t, other, key, "unknown", "", "refilling")
 	apitest.RequireEnvoyRefilling(t, apitest.DispatchRequest(t, other, http.MethodGet, "/api/v1/agents", nil, "alice"), "7")
 }

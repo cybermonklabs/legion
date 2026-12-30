@@ -154,6 +154,10 @@ for (label, run, shard), output_lists in sorted(attempts.items()):
             data = documents[0][0]
         else:
             # The checker reads Bazel's run/shard paths. Keep every retry in one JUnit file at that path.
+            # The joined root cannot keep a retry's suite-list attributes, which the checker judges,
+            # so such retries are not joined, and the target has no XML.
+            if any(kind == "testsuites" and document.attrib for _, document, _, kind in documents):
+                continue
             space = documents[0][2]
             suites = ElementTree.Element(f"{{{space}}}testsuites" if space else "testsuites")
             for _, document, _, kind in documents:
