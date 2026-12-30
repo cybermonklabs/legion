@@ -7,6 +7,7 @@ import { writeJudgeInstructions } from "./judge-instructions.ts";
 import {
   DISPATCH_QUESTION_SUBJECT,
   type DispatchItem,
+  decisionEvidenceCut,
   describeDispatchItem,
   dispatchArgument,
   dispatchFacts,
@@ -69,7 +70,8 @@ export async function prepareJudgePacket(
   if (item.kind !== job.work.kind || !isDeepStrictEqual(item.revision, job.work.revision)) {
     throw new Error("The Dispatch item revision moved before judgement");
   }
-  if (!job.standalone) item.evidence_at = undefined;
+  if (item.kind === "questions") item.evidence_at = decisionEvidenceCut(item);
+  else if (!job.standalone) item.evidence_at = undefined;
   const facts = await dispatchFacts(item, owner);
   const argument = await dispatchArgument(item);
   const binding = { source: item.item, id: item.id, field: "argument" };
@@ -101,8 +103,14 @@ export async function readJudgeFacts(job: JudgeJob): Promise<FactsFile> {
   ) {
     throw new Error("The facts packet does not bind to the current work item and revision");
   }
-  if (job.work.kind === "questions" && packet.facts.subject !== DISPATCH_QUESTION_SUBJECT)
-    throw new Error("The question facts packet contains an unsealed subject");
+  if (packet.item.kind === "questions") {
+    if (packet.facts.subject !== DISPATCH_QUESTION_SUBJECT)
+      throw new Error("The question facts packet contains an unsealed subject");
+    if ("options" in packet.facts || "multiple" in packet.facts)
+      throw new Error("The question facts packet contains withheld options");
+    if (packet.item.evidence_at !== decisionEvidenceCut(packet.item))
+      throw new Error("The question facts packet does not use the decision evidence cutoff");
+  }
   return packet;
 }
 
@@ -113,6 +121,8 @@ export async function prepareJudgeInputs(
   records: ProxyEntry[]
 ) {
   const { item, facts, withheld } = await readJudgeFacts(job);
+  const instructionsAsOf =
+    !job.standalone && item.kind === "questions" ? undefined : item.evidence_at;
   await Promise.all([
     writeFile(
       join(directory, "facts.json"),
@@ -130,7 +140,7 @@ export async function prepareJudgeInputs(
       }),
       { mode: 0o600 }
     ),
-    writeJudgeInstructions(directory, config, job.work.project, records, item.evidence_at),
+    writeJudgeInstructions(directory, config, job.work.project, records, instructionsAsOf),
   ]);
   return { item, facts };
 }

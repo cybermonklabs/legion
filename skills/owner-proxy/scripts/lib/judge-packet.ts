@@ -21,8 +21,13 @@ export interface JudgeFacts {
   subject: string;
   evidence: { link: string; text: string }[];
   cannotRead?: string;
-  options?: string[];
-  multiple?: boolean;
+}
+
+export function decisionEvidenceCut(item: Pick<DispatchItem, "arrived" | "evidence_at">): string {
+  const arrived = Date.parse(item.arrived);
+  return new Date(
+    Math.min(arrived - 1, Date.parse(item.evidence_at ?? item.arrived))
+  ).toISOString();
 }
 
 function listedDocuments(approval: unknown): DispatchItem["documents"] {
@@ -106,13 +111,14 @@ export async function dispatchFacts(
   owner: string,
   get = dispatchGet
 ): Promise<JudgeFacts> {
-  const { ask, document } = await readAsk(work, get, work.evidence_at);
+  const cut = work.kind === "questions" ? decisionEvidenceCut(work) : work.evidence_at;
   const subject =
     work.kind === "approvals"
       ? `Should every document in the approval request be approved? ${work.documents.map((doc) => doc.name).join(", ")}`
       : DISPATCH_QUESTION_SUBJECT;
   const evidence: JudgeFacts["evidence"] = [];
   try {
+    const { ask, document } = await readAsk(work, get, cut);
     const scope = work.issue ?? work.project;
     const link = `dispatch://${scope}${document ? `/artifact/${stringField(document, "slug")}` : ""}`;
     const path = document
@@ -134,15 +140,15 @@ export async function dispatchFacts(
         version,
       });
     } else if (!document) {
-      const issue = await get(path, work.evidence_at);
+      const issue = await get(path, cut);
       const keys = ["title", "status", "parent", "labels", "primary_artifact_id", "resolved_repo"];
       const fields = Object.fromEntries(keys.map((key) => [key, field(issue, key)]));
       evidence.push({ link, text: JSON.stringify(fields) });
     }
     for (const item of documents) {
-      evidence.push(await readDocument(item, scope, work.evidence_at, get));
+      evidence.push(await readDocument(item, scope, cut, get));
     }
-    const result = await get(`${path}/comments`, work.evidence_at);
+    const result = await get(`${path}/comments`, cut);
     if (Array.isArray(result)) {
       for (const comment of result) {
         if (field(comment, "ask_id") === work.id) continue;
@@ -156,8 +162,6 @@ export async function dispatchFacts(
     return {
       subject,
       evidence,
-      options: readOptions(ask).map((option) => option.label),
-      multiple: ask.multiple === true,
     };
   } catch (error) {
     return {
@@ -169,14 +173,17 @@ export async function dispatchFacts(
 }
 
 export async function dispatchArgument(work: DispatchItem, get = dispatchGet): Promise<string> {
-  const { ask } = await readAsk(work, get, work.evidence_at);
+  const { ask } = await readAsk(work, get, work.kind === "questions" ? undefined : work.evidence_at);
   const question = stringField(ask, "question");
   if (work.kind === "approvals") return question;
+  const options = readOptions(ask);
+  if (options.length === 0) return question;
+  const labels = options.map(({ label, description }) =>
+    description ? `- ${label}: ${description}` : `- ${label}`
+  );
   return [
     question,
-    ...readOptions(ask)
-      .filter(({ description }) => description)
-      .map(({ label, description }) => `${label}: ${description}`),
+    `Offered options (${ask.multiple === true ? "multiple allowed" : "choose one"})\n${labels.join("\n")}`,
   ]
     .filter(Boolean)
     .join("\n\n");

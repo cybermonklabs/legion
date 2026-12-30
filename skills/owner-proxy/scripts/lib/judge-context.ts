@@ -6,7 +6,7 @@ import { dispatchGet, readAsk } from "./dispatch-ask.ts";
 import { field, stringField } from "./json.ts";
 import type { JudgedItem } from "./judge-files.ts";
 import { judgeModel } from "./judge-model.ts";
-import type { DispatchItem, JudgeFacts } from "./judge-packet.ts";
+import { type DispatchItem, decisionEvidenceCut, type JudgeFacts } from "./judge-packet.ts";
 import { type DecisionEvidence, evidenceList } from "./judge-reader-tools.ts";
 
 interface ReaderOptions {
@@ -127,9 +127,7 @@ export async function decisionContext(
   const session = randomUUID();
   const directory = join(options.directory, "decision-support", session);
   await mkdir(directory, { recursive: true, mode: 0o700 });
-  const cut = new Date(
-    Math.min(Date.parse(work.arrived) - 1, Date.parse(work.evidence_at ?? work.arrived))
-  ).toISOString();
+  const cut = decisionEvidenceCut(work);
   const request =
     work.kind === "questions"
       ? await questionLookup(work, cut)
