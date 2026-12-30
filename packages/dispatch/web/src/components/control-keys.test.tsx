@@ -3,6 +3,7 @@ import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 
+import { layOutBar } from "../__tests__/chips-line";
 import { KeymapProvider } from "../features/shell/KeymapProvider";
 import { appKeymap, type KeymapScope, useKeymapScope } from "../features/shell/keymap";
 import { type ControlRowScope, openRowControl } from "./control-keys";
@@ -32,10 +33,12 @@ function Scoped({
 function KeyedRow({
   display = true,
   keyScope,
+  narrowDisplayInMore,
   standsOpen = false,
 }: {
   readonly display?: boolean;
   readonly keyScope?: ControlRowScope;
+  readonly narrowDisplayInMore?: boolean;
   readonly standsOpen?: boolean;
 }): ReactNode {
   const [filterOpen, setFilterOpen] = useState(standsOpen);
@@ -57,6 +60,7 @@ function KeyedRow({
           : undefined
       }
       keyScope={keyScope}
+      narrowDisplayInMore={narrowDisplayInMore}
       search={{ label: "Search", onChange: () => undefined, value: "" }}
       trigger={{
         children: () => (
@@ -152,6 +156,36 @@ test("a panel a key opened and Tab or a press on its trigger closed leaves the f
     await user.click(trigger);
     expect(screen.queryByRole("dialog", { name: "Filter" })).toBeNull();
     expect(rowTakesFocus).not.toHaveBeenCalled();
+    expect(trigger).toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a panel a key opened and a press elsewhere closed is no longer the key's, so Escape after a press on the trigger that moves no focus, as in Safari, goes to the trigger", async () => {
+  const user = userEvent.setup();
+  const view = render(
+    <KeymapProvider>
+      <Scoped scope="inbox">
+        <button type="button">A row</button>
+        <p>Words</p>
+        <KeyedRow keyScope="inbox" />
+      </Scoped>
+    </KeymapProvider>
+  );
+  try {
+    const trigger = screen.getByRole("button", { name: "Filter" });
+    act(() => screen.getByRole("button", { name: "A row" }).focus());
+    await user.keyboard(FILTER_KEY);
+    act(() => screen.getByRole("button", { name: "Project" }).blur());
+    await user.click(screen.getByText("Words"));
+    expect(screen.queryByRole("dialog", { name: "Filter" })).toBeNull();
+    expect(document.body).toHaveFocus();
+
+    act(() => trigger.click());
+    expect(screen.getByRole("button", { name: "Project" })).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "Filter" })).toBeNull();
     expect(trigger).toHaveFocus();
   } finally {
     view.unmount();
@@ -264,6 +298,58 @@ test("a key applies only while the bar draws its control", () => {
     ]);
   } finally {
     view.unmount();
+  }
+});
+
+test("on a narrow bar that keeps View in More, Shift+V opens the View menu there, and one Escape closes both and hands the focus back", async () => {
+  const user = userEvent.setup();
+  const restore = layOutBar({ width: 390 });
+  const view = render(
+    <KeymapProvider>
+      <Scoped scope="inbox">
+        <button type="button">A row</button>
+        <KeyedRow keyScope="inbox" narrowDisplayInMore />
+      </Scoped>
+    </KeymapProvider>
+  );
+  try {
+    const row = screen.getByRole("button", { name: "A row" });
+    const more = screen.getByRole("button", { name: "More" });
+    expect(screen.queryByRole("button", { name: "View" })).toBeNull();
+    for (const from of [row, document.body]) {
+      if (from === row) act(() => row.focus());
+      else focusPage();
+      await user.keyboard(VIEW_KEY);
+      expect(await screen.findByRole("dialog", { name: "View" })).toBeInTheDocument();
+      expect(screen.getByRole("radio", { name: "Newest first" })).toHaveFocus();
+      await user.keyboard("{Escape}");
+      expect(screen.queryByRole("dialog", { name: "View" })).toBeNull();
+      expect(more).toHaveAttribute("aria-expanded", "false");
+      expect(from).toHaveFocus();
+    }
+
+    await user.click(more);
+    await user.click(screen.getByRole("menuitem", { name: "View" }));
+    await user.keyboard("{Escape}");
+    expect(screen.getByRole("menuitem", { name: "View" })).toHaveFocus();
+    expect(more).toHaveAttribute("aria-expanded", "true");
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
+test("on a narrow bar with no View menu, Shift+V does not apply", () => {
+  const restore = layOutBar({ width: 390 });
+  const view = render(<KeyedRow display={false} keyScope="inbox" narrowDisplayInMore />);
+  try {
+    expect(screen.getByRole("button", { name: "More" })).toBeInTheDocument();
+    expect(registered()).toContain(
+      "inbox | inbox.display | Shift+V | Open the display menu | does not apply"
+    );
+  } finally {
+    view.unmount();
+    restore();
   }
 });
 

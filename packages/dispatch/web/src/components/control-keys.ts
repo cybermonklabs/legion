@@ -18,42 +18,82 @@ const ROW_ACTIONS: Record<ControlRowScope, { readonly display?: string; readonly
 
 const MODAL = '[aria-modal="true"]';
 
+export const DISPLAY_IN_MORE = "data-display-in-more";
+
 let handBack: AbortController | undefined;
 
-function handBackOnEscape(trigger: HTMLElement): void {
-  const from = document.activeElement;
+function handBackOnEscape(
+  trigger: HTMLElement,
+  from: Element | null,
+  more?: HTMLElement
+): AbortSignal {
   handBack?.abort();
   const watch = new AbortController();
   handBack = watch;
+  const { signal } = watch;
+  const closed = new MutationObserver(() => {
+    if (trigger.getAttribute("aria-expanded") !== "true") watch.abort();
+  });
+  closed.observe(trigger, { attributeFilter: ["aria-expanded"] });
+  signal.addEventListener("abort", () => closed.disconnect());
   let escaped = false;
   const noteAct = (event: Event) => {
     escaped = event instanceof KeyboardEvent && event.key === "Escape";
   };
-  const acts = { capture: true, signal: watch.signal };
-  window.addEventListener("keydown", noteAct, acts);
-  window.addEventListener("pointerdown", noteAct, acts);
+  window.addEventListener("keydown", noteAct, { capture: true, signal });
+  window.addEventListener("pointerdown", noteAct, { capture: true, signal });
   trigger.addEventListener(
     "focus",
     () => {
       watch.abort();
       if (!escaped) return;
-      if (from === null || from === document.body) trigger.blur();
+      more?.click();
+      if (from === null || from === document.body) (more ?? trigger).blur();
       else if (from instanceof HTMLElement && from.isConnected) from.focus();
     },
-    { signal: watch.signal }
+    { signal }
   );
+  return signal;
+}
+
+function openPanel(trigger: HTMLElement, from: Element | null, more?: HTMLElement): AbortSignal {
+  const watched = handBackOnEscape(trigger, from, more);
+  if (trigger.getAttribute("aria-expanded") !== "true") {
+    trigger.click();
+    return watched;
+  }
+  const panel = panelOf(trigger);
+  if (panel !== null) (firstFocusableIn(panel, () => true) ?? panel).focus();
+  return watched;
+}
+
+function moreHolding(row: Element, name: ControlName): HTMLElement | null {
+  const held = name === CONTROL.displayMenu && row.hasAttribute(DISPLAY_IN_MORE);
+  return held ? controlIn(row, CONTROL.moreMenu) : null;
+}
+
+function openInMore(more: HTMLElement, name: ControlName): void {
+  const from = document.activeElement;
+  const watched = openPanel(more, from);
+  const pressItem = () => {
+    const item = document.querySelector<HTMLElement>(`[role="menuitem"][data-control="${name}"]`);
+    if (item !== null) openPanel(item, from, more);
+  };
+  const drawn = new MutationObserver(pressItem);
+  drawn.observe(document.body, { childList: true, subtree: true });
+  watched.addEventListener("abort", () => drawn.disconnect());
+  pressItem();
 }
 
 export function openRowControl(row: Element, name: ControlName): boolean {
   const trigger = controlIn(row, name);
-  if (trigger === null) return false;
-  handBackOnEscape(trigger);
-  if (trigger.getAttribute("aria-expanded") !== "true") {
-    trigger.click();
+  if (trigger !== null) {
+    openPanel(trigger, document.activeElement);
     return true;
   }
-  const panel = panelOf(trigger);
-  if (panel !== null) (firstFocusableIn(panel, () => true) ?? panel).focus();
+  const more = moreHolding(row, name);
+  if (more === null) return false;
+  openInMore(more, name);
   return true;
 }
 
@@ -72,7 +112,7 @@ export function useControlRowKeys(
     suppressRepeat: true,
     when: () => {
       const row = rowRef.current;
-      if (row === null || controlIn(row, name) === null) return false;
+      if (row === null || (controlIn(row, name) ?? moreHolding(row, name)) === null) return false;
       if (scope !== "dialog") return true;
       return [...document.querySelectorAll(MODAL)].every((dialog) => dialog.contains(row));
     },
