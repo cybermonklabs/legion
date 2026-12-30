@@ -634,7 +634,7 @@ func (s *Service) runMargin(op *liveOperation, markID string, record map[string]
 		return renderedTree{}, err
 	}
 	if outsideSchema != nil {
-		return renderedTree{}, outsideSchema
+		return renderedTree{}, errors.New(outsideSchema.Error())
 	}
 	if err := margin.refusal(); err != nil {
 		return renderedTree{}, err
