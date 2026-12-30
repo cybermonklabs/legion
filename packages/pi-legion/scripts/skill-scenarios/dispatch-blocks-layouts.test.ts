@@ -15,6 +15,7 @@ import { goOutputSync } from "@legion/test-fixtures/go-command";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { buildAskOracle } from "./ask-oracle";
+import { dispatchBlocksBuild } from "./dispatch-blocks";
 import {
   envoyImportPrefix,
   goModuleFile,
@@ -25,6 +26,105 @@ import { GO_MOD, plantedEnvoyModule } from "./dispatch-blocks-fixture";
 const fresh = temporaryDirectories("skill-scenarios-dispatch-blocks-layouts");
 
 setDefaultTimeout(60_000);
+
+const API_LAYOUT_COMMIT = "a".repeat(40);
+const ROOT_API = "internal/dispatch/api";
+const CORE_API = `${ROOT_API}/core`;
+
+function apiLayout(split: boolean, coreEditInput = "type EditArtifactInput struct{}"): string {
+  return plantedEnvoyModule(
+    {
+      [`${ROOT_API}/server.go`]: [
+        "package api",
+        ...(split
+          ? ["type server struct {", "\t*core.Server", "\topenAPI ServedOpenAPI", "}"]
+          : [
+              "type server struct {",
+              "\tdeps Deps",
+              "}",
+              "func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err error) {}",
+              "func decodeJSON(r *http.Request, value any) error { return nil }",
+              "func decodeJSONBody(r *http.Request, value any) ([]byte, error) { return nil, nil }",
+              "func replaceFieldsRefusal(ops []model.EditOp, body []byte) error { return nil }",
+              "type createIssueInput struct {}",
+              "type updateIssueInput struct {}",
+              "type actorInput struct {}",
+              "type editArtifactInput struct {}",
+              "type createMessageInput struct {}",
+              "type commentInput struct {}",
+            ]),
+        "type claimIssueInput struct {}",
+        "type approvalRequestInput struct {}",
+      ],
+      [`${CORE_API}/server.go`]: split
+        ? [
+            "package core",
+            "type Server struct {",
+            "\tDeps Deps",
+            "}",
+            "type Deps struct {",
+            "\tDocs docs.API",
+            "}",
+            "func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err error) {}",
+            "func DecodeJSON(r *http.Request, value any) error { return nil }",
+            "func DecodeJSONBody(r *http.Request, value any) ([]byte, error) { return nil, nil }",
+            "func replaceFieldsRefusal(ops []model.EditOp, body []byte) error { return nil }",
+            "func fileUnderRoleNameRefusal(target ArtifactTarget, kind, name string, found *model.Artifact, minted string) error { return nil }",
+            "func createRoleNameRefusal(name, slug, role string) error { return nil }",
+            "func blankWriteToADocumentThatExists(name string, artifact model.Artifact) error { return nil }",
+            "func documentTextRefusal[T string | []byte](content T, file bool) error { return nil }",
+            "func (s *Server) PrepareArtifactUpload(w http.ResponseWriter, r *http.Request, prepared *ArtifactUploadPreparation, media ArtifactUploadMedia) {}",
+            "func (s *Server) readPreparedArtifactUpload(w http.ResponseWriter, r *http.Request, prepared *ArtifactUploadPreparation) (artifactUploadInput, bool) { return artifactUploadInput{}, false }",
+            "type CreateIssueInput struct{}",
+            "type UpdateIssueInput struct{}",
+            "type ActorInput struct{}",
+            coreEditInput,
+            "type CreateMessageInput struct{}",
+            "type CommentInput struct{}",
+          ]
+        : ["package core", "type Unrelated struct{}"],
+      "internal/dispatch/docs/ask_text.go": [
+        "package docs",
+        "func servedAskTree(tree *pmdoc.Node, kept bool) (*pmdoc.Node, bool) { return tree, false }",
+        "func keptAskState(ask model.Ask, copied string) func(*pmdoc.Node) bool { return nil }",
+        "func requirePreconditionCoverage(tree *batchTree, ops []model.EditOp, precondition model.EditPrecondition, before string) error { return nil }",
+      ],
+      "internal/dispatch/pmdoc/attrs.go": ["package pmdoc", "type Attrs map[string]any"],
+    },
+    fresh()
+  );
+}
+
+test("the parser plan places overlays in both packages of the split API", () => {
+  const module = apiLayout(true);
+  const { replace } = dispatchBlocksBuild(module, API_LAYOUT_COMMIT, fresh());
+  const root = replace[path.join(module, ROOT_API, "skill_scenarios_glue.go")];
+  const core = replace[path.join(module, CORE_API, "skill_scenarios_blocks.go")];
+  expect(path.basename(root)).toBe("dispatch-blocks-api-split.go");
+  expect(readFileSync(root, "utf8")).toMatch(/^package api$/m);
+  expect(readFileSync(core, "utf8")).toMatch(/^package core$/m);
+});
+
+test("the parser plan keeps the old request and input overlays with an unrelated core package", () => {
+  const module = apiLayout(false);
+  const { replace } = dispatchBlocksBuild(module, API_LAYOUT_COMMIT, fresh());
+  expect(path.basename(replace[path.join(module, ROOT_API, "skill_scenarios_glue.go")])).toBe(
+    "dispatch-blocks-api-with-request.go"
+  );
+  expect(path.basename(replace[path.join(module, ROOT_API, "skill_scenarios_inputs.go")])).toBe(
+    "dispatch-blocks-api-with-input-types.go"
+  );
+  expect(Object.keys(replace).some((file) => path.dirname(file) === path.join(module, CORE_API))).toBe(
+    false
+  );
+});
+
+test("the parser plan refuses split inputs with a core type declared only in a comment", () => {
+  const module = apiLayout(true, "/*\ntype EditArtifactInput struct{}\n*/");
+  expect(() => dispatchBlocksBuild(module, API_LAYOUT_COMMIT, fresh())).toThrow(
+    /input glue.*EditArtifactInput/
+  );
+});
 
 for (const layout of ["nested", "root"] as const) {
   test(`Go import prefixes decode the selected ${layout} module path and refuse control bytes`, () => {
