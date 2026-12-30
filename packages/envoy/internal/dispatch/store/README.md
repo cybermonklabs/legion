@@ -1145,7 +1145,9 @@ Each move of rows into or out of a partition carries the mark, because a detache
 The marking takes the key of each owner whose marks it changes, because without the key it and a removal of the same document can each hold a row that the other waits for, and PostgreSQL then ends one of them.
 It only tries the key, also before the first graph build, and leaves an owner that a writer holds in `meaning_vectors_repeat_queue` for the repeat pass.
 The gauge `envoy_dispatch_meaning_vector_repeat_queue_rows` has no sample in a process that has run no repeat pass.
-It counts the rows of a public project whose first graph is not built yet too: no repeat pass takes them, so they stand until that graph's build has marked the project.
+It counts the rows of a public project with no graph too.
+While the fill runs, no repeat pass takes those rows, because the project's first graph build marks the whole project.
+Once the fill is done, a pass takes them after all others, because that build can be hours away and an exact read leaves out a window whose mark is out of date.
 A private project has no graph, so the repeat pass takes its rows.
 While a project's vectors move, some stand outside `meaning_vectors`, where the marking does not see them, so the repeat pass leaves the project's rows queued until the move has ended.
 

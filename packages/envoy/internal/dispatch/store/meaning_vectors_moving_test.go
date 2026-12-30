@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"slices"
 	"testing"
 
@@ -189,4 +190,54 @@ func TestTheRepeatPassLeavesAnOwnerQueuedWhileItsProjectMoves(t *testing.T) {
 	if got, want := repeats(t, ctx, db), []string{"comment/" + textRepeatComment + "#b2", textRepeatOtherDocument + "#b2"}; !slices.Equal(got, want) {
 		t.Errorf("after the move the marked copies are %q, want %q", got, want)
 	}
+}
+
+// A public project with no graph, as one is after its way back from private, has its owners marked
+// once the fill is done, behind the owners of every other project. An owner whose queue row another
+// transaction deletes at that moment, as the project's graph build does, stays for a later pass and
+// fails none. A window whose earlier copy changed loses its mark, so an exact read finds it again.
+func TestTheRepeatPassTakesAPublicProjectWithoutAGraphLast(t *testing.T) {
+	t.Parallel()
+	db := textRepeatFixture(t)
+	ctx := testwait.Context(t)
+	pass := func(stage string, want int) {
+		t.Helper()
+		if owners, err := MarkMeaningVectorRepeats(ctx, db.Pool); err != nil || owners != want {
+			t.Fatalf("%s: the pass marked %d owners (%v), want %d", stage, owners, err, want)
+		}
+	}
+	marked := func(stage string, want ...string) {
+		t.Helper()
+		if got := repeats(t, ctx, db); !slices.Equal(got, want) {
+			t.Errorf("%s: the marked copies are %q, want %q", stage, got, want)
+		}
+	}
+	pass("while the fill runs", 0)
+	execFixture(t, ctx, db, "end the fill", `update meaning_vectors_fill set done = true, paused = false, requires_backup = false`)
+
+	execFixture(t, ctx, db, "queue another project's owner behind LABL's", `insert into meaning_vectors_repeat_queue (project_key, kind, owner_id) values ('OTHER', 'document_block', 'other')`)
+	var first, kind, owner string
+	var ids []int64
+	if err := db.Pool.QueryRow(ctx, meaningVectorRepeatBatchSQL, []string{"OTHER"}, nil, 1, []string{"LABL"}).Scan(&first, &kind, &owner, &ids); err != nil || first != "OTHER" {
+		t.Errorf("the pass takes an owner of %q first (%v), want OTHER's, though LABL's were queued before it", first, err)
+	}
+	execFixture(t, ctx, db, "take the other owner away", `delete from meaning_vectors_repeat_queue where project_key = 'OTHER'`)
+
+	build, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer build.Rollback(context.Background())
+	if _, err := build.Exec(ctx, `delete from meaning_vectors_repeat_queue where owner_id = $1`, textRepeatDocument); err != nil {
+		t.Fatal(err)
+	}
+	pass("beside a transaction that deletes the document's row", 2)
+	if err := build.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	pass("once that transaction ended", 1)
+	marked("with every owner marked", "comment/"+textRepeatComment+"#b2", textRepeatDocument+"#b2", textRepeatOtherDocument+"#b2")
+	execFixture(t, ctx, db, "change b1's text", `update embeddings set content_hash = 'new' where id = $1`, textRepeatDocument+"#b1")
+	pass("once b1 changed", 1)
+	marked("once b1 changed", "comment/"+textRepeatComment+"#b2", textRepeatOtherDocument+"#b2")
 }

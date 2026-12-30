@@ -20,15 +20,16 @@ const meaningVectorRepeatStatementBound = 5 * time.Second
 
 var meaningVectorRepeatBounds = `set local lock_timeout = '100ms'; ` + StatementTimeoutSetting(meaningVectorRepeatStatementBound)
 
-var meaningVectorRepeatOwedSQL = `select coalesce(array_agg(p.key), '{}') from public.projects p
-	where (` + meaningVectorPartitionHasGraph("public.meaning_vectors_partition_name(p.key)") + ` or ` + HiddenProjectSQL + `)
-	  and not (` + meaningVectorsMove + `)`
+var meaningVectorRepeatOwedSQL = `select coalesce(array_agg(o.key) filter (where not o.waits), '{}'),
+		coalesce(array_agg(o.key) filter (where o.waits and exists (select from public.meaning_vectors_fill f where f.singleton and f.done)), '{}')
+	from (select p.key, not (` + meaningVectorPartitionHasGraph("public.meaning_vectors_partition_name(p.key)") + ` or ` + HiddenProjectSQL + `) as waits
+		from public.projects p where not (` + meaningVectorsMove + `)) o`
 
 const meaningVectorRepeatBatchSQL = `select q.project_key, q.kind, q.owner_id, array_agg(q.id order by q.id)
 	from public.meaning_vectors_repeat_queue q
-	where (q.project_key = any(coalesce($1::text[], '{}')) or q.project_key is null) and q.id <> all(coalesce($2::bigint[], '{}'))
+	where (q.project_key = any(coalesce($1::text[], '{}') || $4::text[]) or q.project_key is null) and q.id <> all(coalesce($2::bigint[], '{}'))
 	group by q.project_key, q.kind, q.owner_id
-	order by min(q.id) limit $3`
+	order by coalesce(q.project_key = any($4::text[]), false), min(q.id) limit $3`
 
 const meaningVectorRepeatBacklogSQL = `select count(*) from public.meaning_vectors_repeat_queue`
 
@@ -42,25 +43,26 @@ type queuedRepeatOwner struct {
 
 // MarkMeaningVectorRepeats keeps text_repeat for each owner meaning_vectors_repeat_queue names,
 // in a short transaction of its own (meaning_vectors_set_repeats, migration 20261223070001), for up
-// to meaningVectorRepeatPassBudget, and answers how many owners it marked. It takes only owners of
-// a partition that has had its first graph build, owners of a hidden project (HiddenProjectSQL),
-// which has no graph, and owners the queue names with no project: before a partition's first build,
-// BuildMeaningVectorIndexes sets the partition's marks and leaves queued only the owners a writer
-// holds. An owner of a project whose vectors move, one a writer holds, and one whose marking fails,
-// stays queued for a later pass while this one goes on. The caller holds the maintenance sweep's
-// lease.
+// to meaningVectorRepeatPassBudget, and answers how many owners it marked. It takes owners of a
+// partition that has had its first graph build, owners of a hidden project (HiddenProjectSQL),
+// which has no graph, and owners the queue names with no project. Behind all of these, and only once
+// the fill is done, it takes the owners of a public project with no graph: that project's next graph
+// build sets all its marks (BuildMeaningVectorIndexes), but it can be hours away, and until then an
+// exact read leaves out a window whose mark is out of date. An owner of a project whose vectors
+// move, one a writer or that build holds, and one whose marking fails, stays queued for a later pass
+// while this one goes on. The caller holds the maintenance sweep's lease.
 // The pass records on pool how many rows still wait, for the gauge
 // RegisterMeaningVectorRepeatMetrics registers.
 func MarkMeaningVectorRepeats(ctx context.Context, pool *Pool) (marked int, err error) {
 	ctx, cancel := context.WithTimeout(ctx, meaningVectorRepeatPassBudget)
 	defer cancel()
-	var owed []string
-	if err := pool.QueryRow(ctx, meaningVectorRepeatOwedSQL).Scan(&owed); err != nil {
+	var owed, last []string
+	if err := pool.QueryRow(ctx, meaningVectorRepeatOwedSQL).Scan(&owed, &last); err != nil {
 		return 0, fmt.Errorf("read the partitions the repeat pass keeps: %w", err)
 	}
 	var skipped []int64
 	for {
-		rows, err := pool.Query(ctx, meaningVectorRepeatBatchSQL, owed, skipped, meaningVectorRepeatBatch)
+		rows, err := pool.Query(ctx, meaningVectorRepeatBatchSQL, owed, skipped, meaningVectorRepeatBatch, last)
 		if err != nil {
 			return marked, fmt.Errorf("read the repeat queue: %w", err)
 		}
@@ -140,6 +142,9 @@ func markOwnerRepeats(ctx context.Context, pool *Pool, queued queuedRepeatOwner)
 		}
 	}
 	if _, err := tx.Exec(ctx, `delete from public.meaning_vectors_repeat_queue where id = any($1)`, queued.ids); err != nil {
+		if ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+			return false, nil
+		}
 		return false, fmt.Errorf("delete the queue rows of %s %s: %w", queued.kind, queued.owner, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
