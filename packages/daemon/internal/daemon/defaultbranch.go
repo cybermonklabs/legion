@@ -97,7 +97,7 @@ func (d *defaultBranches) Named(ctx context.Context, repo ghrepo.Repository) (gh
 		delete(d.pending, key)
 	}
 	d.end(waiting, repository, err)
-	if cur := d.read[key]; err == nil && cur.order > waiting.order {
+	if cur := d.read[key]; err == nil && cur.order > waiting.order && !cur.at.IsZero() {
 		repository = cur.repository
 	}
 	var held *limitedRead
