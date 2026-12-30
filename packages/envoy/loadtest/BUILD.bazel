@@ -2185,10 +2185,10 @@ filegroup(
 [
     tool_harness_test(
         name = "cluster_%s_test" % part.replace("-", "_"),
-        size = "medium",
+        size = "small" if part.startswith("scrub-identity-") else "medium",
         src = "cluster/cluster.test.sh",
         data = [":cluster_harness_data"],
-        deadline = 300,
+        deadline = 60 if part.startswith("scrub-identity-") else 300,
         deadline_variable = "LEGION_PROOF_DEADLINE_MS",
         parts = "--parts=" + part,
         tags = ["x86_64"],
