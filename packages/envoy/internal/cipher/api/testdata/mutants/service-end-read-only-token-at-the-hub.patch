@@ -1,0 +1,14 @@
+# service-end-read-only-token-at-the-hub: the hub takes a token for reading for a session's own.
+# package: ./internal/cipher/api/
+# must fail: TestNoDelegatedAndNoReadOnlyTokenSignsInAtTheHub
+--- a/packages/envoy/internal/ciphertoken/brokertoken.go
++++ b/packages/envoy/internal/ciphertoken/brokertoken.go
+@@ -425,7 +425,7 @@
+ }
+ 
+ func SessionCaller(answer Introspection) (Caller, error) {
+-	return sessionCaller(answer, false, false, false, false, false)
++	return sessionCaller(answer, true, false, false, false, false)
+ }
+ 
+ func sessionCaller(answer Introspection, servesReadOnly, servesResults, servesApproveOnly, servesDelegation, servesDeploys bool) (Caller, error) {
