@@ -79,6 +79,7 @@ import type { Rig } from "./host-records-host";
 import { type CutSession, killedAtTheRow } from "./host-records-kill-at-the-row";
 import { type LineSession, lineStopsNothing } from "./host-records-line-stops-nothing";
 import type { Schedule, Selection } from "./host-records-options";
+import { noticeWithoutATool } from "./host-records-codex-notice-turn";
 import { outageLine } from "./host-records-outage-line";
 import type { Relay } from "./host-records-relay-wire";
 import { type RetrySession, retriedInTheOtherMode } from "./host-records-retry-in-the-other-mode";
@@ -905,6 +906,9 @@ export class CodexScenarios {
           break;
         case "outage/records-damaged":
           await damagedRecords(this.recordsOf(await this.started(dir)));
+          break;
+        case "outage/notice-without-a-tool":
+          await noticeWithoutATool(this, await this.started(dir));
           break;
         case "outage/line-stops-nothing":
           await lineStopsNothing(this.lineOf(await this.started(dir)));

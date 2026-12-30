@@ -99,6 +99,7 @@ export const codexSchedules: readonly CodexSchedule[] = [
   { host: "codex", case: "outage", name: "records-silent", placement: ["local"] },
   { host: "codex", case: "outage", name: "records-damaged", placement: ["local"] },
   { host: "codex", case: "outage", name: "line-stops-nothing", placement: ["local"] },
+  { host: "codex", case: "outage", name: "notice-without-a-tool", placement: ["local"] },
   { host: "codex", case: "handled", name: "retry-with-its-own-key", placement: ["local"] },
   { host: "codex", case: "handled", name: "corrected-words", placement: ["local"] },
   { host: "codex", case: "handled", name: "late-while-dispatch-is-away", placement: ["local"] },

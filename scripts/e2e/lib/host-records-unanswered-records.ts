@@ -8,8 +8,8 @@ import { type Json, record, until } from "./host-records-runtime";
 const TOLD_AFTER_MS = 60_000;
 const QUIET_MS = 75_000;
 const STAYS_MS = 20_000;
-const BEGAN = "Envoy cannot use this session's message records";
-const ENDED = "Envoy can use this session's message records again";
+export const BEGAN = "Envoy cannot use this session's message records";
+export const ENDED = "Envoy can use this session's message records again";
 
 interface Mail {
   readonly words: string;
@@ -69,7 +69,7 @@ function writeByte(file: string, at: number, byte: string): void {
   }
 }
 
-const damaged: Withhold = ({ recordsFile }, { delivery }) => {
+export const damaged: Withhold = ({ recordsFile }, { delivery }) => {
   const { event_id: eventId } = JSON.parse(delivery.data);
   const lines = readFileSync(recordsFile, "utf8").split("\n");
   const index = lines.findIndex(
