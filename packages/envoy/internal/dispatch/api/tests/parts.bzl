@@ -197,6 +197,37 @@ _PARTS = {
             "git",
         ],
     ),
+    # Every keyed create, sent twice. The numbered tests are dealt out in turn, so that each part ends within 60 s.
+    "keyed_creates_1_test": _part(
+        ["keyed_creates_1"],
+        check = _SKIPS_CHECK,
+        tags = ["resources:memory:9600"],
+    ),
+    "keyed_creates_2_test": _part(
+        ["keyed_creates_2"],
+        check = _SKIPS_CHECK,
+        tags = ["resources:memory:9600"],
+    ),
+    "keyed_creates_3_test": _part(
+        ["keyed_creates_3"],
+        check = _SKIPS_CHECK,
+        tags = ["resources:memory:9600"],
+    ),
+    "keyed_creates_4_test": _part(
+        ["keyed_creates_4"],
+        check = _SKIPS_CHECK,
+        tags = ["resources:memory:9600"],
+    ),
+    "keyed_creates_5_test": _part(
+        ["keyed_creates_5"],
+        check = _SKIPS_CHECK,
+        tags = ["resources:memory:9600"],
+    ),
+    "keyed_creates_6_test": _part(
+        ["keyed_creates_6"],
+        check = _SKIPS_CHECK,
+        tags = ["resources:memory:9600"],
+    ),
     # A change of cmd/listener runs this part and no shard.
     "listener_sends_test": _part(
         ["listener_sends"],
