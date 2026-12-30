@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-usage='usage: outcome-traces.sh <quint> <quint row> <evaluator> <evaluator row> <jq> <tar> <model> <seed> <samples> <steps> <module>.tar...'
-[[ $# -ge 11 ]] || {
+usage='usage: outcome-traces.sh <quinttrace> <quint> <quint row> <evaluator> <evaluator row> <jq> <tar> <model> <seed> <samples> <steps> <module>.tar...'
+[[ $# -ge 12 ]] || {
   echo "outcome-traces.sh: $usage" >&2
   exit 2
 }
 root=$PWD
+generator=$root/$1
+shift
 quint=$root/$1 quint_row=$2 evaluator=$root/$3 evaluator_row=$4 jq=$root/$5 tar=$root/$6 model=$7 seed=$8 samples=$9 steps=${10}
 shift 10
 archives=("$@")
@@ -92,22 +94,20 @@ for archive in "${archives[@]}"; do
   fi
   work=$scratch/$module
   mkdir -- "$work" "$work/quint"
-  flags=(--main="$module" --n-traces=1 --max-samples="$samples" --max-steps="$steps" --seed="$seed" --mbt --n-threads=1 --backend=rust --verbosity=1)
-  options="$model ${flags[*]}"
   status=0
-  cd -- "${model%/*}"
-  QUINT_HOME=$home NO_COLOR=1 FORCE_COLOR=0 bounded "module $module: quint run $options" "$scratch/log" "$quint" run "${model##*/}" \
-    --out-itf="$work/quint/trace_{seq}.itf.json" "${flags[@]}" || status=$?
-  cd -- "$root"
+  bounded "module $module: quinttrace" "$scratch/log" "$generator" --quint="$quint" --home="$home" --model="$model" \
+    --module="$module" --seed="$seed" --traces=1 --samples="$samples" --steps="$steps" --out="$work/quint" \
+    --record="$work/record" || status=$?
   log=$out
   if [[ $log == *"Fetching Rust evaluator"* || $log == *"Downloading Apalache"* ]]; then
     printf 'outcome-traces.sh: module %s: Quint tried to download a tool:\n%s\n' "$module" "$log" >&2
     exit 1
   fi
   if [[ $status -ne 0 ]]; then
-    printf 'outcome-traces.sh: module %s: quint run %s failed with exit %d:\n%s\n' "$module" "$options" "$status" "$log" >&2
+    printf 'outcome-traces.sh: module %s: quinttrace failed with exit %d:\n%s\n' "$module" "$status" "$log" >&2
     exit 1
   fi
+  read -r options <"$work/record"
   traces=("$work"/quint/trace_*.itf.json)
   if [[ ${#traces[@]} -ne 1 || ${traces[0]} != "$work/quint/trace_0.itf.json" || ! -f ${traces[0]} ]]; then
     printf 'outcome-traces.sh: module %s: quint run %s wrote %s, want one trace_0.itf.json:\n%s\n' "$module" "$options" "${traces[*]}" "$log" >&2

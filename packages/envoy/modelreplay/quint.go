@@ -10,13 +10,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"testing"
 
+	"github.com/sjawhar/envoy/modelreplay/quintrun"
 	"gopkg.in/yaml.v3"
 )
 
@@ -223,18 +222,13 @@ func readQuintRow(env, name string) (string, error) {
 	return fields[1], nil
 }
 
-type RunOptions struct {
-	Main            string
-	Module          string
-	Seed            string
-	Traces, Samples int
-	Steps           int
-}
+// RunOptions name one Quint run; quintrun builds and runs its command.
+type RunOptions = quintrun.Options
 
 func (q QuintRunner) Run(t testing.TB, opts RunOptions) []Trace {
 	t.Helper()
-	if !filepath.IsLocal(opts.Main) || opts.Traces < 1 || opts.Samples < 1 || opts.Steps < 1 || opts.Seed == "" {
-		t.Fatalf("model replay unavailable: invalid Quint run options: %+v", opts)
+	if err := opts.Check(); err != nil {
+		t.Fatalf("model replay unavailable: %v", err)
 	}
 	q.env = q.environment()
 	if cache := os.Getenv(TraceCacheEnv); cache != "" {
@@ -277,23 +271,12 @@ func loadTraces(t testing.TB, main, dir string) []Trace {
 
 func (q QuintRunner) generate(t testing.TB, opts RunOptions, dir string) []Trace {
 	t.Helper()
-	file := filepath.Join(q.root, opts.Main)
-	args := []string{"run", file, "--mbt", "--out-itf=" + filepath.Join(dir, "trace_{seq}.itf.json"),
-		"--n-traces=" + strconv.Itoa(opts.Traces), "--max-samples=" + strconv.Itoa(opts.Samples),
-		"--max-steps=" + strconv.Itoa(opts.Steps), "--seed=" + opts.Seed,
-		"--n-threads=1", "--backend=rust", "--verbosity=1"}
-	if opts.Module != "" {
-		args = append(args, "--main="+opts.Module)
-	}
-	cmd := exec.CommandContext(t.Context(), q.binary, args...)
-	cmd.Dir = filepath.Dir(file)
-	cmd.Env = append(q.environment(), "PWD="+cmd.Dir)
-	out, err := cmd.CombinedOutput()
-	if text := string(out); strings.Contains(text, "Fetching Rust evaluator") || strings.Contains(text, "Downloading Apalache") {
-		t.Fatalf("model replay unavailable: Quint tried to download a tool; %s\n%s", toolHint, out)
+	out, err := quintrun.Run(t.Context(), q.binary, q.environment(), q.root, opts, dir)
+	if errors.Is(err, quintrun.ErrDownload) {
+		t.Fatalf("model replay unavailable: %v; %s\n%s", err, toolHint, out)
 	}
 	if err != nil {
-		t.Fatalf("model replay unavailable: quint run %s: %v\n%s", opts.Main, err, out)
+		t.Fatalf("model replay unavailable: %v\n%s", err, out)
 	}
 	if files, err := traceFiles(dir); err != nil || len(files) == 0 {
 		t.Fatalf("model replay unavailable: quint run %s wrote no ITF traces (%v)\n%s", opts.Main, err, out)
@@ -305,9 +288,7 @@ func (q QuintRunner) environment() []string {
 	if q.env != nil {
 		return q.env
 	}
-	env := os.Environ()
-	env = slices.DeleteFunc(env, func(value string) bool { return strings.HasPrefix(value, "QUINT_HOME=") })
-	return append(env, "QUINT_HOME="+q.home, "NO_COLOR=1", "FORCE_COLOR=0")
+	return quintrun.Environment(os.Environ(), q.home)
 }
 
 func readTraceFile(path string) (Trace, error) {

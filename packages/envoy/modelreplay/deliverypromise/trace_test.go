@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/modelreplay"
+	"github.com/sjawhar/envoy/modelreplay/quintrun"
 )
 
 const model = "tests/models/delivery-promise/delivery_promise.qnt"
@@ -172,6 +173,9 @@ func readArchive(t *testing.T, archives []string, current identity, opts modelre
 	}
 	if got := string(raw); got != want {
 		t.Fatalf("%s holds a trace of %q, want %q", path, got, want)
+	}
+	if run := quintrun.Record(opts) + "\n"; !strings.HasPrefix(string(raw), run) {
+		t.Fatalf("%s holds a trace of %q, and the runner of this test runs %q", path, raw, run)
 	}
 	header, err = reader.Next()
 	if err != nil || header.Name != filepath.Base(model) {
