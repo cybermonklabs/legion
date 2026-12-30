@@ -78,17 +78,10 @@ func init() {
 	case gcloudSetsid:
 		_, err = unix.Setsid()
 	case gcloudThroughCapability:
-		var auxv [][2]uintptr
-		if auxv, err = unix.Auxv(); err == nil {
-			secure := false
-			for _, entry := range auxv {
-				if entry[0] == unix.AT_SECURE && entry[1] != 0 {
-					secure = true
-				}
-			}
-			if !secure {
-				err = fmt.Errorf("the launcher's exec had no AT_SECURE: its file capability gave it nothing, so the kernel kept its parent-death signal (%s)", launcherCredentials())
-			}
+		header := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}
+		var data [2]unix.CapUserData
+		if err = unix.Capget(&header, &data[0]); err == nil && data[0].Permitted&(1<<unix.CAP_NET_BIND_SERVICE) == 0 {
+			err = fmt.Errorf("the launcher's exec gave it no cap_net_bind_service: its file capability did nothing, so the exec was not secure and the kernel kept its parent-death signal (%s)", launcherCredentials())
 		}
 	default:
 		err = fmt.Errorf("%s names no launcher: %q", gcloudLauncherInit, how)
