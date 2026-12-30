@@ -86,5 +86,6 @@ var ArchitectureSyncFailed = declareEventPayload[ArchitectureSyncFailedEventPayl
 // its payload type.
 var ProjectDefaultAssigneeUpdated = declareEventPayload[ProjectDefaultAssigneeEventPayload]("settings.project_default_assignee.updated")
 
-// RepoProjectUpdated binds the readers of settings.repo_project.updated to its payload type.
+// RepoProjectUpdated binds settings.repo_project.updated to its payload type. No server code writes
+// this event any more, and its stored rows are decoded through this declaration.
 var RepoProjectUpdated = declareEventPayload[RepoProjectEventPayload]("settings.repo_project.updated")

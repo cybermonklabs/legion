@@ -2582,6 +2582,10 @@ func payloadSummary(event model.Event, slug string) string {
 	detail := ""
 	_, undecoded := event.Payload.(model.UndecodedEventPayload)
 	switch {
+	case event.Type == "project.updated" && event.Actor.SameAs(model.DeliveryRankCutoverActor):
+		// The delivery-rank cutover's event carries the project row as every project.updated does,
+		// so its summary names the rule that changed (api.DeliveryRankCutover).
+		detail = deliveryRankCutoverSummary
 	case undecoded:
 	case event.Type == "ask.answered":
 		// The answer, not the question: it is the first thing the asker should read.
@@ -2621,10 +2625,6 @@ func payloadSummary(event model.Event, slug string) string {
 	case strings.HasPrefix(event.Type, "comment."), strings.HasPrefix(event.Type, "suggestion."):
 		comment, _ := commentOf(event)
 		detail = comment.Body
-	case event.Type == "project.updated" && event.Actor.SameAs(model.DeliveryRankCutoverActor):
-		// The delivery-rank cutover's event carries the project row as every project.updated does,
-		// so its summary names the rule that changed (api.DeliveryRankCutover).
-		detail = deliveryRankCutoverSummary
 	}
 	owner := ""
 	if event.ArtifactID != nil {

@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -360,7 +359,7 @@ func TestDeployJudgeSharesRecorderGrantWithTheMountedWrite(t *testing.T) {
 				}
 				return
 			}
-			deploy := apitest.DecodeBody[displaymodel.Deploy](t, response)
+			deploy := apitest.DecodeBody[model.Deploy](t, response)
 			if deploy.Repo != repo || deploy.Program != "worker" || deploy.Commit != apitest.AfterMergeC1 ||
 				deploy.RecordedBy.Kind != "session" || deploy.RecordedBy.ID != session || deploy.RecordedBy.Service == nil ||
 				*deploy.RecordedBy.Service != service || countRows() != beforeRows+1 {

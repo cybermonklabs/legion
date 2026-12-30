@@ -394,6 +394,7 @@ go_library(
         "reasoning_routes.go",
         "reasoning_write.go",
         "rebuild.go",
+        "recorded_payloads.go",
         "reference_reads.go",
         "reference_targets_private_project.go",
         "references.go",
