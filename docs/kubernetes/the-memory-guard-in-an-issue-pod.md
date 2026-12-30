@@ -386,6 +386,7 @@ In an issue pod, and not in the controller's pod, the guard has two rules more, 
 
 The first ends a role's agent, its Oh My Pi process (`rule=agent`, `endAgent`).
 The agent is the oldest direct child of the role's shim whose executable matches the one the launcher expects for that generation (`resolveAgentExecutable`, `roleAgent`).
+Where the launcher speaks to Oh My Pi itself, over the Agent Client Protocol, there is no shim, and the agent is the oldest such child of the role's `role-init`.
 For a marked Oh My Pi installation wrapper, the expected executable is the `omp.real` beside the wrapper where that file is compiled, and otherwise, as where it is a second wrapper script, the compiled `omp.real` beside the entry the start names.
 So a start wrapper that has not run `exec` yet is no agent, and a Claude Code role has none: its shim's child is `legion claude-bridge`, a Legion process.
 Where the entry the start names resolves to no such file, because a file the launcher checks is missing, unreadable or unsafe, or because neither file is compiled, the launcher expects no executable, and that role has no agent either.
