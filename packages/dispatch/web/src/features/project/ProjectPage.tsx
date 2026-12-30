@@ -12,6 +12,7 @@ import {
 import { QueryError } from "../../components/QueryError";
 import { type TabDefinition, Tabs } from "../../components/Tabs";
 import { useIsHuman } from "../../hooks/useIsHuman";
+import { leavesNothingToShow } from "../../lib/failed-read";
 import { pressNow } from "../../lib/first-load";
 import { AddressRedirect, useAddressParams, usePageAddress } from "../../lib/page-address";
 import {
@@ -144,7 +145,7 @@ export function ProjectPage(): ReactNode {
   if (projects.isPending) {
     return <p className={textMutedOnCanvas}>Loading project…</p>;
   }
-  if (projects.isError) {
+  if (leavesNothingToShow(projects)) {
     return <p className={dangerText}>Could not load this project.</p>;
   }
   if (project === undefined) {
@@ -320,7 +321,9 @@ export function ProjectPage(): ReactNode {
         id="project-documents-panel"
         role="tabpanel"
       >
-        {activeTab === "documents" ? <DocumentList project={route.project} /> : null}
+        {activeTab === "documents" ? (
+          <DocumentList key={route.project} project={route.project} />
+        ) : null}
       </div>
       <div
         aria-hidden={activeTab !== "access"}

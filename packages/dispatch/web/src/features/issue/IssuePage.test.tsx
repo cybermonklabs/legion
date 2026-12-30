@@ -4,7 +4,7 @@ import {
   IDEMPOTENCY_ANSWER_NOT_KEPT,
 } from "@legion/contracts/dispatch-api-constants";
 import type { ConnectionCallbacks } from "@legion/proof-editor/transport";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
@@ -2688,7 +2688,7 @@ test("IssuePage reports an ambiguous historical quote as changed text", async ()
   }
 });
 
-test("an upload stopped while Dispatch refuses every read keeps the page, the file, its summary and its key", async () => {
+test("an upload stopped while Dispatch refuses the reads that follow it keeps the page, the file, its summary and its key", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
   const restore = stubIssuePage(issue);
@@ -2732,7 +2732,10 @@ test("an upload stopped while Dispatch refuses every read keeps the page, the fi
       "role",
       "alert"
     );
-    expect(screen.getByText("Could not load artifacts.")).toBeInTheDocument();
+    const unread = screen
+      .getByText("Could not load artifacts.")
+      .closest<HTMLElement>("[role=alert]");
+    if (unread === null) throw new Error("the failed read of the list is no alert");
 
     const attempts = uploadArtifact.mock.calls.length;
     await user.click(upload());
@@ -2741,12 +2744,138 @@ test("an upload stopped while Dispatch refuses every read keeps the page, the fi
     const again = uploadArtifact.mock.calls.at(-1);
     expect(again?.[2].key).toBe(first?.[2].key);
     expect(again?.[1].summary).toBe("First draft");
+
+    listArtifacts.mockResolvedValue([]);
+    await user.click(within(unread).getByRole("button", { name: "Retry" }));
+    await tick(0);
+    expect(screen.queryByText("Could not load artifacts.")).not.toBeInTheDocument();
+    expect(screen.getByText("data.bin")).toBeInTheDocument();
   } finally {
     view.unmount();
     writesOf(queryClient).clear();
     uploadArtifact.mockRestore();
     getIssueReferences.mockRestore();
     listArtifacts.mockRestore();
+    restore();
+    realClock();
+  }
+});
+
+const STALE_ISSUE = "Could not refresh this issue. Showing what was last loaded.";
+
+async function comeBackLater(): Promise<void> {
+  await tick(31_000);
+  act(() => focusManager.setFocused(false));
+  act(() => focusManager.setFocused(true));
+  await tick(0);
+}
+
+test.each([
+  { read: "getIssue", what: "the issue" },
+  { read: "getMyState", what: "the reader's own state" },
+] as const)(
+  "a later read of $what that fails keeps the page with the chosen file, and says so until a Retry works",
+  async ({ read }) => {
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const restore = stubIssuePage(issue);
+    const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue([]);
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
+    });
+    const view = renderIssuePage("/issues/CORE-1/artifacts", undefined, undefined, queryClient);
+    const staged = () => {
+      expect(screen.getByText("data.bin")).toBeInTheDocument();
+      expect(screen.getByLabelText("Summary (optional)")).toHaveValue("First draft");
+    };
+
+    try {
+      await tick(0);
+      await user.upload(screen.getByLabelText("Upload artifact"), [new File(["b"], "data.bin")]);
+      await tick(0);
+      await user.type(screen.getByLabelText("Summary (optional)"), "First draft");
+      const works = api[read];
+      const down = new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" });
+      Object.assign(api, { [read]: () => Promise.reject(down) });
+      await comeBackLater();
+
+      staged();
+      const line = screen.getByText(STALE_ISSUE).closest<HTMLElement>("[role=alert]");
+      if (line === null) throw new Error("the failed read of the issue is no alert");
+      Object.assign(api, { [read]: works });
+      await user.click(within(line).getByRole("button", { name: "Retry" }));
+      await tick(0);
+      expect(screen.queryByText(STALE_ISSUE)).not.toBeInTheDocument();
+      staged();
+    } finally {
+      act(() => focusManager.setFocused(undefined));
+      view.unmount();
+      listArtifacts.mockRestore();
+      restore();
+      realClock();
+    }
+  }
+);
+
+test("an issue that Dispatch no longer finds takes its page away", async () => {
+  jest.useFakeTimers();
+  const restore = stubIssuePage(issue);
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
+  });
+  const view = renderIssuePage("/issues/CORE-1/children", undefined, undefined, queryClient);
+
+  try {
+    await tick(0);
+    expect(screen.getByRole("tab", { name: /Conversation/ })).toBeInTheDocument();
+    api.getIssue = async () =>
+      Promise.reject(new ApiError(404, { code: "ISSUE_NOT_FOUND", error: "issue not found" }));
+    await comeBackLater();
+    expect(screen.getByText("Issue not found")).toBeInTheDocument();
+    expect(screen.queryByRole("tab", { name: /Conversation/ })).not.toBeInTheDocument();
+  } finally {
+    act(() => focusManager.setFocused(undefined));
+    view.unmount();
+    restore();
+    realClock();
+  }
+});
+
+test("a later read of an addressed comment that fails keeps the page, and a comment that is gone takes it away", async () => {
+  jest.useFakeTimers();
+  const restore = stubIssuePage(issue);
+  const getComment = spyOn(api, "getComment").mockResolvedValue({
+    comment: { ...itemComment, anchor: null },
+    replies: [],
+  });
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
+  });
+  const address = `/issues/CORE-1/comments/${itemComment.id}`;
+  const view = renderIssuePage(address, undefined, undefined, queryClient);
+  const tab = () => screen.queryByRole("tab", { name: /Conversation/ });
+
+  try {
+    await tick(0);
+    expect(tab()).toBeInTheDocument();
+    getComment.mockRejectedValue(
+      new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })
+    );
+    await comeBackLater();
+    expect(getComment).toHaveBeenCalledTimes(2);
+    expect(tab()).toBeInTheDocument();
+    expect(screen.queryByText("Couldn't load this comment")).not.toBeInTheDocument();
+
+    getComment.mockRejectedValue(
+      new ApiError(404, { code: "COMMENT_NOT_FOUND", error: "comment not found" })
+    );
+    await comeBackLater();
+    expect(screen.getByText("Comment not found")).toBeInTheDocument();
+    expect(tab()).not.toBeInTheDocument();
+  } finally {
+    act(() => focusManager.setFocused(undefined));
+    view.unmount();
+    getComment.mockRestore();
     restore();
     realClock();
   }

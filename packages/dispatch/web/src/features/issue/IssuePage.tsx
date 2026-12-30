@@ -24,6 +24,7 @@ import { EmptyState } from "../../components/EmptyState";
 import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
 import { QueryError } from "../../components/QueryError";
 import { tabButtonId } from "../../components/Tabs";
+import { leavesNothingToShow } from "../../lib/failed-read";
 import { type FirstLoadTrigger, firstLoadTrigger, startFirstLoad } from "../../lib/first-load";
 import { usePageAddress } from "../../lib/page-address";
 import { textMutedOnCanvas } from "../../theme/classes";
@@ -314,11 +315,9 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   useEffect(() => {
     if (answered) loadTrigger.current = undefined;
   }, [answered, pathname]);
+  const unread = leavesNothingToShow(issue) || leavesNothingToShow(state);
   usePageReadsPending(
-    !issue.isError &&
-      !state.isError &&
-      (issue.isPending || state.isPending || artifactPending) &&
-      activeTab in drawn
+    !unread && (issue.isPending || state.isPending || artifactPending) && activeTab in drawn
   );
   const navigate = useNavigate();
   const panelScroll = useRef<Partial<Record<IssueTab, number>>>({});
@@ -468,17 +467,19 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     issue.data === undefined ? "Dispatch" : `${issue.data.key} · ${issue.data.title} · Dispatch`
   );
 
-  if (issue.isError || state.isError) {
+  const readAgain = () => {
+    void issue.refetch();
+    void state.refetch();
+  };
+  const readingAgain = issue.isFetching || state.isFetching;
+  if (unread) {
     return (
       <IssueLoadError
         elementTiming={PAGE_ERROR}
         error={issue.error}
         issueKey={route.key}
-        onRetry={() => {
-          void issue.refetch();
-          void state.refetch();
-        }}
-        retrying={issue.isFetching || state.isFetching}
+        onRetry={readAgain}
+        retrying={readingAgain}
       />
     );
   }
@@ -529,6 +530,15 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       className={activeTab === "threads" ? "flex min-h-0 flex-1 flex-col" : undefined}
       ref={page}
     >
+      {issue.isError || state.isError ? (
+        <div className="mb-3">
+          <QueryError
+            message="Could not refresh this issue. Showing what was last loaded."
+            onRetry={readAgain}
+            retrying={readingAgain}
+          />
+        </div>
+      ) : null}
       <IssueHeader
         documentArtifact={spec}
         isClosed={isClosed}

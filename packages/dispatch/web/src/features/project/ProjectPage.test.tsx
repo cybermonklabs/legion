@@ -21,7 +21,12 @@ import { rows } from "../../__tests__/list-picks";
 import { answerRequests } from "../../__tests__/network";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api, notOfferedYetError } from "../../api/client";
-import { membersQuery, projectAccessQuery, projectAsksWaitingCountQuery } from "../../api/queries";
+import {
+  membersQuery,
+  projectAccessQuery,
+  projectAsksWaitingCountQuery,
+  projectsQuery,
+} from "../../api/queries";
 import { queryRetry } from "../../api/query-client";
 import type { ArchitectureSource, IssueSummary } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -1576,5 +1581,61 @@ test("a move refused on one project's board leaves no refusal above the board th
     page.restore();
     restoreViewport();
     window.localStorage.removeItem(viewKey);
+  }
+});
+
+const UNAVAILABLE = new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" });
+
+test("a later read of the projects that fails leaves the project's page and what was typed in it", async () => {
+  const user = userEvent.setup();
+  const page = renderPage("/projects/CORE/documents");
+  try {
+    await user.type(await screen.findByLabelText("Summary (optional)"), "First draft");
+    page.listProjects.mockRejectedValue(UNAVAILABLE);
+    await act(() => page.queryClient.invalidateQueries({ queryKey: projectsQuery().queryKey }));
+    expect(page.queryClient.getQueryState(projectsQuery().queryKey)?.status).toBe("error");
+
+    expect(screen.getByLabelText("Summary (optional)")).toHaveValue("First draft");
+    expect(screen.queryByText("Could not load this project.")).not.toBeInTheDocument();
+  } finally {
+    page.restore();
+  }
+});
+
+test("a first read of the projects that fails says that the project could not be loaded", async () => {
+  const page = renderPage("/projects/CORE/documents");
+  try {
+    await screen.findByLabelText("Summary (optional)");
+    page.listProjects.mockRejectedValue(UNAVAILABLE);
+    await act(() => page.queryClient.resetQueries({ queryKey: projectsQuery().queryKey }));
+    await screen.findByText("Could not load this project.");
+  } finally {
+    page.restore();
+  }
+});
+
+test("a summary typed for a file of one project does not go with the reader to another project", async () => {
+  const user = userEvent.setup();
+  const project = (key: string) => ({
+    created_at: "2026-09-10T00:00:00Z",
+    gated_steps: [],
+    key,
+    name: key,
+    open_asks: 0,
+    proven_sessions: false,
+  });
+  const page = renderPage(
+    ["/projects/OTHER/documents", "/projects/CORE/documents"],
+    [project("OTHER"), project("CORE")]
+  );
+  try {
+    await user.type(await screen.findByLabelText("Summary (optional)"), "First draft");
+    await user.click(screen.getByRole("button", { name: "Go back" }));
+    await waitFor(() =>
+      expect(screen.getByTestId("location").textContent).toBe("/projects/OTHER/documents")
+    );
+    expect(await screen.findByLabelText("Summary (optional)")).toHaveValue("");
+  } finally {
+    page.restore();
   }
 });

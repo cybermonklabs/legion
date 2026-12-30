@@ -41,8 +41,7 @@ Each concern goes through one module (paths under `web/src/`):
   The store keeps that fact with the write, over a reload and a Retry, and each row of Pending changes, but one that names a conflict, and each alert of an unsubscribe or an unfollow reads it through `endedWithoutVerdict` and `retryNote`.
   The alert of "Stop turn", the alert of a file's upload and each alert that takes its words from `stoppedNote` read it through `endedWithoutVerdict` too, and give the last answer of Dispatch after the doubt.
   Where the handler gave that answer (`refusedByItsHandler`), it refuses every further try, so the alert says the doubt and that answer (`decidedNote`), and offers no Retry (`writeFailure`).
-  Four alerts still offer one there: that of an upload, since its Retry reads the document it replaces again, and those of a reply to a question, of a question back and of an approval beside a document's title.
-  After an upload in doubt a page reads the list of artifacts alone, not the issue: a failed read of the issue draws its error in place of the page, and the file on the upload line would go with it.
+  Some alerts still offer one there: that of an upload, since its Retry reads the document it replaces again, those of an unfollow and of an unsubscribe, which go by their row in Pending changes, and those of a reply to a question, of a question back and of an approval beside a document's title.
   The other alerts have words of their own, and go by the last answer and by whether the reader stopped the write.
   `useKeyedWrite` keeps one link from a failed press to its row in Pending changes: the id of the row.
   A Retry of the alert reads that row first: it waits for a send of the row that is out, sends the row again where its refusal retries under its key, and otherwise takes the row's place under a new key.
@@ -54,6 +53,8 @@ Each concern goes through one module (paths under `web/src/`):
 - The words of an unsubscribe: `features/issue/unsubscribe-words.ts`, since a person's unsubscribe is a request until the agent's own program reports it, and no page says "unsubscribed" before that report.
 
 - Refreshes: `api/event-refresh.ts` alone maps an event to the reads it can change, `eventRefreshTargets` for an event this build reads and `unknownEventTargets` for one it cannot; query keys are literal arrays reused for the same data, so a key prefix reaches every read of it.
+  The pages of an issue and of a project keep what they hold when a later read fails (`lib/failed-read.ts`), so a file on an upload line and the words typed beside it stay; an issue, or the item in its address, that Dispatch no longer finds takes the page away.
+  After an upload in doubt the page reads the list of artifacts alone, since only that list can show whether Dispatch has stored the file.
 
 - Live views: `api/live-socket.ts`, one socket whose subscriptions resume from the revisions that the page holds.
   A delivery view that got an error shows it until data arrives, and until then it subscribes without a resume: the server answers a resume with nothing where nothing changed.

@@ -1,12 +1,12 @@
 import { beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
-import { QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the pastes below carry a file, which user-event has no form for
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
-import { refusedBeforeKey } from "../../__tests__/refused-before-key";
+import { untilUploadRefused, uploadLostThenRefused } from "../../__tests__/refused-before-key";
 import { stopTheLateWrite, untilAttempted } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
@@ -825,33 +825,34 @@ test.each([
   }
 );
 
-test("an upload refused before its key was read, after a lost answer, says it may be stored and reads the artifacts again", async () => {
+const LIST = ["artifacts", "CORE-1"];
+const ONE_ARTIFACT = ["artifacts", "CORE-1", "notes-md"];
+const ISSUE = ["issue", "CORE-1"];
+
+function holdReads(client: QueryClient): void {
+  for (const key of [LIST, ONE_ARTIFACT, ISSUE]) client.setQueryData(key, {});
+}
+
+function readAgain(client: QueryClient): (readonly string[])[] {
+  return [LIST, ONE_ARTIFACT, ISSUE].filter((key) => client.getQueryState(key)?.isInvalidated);
+}
+
+test("an upload refused before its key was read, after a lost answer, says it may be stored and reads the list of artifacts alone", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
   const ownerArtifactText = spyOn(api, "ownerArtifactText").mockRejectedValue(
     new ApiError(404, { code: "ARTIFACT_NOT_FOUND", error: "artifact not found" })
   );
-  const uploadArtifact = spyOn(api, "uploadArtifact").mockImplementation(
-    (_owner, _input, bounds) => {
-      bounds?.sent?.({ method: "POST", path: "/api/v1/issues/CORE-1/artifacts" });
-      const made = uploadArtifact.mock.calls.length;
-      if (made > 2) return Promise.reject(new ApiError(409, CHANGED_UNDER_IT));
-      return Promise.reject(made > 1 ? refusedBeforeKey() : unreachable);
-    }
-  );
-
+  const uploadArtifact = uploadLostThenRefused("/api/v1/issues/CORE-1/artifacts");
   const view = renderHarness();
-  const invalidate = spyOn(view.queryClient, "invalidateQueries");
+  holdReads(view.queryClient);
 
   try {
     const file = new File(["content"], "notes.md", { type: "text/markdown" });
     await user.upload(screen.getByLabelText("Upload artifact"), [file]);
     await tick(0);
     await user.click(screen.getByRole("button", { name: "Upload" }));
-    await untilAttempted(uploadArtifact, 1);
-    await tick(1_000);
-    await untilAttempted(uploadArtifact, 2);
-    await tick(0);
+    await untilUploadRefused(uploadArtifact);
 
     const [first, second] = uploadArtifact.mock.calls;
     expect(second?.[2].key).toBe(first?.[2].key);
@@ -860,10 +861,9 @@ test("an upload refused before its key was read, after a lost answer, says it ma
         '"This attempt was forbidden". Pressing Upload again retries it. With a Retry, it can be ' +
         "stored twice."
     );
-    expect(invalidate.mock.calls.map(([filters]) => filters)).toEqual([
-      { exact: true, queryKey: ["artifacts", "CORE-1"] },
-    ]);
+    expect(readAgain(view.queryClient)).toEqual([LIST]);
 
+    uploadArtifact.mockRejectedValue(new ApiError(409, CHANGED_UNDER_IT));
     await user.click(screen.getByRole("button", { name: "Upload" }));
     await untilAttempted(uploadArtifact, 3);
     await tick(0);
@@ -873,7 +873,6 @@ test("an upload refused before its key was read, after a lost answer, says it ma
     );
   } finally {
     view.unmount();
-    invalidate.mockRestore();
     uploadArtifact.mockRestore();
     ownerArtifactText.mockRestore();
     realClock();
@@ -883,16 +882,9 @@ test("an upload refused before its key was read, after a lost answer, says it ma
 test("a draft's upload refused before its key was read, after a lost answer, says it may be stored, and so after a Retry", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
-  const uploadArtifact = spyOn(api, "uploadArtifact").mockImplementation(
-    (_owner, _input, bounds) => {
-      bounds?.sent?.({ method: "POST", path: "/api/v1/issues/CORE-1/artifacts" });
-      return Promise.reject(
-        uploadArtifact.mock.calls.length > 1 ? refusedBeforeKey() : unreachable
-      );
-    }
-  );
+  const uploadArtifact = uploadLostThenRefused("/api/v1/issues/CORE-1/artifacts");
   const view = renderWith(<DraftHarness />);
-  const invalidate = spyOn(view.queryClient, "invalidateQueries");
+  holdReads(view.queryClient);
   const doubt =
     'Dispatch has not confirmed the upload: it may have been stored. Dispatch\'s last answer: "This attempt was forbidden". With a Retry, it can be stored twice.';
   const said = () => screen.getByRole("alert").querySelector("p")?.textContent;
@@ -900,14 +892,9 @@ test("a draft's upload refused before its key was read, after a lost answer, say
   try {
     const chart = new File(["bytes"], "chart.png", { type: "image/png" });
     fireEvent.paste(screen.getByTestId("draft"), { clipboardData: { files: [chart] } });
-    await untilAttempted(uploadArtifact, 1);
-    await tick(1_000);
-    await untilAttempted(uploadArtifact, 2);
-    await tick(0);
+    await untilUploadRefused(uploadArtifact);
     expect(said()).toBe(doubt);
-    expect(invalidate.mock.calls.map(([filters]) => filters)).toEqual([
-      { exact: true, queryKey: ["artifacts", "CORE-1"] },
-    ]);
+    expect(readAgain(view.queryClient)).toEqual([LIST]);
 
     await user.click(screen.getByRole("button", { name: "Retry" }));
     await untilAttempted(uploadArtifact, 3);
@@ -915,7 +902,6 @@ test("a draft's upload refused before its key was read, after a lost answer, say
     expect(said()).toBe(doubt);
   } finally {
     view.unmount();
-    invalidate.mockRestore();
     uploadArtifact.mockRestore();
     realClock();
   }

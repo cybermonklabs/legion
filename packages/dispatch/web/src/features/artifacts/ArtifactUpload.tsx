@@ -133,18 +133,17 @@ export const UPLOAD_BASE_UNREADABLE_REFUSAL =
   "Could not read the document this upload would replace, so nothing was uploaded.";
 
 const UPLOAD_AGAIN_REFUSAL = "Upload the file again.";
-const PRESS_UPLOAD_AGAIN_REFUSAL = "Press Upload again.";
 const ANOTHER_UPLOAD_NOTE =
   "Uploading the file again is a new upload, which Dispatch may store a second time.";
 
 const NO_REASON_TEXT = "Dispatch gave no reason.";
 
-function namesTheVersionThatStands(error: ApiError): boolean {
+export function namesTheVersionThatStands(error: ApiError): boolean {
   const current = error.body.current;
   return typeof current === "object" && current !== null && "document" in current;
 }
 
-function uploadErrorMessage(error: unknown, uploadAgain = UPLOAD_AGAIN_REFUSAL): string {
+function uploadErrorMessage(error: unknown, uploadAgain: string): string {
   if (error instanceof UploadBaseUnreadableError) {
     const said = error.cause instanceof ApiError ? ` ${error.cause.message}` : "";
     return `${UPLOAD_BASE_UNREADABLE_REFUSAL}${said}`;
@@ -169,23 +168,26 @@ const UPLOAD_METHOD = "POST";
 export function uploadFailureNote(
   error: Error | null,
   words: {
-    readonly decided?: string;
-    readonly doubted?: { readonly again: string } | { readonly anew: string };
+    readonly again?: string;
+    readonly anew?: string;
     readonly name?: string;
   } = {}
 ): string {
-  const { decided, doubted, name } = words;
+  const { again, anew, name } = words;
   if (error === null || !endedWithoutVerdict(error)) {
-    const reason = uploadErrorMessage(error, decided);
+    const reason = uploadErrorMessage(
+      error,
+      again === undefined ? UPLOAD_AGAIN_REFUSAL : `Press ${again} again.`
+    );
     return name ? `${name}: ${reason}` : reason;
   }
   const { made, what } = STOPPED_UPLOAD_WORDS;
   return stoppedWriteNote(
     name ? `${what} of ${name}` : what,
     made,
-    doubted !== undefined && "anew" in doubted
-      ? doubted
-      : { ...doubted, method: UPLOAD_METHOD, stopped: error }
+    anew !== undefined
+      ? { anew, stopped: error }
+      : { ...(again === undefined ? {} : { again }), method: UPLOAD_METHOD, stopped: error }
   );
 }
 
@@ -432,7 +434,6 @@ export interface ArtifactUpload {
   dropTarget: ArtifactDropTarget;
   error: Error | null;
   fileInputRef: RefObject<HTMLInputElement | null>;
-  isError: boolean;
   isPending: boolean;
   madeUnanswered: string | null;
   openPicker(): void;
@@ -584,9 +585,8 @@ export function useArtifactUpload(
         receive(event.dataTransfer.files[0]);
       },
     },
-    error: upload.error,
+    error: passed ? null : upload.error,
     fileInputRef,
-    isError: upload.isError && !passed,
     isPending: upload.isPending,
     madeUnanswered:
       upload.unanswered === undefined
@@ -714,14 +714,14 @@ export function ArtifactUploadStatus({ upload }: { upload: ArtifactUpload }): Re
       </p>
     );
   }
-  if (upload.isError) {
+  if (upload.error !== null) {
     return (
       <p className={`w-full wrap-anywhere text-sm ${dangerText}`} role="alert">
         {uploadFailureNote(
           upload.error,
           staged
-            ? { decided: PRESS_UPLOAD_AGAIN_REFUSAL, doubted: { again: "Upload" } }
-            : { doubted: { anew: ANOTHER_UPLOAD_NOTE }, name: upload.refusedFile?.name }
+            ? { again: "Upload" }
+            : { anew: ANOTHER_UPLOAD_NOTE, name: upload.refusedFile?.name }
         )}
       </p>
     );
