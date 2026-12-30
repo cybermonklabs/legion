@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -131,6 +132,13 @@ func closeUnstoredPredicate(t *testing.T, database *store.Store, repo, sha, issu
 }
 
 func (rig closeRig) eachConfirmation(change func(n int)) {
+	rig.aroundEachConfirmation(func(n int) func() {
+		change(n)
+		return nil
+	})
+}
+
+func (rig closeRig) aroundEachConfirmation(change func(n int) (after func())) {
 	var mu sync.Mutex
 	n := 0
 	issue := rig.issue
@@ -142,8 +150,7 @@ func (rig closeRig) eachConfirmation(change func(n int)) {
 		n++
 		at := n
 		mu.Unlock()
-		change(at)
-		return nil
+		return change(at)
 	}
 }
 
@@ -302,7 +309,8 @@ func closeBranchFromAnswerRig(t *testing.T, _ closePath) closeRig {
 }
 
 type closeHeadMove struct {
-	armed, fired  atomic.Bool
+	armed         atomic.Bool
+	fired         atomic.Int32
 	first, second string
 	before, after func(string)
 }
@@ -335,7 +343,7 @@ func (m *closeHeadMove) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data p
 	if sha == "" || !m.armed.CompareAndSwap(true, false) {
 		return ctx
 	}
-	m.fired.Store(true)
+	m.fired.Add(1)
 	m.before(sha)
 	return context.WithValue(ctx, closeHeadMoveKey{}, sha)
 }
@@ -376,23 +384,31 @@ func closeOneSnapshotRig(t *testing.T, _ closePath) closeRig {
 		}
 	}
 	moving.after = move
-	rig.atFirstConfirmation(func() {
+	var armings atomic.Int32
+	rig.aroundEachConfirmation(func(int) func() {
+		armings.Add(1)
 		writeHead(t, rig.database, closeCheckRepo, 91, first, "open", "")
 		seedExec(t, rig.database, "leave the concurrent head unresolved", `
 			update pull_request_heads set attribution_complete = false, event_at = null where repo = $1 and number = 91
 		`, closeCheckRepo)
 		moving.armed.Store(true)
-	})
-	rig.check = func(t *testing.T, _ closePath, _ *httptest.ResponseRecorder) {
-		if !moving.fired.Load() {
-			t.Error("the move hook never fired: no statement of the close's confirmation read the excluded commits")
+		return func() {
+			moving.armed.Store(false)
+			if got := countRows(t, rig.database, `
+				select count(*) from pull_request_heads
+				where repo = $1 and number = 91 and head_sha in ($2, $3)
+					and state = 'open' and not attribution_complete and issue_key is null
+			`, closeCheckRepo, first, second); got != 1 {
+				t.Errorf("concurrent unresolved heads = %d, want one at one of the excluded commits", got)
+			}
+			seedExec(t, rig.database, "the concurrent head is gone before the next attempt reads", `
+				delete from pull_request_heads where repo = $1 and number = 91
+			`, closeCheckRepo)
 		}
-		if got := countRows(t, rig.database, `
-			select count(*) from pull_request_heads
-			where repo = $1 and number = 91 and head_sha in ($2, $3)
-				and state = 'open' and not attribution_complete and issue_key is null
-		`, closeCheckRepo, first, second); got != 1 {
-			t.Errorf("concurrent unresolved heads = %d, want one at one of the excluded commits", got)
+	})
+	rig.check = func(t *testing.T, path closePath, _ *httptest.ResponseRecorder) {
+		if fired, armed := moving.fired.Load(), armings.Load(); armed == 0 || fired != armed {
+			t.Errorf("the move hook fired in %d of the %s's %d confirmations, want each: a statement of each confirmation reads the excluded commits", fired, path, armed)
 		}
 	}
 	return rig
@@ -686,6 +702,30 @@ func (p closeParityRig) arm(t *testing.T, storeFails bool, want map[string]strin
 	return p.closeRig
 }
 
+func closePlacedThroughParent(t *testing.T, when string) closeParityRig {
+	t.Helper()
+	const (
+		ownHead     = "e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1"
+		ownMerge    = "e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2"
+		linkedHead  = "e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3"
+		linkedMerge = "e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4"
+	)
+	p := closeParity(t, func(issue string) string { return parityParentPull(91, closeParentHead, issue) },
+		map[string]bool{closeCheckRepo: true, closeTools: true}, closeBehind([2]string{"main", ownMerge}))
+	closeCheckDocument(t, p.handler, p.issue, ciCheckBlock("k1", ciCheckOrdinary+` ci_repo="`+closeTools+`"`)+"\n"+
+		ciCheckBlock("k2", ciCheckOrdinary+` when="`+when+`"`))
+	writeKnownMergeOnBase(t, p.database, closeCheckRepo, 12, ownHead, p.issue, "main", ownMerge)
+	writeKnownMergeOnBase(t, p.database, closeTools, 70, linkedHead, "", "main", linkedMerge)
+	linkPullRequests(t, p.handler, p.issue, "https://github.com/acme/tools/pull/70")
+	p.record(t, "k1", "pass", p.discovered, "-")
+	p.record(t, "k1", "pass", linkedHead, closeTools)
+	p.record(t, "k2", "pass", ownMerge, parityParentRepo)
+	if stands := checkOf(t, readResults(t, p.handler, p.issue), "k2").PassStands; stands.Answer == model.PassStandsYes {
+		t.Fatalf("from stored rows alone k2 stands %+v, want it placed in %s and not passing", stands, parityParentRepo)
+	}
+	return p
+}
+
 func closeStoredPlacementCases() []closeCase {
 	var cases []closeCase
 	for _, when := range []string{checkWhenAfterMerge, checkWhenDefaultBranch} {
@@ -698,29 +738,25 @@ func closeStoredPlacementCases() []closeCase {
 				name: when + "/" + strings.ReplaceAll(mode.name, " ", "_"),
 				want: byPath(closeChanged, closeChanged, dryRun),
 				build: func(t *testing.T, _ closePath) closeRig {
-					const (
-						ownHead     = "e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1"
-						ownMerge    = "e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2"
-						linkedHead  = "e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3"
-						linkedMerge = "e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4"
-					)
-					p := closeParity(t, func(issue string) string { return parityParentPull(91, closeParentHead, issue) },
-						map[string]bool{closeCheckRepo: true, closeTools: true}, closeBehind([2]string{"main", ownMerge}))
-					closeCheckDocument(t, p.handler, p.issue, ciCheckBlock("k1", ciCheckOrdinary+` ci_repo="`+closeTools+`"`)+"\n"+
-						ciCheckBlock("k2", ciCheckOrdinary+` when="`+when+`"`))
-					writeKnownMergeOnBase(t, p.database, closeCheckRepo, 12, ownHead, p.issue, "main", ownMerge)
-					writeKnownMergeOnBase(t, p.database, closeTools, 70, linkedHead, "", "main", linkedMerge)
-					linkPullRequests(t, p.handler, p.issue, "https://github.com/acme/tools/pull/70")
-					p.record(t, "k1", "pass", p.discovered, "-")
-					p.record(t, "k1", "pass", linkedHead, closeTools)
-					p.record(t, "k2", "pass", ownMerge, parityParentRepo)
-					if stands := checkOf(t, readResults(t, p.handler, p.issue), "k2").PassStands; stands.Answer == model.PassStandsYes {
-						t.Fatalf("from stored rows alone k2 stands %+v, want it placed in %s and not passing", stands, parityParentRepo)
-					}
+					p := closePlacedThroughParent(t, when)
 					return p.arm(t, mode.storeFails, map[string]string{"k1": model.PassStandsYes, "k2": model.PassStandsYes})
 				},
 			})
 		}
+		cases = append(cases, closeCase{
+			name: when + "/stored",
+			want: onEveryPath(closeTaken),
+			build: func(t *testing.T, _ closePath) closeRig {
+				p := closePlacedThroughParent(t, when)
+				p.armed.Store(true)
+				forgetCommitPullReads(t, p.served)
+				p.expect(t, map[string]string{"k1": model.PassStandsYes, "k2": model.PassStandsYes})
+				if got := countRows(t, p.database, `select count(*) from pull_request_heads where repo = $1 and number = 91`, parityParentRepo); got != 1 {
+					t.Fatalf("storage holds %d rows of %s#91, want the read to have stored it", got, parityParentRepo)
+				}
+				return p.closeRig
+			},
+		})
 	}
 	return cases
 }
@@ -1218,7 +1254,7 @@ func closeLinkedHeldRig(t *testing.T, _ closePath) closeRig {
 	return rig
 }
 
-func closeConsumedRefreshRig(when string) func(t *testing.T, path closePath) closeRig {
+func closeConsumedRefreshRig(when string, proposedRepository bool) func(t *testing.T, path closePath) closeRig {
 	return func(t *testing.T, path closePath) closeRig {
 		const (
 			integration = "integration/work"
@@ -1249,30 +1285,39 @@ func closeConsumedRefreshRig(when string) func(t *testing.T, path closePath) clo
 			`, closeCheckRepo)
 		}
 		unreadLanding()
+		if proposedRepository {
+			rig.fields = map[string]any{"repo": closeCheckRepo}
+		}
+		var raced atomic.Bool
 		rig.atFirstConfirmation(func() {
+			want := passed
 			if path == closeByDryRun {
-				return
+				want = ""
 			}
 			var commit string
 			if err := rig.database.Pool.QueryRow(t.Context(), `
 				select merge_commit_sha from pull_request_heads where repo = $1 and number = 5
 			`, closeCheckRepo).Scan(&commit); err != nil {
 				t.Error(err)
-			} else if commit != passed || github.pullReadsOf(5) == 0 {
-				t.Errorf("the close's read stored merge %q after %d detail reads, want %s from its own refresh", commit, github.pullReadsOf(5), passed)
+			} else if commit != want || github.pullReadsOf(5) == 0 {
+				t.Errorf("the %s's read left merge %q stored after %d detail reads, want %q from its own refresh", path, commit, github.pullReadsOf(5), want)
 			}
 			unreadLanding()
 			github.setPull(5, afterMergePull("", 5, landingHead, integration, "main", restored, "2026-11-21T12:00:00Z"), 0)
+			raced.Store(true)
 		})
 		rig.check = func(t *testing.T, path closePath, _ *httptest.ResponseRecorder) {
+			if proposedRepository && path == closeByStatusChange {
+				return
+			}
+			if !raced.Load() {
+				t.Errorf("the %s confirmed no read: the landing never changed after its refresh", path)
+			}
 			if path != closeByDryRun {
 				if stands := checkOf(t, readResults(t, rig.handler, rig.issue), "k9").PassStands; stands.Answer != "no" {
 					t.Errorf("fresh comparison stands %+v, want no at the restored landing", stands)
 				}
 				return
-			}
-			if github.pullReadsOf(5) == 0 {
-				t.Error("the dry run did not read pull request 5's merge from GitHub")
 			}
 			var commit string
 			var rule int
@@ -1539,26 +1584,36 @@ func closeCIFillRig(conclusion string) func(t *testing.T, path closePath) closeR
 	}
 }
 
-func closeParentDefaultBranchFillRig(t *testing.T, _ closePath) closeRig {
-	const (
-		ownHead     = "0d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d"
-		ownMerge    = "0d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d"
-		linkedHead  = "0d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d"
-		linkedMerge = "0d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d"
-		parentPass  = "0d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d"
-	)
-	p := closeParity(t, func(issue string) string { return parityParentPull(91, closeParentHead, issue) },
-		map[string]bool{closeCheckRepo: true, closeTools: true, parityParentRepo: true}, closeBehind([2]string{"main", ownMerge}))
-	closeCheckDocument(t, p.handler, p.issue, ciCheckBlock("k1", ciCheckOrdinary+` ci_repo="`+closeTools+`"`)+"\n"+
-		ciCheckBlock("k2", ciCheckOrdinary+` when="default_branch"`))
-	writeKnownMergeOnBase(t, p.database, closeCheckRepo, 12, ownHead, p.issue, "main", ownMerge)
-	writeKnownMergeOnBase(t, p.database, closeTools, 70, linkedHead, "", "main", linkedMerge)
-	linkPullRequests(t, p.handler, p.issue, "https://github.com/acme/tools/pull/70")
-	p.record(t, "k1", "pass", p.discovered, "-")
-	p.record(t, "k1", "pass", linkedHead, closeTools)
-	p.record(t, "k2", "pass", parentPass, parityParentRepo)
-	p.record(t, "k2", "pass", ownMerge, "-")
-	return p.arm(t, false, nil).readsRepositoryAtMostOnce(parityParentRepo)
+func closeParentDefaultBranchFillRig(yPasses bool) func(t *testing.T, path closePath) closeRig {
+	return func(t *testing.T, _ closePath) closeRig {
+		const (
+			ownHead     = "0d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d"
+			ownMerge    = "0d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d"
+			linkedHead  = "0d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d"
+			linkedMerge = "0d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d"
+			parentPass  = "0d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d"
+		)
+		repos := map[string]bool{closeCheckRepo: true, closeTools: true, parityParentRepo: yPasses}
+		p := closeParity(t, func(issue string) string { return parityParentPull(91, closeParentHead, issue) },
+			repos, closeBehind([2]string{"main", ownMerge}))
+		closeCheckDocument(t, p.handler, p.issue, ciCheckBlock("k1", ciCheckOrdinary+` ci_repo="`+closeTools+`"`)+"\n"+
+			ciCheckBlock("k2", ciCheckOrdinary+` when="default_branch"`))
+		writeKnownMergeOnBase(t, p.database, closeCheckRepo, 12, ownHead, p.issue, "main", ownMerge)
+		writeKnownMergeOnBase(t, p.database, closeTools, 70, linkedHead, "", "main", linkedMerge)
+		linkPullRequests(t, p.handler, p.issue, "https://github.com/acme/tools/pull/70")
+		p.record(t, "k1", "pass", p.discovered, "-")
+		p.record(t, "k1", "pass", linkedHead, closeTools)
+		p.record(t, "k2", "pass", parentPass, parityParentRepo)
+		if yPasses {
+			p.record(t, "k2", "pass", ownMerge, "-")
+			return p.arm(t, false, nil).readsRepositoryAtMostOnce(parityParentRepo)
+		}
+		p.record(t, "k2", "pass", ownMerge, parityParentRepo)
+		if stands := checkOf(t, readResults(t, p.handler, p.issue), "k2").PassStands; stands.Answer == model.PassStandsYes {
+			t.Fatalf("from stored rows alone k2 stands %+v, want its passes placed in %s and not passing", stands, parityParentRepo)
+		}
+		return p.arm(t, false, map[string]string{"k1": model.PassStandsYes, "k2": model.PassStandsYes})
+	}
 }
 
 func closeColdDefaultBranchRig(t *testing.T, _ closePath) closeRig {
@@ -1661,36 +1716,35 @@ func closeStoredLinkedRig(t *testing.T, _ closePath) closeRig {
 
 func closeLinkAddedRig(t *testing.T, path closePath) closeRig {
 	const (
-		parentHead  = "1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b"
-		parentMerge = "1b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b"
-		gadgetHead  = "1b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b"
-		gadgetMerge = "1b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b"
-		passed      = "1b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b"
-		linkedURL   = "https://github.com/acme/gadgets/pull/5"
+		ownHead   = "1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b"
+		ownMerge  = "1b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b"
+		openHead  = "1b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b"
+		linkedURL = "https://github.com/acme/gadgets/pull/5"
 	)
 	rig := closeCompareRig(t, map[string]bool{closeCheckRepo: true, closeGadgets: true}, closeBehind())
-	rig.open(t, "Another request links a merge that ends a check", ciCheckBlock("k1", ciCheckOrdinary+` when="default_branch" ci_repo="`+closeGadgets+`"`))
-	seedExec(t, rig.database, "the issue's only merged pull request is its fork parent's, read through the issue's repository", `
-		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, read_via,
-			merge_commit_sha, merged_at, attribution_rule, event_at, checked_at)
-		values ($1, 12, $2, 'legion/work', 'main', 'merged', $3, $4, $5, '2026-11-20T12:00:00Z', $6, now(), now())
-	`, parityParentRepo, parentHead, rig.issue, closeCheckRepo, parentMerge, delivery.AttributionRuleVersion)
-	writeKnownMergeOnBase(t, rig.database, closeGadgets, 5, gadgetHead, "", "main", gadgetMerge)
-	seedExec(t, rig.database, "the gadgets merge is read through the issue's repository, so linking it adds no head", `
-		update pull_request_heads set read_via = $1 where repo = $2 and number = 5
-	`, closeCheckRepo, closeGadgets)
-	rig.record(t, "k1", "pass", passed, closeGadgets)
-	writeBranchAnswer(t, rig.database, closeGadgets, "main", passed, true)
-	closeHolds(t, rig.database, closeGadgets, passed, gadgetMerge, false)
+	rig.open(t, "Another request links an open pull request a scoped check fails at", ciCheckBlock("k1", ciCheckOrdinary+` ci_repo="`+closeGadgets+`"`))
+	writeKnownMergeOnBase(t, rig.database, closeGadgets, 4, ownHead, rig.issue, "main", ownMerge)
+	writeHead(t, rig.database, closeGadgets, 5, openHead, "open", "")
+	rig.record(t, "k1", "pass", ownHead, closeGadgets)
+	rig.record(t, "k1", "fail", openHead, closeGadgets)
+	rig.expect(t, map[string]string{"k1": model.PassStandsYes})
+	if got := countRows(t, rig.database, `select count(*) from issue_external_links where issue_key = $1`, rig.issue); got != 0 {
+		t.Fatalf("the issue links %d pull requests before the close, want none", got)
+	}
 	var once sync.Once
 	issue := rig.issue
 	rig.beforeEachClose(path, func() {
 		once.Do(func() {
-			seedExec(t, rig.database, "another request links the gadgets merge", `
+			seedExec(t, rig.database, "another request links the open gadgets pull request", `
 				insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'github')
 			`, issue, linkedURL)
 		})
 	})
+	rig.check = func(t *testing.T, _ closePath, _ *httptest.ResponseRecorder) {
+		if stands := checkOf(t, readResults(t, rig.handler, rig.issue), "k1").PassStands; stands.Answer != "no" {
+			t.Errorf("fresh comparison after the link stands %+v, want no at the linked open head", stands)
+		}
+	}
 	return rig
 }
 
@@ -1801,32 +1855,38 @@ func closeMergeTimeMovesRig(passes bool) func(t *testing.T, path closePath) clos
 	}
 }
 
-func closeHeldLandingRig(t *testing.T, _ closePath) closeRig {
-	const (
-		integration = "integration/work"
-		side        = "2a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a"
-		landingHead = "2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a"
-		passed      = "2a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a"
-		newHead     = "2a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a"
-		newMerge    = "2a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
-	)
-	answer := fmt.Sprintf(`[{"number":6,"title":"An integration landing","body":"","html_url":"https://github.com/%s/pull/6",
-		"state":"closed","merged":true,"merged_at":"2026-11-22T12:00:00Z","merge_commit_sha":%q,"updated_at":"2026-11-22T12:00:00Z",
-		"head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}}}]`,
-		closeCheckRepo, newMerge, integration, newHead, closeCheckRepo, closeCheckRepo)
-	var armed atomic.Bool
-	rig := closeCompareRig(t, map[string]bool{closeCheckRepo: true},
-		closeBehind([2]string{newHead, side}, [2]string{landingHead, side}, [2]string{"main", newMerge}, [2]string{"main", passed}),
-		closeRouteAnswer(&armed, closeOlder, func() string { return answer }), closeCommitList)
-	rig.open(t, "A held answer seeds a newer landing", ciCheckBlock("k1", ciCheckOrdinary)+"\n"+ciCheckBlock("k9", `when="after_merge"`))
-	writeKnownMergeOnBase(t, rig.database, closeCheckRepo, 70, side, rig.issue, integration, side)
-	writeKnownBranchLanding(t, rig.database, 5, integration, "main", landingHead, passed)
-	closeCheckResult(t, rig.handler, rig.issue, "k1", "pass", side)
-	closeCheckResult(t, rig.handler, rig.issue, "k1", "fail", closeOlder)
-	closeCheckResult(t, rig.handler, rig.issue, "k9", "pass", newMerge)
-	armed.Store(true)
-	rig.finish = closeCheckArmOverlay(t, rig.handler, rig.database, rig.served, false, rig.issue, closeCheckRepo, closeOlder, 6)
-	return rig
+func closeHeldLandingRig(storedPasses bool) func(t *testing.T, path closePath) closeRig {
+	return func(t *testing.T, _ closePath) closeRig {
+		const (
+			integration = "integration/work"
+			side        = "2a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a"
+			landingHead = "2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a"
+			passed      = "2a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a"
+			newHead     = "2a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a"
+			newMerge    = "2a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+		)
+		answer := fmt.Sprintf(`[{"number":6,"title":"An integration landing","body":"","html_url":"https://github.com/%s/pull/6",
+			"state":"closed","merged":true,"merged_at":"2026-11-22T12:00:00Z","merge_commit_sha":%q,"updated_at":"2026-11-22T12:00:00Z",
+			"head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}}}]`,
+			closeCheckRepo, newMerge, integration, newHead, closeCheckRepo, closeCheckRepo)
+		var armed atomic.Bool
+		rig := closeCompareRig(t, map[string]bool{closeCheckRepo: true},
+			closeBehind([2]string{newHead, side}, [2]string{landingHead, side}, [2]string{"main", newMerge}, [2]string{"main", passed}),
+			closeRouteAnswer(&armed, closeOlder, func() string { return answer }), closeCommitList)
+		rig.open(t, "A held answer seeds a newer landing", ciCheckBlock("k1", ciCheckOrdinary)+"\n"+ciCheckBlock("k9", `when="after_merge"`))
+		writeKnownMergeOnBase(t, rig.database, closeCheckRepo, 70, side, rig.issue, integration, side)
+		writeKnownBranchLanding(t, rig.database, 5, integration, "main", landingHead, passed)
+		closeCheckResult(t, rig.handler, rig.issue, "k1", "pass", side)
+		closeCheckResult(t, rig.handler, rig.issue, "k1", "fail", closeOlder)
+		closeCheckResult(t, rig.handler, rig.issue, "k9", "pass", newMerge)
+		if storedPasses {
+			closeCheckResult(t, rig.handler, rig.issue, "k9", "pass", passed)
+			writeBranchAnswer(t, rig.database, closeCheckRepo, "main", passed, true)
+		}
+		armed.Store(true)
+		rig.finish = closeCheckArmOverlay(t, rig.handler, rig.database, rig.served, false, rig.issue, closeCheckRepo, closeOlder, 6)
+		return rig
+	}
 }
 
 func closeStoredCIRig(t *testing.T, _ closePath) closeRig {
@@ -1841,6 +1901,71 @@ func closeStoredCIRig(t *testing.T, _ closePath) closeRig {
 	return rig
 }
 
+func closeCIRefusalRig(otherRunFails bool) func(t *testing.T, path closePath) closeRig {
+	return func(t *testing.T, _ closePath) closeRig {
+		unreadHead, otherHead := fmt.Sprintf("%040d", 13), fmt.Sprintf("%040d", 14)
+		unread, other := newCheckRunsFake(), newCheckRunsFake()
+		unread.failWith(http.StatusBadGateway)
+		var records *listenerCIRig
+		if otherRunFails {
+			failed := completedRun(14, ciCheckRun, "failure")
+			other.set(otherHead, failed)
+			records = newListenerCIRig(t)
+			deliverListenerCIRuns(t, records, closeCheckRepo, 14, otherHead, []map[string]any{failed})
+		} else {
+			other.failWith(http.StatusBadGateway)
+		}
+		options, counter := resultsGitHubCountedOptions(t, map[string]bool{closeCheckRepo: true}, nil, "main", closeBehind(),
+			gitHubRoute{pattern: "GET /repos/{owner}/{repo}/commits/{sha}/check-runs", handler: func(w http.ResponseWriter, r *http.Request) {
+				switch r.PathValue("sha") {
+				case unreadHead:
+					unread.serve(w, r)
+				case otherHead:
+					other.serve(w, r)
+				default:
+					http.NotFound(w, r)
+				}
+			}})
+		options.stagedCI = true
+		if records != nil {
+			options.ciRecords = records.reader
+		}
+		rig := closeServedRig(t, options, func() int { return len(counter.Requests()) })
+		rig.open(t, "A CI check whose unpassed heads give it no common reason", ciCheckBlock("k1", ciCheckKept))
+		closeCheckStoredMerge(t, rig.database, rig.issue)
+		writePullRequestHeads(t, rig.database,
+			pullRequestHead{repo: closeCheckRepo, number: 13, state: "open", issue: rig.issue},
+			pullRequestHead{repo: closeCheckRepo, number: 14, state: "open", issue: rig.issue},
+		)
+		otherAnswer, otherReason := "unknown", model.PassStandsReasonReadFailed
+		if otherRunFails {
+			otherAnswer, otherReason = "no", "fail"
+		}
+		stands := checkOf(t, readResults(t, rig.handler, rig.issue), "k1").PassStands
+		if stands.Answer != otherAnswer || stands.Reason != "" || len(stands.Subjects) != 2 {
+			t.Fatalf("before the close k1 stands %+v, want %s with two subjects and no aggregate reason", stands, otherAnswer)
+		}
+		for _, want := range []struct{ head, answer, reason string }{
+			{unreadHead, "unknown", model.PassStandsReasonReadFailed},
+			{otherHead, otherAnswer, otherReason},
+		} {
+			if !slices.ContainsFunc(stands.Subjects, func(subject model.PassStandsSubject) bool {
+				return subject.Basis.Commit == want.head && subject.Answer == want.answer && subject.Reason == want.reason
+			}) {
+				t.Fatalf("before the close k1's subjects %+v do not include %s (%s, %s)", stands.Subjects, want.head, want.answer, want.reason)
+			}
+		}
+		if otherRunFails {
+			rig.check = func(t *testing.T, path closePath, answer *httptest.ResponseRecorder) {
+				if message := decodeBody[refusalAnswer](t, answer).Error; strings.Contains(message, "k1 (no,") {
+					t.Errorf("the %s's refusal %q gives k1 a reason its two subjects do not share", path, message)
+				}
+			}
+		}
+		return rig
+	}
+}
+
 func closeExcludedHeadRig(changed bool) func(t *testing.T, path closePath) closeRig {
 	return func(t *testing.T, _ closePath) closeRig {
 		rig, fake := closeDiscoveryRig(t, closeCheckRepo)
@@ -1853,12 +1978,23 @@ func closeExcludedHeadRig(changed bool) func(t *testing.T, path closePath) close
 		fake.answers(openPullAt(91, other))
 		forgetCommitPullReads(t, rig.served)
 		if changed {
-			rig.atFirstConfirmation(func() {
+			rig.aroundEachConfirmation(func(int) func() {
+				var issue *string
+				var complete bool
+				if err := rig.database.Pool.QueryRow(t.Context(), `
+					select issue_key, attribution_complete from pull_request_heads where repo = $1 and number = 91
+				`, closeCheckRepo).Scan(&issue, &complete); err != nil {
+					t.Errorf("read the excluded head before it turns unresolved: %v", err)
+					return nil
+				}
 				seedExec(t, rig.database, "the excluded head turns unresolved", `
 					update pull_request_heads set attribution_complete = false, issue_key = null where repo = $1 and number = 91
 				`, closeCheckRepo)
-				fake.answers(func(string, string) string { return "[]" })
-				forgetCommitPullReads(t, rig.served)
+				return func() {
+					seedExec(t, rig.database, "the excluded head is resolved again before the next attempt reads", `
+						update pull_request_heads set attribution_complete = $1, issue_key = $2 where repo = $3 and number = 91
+					`, complete, issue, closeCheckRepo)
+				}
 			})
 		}
 		return rig

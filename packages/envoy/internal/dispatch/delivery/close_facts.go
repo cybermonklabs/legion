@@ -3,6 +3,7 @@ package delivery
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -47,13 +48,20 @@ type CloseBasisEdit struct {
 
 // CloseFactQueries names the stored facts a close's decision reads besides the issue's
 // repository, heads, merges and linked merges, which every read takes, and the edit whose
-// proposed view the same statement reads.
+// proposed view the same statement reads. The statement walks Landings: from each landing whose
+// head storage holds, or Held names, as holding the key's merge commit, it reads the landings of
+// that landing's base branch and merge commit too, to Depth landing sets deep, the empty ones
+// included. Commits are the result commits whose ancestry of each candidate merge commit (an own
+// merge's, a linked merge's or a walked landing's) the statement reads.
 type CloseFactQueries struct {
 	Heads    []CloseHeadQuery
 	Branches []CloseBranchQuery
 	Landings []CloseLandingQuery
 	Merged   []CloseMergedQuery
 	Holds    []CloseHoldQuery
+	Held     []CloseHoldQuery
+	Commits  []string
+	Depth    int
 	Edit     *CloseBasisEdit
 }
 
@@ -89,24 +97,30 @@ type CloseMergeFacts struct {
 	Pulls  []MergedPullRequest `json:"pulls"`
 }
 
-// CloseHoldFact is one stored answer of whether Commit's history holds Merge (commit_holds).
+// CloseHoldFact is one answer of whether Commit's history holds Merge that a close's statement
+// looked up in commit_holds. Holds is nil where storage holds no answer.
 type CloseHoldFact struct {
 	Repo   string `json:"repo"`
 	Commit string `json:"commit_sha"`
 	Merge  string `json:"merge_sha"`
-	Holds  bool   `json:"holds"`
+	Holds  *bool  `json:"holds"`
 }
 
-// Answer returns the stored answer as a HoldAnswer.
-func (fact CloseHoldFact) Answer() HoldAnswer {
-	return holdAnswerOf(fact.Holds)
+// Answer returns the stored answer as a HoldAnswer, and false where storage holds none.
+func (fact CloseHoldFact) Answer() (HoldAnswer, bool) {
+	if fact.Holds == nil {
+		return HoldUnknown, false
+	}
+	return holdAnswerOf(*fact.Holds), true
 }
 
 // CloseFacts holds one view of a close's stored facts, read from one statement snapshot.
 // RepoTooDeep reports that the issue's parent chain passes its repository bound, so Repo is no
-// repository the issue resolves to. Merged holds the merged row of each CloseFactQueries.Merged
-// key that storage holds, and Holds each stored ancestry answer that a CloseFactQueries.Holds key
-// names or that a landing of a CloseFactQueries.Landings key with a merge commit asks of its head.
+// repository the issue resolves to. Landings holds each landing set the walk of
+// CloseFactQueries.Landings reads. Merged holds the merged row of each CloseFactQueries.Merged
+// key that storage holds. Holds holds each ancestry pair the statement looked up: each
+// CloseFactQueries.Holds key, each landing head of a walked landing set with a merge commit, and
+// each result commit of CloseFactQueries.Commits against each candidate merge commit.
 type CloseFacts struct {
 	Repo        *string
 	RepoTooDeep bool
@@ -134,16 +148,20 @@ type CloseSnapshot struct {
 // edit of a closing write proposes. The proposed repository starts from the issue's proposed
 // repository and parent and walks the stored rows of its ancestors, so a proposed parent whose
 // chain returns to the issue reads the issue's stored parent there; every other fact of the
-// proposed view is the stored view's. The ancestry of each landing of a landing key with a merge
-// commit is read with the landing, so a landing stored after the keys were chosen is answered in
-// the same snapshot. answers is laid on the stored rows as a writer reads the rows its own read
-// stored (HeadAnswers): a dry run passes the answers its read would have stored as a writer, and
-// a close passes none.
+// proposed view is the stored view's, and its Holds add the ancestry of each result commit of
+// queries.Commits against each merge commit of its own linked merges. The landings a walked
+// landing set leads to, the ancestry of each landing of a walked set with a merge commit and the
+// ancestry of each result commit of queries.Commits against each candidate merge commit are read
+// with it, so a landing stored after the keys were chosen is answered in the same snapshot, and a
+// looked-up pair storage holds no answer for comes back answered as absent. answers is laid on
+// the stored rows as a writer reads the rows its own read stored (HeadAnswers): a dry run passes
+// the answers its read would have stored as a writer, and a close passes none.
 func ReadCloseFacts(ctx context.Context, q store.Queryer, issue string, queries CloseFactQueries, answers HeadAnswers) (CloseSnapshot, error) {
 	keys := closeKeysOf(queries)
 	args := []any{issue, keys.headRepos, keys.headCommits, keys.branchRepos, keys.branches, keys.branchCommits,
 		keys.landingRepos, keys.landingBranches, keys.landingMerges, keys.mergedRepos, keys.mergedNumbers,
-		keys.holdRepos, keys.holdCommits, keys.holdMerges}
+		keys.holdRepos, keys.holdCommits, keys.holdMerges, keys.heldRepos, keys.heldCommits, keys.heldMerges,
+		keys.commits, int32(queries.Depth)}
 	if queries.Edit != nil {
 		links := []string{}
 		if queries.Edit.Links != nil {
@@ -197,7 +215,7 @@ func ReadCloseFacts(ctx context.Context, q store.Queryer, issue string, queries 
 		snapshot.Proposed.Merges = snapshot.Stored.Merges
 		snapshot.Proposed.Landings = snapshot.Stored.Landings
 		snapshot.Proposed.Merged = snapshot.Stored.Merged
-		snapshot.Proposed.Holds = snapshot.Stored.Holds
+		snapshot.Proposed.Holds = slices.Concat(snapshot.Stored.Holds, snapshot.Proposed.Holds)
 	}
 	return snapshot, nil
 }
@@ -209,6 +227,8 @@ type closeKeys struct {
 	mergedRepos                                  []string
 	mergedNumbers                                []int32
 	holdRepos, holdCommits, holdMerges           []string
+	heldRepos, heldCommits, heldMerges           []string
+	commits                                      []string
 }
 
 func closeKeysOf(queries CloseFactQueries) closeKeys {
@@ -219,8 +239,16 @@ func closeKeysOf(queries CloseFactQueries) closeKeys {
 		landingRepos:  make([]string, 0, len(queries.Landings)), landingBranches: make([]string, 0, len(queries.Landings)),
 		landingMerges: make([]string, 0, len(queries.Landings)),
 		mergedRepos:   make([]string, 0, len(queries.Merged)), mergedNumbers: make([]int32, 0, len(queries.Merged)),
-		holdRepos: make([]string, 0, len(queries.Holds)), holdCommits: make([]string, 0, len(queries.Holds)),
-		holdMerges: make([]string, 0, len(queries.Holds)),
+		commits: make([]string, 0, len(queries.Commits)),
+	}
+	keys.holdRepos, keys.holdCommits, keys.holdMerges = closeHoldKeysOf(queries.Holds)
+	keys.heldRepos, keys.heldCommits, keys.heldMerges = closeHoldKeysOf(queries.Held)
+	commits := make(map[string]bool, len(queries.Commits))
+	for _, commit := range queries.Commits {
+		if !commits[commit] {
+			commits[commit] = true
+			keys.commits = append(keys.commits, commit)
+		}
 	}
 	heads := make(map[CloseHeadQuery]bool, len(queries.Heads))
 	for _, key := range queries.Heads {
@@ -254,15 +282,20 @@ func closeKeysOf(queries CloseFactQueries) closeKeys {
 			keys.mergedRepos, keys.mergedNumbers = append(keys.mergedRepos, key.Repo), append(keys.mergedNumbers, int32(key.Number))
 		}
 	}
-	holds := make(map[CloseHoldQuery]bool, len(queries.Holds))
-	for _, key := range queries.Holds {
+	return keys
+}
+
+func closeHoldKeysOf(queries []CloseHoldQuery) (repos, commits, merges []string) {
+	repos, commits, merges = make([]string, 0, len(queries)), make([]string, 0, len(queries)), make([]string, 0, len(queries))
+	held := make(map[CloseHoldQuery]bool, len(queries))
+	for _, key := range queries {
 		key.Repo = strings.ToLower(key.Repo)
-		if !holds[key] {
-			holds[key] = true
-			keys.holdRepos, keys.holdCommits, keys.holdMerges = append(keys.holdRepos, key.Repo), append(keys.holdCommits, key.Commit), append(keys.holdMerges, key.Merge)
+		if !held[key] {
+			held[key] = true
+			repos, commits, merges = append(repos, key.Repo), append(commits, key.Commit), append(merges, key.Merge)
 		}
 	}
-	return keys
+	return repos, commits, merges
 }
 
 const closeHeadsCTE = `close_heads ("Repo", "Number", "HeadSHA", "HeadRef", "BaseRef", "MergeCommitSHA", "Open", "CheckedAt", "EventAt",
@@ -308,29 +341,57 @@ var closeFactsStoredTail = `,
 			select key.repo, key.branch, key.commit, stored.on_branch, stored.checked_at
 			from unnest($4::text[], $5::text[], $6::text[]) key(repo, branch, commit)
 			left join branch_commits stored on stored.repo = lower(key.repo) and stored.branch = key.branch and stored.sha = key.commit
+		), close_walk (repo, branch, merge, depth) as (
+			select key.repo, key.branch, key.merge, 1
+			from unnest($7::text[], $8::text[], $9::text[]) key(repo, branch, merge)
+			union
+			select walk.repo, h.base_ref, coalesce(h.merge_commit_sha, ''), walk.depth + 1
+			from close_walk walk
+			join pull_request_heads h on lower(h.repo) = walk.repo and h.head_ref = walk.branch and h.state = 'merged'
+			left join commit_holds stored on stored.repo = walk.repo and stored.commit_sha = h.head_sha and stored.merge_sha = walk.merge
+			left join unnest($15::text[], $16::text[], $17::text[]) held(repo, commit, merge)
+				on held.repo = walk.repo and held.commit = h.head_sha and held.merge = walk.merge
+			where walk.depth < $19::int and walk.merge <> '' and coalesce(h.base_ref, '') <> ''
+				and (stored.holds or held.commit is not null)
+		), close_walked as (
+			select distinct repo, branch, merge from close_walk
+		), close_landed as (
+			select walk.repo, walk.merge, h.head_sha, coalesce(h.merge_commit_sha, '') as landed
+			from close_walked walk
+			join pull_request_heads h on lower(h.repo) = walk.repo and h.head_ref = walk.branch and h.state = 'merged'
 		), close_landings as (
 			select key.repo, key.branch, coalesce(jsonb_agg(jsonb_build_object(
 				'Repo', h.repo, 'Number', h.number, 'BaseRef', h.base_ref, 'HeadSHA', h.head_sha,
 				'MergeCommitSHA', h.merge_commit_sha, 'MergedAt', h.merged_at, 'AttributionRule', h.attribution_rule)
 				order by h.merged_at desc nulls last, h.number desc, h.repo) filter (where h.repo is not null), '[]'::jsonb) as pulls
-			from (select distinct landing.repo, landing.branch from unnest($7::text[], $8::text[]) landing(repo, branch)) key
-			left join pull_request_heads h on lower(h.repo) = lower(key.repo) and h.head_ref = key.branch and h.state = 'merged'
+			from (select distinct repo, branch from close_walked) key
+			left join pull_request_heads h on lower(h.repo) = key.repo and h.head_ref = key.branch and h.state = 'merged'
 			group by key.repo, key.branch
 		), close_merged as (
 			select h.repo, h.number, h.base_ref, h.head_sha, h.merge_commit_sha, h.merged_at, h.attribution_rule
 			from unnest($10::text[], $11::int[]) key(repo, number)
 			join pull_request_heads h on lower(h.repo) = lower(key.repo) and h.number = key.number and h.state = 'merged'
+		), close_candidates as (
+			select lower(own.repo) as repo, own.merge_commit_sha as merge from close_own own
+			union
+			select lower(element.pull->>'Repo'), element.pull->>'MergeCommitSHA'
+			from close_linked linked cross join lateral jsonb_array_elements(linked.pulls) element(pull)
+			union
+			select repo, landed from close_landed
 		), close_holds as (
-			select stored.repo, stored.commit_sha, stored.merge_sha, stored.holds
-			from commit_holds stored
-			join (
-				select key.repo, key.commit, key.merge from unnest($12::text[], $13::text[], $14::text[]) key(repo, commit, merge)
+			select wanted.repo, wanted.commit_sha, wanted.merge_sha, stored.holds
+			from (
+				select key.repo, key.commit as commit_sha, key.merge as merge_sha
+				from unnest($12::text[], $13::text[], $14::text[]) key(repo, commit, merge)
 				union
-				select key.repo, h.head_sha, key.merge
-				from unnest($7::text[], $8::text[], $9::text[]) key(repo, branch, merge)
-				join pull_request_heads h on lower(h.repo) = lower(key.repo) and h.head_ref = key.branch and h.state = 'merged'
-				where key.merge <> ''
-			) wanted on stored.repo = wanted.repo and stored.commit_sha = wanted.commit and stored.merge_sha = wanted.merge
+				select landed.repo, landed.head_sha, landed.merge from close_landed landed where landed.merge <> ''
+				union
+				select candidate.repo, result.commit, candidate.merge
+				from close_candidates candidate cross join unnest($18::text[]) result(commit)
+				where coalesce(candidate.merge, '') <> '' and result.commit <> candidate.merge
+			) wanted
+			left join commit_holds stored
+				on stored.repo = wanted.repo and stored.commit_sha = wanted.commit_sha and stored.merge_sha = wanted.merge_sha
 		)
 		select false, ` + refs.IssueRepoResolved + `, ` + refs.IssueRepoTooDeep + `,
 			` + closeHeadsJSON + `,
@@ -349,30 +410,42 @@ var closeFactsStoredTail = `,
 
 var closeFactsProposedHead = `with recursive projected as (
 			select key, project_key, priority,
-				case when $15::boolean then $16::text else repo end as repo,
-				case when $17::boolean then $18::text else parent_key end as parent_key
+				case when $20::boolean then $21::text else repo end as repo,
+				case when $22::boolean then $23::text else parent_key end as parent_key
 			from issues where key = $1
 		), ` + refs.IssueChainTerm("proposed_chain", "projected i") + `,
 		` + refs.IssueRepoTermsOn("proposed_chain") + `,
-		` + linkedPullsTerm(storedIssueLinkURLs+` and not $19::boolean
+		` + linkedPullsTerm(storedIssueLinkURLs+` and not $24::boolean
 			union all
-			select unnest($20::text[]) where $19::boolean`,
+			select unnest($25::text[]) where $24::boolean`,
 	"join projected i on i.key = $1 "+refs.IssueRepoJoin, "not "+attributionHeld("link.repo")) + `,
 		`
 
 var closeFactsProposedTail = `,
 		` + closeHeadsCTE + headsAttributedQuery + `
-		), ` + closeLinkedCTE + `
+		), ` + closeLinkedCTE + `,
+		close_holds as (
+			select wanted.repo, wanted.commit_sha, wanted.merge_sha, stored.holds
+			from (
+				select distinct lower(element.pull->>'Repo') as repo, result.commit as commit_sha, element.pull->>'MergeCommitSHA' as merge_sha
+				from close_linked linked cross join lateral jsonb_array_elements(linked.pulls) element(pull)
+				cross join unnest($18::text[]) result(commit)
+				where coalesce(element.pull->>'MergeCommitSHA', '') <> '' and result.commit <> element.pull->>'MergeCommitSHA'
+			) wanted
+			left join commit_holds stored
+				on stored.repo = wanted.repo and stored.commit_sha = wanted.commit_sha and stored.merge_sha = wanted.merge_sha
+		)
 		select true, ` + refs.IssueRepoResolved + `, ` + refs.IssueRepoTooDeep + `,
 			` + closeHeadsJSON + `,
 			'[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
 			` + closeLinkedJSON + `,
-			'[]'::jsonb, '[]'::jsonb, '[]'::jsonb
+			'[]'::jsonb, '[]'::jsonb,
+			coalesce((select jsonb_agg(to_jsonb(held)) from close_holds held), '[]'::jsonb)
 		from projected i ` + refs.IssueRepoJoin
 
 var (
-	closeFactsStoredAnswers   = answeredHeadsRelation(15, "")
-	closeFactsProposedAnswers = answeredHeadsRelation(21, "")
+	closeFactsStoredAnswers   = answeredHeadsRelation(20, "")
+	closeFactsProposedAnswers = answeredHeadsRelation(26, "")
 
 	closeFactsStoredQuery               = closeFactsStoredHead + storedHeadsRelation + closeFactsStoredTail
 	closeFactsWithProposedQuery         = "(" + closeFactsStoredQuery + ")\nunion all\n(" + closeFactsProposedHead + storedHeadsRelation + closeFactsProposedTail + ")"

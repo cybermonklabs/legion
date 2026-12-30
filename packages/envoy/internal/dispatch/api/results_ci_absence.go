@@ -272,8 +272,8 @@ func bridgeCIAnswer(ctx context.Context, pool *store.Pool, bucket headCIRecords,
 	return answer, err
 }
 
-func (s *server) bridgeCIHeads(ctx context.Context, issue string, reader *comparisonReader) (map[ciHeadKey]checkStateHead, error) {
-	attributed, err := reader.attributedHeads(ctx, issue)
+func (s *server) bridgeCIHeads(ctx context.Context, attribution ciAttribution) (map[ciHeadKey]checkStateHead, error) {
+	attributed, err := attribution(ctx)
 	if err != nil {
 		return nil, err
 	}
