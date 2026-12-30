@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/errorlines"
 )
 
 const bodyDrainLimit = time.Minute
@@ -50,7 +49,7 @@ func (s *server) drainBeforeAnswer(route core.ApiRoute, handler http.HandlerFunc
 			tooLarge:       tooLarge,
 			askedContinue:  expectsContinue(r),
 			readFor:        s.readFor,
-			logger:         errorlines.Logger(r.Context(), s.Deps.ErrorLines),
+			logger:         core.RequestErrorLines(r),
 		}, r)
 	}
 }

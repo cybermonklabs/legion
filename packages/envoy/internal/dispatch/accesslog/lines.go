@@ -1,9 +1,9 @@
 package accesslog
 
 import (
+	"context"
 	"io"
 	"log/slog"
-	"slices"
 	"sync"
 	"time"
 
@@ -13,13 +13,21 @@ import (
 // LinesMetric counts each line offered to Lines by kind and outcome.
 const LinesMetric = "envoy_dispatch_access_lines_total"
 
+// LineKind is what a line offered to Lines reports.
+type LineKind uint8
+
 const (
 	// RequestLine is a request's access-log line.
-	RequestLine = "request"
+	RequestLine LineKind = iota
 	// ErrorLine is an ERROR line on a request's 500 path.
-	ErrorLine = "error"
+	ErrorLine
 	// SearchWriteLine is the line of one item of a committed searchable write.
-	SearchWriteLine = "search_write"
+	SearchWriteLine
+)
+
+var lineKinds = [...]string{RequestLine: "request", ErrorLine: "error", SearchWriteLine: "search_write"}
+
+const (
 	// LineWritten is a line the output took whole.
 	LineWritten = "written"
 	// LineDropped is a line offered while the queue was full or closed.
@@ -30,14 +38,12 @@ const (
 	LineAbandoned = "abandoned"
 )
 
-var lineKinds = [...]string{RequestLine, ErrorLine, SearchWriteLine}
-
-var lineLabels = func() map[string]map[string][][2]string {
-	labels := make(map[string]map[string][][2]string, len(lineKinds))
-	for _, kind := range lineKinds {
-		labels[kind] = make(map[string][][2]string, 4)
+var lineLabels = func() [len(lineKinds)]map[string][][2]string {
+	var labels [len(lineKinds)]map[string][][2]string
+	for index, kind := range lineKinds {
+		labels[index] = make(map[string][][2]string, 4)
 		for _, outcome := range []string{LineWritten, LineDropped, LineFailed, LineAbandoned} {
-			labels[kind][outcome] = [][2]string{{"kind", kind}, {"outcome", outcome}}
+			labels[index][outcome] = [][2]string{{"kind", kind}, {"outcome", outcome}}
 		}
 	}
 	return labels
@@ -49,8 +55,10 @@ const droppedMessage = "dispatch: access lines dropped"
 
 type slot struct {
 	line []byte
-	kind string
+	kind LineKind
 }
+
+type lineCounts [len(lineKinds)]int64
 
 // Lines moves the lines of every kind through one FIFO bounded in lines and bytes.
 // Offering a line never waits for the output, and each offered line has exactly one outcome.
@@ -69,7 +77,7 @@ type Lines struct {
 	free     []*slot
 	inflight *slot
 	closed   bool
-	dropped  [len(lineKinds)]int64
+	dropped  lineCounts
 
 	wake      chan struct{}
 	stopped   chan struct{}
@@ -96,12 +104,12 @@ func NewLines(out io.Writer, registry *metrics.Registry, maxLines, maxBytes int)
 	return l
 }
 
-// Writer queues lines of kind, which is RequestLine, ErrorLine or SearchWriteLine, on the shared FIFO.
-func (l *Lines) Writer(kind string) io.Writer { return lineWriter{lines: l, kind: kind} }
+// Writer queues lines of kind on the shared FIFO.
+func (l *Lines) Writer(kind LineKind) io.Writer { return lineWriter{lines: l, kind: kind} }
 
 type lineWriter struct {
 	lines *Lines
-	kind  string
+	kind  LineKind
 }
 
 func (w lineWriter) Write(line []byte) (int, error) {
@@ -110,7 +118,7 @@ func (w lineWriter) Write(line []byte) (int, error) {
 	if l.closed || l.count >= l.maxLines || l.bytes+len(line) > l.maxBytes {
 		l.add(w.kind, LineDropped, 1)
 		if !l.closed {
-			l.dropped[slices.Index(lineKinds[:], w.kind)]++
+			l.dropped[w.kind]++
 		}
 		l.mu.Unlock()
 		l.signal()
@@ -151,28 +159,33 @@ func (l *Lines) push(s *slot) {
 
 func (l *Lines) run() {
 	defer close(l.stopped)
-	warnings := slog.New(slog.NewTextHandler(l.out, nil))
+	warnings := slog.NewTextHandler(l.out, nil)
+	warned := false
 	for {
 		l.mu.Lock()
-		if dropped := l.dropped; dropped != [len(lineKinds)]int64{} {
-			l.dropped = [len(lineKinds)]int64{}
+		if l.dropped != (lineCounts{}) && !warned {
+			dropped := l.dropped
+			l.dropped = lineCounts{}
 			l.mu.Unlock()
-			counts := make([]any, 0, 2*len(lineKinds))
-			for index, kind := range lineKinds {
-				counts = append(counts, kind, dropped[index])
+			if warnings.Handle(context.Background(), droppedWarning(dropped)) != nil {
+				l.keepDropped(dropped)
 			}
-			warnings.Warn(droppedMessage, counts...)
+			warned = true
 			continue
 		}
 		if l.count == 0 {
-			done := l.closed
+			done, owed := l.closed, l.dropped != (lineCounts{})
 			l.mu.Unlock()
-			if done {
+			if done && !owed {
 				return
 			}
-			<-l.wake
+			if !done {
+				<-l.wake
+			}
+			warned = false
 			continue
 		}
+		warned = false
 		s := l.ring[l.head]
 		l.ring[l.head] = nil
 		l.head = (l.head + 1) % len(l.ring)
@@ -191,6 +204,25 @@ func (l *Lines) run() {
 		}
 		l.free = append(l.free, s)
 		l.mu.Unlock()
+	}
+}
+
+func droppedWarning(dropped lineCounts) slog.Record {
+	record := slog.NewRecord(time.Now(), slog.LevelWarn, droppedMessage, 0)
+	for index, kind := range lineKinds {
+		record.AddAttrs(slog.Int64(kind, dropped[index]))
+	}
+	return record
+}
+
+func (l *Lines) keepDropped(dropped lineCounts) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.closed {
+		return
+	}
+	for index, count := range dropped {
+		l.dropped[index] += count
 	}
 }
 
@@ -238,6 +270,6 @@ func (l *Lines) abandon() int {
 	return abandoned
 }
 
-func (l *Lines) add(kind, outcome string, n int64) {
+func (l *Lines) add(kind LineKind, outcome string, n int64) {
 	l.outcomes.Add(n, lineLabels[kind][outcome]...)
 }

@@ -5,6 +5,7 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 
 	"net/http"
 	"net/url"
@@ -1051,7 +1052,7 @@ func RelaySubscriptionHeadForTest(v *RelaySubscription) int64 { return v.Head }
 type RelayedEventForTest = RelayedEvent
 
 func RenderCodeForTest(version ApiVersion, code apicode.Code, callStatus int) (string, int) {
-	return RenderCode(nil, version, code, callStatus)
+	return RenderCode(slog.Default(), version, code, callStatus)
 }
 
 var ReplayKeptMembersForTest = replayKeptMembers

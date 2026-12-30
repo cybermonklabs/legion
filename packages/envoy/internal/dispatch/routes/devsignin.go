@@ -75,7 +75,7 @@ func (r *router) authDevSignIn(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	if err := r.ctx.People.Record(req.Context(), email); err != nil {
-		errorlines.Logger(req.Context(), r.ctx.apiDeps.ErrorLines).Error("dispatch: dev sign-in could not record the person", "email", email, "error", err)
+		errorlines.Logger(req.Context(), nil).Error("dispatch: dev sign-in could not record the person", "email", email, "error", err)
 		writeCodeError(w, http.StatusInternalServerError, "record person", codeSigninRecordFailed)
 		return
 	}

@@ -3,6 +3,7 @@
 package pmdoc
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,6 +27,21 @@ func createsStaged() bool { return createStaged.Load() }
 func CreateStagedForTest() (restore func()) {
 	previous := createStaged.Swap(true)
 	return func() { createStaged.Store(previous) }
+}
+
+var panicText atomic.Pointer[string]
+
+func panicOnText(source []byte) {
+	if text := panicText.Load(); text != nil && bytes.Contains(source, []byte(*text)) {
+		panic("a test panics on the text " + *text)
+	}
+}
+
+// PanicOnTextForTest makes each read of a markdown text that holds text panic, until restore is
+// called.
+func PanicOnTextForTest(text string) (restore func()) {
+	previous := panicText.Swap(&text)
+	return func() { panicText.Store(previous) }
 }
 
 // ForgetDisplayTreesForTest empties this process's cache of display trees (displayCache), so the

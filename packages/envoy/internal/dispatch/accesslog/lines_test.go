@@ -583,34 +583,51 @@ func TestLinesWritesTheDropWarningBeforeAnyQueuedLine(t *testing.T) {
 	if !strings.Contains(warn, `level=WARN msg="dispatch: access lines dropped" request=1 error=0 search_write=0`+"\n") {
 		t.Fatalf("the next warning = %q, want only drops since the first warning", warn)
 	}
-	release <- struct{}{}
-	var queued []string
-	queued = append(queued, testwait.Receive(t, "third", entered))
-	release <- struct{}{}
-	queued = append(queued, testwait.Receive(t, "fourth", entered))
+	_, _ = io.WriteString(requests, "dropped while the warning is written\n")
+	for _, want := range []string{"third\n", `level=WARN msg="dispatch: access lines dropped" request=1 error=0 search_write=0` + "\n", "fourth\n"} {
+		release <- struct{}{}
+		if got := testwait.Receive(t, "the next line", entered); !strings.HasSuffix(got, want) {
+			t.Fatalf("the next line = %q, want %q: one queued line goes between two warnings", got, want)
+		}
+	}
 	release <- struct{}{}
 	lines.Close(time.Second)
-	if !slices.Equal(queued, []string{"third\n", "fourth\n"}) {
-		t.Fatalf("the remaining queue = %q", queued)
-	}
 	lineSamples(t, registry, map[string]int{
 		`{kind="request",outcome="written"}`: 2,
 		`{kind="error",outcome="written"}`:   2,
-		`{kind="request",outcome="dropped"}`: 2,
+		`{kind="request",outcome="dropped"}`: 3,
 		`{kind="error",outcome="dropped"}`:   2,
 
 		`{kind="search_write",outcome="dropped"}`: 3,
 	})
 }
 
-func TestTheErrorWriterKeepsTheDefaultLoggersTextForm(t *testing.T) {
-	rig := newLinesRig(t, false, 8, 4096)
-	logger := slog.New(slog.NewTextHandler(rig.lines.Writer(ErrorLine), nil))
-	logger.Error("dispatch: failure", "error", "a quoted value", "n", 3)
-	rig.close(t)
-	got := rig.output.got()
-	if len(got) != 1 || !strings.Contains(got[0], ` level=ERROR msg="dispatch: failure" error="a quoted value" n=3`+"\n") {
-		t.Fatalf("the ERROR output = %q, want one unchanged text line", got)
+func TestLinesReportsAgainTheDropsOfAWarningTheOutputRefused(t *testing.T) {
+	entered, release := make(chan string, 8), make(chan error, 8)
+	lines := NewLines(writerFunc(func(p []byte) (int, error) {
+		entered <- string(p)
+		if err := <-release; err != nil {
+			return 0, err
+		}
+		return len(p), nil
+	}), nil, 1, 4096)
+	t.Cleanup(func() {
+		close(release)
+		lines.Close(time.Second)
+	})
+	requests := lines.Writer(RequestLine)
+	_, _ = io.WriteString(requests, "first\n")
+	testwait.Receive(t, "the first line to block", entered)
+	_, _ = io.WriteString(requests, "second\n")
+	_, _ = io.WriteString(requests, "dropped\n")
+	const warning = `level=WARN msg="dispatch: access lines dropped" request=1 error=0 search_write=0` + "\n"
+	for _, next := range []struct {
+		answer error
+		want   string
+	}{{nil, warning}, {errors.New("the output refused the warning"), "second\n"}, {nil, warning}} {
+		release <- next.answer
+		if got := testwait.Receive(t, "the next line", entered); !strings.HasSuffix(got, next.want) {
+			t.Fatalf("the next line = %q, want %q", got, next.want)
+		}
 	}
-	lineSamples(t, rig.registry, map[string]int{`{kind="error",outcome="written"}`: 1})
 }

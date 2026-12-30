@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/errorlines"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -115,6 +116,9 @@ func TestAFullErrorQueueDelaysNeitherFailuresNorHealthyRequests(t *testing.T) {
 		}
 		_, readErr := io.ReadAll(response.Body)
 		_ = response.Body.Close()
+		if errors.Is(readErr, context.DeadlineExceeded) {
+			t.Fatalf("%s waited for stderr to end its answer: %v", row.path, readErr)
+		}
 		if response.StatusCode != row.status || (readErr != nil) != row.aborted {
 			t.Fatalf("%s status=%d body error=%v, want status %d aborted=%t", row.path, response.StatusCode, readErr, row.status, row.aborted)
 		}
@@ -225,13 +229,16 @@ type blockableServer struct {
 func newBlockableServer(t *testing.T, registry *metrics.Registry, database *store.Store, deps core.Deps) blockableServer {
 	t.Helper()
 	reader, lines, block := blockableLines(t, registry, 64, 64<<10)
-	text := func(kind string) *slog.Logger { return slog.New(slog.NewTextHandler(lines.Writer(kind), nil)) }
+	text := func(kind accesslog.LineKind) *slog.Logger {
+		return slog.New(slog.NewTextHandler(lines.Writer(kind), nil))
+	}
 	opened, err := store.Open(t.Context(), database.Pool.Config().ConnString(), store.WithSearchWriteLog(text(accesslog.SearchWriteLine)))
 	if err != nil {
 		t.Fatalf("open the server's store on the queued lines: %v", err)
 	}
 	t.Cleanup(opened.Pool.Close)
 	server := blockableServer{mux: http.NewServeMux(), errors: text(accesslog.ErrorLine), reader: reader, block: block}
+	t.Cleanup(pmdoc.LogPanicsTo(server.errors))
 	deps.Store, deps.Logger, deps.ErrorLines, deps.SearchItemsWorkerRuns = opened, nil, server.errors, true
 	server.served = api.RegisterForTest(server.mux, t.Context(), deps)
 	*api.ServerDuplicateBoundForTest(server.served) = apitest.NearCopyVerdictBound(t)
@@ -328,6 +335,14 @@ func TestAServerErrorWithASecondFailureWaitsForNoStderr(t *testing.T) {
 				takeAwayAfterStep(t, database, served, 0, "request_invocation_steps")
 			},
 			line: `msg="dispatch: read durable invocation steps for a refusal" error=".*request_invocation_steps.*"`,
+		},
+		{
+			name: "panic on a document's text", path: "/api/v1/projects/TEST/artifacts",
+			body: `{"name":"rota.md","content":"# Rota\n\nThe reader breaks on this line.\n"}`,
+			fail: func(t *testing.T, _ http.Handler, _ *store.Store, _ *api.ServerForTest) {
+				t.Cleanup(pmdoc.PanicOnTextForTest("The reader breaks on this line."))
+			},
+			line: `msg="pmdoc: reading markdown panicked" panic="a test panics on the text The reader breaks on this line\." stack=.*recoverPanic.*`,
 		},
 		{name: "v1 upload cleanup", path: "/api/v1/projects/TEST/artifacts", line: keptUpload},
 		{name: "v2 upload cleanup", path: "/api/v2/projects/TEST/artifacts", line: keptUpload},

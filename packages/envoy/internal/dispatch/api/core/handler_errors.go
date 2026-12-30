@@ -500,11 +500,8 @@ func (s *Server) logHandlerError(r *http.Request, level slog.Level, message stri
 		}
 	}
 	logger := s.Log()
-	if level >= slog.LevelError {
-		logger = s.errorLines()
-		if r != nil {
-			logger = errorlines.Logger(r.Context(), logger)
-		}
+	if level >= slog.LevelError && r != nil {
+		logger = errorlines.Logger(r.Context(), logger)
 	}
 	logger.Log(context.Background(), level, message, args...)
 }

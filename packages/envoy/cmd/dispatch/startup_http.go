@@ -39,10 +39,12 @@ func (state *startupState) startAccessLines() func() {
 	lines := accesslog.NewLines(os.Stderr, state.met, accessLineCap, accessByteCap)
 	state.accessLines = lines
 	state.errorLines = slog.New(slog.NewTextHandler(lines.Writer(accesslog.ErrorLine), nil))
-	restore := accesslog.SetOutput(lines.Writer(accesslog.RequestLine))
+	restoreRequests := accesslog.SetOutput(lines.Writer(accesslog.RequestLine))
+	restorePanics := pmdoc.LogPanicsTo(state.errorLines)
 	return func() {
 		lines.Close(accessDrainBound)
-		restore()
+		restorePanics()
+		restoreRequests()
 	}
 }
 

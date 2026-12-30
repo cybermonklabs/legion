@@ -144,7 +144,7 @@ func (r *router) authGitHubStart(w http.ResponseWriter, req *http.Request) {
 	}
 	if connections := r.ctx.apiDeps.GitHubConnections; connections != nil {
 		if err := connections.StartLink(req.Context(), nonce, email, principal, githubLinkTTL); err != nil {
-			errorlines.Logger(req.Context(), r.ctx.apiDeps.ErrorLines).Error("dispatch: record a GitHub account link's start failed", "email", email, "error", err)
+			errorlines.Logger(req.Context(), nil).Error("dispatch: record a GitHub account link's start failed", "email", email, "error", err)
 			writeCodeError(w, http.StatusInternalServerError, "pending link", codeGitHubLinkStartFailed)
 			return
 		}
@@ -308,7 +308,7 @@ func (r *router) authGitHubComplete(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	if err != nil {
-		errorlines.Logger(req.Context(), r.ctx.apiDeps.ErrorLines).Error("dispatch: take a GitHub account link's pending flow failed", "email", email, "error", err)
+		errorlines.Logger(req.Context(), nil).Error("dispatch: take a GitHub account link's pending flow failed", "email", email, "error", err)
 		writeCodeError(w, http.StatusInternalServerError, "the pending link could not be read", codeGitHubLinkFailed)
 		return
 	}
@@ -327,7 +327,7 @@ func (r *router) authGitHubComplete(w http.ResponseWriter, req *http.Request) {
 	}
 	if err := connections.CompleteLink(work, claim, user, tokens, client); err != nil {
 		if errors.Is(err, store.ErrGitHubLinkOutcomeUnknown) {
-			errorlines.Logger(req.Context(), r.ctx.apiDeps.ErrorLines).Error("dispatch: a GitHub account link's outcome is unknown", "email", email, "error", err)
+			errorlines.Logger(req.Context(), nil).Error("dispatch: a GitHub account link's outcome is unknown", "email", email, "error", err)
 			writeCodeError(w, http.StatusInternalServerError, "GitHub may have been linked. Open Settings to see whether it is connected.", codeGitHubLinkOutcomeUnknown)
 			return
 		}
@@ -336,7 +336,7 @@ func (r *router) authGitHubComplete(w http.ResponseWriter, req *http.Request) {
 			writeCodeError(w, http.StatusConflict, "the GitHub link was ended while it completed; start again in Settings", codeGitHubLinkEnded)
 			return
 		}
-		errorlines.Logger(req.Context(), r.ctx.apiDeps.ErrorLines).Error("dispatch: record a GitHub account link failed", "email", email, "error", err)
+		errorlines.Logger(req.Context(), nil).Error("dispatch: record a GitHub account link failed", "email", email, "error", err)
 		writeCodeError(w, http.StatusInternalServerError, "the link could not be recorded", codeGitHubLinkFailed)
 		return
 	}

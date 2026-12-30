@@ -1674,7 +1674,7 @@ func RenderCode(logger *slog.Logger, version ApiVersion, code apicode.Code, call
 		status = callStatus
 	}
 	if !answers || code.StatusFromCall() != (callStatus != 0) {
-		errorlines.Logger(context.Background(), logger).Error("dispatch: a refusal was written with a code its API version does not answer",
+		logger.Error("dispatch: a refusal was written with a code its API version does not answer",
 			"code", code.String(), "version", int(version), "call_status", callStatus, "site", refusalSite())
 		name, status, _ = CodePair(version, apicode.InternalError)
 	}
@@ -1773,13 +1773,6 @@ func (s *Server) Log() *slog.Logger {
 		return slog.Default()
 	}
 	return s.Deps.Logger
-}
-
-func (s *Server) errorLines() *slog.Logger {
-	if s.Deps.ErrorLines != nil {
-		return s.Deps.ErrorLines
-	}
-	return s.Log()
 }
 
 // RequestErrorLines is the logger that the request's context carries for its ERROR lines, or the
