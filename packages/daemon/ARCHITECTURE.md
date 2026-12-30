@@ -588,16 +588,22 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A mark written with a new told mark says that this record is kept (`record.MarkKeptTold`).
   Without it an older daemon told the catch-up, or a rollback came in between and its way back deleted the mark.
   Then all that the catch-up told is owed again, with a warning in the log.
+  At the stored notice of a catch-up, its row and each copy of it lose what they claim, and none of them is sent after the mark: such a send would tell a decision that stays owed.
+  A late report of the listener about it queues no copy either.
+  An `expired` stored notice still queues a catch-up for what is owed and no queued one names, since after `stored` nothing else has to.
   A kept approval can outlast the run of the tree that was told it.
   A settlement of an earlier run forgets it only while its own row claims it.
   An admission decides on the approval of each step that has a gate, and marks that it did (`admit.KeepStaleApproval`).
   Without a gate it decides nothing, so what the earlier run owed goes on, also once nobody read it.
-  A root can owe its architect the approval of each design step at once, and `readmitted_approvals` keeps a row for each.
+
+- A root can owe its architect the approval of each design step at once, and `readmitted_approvals` keeps a row for each.
   A message names one approval: the first in the order of `record.DesignSteps` that the step's gate lets the daemon tell now.
   So the transaction that queues a start which names one, or that settles a catch-up which named one, also queues the catch-up for the next (`CatchUpOnTheNextApproval` in `internal/workflow/parked_decision.go`): nothing else has to come for the architect to hear it.
   Each message holds, tells and gives back the approval of its own step, document and versions alone.
   A start tells an approval only while its task holds the row, because its confirmation deletes what the task holds: an admission during the turn can have ended the approval, or kept the same one for the next run.
-  A task can hold an approval that it does not name.
+  Each approval that a run owes leaves a record that nothing deletes (`record.MarkApprovalsOwed`), because a rollback to a release that keeps one approval for each root must know of both after their rows are gone.
+
+- A task can hold an approval that it does not name.
   A newer approval can replace the one that a waiting task names, and an earlier release moves what a replaced task held to the task after it, because it compares the versions alone.
   So the confirmation of an architect's task first gives back each approval that the task does not name, and queues a catch-up for it, in one transaction.
   The turn that reads a start's task tells what the task names, so where the daemon takes the task back, for example after a provider error, all of it is owed again and the task holds it.
@@ -608,10 +614,6 @@ Where the disk lacks entries of that list and the transcript there holds no word
   So the first write of a launched task without a run gives back what the start held, the decisions included, and queues the catch-up for it.
   The import of a task workflow can write a launch on a queued start too, and that start keeps its text, its run and what it holds.
   A task that is retired before a turn did it leaves what it held with no message, so the transaction that retires it also queues the catch-up for what can be told now: the operator's own task can take its place, and no other event follows that one.
-  Each approval that a run owes leaves a record that nothing deletes (`record.MarkApprovalsOwed`), because a rollback to a release that keeps one approval for each root must know of both after their rows are gone.
-  At the stored notice of a catch-up, its row and each copy of it lose what they claim, and none of them is sent after the mark: such a send would tell a decision that stays owed.
-  A late report of the listener about it queues no copy either.
-  An `expired` stored notice still queues a catch-up for what is owed and no queued one names, since after `stored` nothing else has to.
 
 - An answer that does not come, cannot be read or says `unavailable` never means that nobody holds a role.
   On it the daemon waits and asks again: it clears no session, parks no decision, starts no agent and ends no message.

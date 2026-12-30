@@ -44,6 +44,13 @@
 --   gives it back at the first write of such a task.
 -- A root that is done counts too, since it can be opened again.
 --
+-- Waiting does not end the refusal for a root that has rows of two steps and is under another tree now
+-- (issues.tree is not its key): no message tells them there. With the daemons stopped, note the step, the
+-- document and the versions of its rows of readmitted_approvals, then delete these rows by hand. An admission
+-- of the issue as a root for a new run decides again on each step that has a gate, and needs no row. A step
+-- without a gate, and an admission that carries the issue's run out of the other tree, have only the row: tell
+-- the issue's architect then what you noted.
+--
 -- Run it with every daemon of the database stopped.
 --
 -- begin;
