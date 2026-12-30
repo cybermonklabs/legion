@@ -28,6 +28,22 @@ cd packages/dispatch
 DISPATCH_E2E_MODELS=fake DISPATCH_E2E_DECISIONS=fake bun run e2e -- --project=chromium --project=iphone going-plan-card going-plan-turns going-plan-kept going-plan-follow going-plan-stop
 ```
 
+`DISPATCH_E2E_DECISIONS=real` gives the server the decision model named by `DISPATCH_DECISION_MODEL`, `DISPATCH_DECISION_MODEL_ENDPOINT` and `DISPATCH_DECISION_MODEL_TOKEN_FILE`, which `e2e/run-server.sh` otherwise drops with every other inherited `DISPATCH_*` setting. The rows of `e2e/bar-latency.e2e.ts` that time a run in the panel and a plan's first row (checks c34 and c35) need it with `DISPATCH_E2E_MODELS=real`, because a run decides what to read and what to change with that model:
+
+```bash
+cd packages/dispatch
+DISPATCH_E2E_MODELS=real DISPATCH_E2E_DECISIONS=real \
+  DISPATCH_COMMAND_BAR_MODEL_KIND=anthropic DISPATCH_COMMAND_BAR_MODEL_ENDPOINT=<endpoint> \
+  DISPATCH_COMMAND_BAR_MODEL_DEPLOYMENT=<deployment> DISPATCH_COMMAND_BAR_MODEL_KEY_FILE=<file> \
+  DISPATCH_COMMAND_BAR_MODEL_TOKENS_PER_MINUTE=<production quota> \
+  DISPATCH_DECISION_MODEL=jev-latest DISPATCH_DECISION_MODEL_ENDPOINT=<endpoint> \
+  DISPATCH_DECISION_MODEL_TOKEN_FILE=<file> \
+  bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 \
+  e2e/bar-latency.e2e.ts -g "event stream|first step|first row"
+```
+
+Each of the two timings has a control row before it, which holds every read of the run's event stream (`delayWordReads` of `e2e/model-aid-latency-lib.ts`) and expects the bar to fail.
+
 `//packages/dispatch:e2e_going_plan_card` runs the plan card's first turn so in CI, `//packages/dispatch:e2e_going_plan_turns` runs its later turns, `//packages/dispatch:e2e_going_plan_kept` its kept plans, `//packages/dispatch:e2e_going_plan_follow` the follow-up under a long result, and `//packages/dispatch:e2e_going_plan_stop` the stop while the changes land.
 
 `e2e/going-plan-wait.e2e.ts`, `e2e/going-plan-choices.e2e.ts`, `e2e/going-plan-carry.e2e.ts` and `e2e/going-plan-reopen.e2e.ts` hold the later turns a reader of the card asked for: the wait before Approve beginning again for a corrected plan, a correction that proposes another value for an unticked change, an untick through a second correction and through a stop and its Continue, and a follow-up typed on an earlier result the person reopened. Their targets are `e2e_going_plan_wait`, `e2e_going_plan_choices`, `e2e_going_plan_carry` and `e2e_going_plan_reopen`.

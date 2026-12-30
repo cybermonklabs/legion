@@ -5,15 +5,135 @@ import { setModelRules } from "./fake-model-helpers";
 import { modKey } from "./keyboard-palette";
 import {
   armPress,
+  armRun,
+  delayWordReads,
   figuresOf,
   type Press,
   pressEnded,
+  type RunPress,
+  type RunWatch,
   reportFigures,
+  reportRunFigures,
+  runEnded,
+  runFiguresOf,
 } from "./model-aid-latency-lib";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
 const CARD_FIRST_WORD_BAR_MS = 5_000;
+const RUN_FIRST_STEP_BAR_MS = 2_000;
+const RUN_FIRST_WORD_BAR_MS = 8_000;
+const PLAN_FIRST_ROW_BAR_MS = 9_000;
+
+const RUN_EVENTS = /\/api\/v2\/going-runs\/[^/]+\/events/u;
+const PANEL = '[data-testid="going-side-panel"]';
+const BAR = '[role="dialog"][aria-label="Search"]';
+
+const runInPanel: RunWatch = {
+  ended: `${PANEL} [data-testid="plan-run"]:not(:has([data-plan-working])) [data-plan-answer]`,
+  failed: `${PANEL} [data-plan-end], ${PANEL} [role="alert"]`,
+  step: `${PANEL} [data-plan-steps] li`,
+  words: `${PANEL} [data-plan-answer]`,
+};
+
+const planInBar: RunWatch = {
+  ended: `${BAR} section[aria-label="Plan"] [data-plan-row]`,
+  failed: `${BAR} [data-plan-end], ${BAR} [data-plan-answer]`,
+  row: `${BAR} section[aria-label="Plan"] [data-plan-row]`,
+};
+
+const QUESTIONS = [
+  "When are quasar observations scheduled",
+  "What day is the primary quasar observation",
+  "What time of day is the quasar session",
+  "Where does the quasar team observe",
+  "Which platform is used for the quasar",
+  "Which camera does the quasar team use first",
+  "What color is the first quasar camera",
+  "What color is the spare quasar camera",
+  "Where are quasar results recorded",
+  "What notebook keeps the quasar results",
+  "What happens to quasar work if it rains",
+  "When is the quasar rain backup",
+  "What are the primary and backup days for quasar work",
+  "Does the quasar team meet at dusk or dawn",
+  "Does the quasar team use the east or west platform",
+  "Is the blue camera primary or spare for the quasar",
+  "Is the red camera the spare for the quasar",
+  "Where are the results of each quasar session kept",
+  "Which day does the quasar team retry a missed session",
+  "What does the quasar log say about rain",
+];
+
+const CHANGED = [
+  "Hull plating survey",
+  "Sextant calibration",
+  "Rigging inspection",
+  "Galley inventory",
+  "Anchor chain check",
+  "Bilge pump service",
+  "Chart room cleanup",
+  "Compass swing",
+  "Deck lighting repair",
+  "Engine log review",
+  "Fuel filter change",
+  "Hatch seal test",
+  "Life raft inspection",
+  "Mast step survey",
+  "Navigation light test",
+  "Propeller shaft check",
+  "Radio licence renewal",
+  "Sail locker tidy",
+  "Steering cable check",
+  "Water tank flush",
+];
+
+function changeWords(index: number, key: string, title: string): string {
+  const priority = `P${index % 4}`;
+  switch (index % 4) {
+    case 0:
+      return `set the priority of ${key} to ${priority}`;
+    case 1:
+      return `make ${key} ${priority}`;
+    case 2:
+      return `set the priority of the ${title} issue to ${priority}`;
+    default:
+      return `change ${title} to priority ${priority}`;
+  }
+}
+
+function needsRealModels(): void {
+  test.skip(
+    process.env.DISPATCH_E2E_MODELS !== "real" || process.env.DISPATCH_E2E_DECISIONS !== "real",
+    "a run decides and writes with the real models: DISPATCH_E2E_MODELS=real DISPATCH_E2E_DECISIONS=real"
+  );
+}
+
+async function askInThePanel(page: Page, question: string): Promise<RunPress> {
+  const bar = await openCardBar(page);
+  await bar.getByRole("combobox").fill(question);
+  await expect(bar.locator("#search-option-ask"), "the Ask line on top").toHaveAttribute(
+    "aria-selected",
+    "true"
+  );
+  await armRun(page, runInPanel);
+  await page.keyboard.press("Enter");
+  return runEnded(page, 90_000);
+}
+
+async function planInTheBar(page: Page, words: string): Promise<RunPress> {
+  const bar = await openCardBar(page);
+  await bar.getByRole("combobox").fill(words);
+  const doLine = bar.locator("#search-option-do");
+  await expect(doLine, "the Do line for a change").toBeVisible();
+  for (let move = 0; move < 5 && (await doLine.getAttribute("aria-selected")) !== "true"; move++) {
+    await page.keyboard.press("ArrowDown");
+  }
+  await expect(doLine, "the Do line chosen for Enter").toHaveAttribute("aria-selected", "true");
+  await armRun(page, planInBar);
+  await page.keyboard.press("Enter");
+  return runEnded(page, 60_000);
+}
 
 const watch = {
   failed: { selector: '[data-testid="going-answer"][data-state="failed"]' },
@@ -89,6 +209,59 @@ test("delaying the card stream by six seconds breaks the first-word assertion", 
       expect(press.firstWordMs).toBeGreaterThan(6_000);
       expect(() => expect(press.firstWordMs).toBeLessThanOrEqual(CARD_FIRST_WORD_BAR_MS)).toThrow();
     }
+  } finally {
+    await session.close();
+  }
+});
+
+test("delaying the run's event stream by nine seconds breaks the first-step and first-word bars", async ({
+  browser,
+}, info) => {
+  needsRealModels();
+  test.setTimeout(180_000);
+  const session = await asUser(browser, "alice");
+  try {
+    const page = await session.newPage();
+    await delayWordReads(page, RUN_EVENTS, 9_000);
+    const run = await askInThePanel(page, "When are quasar observations scheduled");
+    const figures = runFiguresOf([run]);
+    await reportRunFigures(info, "nine-second event hold", figures, [
+      "first_step_ms",
+      "first_word_ms",
+      "whole_ms",
+    ]);
+    expect(run.outcome, "the held run still answers").toBe("shown");
+    expect(figures.times.first_step_ms.p90).toBeGreaterThan(9_000);
+    expect(figures.times.first_word_ms.p90).toBeGreaterThan(9_000);
+    expect(() =>
+      expect(figures.times.first_step_ms.p90).toBeLessThanOrEqual(RUN_FIRST_STEP_BAR_MS)
+    ).toThrow();
+    expect(() =>
+      expect(figures.times.first_word_ms.p90).toBeLessThanOrEqual(RUN_FIRST_WORD_BAR_MS)
+    ).toThrow();
+  } finally {
+    await session.close();
+  }
+});
+
+test("delaying the run's event stream by ten seconds breaks the first-row bar", async ({
+  browser,
+}, info) => {
+  needsRealModels();
+  test.setTimeout(180_000);
+  const key = (await createIssue({ project: "CORE", title: CHANGED[0] ?? "" })).key;
+  const session = await asUser(browser, "alice");
+  try {
+    const page = await session.newPage();
+    await delayWordReads(page, RUN_EVENTS, 10_000);
+    const run = await planInTheBar(page, changeWords(1, key, CHANGED[0] ?? ""));
+    const figures = runFiguresOf([run]);
+    await reportRunFigures(info, "ten-second event hold", figures, ["first_row_ms"]);
+    expect(run.outcome, "the held request still draws a plan").toBe("shown");
+    expect(figures.times.first_row_ms.p90).toBeGreaterThan(10_000);
+    expect(() =>
+      expect(figures.times.first_row_ms.p90).toBeLessThanOrEqual(PLAN_FIRST_ROW_BAR_MS)
+    ).toThrow();
   } finally {
     await session.close();
   }
@@ -219,5 +392,63 @@ test("a burst of three questions in ten seconds, four times", async ({ browser }
     }
   } finally {
     await Promise.all(sessions.map((session) => session.close()));
+  }
+});
+
+test("a run's first step and first word with the real model, twenty Ask runs", async ({
+  browser,
+}, info) => {
+  needsRealModels();
+  test.setTimeout(2_400_000);
+  const session = await asUser(browser, "alice");
+  try {
+    const page = await session.newPage();
+    const runs: RunPress[] = [];
+    for (const [index, question] of QUESTIONS.entries()) {
+      if (index > 0) await sleep(20_000);
+      runs.push(await askInThePanel(page, question));
+    }
+    const figures = runFiguresOf(runs);
+    await reportRunFigures(info, "run first step and word", figures, [
+      "first_step_ms",
+      "first_word_ms",
+      "whole_ms",
+    ]);
+    expect(figures.failed, "runs that failed").toBe(0);
+    expect(figures.times.first_step_ms.n, "runs that painted a step").toBe(QUESTIONS.length);
+    expect(figures.times.first_word_ms.n, "runs that painted a word").toBe(QUESTIONS.length);
+    expect.soft(figures.times.first_step_ms.p90).toBeLessThanOrEqual(RUN_FIRST_STEP_BAR_MS);
+    expect.soft(figures.times.first_word_ms.p90).toBeLessThanOrEqual(RUN_FIRST_WORD_BAR_MS);
+  } finally {
+    await session.close();
+  }
+});
+
+test("a plan's first row with the real model, twenty change requests", async ({
+  browser,
+}, info) => {
+  needsRealModels();
+  test.setTimeout(1_800_000);
+  const requests: string[] = [];
+  for (const [index, title] of CHANGED.entries()) {
+    const issue = await createIssue({ project: "CORE", title });
+    expect(issue.priority ?? null, `the priority ${title} holds before its request`).toBeNull();
+    requests.push(changeWords(index, issue.key, title));
+  }
+  const session = await asUser(browser, "alice");
+  try {
+    const page = await session.newPage();
+    const runs: RunPress[] = [];
+    for (const [index, words] of requests.entries()) {
+      if (index > 0) await sleep(20_000);
+      runs.push(await planInTheBar(page, words));
+    }
+    const figures = runFiguresOf(runs);
+    await reportRunFigures(info, "plan first row", figures, ["first_row_ms"]);
+    expect(figures.failed, "requests that drew no plan").toBe(0);
+    expect(figures.times.first_row_ms.n, "requests that drew a plan").toBe(requests.length);
+    expect(figures.times.first_row_ms.p90).toBeLessThanOrEqual(PLAN_FIRST_ROW_BAR_MS);
+  } finally {
+    await session.close();
   }
 });
