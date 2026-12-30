@@ -51,9 +51,8 @@ func floorFanOut(ctx context.Context, database *store.Store, issue string, selec
 		if err := broker.LockOwners(ctx, tx, owner); err != nil {
 			return err
 		}
-		owner.Type, owner.Actor = "deploy.recorded", model.Actor{Kind: "system", ID: "rollback-floor"}
-		owner.Payload = map[string]any{"repo": apitest.CloseRepo, "program": testserver.CloseDeployProgram}
-		if _, err := broker.Append(ctx, tx, owner); err != nil {
+		payload := model.DeployRecordedEventPayload{Repo: apitest.CloseRepo, Program: testserver.CloseDeployProgram}
+		if _, err := broker.Append(ctx, tx, model.DeployRecorded.New(owner, model.Actor{Kind: "system", ID: "rollback-floor"}, payload)); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, `update deploys set fanned_out_at = now(), fan_out_cursor = null where id = $1`, deploy)
