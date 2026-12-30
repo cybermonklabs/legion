@@ -263,51 +263,72 @@ type Querier interface {
 // the bot's own check where Parse refuses one, as an importer that did not refuse it stored it. No
 // repository sends no statement.
 func ReadHeads(ctx context.Context, q Querier, repos []string) (map[string]Map, error) {
-	heads := map[string]Map{}
 	if len(repos) == 0 {
-		return heads, nil
+		return map[string]Map{}, nil
 	}
 	keys := make([]string, len(repos))
 	for i, repo := range repos {
 		keys[i] = strings.ToLower(repo)
 	}
-	rows, err := q.Query(ctx, `
-		select h.repo, m.app_id, m.apps, m.entries, m.workflows, m.status_creator_login, m.status_creator_id
-		from ci_check_map_heads h
-		join ci_check_maps m on m.id = h.map_id
-		where h.repo = any($1)
-	`, keys)
+	rows, err := q.Query(ctx, `select `+HeadsSQL("$1::text[]"), keys)
 	if err != nil {
 		return nil, fmt.Errorf("read the CI checks maps of %d repositories: %w", len(keys), err)
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var (
-			repo                     string
-			appID                    *int64
-			apps, entries, workflows []byte
-			creatorLogin             *string
-			creatorID                *int64
-		)
-		if err := rows.Scan(&repo, &appID, &apps, &entries, &workflows, &creatorLogin, &creatorID); err != nil {
-			return nil, fmt.Errorf("scan the CI checks map heads: %w", err)
-		}
-		read, err := Decode(appID, apps, entries, workflows)
+	raw, err := pgx.CollectExactlyOneRow(rows, pgx.RowTo[[]byte])
+	if err != nil {
+		return nil, fmt.Errorf("read the CI checks map heads: %w", err)
+	}
+	return DecodeHeads(raw)
+}
+
+// HeadsSQL is a scalar jsonb expression of the rows ReadHeads reads for the lower-cased
+// repositories of repos, an SQL text[] expression, for a caller that reads them in its own
+// statement; DecodeHeads reads its value.
+func HeadsSQL(repos string) string {
+	return `(select coalesce(jsonb_agg(jsonb_build_object('repo', h.repo, 'app_id', m.app_id, 'apps', m.apps,
+			'entries', m.entries, 'workflows', m.workflows,
+			'creator_login', m.status_creator_login, 'creator_id', m.status_creator_id)), '[]'::jsonb)
+		from ci_check_map_heads h
+		join ci_check_maps m on m.id = h.map_id
+		where h.repo = any(` + repos + `))`
+}
+
+// DecodeHeads is ReadHeads' answer from a value of HeadsSQL.
+func DecodeHeads(raw []byte) (map[string]Map, error) {
+	var rows []struct {
+		Repo         string          `json:"repo"`
+		AppID        *int64          `json:"app_id"`
+		Apps         json.RawMessage `json:"apps"`
+		Entries      json.RawMessage `json:"entries"`
+		Workflows    json.RawMessage `json:"workflows"`
+		CreatorLogin *string         `json:"creator_login"`
+		CreatorID    *int64          `json:"creator_id"`
+	}
+	if err := json.Unmarshal(raw, &rows); err != nil {
+		return nil, fmt.Errorf("scan the CI checks map heads: %w", err)
+	}
+	heads := make(map[string]Map, len(rows))
+	for _, row := range rows {
+		read, err := Decode(row.AppID, nullJSON(row.Apps), nullJSON(row.Entries), nullJSON(row.Workflows))
 		if err != nil {
-			return nil, fmt.Errorf("the CI checks map of %s: %w", repo, err)
+			return nil, fmt.Errorf("the CI checks map of %s: %w", row.Repo, err)
 		}
-		if creatorLogin != nil && creatorID != nil {
-			read.StatusCreator = &StatusCreator{Login: *creatorLogin, ID: *creatorID}
+		if row.CreatorLogin != nil && row.CreatorID != nil {
+			read.StatusCreator = &StatusCreator{Login: *row.CreatorLogin, ID: *row.CreatorID}
 		}
 		if namesSelfDependent(read) {
 			continue
 		}
-		heads[repo] = read
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the CI checks map heads: %w", err)
+		heads[row.Repo] = read
 	}
 	return heads, nil
+}
+
+func nullJSON(raw json.RawMessage) []byte {
+	if bytes.Equal(raw, []byte("null")) {
+		return nil
+	}
+	return raw
 }
 
 func emptyMap() Map {

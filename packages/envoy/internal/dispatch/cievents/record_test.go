@@ -1,6 +1,8 @@
 package cievents
 
 import (
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -116,5 +118,60 @@ func TestTheStoreReaderAnswersAHeadsRecord(t *testing.T) {
 	}
 	if none, err := reader.Read(ctx, run.repo, newTestRun(7202).sha); err != nil || none.Known {
 		t.Errorf("the reader answers %+v (%v) for a head with no row; want it not known", none, err)
+	}
+}
+
+func TestCapturedHeadRecordsKeepTheirStatementFacts(t *testing.T) {
+	t.Parallel()
+	pool, ctx := testPool(t)
+	var seq sequence
+	sha, unknown := headSHA(7301), headSHA(7302)
+	wholeSuite(t, pool, &seq, 7301, 7302, sha, "build")
+	insertJob(t, pool, 73010, 7302, 1, sha)
+	statusAt(t, pool, sha, "ci/status", 7303, stamp(50), seq.take())
+	before := readHead(t, pool, testRepo, sha)
+	if !before.Whole() || len(before.Runs) != 1 || len(before.Statuses) != 1 || before.Placed[73010] != 1 {
+		t.Fatalf("before capture: %+v; want a whole head with its run, status and placement", before)
+	}
+	var raw []byte
+	if err := pool.QueryRow(ctx, `select `+HeadRecordsSQL(`$1::text[]`, `$2::text[]`),
+		[]string{testRepo, strings.ToUpper(testRepo), testRepo}, []string{sha, sha, unknown}).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `update ci_check_runs set conclusion = 'failure', stream_seq = 1,
+		stream_epoch = $2 where head_sha = $1`, sha, testEpoch+1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `update ci_workflow_jobs set run_attempt = 2 where job_id = 73010`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `update ci_commit_statuses set state = 'failure' where head_sha = $1`, sha); err != nil {
+		t.Fatal(err)
+	}
+	if err := control(t, pool, contracts.LaneSuspend, 2, "capture-suspended", 100); err != nil {
+		t.Fatal(err)
+	}
+	records, err := DecodeHeadRecords(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	captured, ok := records.Head(strings.ToUpper(testRepo), sha)
+	if !ok || !reflect.DeepEqual(captured, before) {
+		t.Fatalf("captured head = %+v, present %t; want the pre-mutation head %+v", captured, ok, before)
+	}
+	fresh := readHead(t, pool, testRepo, sha)
+	if fresh.Runs[0].Conclusion != "failure" || fresh.Statuses[0].State != "failure" ||
+		fresh.Placed[73010] != 2 || fresh.StreamEpoch != testEpoch+1 || fresh.Generation != 1 ||
+		!reflect.DeepEqual(gapsOf(fresh, GapLaneSuspended), []Gap{{Reason: GapLaneSuspended}}) {
+		t.Fatalf("fresh head = %+v; want the changed run, status, placement, generation and suspended lane", fresh)
+	}
+	if head, ok := records.Head(testRepo, unknown); !ok || head.Known || !head.Whole() {
+		t.Errorf("requested unknown head = %+v, present %t; want an unknown whole head", head, ok)
+	}
+	if _, ok := records.Head(testRepo, headSHA(7303)); ok {
+		t.Error("an unrequested head is present in the capture")
+	}
+	if _, err := DecodeHeadRecords([]byte(`{"invalid":true}`)); err == nil {
+		t.Error("a malformed capture decoded without an error")
 	}
 }

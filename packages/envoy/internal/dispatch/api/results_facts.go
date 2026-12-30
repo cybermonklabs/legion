@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -41,7 +40,7 @@ type checkFacts interface {
 	Uncontained(ctx context.Context, repo string, pulls []delivery.MergedPullRequest) ([]delivery.MergedPullRequest, error)
 	Holds(ctx context.Context, repo, commit, merge string) delivery.HoldAnswer
 	DefaultBranch(ctx context.Context, repo string) (string, delivery.RepositoryRead)
-	CI(ctx context.Context, issue string, proved []provedCI, gate *ciGate) (map[string]map[ciHeadKey]*model.CheckCI, error)
+	CISource(ctx context.Context, proved []provedCI) *ciSource
 	Deploys(ctx context.Context, repo string) currentDeploysAnswer
 }
 
@@ -52,11 +51,17 @@ type predicateAnswer struct {
 var errCloseFactMissing = errors.New("the close's snapshot holds no answer of a fact its decision reads")
 
 type closeKeySet struct {
-	heads    map[delivery.CloseHeadQuery]bool
-	branches map[delivery.CloseBranchQuery]bool
-	landings map[delivery.CloseLandingQuery]bool
-	merged   map[delivery.CloseMergedQuery]bool
-	holds    map[delivery.CloseHoldQuery]bool
+	heads      map[delivery.CloseHeadQuery]bool
+	branches   map[delivery.CloseBranchQuery]bool
+	landings   map[delivery.CloseLandingQuery]bool
+	merged     map[delivery.CloseMergedQuery]bool
+	holds      map[delivery.CloseHoldQuery]bool
+	ciHeads    map[ciHeadKey]bool
+	ciRepos    map[string]bool
+	ciPulls    map[checkStateOpenPull]bool
+	ciAsks     map[ciFallbackAsk]bool
+	containing map[[2]string]bool
+	deploys    map[string]bool
 }
 
 func addKey[K comparable](set *map[K]bool, key K) {
@@ -96,26 +101,78 @@ func (k *closeKeySet) hold(repo, commit, merge string) {
 	}
 }
 
+func (k *closeKeySet) contained(repo string, pulls []delivery.MergedPullRequest) {
+	if k == nil || len(pulls) < 2 {
+		return
+	}
+	for _, contains := range pulls {
+		for _, contained := range pulls {
+			if contains.MergeCommitSHA != "" && contained.MergeCommitSHA != "" && contains.MergeCommitSHA != contained.MergeCommitSHA {
+				k.hold(repo, contains.MergeCommitSHA, contained.MergeCommitSHA)
+			}
+		}
+	}
+}
+
+func (k *closeKeySet) ciHead(key ciHeadKey) {
+	if k != nil {
+		addKey(&k.ciHeads, key)
+	}
+}
+
+func (k *closeKeySet) ciRepo(repo string) {
+	if k != nil {
+		addKey(&k.ciRepos, strings.ToLower(repo))
+	}
+}
+
+func (k *closeKeySet) ciPull(pull checkStateOpenPull) {
+	if k != nil {
+		addKey(&k.ciPulls, pull)
+	}
+}
+
+func (k *closeKeySet) ciAsk(ask ciFallbackAsk) {
+	if k != nil {
+		addKey(&k.ciAsks, ask)
+	}
+}
+
+func (k *closeKeySet) containingIn(issue, repo string) {
+	if k != nil {
+		addKey(&k.containing, [2]string{issue, repo})
+	}
+}
+
+func (k *closeKeySet) deploy(repo string) {
+	if k != nil {
+		addKey(&k.deploys, repo)
+	}
+}
+
 func (k closeKeySet) size() int {
-	return len(k.heads) + len(k.branches) + len(k.landings) + len(k.merged) + len(k.holds)
+	return len(k.heads) + len(k.branches) + len(k.landings) + len(k.merged) + len(k.holds) +
+		len(k.ciHeads) + len(k.ciRepos) + len(k.ciPulls) + len(k.ciAsks) + len(k.containing) + len(k.deploys)
+}
+
+func addKeys[K comparable](set *map[K]bool, other map[K]bool) {
+	for key := range other {
+		addKey(set, key)
+	}
 }
 
 func (k *closeKeySet) add(other closeKeySet) {
-	for key := range other.heads {
-		addKey(&k.heads, key)
-	}
-	for key := range other.branches {
-		addKey(&k.branches, key)
-	}
-	for key := range other.landings {
-		addKey(&k.landings, key)
-	}
-	for key := range other.merged {
-		addKey(&k.merged, key)
-	}
-	for key := range other.holds {
-		addKey(&k.holds, key)
-	}
+	addKeys(&k.heads, other.heads)
+	addKeys(&k.branches, other.branches)
+	addKeys(&k.landings, other.landings)
+	addKeys(&k.merged, other.merged)
+	addKeys(&k.holds, other.holds)
+	addKeys(&k.ciHeads, other.ciHeads)
+	addKeys(&k.ciRepos, other.ciRepos)
+	addKeys(&k.ciPulls, other.ciPulls)
+	addKeys(&k.ciAsks, other.ciAsks)
+	addKeys(&k.containing, other.containing)
+	addKeys(&k.deploys, other.deploys)
 }
 
 func (k closeKeySet) clone() closeKeySet {
@@ -161,6 +218,8 @@ type liveFacts struct {
 	eventsArrive      *bool
 	storedShared      bool
 	observed          map[delivery.CloseBranchQuery]delivery.BranchAnswer
+	predicates        map[[2]string]predicateAnswer
+	unstored          map[[2]string]bool
 	fetched           map[[2]string]commitPullRead
 	request           *closeRequest
 	gateHeads         *gateOpenHeads
@@ -217,7 +276,13 @@ func (f *liveFacts) NewestHead(ctx context.Context, issue string) (delivery.Newe
 }
 
 func (f *liveFacts) Predicate(ctx context.Context, repo, sha, issue string) predicateAnswer {
-	return f.requestOf(ctx).keepPredicate(repo, sha, f.predicate(ctx, repo, sha, issue))
+	return keepAnswer(&f.predicates, [2]string{strings.ToLower(repo), sha}, f.predicate(ctx, repo, sha, issue))
+}
+
+func (f *liveFacts) unstore(repo, sha string, pulls delivery.CommitPulls) {
+	if len(pulls.Heads) > 0 {
+		keepAnswer(&f.unstored, [2]string{strings.ToLower(repo), sha}, true)
+	}
 }
 
 func (f *liveFacts) predicate(ctx context.Context, repo, sha, issue string) predicateAnswer {
@@ -276,6 +341,22 @@ func (f *liveFacts) OnBranch(ctx context.Context, repo, branch, sha string) deli
 		f.storedShared = true
 	}
 	return answer
+}
+
+func (f *liveFacts) fillOnBranch(ctx context.Context, repo, branch, sha string) (delivery.BranchAnswer, bool) {
+	s := f.server
+	request := f.requestOf(ctx)
+	key := [3]string{strings.ToLower(repo), branch, sha}
+	answer, asked, observed := s.branches.StoreCommitOnBranch(
+		ctx, s.deps.Store.Pool, s.deps.resultsGitHub(), f.answers,
+		f.branchCarry(), repo, branch, sha, s.resultsNow(), request.branches[key])
+	if asked != nil && ctx.Err() == nil {
+		keepAnswer(&request.branches, key, asked)
+	}
+	if observed.Stored {
+		f.storedShared = true
+	}
+	return answer, observed.Stored
 }
 
 func (f *liveFacts) ExactOnBranch(ctx context.Context, repo, branch, sha string) delivery.BranchAnswer {
@@ -361,9 +442,8 @@ func (f *liveFacts) MergedPull(ctx context.Context, repo string, number int) (re
 		pulls, err := s.deps.Attributor.ReadPullRequestHead(ctx, s.deps.Store.Pool, s.deps.resultsGitHub(), &f.messages, repo, number, now, f.answers)
 		f.answers.Add(pulls)
 		refreshErr = err
-	} else if f.requestOf(ctx).firstRefresh(mergeRowOf(repo, number)) {
-		refreshErr = s.deps.Attributor.RefreshPullRequestHead(ctx, s.deps.Store.Pool, s.deps.resultsGitHub(), s.deps.Events, &f.messages, repo, number, now)
-		f.storedShared = true
+	} else {
+		refreshErr = f.refreshMergedPull(ctx, repo, number)
 	}
 	if refreshErr != nil {
 		slog.Warn("dispatch: refresh a merged pull request a results read orders", "repo", repo, "number", number, "error", refreshErr)
@@ -374,6 +454,21 @@ func (f *liveFacts) MergedPull(ctx context.Context, repo string, number int) (re
 		return refreshedMerge{}, true
 	}
 	return refreshedMerge{pull: pull, found: found}, true
+}
+
+func (f *liveFacts) fillMergedPull(ctx context.Context, repo string, number int) {
+	if err := f.refreshMergedPull(ctx, repo, number); err != nil {
+		slog.Warn("dispatch: refresh a merged pull request a close's stored view lacks", "repo", repo, "number", number, "error", err)
+	}
+}
+
+func (f *liveFacts) refreshMergedPull(ctx context.Context, repo string, number int) error {
+	if !f.requestOf(ctx).firstRefresh(mergeRowOf(repo, number)) {
+		return nil
+	}
+	s := f.server
+	f.storedShared = true
+	return s.deps.Attributor.RefreshPullRequestHead(ctx, s.deps.Store.Pool, s.deps.resultsGitHub(), s.deps.Events, &f.messages, repo, number, s.resultsNow())
 }
 
 func (f *liveFacts) MergedRow(ctx context.Context, repo string, number int) (delivery.MergedPullRequest, bool, error) {
@@ -410,6 +505,14 @@ func (f *liveFacts) Holds(ctx context.Context, repo, commit, merge string) deliv
 }
 
 func (f *liveFacts) DefaultBranch(ctx context.Context, repo string) (string, delivery.RepositoryRead) {
+	return f.defaultBranch(ctx, repo, f.branchWrite())
+}
+
+func (f *liveFacts) fillDefaultBranch(ctx context.Context, repo string) (string, delivery.RepositoryRead) {
+	return f.defaultBranch(ctx, repo, nil)
+}
+
+func (f *liveFacts) defaultBranch(ctx context.Context, repo string, write *delivery.BranchWrite) (string, delivery.RepositoryRead) {
 	s := f.server
 	if f.readOnly {
 		return s.branches.ReadDefaultBranchOf(ctx, s.deps.resultsGitHub(), &f.carried, repo, s.resultsNow())
@@ -417,22 +520,31 @@ func (f *liveFacts) DefaultBranch(ctx context.Context, repo string) (string, del
 	request := f.requestOf(ctx)
 	key := strings.ToLower(repo)
 	if answer, held := request.defaults[key]; held {
-		return answer.branch, answer.read
+		if answer.read != delivery.RepositoryReadFailed {
+			return answer.branch, answer.read
+		}
+		branch, read, fresh := s.branches.FreshDefaultBranch(repo, s.resultsNow())
+		if !fresh || read == delivery.RepositoryReadFailed {
+			return answer.branch, answer.read
+		}
+		keepAnswer(&request.defaults, key, defaultBranchAnswer{branch: branch, read: read})
+		return branch, read
 	}
-	branch, read := s.branches.DefaultBranchOf(ctx, s.deps.resultsGitHub(), s.branchWrite(), repo, s.resultsNow())
+	branch, read := s.branches.DefaultBranchOf(ctx, s.deps.resultsGitHub(), write, repo, s.resultsNow())
 	keepAnswer(&request.defaults, key, defaultBranchAnswer{branch: branch, read: read})
 	return branch, read
 }
 
-func (f *liveFacts) CI(ctx context.Context, issue string, proved []provedCI, gate *ciGate) (map[string]map[ciHeadKey]*model.CheckCI, error) {
-	return f.server.answerCI(ctx, f.liveCI(ctx), f.reader.at, func(ctx context.Context) ([]delivery.AttributedHead, error) {
-		return f.reader.attributedHeads(ctx, issue)
-	}, issue, proved, gate)
+func (f *liveFacts) CISource(ctx context.Context, _ []provedCI) *ciSource {
+	return f.liveCI(ctx)
 }
 
 func (f *liveFacts) liveCI(ctx context.Context) *ciSource {
 	source := f.server.ciSourceOf(f.server.deps.Store.Pool, f.requestOf(ctx))
 	source.requests = !f.readOnly
+	if f.reader != nil {
+		source.asked = f.reader.asked
+	}
 	return source
 }
 
@@ -691,6 +803,7 @@ func (f *liveFacts) storeClaimed(ctx, recordOn context.Context, repo, sha, issue
 		slog.Warn("dispatch: store the pull requests GitHub named for a result's commit",
 			"repo", repo, "commit", sha, "error", storeErr)
 		f.answers.Add(pulls)
+		f.unstore(repo, sha, pulls)
 		if failed {
 			claims.Fail(repo, sha, claimed)
 			return commitDiscovery{learned: true, failed: true}
@@ -758,6 +871,7 @@ func (f *liveFacts) answerAlone(ctx context.Context, repo, sha, issue string, no
 		return commitDiscovery{cancelled: true}
 	}
 	f.answers.Add(pulls)
+	f.unstore(repo, sha, pulls)
 	learned := len(pulls.Heads) > 0
 	if readErr != nil {
 		logFailedDiscovery(repo, sha, readErr)
@@ -804,19 +918,18 @@ type closeCopies struct {
 	deploys    map[string]currentDeploysAnswer
 	exact      map[[3]string]delivery.BranchAnswer
 	containing map[[2]string][]workflowstore.ContainingMerge
-	request    *closeRequest
 }
 
 type closeMisses struct {
-	keys     closeKeySet
-	holds    []delivery.CloseHoldQuery
-	branches []delivery.CloseBranchQuery
-	merged   []delivery.CloseMergedQuery
-	defaults []string
-	deploys  []string
-	exact    [][3]string
-	ci       []missedCI
-	other    bool
+	keys       closeKeySet
+	holds      []delivery.CloseHoldQuery
+	branches   []delivery.CloseBranchQuery
+	merged     []delivery.CloseMergedQuery
+	defaults   []string
+	exact      [][3]string
+	ci         []missedCI
+	predicates []delivery.CloseHeadQuery
+	other      bool
 }
 
 type missedCI struct {
@@ -826,7 +939,7 @@ type missedCI struct {
 
 func (m closeMisses) any() bool {
 	return m.keys.size() > 0 || len(m.holds) > 0 || len(m.branches) > 0 || len(m.merged) > 0 ||
-		len(m.defaults) > 0 || len(m.deploys) > 0 || len(m.exact) > 0 || len(m.ci) > 0 || m.other
+		len(m.defaults) > 0 || len(m.exact) > 0 || len(m.ci) > 0 || len(m.predicates) > 0 || m.other
 }
 
 func (m *closeMisses) add(other closeMisses) {
@@ -835,272 +948,8 @@ func (m *closeMisses) add(other closeMisses) {
 	m.branches = append(m.branches, other.branches...)
 	m.merged = append(m.merged, other.merged...)
 	m.defaults = append(m.defaults, other.defaults...)
-	m.deploys = append(m.deploys, other.deploys...)
 	m.exact = append(m.exact, other.exact...)
 	m.ci = append(m.ci, other.ci...)
+	m.predicates = append(m.predicates, other.predicates...)
 	m.other = m.other || other.other
-}
-
-type storedFacts struct {
-	issue      string
-	discovers  bool
-	proposed   bool
-	now        time.Time
-	facts      delivery.CloseFacts
-	asked      closeKeySet
-	copies     *closeCopies
-	server     *server
-	q          queryer
-	predicates map[delivery.CloseHeadQuery]delivery.CloseHeadFact
-	branches   map[delivery.CloseBranchQuery]delivery.CloseBranchFact
-	linked     map[string][]delivery.MergedPullRequest
-	landings   map[[2]string][]delivery.MergedPullRequest
-	merged     map[mergeRow]delivery.MergedPullRequest
-	holds      map[[3]string]delivery.CloseHoldFact
-	observed   map[delivery.CloseBranchQuery]delivery.BranchAnswer
-	misses     closeMisses
-}
-
-func newStoredFacts(issue string, facts delivery.CloseFacts, asked closeKeySet, copies *closeCopies, now time.Time) *storedFacts {
-	stored := &storedFacts{
-		issue: issue, now: now, facts: facts, asked: asked, copies: copies,
-		predicates: make(map[delivery.CloseHeadQuery]delivery.CloseHeadFact, len(facts.Predicates)),
-		branches:   make(map[delivery.CloseBranchQuery]delivery.CloseBranchFact, len(facts.Branches)),
-		linked:     make(map[string][]delivery.MergedPullRequest, len(facts.Linked)),
-		landings:   make(map[[2]string][]delivery.MergedPullRequest, len(facts.Landings)),
-		merged:     make(map[mergeRow]delivery.MergedPullRequest, len(facts.Merged)),
-		holds:      make(map[[3]string]delivery.CloseHoldFact, len(facts.Holds)),
-	}
-	for _, fact := range facts.Predicates {
-		stored.predicates[delivery.CloseHeadQuery{Repo: strings.ToLower(fact.Repo), Commit: fact.Commit}] = fact
-	}
-	for _, fact := range facts.Branches {
-		stored.branches[delivery.CloseBranchQuery{Repo: strings.ToLower(fact.Repo), Branch: fact.Branch, Commit: fact.Commit}] = fact
-	}
-	for _, entry := range facts.Linked {
-		stored.linked[strings.ToLower(entry.Repo)] = entry.Pulls
-	}
-	for _, entry := range facts.Landings {
-		stored.landings[[2]string{strings.ToLower(entry.Repo), entry.Branch}] = entry.Pulls
-	}
-	for _, pull := range facts.Merged {
-		if _, held := stored.merged[mergeRowOf(pull.Repo, pull.Number)]; !held {
-			stored.merged[mergeRowOf(pull.Repo, pull.Number)] = pull
-		}
-	}
-	for _, fact := range facts.Holds {
-		stored.holds[[3]string{strings.ToLower(fact.Repo), fact.Commit, fact.Merge}] = fact
-	}
-	return stored
-}
-
-func (f *storedFacts) closingIssue(issue string) bool {
-	if issue != f.issue {
-		f.misses.other = true
-		return false
-	}
-	return true
-}
-
-func (f *storedFacts) Discovers() bool {
-	return f.discovers
-}
-
-func (f *storedFacts) Prepare(context.Context, []displaymodel.CheckBlock) bool {
-	return false
-}
-
-func (f *storedFacts) KeepFetched(context.Context) {}
-
-func (f *storedFacts) Heads(_ context.Context, issue string) ([]delivery.AttributedHead, error) {
-	if !f.closingIssue(issue) {
-		return nil, errCloseFactMissing
-	}
-	return slices.Clone(f.facts.Heads), nil
-}
-
-func (f *storedFacts) NewestHead(context.Context, string) (delivery.NewestHead, bool, error) {
-	f.misses.other = true
-	return delivery.NewestHead{}, false, errCloseFactMissing
-}
-
-func (f *storedFacts) Predicate(_ context.Context, repo, sha, issue string) predicateAnswer {
-	if !f.closingIssue(issue) {
-		return predicateAnswer{failed: true}
-	}
-	fact, held := f.predicates[delivery.CloseHeadQuery{Repo: strings.ToLower(repo), Commit: sha}]
-	switch {
-	case !held:
-		f.misses.keys.head(repo, sha)
-		return predicateAnswer{failed: true}
-	case fact.Unattributed:
-		return predicateAnswer{failed: true}
-	case fact.Stored:
-		return predicateAnswer{learned: true}
-	}
-	if live, read := f.copies.request.predicateOf(repo, sha); read && !live.failed {
-		return predicateAnswer{}
-	}
-	return predicateAnswer{failed: true}
-}
-
-func (f *storedFacts) IssueRepository(_ context.Context, issue string) repositoryAnswer {
-	if !f.closingIssue(issue) {
-		return repositoryAnswer{}
-	}
-	scan := repoScan{resolved: f.facts.Repo, tooDeep: f.facts.RepoTooDeep}
-	return scan.answer(issue)
-}
-
-func (f *storedFacts) OnBranch(_ context.Context, repo, branch, sha string) delivery.BranchAnswer {
-	key := delivery.CloseBranchQuery{Repo: strings.ToLower(repo), Branch: branch, Commit: sha}
-	if answer, observed := f.observed[key]; observed {
-		return answer
-	}
-	fact, held := f.branches[key]
-	if !held {
-		f.misses.keys.branch(repo, branch, sha)
-		return delivery.BranchUnknown
-	}
-	if answer := fact.Answer(f.now); answer != delivery.BranchUnknown {
-		return answer
-	}
-	if learned, held := f.copies.branches[[3]string{strings.ToLower(repo), branch, sha}]; held {
-		return learned
-	}
-	f.misses.branches = append(f.misses.branches, delivery.CloseBranchQuery{Repo: repo, Branch: branch, Commit: sha})
-	return delivery.BranchUnknown
-}
-
-func (f *storedFacts) ExactOnBranch(_ context.Context, repo, branch, sha string) delivery.BranchAnswer {
-	key := [3]string{repo, branch, sha}
-	if answer, held := f.copies.exact[key]; held {
-		return answer
-	}
-	f.misses.exact = append(f.misses.exact, key)
-	return delivery.BranchUnknown
-}
-
-func (f *storedFacts) PrefetchDefaultBranch(context.Context, displaymodel.CheckBlock, comparison) {}
-
-func (f *storedFacts) Merges(_ context.Context, issue string) ([]delivery.MergedPullRequest, error) {
-	if !f.closingIssue(issue) {
-		return nil, errCloseFactMissing
-	}
-	return slices.Clone(f.facts.Merges), nil
-}
-
-func (f *storedFacts) MergesIn(_ context.Context, issue, repo string) ([]delivery.MergedPullRequest, error) {
-	if !f.closingIssue(issue) {
-		return nil, errCloseFactMissing
-	}
-	return slices.Clone(f.linked[strings.ToLower(repo)]), nil
-}
-
-func (f *storedFacts) LinkedRepositories(_ context.Context, issue string) ([]linkedRepository, error) {
-	if !f.closingIssue(issue) {
-		return nil, errCloseFactMissing
-	}
-	links := make([]linkedRepository, 0, len(f.facts.Linked))
-	for _, entry := range f.facts.Linked {
-		if len(entry.Pulls) > 0 {
-			links = append(links, linkedRepository{repo: entry.Repo})
-		}
-	}
-	return links, nil
-}
-
-func (f *storedFacts) Landings(_ context.Context, repo, branch string) ([]delivery.MergedPullRequest, error) {
-	pulls, held := f.landings[[2]string{strings.ToLower(repo), branch}]
-	if !held {
-		f.misses.keys.landing(repo, branch, "")
-		return nil, errCloseFactMissing
-	}
-	return slices.Clone(pulls), nil
-}
-
-func (f *storedFacts) MergedPull(_ context.Context, repo string, number int) (refreshedMerge, bool) {
-	if !f.asked.merged[delivery.CloseMergedQuery{Repo: strings.ToLower(repo), Number: number}] {
-		f.misses.keys.merge(repo, number)
-		return refreshedMerge{}, false
-	}
-	pull, found := f.merged[mergeRowOf(repo, number)]
-	lacking := !found || pull.BaseRef == noMergedBranch || pull.MergeCommitSHA == "" || pull.MergedAt == nil
-	if lacking && !f.proposed && !f.copies.request.refreshedRow(mergeRowOf(repo, number)) {
-		f.misses.merged = append(f.misses.merged, delivery.CloseMergedQuery{Repo: repo, Number: number})
-	}
-	return refreshedMerge{pull: pull, found: found}, false
-}
-
-func (f *storedFacts) MergedRow(_ context.Context, repo string, number int) (delivery.MergedPullRequest, bool, error) {
-	if !f.asked.merged[delivery.CloseMergedQuery{Repo: strings.ToLower(repo), Number: number}] {
-		f.misses.keys.merge(repo, number)
-		return delivery.MergedPullRequest{}, false, errCloseFactMissing
-	}
-	pull, found := f.merged[mergeRowOf(repo, number)]
-	return pull, found, nil
-}
-
-func (f *storedFacts) ContainingMerges(ctx context.Context, issue, repo string) ([]workflowstore.ContainingMerge, error) {
-	if !f.closingIssue(issue) {
-		return nil, errCloseFactMissing
-	}
-	return childContainingMerges(ctx, f.q, issue, repo)
-}
-
-func (f *storedFacts) Uncontained(ctx context.Context, repo string, pulls []delivery.MergedPullRequest) ([]delivery.MergedPullRequest, error) {
-	return delivery.WithoutContainedMerges(ctx, f.q, repo, pulls)
-}
-
-func (f *storedFacts) Holds(_ context.Context, repo, commit, merge string) delivery.HoldAnswer {
-	key := [3]string{strings.ToLower(repo), commit, merge}
-	learned, asked := f.copies.holds[key]
-	if asked && learned != delivery.HoldUnknown {
-		return learned
-	}
-	fact, read := f.holds[key]
-	if !read {
-		f.misses.keys.hold(repo, commit, merge)
-		return delivery.HoldUnknown
-	}
-	if stored, known := fact.Answer(); known || asked {
-		return stored
-	}
-	f.misses.holds = append(f.misses.holds, delivery.CloseHoldQuery{Repo: key[0], Commit: commit, Merge: merge})
-	return delivery.HoldUnknown
-}
-
-func (f *storedFacts) DefaultBranch(_ context.Context, repo string) (string, delivery.RepositoryRead) {
-	if answer, held := f.copies.defaults[strings.ToLower(repo)]; held {
-		return answer.branch, answer.read
-	}
-	f.misses.defaults = append(f.misses.defaults, repo)
-	return noDefaultBranchNamed, delivery.RepositoryReadFailed
-}
-
-func (f *storedFacts) CI(ctx context.Context, issue string, proved []provedCI, gate *ciGate) (map[string]map[ciHeadKey]*model.CheckCI, error) {
-	source := f.server.ciSourceOf(f.q, f.copies.request)
-	source.stored = true
-	missed := missedCI{proved: slices.Clone(proved), attributed: f.facts.Heads}
-	blocks := make([]displaymodel.CheckBlock, len(proved))
-	for index, p := range proved {
-		blocks[index] = *p.check
-		blocks[index].Results = slices.Clone(p.check.Results)
-		missed.proved[index].check = &blocks[index]
-	}
-	answers, err := f.server.answerCI(ctx, source, noCommitNamed, func(ctx context.Context) ([]delivery.AttributedHead, error) {
-		return f.Heads(ctx, issue)
-	}, issue, proved, gate)
-	if source.missed {
-		f.misses.ci = append(f.misses.ci, missed)
-	}
-	return answers, err
-}
-
-func (f *storedFacts) Deploys(_ context.Context, repo string) currentDeploysAnswer {
-	if answer, held := f.copies.deploys[repo]; held {
-		return answer
-	}
-	f.misses.deploys = append(f.misses.deploys, repo)
-	return currentDeploysAnswer{err: errCloseFactMissing}
 }

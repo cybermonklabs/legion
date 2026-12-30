@@ -200,16 +200,10 @@ const mergedPullRequestWriterRead = storedHeadsWith + mergedPullRequestOfQuery
 
 var mergedPullRequestAnsweredRead = "with recursive " + answeredHeadsRelation(3, "") + "\n" + mergedPullRequestOfQuery
 
+// WithoutContainedMerges drops each of pulls whose merge commit storage says the merge commit of
+// another of pulls holds.
 func WithoutContainedMerges(ctx context.Context, q store.Queryer, repo string, pulls []MergedPullRequest) ([]MergedPullRequest, error) {
-	if len(pulls) < 2 {
-		return pulls, nil
-	}
-	commits := make([]string, 0, len(pulls))
-	for _, pull := range pulls {
-		if pull.MergeCommitSHA != "" {
-			commits = append(commits, pull.MergeCommitSHA)
-		}
-	}
+	commits := containmentCommits(pulls)
 	if len(commits) < 2 {
 		return pulls, nil
 	}
@@ -222,9 +216,57 @@ func WithoutContainedMerges(ctx context.Context, q store.Queryer, repo string, p
 		)`, repo, commits).Scan(&contained); err != nil {
 		return nil, err
 	}
+	return withoutMerges(pulls, contained), nil
+}
+
+// WithoutContainedMergesIn answers as WithoutContainedMerges does from holds, which gives the stored
+// answer of whether commit holds merge as a close's statement read it (CloseFacts.Holds), holding
+// no row as not holding it, and read false where the statement read no answer of that pair. It
+// returns no pulls and each pair it read no answer of where there is one.
+func WithoutContainedMergesIn(pulls []MergedPullRequest, holds func(commit, merge string) (held, read bool)) ([]MergedPullRequest, [][2]string) {
+	commits := containmentCommits(pulls)
+	if len(commits) < 2 {
+		return pulls, nil
+	}
+	var contained []string
+	var unread [][2]string
+	for _, commit := range commits {
+		for _, merge := range commits {
+			if commit == merge {
+				continue
+			}
+			held, read := holds(commit, merge)
+			switch {
+			case !read:
+				unread = append(unread, [2]string{commit, merge})
+			case held && !slices.Contains(contained, merge):
+				contained = append(contained, merge)
+			}
+		}
+	}
+	if len(unread) > 0 {
+		return nil, unread
+	}
+	return withoutMerges(pulls, contained), nil
+}
+
+func containmentCommits(pulls []MergedPullRequest) []string {
+	if len(pulls) < 2 {
+		return nil
+	}
+	commits := make([]string, 0, len(pulls))
+	for _, pull := range pulls {
+		if pull.MergeCommitSHA != "" {
+			commits = append(commits, pull.MergeCommitSHA)
+		}
+	}
+	return commits
+}
+
+func withoutMerges(pulls []MergedPullRequest, contained []string) []MergedPullRequest {
 	return slices.DeleteFunc(pulls, func(pull MergedPullRequest) bool {
 		return slices.Contains(contained, pull.MergeCommitSHA)
-	}), nil
+	})
 }
 
 func headForRefresh(ctx context.Context, q store.Queryer, repo string, number int, answers HeadAnswers) (PullRequestHead, bool, error) {

@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -167,53 +166,79 @@ type CloseSnapshot struct {
 // chain returns to the issue reads the issue's stored parent there. Its heads and linked merges
 // are recomputed against the proposed repository, parent and links, while the facts whose keys do
 // not change are read from the same stored rows. Its Holds add the ancestry of each result commit
-// of queries.Commits against each candidate merge in the proposed linked merges. A walked landing
-// set's further landings, their ancestry and each result commit's ancestry against candidate
-// merges are read with it wherever LandingHolds asks its lookup, so a landing stored after key
-// selection is answered in the same snapshot and an unanswered pair is returned as absent.
+// of queries.Commits against each candidate merge in the proposed linked merges, and the stored
+// ancestry between each two of those candidates. A walked landing set's further landings, their
+// ancestry and each result commit's ancestry against candidate merges are read with it wherever
+// LandingHolds asks its lookup, so a landing stored after key selection is answered in the same
+// snapshot and an unanswered pair is returned as absent. Branches also hold the stored membership
+// of each result commit of queries.Commits on the base branch of each walked landing, and Holds
+// the stored ancestry between each two candidate merges of a repository, which
+// WithoutContainedMerges reads.
 func ReadCloseFacts(ctx context.Context, q store.Queryer, issue string, queries CloseFactQueries) (CloseSnapshot, error) {
+	statement, args := CloseFactsStatement(issue, queries)
+	rows, err := q.Query(ctx, statement, args...)
+	if err != nil {
+		return CloseSnapshot{}, fmt.Errorf("read the stored facts of %s's checks: %w", issue, err)
+	}
+	defer rows.Close()
+	var read []CloseFactsRow
+	for rows.Next() {
+		var row CloseFactsRow
+		if err := rows.Scan(row.ScanTargets()...); err != nil {
+			return CloseSnapshot{}, fmt.Errorf("read the stored facts of %s's checks: %w", issue, err)
+		}
+		read = append(read, row)
+	}
+	if err := rows.Err(); err != nil {
+		return CloseSnapshot{}, fmt.Errorf("read the stored facts of %s's checks: %w", issue, err)
+	}
+	return CloseSnapshotOf(read), nil
+}
+
+// CloseFactsStatement is the statement ReadCloseFacts runs for issue and queries, with its
+// arguments, for a caller that reads more columns in the same statement snapshot. Each of its rows
+// begins with the columns CloseFactsRow.ScanTargets scans.
+func CloseFactsStatement(issue string, queries CloseFactQueries) (string, []any) {
 	keys := closeKeysOf(queries)
 	args := []any{issue, keys.headRepos, keys.headCommits, keys.branchRepos, keys.branches, keys.branchCommits,
 		keys.landingRepos, keys.landingBranches, keys.landingMerges, keys.mergedRepos, keys.mergedNumbers,
 		keys.holdRepos, keys.holdCommits, keys.holdMerges, keys.heldRepos, keys.heldCommits, keys.heldMerges,
 		keys.commits, int32(queries.Depth)}
-	if queries.Edit != nil {
-		links := []string{}
-		if queries.Edit.Links != nil {
-			links = *queries.Edit.Links
-		}
-		args = append(args, queries.Edit.NamesRepo, queries.Edit.Repo, queries.Edit.NamesParent, queries.Edit.Parent, queries.Edit.Links != nil, links)
+	if queries.Edit == nil {
+		return closeFactsStoredQuery, args
 	}
-	var rows pgx.Rows
-	var err error
-	if queries.Edit != nil {
-		rows, err = q.Query(ctx, closeFactsWithProposedQuery, args...)
-	} else {
-		rows, err = q.Query(ctx, closeFactsStoredQuery, args...)
+	links := []string{}
+	if queries.Edit.Links != nil {
+		links = *queries.Edit.Links
 	}
-	if err != nil {
-		return CloseSnapshot{}, fmt.Errorf("read the stored facts of %s's checks: %w", issue, err)
-	}
-	defer rows.Close()
+	args = append(args, queries.Edit.NamesRepo, queries.Edit.Repo, queries.Edit.NamesParent, queries.Edit.Parent, queries.Edit.Links != nil, links)
+	return closeFactsWithProposedQuery, args
+}
 
+// CloseFactsRow is one row of CloseFactsStatement: the stored view, or the view the edit proposes.
+type CloseFactsRow struct {
+	Proposed bool
+	Facts    CloseFacts
+}
+
+// ScanTargets are the scan targets of the columns CloseFactsStatement begins each row with.
+func (r *CloseFactsRow) ScanTargets() []any {
+	return []any{&r.Proposed, &r.Facts.Repo, &r.Facts.RepoTooDeep, &r.Facts.Heads, &r.Facts.Predicates,
+		&r.Facts.Branches, &r.Facts.Merges, &r.Facts.Linked, &r.Facts.Landings, &r.Facts.Merged, &r.Facts.Holds}
+}
+
+// CloseSnapshotOf is the snapshot that the rows of one CloseFactsStatement read: the proposed view
+// takes the stored view's facts whose keys the edit does not change.
+func CloseSnapshotOf(rows []CloseFactsRow) CloseSnapshot {
 	var snapshot CloseSnapshot
-	for rows.Next() {
-		var proposed bool
-		var answer CloseFacts
-		if err := rows.Scan(&proposed, &answer.Repo, &answer.RepoTooDeep, &answer.Heads, &answer.Predicates,
-			&answer.Branches, &answer.Merges, &answer.Linked, &answer.Landings, &answer.Merged, &answer.Holds); err != nil {
-			return CloseSnapshot{}, fmt.Errorf("read the stored facts of %s's checks: %w", issue, err)
-		}
-		if proposed {
-			proposedFacts := answer
-			snapshot.Proposed = &proposedFacts
+	for _, row := range rows {
+		if row.Proposed {
+			proposed := row.Facts
+			snapshot.Proposed = &proposed
 		} else {
 			snapshot.Found = true
-			snapshot.Stored = answer
+			snapshot.Stored = row.Facts
 		}
-	}
-	if err := rows.Err(); err != nil {
-		return CloseSnapshot{}, fmt.Errorf("read the stored facts of %s's checks: %w", issue, err)
 	}
 	if snapshot.Proposed != nil && snapshot.Found {
 		snapshot.Proposed.Predicates = snapshot.Stored.Predicates
@@ -223,7 +248,7 @@ func ReadCloseFacts(ctx context.Context, q store.Queryer, issue string, queries 
 		snapshot.Proposed.Merged = snapshot.Stored.Merged
 		snapshot.Proposed.Holds = slices.Concat(snapshot.Stored.Holds, snapshot.Proposed.Holds)
 	}
-	return snapshot, nil
+	return snapshot
 }
 
 type closeKeys struct {
@@ -312,6 +337,10 @@ func landingAsksSQL(head, merge string) string {
 	return "(" + merge + " <> '' and " + head + " <> " + merge + ")"
 }
 
+func containmentAsksSQL(contains, contained string) string {
+	return "(coalesce(" + contains + ", '') <> '' and coalesce(" + contained + ", '') <> '' and " + contains + " <> " + contained + ")"
+}
+
 func landedCommitOf(through, joiner, merge string) string {
 	return "(case when " + through + " then " + joiner + " else " + merge + " end)"
 }
@@ -358,10 +387,6 @@ var closeFactsStoredTail = `,
 			from unnest($2::text[], $3::text[]) key(repo, commit)
 			left join pull_request_heads h on lower(h.repo) = lower(key.repo) and h.head_sha = key.commit and h.state in ('open', 'merged')
 			group by key.repo, key.commit
-		), close_branches as (
-			select key.repo, key.branch, key.commit, stored.on_branch, stored.checked_at
-			from unnest($4::text[], $5::text[], $6::text[]) key(repo, branch, commit)
-			left join branch_commits stored on stored.repo = lower(key.repo) and stored.branch = key.branch and stored.sha = key.commit
 		), close_walk (repo, branch, merge, depth) as (
 			select key.repo, key.branch, key.merge, 1
 			from unnest($7::text[], $8::text[], $9::text[]) key(repo, branch, merge)
@@ -378,10 +403,20 @@ var closeFactsStoredTail = `,
 		), close_walked as (
 			select distinct repo, branch, merge from close_walk
 		), close_landed as (
-			select walk.repo, walk.merge, h.head_sha, ` + landedRowCommit + ` as landed
+			select walk.repo, walk.merge, h.head_sha, ` + landedRowCommit + ` as landed, coalesce(h.base_ref, '') as base_ref
 			from close_walked walk
 			join pull_request_heads h on lower(h.repo) = walk.repo and h.head_ref = walk.branch and h.state = 'merged'
 			` + store.PullRequestMergeTargetJoin + `
+		), close_branches as (
+			select key.repo, key.branch, key.commit, stored.on_branch, stored.checked_at
+			from (
+				select key.repo, key.branch, key.commit from unnest($4::text[], $5::text[], $6::text[]) key(repo, branch, commit)
+				union
+				select landed.repo, landed.base_ref, result.commit
+				from close_landed landed cross join unnest($18::text[]) result(commit)
+				where landed.base_ref <> ''
+			) key
+			left join branch_commits stored on stored.repo = lower(key.repo) and stored.branch = key.branch and stored.sha = key.commit
 		), close_landings as (
 			select key.repo, key.branch, coalesce(jsonb_agg(to_jsonb(landing)
 				order by landing."MergedAt" desc nulls last, landing."Number" desc, landing."Repo")
@@ -420,6 +455,10 @@ var closeFactsStoredTail = `,
 				select candidate.repo, result.commit, candidate.merge
 				from close_candidates candidate cross join unnest($18::text[]) result(commit)
 				where ` + landingAsksSQL("result.commit", "candidate.merge") + `
+				union
+				select contains.repo, contains.merge, contained.merge
+				from close_candidates contains join close_candidates contained on contained.repo = contains.repo
+				where ` + containmentAsksSQL("contains.merge", "contained.merge") + `
 			) wanted
 			left join commit_holds stored
 				on stored.repo = wanted.repo and stored.commit_sha = wanted.commit_sha and stored.merge_sha = wanted.merge_sha
@@ -451,13 +490,19 @@ var closeFactsProposedHead = `with recursive projected as (
 var closeFactsProposedTail = `,
 		` + closeHeadsCTE + headsAttributedQuery + `
 		), ` + closeLinkedCTE + `,
-		close_holds as (
+		close_candidates as (
+			select distinct lower(element.pull->>'Repo') as repo, ` + landedPullCommit + ` as merge
+			from close_linked linked cross join lateral jsonb_array_elements(linked.pulls) element(pull)
+		), close_holds as (
 			select wanted.repo, wanted.commit_sha, wanted.merge_sha, stored.holds
 			from (
-				select distinct lower(element.pull->>'Repo') as repo, result.commit as commit_sha, ` + landedPullCommit + ` as merge_sha
-				from close_linked linked cross join lateral jsonb_array_elements(linked.pulls) element(pull)
-				cross join unnest($18::text[]) result(commit)
-				where ` + landingAsksSQL("result.commit", landedPullCommit) + `
+				select candidate.repo, result.commit as commit_sha, candidate.merge as merge_sha
+				from close_candidates candidate cross join unnest($18::text[]) result(commit)
+				where ` + landingAsksSQL("result.commit", "candidate.merge") + `
+				union
+				select contains.repo, contains.merge, contained.merge
+				from close_candidates contains join close_candidates contained on contained.repo = contains.repo
+				where ` + containmentAsksSQL("contains.merge", "contained.merge") + `
 			) wanted
 			left join commit_holds stored
 				on stored.repo = wanted.repo and stored.commit_sha = wanted.commit_sha and stored.merge_sha = wanted.merge_sha
