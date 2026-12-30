@@ -440,10 +440,10 @@ func TestAReadBesideAnUnpublishedWriteShowsBothCommits(t *testing.T) {
 	}
 
 	publish.release()
+	pair.gate.open()
 	if err := testwait.Receive(t, "the reader's own write to publish", written); err != nil {
 		t.Fatalf("the reader's own write: %v", err)
 	}
-	pair.gate.open()
 	testwait.Eventually(t, "the room to reach the head", func() bool { return !roomBehind(t, pair.reader, pair.artifactID) })
 	settleCurrentGeneration(t, pair.reader, pair.artifactID)
 	if inDocument, counted := cursor.heldInDocument(), cursor.heldThrough(); inDocument != counted {
