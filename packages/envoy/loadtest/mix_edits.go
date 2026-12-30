@@ -62,7 +62,7 @@ func (w *mixEditWalk) next() (body mixEditBody, down bool) {
 func (w *mixEditWalk) answered(down, landed bool) {
 	switch {
 	case !landed && !w.fallback:
-		w.fallback = true
+		w.fallBack()
 	case !landed:
 		w.back = !down
 	case down:
@@ -116,6 +116,9 @@ func planEditWalk(newestFirst []mixEditVersion) *mixEditWalk {
 	for _, v := range vs[:len(w.steps)+1] {
 		w.texts = append(w.texts, v.text)
 	}
+	if slices.ContainsFunc(w.steps, func(step mixEditStep) bool { return max(len(step.undo.Ops), len(step.redo.Ops)) > mixEditOpsMax }) {
+		w.fallBack()
+	}
 	return w
 }
 
@@ -128,10 +131,12 @@ func fallbackEditWalk(vs []mixEditVersion) *mixEditWalk {
 	if len(removed) == 0 && len(added) == 0 {
 		return nil
 	}
-	return &mixEditWalk{fallback: true, texts: []string{newer.text, older.text}, steps: []mixEditStep{{
-		undo: mixEditBody{Summary: older.summaryOf(), source: newer.text, target: older.text},
-		redo: mixEditBody{Summary: newer.summaryOf(), source: older.text, target: newer.text},
-	}}}
+	w := &mixEditWalk{fallback: true, texts: []string{newer.text}}
+	w.carryOver(mixEditStep{undo: mixEditBody{Summary: older.summaryOf()}, redo: mixEditBody{Summary: newer.summaryOf()}}, older.text)
+	if len(w.steps) == 0 {
+		return nil
+	}
+	return w
 }
 
 func (w *mixEditWalk) align(text string) bool {
@@ -853,6 +858,10 @@ func (ws *mixEditWalks) fallbackOps(ctx context.Context, id, source, target stri
 	if !slices.EqualFunc(before, recorded, func(live, original mixEditBlock) bool { return live.markdown == original.markdown }) {
 		return nil, errors.New("the edit's stored blocks no longer hold its source version")
 	}
+	return blockOps(before, after)
+}
+
+func blockRuns(before, after []mixEditBlock) ([]diffRun, bool) {
 	was := make([]string, len(before))
 	for i, block := range before {
 		was[i] = block.markdown
@@ -863,7 +872,11 @@ func (ws *mixEditWalks) fallbackOps(ctx context.Context, id, source, target stri
 	}
 	encoded := chunkLines(was)
 	diff, _ := dispatchtext.UnifiedDiffCut(encoded, chunkLines(now), math.MaxInt)
-	runs, ok := diffRuns(strings.Split(encoded, "\n"), diff)
+	return diffRuns(strings.Split(encoded, "\n"), diff)
+}
+
+func blockOps(before, after []mixEditBlock) ([]replayEditOp, error) {
+	runs, ok := blockRuns(before, after)
 	if !ok {
 		return nil, errors.New("the edit's source transition changes no stored block")
 	}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"time"
 )
@@ -15,12 +16,17 @@ const (
 	measureLoadDayRPS            = "load.day_rps"
 	measureLoadLiveSessions      = "load.live_sessions"
 	measureLoadSessionsScheduled = "load.live_sessions_over_scheduled"
+	measureLoadSessionsOff       = "load.live_sessions_off_schedule"
+	measureLoadRegistered        = "load.registered_sessions"
+	measureLoadRegisteredOff     = "load.registered_sessions_off_schedule"
 	floorsTenfold                = "tenfold"
 	tenfoldBoundHours            = 24
 	tenfoldPeakOfferedRPS        = 3340
 	tenfoldSentOverOffered       = 0.95
 	tenfoldDayRPS                = 1819
 	tenfoldLiveSessions          = 22890
+	tenfoldRegisteredSessions    = 2289
+	tenfoldSessionsOffSchedule   = 0.05
 	tenfoldSessionsOverScheduled = 0.95
 	unitHours                    = "h"
 	unitPerSecond                = "requests/s"
@@ -30,21 +36,23 @@ const (
 )
 
 type loadFacts struct {
-	RunStart            time.Time `json:"run_start"`
-	Offered             int64     `json:"offered"`
-	Sent                int64     `json:"sent"`
-	WindowSeconds       float64   `json:"window_s"`
-	MixDailyTotal       float64   `json:"mix_daily_total"`
-	RateMultiple        float64   `json:"rate_multiple"`
-	MixHour             string    `json:"mix_hour,omitempty"`
-	TenfoldRateMultiple float64   `json:"tenfold_rate_multiple,omitempty"`
-	BusiestHour         int       `json:"busiest_hour"`
-	BusiestHourRPS      float64   `json:"busiest_hour_rps,omitempty"`
-	SessionsHeld        *int64    `json:"sessions_held,omitempty"`
-	SessionsHeldReason  string    `json:"sessions_held_reason,omitempty"`
-	SessionsScheduled   int       `json:"sessions_scheduled"`
-	Subscribers         *int64    `json:"subscribers,omitempty"`
-	SubscribersReason   string    `json:"subscribers_reason,omitempty"`
+	RunStart            time.Time       `json:"run_start"`
+	Offered             int64           `json:"offered"`
+	Sent                int64           `json:"sent"`
+	WindowSeconds       float64         `json:"window_s"`
+	MixDailyTotal       float64         `json:"mix_daily_total"`
+	RateMultiple        float64         `json:"rate_multiple"`
+	MixHour             string          `json:"mix_hour,omitempty"`
+	TenfoldRateMultiple float64         `json:"tenfold_rate_multiple,omitempty"`
+	BusiestHour         int             `json:"busiest_hour"`
+	BusiestHourRPS      float64         `json:"busiest_hour_rps,omitempty"`
+	SessionsHeld        *int64          `json:"sessions_held,omitempty"`
+	SessionsHeldReason  string          `json:"sessions_held_reason,omitempty"`
+	SessionsScheduled   int             `json:"sessions_scheduled"`
+	RegisteredScheduled int             `json:"registered_scheduled,omitempty"`
+	SessionsListed      *listedSessions `json:"sessions_listed,omitempty"`
+	Subscribers         *int64          `json:"subscribers,omitempty"`
+	SubscribersReason   string          `json:"subscribers_reason,omitempty"`
 }
 
 func prSubscribersHeld(rec prSubscribersRecord, we time.Time) (*int64, string) {
@@ -128,6 +136,33 @@ func loadMeasures(in judgeInput) []measure {
 	default:
 		held = new(float64(*f.SessionsHeld))
 		heldReason = fmt.Sprintf("the listener's live sessions at the window's end; the schedule named %d", f.SessionsScheduled)
+	}
+	if f.RegisteredScheduled > 0 {
+		off := func(schedule int64, counts ...*int64) *float64 {
+			var most float64
+			for _, n := range counts {
+				if n == nil {
+					return nil
+				}
+				most = max(most, math.Abs(float64(*n-schedule))/float64(schedule))
+			}
+			return &most
+		}
+		lowest, highest, listed := f.SessionsListed.span()
+		var fewest *float64
+		if lowest != nil {
+			fewest = new(float64(*lowest))
+		}
+		var registered *int64
+		if held != nil {
+			registered = new(int64(*held))
+		}
+		heldReason = fmt.Sprintf("%s; the run was to register %d of its %d sessions", heldReason, f.RegisteredScheduled, f.SessionsScheduled)
+		return append(out,
+			line(measureLoadLiveSessions, unitSessions, compareAtLeast, tenfoldLiveSessions, fewest, listed),
+			line(measureLoadSessionsOff, unitRatio, compareAtMost, tenfoldSessionsOffSchedule, off(tenfoldLiveSessions, lowest, highest), listed),
+			line(measureLoadRegistered, unitSessions, compareAtLeast, tenfoldRegisteredSessions, held, heldReason),
+			line(measureLoadRegisteredOff, unitRatio, compareAtMost, tenfoldSessionsOffSchedule, off(tenfoldRegisteredSessions, registered), heldReason))
 	}
 	out = append(out, line(measureLoadLiveSessions, unitSessions, compareAtLeast, tenfoldLiveSessions, held, heldReason))
 	switch {

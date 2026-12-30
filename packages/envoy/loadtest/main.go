@@ -54,6 +54,7 @@ var loadgenCommands = []struct {
 	{"pr-heads", "Write the copy's pull request heads at its multiple", runPRHeads},
 	{"delivery-settings", "Give a copy that holds no delivery settings agent-infra's through the Dispatch API, and record whether it gave them", runDeliverySettings},
 	{"attribution-passes", "Record a step's attribution passes and the load test's staging from the copy's database", runAttributionPasses},
+	{"pod-clocks", "Record Dispatch container clocks bracketed by the isolated copy's Postgres clock", runPodClocks},
 	{"pr-subscribers", "Hold sessions subscribed to a day's peak of pull requests times a multiple on the copy's heads", runPRSubscribers},
 	{"webhooks", "Post signed GitHub webhooks to the copy's listener at a day's rate of each event", runWebhooks},
 	{"webhook-rates", "Count a day's deliveries to the listener's GitHub route by event, action and hour", runWebhookRates},

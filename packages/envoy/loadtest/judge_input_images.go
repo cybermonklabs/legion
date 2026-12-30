@@ -9,6 +9,8 @@ import (
 
 const imagesFileName = "images.json"
 
+var imagesFileRoles = []string{"listener", "dispatch-listener", "nats"}
+
 const dispatchRoleLabel = "dispatch-loadtest/role"
 
 func serverBuildOf(step string, meta metaFile) (commit, digest, unread string) {
@@ -30,7 +32,7 @@ func serverBuildOf(step string, meta metaFile) (commit, digest, unread string) {
 		return "", "", fmt.Sprintf("the Dispatch pods ran %d images: %s", len(ran), strings.Join(each, "; "))
 	}
 	digest = sortedKeys(ran)[0]
-	images, found, err := readStepFile[map[string]string](filepath.Join(step, imagesFileName), "images", "a map of build commit to image reference", true)
+	images, found, err := readStepFile[map[string]string](filepath.Join(step, imagesFileName), "images", "a map of build commit or role to image reference", true)
 	switch {
 	case err != nil:
 		return "", digest, err.Error()
@@ -39,7 +41,7 @@ func serverBuildOf(step string, meta metaFile) (commit, digest, unread string) {
 	}
 	var commits []string
 	for c, ref := range images {
-		if imageDigestOf(ref) == digest {
+		if imageDigestOf(ref) == digest && !slices.Contains(imagesFileRoles, c) {
 			commits = append(commits, c)
 		}
 	}

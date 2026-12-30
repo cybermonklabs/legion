@@ -55,9 +55,7 @@ func TestGraphEdgesMatchOnFreshAndUpgradedStores(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	upgraded := openMigratedTestStore(t, migrationBefore(t, 20261126050002))
-	if err := upgraded.migrate(ctx, migrationsWithout(t, storeClassRestatement, storeClassLastRestatement, probeRestatement, kindsRestatement)); err != nil {
-		t.Fatalf("migrate without %s, %s, %s and %s: %v", storeClassRestatement, storeClassLastRestatement, probeRestatement, kindsRestatement, err)
-	}
+	migrateGraphBeforeReaderGrant(t, upgraded, storeClassRestatement, storeClassLastRestatement, probeRestatement, kindsRestatement)
 	if err := upgraded.Migrate(ctx); err != nil {
 		t.Fatalf("apply the outstanding graph restatements: %v", err)
 	}
@@ -177,6 +175,14 @@ func graphEdgeAnswers(t *testing.T, tx pgx.Tx) []graphEdgeAnswer {
 		t.Fatalf("read graph edge answers: %v", err)
 	}
 	return edges
+}
+
+// Leave the read-role migration pending because its grants name columns the graph fixture omits.
+func migrateGraphBeforeReaderGrant(t *testing.T, database *Store, pending ...string) {
+	t.Helper()
+	if err := database.migrateThrough(t.Context(), migrationsWithout(t, pending...), migrationBefore(t, 20261224052013)); err != nil {
+		t.Fatalf("migrate before the read-role grants with %v pending: %v", pending, err)
+	}
 }
 
 // migrationsWithout is the embedded set without every file of the migrations it names, each

@@ -128,13 +128,23 @@ type registrar struct {
 	relay         *relaySessions
 }
 
-func (r *registrar) register(ctx context.Context, i int) error {
+const registrationTries = 6
+
+func (r *registrar) register(ctx context.Context, i, tries int) error {
 	body := r.bodies[i]
 	body.Delivery = r.relay.delivery(i)
 	ans, err := r.listener.Subscribe(ctx, body)
 	var refusal *listenerclient.Refusal
-	if errors.As(err, &refusal) {
-		return fmt.Errorf("%d %s", refusal.Status, trunc(refusal.Body))
+	for try := 1; errors.As(err, &refusal); try++ {
+		if refusal.Status != http.StatusServiceUnavailable || try == tries {
+			return fmt.Errorf("%d %s", refusal.Status, trunc(refusal.Body))
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Duration(try) * time.Second):
+		}
+		ans, err = r.listener.Subscribe(ctx, body)
 	}
 	if err != nil {
 		return err
@@ -182,7 +192,7 @@ func (st *step) registerSessions(ctx context.Context, ns *natsSessions) *registr
 		sem <- struct{}{}
 		wg.Go(func() {
 			defer func() { <-sem }()
-			if err := reg.register(ctx, i); err != nil {
+			if err := reg.register(ctx, i, registrationTries); err != nil {
 				if reg.errs.Add(1) <= 5 {
 					st.lg.Printf("register %s: %v", id, err)
 				}
@@ -209,7 +219,7 @@ func (st *step) startHeartbeat(ctx context.Context, reg *registrar) {
 				return
 			case <-t.C:
 				go func(i int) {
-					if err := reg.register(ctx, i); err != nil && ctx.Err() == nil {
+					if err := reg.register(ctx, i, 1); err != nil && ctx.Err() == nil {
 						if reg.heartbeatErrs.Add(1) <= 5 {
 							st.lg.Printf("heartbeat %s: %v", st.ids[i], err)
 						}

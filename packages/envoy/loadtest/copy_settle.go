@@ -85,6 +85,22 @@ func settleDocuments(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
+func settlePersonAnswers(ctx context.Context, tx pgx.Tx) error {
+	var kept bool
+	if err := tx.QueryRow(ctx, `select to_regclass('public.person_answers') is not null`).Scan(&kept); err != nil || !kept {
+		return err
+	}
+	for _, statement := range []string{
+		`select person_answers_keep_events(array(select id from events where type = 'ask.answered' and actor->>'kind' = 'user'))`,
+		`select person_answers_keep_replies(array(select id from comments where ask_id is not null and author->>'kind' = 'user'))`,
+	} {
+		if _, err := tx.Exec(ctx, statement); err != nil {
+			return fmt.Errorf("keep each person's answers and replies: %w", err)
+		}
+	}
+	return nil
+}
+
 const (
 	copyTreeShardBlocks   = 10
 	copyTreeReplicaShards = 64

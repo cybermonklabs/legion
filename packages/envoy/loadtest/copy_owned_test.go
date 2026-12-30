@@ -302,6 +302,9 @@ type copyPlantTie struct {
 }
 
 var copyPlantTies = map[string]map[string]copyPlantTie{
+	"artifact_versions": {"authors": {reads: []string{"summary"}, form: func(value func(string) string) string {
+		return "jsonb_build_array(jsonb_build_object('kind', 'user', 'id', " + value("summary") + "))"
+	}}},
 	"ask_blocks": {"node_id": {reads: []string{"ask_id", "block_id"}, form: func(value func(string) string) string {
 		return "'ask/' || " + value("ask_id") + "::text || '#' || " + value("block_id")
 	}}},

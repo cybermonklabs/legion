@@ -25,6 +25,20 @@ type stepLayout struct {
 	Layout      string             `json:"layout"`
 	Deployments []layoutDeployment `json:"deployments"`
 	Pods        []layoutPod        `json:"pods"`
+	Bus         *layoutBus         `json:"bus,omitempty"`
+	Listeners   []layoutListener   `json:"listeners,omitempty"`
+}
+
+type layoutBus struct {
+	Image        string `json:"image"`
+	Servers      int    `json:"servers"`
+	ClaimGiB     int    `json:"claim_gib"`
+	StorageClass string `json:"storage_class"`
+}
+
+type layoutListener struct {
+	Name  string `json:"name"`
+	Image string `json:"image"`
 }
 
 type layoutDeployment struct {
@@ -194,6 +208,23 @@ func renderLayoutMarkdown(b *strings.Builder, l *stepLayout) {
 		return
 	}
 	fmt.Fprintf(b, "Layout `%s`.\n\n", l.Layout)
+	if l.Bus != nil {
+		fmt.Fprintf(b, "NATS: `%s`, %d servers, %d GiB per claim, storage class `%s`.\n\n",
+			l.Bus.Image, l.Bus.Servers, l.Bus.ClaimGiB, l.Bus.StorageClass)
+	}
+	switch len(l.Listeners) {
+	case 0:
+		fmt.Fprint(b, "The window recorded no listener layout.\n\n")
+	case 1:
+		fmt.Fprintf(b, "The run's one listener `%s` (`%s`) stands for production's envoy/envoy-listener and also takes the callers of dispatch/dispatch-listener and envoy/envoy-nats-listener.\n\n",
+			l.Listeners[0].Name, l.Listeners[0].Image)
+	default:
+		fmt.Fprint(b, "Dispatch alone calls `dispatch-listener`; sessions, webhooks and the generator call `listener`.\n\n")
+		for _, listener := range l.Listeners {
+			fmt.Fprintf(b, "- `%s`: `%s`\n", listener.Name, listener.Image)
+		}
+		fmt.Fprintln(b)
+	}
 	fmt.Fprintln(b, "| deployment | roles | replicas | CPU | memory | pool sizes |")
 	fmt.Fprintln(b, "| --- | --- | --- | --- | --- | --- |")
 	for _, d := range l.Deployments {

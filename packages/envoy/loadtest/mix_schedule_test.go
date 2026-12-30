@@ -412,6 +412,7 @@ func TestMixScheduleCountsTheRunsMinutes(t *testing.T) {
 	s := mixTestSetup(t, mixReplayOptions{hour: "22", only: "GET /api/v1/issues/{key}/events", schedule: scheduleFixture(t), scheduleStart: 59, rate: 100})
 	st := &step{cfg: runConfig{rngSeed: 1, warmup: 100 * time.Millisecond, duration: 1500 * time.Millisecond}, lg: newLogger("test", io.Discard), ids: s.sessionIDs()}
 	st.mix = newMixRun(s, st.lg)
+	st.mix.ids = st.ids
 	st.mix.inflightCap = 2
 	st.openWindow(time.Now())
 	load, done := st.runMix(context.Background(), newAPI(srv.URL, "", 8), &population{requestStream: requestStream})

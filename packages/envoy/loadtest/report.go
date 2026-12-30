@@ -37,6 +37,7 @@ type report struct {
 	CopyFill           *copyFillTimes       `json:"copy_fill,omitempty"`
 	DBReadings         *reportDBReadings    `json:"db_readings,omitempty"`
 	UnservedSeries     *reportUnserved      `json:"unserved_series,omitempty"`
+	SharedBurst        *sharedBurstResult   `json:"shared_burst,omitempty"`
 }
 
 type reportUnserved struct {
@@ -210,6 +211,7 @@ const (
 	unitRatio           = "ratio"
 	unitCount           = "count"
 	unitGiB             = "GiB"
+	unitMiB             = "MiB"
 	unitWritesPerSecond = "writes/s"
 	unitBytesPerSecond  = "bytes/s"
 )
@@ -218,6 +220,7 @@ const (
 	measureErrorsAll5xx          = "errors.all.5xx_rate"
 	measureLiveP99Format         = "live.%s.p99"
 	measureLiveUnstamped         = "live.unstamped"
+	measureLastScrapeAfterWindow = "metrics.last_scrape_after_window"
 	measureLiveBeforeStartFormat = "live.%s.before_start"
 	measureOutboxBeforeWindow    = "outbox.oldest_unsent.before_window"
 	measureOutboxBeforeWindowMax = "outbox.oldest_unsent.before_window.max"

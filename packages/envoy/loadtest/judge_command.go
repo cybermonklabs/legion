@@ -203,7 +203,7 @@ func judgeReport(in judgeInput, run reportRun, measures []measure) report {
 	return report{Schema: reportSchema, Run: run, Notes: notes, Production: &production, Measures: measures, AnswerSizes: reportAnswerSizesOf(in.AnswerSizes),
 		Fleet: in.Fleet, CPU: reportCPUOf(in.CPU, in.CPUFile), Layout: in.Layout, Background: in.Background, Rollout: in.Rollout, Minutes: in.Minutes,
 		StandIns: in.StandIns, DisturbedPods: in.DisturbedPods, Sizing: sizingOf(in, measures), FixturePreparation: in.FixturePreparation,
-		CopyFill: in.CopyFill, DBReadings: in.DBReadings, UnservedSeries: unservedSeriesOf(in.Window)}
+		CopyFill: in.CopyFill, DBReadings: in.DBReadings, UnservedSeries: unservedSeriesOf(in.Window), SharedBurst: sharedBurstForInput(in)}
 }
 
 const (

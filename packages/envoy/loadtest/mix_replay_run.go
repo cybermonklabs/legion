@@ -80,6 +80,7 @@ type mixWrite struct {
 
 type mixRun struct {
 	setup                  *mixSetup
+	ids                    []string
 	tags                   *mixTags
 	inflightCap            int64
 	counts                 map[string]*mixEntryCounts
@@ -142,7 +143,7 @@ func (mr *mixRun) presented(req mixRequest) *atomic.Int64 {
 func newMixStep(cfg runConfig, lg *log.Logger, nonce int64) *step {
 	s := cfg.mixReplay
 	p := &population{name: populationBaseline, mix: cfg.mix, routes: cfg.routes, requests: s.totalPerSecond(),
-		eventStream: eventStream, requestStream: requestStream, sessions: make([]session, s.sessions)}
+		eventStream: eventStream, requestStream: requestStream, sessions: make([]session, s.registered)}
 	return &step{cfg: cfg, lg: lg, nonce: nonce, pops: []*population{p}}
 }
 
@@ -230,10 +231,11 @@ func (st *step) prepareMixCallers(ctx context.Context) error {
 	rand.New(rand.NewPCG(s.opt.rngSeed, mixSessionsStream)).Shuffle(len(replicated), func(i, j int) {
 		replicated[i], replicated[j] = replicated[j], replicated[i]
 	})
-	st.ids = make([]string, s.sessions)
-	for i := range st.ids {
-		st.ids[i] = replicated[i%len(replicated)]
+	st.mix.ids = make([]string, s.sessions)
+	for i := range st.mix.ids {
+		st.mix.ids[i] = replicated[i%len(replicated)]
 	}
+	st.ids = s.registeredIDs(st.mix.ids)
 	s.callers = &mixCallers{Sessions: mixSessionsDrawn{From: from, To: to, PerReplica: len(originals), Replicas: s.copy.Multiple, RunSessions: s.sessions},
 		People: mixPeopleDrawn{Logins: len(s.pools.people)}}
 	st.lg.Printf("mix: the run's %d sessions cycle the copy's %d sessions that wrote an event from %s to %s at each of %d replicas; its people are %d logins with an inbox",
@@ -270,11 +272,15 @@ func readMixSessions(ctx context.Context, pgURL string, from, to time.Time, mult
 	}), nil
 }
 
+func (st *step) mixDrawer() *mixDrawer {
+	return newMixDrawer(st.mix.setup, st.mix.ids, st.nonce, func() int64 { return st.marker.Add(1) })
+}
+
 func (st *step) runMix(ctx context.Context, a *api, p *population) (load *requestLoad, done <-chan struct{}) {
 	mr := st.mix
 	mr.scheduleWindow(st.winStart, st.winEnd)
 	load = &requestLoad{recs: newCollector[reqRec](1 << 16), pace: newPacer(st.start, st.winStart, st.winEnd)}
-	d := newMixDrawer(mr.setup, st.ids, st.nonce, func() int64 { return st.marker.Add(1) })
+	d := st.mixDrawer()
 	closed := make(chan struct{})
 	go func() {
 		defer close(closed)
@@ -880,6 +886,7 @@ type mixRecord struct {
 	Uploads           mixUploadCounts    `json:"uploads"`
 	Edits             mixEditCounts      `json:"edits"`
 	Sessions          int                `json:"sessions"`
+	Registered        int                `json:"registered_sessions"`
 	PollsPerSecond    float64            `json:"polls_per_second"`
 	LiveSockets       mixSocketCounts    `json:"live_sockets"`
 	DocSockets        mixSocketCounts    `json:"doc_sockets"`
@@ -975,7 +982,7 @@ func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame,
 	out := &mixRecord{MixSHA256: s.mixSHA, CopySHA256: s.copySHA, MixHour: s.opt.hour, RateMultiple: s.opt.rate, Tenfold: s.tenfold,
 		SessionMultiple: s.opt.sessions, CorpusMultiple: s.copy.Multiple, Changes: s.changes, Only: s.opt.only,
 		Sockets:  s.sockets,
-		Remapped: mr.remapped.Load(), Sessions: s.sessions, PollsPerSecond: s.pollsPerSecond,
+		Remapped: mr.remapped.Load(), Sessions: s.sessions, Registered: s.registered, PollsPerSecond: s.pollsPerSecond,
 		Uploads:     s.uploadCounts(mr.uploads.Load(), mr.uploadBytes.Load()),
 		Edits:       s.edits.counts(),
 		LiveSockets: live,

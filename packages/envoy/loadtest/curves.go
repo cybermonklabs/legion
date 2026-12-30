@@ -621,6 +621,8 @@ var curveTables = []curveTable{
 			{"postgres_limit_share", "Postgres % of limit", 0, true, roleShare("postgres")},
 			{"listener_cores_mean", "listener cores mean", 3, false, coresMean("listener")},
 			{"listener_limit_share", "listener % of limit", 0, true, roleShare("listener")},
+			{"dispatch_listener_cores_mean", "dispatch-listener cores mean", 3, false, coresMean("dispatch-listener")},
+			{"dispatch_listener_limit_share", "dispatch-listener % of limit", 0, true, roleShare("dispatch-listener")},
 			{"nats_cores_mean", "NATS cores mean (sum)", 3, false, coresSum((*curveStep).natsRoles)},
 			{"nats_limit_share_max", "NATS highest pod % of limit", 0, true, highestShare((*curveStep).natsRoles)},
 			{"runner_cores_mean", "runner cores mean", 2, false, coresMean("runner")},

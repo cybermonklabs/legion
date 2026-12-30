@@ -240,8 +240,9 @@ var ItemRowWriters = map[string]map[string]string{
 		"writeDeferred":     copyScratchException,
 	},
 	"loadtest/copy_private_ids.go": {
-		"dropOldKeyRows": copyScratchException,
-		"rewriteRows":    copyScratchException,
+		"dropOldKeyRows":   copyScratchException,
+		"rewriteAnswerers": copyScratchException,
+		"rewriteRows":      copyScratchException,
 	},
 	"loadtest/copy_private_text.go": {
 		"scrubPrivateNodeAttributes": copyScratchException,
