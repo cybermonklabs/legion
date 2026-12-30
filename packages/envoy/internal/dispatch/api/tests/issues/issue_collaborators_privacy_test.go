@@ -131,7 +131,7 @@ func TestAVisibleCollaboratorsHiddenTitleReadsAsNone(t *testing.T) {
 		`insert into agent_sessions (id, placed_by_broker, person, target_project_keys) values ($1, true, $2, $3)`,
 		reaching, apitest.BrokerTestPerson, []string{apitest.PrivateTestProject})
 	apitest.SeedExec(t, rig.Database, "its title", `insert into session_titles (session_id, title, titled_at, writer_actor)
-		values ($1, $2, now(), jsonb_build_object('kind', 'session', 'id', $1))`, reaching, reachingTitle)
+		values ($1, $2, now(), jsonb_build_object('kind', 'session', 'id', $1::text))`, reaching, reachingTitle)
 	reached := rig.Issue(t, apitest.BrokerTestProject, "An agent that also wrote in the private project", nil)
 	insertIssueEvent(t, rig.Database, reached, "comment.created", `{"kind":"session","id":"`+reaching+`"}`, time.Now())
 	reads := "/api/v1/issues/" + reached + "/collaborators"

@@ -5,7 +5,7 @@ body: |-
   A second report and the end of an outage of a private project reach its issue. Each repeated until the request ran out before.
   The references of an issue and the reference targets answer `200` in place of a wrong `304` once a project that the reader could see is private.
   The steps of an issue, the issue lists with steps and the answer to a step write leave out a session that the caller may not see.
-  The references of an issue and the near-copy checks of a project show Dispatch in place of a requester whom the caller may not see.
+  The near-copy checks of a project show Dispatch in place of a requester whom the caller may not see.
   A changed link of an issue has its pull request read again, also where the caller may not see that pull request.
 time: 2026-12-30T14:32:00Z
 custom:

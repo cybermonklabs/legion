@@ -103,6 +103,13 @@ func TestALinkReachesAPullRequestItsWriterDoesNotSee(t *testing.T) {
 				if hidden {
 					rig.MakePrivate(t)
 				}
+				apitest.SeedExec(t, rig.Database, "hide every pull request from the request role", `
+					alter table public.pull_request_heads enable row level security;
+					create policy no_request_role on public.pull_request_heads to dispatch_app using (false);
+					create policy the_open_role on public.pull_request_heads to dispatch_open using (true);
+					alter table public.pull_request_link_reads enable row level security;
+					create policy no_request_role on public.pull_request_link_reads to dispatch_app using (false);
+					create policy the_open_role on public.pull_request_link_reads to dispatch_open using (true)`)
 				for _, change := range []struct {
 					path  string
 					links []map[string]string

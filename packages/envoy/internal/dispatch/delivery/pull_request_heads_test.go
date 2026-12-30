@@ -3012,7 +3012,14 @@ func TestARequestStampsAHeadItsCallerDoesNotSee(t *testing.T) {
 					values ($1, $2, $3, 'topic', 'main', 'open', $4)`, gadgetsRepo, number, headReadX, issue); err != nil {
 					t.Fatalf("store the head: %v", err)
 				}
-				if err := stamp(requestCtx, storetest.Request(t, database).Pool, gadgetsRepo, number, 0, time.Now()); err != nil {
+				requests := storetest.Request(t, database).Pool
+				if _, err := pool.Exec(ctx, `
+					alter table public.pull_request_heads enable row level security;
+					create policy heads_of_seen_issues on public.pull_request_heads to dispatch_app
+						using (issue_key in (select key from public.issues))`); err != nil {
+					t.Fatalf("hide the head of each issue that a request does not see: %v", err)
+				}
+				if err := stamp(requestCtx, requests, gadgetsRepo, number, 0, time.Now()); err != nil {
 					t.Fatalf("stamp the head: %v", err)
 				}
 				if head := readHead(t, ctx, pool, gadgetsRepo, number); head.CheckedAt == nil {
