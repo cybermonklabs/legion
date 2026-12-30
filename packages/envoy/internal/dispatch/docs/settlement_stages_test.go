@@ -200,12 +200,12 @@ func commitTheStampAlone(t *testing.T, service *Service, artifactID string, move
 		moved()
 	}
 	step, outcome = settle.applyStamp(ctx)
-	if step != settleStampOnly || outcome != (settleOutcome{}) {
+	if step != settleWithoutRepairs || outcome != (settleOutcome{}) {
 		t.Fatalf("applyStamp ended at step %d with outcome %+v, want the stamp alone left to commit", step, outcome)
 	}
-	step, outcome = settle.commitStamp(ctx)
+	step, outcome = settle.commitWithoutRepairs(ctx)
 	if step != settleDone || outcome != (settleOutcome{}) {
-		t.Fatalf("commitStamp ended at step %d with outcome %+v, want the settlement ended", step, outcome)
+		t.Fatalf("commitWithoutRepairs ended at step %d with outcome %+v, want the settlement ended", step, outcome)
 	}
 	requireNoSuppressedSlots(t, service, artifactID, "after the stamp committed alone")
 }

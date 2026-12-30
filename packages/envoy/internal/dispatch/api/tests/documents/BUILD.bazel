@@ -43,6 +43,7 @@ go_test(
         "artifact_items_test.go",
         "artifact_name_bound_test.go",
         "artifact_no_project_test.go",
+        "artifact_owner_lookup_test.go",
         "artifact_removal_copies_test.go",
         "artifact_removal_lenses_test.go",
         "artifact_removal_rooms_test.go",
