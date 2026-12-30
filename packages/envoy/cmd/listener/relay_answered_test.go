@@ -1062,9 +1062,7 @@ func TestACleanStopRetriesAnAnswerWhoseFirstWriteFailsDuringTheStop(t *testing.T
 		t.Fatalf("the standby took the lease by %s, want a clean release", status.How)
 	}
 	publishDurable(t, standby.client, "after the hung answer")
-	if message := awaitReceived(t, received, 5*time.Second, "the standby while the first answer write is blocked"); message.data != "after the hung answer" {
-		t.Fatalf("the standby received %q", message.data)
-	}
+	awaitReceivedPastHandBacks(t, received, "after the hung answer", 5*time.Second, "the standby while the first answer write is blocked")
 	finish()
 	rig.stopListener(t)
 	if !testwait.Holds(answerSoon, testwait.Poll, func() bool { return rig.consumer(t).NumAckPending == 0 }) {
