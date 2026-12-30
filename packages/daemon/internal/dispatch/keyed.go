@@ -55,6 +55,9 @@ func retriesUnderKey(status int, code string) bool {
 }
 
 func storedKeyAnswer(status int, code string) bool {
+	if status == http.StatusConflict && code == StaleEpochCode {
+		return false
+	}
 	return storedKeyStatus(status) || status == http.StatusServiceUnavailable && code == CheckStatesUnsettled
 }
 

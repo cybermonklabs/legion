@@ -820,7 +820,7 @@ func TestAClientEndedBeforeCommitRollsBackWithoutRunningItsSteps(t *testing.T) {
 
 // A layer that installs its commit step inside another's keeps both: the step already on the
 // context runs first, an error from it ends the commit before the later step, and
-// WithoutBeforeCommit takes every step off.
+// WithoutBeforeCommit takes every step of the slot off.
 func TestWithBeforeCommitKeepsTheStepAlreadyOnTheContext(t *testing.T) {
 	t.Parallel()
 	var ran []string

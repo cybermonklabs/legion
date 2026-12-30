@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -53,6 +54,17 @@ func readProjectController(ctx context.Context, q core.Queryer, key string) (pro
 		return projectControllerState{}, core.ErrProjectNotFound()
 	}
 	return state, err
+}
+
+func (s *server) refuseUnseenProject(ctx context.Context, actor model.Actor, key string) error {
+	viewer, err := s.ViewerAt(ctx, actor)
+	if err != nil {
+		return err
+	}
+	if _, sees := slices.BinarySearch(viewer.Sees, key); !sees {
+		return core.ErrProjectNotFound()
+	}
+	return nil
 }
 
 func (s *server) getProjectController(w http.ResponseWriter, r *http.Request) {

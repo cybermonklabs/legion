@@ -149,6 +149,7 @@ func WithSnapshotViewer(ctx context.Context, read model.Viewer) (context.Context
 	if lazy.held {
 		return ctx, lazy.Viewer, nil
 	}
+	read.HeldTo = access.HeldTo(lazy.Caller, read.Restricted)
 	return withReadViewer(ctx, &LazyViewer{Caller: lazy.Caller, Viewer: read}), read, nil
 }
 

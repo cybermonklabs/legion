@@ -702,7 +702,7 @@ func Resolve(ctx context.Context, q store.Queryer, actor model.Actor) (model.Vie
 	if held {
 		viewer.Lists = credential.Listed
 	}
-	viewer.HeldTo = heldTo(actor, viewer.Restricted)
+	viewer.HeldTo = HeldTo(actor, viewer.Restricted)
 	viewer.Open = !viewer.Restricted
 	return viewer, nil
 }
@@ -715,7 +715,7 @@ func readVisibleProjects(ctx context.Context, q store.Queryer, viewer *model.Vie
 	return held, err
 }
 
-func heldTo(actor model.Actor, restricted bool) string {
+func HeldTo(actor model.Actor, restricted bool) string {
 	if actor.Project != nil {
 		return *actor.Project
 	}

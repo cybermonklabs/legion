@@ -278,3 +278,5 @@ type WorkflowWaitAcknowledgementForTest = workflowWaitAcknowledgement
 func ServerGetAskFuncForTest(v *server) func(w http.ResponseWriter, r *http.Request) {
 	return v.askRoutes().Get
 }
+
+var ServerFenceDaemonWritesForTest = (*server).fenceDaemonWrites
