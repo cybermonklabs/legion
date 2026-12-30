@@ -513,6 +513,11 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A new clone therefore fetches no kept branch unless a default branch is named like one; the git cache can fill such a recorded default into the clone before its first provision chooses a list.
   A kept ref that a role writes into a clone with the kept exclusion, by a fetch by name, `jj git fetch --branch` or a push to a kept name, stays until the next provision: `git fetch --prune` and `jj git fetch` with that list neither move nor delete it, so until then the pod's work reads count the commits under it as pushed, even after GitHub deletes the branch.
 
+- A workspace read excludes recorded merge heads only when the store confirms the merge and the issue's own repository identity.
+  Unconfirmed history, linked repositories and start or delivery payloads authorize no exclusion.
+  A head of another object format cannot consume the workspace's merged-head slots or reach its Git traversal.
+  A first read retries an older reader once only on its exact refusal of a supported 64-digit merged head in the read's own result frame, retaining 40-digit heads and the same reader and budget.
+
 - A tmux pane's worker shim adopts its detached descendants and stops them before it reports the session ended.
   Under Kubernetes the role's process namespace or the launcher's role-specific user namespace provides the same boundary, without deleting the shared pod.
   Stopping a run does not save the working copy or change its pull request's place in the merge queue.
