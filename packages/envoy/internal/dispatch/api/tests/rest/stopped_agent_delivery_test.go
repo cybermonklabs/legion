@@ -221,7 +221,7 @@ func TestALookupThatNamesNoDaemonGetsMainsAnswerAndNothingIsSentOrPublished(t *t
 			}
 			if wantPublished == 1 {
 				post, ok := published[0]["dispatch_post"].(map[string]any)
-				if published[0]["topic"] != contracts.RoleTopicPrefix+tc.role || !ok || post["kind"] != "comment" || post["id"] != comment.ID {
+				if published[0]["topic"] != contracts.RoleSubject("TEST", tc.role) || !ok || post["kind"] != "comment" || post["id"] != comment.ID {
 					t.Fatalf("the role publish = %#v, want the comment for %s's first holder", published[0], tc.role)
 				}
 			}

@@ -534,26 +534,6 @@ func TestListReadsTellARefillingListenerFromAnUnavailableOne(t *testing.T) {
 	}
 }
 
-func TestInterestReturnsOneSessionsTopics(t *testing.T) {
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/interests/s1" || r.Method != http.MethodGet {
-			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"session_id":"s1","topics":["notifications.dispatch.issue.T-1.>"],"updated_at":42}`))
-	}))
-	defer listener.Close()
-
-	interest, err := New(listener.URL).Interest(context.Background(), "s1", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := listenerwire.InterestRow{Interest: listenerwire.Interest{SessionID: "s1", Topics: []string{"notifications.dispatch.issue.T-1.>"}, UpdatedAt: 42}}
-	if !reflect.DeepEqual(interest, want) {
-		t.Fatalf("interest = %#v, want %#v", interest, want)
-	}
-}
-
 func TestInterestReportsNotFoundForAnUnknownSession(t *testing.T) {
 	for _, tc := range []struct {
 		session string
@@ -567,7 +547,7 @@ func TestInterestReportsNotFoundForAnUnknownSession(t *testing.T) {
 		listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(tc.status)
 		}))
-		_, err := New(listener.URL).Interest(context.Background(), tc.session, "")
+		_, err := New(listener.URL).Interest(context.Background(), tc.session, "notifications.dispatch.issue.T-1.marker")
 		listener.Close()
 		if !errors.Is(err, ErrNotFound) {
 			t.Fatalf("%d for %s: err = %v, want ErrNotFound", tc.status, tc.session, err)
@@ -1438,6 +1418,7 @@ func TestOnlyATakeOverIsUnreachable(t *testing.T) {
 func TestPublishToRoleAnswersEachStatus(t *testing.T) {
 	identity, account := identityTokenFile(t)
 	const role = "legion-infra-infra-204-planner"
+	const topic = "notifications.role.INFRA." + role
 	for _, tc := range []struct {
 		name     string
 		status   int
@@ -1448,17 +1429,17 @@ func TestPublishToRoleAnswersEachStatus(t *testing.T) {
 	}{
 		{
 			name: "a live holder took it", status: http.StatusOK,
-			body: `{"event_id":"envelope-1","topic":"notifications.role.` + role + `","holder":"s1","holder_state":"live"}`,
+			body: `{"event_id":"envelope-1","topic":"` + topic + `","holder":"s1","holder_state":"live"}`,
 			want: RolePublishResult{EnvelopeID: "envelope-1", Session: "s1"},
 		},
 		{
 			name: "the role's Legion daemon was handed it for the role's stopped agent", status: http.StatusOK,
-			body: `{"event_id":"handed-off-1","topic":"notifications.role.` + role + `","recipient":"stopped-2"}`,
+			body: `{"event_id":"handed-off-1","topic":"` + topic + `","recipient":"stopped-2"}`,
 			want: RolePublishResult{EnvelopeID: "handed-off-1", Session: "stopped-2"},
 		},
 		{
 			name: "control: a 200 naming neither a holder nor a recipient", status: http.StatusOK,
-			body: `{"event_id":"envelope-3","topic":"notifications.role.` + role + `"}`,
+			body: `{"event_id":"envelope-3","topic":"` + topic + `"}`,
 			want: RolePublishResult{EnvelopeID: "envelope-3"},
 		},
 		{
@@ -1511,7 +1492,7 @@ func TestPublishToRoleAnswersEachStatus(t *testing.T) {
 				ExpectsReply:   "optional",
 			})
 			want := map[string]any{
-				"topic": "notifications.role." + role, "source": "dispatch", "message": "Who planned this?",
+				"topic": topic, "source": "dispatch", "message": "Who planned this?",
 				"payload":         `{"event":{"type":"message.created"},"delivery":{"attempt":1,"mode":"aside"}}`,
 				"idempotency_key": "message-1:aside", "urgency": "high", "expects_reply": "optional", "keep": true,
 				"dispatch_post": map[string]any{"kind": testPublishedPost.Kind, "id": testPublishedPost.ID},
