@@ -3566,7 +3566,6 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 				return
 			}
 		}
-		decided := decision.Revision
 		var released []string
 		var releaseErr error
 		if body.InterestOrder == 0 {
@@ -3605,9 +3604,9 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 				staged.end()
 				return
 			}
-			staged.narrowed(decided, standingProjects(stood))
+			staged.narrowed(standingProjects(stood))
 		}()
-		releaseWon := func(stamp uint64) bool {
+		releaseWon := func() bool {
 			if won {
 				return true
 			}
@@ -3615,13 +3614,13 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			freed, stood, err := hold.releaseSnapshot(ctx, d.registry, snapshot, body.InterestOrder)
 			released = freed
 			if err != nil {
-				staged.keptWith(stamp)
+				staged.keptWith()
 				logger.Warn("listener could not release a role claim of a project the session's token does not list after the registration's write won; the registration is answered 503",
 					slog.String("session_id", body.SessionID), slog.String("error", err.Error()))
 				writeEdgeReleaseAfterWinRefusal(ctx, w, r, refusals, err)
 				return false
 			}
-			staged.won(stamp, standingProjects(stood))
+			staged.won(standingProjects(stood))
 			cleared, err := d.known.ClearOwedPrincipal(ctx, body.SessionID, admission, knownWrites)
 			if err != nil && !errors.Is(err, session.ErrKnownSessionsUnavailable) {
 				logger.Warn("listener could not clear the principal of the session's known-session record, which names another, after the registration's write won; the registration is answered 503",
@@ -3682,7 +3681,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			if d.afterRegistrationUnlock != nil {
 				d.afterRegistrationUnlock(body.SessionID)
 			}
-			if body.InterestOrder > 0 && !releaseWon(registered.rowRevision) {
+			if body.InterestOrder > 0 && !releaseWon() {
 				return
 			}
 			answer, _, renewal := registrationAnswer(ctx, body, requested, hold, released, registered, stated.AtOrder(body.InterestOrder), statedNames)
@@ -3732,7 +3731,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			answerFailure(err)
 			return
 		}
-		if body.InterestOrder > 0 && !releaseWon(registered.rowRevision) {
+		if body.InterestOrder > 0 && !releaseWon() {
 			return
 		}
 		if d.afterRegistrationUnlock != nil {

@@ -297,7 +297,6 @@ type edgeAdmissions struct {
 type edgeAdmission struct {
 	projects []string
 	at       time.Time
-	stamp    uint64
 }
 
 const edgeAdmissionGrace = relayPruneInterval
@@ -305,23 +304,10 @@ const edgeAdmissionGrace = relayPruneInterval
 func (a *edgeAdmissions) admit(sessionID string, projects []string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.setLocked(sessionID, projects, 0)
-}
-
-func (a *edgeAdmissions) setLocked(sessionID string, projects []string, stamp uint64) {
 	if a.admitted == nil {
 		a.admitted = map[string]edgeAdmission{}
 	}
-	a.admitted[sessionID] = edgeAdmission{projects: slices.Clone(projects), at: time.Now(), stamp: stamp}
-}
-
-func (a *edgeAdmissions) settle(sessionID string, projects []string, stamp uint64) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if current, held := a.admitted[sessionID]; held && current.stamp > stamp {
-		return
-	}
-	a.setLocked(sessionID, projects, stamp)
+	a.admitted[sessionID] = edgeAdmission{projects: slices.Clone(projects), at: time.Now()}
 }
 
 func (a *edgeAdmissions) stage(sessionID string, pending []string) {

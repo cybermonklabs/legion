@@ -213,20 +213,20 @@ func (d *sessionDelivery) stageAdmission(r *http.Request, sessionID string) *num
 	return &numberedAdmission{admissions: &d.admissions, sessionID: sessionID, token: token, found: slices.Clone(found), held: admitted}
 }
 
-func (a *numberedAdmission) settle(projects []string, stamp uint64) {
+func (a *numberedAdmission) settle(projects []string) {
 	a.settled = true
-	a.admissions.settle(a.sessionID, projects, stamp)
+	a.admissions.admit(a.sessionID, projects)
 	a.admissions.unstage(a.sessionID)
 }
 
-func (a *numberedAdmission) won(stamp uint64, standing []string) {
+func (a *numberedAdmission) won(standing []string) {
 	if a == nil || a.settled {
 		return
 	}
-	a.settle(a.tokenWith(standing), stamp)
+	a.settle(a.tokenWith(standing))
 }
 
-func (a *numberedAdmission) keptWith(stamp uint64) {
+func (a *numberedAdmission) keptWith() {
 	if a == nil || a.settled {
 		return
 	}
@@ -236,10 +236,10 @@ func (a *numberedAdmission) keptWith(stamp uint64) {
 			projects = append(projects, project)
 		}
 	}
-	a.settle(projects, stamp)
+	a.settle(projects)
 }
 
-func (a *numberedAdmission) narrowed(stamp uint64, standing []string) {
+func (a *numberedAdmission) narrowed(standing []string) {
 	if a == nil || a.settled {
 		return
 	}
@@ -248,7 +248,7 @@ func (a *numberedAdmission) narrowed(stamp uint64, standing []string) {
 		return
 	}
 	kept := a.tokenWith(standing)
-	a.settle(slices.DeleteFunc(slices.Clone(a.found), func(project string) bool { return !slices.Contains(kept, project) }), stamp)
+	a.settle(slices.DeleteFunc(slices.Clone(a.found), func(project string) bool { return !slices.Contains(kept, project) }))
 }
 
 func (a *numberedAdmission) tokenWith(standing []string) []string {
