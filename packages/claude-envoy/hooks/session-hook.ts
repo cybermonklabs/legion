@@ -326,6 +326,37 @@ async function dispatchFirst(raw: unknown): Promise<void> {
   )
 }
 
+const NoNativeAskInput = z.object({
+  tool_name: z.string(),
+  session_id: z.string().optional(),
+  cwd: z.string().optional(),
+})
+
+async function noNativeAsk(raw: unknown): Promise<void> {
+  const input = NoNativeAskInput.parse(raw)
+  if (input.tool_name !== "AskUserQuestion") return
+  const directory = claudeProjectDirectory(
+    { CLAUDE_PROJECT_DIR: process.env["CLAUDE_PROJECT_DIR"] },
+    input.cwd ?? process.cwd(),
+  )
+  const chosen = sessionConfigFile(HOST, process.env)
+  const { dispatch } = await sessionDispatchSettings(chosen, process.env, {
+    cwd: directory,
+    session: input.session_id,
+  })
+  if (!dispatch.enabled) return
+  process.stdout.write(
+    JSON.stringify({
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        permissionDecision: "deny",
+        permissionDecisionReason:
+          "AskUserQuestion is off while Dispatch is on in this session: ask the person with `dispatch ask` instead.",
+      },
+    }),
+  )
+}
+
 function warnOnStderr(text: string): void {
   process.stderr.write(`envoy: ${text}\n`)
 }
@@ -647,17 +678,20 @@ if (mode === "answers-refresh") {
   if (
     mode !== "open-asks" &&
     mode !== "dispatch-first" &&
+    mode !== "no-native-ask" &&
     mode !== "answers" &&
     mode !== "stop-open-asks"
   ) {
     throw new Error(
-      `session-hook: unknown mode ${JSON.stringify(mode)}; hooks.json names open-asks, dispatch-first or answers at a session's start, and stop-open-asks at a turn's end`,
+      `session-hook: unknown mode ${JSON.stringify(mode)}; hooks.json names open-asks, dispatch-first or answers at a session's start, no-native-ask before an AskUserQuestion call, and stop-open-asks at a turn's end`,
     )
   }
   const text = await Bun.stdin.text()
   if (mode === "answers") await answers(text)
   if (mode === "dispatch-first") {
     await dispatchFirst(JSON.parse(text))
+  } else if (mode === "no-native-ask") {
+    await noNativeAsk(JSON.parse(text))
   } else {
     if (mode === "stop-open-asks") await stopOpenAsks(text)
     else await openAsks(JSON.parse(text))

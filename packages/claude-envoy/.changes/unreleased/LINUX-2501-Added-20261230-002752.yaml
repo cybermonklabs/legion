@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  In a Claude Code session with Dispatch on, the plugin turns down each `AskUserQuestion` call
+  before Claude Code shows the question, and the agent reads one line that tells it to ask with
+  `dispatch ask`. The new `PreToolUse` hook matches `AskUserQuestion` alone, so no other tool call
+  starts it. With Dispatch off, the hook prints nothing and Claude Code keeps the tool. When the
+  hook fails or reaches its 20 s timeout, it gives no decision, so Claude Code lets the call go
+  ahead. The Codex plugin does not get the hook, since it ships its own hooks file.
+time: 2026-12-30T00:27:52Z
+custom:
+  Issue: LINUX-2501
