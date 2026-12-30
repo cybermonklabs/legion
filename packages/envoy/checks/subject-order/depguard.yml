@@ -33,6 +33,7 @@ linters:
             - "**/internal/catchup/mailrules/**"
             - "!$test"
           allow:
+            - "cmp$"
             - "errors$"
             - "slices$"
             - "strings$"
