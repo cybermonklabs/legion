@@ -1220,26 +1220,20 @@ test.each([
 
       phase = "fault";
       await model.fillHistory(Date.now() + 5_000, signal);
+      const reason =
+        expectedRefusal === null
+          ? replicaStatusUnavailable
+          : `the replica check reported ${expectedRefusal}`;
+      expect(preparation()).toEqual(
+        expectedRefusal === null ? before : { ...before, historyError: reason }
+      );
       if (expectedRefusal === null) {
-        expect(preparation()).toEqual({ ...before, completeFrom: null });
-        expect(tools()).toEqual([
-          [earlierHour, 1500],
-          [call.hour, 1500],
-        ]);
-        expect(costs()).toEqual([
-          [earlierHour, 2.75],
-          [call.hour, 2.75],
-        ]);
         expect(toolReplicaCoverage.get()).toEqual({
           state: "unknown",
           detail: replicaStatusUnavailable,
         });
-        return;
+        expect(historyObservations).toEqual([cut.observedAt]);
       }
-      expect(preparation()).toEqual({
-        ...before,
-        historyError: `the replica check reported ${expectedRefusal}`,
-      });
       expect(tools()).toEqual([[call.hour, 1500]]);
       expect(costs()).toEqual([[call.hour, 2.75]]);
       expect(
@@ -1248,7 +1242,7 @@ test.each([
             "SELECT failed_waits, reason FROM surface_history_status WHERE surface = 'experiment'"
           )
           .get()
-      ).toEqual({ failed_waits: 1, reason: `the replica check reported ${expectedRefusal}` });
+      ).toEqual({ failed_waits: 1, reason });
       if (fault === "denied replica status view") {
         expect(denied).toBeGreaterThan(0);
         expect(historyObservations).toEqual([]);
@@ -1259,6 +1253,8 @@ test.each([
       expect(preparation()).toEqual({ ...before, completeFrom: null });
       if (fault === "denied replica status view")
         expect(historyObservations).toEqual([cut.observedAt]);
+      if (expectedRefusal === null)
+        expect(historyObservations).toEqual([cut.observedAt, cut.observedAt]);
       expect(tools()).toEqual([
         [earlierHour, 1500],
         [call.hour, 1500],
