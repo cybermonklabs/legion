@@ -73,6 +73,13 @@ type LiveSocketRead struct {
 	Viewer *model.Viewer   `json:"-" dispatch:"private"`
 }
 
+// ForgetReader makes the socket's next read of its reader ask the database.
+func (socket *LiveSocket) ForgetReader() {
+	socket.ReadMu.Lock()
+	defer socket.ReadMu.Unlock()
+	socket.Read = LiveSocketRead{}
+}
+
 func (socket *LiveSocket) Send(frame any) bool {
 	select {
 	case socket.Queue <- frame:
