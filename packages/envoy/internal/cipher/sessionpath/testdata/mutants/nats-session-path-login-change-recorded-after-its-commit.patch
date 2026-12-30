@@ -1,0 +1,25 @@
+# nats-session-path-login-change-recorded-after-its-commit: a change of the login's tables is recorded in a message after its commit, so a connection that is lost between the two leaves a change that no copy can make again.
+# package: ./internal/cipher/logindb/
+# must fail: TestAChangeOfAnOldTableNeverWaitsForItsClient/its-answer-is-lost
+--- a/packages/envoy/internal/pgmigrate/onequery.go
++++ b/packages/envoy/internal/pgmigrate/onequery.go
+@@ -62,7 +62,9 @@
+ 		return fmt.Errorf("migration %s: %w", migration.Name, err)
+ 	}
+ 	ended := markRunning(conn.PgConn(), migration.Name)
+-	_, err = conn.Exec(ctx, l.oneQueryText(tables, lock, table, migration))
++	if _, err = conn.Exec(ctx, l.oneQueryText(tables, lock, table, migration)); err == nil {
++		_, err = conn.Exec(ctx, recordOrFail(table, migration))
++	}
+ 	ended()
+ 	if err == nil {
+ 		return nil
+@@ -93,7 +95,7 @@
+ 	if len(tables) > 0 {
+ 		fmt.Fprintf(&query, "%s;\n%s;\n", lockTables(tables, "share update exclusive mode"), lockTables(tables, "access exclusive mode nowait"))
+ 	}
+-	fmt.Fprintf(&query, "%s%s\n;\n%s\n%s%s;\ncommit", bounds, migration.SQL, resetLocal, bounds, recordOrFail(table, migration))
++	fmt.Fprintf(&query, "%s%s\n;\n%s\n%s;\ncommit", bounds, migration.SQL, resetLocal, bounds)
+ 	return query.String()
+ }
+ 
