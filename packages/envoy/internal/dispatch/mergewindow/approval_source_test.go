@@ -14,7 +14,7 @@ func TestReadinessApprovalSource(t *testing.T) {
 	t.Parallel()
 	const head, older = "abcdef0123456789", "fedcba9876543210"
 	approved := Readiness{Ready: true, Basis: "GitHub approved"}
-	noRun := Readiness{Failed: approvalContext, Reason: "the required check dispatch-approval has no run from App 7"}
+	noRun := Readiness{Failed: approvalContext, Reason: "the required check dispatch-approval has no run from App 7", Copied: true}
 	for _, row := range []struct {
 		name     string
 		required bool
@@ -72,9 +72,9 @@ func TestReadinessApprovalCheckRun(t *testing.T) {
 		{"still running", func(o *GitHubReadiness) {
 			o.HeadChecks.Contexts[0].State, o.HeadChecks.Contexts[0].Conclusion = "IN_PROGRESS", ""
 		},
-			Readiness{Failed: approvalContext, Reason: "the required check dispatch-approval is still running"}},
+			Readiness{Failed: approvalContext, Reason: "the required check dispatch-approval is still running", Copied: true}},
 		{"concluded failure", func(o *GitHubReadiness) { o.HeadChecks.Contexts[0].Conclusion = "FAILURE" },
-			Readiness{Failed: approvalContext, Reason: "the required check dispatch-approval has no passing run"}},
+			Readiness{Failed: approvalContext, Reason: "the required check dispatch-approval has no passing run", Copied: true}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			p := observedPull(7, "abcdef0123456789")

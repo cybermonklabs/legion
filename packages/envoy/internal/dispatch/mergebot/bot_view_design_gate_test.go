@@ -87,7 +87,7 @@ func TestMergeBotWouldTakeDefersStagingTargetChecksUnderTheBuildTester(t *testin
 			t.Parallel()
 			bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, NewStagingTester: row.tester, BuildTester: &mergebot.BuildTester{},
 				Results: func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
-					return mergebot.IssueResults{Read: true, Failing: slices.Clone(row.failing),
+					return mergebot.IssueResults{Read: true, AcceptanceRequired: true, AcceptancePassed: true, Failing: slices.Clone(row.failing),
 						GroupTargets: []mergebot.GroupTargetCheck{{ID: "staging-test", Target: "//pkg:test"}}}, nil
 				}}
 			if row.absent {

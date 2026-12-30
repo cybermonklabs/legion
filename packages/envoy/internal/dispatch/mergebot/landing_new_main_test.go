@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
@@ -69,6 +70,15 @@ func requireDeparture(t *testing.T, r *stagingRig, number int, reason, test stri
 
 func moveMergeCallsBack(t *testing.T, r *stagingRig, seconds int) {
 	t.Helper()
+	if _, err := r.p.Exec(t.Context(), `update merge_bot_merges set intended_at=intended_at-$3::int*interval '1 second',
+		failure_posted_at=failure_posted_at-$3::int*interval '1 second' where repo=$1 and staging=$2`,
+		stagingRepo, r.first(t).ID, seconds); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func moveMergeIntentsBack(t *testing.T, r *stagingRig, seconds int) {
+	t.Helper()
 	if _, err := r.p.Exec(t.Context(), `update merge_bot_merges set intended_at=intended_at-$3::int*interval '1 second' where repo=$1 and staging=$2`,
 		stagingRepo, r.first(t).ID, seconds); err != nil {
 		t.Fatal(err)
@@ -81,6 +91,20 @@ func outsidePush(g *landingGitHub) string {
 	g.commits[sha] = mergebot.Commit{Tree: "outside", Parents: []string{g.main}}
 	g.main = sha
 	return sha
+}
+
+type departureWrites struct {
+	landingStore
+	sets *[][]int
+}
+
+func (s departureWrites) RecordLandingDepartures(ctx context.Context, left []mergebot.StagingLeft) error {
+	numbers := make([]int, len(left))
+	for i, l := range left {
+		numbers[i] = l.Number
+	}
+	*s.sets = append(*s.sets, numbers)
+	return s.landingStore.RecordLandingDepartures(ctx, left)
 }
 
 func TestMergeBotLandsOnTheNewMain(t *testing.T) {
@@ -131,12 +155,24 @@ func TestMergeBotLandsOnTheNewMain(t *testing.T) {
 	t.Run("member_conflict_leaves_with_layers_above", func(t *testing.T) {
 		r, g := newLandingRig(t, 2, 3)
 		withLandingGit(r, g, map[int][]string{2: {"pkg/x.go"}})
+		var sets [][]int
+		r.b.Stagings = departureWrites{landingStore: r.s, sets: &sets}
+		publishOpenGate(t, r, "NEW-3")
+		upper := &r.readiness.Snapshot.PullRequests[slices.IndexFunc(r.readiness.Snapshot.PullRequests, func(p mergewindow.PullRequest) bool { return p.Number == 3 })]
+		upper.Rank.HasIssue, upper.Rank.IssueKey = true, "NEW-3"
+		r.b.Results = func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
+			return acceptedIssueResults(), nil
+		}
 		r.step(t)
 		requireLanded(t, r, g, "merge #1 head-1", "merge #4 head-4")
 		requireDeparture(t, r, 2, mergebot.LeftConflict, "pkg/x.go")
 		requireDeparture(t, r, 3, mergebot.LeftLayerBelow, "#2")
-		if d := departures(t, r, r.first(t).ID); len(d) != 2 {
-			t.Fatalf("departures = %+v; want #2 and #3 alone", d)
+		d := departures(t, r, r.first(t).ID)
+		if len(d) != 2 || d[3].issue != "NEW-3" {
+			t.Fatalf("departures = %+v; want #2 and #3 alone, #3 told on the issue it claims now at the same head", d)
+		}
+		if len(sets) != 1 || !slices.Equal(sets[0], []int{2, 3}) {
+			t.Fatalf("departure writes = %v; want #2 and the layer above it in one write", sets)
 		}
 	})
 	t.Run("refused_member_leaves_with_layers_above", func(t *testing.T) {
@@ -160,9 +196,14 @@ func TestMergeBotLandsOnTheNewMain(t *testing.T) {
 		if i := callIndex(g.calls, "read #2", callIndex(g.calls, "merge #2 head-2", 0)); i < 0 {
 			t.Fatalf("calls = %v; want the bot to read whether #2 merged after the fault", g.calls)
 		}
+		moveMergeIntentsBack(t, r, 60)
+		from := len(g.calls)
 		r.step(t)
 		if got := g.merges(); len(got) != 2 {
-			t.Fatalf("merges = %v; want no new call before the wait", got)
+			t.Fatalf("merges = %v; want no new call before the wait, counted from the end of the call that failed", got)
+		}
+		if slices.Contains(g.calls[from:], "read #2") {
+			t.Fatalf("calls = %v; want no read of #2 while its wait runs", g.calls[from:])
 		}
 		moveMergeCallsBack(t, r, 16)
 		g.fail[2] = true
@@ -251,8 +292,16 @@ func TestMergeBotLandsOnTheNewMain(t *testing.T) {
 		requireActualMainIntent(t, r, g, g.main)
 	})
 	t.Run("merges_follow_the_pass", func(t *testing.T) {
-		r, g := newLandingRig(t)
+		r := newStagingRig(t)
+		g := wireLandingGitHub(r)
+		r.b.Modes[stagingRepo] = mergebot.ModeLand
+		finish := useBuildTesterForLanding(t, r)
 		withLandingGit(r, g, nil)
+		r.step(t)
+		if got := g.merges(); len(got) != 0 {
+			t.Fatalf("merges = %v before the staging's result", got)
+		}
+		finish(r.first(t), nil)
 		r.step(t)
 		requireLanded(t, r, g, all...)
 	})

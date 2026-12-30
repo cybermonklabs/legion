@@ -47,7 +47,7 @@ func (s *buildStagings) StagingUnitHold(context.Context, string, []Member) (Stag
 	return StagingHold{}, nil
 }
 
-func (s *buildStagings) EndUnknownStaging(_ context.Context, _ string, _ uuid.UUID, _ int, _ int64, reason, _ string, _ map[int]string) (bool, error) {
+func (s *buildStagings) EndUnknownStaging(_ context.Context, _ string, _ uuid.UUID, _ int, _ int64, reason string, _ bool, _ string, _ map[int]string) (bool, error) {
 	s.unknown = append(s.unknown, reason)
 	return true, nil
 }

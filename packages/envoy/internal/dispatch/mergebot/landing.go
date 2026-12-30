@@ -131,9 +131,13 @@ func (l *landing) mergeUnits(ctx context.Context, mode string, seen evaluated) e
 	mainAt, lastMerge := l.s.BaseSHA, ""
 	proved, readAll := false, true
 	for i, unit := range StagingUnits(members) {
+		_, confirmed := confirmedIn(merges, unit)
+		if !confirmed && mode != ModeDrain && !l.retryDue(merges, unit) {
+			return nil
+		}
 		var workflows bool
 		var profileErr error
-		if _, confirmed := confirmedIn(merges, unit); !confirmed && mode != ModeDrain {
+		if !confirmed && mode != ModeDrain {
 			workflows, profileErr = l.b.membersChangeWorkflows(ctx, l.s.Repo, unit)
 		}
 		done, commit, pulls, err := l.landed(ctx, merges, unit, mainAt)
@@ -171,9 +175,6 @@ func (l *landing) mergeUnits(ctx context.Context, mode string, seen evaluated) e
 		if profileErr != nil {
 			return profileErr
 		}
-		if !l.retryDue(merges, unit) {
-			return nil
-		}
 		rest := members[slices.IndexFunc(members, func(m Member) bool { return m.Number == unit[0].Number }):]
 		landedNow, commit, err := l.mergeUnit(ctx, seen, unit, pulls, workflows, rest, i == 0, readAll)
 		if err != nil || !landedNow {
@@ -208,8 +209,12 @@ func (l *landing) retryDue(merges []MergeAction, unit []Member) bool {
 			continue
 		}
 		wait = min(max(2*wait, landRetryWait), landRetryWaitMax)
-		if a.IntendedAt.After(last) {
-			last = a.IntendedAt
+		ended := a.FailurePostedAt
+		if ended.IsZero() {
+			ended = a.IntendedAt
+		}
+		if ended.After(last) {
+			last = ended
 		}
 	}
 	return wait == 0 || !l.now.Before(last.Add(wait))
@@ -259,7 +264,7 @@ func (l *landing) landed(ctx context.Context, merges []MergeAction, unit []Membe
 	}
 	for i, m := range unit {
 		if pulls[i].Merged && (pulls[i].Head != m.Head || pulls[i].MergeCommit == "") {
-			return unitStopped, "", nil, memberLeft(l.leaveNotReady(ctx, m, pulls[i].Head, fmt.Sprintf("#%d merged outside the landing, or at another head than %s", m.Number, m.Head)))
+			return unitStopped, "", nil, memberLeft(l.leaveNotReady(ctx, m, pulls[i].Head, fmt.Sprintf("#%d merged outside the landing, or at another head than %s", m.Number, m.Head), []int{}))
 		}
 	}
 	run, commits, reason, err := l.ownMerge(ctx, unit, pulls, layers)
@@ -267,7 +272,13 @@ func (l *landing) landed(ctx context.Context, merges []MergeAction, unit []Membe
 		return unitOpen, "", nil, err
 	}
 	if reason != "" {
-		if err := l.leaveNotReady(ctx, unit[firstMerged], pulls[firstMerged].Head, reason); err != nil {
+		named := []int{}
+		for _, m := range unit {
+			if m.Number != unit[firstMerged].Number {
+				named = append(named, m.Number)
+			}
+		}
+		if err := l.leaveNotReady(ctx, unit[firstMerged], pulls[firstMerged].Head, reason, named); err != nil {
 			return unitOpen, "", nil, err
 		}
 		return unitStopped, "", nil, l.fail(ctx, reason)
@@ -442,7 +453,7 @@ func (l *landing) journalled(ctx context.Context, merges []MergeAction, unit []M
 }
 
 func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, pulls []PullRequestState, workflows bool, rest []Member, first, readAll bool) (bool, string, error) {
-	if !l.b.readinessCurrent(l.s.Repo, &seen) {
+	if !seen.readinessCurrent() {
 		return false, "", nil
 	}
 	prs := make(map[int]mergewindow.PullRequest, len(seen.snapshot.PullRequests))
@@ -452,7 +463,7 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 	top := unit[len(unit)-1]
 	stack := len(unit) > 1 || prs[top.Number].Stack != nil
 	if stack && !l.b.Stacks[l.s.Repo] {
-		return false, "", memberLeft(l.leaveNotReady(ctx, unit[0], prs[unit[0].Number].Head, fmt.Sprintf("%s: the stack route of %s is not proven", LeftOutStackNotProven, l.s.Repo)))
+		return false, "", memberLeft(l.leaveNotReady(ctx, unit[0], prs[unit[0].Number].Head, fmt.Sprintf("%s: the stack route of %s is not proven", LeftOutStackNotProven, l.s.Repo), []int{}))
 	}
 	for i, m := range unit {
 		base := seen.snapshot.DefaultBranch
@@ -461,10 +472,10 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 		}
 		pull := pulls[i]
 		if pull.Closed || pull.Merged || pull.Head != m.Head || (pull.Base != "" && pull.Base != base) {
-			return false, "", memberLeft(l.leaveNotReady(ctx, m, pull.Head, "member head, state or base changed"))
+			return false, "", memberLeft(l.leaveNotReady(ctx, m, pull.Head, "member head, state or base changed", []int{}))
 		}
 		if i > 0 && pull.BaseSHA != unit[i-1].Head {
-			return false, "", memberLeft(l.leaveNotReady(ctx, m, pull.Head, fmt.Sprintf("its base is %s, not the tested head %s of #%d", cmp.Or(pull.BaseSHA, "unread"), unit[i-1].Head, unit[i-1].Number)))
+			return false, "", memberLeft(l.leaveNotReady(ctx, m, pull.Head, fmt.Sprintf("its base is %s, not the tested head %s of #%d", cmp.Or(pull.BaseSHA, "unread"), unit[i-1].Head, unit[i-1].Number), []int{unit[i-1].Number}))
 		}
 	}
 	bases := mergewindow.BaseHeads(seen.snapshot)
@@ -477,6 +488,7 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 	}
 	type unready struct {
 		member Member
+		named  []int
 		err    error
 	}
 	var notReady []unready
@@ -488,14 +500,14 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 	targets := make([]memberGroupTargets, 0, len(ready))
 	for _, m := range ready {
 		pr := prs[m.Number]
-		checks, err := l.b.landingMemberReady(ctx, l.s, seen, m, pr, bases[pr.BaseRef])
+		checks, named, err := l.b.landingMemberReady(ctx, l.s, seen, m, pr, bases[pr.BaseRef])
 		switch {
 		case errors.Is(err, errPeerReadPending):
 			return false, "", nil
 		case errors.Is(err, errLandingWaits):
 			waits = true
 		case err != nil:
-			notReady = append(notReady, unready{m, err})
+			notReady = append(notReady, unready{m, named, err})
 		default:
 			targets = append(targets, memberGroupTargets{member: m, checks: checks})
 		}
@@ -514,7 +526,7 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 		return false, "", nil
 	}
 	for _, u := range notReady {
-		if err := l.leaveNotReady(ctx, u.member, prs[u.member.Number].Head, u.err.Error()); err != nil {
+		if err := l.leaveNotReady(ctx, u.member, prs[u.member.Number].Head, u.err.Error(), u.named); err != nil {
 			return false, "", err
 		}
 	}
@@ -536,7 +548,7 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 		if m, ok := memberNumber(unit, conflict.Number); ok {
 			at = m
 		}
-		return false, "", memberLeft(l.leave(ctx, at, at.Head, LeftConflict, strings.Join(conflict.Files, ", ")))
+		return false, "", memberLeft(l.leave(ctx, at, at.Head, LeftConflict, strings.Join(conflict.Files, ", "), nil))
 	}
 	if !leaseLeft(ctx, landUnitBudget) {
 		return false, "", nil
@@ -583,14 +595,8 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 		if err := l.store.IntentStands(ctx, id); err != nil {
 			return false, "", l.revokeAfter(ctx, id, "the merge bot stopped before the merge", err)
 		}
-		remaining := l.b.readinessRemaining(l.s.Repo, &seen)
-		if remaining <= 0 {
-			return false, "", l.revokeAfter(ctx, id, "GitHub readiness coverage expired", nil)
-		}
 		delete(l.b.sweep[l.s.Repo], m.Head)
-		send, cancelSend := context.WithTimeout(githubrate.WithCaller(ctx, GitHubCaller), remaining)
-		_, err := l.writes.PostCheck(send, l.s.Repo, mergeBotPost(id, m.Head, true, ""), guard)
-		cancelSend()
+		_, err := l.writes.PostCheck(githubrate.WithCaller(ctx, GitHubCaller), l.s.Repo, mergeBotPost(id, m.Head, true, ""), guard)
 		if errors.Is(err, errLandingWaits) {
 			return false, "", l.revokeAfter(ctx, id, "readiness changed before the merge", nil)
 		}
@@ -601,12 +607,7 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 	if err := l.store.PostedSuccess(ctx, id); err != nil {
 		return false, "", l.revokeAfter(ctx, id, "the merge bot stopped before the merge", err)
 	}
-	remaining := l.b.readinessRemaining(l.s.Repo, &seen)
-	if remaining <= 0 {
-		return false, "", l.revokeAfter(ctx, id, "GitHub readiness coverage expired", nil)
-	}
-	send, cancelSend := context.WithTimeout(githubrate.WithCaller(ctx, GitHubCaller), remaining)
-	defer cancelSend()
+	send := githubrate.WithCaller(ctx, GitHubCaller)
 	if err := guard(send); err != nil {
 		if errors.Is(err, errLandingWaits) {
 			err = nil
@@ -616,8 +617,8 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 	if stack {
 		return l.mergeStack(ctx, send, unit, id, mainAt, workflows)
 	}
-	message := landMessage(l.s, top)
-	if message == "" {
+	message := landMessage(l.s, urgentRelease(prs[top.Number]), top)
+	if landRun(l.s) == "" {
 		l.b.log().Info("dispatch: merge bot: a squash merge is sent with no Train-Run or Train-Member trailer, since the staging's last push has no run",
 			"repo", l.s.Repo, "staging", l.s.ID, "number", top.Number, "head", top.Head)
 	}
@@ -663,8 +664,24 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 	return true, commit, nil
 }
 
-func landMessage(s Staging, members ...Member) string {
-	return landTrailers(landRun(s), members)
+const (
+	releaseLaneLabel   = "urgent-release"
+	releaseLaneTrailer = "Release-Lane: urgent"
+)
+
+func urgentRelease(pr mergewindow.PullRequest) bool {
+	return slices.ContainsFunc(pr.Labels, func(label string) bool { return strings.EqualFold(label, releaseLaneLabel) })
+}
+
+func landMessage(s Staging, urgent bool, members ...Member) string {
+	message := landTrailers(landRun(s), members)
+	if !urgent {
+		return message
+	}
+	if message == "" {
+		return releaseLaneTrailer
+	}
+	return message + "\n" + releaseLaneTrailer
 }
 
 func landTrailers(run string, members []Member) string {
@@ -740,7 +757,7 @@ func (l *landing) mergesCleanly(ctx context.Context, unit []Member, mainAt strin
 
 func (l *landing) mergeStack(ctx, send context.Context, unit []Member, id int64, mainAt string, workflows bool) (bool, string, error) {
 	top := unit[len(unit)-1]
-	message := landMessage(l.s, unit...)
+	message := landMessage(l.s, false, unit...)
 	if err := l.store.MarkStackCall(ctx, id, true); err != nil {
 		return false, "", l.revokeAfter(ctx, id, "the merge bot could not journal its stack merge before the call", err)
 	}
@@ -788,7 +805,7 @@ func (l *landing) leaveRefused(ctx context.Context, refused []MergeAction) error
 		if !ok || m.Head != a.Layers[i].Head {
 			continue
 		}
-		if err := l.leave(ctx, m, m.Head, LeftRefused, a.Refused); err != nil {
+		if err := l.leave(ctx, m, m.Head, LeftRefused, a.Refused, nil); err != nil {
 			return err
 		}
 	}
@@ -839,7 +856,7 @@ func (l *landing) mergeFailed(ctx context.Context, unit []Member, id int64, main
 	if state == unitPartial {
 		return false, "", l.fail(ctx, fmt.Sprintf("the stack of #%d merged only in part, up to %s; its other layers go back for another test", unit[len(unit)-1].Number, commit))
 	}
-	return false, "", memberLeft(l.leave(ctx, unit[0], unit[0].Head, LeftRefused, refusal.Reason))
+	return false, "", memberLeft(l.leave(ctx, unit[0], unit[0].Head, LeftRefused, refusal.Reason, nil))
 }
 
 func (l *landing) revokeAfter(ctx context.Context, id int64, reason string, cause error) error {
@@ -1284,20 +1301,26 @@ func (l *landing) fail(ctx context.Context, reason string) error {
 	return l.rollback(ctx, found.waiting, reason)
 }
 
-func (l *landing) leave(ctx context.Context, member Member, head, reason, test string) error {
+func (l *landing) leave(ctx context.Context, member Member, head, reason, test string, named []int) error {
 	_, run := stagingPushPosition(l.s.Pushes)
-	left := stagingLeft(l.s, member, reason, run, test)
+	left := stagingLeft(l.s, member, reason, run, test, named)
 	left.IssueKey = l.b.evaluatedDepartureIssue(l.s.Repo, member, head)
-	for _, d := range withLayersAbove(l.s, []StagingLeft{left}, run) {
-		if err := l.store.RecordLandingDeparture(ctx, d); err != nil {
-			return err
-		}
-	}
-	return nil
+	return l.store.RecordLandingDepartures(ctx, l.withLayersAbove([]StagingLeft{left}, run))
 }
 
-func (l *landing) leaveNotReady(ctx context.Context, member Member, head, reason string) error {
-	return l.leave(ctx, member, head, LeftNotReady, reason)
+func (l *landing) withLayersAbove(left []StagingLeft, run int64) []StagingLeft {
+	given := len(left)
+	left = withLayersAbove(l.s, left, run)
+	for i := given; i < len(left); i++ {
+		if m, found := memberNumber(l.s.Members, left[i].Number); found {
+			left[i].IssueKey = l.b.evaluatedDepartureIssue(l.s.Repo, m, m.Head)
+		}
+	}
+	return left
+}
+
+func (l *landing) leaveNotReady(ctx context.Context, member Member, head, reason string, named []int) error {
+	return l.leave(ctx, member, head, LeftNotReady, reason, named)
 }
 
 func (l *landing) rollback(ctx context.Context, waiting bool, reason string) error {

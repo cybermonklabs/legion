@@ -174,22 +174,28 @@ func TestLegionAdmissionRequiresCIOKAtThePullRequestHead(t *testing.T) {
 	}
 }
 
-func TestWindowReadinessClockUsesOnlyCompleteSweeps(t *testing.T) {
+func TestWindowReadinessCompletionHasNoAge(t *testing.T) {
 	t.Parallel()
 	now := time.Now().UTC()
-	ordinary := now.Add(-time.Second)
+	fresh := now.Add(-time.Second)
 	stale := now.Add(-mergewindow.GitHubReadBound - time.Second)
-	in := mergewindow.SnapshotInput{Repo: "acme/widgets", ReadAt: &ordinary}
-	if got := mergewindow.BuildSnapshot(in, now); got.Unread != "GitHub not read yet" || got.GiveWay {
-		t.Fatalf("an ordinary census supplied missing readiness coverage: %+v", got)
-	}
-	in.GitHubReadinessCompleteAt = &stale
-	if got := mergewindow.BuildSnapshot(in, now); !got.GiveWay || got.Unread != "GitHub not read since "+stale.Format(time.RFC3339) {
-		t.Fatalf("an ordinary census renewed stale readiness coverage: %+v", got)
-	}
-	in.GitHubReadinessCompleteAt = &ordinary
-	if got := mergewindow.BuildSnapshot(in, now); got.Unread != "" || got.GiveWay {
-		t.Fatalf("a complete readiness sweep did not reset the outage clock: %+v", got)
+	for _, row := range []struct {
+		name           string
+		read, complete *time.Time
+		unread         string
+		giveWay        bool
+	}{
+		{"no complete readiness read", &fresh, nil, "GitHub not read yet", false},
+		{"a complete readiness read 20 minutes old", &fresh, new(now.Add(-20 * time.Minute)), "", false},
+		{"a complete readiness read a day old", &fresh, new(now.Add(-24 * time.Hour)), "", false},
+		{"a stale repository read", &stale, &fresh, "GitHub not read since " + stale.Format(time.RFC3339), true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			got := mergewindow.BuildSnapshot(mergewindow.SnapshotInput{Repo: "acme/widgets", ReadAt: row.read, GitHubReadinessCompleteAt: row.complete}, now)
+			if got.Unread != row.unread || got.GiveWay != row.giveWay {
+				t.Fatalf("unread %q, give way %t; want %q, %t", got.Unread, got.GiveWay, row.unread, row.giveWay)
+			}
+		})
 	}
 }
 
@@ -217,7 +223,7 @@ func TestWindowReadinessFingerprintIgnoresReadTimes(t *testing.T) {
 	}
 }
 
-func TestReadinessExpiryKeepsNativeGiveWayButNotLegionSuccess(t *testing.T) {
+func TestAStaleReadKeepsNativeGiveWayButNotLegionSuccess(t *testing.T) {
 	t.Parallel()
 	now := time.Now().UTC()
 	stamp := now.Add(-mergewindow.GitHubReadBound - time.Nanosecond)
@@ -232,7 +238,7 @@ func TestReadinessExpiryKeepsNativeGiveWayButNotLegionSuccess(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			s := mergewindow.BuildSnapshot(mergewindow.SnapshotInput{
-				Repo: "acme/widgets", DefaultBranch: "main", BaseSHA: "base", GitHubReadinessCompleteAt: &stamp,
+				Repo: "acme/widgets", DefaultBranch: "main", BaseSHA: "base", ReadAt: &stamp, GitHubReadinessCompleteAt: &now,
 				PullRequests: []mergewindow.SnapshotPullRequest{
 					{PullRequest: pull(1, issueAt("ACME", 1)), CheckedAt: &now},
 					{PullRequest: pull(2, issueAt("ACME", 2), queued), CheckedAt: &now},

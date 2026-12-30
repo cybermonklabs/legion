@@ -529,16 +529,22 @@ func stopLandingTx(ctx context.Context, tx pgx.Tx, repo string, staging uuid.UUI
 	return true, revokeStagingTx(ctx, tx, repo, staging, reason)
 }
 
-// RecordLandingDeparture records that a member left its landing. When it is the last member to
+// RecordLandingDepartures records, in one transaction, that members left their landing: a member
+// and the stack layers above it leave together or not at all. When they are the last members to
 // settle, the main build intent of the merges already confirmed is due.
-func (s *Store) RecordLandingDeparture(ctx context.Context, left mergebot.StagingLeft) error {
+func (s *Store) RecordLandingDepartures(ctx context.Context, left []mergebot.StagingLeft) error {
+	if len(left) == 0 {
+		return nil
+	}
 	return inTx(ctx, s.beginFenced, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `insert into merge_bot_staging_left(repo,staging,number,head,issue_key,reason,run,test,log)
-		select $1,$2,$3,$4,$5,$6,$7,$8,$9 where exists (select 1 from merge_bot_stagings where repo=$1 and id=$2 and ended_at is null)
-		on conflict do nothing`, left.Repo, left.Staging, left.Number, left.Head, left.IssueKey, left.Reason, left.Run, left.Test, left.Log); err != nil {
-			return err
+		for _, l := range left {
+			if _, err := tx.Exec(ctx, `insert into merge_bot_staging_left(repo,staging,number,head,issue_key,reason,run,test,log,named_pull_requests)
+			select $1,$2,$3,$4,$5,$6,$7,$8,$9,$10 where exists (select 1 from merge_bot_stagings where repo=$1 and id=$2 and ended_at is null)
+			on conflict do nothing`, l.Repo, l.Staging, l.Number, l.Head, l.IssueKey, l.Reason, l.Run, l.Test, l.Log, l.Named); err != nil {
+				return err
+			}
 		}
-		return appendLandingMainIntent(ctx, tx, left.Repo, left.Staging)
+		return appendLandingMainIntent(ctx, tx, left[0].Repo, left[0].Staging)
 	})
 }
 

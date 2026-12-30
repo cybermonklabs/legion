@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -439,7 +440,8 @@ func (s *server) documentNamed(ctx context.Context, q core.Queryer, target core.
 	case name == "":
 		err = q.QueryRow(ctx, planDocumentIDQuery, *owner.IssueKey).Scan(&id)
 	case core.IsDocumentID(name):
-		err = q.QueryRow(ctx, `select id::text from artifacts where `+core.ArtifactOwnerKey+` = $1 and id = $2::uuid`, owner.RefPrefix(), name).Scan(&id)
+		where, of := owner.Owned()
+		err = q.QueryRow(ctx, `select id::text from artifacts where `+where+` and id = $2::uuid`, of, name).Scan(&id)
 	default:
 		id, err = core.ResolveDocumentReferenceMatch(ctx, s.Server, q, owner, name,
 			func(slug string) (string, error) {
@@ -457,7 +459,7 @@ func (s *server) documentNamed(ctx context.Context, q core.Queryer, target core.
 // noneFor is nil for an answer that no row, or no one row, has the name. The lookups' own refusals
 // list the owner's documents, so no word of theirs goes into an answer.
 func noneFor(err error) error {
-	var refusal *core.ApiError
+	var refusal *apicode.Refused
 	if errors.Is(err, pgx.ErrNoRows) || errors.As(err, &refusal) {
 		return nil
 	}

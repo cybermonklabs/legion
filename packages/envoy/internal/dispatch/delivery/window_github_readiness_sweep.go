@@ -16,7 +16,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-var errReadinessIncomplete = errors.New("readiness sweep incomplete")
+var (
+	errReadinessIncomplete = errors.New("readiness sweep incomplete")
+	errReadinessNotRun     = errors.New("the readiness read did not run: its lease is held elsewhere or could not be taken")
+)
 
 const (
 	windowReadinessSweepLease    = "merge-window-github-readiness-sweep"
@@ -25,6 +28,8 @@ const (
 	windowReadinessSweepShare    = 18 * time.Second
 	windowReadinessEventShare    = 6 * time.Second
 	windowReadinessCheckBatch    = 20
+	windowReadinessStartRetry    = time.Second
+	windowReadinessStartRetryMax = 5 * time.Minute
 )
 
 const windowReadinessPullIDs = `fullDatabaseId repository{fullDatabaseId}`
@@ -35,6 +40,28 @@ const windowReadinessSubjectSelection = windowReadinessIdentity +
 	` baseRef{target{oid}} potentialMergeCommit{oid parents(first:3){nodes{oid}}}`
 
 const windowReadinessReviewNodes = windowReviewPageInfo + ` nodes{databaseId state submittedAt author{login ... on Node{id}} commit{oid}}`
+
+func (r *WindowReconcile) readGitHubReadinessAtStart(ctx context.Context, leases duty.Leases) {
+	wait := windowReadinessStartRetry
+	for {
+		err := errReadinessNotRun
+		duty.Exclusive(ctx, r.logger, leases, windowReadinessSweepLease, time.Time{}, 0, func(ctx context.Context) {
+			err = r.sweepGitHubReadiness(ctx)
+		})
+		if err == nil || ctx.Err() != nil {
+			return
+		}
+		r.logger.Warn("dispatch: merge window readiness read at start", "error", err, "retry_in", wait)
+		timer := r.clock.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C():
+		}
+		wait = min(2*wait, windowReadinessStartRetryMax)
+	}
+}
 
 func (r *WindowReconcile) runGitHubReadinessSweep(ctx context.Context, leases duty.Leases, first time.Time) {
 	duty.RunWoken(ctx, duty.WokenLoop{Clock: r.clock, MinGap: windowReadinessSweepInterval,
@@ -225,7 +252,7 @@ func (r *WindowReconcile) readReadinessCensus(ctx context.Context, repo windowRe
 				} `json:"pullRequests"`
 			} `json:"repository"`
 		}
-		started, err := r.query(ctx, repo.windowRepo, query, map[string]any{"owner": repo.owner, "name": repo.name, "cursor": cursor}, &data, cost)
+		started, err := r.query(ctx, repo.windowRepo, query, windowPageVariables{Owner: repo.owner, Name: repo.name, Cursor: cursor}, &data, cost)
 		if err != nil {
 			return windowReadinessCensus{}, err
 		}
@@ -350,14 +377,13 @@ func readinessCoverageError(uncovered map[int]error) error {
 
 func (r *WindowReconcile) readReadinessBatch(ctx context.Context, repo windowReadinessRepo, numbers []int,
 	expected map[int]windowReadinessCensusHead, cost *windowPassCost) (map[int]error, error) {
-	vars := map[string]any{"owner": repo.owner, "name": repo.name}
+	vars := windowPullVariables{Owner: repo.owner, Name: repo.name, Numbers: numbers}
 	var declared, fields strings.Builder
-	for i, number := range numbers {
+	for i := range numbers {
 		fmt.Fprintf(&declared, ",$n%d:Int!", i)
 		selection := windowReadinessIdentity + windowReadinessSelection +
 			` latestOpinionatedReviews(` + windowReviewArgs + `){` + windowReadinessReviewNodes + `}`
 		fmt.Fprintf(&fields, " p%d:pullRequest(number:$n%d){%s}", i, i, selection)
-		vars["n"+strconv.Itoa(i)] = number
 	}
 	var data windowDirectRead
 	started, err := r.query(ctx, repo.windowRepo, `query($owner:String!,$name:String!`+declared.String()+`){

@@ -166,10 +166,10 @@ type LandingObservation struct {
 }
 
 type LandStore interface {
+	mainFailureRecords
 	LandingObservations(ctx context.Context, repo string, numbers []int) (map[int]LandingObservation, error)
 	IssueRevisions(ctx context.Context, repo string, issues []string) (map[string]string, error)
 	CIRecordRevisions(ctx context.Context, repo string, heads []string) (map[string]string, error)
-	mainFailureRecords
 	Merges(ctx context.Context, repo string, staging uuid.UUID) ([]MergeAction, error)
 	UnsettledMerges(ctx context.Context, repo string) ([]MergeAction, error)
 	JournalHeads(ctx context.Context, repo string) ([]MergeLayer, error)
@@ -199,7 +199,7 @@ type LandStore interface {
 	FinishLanding(context.Context, string, uuid.UUID) (bool, error)
 	NextMainBuild(context.Context, string) (BuildEvent, bool, error)
 	DiscardStaging(context.Context, string, uuid.UUID, string) (bool, error)
-	RecordLandingDeparture(context.Context, StagingLeft) error
+	RecordLandingDepartures(context.Context, []StagingLeft) error
 	LandingDepartures(ctx context.Context, repo string, staging uuid.UUID) (map[int]string, error)
 	BindLandingTargetChecks(ctx context.Context, staging Staging, push int, checks map[int][]GroupTargetCheck, first bool) (bool, error)
 }

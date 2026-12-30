@@ -60,7 +60,7 @@ func TestMergeBotLandsDirectOnlyAStagingStartedInLandMode(t *testing.T) {
 			}
 			stage, land := all[0], all[1]
 			finish(land, nil)
-			r.step(t)
+			r.landSteps(t, g, 2)
 			land = r.all(t)[1]
 			var journalled int
 			if err := r.p.QueryRow(t.Context(), `select count(*) from merge_bot_merges where repo=$1 and staging=$2`, stagingRepo, stage.ID).Scan(&journalled); err != nil {

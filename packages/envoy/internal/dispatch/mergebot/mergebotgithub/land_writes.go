@@ -203,7 +203,7 @@ func (c grantCall) mergeFailure(err error) error {
 	var status *githubapp.StatusError
 	if _, limited := githubapp.AsRateLimit(err); err != nil && !limited && errors.As(err, &status) &&
 		status.Status >= http.StatusBadRequest && status.Status < http.StatusInternalServerError &&
-		status.Status != http.StatusTooManyRequests && status.Status != http.StatusProxyAuthRequired {
+		status.Status != http.StatusUnauthorized && status.Status != http.StatusTooManyRequests && status.Status != http.StatusProxyAuthRequired {
 		return &mergebot.MergeRefusal{Reason: githubapp.StatusText(status.Status, c.grant.Redact(status.Body))}
 	}
 	return c.failure(err)

@@ -856,8 +856,12 @@ func TestPredecessorBuildRunAtRequiresRecordedAhead(t *testing.T) {
 	}
 	check := func(staging mergebot.Staging, want mergebot.BuildRunRef) {
 		t.Helper()
-		if got, err := s.PredecessorBuildRunAt(ctx, staging); err != nil || got != want {
-			t.Fatalf("PredecessorBuildRunAt(%s %s) = %+v, %v; want %+v", staging.ID, staging.BaseSHA, got, err, want)
+		wantPredecessor := mergebot.BuildPredecessor{}
+		if want != (mergebot.BuildRunRef{}) {
+			wantPredecessor = mergebot.BuildPredecessor{Run: want, Commit: base}
+		}
+		if got, err := s.PredecessorBuildRunAt(ctx, staging); err != nil || got != wantPredecessor {
+			t.Fatalf("PredecessorBuildRunAt(%s %s) = %+v, %v; want %+v", staging.ID, staging.BaseSHA, got, err, wantPredecessor)
 		}
 	}
 	insert(follower, "follower-sha")
@@ -904,4 +908,35 @@ func TestPredecessorBuildRunAtRequiresRecordedAhead(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(follower, mergebot.BuildRunRef{})
+}
+
+// TestPredecessorBuildRunAtFindsNoneUnderTheProductionSchema: the production schema holds one
+// staging in flight per repository (merge_bot_stagings_in_flight), so no follower can start while
+// the staging whose commit is its base is in flight, and the predecessor lookup finds nothing.
+func TestPredecessorBuildRunAtFindsNoneUnderTheProductionSchema(t *testing.T) {
+	t.Parallel()
+	s, p := openStore(t)
+	ctx := t.Context()
+	const repo, base = "acme/widgets", "predecessor-sha"
+	ahead := mergebot.Staging{Repo: repo, ID: newID(t), Group: newID(t), BaseSHA: "older-base",
+		Members: []mergebot.Member{{Number: 1, Head: "head-1"}}, StartedMode: mergebot.ModeStage, Tester: mergebot.TesterBuild}
+	if ok, err := s.StartStaging(ctx, ahead, nil); !ok || err != nil {
+		t.Fatalf("StartStaging(ahead) = %v, %v; want started", ok, err)
+	}
+	if ok, err := s.RecordStagingBuild(ctx, repo, ahead.ID, base, "ahead-tree", []string{"ahead-commit"}); !ok || err != nil {
+		t.Fatalf("RecordStagingBuild(ahead) = %v, %v; want recorded", ok, err)
+	}
+	follower := mergebot.Staging{Repo: repo, ID: newID(t), Group: newID(t), BaseSHA: base,
+		Members: []mergebot.Member{{Number: 2, Head: "head-2"}}, StartedMode: mergebot.ModeStage, Tester: mergebot.TesterBuild}
+	if ok, err := s.StartStaging(ctx, follower, nil); ok || err != nil {
+		t.Fatalf("StartStaging(follower) with the staging at its base in flight = %v, %v; want not started", ok, err)
+	}
+	_, err := p.Exec(ctx, `insert into merge_bot_stagings(repo,id,group_id,base_sha,members,sha,tree,commits,tester)
+		values($1,$2,$3,$4,'[]','follower-sha','follower-tree','[]','build')`, repo, follower.ID, follower.Group, base)
+	if err == nil || !strings.Contains(err.Error(), "merge_bot_stagings_in_flight") {
+		t.Fatalf("a second in-flight staging inserted directly: %v; want the merge_bot_stagings_in_flight index to refuse it", err)
+	}
+	if got, err := s.PredecessorBuildRunAt(ctx, follower); err != nil || got != (mergebot.BuildPredecessor{}) {
+		t.Fatalf("PredecessorBuildRunAt(refused follower) = %+v, %v; want none, as the store holds no follower row", got, err)
+	}
 }

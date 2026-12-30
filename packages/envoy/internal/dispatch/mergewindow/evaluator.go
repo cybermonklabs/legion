@@ -59,29 +59,28 @@ var connectionBuild = sync.OnceValue(buildversion.ConnectionBuild)
 var errPassDeadline = errors.New("merge window: the pass's deadline")
 
 type Evaluator struct {
-	Pool                 *store.Pool
-	Load                 func(ctx context.Context, repo string, now time.Time) (Snapshot, error)
-	GitHub               *githubapp.Client
-	Worker               *conflicts.Client
-	ContentsTokens       githubapp.RepositoryTokenSource
-	ReadOnly             bool
-	Repos                []string
-	ClaimRepos           []string
-	QueueCaps            QueueCaps
-	Log                  *slog.Logger
-	Clock                clock.Clock
-	Build                string
-	OnEvaluation         func(ctx context.Context, repo string, s Snapshot, e Evaluation)
-	WantsJudgement       func(repo string) bool
-	OnPass               func(ctx context.Context, repo string)
-	OnReadinessConfirmed func(repo, input string, started time.Time)
-	Bot                  BotView
-	CIGate               []string
-	Labels               LabelWrites
-	LabelBudget          time.Duration
-	FactWait             time.Duration
-	Events               *events.Broker
-	leaseMu              sync.Mutex
+	Pool           *store.Pool
+	Load           func(ctx context.Context, repo string, now time.Time) (Snapshot, error)
+	GitHub         *githubapp.Client
+	Worker         *conflicts.Client
+	ContentsTokens githubapp.RepositoryTokenSource
+	ReadOnly       bool
+	Repos          []string
+	ClaimRepos     []string
+	QueueCaps      QueueCaps
+	Log            *slog.Logger
+	Clock          clock.Clock
+	Build          string
+	OnEvaluation   func(ctx context.Context, repo string, s Snapshot, e Evaluation)
+	WantsJudgement func(repo string) bool
+	OnPass         func(ctx context.Context, repo string)
+	Bot            BotView
+	CIGate         []string
+	Labels         LabelWrites
+	LabelBudget    time.Duration
+	FactWait       time.Duration
+	Events         *events.Broker
+	leaseMu        sync.Mutex
 
 	mu               sync.Mutex
 	fetchTokens      map[string]repositoryToken
@@ -468,7 +467,7 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 		log.Error("dispatch: merge window: read the window", "error", err)
 		return
 	}
-	if s.GitHubReadinessCompleteAt != nil {
+	if s.readAt != nil {
 		m.wake = giveWayAt(s, time.Time{})
 	}
 	for _, entry := range s.Queue {
@@ -501,8 +500,8 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 	m.snapshot, m.fingerprint = s, fingerprintOf(build, s)
 	if s.GiveWay && m.token == "" {
 		since := state.watched.Truncate(time.Microsecond)
-		if at := s.GitHubReadinessCompleteAt; at != nil {
-			since = at.Truncate(time.Microsecond)
+		if s.readAt != nil {
+			since = s.readAt.Truncate(time.Microsecond)
 		}
 		if !since.Equal(state.mintGiveWaySince) {
 			m.mintGiveWaySince = since
@@ -538,10 +537,6 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 	}
 	m.fill = len(m.undecided) > 0 && state.decided == m.fingerprint && m.class != classDue
 	m.state = state
-	if e.OnReadinessConfirmed != nil && m.class == classCurrent &&
-		(state.pending == "" || state.pending == m.fingerprint) && s.ReadinessCurrent(m.now) {
-		e.OnReadinessConfirmed(m.repo, m.fingerprint, *s.GitHubReadinessCompleteAt)
-	}
 }
 
 func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationReadBudget, labels *labelBudget) (*publication, time.Time) {
@@ -711,6 +706,7 @@ func (e *Evaluator) noChecksWrite(log *slog.Logger, repo string) {
 }
 
 func fingerprintOf(build string, s Snapshot) string {
+	s.readAt = nil
 	s.GitHubReadinessCompleteAt = nil
 	if s.QueueCap == 0 {
 		s.Queue, s.QueueUnread = nil, ""
@@ -1410,30 +1406,7 @@ func (e *Evaluator) post(p *publication, c change) {
 			return
 		}
 	}
-	sendBy := reservedAt.Add(postSendBy)
-	admission := !j.named() && holdsHead && p.snapshot.BotRoute && !group &&
-		!slices.ContainsFunc(c.verdict.PullRequests, func(v PullRequestVerdict) bool { return v.Kind == Queued })
-	var sweepUntil time.Time
-	if admission {
-		if complete := p.snapshot.GitHubReadinessCompleteAt; complete != nil {
-			sweepUntil = complete.Add(GitHubReadBound)
-		}
-		if sweepUntil.Before(sendBy) {
-			sendBy = sweepUntil
-		}
-	}
-	send, cancel := clk.WithDeadline(ctx, sendBy)
-	if admission {
-		if now := clk.Now(); !now.Before(sweepUntil) {
-			cancel()
-			if err := j.cancelUnsent(lease, reservation, invalidate, c.row.confirmed); err != nil {
-				log.Error(j.logPrefix+" cancel an unsent admission", "error", err)
-			}
-			p.all = false
-			p.due = sooner(p.due, now)
-			return
-		}
-	}
+	send, cancel := clk.WithDeadline(ctx, reservedAt.Add(postSendBy))
 	id := c.row.id
 	if c.create {
 		id, err = e.GitHub.CreateCheckRun(send, p.token, p.owner, p.name, githubapp.CheckRunPost{

@@ -39,7 +39,7 @@ func (b *Bot) evaluatedDepartureIssue(repo string, member Member, head string) s
 func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64) (notReady []StagingLeft, ready, judged, pending bool) {
 	seen, found := b.latest[s.Repo]
 	if !found || seen.evaluation.Judgement <= 0 || seen.evaluation.PassAt.IsZero() ||
-		seen.evaluation.InputFingerprint == "" || !b.readinessCurrent(s.Repo, &seen) {
+		seen.evaluation.InputFingerprint == "" || !seen.readinessCurrent() {
 		return nil, false, false, false
 	}
 	input, err := b.Stagings.StagingWindowInput(ctx, s.Repo)
@@ -53,8 +53,8 @@ func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64) (n
 	wait := false
 	for _, member := range s.Members {
 		var pr mergewindow.PullRequest
-		leaves := func(fact string) {
-			left := stagingLeft(s, member, LeftNotReady, run, fact)
+		leaves := func(fact string, named []int) {
+			left := stagingLeft(s, member, LeftNotReady, run, fact, named)
 			left.IssueKey = departureIssue(member, pr.Head, pr.Rank)
 			notReady = append(notReady, left)
 		}
@@ -63,12 +63,12 @@ func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64) (n
 			if b.Modes.Of(s.Repo) == ModeStage {
 				continue
 			}
-			leaves("absent from the merge window's read")
+			leaves("absent from the merge window's read", []int{})
 			continue
 		}
 		pr = seen.snapshot.PullRequests[index]
 		if pr.Head == "" {
-			leaves("head not read")
+			leaves("head not read", []int{})
 			continue
 		}
 		if pr.Head != member.Head {
@@ -82,28 +82,31 @@ func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64) (n
 		case err == errPeerReadPending:
 			wait = true
 		case err == errNoWindowAdmission:
-			leaves(err.Error())
+			leaves(err.Error(), []int{})
 		case err != nil:
 			b.log().Warn("dispatch: merge bot: read readiness at staging conclusion", "repo", s.Repo, "number", member.Number, "head", member.Head, "error", err)
-			leaves("issue facts unreadable")
+			leaves("issue facts unreadable", []int{})
 		case !r.Ready:
-			leaves(readinessFact(r))
+			fact, named := readinessFact(r)
+			leaves(fact, named)
 		}
-	}
-	if !b.readinessCurrent(s.Repo, &seen) {
-		return nil, false, false, false
 	}
 	return notReady, !wait && len(notReady) == 0, !wait || len(notReady) > 0, wait && len(notReady) == 0
 }
 
-func readinessFact(r Readiness) string {
+func readinessFact(r Readiness) (fact string, named []int) {
 	switch {
 	case r.Check != "":
-		return string(r.Reason) + ": " + r.Check
+		fact = string(r.Reason) + ": " + r.Check
 	case r.Fact != "":
-		return string(r.Reason) + ": " + r.Fact
+		fact = string(r.Reason) + ": " + r.Fact
+	default:
+		fact = string(r.Reason)
 	}
-	return string(r.Reason)
+	if r.Copied {
+		return fact, nil
+	}
+	return fact, []int{}
 }
 
 func memberAdmission(e mergewindow.Evaluation, number int, head string) (mergewindow.Admission, bool) {

@@ -252,7 +252,7 @@ func TestLandingKeepsTheTestedStagingWhenTheNextMemberHasNoObservation(t *testin
 	}
 }
 
-func TestMergeBotDoesNotPostSuccessFromAnExpiredEvaluation(t *testing.T) {
+func TestMergeBotLandsOnACompletedReadOfAnyAge(t *testing.T) {
 	r, g := newLandingRigWithSize(t, 2)
 	started := time.Now()
 	now := started.Add(15*time.Minute + time.Nanosecond)
@@ -260,16 +260,9 @@ func TestMergeBotDoesNotPostSuccessFromAnExpiredEvaluation(t *testing.T) {
 	s := &r.readiness.Snapshot
 	s.GitHubReadinessCompleteAt = &started
 	mergebot.StagingEvaluationForTest(r.b, stagingRepo, *s, r.readiness.Evaluation)
-	mergebot.StagingStepForTest(t.Context(), r.b, stagingRepo)
-	if len(g.merges()) != 0 || g.check("head-1") == "success" || r.first(t).Verdict != mergebot.StagingPassed {
-		t.Fatalf("an expired evaluation advanced the passed staging: merges=%v check=%q staging=%+v",
-			g.merges(), g.check("head-1"), r.first(t))
-	}
-	complete := now
-	s.GitHubReadinessCompleteAt = &complete
 	r.step(t)
 	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge #2 head-2"}) {
-		t.Fatalf("a newly evaluated complete sweep did not restore landing: %v", got)
+		t.Fatalf("an evaluation whose completed read is older than 15 minutes did not land: %v", got)
 	}
 }
 
@@ -297,7 +290,7 @@ func TestMergeBotWaitsWhenARecordedEventInvalidatesItsJudgement(t *testing.T) {
 	}
 }
 
-func TestMergeBotDoesNotPostTheNextLayerAfterCoverageExpires(t *testing.T) {
+func TestMergeBotPostsTheNextLayerWhateverTheCompletedReadsAge(t *testing.T) {
 	r, g := newLandingRigWithSize(t, 2, 1, 2)
 	start := time.Now()
 	now := start.Add(14*time.Minute + 30*time.Second)
@@ -309,9 +302,9 @@ func TestMergeBotDoesNotPostTheNextLayerAfterCoverageExpires(t *testing.T) {
 		}
 	}
 	r.step(t)
-	if !slices.Contains(g.calls, "post #1 head-1 success") || slices.Contains(g.calls, "post #2 head-2 success") ||
-		len(g.merges()) != 0 || g.check("head-1") != "failure" {
-		t.Fatalf("expiry between posts did not revoke only the outstanding success: %v", g.calls)
+	if !slices.Contains(g.calls, "post #1 head-1 success") || !slices.Contains(g.calls, "post #2 head-2 success") ||
+		len(g.merges()) == 0 || g.check("head-1") == "failure" {
+		t.Fatalf("time past 15 minutes between posts stopped the landing: %v", g.calls)
 	}
 }
 

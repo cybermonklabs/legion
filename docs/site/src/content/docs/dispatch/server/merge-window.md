@@ -65,11 +65,13 @@ A fork's head branch can share a stack layer's name, so branch-name matching exc
 The intake settles a review of a repository outside the window before it decodes it, so that none waits in one of the `intakeMaxAckPending` in-flight slots.
 NATS advances a durable's acknowledgement floor only on subjects that the durable takes, and the stream also carries other lanes.
 A caught-up delivery durable can therefore stay below the stream's last sequence, so the repair pass also takes a bound durable with nothing pending or unacknowledged as caught up.
-The window keys its own `mergeable` answers by head and base branch name, not by the base commit, so after a push to the base each of them is GitHub's at the old base.
-GitHub can answer `mergeable` with `UNKNOWN` while it computes the merges after such a push, so a complete read after a push to the default branch that leaves a pull request with no stored answer at its head owes more, up to `windowUnknownReads` at that base.
-Only a pull request that the complete read itself wrote counts as unanswered (`mergeable_read_at`): the read can pass over one with no approval, and counting that one would add reads that answer nothing.
-Where many are unanswered, a complete read takes fewer queries than owed direct reads, because the open list answers 100 pull requests in a query and a direct read answers 20.
-One measurement found 87 of 100 open pull requests `UNKNOWN` 12 seconds after a push to the base, and none 78 seconds after it.
+A partial read moves `read_at` to the pass's start where the delivery durable counts as caught up at the repository's turn, also while reads stay owed: a read that a pull request has owed for longer than `GitHubReadBound` makes only that pull request unread.
+A partial read that leaves more pull requests owed than one pass reads, or that finds the durable behind, has the next pass read the repository whole (`repair_passes`), and that complete read renews `read_at`.
+A repair read that fails brings no complete read forward.
+A complete read ends each repair owed before it began whose pull request it read; a repair owed again during the read, and one of a pull request that the read passed over (one that GitHub reports as needing a review or with changes requested, where the merge bot is off), stay owed.
+The `dispatch: merge window repository repair` line's `left` field lists what a partial read left: `repairs_past_bound` (more pull requests owed than `windowRepairReads`), `repair_read_failed`, or `events_behind` (events not applied through the pass's start), the only one of them that leaves `read_at`.
+The window uses a conflict result only at the pull request’s current head and base commit.
+An `UNKNOWN` answer leaves that pull request’s conflict result unread.
 
 A first delivery lowers the delivery durable's `NumPending` by one, and a newly stored message that the durable takes raises it.
 A larger fall between two first deliveries therefore usually means that messages left the stream undelivered, by a purge, an expiry or a loss.
@@ -143,6 +145,14 @@ GitHub blocks a pull request that conflicts with the default branch until the co
 So a pull request that nothing holds, with a confirmed base conflict, every conflict question of its run answered and every fact of its own landing read, is published as that conflict, which does not fail the check, rather than as `Not judged`, unless the merge bot's facts are unread or the ready pull request of the highest rank at its head passes.
 Only the published verdict changes: the queue cap and the replay of unread facts still count the pull request as not judged.
 On a public repository, issue-link advice must read the same for a pull request of a private project's issue whose rank is read as for one with no issue, because the check is public.
+
+Where a pull request is not judged because the window could not tell whether another pull request holds it, both the title and the line say so: the title reads `Not judged: whether #<other> holds it; <the fact not read>`, and the line reads `is not judged: the window cannot tell whether #<other> holds it`.
+The words are written where the judgement recorded which pull request the fact belongs to; where it did not, because the replay of the unread facts is what found the holder, the title and the line keep the words they had and name no pull request.
+The title names the first fact it shows, and the line names each pull request the verdict recorded as a possible holder, once for each such pull request, whatever the number of its facts the line lists.
+The other pull request is one a conflict question of this verdict asked about, whose own unread fact decides whether it holds the subject: its checks, reviews, stack, queue place or rank, or the rank of a pull request that lends it one.
+It is named only where it could land on the default branch and hold something: a draft the queue does not hold, or a pull request whose trunk is another branch, is never named, while a pull request whose queue place is unread is, since it may be in the queue.
+Where one unread fact decides two holders, both the title and the line name the first the verdict recorded, which is true of that one and is not a complete list.
+A verdict whose unread facts decide something else, the subject's own stack or a place under the queue cap for instance, keeps the words it had, and a fact another pull request at the same head brought carries the relation that pull request recorded for it, in the title the head shows; each member's own line says only what its own judgement recorded.
 
 A fact of the bot's that the pass cannot read, an issue's results or design gate whose read failed among them, makes each verdict it could change not judged.
 After a failed read of an issue's results or design gate the pass is due again by itself, since no input of the window moves when that read works again: 5 seconds after the pass ends at first, and at most a minute, or at the end of a mint hold that is later for a replica with no cached check token.

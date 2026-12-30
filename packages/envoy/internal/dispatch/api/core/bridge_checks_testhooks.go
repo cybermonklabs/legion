@@ -9,6 +9,7 @@ import (
 
 	pgx "github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -148,9 +149,19 @@ func CiPullsOpenForTest(v *ciPulls) []delivery.AttributedHead { return v.open }
 
 const CiReadDeadlineForTest = CiReadDeadline
 
+type CiRecordReadFieldsForTest struct {
+	Held   bool
+	Number int
+	State  cistore.State
+}
+
 type CiRecordReadForTest = ciRecordRead
 
 type CiRecordedHeadForTest = ciRecordedHead
+
+var CiRecordedHeadOfForTest = CiRecordedHeadOf
+
+var CiRecordedSelectionInputForTest = CiRecordedSelectionInput
 
 const CiResultActorKindForTest = ciResultActorKind
 
@@ -194,14 +205,6 @@ type ComparisonFieldsForTest struct {
 type ComparisonForTest = comparison
 
 var ComparisonReaderAfterMergeInForTest = (*ComparisonReader).afterMergeIn
-
-var ComparisonReaderAnswerForTest = (*ComparisonReader).answer
-
-func ComparisonReaderGateHeadsForTest(v *ComparisonReader) **GateOpenHeads { return &v.gateHeads }
-
-func ComparisonReaderHeadCIForTest(v *ComparisonReader) *map[string]map[ciHeadKey]*model.CheckCI {
-	return &v.headCI
-}
 
 var ComparisonReaderLearnForTest = (*ComparisonReader).learn
 
@@ -262,6 +265,10 @@ func NewCheckStatesHooksForTest(f CheckStatesHooksFieldsForTest) *CheckStatesHoo
 
 func NewCiHeadKeyForTest(f CiHeadKeyFieldsForTest) *ciHeadKey {
 	return &ciHeadKey{commit: f.Commit, repo: f.Repo}
+}
+
+func NewCiRecordReadForTest(f CiRecordReadFieldsForTest) *ciRecordRead {
+	return &ciRecordRead{Held: f.Held, Number: f.Number, State: f.State}
 }
 
 func NewCiRunForTest(f CiRunFieldsForTest) *CiRun {
@@ -328,3 +335,18 @@ var SubjectStateForTest = SubjectState
 var ValidDeliveryForTest = ValidDelivery
 
 var ValidMessageUrgencyForTest = validMessageUrgency
+
+// ReadCheckAtHeadForTest derives the CI result and its standing at the named pull request head.
+func ReadCheckAtHeadForTest(ctx context.Context, s *Server, issue, head string, check displaymodel.CheckBlock, claims *GateOpenHeads, gate *CiGate) (displaymodel.CheckBlock, int, error) {
+	checks := []displaymodel.CheckBlock{check}
+	reader := NewComparisonReader(s, head, false, map[string]RepositoryAnswer{})
+	reader.gateHeads = claims
+	reader.learn(ctx, checks)
+	answers, err := s.DeriveCIResults(ctx, reader, issue, checks, gate)
+	if err != nil {
+		return checks[0], 0, err
+	}
+	reader.headCI = answers
+	err = reader.answer(ctx, &checks[0])
+	return checks[0], len(answers[check.BlockID]), err
+}

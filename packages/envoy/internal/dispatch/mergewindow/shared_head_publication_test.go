@@ -377,9 +377,7 @@ func stCheck(c stCase) stOutcome {
 	return o
 }
 
-// stRequireRule checks the rule in every combination under queueCap, and that the fixture asked
-// the window about each input it varies.
-func stRequireRule(t *testing.T, queueCap stCap) {
+func stRequireRule(t *testing.T, queueCap stCap, ties []bool) {
 	t.Helper()
 	members := make([]stMember, 0, 72)
 	for landing := landClean; landing <= landLower; landing++ {
@@ -395,7 +393,7 @@ func stRequireRule(t *testing.T, queueCap stCap) {
 		}
 	}
 	var cases []stCase
-	for _, tie := range []bool{false, true} {
+	for _, tie := range ties {
 		for noHead := noHeadNone; noHead <= noHeadQueueUnread; noHead++ {
 			for _, top := range members {
 				for _, sib := range members {
@@ -512,6 +510,9 @@ func stRequireRule(t *testing.T, queueCap stCap) {
 		{"#1's base conflict with everything read", stCase{top: stMember{landing: landUpper}, sib: stMember{landing: landUpper}},
 			func(o stOutcome) bool { return o.v1 == "ConflictsWithBase" && o.v4 == "ConflictsWithBase" }},
 	} {
+		if !slices.Contains(ties, check.c.tie) {
+			continue
+		}
 		if o := byKey[check.c.key()]; !check.ok(o) {
 			t.Errorf("canonical row %q (%s): judged #1 %s, #4 %s", check.name, check.c.key(), o.v1, o.v4)
 		}
@@ -529,25 +530,38 @@ func stRequireRule(t *testing.T, queueCap stCap) {
 	}
 }
 
-// TestPublishingABaseSettledRunChangesNoJudgementWithoutACap: with no queue cap, in every
-// combination at a shared head the admissions are the judged ones, and each pull request is
-// published as judged but where it is judged Not judged and its own run conflicts with main with
-// no fact of its own unread, which is published as a conflict with main.
+// GitHub gives one check run to a head shared by several pull requests, so publishing one
+// member's base conflict must not change another member's judgement or the admission list.
 func TestPublishingABaseSettledRunChangesNoJudgementWithoutACap(t *testing.T) {
 	t.Parallel()
-	stRequireRule(t, capNone)
+	stRequireRule(t, capNone, []bool{false})
+}
+
+func TestPublishingABaseSettledRunChangesNoJudgementWithoutACapAtTiedRanks(t *testing.T) {
+	t.Parallel()
+	stRequireRule(t, capNone, []bool{true})
 }
 
 // TestPublishingABaseSettledRunChangesNoJudgementUnderACapWithRoom: the same rule under a queue
-// cap with places free.
+// cap with places free, in the combinations whose ranks do not tie.
 func TestPublishingABaseSettledRunChangesNoJudgementUnderACapWithRoom(t *testing.T) {
 	t.Parallel()
-	stRequireRule(t, capRoom)
+	stRequireRule(t, capRoom, []bool{false})
+}
+
+func TestPublishingABaseSettledRunChangesNoJudgementUnderACapWithRoomAtTiedRanks(t *testing.T) {
+	t.Parallel()
+	stRequireRule(t, capRoom, []bool{true})
 }
 
 // TestPublishingABaseSettledRunChangesNoJudgementUnderAFullCap: the same rule under a full queue
-// cap.
+// cap, in the combinations whose ranks do not tie.
 func TestPublishingABaseSettledRunChangesNoJudgementUnderAFullCap(t *testing.T) {
 	t.Parallel()
-	stRequireRule(t, capFull)
+	stRequireRule(t, capFull, []bool{false})
+}
+
+func TestPublishingABaseSettledRunChangesNoJudgementUnderAFullCapAtTiedRanks(t *testing.T) {
+	t.Parallel()
+	stRequireRule(t, capFull, []bool{true})
 }

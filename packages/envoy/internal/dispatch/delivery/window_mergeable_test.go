@@ -1,15 +1,36 @@
 package delivery
 
 import (
+	"context"
 	"sync"
 	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The ordinary census preserves its exact-head conflict record for rollback.
-// The observed facts, not that record, decide readiness in the running image.
+func windowConflictRecord(t *testing.T, ctx context.Context, pool *store.Pool, repo string, number int) string {
+	t.Helper()
+	var record string
+	if err := pool.QueryRow(ctx, `
+		select case
+			when f.conflicting_head = h.head_sha and f.conflicting_base_ref = h.base_ref then $3::text
+			when f.mergeable_head = h.head_sha and f.mergeable_base_ref = h.base_ref then $4::text
+			else $5::text
+		end
+		from pull_request_heads h join pull_request_window_facts f on f.repo = $1 and f.number = h.number
+		where lower(h.repo) = lower($1) and h.number = $2 and h.state = 'open'`,
+		repo, number, mergewindow.MergeableConflicting, mergewindow.MergeableYes, mergewindow.MergeableUnknown).Scan(&record); err != nil {
+		t.Fatalf("read the conflict record of #%d: %v", number, err)
+	}
+	return record
+}
+
+// The ordinary census preserves its exact-head conflict record for rollback, read
+// (windowConflictRecord) the way the previous release reads it: CONFLICTING or MERGEABLE only at
+// the head and base of its head row. The observed facts, not that record, decide readiness in the
+// running image.
 func TestTheOrdinaryCensusKeepsConflictAnswersBoundToHeadAndBase(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowVerdictReconcile(t)
@@ -18,19 +39,9 @@ func TestTheOrdinaryCensusKeepsConflictAnswersBoundToHeadAndBase(t *testing.T) {
 	held := map[string]string{"head-60": windowFree(60), "head-61": "failure Held by #60"}
 	requireConflict := func(step, want string) {
 		t.Helper()
-		rows, err := readWindowPullRequests(ctx, r.pool, windowPullRequests, "acme/widgets")
-		if err != nil {
-			t.Fatal(err)
+		if got := windowConflictRecord(t, ctx, r.pool, "acme/widgets", 60); got != want {
+			t.Fatalf("%s: ordinary conflict for #60 = %q, want %q", step, got, want)
 		}
-		for _, row := range rows {
-			if row.Head.Number == 60 {
-				if row.Facts == nil || row.Facts.Mergeable != want {
-					t.Fatalf("%s: ordinary conflict for #60 = %+v, want %s", step, row.Facts, want)
-				}
-				return
-			}
-		}
-		t.Fatalf("%s: no open head for #60", step)
 	}
 	requireVerdicts(t, "before GitHub answers a conflict", windowVerdicts(t, ctx, r.pool), held)
 

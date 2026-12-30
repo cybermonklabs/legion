@@ -121,12 +121,21 @@ func missingSince(s Snapshot, v Evaluation, prior map[string]time.Time, now time
 			}
 		}
 	}
-	for _, fact := range lacked {
-		if since, known := prior[fact]; known {
-			missing[fact] = since
-		} else {
-			missing[fact] = now
+	owed := map[string]time.Time{}
+	for _, p := range s.PullRequests {
+		if p.ReadOwedSince != nil {
+			owed[p.owedReadFact()] = *p.ReadOwedSince
 		}
+	}
+	for _, fact := range lacked {
+		since, known := prior[fact]
+		if !known {
+			since = now
+		}
+		if at, ok := owed[fact]; ok && at.Before(since) {
+			since = at
+		}
+		missing[fact] = since
 	}
 	return missing
 }

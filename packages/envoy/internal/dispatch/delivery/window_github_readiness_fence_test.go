@@ -442,6 +442,59 @@ func TestReadinessFenceKeepsNewestDirectlyReadRun(t *testing.T) {
 	}
 }
 
+// TestGitHubReadinessCompletesBesideACheckRecordWithNoApp: the CI record of #7's head holds a run
+// of its required check with no App id, as a check run GitHub sent without its App leaves, and the
+// rule names no App. GitHub's rollup shows run 7001 of that check by App 15368. A record that names
+// no App matches GitHub's run of any App, so a record of an earlier run leaves the rollup current,
+// the first complete read is recorded, and the window is read. A record of a later run with no App
+// id still holds the rollup behind: the read stays incomplete and the window reads "GitHub not
+// read yet".
+func TestGitHubReadinessCompletesBesideACheckRecordWithNoApp(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		run      uint64
+		complete bool
+	}{
+		{"a record of an earlier run", 1, true},
+		{"a record of a later run", 7002, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			r, fake := newReadinessTestReconcile(t)
+			p := readinessTestPull("MERGEABLE", "base")
+			p["statusCheckRollup"] = readinessCheckRollup("head-7", "ci-ok", "COMPLETED", "SUCCESS", 7001)
+			fake.pulls = []map[string]any{p}
+			fake.readinessBranchRules = []any{map[string]any{"type": "required_status_checks", "ruleset_id": 71,
+				"parameters": map[string]any{"required_status_checks": []any{map[string]any{"context": "ci-ok"}}}}}
+			if err := r.Pass(ctx); err != nil {
+				t.Fatal(err)
+			}
+			settlement, err := json.Marshal(cistore.Summary{CheckRuns: []cistore.CheckRunRef{{Name: "ci-ok", ID: row.run, Conclusion: "success"}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.pool.Exec(ctx, `insert into pull_request_window_checks (repo, number, head_sha, settlement, failed_checks)
+				values ('acme/widgets', 7, 'head-7', $1::jsonb, '{}')
+				on conflict (repo, number, head_sha) do update set settlement = excluded.settlement, unread = false`, string(settlement)); err != nil {
+				t.Fatal(err)
+			}
+			err = r.sweepGitHubReadiness(ctx)
+			if row.complete && err != nil || !row.complete && !errors.Is(err, errReadinessIncomplete) {
+				t.Fatalf("the read of GitHub's readiness ended with %v, want it complete = %t", err, row.complete)
+			}
+			snapshot, err := windowAttributor().LoadWindowSnapshot(ctx, r.pool, "acme/widgets", windowSnapshotNow(t, ctx, r.pool))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if read := snapshot.Unread != "GitHub not read yet"; read != row.complete {
+				t.Fatalf("the window's unread fact = %q, want it read = %t", snapshot.Unread, row.complete)
+			}
+		})
+	}
+}
+
 func TestReadinessFenceAcceptsReplacementReviewWithoutReadingNegativeFirst(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

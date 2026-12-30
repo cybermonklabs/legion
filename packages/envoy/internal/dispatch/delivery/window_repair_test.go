@@ -165,11 +165,11 @@ func windowMergeableOf(t *testing.T, r *WindowReconcile, number int) string {
 // the merge bot takes a pull request only where GitHub reads it mergeable at its head
 // (mergebot.Ready), and no event carries that answer. #7 is read MERGEABLE at head-7; a
 // synchronize moves it to head-7b, which leaves no answer at the new head, and owes one read; the
-// next pass reads #7 alone (no list) and holds GitHub's MERGEABLE at head-7b. An UNKNOWN while
-// GitHub computes keeps the debt: the pass after reads #7 again, and the one after that, with
-// GitHub's answer in, reads nothing.
+// next pass reads #7 alone (no list). An UNKNOWN while GitHub computes owes nothing more: the pass
+// after reads nothing, and the periodic readiness read takes GitHub's later answer.
 //
-// Fails without the debt: the pass reads nothing, and #7 stays with no answer at head-7b.
+// Fails without the read the push owes: the pass reads nothing. Fails with a debt for the UNKNOWN:
+// the pass after it reads #7 again.
 func TestAPushToAPullRequestHasItsMergeableReadAtTheNextRepairPass(t *testing.T) {
 	t.Parallel()
 	r, fake, in := windowRepairTestRig(t)
@@ -212,11 +212,10 @@ func TestAPushToAPullRequestHasItsMergeableReadAtTheNextRepairPass(t *testing.T)
 	fake.mu.Lock()
 	fake.direct[7]["mergeable"] = "MERGEABLE"
 	fake.mu.Unlock()
-	pass("the pass after the UNKNOWN", 1)
-	if got := windowMergeableOf(t, r, 7); got != "head-7b" {
-		t.Errorf("#7's mergeable answer after the repair read = %s, want head-7b", got)
+	pass("the pass after the UNKNOWN", 0)
+	if got := windowMergeableOf(t, r, 7); got != "-" {
+		t.Errorf("#7's mergeable answer after a pass that owed no read = %s, want none", got)
 	}
-	pass("the pass after the answer", 0)
 }
 
 // A push to the base has every open pull request's mergeable read at the new base by the next

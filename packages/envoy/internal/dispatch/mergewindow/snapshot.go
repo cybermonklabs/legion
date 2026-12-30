@@ -8,14 +8,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 )
 
-// GitHubReadBound limits the age of a completed repository read's start time.
-// The reconciler stores that start time as read_at only after the read completes.
-// Partial reads do not renew it. A read_at older than this bound makes the repository unread
-// as a whole (Snapshot.Unread), and the window gives way (Snapshot.GiveWay, GivesWay).
+// GitHubReadBound limits how long the window trusts GitHub facts it did not read again. A
+// repository's read_at, the start of the last read made while the window's events were caught up,
+// older than this bound makes the repository unread as a whole (Snapshot.Unread), and the window
+// gives way (Snapshot.GiveWay, GivesWay): its events, not its reads, are behind. A read one pull
+// request has owed for longer than the bound makes only that pull request unread
+// (PullRequest.ReadOwedSince).
 // Before any complete read, GiveWayUnreadSince uses persistent merge_window_passes.watched_at.
 // The first evaluator pass sets it. Pre-existing rows use the migration's time.
 // Each head the window would hold gets a success saying it could not judge and why.
-// Holds can apply again after a fresh complete read.
+// Holds can apply again once a read renews read_at.
 // Within the bound, a repository never read completely is Not judged.
 // Startup then posts no success to withdraw at its first complete read.
 const GitHubReadBound = 15 * time.Minute
@@ -39,19 +41,21 @@ type IssueFacts struct {
 // windowIssueKey), "" for none; CheckedAt when a read of GitHub last decided that link (nil when
 // none has), and LinkReadOwed whether an issue link changed since and the read that change owes
 // the window has not answered it (delivery's pull_request_link_reads), so IssueKey is the answer of
-// a read the links have overtaken.
+// a read the links have overtaken. ReadOwedAt is when the window began to owe a read of it, nil
+// where none is owed.
 type SnapshotPullRequest struct {
 	PullRequest
 	IssueKey     string
 	CheckedAt    *time.Time
 	LinkReadOwed bool
+	ReadOwedAt   *time.Time
 }
 
-// SnapshotInput is every fact the snapshot's rules read: the start time of the repository's
-// last completed read (ReadAt, nil before the first), its default branch and that branch's head,
-// the effective rules, merge groups, queue, pull requests and linked issues, and the CI serving
-// mode of the read (Snapshot.EventCIEvidence). QueueReadAt is nil until the first queue read
-// completes.
+// SnapshotInput is every fact the snapshot's rules read: the start time of the last read that
+// renewed the repository's read_at (ReadAt, nil before the first; GitHubReadBound), its default
+// branch and that branch's head, the effective rules, merge groups, queue, pull requests and linked
+// issues, and the CI serving mode of the read (Snapshot.EventCIEvidence). QueueReadAt is nil until
+// the first queue read completes.
 type SnapshotInput struct {
 	Repo                      string
 	ReadAt                    *time.Time
@@ -73,9 +77,14 @@ type SnapshotInput struct {
 // it names none, and no read an issue link asked for is owed; an issue link no read has decided, a
 // read a link change still owes, or an issue Dispatch does not hold, is the unread fact "the
 // Dispatch issue of #<n>", never no issue and never the issue of the overtaken read, and an issue
-// whose rank the loader could not read is unread, naming why.
-// Missing or expired sweep coverage leaves GitHub readiness unread. The ordinary
-// census does not renew the clock.
+// whose rank the loader could not read is the unread fact of that rank, naming why. A repository
+// gives way when its ReadAt is older than GitHubReadBound at now; with no ReadAt, or before the
+// first complete read of its GitHub readiness facts (GitHubReadinessCompleteAt), it is unread as
+// a whole, "GitHub not read yet" (GiveWayUnreadSince). That completion time has no age: once it is
+// recorded, events keep each pull request's facts current, and a fact of one pull request that
+// stays missing is that pull request's own unread fact. A read a pull request has owed for more
+// than GitHubReadBound is such a fact too (PullRequest.ReadOwedSince). The snapshot keeps ReadAt,
+// and the soonest time an owed read passes the bound, for the moment it gives way (giveWayAt).
 // A merge queue is the unread fact "the merge queue of <repo>", never an
 // empty queue, where no read of it is recorded, where the recorded read is older than the
 // repository's last complete read (a replica of an older release completes reads that record no
@@ -87,21 +96,31 @@ type SnapshotInput struct {
 func BuildSnapshot(in SnapshotInput, now time.Time) Snapshot {
 	s := Snapshot{
 		Repo: in.Repo, DefaultBranch: in.DefaultBranch, BaseSHA: in.BaseSHA, EventCIEvidence: in.EventCIEvidence,
-		RequiredChecks: in.RequiredChecks, Rules: in.Rules, Private: in.Private, MergeGroups: in.MergeGroups, Queue: in.Queue, readAt: in.ReadAt,
+		RequiredChecks: in.RequiredChecks, Rules: in.Rules, Private: in.Private, MergeGroups: in.MergeGroups, Queue: in.Queue,
 		GitHubReadinessCompleteAt: in.GitHubReadinessCompleteAt,
 		PullRequests:              make([]PullRequest, len(in.PullRequests)),
 	}
-	switch at := s.GitHubReadinessCompleteAt; {
-	case at == nil:
+	switch {
+	case in.ReadAt == nil || in.GitHubReadinessCompleteAt == nil:
 		s.Unread = notReadYet
-	case now.Sub(*at) > GitHubReadBound:
-		giveWay(&s, *at)
+	case now.Sub(*in.ReadAt) > GitHubReadBound:
+		giveWay(&s, *in.ReadAt)
+	}
+	if s.Unread != notReadYet {
+		s.readAt = in.ReadAt
 	}
 	newer := false
 	for i, p := range in.PullRequests {
 		pr := p.PullRequest
 		pr.Rank = rankOf(p, in.Issues)
 		pr.IssueBacklog = !p.LinkReadOwed && in.Issues[p.IssueKey].Backlog
+		switch {
+		case p.ReadOwedAt == nil:
+		case now.Sub(*p.ReadOwedAt) > GitHubReadBound:
+			pr.ReadOwedSince = p.ReadOwedAt
+		default:
+			s.owedReadDue = sooner(s.owedReadDue, p.ReadOwedAt.Add(GitHubReadBound+time.Nanosecond))
+		}
 		s.PullRequests[i] = pr
 		newer = newer || queuedAndRead(pr) && !slices.ContainsFunc(in.Queue, func(e QueueEntry) bool { return e.Number == pr.Number })
 	}
@@ -109,12 +128,6 @@ func BuildSnapshot(in SnapshotInput, now time.Time) Snapshot {
 		s.QueueUnread = "the merge queue of " + in.Repo
 	}
 	return s
-}
-
-// ReadinessCurrent says whether a cached snapshot still has complete coverage at now.
-func (s *Snapshot) ReadinessCurrent(now time.Time) bool {
-	return s.Unread == "" && s.GitHubReadinessCompleteAt != nil &&
-		now.Sub(*s.GitHubReadinessCompleteAt) <= GitHubReadBound
 }
 
 const notReadYet = "GitHub not read yet"
@@ -137,8 +150,8 @@ func giveWayAt(s Snapshot, watched time.Time) time.Time {
 	switch {
 	case s.GiveWay:
 		return time.Time{}
-	case s.GitHubReadinessCompleteAt != nil:
-		return s.GitHubReadinessCompleteAt.Add(GitHubReadBound + time.Nanosecond)
+	case s.readAt != nil:
+		return sooner(s.readAt.Add(GitHubReadBound+time.Nanosecond), s.owedReadDue)
 	case s.Unread == notReadYet:
 		return watched.Add(GitHubReadBound + time.Nanosecond)
 	}

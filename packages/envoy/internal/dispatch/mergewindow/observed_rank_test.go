@@ -81,7 +81,7 @@ func TestUnreadCurrentChecksCannotBeSettledByGitHubApproval(t *testing.T) {
 	got := Evaluate(s, Answers{{Base: s.BaseSHA, Head: "middle", Protected: "top"}: answer}).Heads
 	for _, head := range got {
 		if head.Head == "middle" {
-			if head.Title != "Not judged: the required checks of #2" {
+			if head.Title != "Not judged: whether #2 holds it; the required checks of #2" {
 				t.Fatalf("middle's check = %q, want an unread current-check verdict", head.Title)
 			}
 			return

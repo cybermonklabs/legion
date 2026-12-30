@@ -131,7 +131,7 @@ func TestAnIncompleteHeadRepairDoesNotFreeTheWindow(t *testing.T) {
 	if reads == 0 {
 		t.Fatal("#40's commit message read was not attempted")
 	}
-	if got, want := windowVerdicts(t, ctx, r.pool)["head-41"], "failure Not judged: the Dispatch issue of #40"; got != want {
+	if got, want := windowVerdicts(t, ctx, r.pool)["head-41"], "failure Not judged: whether #40 holds it; the Dispatch issue of #40"; got != want {
 		t.Fatalf("#41 while #40's commit messages are unread: %q, want %q", got, want)
 	}
 	if got := windowRESTReads(fake)["acme/widgets#40"]; got != 1 {
@@ -286,7 +286,7 @@ func TestAHeadRepairThatDoesNotAnswerLeavesTheStateUnread(t *testing.T) {
 			}
 			const unread = "failure Not judged: the GitHub facts of #44 at its current head and base"
 			requireVerdicts(t, "after a repair "+row.name, windowVerdicts(t, ctx, r.pool),
-				map[string]string{row.head: unread, "head-45": unread})
+				map[string]string{row.head: unread, "head-45": "failure Not judged: whether #44 holds it; the GitHub facts of #44 at its current head and base"})
 			if got := windowRESTReads(fake)["acme/widgets#44"]; got != 1 {
 				t.Fatalf("the pass read #44 over REST %d times, want once: a read GitHub did not answer is no busy retry", got)
 			}

@@ -90,13 +90,9 @@ func TestTheLoaderCarriesThePassedChecksAndGitHubsMergeableAnswer(t *testing.T) 
 				t.Fatalf("%s: Pass: %v", step, err)
 			}
 		}
-		mergeable := func(step string) string {
+		mergeable := func() string {
 			t.Helper()
-			facts := windowFactsOf(t, r, 7).Facts
-			if facts == nil {
-				t.Fatalf("after %s, ReadWindow answers no facts of #7", step)
-			}
-			return facts.Mergeable
+			return windowConflictRecord(t, ctx, r.pool, "acme/widgets", 7)
 		}
 		for _, step := range []struct {
 			name      string
@@ -113,7 +109,7 @@ func TestTheLoaderCarriesThePassedChecksAndGitHubsMergeableAnswer(t *testing.T) 
 			{"GitHub's answer holds no mergeable after MERGEABLE", nil, mergewindow.MergeableUnknown},
 		} {
 			pass(step.name, step.mergeable)
-			if got := mergeable(step.name); got != step.want {
+			if got := mergeable(); got != step.want {
 				t.Errorf("after %s, #7's mergeable answer = %q, want %q", step.name, got, step.want)
 			}
 		}
@@ -138,11 +134,7 @@ func TestTheLoaderCarriesThePassedChecksAndGitHubsMergeableAnswer(t *testing.T) 
 		}
 		mergeable := func() string {
 			t.Helper()
-			facts := windowFactsOf(t, r, 8).Facts
-			if facts == nil {
-				t.Fatal("ReadWindow answers no facts of #8")
-			}
-			return facts.Mergeable
+			return windowConflictRecord(t, t.Context(), r.pool, "acme/widgets", 8)
 		}
 		if got := mergeable(); got != mergewindow.MergeableYes {
 			t.Fatalf("upper layer at its current lower head = %q, want MERGEABLE", got)

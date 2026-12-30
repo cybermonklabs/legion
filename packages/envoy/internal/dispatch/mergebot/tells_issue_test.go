@@ -151,8 +151,8 @@ func TestMergeBotTellsTheEvaluatedIssueWhenReadinessEndsAStaging(t *testing.T) {
 				}
 				staging := r.first(t)
 				if !staging.EndedAt.IsZero() || len(staging.Members) != 1 || staging.Members[0].Head != head ||
-					staging.Members[0].Rank.IssueKey != "GATE-1" || len(staging.Pushes) != 1 ||
-					staging.Pushes[0].Run == 0 && staging.Tester != mergebot.TesterBuild {
+					staging.Members[0].Rank.IssueKey != "GATE-1" || len(staging.Pushes) != 1 || staging.Pushes[0].SentAt.IsZero() ||
+					(phase == "landing") != (staging.Tester == mergebot.TesterBuild && staging.Pushes[0].Run == 0) {
 					t.Fatalf("want an in-flight staging of the original claim: %+v", staging)
 				}
 

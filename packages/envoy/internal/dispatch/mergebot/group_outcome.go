@@ -1,47 +1,58 @@
 package mergebot
 
 import (
-	"cmp"
 	"context"
 	"strings"
 	"time"
 )
 
-// GroupResult is what one ended run of a staging showed. Cause is read only for a failed run.
+// GroupResult is what one ended run of a staging showed. NoResult marks a run that gave no
+// result, which runs again at the same commit. Cause is read only for a failed run.
 // PriorUnknown counts the earlier ends of the same unit, at the same heads, whose cause no run
 // proved; a one-unit group with one such end has already run once more alone on main.
+// RunAgainNamed is each other pull request that the RunAgain works may name (StagingLeft.Named).
 type GroupResult struct {
-	Push         StagingPush
-	Attempt      int
-	At           time.Time
-	Passed       bool
-	Cause        Cause
-	NotReady     []StagingLeft
-	RunAgain     []string
-	PriorUnknown int
+	Push          StagingPush
+	Attempt       int
+	At            time.Time
+	Passed        bool
+	NoResult      bool
+	Cause         Cause
+	NotReady      []StagingLeft
+	RunAgain      []string
+	RunAgainNamed []int
+	PriorUnknown  int
 }
 
 // GroupOutcome is the one decision of a group's run. Left holds each departure with the stack
 // layers above it; Halves are in board order; Unknown says why a one-unit group runs once more
-// alone on main; RunAgain names the works of a new run at the same commit.
+// alone on main, and UnknownNamesOnlyMembers is Cause.UnknownNamesOnlyMembers of it; RunAgain
+// names the works of a new run at the same commit, and RunAgainNamed is GroupResult.RunAgainNamed.
 type GroupOutcome struct {
-	Verdict  StagingVerdict
-	Left     []StagingLeft
-	Halves   [][]int
-	RunAgain []string
-	Unknown  string
-	Record   RunCause
+	Verdict                 StagingVerdict
+	Left                    []StagingLeft
+	Halves                  [][]int
+	RunAgain                []string
+	RunAgainNamed           []int
+	Unknown                 string
+	UnknownNamesOnlyMembers bool
+	Record                  RunCause
 }
 
-// DecideGroupOutcome decides what follows one ended run of s. A passed run, or a failure that no
-// member can have caused, merges the group. Each member that a failed test proves as its only
-// possible cause leaves, and the others run again together. With no proven cause the group splits
-// in two, in board order. A group of one unit cannot split: with no cause evidence it leaves, and
-// with an unknown cause it runs once more alone on main and leaves when that run fails too.
+// DecideGroupOutcome decides what follows one ended run of s. A member not ready at the run's end
+// leaves with the layers above it. A run with no result runs again. A passed run, or a failure
+// that no member can have caused, merges the group. Each member that a failed test proves as its
+// only possible cause leaves, and the others run again together. With no proven cause the group
+// splits in two, in board order. A group of one unit cannot split: with no cause evidence it
+// leaves, and with an unknown cause it runs once more alone on main and leaves when that run fails
+// too.
 func DecideGroupOutcome(s Staging, r GroupResult) GroupOutcome {
 	run := r.Push.Run
 	if len(r.NotReady) > 0 {
 		return GroupOutcome{Verdict: StagingNotReady, Left: withLayersAbove(s, r.NotReady, run)}
+	}
+	if r.NoResult {
+		return GroupOutcome{RunAgain: r.RunAgain, RunAgainNamed: r.RunAgainNamed}
 	}
 	if r.Passed {
 		return GroupOutcome{Verdict: StagingPassed}
@@ -53,14 +64,14 @@ func DecideGroupOutcome(s Staging, r GroupResult) GroupOutcome {
 		o.Verdict = StagingLands
 		return o
 	case CauseRunsAgain:
-		o.RunAgain = r.RunAgain
+		o.RunAgain, o.RunAgainNamed = r.RunAgain, r.RunAgainNamed
 		return o
 	case CauseLeaves:
 		var left []StagingLeft
 		for _, number := range record.Named {
 			if m, ok := memberNumber(s.Members, number); ok {
 				target := namingTarget(r.Cause, number)
-				l := stagingLeft(s, m, LeftOwnFailure, run, target.Label)
+				l := stagingLeft(s, m, LeftOwnFailure, run, target.Label, nil)
 				l.Log = target.Log
 				left = append(left, l)
 			}
@@ -77,20 +88,23 @@ func DecideGroupOutcome(s Staging, r GroupResult) GroupOutcome {
 		for i, m := range s.Members {
 			numbers[i] = m.Number
 		}
-		o.Verdict, o.Left = StagingLeaves, stagingLefts(s, numbers, LeftFailedAlone, run, strings.Join(record.Tests, ", "))
+		o.Verdict, o.Left = StagingLeaves, stagingLefts(s, numbers, LeftFailedAlone, run, strings.Join(record.Tests, ", "), nil)
 		return o
 	}
 	o.Verdict = StagingUnknown
-	o.Unknown = cmp.Or(r.Cause.Unknown, "the failed targets do not identify a unique responsible member of this unit")
+	o.Unknown, o.UnknownNamesOnlyMembers = r.Cause.Unknown, r.Cause.UnknownNamesOnlyMembers
+	if o.Unknown == "" {
+		o.Unknown, o.UnknownNamesOnlyMembers = "the failed targets do not identify a unique responsible member of this unit", true
+	}
 	return o
 }
 
 func (b *Bot) applyGroupOutcome(ctx context.Context, s Staging, push StagingPush, o GroupOutcome) (bool, error) {
 	switch o.Verdict {
 	case "":
-		return b.cancelStaging(ctx, s, push, o.RunAgain, PushRunsAgain)
+		return b.cancelStaging(ctx, s, push, o.RunAgain, o.RunAgainNamed, PushRunsAgain)
 	case StagingUnknown:
-		return stagingCAS(b.Stagings.EndUnknownStaging(ctx, s.Repo, s.ID, push.N, push.Run, o.Unknown, b.endMode(s), b.departureIssueChanges(s)))
+		return stagingCAS(b.Stagings.EndUnknownStaging(ctx, s.Repo, s.ID, push.N, push.Run, o.Unknown, o.UnknownNamesOnlyMembers, b.endMode(s), b.departureIssueChanges(s)))
 	}
 	return b.endStaging(ctx, s, push.N, push.Run, o.Verdict, o.Left, o.Halves)
 }

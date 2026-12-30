@@ -125,6 +125,10 @@ type StackPlace struct {
 // CrossRepository is whether its head branch is in another repository than its base, a fork, as
 // GitHub's isCrossRepository or a pull_request event's head repository last said it. It is false
 // also where neither has said; the merge bot takes no pull request from a fork (mergebot.Ready).
+//
+// ReadOwedSince is when the window began to owe a read of it (delivery's merge_window_repairs),
+// set only once that read has been owed for more than GitHubReadBound (BuildSnapshot): its GitHub
+// facts are then its own unread fact, which names that time, and no other pull request's.
 type PullRequest struct {
 	Number                            int
 	Head, FactsHead, HeadRef, BaseRef string
@@ -148,7 +152,8 @@ type PullRequest struct {
 	QueueStay                         bool
 	GitHubReadiness                   *GitHubReadiness `json:",omitempty"`
 	Labels                            []string
-	CrossRepository                   bool `json:",omitempty"`
+	CrossRepository                   bool       `json:",omitempty"`
+	ReadOwedSince                     *time.Time `json:",omitempty"`
 }
 
 // CheckRun is one check run of a pull request's checks at ChecksHead, the newest of its name by
@@ -166,8 +171,10 @@ type CheckRun struct {
 // Readiness gives the basis for a ready pull request, the fact and cause of an unread
 // answer, or the reason for a refusal. Failed names a required check that did not pass.
 // GitHub's observation does not establish a ready-since time.
+// Copied is whether Basis, Unread or Reason copies text that others choose: the name of a check or
+// a branch. Such text can name any pull request.
 type Readiness struct {
-	Ready                              bool
+	Ready, Copied                      bool
 	Basis, Unread, Fact, Cause, Reason string
 	Failed                             string
 	Since                              time.Time

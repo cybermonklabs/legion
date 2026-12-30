@@ -14,7 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -402,24 +402,32 @@ func (r *failingGateCIRead) Read(ctx context.Context, repo, head string) (cieven
 	return r.store.Read(ctx, repo, head)
 }
 
-func (r *failingGateCIRead) Head(_ context.Context, owner, repo, number, sha string) (cistore.State, bool, error) {
+func (r *failingGateCIRead) ReadHeads(ctx context.Context, refs []cievents.HeadRef) ([]cievents.Head, error) {
+	if r.unavailable.Load() && slices.Contains(refs, cievents.HeadRef{Repo: stagingRepo, SHA: ciGateHead}) {
+		r.failures.Add(1)
+		return nil, errors.New("the CI record read failed")
+	}
+	return r.store.ReadHeads(ctx, refs)
+}
+
+func (r *failingGateCIRead) Head(_ context.Context, owner, repo, number, sha string) (cirecord.State, bool, error) {
 	if owner+"/"+repo != stagingRepo || sha != ciGateHead {
-		return cistore.State{}, false, nil
+		return cirecord.State{}, false, nil
 	}
 	if r.unavailable.Load() {
 		r.failures.Add(1)
-		return cistore.State{}, false, errors.New("the listener's CI record read failed")
+		return cirecord.State{}, false, errors.New("the listener's CI record read failed")
 	}
 	const suite, started, completed = "80", "2026-12-01T09:00:00Z", "2026-12-01T09:05:00Z"
-	return cistore.State{
+	return cirecord.State{
 		Owner: owner, Repo: repo, Number: number, SHA: sha, RunsWhole: true,
-		Checks: map[string]cistore.Check{ciGateRun: {
+		Checks: map[string]cirecord.Check{ciGateRun: {
 			Name: ciGateRun, CheckRunID: 81, AppID: contracts.GithubActionsAppID, SuiteID: suite,
 			Status: "completed", Conclusion: "success", StartedAt: started, CompletedAt: completed, ObservedAt: completed,
 		}},
-		SuiteFacts: map[string]cistore.SuiteFacts{suite: {
+		SuiteFacts: map[string]cirecord.SuiteFacts{suite: {
 			Path: ".github/workflows/ci.yaml", Event: "pull_request", RunID: suite,
-			Attempts: []cistore.Attempt{{Number: 1, StartedAt: started}},
+			Attempts: []cirecord.Attempt{{Number: 1, StartedAt: started}},
 		}},
 	}, true, nil
 }

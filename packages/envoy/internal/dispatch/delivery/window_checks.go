@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/cistore dispatch://INFRA-7179
 package delivery
 
 import (
@@ -25,17 +24,12 @@ type CIRecords interface {
 	Head(ctx context.Context, owner, repo, number, sha string) (cistore.State, bool, error)
 }
 
-// readWindowCIRecord reads a head's CI record while tx, which holds the head's facts, waits. Without the record the journal
-// keeps the head's runs for good without GitHub's times, so the read has no limit but the one that ctx, the intake's
-// message, already has.
-// readErr is the read's failure, and err the transaction's.
-func readWindowCIRecord(ctx context.Context, tx pgx.Tx, log *slog.Logger, reader CIRecords, owner, repo, number, sha string) (state cistore.State, readErr, err error) {
-	err = store.AllowIdleDuring(ctx, tx, intakeMessageTimeout, func() {
-		if state, _, readErr = reader.Head(ctx, owner, repo, number, sha); readErr != nil {
-			store.ReportDeadline(ctx, log, intakeMessageTimeout, "the CI record of a head")
-		}
-	})
-	return state, readErr, err
+func readWindowCIRecord(ctx context.Context, log *slog.Logger, reader CIRecords, owner, repo, number, sha string) (cistore.State, error) {
+	state, _, err := reader.Head(ctx, owner, repo, number, sha)
+	if err != nil {
+		store.ReportDeadline(ctx, log, intakeMessageTimeout, "the CI record of a head")
+	}
+	return state, err
 }
 
 type windowRunClass int
@@ -418,11 +412,15 @@ func recordLegacyWindowChecks(ctx context.Context, db windowDB, e windowEnvelope
 
 func decodeLegacyWindowSettlement(fields map[string]json.RawMessage) (cistore.Summary, error) {
 	var settlement cistore.Summary
-	for name, into := range map[string]any{
-		"check_runs": &settlement.CheckRuns, "check_runs_by_app": &settlement.CheckRunsByApp,
-		"generation": &settlement.Generation, "snapshot": &settlement.Snapshot,
-		"failed": &settlement.Failed, "cancelled": &settlement.Cancelled, "statuses": &settlement.Statuses,
+	for _, field := range []struct {
+		name string
+		into any
+	}{
+		{"check_runs", &settlement.CheckRuns}, {"check_runs_by_app", &settlement.CheckRunsByApp},
+		{"generation", &settlement.Generation}, {"snapshot", &settlement.Snapshot},
+		{"failed", &settlement.Failed}, {"cancelled", &settlement.Cancelled}, {"statuses", &settlement.Statuses},
 	} {
+		name, into := field.name, field.into
 		if raw, ok := fields[name]; ok {
 			if err := json.Unmarshal(raw, into); err != nil {
 				return cistore.Summary{}, fmt.Errorf("window checks settlement's %s: %w", name, err)

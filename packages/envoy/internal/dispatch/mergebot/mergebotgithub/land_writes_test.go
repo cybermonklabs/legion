@@ -263,6 +263,30 @@ func TestLandWritesClassifyAnEndedGrantsProxyRefusalAsNotSent(t *testing.T) {
 	}
 }
 
+func TestLandWritesTakeBadCredentialsAsAFaultNotARefusal(t *testing.T) {
+	status := http.StatusUnauthorized
+	client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(status)
+		_, _ = fmt.Fprint(w, `{"message":"Bad credentials"}`)
+	})
+	writes := mergebotgithub.NewLandWrites(client, nil, &brokerGrants{})
+	for name, merge := range map[string]func() error{
+		"squash merge": func() error { _, err := writes.SquashMerge(t.Context(), repo, 7, head, "", false); return err },
+		"stack merge":  func() error { _, err := writes.MergeStack(t.Context(), repo, 8, head, "", false); return err },
+	} {
+		var refusal *mergebot.MergeRefusal
+		var notSent *mergebot.MergeNotSent
+		status = http.StatusUnauthorized
+		if err := merge(); err == nil || errors.As(err, &refusal) || errors.As(err, &notSent) {
+			t.Fatalf("%s answered 401 = %v; want an error of unknown outcome that the bot reads and retries", name, err)
+		}
+		status = http.StatusForbidden
+		if err := merge(); !errors.As(err, &refusal) {
+			t.Fatalf("%s answered 403 = %v; want a refusal", name, err)
+		}
+	}
+}
+
 type refusedGrants struct{}
 
 func (refusedGrants) Grant(context.Context, string) (brokertokens.Grant, error) {

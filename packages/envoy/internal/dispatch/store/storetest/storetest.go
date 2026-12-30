@@ -190,7 +190,8 @@ func Open(t testing.TB) *store.Store {
 // end there too; transactional statements' and standalone drops' statement_timeout ends testwait.CleanupShare after it
 // (templateBounds, store.Store.MigrateOn). Concurrent builds keep statement_timeout and
 // transaction_timeout at 0 through the runner's existing build path. Each store copy keeps the
-// MainGiveUpAt Deadline throughStore set for session-settings restore and holder diagnosis.
+// MainGiveUpAt Deadline throughStore set (WithBuildDeadline) for session-settings restore and holder
+// diagnosis.
 // The partition step ends at the give-up on the same clock.
 // The pool closes before this returns, so the build is left with no connection.
 //
@@ -297,7 +298,11 @@ func runTemplateSteps(ctx context.Context, database *store.Store) error {
 // a template's migrate (migrateWithThisTree, migrateWith), and a Filled's Fill, which runs on a
 // second store opened beside this one (fillThroughStore).
 func throughStore(databaseURL string, write func(ctx context.Context, database *store.Store) error) error {
-	ctx := context.Background()
+	// Where the store holds no Deadline, as in every build without testhooks, the runner restores the
+	// session's settings on this context alone, so a context with no end would let a stalled restore
+	// hang the binary and name nothing.
+	ctx, cancel := testwait.MainReadingContext()
+	defer cancel()
 	database, err := store.Open(ctx, databaseURL)
 	if err != nil {
 		return fmt.Errorf("open the database: %w", err)
@@ -615,6 +620,7 @@ func serverFromEnv() (raw string, set bool, err error) {
 func clone(t testing.TB, template string, again func() (string, error)) *store.Store {
 	t.Helper()
 	name := newPrivateDatabaseName(t, testDatabasePrefix)
+	requireTurns(t, name)
 	var timing cloneTiming
 	defer clones.record(&timing)
 	began := time.Now()
@@ -657,11 +663,16 @@ func createFrom(from string, again func() (string, error), create func(from stri
 	return resolved, create(resolved)
 }
 
-// closeThroughTheSharedWait closes pool after t ends, through the shared wait (testwait.Returns):
-// store.Pool's Close returns only once every connection in use has come back, and a row that
-// failed, or the defect it caught, can leave the code under test holding one for good, parked on a
-// fake clock no one moves or a gate no one opens. The wait then fails naming what, the pool, where
-// Close alone would hang the test binary to its timeout.
+// closeThroughTheSharedWait closes pool after t ends, through the shared wait (closeAtTheSharedWait).
+func closeThroughTheSharedWait(t testing.TB, what string, pool *store.Pool) {
+	testcleanup.Add(t, func() { closeAtTheSharedWait(t, what, pool) })
+}
+
+// closeAtTheSharedWait closes pool through the shared wait (testwait.Returns): store.Pool's Close
+// returns only once every connection in use has come back, and a row that failed, or the defect it
+// caught, can leave the code under test holding one for good, parked on a fake clock no one moves
+// or a gate no one opens. The wait then fails naming what, the pool, where Close alone would hang
+// the test binary to its timeout.
 //
 // The shared wait gives up at the connect end (testdb.ConnectEnd and testwait.GiveUpAt name the
 // same moment), and past it asks once and fails, so in a cleanup that starts at or past that end,
@@ -669,26 +680,24 @@ func createFrom(from string, again func() (string, error), create func(from stri
 // still destroying the pool's idle connections. There Close waits until the hang guard's moment
 // (hangGuardAt) instead: a correct Close returns once each idle connection is destroyed, and only
 // a connection never given back holds it, which the guard then names.
-func closeThroughTheSharedWait(t testing.TB, what string, pool *store.Pool) {
-	testcleanup.Add(t, func() {
-		end, bounded := testdb.ConnectEnd(t)
-		if !bounded || time.Now().Before(end) {
-			testwait.Returns(t, "every connection of "+what+" to come back, so the pool closes", pool.Close)
-			return
-		}
-		closed := make(chan struct{})
-		go func() {
-			defer close(closed)
-			pool.Close()
-		}()
-		guard := time.NewTimer(time.Until(hangGuardAt(end)))
-		defer guard.Stop()
-		select {
-		case <-closed:
-		case <-guard.C:
-			t.Fatalf("storetest: every connection of %s had not come back at the hang guard, %s past the connect end, so a connection was never given back and the pool did not close", what, hangGuardPastEnd())
-		}
-	})
+func closeAtTheSharedWait(t testing.TB, what string, pool *store.Pool) {
+	end, bounded := testdb.ConnectEnd(t)
+	if !bounded || time.Now().Before(end) {
+		testwait.Returns(t, "every connection of "+what+" to come back, so the pool closes", pool.Close)
+		return
+	}
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		pool.Close()
+	}()
+	guard := time.NewTimer(time.Until(hangGuardAt(end)))
+	defer guard.Stop()
+	select {
+	case <-closed:
+	case <-guard.C:
+		t.Fatalf("storetest: every connection of %s had not come back at the hang guard, %s past the connect end, so a connection was never given back and the pool did not close", what, hangGuardPastEnd())
+	}
 }
 
 // hangGuardMargin is the most a hang guard leaves before go test's alarm (the binary's deadline),
@@ -747,6 +756,7 @@ func Empty(t testing.TB) string {
 func newTestDatabase(t testing.TB, template string) string {
 	t.Helper()
 	name := newPrivateDatabaseName(t, testDatabasePrefix)
+	requireTurns(t, name)
 	var timing cloneTiming
 	defer clones.record(&timing)
 	createTestDatabase(t, name, template, nil, &timing)

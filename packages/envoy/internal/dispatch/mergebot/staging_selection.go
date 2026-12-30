@@ -22,7 +22,7 @@ func SelectStagingCandidates(candidates []Member, group Group, excluded map[int]
 		current, known := memberNumber(group.Members, m.Number)
 		if known {
 			if current.Head != m.Head {
-				out.Drops = append(out.Drops, StagingDrop{Member: m, Cause: movedCause(m.Head, current.Head)})
+				out.Drops = append(out.Drops, ownDrop(m, movedCause(m.Head, current.Head)))
 				continue
 			}
 			m = current
@@ -32,13 +32,13 @@ func SelectStagingCandidates(candidates []Member, group Group, excluded map[int]
 				m.Rank = group.LeftOut[i].Rank
 			}
 			if i < 0 || group.LeftOut[i].Reason != LeftOutBeyondSize {
-				out.Drops = append(out.Drops, StagingDrop{Member: m, Cause: omittedCause(group, m)})
+				out.Drops = append(out.Drops, omittedDrop(group, m))
 				continue
 			}
 		}
 		out.Matched = true
 		if slices.Contains(excluded[m.Number], m.Head) {
-			out.Drops = append(out.Drops, StagingDrop{Member: m, Cause: string(LeftOutLeftStaging)})
+			out.Drops = append(out.Drops, ownDrop(m, string(LeftOutLeftStaging)))
 			continue
 		}
 		out.Members = append(out.Members, m)
@@ -49,7 +49,7 @@ func SelectStagingCandidates(candidates []Member, group Group, excluded map[int]
 	kept := out.Members[:0]
 	for _, m := range out.Members {
 		if m.Lower != 0 && !slices.ContainsFunc(kept, func(lower Member) bool { return lower.Number == m.Lower }) {
-			out.Drops = append(out.Drops, StagingDrop{Member: m, Cause: leftOutCause(LeftOut{Reason: LeftOutWaitsForLayer, Behind: m.Lower})})
+			out.Drops = append(out.Drops, leftOutDrop(m, LeftOut{Reason: LeftOutWaitsForLayer, Behind: m.Lower, NamesKnown: true}))
 			continue
 		}
 		kept = append(kept, m)
@@ -57,7 +57,7 @@ func SelectStagingCandidates(candidates []Member, group Group, excluded map[int]
 	eligible, blocked := splitByStagingHolds(kept, holds)
 	for _, m := range kept {
 		if h, held := blocked[m.Number]; held {
-			out.Drops = append(out.Drops, StagingDrop{Member: m, Cause: holdCause(h)})
+			out.Drops = append(out.Drops, ownDrop(m, holdCause(h)))
 		}
 	}
 	out.Members = eligible

@@ -194,7 +194,7 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 	case mergebot.LeftNotReady:
 		reason = "it was not ready when the merge bot read it again"
 	case mergebot.LeftFailedAlone:
-		reason = "its staging held only it, or only its stack's layers, and failed on failed-target evidence that is not complete, which names no other cause"
+		reason = "its staging held only it, or only its stack's layers, and its failure names no other cause"
 	case mergebot.LeftLayerBelow:
 		reason = "the layer it stands on left this staging, and a layer cannot stay in a group without it"
 	case mergebot.LeftRefused:
@@ -206,7 +206,12 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 	evidence := left.Test
 	switch left.Reason {
 	case mergebot.LeftConflict:
-		body += "Run: none (no commit was built)\nFiles:\n"
+		if left.Run > 0 || left.BuildPush > 0 {
+			body += mergeBotTellRunLine(left)
+		} else {
+			body += "Run: none (no commit was built)\n"
+		}
+		body += "Files:\n"
 	case mergebot.LeftUnknown, mergebot.LeftStalled:
 		body += mergeBotTellRunLine(left)
 		if left.Reason == mergebot.LeftUnknown && left.UnknownCount >= 3 {
@@ -231,6 +236,9 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 	case mergebot.LeftLayerBelow:
 		body += mergeBotTellRunLine(left) + "Layer below:\n"
 	case mergebot.LeftRefused:
+		if left.Run > 0 || left.BuildPush > 0 {
+			body += mergeBotTellRunLine(left)
+		}
 		body += "GitHub's reason:\n"
 	case mergebot.LeftOwnFailure:
 		if left.Run > 0 || left.BuildPush > 0 {

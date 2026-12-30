@@ -137,7 +137,12 @@ func TestTheWindowsOrdinaryPatchesWaitForTheHalf(t *testing.T) {
 	group := h.Enqueue(2)
 	h.Pass()
 	w.require(t, "#2 in the queue, the half full", create(group, "success", mergeGroupTitle))
-	readNow := h.ReadGitHubSweep
+	readNow := func() {
+		t.Helper()
+		if _, err := h.Store.Pool.Exec(t.Context(), `update merge_window_repositories set read_at = $1`, h.Clock.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
 	h.Clock.Advance(59 * time.Minute)
 	half(1 + mergewindow.CapWaitPostsPerHour)
 	readNow()
@@ -422,7 +427,12 @@ func TestEvaluatorPostOrderRenewsNoTokenInsideAnotherReplicasMintRetry(t *testin
 	created := w.require(t, "every pull request waiting", create(heads[1], "failure", capTitle(1, 1)), create(heads[2], "failure", capTitle(2, 1)),
 		create(heads[3], "failure", capTitle(3, 1)), create(heads[4], "failure", capTitle(4, 1)))
 	first := created[slices.IndexFunc(created, func(p mergewindowtest.PostedCheckRun) bool { return p.Head == heads[1] })].Token
-	readNow := h.ReadGitHubSweep
+	readNow := func() {
+		t.Helper()
+		if _, err := h.Store.Pool.Exec(t.Context(), `update merge_window_repositories set read_at = $1`, h.Clock.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
 	h.Clock.Advance(50 * time.Minute)
 	readNow()
 	x.grow(mergewindowtest.Repo)

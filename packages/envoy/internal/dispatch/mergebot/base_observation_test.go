@@ -78,7 +78,7 @@ func TestMergeBotDoesNotReuseAnAffirmativeReadAfterTheBaseMoves(t *testing.T) {
 	}
 }
 
-func TestAnotherEvaluatorCannotRenewGitHubCoverageWithAnOrdinaryRead(t *testing.T) {
+func TestAnOrdinaryReadIsNotTheFirstGitHubReadinessRead(t *testing.T) {
 	t.Parallel()
 	w := newBotWindow(t, mergebot.ModePrint)
 	w.h.Pass()
@@ -87,8 +87,8 @@ func TestAnotherEvaluatorCannotRenewGitHubCoverageWithAnOrdinaryRead(t *testing.
 		t.Fatalf("control: initial coverage did not admit the head: %+v", got)
 	}
 
-	w.h.Exec(`update merge_window_repositories set complete_read_at=null, github_readiness_complete_at=$2 where repo=$1`,
-		mergewindowtest.Repo, w.h.Clock.Now().Add(-mergewindow.GitHubReadBound-time.Minute))
+	w.h.Exec(`update merge_window_repositories set complete_read_at=null, github_readiness_complete_at=null where repo=$1`,
+		mergewindowtest.Repo)
 	reconcile := delivery.NewWindowReconcile(w.h.Store.Pool, w.h.GitHubClient(), w.h.CI, []string{mergewindowtest.Repo}, nil).
 		WithEventFeed(delivery.CaughtUpWindowEventFeed())
 	if err := reconcile.Repair(t.Context()); err != nil {
@@ -107,7 +107,7 @@ func TestAnotherEvaluatorCannotRenewGitHubCoverageWithAnOrdinaryRead(t *testing.
 	w.bot.Step(t.Context())
 	w.requireHooked(t, "the new evaluator's pass", 2)
 	if got := w.groups(t); len(got) != 1 {
-		t.Fatalf("the new evaluator recorded a group from expired coverage: %+v", got)
+		t.Fatalf("the new evaluator recorded a group before any complete GitHub readiness read: %+v", got)
 	}
 
 	w.h.ReadGitHubSweep()

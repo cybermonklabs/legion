@@ -148,7 +148,6 @@ type Bot struct {
 	mu             sync.Mutex
 	pending        map[string][]evaluated
 	passes         map[string]time.Time
-	confirmed      map[string]readinessConfirmation
 	dropped        map[string]int
 	nextEvaluation uint64
 
@@ -188,13 +187,13 @@ type Teller interface {
 type evaluated struct {
 	at         time.Time
 	sequence   uint64
+	refresh    bool
 	snapshot   mergewindow.Snapshot
 	evaluation mergewindow.Evaluation
 }
 
-type readinessConfirmation struct {
-	input   string
-	started time.Time
+func (seen *evaluated) readinessCurrent() bool {
+	return seen.snapshot.Unread == "" && seen.snapshot.GitHubReadinessCompleteAt != nil
 }
 
 func (b *Bot) init() {
@@ -202,7 +201,6 @@ func (b *Bot) init() {
 		b.wake = make(chan struct{}, 1)
 		b.pending = map[string][]evaluated{}
 		b.passes = map[string]time.Time{}
-		b.confirmed = map[string]readinessConfirmation{}
 		b.lastSeen, b.latest, b.outcomes = map[string]time.Time{}, map[string]evaluated{}, map[string]*outcomeState{}
 	})
 }
@@ -269,53 +267,6 @@ func (b *Bot) OnPass(_ context.Context, repo string) {
 	b.mu.Unlock()
 }
 
-// OnReadinessConfirmed records the coverage of an unchanged evaluation without
-// refreshing an evaluation made from different inputs. It performs no I/O.
-func (b *Bot) OnReadinessConfirmed(repo, input string, started time.Time) {
-	if b.Modes.Of(repo) == ModeOff || input == "" || started.IsZero() {
-		return
-	}
-	b.init()
-	b.mu.Lock()
-	prev := b.confirmed[repo]
-	if prev.started.After(started) || prev.started.Equal(started) && prev.input == input {
-		b.mu.Unlock()
-		return
-	}
-	b.confirmed[repo] = readinessConfirmation{input: input, started: started}
-	b.mu.Unlock()
-	select {
-	case b.wake <- struct{}{}:
-	default:
-	}
-}
-
-func (b *Bot) readinessCurrent(repo string, seen *evaluated) bool {
-	return b.readinessRemaining(repo, seen) >= 0
-}
-
-func (b *Bot) readinessRemaining(repo string, seen *evaluated) time.Duration {
-	if seen.snapshot.Unread != "" {
-		return -1
-	}
-	var started time.Time
-	if at := seen.snapshot.GitHubReadinessCompleteAt; at != nil {
-		started = *at
-	}
-	if seen.evaluation.InputFingerprint != "" {
-		b.mu.Lock()
-		confirmed := b.confirmed[repo]
-		b.mu.Unlock()
-		if confirmed.input == seen.evaluation.InputFingerprint && confirmed.started.After(started) {
-			started = confirmed.started
-		}
-	}
-	if started.IsZero() {
-		return -1
-	}
-	return mergewindow.GitHubReadBound - b.now().Sub(started)
-}
-
 // Run runs a step at each wake OnEvaluation sends and at each Intervals.Step, until ctx ends.
 func (b *Bot) Run(ctx context.Context) {
 	b.init()
@@ -333,8 +284,9 @@ func (b *Bot) Run(ctx context.Context) {
 }
 
 // Step records pending judged passes in order, retaining a pass on any failed record.
-// It also rechecks the latest evaluation's issue results while this process is active,
-// because a retracted result need not trigger a new window judgement.
+// It rechecks the latest evaluation's issue results after a lease-held window
+// pass, which can see a retracted result without issuing a new judgement.
+// It also retries a group whose recorded decision contains unread results.
 // Stage and land also advance staging work; only land advances tested-tree checks.
 func (b *Bot) Step(ctx context.Context) {
 	b.init()
@@ -354,8 +306,12 @@ func (b *Bot) Step(ctx context.Context) {
 	}
 	for repo, at := range passes {
 		b.lastSeen[repo] = at
+		if seen, held := b.latest[repo]; held {
+			seen.refresh = true
+			b.latest[repo] = seen
+		}
 	}
-	processed, blocked := map[string]bool{}, map[string]bool{}
+	attempted := map[string]bool{}
 	for _, repo := range repos {
 		for {
 			b.mu.Lock()
@@ -370,11 +326,13 @@ func (b *Bot) Step(ctx context.Context) {
 			if seen.at.After(b.lastSeen[repo]) {
 				b.lastSeen[repo] = seen.at
 			}
-			if !b.recordGroup(ctx, repo, seen) {
-				blocked[repo] = true
+			attempted[repo] = true
+			retry, err := b.recordGroup(ctx, repo, seen)
+			if err != nil {
 				break
 			}
-			b.latest[repo], processed[repo] = seen, true
+			seen.refresh = retry
+			b.latest[repo] = seen
 			b.mu.Lock()
 			queue = b.pending[repo]
 			if len(queue) != 0 && queue[0].sequence == seen.sequence {
@@ -389,9 +347,10 @@ func (b *Bot) Step(ctx context.Context) {
 		if mode == ModeOff || now.Sub(b.lastSeen[repo]) > ActiveFor {
 			continue
 		}
-		if !processed[repo] && !blocked[repo] {
-			if seen, held := b.latest[repo]; held {
-				b.recordGroup(ctx, repo, seen)
+		if seen, held := b.latest[repo]; held && seen.refresh && !attempted[repo] {
+			if retry, err := b.recordGroup(ctx, repo, seen); err == nil {
+				seen.refresh = retry
+				b.latest[repo] = seen
 			}
 		}
 		claimed, err := b.Store.ClaimOutcomeStep(ctx, repo, OutcomeInterval)
@@ -413,24 +372,24 @@ func (b *Bot) Step(ctx context.Context) {
 	}
 }
 
-func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) bool {
+func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) (unreadResults bool, err error) {
 	if b.Modes.Of(repo) == ModeDrain || seen.evaluation.Judgement <= 0 || seen.evaluation.PassAt.IsZero() ||
-		!b.readinessCurrent(repo, &seen) {
-		return true
+		!seen.readinessCurrent() {
+		return false, nil
 	}
 	log := b.log().With("repo", repo)
 	latest, err := b.Store.LatestJudgement(ctx, repo)
 	if err != nil {
 		log.Error("dispatch: merge bot: read the latest judgement", "error", err)
-		return false
+		return false, err
 	}
 	if latest > seen.evaluation.Judgement {
-		return true
+		return false, nil
 	}
 	id, err := uuid.NewV7()
 	if err != nil {
 		log.Error("dispatch: merge bot: make a group id", "error", err)
-		return false
+		return false, err
 	}
 	var excluded map[int][]string
 	var evidenceFor []int
@@ -443,27 +402,27 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) bool
 		excluded, err = b.Stagings.ExcludedHeads(ctx, repo, candidates)
 		if err != nil {
 			log.Error("dispatch: merge bot: read excluded heads", "error", err)
-			return false
+			return false, err
 		}
 		evidenceFor, err = b.Stagings.StagingEvidenceNumbers(ctx, repo)
 		if err != nil {
 			log.Error("dispatch: merge bot: read the in-flight and pending staging members", "error", err)
-			return false
+			return false, err
 		}
 	}
 	group := Build(Input{Repo: repo, ID: id, Now: seen.evaluation.PassAt, Mode: mode, Snapshot: seen.snapshot,
 		Evaluation: seen.evaluation, Results: b.issueResults(ctx, log, repo, seen), Size: b.GroupSizes[repo], Excluded: excluded,
 		StacksProven: b.Stacks[repo], EvidenceFor: evidenceFor})
-	if !b.readinessCurrent(repo, &seen) {
-		return true
-	}
 	inserted, err := b.Store.RecordGroup(ctx, group)
 	if err != nil {
 		log.Error("dispatch: merge bot: record the group", "group", group.ID, "error", err)
-		return false
+		return false, err
 	}
+	unreadResults = slices.ContainsFunc(group.LeftOut, func(left LeftOut) bool {
+		return left.Fact == LeftOutFactIssueResults || left.Fact == LeftOutFactOwnCI
+	})
 	if !inserted {
-		return true
+		return unreadResults, nil
 	}
 	members := make([]int, len(group.Members))
 	for k, m := range group.Members {
@@ -471,7 +430,7 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) bool
 	}
 	log.Info("dispatch: merge bot: recorded the group it would build", "group", group.ID, "mode", group.Mode, "base", group.BaseSHA,
 		"members", members, "size", group.Size, "left_out", len(group.LeftOut), "waits", group.Waits)
-	return true
+	return unreadResults, nil
 }
 
 func (b *Bot) issueResults(ctx context.Context, log *slog.Logger, repo string, seen evaluated) map[int]IssueResults {
@@ -497,7 +456,10 @@ func (b *Bot) issueResults(ctx context.Context, log *slog.Logger, repo string, s
 }
 
 // SameGroup compares group contents, not their record ids, judgement ids or
-// decision times. Only the claim fields of the rank affect departure routing.
+// decision times. Only the claim fields of the rank affect departure routing. A left-out row's
+// head and the window's verdicts (Verdicts) are the group's evidence, so a change of either is a
+// new group. What a verdict names, and whether a left-out row's names are known, do not matter beside
+// their texts, and a group that an older build recorded holds neither.
 func SameGroup(a, b Group) bool {
 	return a.Mode == b.Mode && a.BaseSHA == b.BaseSHA && a.Size == b.Size && a.Waits == b.Waits &&
 		slices.EqualFunc(a.Members, b.Members, func(x, y Member) bool {
@@ -507,7 +469,9 @@ func SameGroup(a, b Group) bool {
 			return x.Number == y.Number && x.Head == y.Head && x.Reason == y.Reason && x.Check == y.Check && x.Behind == y.Behind &&
 				x.Fact == y.Fact && x.OwnReadiness == y.OwnReadiness && sameClaim(x.Rank, y.Rank)
 		}) &&
-		slices.Equal(a.Verdicts, b.Verdicts)
+		slices.EqualFunc(a.Verdicts, b.Verdicts, func(x, y WindowVerdict) bool {
+			return x.Number == y.Number && x.Head == y.Head && x.Line == y.Line && x.Fact == y.Fact && x.Trunk == y.Trunk && x.DefaultBranch == y.DefaultBranch
+		})
 }
 
 func sameClaim(a, b mergewindow.DeliveryRank) bool {

@@ -312,7 +312,7 @@ func TestTheSnapshotHoldsAPullRequestWithAPendingQueueMove(t *testing.T) {
 	}
 	verdicts := mergewindow.Evaluate(snapshot, answers).Heads
 	for _, want := range []mergewindow.HeadVerdict{
-		{Head: head1, Conclusion: "failure", Title: "Not judged: the queue of #2"},
+		{Head: head1, Conclusion: "failure", Title: "Not judged: whether #2 holds it; the queue of #2"},
 		{Head: head3, Conclusion: "success", Title: "No ready pull request of higher delivery rank conflicts with #3"},
 	} {
 		k := slices.IndexFunc(verdicts, func(v mergewindow.HeadVerdict) bool { return v.Head == want.Head })

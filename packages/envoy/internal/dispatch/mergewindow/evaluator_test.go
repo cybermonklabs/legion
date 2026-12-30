@@ -105,11 +105,15 @@ type pair struct {
 }
 
 // qNotJudgedOnP is the failure Q gets while P's queue place is unread and their changes conflict.
-func (x *pair) qNotJudgedOnP() write { return create(x.q, "failure", "Not judged: the queue of #1") }
+func (x *pair) qNotJudgedOnP() write {
+	return create(x.q, "failure", "Not judged: whether #1 holds it; the queue of #1")
+}
 
 // qPatchedNotJudged is the patch that gives Q's failing run the title of qNotJudgedOnP: a run that
 // already fails keeps its conclusion, so a new title alone is no new run.
-func (x *pair) qPatchedNotJudged() write { return retitle(x.q, "Not judged: the queue of #1") }
+func (x *pair) qPatchedNotJudged() write {
+	return retitle(x.q, "Not judged: whether #1 holds it; the queue of #1")
+}
 
 func newPair(t *testing.T) *pair { return newPairWith(t, "s.txt", true) }
 
@@ -420,7 +424,9 @@ func TestEvaluatorPostOrderWithinTheHourlyCap(t *testing.T) {
 	}
 	h.Clock.Advance(time.Hour)
 	// The reconcile read the repository again meanwhile, so the window judges it as read.
-	h.ReadGitHubSweep()
+	if _, err := h.Store.Pool.Exec(t.Context(), `update merge_window_repositories set read_at = $1`, h.Clock.Now()); err != nil {
+		t.Fatalf("read the repository again: %v", err)
+	}
 	h.Pass()
 	rest := w.since()
 	holds := make([]string, 0, len(rest))
@@ -1886,7 +1892,9 @@ func TestEvaluatorPostOrderKeepsRenewalMintBackoffAcrossReplicas(t *testing.T) {
 	x.grow(mergewindowtest.Repo)
 	h.Clock.Advance(time.Second)
 	// A complete read after the long pass keeps this case outside the give-way exception.
-	h.ReadGitHubSweep()
+	if _, err := h.Store.Pool.Exec(t.Context(), `update merge_window_repositories set read_at = $1`, h.Clock.Now()); err != nil {
+		t.Fatal(err)
+	}
 	second := replica(h.Evaluator)
 	second.QueueCaps = h.Evaluator.QueueCaps
 	second.GitHub = h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: recorder}))

@@ -141,9 +141,12 @@ for (label, run, shard), output_lists in sorted(attempts.items()):
             if size > min(object_limit, remaining):
                 break
             document = ElementTree.fromstring(data)
-            if document.tag not in ("testsuite", "testsuites"):
+            # The checker (internal/junit) takes the root's namespace as the report's and ignores the case of names.
+            space, _, local = document.tag[1:].rpartition("}") if document.tag.startswith("{") else ("", "", document.tag)
+            kind = local.lower()
+            if kind not in ("testsuite", "testsuites") or documents and documents[0][2] != space:
                 break
-            documents.append((data, document))
+            documents.append((data, document, space, kind))
         except (OSError, ValueError, ElementTree.ParseError):
             break
     else:
@@ -151,9 +154,14 @@ for (label, run, shard), output_lists in sorted(attempts.items()):
             data = documents[0][0]
         else:
             # The checker reads Bazel's run/shard paths. Keep every retry in one JUnit file at that path.
-            suites = ElementTree.Element("testsuites")
-            for _, document in documents:
-                suites.extend(document if document.tag == "testsuites" else [document])
+            # The joined root cannot keep a retry's suite-list attributes, which the checker judges,
+            # so such retries are not joined, and the target has no XML.
+            if any(kind == "testsuites" and document.attrib for _, document, _, kind in documents):
+                continue
+            space = documents[0][2]
+            suites = ElementTree.Element(f"{{{space}}}testsuites" if space else "testsuites")
+            for _, document, _, kind in documents:
+                suites.extend(document if kind == "testsuites" else [document])
             data = ElementTree.tostring(suites, encoding="utf-8")
         if len(data) <= min(object_limit, remaining):
             destination = out / "testlogs" / relative / folder / "test.xml"

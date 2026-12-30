@@ -1,0 +1,21 @@
+{
+  "type": "subscription.remove_requested",
+  "payload": {
+    "session_id": "subscriber-session",
+    "by": {
+      "kind": "user",
+      "id": "alice",
+      "act": {
+        "session": "request-session",
+        "token_id": "10000000-0000-4000-8000-000000000001",
+        "token_name": "example-cli",
+        "scopes": ["person"]
+      },
+      "proven": true
+    },
+    "topics": [
+      "notifications.dispatch.issue.ACME-1.>",
+      "notifications.dispatch.issue.ACME.ACME-1.>"
+    ]
+  }
+}

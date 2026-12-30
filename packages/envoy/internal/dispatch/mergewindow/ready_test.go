@@ -36,9 +36,9 @@ func TestReadyPullRequest(t *testing.T) {
 	unknownState := unread(UnreadState, "the GitHub facts of #7 at its current head and base")
 	unknownQueue := unread(UnreadQueue, "the queue of #7")
 	changeRequest := Readiness{Reason: "GitHub reports changes requested"}
-	conflict := Readiness{Reason: "GitHub answers that #7 conflicts with main"}
+	conflict := Readiness{Reason: "GitHub answers that #7 conflicts with main", Copied: true}
 	failure := func(name, why string) Readiness {
-		return Readiness{Failed: name, Reason: "the required check " + name + " " + why}
+		return Readiness{Failed: name, Reason: "the required check " + name + " " + why, Copied: true}
 	}
 	setReview := func(review string) func(*PullRequest) {
 		return func(p *PullRequest) { p.GitHubReadiness.Review = review }

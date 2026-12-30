@@ -130,7 +130,7 @@ func TestReadinessDirectResultsMatrix(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("read v2 checks: HTTP %d, %s", response.Code, response.Body.String())
 		}
-		items := apitest.DecodeBody[core.PageForTest[displaymodel.CheckBlock]](t, response).Items
+		items := apitest.DecodeBody[core.Page[displaymodel.CheckBlock]](t, response).Items
 		requireMatrixNoResult(t, apitest.CheckOf(t, apitest.IssueResults{Checks: items}, "k1"))
 	})
 	t.Run("branched_old_head", func(t *testing.T) {
@@ -206,7 +206,7 @@ func TestReadinessDirectResultsMatrix(t *testing.T) {
 		view := mergebot.View{Bot: &mergebot.Bot{
 			Modes: mergebot.Modes{r.repo: mergebot.ModePrint},
 			Results: func(ctx context.Context, issue, head, repo, base string, number int) (mergebot.IssueResults, error) {
-				fromSnapshot = matrixReadLegacyCheck(t, ctx, r, head, legacy, &core.CiGateForTest{})
+				fromSnapshot = matrixReadLegacyCheck(t, ctx, r, head, legacy, &core.CiGate{})
 				return r.gate.ResultsAt(ctx, issue, head, repo, base, number)
 			},
 		}}
@@ -320,7 +320,7 @@ func newMatrixLegacyGateRig(t *testing.T, verification string, checkRuns http.Ha
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, options)
 	issue := testserver.IssueInRepository(t, handler, "GATE", repo, "The gate's answer at a head")
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", verification)
-	r := gateRig{handler: handler, served: served, gate: api.NewGateReader((*api.ServerDepsForTest(served)), nil), issue: issue.Key, repo: repo}
+	r := gateRig{handler: handler, served: served, gate: api.NewGateReader(*api.ServerDepsForTest(served), nil), issue: issue.Key, repo: repo}
 	r.Head(t, 70, "legion/work", apitest.HeadCommit, nil)
 	return r
 }
@@ -333,8 +333,8 @@ func requireMatrixGate(t *testing.T, r gateRig, head string, number int, checks 
 		result, decision = r.readinessAt(t, head, number)
 	} else {
 		var err error
-		claims := core.NewGateOpenHeadsForTest(core.GateOpenHeadsFieldsForTest{Repo: r.repo, Number: number})
-		result, err = api.GateReaderResultsOfChecksForTest(r.gate, t.Context(), r.issue, head, r.repo, r.base, number, core.IssueCheckResultsForTest{Checks: checks}, claims, nil, nil)
+		claims := &core.GateOpenHeads{Repo: r.repo, Number: number}
+		result, err = api.GateReaderResultsOfChecksForTest(r.gate, t.Context(), r.issue, head, r.repo, r.base, number, core.IssueCheckResults{Checks: checks}, claims, nil, nil)
 		if err != nil {
 			t.Fatalf("classify checks at #%d's head %s: %v", number, head, err)
 		}
@@ -367,21 +367,13 @@ func requireMatrixNoResult(t *testing.T, check displaymodel.CheckBlock) {
 	}
 }
 
-func matrixReadLegacyCheck(t *testing.T, ctx context.Context, r gateRig, head string, check displaymodel.CheckBlock, gate *core.CiGateForTest) displaymodel.CheckBlock {
+func matrixReadLegacyCheck(t *testing.T, ctx context.Context, r gateRig, head string, check displaymodel.CheckBlock, gate *core.CiGate) displaymodel.CheckBlock {
 	t.Helper()
-	checks := []displaymodel.CheckBlock{check}
-	reader := api.NewComparisonReaderForTest(r.served, head, false, map[string]core.RepositoryAnswerForTest{})
-	*core.ComparisonReaderGateHeadsForTest(reader) = core.NewGateOpenHeadsForTest(core.GateOpenHeadsFieldsForTest{Repo: r.repo, Number: 70})
-	core.ComparisonReaderLearnForTest(reader, ctx, checks)
-	answers, err := api.ServerDeriveCIResultsForTest(r.served, ctx, reader, r.issue, checks, gate)
-	if heads := len(answers[check.BlockID]); err != nil || heads != 1 || checks[0].CI == nil {
-		t.Fatalf("read legacy ci-ok check: heads=%d ci=%+v error=%v; want one head with a CI answer", heads, checks[0].CI, err)
+	result, heads, err := core.ReadCheckAtHeadForTest(ctx, r.served.Server, r.issue, head, check, &core.GateOpenHeads{Repo: r.repo, Number: 70}, gate)
+	if err != nil || heads != 1 || result.CI == nil {
+		t.Fatalf("read legacy ci-ok check: heads=%d ci=%+v error=%v; want one head with a CI answer", heads, result.CI, err)
 	}
-	*core.ComparisonReaderHeadCIForTest(reader) = answers
-	if err := core.ComparisonReaderAnswerForTest(reader, ctx, &checks[0]); err != nil {
-		t.Fatalf("read whether the legacy ci-ok result stands: %v", err)
-	}
-	return checks[0]
+	return result
 }
 
 func requireMatrixAcceptance(t *testing.T, r gateRig, head string, number int, want bool) {

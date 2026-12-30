@@ -208,7 +208,7 @@ func (r *WindowReconcile) windowReadinessChecks(ctx context.Context, repo window
 		if _, err := r.query(ctx, repo, `query($owner:String!,$name:String!,$oid:GitObjectID!,$after:String!){
 		repository(owner:$owner,name:$name){object(oid:$oid){... on Commit{statusCheckRollup{commit{oid}
 		contexts(`+windowReadinessCheckArgs+`,after:$after){`+windowReadinessRollupNodes+`}}}}} rateLimit{cost}}`,
-			map[string]any{"owner": repo.owner, "name": repo.name, "oid": sha, "after": cursor}, &data, cost); err != nil {
+			windowCheckPageVariables{Owner: repo.owner, Name: repo.name, OID: sha, After: cursor}, &data, cost); err != nil {
 			return nil, fmt.Errorf("read check rollup page %d: %w", pageIndex+2, err)
 		}
 		raw = data.Repository.Commit.Checks
@@ -321,7 +321,7 @@ func readinessChecksNotBehind(checks *mergewindow.GitHubReadinessChecks, rules *
 			continue
 		}
 		if !slices.ContainsFunc(checks.Contexts, func(g mergewindow.GitHubCheckEvidence) bool {
-			return g.Name == run.Name && g.App == int64(run.AppID) && g.Run > 0 && (uint64(g.Run) > run.ID ||
+			return g.Name == run.Name && (run.AppID == 0 || g.App == int64(run.AppID)) && g.Run > 0 && (uint64(g.Run) > run.ID ||
 				uint64(g.Run) == run.ID && (run.Conclusion == "" || strings.EqualFold(run.Conclusion, g.Conclusion)))
 		}) {
 			return false

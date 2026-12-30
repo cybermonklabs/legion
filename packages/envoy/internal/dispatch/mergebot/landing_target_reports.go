@@ -65,8 +65,8 @@ func (l *landing) proveGroupTargets(ctx context.Context, members []memberGroupTa
 			if selected && passed {
 				continue
 			}
-			left := stagingLeft(l.s, m, LeftOwnFailure, run, check.ID)
-			left.IssueKey = l.b.evaluatedDepartureIssue(l.s.Repo, m, m.Head)
+			left := stagingLeft(l.s, m, LeftOwnFailure, run, check.ID, nil)
+			left.IssueKey = l.b.evaluatedDepartureIssue(l.s.Repo, m, left.Head)
 			departures = append(departures, left)
 			failures = append(failures, fmt.Sprintf("#%d's check %s", m.Number, check.ID))
 			break
@@ -75,10 +75,8 @@ func (l *landing) proveGroupTargets(ctx context.Context, members []memberGroupTa
 	if len(departures) == 0 {
 		return true, nil
 	}
-	for _, left := range withLayersAbove(l.s, departures, run) {
-		if err := l.store.RecordLandingDeparture(ctx, left); err != nil {
-			return false, err
-		}
+	if err := l.store.RecordLandingDepartures(ctx, l.withLayersAbove(departures, run)); err != nil {
+		return false, err
 	}
 	return false, l.fail(ctx, "the staging run did not prove "+strings.Join(failures, ", "))
 }

@@ -371,7 +371,7 @@ func TestMergeBotJustInTimeCheckRejectsAWrongTrailerOnAFoundStackPrefix(t *testi
 		squash.Message = "Lower layer\n\nTrain-Member: #2 wrong-head"
 		g.commits[g.main] = squash
 	}}
-	r.step(t)
+	r.landSteps(t, g, 2)
 	rows, err := r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)
 	if err != nil || len(rows) != 2 || !rows[1].ConfirmedAt.IsZero() || !g.pulls[2].merged || g.pulls[3].merged ||
 		!strings.Contains(landingFailure(t, r), "#2's squash "+g.pulls[2].mergeCommit+" "+noTrailers) {
@@ -707,13 +707,13 @@ func TestMergeBotJustInTimeCheckSweepsAtEachStart(t *testing.T) {
 				if posts := g.posts(); len(posts) != 0 || len(g.merges()) != 0 {
 					t.Fatalf("while the call was pending the bot posted %v and merged %v", posts, g.merges())
 				}
-				r.landSteps(t, g, 3)
-				before(t, g, "post #4 head-4 failure", "merge #3 head-3")
+				r.landSteps(t, g, 4)
 				if !slices.Contains(g.calls, "stack #2 merged") ||
 					slices.Contains(g.calls, "post #1 head-1 failure") || slices.Contains(g.calls, "post #2 head-2 failure") {
 					t.Fatalf("the stack did not resolve before the remaining members were checked: calls=%v", g.calls)
 				}
 				if tc.recordedProof {
+					before(t, g, "post #4 head-4 failure", "merge #3 head-3")
 					if !landed(t, r) {
 						t.Fatalf("after the call merged: calls=%v staging=%+v failure=%q", g.calls, r.first(t), landingFailure(t, r))
 					}

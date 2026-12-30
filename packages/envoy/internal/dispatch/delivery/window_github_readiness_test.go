@@ -1186,57 +1186,6 @@ func testReadinessCoverageCase(t *testing.T, kind string) {
 	}
 }
 
-// TestGitHubReadinessDoesNotReplaceMergeabilityRepair leaves existing
-// mergeability debt in place when the targeted reader reports UNKNOWN.
-func TestGitHubReadinessDoesNotReplaceMergeabilityRepair(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	r, fake := newReadinessTestReconcile(t)
-	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
-	primeReadiness(t, r)
-	if err := oweWindowRepair(ctx, r.pool, "acme/widgets", 7, windowRepairMergeable); err != nil {
-		t.Fatal(err)
-	}
-	readDebt := func() (string, time.Time, error) {
-		var reason string
-		var owedAt time.Time
-		err := r.pool.QueryRow(ctx, `select reason, owed_at from merge_window_repairs
-			where repo = 'acme/widgets' and number = 7`).Scan(&reason, &owedAt)
-		return reason, owedAt, err
-	}
-	reason, owedAt, err := readDebt()
-	if err != nil || reason != windowRepairMergeable {
-		t.Fatalf("control did not seed a mergeability repair: %q, %v", reason, err)
-	}
-	requireSameDebt := func(phase string) {
-		t.Helper()
-		got, at, err := readDebt()
-		if err != nil || got != reason || !at.Equal(owedAt) {
-			t.Errorf("%s: repair = (%q, %v, %v), want the original (%q, %v)", phase, got, at, err, reason, owedAt)
-		}
-	}
-
-	fresh := readinessTestPull("UNKNOWN", "base")
-	fresh["reviewDecision"] = "CHANGES_REQUESTED"
-	fake.direct[7] = fresh
-	in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(),
-		windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
-	event := windowBodyEnvelope(t, "review", "pr.7.review", "pull_request_review",
-		windowReviewBody(7, 701, "bob", "changes_requested", "head-7", "head-7", "2026-09-03T12:03:00Z"))
-	if _, err := in.route(ctx, nil, event); err != nil {
-		t.Fatal(err)
-	}
-	requireSameDebt("after readiness invalidation")
-	if _, err := r.refreshGitHubReadiness(ctx); err != nil {
-		t.Fatal(err)
-	}
-	got := readGitHubReadinessTest(t, r)
-	if got["review"] != "CHANGES_REQUESTED" || got["conflict"] != "UNKNOWN" {
-		t.Fatalf("the readiness refresh did not record the new review and the unknown conflict: %v", got)
-	}
-	requireSameDebt("after readiness refresh answered UNKNOWN")
-}
-
 // TestGitHubReadinessRecoversAfterApproval records a new approval at the same head.
 func TestGitHubReadinessRecoversAfterApproval(t *testing.T) {
 	t.Parallel()
@@ -1291,9 +1240,9 @@ func TestGitHubReadinessBasePushPreservesHeadEvidence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	due, more, err := r.windowRepairsDue(ctx, repo)
-	if err != nil || more || len(due) != 0 {
-		t.Fatalf("one push to main created per-head repairs: %v, %v, %v", due, more, err)
+	due, _, err := r.windowRepairsDue(ctx, repo)
+	if err != nil || len(due) != 0 {
+		t.Fatalf("one push to main created per-head repairs: %v, %v", due, err)
 	}
 }
 

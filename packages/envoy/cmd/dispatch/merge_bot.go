@@ -76,7 +76,6 @@ func mergeWindowEvaluator(boot bootConfig, pool *store.Pool, gitHub *githubapp.C
 	if bot != nil {
 		evaluator.OnEvaluation = bot.OnEvaluation
 		evaluator.OnPass = bot.OnPass
-		evaluator.OnReadinessConfirmed = bot.OnReadinessConfirmed
 		evaluator.WantsJudgement = bot.WantsJudgement
 	}
 	return evaluator

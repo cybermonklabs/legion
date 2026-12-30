@@ -299,6 +299,7 @@ func requireForkDeparture(t *testing.T, r *stagingRig, group uuid.UUID, head str
 	if !slices.Equal(got, []string{want}) {
 		t.Fatalf("#2's departures = %q; want [%s]", got, want)
 	}
+	requireDeparturesName(t, r, map[int][]int{2: {}})
 }
 
 func forkComments(t *testing.T, r *stagingRig) []string {

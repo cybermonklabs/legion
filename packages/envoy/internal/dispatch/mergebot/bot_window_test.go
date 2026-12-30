@@ -66,7 +66,6 @@ func newBotWindow(t *testing.T, mode string) *botWindow {
 		}}
 	h.Evaluator.OnPass = w.bot.OnPass
 	h.Evaluator.WantsJudgement = w.bot.WantsJudgement
-	h.Evaluator.OnReadinessConfirmed = w.bot.OnReadinessConfirmed
 	h.Evaluator.OnEvaluation = func(ctx context.Context, repo string, s mergewindow.Snapshot, e mergewindow.Evaluation) {
 		w.hooked.Add(1)
 		w.bot.OnEvaluation(ctx, repo, s, e)

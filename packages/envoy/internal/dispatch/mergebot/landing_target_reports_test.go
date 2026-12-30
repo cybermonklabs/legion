@@ -66,7 +66,7 @@ func TestMergeBotPostsOnlyWhereTheGroupProvesTheIssuesChecks(t *testing.T) {
 					check = "fixture.WorkerTest.TestNeverReported"
 				}
 				r, github, records, finish := testerBuildStaging(t)
-				postRuleIssue(r, 2, mergebot.IssueResults{
+				postRuleIssue(t, r, 2, mergebot.IssueResults{
 					Read: true, Failing: []string{"c-confirmation", postRuleCheckID},
 					GroupTargets: []mergebot.GroupTargetCheck{
 						{ID: "c-confirmation", Target: "//z:z_test", Test: postRuleTestCase},
@@ -77,7 +77,11 @@ func TestMergeBotPostsOnlyWhereTheGroupProvesTheIssuesChecks(t *testing.T) {
 				staging := finishPostRuleBuild(t, r, finish, nil)
 				result, _ := testerBuildResult(t, r, records, staging, "passed", "")
 				deliverPostRuleReports(t, r, staging, result, records)
-				r.step(t)
+				if row.wantOwnFail {
+					r.step(t)
+				} else {
+					r.landSteps(t, github, 4)
+				}
 				if row.wantOwnFail {
 					requirePostRuleRefusal(t, r, github, staging, 2)
 				} else {
@@ -104,7 +108,11 @@ func TestMergeBotPostsOnlyWhereTheGroupProvesTheIssuesChecks(t *testing.T) {
 				}
 				return row.proof, nil
 			}
-			r.step(t)
+			if row.wantMerges > 0 {
+				r.landSteps(t, github, row.wantMerges)
+			} else {
+				r.step(t)
+			}
 			if merges := github.merges(); len(merges) != row.wantMerges {
 				t.Fatalf("merges = %v, want %d", merges, row.wantMerges)
 			}
@@ -129,7 +137,7 @@ where repo=$1 and staging=$2 and number=2 and head='head-2' and reason='own_fail
 
 	t.Run("reached_failed", func(t *testing.T) {
 		r, g, records, finish := testerBuildStaging(t)
-		postRuleTarget(r, 2)
+		postRuleTarget(t, r, 2)
 		failure := testerBuildFailure("//pkg:x_test", "pkg/x.go")
 		base := recordTesterBuildBase(t, r, failure)
 		staging := finishPostRuleBuild(t, r, finish, failure)
@@ -152,7 +160,7 @@ where repo=$1 and staging=$2 and number=2 and head='head-2' and reason='own_fail
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			r, g, _, finish := testerBuildStaging(t)
-			postRuleTarget(r, 2)
+			postRuleTarget(t, r, 2)
 			plantPostRuleReports(t, r, func(batch *mergebot.BuildTargetReportBatch) {
 				for i := range batch.Reports {
 					if batch.Reports[i].Target == "//pkg:x_test" {
@@ -195,7 +203,7 @@ The owner review is present.
 		staging := finishPostRuleBuild(t, r, finish, nil)
 		result, _ := testerBuildResult(t, r, records, staging, "passed", "")
 		deliverPostRuleReports(t, r, staging, result, records)
-		r.step(t)
+		r.landSteps(t, g, 4)
 		if got := g.check(head); got != "success" || !g.pulls[2].merged || !landed(t, r) {
 			t.Fatalf("agent pass held #2 after the group proved c-exact: check=%q calls=%v; logs=%s", got, g.calls, r.logs.String())
 		}
@@ -213,7 +221,7 @@ The owner review is present.
 	})
 
 	t.Run("failure_comment", func(t *testing.T) {
-		r, g, staging := rejectedPostRuleCase(t, 2, func(r *stagingRig) { useIssueTeller(t, r) })
+		r, g, staging := rejectedPostRuleCase(t, 2, func(r *stagingRig) { startIssueTeller(t, r) })
 		requirePostRuleRefusal(t, r, g, staging, 2)
 		r.step(t)
 		bodies := forkComments(t, r)
@@ -274,7 +282,7 @@ The owner review is present.
 		staging := finishPostRuleBuild(t, r, finish, nil)
 		result, _ := testerBuildResult(t, r, records, staging, "passed", "")
 		deliverPostRuleReports(t, r, staging, result, records)
-		r.step(t)
+		r.landSteps(t, g, 4)
 		if got := g.check(head); got != "success" || !g.pulls[2].merged || !landed(t, r) {
 			t.Fatalf("admitted #2 failed to land on its own staging proof: check=%q calls=%v; logs=%s", got, g.calls, r.logs.String())
 		}
@@ -283,7 +291,7 @@ The owner review is present.
 	t.Run("wrong_staging_commit", func(t *testing.T) {
 		t.Run("another_commit", func(t *testing.T) {
 			r, g, _, finish := testerBuildStaging(t)
-			postRuleTarget(r, 2)
+			postRuleTarget(t, r, 2)
 			plantPostRuleReports(t, r, func(batch *mergebot.BuildTargetReportBatch) {
 				batch.Commit, batch.Selection.Commit = "unrelated-staging-commit", "unrelated-staging-commit"
 			})
@@ -295,7 +303,7 @@ The owner review is present.
 
 		t.Run("same_commit_another_staging", func(t *testing.T) {
 			r, g, records, finish := testerBuildStaging(t)
-			postRuleTarget(r, 2)
+			postRuleTarget(t, r, 2)
 			staging := finishPostRuleBuild(t, r, finish, nil)
 			result, _ := testerBuildResult(t, r, records, staging, "passed", "")
 			batch := postRuleBatch(t, staging, result, records)
@@ -329,11 +337,11 @@ The owner review is present.
 
 	t.Run("build_unrelated_failure_posts", func(t *testing.T) {
 		r, g, records, finish := testerBuildStaging(t)
-		postRuleTarget(r, 2)
+		postRuleTarget(t, r, 2)
 		staging := finishPostRuleBuild(t, r, finish, testerBuildFailure("//z:z_test", "z/z.go"))
 		result, _ := testerBuildResult(t, r, records, staging, "failed", "//z:z_test")
 		deliverPostRuleReports(t, r, staging, result, records)
-		r.step(t)
+		r.landSteps(t, g, 4)
 		requireBuildTesterLanding(t, r, g, mergebot.StagingLands)
 	})
 
@@ -344,7 +352,7 @@ The owner review is present.
 		staging := finishPostRuleBuild(t, r, finish, failure)
 		_, events := testerBuildResult(t, r, records, staging, "failed", "//pkg:x_test")
 		requireTesterBuildBase(t, events, base)
-		r.step(t)
+		r.landSteps(t, g, 4)
 		requireBuildTesterLanding(t, r, g, mergebot.StagingLands)
 	})
 
@@ -375,7 +383,7 @@ The owner review is present.
 
 	t.Run("build_missing_output_check_no_post", func(t *testing.T) {
 		r, g, records, _ := testerBuildStaging(t)
-		postRuleIssue(r, 2, mergebot.IssueResults{
+		postRuleIssue(t, r, 2, mergebot.IssueResults{
 			Read: true, Failing: []string{"c-exact"},
 			GroupTargets: []mergebot.GroupTargetCheck{{ID: "c-exact", Target: "//pkg:x_test"}},
 		})
@@ -404,12 +412,8 @@ func wirePostRuleGate(t *testing.T, r *stagingRig, g *landingGitHub, markdown st
 	head = strings.Repeat("2", 40)
 	pr := &r.readiness.Snapshot.PullRequests[1]
 	pr.Head, pr.FactsHead, pr.ChecksHead, pr.HeadRef, pr.StoredHeadRef = head, head, head, branch, branch
-	if o := pr.GitHubReadiness; o != nil {
-		o.Head = head
-		if o.HeadChecks != nil {
-			o.HeadChecks.Commit = head
-		}
-	}
+	pr.GitHubReadiness.Head = head
+	pr.GitHubReadiness.HeadChecks.Commit = head
 	pr.Rank.HasIssue, pr.Rank.IssueKey = true, issue
 	r.readiness.Evaluation.Admissions[1].Head = head
 	r.group.Members[1].Head, r.group.Members[1].Rank = head, pr.Rank
@@ -468,12 +472,16 @@ func wirePostRuleGate(t *testing.T, r *stagingRig, g *landingGitHub, markdown st
 	return head, verification.ID
 }
 
-func postRuleIssue(r *stagingRig, number int, results mergebot.IssueResults) {
+func postRuleIssue(t *testing.T, r *stagingRig, number int, results mergebot.IssueResults) {
+	t.Helper()
+	issue := fmt.Sprintf("TEST-%d", number)
+	publishOpenGate(t, r, issue)
+	results.AcceptanceRequired, results.AcceptancePassed = true, true
 	for i := range r.readiness.Snapshot.PullRequests {
 		pr := &r.readiness.Snapshot.PullRequests[i]
 		if pr.Number == number {
 			pr.Rank.HasIssue = true
-			pr.Rank.IssueKey = fmt.Sprintf("TEST-%d", number)
+			pr.Rank.IssueKey = issue
 		}
 	}
 	r.b.Results = func(_ context.Context, _, _, _, _ string, got int) (mergebot.IssueResults, error) {
@@ -484,8 +492,9 @@ func postRuleIssue(r *stagingRig, number int, results mergebot.IssueResults) {
 	}
 }
 
-func postRuleTarget(r *stagingRig, number int) {
-	postRuleIssue(r, number, mergebot.IssueResults{
+func postRuleTarget(t *testing.T, r *stagingRig, number int) {
+	t.Helper()
+	postRuleIssue(t, r, number, mergebot.IssueResults{
 		Read: true, Failing: []string{postRuleCheckID},
 		GroupTargets: []mergebot.GroupTargetCheck{{ID: postRuleCheckID, Target: "//pkg:x_test", Test: postRuleTestCase}},
 	})
@@ -590,7 +599,7 @@ func previousPostRuleStaging(t *testing.T, r *stagingRig, staging mergebot.Stagi
 func rejectedPostRuleCase(t *testing.T, number int, setup func(*stagingRig)) (*stagingRig, *landingGitHub, mergebot.Staging) {
 	t.Helper()
 	r, g, records, finish := testerBuildStaging(t)
-	postRuleIssue(r, number, mergebot.IssueResults{
+	postRuleIssue(t, r, number, mergebot.IssueResults{
 		Read: true, Failing: []string{"c-exact"},
 		GroupTargets: []mergebot.GroupTargetCheck{{ID: "c-exact", Target: "//pkg:x_test", Test: "fixture.WorkerTest.TestNeverReported"}},
 	})
@@ -706,7 +715,7 @@ func TestResumedLandingBindsThePreviouslyProvedTargetChecks(t *testing.T) {
 			if changed {
 				testCase = "TestNotInTheAcceptedRun"
 			}
-			r.step(t)
+			r.landSteps(t, github, 2)
 			if changed {
 				if got := github.merges(); !slices.Equal(got, []string{"merge #1 head-1"}) ||
 					slices.Contains(github.posts(), "post #2 head-2 success") || landingFailure(t, r) == "" {

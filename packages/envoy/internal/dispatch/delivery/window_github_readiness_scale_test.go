@@ -291,9 +291,11 @@ func TestGitHubReadinessSweepScheduleKeepsOnlyCompleteCoverage(t *testing.T) {
 	if err := r.Pass(ctx); err != nil {
 		t.Fatal(err)
 	}
+	clearReadinessCoverage(t, r)
 	r.WithEventFeed(CaughtUpWindowEventFeed())
 	run := startWindowRun(t, r, nil)
 	first := windowTestStart.Add(windowReadinessSweepInterval)
+	boot := awaitReadinessCoverage(t, r)
 	run.clock.AwaitArmedAt(t, "first independent sweep", first)
 	waitForSweep := func(at time.Time) *time.Time {
 		t.Helper()
@@ -312,16 +314,16 @@ func TestGitHubReadinessSweepScheduleKeepsOnlyCompleteCoverage(t *testing.T) {
 	fake.mu.Lock()
 	fake.omitDirect = map[int]bool{7: true}
 	fake.mu.Unlock()
-	if got := waitForSweep(first); got != nil {
-		t.Fatalf("a sweep with a missing alias stamped coverage at %v", got)
+	if got := waitForSweep(first); got == nil || !got.Equal(boot) {
+		t.Fatalf("a sweep with a missing alias replaced coverage %v with %v", boot, got)
 	}
 	fake.mu.Lock()
 	delete(fake.omitDirect, 7)
 	fake.mu.Unlock()
 	second := first.Add(windowReadinessSweepInterval)
 	covered := waitForSweep(second)
-	if covered == nil {
-		t.Fatal("the complete scheduled sweep recorded no coverage")
+	if covered == nil || !covered.After(boot) {
+		t.Fatalf("the complete scheduled sweep recorded coverage %v, want one after %v", covered, boot)
 	}
 	fake.mu.Lock()
 	fake.omitDirect[7] = true
@@ -329,6 +331,82 @@ func TestGitHubReadinessSweepScheduleKeepsOnlyCompleteCoverage(t *testing.T) {
 	if got := waitForSweep(second.Add(windowReadinessSweepInterval)); got == nil || !got.Equal(*covered) {
 		t.Fatalf("the next incomplete sweep replaced coverage %v with %v", covered, got)
 	}
+}
+
+func readinessCoverage(t *testing.T, r *WindowReconcile) *time.Time {
+	t.Helper()
+	var coverage *time.Time
+	if err := r.pool.QueryRow(t.Context(), `select github_readiness_complete_at from merge_window_repositories
+		where repo = 'acme/widgets'`).Scan(&coverage); err != nil {
+		t.Fatal(err)
+	}
+	return coverage
+}
+
+func clearReadinessCoverage(t *testing.T, r *WindowReconcile) {
+	t.Helper()
+	if _, err := r.pool.Exec(t.Context(), `update merge_window_repositories set github_readiness_complete_at = null
+		where repo = 'acme/widgets'`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func awaitReadinessCoverage(t *testing.T, r *WindowReconcile) time.Time {
+	t.Helper()
+	var coverage time.Time
+	testwait.Until(t, "readiness coverage from a complete read", func() (any, bool) {
+		got := readinessCoverage(t, r)
+		if got != nil {
+			coverage = *got
+		}
+		return got, got != nil
+	})
+	return coverage
+}
+
+func TestTheFirstReadinessReadRunsAtStart(t *testing.T) {
+	t.Parallel()
+	r, fake := newReadinessTestReconcile(t)
+	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+	if err := r.Pass(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	clearReadinessCoverage(t, r)
+	run := startWindowRun(t, r, nil)
+	awaitReadinessCoverage(t, r)
+	run.clock.AwaitArmedAt(t, "the sweep one interval after the read at start", windowTestStart.Add(windowReadinessSweepInterval))
+}
+
+func TestAFailedReadinessReadAtStartIsTriedAgainWithDoublingWaits(t *testing.T) {
+	t.Parallel()
+	r, fake := newReadinessTestReconcile(t)
+	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+	if err := r.Pass(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	clearReadinessCoverage(t, r)
+	fake.mu.Lock()
+	fake.failListOf = "acme/widgets"
+	fake.mu.Unlock()
+	run := startWindowRun(t, r, nil)
+	at := windowTestStart
+	for _, wait := range []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second,
+		32 * time.Second, 64 * time.Second, 128 * time.Second, 256 * time.Second, 5 * time.Minute, 5 * time.Minute} {
+		at = at.Add(wait)
+		run.clock.AwaitArmedAt(t, fmt.Sprintf("the retry %s after a failed read", wait), at)
+		if got := readinessCoverage(t, r); got != nil {
+			t.Fatalf("a failed read recorded coverage %v", got)
+		}
+		run.clock.Set(at)
+	}
+	fake.mu.Lock()
+	fake.failListOf = ""
+	fake.mu.Unlock()
+	at = at.Add(5 * time.Minute)
+	run.clock.AwaitArmedAt(t, "the retry after the last failed read", at)
+	run.clock.Set(at)
+	awaitReadinessCoverage(t, r)
+	run.clock.AwaitArmedAt(t, "the sweep one interval after the read that completed", at.Add(windowReadinessSweepInterval))
 }
 
 func holdWindowLeaseElsewhere(t *testing.T, r *WindowReconcile, lease string) (release func()) {

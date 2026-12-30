@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/cistore dispatch://INFRA-7179
 package delivery
 
 import (
@@ -69,7 +68,6 @@ type WindowFacts struct {
 	StackBaseRef         *string
 	Unread               []string
 	UnreadCauses         map[string]string
-	Mergeable            string
 	Labels               []string
 	GitHubReadiness      *mergewindow.GitHubReadiness
 }
@@ -121,6 +119,7 @@ type WindowPullRequest struct {
 	linkedFrom    *string
 	claimIssue    *string
 	claimDeclared bool
+	readOwedAt    *time.Time
 }
 
 // WindowRead holds ordinary and observed facts about open pull requests, merge groups and
@@ -660,8 +659,7 @@ func windowMayLandOnDefault(p WindowPullRequest, repository *WindowRepository) b
 }
 
 func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo string) ([]WindowPullRequest, error) {
-	rows, err := q.Query(ctx, pulls, repo, mergewindow.UnreadQueue,
-		mergewindow.MergeableConflicting, mergewindow.MergeableYes, mergewindow.MergeableUnknown)
+	rows, err := q.Query(ctx, pulls, repo, mergewindow.UnreadQueue)
 	if err != nil {
 		return nil, err
 	}
@@ -676,7 +674,7 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 			&p.Head.IssueKey, &p.Head.AttributionSource, &p.Head.Title, &p.Head.URL,
 			&p.Head.CheckedAt, &p.LinkReadOwed, &factsHead, &f.Draft, &f.Queued, &f.QueueHead, &queueWaits,
 			&f.queueStay,
-			&f.StackHead, &f.StackBase, &f.StackNumber, &f.StackBaseRef, &f.Unread, &causes, &p.cross, &p.closedRead, &f.Mergeable,
+			&f.StackHead, &f.StackBase, &f.StackNumber, &f.StackBaseRef, &f.Unread, &causes, &p.cross, &p.closedRead, &p.readOwedAt,
 			&checksHead, &settlement, &checksUnread, &f.EventCIEvidence, &p.linkedFrom, &p.claimIssue, &p.claimDeclared,
 			&f.Labels, &f.GitHubReadiness); err != nil {
 			return p, err
@@ -760,11 +758,7 @@ func windowPullRequestsQuery(linkedFrom string, claims bool) string {
 						and f.stack_number is not null and f.stack_base_ref = w.default_branch)), false),
 			coalesce(f.stack_head, ''), coalesce(f.stack_base, ''), f.stack_number, f.stack_base_ref, f.unread, f.unread_causes, f.cross_repository,
 			coalesce(f.closed_head = f.head_sha, false),
-			case
-				when f.conflicting_head = h.head_sha and f.conflicting_base_ref = h.base_ref then $3::text
-				when f.mergeable_head = h.head_sha and f.mergeable_base_ref = h.base_ref then $4::text
-				else $5::text
-			end,
+			(select d.owed_at from merge_window_repairs d where d.repo = $1 and d.number = h.number),
 			c.head_sha, c.settlement, coalesce(c.unread, true), mode.serving,
 			` + linkedFrom + `, ` + claim + `,
 			f.labels,

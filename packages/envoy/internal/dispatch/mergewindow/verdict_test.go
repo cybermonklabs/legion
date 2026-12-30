@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -305,7 +306,23 @@ func TestPeerReadDoesNotReplacePublishedVerdict(t *testing.T) {
 				t.Fatalf("initial verdict: %+v, present %t", before, ok)
 			}
 
+			var readRefusal atomic.Bool
 			if name == "subject_refused" {
+				_, initial := r.last(t)
+				if initial.Bot == nil || !initial.Bot.Takes[1].Take {
+					t.Fatal("the merge bot did not initially accept the subject")
+				}
+				bot := r.h.Evaluator.Bot.(mergebot.View).Bot
+				readResults := bot.Results
+				bot.Results = func(ctx context.Context, issue, head, repo, base string, number int) (mergebot.IssueResults, error) {
+					results, err := readResults(ctx, issue, head, repo, base, number)
+					if issue == "ACME-1" && head == subject && number == 1 && err == nil &&
+						results.Read && results.AcceptanceRequired && !results.AcceptancePassed {
+						readRefusal.Store(true)
+					}
+					return results, err
+				}
+				r.h.Evaluator.FactWait = -1
 				r.results.reject("ACME-1")
 			}
 			next := r.h.Commit(peer, "peer now edits the subject's file", map[string]string{"s.txt": "peer\n"})
@@ -353,7 +370,7 @@ func TestPeerReadDoesNotReplacePublishedVerdict(t *testing.T) {
 				}
 				r.pass(false)
 			}
-			e, _ := r.last(t)
+			e, snapshot := r.last(t)
 			if slices.ContainsFunc(e.Admissions, func(a mergewindow.Admission) bool {
 				return a.Number == 1 && a.Kind == mergewindow.Free
 			}) {
@@ -373,15 +390,39 @@ func TestPeerReadDoesNotReplacePublishedVerdict(t *testing.T) {
 				if after.Conclusion != "failure" || !strings.HasPrefix(after.Title, "Not judged:") {
 					t.Fatalf("expired peer read did not replace success: %+v", after)
 				}
+			case "subject_refused":
+				if !readRefusal.Load() {
+					t.Fatal("Dispatch did not read the subject's missing acceptance")
+				}
+				if snapshot.Bot == nil {
+					t.Fatal("the merge bot's facts were not read")
+				}
+				take, ok := snapshot.Bot.Takes[1]
+				if !ok || take.Take || take.Unread != "" || take.ResultsUnread {
+					t.Fatalf("the subject did not get a read refusal: %+v, present %t", take, ok)
+				}
+				v, ok := r.verdict(t, 1)
+				peerFacts := []string{"GitHub's conflict result for #2", "whether the merge bot takes #2"}
+				if !ok || v.Kind != mergewindow.NotJudged || !slices.Equal(v.Unread, peerFacts) {
+					t.Fatalf("want the subject judged only on the peer's missing facts %q: %+v, present %t", peerFacts, v, ok)
+				}
+				if !v.PeerReadUntil.IsZero() {
+					t.Errorf("a confirmed subject refusal got a peer deadline: %s", v.PeerReadUntil)
+				}
+				var deadline *time.Time
+				err := r.h.Store.Pool.QueryRow(t.Context(), `select peer_read_until from merge_window_decisions
+					where repo = $1 and number = 1 and head = $2 and verdict = 'unread'`,
+					mergewindowtest.Repo, subject).Scan(&deadline)
+				if err != nil || deadline != nil {
+					t.Errorf("want a recorded refusal decision without a peer deadline: deadline=%v err=%v", deadline, err)
+				}
+				if before.Name != "merge-window" || after.Name != "merge-window" ||
+					after.ID == before.ID || after.Conclusion != "failure" || !strings.HasPrefix(after.Title, "Not judged:") {
+					t.Fatalf("a confirmed subject refusal did not replace success: before %+v; after %+v", before, after)
+				}
 			default:
 				if after.Conclusion != before.Conclusion || after.Title != before.Title || after.Summary != before.Summary {
 					t.Fatalf("transient peer read replaced the verdict: before %+v; after %+v", before, after)
-				}
-				if name == "subject_refused" {
-					v, _ := r.verdict(t, 1)
-					if !v.PeerReadUntil.IsZero() {
-						t.Fatalf("a confirmed subject refusal got a peer deadline: %+v", v)
-					}
 				}
 				if name == "unread_head_journal" {
 					var got time.Time

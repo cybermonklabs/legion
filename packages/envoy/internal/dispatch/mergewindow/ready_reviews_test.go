@@ -24,7 +24,7 @@ func TestMergeWindowHolderNeedsTheCodeOwnersApproval(t *testing.T) {
 	}{
 		{"GitHub still requires a review", owned("REVIEW_REQUIRED"), mergewindow.Free, freeTitle(2), nil},
 		{"GitHub reports approval", owned("APPROVED"), mergewindow.Held, "Held by #1", []int{1}},
-		{"GitHub's review decision was not read", owned(""), mergewindow.NotJudged, "Not judged: GitHub's review decision for #1", nil},
+		{"GitHub's review decision was not read", owned(""), mergewindow.NotJudged, "Not judged: whether #1 holds it; GitHub's review decision for #1", nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

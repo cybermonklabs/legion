@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -99,6 +100,7 @@ func TestWindowRunsOnScopedBrokerReadsWithoutAnAppKey(t *testing.T) {
 		t.Fatalf("broker-only window evaluator running = %t, reconcile running = %t", evaluator, reconcile)
 	}
 	const settingsReadLog = "dispatch delivery: deploy_repo setting"
+	process.awaitLinesQueuedSoFar(t)
 	if process.logged(settingsReadLog) {
 		t.Fatal("Dispatch logged a delivery settings refusal before the fixture wrote the invalid repository")
 	}
@@ -318,7 +320,6 @@ func startWindowOffRun(t *testing.T, enabled, brokerRead bool) (*dispatchProcess
 		env["DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE"] = writeFile(t, "projected-window-token", podToken)
 		env["DISPATCH_GITHUB_READ_BROKER_PROFILE"] = comparisonTestProfile
 		env["DISPATCH_GITHUB_READ_REPOSITORY"] = windowOffRepo
-		env["DISPATCH_TEST_HOOKS"] = "1"
 		env["DISPATCH_GITHUB_READ_BROKER_SERVICE"] = comparisonTestService
 		env["DISPATCH_TEST_LEASE_INTERVAL"] = "2s"
 		env["DISPATCH_MERGE_WINDOW_CONTENTS_BROKER_PROFILE"] = windowOffContentsProfile
@@ -350,7 +351,16 @@ func startWindowOffRun(t *testing.T, enabled, brokerRead bool) (*dispatchProcess
 			env["DISPATCH_MERGE_WINDOW_WORKER_URL"] = startWindowOffWorker(t, func(conflicts.Request) {})
 		}
 	}
-	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, Env: env})
+	options := dispatchOptions{NATSURL: natsURL, Env: env}
+	var pipe *fillablePipe
+	if brokerRead && runtime.GOOS == "linux" {
+		pipe = newFillablePipe(t)
+		options.Stderr = pipe.write
+	}
+	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), options)
+	if pipe != nil {
+		pipe.follow(process)
+	}
 	process.waitHealthy(t)
 	consumer := func() (bound bool, acknowledged uint64) {
 		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
@@ -363,9 +373,9 @@ func startWindowOffRun(t *testing.T, enabled, brokerRead bool) (*dispatchProcess
 		bound, _ := consumer()
 		return bound
 	})
-	sequence := publishWindowOffPullRequest(t, publisher, 7, "ACME-1", "feature", subjectHead)
+	sequence := publishWindowOffPullRequest(t, publisher, github, 7, "ACME-1", "feature", subjectHead)
 	if brokerRead {
-		sequence = publishWindowOffPullRequest(t, publisher, 8, "ACME-2", "queued", github.broker.peer)
+		sequence = publishWindowOffPullRequest(t, publisher, github, 8, "ACME-2", "queued", github.broker.peer)
 		testwait.Eventually(t, "delivery intake to acknowledge both pull requests", func() bool {
 			_, acknowledged := consumer()
 			return acknowledged >= sequence
@@ -380,31 +390,38 @@ func startWindowOffRun(t *testing.T, enabled, brokerRead bool) (*dispatchProcess
 	if err := database.Pool.QueryRow(t.Context(), `select state, head_sha from pull_request_heads where repo = $1 and number = 7`, windowOffRepo).Scan(&state, &head); err != nil || state != "open" || head != subjectHead {
 		t.Fatalf("intake did not store the open pull request at %s: state=%q head=%q err=%v", subjectHead, state, head, err)
 	}
+	if pipe != nil {
+		pipe.block(t)
+	}
 	close(handled)
 	if brokerRead {
 		github.waitForBrokerRead(t, database, publisher)
 	}
+	if pipe != nil {
+		pipe.resume(t, process)
+	}
 	return process, github, database
 }
 
-func publishWindowOffPullRequest(t *testing.T, publisher *bus.Client, number int, issue, ref, head string) uint64 {
+func publishWindowOffPullRequest(t *testing.T, publisher *bus.Client, github *windowOffGitHub, number int, issue, ref, head string) uint64 {
 	t.Helper()
 	repo := map[string]any{"full_name": windowOffRepo, "name": windowOffName, "owner": map[string]any{"login": windowOffOwner}}
 	suffix := ""
 	if number != 7 {
 		suffix = fmt.Sprintf("-%d", number)
 	}
+	pull := map[string]any{
+		"number": float64(number),
+		"state":  "open", "title": issue + ": Window test", "user": map[string]any{"login": "octocat"},
+		"body": "Dispatch: " + issue,
+		"head": map[string]any{"sha": head, "ref": ref, "repo": repo},
+		"base": map[string]any{"ref": "main", "repo": repo},
+	}
+	github.answerPull(number, pull)
 	items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{
 		Event: "pull_request", Delivery: "window-off-pr" + suffix, EventID: "window-off-event" + suffix, TraceID: "window-off-trace" + suffix,
 		Body: map[string]any{
-			"action": "opened", "number": float64(number), "repository": repo,
-			"pull_request": map[string]any{
-				"number": float64(number),
-				"state":  "open", "title": issue + ": Window test", "user": map[string]any{"login": "octocat"},
-				"body": "Dispatch: " + issue,
-				"head": map[string]any{"sha": head, "ref": ref, "repo": repo},
-				"base": map[string]any{"ref": "main"},
-			},
+			"action": "opened", "number": float64(number), "repository": repo, "pull_request": pull,
 		},
 	}, "@legion")
 	if len(items) != 1 || items[0].Topic != fmt.Sprintf("notifications.github.acme.window.pr.%d", number) {
@@ -429,6 +446,26 @@ type windowOffGitHub struct {
 	mu      sync.Mutex
 	seen    []windowOffRequest
 	refused []string
+	pulls   map[string]string
+}
+
+func (g *windowOffGitHub) answerPull(number int, pull map[string]any) {
+	body, err := json.Marshal(pull)
+	if err != nil {
+		g.t.Fatalf("encode pull request #%d: %v", number, err)
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.pulls == nil {
+		g.pulls = map[string]string{}
+	}
+	g.pulls[fmt.Sprintf("%s/pulls/%d", windowOffRepoPath, number)] = string(body)
+}
+
+func (g *windowOffGitHub) pull(path string) string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.pulls[path]
 }
 
 func (g *windowOffGitHub) requests(windowOnly bool) []string {
@@ -565,6 +602,8 @@ func (g *windowOffGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		kind, data := g.graphQL(query.Query, query.Variables)
 		label += " (" + kind + ")"
 		answer = `{"data":{` + data + `,"rateLimit":{"cost":1}}}`
+	case "GET " + windowOffRepoPath + "/pulls/7", "GET " + windowOffRepoPath + "/pulls/8":
+		window, answer = false, g.pull(r.URL.Path)
 	case "GET " + windowOffRepoPath + "/rules/branches/main":
 		answer = `[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"build"}]}}]`
 		if g.broker != nil {
@@ -610,17 +649,37 @@ func (g *windowOffGitHub) graphQL(query string, variables map[string]any) (kind,
 	}
 	const page = `"pageInfo":{"hasNextPage":false}`
 	const approval = `"databaseId":701,"state":"APPROVED","submittedAt":"2026-01-01T00:00:00Z","author":{"login":"alice"},"commit":{"oid":"` + windowOffHead + `"}`
-	const pull = `{"number":7,"state":"OPEN","headRefOid":"` + windowOffHead + `","headRefName":"feature","baseRefName":"main","isCrossRepository":false,"isDraft":false,"isInMergeQueue":false,"labels":{"nodes":[]},"latestOpinionatedReviews":{` + page + `,"nodes":[{` + approval + `}]}}`
+	const merge = "cccccccccccccccccccccccccccccccccccccccc"
+	rollup := func(sha string, run int) string {
+		return fmt.Sprintf(`{"commit":{"oid":%q},"contexts":{"totalCount":1,"pageInfo":{"hasNextPage":false,"endCursor":null},
+			"nodes":[{"__typename":"CheckRun","id":"check-%d","databaseId":%d,"name":"build","status":"COMPLETED","conclusion":"SUCCESS",
+			"startedAt":"2026-01-01T00:00:00Z","completedAt":"2026-01-01T00:00:00Z","checkSuite":{"app":{"databaseId":15368}}}]}}`, sha, run, run)
+	}
+	pull := func(rollups bool) string {
+		withHead, withMerge := "", ""
+		if rollups {
+			withHead = `,"fullDatabaseId":"9007199254740993","repository":{"fullDatabaseId":"1"},"baseRefOid":"` + windowOffBase + `","readinessHead":` + rollup(windowOffHead, 7001)
+			withMerge = `,"readinessMerge":` + rollup(merge, 7002)
+		}
+		return `{"number":7,"state":"OPEN","headRefOid":"` + windowOffHead + `","headRefName":"feature","baseRefName":"main",` +
+			`"baseRef":{"target":{"oid":"` + windowOffBase + `"}},"isCrossRepository":false,"isDraft":false,"isInMergeQueue":false,` +
+			`"mergeable":"MERGEABLE","reviewDecision":"APPROVED","reviewRequests":{"totalCount":0},"stack":null,` +
+			`"labels":{"nodes":[]},"latestOpinionatedReviews":{` + page + `,"nodes":[{` + approval + `}]},` +
+			`"potentialMergeCommit":{"oid":"` + merge + `","parents":{"nodes":[{"oid":"` + windowOffBase + `"},{"oid":"` + windowOffHead + `"}]}` + withMerge + `}` + withHead + `}`
+	}
 	const repo = `"repository":{"nameWithOwner":"` + windowOffRepo + `"`
 	if variables["owner"] == windowOffOwner && variables["name"] == windowOffName {
 		if strings.Contains(query, "pullRequests(states:OPEN") {
-			return "open pull request list", repo + `,"pullRequests":{` + page + `,"nodes":[` + pull + `]}}`
+			return "open pull request list", repo + `,"pullRequests":{` + page + `,"totalCount":1,"nodes":[` + pull(false) + `]}}`
 		}
 		if strings.Contains(query, "mergeQueue") {
 			return "merge queue", repo + `,"defaultBranchRef":{"name":"main","target":{"oid":"` + windowOffBase + `"}},"mergeQueue":{"entries":{` + page + `,"nodes":[]}}}`
 		}
 		if strings.Contains(query, "p0:pullRequest(") && variables["n0"] == float64(7) {
-			return "direct pull request read", repo + `,"p0":` + pull + `}`
+			if strings.Contains(query, "readinessHead:statusCheckRollup") {
+				return "readiness", repo + `,"p0":` + pull(true) + `}`
+			}
+			return "direct pull request read", repo + `,"p0":` + pull(false) + `}`
 		}
 	}
 	g.t.Errorf("unexpected GraphQL request %q with variables %v", query, variables)

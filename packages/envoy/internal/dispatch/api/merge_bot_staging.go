@@ -277,7 +277,7 @@ func mergeBotStagingDay(ctx context.Context, reads core.MergeBotStagingReads, vi
 
 func mergeBotDepartureVisible(viewer model.Viewer, l mergebot.StagingLeftTold, members []mergebot.Member) bool {
 	if l.IssueKey != "" {
-		return l.IssueProject != "" && core.ViewerReads(viewer, l.IssueProject)
+		return l.IssueProject != "" && viewer.Reads(l.IssueProject)
 	}
 	for _, member := range members {
 		if member.Number == l.Number && member.Head == l.Head {

@@ -81,6 +81,8 @@ func TestMergeBotCountsAnAutoMergeAfterADefiniteDirectRefusal(t *testing.T) {
 				}
 				return
 			}
+			r.landSteps(t, g, 2)
+			rows, err = r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)
 			if err != nil || len(rows) != 4 || rows[1].Action != mergebot.MergeFoundDone ||
 				rows[1].ConfirmedAt.IsZero() || rows[1].Layers[0].Commit != g.pulls[2].mergeCommit ||
 				rows[1].Layers[0].DirectPending || !landed(t, r) || landingFailure(t, r) != "" {
@@ -282,6 +284,8 @@ func TestMergeBotLandsDirectJournalsAFoundFirstMergeOnTheCommitItRead(t *testing
 						g.posts(), strings.Join(journal(t, r), "\n"))
 				}
 				now = now.Add(mergewindow.CheckCreateSettledAfter)
+			} else {
+				moveMergeCallsBack(t, r, 16)
 			}
 			r.landSteps(t, g, 3)
 			if !landed(t, r) {

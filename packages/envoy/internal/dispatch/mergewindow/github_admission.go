@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/cievidence"
@@ -52,15 +53,22 @@ func WindowReadiness(pr PullRequest, base string, producer AdmissionProducer, po
 func (pr *PullRequest) gitHubReadinessAt(base string) *GitHubReadiness {
 	o := pr.GitHubReadiness
 	if o == nil || pr.Head == "" || o.Head != pr.Head || o.BaseRef != pr.BaseRef ||
-		base == "" || o.Base != base || slices.Contains(pr.Unread, UnreadState) {
+		base == "" || o.Base != base || slices.Contains(pr.Unread, UnreadState) || pr.ReadOwedSince != nil {
 		return nil
 	}
 	return o
 }
 
+func (pr PullRequest) owedReadFact() string {
+	return fmt.Sprintf("the GitHub facts of #%d, not read since %s", pr.Number, pr.ReadOwedSince.UTC().Format(time.RFC3339))
+}
+
 // GitHubAdmission evaluates only the observed GitHub facts. It cannot authorize an enqueue,
 // a merge, or a post. The window adds queue and hold decisions; the bot adds Dispatch's gates.
 func GitHubAdmission(pr PullRequest, base string, producer AdmissionProducer, policy AdmissionPolicy) Readiness {
+	if pr.ReadOwedSince != nil {
+		return pr.unreadAs(UnreadState, pr.owedReadFact())
+	}
 	if pr.Draft {
 		return Readiness{Reason: "a draft pull request"}
 	}
@@ -69,7 +77,7 @@ func GitHubAdmission(pr PullRequest, base string, producer AdmissionProducer, po
 		return pr.unreadAs(UnreadState, fmt.Sprintf("the GitHub facts of #%d at its current head and base", pr.Number))
 	}
 	if o.Conflict == MergeableConflicting {
-		return Readiness{Reason: fmt.Sprintf("GitHub answers that #%d conflicts with %s", pr.Number, pr.BaseRef)}
+		return Readiness{Reason: fmt.Sprintf("GitHub answers that #%d conflicts with %s", pr.Number, pr.BaseRef), Copied: true}
 	}
 	switch o.Review {
 	case "REVIEW_REQUIRED":
@@ -122,17 +130,17 @@ func admissionChecks(pr PullRequest, o *GitHubReadiness, producer AdmissionProdu
 			return pr.unreadAs(UnreadChecks, fmt.Sprintf("the required checks of #%d", pr.Number))
 		}
 		if verification && producer.DispatchApp <= 0 {
-			return Readiness{Failed: name, Reason: "the required check " + name + " counts only from Dispatch's App, which no setting names"}
+			return Readiness{Failed: name, Reason: "the required check " + name + " counts only from Dispatch's App, which no setting names", Copied: true}
 		}
 		headCIOK := policy == RequireHeadCIOK && name == contracts.CIOKJob
 		if headCIOK && len(pins) == 0 {
-			return Readiness{Failed: name, Reason: "the required check " + name + " has no App pin"}
+			return Readiness{Failed: name, Reason: "the required check " + name + " has no App pin", Copied: true}
 		}
 		checks := o.HeadChecks.Contexts
 		if slices.ContainsFunc(o.MergeChecks.Contexts, func(c GitHubCheckEvidence) bool { return c.Name == name }) {
 			if headCIOK {
 				if why := requiredGitHubCheck(name, pins, 0, checks); why != "" {
-					return Readiness{Failed: name, Reason: "the required check " + name + " on the pull request head " + why}
+					return Readiness{Failed: name, Reason: "the required check " + name + " on the pull request head " + why, Copied: true}
 				}
 			}
 			checks = o.MergeChecks.Contexts
@@ -142,7 +150,7 @@ func admissionChecks(pr PullRequest, o *GitHubReadiness, producer AdmissionProdu
 			app = producer.App
 		}
 		if why := requiredGitHubCheck(name, pins, app, checks); why != "" {
-			return Readiness{Failed: name, Reason: "the required check " + name + " " + why}
+			return Readiness{Failed: name, Reason: "the required check " + name + " " + why, Copied: true}
 		}
 	}
 	return Readiness{Ready: true}

@@ -841,8 +841,7 @@ func (h *Harness) Done(key string) {
 // Dependents writes n open issues of project, <project>-1 to <project>-n, low on the board, each
 // blocked by issue: issue's unfinished dependency closure holds them all, so with n past
 // deliveryrank.MaxClosure the window reads no rank of issue. Production writes one issue in a
-// statement, so these writes run without its statement_timeout and queue no search work. The
-// harness lifts the timeout itself, since a non-test file may not import storetest (textcheck).
+// statement, so these writes run without its statement_timeout and queue no search work.
 // PostgreSQL refuses to switch a trigger while the transaction's inserts still owe
 // task_progress_owe_issues, so the switches stand outside it.
 func (h *Harness) Dependents(issue, project string, n int) {

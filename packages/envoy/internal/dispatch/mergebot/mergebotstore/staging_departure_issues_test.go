@@ -16,7 +16,7 @@ func TestUnclassifiedEndingsSaveRecipientsBesideTheStagedClaims(t *testing.T) {
 		end  func(t *testing.T, s *mergebotstore.Store, st mergebot.Staging, issues map[int]string) (bool, error)
 	}{
 		{"unknown", func(t *testing.T, s *mergebotstore.Store, st mergebot.Staging, issues map[int]string) (bool, error) {
-			return s.EndUnknownStaging(t.Context(), st.Repo, st.ID, 0, 0, "unknown cause", mergebot.ModeStage, issues)
+			return s.EndUnknownStaging(t.Context(), st.Repo, st.ID, 0, 0, "unknown cause", true, mergebot.ModeStage, issues)
 		}},
 		{"stalled", func(t *testing.T, s *mergebotstore.Store, st mergebot.Staging, issues map[int]string) (bool, error) {
 			return s.EndStalledStaging(t.Context(), st.Repo, st.ID, st.Progress(), "worker unavailable", mergebot.ModeStage, issues)

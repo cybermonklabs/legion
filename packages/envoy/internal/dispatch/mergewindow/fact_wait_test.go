@@ -29,7 +29,7 @@ func factWaitRig(t *testing.T) *verdictRig {
 
 func (r *verdictRig) later(d time.Duration) time.Time {
 	r.h.Clock.Advance(d)
-	r.h.Exec(`update merge_window_repositories set read_at = $1, github_readiness_complete_at = $1`, r.h.Clock.Now())
+	r.h.Exec(`update merge_window_repositories set read_at = $1`, r.h.Clock.Now())
 	return r.h.Pass()
 }
 
@@ -178,7 +178,7 @@ func TestTheBoundCountsForEachFactAlone(t *testing.T) {
 		}
 	}
 	r.later(mergewindow.GitHubReadBound - 10*time.Minute)
-	r.requireRun(t, "one fact missing for the bound", subject, "failure", "Not judged: the GitHub facts of #5")
+	r.requireRun(t, "one fact missing for the bound", subject, "failure", "Not judged: whether #5 holds it; the GitHub facts of #5")
 }
 
 // The time a fact has been missing from is the repository's, not a process's: replicas take the
@@ -377,6 +377,9 @@ func TestOnlyAHoldNoUnreadFactCanLiftIsNamed(t *testing.T) {
 			if v.Kind != mergewindow.NotJudged || h.Conclusion != "failure" || !strings.HasPrefix(h.Title, row.title) {
 				t.Fatalf("#%d is kind %d in %+v, want Not judged in a failure titled %q", row.subject, v.Kind, h, row.title)
 			}
+			if v.Named != nil {
+				t.Errorf("#%d's partial hold names %v; want unknown names for its copied holder and unread text", row.subject, v.Named)
+			}
 		})
 	}
 }
@@ -490,4 +493,25 @@ type botWithNoFacts struct{ mergewindow.BotView }
 
 func (botWithNoFacts) Facts(context.Context, mergewindow.Snapshot) (*mergewindow.BotFacts, error) {
 	return nil, errors.New("canceling statement due to statement timeout")
+}
+
+// A read the window has owed one pull request for longer than GitHubReadBound posts Not judged at
+// the first pass that sees it, naming since when: the fact was missing from the time the read was
+// owed, so it waits no second bound. A read owed for less than the bound changes nothing.
+//
+// Fails where the wait counts from the first pass that sees the fact: that pass posts nothing.
+func TestAReadOwedPastTheBoundPostsNotJudgedAtOnce(t *testing.T) {
+	t.Parallel()
+	r := factWaitRig(t)
+	r.issue("ACME-1", "ACME", 1, "0010")
+	head := r.open(1, "ACME-1", true, "s.txt")
+	r.pass(true)
+	r.requireRun(t, "the first pass", head, "success", freeTitle(1))
+	owed := r.h.Clock.Now()
+	r.h.Exec(`insert into merge_window_repairs (repo, number, reason, owed_at) values ($1, 1, 'marker', $2)`, mergewindowtest.Repo, owed)
+	r.later(mergewindow.GitHubReadBound - time.Second)
+	r.requireRun(t, "a second before the bound", head, "success", freeTitle(1))
+	r.later(2 * time.Second)
+	r.requireRun(t, "past the bound", head, "failure",
+		"Not judged: the GitHub facts of #1, not read since "+owed.UTC().Format(time.RFC3339))
 }

@@ -178,7 +178,8 @@ func partTargetReports(want []string, tests map[string]bool, bep map[string]bepT
 		switch {
 		case len(target.positions) == 0 && target.failure != "":
 			r.Failure = target.failure
-		case target.status == "" || len(target.positions) == 0 || len(target.positions) != len(outputs[label]):
+		case target.status == "" || len(target.positions) == 0 || len(target.positions) < target.summaryPositions ||
+			len(target.positions) != len(outputs[label]):
 			r.MissingOutput = true
 		default:
 			r.Result = target.status

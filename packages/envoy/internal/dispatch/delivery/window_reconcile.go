@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/cistore dispatch://INFRA-7179
 package delivery
 
 import (
@@ -204,9 +203,11 @@ const (
 //     consumes the period either.
 //   - With readiness enabled and the event feed wired, splitReadinessWake gives each wake to
 //     the ordinary loop and a separate bounded reader under repairLeases. It repairs observed
-//     subjects without waiting for the ordinary census and never advances the coverage clock.
-//   - With readiness enabled, runGitHubReadinessSweep uses sweepLeases on its own schedule.
-//     Only a complete sweep advances repository coverage.
+//     subjects without waiting for the ordinary census and never records repository coverage.
+//   - With readiness enabled, readGitHubReadinessAtStart makes one complete read at start, tried
+//     again after a failure with waits that double from one second up to five minutes. Then
+//     runGitHubReadinessSweep uses sweepLeases on its own schedule. Only a complete read records
+//     repository coverage.
 func (r *WindowReconcile) Run(ctx context.Context, leases, repairLeases, sweepLeases duty.Leases, wake <-chan struct{}, interval time.Duration) {
 	if r == nil || (len(r.repos) == 0 && !r.refreshBranches) {
 		return
@@ -222,7 +223,10 @@ func (r *WindowReconcile) Run(ctx context.Context, leases, repairLeases, sweepLe
 		if r.events != nil && wake != nil {
 			wake = r.splitReadinessWake(ctx, repairLeases, wake)
 		}
-		go r.runGitHubReadinessSweep(ctx, sweepLeases, r.clock.Now().Add(windowReadinessSweepInterval))
+		go func() {
+			r.readGitHubReadinessAtStart(ctx, sweepLeases)
+			r.runGitHubReadinessSweep(ctx, sweepLeases, r.clock.Now().Add(windowReadinessSweepInterval))
+		}()
 	}
 	var passFailed bool
 	pass := func(ctx context.Context) {
@@ -366,6 +370,7 @@ func (r *WindowReconcile) repositoriesByAttempt(ctx context.Context) ([]string, 
 func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantWhole bool, through *windowEventsThrough, cost *windowPassCost) (whole bool, err error) {
 	stage := "repository setup"
 	begin := r.clock.Now()
+	var left []string
 	defer func() {
 		if err != nil {
 			err = fmt.Errorf("%s: %w", stage, err)
@@ -374,7 +379,11 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 		if whole {
 			message = "dispatch: merge window repository read"
 		}
-		r.logger.Info(message, "repo", full, "complete", err == nil, "stage", stage, "error", err, "wall", r.clock.Now().Sub(begin))
+		attrs := []any{"repo", full, "complete", err == nil, "stage", stage, "error", err, "wall", r.clock.Now().Sub(begin)}
+		if !whole && err == nil {
+			attrs = append(attrs, "left", append([]string{}, left...))
+		}
+		r.logger.Info(message, attrs...)
 	}()
 	whole = wantWhole
 	repo, err := settingRepo(full)
@@ -383,13 +392,7 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 	}
 	ctx = cost.requests.Observe(ctx, repo.full)
 	var prior string
-	var unknownBase *string
-	var unknownReads int64
-	var baseMoved bool
-	if err := r.pool.QueryRow(ctx, `
-		select base_sha, coalesce(base_moved_at >= complete_read_at, complete_read_at is null),
-			mergeable_unknown_base, mergeable_unknown_reads
-		from merge_window_repositories where repo = $1`, full).Scan(&prior, &baseMoved, &unknownBase, &unknownReads); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	if err := r.pool.QueryRow(ctx, `select base_sha from merge_window_repositories where repo = $1`, full).Scan(&prior); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return whole, err
 	}
 	stage = "queue"
@@ -402,7 +405,7 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 	}
 	stage = "base moves"
 	if prior != "" && queue.base != prior {
-		whole, baseMoved = true, true
+		whole = true
 		contained, err := askGitHubCommitOnBranch(ctx, r.github, full, queue.base, prior)
 		if errors.Is(err, githubapp.ErrCompareNotFound) {
 			if held, heldErr := RepositoryHoldsCommit(ctx, r.github, full, prior); held || heldErr != nil {
@@ -420,7 +423,6 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 	if err := markWindowOwedBaseMoves(ctx, r.pool, full); err != nil {
 		return whole, err
 	}
-	retrying := unknownReads > 0 && unknownBase != nil && *unknownBase == queue.base
 	stage = "branch rules"
 	rules, err := r.readRules(ctx, repo, queue.branch)
 	if err != nil {
@@ -430,14 +432,13 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 	if err := r.readLinkedHeads(ctx, repo, cost, true); err != nil {
 		return whole, err
 	}
-	owedRead := true
 	if whole {
 		if stage, err = r.completePullRequests(ctx, repo, cost); err != nil {
 			return whole, err
 		}
 	} else {
 		stage = "repairs"
-		if owedRead, err = r.repairPullRequests(ctx, repo, cost); err != nil {
+		if left, err = r.repairPullRequests(ctx, repo, cost); err != nil {
 			return whole, err
 		}
 	}
@@ -457,25 +458,18 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 		full); err != nil {
 		return whole, err
 	}
-	unknown := false
-	if complete && (baseMoved || retrying) {
-		stage = "unanswered mergeability"
-		if err := r.pool.QueryRow(ctx, `
-			select exists (select from pull_request_heads h
-				join pull_request_window_facts f on f.repo = $1 and f.number = h.number
-				where lower(h.repo) = lower($1) and h.state = 'open' and f.head_sha = h.head_sha
-					and f.mergeable_read_at >= $2
-					and f.mergeable_head is distinct from f.head_sha and f.conflicting_head is distinct from f.head_sha)`,
-			full, queue.started).Scan(&unknown); err != nil {
-			return whole, err
-		}
-	}
 	var readAt *time.Time
 	switch {
 	case complete:
 		readAt = &queue.started
-	case owedRead && r.caughtUp(ctx, through):
+	case r.caughtUp(ctx, through):
 		readAt = &through.at
+	default:
+		left = append(left, windowLeftEvents)
+	}
+	forced := 0
+	if slices.Contains(left, windowLeftBound) || slices.Contains(left, windowLeftEvents) {
+		forced = windowColdReadPeriods - 1
 	}
 	if _, err := duty.ExecFenced(ctx, r.pool, `
 		delete from pull_request_event_window_checks c
@@ -501,7 +495,7 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at, required_check_apps, merge_queue,
 			required_approving_review_count, require_code_owner_review, require_last_push_approval, required_review_thread_resolution,
 			required_reviewers, reviews_read, private, complete_read_at)
-		values ($1, $2, $3, $4, coalesce($5, $15::timestamptz), $7::jsonb, $8, $9, $10, $11, $12, $13, true, $17, case when $14 then $15::timestamptz end)
+		values ($1, $2, $3, $4, coalesce($5, $15::timestamptz), $7::jsonb, $8, $9, $10, $11, $12, $13, true, $16, case when $14 then $15::timestamptz end)
 		on conflict (repo) do update set default_branch = excluded.default_branch,
 			base_sha = case when merge_window_repositories.base_sha = $6 or merge_window_repositories.default_branch <> excluded.default_branch
 				then excluded.base_sha else merge_window_repositories.base_sha end,
@@ -513,25 +507,24 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 			required_review_thread_resolution = excluded.required_review_thread_resolution,
 			required_reviewers = excluded.required_reviewers, reviews_read = true, private = excluded.private,
 			complete_read_at = coalesce(excluded.complete_read_at, merge_window_repositories.complete_read_at),
-			repair_passes = case when $14 then 0 else merge_window_repositories.repair_passes + 1 end,
-			mergeable_unknown_reads = case when not $14 then merge_window_repositories.mergeable_unknown_reads
-				when not $16 then 0
-				when merge_window_repositories.mergeable_unknown_base is not distinct from $3 then merge_window_repositories.mergeable_unknown_reads + 1
-				else 1 end,
-			mergeable_unknown_base = case when not $14 then merge_window_repositories.mergeable_unknown_base when $16 then $3 end
+			repair_passes = case when $14 then 0 else greatest(merge_window_repositories.repair_passes + 1, $17::bigint) end
 		returning repo, default_branch, read_at
 		)
 		select prior.effective is distinct from `+store.RepositoryDefaultBranch+`
 		from prior cross join written r left join repository_default_branches b using (repo)`,
 			full, queue.branch, queue.base, rules.required, readAt, prior, apps, rules.mergeQueue,
 			reviews.Approvals, reviews.CodeOwners, reviews.LastPushApproval, reviews.ThreadResolution, reviews.RequiredReviewers,
-			complete, queue.started, unknown, queue.private).Scan(&changed)
+			complete, queue.started, queue.private, forced).Scan(&changed)
 		return changed, err
 	})
 	return whole, err
 }
 
 func (r *WindowReconcile) completePullRequests(ctx context.Context, repo windowRepo, cost *windowPassCost) (string, error) {
+	owed, err := r.owedWindowRepairs(ctx, repo.full, nil)
+	if err != nil {
+		return "repairs", err
+	}
 	retained, err := r.retainedPullRequests(ctx, repo, nil)
 	if err != nil {
 		return "retained pull requests before the list", err
@@ -557,7 +550,7 @@ func (r *WindowReconcile) completePullRequests(ctx context.Context, repo windowR
 		}
 		return stage, errors.Join(err, retainedErr)
 	}
-	return stage, nil
+	return "repairs", r.endWindowRepairs(ctx, repo.full, owed)
 }
 
 type windowGraphQLError struct {
@@ -566,7 +559,7 @@ type windowGraphQLError struct {
 	Path    []any  `json:"path"`
 }
 
-func (r *WindowReconcile) query(ctx context.Context, repo windowRepo, query string, vars map[string]any, dest any, cost *windowPassCost) (time.Time, error) {
+func (r *WindowReconcile) query(ctx context.Context, repo windowRepo, query string, vars any, dest any, cost *windowPassCost) (time.Time, error) {
 	token, err := r.github.RepositoryToken(ctx, repo.owner, repo.name)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -832,7 +825,7 @@ func (r *WindowReconcile) readOpen(ctx context.Context, repo windowRepo, cost *w
 	for {
 		var data windowOpenRead
 		started, err := r.query(ctx, repo, query,
-			map[string]any{"owner": repo.owner, "name": repo.name, "cursor": cursor}, &data, cost)
+			windowPageVariables{Owner: repo.owner, Name: repo.name, Cursor: cursor}, &data, cost)
 		if err != nil {
 			return nil, err
 		}
@@ -925,12 +918,11 @@ func (r *WindowReconcile) readDirect(ctx context.Context, repo windowRepo, numbe
 	var failed []error
 	for start := 0; start < len(numbers); start += perQuery {
 		batch := numbers[start:min(start+perQuery, len(numbers))]
-		vars := map[string]any{"owner": repo.owner, "name": repo.name}
+		vars := windowPullVariables{Owner: repo.owner, Name: repo.name, Numbers: batch}
 		var declared, fields strings.Builder
-		for i, number := range batch {
+		for i := range batch {
 			fmt.Fprintf(&declared, ",$n%d:Int!", i)
 			fmt.Fprintf(&fields, " p%d:pullRequest(number:$n%d){%s}", i, i, windowCorePullSelection)
-			vars["n"+strconv.Itoa(i)] = number
 		}
 		var data windowDirectRead
 		started, err := r.query(ctx, repo, `query($owner:String!,$name:String!`+declared.String()+`){repository(owner:$owner,name:$name){nameWithOwner`+fields.String()+`}rateLimit{cost}}`, vars, &data, cost)
@@ -1052,7 +1044,7 @@ func (r *WindowReconcile) nextWindowReviewPage(ctx context.Context, repo windowR
 		} `json:"repository"`
 	}
 	if _, err := r.query(ctx, repo, `query($owner:String!,$name:String!,$number:Int!,$cursor:String!){repository(owner:$owner,name:$name){pullRequest(number:$number){headRefOid latestOpinionatedReviews(`+windowReviewArgs+`,after:$cursor){`+windowReadinessReviewNodes+`}}}rateLimit{cost}}`,
-		map[string]any{"owner": repo.owner, "name": repo.name, "number": number, "cursor": cursor}, &data, cost); err != nil {
+		windowReviewPageVariables{Owner: repo.owner, Name: repo.name, Number: number, Cursor: cursor}, &data, cost); err != nil {
 		if ctx.Err() != nil {
 			return nil, fmt.Errorf("read reviews of #%d: %w", number, err)
 		}

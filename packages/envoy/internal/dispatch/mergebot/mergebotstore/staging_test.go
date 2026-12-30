@@ -293,7 +293,7 @@ func TestUnclassifiedEndingLeavesAPassedLandingInFlight(t *testing.T) {
 				}
 				var ended bool
 				if ending == "unknown" {
-					ended, err = s.EndUnknownStaging(t.Context(), g.Repo, g.ID, 1, 101, "late unknown ending", mergebot.ModeLand, nil)
+					ended, err = s.EndUnknownStaging(t.Context(), g.Repo, g.ID, 1, 101, "late unknown ending", true, mergebot.ModeLand, nil)
 				} else {
 					ended, err = s.EndStalledStaging(t.Context(), g.Repo, g.ID, before.Progress(), "late stall", mergebot.ModeLand, nil)
 				}
@@ -423,13 +423,11 @@ func TestRecordLandingDepartureKeepsItsLogLine(t *testing.T) {
 	t.Parallel()
 	s, _, g := stagingFixture(t)
 	const line = "pkg/x.go:3:2: undefined: y"
-	for _, l := range []mergebot.StagingLeft{
+	if err := s.RecordLandingDepartures(t.Context(), []mergebot.StagingLeft{
 		{Repo: g.Repo, Staging: g.ID, Number: 1, Head: "head-1", Reason: mergebot.LeftOwnFailure, Run: 401, Test: "//pkg:x_test", Log: line},
 		{Repo: g.Repo, Staging: g.ID, Number: 2, Head: "head-2", Reason: mergebot.LeftConflict, Test: "pkg/y.go"},
-	} {
-		if err := s.RecordLandingDeparture(t.Context(), l); err != nil {
-			t.Fatal(err)
-		}
+	}); err != nil {
+		t.Fatal(err)
 	}
 	untold, err := s.UntoldLeft(t.Context(), g.Repo, 10)
 	if err != nil || len(untold) != 2 {

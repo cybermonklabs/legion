@@ -22,7 +22,7 @@ type BuildTester struct {
 	PublishTargetReports func(ctx context.Context, repo, run, commit string, body []byte) error
 
 	MainRunsAt       func(context.Context, string, string) ([]BuildRunRef, error)
-	PredecessorRunAt func(context.Context, Staging) (BuildRunRef, error)
+	PredecessorRunAt func(context.Context, Staging) (BuildPredecessor, error)
 
 	mu       sync.Mutex
 	lastRead map[string]time.Time
@@ -593,7 +593,7 @@ func (t *BuildTester) step(ctx context.Context, b *Bot, s Staging, push StagingP
 	}
 	switch read.State {
 	case BuildPassed:
-		return b.endStaging(ctx, s, push.N, push.Run, StagingPassed, nil, nil)
+		return b.applyGroupOutcome(ctx, s, push, DecideGroupOutcome(s, GroupResult{Push: push, Attempt: push.N, At: dbNow, Passed: true}))
 	case BuildFailed:
 		cause, err := t.buildFailureCause(ctx, b.StagingGitHub, s, push, read, dbNow, cache)
 		if err != nil {
@@ -602,7 +602,7 @@ func (t *BuildTester) step(ctx context.Context, b *Bot, s Staging, push StagingP
 		return b.endBuildFailure(ctx, s, push, cause, dbNow)
 	case BuildNoResult:
 		t.log().Warn("dispatch: merge bot: build-service run has no result", "repo", s.Repo, "staging", s.ID, "push", push.N, "reason", read.Reason)
-		return b.cancelStaging(ctx, s, push, []string{BuildServiceWork}, PushRunsAgain)
+		return b.applyGroupOutcome(ctx, s, push, DecideGroupOutcome(s, GroupResult{Push: push, Attempt: push.N, At: dbNow, NoResult: true, RunAgain: []string{BuildServiceWork}, RunAgainNamed: []int{}}))
 	}
 	return read.Moved, nil
 }
@@ -636,6 +636,6 @@ func (b *Bot) endBuildFailure(ctx context.Context, s Staging, push StagingPush, 
 	if err != nil {
 		return false, err
 	}
-	o := DecideGroupOutcome(s, GroupResult{Push: push, Attempt: push.N, At: dbNow, Cause: cause, RunAgain: []string{BuildServiceWork}, PriorUnknown: prior})
+	o := DecideGroupOutcome(s, GroupResult{Push: push, Attempt: push.N, At: dbNow, Cause: cause, RunAgain: []string{BuildServiceWork}, RunAgainNamed: []int{}, PriorUnknown: prior})
 	return b.applyGroupOutcome(ctx, s, push, o)
 }

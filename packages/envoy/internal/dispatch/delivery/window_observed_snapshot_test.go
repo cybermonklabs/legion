@@ -169,9 +169,8 @@ func TestObservedWindowSnapshotSkipsLegacyEligibilityReads(t *testing.T) {
 			values ($1, 7, 'head-7', 'main', '{docs/x.md}', '', $2)`, repo, now); err != nil {
 			t.Fatal(err)
 		}
-		facts := windowFactsOf(t, r, 7).Facts
-		if facts == nil || facts.Mergeable != mergewindow.MergeableConflicting {
-			t.Fatalf("rollback conflict did not reach ReadWindow: %+v", facts)
+		if got := windowConflictRecord(t, ctx, r.pool, repo, 7); got != mergewindow.MergeableConflicting {
+			t.Fatalf("rollback conflict record of #7 = %q, want CONFLICTING", got)
 		}
 		after, err := NewAttributor().LoadEveryWindowSnapshot(ctx, audit, repo, now)
 		if err != nil {

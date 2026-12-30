@@ -79,53 +79,19 @@ func TestMergeBotRedGroupProvenCauses(t *testing.T) {
 	})
 }
 
-func TestMergeBotRedGroupOneUnit(t *testing.T) {
+func TestMergeBotGroupOutcomeDecidesEveryRunEnd(t *testing.T) {
 	t.Parallel()
-	unit := outcomeStaging(Member{Number: 3, Head: "h3"}, Member{Number: 4, Head: "h4", Lower: 3})
-	push := StagingPush{N: 1, Run: 82}
-	unknown := Cause{Unknown: "the run has no failed-target file"}
-	t.Run("own_failure_leaves", func(t *testing.T) {
-		for name, cause := range map[string]Cause{
-			"proven":     {Complete: true, Targets: []CauseTarget{{Label: "//c:test", Members: []int{3}}}},
-			"incomplete": {Targets: []CauseTarget{{Label: "//c:test"}}},
-		} {
-			o := DecideGroupOutcome(unit, GroupResult{Push: push, Cause: cause})
-			if o.Verdict != StagingLeaves || !slices.Equal(leftNumbers(o.Left), []int{3, 4}) {
-				t.Fatalf("%s: outcome %+v; want the unit to leave", name, o)
-			}
-		}
-	})
-	t.Run("unknown_cause_runs_on_main_alone", func(t *testing.T) {
-		o := DecideGroupOutcome(unit, GroupResult{Push: push, Cause: unknown})
-		if o.Verdict != StagingUnknown || o.Unknown != unknown.Unknown || len(o.Left) != 0 {
-			t.Fatalf("outcome %+v; want one more run of the unit alone", o)
-		}
-		other := Member{Number: 1, Head: "h1"}
-		g := Group{BaseSHA: "base", Members: []Member{other, unit.Members[0], unit.Members[1]}}
-		holds := []StagingMemberHold{{Members: unit.Members, History: StagingHold{Count: 1, BaseSHA: "base"}}}
-		got := SelectStagingCandidates(g.Members, g, nil, holds)
-		if !slices.Equal(numbersOf(got.Members), []int{3, 4}) {
-			t.Fatalf("selection %v; want the unit alone on the current main, at once", numbersOf(got.Members))
-		}
-	})
-	t.Run("leaves_when_that_run_fails", func(t *testing.T) {
-		o := DecideGroupOutcome(unit, GroupResult{Push: push, Cause: unknown, PriorUnknown: 1})
-		if o.Verdict != StagingLeaves || !slices.Equal(leftNumbers(o.Left), []int{3, 4}) || o.Left[0].Reason != LeftFailedAlone {
-			t.Fatalf("outcome %+v; want the unit to leave after its run alone failed", o)
-		}
-	})
-	t.Run("merges_when_that_run_passes", func(t *testing.T) {
-		o := DecideGroupOutcome(unit, GroupResult{Push: push, Passed: true, PriorUnknown: 1})
-		if o.Verdict != StagingPassed || len(o.Left) != 0 {
-			t.Fatalf("outcome %+v; want the unit to merge after its run alone passed", o)
-		}
-	})
-}
-
-func numbersOf(members []Member) []int {
-	numbers := make([]int, len(members))
-	for i, m := range members {
-		numbers[i] = m.Number
+	group := outcomeStaging(Member{Number: 1, Head: "h1"}, Member{Number: 2, Head: "h2", Lower: 1}, Member{Number: 3, Head: "h3"})
+	push := StagingPush{N: 1, Run: 83}
+	if o := DecideGroupOutcome(group, GroupResult{Push: push, NoResult: true, RunAgain: []string{BuildServiceWork}}); o.Verdict != "" ||
+		!slices.Equal(o.RunAgain, []string{BuildServiceWork}) || len(o.Left) != 0 || len(o.Halves) != 0 {
+		t.Fatalf("run with no result: outcome %+v; want the same commit to run again", o)
 	}
-	return numbers
+	if o := DecideGroupOutcome(group, GroupResult{Push: push, Passed: true}); o.Verdict != StagingPassed || len(o.Left) != 0 {
+		t.Fatalf("passed run: outcome %+v; want the group to merge", o)
+	}
+	notReady := []StagingLeft{{Repo: group.Repo, Staging: group.ID, Number: 1, Head: "h1", Reason: LeftNotReady, Run: 83, Test: "head changed"}}
+	if o := DecideGroupOutcome(group, GroupResult{Push: push, NotReady: notReady}); o.Verdict != StagingNotReady || !slices.Equal(leftNumbers(o.Left), []int{1, 2}) {
+		t.Fatalf("member not ready at the run's end: outcome %+v; want #1 to leave with the layer above it", o)
+	}
 }

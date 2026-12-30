@@ -165,7 +165,7 @@ func WindowSnapshotInput(read WindowRead, repo string) mergewindow.SnapshotInput
 	}
 	in.PullRequests = make([]mergewindow.SnapshotPullRequest, 0, len(read.PullRequests))
 	for _, p := range read.PullRequests {
-		pr := mergewindow.SnapshotPullRequest{PullRequest: windowPullRequest(p), CheckedAt: p.Head.CheckedAt, LinkReadOwed: p.LinkReadOwed}
+		pr := mergewindow.SnapshotPullRequest{PullRequest: windowPullRequest(p), CheckedAt: p.Head.CheckedAt, LinkReadOwed: p.LinkReadOwed, ReadOwedAt: p.readOwedAt}
 		switch {
 		case !read.claimsOnly:
 			pr.IssueKey = windowIssueKey(p)

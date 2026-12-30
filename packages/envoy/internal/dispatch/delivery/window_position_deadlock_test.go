@@ -146,9 +146,9 @@ func raceWindowEventsWithChecksCommit(t *testing.T, ctx context.Context, pool *s
 }
 
 // TestARepeatedChecksEventDoesNotDeadlockWithAnOpenPullRequest holds an open pull request
-// event of #7, which holds #7's facts row, before it owes #7's mergeability repair. A
-// repeated checks event at h1, the old head, writes nothing to its unchanged checks row and
-// owes #7's repair for that head: it must take the facts row before it writes the repair
+// event of #7 whose read is owed, which holds #7's facts row, before it writes #7's repair
+// row. A repeated checks event at h1, the old head, writes nothing to its unchanged checks row
+// and owes #7's repair for that head: it must take the facts row before it writes the repair
 // row, so the two events do not wait on each other.
 func TestARepeatedChecksEventDoesNotDeadlockWithAnOpenPullRequest(t *testing.T) {
 	t.Parallel()
@@ -159,6 +159,7 @@ func TestARepeatedChecksEventDoesNotDeadlockWithAnOpenPullRequest(t *testing.T) 
 		t.Fatal(err)
 	}
 	open := windowDeadlockSource(t, `{"kind":"pr","repo":"acme/widgets","action":"synchronize","number":"7","head_sha":"h2","base_ref":"main","draft":"false","state":"open"}`)
+	open.owes, open.number = windowRepairMarker, 7
 	checks := windowDeadlockSource(t, settlement)
 	gate := storetest.NewStatementGate()
 	openPool, opener := windowChecksConnection(t, pool, gate)

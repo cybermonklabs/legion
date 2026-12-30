@@ -3,6 +3,8 @@ package cireconcile
 import (
 	"strconv"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/cistore"
 )
 
 func TestTheStartReadFindsTheRecordOfALowerCasedRowUnderGitHubsSpelling(t *testing.T) {
@@ -40,6 +42,30 @@ func TestTheStartReadLooksUnderEverySpellingOfARepositoryTheBucketHolds(t *testi
 
 	wantStartMissing(t, h, unrecorded.number)
 	wantStartCounts(t, startSummary(t, h), 3, 1, 1, true)
+}
+
+// TestAStartReadBesideAMarkTheLeaderCannotReadJudgesEachHead: a read of the marks that left a record out
+// still names every repository, so the start read finds the head with no record.
+func TestAStartReadBesideAMarkTheLeaderCannotReadJudgesEachHead(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, verdictAppID)
+	open := h.reconciler.Open
+	h.reconciler.Open = func() (Writer, error) {
+		writer, err := open()
+		return marksPartlyUnread{writer, new([]cistore.MarksCursor), false}, err
+	}
+	h.github.setRepository(rowRepository, gitHubRepository, repositoryID)
+	recorded, unrecorded := head(93), head(94)
+	run := atHead(gitHubRepository, recorded.sha, checkRun(93, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z"))
+	h.post("check_run", webhookFor("check_run", run, recorded.number), "d93")
+	for _, pull := range []fakePull{recorded, unrecorded} {
+		h.seedHead(rowRepository, pull.number, pull.sha, "open", longAgo)
+	}
+
+	h.pass()
+
+	wantStartMissing(t, h, unrecorded.number)
+	wantStartCounts(t, startSummary(t, h), 2, 1, 0, true)
 }
 
 func TestAStartReadWhoseMarksReadFailedJudgesOnlyAHeadItsRowsSpellingFindsCarried(t *testing.T) {

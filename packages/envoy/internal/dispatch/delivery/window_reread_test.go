@@ -35,7 +35,7 @@ func TestWindowReconcileReadsAnUnreadPullRequestAgain(t *testing.T) {
 	h.ReadGitHub(8)
 	h.Pass()
 	unread, ok := h.GitHub.LatestCheckRun(seven)
-	if !ok || unread.Title != "Not judged: GitHub's review decision for #8" {
+	if !ok || unread.Title != "Not judged: whether #8 holds it; GitHub's review decision for #8" {
 		t.Fatalf("#7 before the successful read = %+v, want Not judged on #8's review decision", unread)
 	}
 
