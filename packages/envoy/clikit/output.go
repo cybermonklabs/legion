@@ -35,7 +35,7 @@ func ValidateFields(selection string, schema []string) error {
 		if slices.Contains(schema, field) {
 			continue
 		}
-		if strings.HasPrefix(field, "/") {
+		if strings.HasPrefix(field, "/") && strings.Count(field, "/") == 1 {
 			name, ok := decodePointerToken(field[1:])
 			if ok && slices.Contains(schema, name) {
 				continue
@@ -52,11 +52,8 @@ func ValidateFields(selection string, schema []string) error {
 func (o Output) Write(w io.Writer, kind Kind, body []byte, text string) error {
 	if o.Fields == "" {
 		if o.JSON {
-			var value any
-			if err := json.Unmarshal(body, &value); err != nil {
-				return err
-			}
-			return json.NewEncoder(w).Encode(value)
+			_, err := w.Write(body)
+			return err
 		}
 		_, err := io.WriteString(w, text)
 		return err
@@ -86,7 +83,9 @@ func (o Output) Write(w io.Writer, kind Kind, body []byte, text string) error {
 			value := fieldValue(row, field)
 			object[field] = value
 			if !o.JSON {
-				rendered.WriteString(field + ": ")
+				if len(selection) > 1 {
+					rendered.WriteString(field + ": ")
+				}
 				fmt.Fprintln(&rendered, fieldText(value))
 			}
 		}

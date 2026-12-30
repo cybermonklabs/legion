@@ -30,6 +30,7 @@ const environmentHelp = `Environment
   AGENT_SECRETS_SIGNIN_CLIENT_ID    Sign-in client identifier.
   AGENT_SECRETS_SIGNIN_CLIENT_SECRET_FILE  File containing the sign-in client secret.
   SLACK_POST_SECRET_NAME            Broker secret name for Slack posting.
+  NO_COLOR                          Disable color when set and nonempty.
 
 The Go command trades credentials itself. ENVOY_CREDENTIAL_COMMAND selected the
 credential command used by the shell script. HOSTNAME and TMPDIR were inputs to

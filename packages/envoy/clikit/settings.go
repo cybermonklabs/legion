@@ -64,6 +64,8 @@ func UserAgent(cmd *cobra.Command, version string) string {
 	name := cmd.Root().Name()
 	version = strings.Fields(version)[0]
 	agent := name + "/" + version
-	_ = cmd.HasParent()
+	if cmd.HasParent() {
+		agent += " (" + strings.TrimPrefix(cmd.CommandPath(), name+" ") + ")"
+	}
 	return agent
 }

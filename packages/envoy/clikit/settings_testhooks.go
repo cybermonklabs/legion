@@ -5,7 +5,9 @@ package clikit
 import "os"
 
 func checkParsing(parsed bool, name string) {
-	_, _ = parsed, name
+	if !parsed {
+		panic("clikit: read of " + name + " before argument parsing ended")
+	}
 }
 
 func markParsing() { _, _ = os.Stat("/dev/null/clikit-parsed") }

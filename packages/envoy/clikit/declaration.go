@@ -123,7 +123,7 @@ func validatePath(cmd *cobra.Command) error {
 	if cmd.Root().Name() == "cipher" && slices.Equal(path, []string{"ci", "run"}) {
 		return nil
 	}
-	if len(path) < 2 || len(path) > 3 {
+	if len(path) < 2 || len(path) > 3 || !slices.Contains(verbs, path[len(path)-1]) {
 		return fmt.Errorf("%s: want an entity and a verb, with an optional namespace", cmd.CommandPath())
 	}
 	for parent := cmd.Parent(); parent.HasParent(); parent = parent.Parent() {
@@ -142,7 +142,7 @@ func (d Declaration) validate(cmd *cobra.Command) error {
 	}
 	for _, section := range []struct{ name, text string }{
 		{"summary", cmd.Short}, {"usage", cmd.Use}, {"description", d.Description}, {"input", d.Input},
-		{"output", d.Output}, {"errors", d.Errors}, {"source", d.Source},
+		{"output", d.Output}, {"errors", d.Errors}, {"authority", d.Authority}, {"source", d.Source},
 	} {
 		if strings.TrimSpace(section.text) == "" {
 			return fmt.Errorf("%s: missing %s", cmd.CommandPath(), section.name)
