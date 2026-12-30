@@ -236,7 +236,6 @@ begin
   loop
     begin
       perform delivery_rank_lock_revisions(linked);
-      seeds := changed || delivery_rank_border_issues(switched);
       reached := delivery_rank_lock_set(linked, seeds);
       exit when reached <@ linked;
       raise sqlstate 'RO001';
