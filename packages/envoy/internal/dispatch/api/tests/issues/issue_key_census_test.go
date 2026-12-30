@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -195,8 +196,17 @@ func issueKeyPathCases(t *testing.T, tour *testserver.RouteTour) []issueKeyCase 
 			unborn := apitest.NextIssueKey(t, issues.tour.Database, projectOfKey(t, request.Path[param]))
 			request.Path = maps.Clone(request.Path)
 			request.Path[param] = unborn
-			request.As = issues.reachingCaller(t, request.As)
+			own := request.As
+			request.As = issues.reachingCaller(t, own)
 			issues.Run(t, issues.tour.Served, row, route, request, unborn)
+			if request.As.Token != own.Token {
+				bound, scoped := request, row
+				bound.As, scoped.status, scoped.code = own, http.StatusForbidden, "PROJECT_SCOPE"
+				if route.Scope == core.ScopeNoWriteForAPI {
+					scoped.status, scoped.code = http.StatusNotFound, "ISSUE_NOT_FOUND"
+				}
+				issues.Run(t, issues.tour.Served, scoped, route, bound, unborn)
+			}
 			if v1 == nil {
 				return
 			}
@@ -208,6 +218,10 @@ func issueKeyPathCases(t *testing.T, tour *testserver.RouteTour) []issueKeyCase 
 	}
 	for _, row := range pathRows {
 		cases = append(cases, issueKeyCase{name: row.Name(), rows: []string{row.Name()}, run: func(t *testing.T, issues *unbornIssues) {
+			if row.base != nil {
+				issues.RunOnBase(t, row)
+				return
+			}
 			route := issues.tour.MountedRoute(t, row.route)
 			unborn := apitest.NextIssueKey(t, issues.tour.Database, issues.tour.Project(t))
 			issues.Run(t, issues.tour.Served, row, route, row.setup(t, issues.tour, unborn), unborn)
@@ -263,16 +277,7 @@ func issueKeyBodyCases(t *testing.T, _ *testserver.RouteTour) []issueKeyCase {
 	}}}
 	for _, row := range issueKeyBodyRows() {
 		cases = append(cases, issueKeyCase{name: row.Name(), rows: []string{row.Name()}, run: func(t *testing.T, issues *unbornIssues) {
-			route := issues.tour.MountedRoute(t, row.route)
-			project, request := row.base(t, issues.tour, route)
-			if project == "" {
-				project = issues.tour.Project(t)
-			}
-			unborn := apitest.NextIssueKey(t, issues.tour.Database, project)
-			body := tourBodyMap(t, request.Body)
-			row.mutate(body, unborn)
-			request.Body = body
-			issues.Run(t, issues.tour.Served, row, route, request, unborn)
+			issues.RunOnBase(t, row)
 		}})
 	}
 	return cases
@@ -293,6 +298,29 @@ func (u *unbornIssues) reachingCaller(t *testing.T, caller testserver.TourCaller
 	twin.Token = caller.Token + "-person"
 	u.tour.BrokerSays(twin.Token, answer)
 	return twin
+}
+
+func (u *unbornIssues) RunOnBase(t *testing.T, row issueKeyRow) {
+	t.Helper()
+	route := u.tour.MountedRoute(t, row.route)
+	project, accepted := row.base(t, u.tour, route)
+	if project == "" {
+		project = u.tour.Project(t)
+	}
+	unborn := apitest.NextIssueKey(t, u.tour.Database, project)
+	request := accepted
+	if row.mutate == nil {
+		request.Path = maps.Clone(accepted.Path)
+		request.Path["key"] = unborn
+	} else {
+		body := tourBodyMap(t, accepted.Body)
+		row.mutate(body, unborn)
+		request.Body = body
+	}
+	u.Run(t, u.tour.Served, row, route, request, unborn)
+	if row.valid {
+		apitest.WantStatus(t, row.Name()+" naming an issue that exists", u.tour.Send(t, route, accepted, ""), http.StatusOK)
+	}
 }
 
 func (u *unbornIssues) Run(t *testing.T, served *api.ServerForTest, row issueKeyRow, route core.ApiRouteForTest, request testserver.TourRequest, unborn string) {
@@ -340,6 +368,7 @@ type issueKeyRow struct {
 	status   int
 	code     string
 	namesKey bool
+	valid    bool
 	setup    func(t *testing.T, tour *testserver.RouteTour, unborn string) testserver.TourRequest
 	base     func(t *testing.T, tour *testserver.RouteTour, route core.ApiRouteForTest) (string, testserver.TourRequest)
 	mutate   func(body map[string]any, unborn string)
@@ -531,13 +560,22 @@ func setting(fields map[string]any) func(map[string]any, string) {
 func setJSONPath(body map[string]any, path string, value any, unborn string) {
 	value = withKey(value, unborn)
 	parts := strings.Split(path, ".")
-	for _, part := range parts[:len(parts)-1] {
-		next, _ := body[part].(map[string]any)
-		if next == nil {
-			next = map[string]any{}
-			body[part] = next
+	for index := 0; index < len(parts)-1; index++ {
+		switch held := body[parts[index]].(type) {
+		case []any:
+			index++
+			at, err := strconv.Atoi(parts[index])
+			if err != nil {
+				panic(fmt.Sprintf("%s names no index of its list: %v", path, err))
+			}
+			body = held[at].(map[string]any)
+		case map[string]any:
+			body = held
+		default:
+			next := map[string]any{}
+			body[parts[index]] = next
+			body = next
 		}
-		body = next
 	}
 	body[parts[len(parts)-1]] = value
 }
@@ -577,6 +615,10 @@ func issueKeyBodyRows() []issueKeyRow {
 		issueKeyRefused("PATCH /api/v1/issues/{key}", "blocked_by", http.StatusBadRequest, "BLOCKED_BY_INPUT", fromStep("", pathIssueProject), issueKeyOnly(map[string]any{"blocked_by": []any{"$"}})),
 		issueKeyRefused("PATCH /api/v1/issues/{key}", "needs_add[]", http.StatusBadRequest, "BLOCKED_BY_INPUT", fromStep("", pathIssueProject), issueKeyOnly(map[string]any{"needs_add": []any{"$"}})),
 		issueKeyAnswered("PATCH /api/v1/issues/{key}", "needs_remove[]", http.StatusOK, "", fromStep("", pathIssueProject), issueKeyOnly(map[string]any{"needs_remove": []any{"$"}})),
+		issueKeyAnswered("PATCH /api/v1/issues/{key}", "folded_into", http.StatusForbidden, "STATUS_WRITE_NOT_PERMITTED", fromStep("", pathIssueProject), issueKeyOnly(map[string]any{
+			"status": "done", "folded_into": "$", "fold_reason": "The other issue holds this work.", "expected_sequence": 1,
+		})),
+		issueKeyRefused("PATCH /api/v1/issues/{key}", "folded_into", http.StatusBadRequest, "INVALID_ISSUE", foldTargetBase, setting(map[string]any{"folded_into": "$"})),
 		issueKeyRefused("POST /api/v1/issues/{key}/results", "check", http.StatusBadRequest, "UNKNOWN_CHECK", fromStep("", pathIssueProject), setting(map[string]any{"check": check})),
 		issueKeyRefused("POST /api/v1/issues/{key}/results/dry-run", "check", http.StatusBadRequest, "UNKNOWN_CHECK", fromStep("", pathIssueProject), setting(map[string]any{"check": check})),
 		issueKeyAnswered("POST /api/v1/issues/{key}/lenses", "on", http.StatusNotFound, "NOT_FOUND", fromStep("", pathIssueProject), setting(map[string]any{"on": "dispatch://$/spec"})),
@@ -589,6 +631,8 @@ func issueKeyBodyRows() []issueKeyRow {
 	rows = append(rows,
 		issueKeyRefused("POST /api/v1/projects/{key}/related", "exclude_issue", http.StatusBadRequest, "EXCLUDE_ISSUE_INPUT", fromStep("", pathProject), setting(map[string]any{"exclude_issue": "$"})),
 		issueKeyRefused("POST /api/v1/projects/{key}/related", "exclude_issues[]", http.StatusBadRequest, "EXCLUDE_ISSUE_INPUT", fromStep("", pathProject), setting(map[string]any{"exclude_issues": []any{"$"}})),
+		issueKeyRefused("PUT /api/v1/issues/{key}/plans/{id}", "tasks[].child_issue", http.StatusBadRequest, "PLAN_INPUT", taskPlanBase, issueKeyPlanTask("tasks", map[string]any{"child_issue": "$"})),
+		issueKeyRefused("PUT /api/v1/issues/{key}/plans/{id}", "tasks[].needs[]", http.StatusBadRequest, "PLAN_INPUT", taskPlanBase, issueKeyPlanTask("tasks", map[string]any{"needs": []any{"dispatch://$"}})),
 	)
 	now := time.Now().UTC().Format(time.RFC3339)
 	for route, through := range map[string]string{
@@ -645,6 +689,15 @@ func issueKeyAnswered(route, field string, status int, code string, base func(*t
 	return issueKeyRow{route: route, field: field, status: status, code: code, base: base, mutate: mutate}
 }
 
+func issueKeyValid(row issueKeyRow) issueKeyRow {
+	row.valid = true
+	return row
+}
+
+func issueKeyPlanTask(at string, fields map[string]any) func(map[string]any, string) {
+	return setting(map[string]any{at: []any{apitest.WithFields(map[string]any{"id": "check", "role": "tester", "merges": false}, fields)}})
+}
+
 var issueKeyBodyRowsByModule apitest.ModuleRows[[]issueKeyRow]
 
 func withVerification(base func(*testing.T, *testserver.RouteTour, core.ApiRouteForTest) (string, testserver.TourRequest)) func(*testing.T, *testserver.RouteTour, core.ApiRouteForTest) (string, testserver.TourRequest) {
@@ -657,6 +710,52 @@ func withVerification(base func(*testing.T, *testserver.RouteTour, core.ApiRoute
 }
 
 func noProject(testserver.TourRequest) string { return "" }
+
+func foldTargetBase(t *testing.T, tour *testserver.RouteTour, _ core.ApiRouteForTest) (string, testserver.TourRequest) {
+	t.Helper()
+	const architect = "ses-the-census-fold-architect"
+	project := tour.Project(t)
+	create := func(body map[string]any) string {
+		t.Helper()
+		created := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/issues", body, "alice")
+		if created.Code != http.StatusCreated {
+			t.Fatalf("create %v: %d %s", body, created.Code, created.Body.String())
+		}
+		issue := apitest.DecodeBody[apitest.TourIssue](t, created)
+		testserver.AwaitSettled(t, tour.Database, issue.Document)
+		return issue.Key
+	}
+	parent := create(map[string]any{"project": project, "title": "A parent that manages a child",
+		"spec": "# Spec\n\nA passage the fold reads.", "labels": []any{"legion"}})
+	child := create(map[string]any{"project": project, "title": "A child the census folds",
+		"spec": "# Spec\n\nA passage the fold reads.", "parent": parent})
+	published := tour.Send(t, tour.MountedRoute(t, "PUT /api/v1/issues/{key}/role-holders"), testserver.TourRequest{
+		Path: map[string]string{"key": parent}, As: testserver.OutageByItsDaemon(t, tour, project, nil).As,
+		Body: map[string]any{"holders": []any{map[string]any{"role": "architect", "session": architect}}},
+	}, "")
+	if published.Code != http.StatusOK {
+		t.Fatalf("publish %s's architect: %d %s", parent, published.Code, published.Body.String())
+	}
+	caller := testserver.NewBrokerCaller(t)
+	answer := apitest.LiveNamedToken(caller.Jkt)
+	answer.Session, answer.Projects = architect, []string{project}
+	token := "a-tour-fold-architect-token-" + child
+	tour.BrokerSays(token, answer)
+	return project, testserver.TourRequest{
+		Path: map[string]string{"key": child}, As: testserver.TourCaller{Token: token, Broker: caller},
+		Body: map[string]any{"status": "done", "folded_into": parent, "fold_reason": "The other issue holds this work.",
+			"expected_sequence": apitest.IssueLastSeq(t, tour.Database, child)},
+	}
+}
+
+func taskPlanBase(t *testing.T, tour *testserver.RouteTour, _ core.ApiRouteForTest) (string, testserver.TourRequest) {
+	t.Helper()
+	issue := tour.Issue(t)
+	project := projectOfKey(t, issue.Key)
+	request := testserver.OutageByItsDaemon(t, tour, project, map[string]any{"source": "default", "generation": 1})
+	request.Path = map[string]string{"key": issue.Key, "id": uuid.NewString()}
+	return project, request
+}
 
 func inboxBase(t *testing.T, tour *testserver.RouteTour, _ core.ApiRouteForTest) (string, testserver.TourRequest) {
 	t.Helper()
@@ -698,9 +797,6 @@ func premortemBase(t *testing.T, tour *testserver.RouteTour, route core.ApiRoute
 
 func issueKeyPathRows() []issueKeyRow {
 	person, agent := testserver.TourPerson("alice"), testserver.TourBearer("agent-token")
-	keyAnd := func(name, value string) func(string) map[string]string {
-		return func(unborn string) map[string]string { return map[string]string{"key": unborn, name: value} }
-	}
 	lens, check := "dispatch://lens/"+uuid.NewString(), "dispatch://lens/"+uuid.NewString()
 	node := func(route string, body map[string]any) issueKeyRow {
 		return issueKeyRow{route: route, field: "{id}", status: http.StatusNotFound, code: "NOT_FOUND", setup: func(t *testing.T, tour *testserver.RouteTour, unborn string) testserver.TourRequest {
@@ -711,34 +807,34 @@ func issueKeyPathRows() []issueKeyRow {
 		issueKeyPathRow("PATCH /api/v1/issues/{key}", http.StatusNotFound, "NOT_FOUND", issueKeyRequest(person, issueKeyPath, issueKeyFixedBody(map[string]any{"title": "A title for an issue not yet created"}))),
 		issueKeyPathRow("POST /api/v1/issues/{key}/comments", http.StatusNotFound, "NOT_FOUND", issueKeyRequest(person, issueKeyPath, issueKeyFixedBody(map[string]any{"body": "A remark on an issue not yet created."}))),
 		issueKeyPathRow("POST /api/v1/issues/{key}/asks", http.StatusNotFound, "NOT_FOUND", issueKeyRequest(person, issueKeyPath, issueKeyFixedBody(map[string]any{"question": "Which store do we use?"}))),
-		issueKeyPathRow("POST /api/v1/issues/{key}/handoffs/{phase}", http.StatusNotFound, "NOT_FOUND", issueKeyRequest(agent, keyAnd("phase", "test"),
+		issueKeyPathRow("POST /api/v1/issues/{key}/handoffs/{phase}", http.StatusNotFound, "NOT_FOUND", issueKeyRequest(agent, issueKeyPathAnd("phase", "test"),
 			issueKeyFixedBody(map[string]any{"body": `{"tested":"H1"}`, "actor": apitest.SessionActor()}))),
 		issueKeyPathRow("POST /api/v1/issues/{key}/messages", http.StatusNotFound, "NOT_FOUND", issueKeyRequest(person, issueKeyPath, issueKeyFixedBody(map[string]any{"body": "A note on an issue not yet created."}))),
 		issueKeyPathRow("PUT /api/v1/issues/{key}/role-holders", http.StatusNotFound, "ISSUE_NOT_FOUND", issueKeyRequest(agent, issueKeyPath, func(unborn string) any {
 			return map[string]any{"holders": []any{}, "actor": issueKeyDaemon(unborn)}
 		})),
 		issueKeyPathRow("PUT /api/v1/issues/{key}/design-gates", http.StatusNotFound, "ISSUE_NOT_FOUND", issueKeyRequest(person, issueKeyPath, issueKeyFixedBody(map[string]any{"gates": []any{}}))),
-		issueKeyPathRow("PUT /api/v1/issues/{key}/steps/{id}", http.StatusNotFound, "ISSUE_NOT_FOUND", issueKeyRequest(person, keyAnd("id", uuid.NewString()), issueKeyFixedBody(map[string]any{}))),
-		issueKeyPathRow("PUT /api/v1/issues/{key}/steps/{id}/rating", http.StatusNotFound, "ISSUE_NOT_FOUND", issueKeyRequest(agent, keyAnd("id", uuid.NewString()), func(unborn string) any {
+		issueKeyPathRow("PUT /api/v1/issues/{key}/steps/{id}", http.StatusNotFound, "ISSUE_NOT_FOUND", issueKeyRequest(person, issueKeyPathAnd("id", uuid.NewString()), issueKeyFixedBody(map[string]any{}))),
+		issueKeyPathRow("PUT /api/v1/issues/{key}/steps/{id}/rating", http.StatusNotFound, "ISSUE_NOT_FOUND", issueKeyRequest(agent, issueKeyPathAnd("id", uuid.NewString()), func(unborn string) any {
 			return map[string]any{"rating": 3, "rating_reason": "It held.", "actor": issueKeyDaemon(unborn)}
 		})),
-		issueKeyPathRow("PUT /api/v1/issues/{key}/steps/{id}/experiment", http.StatusNotFound, "ISSUE_NOT_FOUND", issueKeyRequest(agent, keyAnd("id", uuid.NewString()), func(unborn string) any {
+		issueKeyPathRow("PUT /api/v1/issues/{key}/steps/{id}/experiment", http.StatusNotFound, "ISSUE_NOT_FOUND", issueKeyRequest(agent, issueKeyPathAnd("id", uuid.NewString()), func(unborn string) any {
 			return map[string]any{"experiment": "e1", "variant": "v1", "actor": issueKeyDaemon(unborn)}
 		})),
-		issueKeyPathRow("PUT /api/v1/issues/{key}/plans/{id}", http.StatusNotFound, "ISSUE_NOT_FOUND", issueKeyRequest(agent, keyAnd("id", uuid.NewString()), func(unborn string) any {
+		issueKeyPathRow("PUT /api/v1/issues/{key}/plans/{id}", http.StatusNotFound, "ISSUE_NOT_FOUND", issueKeyRequest(agent, issueKeyPathAnd("id", uuid.NewString()), func(unborn string) any {
 			return map[string]any{"generation": 1, "source": "default", "tasks": []any{}, "actor": issueKeyDaemon(unborn)}
 		})),
 		issueKeyPathRow("POST /api/v1/issues/{key}/constraints", http.StatusNotFound, "NOT_FOUND", issueKeyRequest(person, issueKeyPath, issueKeyFixedBody(map[string]any{"standard": "A standard", "reference": "Its notes"}))),
 		issueKeyPathRow("POST /api/v1/issues/{key}/risks", http.StatusNotFound, "NOT_FOUND", issueKeyRequest(person, issueKeyPath, issueKeyFixedBody(map[string]any{
 			"lens": lens, "heading": "A failure.", "early_warning": "A sign.", "prevention": "A guard.", "prevented_by": check,
 		}))),
-		issueKeyPathRow("POST /api/v1/issues/{key}/nodes/{id}/pointers", http.StatusNotFound, "NOT_FOUND", issueKeyRequest(person, keyAnd("id", lens),
+		issueKeyPathRow("POST /api/v1/issues/{key}/nodes/{id}/pointers", http.StatusNotFound, "NOT_FOUND", issueKeyRequest(person, issueKeyPathAnd("id", lens),
 			issueKeyFixedBody(map[string]any{"kind": graphstore.TuplePreventedBy, "action": core.PointerAppendForTest, "to": check}))),
-		issueKeyPathRow("POST /api/v1/issues/{key}/nodes/{id}/findings", http.StatusNotFound, "NOT_FOUND", issueKeyRequest(person, keyAnd("id", lens),
+		issueKeyPathRow("POST /api/v1/issues/{key}/nodes/{id}/findings", http.StatusNotFound, "NOT_FOUND", issueKeyRequest(person, issueKeyPathAnd("id", lens),
 			issueKeyFixedBody(map[string]any{"text": "A finding on an issue not yet created."}))),
-		issueKeyPathRow("POST /api/v1/issues/{key}/nodes/{id}/state", http.StatusNotFound, "NOT_FOUND", issueKeyRequest(person, keyAnd("id", lens),
+		issueKeyPathRow("POST /api/v1/issues/{key}/nodes/{id}/state", http.StatusNotFound, "NOT_FOUND", issueKeyRequest(person, issueKeyPathAnd("id", lens),
 			issueKeyFixedBody(map[string]any{"state": graphstore.StateOvertaken}))),
-		issueKeyPathRow("POST /api/v1/issues/{key}/nodes/{id}/settle", http.StatusNotFound, "NOT_FOUND", issueKeyRequest(person, keyAnd("id", lens), issueKeyFixedBody(map[string]any{}))),
+		issueKeyPathRow("POST /api/v1/issues/{key}/nodes/{id}/settle", http.StatusNotFound, "NOT_FOUND", issueKeyRequest(person, issueKeyPathAnd("id", lens), issueKeyFixedBody(map[string]any{}))),
 		node("POST /api/v1/issues/{key}/nodes/{id}/findings", map[string]any{"text": "A finding under a node not yet created."}),
 		node("POST /api/v1/issues/{key}/nodes/{id}/pointers", map[string]any{"kind": graphstore.TuplePreventedBy, "action": core.PointerAppendForTest, "to": check}),
 		node("POST /api/v1/issues/{key}/nodes/{id}/state", map[string]any{"state": graphstore.StateOvertaken}),
@@ -748,11 +844,11 @@ func issueKeyPathRows() []issueKeyRow {
 		})),
 		issueKeyPathRow("POST /api/v1/issues/{key}/artifacts", http.StatusNotFound, "NOT_FOUND", issueKeyRequest(person, issueKeyPath,
 			issueKeyFixedBody(map[string]any{"name": "notes.md", "content": "A note on an issue not yet created."}))),
-		issueKeyPathRow("POST /api/v1/issues/{key}/artifacts/{slug}/edits", http.StatusNotFound, "ARTIFACT_NOT_FOUND", issueKeyRequest(person, keyAnd("slug", "spec"),
+		issueKeyPathRow("POST /api/v1/issues/{key}/artifacts/{slug}/edits", http.StatusNotFound, "ARTIFACT_NOT_FOUND", issueKeyRequest(person, issueKeyPathAnd("slug", "spec"),
 			issueKeyFixedBody(map[string]any{"ops": []map[string]any{{"op": "replace", "find": "A", "with": "B"}}}))),
-		issueKeyPathRow("POST /api/v1/issues/{key}/artifacts/{slug}/versions", http.StatusNotFound, "ARTIFACT_NOT_FOUND", issueKeyRequest(person, keyAnd("slug", "spec"),
+		issueKeyPathRow("POST /api/v1/issues/{key}/artifacts/{slug}/versions", http.StatusNotFound, "ARTIFACT_NOT_FOUND", issueKeyRequest(person, issueKeyPathAnd("slug", "spec"),
 			issueKeyFixedBody(map[string]any{"summary": "A version of a document of an issue not yet created."}))),
-		issueKeyPathRow("POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert", http.StatusNotFound, "ARTIFACT_NOT_FOUND", issueKeyRequest(person, keyAnd("slug", "premortem"),
+		issueKeyPathRow("POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert", http.StatusNotFound, "ARTIFACT_NOT_FOUND", issueKeyRequest(person, issueKeyPathAnd("slug", "premortem"),
 			issueKeyFixedBody(map[string]any{"prevented_by": []any{}, "dry_run": true}))),
 		issueKeyPathRow("POST /api/v1/issues/{key}/claim", http.StatusNotFound, "NOT_FOUND", issueKeyRequest(agent, issueKeyPath, issueKeyFixedBody(map[string]any{"actor": apitest.SessionActor()}))),
 		issueKeyPathRow("DELETE /api/v1/issues/{key}/claim", http.StatusNotFound, "NOT_FOUND", issueKeyRequest(agent, issueKeyPath, issueKeyFixedBody(map[string]any{"actor": apitest.SessionActor()}))),
@@ -766,10 +862,10 @@ func issueKeyPathRows() []issueKeyRow {
 			tour.Listener.Mu.Lock()
 			tour.Listener.Interests["watcher"] = []string{"notifications.dispatch.issue." + unborn + ".>"}
 			tour.Listener.Mu.Unlock()
-			return testserver.TourRequest{Path: keyAnd("session_id", "watcher")(unborn), As: person}
+			return testserver.TourRequest{Path: issueKeyPathAnd("session_id", "watcher")(unborn), As: person}
 		}),
 		issueKeyPathRow("DELETE /api/v1/issues/{key}/subscribers/{session_id}", http.StatusNotFound, "SUBSCRIBER_NOT_FOUND",
-			issueKeyRequest(person, keyAnd("session_id", "unlisted"), issueKeyFixedBody(nil))),
+			issueKeyRequest(person, issueKeyPathAnd("session_id", "unlisted"), issueKeyFixedBody(nil))),
 	}, issueKeyPathRowsByModule.Values()...)
 }
 
@@ -780,6 +876,10 @@ func issueKeyRequest(as testserver.TourCaller, path func(unborn string) map[stri
 }
 
 func issueKeyPath(unborn string) map[string]string { return map[string]string{"key": unborn} }
+
+func issueKeyPathAnd(name, value string) func(string) map[string]string {
+	return func(unborn string) map[string]string { return map[string]string{"key": unborn, name: value} }
+}
 
 func issueKeyFixedBody(body any) func(string) any { return func(string) any { return body } }
 
@@ -882,9 +982,7 @@ func openKeyWindow(t *testing.T, key string, writes []string, served *api.Server
 	}
 	// A request that checks for near copies drains the search items queue first, so an item that an
 	// earlier case queued would count as a write of this one.
-	if err := api.ServerDrainSearchItemsBeforeSearchForTest(served, t.Context()); err != nil {
-		t.Fatalf("drain the search items queue before the window opens: %v", err)
-	}
+	apitest.DrainSearchItems(t, t.Context(), window.database)
 	window.hold = apitest.HoldKeyOwner(t, window.database, key)
 	if queued := window.drain(t); queued != "" {
 		t.Fatalf("before the window opened, %s", queued)

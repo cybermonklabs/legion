@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -44,6 +43,7 @@ type settlementReconciliation struct {
 	opened           map[string]string
 	openings         map[string]*asks.Event
 	sources          askBlockSources
+	askAuthors       map[string]model.Actor
 }
 
 type settlementEvent struct {
@@ -303,11 +303,6 @@ func (r *settlementReconciliation) repairLive(live *pmdoc.Node) bool {
 	return changed
 }
 
-func (r *settlementReconciliation) writeLive(doc *crdt.Doc, origin any) error {
-	_, err := rewriteLive(doc, origin, r.repairLive)
-	return err
-}
-
 func (r *settlementReconciliation) nameVersion(
 	ctx context.Context,
 	tx pgx.Tx,
@@ -372,6 +367,19 @@ func (s *Service) reconcileAskBlocks(
 	credit settlementVersionCredit,
 	issueClosed bool,
 ) (settlementReconciliation, error) {
+	return s.reconcileAskBlocksWith(ctx, tx, artifactID, owner, tree, credit, issueClosed, copiedAskSources, owedCopiesOf)
+}
+
+func (s *Service) reconcileIssueCloseBlocks(ctx context.Context, tx pgx.Tx, artifactID string, owner artifactOwner, tree *pmdoc.Node, credit settlementVersionCredit) (settlementReconciliation, error) {
+	if owner.IssueKey == nil {
+		return settlementReconciliation{}, fmt.Errorf("prepare close blocks of %s: the document has no issue owner", artifactID)
+	}
+	return s.reconcileAskBlocksWith(ctx, tx, artifactID, owner, tree, credit, false, readCopiedAskSources, oweIssueCopies)
+}
+
+type oweCopySources func(context.Context, pgx.Tx, *blockWriteReads, ...documentAsks) ([]string, error)
+
+func (s *Service) reconcileAskBlocksWith(ctx context.Context, tx pgx.Tx, artifactID string, owner artifactOwner, tree *pmdoc.Node, credit settlementVersionCredit, issueClosed bool, readCopies copySourcesRead, oweCopies oweCopySources) (settlementReconciliation, error) {
 	blocks, invalidBlocks, err := collectAskBlocksForSettlement(tree)
 	if err != nil {
 		return settlementReconciliation{}, err
@@ -390,7 +398,7 @@ func (s *Service) reconcileAskBlocks(
 	if err != nil {
 		return settlementReconciliation{}, err
 	}
-	read, err := blockAsksOf(ctx, tx, artifactID, rows, &owner, blocks, copiedAskSources)
+	read, err := blockAsksOf(ctx, tx, artifactID, rows, &owner, blocks, readCopies)
 	if err != nil {
 		return settlementReconciliation{}, err
 	}
@@ -410,8 +418,7 @@ func (s *Service) reconcileAskBlocks(
 	if err != nil {
 		return settlementReconciliation{}, err
 	}
-	reconciled := settlementReconciliation{sources: credit.askSources}
-	var unindexed map[string]model.Actor
+	reconciled := settlementReconciliation{sources: credit.askSources, askAuthors: map[string]model.Actor{}}
 	for _, invalid := range invalidBlocks {
 		reason := invalid.reason.Error()
 		ask, indexed := rows[invalid.id]
@@ -467,14 +474,11 @@ func (s *Service) reconcileAskBlocks(
 			if !known {
 				continue
 			}
+			if author, stored := credit.askSources.recorded[block.id]; !stored || !author.SameAs(blockActor) {
+				reconciled.askAuthors[block.id] = blockActor
+			}
 			if issueClosed || owner.Retired {
 				reconciled.repair(block.node, block.id, unindexedAskWrite)
-				if _, stored := credit.askSources.recorded[block.id]; !stored {
-					if unindexed == nil {
-						unindexed = make(map[string]model.Actor)
-					}
-					unindexed[block.id] = blockActor
-				}
 				continue
 			}
 			opened := asks.New{
@@ -549,8 +553,10 @@ func (s *Service) reconcileAskBlocks(
 			reconciled.repairAsk(block.node, block.id, askReadableWrite(kept, ""), &repaired)
 		}
 	}
-	if err := recordAskAuthors(ctx, tx, artifactID, unindexed); err != nil {
-		return settlementReconciliation{}, err
+	if issueClosed || owner.Retired {
+		if err := recordChosenAskAuthors(ctx, tx, artifactID, reconciled.askAuthors); err != nil {
+			return settlementReconciliation{}, err
+		}
 	}
 
 	for _, ask := range rows {
@@ -560,7 +566,7 @@ func (s *Service) reconcileAskBlocks(
 		}
 		reconciled.retracted = append(reconciled.retracted, ask)
 	}
-	reconciled.owedCopies, err = owedCopiesOf(ctx, tx, nil, documentAsks{
+	reconciled.owedCopies, err = oweCopies(ctx, tx, nil, documentAsks{
 		artifactID: artifactID, owner: owner, asks: reconciled.retracted,
 	})
 	if err != nil {

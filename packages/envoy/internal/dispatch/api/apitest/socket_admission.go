@@ -68,6 +68,18 @@ func (c *StatementCounter) Count(since int, text, first string) int {
 	return count
 }
 
+func (c *StatementCounter) Containing(since int, text string) int {
+	c.Mu.Lock()
+	defer c.Mu.Unlock()
+	count := 0
+	for _, statement := range c.Sent[since:] {
+		if strings.Contains(statement.Sql, text) {
+			count++
+		}
+	}
+	return count
+}
+
 func (c *StatementCounter) CountResolves(since int) int {
 	c.Mu.Lock()
 	defer c.Mu.Unlock()

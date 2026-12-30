@@ -25,6 +25,7 @@ import (
 // GitHub, and the IDs are then recorded on the launch. A conflicting identity is refused with its
 // reason, and only an identity nobody can read is left pending for retry.
 func TestAReportConfirmsTheIdentityItsLaunchDidNotRecord(t *testing.T) {
+	t.Parallel()
 	const renamedRepo, otherPullNumber, missingPullNumber = "acme/widgets-renamed", apitest.SettlementPull + 1, apitest.SettlementPull + 29
 	repositoryID, pullID := apitest.TestPullIDs(apitest.SettlementRepo, apitest.SettlementPull)
 	otherRepositoryID := repositoryID + 1

@@ -308,7 +308,7 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 	}, apitest.RowsFor(&contentWriteProbesByModule, f)...)
 
 	table := map[string]bool{}
-	for _, route := range api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooksEnabled: true}}))) {
+	for _, route := range api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}}))) {
 		table[route.Method+" "+route.Pattern] = true
 	}
 	declared, undeclared := testserver.DeclaredContentWriteRoutes(), undeclaredDocumentRoutes()

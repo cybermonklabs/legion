@@ -5,6 +5,8 @@ package testserver
 import "github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 
 var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDrive{
+	"GET /api/v1/projects/{key}/legion/fence": {Target: "/api/v1/projects/$project/legion/fence",
+		Statement: apitest.StatementOf(`\bselect\s+epoch,\s*raised_at,\s*raised_by\s+from\s+legion_fences\s+where\s+project_key\s*=\s*\$1\b`)},
 	"GET /api/v2/legion/admission-blocks": {Target: "/api/v2/legion/admission-blocks",
 		Statement: apitest.StatementOf(`\bfrom\s+legion_settings\s+s\s+left\s+join\s+legion_current\b`)},
 	apitest.OutsideTaskGrantsReadRow: {
@@ -65,6 +67,7 @@ var _ = readDriveCopies.Add("readDriveCopies", map[string]driveCopy{
 	"GET /api/v2/issues/{key}/steps":                 {From: "GET /api/v1/issues/{key}/steps"},
 	"GET /api/v2/projects/{key}/legion/board":        {From: "GET /api/v1/projects/{key}/legion/board"},
 	"GET /api/v2/projects/{key}/legion/daemon":       {From: "GET /api/v1/projects/{key}/legion/daemon"},
+	"GET /api/v2/projects/{key}/legion/fence":        {From: "GET /api/v1/projects/{key}/legion/fence"},
 	"GET /api/v2/projects/{key}/legion/observations": {From: "GET /api/v1/projects/{key}/legion/observations"},
 	"GET /api/v2/projects/{key}/plans":               {From: "GET /api/v1/projects/{key}/plans"},
 	"GET /api/v2/issues/{key}/step-tasks":            {From: "GET /api/v1/issues/{key}/steps", Target: "/api/v2/issues/$issue/step-tasks"},
