@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
@@ -51,6 +52,8 @@ func TestSearchFailedTellsATimeoutFromACallerThatLeft(t *testing.T) {
 	live := context.Background()
 	ended, cancel := context.WithCancel(live)
 	cancel()
+	pastDeadline, release := context.WithDeadline(live, time.Now().Add(-time.Second))
+	defer release()
 	canceled := sqlstateSiteError(pgerrcode.QueryCanceled)
 	outOfTime := fmt.Errorf("read exact-number sources: %w", core.ErrSearchOutOfTimeForTest)
 	for _, tt := range []struct {
@@ -61,6 +64,7 @@ func TestSearchFailedTellsATimeoutFromACallerThatLeft(t *testing.T) {
 	}{
 		{"statement timeout", live, canceled, core.ErrSearchTimedOutForTest},
 		{"query canceled after caller left", ended, canceled, context.Canceled},
+		{"statement timeout past the caller's own deadline", pastDeadline, canceled, core.ErrSearchTimedOutForTest},
 		{"out of time between statements", live, outOfTime, core.ErrSearchTimedOutForTest},
 		{"out of time after caller left", ended, outOfTime, context.Canceled},
 		{"context error", ended, context.Canceled, nil},

@@ -741,13 +741,20 @@ func SearchEndedAt(err error, bound time.Duration) error {
 }
 
 func SearchFailed(ctx context.Context, err error) error {
-	switch {
-	case !SearchStatementEnded(err):
-		return err
-	case ctx.Err() != nil:
+	ended := store.ReadCancellation(ctx, err)
+	if errors.Is(err, errSearchOutOfTime) {
+		ended = store.TimedOut
+		if ctx.Err() != nil {
+			ended = store.CallerLeft
+		}
+	}
+	switch ended {
+	case store.TimedOut:
+		return fmt.Errorf("dispatch search: %w: %w", ErrSearchTimedOut, err)
+	case store.CallerLeft:
 		return fmt.Errorf("dispatch search: %w: %w", ctx.Err(), err)
 	default:
-		return fmt.Errorf("dispatch search: %w: %w", ErrSearchTimedOut, err)
+		return err
 	}
 }
 
