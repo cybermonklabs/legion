@@ -12,7 +12,7 @@ import (
 func testSeedStart(t *testing.T, tc *testCampaign) (string, []string) {
 	t.Helper()
 	seed := writeRestoreTestSeedParts(t, []byte("a seed's dump"))
-	start := dropFlags(testDryRunStart(tc.start), "-dump-bucket", "-dump-prefix", "-dump-snapshot")
+	start := dropFlags(testDryRunStart(tc.start), "-dump-bucket", "-dump-prefix", "-dump-snapshot", "-public-projects")
 	start = withCampaignArgs(t, start, "-up-args", "--github-fake", "sample", "--github-fake-image", "example.invalid/github-fake"+testDigest,
 		"--github-fake-graphql-costs", testGraphQLCosts(t))
 	start = withCampaignArgs(t, start, "-replay-args", "--merges-per-day", "1450")
@@ -126,7 +126,7 @@ func TestCampaignRefusesTheSeedOutsideTheDryRun(t *testing.T) {
 		names string
 	}{
 		{"the counted campaign", func(tc *testCampaign, seedStart []string) []string {
-			return append(dropFlags(tc.start, "-dump-bucket", "-dump-prefix", "-dump-snapshot"), seedStart[len(seedStart)-4:]...)
+			return append(dropFlags(tc.start, "-dump-bucket", "-dump-prefix", "-dump-snapshot", "-public-projects"), seedStart[len(seedStart)-4:]...)
 		}, "-dry-run"},
 		{"a dump's bucket beside it", func(tc *testCampaign, seedStart []string) []string {
 			return append(seedStart, "-dump-bucket", "example-dumps", "-dump-prefix", "dumps/2026-12-20T06:00:00Z/", "-dump-snapshot", "2026-12-20T06:00:00Z")
