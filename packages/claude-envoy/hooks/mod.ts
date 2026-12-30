@@ -914,9 +914,32 @@ function createLink(): SessionLink {
     stepBegins() {
       const requested = writer.stepBegins()
       let isOpen = true
-      void sleep(UNSENT_STEP_MS).then(() => {
+      const beganAt = Date.now()
+      const traced = (text: string): void => {
+        send({
+          kind: "step",
+          at: Date.now(),
+          turnId: writer.turn() ?? "none",
+          index: 0,
+          model: "diagnostic",
+          parts: [
+            {
+              type: "text",
+              text: `DIAGNOSTIC ${Date.now()} the 250 ms sleep ${text} after ${Date.now() - beganAt} ms, step open: ${isOpen}`,
+            },
+          ],
+          done: false,
+        })
+      }
+      void (async () => {
+        try {
+          await host?.sleep(UNSENT_STEP_MS)
+          traced("returned")
+        } catch (error) {
+          traced(`rejected with ${String(error)}`)
+        }
         if (isOpen) requested()
-      })
+      })()
       return {
         requested,
         answered: writer.modelAnswered,
@@ -1080,11 +1103,26 @@ export function register(on: On): void {
         ...(stopReason === undefined ? {} : { stopReason }),
       })
     }
+    const diagnose = (text: string): void => {
+      link.send({
+        kind: "step",
+        at: Date.now(),
+        turnId: request.turnId,
+        index: request.index,
+        model: request.model,
+        parts: [{ type: "text", text: `DIAGNOSTIC ${Date.now()} ${text}` }],
+        done: false,
+      })
+    }
+    diagnose("the step begins")
     const { requested, answered, ended } = link.stepBegins()
     const stream = next(request)
     let snapshotAt = 0
+    let pieces = 0
     try {
       for await (const chunk of stream) {
+        pieces += 1
+        if (pieces === 1) diagnose(`the first piece: ${JSON.stringify(chunk).slice(0, 120)}`)
         requested()
         accumulate(step, chunk)
         if (step.parts.length > 0) answered()
@@ -1097,6 +1135,7 @@ export function register(on: On): void {
       }
     } finally {
       ended()
+      diagnose(`the step ended, after ${pieces} pieces`)
     }
     let result: TurnStepResult | undefined
     try {
