@@ -98,6 +98,12 @@ describe("transcriptReader", () => {
     })
     expect(events.find((event) => event.kind === "tool-item")).toEqual({
       at: Date.parse("2026-11-13T23:59:18.724Z"),
+      call: {
+        arguments: JSON.stringify({ cmd: "echo step", workdir: "/work" }),
+        failed: false,
+        name: "exec_command",
+        output: "step\n",
+      },
       callId: "call_20",
       endedAt: 1_794_614_358_724,
       exitCode: 0,
@@ -545,6 +551,50 @@ describe("transcriptReader", () => {
       },
     ])
     expect(transcriptEvents(item({ type: "SubAgentActivity", kind: "started" }))).toEqual([])
+  })
+
+  test("the patch text of a recorded file change keeps every added line, the empty ones too, and takes off only the newline that ends the last line", () => {
+    const patch = (changes: object): string | undefined => {
+      const [event] = transcriptEvents(
+        JSON.stringify({
+          timestamp: "2026-12-28T21:28:18.919Z",
+          type: "event_msg",
+          payload: {
+            type: "item_completed",
+            item: {
+              changes,
+              id: "exec-1",
+              status: "completed",
+              stderr: "",
+              stdout: "",
+              type: "FileChange",
+            },
+          },
+        }),
+      )
+      return event?.kind === "tool-item" ? event.call?.arguments : undefined
+    }
+    const framed = (...lines: string[]): string =>
+      ["*** Begin Patch", ...lines, "*** End Patch", ""].join("\n")
+    const added = (content: string): string | undefined =>
+      patch({ "/w/f.txt": { content, type: "add" } })
+    const add = "*** Add File: /w/f.txt"
+
+    expect(added("")).toBe(framed(add))
+    expect(added("\n")).toBe(framed(add, "+"))
+    expect(added("a")).toBe(framed(add, "+a"))
+    expect(added("a\n")).toBe(framed(add, "+a"))
+    expect(added("a\n\n")).toBe(framed(add, "+a", "+"))
+    expect(patch({ "/w/f.txt": { content: "a\n\n", type: "delete" } })).toBe(
+      framed("*** Delete File: /w/f.txt"),
+    )
+    const update = (unified_diff: string): string | undefined =>
+      patch({ "/w/f.txt": { type: "update", unified_diff } })
+    expect(update("@@ -1 +1,2 @@\n a\n+\n")).toBe(
+      framed("*** Update File: /w/f.txt", "@@ -1 +1,2 @@", " a", "+"),
+    )
+    expect(update("\n")).toBe(framed("*** Update File: /w/f.txt", ""))
+    expect(update("")).toBe(framed("*** Update File: /w/f.txt"))
   })
 })
 

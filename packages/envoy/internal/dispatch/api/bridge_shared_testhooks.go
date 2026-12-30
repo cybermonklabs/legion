@@ -293,6 +293,8 @@ func HeadStatesRepoForTest(v *headStates) string { return v.repo }
 
 func HeadStatesStatesForTest(v *headStates) *[]checkStateAt { return &v.states }
 
+var HeldV2AnswersForTest = &heldV2Answers
+
 var HoldListedProjectForTest = holdListedProject
 
 var HoldsForForTest = holdsFor
@@ -635,6 +637,8 @@ var RouteLayerTableForTest = routeLayerTable
 
 var RouteMountedAtForTest = routeMountedAt
 
+var RoutePolicyReportForTest = &routePolicyReport
+
 var RunMaintenanceSweepOnForTest = runMaintenanceSweepOn
 
 type RunReportReturnInputForTest = runReportReturnInput
@@ -870,6 +874,8 @@ var ServerReadEventsAfterIDForTest = (*server).readEventsAfterID
 var ServerReadGoingStreamForTest = (*server).readGoingStream
 
 var ServerReadIssueChecksForTest = (*server).readIssueChecks
+
+var AnswerCompatibilityCurrencyForTest = answerCompatibilityCurrency
 
 var ServerReadIssueWorkflowForTest = (*server).readIssueWorkflow
 
