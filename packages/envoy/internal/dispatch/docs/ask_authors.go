@@ -276,34 +276,6 @@ func recordStampedAskAuthors(ctx context.Context, tx pgx.Tx, room string, stampe
 	return recordAskAuthors(ctx, tx, room, authors)
 }
 
-func stampedAskAuthorsOfRead(stamped []stampedAsk, read, live *pmdoc.Node, author model.Actor) map[string]model.Actor {
-	if len(stamped) == 0 {
-		return nil
-	}
-	minted := make(map[string]struct{}, len(stamped))
-	for _, ask := range stamped {
-		minted[ask.minted] = struct{}{}
-	}
-	authors := make(map[string]model.Actor, len(stamped))
-	pmdoc.Walk(live, func(block *pmdoc.Node) bool {
-		if _, held := minted[block.ID()]; held && equalBlocks(read, block) >= equalBlocks(live, block) {
-			authors[block.ID()] = author
-		}
-		return true
-	})
-	return authors
-}
-
-func equalBlocks(tree, block *pmdoc.Node) (equal int) {
-	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if node.Equal(block) {
-			equal++
-		}
-		return true
-	})
-	return equal
-}
-
 func transactionRecordedAskAuthors(ctx context.Context, tx pgx.Tx, room string) (map[string]model.Actor, error) {
 	recorded, err := readRecordedAskAuthors(ctx, tx, room)
 	if err != nil {

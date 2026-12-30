@@ -47,7 +47,6 @@ type settlement struct {
 	offsets        []pmdoc.BlockOffset
 	renderErr      error
 	credit         settlementVersionCredit
-	typist         model.Actor
 	slots          []*suppressSlot
 	updates        [][]byte
 	stamp          []byte
@@ -404,7 +403,7 @@ func (st *settlement) commitStamp(ctx context.Context) (settleStep, settleOutcom
 	if err := recordStampedAskAuthors(ctx, tx, room, st.renamed, st.carried); err != nil {
 		return settleDone, st.abandon(err)
 	}
-	if err := recordAskAuthors(ctx, tx, room, stampedAskAuthorsOfRead(st.renamed, st.read, st.reconciled, st.typist)); err != nil {
+	if err := recordAskAuthors(ctx, tx, room, st.reconciliation.askAuthors); err != nil {
 		return settleDone, st.abandon(err)
 	}
 	if err := st.ledger.writes.Send(ctx); err != nil {

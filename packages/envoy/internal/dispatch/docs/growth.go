@@ -240,9 +240,9 @@ func (s *Service) transactWithinItemLimit(ctx context.Context, doc *crdt.Doc, wr
 		if _, err := doc.Speculate(doc.ClientID(), nil, write, crdt.WithEncodeStructCount(func(count int) { items = count })); err != nil {
 			return err
 		}
-		if items > s.maxPendingItems {
+		if items > s.roomItemLimit {
 			return fmt.Errorf("%w: the server's own write would leave its live state at %d items, past the %d ygo decodes in one update",
-				ErrDocumentTooLarge, items, s.maxPendingItems)
+				ErrDocumentTooLarge, items, s.roomItemLimit)
 		}
 		if s.afterSettleItemsCounted != nil {
 			s.afterSettleItemsCounted()

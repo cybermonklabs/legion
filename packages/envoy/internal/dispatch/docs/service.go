@@ -159,6 +159,7 @@ type Service struct {
 	eventHorizon                *events.Horizon
 	objectPassFinished          atomic.Int64
 	maxPendingItems             int
+	roomItemLimit               int
 	afterEditNoticeIDs          func(ids []string)
 	afterEditNoticeRead         func(artifactID string)
 	rooms                       sync.Map
@@ -652,6 +653,7 @@ func New(deps Deps) *Service {
 		roomCap:           roomCap,
 		connectionCap:     connectionCap,
 		maxPendingItems:   maxUpdateItems,
+		roomItemLimit:     maxUpdateItems,
 		logger:            deps.Logger,
 		safeDeleteHooks:   deps.SafeDeleteHooks,
 		storeDelivery:     cmp.Or(deps.StoreDeliveryLimit, documentStoreDeliveryLimit),

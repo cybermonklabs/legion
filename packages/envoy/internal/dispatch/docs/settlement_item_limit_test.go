@@ -120,7 +120,7 @@ func newLimitedDocument(t *testing.T, limit int, stored, typed string, room int)
 	document := createDocument(t, database, stored)
 	logs, logger := testLogger(slog.LevelWarn)
 	service := newTestServiceOnTo(t, database, logger)
-	service.settle, service.maxPendingItems = time.Hour, limit
+	service.settle, service.roomItemLimit = time.Hour, limit
 	seedServiceText(t, service, document, stored)
 	if err := service.Evict(t.Context(), document); err != nil {
 		t.Fatal(err)
@@ -136,11 +136,7 @@ func newLimitedDocument(t *testing.T, limit int, stored, typed string, room int)
 		if err != nil {
 			return err
 		}
-		for _, block := range tree.Children {
-			if block.ID() == "malformed" {
-				block.Children[1].Children[0].Children[0].Children = nil
-			}
-		}
+		emptyMalformedOption(tree)
 		return pmdoc.Update(transaction, fragment, appendUnidentifiedBlocks(t, typed)(tree))
 	})
 	filler := limit - room - loadDocument(t, NewPgVersioned(database), document).Doc.StructCount()
@@ -149,6 +145,14 @@ func newLimitedDocument(t *testing.T, limit int, stored, typed string, room int)
 		return nil
 	})
 	return limitedDocument{t: t, service: service, database: database, logs: logs, id: document, typed: typed, limit: limit}
+}
+
+func emptyMalformedOption(tree *pmdoc.Node) {
+	for _, block := range tree.Children {
+		if block.ID() == "malformed" {
+			block.Children[1].Children[0].Children[0].Children = nil
+		}
+	}
 }
 
 func (full limitedDocument) requireOwed(want bool, when string) {

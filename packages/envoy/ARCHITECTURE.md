@@ -260,7 +260,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A settlement and `backfill-block-ids` count the items a document would hold before they write into its open room, at every size, because no reader loads a document past the items that ygo decodes in one update.
   Where the write does not fit, or an edit lands after each of a few counts, they write nothing: a settlement stays owed, and the backfill names the document and exits 1.
-  A settlement whose block ids are in the room already, and whose repairs then do not fit, stores the ids alone, each new question's author with them, because failing the room would close the document for everyone in it.
+  A settlement whose block ids are in the room already, and whose repairs then do not fit, stores the ids alone, and with them the author it chose for each question it would have opened, because failing the room would close the document for everyone in it.
 
 - A setting is a row in its `cmd/dispatch/settings_<feature>.go`, never an `os.Getenv`: the configuration reference is generated from that table.
 

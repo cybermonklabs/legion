@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"runtime"
 	"slices"
 	"strings"
@@ -713,91 +712,102 @@ func settleTheDocumentsAsk(t *testing.T, service *Service, artifactID string, ch
 	}
 }
 
-func TestASettlementThatStoresItsBlockIDsAloneKeepsTheAuthorOfANewQuestion(t *testing.T) {
+func TestASettlementLeavesANewQuestionItsAuthorWhereItsRepairsAreRefused(t *testing.T) {
 	t.Parallel()
-	const (
-		question  = "Which region goes first?"
-		later     = "Which region goes last?"
-		opening   = ":::ask{urgency=\"med\" multiple=\"false\"}\n"
-		malformed = "\n:::ask{#malformed urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Ship: Release it\n- Hold: Wait\n:::\n"
-	)
+	const question, later = "Which region goes first?", "Which region goes last?"
+	asking := func(question string) string {
+		return ":::ask{urgency=\"med\" multiple=\"false\"}\n" + question + "\n:::\n"
+	}
 	bob, alice := model.Actor{Kind: "user", ID: "bob"}, model.Actor{Kind: "user", ID: "alice"}
 	for _, test := range []struct {
-		name       string
-		edits      int
-		withoutIDs int
-		arm        func(service *Service, edit func())
+		name      string
+		state     pmdoc.AskState
+		closed    bool
+		full      bool
+		lateEdits int
 	}{
-		{"an edit lands after each count of its repair", itemCountAttempts, 2, func(service *Service, edit func()) {
-			counts := 0
-			service.afterSettleItemsCounted = func() {
-				if counts++; counts > 1 && counts <= 1+itemCountAttempts {
-					edit()
-				}
-			}
-		}},
-		{"an edit overtakes the settlement", 1, 0, func(service *Service, edit func()) {
-			overtake := sync.OnceFunc(edit)
-			service.afterSettleRead = func(string) { overtake() }
-		}},
+		{name: "the repairs fit"},
+		{name: "the repairs do not fit", full: true},
+		{name: "an edit lands after each count of the repairs", lateEdits: itemCountAttempts},
+		{name: "the repairs fit and change the question", state: "resolved"},
+		{name: "the repairs do not fit and change the question", state: "resolved", full: true},
+		{name: "an edit lands after each count of the repairs, which change the question", state: "resolved", lateEdits: itemCountAttempts},
+		{name: "the repairs fit on a closed issue", closed: true},
+		{name: "the repairs do not fit on a closed issue", closed: true, full: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			service, artifactID := newTestService(t)
 			service.settle = time.Hour
 			seedServiceText(t, service, artifactID, "Kept.\n")
-			settleCurrentGeneration(t, service, artifactID)
+			settleNow(service, artifactID)
 			editAsBrowserPeer(t, service, artifactID, 1, bob, func(tree *pmdoc.Node) *pmdoc.Node {
-				broken := appendBlocks(t, malformed)(&pmdoc.Node{Type: "doc"}).Children[0]
-				broken.Children[1].Children[0].Children[0].Children = nil
-				tree.Children = append(tree.Children, broken)
-				return appendUnidentifiedBlocks(t, opening+question+"\n:::\n")(tree)
-			})
-			waitForLandedAppends(t, service, artifactID)
-			versions := latestVersionNumber(t, service, artifactID)
-			edits := 0
-			test.arm(service, func() {
-				edits++
-				typed := appendBlocks(t, fmt.Sprintf("Alice's line %d.\n", edits))
-				if edits == 1 {
-					typed = appendUnidentifiedBlocks(t, opening+later+"\n:::\n")
+				tree = appendUnidentifiedBlocks(t, asking(question))(appendBlocks(t, limitedAsk)(tree))
+				emptyMalformedOption(tree)
+				if test.state != "" {
+					pmdoc.AskOf(tree.Children[len(tree.Children)-1]).SetState(test.state)
 				}
-				service.addConnection(artifactID, 2, alice)
-				editAsPeer(t, service, artifactID, typed)
-				service.removeConnection(artifactID, 2)
+				return tree
 			})
-
-			settleCurrentGeneration(t, service, artifactID)
 			waitForLandedAppends(t, service, artifactID)
-			if edits != test.edits {
-				t.Fatalf("alice edited %d times during the settlement, want %d", edits, test.edits)
+			edits := 0
+			nextOfAlice := func() func(*pmdoc.Node) *pmdoc.Node {
+				edits++
+				if edits == 1 {
+					return appendUnidentifiedBlocks(t, asking(later))
+				}
+				return appendBlocks(t, fmt.Sprintf("Alice's line %d.\n", edits))
 			}
+			if test.closed {
+				closeTestIssue(t, service)
+			}
+			counts := 0
+			service.afterSettleItemsCounted = func() {
+				counts++
+				if counts == 1 && test.full {
+					service.roomItemLimit = 1
+				}
+				if counts > 1 && edits < test.lateEdits {
+					service.addConnection(artifactID, 2, alice)
+					editAsPeer(t, service, artifactID, nextOfAlice())
+					service.removeConnection(artifactID, 2)
+				}
+			}
+
+			settleNow(service, artifactID)
+			waitForLandedAppends(t, service, artifactID)
+			service.afterSettleItemsCounted, service.roomItemLimit = nil, maxUpdateItems
+			refused := test.full || test.lateEdits > 0
 			if err := service.roomFailure(artifactID); err != nil {
 				t.Fatalf("the settlement failed the room: %v", err)
 			}
-			if repairs := pmdoc.BlockIDRepairCount(persistedProofTree(t, service.store, artifactID)); repairs != test.withoutIDs {
-				t.Errorf("the stored document holds %d blocks without an id, want %d", repairs, test.withoutIDs)
+			if owed, err := settlementPending(t.Context(), service.store.Pool, artifactID); err != nil || owed != refused {
+				t.Fatalf("after its settlement the document owes one: %t (%v), want %t", owed, err, refused)
 			}
-			if asked, now := asksOn(t, service, artifactID), latestVersionNumber(t, service, artifactID); asked != 0 || now != versions {
-				t.Errorf("the settlement opened %d asks and left the document at version %d, want no ask and version %d", asked, now, versions)
+			opened := 1
+			if refused || test.closed {
+				opened = 0
 			}
-			if owed, err := settlementPending(t.Context(), service.store.Pool, artifactID); err != nil || !owed {
-				t.Errorf("the document owes a settlement: %t (%v), want true", owed, err)
+			if asked := asksOn(t, service, artifactID); asked != opened {
+				t.Fatalf("the settlement opened %d questions, want %d", asked, opened)
 			}
 
-			settleCurrentGeneration(t, service, artifactID)
-			if author := askAuthorByQuestion(t, service, artifactID, question); author != bob {
-				t.Errorf("the question's author is %+v, want bob, who typed it, and not alice, who edited after", author)
+			if test.closed {
+				reopenTestIssue(t, service)
 			}
-			if author := askAuthorByQuestion(t, service, artifactID, later); author != alice {
-				t.Errorf("the later question's author is %+v, want alice, who typed it after the settlement's read", author)
+			if edits == 0 {
+				editAsBrowserPeer(t, service, artifactID, 2, alice, nextOfAlice())
+				waitForLandedAppends(t, service, artifactID)
 			}
-			if now := latestVersionNumber(t, service, artifactID); now != versions+1 {
-				t.Errorf("the next settlement left the document at version %d, want %d", now, versions+1)
+			settleNow(service, artifactID)
+			for asked, want := range map[string]model.Actor{question: bob, later: alice} {
+				if author := askAuthorByQuestion(t, service, artifactID, asked); author != want {
+					t.Errorf("%q is by %+v, want %s, who typed it", asked, author, want.ID)
+				}
 			}
 			for block, author := range recordedAskAuthors(t, service.store, artifactID) {
 				if block != "malformed" {
-					t.Errorf("the settled block %s still has the recorded author %+v", block, author)
+					t.Errorf("the settled question %s still has the recorded author %+v", block, author)
 				}
 			}
 		})
@@ -826,38 +836,6 @@ func TestASettlementWhoseContextEndsAfterItsCountLeavesTheRoomOpen(t *testing.T)
 	}
 	service.afterSettleItemsCounted = nil
 	requireNextSettlementStamps(t, service, artifactID, "before\n\nadded\n")
-}
-
-func TestOnlyAQuestionTheFirstReadHeldGetsThatReadsAuthor(t *testing.T) {
-	t.Parallel()
-	bob := model.Actor{Kind: "user", ID: "bob"}
-	question := func(id, words string) *pmdoc.Node {
-		block := &pmdoc.Node{Type: "ask", Children: []*pmdoc.Node{{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: words}}}}}
-		if id != "" {
-			block.Attrs.BlockID = pmdoc.Some(id)
-		}
-		return block
-	}
-	tree := func(blocks ...*pmdoc.Node) *pmdoc.Node { return &pmdoc.Node{Type: "doc", Children: blocks} }
-	minted := []stampedAsk{{minted: "first"}, {minted: "second"}}
-	for _, test := range []struct {
-		name       string
-		read, live *pmdoc.Node
-		want       []string
-	}{
-		{"both", tree(question("", "One?"), question("", "Two?")), tree(question("first", "One?"), question("second", "Two?")), []string{"first", "second"}},
-		{"two with the same words", tree(question("", "One?"), question("", "One?")), tree(question("first", "One?"), question("second", "One?")), []string{"first", "second"}},
-		{"one before a later question", tree(question("", "One?")), tree(question("first", "One?"), question("second", "Two?")), []string{"first"}},
-		{"one before a later question with its words", tree(question("", "One?")), tree(question("first", "One?"), question("second", "One?")), nil},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			authors := stampedAskAuthorsOfRead(minted, test.read, test.live, bob)
-			if credited := slices.Sorted(maps.Keys(authors)); !slices.Equal(credited, test.want) {
-				t.Errorf("the questions %v are the first read's author's, want %v", credited, test.want)
-			}
-		})
-	}
 }
 
 func appendUnidentifiedBlocks(t *testing.T, markdown string) func(*pmdoc.Node) *pmdoc.Node {

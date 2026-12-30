@@ -43,6 +43,7 @@ type settlementReconciliation struct {
 	opened           map[string]string
 	openings         map[string]*asks.Event
 	sources          askBlockSources
+	askAuthors       map[string]model.Actor
 }
 
 type settlementEvent struct {
@@ -417,7 +418,7 @@ func (s *Service) reconcileAskBlocksWith(ctx context.Context, tx pgx.Tx, artifac
 	if err != nil {
 		return settlementReconciliation{}, err
 	}
-	reconciled := settlementReconciliation{sources: credit.askSources}
+	reconciled := settlementReconciliation{sources: credit.askSources, askAuthors: map[string]model.Actor{}}
 	var unindexed map[string]model.Actor
 	for _, invalid := range invalidBlocks {
 		reason := invalid.reason.Error()
@@ -474,6 +475,7 @@ func (s *Service) reconcileAskBlocksWith(ctx context.Context, tx pgx.Tx, artifac
 			if !known {
 				continue
 			}
+			reconciled.askAuthors[block.id] = blockActor
 			if issueClosed || owner.Retired {
 				reconciled.repair(block.node, block.id, unindexedAskWrite)
 				if _, stored := credit.askSources.recorded[block.id]; !stored {

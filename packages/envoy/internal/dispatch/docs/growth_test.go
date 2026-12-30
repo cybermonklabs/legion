@@ -226,7 +226,7 @@ func TestCountingADocumentsItemsBeforeAWriteEnds(t *testing.T) {
 			defer cancel()
 			doc := crdt.New()
 			counts := 0
-			service := &Service{maxPendingItems: maxUpdateItems, afterSettleItemsCounted: func() {
+			service := &Service{roomItemLimit: maxUpdateItems, afterSettleItemsCounted: func() {
 				if counts++; counts > test.edits {
 					cancel()
 					return
