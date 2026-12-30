@@ -519,6 +519,7 @@ pub fn done(unit: &str, asked: Vec<Asked>) -> Ran {
         complete: Complete::Yes,
         observed_by: Some(Observer::PlugIn),
         took_ms: 1,
+        read: Vec::new(),
         said_at: None,
     }
 }

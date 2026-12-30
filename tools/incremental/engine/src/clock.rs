@@ -51,7 +51,7 @@ pub fn is_since((seconds, nanos): (i64, i64), since: SystemTime) -> bool {
 
 /// Whether what had this time at a look before `now` can change again and keep the time, where the system does not say it
 /// ([`crate::start::tells`]).
-fn is_young(changed: (i64, i64), now: SystemTime) -> bool {
+pub(crate) fn is_young(changed: (i64, i64), now: SystemTime) -> bool {
     is_since(changed, now - 5 * TICK)
 }
 

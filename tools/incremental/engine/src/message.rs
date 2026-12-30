@@ -813,6 +813,11 @@ pub struct Ran<Q = Question> {
     /// How long it took.
     #[serde(default)]
     pub took_ms: u64,
+    /// The files whose bytes the plug-in read whole for this unit, each with what it holds as the engine writes it. The engine
+    /// takes each that its own rules would let it keep for its stamp ([`crate::world::World::learn_read`]) as a file that it read
+    /// itself, and so does not read it again where a look finds that stamp. It reads the others itself.
+    #[serde(default = "Vec::new", skip_serializing_if = "Vec::is_empty")]
+    pub read: Vec<Read>,
     /// The time of each file system of its outputs when the engine got this line ([`crate::clock`]). The plug-in waited until
     /// the clock moved after the unit's last write, so an output with this time or a later one changed after the unit ended.
     /// The engine sets it, or takes it when it hears of the end where nobody did. It drops it where an output is in doubt, or
@@ -842,6 +847,43 @@ impl Question {
     pub(crate) fn file(&self) -> Option<String> {
         if let Self::File(path) = self { Some(path.clone()) } else { None }
     }
+}
+
+/// A file that a plug-in read whole for a unit ([`Ran::read`]). Each part has to be there.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Read {
+    /// Its path, as a question names it.
+    pub path: String,
+    /// The stamp of the open file before the read.
+    pub before: Stamped,
+    /// The stamp of the open file after the read. Where it is another one than `before`, the file changed while it was read.
+    pub after: Stamped,
+    /// The time of the system clock right before the look that gave `before`, in nanoseconds since 1970.
+    pub at: u64,
+    /// Whether somebody had the file open for writing when it was read. One who can't tell says so, too.
+    pub written_to: bool,
+    /// What it holds, as the engine writes it ([`crate::world::digest`]): the digest of its bytes, with ` x` behind it for a
+    /// file that may be executed.
+    pub content: String,
+}
+
+/// The stamp of a file as a plug-in gives it ([`crate::world::Stamp`]), from `fstat(2)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Stamped {
+    /// `st_dev`.
+    pub device: u64,
+    /// `st_ino`.
+    pub inode: u64,
+    /// `st_size`.
+    pub size: u64,
+    /// `st_mode`.
+    pub mode: u32,
+    /// `st_ctime` and its nanoseconds.
+    pub changed: (i64, i64),
+    /// `st_mtime` and its nanoseconds.
+    pub modified: (i64, i64),
 }
 
 /// An output of a unit.

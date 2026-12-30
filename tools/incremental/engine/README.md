@@ -255,6 +255,18 @@ Use them only if the new result is the same as one from nothing.
   Where another unit that ran at the same time changed such a place, by its own `changed` or by an output, nobody knows what this one saw: its record is not used, the run says so and names the other unit and the place, and the next run starts it.
   The other unit loses nothing by that, and neither do two units that only write to one place.
 
+- `read` gives files whose bytes you read whole for the unit, so that the engine need not read them again:
+  `[{"path": "lib/a.py", "before": {…}, "after": {…}, "at": 1798608000000000000, "written_to": false, "content": "…"}]`.
+  `path` is as in a question.
+  `before` and `after` are what `fstat` said of the open file right before and right after the read: `device`, `inode`, `size`, `mode`, and `changed` and `modified` as `[seconds, nanoseconds]`.
+  `at` is the system clock in nanoseconds right before the `fstat` that gave `before`.
+  `written_to` is `true` where somebody had the file open for writing, and also where you cannot tell.
+  `content` is the SHA-256 of the bytes in lowercase hex, as the engine writes it, with ` x` behind it where the owner may execute the file.
+  The engine takes such a content as its own read only where its own rules let it keep a read for that stamp: `before` and `after` are the same, nobody wrote to the file, and it changed at least 50 ms (on a file system of whole seconds, 2 s more) before `at`.
+  It reads each other file itself, and only its own look says whether a file still has that stamp, so a content that is given never stands for a look.
+  What changed after the unit began counts as before: the record of a unit that read such a file is not used.
+  A part that is missing or not as described ends the run with an error that names the file.
+
 An output that is a symbolic link is kept as the link: its text is the output, and the engine never reads through it to keep it, nor writes through it to put it back.
 A link in a directory that is an output is kept the same way.
 Where an output is itself a link, what it leads to is one more question of its unit, `file` or `tree` of the path that the link names from its own directory, as a reader of the output gets that; the unit runs when it is another one.

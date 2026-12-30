@@ -4080,6 +4080,9 @@ impl<'a> Engine<'a> {
         if !self.held.contains_key(&unit) || self.ran.contains_key(&unit) {
             return Err(Error::new(format!("{unit} ended, and it was not asked to run")));
         }
+        // What the plug-in read whole for it the engine need not read again, where the stamp is the same at its own look.
+        let read = std::mem::take(&mut ran.read);
+        self.world.learn_read(&read).map_err(|why| Error::new(format!("the plug-in's read for {unit}: {why}")))?;
         self.later.remove(&unit);
         self.struck.remove(&unit);
         // It can have written anything, also what it does not name as an output.
