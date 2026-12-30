@@ -24,9 +24,17 @@ type versionKey struct {
 }
 
 type versionEntry struct {
-	key   versionKey
-	texts map[string]string
+	key    versionKey
+	blocks map[string]VersionBlock
 }
+
+// VersionBlock is one block of a version, in the text of the whole version.
+type VersionBlock struct {
+	markdown string
+	at       pmdoc.BlockOffset
+}
+
+func (b VersionBlock) Text() string { return b.markdown[b.at.From:b.at.To] }
 
 type VersionTexts struct {
 	mu      sync.Mutex
@@ -37,37 +45,42 @@ type VersionTexts struct {
 }
 
 func (c *VersionTexts) BlockText(ctx context.Context, q store.Queryer, artifactID string, version int, blockID string) (text string, held bool, err error) {
+	block, held, err := c.Block(ctx, q, artifactID, version, blockID)
+	return block.Text(), held, err
+}
+
+func (c *VersionTexts) Block(ctx context.Context, q store.Queryer, artifactID string, version int, blockID string) (block VersionBlock, held bool, err error) {
 	key := versionKey{artifactID: artifactID, version: version, schema: pmdoc.SchemaVersion()}
-	texts, found := c.get(key)
+	blocks, found := c.get(key)
 	if !found {
 		stored, err := versions.Text(ctx, q, artifactID, version)
 		if err != nil {
-			return "", false, fmt.Errorf("read the markdown of version %d of %s: %w", version, artifactID, err)
+			return VersionBlock{}, false, fmt.Errorf("read the markdown of version %d of %s: %w", version, artifactID, err)
 		}
-		texts = c.parse(key, stored)
+		blocks = c.parse(key, stored)
 	}
-	text, held = texts[blockID]
-	return text, held, nil
+	block, held = blocks[blockID]
+	return block, held, nil
 }
 
 func (c *VersionTexts) Parses() uint64 {
 	return c.parses.Load()
 }
 
-func (c *VersionTexts) parse(key versionKey, stored versions.Stored) map[string]string {
+func (c *VersionTexts) parse(key versionKey, stored versions.Stored) map[string]VersionBlock {
 	parsed, _, _ := c.parsing.Do(key.artifactID+"@"+strconv.Itoa(key.version)+"/"+strconv.Itoa(key.schema), func() (any, error) {
-		if texts, found := c.get(key); found {
-			return texts, nil
+		if blocks, found := c.get(key); found {
+			return blocks, nil
 		}
-		texts := versionTextsOf(stored)
+		blocks := versionBlocksOf(stored)
 		c.parses.Add(1)
-		c.put(key, texts)
-		return texts, nil
+		c.put(key, blocks)
+		return blocks, nil
 	})
-	return parsed.(map[string]string)
+	return parsed.(map[string]VersionBlock)
 }
 
-func (c *VersionTexts) get(key versionKey) (map[string]string, bool) {
+func (c *VersionTexts) get(key versionKey) (map[string]VersionBlock, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	element, found := c.entries[key]
@@ -75,32 +88,32 @@ func (c *VersionTexts) get(key versionKey) (map[string]string, bool) {
 		return nil, false
 	}
 	c.order.MoveToFront(element)
-	return element.Value.(*versionEntry).texts, true
+	return element.Value.(*versionEntry).blocks, true
 }
 
-func (c *VersionTexts) put(key versionKey, texts map[string]string) {
+func (c *VersionTexts) put(key versionKey, blocks map[string]VersionBlock) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.entries == nil {
 		c.entries = make(map[versionKey]*list.Element, versionTextsHeld+1)
 	}
-	c.entries[key] = c.order.PushFront(&versionEntry{key: key, texts: texts})
+	c.entries[key] = c.order.PushFront(&versionEntry{key: key, blocks: blocks})
 	if c.order.Len() > versionTextsHeld {
 		oldest := c.order.Remove(c.order.Back()).(*versionEntry)
 		delete(c.entries, oldest.key)
 	}
 }
 
-func versionTextsOf(stored versions.Stored) map[string]string {
+func versionBlocksOf(stored versions.Stored) map[string]VersionBlock {
 	rendered, offsets, read := versionBlockOffsets(stored)
 	if !read {
 		return nil
 	}
-	texts := make(map[string]string, len(offsets))
+	blocks := make(map[string]VersionBlock, len(offsets))
 	for _, offset := range offsets {
-		if _, seen := texts[offset.ID]; !seen {
-			texts[offset.ID] = rendered[offset.From:offset.To]
+		if _, seen := blocks[offset.ID]; !seen {
+			blocks[offset.ID] = VersionBlock{markdown: rendered, at: offset}
 		}
 	}
-	return texts
+	return blocks
 }

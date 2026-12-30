@@ -396,6 +396,7 @@ go_test(
         "block_index_fence_hooks_test.go",
         "block_index_fence_test.go",
         "block_index_lock_reads_test.go",
+        "block_index_marker_test.go",
         "block_index_older_read_test.go",
         "block_index_pace_test.go",
         "block_index_pass_test.go",

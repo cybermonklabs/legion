@@ -237,9 +237,7 @@ func (s storedBlock) differs(node pmdoc.BlockOffset, markdown string, fits bool,
 	if s.sum == "" || fits && (s.node == "" || s.parent != parent) {
 		return true
 	}
-	var sum blockSumHex
-	blockTextSum(&sum, markdown[node.From:node.To])
-	return s.sum != string(sum[:])
+	return !HoldsBlockText(s.sum, markdown, node)
 }
 
 // storedParents is the parent that the index stores for each of nodes.blocks, "" for none.

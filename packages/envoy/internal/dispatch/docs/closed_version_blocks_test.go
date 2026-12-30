@@ -294,6 +294,39 @@ func TestClosedVersionBlocksKeepsRepeatedTextInItsPlaceWhenALiveRepeatIsGone(t *
 	}
 }
 
+// The rows hold the markers that the lists had before a list was added above them.
+func TestClosedVersionBlocksFindsAListWhoseMarkerChanged(t *testing.T) {
+	t.Parallel()
+	list := func(id, item, body string) *pmdoc.Node {
+		return &pmdoc.Node{Type: "bullet_list", Attrs: pmdoc.Attrs{BlockID: pmdoc.Some(id)}, Children: []*pmdoc.Node{
+			{Type: "list_item", Children: []*pmdoc.Node{paragraphNode(item, body)}},
+		}}
+	}
+	document := func(nodes ...*pmdoc.Node) *pmdoc.Node {
+		return &pmdoc.Node{Type: "doc", Children: append(nodes, paragraphNode("end", "The end."))}
+	}
+	stored, _, err := documentBlocks(document(list("added", "p0", "Added."), list("one", "p1", "Same."), list("two", "p2", "Same.")))
+	if err != nil {
+		t.Fatalf("render the version: %v", err)
+	}
+	live, liveBlocks, err := documentBlocks(document(list("one", "p1", "Another."), list("two", "p2", "Yet another.")))
+	if err != nil {
+		t.Fatalf("render the live document: %v", err)
+	}
+	rows := rowsOfTree(t, document(list("one", "p1", "Same."), list("two", "p2", "Same.")).Children)
+	_, blocks, err := closedVersionBlocks(stored, live, blockOffsetsOf(liveBlocks), rows)
+	if err != nil {
+		t.Fatalf("match the version's blocks: %v", err)
+	}
+	var ids []string
+	for _, block := range blocks {
+		ids = append(ids, block.ID)
+	}
+	if want := []string{"one", "p1", "two", "p2", "end"}; !slices.Equal(ids, want) {
+		t.Fatalf("the version's blocks take %v, want %v", ids, want)
+	}
+}
+
 func headingNode(id, body string) *pmdoc.Node {
 	return &pmdoc.Node{
 		Type:     "heading",

@@ -70,7 +70,12 @@ func closedVersionBlocks(stored, live string, liveBlocks []pmdoc.BlockOffset, in
 	if err != nil {
 		return "", nil, err
 	}
-	match := newVersionMatch(markdown, offsets, liveBlocks, indexed)
+	// A row keeps the marker that its list had when its words last changed.
+	firstMarker := refs.FirstMarkerSum(markdown, offsets)
+	for at := range indexed {
+		indexed[at].sum = firstMarker(indexed[at].sum)
+	}
+	match := newVersionMatch(markdown, offsets, liveBlocks, indexed, firstMarker)
 	match.readLive(live, match.matchTypedBlocks())
 	anchors := match.alignRows()
 	match.claimRows(indexed)
@@ -94,7 +99,9 @@ type versionMatch struct {
 	liveKeys       []string
 }
 
-func newVersionMatch(markdown string, offsets []pmdoc.BlockOffset, liveBlocks []pmdoc.BlockOffset, indexed []indexedBlock) *versionMatch {
+func newVersionMatch(
+	markdown string, offsets []pmdoc.BlockOffset, liveBlocks []pmdoc.BlockOffset, indexed []indexedBlock, firstMarker func(sum string) string,
+) *versionMatch {
 	match := &versionMatch{
 		markdown:    markdown,
 		offsets:     offsets,
@@ -115,7 +122,7 @@ func newVersionMatch(markdown string, offsets []pmdoc.BlockOffset, liveBlocks []
 	}
 	for index, offset := range offsets {
 		body := markdown[offset.From:offset.To]
-		match.sums[index] = offset.Type + "\x00" + refs.BlockTextSum(body)
+		match.sums[index] = offset.Type + "\x00" + firstMarker(refs.BlockTextSum(body))
 		if !pmdoc.IsTypedBlock(offset.Type) {
 			match.versionUntyped = append(match.versionUntyped, index)
 			match.versionKeys = append(match.versionKeys, offset.Type+"\x00"+body)

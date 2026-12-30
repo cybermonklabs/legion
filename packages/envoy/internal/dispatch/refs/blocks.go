@@ -1,6 +1,7 @@
 package refs
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -711,7 +712,7 @@ func (b *BlockIndexing) planBlockTexts(index BlockIndex, markdown string, origin
 		if kept && previous.node == "" {
 			nodeless = append(nodeless, nodelessBlock{id: block.ID, typ: block.Type, joined: previous.joined, fits: fits})
 		}
-		if kept && previous.sum == string(sum[:]) {
+		if kept && (previous.sum == string(sum[:]) || otherMarkerAlone(previous.sum, markdown, block)) {
 			held[block.ID] = storedBlock{sum: previous.sum, typ: previous.typ, joined: previous.joined, node: namedNode(refKey, block.ID, fits)}
 			continue
 		}
@@ -753,10 +754,10 @@ func (b *BlockIndexing) planBlockTexts(index BlockIndex, markdown string, origin
 }
 
 // KeepUnchangedVersion gives node, a block of a document whose block index is owed as
-// OwedBlockNode built it, whose Text the caller set to its whole text at the owed version, the
+// OwedBlockNode built it, its whole text at the owed version, which block is, and the
 // last change the block-index reconciliation records for it when it indexes that version, by
 // the rule planBlockTexts keeps a row's changed version by: where the index holds a row of the
-// block (document_blocks) whose text_sha256 is that text's sha256 (BlockTextSum), the block answers
+// block (document_blocks) whose text_sha256 is that text's (HoldsBlockText), the block answers
 // the row's changed version, that change's time and that version's authors, and belongs to its
 // document at that version; a block the index holds no row of, or one whose text the owed version
 // moved, keeps the owed version OwedBlockNode gave it. The reconciliation also keeps the changed
@@ -764,7 +765,8 @@ func (b *BlockIndexing) planBlockTexts(index BlockIndex, markdown string, origin
 // reading both texts' trees (pmdoc.FragmentReadsAs) and the earlier version's whole markdown; this
 // read makes neither, so such a block answers the owed version while the index is owed.
 // Authors that do not decode (storedActors) fail.
-func KeepUnchangedVersion(ctx context.Context, q store.Queryer, node *model.GraphNode) error {
+func KeepUnchangedVersion(ctx context.Context, q store.Queryer, node *model.GraphNode, block VersionBlock) error {
+	node.Text = block.Text()
 	var sum string
 	var changed int
 	var changedAt time.Time
@@ -780,7 +782,7 @@ func KeepUnchangedVersion(ctx context.Context, q store.Queryer, node *model.Grap
 	if err != nil {
 		return fmt.Errorf("read the indexed row of block %s: %w", node.ID, err)
 	}
-	if sum != BlockTextSum(node.Text) {
+	if !HoldsBlockText(sum, block.markdown, block.at) {
 		return nil
 	}
 	changers, err := storedActors(authors)
@@ -1743,6 +1745,39 @@ func BlockTextSum(body string) string {
 	var sum blockSumHex
 	blockTextSum(&sum, body)
 	return string(sum[:])
+}
+
+// HoldsBlockText says that sum, which the index stores for block, is still the sum of its text in markdown. A list that
+// changed only its marker keeps its row (otherMarkerAlone).
+func HoldsBlockText(sum, markdown string, block pmdoc.BlockOffset) bool {
+	var own blockSumHex
+	blockTextSum(&own, markdown[block.From:block.To])
+	return sum == string(own[:]) || otherMarkerAlone(sum, markdown, block)
+}
+
+// otherMarkerAlone says that block is a list and sum is that of its text with the other marker. The renderer gives lists
+// that follow one another alternating markers, so one edit can change those of every list below it.
+func otherMarkerAlone(sum, markdown string, block pmdoc.BlockOffset) bool {
+	text, list := pmdoc.WithOtherListMarker(markdown, block)
+	return list && sum == BlockTextSum(text)
+}
+
+// FirstMarkerSum answers, for the sum that a list among blocks has with either marker, its sum with the first one, and
+// any other sum as it is. A reader that finds a block by its stored sum compares both sides through it.
+func FirstMarkerSum(markdown string, blocks []pmdoc.BlockOffset) func(sum string) string {
+	first := map[string]string{}
+	for _, block := range blocks {
+		other, list := pmdoc.WithOtherListMarker(markdown, block)
+		if !list {
+			continue
+		}
+		if body := markdown[block.From:block.To]; pmdoc.FirstListMarker(body) {
+			first[BlockTextSum(other)] = BlockTextSum(body)
+		} else {
+			first[BlockTextSum(body)] = BlockTextSum(other)
+		}
+	}
+	return func(sum string) string { return cmp.Or(first[sum], sum) }
 }
 
 // storedBlock is what the document's index already holds of one block: the sha256 of its text, its
