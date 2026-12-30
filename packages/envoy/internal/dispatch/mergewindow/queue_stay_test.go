@@ -385,12 +385,16 @@ func TestAnUnreadPublicationCannotSettleALowerLayerUnderTheQueueCap(t *testing.T
 	t.Parallel()
 	requireDatabaseInCI(t)
 	for _, tc := range []struct {
-		name       string
-		conclusion string
-		title      string
-		lost       bool
+		name        string
+		conclusion  string
+		title       string
+		lost        bool
+		unconfirmed bool
 	}{
 		{name: "genuine queued success"},
+		{name: "unconfirmed queued success", unconfirmed: true},
+		{name: "recorded legacy unread failure", conclusion: "failure", title: "Not judged: the checks of #1"},
+		{name: "recorded confirmed hold", conclusion: "failure", title: "Held by #7"},
 		{name: "recorded legacy unread success", conclusion: "success", title: "Could not judge, holds nothing: GitHub not read since 2026-12-20T10:29:59Z"},
 		{name: "legacy unread success after a lost patch response", lost: true},
 		{name: "recorded unread settlement", conclusion: "action_required", title: "Not judged: the checks of #1"},
@@ -431,6 +435,13 @@ func TestAnUnreadPublicationCannotSettleALowerLayerUnderTheQueueCap(t *testing.T
 				}
 			}
 
+			if tc.unconfirmed {
+				if n := h.Exec(`update merge_window_verdicts set confirmed = false where repo = $1 and head_sha = $2`,
+					mergewindowtest.Repo, lower).RowsAffected(); n != 1 {
+					t.Fatalf("marked %d prior successful publications unconfirmed, want one", n)
+				}
+			}
+
 			h.Open(2, "ACME-2", upper, "b2", "b1")
 			h.Stack(2, 7, "main")
 			h.Approve(2, upper)
@@ -452,9 +463,9 @@ func TestAnUnreadPublicationCannotSettleALowerLayerUnderTheQueueCap(t *testing.T
 			if !ok || upperRun.Status != "completed" {
 				t.Fatalf("the upper layer's latest publication = %+v (present %t), want a completed settlement", upperRun, ok)
 			}
-			if tc.title != "" || tc.lost {
+			if tc.title != "" || tc.lost || tc.unconfirmed {
 				if upperRun.Conclusion != "failure" && upperRun.Conclusion != "action_required" {
-					t.Fatalf("the upper layer did not wait with one free queue place and only an unread settlement below it: %+v", upperRun)
+					t.Fatalf("the upper layer did not wait with one free queue place and no confirmed pass below it: %+v", upperRun)
 				}
 				lowerRun, present := h.GitHub.LatestCheckRun(lower)
 				if !present || lowerRun.Conclusion == "success" && strings.HasPrefix(lowerRun.Title, "Could not judge, holds nothing:") {

@@ -31,7 +31,7 @@ func TestEvaluatorGivesWayAtTheBoundAfterAPublishedReadFailsBeforeAnyCompleteRea
 	}
 	h.Pass()
 	requireHeads(t, "the first pass of a repository never read", g.w, g.held+" action_required")
-	g.recordOlderFailure(t)
+	g.recordEarlierSuccess(t)
 	bound := g.start.Add(15*time.Minute + time.Nanosecond)
 	h.Clock.Set(bound.Add(-2 * time.Second))
 	g.prs[0].Unread = []string{mergewindow.UnreadQueue}

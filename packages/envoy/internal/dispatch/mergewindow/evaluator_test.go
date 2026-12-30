@@ -1325,19 +1325,18 @@ func newGapWindow(t *testing.T, readAge time.Duration) *gapWindow {
 	return g
 }
 
-func (g *gapWindow) recordOlderFailure(t *testing.T) {
+func (g *gapWindow) recordEarlierSuccess(t *testing.T) {
 	t.Helper()
 	run, ok := g.h.GitHub.LatestCheckRun(g.held)
 	if !ok || run.Conclusion != "action_required" {
 		t.Fatalf("the setup's run = %+v (present %t), want a completed unread settlement", run, ok)
 	}
-	// An older publisher wrote failure for this unread verdict. Its row still
-	// reaches the capped published-run query and can exercise a refusal there.
-	run.Method, run.Conclusion = http.MethodPatch, "failure"
+	run.Method, run.Conclusion, run.Title = http.MethodPatch, "success", freeTitle(1)
+	run.Summary = "Dispatch cleared this head during the previous read."
 	g.h.GitHub.LandLatePatch(run)
-	if tag := g.h.Exec(`update merge_window_verdicts set conclusion = 'failure' where repo = $1 and head_sha = $2`,
-		mergewindowtest.Repo, g.held); tag.RowsAffected() != 1 {
-		t.Fatalf("recorded %d older failures, want one on the subject", tag.RowsAffected())
+	if tag := g.h.Exec(`update merge_window_verdicts set conclusion = 'success', title = $3, summary_sha256 = ''
+		where repo = $1 and head_sha = $2`, mergewindowtest.Repo, g.held, run.Title); tag.RowsAffected() != 1 {
+		t.Fatalf("recorded %d earlier successes, want one on the subject", tag.RowsAffected())
 	}
 	g.w.since()
 }

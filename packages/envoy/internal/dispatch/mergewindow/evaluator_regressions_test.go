@@ -97,7 +97,7 @@ func TestEvaluatorGivesWayAtTheBoundAfterAPublishedReadFails(t *testing.T) {
 	}
 	h.Pass()
 	requireHeads(t, "before the read gap bound", g.w, g.held+" action_required")
-	g.recordOlderFailure(t)
+	g.recordEarlierSuccess(t)
 	g.prs[0].Unread = []string{mergewindow.UnreadQueue}
 	release := refuseVerdictReads(t, h, mergewindowtest.Repo)
 	var logged logtest.Buffer

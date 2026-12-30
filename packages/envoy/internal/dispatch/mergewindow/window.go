@@ -21,8 +21,8 @@ import (
 // (ApprovalCheck.CheckMode, Ready), and, in Unread, why its GitHub facts cannot be trusted as a
 // whole ("" when they can). GiveWay marks a repository past GitHubReadBound
 // (BuildSnapshot, GiveWayUnreadSince): every subject outside the queue then gives way.
-// Published lists the heads whose queue place waits for a read and whose existing run the queue cap
-// can keep (keptAsRecorded). The evaluator leaves out earlier successes that reported no judgement.
+// Published lists the heads whose queue place waits for a read and whose confirmed success the
+// queue cap can keep (keptAsRecorded). The evaluator excludes unread and unresolved results.
 // Rules holds the default branch's review requirements beside its required checks. Private records
 // whether GitHub said the repository is private. It is false for a public or unread repository,
 // so the check run writes rank text for every reader of a public repository (rankText).
