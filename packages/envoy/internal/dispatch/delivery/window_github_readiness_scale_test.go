@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -641,11 +642,254 @@ func TestReadinessFindsDuePullsInALargeJournal(t *testing.T) {
 	started := time.Now()
 	if err := tx.QueryRow(ctx, windowReadinessDue+`
 		select count(*), extract(epoch from min(greatest(due_at, statement_timestamp())) - statement_timestamp())::float8
-		from due where due_at is not null having count(*) > 0`, r.readiness, windowReadinessRetry, windowReadinessMergeabilityRetry).Scan(&pulls, &seconds); err != nil {
+		from due where due_at is not null having count(*) > 0`,
+		r.readiness, windowReadinessRetry, windowReadinessMergeabilityRetry, "", "", "").Scan(&pulls, &seconds); err != nil {
 		t.Fatalf("select readiness deadlines from 900 open pulls and 18,600 journal rows: %v", err)
 	}
 	if pulls != 900 || seconds != 0 {
 		t.Fatalf("got %d deadlines with the earliest due in %g seconds, want 900 with one due now", pulls, seconds)
 	}
 	t.Logf("selected readiness deadlines for %d open pulls in %s", pulls, time.Since(started))
+}
+
+func TestReadinessBoundsBaseHistoryAndReachesRemainingPulls(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"idle", "full_sibling_batch", "refused_sibling", "timed_out_sibling", "last_second", "repeated_timeout"} {
+		t.Run(name, func(t *testing.T) {
+			checkReadinessHistoryContinuation(t, name)
+		})
+	}
+}
+
+func checkReadinessHistoryContinuation(t *testing.T, pressure string) {
+	t.Helper()
+	sharedDeadline := pressure == "timed_out_sibling" || pressure == "last_second" || pressure == "repeated_timeout"
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t, "acme/widgets", "acme/busy")
+	seedWindowRepository(t, ctx, r.pool)
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `
+		update pull_request_heads set state = 'merged' where repo = 'acme/widgets' and number = 7;
+		update merge_window_repositories set base_moved_at = now() - interval '15 minutes'
+			where repo = 'acme/widgets';
+		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, checked_at)
+		select 'acme/widgets', n, 'head-' || n, 'branch-' || n, 'main', 'open', now() - interval '1 hour'
+		from generate_series(1000, 1079) n;
+		insert into pull_request_window_facts (repo, number, head_sha, github_readiness)
+		select 'acme/widgets', n, 'head-' || n, jsonb_build_object(
+			'read_at', now() - interval '20 minutes' + n * interval '1 millisecond',
+			'head', 'head-' || n, 'base_ref', 'main', 'base', 'old', 'review', 'APPROVED',
+			'conflict', case when n = 1079 then 'UNKNOWN' else 'MERGEABLE' end,
+			'mergeability_pending', n = 1079)
+		from generate_series(1000, 1079) n;
+		insert into merge_window_events (repo, number, head, kind, source, source_id, event_at, recorded_at)
+		values ('acme/widgets', 0, 'base', 'main_push', 'github', 'base-push',
+			now() - interval '15 minutes', now() - interval '15 minutes')`); err != nil {
+		t.Fatal(err)
+	}
+
+	measure := func() (int, []int) {
+		t.Helper()
+		var checked int
+		var due []int
+		err := tx.QueryRow(ctx, windowReadinessDue+`
+			select (select count(*) from first_pushes),
+				coalesce(array_agg(number order by number) filter (where due_at <= statement_timestamp()), '{}')
+			from due`, r.readiness, windowReadinessRetry, windowReadinessMergeabilityRetry, "", "", "").Scan(&checked, &due)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return checked, due
+	}
+	checked, due := measure()
+	if checked != 64 {
+		t.Fatalf("journal checked %d distinct stale observations out of 80, want 64", checked)
+	}
+	if len(due) != 65 || !slices.Contains(due, 1000) || slices.Contains(due, 1078) || !slices.Contains(due, 1079) {
+		t.Fatalf("expected the first 64 base checks and the independent pending mergeability retry, got %v", due)
+	}
+
+	if _, err := tx.Exec(ctx, `
+		update pull_request_window_facts set github_readiness = jsonb_set(github_readiness, '{base}', '"base"')
+		where repo = 'acme/widgets' and number between 1000 and 1063;
+		update pull_request_window_facts set github_readiness = github_readiness - 'mergeability_pending'
+		where repo = 'acme/widgets' and number = 1079;
+		update merge_window_repositories set base_sha = 'new-base', base_moved_at = now() - interval '2 minutes'
+		where repo = 'acme/widgets';
+		insert into merge_window_events (repo, number, head, kind, source, source_id, event_at, recorded_at)
+		values ('acme/widgets', 0, 'new-base', 'main_push', 'github', 'new-base-push',
+			now() - interval '2 minutes', now() - interval '2 minutes')`); err != nil {
+		t.Fatal(err)
+	}
+	if sharedDeadline {
+		if _, err := tx.Exec(ctx, `
+			update pull_request_window_facts set github_readiness = jsonb_set(github_readiness, '{base}', '"old"')
+				where repo = 'acme/widgets' and number = 1000;
+			insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, checked_at)
+				values ('acme/widgets', 1080, 'head-1080', 'branch-1080', 'main', 'open', now());
+			insert into pull_request_window_facts (repo, number, head_sha, github_readiness, github_readiness_fence)
+				select repo, 1080, 'head-1080', jsonb_set(github_readiness, '{head}', '"head-1080"'),
+					jsonb_build_object('head_repair_at', now(), 'head_repair_head', 'head-1080', 'head_repair_base_ref', 'main')
+				from pull_request_window_facts where repo = 'acme/widgets' and number = 1000`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	answer := func(number int, base string) {
+		pull := windowTestPull(number, "main")
+		pull["baseRef"] = map[string]any{"target": map[string]any{"oid": base}}
+		pull["reviewDecision"], pull["mergeable"] = "APPROVED", "MERGEABLE"
+		pull["potentialMergeCommit"] = map[string]any{"oid": fmt.Sprintf("merge-%d", number), "statusCheckRollup": nil,
+			"parents": map[string]any{"nodes": []any{map[string]any{"oid": base}, map[string]any{"oid": fmt.Sprintf("head-%d", number)}}}}
+		fake.direct[number] = pull
+	}
+	for number := 1064; number <= 1079; number++ {
+		answer(number, "new-base")
+	}
+	if sharedDeadline {
+		answer(1000, "new-base")
+	}
+	var siblingRequests, healthyRequests atomic.Int32
+	if pressure != "idle" {
+		pulls := 1
+		if pressure == "full_sibling_batch" {
+			pulls = 41
+		}
+		if _, err := r.pool.Exec(ctx, `
+			insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+			values ('acme/busy', 'main', 'base', '{}', now());
+			insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, checked_at)
+			select 'acme/busy', n, 'head-' || n, 'branch-' || n, 'main', 'open', now()
+			from generate_series(5000, $1 + 4999) n;
+			insert into merge_bot_stagings (repo, id, group_id, base_sha, members, commits, verdict)
+			select 'acme/busy', gen_random_uuid(), gen_random_uuid(), 'base',
+				jsonb_agg(jsonb_build_object('number', n, 'head', 'head-' || n)), '[]', 'passed'
+			from generate_series(5000, $1 + 4999) n`, pgx.QueryExecModeSimpleProtocol, pulls); err != nil {
+			t.Fatal(err)
+		}
+		r.WithGitHubReadiness([]string{"acme/busy", "acme/widgets"}, nil)
+		fake.readinessRepos["acme/busy"] = true
+		for number := 5000; number < 5000+pulls; number++ {
+			pull := windowTestPull(number, "main")
+			pull["baseRef"] = map[string]any{"target": map[string]any{"oid": "base"}}
+			pull["reviewDecision"], pull["mergeable"] = "APPROVED", "UNKNOWN"
+			fake.direct[number] = pull
+		}
+		if sharedDeadline {
+			answer(5000, "base")
+		}
+		var refuse atomic.Bool
+		fake.beforeDirectOf = func(repo string) {
+			switch repo {
+			case "acme/busy":
+				attempt := siblingRequests.Add(1)
+				refuse.Store(pressure == "refused_sibling")
+				switch {
+				case pressure == "repeated_timeout", pressure == "timed_out_sibling" && attempt == 1:
+					r.clock.(*clocktest.Fake).Advance(windowPassTimeout)
+				case pressure == "last_second" && attempt == 1:
+					r.clock.(*clocktest.Fake).Advance(windowPassTimeout - time.Second)
+				}
+			case "acme/widgets":
+				if healthyRequests.Add(1) == 1 && pressure == "last_second" {
+					r.clock.(*clocktest.Fake).Advance(time.Second)
+				}
+			}
+		}
+		fake.reply = func(w http.ResponseWriter, _, _ string) bool {
+			if refuse.Swap(false) {
+				w.WriteHeader(http.StatusForbidden)
+				return true
+			}
+			return false
+		}
+	}
+	var logs lockedBuffer
+	r.logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	clock := startReadinessLoop(t, r, windowReadinessRepairLease, func(ctx context.Context, leases duty.Leases) {
+		r.splitReadinessWake(ctx, leases, nil)
+	})
+	awaitLeaseLine(t, &logs, "dispatch duty: leased pass ran", windowReadinessRepairLease)
+	continuation := func() time.Time {
+		t.Helper()
+		at := clock.AwaitArmed(t, "the unread history page", 1)[0]
+		if want := clock.Now().Add(windowWakeGap); !at.Equal(want) {
+			t.Fatalf("history continuation armed at %s, want %s", at, want)
+		}
+		return at
+	}
+	if pressure != "idle" && siblingRequests.Load() == 0 {
+		t.Fatal("control: the sibling repository made no targeted request")
+	}
+	if pressure == "last_second" && healthyRequests.Load() != 1 {
+		t.Fatalf("control: the healthy repository started %d requests before the deadline, want one", healthyRequests.Load())
+	}
+	fake.mu.Lock()
+	for number, count := range fake.initialReads {
+		if number == 1000 && pressure == "last_second" {
+			continue
+		}
+		if number < 5000 && count != 0 {
+			fake.mu.Unlock()
+			t.Fatalf("first page made %d early reads for pull %d", count, number)
+		}
+	}
+	fake.mu.Unlock()
+	firstContinuation := continuation()
+	waitForPass := func(want int) {
+		t.Helper()
+		testwait.Until(t, fmt.Sprintf("readiness pass %d to release its lease", want), func() (int, bool) {
+			passes := 0
+			for _, record := range loggedRecords(&logs) {
+				if record["msg"] == "dispatch duty: leased pass ran" && record["lease"] == windowReadinessRepairLease {
+					passes++
+				}
+			}
+			return passes, passes == want
+		})
+	}
+	clock.Set(firstContinuation)
+	waitForPass(2)
+	if sharedDeadline {
+		var base string
+		if err := r.pool.QueryRow(ctx, `select github_readiness->>'base' from pull_request_window_facts
+			where repo = 'acme/widgets' and number = 1000`).Scan(&base); err != nil || base != "new-base" {
+			t.Fatalf("the first pass after expiry skipped the due pull on the first page, base=%s err=%v", base, err)
+		}
+		clock.Set(continuation())
+		waitForPass(3)
+	}
+	var updated int
+	if err := r.pool.QueryRow(ctx, `select count(*) from pull_request_window_facts
+		where repo = 'acme/widgets' and number between 1064 and 1079
+			and github_readiness->>'base' = 'new-base'`).Scan(&updated); err != nil {
+		t.Fatal(err)
+	}
+	if updated != 16 {
+		t.Fatalf("after the continuation pass without a wake, stored the current base for %d of the next 16 pulls", updated)
+	}
+	armed := clock.AwaitArmed(t, "the first page's actual push deadline", 1)
+	if wait := armed[0].Sub(clock.Now()); pressure != "full_sibling_batch" && (wait < 2*time.Minute || wait > 3*time.Minute) {
+		t.Fatalf("after draining the pages the worker waits %s, want the first page's push deadline in two to three minutes", wait)
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if fake.listReads != 0 {
+		t.Fatalf("history continuation made %d listings, want zero", fake.listReads)
+	}
+	if (pressure == "refused_sibling" || pressure == "repeated_timeout") && siblingRequests.Load() != 1 {
+		t.Fatalf("failed sibling made %d requests before the healthy repository drained its history, want one", siblingRequests.Load())
+	}
+	for number := 1064; number <= 1079; number++ {
+		if reads := fake.initialReads[number]; reads != 1 {
+			t.Fatalf("pull %d had %d by-number reads, want one", number, reads)
+		}
+	}
+	t.Logf("checked %d history keys, then repaired the next 16 pulls without an early read or listing", checked)
 }

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -842,6 +843,172 @@ func TestRunReadinessRepairsWithoutEventFeed(t *testing.T) {
 		return o != nil && o.Review == "APPROVED"
 	})
 	rig.require(t, "APPROVED", "base", 1)
+}
+
+func TestReadinessResumesPendingMergeabilityAfterRestart(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	first, fake := newReadinessTestReconcile(t)
+	pending := readinessTestPull("UNKNOWN", "base")
+	fake.pulls, fake.direct[7] = []map[string]any{pending}, pending
+	fake.reply = func(w http.ResponseWriter, _, _ string) bool {
+		w.Header().Set("Connection", "close")
+		return false
+	}
+	primeReadiness(t, first)
+	releaseSlot, err := first.pool.TakeGraphQLSlot(ctx, fake.app.installID, false)
+	if err != nil {
+		t.Fatalf("open the targeted GitHub rate pool before starting the workers: %v", err)
+	}
+	releaseSlot()
+
+	var pendingAt time.Time
+	var fenceHead string
+	err = first.pool.QueryRow(ctx, `update pull_request_window_facts
+		set github_readiness_fence = coalesce(github_readiness_fence, '{}') ||
+			jsonb_build_object('head', github_readiness->'head', 'pending_merge_at',
+				(github_readiness->>'read_at')::timestamptz - interval '5 seconds')
+		where repo = 'acme/widgets' and number = 7
+		returning (github_readiness_fence->>'pending_merge_at')::timestamptz,
+			github_readiness_fence->>'head'`).Scan(&pendingAt, &fenceHead)
+	if err != nil {
+		t.Fatalf("persist the pending mergeability fence: %v", err)
+	}
+	deadline := pendingAt.Add(15 * time.Second)
+	observation := func() mergewindow.GitHubReadiness {
+		t.Helper()
+		var got mergewindow.GitHubReadiness
+		if err := first.pool.QueryRow(ctx, `select github_readiness from pull_request_window_facts
+			where repo = 'acme/widgets' and number = 7`).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	initial := observation()
+	if initial.Conflict != "UNKNOWN" || !initial.MergeabilityPending ||
+		initial.Head != "head-7" || initial.Base != "base" || initial.BaseRef != "main" || initial.Review != "APPROVED" || initial.NonCandidate {
+		t.Fatalf("control: expected pending mergeability for approved head-7 against main at base, got %+v", initial)
+	}
+	if fenceHead != initial.Head || initial.ReadAt.Sub(pendingAt) != 5*time.Second {
+		t.Fatalf("control: fence head=%q at %s, want %q five seconds before the current observation at %s",
+			fenceHead, pendingAt, initial.Head, initial.ReadAt)
+	}
+
+	counts := func() (byNumber, listings int) {
+		fake.mu.Lock()
+		defer fake.mu.Unlock()
+		return fake.initialReads[7], fake.listReads
+	}
+	setupReads, setupListings := counts()
+	if setupListings == 0 {
+		t.Fatal("control: the setup census did not register in the listing counter")
+	}
+
+	run := func(name string, worker *WindowReconcile, afterBoot func(testing.TB, *clocktest.Fake, time.Time, func(int))) (scheduled bool) {
+		t.Helper()
+		callers, err := worker.pool.Leases()
+		if err != nil {
+			t.Fatal(err)
+		}
+		leases, err := callers.For(name + " readiness restart test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn, err := leases.Acquire(ctx)
+		if err != nil {
+			t.Fatalf("open the lease pool before starting the %s worker: %v", name, err)
+		}
+		conn.Release()
+		beforeBoot, err := worker.windowClock(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		testwait.Bubble(t, func(t testing.TB) {
+			workerCtx, stop := context.WithCancel(t.Context())
+			defer stop()
+			var logs lockedBuffer
+			worker.logger = slog.New(slog.NewJSONHandler(&logs, nil))
+			clock := clocktest.New(windowTestStart)
+			worker.clock = clock
+			idle := make(chan struct{}, 1)
+			worker.waitingReadiness = func() {
+				select {
+				case idle <- struct{}{}:
+				default:
+				}
+			}
+			worker.splitReadinessWake(workerCtx, leases, nil)
+			awaitPass := func(want int) {
+				t.Helper()
+				testwait.Until(t, fmt.Sprintf("%s targeted worker's pass %d", name, want), func() (int, bool) {
+					passes := 0
+					for _, entry := range loggedRecords(&logs) {
+						if entry["msg"] == "dispatch duty: leased pass ran" && entry["lease"] == windowReadinessRepairLease {
+							passes++
+						}
+					}
+					return passes, passes >= want
+				})
+			}
+			awaitPass(1)
+			armed := testwait.Until(t, name+" worker's first timer or idle signal", func() ([]time.Time, bool) {
+				armed := clock.Armed()
+				return armed, len(armed) != 0 || len(idle) != 0
+			})
+			now, err := worker.windowClock(ctx)
+			if err != nil || !now.Before(deadline) {
+				t.Fatalf("%s worker did not reach its startup wait before the database deadline: now=%s deadline=%s error=%v", name, now, deadline, err)
+			}
+			if reads, listings := counts(); reads != setupReads || listings != setupListings {
+				t.Fatalf("%s worker read before the deadline: by-number=%d, listings=%d", name, reads-setupReads, listings-setupListings)
+			}
+			var timerAt time.Time
+			if len(armed) != 0 {
+				timerAt = armed[0]
+				delay := timerAt.Sub(clock.Now())
+				earliest := max(windowWakeGap, deadline.Sub(now))
+				latest := max(windowWakeGap, deadline.Sub(beforeBoot))
+				if len(armed) != 1 || delay < earliest-time.Millisecond || delay > latest+time.Millisecond {
+					t.Fatalf("%s worker armed %v with delay %s for database deadline %s", name, armed, delay, deadline)
+				}
+				scheduled = true
+			}
+			t.Logf("%s worker finished its startup pass at %s before persisted deadline %s, timer=%t",
+				name, now, deadline, scheduled)
+			afterBoot(t, clock, timerAt, awaitPass)
+		})
+		return scheduled
+	}
+
+	firstScheduled := run("first", first, func(testing.TB, *clocktest.Fake, time.Time, func(int)) {})
+	t.Log("first targeted worker cancelled and joined before starting its replacement")
+	replacement := NewWindowReconcile(first.pool, first.github, first.ci, first.repos, nil)
+	replacement.readiness = first.readiness
+	restartedScheduled := run("replacement", replacement, func(t testing.TB, clock *clocktest.Fake, timerAt time.Time, awaitPass func(int)) {
+		if _, err := first.pool.Exec(ctx, `select pg_sleep_until($1)`, deadline); err != nil {
+			t.Fatalf("wait for the persisted mergeability deadline: %v", err)
+		}
+		fake.mu.Lock()
+		fake.direct[7] = readinessTestPull("MERGEABLE", "base")
+		fake.mu.Unlock()
+		if timerAt.IsZero() {
+			clock.Advance(15 * time.Second)
+		} else {
+			clock.Set(timerAt)
+			awaitPass(2)
+		}
+	})
+	got := observation()
+	reads, listings := counts()
+	reads, listings = reads-setupReads, listings-setupListings
+	t.Logf("after the persisted deadline without a wake: conflict=%s pending=%t by-number=%d listings=%d (setup listings=%d)",
+		got.Conflict, got.MergeabilityPending, reads, listings, setupListings)
+	if !firstScheduled || !restartedScheduled || reads != 1 || listings != 0 ||
+		got.Conflict != "MERGEABLE" || got.MergeabilityPending || got.Head != "head-7" || got.Base != "base" ||
+		got.BaseRef != "main" || got.Review != "APPROVED" || got.ReadAt.Before(deadline) {
+		t.Fatalf("pending mergeability did not resume at the persisted deadline: first timer=%t replacement timer=%t, by-number=%d want 1, listings=%d want 0, readiness=%+v",
+			firstScheduled, restartedScheduled, reads, listings, got)
+	}
 }
 
 func TestReadinessNotifiesOnceForPendingListing(t *testing.T) {

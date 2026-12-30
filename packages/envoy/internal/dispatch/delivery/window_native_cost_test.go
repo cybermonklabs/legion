@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -109,6 +110,89 @@ func TestWindowGraphQLRetryCountsEachRequestAndStopsAtAnUnsentSlotError(t *testi
 				cost.github != row.http || cost.wait != row.wait {
 				t.Fatalf("requests sent=%d, counted=%d, points=%d, HTTP=%s, slot wait=%s; want %d sent and counted, %d points, HTTP=%s, slot wait=%s",
 					sent.Load(), cost.queries, cost.points, cost.github, cost.wait, row.queries, row.points, row.http, row.wait)
+			}
+		})
+	}
+}
+
+func TestWindowReadinessRepairReportsGitHubRequests(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                   string
+		status, points, failed int
+	}{
+		{"successful read", http.StatusOK, 1, 0},
+		{"refused read", http.StatusForbidden, 0, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			r, fake, intake := newPrimedReadinessIntake(t)
+			var logs logtest.Buffer
+			r.logger = slog.New(slog.NewJSONHandler(&logs, nil))
+			before := fake.requests.Load()
+			if _, err := r.refreshGitHubReadiness(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if got := fake.requests.Load() - before; got != 0 {
+				t.Fatalf("idle readiness pass made %d GitHub requests", got)
+			}
+			if logs.String() != "" {
+				t.Fatalf("idle readiness pass emitted a log: %s", logs.String())
+			}
+
+			fake.mu.Lock()
+			pull := readinessTestPull("MERGEABLE", "base")
+			pull["reviewDecision"] = "CHANGES_REQUESTED"
+			fake.direct[7] = pull
+			if tc.status == http.StatusForbidden {
+				fake.reply = func(w http.ResponseWriter, _, _ string) bool {
+					w.WriteHeader(http.StatusForbidden)
+					mustEncode(t, w, map[string]string{"message": "Resource not accessible by integration"})
+					return true
+				}
+			}
+			fake.mu.Unlock()
+			event := windowBodyEnvelope(t, "readiness-cost", "pr.7.review", "pull_request_review",
+				windowReviewBody(7, 701, "bob", "changes_requested", "head-7", "head-7", "2026-09-03T12:03:00Z"))
+			if _, err := intake.route(ctx, nil, event); err != nil {
+				t.Fatal(err)
+			}
+			before = fake.requests.Load()
+			_, err := r.refreshGitHubReadiness(ctx)
+			if (err != nil) != (tc.failed > 0) {
+				t.Fatalf("readiness repair returned %v, want %d failures", err, tc.failed)
+			}
+			if got := fake.requests.Load() - before; got != 1 {
+				t.Fatalf("readiness repair made %d GitHub requests, want 1", got)
+			}
+			if tc.status == http.StatusOK {
+				if got := readGitHubReadinessTest(t, r)["review"]; got != "CHANGES_REQUESTED" {
+					t.Fatalf("repair did not apply the changed review: %v", got)
+				}
+			}
+
+			var receipts []map[string]any
+			for _, line := range logtest.JSONLines(t, logs.String()) {
+				if line["msg"] == "dispatch: merge window readiness repair requests" {
+					receipts = append(receipts, line)
+				}
+			}
+			if len(receipts) != 1 {
+				t.Fatalf("want one readiness completion log, got %d: %s", len(receipts), logs.String())
+			}
+			receipt := receipts[0]
+			if receipt["queries"] != float64(1) || receipt["points"] != float64(tc.points) || receipt["failed"] != float64(tc.failed) {
+				t.Fatalf("want one query with %d points and %d failures, got %v", tc.points, tc.failed, receipt)
+			}
+			requests, ok := receipt["requests"].([]any)
+			if !ok || len(requests) != 1 {
+				t.Fatalf("want one request receipt, got %v", receipt)
+			}
+			request, ok := requests[0].(map[string]any)
+			if !ok || request["endpoint"] != "POST /graphql" || request["repository"] != "acme/widgets" ||
+				request["answer"] != float64(tc.status) || request["count"] != float64(1) ||
+				request["installation"] != strconv.FormatInt(fake.app.installID, 10) {
+				t.Fatalf("want one installation GraphQL receipt with status %d, got %v", tc.status, requests)
 			}
 		})
 	}
