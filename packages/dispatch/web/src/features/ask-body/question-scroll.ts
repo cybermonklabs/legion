@@ -27,7 +27,6 @@ export class QuestionScroll {
     this.position = undefined;
     const { box, top, page } = position;
     const node = this.tail?.node ?? this.addTail(box, page);
-    // Give the spacer a full viewport so scrollHeight includes content shorter than the pane.
     node.style.height = `${box.clientHeight}px`;
     const naturalHeight = box.scrollHeight - node.offsetHeight;
     const missing = Math.ceil(top + box.clientHeight - naturalHeight);

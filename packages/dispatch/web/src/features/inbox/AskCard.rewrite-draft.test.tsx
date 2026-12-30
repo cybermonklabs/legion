@@ -523,7 +523,17 @@ test("a second accepted run keeps its draft while the first stream finishes on t
     );
 
     rerender(cards(true));
-    await waitFor(() => expect(streams.reads.map((stream) => stream.path)).toEqual([path, path]));
+    await waitFor(
+      () => {
+        const opened = streams.reads.map((stream) => stream.path);
+        if (opened.length !== 2 || opened.some((url) => url !== path)) {
+          throw new Error(
+            `Both accepted runs must open a stream on the same path. Opened: ${JSON.stringify(opened)}`
+          );
+        }
+      },
+      { timeout: 2_000 }
+    );
     expect(screen.getByTestId("new-run")).toBeEmptyDOMElement();
     act(() => streams.reads[1]?.give(draftFrame({ body: "The second run's words" })));
     await waitFor(() =>

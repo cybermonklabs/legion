@@ -2057,7 +2057,7 @@ interface MountedRewriteFrame {
 
 declare global {
   interface Window {
-    __mountedRewrite?: { stage: string; frames: MountedRewriteFrame[] };
+    __mountedRewrite?: { stage: string; frames: MountedRewriteFrame[]; savedAt?: number };
   }
 }
 
@@ -2221,7 +2221,10 @@ for (const { action, place, fits } of [
     browser,
   }) => {
     await seedProject();
-    const otherDecision = `:::ask{#${OTHER_DECISION} urgency="high" multiple="false"}\nWhich mirror count should the ledger team compare?\n\n${OPTIONS.map((option) => `- ${option.label}: ${option.description}`).join("\n")}\n:::\n\n`;
+    const otherOptions = fits
+      ? "- Yesterday: The count of yesterday.\n- Today: The count of today."
+      : OPTIONS.map((option) => `- ${option.label}: ${option.description}`).join("\n");
+    const otherDecision = `:::ask{#${OTHER_DECISION} urgency="high" multiple="false"}\nWhich mirror count should the ledger team compare?\n\n${otherOptions}\n:::\n\n`;
     const seeded = await seedBlock(
       questionOf(PARAGRAPHS),
       otherDecision + (fits ? "" : INTERRUPTION_LEAD)
@@ -2268,43 +2271,57 @@ for (const { action, place, fits } of [
       await expect(portal).toContainText(MARKER);
       await expect(portal).toContainText(HELD_DRAFT_END);
       await expect(content).toBeHidden();
-      const answerDraft = opened.card.locator("[data-ask-answer]");
       const words = "Keep the ledger mirror count with the decision.";
-      await answerDraft.fill(words);
-      if (action === "Answer") await option.check();
-      await answerDraft.evaluate((field: HTMLTextAreaElement) => {
-        field.focus({ preventScroll: true });
-        field.setSelectionRange(9, 15);
-      });
-      await expect(answerDraft).toBeFocused();
-      expect(
-        await answerDraft.evaluate((field: HTMLTextAreaElement) => [
-          field.selectionStart,
-          field.selectionEnd,
-        ])
-      ).toEqual([9, 15]);
+      if (!fits) {
+        const answerDraft = opened.card.locator("[data-ask-answer]");
+        await answerDraft.fill(words);
+        if (action === "Answer") await option.check();
+        await answerDraft.evaluate((field: HTMLTextAreaElement) => {
+          field.focus({ preventScroll: true });
+          field.setSelectionRange(9, 15);
+        });
+        await expect(answerDraft).toBeFocused();
+        expect(
+          await answerDraft.evaluate((field: HTMLTextAreaElement) => [
+            field.selectionStart,
+            field.selectionEnd,
+          ])
+        ).toEqual([9, 15]);
+      }
       await expect
         .poll(() => portal.evaluate((box) => box.scrollHeight - box.clientHeight), {
           timeout: DRAWING_MS,
         })
         .toBeLessThanOrEqual(STILL_PX);
-      await markMountedRewrite(page, "scroll to the end of the held draft");
+      await markMountedRewrite(page, "scroll through the held draft");
       await wheelMountedDecision(page, place, 10_000);
+      const remainingDraft = fits ? 57 : 0;
+      if (fits) {
+        await expect
+          .poll(() =>
+            page
+              .locator(PANE_SCROLLER)
+              .evaluate((pane) => pane.scrollHeight - pane.clientHeight - pane.scrollTop)
+          )
+          .toBeLessThanOrEqual(STILL_PX);
+        await wheelMountedDecision(page, place, -remainingDraft);
+      }
       await page.waitForFunction(
-        ({ range, height, growth, still }) => {
+        ({ range, height, growth, still, remainingDraft }) => {
           const frames = window.__mountedRewrite?.frames.slice(-3) ?? [];
           return (
             frames.length === 3 &&
             frames.every(
               (frame) =>
-                frame.stage === "scroll to the end of the held draft" &&
+                frame.stage === "scroll through the held draft" &&
                 frame.mounted &&
                 frame.source === "portal" &&
                 frame.busy &&
                 frame.paintedWords &&
                 (frame.questionHeight ?? 0) > height + growth &&
                 (frame.scrollTop ?? 0) > range + growth &&
-                Math.abs((frame.scrollMax ?? Infinity) - (frame.scrollTop ?? 0)) <= still
+                Math.abs((frame.scrollMax ?? Infinity) - (frame.scrollTop ?? 0) - remainingDraft) <=
+                  still
             )
           );
         },
@@ -2313,6 +2330,7 @@ for (const { action, place, fits } of [
           height: original.questionHeight,
           growth: STEP_PX,
           still: STILL_PX,
+          remainingDraft,
         }
       );
       if (action === "Answer") await expect(submit).toBeInViewport({ ratio: 1 });
@@ -2373,7 +2391,7 @@ for (const { action, place, fits } of [
       if (action === "Answer") {
         expect((await askNow(seeded.askId)).answer?.text).toBe(words);
         await expect(openDecisions).toContainText("1 open decision");
-      } else {
+      } else if (!fits) {
         await expect(page.getByText(words, { exact: true }).first()).toBeVisible();
       }
       expect(await releaseModelCalls()).toBe(1);
@@ -2400,7 +2418,37 @@ for (const { action, place, fits } of [
         before.scrollTop - natural,
         "the held offset exceeds the post-teardown range"
       ).toBeGreaterThan(STEP_PX);
-      if (fits) expect(natural, "Close restores the fitting pane's natural scroll range").toBe(0);
+      const rangeOf = (reader: Page) =>
+        reader.evaluate(
+          (paneSelector) => {
+            const port = paneSelector
+              ? document.querySelector(paneSelector)
+              : document.scrollingElement;
+            if (port === null) throw new Error("The settled document has no scrollport.");
+            return port.scrollHeight - port.clientHeight;
+          },
+          place === "reading pane" ? PANE_SCROLLER : null
+        );
+      const settledReader = await alice.newPage();
+      let settledRange: number;
+      try {
+        const same = await openPlace(settledReader, place, seeded, paneItem);
+        await settledReader.setViewportSize({ ...BLOCK_VIEWPORT, height: fits ? 1_800 : 1_400 });
+        await expect(same.frame.locator(":scope > [data-proof-block-content]")).toBeVisible();
+        await expect(same.frame.locator(BLOCK_QUESTION)).toHaveCount(0);
+        for (const text of PARAGRAPHS) await expect(same.question).toContainText(text);
+        settledRange = await settledValue(`${place} range in a new reader after teardown`, () =>
+          rangeOf(settledReader)
+        );
+      } finally {
+        await settledReader.close();
+      }
+      if (fits) expect(settledRange, "the settled fixture fits the reading pane").toBe(0);
+      expect(
+        Math.abs(natural - settledRange),
+        `${action} releases the temporary scroll range`
+      ).toBeLessThanOrEqual(STILL_PX);
+      expect(await rangeOf(page), "the original scroller keeps the settled range").toBe(natural);
       expectMeasured(transition, transition.length - 1);
       for (const frame of transition.slice(1)) {
         expectMountedPlacement(before, frame, ["anchorTop", "questionTop", "scrollTop"], action);
@@ -2422,7 +2470,11 @@ test("a decision hands the question back within one second when an option grows"
 }) => {
   await seedProject();
   const seeded = await seedBlock();
-  await setModelRules([rewriteRule(await longerDescription(seeded.askId, rewritten))]);
+  const reply = await longerDescription(seeded.askId, rewritten);
+  const pauseAfter = reply.indexOf(MARKER) + MARKER.length;
+  expect(pauseAfter).toBeGreaterThan(MARKER.length);
+  const rule = rewriteRule(reply);
+  await setModelRules([{ ...rule, reply: { ...rule.reply, pauseAfter } }]);
   const alice = await asUser(browser, "alice", { viewport: VIEWPORT });
   const page = await alice.newPage();
   try {
@@ -2435,29 +2487,57 @@ test("a decision hands the question back within one second when an option grows"
       .locator("[data-ask-option]")
       .first()
       .evaluate((element: HTMLElement) => element.focus({ preventScroll: true }));
+    const portal = opened.frame.locator(BLOCK_QUESTION);
+    const badge = badgeOf(opened.frame);
     await observeMountedRewrite(page, "document page", MARKER);
-    await pressRewrite(page, seeded.askId);
-    await expect(badgeOf(opened.frame)).toHaveText("Rewritten", { timeout: 30_000 });
-    await page.waitForFunction(() => {
-      const current = window.__mountedRewrite?.frames.at(-1);
-      return current?.rewritten === true && current.source === "editor" && !current.portalAttached;
+    await opened.frame.evaluate((frame) => {
+      const observation = window.__mountedRewrite;
+      if (observation === undefined) throw new Error("The frame sampler was not installed.");
+      const watch = new MutationObserver(() => {
+        if (frame.textContent?.includes("Rewritten")) {
+          observation.savedAt = performance.now();
+          watch.disconnect();
+        }
+      });
+      watch.observe(frame, { childList: true, subtree: true, characterData: true });
     });
+    await pressRewrite(page, seeded.askId);
+    await expect(portal).toBeVisible();
+    await expect(portal).toContainText(MARKER);
+    await expect(badge).toHaveText("Rewriting…");
+    await expect
+      .poll(releaseModelCalls, { message: "the streamed Rewrite waits for its last words" })
+      .toBe(1);
+    await expect(badge).toHaveText("Rewritten", { timeout: 30_000 });
+    await page.waitForFunction(() => {
+      const observation = window.__mountedRewrite;
+      const current = observation?.frames.at(-1);
+      return (
+        observation?.savedAt !== undefined &&
+        current?.rewritten === true &&
+        current.t >= observation.savedAt &&
+        current.source === "editor" &&
+        !current.portalAttached
+      );
+    });
+    const saved = await page.evaluate(() => window.__mountedRewrite?.savedAt);
     const frames = await mountedRewriteFrames(page);
-    const saved = frames.find((frame) => frame.rewritten && frame.portalAttached);
+    const held = frames.find((frame) => frame.busy && frame.source === "portal");
     const editor = frames.find(
       (frame) =>
         saved !== undefined &&
-        frame.t > saved.t &&
+        frame.t >= saved &&
+        frame.rewritten &&
         frame.source === "editor" &&
         !frame.portalAttached
     );
-    if (saved === undefined || editor === undefined)
-      throw new Error("The sampler missed the saved badge or editor hand-back.");
+    if (held === undefined || saved === undefined || editor === undefined || held.t >= saved)
+      throw new Error("The sampler missed the active draft, saved badge or editor hand-back.");
     expect(await options.evaluate((box) => box.getBoundingClientRect().height)).toBeGreaterThan(
       oldHeight + STILL_PX
     );
     expect(
-      editor.t - saved.t,
+      editor.t - saved,
       "the editor takes over within one second of the saved badge"
     ).toBeLessThan(1_000);
   } finally {

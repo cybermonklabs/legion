@@ -914,7 +914,7 @@ export function AskBody({
         />
       )}
       {options === null ? null : (
-        <div className={outline ? "mt-1" : "mt-3"} ref={optionsBox}>
+        <div className={outline ? "mt-1" : "mt-3"} ref={inBlock ? undefined : optionsBox}>
           {options}
         </div>
       )}

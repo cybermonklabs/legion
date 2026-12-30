@@ -374,12 +374,17 @@ func (s *server) writeRunRewrite(ctx context.Context, run askRewriteRun, rewrite
 	}
 	s.Publish(ctx, rewritten.Events...)
 	previous := rewritten.Previous
-	s.StoreDisplayTrees(ctx, rewritten.Ask.ID, texttrees.AskWrittenTexts(
-		texttrees.AskWrittenTexts(nil, rewritten.Ask.Question, rewritten.Ask.Options), previous.Question, previous.Options)...)
-	return askRewriteWrite{
-		at: at, editedAt: *rewritten.Ask.EditedAt,
-		original: model.TextWording{Body: previous.Question, Options: previous.Options, Multiple: previous.Multiple},
-	}, "", nil
+	original := model.TextWording{Body: previous.Question, Options: previous.Options, Multiple: previous.Multiple}
+	for _, event := range rewritten.Events {
+		if edit, ok := event.Payload.(model.AskEditEventPayload); ok && edit.Rewrite != nil && edit.Rewrite.Original != nil {
+			original = *edit.Rewrite.Original
+			break
+		}
+	}
+	texts := texttrees.AskWrittenTexts(nil, rewritten.Ask.Question, rewritten.Ask.Options)
+	texts = texttrees.AskWrittenTexts(texts, previous.Question, previous.Options)
+	s.StoreDisplayTrees(ctx, rewritten.Ask.ID, texttrees.AskWrittenTexts(texts, original.Body, original.Options)...)
+	return askRewriteWrite{at: at, editedAt: *rewritten.Ask.EditedAt, original: original}, "", nil
 }
 
 func sameAskWording(ask asks.Ask, read reviewer.Text) bool {

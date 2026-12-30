@@ -146,7 +146,7 @@ async function rewriteOn(page: Page, surface: Surface): Promise<void> {
   expect(edited?.actor.kind).toBe("system");
   expect(edited?.notify).toBe(false);
   expect(edited?.payload.quiet).toBe(true);
-  expect(edited?.payload.previous?.question).toBe(savedOriginal);
+  expect(edited?.payload.previous?.question).toBe(original);
   expect(edited?.payload.rewrite).toEqual({
     agent_answer: false,
     ...(surface === "decision block"

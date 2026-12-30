@@ -266,29 +266,31 @@ func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 		}
 	})
 
-	t.Run("a rewrite's, whose read of its draft outlasts it", func(t *testing.T) {
-		t.Parallel()
-		hold, _ := apitest.HeldReply(t)
-		held := apitest.NewHeldStatement(t, "then r.draft end, running")
-		rig := testserver.NewRewriteRigWith(t, []string{"steer"}, apitest.RewriteRigOptions{Tracer: held, Rules: []modeltest.Rule{{Contains: apitest.RewriteMarker, Reply: modeltest.Reply{Text: apitest.KeptRewrite(t), Hold: hold}}}})
-		id := rig.Ask(apitest.RewriteQuestion)
-		started := rig.Rewrite(id).Rewrite.At
-		if tag, err := rig.Database.Pool.Exec(t.Context(), `update ask_rewrites set draft = 'The ferry left.' where ask_id = $1::uuid`, id); err != nil || tag.RowsAffected() != 1 {
-			t.Fatalf("store the draft: %v, %v", tag, err)
-		}
-		path := "/api/v1/asks/" + id + "/rewrites/stream?at=" + url.QueryEscape(started.Format(time.RFC3339Nano))
-		s := stream{served: rig.Served, handler: rig.Handler, path: path}
-		signIn := endable(s)
-		held.Armed.Store(true)
-		sink, served := open(t, s, signIn, func() {})
-		testwait.Receive(t, "the stream's read of the draft", held.Reached)
-		signIn.ended.Store(true)
-		held.Let()
-		testwait.Receive(t, "the stream to end", served)
-		if sent := sink.Text(); sent != "" {
-			t.Errorf("the stream sent %q to a caller whose sign-in had ended, want nothing", sent)
-		}
-	})
+	for _, version := range []string{"v1", "v2"} {
+		t.Run("a rewrite's, whose read of its draft outlasts it "+version, func(t *testing.T) {
+			t.Parallel()
+			hold, _ := apitest.HeldReply(t)
+			held := apitest.NewHeldStatement(t, "then r.draft end, running")
+			rig := testserver.NewRewriteRigWith(t, []string{"steer"}, apitest.RewriteRigOptions{Tracer: held, Rules: []modeltest.Rule{{Contains: apitest.RewriteMarker, Reply: modeltest.Reply{Text: apitest.KeptRewrite(t), Hold: hold}}}})
+			id := rig.Ask(apitest.RewriteQuestion)
+			started := rig.Rewrite(id).Rewrite.At
+			if tag, err := rig.Database.Pool.Exec(t.Context(), `update ask_rewrites set draft = 'The ferry left.' where ask_id = $1::uuid`, id); err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("store the draft: %v, %v", tag, err)
+			}
+			path := "/api/" + version + "/asks/" + id + "/rewrites/stream?at=" + url.QueryEscape(started.Format(time.RFC3339Nano))
+			s := stream{served: rig.Served, handler: rig.Handler, path: path}
+			signIn := endable(s)
+			held.Armed.Store(true)
+			sink, served := open(t, s, signIn, func() {})
+			testwait.Receive(t, "the stream's read of the draft", held.Reached)
+			signIn.ended.Store(true)
+			held.Let()
+			testwait.Receive(t, "the stream to end", served)
+			if sent := sink.Text(); sent != "" {
+				t.Errorf("the stream sent %q to a caller whose sign-in had ended, want nothing", sent)
+			}
+		})
+	}
 
 	for _, row := range []struct {
 		name  string

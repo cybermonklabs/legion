@@ -1345,6 +1345,52 @@ func TestARefineOfADecisionBlockWritesANewVersionOfItsDocument(t *testing.T) {
 	}
 }
 
+func TestARefineKeepsTheRichOriginalOfADecisionBlock(t *testing.T) {
+	t.Parallel()
+	const (
+		rich     = "See [the run](https://ci.test/runs/7), **the reviewer**, and `go test`. ![the wait](https://ci.test/chart.png)"
+		plain    = "See the run, the reviewer, and go test."
+		original = "Ship the reviewer? " + rich
+		first    = "Ship it today or wait for a fix? " + rich
+		refined  = "Wait for the store before shipping? " + rich
+	)
+	options := []map[string]string{apitest.Option("Ship it", "Release it today."), apitest.Option("Do not file", "Wait.")}
+	rig := testserver.NewRewriteRig(t, []string{"btw", "steer"},
+		modeltest.Rule{Contains: "<writer_answer>", Reply: modeltest.Reply{Text: apitest.RewriteJSON(t, refined, false, options...)}},
+		modeltest.Rule{Contains: apitest.RewriteMarker, Reply: modeltest.Reply{Text: apitest.RewriteJSON(t, first, false, options...)}},
+	)
+	id := rig.UploadBlock("# Rollout\n\nThe plan for the rollout.\n\n:::ask{#rewrite-review urgency=\"med\"}\n" + original +
+		"\n\n- Ship it: Release it today.\n- Do not file: Wait.\n:::\n")
+	started := rig.Rewrite(id).Rewrite.At
+	rig.WaitRewrite(id, model.RewriteRewritten)
+	rig.AnswerSideQuestion(rig.SideQuestionOf(id), apitest.AgentAnswer)
+	apitest.PollUntil(t, 20*time.Second, "the refined document wording to be committed", func() bool {
+		return len(rig.Edits(id)) == 2 && rig.Question(id) == "Wait for the store before shipping? "+plain
+	})
+	for i, edit := range rig.Edits(id) {
+		wantQuestion := []string{"Ship the reviewer? " + plain, "Ship it today or wait for a fix? " + plain}[i]
+		wantSaved := []string{first, refined}[i]
+		previous := edit.Previous
+		if previous.Question != wantQuestion || previous.Multiple || previous.Urgency != "med" || len(previous.Options) != 2 ||
+			previous.Options[0].Label != "Ship it" || previous.Options[0].Description != "Release it today." ||
+			previous.Options[1].Label != "Do not file" || previous.Options[1].Description != "Wait." {
+			t.Errorf("write %d stored history %+v, want %q with the original options and urgency", i+1, previous, wantQuestion)
+		}
+		if edit.Rewrite == nil || edit.Rewrite.Original == nil || edit.Rewrite.Original.Body != original {
+			t.Errorf("write %d stored Original %+v, want exact Markdown %q", i+1, edit.Rewrite, original)
+		}
+		if edit.Rewrite == nil || edit.Rewrite.BlockReceipt == nil || edit.Rewrite.BlockReceipt.BlockID != "rewrite-review" ||
+			!edit.Rewrite.BlockReceipt.RunAt.Equal(started) || edit.Rewrite.BlockReceipt.Saved != wantSaved ||
+			edit.Rewrite.BlockReceipt.Snapshot == "" || edit.Rewrite.BlockReceipt.Unchanged {
+			t.Errorf("write %d did not record the accepted run's receipt for %q: %+v", i+1, wantSaved, edit.Rewrite)
+		}
+	}
+	settled := apitest.RewriteOf(t, rig.Handler, "/api/v1/asks/"+id, "alice", id)
+	if settled == nil || settled.State != model.RewriteRewritten || settled.Original.Body != original {
+		t.Errorf("settled API Original = %+v, want exact Markdown %q", settled, original)
+	}
+}
+
 // A decision block's option line that holds more than its plain text is one the document's edit
 // path does not rewrite, so a rewrite that changes it is not applied.
 func TestARewriteOfADecisionBlockKeepsItsOptionLines(t *testing.T) {
@@ -1396,13 +1442,12 @@ func TestRewritePreservesTheHistoricalDecisionBlock(t *testing.T) {
 					}
 				}
 				ask := apitest.DecodeBody[struct {
-					Ask struct {
-						Question string            `json:"question"`
-						Options  []model.AskOption `json:"options"`
-					} `json:"ask"`
+					Ask model.AskEditPrevious `json:"ask"`
 				}](t, response).Ask
-				if ask.Question != test.question || len(ask.Options) != 2 || ask.Options[0].Label != "Ship it" || ask.Options[1].Label != "Do not file" {
-					t.Errorf("%s: historical GET read question %q with options %+v", when, ask.Question, ask.Options)
+				if ask.Question != test.question || ask.Multiple || ask.Urgency != "med" || len(ask.Options) != 2 ||
+					ask.Options[0].Label != "Ship it" || ask.Options[0].Description != "Release it today." ||
+					ask.Options[1].Label != "Do not file" || ask.Options[1].Description != "Wait." {
+					t.Errorf("%s: historical GET read %+v, want the original question %q, options and urgency", when, ask, test.question)
 				}
 			}
 			read("before the Rewrite")
