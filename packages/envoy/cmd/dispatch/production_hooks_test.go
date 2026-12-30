@@ -91,7 +91,8 @@ func TestTheProductionServerServesNoHook(t *testing.T) {
 }
 
 // The production build mounts no declared hook, so a hook route file that lost its tag changes no
-// answer of the server: the path the file declares shows in the binary alone.
+// answer of the server, and one on the approve list keeps it from starting. The path that the file
+// declares shows in the binary either way.
 func TestTheProductionBinaryHoldsNoHookPath(t *testing.T) {
 	t.Parallel()
 	var paths []string

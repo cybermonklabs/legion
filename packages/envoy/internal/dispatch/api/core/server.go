@@ -146,7 +146,7 @@ type Deps struct {
 	// row either way (files.BackfillRows moves them).
 	Files files.Store
 	// TestHooks is the switch of the test hooks (TestHooks): on, routes() mounts each hook at its
-	// two paths (testHookRoutes) and register starts the hooks' fan-out (startTestHooks). It is
+	// two paths (servedDeclarations) and register starts the hooks' fan-out (startTestHooks). It is
 	// empty in the production build, which holds no hook; dispatchd-test's main turns it on.
 	TestHooks TestHooks
 	// LargeFileStorage is the place the deployment keeps files larger than an upload may be
