@@ -68,8 +68,9 @@ A migration that creates, replaces, renames or drops a function can change which
 
 `go run` exits 1 whenever the program it runs fails, so under `go run` the pre-merge check `edited-migrations` reports its exit 2, a check it could not make, as 1.
 
-A migration that has run on a deployed database is not changed; a later migration corrects it.
-Before that, or where it fails on a deployed database, an edit with its `replaces` line is allowed, and its author says what a database keeps that ran the first text.
+A migration that has run in production is not changed; a later migration corrects it.
+Where it has run on other deployed databases alone, an edit that keeps its first identity in a `replaces` line can be reviewed if a later migration restores each of them and a test reaches the same end from every history.
+Before it has run on any, or where it fails on a deployed database, an edit with its `replaces` line is allowed, and its author says what a database keeps that ran the first text.
 The author writes it in the header of the edited file, and the reviewer asks for a later migration that clears it where it matters.
 An edit that repairs a failed concurrent index build keeps the line `-- pgmigrate:non-transactional`, the index's name and its table; otherwise the failed build's invalid index stays.
 A run that was killed can leave a finished index that no version records, and an edit does not replace it: the author looks at the table's indexes first, and where it stands, a later migration corrects it.
@@ -318,6 +319,9 @@ A rollback that runs the down file of `20261223070200` or `20261223070300` must 
 One is the file's own, or the next deploy skips that migration and the columns stay gone.
 The other is that of `20261228150500`, which grants the role the columns of both and can run again, or the role cannot read the columns that the deploy makes.
 
+A down file that drops a table also deletes the `schema_migrations` row of each later grant migration that names the table, as `20261220171500_issue_list_times.down.sql` does: the grants of such a migration can be repeated, and while its row stays, the next deploy makes the table unreadable to the role.
+Never delete the cutover's row: it revokes every grant of the role before it grants its own columns, so the later ones would be gone.
+
 Use a UTF8 database whose `lower()` and `upper()` fold ASCII letters as collation `"C"` does, so pull-request attribution agrees across its comparisons.
 
 Before dropping or retyping a table or column that `session_clause_visible` or `session_content_visible` reads, remove that dependency from the function and restore the function after a type change in the same migration.
@@ -337,6 +341,10 @@ The event append upserts the row itself, and the release pass `issue-last-event-
 None of the triggers that keep it covers an update of `events.issue_key`, and the delete trigger takes no lock of the issue, so a delete that races an append can leave the row below the newest event: no production statement may do either.
 Where an issue has no row yet, the insert trigger reads the events above the inserted id too, so that an insert of a lower explicit id never leaves the row below an existing event.
 It never reads the events by the issue, because an issue can have hundreds of thousands while an append holds its row, and it runs with `enable_seqscan` off, because the planner does not know the lowest id that it needs.
+
+Triggers on `issues` keep `issue_list_times`, and not the code that writes issues, because a process of an earlier release writes issues too during a rolling release.
+A write of `issues` that fires no trigger, under `session_replication_role = replica` or with the triggers of `issues` disabled, leaves the table behind, and a continued `/api/v2` issue list with a time window then answers by the old times.
+After such a write, run `envoy-dispatch refill-issue-list-times`: it holds off the writes of `issues` until it ends, and the lists answer throughout.
 
 `priority_members_recompute` must read the facts of an issue's ancestors by key: with the ancestors named by `in (select …)`, the planner on tables without statistics reads every `advances` fact of the database, and each write whose trigger calls the function pays for that at its commit.
 

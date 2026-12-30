@@ -72,7 +72,7 @@ type preparedPass struct {
 	// pending says that a settlement of the document was due when the pass read it.
 	pending  bool
 	markdown string
-	blocks   []model.ArtifactBlock
+	blocks   []pmdoc.BlockOffset
 	tree     *pmdoc.Node
 	ages     *refs.TextAges
 }
@@ -606,6 +606,6 @@ func (s *Service) readStoredEdits(ctx context.Context, q store.Queryer, pass *pr
 			return false, fmt.Errorf("read the time of version %d of %s: %w", pass.version, pass.artifactID, err)
 		}
 	}
-	pass.text, pass.markdown, pass.blocks = textStored, document.markdown, offsetBlocks(document.blocks)
+	pass.text, pass.markdown, pass.blocks = textStored, document.markdown, document.blocks
 	return true, nil
 }

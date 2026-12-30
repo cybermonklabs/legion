@@ -524,6 +524,7 @@ func TestABlockPassThatLosesTheFenceLeavesTheFormsRowOwed(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read the document: %v", err)
 		}
+		offsets := blockOffsetsOf(blocks)
 		var versionAt time.Time
 		if err := database.Pool.QueryRow(ctx, `
 			select created_at from artifact_versions where artifact_id = $1 and number = $2
@@ -536,8 +537,8 @@ func TestABlockPassThatLosesTheFenceLeavesTheFormsRowOwed(t *testing.T) {
 		}
 		defer tx.Rollback(ctx)
 		_, err = service.indexRenderedVersion(ctx, tx, renderedVersion{
-			artifactID: document, number: version, at: versionAt, markdown: live, blocks: blocks,
-			tree: versionTree(service.logger, document, live, blocks, nil),
+			artifactID: document, number: version, at: versionAt, markdown: live, blocks: offsets,
+			tree: versionTree(service.logger, document, live, offsets, nil),
 		})
 		if err != nil {
 			t.Fatalf("index version %d: %v", version, err)

@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
@@ -30,15 +30,18 @@ type BlockBatch struct {
 }
 
 // blockChoice is what one early batch writes: the rows of the blocks in rows, the links in pairs,
-// and the deletion of the blocks in deleted and of the links in dropped. nodes and fits are all
-// blocks of the version, since a block's parent and position depend on the others.
+// and the deletion of the blocks in deleted and of the links in dropped. nodes are those of the
+// whole version, since a block's parent and position depend on the others.
 type blockChoice struct {
-	nodes   []model.ArtifactBlock
-	fits    []bool
+	nodes   versionNodes
 	rows    map[string]struct{}
 	pairs   []blockPair
 	deleted map[string]struct{}
 	dropped map[blockPairKey]struct{}
+}
+
+func (v VersionBlocks) nodes() versionNodes {
+	return versionNodes{blocks: v.Blocks, refKey: v.Record.RefKey, repeated: repeatedBlockIDs(v.Blocks)}
 }
 
 func (c *blockChoice) writes(blockID string) bool {
@@ -86,9 +89,9 @@ func PlanBlockBatch(ctx context.Context, q store.Queryer, form versions.Form, in
 	var recorded map[string]int
 	if older {
 		var missing []string
-		nodes, _, _ := uniqueBlocks(version.Blocks)
-		for _, node := range nodes {
-			if _, held := index.blocks[node.ID]; !held {
+		nodes := version.nodes()
+		for position, node := range nodes.blocks {
+			if _, held := index.blocks[node.ID]; !held && nodes.node(position) {
 				missing = append(missing, node.ID)
 			}
 		}
@@ -106,7 +109,7 @@ func PlanBlockBatch(ctx context.Context, q store.Queryer, form versions.Form, in
 		form: form, rule: rule, publicationSeq: version.PublicationSeq,
 		won: true, part: true, batch: &choice, namesSurvivingRows: index.stand.owed || index.stand.stale(),
 	}
-	texts := indexing.planBlockTexts(index, version.Markdown, version.Origins, choice.nodes, choice.fits, now)
+	texts := indexing.planBlockTexts(index, version.Markdown, version.Origins, choice.nodes, now)
 	if err := indexing.planTextSince(ctx, q, index, version.Ages); err != nil {
 		return BlockIndexing{}, false, err
 	}
@@ -119,7 +122,7 @@ func PlanBlockBatch(ctx context.Context, q store.Queryer, form versions.Form, in
 		return BlockIndexing{}, false, err
 	}
 	writer := version.Record.Writer
-	parents, placed, err := indexing.planBlockParents(ctx, q, index, choice.nodes, choice.fits, version.Typed.askParents, choice.rows, writer)
+	parents, placed, err := indexing.planBlockParents(ctx, q, index, choice.nodes, version.Typed.askParents, choice.rows, writer)
 	if err != nil {
 		return BlockIndexing{}, false, err
 	}
@@ -148,15 +151,16 @@ func PlanBlockBatch(ctx context.Context, q store.Queryer, form versions.Form, in
 //     take the target's old position in refs, and a reader who asks for later links would miss it.
 func chooseBatch(index BlockIndex, version VersionBlocks, cited map[Target]citedRef, recorded map[string]int, batch BlockBatch) (blockChoice, bool) {
 	refKey, older := version.Record.RefKey, version.Number < batch.Newest
-	nodes, _, _ := uniqueBlocks(version.Blocks)
-	fits, _ := blockFits(refKey, nodes)
+	nodes := version.nodes()
 	choice := blockChoice{
-		nodes: nodes, fits: fits,
-		rows: map[string]struct{}{}, deleted: map[string]struct{}{}, dropped: map[blockPairKey]struct{}{},
+		nodes: nodes,
+		rows:  map[string]struct{}{}, deleted: map[string]struct{}{}, dropped: map[blockPairKey]struct{}{},
 	}
-	types := make(map[string]string, len(nodes))
-	for _, node := range nodes {
-		types[node.ID] = node.Type
+	types := make(map[string]string, len(nodes.blocks))
+	for position, node := range nodes.blocks {
+		if nodes.node(position) {
+			types[node.ID] = node.Type
+		}
 	}
 	listed := func(blockID string) bool {
 		return slices.Contains(IssueTreeBlockTypes, types[blockID]) ||
@@ -168,9 +172,12 @@ func chooseBatch(index BlockIndex, version VersionBlocks, cited map[Target]cited
 	// all counts every write that the pass still owes, and early those that an early batch may make.
 	all, early := links.owed, 0
 	room := max(batch.Most, 1)
-	parents := storedParents(nodes, fits)
-	for position, node := range nodes {
-		row := index.blocks[node.ID].differs(node, version.Markdown, fits[position], parents[position])
+	parents := storedParents(nodes)
+	for position, node := range nodes.blocks {
+		if !nodes.node(position) {
+			continue
+		}
+		row := index.blocks[node.ID].differs(node, version.Markdown, nodes.fits(position), parents[position])
 		if row {
 			all++
 		}
@@ -226,7 +233,7 @@ func chooseBatch(index BlockIndex, version VersionBlocks, cited map[Target]cited
 
 // differs says that a pass writes the row of node: the index lacks it, its text or its parent is
 // another one, or it names no node although its address fits.
-func (s storedBlock) differs(node model.ArtifactBlock, markdown string, fits bool, parent string) bool {
+func (s storedBlock) differs(node pmdoc.BlockOffset, markdown string, fits bool, parent string) bool {
 	if s.sum == "" || fits && (s.node == "" || s.parent != parent) {
 		return true
 	}
@@ -235,13 +242,13 @@ func (s storedBlock) differs(node model.ArtifactBlock, markdown string, fits boo
 	return s.sum != string(sum[:])
 }
 
-// storedParents is the parent that the index stores for each of nodes, "" for none.
-func storedParents(nodes []model.ArtifactBlock, fits []bool) []string {
-	stored := make([]string, len(nodes))
-	placed, parents := placeBlocks(nodes, fits)
+// storedParents is the parent that the index stores for each of nodes.blocks, "" for none.
+func storedParents(nodes versionNodes) []string {
+	stored := make([]string, len(nodes.blocks))
+	placed, parents, _ := placeBlocks(nodes)
 	for position, block := range placed {
 		if parents[position] >= 0 {
-			stored[block] = nodes[parents[position]].ID
+			stored[block] = nodes.id(parents[position])
 		}
 	}
 	return stored

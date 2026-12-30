@@ -98,12 +98,12 @@ func TestTheGateAtAHeadPlacesBranchesOnlyOnClaimedPullRequests(t *testing.T) {
 	r := newGateRig(t, ":::check{#p1 surface=\"cli\" run=\"go test ./...\" branches=\""+partBranch+"\"}\nThe part passes at its own head.\n:::\n\n"+
 		":::check{#w1 surface=\"cli\" run=\"go test ./...\"}\nThe whole issue passes at its head.\n:::\n")
 	other := testserver.IssueInRepository(t, r.handler, "OTHER", r.repo, "The issue the part actually implements")
-	r.head(t, 70, partBranch, apitest.HeadCommit, nil)
-	r.head(t, 71, wholeBranch, apitest.NewHeadCommit, nil)
-	r.head(t, 72, partBranch, ciEachHeadH3, nil)
+	r.Head(t, 70, partBranch, apitest.HeadCommit, nil)
+	r.Head(t, 71, wholeBranch, apitest.NewHeadCommit, nil)
+	r.Head(t, 72, partBranch, ciEachHeadH3, nil)
 	r.Pass(t, "p1", ciEachHeadH3)
 	merged := time.Now()
-	r.head(t, 72, partBranch, ciEachHeadH3, &merged)
+	r.Head(t, 72, partBranch, ciEachHeadH3, &merged)
 	pool, ctx := api.ServerDepsForTest(r.served).Store.Pool, t.Context()
 	if _, err := pool.Exec(ctx, `update issue_external_links set issue_key = $1 where url = 'https://github.com/acme/widgets/pull/70'`, other.Key); err != nil {
 		t.Fatal(err)
@@ -135,12 +135,12 @@ func TestAnUnreadPartsClaimKeepsItTheIssuesAndHoldsNoOtherPullRequest(t *testing
 			t.Parallel()
 			r := newGateRig(t, ":::check{#p1 surface=\"cli\" run=\"go test ./...\" branches=\""+partBranch+"\"}\nThe part passes.\n:::\n\n"+
 				":::check{#w1 surface=\"cli\" run=\"go test ./...\"}\nThe whole issue passes.\n:::\n")
-			r.head(t, 70, partBranch, apitest.HeadCommit, nil)
-			r.head(t, 71, wholeBranch, apitest.NewHeadCommit, nil)
-			r.head(t, 72, partBranch, ciEachHeadH3, nil)
+			r.Head(t, 70, partBranch, apitest.HeadCommit, nil)
+			r.Head(t, 71, wholeBranch, apitest.NewHeadCommit, nil)
+			r.Head(t, 72, partBranch, ciEachHeadH3, nil)
 			r.Pass(t, "p1", ciEachHeadH3)
 			merged := time.Now()
-			r.head(t, 72, partBranch, ciEachHeadH3, &merged)
+			r.Head(t, 72, partBranch, ciEachHeadH3, &merged)
 			r.Pass(t, "w1", apitest.NewHeadCommit)
 			requireGateFailures(t, r, apitest.NewHeadCommit, 71, nil)
 			requireGateFailures(t, r, apitest.HeadCommit, 70, []string{"p1"})
@@ -182,11 +182,11 @@ func TestAPartWhoseEarlierClaimNamedTheIssueStaysTheIssuesUntilARead(t *testing.
 	if _, err := pool.Exec(ctx, `update pull_request_heads set issue_key = $1 where repo = $2 and number = 70`, other.Key, r.repo); err != nil {
 		t.Fatal(err)
 	}
-	r.head(t, 71, wholeBranch, apitest.NewHeadCommit, nil)
-	r.head(t, 72, partBranch, ciEachHeadH3, nil)
+	r.Head(t, 71, wholeBranch, apitest.NewHeadCommit, nil)
+	r.Head(t, 72, partBranch, ciEachHeadH3, nil)
 	r.Pass(t, "p1", ciEachHeadH3)
 	merged := time.Now()
-	r.head(t, 72, partBranch, ciEachHeadH3, &merged)
+	r.Head(t, 72, partBranch, ciEachHeadH3, &merged)
 	r.Pass(t, "w1", apitest.NewHeadCommit)
 	requireGateFailures(t, r, apitest.NewHeadCommit, 71, nil)
 	requireGateFailures(t, r, apitest.HeadCommit, 70, []string{"p1"})
@@ -218,11 +218,11 @@ func TestALearnedPartIsTheIssuesAndHoldsNoOtherPullRequest(t *testing.T) {
 	var pulls gatePulls
 	r := newGateRigServing(t, ":::check{#p1 surface=\"cli\" run=\"go test ./...\" branches=\""+partBranch+"\"}\nThe part passes.\n:::\n\n"+
 		":::check{#w1 surface=\"cli\" run=\"go test ./...\"}\nThe whole issue passes.\n:::\n", pulls.routes())
-	r.head(t, 70, partBranch, apitest.HeadCommit, nil)
-	r.head(t, 71, wholeBranch, apitest.NewHeadCommit, nil)
+	r.Head(t, 70, partBranch, apitest.HeadCommit, nil)
+	r.Head(t, 71, wholeBranch, apitest.NewHeadCommit, nil)
 	r.Pass(t, "p1", apitest.HeadCommit)
 	merged := time.Now()
-	r.head(t, 70, partBranch, apitest.HeadCommit, &merged)
+	r.Head(t, 70, partBranch, apitest.HeadCommit, &merged)
 	r.Pass(t, "w1", apitest.NewHeadCommit)
 	requireGateFailures(t, r, apitest.NewHeadCommit, 71, nil)
 	r.Pass(t, "p1", learned)
@@ -284,11 +284,11 @@ func TestTheGateKeepsAForkOffTheTargetsBranches(t *testing.T) {
 			}
 			pulls.Set(70, "feat: change the widget", partBranch, apitest.HeadCommit, tc.headRepo, "Make the part.\n\nDispatch: "+r.issue, time.Now().Add(-time.Hour))
 			r.readClaim(t, 70)
-			r.head(t, 71, wholeBranch, apitest.NewHeadCommit, nil)
-			r.head(t, 72, partBranch, ciEachHeadH3, nil)
+			r.Head(t, 71, wholeBranch, apitest.NewHeadCommit, nil)
+			r.Head(t, 72, partBranch, ciEachHeadH3, nil)
 			r.Pass(t, "p1", ciEachHeadH3)
 			merged := time.Now()
-			r.head(t, 72, partBranch, ciEachHeadH3, &merged)
+			r.Head(t, 72, partBranch, ciEachHeadH3, &merged)
 			r.Pass(t, "w1", apitest.NewHeadCommit)
 			requireGateFailures(t, r, apitest.NewHeadCommit, 71, nil)
 			own := "w1"
@@ -303,7 +303,7 @@ func TestTheGateKeepsAForkOffTheTargetsBranches(t *testing.T) {
 			}
 			requireGateFailures(t, r, apitest.NewHeadCommit, 71, nil)
 			if tc.linked {
-				r.head(t, 70, partBranch, apitest.HeadCommit, &merged)
+				r.Head(t, 70, partBranch, apitest.HeadCommit, &merged)
 				requireGateFailures(t, r, apitest.HeadCommit, 70, []string{"w1"})
 			}
 			if tc.linked || tc.branch {

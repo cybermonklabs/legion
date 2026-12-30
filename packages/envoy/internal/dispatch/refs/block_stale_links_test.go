@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -33,7 +34,7 @@ func TestAStaleIndexPassKeepsTheTuplesAnotherWriterStatesOutOfAKeptBlock(t *test
 	requirement := "Every read is cached for a minute.\n"
 	versionOf := func(paragraph string) blockDoc {
 		markdown := requirement + paragraph
-		return blockDoc{markdown: markdown, blocks: []model.ArtifactBlock{
+		return blockDoc{markdown: markdown, blocks: []pmdoc.BlockOffset{
 			{ID: "r1", Type: "requirement", From: 0, To: len(requirement)},
 			{ID: "p1", Type: "paragraph", From: len(requirement), To: len(markdown)},
 		}}
@@ -122,11 +123,11 @@ func TestAStaleIndexPassKeepsTheTuplesAnotherWriterStatesOutOfAKeptBlock(t *test
 
 func citingDocument(from, to int, extra ...string) blockDoc {
 	var markdown strings.Builder
-	var blocks []model.ArtifactBlock
+	var blocks []pmdoc.BlockOffset
 	add := func(id, target string) {
 		start := markdown.Len()
 		fmt.Fprintf(&markdown, "See dispatch://%s now.\n", target)
-		blocks = append(blocks, model.ArtifactBlock{ID: id, Type: "paragraph", From: start, To: markdown.Len()})
+		blocks = append(blocks, pmdoc.BlockOffset{ID: id, Type: "paragraph", From: start, To: markdown.Len()})
 		markdown.WriteString("\n")
 	}
 	for position, target := range extra {

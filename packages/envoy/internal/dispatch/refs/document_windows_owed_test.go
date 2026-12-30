@@ -13,7 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -430,7 +430,7 @@ func TestDocumentsOwedWindowsReadsThePartialIndex(t *testing.T) {
 		func(tb testing.TB) { requireRetirementsReadThroughKey(tb, "the control", control) })
 }
 
-func sectionsOf(texts map[string]string) (string, []model.ArtifactBlock) {
+func sectionsOf(texts map[string]string) (string, []pmdoc.BlockOffset) {
 	var parts []part
 	for _, id := range slices.Sorted(maps.Keys(texts)) {
 		parts = append(parts, part{id, "heading", "## " + id}, part{id + "-text", "paragraph", texts[id]})
@@ -553,7 +553,7 @@ func TestAWindowWriteReadsItsOwnersRowsByIndex(t *testing.T) {
 	const sections, others, windowsEach = 300, 60, 50
 	ctx := testwait.Context(t)
 	database := storetest.Open(t)
-	documentText := func(edited bool) (string, []model.ArtifactBlock) {
+	documentText := func(edited bool) (string, []pmdoc.BlockOffset) {
 		texts := make(map[string]string, sections)
 		for section := range sections {
 			body := fmt.Sprintf("The text of section %d.", section)
