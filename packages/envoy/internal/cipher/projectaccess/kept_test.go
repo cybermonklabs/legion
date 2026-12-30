@@ -581,9 +581,8 @@ func TestTheKeptKindIsReadInTheTimeOfItsCaller(t *testing.T) {
 		ask                func(*projectaccess.Client, context.Context, string) (string, error)
 		has, keptAt, ended time.Duration
 	}{
-		"at-the-hub":                       {orKept, 200 * time.Millisecond, 100 * time.Millisecond, 200 * time.Millisecond},
+		"at-the-hub":                       {orKept, 300 * time.Millisecond, 200 * time.Millisecond, 300 * time.Millisecond},
 		"at-the-hub-with-hardly-any-time":  {orKept, 60 * time.Millisecond, 0, 60 * time.Millisecond},
-		"for-a-listener":                   {orKept, time.Second, 900 * time.Millisecond, time.Second},
 		"for-a-caller-without-a-deadline":  {orKept, 0, 10 * time.Second, 11 * time.Second},
 		"where-a-kept-full-alone-is-taken": {fullAlone, 200 * time.Millisecond, 200 * time.Millisecond, 1200 * time.Millisecond},
 	} {

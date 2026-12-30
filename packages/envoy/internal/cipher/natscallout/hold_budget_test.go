@@ -344,7 +344,7 @@ func TestAKeptFullMemberSignsInWhileTheQuestionToDispatchStillWaits(t *testing.T
 		require.Nil(t, s.decide(t))
 		require.EqualValues(t, 1, s.dispatch.asked.Load(), "the sign-in asked Dispatch again after the hold gate's question")
 		require.Zero(t, s.dispatch.ended.Load(), "Dispatch's answer or its failure ended the question")
-		require.Greater(t, s.keptAt, s.memberAt, "the kept kind was read before the question had any time")
+		require.GreaterOrEqual(t, s.keptAt-s.memberAt, 150*time.Millisecond, "Dispatch had too little time before the kept kind was read")
 		require.LessOrEqual(t, s.pathAt-s.memberAt, memberLimit, "the question and the kept kind took more than the limit for both")
 	})
 }
