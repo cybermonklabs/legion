@@ -399,7 +399,7 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 		check := displaymodel.CheckBlock{BlockID: "k1", When: docs.CheckWhenBeforeMerge,
 			PassStands: displaymodel.CheckPassStands{Answer: model.PassStandsUnknown, Reason: model.PassStandsReasonReadFailed}}
 		applicable := checkapply.ChecksForPR(checkapply.DocOf(core.CheckapplyChecksForTest([]displaymodel.CheckBlock{check})), "acme/widgets", "legion/GATE-1")
-		results, _ := api.GateResultsOfForTest([]displaymodel.CheckBlock{check}, applicable, true, nil)
+		results, _ := api.GateResultsOfForTest([]displaymodel.CheckBlock{check}, applicable, true, nil, "acme/widgets")
 		want := mergebot.Readiness{Reason: mergebot.LeftOutFactNotRead, Fact: mergebot.LeftOutFactIssueResults}
 		if readiness := botReadiness("GATE-1", apitest.HeadCommit, 70, results); readiness != want || results.Read || !slices.Equal(results.Failing, []string{"k1"}) {
 			t.Fatalf("the gate answers %+v and the bot reads %+v; want k1 failing, the results not read, and %+v", results, readiness, want)
@@ -410,7 +410,7 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 		check := displaymodel.CheckBlock{BlockID: "k1", When: docs.CheckWhenBeforeMerge, CIRepo: "acme/..",
 			PassStands: displaymodel.CheckPassStands{Answer: model.PassStandsNo, Reason: model.PassStandsReasonNoResult}}
 		applicable := checkapply.ChecksForPR(checkapply.DocOf(core.CheckapplyChecksForTest([]displaymodel.CheckBlock{check})), "acme/widgets", "legion/GATE-1")
-		results, _ := api.GateResultsOfForTest([]displaymodel.CheckBlock{check}, applicable, true, nil)
+		results, _ := api.GateResultsOfForTest([]displaymodel.CheckBlock{check}, applicable, true, nil, "acme/widgets")
 		want := mergebot.Readiness{Reason: mergebot.LeftOutIssueResultsNotPassed}
 		unreadable := []mergebot.UnreadableCIRepo{{Check: "k1", Value: "acme/.."}}
 		if readiness := botReadiness("GATE-1", apitest.HeadCommit, 70, results); readiness != want || !results.Read ||
@@ -450,7 +450,7 @@ func TestTheGateWaivesAnAbsentCIResultOnlyWhenEveryAbsentAnswerIsNonProvingCIOK(
 		for _, nonProving := range row.answers {
 			core.CiGateNoteAbsentForTest(gate, "c1", nonProving)
 		}
-		results, _ := api.GateResultsOfForTest([]displaymodel.CheckBlock{check}, []string{"c1"}, true, core.CiGateCiOKAbsentForTest(gate))
+		results, _ := api.GateResultsOfForTest([]displaymodel.CheckBlock{check}, []string{"c1"}, true, core.CiGateCiOKAbsentForTest(gate), "acme/widgets")
 		if got := slices.Contains(results.NoBranchNoResult, "c1"); got != row.waived {
 			t.Errorf("absent causes %v: waived=%t, want %t", row.answers, got, row.waived)
 		}
@@ -512,7 +512,7 @@ func TestTheGateWaivesNoCheckWhoseNewestResultFailed(t *testing.T) {
 			BlockID: "m1", When: docs.CheckWhenBeforeMerge, Results: row.results,
 			PassStands: displaymodel.CheckPassStands{Answer: model.PassStandsNo, Reason: model.PassStandsReasonNoResult},
 		}
-		results, _ := api.GateResultsOfForTest([]displaymodel.CheckBlock{check}, []string{"m1"}, true, nil)
+		results, _ := api.GateResultsOfForTest([]displaymodel.CheckBlock{check}, []string{"m1"}, true, nil, "acme/widgets")
 		if !slices.Equal(results.Failing, []string{"m1"}) || !slices.Equal(results.NoBranchNoResult, []string{"m1"}) {
 			t.Fatalf("%s: failing = %v and waived = %v before the results are read, want [m1] in both", row.name, results.Failing, results.NoBranchNoResult)
 		}
@@ -526,7 +526,7 @@ func TestTheGateWaivesNoCheckWhoseNewestResultFailed(t *testing.T) {
 		{BlockID: "m1", When: docs.CheckWhenBeforeMerge, Results: []displaymodel.CheckResult{result("f", "fail", former, 1)}, PassStands: noResult},
 		{BlockID: "m2", When: docs.CheckWhenBeforeMerge, PassStands: noResult},
 	}
-	results, _ := api.GateResultsOfForTest(two, []string{"m1", "m2"}, true, nil)
+	results, _ := api.GateResultsOfForTest(two, []string{"m1", "m2"}, true, nil, "acme/widgets")
 	waived := api.WithoutNewestFailuresForTest(two, results.NoBranchNoResult, pullHeads)
 	if !slices.Equal(results.Failing, []string{"m1", "m2"}) || !slices.Equal(results.NoBranchNoResult, []string{"m1", "m2"}) || !slices.Equal(waived, []string{"m2"}) {
 		t.Errorf("m1 failed at a former head and m2 holds no result: failing = %v, proposed = %v, waived = %v; want [m1 m2], [m1 m2] and [m2]",
@@ -803,7 +803,7 @@ func TestTheGateDecidesEachApplicableCheckByItsAnswerAtTheHead(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			check := displaymodel.CheckBlock{BlockID: "c1", When: docs.CheckWhenBeforeMerge, PassStands: row.answer}
-			got, _ := api.GateResultsOfForTest([]displaymodel.CheckBlock{check}, row.applicable, row.known, nil)
+			got, _ := api.GateResultsOfForTest([]displaymodel.CheckBlock{check}, row.applicable, row.known, nil, "acme/widgets")
 			if got.Read != row.read || !slices.Equal(got.Failing, row.failing) {
 				t.Errorf("gate = %+v, want Read %t and failing %v", got, row.read, row.failing)
 			}
@@ -899,7 +899,7 @@ func TestTheGateRequiresACheckWhoseCIRepoIsNoRepositoryAtEveryHead(t *testing.T)
 			check := displaymodel.CheckBlock{BlockID: "c1", When: docs.CheckWhenBeforeMerge, CIRepo: row.ciRepo,
 				PassStands: displaymodel.CheckPassStands{Answer: model.PassStandsNo}}
 			applicable := checkapply.ChecksForPR(checkapply.DocOf(core.CheckapplyChecksForTest([]displaymodel.CheckBlock{check})), "acme/gadgets", "legion/work")
-			if got, _ := api.GateResultsOfForTest([]displaymodel.CheckBlock{check}, applicable, true, nil); !slices.Equal(got.Failing, row.want) {
+			if got, _ := api.GateResultsOfForTest([]displaymodel.CheckBlock{check}, applicable, true, nil, "acme/gadgets"); !slices.Equal(got.Failing, row.want) {
 				t.Errorf("at an acme/gadgets pull request, c1 with ci_repo %q and no pass: the gate answers failing %v, want %v", row.ciRepo, got.Failing, row.want)
 			}
 		})

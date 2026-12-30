@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_test", "go_test", "go_test_part")
+load(":listener_variant.bzl", "listener_variant")
 load(":test_groups.bzl", "GROUPS", "listener_notice_previous", "listener_test_parts")  # keep
 
 # gazelle:build_tags envoy_observation_test,multiprocess
@@ -52,7 +53,6 @@ _DISPATCH_STORE = [
 # keep
 _DISPATCH_ROLE_ROUTE = [
     "TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole",
-    "TestADispatchSendForARoleOnItsGoogleIdentityIsTriedAgainUntilTheMetadataServerAnswers",
 ]
 
 # keep
@@ -141,6 +141,7 @@ go_library(
         "legion_handoff.go",
         "legion_key_policy.go",
         "listener_durable_names.go",
+        "mail_authorization.go",
         "main.go",
         "merge_state.go",
         "missing_buckets.go",
@@ -154,6 +155,7 @@ go_library(
         "presence_observer.go",
         "private_frames.go",
         "private_projects.go",
+        "private_routes.go",
         "production_check_counters.go",
         "profile_server.go",
         "project_scope.go",
@@ -195,8 +197,10 @@ go_library(
         "role_takeover.go",
         "send_role.go",
         "sender_limit.go",
+        "sender_stamp.go",
         "session_consumer_delete.go",
         "session_consumer_sweep.go",
+        "session_copy.go",
         "session_delivery.go",
         "session_filter_fence.go",
         "session_relay.go",
@@ -215,6 +219,7 @@ go_library(
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/cievidence",
+        "//packages/envoy/cipheraddr",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/consumernames",
@@ -223,7 +228,6 @@ go_library(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/netaddr",
         "//packages/envoy/internal/cipher/oauthwire",
-        "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/config",
@@ -378,21 +382,19 @@ _NATSLIVE_DEFS = {
 }
 
 # keep
-go_binary(
+listener_variant(
     name = "listener_test_relay_check",
-    embed = [":listener_lib"],
-    race = "off",
+    program = ":listener_test_plain",
     x_defs = dict(_NATSLIVE_DEFS["relay_check"]),
 )
 
 _MULTIPROCESS_CUTOFF_DEF = ("main.durableTakeoverAlarmAfterBuild", "12s")
 
 # keep
-go_binary(
+listener_variant(
     name = "listener_test_short_durable_cutoff",
     testonly = True,
-    embed = [":listener_lib"],
-    race = "off",
+    program = ":listener_test_plain",
     x_defs = dict([_MULTIPROCESS_CUTOFF_DEF]),
 )
 
@@ -435,10 +437,9 @@ _MULTIPROCESS_BINARIES = json.encode([
 ])
 
 # keep
-go_binary(
+listener_variant(
     name = "listener_test_identity_armed",
-    embed = [":listener_lib"],
-    race = "off",
+    program = ":listener_test_plain",
     visibility = [
         "//packages/envoy/infra/gcp:__pkg__",
         "//packages/envoy/loadtest:__pkg__",
@@ -447,10 +448,9 @@ go_binary(
 )
 
 # keep
-go_binary(
+listener_variant(
     name = "listener_test_quick_reread",
-    embed = [":listener_lib"],
-    race = "off",
+    program = ":listener_test_plain",
     visibility = ["//packages/envoy/scripts:__pkg__"],
     x_defs = {
         "main.selfHealthIntervalBuild": "1h",
@@ -460,19 +460,17 @@ go_binary(
 )
 
 # keep
-go_binary(
+listener_variant(
     name = "listener_test_refill",
-    embed = [":listener_lib"],
-    race = "off",
+    program = ":listener_test_plain",
     visibility = ["//packages/envoy/scripts:__pkg__"],
     x_defs = {"main.selfHealthIntervalBuild": "1h"},
 )
 
 # keep
-go_binary(
+listener_variant(
     name = "listener_test_refill_short_stale",
-    embed = [":listener_lib"],
-    race = "off",
+    program = ":listener_test_plain",
     visibility = ["//packages/envoy/scripts:__pkg__"],
     x_defs = {
         "main.listStaleBoundBuild": "10s",
@@ -481,111 +479,106 @@ go_binary(
 )
 
 # keep
-go_binary(
+listener_variant(
     name = "listener_test_prompt",
-    embed = [":listener_lib"],
-    race = "off",
+    program = ":listener_test_plain",
     x_defs = {key: value for key, value in _LISTENER_DEFS["prompt"]},
 )
 
 # keep
-go_binary(
+listener_variant(
     name = "listener_test_silent_cut",
-    embed = [":listener_lib"],
-    race = "off",
+    program = ":listener_test_plain",
     x_defs = {key: value for key, value in _LISTENER_DEFS["silent_cut"]},
 )
 
 # keep
-go_binary(
+listener_variant(
     name = "listener_test_held_interest_scan",
-    embed = [":listener_lib"],
-    race = "off",
+    program = ":listener_test_plain",
     x_defs = {key: value for key, value in _LISTENER_DEFS["held_interest_scan"]},
 )
 
 # keep
-go_binary(
+listener_variant(
     name = "listener_test_short_grant",
-    embed = [":listener_lib"],
-    race = "off",
+    program = ":listener_test_plain",
     x_defs = {key: value for key, value in _LISTENER_DEFS["short_grant"]},
 )
 
 # keep
-go_binary(
+listener_variant(
     name = "listener_test_short_budget",
-    embed = [":listener_lib"],
-    race = "off",
+    program = ":listener_test_plain",
     x_defs = {key: value for key, value in _LISTENER_DEFS["short_budget"]},
 )
 
 # keep
-go_binary(
+listener_variant(
     name = "listener_test_held_windows",
-    embed = [":listener_lib"],
-    race = "off",
+    program = ":listener_test_plain",
     x_defs = {key: value for key, value in _LISTENER_DEFS["held_windows"]},
 )
 
 # keep
-go_binary(
+listener_variant(
     name = "listener_test_fast_health_held_windows",
-    embed = [":listener_lib"],
-    race = "off",
+    program = ":listener_test_plain",
     x_defs = {key: value for key, value in _LISTENER_DEFS["fast_health_held_windows"]},
 )
 
 # keep
-go_binary(
+listener_variant(
     name = "listener_test_alone",
-    embed = [":listener_lib"],
-    race = "off",
+    program = ":listener_test_plain",
     x_defs = {key: value for key, value in _LISTENER_DEFS["alone"]},
 )
 
 # keep
-go_binary(
+listener_variant(
     name = "listener_test_store_wait",
-    embed = [":listener_lib"],
-    race = "off",
+    program = ":listener_test_plain",
     x_defs = {key: value for key, value in _LISTENER_DEFS["store_wait"]},
 )
 
 # keep
-go_binary(
+listener_variant(
     name = "listener_test_held_bounds",
-    embed = [":listener_lib"],
-    race = "off",
+    program = ":listener_test_plain",
     x_defs = {key: value for key, value in _LISTENER_DEFS["held_bounds"]},
 )
 
 # keep
-go_binary(
+listener_variant(
     name = "listener_test_held_request_wait",
-    embed = [":listener_lib"],
-    race = "off",
+    program = ":listener_test_plain",
     x_defs = {key: value for key, value in _LISTENER_DEFS["held_request_wait"]},
 )
 
 # keep
-go_binary(
+listener_variant(
     name = "listener_test_armed",
-    embed = [":listener_lib"],
-    race = "off",
+    program = ":listener_test_plain",
     x_defs = {key: value for key, value in _LISTENER_DEFS["armed"]},
 )
 
 # keep
-go_binary(
+listener_variant(
     name = "listener_test_paced_relay",
-    embed = [":listener_lib"],
-    race = "off",
+    program = ":listener_test_plain",
     visibility = ["//packages/envoy/infra/core:__pkg__"],
     x_defs = {
         "main.relayPauseFirstBuild": "250ms",
         "main.relayReceiptWaitBuild": "500ms",
     },
+)
+
+go_binary(
+    name = "listener_observation_base",
+    embed = [":listener_lib"],
+    gotags = ["envoy_observation_test"],
+    race = "off",
+    tags = ["manual"],
 )
 
 _OBSERVATION_DEFS = {
@@ -632,87 +625,78 @@ _OBSERVATION_DEFS = {
 }
 
 # keep
-go_binary(
+listener_variant(
     name = "listener_test_event_lines",
-    embed = [":listener_lib"],
     gotags = ["envoy_observation_test"],
-    race = "off",
+    program = ":listener_observation_base",
     visibility = ["//packages/envoy:__pkg__"],
     x_defs = {key: value for key, value in _OBSERVATION_DEFS["event_lines"]},
 )
 
 # keep
-go_binary(
+listener_variant(
     name = "listener_test_census_records",
-    embed = [":listener_lib"],
     gotags = ["envoy_observation_test"],
-    race = "off",
+    program = ":listener_observation_base",
     visibility = ["//packages/envoy:__pkg__"],
     x_defs = {key: value for key, value in _OBSERVATION_DEFS["census_records"]},
 )
 
 # keep
-go_binary(
+listener_variant(
     name = "listener_test_observation",
-    embed = [":listener_lib"],
     gotags = ["envoy_observation_test"],
-    race = "off",
+    program = ":listener_observation_base",
     visibility = ["//packages/envoy:__pkg__"],
     x_defs = {key: value for key, value in _OBSERVATION_DEFS["observation"]},
 )
 
 # keep
-go_binary(
+listener_variant(
     name = "listener_test_observation_fast_health",
-    embed = [":listener_lib"],
     gotags = ["envoy_observation_test"],
-    race = "off",
+    program = ":listener_observation_base",
     x_defs = {key: value for key, value in _OBSERVATION_DEFS["observation_fast_health"]},
 )
 
 # keep
-go_binary(
+listener_variant(
     name = "listener_test_observation_paced_moves",
-    embed = [":listener_lib"],
     gotags = ["envoy_observation_test"],
-    race = "off",
+    program = ":listener_observation_base",
     x_defs = {key: value for key, value in _OBSERVATION_DEFS["observation_paced_moves"]},
 )
 
 # keep
-go_binary(
+listener_variant(
     name = "listener_test_observation_paced_pulls",
-    embed = [":listener_lib"],
     gotags = ["envoy_observation_test"],
-    race = "off",
+    program = ":listener_observation_base",
     x_defs = {key: value for key, value in _OBSERVATION_DEFS["observation_paced_pulls"]},
 )
 
 # keep
-go_binary(
+listener_variant(
     name = "listener_test_observation_role_keep",
-    embed = [":listener_lib"],
     gotags = ["envoy_observation_test"],
-    race = "off",
+    program = ":listener_observation_base",
     visibility = ["//packages/envoy:__pkg__"],
     x_defs = {key: value for key, value in _OBSERVATION_DEFS["observation_role_keep"]},
 )
 
 # keep
-go_binary(
+listener_variant(
     name = "listener_test_held_exits",
-    embed = [":listener_lib"],
     gotags = ["envoy_observation_test"],
-    race = "off",
+    program = ":listener_observation_base",
     x_defs = {key: value for key, value in _OBSERVATION_DEFS["held_exits"]},
 )
 
 # keep
-go_binary(
+listener_variant(
     name = "listener_test_queue_gaps",
-    embed = [":listener_lib"],
     gotags = ["envoy_observation_test"],
-    race = "off",
+    program = ":listener_observation_base",
     x_defs = {key: value for key, value in _OBSERVATION_DEFS["queue_gaps"]},
 )
 
@@ -796,7 +780,6 @@ go_test(
         "api_test.go",
         "apiauth_broker_required_test.go",
         "apiauth_credentials_test.go",
-        "apiauth_issuer_unavailable_test.go",
         "apiauth_jws_json_test.go",
         "apiauth_process_test.go",
         "apiauth_silent_issuer_test.go",
@@ -815,6 +798,7 @@ go_test(
         "caller_loss_test.go",
         "caller_record_test.go",
         "callers_loss_recovery_test.go",
+        "census_records_hooks_test.go",
         "census_records_live_helpers_test.go",
         "census_records_live_test.go",
         "census_records_test.go",
@@ -864,6 +848,7 @@ go_test(
         "delivery_unplaceable_test.go",
         "deployed_dispatch_compatibility_test.go",
         "deregistration_lines_test.go",
+        "dispatch_frames_test.go",
         "dispatch_kept_role_test.go",
         "dispatch_kept_second_mention_test.go",
         "dispatch_listener_reply_test.go",
@@ -872,7 +857,7 @@ go_test(
         "dispatch_queued_handoff_test.go",
         "dispatch_recipient_metadata_test.go",
         "dispatch_resolution_test.go",
-        "dispatch_role_route_seams_test.go",
+        "dispatch_role_retry_forms_test.go",
         "dispatch_role_route_test.go",
         "dotted_machine_id_test.go",
         "drain_watchers_test.go",
@@ -918,6 +903,7 @@ go_test(
         "event_lines_live_test.go",
         "event_queue_gaps_test.go",
         "event_store_route_test.go",
+        "expiry_clock_test.go",
         "expiry_create_test.go",
         "expiry_facts_test.go",
         "expiry_forms_test.go",
@@ -934,6 +920,7 @@ go_test(
         "expiry_skip_test.go",
         "expiry_start_test.go",
         "expiry_stop_test.go",
+        "expiry_times_test.go",
         "expiry_unread_test.go",
         "expiry_walk_test.go",
         "fanout_left_out_test.go",
@@ -946,6 +933,7 @@ go_test(
         "followed_topic_wake_test.go",
         "followed_undecided_test.go",
         "followed_wake_inventory_test.go",
+        "followed_wake_private_test.go",
         "follower_frames_test.go",
         "forced_order_dedupe_window_test.go",
         "forced_order_restart_handover_test.go",
@@ -1045,6 +1033,7 @@ go_test(
         "listener_durable_correction_test.go",
         "listener_durable_names_test.go",
         "listener_durable_removed_test.go",
+        "listener_rig_test.go",
         "lock_held_loss_test.go",
         "log_text_test.go",
         "lookup_refusal_fields_test.go",
@@ -1053,6 +1042,7 @@ go_test(
         "lost_reply_lists_test.go",
         "lost_reply_relay_test.go",
         "lost_reply_settle_test.go",
+        "mail_authorization_test.go",
         "main_test.go",
         "marked_log_helpers_test.go",
         "marker_gate_test.go",
@@ -1099,9 +1089,15 @@ go_test(
         "observation_barriers_test.go",
         "observation_hooks_control_test.go",
         "oidc_discovery_process_test.go",
+        "old_mail_cipher_test.go",
+        "old_mail_edge_test.go",
+        "old_mail_lost_project_hooks_test.go",
+        "old_mail_lost_project_test.go",
+        "old_mail_test.go",
         "old_plugin_registration_test.go",
         "origin_frame_test.go",
         "origin_readers_agree_test.go",
+        "origin_room_test.go",
         "origin_size_test.go",
         "other_sender_repeat_test.go",
         "ownership_transition_live_test.go",
@@ -1113,11 +1109,18 @@ go_test(
         "pods_grace_test.go",
         "port_refusal_test.go",
         "presence_observer_test.go",
+        "private_access_hooks_test.go",
+        "private_access_test.go",
         "private_copy_test.go",
         "private_faults_test.go",
         "private_frames_test.go",
+        "private_list_age_clocks_test.go",
+        "private_list_age_test.go",
         "private_list_outage_test.go",
         "private_projects_test.go",
+        "private_record_durable_test.go",
+        "private_records_test.go",
+        "private_scope_hooks_test.go",
         "private_scope_test.go",
         "production_check_counters_probe_test.go",
         "production_check_counters_repair_rows_test.go",
@@ -1227,6 +1230,7 @@ go_test(
         "relock_handle_moved_test.go",
         "rename_fanout_test.go",
         "repeat_answer_test.go",
+        "repeat_unregistered_sender_test.go",
         "replicated_conflict_test.go",
         "report_subject_test.go",
         "restart_test.go",
@@ -1346,8 +1350,12 @@ go_test(
         "send_route_acceptance_test.go",
         "send_state_resume_test.go",
         "send_state_test.go",
+        "sender_delivery_handoff_test.go",
+        "sender_handover_test.go",
         "sender_limit_test.go",
         "sender_stamp_test.go",
+        "sender_storage_defaults_test.go",
+        "sender_storage_test.go",
         "served_series_test.go",
         "server_change_test.go",
         "session_consumer_clean_stop_test.go",
@@ -1360,6 +1368,7 @@ go_test(
         "session_consumer_restore_test.go",
         "session_consumer_sweep_test.go",
         "session_consumer_unanswered_registration_test.go",
+        "session_copy_test.go",
         "session_delivery_drain_test.go",
         "session_delivery_late_test.go",
         "session_delivery_test.go",
@@ -1437,6 +1446,7 @@ go_test(
         "stream_read_lost_test.go",
         "stream_replicas_test.go",
         "subject_not_deployed_routes_test.go",
+        "superseded_registration_hooks_test.go",
         "sweep_phase_test.go",
         "takeover_host_fixture_test.go",
         "takeover_start_test.go",
@@ -1505,10 +1515,13 @@ go_test(
         "//packages/envoy/internal/cipher/identity",
         "//packages/envoy/internal/cipher/identity/boot",
         "//packages/envoy/internal/cipher/natscallout",
+        "//packages/envoy/internal/cipher/oauth",
+        "//packages/envoy/internal/cipher/oauthstore",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/projectaccess",
         "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
         "//packages/envoy/internal/cipher/proof",
+        "//packages/envoy/internal/cipher/store/storetest",
         "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/ciphertoken/ciphertokentest",
@@ -1518,7 +1531,6 @@ go_test(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dedupe",
         "//packages/envoy/internal/dispatch/api",
-        "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/envoy",
@@ -1529,11 +1541,11 @@ go_test(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/subjectnames/subjectnamestest",
         "//packages/envoy/internal/dispatch/telemetry/telemetrytest",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/frameprojects",
         "//packages/envoy/internal/ghrename",
-        "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/id",
         "//packages/envoy/internal/kvchunk",
@@ -2098,6 +2110,18 @@ exports_files(
     ["testdata/stalled-session-read-answer.json"],
     visibility = [
         "//packages/envoy/internal/dispatch/api:__subpackages__",
+    ],
+)
+
+# keep
+exports_files(
+    [
+        "testdata/dispatch-frames.json",
+        "testdata/send-maybe-stored-answers.json",
+    ],
+    visibility = [
+        "//packages/envoy/internal/dispatch/envoy:__pkg__",
+        "//packages/envoy/internal/dispatch/outbox:__pkg__",
     ],
 )
 

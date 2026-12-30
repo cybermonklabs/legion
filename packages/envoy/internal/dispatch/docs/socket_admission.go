@@ -229,7 +229,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.afterSocketIssueRead(room)
 	}
 	switches := s.schemaSwitches.Load()
-	withdraw, documentSince, err := s.admitDocument(ctx, room)
+	withdraw, liveSince, err := s.admitDocument(ctx, room)
 	if errors.Is(err, ErrDocNewerContent) {
 		s.refuseNewerContent(w, r, room, err)
 		return
@@ -243,7 +243,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer withdraw()
-	connection.admission.documentSince = documentSince
+	connection.admission.liveSince = liveSince
 	ctx = context.WithValue(ctx, connectionContextKey{}, connection)
 	if s.afterSocketAdmitted != nil {
 		s.afterSocketAdmitted(room)
@@ -369,13 +369,32 @@ func UpgradeLineConn(conn net.Conn, line []byte) net.Conn {
 	return &upgradeHeaderConn{Conn: conn, line: line}
 }
 
-func (s *Service) admitDocument(ctx context.Context, room string) (withdraw func(), documentSince int, err error) {
-	verdict, err := s.residentVerdict(ctx, room)
+type admittedDocument struct {
+	rendered  admissionRendering
+	loaded    *guardedLoadResult
+	liveSince int
+}
+
+func (s *Service) admitDocument(ctx context.Context, room string) (withdraw func(), liveSince int, err error) {
+	admitted, err := underOneSchema(ctx, func(ctx context.Context, schema pmdoc.Schema) (admittedDocument, error) {
+		return s.admitUnder(ctx, room, schema)
+	})
 	if err != nil {
 		return nil, 0, err
 	}
+	if admitted.loaded == nil {
+		return func() {}, admitted.liveSince, nil
+	}
+	return s.offerPreload(room, admitted.loaded, admitted.rendered), admitted.liveSince, nil
+}
+
+func (s *Service) admitUnder(ctx context.Context, room string, schema pmdoc.Schema) (admittedDocument, error) {
+	verdict, err := s.residentVerdict(ctx, room)
+	if err != nil {
+		return admittedDocument{}, err
+	}
 	if verdict == verdictOutsideSchema {
-		return nil, 0, ErrDocOutsideSchema
+		return admittedDocument{}, ErrDocOutsideSchema
 	}
 	tree, loaded, err := s.loadTree(ctx, room)
 	rendered := admissionRendering{tree: tree}
@@ -384,22 +403,21 @@ func (s *Service) admitDocument(ctx context.Context, room string) (withdraw func
 			s.admissionRendered(room)
 		}
 		var renderErr error
-		rendered.rendering, renderErr = layoutRenderingOf(tree)
+		rendered.rendering, renderErr = layoutRenderingOf(schema, tree)
 		if errors.Is(renderErr, ErrDocOutsideSchema) || errors.Is(renderErr, ErrDocNewerContent) {
 			err = renderErr
 		}
 	}
+	if moved := schemaMovedFrom(schema); moved != nil {
+		return admittedDocument{}, moved
+	}
 	if err != nil {
-		return nil, 0, err
+		return admittedDocument{}, err
 	}
-	documentSince = pmdoc.DocumentSince(tree)
-	if loaded == nil {
-		return func() {}, documentSince, nil
-	}
-	if len(loaded.guarded) > 0 {
+	if loaded != nil && len(loaded.guarded) > 0 {
 		rendered = admissionRendering{}
 	}
-	return s.offerPreload(room, loaded, rendered), documentSince, nil
+	return admittedDocument{rendered: rendered, loaded: loaded, liveSince: pmdoc.LiveDocumentSince(tree)}, nil
 }
 
 func (s *Service) offerPreload(room string, loaded *guardedLoadResult, rendered admissionRendering) (withdraw func()) {
@@ -462,7 +480,7 @@ func (s *Service) authorize(r *http.Request) (websocket.ConnectionConfig, bool) 
 	state.recordIssueLocked(connection.issue)
 	open := !state.closed
 	admission := connection.admission
-	writable := connection.caller.Actor.Kind == "user" && !connection.caller.ReadOnly && open && fleet.admits(page, admission.documentSince)
+	writable := connection.caller.Actor.Kind == "user" && !connection.caller.ReadOnly && open && fleet.admits(page, admission.liveSince)
 	connection.room = room
 	connection.id = s.nextConnection.Add(1)
 	connection.added = true
