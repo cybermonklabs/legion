@@ -140,9 +140,10 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 	}
 	key := r.PathValue("key")
 	query := core.V2Query[core.OwnerEventsV2Query](r)
+	projected := core.ViewerHidesRows(r.Context())
 	selection, arguments := "", []any{key}
-	if chosen, err := core.OwnerEventsReadOf(r, query, core.MaxIntegerColumn); err == nil {
-		if selection, _, arguments, _, err = core.OwnerEventsPage(r.Context(), core.IssueOwner(key), chosen); err != nil {
+	if chosen, err := core.OwnerEventsReadOf(r, query, core.MaxIntegerColumn); err == nil && !projected {
+		if selection, _, arguments, _, err = core.OwnerEventsPage(core.IssueOwner(key), chosen); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
@@ -164,7 +165,7 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 	trees := texttrees.Wanted(r)
 	_, limited := core.RestrictedPersonViewer(r.Context())
 	var kept core.ListAnswerKey
-	if !limited {
+	if !projected {
 		kept = core.ListAnswerKeyFor(r, eventFeedV2Route, key, "")
 		kept.Etag = s.eventFeedV2ETag(who, basis, read, kept.Sight, trees)
 		if core.AnswerNotModified(w, r, kept.Etag) {
@@ -190,6 +191,10 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 	encoded, err := s.EncodeListAnswer(r.Context(), core.ScopedEventPage(events))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if projected {
+		s.writeProjectedEvents(w, r, eventFeedV2Route, key, encoded, trees)
 		return
 	}
 	s.WriteListAnswer(w, kept, encoded, true)

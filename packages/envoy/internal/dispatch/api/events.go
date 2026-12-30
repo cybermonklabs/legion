@@ -51,10 +51,11 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	trees := texttrees.Wanted(r)
 	cut, atCut := asof.CutFrom(r.Context())
 	_, limited := core.RestrictedPersonViewer(r.Context())
+	projected := core.ViewerHidesRows(r.Context())
 	var kept core.ListAnswerKey
 	issueHeld := false
-	if !atCut && !limited {
-		page, arguments, err := core.EventPage(r.Context(), core.IssueOwner(key), options)
+	if !atCut && !projected {
+		page, arguments, err := core.EventPage(core.IssueOwner(key), options)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -100,7 +101,21 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 		s.WritePastListAnswer(w, r, cut, encoded, trees)
 		return
 	}
+	if projected {
+		s.writeProjectedEvents(w, r, eventFeedRoute, key, encoded, trees)
+		return
+	}
 	s.WriteListAnswer(w, kept, encoded, issueHeld)
+}
+
+func (s *server) writeProjectedEvents(w http.ResponseWriter, r *http.Request, route, issue string, encoded core.ListAnswerBytes, trees bool) {
+	hash := sha256.New()
+	_, _ = hash.Write(encoded)
+	key := core.ListAnswerKeyFor(r, route, issue, s.ListETag(hash, trees))
+	if core.AnswerNotModified(w, r, key.Etag) {
+		return
+	}
+	s.WriteListAnswer(w, key, encoded, false)
 }
 
 func (s *server) eventFeedETag(who model.Actor, basis eventFeedBasis, options core.EventListOptions, sight string, trees bool) string {
@@ -202,7 +217,8 @@ var childEventFeedDescription = " The feed leaves out child events (" + strings.
 // /api/v2/events) adds to its statement for caller: prefix before the statement and condition
 // after its where. A workflow record follows the project of its issue (workflowRecordVisibleSQL),
 // and an event of a direct conversation the person rule of the conversation's read
-// (directConversationEventVisibleSQL). A caller neither judges adds nothing.
+// (directConversationEventVisibleSQL). A person's mark on an agent follows ownAgentMarkVisibleSQL. A caller none of them
+// judges adds nothing.
 func eventLogRecordVisibility(ctx context.Context, caller model.Actor, arguments []any) (prefix, condition string, args []any, err error) {
 	args = arguments
 	if caller.Credential != nil || !core.ViewerFrom(ctx).All {
@@ -216,7 +232,23 @@ func eventLogRecordVisibility(ctx context.Context, caller model.Actor, arguments
 	if person, judged := directConversationEventVisibleSQL(caller, &args); judged {
 		condition += ` and ` + person
 	}
+	if marks, judged := ownAgentMarkVisibleSQL(core.ViewerFrom(ctx), caller, &args); judged {
+		condition += ` and ` + marks
+	}
 	return prefix, condition, args, nil
+}
+
+// ownAgentMarkVisibleSQL is the condition, over events e, that leaves out a person's own mark on an agent that the reader does
+// not see. The events table shows a person every mark of theirs (store's policy dispatch_own_agent_mark_read), and an agent
+// that reads for the person must not learn from one of an agent hidden from it. A credential with the person scope reads them all.
+func ownAgentMarkVisibleSQL(viewer model.Viewer, caller model.Actor, arguments *[]any) (string, bool) {
+	if access.SeesEveryRow(viewer) || caller.Credential.Holds(model.ScopePerson) {
+		return "", false
+	}
+	*arguments = append(*arguments, access.VisibilityArgument(viewer))
+	param := "$" + strconv.Itoa(len(*arguments))
+	return `(e.type <> '` + agentMarkEvent + `' or e.payload->>'login' is distinct from (` + access.ViewerPerson(param) + `)
+		or ` + access.SessionClause("e.payload->>'session_id'", param) + `)`, true
 }
 
 // directConversationEventSQL is true of an event of a direct conversation: a message event

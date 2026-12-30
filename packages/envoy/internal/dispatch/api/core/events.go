@@ -101,20 +101,7 @@ func (options EventListOptions) excludeTypesCondition(arguments ...any) (string,
 	return fmt.Sprintf(" and not (e.type = any($%d))", len(arguments)), arguments
 }
 
-var childEventIssueKeyPattern = "^(" + strings.TrimSuffix(strings.TrimPrefix(contracts.ProjectKeyPattern, "^"), "$") + ")-[0-9]+$"
-
-func ChildEventVisibility(ctx context.Context, arguments []any) (string, []any) {
-	viewer := ViewerFrom(ctx)
-	if access.SeesEveryRow(viewer) {
-		return "", arguments
-	}
-	arguments = append(arguments, contracts.DispatchChildEventTypes(), childEventIssueKeyPattern, access.VisibilityArgument(viewer))
-	childProject := `substring(e.payload->>'` + contracts.DispatchChildKeyField + `' from $` + strconv.Itoa(len(arguments)-1) + `::text)`
-	return ` and (not (e.type = any($` + strconv.Itoa(len(arguments)-2) + `::text[])) or ` +
-		access.ProjectClause(childProject, "$"+strconv.Itoa(len(arguments))) + `)`, arguments
-}
-
-func EventPage(ctx context.Context, owner Owner, options EventListOptions) (string, []any, error) {
+func EventPage(owner Owner, options EventListOptions) (string, []any, error) {
 	var predicate, ownerValue string
 	switch {
 	case owner.IssueKey != nil:
@@ -124,16 +111,8 @@ func EventPage(ctx context.Context, owner Owner, options EventListOptions) (stri
 	default:
 		return "", nil, Errorf(apicode.OwnerInvalid, "owner requires exactly one issue or artifact")
 	}
-	conditions := func(arguments ...any) (string, []any) {
-		exclude, arguments := options.excludeTypesCondition(arguments...)
-		if owner.IssueKey == nil {
-			return exclude, arguments
-		}
-		visible, arguments := ChildEventVisibility(ctx, arguments)
-		return exclude + visible, arguments
-	}
 	if len(options.Ids) > 0 {
-		exclude, arguments := conditions(ownerValue, options.Ids)
+		exclude, arguments := options.excludeTypesCondition(ownerValue, options.Ids)
 		return `
 			where ` + predicate + ` and e.id = any($2)` + exclude + `
 			order by e.seq asc
@@ -141,19 +120,19 @@ func EventPage(ctx context.Context, owner Owner, options EventListOptions) (stri
 	}
 	if options.Descending {
 		if options.HasBefore {
-			exclude, arguments := conditions(ownerValue, options.Before, options.Limit)
+			exclude, arguments := options.excludeTypesCondition(ownerValue, options.Before, options.Limit)
 			return `
 				where ` + predicate + ` and e.seq < $2` + exclude + `
 				order by e.seq desc limit $3
 			`, arguments, nil
 		}
-		exclude, arguments := conditions(ownerValue, options.Limit)
+		exclude, arguments := options.excludeTypesCondition(ownerValue, options.Limit)
 		return `
 			where ` + predicate + exclude + `
 			order by e.seq desc limit $2
 		`, arguments, nil
 	}
-	exclude, arguments := conditions(ownerValue, options.After, options.Limit)
+	exclude, arguments := options.excludeTypesCondition(ownerValue, options.After, options.Limit)
 	return `
 		where ` + predicate + ` and e.seq > $2` + exclude + `
 		order by e.seq asc limit $3
@@ -161,7 +140,7 @@ func EventPage(ctx context.Context, owner Owner, options EventListOptions) (stri
 }
 
 func (s *Server) ReadEvents(ctx context.Context, who model.Actor, owner Owner, options EventListOptions) ([]model.Event, error) {
-	page, arguments, err := EventPage(ctx, owner, options)
+	page, arguments, err := EventPage(owner, options)
 	if err != nil {
 		return nil, err
 	}
