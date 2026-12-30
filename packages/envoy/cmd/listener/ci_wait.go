@@ -214,7 +214,14 @@ func waitForCheckSettlement(ctx context.Context, client *bus.Client, subject str
 		}
 		if meta.NumPending == 0 && latest.payload != "" {
 			if latest.merged {
-				encoded, err := json.Marshal(latest.summary)
+				encoded, err := json.Marshal(mergedCheckWaitReply{
+					Summary: latest.summary,
+					Merged:  true,
+					BaseSettlement: checkWaitRecordVersion{
+						Generation: latest.summary.Generation,
+						Snapshot:   latest.summary.Snapshot,
+					},
+				})
 				if err != nil {
 					return "", cleanup, err
 				}
@@ -235,6 +242,19 @@ type checkWaitResult struct {
 	generation uint64
 	attemptIDs map[string]int64
 	merged     bool
+}
+
+type checkWaitRecordVersion struct {
+	Generation uint64 `json:"generation"`
+	Snapshot   string `json:"snapshot"`
+}
+
+type mergedCheckWaitReply struct {
+	cistore.Summary
+	Generation     *uint64                `json:"generation,omitempty"`
+	Snapshot       *string                `json:"snapshot,omitempty"`
+	Merged         bool                   `json:"merged"`
+	BaseSettlement checkWaitRecordVersion `json:"base_settlement"`
 }
 
 func (latest *checkWaitResult) observe(msg *nats.Msg, subject string, wait listenerwire.CheckWait) {
@@ -342,6 +362,11 @@ func mergeCheckWaitAppRuns(primary []cistore.CheckRunRef, preferred, other cisto
 	for _, run := range primary {
 		primaryIDs[run.Name] = run.ID
 	}
+	preferredIDs := make(map[string]uint64, len(preferred.CheckRuns))
+	for _, run := range preferred.CheckRuns {
+		preferredIDs[run.Name] = run.ID
+	}
+	preferredGroups := checkWaitReportedGroups(preferred)
 	type key struct {
 		name string
 		app  uint64
@@ -356,8 +381,16 @@ func mergeCheckWaitAppRuns(primary []cistore.CheckRunRef, preferred, other cisto
 				continue
 			}
 			k := key{run.Name, run.AppID}
-			if run.ID > latest[k].ID {
+			held := latest[k]
+			if run.ID > held.ID {
 				latest[k] = run
+			} else if run.ID != 0 && run.ID == held.ID && held.Conclusion == "" && run.Conclusion != "" {
+				group := preferredGroups[run.Name]
+				if preferredIDs[run.Name] == run.ID && group != "" && group != checkWaitConclusionGroup(cievidence.Conclusion(run.Conclusion)) {
+					continue
+				}
+				held.Conclusion = run.Conclusion
+				latest[k] = held
 			}
 		}
 	}
@@ -391,28 +424,56 @@ func mergeCheckWaitConcluded(primary []cistore.CheckRunRef, preferred, other cis
 		for _, run := range settlement.ConcludedRuns {
 			keep(run)
 		}
+		groups := checkWaitReportedGroups(settlement)
 		for _, run := range settlement.CheckRuns {
 			conclusion := cievidence.Conclusion(run.Conclusion)
 			if conclusion.RanNothing() {
 				continue
 			}
-			var group string
-			switch conclusion.Class() {
-			case cievidence.ClassPass:
-				group = "passed"
-			case cievidence.ClassCancelled:
-				group = "cancelled"
-			case cievidence.ClassNoResult:
-				group = "skipped"
-			case cievidence.ClassFail:
-				group = "failed"
-			default:
+			group := checkWaitConclusionGroup(conclusion)
+			if conclusion == "" && groups[run.Name] != "skipped" {
+				group = groups[run.Name]
+			}
+			if group == "" {
 				continue
 			}
 			keep(cistore.ConcludedRunRef{Name: run.Name, ID: run.ID, Conclusion: run.Conclusion, Group: group})
 		}
 	}
 	return slices.SortedFunc(maps.Values(latest), func(a, b cistore.ConcludedRunRef) int { return strings.Compare(a.Name, b.Name) })
+}
+
+func checkWaitReportedGroups(summary cistore.Summary) map[string]string {
+	groups := make(map[string]string)
+	for _, group := range []struct {
+		name   string
+		checks []string
+	}{
+		{"passed", summary.Passed.Checks},
+		{"skipped", summary.Skipped.Checks},
+		{"cancelled", summary.Cancelled.Checks},
+		{"failed", summary.Failed.Checks},
+	} {
+		for _, check := range group.checks {
+			groups[check] = group.name
+		}
+	}
+	return groups
+}
+
+func checkWaitConclusionGroup(conclusion cievidence.Conclusion) string {
+	switch conclusion.Class() {
+	case cievidence.ClassPass:
+		return "passed"
+	case cievidence.ClassCancelled:
+		return "cancelled"
+	case cievidence.ClassNoResult:
+		return "skipped"
+	case cievidence.ClassFail:
+		return "failed"
+	default:
+		return ""
+	}
 }
 
 func mergeCheckWaitEntries[T any](held, incoming []T, retain map[string]bool, name func(T) string) []T {

@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -139,4 +141,65 @@ func TestGhWaitCIRejectsSettlementAfterDeadline(t *testing.T) {
 	if code != 4 || !strings.Contains(stderr.String(), "timed out") || stdout.Len() != 0 || !sent.Load() {
 		t.Fatalf("exit %d, stdout %q, stderr %q, listener sent %v; want exit 4 and no settlement", code, &stdout, &stderr, sent.Load())
 	}
+}
+
+// Not parallel: sets Envoy's URL, PATH, and the default HTTP transport.
+func TestGhWaitCIStopsReadingAStalledSettlementAtDeadline(t *testing.T) {
+	const sha = "1234567890abcdef1234567890abcdef12345678"
+	var sent atomic.Bool
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		fmt.Fprint(w, `{"kind":"checks","repo":"example/repo",`)
+		if err := http.NewResponseController(w).Flush(); err != nil {
+			t.Errorf("flush partial settlement: %v", err)
+			return
+		}
+		sent.Store(true)
+		<-r.Context().Done()
+	}))
+	t.Cleanup(listener.Close)
+
+	dir := t.TempDir()
+	if err := execfile.Write(filepath.Join(dir, "dispatch"), []byte("#!/bin/sh\nprintf 'Authorization: Bearer fixture\\n'\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ENVOY_URL", listener.URL)
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	original := http.DefaultTransport
+	observer := &waitBodyObserver{transport: original}
+	http.DefaultTransport = observer
+	t.Cleanup(func() { http.DefaultTransport = original })
+
+	var stdout, stderr bytes.Buffer
+	start := time.Now()
+	code := runGh(t.Context(), []string{"wait-ci", "--repo", "example/repo", "--pr", "42", "--sha", sha, "--timeout", "500ms"}, &stdout, &stderr)
+	if code != 4 || stdout.Len() != 0 || !sent.Load() || observer.closedBeforeCancel.Load() || time.Since(start) >= 1500*time.Millisecond {
+		t.Fatalf("exit %d after %v, stdout %q, stderr %q, partial body sent %v, response body closed before request cancellation %v; want exit 4 at the deadline and no settlement", code, time.Since(start), &stdout, &stderr, sent.Load(), observer.closedBeforeCancel.Load())
+	}
+}
+
+type waitBodyObserver struct {
+	transport          http.RoundTripper
+	closedBeforeCancel atomic.Bool
+}
+
+func (o *waitBodyObserver) RoundTrip(req *http.Request) (*http.Response, error) {
+	reply, err := o.transport.RoundTrip(req)
+	if err == nil {
+		reply.Body = observedWaitBody{ReadCloser: reply.Body, request: req.Context(), closedBeforeCancel: &o.closedBeforeCancel}
+	}
+	return reply, err
+}
+
+type observedWaitBody struct {
+	io.ReadCloser
+	request            context.Context
+	closedBeforeCancel *atomic.Bool
+}
+
+func (b observedWaitBody) Close() error {
+	if b.request.Err() == nil {
+		b.closedBeforeCancel.Store(true)
+	}
+	return b.ReadCloser.Close()
 }

@@ -77,13 +77,6 @@ A lookup, publish or delivery failure does not release a role claim. The role-cl
 
 ## Wait for CI or a merge
 
-For a shell script waiting on a pull request head, run `legion gh wait-ci --repo OWNER/REPO --pr NUMBER --sha FULL_SHA --timeout DURATION`.
-Read `skill://envoy/references/check-settlement.md` for exit codes.
-
-For a retry, match `run_id` and `run_attempt` when Envoy publishes a workflow completion event.
-For runs listing a pull request, Envoy publishes that event for `pull_request` and `pull_request_target` only for `ci-results.yaml` and `ci-results-push.yaml`.
-If the event is unavailable or late, read `events.ci_runs_public` once at the deadline for that repository, `run_id` and `run_attempt`, using the largest `action_rank`.
-
 1. **Subscribe for CI before reading the pull request.** Use `notifications.github.<owner>.<repo>.pr.<n>.checks` for continuous integration (CI).
    If you need to learn which checks are required, read GitHub once.
 2. **Wait for the head's result.** If checks are pending, end your turn and wait for a `checks` event with the head's `sha`.

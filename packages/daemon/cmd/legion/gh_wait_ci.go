@@ -94,7 +94,11 @@ func runGhWaitCI(ctx context.Context, args []string, stdout, stderr io.Writer) i
 	if response.StatusCode != http.StatusOK {
 		return ghWaitEnd(ctx.Err(), wait, stderr, fmt.Sprintf("Envoy subscription unavailable (HTTP %d)", response.StatusCode))
 	}
-	stopRead := context.AfterFunc(waitCtx, func() { _ = response.Body.Close() })
+	if !time.Now().Before(waitUntil) {
+		stopReply()
+		return ghWaitEnd(context.DeadlineExceeded, wait, stderr, "")
+	}
+	stopRead := context.AfterFunc(waitCtx, stopReply)
 	defer stopRead()
 	body, err := io.ReadAll(io.LimitReader(response.Body, listenerwire.CheckWaitMaxPayload+1))
 	if !time.Now().Before(waitUntil) {
@@ -104,6 +108,12 @@ func runGhWaitCI(ctx context.Context, args []string, stdout, stderr io.Writer) i
 		return ghWaitEnd(waitCtx.Err(), wait, stderr, "Envoy subscription closed before sending the result")
 	}
 	settlement, ok := wait.Match(body)
+	if !time.Now().Before(waitUntil) {
+		return ghWaitEnd(context.DeadlineExceeded, wait, stderr, "")
+	}
+	if err := waitCtx.Err(); err != nil {
+		return ghWaitEnd(err, wait, stderr, "")
+	}
 	if !ok {
 		return ghWaitEnd(ctx.Err(), wait, stderr, "Envoy returned no matching settlement")
 	}

@@ -310,14 +310,14 @@ func TestCIWaitMergesRetainedCheckRuns(t *testing.T) {
 	mux := http.NewServeMux()
 	registerV1Routes(mux, &listenerDeps{client: client}, "ci-wait-test", logging.New("ci-wait-test"))
 	const head = "1234567890abcdef1234567890abcdef12345678"
-	const first = `"generation":8,"check_runs":[{"name":"build","id":20,"conclusion":"failure"},{"name":"test","id":10,"conclusion":"success"}],"failed":{"count":1,"checks":["build"]},"passed":{"count":1,"checks":["test"]},"failing_checks":[{"name":"build","url":"https://example.com/build/20"}]`
+	const first = `"generation":8,"snapshot":"first","check_runs":[{"name":"build","id":20,"conclusion":"failure"},{"name":"test","id":10,"conclusion":"success"}],"failed":{"count":1,"checks":["build"]},"passed":{"count":1,"checks":["test"]},"failing_checks":[{"name":"build","url":"https://example.com/build/20"}]`
 	for i, tc := range []struct {
 		name    string
 		next    string
 		buildID int
 		failed  int
 	}{
-		{"omitted", `"generation":1,"check_runs":[{"name":"test","id":11,"conclusion":"success"}],"failed":{"count":0,"checks":[]},"passed":{"count":1,"checks":["test"]}`, 20, 1},
+		{"omitted", `"generation":1,"snapshot":"sparse","check_runs":[{"name":"test","id":11,"conclusion":"success"}],"failed":{"count":0,"checks":[]},"passed":{"count":1,"checks":["test"]}`, 20, 1},
 		{"older", `"generation":9,"check_runs":[{"name":"build","id":19,"conclusion":"success"},{"name":"test","id":11,"conclusion":"success"}],"failed":{"count":0,"checks":[]},"passed":{"count":2,"checks":["build","test"]}`, 20, 1},
 		{"newer", `"generation":1,"check_runs":[{"name":"build","id":21,"conclusion":"success"},{"name":"test","id":11,"conclusion":"success"}],"failed":{"count":0,"checks":[]},"passed":{"count":2,"checks":["build","test"]}`, 21, 0},
 	} {
@@ -340,8 +340,15 @@ func TestCIWaitMergesRetainedCheckRuns(t *testing.T) {
 					Count  int
 					Checks []string
 				}
-				Passed        struct{ Count int }
-				FailingChecks []struct{ Name, URL string } `json:"failing_checks"`
+				Passed         struct{ Count int }
+				FailingChecks  []struct{ Name, URL string } `json:"failing_checks"`
+				Merged         bool
+				Generation     *uint64
+				Snapshot       *string
+				BaseSettlement *struct {
+					Generation uint64
+					Snapshot   string
+				} `json:"base_settlement"`
 			}
 			if reply.Code != http.StatusOK || json.Unmarshal(reply.Body.Bytes(), &result) != nil {
 				t.Fatalf("HTTP %d %s, want a check settlement", reply.Code, reply.Body)
@@ -353,6 +360,17 @@ func TestCIWaitMergesRetainedCheckRuns(t *testing.T) {
 			}
 			if tc.failed != 0 && (result.Failed.Checks[0] != "build" || result.FailingChecks[0].Name != "build" || result.FailingChecks[0].URL != "https://example.com/build/20") {
 				t.Fatalf("settlement %s, want the failing build and its URL", reply.Body)
+			}
+			switch tc.name {
+			case "omitted":
+				if !result.Merged || result.Generation != nil || result.Snapshot != nil ||
+					result.BaseSettlement == nil || result.BaseSettlement.Generation != 1 || result.BaseSettlement.Snapshot != "sparse" {
+					t.Errorf("merged settlement %s, want the sparse record version only as provenance", reply.Body)
+				}
+			case "newer":
+				if result.Merged || result.BaseSettlement != nil || result.Generation == nil || *result.Generation != 1 {
+					t.Errorf("unmerged settlement %s, want the original record version", reply.Body)
+				}
 			}
 		})
 	}
@@ -387,6 +405,33 @@ func TestCIWaitPreservesIndependentSettlementEvidence(t *testing.T) {
 			},
 		},
 		{
+			name: "same App run retains metadata omitted by a legacy observation",
+			observations: []string{
+				`"generation":3,"check_runs":[{"name":"build","id":20,"app_id":7,"conclusion":"success"}],"passed":{"count":1,"checks":["build"]}`,
+				`"generation":4,"check_runs":[{"name":"build","id":20}],"passed":{"count":1,"checks":["build"]}`,
+			},
+			wantRunID: 20,
+			wantApps:  []cistore.CheckRunRef{{Name: "build", ID: 20, AppID: 7, Conclusion: "success"}},
+		},
+		{
+			name: "same App run keeps the preferred explicit conclusion",
+			observations: []string{
+				`"generation":3,"check_runs":[{"name":"build","id":20,"app_id":7,"conclusion":"success"}],"passed":{"count":1,"checks":["build"]}`,
+				`"generation":4,"check_runs":[{"name":"build","id":20,"conclusion":"failure"}],"failed":{"count":1,"checks":["build"]}`,
+			},
+			wantRunID: 20,
+			wantApps:  []cistore.CheckRunRef{{Name: "build", ID: 20, AppID: 7, Conclusion: "failure"}},
+		},
+		{
+			name: "same App run does not borrow a contradictory conclusion",
+			observations: []string{
+				`"generation":3,"check_runs":[{"name":"build","id":20,"app_id":7,"conclusion":"success"}],"passed":{"count":1,"checks":["build"]}`,
+				`"generation":4,"check_runs":[{"name":"build","id":20}],"failed":{"count":1,"checks":["build"]}`,
+			},
+			wantRunID: 20,
+			wantApps:  []cistore.CheckRunRef{{Name: "build", ID: 20, AppID: 7}},
+		},
+		{
 			name: "skipped rerun",
 			observations: []string{
 				`"generation":9,"check_runs":[{"name":"build","id":20,"conclusion":"failure"}],"failed":{"count":1,"checks":["build"]}`,
@@ -394,6 +439,15 @@ func TestCIWaitPreservesIndependentSettlementEvidence(t *testing.T) {
 			},
 			wantRunID:     21,
 			wantConcluded: []cistore.ConcludedRunRef{{Name: "build", ID: 20, Conclusion: "failure", Group: "failed"}},
+		},
+		{
+			name: "skipped rerun retaining a legacy failure group",
+			observations: []string{
+				`"generation":9,"check_runs":[{"name":"build","id":20}],"failed":{"count":1,"checks":["build"]}`,
+				`"generation":1,"check_runs":[{"name":"build","id":21,"conclusion":"skipped"}],"skipped":{"count":1,"checks":["build"]}`,
+			},
+			wantRunID:     21,
+			wantConcluded: []cistore.ConcludedRunRef{{Name: "build", ID: 20, Group: "failed"}},
 		},
 		{
 			name: "newer status on a stale check attempt",
