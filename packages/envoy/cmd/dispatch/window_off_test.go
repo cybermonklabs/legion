@@ -52,6 +52,12 @@ const (
 	windowOffReadinessRead             = "POST /graphql (readiness)"
 )
 
+// TestWindowWithNoRepositoryPostsNothing: with acme/window named, the window reads the merge
+// queue and the branch rules, asks GitHub the App of build run 1, which Dispatch's CI record holds
+// with no App id while GitHub's rollup shows App 15368's later run 7001, and posts its check. With
+// no repository named, Dispatch records the default branch and makes no window request. Fails when
+// the named window posts no check, or holds the head checks behind run 1 without asking its App,
+// or when Dispatch makes a window request with no repository named.
 func TestWindowWithNoRepositoryPostsNothing(t *testing.T) {
 	if os.Getenv(storetest.DatabaseURLEnv) == "" {
 		t.Fatal("the merge window test needs its declared database")
@@ -61,10 +67,12 @@ func TestWindowWithNoRepositoryPostsNothing(t *testing.T) {
 		t.Parallel()
 		process, github, _ := startWindowOffRun(t, true, false)
 		rules := "GET " + windowOffRepoPath + "/rules/branches/main"
+		app := "GET " + windowOffRepoPath + "/check-runs/1"
 		post := "POST " + windowOffRepoPath + "/check-runs (" + checknames.MergeWindowCheck + ")"
-		testwait.Until(t, "the named repository's queue read, rules read and posted check", func() (withOutput[[]string], bool) {
+		testwait.Until(t, "the named repository's queue read, rules read, read of build run 1's App and posted check", func() (withOutput[[]string], bool) {
 			got := github.requests(true)
-			return readWith(got, process.Output), slices.Contains(got, windowOffQueueRead) && slices.Contains(got, rules) && slices.Contains(got, post)
+			return readWith(got, process.Output), slices.Contains(got, windowOffQueueRead) && slices.Contains(got, rules) && slices.Contains(got, app) &&
+				slices.Contains(got, post)
 		})
 		if evaluator, reconcile := windowLoops(t, process); !evaluator || !reconcile {
 			t.Fatalf("with %s named, merge-window evaluator running = %t, reconcile running = %t; want both", windowOffRepo, evaluator, reconcile)
@@ -609,6 +617,8 @@ func (g *windowOffGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		if g.broker != nil {
 			answer = `[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"gate","integration_id":15368}]}},{"type":"pull_request","parameters":{"required_approving_review_count":1}},{"type":"merge_queue"}]`
 		}
+	case "GET " + windowOffRepoPath + "/check-runs/1":
+		answer = `{"id":1,"name":"build","head_sha":"` + windowOffHead + `","status":"completed","conclusion":"success","app":{"id":15368}}`
 	case "GET " + windowOffRepoPath + "/commits/" + windowOffHead + "/check-runs":
 		name := r.URL.Query().Get("check_name")
 		label += " (check_name=" + name + ")"
