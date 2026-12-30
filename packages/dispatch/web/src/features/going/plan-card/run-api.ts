@@ -49,10 +49,14 @@ export interface NewRun {
 
 export type RunEvent =
   | { readonly kind: "call"; readonly label: string }
-  | { readonly kind: "reply"; readonly text: string }
+  | { readonly kind: "reply"; readonly text: string; readonly beforePlan: boolean }
+  | { readonly kind: "text"; readonly text: string }
+  | { readonly kind: "replace" }
   | { readonly kind: "plan" }
   | { readonly kind: "row" }
   | { readonly kind: "end"; readonly reason: string; readonly state: string };
+
+const REPLY_BEFORE_PLAN = "plan";
 
 const ENDED_STATES: Readonly<Record<string, true>> = { done: true, failed: true, stopped: true };
 
@@ -170,7 +174,15 @@ export function runEvent(event: StreamEvent): RunEvent | undefined {
     case "call":
       return { kind: "call", label: textOf(data, "label") };
     case "reply":
-      return { kind: "reply", text: textOf(data, "text") };
+      return {
+        beforePlan: textOf(data, "then") === REPLY_BEFORE_PLAN,
+        kind: "reply",
+        text: textOf(data, "text"),
+      };
+    case "text":
+      return { kind: "text", text: textOf(data, "text") };
+    case "replace":
+      return { kind: "replace" };
     case "plan":
       return { kind: "plan" };
     case "row":

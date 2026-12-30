@@ -671,6 +671,92 @@ test("a question shows its sentence under the words, and the answer continues th
   }
 });
 
+test("an answer shows as it streams, while the run still works", async () => {
+  const bar = openBar();
+  try {
+    await startRun(bar);
+    expect(runView().querySelector("[data-plan-answer]")).toBeNull();
+    await give(bar, "run-1", "text", { text: "The parser waits " });
+    await give(bar, "run-1", "text", { text: "for the lexer." });
+    expect(runView().querySelector("[data-plan-answer]")?.textContent).toBe(
+      "The parser waits for the lexer."
+    );
+    expect(runView().querySelector("[data-plan-working]")).not.toBeNull();
+  } finally {
+    bar.restore();
+  }
+});
+
+test("words the check takes back leave the run, and the answer that replaces them says so", async () => {
+  const bar = openBar();
+  try {
+    await startRun(bar);
+    await give(bar, "run-1", "text", { text: "The parser waits for the printer." });
+    await give(bar, "run-1", "replace", {});
+    expect(runView().querySelector("[data-plan-answer]")).toBeNull();
+    await give(bar, "run-1", "text", { text: "The parser waits for the lexer." });
+    expect(runView().textContent).not.toContain("printer");
+    expect(runView().querySelector("[data-plan-answer]")?.textContent).toBe(
+      "The parser waits for the lexer."
+    );
+    expect(runView().querySelector("[data-plan-replaced]")?.textContent).toBe(
+      "Dispatch replaced the first answer."
+    );
+    await give(bar, "run-1", "reply", { text: "The parser waits for the lexer." });
+    bar.runs.set("run-1", { ...runOf(bar, "run-1"), state: "done" });
+    await give(bar, "run-1", "end", { offers: [], state: "done" });
+    expect(runView().querySelector("[data-plan-working]")).toBeNull();
+    expect(runView().querySelectorAll("[data-plan-answer]")).toHaveLength(1);
+    expect(runView().querySelectorAll("[data-plan-replaced]")).toHaveLength(1);
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a replaced answer that the planner's question follows says once that Dispatch replaced it", async () => {
+  const bar = openBar();
+  try {
+    await startRun(bar);
+    await give(bar, "run-1", "text", { text: "The parser waits for the printer." });
+    await give(bar, "run-1", "replace", {});
+    await give(bar, "run-1", "text", { text: "The parser waits for the lexer." });
+    await give(bar, "run-1", "reply", {
+      text: "The parser waits for the lexer.",
+      // biome-ignore lint/suspicious/noThenProperty: the reply frame's field that says a plan follows, never a thenable
+      then: "plan",
+    });
+    await give(bar, "run-1", "reply", { text: "Which issue do you mean?" });
+    bar.runs.set("run-1", { ...runOf(bar, "run-1"), state: "done" });
+    await give(bar, "run-1", "end", { offers: [], state: "done" });
+    expect(runView().querySelectorAll("[data-plan-answer]")).toHaveLength(2);
+    expect(runView().querySelectorAll("[data-plan-replaced]")).toHaveLength(1);
+  } finally {
+    bar.restore();
+  }
+});
+
+test("an answer whose source the person lost leaves the run, streamed or whole", async () => {
+  const bar = openBar();
+  try {
+    await startRun(bar);
+    await give(bar, "run-1", "text", { text: "The parser waits for the lexer." });
+    await give(bar, "run-1", "reply", {
+      text: "The parser waits for the lexer.",
+      // biome-ignore lint/suspicious/noThenProperty: the reply frame's field that says a plan follows, never a thenable
+      then: "plan",
+    });
+    expect(runView().textContent).toContain("lexer");
+    await give(bar, "run-1", "replace", { blocks: true });
+    await give(bar, "run-1", "reply", {
+      text: "You can no longer see something this answer was made from.",
+    });
+    expect(runView().textContent).not.toContain("lexer");
+    expect(runView().querySelector("[data-plan-answer]")).toBeNull();
+  } finally {
+    bar.restore();
+  }
+});
+
 test("Escape while it works stops the run and gives back the typed words", async () => {
   const bar = openBar();
   try {

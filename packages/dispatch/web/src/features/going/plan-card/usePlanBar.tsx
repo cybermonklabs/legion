@@ -198,7 +198,7 @@ function statusOf(
     case "rejected":
       return "Nothing changed";
     case "question":
-      return local.reply ?? "";
+      return local.reply ?? local.answer ?? "";
     case "failure":
       return failure ?? "";
   }
@@ -275,10 +275,13 @@ export function restingModel(
     plan,
     readable: live.readable,
     reject: live.reject,
+    answer: local.answer,
+    replaced: local.replaced,
     reply: local.reply,
     spoken: local.undo === undefined ? "" : statusOf(live.phase, plan, local, undefined),
     status: statusOf(live.phase, plan, local, undefined),
     steps: local.steps,
+    streamed: local.streamed,
     ticks: live.ticks,
     toBox,
     toggle: live.toggle,
@@ -850,9 +853,12 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     plan,
     readable: live.readable,
     reject,
+    answer: local.answer,
+    replaced: local.replaced,
     reply: local.reply,
     status: statusOf(shownPhase, plan, local, shownFailure?.text, notKept, live.changed.size > 0),
     steps: local.steps,
+    streamed: local.streamed,
     ticks: live.ticks,
     toBox,
     toggle: live.toggle,
