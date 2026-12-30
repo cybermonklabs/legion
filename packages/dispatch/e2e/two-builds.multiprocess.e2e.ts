@@ -1230,6 +1230,28 @@ async function roll(
   page.on("pageerror", (error) => uncaught.push(`uncaught ${error.name}: ${error.message}`));
 
   try {
+    const warm = [...from.dist.files.keys()].find((file) =>
+      /^\/assets\/panel-parts-[A-Za-z0-9_-]+\.js$/.test(file)
+    );
+    if (warm === undefined) throw new Error("UNKNOWN: this build warms no panel parts");
+    const gate = Promise.withResolvers<void>();
+    await page.route("**/forced-gate", async (route) => {
+      await gate.promise;
+      await route.fulfill({ body: "", status: 200 });
+    });
+    await page.route(
+      (url) => url.pathname === warm && url.search === "",
+      (route) =>
+        route.fulfill({
+          body:
+            'await fetch("/forced-gate");' +
+            `const parts = await import("${warm}?forced");` +
+            "export const DisplayChoices = parts.DisplayChoices;" +
+            "export const PanelPopoverBody = parts.PanelPopoverBody;",
+          contentType: "text/javascript",
+        }),
+      { times: 1 }
+    );
     await measuredLoad(page, from.dist, outgoing, outgoing, `${direction} outgoing tab`, () =>
       page.goto("/")
     );
@@ -1243,6 +1265,23 @@ async function roll(
       .poll(liveEntries, { ...registry, message: "both processes are live before the stop" })
       .toEqual([from.dist.entry, to.dist.entry].sort());
     const mark = (await proxied()).length;
+    await expect.poll(() => loaded.beforeTheStop.has(warm), "the warm import is held").toBe(true);
+    await expect.poll(() => pending.size, "nothing is pending while the warm import is held").toBe(0);
+    const forcedFrom = (await proxied()).length;
+    gate.resolve();
+    await page.evaluate(`import(${JSON.stringify(warm)}).then(() => undefined)`);
+    const forced = (await proxied())
+      .slice(forcedFrom)
+      .filter((request) => lazy.includes(request.path));
+    console.log(
+      `FORCED held: ` +
+        (["a", "b"] as const)
+          .map((name) => {
+            const files = forced.filter((request) => request.upstream === name);
+            return `${name.toUpperCase()} answered ${files.length}: ${files.map((request) => request.path.slice(8)).join(" ")}`;
+          })
+          .join("; ")
+    );
     stopped = true;
     await stopProcess(outgoing);
     await expect
