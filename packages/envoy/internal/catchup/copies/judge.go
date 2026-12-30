@@ -20,10 +20,12 @@ type Viewer struct {
 	Reader  visible.Reader
 	Private visible.PrivateList
 	// Channels are the Slack channels of each private project. A project whose channels are not known stands in it with nil.
+	// Nothing names the channels of a public project.
 	Channels map[string][]string
 	// Move is the number of the session's newest move.
 	Move uint64
-	// MayFollow holds the patterns of what a program may follow, as in calls.Settings.
+	// MayFollow holds the patterns of what a program may follow, as in calls.Settings. It holds back no mail to the
+	// session or to a role, and no notice of the daemon to a controller, since these come without a follow.
 	MayFollow []string
 }
 
@@ -73,13 +75,10 @@ func Judge(v Viewer, e Entry) Judged {
 	return Judged{}
 }
 
-// published takes the log's time for a body that states 0: a stored body may, and a page with such a copy cannot be read.
 func published(stated uint64, header native.CopyHeader) uint64 {
 	return cmp.Or(stated, uint64(header.LogTime/int64(time.Millisecond)))
 }
 
-// addressOf names the session in place of its subagent. That mail is the session's own, and visible tells it by the
-// session's name alone.
 func addressOf(subject string) string {
 	if session, ok := contracts.TaskSubagentTopicOwner(subject); ok {
 		return contracts.LegacyAgentSubject(session)
@@ -87,8 +86,6 @@ func addressOf(subject string) string {
 	return subject
 }
 
-// closes reports whether the deployment does not let a program follow subject. Mail to the session or to a role comes
-// without a follow, and so do the daemon's notices to a controller.
 func (v Viewer) closes(subject string) bool {
 	if to := visible.SessionOf(subject); to != "" && (to == v.Reader.Session || slices.Contains(v.Reader.Replaced, to)) {
 		return false
@@ -99,7 +96,6 @@ func (v Viewer) closes(subject string) bool {
 	return !slices.ContainsFunc(v.MayFollow, func(pattern string) bool { return contracts.FilterCovers(pattern, subject) })
 }
 
-// projectsOf looks for private projects alone, since nothing names the channels of a public one.
 func projectsOf(v Viewer, e Entry) (projects []string, known bool) {
 	if e.Header.Kind == native.CopyKindTooLarge && e.Body.OriginProject != "" {
 		projects = append(projects, e.Body.OriginProject)
@@ -124,7 +120,6 @@ func projectsOf(v Viewer, e Entry) (projects []string, known bool) {
 	return projects, known
 }
 
-// without writes nothing again: a host gets the stored text byte for byte.
 func without(text []byte, field string) []byte {
 	fields := json.NewDecoder(bytes.NewReader(text))
 	if open, err := fields.Token(); err != nil || open != json.Delim('{') {

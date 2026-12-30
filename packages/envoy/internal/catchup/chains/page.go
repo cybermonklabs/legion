@@ -17,14 +17,14 @@ import (
 const OldBehind = 100_000
 
 const (
-	walkFor = 6 * time.Second
-	// Fan-out writes a session's row up to a second after the copy that it names.
+	walkFor   = 6 * time.Second
 	rowWithin = 3 * time.Second
 )
 
 // Start is where one mailbox is read from. Began is when the call began: six seconds later the walk ends with what is
 // there. Reach is 0 but for the session's own mailbox. Copies and Bytes are the room that is left in the page. Copies is
-// at least 1. Bytes only ends the reading, so a run can be larger than it.
+// at least 1. Bytes only ends the reading, so a run can be larger than it. The walk reads one copy more than Copies,
+// and a second one whatever Bytes is, since only the next copy shows that the one before it belongs to the chain.
 type Start struct {
 	Session string
 	Began   time.Time
@@ -46,7 +46,8 @@ const (
 )
 
 // Why is what a run waits for: the row of fan-out, the answer for a copy, the reader of old copies, or a copy at the
-// row's newest number.
+// row's newest number. A run waits for the row only at a copy that is younger than three seconds, since fan-out writes
+// the row up to a second after the copy.
 type Why string
 
 const (
@@ -107,8 +108,6 @@ func (w *Walker) walk(ctx context.Context, from leader, s Start) Run {
 	w.readsOn(ctx, from, c)
 	out := c.fit
 	if out != 0 {
-		// A copy that stands beside the chain can name its predecessor just as well. Only the next copy tells, or
-		// fan-out, whose newest one it is.
 		if last := listed[out-1]; last != index.Newest && (!behind || last != s.Reach) {
 			out--
 		}

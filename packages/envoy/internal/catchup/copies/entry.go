@@ -75,8 +75,6 @@ func orFault[T any](body T, err error) (*T, error) {
 
 var reasonWord = regexp.MustCompile(`^[a-z0-9_-]{1,64}$`)
 
-// readGap also takes a reason or a field of a later release. native refuses both, so it reads the other fields beside
-// a reason that it knows.
 func readGap(data []byte) (native.FanoutGap, error) {
 	gap, fault := native.DecodeFanoutGap(data)
 	if fault == nil {

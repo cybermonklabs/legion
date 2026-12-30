@@ -53,8 +53,6 @@ func (h mailboxHub) put(t *testing.T, copies int) {
 	}
 }
 
-// recreate brings the store back under its old identity with fewer copies than it had, as a store that was put back from
-// a backup without its new identity.
 func (h mailboxHub) recreate(t *testing.T, copies int) {
 	t.Helper()
 	require.NoError(t, h.js.DeleteStream(native.MailboxStream))

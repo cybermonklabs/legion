@@ -3,7 +3,7 @@
 # must fail: TestALossBeginsWhereALaterEntryNamesTheLastOne
 --- a/packages/envoy/internal/catchup/calls/losses.go
 +++ b/packages/envoy/internal/catchup/calls/losses.go
-@@ -257,7 +257,7 @@
+@@ -250,7 +250,7 @@
  }
  
  func (j *lossJudge) rowLacks(number uint64) bool {
@@ -11,4 +11,4 @@
 +	return false
  }
  
- // hasEnded says whether the copy at seq, which lies below the first number of the store, has ended by its age. known is
+ func hasEnded(now int64, seq uint64, index mailrules.MailboxIndex, row native.FanoutRow, store bus.StreamInfo) (ended, known bool) {

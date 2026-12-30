@@ -19,7 +19,8 @@ const refusalMessageID = "refusal.catchup."
 const duplicateInProcess jetstream.ErrorCode = 10158
 
 // WriteRefusal stores the record of a refusal in the log. word is that of its reservation. A repeat under the same word is
-// stored only once, so a caller whose outcome is not Stored sends the same again.
+// stored only once, so a caller whose outcome is not Stored sends the same again. The server refuses a repeat while it
+// still stores the first one, which another replica may have sent, and then the outcome of the operation is Unknown.
 func (s *Store) WriteRefusal(ctx context.Context, timeout time.Duration, session, contextID, word string, record []byte, prior bool) (WriteOutcome, error) {
 	if !listentry.ValidWrite(word) {
 		return WriteOutcome{}, fmt.Errorf("stores: %q is not the word of a refusal", word)
@@ -55,7 +56,6 @@ func (s *Store) writeOnce(ctx context.Context, timeout time.Duration, subject, i
 	}
 	defer cancel()
 	_, err = s.publish(publishing, func() (uint64, error) { return kvpublish.Once(publishing, s.conn, subject, id, value) })
-	// The server refuses a repeat while it still stores the first one, which another replica may have sent.
 	var refused *jetstream.APIError
 	underWay := errors.As(err, &refused) && refused.ErrorCode == duplicateInProcess
 	return writeOutcome(err, false, prior || underWay), err

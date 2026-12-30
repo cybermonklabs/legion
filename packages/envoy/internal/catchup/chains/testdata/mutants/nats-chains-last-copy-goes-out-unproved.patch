@@ -3,10 +3,10 @@
 # must fail: TestTheLastCopyWaitsForTheNextOne
 --- a/packages/envoy/internal/catchup/chains/page.go
 +++ b/packages/envoy/internal/catchup/chains/page.go
-@@ -109,9 +109,6 @@
+@@ -108,9 +108,6 @@
+ 	w.readsOn(ctx, from, c)
+ 	out := c.fit
  	if out != 0 {
- 		// A copy that stands beside the chain can name its predecessor just as well. Only the next copy tells, or
- 		// fan-out, whose newest one it is.
 -		if last := listed[out-1]; last != index.Newest && (!behind || last != s.Reach) {
 -			out--
 -		}

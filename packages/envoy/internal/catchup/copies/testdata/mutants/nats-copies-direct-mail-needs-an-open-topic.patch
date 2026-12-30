@@ -3,11 +3,9 @@
 # must fail: TestACopyOfAClosedTopicIsWithheld
 --- a/packages/envoy/internal/catchup/copies/judge.go
 +++ b/packages/envoy/internal/catchup/copies/judge.go
-@@ -88,13 +88,10 @@
+@@ -87,9 +87,6 @@
  }
  
- // closes reports whether the deployment does not let a program follow subject. Mail to the session or to a role comes
- // without a follow, and so do the daemon's notices to a controller.
  func (v Viewer) closes(subject string) bool {
 -	if to := visible.SessionOf(subject); to != "" && (to == v.Reader.Session || slices.Contains(v.Reader.Replaced, to)) {
 -		return false
@@ -15,5 +13,3 @@
  	if _, controller := bus.ControllerNoticeRole(subject); controller || strings.HasPrefix(subject, contracts.RoleTopicPrefix) {
  		return false
  	}
- 	return !slices.ContainsFunc(v.MayFollow, func(pattern string) bool { return contracts.FilterCovers(pattern, subject) })
- }

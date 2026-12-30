@@ -27,7 +27,6 @@ type Private struct {
 	last *reading
 }
 
-// reading is one look at the private projects. Its list and channels stand once ended is closed.
 type reading struct {
 	conn       *nats.Conn
 	reconnects uint64

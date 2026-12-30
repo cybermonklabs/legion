@@ -11,7 +11,8 @@ import (
 // Index is what fan-out's row still says of this mailbox. The numbers of a row count under the identity that it names:
 // of one from before a recovery those up to the end that stayed right, and where nobody knows that end, those up to the
 // store's last number. If none of the listed ones counts, Newest is the number that the oldest of them names, or that end
-// itself where the oldest names a higher one.
+// itself where the oldest names a higher one. A row without Steps does not say what stands below its newest number, so
+// it proves no beginning.
 func Index(row native.FanoutRow, mailbox stores.Identity) mailrules.MailboxIndex {
 	if row.Copy == 0 {
 		return mailrules.MailboxIndex{}
@@ -20,7 +21,6 @@ func Index(row native.FanoutRow, mailbox stores.Identity) mailrules.MailboxIndex
 	slices.Reverse(numbers)
 	before, numbers := numbers[0], numbers[1:]
 	if len(row.Steps) == 0 {
-		// Such a row does not say what stands below its newest number, so it proves no beginning.
 		before, numbers = row.Copy-1, []uint64{row.Copy}
 	}
 	if row.MailboxID != mailbox.Name {

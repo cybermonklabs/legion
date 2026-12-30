@@ -62,7 +62,6 @@ func TestAPassedCopyThatWasWithheldIsRemembered(t *testing.T) {
 			MailboxNumbers{Place: *unseenAt(4), OthersPlace: *unseenAt(10), PassedUnseen: unseenAt(3), OthersPassedUnseen: unseenAt(8)}},
 		{"above_the_place_of_others", MailboxNumbers{Place: *unseenAt(4), OthersPlace: *unseenAt(5), WithheldNewest: unseenAt(8)}, 7, true,
 			MailboxNumbers{Place: *unseenAt(4), OthersPlace: *unseenAt(7), WithheldNewest: unseenAt(8)}},
-		// Others have read 8 already. Only the session itself, which came back, could not see it.
 		{"that_others_had_passed_before", MailboxNumbers{Place: *unseenAt(4), OthersPlace: *unseenAt(9), WithheldNewest: unseenAt(8)}, 12, true,
 			MailboxNumbers{Place: *unseenAt(4), OthersPlace: *unseenAt(12), WithheldNewest: unseenAt(8)}},
 		{"a_lower_place_of_others", MailboxNumbers{Place: *unseenAt(4), OthersPlace: *unseenAt(9)}, 7, true,

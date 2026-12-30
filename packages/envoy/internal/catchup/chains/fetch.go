@@ -15,13 +15,13 @@ import (
 const (
 	readsAtOnce = 8
 	getWithin   = 3 * time.Second
-	// A leader that has just taken over can lack a number for a moment that the servers have.
-	missTries = 20
-	missPause = 50 * time.Millisecond
+	missTries   = 20
+	missPause   = 50 * time.Millisecond
 )
 
 // Found is what the gets of one number have shown. Below is a number below the first one of the store, and Absent one
-// of which the leader says again and again that nothing stands there. Neither proves that a copy is lost.
+// of which the leader says again and again that nothing stands there, since a leader that has just taken over can lack
+// for a moment a number that the servers have. Neither proves that a copy is lost.
 type Found string
 
 const (
@@ -127,7 +127,6 @@ type chain struct {
 	end   int
 }
 
-// newChain takes one number more than there is room for, since only the next copy shows that one belongs there.
 func newChain(s Start, listed []uint64) *chain {
 	numbers := listed[:min(len(listed), s.Copies+1)]
 	return &chain{session: s.Session, numbers: numbers, room: s.Bytes, reads: make([]got, len(numbers)), last: s.After, end: len(numbers)}
@@ -136,7 +135,6 @@ func newChain(s Start, listed []uint64) *chain {
 func (c *chain) take() (at int, more bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	// The second one is read whatever the room is, since without it the first one could never go out.
 	if c.asked >= c.end || c.asked > 1 && c.held >= c.room {
 		return 0, false
 	}

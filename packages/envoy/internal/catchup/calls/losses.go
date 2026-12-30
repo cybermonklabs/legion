@@ -12,29 +12,27 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// The findings that a page makes of a mailbox.
 const (
 	CopyBesideChain lists.Case = "copy_beside_chain"
 	CopyDamaged     lists.Case = "copy_damaged"
-	CopyTooYoung    lists.Case = "copy_too_young"
-	ServerNotAsked  lists.Case = "server_not_asked"
-	NewestNotThere  lists.Case = "newest_not_there"
+	// CopyTooYoung names a number that is gone although nothing shows that its copy has ended. One counts as ended after
+	// 71 hours, since the mailboxes keep it for 72 by a clock of their own.
+	CopyTooYoung   lists.Case = "copy_too_young"
+	ServerNotAsked lists.Case = "server_not_asked"
+	NewestNotThere lists.Case = "newest_not_there"
 )
 
 const (
 	waitsAtMost = 10 * time.Minute
-	// The mailboxes keep a copy for 72 hours by a clock of their own.
-	endedAfter = 71 * time.Hour
+	endedAfter  = 71 * time.Hour
 )
 
-// standing is what a single get found. The zero value is an entry that has ended, cannot be read or is another session's.
 type standing struct {
 	mailrules.StartEntry
 	StoredAt int64
 	LogSeq   uint64
 }
 
-// standingOf is nil for a get without an answer.
 func standingOf(entry copies.Entry, found chains.Found) *standing {
 	switch found {
 	case chains.NoAnswer:
@@ -48,7 +46,6 @@ func standingOf(entry copies.Entry, found chains.Found) *standing {
 	return &standing{}
 }
 
-// lossFacts is one mailbox of a page. Times without a unit are in milliseconds since 1970.
 type lossFacts struct {
 	Session   string
 	MailboxID string
@@ -57,17 +54,18 @@ type lossFacts struct {
 	After uint64
 	Index mailrules.MailboxIndex
 	Row   native.FanoutRow
-	// Store is the reading that closed the page. toRead does not need it.
+	// Store is the reading that closed the page. toRead runs before it, and so it also names what is needed only if that
+	// reading shows that a lost number has ended.
 	Store   bus.StreamInfo
 	MustAsk []mailrules.CopyQuestion
 	Run     chains.Run
-	// Read has what toRead has named, and nil for a read without an answer.
+	// Read has what toRead has named, and nil for a read without an answer. toRead is asked again until it names no new
+	// number, since an entry that was read can lead to another one.
 	Read map[uint64]*standing
 }
 
-// lossVerdict is what the page makes of a run besides its copies. The gaps that fan-out wrote are not among Losses: they
-// stand in the run as entries.
 type lossVerdict struct {
+	// Losses lacks the gaps that fan-out wrote, since they stand in the run as entries.
 	Losses []mailrules.MailboxLoss
 	// EndsBefore is the number before which the page ends with a wait, and 0 if it waits for none. A page that waits tells
 	// no loss, since the entry that it waits for can name what seems to stand beside the chain.
@@ -80,10 +78,7 @@ type lossVerdict struct {
 	Found []lists.Case
 }
 
-// toRead names the numbers whose entries lossesOf needs and Run does not hold. It is asked again until it names no new
-// one.
 func toRead(f lossFacts) []uint64 {
-	// The reading that closes the page can show that all below its first number has ended. Then the page goes on.
 	f.Store.State.Msgs, f.Store.State.FirstTime = 1, time.UnixMilli(f.Now).Add(-endedAfter)
 	return judgeLosses(f).missing
 }
@@ -224,8 +219,6 @@ func (j *lossJudge) entryAt(number uint64) *standing {
 	return at
 }
 
-// An entry that no later one names can stand beside the chain, and only the lost one could have told. So a loss begins
-// at the newest entry below it that a later one names.
 func (j *lossJudge) beginOf(number uint64) (since int64, open bool) {
 	if begin := j.namedBelow(number); begin != 0 && !j.rowLacks(begin) {
 		if at := j.entryAt(begin); at != nil && at.Readable && at.SessionMatches {
@@ -260,8 +253,6 @@ func (j *lossJudge) rowLacks(number uint64) bool {
 	return len(j.Index.Numbers) != 0 && number > j.Index.Before && number < j.Index.Newest && !slices.Contains(j.Index.Numbers, number)
 }
 
-// hasEnded says whether the copy at seq, which lies below the first number of the store, has ended by its age. known is
-// false while nothing shows its age.
 func hasEnded(now int64, seq uint64, index mailrules.MailboxIndex, row native.FanoutRow, store bus.StreamInfo) (ended, known bool) {
 	old := func(at time.Time) bool { return now-at.UnixMilli() >= endedAfter.Milliseconds() }
 	if first := store.State.FirstTime; store.State.Msgs != 0 && !first.IsZero() && old(first) {

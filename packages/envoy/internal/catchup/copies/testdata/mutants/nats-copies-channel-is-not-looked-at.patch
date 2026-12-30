@@ -3,9 +3,7 @@
 # must fail: TestAPrivateChannelHoldsItsEventBack
 --- a/packages/envoy/internal/catchup/copies/judge.go
 +++ b/packages/envoy/internal/catchup/copies/judge.go
-@@ -110,18 +110,14 @@
- 	}
- 	if v.Private.State != visible.ListWhole {
+@@ -108,14 +108,10 @@
  		return projects, false
  	}
  	_, event, _ = strings.Cut(event, ".")
@@ -20,5 +18,3 @@
  	}
  	return projects, known
  }
- 
- // without writes nothing again: a host gets the stored text byte for byte.

@@ -9,10 +9,10 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 )
 
-// The reader holds a question for up to two seconds, and each way takes up to half a second.
 const oldWithin = 3 * time.Second
 
-// Old is the reader of old copies. Both functions end with their context.
+// Old is the reader of old copies. Both functions end with their context, which leaves them three seconds: the reader
+// holds a question for up to two, and each way takes up to half a second.
 type Old interface {
 	Run(ctx context.Context, q Question) (OldRun, error)
 	Entry(ctx context.Context, mailbox stores.Identity, session string, seq uint64) (copies.Entry, Found, error)
@@ -20,8 +20,9 @@ type Old interface {
 
 // Question is what the reader has to know of one mailbox. Listed has the numbers above After, the newest first, and is a
 // hint. Whole says that it reaches down to After, and Misfit that the copies do not bear it out. The reader has the copies
-// below Old by itself. Last is the last number of the mailboxes, and RowAt the time of the row's newest copy, in
-// nanoseconds since 1970 as in the row.
+// below Old by itself. Old is not the replica's own border, since with the same one the two could send a session back
+// and forth. Last is the last number of the mailboxes, and RowAt the time of the row's newest copy, in nanoseconds
+// since 1970 as in the row.
 type Question struct {
 	Session string
 	Mailbox string
@@ -55,7 +56,6 @@ func (l leader) question(s Start, listed []uint64, whole bool) Question {
 	last := l.at.Info.State.LastSeq
 	q := Question{
 		Session: s.Session, Mailbox: l.at.Name, After: s.After, Listed: slices.Clone(listed), Whole: whole,
-		// With the replica's own border the two could send a session back and forth.
 		Old: last - min(last, OldBehind/2), Last: last, RowAt: s.Row.StoredAt,
 	}
 	slices.Reverse(q.Listed)

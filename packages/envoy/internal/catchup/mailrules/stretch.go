@@ -15,12 +15,10 @@ type PageStep struct {
 }
 
 // StretchStop distinguishes a complete read, a pending fetch, an unjudged copy and a read that the next page goes on with.
-// StretchFetching permits later mailboxes when OwnBlocked is false. StretchUnjudged and StretchCut end the page.
+// StretchFetching permits later mailboxes when OwnBlocked is false. StretchUnjudged and StretchCut end the page. For
+// StretchCut BuildPage gives more if a number in through has risen, and else a wait.
 type StretchStop string
 
-// StretchComplete, StretchFetching, StretchUnjudged and StretchCut name why the checked stretch stops. StretchCut says
-// that the mailbox goes on behind the stretch, and that the next page can read on at once. BuildPage gives more for it if
-// a number in through has risen, and else a wait.
 const (
 	StretchComplete StretchStop = "complete"
 	StretchFetching StretchStop = "fetching"

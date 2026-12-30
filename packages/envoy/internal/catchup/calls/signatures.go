@@ -16,7 +16,6 @@ func (c *Calls) Mail(ctx context.Context, conn *nats.Conn, caller Caller, reques
 	panic("signature only")
 }
 
-// replaced is one session of the caller's unfinished ones, as its last finished entry has it.
 type replaced struct {
 	Session string
 	At      lists.Reading
@@ -31,10 +30,8 @@ func (c *Calls) readReplaced(ctx context.Context, store *stores.Store, own lists
 
 func (r replaced) finished() bool { panic("signature only") }
 
-// takenAt is the time at which the log took the first writing of entry.
 func (c *Calls) takenAt(ctx context.Context, store *stores.Store, log stores.Identity, entry mailrules.ListEntry) (int64, error) {
 	panic("signature only")
 }
 
-// finished gives those of names that stay in unfinished.
 func finished(names []string, read []replaced) []string { panic("signature only") }
