@@ -61,9 +61,11 @@ func (c nativeRecoverySnapshots) WorkflowSnapshot(context.Context, string) (disp
 // reads the issue after Dispatch already shows it back at work with its label (a direct move to
 // in_progress at 3, or a relabel at 3, then a title edit at 4): the stop is judged at its own event,
 // not against the later snapshot. A session's park is no control: Dispatch decides who may park an
-// issue, so each park it accepted stops work, a session's too (R36). The control: a session's move
-// of the root to needs_review at 2, a status in the Legion lifecycle that is no park, is no stop,
-// and the root and its open child keep running.
+// issue, so each park it accepted stops work, a session's too (R36). The control: the root
+// architect's move of the root to needs_review at 2, a status in the Legion lifecycle that is no
+// park, is no stop, and the root and its open child keep running. Dispatch lets only the root
+// architect's proven session make that move on a labelled root (authorizeRootDisplayStatus), and
+// the event names that session.
 func TestANativeStopTheWorkerMissedIsTakenAtTheSourcesOwnEvent(t *testing.T) {
 	t.Parallel()
 	const root, resumed, open = "LEGION-330", "LEGION-331", "LEGION-332"
@@ -93,8 +95,8 @@ func TestANativeStopTheWorkerMissedIsTakenAtTheSourcesOwnEvent(t *testing.T) {
 		{name: "a person's removal of a running root's label", status: "in_progress", labels: []string{}, stopped: true, actor: "user:smoke",
 			stop: event(2, person, "in_progress", []string{}, []string{"labels"}, map[string]any{"legion_label_change": "removed"}),
 			back: event(3, person, "in_progress", labelled, []string{"labels"}, map[string]any{"legion_label_change": "added"})},
-		{name: "control: a session's move of the root to needs_review, which is no park", status: "needs_review", labels: labelled,
-			stop: event(2, dispatch.Actor{Kind: "session", ID: "ses-other"}, "needs_review", labelled, []string{"status"}, nil),
+		{name: "control: the root architect's move of the root to needs_review, which is no park", status: "needs_review", labels: labelled,
+			stop: event(2, dispatch.Actor{Kind: "session", ID: "ses-root-architect"}, "needs_review", labelled, []string{"status"}, nil),
 			back: event(3, person, "in_progress", labelled, []string{"status"}, nil)},
 	} {
 		for _, late := range []bool{false, true} {
@@ -184,7 +186,7 @@ func TestANativeStopTheWorkerMissedIsTakenAtTheSourcesOwnEvent(t *testing.T) {
 				}
 				if !tc.stopped {
 					if got := readIssue(t, pool, root); got.StoppedBy != "" || !record.InWorkflow(*got) {
-						t.Fatalf("control: %s after a session's move to needs_review and the title edit stands at %s/%s, stopped by %q; want it running, unstopped",
+						t.Fatalf("control: %s after its architect's move to needs_review and the title edit stands at %s/%s, stopped by %q; want it running, unstopped",
 							root, got.Phase, got.Status, got.StoppedBy)
 					}
 					if got := readIssue(t, pool, open).StoppedBy; got != "" {
