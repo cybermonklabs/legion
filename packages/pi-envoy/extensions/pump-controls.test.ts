@@ -88,7 +88,7 @@ async function boot(branch: readonly unknown[], onCommands?: () => void) {
         sessionManager: {
           ...next.sessionManager,
           getBranch: () => nextBranch,
-          getEntries: () => nextBranch,
+          getEntries: () => [...nextBranch, ...next.sessionManager.getEntries()],
         },
       };
       await move({ reason: "new" }, context);
