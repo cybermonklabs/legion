@@ -857,6 +857,19 @@ fn name_of(file: &Path) -> String {
     file.file_name().unwrap().to_str().unwrap().to_owned()
 }
 
+/// Makes a copy of a directory, with its times.
+fn copy_dir(from: &Path, to: &Path) {
+    assert!(Command::new("cp").arg("-a").args([from, to]).status().unwrap().success());
+}
+
+/// Says that these files were written or used last 40 days ago.
+fn long_ago(files: &[&PathBuf]) {
+    for file in files {
+        let then = SystemTime::now() - Duration::from_secs(40 * 24 * 60 * 60);
+        fs::File::options().append(true).open(file).unwrap().set_modified(then).unwrap();
+    }
+}
+
 /// Collecting removes the oldest records first: another process can read the store at any moment of it, or this one can be
 /// stopped, and then a unit must not have an earlier record without a later one.
 #[test]
@@ -873,4 +886,90 @@ fn collecting_removes_the_oldest_first() {
         assert_eq!(scratch.store().collect(Duration::ZERO, 16).unwrap().records, 6);
     });
     assert_eq!(removed, oldest_first);
+}
+
+/// One run has recorded `u` and `v` in one file, and `u` ran once more and asked `b`. Then only `v` was in use. All that `u` has
+/// goes, also what is in the file that `v` keeps: by its earlier record it would be kept when `b` changes. That is so after
+/// each step of the collection too, since it can be stopped there.
+#[test]
+fn collecting_takes_all_of_a_unit_also_from_a_file_that_another_one_keeps() {
+    let scratch = Scratch::new();
+    ["a", "b", "c"].iter().for_each(|name| scratch.write(name, "1"));
+    let asks = Cell::new(&["a"][..]);
+    let answer = |_: Option<&str>, asked: &Question| match asked {
+        Question::Units(None) => value(json!([{"unit": "u", "older": 2}, {"unit": "v", "older": 2}])),
+        _ => yes(asked),
+    };
+    let run = |name: &str| {
+        let asks = if name == "u" { asks.get() } else { &["c"] };
+        done(name, asks.iter().map(|path| Asked::Alone(file(path))).collect())
+    };
+    let mut plugin = Closures::new(Vec::new(), answer, run);
+    scratch.drive(&mut plugin);
+    asks.set(&["b"]);
+    force(&scratch, scratch.store(), &mut plugin);
+    scratch.write("c", "2");
+    assert_eq!(scratch.drive(&mut plugin)["u"], KEPT);
+    let [later, both] = files(&scratch).try_into().unwrap();
+    let of_v = scratch.store().records("v").to_vec();
+    assert_eq!([of_v.len(), 2], [2, names(&scratch.store_dir().join("records")).len() - 1]);
+    assert!(of_v[1].id.starts_with(&name_of(&both)), "one file has the first record of each");
+    long_ago(&[&both, &later]);
+    let used = fs::metadata(&both).unwrap().modified().unwrap();
+    let before = scratch.path("before");
+    copy_dir(&scratch.store_dir(), &before);
+
+    let steps = steps(&scratch, || {
+        assert_eq!(scratch.store().collect(Duration::from_secs(30 * 24 * 60 * 60), 16).unwrap().records, 1);
+    });
+    let store = scratch.store();
+    assert!(store.records("u").is_empty());
+    let same =
+        |one: &incremental::store::Record| (one.first().to_owned(), one.at_ms, one.notes.len(), one.maker.clone());
+    let left: Vec<_> = store.records("v").iter().map(|one| same(one)).collect();
+    assert_eq!(left, of_v.iter().map(|one| same(one)).collect::<Vec<_>>());
+    let new = scratch.store_dir().join("records").join(store.records("v")[1].id.split(':').next().unwrap());
+    assert_eq!(fs::metadata(&new).unwrap().modified().unwrap(), used);
+    assert_eq!(steps, [(true, name_of(&new)), (false, name_of(&both)), (false, name_of(&later))]);
+
+    let after = scratch.path("after");
+    copy_dir(&scratch.store_dir(), &after);
+    scratch.write("b", "2");
+    for done in 0..=steps.len() {
+        fs::remove_dir_all(scratch.store_dir()).unwrap();
+        copy_dir(&before, &scratch.store_dir());
+        for (comes, name) in &steps[..done] {
+            let place = scratch.store_dir().join("records").join(name);
+            if *comes {
+                fs::copy(after.join("records").join(name), place).unwrap();
+            } else {
+                fs::remove_file(place).unwrap();
+            }
+        }
+        assert_eq!(scratch.store().records("v").len(), 2);
+        let ends = scratch.drive(&mut plugin);
+        assert!(matches!(ends["u"], End::Ran(..)), "b changed, which its last run asked: {ends:?} after {done} steps");
+        assert_eq!(ends["v"], KEPT, "after {done} steps");
+    }
+}
+
+/// Eighteen engines with one store run the unit at once, so none has what another run asked. The first to end asked `a`, all
+/// others only `b`. The unit rests on what its last twenty runs asked, which is more than a collection leaves of a unit else:
+/// without the first record it would be kept when `a` changes.
+#[test]
+fn collecting_leaves_as_many_runs_as_a_unit_rests_on() {
+    let scratch = Scratch::new();
+    ["a", "b"].iter().for_each(|name| scratch.write(name, "1"));
+    let asks = Cell::new(&["a"][..]);
+    let mut plugin = plugin(20, &asks);
+    let stores: Vec<Store> = (0..18).map(|_| scratch.store()).collect();
+    for store in stores {
+        force(&scratch, store, &mut plugin);
+        asks.set(&["b"]);
+    }
+    assert!(shown(&scratch).iter().all(|record| carried(record).is_empty()), "each has what its own run asked");
+    scratch.store().collect(Duration::from_secs(30 * 24 * 60 * 60), 16).unwrap();
+    scratch.write("a", "2");
+    let ends = scratch.drive(&mut plugin);
+    assert!(matches!(ends["u"], End::Ran(..)), "a changed, which one of its last runs asked: {ends:?}");
 }
