@@ -493,6 +493,7 @@ BROWSER_REAL_GROUPS = [
         "seconds": 35,
         "specs": [
             "e2e/document-picture.e2e.ts",
+            "e2e/document-return.e2e.ts",
             "e2e/document-way-back.e2e.ts",
         ],
     },
