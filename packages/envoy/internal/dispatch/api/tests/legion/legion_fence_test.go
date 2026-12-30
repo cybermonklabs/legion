@@ -2275,7 +2275,7 @@ func TestARefusalAtCommitLeavesTheKeyToTheNewLeader(t *testing.T) {
 		if apitest.Replayed(repeat) {
 			t.Error("the repeat that ran the owed step is marked replayed")
 		}
-		if got, want := apitest.ChangedOf(t, repeat), []string{child + " done under " + parent, parent + " done under "}; !slices.Equal(got, want) {
+		if got, want := testserver.ChangedOf(t, repeat), []string{child + " done under " + parent, parent + " done under "}; !slices.Equal(got, want) {
 			t.Errorf("the repeat names %q as changed, want %q: the step the refused change committed, then the owed one", got, want)
 		}
 		apitest.RequireEachClosedOnce(t, rig.Database, child, parent)

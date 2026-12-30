@@ -27,7 +27,7 @@ import (
 // differently. Every rule but callerNone refuses the anonymous request, and each kind is held to
 // what its caller gate does (gateCallerScopes, gateCallerRule, gateCallerRuleLate and, for
 // callerFenceRaiser, fenceDaemonWrites), each refusal of a caller of a kind the rule does not admit
-// under the rule's own code (callerRuleRefusalCode):
+// under the rule's own code (CallerRuleRefusalCode):
 //
 //   - callerNone admits the anonymous request.
 //   - callerSignedIn and callerOwnSession admit the cookie, the shared token and a token holding
