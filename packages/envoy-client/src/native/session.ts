@@ -29,7 +29,6 @@ import {
   give,
   live,
   liveUnreadable,
-  movedStore,
   restore,
   takeCapabilities,
   word,

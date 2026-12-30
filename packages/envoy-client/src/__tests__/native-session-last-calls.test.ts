@@ -29,10 +29,7 @@ class Program extends Actor<Session, SessionEvent, SessionAct> {
   #given = 0;
 
   constructor() {
-    const first = newSession({
-      session,
-      options: { changes: [], isNew: false, listConfirmedAt: 0 },
-    });
+    const first = newSession({ session, options: { changes: [], isNew: false } });
     super({ now: () => this.now, setTimer: () => () => {} }, first);
   }
 

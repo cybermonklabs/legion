@@ -17,7 +17,8 @@ import {
 
 const inMode = (seq: number, mode: string) => {
   const one = copy(seq);
-  const body = { ...JSON.parse(one.body), payload: JSON.stringify({ delivery: { mode } }) };
+  const text = "body" in one ? one.body : "{}";
+  const body = { ...JSON.parse(text), payload: JSON.stringify({ delivery: { mode } }) };
   return copy(seq, { body: JSON.stringify(body) });
 };
 const takes = (rig: Rig, ...capabilities: string[]) =>
@@ -99,6 +100,6 @@ test("rule 9: two gaps of a page keep their order before its copies", () => {
   reconnect(rig).answer("mail", page([copy(1), copy(2)], 2n, { gaps: [gap(10), gap(20)] }));
   const since = rig
     .given()
-    .flatMap(({ item }) => (item.kind === "gap" ? [item.gap.since] : [item.kind]));
+    .map(({ item }): string | number => (item.kind === "gap" ? item.gap.since : item.kind));
   expect(since).toEqual(["message", 10, 20, "message"]);
 });
