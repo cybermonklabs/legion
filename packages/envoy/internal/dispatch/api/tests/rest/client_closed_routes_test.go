@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -76,14 +77,14 @@ func serveClosedClient(t *testing.T, name string, handler http.Handler, request 
 //
 //nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestEveryRouteLogsARequestItsClientClosedWithNoErrorLine(t *testing.T) {
-	_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
 	logged := apitest.CaptureLog(t)
+	visits := apptest.VisitsOf(t, false, apptest.EveryRoute)
 
 	walked, requests := 0, 0
 	var failures []string
-	for row, route := range api.ServerRoutesForTest(served) {
+	for row, route := range testserver.ServedRoutes(served) {
 		name := route.Method + " " + route.Pattern
-		handler := api.ServerRouteHandlerForTest(served, route)
 		for _, sender := range closedClientSenders {
 			if sender.keyedOnly && !core.KeyedMethodForTest(route) {
 				continue
@@ -113,6 +114,7 @@ func TestEveryRouteLogsARequestItsClientClosedWithNoErrorLine(t *testing.T) {
 				failures = append(failures, fmt.Sprintf("%s as %s: %s", name, sender.name, strings.Join(wrong, "; ")))
 			}
 		}
+		visits.Add(route)
 		walked++
 	}
 

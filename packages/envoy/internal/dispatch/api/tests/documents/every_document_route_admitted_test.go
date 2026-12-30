@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -51,7 +52,7 @@ var documentProbes atomic.Int64
 // exist, and writes nothing. The document socket opens for each allowed credential and answers each
 // denied one as it answers a room no document has.
 //
-// The walk takes the table's routes by namesADocument, and fails for a route whose path names a
+// The walk takes the table's routes by testserver.NamesADocument, and fails for a route whose path names a
 // document by a shape that predicate misses, so a route added later is walked or fails the test;
 // it also fails where it walks no route the design names.
 func TestEveryDocumentRouteIsAdmitted(t *testing.T) {
@@ -59,7 +60,7 @@ func TestEveryDocumentRouteIsAdmitted(t *testing.T) {
 	rig := newAdmittedDocumentRig(t)
 	testserver.AwaitSettled(t, rig.Database, rig.Private.Document, rig.Public.Document)
 
-	table := api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}}))
+	table := apptest.Table(false)
 	var routes []core.ApiRouteForTest
 	walked := map[string]bool{}
 	for _, route := range table {
@@ -69,7 +70,7 @@ func TestEveryDocumentRouteIsAdmitted(t *testing.T) {
 			routes = append(routes, route)
 			walked[name] = true
 		case documentPathShape.MatchString(route.Pattern) && !strings.HasPrefix(route.Pattern, "/api/v1/agents/{session_id}/"):
-			t.Errorf("%s names a document and has no case: namesADocument does not take it", name)
+			t.Errorf("%s names a document and has no case: testserver.NamesADocument does not take it", name)
 		}
 	}
 	for _, named := range designDocumentRoutes {
@@ -94,8 +95,10 @@ func TestEveryDocumentRouteIsAdmitted(t *testing.T) {
 		}
 	}
 
+	visits := apptest.VisitsOf(t, false, testserver.NamesADocument)
 	compared := 0
 	for index, route := range routes {
+		visits.Add(route)
 		for _, caller := range callers {
 			if caller.allowed {
 				continue
@@ -163,7 +166,7 @@ func newAdmittedDocumentRig(t *testing.T) *admittedDocumentRig {
 		header: apitest.HeaderIdentity(database),
 	}
 	return &admittedDocumentRig{
-		PrivateDocumentRig: testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{Store: database, Identity: signIn, DocumentSocket: true}),
+		PrivateDocumentRig: testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{Store: database, Identity: signIn, DocumentSocket: true, Register: apptest.RegisterModules}),
 		sessions:           sessions,
 	}
 }

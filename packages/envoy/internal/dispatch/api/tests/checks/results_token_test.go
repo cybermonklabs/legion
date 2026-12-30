@@ -42,10 +42,10 @@ func resultsLimitedToken() testserver.LimitedToken {
 // If this test fails because it is brittle, delete it.
 func TestEveryRowTheResultsListDoesNotNameRefusesAResultsTokenBeforeItsHandler(t *testing.T) {
 	t.Parallel()
-	testserver.WalkEveryChainWith(t, resultsLimitedToken(), apptest.RegisterModules, apptest.ReadOnlyTable())
+	testserver.WalkEveryChainWith(t, resultsLimitedToken(), apptest.RegisterModules, apptest.ReadOnlyTable(), apptest.VisitsOf(t, true, apptest.EveryRoute).Add)
 }
 
 func TestTheMountedServerServesAResultsTokenOnTheResultsListAlone(t *testing.T) {
 	t.Parallel()
-	testserver.WalkTheMountedServerWith(t, resultsLimitedToken(), apptest.RegisterModules, apptest.ReadOnlyTable())
+	testserver.WalkTheMountedServerWith(t, resultsLimitedToken(), apptest.RegisterModules, apptest.ReadOnlyTable(), apptest.VisitsOf(t, true, apptest.EveryRoute).Add)
 }
