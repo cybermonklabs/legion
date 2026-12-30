@@ -112,13 +112,13 @@ The statements of a baseline, and of a file that it covers, are not edited.
 An edit leaves `earlierTexts` as it is, so the version table names the first text as applied, whichever text ran.
 Squawk reads added files only, so the reviewer looks at the locks of an edited one.
 `/healthz` names the commit that production runs, and `git cat-file -e <commit>:<path of the file>` tells whether that commit holds the file.
-If it does, the migration has run, unless it is a deferred index whose build failed.
+If it does, the migration has run, but the index that it builds can still be owed ([Background index builds](background-index-builds.md)).
 If it does not, the migration has not run, unless a later release was rolled back or ran only a part of its migrations; `schema_version` does not always show that, since a file that merged late runs first and leaves the number as it was.
 [`envoy-dispatch versions`](../../../../../docs/site/src/content/docs/dispatch/running-dispatch.md#migrations), run with an image that holds the file, settles both: a migration that it does not list as pending has run, and the log of a failed run names the one that failed.
 The author puts the answer in the pull request.
 The author runs `envoy-dispatch versions` before an edit is accepted, because a commit without the file does not show that the migration has not run: `envoy-dispatch migrate` applies the migrations first, and where a later step of it fails, the old build goes on serving.
 
-A concurrent index build must say `IF NOT EXISTS`, because its version is recorded after it: where that record failed, the next run of the migrations builds again and must pass over the valid index.
+A concurrent index build must say `IF NOT EXISTS`, because the version of a build that the step makes is recorded after it: where that record failed, the next run of the migrations builds again and must pass over the valid index.
 For a rename or an edit, keep existing replaces lines in order and append the previous file's identity, below every `-- pgmigrate:` line, because a database may have recorded or applied any of those texts.
 After a duplicate version, keep the version that merged first because a database may already record it; rename the other file under the set's naming rule.
 An editor swap file in `migrations` is embedded, since `all:` takes names that begin with a dot or an underscore, and stops the binary from booting: remove it and rebuild the binary.
@@ -130,7 +130,7 @@ After a lock timeout it ends the attempt and releases its advisory key before it
 A lock that is refused at once (`nowait`) is tried again after 200 ms (`pgmigrate.LockRefusedRetryPause`), while the pause after a wait that timed out, or after a lost deadlock, grows with each attempt.
 A holder that is a prepared transaction goes unnamed, because `pg_stat_activity` lists none.
 The creation of `pg_textsearch` has a retry budget of its own: a boot goes on without the extension, so a creation that waits must not spend the retries that a migration needs.
-Past the retry budget's cut, its lock watch cancels only a wait that holds readers up: cancelling any other wait frees no reader and can keep the migration from ever applying.
+Past the retry budget's cut, its lock watch cancels the runner's own wait only where that wait holds readers up: cancelling any other wait frees no reader and can keep the migration from ever applying.
 It leaves out an ACCESS EXCLUSIVE lock on a relation that the attempt itself created, because no reader can see that relation before the commit.
 It cancels only a wait that began before its last reading that answered with a row, or before its own connection, because a reading that it gave up on can still run in PostgreSQL and would otherwise cancel a later statement's wait.
 That comparison uses the database's wall-clock times, so a clock that steps back can cancel a wait too early.
@@ -237,7 +237,7 @@ Repeat an idempotent data repair after boot on an appropriate write or backgroun
 Keep `api.RunIssueAskRepair` off read paths because it can write documents; its leased passes repair older builds' close and reopen writes.
 During a roll, such a write can stay unrepaired for `api.IssueAskRepairInterval` and one pass or more; meanwhile the Inbox and the list of open asks across issues still list no open ask of a closed issue as an ask, though a reader's Reply thread on it stays, and the issue's own ask list shows them.
 
-A migration that gives up a lock wait can name the holders that its lock watch saw, with their queries redacted, so that the values in the query stay out of the log; a deadlock (`40P01`) names none.
+A migration that gives up a lock wait can name the holders that its lock watch saw, with their queries redacted, so that the values in the query stay out of the log; a deadlock (`40P01`) names none of them, but its error can name by its process id a session of the background index job, or a process that has ended (`pgmigrate.GiveWayDeadlockError`).
 A migration that goes on although something is wrong raises a `WARNING`: the runner logs its text at WARN under the name of the file (`pgmigrate.LogWarning`), so the text holds no words of a row.
 For an operator's unredacted read of a holder `<pid>` on the live database, with a login in `pg_read_all_stats`:
 
@@ -253,7 +253,7 @@ order by l.granted desc, l.locktype, l.relation::regclass::text, l.mode;
 The concurrent mode avoids holding off the table's ordinary writes during a build.
 The runner leaves a concurrent index build without a statement or transaction timeout, except a small build under the step's budget (below), because ending it before it commits can leave an INVALID index, and restarting the statement would take a new snapshot cutoff and could wait on a newer set of transactions.
 Only `transaction_timeout` may be absent, because PostgreSQL 16, on which the broker can run, has no such setting.
-PostgreSQL plans no read with an INVALID index, so after a failed build the reads that it serves stay right, but are slower and can time out until a later build drops the INVALID index and builds it again: the background job's, where the index is owed ([Background index builds](background-index-builds.md)), or the next run's, where the step built it.
+PostgreSQL plans no read with an INVALID index, so after a failed build the reads that it serves stay right, but are slower and can time out until a later build drops the INVALID index and builds it again: the background job's, where the index is owed ([Background index builds](background-index-builds.md)), or the next run's, where the step builds it with no budget.
 Use a first line of exactly `-- pgmigrate:non-transactional`, then one `CREATE INDEX CONCURRENTLY IF NOT EXISTS`, named, in the shape [`20261102233630`](migrations/20261102233630_embeddings_window_owner.up.sql) uses.
 PostgreSQL builds no index concurrently on a partitioned table, and `graph_tuples` and `graph_nodes` are unpartitioned, so an index on either can use this mode.
 Give such a migration a header that says which read its index serves, and a `.down.sql` that drops the index with `DROP INDEX CONCURRENTLY IF EXISTS`.
@@ -437,7 +437,7 @@ If you do not know the class, write `open`: the test passes, and a comment on #1
 **A migration that adds a column or a table grants the read role the columns it may read.**
 The read role `dispatch_reader` reads by column, and only the columns a migration grants it by name (`20261224052013_dispatch_reader_columns`); a deployment makes its operators' read-only login a member.
 A column a migration adds, and a table or a view it makes, are unreadable to the role until a migration grants them: write `grant select (<column>, ...) on <table> to dispatch_reader;` in the migration that adds them.
-Grant no column that holds a credential, a key, a token or its hash, and name it in `dispatch_reader_test.go`'s `dispatchReaderNeverRead`; `TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema` checks withheld credentials and safe-column access in fresh and deployed-late migration order.
+Grant no column that holds a credential, a key, a token or its hash, and name it in `dispatch_reader_test.go`'s `dispatchReaderNeverRead`; `TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema` checks withheld credentials and safe-column access in fresh and deployed-late migration order, and with the cutover before a migration that has a lower number.
 Grant the role nothing else: no table privilege, no write, no sequence, no default privilege and no membership, since each of those reaches a later column too.
 `schema_migrations` and `index_build_declarations` are the runner's tables, so the runner grants the role their named columns after each run's migrations, also a run that applies none (`read_role.go`).
 It grants only the columns it holds with grant option, so a migrating login that neither owns a runner table nor holds its columns with grant option grants nothing on it, rather than failing the run.
@@ -532,6 +532,16 @@ Do not put extracted file text in `artifact_versions.markdown`, which readers tr
 Require `kind = 'file'` when reading `file_text`: an older build can convert a file to a document without removing the extracted row.
 A file that an agent session owns has no row there, because search is meant to read only the files of issues and projects.
 
+**Search upkeep keeps the embedding queue and the coverage counts outside the request's transaction.**
+While marking is on, a write records a mark in its own transaction, and the worker applies each committed mark and deletes it in one later transaction.
+The delete of a comment or a message is an exception: it removes the item's waiting windows in its own transaction.
+While the kept triggers (`kepttriggers/drop.sql`) stand and a process of a build from before search upkeep runs, marking is off: a write records no mark, and the worker deletes the waiting marks without applying them.
+`embedding_queue` holds waiting text and retry state apart from `embeddings`, so that a retry does not write the row that holds the vector again.
+While the kept triggers stand, a changed text and a dead item are written to that row too, for a rollback.
+Use `DELETE` on `embedding_queue`: its trigger refuses a truncate.
+`server_process_search_upkeep` is a table of its own and no column of `server_processes`, so that its migration takes no lock on that table.
+Until a later release ends the work of the kept triggers, they still do it in the write's transaction; `kepttriggers/drop.sql` gives tests the schema that their removal leaves.
+
 **Build the search indexes outside schema migrations** because their measured builds over 3.84 GB of text in 696,000 rows took 18 min 22 s, which would hold startup.
 Write a build as text that the migration runner's own scanner reads, or from its parts (`pgmigrate.IndexBuild`), and do not parse its text with libpg_query, because the serving process would then carry the cost of the parser's WebAssembly module, which `packages/envoy/ARCHITECTURE.md` gives.
 The store's bound (`Store.LargeTableBytes`, 64 MiB by default, `store.LargeTableBytes` in [`index_builds.go`](index_builds.go)) is a size that a boot can wait for: the builds over 63 MB took 6.3 s.
@@ -601,7 +611,7 @@ A step can still end an automatic one in two moments, and a later poll then sees
 
 After 30 minutes in which a process has left one index to them, a WARN line `dispatch: this process has long left a search index to a VACUUM or an ANALYZE of search_items` names the index and how long ago the process first found one of them there, which need not be the same one all that time.
 
-A `VACUUM` or an `ANALYZE` of `search_items` waits for a running step, and a concurrent index build of any table does too, so a step ends before such a build gives up (`store.SearchIndexStepTimeout`).
+A `VACUUM` or an `ANALYZE` of `search_items` waits for a running step, and a concurrent index build of any table does too, so a step ends before such a build gives up (`store.SearchIndexStepTimeout`); a build within the run's 30-second budget can give up first, and is then recorded as owed.
 Before a `REINDEX` by hand of one of these indexes without `CONCURRENTLY`, take the lease in the same session, with `statement_timeout` at 0: `select pg_advisory_lock(1280266064, hashtext('search-index-compaction'))`.
 Without it the `REINDEX` can wait for a step for minutes, and every search and every write of `search_items` waits behind it.
 
@@ -742,8 +752,8 @@ Where that test and `ClassOf` disagree, change the reader and not the record.
 
 The role's default `statement_timeout` (`RoleStatementTimeout`) ends a statement that runs past it, so a statement known to run longer sets a bound of its own, unless its only work is to take a lock or to build an index concurrently.
 In a transaction, send a statement whose only work is to take a lock through a lock-wait helper such as `ExecLockWait` or `QueueLockWait`, unless a `lock_timeout` of its own bounds it.
-On a connection that holds no transaction, queue `LiftDefaultStatementTimeout` before it.
-A lock inside a statement that also reads or writes rows keeps that statement's timeout, the default or its own.
+On a connection that holds no transaction, send it through `ExecSessionLockWait`.
+A lock inside a statement that also reads or writes rows keeps that statement's timeout, the default or its own, unless the statement goes through such a helper, as `keptHeadRead` in `internal/dispatch/delivery` and `search_upkeep_touch_slots` do.
 No lint finds a new lock wait that misses this rule, so a review has to.
 Give a statement that Query Insights named past 30 s twice its longest measurement, rounded up to 10 s, or 140 s where Query Insights gives only a band, 16.8 to 67 s.
 Some statements that production measured past 30 s have no such bound, because no Query Insights row names them: twelve rows of `pg_stat_statements` at 30 to 64 s, and one whose longest call took 141 s at a mean of 8 ms over 4,809,105 calls.
@@ -758,6 +768,10 @@ Queue `refs.ClearExcerpts` after the index gives its bound back, because it wait
 
 The stamp of a document's `block_refs` rows, `refs.RecordExcerpts` and `refs.MarkStaleExcerpts` have bounds of their own, because each can write every mention row of a document: at 150,000 rows the last two took up to 20.6 s and 12.0 s, past a third of the default.
 The Inbox's mark-all, dismissal and `/api/v2/me/marks` writes end each statement, lock waits included, at `inboxReadStatementTimeout`, because they can hold owners' locks that other writes wait for.
+
+The counts fill of an activation of search upkeep (`fillCounts`) locks the tables of `upkeepInputTables` before its first read, because that read takes the one snapshot of the whole fill.
+Keep that order.
+With the read first, the fill would miss what another session commits between the snapshot and the lock, and a table that the session truncates, or rewrites with `alter table`, would read as empty.
 
 ## Retired indexes
 
