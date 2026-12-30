@@ -37,6 +37,15 @@ func (w *workflowRuntime) reconcileTaskAdmissionAtBoot(ctx context.Context) erro
 }
 
 func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []dispatch.IssueSummary, boot bool) error {
+	return w.reconcileReadTaskAdmission(ctx, listed, nil, boot)
+}
+
+// reconcileReadTaskAdmission is reconcileTaskAdmission over issues whose rows the issue reconcile
+// read. A listed fact at its row's own sequence carries the row's links, as the legacy reconcile's
+// listing does (reconcileListingWithOptions). A read that moves a record past an event then takes the
+// links that event carried (admit's applySummary, workflow's TakeRead), so a link is not lost when a
+// read passes its event and the event comes after it (R53).
+func (w *workflowRuntime) reconcileReadTaskAdmission(ctx context.Context, listed []dispatch.IssueSummary, reads map[string]intake.DispatchIssue, boot bool) error {
 	records, ancestry, err := w.listingAncestry(ctx, listed)
 	if err != nil {
 		return err
@@ -74,6 +83,9 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 			keys[summary.Key] = struct{}{}
 		}
 		fact := intake.ListedIssue(summary)
+		if read, ok := reads[summary.Key]; ok && read.Seq == fact.Seq {
+			fact.Links, fact.LinksKnown = read.Links, read.LinksKnown
+		}
 		if records[fact.Key] == nil && fact.LabelledTriageRoot() {
 			handover, handed, err := w.listedPersonHandover(ctx, fact)
 			if err != nil {
