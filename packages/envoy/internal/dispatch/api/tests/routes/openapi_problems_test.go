@@ -170,8 +170,8 @@ func holdV2Problems(t *testing.T, document map[string]any, routes []core.ApiRout
 			properties, _ := component["properties"].(map[string]any)
 			return properties["deleted_at"] != nil && properties["deleted_by"] != nil
 		})
-		if !rich || !slices.Contains(openAPIAnyOfRefs(schema), api.SchemaPrefix+"Problem") {
-			t.Errorf("%s declares ARTIFACT_DELETED, and its 410 lists %v, want the schema with deleted_at and deleted_by beside Problem", name, schema)
+		if !rich || !slices.Contains(openAPIAnyOfRefs(schema), api.SchemaPrefix+problem) {
+			t.Errorf("%s declares ARTIFACT_DELETED, and its 410 lists %v, want the schema with deleted_at and deleted_by beside %s", name, schema, problem)
 		}
 	}
 	return bound, other, deleted
