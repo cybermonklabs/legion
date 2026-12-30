@@ -617,6 +617,7 @@ esac
             for row in matrix:
                 arch = row["arch"]
                 artifacts[f"{label}-image-oci-{arch}"] = {f"{archive}-{arch}.oci.tar": oci}
+        artifacts["merge-proofs-image-oci-amd64"] = {"envoy-merge-proofs-amd64.oci.tar": oci}
 
         version = "1.2.3"
         tag = f"legion-envoy-v{version}"
