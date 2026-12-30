@@ -265,8 +265,9 @@ func TestARolelessRequestersGroupIsCheckedAtTheValuesRead(t *testing.T) {
 	const listedReader = "LISTED_READER"
 	f := placementFixture(t)
 	m, ctx := f.m, t.Context()
-	secret := policytest.TypeSecret(listedReader, policy.OwnerShared, policy.TierAgent, policy.TypeGoogleServiceAccount, policytest.TypeValue(policy.TypeGoogleServiceAccount))
-	secret.Tags[policy.TagRequesters] = approversForm
+	// TEAM_READER without its requester role: the group's google-service-account secret, whose
+	// requesters are its owner group (policytest.TypeSecret), proxied as TEAM_READER is.
+	secret := policytest.TypeSecret(listedReader, approversForm, policy.TierAgent, policy.TypeGoogleServiceAccount, policytest.TypeValue(policy.TypeGoogleServiceAccount))
 	retag(t, m, policytest.Proxied(secret, "gcp"))
 	pod := personPod{person: groupMember, service: podperson.LoginService, account: placementSubject}
 	enrollment, key := pod.enrollAs(t, m.Store, "fixture-pod", placementIssuer)
