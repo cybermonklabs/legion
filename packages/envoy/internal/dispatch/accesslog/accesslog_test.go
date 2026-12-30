@@ -2275,3 +2275,7 @@ func TestEveryRequestLineNamesTheCommitItsProcessServes(t *testing.T) {
 		})
 	}
 }
+
+func Handler(route string, next http.Handler, shares *Shares) http.Handler {
+	return HandlerOn(route, next, nil, nil, shares)
+}

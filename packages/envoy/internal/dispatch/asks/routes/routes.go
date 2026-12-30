@@ -5,7 +5,6 @@ package routes
 import (
 	"context"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -14,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/draftstream"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
@@ -78,7 +78,14 @@ type Kit interface {
 	// has none.
 	RewriteModel(r *http.Request) (reviewer.Model, bool, error)
 	ReserveRewrite() (*duty.Reservation, error)
+
+	// RunRewrite records that a person asked for a rewording on a route, and starts the model where
+	// a run began.
 	RunRewrite(ctx context.Context, worker *duty.Reservation, person model.Actor, route string, requested asking.RunRequested, with reviewer.Model)
+
+	// Stream is the request and the source that answer r with a stream of what read finds. The time
+	// that r spent on who its caller is ends there, and the source fails once r's credential has ended.
+	Stream(r *http.Request, read draftstream.Source) (*http.Request, draftstream.Source)
 }
 
 // Caller is who sent a request. Credential is not nil: a caller without one holds nothing.
@@ -118,13 +125,13 @@ func (h *Routes) person(w http.ResponseWriter, r *http.Request) (model.Actor, bo
 }
 
 func (h *Routes) actingSession(w http.ResponseWriter, r *http.Request, person model.Actor, supplied *model.Actor) (model.Actor, bool) {
-	acting, err := apiform.ActingSession(r.Context(), person, supplied, h.Kit.MayNameSession)
+	acting, session, err := apiform.ActingSession(r.Context(), person, supplied, h.Kit.MayNameSession)
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return model.Actor{}, false
 	}
-	if named := apiform.NamedSession(supplied); acting.Act != nil && named != "" {
-		h.Kit.ChargeActing(r, named)
+	if session != "" {
+		h.Kit.ChargeActing(r, session)
 	}
 	return acting, true
 }
@@ -168,7 +175,7 @@ func (h *Routes) writerOrPerson(w http.ResponseWriter, r *http.Request, supplied
 	switch {
 	case !caller.Credential.IsPerson() || caller.SessionParameter == "":
 		h.Kit.ChargeWriter(r, session, supplied)
-	case caller.SessionParameter == strings.TrimSpace(session):
+	case caller.SessionParameter == session:
 		h.Kit.ChargeWriter(r, session, supplied)
 		h.Kit.ChargeActing(r, caller.SessionParameter)
 	}

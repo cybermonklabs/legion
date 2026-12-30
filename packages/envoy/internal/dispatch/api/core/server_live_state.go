@@ -17,6 +17,7 @@ type ServerLiveState struct {
 	AgentInterrupts     duty.Work           `json:"-" dispatch:"private"`
 	UpgradedLiveSockets atomic.Int64        `json:"-" dispatch:"private"`
 	SocketAccess        store.AccessChanges `json:"-" dispatch:"private"`
+	AccessWake          <-chan struct{}     `json:"-" dispatch:"private"`
 	SocketAccessRefresh duty.Work           `json:"-" dispatch:"private"`
 	LiveKinds           map[string]LiveKind `json:"-" dispatch:"private"`
 

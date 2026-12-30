@@ -12,11 +12,10 @@ import (
 	"strings"
 	"time"
 
-	"golang.org/x/sync/errgroup"
-
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -123,8 +122,7 @@ func (w *changeWork) Issues(ctx context.Context, filter changeplan.Filter) ([]ch
 	}
 	pages := make([]page, 1+max(0, min(first.Total, changeIssuesMax)-1)/changePageLimit)
 	pages[0] = first
-	reads, reading := errgroup.WithContext(ctx)
-	reads.SetLimit(changePageReads)
+	reads, reading := duty.NewGroup(ctx, changePageReads)
 	for at := 1; at < len(pages); at++ {
 		reads.Go(func() (err error) {
 			defer func() {

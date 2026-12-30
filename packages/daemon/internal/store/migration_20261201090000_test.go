@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 const retroBesideMergeVersion = 20261201090000
@@ -250,11 +249,6 @@ func TestTheWayBackOfTheRetroBesideTheMergeTakesEachRetroOpenedInTheWorkflowOffI
 		return record.Issue{Key: key, Tree: key, Project: "LEGION", Title: key, Phase: at, Hold: hold, Generation: generation, Status: status,
 			Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main"}
 	}
-	implementer := func(key string, serving uint64) supervise.Claim {
-		c := tmuxClaim(agent(key))
-		c.Tree, c.Issue, c.ServingRetroRun = key, key, supervise.RetroRun(serving)
-		return c
-	}
 	seeds := []struct {
 		issue record.Issue
 		ended record.RetroEndCause
@@ -359,26 +353,21 @@ func TestTheWayBackOfTheRetroBesideTheMergeTakesEachRetroOpenedInTheWorkflowOffI
 				return err
 			}
 		}
-		if _, err := store.putClaim(ctx, tx, implementer("LEGION-214", 1)); err != nil {
-			return err
+		if _, err := tx.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, state, session, session_file,
+			launch_failures, prompt_failures, prompt_retires, uncertain_streak, serving_generation, serving_retro_run)
+			select 'legion-' || issue || '-' || role, 'legion', issue, issue, role, 4, state, 'ses_' || role, '', 0, 0, 0, 0, 4, retro_run
+			from (values ('LEGION-212', 'merger', 'idle', 0), ('LEGION-214', 'implementer', 'idle', 1), ('LEGION-215', 'implementer', 'queued', 0),
+				('LEGION-216', 'implementer', 'idle', 1), ('LEGION-217', 'implementer', 'idle', 1)) seed(issue, role, state, retro_run)`); err != nil {
+			return fmt.Errorf("seed the claims: %w", err)
 		}
-		ended := implementer("LEGION-215", 0)
-		ended.State = supervise.StateQueued
-		if _, err := store.PutClaimAndDeliveryTx(ctx, tx, ended, supervise.Delivery{ID: "delivery-1", Task: "The retro beside the merge of LEGION-215.",
-			Generation: 1, RetroRun: 1, QueuedAt: given.Add(time.Hour)}); err != nil {
-			return err
+		if _, err := tx.Exec(ctx, `insert into pending_task_deliveries (claim_token, delivery_id, task, phase, generation, retro_run, queued_at) values
+			('legion-LEGION-212-merger', 'delivery-2', 'Merge LEGION-212.', 'merging', 1, 0, $2),
+			('legion-LEGION-215-implementer', 'delivery-1', 'The retro beside the merge of LEGION-215.', '', 1, 1, $1),
+			('legion-LEGION-217-implementer', 'delivery-3', 'The retro after the close of LEGION-217''s first run.', '', 1, 1, $1)`,
+			given.Add(time.Hour), given.Add(2*time.Hour)); err != nil {
+			return fmt.Errorf("seed the claims' pending tasks: %w", err)
 		}
-		merger := tmuxClaim("legion-LEGION-212-merger")
-		merger.Tree, merger.Issue, merger.Role = "LEGION-212", "LEGION-212", claim.RoleMerger
-		if _, err := store.PutClaimAndDeliveryTx(ctx, tx, merger, supervise.Delivery{ID: "delivery-2", Task: "Merge LEGION-212.", Phase: phase.Merging,
-			Generation: 1, QueuedAt: given.Add(2 * time.Hour)}); err != nil {
-			return err
-		}
-		if _, err := store.putClaim(ctx, tx, implementer("LEGION-216", 1)); err != nil {
-			return err
-		}
-		return claimWritten(store.PutClaimAndDeliveryTx(ctx, tx, implementer("LEGION-217", 1), supervise.Delivery{ID: "delivery-3",
-			Task: "The retro after the close of LEGION-217's first run.", Generation: 1, RetroRun: 1, QueuedAt: given.Add(time.Hour)}))
+		return nil
 	}); err != nil {
 		t.Fatalf("seed the retros of no phase: %v", err)
 	}
