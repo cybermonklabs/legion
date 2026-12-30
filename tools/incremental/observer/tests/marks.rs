@@ -764,12 +764,17 @@ fn a_directory_that_gets_the_name_of_one_that_the_unit_used_is_a_gap() {
     const COMES: &str = "mv one old; mv two one; mkdir two; echo N > two/b";
     const BACK: &str = "rm -r two; mv one two; mv old one; echo N > two/b";
     for way in [Way::Notify, Way::Trace] {
-        for (what, comes, goes) in [("nobody", "true", "true"), ("stays", COMES, "true"), ("goes back", COMES, BACK)] {
+        let comes = [("nobody", "true", "true"), ("stays", COMES, "true"), ("goes back", COMES, BACK)];
+        // Where it starts in the first one, no question is about that one itself.
+        let first: [(&str, &[&str]); 2] = [(".", &["hold one", "read-held none"]), ("one", &["read none"])];
+        for ((what, comes, goes), (dir, first)) in comes.into_iter().flat_map(|one| first.map(|first| (one, first))) {
             let (scratch, mut settings) = ready("stands-name");
             settings.way = way;
             sh(&scratch.at, "mkdir one two; echo E > two/b");
-            let mut worker = start(&settings, &scratch.at);
-            for order in ["begin unit", "hold one", "read-held none", "goes two"] {
+            let mut worker = start(&settings, &scratch.at.join(dir));
+            // By way of the root, about which there is only the look at itself.
+            let root = format!("goes {}", scratch.at.display());
+            for order in ["begin unit"].iter().chain(first).chain(&[&root, "goes two"]) {
                 assert_eq!(worker.ask(order), "ok", "{order}");
             }
             sh(&scratch.at, comes);
@@ -777,8 +782,9 @@ fn a_directory_that_gets_the_name_of_one_that_the_unit_used_is_a_gap() {
             sh(&scratch.at, goes);
             assert_eq!(worker.ask("end unit"), "ok");
             let gaps = worker.watched.seen("unit", &[], &[]).gaps;
-            assert_eq!(!gaps.is_empty(), what != "nobody", "{way:?}, {what}: {gaps:?}");
-            assert!(what != "stays" || gaps.iter().any(|gap| gap.starts_with("moved: one")), "{way:?}: {gaps:?}");
+            assert_eq!(!gaps.is_empty(), what != "nobody", "{way:?}, {what}, from {dir}: {gaps:?}");
+            let is_it = |gap: &String| gap.starts_with("moved: one: somebody else moved this directory");
+            assert!(what != "stays" || gaps.iter().any(is_it), "{way:?}, from {dir}: {gaps:?}");
             worker.end();
         }
     }
@@ -789,10 +795,12 @@ fn a_directory_that_gets_the_name_of_one_that_the_unit_used_is_a_gap() {
 #[test]
 fn a_directory_that_was_replaced_before_the_unit_came_to_it_is_no_gap() {
     for way in [Way::Notify, Way::Trace] {
-        for (comes, reads) in [("goes w", "read b"), ("hold w", "read-held b"), ("hold-path w", "read-held b")] {
+        // By a link nothing but the look through it says which directory is there now.
+        let all = [("goes w", "read b"), ("hold w", "read-held b"), ("hold-path w", "read-held b")];
+        for (comes, reads) in all.into_iter().chain([("goes way", "read b"), ("hold way", "read-held b")]) {
             let (scratch, mut settings) = ready("stands-replaced");
             settings.way = way;
-            sh(&scratch.at, "mkdir w; echo W > w/b");
+            sh(&scratch.at, "mkdir w; echo W > w/b; ln -s w way");
             let mut worker = start(&settings, &scratch.at);
             for unit in ["one", "two"] {
                 let orders =

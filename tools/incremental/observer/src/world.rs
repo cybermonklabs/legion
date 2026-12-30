@@ -800,7 +800,6 @@ impl World {
         self.ask(tid, path, FILE, &|_, had| {
             if had.file.is_some() || had.stamp.is_some() {
                 if matches!(&had.file, Some(Got::Found(what)) if what == answer::kind(S_IFDIR)) {
-                    self.meets(&had.path);
                     is_dir.set(true);
                 }
                 return by_way_of_proc(had.is_by_way_of_proc); // for each unit that asks
