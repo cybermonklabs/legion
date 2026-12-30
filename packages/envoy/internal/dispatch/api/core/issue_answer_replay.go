@@ -52,7 +52,7 @@ func ProjectAdmissionLinks(ctx context.Context, q store.Queryer, reply []byte) (
 	return reply, nil
 }
 
-func ProjectKeptIssueAnswer(ctx context.Context, q store.Queryer, status int, body []byte) ([]byte, bool, error) {
+func ProjectKeptIssueAnswer(ctx context.Context, q Queryer, status int, body []byte) ([]byte, bool, error) {
 	kept, err := withoutKeptIssueEligibility(ctx, status, body)
 	if err != nil {
 		return nil, false, err
@@ -72,7 +72,7 @@ func withoutKeptIssueEligibility(ctx context.Context, status int, body []byte) (
 	return rewriteKeptIssues(route.Shape, status, body, withoutIssueEligibility)
 }
 
-func hideKeptClaimHolders(ctx context.Context, q store.Queryer, status int, body []byte) ([]byte, error) {
+func hideKeptClaimHolders(ctx context.Context, q Queryer, status int, body []byte) ([]byte, error) {
 	route, mounted := mountedRoute(ctx)
 	if !mounted || !ViewerHidesRows(ctx) {
 		return body, nil
