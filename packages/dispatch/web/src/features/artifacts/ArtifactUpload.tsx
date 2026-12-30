@@ -676,6 +676,7 @@ export function ArtifactUploadStaging({
             {...heldField(upload.summaryHeld)}
             onChange={(event) => upload.setSummary(event.target.value)}
             placeholder="Summary (optional)"
+            tabIndex={upload.summaryHeld ? -1 : undefined}
             value={upload.summary}
           />
         </Field>

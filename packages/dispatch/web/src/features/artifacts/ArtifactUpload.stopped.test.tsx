@@ -250,7 +250,7 @@ test("pressing Upload again after a stopped press sends that press's summary, no
   }
 });
 
-test("a stopped press holds the summary field at its own summary, and Upload sends that", async () => {
+test("a stopped press holds the summary field at its own summary, the Tab key passes it by, and Upload sends that", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
   const ownerArtifactText = spyOn(api, "ownerArtifactText").mockResolvedValue({
@@ -277,9 +277,13 @@ test("a stopped press holds the summary field at its own summary, and Upload sen
     expect(summary).toHaveAttribute("aria-disabled", "true");
     expect(summary).toHaveAttribute("readonly");
     expect(summary).toHaveAccessibleDescription(SUMMARY_HELD_TEXT);
+    const press = screen.getByRole("button", { name: "Upload" });
+    act(() => press.focus());
     await user.tab({ shift: true });
+    expect(press).not.toHaveFocus();
+    expect(summary).not.toHaveFocus();
+    await user.type(summary, " changed");
     expect(summary).toHaveFocus();
-    await user.keyboard(" changed");
     expect(summary).toHaveValue("First draft");
 
     uploadArtifact.mockResolvedValue(UPLOADED);
