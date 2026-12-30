@@ -407,8 +407,6 @@ func TestARepositoryNamedWhileAReplicaIsSilentIsHiddenFromPublicReaders(t *testi
 	options := telemetrytest.EnvOptions()
 	options.Replicas = 2
 	eventStore := telemetrytest.Start(t, options)
-	eventStore.MigrateSchema(t)
-	eventStore.GrantReaders(t)
 	ctx, database := t.Context(), openEventStorePostgres(t)
 	private := uniqueProjectKey(t, "PV")
 	added := "acme/added-" + strings.ToLower(uniqueProjectKey(t, ""))
@@ -422,21 +420,11 @@ func TestARepositoryNamedWhileAReplicaIsSilentIsHiddenFromPublicReaders(t *testi
 	change("seed a project", `insert into projects (key, name, default_assignee, owner) values ($1, 'Private', 'olga@example.com', 'olga@example.com')`, private)
 	change("make it private", `update projects set visibility = 'private' where key = $1`, private)
 
-	startWorker := func() (wake chan struct{}, stop func()) {
-		running, cancel := context.WithCancel(ctx)
-		wake = make(chan struct{}, 1)
-		var worker sync.WaitGroup
-		worker.Go(func() {
-			runEventStore(running, telemetry.Config{URL: eventStore.URL, Schema: telemetrytest.Schema}, database, wake)
-		})
-		return wake, func() { cancel(); worker.Wait() }
+	cfg := telemetry.Config{URL: eventStore.URL, Schema: telemetrytest.Schema}
+	if telemetry.Run(ctx, cfg, database.WithClickHouseMigrationKey, projectVisibilities(database.Pool), clock.Real(), time.Hour) == nil {
+		t.Fatal("the first worker's boot stored no snapshot")
 	}
-	_, stop := startWorker()
-	testwait.Until(t, "the first worker to store its snapshot of "+private, func() (string, bool) {
-		held := eventStore.Query(t, telemetrytest.Admin, "SELECT count() FROM events.project_visibility WHERE is_snapshot = 1 AND project_key = '"+private+"'")
-		return held, held != "0"
-	})
-	stop()
+	eventStore.GrantReaders(t)
 
 	rows := strings.Join(repositoryEnvelopeRows(t, added), "\n") + "\n"
 	if err := eventStore.Client(telemetrytest.Admin).Exec(ctx, "INSERT INTO events.bus_in (stream, subject, body) FORMAT JSONEachRow\n"+rows); err != nil {
@@ -455,8 +443,12 @@ func TestARepositoryNamedWhileAReplicaIsSilentIsHiddenFromPublicReaders(t *testi
 	}
 
 	eventStore.StopServer(t, eventStore.Servers()[1])
-	wake, stop := startWorker()
+	running, stop := context.WithCancel(ctx)
+	wake := make(chan struct{}, 1)
+	var worker sync.WaitGroup
+	defer worker.Wait()
 	defer stop()
+	worker.Go(func() { runEventStore(running, cfg, database, wake) })
 	change("name the repository", `update projects set default_repo = $2 where key = $1`, private, added)
 	wake <- struct{}{}
 	namedAt, got := time.Now(), ""
