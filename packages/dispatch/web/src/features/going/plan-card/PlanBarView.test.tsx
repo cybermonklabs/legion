@@ -1,17 +1,20 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, spyOn, test } from "bun:test";
-import { act } from "@testing-library/react";
+import { act, screen } from "@testing-library/react";
 
 import { realClock, tick } from "../../../__tests__/fake-clock";
+import { ApiError } from "../../../api/client";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import {
   box,
   flush,
+  give,
   openBar,
   planSeen,
   pressRepeatedEnter,
   runView,
   showPlan,
   ticks,
+  typeWords,
   writes,
 } from "./plan-bar-fixture";
 import { changePlan, planRow } from "./plan-fixture";
@@ -159,7 +162,7 @@ function enterHint(): string | undefined {
     .find((text) => text.startsWith("Enter "));
 }
 
-test("on a plan of five rows with two in view, Enter brings in the first row not yet in view with a line kept, sends nothing, and approves only once every row was in view and 600 ms after the last scroll", async () => {
+test("on a plan of five rows with two in view, Enter brings the first row not yet in view to the top with a line kept, sends nothing, and approves only once every row was in view and 600 ms after the last scroll", async () => {
   const bar = openBar();
   const place = placePlan([140, 140, 140, 140, 140]);
   try {
@@ -171,11 +174,11 @@ test("on a plan of five rows with two in view, Enter brings in the first row not
     expect(runView().scrollTop).toBe(330);
     await enter(bar);
     expect(writes(bar, "PUT", REVIEW)).toEqual([]);
-    expect(runView().scrollTop).toBe(450);
+    expect(runView().scrollTop).toBe(630);
     expect(enterHint()).toBeUndefined();
     await enter(bar);
     expect(writes(bar, "PUT", REVIEW)).toEqual([]);
-    expect(runView().scrollTop).toBe(450);
+    expect(runView().scrollTop).toBe(630);
     await tick(600, 100);
     expect(enterHint()).toBe("Enter to approve");
     await enter(bar);
@@ -480,3 +483,245 @@ test("with no row ticked the hint says that no change is ticked instead of namin
     bar.restore();
   }
 });
+
+test("a row that fits in the view counts as seen only once it was whole in view, so a row whose title never showed stays unseen", async () => {
+  const bar = openBar();
+  const place = placePlan([140, 140, 140, 140, 140]);
+  try {
+    await planSeen(bar, rowsOf(5));
+    await scrollTo(100);
+    await scrollTo(360);
+    await tick(700, 100);
+    expect(enterHint()).toBe("Enter to see the rest of the plan");
+    await enter(bar);
+    expect(writes(bar, "PUT", REVIEW)).toEqual([]);
+    expect(runView().scrollTop).toBe(330);
+  } finally {
+    place.restore();
+    bar.restore();
+  }
+});
+
+test("on a plan of 14 rows each Enter brings in a whole view of rows not yet seen, so four presses bring in every row", async () => {
+  const bar = openBar();
+  const place = placePlan(Array.from({ length: 14 }, () => 100));
+  try {
+    await planSeen(bar, rowsOf(14));
+    let presses = 0;
+    while (enterHint() !== "Enter to approve" && presses < 14) {
+      presses += 1;
+      await enter(bar);
+      expect(writes(bar, "PUT", REVIEW)).toEqual([]);
+      await tick(700, 100);
+    }
+    expect(presses).toBe(4);
+    await enter(bar);
+    expect(writes(bar, "PUT", REVIEW)).toHaveLength(1);
+  } finally {
+    place.restore();
+    bar.restore();
+  }
+});
+
+test("where a row and the line kept above it do not both fit, Enter drops the line and still brings in each row", async () => {
+  const bar = openBar();
+  const place = placePlan([61, 61, 61], 131);
+  try {
+    await planSeen(bar, rowsOf(3));
+    expect(enterHint()).toBe("Enter to see the plan");
+    for (const top of [40, 111, 182]) {
+      await enter(bar);
+      expect(runView().scrollTop).toBe(top);
+      await tick(700, 100);
+    }
+    expect(enterHint()).toBe("Enter to approve");
+    await enter(bar);
+    expect(writes(bar, "PUT", REVIEW)).toHaveLength(1);
+  } finally {
+    place.restore();
+    bar.restore();
+  }
+});
+
+test("the plan of a follow-up's new run starts with no row seen, though its rows are the same as the plan before", async () => {
+  const bar = openBar();
+  const place = placePlan([140, 140, 140, 140, 140]);
+  try {
+    await planSeen(bar, rowsOf(5));
+    await enter(bar);
+    await enter(bar);
+    await tick(700, 100);
+    expect(enterHint()).toBe("Enter to approve");
+    await typeWords(bar, "and DEMO-30 too");
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    await tick(300, 50);
+    await showPlan(bar, { ...rowsOf(5), run: "run-2" }, "run-2");
+    await tick(700, 100);
+    expect(runView().scrollTop).toBe(0);
+    expect(enterHint()).toBe("Enter to see the rest of the plan");
+    await enter(bar);
+    expect(writes(bar, "PUT", "/api/v2/going-runs/run-2/plan-review")).toEqual([]);
+  } finally {
+    place.restore();
+    bar.restore();
+  }
+});
+
+function approveButton(): HTMLElement | null {
+  return screen.queryByRole("button", { name: "Approve 3 changes" });
+}
+
+async function tryToApprove(bar: ReturnType<typeof openBar>): Promise<void> {
+  box().focus();
+  await enter(bar);
+  const button = approveButton();
+  if (button !== null) {
+    await act(async () => button.click());
+    await flush();
+  }
+}
+
+test("Enter and Approve never approve a plan that Dispatch no longer has, and the hint offers no approval", async () => {
+  const bar = openBar();
+  try {
+    await planSeen(bar);
+    expect(enterHint()).toBe("Enter to approve");
+    bar.readFault.current = new ApiError(404, { code: "RUN_NOT_FOUND", error: "no such run" });
+    await give(bar, "run-1", "row", { plan: 1, row: 0 });
+    expect(runView().textContent).toContain("Dispatch no longer has this change.");
+    expect(enterHint()).toBeUndefined();
+    await tryToApprove(bar);
+    expect(writes(bar, "PUT", REVIEW)).toEqual([]);
+  } finally {
+    bar.restore();
+  }
+});
+
+test("when the plan's read fails Enter reads it again instead of approving, and approves once the read comes back", async () => {
+  const bar = openBar();
+  try {
+    await planSeen(bar);
+    bar.readFault.current = new TypeError("Failed to fetch");
+    await give(bar, "run-1", "row", { plan: 1, row: 0 });
+    await tick(2000, 200);
+    expect(enterHint()).toBe("Enter to read the plan again");
+    const reads = bar.reads.length;
+    await tryToApprove(bar);
+    expect(writes(bar, "PUT", REVIEW)).toEqual([]);
+    expect(bar.reads.length).toBeGreaterThan(reads);
+    bar.readFault.current = undefined;
+    box().focus();
+    await enter(bar);
+    await tick(700, 100);
+    expect(enterHint()).toBe("Enter to approve");
+    await enter(bar);
+    expect(writes(bar, "PUT", REVIEW)).toHaveLength(1);
+  } finally {
+    bar.restore();
+  }
+});
+
+test("while a read of the plan is still out, Enter and Approve approve nothing and the hint offers no approval", async () => {
+  const bar = openBar();
+  const slow = Promise.withResolvers<void>();
+  try {
+    await planSeen(bar);
+    bar.readHold.current = slow.promise;
+    await give(bar, "run-1", "row", { plan: 1, row: 0 });
+    expect(enterHint()).toBeUndefined();
+    await tryToApprove(bar);
+    expect(writes(bar, "PUT", REVIEW)).toEqual([]);
+    bar.readHold.current = undefined;
+    await act(async () => slow.resolve());
+    await flush();
+    expect(enterHint()).toBe("Enter to approve");
+    box().focus();
+    await enter(bar);
+    expect(writes(bar, "PUT", REVIEW)).toHaveLength(1);
+  } finally {
+    slow.resolve();
+    bar.restore();
+  }
+});
+
+test("once Enter approves, the hint stops offering an approval while Dispatch answers", async () => {
+  const bar = openBar();
+  const answer = Promise.withResolvers<void>();
+  bar.answers.set(`PUT ${REVIEW}`, () =>
+    answer.promise.then(() => changePlan(rowsOf(3).rows ?? [], { state: "approved" }))
+  );
+  try {
+    await planSeen(bar);
+    expect(enterHint()).toBe("Enter to approve");
+    await enter(bar);
+    expect(writes(bar, "PUT", REVIEW)).toHaveLength(1);
+    expect(enterHint()).toBeUndefined();
+  } finally {
+    answer.resolve();
+    bar.restore();
+  }
+});
+
+function placeBelowSteps(
+  heights: readonly number[],
+  view: number,
+  start: number
+): { restore: () => void } {
+  const tops: number[] = [];
+  let next = start + 40;
+  for (const height of heights) {
+    tops.push(next);
+    next += height;
+  }
+  const spy = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    const scrolled = this.closest<HTMLElement>("[data-testid='plan-run']")?.scrollTop ?? 0;
+    if (this.getAttribute("data-testid") === "plan-run") return rect(0, view);
+    if (this.hasAttribute("data-plan-turn")) return rect(-scrolled, 40);
+    if (this.hasAttribute("data-plan-now")) return rect(start - scrolled, next - start);
+    if (this.hasAttribute("data-plan-foot"))
+      return rect(Math.min(view - FOOT, next - scrolled), FOOT);
+    const row = this.getAttribute("data-plan-row");
+    if (row !== null) return rect((tops[Number(row)] ?? 0) - scrolled, heights[Number(row)] ?? 0);
+    return rect(0, 0);
+  });
+  return { restore: () => spy.mockRestore() };
+}
+
+for (const [size, view, count, height, start] of [
+  ["320x568", 420, 6, 85, 500],
+  ["1300x900", 700, 26, 61, 300],
+] as const) {
+  test(`at ${size} Enter on a plan of ${count} changes under their steps brings in every row a view at a time before it approves`, async () => {
+    const bar = openBar();
+    const place = placeBelowSteps(
+      Array.from({ length: count }, () => height),
+      view,
+      start
+    );
+    try {
+      await planSeen(bar, rowsOf(count));
+      expect(enterHint()).toBe(
+        start < view - FOOT ? "Enter to see the rest of the plan" : "Enter to see the plan"
+      );
+      let presses = 0;
+      while (enterHint() !== "Enter to approve" && presses < count) {
+        presses += 1;
+        const before = runView().scrollTop;
+        await enter(bar);
+        expect(runView().scrollTop).not.toBe(before);
+        expect(writes(bar, "PUT", REVIEW)).toEqual([]);
+        await tick(700, 100);
+      }
+      const views = Math.ceil((start + 40 + count * height) / (view - FOOT));
+      expect(presses).toBeLessThanOrEqual(views + 1);
+      await enter(bar);
+      expect(writes(bar, "PUT", REVIEW)).toHaveLength(1);
+    } finally {
+      place.restore();
+      bar.restore();
+    }
+  });
+}

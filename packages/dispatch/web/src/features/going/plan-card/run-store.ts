@@ -83,6 +83,7 @@ export function runIsGone(id: string): boolean {
 export function markGone(id: string): void {
   runsGone.add(id);
   stopsOwed.delete(id);
+  forgetRun(id);
 }
 
 export function resetKeptRun(): void {
