@@ -607,12 +607,11 @@ interface RefusingStoreRig {
   readonly next: SavingStore
   readonly told: (heading: "unavailable" | "restored") => readonly string[]
   readonly hasRelay: (sessionId: string) => boolean
-  readonly relayOpens: (sessionId: string, each?: () => void) => Promise<boolean>
   readonly passes: (seconds: number) => Promise<void>
   readonly until: (what: string, done: () => boolean) => Promise<void>
   readonly betweenHeartbeats: () => Promise<void>
   readonly goTo: (sessionId: string, isFork?: boolean) => Promise<void>
-  readonly openRelayOf: (sessionId: string) => Promise<void>
+  readonly openRelayOf: (sessionId: string, each?: () => void) => Promise<void>
   readonly messageWaits: (sessionId: string) => Promise<void>
   readonly repliesTo: (sessionId: string) => readonly string[]
 }
@@ -662,15 +661,8 @@ async function inSessionOfRefusingStore(
       () => (Date.now() - startedAt) % HEARTBEAT_MS === HEARTBEAT_MS / 2,
     )
   const hasRelay = (sessionId: string): boolean => nats.subscriptions.has(deliverSubject(sessionId))
-  const relayOpens = async (sessionId: string, each = pass): Promise<boolean> => {
-    for (let turns = 0; turns < 500 && !hasRelay(sessionId); turns += 1) {
-      each()
-      await fileTurn()
-    }
-    return hasRelay(sessionId)
-  }
-  const openRelayOf = (sessionId: string): Promise<void> =>
-    until(`the relay of ${sessionId}`, () => hasRelay(sessionId))
+  const openRelayOf = (sessionId: string, each = pass): Promise<void> =>
+    turnsUntil(`the relay of ${sessionId}`, () => hasRelay(sessionId), { each, turn: fileTurn })
   const repliesTo = (sessionId: string) => nats.repliesOn(`_INBOX.${sessionId}`)
   const messageWaits = async (sessionId: string): Promise<void> => {
     await openRelayOf(sessionId)
@@ -701,7 +693,6 @@ async function inSessionOfRefusingStore(
       next,
       told: (heading) => notices(notifier, `Envoy inbound ${heading}`),
       hasRelay,
-      relayOpens,
       passes,
       until,
       betweenHeartbeats,
@@ -809,9 +800,9 @@ test("a fork saves its follows and opens its relay while the store of the sessio
   useRowGuard(30_000)
   await inSessionOfRefusingStore(
     { nextAnswers: true },
-    async ({ left, next, goTo, relayOpens, until }) => {
+    async ({ left, next, goTo, openRelayOf, until }) => {
       await goTo(NEXT, true)
-      expect(await relayOpens(NEXT)).toBe(true)
+      await openRelayOf(NEXT)
       expect(next.follows()).toEqual([FOLLOWED])
       expect(left.saved).toEqual([])
 
@@ -826,7 +817,7 @@ test("a fork whose own store refuses its first save is told so after a minute, a
   useRowGuard(30_000)
   await inSessionOfRefusingStore(
     { nextAnswers: false },
-    async ({ next, goTo, hasRelay, relayOpens, told, until, betweenHeartbeats, passes }) => {
+    async ({ next, goTo, hasRelay, openRelayOf, told, until, betweenHeartbeats, passes }) => {
       await goTo(NEXT, true)
       await until("a refused save of the fork", () => next.refusals > 0)
       await passes(62)
@@ -837,7 +828,7 @@ test("a fork whose own store refuses its first save is told so after a minute, a
       await betweenHeartbeats()
       next.answers = true
       jest.advanceTimersByTime(250)
-      expect(await relayOpens(NEXT, () => undefined)).toBe(true)
+      await openRelayOf(NEXT, () => undefined)
       expect(next.follows()).toEqual([FOLLOWED])
       expect(told("restored")).toHaveLength(1)
       expect(told("unavailable")).toHaveLength(1)
@@ -854,7 +845,7 @@ test.each([
     useRowGuard(30_000)
     await inSessionOfRefusingStore(
       { nextAnswers: false },
-      async ({ session, next, goTo, relayOpens, until }) => {
+      async ({ session, next, goTo, openRelayOf, until }) => {
         if (sessionId === NEXT) {
           await goTo(NEXT, true)
           await until("a refused save of the fork", () => next.refusals > 0)
@@ -862,7 +853,7 @@ test.each([
           void session.unfollow([FOLLOWED])
         }
         await goTo(LATER)
-        expect(await relayOpens(LATER)).toBe(true)
+        await openRelayOf(LATER)
       },
     )
   },

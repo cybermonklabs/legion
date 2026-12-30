@@ -482,14 +482,6 @@ async function eventsThrough(holds: (event: ModEvent) => boolean): Promise<ModEv
   }
 }
 
-async function until(what: string, holds: () => boolean): Promise<void> {
-  for (let attempt = 0; attempt < 400; attempt += 1) {
-    if (holds()) return
-    await Bun.sleep(5)
-  }
-  throw new Error(`timed out waiting for ${what}`)
-}
-
 function promptLike(prompt: string | undefined): string {
   const text = prompt ?? ""
   const fence = /the mark \[([0-9a-z]+)\]/.exec(text)?.[1]
@@ -690,7 +682,7 @@ test("a row stored behind a prompt the session dropped is pointed at", async () 
   const held = Promise.withResolvers<void>()
   holdNextPrompt = held
   const prompting = message("the first card, which the session will refuse")
-  await until("the submit to be in flight", () => holdNextPrompt === undefined)
+  await waitUntil("the submit to be in flight", () => holdNextPrompt === undefined)
   const behind = "the second card, stored behind the first"
   expect((await message(behind)).as).toBe("row")
 
@@ -710,13 +702,13 @@ test("a row stored behind a prompt dropped while that row was being stored is po
   const held = Promise.withResolvers<void>()
   holdNextPrompt = held
   const prompting = message("the first card, which the session will refuse", "evt-strand-1")
-  await until("the submit to be in flight", () => holdNextPrompt === undefined)
+  await waitUntil("the submit to be in flight", () => holdNextPrompt === undefined)
 
   const heldRow = Promise.withResolvers<void>()
   holdNextAppend = heldRow
   const behind = "the second card, stored while the first was being dropped"
   const storing = message(behind, "evt-strand-2")
-  await until("the store of that row to be in flight", () => holdNextAppend === undefined)
+  await waitUntil("the store of that row to be in flight", () => holdNextAppend === undefined)
 
   dropNextPrompt = "a UserPromptSubmit hook blocked it"
   held.resolve()
@@ -932,7 +924,7 @@ test("a pointer prompt the engine holds past the row window still has its row st
   expect(holdNextPrompt).toBeUndefined()
   await hostClock.step(2_500)
   held.resolve()
-  await until("the pointer submitted", () => submits.length === sent + 1)
+  await waitUntil("the pointer submitted", () => submits.length === sent + 1)
 
   expect((await rowReported(`prompt-row-${promptRows}`)).wrote).toBe("pointer")
   await turn("turn-after-slow-pointer", 1)
@@ -1528,7 +1520,7 @@ test("/cost has the same no-output router reply before and after Stop while the 
           ),
         ).toEqual({ drop: "Dispatch is submitting your command." })
       })
-      await until("the alias command's router reply", () => delivery.posts.length === 1)
+      await waitUntil("the alias command's router reply", () => delivery.posts.length === 1)
       expect(delivery.posts[0]?.error).toBeUndefined()
       replies.push(delivery.posts[0]?.body)
       markers.push(...delivery.markers)
@@ -1578,7 +1570,7 @@ test.each(["changed marker", "replacement slash command", "changed arguments"] a
           })
         }
       })
-      await until("the changed command's delivery error", () => delivery.posts.length === 1)
+      await waitUntil("the changed command's delivery error", () => delivery.posts.length === 1)
       const reason =
         change === "replacement slash command"
           ? "the command changed before the guarded Dispatch Send"
@@ -1631,11 +1623,11 @@ test("a command admitted before the proof deadline keeps the ordinary waiting re
     }
     const deadline = Number(args.deadline)
     clock = jest.spyOn(Date, "now").mockReturnValue(deadline + 1)
-    await until("the held command's waiting reply", () => delivery.posts.length === 1)
+    await waitUntil("the held command's waiting reply", () => delivery.posts.length === 1)
     expect(delivery.posts[0]?.body).toBe(commandStillRunning("/cost"))
     expect(delivery.posts[0]?.error).toBeUndefined()
     output.resolve({})
-    await until("the held command's final reply", () => delivery.posts.length === 2)
+    await waitUntil("the held command's final reply", () => delivery.posts.length === 2)
     expect(delivery.posts[1]).toMatchObject({
       body: commandPrintedNothing("/cost"),
       followUp: true,
@@ -2039,7 +2031,7 @@ test("the row by which a prompt of this plugin enters a turn names its Dispatch 
   holdNextPrompt = held
   const words = "Not that file, as I said."
   const written = message(words, undefined, "person")
-  await until("the submit to be in flight", () => holdNextPrompt === undefined)
+  await waitUntil("the submit to be in flight", () => holdNextPrompt === undefined)
   const row = async (uuid: string, origin: ModAppendOrigin) => {
     await appended(
       engine,
