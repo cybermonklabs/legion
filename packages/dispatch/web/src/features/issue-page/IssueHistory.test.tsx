@@ -8,7 +8,12 @@ import {
   spyOn,
   test,
 } from "bun:test";
-import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  onlineManager,
+  QueryClient,
+  QueryClientProvider,
+  type QueryKey,
+} from "@tanstack/react-query";
 import {
   act,
   type RenderResult,
@@ -431,6 +436,7 @@ function drawHistory(
   item: string | undefined,
   {
     at,
+    cached,
     container,
     details,
     published,
@@ -438,6 +444,7 @@ function drawHistory(
     writer,
   }: {
     at?: string;
+    cached?: { key: QueryKey; rows: unknown };
     container?: HTMLElement;
     details?: HeldDetails;
     published?: PublishedReferences;
@@ -452,6 +459,7 @@ function drawHistory(
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   queryClient.setQueryData(["agents"], []);
+  if (cached !== undefined) queryClient.setQueryData(cached.key, cached.rows);
   const issue = { artifacts: [], key: KEY, last_seq: 100000 } as unknown as IssueDetails;
   const history = (
     <HeldHistory
@@ -4227,6 +4235,7 @@ interface HistoryPart {
   readonly entry: string;
   readonly key: readonly unknown[];
   readonly list: "listComments" | "listIssueAsks" | "listIssueMessages";
+  readonly notRefreshed: string;
   readonly own: () => unknown[];
   readonly unread: string;
   readonly what: string;
@@ -4237,6 +4246,7 @@ const HISTORY_PARTS: HistoryPart[] = [
     entry: "thread:c-own",
     key: ["comments", KEY],
     list: "listComments",
+    notRefreshed: STATE_LINES.comments_not_refreshed,
     own: () => [
       {
         ...commentDeliveryFields(),
@@ -4263,6 +4273,7 @@ const HISTORY_PARTS: HistoryPart[] = [
     entry: "thread:m-own",
     key: ["issue-messages", KEY],
     list: "listIssueMessages",
+    notRefreshed: STATE_LINES.messages_not_refreshed,
     own: () => [agentMessage("m-own", 5)],
     unread: STATE_LINES.messages_unreadable,
     what: "messages",
@@ -4271,6 +4282,7 @@ const HISTORY_PARTS: HistoryPart[] = [
     entry: "event:3",
     key: ["asks", KEY],
     list: "listIssueAsks",
+    notRefreshed: STATE_LINES.asks_not_refreshed,
     own: () => [{ block_id: null, id: "approval-own", kind: "approval" }],
     unread: STATE_LINES.asks_unreadable,
     what: "questions",
@@ -4283,16 +4295,13 @@ const FOLLOWED_APPROVAL = {
   type: "ask.follower_added",
 } as unknown as DispatchEvent;
 
-const notRefreshed = (what: string) =>
-  `Could not refresh the ${what}. Showing what was last loaded.`;
-
 function drawHistoryPart({ key, list, own }: HistoryPart) {
   const { restore } = stubHistoryReads([FOLLOWED_APPROVAL, claim(2), claim(1)]);
   const read = api[list] as unknown as Mock<() => Promise<unknown[]>>;
   let drawn: ReturnType<typeof drawHistory> | undefined;
   return {
-    draw: async () => {
-      drawn = drawHistory(undefined);
+    draw: async ({ cached = false }: { cached?: boolean } = {}) => {
+      drawn = drawHistory(undefined, cached ? { cached: { key, rows: own() } } : {});
       const { queryClient } = drawn;
       const history = within(await screen.findByTestId("issue-history"));
       return {
@@ -4339,7 +4348,7 @@ test.each(HISTORY_PARTS)(
   async (part) => {
     const user = userEvent.setup();
     const { draw, end, fails, read, succeeds } = drawHistoryPart(part);
-    const words = notRefreshed(part.what);
+    const words = part.notRefreshed;
     succeeds();
     try {
       const { history, refresh, retry } = await draw();
@@ -4369,11 +4378,36 @@ test.each(HISTORY_PARTS)(
   }
 );
 
+test.each(HISTORY_PARTS.filter(({ list }) => list !== "listComments"))(
+  "a history that holds its $what while the comments are still being read says at once that they could not be refreshed",
+  async (part) => {
+    const { draw, end, fails, read } = drawHistoryPart(part);
+    const comments = Promise.withResolvers<Comment[]>();
+    (api.listComments as unknown as Mock<typeof api.listComments>).mockReturnValue(
+      comments.promise
+    );
+    try {
+      const { history, queryClient, refresh } = await draw({ cached: true });
+      await waitFor(() => expect(api.listComments).toHaveBeenCalled());
+      expect(read).not.toHaveBeenCalled();
+      expect(history.queryByRole("alert")).toBeNull();
+
+      fails();
+      await refresh();
+      expect(queryClient.getQueryState(["comments", KEY])?.status).toBe("pending");
+      expect(history.getByRole("alert").textContent).toContain(part.notRefreshed);
+    } finally {
+      await act(async () => comments.resolve([]));
+      end();
+    }
+  }
+);
+
 test.each(HISTORY_PARTS)(
   "a history whose $what could not be refreshed still says so after the feed writes into them",
   async (part) => {
     const { draw, end, fails, succeeds } = drawHistoryPart(part);
-    const words = notRefreshed(part.what);
+    const words = part.notRefreshed;
     succeeds();
     try {
       const { history, queryClient, refresh, retry } = await draw();
@@ -4398,7 +4432,7 @@ test.each(HISTORY_PARTS)(
 test.each(
   HISTORY_PARTS.flatMap((part) => [
     { ...part, before: "first read", words: part.unread },
-    { ...part, before: "refresh", words: notRefreshed(part.what) },
+    { ...part, before: "refresh", words: part.notRefreshed },
   ])
 )(
   "a Retry of the $what pressed without a connection after a failed $before hands the focus to History once they read",
