@@ -152,7 +152,7 @@ export async function inspectPullRequest(
     const reply = authorReply(comments, author, root, due.since);
     if (reply) return { progress: reply };
     const inline = await source.pages(`${endpoint}/comments?per_page=100`);
-    const inlineReply = authorReply(inline, author, root, due.since, true);
+    const inlineReply = authorReply(inline, author, root, due.since, "discussion_r");
     if (inlineReply) return { progress: inlineReply };
     const events = await source.pages(`/issues/${number}/events?per_page=100`);
     for (const event of events) {

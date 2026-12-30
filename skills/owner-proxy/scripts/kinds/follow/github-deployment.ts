@@ -3,7 +3,7 @@ import { runOf } from "../deployments/api.ts";
 import { gateProof } from "../deployments/gate.ts";
 import type { AgentGitHub } from "./github-agent.ts";
 import { type DeploymentIdentity, deploymentIdentity } from "./github-deployment-decision.ts";
-import { newerWorkflowRun, onRelatedPull } from "./github-deployment-next.ts";
+import { deploymentHandoff, newerWorkflowRun } from "./github-deployment-next.ts";
 import { type GitHubSource, instant, later, login, positiveId } from "./github-source.ts";
 import type { FollowDue, FollowInspection } from "./types.ts";
 
@@ -72,6 +72,12 @@ export async function inspectDeployment(
   const { attempt, status } = parseRun(source, current, original);
   const unresolved = { reason: "unresolved" as const, evidence: source.item.ref };
   if (due.step === "replacement_or_reply") {
+    const readHandoff = await deploymentHandoff(source, agent, current, due, mark).then(
+      (value) => ({ ok: true as const, value }),
+      (error: unknown) => ({ ok: false as const, error })
+    );
+    const handoff = readHandoff.ok ? readHandoff.value : undefined;
+    if (handoff?.progress) return { progress: handoff.progress };
     const run = runOf(current);
     if (!original.jobName) {
       const proof = await gateProof(
@@ -98,9 +104,12 @@ export async function inspectDeployment(
       original.jobName,
       due
     );
-    return progress
-      ? { progress }
-      : onRelatedPull(source, agent, current, due, mark, unresolved, progressOnly);
+    if (progress) return { progress };
+    if (!readHandoff.ok) throw readHandoff.error;
+    if (handoff?.replyOverlaps)
+      throw new Error("The deployment owner's reply falls within the decision interval");
+    if (progressOnly) return {};
+    return handoff?.notify(unresolved) ?? { cause: unresolved };
   }
   if (!original.jobId || !original.jobName) {
     const proof = await gateProof(
@@ -154,14 +163,16 @@ export async function inspectDeployment(
   if (!failed) {
     if (!first && status === "completed")
       throw new Error(`GitHub omitted the confirmed deployment job for ${source.item.ref}`);
-    return onRelatedPull(source, agent, current, due, mark, unresolved);
+    const handoff = await deploymentHandoff(source, agent, current, due, mark);
+    return handoff?.notify(unresolved) ?? { cause: unresolved };
   }
   const cause = { reason: "failed_job" as const, evidence: failed.ref };
   if (!failed.at || !later(failed.at, due.since)) {
     throw new Error(`GitHub did not establish when deployment job ${failed.id} failed`);
   }
   if (attempt !== original.attempt || status !== "completed" || !(await agent.writer("actions"))) {
-    return onRelatedPull(source, agent, current, due, mark, cause);
+    const handoff = await deploymentHandoff(source, agent, current, due, mark);
+    return handoff?.notify(cause) ?? { cause };
   }
   return {
     cause,

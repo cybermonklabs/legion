@@ -106,6 +106,7 @@ function issueEvent(
 function fixture(
   options: {
     kind?: "question" | "approval";
+    asker?: { kind: "user"; id: string };
     replies?: unknown[];
     events?: unknown[];
     issue?: Record<string, unknown>;
@@ -129,7 +130,7 @@ function fixture(
             issue_key: options.projectDocument ? null : "OPS-17",
             artifact_id: options.projectDocument ? artifact : null,
             block_id: null,
-            author: asker,
+            author: options.asker ?? asker,
             anchor: null,
             created_at: before,
             edited_at: null,
@@ -329,6 +330,34 @@ test("the cover's delivered request for the next action prevents another notific
   });
   expect(operations).toEqual([]);
 });
+
+test.each([
+  { threadLogins: ["requester@example.org"], delivered: true, hold: false },
+  { threadLogins: undefined, delivered: false, hold: true },
+  { threadLogins: ["someone-else@example.org"], delivered: false, hold: false },
+] as const)(
+  "a Dispatch Inbox reminder uses the comment event's recipient evidence ($threadLogins)",
+  async ({ threadLogins, delivered, hold }) => {
+    const reply = { ...comment, mentions: [], deliveries: [] };
+    const ref = "dispatch://OPS-17/comment/672a6884-ab89-4c56-8b92-190040000003";
+    const { inspect, operations } = fixture({
+      asker: { kind: "user", id: "requester@example.org" },
+      replies: [reply],
+      events: [
+        issueEvent(72, 12, "comment.created", after, { ...reply, thread_logins: threadLogins }),
+      ],
+    });
+    const result = await inspect(question, mark, config);
+    if (delivered) {
+      expect(result).toEqual({ delivered: ref });
+    } else if (hold) {
+      expect(result).toEqual({ cause: { reason: "message_not_delivered", evidence: ref } });
+    } else {
+      expect(result.action?.target).toBe("person:requester@example.org");
+    }
+    expect(operations).toEqual([]);
+  }
+);
 
 test("a delivered handoff preserves the supported cause without sending a second copy", async () => {
   const { inspect, operations } = fixture({

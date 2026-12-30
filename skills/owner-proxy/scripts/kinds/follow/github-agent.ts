@@ -53,7 +53,7 @@ export class AgentGitHub {
     return field(response, "data");
   }
 
-  async writer(permission: "actions" | "comment"): Promise<string | undefined> {
+  async writer(permission: "actions" | "comment" | "contents"): Promise<string | undefined> {
     const data = await this.query(`query($owner:String!,$name:String!){
       viewer{login}
       repository(owner:$owner,name:$name){nameWithOwner viewerPermission}
@@ -65,9 +65,9 @@ export class AgentGitHub {
     if (field(repository, "viewerPermission") === null && user.endsWith("[bot]")) return user;
     const access = stringField(repository, "viewerPermission");
     const roles =
-      permission === "actions"
-        ? ["ADMIN", "MAINTAIN", "WRITE"]
-        : ["ADMIN", "MAINTAIN", "WRITE", "TRIAGE", "READ"];
+      permission === "comment"
+        ? ["ADMIN", "MAINTAIN", "WRITE", "TRIAGE", "READ"]
+        : ["ADMIN", "MAINTAIN", "WRITE"];
     if (roles.includes(access)) return user;
   }
 

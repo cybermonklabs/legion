@@ -76,35 +76,42 @@ export async function dispatchDelivery(
       (body.split(/\r?\n/).includes(marker) || words.equivalent.test(body))
     );
   };
-  const candidates: { post: DispatchRow; ref: string; kind: "comment" | "message" }[] = [];
+  const candidates: {
+    post: DispatchRow;
+    ref: string;
+    kind: "comment" | "message";
+    threadLogins?: unknown;
+  }[] = [];
   for (const reply of replies) {
     if (timeOf(reply.created_at) > after && reply.deleted_at == null && addressesNextStep(reply)) {
       candidates.push({ post: reply, ref: scope.commentRef(reply.id), kind: "comment" });
     }
   }
-  if (target.startsWith("session:")) {
-    for (const { type, at, payload } of events) {
-      if (
-        type !== "comment.created" ||
-        timeOf(at) <= after ||
-        (!addressesNextStep(payload) && payload.body_truncated !== true)
-      )
-        continue;
-      const ref = scope.commentRef(payload.id);
-      if (candidates.some((entry) => entry.ref === ref)) continue;
-      const detail = row(await read(`/api/v1/comments/${payload.id}`), "comment detail");
-      const post = row(detail.comment, "comment");
-      if (
-        post.id !== payload.id ||
-        (scope.issue ? post.issue_key !== scope.issue : post.artifact_id !== scope.artifact)
-      )
-        throw new Error("Dispatch returned a different comment");
-      if (post.deleted_at == null && addressesNextStep(post)) {
-        candidates.push({ post, ref, kind: "comment" });
-      }
+  for (const { type, at, payload } of events) {
+    if (
+      type !== "comment.created" ||
+      timeOf(at) <= after ||
+      (!addressesNextStep(payload) && payload.body_truncated !== true)
+    )
+      continue;
+    const ref = scope.commentRef(payload.id);
+    const existing = candidates.find((entry) => entry.ref === ref);
+    if (existing) {
+      existing.threadLogins = payload.thread_logins;
+      continue;
+    }
+    const detail = row(await read(`/api/v1/comments/${payload.id}`), "comment detail");
+    const post = row(detail.comment, "comment");
+    if (
+      post.id !== payload.id ||
+      (scope.issue ? post.issue_key !== scope.issue : post.artifact_id !== scope.artifact)
+    )
+      throw new Error("Dispatch returned a different comment");
+    if (post.deleted_at == null && addressesNextStep(post)) {
+      candidates.push({ post, ref, kind: "comment", threadLogins: payload.thread_logins });
     }
   }
-  if (scope.issue && target.startsWith("session:")) {
+  if (scope.issue) {
     for (const event of events) {
       const payload = event.payload;
       if (
@@ -125,6 +132,7 @@ export async function dispatchDelivery(
           post: message,
           ref: `dispatch://${scope.issue}/message/${id}`,
           kind: "message",
+          threadLogins: payload.thread_logins,
         });
       }
     }
@@ -132,12 +140,29 @@ export async function dispatchDelivery(
   const retries: StoppedComment[] = [];
   let cause: FollowCause | undefined;
   let hold = false;
-  for (const { post, ref, kind } of candidates) {
+  for (const { post, ref, kind, threadLogins } of candidates) {
     const ownMark = text(post.body)?.split(/\r?\n/).includes(marker);
-    const attempt = target.startsWith("session:") ? sessionDelivery(post, target, kind) : undefined;
+    const failure = { reason: "message_not_delivered", evidence: ref } as const;
+    if (target.startsWith("person:")) {
+      if (
+        post.edited_at == null &&
+        Array.isArray(threadLogins) &&
+        threadLogins.every((login) => typeof login === "string")
+      ) {
+        if (threadLogins.some((login) => login.toLowerCase() === target.slice("person:".length)))
+          return { delivered: ref };
+        if (!ownMark) {
+          cause ??= failure;
+          continue;
+        }
+      }
+      hold = true;
+      cause = failure;
+      continue;
+    }
+    const attempt = sessionDelivery(post, target, kind);
     const state = attempt?.state;
     if (state === "sent") return { delivered: ref };
-    const failure = { reason: "message_not_delivered", evidence: ref } as const;
     if (ownMark && attempt?.retryMode && typeof post.id === "string") {
       const author = object(post.author);
       retries.push({

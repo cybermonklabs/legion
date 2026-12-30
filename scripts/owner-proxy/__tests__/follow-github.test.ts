@@ -24,6 +24,7 @@ const runUrl = "https://github.com/example/deploy/actions/runs/42";
 const jobUrl = "https://github.com/example/deploy/actions/runs/42/job/55";
 const runPath = "/repos/example/deploy/actions/runs/42";
 const jobsPath = "/repos/example/deploy/actions/runs/42/attempts/1/jobs?per_page=100";
+const commitCommentsPath = `/repos/example/deploy/commits/${head}/comments`;
 
 function fixture(
   responses: Record<string, unknown>,
@@ -259,6 +260,7 @@ test.each([
 test("the original rejected run is not its own successor", async () => {
   const adapter = fixture({
     [runPath]: { ...run(1, "completed", "failure"), pull_requests: [] },
+    [`${commitCommentsPath}?per_page=100`]: [],
     "/repos/example/deploy/actions/workflows/7/runs?created=%3E%3D2026-03-02T20%3A00%3A00Z&per_page=100":
       { total_count: 0, workflow_runs: [] },
   });
@@ -269,6 +271,64 @@ test("the original rejected run is not its own successor", async () => {
   };
   expect((await adapter.inspectGitHub(due, "follow-27", config, true)).progress).toBeUndefined();
 });
+
+test.each([{ related: [] }, { related: [{ number: 9 }, { number: 10 }] }])(
+  "a rejected deployment without a unique pull request reminds its owner on the run's commit ($related)",
+  async ({ related }) => {
+    const shaUrl = `https://github.com/example/deploy/commit/${head}`;
+    const comments: unknown[] = [];
+    const posts: string[] = [];
+    const responses = {
+      [runPath]: { ...run(1, "completed", "failure"), pull_requests: related },
+      [`${commitCommentsPath}?per_page=100`]: comments,
+      "/repos/example/deploy/actions/workflows/7/runs?created=%3E%3D2026-03-02T20%3A00%3A00Z&per_page=100":
+        { total_count: 0, workflow_runs: [] },
+    };
+    const adapter = fixture(responses, (cmd) => {
+      if (!cmd.includes("POST")) return identity(cmd, "agent");
+      expect(cmd).toContain(commitCommentsPath.slice(1));
+      const body = cmd.find((arg) => arg.startsWith("body="))?.slice(5);
+      expect(body).toContain(
+        `@deployer Could you share the next step for [this deployment](${runUrl}#environment-8)?`
+      );
+      const posted = {
+        id: 73,
+        commit_id: head,
+        user: { login: "agent" },
+        created_at: completed,
+        body,
+      };
+      posts.push(cmd.join(" "));
+      comments.push(posted);
+      return JSON.stringify(posted);
+    });
+    const due: FollowDue = {
+      ...deploymentDue,
+      step: "replacement_or_reply",
+      decision: { ...deploymentDue.decision, outcome: "rejected" },
+    };
+    const inspection = await adapter.inspectGitHub(due, "follow-27", config);
+    expect(inspection.action?.target).toBe(`${shaUrl} @deployer`);
+    const receipt = `${shaUrl}#commitcomment-73`;
+    expect(await inspection.action?.send("follow-27")).toBe(receipt);
+    expect(await adapter.inspectGitHub(due, "follow-27", config)).toEqual({ delivered: receipt });
+    expect(posts).toHaveLength(1);
+    comments.push({
+      id: 74,
+      commit_id: head,
+      user: { login: "deployer" },
+      created_at: completed,
+      body: `I will check ${runUrl}#environment-8`,
+    });
+    expect(await adapter.inspectGitHub(due, "follow-27", config, true)).toEqual({
+      progress: { at: completed, ref: `${shaUrl}#commitcomment-74` },
+    });
+    responses[runPath].actor = { login: "" };
+    expect(await adapter.inspectGitHub(due, "follow-27", config)).toEqual({
+      cause: { reason: "unresolved", evidence: `${runUrl}#environment-8` },
+    });
+  }
+);
 
 test("an unrelated successful job cannot clear the stalled deployment in a progress check", async () => {
   const adapter = fixture({
@@ -324,6 +384,7 @@ test("a run on an unrelated branch cannot satisfy a rejected deployment", async 
       head_repository: { id: 42 },
       pull_requests: [],
     },
+    [`${commitCommentsPath}?per_page=100`]: [],
     "/repos/example/deploy/actions/workflows/7/runs?created=%3E%3D2026-03-02T20%3A00%3A00Z&per_page=100":
       {
         total_count: 1,
@@ -356,6 +417,7 @@ test.each([true, false])(
     const after = "2026-03-02T20:11:00Z";
     const responses = {
       [runPath]: { ...run(2, "in_progress"), run_started_at: completed, pull_requests: [] },
+      [`${commitCommentsPath}?per_page=100`]: [],
       "/repos/example/deploy/actions/workflows/7/runs?created=%3E%3D2026-03-02T20%3A00%3A00Z&per_page=100":
         { total_count: 0, workflow_runs: [] },
       [jobsPath]: { total_count: 1, jobs: [job(55, 1, "failure")] },
@@ -412,8 +474,9 @@ test.each([true, false])(
 );
 
 test.each(["", "#environment-9", "#environment-8"])(
-  "a run owner's reply must identify the rejected environment (%j)",
+  "an interval-overlapping replacement cannot hide a reply identifying the rejected environment (%j)",
   async (anchor) => {
+    const upper = "2026-03-02T20:10:00Z";
     const after = "2026-03-02T20:11:00Z";
     const adapter = fixture({
       [runPath]: {
@@ -423,7 +486,26 @@ test.each(["", "#environment-9", "#environment-8"])(
         ],
       },
       "/repos/example/deploy/actions/workflows/7/runs?created=%3E%3D2026-03-02T20%3A00%3A00Z&per_page=100":
-        { total_count: 0, workflow_runs: [] },
+        {
+          total_count: 1,
+          workflow_runs: [{ ...run(1, "in_progress"), id: 43, created_at: upper }],
+        },
+      "/repos/example/deploy/actions/runs/43/attempts/1/jobs?per_page=100": {
+        total_count: 1,
+        jobs: [{ ...job(56, 1, null), run_id: 43 }],
+      },
+      [`/repos/example/deploy/deployments?sha=${head}&environment=production&per_page=100`]: [
+        { id: 105, sha: head, environment: "production" },
+      ],
+      "/repos/example/deploy/deployments/105/statuses?per_page=100": [
+        {
+          id: 106,
+          environment: "production",
+          state: "in_progress",
+          creator: { login: "github-actions[bot]", type: "Bot" },
+          log_url: "https://github.com/example/deploy/actions/runs/43/job/56",
+        },
+      ],
       "/repos/example/deploy/pulls/9": { number: 9, user: { login: "deployer" } },
       "/repos/example/deploy/issues/9/comments?per_page=100": [
         {
@@ -442,7 +524,7 @@ test.each(["", "#environment-9", "#environment-8"])(
         outcome: "rejected",
         interval: {
           lower: decided,
-          upper: "2026-03-02T20:10:00Z",
+          upper,
           pending_receipt: `${runPath}/pending_deployments`,
           reviewed_receipt: `${runPath}/approvals`,
         },
