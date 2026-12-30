@@ -532,6 +532,52 @@ func TestCIWaitPreservesIndependentSettlementEvidence(t *testing.T) {
 	}
 }
 
+func TestCIWaitKeepsAppVerdictAcrossGenerationReset(t *testing.T) {
+	t.Parallel()
+	client := setupPublishTestClient(t)
+	mux := http.NewServeMux()
+	registerV1Routes(mux, &listenerDeps{client: client}, "ci-wait-test", logging.New("ci-wait-test"))
+	const head = "1234567890abcdef1234567890abcdef12345678"
+	const first = `"generation":8,"check_runs":[{"name":"build","id":20,"app_id":7,"conclusion":"success"},{"name":"lint","id":30,"app_id":8,"conclusion":"success"}],"check_runs_by_app":[{"name":"build","id":19,"app_id":6,"conclusion":"success"},{"name":"build","id":20,"app_id":7,"conclusion":"success"},{"name":"lint","id":30,"app_id":8,"conclusion":"success"}],"passed":{"count":2,"checks":["build","lint"]}`
+	for i, tc := range []struct {
+		name       string
+		conclusion string
+	}{
+		{name: "explicit failure", conclusion: "failure"},
+		{name: "failure group"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pr := 90 + i
+			subject := fmt.Sprintf("notifications.github.example.repo.pr.%d.checks", pr)
+			var conclusionField string
+			if tc.conclusion != "" {
+				conclusionField = fmt.Sprintf(`,"conclusion":%q`, tc.conclusion)
+			}
+			next := fmt.Sprintf(`"generation":1,"check_runs":[{"name":"build","id":20,"app_id":7%s},{"name":"lint","id":31,"app_id":8,"conclusion":"success"}],"failed":{"count":1,"checks":["build"]},"passed":{"count":1,"checks":["lint"]}`, conclusionField)
+			for _, observation := range []string{first, next, first} {
+				payload := fmt.Sprintf(`{"kind":"checks","repo":"example/repo","number":"%d","sha":%q,%s}`, pr, head, observation)
+				publish(t, client, newEnvelope("github", subject, payload))
+			}
+			request := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/v1/github/checks/wait?repo=example%%2Frepo&pr=%d&sha=%s&timeout=5s", pr, head), nil)
+			reply := httptest.NewRecorder()
+			mux.ServeHTTP(reply, request)
+			var result cistore.Summary
+			if reply.Code != http.StatusOK || json.Unmarshal(reply.Body.Bytes(), &result) != nil {
+				t.Fatalf("HTTP %d %s, want a check settlement", reply.Code, reply.Body)
+			}
+			build := cistore.CheckRunRef{Name: "build", ID: 20, AppID: 7, Conclusion: tc.conclusion}
+			lint := cistore.CheckRunRef{Name: "lint", ID: 31, AppID: 8, Conclusion: "success"}
+			if !slices.Equal(result.CheckRuns, []cistore.CheckRunRef{build, lint}) || !slices.Equal(result.Failed.Checks, []string{"build"}) {
+				t.Fatalf("check runs %+v, failed %+v, want build failure and lint run 31", result.CheckRuns, result.Failed)
+			}
+			wantApps := []cistore.CheckRunRef{{Name: "build", ID: 19, AppID: 6, Conclusion: "success"}, build, lint}
+			if !slices.Equal(result.CheckRunsByApp, wantApps) {
+				t.Errorf("check runs by App %+v, want %+v", result.CheckRunsByApp, wantApps)
+			}
+		})
+	}
+}
+
 func TestCIWaitReportsDeliveryLossAndTimeoutToLegion(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "legion", Dir: "../../../daemon/cmd/legion"})

@@ -25,6 +25,7 @@ _CI_WAIT = [
     "TestCIWaitChecksTheExactRepositoryNameAtTheEdge",
     "TestCIWaitDeletesConsumerAfterCreateReplyIsLost",
     "TestCIWaitDrainsHTTPWhenAnAccountReadStalls",
+    "TestCIWaitKeepsAppVerdictAcrossGenerationReset",
     "TestCIWaitMatchesStoredHeadAndNeverReportsAnAbsentHead",
     "TestCIWaitMergesRetainedCheckRuns",
     "TestCIWaitOrdersSettlementsForOneSHA",

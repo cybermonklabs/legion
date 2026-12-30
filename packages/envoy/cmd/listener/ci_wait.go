@@ -380,7 +380,7 @@ func checkWaitEvidenceOf(summary cistore.Summary) checkWaitEvidence {
 	return evidence
 }
 
-func mergeCheckWaitRun(held, incoming checkWaitObservedRun) checkWaitObservedRun {
+func mergeCheckWaitRun(held, incoming checkWaitObservedRun, keepHeldVerdict bool) checkWaitObservedRun {
 	if incoming.ID > held.ID {
 		return incoming
 	}
@@ -390,7 +390,7 @@ func mergeCheckWaitRun(held, incoming checkWaitObservedRun) checkWaitObservedRun
 	if held.AppID == 0 {
 		held.AppID = incoming.AppID
 	}
-	if incoming.group != "" && (held.group == "" || incoming.groupGeneration > held.groupGeneration) {
+	if incoming.group != "" && (held.group == "" || !keepHeldVerdict && incoming.groupGeneration > held.groupGeneration) {
 		held.group, held.groupGeneration = incoming.group, incoming.groupGeneration
 	}
 	compatible := func(conclusion string) bool {
@@ -399,7 +399,8 @@ func mergeCheckWaitRun(held, incoming checkWaitObservedRun) checkWaitObservedRun
 	if !compatible(held.Conclusion) {
 		held.Conclusion = ""
 	}
-	if incoming.Conclusion != "" && compatible(incoming.Conclusion) && (held.Conclusion == "" || incoming.conclusionGeneration > held.conclusionGeneration) {
+	if incoming.Conclusion != "" && compatible(incoming.Conclusion) &&
+		(held.Conclusion == "" || !keepHeldVerdict && incoming.conclusionGeneration > held.conclusionGeneration) {
 		held.Conclusion, held.conclusionGeneration = incoming.Conclusion, incoming.conclusionGeneration
 	}
 	return held
@@ -407,9 +408,10 @@ func mergeCheckWaitRun(held, incoming checkWaitObservedRun) checkWaitObservedRun
 
 func (latest *checkWaitResult) mergeEvidence(reply *cistore.Summary, preferred, other checkWaitEvidence, otherStatuses []cistore.StatusRef) bool {
 	primary := make(map[string]checkWaitObservedRun, len(reply.CheckRuns))
+	// The accepted attempt set can advance after the listener record's generation resets.
 	for _, runs := range [][]checkWaitObservedRun{preferred.primary, other.primary} {
 		for _, run := range runs {
-			primary[run.Name] = mergeCheckWaitRun(primary[run.Name], run)
+			primary[run.Name] = mergeCheckWaitRun(primary[run.Name], run, true)
 		}
 	}
 	next := checkWaitEvidence{primary: make([]checkWaitObservedRun, 0, len(reply.CheckRuns))}
@@ -433,7 +435,7 @@ func (latest *checkWaitResult) mergeEvidence(reply *cistore.Summary, preferred, 
 				(run.Conclusion == "" && run.group == "skipped") {
 				continue
 			}
-			prior[run.Name] = mergeCheckWaitRun(prior[run.Name], run)
+			prior[run.Name] = mergeCheckWaitRun(prior[run.Name], run, false)
 		}
 	}
 	var concluded []cistore.ConcludedRunRef
@@ -481,11 +483,15 @@ func mergeCheckWaitAppRuns(primary map[string]checkWaitObservedRun, preferred, o
 			if run.AppID == 0 {
 				run.AppID = appOf[run.ID]
 			}
-			if run.AppID == 0 && primary[run.Name].ID != run.ID {
+			selected := primary[run.Name]
+			if selected.ID == run.ID {
+				run = mergeCheckWaitRun(selected, run, true)
+			}
+			if run.AppID == 0 && selected.ID != run.ID {
 				continue
 			}
 			k := key{run.Name, run.AppID}
-			latest[k] = mergeCheckWaitRun(latest[k], run)
+			latest[k] = mergeCheckWaitRun(latest[k], run, false)
 		}
 	}
 	return slices.SortedFunc(maps.Values(latest), func(a, b checkWaitObservedRun) int {
