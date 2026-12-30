@@ -111,6 +111,7 @@ func TestShapeTableRefusesAMissingFieldOrAnUnknownValueByName(t *testing.T) {
 }
 
 func TestAFleetOfSeveralServersOfEveryRoleIsRead(t *testing.T) {
+	t.Parallel()
 	want := []string{"--layout", "all", "--dispatch-replicas", "3", "--dispatch-cpu", "9", "--dispatch-memory", "24Gi", "--sql-proxy-cpu", "3"}
 	args := make([]any, len(want))
 	for i, a := range want {
