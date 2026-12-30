@@ -1,0 +1,14 @@
+# nats-private-projects-written-again-without-its-number: a key is written again as it stood over whatever stands there by now.
+# package: ./envoybus/
+# must fail: TestAKeyWrittenDuringTheComparisonIsNotWrittenAgain
+--- a/packages/envoy/internal/bus/private_projects_writer.go
++++ b/packages/envoy/internal/bus/private_projects_writer.go
+@@ -245,7 +245,7 @@
+ 	if key.at == 0 {
+ 		return p.kv.DeleteWithin(ctx, project, jetstream.LastRevision(deletedAt))
+ 	}
+-	_, err := p.kv.UpdateWithin(ctx, project, key.value, key.at)
++	_, err := p.kv.PutWithin(ctx, project, key.value)
+ 	return err
+ }
+ 
