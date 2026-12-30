@@ -1713,7 +1713,13 @@ impl<'a> Engine<'a> {
             let question = facts.questions.get(note.question);
             if let Some(at) = ways.of(question) {
                 let now = self.world.answer(question);
-                if is_theirs(at) && now.as_ref() != Some(&note.answer) {
+                let alone = self.world.answer_alone(question);
+                let theirs = is_theirs(at.clone());
+                eprintln!(
+                    "DIAG sees_another {unit}: {question:?} theirs {theirs} then {:?} now {now:?} alone {alone:?}",
+                    note.answer
+                );
+                if theirs && now.as_ref() != Some(&note.answer) {
                     let (then, now) = (note.answer.clone(), now.unwrap_or(Answer::Unknown));
                     return Some(Why::Changed {
                         question: question.clone(),

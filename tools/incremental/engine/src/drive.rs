@@ -646,6 +646,7 @@ impl<'a, 'b> Drive<'a, 'b> {
         // asked about in the round below, whenever that one was listed. One that no list names now never counts as settled
         // before a unit was decided, whether it ran in this run or not: what it made can be gone since.
         self.gone = self.engine.take_gone()?;
+        eprintln!("DIAG gone {:?}", self.gone);
         self.named = self.listed_now();
         self.plan = Plan::default();
         self.list(None)?;
@@ -698,6 +699,7 @@ impl<'a, 'b> Drive<'a, 'b> {
                 // what it read can go on changing in this run.
                 let is_again = seen.as_ref().is_some_and(|why| self.engine.may_start_again(&unit.unit, why))
                     && self.held_late.insert(unit.unit.clone());
+                eprintln!("DIAG unit {} late {late:?} seen {seen:?} again {is_again}", unit.unit);
                 if !self.twice.contains(&unit.unit) && (is_otherwise || is_again) {
                     let why = if is_otherwise {
                         "the plug-in, which answers otherwise now than its run saw".to_owned()
@@ -887,6 +889,7 @@ impl<'a, 'b> Drive<'a, 'b> {
 
     fn end(&mut self, unit: &Unit, end: End) -> Result<()> {
         self.count += 1;
+        eprintln!("DIAG end {} at {}: {end:?}", unit.unit, self.count);
         self.did += usize::from(matches!(end, End::Restored(_)));
         self.is_late |= matches!(end, End::Ran(..) | End::Restored(_)) && self.engine.changes_the_load(&unit.unit);
         // Whoever waits for it probably runs now, so what they wait for is decided before the rest.

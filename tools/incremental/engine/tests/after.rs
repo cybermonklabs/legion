@@ -273,6 +273,7 @@ fn made_and_seen<'a>(
     let answer = |_: Option<&str>, asked: &Question| match asked {
         Question::Units(Some(_)) => {
             let keys = listed.borrow_mut().pop().map_or_else(|| scratch.read("keys"), str::to_owned);
+            eprintln!("DIAG plugin lists {keys:?}");
             for key in ["a", "b"].into_iter().filter(|key| !keys.split(' ').any(|one| one == *key)) {
                 let _ = fs::remove_file(scratch.path(&format!("seen/maker@{key}")));
             }
@@ -382,6 +383,7 @@ fn a_unit_that_read_what_a_maker_lists_and_then_removes_in_the_same_run_is_not_k
                 })
             };
             let what = format!("{scene}, after {:?}", reader.after);
+            eprintln!("DIAG ==== {what}");
             let (ends, later) = match result {
                 Ok(both) => both,
                 Err(error) => {

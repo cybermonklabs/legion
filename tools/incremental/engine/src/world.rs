@@ -1025,7 +1025,7 @@ impl World {
     }
 
     /// The answer of now, for which no look that is kept serves, and which leaves none.
-    fn answer_alone(&self, question: &Question) -> Option<Answer> {
+    pub(crate) fn answer_alone(&self, question: &Question) -> Option<Answer> {
         let looks = self.looks.borrow_mut().take();
         let answer = self.answer_now(question);
         *self.looks.borrow_mut() = looks;
