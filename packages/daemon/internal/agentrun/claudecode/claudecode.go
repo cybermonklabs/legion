@@ -80,6 +80,9 @@ func (c *Claude) Skills() (host, directory string) {
 	return "claude", filepath.Join(c.settings.ConfigDir, "skills")
 }
 
+// Capabilities declare nothing beyond ACP's defaults.
+func (c *Claude) Capabilities() acp.ClientCapabilities { return acp.ClientCapabilities{} }
+
 // Command starts the adapter, which starts Claude Code when the conversation opens.
 func (c *Claude) Command() agentrun.Command {
 	env := slices.DeleteFunc(slices.Clone(c.settings.Environment), func(entry string) bool {

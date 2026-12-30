@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "clients.go",
         "edges.go",
+        "insert.go",
         "order.go",
         "prompts.go",
         "runner.go",
@@ -37,6 +38,7 @@ go_test(
         "ended_test.go",
         "export_test.go",
         "failure_test.go",
+        "insert_test.go",
         "kill_test.go",
         "late_test.go",
         "order_test.go",

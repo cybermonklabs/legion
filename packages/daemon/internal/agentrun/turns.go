@@ -68,8 +68,8 @@ func (r *runner) prompt(t *turn) {
 		r.watchForPrompt(t)
 	} else {
 		t.ending = &journal.Ending{Reason: launcherwire.EndReasonStopped}
-		r.notify()
 	}
+	r.notify()
 	r.mu.Unlock()
 	r.sending.Unlock()
 	if !t.sent {
