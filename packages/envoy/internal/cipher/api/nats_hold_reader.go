@@ -15,6 +15,9 @@ import (
 func (s *server) holdReadCaller(w http.ResponseWriter, r *http.Request) (caller, bool) {
 	operator, operatorErr := s.verifyHoldOperator(r)
 	if operatorErr == nil {
+		if s.refuseEndedCaller(w, r, operator) || s.refuseServiceEndedAtHold(w, r, operator) {
+			return caller{}, false
+		}
 		return caller{operator: operator.Account.Address}, true
 	}
 	if r.Method != http.MethodGet || errors.Is(operatorErr, oidc.ErrIssuerUnavailable) {
@@ -39,6 +42,9 @@ func (s *server) holdReadCaller(w http.ResponseWriter, r *http.Request) (caller,
 	}
 	if err != nil {
 		s.refuseHoldCaller(w, "", errNotHoldReader)
+		return caller{}, false
+	}
+	if s.refuseServiceEndedAtHold(w, r, verified) {
 		return caller{}, false
 	}
 	return caller{holdReader: verified.Account.Address}, true

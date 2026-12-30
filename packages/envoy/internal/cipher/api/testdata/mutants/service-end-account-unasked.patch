@@ -1,0 +1,14 @@
+# service-end-account-unasked: the routes of a listed account do not ask whether it has ended.
+# package: ./internal/cipher/api/
+# must fail: TestAnEndedServiceIsRefusedOnEveryRoute
+--- a/packages/envoy/internal/cipher/api/server.go
++++ b/packages/envoy/internal/cipher/api/server.go
+@@ -844,7 +844,7 @@
+ 			writeError(w, http.StatusUnauthorized, "ACCOUNT_TOKEN_INVALID", none.Reason)
+ 			return identity.Caller{}, false
+ 		}
+-		return verified, s.liveIdentityToken(w, err, verified.IssuedAt, verified.Expiry) && !s.refuseServiceEnded(w, r, callerOrigin(verified))
++		return verified, s.liveIdentityToken(w, err, verified.IssuedAt, verified.Expiry)
+ 	}
+ 	writeError(w, http.StatusUnauthorized, "ACCOUNT_TOKEN_INVALID", "the caller's token names no issuer this broker trusts for its API callers")
+ 	return identity.Caller{}, false
