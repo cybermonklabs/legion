@@ -403,7 +403,7 @@ func signInAuth(h func(*approval.Page, http.ResponseWriter, *http.Request, appro
 // not been read or its key set could not be read is no refusal: 503 issuer_unavailable with
 // Retry-After (operatorCaller). Where the broker cuts connections, a token of a pod or an account that the
 // operator has ended is 403 service_ended, and 503 DATABASE_UNAVAILABLE while that cannot be read
-// (refuseEndedCaller). Every route of the class spends its source address's
+// (admitOperator). Every route of the class spends its source address's
 // DefaultAccountLimit bucket first (authenticate), so a flood of forged tokens costs no
 // verification. The handler is given the operator's account, which every row it writes names as
 // its writer.
@@ -423,7 +423,9 @@ func operatorAuth(h func(*server, http.ResponseWriter, *http.Request, string)) r
 // signature of the request. Any other token, a session's own among them, is 403 not_operator, before
 // the address, the query or the body of the request is judged, so its caller learns nothing of them.
 // A token whose check reached no verdict because its issuer could not be read is no refusal: 503
-// issuer_unavailable with Retry-After. Every route of the class spends its source address's
+// issuer_unavailable with Retry-After. Where the broker cuts connections, a token of a pod or an
+// account that the operator has ended is 403 service_ended, and 503 try_again with Retry-After while
+// that cannot be read. Every route of the class spends its source address's
 // DefaultAccountLimit bucket first (authenticate). The handler is given the caller's account, which
 // the change it makes is recorded under, and whether it is the operator.
 func sessionMoveAuth(h func(*server, http.ResponseWriter, *http.Request, pathCaller)) routeHandler {
@@ -951,6 +953,7 @@ func routes() []apiRoute {
 		// signature and shared-floor checks for every admitted caller; only accepted 200 or 404
 		// no_row answers acknowledge version 1. Invalid present versions are 400 bad_request.
 		// Admission runs first. Without the marker, operator reads retain stored-row semantics.
+		// Where the broker cuts connections, an operator's token that is ended is 403 service_ended.
 		// A 404 no_row carries hold_read, which must be false for usable census evidence.
 		{http.MethodGet, "/v1/nats-hold", holdReadAuth((*server).readNATSHold)},
 		// Move the writer hold's row, in one statement with its log row, from the gen the body

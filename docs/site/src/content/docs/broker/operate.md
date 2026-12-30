@@ -439,9 +439,10 @@ A Kubernetes account is refused with `kubernetes_account`: its good pods would s
 one until each has a new token, which takes most of an hour, so end the one pod. While the ends cannot
 be read, every service is refused as `login_database_unread`, but not the operator and not the broker's
 own login that cuts connections. Each login of those two then lasts one minute at most, and the next
-one asks again, so a long command of the operator can lose its connection. The two groups of routes
-answer 503 until the ends can be read. There is no request that lets an ended pod in again. Delete the
-pod, and the one that replaces it has another uid.
+one asks again, so a long command of the operator can lose its connection. Until the ends can be read,
+the routes of the operator answer 503 `DATABASE_UNAVAILABLE`, and those of the move tool 503
+`try_again` with `Retry-After`. There is no request that lets an ended pod in again. Delete the pod,
+and the one that replaces it has another uid.
 
 **What stays, and what a restore must keep.** The ends of pods and accounts stay for ever, in the
 login's own tables. The end of a path is deleted a day after its connections were cut. A restore of the
