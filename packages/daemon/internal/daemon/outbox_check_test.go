@@ -1199,6 +1199,15 @@ func TestResumeRestoresAHeldWakeConsumedWhileParkedBeforeSettlement(t *testing.T
 	pool, records, issue := isolatedOutboxPool(t), record.NewStore(), checkRoot()
 	issue.Phase, issue.Status, issue.DispatchStatus, issue.LastDispatchSeq = phase.Verifying, "backlog", "backlog", 1
 	putOutboxIssue(t, pool, records, issue)
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := records.MarkStoppedBy(ctx, tx, []string{issue.Key}, issue.Key, record.StopActorController); err != nil {
+			return err
+		}
+		_, err := records.HoldStopSeq(ctx, tx, issue.Key, issue.Key, issue.LastDispatchSeq)
+		return err
+	}); err != nil {
+		t.Fatalf("record the controller's park of %s at %d as its stop: %v", issue.Key, issue.LastDispatchSeq, err)
+	}
 	const project = "legion"
 	openTree(t, pool, project, issue.Tree)
 	now := time.Now().UTC().Truncate(time.Microsecond)
@@ -1208,6 +1217,18 @@ func TestResumeRestoresAHeldWakeConsumedWhileParkedBeforeSettlement(t *testing.T
 	clock := func() time.Time { return now }
 	engine := workflow.New(records, workflow.Config{Project: issue.Project, Steps: config.DesignGateRootIssues.Steps(),
 		Clock: clock}, quietLogger(), workflowtest.Core)
+	custody := taskLifecycleFactWrite(func(ctx context.Context, tx pgx.Tx, fact intake.Fact) error {
+		todo, ok := fact.(intake.DispatchIssue)
+		if !ok {
+			return nil
+		}
+		held, err := records.Issue(ctx, tx, todo.Key)
+		if err != nil || held == nil || held.StoppedBy == "" || !workflow.TodoMoveClearsStop(*held, todo) || !held.TodoClearsHold(todo.Seq) {
+			return err
+		}
+		_, err = records.ResumeStopped(ctx, tx, todo.Key)
+		return err
+	})
 	sup, _ := newOutboxSupervisor(t, project, t.TempDir())
 	runner := &outbox{pool: pool, project: project, dispatchProject: issue.Project, records: records, handlers: []intake.Handler{engine}, supervisor: sup,
 		log: quietLogger(), now: clock, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint,
@@ -1233,7 +1254,7 @@ func TestResumeRestoresAHeldWakeConsumedWhileParkedBeforeSettlement(t *testing.T
 	result, err := intake.ApplyFact(ctx, pool, "test", "controller-todo", intake.DispatchIssue{
 		Key: issue.Key, Seq: 2, Type: "issue.updated", Title: issue.Title, Status: "todo", Rank: issue.Rank,
 		DaemonActor: true, Requester: claim.RoleController, StatusMoveSeq: 2,
-	}, engine)
+	}, custody, engine)
 	if err != nil || result.Refusal != nil {
 		t.Fatalf("controller's todo: %+v, %v", result, err)
 	}
@@ -1244,7 +1265,7 @@ func TestResumeRestoresAHeldWakeConsumedWhileParkedBeforeSettlement(t *testing.T
 	result, err = intake.ApplyFact(ctx, pool, "test", "person-resumes", intake.DispatchIssue{
 		Key: issue.Key, Seq: 3, Type: "issue.updated", Title: issue.Title, Status: "todo", Rank: issue.Rank,
 		PersonActor: "operator@example.org", StatusChanged: true, StatusMoveSeq: 3,
-	}, engine)
+	}, custody, engine)
 	if err != nil || result.Refusal != nil {
 		t.Fatalf("person resumes verification: %+v, %v", result, err)
 	}
