@@ -1,0 +1,10 @@
+# nats-mailrules-receipt-prunes-by-others-place: noted ranges follow others_place instead of the mailbox's own handled place.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAReceiptKeepsNotedLossUntilItsPlacePassesTheRange
+--- a/packages/envoy/internal/catchup/mailrules/receipt.go
++++ b/packages/envoy/internal/catchup/mailrules/receipt.go
+@@ -115,3 +115,3 @@
+ 		}
+-		mailbox.NotedLost = pruneNotedLosses(mailbox.NotedLost, mailbox.Place.Seq)
++		mailbox.NotedLost = pruneNotedLosses(mailbox.NotedLost, mailbox.OthersPlace.Seq)
+ 		out.Places = append(out.Places, MailboxPlace{mailbox.Session, *place})

@@ -1,0 +1,12 @@
+# nats-mailrules-equal-base-trusts-log-replacement: the log replacement authenticates an equal base.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAnEqualBaseNamesTheListInForceNotItsLogReplacement
+--- a/packages/envoy/internal/catchup/mailrules/list_base.go
++++ b/packages/envoy/internal/catchup/mailrules/list_base.go
+@@ -115,5 +115,3 @@
+ 		case "present":
+-			if base.LogSeq == number && entry != nil && f.BaseWrite != listWriteName(*entry) {
+-				out.Gap, out.OpenStart, out.BaseLost, out.GapSince = true, true, true, f.Now-259200000
+-			}
++			out.Gap = false
+ 		}

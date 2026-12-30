@@ -1,0 +1,11 @@
+# nats-mailrules-higher-place-is-newer: choose a list by its log number instead of its running count.
+# package: ./internal/catchup/mailrules/
+# must fail: TestTheCopyOfAListIsNeverBehindTheLog/higher_count_below_old_number
+# must fail: TestListRecoveryLossBoundaries/records_lost_once
+--- a/packages/envoy/internal/catchup/mailrules/reconcile.go
++++ b/packages/envoy/internal/catchup/mailrules/reconcile.go
+@@ -31,3 +31,3 @@
+ 		found := *f.Landing
+-		if found.Count > entry.Count {
++		if found.Number > entry.Number {
+ 			entry = found

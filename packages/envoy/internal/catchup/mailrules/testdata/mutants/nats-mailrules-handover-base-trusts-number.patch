@@ -1,0 +1,10 @@
+# nats-mailrules-handover-base-trusts-number: a handover at base counts without matching of_write.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAHandoverAtBaseComparesOfWriteNotOnlyItsNumber
+--- a/packages/envoy/internal/catchup/mailrules/list_base_read.go
++++ b/packages/envoy/internal/catchup/mailrules/list_base_read.go
+@@ -27,3 +27,3 @@
+-		if read.SessionMatches && entry.LogID == logID && entry.Number == base.LogSeq && listWriteName(*entry) == write {
++		if read.SessionMatches && entry.LogID == logID && entry.Number == base.LogSeq && (entry.Kind == "handover" || listWriteName(*entry) == write) {
+ 			return "present"
+ 		}

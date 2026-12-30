@@ -1,0 +1,10 @@
+# nats-mailrules-restore-asks-every-base: a restore demands the whole list despite survivor proof.
+# package: ./internal/catchup/mailrules/
+# must fail: TestReconciliationKeepsSurvivorProofBeforeEvery
+--- a/packages/envoy/internal/catchup/mailrules/reconcile.go
++++ b/packages/envoy/internal/catchup/mailrules/reconcile.go
+@@ -271,3 +271,3 @@
+-		if f.Base == nil || f.Base.LogID != f.LogID || f.Base.LogSeq == 0 || !listCounts(selected) || base.Status == "no_list" {
++		if true {
+ 			out.Status = "no_list"
+ 		} else {

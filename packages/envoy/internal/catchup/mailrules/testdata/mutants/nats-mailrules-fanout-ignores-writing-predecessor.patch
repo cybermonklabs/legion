@@ -1,0 +1,10 @@
+# nats-mailrules-fanout-ignores-writing-predecessor: the renewal above a late sending hides the lost list.
+# package: ./internal/catchup/mailrules/
+# must fail: TestALateSendingKeepsThePredecessorItWasBuiltOn
+--- a/packages/envoy/internal/catchup/mailrules/list_write.go
++++ b/packages/envoy/internal/catchup/mailrules/list_write.go
+@@ -132,3 +132,3 @@
+ func ListPredecessorLost(rowLogID, rowID string, next ListEntry) bool {
+-	return rowLogID == next.LogID && rowID != "" && rowID != next.WriteID && rowID != next.BeforeID
++	return false
+ }

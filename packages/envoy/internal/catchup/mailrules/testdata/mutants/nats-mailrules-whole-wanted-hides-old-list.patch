@@ -1,0 +1,11 @@
+# nats-mailrules-whole-wanted-hides-old-list: an unanswered whole-list request hides the older topics still in force.
+# package: ./internal/catchup/mailrules/
+# must fail: TestWholeWantedNamesTheHeartbeatListAndRenewsTheOlderOne
+--- a/packages/envoy/internal/catchup/mailrules/list.go
++++ b/packages/envoy/internal/catchup/mailrules/list.go
+@@ -260,4 +260,4 @@
+ func HeartbeatListSequence(list *List, wanted *WholeWanted) *uint64 {
+-	if list == nil {
++	if list == nil || wanted != nil {
+ 		return nil
+ 	}

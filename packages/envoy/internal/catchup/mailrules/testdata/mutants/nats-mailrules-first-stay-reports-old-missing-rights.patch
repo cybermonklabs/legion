@@ -1,0 +1,10 @@
+# nats-mailrules-first-stay-reports-old-missing-rights: no_list reports the previous stay's missing rights.
+# package: ./internal/catchup/mailrules/
+# must fail: TestNoListBeforeTheFirstListOfAStayHasNoMissingRights/move_end
+--- a/packages/envoy/internal/catchup/mailrules/list.go
++++ b/packages/envoy/internal/catchup/mailrules/list.go
+@@ -129,3 +129,3 @@
+-			return ListDecision{Status: "no_list", Lacks: Lacks(f.Rights, current, r.Base, f.FirstAfterMove), CameBy: cameBy}
++			return ListDecision{Status: "no_list", Lacks: Lacks(f.Rights, current, r.Base, false), CameBy: cameBy}
+ 		}
+ 		current = nil

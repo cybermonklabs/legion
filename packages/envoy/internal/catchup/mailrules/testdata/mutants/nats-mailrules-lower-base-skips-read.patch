@@ -1,0 +1,11 @@
+# nats-mailrules-lower-base-skips-read: a lower base bypasses its loss read.
+# package: ./internal/catchup/mailrules/
+# must fail: TestTheSameFollowAfterALossIsToldEvenWithoutATopicDifference/higher_number
+# must fail: TestTwoProgramsLearnTheListAfterBothStoresLoseIt
+--- a/packages/envoy/internal/catchup/mailrules/list_base.go
++++ b/packages/envoy/internal/catchup/mailrules/list_base.go
+@@ -107,3 +107,3 @@
+-	if base != nil && (base.LogSeq < number || base.LogSeq == number && entry != nil && f.BaseWrite != listWriteName(*entry)) {
++	if false {
+ 		switch status := readListBase(f.LogID, *base, f.BaseWrite, f.AtBase); status {
+ 		case "read_base", "unavailable":

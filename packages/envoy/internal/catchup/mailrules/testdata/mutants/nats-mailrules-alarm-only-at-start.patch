@@ -1,0 +1,18 @@
+# nats-mailrules-alarm-only-at-start: an ordinary call hides its implausible base.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAnImplausibleBaseRaisesAnAlarmWithoutAStart/ordinary/classification
+# must fail: TestAnImplausibleBaseRaisesAnAlarmWithoutAStart/ordinary/reconciliation
+--- a/packages/envoy/internal/catchup/mailrules/list_base.go
++++ b/packages/envoy/internal/catchup/mailrules/list_base.go
+@@ -58,3 +58,3 @@
+ 	out.BaseWrite = f.BaseWrite
+-	out.NumberTooHigh = tooHigh
++	out.NumberTooHigh = tooHigh && f.Start
+ 	out.BaseLost = out.BaseLost || lost
+--- a/packages/envoy/internal/catchup/mailrules/reconcile.go
++++ b/packages/envoy/internal/catchup/mailrules/reconcile.go
+@@ -142,3 +142,3 @@
+ 	out.Base = base
+-	out.NumberTooHigh = tooHigh
++	out.NumberTooHigh = tooHigh && f.Start
+ 	out.BaseWrite = f.BaseWrite

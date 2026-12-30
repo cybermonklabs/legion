@@ -1,0 +1,10 @@
+# nats-mailrules-record-restore-every-hides-gap: every hides the gap for a new records identity.
+# package: ./internal/catchup/mailrules/
+# must fail: TestANewRecordsIdentityNotesAGapEvenWhenEveryAnswersNoList
+--- a/packages/envoy/internal/catchup/mailrules/reconcile.go
++++ b/packages/envoy/internal/catchup/mailrules/reconcile.go
+@@ -280,3 +280,3 @@
+-		out.Gap = out.Gap || !f.RecordsCurrent || (f.RecordLogID != f.LogID && f.WholeWanted != nil && f.WholeWanted.Above.LogID != "" && f.WholeWanted.Above.LogID != f.LogID)
++		out.Gap = out.Gap || (f.RecordLogID != f.LogID && f.WholeWanted != nil && f.WholeWanted.Above.LogID != "" && f.WholeWanted.Above.LogID != f.LogID)
+ 		return out
+ 	}

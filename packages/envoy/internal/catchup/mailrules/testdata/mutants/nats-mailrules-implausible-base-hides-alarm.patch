@@ -1,0 +1,10 @@
+# nats-mailrules-implausible-base-hides-alarm: a discarded start base raises no alarm.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAnImplausibleListBaseCountsAsNullWithoutHoldingTheLog
+--- a/packages/envoy/internal/catchup/mailrules/list_base.go
++++ b/packages/envoy/internal/catchup/mailrules/list_base.go
+@@ -58,3 +58,3 @@
+ 	out.BaseWrite = f.BaseWrite
+-	out.NumberTooHigh = tooHigh
++	out.NumberTooHigh = tooHigh && !f.Start
+ 	out.BaseLost = out.BaseLost || lost
