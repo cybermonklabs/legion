@@ -1264,6 +1264,35 @@ func (w *terminateWatch) Write(b []byte) (int, error) {
 	return n, err
 }
 
+func TestAnEndedContextGivesBackTheConnectionItWaitedFor(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	ctx, leave := context.WithCancel(context.Background())
+	defer leave()
+	var leaving atomic.Bool
+	pool := abortPool(t, database, func(config *pgxpool.Config) {
+		config.MaxConns = 1
+		config.ShouldPing = func(context.Context, pgxpool.ShouldPingParams) bool {
+			if leaving.Load() {
+				leave()
+			}
+			return false
+		}
+	})
+	backend := backendRunning(t, pool.pool)
+	before := pool.pool.Stat().NewConnsCount()
+	leaving.Store(true)
+	if _, err := pool.Begin(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("a begin whose context ended once the pool had its connection answered %v, want the context's error", err)
+	}
+	if next := backendRunning(t, pool.pool); next != backend {
+		t.Errorf("the next statement ran on backend %d, want %d, the connection the ended begin never used", next, backend)
+	}
+	if after := pool.pool.Stat().NewConnsCount(); after != before {
+		t.Errorf("the pool dialed %d connections after the ended begin, want none", after-before)
+	}
+}
+
 // TestAConnectionThatMetTheAbortBoundIsNotHandedOut: pgx drops the timeout of a read that its
 // background reader began past a statement's whole answer, so the statement ends well and its
 // connection goes back to the pool with its deadline in the past. The next request takes another.

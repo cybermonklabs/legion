@@ -75,6 +75,11 @@ import (
 // destroys it rather than park it for a ping at a later acquire, and no failed write makes pgconn
 // send a second CancelRequest.
 //
+// A pool that serves requests also asks, once it has a connection for a caller, whether that caller's
+// context has ended meanwhile, and then takes the connection back and answers the context's error:
+// pgx closes a connection whose BEGIN meets an ended context, though it sent nothing. A context that
+// ends between that question and pgx's own still costs the connection.
+//
 // On a pool that serves requests it also bounds the close of a prepared statement's name whose
 // Describe failed. PostgreSQL keeps the name that the Parse made, and pgx closes it only at the
 // connection's next Prepare, so a batch of the same text fails with SQLSTATE 42P05 and a later
@@ -96,7 +101,10 @@ func cancelOnRequestAbort(config *pgxpool.Config) {
 	config.ConnConfig.OnPgError = noteCancelAcknowledged(config.ConnConfig.OnPgError)
 	config.ConnConfig.DialFunc = dialAbortable(config.ConnConfig.DialFunc)
 	config.ShouldPing = shouldPing
+	config.PrepareConn = keepFromEnded
 }
+
+func keepFromEnded(ctx context.Context, _ *pgx.Conn) (bool, error) { return true, ctx.Err() }
 
 func shouldPing(_ context.Context, params pgxpool.ShouldPingParams) bool {
 	abort, ok := params.Conn.PgConn().CustomData()[requestAbortKey].(*requestAbort)
