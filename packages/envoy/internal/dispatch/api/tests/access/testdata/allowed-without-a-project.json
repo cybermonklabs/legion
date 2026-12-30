@@ -1,0 +1,2334 @@
+{
+	"DELETE /api/v1/artifacts/{id}": {
+		"account": "",
+		"person": ""
+	},
+	"DELETE /api/v1/artifacts/{id}/subscribers/{session_id}": {
+		"account": "",
+		"person": ""
+	},
+	"DELETE /api/v1/asks/{id}/followers/{session_id}": {
+		"account": "",
+		"person": ""
+	},
+	"DELETE /api/v1/comments/{id}": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"DELETE /api/v1/comments/{id}/followers/{session_id}": {
+		"account": "",
+		"person": ""
+	},
+	"DELETE /api/v1/issues/{key}/claim": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"DELETE /api/v1/issues/{key}/subscribers/{session_id}": {
+		"account": "",
+		"person": ""
+	},
+	"DELETE /api/v1/me/agent-tokens/{id}": {
+		"account": "",
+		"person": ""
+	},
+	"DELETE /api/v1/me/asks/{id}/snooze": {
+		"account": "",
+		"person": ""
+	},
+	"DELETE /api/v1/me/github-account": {
+		"account": "",
+		"person": ""
+	},
+	"DELETE /api/v1/me/push-subscriptions/{id}": {
+		"account": "",
+		"person": ""
+	},
+	"DELETE /api/v1/messages/{id}": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"DELETE /api/v1/priorities/{id}": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"DELETE /api/v1/projects/{key}/access/persons/{email}": {
+		"account": "",
+		"person": ""
+	},
+	"DELETE /api/v1/projects/{key}/architecture-sources/{owner}/{repo}": {
+		"account": "",
+		"person": ""
+	},
+	"DELETE /api/v1/projects/{key}/legion/daemon": {
+		"account": "",
+		"person": ""
+	},
+	"DELETE /api/v1/projects/{key}/proven-sessions": {
+		"account": "",
+		"person": ""
+	},
+	"DELETE /api/v1/projects/{key}/spec-sources/{owner}/{repo}": {
+		"account": "",
+		"person": ""
+	},
+	"DELETE /api/v1/settings/new-issue": {
+		"account": "",
+		"person": ""
+	},
+	"DELETE /api/v2/artifacts/{id}": {
+		"account": "",
+		"person": ""
+	},
+	"DELETE /api/v2/artifacts/{id}/subscribers/{session_id}": {
+		"account": "",
+		"person": ""
+	},
+	"DELETE /api/v2/asks/{id}/followers/{session_id}": {
+		"account": "",
+		"person": ""
+	},
+	"DELETE /api/v2/comments/{id}": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"DELETE /api/v2/credential-grants/{id}": {
+		"account": "",
+		"person": ""
+	},
+	"DELETE /api/v2/issues/{key}/claim": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"DELETE /api/v2/issues/{key}/runs/{run}/launches/{number}": {
+		"account": "",
+		"person": ""
+	},
+	"DELETE /api/v2/issues/{key}/subscribers/{session_id}": {
+		"account": "",
+		"person": ""
+	},
+	"DELETE /api/v2/machine-logins/{id}": {
+		"account": "",
+		"person": ""
+	},
+	"DELETE /api/v2/me/agent-tokens/{id}": {
+		"account": "",
+		"person": ""
+	},
+	"DELETE /api/v2/me/github-account": {
+		"account": "",
+		"person": ""
+	},
+	"DELETE /api/v2/me/push-subscriptions/{id}": {
+		"account": "",
+		"person": ""
+	},
+	"DELETE /api/v2/me/signins/{id}": {
+		"account": "",
+		"person": ""
+	},
+	"DELETE /api/v2/messages/{id}": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"DELETE /api/v2/priorities/{id}": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"DELETE /api/v2/projects/{key}/access/persons/{email}": {
+		"account": "",
+		"person": ""
+	},
+	"DELETE /api/v2/projects/{key}/architecture-sources/{owner}/{repo}": {
+		"account": "",
+		"person": ""
+	},
+	"DELETE /api/v2/projects/{key}/legion/daemon": {
+		"account": "",
+		"person": ""
+	},
+	"DELETE /api/v2/settings/new-issue": {
+		"account": "",
+		"person": ""
+	},
+	"GET /api/v1": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v1/access/person": {
+		"account": "",
+		"person": ""
+	},
+	"GET /api/v1/agents": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v1/agents/known": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v1/agents/pods": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v1/agents/states": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v1/agents/{session_id}/answers": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v1/agents/{session_id}/artifacts": {
+		"account": "",
+		"person": ""
+	},
+	"GET /api/v1/agents/{session_id}/artifacts/{slug}": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v1/agents/{session_id}/artifacts/{slug}/versions/{number}": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v1/agents/{session_id}/messages": {
+		"account": "",
+		"person": ""
+	},
+	"GET /api/v1/agents/{session_id}/stream/history": {
+		"account": "",
+		"person": ""
+	},
+	"GET /api/v1/artifacts/{id}": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v1/artifacts/{id}/asks": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v1/artifacts/{id}/blocks": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v1/artifacts/{id}/blocks/{block_id}": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v1/artifacts/{id}/changes": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v1/artifacts/{id}/comments": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v1/artifacts/{id}/events": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v1/artifacts/{id}/references": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v1/artifacts/{id}/reviews": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v1/artifacts/{id}/spec-form": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v1/artifacts/{id}/subscribers": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v1/artifacts/{id}/text": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v1/artifacts/{id}/versions/{number}": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v1/asks/open": {
+		"account": "BRK, VEILED, KEPT, SECRET, nothing",
+		"person": "BRK, VEILED, KEPT, SECRET, nothing"
+	},
+	"GET /api/v1/asks/{id}": {
+		"account": "BRK, VEILED, KEPT, SECRET, nothing",
+		"person": "BRK, VEILED, KEPT, SECRET, nothing"
+	},
+	"GET /api/v1/asks/{id}/followers": {
+		"account": "BRK, VEILED, KEPT, SECRET, nothing",
+		"person": "BRK, VEILED, KEPT, SECRET, nothing"
+	},
+	"GET /api/v1/asks/{id}/rewrites/stream": {
+		"account": "BRK, VEILED, KEPT, SECRET, nothing",
+		"person": "BRK, VEILED, KEPT, SECRET, nothing"
+	},
+	"GET /api/v1/block-links": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v1/broadcasts": {
+		"account": "",
+		"person": ""
+	},
+	"GET /api/v1/broadcasts/{id}": {
+		"account": "",
+		"person": ""
+	},
+	"GET /api/v1/ci-reconcile/passes": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v1/ci-verification": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v1/comments/{id}": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v1/comments/{id}/blocks": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v1/comments/{id}/followers": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v1/comments/{id}/history": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v1/covered-repositories": {
+		"account": "no object",
+		"person": ""
+	},
+	"GET /api/v1/credential-grants": {
+		"account": "",
+		"person": ""
+	},
+	"GET /api/v1/credential-requests": {
+		"account": "",
+		"person": ""
+	},
+	"GET /api/v1/credentials/capabilities": {
+		"account": "",
+		"person": ""
+	},
+	"GET /api/v1/dashboard/builds": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v1/definitions/{id}": {
+		"account": "",
+		"person": ""
+	},
+	"GET /api/v1/definitions/{id}/stream": {
+		"account": "",
+		"person": ""
+	},
+	"GET /api/v1/deploys": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v1/events/log": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v1/github/app-installation/{owner}/{repo}": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v1/going/capability": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v1/going/catalogue": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v1/handoffs/{id}": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v1/inbox": {
+		"account": "",
+		"person": ""
+	},
+	"GET /api/v1/issues": {
+		"account": "BRK, VEILED, KEPT, SECRET, nothing",
+		"person": "BRK, VEILED, KEPT, SECRET, nothing"
+	},
+	"GET /api/v1/issues/resolve": {
+		"account": "BRK, VEILED, KEPT, SECRET, nothing",
+		"person": "BRK, VEILED, KEPT, SECRET, nothing"
+	},
+	"GET /api/v1/issues/{key}": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v1/issues/{key}/artifacts": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v1/issues/{key}/artifacts/{slug}": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v1/issues/{key}/artifacts/{slug}/blocks": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v1/issues/{key}/artifacts/{slug}/text": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v1/issues/{key}/artifacts/{slug}/versions/{number}": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v1/issues/{key}/asks": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v1/issues/{key}/attestations": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v1/issues/{key}/collaborators": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v1/issues/{key}/comments": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v1/issues/{key}/constraints": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v1/issues/{key}/coverage": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v1/issues/{key}/decisions": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v1/issues/{key}/events": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v1/issues/{key}/handoffs": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v1/issues/{key}/handoffs/bodies": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v1/issues/{key}/handoffs/{phase}/latest": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v1/issues/{key}/legion": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v1/issues/{key}/map": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v1/issues/{key}/messages": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v1/issues/{key}/messages/{id}": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v1/issues/{key}/proposed": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v1/issues/{key}/references": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v1/issues/{key}/results": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v1/issues/{key}/role-holders": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v1/issues/{key}/steps": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v1/issues/{key}/subscribers": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v1/issues/{key}/summary": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v1/lenses": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v1/limits": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v1/machine-logins": {
+		"account": "",
+		"person": ""
+	},
+	"GET /api/v1/me/agent-tokens": {
+		"account": "",
+		"person": ""
+	},
+	"GET /api/v1/me/agents/state": {
+		"account": "",
+		"person": ""
+	},
+	"GET /api/v1/me/agreements": {
+		"account": "",
+		"person": ""
+	},
+	"GET /api/v1/me/answers": {
+		"account": "",
+		"person": ""
+	},
+	"GET /api/v1/me/asks/by-session": {
+		"account": "",
+		"person": ""
+	},
+	"GET /api/v1/me/asks/waiting-count": {
+		"account": "",
+		"person": ""
+	},
+	"GET /api/v1/me/definitions": {
+		"account": "",
+		"person": ""
+	},
+	"GET /api/v1/me/documents/{id}/read": {
+		"account": "",
+		"person": ""
+	},
+	"GET /api/v1/me/github-account": {
+		"account": "",
+		"person": ""
+	},
+	"GET /api/v1/me/push": {
+		"account": "",
+		"person": ""
+	},
+	"GET /api/v1/me/replies": {
+		"account": "",
+		"person": ""
+	},
+	"GET /api/v1/me/reviews": {
+		"account": "",
+		"person": ""
+	},
+	"GET /api/v1/me/state": {
+		"account": "",
+		"person": ""
+	},
+	"GET /api/v1/members": {
+		"account": "",
+		"person": ""
+	},
+	"GET /api/v1/merge-window/repos/{owner}/{name}/tail": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v1/messages/{id}": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v1/messages/{id}/blocks": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v1/messages/{id}/history": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v1/near-copy-checks": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v1/near-copy-checks/{id}": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v1/people": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v1/people/{login}/nodes": {
+		"account": "",
+		"person": ""
+	},
+	"GET /api/v1/priorities": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v1/priorities/{id}/history": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v1/projects": {
+		"account": "BRK, VEILED, KEPT, SECRET, nothing",
+		"person": "BRK, VEILED, KEPT, SECRET, nothing"
+	},
+	"GET /api/v1/projects/{key}/access": {
+		"account": "",
+		"person": ""
+	},
+	"GET /api/v1/projects/{key}/architecture": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v1/projects/{key}/architecture-source": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v1/projects/{key}/architecture-sources": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v1/projects/{key}/artifacts": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v1/projects/{key}/artifacts/{slug}": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v1/projects/{key}/artifacts/{slug}/blocks": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v1/projects/{key}/artifacts/{slug}/summary": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v1/projects/{key}/artifacts/{slug}/text": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v1/projects/{key}/artifacts/{slug}/versions/{number}": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v1/projects/{key}/asks/waiting-count": {
+		"account": "",
+		"person": ""
+	},
+	"GET /api/v1/projects/{key}/controller": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v1/projects/{key}/legion/board": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v1/projects/{key}/legion/daemon": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v1/projects/{key}/legion/fence": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v1/projects/{key}/legion/observations": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v1/projects/{key}/membership": {
+		"account": "",
+		"person": ""
+	},
+	"GET /api/v1/projects/{key}/plans": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v1/projects/{key}/privacy-state": {
+		"account": "",
+		"person": ""
+	},
+	"GET /api/v1/projects/{key}/related": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v1/projects/{key}/results": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v1/projects/{key}/spec-sources": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v1/reference-reads": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v1/reference-targets": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v1/references": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v1/references/questions": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v1/related-checks": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v1/repositories/{owner}/{repo}/snippet": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v1/request-keys/{key}/received": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v1/schema/blocks": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v1/search": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v1/search-records": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v1/search/coverage": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v1/search/results": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v1/server-processes": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v1/settings/architecture-sources": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v1/settings/delivery": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v1/settings/new-issue": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v1/settings/project-default-assignees": {
+		"account": "",
+		"person": ""
+	},
+	"GET /api/v1/signins": {
+		"account": "",
+		"person": ""
+	},
+	"GET /api/v1/users": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v1/whoami": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v1/words": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v2": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v2/access/person": {
+		"account": "",
+		"person": ""
+	},
+	"GET /api/v2/access/projects/{key}/repositories": {
+		"account": "",
+		"person": ""
+	},
+	"GET /api/v2/agents": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v2/agents/pods": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v2/agents/states": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v2/agents/{session_id}/answers": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v2/agents/{session_id}/artifacts": {
+		"account": "",
+		"person": ""
+	},
+	"GET /api/v2/agents/{session_id}/messages": {
+		"account": "",
+		"person": ""
+	},
+	"GET /api/v2/agents/{session_id}/stream/history": {
+		"account": "",
+		"person": ""
+	},
+	"GET /api/v2/agents/{session_id}/unsubscribe-requests": {
+		"account": "",
+		"person": ""
+	},
+	"GET /api/v2/artifacts/{id}": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v2/artifacts/{id}/asks": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v2/artifacts/{id}/blocks/{block_id}": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v2/artifacts/{id}/changes": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v2/artifacts/{id}/comments": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v2/artifacts/{id}/events": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v2/artifacts/{id}/references": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v2/artifacts/{id}/reviews": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v2/artifacts/{id}/subscribers": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v2/artifacts/{id}/versions": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v2/artifacts/{id}/versions/{number}": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v2/asks": {
+		"account": "BRK, VEILED, KEPT, SECRET, nothing",
+		"person": "BRK, VEILED, KEPT, SECRET, nothing"
+	},
+	"GET /api/v2/asks/{id}": {
+		"account": "BRK, VEILED, KEPT, SECRET, nothing",
+		"person": "BRK, VEILED, KEPT, SECRET, nothing"
+	},
+	"GET /api/v2/asks/{id}/rewrites/stream": {
+		"account": "BRK, VEILED, KEPT, SECRET, nothing",
+		"person": "BRK, VEILED, KEPT, SECRET, nothing"
+	},
+	"GET /api/v2/block-links": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v2/block-schema": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v2/broadcasts": {
+		"account": "",
+		"person": ""
+	},
+	"GET /api/v2/broadcasts/{id}": {
+		"account": "",
+		"person": ""
+	},
+	"GET /api/v2/ci-reconcile-passes": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v2/ci-verification": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v2/comments/{id}": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v2/comments/{id}/body": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v2/comments/{id}/corrections": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v2/comments/{id}/followers": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v2/covered-repositories": {
+		"account": "no object",
+		"person": ""
+	},
+	"GET /api/v2/credential-grants": {
+		"account": "",
+		"person": ""
+	},
+	"GET /api/v2/credential-requests": {
+		"account": "",
+		"person": ""
+	},
+	"GET /api/v2/dashboard-builds": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v2/definitions/{id}": {
+		"account": "",
+		"person": ""
+	},
+	"GET /api/v2/definitions/{id}/stream": {
+		"account": "",
+		"person": ""
+	},
+	"GET /api/v2/deploys": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v2/design-gate-changes": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v2/events": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v2/events/pages": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v2/going-actions": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v2/going-requests/{id}/stream": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v2/going-runs/{id}": {
+		"account": "",
+		"person": ""
+	},
+	"GET /api/v2/going-runs/{id}/events": {
+		"account": "",
+		"person": ""
+	},
+	"GET /api/v2/going-runs/{id}/plan": {
+		"account": "",
+		"person": ""
+	},
+	"GET /api/v2/handoffs/{id}": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v2/issues": {
+		"account": "BRK, VEILED, KEPT, SECRET, nothing",
+		"person": "BRK, VEILED, KEPT, SECRET, nothing"
+	},
+	"GET /api/v2/issues/{key}": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v2/issues/{key}/artifacts": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v2/issues/{key}/asks": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v2/issues/{key}/attestations": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v2/issues/{key}/checks": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v2/issues/{key}/close": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v2/issues/{key}/collaborators": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v2/issues/{key}/comments": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v2/issues/{key}/coverage": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v2/issues/{key}/decisions": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v2/issues/{key}/events": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v2/issues/{key}/handoffs": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v2/issues/{key}/map": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v2/issues/{key}/messages": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v2/issues/{key}/pull-requests": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v2/issues/{key}/references": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v2/issues/{key}/role-holder-session-set": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v2/issues/{key}/role-holder-set": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v2/issues/{key}/runs/{run}/launches/{number}": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v2/issues/{key}/runs/{run}/report": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v2/issues/{key}/runs/{run}/reports/{receipt}": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v2/issues/{key}/step-tasks": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v2/issues/{key}/steps": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v2/issues/{key}/subscribers": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v2/issues/{key}/tree": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v2/issues/{key}/workflow": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v2/known-sessions": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v2/legion/admission-blocks": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v2/lens-kinds": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v2/lenses": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v2/limit-set": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v2/machine-logins": {
+		"account": "",
+		"person": ""
+	},
+	"GET /api/v2/me": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v2/me/agent-tokens": {
+		"account": "",
+		"person": ""
+	},
+	"GET /api/v2/me/answers": {
+		"account": "",
+		"person": ""
+	},
+	"GET /api/v2/me/asks/by-session": {
+		"account": "",
+		"person": ""
+	},
+	"GET /api/v2/me/asks/waiting-count": {
+		"account": "",
+		"person": ""
+	},
+	"GET /api/v2/me/definitions": {
+		"account": "",
+		"person": ""
+	},
+	"GET /api/v2/me/github-account": {
+		"account": "",
+		"person": ""
+	},
+	"GET /api/v2/me/inbox": {
+		"account": "",
+		"person": ""
+	},
+	"GET /api/v2/me/invocations/{id}": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v2/me/marks": {
+		"account": "",
+		"person": ""
+	},
+	"GET /api/v2/me/marks/{kind}/{id}": {
+		"account": "",
+		"person": ""
+	},
+	"GET /api/v2/me/push": {
+		"account": "",
+		"person": ""
+	},
+	"GET /api/v2/me/signins": {
+		"account": "",
+		"person": ""
+	},
+	"GET /api/v2/me/threads": {
+		"account": "",
+		"person": ""
+	},
+	"GET /api/v2/members": {
+		"account": "",
+		"person": ""
+	},
+	"GET /api/v2/merge-bot/groups": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v2/merge-bot/journal": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v2/merge-bot/shadow": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v2/merge-bot/staging": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v2/merge-bot/tree-checks": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v2/merge-window/decisions": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v2/merge-window/labels": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v2/messages/{id}": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v2/messages/{id}/corrections": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v2/near-copy-checks/{id}": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v2/nodes": {
+		"account": "",
+		"person": ""
+	},
+	"GET /api/v2/openapi": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v2/priorities": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v2/priorities/{id}/acts": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v2/projects": {
+		"account": "BRK, VEILED, KEPT, SECRET, nothing",
+		"person": "BRK, VEILED, KEPT, SECRET, nothing"
+	},
+	"GET /api/v2/projects/{key}/access": {
+		"account": "",
+		"person": ""
+	},
+	"GET /api/v2/projects/{key}/architecture": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v2/projects/{key}/architecture-sources": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v2/projects/{key}/artifacts": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v2/projects/{key}/asks/waiting-count": {
+		"account": "",
+		"person": ""
+	},
+	"GET /api/v2/projects/{key}/controller": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v2/projects/{key}/exclusion-roster": {
+		"account": "",
+		"person": ""
+	},
+	"GET /api/v2/projects/{key}/issues": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v2/projects/{key}/labels": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v2/projects/{key}/legion/board": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v2/projects/{key}/legion/daemon": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v2/projects/{key}/legion/fence": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v2/projects/{key}/legion/observations": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v2/projects/{key}/membership": {
+		"account": "",
+		"person": ""
+	},
+	"GET /api/v2/projects/{key}/near-copy-checks": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v2/projects/{key}/outside-task-grants": {
+		"account": "",
+		"person": ""
+	},
+	"GET /api/v2/projects/{key}/plans": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v2/projects/{key}/privacy-state": {
+		"account": "",
+		"person": ""
+	},
+	"GET /api/v2/projects/{key}/rank-order": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"GET /api/v2/reference-reads": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v2/reference-targets": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v2/references": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v2/related-check-stats": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v2/repositories/{owner}/{repo}/app-installation": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v2/repositories/{owner}/{repo}/forward-merge": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v2/repositories/{owner}/{repo}/snippet": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v2/request-keys/{key}/received": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v2/search-coverage": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v2/search-records": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v2/search-results": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v2/server-processes": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v2/settings/credential-broker": {
+		"account": "",
+		"person": ""
+	},
+	"GET /api/v2/settings/delivery": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v2/settings/new-issue": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v2/settings/text-model": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v2/source-maps/{file}": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v2/users": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v2/words": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"GET /api/v2/workflow-changes": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"PATCH /api/v1/artifacts/{id}": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"PATCH /api/v1/asks/{id}": {
+		"account": "BRK, VEILED, KEPT, SECRET, nothing",
+		"person": "BRK, VEILED, KEPT, SECRET, nothing"
+	},
+	"PATCH /api/v1/comments/{id}": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"PATCH /api/v1/issues/{key}": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"PATCH /api/v1/me/agent-tokens/{id}": {
+		"account": "",
+		"person": ""
+	},
+	"PATCH /api/v1/messages/{id}": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"PATCH /api/v1/priorities/{id}": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"PATCH /api/v2/artifacts/{id}": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"PATCH /api/v2/asks/{id}": {
+		"account": "BRK, VEILED, KEPT, SECRET, nothing",
+		"person": "BRK, VEILED, KEPT, SECRET, nothing"
+	},
+	"PATCH /api/v2/comments/{id}": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"PATCH /api/v2/issues/{key}": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"PATCH /api/v2/me/agent-tokens/{id}": {
+		"account": "",
+		"person": ""
+	},
+	"PATCH /api/v2/me/marks": {
+		"account": "",
+		"person": ""
+	},
+	"PATCH /api/v2/me/marks/{kind}/{id}": {
+		"account": "",
+		"person": ""
+	},
+	"PATCH /api/v2/messages/{id}": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"PATCH /api/v2/priorities/{id}": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"PATCH /api/v2/projects/{key}": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v1/agents/{session_id}/artifacts": {
+		"account": "",
+		"person": ""
+	},
+	"POST /api/v1/agents/{session_id}/interrupts": {
+		"account": "",
+		"person": ""
+	},
+	"POST /api/v1/agents/{session_id}/messages": {
+		"account": "",
+		"person": ""
+	},
+	"POST /api/v1/artifacts/{id}/approval-requests": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v1/artifacts/{id}/asks": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep": {
+		"account": "",
+		"person": ""
+	},
+	"POST /api/v1/artifacts/{id}/comments": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v1/artifacts/{id}/edits": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v1/artifacts/{id}/plan-reviews": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v1/artifacts/{id}/rebuild": {
+		"account": "",
+		"person": ""
+	},
+	"POST /api/v1/artifacts/{id}/restores": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v1/artifacts/{id}/reviews": {
+		"account": "",
+		"person": ""
+	},
+	"POST /api/v1/artifacts/{id}/versions": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v1/artifacts/{id}/versions/{number}/reviews": {
+		"account": "",
+		"person": ""
+	},
+	"POST /api/v1/asks/{id}/answer": {
+		"account": "",
+		"person": ""
+	},
+	"POST /api/v1/asks/{id}/decline": {
+		"account": "",
+		"person": ""
+	},
+	"POST /api/v1/asks/{id}/instructed-rewrites": {
+		"account": "",
+		"person": ""
+	},
+	"POST /api/v1/asks/{id}/resolve": {
+		"account": "BRK, VEILED, KEPT, SECRET, nothing",
+		"person": "BRK, VEILED, KEPT, SECRET, nothing"
+	},
+	"POST /api/v1/asks/{id}/rewrites": {
+		"account": "",
+		"person": ""
+	},
+	"POST /api/v1/broadcasts": {
+		"account": "",
+		"person": ""
+	},
+	"POST /api/v1/comments/{id}/accept": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v1/comments/{id}/deliveries": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v1/comments/{id}/reject": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v1/comments/{id}/reopen": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v1/comments/{id}/reply": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v1/comments/{id}/resolve": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v1/credential-grants/{id}/revoke": {
+		"account": "",
+		"person": ""
+	},
+	"POST /api/v1/credential-requests/machine-lookup": {
+		"account": "",
+		"person": ""
+	},
+	"POST /api/v1/credential-requests/{id}/approve": {
+		"account": "",
+		"person": ""
+	},
+	"POST /api/v1/credential-requests/{id}/deny": {
+		"account": "",
+		"person": ""
+	},
+	"POST /api/v1/credential-requests/{id}/dismiss": {
+		"account": "",
+		"person": ""
+	},
+	"POST /api/v1/definitions": {
+		"account": "",
+		"person": ""
+	},
+	"POST /api/v1/delivery-rank": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"POST /api/v1/deploys": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"POST /api/v1/issues": {
+		"account": "BRK, VEILED, KEPT, SECRET, nothing",
+		"person": "BRK, VEILED, KEPT, SECRET, nothing"
+	},
+	"POST /api/v1/issues/{key}/artifacts": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v1/issues/{key}/artifacts/{slug}/edits": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v1/issues/{key}/artifacts/{slug}/versions": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v1/issues/{key}/asks": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v1/issues/{key}/claim": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v1/issues/{key}/comments": {
+		"account": "BRK, VEILED, KEPT, SECRET, nothing",
+		"person": "BRK, VEILED, KEPT, SECRET, nothing"
+	},
+	"POST /api/v1/issues/{key}/constraints": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v1/issues/{key}/handoffs/{phase}": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v1/issues/{key}/lenses": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v1/issues/{key}/messages": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v1/issues/{key}/nodes/{id}/findings": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v1/issues/{key}/nodes/{id}/pointers": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v1/issues/{key}/nodes/{id}/settle": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v1/issues/{key}/nodes/{id}/state": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v1/issues/{key}/result-carries": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v1/issues/{key}/result-carries/dry-run": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v1/issues/{key}/results": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v1/issues/{key}/results/dry-run": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v1/issues/{key}/risks": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v1/issues/{key}/status-change": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v1/issues/{key}/status-writes": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v1/machine-logins/{id}/revoke": {
+		"account": "",
+		"person": ""
+	},
+	"POST /api/v1/markdown/file-round-trip": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"POST /api/v1/markdown/round-trip": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"POST /api/v1/me/agent-tokens": {
+		"account": "",
+		"person": ""
+	},
+	"POST /api/v1/me/inbox/dismiss": {
+		"account": "",
+		"person": ""
+	},
+	"POST /api/v1/me/inbox/dismiss-by-type": {
+		"account": "",
+		"person": ""
+	},
+	"POST /api/v1/me/inbox/read": {
+		"account": "",
+		"person": ""
+	},
+	"POST /api/v1/me/inbox/read-by-type": {
+		"account": "",
+		"person": ""
+	},
+	"POST /api/v1/me/push-subscriptions": {
+		"account": "",
+		"person": ""
+	},
+	"POST /api/v1/messages/{id}/deliveries": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v1/messages/{id}/deliveries/{attempt}/accept": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v1/messages/{id}/reply": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v1/priorities": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"POST /api/v1/projects": {
+		"account": "BRK, VEILED, KEPT, SECRET, nothing",
+		"person": "BRK, VEILED, KEPT, SECRET, nothing"
+	},
+	"POST /api/v1/projects/{key}/architecture-source/sync": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v1/projects/{key}/architecture-sources/sync": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v1/projects/{key}/artifacts": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v1/projects/{key}/artifacts/{slug}/edits": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v1/projects/{key}/artifacts/{slug}/versions": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v1/projects/{key}/delivery-rank": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v1/projects/{key}/related": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v1/projects/{key}/results": {
+		"account": "",
+		"person": ""
+	},
+	"POST /api/v1/results/{id}/retract": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v1/search-records/{id}/opened-hits": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"POST /api/v1/signins/{id}/revoke": {
+		"account": "",
+		"person": ""
+	},
+	"POST /api/v2/agents/{session_id}/artifacts": {
+		"account": "",
+		"person": ""
+	},
+	"POST /api/v2/agents/{session_id}/interrupts": {
+		"account": "",
+		"person": ""
+	},
+	"POST /api/v2/agents/{session_id}/messages": {
+		"account": "",
+		"person": ""
+	},
+	"POST /api/v2/artifacts/{id}/approval-requests": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v2/artifacts/{id}/asks": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v2/artifacts/{id}/comments": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v2/artifacts/{id}/edits": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v2/artifacts/{id}/plan-reviews": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v2/artifacts/{id}/rebuilds": {
+		"account": "",
+		"person": ""
+	},
+	"POST /api/v2/artifacts/{id}/restores": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v2/artifacts/{id}/reviews": {
+		"account": "",
+		"person": ""
+	},
+	"POST /api/v2/artifacts/{id}/versions": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v2/asks/{id}/instructed-rewrites": {
+		"account": "",
+		"person": ""
+	},
+	"POST /api/v2/asks/{id}/rewrites": {
+		"account": "",
+		"person": ""
+	},
+	"POST /api/v2/broadcasts": {
+		"account": "",
+		"person": ""
+	},
+	"POST /api/v2/comments/{id}/deliveries": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v2/comments/{id}/replies": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v2/definitions": {
+		"account": "",
+		"person": ""
+	},
+	"POST /api/v2/delivery-rank": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"POST /api/v2/deploys": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"POST /api/v2/going-requests": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"POST /api/v2/going-runs": {
+		"account": "",
+		"person": ""
+	},
+	"POST /api/v2/issues": {
+		"account": "BRK, VEILED, KEPT, SECRET, nothing",
+		"person": "BRK, VEILED, KEPT, SECRET, nothing"
+	},
+	"POST /api/v2/issues/{key}/artifacts": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v2/issues/{key}/asks": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v2/issues/{key}/close": {
+		"account": "",
+		"person": ""
+	},
+	"POST /api/v2/issues/{key}/comments": {
+		"account": "BRK, VEILED, KEPT, SECRET, nothing",
+		"person": "BRK, VEILED, KEPT, SECRET, nothing"
+	},
+	"POST /api/v2/issues/{key}/handoffs": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v2/issues/{key}/lenses": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v2/issues/{key}/messages": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v2/issues/{key}/node-operations": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v2/issues/{key}/notice-comments": {
+		"account": "",
+		"person": ""
+	},
+	"POST /api/v2/issues/{key}/parent-approvals": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v2/issues/{key}/result-carries": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v2/issues/{key}/result-carries/dry-run": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v2/issues/{key}/results": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v2/issues/{key}/results/dry-run": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v2/issues/{key}/runs/{run}/launches/{number}/task-text": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v2/issues/{key}/status-writes": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v2/issues/{key}/tasks/{task}/release/close": {
+		"account": "",
+		"person": ""
+	},
+	"POST /api/v2/issues/{key}/tasks/{task}/release/open": {
+		"account": "",
+		"person": ""
+	},
+	"POST /api/v2/issues/{key}/tasks/{task}/take": {
+		"account": "",
+		"person": ""
+	},
+	"POST /api/v2/issues/{key}/workflow/prepared-pull-check": {
+		"account": "",
+		"person": ""
+	},
+	"POST /api/v2/machine-login-lookups": {
+		"account": "",
+		"person": ""
+	},
+	"POST /api/v2/markdown-file-round-trips": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"POST /api/v2/markdown-round-trips": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"POST /api/v2/me/agent-tokens": {
+		"account": "",
+		"person": ""
+	},
+	"POST /api/v2/me/capability-checks": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"POST /api/v2/me/push-subscriptions": {
+		"account": "",
+		"person": ""
+	},
+	"POST /api/v2/messages/{id}/deliveries": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v2/messages/{id}/replies": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v2/priorities": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"POST /api/v2/projects": {
+		"account": "BRK, VEILED, KEPT, SECRET, nothing",
+		"person": "BRK, VEILED, KEPT, SECRET, nothing"
+	},
+	"POST /api/v2/projects/{key}/architecture-syncs": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v2/projects/{key}/artifacts": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v2/projects/{key}/delivery-rank": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v2/projects/{key}/legion-outages": {
+		"account": "",
+		"person": ""
+	},
+	"POST /api/v2/projects/{key}/related-searches": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"POST /api/v2/search-records/{id}/opened-hits": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"POST /api/v2/session-moves": {
+		"account": "",
+		"person": ""
+	},
+	"POST /api/v2/session-moves/assign": {
+		"account": "",
+		"person": ""
+	},
+	"POST /api/v2/session-moves/consume": {
+		"account": "",
+		"person": ""
+	},
+	"PUT /api/v1/asks/{id}/agreement": {
+		"account": "",
+		"person": ""
+	},
+	"PUT /api/v1/asks/{id}/asked-of": {
+		"account": "",
+		"person": ""
+	},
+	"PUT /api/v1/asks/{id}/followers/{session_id}": {
+		"account": "",
+		"person": ""
+	},
+	"PUT /api/v1/comments/{id}/followers/{session_id}": {
+		"account": "",
+		"person": ""
+	},
+	"PUT /api/v1/issues/{key}/attestations/{generation}/{task}/{attester}/{place}": {
+		"account": "",
+		"person": ""
+	},
+	"PUT /api/v1/issues/{key}/design-gates": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"PUT /api/v1/issues/{key}/plans/{id}": {
+		"account": "",
+		"person": ""
+	},
+	"PUT /api/v1/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}": {
+		"account": "",
+		"person": ""
+	},
+	"PUT /api/v1/issues/{key}/role-holders": {
+		"account": "",
+		"person": ""
+	},
+	"PUT /api/v1/issues/{key}/steps/{id}": {
+		"account": "",
+		"person": ""
+	},
+	"PUT /api/v1/issues/{key}/steps/{id}/commit-set": {
+		"account": "",
+		"person": ""
+	},
+	"PUT /api/v1/issues/{key}/steps/{id}/experiment": {
+		"account": "",
+		"person": ""
+	},
+	"PUT /api/v1/issues/{key}/steps/{id}/rating": {
+		"account": "",
+		"person": ""
+	},
+	"PUT /api/v1/me/agents/{session_id}/state": {
+		"account": "",
+		"person": ""
+	},
+	"PUT /api/v1/me/asks/{id}/snooze": {
+		"account": "",
+		"person": ""
+	},
+	"PUT /api/v1/me/documents/{id}/read": {
+		"account": "",
+		"person": ""
+	},
+	"PUT /api/v1/me/issues/{key}/state": {
+		"account": "",
+		"person": ""
+	},
+	"PUT /api/v1/me/threads/{id}/read": {
+		"account": "",
+		"person": ""
+	},
+	"PUT /api/v1/members/{email}": {
+		"account": "",
+		"person": ""
+	},
+	"PUT /api/v1/projects/{key}/access": {
+		"account": "",
+		"person": ""
+	},
+	"PUT /api/v1/projects/{key}/access/persons/{email}": {
+		"account": "",
+		"person": ""
+	},
+	"PUT /api/v1/projects/{key}/architecture-sources/{owner}/{repo}": {
+		"account": "",
+		"person": ""
+	},
+	"PUT /api/v1/projects/{key}/controller": {
+		"account": "",
+		"person": ""
+	},
+	"PUT /api/v1/projects/{key}/default-assignee": {
+		"account": "",
+		"person": ""
+	},
+	"PUT /api/v1/projects/{key}/default-repository": {
+		"account": "",
+		"person": ""
+	},
+	"PUT /api/v1/projects/{key}/gated-steps": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"PUT /api/v1/projects/{key}/legion/daemon": {
+		"account": "",
+		"person": ""
+	},
+	"PUT /api/v1/projects/{key}/legion/fence": {
+		"account": "",
+		"person": ""
+	},
+	"PUT /api/v1/projects/{key}/privacy-state/acks/{store}": {
+		"account": "",
+		"person": ""
+	},
+	"PUT /api/v1/projects/{key}/proven-sessions": {
+		"account": "",
+		"person": ""
+	},
+	"PUT /api/v1/projects/{key}/spec-sources/{owner}/{repo}": {
+		"account": "",
+		"person": ""
+	},
+	"PUT /api/v1/settings/delivery": {
+		"account": "",
+		"person": ""
+	},
+	"PUT /api/v1/settings/new-issue": {
+		"account": "",
+		"person": ""
+	},
+	"PUT /api/v2/agents/{session_id}/unsubscribe-requests/{event_id}/report": {
+		"account": "",
+		"person": ""
+	},
+	"PUT /api/v2/asks/{id}/followers/{session_id}": {
+		"account": "",
+		"person": ""
+	},
+	"PUT /api/v2/asks/{id}/state": {
+		"account": "BRK, VEILED, KEPT, SECRET, nothing",
+		"person": "BRK, VEILED, KEPT, SECRET, nothing"
+	},
+	"PUT /api/v2/comments/{id}/body": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"PUT /api/v2/comments/{id}/state": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"PUT /api/v2/credential-requests/{id}/state": {
+		"account": "",
+		"person": ""
+	},
+	"PUT /api/v2/going-requests/{id}/cancellation": {
+		"account": "no object",
+		"person": "no object"
+	},
+	"PUT /api/v2/going-runs/{id}/plan-review": {
+		"account": "",
+		"person": ""
+	},
+	"PUT /api/v2/going-runs/{id}/reversal": {
+		"account": "",
+		"person": ""
+	},
+	"PUT /api/v2/going-runs/{id}/state": {
+		"account": "",
+		"person": ""
+	},
+	"PUT /api/v2/issues/{key}/attestations/{generation}/{task}/{attester}/{place}": {
+		"account": "",
+		"person": ""
+	},
+	"PUT /api/v2/issues/{key}/claim": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"PUT /api/v2/issues/{key}/decisions/{block_id}/state": {
+		"account": "",
+		"person": ""
+	},
+	"PUT /api/v2/issues/{key}/plans/{id}": {
+		"account": "",
+		"person": ""
+	},
+	"PUT /api/v2/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}": {
+		"account": "",
+		"person": ""
+	},
+	"PUT /api/v2/issues/{key}/role-holder-session-set": {
+		"account": "",
+		"person": ""
+	},
+	"PUT /api/v2/issues/{key}/role-holder-set": {
+		"account": "",
+		"person": ""
+	},
+	"PUT /api/v2/issues/{key}/runs/{run}/launches/{number}": {
+		"account": "",
+		"person": ""
+	},
+	"PUT /api/v2/issues/{key}/runs/{run}/launches/{number}/execution": {
+		"account": "",
+		"person": ""
+	},
+	"PUT /api/v2/issues/{key}/runs/{run}/report-applications/{receipt}": {
+		"account": "",
+		"person": ""
+	},
+	"PUT /api/v2/issues/{key}/runs/{run}/report-returns/{receipt}": {
+		"account": "",
+		"person": ""
+	},
+	"PUT /api/v2/issues/{key}/runs/{run}/reports": {
+		"account": "",
+		"person": ""
+	},
+	"PUT /api/v2/issues/{key}/state": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"PUT /api/v2/issues/{key}/steps/{id}": {
+		"account": "",
+		"person": ""
+	},
+	"PUT /api/v2/issues/{key}/steps/{id}/commit-set": {
+		"account": "",
+		"person": ""
+	},
+	"PUT /api/v2/issues/{key}/steps/{id}/experiment": {
+		"account": "",
+		"person": ""
+	},
+	"PUT /api/v2/issues/{key}/steps/{id}/rating": {
+		"account": "",
+		"person": ""
+	},
+	"PUT /api/v2/issues/{key}/workflow/import": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"PUT /api/v2/issues/{key}/workflow/import/continuation": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"PUT /api/v2/issues/{key}/workflow/waits/{id}": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"PUT /api/v2/issues/{key}/workflow/waits/{id}/acknowledgement": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"PUT /api/v2/members/{email}": {
+		"account": "",
+		"person": ""
+	},
+	"PUT /api/v2/messages/{id}/deliveries/{attempt}/state": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"PUT /api/v2/projects/{key}/access": {
+		"account": "",
+		"person": ""
+	},
+	"PUT /api/v2/projects/{key}/access/persons/{email}": {
+		"account": "",
+		"person": ""
+	},
+	"PUT /api/v2/projects/{key}/architecture-sources/{owner}/{repo}": {
+		"account": "",
+		"person": ""
+	},
+	"PUT /api/v2/projects/{key}/controller": {
+		"account": "",
+		"person": ""
+	},
+	"PUT /api/v2/projects/{key}/legion/daemon": {
+		"account": "",
+		"person": ""
+	},
+	"PUT /api/v2/projects/{key}/legion/fence": {
+		"account": "",
+		"person": ""
+	},
+	"PUT /api/v2/projects/{key}/privacy-state/acks/{store}": {
+		"account": "",
+		"person": ""
+	},
+	"PUT /api/v2/results/{id}/state": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"PUT /api/v2/results/{id}/supersession": {
+		"account": "BRK",
+		"person": "BRK"
+	},
+	"PUT /api/v2/settings/delivery": {
+		"account": "",
+		"person": ""
+	},
+	"PUT /api/v2/settings/new-issue": {
+		"account": "",
+		"person": ""
+	}
+}
