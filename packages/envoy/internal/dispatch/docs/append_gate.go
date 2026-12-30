@@ -226,9 +226,6 @@ func storedHistoryHolds(ctx context.Context, logger *slog.Logger, q store.Querye
 		return false, nil
 	}
 	for _, update := range updates {
-		if err := ctx.Err(); err != nil {
-			return false, err
-		}
 		if err := crdt.ApplyUpdateV1(doc, update.Update, nil); err != nil {
 			return false, nil
 		}
