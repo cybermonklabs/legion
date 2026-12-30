@@ -496,6 +496,21 @@ func TestJoinedSettlementRetriesAStaleReadWithBackoff(t *testing.T) {
 	}
 }
 
+func TestTheSettlersRetriesDoubleFromHalfAMinuteToTenMinutes(t *testing.T) {
+	t.Parallel()
+	settler := api.NewCheckStatesSettlerForTest(core.Deps{}, nil, api.CheckStatesProductionForTest, core.CheckStatesHooksForTest{})
+	want := []time.Duration{
+		30 * time.Second, time.Minute, 2 * time.Minute, 4 * time.Minute, 8 * time.Minute, 10 * time.Minute, 10 * time.Minute,
+	}
+	var got []time.Duration
+	for failures := range want {
+		got = append(got, api.CheckStatesSettlerRetryAfterForTest(settler, int64(failures)))
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("the waits of a mark with 0, 1, 2, ... failures before it = %v, want %v", got, want)
+	}
+}
+
 // TestTheSettlersTimerIsSetToTheDueTimeOfTheEarliestMarkHeldForLater: the loop runs as the server
 // runs it, woken by a hub of its own, and rests with no timer. (a) Once the server's reads of
 // Dispatch's CI record fail, a write marks the issue. The settle leaves a retry mark without

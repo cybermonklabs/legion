@@ -62,7 +62,7 @@ func TestTextAgesCarriedForwardEqualTheReadFromTheNewest(t *testing.T) {
 				if !maps.Equal(given, carried.since) {
 					t.Fatalf("seed %d: the ages of version %d changed the ones they were carried from", seed, version)
 				}
-				whole, err := ReadTextAges(ctx, tx, versions.HeadForm, artifact, before, version, TextAges{Before: before, Version: newest + 1, since: next.since})
+				whole, err := ReadTextAges(ctx, tx, versions.HeadForm, artifact, before, version, TextAges{Before: before, Version: newest + 1, Schema: next.Schema, since: next.since})
 				if err != nil {
 					t.Fatalf("read the ages at version %d in one step: %v", version, err)
 				}

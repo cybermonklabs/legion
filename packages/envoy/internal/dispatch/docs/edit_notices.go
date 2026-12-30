@@ -235,12 +235,16 @@ func (s *Service) readEditNotice(ctx context.Context, q store.Queryer, artifactI
 }
 
 func (s *Service) sendEditNotice(ctx context.Context, artifactID string) (bool, error) {
+	schema := pmdoc.ServedSchema()
 	notice, due, err := s.readEditNotice(ctx, s.store.Pool, artifactID)
 	if err != nil || !due {
 		return false, err
 	}
 	if s.afterEditNoticeRead != nil {
 		s.afterEditNoticeRead(artifactID)
+	}
+	if schemaMovedFrom(schema) != nil {
+		return false, nil
 	}
 	tx, err := s.store.Pool.Begin(ctx)
 	if err != nil {

@@ -412,7 +412,11 @@ func (s *server) listIssueProposed(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	wantsTrees := texttrees.Wanted(r)
-	footnotes := s.proposedFootnotes(ctx, targets, resolved, wantsTrees)
+	footnotes, err := s.proposedFootnotes(ctx, targets, resolved, wantsTrees)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	read := issueProposed{Issue: key, Nodes: []proposedNode{}}
 	texttrees.ShapeBuilt(wantsTrees, func(trees *texttrees.Reader) {
 		for _, target := range targets {
@@ -429,9 +433,9 @@ func (s *server) listIssueProposed(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, read)
 }
 
-func (s *server) proposedFootnotes(ctx context.Context, targets []refs.Target, resolved map[refs.Target]refs.ExcerptedNode, trees bool) map[refs.Target]core.BlockTreeSource {
+func (s *server) proposedFootnotes(ctx context.Context, targets []refs.Target, resolved map[refs.Target]refs.ExcerptedNode, trees bool) (map[refs.Target]core.BlockTreeSource, error) {
 	if !trees {
-		return nil
+		return nil, nil
 	}
 	var keys []refs.Target
 	var texts map[refs.Target]core.DrawnText
@@ -451,10 +455,10 @@ func (s *server) proposedFootnotes(ctx context.Context, targets []refs.Target, r
 		texts[target] = core.DrawnText{Block: cutFrom, Text: node.Excerpt.Text}
 	}
 	if len(keys) == 0 {
-		return nil
+		return nil, nil
 	}
 	var documents core.FootnoteDocuments
-	called, _ := core.CalledFootnotes(ctx, s.Server, keys, texts, 0, &documents)
+	called, _, err := core.CalledFootnotes(ctx, s.Server, keys, texts, 0, &documents)
 	documents.WarnUnread("GET /api/v1/issues/{key}/proposed")
-	return called
+	return called, err
 }

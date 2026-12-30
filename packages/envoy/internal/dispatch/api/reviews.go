@@ -267,14 +267,16 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 			return held.Requested, err
 		},
 		Judge: func(ctx context.Context, tx pgx.Tx, open *asks.Ask, documents []model.AskApprovalDocument) (string, error) {
-			form, err := s.Deps.SpecForm.RefuseSpecForm(ctx, tx, documents, specform.ActRequest)
+			var err error
+			formSummary, err = docs.UnderWriteSchema(ctx, func() (*core.SpecFormSummary, error) {
+				form, err := s.Deps.SpecForm.RefuseSpecForm(ctx, tx, documents, specform.ActRequest)
+				if err != nil || readBack != nil {
+					return nil, err
+				}
+				return form.SummaryFor(ctx, tx, held.artifact.ID)
+			})
 			if err != nil {
 				return "", err
-			}
-			if readBack == nil {
-				if formSummary, err = form.SummaryFor(ctx, tx, held.artifact.ID); err != nil {
-					return "", err
-				}
 			}
 			if open == nil {
 				on := core.OwnerForArtifact(held.artifact)
@@ -313,7 +315,7 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 	if slices.ContainsFunc(requesting.Events, func(event model.Event) bool { return event.Type != "ask.follower_added" }) {
 		status = http.StatusCreated
 	}
-	read := texttrees.NewShapedAsk(ask, trees)
+	read := texttrees.NewShapedAsk(ask.Wire(), trees)
 	answer.Ask, answer.Approval = &read, newArtifactApprovalRead(approvalAfterRequest(*artifact.Approval, ask), trees)
 	return status, answer, true
 }
@@ -419,7 +421,7 @@ func (s *server) approvalRequestDocuments(ctx context.Context, q core.Queryer, a
 	return documents, nil
 }
 
-func approvalAfterRequest(approval model.ArtifactApproval, ask model.Ask) model.ArtifactApproval {
+func approvalAfterRequest(approval model.ArtifactApproval, ask asks.Ask) model.ArtifactApproval {
 	requester := ask.Author
 	id := ask.ID
 	approval.State = "awaiting"
