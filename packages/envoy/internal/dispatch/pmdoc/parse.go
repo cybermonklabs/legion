@@ -178,7 +178,7 @@ func ParseWrittenWithoutImageLinks(markdown string, live *Node) (*Node, WrittenR
 		return nil, WrittenReadBack{}, err
 	}
 	doc, _ = WithoutImageLinks(doc)
-	if doc, err = identifiedForWrite(doc, live, live, definitions.found); err != nil {
+	if doc, err = identifiedForWrite(doc, live, live, definitions.found, nil); err != nil {
 		return nil, WrittenReadBack{}, err
 	}
 	return withWrittenReadBack(doc)
@@ -251,11 +251,11 @@ func parseForWriteHolding(markdown string, live, held *Node, readFrontmatter boo
 	if err != nil {
 		return nil, found, err
 	}
-	doc, err = identifiedForWrite(doc, live, held, found)
+	doc, err = identifiedForWrite(doc, live, held, found, layout)
 	return doc, found, err
 }
 
-func identifiedForWrite(doc, live, held *Node, found bool) (*Node, error) {
+func identifiedForWrite(doc, live, held *Node, found bool, layout *Layout) (*Node, error) {
 	if err := writtenContentError(doc); err != nil {
 		return nil, err
 	}
@@ -263,7 +263,7 @@ func identifiedForWrite(doc, live, held *Node, found bool) (*Node, error) {
 		return nil, fmt.Errorf("%w: %w", ErrSchema, err)
 	}
 	if err := refuseUncreatableIn([]*Node{doc}, func() *Node { return held }, live == held, layout); err != nil {
-		return nil, found, err
+		return nil, err
 	}
 	carryBlockIDs(doc, live)
 	EnsureBlockIDs(doc)
