@@ -13,6 +13,8 @@ export STUB_LOG=$work/commands RULE_LOG=$work/rules TMPDIR="$work/tmp #1"
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 mkdir -p "$root/bazel" "$TMPDIR" "$work/trusted"
 cp "$script_dir/check-inventory.sh" "$script_dir/bazel_patterns.py" "$root/bazel/"
+# A remote executor's runfiles are read-only, and cp keeps their mode; the test rewrites these copies.
+chmod u+w "$root/bazel/check-inventory.sh" "$root/bazel/bazel_patterns.py"
 
 echo "case: apostrophes in the candidate's exclusion reasons"
 reader=$work/read-exclusions.sh
@@ -168,7 +170,13 @@ printf '%s\n' "$#" > "$RULE_LOG.count"
 python3 -c 'import sys; sys.path.insert(0, "bazel"); import bazel_patterns'
 if [[ ${EDIT_DURING_INVENTORY:-} == yes ]]; then
   printf 'changed\n' >> bazel/query-input.py
+elif [[ -n ${EDIT_DURING_INVENTORY:-} && $(pwd -P) == "$(cd "$INVENTORY_TREE" && pwd -P)" ]]; then
+  # A checkout of the same repository that a build writes into while the candidate's inventory runs.
+  printf 'changed\n' >> "$EDIT_DURING_INVENTORY/bazel/query-input.py"
+  touch "$EDIT_DURING_INVENTORY/build-output"
+  git -C "$EDIT_DURING_INVENTORY" add bazel/query-input.py
 fi
+sleep "${INVENTORY_SLEEP:-0}"
 "$BAZEL" build //a:tool
 : > "$LEGION_INVENTORY_FINDINGS"
 echo "test inventory: complete"
@@ -266,6 +274,51 @@ output=$(env -u LEGION_TARGET_BAZEL -u LEGION_INVENTORY_BAZEL BAZEL="$work/bazel
 check "the candidate started with both saved graphs" "$(is "$(<"$RULE_LOG.count")" 4)"
 check "the checker refuses the stale result" "$(is "$status" 1)"
 check "the checker explains the change" "$(is "$(grep -c 'candidate changed during inventory' <<< "$output")" 1)"
+
+echo "case: a build writes into another worktree of the repository during the inventory"
+inventory_tree=$work/inventory-tree
+git -C "$root" worktree add --quiet --detach "$inventory_tree" HEAD
+git -C "$root" restore -- bazel/query-input.py
+for edited in "$root" "$inventory_tree"; do
+  : > "$RULE_LOG.count"
+  status=0
+  output=$(env -u LEGION_TARGET_BAZEL -u LEGION_INVENTORY_BAZEL BAZEL="$work/bazel" LEGION_BASE_SHA="$base" \
+    EDIT_DURING_INVENTORY="$edited" INVENTORY_TREE="$inventory_tree" bash "$inventory_tree/bazel/check-inventory.sh" 2>&1) ||
+    status=$?
+  check "the inventory's own checkout started with both saved graphs (${edited##*/})" "$(is "$(<"$RULE_LOG.count")" 4)"
+  if [[ $edited == "$root" ]]; then
+    check "edits in the other worktree leave the result valid" "$(is "$status" 0)"
+    check "the other worktree holds the edits" "$(is "$(git -C "$root" status --porcelain | wc -l)" 2)"
+    git -C "$root" restore --staged --worktree -- bazel/query-input.py
+    rm -- "$root/build-output"
+  else
+    check "the same edits in the inventory's own checkout are refused" "$(is "$status" 1)"
+    check "the refusal explains the change" "$(is "$(grep -c 'candidate changed during inventory' <<< "$output")" 1)"
+  fi
+done
+git -C "$root" worktree remove --force "$inventory_tree"
+
+echo "case: LEGION_INVENTORY_TIME_LIMIT bounds each inventory"
+for given in 'abc 0' '1 3' '30 3'; do
+  read -r limit sleep_for <<< "$given"
+  status=0
+  output=$(env -u LEGION_TARGET_BAZEL -u LEGION_INVENTORY_BAZEL BAZEL="$work/bazel" LEGION_BASE_SHA="$base" \
+    LEGION_INVENTORY_TIME_LIMIT="$limit" INVENTORY_SLEEP="$sleep_for" bash "$root/bazel/check-inventory.sh" 2>&1) ||
+    status=$?
+  case $limit in
+    abc)
+      check "a limit that is not a number stops the check" "$(is "$status" 2)"
+      check "it names the variable" "$(is "$(grep -c 'LEGION_INVENTORY_TIME_LIMIT must be 1 to 9999 seconds, not abc' <<< "$output")" 1)"
+      ;;
+    1)
+      check "an inventory that runs past the limit fails" "$(is "$status" 1)"
+      check "the timeout is UNKNOWN, not a pass" "$(contains "$output" 'is UNKNOWN: expected "test inventory: complete" and exit 0 or 1, got exit 124.')"
+      ;;
+    30)
+      check "an inventory within a longer limit passes" "$(is "$status" 0)"
+      ;;
+  esac
+done
 
 echo "case: the working tree no longer matches the captured candidate"
 printf '# dirty\n' > "$root/bazel/query-input.py"

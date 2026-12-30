@@ -401,6 +401,9 @@ jobs:
       - name: Check test inventory against the comparison base
         id: inventory
         timeout-minutes: 6
+        env:
+          # The build service's switch: true when this run holds the build service's secret.
+          LEGION_BUILD_SERVICE: ${{ secrets.BUILD_SERVICE != '' }}
         run: |
           set -euo pipefail
           if [[ -n ${LEGION_PACKAGE_TESTS:-} ]] && ! python3 -I "$GITHUB_WORKSPACE/.github/scripts/ci-package-parts.py" inventory; then
@@ -408,6 +411,17 @@ jobs:
             exit 0
           fi
           : "${LEGION_BASE_SHA:?Missing CI comparison base}"
+          # With the build service's secret and an OIDC token, Build and test signs in (build-service.sh) and
+          # sends its actions to the build service; only those that need this runner run here
+          # (bazel/remote/README.md). On a pull request whose selection comes from ci-required.py, which reads
+          # no comparison server, the inventory then runs beside Build and test, in the next step, and the job
+          # fails at the wait after Build and test if it fails.
+          if [[ $GITHUB_EVENT_NAME == pull_request && -n ${LEGION_PACKAGE_TESTS:-} &&
+                ${LEGION_BUILD_SERVICE:-} == true && -n ${ACTIONS_ID_TOKEN_REQUEST_URL:-} ]]; then
+            printf 'LEGION_INVENTORY_BESIDE_BUILD=%s\n' "$TESTED_SHA" >> "$GITHUB_ENV"
+            echo 'Build and test runs on the build service, so the next step checks the test inventory beside it.'
+            exit 0
+          fi
           if [[ "$GITHUB_EVENT_NAME" != pull_request && ${LEGION_MAIN_COMPARISON:-} != true ]]; then
             exec bash bazel/check-inventory.sh
           fi
@@ -441,13 +455,22 @@ jobs:
             cat > "$scratch/inventory-bazel" <<'SH'
           #!/usr/bin/env bash
           set -euo pipefail
+          bazel=$LEGION_INVENTORY_BAZEL
           case "$*" in
             'build //bazel/bun:typescript'|'info bazel-bin')
               cd "$GITHUB_WORKSPACE"
-              exec "$LEGION_TARGET_BAZEL" "$@"
+              bazel=$LEGION_TARGET_BAZEL
               ;;
           esac
-          exec "$LEGION_INVENTORY_BAZEL" "$@"
+          # Beside Build and test, each Bazel server of the inventory has an output base of its own, named for
+          # its directory, in this file's temporary directory: a startup option on the command line outranks
+          # every rc file's, and no rc line of the candidate can know that directory's random name, so none
+          # gives the inventory Build and test's output base and lock. A caller that names an output base keeps it.
+          if [[ ${LEGION_INVENTORY_OWN_OUTPUT_BASES:-} == true && " $* " != *' --output_base='* ]]; then
+            key=$(pwd -P | sha256sum)
+            exec "$bazel" "--output_base=${BASH_SOURCE[0]%/*}/output-bases/${key:0:16}" "$@"
+          fi
+          exec "$bazel" "$@"
           SH
             inventory_bazel=$scratch/inventory-bazel
             chmod +x "$inventory_bazel"
@@ -506,6 +529,76 @@ jobs:
             fi
             exec bash bazel/check-inventory.sh
           fi
+          (
+            cd "$tree"
+            export LEGION_INVENTORY_BAZEL="$BAZEL"
+            export BAZEL="$scratch/inventory-bazel"
+            exec bash bazel/check-inventory.sh
+          )
+
+      - name: Check test inventory beside Build and test
+        id: inventory-beside-build
+        background: true
+        timeout-minutes: 11
+        env:
+          # Beside Build and test it shares the runner's CPUs: it took 160 to 232 s in trials where the
+          # same check took 123 to 140 s alone. A checker of the comparison base that predates this
+          # variable keeps its own 360 s.
+          LEGION_INVENTORY_TIME_LIMIT: '600'
+          # Each Bazel server of this inventory gets its own output base (inventory-bazel below).
+          LEGION_INVENTORY_OWN_OUTPUT_BASES: 'true'
+        run: |
+          set -euo pipefail
+          if [[ ${LEGION_INVENTORY_BESIDE_BUILD:-} != "$TESTED_SHA" ]]; then
+            echo 'The previous step checked the test inventory.'
+            exit 0
+          fi
+          # The previous step's pull request inventory without the comparison server: check-inventory.sh
+          # then queries the base's rules itself, as it does there when the comparison does not match. The
+          # checkout is this step's own, so Build and test cannot change it, and holds the base's checkers.
+          scratch=$(mktemp -d "$RUNNER_TEMP/inventory-check.XXXXXXXX")
+          checker_paths() {
+            git ls-tree -rz --name-only "$1" -- bazel/ |
+              awk -v RS='\0' -v ORS='\0' '/^bazel\/(.*\.(py|pyc|so)|(.+\/)?__init__\.[^/]+|(.+\/)?__pycache__\/[^/]+|(check|test)-inventory\.sh|change-base(-archive)?\.sh|casecap\/[^/]+\.cjs|casecap\/census\/[^/]+\.go)$/ && !/_test\.py$/'
+          }
+          checker_paths "$TESTED_SHA" > "$scratch/head-checkers"
+          checker_paths "$LEGION_BASE_SHA" > "$scratch/trusted-checkers"
+          LC_ALL=C sort -zu -- "$scratch/head-checkers" "$scratch/trusted-checkers" > "$scratch/checkers"
+          tree=$scratch/source
+          git worktree add --quiet --detach "$tree" "$TESTED_SHA"
+          trap 'git worktree remove --force "$tree"' EXIT
+          while IFS= read -r -d '' path; do
+            parent="$tree/${path%/*}"
+            if [[ "$(realpath -m -- "$parent")" != "$parent" ]]; then
+              printf '::error::The inventory checker path %s has a symlink parent.\n' "$path"
+              exit 1
+            fi
+            rm -f -- "$tree/$path"
+          done < "$scratch/checkers"
+          tar -C "$GITHUB_WORKSPACE" --null -T "$scratch/trusted-checkers" -cf - | tar -xf - -C "$tree"
+          # Both the current and historical Bun checker load this compiler as executable JavaScript.
+          cat > "$scratch/inventory-bazel" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          bazel=$LEGION_INVENTORY_BAZEL
+          case "$*" in
+            'build //bazel/bun:typescript'|'info bazel-bin')
+              cd "$GITHUB_WORKSPACE"
+              bazel=$LEGION_TARGET_BAZEL
+              ;;
+          esac
+          # Beside Build and test, each Bazel server of the inventory has an output base of its own, named for
+          # its directory, in this file's temporary directory: a startup option on the command line outranks
+          # every rc file's, and no rc line of the candidate can know that directory's random name, so none
+          # gives the inventory Build and test's output base and lock. A caller that names an output base keeps it.
+          if [[ ${LEGION_INVENTORY_OWN_OUTPUT_BASES:-} == true && " $* " != *' --output_base='* ]]; then
+            key=$(pwd -P | sha256sum)
+            exec "$bazel" "--output_base=${BASH_SOURCE[0]%/*}/output-bases/${key:0:16}" "$@"
+          fi
+          exec "$bazel" "$@"
+          SH
+          inventory_bazel=$scratch/inventory-bazel
+          chmod +x "$inventory_bazel"
           (
             cd "$tree"
             export LEGION_INVENTORY_BAZEL="$BAZEL"
@@ -876,6 +969,8 @@ jobs:
             fi
           fi
           exit "$result"
+
+      - wait: inventory-beside-build
 
       - name: Release report disk reserve
         if: always() && steps.package-check.outcome != 'failure'

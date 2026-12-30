@@ -3,6 +3,7 @@ package upkeep_test
 import (
 	"context"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -135,40 +136,46 @@ func TestAPausedWorkerRecordsEachWriteUnderItsOwnTransaction(t *testing.T) {
 	}
 }
 
+// TestAVersionWriteWaitingOnASlotFollowsItsPrimaryArtifact: the document becomes its issue's primary one while the write of
+// its version waits for the issue's slot. The writer looks again, and queues the text that its own write gave the issue. A
+// move to another issue can't come in between: the write holds the document's row, whose issue is part of a key.
 func TestAVersionWriteWaitingOnASlotFollowsItsPrimaryArtifact(t *testing.T) {
 	f := openFixture(t, true)
 	f.api(t)
 	w, _ := f.worker(t)
 	must(t, w.Activate(t.Context()))
-	from := f.create(t, "Source title", "Before the replacement.")
-	to := f.create(t, "Destination title", "")
-	exec(t, f.Pool, `update artifacts set is_primary = false, slug = 'destination-original'
-		where id = $1`, to.PrimaryArtifactID)
+	issue := f.create(t, "Title", "The first document.")
+	second := f.create(t, "Another title", "Before the replacement.").PrimaryArtifactID
+	exec(t, f.Pool, `update artifacts set issue_key = $2, is_primary = false, slug = 'second' where id = $1`, second, issue.Key)
 	drain(t, w, f)
 
-	move := begin(t, f, pgx.ReadCommitted)
-	must(t, upkeep.LockSlots(t.Context(), move, upkeep.ItemSlot("issue", from.Key)))
+	change := begin(t, f, pgx.ReadCommitted)
+	must(t, upkeep.LockSlots(t.Context(), change, upkeep.ItemSlot("issue", issue.Key)))
 	replacement := begin(t, f, pgx.ReadCommitted)
 	var xid string
 	must(t, replacement.QueryRow(t.Context(), `select pg_current_xact_id()::text`).Scan(&xid))
 	write := async(func() error {
-		_, err := replacement.Exec(t.Context(), `update artifact_versions set markdown = 'After the move.'
-			where artifact_id = $1 and number = 1`, from.PrimaryArtifactID)
+		_, err := replacement.Exec(t.Context(), `update artifact_versions set markdown = 'After the change.'
+			where artifact_id = $1 and number = 1`, second)
 		return err
 	})
-	storetest.WaitForLockWaiters(t, move, 1)
-	exec(t, move, `update artifacts set issue_key = $2 where id = $1`, from.PrimaryArtifactID, to.Key)
-	must(t, move.Commit(t.Context()))
-	must(t, testwait.Receive(t, "the version replacement to get the old slot", write))
+	storetest.WaitForLockWaiters(t, change, 1)
+	exec(t, change, `update artifacts set is_primary = false where id = $1`, issue.PrimaryArtifactID)
+	exec(t, change, `update artifacts set is_primary = true where id = $1`, second)
+	must(t, change.Commit(t.Context()))
+	must(t, testwait.Receive(t, "the version replacement to get the slot", write))
 	must(t, replacement.Commit(t.Context()))
 
 	drain(t, w, f)
-	want := currentText(t, f, to.Key)
-	requireQueue(t, f, to.Key, want)
+	want := currentText(t, f, issue.Key)
+	if !strings.Contains(want, "After the change.") {
+		t.Fatalf("the issue's text is %q, want that of its new primary document", want)
+	}
+	requireQueue(t, f, issue.Key, want)
 	if n := number(t, f, `select count(*) from search_upkeep_enqueues
 		where id = $1 and write_xid = $2::text::xid8 and content_hash = $3 and outcome = 'queued'`,
-		to.Key, xid, hash(want)); n != 1 {
-		t.Fatalf("the version write queued the destination's new text %d times under its own transaction, want 1", n)
+		issue.Key, xid, hash(want)); n != 1 {
+		t.Fatalf("the version write queued the issue's new text %d times under its own transaction, want 1", n)
 	}
 }
 
