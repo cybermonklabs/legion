@@ -676,7 +676,6 @@ go_library(
     importpath = "github.com/sjawhar/envoy/loadtest",
     visibility = ["//visibility:private"],
     deps = [
-        "//packages/envoy/agentloop",
         "//packages/envoy/cievidence",
         "//packages/envoy/cipheroauth",
         "//packages/envoy/clock",
