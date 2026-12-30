@@ -1713,13 +1713,7 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 	identity := s.Deps.Embedder.Identity()
 	var statement, shape string
 	var read searchBM25Read
-	var words json.RawMessage
 	if parameters.Versions != nil {
-		if parameters.ranksFirstAtACut() {
-			if err := tx.QueryRow(ctx, searchAsOfWordsQuery(*parameters.Versions, parameters.Kinds), searchAsOfWordsArguments(parameters)...).Scan(&words); err != nil {
-				return displaymodel.SearchResponse{}, SearchEndedAt(err, bound)
-			}
-		}
 		statement, shape = meaningStatementAtACut(parameters)
 	} else {
 		filtered := parameters.filtered()
@@ -1737,6 +1731,12 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 		}
 	}
 	parameters.noteShape(ctx, shape)
+	var words json.RawMessage
+	if parameters.Versions != nil && parameters.ranksFirstAtACut() {
+		if err := tx.QueryRow(ctx, searchAsOfWordsQuery(*parameters.Versions, parameters.Kinds), searchAsOfWordsArguments(parameters)...).Scan(&words); err != nil {
+			return displaymodel.SearchResponse{}, SearchEndedAt(err, bound)
+		}
+	}
 	if parameters.Versions == nil {
 		step := SearchTraceOf(ctx).startBM25()
 		read, err = readBM25By(ctx, tx, parameters, deadline, searchBM25ReadPlanReset+"; "+searchCustomPlans)

@@ -13,6 +13,7 @@ import (
 	"math"
 	"math/rand/v2"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"reflect"
 	"regexp"
@@ -29,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -41,6 +43,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 var cutReadsCounts = asOfSyntheticCounts{
@@ -671,6 +674,36 @@ func searchStatementSent(t *testing.T, statements *apitest.StatementCounter, han
 		return mode
 	})
 	return explaintest.Statement{SQL: matched[0].Sql, Args: args}
+}
+
+func TestASearchAtACutWhoseWordsRunOutOfTimeRecordsItsShape(t *testing.T) {
+	t.Parallel()
+	built := newCutReadsCorpus(t, cutReadsCounts, false)
+	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: built.database, CutStatementBound: 2 * apitest.PastTheRun,
+		Embedder: &apitest.FakeEmbedder{Vectors: map[string][]float32{searchAtCutQuery: apitest.QueryVector()}}})
+	(*api.ServerSearchCutKeywordBudgetForTest(served)) = apitest.PastTheRun
+	target := testserver.WithAsOf(t, "/api/v1/search/results?"+url.Values{"q": {searchAtCutQuery}, "project": {built.project}}.Encode(), built.cut)
+	release := apitest.HoldLock(t, built.database, "lock table search_text_versions in access exclusive mode")
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answered <- apitest.ServeSearch(handler, apitest.SearchAs(target, "alice", "")) }()
+	testwait.UntilPolling(t, 5*time.Millisecond, "the ranking of the words to wait and be ended", func() (int, bool) {
+		var ended int
+		if err := built.database.Pool.QueryRow(t.Context(), `
+			select count(*) filter (where pg_cancel_backend(pid)) from pg_stat_activity
+			where datname = current_database() and pid <> pg_backend_pid() and wait_event_type = 'Lock' and position($1 in query) > 0`,
+			"'standing', (select").Scan(&ended); err != nil {
+			t.Fatal(err)
+		}
+		return ended, ended == 1
+	})
+	release()
+	answer := apitest.DecodeBody[displaymodel.SearchResponse](t, testwait.Receive(t, "the search to answer", answered))
+	api.ServerDetachedForTest(served).Wait()
+	record := oneSearchRecord(t, built.database, "words = $1", searchAtCutQuery)
+	if answer.Degraded != contracts.SearchDegradedMeaningTimeout || record.Shape != core.SearchShapeMeaningAsOfScopedForTest {
+		t.Errorf("a search whose words ran out of time answers degraded %q and records the shape %q, want %q and %q",
+			answer.Degraded, record.Shape, contracts.SearchDegradedMeaningTimeout, core.SearchShapeMeaningAsOfScopedForTest)
+	}
 }
 
 type cutReadsArm struct {
