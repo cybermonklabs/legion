@@ -179,12 +179,14 @@ func TestTheCountAsksTheEventStoreAsTheReadLogin(t *testing.T) {
 	t.Parallel()
 	const reader, readerPassword = "example_reader", "example-reader-password"
 	for _, configured := range []struct {
-		name  string
-		env   map[string]string
-		login string
+		name     string
+		switches map[string]string
+		env      map[string]string
+		login    string
 	}{
-		{"with a read login", map[string]string{"DISPATCH_CLICKHOUSE_READ_USER": reader, "DISPATCH_CLICKHOUSE_READ_PASSWORD": readerPassword}, reader + " " + readerPassword},
-		{"without one", nil, telemetrytest.Schema.User + " " + telemetrytest.Schema.Password},
+		{"with a read login", privateSwitchOn(), map[string]string{"DISPATCH_CLICKHOUSE_READ_USER": reader, "DISPATCH_CLICKHOUSE_READ_PASSWORD": readerPassword}, reader + " " + readerPassword},
+		{"without one", privateSwitchOn(), nil, telemetrytest.Schema.User + " " + telemetrytest.Schema.Password},
+		{"with the switch to private turned off", map[string]string{}, nil, telemetrytest.Schema.User + " " + telemetrytest.Schema.Password},
 	} {
 		t.Run(configured.name, func(t *testing.T) {
 			t.Parallel()
@@ -210,7 +212,7 @@ func TestTheCountAsksTheEventStoreAsTheReadLogin(t *testing.T) {
 					t.Fatalf("%s: %v", statement, err)
 				}
 			}
-			restored.env = privateSwitchOn()
+			restored.env = configured.switches
 			maps.Copy(restored.env, eventStoreSettings(eventStore.URL))
 			maps.Copy(restored.env, configured.env)
 			process, first := restored.start(t, restored.nats)

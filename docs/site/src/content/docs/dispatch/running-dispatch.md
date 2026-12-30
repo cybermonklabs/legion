@@ -1661,6 +1661,7 @@ A database that `legion-envoy-v51.5.9` or a later release created has no older r
 Before you upgrade any other database that still has those tables, stop the auto-deployer's service, where one runs ([its steps](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/deploy/README.md#auto-deployer)): its next pass replaces an older release with the newest image, which drops the tables even while the fills are unfinished.
 Then take a backup of the database and run the query on it.
 If it does not answer `0`, run `legion-envoy-v51.1.1` on the database until it does: that release still runs the fills, and it starts with or without `pg_textsearch`.
+Where a project is private, first read [Restoring the database while a project is private](#restoring-the-database-while-a-project-is-private), since that release can delete the only record of it.
 After that, upgrade, or start the auto-deployer's service again, which does it for you.
 Give `legion-envoy-v51.1.1` only settings that it knows: its `migrate` stops at an unknown `DISPATCH_` setting, such as `DISPATCH_ROLES`, before it opens the database.
 A database running an older release must first upgrade to `legion-envoy-v51.1.1` and wait for `0` before upgrading further.
@@ -1778,7 +1779,25 @@ What most of the release passes leave, and how some of them fail:
   at the schema version it was taken from, then migrate the restored database.
   See [the aggregate view migration](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261229230807_workflow_step_aggregate_views.up.sql).
 - The decisions step's first phase records a receipt in `release_pass_receipts`, keyed by the pass
-  and this build: the stamped commit, or the executable's hash in a build that was not stamped.
+  and this build. The build is the name the build claims for itself: the stamped commit; in a build
+  that was not stamped, its Go build ID, when the first note of the executable's ELF
+  `.note.go.buildid` section and the first Go build ID note behind its `PT_NOTE` program headers
+  (the note `go tool buildid` reads) hold the same ID, that ID has the four 20-character chunks a
+  default `go build` or Bazel link derives from the linked bytes, and it is not rules_go's all-zero
+  placeholder; and otherwise the executable's SHA-256. The reader walks the `PT_NOTE` headers
+  with the arithmetic of `go tool buildid` over the same first 32 KiB of the file, and it keeps the
+  SHA-256 wherever that tool would panic, fail or never advance. So when an unstamped build is
+  named by a build ID, `go tool buildid` prints that ID for the same file. The rule holds in that
+  direction only: the reader is not a copy of the tool, and more files keep the SHA-256 than
+  `go tool buildid` leaves without an ID. An executable keeps its SHA-256 when it is not ELF,
+  keeps its build ID elsewhere, holds the ID in only one of those two notes or two different IDs
+  in them, holds that placeholder, was linked with `-buildid=redacted`, has a `PT_NOTE` program
+  header with more than 4,096 bytes of notes that the walk reaches before the Go note, holds a
+  note that makes `go tool buildid` panic, or keeps its program header table past the first
+  32 KiB of the file.
+  Two builds stamped with one commit share their receipts, and so do two unstamped builds that are
+  each named by one build ID: two links with one hand-set `-buildid` of that shape, and a binary
+  and its `strip`ped copy, which keep one build ID.
   It records the receipt even when nothing was owed. Readiness reads this build's receipt, not
   whether the earlier version has written more asks since; the serving server's decisions loop
   takes those asks once its gate opens. An image rollback leaves the receipts in place, and the
@@ -1918,9 +1937,12 @@ allows, and otherwise fix the new version forward. Do not roll Dispatch back pas
 lock of an issue that a write names before it looks for that issue
 ([Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)), and a release before
 `legion-envoy-v51.5.9` reads tables that this version drops, so it does not start or never becomes ready.
-Do not roll Dispatch back to a release from `legion-envoy-v59.8.0` (`9c78591d`) up to the last release before the one that puts the create and the board move back in the [published lock order](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/advisorystore/README.md#the-lock-order): #13801 makes a create take its project's rank lock before its project-owner locks.
-Concurrent creates can deadlock when that build serves beside a build that takes project owners before rank.
-PostgreSQL then aborts one request with `40P01`, and that request answers 500.
+Do not deploy a release with cybermonklabs/legion#6846 where a build with #13801's admission regression serves.
+Where a release with #6846 serves, in production or on staging, do not deploy such a build, and do not roll back to one.
+These are the builds with source change `993265ea`, first released as `legion-envoy-v59.8.0` (`9c78591d`), and each untagged or otherwise composed build that behaves the same.
+Such a build stays excluded there until its own deployment release record links an independent check, at its actual source, that it finds each named issue before it locks it: a task write's path issue, a task take's `team_issue` and an issue update's `folded_into`.
+A missing or incomplete record allows no such build, also after the first repaired release.
+Where no release with #6846 serves, this rule forbids none of these builds.
 Dispatch can start against a
 schema newer than its own, so an older server that starts is no proof that it is allowed. Some
 releases depend on no older server running at all: the one that adds each issue's repository (migration `0113`) holds every issue to
@@ -2003,6 +2025,34 @@ PGOPTIONS='-c lock_timeout=5s -c search_path=public' \
 ```
 
 The next announcer pass then makes the cutover.
+
+### Restoring the database while a project is private
+
+Dispatch keeps its private projects in the database and in the NATS bucket `envoy_private_projects`, and each has a backup of its own.
+For a project that was made private after the database's backup, the bucket is the only record.
+
+1. Stop every Dispatch process.
+2. Restore the database, and leave the bucket as it is.
+3. If the bucket was restored too, from before a project was made private, add that project's key to it by hand with the value `private`.
+   Nothing else knows of that project.
+4. Start this release or a later one.
+   `legion-envoy-v51.1.1` deletes the bucket's entry of each project that the restored database calls public.
+   If you must run it first, give it a NATS login that cannot write the bucket.
+5. Look for the last line of the table below in Dispatch's log.
+   Without that line, Dispatch made each project of the bucket private again before it served a request.
+   With it, Dispatch serves although a private project can be public: stop it, repair the `reason` that the line gives, and start it again.
+
+Then read these warnings in Dispatch's log:
+
+| Line | What it means |
+| --- | --- |
+| `dispatch: restored a private project in the database` | The project in `project` is private again. Its owner or an administrator checks its list, since somebody removed after the backup can be on it again. With `found="no project"`, the database did not have the project at all: it was made again empty, and an administrator owns it. |
+| `dispatch: a private project's entry was lost from the private-projects bucket` | The project is going private again. If somebody made it public after the backup, its owner or an administrator makes it public once more. |
+| `dispatch: a private project is missing from the database, and no administrator who has signed in can own it` | An administrator has to sign in. Until then any full member can create a project with that key. |
+| `dispatch: serving without having compared the list of private projects with the database` | Until the next comparison, this process shows each project as the restored database has it. |
+
+SQL alone cannot make a project public, since the next comparison makes it private again.
+Use the project's Access page.
 
 ## The HTTP API
 

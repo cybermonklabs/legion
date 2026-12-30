@@ -3394,14 +3394,15 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		epochs, statedNames := statedEpochs(body.HolderEpochs)
 		stated := store.NewHolderStatement(epochs, holderShown(r, d, body.SessionID))
 		rolesRenewed := false
-		recordMissedRenewals := func(err error) (copied, stored, onlyStated []string) {
-			copied, stored = d.registrationInOutage(ctx, logger, body.SessionID, budgetEnds)
-			return copied, stored, d.registry.RecordRenewalFailures(body.SessionID, err, slices.Concat(copied, stored), epochs)
-		}
 		answerOutage := func(err error) {
 			var renewHeldRoles func(renewedAt int64)
 			if !rolesRenewed {
-				copied, stored, onlyStated := recordMissedRenewals(err)
+				copied, stored := d.registrationInOutage(ctx, logger, body.SessionID, budgetEnds)
+				cause := err
+				if errors.Is(err, errPrivateProjectsUnknown) {
+					cause = errPrivateProjectsUnknown
+				}
+				onlyStated := d.registry.RecordRenewalFailures(body.SessionID, cause, slices.Concat(copied, stored), epochs)
 				beside := slices.Concat(stored, onlyStated)
 				renewHeldRoles = func(renewedAt int64) {
 					holds := hold.roleRule()
@@ -3436,20 +3437,23 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		if err == nil && topicRefusal == nil {
 			err = epochs.JudgeableBy(hold.roleRule())
 		}
-		if hold != nil && hold.private != nil && (err != nil || topicRefusal != nil) {
-			if authorityErr := registrationCleanupAuthority(ctx, r, d, body.SessionID, presentedProof); authorityErr != nil {
-				if err == nil || errors.Is(authorityErr, errRegistrationContinuity) {
+		if err != nil {
+			if hold.private != nil {
+				authorityErr := registrationAuthorityInOutage(ctx, r, d, body.SessionID, presentedProof, budgetEnds)
+				if errors.Is(authorityErr, errRegistrationContinuity) {
 					authorityFailure(authorityErr)
 					return
 				}
-				logger.Warn("listener could read neither which projects are private nor who may register the session; the registration is refused 503 and renews nothing",
-					slog.String("session_id", body.SessionID), slog.String("error", err.Error()), slog.String("authority_error", authorityErr.Error()))
-				recordMissedRenewals(err)
-				privateProjectsUnknownRefusal().writeRegistration(w, r, refusals, refusedPrivateProjectsUnknown)
-				return
+				if authorityErr != nil {
+					logger.Warn("listener could read neither which projects are private nor who may register the session",
+						slog.String("session_id", body.SessionID), slog.Bool("own_token", brokerToken),
+						slog.String("error", err.Error()), slog.String("authority_error", authorityErr.Error()))
+					if !brokerToken {
+						privateProjectsUnknownRefusal().writeRegistration(w, r, refusals, refusedPrivateProjectsUnknown)
+						return
+					}
+				}
 			}
-		}
-		if err != nil {
 			answerOutage(err)
 			return
 		}
@@ -3457,6 +3461,10 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			line := "edge listener refused a registration"
 			attrs := []slog.Attr{slog.String("session_id", body.SessionID), slog.String("reason", topicRefusal.body.Reason), slog.Any("refused", topicRefusal.body.Refused)}
 			if hold.private != nil {
+				if authorityErr := registrationCleanupAuthority(ctx, r, d, body.SessionID, presentedProof); authorityErr != nil {
+					authorityFailure(authorityErr)
+					return
+				}
 				line = "listener refused a registration following a topic of a private project its token does not name"
 				narrowing, refusal := dropRefusedStored(ctx, d, hold, body.SessionID, registeringProjects(r), logger)
 				if refusal != nil {
