@@ -358,7 +358,9 @@ func (repairs meaningVectorOwnerRepairs) claim(ctx context.Context, leftOut []*m
 		       (array_agg(a.pid order by a.xact_start, a.pid) filter (where a.xact_start is not null))[1]
 		from pg_stat_activity a left join in_transaction x on x.pid = a.pid
 		where a.datid = (select oid from pg_database where datname = current_database()) and a.pid <> pg_backend_pid()
-		  and a.usesysid = (select oid from pg_roles where rolname = session_user)`).Scan(&oldest, &horizon, &unknown, &oldestPID); err != nil {
+		  and (a.usesysid = (select oid from pg_roles where rolname = session_user)
+		       or pg_has_role(a.usesysid, (select relowner from pg_class where oid = 'public.meaning_vectors'::regclass), 'USAGE, SET')
+		          and not (select rolsuper from pg_roles where oid = a.usesysid))`).Scan(&oldest, &horizon, &unknown, &oldestPID); err != nil {
 			return fmt.Errorf("read open transactions: %w", err)
 		}
 		if unknown {
