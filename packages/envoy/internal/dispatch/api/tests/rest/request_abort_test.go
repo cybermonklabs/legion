@@ -42,6 +42,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/aborttest"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -439,7 +440,7 @@ func TestAClientsCloseInsideAReadsOwnBoundReadsAsClosedByItsClient(t *testing.T)
 		lock := "reindex index " + toastIndex
 		list := func(ctx context.Context) *http.Request {
 			request := apitest.NewDispatchRequest(t, http.MethodGet, target, nil, "alice").WithContext(ctx)
-			request.Header.Set(core.DisplayTreesHeaderForTest, "1")
+			request.Header.Set(texttrees.Header, "1")
 			return request
 		}
 		requireAnsweredInternalError(t, rig.requireClosedByItsClient(t, lock, http.MethodGet, route, list))
