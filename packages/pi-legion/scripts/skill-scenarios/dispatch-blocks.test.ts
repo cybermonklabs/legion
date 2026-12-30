@@ -24,6 +24,8 @@ import {
   documentTextGlue,
   LAYOUT_GLUE,
   layoutGlue,
+  MARK_GLUE,
+  markGlue,
   PREPARED_UPLOAD_GLUE,
   parserDeclarations,
   preparedUploadGlue,
@@ -821,6 +823,29 @@ test("the read-back glue selects buildable forms and refuses a mix", () => {
   const mismatched = probe(readBackModule(), declared.source);
   expect(mismatched.exitCode).not.toBe(0);
   expect(mismatched.stderr).toContain("readBack");
+});
+
+const MARK_DECLARATIONS = {
+  document:
+    "func markQuoteInTxn(txn *crdt.Transaction, fragment *crdt.YXmlFragment, doc *pmdoc.Node, quote string, occurrence, near *int, spec MarkSpec) (pmdoc.Range, error) {",
+  fragment:
+    "func markQuoteInTxn(txn *crdt.Transaction, fragment *crdt.YXmlFragment, quote string, occurrence, near *int, spec MarkSpec) (pmdoc.Range, error) {",
+  other: "func markQuoteInTxn(txn *crdt.Transaction, quote string, spec MarkSpec) error {",
+} as const;
+
+test("the mark glue selects the form whose arguments the docs package takes, and refuses another signature", () => {
+  const commit = "c".repeat(40);
+  const module = (declaration: keyof typeof MARK_DECLARATIONS) =>
+    plantedModule({
+      "internal/dispatch/docs/marks.go": ["package docs", MARK_DECLARATIONS[declaration], "}"],
+    });
+  const { document, fragment } = MARK_GLUE.forms;
+  expect(markGlue(module("document"), commit)).toBe(document.source);
+  expect(markGlue(module("fragment"), commit)).toBe(fragment.source);
+  const other = module("other");
+  expect(() => markGlue(other, commit)).toThrow(
+    `dispatch-blocks.go does not build against ${other} at ${commit}: no one form of its mark glue matches what ${path.join(other, "internal", "dispatch", "docs")} declares of markQuoteInTxn: ${MARK_DECLARATIONS.other}`
+  );
 });
 
 const DOCUMENT_TEXT_DECLARATIONS = {

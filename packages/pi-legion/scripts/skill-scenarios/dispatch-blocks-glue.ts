@@ -765,6 +765,31 @@ export const COVERAGE_GLUE = {
   refusal: namedRefusal("coverage glue"),
 } as const satisfies Glue;
 
+export const MARK_GLUE = {
+  reads: "docs",
+  placed: "internal/dispatch/docs/skill_scenarios_mark.go",
+  declarations: {
+    markQuoteInTxn: declaredFunction("markQuoteInTxn"),
+  },
+  forms: {
+    document: {
+      source: "dispatch-blocks-docs-with-document-marks.go",
+      declares: {
+        markQuoteInTxn:
+          /^func markQuoteInTxn\(\w+ \*crdt\.Transaction, \w+ \*crdt\.YXmlFragment, \w+ \*pmdoc\.Node, \w+ string, \w+, \w+ \*int, \w+ MarkSpec\)/,
+      },
+    },
+    fragment: {
+      source: "dispatch-blocks-docs-with-fragment-marks.go",
+      declares: {
+        markQuoteInTxn:
+          /^func markQuoteInTxn\(\w+ \*crdt\.Transaction, \w+ \*crdt\.YXmlFragment, \w+ string, \w+, \w+ \*int, \w+ MarkSpec\)/,
+      },
+    },
+  },
+  refusal: namedRefusal("mark glue"),
+} as const satisfies Glue;
+
 type WrittenAskGlue = SourceOf<typeof WRITTEN_ASK_GLUE>;
 type LayoutGlue = SourceOf<typeof LAYOUT_GLUE>;
 type ReadBackGlue = SourceOf<typeof READ_BACK_GLUE>;
@@ -779,6 +804,7 @@ type PreparedUploadGlue = SourceOf<typeof PREPARED_UPLOAD_GLUE>;
 type BlockIdGlue = SourceOf<typeof BLOCK_ID_GLUE>;
 type ForkCopyGlue = SourceOf<typeof FORK_COPY_GLUE>;
 type CoverageGlue = SourceOf<typeof COVERAGE_GLUE>;
+type MarkGlue = SourceOf<typeof MARK_GLUE>;
 
 export function writtenAskGlue(
   module: string,
@@ -892,6 +918,14 @@ export function coverageGlue(
   return formSource(COVERAGE_GLUE, module, commit, docs);
 }
 
+export function markGlue(
+  module: string,
+  commit: string,
+  docs: readonly GoCode[] = goSources(docsPackage(module))
+): MarkGlue {
+  return formSource(MARK_GLUE, module, commit, docs);
+}
+
 const CHOSEN_GLUES: readonly Glue[] = [
   HANDLER_ERROR_GLUE,
   SPLIT_ROOT_GLUE,
@@ -912,6 +946,7 @@ const CHOSEN_GLUES: readonly Glue[] = [
   BLOCK_ID_GLUE,
   FORK_COPY_GLUE,
   COVERAGE_GLUE,
+  MARK_GLUE,
 ];
 
 export type ParserBuildForms = {
@@ -935,6 +970,7 @@ export type ParserBuildForms = {
   blockIdGlue: BlockIdGlue;
   forkCopyGlue: ForkCopyGlue;
   coverageGlue: CoverageGlue;
+  markGlue: MarkGlue;
 };
 
 export type ParserBuildSelection = {
@@ -984,6 +1020,7 @@ export function selectParserBuild(module: string, commit: string): ParserBuildSe
       blockIdGlue: blockIdGlue(module, commit, code.pmdoc),
       forkCopyGlue: forkCopyGlue(module, commit, code.pmdoc),
       coverageGlue: coverageGlue(module, commit, code.docs),
+      markGlue: markGlue(module, commit, code.docs),
     },
     declares,
   };
@@ -1034,6 +1071,7 @@ export function parserOverlay(
     placed(BLOCK_ID_GLUE.placed, forms.blockIdGlue),
     placed(FORK_COPY_GLUE.placed, forms.forkCopyGlue),
     placed(COVERAGE_GLUE.placed, forms.coverageGlue),
+    placed(MARK_GLUE.placed, forms.markGlue),
   ]);
   const templates = path.resolve(import.meta.dir, "../../../envoy");
   if (existsSync(templates) && realpathSync(module) === realpathSync(templates)) return sources;
