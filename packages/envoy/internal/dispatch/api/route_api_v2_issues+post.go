@@ -12,7 +12,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		OwnerRules: []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerMaintainsRankOrders, store.OwnerReadsIssueEligibility, store.OwnerRecordsIssueWrites, store.OwnerStatesDerivedGraph, store.OwnerStoresPullRequestHeads, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
+		OwnerRules: []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerMaintainsRankOrders, store.OwnerReadsIssueEligibility, store.OwnerRecordsIssueWrites, store.OwnerStoresPullRequestHeads, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
 		Method:     http.MethodPost,
 		Pattern:    "/issues",
 		Caller:     callerRule{Kind: callerIssueCreator},

@@ -23,10 +23,7 @@ func (p *issueKeyProjection) issue(issue *model.Issue) {
 	p.lists = append(p.lists, &issue.BlockedBy, &issue.Needs, &issue.UnmetBlockers)
 }
 
-func (p issueKeyProjection) apply(ctx context.Context, q store.Queryer, committed bool) error {
-	if !viewerHidesRows(ctx) {
-		return nil
-	}
+func (p issueKeyProjection) keys() []string {
 	var keys []string
 	for _, field := range p.fields {
 		if *field != nil {
@@ -45,6 +42,14 @@ func (p issueKeyProjection) apply(ctx context.Context, q store.Queryer, committe
 			}
 		}
 	}
+	return keys
+}
+
+func (p issueKeyProjection) apply(ctx context.Context, q store.Queryer, committed bool) error {
+	if !viewerHidesRows(ctx) {
+		return nil
+	}
+	keys := p.keys()
 	if len(keys) == 0 {
 		return nil
 	}
@@ -103,20 +108,10 @@ type issueKeySight map[string]bool
 
 func (sight issueKeySight) queue(batch *pgx.Batch, projection issueKeyProjection) {
 	var asked []string
-	ask := func(key string) {
+	for _, key := range projection.keys() {
 		if _, known := sight[key]; !known {
 			sight[key] = false
 			asked = append(asked, key)
-		}
-	}
-	for _, field := range projection.fields {
-		if *field != nil {
-			ask(**field)
-		}
-	}
-	for _, list := range projection.lists {
-		for _, key := range *list {
-			ask(key)
 		}
 	}
 	if len(asked) == 0 {
@@ -151,8 +146,4 @@ func projectWrittenIssue(ctx context.Context, q store.Queryer, issue *model.Issu
 	var projection issueKeyProjection
 	projection.issue(issue)
 	projection.apply(ctx, q, true)
-}
-
-func projectIssueKeyFields(ctx context.Context, q store.Queryer, fields ...**string) {
-	issueKeyProjection{fields: fields}.apply(ctx, q, true)
 }

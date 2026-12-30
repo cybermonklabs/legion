@@ -78,8 +78,8 @@ const projectV2Query = `
 		order by p.key
 		limit $2 offset $3`
 
-func (s *server) readProjectsV2(r *http.Request, key *string, limit, offset int, withDefault bool) ([]projectV2, error) {
-	rows, err := s.deps.Store.Pool.Query(r.Context(), projectV2Query, key, limit, offset)
+func (s *server) readProjectsV2(ctx context.Context, key *string, limit, offset int, withDefault bool) ([]projectV2, error) {
+	rows, err := s.deps.Store.Pool.Query(ctx, projectV2Query, key, limit, offset)
 	if err != nil {
 		return nil, err
 	}
@@ -105,7 +105,7 @@ func (s *server) listProjectsV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	projects, err := s.readProjectsV2(r, nil, query.Limit, query.Offset, slices.Contains(query.Include, "default_assignee"))
+	projects, err := s.readProjectsV2(r.Context(), nil, query.Limit, query.Offset, slices.Contains(query.Include, "default_assignee"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -244,17 +244,13 @@ func (s *server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 	if repoNamed {
 		s.recordProjectRepository(r.Context(), repo)
 	}
-	patched, err := s.readProjectsV2(r, &key, 1, 0, body.DefaultAssignee != nil)
+	patched, err := s.readProjectsV2(withAdmittedReads(r.Context()), &key, 1, 0, body.DefaultAssignee != nil)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	if len(patched) == 0 {
 		s.writeHandlerError(w, r, errorf(apicode.ProjectNotFound, "project not found"))
-		return
-	}
-	if err := s.countListedProjectAsks(r.Context(), key, &patched[0].OpenAsks); err != nil {
-		s.writeHandlerError(w, r, err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, patched[0])

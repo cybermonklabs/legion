@@ -564,6 +564,107 @@ func TestStatusChangeConflictsAndCascadesProjectHiddenBranches(t *testing.T) {
 	}
 }
 
+func TestAStatusChangesAnswerAsksOnceWhichIssuesItsCallerSees(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedIssueWriteProjects(t, database)
+	counter := &statementCounter{}
+	mounted := newRLSServer(t, database, true, testServerOptions{tracer: counter})
+	hidden, visible := "PRIV-1", "PUB-1"
+	for rank, key := range map[string]string{"A": hidden, "B": visible, "C": "PUB-2", "D": "PUB-3"} {
+		seedIssueWriteRow(t, database, key, "", "triage", rank, nil)
+	}
+	takeProjectFromTheReader(t, database, mounted.served.deps.Events, "PRIV")
+	mounted.awaitWork(t)
+	ctx := withRequestViewer(mounted.served.requestContext(t.Context()), model.BrowserActor("bob"))
+	if _, err := mounted.served.requestViewer(ctx); err != nil {
+		t.Fatal(err)
+	}
+	read := func(key string, parent *string) *model.Issue {
+		return &model.Issue{Key: key, Parent: parent, Needs: []string{hidden, visible}, UnmetBlockers: []string{hidden}}
+	}
+	named := read(visible, &hidden)
+	entries := []statusChangeEntry{
+		{Key: visible, Parent: &hidden, Issue: named},
+		{Key: hidden, Parent: &visible, Issue: read(hidden, &visible)},
+		{Key: "PUB-2", Parent: &visible, Issue: read("PUB-2", &visible)},
+		{Key: "PUB-3", Parent: &hidden},
+	}
+	since := counter.mark()
+	changed := mounted.served.projectStatusChangeKeys(ctx, named, entries)
+	asked := 0
+	counter.mu.Lock()
+	for _, statement := range counter.sent[since:] {
+		if strings.Contains(statement.sql, `from unnest($1::text[]) with ordinality k(key, ordinality)`) {
+			asked++
+		}
+	}
+	counter.mu.Unlock()
+	if asked != 1 {
+		t.Errorf("the answer of a status change that changed %d issues asks %d times which issues its caller sees, want once", len(entries), asked)
+	}
+	keys := make([]string, len(changed))
+	for index, entry := range changed {
+		keys[index] = entry.Key
+		if entry.Parent != nil && *entry.Parent != visible {
+			t.Errorf("the entry of %s names the parent %s, which its caller does not see", entry.Key, *entry.Parent)
+		}
+	}
+	if want := []string{visible, "PUB-2", "PUB-3"}; !slices.Equal(keys, want) {
+		t.Fatalf("the answer names the changed issues %v, want the visible ones, %v", keys, want)
+	}
+	if changed[1].Parent == nil {
+		t.Error("the entry of PUB-2 lost its visible parent")
+	}
+	for _, issue := range []*model.Issue{named, changed[1].Issue} {
+		if issue.Parent != nil && *issue.Parent != visible || !slices.Equal(issue.Needs, []string{visible}) || len(issue.UnmetBlockers) != 0 {
+			t.Errorf("the answer's issue %s names parent %q, needs %v and unmet blockers %v, want its visible ones alone", issue.Key, deref(issue.Parent), issue.Needs, issue.UnmetBlockers)
+		}
+	}
+	if entries[0].Parent != &hidden || len(entries) != 4 || entries[1].Key != hidden {
+		t.Errorf("the answer changed the entries that its caller holds: %+v", entries)
+	}
+}
+
+func TestARankOrdersEventIsAppendedAsTheTablesOwner(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedIssueWriteProjects(t, database)
+	mounted := newRLSServer(t, database, true, testServerOptions{})
+	for rank, key := range map[string]string{"Y": "PRIV-1", "P": "PRIV-2", "X": "PUB-1", "C": "PUB-2"} {
+		seedIssueWriteRow(t, database, key, "", "todo", rank, new(3))
+	}
+	seedExec(t, database, "the ranked issues and a hidden blocker", `
+		update issues set labels = '{legion}';
+		insert into issue_links (issue_key, kind, target_key) values ('PUB-1', 'blocked_by', 'PRIV-1')`)
+	seedExec(t, database, "a note of the role that appends each event of a project", `
+		create table project_event_roles (project text not null, role text not null);
+		grant insert on project_event_roles to dispatch_app;
+		create function note_project_event_role() returns trigger language plpgsql as $$
+		begin
+			insert into project_event_roles values (new.project_key, current_user);
+			return new;
+		end $$;
+		create trigger note_project_event_role after insert on events
+			for each row when (new.type = 'project.updated') execute function note_project_event_role()`)
+	takeProjectFromTheReader(t, database, mounted.served.deps.Events, "PRIV")
+	mounted.awaitWork(t)
+	seedExec(t, database, "forget the events before the write", `truncate project_event_roles`)
+	moved := issueWriteRequest(t, mounted, "bob", http.MethodPatch, "/api/v1/issues/PUB-1", map[string]any{"rank": map[string]string{"before": "PUB-2"}})
+	requireTaken(t, "move an issue whose hidden blocker takes its rank", moved, http.StatusOK)
+	var owner string
+	var projects, roles []string
+	if err := database.Pool.QueryRow(t.Context(), `select current_user::text, coalesce(array_agg(distinct project), '{}'), coalesce(array_agg(distinct role), '{}') from project_event_roles`).Scan(&owner, &projects, &roles); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(projects, "PRIV") {
+		t.Fatalf("the move appended rank orders of %v, want one of the hidden project PRIV", projects)
+	}
+	if !slices.Equal(roles, []string{owner}) {
+		t.Errorf("the rank orders of %v were appended as %v, want the tables' owner %s alone", projects, roles, owner)
+	}
+}
+
 func requireProvenSessions(t *testing.T, rig *privateProjectRig, projects ...string) {
 	t.Helper()
 	for _, project := range projects {

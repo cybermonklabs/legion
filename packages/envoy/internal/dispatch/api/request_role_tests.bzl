@@ -14,6 +14,8 @@ _ISSUE_SURFACE_GROUPS = {
     "api_issue_ancestor_events_test": ["TestIssueAndClaimWriteEventsKeepTheWholeHiddenAncestorChain"],
     "api_issue_stored_inheritance_test": ["TestIssueWriterVisibilityDoesNotChangeStoredInheritance"],
     "api_issue_owner_effects_test": [
+        "TestARankOrdersEventIsAppendedAsTheTablesOwner",
+        "TestAStatusChangesAnswerAsksOnceWhichIssuesItsCallerSees",
         "TestAnIssueWriteOfARequestKeepsItsListTimes",
         "TestHiddenIssueEdgesRemainInEventsAndLeaveProjectedChangeAnswers",
         "TestIssueOwnerOperationsPreserveHiddenChecksAndEffects",

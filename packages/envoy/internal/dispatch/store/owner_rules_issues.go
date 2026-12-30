@@ -34,5 +34,6 @@ const OwnerComputesAdmittedDeliveryRank OwnerRule = "compute an admitted project
 // OwnerReadsIssueInheritance permits scalar inheritance from hidden ancestors of a visible issue without disclosing their identities.
 const OwnerReadsIssueInheritance OwnerRule = "read inherited values of a visible issue"
 
-// OwnerReadsIssueEligibility decides whether a visible issue waits for a blocker its reader cannot see, without disclosing which, how many or that one is linked.
+// OwnerReadsIssueEligibility decides whether a visible issue waits for a blocker its reader cannot see. The answer
+// discloses that such a blocker holds the issue, but neither which nor how many.
 const OwnerReadsIssueEligibility OwnerRule = "read whether an unseen blocker holds a visible issue"

@@ -397,11 +397,11 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	}
 	refused, policy := privilegeRefusal(err)
 	if policy {
-		code, noun := apicode.NotFound, "row"
+		code, message := apicode.NotFound, "not found"
 		if route, mounted := mountedRoute(r.Context()); mounted {
-			code, noun = sightNotFound(route.ProjectOf, route.IDs)
+			code, message = sightNotFound(route.ProjectOf, route.IDs)
 		}
-		writeError(w, r, code, noun+" not found")
+		writeError(w, r, code, message)
 		return
 	}
 	writeError(w, r, apicode.InternalError, "internal server error")
