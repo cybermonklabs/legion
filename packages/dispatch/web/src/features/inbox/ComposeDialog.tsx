@@ -73,7 +73,7 @@ import { type DraftParties, draftParties } from "../refs/party-references";
 import { commentQuery } from "../refs/reference-target";
 import { useDialog } from "../shell/useDialog";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
-import { StopTrying } from "../writes/StopTrying";
+import { LateStatus } from "../writes/LateStatus";
 import { useWriteSelection, useWrites } from "../writes/write-store";
 import {
   KEYED_SEND_LATE_TEXT,
@@ -598,12 +598,12 @@ export function ComposeDialog({
           selected={selected}
         />
         {outWrite?.status === "late" ? (
-          <div className="flex flex-wrap items-center gap-3">
-            <p className={`text-sm ${textMutedOnSurface}`} role="status">
-              {KEYED_SEND_LATE_TEXT}
-            </p>
-            <StopTrying onStop={() => writes.stop(outWrite.id)} stopping={outWrite.stopping} />
-          </div>
+          <LateStatus
+            onStop={() => writes.stop(outWrite.id)}
+            stopping={outWrite.stopping}
+            text={KEYED_SEND_LATE_TEXT}
+            tone={textMutedOnSurface}
+          />
         ) : null}
         {refusal === null ? null : (
           <p className={`text-sm ${dangerText}`} role="alert">

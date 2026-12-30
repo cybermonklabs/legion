@@ -34,8 +34,9 @@ import { holdRequests } from "./held-press";
 import { inboxList, inboxPane } from "./inbox-pane";
 import { agentRowId, seedAgentThread } from "./inbox-threads";
 import { answerTo, keptWrites, keyedWrite, pendingWrites } from "./keyed-writes";
+import { readPresses } from "./press-areas";
 import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
-import { holdPosts } from "./sends";
+import { holdPosts, navigateInApp } from "./sends";
 import { sessionIds } from "./session-ids";
 import { INBOX_TOP, readBar, resetScroll, topOf } from "./table-controls";
 import { expect, type Locator, type Page, type Request, test } from "./test";
@@ -330,7 +331,8 @@ test("releasing a recipient while the secondary button is held ends the broadcas
     const point = await pressRecipient(page, checkbox);
     await page.mouse.down({ button: "right" });
     const before = await page.evaluate(() => window.scrollY);
-    const top = () => checkbox.evaluate((node) => node.getBoundingClientRect().top + window.scrollY);
+    const top = () =>
+      checkbox.evaluate((node) => node.getBoundingClientRect().top + window.scrollY);
     const beforeTop = await top();
     try {
       await page.mouse.move(point.x + 80, point.y);
@@ -1364,3 +1366,66 @@ test("Compose keeps a stopped issue comment through recipient changes until Disc
     held.release();
   }
 });
+
+async function expectStopTryingClear(dialog: Locator, where: string): Promise<void> {
+  const stop = dialog.getByRole("button", { exact: true, name: "Stop trying" });
+  await expect(stop, where).toBeVisible();
+  const [read] = await readPresses(stop);
+  if (read === undefined) throw new Error(`no press was read for ${where}`);
+  expect
+    .soft(Math.min(read.press.height, read.press.width), `the press of ${where}`)
+    .toBeGreaterThanOrEqual(44);
+  expect.soft(read.faults, `what the press of ${where} lies over`).toEqual([]);
+}
+
+for (const width of [1280, 390]) {
+  // SLOW(>=2s): a send is held past its deadline in the live view, then two more from the dialog.
+  test(`by touch at ${width} px, Stop trying in the New message dialog takes a 44 px press that covers no words and meets no other control`, async ({
+    browser,
+  }) => {
+    await setLiveSessions([builder, checker]);
+    const context = await asUser(browser, "alice", {
+      hasTouch: true,
+      viewport: { height: 900, width },
+    });
+    try {
+      const page = await context.newPage();
+      await page.clock.install();
+      const messages = await holdPosts(page, `**/api/v1/agents/${builder.session_id}/messages`);
+      const broadcasts = await holdPosts(page, "**/api/v1/broadcasts");
+      try {
+        const dialog = composeDialog(page);
+        await page.goto(`/agents/${builder.session_id}/live`);
+        await page.getByTestId("agent-composer").locator("textarea").fill("The first message");
+        await page.getByRole("button", { exact: true, name: "Send" }).tap();
+        await expect.poll(messages.posts).toBeGreaterThan(0);
+        await page.clock.fastForward(SEND_DEADLINE_MS);
+        await expect(page.getByRole("button", { exact: true, name: "Stop trying" })).toBeVisible();
+
+        await navigateInApp(page, "/");
+        await newMessage(page).tap();
+        await pickRecipients(page, [builder.title]);
+        await dialog.getByRole("textbox", { name: "Comment" }).fill("The second message");
+        await dialog.getByRole("button", { exact: true, name: "Send" }).tap();
+        await expect(
+          dialog.getByText("Waiting for an earlier message to this agent.")
+        ).toBeVisible();
+        await expectStopTryingClear(dialog, "Stop trying under a waiting message");
+
+        await page.goto("/");
+        await newMessage(page).tap();
+        await pickRecipients(page, [builder.title, checker.title]);
+        await dialog.getByRole("textbox", { name: "Broadcast message" }).fill("To both");
+        await dialog.getByRole("button", { exact: true, name: "Send to 2" }).tap();
+        await expect.poll(broadcasts.posts).toBeGreaterThan(0);
+        await page.clock.fastForward(SEND_DEADLINE_MS);
+        await expectStopTryingClear(dialog, "Stop trying under a late broadcast");
+      } finally {
+        messages.release();
+        broadcasts.release();
+      }
+    } finally {
+      await context.close();
+    }
+  });
+}
