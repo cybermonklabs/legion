@@ -503,6 +503,10 @@ type grantValuesResponse struct {
 	ExpiresAt *time.Time `json:"expires_at"`
 	// Each granted name's value, read fresh from the secret store.
 	Values map[string]string `json:"values"`
+	// For each name in "values" whose value the broker minted, when that value stops working,
+	// where the broker knows it. It is not the grant's "expires_at": a value read before the
+	// grant ends works until its own time here. Absent when no value has one.
+	ValueExpiresAt map[string]time.Time `json:"value_expires_at,omitempty"`
 	// For each GitHub profile whose permissions this release cut to what an installation holds,
 	// by profile name and then account, every entry the cut left out: "<permission>" for a
 	// permission the installation holds none of, "<permission>:<level>" for one it holds at a
@@ -818,7 +822,7 @@ func (s *server) grantValues(w http.ResponseWriter, r *http.Request, principal r
 	if values == nil {
 		values = map[string]string{}
 	}
-	response := grantValuesResponse{ExpiresAt: release.Expires, Values: values}
+	response := grantValuesResponse{ExpiresAt: release.Expires, Values: values, ValueExpiresAt: release.ValueExpires}
 	if narrowing != nil {
 		response.GitHubApp = &gitHubAppAnswer{Owner: narrowing.Owner, Repositories: narrowing.Repositories, ReadOnly: narrowing.ReadOnly}
 	} else {

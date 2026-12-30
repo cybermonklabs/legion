@@ -457,6 +457,11 @@ type Config struct {
 	// production start, one whose store (BROKER_SECRETS_STORE) is no development store, is
 	// refused naming it.
 	AirlockTestIAMCredentialsURL string
+	// BROKER_AIRLOCK_TEST_TAILSCALE_TOKEN_URL: the token exchange a tailscale-federation secret is
+	// minted at, in place of https://api.tailscale.com/api/v2/oauth/token-exchange, so a release of
+	// one mints at a stand-in Tailscale. For the broker's local stack alone: a production start,
+	// one whose store (BROKER_SECRETS_STORE) is no development store, is refused naming it.
+	AirlockTestTailscaleTokenURL string
 	// BROKER_AIRLOCK_TEST_KUBERNETES_ADDRESS: the <host>:<port> of the cluster API an azure-login
 	// secret's TokenRequest mint is made at, in place of the address in KUBERNETES_SERVICE_HOST
 	// and KUBERNETES_SERVICE_PORT, so a release of such a secret mints at a stand-in cluster
@@ -646,6 +651,13 @@ type Config struct {
 	// api://AzureADTokenExchange and a one-hour lifetime. Only one Entra identity may trust this
 	// ServiceAccount subject: a released token can sign in to any identity that does.
 	AzureTokenFile string
+	// BROKER_TAILSCALE_TOKEN_FILE: the path of the broker pod's projected ServiceAccount token that
+	// each tailscale-federation secret's mint trades for a Tailscale access token. Read anew at each
+	// mint, so a rotated token is used without a restart, and not at boot. Unset (the default),
+	// every such mint is refused; an unreadable file, or one that holds no JSON Web Token, refuses
+	// that mint. Give the projection the audience of the federated identity the secret names, by
+	// default api.tailscale.com/<client id>: Tailscale refuses a token of any other audience.
+	TailscaleTokenFile string
 	// BROKER_AZURE_ISSUER: the issuer of the cluster's ServiceAccount tokens, for example
 	// https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/cipher.
 	// An azure-login secret other than the one BROKER_AZURE_LOGIN_SECRET names, or a profile of
@@ -3125,6 +3137,7 @@ func Load(getenv func(string) string) (Config, error) {
 		ProjectAccessTokenFile:           strings.TrimSpace(getenv("BROKER_PROJECT_ACCESS_TOKEN_FILE")),
 		AzureTokenFile:                   orDefault(getenv("BROKER_AZURE_TOKEN_FILE"), secrets.DefaultAzureTokenFile),
 		AzureIssuer:                      strings.TrimSpace(getenv("BROKER_AZURE_ISSUER")),
+		TailscaleTokenFile:               strings.TrimSpace(getenv("BROKER_TAILSCALE_TOKEN_FILE")),
 		EnvoyURL:                         getenv("BROKER_ENVOY_URL"),
 		EnvoyWakeTokenFile:               strings.TrimSpace(getenv("BROKER_ENVOY_WAKE_TOKEN_FILE")),
 		TrustedProxyHeader:               getenv("BROKER_TRUSTED_PROXY_HEADER"),
@@ -3134,6 +3147,7 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	cfg.AirlockTestAnthropicTokenURL = strings.TrimSpace(getenv("BROKER_AIRLOCK_TEST_ANTHROPIC_TOKEN_URL"))
 	cfg.AirlockTestIAMCredentialsURL = strings.TrimSpace(getenv("BROKER_AIRLOCK_TEST_IAM_CREDENTIALS_URL"))
+	cfg.AirlockTestTailscaleTokenURL = strings.TrimSpace(getenv("BROKER_AIRLOCK_TEST_TAILSCALE_TOKEN_URL"))
 	var testSwitchErr error
 	if cfg.AirlockTestKubernetesAddress, testSwitchErr = parseAirlockTestKubernetesAddress(getenv("BROKER_AIRLOCK_TEST_KUBERNETES_ADDRESS")); testSwitchErr != nil {
 		return Config{}, testSwitchErr

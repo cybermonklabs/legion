@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secrets/secretstest"
 )
 
 const googleCanary = "refresh-token-canary-5b1e"
@@ -56,6 +57,13 @@ func refreshToken(r *http.Request) string {
 	return r.PostForm.Get("refresh_token")
 }
 
+func projectedJWT(r *http.Request) string {
+	if err := r.ParseForm(); err != nil {
+		return ""
+	}
+	return r.PostForm.Get("jwt")
+}
+
 func TestAMintErrorNeverQuotesWhatTheUpstreamEchoes(t *testing.T) {
 	key, err := testAppKey()
 	if err != nil {
@@ -64,6 +72,8 @@ func TestAMintErrorNeverQuotesWhatTheUpstreamEchoes(t *testing.T) {
 	app := githubAppValue(t, "123456", key)
 	var jwt string
 	recordJWT := func(r *http.Request) string { jwt = appJWT(r); return jwt }
+	projected := secretstest.UnsignedJWT([]byte(`{"jti":"projected-token-canary"}`))
+	projectedFile := projectedTokenFile(t, projected)
 	retry, _, _ := testRetry(atTheTop)
 	answer := func(status int, body func(*http.Request) string) string {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -130,6 +140,34 @@ func TestAMintErrorNeverQuotesWhatTheUpstreamEchoes(t *testing.T) {
 				return err
 			},
 			canary: func() string { return googleCanary }, class: "refused",
+		},
+		"tailscale status line": {
+			mint: func(ctx context.Context) error {
+				_, err := secrets.TailscaleFederation{TokenFile: projectedFile, TokenURL: echoStatusLine(t, projectedJWT), Retry: retry}.Mint(ctx, tailscaleMint(tailscaleValue()))
+				return err
+			},
+			canary: func() string { return projected }, class: "upstream",
+		},
+		"tailscale refusal body": {
+			mint: func(ctx context.Context) error {
+				_, err := secrets.TailscaleFederation{TokenFile: projectedFile, TokenURL: answer(http.StatusUnauthorized, projectedJWT), Retry: retry}.Mint(ctx, tailscaleMint(tailscaleValue()))
+				return err
+			},
+			canary: func() string { return projected }, class: "refused",
+		},
+		"tailscale outage body": {
+			mint: func(ctx context.Context) error {
+				_, err := secrets.TailscaleFederation{TokenFile: projectedFile, TokenURL: answer(http.StatusBadGateway, projectedJWT), Retry: retry}.Mint(ctx, tailscaleMint(tailscaleValue()))
+				return err
+			},
+			canary: func() string { return projected }, class: "upstream",
+		},
+		"tailscale answer that is no JSON": {
+			mint: func(ctx context.Context) error {
+				_, err := secrets.TailscaleFederation{TokenFile: projectedFile, TokenURL: answer(http.StatusOK, projectedJWT), Retry: retry}.Mint(ctx, tailscaleMint(tailscaleValue()))
+				return err
+			},
+			canary: func() string { return projected }, class: "upstream",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

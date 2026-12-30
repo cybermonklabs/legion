@@ -470,6 +470,7 @@ go_test(
         "signin_status_test.go",
         "stored_sessions_test.go",
         "successor_progress_test.go",
+        "tailscale_federation_test.go",
         "test_time_unit_refusal_test.go",
         "testmain_test.go",
         "token_exchange_test.go",

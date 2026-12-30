@@ -1026,6 +1026,7 @@ func refuseAirlockTestSettingsInProduction(cfg config.Config, store secretstore.
 		{"BROKER_AIRLOCK_TEST_GOOGLE_TOKEN_URL", cfg.AirlockTestGoogleTokenURL != ""},
 		{"BROKER_AIRLOCK_TEST_ANTHROPIC_TOKEN_URL", cfg.AirlockTestAnthropicTokenURL != ""},
 		{"BROKER_AIRLOCK_TEST_IAM_CREDENTIALS_URL", cfg.AirlockTestIAMCredentialsURL != ""},
+		{"BROKER_AIRLOCK_TEST_TAILSCALE_TOKEN_URL", cfg.AirlockTestTailscaleTokenURL != ""},
 		{"BROKER_AIRLOCK_TEST_KUBERNETES_ADDRESS", cfg.AirlockTestKubernetesAddress != ""},
 		{"BROKER_AIRLOCK_TEST_KUBERNETES_TOKEN_FILE", cfg.AirlockTestKubernetesTokenFile != ""},
 		{"BROKER_AIRLOCK_TEST_KUBERNETES_CA_FILE", cfg.AirlockTestKubernetesCAFile != ""},
@@ -1437,8 +1438,9 @@ func metricsHandler(registry *metrics.Registry, callout *atomic.Pointer[natscall
 // live policy), and every such release carries the proxy's URL and the authority's roots as they
 // are at that release (ReleaseRoots), since a pod on a pool learns its root from its first
 // intermediate. retry is the one retry policy and process-wide retry budget of the minters
-// that retry a call over HTTP: the GitHub App, Google login, Google service account and Slack login
-// minters, and the azure-login minter's calls to the cluster's Kubernetes API (main's is
+// that retry a call over HTTP: the GitHub App, Google login, Google service account, Tailscale
+// federation and Slack login minters, and the azure-login minter's calls to the cluster's
+// Kubernetes API (main's is
 // secrets.NewRetry on the process's registry, which broker_mint_attempts_total is counted on), so
 // a GitHub brownout that spends the budget leaves a Google mint's failure unretried too: each
 // holds the one pointer, which typeMinters' copies keep. kms is the broker's one Cloud KMS
@@ -1470,6 +1472,7 @@ func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Curre
 			TokenURL:      cfg.AirlockTestAnthropicTokenURL,
 			Retry:         retry,
 		},
+		secrets.TailscaleFederation{TokenFile: cfg.TailscaleTokenFile, TokenURL: cfg.AirlockTestTailscaleTokenURL, Retry: retry},
 		slackLogin,
 		&secrets.UserData{Accounts: cfg.PolicyConfiguration.ServiceAccounts, Retry: retry})
 	m := &requests.Machine{
@@ -1853,12 +1856,12 @@ func issuerKeys(arm oidc.WaitArm) identityboot.KeysFunc {
 // all mints no secret of that type. The google-service-account, anthropic-federation and userdata
 // minters are pointers: a method value would otherwise copy the credentials each caches away from
 // the minter every later mint reads. The Slack login minter is a pointer too: it tracks background
-// stores on its instance. The other three are copied, and each Retry and the GitHub App listing
+// stores on its instance. The other four are copied, and each Retry and the GitHub App listing
 // cache they hold are pointers, so minters given one Retry still draw from its one budget and
 // read one cache. The GitHub App minter's KMS is a pointer too, so every copy reuses the one token
 // KMS keeps for each App. The github-installations minter takes no setting and calls no endpoint:
 // it reads the tokens the secret stores, so it is built here.
-func typeMinters(githubApp secrets.GitHubApp, googleLogin secrets.GoogleLogin, azureLogin secrets.AzureLogin, googleServiceAccount *secrets.GoogleServiceAccount, anthropicFederation *secrets.AnthropicFederation, slackLogin *secrets.SlackLogin, userData *secrets.UserData) map[string]requests.TypeMinter {
+func typeMinters(githubApp secrets.GitHubApp, googleLogin secrets.GoogleLogin, azureLogin secrets.AzureLogin, googleServiceAccount *secrets.GoogleServiceAccount, anthropicFederation *secrets.AnthropicFederation, tailscaleFederation secrets.TailscaleFederation, slackLogin *secrets.SlackLogin, userData *secrets.UserData) map[string]requests.TypeMinter {
 	installations := secrets.GitHubInstallations{}
 	return map[string]requests.TypeMinter{
 		policy.TypeGitHubApp:            {Mint: githubApp.Mint, Metadata: githubApp.Metadata},
@@ -1868,6 +1871,7 @@ func typeMinters(githubApp secrets.GitHubApp, googleLogin secrets.GoogleLogin, a
 		policy.TypeAzureLogin:           {Mint: azureLogin.Mint, Metadata: azureLogin.Metadata},
 		policy.TypeGoogleServiceAccount: {Mint: googleServiceAccount.Mint, Metadata: googleServiceAccount.Metadata},
 		policy.TypeAnthropicFederation:  {Mint: anthropicFederation.Mint, Metadata: anthropicFederation.Metadata},
+		policy.TypeTailscaleFederation:  {Mint: tailscaleFederation.Mint, Metadata: tailscaleFederation.Metadata},
 		policy.TypeSlackLogin:           {Mint: slackLogin.Mint, Metadata: slackLogin.Metadata},
 		policy.TypeUserData:             {Mint: userData.Mint, Metadata: userData.Metadata},
 	}

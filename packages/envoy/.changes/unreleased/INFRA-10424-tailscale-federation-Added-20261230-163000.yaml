@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+  The secrets broker has a new secret type, `tailscale-federation`. The stored value is
+  `{"client_id": "<client id>"}`, the client id of a Tailscale federated identity. For each release
+  the broker mints the token itself: it trades its own projected Kubernetes token at Tailscale's
+  token exchange and hands over the bare access token. `BROKER_TAILSCALE_TOKEN_FILE` names the file
+  of the projected token. It has no default, and while it is unset the broker refuses each mint of
+  the type. A secret of the type, and each profile of it, goes behind no proxy kind.
+
+  The answer of `POST /v1/grants/{id}/values` has a new member, `value_expires_at`. It names, for
+  each value the broker minted and handed over, when that value stops working, where the broker knows
+  it. `expires_at` is still the end of the grant. `agent-secrets` writes one line on stderr for each
+  such value: `agent-secrets: the value of NAME expires at <time>`.
+time: 2026-12-30T16:30:00Z
+custom:
+  Issue: INFRA-10424
