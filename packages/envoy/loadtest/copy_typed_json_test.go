@@ -13,8 +13,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -61,8 +59,6 @@ values ('fixture', 'KEY-report', 'digest', 'fixture-session', '@30', convert_to(
 insert into workflow_task_carried_heads (issue_key, receipt_id, repository, pull_request, base_ref, base_sha, head_sha, joined_approvals)
 values ('KEY-1', '@30', '{w}-labs/{b}', 8, '{w}/KEY-9', 'aaaa', 'bbbb',
 	'[{"tree":"dddd","approved_at":"2026-01-02T03:04:05Z","receipts":["@30"],"verification":["@30"],"verification_basis":{"artifact":"@01","branch":"{w}/KEY-9","sequence":9001,"checks":{"{w}-check":"passed"}}}]');
-insert into workflow_task_github_readiness_owed (issue_key, repository, number, head, pending, basis) values ('KEY-1', '{w}-labs/{b}', 7, 'bbbb', true,
-	'["{w}/KEY-9","aaaa","approved","clean","open",0,1,true,"{w}/KEY-9",{"commit":"bbbb","contexts":[{"name":"{w}-check","app":1,"state":"completed","conclusion":"success"}]},{"Approvals":1},["{w}-check"],{"Read":true,"MergeQueue":false,"CheckApps":{"{w}-check":[1]}},"{w}/KEY-9","2026-01-02T03:04:05Z","cccc","2026-01-02T03:04:05Z"]');
 insert into workflow_task_imports (issue_key, import_id, plan_id, contents) values ('KEY-1', '@40', '@10',
 	'{"import_id":"@40","team_run":"@20","plan":{"id":"@10","issue":"KEY-1","version":1,"tasks":[{"id":"{w}-task","role":"tester","text":"the {b} work of {W}"}]},"attempts":[{"id":"@20","task":"{w}-task","started_at":"2026-01-02T03:04:05Z","launches":[{"number":1,"session":"fixture-session","agent_key":"{w}-agent"}],"report":{"id":"@30","issue":"KEY-1","session":"fixture-session","status":"accepted","summary":"the {b} work of {W}"}}],"waits":[{"id":"wait-1","attempt":"@20","session":"fixture-session","waiting_on":"the {b} build of {W}","wake_at":"2026-01-02T03:04:05Z","source_event_id":"9001"}],"notices":[{"id":"notice-1","kind":"owner","state":"pending","recipient":"session:fixture-session","session":"fixture-session","source_event_id":"9002","sequence":9001}]}');
 insert into workflow_task_import_continuations (issue_key, run_id, contents) values ('KEY-1', '@20',
@@ -90,20 +86,21 @@ var copyDocuments = []copyDocument{
 	{"workflow_run_reports", "protected_test_evidence", "id", "@30"},
 	{"workflow_run_report_acceptances", "original_reply", "receipt_id", "@30"},
 	{"workflow_task_carried_heads", "joined_approvals", "issue_key", "KEY-1"},
-	{"workflow_task_github_readiness_owed", "basis", "issue_key", "KEY-1"},
 	{"workflow_task_imports", "contents", "issue_key", "KEY-1"},
 	{"workflow_task_import_continuations", "contents", "issue_key", "KEY-1"},
 }
 
-// copyRepositoryDocumentRows are the facts of a pull request, which no issue owns and no replica
-// repeats.
+// copyRepositoryDocumentRows are what the server read of a pull request and what it owes the issue for
+// it, which the replicas share.
 const copyRepositoryDocumentRows = `
+insert into workflow_task_github_readiness_owed (issue_key, repository, number, head, pending, basis) values ('KEY-1', '{w}-labs/{b}', 7, 'bbbb', true,
+	'["{w}/KEY-9","aaaa","approved","clean","open",0,1,true,"{w}/KEY-9",{"commit":"bbbb","contexts":[{"name":"{w}-check","app":1,"state":"completed","conclusion":"success"}]},{"Approvals":1},["{w}-check"],{"Read":true,"MergeQueue":false,"CheckApps":{"{w}-check":[1]}},"{w}/KEY-9","2026-01-02T03:04:05Z","cccc","2026-01-02T03:04:05Z"]');
 insert into pull_request_window_facts (repo, number, head_sha, github_readiness) values ('{w}-labs/{b}', 9, '@50',
 	'{"repository_id":5,"pull_id":6,"head":"bbbb","base":"aaaa","base_ref":"{w}/KEY-9","merge_commit":"cccc","review":"approved","conflict":"clean","read_at":"2026-01-02T03:04:05Z","rules":{"ref":"{w}/KEY-9","required":["{w}-check"],"checks":{"Read":true,"CheckApps":{"{w}-check":[1]}}},"head_checks":{"commit":"bbbb","contexts":[{"name":"{w}-check","app":1,"state":"completed","conclusion":"success"}]}}');`
 
 var copyDocumentID = regexp.MustCompile(`@[0-9]{2}`)
 
-// copyDocumentText fills the marks of copyDocumentRows for the issues of project, whose own words
+// sourceDocumentText fills the marks of copyDocumentRows for the issues of project, whose own words
 // are word and place. The ids of the two projects differ in their first digit.
 func sourceDocumentText(text, project, word, place, first string) string {
 	text = strings.NewReplacer("KEY", project, "{w}", strings.ToLower(word), "{W}", word, "{b}", place).Replace(text)
@@ -143,7 +140,7 @@ func TestEachReplicaNamesItsOwnRowsInStoredDocuments(t *testing.T) {
 	tables := []string{"issues", "artifacts", "check_results", "check_result_supersessions", "check_state_sets", "issue_close_requests",
 		"workflow_nodes", "workflow_tuples", "workflow_plan_cancellation_answers", "workflow_task_slots", "workflow_task_attempts",
 		"workflow_run_launches", "workflow_run_reports", "workflow_run_report_acceptances", "workflow_task_carried_heads",
-		"workflow_task_github_readiness_owed", "workflow_task_imports", "workflow_task_import_continuations"}
+		"workflow_task_imports", "workflow_task_import_continuations"}
 	mp := openReplicas(t, 2, copyPublicText(copyDocumentRows), tables...)
 	writeReplicas(t, mp, tables...)
 	event := func(old int64) string {
@@ -195,20 +192,6 @@ func copyDocumentTokens(t *testing.T, document string) []json.Token {
 	}
 }
 
-const copyDocumentProjects = copyReplicaIssueRows + `
-insert into projects (key, name, default_assignee, visibility) values ('QUOKKA', 'Quokka project', 'fixture@example.invalid', 'private');
-insert into issues (key, project_key, number, title, created_by, rank)
-select 'QUOKKA-' || n, 'QUOKKA', n, 'Fixture issue', '{"kind":"user","id":"fixture@example.invalid"}', lpad(n::text, 8, '0') from unnest(array[1, 9]) n;`
-
-func openCopyDocuments(t *testing.T, rows string) *store.Store {
-	t.Helper()
-	target := openFillCompatibilityDatabase(t, "f860341")
-	if _, err := target.Pool.Exec(t.Context(), copyDocumentProjects+rows, pgx.QueryExecModeSimpleProtocol); err != nil {
-		t.Fatalf("write the source rows: %v", err)
-	}
-	return target
-}
-
 // TestAPrivateStoredDocumentHoldsNoWordOfItsProject scrubs the rows of a private issue beside those
 // of a public one. No value of a private document names the project, no prose holds even its word
 // that the server's own words include, and equal values have equal images across the documents. The
@@ -216,7 +199,9 @@ func openCopyDocuments(t *testing.T, rows string) *store.Store {
 func TestAPrivateStoredDocumentHoldsNoWordOfItsProject(t *testing.T) {
 	t.Parallel()
 	const rows = copyDocumentRows + copyRepositoryDocumentRows
-	documents := append(slices.Clone(copyDocuments), copyDocument{"pull_request_window_facts", "github_readiness", "head_sha", "@50"})
+	documents := append(slices.Clone(copyDocuments),
+		copyDocument{"workflow_task_github_readiness_owed", "basis", "issue_key", "KEY-1"},
+		copyDocument{"pull_request_window_facts", "github_readiness", "head_sha", "@50"})
 	target := openCopyDocuments(t, copyPublicText(rows)+copyPrivateText(rows))
 	public, private := make([]string, len(documents)), make([]string, len(documents))
 	for i, d := range documents {
@@ -266,11 +251,12 @@ func TestAPrivateStoredDocumentHoldsNoWordOfItsProject(t *testing.T) {
 	}
 }
 
-const copyRoleTasks = `[{"id":"{w}-task","type":"review","role":"tester","text":"the {b} work of {W}","block_id":"b1"},{"id":"ship","role":"{w}-role","text":"the {b} work of {W}","needs":["{w}-task"]}]`
+const copyRoleTasks = `[{"id":"{w}-task","type":"review","role":"tester","text":"the {b} work of {W}","block_id":"b1"},{"id":"ship","role":"{w}-role","text":"the {b} work of {W}","needs":["{w}-task"]},{"id":"{w}-join","type":"joining","role":"joiner","text":"the {b} work of {W}"},{"id":"{w}-build","type":"implementation","role":"implementer","text":"the {b} work of {W}"}]`
 
 // TestAPrivatePlanOfRoleTasksIsCopied scrubs a private plan whose tasks name a role and no steps, as
 // the target server saves them. The server reads the plan's tasks from its node and from its value,
-// so both hold the same ones: a server's role stays, and no word of the project does.
+// so both hold the same ones: the roles and types that the server knows stay, and no word of the
+// project does.
 func TestAPrivatePlanOfRoleTasksIsCopied(t *testing.T) {
 	t.Parallel()
 	tasks := copyPrivateText(copyRoleTasks)
@@ -291,8 +277,13 @@ from (values ('part_of', 'issue', 'KEY-1'), ('tasks', 'value', '`)+tasks+`')) v 
 	if node != value {
 		t.Errorf("the plan's node holds the tasks\n%s\nand its value\n%s", node, value)
 	}
-	if held := strings.ToLower(node); strings.Contains(held, "quokka") || strings.Contains(held, "the billing") || !strings.Contains(held, `"role": "tester"`) {
-		t.Errorf("the plan holds the tasks\n%s\nwant the server's role and no word of the project", node)
+	if held := strings.ToLower(node); strings.Contains(held, "quokka") || strings.Contains(held, "the billing") {
+		t.Errorf("the plan holds the tasks\n%s\nwant no word of the project", node)
+	}
+	for _, word := range []string{`"role": "tester"`, `"role": "joiner"`, `"role": "implementer"`, `"type": "review"`, `"type": "joining"`, `"type": "implementation"`} {
+		if !strings.Contains(node, word) {
+			t.Errorf("the plan holds the tasks\n%s\nwant %s, which the server reads", node, word)
+		}
 	}
 }
 

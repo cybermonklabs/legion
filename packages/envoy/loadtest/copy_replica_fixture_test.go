@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const copyReplicaIssueRows = `
@@ -17,11 +19,31 @@ select 'WORK-' || n, 'WORK', n, 'Fixture issue', '{"kind":"user","id":"fixture@e
 // of WORK-1 are WORK-10 and WORK-19, and those of WORK-9 are WORK-18 and WORK-27.
 func openReplicas(t *testing.T, multiple int, rows string, tables ...string) *copyMultiplier {
 	t.Helper()
-	ctx := t.Context()
 	target := openFillCompatibilityDatabase(t, "f860341")
-	if _, err := target.Pool.Exec(ctx, copyReplicaIssueRows+rows, pgx.QueryExecModeSimpleProtocol); err != nil {
+	if _, err := target.Pool.Exec(t.Context(), copyReplicaIssueRows+rows, pgx.QueryExecModeSimpleProtocol); err != nil {
 		t.Fatalf("write the source rows: %v", err)
 	}
+	return prepareReplicas(t, target, multiple, tables...)
+}
+
+// copyDocumentProjects adds to the public issues the private issues QUOKKA-1 and QUOKKA-9.
+const copyDocumentProjects = copyReplicaIssueRows + `
+insert into projects (key, name, default_assignee, visibility) values ('QUOKKA', 'Quokka project', 'fixture@example.invalid', 'private');
+insert into issues (key, project_key, number, title, created_by, rank)
+select 'QUOKKA-' || n, 'QUOKKA', n, 'Fixture issue', '{"kind":"user","id":"fixture@example.invalid"}', lpad(n::text, 8, '0') from unnest(array[1, 9]) n;`
+
+func openCopyDocuments(t *testing.T, rows string) *store.Store {
+	t.Helper()
+	target := openFillCompatibilityDatabase(t, "f860341")
+	if _, err := target.Pool.Exec(t.Context(), copyDocumentProjects+rows, pgx.QueryExecModeSimpleProtocol); err != nil {
+		t.Fatalf("write the source rows: %v", err)
+	}
+	return target
+}
+
+func prepareReplicas(t *testing.T, target *store.Store, multiple int, tables ...string) *copyMultiplier {
+	t.Helper()
+	ctx := t.Context()
 	meta, err := loadCopyTableMeta(ctx, target.Pool)
 	if err != nil {
 		t.Fatal(err)
