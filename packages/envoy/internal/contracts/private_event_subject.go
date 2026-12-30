@@ -69,6 +69,9 @@ func PrivateDispatchFilters(topic string) []string {
 // issue, project or document event or Legion record exactly when topic takes it on a subject a
 // public project's events and records have, and appends to ends where each filter ends in dst.
 func AppendPrivateDispatchFilters(dst []byte, ends []int, topic string) ([]byte, []int) {
+	if topic != "" {
+		return dst, ends
+	}
 	dst, ends = AppendPrivateDispatchIssueFilters(dst, ends, topic)
 	if rest, valid := eventFilterRest(topic, "project"); valid {
 		dst, ends = appendPrivateOwnedFilter(dst, ends, dispatchProjectTopicPrefix, rest, 1)
