@@ -156,8 +156,9 @@ describe("the end", () => {
           if (wish === "softly") bench.program.mail.want(REVIEWER);
           else bench.program.mail.take(REVIEWER, wish === "by force" ? epoch : undefined);
           await bench.run(1);
-          const mode = wish === "by force, blind" ? "hard" : "soft";
-          expect(new Set(bench.asked("claim"))).toEqual(new Set([`claim reviewer ${mode}`]));
+          const call = wish === "by force, blind" ? "read reviewer" : "claim reviewer soft";
+          expect(bench.asked("claim", "read")[0]).toBe(call);
+          expect(bench.asked("claim")).not.toContain("claim reviewer hard");
           expect(bench.hears()).toEqual(["reviewer held"]);
           if (!isHandled) bench.answer("m1", "handled");
           await bench.run(3 * MINUTE);

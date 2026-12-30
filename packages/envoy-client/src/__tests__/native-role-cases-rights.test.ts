@@ -287,10 +287,11 @@ describe("rights", () => {
       bench.forgetAsked();
       bench.program.mail[word](REVIEWER);
       await bench.run(20);
-      expect(bench.asked("claim", "read")).toEqual([
-        `claim reviewer ${word === "want" ? "soft" : "hard"}`,
-        "read reviewer",
-      ]);
+      expect(bench.asked("claim", "read")).toEqual(
+        word === "want"
+          ? ["claim reviewer soft", "read reviewer"]
+          : ["read reviewer", "claim reviewer hard", "read reviewer"]
+      );
       expect(bench.hears()).toEqual(["reviewer not-allowed"]);
     }
   });
