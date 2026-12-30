@@ -11,6 +11,7 @@ go_library(
     srcs = [
         "agentbeside.go",
         "agentlogin.go",
+        "agentorders.go",
         "agentrun.go",
         "claude.go",
         "claude_save.go",
@@ -150,6 +151,7 @@ go_test(
         "agentlogin_namespace_test.go",
         "agentlogin_review_test.go",
         "agentlogin_test.go",
+        "agentorders_test.go",
         "agentprocess_test.go",
         "agentrun_test.go",
         "agentstart_test.go",

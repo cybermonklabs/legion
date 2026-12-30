@@ -44,14 +44,15 @@ type turn struct {
 	told         bool
 	counted      bool
 	keys         []string
+	compacting   compacting
 	done         chan struct{}
 }
 
-func (r *runner) begin(message string, blocks []acp.ContentBlock) error {
+func (r *runner) begin(kind journal.Kind, message string, blocks []acp.ContentBlock) error {
 	if r.closing {
 		return errClosing
 	}
-	t := &turn{kind: journal.KindWork, message: message, blocks: blocks, done: make(chan struct{})}
+	t := &turn{kind: kind, message: message, blocks: blocks, done: make(chan struct{})}
 	if err := r.saveStart(t); err != nil {
 		return err
 	}
@@ -118,7 +119,7 @@ func (r *runner) tryAgain(ctx context.Context) {
 				message, blocks := r.another(last, failed)
 				r.mu.Lock()
 				if now, end := r.pending(); !now.Due.IsZero() && !now.Due.After(time.Now()) && end.Turn == last.Turn {
-					if err := r.begin(message, blocks); err != nil {
+					if err := r.begin(journal.KindWork, message, blocks); err != nil {
 						r.log.Error("the new try did not start", "error", err)
 					}
 				}
@@ -180,7 +181,7 @@ func (r *runner) take(ctx context.Context, q launcherwire.TurnRequest) (launcher
 				blocks, absent = r.promptFor(q), false
 				continue
 			}
-			switch err := r.begin(q.Message, blocks); {
+			switch err := r.begin(journal.KindWork, q.Message, blocks); {
 			case err == nil:
 				had = true
 			case errors.Is(err, journal.ErrStarted), errors.Is(err, errClosing):
@@ -311,7 +312,7 @@ func (r *runner) taken(blocks []acp.ContentBlock) []acp.ContentBlock {
 	return taken
 }
 
-func (r *runner) stop(ctx context.Context, q launcherwire.StopRequest) launcherwire.StopOutcome {
+func (r *runner) stop(ctx context.Context, q launcherwire.StopRequest, wait time.Duration) launcherwire.StopOutcome {
 	r.mu.Lock()
 	t := r.turn
 	if t == nil || t.id != q.Turn || r.conversation != q.Conversation {
@@ -333,7 +334,7 @@ func (r *runner) stop(ctx context.Context, q launcherwire.StopRequest) launcherw
 		r.watchers.Go(func() { r.cancel(session, t) })
 	}
 
-	timeout := time.NewTimer(launcherwire.StopTimeout)
+	timeout := time.NewTimer(wait)
 	defer timeout.Stop()
 	select {
 	case <-t.done:
@@ -463,6 +464,9 @@ func (h handler) Update(update acpclient.Update) {
 	defer h.reading.Unlock()
 	h.mu.Lock()
 	h.calls.read(update, h.session == nil && !h.program.Nested(update))
+	if t := h.turn; t != nil && t.kind == journal.KindCompact {
+		t.compacting.read(update)
+	}
 	h.mu.Unlock()
 	h.heard(h.program.Update(update))
 }

@@ -76,9 +76,12 @@ func (s *state) window(start time.Time) Window {
 }
 
 func (s *state) owe(kind Kind, end End, calls []Call) {
-	if s.Owed != nil && (kind != KindProgram || end.Reason == launcherwire.EndReasonStopped || len(end.Saved) > 0 ||
-		end.Conversation != s.Owed.End.Conversation) {
+	if s.Owed != nil && (kind == KindWork || kind == KindProgram && end.Reason == launcherwire.EndReasonStopped ||
+		len(end.Saved) > 0 || end.Conversation != s.Owed.End.Conversation) {
 		s.Owed = nil
+	}
+	if kind == KindCompact && end.Reason != launcherwire.EndReasonCompleted {
+		return
 	}
 	first := s.Owed == nil
 	switch end.Reason {
