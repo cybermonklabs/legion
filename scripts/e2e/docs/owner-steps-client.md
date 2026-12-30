@@ -2,7 +2,7 @@
 
 - `owner-steps-client.sh`
 
-  the calls the `legion` tool makes for an owner's plan, made by the plugin's own daemon client (`createLegionDaemonClient` under bun, each grant from `mintClaimGrant`, each completion through the phase op `executePhaseOp`) against the whole daemon booted as [`owner-steps.sh`](./owner-steps.md#owner-stepssh) boots it, over six issues of one project:
+  the calls the `legion` tool makes for an owner's plan, made by the plugin's own daemon client (`createLegionDaemonClient` under bun, each grant from `mintClaimGrant`, each completion through the phase op `executePhaseOp`) against the whole daemon booted with `dispatch_url` at the real Dispatch server this checkout builds, over six issues of one project:
   `register_plan` with the architect's grant is taken, and `register_plan` and `stop_task` with an implementer's are refused `403 ARCHITECT_REQUIRED`;
   a tester's `handoff_complete` with `return_to 1` returns task `a` to its step 1, and `return_to 2` is refused `409 RETURN_REFUSED`;
   `stop_task` holds the issue `task-stopped`, and the stopped task's report is refused `409 HANDOFF_NOT_CURRENT_PHASE`, as a report of the phase `held`;

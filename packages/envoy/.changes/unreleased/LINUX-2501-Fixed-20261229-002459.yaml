@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  In an agent's live view, an open to-do list is always a Tab stop, so the keyboard can come back
+  to a list taller than the screen and scroll it; an open list takes the focus itself, as before.
+  Each phase of the to-do list is a group named by its heading, so a screen reader counts only
+  to-dos as list items. The to-do button draws the current
+  to-do cut at a word within about 80 characters, and its name is the words it draws; on a wide
+  screen it shows fewer words than before, and the whole to-do stays in its tooltip and in the list.
+  A list whose every to-do was dropped says how many were dropped, such as "2 dropped", with the
+  mark of a dropped to-do, not "0/0 done". A subagent that a frame lists twice shows once, as its
+  later row.
+time: 2026-12-29T00:24:59Z
+custom:
+  Issue: LINUX-2501

@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `scripts/legacy-subjects-gate.sh` reads the file of a hub that has a `loginLevel`.
+  Such a file holds one more name in `auth_users` and a `server_metadata` line, and the script refused both.
+  It now takes them in the form that a render writes, names the same publishers as without a level, and still refuses every other form.
+time: 2026-12-29T17:05:00.000000Z
+custom:
+    Issue: INFRA-9582
