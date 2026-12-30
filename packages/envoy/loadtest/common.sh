@@ -19,16 +19,9 @@ sha256_of() { sha256sum -- "$1" | cut -d' ' -f1; }
 
 joined_sha256() { cat -- "$@" | sha256sum | cut -d' ' -f1; }
 
-print_header() { sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; }
-
 usage() {
-  print_header >&2
+  sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//' >&2
   exit 2
-}
-
-help_text() {
-  print_header
-  exit 0
 }
 
 resolve_paths() {
@@ -63,7 +56,7 @@ pg_bindir() {
 
 check_pg_data() {
   local bin=$1 data=$ROOT/pg/data recorded="" version="" major
-  local transition="Keep this root unchanged. Use a fresh LOADTEST_ROOT with stack.sh setup, start and seed, or perform a logical dump/restore upgrade into a separate PostgreSQL 18 root (README.md, Requirements). Do not reuse this data directory."
+  local transition="Keep this root unchanged. Use a fresh LOADTEST_ROOT with stack.sh setup, start and seed, or perform a logical dump/restore upgrade into a separate PostgreSQL 18 root (README.md, Existing roots). Do not reuse this data directory."
   if [ -f "$data/PG_VERSION" ]; then
     major=$(cat -- "$data/PG_VERSION")
     [ "$major" = 18 ] ||
@@ -760,7 +753,7 @@ seed_reuse_check() {
     elif [[ $'\n'$seed$'\n' == *$'\n'"$creator"$'\n'* ]]; then
       continue
     fi
-    die "cannot reuse $what: the build under test holds migration $creator, which creates the progress table of a one-time fill that Dispatch no longer runs, and the seed lacks it, so nothing would fill the seed's rows. Seed again with this build: on the local stack, stack.sh seed --force, with the seed's own --corpus if it has one; on a cluster copy, seed one that holds no template; on a VM deployment whose databases serve only load tests, drop both cloudsql.template and cloudsql.database, remove seed.json from paths.remote_work on the load machine, then run vm.sh up and vm.sh seed. Never drop a database that anything else uses. An old replay dump needs its fills finished first (README.md, Replay)"
+    die "cannot reuse $what: the build under test holds migration $creator, which creates the progress table of a one-time fill that Dispatch no longer runs, and the seed lacks it, so nothing would fill the seed's rows. Seed again with this build: on the local stack, stack.sh seed --force, with the seed's own --corpus if it has one; on a cluster copy, seed one that holds no template; on a VM deployment whose databases serve only load tests, drop both cloudsql.template and cloudsql.database, remove seed.json from paths.remote_work on the load machine, then run vm.sh up and vm.sh seed. Never drop a database that anything else uses. An old replay dump needs its fills finished first (README.md, Finishing the seed's one-time fills)"
   done
 }
 
