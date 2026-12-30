@@ -743,8 +743,8 @@ export const pageStateText = {
   waiting: "text-page-waiting-text",
 } as const;
 
-export const lineBoxLimit = "[--growing-limit:150px]";
-export const lineBoxFlush = `[--growing-pad:1px] ${lineBoxLimit}`;
+export const lineBoxLimit = "[--growing-limit:32px]";
+export const lineBoxFlush = `[--growing-pad:0px] ${lineBoxLimit}`;
 export const overPageBoxLimit = "[--growing-limit:20dvh]";
 export const pageLineField = `min-w-0 flex-1 pb-px text-sm leading-prose text-page-ink ${lineBoxLimit}`;
 

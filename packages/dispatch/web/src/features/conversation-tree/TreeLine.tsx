@@ -229,7 +229,7 @@ function TreeLineView({
         )}
         {line.failed === undefined ? null : (
           <span
-            className="basis-full pt-1 text-xs text-page-failed"
+            className="order-first basis-full pt-1 text-xs text-page-failed"
             data-tree-unsaved=""
             role="status"
           >
