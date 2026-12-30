@@ -204,7 +204,7 @@ func repackPass(db dispatchversions.DB, errOut io.Writer) func(context.Context) 
 	logger := slog.New(logging.NewCloudHandler(errOut))
 	noGate := func(context.Context, dispatchversions.Querier) ([]string, error) { return nil, nil }
 	return func(ctx context.Context) (dispatchversions.PassReport, error) {
-		return dispatchversions.Pass(ctx, db, noGate, dispatchversions.DefaultPassLimits, logger)
+		return dispatchversions.Pass(ctx, db, noGate, store.ExecLockWait, dispatchversions.DefaultPassLimits, logger)
 	}
 }
 
