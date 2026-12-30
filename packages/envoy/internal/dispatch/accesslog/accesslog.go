@@ -59,6 +59,8 @@ const (
 // same words.
 const Message = "dispatch: request"
 
+const RolesMessage = "dispatch: roles"
+
 var stderrLogger = slog.New(logging.NewCloudHandler(os.Stderr))
 
 var installed atomic.Pointer[slog.Logger]
