@@ -796,7 +796,7 @@ func contentSeedOverrides(table string) map[string]string {
 		"going_request_sources":       {"kind": "'issue'", "item_id": issue},
 		"going_plan_landings":         {"answer": `'{"ok":true,"body":"saved landing answer"}'`, "effect": `'{"kind":"patch","item":"KEYCASE-1","fields":["title"],"before":{"title":"before"},"after":{"title":"after"},"sequence":1}'`, "reversal": "null"},
 		"document_blocks":             {"artifact_id": artifact, "node_id": "(select ref_key from artifacts order by id limit 1) || '#seed-1'", "block_id": "'seed-1'", "parent_block_id": "null"},
-		"document_block_texts":        {"artifact_id": artifact, "version": "1"},
+		"document_block_texts":        {"artifact_id": artifact, "version": "1", "shortened_offset": "null", "shortened_length": "null", "shortened_sha256": "null", "shortened_opening": "null", "shortened_version": "null"},
 		"document_indexed_versions":   {"artifact_id": artifact, "version": "1"},
 		"ask_followers":               {"node_kind": "null", "node_address": "null"},
 		"embedding_window_states":     {"kind": "'document_block'", "owner_key": artifact + "::text"},
