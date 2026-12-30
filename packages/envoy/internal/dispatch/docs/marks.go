@@ -143,12 +143,29 @@ func anchorQuote(covered string) string {
 	return lineending.ToLF(covered)
 }
 
+type ErrQuoteTakesNoMark struct {
+	Kind  MarkKind
+	Place string
+}
+
+func (e *ErrQuoteTakesNoMark) Error() string {
+	noun := anchorKinds[string(e.Kind)]
+	if e.Kind == MarkAsk {
+		noun = "question"
+	}
+	return fmt.Sprintf("A %s cannot stand on text in %s. Quote a paragraph or a heading beside it.", noun, e.Place)
+}
+
 func markQuoteInTxn(txn *crdt.Transaction, fragment *crdt.YXmlFragment, doc *pmdoc.Node, quote string, occurrence, near *int, spec MarkSpec) (pmdoc.Range, error) {
 	range_, err := pmdoc.FindQuote(doc, quote, occurrence, near)
 	if err != nil {
 		return pmdoc.Range{}, err
 	}
 	if err := pmdoc.MarkRange(txn, fragment, range_, spec.pmMark()); err != nil {
+		var notAllowed *pmdoc.MarkNotAllowedError
+		if errors.As(err, &notAllowed) {
+			return pmdoc.Range{}, &ErrQuoteTakesNoMark{Kind: spec.Kind, Place: notAllowed.Place()}
+		}
 		return pmdoc.Range{}, documentSchemaError(err)
 	}
 	return range_, nil

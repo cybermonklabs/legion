@@ -456,6 +456,11 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		WriteError(w, r, apicode.TargetSpansBlocks, err.Error())
 		return
 	}
+	var takesNoMark *docs.ErrQuoteTakesNoMark
+	if errors.As(err, &takesNoMark) {
+		WriteError(w, r, apicode.InvalidAnchor, takesNoMark.Error())
+		return
+	}
 	var crossed *docs.ErrFindCrossesSpan
 	if errors.As(err, &crossed) {
 		WriteError(w, r, apicode.FindCrossesSpan, crossed.Error())
