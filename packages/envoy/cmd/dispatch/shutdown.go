@@ -108,7 +108,6 @@ func (state *startupState) startLogLines() func() {
 }
 
 func (state *startupState) closeLogLines() {
-	state.stopping.begin("log lines")
 	by := time.Now().Add(accessDrainBound)
 	if exit := state.exitDeadline.Add(shutdownExitReserve - logExitMargin); !state.exitDeadline.IsZero() && exit.Before(by) {
 		by = exit

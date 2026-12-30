@@ -112,7 +112,7 @@ func (state *startupState) exit(code int) {
 	if receipts := state.gitHubCalls.ReceiptStream(); receipts != nil {
 		receipts.Close()
 	}
-	state.closeLogLines()
+	state.stopping.wait("log lines", state.closeLogLines)
 	state.lines.StopLog()
 	os.Exit(code)
 }
@@ -125,8 +125,8 @@ func (state *startupState) killAfter(arrived time.Time) time.Time {
 }
 
 func runDispatch(startup *startupState) {
-	defer startup.startLogLines()()
 	defer startup.stopping.end()
+	defer startup.stopping.wait("log lines", startup.startLogLines())
 	defer startup.reportStopEnded()
 	defer startup.stopSignals()
 	defer startup.cancel()

@@ -346,7 +346,6 @@ func TestAStopPastItsExitBudgetWaitsForNoBlockedLogLine(t *testing.T) {
 				outcomes := accesslog.NewLineCounter(registry, diagnosticLinesMetric, diagnosticLinesHelp)
 				began := time.Now()
 				state := &startupState{
-					stopping:     stopProgress{clock: clock.Real()},
 					log:          &switchedLines{},
 					diagnostics:  accesslog.NewLines(stderr, outcomes, queuedWriteCap, queuedByteCap),
 					stopReport:   accesslog.NewLines(stderr, outcomes, queuedWriteCap, queuedByteCap),

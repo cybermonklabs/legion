@@ -740,7 +740,9 @@ func TestAStopPastItsExitDeadlineSaysWhatHoldsIt(t *testing.T) {
 			}
 			progress, deregister := stopProgressOn(t, fake), func() {}
 			if row.registry {
-				registration, err := processes.Register(t.Context(), database.Pool, processes.Instance{Commit: "held-entry", SigningKeys: []string{"held-entry-key"}}, nil)
+				registration, err := processes.Register(t.Context(), database.Pool, processes.Instance{
+					Commit: "held-entry", SigningKeys: []string{"held-entry-key"}, Clock: clocktest.New(began),
+				}, nil)
 				if err != nil {
 					t.Fatalf("register the process: %v", err)
 				}
