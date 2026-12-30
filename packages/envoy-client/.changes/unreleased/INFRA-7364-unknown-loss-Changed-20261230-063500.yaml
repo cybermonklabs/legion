@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  When Dispatch cannot tell whether an edit or an accepted suggestion is still in the document, the `dispatch` command says so and names no cause.
+  Another server that could not be asked is now one more cause.
+time: 2026-12-30T06:35:00Z
+custom:
+  Issue: INFRA-7364

@@ -512,9 +512,10 @@ func TestAWriteAsksAgainAfterASilenceUnlessItsAnswerNamesTheLoss(t *testing.T) {
 		return read
 	}
 	for _, test := range []struct {
-		name     string
-		prepare  func(t *testing.T, server *editServer) lostWrite
-		answered bool
+		name       string
+		prepare    func(t *testing.T, server *editServer) lostWrite
+		unanswered []string
+		answered   bool
 	}{
 		{"an edit", func(t *testing.T, server *editServer) lostWrite {
 			document := server.upload(t, "edited.md", place+"\n\nThe second place.\n")
@@ -522,7 +523,7 @@ func TestAWriteAsksAgainAfterASilenceUnlessItsAnswerNamesTheLoss(t *testing.T) {
 				return server.requests(t, http.MethodPost, "/api/v1/artifacts/"+document.id+"/edits",
 					map[string]any{"ops": replaces(place, "The first place, changed by an agent.")})
 			}}
-		}, true},
+		}, []string{"flush", "flush"}, true},
 		{"an accepted suggestion", func(t *testing.T, server *editServer) lostWrite {
 			document := server.upload(t, "accepted.md", place+"\n\nThe second place.\n")
 			suggestion := server.suggests(t, document, map[string]any{"quote": place}, "The suggested place.")
@@ -533,7 +534,7 @@ func TestAWriteAsksAgainAfterASilenceUnlessItsAnswerNamesTheLoss(t *testing.T) {
 					t.Errorf("the refused accept left the suggestion %+v, want it open", after)
 				}
 			}}
-		}, false},
+		}, []string{"flush"}, false},
 		{"a deleted comment with a pending insertion", func(t *testing.T, server *editServer) lostWrite {
 			document := server.upload(t, "deleted.md", "The introduction.\n\nThe firstQQ\n\nZZ place.\n")
 			for _, inserted := range []string{"QQ", "ZZ"} {
@@ -549,8 +550,8 @@ func TestAWriteAsksAgainAfterASilenceUnlessItsAnswerNamesTheLoss(t *testing.T) {
 					t.Errorf("the refused delete left the comment deleted at %v, want it kept", *after.DeletedAt)
 				}
 			}}
-		}, false},
-		{"an approved Going edit", func(t *testing.T, server *editServer) lostWrite { return server.approvesGoingEdit(t) }, false},
+		}, []string{"flush"}, false},
+		{"an approved Going edit", func(t *testing.T, server *editServer) lostWrite { return server.approvesGoingEdit(t) }, []string{"flush", "flush"}, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			fake, database, tracer := clocktest.New(time.Now()), storetest.Open(t), &editTracer{}
@@ -581,12 +582,8 @@ func TestAWriteAsksAgainAfterASilenceUnlessItsAnswerNamesTheLoss(t *testing.T) {
 			})
 
 			asked := questions()
-			wantUnanswered := []string{"flush"}
-			if test.answered {
-				wantUnanswered = []string{"flush", "flush"}
-			}
-			if !slices.Equal(unanswered, wantUnanswered) {
-				t.Errorf("the silent server heard %q before the write's copy, want %q", unanswered, wantUnanswered)
+			if !slices.Equal(unanswered, test.unanswered) {
+				t.Errorf("the silent server heard %q before the write's copy, want %q", unanswered, test.unanswered)
 			}
 			if test.answered {
 				var body struct {
