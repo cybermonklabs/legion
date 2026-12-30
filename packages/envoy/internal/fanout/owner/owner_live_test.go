@@ -1,0 +1,367 @@
+//go:build natslive
+
+package owner
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/fanout/state"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+const longAge = 30 * time.Second
+
+func TestLiveAJoiningProcessTakesOnlyItsShare(t *testing.T) {
+	r := newRig(t, longAge)
+	quick := hooks{cfg: Config{Look: 100 * time.Millisecond}}
+	a := r.start(t, quick)
+	r.awaitShares(t, []int{8}, a)
+	b := r.start(t, quick)
+	r.awaitShares(t, []int{4, 4}, a, b)
+	c := r.start(t, quick)
+	r.awaitShares(t, []int{3, 3, 2}, a, b, c)
+	testwait.Span(t, 5*quick.cfg.Look, "settled shares move no slice at a later look")
+	r.awaitShares(t, []int{3, 3, 2}, a, b, c)
+
+	var owners, released [native.FanoutSlices]string
+	var placed [native.FanoutSlices]bool
+	releases := 0
+	for _, change := range r.history(t) {
+		switch change.kind {
+		case "owner":
+			if owners[change.slice] != "" {
+				t.Fatalf("%s took slice %d from its live owner %s", change.process, change.slice, owners[change.slice])
+			}
+			owners[change.slice], released[change.slice], placed[change.slice] = change.process, "", false
+		case "place":
+			placed[change.slice] = true
+		case "end":
+			process := owners[change.slice]
+			if waiting := slices.Index(released[:], process); waiting >= 0 {
+				t.Fatalf("a process released slice %d while slice %d, which it released before, had no owner", change.slice, waiting)
+			}
+			if !placed[change.slice] {
+				t.Fatalf("the owner key of slice %d was deleted before the slice's place was stored", change.slice)
+			}
+			owners[change.slice], released[change.slice] = "", process
+			releases++
+		}
+	}
+	if releases != 4+2 {
+		t.Fatalf("two joining processes moved %d slices, want 4 and 2", releases)
+	}
+	for _, p := range []*process{a, b, c} {
+		if lost := p.seen("lost", -1); len(lost) != 0 {
+			t.Fatalf("a released slice was reported as lost: %+v", lost)
+		}
+	}
+}
+
+func TestLiveACleanReleaseIsTakenWithinTwoLooks(t *testing.T) {
+	r := newRig(t, 7*time.Second)
+	errPlace := errors.New("no place")
+	var unplaced atomic.Int64
+	unplaced.Store(-1)
+	a := r.start(t, hooks{place: func(_ context.Context, slice int) error {
+		if int64(slice) == unplaced.Load() {
+			return errPlace
+		}
+		return nil
+	}})
+	b := r.start(t, hooks{})
+	r.awaitShares(t, []int{4, 4}, a, b)
+	mine := a.held()
+	unplaced.Store(int64(mine[0]))
+
+	if err := a.Release(testwait.Context(t)); !errors.Is(err, errPlace) {
+		t.Fatalf("a release with one unstored place answered %v, want %v", err, errPlace)
+	}
+	if held := a.held(); held != nil {
+		t.Fatalf("slices %v are still claimed after the release", held)
+	}
+	gone, marker := r.livenessWrite(t, a.ID())
+	if !marker {
+		t.Fatal("the release left the liveness key")
+	}
+	r.awaitShares(t, []int{8}, b)
+	for _, change := range r.history(t) {
+		if !slices.Contains(mine, change.slice) {
+			continue
+		}
+		if change.kind == "end" && (change.slice == mine[0] || change.at.After(gone)) {
+			t.Fatalf("the owner key of slice %d was deleted at %s; slice %d had no stored place and the liveness key ended at %s", change.slice, change.at, mine[0], gone)
+		}
+		if after := change.at.Sub(gone); change.kind == "owner" && change.process == b.ID() && after > 2*DefaultLook {
+			t.Fatalf("a cleanly released slice waited %s for its next owner, want at most two looks (%s)", after, 2*DefaultLook)
+		}
+	}
+	if lost := a.seen("lost", -1); len(lost) != 0 {
+		t.Fatalf("a released slice was reported as lost: %+v", lost)
+	}
+	a.kill()
+}
+
+func TestLiveAKilledProcessLosesItsSlicesOnlyAfterTheAge(t *testing.T) {
+	r := newRig(t, 3*time.Second)
+	quick := Config{Beat: 500 * time.Millisecond, Look: 200 * time.Millisecond}
+	a := r.start(t, hooks{cfg: quick})
+	var fail atomic.Bool
+	var failed, looks atomic.Int64
+	reads := &livenessReads{
+		list: func(listed []string) []string {
+			looks.Add(1)
+			return listed
+		},
+		newest: func(key string) error {
+			if key == a.ID() && fail.CompareAndSwap(true, false) {
+				failed.Store(looks.Load())
+				return nats.ErrTimeout
+			}
+			return nil
+		},
+	}
+	b := r.start(t, hooks{cfg: quick, live: reads.over})
+	r.awaitShares(t, []int{4, 4}, a, b)
+	mine, before := a.held(), len(r.history(t))
+
+	fail.Store(true)
+	testwait.Eventually(t, "two whole looks after one failed read of a live process's key", func() bool {
+		return failed.Load() > 0 && looks.Load() > failed.Load()+2
+	})
+	if moved := r.history(t)[before:]; len(moved) != 0 {
+		t.Fatalf("one failed read of a live process's key moved its slices: %+v", moved)
+	}
+
+	a.kill()
+	last, _ := r.livenessWrite(t, a.ID())
+	r.awaitShares(t, []int{8}, b)
+	for _, change := range r.history(t)[before:] {
+		if !slices.Contains(mine, change.slice) || change.kind != "owner" || change.process != b.ID() {
+			t.Fatalf("a killed process's slices moved by %+v", change)
+		}
+		after := change.at.Sub(last)
+		if after < r.age {
+			t.Fatalf("slice %d was taken %s after the last write of its owner's liveness key, before the age of %s", change.slice, after, r.age)
+		}
+		t.Logf("slice %d was taken %s after its killed owner's last liveness write, at an age of %s", change.slice, after, r.age)
+	}
+}
+
+func TestLiveTwoProcessesRacingForOneSliceEndWithOneClaim(t *testing.T) {
+	r := newRig(t, longAge)
+	ctx := testwait.Context(t)
+	seed := state.New(r.keys)
+	for slice := 1; slice < native.FanoutSlices; slice++ {
+		if _, answer, err := seed.TakeOwner(ctx, slice, "third", 0); err != nil || answer.Outcome != state.Stored {
+			t.Fatalf("seed the owner of slice %d: %+v, %v", slice, answer, err)
+		}
+	}
+	if _, err := r.live.PutWithin(ctx, "third", nil); err != nil {
+		t.Fatal(err)
+	}
+	race := &race{met: make(chan struct{}), answered: make(chan bool, 2)}
+	h := func() hooks {
+		var self *process
+		reads := &livenessReads{list: func(listed []string) []string {
+			if race.over.Load() {
+				return listed
+			}
+			return slices.DeleteFunc(listed, func(id string) bool { return id != "third" && id != self.ID() })
+		}}
+		return hooks{
+			cfg:  Config{Look: 100 * time.Millisecond},
+			live: reads.over,
+			owners: func(p *process, keys Owners) Owners {
+				self = p
+				return racer{Owners: keys, race: race, p: p}
+			},
+		}
+	}
+	a, b := r.start(t, h()), r.start(t, h())
+	for range 2 {
+		if early := testwait.Receive(t, "the answer to both racing writes", race.answered); early {
+			t.Fatal("slice 0 was reported as taken before the write of its owner key was answered")
+		}
+	}
+	owner := testwait.Until(t, "one of the two processes to claim slice 0", func() (state.Owner, bool) {
+		claim, held := a.Claim(0)
+		if !held {
+			claim, held = b.Claim(0)
+		}
+		return claim, held
+	})
+	testwait.Span(t, 500*time.Millisecond, "a lost race moves no slice at a later look")
+	taken := append(a.seen("taken", -1), b.seen("taken", -1)...)
+	if len(taken) != 1 || taken[0].claim != owner || len(a.held())+len(b.held()) != 1 {
+		t.Fatalf("a race for slice 0 ended with the claims %v and %v after %+v, want one", a.held(), b.held(), taken)
+	}
+	if read, err := seed.ReadOwner(ctx, 0); err != nil || read != owner {
+		t.Fatalf("the owner key of slice 0 holds %+v (%v), and the claim is %+v", read, err, owner)
+	}
+}
+
+type race struct {
+	met      chan struct{}
+	over     atomic.Bool
+	answered chan bool
+}
+
+type racer struct {
+	Owners
+	race *race
+	p    *process
+}
+
+func (r racer) TakeOwner(ctx context.Context, slice int, id string, revision uint64) (state.Owner, state.Answer, error) {
+	if r.race.over.Load() {
+		return r.Owners.TakeOwner(ctx, slice, id, revision)
+	}
+	select {
+	case r.race.met <- struct{}{}:
+	case <-r.race.met:
+		r.race.over.Store(true)
+	case <-ctx.Done():
+		return state.Owner{}, state.Answer{}, ctx.Err()
+	}
+	owner, answer, err := r.Owners.TakeOwner(ctx, slice, id, revision)
+	_, early := r.p.Claim(slice)
+	r.race.answered <- early
+	return owner, answer, err
+}
+
+func TestLiveAProcessStopsBeforeItsLivenessKeyIsGone(t *testing.T) {
+	r := newRig(t, 4*time.Second)
+	quick := Config{Beat: time.Second, Look: 200 * time.Millisecond}
+	puts := new(livenessPuts)
+	a := r.start(t, hooks{cfg: quick, live: puts.over})
+	r.awaitShares(t, []int{8}, a)
+
+	puts.cut.Store(true)
+	testwait.Eventually(t, "each claim to end once the liveness key went unproven", func() bool {
+		return len(a.seen("lost", -1)) == native.FanoutSlices
+	})
+	last, _ := r.livenessWrite(t, a.ID())
+	a.Process.mu.Lock()
+	until := a.provenUntil
+	a.Process.mu.Unlock()
+	if until.After(last.Add(r.age - quick.Beat)) {
+		t.Fatalf("claims stood until %s, less than one beat before the key written at %s ages", until, last)
+	}
+	var both sync.Map
+	b := r.start(t, hooks{cfg: quick, taken: func(slice int) {
+		if _, held := a.Claim(slice); held {
+			both.Store(slice, true)
+		}
+	}})
+	r.awaitShares(t, []int{8}, b)
+	both.Range(func(slice, _ any) bool {
+		t.Fatalf("slice %v was taken while its former owner still claimed it", slice)
+		return false
+	})
+	for slice := range native.FanoutSlices {
+		if lost := a.seen("lost", slice); len(lost) != 1 || lost[0].reason != LivenessUnproven {
+			t.Fatalf("slice %d was reported lost as %+v, want once for %q", slice, lost, LivenessUnproven)
+		}
+	}
+
+	puts.cut.Store(false)
+	r.awaitShares(t, []int{4, 4}, a, b)
+	if err := b.Release(testwait.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	r.awaitShares(t, []int{8}, a)
+	puts.cut.Store(true)
+	if err := r.live.DeleteWithin(testwait.Context(t), a.ID()); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "each claim to end once the leader answered the liveness key as gone", func() bool {
+		return len(a.seen("lost", -1)) == 2*native.FanoutSlices
+	})
+	for slice := range native.FanoutSlices {
+		if lost := a.seen("lost", slice); len(lost) != 2 || lost[1].reason != LivenessGone {
+			t.Fatalf("slice %d was reported lost as %+v, want the second time for %q", slice, lost, LivenessGone)
+		}
+	}
+}
+
+func TestLiveAClaimStandsOnlyAtItsOwnRevision(t *testing.T) {
+	r := newRig(t, longAge)
+	ctx := testwait.Context(t)
+	if _, err := Open(ctx, r.keys, nil, nil, Config{}); err == nil {
+		t.Fatal("a liveness bucket that ages no key was accepted")
+	}
+	look := 100 * time.Millisecond
+	answers := new(lostAnswers)
+	answers.loseNext("owner.4")
+	a := r.start(t, hooks{cfg: Config{Look: look}, keys: answers.over})
+	if _, err := a.Renew(ctx, 0); !errors.Is(err, ErrNotHeld) {
+		t.Fatalf("a renewal without a claim answered %v", err)
+	}
+	r.awaitShares(t, []int{8}, a)
+	var written []uint64
+	for _, change := range r.history(t) {
+		if change.slice == 4 {
+			written = append(written, change.seq)
+		}
+	}
+	if claim, _ := a.Claim(4); len(written) != 2 || claim.Revision != written[1] {
+		t.Fatalf("slice 4 is claimed at %d after the owner writes %v, the first of them without an answer; want a second write and its revision", claim.Revision, written)
+	}
+	first, _ := a.Claim(0)
+	renewed, err := a.Renew(ctx, 0)
+	if claim, held := a.Claim(0); err != nil || renewed.Revision <= first.Revision || !held || claim != renewed {
+		t.Fatalf("renewal of %+v answered %+v, %v and the claim is %+v", first, renewed, err, claim)
+	}
+	answers.loseNext("owner.0")
+	if _, err := a.Renew(ctx, 0); !errors.Is(err, nats.ErrTimeout) {
+		t.Fatalf("an unanswered renewal answered %v", err)
+	}
+	if stands, err := a.Verify(ctx, 0); stands || err != nil {
+		t.Fatalf("a claim stands (%v, %v) at a revision that an unanswered renewal replaced", stands, err)
+	}
+	testwait.Span(t, 5*look, "a renewal without an answer loses no claim at a later look")
+	settled, err := a.Renew(ctx, 0)
+	if err != nil || settled.Revision <= renewed.Revision {
+		t.Fatalf("a renewal made again answered %+v, %v", settled, err)
+	}
+	if stands, err := a.Verify(ctx, 0); !stands || err != nil {
+		t.Fatalf("the renewed claim does not stand: %v", err)
+	}
+	if lost := a.seen("lost", -1); len(lost) != 0 {
+		t.Fatalf("a renewed claim was reported as lost: %+v", lost)
+	}
+
+	body, err := native.FanoutOwner{Process: "stranger"}.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.keys.PutWithin(ctx, "owner.1", body); err != nil {
+		t.Fatal(err)
+	}
+	if stands, err := a.Verify(ctx, 1); stands || err != nil {
+		t.Fatalf("a claim stands (%v, %v) over a key that names another process", stands, err)
+	}
+	if err := r.keys.DeleteWithin(ctx, "owner.2"); err != nil {
+		t.Fatal(err)
+	}
+	a.Drop(3, NumberLowered)
+	for slice, reason := range map[int]Reason{1: AnotherProcess, 2: NoOwner, 3: NumberLowered} {
+		testwait.Eventually(t, "a lost slice of a dead owner to be claimed again", func() bool { return len(a.seen("taken", slice)) == 2 })
+		if lost := a.seen("lost", slice); len(lost) != 1 || lost[0].reason != reason {
+			t.Fatalf("slice %d was reported lost as %+v, want once for %q", slice, lost, reason)
+		}
+		if taken := a.seen("taken", slice); taken[1].claim.Revision <= taken[0].claim.Revision {
+			t.Fatalf("slice %d was claimed again without a new write: %+v", slice, taken)
+		}
+	}
+	r.awaitShares(t, []int{8}, a)
+}
