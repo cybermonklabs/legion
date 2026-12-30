@@ -94,7 +94,7 @@ func TestAHeldRootHandlerEndsAtTheRunLimitAndALiveSocketGoesOn(t *testing.T) {
 	database := storetest.Open(t)
 	type heldWhoamiKey struct{}
 	entered := make(chan context.Context, 1)
-	handler := storeRouterWith(t, database, func(people *peoplestore.PgPeopleStore) identity.Identity {
+	served := storeAppContext(t, database, func(people *peoplestore.PgPeopleStore) identity.Identity {
 		signedIn := identity.HeaderIdentity{People: people}
 		return signInStub(func(request *http.Request) (string, error) {
 			if request.Context().Value(heldWhoamiKey{}) == true {
@@ -102,7 +102,9 @@ func TestAHeldRootHandlerEndsAtTheRunLimitAndALiveSocketGoesOn(t *testing.T) {
 			}
 			return signedIn.Login(request)
 		})
-	}, func(ctx *AppContext) { ctx.apiDeps.RunLimitClock = runs })
+	})
+	served.apiDeps.RunLimitClock = runs
+	handler := serveAppContext(t, served)
 	server := httptest.NewServer(handler)
 	t.Cleanup(func() { testwait.Returns(t, "the live socket's HTTP server to close", server.Close) })
 	createProject(t, handler, "BEFORE")

@@ -13,7 +13,8 @@ func (s *Server) OutlivingFor(ctx context.Context, bound time.Duration) (context
 	return runlimit.OutlivingFor(ctx, s.Clock(), bound)
 }
 
-// DetachedFrom is runlimit.Outliving of ctx without the request's access-log line.
+// DetachedFrom is runlimit.Outliving of ctx without the request's access-log line and without its
+// auth timer, whose open reads the request's answer waits for (AuthTime.Join).
 func DetachedFrom(ctx context.Context) (context.Context, context.CancelFunc) {
-	return runlimit.Outliving(accesslog.Detached(ctx))
+	return runlimit.Outliving(WithoutAuthTime(accesslog.Detached(ctx)))
 }

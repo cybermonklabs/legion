@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -199,7 +200,11 @@ func (r linkCompletionRig) callback(query url.Values) *httptest.ResponseRecorder
 }
 
 func (r linkCompletionRig) complete(origin string, cookies []*http.Cookie, code, state string) *httptest.ResponseRecorder {
-	request := httptest.NewRequest(http.MethodPost, origin+githubLinkCompletePath, strings.NewReader(url.Values{"code": {code}, "state": {state}}.Encode()))
+	return r.completeWith(origin, cookies, strings.NewReader(url.Values{"code": {code}, "state": {state}}.Encode()))
+}
+
+func (r linkCompletionRig) completeWith(origin string, cookies []*http.Cookie, form io.Reader) *httptest.ResponseRecorder {
+	request := httptest.NewRequest(http.MethodPost, origin+githubLinkCompletePath, form)
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	request.Header.Set("Origin", origin)
 	for _, cookie := range cookies {
@@ -380,6 +385,72 @@ func TestTheGitHubLinkCompletesOnlyItsOwnFlowOnceAtItsOrigin(t *testing.T) {
 	}
 	if exchanges := rig.github.seen(http.MethodPost, "/login/oauth/access_token"); len(exchanges) != 1 {
 		t.Errorf("codes exchanged after the replay and the other session: %d, want the one", len(exchanges))
+	}
+}
+
+// A link is recorded for a person who is signed in when it is: a completion whose form ends after
+// their sign-in did asks GitHub for nothing, and one whose sign-in ends while GitHub answers keeps
+// nothing and gives the token it was handed back.
+//
+// Controls: the person read before the form alone links the account in the first row, and the person
+// not read again before the record links it in the second.
+func TestAGitHubLinkWhoseSignInEndsBeforeItIsRecordedIsNot(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name      string
+		github    *linkGitHub
+		complete  func(t *testing.T, rig linkCompletionRig, cookies []*http.Cookie, form string, signOut func()) *httptest.ResponseRecorder
+		exchanged int
+	}{
+		{"its form is late", &linkGitHub{}, func(_ *testing.T, rig linkCompletionRig, cookies []*http.Cookie, form string, signOut func()) *httptest.ResponseRecorder {
+			return rig.completeWith(linkOrigin, cookies, io.MultiReader(strings.NewReader(form[:len(form)-1]), meanwhile(signOut), strings.NewReader(form[len(form)-1:])))
+		}, 0},
+		{"GitHub's answer is", &linkGitHub{arrived: make(chan struct{}, 1), release: make(chan struct{})}, func(t *testing.T, rig linkCompletionRig, cookies []*http.Cookie, form string, signOut func()) *httptest.ResponseRecorder {
+			done := make(chan *httptest.ResponseRecorder, 1)
+			go func() { done <- rig.completeWith(linkOrigin, cookies, strings.NewReader(form)) }()
+			testwait.Receive(t, "GitHub to be asked for the token", rig.github.arrived)
+			signOut()
+			close(rig.github.release)
+			return testwait.Receive(t, "the completion's answer", done)
+		}, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newLinkCompletionRig(t, row.github)
+			flow := rig.startAt(t, linkOrigin, rig.cookies)
+			form := url.Values{"code": {"the-code"}, "state": {flow.state}}.Encode()
+			completed := row.complete(t, rig, append([]*http.Cookie{flow.cookie}, rig.cookies...), form, func() {
+				if err := rig.sessions.RevokeSessions(context.Background(), linkEmail); err != nil {
+					t.Error(err)
+				}
+			})
+			requireCodedRefusal(t, "the completion", completed, http.StatusUnauthorized, "NO_IDENTITY")
+			if linked, err := rig.connections.Get(t.Context(), linkPrincipal); err != nil || linked.State == "connected" {
+				t.Errorf("the account after the refused completion: %+v, %v, want it not linked", linked, err)
+			}
+			exchanged, returned := rig.github.seen(http.MethodPost, "/login/oauth/access_token"), rig.github.seen(http.MethodDelete, "/applications/"+linkClientID+"/token")
+			if len(exchanged) != row.exchanged || len(returned) != row.exchanged {
+				t.Errorf("GitHub handed out %d tokens and took %d back, want %d of each", len(exchanged), len(returned), row.exchanged)
+			}
+		})
+	}
+}
+
+// The token of a link that was not kept is given back to GitHub although the link's own time is up,
+// as it is when judging the person a second time took the rest of it.
+//
+// Control: a revocation bounded by the link's context alone is never sent.
+func TestAnUnkeptGitHubTokenIsRevokedPastItsLinksTime(t *testing.T) {
+	t.Parallel()
+	github := &linkGitHub{}
+	server := httptest.NewServer(github)
+	t.Cleanup(server.Close)
+	spent, cancel := context.WithCancel(t.Context())
+	cancel()
+	revokeUnkeptGitHubToken(spent, githuboauth.New(linkClientID, linkClientSecret, server.URL, server.URL), linkGitHubAccess)
+	revoked := github.seen(http.MethodDelete, "/applications/"+linkClientID+"/token")
+	if len(revoked) != 1 || !strings.Contains(revoked[0].body, linkGitHubAccess) {
+		t.Errorf("GitHub was sent the revocations %+v, want the one of the unkept token", revoked)
 	}
 }
 
