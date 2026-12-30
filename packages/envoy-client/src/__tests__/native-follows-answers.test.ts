@@ -40,6 +40,14 @@ test("rule 10: a topic that another program ends is told as gone, though an end 
   expect(state.news.at(-1)?.news.takenOn).toEqual([elsewhere("U")]);
 });
 
+test("rule 10: a topic that another program follows is told, though the agent's own end of it waits for the save of its answer", () => {
+  let state = change(saved(answer(remembered(), stored(list(11, ["T"])))), [unfollow("end", "T")]);
+  state = answer(state, stored(list(12)));
+  expect(state.news.at(-1)?.news.answered).toEqual(["end"]);
+  state = answer(change(state, [follow("x", "X")]), changed(list(13, ["T"])));
+  expect(state.news.at(-1)?.news.takenOn).toEqual([elsewhere("T")]);
+});
+
 test.each([
   { what: "the host's", state: () => forgotten(newFollows({ changes: [], isNew: false })) },
   { what: "the remembered one", state: () => forgotten(remembered(hostList(["T"]))) },

@@ -17,6 +17,7 @@ import {
   reread,
   type Spot,
   sendPlace,
+  standingPlace,
   takePage,
 } from "../native/mailbox";
 
@@ -78,6 +79,9 @@ const started = (...copies: readonly SessionMessageCopy[]): Mailbox => {
   const state = newMailbox("s");
   return answer(state, read(state), copies, Number(copies.at(-1)?.seq ?? 0n)).state;
 };
+
+const answered = (state: Mailbox, seq: number): Mailbox =>
+  acknowledge(state, spot(seq), [], false, "m1");
 
 const firstHandledSecondOpen = (): Mailbox =>
   acknowledge(complete(started(copy(1, "a"), copy(2, "b")), "a", true), spot(1), [], false, "m1");
@@ -325,9 +329,6 @@ describe("rule 5: a place that no receipt has named yet is told apart from one t
       state
     );
   const four = (): Mailbox => started(...[1, 2, 3, 4].map((seq) => copy(seq, `m${seq}`)));
-  const answered = (state: Mailbox, seq: number): Mailbox =>
-    acknowledge(state, spot(seq), [], false, "m1");
-
   test("HB12: answered as sent, what the host handled since is new", () => {
     const state = sendPlace(handledTo(four(), 1), spot(1));
     expect(place(state)).toEqual(spot(1));
@@ -422,3 +423,56 @@ for (const isDone of [false, true])
     expect(place(back)?.seq).toBe(isDone ? 1n : undefined);
     expect(place(complete(back, "x", true))?.seq).toBe(1n);
   });
+
+for (const isAlone of [true, false])
+  test(`rule 4: a copy that comes to light at the own place leaves the end of what was finished before it, with nothing finished since the answer: ${isAlone}`, () => {
+    let state = complete(started(copy(1, "a"), ...(isAlone ? [] : [copy(2, "b")])), "a", true);
+    state = answered(isAlone ? state : complete(state, "b", true), 1);
+    const asked = read({ ...state, reach: 3n });
+    state = answer(state, asked, [], 3).state;
+    expect(standingPlace(state)).toEqual(spot(3));
+    state = answer(state, asked, [copy(3, "c")], 3).state;
+    expect(standingPlace(state)).toEqual(spot(isAlone ? 1 : 2));
+    expect(standingPlace(complete(state, "c", true))).toEqual(spot(3));
+  });
+
+test("rule 4: another program's place does not stand in for the own one when a copy comes to light there", () => {
+  let state = answered(complete(started(copy(1, "a")), "a", true), 1);
+  const asked = read({ ...state, reach: 3n });
+  state = acknowledge(answer(state, asked, [], 3).state, spot(4), [], true, "m1");
+  state = answer(state, asked, [copy(3, "c")], 3).state;
+  expect(standingPlace(state)).toEqual(spot(1));
+});
+
+describe("rule 1: a message that the host has from a mailbox that was left", () => {
+  const done = (state: Mailbox, store: string, place: number): Mailbox =>
+    acknowledge(sendPlace(state, spot(place)), spot(place), [], false, store);
+
+  for (const stores of [["m2"], ["m2", "m3"]])
+    test(`keeps each number that a later mailbox shows, after ${stores.length} other mailboxes`, () => {
+      let state = started(copy(1, "x"));
+      let store = "m1";
+      for (store of stores) {
+        state = otherMailbox(state, store);
+        state = answer(state, read(state), [], 1, { store, keep: ["x"] }).state;
+      }
+      const early = read({ ...state, reach: 3n });
+      const both = [copy(2, "x"), copy(3, "x")];
+      const late = answer(outdateReads(state), early, both, 3, { store, keep: ["x"] });
+      expect(late.kind).toBe("stale");
+      state = complete(late.state, "x", true);
+      state = done(answer(state, read(state), [copy(2, "x")], 2, { store }).state, store, 2);
+      const next = answer(state, read({ ...state, reach: 3n }), [copy(3, "x")], 3, { store });
+      expect(next.copies).toEqual([]);
+    });
+
+  test("stays known once it is handled, so the mailbox that comes back does not give it again", () => {
+    let state = otherMailbox(started(copy(1, "x")), "m2");
+    state = answer(state, read(state), [copy(1, "x")], 1, { store: "m2", keep: ["x"] }).state;
+    state = cut(done(complete(state, "x", true), "m2", 1));
+    const back = answer(state, read(state), [copy(1, "x")], 1);
+    expect(back.state.store).toBe("m1");
+    expect(back.copies).toEqual([]);
+    expect(standingPlace(back.state)).toEqual(spot(1));
+  });
+});

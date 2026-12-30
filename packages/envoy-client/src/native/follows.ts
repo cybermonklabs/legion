@@ -51,7 +51,9 @@ export interface TakenList {
 }
 
 export interface Follows extends NewsQueue {
-  readonly base?: SessionListBase & { readonly list_id?: string };
+  readonly base?: SessionListBase;
+  /** The list that an answer of this program named last. It outlives the base, since the end of the session names it. */
+  readonly newestList?: string;
   readonly firstList?: SessionListBase;
   readonly debts: ListDebts;
   readonly debtCount: number;
