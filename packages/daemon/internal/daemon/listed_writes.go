@@ -402,6 +402,19 @@ func (w *workflowRuntime) listedChange(ctx context.Context, recorded record.Issu
 		return nil, events, read, nil
 	}
 	fold := canReadFold(recorded, listed.Status)
+	if !record.InWorkflow(recorded) && workflow.ParkCarried(recorded, listed) && !record.VerificationParked(recorded) {
+		if !read {
+			var err error
+			if events, err = w.listedEvents(ctx, recorded, recorded.LastDispatchSeq); err != nil {
+				return nil, nil, false, err
+			}
+			read = true
+		}
+		park, _, err := intake.NewestParkUpTo(events, recorded.DispatchStatus, listed.Seq)
+		if err != nil || park != nil {
+			return park, events, read, err
+		}
+	}
 	if !record.InWorkflow(recorded) && !fold {
 		closing, err := w.closeRequestPending(ctx, recorded)
 		if err != nil {
@@ -447,7 +460,7 @@ func (w *workflowRuntime) listedChange(ctx context.Context, recorded record.Issu
 		change, err := intake.NewestStatusChange(events, listed.Seq)
 		return change, events, read, err
 	}
-	park, err := intake.NewestParkUpTo(events, recorded.DispatchStatus, listed.Seq)
+	park, _, err := intake.NewestParkUpTo(events, recorded.DispatchStatus, listed.Seq)
 	if err != nil || park != nil || !intake.TaskIssueParked(recorded.DispatchStatus) {
 		return park, events, read, err
 	}
@@ -455,7 +468,7 @@ func (w *workflowRuntime) listedChange(ctx context.Context, recorded record.Issu
 	if err != nil {
 		return nil, nil, false, err
 	}
-	park, err = intake.NewestParkUpTo(log, "", listed.Seq)
+	park, _, err = intake.NewestParkUpTo(log, "", listed.Seq)
 	return park, events, read, err
 }
 
