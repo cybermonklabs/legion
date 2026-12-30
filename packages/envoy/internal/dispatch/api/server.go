@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -760,6 +761,9 @@ func (s *server) routeLayers(route core.ApiRoute) http.HandlerFunc {
 
 func (s *server) throughLayers(layers []routeLayer, route core.ApiRoute) http.HandlerFunc {
 	handler := s.routeOwnHandler(route)
+	if route.RefusalFormForAPI() == apirefusal.V2Problem {
+		handler = withinHandlerScope(handler)
+	}
 	for _, layer := range layers {
 		if layer.applies(route) {
 			handler = layer.wrap(s, route, handler)
@@ -1321,7 +1325,7 @@ func (s *server) startBoundedCheck(r *http.Request, check func(*http.Request) er
 const roomReadInterval = 15 * time.Second
 
 func refusedStatus(refused *apicode.Refused, r *http.Request) int {
-	_, status, _ := core.CodePair(core.RequestAPIVersion(r), refused.Code)
+	_, status, _ := apirefusal.VersionPair(core.RequestRefusalForm(r), refused.Code)
 	return status
 }
 

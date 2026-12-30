@@ -114,6 +114,26 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   A merged entry and its fixture are never renamed or deleted, and a change of what an entry means, a revert among them, is a new entry.
   An entry that changes a key another entry added must follow that entry: its branch stacks on the other's branch, and where its id is the earlier of the two, the script is run again for a new id.
 
+- Release Packages checks daemon archives, worker images, and distribution images before publication, including commit-tagged test images from manual runs.
+  The check compares the selected source with the previous published `legion-v*` release and refuses an image built without that release's history.
+  Among new migrations, it refuses drops or renames of tables and views, column drops or renames used by the previous build, type changes, constraints that could reject earlier writes, and statements it cannot classify.
+  It reports the migration and affected object, earlier query, or unsupported statement.
+  The static check reads SQL string literals and Go constant expressions it can resolve within each package.
+  It refuses data writes in new migrations because replay applies the migrations before the tests seed their rows.
+  It accepts only literal defaults when adding columns because evaluating an expression can change existing state.
+  It refuses expression and partial indexes in new migrations because the key or predicate can reject an earlier write.
+  For a new non-unique B-tree index on an existing table, replay checks the previous catalog for a byte bound on each key and included column.
+  It refuses an index whose combined width can exceed PostgreSQL's B-tree limit or whose column widths the previous catalog cannot bound.
+  For tables the previous daemon already has, plain hash indexes may pass because their stored keys have fixed width.
+  Replay refuses other non-B-tree access methods on those tables.
+  Whenever there are new migrations, the check runs the previous daemon's store and record tests on its original PostgreSQL schema and again on that schema after applying the candidate migrations.
+  It refuses new or changed test failures and missing test results.
+  It reports identical failures on both schemas as uncovered cases.
+  Tests that use the migrated template can exercise SQL assembled at runtime or stored outside Go source.
+  The check reports how many passing tests used that template.
+  For a local comparison, run `CGO_ENABLED=1 go run ./packages/daemon/cmd/migration-rollback-check <previous-image-commit> <candidate-commit>` from the repository root.
+  Set `LEGION_TEST_PG_DSN` to an isolated PostgreSQL server and add `--replay` before the commit arguments to run the database tests and check index compatibility locally.
+
 - When changing Bun or a pinned release tool, update its version and digest together.
 
 - To rebuild the pinned Dispatch test inputs, run **Publish Dispatch CI input archives** on `main`.

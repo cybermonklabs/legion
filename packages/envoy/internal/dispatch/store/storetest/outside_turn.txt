@@ -118,6 +118,8 @@ internal/dispatch/mergewindow.publicationJournal.reserveCheckWrite
 internal/dispatch/mergewindow.storeStackLending
 internal/dispatch/outbox.inHolderTransaction
 internal/dispatch/prclose.(*Closer).recordClose
+internal/dispatch/privateprojects.(*Count).finish
+internal/dispatch/privateprojects.(*Writer).prepareOne
 internal/dispatch/privateprojects.(*Writer).repairOne
 internal/dispatch/refs.IndexOwedItemBlocks
 internal/dispatch/refs.ReindexOwed
