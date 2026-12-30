@@ -60,14 +60,15 @@ type Snapshot struct {
 // required status check, the integration_id of each App a rule takes it from alone (CheckApps, a
 // check no rule pins to an App absent), whether a merge_queue rule applies (MergeQueue), and the
 // merge methods every pull_request rule that names any allows (MergeMethods, nil where none names
-// any). Read is false where the copy cannot say what the rules require, or no copy of this release
-// recorded them; a reader then knows neither which App a check needs nor whether a merge queue
-// applies.
+// any, and empty where the rules allow no method in common; its JSON keeps the two apart, so a
+// change from one to the other changes the window's input). Read is false where the copy cannot say
+// what the rules require, or no copy of this release recorded them; a reader then knows neither
+// which App a check needs nor whether a merge queue applies.
 type BranchRules struct {
 	Read         bool
 	CheckApps    map[string][]int64 `json:",omitempty"`
 	MergeQueue   bool
-	MergeMethods []string `json:",omitempty"`
+	MergeMethods []string `json:",omitzero"`
 }
 
 // ConflictKey names one conflict question at one base: does landing Head, on top of Below landed

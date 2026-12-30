@@ -223,6 +223,27 @@ func TestWindowReadinessFingerprintIgnoresReadTimes(t *testing.T) {
 	}
 }
 
+// Rules whose pull_request rules name no merge method (nil) let the bot squash; rules whose methods
+// have none in common (empty) let it merge by no method. A change from one to the other changes what
+// the bot may do, so it changes the window's input.
+//
+// Fails where the snapshot's JSON writes the two the same way, so the window keeps its earlier
+// judgement and the bot its earlier landing decision.
+func TestTheFingerprintTellsNoMergeMethodFromNoneAllowed(t *testing.T) {
+	t.Parallel()
+	s := window(pull(1, issueAt("ACME", 1)))
+	s.Rules = mergewindow.BranchRules{Read: true}
+	unrestricted := mergewindow.FingerprintOf("test", s)
+	s.Rules.MergeMethods = []string{}
+	if mergewindow.FingerprintOf("test", s) == unrestricted {
+		t.Fatal("the rules moved from naming no merge method to allowing none, and the fingerprint stayed")
+	}
+	s.Rules.MergeMethods = []string{"squash"}
+	if mergewindow.FingerprintOf("test", s) == unrestricted {
+		t.Fatal("the rules moved from naming no merge method to allowing squash, and the fingerprint stayed")
+	}
+}
+
 func TestAStaleReadKeepsNativeGiveWayButNotLegionSuccess(t *testing.T) {
 	t.Parallel()
 	now := time.Now().UTC()
