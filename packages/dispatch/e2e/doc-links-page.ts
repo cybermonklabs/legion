@@ -52,10 +52,10 @@ function mountedEditor(page: Page): Locator {
 }
 
 function docLinksIn(root: Element): DocLink[] {
-  const sourceText = (node: Node, title: Element): string => {
-    if (node === title) return "";
+  const textIn = (node: Node, skip: (element: Element) => boolean): string => {
     if (node instanceof Text) return node.data;
-    return Array.from(node.childNodes, (child) => sourceText(child, title)).join("");
+    if (node instanceof Element && skip(node)) return "";
+    return Array.from(node.childNodes, (child) => textIn(child, skip)).join("");
   };
   const drawn = (element: Element, text: string): Drawn => {
     const linkTarget = element.getAttribute("data-dispatch-href");
@@ -76,9 +76,12 @@ function docLinksIn(root: Element): DocLink[] {
     const anchor = paragraph.querySelector("a[data-dispatch-href]:not(.dispatch-reference)");
     if (anchor === null) continue;
     const title = paragraph.querySelector(".dispatch-reference");
-    const painted = paragraph.innerText;
+    const painted = textIn(paragraph, (element) => getComputedStyle(element).display === "none");
     links.push({
-      anchor: drawn(anchor, title === null ? painted : sourceText(anchor, title)),
+      anchor: drawn(
+        anchor,
+        title === null ? painted : textIn(anchor, (element) => element === title)
+      ),
       title: title === null ? null : drawn(title, painted),
       wrappedTitle: title !== null && anchor.contains(title),
       written: anchor.getAttribute("data-dispatch-href"),

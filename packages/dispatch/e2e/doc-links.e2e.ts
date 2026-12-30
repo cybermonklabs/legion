@@ -21,6 +21,8 @@
  * - `head`, at the pull request's head, with `DOC_LINKS_BASE` naming the ledger a base run wrote.
  *   Every step must pass, and what each link and each margin card draws must be what the base run
  *   recorded.
+ *   Current heads must draw native link destinations. The script verifies legacy head commits
+ *   from Git history, and the base ledger records whether it observed native destinations.
  *
  * Every load opens with the review margin open, which the run records for each context, holds to
  * at base, and counts as a failure of the step at head.
@@ -139,7 +141,7 @@ import { type Browser, type BrowserContext, expect, type Page, type TestInfo, te
 import { LOAD_QUIET_MS } from "./traffic";
 import { asUser } from "./users";
 
-const SCHEMA = "c-doc-links/3";
+const SCHEMA = "c-doc-links/4";
 const NEGATIVE_CONTROLS = ["s1", "s5"] as const;
 const MODES = ["base", "head"] as const;
 type Mode = (typeof MODES)[number];
@@ -206,6 +208,7 @@ interface Written {
   started_at: string;
   finished_at: string | null;
   error: string | null;
+  native_destinations_required: boolean;
   bounds: Record<string, number>;
   server_time: string;
   seed: Record<string, unknown> | null;
@@ -261,7 +264,6 @@ interface Run {
   readonly references: ReadonlySet<string>;
   readonly loads: Record<string, Load>;
   readonly loadFailures: string[];
-  requiresNativeDestinations: boolean;
   readonly marginStates: Record<string, "absent" | "open" | "shut">;
 }
 
@@ -318,7 +320,12 @@ function runInputs(): Inputs {
     throw new Error("DOC_LINKS_MODE=head is held to a base run: set DOC_LINKS_BASE to its ledger");
   }
   const base: Written = JSON.parse(readFileSync(basePath, "utf8"));
-  if (base.schema !== SCHEMA || base.mode !== "base" || base.error !== null) {
+  if (
+    base.schema !== SCHEMA ||
+    base.mode !== "base" ||
+    base.error !== null ||
+    typeof base.native_destinations_required !== "boolean"
+  ) {
     throw new Error(
       `${basePath} is no finished base ledger of ${SCHEMA}: schema ${base.schema}, mode ` +
         `${base.mode}, error ${base.error}`
@@ -533,7 +540,7 @@ function hrefMatches(
 ): boolean {
   return (
     expected != null &&
-    (actual === expected || (!run.requiresNativeDestinations && actual === legacy))
+    (actual === expected || (!run.written.native_destinations_required && actual === legacy))
   );
 }
 
@@ -1160,7 +1167,7 @@ async function firstLoad(run: Run): Promise<void> {
       "the first document draws a paragraph of each seeded link, in its order"
     ).toEqual(world.first.links.map((link) => link.written));
     const s3Failures: string[] = [];
-    run.requiresNativeDestinations ||=
+    run.written.native_destinations_required ||=
       links.some((link) => link.wrappedTitle || Boolean(link.anchor.href)) ||
       pointers.some((pointer) => pointer.kind === "title" && pointer.href !== null);
     const wrongLinks = links.filter(
@@ -1273,7 +1280,6 @@ async function firstLoad(run: Run): Promise<void> {
           wrapped_title: wrappedTitle,
           written,
         })),
-        native_destinations_required: run.requiresNativeDestinations,
         pointers: blocks,
       }),
       posts_mounted_once_opened: POST_KINDS.length,
@@ -2033,6 +2039,9 @@ test("c-doc-links: a document's link titles are read together, and a reference a
     error: null,
     finished_at: null,
     mode: inputs.mode,
+    native_destinations_required:
+      inputs.base?.native_destinations_required === true ||
+      (inputs.mode === "head" && process.env.DOC_LINKS_LEGACY_HEAD !== "1"),
     negative_controls: {},
     schema: SCHEMA,
     seed: null,
@@ -2070,7 +2079,6 @@ test("c-doc-links: a document's link titles are read together, and a reference a
       network,
       normalize: normalizerOf(world.tokens),
       references,
-      requiresNativeDestinations: inputs.mode === "head",
       testInfo,
       world,
       written,
