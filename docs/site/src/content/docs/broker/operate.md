@@ -567,6 +567,8 @@ both replicas; neither held a reload. Size the budget for the deployment's actua
 and calls, within the account's own quota.
 [Health and logs](#health-and-logs) names the lines a hold writes.
 
+#### Google service account bindings
+
 `BROKER_SERVICE_ACCOUNT_SECRETS` binds each `google-service-account`, `anthropic-federation` and
 `userdata` secret to the one Google service account the broker may mint a token for, whitespace-separated
 `<SECRET NAME>=<account email>` entries:
@@ -575,9 +577,11 @@ and calls, within the account's own quota.
 BROKER_SERVICE_ACCOUNT_SECRETS="GCP_ADMIN=gcp-admin@example-project.iam.gserviceaccount.com DEV_ADA=dev-ada@example-project.iam.gserviceaccount.com"
 ```
 
-The name is the stored secret's name, uppercase or dotted, as a session asks for it, not its store id or its
-slug, and never a profile's: a profile of a bound secret mints under its source's binding, whatever
+In `BROKER_SERVICE_ACCOUNT_SECRETS` the name is the stored secret's name, uppercase or dotted, as a session asks for it, not its store id or its
+slug, and not a profile's: a profile of a bound secret mints under its source's binding, whatever
 its own name, and `BROKER_AZURE_LOGIN_SECRET` names the stored `azure-login` secret in the same way.
+A profile has an entry of its own here only where `BROKER_SERVICE_ACCOUNT_MINT_SOURCES` (below) also names that profile, and
+that entry must name the same account as its source's.
 The account is a user-managed service account, `<account id>@<project id>.iam.gserviceaccount.com`
 in lowercase. The broker refuses to start, naming the entry, on a name no agent secret can carry,
 an address that is not a user-managed account, a Google-managed service agent (Google's own
@@ -592,11 +596,43 @@ stored value naming any other account, release nothing: the session is answered
 `502 MINT_FAILED` and the broker logs `class=binding`, before any call reaches Google. Unset, no
 secret is bound and every release of those types is refused, which is where a
 deployment stands between this build and the apply that writes its bindings; the broker still
-boots and still serves every other type. The policy loader reads the setting as well, for one
-rule: a secret bound to a `dev-<name>` account is one person's own, so it may list no registered
-service among its `requesters`.
+boots and still serves every other type. The policy loader reads the setting as well, for two
+rules: a secret bound to a `dev-<name>` account is one person's own, so it may list no registered
+service among its `requesters`; and a secret bound to an account that a `one-live-token` secret is
+bound to must carry the tag too (below).
 
-Set `BROKER_SERVICE_ACCOUNT_MINT_SOURCES` only for Google access-token profiles that must call IAM as another service account. It takes whitespace-separated `PROFILE=account` entries. The profile must name a target in `BROKER_SERVICE_ACCOUNT_SECRETS`, and the source must differ from that target. The broker needs permission to get the source's token, and the source needs permission to get the target's token. If Google refuses the source token, the broker stops. Other profiles still use the broker's default Google credentials. The broker never returns the source token.
+Set the secret store tag or annotation `one-live-token` to `true` on a human-tier `google-service-account` secret to allow one live token across all broker replicas that share the database.
+Upgrade every serving replica before enabling the tag. For an existing account, stop token issuance and wait for all outstanding tokens to expire before enabling the tag and resuming issuance.
+Do the same for the new account before you move a tagged secret's `BROKER_SERVICE_ACCOUNT_SECRETS` entry to another account: the broker has no record of the tokens that account issued before.
+Before rolling back to a build that ignores the tag, stop issuance and drain outstanding tokens. Keep issuance stopped through the rollback.
+Once the broker has loaded a change of a secret's tag, adding it included, each grant of that secret or of a profile over it that was decided before the change ends at its next release, or when a new request would reuse it, also when the tag has been put back by then. The session asks again.
+The broker refuses an untagged binding of a tagged account with `one-live-token-account`.
+Where two active 1Password items have one title, the tag on either of them protects the account.
+The broker refuses a proxied tagged secret or profile with `one-live-token-proxy`.
+`profiles check --secrets-json` checks the tag's value, type, tier and proxy use.
+When `--config` and `--against-config` supply policy descriptors, it also checks the candidate configuration's account bindings and aliases.
+Without descriptors it reports those checks as `UNKNOWN` for tagged secrets.
+The broker refuses `one-live-token-mint-source` for each name whose `BROKER_SERVICE_ACCOUNT_MINT_SOURCES` entry names a tagged secret's account as its minting source, since each release of that name would mint a token of the protected account outside the limit.
+The refusal names the name, the account and the tagged secret.
+The policy load holds it at the first load and at every reload and reread, so it also holds when a policy update adds the tag to an account that a minting source names already.
+`BROKER_SERVICE_ACCOUNT_MINT_SOURCES` is a member of the policy descriptor from `descriptor_version` 3, so `profiles check --secrets-json` reads it from the `--config` descriptor and refuses the same names.
+Without `--config`, or with a descriptor of version 1 or 2, it writes, for each tagged secret, a line saying the minting sources were not checked; that line does not change its exit status.
+Adding the member changes every deployment's configuration digest, with or without minting sources: deploy this release, and any rollback below it, at a greater profile generation ([Ordering a profiles change](#ordering-a-profiles-change)).
+A release of a name with a minting source reads the source account's live token record before it mints, as a release of an untagged secret bound to that account does: while a token of the source account lives, the release gets `409 ACCOUNT_TOKEN_LIVE` and its grant ends; while a mint of it is reserved, the release gets `409 ACCOUNT_TOKEN_PENDING`.
+That read does not depend on the tag, so it also holds when the account's last tag is removed while its token lives.
+`BROKER_DIRECTORY_ACCOUNT` and `BROKER_PERSON_POD_ACCOUNT` also have the broker mint a token of a configured account.
+The broker refuses to start when `BROKER_SERVICE_ACCOUNT_SECRETS` binds any secret to either account, tagged or not, so no `one-live-token` secret can be bound to one, and the tag needs no policy-load refusal for them.
+
+A release of a tagged secret reserves its account for one minute while it mints.
+Another release of the account in that minute gets `409 ACCOUNT_TOKEN_PENDING` with the reservation's expiry, and its grant stays live.
+The broker holds the account from the moment it hands the token to its HTTP response until Google's expiry, whether or not the client receives it.
+The hold persists through a tag change, secret deletion or grant revocation, for every name bound to the account and every name whose minting source it is.
+If the response writer returns an error to the values handler, the broker logs the grant, account and token expiry.
+A client that loses the response waits for the token to expire and makes a new request that an owner must approve.
+The one-hour token lifetime runs from minting.
+The broker allows one minute of clock skew when it validates Google's expiry.
+
+Set `BROKER_SERVICE_ACCOUNT_MINT_SOURCES` only for Google access-token names that must call IAM as another service account. It takes whitespace-separated `NAME=account` entries. In this setting, unlike in `BROKER_SERVICE_ACCOUNT_SECRETS`, the name is the stored secret's or the profile's, whichever a session asks for. Each name must also have an entry of its own in `BROKER_SERVICE_ACCOUNT_SECRETS`, and the source must differ from the account that entry names. The broker needs permission to get the source's token, and the source needs permission to get the target's token. If Google refuses the source token, the broker stops. Other names still use the broker's default Google credentials. The broker never returns the source token. Do not name an account that a `one-live-token` secret is bound to as a source: the broker refuses the name with `one-live-token-mint-source` (above).
 
 `BROKER_KMS_APP_SECRETS` binds each `github-app-kms` secret to the one Cloud KMS key version the
 broker may sign that App's JSON Web Token with, whitespace-separated
@@ -2329,6 +2365,51 @@ you can count the clients that still send the field. Once none does, set
 `400 GITHUB_APP_FIELD_REMOVED`, whoever sends it, as before this answer. The setting takes `off`
 or nothing; any other value refuses the start.
 
+## Ordinary Linux grades
+
+The broker leaves ordinary Linux grade admission and reads unavailable by default.
+Set `BROKER_ORDINARY_GRADE_CONFIG_FILE` to a private JSON file on each broker replica.
+The file names these deployment values.
+
+| Field | Value |
+| --- | --- |
+| `writer` | The read workload's exact `service`, `issuer` URL and `subject`. Register the service and Kubernetes account in `BROKER_SERVICES`. |
+| `github_installation_id`, `github_owner` | The positive numerical GitHub App installation ID and its lowercase repository owner. |
+| `github_app_secret` | The broker-private stored secret name without `BROKER_SECRETS_PREFIX`. Set its type to `github-app` or `github-app-kms` and leave its `owner` and `tier` tags absent. For Cloud Key Management Service signing, bind the same name in `BROKER_KMS_APP_SECRETS`. |
+| `protected_workflow`, `protected_workflow_ref` | The approved `owner/repository/.github/workflows/file.yml` and its full `refs/tags/…` ref. |
+| `maker_repository_id`, `maker_workflow_id` | The positive GitHub IDs of the dedicated repository maker's repository and workflow. |
+| `evidence_bucket`, `clearance_bucket` | The names of two distinct private Google Cloud Storage buckets. |
+| `clearance_issuers`, `download_hosts` | Lists of approved clearance issuer names and exact GitHub Actions storage hostnames. Each list has 1 to 32 distinct entries. |
+
+Give the broker's Google Application Default Credentials permission to read the objects in these buckets.
+Give only the deployment's independent, trusted producers permission to write evidence.
+The clearance bucket's trusted writers attest the approved issuer in the object's `issuer` metadata.
+They create each clearance once under its operation key and give installers and the read workload no access to write it.
+The broker reads the generation and metageneration with the issuer metadata and requires both to match when it reads the body's `Issuer`.
+Keep the App secret under administrator write control and grant its installation Actions, Contents and Metadata read.
+The broker mints for one numerical repository at a time.
+When the first scheduled observation needs a quota window, the broker reads GitHub's authenticated core rate limit and seeds its PostgreSQL allowance.
+
+The broker reads the following exact keys from the evidence bucket.
+`base64url` here uses the URL-safe alphabet with no padding.
+The JSON records use the field names of the broker's typed evidence structures.
+
+| Key | Record |
+| --- | --- |
+| `scopes/v1/<run UUID>.json` | `identity`, up to 32 `producers` (each with `Kind`, `Issuer`, `Subject` and `SessionID`), `expires_at`, and `excluded`. The broker reads the current scope before admitting an install or serving its evidence. |
+| `maker-runs/v1/<repository ID>/<workflow ID>/<run ID>.json` | `InstallMakerRun` from the protected maker and its completed result. |
+| `launches/v1/<maker request ID>.json` | The current `InstallLaunch` as `record` and its `expires_at`. |
+| `migration-locks/v1/<mode>/<run UUID>/<operation ID>.json` | The current `InstallMigrationLock` as `record` and its `expires_at`, including the owner authorization for an owner migration. |
+| `events/v1/<repository ID>/<activity ID>.json` | `InstallEvent` from independently verified GitHub activity, including the authenticated actor or maker deploy key. |
+| `callers/v1/<repository ID>/<base64url ref>/<revision>/<base64url path>.json` | `InstallCaller` from the exact revision and its independently resolved release, grader and image pins. |
+| `observations/v1/<admission ID>.json` | `admission_id`, the exact admitted `install`, `cutoff`, base64 `inventory`, and `caller_blobs` keyed by revision. A retained-publication observation also supplies `publication_bucket` and `publication_layout`. |
+| `runs/v1/<admission ID>/<base64url start>/<base64url end>.json` | `admission_id`, `start`, `end`, `hints`, and an optional `missing_activity_id` for exact GitHub discovery. Encode the interval endpoints in UTC as RFC 3339 timestamps with fractional seconds when present. |
+
+Use `clearance/v1/<run UUID>/<operation ID>.json` in the clearance bucket for `InstallClearance`.
+The installer and the read workload have separate authenticated identities.
+The broker verifies dedicated launches, pod migrations and owner migrations through these records.
+An empty or excluded population produces `503 population_unknown`.
+
 ## Approval sign-in
 
 A person approves or denies a secret request on the broker's own page,
@@ -3451,7 +3532,8 @@ envoy-broker profiles check profiles.json --against old-profiles.json \
 `envoy-broker policy-config settings` prints the settings the image's policy parse reads, one a
 line: the secret store, its prefixes and key (on 1Password, the vault, `BROKER_ONEPASSWORD_VAULT`),
 the memory store's file (`BROKER_MEMORY_SECRETS_FILE`), the services, the service-account
-bindings, logins and enrollers, the azure-login secret (`BROKER_AZURE_LOGIN_SECRET`), the project
+bindings, minting sources (`BROKER_SERVICE_ACCOUNT_MINT_SOURCES`), logins and enrollers, the
+azure-login secret (`BROKER_AZURE_LOGIN_SECRET`), the project
 check's URL, the sign-in, uppercase-names and GitHub-field switches and lists, and
 `BROKER_VM_SERVICES`. The 1Password token file and daily request count are no policy settings: the
 broker reads them at boot, after the parse, and the list does not name them. A settings file is
@@ -3467,7 +3549,12 @@ configuration with each default resolved, and `defaulted`, the settings given `"
 image's defaults. The inputs are names, prefixes and switches: the memory store's file path and
 which account proves a service are not among them. Since a default is resolved before the digest,
 a new default in an image changes the digest of an unchanged settings file and needs a greater
-generation, as an edited setting does.
+generation, as an edited setting does. The digest also covers `descriptor_version`, so an image
+that raises it changes every deployment's digest, whatever its settings. Descriptor version 3,
+which adds `service_account_mint_sources`, is such a change: deploy the first image of version 3
+at a greater profile generation, and any rollback to an image of version 2 or 1 at a greater
+generation again. At an equal generation a pod of the other version fails its start with the
+configuration conflict, and the pods already serving keep serving, so the roll stalls.
 
 `profiles check` recomputes each descriptor's digest and exits 1 for one that does not match. It
 reads every descriptor version up to its own and refuses a newer one, so run it with the image
@@ -3866,7 +3953,7 @@ alert reads a metric where one holds the condition ([What to alert on](#what-to-
 | `broker: a machine-login route holds the person to their own logins, since Dispatch could not say whether the person is a restricted member route=<list or revoke> person=<email> error=…` | At WARN, at most once a minute for each person: Dispatch's machine-login page listed, or revoked, a machine login while Dispatch did not answer what kind of member the person is, or answered what the broker cannot read. The broker then holds the person to their own machines' and pods' logins, as it holds a restricted member: they still list and end those, and a service's login is off their list and `404 NOT_FOUND` to their revoke until Dispatch answers. What remains meanwhile for a service's login is cluster access: delete the service's pods, or remove its account from `BROKER_SERVICE_LOGINS` and redeploy the broker. |
 | `approval page: Dispatch could not say whether the person may decide secret requests login=<email> error=…` | At WARN: the broker's approval page answered `503`, showing no request, because Dispatch did not say what kind of member the signed-in person is within the 2 seconds the page waits for it. It shows requests again once Dispatch answers. |
 | `broker sweeper: ended an enrollment whose lease lapsed enrollment_id=… kind=… runtime_id=… slot=… lease_expired_at=… grants_revoked=… requests_cancelled=… left_dormant=… handed_to=…` | A session stopped renewing (a pod that is gone, a box whose `agent-secrets renew` stopped) while a broker was serving; the sweep ended it, revoking its grants and cancelling its pending requests. `left_dormant=true` says it left them for the session's next enrollment instead, and a non-empty `handed_to` that it handed them to that enrollment, a running pod of the same Legion claim ([Concepts](/legion/broker/concepts/#requests-and-grants)). A lease that ran out while no broker was serving is not ended ([when no broker is serving](/legion/broker/concepts/#when-no-broker-is-serving)). |
-| `broker sweeper: end lapsed enrollments sweep=lapsed-enrollments error=…`, and the failure lines of the eight other sweeps | At WARN, when one of the nine sweeps the sweeper runs every `BROKER_SWEEP_SECONDS` fails after its run before did not. That sweep logs nothing more until it succeeds, which writes `broker sweeper: a sweep that failed succeeded again`, so a database that stays away for an hour is two lines for each sweep and not one for each run. Each sweep's line has its own message and `sweep`: `broker sweeper: end lapsed enrollments` (`lapsed-enrollments`), `broker sweeper: end dormant enrollments` (`dormant-enrollments`), `broker sweeper: expire or deny pending requests` (`pending-requests`: the expiry of overdue requests and, with `BROKER_SIGNIN=off` and at the committed policy head, the denial of the rest), `broker sweeper: expire pending machine logins` (`pending-machine-logins`), `broker sweeper: delete spent OAuth state` (`spent-oauth-state`: also when the database cannot keep what an expired token was issued for, an error that names `oauth_token_facts`; no such token is deleted until it can), `broker sweeper: retire unused issuer keys` (`retire-issuer-keys`), `broker sweeper: delete expired browser sessions` (`expired-browser-sessions`), `broker sweeper: delete the placeholders of grants that have ended` (`ended-grant-placeholders`) and `broker sweeper: send the wakes that sessions are owed` (`owed-wakes`: the notices of expired and denied requests, whose failure names the first session and request it could not tell). A sweep the broker's shutdown cuts short logs nothing. |
+| `broker sweeper: end lapsed enrollments sweep=lapsed-enrollments error=…`, and the failure lines of the nine other sweeps | At WARN, when one of the ten sweeps the sweeper runs every `BROKER_SWEEP_SECONDS` fails after its run before did not. That sweep logs nothing more until it succeeds, which writes `broker sweeper: a sweep that failed succeeded again`, so a database that stays away for an hour is two lines for each sweep and not one for each run. Each sweep's line has its own message and `sweep`: `broker sweeper: end lapsed enrollments` (`lapsed-enrollments`), `broker sweeper: end dormant enrollments` (`dormant-enrollments`), `broker sweeper: expire or deny pending requests` (`pending-requests`: the expiry of overdue requests and, with `BROKER_SIGNIN=off` and at the committed policy head, the denial of the rest), `broker sweeper: expire pending machine logins` (`pending-machine-logins`), `broker sweeper: delete spent OAuth state` (`spent-oauth-state`: also when the database cannot keep what an expired token was issued for, an error that names `oauth_token_facts`; no such token is deleted until it can), `broker sweeper: retire unused issuer keys` (`retire-issuer-keys`), `broker sweeper: delete expired browser sessions` (`expired-browser-sessions`), `broker sweeper: delete the placeholders of grants that have ended` (`ended-grant-placeholders`), `broker sweeper: delete expired Google service account token records` (`expired-google-tokens`) and `broker sweeper: send the wakes that sessions are owed` (`owed-wakes`: the notices of expired and denied requests, whose failure names the first session and request it could not tell). A sweep the broker's shutdown cuts short logs nothing. |
 | `broker sweeper: a sweep that failed succeeded again sweep=<sweep>` | At INFO: the first run of that sweep that succeeds after its failure line. `sweep` names it as that line did. |
 | `broker sweeper: denied no pending request, since this pod is behind the committed policy head; they are left to the pods at the head requests=<n> detail=…` | At INFO, from a pod with `BROKER_SIGNIN=off`, once for each sweep that found `requests` pending requests to deny while this pod's policy is behind the committed head, or of a profile generation or configuration that cannot reach it ([The revision fence](#the-revision-fence)); `detail` is the head check's answer. That sweep's denial wrote nothing, took no policy load and added no failure of `pending-requests`. The requests stay pending: a pod at the head with `BROKER_SIGNIN=off` denies them at its sweep, and one with sign-in on lists them for their approvers. Through a roll to sign-in on, a pod of the old setting logs it at each sweep that finds a pending request to deny, until it stops ([A broker that signs nobody in](#a-broker-that-signs-nobody-in)). |
 | `broker: gave back the time no broker was serving to every lease still running when the last broker served gap=… last_serving_at=… enrollments=…` | At INFO, on the first beat after more than three sweeps in which no broker beat: every broker process was down, or none could reach the database. Each enrollment not revoked whose lease was still running at `last_serving_at` had its lease moved on by `gap`, but no further than `BROKER_LEASE_SECONDS` from now; `enrollments` counts them. Their sessions renew as before. |

@@ -125,7 +125,9 @@ func TestOrdinaryGradeAPIComposesScopedReadsWithDurableBudgetAndResume(t *testin
 				return clearance, generation, nil
 			}),
 		},
-		AllowsRead: func(a ordinarygrade.InstallAdmission) bool { return a.AdmissionID == admission.AdmissionID },
+		AllowsRead: func(_ context.Context, a ordinarygrade.InstallAdmission) bool {
+			return a.AdmissionID == admission.AdmissionID
+		},
 		ReadObservation: func(_ context.Context, a ordinarygrade.InstallAdmission) (OrdinaryGradeObservationInput, bool, error) {
 			if a != admission {
 				t.Fatalf("observation input fetched for %v", a.AdmissionID)

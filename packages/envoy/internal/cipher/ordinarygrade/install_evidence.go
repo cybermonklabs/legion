@@ -11,6 +11,7 @@ import (
 // protected reusable workflow coordinates constrain the facts the readers can use.
 type InstallPolicy struct {
 	Allows               func(InstallActor, InstallRequest) bool
+	AllowsCurrent        func(context.Context, InstallActor, InstallRequest) bool
 	MakerRepositoryID    int64
 	MakerWorkflowID      int64
 	GitHubInstallationID int64
@@ -133,8 +134,8 @@ type InstallEngine struct {
 // Admit verifies current authority, exact pushed facts, and immutable claim ownership.
 func (e *InstallEngine) Admit(ctx context.Context, actor InstallActor, req InstallRequest) (InstallAdmission, error) {
 	if e == nil || req.Mode == InstallSharedLaunch || !req.valid() || !actor.valid() ||
-		e.Policy.Allows == nil || !e.Policy.Allows(actor, req) || e.Policy.GitHubInstallationID <= 0 ||
-		!validInstallProtection(e.Policy.ProtectedWorkflow, e.Policy.ProtectedWorkflowRef) || e.GitHub == nil || e.Store == nil {
+		e.Policy.GitHubInstallationID <= 0 || !ValidInstallProtection(e.Policy.ProtectedWorkflow, e.Policy.ProtectedWorkflowRef) ||
+		e.GitHub == nil || e.Store == nil || !e.InScope(ctx, actor, req) {
 		return InstallAdmission{}, ErrInstallUnverified
 	}
 	now := e.now()
@@ -191,11 +192,20 @@ func (e *InstallEngine) Admit(ctx context.Context, actor InstallActor, req Insta
 	if req.Mode.migration() && (!e.verifyMigrationLock(ctx, clearance) || !clearance.current(e.now(), pushedAt) || ctx.Err() != nil) {
 		return InstallAdmission{}, ErrInstallUnverified
 	}
+	if ctx.Err() != nil || (e.Policy.AllowsCurrent != nil && !e.InScope(ctx, actor, req)) {
+		return InstallAdmission{}, ErrInstallUnverified
+	}
 	return e.Store.ClaimOrdinaryGradeInstall(ctx, InstallClaim{
 		Install: AdmittedInstall{InstallRequest: req, WorkflowID: caller.WorkflowID}, Actor: actor,
 		InstallationID: event.InstallationID, ProtectedWorkflow: caller.ProtectedWorkflow,
 		ProtectedWorkflowRef: caller.ProtectedWorkflowRef, EventType: event.Type, ClearanceGeneration: generation,
 	})
+}
+
+// InScope checks the deployment's current producer authorization for an installation.
+func (e *InstallEngine) InScope(ctx context.Context, actor InstallActor, req InstallRequest) bool {
+	return e != nil && ctx.Err() == nil && e.Policy.Allows != nil && e.Policy.Allows(actor, req) &&
+		(e.Policy.AllowsCurrent == nil || e.Policy.AllowsCurrent(ctx, actor, req))
 }
 
 // ActivationWindow rechecks the admitted migration's exact clearance and its
@@ -205,7 +215,7 @@ func (e *InstallEngine) ActivationWindow(ctx context.Context, admission InstallA
 	if e == nil || e.Clearance == nil || admission.AdmissionID == "" || !req.Mode.migration() ||
 		!admission.InstallClaim.Valid() || admission.InstallationID != e.Policy.GitHubInstallationID ||
 		admission.ProtectedWorkflow != e.Policy.ProtectedWorkflow || admission.ProtectedWorkflowRef != e.Policy.ProtectedWorkflowRef ||
-		e.Policy.Allows == nil || !e.Policy.Allows(admission.Actor, req) {
+		!e.InScope(ctx, admission.Actor, req) {
 		return time.Time{}, "activation_clearance_unavailable"
 	}
 	clearance, generation, err := e.Clearance.ReadInstallClearance(ctx, installClearanceKey(req))

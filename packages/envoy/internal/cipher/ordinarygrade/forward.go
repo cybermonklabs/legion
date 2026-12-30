@@ -223,7 +223,7 @@ func NewForward(scope ForwardScope) (*Forward, error) {
 	scope.DownloadHosts = slices.Clone(scope.DownloadHosts)
 	slices.Sort(scope.DownloadHosts)
 	for _, host := range scope.DownloadHosts {
-		if !githubStorageHost(host) {
+		if !ValidDownloadHost(host) {
 			return nil, ErrForwardDenied
 		}
 	}

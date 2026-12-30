@@ -130,7 +130,7 @@ func TestOrdinaryGradeScopeAtBrokerStartup(t *testing.T) {
 		"evidence_bucket": "example-ordinary-grade-evidence",
 		"clearance_bucket": "example-ordinary-grade-clearance",
 		"clearance_issuers": ["example-clearance-controller"],
-		"download_hosts": ["objects.githubusercontent.com"]
+		"download_hosts": ["example.actions.githubusercontent.com"]
 	}`, service, issuer.URL(), writerAccount)
 	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {
 		t.Fatal(err)

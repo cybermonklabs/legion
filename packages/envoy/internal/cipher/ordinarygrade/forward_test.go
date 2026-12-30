@@ -172,7 +172,7 @@ func fixtureRunBody(attempt int) map[string]any {
 		"path": fixtureCaller, "head_branch": "runs/sample/progress", "head_sha": fixtureHead, "event": "push",
 		"created_at": fixtureCreated, "repository": repo, "head_repository": repo, "status": "completed",
 		"run_started_at": fixtureAttemptStart(attempt),
-		"conclusion": "success", "referenced_workflows": []any{map[string]any{
+		"conclusion":     "success", "referenced_workflows": []any{map[string]any{
 			"path": fixtureProtected + "@reviewed", "ref": fixtureProtectedRef, "sha": fixtureWorkflow,
 		}}}
 }

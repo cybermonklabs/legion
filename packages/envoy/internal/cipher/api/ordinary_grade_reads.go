@@ -31,16 +31,17 @@ const (
 // limit, and requests exact GitHub discovery only for the named target activity. A nil
 // feed without discovery means its evidence is unavailable. InstallationToken gives
 // the broker an already-scoped read token for the exact installation and repository.
-// The allowance must already be seeded with trusted rate evidence for that installation.
+// ReadRate supplies trusted rate evidence when the installation lacks a current allowance.
 type OrdinaryGradeSources struct {
 	Writer            OrdinaryGradeWriter
 	Installer         *ordinarygrade.InstallEngine
 	InstallationID    int64
 	DownloadHosts     []string
-	AllowsRead        func(ordinarygrade.InstallAdmission) bool
+	AllowsRead        func(context.Context, ordinarygrade.InstallAdmission) bool
 	ReadObservation   func(context.Context, ordinarygrade.InstallAdmission) (OrdinaryGradeObservationInput, bool, error)
 	ReadRuns          func(ctx context.Context, admission ordinarygrade.InstallAdmission, start, end time.Time, targetActivityID string, limit int) (hints []ordinarygrade.ForwardRunHint, needsDiscovery bool, err error)
 	InstallationToken func(ctx context.Context, installationID, repositoryID int64) (string, error)
+	ReadRate          func(ctx context.Context, installationID, repositoryID int64) (store.OrdinaryGradeRateReading, error)
 }
 
 // OrdinaryGradeObservationInput contains independent evidence for one admitted cutoff.
@@ -84,28 +85,40 @@ type ordinaryGradeReadService struct {
 	transport http.RoundTripper
 }
 
-func (s *ordinaryGradeReadService) allowed(admission ordinarygrade.InstallAdmission) bool {
-	return admission.InstallationID == s.sources.InstallationID && s.sources.AllowsRead(admission)
+func (s *ordinaryGradeReadService) allowed(ctx context.Context, admission ordinarygrade.InstallAdmission) bool {
+	return admission.InstallationID == s.sources.InstallationID && s.sources.AllowsRead(ctx, admission)
+}
+
+func (s *ordinaryGradeReadService) readBudget(ctx context.Context, repositoryID int64) (int, int, error) {
+	installationID := s.sources.InstallationID
+	remaining, writerRemaining, err := s.store.ReadOrdinaryGradeBudget(ctx, installationID)
+	var budgetErr *store.OrdinaryGradeBudgetError
+	if s.sources.ReadRate == nil || !errors.As(err, &budgetErr) || budgetErr.Reason != "unverified_rate" {
+		return remaining, writerRemaining, err
+	}
+	reading, err := s.sources.ReadRate(ctx, installationID, repositoryID)
+	if err != nil {
+		return 0, 0, err
+	}
+	if reading.InstallationID != installationID {
+		return 0, 0, ordinarygrade.ErrForwardUnknown
+	}
+	if err := s.store.SeedOrdinaryGradeBudget(ctx, reading); err != nil {
+		return 0, 0, err
+	}
+	return s.store.ReadOrdinaryGradeBudget(ctx, installationID)
 }
 
 func (s *ordinaryGradeReadService) Installs(ctx context.Context) (OrdinaryGradeRoster, error) {
-	remaining, writerRemaining, err := s.store.ReadOrdinaryGradeBudget(ctx, s.sources.InstallationID)
-	if err != nil {
-		return OrdinaryGradeRoster{}, err
-	}
-	roster := OrdinaryGradeRoster{Remaining: remaining, WriterRemaining: writerRemaining}
-	overhead, err := json.Marshal(roster)
-	if err != nil {
-		return OrdinaryGradeRoster{}, err
-	}
-	size := len(overhead) + 1
+	var roster OrdinaryGradeRoster
+	var size int
 	for after := ""; ; {
 		admissions, err := s.store.ListOrdinaryGradeInstalls(ctx, after, ordinaryGradeRosterLimit)
 		if err != nil {
 			return OrdinaryGradeRoster{}, err
 		}
 		for _, admission := range admissions {
-			if !s.allowed(admission) {
+			if !s.allowed(ctx, admission) {
 				continue
 			}
 			input, scheduled, err := s.sources.ReadObservation(ctx, admission)
@@ -114,6 +127,17 @@ func (s *ordinaryGradeReadService) Installs(ctx context.Context) (OrdinaryGradeR
 			}
 			if !scheduled {
 				continue
+			}
+			if len(roster.Rows) == 0 {
+				roster.Remaining, roster.WriterRemaining, err = s.readBudget(ctx, admission.Install.RepositoryID)
+				if err != nil {
+					return OrdinaryGradeRoster{}, err
+				}
+				overhead, err := json.Marshal(roster)
+				if err != nil {
+					return OrdinaryGradeRoster{}, err
+				}
+				size = len(overhead) + 1
 			}
 			if len(roster.Rows) == ordinaryGradeRosterLimit {
 				return OrdinaryGradeRoster{}, ordinarygrade.ErrForwardUnknown
@@ -177,7 +201,7 @@ func (s *ordinaryGradeReadService) ResumeOrdinaryGradeObservation(ctx context.Co
 	if err != nil {
 		return ordinarygrade.ForwardContinuation{}, err
 	}
-	if !found || !s.allowed(current) {
+	if !found || !s.allowed(ctx, current) {
 		return ordinarygrade.ForwardContinuation{}, ordinarygrade.ErrForwardDenied
 	}
 	return s.store.ResumeOrdinaryGradeObservation(ctx, admission, observation, previous)
@@ -286,12 +310,12 @@ func (s *ordinaryGradeReadService) withObservation(ctx context.Context, admissio
 		return err
 	}
 	var next []byte
-	if s.allowed(r.Admission) {
+	bounded, cancel := context.WithDeadline(ctx, r.ExpiresAt)
+	defer cancel()
+	if s.allowed(bounded, r.Admission) {
 		var f *ordinarygrade.Forward
 		f, err = ordinarygrade.NewForward(r.Scope)
 		if err == nil {
-			bounded, cancel := context.WithDeadline(ctx, r.ExpiresAt)
-			defer cancel()
 			next, err = use(bounded, r, f)
 		}
 	} else {

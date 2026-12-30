@@ -59,7 +59,9 @@ type githubInstallationToken struct {
 	Permissions         map[string]string `json:"permissions"`
 	RepositorySelection string            `json:"repository_selection"`
 	Repositories        []struct {
-		Name string `json:"name"`
+		Name     string `json:"name"`
+		ID       int64  `json:"id"`
+		FullName string `json:"full_name"`
 	} `json:"repositories"`
 }
 
@@ -364,6 +366,59 @@ func (m GitHubApp) Mint(ctx context.Context, req MintRequest) (Minted, error) {
 		return Minted{Value: jwt, Expires: githubappjwt.Expires(signedAt)}, nil
 	}
 	return m.mintInstallations(ctx, req, m.Retry.startApp(req.Type, secret.AppID), secret.AppID, &appJWT{token: jwt})
+}
+
+// MintRepositoryRead mints a broker-only token for the given installation and numeric repository.
+func (m GitHubApp) MintRepositoryRead(ctx context.Context, source, kind, value, owner string, installation, repository int64) (string, error) {
+	if installation <= 0 || repository <= 0 || !githubname.ValidLogin(owner) ||
+		(kind != typeGitHubApp && kind != typeGitHubAppKMS) {
+		return "", ErrAppNotBound
+	}
+	parsed, err := ParseValue(kind, value)
+	if err != nil {
+		return "", err
+	}
+	appID := parsed.GitHubApp.AppID
+	if kind == typeGitHubAppKMS {
+		appID = parsed.GitHubAppKMS.AppID
+	}
+	jwt, err := m.operationJWT(ctx, source, kind, parsed)
+	if err != nil {
+		return "", err
+	}
+	permissions := map[string]string{"actions": "read", "contents": "read", "metadata": "read"}
+	body, err := json.Marshal(struct {
+		Repositories []int64           `json:"repository_ids"`
+		Permissions  map[string]string `json:"permissions"`
+	}{[]int64{repository}, permissions})
+	if err != nil {
+		return "", err
+	}
+	m.HTTP = m.withoutRedirects()
+	mint := m.Retry.startApp(kind, appID)
+	token, err := m.installationToken(ctx, mint, jwt.token, appID, installation, body, false)
+	var status *mintStatusError
+	if jwt.again != nil && errors.As(err, &status) && status.code == http.StatusUnauthorized {
+		if renewed, renewErr := jwt.again(ctx); renewErr == nil {
+			token, err = m.installationToken(ctx, mint, renewed, appID, installation, body, false)
+		}
+	}
+	if err != nil {
+		return "", err
+	}
+	if token.RepositorySelection != "selected" || len(token.Repositories) != 1 || token.Repositories[0].ID != repository ||
+		!maps.Equal(token.Permissions, permissions) || !installationToken(token.Token) || !m.now().Before(token.ExpiresAt) {
+		err := errors.New("GitHub did not verify the exact repository read token scope")
+		m.giveBackUnusable(ctx, mint, appID, installation, token.Token, err)
+		return "", err
+	}
+	repoOwner, name, ok := strings.Cut(token.Repositories[0].FullName, "/")
+	if !ok || !strings.EqualFold(repoOwner, owner) || !githubname.ValidRepositoryName(name) {
+		err := errors.New("GitHub did not verify the configured repository owner")
+		m.giveBackUnusable(ctx, mint, appID, installation, token.Token, err)
+		return "", err
+	}
+	return token.Token, nil
 }
 
 var errMintNoScope = fmt.Errorf("%w: a github app mint needs the profile's scope it mints", ErrMintRefused)

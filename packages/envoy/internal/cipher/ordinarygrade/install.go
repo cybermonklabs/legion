@@ -160,7 +160,7 @@ type InstallClaim struct {
 // Valid checks that a claim has every field required for storage and forwarding.
 func (c InstallClaim) Valid() bool {
 	return c.Install.valid() && c.Actor.valid() && c.Install.WorkflowID > 0 && c.InstallationID > 0 &&
-		validInstallProtection(c.ProtectedWorkflow, c.ProtectedWorkflowRef) &&
+		ValidInstallProtection(c.ProtectedWorkflow, c.ProtectedWorkflowRef) &&
 		((c.Install.Mode == InstallDedicatedLaunch && c.ClearanceGeneration == 0 &&
 			c.EventType == "branch_creation") ||
 			(c.Install.Mode.migration() && c.ClearanceGeneration > 0 && c.EventType == "push"))
@@ -239,7 +239,8 @@ func installIdentifier(value string) bool {
 	return value != "" && len(value) <= 512 && printableForwardASCII(value)
 }
 
-func validInstallProtection(workflow, ref string) bool {
+// ValidInstallProtection checks the full reusable workflow path and protected tag ref.
+func ValidInstallProtection(workflow, ref string) bool {
 	owner, rest, ownerOK := strings.Cut(workflow, "/")
 	repo, path, repoOK := strings.Cut(rest, "/")
 	return ownerOK && repoOK && validForwardRepo(owner+"/"+repo) && validForwardWorkflow(path) &&

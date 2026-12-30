@@ -12,7 +12,8 @@ import (
 
 var forwardDNSLabel = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
 
-func githubStorageHost(host string) bool {
+// ValidDownloadHost checks whether an exact host can be configured for GitHub download redirects.
+func ValidDownloadHost(host string) bool {
 	for _, suffix := range []string{".actions.githubusercontent.com", ".blob.core.windows.net"} {
 		if label, ok := strings.CutSuffix(host, suffix); ok && forwardDNSLabel.MatchString(label) {
 			return true

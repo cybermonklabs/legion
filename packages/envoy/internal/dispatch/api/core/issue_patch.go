@@ -35,8 +35,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-const IssuePatchApplicationName = "dispatch-issue-patch"
-
 const issueUpdatedNow = "greatest(updated_at, clock_timestamp())"
 
 type UpdateIssueInput struct {
@@ -548,6 +546,9 @@ func (s *Server) readCloseBeforeWrite(ctx context.Context, q Queryer, call *Issu
 	}
 	if call.CloseRead != nil && call.CloseRead.Refusal == nil {
 		s.SettleIssueBeforeClose(call.Outliving, call.Key)
+		if s.AfterCloseSettlement != nil {
+			s.AfterCloseSettlement(ctx, call.Key)
+		}
 	}
 	return nil, nil
 }
@@ -571,10 +572,8 @@ func (s *Server) PrepareIssueWrite(
 	if err := mutation.PrepareIssueWrite(ctx, tx); err != nil {
 		return IssueWriteResult{}, err
 	}
-	if s.Deps.TestHooksEnabled {
-		if _, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, IssuePatchApplicationName); err != nil {
-			return IssueWriteResult{}, fmt.Errorf("name the transaction: %w", err)
-		}
+	if err := s.nameIssueWrite(ctx, tx); err != nil {
+		return IssueWriteResult{}, err
 	}
 	rankPlan, err := planBoardMove(ctx, tx, call)
 	if err != nil {
@@ -681,19 +680,6 @@ func (s *Server) PrepareIssueWrite(
 		}
 	}
 
-	if call.outageEnd != nil {
-		replayed, err := call.outageEnd.prepare(ctx, tx, key)
-		if err != nil {
-			return IssueWriteResult{}, err
-		}
-		if replayed {
-			if err := tx.Commit(ctx); err != nil {
-				return IssueWriteResult{}, err
-			}
-			return IssueWriteResult{}, nil
-		}
-	}
-
 	parentAbsent, err := readPatchIssues(ctx, tx, key, parentKey)
 	if err != nil {
 		return IssueWriteResult{}, err
@@ -792,6 +778,18 @@ func (s *Server) PrepareIssueWrite(
 	}
 	if err != nil {
 		return IssueWriteResult{}, err
+	}
+	if call.outageEnd != nil {
+		replayed, err := call.outageEnd.prepare(ctx, tx, key)
+		if err != nil {
+			return IssueWriteResult{}, err
+		}
+		if replayed {
+			if err := tx.Commit(ctx); err != nil {
+				return IssueWriteResult{}, err
+			}
+			return IssueWriteResult{}, nil
+		}
 	}
 	if rankPlan.Equal {
 		if err := boardrank.TryRankKeys(ctx, tx, rankPlan.RankProjects); err != nil {
