@@ -543,7 +543,9 @@ func TestManyViewersShareTheRoom(t *testing.T) {
 			_, err := b.Read(make([]byte, 1))
 			require.NoError(t, err)
 			require.NoError(t, b.publish(data, nil))
+			b.mu.Lock()
 			all += b.allowed - b.took
+			b.mu.Unlock()
 		}
 		return all
 	}
