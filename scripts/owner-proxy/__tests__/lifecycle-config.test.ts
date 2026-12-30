@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { attestDispatchFixture } from "./fixtures/dispatch-attestation.ts";
 import { writeLifecycleDispatchFixture } from "./fixtures/lifecycle-dispatch.ts";
 
@@ -13,7 +14,8 @@ const worker = "00000000-0000-0000-0000-000000000002";
 test.each([false, true])(
   "a malformed config stops across processes (first notice fails: %s)",
   (failNotice) => {
-    const directory = mkdtempSync(join(tmpdir(), "proxy-lifecycle-"));
+    useRowGuard(30_000);
+    const directory = mkdtempSync(join(memoryRoot(), "proxy-lifecycle-"));
     const configPath = join(directory, "owner-proxy.yaml");
     const ledger = join(directory, "ledger.md");
     const config = JSON.stringify({
@@ -26,12 +28,13 @@ test.each([false, true])(
     try {
       writeLifecycleDispatchFixture(
         directory,
-        `const log = process.env.PROXY_FIXTURE_dispatch;
-if (process.env.PROXY_FAIL_FIRST_NOTICE === "1" && !await Bun.file(log).exists()) {
-  await Bun.write(log, "fixture refused first comment\\n");
-  process.exit(1);
-}
-appendFileSync(log, process.argv.slice(2).join("\\n") + "\\n" + await Bun.stdin.text());`
+        `log="$PROXY_FIXTURE_dispatch"
+if [[ "$PROXY_FAIL_FIRST_NOTICE" == 1 && ! -e "$log" ]]; then
+  printf '%s\\n' 'fixture refused first comment' > "$log"
+  exit 1
+fi
+printf '%s\\n' "$@" >> "$log"
+cat >> "$log"`
       );
       writeFileSync(
         join(directory, "envoy"),
@@ -65,10 +68,12 @@ esac
           ],
           {
             env: {
+              BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
               HOME: directory,
               XDG_CONFIG_HOME: directory,
               OMP_SESSION_ID: session,
               PATH: `${directory}:/usr/bin:/bin`,
+              TMPDIR: directory,
               XDG_STATE_HOME: directory,
               ...attestDispatchFixture(directory, "http://127.0.0.1:32587"),
               OWNER_PROXY_DOWNTIME_ISSUE: "ALERTS-92",

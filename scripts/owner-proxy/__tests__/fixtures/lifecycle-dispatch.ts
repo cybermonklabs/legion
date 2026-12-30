@@ -4,31 +4,40 @@ import { join } from "node:path";
 export function writeLifecycleDispatchFixture(directory: string, otherCommands = "") {
   writeFileSync(
     join(directory, "dispatch"),
-    `#!${process.execPath}
-import { appendFileSync, readFileSync } from "node:fs";
-import { join } from "node:path";
-const [command, flag, target] = process.argv.slice(2);
-const issue = process.env.OWNER_PROXY_DOWNTIME_ISSUE;
-const events = join(import.meta.dir, "lifecycle-events.jsonl");
-if (command === "api" && flag === "--path" && target.startsWith("/api/v1/issues/" + issue + "/events?")) {
-  if (process.env.DISPATCH_TOKEN_BROKER !== "1") process.exit(2);
-  const rows = readFileSync(events, "utf8").trim().split("\\n").filter(Boolean);
-  const query = new URLSearchParams(target.split("?")[1]);
-  const before = Number(query.get("before") ?? rows.length + 1);
-  const limit = Number(query.get("limit"));
-  console.log(JSON.stringify(rows.map((row, i) => ({ ...JSON.parse(row), seq: i + 1 }))
-    .filter(event => event.seq < before).reverse().slice(0, limit)));
-} else if (command === "comment" && flag === "--issue" && target === issue) {
-  if (process.env.DISPATCH_TOKEN_BROKER !== "1") process.exit(2);
-  const body = await Bun.stdin.text();
-  appendFileSync(events, JSON.stringify({
-    type: "comment.created", issue_key: issue,
-    actor: { kind: "session", id: process.env.OMP_SESSION_ID, proven: true },
-    payload: { body },
-  }) + "\\n");
-} else {
-  ${otherCommands || "await Bun.stdin.text();"}
-}
+    `#!/bin/bash
+set -eu
+issue="$OWNER_PROXY_DOWNTIME_ISSUE"
+events="\${0%/*}/lifecycle-events.jsonl"
+case "$1 $2 $3" in
+  "api --path /api/v1/issues/$issue/events?"*)
+    [[ "\${DISPATCH_TOKEN_BROKER:-}" == 1 ]] || exit 2
+    query="\${3#*\\?}"
+    page='^order=desc&limit=([1-9][0-9]*)(&before=([1-9][0-9]*))?$'
+    [[ "$query" =~ $page ]] || exit 2
+    mapfile -t rows < "$events"
+    limit=\${BASH_REMATCH[1]}
+    seq=\${#rows[@]}
+    before=\${BASH_REMATCH[3]:-$((seq + 1))}
+    ((seq < before)) || seq=$((before - 1))
+    printf '['
+    sep=
+    for ((; seq > 0 && limit > 0; seq--)); do
+      printf '%s%s' "$sep" "\${rows[seq - 1]}"
+      sep=,
+      limit=$((limit - 1))
+    done
+    printf ']\\n' ;;
+  "comment --issue $issue")
+    [[ "\${DISPATCH_TOKEN_BROKER:-}" == 1 ]] || exit 2
+    IFS= read -r -d '' body || [[ -n "$body" ]] || exit 2
+    marker='^owner-proxy [a-z0-9-]+ (route|start|stop) [0-9a-f-]{36} (-|[A-Z][A-Z0-9]*-[1-9][0-9]*)$'
+    [[ "$body" =~ $marker && "$OMP_SESSION_ID" =~ ^[0-9a-f-]{36}$ ]] || exit 2
+    mapfile -t rows < "$events"
+    printf '{"seq":%s,"type":"comment.created","issue_key":"%s","actor":{"kind":"session","id":"%s","proven":true},"payload":{"body":"%s"}}\\n' \\
+      "$((\${#rows[@]} + 1))" "$issue" "$OMP_SESSION_ID" "$body" >> "$events" ;;
+  *)
+    ${otherCommands || "cat >/dev/null"} ;;
+esac
 `,
     { mode: 0o700 }
   );

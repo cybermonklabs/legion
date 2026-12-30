@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import type { SourceResult } from "../../../skills/owner-proxy/scripts/kinds/registry.ts";
 import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
@@ -14,9 +15,12 @@ import { attestDispatchFixture } from "./fixtures/dispatch-attestation.ts";
 
 const cli = new URL("../../../skills/owner-proxy/scripts/owner-proxy.ts", import.meta.url).pathname;
 const session = "00000000-0000-0000-0000-000000000001";
+const createSourceDirectory = temporaryDirectories("owner-proxy-source-reports", {
+  root: memoryRoot(),
+});
 
 test("ten CLI wakes report a stuck source once per report type", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "owner-proxy-source-reports-"));
+  const dir = createSourceDirectory();
   const config = join(dir, "owner-proxy.yaml");
   const ledgerPath = join(dir, "ledger.md");
   const posts = join(dir, "posts");
@@ -94,8 +98,10 @@ printf '%s\\000' "$body" >> "$FIXTURE_POSTS"
     { mode: 0o700 }
   );
   const env = {
+    BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
     PATH: `${dir}:/usr/bin:/bin`,
     HOME: dir,
+    TMPDIR: dir,
     XDG_CONFIG_HOME: dir,
     XDG_STATE_HOME: dir,
     ...attestDispatchFixture(dir, "http://127.0.0.1:32579"),
@@ -137,14 +143,12 @@ printf '%s\\000' "$body" >> "$FIXTURE_POSTS"
   expect((await wake(down)).sources.questions).toMatchObject({ ok: false });
   const afterNewFailure = delivered();
   const reportRows = (await readDays()).filter((row) => row.type === "report");
-  console.log(
-    `Source reports in ${dir}\n${JSON.stringify({ duringOutage, afterRecovery, afterNewFailure })}`
-  );
+  console.log(JSON.stringify({ duringOutage, afterRecovery, afterNewFailure }));
   expect(duringOutage).toEqual(["source_unreadable", "source_unreadable_twice"]);
   expect(afterRecovery).toEqual(duringOutage);
   expect(afterNewFailure).toEqual([...duringOutage, "source_unreadable"]);
   expect(reportRows.map(({ owner_delivered }) => owner_delivered)).toEqual([true, true, true]);
-}, 180_000);
+});
 
 const at = "2026-12-29T10:00:00.000Z";
 const down = "Fixture source unavailable";

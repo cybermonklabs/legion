@@ -15,15 +15,49 @@ _CHECK_DATA = glob(["**"]) + [
     "//skills:owner_proxy_files",
 ]
 
+_ROW_DEADLINE = ["--preload", "./packages/test-fixtures/src/row-deadline.ts"]
+
+_SEPARATE_TESTS = {
+    "heartbeat-reports": ["--timeout=30000"],
+    "ledger-file": [],
+    "ledger-switch": [],
+    "lifecycle-config": [],
+    "lifecycle-route-cli": ["--timeout=20000"],
+    "lifecycle-start-boundary": [],
+    "lifecycle-start-cli": ["--timeout=40000"],
+    "lifecycle-stop-cli": ["--timeout=40000"],
+    "lifecycle-write-grants": [],
+    "wake-report-limit": [],
+    "wake-source-reports": ["--timeout=45000"],
+}
+
+_SEPARATE_TEST_FILES = {
+    name: "__tests__/%s.test.ts" % name
+    for name in _SEPARATE_TESTS
+}
+
 bun_test(
     name = "bun_test",
     size = "small",
-    srcs = glob(["**/*.test.ts"]),
-    bun_args = ["scripts/owner-proxy/"],
+    srcs = glob(["**/*.test.ts"], exclude = _SEPARATE_TEST_FILES.values()),
+    bun_args = _ROW_DEADLINE + ["scripts/owner-proxy/"],
     data = _DATA,
     directory = "",
     script = None,
 )
+
+[
+    bun_test(
+        name = "bun_test_" + name.replace("-", "_"),
+        size = "small",
+        srcs = [test_file],
+        bun_args = _ROW_DEADLINE + _SEPARATE_TESTS[name] + ["scripts/owner-proxy/" + test_file],
+        data = _DATA,
+        directory = "",
+        script = None,
+    )
+    for name, test_file in _SEPARATE_TEST_FILES.items()
+]
 
 bun_script_test(
     name = "lint",

@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
 import { attestDispatchFixture } from "./fixtures/dispatch-attestation.ts";
@@ -50,7 +51,8 @@ for (const [loss, kind, project] of [
   ["lost-release", "approvals", "EXAMPLE"],
 ] as const) {
   test(`wake reports ${loss} once and gates ${project ?? "owner-wide"} ${kind} before reading work`, async () => {
-    const dir = mkdtempSync(join(tmpdir(), "owner-proxy-write-grants-"));
+    useRowGuard(45_000);
+    const dir = mkdtempSync(join(memoryRoot(), "owner-proxy-write-grants-"));
     try {
       const config = join(dir, "config.yaml");
       const ledgerPath = join(dir, "ledger.md");
@@ -152,7 +154,9 @@ for (const [loss, kind, project] of [
           ],
           {
             env: {
+              BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
               HOME: dir,
+              TMPDIR: dir,
               XDG_CONFIG_HOME: dir,
               OMP_SESSION_ID: session,
               XDG_STATE_HOME: join(dir, "state"),

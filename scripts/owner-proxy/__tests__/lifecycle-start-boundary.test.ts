@@ -1,10 +1,15 @@
 import { expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
+import { captureEnvironment } from "@legion/test-fixtures/environment";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
+import { runStart } from "../../../skills/owner-proxy/scripts/lib/lifecycle.ts";
+import { withLifecycleLock } from "../../../skills/owner-proxy/scripts/lib/lifecycle-location.ts";
 import { attestDispatchFixture } from "./fixtures/dispatch-attestation.ts";
+import { downtimeFixtureFetch } from "./fixtures/downtime-fetch.ts";
 import { writeLifecycleDispatchFixture } from "./fixtures/lifecycle-dispatch.ts";
 
 const cli = new URL("../../../skills/owner-proxy/scripts/owner-proxy.ts", import.meta.url).pathname;
@@ -17,7 +22,7 @@ const ask = "11111111-1111-4111-8111-111111111111";
 const broker = `#!/bin/sh
 case "$1 $2" in
   'request READER')
-    touch "$FIXTURE/granted"
+    : > "$FIXTURE/granted"
     printf '%s\\n' '{"state":"granted","request_id":"read-1","grant_id":"read-grant"}' ;;
   'request GITHUB') printf '%s\\n' '{"state":"granted","request_id":"github-1","grant_id":"github-grant"}' ;;
   'self --json') printf '%s\\n' '{"grants":[],"pending_requests":[]}' ;;
@@ -43,7 +48,7 @@ case "$1 $2" in
         printf '%s\\n' '{"status":"none_waiting"}' ;;
       *) exit 94 ;;
     esac ;;
-  'DATADOG_HOST_INTAKE=DD_API_KEY --wait') cat >/dev/null ;;
+  'DATADOG_HOST_INTAKE=DD_API_KEY --wait') while IFS= read -r line; do :; done ;;
   *) exit 95 ;;
 esac
 `;
@@ -72,7 +77,38 @@ function fixture(dir: string, sources: "dispatch" | "github" | "off" = "dispatch
   writeFileSync(join(dir, "agent-secrets"), broker, { mode: 0o700 });
   writeLifecycleDispatchFixture(dir);
   writeFileSync(join(dir, "envoy"), "#!/bin/sh\ncat > /dev/null\n", { mode: 0o700 });
-  function call(action: string, parent = session, head?: string) {
+  const environment = (parent: string, head?: string) => ({
+    BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
+    HOME: dir,
+    TMPDIR: dir,
+    XDG_CONFIG_HOME: dir,
+    OMP_SESSION_ID: parent,
+    XDG_STATE_HOME: join(dir, "state"),
+    ...attestDispatchFixture(dir, "http://127.0.0.1:1"),
+    OWNER_PROXY_SHADOW_DISPATCH_ORIGIN: undefined,
+    OWNER_PROXY_DOWNTIME_ISSUE: "EXAMPLE-2",
+    PATH: `${dir}:/usr/bin:/bin`,
+    FIXTURE: dir,
+    FIXTURE_HEAD: head,
+  });
+  async function startProxy(parent = session, head?: string) {
+    const env = environment(parent, head);
+    const keys = new Set([...Object.keys(process.env), ...Object.keys(env)]);
+    const restore = captureEnvironment([...keys]);
+    const realFetch = globalThis.fetch;
+    try {
+      for (const key of keys) delete process.env[key];
+      for (const [key, value] of Object.entries(env)) {
+        if (value !== undefined) process.env[key] = value;
+      }
+      globalThis.fetch = downtimeFixtureFetch(realFetch);
+      return await withLifecycleLock(config, () => runStart([], config));
+    } finally {
+      globalThis.fetch = realFetch;
+      restore();
+    }
+  }
+  function wake(parent: string) {
     const result = Bun.spawnSync(
       [
         process.execPath,
@@ -80,30 +116,17 @@ function fixture(dir: string, sources: "dispatch" | "github" | "off" = "dispatch
         "--preload",
         downtimeTransport,
         cli,
-        action,
+        "wake",
         "--config",
         config,
       ],
-      {
-        env: {
-          HOME: dir,
-          XDG_CONFIG_HOME: dir,
-          OMP_SESSION_ID: parent,
-          XDG_STATE_HOME: join(dir, "state"),
-          ...attestDispatchFixture(dir, "http://127.0.0.1:1"),
-          OWNER_PROXY_SHADOW_DISPATCH_ORIGIN: undefined,
-          OWNER_PROXY_DOWNTIME_ISSUE: "EXAMPLE-2",
-          PATH: `${dir}:/usr/bin:/bin`,
-          FIXTURE: dir,
-          FIXTURE_HEAD: head,
-        },
-      }
+      { env: environment(parent) }
     );
     if (result.exitCode !== 0)
       throw new Error(result.stderr.toString() || result.stdout.toString());
     return JSON.parse(result.stdout.toString());
   }
-  return { call, headReads, ledger: openLedger(ledgerPath) };
+  return { startProxy, wake, headReads, ledger: openLedger(ledgerPath) };
 }
 
 function plantAnswer(dir: string) {
@@ -131,9 +154,10 @@ function plantAnswer(dir: string) {
 test.each(["first start", "replacement start", "durable cursor", "historical start"] as const)(
   "first wake replays a Dispatch answer posted after start (%s)",
   async (boundary) => {
-    const dir = mkdtempSync(join(tmpdir(), "owner-proxy-start-boundary-"));
+    useRowGuard(30_000);
+    const dir = mkdtempSync(join(memoryRoot(), "owner-proxy-start-boundary-"));
     try {
-      const { call, headReads, ledger } = fixture(dir);
+      const { startProxy, wake, headReads, ledger } = fixture(dir);
       const identity = { kind: "proxy", session, actor: session };
       if (boundary === "durable cursor" || boundary === "historical start") {
         await ledger.append(newEntry({ ...identity, type: "start", state: "running" }));
@@ -144,13 +168,14 @@ test.each(["first start", "replacement start", "durable cursor", "historical sta
       if (boundary === "durable cursor") {
         await ledger.append(newEntry({ ...identity, type: "cursor", cursor: 42, verified: true }));
       }
-      const start = call("start");
-      if (boundary === "first start") expect(call("start").started).toBe(start.started);
+      const start = await startProxy();
+      if (boundary === "first start") expect((await startProxy()).started).toBe(start.started);
       plantAnswer(dir);
       const parent =
         boundary === "first start" || boundary === "historical start" ? session : replacement;
-      if (parent === replacement) expect(call("start", parent).started).not.toBe(start.started);
-      expect(call("wake", parent)).toMatchObject({
+      if (parent === replacement)
+        expect((await startProxy(parent)).started).not.toBe(start.started);
+      expect(wake(parent)).toMatchObject({
         cursor: 43,
         sources: { questions: { ok: true, count: 0 } },
       });
@@ -180,27 +205,27 @@ test.each(["first start", "replacement start", "durable cursor", "historical sta
 );
 
 test("a new Dispatch start fails if it cannot read a valid event head", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "owner-proxy-unsafe-head-"));
+  const dir = mkdtempSync(join(memoryRoot(), "owner-proxy-unsafe-head-"));
   try {
-    const { call, ledger } = fixture(dir);
-    expect(() => call("start", session, "9007199254740993")).toThrow("invalid event head");
+    const { startProxy, ledger } = fixture(dir);
+    await expect(startProxy(session, "9007199254740993")).rejects.toThrow("invalid event head");
     expect((await ledger.readDays()).some(({ type }) => type === "start")).toBe(false);
-    expect(call("start").started).toBeString();
+    expect((await startProxy()).started).toBeString();
     expect((await ledger.readDays()).find(({ type }) => type === "start")).toMatchObject({
       event_cursor: 42,
     });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-}, 30_000);
+});
 
 test("a replacement start does not sample a new head after a legacy Dispatch start", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "owner-proxy-legacy-boundary-"));
+  const dir = mkdtempSync(join(memoryRoot(), "owner-proxy-legacy-boundary-"));
   try {
-    const { call, headReads, ledger } = fixture(dir);
+    const { startProxy, headReads, ledger } = fixture(dir);
     await ledger.append(newEntry({ kind: "proxy", type: "start", session, actor: session }));
     plantAnswer(dir);
-    const { started } = call("start", replacement);
+    const { started } = await startProxy(replacement);
     expect((await ledger.readDays()).find(({ id }) => id === started)).not.toHaveProperty(
       "event_cursor"
     );
@@ -208,15 +233,16 @@ test("a replacement start does not sample a new head after a legacy Dispatch sta
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-}, 30_000);
+});
 
 test.each(["off", "github"] as const)(
   "a %s start reads no Dispatch event head",
   async (sources) => {
-    const dir = mkdtempSync(join(tmpdir(), "owner-proxy-inactive-dispatch-"));
+    useRowGuard(30_000);
+    const dir = mkdtempSync(join(memoryRoot(), "owner-proxy-inactive-dispatch-"));
     try {
-      const { call, headReads, ledger } = fixture(dir, sources);
-      const start = call("start");
+      const { startProxy, headReads, ledger } = fixture(dir, sources);
+      const start = await startProxy();
       expect(start.grants).toMatchObject(
         sources === "off"
           ? []
