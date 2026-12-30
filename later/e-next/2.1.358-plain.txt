@@ -32,8 +32,8 @@ fork-topics|claude||2.1.358||follows/fork-keeps-topics follows/fork-killed-befor
 accept-note|claude|d948fc7c0abce45f18e221d67abe1ce9479aee0b|2.1.358||upgrade/killed-after-accept-before-note upgrade/killed-after-accept-before-note-by-bridge upgrade/killed-after-accept-before-note-command upgrade/killed-after-accept-before-note-command-by-bridge|
 kill-note|claude|d948fc7c0abce45f18e221d67abe1ce9479aee0b|2.1.358||upgrade/killed-after-the-note upgrade/killed-after-the-note-by-bridge|
 outage-line|claude||2.1.358||handled/outage-line|
-older-bridge|claude|d948fc7c0abce45f18e221d67abe1ce9479aee0b|2.1.358||upgrade/older-bridge|
+older-bridge|claude|92502a582524ca18fe6ba71bba34b10b05a1f6ea|2.1.358||upgrade/older-bridge|
 blank-line|claude||2.1.358||upgrade/keeper-blank-line|
 released-stop|claude|d948fc7c0abce45f18e221d67abe1ce9479aee0b|2.1.358||stop/released-plugin-stop|
-startup|claude||2.1.358||startup/keeper-message startup/new-workspace|
+startup|claude||2.1.358||startup/new-workspace|
 event-restore|claude||2.1.358||event-restore/database-restore|

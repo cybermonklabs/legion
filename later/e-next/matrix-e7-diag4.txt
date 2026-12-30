@@ -1,0 +1,2 @@
+diag-ended-in-a-compaction|claude||2.1.355||handled/ended-in-a-compaction|
+diag-long-compaction|claude||2.1.355||handled/long-compaction|

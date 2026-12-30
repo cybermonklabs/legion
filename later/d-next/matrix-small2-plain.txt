@@ -1,0 +1,9 @@
+notice-turn|codex||||outage/notice-without-a-tool|
+outage-line|codex||||handled/outage-line|
+damaged|codex|||HOST_RECORDS_CODE_MODE=1|outage/records-damaged|
+go-back|codex||||follows/loaded-fork-resume follows/loaded-new-resume follows/resume-hook-cut|
+go-back-role|codex||||handled/loaded-role-resume|
+shared|codex||||handled/new-thread-unloaded-shared handled/pod-thread-unloaded-queued-shared|
+hook-kill|codex|a42a01bc43a6fd2a63a8c226335e6c8e3605a841||HOST_RECORDS_CODE_MODE=1|upgrade/killed-after-the-hook|
+fork-new-process|codex||||follows/fork-topics-new-process|
+removed-sharp|codex||||outage/records-removed|

@@ -1,0 +1,5 @@
+silent-and-unreadable|codex|||HOST_RECORDS_CODE_MODE=1|outage/records-silent outage/line-stops-nothing handled/pod-thread-unreadable|
+hook-and-shared|codex|||HOST_RECORDS_CODE_MODE=1|handled/hook-context handled/shared-server|
+dropped-hook-kill|codex|||HOST_RECORDS_CODE_MODE=1 HOST_RECORDS_DROPPED_HOOK_END=kill|handled/dropped-hook|
+dropped-hook-control|codex|||HOST_RECORDS_CODE_MODE=1 HOST_RECORDS_DROPPED_HOOK_CONTROL=1|handled/dropped-hook|
+fork-card|codex||||lost-record/marked-card-fork follows/fork-topics|

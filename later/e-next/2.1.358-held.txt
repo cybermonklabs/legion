@@ -7,3 +7,4 @@ lost-record-1|claude||2.1.358||lost-record/quoted-native-line|
 stop-1|claude||2.1.358||stop/stop-not-known-retry|
 read-failure|claude||2.1.358||conformance/read-failure|
 queue-operation|claude||2.1.358||conformance/queue-operation-only|
+keeper-message|claude||2.1.358||startup/keeper-message|
