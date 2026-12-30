@@ -338,8 +338,8 @@ cmd_recall_prepared() {
     [ "$(sha256sum <"$stage/meaning-recall.test" | cut -d' ' -f1)" = "$binary_sha" ] || die "recall: the staged executable differs from its recorded identity"
     [ "$(cat "$stage/recall-version.txt")" = "$version  -" ] || die "recall: the staged ordered content version differs"
     recall_prepared_source total
-    cmp -s "${sources[api__meaning_recall_check_test.go]}" "$stage/packages/envoy/internal/dispatch/api/meaning_recall_check_test.go" &&
-      cmp -s "${sources[meaning_recall_contract_test.go.txt]}" "$stage/packages/envoy/internal/dispatch/api/meaning_recall_contract_test.go" || die "recall: the staged runtime Go files differ from the original bytes"
+    cmp -s "${sources[api__meaning_recall_check_test.go]}" "$stage/packages/envoy/internal/dispatch/api/core/meaning_recall_check_test.go" &&
+      cmp -s "${sources[meaning_recall_contract_test.go.txt]}" "$stage/packages/envoy/internal/dispatch/api/core/meaning_recall_contract_test.go" || die "recall: the staged runtime Go files differ from the original bytes"
   fi
   if [ -z "$reconstruct_from" ]; then
     [ -n "$loadgen" ] && [ -x "$loadgen" ] || die "recall: LOADTEST_CLUSTER_LOADGEN must name an executable loadgen"

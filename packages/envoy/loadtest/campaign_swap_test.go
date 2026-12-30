@@ -77,6 +77,32 @@ func TestCampaignRefusesTheSwapWhileARunWaitsForAPlace(t *testing.T) {
 	}
 }
 
+// In a counted campaign the runs that wait when the swap's host asks are second runs, planned once the
+// first runs passed: the host's first run is refused for them, and a later host takes the swap over.
+func TestCampaignRefusesTheSwapWhileASecondRunWaitsForAPlace(t *testing.T) {
+	t.Parallel()
+	tc := newTestCampaign(t, map[string][]string{"n4-48-inrow/first": {"swap-early"}})
+	if err := tc.run(tc.start...); err != nil {
+		t.Fatalf("the campaign ended with %v; it printed:\n%s", err, &tc.out)
+	}
+	st := tc.stateNow()
+	host := jobOfState(st, campaignSwapShape, shapeKindFirst)
+	if host == nil || host.Swap == nil || host.Swap.Answer != swapSkip || !strings.Contains(host.Swap.Why, "a run waits for a place") {
+		t.Fatalf("n4-48-inrow's first run is %+v, want its swap refused for a run that waits for a place", host)
+	}
+	var waited []string
+	for _, d := range st.Decisions {
+		for _, r := range d.Runs {
+			if j := jobOfState(st, r.Shape, r.Kind); !d.At.After(*host.Swap.At) && j != nil && tc.cluster.jobs[j.Name] != nil && tc.cluster.jobs[j.Name].createdAt.After(*host.Swap.At) {
+				waited = append(waited, r.Shape+"/"+string(r.Kind))
+			}
+		}
+	}
+	if !slices.ContainsFunc(waited, func(run string) bool { return strings.HasSuffix(run, "/"+string(shapeKindSecond)) }) {
+		t.Errorf("the runs %v were planned before the swap's host asked at %s and made after it, want a second run among them", waited, host.Swap.At)
+	}
+}
+
 // The swap starts only after its host's owed recall attempt and where no recall result of its copy
 // waits for INFRA-7302's fix or decision.
 func TestCampaignRefusesTheSwapWhileItsCopysCheckIsOwedOrWaitsForAFix(t *testing.T) {
@@ -322,12 +348,17 @@ func TestCampaignDryRunPostsTheSwapsFirstCommands(t *testing.T) {
 	}
 }
 
-// A dry run whose host of the swap's first commands is refused them (here a run waits for a place
-// when it asks) fails at its end, naming the host and its refusal, as it fails on a mark at item 2's
-// bound; its result still posts the refusal.
+// A dry run whose host of the swap's first commands is refused them (here, with one place, a run waits
+// for it when the host asks) fails at its end, naming the host and its refusal, as it fails on a mark
+// at item 2's bound; its result still posts the refusal.
 func TestCampaignDryRunFailsWhereNoHostRanTheSwapsFirstCommands(t *testing.T) {
 	t.Parallel()
 	tc := newTestCampaign(t, map[string][]string{"n4-48-inrow/first": {"swap-early"}})
+	table := testShapeTable()
+	table["shapes"] = []any{testTableShapeAt(table, 0), testTableShapeAt(table, 2), testTableShapeAt(table, 4)}
+	table["fleet"].(map[string]any)["places"] = 1
+	table["fleet"].(map[string]any)["larger"].(map[string]any)["places"] = 1
+	tc.start[slices.Index(tc.start, "-table")+1] = writeShapeTable(t, t.TempDir(), table)
 	err := tc.run(testDryRunStart(tc.start)...)
 	host := jobOfState(tc.stateNow(), campaignSwapShape, shapeKindFirst)
 	if host == nil || err == nil || !strings.Contains(err.Error(), "the dry run fails") || !strings.Contains(err.Error(), host.Name) ||
@@ -348,8 +379,8 @@ func TestCampaignDryRunEndsWithNoSwapWhereItsTableHoldsNoShapeToHostIt(t *testin
 	tc.start[slices.Index(tc.start, "-table")+1] = writeShapeTable(t, t.TempDir(), table)
 	err := tc.run(append(dropFlags(testDryRunStart(tc.start), "-aprime-sql"), "-one-recall-check", "-no-controls")...)
 	st := tc.stateNow()
-	if err != nil || st.Outcome == nil || st.Outcome.Named == "" {
-		t.Fatalf("the dry run with no %s ended with %v and %+v, want a named shape; it printed:\n%s", campaignSwapShape, err, st.Outcome, &tc.out)
+	if err != nil || st.Outcome == nil || st.Outcome.Ended == "" {
+		t.Fatalf("the dry run with no %s ended with %v and %+v, want its runs ended; it printed:\n%s", campaignSwapShape, err, st.Outcome, &tc.out)
 	}
 	if b, err := os.ReadFile(filepath.Join(tc.state, campaignResultFile)); err != nil || strings.Contains(string(b), campaignSwapShape) {
 		t.Errorf("%s names a shape its table does not hold (%v):\n%s", campaignResultFile, err, b)

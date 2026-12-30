@@ -653,8 +653,8 @@ func recallLimitStage(t *testing.T, f *recallRetentionFixture) {
 		"recall-version.txt":   v.ContentVersion + "  -\n",
 		"meaning-recall.test":  string(binary),
 		"recall-binary.sha256": recallRetentionHash(binary) + "  " + filepath.Join(stage, "meaning-recall.test") + "\n",
-		"packages/envoy/internal/dispatch/api/meaning_recall_check_test.go":    "synthetic\n",
-		"packages/envoy/internal/dispatch/api/meaning_recall_contract_test.go": "synthetic\n",
+		"packages/envoy/internal/dispatch/api/core/meaning_recall_check_test.go":    "synthetic\n",
+		"packages/envoy/internal/dispatch/api/core/meaning_recall_contract_test.go": "synthetic\n",
 	} {
 		writeRecallRetention(t, filepath.Join(stage, filepath.FromSlash(name)), []byte(data), 0o600)
 	}

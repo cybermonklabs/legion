@@ -37,8 +37,8 @@ func TestCampaignRunWaitsForRoomOnEveryLineOfTheQuota(t *testing.T) {
 		"CPU kept for others": {line: quotaCPU, hard: 210, reserve: "cpu=21,memory=51Gi", says: `21 CPUs of it kept for others`, peak: 1},
 		"CPU of two runs":     {line: quotaCPU, hard: 210, says: `requests\.cpu`, peak: 2},
 		"CPU in a dry run":    {line: quotaCPU, hard: 190, dry: true, says: `requests\.cpu: it needs 100 CPUs`, peak: 1},
-		"claims in a dry run": {claims: 6, dry: true, says: `persistentvolumeclaims: it needs 3, and 1 is free`, peak: 1},
-		"claims":              {claims: 6, says: `persistentvolumeclaims: it needs 3, and 1 is free`, peak: 1},
+		"claims in a dry run": {claims: 6, dry: true, says: `persistentvolumeclaims: it needs 3, and 0 is free`, peak: 1},
+		"claims":              {claims: 6, says: `^second run waits for room on persistentvolumeclaims: it needs 3, and 1 is free`, peak: 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -65,7 +65,7 @@ func TestCampaignRunWaitsForRoomOnEveryLineOfTheQuota(t *testing.T) {
 			if c.cluster.peak != tc.peak && (tc.says != "" || c.cluster.peak < 3) {
 				t.Errorf("%d runs went at once at most, want %d, or 3 and more where every line has room", c.cluster.peak, tc.peak)
 			}
-			if waits := regexp.MustCompile(`run waits for room on .*`).FindAllString(c.out.String(), -1); (tc.says == "") != (len(waits) == 0) ||
+			if waits := regexp.MustCompile(`\S+ run waits for room on .*`).FindAllString(c.out.String(), -1); (tc.says == "") != (len(waits) == 0) ||
 				tc.says != "" && !slices.ContainsFunc(waits, regexp.MustCompile(tc.says).MatchString) {
 				t.Errorf("the campaign said %q of the runs that wait, want a line that holds %q", waits, tc.says)
 			}
