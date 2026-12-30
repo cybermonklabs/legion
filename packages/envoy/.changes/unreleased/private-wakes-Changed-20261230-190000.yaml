@@ -6,25 +6,37 @@ body: |-
   there only where its `legion_agents` entry and its last registration both name the project, so
   the agents of a private project must register with a token that names it. A mention is an event
   of the project it was written in, also where its address names no project. A wake for a role
-  whose name holds that project's key goes there too. Any other event wakes a private project's
-  session on the subject of the session's own project. For such an event, the wakes of public
-  projects, and of sessions that nothing names as a private project's, do not change. While a
-  project is private, a Dispatch message whose project cannot be read wakes only an agent of a
-  private project whose last registration names every private project.
+  whose name holds that project's key goes there too, but the listener sends no wake for a role of
+  one project whose name holds the key of another project that is private. Any other event wakes a
+  private project's session on the subject of the session's own project. For such an event, the
+  wakes of public projects, and of sessions that nothing names as a private project's, do not
+  change. While a project is private, a Dispatch message whose project cannot be read wakes only an
+  agent of a private project whose last registration names every private project. The log line of a
+  stored wake of a private project names the project's subject, and no role, session or topic.
 
   While a listener has no list of the private projects that it read in the last 10 seconds, it
   sends no wake, not for a public project either. It holds the wake and sends it by itself once it
   can read the list again. Where a stored message raises the wake, it holds it until the message's
   20th delivery: about 64 minutes of tries, and longer where the listener was down in between or
   started less than 5 minutes ago. Where a send through the HTTP API raises it, it holds it for one
-  hour. The listener beside Dispatch now reads that list too.
+  hour. While 128 stored messages wait so, it gives up the wake of the next one at once: that
+  message stays stored, but nothing wakes the agent for it until a later message does. The listener
+  beside Dispatch now reads that list too. Each read of the list after the first waits at most 3
+  seconds for its answers, not 10, so one lost answer stops no wake.
+
+  While a project is private, a listener that cannot read a stopped session's `legion_agents` entry
+  holds the session's wakes and reads the entry again after 2 seconds.
 
   `envoy_listener_private_wakes_unsent_total` counts the wakes that did not go out when they were
   due, with the reasons `list_unread`, `session_unread`, `event_unread`, `projects_differ`,
-  `host_listener` and `given_up`.
+  `role_projects_differ`, `host_listener` and `given_up`.
 
   A stopped session gets one wake for a message on a topic it follows also where the listener
-  handles that message again more than five minutes later.
+  handles that message again more than five minutes later. The five minutes in which it gets one wake
+  for a topic follow the time at which each message was stored. So a listener that was down for an
+  hour can wake one session about 12 times for one topic, and an agent that was woken, stopped again
+  within the five minutes and got a message in them can stay asleep until the next message after
+  them.
 
   The NATS users of a listener and of Dispatch may now publish
   `private.*.notifications.legion.wake`. So roll out the auth service of this release, or the

@@ -1117,6 +1117,7 @@ go_test(
         "private_records_test.go",
         "private_scope_hooks_test.go",
         "private_scope_test.go",
+        "private_wake_limits_test.go",
         "private_wake_subject_test.go",
         "private_wakes_test.go",
         "production_check_counters_probe_test.go",

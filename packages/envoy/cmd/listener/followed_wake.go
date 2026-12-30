@@ -24,6 +24,7 @@ const followedWakeInterval = roleWakeInterval
 const (
 	followedWakeIntervals = 15
 	followedWakesKept     = 10_000
+	followedUnreadKept    = privateProjectsRefresh
 )
 
 func followedWakeID(sessionID, subject string, stored time.Time) string {
@@ -60,6 +61,7 @@ type followedWakeAttempt struct {
 type followedProjectRead struct {
 	done    chan struct{}
 	project wakeProject
+	until   time.Time
 }
 
 func (m *followedWakeMemo) stored(interval int64, key followedWakeKey) bool {
@@ -116,7 +118,8 @@ func (m *followedWakeMemo) finish(interval int64, key followedWakeKey, pending *
 	close(pending.done)
 }
 
-func (m *followedWakeMemo) project(interval int64, sessionID string, read func() wakeProject) wakeProject {
+func (m *followedWakeMemo) project(now time.Time, sessionID string, read func() wakeProject) wakeProject {
+	interval := followedInterval(now)
 	m.mu.Lock()
 	if interval < m.readIn {
 		m.mu.Unlock()
@@ -126,6 +129,10 @@ func (m *followedWakeMemo) project(interval int64, sessionID string, read func()
 		m.readIn, m.projects = interval, make(map[string]*followedProjectRead)
 	}
 	pending, found := m.projects[sessionID]
+	if found && !pending.until.IsZero() && !now.Before(pending.until) {
+		delete(m.projects, sessionID)
+		found = false
+	}
 	if !found && len(m.projects) >= followedWakesKept {
 		m.mu.Unlock()
 		return read()
@@ -144,10 +151,12 @@ func (m *followedWakeMemo) project(interval int64, sessionID string, read func()
 	return pending.project
 }
 
-func (m *followedWakeMemo) forgetProject(sessionID string) {
+func (m *followedWakeMemo) forgetProjectAt(sessionID string, at time.Time) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	delete(m.projects, sessionID)
+	if pending, found := m.projects[sessionID]; found && pending.until.IsZero() {
+		pending.until = at
+	}
 }
 
 type followedWakesEnd uint8
@@ -226,17 +235,18 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 	overlapsPrivate := bus.OverlapsPrivateStreamSubject(contracts.PublicForm(subject))
 	privateCopyTopic := subject != item.Topic && bus.OverlapsPrivateStreamSubject(item.Topic)
 	wake := func(sessionID string) error {
-		project := cfg.followedWakes.project(followedInterval(now), sessionID, func() wakeProject {
+		project := cfg.followedWakes.project(now, sessionID, func() wakeProject {
 			return agentWakeProject(context.Background(), cfg.clk(), cfg.handoff, sessionID, legionEntryRead{})
 		})
+		entryUnread := project.session.unread
 		project.event = event()
 		project = cfg.wakeStore.judgedSession(project, sessionID)
 		cfg.wakeStore.countWithoutProject(cfg.wakesWithoutProject, wakeKindFollowed, project)
 		err := cfg.wakeStore.storeKeyedWake(context.Background(), cfg.clk(), cfg.client, cfg.logger,
 			wakeReport{Kind: wakeKindFollowed, Session: sessionID, Topic: item.Topic, At: now.UnixMilli()},
 			followedWakeID(sessionID, item.Topic, stored), project)
-		if unsent := asUnsentWake(err); unsent != nil && unsent.reason == unsentSessionUnread {
-			cfg.followedWakes.forgetProject(sessionID)
+		if unsent := asUnsentWake(err); entryUnread && unsent != nil && unsent.reason == unsentSessionUnread {
+			cfg.followedWakes.forgetProjectAt(sessionID, cfg.now().Add(followedUnreadKept))
 		}
 		return err
 	}

@@ -125,7 +125,7 @@ func unsentWakesOf(t *testing.T, harness listenerDeliveryHarness, reason string)
 
 func requireUnsentWakes(t *testing.T, harness listenerDeliveryHarness, want map[string]int64) {
 	t.Helper()
-	for _, reason := range []string{unsentListUnread, unsentSessionUnread, unsentEventUnread, unsentProjectsDiffer, unsentHostListener, unsentGivenUp} {
+	for _, reason := range []string{unsentListUnread, unsentSessionUnread, unsentEventUnread, unsentProjectsDiffer, unsentRoleProjectsDiffer, unsentHostListener, unsentGivenUp} {
 		if got := unsentWakesOf(t, harness, reason); got != want[reason] {
 			t.Errorf("%s{reason=%q} = %d, want %d", privateWakesUnsentMetric, reason, got, want[reason])
 		}
@@ -191,6 +191,13 @@ func TestTheRuleOfPrivateProjectsNamesTheSubjectsOfAWake(t *testing.T) {
 		{name: "a private lane, an unread registration", project: wakeProject{event: lane, session: wakeSession{named: true, unread: true, owner: vaultedKey}}, list: listed, reason: unsentSessionUnread, waits: true},
 		{name: "a private lane, an unread entry and a registration for another project", project: wakeProject{event: lane, session: wakeSession{named: true, unread: true, scopes: []sessionScope{{projects: []string{"ACME"}, known: true}}}}, list: listed, reason: unsentProjectsDiffer},
 		{name: "a role whose name holds a private project's key", project: wakeProject{event: inVaulted}, list: listed, subjects: []string{vaultedWake}},
+		{name: "a role whose name holds another project's private issue", project: roleWakeProject("legion-acme-vaulted-7-tester"), list: listed, reason: unsentRoleProjectsDiffer},
+		{name: "a role whose name holds another project's private issue, the list is unread", project: roleWakeProject("legion-acme-vaulted-7-tester"), reason: unsentListUnread, waits: true},
+		{name: "a role whose name holds another project's public issue", project: roleWakeProject("legion-acme-other-7-tester"), list: listed, subjects: withProject},
+		{name: "a private project's role whose name holds its own issue", project: roleWakeProject("legion-vaulted-vaulted-7-tester"), list: listed, subjects: []string{vaultedWake}},
+		{name: "a private project's role whose name holds another project's public issue", project: roleWakeProject("legion-vaulted-acme-7-tester"), list: listed, subjects: []string{vaultedWake}},
+		{name: "a private project's role whose name holds another project's private issue", project: roleWakeProject("legion-vaulted-sealed-7-tester"), list: listed, reason: unsentRoleProjectsDiffer},
+		{name: "a role under the claim key of another, private project", project: roleWakeProject("SEALED.legion-acme-acme-7-tester"), list: listed, reason: unsentRoleProjectsDiffer},
 		{name: "a public subject that names a private project", project: wakeProject{event: inVaulted, session: of(vaultedKey, vaultedKey)}, list: listed, subjects: []string{vaultedWake}},
 		{name: "a public subject that names a private project, another project's agent", project: wakeProject{token: "acme", event: inVaulted, session: of("ACME")}, list: listed, reason: unsentProjectsDiffer},
 		{name: "an event of two private projects, an agent of one that may see both", project: wakeProject{event: wakeEvent{projects: []string{sealedKey, vaultedKey}}, session: of(vaultedKey, vaultedKey, sealedKey)}, list: listed, subjects: []string{vaultedWake}},
@@ -227,9 +234,11 @@ func TestTheRuleOfPrivateProjectsNamesTheSubjectsOfAWake(t *testing.T) {
 func TestEverySenderPutsAPrivateProjectsWakeOnItsSubjectAlone(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateWakeRig(t, vaultedKey)
+	var raisedFor []string
 	for _, producer := range wakeProducers() {
 		t.Run(producer.site, func(t *testing.T) {
 			raised := producer.raise(t, rig.wakeCopiesRig, vaultedToken)
+			raisedFor = append(raisedFor, raised.name)
 			copies := everyWakeOf(t, rig.harness.client, raised.kind, raised.name)
 			requireWakesOn(t, producer.site, copies, vaultedWake)
 			for _, wake := range copies[vaultedWake] {
@@ -244,8 +253,13 @@ func TestEverySenderPutsAPrivateProjectsWakeOnItsSubjectAlone(t *testing.T) {
 		t.Errorf("no line names the private subject of a stored wake:\n%s", published)
 	}
 	for line := range strings.Lines(published) {
-		if strings.Contains(line, `"role"`) || strings.Contains(line, `"topic"`) || strings.Contains(line, `"dedupe_key"`) {
-			t.Errorf("the line of a private wake names its role, topic or dedupe key: %s", line)
+		if strings.Contains(line, `"role"`) || strings.Contains(line, `"session"`) || strings.Contains(line, `"topic"`) || strings.Contains(line, `"dedupe_key"`) {
+			t.Errorf("the line of a private wake names its role, session, topic or dedupe key: %s", line)
+		}
+	}
+	for _, name := range raisedFor {
+		if strings.Contains(published, name) {
+			t.Errorf("a line of a private wake names %s, which it was raised for", name)
 		}
 	}
 	requireUnsentWakes(t, rig.harness, nil)
@@ -545,10 +559,11 @@ func TestTheMemoOfFollowedWakesStaysBounded(t *testing.T) {
 		t.Errorf("the memo holds %d wakes of one interval, want %d", held, followedWakesKept)
 	}
 
+	now := time.Unix(1_800_000_000, 0)
 	reads := 0
 	project := func(session string) {
 		t.Helper()
-		if got := memo.project(followedWakeIntervals, session, func() wakeProject {
+		if got := memo.project(now, session, func() wakeProject {
 			reads++
 			return wakeProject{token: session}
 		}); got.token != session {
@@ -569,6 +584,13 @@ func TestTheMemoOfFollowedWakesStaysBounded(t *testing.T) {
 	project(strconv.Itoa(followedWakesKept))
 	if reads != 1 {
 		t.Errorf("the memo made %d reads for the session past its bound, want one", reads)
+	}
+	memo.forgetProjectAt("0", now)
+	reads = 0
+	project("0")
+	project("0")
+	if held := len(memo.projects); held != followedWakesKept || reads != 1 {
+		t.Errorf("the memo holds %d projects after %d reads of one that it was to forget, want %d after one", held, reads, followedWakesKept)
 	}
 }
 

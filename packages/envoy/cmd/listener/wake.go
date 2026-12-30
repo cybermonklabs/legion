@@ -329,8 +329,8 @@ func logStoredWake(logger *logging.Logger, report wakeReport, key string, subjec
 		msg = "legion wake report was already stored"
 	}
 	if subjects[0] != bus.LegionWakeTopic {
-		logger.Info(msg, slog.String("kind", report.Kind), slog.String("session", report.Session),
-			slog.Int("attempts", attempt), slog.String("event_id", id.Keyed(key)), slog.Any("subjects", subjects))
+		logger.Info(msg, slog.String("kind", report.Kind), slog.Int("attempts", attempt),
+			slog.String("event_id", id.Keyed(key)), slog.Any("subjects", subjects))
 		return
 	}
 	logger.Info(msg, slog.String("kind", report.Kind),

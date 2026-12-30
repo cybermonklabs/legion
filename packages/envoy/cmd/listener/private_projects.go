@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -203,6 +204,8 @@ func registrationRepairRefusal() *edgeRefusal {
 
 const privateProjectsRefresh = 2 * time.Second
 
+const privateProjectsReadLimit = 3 * time.Second
+
 const privateProjectsStale = 30 * time.Second
 
 const privateProjectsRefusalBackoff = bus.PrivateProjectsNoGrantBackoff
@@ -230,6 +233,7 @@ type privateProjects struct {
 	conn         func() *nats.Conn
 	logger       *logging.Logger
 	now          func() time.Time
+	clock        clock.Timeouts
 	stale        time.Duration
 	static       bool
 	operatorMade bool
@@ -253,7 +257,7 @@ type privateProjects struct {
 }
 
 func newPrivateProjects(conn func() *nats.Conn, logger *logging.Logger) *privateProjects {
-	return &privateProjects{conn: conn, logger: logger, now: time.Now, stale: privateProjectsStale}
+	return &privateProjects{conn: conn, logger: logger, now: time.Now, clock: clock.Real(), stale: privateProjectsStale}
 }
 
 func privateProjectsFor(cfg config.Service, client *bus.Client, logger *logging.Logger, lookup func(string) (string, bool)) *privateProjects {
@@ -312,7 +316,9 @@ func (p *privateProjects) run(ctx context.Context, ticks <-chan time.Time) {
 		case <-ctx.Done():
 			return
 		case <-ticks:
-			p.refresh(ctx)
+			limited, cancel := clock.WithShownTimeout(p.clock, ctx, privateProjectsReadLimit)
+			p.refresh(limited)
+			cancel()
 		}
 	}
 }
@@ -329,7 +335,7 @@ func (p *privateProjects) refresh(ctx context.Context) {
 	if conn != nil && conn == p.refusedOn && p.now().Before(p.refusedUntil) {
 		return
 	}
-	ctx, cancel := context.WithTimeout(ctx, bus.RequestTimeout)
+	ctx, cancel := clock.WithShownTimeout(p.clock, ctx, bus.RequestTimeout)
 	defer cancel()
 	asked := p.now()
 	projects, held, err := p.read(ctx, conn, asked)

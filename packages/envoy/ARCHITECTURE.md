@@ -879,10 +879,12 @@ The three share one module, which pins their dependency versions, and one image;
 - A private project's wake goes on that project's private wake subject alone, never on `notifications.legion.wake` or `notifications.legion.<project token>.wake`.
   The event decides first, then the session: an event of a private project wakes a session only where its Legion agent entry and its last registration both name that project, and any other event wakes a private project's session on the subject of the session's project.
   A message is an event of each project that its subject, its topic, its role or its Dispatch event names.
+  A wake for a role whose name names a private project other than its claim's own is refused, because no daemon may both read that name and run the role.
   One function names the subjects of every wake (`wakeSubjects`), and one asks for the list of private projects (`wakeStore.privateList`).
   While the listener has no list that it read in the last 10 seconds (`wakeListAge`), no wake goes out, not for a public project either, because a wake that it sent on the shared subject could name a private one.
   Such a wake is held in a bounded number, for one hour where a report over HTTP raised it and for 20 deliveries where a stored message raised it, also where these take longer than an hour.
   It goes out by itself once the list reads again, and is counted on `envoy_listener_private_wakes_unsent_total`, also when it is given up.
+  Where 128 stored messages wait so (`undecidedWaitingMax`), the wake of a further one is given up at once, and that message stays stored.
 
 - ClickHouse's durable takes no subject under `private.`, because a row of the event store is read without a project check.
   A shared listener logs the durable's filters at its start as the server holds them, and warns where one takes a private subject.
@@ -1139,6 +1141,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The last complete list serves for 30 seconds from the moment the listener last asked the stream's leader and learned that nothing was written since that list, also where the full read then fails: Dispatch tells nobody that a project is private before its entry is stored.
   Where the stream moved and the full read fails, or no leader answers, as on a client of a server that knows none, the 30 seconds run out, and the listener then refuses acts for projects the token does not name.
   For a wake the list counts as unread 10 seconds after that moment.
+  Each 2-second refresh waits at most 3 seconds for its answers, so one lost answer does not bring the list to that age.
   A list that goes on through failed reads shows no refusal, so the listener repeats its WARN on them every 30 seconds.
   A private-project listing reads each key that the stream's leader lists from that leader (`bus.KeyValue.HeldEntries`).
   It takes a key from another copy of the stream where the leader cannot read it, or where only a server that knows no leader answers the read.

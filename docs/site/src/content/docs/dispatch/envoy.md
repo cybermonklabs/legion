@@ -1396,7 +1396,10 @@ role with no live holder,
 `agent_message` for a direct message to a gone session, and `followed_topic` for a message on a
 topic a gone session follows, naming the session and the subject. A shared listener reports a
 followed-topic wake at most once for a session and a subject in each five minutes, and an edge
-listener or a listener of an earlier release reports none. The listener also publishes
+listener or a listener of an earlier release reports none. Those five minutes follow the time at
+which the message was stored. So a listener that was down for an hour can wake one session about 12
+times for one subject. An agent that was woken, stopped again within the five minutes and got a
+message in them can stay asleep until the next message after them. The listener also publishes
 `listener_ready` to say that it is reporting. The daemon sends its own notices to roles and to the
 controller through the listener's HTTP API, not over NATS.
 
@@ -1440,19 +1443,23 @@ project must register with a token that names it. A Dispatch message is an event
 text names, also where its address names none. While a project is private, a Dispatch message whose
 project cannot be read wakes only an agent whose entry and registration name private projects, the
 registration every one of them. A wake for a role whose name holds a private project's key goes on
-that project's subject too. Any other event wakes a private project's session on the subject of the
-session's own project.
+that project's subject too. The listener sends no wake for a role of one project whose name holds the
+key of another project that is private, as the role for an issue of that project does. Any other
+event wakes a private project's session on the subject of the session's own project.
 While the listener has no list of the private projects that it read in the last 10 seconds, it sends
 no wake, not for a public project either. It holds the wake and sends it by itself once it can read
 the list again. A wake that a stored message raises waits until the message's 20th delivery: about
 64 minutes of tries, and longer where the listener was down in between. A listener that started less
-than 5 minutes ago holds it past that delivery too. One that a send through the HTTP API raises
-waits for one hour.
+than 5 minutes ago holds it past that delivery too. At most 128 messages of a machine wait so. While
+they do, the listener gives up the wake of the next message at once: the message stays stored, but
+nothing wakes the agent for it until a later message does. A wake that a send through the HTTP API
+raises waits for one hour.
 The listener counts the wakes that did not go out when they were due on
 `envoy_listener_private_wakes_unsent_total`, by `reason`: `list_unread` and `session_unread` for a
 wake it holds because it could not read the list or whose session the wake names,
 `event_unread` where a project is private and the project of a Dispatch message cannot be read,
 `projects_differ` where one of the session's two records does not name the event's private project,
+`role_projects_differ` for a role whose name holds the key of a private project other than its own,
 `host_listener` on a host's listener, which may not publish on that subject, and `given_up` for a
 held wake that reached its 20th delivery or the end of its hour, or that the listener had no room to
 hold. The message itself stays stored for the session in every case.
