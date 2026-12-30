@@ -458,7 +458,7 @@ module promise {
     val e = itemAt(q)
     if (e.kind == "copy") f.put((sessionOf(c), e.src), "delivered")
     else if (e.kind == "repository_withheld") markGap(f, sessionOf(c), Set(e.src), "repository_withheld")
-    else if (e.kind == "stream_replaced") markGap(f, sessionOf(c), e.cover, "store_loss")
+    else if (e.kind == "stream_replaced") markGap(f, sessionOf(c), e.cover, "retention")
     else f
 
   def readEnabled(c: str): bool = client(c).st == "up" and client(c).reading
@@ -476,7 +476,7 @@ module promise {
           srcSeq: 0, accAt: -1, gapFlag: true, live: [], streamGaps: k.streamGaps + 1,
         }),
         fate' = markGap(fate, sessionOf(c),
-          lostFor(c, items.slice(0, mailbox.restoredThrough), everything.filter(i => src(i).lost)), "store_loss"),
+          lostFor(c, items.slice(0, mailbox.restoredThrough), everything.filter(i => src(i).lost)), "retention"),
       } else if (q == 0) all {
         clients' = clients.set(c, { ...k, rseq: items.length(), reading: false, gapFlag: false, accAt: now, live: [] }),
         fate' = f,
