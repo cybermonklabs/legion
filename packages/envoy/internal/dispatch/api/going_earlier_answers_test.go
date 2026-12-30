@@ -199,7 +199,6 @@ func TestEveryReadOfTheCommandBarSaysWhatItsAnswersAreMadeFrom(t *testing.T) {
 		"/api/v1/whoami":   true,
 		"/api/v2/me":       true,
 		"/api/v1/limits":   true,
-		"/api/v1/people":   true,
 		"/api/v2/projects": true,
 	}
 	bound := 0

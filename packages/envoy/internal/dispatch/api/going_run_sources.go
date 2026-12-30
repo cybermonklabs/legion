@@ -75,7 +75,7 @@ var goingReadSources = map[string]goingReadRows{
 	"/api/v1/whoami":                           {nothing: true},
 	"/api/v2/me":                               {nothing: true},
 	"/api/v1/limits":                           {nothing: true},
-	"/api/v1/people":                           {kind: sourcePeople},
+	"/api/v1/people":                           {kind: sourcePeople, unheld: true},
 	"/api/v1/agents":                           {kind: sourceSession, id: "session_id", unheld: true},
 	"/api/v2/projects":                         {nothing: true},
 	"/api/v2/projects/{key}/labels":            {},
