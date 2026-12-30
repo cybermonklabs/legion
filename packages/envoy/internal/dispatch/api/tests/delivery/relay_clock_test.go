@@ -68,7 +68,7 @@ func TestAClockThatFailsAfterTheFirstTryWriteUndoesTheTry(t *testing.T) {
 							t.Fatalf("record the earlier try: %v", err)
 						}
 					}
-					intent := intentOfPost(t, database, post)
+					intent := testserver.IntentOfPost(t, database, post)
 					wire := listenerwire.DispatchPost{Kind: kind, ID: post}
 					before := attemptOfPost(t, database, wire, 1)
 					var lost atomic.Bool
@@ -107,7 +107,7 @@ func TestAClockThatFailsAfterTheFirstTryWriteUndoesTheTry(t *testing.T) {
 					if made := sends(); made != 0 || answered != 0 {
 						t.Errorf("the relay made %d sends with %d answers, want none", made, answered)
 					}
-					stored := intentOfPost(t, database, post)
+					stored := testserver.IntentOfPost(t, database, post)
 					if stored.State != model.IntentPending || stored.AttemptCount != 0 || stored.LastError != nil || stored.NextAttemptAt != nil {
 						t.Errorf("the intent is %+v, want it pending with no retry counted", stored)
 					}

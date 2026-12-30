@@ -119,15 +119,6 @@ func (rig *postRig) onDocument(t *testing.T, post listenerwire.DispatchPost) mod
 	return document
 }
 
-func intentOfPost(t *testing.T, database *store.Store, post string) model.DeliveryIntent {
-	t.Helper()
-	intents := testserver.IntentsOf(t, database, post)
-	if len(intents) == 0 {
-		t.Fatalf("the post %s has no delivery intent", post)
-	}
-	return intents[len(intents)-1]
-}
-
 func requireRelayed(t *testing.T, s *api.ServerForTest, post string) {
 	t.Helper()
 	if err := testserver.RelayOnce(t, s, api.ServerDepsForTest(s).Store, post); err != nil {
@@ -220,7 +211,7 @@ func TestAPostThatIsGoneEndsWithoutAComment(t *testing.T) {
 				if comments := apitest.UndeliveredComments(t, rig.database); len(comments) != row.comments {
 					t.Errorf("the end left the undelivered comments %q, want %d", comments, row.comments)
 				}
-				if intent := intentOfPost(t, rig.database, post.ID); intent.State == model.IntentPending {
+				if intent := testserver.IntentOfPost(t, rig.database, post.ID); intent.State == model.IntentPending {
 					t.Errorf("the intent is still pending after its end: %+v", intent)
 				}
 			})
@@ -295,7 +286,7 @@ func TestAnUndeliveredPostsCommentSaysWhatIsKnown(t *testing.T) {
 				row.arrange(t, rig, post)
 				requireRelayed(t, rig.server, post.ID)
 
-				intent := intentOfPost(t, rig.database, post.ID)
+				intent := testserver.IntentOfPost(t, rig.database, post.ID)
 				if intent.SettledAt == nil {
 					t.Fatalf("the intent is %+v, want it ended", intent)
 				}
@@ -359,7 +350,7 @@ func TestAPostsEndAndItsCommentCommitTogether(t *testing.T) {
 			if err := testserver.RelayOnce(t, rig.server, rig.database, post.ID); err == nil || !strings.Contains(err.Error(), "no comment today") {
 				t.Fatalf("the relay whose comment cannot be written answered %v, want the comment's failure", err)
 			}
-			intent, attempt := intentOfPost(t, rig.database, post.ID), attemptOfPost(t, rig.database, post, 1)
+			intent, attempt := testserver.IntentOfPost(t, rig.database, post.ID), attemptOfPost(t, rig.database, post, 1)
 			if intent.State != model.IntentPending || attempt.state != model.DeliveryStatePending {
 				t.Fatalf("without its comment the intent is %+v and the attempt %+v, want both still pending", intent, attempt)
 			}
@@ -409,11 +400,11 @@ func TestAListenersReceiptTimeoutIsKeptForARolesPost(t *testing.T) {
 				issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A message for a role", "before")
 				s := testserver.DirectServer(deps)
 				post := testserver.SeedKeptAttempt(t, s, database, issue.Key, kind, "role:"+servedRole).Post
-				for core.DerefForTest(intentOfPost(t, database, post.ID).LastError) != receiptTimeout {
+				for core.DerefForTest(testserver.IntentOfPost(t, database, post.ID).LastError) != receiptTimeout {
 					requireRelayed(t, s, post.ID)
 				}
 				row.end(t, database, &refuses, post.ID)
-				for intentOfPost(t, database, post.ID).State == model.IntentPending {
+				for testserver.IntentOfPost(t, database, post.ID).State == model.IntentPending {
 					requireRelayed(t, s, post.ID)
 				}
 				want := recordedAttempt{state: "failed", session: roleHolder, failure: receiptTimeout}

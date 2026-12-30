@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -34,7 +35,7 @@ func TestAPostThatTheRoleServiceEndedSaysWhatIsKnown(t *testing.T) {
 				post := rig.seed(t, kind)
 				rig.sender.tell(row.answer)
 				requireRelayed(t, rig.server, post.ID)
-				intent := intentOfPost(t, rig.database, post.ID)
+				intent := testserver.IntentOfPost(t, rig.database, post.ID)
 				if intent.SettledAt == nil || intent.FirstTriedAt == nil {
 					t.Fatalf("the intent is %+v, want it tried and ended", intent)
 				}
