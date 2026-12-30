@@ -1,7 +1,7 @@
 kind: Fixed
 body: |-
   Dispatch credits a pull request to its issue in four more cases.
-  - Where a repository takes the name of another, a stored pull request of the earlier one refuses each answer of GitHub. Dispatch asks for it for at most an hour after its last event, and no longer in every pass.
+  - Where a repository takes the name of another, a stored pull request of the earlier one refuses each answer of GitHub. Dispatch asks for it in every pass only for an hour after its last event. After that it asks only for an open pull request of a parent repository, once an hour as for every other one.
   - Two events of the same second that name different issues can arrive in the wrong order. Dispatch now reads the pull request from GitHub and stores the issue that it names.
   - A results read stores a pull request under the time at which it asked GitHub, not the time of its write, so an id recorded between the two is no longer missed.
   - A plan that binds a pull request records the issue that another pull request of the same name and number loses, and refuses one that was credited to another issue in the meantime.

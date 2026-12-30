@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -157,6 +158,74 @@ func TestRepositoryBranchRefreshBacksOffARefusedRepository(t *testing.T) {
 			var branch string
 			if err := pool.QueryRow(ctx, `select default_branch from repository_default_branches where repo = $1`, repo).Scan(&branch); err != nil || branch != "main" || reads.Load() != 2 {
 				t.Fatalf("after retry expiry: branch=%q, reads=%d, err=%v, want main after exactly two reads", branch, reads.Load(), err)
+			}
+		})
+	}
+}
+
+func TestARepositoryThatTheAppGainsIsReadByTheNextPass(t *testing.T) {
+	t.Parallel()
+	const gained, unread = "acme/a-gained", "acme/b-never-read"
+	for name, tc := range map[string]struct {
+		refused func(context.Context, *store.Pool, *events.Broker, *githubapp.Client) error
+		want    []string
+	}{
+		"a project named it before": {
+			refused: func(ctx context.Context, pool *store.Pool, broker *events.Broker, client *githubapp.Client) error {
+				if err := RecordProjectRepository(ctx, pool, broker, client, gained); !cannotSeeRepository(err) {
+					return fmt.Errorf("naming the repository answered %v, want GitHub's refusal", err)
+				}
+				return nil
+			},
+			want: []string{gained, unread},
+		},
+		"a pass read it before, and another process recorded its branch since": {
+			refused: func(ctx context.Context, pool *store.Pool, broker *events.Broker, client *githubapp.Client) error {
+				return errors.Join(RefreshRepositoryBranches(ctx, pool, broker, client),
+					recordRepositoryBranch(ctx, pool, broker, gained, "main", time.Now()))
+			},
+			want: []string{unread, gained},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			fake := newFakeGitHub(t)
+			var sees atomic.Bool
+			var read []string
+			for _, repo := range []string{gained, unread} {
+				fake.handle("GET /repos/"+repo, func(w http.ResponseWriter, _ *http.Request) {
+					if !sees.Load() {
+						w.WriteHeader(http.StatusNotFound)
+						return
+					}
+					read = append(read, repo)
+					fmt.Fprintf(w, `{"full_name":%q,"default_branch":"main","id":%d}`, repo, testRepositoryID(repo))
+				})
+			}
+			client, broker := fake.newTestClient(), events.NewBroker()
+			nameRepository := func(project, repo string) {
+				t.Helper()
+				seedProjectRepository(t, ctx, pool, project, "A repository", repo)
+				if _, err := pool.Exec(ctx, `delete from project_repository_ids`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			nameRepository("GAIN", gained)
+			if err := tc.refused(ctx, pool, broker, client); err != nil {
+				t.Fatal(err)
+			}
+			nameRepository("NEXT", unread)
+			sees.Store(true)
+			if err := RefreshRepositoryBranches(ctx, pool, broker, client); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(read, tc.want) {
+				t.Errorf("the pass after the App got access read %v, want %v", read, tc.want)
+			}
+			var id int64
+			if err := pool.QueryRow(ctx, `select coalesce(max(repository_id), 0) from project_repository_ids where repo = $1`, gained).Scan(&id); err != nil || id != testRepositoryID(gained) {
+				t.Errorf("after that pass the project holds the GitHub id %d of %s, %v; want %d", id, gained, err, testRepositoryID(gained))
 			}
 		})
 	}
@@ -519,13 +588,13 @@ func TestAServerWithoutItsLeaseStoresNoWaitOfARepository(t *testing.T) {
 	held, end := duty.WithFence(ctx, fence)
 	defer end()
 	first, second := time.Now().Add(time.Minute).Truncate(time.Microsecond), time.Now().Add(time.Hour)
-	if err := delayRepositoryRead(held, pool, repo, first); err != nil {
+	if err := delayRepositoryRead(held, pool, repo, repositoryRetry{at: first}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := duty.AdvanceGeneration(ctx, pool, lease); err != nil {
 		t.Fatal(err)
 	}
-	if err := delayRepositoryRead(held, pool, repo, second); !errors.Is(err, duty.ErrFenced) {
+	if err := delayRepositoryRead(held, pool, repo, repositoryRetry{at: second}); !errors.Is(err, duty.ErrFenced) {
 		t.Errorf("a server that lost its lease stored a wait: %v, want fenced", err)
 	}
 	var until time.Time

@@ -787,12 +787,13 @@ func TestAPlanBindingRecordsTheIssueThatAnotherPullRequestLoses(t *testing.T) {
 	t.Parallel()
 	const repo = "acme/widgets"
 	for _, tc := range []struct {
-		name               string
-		race, deliveryOnly bool
+		name                    string
+		race, deliveryOnly, own bool
 	}{
 		{name: "it was credited to the plan's own issue"},
 		{name: "it is credited to another issue after the plan read it", race: true},
 		{name: "its delivery row alone credits another issue", deliveryOnly: true},
+		{name: "its delivery row alone credits the plan's own issue", deliveryOnly: true, own: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -830,10 +831,17 @@ func TestAPlanBindingRecordsTheIssueThatAnotherPullRequestLoses(t *testing.T) {
 				}
 				refused(apitest.AwaitResponse(t, answers))
 			case tc.deliveryOnly:
-				table, want, moves = "delivery_pull_requests", rig.RouteTour.Issue(t).Key, nil
+				table, moves = "delivery_pull_requests", nil
+				if !tc.own {
+					want = rig.RouteTour.Issue(t).Key
+				}
 				apitest.SeedExec(t, rig.Database, "store its delivery row", `
 					insert into delivery_pull_requests (repo, number, title, url, author, created_at, merged_at, issue_key)
 					values ($1, 73, 'Bump dependencies', 'https://github.com/acme/widgets/pull/73', 'renovate[bot]', $2, $2, $3)`, repo, at, want)
+				if tc.own {
+					rig.SetPlan(t, map[string]any{"id": "check", "role": "reviewer", "pull_request": 73})
+					break
+				}
 				refused(rig.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.Daemon, map[string]any{
 					"source": "default", "generation": 1,
 					"tasks": []map[string]any{{"id": "check", "role": "reviewer", "pull_request": 73}},
