@@ -15,6 +15,7 @@ import {
   STORED,
   saveAll,
 } from "../../test/native/session-bench";
+import { heartbeatFence } from "../native/session";
 
 const MINUTE = 60_000;
 const silentSince = (rig: Rig) =>
@@ -148,3 +149,53 @@ test("rules 7 and 12: while the follow before it has no answer, the topic's two 
   wishes(rig.advance(MINUTE), "c2", "unfollow").advance(2 * MINUTE);
   expect(changesSilent(rig)).toEqual([0]);
 });
+
+test.each([
+  ["with the regular heartbeat", [{ regular: true, newest: 2n }]],
+  [
+    "behind it",
+    [
+      { regular: true, newest: 1n },
+      { regular: false, newest: 2n },
+    ],
+  ],
+  [
+    "before it",
+    [
+      { regular: false, newest: 2n },
+      { regular: true, newest: 2n },
+    ],
+  ],
+] as const)(
+  "rule 11: a wait that the service names for such a read holds the next one, where new mail shows %s",
+  (_, beats) => {
+    const rig = beat(idle(), known(1n));
+    saveAll(rig);
+    const older = rig.last("mail");
+    answerTo(rig.advance(5_000), rig.last("mail"), { refusal: { code: "bad_request" } });
+    ack(comes(rig, copy(1)).word("m1", "handled"));
+    answerTo(rig, older, { refusal: { code: "unavailable", retry_after_ms: MINUTE } });
+    const reads = rig.calls("mail").length;
+    rig.advance(20_000);
+    for (const { regular, newest } of beats) {
+      const fence = heartbeatFence(rig.state);
+      rig.event({ kind: "heartbeat", fence, mail: known(newest), regular }).run();
+    }
+    expect(rig.advance(MINUTE + 4_999).calls("mail")).toHaveLength(reads);
+    expect(rig.advance(MINUTE + 5_000).calls("mail")).toHaveLength(reads + 1);
+  }
+);
+
+test.each(["follow", "unfollow"] as const)(
+  "rule 12: a wish to %s whose answer waits for its save alone has no alarm",
+  (kind) => {
+    const rig = idle();
+    saveAll(rig);
+    rig.event({ kind: "changes", changes: [{ id: "c1", topic: "T", kind }] }).run();
+    expect(rig.at).toBeDefined();
+    const topics = kind === "follow" ? ["T"] : [];
+    rig.answer("list", { ...STORED, list: { ...list, list_seq: 2n, topics } });
+    expect(rig.state.saving).toBeDefined();
+    expect(rig.at).toBeUndefined();
+  }
+);

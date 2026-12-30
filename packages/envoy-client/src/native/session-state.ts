@@ -169,7 +169,7 @@ export interface Session {
   };
   readonly movedAt?: number;
   readonly hostPause?: number;
-  /** @internal When the host put off a copy of a mailbox that was left, whose message the present one has not shown. */
+  /** @internal When the host put off each message whose five seconds still run. */
   readonly putAside: ReadonlyMap<string, number>;
   readonly gapDemand?: number;
   readonly unknownSince?: number;
@@ -181,6 +181,8 @@ export interface Session {
   readonly unfit: ReadonlySet<SessionRequest["verb"]>;
   /** @internal How many tries of the list in a row have found another program's list. */
   readonly changedTries: number;
+  /** @internal How many lists in a row have heard `no_list`, without the whole lists that followed. */
+  readonly lostTries: number;
   readonly end?: {
     readonly forever: boolean;
     readonly last: number;

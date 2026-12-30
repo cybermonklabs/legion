@@ -44,6 +44,7 @@ import {
   opened,
   overtaken,
   type Pace,
+  readAtOnce,
   refusedAgain,
   unmoved,
 } from "./session-waits";
@@ -139,8 +140,7 @@ function namedBy(attempt: Extract<Attempt, { kind: "mail" | "receipt" | "refuse"
 function isAbandoned({ attempts, follows }: Session, attempt: Attempt): boolean {
   return (
     attempt.kind === "list" &&
-    (attempt.list.version !== follows.version ||
-      (isSignInOwed(follows) && !attempt.list.signIn) ||
+    ((isSignInOwed(follows) && !attempt.list.signIn) ||
       attempts.some(({ kind, call }) => kind === "list" && call > attempt.call))
   );
 }
@@ -202,7 +202,8 @@ function refused(turn: Turn, attempt: Attempt, refusal: SessionCallRefusal): voi
     defer(
       turn,
       attempt,
-      isOutdated ? readAtOnce(turn) : refusedAgain(lanes.mail, attempt.call, turn.now, turn.random)
+      (isOutdated ? readAtOnce(lanes.mail, turn.now) : undefined) ??
+        refusedAgain(lanes.mail, attempt.call, turn.now, turn.random)
     );
     return;
   }
@@ -303,13 +304,19 @@ function listAnswered(
   if (!isNew) return;
   if (isLost) owesRead(turn);
   fit(turn, "list");
-  if (result.status === "stored" && (attempt.list.changes.length > 0 || follows.changes.size === 0))
-    update(turn, { changedTries: 0 });
+  if (result.status === "stored" && attempt.list.changes.length > 0)
+    update(turn, { changedTries: 0, lostTries: 0 });
   if (result.status === "changed") {
     const changedTries = turn.state.changedTries + 1;
     update(turn, { changedTries });
     const { list } = turn.state.lanes;
     lane(turn, "list", overtaken(list, changedTries, call, turn.now, turn.random));
+  }
+  const { list } = attempt;
+  if (isLost && !list.start) update(turn, { lostTries: turn.state.lostTries + 1 });
+  if (result.status === "stored" && list.start) {
+    const { lanes, lostTries } = turn.state;
+    lane(turn, "list", overtaken(lanes.list, lostTries, call, turn.now, turn.random));
   }
   if (result.status === "stored" && !turn.state.ready) {
     update(turn, { ready: true });
@@ -321,16 +328,7 @@ function owesRead(turn: Turn): void {
   const { attempts, lanes, mailbox } = turn.state;
   update(turn, { mailbox: outdateReads(mailbox) });
   if (attempts.some((open) => open.kind === "mail" && open.read.moment === mailbox.reads)) return;
-  if ((lanes.mail.refused ?? 0) < 2) lane(turn, "mail", readAtOnce(turn));
-}
-
-/** The next read goes at once. How many reads have heard `no_list` in a row stays, until a page comes. */
-function readAtOnce({ state, now }: Turn): Pace {
-  const { mail } = state.lanes;
-  const { refused } = mail;
-  const pace = unmoved(mail, opened(mail, now), now);
-  if (refused === undefined || pace.wait === undefined) return pace;
-  return { ...pace, refused, wait: { ...pace.wait, tries: refused } };
+  lane(turn, "mail", readAtOnce(lanes.mail, turn.now) ?? lanes.mail);
 }
 
 function pageAnswered(
