@@ -125,37 +125,23 @@ func (tick BlockIndexTick) OldestOwedDocumentAge(now time.Time) time.Duration {
 // One tick per lease, at start and then on interval, until ctx ends. A zero interval uses
 // blockIndexStep while a batch is full and BlockIndexReconcileInterval once none is.
 //
-// The ticks are duty.RunLeasedAfterEachPass's, each one the wait the pass before it asked for after
+// The ticks are duty.RunLeasedAfterEachPassTo's, each one the wait the pass before it asked for after
 // that pass returned, and so is the period each runs under: a tick inside it is one some process
 // already made. With a zero interval, a tick that could not run waits BlockIndexReconcileInterval.
 // With a nonzero interval, it waits that interval instead.
 func (s *Service) RunBlockIndexReconciliation(ctx context.Context, leases duty.Leases, interval time.Duration) {
-	s.runBlockIndexReconciliation(ctx, leases, interval, nil)
+	runReconcileAfterEachPass(ctx, s.logger, leases, BlockIndexLease, BlockIndexReconcileInterval, interval, s.blockIndexPass())
 }
 
-// RunBlockIndexReconciliationOnWake lets tests wake the same index pass and lease without
-// waiting for the next periodic attempt. Normal dispatch starts the periodic worker.
-func (s *Service) RunBlockIndexReconciliationOnWake(ctx context.Context, leases duty.Leases, wake <-chan struct{}) {
-	s.runBlockIndexReconciliation(ctx, leases, 0, wake)
-}
-
-func (s *Service) runBlockIndexReconciliation(ctx context.Context, leases duty.Leases, interval time.Duration, wake <-chan struct{}) {
+func (s *Service) blockIndexPass() func(context.Context) time.Duration {
 	var cursors BlockIndexCursors
 	var logged BlockIndexTick
 	liveAhead := liveAheadDocuments{}
-	pass := func(ctx context.Context) time.Duration {
+	return func(ctx context.Context) time.Duration {
 		var wait time.Duration
 		wait, cursors = s.blockIndexTick(ctx, cursors, liveAhead, &logged)
 		return wait
 	}
-	if wake != nil {
-		duty.RunWoken(poolguard.WithTransactionTracking(ctx), duty.WokenLoop{
-			Lease: BlockIndexLease, Leases: leases, Logger: s.logger, Wake: wake, Retry: blockIndexStep,
-			Pass: func(ctx context.Context) time.Time { return time.Now().Add(pass(ctx)) },
-		})
-		return
-	}
-	runReconcileAfterEachPass(ctx, s.logger, leases, BlockIndexLease, BlockIndexReconcileInterval, interval, pass)
 }
 
 func runReconcileAfterEachPass(ctx context.Context, logger *slog.Logger, leases duty.Leases, leaseName string, defaultRetry, interval time.Duration, tick func(context.Context) time.Duration) {
@@ -460,6 +446,7 @@ func (s *Service) windowDrift(ctx context.Context, cursors map[string]string, ti
 }
 
 func (s *Service) windowItem(ctx context.Context, kind refs.ItemKind, id string) (bool, error) {
+	schema := pmdoc.ServedSchema()
 	tx, err := s.store.Pool.Begin(ctx)
 	if err != nil {
 		return false, err
@@ -469,7 +456,17 @@ func (s *Service) windowItem(ctx context.Context, kind refs.ItemKind, id string)
 	if err != nil {
 		return false, err
 	}
+	if s.overtaken(id, schema) {
+		return false, nil
+	}
 	return windowed, tx.Commit(ctx)
+}
+
+func (s *Service) overtaken(owner string, schema pmdoc.Schema) bool {
+	if s.beforeIndexCheck != nil {
+		s.beforeIndexCheck(owner)
+	}
+	return pmdoc.ServedSchema() != schema
 }
 
 var latestDocumentText = `
@@ -492,6 +489,7 @@ func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, 
 			return false, nil
 		}
 	}
+	schema := pmdoc.ServedSchema()
 	read, markdown, blocks, hasState, err := s.stampedText(ctx, artifactID)
 	unreadable := false
 	switch {
@@ -499,6 +497,8 @@ func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, 
 		return false, ctx.Err()
 	case errors.Is(err, ErrDocumentUnloadable), errors.Is(err, ErrDocOutsideSchema):
 		unreadable = true
+	case errors.Is(err, ErrSchemaChangedDuringRead):
+		return false, nil
 	case err != nil:
 		return false, err
 	}
@@ -549,6 +549,9 @@ func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, 
 	}
 	if err := refs.WriteDocumentWindows(ctx, tx, artifactID, markdown, blocks); err != nil {
 		return false, err
+	}
+	if s.overtaken(artifactID, schema) {
+		return false, nil
 	}
 	return true, tx.Commit(ctx)
 }
@@ -755,7 +758,8 @@ func (s *Service) reindexOwedText(ctx context.Context, source refs.Owed) (bool, 
 	case "artifact":
 		return s.drainOwedDocument(ctx, source)
 	case "scope":
-		if err := s.reindexScope(ctx, source.ID); err != nil {
+		overtaken, err := s.reindexScope(ctx, source.ID)
+		if err != nil || overtaken {
 			return false, err
 		}
 		return refs.SettleOwed(ctx, s.store.Pool, source)
@@ -798,30 +802,34 @@ func (s *Service) drainOwedDocument(ctx context.Context, source refs.Owed) (bool
 	return true, tx.Commit(ctx)
 }
 
-func (s *Service) reindexScope(ctx context.Context, doc string) error {
+func (s *Service) reindexScope(ctx context.Context, doc string) (overtaken bool, err error) {
 	sources, err := refs.ScopeSources(ctx, s.store.Pool, doc)
 	if err != nil {
-		return err
+		return false, err
 	}
 	for _, source := range sources {
 		if source.Kind != "artifact" {
-			if _, err := refs.ReindexScopeSource(ctx, s.store.Pool, source.Kind, source.ID, s.origins); err != nil {
-				return err
+			_, err := refs.ReindexScopeSource(ctx, s.store.Pool, source.Kind, source.ID, s.origins)
+			switch {
+			case errors.Is(err, refs.ErrSchemaOvertaken):
+				overtaken = true
+			case err != nil:
+				return false, err
 			}
 			continue
 		}
 		body, _, found, err := refs.SourceText(ctx, s.store.Pool, source.Kind, source.ID)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if !found || !refs.HoldsQuestionCandidate(body, s.origins) {
 			continue
 		}
 		if err := oweDocumentIndex(ctx, s.store.Pool, source.ID, s.markingRule); err != nil {
-			return err
+			return false, err
 		}
 	}
-	return nil
+	return overtaken, nil
 }
 
 var owedBlockIndexCondition = "b.version is null or " + refs.OwedMarkListed("b", "$2::integer")
@@ -830,6 +838,7 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 	if document.version == 0 {
 		return false, false, nil
 	}
+	schema := pmdoc.ServedSchema()
 	read, markdown, blocks, hasState, err := s.stampedText(ctx, document.id)
 	var unreadable error
 	switch {
@@ -837,6 +846,8 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 		return false, false, ctx.Err()
 	case errors.Is(err, ErrDocumentUnloadable), errors.Is(err, ErrDocOutsideSchema):
 		unreadable = err
+	case errors.Is(err, ErrSchemaChangedDuringRead):
+		return false, false, nil
 	case err != nil:
 		return false, false, err
 	}
@@ -918,6 +929,9 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 		if err := s.afterBlockIndexWrite(document.id); err != nil {
 			return false, false, err
 		}
+	}
+	if s.overtaken(document.id, schema) {
+		return false, false, nil
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return false, false, err

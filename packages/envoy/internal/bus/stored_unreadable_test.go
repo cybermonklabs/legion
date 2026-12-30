@@ -614,14 +614,16 @@ func TestAStoredReadNeedsTheLeadersAuthorityBeforeAcceptingAnEnd(t *testing.T) {
 			for _, authority := range []struct {
 				name    string
 				cluster string
+				copies  int
 				leader  bool
 			}{
 				{name: "missing cluster", cluster: `null`},
 				{name: "missing leader", cluster: `{"name":"cluster","replicas":[{"name":"n1","current":true},{"name":"n2","current":true}]}`},
 				{name: "preferred nonleader", cluster: `{"name":"cluster","leader":"n1","replicas":[{"name":"n1","current":true},{"name":"n3","current":true}]}`},
+				{name: "member with no Raft node", cluster: `{"name":"cluster","leader":"n1"}`, copies: 3},
 				{name: "malformed authority", cluster: `{"leader":17}`},
-				{name: "cluster leader", cluster: `{"name":"cluster","leader":"n1","replicas":[{"name":"n2","current":true},{"name":"n3","current":true}]}`, leader: true},
-				{name: "standalone leader", cluster: `{"name":"cluster","leader":"n1"}`, leader: true},
+				{name: "cluster leader", cluster: `{"name":"cluster","leader":"n1","leader_since":"2026-12-28T03:00:00Z","replicas":[{"name":"n2","current":true},{"name":"n3","current":true}]}`, copies: 3, leader: true},
+				{name: "standalone leader", cluster: `{"name":"cluster","leader":"n1"}`, copies: 1, leader: true},
 			} {
 				for _, ending := range []struct {
 					name   string
@@ -634,7 +636,7 @@ func TestAStoredReadNeedsTheLeadersAuthorityBeforeAcceptingAnEnd(t *testing.T) {
 						}
 						answer, err := json.Marshal(map[string]any{
 							"type":    "io.nats.jetstream.api.v1.stream_info_response",
-							"config":  map[string]any{"name": bus.Stream},
+							"config":  map[string]any{"name": bus.Stream, "num_replicas": authority.copies},
 							"state":   map[string]any{"messages": count, "first_seq": stored, "last_seq": stored, "subjects": subjects},
 							"total":   count,
 							"cluster": json.RawMessage(authority.cluster),

@@ -6,11 +6,13 @@ load("//packages/envoy/internal/dispatch/api/tests:parts.bzl", "API_DATA", "skip
 go_test(
     name = "delivery_test",
     size = "medium",  # keep
+    # keep
     srcs = [
         "advances_collation_test.go",
         "advances_inheritance_test.go",
         "advances_relation_test.go",
         "agents_known_mention_test.go",
+        "ci_reconcile_history_owner_test.go",
         "ci_reconcile_passes_test.go",
         "closed_settlement_hooks_test.go",
         "closed_settlement_reopen_approval_hooks_test.go",
@@ -73,6 +75,7 @@ go_test(
         "merge_bot_journal_repeats_test.go",
         "merge_bot_journal_test.go",
         "merge_bot_journal_writes_test.go",
+        "merge_bot_named_answers_test.go",
         "merge_bot_rank_test.go",
         "merge_bot_shadow_checks_test.go",
         "merge_bot_shadow_diagnostics_test.go",
@@ -112,6 +115,7 @@ go_test(
     ) + API_DATA,  # keep
     deadline = 300,  # keep
     env = {"GIT_CONFIG_NOSYSTEM": "1"},  # keep
+    glob_test_srcs = True,
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
     shared_inner = True,  # keep
@@ -125,6 +129,7 @@ go_test(
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/commitid",
+        "//packages/envoy/dispatchwire",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/cmdtest",
@@ -135,6 +140,7 @@ go_test(
         "//packages/envoy/internal/dispatch/api/apitest",
         "//packages/envoy/internal/dispatch/api/apitest/testserver",
         "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/apptest",
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
@@ -162,6 +168,7 @@ go_test(
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
         "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/model/payloadcases",
         "//packages/envoy/internal/dispatch/modeltest",
         "//packages/envoy/internal/dispatch/outbox",
         "//packages/envoy/internal/dispatch/pmdoc",
@@ -181,8 +188,8 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
         "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
-        "@com_github_jackc_pgx_v5//pgconn",
     ],
 )
 

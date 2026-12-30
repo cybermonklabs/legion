@@ -40,7 +40,7 @@ func (s *Store) TaskTeamRun(ctx context.Context, issue string) (string, error) {
 	})
 }
 
-// IssueStopSource reads the exact issue key that holds this issue's local work.
+// IssueStopSource reads the source of the stop that holds this issue's local work (record.Issue.StoppedBy).
 func (s *Store) IssueStopSource(ctx context.Context, issue string) (string, error) {
 	return ReadIssueStopSource(ctx, s.pool, issue)
 }
@@ -420,6 +420,14 @@ func (s *Store) LatestTaskLaunch(ctx context.Context, issue, task, attempt strin
 			order by l.launch desc limit 1`, issue, task, attempt))
 	})
 	return launch, launch.BindingID != "", err
+}
+
+// AttemptLaunch reads one launch of an attempt, and false where the daemon never recorded it.
+func (s *Store) AttemptLaunch(ctx context.Context, issue, attempt string, launch uint64) (SavedTaskLaunch, bool, error) {
+	saved, err := ReadOnly(ctx, s.pool, "read the launch of an attempt", func(ctx context.Context, tx pgx.Tx) (SavedTaskLaunch, error) {
+		return readTaskLaunch(tx.QueryRow(ctx, taskLaunchRows+`where l.issue = $1 and l.attempt::text = $2 and l.launch = $3`, issue, attempt, launch))
+	})
+	return saved, saved.BindingID != "", err
 }
 
 func (s *Store) TaskLaunches(ctx context.Context, issue, task string) ([]SavedTaskLaunch, error) {

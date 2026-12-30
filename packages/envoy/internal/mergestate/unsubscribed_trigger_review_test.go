@@ -18,7 +18,7 @@ func (g *afterInactiveTriggerGitHub) MergeStates(_ context.Context, _ int64, pul
 }
 
 func TestReviewUnsubscribedPushRefreshesStandingBeforeNextSession(t *testing.T) {
-	for _, kind := range []string{"head", "base"} {
+	for _, kind := range []string{"head", "base", "refresh"} {
 		t.Run(kind, func(t *testing.T) {
 			now := time.Unix(100, 0)
 			subs := staticSubscribers{testPR: {"s1"}}
@@ -27,20 +27,32 @@ func TestReviewUnsubscribedPushRefreshesStandingBeforeNextSession(t *testing.T) 
 			if _, _, err := update(bucket, testPR, true, func(r *Record) error { *r = confirmedRecord(now); return nil }); err != nil {
 				t.Fatal(err)
 			}
-			delete(subs, testPR)
 			github := &afterInactiveTriggerGitHub{head: "h", mergeable: Mergeable}
-			if kind == "head" {
+			var err error
+			switch kind {
+			case "head":
+				delete(subs, testPR)
 				github.head, github.mergeable = "new-head", Conflicting
-				if err := listener.headPushed(testPR, "main"); err != nil {
-					t.Fatal(err)
-				}
-			} else if err := listener.basePushed(context.Background(), testPR.Owner, testPR.Repo, "main"); err != nil {
+				err = listener.headPushed(testPR, "main")
+			case "base":
+				delete(subs, testPR)
+				err = listener.basePushed(context.Background(), testPR.Owner, testPR.Repo, "main")
+			case "refresh":
+				listener.Bucket = &retirementRaceBucket{Bucket: bucket, beforeRetire: func() {
+					delete(subs, testPR)
+					if _, _, err := update(bucket, testPR, false, func(*Record) error { return nil }); err != nil {
+						t.Error(err)
+					}
+				}}
+				err = listener.RefreshSubscribed(context.Background())
+			}
+			if err != nil {
 				t.Fatal(err)
 			}
 			reader := &Reader{Bucket: func() (Bucket, error) { return bucket, nil }, GitHub: github, Installation: byOwner, Now: listener.Now}
 			reader.Pass(context.Background())
 			if github.calls != 0 {
-				t.Fatalf("unsubscribed push issued %d GitHub reads", github.calls)
+				t.Fatalf("a %s without a session issued %d GitHub reads", kind, github.calls)
 			}
 			subs[testPR] = []string{"s2"}
 			if err := listener.Scan(); err != nil {
@@ -48,7 +60,7 @@ func TestReviewUnsubscribedPushRefreshesStandingBeforeNextSession(t *testing.T) 
 			}
 			r, _ := readRecord(t, bucket, testPR)
 			if !r.Owed || len(publisher.stored) != 0 {
-				t.Fatalf("S2 got a stale standing copy before the known %s push was read: owed=%t copies=%d", kind, r.Owed, len(publisher.stored))
+				t.Fatalf("S2 got a stale standing copy before the read that the %s owed: owed=%t copies=%d", kind, r.Owed, len(publisher.stored))
 			}
 			reader.Pass(context.Background())
 			now = now.Add(ConfirmWait)
@@ -56,7 +68,7 @@ func TestReviewUnsubscribedPushRefreshesStandingBeforeNextSession(t *testing.T) 
 			if err := listener.PublishPending(context.Background()); err != nil {
 				t.Fatal(err)
 			}
-			if kind == "base" {
+			if kind != "head" {
 				if len(publisher.stored) != 0 {
 					t.Fatal("the cleared conflict was copied to S2")
 				}
