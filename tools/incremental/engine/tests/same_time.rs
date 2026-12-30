@@ -246,6 +246,84 @@ fn an_open_store_has_the_same_order_as_a_new_one() {
     }
 }
 
+/// An engine that stays open knows the files by their stamps from the store and has decided by one record. Then another engine
+/// writes a record of the same millisecond, and a file is another one or none is. The open engine says then what one says that
+/// opens all anew: it counts both as the last run, and it looks at a file that changed and does not go by the stamp it knew.
+#[test]
+fn an_engine_that_stays_open_says_what_a_new_one_says() {
+    let runs = Runs::new();
+    let all = ["a", "b", "c"];
+    // What a store knows of the files as they are now.
+    let known = || {
+        // A digest is kept only of a file that did not change just now.
+        std::thread::sleep(Duration::from_millis(60));
+        let run = |unit: &str| reads(&runs.scratch, unit, &all);
+        runs.scratch.drive(&mut Closures::new(vec![unit("w")], |_, asked| yes(asked), run));
+        let known = runs.scratch.store().stamps().unwrap();
+        for path in all {
+            assert!(known.files[&runs.scratch.path(path)].content.is_some(), "the store does not know {path}");
+        }
+        known
+    };
+    let mut stamps = known();
+    let said = |verdict: Verdict| match verdict {
+        Verdict::Keep { outputs, .. } | Verdict::Restore { outputs, .. } => Some(text(&outputs).to_owned()),
+        Verdict::Run(_) => None,
+    };
+    for older in [0, 1] {
+        for (begins_with, other) in [("b=1", "c=1"), ("c=1", "b=1")] {
+            for changed in [None, Some("b"), Some("c")] {
+                for number in 0..NAMES / 2 {
+                    let (store, at) = (runs.store(older), now());
+                    let more = |of: u64| Record { took_ms: NAMES * of + number, ..runs.of("v", "b=1") };
+                    runs.write(&store, at, &[runs.of("u", begins_with), more(1)]);
+                    Store::open(&store).unwrap().keep_stamps(&stamps).unwrap();
+                    let plugin = || {
+                        let mut plugin =
+                            Closures::new(vec![u(older)], |_, asked| yes(asked), |unit| panic!("{unit} ran"));
+                        plugin.root = Some(runs.scratch.path(""));
+                        plugin
+                    };
+                    let world = || World::new(runs.scratch.path(""));
+                    let mut open_plugin = plugin();
+                    let mut open =
+                        Engine::new(world(), Store::open(&store).unwrap(), Some(&mut open_plugin), Maker::default())
+                            .unwrap();
+                    assert_eq!(said(open.hold(&[u(older)]).unwrap().remove(0)), Some(begins_with.to_owned()));
+                    runs.write(&store, at, &[runs.of("u", other), more(2)]);
+                    changed.iter().for_each(|path| runs.scratch.write(path, "2"));
+                    open.look_again(&["u"]).unwrap();
+                    let of_open = said(open.hold(&[u(older)]).unwrap().remove(0));
+                    drop(open);
+                    let mut new_plugin = plugin();
+                    let mut new =
+                        Engine::new(world(), Store::open(&store).unwrap(), Some(&mut new_plugin), Maker::default())
+                            .unwrap();
+                    let of_new = said(new.hold(&[u(older)]).unwrap().remove(0));
+                    drop(new);
+                    let case = format!("older {older}, began with {begins_with}, {changed:?} changed");
+                    assert_eq!(of_open, of_new, "{case}: the open engine and the new one");
+                    match (older, changed) {
+                        (0, None) => assert!(of_open.is_some(), "{case}"),
+                        (0, Some(path)) => {
+                            assert_eq!(of_open.as_deref(), Some(if path == "b" { "c=1" } else { "b=1" }), "{case}")
+                        }
+                        _ => assert_eq!(of_open, None, "{case}: each lacks what the other one asked"),
+                    }
+                    if let Some(path) = changed {
+                        runs.scratch.write(path, "1");
+                        let (at, before) = (runs.scratch.path(path), std::mem::replace(&mut stamps, known()));
+                        assert_ne!(
+                            stamps.files[&at].stamp, before.files[&at].stamp,
+                            "the store knows {path} as it was"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The place in a file is a number: the tenth comes after the ninth, and so on, before and after a collection moves both.
 #[test]
 fn a_place_in_a_file_is_a_number() {
