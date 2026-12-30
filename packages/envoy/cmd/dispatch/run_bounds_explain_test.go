@@ -20,18 +20,21 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// speedExplainEnv, set to 1, has Postgres explain each statement of the server's sessions that
-// takes speedExplainLeast or more (auto_explain, with the rows, buffers and time of each node of
-// its plan, and the parameters it ran with), logs each lock wait past 5 ms, and c29 logs what it
-// explained in each window. Each statement's plan is timed, so the windows of such a run measure
-// a slower server than production's.
+// speedExplainEnv, set to 1, has Postgres explain each statement of the server's sessions whose
+// execution takes speedExplainLeast or more (auto_explain, with the rows, buffers and time of
+// each node of its plan, and the parameters it ran with), log each parse, bind and execute step
+// that takes as long (so a statement's planning, which auto_explain does not time, shows beside
+// its execution), and log each lock wait past 1 ms; and c29 logs what Postgres logged in each
+// window. Each statement's plan is timed, so the windows of such a run measure a slower server
+// than production's.
 const speedExplainEnv = "RUN_BOUNDS_TEST_EXPLAIN"
 
-// speedExplainLeast is the shortest statement that auto_explain explains in such a run.
-const speedExplainLeast = "3ms"
+// speedExplainLeast is the shortest statement step that such a run logs.
+const speedExplainLeast = "1ms"
 
 // explainSettings are what the test's database sets for each session that the server opens
-// once it explains: auto_explain loaded and set as speedExplainEnv says, and lock waits logged.
+// once it explains: auto_explain loaded and set as speedExplainEnv says, statement steps and
+// lock waits logged.
 var explainSettings = []string{
 	"session_preload_libraries = 'auto_explain'",
 	"auto_explain.log_min_duration = '" + speedExplainLeast + "'",
@@ -41,8 +44,10 @@ var explainSettings = []string{
 	"auto_explain.log_nested_statements = on",
 	"auto_explain.log_format = json",
 	"auto_explain.log_parameter_max_length = -1",
+	"log_min_duration_statement = '" + speedExplainLeast + "'",
+	"log_parameter_max_length = -1",
 	"log_lock_waits = on",
-	"deadlock_timeout = '5ms'",
+	"deadlock_timeout = '1ms'",
 }
 
 // explainLog is Postgres's log, where auto_explain writes, and the key of the fixed read's issue,
@@ -89,6 +94,7 @@ func (l explainLog) size() int64 {
 // it ran with, and its plan.
 type explained struct {
 	took       time.Duration
+	step       string
 	text       string
 	parameters string
 	plan       explainNode
@@ -116,6 +122,15 @@ var logEntryStart = regexp.MustCompile(`^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(\.\d+)? 
 
 var explainedDuration = regexp.MustCompile(`duration: ([0-9.]+) ms\s+plan:`)
 
+// logEntryPart is the start of a line of Postgres's log that goes on the entry before it.
+var logEntryPart = regexp.MustCompile(`^DETAIL:`)
+
+// loggedStep is a step of a statement that log_min_duration_statement logged: its time, the step
+// and the statement.
+var loggedStep = regexp.MustCompile(`(?s)duration: ([0-9.]+) ms\s+(parse|bind|execute) [^:]*: (.*?)(?:\nDETAIL:|$)`)
+
+var loggedParameters = regexp.MustCompile(`(?m)Parameters: (.*)$`)
+
 var planParameter = regexp.MustCompile(`\$\d+`)
 
 // between reads the log from offset from to offset to: each statement auto_explain explained,
@@ -132,15 +147,31 @@ func (l explainLog) between(from, to int64) ([]explained, []string, error) {
 	}
 	var entries []string
 	for line := range strings.Lines(string(raw)) {
-		if logEntryStart.MatchString(line) || len(entries) == 0 {
+		start := logEntryStart.FindStringIndex(line)
+		if len(entries) == 0 || start != nil && !logEntryPart.MatchString(line[start[1]:]) {
 			entries = append(entries, line)
 			continue
+		}
+		if start != nil {
+			line = line[start[1]:]
 		}
 		entries[len(entries)-1] += strings.TrimPrefix(line, "\t")
 	}
 	var statements []explained
 	var waits []string
 	for _, entry := range entries {
+		if step := loggedStep.FindStringSubmatch(entry); step != nil {
+			ms, err := strconv.ParseFloat(step[1], 64)
+			if err != nil {
+				continue
+			}
+			one := explained{took: time.Duration(ms * float64(time.Millisecond)), step: step[2], text: strings.Join(strings.Fields(step[3]), " ")}
+			if parameters := loggedParameters.FindStringSubmatch(entry); parameters != nil {
+				one.parameters = parameters[1]
+			}
+			statements = append(statements, one)
+			continue
+		}
 		if strings.Contains(entry, "still waiting for") || (strings.Contains(entry, "acquired ") && strings.Contains(entry, " after ")) {
 			waits = append(waits, strings.Join(strings.Fields(entry), " "))
 			continue
@@ -158,7 +189,7 @@ func (l explainLog) between(from, to int64) ([]explained, []string, error) {
 			Parameters string          `json:"Query Parameters"`
 			Plan       json.RawMessage `json:"Plan"`
 		}
-		if json.Unmarshal([]byte(entry[match[1]:]), &body) != nil {
+		if json.NewDecoder(strings.NewReader(entry[match[1]:])).Decode(&body) != nil {
 			continue
 		}
 		one := explained{took: time.Duration(ms * float64(time.Millisecond)), text: strings.Join(strings.Fields(body.Text), " "),
@@ -176,11 +207,11 @@ func (l explainLog) fixed(one explained) bool {
 	return strings.Contains(one.parameters, "'"+l.fixedKey+"'")
 }
 
-// explainWords words what auto_explain explained over one window: for the fixed read's
-// statements and for the five other statements that took longest together, how many it
-// explained, how long they took, the buffers their plans touched, and how many ran a generic
-// plan; then the plan of the fixed read's slowest statement, a line for each node; then each lock
-// wait.
+// explainWords words what Postgres logged over one window: for each kind (a plan auto_explain
+// explained, or a parse, bind or execute step) of the fixed read's statements and of the eight
+// other statements that took longest together, how many it logged, how long they took, the
+// buffers their plans touched, and how many ran a generic plan; then the plan of the fixed read's
+// slowest explained statement, a line for each node; then each lock wait.
 func (l explainLog) explainWords(from, to int64) []string {
 	statements, waits, err := l.between(from, to)
 	if err != nil {
@@ -188,6 +219,7 @@ func (l explainLog) explainWords(from, to int64) []string {
 	}
 	type group struct {
 		fixed   bool
+		kind    string
 		text    string
 		took    []time.Duration
 		buffers []int64
@@ -198,10 +230,11 @@ func (l explainLog) explainWords(from, to int64) []string {
 	for i := range statements {
 		one := statements[i]
 		fixed := l.fixed(one)
-		key := fmt.Sprintf("%t %.90s", fixed, one.text)
+		kind := cmp.Or(one.step, "plan")
+		key := fmt.Sprintf("%t %s %.90s", fixed, kind, one.text)
 		g := groups[key]
 		if g == nil {
-			g = &group{fixed: fixed, text: fmt.Sprintf("%.90s", one.text)}
+			g = &group{fixed: fixed, kind: kind, text: fmt.Sprintf("%.90s", one.text)}
 			groups[key] = g
 		}
 		g.took = append(g.took, one.took)
@@ -209,7 +242,7 @@ func (l explainLog) explainWords(from, to int64) []string {
 		if one.generic {
 			g.generic++
 		}
-		if fixed && (slowest == nil || one.took > slowest.took) {
+		if fixed && one.step == "" && (slowest == nil || one.took > slowest.took) {
 			slowest = &statements[i]
 		}
 	}
@@ -223,13 +256,13 @@ func (l explainLog) explainWords(from, to int64) []string {
 	keys := slices.SortedFunc(maps.Keys(groups), func(a, b string) int {
 		return cmp.Or(cmp.Compare(total(groups[b]), total(groups[a])), cmp.Compare(a, b))
 	})
-	lines := []string{fmt.Sprintf("%d statements of %s or more explained, %d of the fixed read's, %d lock waits logged",
+	lines := []string{fmt.Sprintf("%d plans and steps of %s or more logged, %d of the fixed read's, %d lock waits logged",
 		len(statements), speedExplainLeast, countFixed(l, statements), len(waits))}
 	others := 0
 	for _, key := range keys {
 		g := groups[key]
 		if !g.fixed {
-			if others == 5 {
+			if others == 8 {
 				continue
 			}
 			others++
@@ -238,8 +271,8 @@ func (l explainLog) explainWords(from, to int64) []string {
 		if g.fixed {
 			who = "the fixed read's"
 		}
-		lines = append(lines, fmt.Sprintf("%s statement %d times, took p50 %v max %v, buffers p50 %d max %d, %d with a generic plan: %s",
-			who, len(g.took), middle(g.took).Round(10*time.Microsecond), slices.Max(g.took).Round(10*time.Microsecond),
+		lines = append(lines, fmt.Sprintf("%s %s %d times, took p50 %v max %v, buffers p50 %d max %d, %d with a generic plan: %s",
+			who, g.kind, len(g.took), middle(g.took).Round(10*time.Microsecond), slices.Max(g.took).Round(10*time.Microsecond),
 			middle(g.buffers), slices.Max(g.buffers), g.generic, g.text))
 	}
 	if slowest != nil {
