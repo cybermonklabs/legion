@@ -207,6 +207,43 @@ func TestBuildServiceGivesVerdictWithoutBaseHook(t *testing.T) {
 	}
 }
 
+// The part copies every JUnit root the checker reads (internal/junit): one with a default
+// namespace, and one whose names have another case. A report it drops leaves no result.
+func TestBuildPartExportsEveryJUnitRootTheCheckerReads(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("no python3 on PATH")
+	}
+	_, rest, opened := strings.Cut(buildPartScript, "<<'PY'\n")
+	exporter, _, closed := strings.Cut(rest, "\nPY\n")
+	if !opened || !closed {
+		t.Fatal("part.sh holds no exporter")
+	}
+	for _, row := range []struct{ name, xml string }{
+		{"plain", `<testsuite><testcase name="good"/></testsuite>`},
+		{"default_namespace", `<testsuite xmlns="urn:report"><testcase name="good"/></testsuite>`},
+		{"other_case", `<TestSuites><TestSuite><testcase name="good"/></TestSuite></TestSuites>`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			out, testlogs := t.TempDir(), t.TempDir()
+			writePartFixture(t, testlogs, "a/a_test/test.xml", row.xml)
+			writePartFixture(t, out, "target-tags.json", `{"//a:a_test":[]}`)
+			source := filepath.Join(testlogs, "a", "a_test", "test.xml")
+			writePartFixture(t, out, "bep.json", `{"id":{"testResult":{"label":"//a:a_test","run":1,"shard":1,"attempt":1}},"testResult":{"status":"PASSED","testActionOutput":[{"name":"test.xml","uri":"file://`+source+`"}]}}`+"\n")
+			cmd := exec.CommandContext(t.Context(), "python3", "-", out, testlogs, "1000000", "1000000")
+			cmd.Stdin = strings.NewReader(exporter)
+			if output, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("exporter: %v\n%s", err, output)
+			}
+			got, err := os.ReadFile(filepath.Join(out, "testlogs", "a", "a_test", "test.xml"))
+			if err != nil || string(got) != row.xml {
+				t.Fatalf("exported report = %q (%v), want the %s report %q", got, err, row.name, row.xml)
+			}
+		})
+	}
+}
+
 type planCommandCase struct {
 	name              string
 	fixture           string
