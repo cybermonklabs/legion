@@ -3,7 +3,9 @@ body: |-
   `GET /api/v1/issues` at a past time (`as_of`, or a token that carries one) builds an issue that
   changed since once for each list. Before, a list with a priority filter built it twice.
   It also counts the open asks of the issues that it answers alone. Before, a list of hundreds of
-  issues could read every ask in the database for that count. No answer changes.
+  issues could read every ask in the database for that count.
+  A document that changed since is parsed for its tasks only where its text holds a checkbox.
+  No answer changes.
 time: 2026-12-29T23:55:00Z
 custom:
   Issue: INFRA-7377
