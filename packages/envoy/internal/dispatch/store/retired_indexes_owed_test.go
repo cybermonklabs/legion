@@ -1,68 +1,15 @@
 package store
 
 import (
-	"context"
 	"errors"
 	"slices"
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-func TestEachIndexALandedMigrationDropsIsRetiredWithItsDefinition(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	store := openTestStore(t)
-	set, err := embeddedMigrations()
-	if err != nil {
-		t.Fatal(err)
-	}
-	rebuilds := RetiredIndexRebuildsForTest()
-	dropped := 0
-	for i, index := range retiredIndexes {
-		if index.droppedBy == "" {
-			continue
-		}
-		dropped++
-		at := slices.IndexFunc(set, func(m pgmigrate.Migration) bool { return m.Name == index.droppedBy+".up.sql" })
-		if at < 0 {
-			t.Errorf("%s is retired as dropped by %s, which the embedded set does not hold", index.name, index.droppedBy)
-			continue
-		}
-		built := slices.IndexFunc(set[:at], func(m pgmigrate.Migration) bool {
-			build, ok := indexBuildOf(m)
-			return ok && build.Index == index.name && build.Table == index.table
-		})
-		if built < 0 {
-			t.Errorf("%s is retired as dropped by %s, and no marked build of it on %s comes before that migration", index.name, index.droppedBy, index.table)
-			continue
-		}
-		for _, statement := range []string{set[built].SQL, rebuilds[i]} {
-			if _, err := store.Pool.Exec(ctx, statement); err != nil {
-				t.Fatalf("build %s by %q: %v", index.name, statement, err)
-			}
-			var got, want string
-			if err := store.Pool.QueryRow(ctx, `select pg_get_indexdef(to_regclass($1)), format($2, $3::text)`,
-				index.qualified(index.name), index.definition, index.name).Scan(&got, &want); err != nil {
-				t.Fatalf("read the definition of %s: %v", index.name, err)
-			}
-			if got != want {
-				t.Errorf("%q builds %s as %q; want the retired definition %q", statement, index.name, got, want)
-			}
-			if _, err := store.Pool.Exec(ctx, "drop index "+pgx.Identifier{index.schema, index.name}.Sanitize()); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	if dropped != 4 {
-		t.Errorf("retiredIndexes holds %d indexes a landed migration drops, want 4", dropped)
-	}
-}
 func TestASearchBuildDefersToARetirementsQueuedDrop(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)

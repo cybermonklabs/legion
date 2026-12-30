@@ -17,13 +17,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-var dumpFlags = func() []string {
-	flags := []string{"--no-owner", "--no-comments", "--no-statistics", "--column-inserts"}
-	for _, table := range runnerTables {
-		flags = append(flags, "--exclude-table=public."+table)
-	}
-	return flags
-}()
+var dumpFlags = []string{
+	"--no-owner", "--no-comments", "--no-statistics", "--column-inserts",
+	"--exclude-table=public.schema_migrations", "--exclude-table=public." + declarationsTable,
+}
 
 const declarationsTable = "index_build_declarations"
 

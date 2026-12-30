@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"io/fs"
 	"net/http"
 	"strconv"
 	"testing"
@@ -164,29 +163,8 @@ func TestMergeBotJournalAnswersEachDrainedRowsDrainID(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			handler, db := testserver.NewTestHandlerWithStore(t)
-			owable, err := db.OwableIndexes()
-			if err != nil {
-				t.Fatalf("read the owable indexes: %v", err)
-			}
-			var migration string
-			for _, index := range owable {
-				if index.Schema == "public" && index.Table == "merge_bot_merges" && index.Index == "merge_bot_merges_drain_id" {
-					migration = index.Migration
-					break
-				}
-			}
-			if migration == "" {
-				t.Fatal("merge_bot_merges_drain_id is not in the store's current owable indexes")
-			}
-			statement, err := fs.ReadFile(store.Migrations(), "migrations/"+migration)
-			if err != nil {
-				t.Fatalf("read %s: %v", migration, err)
-			}
-			if _, err := db.Pool.Exec(t.Context(), string(statement)); err != nil {
-				t.Fatalf("run %s: %v", migration, err)
-			}
 			if row.owed {
-				apitest.SeedExec(t, db, "drop the drain id index", `drop index merge_bot_merges_drain_id`)
+				apitest.SeedExec(t, db, "drop the drain id index", `drop index if exists merge_bot_merges_drain_id`)
 			}
 			apitest.SeedPeople(t, db, "alice")
 			bot := mergebotstore.New(db.Pool)

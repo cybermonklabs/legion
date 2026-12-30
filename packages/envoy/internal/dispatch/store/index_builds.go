@@ -189,7 +189,7 @@ func indexBuildOf(migration pgmigrate.Migration) (OwableIndex, bool) {
 	}, true
 }
 
-const declarationsTable = "index_build_declarations"
+const declarationsTable = "public.index_build_declarations"
 
 const indexBuildDeclarations = `create table if not exists public.index_build_declarations (
 	version bigint not null,

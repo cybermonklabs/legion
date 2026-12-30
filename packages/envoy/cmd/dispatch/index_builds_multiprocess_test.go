@@ -210,10 +210,6 @@ func holdABuildOf(t *testing.T, database *store.Store, table string) {
 	if err != nil {
 		t.Fatalf("connect the build of %s_held: %v", table, err)
 	}
-	if _, err := conn.Exec(ctx, "set statement_timeout = 0"); err != nil {
-		conn.Close(context.Background())
-		t.Fatalf("let the build of %s_held outlast the role's statement timeout: %v", table, err)
-	}
 	pid := conn.PgConn().PID()
 	done := make(chan error, 1)
 	go func() {

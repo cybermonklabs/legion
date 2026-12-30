@@ -197,7 +197,7 @@ func TestTheWatchAndGiveWayOnCancelASessionThatHoldsAnyKeyOfTheList(t *testing.T
 			t.Fatal(err)
 		}
 		requireCancelled(t, ended)
-		requireOneGiveWayLine(t, records, "s_c", "t", pid)
+		requireOneGiveWayLine(t, records, alterT().Name, "s_c", "t", pid)
 	})
 	t.Run("GiveWayOn", func(t *testing.T) {
 		ctx := context.Background()
@@ -208,7 +208,7 @@ func TestTheWatchAndGiveWayOnCancelASessionThatHoldsAnyKeyOfTheList(t *testing.T
 		if err := locking.GiveWayOn(ctx, connect(t, ctx, url), alterT().Name, "t", ShareUpdateExclusiveLock); err != nil {
 			t.Fatalf("GiveWayOn = %v, want nil", err)
 		}
-		requireOneGiveWayLine(t, records, "s_c", "t", pid)
+		requireOneGiveWayLine(t, records, alterT().Name, "s_c", "t", pid)
 		requireCancelled(t, ended)
 	})
 }

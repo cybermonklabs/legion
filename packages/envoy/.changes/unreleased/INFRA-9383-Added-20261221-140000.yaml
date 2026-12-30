@@ -20,9 +20,9 @@ body: |-
   `pgmigrate: cancelled a background index build that blocked the migration, which gives way to it`
   at WARN; it cancels the job at no other wait, so a long build goes on across a release that does
   not need its table. The cancel needs the migrating login to be the job's role or a member of
-  `pg_signal_backend`. The runner retries every lost deadlock within its retry budget.
-  For a deadlock with the job's session, its error names the sessions and retains the statement's
-  lock bound. Dispatch refuses to open a database whose connection settings
+  `pg_signal_backend`. A migration's attempt that deadlocks with the job's session, a transactional
+  migration's statements and its first lock included, is tried again within the run's retry
+  budget. Dispatch refuses to open a database whose connection settings
   (`DATABASE_URL`, `PGAPPNAME` or `PGOPTIONS`) set `application_name` to `dispatch-index-build`,
   under any letter case of the key or in `options`. In a process whose roles include `worker`, the
   job, the search index build and the meaning-vector index build take their sessions and lock

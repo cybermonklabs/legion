@@ -197,8 +197,20 @@ func TestAProcessMigratedFromEmptyReportsNoIndexItsSetRetires(t *testing.T) {
 				if err := database.Migrate(ctx); err != nil {
 					t.Fatalf("migrate the empty database through the embedded set without the budget: %v", err)
 				}
-			} else if err := database.MigrateSet(ctx, pgmigrate.WithoutBaselines(store.Migrations(), "migrations")); err != nil {
-				t.Fatalf("migrate the empty database through the embedded set's files without the budget: %v", err)
+			} else {
+				set, err := store.EmbeddedMigrations()
+				if err != nil {
+					t.Fatal(err)
+				}
+				var files []int
+				for _, migration := range set {
+					if migration.Baseline == nil {
+						files = append(files, migration.Version)
+					}
+				}
+				if _, err := database.MigrateVersions(ctx, nil, files); err != nil {
+					t.Fatalf("migrate the empty database through the embedded set's files without the budget: %v", err)
+				}
 			}
 			rows, err := database.Pool.Query(ctx, `select index_name from index_build_declarations
 				where index_name = any($1) order by index_name`, []string{"delivery_run_jobs_failed", "embeddings_window_embedded", "embeddings_window_unembedded", "graph_tuples_current_in", "issues_in_flight"})

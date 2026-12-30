@@ -125,10 +125,8 @@ The listener's `TestMain` requests lazy templates so parts that open no database
 The multi-process target and the live-server targets (`_LIVE_TESTS` in `cmd/dispatch/BUILD.bazel`) set `DISPATCH_TEST_LAZY_TEMPLATES=filled`, so `cmd/dispatch`'s `TestMain` makes Open's template before the first test and leaves each filled template to the first test that asks: every shard opens a database, and its serial tests run first, so without it the first of them would pay for the template inside its own 60-second case cap.
 The reference excerpt comparisons clone a solo starting schema by the executable's content, so identical builds share migration work, not test writes.
 
-Under Bazel's `postgres_dispatch` service (`DISPATCH_TEST_BAZEL_TEMPLATE=1`) the server already holds the plain template ([how it is made](bazel-test-services.md)).
-A run that finds no plain template of its own digest, closed to connections, fails before its first test, a lazy suite too, and never migrates a replacement; `go test -list` skips the check.
-In index-free mode the process clones that verified template under the build lock, drops its owable indexes and checks none stands, then renames and sweeps the `_no_owable` templates as below.
-Outside index-free mode, what follows about making or dropping a server template does not apply under that service.
+Under Bazel's `postgres_dispatch` service (`DISPATCH_TEST_BAZEL_TEMPLATE=1`) the server already holds the template ([how it is made](bazel-test-services.md)), so what follows about a process that makes or drops a server template does not apply.
+There a run that finds no template of its own digest, closed to connections, fails before its first test, a lazy suite too, and never makes one; `go test -list` skips the check.
 
 A process that finds the template uses it at once.
 A process that does not find it takes the build lock, an exclusive advisory lock, in the server's `postgres` database, whatever database the URL names.
@@ -193,7 +191,6 @@ The size split applies to every open: a test's tables stay at or below the bound
 `DISPATCH_TEST_WITHOUT_OWABLE_INDEXES=1` gives a test a database as a deployment's is while the background job still owes the indexes of the marked builds (`store.Store.OwableIndexes`), so the server's reads of their tables, and the migrations after them, run without those indexes.
 Only a test binary built with `-tags testhooks` honours it, as every Bazel target of the module is; one built without the tag ends at its start when the variable is set.
 Under it each template `storetest` builds drops each of those indexes once it is built: Open's after its search indexes and retirements, and each `OpenFrom`, `Filled` and `Built` template after its migrate, `Fill` or `Build`.
-Under the Bazel snapshot, Open's `_no_owable` template instead clones the verified plain template and drops the owable indexes without running migrations.
 Each writes one line to stderr, `storetest: dropped <n> of the <m> owable indexes from <name>`.
 The name of each such Open template ends in `_no_owable`, so it never stands in for one that holds the indexes, and neither kind's sweep drops the other.
 Each database `Open`, `OpenFrom`, `OpenFilled` and `OpenBuilt` hand out is read once opened, and its test fails, naming the index, where an owable index stands on it; `storetest.DropOwableIndexes` drops them again after a test applies more migrations.
