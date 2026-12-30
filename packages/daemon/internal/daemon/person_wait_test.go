@@ -100,20 +100,24 @@ func TestArchitectPersonWait(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	acknowledged := func(event scratchEvent) uint64 {
+	acknowledged := func(event scratchEvent, wantCopies int) uint64 {
 		t.Helper()
 		var sequence uint64
-		testwait.Eventually(t, "the exact Dispatch event "+event.factID()+" on the issue stream", func() bool {
+		testwait.Eventually(t, fmt.Sprintf("%d issue stream copies of Dispatch event %s", wantCopies, event.factID()), func() bool {
+			var latest uint64
+			copies := 0
 			for _, prefix := range []string{r.cfg.Project + ".", ""} {
 				m, err := stream.GetLastMsgForSubject(ctx, "notifications.dispatch.issue."+prefix+issue+"."+event.Type)
 				var envelope struct {
 					ID string `json:"event_id"`
 				}
 				if err == nil && json.Unmarshal(m.Data, &envelope) == nil && envelope.ID == event.factID() {
-					sequence = max(sequence, m.Sequence)
+					latest = max(latest, m.Sequence)
+					copies++
 				}
 			}
-			return sequence != 0
+			sequence = latest
+			return copies >= wantCopies
 		})
 		dispatchHandled(t, js, r.cfg.Project, sequence)
 		return sequence
@@ -255,17 +259,17 @@ func TestArchitectPersonWait(t *testing.T) {
 	first := openForOrdinaryWake()
 	event := answer(first)
 	takeOrdinaryWake(first)
-	seq := acknowledged(event)
+	seq := acknowledged(event, 2)
 	t.Logf("answer %d on %s acknowledged at stream sequence %d before registration", event.ID, first.ID, seq)
 	deadline := time.Now().UTC().Add(time.Hour).Truncate(time.Microsecond)
 	w := declare(first, uuid.NewString(), deadline)
 	if w.Answered == nil || w.Answered.EventID != event.ID || w.Answered.Sequence >= w.Declared.Sequence {
 		t.Fatalf("registration lost the preceding answer: %+v", w)
 	}
-	acknowledged(r.newestEvent(issue, "workflow.wait.declared", nil))
+	acknowledged(r.newestEvent(issue, "workflow.wait.declared", nil), 1)
 	assertPersonWaitWithoutClaim(t, r.basisWorkflow(issue), fmt.Sprintf("person/%s/%d/answer/%d", w.ID, w.Declared.EventID, event.ID))
 	confirm(w, "answer", event.ID)
-	if after := acknowledged(event); after != seq {
+	if after := acknowledged(event, 2); after != seq {
 		t.Fatalf("a live copy of the answer arrived after registration at %d, before %d", after, seq)
 	}
 	other := r.create(asSession, "A different release", map[string]any{
@@ -293,7 +297,7 @@ func TestArchitectPersonWait(t *testing.T) {
 	}
 	standing := open()
 	old := declare(standing, uuid.NewString(), deadline)
-	acknowledged(r.newestEvent(issue, "workflow.wait.declared", nil))
+	acknowledged(r.newestEvent(issue, "workflow.wait.declared", nil), 1)
 	if !awaitingIssueAnswer(r.basisWorkflow(issue), time.Now()) {
 		t.Fatal("an open declaration did not defer the first start")
 	}
@@ -309,7 +313,7 @@ func TestArchitectPersonWait(t *testing.T) {
 	if old = readWait(old.ID); old.Current || old.Acknowledged != nil {
 		t.Fatalf("retired wait still stands: %+v", old)
 	}
-	acknowledged(r.newestEvent(issue, "workflow.wait.declared", nil))
+	acknowledged(r.newestEvent(issue, "workflow.wait.declared", nil), 1)
 	if tag, err := r.pool.Exec(ctx, `update outbox set next_at=now() where issue=$1 and kind='wait_due' and payload->>'id' in ($2,$3)`, issue, old.ID, next.ID); err != nil || tag.RowsAffected() != 2 {
 		t.Fatalf("early and retired timers = %v, %v", tag, err)
 	}
