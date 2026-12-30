@@ -99,9 +99,11 @@ names each person by their lowercase email. `DISPATCH_IDENTITY=iap` names people
 assertion Google Cloud's Identity-Aware Proxy signs instead
 ([Behind Identity-Aware Proxy](#behind-identity-aware-proxy)).
 `DISPATCH_IDENTITY=header:X-Dispatch-User` names people by the `X-Dispatch-User` header; it is for
-tests and local harnesses only, needs `DISPATCH_IDENTITY_HEADER_TRUSTED=1`, and refuses every
-`DISPATCH_SIGNIN_*` setting. Serve Dispatch over HTTPS. `DISPATCH_INSECURE_COOKIE=1` is only for
-trying it over plain HTTP on your own machine.
+tests and local harnesses only, needs `DISPATCH_IDENTITY_HEADER_TRUSTED=1`, and refuses the
+sign-in settings `DISPATCH_SIGNIN_ISSUER`, `DISPATCH_SIGNIN_CLIENT_ID`,
+`DISPATCH_SIGNIN_CLIENT_SECRET`, `DISPATCH_SIGNIN_GROUP` and `DISPATCH_SIGNIN_DOMAIN`. Serve
+Dispatch over HTTPS. `DISPATCH_INSECURE_COOKIE=1` is only for trying it over plain HTTP on your own
+machine.
 
 ## Signing people in
 
@@ -266,8 +268,8 @@ To move from one address to another, such as from a tailnet address to a load ba
    The component builds no front door, so this apply deletes the front door's objects.
    With `deletionProtection` true, its default, the Tailscale Service `svc:<hostname>` is protected, and Pulumi refuses to delete a protected resource: unprotect that one resource first, with `pulumi state unprotect` and its URN.
 
-A server closes its listener when its stop signal arrives, and then has 30 seconds to answer the requests it holds and stop.
-So a connection that a load balancer opens after the signal is refused.
+A server has 30 seconds from its stop signal to answer the requests it holds and stop.
+During that drain, `/metrics` remains available on the original address; new application requests receive `503 NOT_READY` and their connections close.
 On `gcp:Dispatch`, two inputs set how the server's pod stops:
 
 - `preStopSeconds`, 5 by default, is how long the pod waits before the signal.
@@ -327,8 +329,9 @@ the **Signed Header JWT Audience** of the load balancer's backend service,
 
 Who may use Dispatch is the same rule as Google sign-in's: set `DISPATCH_SIGNIN_DOMAIN` to the
 organization's primary Workspace domain, and a person is admitted when the assertion's `hd` is that
-domain and it names a Google account, named by the assertion's `email`, lowercased. The other
-`DISPATCH_SIGNIN_*` settings are refused: Dispatch runs no sign-in of its own, so `/auth/start`
+domain and it names a Google account, named by the assertion's `email`, lowercased.
+`DISPATCH_SIGNIN_ISSUER`, `DISPATCH_SIGNIN_CLIENT_ID`, `DISPATCH_SIGNIN_CLIENT_SECRET` and
+`DISPATCH_SIGNIN_GROUP` are refused: Dispatch runs no sign-in of its own, so `/auth/start`
 answers `503 SIGNIN_UNCONFIGURED`. Grant IAP access to the people who should reach Dispatch as
 well; Dispatch's own check stands behind IAP's.
 
@@ -855,6 +858,7 @@ Its buckets run from 1 ms to 50 ms, each at most 1.25 times the one below, and a
 Before you roll the image back on a stream that allows fast batches, set it to `1` on each running server that runs the `worker` role, and wait until `/healthz` reports `outbox_one_at_a_time` `true` on each, so that no fast batch goes while two builds take turns at the outbox.
 A stopped run's rest goes again at once, one publish at a time.
 So does every event that may have been sent before, which is each one numbered no higher than the last event the server read once it had taken the publisher hold and each one it sent and has not marked published: on a stream with more than one copy a fast batch counts as stored a message the stream has not committed yet, where a single publish answers that it is still in process and the outbox backs it off.
+So does a copy for one session on Dispatch's own form of its subject (`DISPATCH_SESSION_COPY_FORM=on`): it carries the message id of the agent subject, which a fast batch cannot give it.
 In a run that went unanswered on a live connection, the first event the stream did not confirm backs off with one attempt counted, and the events behind it wait for it.
 Only a lost connection or a stopped pass releases a run's unconfirmed events to go again on the next scan with no attempt counted.
 After a take of the publisher hold, the events up to that last one go one publish at a time, and higher-numbered events go in runs again.
@@ -966,6 +970,17 @@ app's pages and files write no request line, so they are not timed.
 labelled `api` (`v1` or `v2`), `form` (`summary` or `full`, the read that the handler chose) and
 `code`. A read that fails counts under the form that it tried, and one refused before a form was
 chosen is not counted.
+
+`envoy_dispatch_overload_refusals_total` counts each answer in which the server refused work to stay within a limit, labelled `method`, `route` and `code` as the histogram above, and `error`, the refusal's code.
+An answer counts once, however many of its parts were refused.
+`EDIT_QUEUE_FULL` is a conditional edit that found the queue of such edits on its document full, or a write of an approved Going row that waited 10 seconds for other writes of its issue, document or project, which the row then tries again.
+A series appears at the first refusal.
+
+Four series show how writes wait for their turn on an issue, a document or a project, labelled `writer`: `request` for a request that has committed nothing yet, `committed` for one that has, and `server` for the server's own writes.
+`envoy_dispatch_owner_turn_wait_seconds` is a histogram of the time from a write's start to its turn, also labelled `outcome`: `granted`, `expired` for a wait past its limit, `full` for too many waiting, or `failed`.
+No request has a limit, in time or in number, but the write of an approved Going row, so `full` stays at 0 and `expired` counts such rows alone.
+`envoy_dispatch_owner_turn_held_seconds` is a histogram of the time that a write kept its turn, and `envoy_dispatch_owner_turn_longest_wait_seconds` is the longest wait since the server started.
+`envoy_dispatch_owner_turn_places_in_use`, which has no label, is how many writes of this server stand at a lock that another process holds, each with a connection: at most eight.
 
 `envoy_dispatch_csp_reports_total` counts each Content-Security-Policy report that `POST /api/csp-reports` took, labelled `directive`, the directive the report names, or `other` for a name the CSP standard does not have, so that a caller, who needs no credential, adds no label of its own, and `format`, `csp-report` or `reports+json`, the form the browser sent it in.
 `envoy_dispatch_csp_reports_refused_total` counts each request the route refused, labelled `reason`: `too_large` for a body over 64 KiB or of more than 100 reports, `not_a_report`, `content_type`, and `rate` past the route's limit of 10 reports a second with a burst of 100, for each server process.
@@ -1303,7 +1318,7 @@ A second server also costs connections: each server opens its own, under Postgre
 Each server opens connections up to the [pool limits](/legion/dispatch/reference/limits/) for requests,
 for the work it runs once across the servers (the one-shot boot repairs share one connection), the intakes' holds and the keyword fill's hold,
 for saving what people type in documents, for loading documents, for compacting documents,
-for the background fill of documents' display trees, for the health check, for publishing notifications,
+for the background fill of display trees, for the health check, for publishing notifications,
 for reading where the event log is safe to stream from (the event horizon), and for its entry in the list of running servers,
 which it renews at the [registry heartbeat interval](/legion/dispatch/reference/limits/).
 It also holds [listener connections](/legion/dispatch/reference/limits/) open while it runs.
