@@ -804,7 +804,8 @@ The key of a comment's window is made from `comment/` and the comment's id, whil
 Migration `20261223070000` rewrites the table under ACCESS EXCLUSIVE, which every vector write waits for.
 So where the fill has never run it empties the table first, and the fill then writes every vector; where the fill has begun, it keeps every row and rewrites it.
 
-Lock the rows of `embeddings` in the order of `kind` and `id` before a statement writes several of them, as `lockedInKeyOrder` in [`embedqueue/claim.go`](../embedqueue/claim.go) does.
+Lock the rows of `embeddings` in the order of `kind` and `id` before a statement writes several of them, as `lockVectors` in [`embedqueue/store.go`](../embedqueue/store.go) does.
+A writer of windows takes the owner's search upkeep slot before these rows, because the embedder does.
 Two transactions that lock the same rows in different orders can each hold a row that the other waits for, and PostgreSQL ends one of them.
 An insert of several rows takes their keys in the same order, because another insert of the same key waits for it.
 A statement that locks with `skip locked` waits for no row and needs no order.
