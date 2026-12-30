@@ -679,3 +679,17 @@ exports_files(
 all_files()
 
 workspace_sources(name = "tree")
+
+envoy_bun_test(
+    name = "control_stop_order",
+    size = "small",
+    srcs = ["src/host/command-delivery.test.ts"],
+    data = _TEST_DATA,
+    api = True,
+    bun_args = ["--timeout", "45000", "./src/host/command-delivery.test.ts", "-t", "'is saved after a start that is still on its way'"],
+    candidates = _TEST_SUPPORT,
+    env = {"LEGION_CONTROL": "stop-order"},
+    reads = _RUNTIME_READS,
+    script = None,
+    tmpdir_left_empty = True,
+)

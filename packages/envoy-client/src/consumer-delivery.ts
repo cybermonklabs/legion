@@ -15,6 +15,7 @@ import {
   isOwnSubject,
   type StoredMail,
 } from "./host/follows";
+import { InvalidRecordError } from "./host/records";
 import { decodeRelayFrame, type RelayFrame, RelayHeader, type RelayMessage } from "./relay-frame";
 import { rfc3339Millis } from "./rfc3339";
 import {
@@ -400,6 +401,11 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
 
   const failed = (entry: Entry, error: unknown) => {
     if (entry.settled) return;
+    if (error instanceof InvalidRecordError) {
+      log(`frame ${entry.frame.streamSeq} fits no record, so it ends here`, error);
+      settle(entry, "done");
+      return;
+    }
     addRefusal(entry, "busy");
     const trouble = troubled.get(entry.key) ?? { failures: 0, givenUp: false };
     troubled.set(entry.key, trouble);
