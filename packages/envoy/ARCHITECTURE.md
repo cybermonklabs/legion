@@ -331,8 +331,9 @@ The three share one module, which pins their dependency versions, and one image;
   The priorities read names none of them, so it reads the projection with its caller's rights (`TestThePriorityMembersKeepingFunctionsRunAsTheirOwner`).
 
 - A trigger function can run code supplied by the owner of the table to which it is bound, so a function that runs as its owner is not safe merely because it returns no data.
-  PostgreSQL checks `EXECUTE` when the trigger is bound, not when it fires; the migration that gives a function its owner's rights first revokes public execution on a fixed list of trigger functions from Dispatch's earlier migrations and refuses existing bindings on another owner's tables.
-  A trigger in a transaction that has not committed is outside that catalog check.
+  PostgreSQL checks `EXECUTE` when the trigger is bound, not when it fires.
+  So one migration revokes public execution on a fixed list of trigger functions from Dispatch's earlier migrations, and only after its commit a second one refuses existing bindings on another owner's tables and gives a function its owner's rights.
+  A trigger in a transaction that has not committed is in no catalog the migration can read, so the second one waits, through the runner's retries, for each open or prepared transaction that holds the lock of `CREATE TRIGGER`.
   A trigger function added after that list was derived should revoke public execution itself; one that runs as its owner must.
 
 - No index of `priority_members` covers `last_seq`, `last_event_at` or `last_event_at_seq`, in its keys, its included columns or its predicate (`TestNoIndexOfPriorityMembersCoversAColumnEachEventWrites`).

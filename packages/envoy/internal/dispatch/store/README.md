@@ -252,10 +252,18 @@ Where a migration replaces such a function, write `security definer` and the `se
 `create function` grants it, and a role that may execute the function can bind it to a table of its own.
 A trigger bound to a function that runs with the writer's rights stays when a later migration turns that function over to its owner.
 A trigger fires for a writer that may not execute its function.
-Before a migration turns an existing trigger function over to its owner, it refuses to run if a trigger on another owner's table, a temporary one included, runs a function of `public`, as [`20261229060000`](migrations/20261229060000_check_scope_trigger_owners.up.sql) does.
-Through such a trigger, the table's owner could run code with the rights of the function's owner.
-The catalog check cannot see a trigger made by a transaction that has not committed.
-That migration names the trigger functions of Dispatch's own migrations that `PUBLIC` could execute in the schema immediately before it.
+Turning an existing trigger function over to its owner takes two migrations, because the runner commits each file by itself:
+
+1. The first one only revokes `EXECUTE` on the function from `PUBLIC`.
+   From its commit on nobody makes a new binding.
+
+2. The second one refuses to run beside a binding that exists, and then says `security definer`, as [`20261229060001`](migrations/20261229060001_check_scope_trigger_owners.up.sql) does.
+   It first looks for each open or prepared transaction that holds a `SHARE ROW EXCLUSIVE` lock on a table, which `create trigger` takes, and raises `lock_not_available` if there is one, so the runner tries again within its budget.
+   In a second statement it looks for a trigger on another owner's table, a temporary one included, that runs a function of `public`.
+   Through such a trigger, the table's owner could run code with the rights of the function's owner.
+
+In one migration, a trigger that an open transaction has made is in no catalog that the migration can read, and it gets the owner's rights when that transaction commits.
+[`20261229060000`](migrations/20261229060000_trigger_functions_closed.up.sql) names the trigger functions of Dispatch's own migrations that `PUBLIC` could execute in the schema immediately before it, so a later migration that turns one of them over needs no first step and no look of its own.
 Its down file grants execution to the same list.
 The list does not cover a trigger function added afterward, including one from a migration that merges later with a lower version.
 
@@ -379,6 +387,9 @@ A rollback that runs the down file of `20261223070200` or `20261223070300` must 
 One is the file's own, or the next deploy skips that migration and the columns stay gone.
 The other is that of `20261228150500`, which grants the role the columns of both and can run again, or the role cannot read the columns that the deploy makes.
 
+A down file that drops a table also deletes the `schema_migrations` row of each later grant migration that names the table, as `20261220171500_issue_list_times.down.sql` does: the grants of such a migration can be repeated, and while its row stays, the next deploy makes the table unreadable to the role.
+Never delete the cutover's row: it revokes every grant of the role before it grants its own columns, so the later ones would be gone.
+
 Use a UTF8 database whose `lower()` and `upper()` fold ASCII letters as collation `"C"` does, so pull-request attribution agrees across its comparisons.
 
 Before dropping or retyping a table or column that `session_clause_visible` or `session_content_visible` reads, remove that dependency from the function and restore the function after a type change in the same migration.
@@ -398,6 +409,10 @@ The event append upserts the row itself, and the release pass `issue-last-event-
 None of the triggers that keep it covers an update of `events.issue_key`, and the delete trigger takes no lock of the issue, so a delete that races an append can leave the row below the newest event: no production statement may do either.
 Where an issue has no row yet, the insert trigger reads the events above the inserted id too, so that an insert of a lower explicit id never leaves the row below an existing event.
 It never reads the events by the issue, because an issue can have hundreds of thousands while an append holds its row, and it runs with `enable_seqscan` off, because the planner does not know the lowest id that it needs.
+
+Triggers on `issues` keep `issue_list_times`, and not the code that writes issues, because a process of an earlier release writes issues too during a rolling release.
+A write of `issues` that fires no trigger, under `session_replication_role = replica` or with the triggers of `issues` disabled, leaves the table behind, and a continued `/api/v2` issue list with a time window then answers by the old times.
+After such a write, run `envoy-dispatch refill-issue-list-times`: it holds off the writes of `issues` until it ends, and the lists answer throughout.
 
 `priority_members_recompute` must read the facts of an issue's ancestors by key: with the ancestors named by `in (select …)`, the planner on tables without statistics reads every `advances` fact of the database, and each write whose trigger calls the function pays for that at its commit.
 
