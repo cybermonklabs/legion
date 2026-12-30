@@ -125,7 +125,7 @@ export class MailboxMail {
     const duty = this.judge.pageDuty(question, answer);
     const keep = this.host.keeps(answer.mailbox_id === this.library.store);
     const page = this.library.page(demand, answer, keep, this.now);
-    if (page.isTaken) this.#follows();
+    if (page.isTaken) this.#follows(false, question.id);
     const taken = { copies: page.copies, gaps: page.gaps.map(gapName) };
     this.judge.page(question, answer, duty, page.isTaken ? taken : undefined, this.now);
     this.#follows();
@@ -235,8 +235,8 @@ export class MailboxMail {
   }
 
   protected moves(store: string, sentAt: number): boolean {
-    this.#names(store);
-    this.library.moves(store);
+    this.#names(store, sentAt);
+    this.library.moves(store, sentAt);
     this.#follows(sentAt <= this.#since);
     return this.ends();
   }
@@ -251,9 +251,9 @@ export class MailboxMail {
     this.judge.givesUp(question);
   }
 
-  #names(store: string): void {
+  #names(store: string, sentAt?: number): void {
     if (store !== this.library.store) this.#pause = 0;
-    this.judge.names(store);
+    this.judge.names(store, sentAt);
   }
 
   #putsOff(item: Item, what: Held): void {
@@ -286,7 +286,7 @@ export class MailboxMail {
       this.judge.refuses(id, seq);
   }
 
-  #follows(isByOldWord = false): void {
+  #follows(isByOldWord = false, read?: number): void {
     const { store } = this.library;
     if (store === this.judge.store) return;
     this.judge.drops([...this.host.drops(), ...this.host.endsRefusals()]);
@@ -294,6 +294,6 @@ export class MailboxMail {
     this.isGapDue = false;
     this.#pause = 0;
     this.#since = this.now;
-    this.judge.follow(store, isByOldWord);
+    this.judge.follow(store, isByOldWord, read);
   }
 }
