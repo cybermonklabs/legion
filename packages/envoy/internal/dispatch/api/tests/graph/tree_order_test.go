@@ -28,6 +28,11 @@ func newTreeOrderRig(t *testing.T) treeOrderRig {
 	return treeOrderRig{newNodeOperationsRig(t)}
 }
 
+func (r treeOrderRig) source() string {
+	r.t.Helper()
+	return strings.Replace(r.nodeOperationsRig.source(), "/message/", "/comment/", 1)
+}
+
 func (r treeOrderRig) placed(body map[string]any, under, after string) map[string]any {
 	if under != "" {
 		body["under"] = under

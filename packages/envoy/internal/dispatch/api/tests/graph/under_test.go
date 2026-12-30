@@ -175,13 +175,13 @@ func TestAnAskWrittenUnderANodeOfItsIssueStandsUnderItByOnePartOf(t *testing.T) 
 	t.Parallel()
 	f := newUnderFixture(t)
 	for _, target := range []struct {
-		name, under string
-		want        placedUnder
+		name, under, stands string
+		want                placedUnder
 	}{
-		{"the issue itself", "dispatch://" + f.issue, placedUnder{"issue", f.issue}},
-		{"an ask", f.askRef, placedUnder{"ask", f.ask}},
-		{"a comment", f.commentRef, placedUnder{"comment", f.comment}},
-		{"a message", f.messageRef, placedUnder{"message", f.message}},
+		{"the issue itself", "dispatch://" + f.issue, "dispatch://" + f.issue, placedUnder{"issue", f.issue}},
+		{"an ask", f.askRef, f.askRef, placedUnder{"ask", f.ask}},
+		{"a comment", f.commentRef, f.commentRef, placedUnder{"comment", f.comment}},
+		{"a comment by its message address", f.messageRef, "dispatch://" + f.issue + "/comment/" + f.message, placedUnder{"comment", f.message}},
 	} {
 		for _, version := range []string{"v1", "v2"} {
 			t.Run(target.name+" on "+version, func(t *testing.T) {
@@ -194,8 +194,8 @@ func TestAnAskWrittenUnderANodeOfItsIssueStandsUnderItByOnePartOf(t *testing.T) 
 					t.Fatalf("open the ask: status=%d body=%s", response.Code, response.Body.String())
 				}
 				written := apitest.DecodeBody[writtenUnder](t, response)
-				if written.Under == nil || *written.Under != target.under {
-					t.Errorf("the answer carries under %v, want %q: %s", written.Under, target.under, response.Body.String())
+				if written.Under == nil || *written.Under != target.stands {
+					t.Errorf("the answer carries under %v, want %q: %s", written.Under, target.stands, response.Body.String())
 				}
 				if placed := currentPartOf(t, f.database, "ask", written.ID); !slices.Equal(placed, []placedUnder{target.want}) {
 					t.Errorf("the ask's current part_of is %v, want exactly %v", placed, target.want)
@@ -203,8 +203,8 @@ func TestAnAskWrittenUnderANodeOfItsIssueStandsUnderItByOnePartOf(t *testing.T) 
 				if rows := partOfRows(t, f.database, "ask", written.ID); rows != 1 {
 					t.Errorf("the store holds %d part_of rows from the ask, want 1", rows)
 				}
-				if under, present := eventUnder(t, f.database, "ask.opened", written.ID); !present || under != target.under {
-					t.Errorf("ask.opened carries under %q (present %t), want %q", under, present, target.under)
+				if under, present := eventUnder(t, f.database, "ask.opened", written.ID); !present || under != target.stands {
+					t.Errorf("ask.opened carries under %q (present %t), want %q", under, present, target.stands)
 				}
 			})
 		}
@@ -251,6 +251,7 @@ func TestACommentUnderACommentOrAnAskIsTheReplyItWouldBeToday(t *testing.T) {
 		today       map[string]any
 	}{
 		{"a comment", f.commentRef, map[string]any{"reply_to": f.comment}},
+		{"a comment by its message address", f.messageRef, map[string]any{"reply_to": f.message}},
 		{"an ask", f.askRef, map[string]any{"ask_id": f.ask}},
 	} {
 		t.Run(target.name, func(t *testing.T) {
@@ -280,13 +281,6 @@ func TestACommentUnderACommentOrAnAskIsTheReplyItWouldBeToday(t *testing.T) {
 				t.Errorf("comment.created of a reply carries under %q", got)
 			}
 		})
-	}
-	refused := apitest.DispatchRequest(t, f.handler, http.MethodPost, "/api/v2/issues/"+f.issue+"/comments", map[string]any{
-		"body": "A reply.", "under": f.messageRef,
-	}, "alice")
-	if want := "POST /api/v2/issues/" + f.issue + "/messages and in_reply_to " + f.message; refused.Code != http.StatusBadRequest ||
-		!strings.Contains(refused.Body.String(), want) {
-		t.Errorf("a comment under a message: status=%d body=%s, want 400 naming the message's reply route, %q", refused.Code, refused.Body.String(), want)
 	}
 }
 

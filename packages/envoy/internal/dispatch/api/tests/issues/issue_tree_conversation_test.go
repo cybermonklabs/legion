@@ -1424,6 +1424,7 @@ func TestConversationSaysWhereEachPlacedAskAndCommentStands(t *testing.T) {
 	apitest.SeedExec(t, c.database, "take the ask from the issue", `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 		values ('ask', $1, 'part_of', 'issue', $2, statement_timestamp(), $3::jsonb, 0, false)`, ids["moved"], c.issue, cvAgent)
 	c.place(graphstore.KindAsk, ids["moved"], graphstore.KindComment, ids["c"])
+	c.place(graphstore.KindAsk, ids["a-m"], graphstore.KindComment, ids["m"])
 
 	address := func(kind, name string) string { return "dispatch://" + c.issue + "/" + kind + "/" + ids[name] }
 	type place struct{ parent, under string }
@@ -1431,7 +1432,7 @@ func TestConversationSaysWhereEachPlacedAskAndCommentStands(t *testing.T) {
 	want := map[string]place{
 		"c": issue, "c-reply": {parent: "c"}, "a-c": {"c", address("comment", "c")}, "moved": {"c", address("comment", "c")},
 		"a": issue, "a-a": {"a", address("ask", "a")},
-		"m": {}, "a-m": {"m", address("message", "m")}, "m-r": {parent: "m"},
+		"m": {}, "a-m": {"m", address("comment", "m")}, "m-r": {parent: "m"},
 		"c-r": {"m-r", "dispatch://requirement/" + ids["m-r"]}, "m-r-ch": {parent: "m-r"}, "a-ch": {"m-r-ch", "dispatch://check/" + ids["m-r-ch"]},
 		"private": issue, "a-p": {"private", address("comment", "private")}, "d": issue, "a-d": {"d", address("comment", "d")},
 	}
@@ -1673,6 +1674,8 @@ func TestConversationNamesWhatInformedARequirementWhereItsReaderSeesIt(t *testin
 		inform(name, true, 12+minute)
 	}
 	inform("dropped", false, 20)
+	c.write(nil, []graphstore.Tuple{{FromKind: "requirement", FromID: informed, Kind: "informed_by", ToKind: graphstore.KindComment,
+		ToID: ids[graphstore.KindMessage], At: cvAt(21), Who: cvAgentActor, SourceEvent: graphstore.NoEvent, Asserted: true}})
 	c.deletePost("comments", ids["deleted"], cvPerson)
 	addresses := func(names ...string) []string {
 		out := make([]string, len(names))
@@ -1680,7 +1683,7 @@ func TestConversationNamesWhatInformedARequirementWhereItsReaderSeesIt(t *testin
 			if kindOf(name) == graphstore.KindConstraint {
 				out[i] = "dispatch://constraint/" + ids[name]
 			} else {
-				out[i] = "dispatch://" + c.issue + "/" + kindOf(name) + "/" + ids[name]
+				out[i] = "dispatch://" + c.issue + "/" + graphstore.PostKind(kindOf(name)) + "/" + ids[name]
 			}
 		}
 		return out

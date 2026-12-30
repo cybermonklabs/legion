@@ -35,7 +35,7 @@ var nodeSnapshotSQL = `
 	                 where t.from_kind = key.kind and t.from_id = key.id and t.kind = '` + graphstore.AttributeText + `'
 	                   and t.to_kind = '` + graphstore.KindValue + `' and t.asserted
 	                 order by t.seq desc limit 1), ''),
-	       coalesce(place.to_kind, ''), coalesce(place.to_id, ''),
+	       coalesce(` + graphstore.PostKindSQL(`place.to_kind`) + `, ''), coalesce(place.to_id, ''),
 	       coalesce((select r.to_id from graph_tuples r
 	                 where r.from_kind = key.kind and r.from_id = key.id and r.kind = '` + graphstore.AttributePlace + `'
 	                   and r.to_kind = '` + graphstore.KindValue + `' and r.asserted
@@ -234,7 +234,7 @@ func underReference(issue, kind, id string) string {
 	switch kind {
 	case "":
 		return ""
-	case graphstore.KindAsk, graphstore.KindComment, graphstore.KindMessage:
+	case graphstore.KindAsk, graphstore.KindComment:
 		return "dispatch://" + issue + "/" + kind + "/" + id
 	case graphstore.KindIssue:
 		return "dispatch://" + id

@@ -251,7 +251,7 @@ var candidates = `
 	union all
 	select ` + graphstore.AddressKindSQL("n.kind", "n.id") + `,n.id,'4' || n.made_at::text || '/' || n.kind || '/' || n.id
 	from (` + graphstore.CurrentTupleRead(`t.from_kind,t.from_id`, `t.from_kind,t.from_id,t.asserted`,
-	`t.to_kind=any(array[p.kind,case p.kind when 'comment' then 'message' else p.kind end]) and t.to_id=p.id and t.kind='part_of' and t.to_kind<>'value'`) + `) edge
+	`t.to_kind=any(`+graphstore.PostKindsSQL("p.kind")+`) and t.to_id=p.id and t.kind='part_of' and t.to_kind<>'value'`) + `) edge
 	join graph_nodes n on n.kind=edge.from_kind and n.id=edge.from_id
 	where not ($7::timestamptz is not null and p.kind='issue')
 	  and edge.asserted and n.state<>'gone' and n.kind not in ('artifact','ask','block','comment','issue','message')

@@ -153,17 +153,6 @@ func (r nodeOperationsRig) storedNodes() (nodes, tuples int64) {
 	return nodes, tuples
 }
 
-func (r nodeOperationsRig) rank(node nodeOperationAnswer) string {
-	r.t.Helper()
-	var rank string
-	if err := r.database.Pool.QueryRow(context.Background(), `
-		select to_id from graph_tuples where from_kind = 'requirement' and from_id = $1 and kind = $2 order by seq desc limit 1
-	`, node.Address[len(node.Address)-36:], graphstore.AttributeRank).Scan(&rank); err != nil {
-		r.t.Fatalf("read the rank of %s: %v", node.Address, err)
-	}
-	return rank
-}
-
 func nodeOp(op string, node nodeOperationAnswer, extra ...any) map[string]any {
 	body := map[string]any{"op": op, "node": node.Address, "revision": node.Revision}
 	for index := 0; index+1 < len(extra); index += 2 {
@@ -1272,6 +1261,25 @@ func TestARequirementNamesWhatInformedItBesideItsSource(t *testing.T) {
 	requirement := apitest.DecodeBody[nodeOperationsAnswer](t, created("create", nodeOperationsAgent, agentComment, ask, agentComment)).Nodes[0]
 	if got, want := rig.informedBy(requirement), []string{informedItem(ask), informedItem(agentComment)}; !slices.Equal(got, want) {
 		t.Fatalf("the new requirement was informed by %v, want %v: an agent's comment and an open ask inform a requirement, though neither is a source", got, want)
+	}
+	agentPost := informedItem(agentComment)[len("comment/"):]
+	twice := apitest.DecodeBody[nodeOperationsAnswer](t, created("one post by both its addresses", nodeOperationsAgent, agentComment, "dispatch://"+rig.issue+"/message/"+agentPost)).Nodes[0]
+	if got := rig.informedBy(twice); !slices.Equal(got, []string{"comment/" + agentPost}) {
+		t.Fatalf("a post named by its comment and its message address informs the requirement as %v, want the comment alone", got)
+	}
+	twiceID := twice.Address[len(twice.Address)-36:]
+	apitest.SeedExec(t, rig.database, "the tuples an older build wrote", `
+		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+		select 'requirement', $1, 'informed_by', named.kind, $2, now(), '{"kind":"user","id":"alice"}', 0, named.kind = 'message'
+		from unnest(array['comment', 'message']) named(kind)`, twiceID, agentPost)
+	held := rig.write("read the node", nodeOperationsAgent, map[string]any{"op": "text", "node": twice.Address, "text": "Writes keep their order."})[0]
+	kept := rig.write("name the post the older build named", nodeOperationsAgent, nodeOp("set", held, "informed_by", []string{agentComment}))[0]
+	if got := rig.informedBy(kept); !slices.Equal(got, []string{"message/" + agentPost}) || kept.Revision != held.Revision {
+		t.Fatalf("naming the post an older build named leaves informed_by %v at revision %s (was %s), want it as it was", got, kept.Revision, held.Revision)
+	}
+	emptied := rig.write("clear the older build's informed_by", nodeOperationsAgent, nodeOp("set", kept, "informed_by", []string{}))[0]
+	if got := rig.informedBy(emptied); len(got) != 0 {
+		t.Fatalf("set [] leaves the older build's informed_by %v, want none", got)
 	}
 	replaced := rig.write("replace informed_by", nodeOperationsAgent, nodeOp("set", requirement, "informed_by", []string{ask}))[0]
 	if got := rig.informedBy(replaced); !slices.Equal(got, []string{informedItem(ask)}) {

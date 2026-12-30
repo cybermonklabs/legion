@@ -34,7 +34,6 @@ var parentPostSQL = map[string]string{
 	graphstore.KindAsk: `select exists (select from ` + askrows.Judged(askrows.ID, askrows.IssueKey) + ` p
 		where p.id = $1::uuid and p.issue_key = $5 and ` + postShownSQL + `)`,
 	graphstore.KindComment: `select exists (select from comments p where p.id = $1::uuid and p.issue_key = $5 and p.deleted_at is null and ` + postShownSQL + `)`,
-	graphstore.KindMessage: `select exists (select from messages p where p.id = $1::uuid and p.issue_key = $5 and p.deleted_at is null and ` + postShownSQL + `)`,
 }
 
 func postNodeOf(issue, address string) (nodeKey, bool) {
@@ -91,7 +90,7 @@ func (b *batch) movePost(ctx context.Context, op NodeOperation, key nodeKey) err
 			continue
 		}
 		root = false
-		if was.ToKind == parent.kind && was.ToID == parent.id {
+		if (nodeKey{kind: graphstore.PostKind(was.ToKind), id: was.ToID}) == parent {
 			stays = true
 			continue
 		}
@@ -156,13 +155,7 @@ func (b *batch) postParent(ctx context.Context, key nodeKey, under string) (node
 	if under == "dispatch://"+b.issue {
 		return nodeKey{kind: graphstore.KindIssue, id: b.issue}, nil
 	}
-	parent, ok := b.treeNode(under)
-	comment := key.kind == graphstore.KindComment
-	switch {
-	case ok && comment && parent.kind == graphstore.KindMessage:
-		return nodeKey{}, refuse(apicode.UnderInput,
-			"under names the message %s, and a comment cannot stand under a message: move the comment under the issue, an ask, a comment, a requirement or a check", under)
-	case ok && parent.kind != graphstore.KindConstraint:
+	if parent, ok := b.treeNode(under); ok && parent.kind != graphstore.KindConstraint {
 		shown, err := treeParentShown(ctx, b.tx, b.issue, parent)
 		if err != nil {
 			return nodeKey{}, err
@@ -171,14 +164,10 @@ func (b *batch) postParent(ctx context.Context, key nodeKey, under string) (node
 			return parent, nil
 		}
 	}
-	nodes := "an ask, a comment, a message, a requirement or a check"
-	if comment {
-		nodes = "an ask, a comment, a requirement or a check"
-	}
 	return nodeKey{}, refuse(apicode.UnderInput,
 		"under names no node %[1]s of %[2]s can stand under: give the issue itself, dispatch://%[2]s, or the dispatch:// address of "+
-			"%[3]s of %[2]s that every reader of %[2]s sees; a deleted comment or message does not count",
-		article(key.kind), b.issue, nodes)
+			"an ask, a comment, a requirement or a check of %[2]s that every reader of %[2]s sees; a deleted comment does not count",
+		article(key.kind), b.issue)
 }
 
 func treeParentShown(ctx context.Context, q store.Queryer, issue string, node nodeKey) (bool, error) {

@@ -36,7 +36,7 @@ func TestTheConversationWalkReadsTheTreeByIndexAndNotTheIssue(t *testing.T) {
 	budget := float64(conversationPostRowsPerNode * conversationTreeScale.listed)
 	check := func(tb testing.TB, mode string, plan json.RawMessage) {
 		tb.Helper()
-		for _, relation := range []string{"graph_tuples", "graph_nodes", "comments", "messages"} {
+		for _, relation := range []string{"graph_tuples", "graph_nodes", "comments"} {
 			if explaintest.SeqScansRelation(tb, plan, relation) {
 				tb.Errorf("under %s the walk scans all of %s:\n%s", mode, relation, explaintest.Outline(tb, plan))
 			}
@@ -59,7 +59,7 @@ func TestTheConversationWalkReadsTheTreeByIndexAndNotTheIssue(t *testing.T) {
 		}
 		var posts float64
 		for _, read := range explaintest.ScanReads(tb, plan) {
-			if read.Relation == "comments" || read.Relation == "messages" || read.Relation == "asks" {
+			if read.Relation == "comments" || read.Relation == "asks" {
 				posts += read.RowsRead
 			}
 		}

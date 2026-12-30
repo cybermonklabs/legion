@@ -103,7 +103,7 @@ func TestANodeWriteBatchAppendsOneNodeChangedEvent(t *testing.T) {
 		t.Fatalf("the agent's batch appended %d node.changed events, want 1", len(logged))
 	}
 	first := logged[0]
-	under := "dispatch://" + rig.issue + "/message/" + messageID
+	under := "dispatch://" + rig.issue + "/comment/" + messageID
 	if got, want := describeAll(first.payload.Nodes), []string{
 		"proposed requirement none->proposed under " + under,
 		"proposed requirement none->proposed under " + under,
@@ -408,7 +408,7 @@ func TestANodesActFollowsItsStatesItsContentAndItsWriter(t *testing.T) {
 	alicesAgent := model.Actor{Kind: "user", ID: "alice", Proven: true, Act: &model.ActorAct{Session: "ses_tree_writer02", SessionProven: true}}
 	alicesToken := model.Actor{Kind: "user", ID: "alice", Act: &model.ActorAct{TokenID: "tok_alice01"}}
 	alicesRun := model.Actor{Kind: "user", ID: "alice", Act: &model.ActorAct{Agent: "pi", Run: "run_alice01"}}
-	proposal := api.NodeSnapshotFieldsForTest{State: graphstore.StateProposed, Text: "Writes keep their order.", UnderKind: graphstore.KindMessage, UnderID: "m-1", Revision: "1", Author: agent}
+	proposal := api.NodeSnapshotFieldsForTest{State: graphstore.StateProposed, Text: "Writes keep their order.", UnderKind: graphstore.KindComment, UnderID: "m-1", Revision: "1", Author: agent}
 	agentsOfAlice := proposal
 	agentsOfAlice.Author = alicesAgent
 	alicesOwn := proposal

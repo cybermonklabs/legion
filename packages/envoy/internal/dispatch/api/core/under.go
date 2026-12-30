@@ -156,8 +156,6 @@ func commentUnderPlace(ctx context.Context, q store.Queryer, reader model.Actor,
 		return nil, err
 	case place == nil:
 		return nil, commentUnderRefused(issue)
-	case place.kind == graphstore.KindMessage:
-		return nil, commentUnderMessageRefused(issue, place.id)
 	case place.kind == graphstore.KindAsk || place.kind == graphstore.KindComment:
 		return nil, nil
 	}
@@ -182,7 +180,7 @@ func underTarget(address string, kinds []string) (kind, id, issue string, ok boo
 	case graphstore.KindIssue:
 		return target.Kind, target.ID, target.ID, targeted && address == "dispatch://"+target.ID
 	case graphstore.KindAsk, graphstore.KindComment, graphstore.KindMessage:
-		return target.Kind, target.ID, ref.IssueKey, targeted && address == "dispatch://"+ref.IssueKey+"/"+target.Kind+"/"+target.ID
+		return graphstore.PostKind(target.Kind), target.ID, ref.IssueKey, targeted && address == "dispatch://"+ref.IssueKey+"/"+target.Kind+"/"+target.ID
 	}
 	return "", "", "", false
 }
@@ -282,8 +280,8 @@ func underNodeNames(items []string, kinds []string) string {
 func askUnderRefused(issue string) error {
 	return Errorf(apicode.UnderInput,
 		"under names no node an ask of %[1]s can stand under: give the issue itself, dispatch://%[1]s, or the "+
-			"dispatch:// address of %[2]s of %[1]s that you can read; a deleted ask, comment or message does not count",
-		issue, underNodeNames([]string{"an ask", "a comment", "a message"}, underNodeKinds))
+			"dispatch:// address of %[2]s of %[1]s that you can read; a deleted ask or comment does not count",
+		issue, underNodeNames([]string{"an ask", "a comment"}, underNodeKinds))
 }
 
 func commentUnderRefused(issue string) error {
@@ -292,10 +290,4 @@ func commentUnderRefused(issue string) error {
 			"dispatch:// address of %[2]s of %[1]s that you can read; a deleted ask or comment does not count, and under "+
 			"an ask or a comment the comment is a reply to it",
 		issue, underNodeNames([]string{"an ask", "a comment"}, underNodeKinds))
-}
-
-func commentUnderMessageRefused(issue, message string) error {
-	return Errorf(apicode.UnderInput,
-		"under names a message of %[1]s, and a comment cannot stand under a message: reply to the message with "+
-			"POST /api/v2/issues/%[1]s/messages and in_reply_to %[2]s", issue, message)
 }
