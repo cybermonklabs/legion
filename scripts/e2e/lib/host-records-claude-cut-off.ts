@@ -20,7 +20,8 @@ const WITHDRAWAL_NOTE = "The person withdrew ";
 
 type End = "stop" | "escape" | "close" | "close-in-the-first-turn";
 
-function inConversation(raw: string, session: string, words: string): Json[] {
+/** The rows that hold `words` in the conversation that the session goes on with: its newest row, and each row before that. */
+export function inConversation(raw: string, session: string, words: string): Json[] {
   const rows = jsonl(raw).filter(({ uuid }) => typeof uuid === "string");
   const byId = new Map(rows.map((row) => [row.uuid as string, row]));
   const chain: Json[] = [];
@@ -39,6 +40,7 @@ function inConversation(raw: string, session: string, words: string): Json[] {
 
 const unspaced = (value: string): string => value.replaceAll(/\s/g, "");
 
+/** A turn whose request the model has, and has not answered with anything. */
 async function unansweredTurn({ model }: Scenarios, host: Host): Promise<string> {
   const words = tag("no-answer-yet");
   model.holdSilently(words);
@@ -137,6 +139,7 @@ async function cutOff(scenarios: Scenarios, dir: string, end: End): Promise<void
   }
 }
 
+/** A turn ends before the agent has answered anything, while a person's message and another agent's wait in it. */
 export async function cutOffTurns(scenarios: Scenarios, dir: string): Promise<void> {
   const inALaterTurn = (["stop", "escape", "close"] as const).map(
     (end) => () => cutOff(scenarios, dir, end)
