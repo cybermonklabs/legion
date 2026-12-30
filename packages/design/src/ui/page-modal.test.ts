@@ -83,6 +83,23 @@ test("a dialog that was open before the page's modal is not read, and neither is
   expect(read("details", "under", "beside", "inside")).toEqual(["inside"]);
 });
 
+test("nothing inside an editor is changed, whether the modal stands in it or beside it", () => {
+  document.body.innerHTML = `<header id="header"></header>
+    <div contenteditable="true" id="editor"><p id="words"></p>
+      <div contenteditable="false" id="block"><p aria-live="polite" id="note"></p><form id="decline"></form></div>
+    </div>
+    <form id="search"></form>`;
+  const editor = byId("editor");
+  const before = editor.innerHTML;
+  const close = holdPageModal(byId("search"));
+  expect(read("header", "editor", "note", "search")).toEqual(["search"]);
+  expect(editor.innerHTML).toBe(before);
+  close();
+  release.push(holdPageModal(byId("decline")));
+  expect(read("header", "words", "decline", "search")).toEqual(["words", "decline"]);
+  expect(editor.innerHTML).toBe(before);
+});
+
 test("a part that another dialog uncovers as it closes stays hidden behind the modal", async () => {
   document.body.innerHTML = PAGE;
   byId("header").setAttribute("aria-hidden", "true");

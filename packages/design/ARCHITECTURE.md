@@ -57,6 +57,8 @@ This package has no `AGENTS.md`.
   Escape closes the part that holds the focus, after a preview of something inside that part.
   The modal hands a letter to the page, so a page that listens for letters asks `innermostModal()` before it answers one.
   A part that stands above the modal (`--layer-notice`, `--layer-popup-in-modal`) belongs to it: it stands in an `aria-live` element that is there before the modal opens, so that a screen reader still reads it.
+  A modal that is an element of the page, not a popup, is held with `holdPageModal`, which hides the rest of the page from a screen reader.
+  Inside an editor it hides nothing, since an editor draws its content again when an attribute there changes.
 
 - `PaletteScope` names the palette of the controls it wraps, for a page with colours of its own, and a user's stylesheet gives that name its colours.
   It goes around the page's own controls, not around the page, since a part that the page shares with other pages keeps the theme's colours.
