@@ -131,7 +131,7 @@ func TestDirectSchemaRouteCensusAnswersAfterTwoInstallsAsWithNone(t *testing.T) 
 }
 
 //nolint:paralleltest // it installs a process-wide block schema.
-func TestDocumentStepRoutesAnswerAfterTwoInstallsAsWithNone(t *testing.T) {
+func TestDocumentStepRoutesAnswerAfterFourInstallsAsWithNone(t *testing.T) {
 	reached := map[string]bool{
 		"POST /api/v2/issues":                           false,
 		"POST /api/v2/issues/{key}/parent-approvals":    false,
@@ -148,14 +148,15 @@ func TestDocumentStepRoutesAnswerAfterTwoInstallsAsWithNone(t *testing.T) {
 			tour, request := step.SetupMethod(t, tour)
 			testserver.AwaitBackgroundWrites(t, tour.Served)
 			testserver.AwaitSettledDocuments(t, tour.Database)
-			checks := apitest.InstallAtDocumentCheck(t, tour.Docs, pmdoctest.CalloutKindCreatableSince(t, 1), pmdoctest.CalloutKindCreatableSince(t, 2))
+			first, second := pmdoctest.CalloutKindCreatableSince(t, 1), pmdoctest.CalloutKindCreatableSince(t, 2)
+			checks := apitest.InstallAtDocumentCheck(t, tour.Docs, first, second, first, second)
 			response := tour.Serve(tour.Request(t, route, request, ""))
 			tour.Docs.OnWriteSchemaCheckForTest(nil)
 			if response.Code != step.Status {
-				t.Fatalf("the write two installs overtook answered %d %s, want %d", response.Code, response.Body.String(), step.Status)
+				t.Fatalf("the write four installs overtook answered %d %s, want %d", response.Code, response.Body.String(), step.Status)
 			}
-			if got := checks.Load(); got < 3 {
-				t.Fatalf("the write's document steps made %d schema checks, want a third run after the second install", got)
+			if got := checks.Load(); got < 5 {
+				t.Fatalf("the write's document steps made %d schema checks, want one after the fourth install", got)
 			}
 			reached[step.Route()] = true
 		})
