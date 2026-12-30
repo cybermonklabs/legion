@@ -22,6 +22,7 @@ type eventCase struct {
 	envelope func(t *testing.T, guid string, number int) *contracts.Envelope
 	seed     func(t *testing.T, pool *store.Pool, number int)
 	write    *regexp.Regexp
+	part     eventPart
 	group    bool
 }
 
@@ -39,7 +40,7 @@ func eventCases() []eventCase {
 		if before != "" {
 			seed = seedEventPullRequest(before)
 		}
-		return eventCase{name: name, seed: seed, write: writesHead, envelope: func(t *testing.T, guid string, number int) *contracts.Envelope {
+		return eventCase{name: name, seed: seed, write: writesHead, part: partPullRequest, envelope: func(t *testing.T, guid string, number int) *contracts.Envelope {
 			t.Helper()
 			payload := withTestIDs(envelopePayload(t, body(fmt.Sprintf("HEAD-%d", number), number)), deliveryRepo, number)
 			payload["head_ref"] = eventBranch(number)
@@ -68,7 +69,7 @@ func eventCases() []eventCase {
 		}),
 		pull("pull request reopened", "closed", event(func(number int) prEvent { return reopened(eventHead(number), at(10)) })),
 		{
-			name: "push that deletes a branch", seed: seedEventPullRequest("open"), write: writesLostClose,
+			name: "push that deletes a branch", seed: seedEventPullRequest("open"), write: writesLostClose, part: partPush,
 			envelope: func(t *testing.T, guid string, number int) *contracts.Envelope {
 				t.Helper()
 				envelope := windowTestPushEnvelope(t, eventBranch(number), eventHead(number), strings.Repeat("0", 40), "")
@@ -77,7 +78,7 @@ func eventCases() []eventCase {
 			},
 		},
 		{
-			name: "settlement of a merged pull request", seed: seedEventPullRequest("merged"), write: writesMergedHeadCI,
+			name: "settlement of a merged pull request", seed: seedEventPullRequest("merged"), write: writesMergedHeadCI, part: partChecks,
 			envelope: func(t *testing.T, guid string, number int) *contracts.Envelope {
 				t.Helper()
 				envelope := mergeGroupEnvelope(t, guid, map[string]string{"repo": deliveryRepo})

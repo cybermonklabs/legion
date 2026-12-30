@@ -136,7 +136,7 @@ A GitHub authority event goes back without a limit, because acknowledging it wou
 To keep a part, the intake saves the event in `delivery_owed_envelopes` for the reconcile, or, for the merge window, a repair row for what the event names.
 An event that it cannot keep goes back without a limit, unless PostgreSQL refuses the values of that row (SQLSTATE class 22 or 23).
 Two failures are only logged: a write of `last_event_at`, which the next event makes again, and a read of a CI-results run, which its own repair makes again.
-[`envoy_dispatch_delivery_unapplied_total`](/dispatch/server/metrics/#github-events-that-were-not-applied) counts each part that is kept or given up.
+[`envoy_dispatch_delivery_unapplied_total`](/legion/dispatch/server/metrics/#github-events-that-were-not-applied) counts each part that is kept, given up or too old.
 
 After each take-over, the intake marks the check states of every issue with an open pull request, because a settlement can have been published while no durable existed.
 It takes events meanwhile, and a marking that fails runs again until it commits, the intake stops or the hold ends.
@@ -155,6 +155,8 @@ An unsubscribe does not wait for a callback that is still running, so the intake
 ## The delivery reconcile and the architecture import
 
 The delivery reconcile refreshes the pull request heads and prunes old records of applied GitHub deliveries before it reads the delivery settings, because a deployment without those settings also compares recorded results with the heads and records deliveries.
+It also does the work of the kept pushes and settlements before that read, because neither needs the settings.
+The rule of the intake says which failures give a kept event up; after any other, the event waits for a later pass, until it is 28 days old.
 The warning `dispatch delivery: a row names another repository that is no parent of it` needs no action when it has no `error`: another fork's pull request leaves such a row, and the reconcile leaves it where it is.
 With an `error`, the App could not read the row's repository, the one it names or the pull request: check the App's access to both.
 The reconcile checks such a row again only after a write changes it.

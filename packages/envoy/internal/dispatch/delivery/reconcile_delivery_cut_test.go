@@ -533,7 +533,9 @@ func TestAnExpiredOwedDeliveryLogsItsLastError(t *testing.T) {
 		t.Fatal(err)
 	}
 	var logs logtest.Buffer
-	if err := expireOwedDeliveries(ctx, pool, time.Now().Add(-BackfillWindow), slog.New(slog.NewTextHandler(&logs, nil))); err != nil {
+	reconcile := NewReconcile(pool, nil, events.NewBroker(), NewAttributor())
+	reconcile.log = slog.New(slog.NewTextHandler(&logs, nil))
+	if err := reconcile.expireOwedDeliveries(ctx, time.Now().Add(-BackfillWindow)); err != nil {
 		t.Fatal(err)
 	}
 	line := logs.Lines("owed envelope expired")

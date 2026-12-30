@@ -287,9 +287,11 @@ func (r *eventRig) requireGivenUp(t *testing.T, part eventPart, guid, subject st
 }
 
 // unapplied is each count of EventOutcomes that is not zero, by its part and its outcome.
-func (r *eventRig) unapplied() map[string]int64 {
+func (r *eventRig) unapplied() map[string]int64 { return r.outcomes.counts() }
+
+func (o *EventOutcomes) counts() map[string]int64 {
 	counts := map[string]int64{}
-	for _, sample := range r.outcomes.unapplied.Samples() {
+	for _, sample := range o.unapplied.Samples() {
 		if sample.Value != 0 {
 			counts[sample.Labels[0][1]+" "+sample.Labels[1][1]] = sample.Value
 		}

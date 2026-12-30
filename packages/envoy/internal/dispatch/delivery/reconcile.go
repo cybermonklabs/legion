@@ -57,6 +57,8 @@ type Reconcile struct {
 	PassDeadline      clock.Deadline
 	gitHubReads       githubreads.Recorder
 	mergedHeadRecords CIRecords
+	pushes            PushImports
+	outcomes          *EventOutcomes
 	clock             reconcileClock
 	parentReadEvery   time.Duration
 	buildCommit       string
@@ -76,10 +78,23 @@ func NewReconcile(pool *store.Pool, github *githubapp.Client, broker *events.Bro
 	return &Reconcile{pool: pool, github: github, events: broker, attributor: attributor, branches: &Branches{}, clock: clock.Real()}
 }
 
-// ReadMergedHeadCI supplies the listener's CI records for replaying saved merge deliveries.
+// ReadMergedHeadCI supplies the listener's CI records for replaying saved merges and settlements.
 // Without a reader, reconcile leaves those deliveries for a server that has one.
 func (r *Reconcile) ReadMergedHeadCI(records CIRecords) *Reconcile {
 	r.mergedHeadRecords = records
+	return r
+}
+
+// ImportPushes supplies the architecture importer for replaying a kept push.
+func (r *Reconcile) ImportPushes(p PushImports) *Reconcile {
+	r.pushes = p
+	return r
+}
+
+// CountOutcomes sets the counter of the kept events that a pass gives up or finds too old. It is the
+// intake's own, because a second one on the registry would print each series twice.
+func (r *Reconcile) CountOutcomes(o *EventOutcomes) *Reconcile {
+	r.outcomes = o
 	return r
 }
 
@@ -174,7 +189,7 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	if _, err := PruneAppliedDeliveries(ctx, r.pool, now.Add(-AppliedDeliveriesKept)); err != nil {
 		slog.Error("dispatch delivery: prune the applied deliveries", "error", err)
 	}
-	if err := expireOwedDeliveries(ctx, r.pool, now.Add(-BackfillWindow), slog.Default()); err != nil {
+	if err := r.expireOwedDeliveries(ctx, now.Add(-BackfillWindow)); err != nil {
 		slog.Error("dispatch delivery: expire owed deliveries", "error", err)
 	}
 	var closeErr error
@@ -186,7 +201,7 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	if _, err := cievents.DiscardSettledReceipts(ctx, r.pool, now.Add(contracts.GitHubCIReceiptTTL-AppliedDeliveriesKept)); err != nil {
 		slog.Error("dispatch delivery: discard the settled CI receipts", "error", err)
 	}
-	var replayErr error
+	_, replayErr := r.replayOwedDeliveries(ctx, nil, []string{"push", "checks"}, now, false, nil)
 	logEarlyFailures := func() {
 		for _, step := range [...]struct {
 			name string
@@ -206,7 +221,8 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	settings, err := GetSettings(ctx, r.pool)
 	if err != nil {
 		if errors.Is(err, ErrNoSettings) {
-			_, replayErr = r.replayOwedDeliveries(ctx, nil, now, false, nil)
+			_, pullErr := r.replayOwedDeliveries(ctx, nil, []string{"pr"}, now, false, nil)
+			replayErr = errors.Join(replayErr, pullErr)
 		}
 		logEarlyFailures()
 		if errors.Is(err, ErrNoSettings) {
@@ -216,7 +232,8 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 		slog.Error("dispatch delivery: read settings for reconcile", "error", err)
 		return
 	}
-	kept, replayErr := r.replayOwedDeliveries(ctx, &settings, now, false, nil)
+	kept, pullErr := r.replayOwedDeliveries(ctx, &settings, []string{"pr"}, now, false, nil)
+	replayErr = errors.Join(replayErr, pullErr)
 	owner, repo, err := refs.SplitGitHubRepo(settings.DeployRepo)
 	if err != nil {
 		replayErr = errors.Join(replayErr, r.oweAgain(ctx, kept...))
@@ -262,7 +279,7 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	} else if changed > 0 {
 		slog.Info("dispatch delivery: attributed stored pull requests", "changed", changed)
 	}
-	_, timelineErr := r.replayOwedDeliveries(ctx, &settings, now, true, kept)
+	_, timelineErr := r.replayOwedDeliveries(ctx, &settings, []string{"pr", "workflow"}, now, true, kept)
 	recordRead("replay owed deliveries", errors.Join(replayErr, timelineErr))
 	if _, err := RecordProductionDeploys(ctx, r.pool, r.events, settings); err != nil {
 		record("record production deploys", err)

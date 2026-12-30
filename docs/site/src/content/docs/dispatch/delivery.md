@@ -15,18 +15,17 @@ Dispatch has no page that shows this record. An old `/delivery` address opens th
 
 Dispatch records merges and deploy runs from GitHub webhook deliveries.
 The [redelivery sweep](/legion/dispatch/server/webhook-redelivery/) requests failed deliveries again while GitHub keeps them.
-For a replayable merge, reopen or deploy-run delivery whose facts cannot be stored, intake normally retries a bounded number of times before saving the envelope for the five-minute reconcile to retry by pull request or run ID.
+A delivery whose facts cannot be stored goes back to NATS, or is kept in the database, as [the rule of the GitHub intake](/legion/dispatch/server/background-loops/#the-github-intake) says.
+The five-minute reconcile does the work of each kept delivery: a pull request's event, a push, a settlement of a pull request's checks, or a deploy run.
+Only a deploy run and a merge's row of this record need the settings, so without settings the reconcile does the rest, and a kept deploy run waits.
+While the settings cannot be read, a kept pull request's event waits too, because a merge would otherwise lose its row.
 A merge of the deploy repository by a population author that has neither the `task` nor the `non-task` label is saved at once when only the label is missing.
-If its head row or merged-head CI operation also fails, intake normally hands it back first, then saves it once only the label is missing or its retry budget is spent.
-A replayable delivery error that reports a GitHub rate limit is saved at once, unless a failed merge-window write still requires a handback.
-When merge-window handbacks reach their cap, intake parks the window event and separately saves any joined replayable timeline, head-row or CI failure, using the live handling context even if the message deadline expired.
-A failed save is retried until twice the intake retry cap, except a data or integrity error stops retries at once.
-If intake cannot save the envelope within those limits, it logs an error and acknowledges the delivery without its facts.
+If its head row or the CI of its head cannot be stored either, the delivery goes back to NATS first.
 The reconcile retries an unlabeled merge until it has one of the labels, and stores it when the label is `non-task`.
 For failures other than GitHub rate limits, reconcile increases the delay between saved-delivery attempts, up to an hour.
 Rate-limited attempts wait twice the reconcile interval without increasing the failure count.
 A failed saved delivery does not mark the reconcile failed.
-Dispatch logs an error and stops retrying saved deliveries after 28 days.
+Dispatch gives a saved delivery up when an attempt shows that nothing can apply it, or when it is 28 days old, and [logs and counts](/legion/dispatch/server/metrics/#github-events-that-were-not-applied) each one.
 The reconcile does not search for merges or list deploy runs.
 With `DISPATCH_NATS_DISABLED=1`, Dispatch receives no deliveries, so it finds no new merges or deploy runs.
 Dispatch does not count a merge delivery superseded by a reopen with a later GitHub `updated_at`, even if the reopen arrives first.

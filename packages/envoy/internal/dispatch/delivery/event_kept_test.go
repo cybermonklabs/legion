@@ -11,7 +11,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -54,11 +53,7 @@ func startEventRig(t *testing.T) *eventRig {
 	fake.handle("GET /repos/acme/widgets/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
 		mustEncode(t, w, []any{})
 	})
-	records := windowLegacyRead(func() (cirecord.State, bool, error) {
-		return cirecord.State{Checks: map[string]cirecord.Check{"acme-unit": {
-			Name: "acme-unit", CheckRunID: 901, Status: "completed", Conclusion: "success", AppID: "15368",
-		}}}, true, nil
-	})
+	records := recordsOfOneSuccess()
 
 	rig := &eventRig{pool: pool, failing: &failingCalls{}, client: intakeTestClient(t), outcomes: NewEventOutcomes(metrics.New()), logs: captureIntakeLogs(t)}
 	tuning := tuningFor(t)
@@ -71,7 +66,8 @@ func startEventRig(t *testing.T) *eventRig {
 	intake.outcomes = rig.outcomes
 	startIntake(t, intake)
 	awaitBoundDurable(t, rig.client)
-	rig.reconcile = NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).ReadMergedHeadCI(records)
+	rig.reconcile = NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).
+		ReadMergedHeadCI(records).ImportPushes(branchPushes{pool}).CountOutcomes(rig.outcomes)
 	return rig
 }
 
@@ -145,7 +141,6 @@ func TestAnEventSurvivesEachDatabaseFailure(t *testing.T) {
 
 func TestAnEventWhoseWriteKeepsFailingIsKeptAndReplayed(t *testing.T) {
 	t.Parallel()
-	t.Skip("fails until the intake keeps each event")
 	for _, event := range eventCases() {
 		if event.group {
 			continue
@@ -173,6 +168,9 @@ func TestAnEventWhoseWriteKeepsFailingIsKeptAndReplayed(t *testing.T) {
 			if len(lines) != 1 {
 				t.Errorf("the lines that say the event is kept are %v, want one with its id and its error", lines)
 			}
+			if got, want := rig.unapplied(), map[string]int64{string(event.part) + " kept": 1}; !maps.Equal(got, want) {
+				t.Errorf("the counts of what was not applied are %v, want %v", got, want)
+			}
 
 			rig.failing.release()
 			rig.reconcile.runOnce(t.Context())
@@ -188,7 +186,6 @@ func TestAnEventWhoseWriteKeepsFailingIsKeptAndReplayed(t *testing.T) {
 
 func TestAHeadAndAWindowThatBothFailAreBothKept(t *testing.T) {
 	t.Parallel()
-	t.Skip("fails until the intake keeps each event")
 	rig := startEventRig(t)
 	rig.failing.failMatching(eventGUID(firstEventNumber), eitherOf(writesHead, writesWindowFacts))
 	rig.deliver(t, eventCases()[0], firstEventNumber)

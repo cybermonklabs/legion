@@ -109,6 +109,7 @@ const (
 	eventSavedLine      = "dispatch delivery: saved an envelope for reconcile"
 	windowParkedLine    = "dispatch delivery: parked a merge window event; the repair pass reads what it names"
 	eventGivenUpLine    = "dispatch delivery: gave up a part of a GitHub event"
+	eventTooOldLine     = "dispatch delivery: owed envelope expired with its work still owed"
 )
 
 // settle decides what becomes of the parts of one event that failed, and answers how its delivery
