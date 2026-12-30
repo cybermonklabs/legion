@@ -2119,13 +2119,7 @@ async function shutDisplay(root: Locator): Promise<void> {
   await expect(trigger).toHaveAttribute("aria-expanded", "false");
 }
 
-// SLOW(>=2s): eleven seeded rows worked through every field, sort, grouping, key and bulk action.
-// If this test fails because it is brittle, delete it.
-test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, bulk action, Blocked on you, Clear filters, key and stored choice it had @phone", async ({
-  page,
-}, testInfo) => {
-  test.setTimeout(120_000);
-  const phone = isPhoneProject(testInfo);
+async function openSeededDrawer(page: Page, phone: boolean) {
   if (!phone) await page.setViewportSize({ height: 900, width: 1440 });
   const copied = await recordClipboard(page);
   const { rows, at } = await test.step("Inbox drawer seed", async () => ({
@@ -2151,6 +2145,8 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
     return found;
   };
   const alices = idsOf((row) => row.assignee === "alice");
+  const bar = control(peek, CONTROL.selectionBar);
+  const search = peek.getByRole("searchbox", { name: "Search asks" });
 
   await holdReadMarks(page);
 
@@ -2190,6 +2186,30 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   await openFilterPanel(page, peek);
   await expect(chips.filter({ hasText: "Assignee: everyone" })).toHaveCount(1);
   await closeControlPanel(peek);
+  return {
+    at,
+    bar,
+    chips,
+    copied,
+    drawerTrigger,
+    idsOf,
+    lineChips,
+    listed,
+    peek,
+    rowOf,
+    rows,
+    search,
+    seeded,
+  };
+}
+
+// SLOW(>=2s): eleven seeded rows worked through every field, sort, grouping and key.
+// If this test fails because it is brittle, delete it.
+test("k-keep: the Inbox drawer keeps every field, sort, grouping, count and key it had @phone", async ({
+  page,
+}, testInfo) => {
+  const { at, bar, chips, copied, idsOf, listed, peek, rowOf, rows, search, seeded } =
+    await openSeededDrawer(page, isPhoneProject(testInfo));
 
   for (const [field, value, chip, matches] of [
     ["type", /^Question,/, "Type: Question", (row: ViewRow) => row.type === "question"],
@@ -2265,7 +2285,6 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   await page.mouse.move(0, 0);
   await expect(page.getByRole("tooltip")).toHaveCount(0);
   const order = sortedIds(rows, "newest", at);
-  const search = peek.getByRole("searchbox", { name: "Search asks" });
   await page.keyboard.press("f");
   await expect(search, "the f key").toBeFocused();
   await page.keyboard.press("Escape");
@@ -2302,7 +2321,6 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   await page.keyboard.press("1");
   await expect(decision.locator("[data-ask-option]").first(), "the 1 key").toBeChecked();
 
-  const bar = control(peek, CONTROL.selectionBar);
   await ask.focus();
   await page.keyboard.press("x");
   await expect(bar, "the x key").toContainText("1 selected");
@@ -2326,6 +2344,18 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   await page.keyboard.press("Escape");
   await expect(compose).toHaveCount(0);
   await expect(peek).toBeVisible();
+});
+
+// SLOW(>=2s): eleven seeded rows worked through every bulk action, view and stored choice.
+// If this test fails because it is brittle, delete it.
+test("k-keep: the Inbox drawer keeps every view, bulk action, Blocked on you, Clear filters and stored choice it had, and its e and o keys @phone", async ({
+  page,
+}, testInfo) => {
+  const { bar, drawerTrigger, lineChips, listed, peek, rowOf, search, seeded } =
+    await openSeededDrawer(page, isPhoneProject(testInfo));
+  await displayChoice(await openDisplayMenu(page, "View", peek), "Group by", "none").click();
+  await displayChoice(await openDisplayMenu(page, "View", peek), "Sort by", "newest").click();
+  await shutDisplay(peek);
 
   const more = controlRow(peek).getByRole("button", { exact: true, name: "More" });
   const markAll = page
