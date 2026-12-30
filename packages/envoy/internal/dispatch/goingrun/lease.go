@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/modelrun"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -297,6 +298,8 @@ func lockLease(ctx context.Context, tx pgx.Tx, id, token string) error {
 // WithLeasedPlan saves a proposal and publishes its event in the same transaction.
 // keep runs under the lease lock and returns the inserted plan number, or zero on replay.
 // confirm rechecks the caller's grant after any blocking append and before commit.
+// The run's first plan logs a bar-plan record after the commit: the time from the run's start to
+// the frame that shows the plan.
 func WithLeasedPlan(ctx context.Context, pool *store.Pool, id, token string, keep func(pgx.Tx) (int, error), confirm func(pgx.Tx) error) error {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -313,6 +316,7 @@ func WithLeasedPlan(ctx context.Context, pool *store.Pool, id, token string, kee
 	if err := lockLease(ctx, tx, id, token); err != nil {
 		return err
 	}
+	var record *modelrun.Record
 	if plan != 0 {
 		var data []byte
 		if err := tx.QueryRow(ctx, `
@@ -320,8 +324,14 @@ func WithLeasedPlan(ctx context.Context, pool *store.Pool, id, token string, kee
 			where run_id = $1::uuid and plan = $2`, id, plan).Scan(&data); err != nil {
 			return err
 		}
-		if _, err := appendFrames(ctx, tx, id, []Frame{{Name: framePlan, Data: data}}); err != nil {
+		sequence, err := appendFrames(ctx, tx, id, []Frame{{Name: framePlan, Data: data}})
+		if err != nil {
 			return err
+		}
+		if plan == 1 {
+			if record, err = firstPlanRecord(ctx, tx, id, sequence); err != nil {
+				return err
+			}
 		}
 	}
 	if err := lockLease(ctx, tx, id, token); err != nil {
@@ -333,7 +343,27 @@ func WithLeasedPlan(ctx context.Context, pool *store.Pool, id, token string, kee
 	if err := lockLease(ctx, tx, id, token); err != nil {
 		return err
 	}
-	return tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	if record != nil {
+		logRecord(ctx, *record)
+	}
+	return nil
+}
+
+func firstPlanRecord(ctx context.Context, tx pgx.Tx, id string, sequence int64) (*modelrun.Record, error) {
+	record := modelrun.Record{Aid: "bar-plan", Run: id, Outcome: "waiting"}
+	var planned time.Time
+	if err := tx.QueryRow(ctx, `
+		select r.created_at, e.created_at from going_runs r
+		join going_run_events e on e.run_id = r.id and e.sequence = $2
+		where r.id = $1::uuid`, id, sequence).Scan(&record.Started, &planned); err != nil {
+		return nil, err
+	}
+	record.FirstText = planned.Sub(record.Started)
+	record.Whole = record.FirstText
+	return &record, nil
 }
 
 // NewStep is a worker's persisted model or tool step and the frames it produced. Whole, when

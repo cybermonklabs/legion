@@ -41,6 +41,7 @@ export interface RunLocal {
   readonly busy: RunBusy | undefined;
   readonly id: string | undefined;
   readonly note: string | undefined;
+  readonly painted: boolean;
   readonly replaced: boolean;
   readonly reply: string | undefined;
   readonly steps: readonly string[];
@@ -56,6 +57,7 @@ function freshLocal(id: string | undefined): RunLocal {
     busy: undefined,
     id,
     note: undefined,
+    painted: false,
     replaced: false,
     reply: undefined,
     steps: [],
@@ -218,6 +220,8 @@ export interface Run extends Phase {
   readonly local: RunLocal;
   readonly lost: boolean;
   readonly notKept: readonly NotKept[];
+  /** Says that words of the answer were painted, so that words taken back after it were seen. */
+  readonly notePainted: () => void;
   readonly patch: (change: (current: RunLocal) => Partial<RunLocal>) => void;
   readonly plan: ChangePlan | undefined;
   readonly readable: boolean;
@@ -304,11 +308,7 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
           case "replace":
             update((current) => ({
               answer: undefined,
-              replaced:
-                current.replaced ||
-                current.streamed !== "" ||
-                current.answer !== undefined ||
-                current.reply !== undefined,
+              replaced: current.replaced || current.painted,
               reply: undefined,
               streamed: "",
             }));
@@ -521,6 +521,12 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
     local,
     lost,
     notKept: fits ? choices.notKept : NOTHING_LOST,
+    notePainted: () => {
+      if (id === undefined) return;
+      setLocal((current) =>
+        current.id !== id || current.painted ? current : { ...current, painted: true }
+      );
+    },
     patch: (change) => {
       if (id !== undefined) patchOf(id, change);
     },

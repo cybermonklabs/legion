@@ -419,48 +419,56 @@ func TestAParkedPlanCountsWhatItsTurnSpent(t *testing.T) {
 	}
 }
 
-func TestARunsFirstParkedPlanLogsOneBarPlanRecord(t *testing.T) {
+func TestARunsFirstPlanLogsOneBarPlanRecord(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
 	for _, tc := range []struct {
-		name  string
-		plans string
-		want  bool
+		name    string
+		earlier string
+		want    bool
 	}{
-		{"first plan", "($1, 1, 'waiting', 1, 's', 'v', '{}')", true},
-		{"a later plan", "($1, 1, 'rejected', 1, 's', 'v', '{}'), ($1, 2, 'waiting', 2, 's', 'v', '{}')", false},
+		{"first plan", "", true},
+		{"a later plan", "($1, 1, 'rejected', 1, 's', 'v', '{}')", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var records bytes.Buffer
 			ctx := WithRecordLogger(t.Context(), slog.New(slog.NewJSONHandler(&records, nil)), "3482759d")
-			run := createTestRun(t, pool, strings.ReplaceAll(tc.name, " ", "-"))
-			claimed := claimTestRun(t, pool, "planner", run.ID)
-			execTest(t, pool, `insert into going_plans (run_id, plan, state, step, summary, version, proposal) values `+tc.plans, run.ID)
+			name := strings.ReplaceAll(tc.name, " ", "-")
+			run := createTestRun(t, pool, name)
+			claimed := claimTestRun(t, pool, "planner-"+name, run.ID)
+			if tc.earlier != "" {
+				execTest(t, pool, `insert into going_plans (run_id, plan, state, step, summary, version, proposal) values `+tc.earlier, run.ID)
+			}
 			execTest(t, pool, `update going_runs set created_at = now() - interval '5 seconds' where id = $1`, run.ID)
-			execTest(t, pool, `insert into going_run_events (run_id, sequence, name, data, created_at)
-				select id, 1, 'plan', '{}', created_at + interval '3 seconds' from going_runs where id = $1`, run.ID)
-			if err := ParkPlan(ctx, pool, run.ID, claimed.LeaseToken, Used{Tokens: 340}); err != nil {
+			keep := func(tx pgx.Tx) (int, error) {
+				var plan int
+				err := tx.QueryRow(ctx, `insert into going_plans (run_id, plan, state, step, summary, version, proposal)
+					select $1::uuid, coalesce(max(plan), 0) + 1, 'waiting', 2, 's', 'v', '{}' from going_plans where run_id = $1::uuid
+					returning plan`, run.ID).Scan(&plan)
+				return plan, err
+			}
+			if err := WithLeasedPlan(ctx, pool, run.ID, claimed.LeaseToken, keep, func(pgx.Tx) error { return nil }); err != nil {
 				t.Fatal(err)
 			}
-			lines := strings.Split(strings.TrimSpace(records.String()), "\n")
 			if !tc.want {
 				if records.Len() != 0 {
 					t.Fatalf("a later plan logged a record: %s", &records)
 				}
 				return
 			}
+			lines := strings.Split(strings.TrimSpace(records.String()), "\n")
 			var fields map[string]any
 			if len(lines) != 1 || json.Unmarshal([]byte(lines[0]), &fields) != nil {
 				t.Fatalf("want one structured record, got %s", &records)
 			}
-			for key, want := range map[string]any{"aid": "bar-plan", "run": run.ID, "build": "3482759d", "outcome": "waiting",
-				"first_text_ms": float64(3000), "output_tokens": float64(340)} {
+			for key, want := range map[string]any{"aid": "bar-plan", "run": run.ID, "build": "3482759d", "outcome": "waiting"} {
 				if got := fields[key]; got != want {
 					t.Errorf("%s = %v, want %v", key, got, want)
 				}
 			}
-			if whole, _ := fields["whole_ms"].(float64); whole < 5000 {
-				t.Errorf("whole_ms = %v, want at least the 5,000 ms from the run's start to its park", whole)
+			first, _ := fields["first_text_ms"].(float64)
+			if first < 5000 || first > 60000 || fields["whole_ms"] != first {
+				t.Errorf("first_text_ms = %v and whole_ms = %v, want both the time from the run's start, 5 s ago, to its plan frame", first, fields["whole_ms"])
 			}
 		})
 	}

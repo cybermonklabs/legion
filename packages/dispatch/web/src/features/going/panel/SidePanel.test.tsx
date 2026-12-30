@@ -2,11 +2,14 @@ import { afterEach, beforeAll, beforeEach, expect, jest, spyOn, test } from "bun
 import { act, screen, within } from "@testing-library/react";
 
 import { realClock } from "../../../__tests__/fake-clock";
+import { ApiError } from "../../../api/client";
 import * as rum from "../../../lib/rum";
 import { TIMING_MARK } from "../../../lib/timing-contract";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { changePlan, planRow } from "../plan-card/plan-fixture";
+import type { ChangeRun } from "../plan-card/run-api";
 import {
+  ASKER,
   answered,
   flush,
   give,
@@ -17,7 +20,7 @@ import {
   runsStarted,
   type Shell,
 } from "./panel-fixture";
-import { askInPanel, panelState } from "./panel-store";
+import { askInPanel, closePanel, keepAtSide, panelState } from "./panel-store";
 
 const CONTEXT = {
   block: "",
@@ -44,7 +47,7 @@ afterEach(() => {
 
 async function askAtTheSide(words = ASKED): Promise<void> {
   await flush();
-  act(() => askInPanel({ context: CONTEXT, line: "ask", words }));
+  act(() => askInPanel({ context: CONTEXT, line: "ask", pressedAt: 0, words }));
   await flush();
 }
 
@@ -60,25 +63,50 @@ test("a question given to the panel runs once as an Ask and shows the conversati
   }
 });
 
-test("an Ask the bar gives the panel sends one bar-run action, timed from the press", async () => {
+function watchTiming() {
   const clock = { now: 1_000 };
   const now = spyOn(performance, "now").mockImplementation(() => clock.now);
   const mark = spyOn(rum, "rumMark").mockImplementation(() => {});
-  const marks = () =>
-    mark.mock.calls.filter(([name]) => name === TIMING_MARK.modelAid).map(([, context]) => context);
+  return {
+    clock,
+    marks: () =>
+      mark.mock.calls
+        .filter(([name]) => name === TIMING_MARK.modelAid)
+        .map(([, context]) => context),
+    restore: () => {
+      now.mockRestore();
+      mark.mockRestore();
+    },
+  };
+}
+
+async function askedAt(pressedAt: number): Promise<void> {
+  await flush();
+  act(() => askInPanel({ context: CONTEXT, line: "ask", pressedAt, words: ASKED }));
+  await flush();
+}
+
+function ended(shell: Shell, run: string, change: Partial<ChangeRun>): void {
+  shell.runs.set(run, {
+    ...(shell.runs.get(run) as ChangeRun),
+    finished_at: "2026-12-28T20:00:10Z",
+    ...change,
+  });
+}
+
+test("an Ask the bar gives the panel sends one bar-run action, timed from the press", async () => {
+  const watch = watchTiming();
   const shell = openShell();
   try {
-    await flush();
-    act(() => askInPanel({ context: CONTEXT, line: "ask", pressedAt: 1_000, words: ASKED }));
-    await flush();
-    clock.now = 1_400;
+    await askedAt(1_000);
+    watch.clock.now = 1_400;
     await give(shell, "run-1", "call", { label: "Read DEMO-1" });
-    clock.now = 2_100;
+    watch.clock.now = 2_100;
     await give(shell, "run-1", "text", { text: "Two are open." });
-    expect(marks()).toEqual([]);
-    clock.now = 3_000;
+    expect(watch.marks()).toEqual([]);
+    watch.clock.now = 3_000;
     await answered(shell, "run-1", "Two are open.");
-    expect(marks()).toEqual([
+    expect(watch.marks()).toEqual([
       {
         aid: "bar-run",
         first_step_ms: 400,
@@ -89,8 +117,173 @@ test("an Ask the bar gives the panel sends one bar-run action, timed from the pr
     ]);
   } finally {
     shell.restore();
-    now.mockRestore();
-    mark.mockRestore();
+    watch.restore();
+  }
+});
+
+test("blank words the stream sends first are not an Ask's first word", async () => {
+  const watch = watchTiming();
+  const shell = openShell();
+  try {
+    await askedAt(1_000);
+    watch.clock.now = 1_500;
+    await give(shell, "run-1", "text", { text: "\n\n" });
+    watch.clock.now = 2_100;
+    await give(shell, "run-1", "text", { text: "Two are open." });
+    watch.clock.now = 3_000;
+    await answered(shell, "run-1", "Two are open.");
+    expect(watch.marks()).toEqual([
+      { aid: "bar-run", first_word_ms: 1_100, outcome: "shown", whole_ms: 2_000 },
+    ]);
+  } finally {
+    shell.restore();
+    watch.restore();
+  }
+});
+
+test("an Ask whose run reads done before its answer arrives sends nothing until the answer shows", async () => {
+  const watch = watchTiming();
+  const shell = openShell();
+  try {
+    await askedAt(1_000);
+    watch.clock.now = 1_500;
+    await give(shell, "run-1", "call", { label: "Read DEMO-1" });
+    ended(shell, "run-1", { state: "done" });
+    await give(shell, "run-1", "row", {});
+    expect(watch.marks()).toEqual([]);
+    watch.clock.now = 2_500;
+    await give(shell, "run-1", "reply", { text: "Two are open." });
+    expect(watch.marks()).toEqual([
+      {
+        aid: "bar-run",
+        first_step_ms: 500,
+        first_word_ms: 1_500,
+        outcome: "shown",
+        whole_ms: 1_500,
+      },
+    ]);
+  } finally {
+    shell.restore();
+    watch.restore();
+  }
+});
+
+test("an Ask's first word is timed when the panel shows it, not when it arrives", async () => {
+  const watch = watchTiming();
+  const shell = openShell();
+  try {
+    await askedAt(1_000);
+    watch.clock.now = 2_000;
+    await give(shell, "run-1", "reply", { text: "Two are open." });
+    expect(watch.marks()).toEqual([]);
+    watch.clock.now = 3_000;
+    ended(shell, "run-1", { state: "done" });
+    await give(shell, "run-1", "end", { reason: "", state: "done" });
+    expect(watch.marks()).toEqual([
+      { aid: "bar-run", first_word_ms: 2_000, outcome: "shown", whole_ms: 2_000 },
+    ]);
+  } finally {
+    shell.restore();
+    watch.restore();
+  }
+});
+
+test("an Ask that fails in the panel sends one bar-run action, failed", async () => {
+  const watch = watchTiming();
+  const shell = openShell();
+  try {
+    await askedAt(1_000);
+    ended(shell, "run-1", { state: "failed", stop_reason: "CALL_FAILED" });
+    await give(shell, "run-1", "end", { reason: "CALL_FAILED", state: "failed" });
+    expect(watch.marks()).toEqual([{ aid: "bar-run", outcome: "failed" }]);
+  } finally {
+    shell.restore();
+    watch.restore();
+  }
+});
+
+test("an Ask whose panel closes before its run starts ends abandoned, and its run opened again times nothing", async () => {
+  const watch = watchTiming();
+  const shell = openShell();
+  let release = () => {};
+  shell.startHold.current = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  try {
+    await askedAt(1_000);
+    act(() => closePanel());
+    await flush();
+    act(() => release());
+    await flush();
+    expect(watch.marks()).toEqual([{ aid: "bar-run", outcome: "abandoned" }]);
+    act(() =>
+      keepAtSide({
+        context: CONTEXT,
+        draft: "",
+        id: "run-1",
+        login: ASKER,
+        turns: [ASKED],
+        typed: ASKED,
+      })
+    );
+    await flush();
+    watch.clock.now = 9_000;
+    await answered(shell, "run-1", "Two are open.");
+    expect(within(panel()).getByTestId("plan-run").textContent).toContain("Two are open.");
+    expect(watch.marks()).toEqual([{ aid: "bar-run", outcome: "abandoned" }]);
+  } finally {
+    shell.restore();
+    watch.restore();
+  }
+});
+
+test("an Ask the panel cannot start sends bar-run failed, and Try again is timed from its own press", async () => {
+  const watch = watchTiming();
+  const shell = openShell();
+  const away = Promise.reject(
+    new ApiError(503, { code: "UNAVAILABLE", error: "the database is away" })
+  );
+  away.catch(() => {});
+  shell.startHold.current = away;
+  try {
+    await askedAt(1_000);
+    expect(watch.marks()).toEqual([{ aid: "bar-run", outcome: "failed" }]);
+    shell.startHold.current = undefined;
+    watch.clock.now = 4_000;
+    await shell.user.click(within(panel()).getByRole("button", { name: "Try again" }));
+    await flush();
+    watch.clock.now = 5_000;
+    await answered(shell, "run-1", "Two are open.");
+    expect(watch.marks()).toEqual([
+      { aid: "bar-run", outcome: "failed" },
+      { aid: "bar-run", first_word_ms: 1_000, outcome: "shown", whole_ms: 1_000 },
+    ]);
+  } finally {
+    shell.restore();
+    watch.restore();
+  }
+});
+
+test("an Ask the panel started but never showed ends abandoned when the panel closes", async () => {
+  const watch = watchTiming();
+  const shell = openShell();
+  try {
+    await askedAt(1_000);
+    watch.clock.now = 2_000;
+    await answered(shell, "run-1", "Two are open.");
+    act(() =>
+      askInPanel({ context: CONTEXT, line: "ask", pressedAt: 2_500, words: "what is late" })
+    );
+    await flush();
+    act(() => closePanel());
+    await flush();
+    expect(watch.marks()).toEqual([
+      { aid: "bar-run", first_word_ms: 1_000, outcome: "shown", whole_ms: 1_000 },
+      { aid: "bar-run", outcome: "abandoned" },
+    ]);
+  } finally {
+    shell.restore();
+    watch.restore();
   }
 });
 

@@ -60,6 +60,7 @@ import {
   rowView,
   type ValueChange,
 } from "./plan-rows";
+import { usePaintedWords } from "./RunTiming";
 import type { ChangePlan, ChangeRun, PlanRow, UndoAnswer } from "./run-api";
 import { forgetRun } from "./run-store";
 import { phaseOf, useRunRead } from "./useRun";
@@ -96,6 +97,7 @@ export interface RunModel {
   readonly noteAction: RunAction | undefined;
   readonly lost: boolean;
   readonly note: string | undefined;
+  readonly notePainted?: () => void;
   readonly phase: RunPhase;
   readonly plan: ChangePlan | undefined;
   readonly readable: boolean;
@@ -1005,17 +1007,19 @@ export function RunHead({
 const REPLACED_WORDS = "Dispatch replaced the first answer.";
 
 function RunWords({
+  final,
   model,
   replaced,
   words,
 }: {
+  readonly final: boolean;
   readonly model: RunModel;
   readonly replaced: boolean;
   readonly words: string;
 }): ReactNode {
   return (
     <>
-      <RunText model={model} words={words} />
+      <RunText final={final} model={model} words={words} />
       {replaced ? (
         <p className={`text-xs ${textSecondaryOnSurface}`} data-plan-replaced="">
           {REPLACED_WORDS}
@@ -1026,12 +1030,19 @@ function RunWords({
 }
 
 function RunText({
+  final,
   model,
   words,
 }: {
+  readonly final: boolean;
   readonly model: RunModel;
   readonly words: string;
 }): ReactNode {
+  const painted = usePaintedWords();
+  const onRendered = () => {
+    if (words.trim() !== "") model.notePainted?.();
+    painted?.(words, final);
+  };
   return (
     <div className="flex min-w-0 items-start gap-2" data-plan-answer="">
       <span className="inline-flex h-5 shrink-0 items-center">
@@ -1042,6 +1053,7 @@ function RunText({
           chips
           knownIssueKeys={model.items}
           markdown={words}
+          onRendered={onRendered}
           referenceText={model.items.join(" ")}
           softBreaks="line"
           surface="agent-turn-text"
@@ -1087,7 +1099,7 @@ export function RunView({
         </p>
       ) : null}
       {first === undefined || first === "" ? null : (
-        <RunWords model={model} replaced={replaced} words={first} />
+        <RunWords final={false} model={model} replaced={replaced} words={first} />
       )}
       {plan === undefined ||
       phase === "working" ||
@@ -1097,6 +1109,7 @@ export function RunView({
       )}
       {phase === "question" && model.reply !== undefined ? (
         <RunWords
+          final
           model={model}
           replaced={replaced && (first === undefined || first === "")}
           words={model.reply}

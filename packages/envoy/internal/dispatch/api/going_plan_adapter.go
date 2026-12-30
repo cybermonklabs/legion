@@ -27,7 +27,7 @@ func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequ
 		plan *goingplan.Plan
 	)
 	defer store.ReportDeadline(ctx, a.s.log(), goingCallTime, "the plan of a command run")
-	err := goingrun.WithLeasedPlan(ctx, a.s.deps.Store.Pool, request.Run, request.LeaseToken, func(tx pgx.Tx) (int, error) {
+	err := goingrun.WithLeasedPlan(a.storeContext(ctx), a.s.deps.Store.Pool, request.Run, request.LeaseToken, func(tx pgx.Tx) (int, error) {
 		if err := store.AllowIdle(ctx, tx, goingCallTime); err != nil {
 			return 0, err
 		}

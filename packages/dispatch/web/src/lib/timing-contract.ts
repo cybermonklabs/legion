@@ -131,7 +131,7 @@ type ModelAidTiming = { instructions?: boolean } & (
     }
   | {
       aid: ModelAid;
-      outcome: "failed" | "abandoned" | "stopped" | "replaced";
+      outcome: "failed" | "abandoned" | "stopped" | "replaced" | "answered";
       first_word_ms?: never;
       whole_ms?: never;
     }

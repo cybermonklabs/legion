@@ -570,7 +570,7 @@ func (a *AgentListener) end(ctx context.Context, req agentwire.EndRequest) (agen
 	}
 	defer a.leases.drop(req.Run, req.LeaseToken)
 	if req.State == agentwire.StateWaiting {
-		err := goingrun.ParkPlan(a.storeContext(ctx), a.s.deps.Store.Pool, req.Run, req.LeaseToken, goingrun.Used{Calls: req.Used.Calls,
+		err := goingrun.ParkPlan(ctx, a.s.deps.Store.Pool, req.Run, req.LeaseToken, goingrun.Used{Calls: req.Used.Calls,
 			WorkingMS: req.Used.WorkingMS, Tokens: req.Used.Tokens, ModelMS: req.Used.ModelMS, PaceMS: req.Used.PaceMS, ToolMS: req.Used.ToolMS})
 		return agentwire.EndAnswer{}, goingWorkerError(agentwire.CallEnd, req.Run, err)
 	}

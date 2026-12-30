@@ -24,7 +24,7 @@ import {
   textMutedOnSurface,
 } from "../../../theme/shell-classes";
 import { useFollowInPlace } from "../../refs/useFollowInPlace";
-import { notePress } from "../plan-card/RunTiming";
+import { dropTiming, type PressTiming, passTiming, pressTiming } from "../plan-card/RunTiming";
 import { startChangeRun } from "../plan-card/run-api";
 import { type KeptRun, keepRun } from "../plan-card/run-store";
 import { usePlanBar } from "../plan-card/usePlanBar";
@@ -122,7 +122,9 @@ function PanelBody({
       return;
     }
     if (login === undefined) return;
-    const ask = (key: string) => {
+    let open = true;
+    let passed: string | undefined;
+    const ask = (key: string, press: PressTiming) => {
       startChangeRun(
         {
           context: taking.context,
@@ -134,7 +136,10 @@ function PanelBody({
         login
       ).then(
         (made) => {
-          if (taking.pressedAt !== undefined) notePress(made.id, taking.pressedAt);
+          if (open) {
+            passTiming(made.id, press);
+            passed = made.id;
+          } else press.end("abandoned");
           const kept: KeptRun = {
             context: taking.context,
             draft: "",
@@ -147,16 +152,21 @@ function PanelBody({
           setWanted(made.id);
         },
         (error: unknown) => {
+          press.end("failed");
           setFailed(errorWords(error, START_FAILED));
           setRetry(() => () => {
             setFailed(undefined);
             setRetry(undefined);
-            ask(newSendKey());
+            ask(newSendKey(), pressTiming(taking.line, performance.now()));
           });
         }
       );
     };
-    ask(newSendKey());
+    ask(newSendKey(), pressTiming(taking.line, taking.pressedAt));
+    return () => {
+      open = false;
+      if (passed !== undefined) dropTiming(passed);
+    };
   }, [login, taking]);
 
   useEffect(() => {

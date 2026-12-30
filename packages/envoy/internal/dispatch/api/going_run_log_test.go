@@ -35,7 +35,7 @@ func TestTheBarsOwnReadsAreLoggedAsThePersonTheyAreMadeFor(t *testing.T) {
 	}
 }
 
-func TestAChangeParkedForReviewLogsOneBarPlanRecord(t *testing.T) {
+func TestAChangesFirstPlanLogsOneBarPlanRecord(t *testing.T) {
 	t.Parallel()
 	logged, logger := serverLog()
 	w := newHeaderCommandWitnessWithOptions(t, testServerOptions{logger: logger, buildCommit: "3482759d"})
@@ -43,9 +43,9 @@ func TestAChangeParkedForReviewLogsOneBarPlanRecord(t *testing.T) {
 	id, _ := w.parkProposal(t, "Rename the dock timetable", e4Rename(t, issue, "Published timetable"))
 	got := awaitRunRecord(t, logged, id)
 	if got["aid"] != "bar-plan" || got["outcome"] != "waiting" || got["build"] != "3482759d" {
-		t.Fatalf("the parked run's record is %v, want one bar-plan record, waiting, on build 3482759d", got)
+		t.Fatalf("the run's record is %v, want one bar-plan record, waiting, on build 3482759d", got)
 	}
 	if records := runRecords(t, logged, "bar-plan"); len(records) != 1 {
-		t.Fatalf("the parked run logged %d bar-plan records, want 1: %v", len(records), records)
+		t.Fatalf("the run logged %d bar-plan records, want 1: %v", len(records), records)
 	}
 }

@@ -38,6 +38,8 @@ export interface Shell {
   readonly restore: () => void;
   readonly runs: Map<string, ChangeRun>;
   readonly sent: Sent[];
+  /** While set, a start of a run answers only once this settles, and fails if it rejects. */
+  readonly startHold: { current: Promise<void> | undefined };
   readonly streams: readonly HeldStream[];
   readonly user: UserEvent;
 }
@@ -88,17 +90,21 @@ export function openShell({
 } = {}): Shell {
   const runs = new Map<string, ChangeRun>();
   const sent: Sent[] = [];
+  const startHold: { current: Promise<void> | undefined } = { current: undefined };
   const answer = (method: string, path: string, body: unknown): unknown => {
     if (method === "POST" && path === "/api/v2/going-runs") {
-      const id = `run-${runs.size + 1}`;
-      const made = changeRun({
-        id,
-        issues: ["DEMO-7", "DEMO-10"],
-        line: "ask",
-        words: wordsOf(body),
-      });
-      runs.set(id, made);
-      return made;
+      const make = () => {
+        const id = `run-${runs.size + 1}`;
+        const made = changeRun({
+          id,
+          issues: ["DEMO-7", "DEMO-10"],
+          line: "ask",
+          words: wordsOf(body),
+        });
+        runs.set(id, made);
+        return made;
+      };
+      return startHold.current === undefined ? make() : startHold.current.then(make);
     }
     const stopped = /^\/api\/v2\/going-runs\/([^/]+)\/state$/u.exec(path)?.[1];
     const run = stopped === undefined ? undefined : runs.get(stopped);
@@ -177,6 +183,7 @@ export function openShell({
     },
     runs,
     sent,
+    startHold,
     streams: held.reads,
     user: userOnFakeClock(),
   };

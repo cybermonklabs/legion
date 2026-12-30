@@ -27,7 +27,7 @@ import {
 } from "./PlanCard";
 import type { Choices, NotKept } from "./plan-review";
 import { partsText, planCount, rowView } from "./plan-rows";
-import { notePress, RunTiming } from "./RunTiming";
+import { type PressTiming, passTiming, pressTiming, RunTiming, takeTiming } from "./RunTiming";
 import {
   type ChangePlan,
   type RunContext,
@@ -109,6 +109,7 @@ interface Ticket {
   readonly continues: string | undefined;
   readonly key: string;
   readonly line: RunLine;
+  readonly press: PressTiming | undefined;
   readonly typed: string;
   readonly words: string;
 }
@@ -139,6 +140,7 @@ interface Start {
   readonly lostEarlier?: boolean;
   readonly lostPlan?: boolean;
   readonly line: RunLine;
+  readonly press?: PressTiming;
   readonly turns: readonly string[];
   readonly typed: string;
   readonly words: string;
@@ -266,6 +268,7 @@ export function restingModel(
     readable: live.readable,
     reject: live.reject,
     answer: local.answer,
+    notePainted: live.notePainted,
     replaced: local.replaced,
     reply: local.reply,
     spoken: local.undo === undefined ? "" : statusOf(live.phase, plan, local, undefined),
@@ -385,12 +388,12 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     line,
     lostEarlier = false,
     lostPlan = false,
+    press = pressTiming(line, performance.now()),
     turns,
     typed,
     words,
   }: Start) => {
-    const pressedAt = performance.now();
-    const ticket: Ticket = { cancelled: false, continues, key, line, typed, words };
+    const ticket: Ticket = { cancelled: false, continues, key, line, press, typed, words };
     const nothingCarried = (held: string | undefined) => held === undefined && turns.length > 1;
     setShown({
       choices,
@@ -435,7 +438,6 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     asked.then(
       (made) => {
         if (ticket.cancelled) return;
-        notePress(made.id, pressedAt);
         if (choices !== undefined) keepChoices(made.id, choices);
         if (input.login !== undefined) {
           keepRun({
@@ -460,6 +462,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
             line,
             lostEarlier: turns.length > 1 || earlier.length > 0,
             lostPlan,
+            press,
             turns: [words],
             typed,
             words,
@@ -484,8 +487,10 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     const keep = undoOpen;
     const was = phase;
     const { earlier, ticket } = shown;
+    const press = request.press ?? pressTiming(request.line, performance.now());
     void live.endBeforeNext().then((done: boolean) => {
       if (!done) {
+        press.end("failed");
         onRefused();
         return;
       }
@@ -494,6 +499,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
         ...request,
         earlier: keep && ending !== undefined ? [...earlier, ending] : earlier,
         lostPlan: was === "review",
+        press,
         typed: ticket.typed,
       });
     });
@@ -573,6 +579,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
         continues: undefined,
         key: newSendKey(),
         line: "do",
+        press: takeTiming(kept.id),
         typed: kept.typed,
         words: "",
       },
@@ -806,6 +813,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     readable: live.readable,
     reject,
     answer: local.answer,
+    notePainted: live.notePainted,
     replaced: local.replaced,
     reply: local.reply,
     status: statusOf(shownPhase, plan, local, shownFailure?.text, notKept, live.changed.size > 0),
@@ -845,6 +853,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
               turns,
               typed: ticket.typed,
             };
+            if (ticket.press !== undefined) passTiming(id, ticket.press);
             setShown(undefined);
             setDraft("");
             return { ...given, draft, turns };
@@ -858,12 +867,11 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
         ? () => (id === undefined ? stopBeforeItStarts() : live.stop())
         : undefined,
     view: (
-      <>
-        <RunTiming id={id} key={id ?? ticket.key} line={ticket.line} model={model} />
+      <RunTiming model={model} press={ticket.press}>
         <RunView model={model} viewRef={viewRef}>
           {earlier.length === 0 ? undefined : earlier}
         </RunView>
-      </>
+      </RunTiming>
     ),
   };
 }

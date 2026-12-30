@@ -285,6 +285,26 @@ export async function give(bar: Bar, run: string, name: string, data: unknown): 
   await flush();
 }
 
+/** Gives frames in one read of the stream, as a server's flush can carry them. */
+export async function giveTogether(
+  bar: Bar,
+  run: string,
+  frames: readonly (readonly [string, unknown])[]
+): Promise<void> {
+  const stream = bar.streams
+    .filter((one) => one.path === `/api/v2/going-runs/${run}/events`)
+    .at(-1);
+  if (stream === undefined) throw new Error(`no stream reads ${run}`);
+  const text = frames
+    .map(([name, data]) => {
+      eventId += 1;
+      return `id: ${eventId}\nevent: ${name}\ndata: ${JSON.stringify(data)}\n\n`;
+    })
+    .join("");
+  await act(async () => stream.give(text));
+  await flush();
+}
+
 export async function typeWords(bar: Bar, words: string): Promise<void> {
   await bar.user.click(box());
   await bar.user.paste(words);

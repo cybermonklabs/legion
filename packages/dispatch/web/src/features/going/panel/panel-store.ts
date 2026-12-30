@@ -10,7 +10,7 @@ export interface PanelAsk {
   readonly key: string;
   readonly kind: "ask";
   readonly line: RunLine;
-  readonly pressedAt?: number;
+  readonly pressedAt: number;
   readonly words: string;
 }
 
@@ -61,7 +61,7 @@ export function askInPanel({
 }: {
   readonly context: RunContext;
   readonly line: RunLine;
-  readonly pressedAt?: number;
+  readonly pressedAt: number;
   readonly words: string;
 }): void {
   told({
