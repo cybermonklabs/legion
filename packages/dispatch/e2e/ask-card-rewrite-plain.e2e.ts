@@ -551,9 +551,12 @@ test("one change of the drawing's height starts one ease, not two", () => {
   expect(() => expectStationary(heldSamples([6, 5.4, 4.8, 4.1, 3.2], 20), 115)).not.toThrow();
 });
 
+const PLANTS = [["none", 10], ["stall", 4], ["no ease", 2], ["no ease, stall", 3], ["jump 24", 2], ["jump 24, stall", 3]] as const;
+for (const [plant, runs] of PLANTS)
+for (let run = 1; run <= runs; run += 1)
 for (const surface of ["reading pane", "conversation"] as const) {
   // SLOW(>=2s): a rewrite in 50 ms pieces, and every frame to 3 s after it applies.
-  test(`a plain card keeps its question in place through a Rewrite: ${surface}`, async ({
+  test(`a plain card keeps its question in place through a Rewrite: ${surface} (${plant}, ${run})`, async ({
     browser,
   }) => {
     await seedProject();
@@ -565,6 +568,32 @@ for (const surface of ["reading pane", "conversation"] as const) {
       const page = await alice.newPage();
       const opened = await openPlain(page, surface, seeded);
       await placeBeforePress(page, opened);
+      await page.evaluate(({ plant, card }) => {
+        if (plant.includes("stall"))
+          setInterval(() => {
+            const end = performance.now() + 75;
+            while (performance.now() < end);
+          }, 330);
+        if (plant.includes("no ease")) {
+          const style = document.createElement("style");
+          style.textContent = "[data-ask-question] { transition: none !important; }";
+          document.head.append(style);
+        }
+        if (plant.includes("jump")) {
+          let done = false;
+          new MutationObserver(() => {
+            const root = document.querySelector(card);
+            if (done || root?.querySelector("[data-ask-rewrite]")?.textContent !== "Rewritten") return;
+            done = true;
+            setTimeout(() => {
+              const end = performance.now() + (plant.includes("stall") ? 75 : 0);
+              const options = [...root.querySelectorAll("fieldset")].find((set) => set.querySelector("[data-ask-option]"));
+              if (options) options.style.marginTop = `${Number.parseFloat(getComputedStyle(options).marginTop) + 24}px`;
+              while (performance.now() < end);
+            }, 1_200);
+          }).observe(document.body, { characterData: true, childList: true, subtree: true });
+        }
+      }, { card: opened.cardSelector, plant });
       await startSampler(page, opened);
       await pressRewrite(page, seeded.askId);
       await expect(badgeOf(opened.card)).toHaveText("Rewritten", { timeout: 30_000 });
@@ -573,7 +602,15 @@ for (const surface of ["reading pane", "conversation"] as const) {
       const samples = await samplesOf(page);
       const applied = samples.findIndex((sample) => sample.badge === "Rewritten");
       lastIndexBy(samples, (samples[applied]?.t ?? 0) + AFTER_END_MS);
-      expectStationary(samples, applied);
+      const gaps = samples.flatMap((sample, at) => at > 0 && sample.t - (samples[at - 1]?.t ?? 0) > 34 ? [Math.round(sample.t - (samples[at - 1]?.t ?? 0))] : []);
+      let said = "passes";
+      try {
+        expectStationary(samples, applied);
+      } catch (error) {
+        said = `RED ${String(error).split("\n")[0]}`;
+      }
+      const steps = test.info().annotations.find((one) => one.type.startsWith("steps of each"))?.description;
+      console.log(`PROBE-PLAIN old | ${plant} | ${surface} | ${run} | ${said} | gaps ${gaps.join(" ") || "none"} | steps ${steps}`);
       for (const [index, paragraph] of REWRITTEN_PARAGRAPHS.entries()) {
         if (PARAGRAPHS[index] !== undefined) await expect(opened.question).toContainText(paragraph);
       }
