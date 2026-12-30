@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "listenerwire",
     srcs = [
+        "client.go",
         "delivery_ready_generated.go",
         "envelope_generated.go",
         "expects_reply.go",
@@ -25,6 +26,7 @@ go_test(
     name = "listenerwire_test",
     size = "small",
     srcs = [
+        "client_test.go",
         "delivery_ready_test.go",
         "envelope_blank_fields_test.go",
         "envelope_send_test.go",
