@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -156,7 +157,7 @@ const acceptedAsUserTurn = "user_turn"
 
 var MessageDeliveryAcceptances = []string{acceptedAsUserTurn}
 
-const acceptFresh = `created_at >= now() - interval '1 minute'`
+const acceptFresh = `created_at >= now() - interval '` + contracts.DeliveryAcceptWindowInterval + `'`
 
 const acceptByAuthor = `coalesce(
 	lower(requested_by ->> 'id') = (select lower(author ->> 'id') from messages where id = $1),
@@ -394,7 +395,7 @@ func (s *server) acceptDeliveryLocked(w http.ResponseWriter, r *http.Request, ac
 				return
 			}
 			proofCtx, cancel := s.Clock().WithTimeout(ctx, DirectSendReceiptWait)
-			at, eventID, err := reader.DirectSendReceivedAt(proofCtx, actor.ID, message.ID, number, claim.Key, receipt.token)
+			at, eventID, err := reader.DirectSendReceivedAt(proofCtx, actor.ID, message.ID, number, claim.Logical, receipt.token)
 			cancel()
 			if err != nil || at.IsZero() || eventID == "" {
 				stale()
@@ -464,6 +465,7 @@ type pendingMessageDelivery struct {
 	urgency       *string
 	connectedOnly bool
 	frame         []byte
+	project       string
 	message       model.Message
 }
 
@@ -607,6 +609,11 @@ func finishPendingMessageDelivery(
 	if err != nil {
 		return fmt.Errorf("encode target delivery frame: %w", err)
 	}
+	if message.IssueKey != nil {
+		if pending.project, _, err = core.IssueProject(ctx, tx, *message.IssueKey); err != nil {
+			return fmt.Errorf("read the project of the message's issue %s: %w", *message.IssueKey, err)
+		}
+	}
 	pending.frame, pending.message = frame, message
 	return tx.Commit(ctx)
 }
@@ -691,7 +698,7 @@ func (s *server) planMessageReply(
 ) (messageReplyPlan, error) {
 	plan := messageReplyPlan{body: body}
 	if inReplyToBlock != nil {
-		repair, block, err := s.PlanReplyBlock(ctx, tx, who, refs.ItemMessage, message.ID, *inReplyToBlock, "in_reply_to_block", apicode.InvalidMessage, quote, occurrence)
+		repair, block, err := s.PlanReplyBlock(ctx, tx, who, core.AnsweredMessage(message.ID), *inReplyToBlock, "in_reply_to_block", apicode.InvalidMessage, quote, occurrence)
 		if err != nil {
 			plan.refusal, err = deferredRefusal(err)
 			return plan, err

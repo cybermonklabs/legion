@@ -24,6 +24,7 @@ import {
   everyBlockText,
   paragraphs,
 } from "./progressive-build-fixture";
+import { installWindowResizeObserver } from "./window-resize-observer";
 
 describe("the host's own node views", () => {
   test("are installed before the first batch, and built a batch at a time with it", async () => {
@@ -80,6 +81,37 @@ describe("the host's own node views", () => {
         ).toBeGreaterThan(0);
       } finally {
         await handle.destroy();
+      }
+    });
+  });
+
+  test("tear the editor down when they fail to install", async () => {
+    const update = await theDocumentAsAnUpdate();
+    await withDomWindow(async (window) => {
+      const sizes = installWindowResizeObserver();
+      try {
+        const failure = new Error("the host has no node views");
+        const built = Promise.withResolvers<{ controls: Element[]; view: EditorView }>();
+        const { building, root } = startTheBuild(window, update, {
+          beforeBuild: (view) => {
+            const controls = [...root.querySelectorAll("button")].filter(sizes.watched);
+            built.resolve({ controls, view });
+            throw failure;
+          },
+        });
+
+        await expect(building).rejects.toBe(failure);
+        const { controls, view } = await built.promise;
+        expect(controls.map((control) => control.getAttribute("aria-label"))).toEqual([
+          "Edit table",
+          "Insert",
+        ]);
+        expect(view.isDestroyed).toBe(true);
+        expect(controls.filter(sizes.watched)).toEqual([]);
+        expect(root.childElementCount).toBe(0);
+        expect(root.style.display).toBe("");
+      } finally {
+        sizes.restore();
       }
     });
   });

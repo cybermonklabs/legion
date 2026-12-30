@@ -116,13 +116,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 		return
 	}
 	actor := caller.Actor
-	var pool Queryer
-	if s.Deps.Store != nil {
-		pool = s.Deps.Store.Pool
-	}
-	create, err := s.readIssueCreate(r.Context(), pool, caller, input, outage != nil, func(field string, values ...string) {
-		apiform.WarnLoneCR(r.Context(), field, values...)
-	})
+	create, err := s.readIssueCreate(r.Context(), s.Database(), caller, input, outage != nil, apiform.LoneCRWarner(r.Context()))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -554,7 +548,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 		return
 	}
 	var orders []*model.Event
-	if err := s.queueRankOrderChanges(r.Context(), tx, ledger, actor, rankOrdersBefore, &orders); err != nil {
+	if err := s.QueueRankOrderChanges(r.Context(), tx, ledger, actor, rankOrdersBefore, &orders); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -594,7 +588,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 			return
 		}
 	}
-	if err := ledger.CommitReading(r.Context(), s.goingIssueCommit(r.Context(), "create", model.Issue{}, key, http.StatusCreated)); err != nil {
+	if err := ledger.CommitReading(r.Context(), s.GoingIssueCommit(r.Context(), "create", model.Issue{}, key, http.StatusCreated)); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}

@@ -148,6 +148,13 @@ func (s *server) readCommentThread(ctx context.Context, who model.Actor, id stri
 		return err
 	})
 	queueCommentThreadReplies(&first, id, &comments)
+	var blockRead *queuedItemBlocks
+	if opts.includeBlocks {
+		var err error
+		if blockRead, err = s.queueItemBlocks(ctx, &first, who, refs.ItemComment, id); err != nil {
+			return core.CommentRead{}, nil, err
+		}
+	}
 	var applySides func()
 	var applyCut func() map[string]bool
 	reply := asof.ElementsOf("/replies")
@@ -169,22 +176,24 @@ func (s *server) readCommentThread(ctx context.Context, who model.Actor, id stri
 		return send(&second).Close()
 	}
 	pool := s.Deps.Store.Pool
-	var blocks *displaymodel.ItemBlocks
 	var err error
 	if opts.includeBlocks {
 		err = pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-			if err := stages(func(b *pgx.Batch) pgx.BatchResults { return pool.SendTxBatchInOneTrip(ctx, tx, b) }); err != nil {
-				return err
-			}
-			read, err := s.itemBlocks(ctx, tx, who, refs.ItemComment, id)
-			blocks = &read
-			return err
+			return stages(func(b *pgx.Batch) pgx.BatchResults { return pool.SendTxBatchInOneTrip(ctx, tx, b) })
 		})
 	} else {
 		err = stages(func(b *pgx.Batch) pgx.BatchResults { return pool.SendBatchInOneTrip(ctx, b) })
 	}
 	if err != nil {
 		return core.CommentRead{}, nil, err
+	}
+	var blocks *displaymodel.ItemBlocks
+	if blockRead != nil {
+		read, err := blockRead.answer()
+		if err != nil {
+			return core.CommentRead{}, nil, err
+		}
+		blocks = &read
 	}
 	applySides()
 	undatedBlocks := applyCut()

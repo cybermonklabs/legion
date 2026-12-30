@@ -50,6 +50,7 @@ It needs git 2.43 or later, and jj on `PATH` for a jj workspace.
 A `go_decl_extract` carry also needs `go` on `PATH`: it reads the installed standard-library export data to resolve a possible `unresolved-member` refusal.
 A `module_merge` also needs `go` on `PATH`, with support for the folded modules' Go versions and the `go mod edit -tool` and `-ignore` flags.
 A map with `bazel_format: true` also needs `bazel`, buildozer and buildifier on `PATH` ("Bazel files after a move", below).
+A map with `biome_format: true` also needs `biome` on `PATH` ("TypeScript and JSON files after a move", below).
 A carry or a move that reads TypeScript or JavaScript files needs Bun on `PATH`.
 
 ## The map
@@ -99,12 +100,12 @@ The carry's existing non-Go text rewrite follows each old label throughout `BUIL
 List every library, binary and test whose name follows a changed last path element.
 
 For each moved package whose last path element changed, the carry then compares the kinds and names of its Go rules with those that Gazelle writes in a fresh file.
-It refuses the map as `bad-move-map` where they differ, which shows a name that `bazel_renames` lacks or gets wrong.
+It refuses the map as `bad-move-map` where they differ, for example because a `bazel_renames` entry is missing or wrong, or because the package carries a Go rule that a fresh Gazelle run does not write; the two lists alone do not show which cause applies.
 
 ### Formatting left pending by a patch conflict
 
-The clean base and each clean patched head receive `bazel_format`.
-If a patch conflicts on the carried head, the carry keeps the conflict stages and clean hunks, skips native formatting on that head and reports `FORMATTING PENDING`, with the map ID.
+The clean base and each clean patched head receive `bazel_format` and `biome_format`.
+If a patch conflicts on the carried head, the carry keeps the conflict stages and clean hunks, skips formatting on that head and reports `FORMATTING PENDING`, with the map ID.
 
 Before committing that conflict recovery:
 
@@ -125,6 +126,8 @@ Before committing that conflict recovery:
    Resolve any remaining reference to a name in `bazel_renames` before those checks.
    Stage the results and finish the git merge commit, or describe the resolved jj merge and run `jj new`.
 
+4. If the map sets `biome_format`, run `biome format --write` on the TypeScript, JavaScript, JSON, JSONC and CSS files the map changed, then stage the results.
+
 ### Test bazel_format
 
 The five `TestBazelFormat` tests and `TestRegistryComposedMap` use complete fixtures from the pinned public preparation commit `e1d913cca477f8dc94e99aa99fec09691b0d4e78` (#6877), not a copy of a few Gazelle directives.
@@ -143,6 +146,41 @@ go -C tools test ./moves/... -run 'TestBazelFormat|TestRegistryComposedMap' -tim
 Run this on the permitted native build route, never in an issue pod.
 Without `bazel`, buildozer, buildifier or the fixture source, the native tests skip with the missing prerequisite and this setup path.
 A verification run must supply all of them and have no FAIL or SKIP.
+
+### TypeScript and JSON files after a move
+
+`biome_format: true` runs `biome format --write` on every changed TypeScript, JavaScript, JSON, JSONC and CSS file of the transformed tree.
+The checkout must include a `biome.json` configuration at its root.
+Biome must be on `PATH`.
+The worker image installs the pinned `@biomejs/biome` from the root `package.json` as `biome` on `PATH`.
+A missing `biome` is a `no-biome-tool` refusal that names it.
+
+The formatter checks out the transformed tree in a scratch directory and runs Biome on the changed files.
+Only files whose extension Biome handles (`.ts`, `.tsx`, `.js`, `.jsx`, `.mjs`, `.cjs`, `.json`, `.jsonc`, `.css`) are passed.
+Symlinks are skipped.
+The formatted output is read back into the git tree.
+
+The order is always the kind transform, then each patch, then `bazel_format` when the map sets it, then `biome_format` when the map sets it.
+A map may set both `bazel_format` and `biome_format`.
+
+For a `file_rename` that moves TypeScript or JSON files onto a different Biome scope (a directory whose `biome.json` overrides differ), include the Biome-formatted files in `writes`:
+
+```json
+{
+  "id": "20261228120000-envoy-biome",
+  "kind": "file_rename",
+  "sources": ["packages/claude-envoy"],
+  "destinations": ["plugins/claude-code-envoy"],
+  "biome_format": true,
+  "reads": ["packages/claude-envoy/**"],
+  "writes": ["packages/claude-envoy/**", "plugins/claude-code-envoy/**", "biome.json"]
+}
+```
+
+If a patch conflicts on the carried head, the carry skips formatting on that head and reports `FORMATTING PENDING`, the same as for `bazel_format`.
+Once the conflict is resolved, run `biome format --write` on the files the map changed, then commit.
+
+The Bazel target supplies `biome` from the pinned `@biomejs/biome` binary through `//bazel/bun:biome`, so a map that sets `biome_format` runs in both Bazel and native Go.
 
 ### Native clock proof
 

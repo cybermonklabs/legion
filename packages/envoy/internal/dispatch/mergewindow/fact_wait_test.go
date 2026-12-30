@@ -178,7 +178,7 @@ func TestTheBoundCountsForEachFactAlone(t *testing.T) {
 		}
 	}
 	r.later(mergewindow.GitHubReadBound - 10*time.Minute)
-	r.requireRun(t, "one fact missing for the bound", subject, "failure", "Not judged: the checks of #5")
+	r.requireRun(t, "one fact missing for the bound", subject, "failure", "Not judged: whether #5 holds it; the checks of #5")
 }
 
 // The time a fact has been missing from is the repository's, not a process's: replicas take the
@@ -376,6 +376,9 @@ func TestOnlyAHoldNoUnreadFactCanLiftIsNamed(t *testing.T) {
 			h, v := verdictOf(t, mergewindow.Evaluate(s, given).Heads, row.subject)
 			if v.Kind != mergewindow.NotJudged || h.Conclusion != "failure" || !strings.HasPrefix(h.Title, row.title) {
 				t.Fatalf("#%d is kind %d in %+v, want Not judged in a failure titled %q", row.subject, v.Kind, h, row.title)
+			}
+			if v.Named != nil {
+				t.Errorf("#%d's partial hold names %v; want unknown names for its copied holder and unread text", row.subject, v.Named)
 			}
 		})
 	}

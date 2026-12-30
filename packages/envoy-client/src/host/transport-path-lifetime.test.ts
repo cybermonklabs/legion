@@ -55,6 +55,8 @@ function snapshot(number: number, path: string, renewsAt = Date.now() + 3_600_00
       scope: "",
       approveRequest: null,
       path,
+      pathPlace: null,
+      pathPlace: null,
       pathProblem: "",
       listDiffers: "",
       authority,

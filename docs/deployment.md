@@ -49,7 +49,7 @@ Legion's text for a role is its files joined whole, in a fixed order, with one b
 The daemon ignores `role_prompt_files` in `legion.yaml` and warns; use the repository's built-in role file instead.
 The controller also gets the skills of its project's default repository, from that repository's `.omp/skills/` and `.claude/skills/`, read at the commit its role file is read at.
 [Guides for your repository](https://cybermonklabs.github.io/legion/legion/repository-guides/#a-file-for-each-of-legions-roles) says which file each role reads and what a failed read does.
-The daemon reads each file from GitHub at each launch with the implement App's read-only token, which needs `contents: read`, a permission the read profiles below name.
+When it needs to read a role file from GitHub, the daemon uses the implement App's read-only token, which needs `contents: read`.
 A role that runs on Claude Code and resumes its session keeps the prompt of the launch that began that session, so it takes a changed role file, or a changed `mode`, only at its next fresh session, as it does any other changed part of its prompt; an Oh My Pi role takes it at its next launch.
 
 
@@ -347,7 +347,8 @@ however a lexer reads it.
 naming an owner the bundle does not hold is refused as above.
 It refuses the same way, before gh runs: `--editor`/`-e` on any command, because gh runs the
 editor after the leak guard has read the call and posts what it wrote; `gh gist edit`, which opens
-an editor unless a file is named; `gh agent-task`, which sends the token to the Copilot API host
+an editor unless a file is named; `gh gist create` (`gh gist new`), which posts files to a gist and
+which the shared public leak check refuses too; `gh agent-task`, which sends the token to the Copilot API host
 GitHub names; `gh alias set` and `gh alias import`, which set aliases that `legion gh` never runs;
 `gh auth login`, `logout`, `refresh` and `switch`, which write the gh directory the
 daemon alone writes; `gh auth setup-git`, which writes git's global configuration, a file the git
@@ -1028,6 +1029,8 @@ and the digest found, so the check the machine's installer put there must be the
 names, whole.
 
 Under a checker digest, `legion gh` writes the files it hashed into a new 0700 directory before it runs the check, and removes that directory when the call ends. A role pod puts that directory under `/var/run/legion/private`, a memory-backed path only that role's mount namespace reaches. A tmux pane has no such mount: its fallback is a 0700 directory under `/tmp`. That fallback keeps other Unix users out and is removed on every normal call exit, but it does not isolate same-user panes and it is not the `/var/run/legion/private` boundary.
+Each run of the check, for a gh call, a text and a push, has that directory as its `TMPDIR` (`sharedRun.env`, `packages/daemon/internal/leakguard/check.go`): the check writes its rule files and the payload's parts under `TMPDIR`, and gitleaks reads them by path, so under the role's own `TMPDIR`, on the issue scratch every role of the pod can write, another role could change what gitleaks reads. With no digest told the check runs where it was found and keeps the role's `TMPDIR`.
+Where a check or the deployment's rules scan a gh call, `legion gh` first copies these files the call names, which the check reads, into a 0700 `gh-files-*` directory under the same base (`keepGhFiles`, `packages/daemon/internal/leakguard/gh.go`): a `--body-file`, `--notes-file`, `--input`, `--from-file`, `--field name=@file`, `--env-file` or `--recover`, the key file of `gh repo deploy-key add`, `gh ssh-key add` and `gh gpg-key add`, and each release asset of `gh release create` and `gh release upload`. The check and the rules scan those copies, and gh sends them: an asset by its copy's path, which keeps the file's name and its `#label`, and any other file as `/dev/fd/3` onward, so a file changed after the scan does not reach GitHub. A path that is not a regular file, such as a named pipe, `<(…)`, `/dev/null`, a device or a directory, is refused (exit 2), and so are files other than release assets that hold more than 64 MiB together, the bound of the check's own read of a call. Release assets count toward the same 64 MiB, because the base is memory: an asset that does not fit in what is left of them is refused (exit 2) before the check runs, naming the asset, its size and the bound, though the check itself reads an asset of any size. Send such an asset in a `gh release upload` call of its own, or upload one over 64 MiB from outside the role, such as from a release workflow. The deployment's rules read a `--env-file`, `--recover` or key file whole, up to 1 MiB as they read any other file, a `--recover` file's JSON strings decoded too, and a release asset whole, as its bytes, for at most 2 minutes, as the check stops reading one. Where the deployment's rules run, a release asset of more than 1,048,576 line feeds is refused (exit 2) before they scan it, whatever the rules, naming the asset, its line feeds and the limit: gitleaks indexes each line feed of a scan in which a rule matches, about 40 bytes each, so the limit bounds that index at about 40 MiB. Split such an asset into files of up to 1,048,576 lines, compress it, or upload it from outside the role, such as from a release workflow. A refusal of a `gh secret` call prints each match as `[redacted]`. `gh gist create` (and `gh gist new`) is refused at the route, as the shared check refuses it, so the refusal holds where only the deployment's rules run. For a call with no release asset the directory is removed before gh runs, which reads the copies through open descriptors; for a call with one it is removed when gh exits.
 A broken setup on the machine is told to the pane all the same, as the path it is broken at: a
 stale `PUBLIC_LEAK_CHECK`, a `PUBLIC_LEAK_CHECK` or pointer file naming a directory or a file with
 no execute bit, a pointer file that names nothing or cannot be read, or, where nothing else names
@@ -1264,7 +1267,7 @@ matching `<NAME>_FILE` pointer, here `ENVOY_TOKEN_FILE` (`secretFiles`, `WriteSe
 
 The deployment's private-name rule file is a launch secret too, `LEGION_PRIVATE_NAME_RULES`, which
 the pane's `legion gh` reads through `LEGION_PRIVATE_NAME_RULES_FILE`. The daemon reads the file
-once at boot, from `private_name_rules_file` in `legion.yaml` or else
+at boot, from `private_name_rules_file` in `legion.yaml` or else
 `LEGION_PRIVATE_NAME_RULES_FILE` in its own environment, and hands its bytes to every launch. A
 pane keeps the copy its launch was handed, so a changed file reaches a pane after the daemon
 restarts and that pane launches again.
@@ -1323,8 +1326,9 @@ a person's `named` token's for the same project: it writes another project's obj
 that names no project does, and an object of a private project that the entry does not name gets
 the answer of an object that does not exist. A write that belongs to the deployment, such as a
 project create, is refused `403 PROJECT_SCOPE_DEPLOYMENT`. A token whose entry names
-`public` writes wherever a token that names no project may, and its list limits no write at
-this release. A GitHub Actions job trades its run's token with
+`public` writes wherever a token that names no project may, and in the private projects the entry
+lists; an object of a private project that it does not list gets the answer of an object that does
+not exist. A GitHub Actions job trades its run's token with
 `AGENT_SECRETS_MACHINE_IDENTITY=github-actions` and sends its requests with `dispatch api`
 (`packages/envoy-client/README.md`, "The `dispatch` command"). A machine's token that names a
 service under the project scope `person`, of a machine nobody has signed in on and no job entry
@@ -1389,7 +1393,9 @@ Legion records the role with that plan version, so later readers take it as a ro
 A later version keeps that definition while the plan in force still holds the role from a file.
 To change the role's model, define the same role in a `plan_role` block in the new version, subject to the same restrictions as any role change on a running task.
 A file that defines no role, such as one of more than 64 KiB, one that is not UTF-8 text or holds a NUL byte, or one with no front matter, no type, an empty type, a type outside the role grammar or no prompt, refuses the plan with `409 PLAN_REFUSED`, naming the file, the commit and what is wrong, beside the plan's other reasons in one answer.
-A read of GitHub that fails is answered `502 REPOSITORY_READ_FAILED`, naming the file, and the same registration given again reads the file again; unlike a launch, `register_plan` never takes a copy of the file kept from an earlier read, since the plan records the role it defines.
+A read that fails is answered `502 REPOSITORY_READ_FAILED`, naming the file.
+A retry can reuse a file kept at the branch head that the daemon resolved for the registration.
+If the daemon cannot resolve the head or read the file at that commit, the registration fails.
 A step that names a role neither Legion, the plan nor a role file of the repository defines refuses the plan, naming the step and the role.
 An owner's launch tells it, beside Legion's five step roles, each role the role files of its issue's repository define at the commit its default branch stands at, `<name> (<type>)` and ` with the model <model>` where the file names one, where it names no model or one the deployment lists; a file that defines no role is left out and logged, and a read that fails tells it none and is logged, since `register_plan` reads each file a plan names anyway.
 
@@ -1675,7 +1681,7 @@ A name in no row of this table is the pane's as the daemon holds it.
 | `GITHUB_TOKEN` | empties | The same, for gh's other token variable. |
 | `GH_HOST` | empties | A host in the daemon's own environment would send the pane's gh to another GitHub than the bundle's files name. |
 | a credential-shaped name | removes | A name ending `_TOKEN`, `_KEY`, `_SECRET`, `_SEED`, `_PASSWORD`, `_PAT`, `_GRANT` or `_CREDENTIALS`, or holding `PRIVATE_KEY`, and the `_FILE` pointer of such a name: the operator's own credentials are not the pane's, and a provider key exported in the daemon's shell must reach Oh My Pi as `provider_keys` and not by inheritance. |
-| a value holding a URL with a password | removes | A value holding a URL with a password anywhere in it, whatever its name: a password in its userinfo (`scheme://user:password@…`, wherever libpq, pgx or Go's `net/url` end the userinfo), or a `password` or `sslpassword` query parameter libpq and pgx read (`scheme://host/db?password=…`, after the `?` or an `&`); each `scheme://` in the value starts a URL that runs to the value's end, and the daemon's database URL is one either way, as is a NATS URL with credentials. The secrets broker's airlock proxy is no exception: `HTTPS_PROXY`, `https_proxy`, `HTTP_PROXY` or `http_proxy` naming it (its user `agent-secrets`), as `agent-secrets NAME -- command` sets it, carries the grant as its password, and tmux's command line would show it to every process of the host. The daemon writes each such variable to the provider-env directory beside the provider keys, and every pane's shim exports it into its agent's environment alone, so the agent's git and gh still send their placeholder through the airlock; GitHub answers the placeholder 401 anywhere else. `pane_env` refuses it as any other such value. Where the daemon's environment holds that proxy, every pane gets the host of its `ANTHROPIC_BASE_URL` (`pane_env`'s, else the daemon's) added to `NO_PROXY` and `no_proxy`, since the airlock opens no tunnel to a model endpoint its grant does not name. |
+| a value holding a URL with a password | removes | A value holding a URL with a password anywhere in it, whatever its name: a password in its userinfo (`scheme://user:password@…`, wherever libpq, pgx or Go's `net/url` end the userinfo), or a `password` or `sslpassword` query parameter libpq and pgx read (`scheme://host/db?password=…`, after the `?` or an `&`); each `scheme://` in the value starts a URL that runs to the value's end, and the daemon's database URL is one either way, as is a NATS URL with credentials. The secrets broker's airlock proxy is no exception: `HTTPS_PROXY`, `https_proxy`, `HTTP_PROXY` or `http_proxy` naming it carries the grant as its password, and tmux's command line would show it to every process of the host. The proxy username is `agent-secrets` or includes caller fields as `agent-secrets+<session>+<machine>+<invocation>`, as `agent-secrets NAME -- command` sets it. The daemon writes each such variable to the provider-env directory beside the provider keys, and every pane's shim exports it into its agent's environment alone, so the agent's git and gh still send their placeholder through the airlock; GitHub answers the placeholder 401 anywhere else. `pane_env` refuses it as any other such value. Where the daemon's environment holds that proxy, every pane gets the host of its `ANTHROPIC_BASE_URL` (`pane_env`'s, else the daemon's) added to `NO_PROXY` and `no_proxy`, since the airlock opens no tunnel to a model endpoint its grant does not name. |
 | `LEGION_*` | removes | Every name Legion sets itself, the daemon's own settings among them: an inherited one would tell a pane it is another claim, or point it at another deployment's state. |
 | `PGHOST` | removes | The database host the daemon's connection reads; a pane that inherited the `PG*` set would reach the deployment's database as the daemon does. |
 | `PGPORT` | removes | The database port of that connection. |

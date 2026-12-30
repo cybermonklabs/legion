@@ -163,7 +163,7 @@ func TestMigrateAppliesEveryEmbeddedMigrationAndEveryPassThenExitsZero(t *testin
 	t.Parallel()
 	dsn := storetest.Empty(t)
 	env := migrateEnv(t, dsn)
-	id, err := hashReleaseExecutable(cmdtest.Build(t, "envoy-dispatch", serverTag))
+	id, err := identifyReleaseExecutable(cmdtest.Build(t, "envoy-dispatch", serverTag))
 	if err != nil {
 		t.Fatal(err)
 	}

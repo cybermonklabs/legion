@@ -183,7 +183,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		// send of at once: the message's node, in the issue's project, and the session's node the
 		// relay's settle of its attempt records.
 		Name: "api/relay_intent.go#settleRelayIntent, over a targeted message", Database: r.database,
-		Sites: []string{"api/relay_intent.go#settleRelayIntent", "api/messages.go#createStoredMessage",
+		Sites: []string{"api/relay_intent.go#settleRelayIntent", "api/messages.go#prepareStoredMessage",
 			"graphstore/people.go#QueueReached", "graphstore/people.go#QueueSessionRecorded"},
 		Drive: func(t *testing.T) {
 			r.message = decoded[model.Message](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/messages", map[string]any{
@@ -489,7 +489,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 	}, {
 		// An issue's title written for a run alice asked: the issue's node named changed by it.
 		Name: "api/issue_patch.go#patchIssue, made for a run", Database: r.database,
-		Sites: []string{"api/issue_patch.go#writeIssueAttempt"},
+		Sites: []string{"api/issue_patch.go#prepareIssueWrite"},
 		Ready: func(t *testing.T) { run = r.askRun(t, "Retitle the issue.") },
 		Drive: func(t *testing.T) {
 			r.requestForRun(t, run, http.MethodPatch, "/api/v1/issues/"+r.issue,

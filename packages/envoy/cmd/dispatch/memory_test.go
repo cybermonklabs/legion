@@ -728,21 +728,24 @@ const (
 	fullMarginOther              fullMarginPart = "other"
 	fullMarginLast               fullMarginPart = "last"
 	fullMarginDelimiters         fullMarginPart = "delimiters"
-	fullMarginTablesAndLinks     fullMarginPart = "tables and links"
+	fullMarginFourColumnTable    fullMarginPart = "four-column table"
+	fullMarginAutolinks          fullMarginPart = "autolinks"
 	fullMarginBreaksAndFootnotes fullMarginPart = "breaks and footnotes"
 )
 
 func fullMarginPartOf(name string) fullMarginPart {
 	switch name {
 	case ")_", "a two-column table", "headings", "hard breaks of two spaces",
-		"HTML spans", "images", "empty list items", "empty footnote definitions":
+		"HTML spans", "images", "linked images", "empty list items", "empty footnote definitions":
 		return fullMarginHeaviest
 	case "list items":
 		return fullMarginOther
 	case "a_b*":
 		return fullMarginDelimiters
-	case "a four-column table", "autolinks":
-		return fullMarginTablesAndLinks
+	case "a four-column table":
+		return fullMarginFourColumnTable
+	case "autolinks":
+		return fullMarginAutolinks
 	case "hard breaks of a backslash", "footnote references":
 		return fullMarginBreaksAndFootnotes
 	case "empty quotes":
@@ -754,7 +757,7 @@ func fullMarginPartOf(name string) fullMarginPart {
 
 func TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound(t *testing.T) {
 	t.Parallel()
-	requireFullMarginMemoryBound(t, fullMarginHeaviest, 8)
+	requireFullMarginMemoryBound(t, fullMarginHeaviest, 9)
 }
 
 func TestTheOtherHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound(t *testing.T) {
@@ -772,9 +775,14 @@ func TestDelimiterRunsWithAFullMarginStayWithinTheMemoryBound(t *testing.T) {
 	requireFullMarginMemoryBound(t, fullMarginDelimiters, 1)
 }
 
-func TestFourColumnTablesAndAutolinksWithAFullMarginStayWithinTheMemoryBound(t *testing.T) {
+func TestFourColumnTablesWithAFullMarginStayWithinTheMemoryBound(t *testing.T) {
 	t.Parallel()
-	requireFullMarginMemoryBound(t, fullMarginTablesAndLinks, 2)
+	requireFullMarginMemoryBound(t, fullMarginFourColumnTable, 1)
+}
+
+func TestAutolinksWithAFullMarginStayWithinTheMemoryBound(t *testing.T) {
+	t.Parallel()
+	requireFullMarginMemoryBound(t, fullMarginAutolinks, 1)
 }
 
 func TestBackslashHardBreaksAndFootnoteReferencesWithAFullMarginStayWithinTheMemoryBound(t *testing.T) {

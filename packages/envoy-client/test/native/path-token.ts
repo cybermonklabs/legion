@@ -29,6 +29,7 @@ export function pathToken(accessToken: string, path: string, pathProblem = ""): 
       scope: "",
       approveRequest: null,
       path,
+      pathPlace: null,
       pathProblem,
       listDiffers: "",
       authority: rightsTo("ACME"),

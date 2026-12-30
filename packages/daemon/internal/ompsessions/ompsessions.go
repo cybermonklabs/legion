@@ -884,25 +884,22 @@ func references(ctx context.Context, p pinned, path string, named []string, whol
 	if err != nil {
 		return err
 	}
-	locked, err := column(rows)
-	if err != nil {
+	rows.Close()
+	if err := rows.Err(); err != nil {
 		return err
 	}
-	slices.Sort(locked)
-	there := func(hash string) bool { _, found := slices.BinarySearch(locked, hash); return found }
 	for _, hash := range held {
-		if _, kept := slices.BinarySearch(named, hash); kept && there(hash) {
+		if _, kept := slices.BinarySearch(named, hash); kept {
 			continue
 		}
 		if _, err := p.exec(ctx, "DELETE FROM public.omp_session_files_refs WHERE path = $1 AND sha256 = $2", path, hash); err != nil {
 			return err
 		}
 	}
-	added := slices.DeleteFunc(named, func(hash string) bool { return !there(hash) })
-	if len(added) == 0 {
+	if len(named) == 0 {
 		return nil
 	}
 	_, err = p.exec(ctx, "INSERT INTO public.omp_session_files_refs (path, sha256) SELECT $1::text, hash FROM unnest($2::text[]) AS hash "+
-		"ON CONFLICT (path, sha256) DO NOTHING", path, added)
+		"ON CONFLICT (path, sha256) DO NOTHING", path, named)
 	return err
 }

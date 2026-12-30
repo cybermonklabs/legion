@@ -55,6 +55,7 @@ function token(
       scope: "",
       approveRequest: null,
       path,
+      pathPlace: null,
       pathProblem,
       listDiffers: "",
       authority: rights,

@@ -49,6 +49,13 @@ exports_files(
     ],
 )
 
+# keep
+filegroup(
+    name = "authorization_goldens",
+    srcs = glob(["testdata/authorization-*.golden"]),
+    visibility = ["//packages/envoy/natsproof:__pkg__"],
+)
+
 go_library(
     name = "core",
     srcs = [
@@ -57,6 +64,7 @@ go_library(
         "closed_clients.go",
         "consumer_names.go",
         "deny_render.go",
+        "dispatch_roles.go",
         "input_error.go",
         "listener_env.go",
         "login_level.go",
@@ -104,6 +112,7 @@ go_test(
         "dispatch_permissions_live_test.go",
         "dotted_machine_id_test.go",
         "export_test.go",
+        "file_entry_test.go",
         "generic_validation_test.go",
         "held_helpers_test.go",
         "held_render_test.go",
@@ -139,6 +148,7 @@ go_test(
         "render_check_test.go",
         "seedinputs_test.go",
         "snapshot_comparison_test.go",
+        "stream_users_test.go",
         "task_bucket_grants_test.go",
     ],
     data = glob(["testdata/**"]) + [

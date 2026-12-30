@@ -1127,6 +1127,40 @@ func TestGraphQLPostsQueryAndVariablesWithAnInstallationToken(t *testing.T) {
 	}
 }
 
+func TestGraphQLSendsItsQueryAndVariablesExactly(t *testing.T) {
+	t.Parallel()
+	client, fake := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprint(w, `{"data":{}}`)
+	})
+	const viewer = "query { viewer { login } }"
+	if _, _, _, err := client.GraphQL(t.Context(), "installation-token", viewer, nil); err != nil {
+		t.Fatalf("GraphQL with nil variables: %v", err)
+	}
+	if got, want := fake.last(t).body, `{"query":"query { viewer { login } }","variables":null}`; got != want {
+		t.Errorf("GraphQL with nil variables sent %s, want exactly %s", got, want)
+	}
+	for _, row := range []struct {
+		name, query string
+		variables   map[string]any
+		want        string
+	}{
+		{"a nil map", viewer, nil, `{"query":"query { viewer { login } }","variables":null}`},
+		{"an empty map", viewer, map[string]any{}, `{"query":"query { viewer { login } }","variables":{}}`},
+		{
+			"values of each kind", "query($q: String!) { search(query: $q) }\n",
+			map[string]any{"q": "a<b & c>d\u2028", "first": 100, "after": (*string)(nil), "draft": false},
+			`{"query":"query($q: String!) { search(query: $q) }\n","variables":{"after":null,"draft":false,"first":100,"q":"a\u003cb \u0026 c\u003ed\u2028"}}`,
+		},
+	} {
+		if _, _, _, err := client.GraphQL(t.Context(), "installation-token", row.query, row.variables); err != nil {
+			t.Fatalf("GraphQL with %s: %v", row.name, err)
+		}
+		if got := fake.last(t).body; got != row.want {
+			t.Errorf("GraphQL with %s sent %s, want exactly %s", row.name, got, row.want)
+		}
+	}
+}
+
 // A query refusal whose JSON GitHub ended before it closed, with nothing missing from its declared
 // length, is the rate limit with no body, beside GitHub's status and headers, held as the whole
 // refusal is held. The limit is marked incomplete, and its text leaves out the bytes that arrived.
@@ -1522,8 +1556,8 @@ func TestTokenAsksForReadsOnly(t *testing.T) {
 		if _, status, _, err := client.Read(ctx, token, "/repos/acme/web/pulls/1"); err != nil || status != http.StatusOK {
 			t.Fatalf("a read with the accepted token: status %d, %v", status, err)
 		}
-		if core, _, _, _ := client.OwnCalls(7); fmt.Sprint(core) != "map[other:1]" {
-			t.Fatalf("installation 7's own core calls after a read with the accepted token are %v, want map[other:1]", core)
+		if core, _, _, _ := client.OwnCalls(7); fmt.Sprint(core) != "map[UNKNOWN:1]" {
+			t.Fatalf("installation 7's own core calls after a read with the accepted token are %v, want map[UNKNOWN:1]", core)
 		}
 	})
 }
@@ -1618,6 +1652,39 @@ func TestARefusedMintReadsTheGrantAgain(t *testing.T) {
 	const fresh = `{"permissions":{"contents":"read","metadata":"read"}}`
 	if !reflect.DeepEqual(fake.tokenBodies, []string{stale, fresh}) {
 		t.Fatalf("mint bodies = %q, want the stale grant's reads, then the reads left", fake.tokenBodies)
+	}
+}
+
+// A mint GitHub refuses is no *StatusError: the callers that act on GitHub's status of a read
+// through a *StatusError (a commit read refused for good, a verify that stops for good, runs read
+// as gone, a receipt read as denied) would otherwise take the mint's status for the read's. Its
+// log fields still name GitHub's status.
+func TestARefusedMintIsNoStatusErrorAndLogsItsStatus(t *testing.T) {
+	ctx := context.Background()
+	fake := &fakeGitHub{
+		t: t, installations: map[string]string{"acme/web": "read"}, installationID: 9,
+		tokenExpiresAt: time.Now().Add(time.Hour),
+		installationGranted: map[string]string{
+			"actions": "read", "checks": "read", "contents": "read", "issues": "read",
+			"metadata": "read", "pull_requests": "read", "statuses": "read",
+		},
+		tokenPermissions: map[string]string{"contents": "read", "metadata": "read"},
+	}
+	client := newTestClient(t, fake)
+	if _, err := client.Installed(ctx, "acme", "web"); err != nil {
+		t.Fatalf("warm the grant cache: %v", err)
+	}
+	fake.installationGranted = map[string]string{"contents": "read", "metadata": "read"}
+	_, err := client.Token(ctx, 9)
+	if err == nil || !strings.Contains(err.Error(), "status 422") {
+		t.Fatalf("Token(9) with a grant that lost reads: error %v, want GitHub's 422", err)
+	}
+	if status := (*StatusError)(nil); errors.As(err, &status) {
+		t.Errorf("a refused mint is a *StatusError of %d: %v", status.Status, err)
+	}
+	var fielder interface{ RefusalLogFields() []any }
+	if !errors.As(err, &fielder) || !reflect.DeepEqual(fielder.RefusalLogFields(), []any{"upstream_status", http.StatusUnprocessableEntity}) {
+		t.Errorf("a refused mint gives no log field upstream_status=422: %v", err)
 	}
 }
 
