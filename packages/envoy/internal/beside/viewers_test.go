@@ -17,6 +17,7 @@ import (
 )
 
 func TestDispatchViewsTheAgent(t *testing.T) {
+	t.Parallel()
 	p := startPod(t, http.NotFoundHandler())
 	require.Contains(t, p.registered(t).Capabilities, "acp")
 	nc := testnats.Connect(t, p.server.NATSURL())
@@ -43,6 +44,7 @@ func TestDispatchViewsTheAgent(t *testing.T) {
 
 // Dispatch hears first, and Envoy only then: a program that ends in between reports it again.
 func TestDispatchHearsWhatBecameOfAPersonsMessage(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name, never, at, want string
 	}{

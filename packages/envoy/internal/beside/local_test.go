@@ -73,6 +73,7 @@ func (p *pod) publish(t *testing.T, topic, text string) {
 }
 
 func TestASubscriptionHoldsAfterARestart(t *testing.T) {
+	t.Parallel()
 	p := startPod(t, http.NotFoundHandler())
 	p.begin()
 	var said struct {
@@ -101,6 +102,7 @@ func TestASubscriptionHoldsAfterARestart(t *testing.T) {
 }
 
 func TestASubscriptionWithoutAConnectionHoldsFromTheNextOne(t *testing.T) {
+	t.Parallel()
 	p := startPod(t, http.NotFoundHandler())
 	p.wire.Cut()
 	testwait.Eventually(t, "the program to miss its connection", func() bool { return !p.described(t).Connected })
@@ -113,6 +115,7 @@ func TestASubscriptionWithoutAConnectionHoldsFromTheNextOne(t *testing.T) {
 }
 
 func TestARoleReplacesTheEarlierOne(t *testing.T) {
+	t.Parallel()
 	p := startPod(t, http.NotFoundHandler())
 	status, answer := p.call(t, http.MethodPost, "/v1/interests/subscribe", listenerwire.SubscribeRequest{
 		SessionID: "session-2", Topics: []string{}, Capabilities: []string{}, SelfSubscribed: true,
@@ -136,6 +139,7 @@ func TestARoleReplacesTheEarlierOne(t *testing.T) {
 }
 
 func TestTheInboxNamesTheSenderAndTheState(t *testing.T) {
+	t.Parallel()
 	p := startPod(t, http.NotFoundHandler())
 	p.begin()
 	p.send(t, 2)
@@ -154,6 +158,7 @@ func TestTheInboxNamesTheSenderAndTheState(t *testing.T) {
 }
 
 func TestARequestThatCannotBeRead(t *testing.T) {
+	t.Parallel()
 	p := startPod(t, http.NotFoundHandler())
 	for _, row := range []struct {
 		path string
@@ -203,6 +208,7 @@ func registeredAnswer(topics ...string) listenerwire.SubscribeResponse {
 }
 
 func TestARefusedTopicLeavesTheOthers(t *testing.T) {
+	t.Parallel()
 	const private = "notifications.github.example.private.pr.7.>"
 	l, told := startLink(t, t.TempDir(), func(_ string, body map[string]any) (int, any) {
 		if topics := body["topics"].([]any); slices.Contains(topics, any(private)) {
@@ -228,6 +234,7 @@ func TestARefusedTopicLeavesTheOthers(t *testing.T) {
 }
 
 func TestALostRoleIsToldOnceAlsoAfterARestart(t *testing.T) {
+	t.Parallel()
 	state := t.TempDir()
 	answer := func(path string, _ map[string]any) (int, any) {
 		switch path {
@@ -258,6 +265,7 @@ func TestALostRoleIsToldOnceAlsoAfterARestart(t *testing.T) {
 
 // The listener gave the role, and the program did not hear it: the earlier role stays.
 func TestARoleWhoseAnswerIsLost(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name, next string
 		want       []string
@@ -315,6 +323,7 @@ func TestARoleWhoseAnswerIsLost(t *testing.T) {
 }
 
 func TestANewConversationTakesTheRoleOver(t *testing.T) {
+	t.Parallel()
 	var previous any
 	l, _ := startLink(t, t.TempDir(), func(path string, body map[string]any) (int, any) {
 		switch path {
@@ -333,6 +342,7 @@ func TestANewConversationTakesTheRoleOver(t *testing.T) {
 }
 
 func TestARemovedSubscriptionIsNotRegisteredAgain(t *testing.T) {
+	t.Parallel()
 	const issue = "notifications.dispatch.issue.INFRA-1.>"
 	var left []any
 	l, _ := startLink(t, t.TempDir(), func(path string, body map[string]any) (int, any) {
@@ -359,6 +369,7 @@ func TestARemovedSubscriptionIsNotRegisteredAgain(t *testing.T) {
 }
 
 func TestBeforeTheAgentHasAConversation(t *testing.T) {
+	t.Parallel()
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()
 	at := &local{joined: make(chan struct{})}
