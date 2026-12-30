@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -88,11 +89,19 @@ func TestASessionOnNativeHasTheNativeGrantAlone(t *testing.T) {
 
 // A session on the path native is refused, to try again, at a server with a step until the setting
 // names the sessions, each kind of listener and Dispatch: one of them that stands in the global
-// account reaches nothing of that path. A session on the path legacy is admitted there all the
-// while, and at a server with no step the setting changes nothing for either.
+// account reaches nothing of that path. A word with a moment names its kind from that moment on, or
+// until it. A session on the path legacy is admitted there all the while, and at a server with no
+// step the setting changes nothing for either.
 func TestASessionOnNativeWaitsUntilWhoeverItReachesHasChangedOver(t *testing.T) {
 	t.Parallel()
 	all := []string{"session", "daemon", "listener", "webhook-listener", "edge-listener", "dispatch"}
+	now := time.Now()
+	from := func(moment time.Duration) []string {
+		return append(slices.Clone(all[:5]), "dispatch@"+momentAt(now.Add(moment)))
+	}
+	until := func(moment time.Duration) []string {
+		return append(slices.Clone(all[:5]), "dispatch@until:"+momentAt(now.Add(moment)))
+	}
 	for _, row := range []struct {
 		name     string
 		words    []string
@@ -105,7 +114,12 @@ func TestASessionOnNativeWaitsUntilWhoeverItReachesHasChangedOver(t *testing.T) 
 		{"all but Dispatch", []string{"session", "daemon", "listener", "webhook-listener", "edge-listener"}, []string{sessionTag}, false, "SESSION"},
 		{"all but a listener", []string{"session", "daemon", "listener", "webhook-listener", "dispatch"}, []string{sessionTag}, false, "SESSION"},
 		{"all", all, []string{sessionTag}, true, "SESSION"},
+		{"Dispatch at a moment to come", from(time.Minute), []string{sessionTag}, false, "SESSION"},
+		{"Dispatch at a moment that has passed", from(-time.Minute), []string{sessionTag}, true, "SESSION"},
+		{"Dispatch until a moment to come", until(time.Minute), []string{sessionTag}, true, "SESSION"},
+		{"Dispatch until a moment that has passed", until(-time.Minute), []string{sessionTag}, false, "SESSION"},
 		{"nobody at a server with no step", nil, nil, true, ""},
+		{"Dispatch at a moment to come at a server with no step", from(time.Minute), nil, true, ""},
 		{"all at a server with no step", all, nil, true, ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -472,7 +486,7 @@ func TestAProgramTooOldForItsSessionsPathGetsNothingOfWiderRights(t *testing.T) 
 	wider, err := natsgrant.Session("ses_old")
 	require.NoError(t, err)
 	wider.Subscribe = append(wider.Subscribe, "notifications.role.example.>")
-	grant, err := pathGrant(Deps{NativeGrant: fixtureNativeGrant}, "ses_old", sessionpath.Admission{Path: sessionpath.Native, TwoSubscribes: true}, "", wider)
+	grant, err := pathGrant(Deps{NativeGrant: fixtureNativeGrant}, "ses_old", sessionpath.Admission{Path: sessionpath.Native, TwoSubscribes: true}, "", false, wider)
 	require.NoError(t, err)
 	require.ElementsMatch(t, []string{"notifications.envoy.deliver.ses_old", "agentstream.ses_old.control"}, grant.Subscribe)
 	require.Equal(t, []string{">"}, grant.PublishDeny)
