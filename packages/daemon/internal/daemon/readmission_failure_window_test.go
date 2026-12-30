@@ -634,6 +634,16 @@ func TestAChildArchitectRetryWaitsForItsFailedStartRow(t *testing.T) {
 			if got := machine.Claim(); got.Generation != failed.Generation+1 || got.Locator == nil || got.State != supervise.StateLaunching {
 				t.Fatalf("the claim after settlement = %+v, want a process in generation %d", got, failed.Generation+1)
 			}
+			// When the successor runs first, it backs off while the original row still stands.
+			var lastDue *time.Time
+			if err := rig.pool.QueryRow(rig.ctx, `select max(next_at) from outbox
+				where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'`, child.Key).Scan(&lastDue); err != nil {
+				t.Fatalf("read when the remaining start is due: %v", err)
+			}
+			if lastDue != nil {
+				afterBackoff = afterBackoff.Add(max(0, lastDue.Sub(afterBackoff)))
+				drain()
+			}
 			if got := len(rig.rt.CallsOf("Spawn")); got != 1 {
 				t.Fatalf("the original start and its successor spawned %d processes, want one", got)
 			}

@@ -123,6 +123,11 @@ func (c *childArchitectRetryClock) AfterFuncKind(kind supervise.TimerKind, delay
 
 func admitChildForArchitectRetry(rig *childArchitectRig) *supervise.Machine {
 	rig.t.Helper()
+	_, release, found, err := rig.sup.MachineOf(rig.ctx, mustClaimToken(rig.t, doorRoot, claim.RoleArchitect))
+	if err != nil || !found {
+		rig.t.Fatalf("load the running parent architect: found=%v, error=%v", found, err)
+	}
+	rig.t.Cleanup(release)
 	rig.personMoves("release", childAt("todo", 2), doorRootArchitect)
 	rig.drain()
 	wantChildStillInNativeAdmission(rig)

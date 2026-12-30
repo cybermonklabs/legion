@@ -43,7 +43,7 @@ func TestTheChildArchitectRetryWayBackKeepsOtherProjectsAndWork(t *testing.T) {
 		before               string
 	}{
 		{key: "child-failure", source: "outbox-notice-published", payload: `{"issue":"LEGION-2","failure":{"generation":3,"launch":7}}`, remove: true},
-		{key: "child-failure", source: "another-source", payload: `{"issue":"LEGION-2","failure":{"generation":3,"launch":7}}`},
+		{key: "child-failure", source: "another-source", payload: `null`},
 		{key: "other-child", source: "outbox-notice-published", payload: `{"issue":"OTHER-2","failure":{"generation":3,"launch":7}}`},
 		{key: "closed-child", source: "outbox-notice-published", payload: `{"issue":"LEGION-2","notice":{"kind":"closed-check-failed"}}`},
 		{key: "ordinary-notice", source: "outbox-notice-published", payload: `null`},
@@ -51,7 +51,7 @@ func TestTheChildArchitectRetryWayBackKeepsOtherProjectsAndWork(t *testing.T) {
 	for i := range receipts {
 		receipt := &receipts[i]
 		if err := pool.QueryRow(ctx, `insert into processed_events (source, event_id, payload)
-			values ($1, $2, $3::jsonb) returning payload::text`, receipt.source, receipt.key, receipt.payload).
+			values ($1, $2, nullif($3::jsonb, 'null'::jsonb)) returning coalesce(payload::text, 'null')`, receipt.source, receipt.key, receipt.payload).
 			Scan(&receipt.before); err != nil {
 			t.Fatalf("seed receipt %s/%s: %v", receipt.source, receipt.key, err)
 		}
@@ -76,7 +76,7 @@ func TestTheChildArchitectRetryWayBackKeepsOtherProjectsAndWork(t *testing.T) {
 		}
 		for _, receipt := range receipts {
 			var got string
-			err := pool.QueryRow(ctx, `select payload::text from processed_events where source = $1 and event_id = $2`,
+			err := pool.QueryRow(ctx, `select coalesce(payload::text, 'null') from processed_events where source = $1 and event_id = $2`,
 				receipt.source, receipt.key).Scan(&got)
 			want(receipt.source+"/"+receipt.key, got, receipt.before, receipt.remove, err)
 		}

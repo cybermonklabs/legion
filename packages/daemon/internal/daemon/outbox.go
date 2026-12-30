@@ -3322,6 +3322,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				return nil
 			}
 			held := machine.Claim()
+			if held.Tree != issue.Tree {
+				return nil
+			}
 			if childArchitectRetryOwesProcess(held, row.ID, payload.Generation) {
 				if held.State != supervise.StateQueued || machine.WaitingWake() != nil {
 					return wait.Routine(wait.New("the child architect's retry has not recorded its process yet"))
@@ -3349,12 +3352,16 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if err := r.roleWaitsForItsPod(ctx, row, issue, targetSlot, payload.Role); err != nil {
 			return err
 		}
-		if err := r.stopElsewhere(ctx, issue); err != nil {
-			return err
-		}
-		if found && machine.Claim().Tree != issue.Tree {
-			if err := machine.Retree(ctx, issue.Tree); err != nil {
+		// A retry keeps the architect's claim in its tree. Native task workers can
+		// legitimately run under separate tree custody while that architect works here.
+		if payload.RetryFailedLaunch == nil {
+			if err := r.stopElsewhere(ctx, issue); err != nil {
 				return err
+			}
+			if found && machine.Claim().Tree != issue.Tree {
+				if err := machine.Retree(ctx, issue.Tree); err != nil {
+					return err
+				}
 			}
 		}
 		carriesTask := payload.Task != "" || payload.Awaiting != nil || payload.News
@@ -3690,7 +3697,7 @@ func childArchitectRetryOwesProcess(held supervise.Claim, row int64, generation 
 }
 
 func (r *outbox) failedChildArchitectStart(ctx context.Context, row record.OutboxRow, issue record.Issue, held supervise.Claim, launch uint64) (bool, error) {
-	if held.State != supervise.StateFailed || held.Tree != issue.Tree || held.Generation != launch || held.StopHolds() {
+	if held.State != supervise.StateFailed || held.Generation != launch || held.StopHolds() {
 		return false, nil
 	}
 	if held.LastStartRow > 0 && held.LastStartRow < row.ID {
