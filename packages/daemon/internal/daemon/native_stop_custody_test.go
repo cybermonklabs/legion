@@ -47,7 +47,8 @@ func (b *nativeStopBoard) ListChildren(_ context.Context, parent string) ([]disp
 func nativeStopQueue(t *testing.T, pool *store.Pool, records record.Store, board dispatch.Client, handlers ...intake.Handler) *taskIssueQueue {
 	t.Helper()
 	w := &workflowRuntime{pool: pool, dispatch: board, dispatchProject: "LEGION", projectID: "legion", records: records,
-		log: quietLogger(), now: time.Now}
+		engine: workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core),
+		log:    quietLogger(), now: time.Now}
 	for _, handler := range handlers {
 		if engine, ok := handler.(*workflow.Engine); ok {
 			w.engine = engine

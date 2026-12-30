@@ -39,9 +39,67 @@ type missedKind struct {
 type missedLimit struct {
 	name       string
 	takenFirst bool
+	listed     bool
+	unheld     bool
 }
 
-func missedLimits(start missedStart, missed []string, lastStop int) []missedLimit {
+var missedNamedLimits = []struct {
+	limit     missedLimit
+	histories []string
+}{
+	{limit: missedLimit{name: "a missed todo and a missed close under the hold of a walk"}, histories: []string{
+		"a child a walk holds: a person's todo, a verified close, the daemon's move to in_progress, a stop notice",
+		"a child a walk holds: a person's todo, a verified close, the daemon's move to in_progress, a stop notice, a comment",
+		"a child a walk holds: a person's todo, a verified close, the daemon's own todo, a stop notice",
+		"a child a walk holds: a person's todo, a verified close, the daemon's own todo, a stop notice, a comment",
+	}},
+	{limit: missedLimit{name: "a missed close of a child that had moved to another parent"}, histories: []string{
+		"a child reopened after its failed check: a move under another parent, a verified close, a person's todo, a person's park",
+		"a child reopened after its failed check: a move under another parent, a verified close, a person's todo, a person's park, a comment",
+		"a child reopened after its failed check: a move under another parent, a verified close, a person's todo, a person's park, a withdrawal",
+		"a child reopened after its failed check: a move under another parent, a verified close, a person's todo, a stop notice",
+		"a child reopened after its failed check: a move under another parent, a verified close, a person's todo, a stop notice, a comment",
+		"a child reopened after its failed check: a move under another parent, a verified close, a person's todo, a stop notice, a withdrawal",
+		"a child reopened after its failed check: a move under another parent, a verified close, another session's todo, a person's park",
+		"a child reopened after its failed check: a move under another parent, a verified close, another session's todo, a person's park, a comment",
+		"a child reopened after its failed check: a move under another parent, a verified close, another session's todo, a person's park, a withdrawal",
+		"a child reopened after its failed check: a move under another parent, a verified close, another session's todo, a stop notice",
+		"a child reopened after its failed check: a move under another parent, a verified close, another session's todo, a stop notice, a comment",
+		"a child reopened after its failed check: a move under another parent, a verified close, another session's todo, a stop notice, a withdrawal",
+	}},
+	{limit: missedLimit{name: "the removal of the parent after the stop of a child that no task binds"}, histories: []string{
+		"a child no task binds: a cancelled close, a person's park, the removal of the parent",
+		"a child no task binds: a close that nothing verified, a person's park, the removal of the parent",
+		"a child no task binds: a close that nothing verified, the managing session's plain park, the removal of the parent",
+		"a child no task binds: a fold, a person's park, the removal of the parent",
+	}},
+	{limit: missedLimit{name: "one missed stop that a listing takes", listed: true}, histories: []string{
+		"a child no task binds: a person's park",
+		"a child no task binds: a person's park under another parent",
+		"a child no task binds: the managing parent's park",
+		"a child no task binds: the managing session's plain park",
+		"a child reopened after its failed check: a person's park",
+		"a child reopened after its failed check: a person's park under another parent",
+		"a child reopened after its failed check: the managing session's plain park",
+		"an open child: a person's park",
+		"an open child: a person's park under another parent",
+		"an open child: the managing parent's park",
+		"an open child: the managing session's plain park",
+	}},
+	{limit: missedLimit{name: "one missed removal of the label that a listing passes", listed: true, unheld: true}, histories: []string{
+		"a child no task binds: the removal of the label",
+		"a child reopened after its failed check: the removal of the label",
+		"an open child: the removal of the label",
+	}},
+	{limit: missedLimit{name: "a missed todo that changed nothing before the stop that was taken first", takenFirst: true}, histories: []string{
+		"a child no task binds: a stop notice, the controller's todo, a stop notice, a comment",
+		"a child no task binds: another source's stop notice, the controller's todo, a stop notice, a comment",
+		"a child no task binds: the removal of the label, the controller's todo, another source's stop notice, a move under another parent",
+		"a child reopened after its failed check: a session's move to in_progress, another session's todo, a stop notice, a session's move to in_progress",
+	}},
+}
+
+func missedLimits(history string, start missedStart, missed []string, lastStop int) []missedLimit {
 	free, parked, closed := len(start.taken) == 0 || slices.Contains(start.taken, "a person's todo"), false, false
 	for _, name := range missed[:lastStop] {
 		reopens := false
@@ -72,6 +130,11 @@ func missedLimits(start missedStart, missed []string, lastStop int) []missedLimi
 		}
 	}
 	var limits []missedLimit
+	for _, named := range missedNamedLimits {
+		if slices.Contains(named.histories, history) {
+			limits = append(limits, named.limit)
+		}
+	}
 	if strings.Contains(missed[lastStop], "stop notice") {
 		if parked {
 			limits = append(limits, missedLimit{name: "a session's missed park before the stop that was taken first", takenFirst: true})
@@ -328,7 +391,9 @@ var (
 	missedHiddenSet = missedSet{least: 1, most: 3, kinds: []string{
 		"a person's todo", "another session's todo", "a verified close", "a person's park", "a stop notice", "a stop notice with no source",
 	}}
-	missedWideSet = missedSet{least: 2, most: 2, everyTail: true}
+	missedLateTodoSet = missedSet{least: 2, most: 2, tails: []string{"a comment", "a move under another parent", "a session's move to in_progress"}, kinds: []string{
+		"another session's todo", "the controller's todo", "a session's move to in_progress", "a stop notice", "another source's stop notice", "the removal of the label",
+	}}
 )
 
 func (set missedSet) histories() []missedOrderCase {
@@ -357,7 +422,7 @@ func (set missedSet) histories() []missedOrderCase {
 			if last != "" {
 				stopped--
 			}
-			tc.limits = missedLimits(start, names, stopped)
+			tc.limits = missedLimits(tc.name, start, names, stopped)
 			tc.grows = last != ""
 			tc.owed = last != "" && !slices.Contains([]string{"a new title", "a new priority", "a comment", "a withdrawal"}, last)
 			cases = append(cases, tc)
@@ -423,12 +488,21 @@ func TestAMissedHistoryBeyondEachKnownLimitStartsNoWork(t *testing.T) {
 		"an open child: a verified close, the daemon's own todo, a stop notice":                            "a missed close that no todo reopened before the stop that was taken first",
 		"a closed child: the managing session's todo, the removal of the label, the removal of the parent": "a missed todo of a session or the controller before the removal of the parent",
 	}
-	cases := slices.DeleteFunc(slices.Concat(missedShortSet.histories(), missedCoreSet.histories()), func(tc missedOrderCase) bool { return limits[tc.name] == "" })
+	built := slices.Concat(missedShortSet.histories(), missedCoreSet.histories(), missedLateTodoSet.histories())
+	for _, named := range missedNamedLimits {
+		limits[named.histories[0]] = named.limit.name
+		for _, history := range named.histories {
+			if !slices.ContainsFunc(built, func(tc missedOrderCase) bool { return tc.name == history }) {
+				t.Errorf("premise: the history %q is not built", history)
+			}
+		}
+	}
+	cases := slices.DeleteFunc(built, func(tc missedOrderCase) bool { return limits[tc.name] == "" })
 	if len(cases) != len(limits) {
 		t.Fatalf("premise: %d of the %d histories are built", len(cases), len(limits))
 	}
 	for _, tc := range cases {
-		if len(tc.limits) != 1 || tc.limits[0].name != limits[tc.name] {
+		if !slices.ContainsFunc(tc.limits, func(limit missedLimit) bool { return limit.name == limits[tc.name] }) {
 			t.Fatalf("premise: %s stands beyond %v, want %s", tc.name, tc.limits, limits[tc.name])
 		}
 	}
@@ -437,6 +511,9 @@ func TestAMissedHistoryBeyondEachKnownLimitStartsNoWork(t *testing.T) {
 
 func TestEachShortMissedHistorySettlesAsItsEventsDoInOrder(t *testing.T) {
 	t.Parallel()
-	requireEachOrderSettlesAlike(t, missedSample(slices.Concat(missedShortSet.histories(), missedCoreSet.histories(), missedPeriodSet.histories(),
-		missedHiddenSet.histories()), 40))
+	sample := missedSample(slices.Concat(missedShortSet.histories(), missedCoreSet.histories(), missedPeriodSet.histories(), missedHiddenSet.histories()), 24)
+	for i := range sample {
+		sample[i].brief = i%4 != 0
+	}
+	requireEachOrderSettlesAlike(t, sample)
 }

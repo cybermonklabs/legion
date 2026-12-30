@@ -184,6 +184,7 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 				continue
 			}
 		}
+		var proven int64
 		if recorded != nil && listingReadmits(*recorded, fact) {
 			_, todo, err := w.listingProof(ctx, recorded, fact)
 			if err != nil || todo.move == 0 {
@@ -214,7 +215,7 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 				w.replayListedStops(ctx, todo.replay, intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true})
 				continue
 			}
-			fact.TodoMoveSeq = todo.move
+			fact.TodoMoveSeq, proven = todo.move, todo.move
 		}
 		if recorded != nil && fact.TodoMoveSeq <= recorded.ReadmittedSeq && w.taskIssues != nil && recorded.Project == w.dispatchProject && (boot || recorded.Behind(fact.Seq)) {
 			hint := intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true}
@@ -230,7 +231,7 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 			}
 		}
 		if recorded != nil && w.taskIssues != nil {
-			waits, err := w.listingWaitsForMissedStop(ctx, *recorded, fact.Seq)
+			waits, err := w.listingWaitsForMissedStop(ctx, *recorded, fact.Seq, proven)
 			if err != nil {
 				w.log.Warn("could not read whether the listing passes a stop that the child missed", "issue", fact.Key, "error", err)
 				w.taskIssues.deferRead(intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true})
@@ -323,7 +324,7 @@ func (w *workflowRuntime) applyUnseenListedStatus(ctx context.Context, fact inta
 		if err != nil || recorded == nil {
 			return err
 		}
-		if waits, err := w.listingWaitsForMissedStop(ctx, *recorded, snapshot.Revision); err != nil || waits {
+		if waits, err := w.listingWaitsForMissedStop(ctx, *recorded, snapshot.Revision, 0); err != nil || waits {
 			return err
 		}
 		_, err = w.taskIssues.recoverTaskStop(ctx, snapshot, fact)
@@ -470,13 +471,13 @@ func (w *workflowRuntime) recoverListedTaskChildTodo(ctx context.Context, record
 	if err != nil || reopen == nil {
 		return false, err
 	}
-	if waits, err := w.listingWaitsForMissedStop(ctx, recorded, snapshot.Revision); err != nil || waits {
+	if waits, err := w.listingWaitsForMissedStop(ctx, recorded, snapshot.Revision, 0); err != nil || waits {
 		return waits, err
 	}
 	return w.taskIssues.applyTaskChildReopen(ctx, snapshot, reopen)
 }
 
-func (w *workflowRuntime) listingWaitsForMissedStop(ctx context.Context, recorded record.Issue, revision int64) (bool, error) {
+func (w *workflowRuntime) listingWaitsForMissedStop(ctx context.Context, recorded record.Issue, revision, provenTodo int64) (bool, error) {
 	if claim.IsTreeRoot(recorded.Key, recorded.Tree) || recorded.Project != w.dispatchProject || !recorded.Behind(revision-1) {
 		return false, nil
 	}
@@ -495,7 +496,7 @@ func (w *workflowRuntime) listingWaitsForMissedStop(ctx context.Context, recorde
 		switch {
 		case event.Notice != nil:
 			source := notices[event.Notice.Event].source
-			stops = source == lostStopNoticeSource && reaches || source == "dispatch" && reopened
+			stops = event.Notice.Fact.Seq > provenTodo && (source == lostStopNoticeSource && reaches || source == "dispatch" && reopened)
 		case event.Lifecycle != nil:
 			change := event.Lifecycle.Change
 			reopened = reopened || event.Lifecycle.Issue.Status != record.DoneStatus

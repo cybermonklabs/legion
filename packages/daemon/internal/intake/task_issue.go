@@ -347,12 +347,12 @@ func ReadTaskChildFailures(ctx context.Context, pages func(context.Context, stri
 
 // ReadTaskChildReopen binds the authorized todo the snapshot names to the parent the child is recorded
 // under and to the stored close before it. The snapshot's own parent task proves only that Dispatch binds
-// the child to a task: a child that moved since is bound under another parent than the todo's.
+// the child to a task: a child that moved since is bound under another parent than the todo's. A snapshot
+// with no parent task is of a child that lost its parent after the todo, which the caller has to prove.
 func ReadTaskChildReopen(ctx context.Context, read taskIssueEventReader, pages func(context.Context, string, int64) (dispatch.EventPage, error),
 	snapshot dispatch.WorkflowSnapshot, local record.Issue,
 ) (*TaskChildReopen, error) {
-	parent := snapshot.Parent
-	if !snapshot.Open || snapshot.Status != "todo" || parent == nil || parent.TaskKey == "" ||
+	if !snapshot.Open || snapshot.Status != "todo" || snapshot.Parent != nil && snapshot.Parent.TaskKey == "" ||
 		snapshot.People == nil || local.Key != snapshot.Issue || local.Project != snapshot.Project ||
 		local.Parent == nil || *local.Parent == local.Key || !claim.KeyOfProject(snapshot.Project, *local.Parent) ||
 		local.Tree == "" || claim.IsTreeRoot(local.Key, local.Tree) {
@@ -450,7 +450,7 @@ func (reopen *TaskChildReopen) readClosedPeriod(ctx context.Context, pages func(
 				}
 			}
 		case "result.recorded", "result.retracted":
-			if closedAt == nil {
+			if closedAt == nil && (event.Type != "result.retracted" || len(reopen.Failures) == 0) {
 				return nil
 			}
 			fact, err := taskCloseFactOf(event)
@@ -459,7 +459,7 @@ func (reopen *TaskChildReopen) readClosedPeriod(ctx context.Context, pages func(
 			}
 			result := fact.(DispatchResultChanged)
 			if !result.RecordsOwnCheck() || result.Check == "" || uuid.Validate(result.ResultID) != nil ||
-				!commitid.Valid(result.Commit) || result.RecordedAt.Before(*closedAt) {
+				!commitid.Valid(result.Commit) || closedAt != nil && result.RecordedAt.Before(*closedAt) {
 				return nil
 			}
 			if result.Retracted {
@@ -601,8 +601,9 @@ type TaskMissedRetraction struct {
 // resumes only what it resumes. A stored move to todo proves no run, so it outdates no notice: only
 // a readmission the daemon proved does (settleStopReached).
 //
-// It also answers the parent the last issue event of the interval names, empty where none names one.
-func ReadTaskMissedStops(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64) (missed []TaskMissedEvent, parent string, err error) {
+// It also answers the parent that the last issue event of the interval names: nil where the interval
+// holds no such event, and an empty key where that event names no parent.
+func ReadTaskMissedStops(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64) (missed []TaskMissedEvent, parent *string, err error) {
 	err = walkTaskIssueRange(ctx, read, issue, after, through, func(event dispatchEvent) error {
 		switch event.Type {
 		case StopReachedEventType:
@@ -617,7 +618,7 @@ func ReadTaskMissedStops(ctx context.Context, read func(context.Context, string,
 				return fmt.Errorf("decode the close of %s at revision %d: %w", issue, event.Seq, err)
 			}
 			closed := fact.(DispatchIssue)
-			parent = closed.Parent
+			parent = &closed.Parent
 			missed = append(missed, TaskMissedEvent{Close: &TaskMissedClose{Event: event.ID, Fact: closed}})
 		case "result.retracted":
 			fact, err := taskCloseFactOf(event)
@@ -632,7 +633,7 @@ func ReadTaskMissedStops(ctx context.Context, read func(context.Context, string,
 			if err != nil {
 				return err
 			}
-			parent = fact.Parent
+			parent = &fact.Parent
 			if change.RemovedLabel || fact.StatusChanged {
 				missed = append(missed, TaskMissedEvent{Lifecycle: &TaskStopEvent{Change: change, Issue: fact,
 					Hint: IssueHint{Issue: issue, Kind: event.Type, Event: event.ID, Revision: event.Seq, Lifecycle: true}}})

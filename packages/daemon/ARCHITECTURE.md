@@ -234,6 +234,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A stop that a walk put on the child before the worker read its notice takes its place in the order from that notice, so a `todo` written before the notice does not clear it.
   A session's `todo` reopens a closed child only where Dispatch serves a parent task for it.
   A missed `todo` of a session or the controller is not applied once Dispatch serves none, because the log does not prove that a parent task bound the child then; a person's `todo` readmits it.
+  Where the log shows that the child's parent was removed after them, its missed closes and failed check results apply as those of a child with a parent task, because a hold or a failure that is kept in error can be lifted, and a lost one is not found again.
   A close that Dispatch did not verify ends a child's work only where it serves none.
   The withdrawal of a failed check result applies at its own event, so a failure that a reopening kept leaves the child again.
   A stop notice that is marked processed and left no receipt on the child applies again at its own event, whatever hold the child is under.
@@ -241,6 +242,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A listing more than one revision ahead of a child reads the log between them.
   Where it would pass a park, a label removal or a stop notice that the worker has not applied to the child, it moves nothing and owes the issue a read.
   A notice that found the child closed, with no reopening before it, does not count, because it stops nothing.
+  Nor does a notice before the `todo` with which the listing proved that the child runs again.
   Where the stop it shows is the child's next revision, a listing takes that stop itself, and it cannot tell a managing parent's park from another: it stops the child, which the park's own event would leave running.
 
 - Legion admits a root, or an orphan as a root of its own, only when it carries the `legion` label, so it can share a Dispatch project with people and other agents; a child runs under its tree without the label.

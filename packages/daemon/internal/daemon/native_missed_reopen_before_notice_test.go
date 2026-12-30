@@ -404,7 +404,7 @@ func (r missedReopenRig) takeNoticeAlone(seq int64) {
 func (r missedReopenRig) requireListingFree() {
 	r.t.Helper()
 	child := readIssue(r.t, r.w.pool, writeChild)
-	if waits, err := r.w.listingWaitsForMissedStop(r.t.Context(), *child, r.served.Revision); err != nil || waits {
+	if waits, err := r.w.listingWaitsForMissedStop(r.t.Context(), *child, r.served.Revision, 0); err != nil || waits {
 		r.t.Errorf("a listing at %d of the settled child, whose record stands at %d, waits for a read: %t, %v", r.served.Revision, child.LastDispatchSeq, waits, err)
 	}
 }
@@ -840,6 +840,11 @@ func missedOrderWithdrawal(seq int64) json.RawMessage {
 		"result_id": missedReopenFirstResult, "check_block_id": "verify-doc", "commit_sha": missedReopenHead})
 }
 
+func missedOrderDaemonMove(seq int64, status string) json.RawMessage {
+	return nativeStatusMove(writeChild, seq, dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(writeChild)}, status,
+		map[string]any{"parent": writeRoot, "rank": "B", "changed": []string{"status", "closed_at"}, "closed_at": nil})
+}
+
 func missedOrderByManager(seq int64, status string) json.RawMessage {
 	return nativeStatusMove(writeChild, seq, nativeManager, status, map[string]any{"parent": writeRoot, "rank": "B"})
 }
@@ -859,6 +864,10 @@ func missedOrderUnderOther(raw json.RawMessage) json.RawMessage {
 
 func missedOrderMoved(seq int64, status string) json.RawMessage {
 	return missedOrderUnderOther(missedOrderMove(seq, status, map[string]any{"changed": []string{"parent"}}))
+}
+
+func missedOrderParentRemoved(seq int64, status string) json.RawMessage {
+	return missedOrderMove(seq, status, map[string]any{"changed": []string{"parent"}, "parent": nil})
 }
 
 func missedOrderIsNotice(raw json.RawMessage) bool {
@@ -971,6 +980,20 @@ func TestAMissedClosedPeriodUnderEachBindingSettlesAsItsEventsDoInOrder(t *testi
 			whole: []json.RawMessage{missedOrderBegin(), missedOrderMoved(2, "in_progress"),
 				missedOrderUnderOther(missedOrderReasoned(3)),
 				missedOrderUnderOther(missedReopenTodo(4)), listedProofNotice(5, 9)}},
+		{name: "a failure and a park before the removal of the parent", lastStop: 4,
+			whole: append(missedOrderClosed(), missedOrderOutOfClose(4, "backlog"), missedOrderParentRemoved(5, "backlog"))},
+		{name: "a failure, the todo that reopens its child and a stop before the removal of the parent", lastStop: 5,
+			later: []json.RawMessage{listedProofNotice(5, 9), missedOrderParentRemoved(6, "todo")}},
+		{name: "a close that nothing verified and a park before the removal of the parent", open: true, lastStop: 3,
+			whole: []json.RawMessage{missedOrderBegin(), missedOrderUnverified(2), missedOrderOutOfClose(3, "backlog"), missedOrderParentRemoved(4, "backlog")}},
+		{name: "a fold and a park before the removal of the parent", open: true, lastStop: 3,
+			whole: []json.RawMessage{missedOrderBegin(), missedOrderFold(2), missedOrderOutOfClose(3, "backlog"), missedOrderParentRemoved(4, "backlog")}},
+		{name: "a close that nothing verified and a park before the removal of a parent that no task binds", open: true, unbound: true, lastStop: 3,
+			limits: []missedLimit{{name: "a missed close before the removal of a parent that no task binds"}},
+			whole:  []json.RawMessage{missedOrderBegin(), missedOrderUnverified(2), missedOrderOutOfClose(3, "backlog"), missedOrderParentRemoved(4, "backlog")}},
+		{name: "a failure and a park before the removal of the parent of a child that no task binds", brief: true, unbound: true, lastStop: 4,
+			kept:  []string{"\nevents taken besides results", "\nfailure " + missedReopenFirstResult + " found in 2, carried by 0\nevents taken besides results"},
+			whole: append(missedOrderClosed(), missedOrderOutOfClose(4, "backlog"), missedOrderParentRemoved(5, "backlog"))},
 	})
 }
 
@@ -995,6 +1018,8 @@ func TestAMissedWithdrawalOrUnverifiedCloseSettlesAsItsEventsDoInOrder(t *testin
 	t.Parallel()
 	requireEachOrderSettlesAlike(t, []missedOrderCase{
 		{name: "a failure withdrawn after the todo that reopened its child", open: true, taken: 4, whole: append(missedOrderClosed(), missedReopenTodo(4), missedOrderWithdrawal(5), listedProofNotice(6, 9))},
+		{name: "a failure withdrawn after the daemon moved its child to in progress", open: true, taken: 2,
+			whole: append(missedOrderClosed(), missedOrderDaemonMove(4, "in_progress"), missedOrderWithdrawal(5), listedProofNotice(6, 9))},
 		{name: "the park after a close that nothing verified of a child that no task binds", open: true, unbound: true,
 			whole: []json.RawMessage{missedOrderBegin(), missedOrderUnverified(2), missedOrderOutOfClose(3, "backlog")}},
 		{name: "the park after a cancelled close of a child that no task binds", open: true, unbound: true,
@@ -1110,6 +1135,7 @@ func requireEachOrderSettlesAlike(t *testing.T, cases []missedOrderCase) {
 				name   string
 				skip   bool
 				walks  bool
+				lists  bool
 				want   string
 				atStop string
 				leaves []string
@@ -1117,7 +1143,7 @@ func requireEachOrderSettlesAlike(t *testing.T, cases []missedOrderCase) {
 			}{
 				{name: "one late read", run: func(r missedReopenRig) { r.deliver(read) }},
 				{name: "a late read of the first event it missed", skip: tc.brief, run: func(r missedReopenRig) { r.deliver(start) }},
-				{name: "a listing", skip: tc.brief, run: func(r missedReopenRig) {
+				{name: "a listing", skip: tc.brief, lists: true, run: func(r missedReopenRig) {
 					before := r.custody()
 					if r.list(); r.custody() == before {
 						r.deliver(read)
@@ -1144,7 +1170,11 @@ func requireEachOrderSettlesAlike(t *testing.T, cases []missedOrderCase) {
 				}
 				t.Run(order.name, func(t *testing.T) {
 					t.Parallel()
-					limited := slices.ContainsFunc(tc.limits, func(limit missedLimit) bool { return order.walks || !limit.takenFirst })
+					limits := slices.DeleteFunc(slices.Clone(tc.limits), func(limit missedLimit) bool {
+						return limit.takenFirst && !order.walks || limit.listed && !order.lists
+					})
+					limited := len(limits) > 0
+					mayBeFree := freeInOrder || slices.ContainsFunc(limits, func(limit missedLimit) bool { return limit.unheld })
 					var resumers map[string]dispatch.Actor
 					t.Run("late", func(t *testing.T) {
 						r := rig(t)
@@ -1168,7 +1198,7 @@ func requireEachOrderSettlesAlike(t *testing.T, cases []missedOrderCase) {
 						order.run(r)
 						whole := r.custody()
 						if limited {
-							r.requireNoWork(freeInOrder)
+							r.requireNoWork(mayBeFree)
 						} else if got := compared(whole); got != want && !(tc.grows && got == atStop) {
 							t.Errorf("%s left\n%s\nwant:\n%s", order.name, got, want)
 						}
@@ -1182,7 +1212,7 @@ func requireEachOrderSettlesAlike(t *testing.T, cases []missedOrderCase) {
 							r.deliver(seq)
 						}
 						if limited {
-							r.requireNoWork(freeInOrder)
+							r.requireNoWork(mayBeFree)
 						} else if got := custody(); got != want {
 							t.Errorf("the later delivery of each event left\n%s\nwant what each event leaves in order:\n%s", got, want)
 						}

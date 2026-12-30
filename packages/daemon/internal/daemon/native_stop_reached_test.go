@@ -41,7 +41,6 @@ func TestANativeIssueStoppedNotificationAppliesTheStopOnceThroughTheIssueWorker(
 	r := newBusRig(t)
 	key := r.key(1)
 	r.seedRoot(r.rootAt(key, phase.Implementing))
-	r.board.feed(key, 1)
 	worker := mustProjectClaimToken(t, r.project, key, claim.RoleImplementer)
 	r.seed("the implementer claim of "+key, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
