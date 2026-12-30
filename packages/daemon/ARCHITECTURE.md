@@ -659,7 +659,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A role file with an invalid mode falls back to its last good copy, and with no copy the launch fails;
   the controller reads its repository's skills at the same commit as its role files.
   A launch reuses a role file held at the branch head the daemon knows.
-  The listener sends the exact branch name after a push, or the repository name and ID after a rename, transfer or default branch edit.
+  Where the webhook listener runs with `ENVOY_GITHUB_REPOSITORY_CACHE=on`, it sends the exact branch name after a push, or the repository name and ID after a rename, transfer or default branch edit.
   The daemon receives only these cache notifications on its GitHub subscription.
   Both checks run on demand and also run after their time bounds when notifications are unavailable.
   A 404 saying GitHub knows no such commit is read once more and then fails the read.
