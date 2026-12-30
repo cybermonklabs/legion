@@ -38,12 +38,12 @@ export function TooltipPopup({
         sideOffset={anchor === undefined ? 4 : 0}
       >
         <BaseTooltip.Popup
-          className="flex max-w-(--available-width) items-center gap-2 rounded-lg border border-border bg-surface px-2 py-1 text-xs text-text"
+          className="flex items-center gap-2 rounded-lg border border-border bg-surface px-2 py-1 text-xs text-text"
           id={id}
           ref={popupRef}
           role="tooltip"
         >
-          <span className="min-w-0 wrap-anywhere">{label}</span>
+          {label}
           {shortcut === undefined ? null : <Kbd>{shortcut}</Kbd>}
         </BaseTooltip.Popup>
       </BaseTooltip.Positioner>

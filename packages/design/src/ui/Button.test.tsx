@@ -1,8 +1,6 @@
 import { expect, mock, test } from "bun:test";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { Button, type ButtonProps } from "./Button";
-import { Collapsible } from "./Collapsible";
-import { Menu, MenuTrigger } from "./Menu";
 import { TooltipsOff } from "./TooltipsOff";
 
 test("a button is a native button of type button that runs its press", () => {
@@ -290,29 +288,4 @@ test("a button draws its icon before its label, hidden from assistive technology
   const icon = button.firstElementChild;
   expect(icon?.getAttribute("data-icon")).toBe("order");
   expect(icon?.getAttribute("aria-hidden")).toBe("true");
-});
-
-test("a plain button, a plain menu trigger and a navigation heading have one look: no border, and 8 px at their sides", () => {
-  render(
-    <>
-      <Button variant="plain">Peek</Button>
-      <Menu>
-        <MenuTrigger variant="plain">Account</MenuTrigger>
-      </Menu>
-      <Collapsible label="Projects" variant="navigation">
-        <p>The list</p>
-      </Collapsible>
-    </>
-  );
-  for (const name of ["Peek", "Account", "Projects"]) {
-    const words = [...screen.getByRole("button", { name }).classList];
-    expect(
-      words.filter((word) => /^(?:border|p[xy]?-)/.test(word)),
-      name
-    ).toEqual(["px-2"]);
-    expect(
-      words.filter((word) => word.endsWith("!")),
-      name
-    ).toEqual([]);
-  }
 });

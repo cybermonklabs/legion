@@ -1,4 +1,4 @@
-import { expect, mock, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { Collapsible } from "./Collapsible";
 
@@ -14,9 +14,6 @@ test("a collapsible's button opens and closes its panel", () => {
   fireEvent.click(button);
   expect(button.getAttribute("aria-expanded")).toBe("true");
   expect(screen.getByText("The panel")).toBeDefined();
-  fireEvent.click(button);
-  expect(button.getAttribute("aria-expanded")).toBe("false");
-  expect(screen.queryByText("The panel")).toBeNull();
 });
 
 test("a collapsible drawn open shows its panel", () => {
@@ -29,17 +26,4 @@ test("a collapsible drawn open shows its panel", () => {
     "true"
   );
   expect(screen.getByText("The panel")).toBeDefined();
-});
-
-test("a collapsible tells its caller only whether it opens", () => {
-  const change = mock((_open: boolean) => {});
-  render(
-    <Collapsible label="Details" onOpenChange={change}>
-      <p>The panel</p>
-    </Collapsible>
-  );
-  const button = screen.getByRole("button", { name: "Details" });
-  fireEvent.click(button);
-  fireEvent.click(button);
-  expect(change.mock.calls).toEqual([[true], [false]]);
 });

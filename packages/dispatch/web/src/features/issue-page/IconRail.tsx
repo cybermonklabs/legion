@@ -1,4 +1,3 @@
-import { IconButton, PaletteScope } from "@legion/design/ui";
 import { type ReactNode, useRef } from "react";
 import { Link } from "react-router-dom";
 
@@ -64,17 +63,16 @@ export function IconRail({
       {user.kind === "user" ? (
         <RailLink icon={SETTINGS_ICON} label="Settings" to="/settings" />
       ) : null}
-      <PaletteScope name="icon-rail">
-        <div className="flex h-10 shrink-0 items-center justify-center any-pointer-coarse:h-11">
-          <IconButton
-            aria-expanded={navigationOpen}
-            aria-haspopup="dialog"
-            icon="chevron-right"
-            label="Open navigation"
-            onClick={onOpenNavigation}
-          />
-        </div>
-      </PaletteScope>
+      <button
+        aria-expanded={navigationOpen}
+        aria-haspopup="dialog"
+        aria-label="Open navigation"
+        className={`flex h-10 w-full shrink-0 items-center px-[18px] ${iconRailHoverBg} ${focusVisibleRing}`}
+        onClick={onOpenNavigation}
+        type="button"
+      >
+        {EXPAND_ICON}
+      </button>
     </nav>
   );
 }
@@ -144,3 +142,4 @@ const SETTINGS_ICON = icon(
     <path d="M10 2.5v2M10 15.5v2M2.5 10h2M15.5 10h2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M4.7 15.3l1.4-1.4M13.9 6.1l1.4-1.4" />
   </>
 );
+const EXPAND_ICON = icon(<path d="M7 5l5 5-5 5" />);
