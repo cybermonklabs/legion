@@ -1525,7 +1525,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   `WriteJSON` finds the layer through each writer around it that has `Unwrap`, so a handler or the replay of a recovered write can add a writer of its own.
   An answer under a request key goes out whole in `KeyedAnswer.Deliver`, also one too large to keep, so the layer never judges a part of it.
   A kept comment list has in its key what the caller may be told of its agents (`ReadCommentListBasis`), so an agent that becomes hidden ends the kept lists that name it.
-  A delivery's reason goes out where it is a listed text that names no agent, where the whole of it is a known form and the caller may see each agent in it, or where the attempt records an agent whose conversation the caller may read.
+
+- The reason of a failed delivery goes out in an answer of Dispatch's API where it is a listed text that names no agent, where the whole of it is a known form and the caller may see each agent in it, or where the attempt records an agent whose conversation the caller may read.
   A later holder of the role or a successor can report on that attempt too, and its report goes out by the same rule.
   A reason that names a hidden agent or a hidden project in a known form goes out in none of these cases, and every other reason is withheld, so a new wording is held back until `attempt_names.go` lists it.
   A server text about an attempt can name another agent, and it does so in one of the known forms: in words, in a path of the listener's API or in a subject of the bus.
