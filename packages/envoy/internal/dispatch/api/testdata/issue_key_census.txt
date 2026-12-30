@@ -2401,7 +2401,7 @@ workflowstore.TaskWorkflowImport attempts[].legacy_review_id none
 workflowstore.TaskWorkflowImport attempts[].legacy_task none
 workflowstore.TaskWorkflowImport attempts[].model none
 workflowstore.TaskWorkflowImport attempts[].plan_version none
-workflowstore.TaskWorkflowImport attempts[].prepared_placement.place_key none
+workflowstore.TaskWorkflowImport attempts[].prepared_placement.place_key issue
 workflowstore.TaskWorkflowImport attempts[].prepared_placement.pull_id none
 workflowstore.TaskWorkflowImport attempts[].prepared_placement.pull_request none
 workflowstore.TaskWorkflowImport attempts[].prepared_placement.repository none
