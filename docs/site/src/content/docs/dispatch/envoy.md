@@ -1178,6 +1178,26 @@ selector, so without it an `unresponsive` session is a `404` that still names th
 same selector, and leaves out an id that names no session it would list. It takes at most 200
 distinct ids (`listenerwire.MaxSessionQueryIDs`), and refuses more with `400` naming the bound and
 `ids`, and a request that sends `ids` more than once with `400` naming `ids`.
+`dir` and `title` keep a session whose directory or title holds the value, and `machine` one whose
+`host` or `machine_id` is the value. `subagents=false` leaves out a session whose title ends
+`(@<name> subagent)`, `untitled=false` one with no title, and `exclude_ids=<id>,<id>` the sessions
+it names, such as the caller's own; `subagents` and `untitled` take only `true` or `false`, and
+`exclude_ids` takes the bounds of `ids`. `listenerwire.SessionsQuery` holds these keys for a Go
+client.
+
+Without `limit` or `page_token`, the answer is one array of every session the selectors keep, in
+the order of the session's id. `limit=<n>`, from 1 to 1000 (`listenerwire.MaxSessionPageLimit`),
+answers a page: the first n of those sessions, cut after every selector and the caller's own view
+have applied, in the same array. A page carries `Envoy-Total`, how many sessions the read's
+selectors kept when its first page was read, and, while more sessions follow it,
+`Link: </v1/sessions?…&page_token=<token>>; rel="next"`; the last page carries no such link. Send
+that link as it is. Its token is opaque and binds the read to its selectors, the total of its first
+page and its place in the order: under other selectors it is `400 page_token_filters`, a token that
+does not decode is `400 page_token_invalid`, and a later page may name another `limit`, or none for
+every session after the token. Each page lists the sessions whose id follows the last id of the
+page before it, so no session comes on two pages, a session that stays through the read comes on
+one, and one that registers or leaves between pages comes at most once. The token holds no state of
+the listener, so any replica answers any page.
 Besides each session's id, title, directory, topics and roles, each answer carries the
 session's `state` and its `last_seen`, and the plugin the
 session registered through, which every registration sends:
