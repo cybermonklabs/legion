@@ -68,6 +68,7 @@ type launcherSession struct {
 	readsWorkspace   bool
 	credentialWait   bool
 	agentPrograms    []string
+	orders           []string
 	sequence         uint64
 
 	mu                 sync.Mutex
@@ -92,7 +93,8 @@ func (d *launchers) accept(token claim.Token, issue string, keptSince time.Time,
 	s := &launcherSession{owner: d, token: token, issue: issue, keptSince: keptSince, id: hello.LauncherID, podUID: hello.PodUID,
 		ready: make(chan struct{}), waiters: map[string]chan shimwire.Frame{},
 		leakCheckTag: hello.LeakCheckTag, leakCheckInstalled: hello.LeakCheckInstalled, resumesBySession: hello.ResumesBySession,
-		readsWorkspace: hello.ReadsWorkspace, credentialWait: hello.CredentialWait, agentPrograms: hello.AgentPrograms}
+		readsWorkspace: hello.ReadsWorkspace, credentialWait: hello.CredentialWait, agentPrograms: hello.AgentPrograms,
+		orders: hello.Orders}
 	d.mu.Lock()
 	d.opened++
 	s.sequence = d.opened
@@ -170,6 +172,10 @@ func (s *launcherSession) ServeLauncher(conn net.Conn, reader *bufio.Reader, wri
 		case shimwire.AgentSecretsEnrollmentResult:
 			s.deliver(value.ID, value)
 		case shimwire.AgentSecretsTokenResult:
+			s.deliver(value.ID, value)
+		case shimwire.LauncherCancelTurnAnswer:
+			s.deliver(value.ID, value)
+		case shimwire.LauncherCompactAnswer:
 			s.deliver(value.ID, value)
 		case shimwire.LauncherStartTask:
 			go s.startTask(serving, value)

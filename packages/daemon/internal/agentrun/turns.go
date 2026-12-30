@@ -41,14 +41,15 @@ type turn struct {
 	ending       *journal.Ending
 	counted      bool
 	keys         []string
+	compacting   compacting
 	done         chan struct{}
 }
 
-func (r *runner) begin(message string, blocks []acp.ContentBlock) error {
+func (r *runner) begin(kind journal.Kind, message string, blocks []acp.ContentBlock) error {
 	if r.closing {
 		return errClosing
 	}
-	t := &turn{kind: journal.KindWork, message: message, blocks: blocks, done: make(chan struct{})}
+	t := &turn{kind: kind, message: message, blocks: blocks, done: make(chan struct{})}
 	if err := r.saveStart(t); err != nil {
 		return err
 	}
@@ -105,10 +106,10 @@ func (r *runner) tryAgain(ctx context.Context) {
 		if !retry.Due.IsZero() {
 			wait := time.Until(retry.Due)
 			if wait <= 0 {
-				message, blocks := r.another(last, failed)
+				kind, message, blocks := r.another(last, failed)
 				r.mu.Lock()
-				if now, end := r.pending(); !now.Due.IsZero() && !now.Due.After(time.Now()) && end.Turn == last.Turn {
-					if err := r.begin(message, blocks); err != nil {
+				if now, debt := r.pending(); !now.Due.IsZero() && !now.Due.After(time.Now()) && debt.End.Turn == last.End.Turn {
+					if err := r.begin(kind, message, blocks); err != nil {
 						r.log.Error("the new try did not start", "error", err)
 					}
 				}
@@ -126,21 +127,27 @@ func (r *runner) tryAgain(ctx context.Context) {
 	}
 }
 
-func (r *runner) pending() (journal.Retry, journal.End) {
+func (r *runner) pending() (journal.Retry, journal.Debt) {
 	debt, _ := r.journal.Owed()
 	if r.session == nil || r.closing || !r.free() || debt.End.Reason != launcherwire.EndReasonFailed {
-		return journal.Retry{}, debt.End
+		return journal.Retry{}, debt
 	}
 	retry, _ := r.journal.Retry()
-	return retry, debt.End
+	return retry, debt
 }
 
-func (r *runner) another(last journal.End, failed *turn) (message string, blocks []acp.ContentBlock) {
-	here := failed != nil && failed.id == last.Turn
-	if here && failed.message != "" && r.unsent(failed) {
-		return failed.message, failed.blocks
+func (r *runner) another(last journal.Debt, failed *turn) (kind journal.Kind, message string, blocks []acp.ContentBlock) {
+	here := failed != nil && failed.id == last.End.Turn
+	switch {
+	case last.Kind == journal.KindCompact && here:
+		return journal.KindCompact, "", failed.blocks
+	case last.Kind == journal.KindCompact:
+		return journal.KindCompact, "", compactPrompt("")
+	case here && failed.message != "" && r.unsent(failed):
+		return journal.KindWork, failed.message, failed.blocks
+	default:
+		return journal.KindWork, "", failedPrompt(last.End.Error, !here && r.hasTask())
 	}
-	return "", failedPrompt(last.Error, !here && r.hasTask())
 }
 
 func (r *runner) unsent(t *turn) bool {
@@ -170,7 +177,7 @@ func (r *runner) take(ctx context.Context, q launcherwire.TurnRequest) (launcher
 				blocks, absent = r.promptFor(q), false
 				continue
 			}
-			switch err := r.begin(q.Message, blocks); {
+			switch err := r.begin(journal.KindWork, q.Message, blocks); {
 			case err == nil:
 				had = true
 			case errors.Is(err, journal.ErrStarted), errors.Is(err, errClosing):
@@ -301,7 +308,7 @@ func (r *runner) taken(blocks []acp.ContentBlock) []acp.ContentBlock {
 	return taken
 }
 
-func (r *runner) stop(ctx context.Context, q launcherwire.StopRequest) launcherwire.StopOutcome {
+func (r *runner) stop(ctx context.Context, q launcherwire.StopRequest, wait time.Duration) launcherwire.StopOutcome {
 	r.mu.Lock()
 	t := r.turn
 	if t == nil || t.id != q.Turn || r.conversation != q.Conversation {
@@ -323,7 +330,7 @@ func (r *runner) stop(ctx context.Context, q launcherwire.StopRequest) launcherw
 		r.watchers.Go(func() { r.cancel(session, t) })
 	}
 
-	timeout := time.NewTimer(launcherwire.StopTimeout)
+	timeout := time.NewTimer(wait)
 	defer timeout.Stop()
 	select {
 	case <-t.done:
@@ -421,6 +428,9 @@ func (h handler) Update(update acpclient.Update) {
 	defer h.reading.Unlock()
 	h.mu.Lock()
 	h.calls.read(update, h.session == nil && !h.program.Nested(update))
+	if t := h.turn; t != nil && t.kind == journal.KindCompact {
+		t.compacting.read(update)
+	}
 	h.mu.Unlock()
 	h.heard(h.program.Update(update))
 }

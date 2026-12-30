@@ -424,6 +424,15 @@ func (t *Turn) Instruct(call, text string) {
 	})
 }
 
+// Compaction says that the compaction of the conversation, which this turn is for, has this status.
+func (t *Turn) Compaction(status string) {
+	update := map[string]any{"sessionUpdate": "compaction_update", "compactionId": t.id, "status": status}
+	if status == "failed" {
+		update["error"] = "the summary failed"
+	}
+	t.live.update(update)
+}
+
 // Reply shows the prompt, says text and completes the turn.
 func (t *Turn) Reply(text string) Outcome {
 	if t.Prompt != nil {

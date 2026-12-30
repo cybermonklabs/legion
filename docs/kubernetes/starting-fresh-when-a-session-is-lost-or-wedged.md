@@ -51,6 +51,14 @@ The command's `--wait` bounds the whole call, one minute by default, as it does 
 The daemon bounds that model call over the whole transcript at ten minutes (`runtime.CompactTimeout`).
 While it runs the claim reads `working`, the daemon's one word for a busy agent, so the ladder's re-send and any newer task wait for its end, a second compaction is refused in its own words, and a fresh session is refused `CLAIM_IN_A_TURN`, since a claim whose session is being compacted is read before its process and the compaction in flight owns what becomes of its agent.
 
+An agent whose program the launcher of its pod runs itself (`acp_roles`, first Claude Code) is compacted by that program.
+The daemon asks the launcher (`launcher_compact`), and the launcher gives the program its `/compact` command with the daemon's instructions, in a turn of its own.
+The answer says that the conversation was shortened only when the program says that its compaction completed, and otherwise gives the program's reason.
+A compaction that the model failed is tried again by the launcher, and the reason gives the time.
+A compaction in a turn is refused `CLAIM_IN_A_TURN`, and the refusal names that turn.
+The controller can cancel it (`POST /legion/v1/claims/cancel-turn` with the `turn`), which ends the turn as a person's stop does: the launcher starts no new try, and the agent stays with its conversation.
+`ORDER_OUTCOME_NOT_KNOWN` means that the launcher's answer did not come, so the agent can have followed the order.
+
 A session the compaction left refused is the fresh session's, and so is a claim stored working that no process stands behind, which the compaction refuses by name:
 
 ```sh
@@ -77,11 +85,11 @@ Both refuse a claim between states, queued or with a launch in flight, and a cla
 Where the read finds no process behind a claim stored working the two part: the fresh session reaches that claim, and the compaction refuses it `CLAIM_NOT_RUNNING`, naming `fresh_session` (`legion claims retry --fresh-session`) as what starts it again, because it has no agent to ask and no session to compact.
 The project's own controller claim is the one exception: the fresh session refuses it in every state, so the compaction names the operator's `legion claims stop --claim <token>` instead, after which the keeper launches the queued controller.
 Each refusal says what the claim is doing when it is given, and which operation reaches each state `legion claims list` shows: it names no report, turn, hold or relaunch to come, and ends by telling the caller to ask again later and read the claim's state in that list.
-The compaction refuses three more: a claim that is queued or failed, which runs no session to ask and whose refusal names what starts it again, the fresh session for a workflow role and the daemon's controller keeper for the project's own controller claim, a claim whose agent has registered and is not ready yet, which has no session to ask either and which the fresh session reaches, and a claim whose role runs on the Claude Code harness, which has no Oh My Pi session to compact at all.
+The compaction refuses three more: a claim that is queued or failed, which runs no session to ask and whose refusal names what starts it again, the fresh session for a workflow role and the daemon's controller keeper for the project's own controller claim, a claim whose agent has registered and is not ready yet, which has no session to ask either and which the fresh session reaches, and a claim whose role runs on the Claude Code harness behind a shim, which has no Oh My Pi session to compact at all.
 The daemon routes a `provider-errors on <KEY>` alert outside the controller, as it routes every other alert.
-The daemon serves compaction, fresh session, stop and retry to the project's controller alone.
+The daemon serves compaction, fresh session, stop, retry and the cancel of a turn to the project's controller alone.
 The routes refuse every other grant, including an architect's, with `403 CONTROLLER_REQUIRED` before reading the claim (`agentDoor`, `packages/daemon/internal/api/agentdoor.go`).
-For all four controller actions, pass the agent token from `read_state` as `claim`.
+For each of these actions, pass the agent token from `read_state` as `claim`.
 The daemon reads the issue and role from that claim.
 It returns `404 NO_CLAIM` for an unknown claim, a claim outside the project, or the controller's own claim.
 For the step's worker, compaction and fresh session check under the claim's lock that the claim still works the step.
