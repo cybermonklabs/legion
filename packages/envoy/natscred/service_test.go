@@ -84,6 +84,20 @@ func awaitReconnect(t *testing.T, reconnected <-chan struct{}, within time.Durat
 	}
 }
 
+func TestTheShortestLoginIsSevenTenthsOfTheRestFromTwoMinutes(t *testing.T) {
+	t.Parallel()
+	for name, row := range map[string]struct{ left, shortest time.Duration }{
+		"15 minutes":           {15 * time.Minute, 630 * time.Second},
+		"2 minutes":            {2 * time.Minute, 84 * time.Second},
+		"just under 2 minutes": {2*time.Minute - time.Nanosecond, 2*time.Minute - time.Nanosecond},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, row.shortest, natscred.ShortestCalloutLife(row.left))
+		})
+	}
+}
+
 func TestServiceKeeperReconnectsBeforeExpiry(t *testing.T) {
 	seen := &presented{}
 	rig := newRig(t, nil, seen.serviceToken)

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -937,16 +938,10 @@ func CaptureRead() Permissions {
 // credential allows. nats-server closes a connection when its user ends.
 const CalloutUserLife = 900 * time.Second
 
-// ShortestCalloutLife is the shortest life that the hub's auth callout draws for a service's login with
-// left to live, which is CalloutUserLife or the rest of its token, whichever is less. The callout draws
-// evenly from here up to left, so that logins that began together need not end together. With less than
-// two minutes left it draws nothing: a client that renews early would else sign in again and again at
-// the end of a token that nobody renews.
+// ShortestCalloutLife is natscred.ShortestCalloutLife, the one rule that the callout draws by and that
+// a service counts the end of its login from.
 func ShortestCalloutLife(left time.Duration) time.Duration {
-	if left < 2*time.Minute {
-		return left
-	}
-	return left * 7 / 10
+	return natscred.ShortestCalloutLife(left)
 }
 
 // AuditSubject is the subject nats-server publishes its JetStream audit events on, each in the

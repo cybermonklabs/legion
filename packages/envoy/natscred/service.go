@@ -81,6 +81,18 @@ func IsServiceUser(user string) bool {
 
 const ServiceRenewBefore = 10 * time.Minute
 
+// ShortestCalloutLife is the shortest life that the hub's auth callout draws for a service's login with
+// left to live: the longest that the callout keeps it, or the rest of its token, whichever is less. The
+// callout draws evenly from here up to left, so that logins that began together need not end together.
+// With less than two minutes left it draws nothing: a client that renews early would else sign in
+// again and again at the end of a token that nobody renews.
+func ShortestCalloutLife(left time.Duration) time.Duration {
+	if left < 2*time.Minute {
+		return left
+	}
+	return left * 7 / 10
+}
+
 const servicePoll = time.Second
 
 const serviceProbeCutoff = 30 * time.Second

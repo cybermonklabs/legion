@@ -1,0 +1,14 @@
+# nats-login-length-draws-nothing-at-two-minutes: a token with exactly two minutes left is not shortened.
+# package: ./natscred/
+# must fail: TestTheShortestLoginIsSevenTenthsOfTheRestFromTwoMinutes/2_minutes
+--- a/packages/envoy/natscred/service.go
++++ b/packages/envoy/natscred/service.go
+@@ -87,7 +87,7 @@
+ // With less than two minutes left it draws nothing: a client that renews early would else sign in
+ // again and again at the end of a token that nobody renews.
+ func ShortestCalloutLife(left time.Duration) time.Duration {
+-	if left < 2*time.Minute {
++	if left <= 2*time.Minute {
+ 		return left
+ 	}
+ 	return left * 7 / 10

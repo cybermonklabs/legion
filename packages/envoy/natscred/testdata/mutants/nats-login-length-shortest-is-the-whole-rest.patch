@@ -1,0 +1,15 @@
+# nats-login-length-shortest-is-the-whole-rest: a login that the hub can end early is counted to last all the time that is left, so its service signs in again too late.
+# package: ./natscred/
+# must fail: TestTheShortestLoginIsSevenTenthsOfTheRestFromTwoMinutes/15_minutes
+# must fail: TestTheShortestLoginIsSevenTenthsOfTheRestFromTwoMinutes/2_minutes
+--- a/packages/envoy/natscred/service.go
++++ b/packages/envoy/natscred/service.go
+@@ -90,7 +90,7 @@
+ 	if left < 2*time.Minute {
+ 		return left
+ 	}
+-	return left * 7 / 10
++	return left
+ }
+ 
+ const servicePoll = time.Second
