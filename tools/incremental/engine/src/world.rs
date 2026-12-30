@@ -2030,6 +2030,17 @@ impl World {
             && !matches!(question, Question::File(path) | Question::Link(path) | Question::May(path, _) if is_older(path))
     }
 
+    /// How a right is since a moment, where `then` is the answer of the look at it, and the times of what it is about moved
+    /// since: somebody wrote to the file, say. The kernel answers a right from the mode, owner and access list of the file, and
+    /// of the directories on the way, and not from its times. So the right is looked at once more, and only another answer
+    /// counts, or a time that shows that the mode, owner or access list changed since the moment ([`World::look`]).
+    pub fn right_since(&self, question: &Question, then: &Answer, moment: Moment) -> Since {
+        self.anew_since(Some(SystemTime::now()), || match self.answer_now(question) {
+            Some(now) if now == *then => self.since(question, moment, true),
+            _ => Since::Changed,
+        })
+    }
+
     /// Notes that the times of this directory say which entries it has, where that has to be so still later.
     fn lists(&self, at: &Path) {
         if let Some(all) = &mut *self.all.borrow_mut() {
@@ -2052,12 +2063,12 @@ impl World {
             match question {
                 Question::DirWithout(..) | Question::OthersIn(..) => walk.see(Since::CannotTell),
                 Question::File(_) | Question::Program(_) | Question::OnPath(_) if there.is_dir() => {}
-                // A name that comes or goes moves the time of the content too, and another mode only the other time. Named
-                // limit: with a name after it, a right that was gone for a while and is back is not seen.
+                // A write, or a name that comes or goes in a directory, moves the time of the content too, and another mode,
+                // owner or access list only the other time. So where the right is known to be the same now, a change of the
+                // content since is no change of it ([`World::right_since`]). Named limit: with a write after it, a right that
+                // was gone for a while and is back is not seen.
                 Question::May(..)
-                    if there.is_dir()
-                        && walk.is_known
-                        && (there.ctime(), there.ctime_nsec()) == (there.mtime(), there.mtime_nsec()) => {}
+                    if walk.is_known && (there.ctime(), there.ctime_nsec()) == (there.mtime(), there.mtime_nsec()) => {}
                 Question::May(..) if there.is_dir() => walk.see(Since::CannotTell),
                 _ => walk.see(Since::Changed),
             }
@@ -3215,6 +3226,65 @@ mod tests {
             let is_yes = answer == Some(Answer::Found("yes".to_owned()));
             if is_yes != is_remembered || !is_yes && answer != Some(Answer::Found("no".to_owned())) {
                 wrong.push(format!("{what}: {answer:?}"));
+            }
+        }
+        fs::remove_dir_all(&root).unwrap();
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// The times of a file say nothing of its rights: somebody who writes to it moves them, and leaves the right. So where they
+    /// moved since the moment, the right is looked at once more, and it is the same only where the kernel gives the answer
+    /// of the look again and the times show no other mode, owner or access list since the moment. A right that is gone is
+    /// never the same. Each row starts from a file that anybody may run; root may run it too.
+    #[test]
+    fn a_right_is_the_same_where_only_the_content_changed_since() {
+        let root = std::env::temp_dir().join(format!("incremental-right-since-{}", std::process::id()));
+        let at = root.join("log");
+        let question = Question::May("log".to_owned(), "run".to_owned());
+        let mode = |bits: u32| fs::set_permissions(&at, fs::Permissions::from_mode(bits)).unwrap();
+        let appended = || {
+            let mut file = File::options().append(true).open(&at).unwrap();
+            io::Write::write_all(&mut file, b"more\n").unwrap();
+        };
+        let replaced = || {
+            fs::write(root.join("new"), "1").unwrap();
+            fs::set_permissions(root.join("new"), fs::Permissions::from_mode(0o644)).unwrap();
+            fs::rename(root.join("new"), &at).unwrap();
+        };
+        let nothing = || ();
+        type Row<'a> = (&'a str, &'a dyn Fn(), Since, Since);
+        // What changes after the look, what the times say of that, and what the right says.
+        let table: [Row; 6] = [
+            ("nothing", &nothing, Since::Same, Since::Same),
+            ("written to", &appended, Since::Changed, Since::Same),
+            (
+                "written to twice",
+                &|| {
+                    appended();
+                    appended();
+                },
+                Since::Changed,
+                Since::Same,
+            ),
+            ("the right gone", &|| mode(0o644), Since::Changed, Since::Changed),
+            ("another mode, and the same right", &|| mode(0o750), Since::Changed, Since::Changed),
+            ("another file that may not be run", &replaced, Since::Changed, Since::Changed),
+        ];
+        let mut wrong = Vec::new();
+        for (what, change, by_times, by_right) in table {
+            let _ = fs::remove_dir_all(&root);
+            fs::create_dir_all(&root).unwrap();
+            fs::write(&at, "1\n").unwrap();
+            mode(0o755);
+            std::thread::sleep(2 * TICK);
+            let moment = Moment::now(SystemTime::now());
+            let world = World::new(&root);
+            let then = world.answer(&question).unwrap();
+            std::thread::sleep(2 * TICK);
+            change();
+            let seen = (world.since(&question, moment, false), world.right_since(&question, &then, moment));
+            if seen != (by_times, by_right) || then != Answer::Found("yes".to_owned()) {
+                wrong.push(format!("{what}: {then:?} {seen:?}"));
             }
         }
         fs::remove_dir_all(&root).unwrap();
