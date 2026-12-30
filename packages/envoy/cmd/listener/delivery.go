@@ -543,7 +543,7 @@ func listenerDeliveryHandler(cfg listenerDeliveryHandlerConfig) func(deliveryMes
 		defer cfg.reports.raising.Done()
 		var item contracts.Envelope
 		if err := decodeStoredEnvelope(message.data, &item); err != nil {
-			cfg.logger.Error("listener decode failed", slog.String("error", err.Error()))
+			cfg.logger.Error("listener decode failed", slog.String("topic", message.subject), slog.String("event_id", item.EventID), slog.String("error", err.Error()))
 			message.finalize(false)
 			return
 		}
@@ -552,7 +552,7 @@ func listenerDeliveryHandler(cfg listenerDeliveryHandlerConfig) func(deliveryMes
 			return
 		}
 		cfg.messagesReceived.Inc([2]string{"source", item.Source}, [2]string{"topic_prefix", metrics.TopicPrefix(item.Topic)})
-		cfg.logger.Info("listener received", slog.String("source", item.Source), slog.String("source_session", item.SourceSession), slog.String("topic", item.Topic), slog.String("event_id", item.EventID), slog.String("payload_summary", item.PayloadSummary))
+		cfg.logger.Info("listener received", slog.String("source", item.Source), slog.String("source_session", item.SourceSession), slog.String("topic", item.Topic), slog.String("event_id", item.EventID))
 		if message.mode == coreDelivery {
 			writeCoreLaneRoleSend(item)
 		}

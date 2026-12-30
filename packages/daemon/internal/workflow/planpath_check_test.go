@@ -7,6 +7,7 @@ import (
 	"go/token"
 	"io/fs"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -150,6 +151,12 @@ func TestPlanPathCheckProductionCallers(t *testing.T) {
 	}
 	if files == 0 || len(calls["planFirstStep"]) == 0 || len(calls["WritePlan"]) == 0 {
 		t.Fatalf("UNKNOWN: the scan read %d files and found planFirstStep %q, WritePlan %q: it cannot see calls", files, calls["planFirstStep"], calls["WritePlan"])
+	}
+	// Under Bazel the walk reads only the declared files, so a dropped declaration hides a package.
+	// admit.go holds a real WritePlan call: a scan that misses it cannot see admit's calls.
+	admit := filepath.Join("..", "admit", "admit.go") + ":"
+	if !slices.ContainsFunc(calls["WritePlan"], func(at string) bool { return strings.HasPrefix(at, admit) }) {
+		t.Fatalf("UNKNOWN: the scan found WritePlan at %q and none in %s: it does not read admit.go", calls["WritePlan"], admit)
 	}
 	if got := calls["StartFirstPhase"]; len(got) != 0 {
 		t.Errorf("production calls StartFirstPhase at %q", got)
