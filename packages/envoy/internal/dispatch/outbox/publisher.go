@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -1246,6 +1247,12 @@ func deferPastWindow(events []*batchEvent) []outcome {
 // in a later statement of that transaction that an event is still unpublished: a record that came
 // first has published it, and a settled recipient would then be listed for a copy that nobody sends.
 //
+// The transaction ends on the server where ctx does, by the transaction_timeout that its first
+// statement sets. A process that freezes or is lost once a part of the request is on its way would
+// otherwise keep the batch's events locked for as long as its connection stands, and a successor
+// could record none of them. A session that waits for the rest of a request is active and runs no
+// statement, so neither idle_in_transaction_session_timeout nor statement_timeout ends it.
+//
 // A write that fails leaves the events it covered (one owner's, or the batch end's remainder) as
 // they were read, which is what a process that dies between NATS's acknowledgements and this write
 // leaves too: they are sent again by the next scan or the next holder. JetStream drops each repeat
@@ -1344,6 +1351,10 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 	var recordedWarnings, leftOpen []int64
 	var closed int64
 	batch := &pgx.Batch{}
+	if deadline, ok := ctx.Deadline(); ok {
+		left := store.AtLeastMilliseconds(max(time.Until(deadline), time.Millisecond))
+		batch.Queue(`select set_config('transaction_timeout', $1, true)`, strconv.FormatInt(left, 10))
+	}
 	batch.Queue(`select from events where id = any($1::bigint[]) order by id for no key update`, ids)
 	batch.Queue(`
 		with event_record_hold as (
