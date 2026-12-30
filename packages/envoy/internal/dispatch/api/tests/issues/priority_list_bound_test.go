@@ -121,14 +121,17 @@ const priorityListProbeBlocks = 3
 
 const viewerProjectsReads = 3
 
+const rankRevisionsFunction = "dispatch_issue_rank_revisions"
+
 var viewerProjectsPlan = regexp.MustCompile(`\((InitPlan \d+)\)\.col1 OR \(ANY \((?:\w+\.)?project_key = \(hashed SubPlan \d+\)\.col1\)\)`)
 
 type relationShape struct {
-	full   int
-	walks  []string
-	ranges int
-	probes int
-	links  int
+	full                int
+	walks               []string
+	ranges              int
+	probes              int
+	links               int
+	fullReadsInFunction map[string]int
 }
 
 var priorityListShapes = map[bool]map[string]relationShape{
@@ -142,6 +145,7 @@ var priorityListShapes = map[bool]map[string]relationShape{
 		"priority_nodes":                {full: 2},
 		"projects":                      {full: 1 + viewerProjectsReads},
 		"delivery_rank_issue_revisions": {probes: 1},
+		rankRevisionsFunction:           {fullReadsInFunction: map[string]int{"issues": 1, "delivery_rank_issue_revisions": 1, "projects": viewerProjectsReads}},
 		"pull_request_heads":            {links: 1},
 		"workflow_run_launches":         {links: 1},
 		"workflow_run_reports":          {links: 1},
@@ -159,6 +163,7 @@ var priorityListShapes = map[bool]map[string]relationShape{
 		"priority_nodes":                {full: 3, probes: 1},
 		"projects":                      {full: viewerProjectsReads, probes: 1},
 		"delivery_rank_issue_revisions": {probes: 1},
+		rankRevisionsFunction:           {probes: 1, fullReadsInFunction: map[string]int{"delivery_rank_issue_revisions": 1, "projects": viewerProjectsReads}},
 		"pull_request_heads":            {links: 1},
 		"workflow_run_launches":         {links: 1},
 		"workflow_run_reports":          {links: 1},
@@ -171,6 +176,7 @@ var priorityListShapes = map[bool]map[string]relationShape{
 var priorityListV2PageShape = func() map[string]relationShape {
 	shape := maps.Clone(priorityListShapes[true])
 	shape["issues"] = relationShape{walks: []string{"issues_list_order"}, probes: 2, links: 1}
+	delete(shape, rankRevisionsFunction)
 	return shape
 }()
 
@@ -230,6 +236,9 @@ func (c listCorpus) bufferViolations(t *testing.T, reading forcedPlanReading, sh
 		for _, index := range row.walks {
 			named[index] = true
 		}
+		for other := range row.fullReadsInFunction {
+			named[other] = true
+		}
 	}
 	pages := c.pagesOf(t, slices.Collect(maps.Keys(named)))
 	over := []string{}
@@ -241,9 +250,12 @@ func (c listCorpus) bufferViolations(t *testing.T, reading forcedPlanReading, sh
 			widest = max(widest, pages[index])
 		}
 		bound += widest
+		for other, reads := range row.fullReadsInFunction {
+			bound += int64(reads) * pages[other]
+		}
 		if touched[table] > float64(bound) {
-			over = append(over, fmt.Sprintf("%s: %.0f blocks, over its bound of %d (%d full scans of its %d pages, a whole walk of the largest of %v (%d pages), %d range walks and %d probe nodes of %d rows, and %d probe nodes of %d blocker links, at %d blocks each)",
-				table, touched[table], bound, row.full, pages[table], row.walks, widest, row.ranges, row.probes, rows, row.links, links, priorityListProbeBlocks))
+			over = append(over, fmt.Sprintf("%s: %.0f blocks, over its bound of %d (%d full scans of its %d pages, a whole walk of the largest of %v (%d pages), %d range walks and %d probe nodes of %d rows, and %d probe nodes of %d blocker links, at %d blocks each; and full scans inside the function: %v)",
+				table, touched[table], bound, row.full, pages[table], row.walks, widest, row.ranges, row.probes, rows, row.links, links, priorityListProbeBlocks, row.fullReadsInFunction))
 		}
 	}
 	if outside := reading.buffers() + reading.serialized - scanned; outside > 0 {
@@ -272,6 +284,9 @@ func (c listCorpus) tableBlocks(t *testing.T, reading forcedPlanReading) (map[st
 		table := node.RelationName
 		if viewerProjects[node.SubplanName] {
 			table = "projects"
+		}
+		if node.FunctionName == rankRevisionsFunction {
+			table = rankRevisionsFunction
 		}
 		if table == "" && node.IndexName != "" {
 			table = tableOf[node.IndexName]
@@ -345,17 +360,35 @@ func TestTheListsBufferBoundFailsEachPlantedRead(t *testing.T) {
 		wrap       string
 		names      string
 		serialized bool
+		function   string
 	}{
 		{"a second pass over the issues heap", priorityListRequests[0],
-			"select listed.*, planted.read from (%s) listed cross join (select sum(length(title)) as read from issues) planted", "issues: ", false},
+			"select listed.*, planted.read from (%s) listed cross join (select sum(length(title)) as read from issues) planted", "issues: ", false, ""},
 		{"a read of every issue's TOAST above every scan", priorityListRequests[0],
-			"select listed.*, planted.read from (%s) listed cross join (select sum(length(search)) as read from issues) planted", "outside every scan of a table: ", false},
+			"select listed.*, planted.read from (%s) listed cross join (select sum(length(search)) as read from issues) planted", "outside every scan of a table: ", false, ""},
 		{"a list that returns every issue's TOAST", priorityListRequests[0],
-			"select listed.*, returned.search from (%s) listed join issues returned on returned.key = listed.key", "outside every scan of a table: ", true},
+			"select listed.*, returned.search from (%s) listed join issues returned on returned.key = listed.key", "outside every scan of a table: ", true, ""},
 		{"a page that reads every issue", priorityListRequests[2],
-			"select listed.*, planted.read from (%s) listed cross join (select sum(length(title)) as read from issues) planted", "issues: ", false},
+			"select listed.*, planted.read from (%s) listed cross join (select sum(length(title)) as read from issues) planted", "issues: ", false, ""},
+		{"a rank-revision function that also reads every issue", priorityListRequests[2],
+			"%s", rankRevisionsFunction + ": ", false, `
+			do $plant$
+			declare
+				held text := pg_get_functiondef('public.dispatch_read_issue_rank_revisions(text[])'::regprocedure);
+				planted text := replace(held, 'where i.key = any(subjects)',
+					'where (select sum(length(every_issue.title)) from public.issues every_issue) >= 0 and i.key = any(subjects)');
+			begin
+				if planted = held then
+					raise exception 'the function has no place for the planted read: %', held;
+				end if;
+				execute planted;
+			end
+			$plant$`},
 	} {
 		t.Run(plant.name, func(t *testing.T) {
+			if plant.function != "" {
+				apitest.SeedExec(t, corpus.database, plant.name, plant.function)
+			}
 			target := plant.request.Target(corpus)
 			answer, reads := listingStatementsSent(t, forced.handler, forced.trace, target)
 			listed := plant.request.listed(t, target, answer)
