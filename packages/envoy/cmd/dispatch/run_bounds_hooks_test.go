@@ -194,6 +194,10 @@ func liveAfterCollection() uint64 {
 	}
 }
 
+// agentRenewal is the server's answer to its agent's renewal, which waits for a change of the
+// agent's runs: the agent always holds one in flight, so it is no leak.
+const agentRenewal = "github.com/sjawhar/envoy/internal/dispatch/api.(*AgentListener).renew"
+
 func reportLeaksOnSignal(process string) {
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGUSR2)
@@ -214,7 +218,7 @@ func reportLeaksOnSignal(process string) {
 			var found error
 			for range 20 {
 				http.DefaultTransport.(*http.Transport).CloseIdleConnections()
-				if found = goleak.Find(marked); found == nil {
+				if found = goleak.Find(marked, goleak.IgnoreTopFunction(agentRenewal)); found == nil {
 					break
 				}
 				time.Sleep(500 * time.Millisecond)

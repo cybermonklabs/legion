@@ -103,15 +103,20 @@ func (s *runServer) watchHeap(stop <-chan struct{}) (heapPeak, error) {
 }
 
 // fillReadCache copies the first target's spec until the copies weigh more than the document
-// read cache's budget, and reads each copy's text, which puts it in the cache, until the cache is
-// within two entries of its budget, as production's is (c26 fills the caches first).
+// read cache's budget, the one the server's memory limit gives it, and reads each copy's text,
+// which puts it in the cache, until the cache is within two entries of its budget, as
+// production's is (c26 fills the caches first).
 func (s *runServer) fillReadCache(t *testing.T) docs.ReadCacheFigures {
 	t.Helper()
 	weight, err := docs.DocumentReadWeightForTest(s.spec())
 	if err != nil {
 		t.Fatalf("weigh the spec: %v", err)
 	}
-	copies := int(documentReadBudgetForTest/weight) + 3
+	empty, err := s.vars()
+	if err != nil {
+		t.Fatal(err)
+	}
+	copies := int(empty.ReadCache.Budget/weight) + 3
 	ids := make([]string, copies)
 	for index := range ids {
 		ids[index] = cloneColdReadArtifact(t, s.memory, s.targets[0].PrimaryArtifactID, index)
