@@ -55,13 +55,49 @@ function globbed(directory: string, pattern: string): string[] {
   ).sort();
 }
 
-type Loader = { line: number; kind: string; loads?: string[] };
+type Loader = { line: number; kind: string; loads?: string[]; text?: boolean };
+
+/**
+ * The package file that a module name loads, `null` for a package or a file outside this one, and
+ * undefined for a name that names no file. A Vite query (`?worker`, `?raw`) is not part of the file.
+ */
+function moduleFile(specifier: string, from: string): string | null | undefined {
+  const name = specifier.split("?")[0] ?? specifier;
+  const fromFile = join(root, from);
+  const rooted =
+    name.startsWith("/") && from.startsWith(`${viteRoot}/`) ? join(root, viteRoot, name) : name;
+  const resolved = ts.resolveModuleName(rooted, fromFile, compilerOptions, ts.sys).resolvedModule;
+  if (resolved?.isExternalLibraryImport) return null;
+  let target = resolved?.resolvedFileName;
+  if (target === undefined) {
+    if (!/^\.{0,2}\//.test(rooted)) return null;
+    const file = resolve(dirname(fromFile), rooted);
+    if (!statSync(file, { throwIfNoEntry: false })?.isFile()) return undefined;
+    target = file;
+  }
+  const path = relative(root, target);
+  return path.startsWith("..") || path.endsWith(".d.ts") ? null : path;
+}
 
 function loadersOf(path: string, source: string): Loader[] {
   const file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
   const directory = dirname(join(root, path));
   const literal = (node: ts.Node | undefined) =>
     node && ts.isStringLiteralLike(node) ? node.text : undefined;
+  const fileAt = (node: ts.Node | undefined): string[] | undefined => {
+    const name = literal(node);
+    const target =
+      name === undefined
+        ? undefined
+        : moduleFile(/^\.{0,2}\//.test(name) ? name : `./${name}`, path);
+    return target === undefined ? undefined : target === null ? [] : [target];
+  };
+  const workers = new Set(["Worker", "SharedWorker"]);
+  const fileUrl = (node: ts.Node | undefined): node is ts.NewExpression =>
+    node !== undefined &&
+    ts.isNewExpression(node) &&
+    node.expression.getText(file) === "URL" &&
+    node.arguments?.[1]?.getText(file) === "import.meta.url";
   const found: Loader[] = [];
   const visit = (node: ts.Node) => {
     const line = file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1;
@@ -84,7 +120,20 @@ function loadersOf(path: string, source: string): Loader[] {
       }
     }
     if (ts.isNewExpression(node) && ts.isIdentifier(node.expression)) {
-      if (node.expression.text === "Worker") found.push({ line, kind: "new Worker" });
+      const [first] = node.arguments ?? [];
+      const kind = `new ${node.expression.text}`;
+      if (workers.has(node.expression.text)) {
+        const url = fileUrl(first) ? first.arguments?.[0] : first;
+        found.push({ line, kind, loads: fileAt(url) });
+      }
+      const parent = node.parent;
+      const workerUrl =
+        ts.isNewExpression(parent) &&
+        workers.has(parent.expression.getText(file)) &&
+        parent.arguments?.[0] === node;
+      // Vite copies the file a `new URL(…, import.meta.url)` names into the build as it is.
+      if (fileUrl(node) && !workerUrl && path.startsWith(`${viteRoot}/`))
+        found.push({ line, kind, loads: fileAt(first), text: true });
     }
     ts.forEachChild(node, visit);
   };
@@ -92,34 +141,68 @@ function loadersOf(path: string, source: string): Loader[] {
   return found;
 }
 
-function reachable(starts: string[]): Set<string> {
-  const found = new Set<string>();
-  const pending = [...starts];
-  for (let path = pending.pop(); path !== undefined; path = pending.pop()) {
-    if (found.has(path)) continue;
-    found.add(path);
-    if (!isScript(path)) continue;
-    const file = join(root, path);
-    const source = readFileSync(file, "utf8");
-    const { importedFiles } = ts.preProcessFile(source, true, true);
-    for (const { fileName } of importedFiles) {
-      const resolved = ts.resolveModuleName(fileName, file, compilerOptions, ts.sys).resolvedModule;
-      if (!resolved || resolved.isExternalLibraryImport) continue;
-      const next = relative(root, resolved.resolvedFileName);
-      if (!next.startsWith("..") && !next.endsWith(".d.ts")) pending.push(next);
-    }
-    for (const { loads } of loadersOf(path, source)) pending.push(...(loads ?? []));
+/** The package files a module's imports load, each with whether a `?raw` query loads it as text. */
+function importsOf(path: string, source: string) {
+  const follows: [string, boolean][] = [];
+  const unread: string[] = [];
+  for (const { fileName } of ts.preProcessFile(source, true, true).importedFiles) {
+    const target = moduleFile(fileName, path);
+    const query = new URLSearchParams(fileName.includes("?") ? fileName.split("?")[1] : "");
+    if (target === undefined)
+      unread.push(`${path} imports "${fileName}", which names no file the scan can read`);
+    else if (target !== null) follows.push([target, query.has("raw")]);
   }
-  return found;
+  return { follows, unread };
+}
+
+interface Reach {
+  code: Set<string>;
+  text: Set<string>;
+  unread: string[];
+}
+
+function reachable(starts: string[]): Reach {
+  const reach: Reach = { code: new Set(), text: new Set(), unread: [] };
+  const pending: [string, boolean][] = starts.map((path) => [path, false]);
+  for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
+    const [path, asText] = next;
+    if (reach.code.has(path)) continue;
+    if (asText) {
+      reach.text.add(path);
+      continue;
+    }
+    reach.text.delete(path);
+    reach.code.add(path);
+    if (!isScript(path)) continue;
+    const source = readFileSync(join(root, path), "utf8");
+    const { follows, unread } = importsOf(path, source);
+    pending.push(...follows);
+    reach.unread.push(...unread);
+    for (const { loads, text } of loadersOf(path, source))
+      for (const load of loads ?? []) pending.push([load, text === true]);
+  }
+  return reach;
 }
 
 const entryFiles = (paths: string[]) => paths.map((path) => relative(root, path));
-const appCode = reachable([
+const appReach = reachable([
   appEntries.server,
   ...entryFiles([...appEntries.surfaces, ...appEntries.pages, ...appEntries.firstReads]),
   appEntries.page,
   ...moduleScripts,
 ]);
+const appCode = new Set([...appReach.code, ...appReach.text]);
+// The app ships these as they are: a `?raw` import's module, and each style sheet or other file
+// that the rows do not read as code, but a reviewed one.
+const reviewedText: Record<string, string> = {
+  "server/agent-guide.md":
+    "the guide that the server serves, which names each route it documents; route-table.test.ts checks that each path is served",
+};
+const appText = [...appCode]
+  .filter((path) => (appReach.text.has(path) || !isCode(path)) && !(path in reviewedText))
+  .sort();
+const textFindings = (path: string, source: string) =>
+  pathsOf(source).map((found) => `${path} ships ${JSON.stringify(found)} as text, a served path`);
 const seededLoaders: Record<string, string[]> = {
   "server/surface-modules.ts import()": entryFiles(appEntries.surfaces),
   "server/first-reads.ts import()": entryFiles(appEntries.firstReads),
@@ -760,6 +843,24 @@ test("app code is what the server build, the pages and the page's module script 
   ).toEqual([]);
   expect(appCode.size).toBeGreaterThan(150);
   expect([...appCode].filter((path) => /\.test\.tsx?$/.test(path))).toEqual([]);
+  expect(appText).toEqual(expect.arrayContaining(["web/src/styles.css"]));
+  expect(
+    appText.flatMap((path) => textFindings(path, readFileSync(join(root, path), "utf8")))
+  ).toEqual([]);
+  for (const [path, reason] of Object.entries(reviewedText)) {
+    const found = textFindings(path, readFileSync(join(root, path), "utf8"));
+    expect([path, appCode.has(path), found.length > 0, reason.length > 0]).toEqual([
+      path,
+      true,
+      true,
+      true,
+    ]);
+  }
+  const { health } = markers.apiRoutes;
+  expect(textFindings("web/src/notes.md", `Read /api/secret, then ${health}.`)).toEqual([
+    'web/src/notes.md ships "/api/secret" as text, a served path',
+    `web/src/notes.md ships "${health}" as text, a served path`,
+  ]);
   expect(
     names(copiesIn("web/src/surfaces/pulls/index.tsx", 'const probe = "/api/secret";'))
   ).toEqual(["path"]);
@@ -778,13 +879,14 @@ test("app code is what the server build, the pages and the page's module script 
   expect(copiesIn("web/src/unimported.ts", 'const probe = "/api/secret";')).toEqual([]);
 });
 
-test("each module load in app code that names no file is reviewed, and the reach starts from what it loads", () => {
-  const unfollowed = [...appCode].filter(isScript).flatMap((path) =>
+test("each module load in app code that names no file is reviewed, each import names a file, and the reach starts from what it loads", () => {
+  const unfollowed = [...appReach.code].filter(isScript).flatMap((path) =>
     loadersOf(path, readFileSync(join(root, path), "utf8"))
       .filter(({ loads }) => loads === undefined)
       .map(({ kind }) => `${path} ${kind}`)
   );
   expect([...new Set(unfollowed)].sort()).toEqual(Object.keys(seededLoaders).sort());
+  expect(appReach.unread).toEqual([]);
   expect(
     Object.values(seededLoaders)
       .flat()
@@ -802,6 +904,19 @@ test("each module load in app code that names no file is reviewed, and the reach
   expect(loads('new Worker(new URL("./worker.ts", import.meta.url));')).toEqual([
     ["new Worker", "names no file"],
   ]);
+  expect(
+    loads('new Worker(new URL("./routes.tsx", import.meta.url), { type: "module" });')
+  ).toEqual([["new Worker", ["web/src/routes.tsx"]]]);
+  expect(loads('new SharedWorker(new URL("routes.tsx", import.meta.url));')).toEqual([
+    ["new SharedWorker", ["web/src/routes.tsx"]],
+  ]);
+  expect(loads("new SharedWorker(url);")).toEqual([["new SharedWorker", "names no file"]]);
+  expect(loadersOf("web/src/app.tsx", 'new URL("./styles.css", import.meta.url);')).toEqual([
+    { line: 1, kind: "new URL", loads: ["web/src/styles.css"], text: true },
+  ]);
+  expect(loads("new URL(name, import.meta.url);")).toEqual([["new URL", "names no file"]]);
+  expect(loads('new URL("./routes.tsx", origin);')).toEqual([]);
+  expect(loadersOf("server/http.ts", 'new URL("./testdata/a.json", import.meta.url);')).toEqual([]);
   expect(loads("import.meta.glob(pattern);")).toEqual([["import.meta.glob", "names no file"]]);
   expect(loads('import.meta.glob("./surfaces/*/missing.tsx");')).toEqual([
     ["import.meta.glob", "names no file"],
@@ -816,6 +931,38 @@ test("each module load in app code that names no file is reviewed, and the reach
     ["import.meta.glob", entryFiles(appEntries.firstReads)],
   ]);
   expect(loads('const page = await import("./pages"); require("./format-hours");')).toEqual([]);
+});
+
+test("an import with a Vite query reaches the file before the query, a raw import reaches it as text, and an import that names no file is refused", () => {
+  const routes = "web/src/routes.tsx";
+  const styles = "web/src/styles.css";
+  const imports = [
+    'import A from "./routes?worker";',
+    'import B from "./routes.tsx?sharedworker";',
+    'import C from "./routes?worker&inline";',
+    'import D from "./routes?url";',
+    'const E = await import("./routes?worker&url");',
+    'import F from "./routes?raw";',
+    'import "./styles.css";',
+    'import G from "./styles.css?inline";',
+    'import { H } from "@legion/design/ui";',
+    'import I from "/src/routes.tsx?worker";',
+    'import J from "./missing?worker";',
+  ].join("\n");
+  expect(importsOf("web/src/app.tsx", imports)).toEqual({
+    follows: [
+      [routes, false],
+      [routes, false],
+      [routes, false],
+      [routes, false],
+      [routes, false],
+      [routes, true],
+      [styles, false],
+      [styles, false],
+      [routes, false],
+    ],
+    unread: ['web/src/app.tsx imports "./missing?worker", which names no file the scan can read'],
+  });
 });
 
 test("a copied route or marker is found in each kind of code file and each kind of string", () => {
