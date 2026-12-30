@@ -228,6 +228,37 @@ func (s sessionAnswering) QueryRow(ctx context.Context, query string, _ ...any) 
 	})
 }
 
+func TestSeedFinishTimeoutCountsFromTheLastTimeACountFell(t *testing.T) {
+	t.Parallel()
+	owed := fmt.Sprintf(sqlWindowsOwed, "document_block_versions")
+	for _, c := range []struct {
+		name    string
+		answers []any
+		want    string
+	}{
+		{"a count that falls for longer than the timeout", []any{int64(5), int64(4), int64(3), int64(2), int64(1), int64(0)}, ""},
+		{"a count that stops falling", []any{int64(5), int64(4), int64(4), int64(4), int64(4), int64(4)},
+			"Dispatch still owes the search windows of 4 rows of document_block_versions, and that number has not fallen for 1 s"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				session := sessionAnswering{sqlUnpublishedEvents: {int64(0)}, sqlBlockIndexTables: {false}, sqlRequestKeysTable: {false}, owed: c.answers}
+				for _, table := range windowOwnerTables {
+					session[fmt.Sprintf(sqlWindowsColumn, table)] = []any{table == "document_block_versions"}
+				}
+				fin := seedFinisher{timeout: time.Second, poll: 600 * time.Millisecond, lg: log.New(io.Discard, "", 0)}
+				switch err := fin.finish(t.Context(), session); {
+				case c.want == "" && err != nil:
+					t.Errorf("seed-finish ended a wait whose count still fell: %v", err)
+				case c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)):
+					t.Errorf("seed-finish ended with %v, want %q", err, c.want)
+				}
+			})
+		})
+	}
+}
+
 func TestSeedFinishTimeoutEndsACountThatStopsAnswering(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
