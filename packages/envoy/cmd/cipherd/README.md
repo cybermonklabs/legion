@@ -46,6 +46,12 @@ This kind takes no machine ID, requires the all-projects scope `*`, and receives
 Its replies use `_INBOX_envoy._intake_receiver`, outside other serving grants' inbox families.
 The receiver's own settings and credential choices are in `packages/envoy/cmd/intake-receiver/README.md`.
 
+The `broker-wake/-/*=<account>` kind admits a broker account to publish only `notifications.envoy.brokerwake.*` and receive acknowledgements under `_INBOX_envoy._broker_wake`.
+It takes no machine ID and only the scope `*`, and multiple broker accounts can each have an entry.
+Without an entry, the auth service admits no broker wake user.
+At either account-layout step, the user sits alone in store-less `BROKER_WAKE`, importing only its wake lane from `JETSTREAM`.
+Deploy a broker that knows this kind before adding the entry, since an older broker refuses it.
+
 With `BROKER_NATS_URLS` set, the auth service also requires `BROKER_NATS_LEGION_PROJECTS` and
 `BROKER_NATS_LISTENER_MACHINE_IDS`, each a nonempty list.
 Project keys are separated by spaces or commas.

@@ -170,6 +170,92 @@ func TestJudgeRunReadsTheStagingGates(t *testing.T) {
 	}
 }
 
+func TestStagingCIIndexAndVerdictWithPackageJobs(t *testing.T) {
+	t.Parallel()
+	ci := RunJob{Name: "ci", HeadSHA: "sha", Status: "completed", Conclusion: "success", Steps: 4}
+	prepare := RunJob{Name: "prepare-packages", HeadSHA: "sha", Status: "completed", Conclusion: "skipped"}
+	part := RunJob{Name: "package-part", HeadSHA: "sha", Status: "completed", Conclusion: "skipped"}
+	rollup := RunJob{Name: "ci-ok", HeadSHA: "sha", Status: "completed", Conclusion: "success"}
+	other := RunJob{Name: "lint", HeadSHA: "sha", Status: "completed", Conclusion: "skipped"}
+	for _, test := range []struct {
+		name string
+		jobs []RunJob
+		want int
+	}{
+		{"sole ci", []RunJob{ci}, 0},
+		{"ci first", []RunJob{ci, prepare, part}, 0},
+		{"ci middle", []RunJob{part, ci, prepare}, 1},
+		{"ci last", []RunJob{prepare, part, ci}, 2},
+		{"no jobs", nil, -1},
+		{"no ci", []RunJob{prepare, part}, -1},
+		{"missing prepare", []RunJob{ci, part}, -1},
+		{"missing part", []RunJob{ci, prepare}, -1},
+		{"duplicate prepare", []RunJob{ci, prepare, prepare}, -1},
+		{"duplicate part", []RunJob{ci, part, part}, -1},
+		{"duplicate ci", []RunJob{ci, ci, part}, -1},
+		{"unknown skipped job", []RunJob{ci, other, part}, -1},
+		{"extra skipped job", []RunJob{ci, prepare, part, other}, -1},
+		{"mixed verdicts", []RunJob{ci, rollup}, -1},
+		{"rollup in place of ci", []RunJob{rollup, prepare, part}, -1},
+		{"extra rollup", []RunJob{ci, prepare, part, rollup}, -1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := StagingCIIndex(test.jobs); got != test.want {
+				t.Fatalf("StagingCIIndex = %d, want %d", got, test.want)
+			}
+			want := RunGreen
+			if test.want < 0 {
+				want = RunIncomplete
+			}
+			if got := judgeRun(test.jobs, "sha"); got != want {
+				t.Fatalf("judgeRun = %s, want %s", got, want)
+			}
+		})
+	}
+	for _, change := range []struct {
+		name string
+		edit func(*RunJob)
+	}{
+		{"unfinished", func(job *RunJob) { job.Status = "in_progress" }},
+		{"passed", func(job *RunJob) { job.Conclusion = "success" }},
+		{"neutral", func(job *RunJob) { job.Conclusion = "neutral" }},
+		{"failed", func(job *RunJob) { job.Conclusion = "failure" }},
+		{"no conclusion", func(job *RunJob) { job.Conclusion = "" }},
+		{"has steps", func(job *RunJob) { job.Steps = 1 }},
+		{"different head", func(job *RunJob) { job.HeadSHA = "other" }},
+		{"missing head", func(job *RunJob) { job.HeadSHA = "" }},
+	} {
+		for _, index := range []int{0, 2} {
+			jobs := []RunJob{prepare, ci, part}
+			t.Run(jobs[index].Name+"/"+change.name, func(t *testing.T) {
+				change.edit(&jobs[index])
+				if StagingCIIndex(jobs) != -1 || judgeRun(jobs, "sha") != RunIncomplete {
+					t.Fatalf("accepted malformed placeholder: %+v", jobs[index])
+				}
+			})
+		}
+	}
+	jobs := []RunJob{prepare, ci, part}
+	for index := range jobs {
+		jobs[index].HeadSHA = ""
+	}
+	if StagingCIIndex(jobs) != -1 {
+		t.Fatal("accepted three jobs without a head")
+	}
+	jobs = []RunJob{prepare, ci, part}
+	if judgeRun(jobs, "other") != RunIncomplete {
+		t.Fatal("accepted ci from a different staging head")
+	}
+	jobs[1].Conclusion = "failure"
+	if judgeRun(jobs, "sha") != RunRed {
+		t.Fatal("lost the ci failure")
+	}
+	jobs[1].Conclusion, jobs[1].Steps = "skipped", 0
+	if judgeRun(jobs, "sha") != RunIncomplete {
+		t.Fatal("accepted a skipped ci with skipped package jobs")
+	}
+}
+
 func TestStagingSetupRecognizesGraphCIStepIdentities(t *testing.T) {
 	for _, name := range []string{
 		"Download this run's selection", "Pull the test container images",

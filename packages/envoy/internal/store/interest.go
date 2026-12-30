@@ -156,8 +156,6 @@ type InterestPlan struct {
 	LeftOut    []string
 	Revision   uint64
 	WasStopped bool
-	// Stored reports that the bucket held a row of the session, one marked stopped or that this build
-	// cannot decode included. Revision does not say so: a removed row's marker has a revision too.
-	Stored bool
-	read   interestRead
+	Stored     bool
+	read       interestRead
 }

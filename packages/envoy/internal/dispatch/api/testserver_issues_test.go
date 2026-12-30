@@ -10,6 +10,7 @@ type issuesTestOptions struct {
 	newIssueLabel            string
 	newIssueSession          string
 	duplicateBound           time.Duration
+	adviceBound              time.Duration
 	issueMapWalkLimit        int
 	claimWalkStatement       string
 	claimWalkBound           time.Duration
@@ -31,6 +32,7 @@ func issuesTestInput(options issuesTestOptions) IssuesDepsInput {
 
 func issuesTestServed(options issuesTestOptions, served *server) {
 	served.duplicateBound = options.duplicateBound
+	served.deps.AdviceBound = options.adviceBound
 }
 
 func issuesTestIssueMapLimit(options issuesTestOptions, served *server) {

@@ -149,6 +149,25 @@
 -- nothing). The outbox and pending_task_deliveries hold the rows of every project that shares the
 -- database, so every daemon of one database moves to this release, and back, together.
 --
+-- The runbook is docs/kubernetes/the-ways-back-a-rollback-runs.md. Before the runbook's step 2
+-- stops the daemons, while this release still runs, take one step where it applies. It applies only
+-- where gates.design gates spec and not criteria: the key is unset, root-issues, or a list such as
+-- [spec]. Under such a setting, this release holds a tree on a criteria row too, once its root
+-- registered its Verification document as criteria (record.JoinsByRegistration). The earlier
+-- release reads only the steps the deployment gates: its TreeGate.Open reads the rows of
+-- RequiredSteps alone, and it ignores a row of a step it does not gate. So a tree that this release
+-- holds on a registered criteria row, whose new Verification version waits for a person's approval,
+-- opens on spec alone after the rollback: its merger starts, and its children are released. Under
+-- such a setting, run this read before the rollback to find those trees:
+--   select issue from design_gates where step = 'criteria' and approved_version is distinct from latest_version;
+-- If the read names a tree, park that tree's root before the rollback. A tree that may merge on its
+-- approved spec alone needs no park. Under a gates.design list that names criteria, the earlier
+-- release holds such a tree on its criteria row too. Under off, neither release holds a tree on a
+-- criteria row. So under either of those two settings, a tree that the read names needs no park.
+-- The four statements below run with this release's daemon stopped, at the runbook's step 5. This
+-- migration asks for nothing in the runbook's step 6, and nothing after its step 7 has started the
+-- earlier daemons.
+--
 -- There is no down file: migrations here are forward-only.
 --
 -- The first statement deletes each news-only start, whose news stays owed in design_news_told. The
