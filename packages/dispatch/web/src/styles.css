@@ -429,13 +429,15 @@ html[data-issue-page-drawn] {
 }
 
 @media (width < 80rem) and (any-pointer: coarse) {
-  [data-node-row] button:is([data-node-bullet], .dispatch-inline-link),
+  [data-node-row]
+    button:is([data-node-bullet], .dispatch-inline-link, [data-design-inline="show-more"]),
   [data-node-words] a[data-row-reference][href] {
     min-width: 0;
     min-height: 0;
   }
 
-  [data-node-row] button.dispatch-inline-link:not([data-pick-option]) {
+  [data-node-row] button.dispatch-inline-link:not([data-pick-option]),
+  [data-node-row] button[data-design-inline="show-more"]:not([data-pick-option]) {
     display: inline-block;
   }
 
