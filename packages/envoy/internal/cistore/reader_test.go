@@ -88,8 +88,11 @@ func (r *readerRig) read(runs ...contracts.CIObservation) {
 
 func (r *readerRig) status(h readerHead) {
 	r.t.Helper()
-	if _, err := r.writer.RecordStatus(testnats.Context(r.t), contracts.StatusObservation{Owner: h.owner, Repo: h.repo, Number: h.number,
-		SHA: h.sha(), Context: "ci/preview", State: "success", CreatedAt: "2026-12-01T09:00:00Z"}); err != nil {
+	head := contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha()}
+	if _, err := r.writer.RecordHeadEvidence(testnats.Context(r.t), head, nil, []contracts.StatusObservation{{
+		Owner: head.Owner, Repo: head.Repo, Number: head.Number, SHA: head.SHA,
+		Context: "ci/preview", State: "success", CreatedAt: "2026-12-01T09:00:00Z",
+	}}); err != nil {
 		r.t.Fatalf("record a commit status of %s/%s#%s: %v", h.owner, h.repo, h.number, err)
 	}
 }

@@ -246,42 +246,6 @@ func TestAHeadPastItsRecordsBoundReadsAsTheRecordOfEveryRun(t *testing.T) {
 			t.Fatal("trimmed attempt 1 should not cover the runs of attempt 2")
 		}
 	})
-	t.Run("a partial rerun cannot hide two jobs that both failed", func(t *testing.T) {
-		h := &ciTrimHead{t: t, rig: newListenerCIRig(t), facts: map[string]cistore.SuiteFacts{}}
-		const suite = 500
-		base := time.Date(2026, 12, 28, 15, 54, 0, 0, time.UTC)
-		firstStart, firstEnd := base.Add(time.Minute), base.Add(3*time.Minute)
-		h.workflowRun(suite, ciTrimPlatform, "workflow_dispatch", 1, base)
-		h.run(suite, "test", "failure", 1, firstStart, firstEnd)
-		h.run(suite, "test", "failure", 1, firstStart, firstEnd.Add(time.Minute))
-		h.suiteCompleted(suite, "failure", base.Add(5*time.Minute), 2)
-
-		const dispatches = 36
-		for i := range dispatches {
-			h.dispatched(i, dispatches-1, base.Add(time.Duration((i+1)*10)*time.Minute))
-		}
-		state, before := h.recorded()
-		if state.Suites["1000"].TrimmedAttempt == 0 {
-			t.Fatal("fixture did not reach compaction")
-		}
-		head := delivery.NewestHead{Repo: ciTrimOwner + "/" + ciTrimRepo, Number: ciTrimNumber, HeadSHA: ciTrimSHA}
-		ciMap := cichecks.Map{Workflows: map[string]string{"test": ciTrimPlatform}}
-		answers, _ := ciSelectRecorded(before, ciMap, []string{"test"}, true, head)
-		if got := answers["test"]; got.Case != "" || got.Conclusion != "success" {
-			t.Fatalf("before rerunning the superseded suite, got %+v, want the newer suite's success", got)
-		}
-
-		rerun := base.Add(time.Duration((dispatches+1)*10) * time.Minute)
-		h.workflowRun(suite, ciTrimPlatform, "workflow_dispatch", 2, rerun)
-		h.run(suite, "test", "success", 2, rerun.Add(time.Minute), rerun.Add(2*time.Minute))
-		h.run(suite, "test", "failure", 2, firstStart, firstEnd)
-		h.suiteCompleted(suite, "failure", rerun.Add(3*time.Minute), 2)
-		_, recorded := h.recorded()
-		answers, _ = ciSelectRecorded(recorded, ciMap, []string{"test"}, true, head)
-		if got := answers["test"]; got.Case != cichecks.CaseAmbiguous {
-			t.Fatalf("after a passing rerun and a copy of the other failure, got %+v, want ambiguous", got)
-		}
-	})
 	h := &ciTrimHead{t: t, rig: newListenerCIRig(t), facts: map[string]cistore.SuiteFacts{}}
 
 	proving := contracts.CIOKEvidenceEnd.Add(-24 * time.Hour)
@@ -315,6 +279,44 @@ func TestAHeadPastItsRecordsBoundReadsAsTheRecordOfEveryRun(t *testing.T) {
 	}
 	if state, _ := h.recorded(); !cistore.SettlementReady(state) {
 		t.Fatal("the record of the head, every suite completed, is not ready to settle")
+	}
+}
+
+func TestAPartialRerunCannotHideTwoJobsThatBothFailed(t *testing.T) {
+	t.Parallel()
+	h := &ciTrimHead{t: t, rig: newListenerCIRig(t), facts: map[string]cistore.SuiteFacts{}}
+	const suite = 500
+	base := time.Date(2026, 12, 28, 15, 54, 0, 0, time.UTC)
+	firstStart, firstEnd := base.Add(time.Minute), base.Add(3*time.Minute)
+	h.workflowRun(suite, ciTrimPlatform, "workflow_dispatch", 1, base)
+	h.run(suite, "test", "failure", 1, firstStart, firstEnd)
+	h.run(suite, "test", "failure", 1, firstStart, firstEnd.Add(time.Minute))
+	h.suiteCompleted(suite, "failure", base.Add(5*time.Minute), 2)
+
+	const dispatches = 36
+	for i := range dispatches {
+		h.dispatched(i, dispatches-1, base.Add(time.Duration((i+1)*10)*time.Minute))
+	}
+	state, before := h.recorded()
+	if state.Suites["1000"].TrimmedAttempt == 0 {
+		t.Fatal("fixture did not reach compaction")
+	}
+	head := delivery.NewestHead{Repo: ciTrimOwner + "/" + ciTrimRepo, Number: ciTrimNumber, HeadSHA: ciTrimSHA}
+	ciMap := cichecks.Map{Workflows: map[string]string{"test": ciTrimPlatform}}
+	answers, _ := ciSelectRecorded(before, ciMap, []string{"test"}, true, head)
+	if got := answers["test"]; got.Case != "" || got.Conclusion != "success" {
+		t.Fatalf("before rerunning the superseded suite, got %+v, want the newer suite's success", got)
+	}
+
+	rerun := base.Add(time.Duration((dispatches+1)*10) * time.Minute)
+	h.workflowRun(suite, ciTrimPlatform, "workflow_dispatch", 2, rerun)
+	h.run(suite, "test", "success", 2, rerun.Add(time.Minute), rerun.Add(2*time.Minute))
+	h.run(suite, "test", "failure", 2, firstStart, firstEnd)
+	h.suiteCompleted(suite, "failure", rerun.Add(3*time.Minute), 2)
+	_, recorded := h.recorded()
+	answers, _ = ciSelectRecorded(recorded, ciMap, []string{"test"}, true, head)
+	if got := answers["test"]; got.Case != cichecks.CaseAmbiguous {
+		t.Fatalf("after a passing rerun and a copy of the other failure, got %+v, want ambiguous", got)
 	}
 }
 
