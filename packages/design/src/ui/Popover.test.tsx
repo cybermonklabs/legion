@@ -18,7 +18,7 @@ test("a popover's trigger is a button by default and a round pill with a look of
   expect(button.classList.contains("rounded-full")).toBe(false);
   const pill = screen.getByText("To-dos");
   expect(pill.classList.contains("rounded-full")).toBe(true);
-  expect(pill.classList.contains("any-pointer-coarse:before:min-h-11")).toBe(true);
+  expect(pill.classList.contains("any-pointer-coarse:before:min-h-[min(44px,2.75rem)]")).toBe(true);
   expect(pill.hasAttribute("data-popup-open")).toBe(true);
   expect(pill.classList.contains("data-[popup-open]:border-accent")).toBe(true);
 });
