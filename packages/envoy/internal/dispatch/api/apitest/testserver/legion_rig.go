@@ -3,10 +3,12 @@
 package testserver
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -30,10 +32,35 @@ func NewLegionStatusRig(t *testing.T) *LegionStatusRig {
 
 func NewLegionStatusRigOn(t *testing.T, serving TestServerOptions) *LegionStatusRig {
 	t.Helper()
+	return newLegionStatusRigOn(t, serving, apitest.CleanupsOf(t))
+}
+
+// UseLegionStatusRigOn runs use with a rig that shuts down before returning, so the
+// caller can close and copy its store.
+func UseLegionStatusRigOn(t *testing.T, serving TestServerOptions, use func(*LegionStatusRig)) {
+	t.Helper()
+	lifetime := serving.Lifetime
+	if lifetime == nil {
+		lifetime = t.Context()
+	}
+	lifetime, cancel := context.WithCancel(lifetime)
+	serving.Lifetime = lifetime
+	var steps []func()
+	defer func() {
+		cancel()
+		for _, step := range slices.Backward(steps) {
+			step()
+		}
+	}()
+	use(newLegionStatusRigOn(t, serving, func(step func()) { steps = append(steps, step) }))
+}
+
+func newLegionStatusRigOn(t *testing.T, serving TestServerOptions, atEnd func(func())) *LegionStatusRig {
+	t.Helper()
 	issuer := apitest.NewServiceTokenIssuer(t)
 	serving.Oidc = issuer.Verifier(t)
 	rig := &LegionStatusRig{
-		BrokerTokenRig: NewBrokerTokenRigOn(t, serving, func(options *ciphertoken.Options) {
+		BrokerTokenRig: newBrokerTokenRigOn(t, serving, atEnd, func(options *ciphertoken.Options) {
 			options.AddressLimit = ciphertoken.DefaultAddressLimit
 			options.AddressLimit.Burst = 1000
 		}),
