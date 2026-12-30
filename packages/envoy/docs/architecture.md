@@ -2787,8 +2787,13 @@ same key among them, withdraws nothing: it reads that frame back, from the holde
 from Dispatch's form for the holder, with the time the stream stored it. A frame that carries `kept_at` (the kept lane's drain, or Dispatch's outbox, forwarded a kept
 copy) or that the stream stored less than the fence and the budget, less one minute, after its
 own `issued_at` can carry no withdrawal mark, and is answered at once as the forward the stream
-holds, at any age, with no read of the kept lane. For a frame stored late the route asks the
-stream: it publishes the frame's takeover copy to the kept lane of the role the frame's topic
+holds, at any age, with no read of the kept lane. An event that Dispatch wrote to the holder's
+subject itself, or to its own form for the holder, carries no send time (`Envoy-Keep-Since`), and its `issued_at` is the event's own,
+which can be hours old. No listener withdraws such a frame. So a send that Dispatch hands over takes
+it as standing, and so does the drain where the holder's consumer starts at or below the frame's
+sequence, by the session's record as the bucket's leader holds it (`dispatchWrote`,
+`ConsumerHoldsStored`): the holder's relay gives the frame to its session, or copies it to the role's
+kept lane. For another frame stored late the route asks the stream: it publishes the frame's takeover copy to the kept lane of the role the frame's topic
 names, under the `Nats-Msg-Id` the mark takes. A copy the stream stores stands, a handover of the
 lane hands it to the role's holder, and the send is answered `200` for the frame. A duplicate is
 read back at the sequence the stream names. A copy is answered `200` the same way, whatever its
@@ -2811,10 +2816,17 @@ records `forward_unsettled`. If a key reused for a second role meets a withdrawn
 the publish route returns `409` and records `forward_key_conflict`, when no earlier forward of the
 send may be stored. The sender must use a new key
 for a different message. A frame for another role that was not withdrawn still gets the duplicate
-answer for the frame that stands. The drain ends a conflicting kept copy with a dead letter to its
-sender or a notice to Dispatch, as applicable. If the copy names no sender session and is not
-Dispatch's, the listener logs the drop at ERROR and counts one failed delivery. The drain
-continues with the next copy.
+answer for the frame that stands. The drain also compares the complete message and sender where a
+caller chose a minted-looking key: its spelling proves no ownership. An ordinary distinct-message
+collision uses the existing event-id fallback. A distinct collision whose key the unchanged host
+deduplicates by ends with `key_conflict`, as does another role's withdrawn-forward conflict.
+The dead letter to the sender, or notice to Dispatch, identifies the conflicting copy and tells its
+sender to use a new key. If the copy names no sender session and is not Dispatch's, the listener
+logs the drop at ERROR and counts one failed delivery. The drain continues with the next copy.
+The same owned event is an exception to a words mismatch: a shortened recovery copy can recover the full holder message when its event id, source, source event id and sender match.
+Another sender or source gains no recovery by copying an event id.
+The kept drain takes the recovered message from the stored holder copy, but the origin and origin-drop report from the kept copy it is walking, except that a copy on Dispatch's per-session form keeps that form and gets its own origin-drop report.
+Where the marked forward of a key of the minted form, whether its sender or Envoy chose it, is too large for the bus, the drain tries the unmarked forward form under its own key id and checks duplicates the same way; if that form does not fit either, the message ends at once with a `too_large` letter, and holds up no message behind it.
 
 A retry under the same key is the same request, which can be answered as the first send was. So when a frame's
 copy on the kept lane ended its hour with no holder taking it, a later retry that meets the frame
@@ -2843,8 +2855,16 @@ session that claims the role is handed the role's kept copies off its own claim 
 claim is answered before they are forwarded. One walk of a role's lane is bounded - twenty
 forwards, two hundred copies read, sixty seconds - and the handover around it walks the lane again,
 for the role's holder as it resolves it each time, until the lane is empty, a walk with no live
-holder stops at a copy inside its hour, or three walks running make no progress at all; a walk
-that failed is waited out on a widening cadence while the holder is live. The role's cursor,
+holder stops at a copy inside its hour, or three walks running make no progress at all. A look at
+another walk's standing claim is not one of the three: it, and a walk that failed while the holder is
+live, is waited out on a widening cadence. A lane that NATS lists and
+cannot read (`bus.ErrUnreadableSubject`) ends its walk instead, so the role's lock and its other
+lanes do not wait for it: one retry for each role waits outside the lock and walks the lanes again on
+the same cadence, for the handover's ten minutes (`retryUnreadLanes`). A walk ends in the same way
+where the stream names the holder's copy as a duplicate, returns no message at its sequence and does
+not prove that the copy is gone (`readForwardedFrame`). The listener keeps how far
+the search of such a lane got, and its next handover of the lane goes on from there, so that a retry
+does not read the same part of the stream again (`roleKeepGuards.takeSearch`). The role's cursor,
 `notifications.envoy.kept.cursor.<role>`, carries the lane's progress and one walk's claim of it,
 so two listeners walking one lane do not forward a copy twice. A copy a walk ends in one cursor
 write with no claim - one it sends nothing for, or one whose dead letter the stream would refuse
@@ -3005,7 +3025,8 @@ the existing HTTP shutdown budget before draining the role lane or the main clie
 work has finished reports success even when its shutdown context has also ended. If handovers are
 still running at the deadline, the listener warns and continues its bounded shutdown.
 
-Each copy is kept for one hour from the time the stream stored it (a takeover's copy: from its `Envoy-Keep-Since`), or for the keep time its sender asked (`keep_for`, below). No walk forwards a copy whose
+Each copy is kept for one hour from the time the stream stored it (a takeover's copy: from its `Envoy-Keep-Since`), or for the keep time its sender asked (`keep_for`, below).
+A message that a proven session sends in its own name to a project's controller, with no keep time asked, is kept for 3 hours (`directControllerKeepWindow`). No walk forwards a copy whose
 keep ended: the first walk that reads it drops it, whether or not any session holds the role, and
 counts it on `envoy_role_kept_expired_total`, but for a copy that it cannot decode. When the listener kept that copy and its publish
 named a sender session, the walk sends that session a dead letter. The publish route keeps no copy
@@ -3172,8 +3193,8 @@ handover drains only the default lane, and a sweep's handover the lanes on which
 found copies left, and the default lane),
 under the role's guard, each past its own cursor under its own claims, in turns
 (`handOverKeptLanes`): each pass of a lane runs in turn, and a lane whose next pass must wait - a
-read or a walk that failed, on its own widening pauses, or the default lane under another walk's
-claim, walked again after `bus.KeptRoleClaimWindow` - waits while the role's other
+read or a walk that failed, or the default lane under another walk's claim, each on the lane's own
+widening pauses (`roleKeepDrainBackoff`), which outlast that claim - waits while the role's other
 lanes are walked, so no lane holds another back. A walk reads its lane's head again and starts
 after the cursor. It takes the next copy that the listener's last sweep walk found on the lane
 (`nextKeptCopyOn`), while the leader that the walk read from still leads and the stream still holds
@@ -4085,7 +4106,10 @@ first offers the message to the session's Legion daemon
 (`offerAgentDeliveryToLegion`, under the rules of `handOffToLegion`: the Legion agent registry
 names the session, its project last said it answers, and the session bucket's leader holds no
 record of the session within the gone horizon). The offer publishes a hand-off
-(`listenerwire.LegionHandoff`) on `notifications.legion.<project>.agents.<session>`. A message
+(`listenerwire.LegionHandoff`) on `notifications.legion.<project>.agents.<session>`. An event of
+Dispatch that was forwarded to the session as a role's holder is not offered
+(`forwardsDispatchEvent`), so the agent reads it in its place among its other mail when it is back,
+and only its wake is reported. A message
 handed off logs INFO `listener agent handed off to its legion daemon`, counts `handed_off`,
 reports no wake, and is
 acknowledged. A hand-off whose publish failed logs ERROR `listener legion hand-off failed`,
