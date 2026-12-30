@@ -19,6 +19,18 @@ WORKFLOWS = SCRIPT.parents[1] / 'workflows'
 REPO = SCRIPT.parents[2]
 
 
+def selector_text(*failures, always_required=False):
+    text, count = re.subn(r"(?m)^(KNOWN_FAILURES = \{\n)(?:    '//.*',\n)*(?=^})",
+                          lambda match: match[1] + ''.join(f'    {label!r},\n' for label in failures), SCRIPT.read_text())
+    if count != 1:
+        raise AssertionError(f'{SCRIPT} holds {count} KNOWN_FAILURES sets')
+    if not always_required:
+        text, count = re.subn(r'(?m)^ALWAYS_REQUIRED = .*\n', 'ALWAYS_REQUIRED = set()\n', text)
+        if count != 1:
+            raise AssertionError(f'{SCRIPT} holds {count} one-line ALWAYS_REQUIRED sets')
+    return text
+
+
 def load_tests(loader, tests, pattern):
     separate = set(os.environ.get('CI_REQUIRED_SEPARATE', '').split())
     if not separate:
@@ -185,9 +197,7 @@ esac
 exit "${STATUS:-0}"
 ''')
         (self.root / 'bazel').chmod(0o755)
-        selector = SCRIPT.read_text().replace(
-            'KNOWN_FAILURES = {', "KNOWN_FAILURES = {'//scripts:known_failure',", 1)
-        self.write('.github/scripts/ci-required.py', selector)
+        self.write('.github/scripts/ci-required.py', selector_text('//scripts:known_failure'))
         self.write('.github/changelog-packages', 'packages/envoy\nplugins/one\n')
         for path in ('BUILD.bazel', 'scripts/BUILD', 'pkg/BUILD.bazel', 'pkg/nested/BUILD',
                      'packages/daemon/sub/BUILD.bazel', 'packages/envoy/sub/BUILD.bazel',
@@ -620,10 +630,7 @@ sh_test rule //pkg/nested:unit
         self.assertNotIn(':all', query)
 
     def test_required_selection_without_known_failures(self):
-        selector, count = re.subn(r"(?m)^(KNOWN_FAILURES = \{\n)(?:    '//.*',\n)*(?=^})",
-                                  r'\1', SCRIPT.read_text())
-        self.assertEqual(1, count)
-        self.write('.github/scripts/ci-required.py', selector)
+        self.write('.github/scripts/ci-required.py', selector_text())
         self.base = self.commit()
         self.write('scripts/new')
         head = self.commit()
@@ -1738,17 +1745,72 @@ sh_test rule //pkg/new:moved
         self.assertTrue(github_if('always()', {}, results=['failure'], cancelled=True))
         self.assertFalse(github_if('!cancelled()', {}, cancelled=True))
 
+    MIGRATION_CHECKS = ('//packages/envoy:edited_migrations', '//packages/envoy:squawk_migrations')
+    DOCS_SITE_CHECKS = ('//docs/site:typecheck', '//docs/site:build', '//docs/site:build_keeps_no_remote_test')
+    STORE_TEST = '//packages/envoy/internal/cipher/store:store_test'
+
     def test_migration_only_change_requires_both_migration_checks(self):
-        self.check_migration_selection(change_envoy=False)
+        labels, _ = self.select_in_workflow()
+        self.assert_runs(labels, (*self.MIGRATION_CHECKS, self.STORE_TEST), skips=self.DOCS_SITE_CHECKS)
 
     def test_migration_checks_already_selected_by_the_package_run_once(self):
-        self.check_migration_selection(change_envoy=True)
+        labels, _ = self.select_in_workflow(change_envoy=True)
+        self.assert_runs(labels, (*self.MIGRATION_CHECKS, self.STORE_TEST), skips=self.DOCS_SITE_CHECKS)
 
-    def test_the_docs_site_checks_run_only_with_the_build_service(self):
-        self.check_migration_selection(change_envoy=False, build_service_secret='')
+    def test_the_docs_site_checks_run_with_the_build_service(self):
+        labels, _ = self.select_in_workflow(secret='a secret value', token=True)
+        self.assert_runs(labels, (*self.MIGRATION_CHECKS, *self.DOCS_SITE_CHECKS, self.STORE_TEST))
 
-    def check_migration_selection(self, *, change_envoy, build_service_secret='a secret value'):
+    def test_the_docs_site_checks_need_the_build_service_secret(self):
+        labels, _ = self.select_in_workflow(token=True)
+        self.assert_runs(labels, (*self.MIGRATION_CHECKS, self.STORE_TEST), skips=self.DOCS_SITE_CHECKS)
+
+    def test_the_docs_site_checks_need_an_oidc_token(self):
+        labels, _ = self.select_in_workflow(secret='a secret value')
+        self.assert_runs(labels, (*self.MIGRATION_CHECKS, self.STORE_TEST), skips=self.DOCS_SITE_CHECKS)
+
+    def test_a_known_failure_on_main_omits_a_check_that_every_pull_request_runs(self):
+        listed = ('//docs/site:build', '//packages/envoy:squawk_migrations')
+        labels, stderr = self.select_in_workflow(secret='a secret value', token=True, base_failures=listed)
+        self.assert_runs(labels, ('//packages/envoy:edited_migrations', '//docs/site:typecheck',
+                                  '//docs/site:build_keeps_no_remote_test', self.STORE_TEST), skips=listed)
+        for label in listed:
+            self.assertIn(f'Omitted from required check (fails on main): {label}\n', stderr)
+
+    def test_the_change_that_lists_such_a_check_omits_it_from_its_own_run(self):
+        labels, stderr = self.select_in_workflow(secret='a secret value', token=True,
+                                                 head_failures=('//docs/site:build',))
+        self.assert_runs(labels, (*self.MIGRATION_CHECKS, '//docs/site:typecheck',
+                                  '//docs/site:build_keeps_no_remote_test', self.STORE_TEST),
+                         skips=('//docs/site:build',))
+        self.assertIn('Omitted from required check (this change lists it in KNOWN_FAILURES): //docs/site:build\n',
+                      stderr)
+
+    def test_the_changed_list_omits_no_test_that_the_change_selects(self):
+        listed = ('//packages/envoy:edited_migrations', self.STORE_TEST)
+        labels, stderr = self.select_in_workflow(change_envoy=True, head_failures=listed)
+        self.assert_runs(labels, (*self.MIGRATION_CHECKS, self.STORE_TEST))
+        self.assertNotIn('Omitted from required check', stderr)
+
+    def test_a_changed_list_that_the_selector_cannot_read_stops_the_selection(self):
+        selector, count = re.subn(r"(?m)^KNOWN_FAILURES = \{\n(?:    '//.*',\n)*}\n",
+                                  "KNOWN_FAILURES = set(['//docs/site:build'])\n", SCRIPT.read_text())
+        self.assertEqual(1, count)
+        labels, stderr = self.select_in_workflow(secret='a secret value', token=True, head_selector=selector)
+        self.assertIsNone(labels)
+        self.assertIn('KNOWN_FAILURES', stderr)
+
+    def assert_runs(self, labels, runs, skips=()):
+        for label in runs:
+            self.assertEqual(1, labels.count(label), (label, labels))
+        for label in skips:
+            self.assertNotIn(label, labels)
+
+    def select_in_workflow(self, *, change_envoy=False, secret='', token=False, base_failures=(), head_failures=None,
+                           head_selector=None):
         self.write('.github/scripts/ci-package-parts.py', SCRIPT.with_name('ci-package-parts.py').read_text())
+        base_selector = selector_text('//scripts:known_failure', *base_failures, always_required=True)
+        self.write('.github/scripts/ci-required.py', base_selector)
         store = 'packages/envoy/internal/cipher/store'
         migration = f'{store}/migrations/0037_pod_carry_launcher.up.sql'
         self.write('packages/envoy/BUILD.bazel')
@@ -1756,38 +1818,40 @@ sh_test rule //pkg/new:moved
         self.write(migration, 'SELECT 1;\n')
         self.base = self.commit()
         self.write(migration, '-- edited\nSELECT 1;\n')
+        if head_failures is not None:
+            head_selector = selector_text(*head_failures, always_required=True)
+        if head_selector is not None:
+            self.write('.github/scripts/ci-required.py', head_selector)
         rows = f'source file //{store}:BUILD.bazel\ngo_test rule //{store}:store_test\n'
+        if head_selector is not None:
+            rows += 'source file //:BUILD.bazel\n'
         if change_envoy:
             self.write('packages/envoy/README.md')
             rows += ('source file //packages/envoy:BUILD.bazel\n'
                      'sh_test rule //packages/envoy:edited_migrations\n'
                      'sh_test rule //packages/envoy:squawk_migrations\n')
         head = self.commit()
+        self.write('.github/scripts/ci-required.py', base_selector)
         self.comparison(rows)
         self.results(rows)
         steps = yaml.safe_load((WORKFLOWS / 'ci.yaml').read_text())['jobs']['ci']['steps']
         select, = [step for step in steps if step.get('id') == 'affected']
         runner = self.root / 'runner'
         runner.mkdir()
-        # GitHub gives a repository secret the workflow does not receive as ''. The step's env must hold a
-        # Boolean, never the secret's value, and GitHub renders a Boolean there as true or false.
-        build_service = github_value(select['env']['LEGION_BUILD_SERVICE'],
-                                     {'secrets': {'BUILD_SERVICE': build_service_secret}})
+        build_service = github_value(select['env']['LEGION_BUILD_SERVICE'], {'secrets': {'BUILD_SERVICE': secret}})
         self.assertIsInstance(build_service, bool, select['env']['LEGION_BUILD_SERVICE'])
-        result = subprocess.run(['bash', '-c', select['run']], cwd=self.root, text=True, capture_output=True,
-                                env=dict(self.env, LEGION_PACKAGE_TESTS='required', LEGION_PACKAGE_PARTS='',
-                                         LEGION_PLAN_RESULT='success', LEGION_PART_RESULT='skipped',
-                                         LEGION_BUILD_SERVICE=str(build_service).lower(),
-                                         RUNNER_TEMP=str(runner), GITHUB_ENV=str(runner / 'env'),
-                                         LEGION_BASE_SHA=self.base, TESTED_SHA=head))
-        self.assertEqual(0, result.returncode, result.stderr)
-        labels = (runner / 'affected-targets.txt').read_text().splitlines()
-        # The change selects no docs package, so only the workflow can list the docs labels.
-        docs = 1 if build_service_secret else 0
-        for target, count in (('//packages/envoy:edited_migrations', 1), ('//packages/envoy:squawk_migrations', 1),
-                              ('//docs/site:typecheck', docs), ('//docs/site:build', docs),
-                              ('//docs/site:build_keeps_no_remote_test', docs), (f'//{store}:store_test', 1)):
-            self.assertEqual(count, labels.count(target), (target, labels))
+        env = {name: value for name, value in self.env.items()
+               if name not in ('ACTIONS_ID_TOKEN_REQUEST_URL', 'LEGION_BUILD_SERVICE')}
+        env.update(LEGION_PACKAGE_TESTS='required', LEGION_PACKAGE_PARTS='', LEGION_PLAN_RESULT='success',
+                   LEGION_PART_RESULT='skipped', LEGION_BUILD_SERVICE=str(build_service).lower(),
+                   RUNNER_TEMP=str(runner), GITHUB_ENV=str(runner / 'env'), LEGION_BASE_SHA=self.base, TESTED_SHA=head)
+        if token:
+            env['ACTIONS_ID_TOKEN_REQUEST_URL'] = 'https://token.invalid'
+        result = subprocess.run(['bash', '-c', select['run']], cwd=self.root, text=True, capture_output=True, env=env)
+        if result.returncode:
+            self.assertEqual('', (runner / 'env').read_text() if (runner / 'env').exists() else '')
+            return None, result.stderr
+        return (runner / 'affected-targets.txt').read_text().splitlines(), result.stderr
 
     def test_workflow_uses_only_the_base_selector_and_marks_only_success(self):
         self.write('.github/scripts/ci-package-parts.py', SCRIPT.with_name('ci-package-parts.py').read_text())
