@@ -83,15 +83,16 @@ func twoReplicaStore(t *testing.T, fixture storeFixture) *telemetrytest.Store {
 	if state := os.Getenv("TELEMETRY_CLICKHOUSE_STATE"); state != "" {
 		t.Fatalf("the two-replica cases migrate the live replicas, but TELEMETRY_CLICKHOUSE_STATE is %q: their target must use the clickhouse_replicas service, which restores no state", state)
 	}
-	options := telemetrytest.EnvOptions()
-	options.Replicas = 2
-	options.KeepSchema = fixture == keptLiveMigration
-	store := telemetrytest.Start(t, options)
-	applied := store.MigrateSchema(t)
 	migrations, err := telemetry.EmbeddedSchema()
 	if err != nil {
 		t.Fatalf("load the schema's migrations: %v", err)
 	}
+	options := telemetrytest.EnvOptions()
+	options.Replicas = 2
+	options.KeepSchema = fixture == keptLiveMigration
+	options.Migrations = len(migrations)
+	store := telemetrytest.Start(t, options)
+	applied := store.MigrateSchema(t)
 	switch {
 	case len(applied) == len(migrations):
 		t.Logf("this case applied all %d migrations to the two live replicas", len(applied))
@@ -119,13 +120,13 @@ func twoReplicaStore(t *testing.T, fixture storeFixture) *telemetrytest.Store {
 const eventsTables = 43
 
 // requireCleanStart fails the case unless each replica, read on its own before the reader starts,
-// holds no control database, the same eventsTables tables of events as the other replica, and no row
-// in any of them but the migration ledger, other than the empty snapshot a refresh writes of an empty
-// store: one row, not deleted, of snapshot_rows 1 whose every other column but snapshot_at and
-// snapshot_id is empty, zero or NULL, as the refresh's header row writes it. A case that keeps the
-// pair empties it table by table on each server, so a row that emptying missed is counted on the
-// replica that holds it, once, with nothing that waits for it to go. A deleted row that no merge has
-// removed yet counts as a row.
+// holds no control database, eventsTables tables of events but the migration ledger, the same names
+// as the other replica, and no row in them other than empty snapshots a refresh writes of an empty
+// store: each one row, not deleted, of snapshot_rows 1 whose every other column but snapshot_at and
+// snapshot_id is empty, zero or NULL, as the refresh's header row writes it, and the only such row of
+// its snapshot (snapshot_at, snapshot_id). A case that keeps the pair empties it table by table on
+// each server, so a row that emptying missed is counted on the replica that holds it, once, with
+// nothing that waits for it to go. A deleted row that no merge has removed yet counts as a row.
 func requireCleanStart(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
 	const listed = "WITH (SELECT groupArray(extract(create_table_query, 'APPEND TO events[.]([A-Za-z0-9_]+)')) FROM system.tables WHERE database = 'events' AND engine = 'MaterializedView' AND match(create_table_query, 'REFRESH EVERY')) AS refreshed " +
@@ -153,7 +154,8 @@ func requireCleanStart(t *testing.T, store *telemetrytest.Store) {
 				if len(empty) == 2 {
 					t.Fatalf("control: %s lists no column of events.%s but its snapshot's, so whether a row of it is an empty snapshot is unknown", server, table)
 				}
-				rows = "countIf(NOT (" + strings.Join(empty, " AND ") + "))"
+				emptyHeader := strings.Join(empty, " AND ")
+				rows = "countIf(NOT (" + emptyHeader + ")) + countIf(" + emptyHeader + ") - uniqExactIf(snapshot_at, snapshot_id, " + emptyHeader + ")"
 			}
 			tables = append(tables, table)
 			counts = append(counts, "SELECT '"+table+"', "+rows+" FROM events.`"+table+"`"+physical)

@@ -51,6 +51,9 @@ type Options struct {
 	WithoutCI, KeepSchema bool
 	NotificationLanes     []string
 	Replicas              int
+	// Migrations is the number of migrations the schema holds. A Start of the two replicas needs it:
+	// MigrateSchema checks that the first migration after a reset applied that many.
+	Migrations int
 
 	replicaNative [2]string
 	prebuilt      bool
@@ -90,6 +93,8 @@ type Store struct {
 	managedReplicas bool
 	// reset holds whether Start dropped the store and no migration has run on it since.
 	reset bool
+	// migrations is Options.Migrations.
+	migrations int
 
 	heldSubjects map[string]bool
 	heldMessages map[heldMessageKey]bool
@@ -166,7 +171,7 @@ func Start(t testing.TB, options Options) *Store {
 	}
 	store := &Store{URL: clickHouse, NATSURL: natsURL, JS: js, Carried: provisioned.Carried, reader: reader,
 		durables: map[string]string{testnatsstream.NotificationsStream: testnatsstream.NotificationsDurable},
-		servers:  servers, down: map[string]bool{}, managedReplicas: replicated, reset: reset}
+		servers:  servers, down: map[string]bool{}, managedReplicas: replicated, reset: reset, migrations: options.Migrations}
 	if !options.WithoutCI {
 		store.ProvisionCI(t)
 	}
@@ -176,10 +181,10 @@ func Start(t testing.TB, options Options) *Store {
 var prebuiltLeased atomic.Bool
 
 // liveMigrated holds whether, since this process last reset a store, a Start reset the two replicas
-// and its first migration applied every migration while each replica ran: MigrateSchema reads when
-// each one started, before and after the migration, and fails the case on a start again. A later
-// Start of the two replicas with KeepSchema then keeps that schema, emptied of rows, rather than
-// reset it.
+// and its first migration applied Options.Migrations migrations while each replica ran: MigrateSchema
+// checks the count, each replica's ledger and each replica's uptime before and after the migration,
+// and fails the case when one differs. A later Start of the two replicas with KeepSchema then keeps
+// that schema, emptied of rows, rather than reset it.
 var liveMigrated atomic.Bool
 
 func PrebuiltStoreReady(ctx context.Context, admin *telemetry.Client) (bool, error) {
@@ -468,9 +473,13 @@ func (s *Store) Migrate(t testing.TB) []int {
 func (s *Store) MigrateSchema(t testing.TB) []int {
 	t.Helper()
 	live := s.reset && s.managedReplicas && len(s.down) == 0
-	var started []int64
+	s.reset = false
+	var started []uptimeRead
 	if live {
-		started = s.serverStarts(t)
+		if s.migrations <= 0 {
+			t.Fatalf("the two-replica store was reset, but Options.Migrations is %d, so whether its first migration applies every one is unknown", s.migrations)
+		}
+		started = s.serverUptimes(t)
 	}
 	applied, err := telemetry.Migrate(t.Context(), s.Client(Schema), telemetry.Unlocked)
 	if err != nil {
@@ -479,7 +488,9 @@ func (s *Store) MigrateSchema(t testing.TB) []int {
 	if !live {
 		return applied
 	}
-	s.reset = false
+	if len(applied) != s.migrations {
+		t.Fatalf("the store was reset, so its first migration applies all %d migrations, but it applied %d: %v", s.migrations, len(applied), applied)
+	}
 	versions := make([]string, len(applied))
 	for i, version := range applied {
 		versions[i] = strconv.Itoa(version)
@@ -489,43 +500,59 @@ func (s *Store) MigrateSchema(t testing.TB) []int {
 		if err := s.ServerClient(t, server.Name, Admin).Exec(t.Context(), "SYSTEM SYNC REPLICA events.legion_schema_versions"); err != nil {
 			t.Fatalf("wait for %s to hold the migration ledger: %v", server.Name, err)
 		}
-		if held := s.QueryOn(t, server.Name, Admin, ledger); held != strings.Join(versions, ",") || len(applied) == 0 {
+		if held := s.QueryOn(t, server.Name, Admin, ledger); held != strings.Join(versions, ",") {
 			t.Fatalf("the store was reset, so its first migration applies every version that each replica's ledger then holds, but %s holds %s and the migration applied %v", server.Name, held, applied)
 		}
 	}
-	ended := s.serverStarts(t)
-	for i, start := range ended {
-		if start < started[i]-1 || start > started[i]+1 {
-			t.Fatalf("%s started again during the migration: it started at %d before it and at %d after it (unix seconds of its clock), so the migration did not run on two live replicas", s.servers[i].Name, started[i], start)
+	ended := s.serverUptimes(t)
+	for i, after := range ended {
+		before := started[i]
+		between := int64(after.sent.Sub(before.answered) / time.Second)
+		if after.uptime < before.uptime+between-1 {
+			t.Fatalf("%s started again during the migration: it had run %d s before it and %d s after it, which came %d s or more later, so the migration did not run on two live replicas", s.servers[i].Name, before.uptime, after.uptime, between)
 		}
 	}
-	t.Logf("the two replicas ran from before the migration to after it (they started at %v before it and at %v after it, unix seconds of each one's clock), and each one's ledger holds the %d versions it applied", started, ended, len(applied))
+	t.Logf("the two replicas ran from before the migration to after it (uptimes %v s before it and %v s after it), and each one's ledger holds the %d versions it applied", uptimes(started), uptimes(ended), len(applied))
 	liveMigrated.Store(true)
 	return applied
 }
 
-// serverStarts reads when each of the store's servers started, in whole seconds of its own clock,
-// once it has run 3 seconds: a server that starts again after the read then reads a start at least
-// 2 seconds later.
-func (s *Store) serverStarts(t testing.TB) []int64 {
+// uptimeRead is one read of a server's uptime() (whole seconds, on its monotonic clock) with when it
+// was sent and when its answer came, on this process's monotonic clock.
+type uptimeRead struct {
+	uptime         int64
+	sent, answered time.Time
+}
+
+// serverUptimes reads each of the store's servers' uptime once it has run 3 seconds, in a read that
+// takes under half a second. Between two such reads that come d seconds apart, a server that ran on
+// has an uptime at least d - 1 seconds greater, while one that started again has an uptime of at most
+// d + 1, less than the first read's 3 + d - 1.
+func (s *Store) serverUptimes(t testing.TB) []uptimeRead {
 	t.Helper()
-	starts := make([]int64, len(s.servers))
+	reads := make([]uptimeRead, len(s.servers))
 	for i, server := range s.servers {
-		testwait.Until(t, server.Name+" to have run 3 seconds, so that a start of it again shows", func() (string, bool) {
-			answer := s.QueryOn(t, server.Name, Admin, "SELECT toUnixTimestamp(now()) - uptime(), uptime()")
-			start, uptime, _ := strings.Cut(answer, "\t")
-			var err error
-			if starts[i], err = strconv.ParseInt(start, 10, 64); err != nil {
-				t.Fatalf("%s answered its start as %q: %v", server.Name, answer, err)
-			}
-			ran, err := strconv.ParseInt(uptime, 10, 64)
+		testwait.Until(t, server.Name+" to have run 3 seconds, read in under half a second, so that a start of it again shows", func() (string, bool) {
+			sent := time.Now()
+			answer := s.QueryOn(t, server.Name, Admin, "SELECT uptime()")
+			answered := time.Now()
+			ran, err := strconv.ParseInt(answer, 10, 64)
 			if err != nil {
 				t.Fatalf("%s answered its uptime as %q: %v", server.Name, answer, err)
 			}
-			return answer, ran >= 3
+			reads[i] = uptimeRead{uptime: ran, sent: sent, answered: answered}
+			return answer, ran >= 3 && answered.Sub(sent) < time.Second/2
 		})
 	}
-	return starts
+	return reads
+}
+
+func uptimes(reads []uptimeRead) []int64 {
+	seconds := make([]int64, len(reads))
+	for i, read := range reads {
+		seconds[i] = read.uptime
+	}
+	return seconds
 }
 
 func (s *Store) GrantReaders(t testing.TB) {
