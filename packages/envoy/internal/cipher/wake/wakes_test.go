@@ -590,7 +590,9 @@ func TestASessionHearsItsWakeOnceFromTheListener(t *testing.T) {
 // send route (contracts.ServiceSendTarget) and, on the broker's own lane, the lane's subject too
 // (native.BrokerWakeSubject), which takes fewer names, so a name with a ':' is a target of the
 // route but not of the lane. Record refuses any other name with ErrSessionRefused and writes
-// nothing, so no wake stands that its own path refuses and then deletes.
+// nothing, so no wake stands that its own path refuses and then deletes. The wakes are counted in
+// Record's own transaction, before it ends: the sweep commits that transaction after a refusal,
+// so a row written before the refusal would stand.
 func TestAWakeIsRecordedOnlyForASessionItsPathTakes(t *testing.T) {
 	t.Parallel()
 	pool, now := storetest.Open(t).Pool, time.Now()
@@ -608,12 +610,17 @@ func TestAWakeIsRecordedOnlyForASessionItsPathTakes(t *testing.T) {
 		{" ses-padded ", false, false},
 	} {
 		w := &Wakes{Pool: pool, OnLane: row.onLane, Listener: &Envoy{}}
-		err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
-			return w.Record(t.Context(), tx, row.session, requestID, "expired", now)
-		})
+		tx, err := pool.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = w.Record(t.Context(), tx, row.session, requestID, "expired", now)
 		var recorded int
-		if err := pool.QueryRow(t.Context(), `select count(*) from session_wakes where session_id = $1 and lane = $2`, row.session, row.onLane).Scan(&recorded); err != nil {
+		if err := tx.QueryRow(t.Context(), `select count(*) from session_wakes where session_id = $1 and lane = $2`, row.session, row.onLane).Scan(&recorded); err != nil {
 			t.Fatalf("read the owed wakes: %v", err)
+		}
+		if err := tx.Rollback(t.Context()); err != nil {
+			t.Fatalf("end the transaction: %v", err)
 		}
 		if row.takes && (err != nil || recorded != 1) {
 			t.Errorf("Record(%q, lane %t) = %v with %d wakes recorded; want one wake and no error", row.session, row.onLane, err, recorded)

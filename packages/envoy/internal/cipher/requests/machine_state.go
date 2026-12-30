@@ -3129,8 +3129,7 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 	var mayGrant bool
 	var enr enrollmentRow
 	if err := tx.QueryRow(ctx, `select e.id,
-			e.dormant_since is not null or (e.revoked_at is null
-				and (enrollment_lease_live(e.lease_expires_at) or (`+enrollmentWouldGoDormant+`))),
+			`+enrollmentCarriesItsSession+`,
 			e.kind, e.operator, e.subject, e.issuer, c.service, c.host, e.runtime_id, coalesce(e.session_id,'')
 		from requests req join enrollments e on e.id = req.enrollment_id
 		left join launcher_credentials c on c.id = e.launcher_credential_id where req.record_id=$1 for share of e`, recordID).

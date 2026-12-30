@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/cipher/podperson"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cipher/wake"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -225,8 +226,18 @@ func TestAnExpiryOnTheLaneRecordsNoWakeForASessionTheLaneCannotName(t *testing.T
 			}
 			warned := 0
 			for _, record := range capture.Records() {
-				if record.Message == unwakeableSessionMessage {
-					warned++
+				if record.Message != unwakeableSessionMessage {
+					continue
+				}
+				warned++
+				attrs := map[string]string{}
+				record.Attrs(func(a slog.Attr) bool {
+					attrs[a.Key] = a.Value.String()
+					return true
+				})
+				if record.Level != slog.LevelWarn || attrs["request"] != req.ID || attrs["session"] != session {
+					t.Errorf("the line %q is at %s naming request %q and session %q; want WARN naming request %s and session %s",
+						record.Message, record.Level, attrs["request"], attrs["session"], req.ID, session)
 				}
 			}
 			if onLane && (owed != 0 || warned != 1) {
@@ -241,13 +252,16 @@ func TestAnExpiryOnTheLaneRecordsNoWakeForASessionTheLaneCannotName(t *testing.T
 
 // The receipt of a request whose enrollment records no session goes to the session the request
 // named, unless another principal holds that name as the sweep runs: a live binding of the name
-// to another principal (oauth_session_bindings), or, where the name has no live binding, a live
-// or dormant enrollment of another principal that records it. The requester's principal is its
-// person for an enrollment under a person's login, where a binding of that person's sign-in
-// (consented:<person>:<sign-in>) is the same person, and otherwise the principal its session
-// name binds to: its pod's account's for a pod. A name no principal holds gets the receipt, and
-// so does one the requester's own principal holds. The request stays readable by its id either
-// way.
+// to another principal (oauth_session_bindings), or, where the name has no live binding, an
+// enrollment of another principal that records it and still carries it: a live one, a dormant
+// one, or one whose lease lapsed that still holds a grant for its session, which the end of its
+// lease leaves dormant. One whose lease lapsed holding nothing carries the name no longer, since
+// that end revokes it. A principal is the one the name binds to: a person's for an enrollment
+// under a person's login, where a binding of that person's sign-in (consented:<person>:<sign-in>)
+// is the same person, but a pod's account's for a pod, even one under a person's login, unless it
+// is a person's pod named for the session its Sandbox recorded. A name no principal holds gets the
+// receipt, and so does one the requester's own principal holds. The request stays readable by its
+// id either way.
 func TestAnExpiryWakesTheNamedSessionUnlessAnotherPrincipalHoldsIt(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -304,6 +318,36 @@ func TestAnExpiryWakesTheNamedSessionUnlessAnotherPrincipalHoldsIt(t *testing.T)
 	bound := func(principal, expires string) func(string) {
 		return func(session string) { bind(session, principal, expires) }
 	}
+	// lapsed has another person's enrollment record the name, carrying it for its session, with
+	// its lease run out an hour ago and, where holding, a live grant still standing.
+	lapsed := func(holding bool) func(string) {
+		return func(session string) {
+			id, _ := insertEnrollment(t, m.Store, "session", "box-lapsed-"+session, new(otherPerson), nil, nil)
+			record(session, id, false)
+			if _, err := m.Store.Pool.Exec(ctx, `update enrollments set lease_expires_at = now() - interval '1 hour', carry_principal = $2 where id = $1`,
+				id, "person:"+otherPerson); err != nil {
+				t.Fatalf("lapse the lease of %s: %v", id, err)
+			}
+			if !holding {
+				return
+			}
+			if _, err := m.Store.Pool.Exec(ctx, `with request as (
+					insert into requests (id, enrollment_id, reason, state, rules_version, lifetime_seconds, decided_at)
+					values (gen_random_uuid(), $1::uuid, 'held for its session', 'granted', $2, 3600, now()) returning id
+				)
+				insert into grants (id, request_id, enrollment_id, expires_at) select gen_random_uuid(), id, $1::uuid, now() + interval '1 hour' from request`,
+				id, m.Policy.Get().Version); err != nil {
+				t.Fatalf("grant the lapsed enrollment %s: %v", id, err)
+			}
+		}
+	}
+	dormant := func(session string) {
+		id, _ := insertEnrollment(t, m.Store, "session", "box-dormant-"+session, new(otherPerson), nil, nil)
+		record(session, id, true)
+		if _, err := m.Store.Pool.Exec(ctx, `update enrollments set dormant_since = now(), carry_principal = $2 where id = $1`, id, "person:"+otherPerson); err != nil {
+			t.Fatalf("leave %s dormant: %v", id, err)
+		}
+	}
 	rows := []row{
 		byPerson("a name no principal holds", true, nil),
 		byPerson("its person's binding", true, bound("person:"+fixtureOperator, "1 hour")),
@@ -316,11 +360,17 @@ func TestAnExpiryWakesTheNamedSessionUnlessAnotherPrincipalHoldsIt(t *testing.T)
 		byPerson("a pod's binding", false, bound("account:"+fixtureSubject, "1 hour")),
 		byPerson("another person's lapsed binding", true, bound("person:"+otherPerson, "-1 hour")),
 		byPerson("another person's revoked enrollment", true, enrolled(new(otherPerson), nil, nil, true)),
+		byPerson("another person's dormant enrollment", false, dormant),
+		byPerson("another person's enrollment whose lease lapsed holding a grant", false, lapsed(true)),
+		byPerson("another person's enrollment whose lease lapsed holding nothing", true, lapsed(false)),
+		byPerson("its person's pod named for its recorded session", true, enrolled(new(fixtureOperator), new(podperson.LoginService), &otherAccount, false)),
+		byPerson("a pod its person's login launched for a service", false, enrolled(new(fixtureOperator), new(fixtureService), &otherAccount, false)),
 		byPod("a name no principal holds", true, nil),
 		byPod("its account's binding", true, bound("account:"+fixtureSubject, "1 hour")),
 		byPod("its account's enrollment", true, enrolled(nil, new(fixtureService), new(fixtureSubject), false)),
 		byPod("another account's binding", false, bound("account:"+otherAccount, "1 hour")),
 		byPod("another account's enrollment", false, enrolled(nil, new(fixtureService), &otherAccount, false)),
+		byPod("its account's pod under a person's login", true, enrolled(new(fixtureOperator), new(fixtureService), new(fixtureSubject), false)),
 		byPod("a person's binding", false, bound("person:"+fixtureOperator, "1 hour")),
 	}
 	want := map[string]string{}

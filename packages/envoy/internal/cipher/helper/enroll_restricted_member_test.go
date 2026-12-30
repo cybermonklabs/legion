@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -88,6 +89,8 @@ func TestAReservedSessionNameIsAskedOnce(t *testing.T) {
 // A session that came back holding the enrollment its record kept, which the broker no longer
 // honours, enrolls afresh. Where the broker refuses that enrollment for good, the session keeps no
 // enrollment id: it signs nothing under the old one, so register's "no secrets access" is true.
+// Its saved record holds none either, so a helper started again does not give the old one back
+// to it (Recover).
 func TestARefusedSessionThatCameBackKeepsNoEnrollment(t *testing.T) {
 	t.Parallel()
 	f := newFakeBroker(t)
@@ -100,12 +103,23 @@ func TestARefusedSessionThatCameBackKeepsNoEnrollment(t *testing.T) {
 	if signed := srv.notEnrolled(sess.snapshot()); signed.Code != CodeNotEnrolled || !strings.Contains(signed.Error, "RESTRICTED_MEMBER_ENROLLS_NOTHING") {
 		t.Fatalf("sign of the refused session: %+v; want NOT_ENROLLED naming the refusal", signed)
 	}
+	recs, err := LoadRecords(srv.Registry.path)
+	if err != nil {
+		t.Fatalf("read the saved records: %v", err)
+	}
+	if len(recs) != 1 || recs[0].RuntimeID != sess.RuntimeID() || recs[0].EnrollmentID != "" {
+		held := make([]string, len(recs))
+		for i, rec := range recs {
+			held[i] = rec.RuntimeID + " enrollment " + strconv.Quote(rec.EnrollmentID)
+		}
+		t.Fatalf("the saved records read %v; want the refused session's alone, holding no enrollment for a restarted helper to give back", held)
+	}
 }
 
 // enrollRefusedOnce runs the enroll loop of a session named sessionID ("" for none), holding the
-// enrollment inherited as one its record kept ("" for none), against f, which refuses each
-// enrollment with code, and fails t unless the loop asks the broker once and ends, leaving the
-// session refused, with no enrollment and the refusal as its last error.
+// enrollment inherited as one its record kept ("" for none), with its record saved, against f,
+// which refuses each enrollment with code, and fails t unless the loop asks the broker once and
+// ends, leaving the session refused, with no enrollment and the refusal as its last error.
 func enrollRefusedOnce(t *testing.T, f *fakeBroker, sessionID, inherited, code string) (*Server, *Session) {
 	t.Helper()
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
@@ -134,6 +148,7 @@ func enrollRefusedOnce(t *testing.T, f *fakeBroker, sessionID, inherited, code s
 		sess.inherit(inherited)
 	}
 	srv.Registry.Add(sess)
+	srv.save()
 	sess.wakeEnroll()
 
 	ctx, cancel := context.WithCancel(context.Background())
