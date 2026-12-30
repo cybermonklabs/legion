@@ -151,7 +151,7 @@ func TestAVersionWriteWaitingOnASlotFollowsItsPrimaryArtifact(t *testing.T) {
 	drain(t, w, f)
 
 	change := begin(t, f, pgx.ReadCommitted)
-	must(t, upkeep.LockSlots(t.Context(), change, upkeep.ItemSlot("issue", issue.Key)))
+	storetest.HoldUpkeepSlot(t, change, "issue", issue.Key)
 	replacement := begin(t, f, pgx.ReadCommitted)
 	var xid string
 	must(t, replacement.QueryRow(t.Context(), `select pg_current_xact_id()::text`).Scan(&xid))

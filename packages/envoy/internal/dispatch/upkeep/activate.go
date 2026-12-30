@@ -176,8 +176,8 @@ func (r *runner) reconcile(ctx context.Context) error {
 			})
 			return items, nil
 		})
-		if errors.Is(err, errOwnersHeld) {
-			if err := r.waitForOwners(ctx, &waited); err != nil {
+		if errors.Is(err, errPageHeld) {
+			if err := r.waitForPage(ctx, &waited); err != nil {
 				return err
 			}
 			continue
@@ -208,8 +208,8 @@ func (r *runner) reconcile(ctx context.Context) error {
 			}
 			return items, err
 		})
-		if errors.Is(err, errOwnersHeld) {
-			if err := r.waitForOwners(ctx, &waited); err != nil {
+		if errors.Is(err, errPageHeld) {
+			if err := r.waitForPage(ctx, &waited); err != nil {
 				return err
 			}
 			continue
@@ -225,15 +225,15 @@ func (r *runner) reconcileLimit() int {
 	return cmp.Or(r.reconcileBatchSize, batchSize)
 }
 
-var errOwnersHeld = errors.New("another writer holds an owner lock of the reconcile's page")
+var errPageHeld = errors.New("another writer holds an item of the reconcile's page")
 
-func (r *runner) waitForOwners(ctx context.Context, waited *bool) error {
+func (r *runner) waitForPage(ctx context.Context, waited *bool) error {
 	if !*waited {
 		*waited = true
-		r.Logger.Info("dispatch upkeep: a reconcile page holds an item whose owner another writer holds; the reconcile takes none of the page's owners and reads the page again each second until it can take them all")
+		r.Logger.Info("dispatch upkeep: another writer holds an item of a reconcile page; the reconcile takes none of the page's items and reads the page again each second until it can take them all")
 	}
-	if r.metHeldOwner != nil {
-		r.metHeldOwner()
+	if r.metHeldPage != nil {
+		r.metHeldPage()
 	}
 	if clock.Real().Sleep(ctx, pollInterval) != nil {
 		return context.Cause(ctx)
@@ -262,23 +262,23 @@ func (r *runner) reconcileBatch(ctx context.Context, read func(pgx.Tx) ([]item, 
 			return err
 		}
 		found = true
-		kinds, ids, slots := itemInputs(items)
-		owners, err := reconcileOwners(ctx, tx, kinds, ids)
+		kinds, ids := itemInputs(items)
+		taken, err := TakeItemOwners(ctx, tx, kinds, ids)
 		if err != nil {
 			return err
 		}
-		took, err := store.TryLockOwners(ctx, tx, owners...)
-		if err != nil {
-			return err
-		}
-		if len(took) != len(owners) {
-			return errOwnersHeld
+		if len(taken) != len(items) {
+			return errPageHeld
 		}
 		if err := lockReconcileEmbeddings(ctx, tx); err != nil {
 			return err
 		}
-		if err := LockSlots(ctx, tx, slots...); err != nil {
+		taken, err = TrySlots(ctx, tx, kinds, ids)
+		if err != nil {
 			return err
+		}
+		if len(taken) != len(items) {
+			return errPageHeld
 		}
 		if err := lockReconcileVectors(ctx, tx, kinds, ids); err != nil {
 			return err
@@ -352,29 +352,12 @@ func collectItems(rows pgx.Rows) ([]item, error) {
 	})
 }
 
-func itemInputs(items []item) ([]string, []string, []Slot) {
-	kinds, ids := make([]string, len(items)), make([]string, len(items))
-	slots := make([]Slot, len(items))
+func itemInputs(items []item) (kinds, ids []string) {
+	kinds, ids = make([]string, len(items)), make([]string, len(items))
 	for i, item := range items {
-		kinds[i], ids[i], slots[i] = item.kind, item.id, ItemSlot(item.kind, item.id)
+		kinds[i], ids[i] = item.kind, item.id
 	}
-	return kinds, ids, slots
-}
-
-func reconcileOwners(ctx context.Context, tx pgx.Tx, kinds, ids []string) ([]store.Owner, error) {
-	owners, err := ItemOwners(ctx, tx, kinds, ids)
-	if err != nil {
-		return nil, err
-	}
-	seen := make(map[store.Owner]bool, len(owners))
-	distinct := owners[:0]
-	for _, owner := range owners {
-		if owner.Key != "" && !seen[owner] {
-			seen[owner] = true
-			distinct = append(distinct, owner)
-		}
-	}
-	return distinct, nil
+	return kinds, ids
 }
 
 var ageFillBatch = `select kind, id from embeddings
@@ -404,22 +387,15 @@ func (r *runner) fillAges(ctx context.Context) (bool, error) {
 			return err
 		}
 		if len(items) != 0 {
-			kinds, ids, _ := itemInputs(items)
-			kept, err := TakeItemOwners(ctx, tx, kinds, ids)
+			kinds, ids := itemInputs(items)
+			kept, err := TakeItems(ctx, tx, kinds, ids)
 			if err != nil {
-				return err
-			}
-			keptKinds, keptIDs, slots := make([]string, len(kept)), make([]string, len(kept)), make([]Slot, len(kept))
-			for i, k := range kept {
-				keptKinds[i], keptIDs[i], slots[i] = kinds[k], ids[k], ItemSlot(kinds[k], ids[k])
-			}
-			if err := LockSlots(ctx, tx, slots...); err != nil {
 				return err
 			}
 			if err := r.requireActivation(ctx, tx, true); err != nil {
 				return err
 			}
-			if _, err := tx.Exec(ctx, RefreshWindowAges, keptKinds, keptIDs); err != nil {
+			if _, err := tx.Exec(ctx, RefreshWindowAges, pick(kinds, kept), pick(ids, kept)); err != nil {
 				return err
 			}
 			last := items[len(items)-1]
