@@ -851,7 +851,7 @@ func (r *copyPathRows) write(ctx context.Context, tx pgx.Tx, plan *copyPathPlan,
 func privateCodeOwnerLines(ctx context.Context, pool *store.Pool) ([]int64, error) {
 	var lines []int64
 	if err := pool.QueryRow(ctx, `select coalesce(array_agg(n order by n), '{}') from (
-		select regexp_count(content, '[^\n]+')::bigint as n from merge_window_code_owners where repo like 'private-%/repo-%') f`).Scan(&lines); err != nil {
+		select regexp_count(content, '[^\n]+')::bigint as n from merge_window_code_owners where repo like 'private-%') f`).Scan(&lines); err != nil {
 		return nil, fmt.Errorf("count the lines of the private repositories' code owners files: %w", err)
 	}
 	return lines, nil
