@@ -797,7 +797,6 @@ func TestNobodyElseHoldsAListenersRoleRights(t *testing.T) {
 			"envoy.roles.v1.send.listener.example-hub." + hubContext, "envoy.roles.v1.claim.listener.example-hub." + hubContext,
 			"envoy.roles.v1.release.listener.example-hub." + hubContext, "envoy.roles.v1.read.listener.example-hub." + hubContext,
 			"envoy.roles.v1.holders.listener.example-hub." + hubContext,
-			"$KV.envoy_presence._listeners",
 		}, roleGroupReads, roleStoreLooks),
 		Subscribe: []string{replies + ".>"},
 	}
@@ -825,26 +824,6 @@ func TestNobodyElseHoldsAListenersRoleRights(t *testing.T) {
 					}
 					require.Equal(t, row.reaches, hub.receives(t, conn, replies+".>", "", replies+".reply"), "its replies")
 				})
-			}
-		})
-	}
-}
-
-func TestAListenersSharedPresenceGrantNamesOneExactSingleTokenKey(t *testing.T) {
-	t.Parallel()
-	hub := startRoleHub(t, natsgrant.Permissions{})
-	for _, caller := range listenerCallers {
-		t.Run(caller.name, func(t *testing.T) {
-			conn := hub.service(t, caller.account)
-			for _, row := range []struct {
-				subject string
-				writes  bool
-			}{
-				{"$KV.envoy_presence._listeners", true},
-				{"$KV.envoy_presence._read_service", false},
-				{"$KV.envoy_presence._another", false},
-			} {
-				require.Equal(t, row.writes, hub.publishes(t, conn, row.subject), row.subject)
 			}
 		})
 	}

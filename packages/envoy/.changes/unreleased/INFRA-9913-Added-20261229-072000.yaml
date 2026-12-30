@@ -22,9 +22,7 @@ body: |-
   made, waits for that installation, and lets admitted work and messages that the current
   subscription already holds finish, also across a reconnect. It retires each subscription's saved
   registration, so a recovery that still runs cannot restore it.
-  Listener grants read all four role-mail streams and both copies of the group stores. Only
-  listeners may write the shared `_listeners` presence key; session, host and Dispatch grants
-  do not gain that write.
+  Listener grants read all four role-mail streams and both copies of the group stores.
 time: 2026-12-29T07:20:00Z
 custom:
   Issue: INFRA-9913

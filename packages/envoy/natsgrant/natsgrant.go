@@ -93,10 +93,8 @@ func ConsumerRepairs() []string {
 	}
 }
 
-// Presence is the listener's leader read of presences, its session-presence writes and the one key
-// that all listeners of a stack share. A host's shared user and Dispatch hold no such write.
 func Presence() []string {
-	return append(KVRead(native.PresenceBucket), kvSubjects+native.PresenceBucket+".*.*", kvSubjects+native.PresenceBucket+"."+native.ListenersKey)
+	return append(KVRead(native.PresenceBucket), kvSubjects+native.PresenceBucket+".*.*")
 }
 
 // Listener is the grant envoy-listener needs as machine machineID: the listener grant

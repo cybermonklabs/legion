@@ -189,7 +189,7 @@ func TestAListenersScopeIsTheOneOfItsEntryWhateverTheOrderOfItsProjects(t *testi
 }
 
 func TestOnlyACallersOwnGrantPublishesItsCalls(t *testing.T) {
-	kinds := map[string]string{"RoleSession": "session", "RoleDispatch": "dispatch", "RoleListener": "listener", "WithinProjects": "daemon"}
+	kinds := map[string]string{"RoleSession": "session", "RoleDispatch": "dispatch", "RoleListener": "listener", "WithinProjects": "daemon", "Dispatch": "dispatch"}
 	var daemons []string
 	for _, project := range tableProjects {
 		daemons = append(daemons, strings.ToLower(project))
@@ -217,6 +217,7 @@ func TestOnlyACallersOwnGrantPublishesItsCalls(t *testing.T) {
 	}
 	require.Equal(t, []string{"send", "claim", "release", "read"}, calls["RoleSession"])
 	require.Equal(t, []string{"send", "read"}, calls["RoleDispatch"])
+	require.Equal(t, []string{"holders"}, calls["Dispatch"])
 	require.Equal(t, []string{"send", "claim", "release", "read", "holders"}, calls["RoleListener"])
 }
 
