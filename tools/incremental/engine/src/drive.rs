@@ -934,8 +934,16 @@ impl<'a, 'b> Drive<'a, 'b> {
         if held.is_empty() {
             return Ok(());
         }
-        let running = self.running();
-        let can_start: Vec<bool> = held.iter().map(|(unit, _)| running.can_have(self.engine, &unit.unit)).collect();
+        // Each has to fit beside those that go before it too: one that waits for them would keep its claim meanwhile.
+        let mut with = self.running();
+        let mut can_start = Vec::with_capacity(held.len());
+        for (unit, _) in &held {
+            let fits = with.can_have(self.engine, &unit.unit);
+            if fits {
+                with.add(self.engine, &unit.unit);
+            }
+            can_start.push(fits);
+        }
         let (mut now, mut later) = (Vec::new(), Vec::new());
         for (one, can_start) in held.into_iter().zip(can_start) {
             if can_start { now.push(one) } else { later.push(one) }
