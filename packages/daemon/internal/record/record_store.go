@@ -28,6 +28,7 @@ type Store interface {
 	Issue(ctx context.Context, tx pgx.Tx, key string) (*Issue, error)
 	GoalCheckOf(ctx context.Context, tx pgx.Tx, issue string) (*GoalCheck, error)
 	GoalChecks(ctx context.Context, tx pgx.Tx, project string) (map[string]GoalCheck, error)
+	GoalChecksOfIssue(ctx context.Context, tx pgx.Tx, project, issue string) (map[string]GoalCheck, error)
 	PutGoalCheck(ctx context.Context, tx pgx.Tx, goal GoalCheck) error
 	EndGoalCheck(ctx context.Context, tx pgx.Tx, issue string) ([]DroppedGoalNotice, error)
 	EndGoalChecksOfProject(ctx context.Context, tx pgx.Tx, project string) ([]DroppedGoalNotice, error)
@@ -97,6 +98,12 @@ type Store interface {
 	PutRepoNote(ctx context.Context, tx pgx.Tx, note RepoNote) error
 
 	PutDispatchIssue(ctx context.Context, tx pgx.Tx, reading DispatchReading) error
+	PutDispatchIssues(ctx context.Context, tx pgx.Tx, readings []DispatchReading) error
+	BeginDispatchRecovery(ctx context.Context, tx pgx.Tx, project, listing string) (int64, error)
+	StageDispatchRecovery(ctx context.Context, tx pgx.Tx, generation int64, readings []DispatchReading) error
+	PublishDispatchRecovery(ctx context.Context, tx pgx.Tx, generation int64) error
+	AbandonDispatchRecovery(ctx context.Context, tx pgx.Tx, project string) error
+	ReclaimDispatchRecovery(ctx context.Context, tx pgx.Tx, project string, limit int) (bool, error)
 
 	TakeDispatchRefill(ctx context.Context, tx pgx.Tx, project string) (removed []string, refilled bool, err error)
 
@@ -112,9 +119,11 @@ type Store interface {
 	DispatchClaim(ctx context.Context, tx pgx.Tx, key string) (string, error)
 
 	DispatchIssueApplied(ctx context.Context, tx pgx.Tx, key string) (int64, error)
+	DispatchIssuesApplied(ctx context.Context, tx pgx.Tx, keys []string) (map[string]int64, error)
 	Phases(ctx context.Context, tx pgx.Tx, issue string) ([]PhaseRow, error)
 
 	AllPhases(ctx context.Context, tx pgx.Tx, project string) (map[string][]PhaseRow, error)
+	ListedPhasesOfIssue(ctx context.Context, tx pgx.Tx, issue string) (map[string][]PhaseRow, error)
 
 	ArchitectEntries(ctx context.Context, tx pgx.Tx, issues []string) (map[string]PhaseEntry, error)
 	PhasesOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]PhaseRow, error)
@@ -255,6 +264,8 @@ type Store interface {
 
 	AddParkedDecision(ctx context.Context, tx pgx.Tx, decision ParkedDecision) error
 
+	OweDecisionAgain(ctx context.Context, tx pgx.Tx, decision ParkedDecision) error
+
 	ParkedDecisions(ctx context.Context, tx pgx.Tx, tree string) ([]ParkedDecision, error)
 
 	UnclaimedKept(ctx context.Context, tx pgx.Tx, tree string) ([]ParkedDecision, KeptApproval, error)
@@ -264,6 +275,8 @@ type Store interface {
 	MoveKeptClaims(ctx context.Context, tx pgx.Tx, from, to int64) error
 
 	ReleaseKeptClaims(ctx context.Context, tx pgx.Tx, row int64) ([]string, error)
+
+	ReleaseNoticeClaims(ctx context.Context, tx pgx.Tx, issue string, source int64, named KeptDecisions) error
 
 	ReleaseHeldDecisions(ctx context.Context, tx pgx.Tx, token claim.Token, delivery string, marks []DecisionMark) ([]string, error)
 
@@ -281,11 +294,15 @@ type Store interface {
 	OweApprovalAgain(ctx context.Context, tx pgx.Tx, root string, approval KeptApproval) error
 
 	DropReadmittedApproval(ctx context.Context, tx pgx.Tx, root string) error
+
+	DropReadmittedApprovalOf(ctx context.Context, tx pgx.Tx, root string, steps []DesignStep) error
+
+	ForgetClaimedApproval(ctx context.Context, tx pgx.Tx, root string, approval KeptApproval, row int64) (bool, error)
 	ReadmittedApproval(ctx context.Context, tx pgx.Tx, root string) (approved, latest int, err error)
 
 	TellChildrenFirst(ctx context.Context, tx pgx.Tx, issue, tree string, generation uint64, at time.Time) (bool, error)
 
-	ForgetKeptDecisions(ctx context.Context, tx pgx.Tx, tree string, kept KeptDecisions, row int64) error
+	ForgetKeptDecisions(ctx context.Context, tx pgx.Tx, tree string, kept KeptDecisions, row int64) (KeptDecisions, error)
 
 	ClaimSession(ctx context.Context, tx pgx.Tx, token claim.Token) (string, plan.AgentID, error)
 	ClaimGeneration(ctx context.Context, tx pgx.Tx, token claim.Token) (uint64, error)
@@ -513,7 +530,9 @@ type Store interface {
 	PutReturnCounts(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, c ReturnCounts) error
 
 	PlanTasksOf(ctx context.Context, tx pgx.Tx, project string) ([]PlanTask, error)
+	PlanTasksOfIssue(ctx context.Context, tx pgx.Tx, issue string) ([]PlanTask, error)
 	TaskActsOf(ctx context.Context, tx pgx.Tx, project string) (map[string]map[string]RunningStep, error)
+	TaskActsOfIssue(ctx context.Context, tx pgx.Tx, issue string) (map[string]map[string]RunningStep, error)
 
 	GatesOf(ctx context.Context, tx pgx.Tx, issue string) (map[DesignStep]DesignGate, error)
 
@@ -586,6 +605,7 @@ type Store interface {
 	AssignmentsFor(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]Assignment, error)
 
 	Assignments(ctx context.Context, tx pgx.Tx, project string) (map[string][]Assignment, error)
+	AssignmentsOfIssues(ctx context.Context, tx pgx.Tx, project string, issues []string) (map[string][]Assignment, error)
 	Slots(ctx context.Context, tx pgx.Tx) ([]Slot, error)
 	PutSlot(ctx context.Context, tx pgx.Tx, slot Slot) error
 	ReleaseSlot(ctx context.Context, tx pgx.Tx, issue string) error
@@ -642,6 +662,8 @@ type Store interface {
 
 	EnqueueID(ctx context.Context, tx pgx.Tx, row OutboxRow) (int64, error)
 
+	EnqueueUnder(ctx context.Context, tx pgx.Tx, id int64, row OutboxRow) (bool, error)
+
 	DropOlderUnattemptedSuspensions(ctx context.Context, tx pgx.Tx, row OutboxRow, newerID int64) error
 
 	EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) error
@@ -669,6 +691,7 @@ type Store interface {
 	HeldRows(ctx context.Context, tx pgx.Tx, project, issue string, now time.Time) ([]HeldRow, error)
 
 	StartsWaitingForPodSince(ctx context.Context, tx pgx.Tx, project string) (map[string][]WaitingStart, error)
+	StartsOfIssueWaitingForPod(ctx context.Context, tx pgx.Tx, project, issue string) (map[string][]WaitingStart, error)
 
 	OpenIntakeGiveUps(ctx context.Context, tx pgx.Tx, project string, newest int) (IntakeGiveUps, error)
 
@@ -714,6 +737,7 @@ type Store interface {
 	HandedOverRoot(ctx context.Context, tx pgx.Tx, issue string) (*HandedOverRoot, error)
 	PutHandedOverRoot(ctx context.Context, tx pgx.Tx, root HandedOverRoot) error
 	WaitingNotices(ctx context.Context, tx pgx.Tx, project string, now time.Time) ([]OutboxRow, error)
+	WaitingNoticesOfIssue(ctx context.Context, tx pgx.Tx, project, issue string, now time.Time) ([]OutboxRow, error)
 
 	ExpediteOutbox(ctx context.Context, tx pgx.Tx, row OutboxRow, now time.Time) (bool, error)
 

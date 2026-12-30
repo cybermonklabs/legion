@@ -40,6 +40,7 @@ func checkFoldedHistory(t *testing.T, part int) {
 	for index := part; index < len(fixtures); index += 2 {
 		fixture := fixtures[index]
 		t.Run(fixture.Name, func(t *testing.T) {
+			t.Parallel()
 			history := documentHistory(t, fixture.update, fixtures[(index+1)%len(fixtures)].update)
 			artifactID := createDocument(t, database, "history")
 			for _, update := range history {
@@ -585,6 +586,11 @@ func readState(t *testing.T, what string, state []byte) documentReading {
 	if err := crdt.ApplyUpdateV1(doc, state, nil); err != nil {
 		t.Fatalf("%s: apply the state: %v", what, err)
 	}
+	return readDocument(t, what, doc)
+}
+
+func readDocument(t *testing.T, what string, doc *crdt.Doc) documentReading {
+	t.Helper()
 	var reading documentReading
 	tree, err := treeOf(doc)
 	if err != nil {

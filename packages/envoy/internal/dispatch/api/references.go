@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -107,7 +108,11 @@ func (s *server) readReferences(
 				s.WriteHandlerError(w, r, err)
 				return core.GraphReferencesRead{}, false
 			}
-			footnotes := s.ReadGraphFootnotes(r.Context(), node, nil, trees, &prefixes)
+			footnotes, err := s.ReadGraphFootnotes(r.Context(), node, nil, trees, &prefixes)
+			if err != nil {
+				s.WriteHandlerError(w, r, err)
+				return core.GraphReferencesRead{}, false
+			}
 			reader := s.ReadDisplayTrees(r.Context(), trees)
 			answer := core.GraphReferencesRead{Node: core.GraphNodeRead{GraphNode: node}, Edges: []core.GraphEdgeRead{}, UnknownKinds: unknownKinds}
 			answer.Node.Shape(reader, footnotes, prefixes)
@@ -176,7 +181,11 @@ func (s *server) readReferences(
 		s.WriteHandlerError(w, r, err)
 		return core.GraphReferencesRead{}, false
 	}
-	footnotes := s.ReadGraphFootnotes(r.Context(), node, edges, trees, &prefixes)
+	footnotes, err := s.ReadGraphFootnotes(r.Context(), node, edges, trees, &prefixes)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return core.GraphReferencesRead{}, false
+	}
 	reader := s.ReadDisplayTrees(r.Context(), trees)
 	answer := core.GraphReferencesRead{
 		Node:         core.GraphNodeRead{GraphNode: node},
@@ -234,8 +243,6 @@ func (s *server) wholeReference(w http.ResponseWriter, r *http.Request, ref text
 	return ref, true
 }
 
-const sourceQuestionsCacheControl = "private, max-age=60"
-
 const sourceQuestionsVary = "Cookie"
 
 func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
@@ -274,7 +281,6 @@ func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
 		if notModified {
 			w.Header().Set("ETag", matchedETag)
 			if kind != "artifact" {
-				w.Header().Set("Cache-Control", sourceQuestionsCacheControl)
 				w.Header().Add("Vary", sourceQuestionsVary)
 			}
 			w.WriteHeader(http.StatusNotModified)
@@ -285,13 +291,12 @@ func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if tagState != nil && aad != nil {
+	if tagState != nil && aad != nil && bytes.Equal(aad, s.questionMapAAD(trees, kind, canonicalID, who)) {
 		if etag, sealErr := s.QuestionMapSeal.Seal(aad, *tagState); sealErr == nil {
 			w.Header().Set("ETag", etag)
 		}
 	}
 	if kind != "artifact" {
-		w.Header().Set("Cache-Control", sourceQuestionsCacheControl)
 		w.Header().Add("Vary", sourceQuestionsVary)
 	}
 	core.WriteJSON(w, http.StatusOK, answer)
