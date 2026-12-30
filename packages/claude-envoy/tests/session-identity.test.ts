@@ -6,6 +6,7 @@ import {
   processReads,
   pruneStaleSessionHandoffs,
   pruneStaleSessionRoles,
+  readForkedFrom,
   readPersistedRole,
   readSessionHandoff,
   roleStateFile,
@@ -33,6 +34,30 @@ test("the handoff file round-trips the current session id per Claude process", a
     await writeSessionHandoff(file, "ses_new\n")
 
     expect(await readSessionHandoff(file)).toBe("ses_new")
+  } finally {
+    await rm(stateDirectory, { recursive: true, force: true })
+  }
+})
+
+test("a fork names the sessions of its process that it came from, and any other start names none", async () => {
+  const stateDirectory = await mkdtemp(join(tmpdir(), "claude-envoy-forked-from-"))
+  try {
+    const file = sessionHandoffFile(stateDirectory, 4242)
+    await writeSessionHandoff(file, "ses_first", true)
+    expect(await readForkedFrom(file, "ses_first")).toEqual([])
+
+    await writeSessionHandoff(file, "ses_fork", true)
+    expect(await readForkedFrom(file, "ses_fork")).toEqual(["ses_first"])
+    await writeSessionHandoff(file, "ses_fork")
+    expect(await readForkedFrom(file, "ses_fork")).toEqual(["ses_first"])
+
+    await writeSessionHandoff(file, "ses_second", true)
+    expect(await readForkedFrom(file, "ses_second")).toEqual(["ses_fork", "ses_first"])
+    expect(await readForkedFrom(file, "ses_fork")).toEqual([])
+
+    await writeSessionHandoff(file, "ses_fork")
+    expect(await readSessionHandoff(file)).toBe("ses_fork")
+    expect(await readForkedFrom(file, "ses_fork")).toEqual([])
   } finally {
     await rm(stateDirectory, { recursive: true, force: true })
   }

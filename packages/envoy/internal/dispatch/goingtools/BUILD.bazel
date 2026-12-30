@@ -1,8 +1,9 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "goingtools",
     srcs = [
+        "arguments.go",
         "reads.go",
         "tools.go",
         "writes_fields.go",
@@ -10,4 +11,11 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/goingtools",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = ["//packages/envoy/internal/dispatch/toolspec"],
+)
+
+go_test(
+    name = "goingtools_test",
+    size = "small",
+    srcs = ["arguments_test.go"],
+    embed = [":goingtools"],
 )

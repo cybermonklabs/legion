@@ -324,6 +324,30 @@ func TestTheAccessLogJudgeFailsARouteOverItsLimit(t *testing.T) {
 	}
 }
 
+func TestTheAccessLogJudgesCompleteV1ProjectArtifactLists(t *testing.T) {
+	t.Parallel()
+	const legacy = "/api/v1/projects/{key}/artifacts"
+	const paged = "/api/v2/projects/{key}/artifacts"
+	at := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
+	line := func(route string) string {
+		return accessText(at, "GET", route, 200, 1200) + " stream_fetches=3 first_byte_ms=80"
+	}
+	reports := judged(t, line(legacy)+"\n"+line(paged), nil, nil)
+	for _, want := range []struct {
+		route       string
+		ms          int64
+		failedRules int
+	}{
+		{legacy, 1200, 2},
+		{paged, 80, 0},
+	} {
+		r := reports["GET "+want.route]
+		if r.Completed != 1 || r.P50Ms != want.ms || r.P95Ms != want.ms || r.P99Ms != want.ms || len(r.Failures) != want.failedRules {
+			t.Errorf("GET %s report = %+v, want one read at %d ms and %d failed rules", want.route, r, want.ms, want.failedRules)
+		}
+	}
+}
+
 func judgedLines(t *testing.T, log string) []accessLine {
 	t.Helper()
 	lines, err := readAccessLog(strings.NewReader(log), time.Time{}, time.Time{})

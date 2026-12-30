@@ -44,19 +44,37 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   One goroutine writes the start and the end of each turn into the journal, in the order in which the program says them, and no prompt starts while one of them waits to be written.
   When a person stops a turn after the program took its prompt, a result that comes after the end of that turn still belongs to it, so it starts no new try and does not touch the next message's turn.
   The content or the ID of a message proves that the conversation shows it, and a time only limits the search.
+  A saved report goes to the daemon as its file has it, again and again until it has a final answer.
+  `dispatch start-task` waits at most 5 seconds for that answer, so that the daemon has its own 25 seconds, and without one the agent must wait and the daemon is not asked.
+  The daemon sends it to Dispatch only under a launch that its own record gives to the role that asks, because Dispatch lets the daemon report for each session.
+  The controller's orders come the other way, on the same connection: the launcher's hello names the orders that it takes, and `launcher_cancel_turn` and `launcher_compact` each name the generation and the conversation that they are for, so a late order for an agent that was replaced changes nothing.
+  A compaction is a turn of the runner of its own kind, so the daemon sees an ordinary start and end.
+  The launcher does not try a failed one again, and work that failed before it keeps its own new try.
   A program keeps a prompt that it took in its memory for as long as it lives, so the text of that message is written again only after the program has ended without showing it.
   The end of a turn goes to the daemon after each report that the turn saved has Dispatch's final answer, and later ends wait behind it.
   A saved wait holds an end back in the same way, unless the daemon says that it takes no waits, and a saved file that cannot be read holds back `dispatch start-task` but no end.
-  The journal gives the key of each saved report and wait to exactly one end, also after a restart, and an answered wait is deleted only after that.
+  The journal gives the key of each saved report and wait to exactly one end, also after a restart, and an answered request is deleted only after that.
+  A report that came after its launch was over stays longer: the next start of the same attempt names its file, so that the agent checks the work that is there and does not do it again.
+  When the agent program ends by itself, the runner returns only after each saved report has its final answer, however long that takes, and an order to end the run ends that wait.
   It also keeps the work that the launcher owes after an interrupted turn, or after a failed one with a new try, and a turn that the program started itself and that completes does not settle it.
   One process at a time has the journal open, and a second launcher of the same agent ends at once.
   When the journal cannot be saved until the runner ends, the runner returns an error with the number of turns whose end is missing there.
-  The session of an agent of the new way is the ID of its ACP conversation and nothing else, so the launcher takes `ENVOY_SESSION_ID` out of the program's environment: Claude Code's plugin reads that variable before the ID of the conversation, and a program that carried one would register under one name and report its turns under another.
+
+- The session of an agent of the new way is the ID of its ACP conversation and nothing else, so the launcher takes `ENVOY_SESSION_ID` out of the program's environment: Claude Code's plugin reads that variable before the ID of the conversation, and a program that carried one would register under one name and report its turns under another.
   The state directory, and Claude Code's directory in it, is one path for the launcher and for the role, because the issue's volume is mounted at the same place in both; only the private directory of a generation has two views, and a path outside the role's own directory is refused by name.
   Each file of a run is read in the pod's image before the run begins, and the error names the file, the sandbox and the pod, because the launcher knows no name of its image.
   The keeper takes a fence for each conversation of the run, and it reads that its generation still holds the claim before it turns to another conversation, a new one or one it left; a launcher whose claim a later generation took then saves nothing more.
   Each conversation's source list goes with its transcript: the keeper claims, saves and reads both again under that conversation's fence, and a list whose row holds entries already goes on growing where the transcript beside it is no longer saved.
+Where the disk lacks entries of that list and the transcript there holds no words beyond its row, the keeper appends them and never replaces the file, because the plugin can be writing to it.
   An end of a turn that was saved before a restart goes out under the run and the conversation in which the turn ran, not under the one that sends it, and the hello says which of these frames the daemon takes.
+  A living process is served according to its recorded order, across a configuration change or daemon restart; the configuration chooses the next process.
+  An agent run becoming idle wakes its issue's task pass, including when a restarted daemon learns that its turn ended, because command tasks carry no pending delivery to wake that pass.
+  A launch reserved for the run answers `wait` until its session is bound, and tells the agent to end its turn so that binding can happen.
+  A held message without a task launch is consumed by a legacy process before that role switches to tasks by command, while the daemon's own relaunch sentence never holds back a command task.
+  A process that takes tasks by command refuses new unbound typed deliveries before they can enter its queue.
+  Retained news-only rows finish without starting that process; other retained starts keep their start record and omit their words with a warning.
+  Agent-run support is enabled at boot only for configured roles or a recorded living agent run, before the runtime advertises it.
+  An interruption is marked as told by the runner only when both the ended process and its living replacement were agent runs.
 
 - A command of the role holds its generation before it makes its home, and no command starts for a generation that has ended, so a stop that reads no child and a next start cannot run beside the commands of the generation before them.
   Each command builds its home in a directory of its own, which goes when the command ends; the directory that holds those homes goes with the last command out.
@@ -77,6 +95,26 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   This path takes the pool's fact gate before it borrows a connection.
   It takes the exclusive project barrier after the transaction's opening batch establishes its identity and reads the leader epoch under the leader gate's shared key.
   The exclusive barrier also takes the older database-wide lock to exclude older daemons during an upgrade.
+
+- The intake runs without the notification stream's own metadata, so its NATS user needs no right to read it.
+  It does not look for messages that the stream lost.
+  Instead the daemon reads the current Dispatch roster at each start, at each NATS connect and whenever it makes a missing Dispatch consumer again, without waiting for a read of the stream.
+  An attempt to open that consumer that fails can have made it all the same, so the next one that succeeds has the roster read too.
+  That read repairs the state of issues; a wake report, a stored notice or a hand-off that the stream lost stays lost.
+  It takes the stream's age to be `subjectforms.NotificationRetention`, which Envoy makes the stream with; a deployed stream with another age is not noticed.
+  What a reconcile must know of the stream, it asks through a probe consumer on the Dispatch consumer's own subjects.
+  A probe with no answer is unknown: it never reads as idle or caught up, and the reconcile keeps its hold.
+  A stream that is made again takes its consumers with it and starts at sequence 1, so a sequence means something only together with the Dispatch consumers it was read through: their names, creation times and filters, and the rank projects that the daemon selected last (`intake.DispatchSource`).
+  Those are compared for equality alone, since a creation time comes from the clock of whichever server led.
+  A failed attempt to change the rank projects moves no source by itself; it only refuses the reads that it overlaps.
+  A read takes the count of attempts before the count of the changes that took effect (`fenceDispatch`): the other way round, it could pair an old selection with a fence that holds.
+  A target and a position of two sources release nothing.
+  What a read infers, that a consumer is idle or covers more than it acknowledged, releases only the hold it was read for, at the target the hold had then.
+  An acknowledgement stays true, so one that reaches the target also releases a hold that began, or took its target, after the read.
+  The hold poll applies a position once for each version of the hold, so held work that changed while its release committed stays held under a new version.
+  Where the held work's target is not of the consumers that run, the hold poll reads one new target for all of it, which can include events stored since.
+  A proof that a quiet consumer has handled everything holds for the one read it was made for: nothing remembers it, because without the stream's metadata no sequence says how far it reached.
+  A failure record knows its message by the consumer, the stream sequence and the time the stream stored it, so a message of a stream made again is never taken for an earlier one at the same sequence.
 
 - Outside a fact and a pass of admission, a transaction that writes a person's kept decisions or the approval kept for a root takes the exclusive project barrier and then the lock of admission before its first row (`store.TransactKept`).
   A fact and a project-wide pass hold the first of the two locks, and the second too where they ask for admission; a pass of admission holds the second alone.
@@ -487,6 +525,11 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The cache checks that history in a repository of exactly the files its `/tar` streams, once for each snapshot, and names the snapshot's digest on each `/tar` of it; a pod skips its own `git fsck` only where its clone holds that digest's refs, packs and indexes and no other ref.
   This trusts the cache no further than the pod already does, since the pod takes the cache's indexes to name every object it reads.
 
+- A workspace read excludes recorded merge heads only when the store confirms the merge and the issue's own repository identity.
+  Unconfirmed history, linked repositories and start or delivery payloads authorize no exclusion.
+  A head of another object format cannot consume the workspace's merged-head slots or reach its Git traversal.
+  A first read retries an older reader once only on its exact refusal of a supported 64-digit merged head in the read's own result frame, retaining 40-digit heads and the same reader and budget.
+
 - A tmux pane's worker shim adopts its detached descendants and stops them before it reports the session ended.
   Under Kubernetes the role's process namespace or the launcher's role-specific user namespace provides the same boundary, without deleting the shared pod.
   Stopping a run does not save the working copy or change its pull request's place in the merge queue.
@@ -556,7 +599,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A role an issue's plan defines acts by its type: the implement App for the type implementation, the review App for any other.
   The `gh` shim picks the credential for the owner a command names, so no agent supplies a token; the jj overlay and `legion git`, not roles, write commit attribution.
 
-- The controller is the one persistent session, and hears a parked tree's decisions; among agents, only its grant may name an agent to stop, retry or compact, or to give a fresh session.
+- The controller is the one persistent session, and hears a parked tree's decisions; among agents, only its grant may name an agent to stop, retry or compact, to give a fresh session, or whose turn to cancel.
   A round its `replace_pod` opens replaces a pod only when a read of the pod finds no unpushed work, or when no path could read the pod's disk and a confirmation on record lets its workspace go.
   A replacement check that finds the project paused holds the round.
   The sweep checks the pause again after the workspace read; a launch checks it before that read but does not repeat the check afterward.
@@ -564,7 +607,8 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 
 - A failed role-lane delivery starts no worker recovery task.
   `noticeAnswered` and `reholdNotice` in `internal/daemon/notice_exceptions.go` decide whether to retry a notice, leave it waiting or end it.
-  A failed forward or receipt timeout queues the notice again at most three times.
+  Both go by the answer to the daemon's own publish: the daemon hears no listener's report of a role message that was not delivered, since such a report carries the text of any project's message.
+  A receipt timeout queues the notice again at most three times.
   `settleStoredNotice` in `internal/daemon/stored_notices.go` ends a notice that nobody read in its keep window, or that its reader refused, once Envoy stores word of it.
   Only Envoy's services write `notifications.envoy.kept.daemon.>`, and the daemon marks a stored notice's id in the transaction that applies the notice, so a second delivery of it changes nothing.
   A successful publish says nothing about a read, so a catch-up that ends this way gives back the decisions and the approval that the daemon forgot for it when it recorded them as told.
@@ -653,7 +697,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A role file with an invalid mode falls back to its last good copy, and with no copy the launch fails;
   the controller reads its repository's skills at the same commit as its role files.
   A launch reuses a role file held at the branch head the daemon knows.
-  The listener sends the exact branch name after a push, or the repository name and ID after a rename, transfer or default branch edit.
+  Where the webhook listener runs with `ENVOY_GITHUB_REPOSITORY_CACHE=on`, it sends the exact branch name after a push, or the repository name and ID after a rename, transfer or default branch edit.
   The daemon receives only these cache notifications on its GitHub subscription.
   Both checks run on demand and also run after their time bounds when notifications are unavailable.
   A 404 saying GitHub knows no such commit is read once more and then fails the read.

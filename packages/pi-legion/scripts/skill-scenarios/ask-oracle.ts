@@ -6,7 +6,7 @@ import type { ASK_GLUE } from "./dispatch-blocks-glue";
 import { withGoOverlay } from "./go-overlay";
 import { PARSER_BUILD } from "./test-limit";
 
-export type AskOracleForm = keyof typeof ASK_GLUE.forms;
+export type AskOracleForm = Exclude<keyof typeof ASK_GLUE.forms, "nodes">;
 
 export const ASK_ORACLE_ARGS = ["-trimpath", "-buildvcs=false", "./cmd/ask-oracle"] as const;
 
@@ -15,10 +15,11 @@ export function askOracleSources(
   form: AskOracleForm,
   prefix: string
 ): Readonly<Record<string, string>> {
-  const nodes = form === "nodes";
+  const ownType = form === "ownType";
   return {
     "internal/dispatch/docs/skill_scenarios_ask_oracle.go": `package docs
 import (
+  ${ownType ? `"${prefix}/internal/dispatch/asks"` : ""}
   "${prefix}/internal/dispatch/model"
   "${prefix}/internal/dispatch/pmdoc"
 )
@@ -26,8 +27,8 @@ func SkillScenariosAskOracle(markdown, id, copied string, ask model.Ask) (map[st
   tree, err := pmdoc.ParseRendering(markdown)
   if err != nil { return nil, err }
   pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-    if node.Type == "ask" && ${nodes ? "node.ID()" : "node.Attrs[pmdoc.BlockIDAttr]"} == id {
-      ${nodes ? "keptAskState(ask, copied)(node)" : "setAskServerAttributes(node, ask, copied, false)"}
+    if node.Type == "ask" && ${ownType ? "node.ID()" : "node.Attrs[pmdoc.BlockIDAttr]"} == id {
+      ${ownType ? "keptAskState(asks.Ask(ask), copied)(node)" : "setAskServerAttributes(node, ask, copied, false)"}
     }
     return true
   })
@@ -35,7 +36,7 @@ func SkillScenariosAskOracle(markdown, id, copied string, ask model.Ask) (map[st
   if err != nil { return nil, err }
   result := map[string]any{"markdown": markdown, "blocks": blocks}
   ${
-    nodes
+    ownType
       ? `served, _ := servedAskTree(tree, false)
   markdown, blocks, err = documentBlocks(served)
   if err != nil { return nil, err }

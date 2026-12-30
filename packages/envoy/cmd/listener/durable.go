@@ -20,7 +20,6 @@ const (
 	consumerAckWait           = 6 * time.Second
 	consumerMaxAckPending     = 256
 	consumerMaxDeliver        = 20
-	durableMaxDeliver         = 200
 	consumerInactiveThreshold = 7 * 24 * time.Hour
 )
 
@@ -44,7 +43,7 @@ func applyListenerConsumerPolicy(config *nats.ConsumerConfig) {
 	config.AckWait = listenerConsumerAckWait()
 	config.BackOff = nil
 	config.MaxAckPending = consumerMaxAckPending
-	config.MaxDeliver = durableMaxDeliver
+	config.MaxDeliver = -1
 	config.InactiveThreshold = consumerInactiveThreshold
 }
 
@@ -179,7 +178,7 @@ const (
 )
 
 func durableNeedsDelivery(cfg listenerDeliveryHandlerConfig, subject string, storedSeq uint64, heldForConsumer bool) (durableVerdict, int) {
-	if bus.ListenerOwnLaneOf(subject) != "" || bus.IsReaderOwnLane(subject) {
+	if strings.HasPrefix(subject, contracts.PrivatePrefix) || bus.ListenerOwnLaneOf(subject) != "" || bus.IsReaderOwnLane(subject) {
 		return durableAcknowledge, 0
 	}
 	if strings.HasPrefix(subject, contracts.RoleTopicPrefix) {

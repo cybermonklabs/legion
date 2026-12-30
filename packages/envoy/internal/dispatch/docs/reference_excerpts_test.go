@@ -489,7 +489,7 @@ func TestTwentyFailingDocumentsDoNotHoldBackATwentyFirstsExcerpts(t *testing.T) 
 	persistence := newUnreadableDocumentStore(database, failing...)
 	service := newExcerptService(t, database, persistence)
 	for pass, want := range []int{0, 1, 0} {
-		if reconciled, full, _, err := service.reconcileReferenceExcerpts(context.Background(), time.Hour); err != nil || reconciled != want || full != (pass == 0) {
+		if reconciled, full, _, _, err := service.reconcileReferenceExcerpts(context.Background(), time.Hour); err != nil || reconciled != want || full != (pass == 0) {
 			t.Fatalf("batch %d reconciled %d documents, full %v, err %v; want %d, and only the first batch full", pass+1, reconciled, full, err, want)
 		}
 	}

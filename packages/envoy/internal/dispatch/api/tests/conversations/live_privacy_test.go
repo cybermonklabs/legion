@@ -162,6 +162,10 @@ func threadMark(login string) model.Event {
 	return model.Event{ProjectKey: &project, Type: model.UserThreadStateUpdatedEventType, Payload: model.UserThreadStateEventPayload{Login: login}}
 }
 
+func commentPayload(body string) model.CommentEventPayload {
+	return model.CommentEventPayload{Comment: model.Comment{Body: body}}
+}
+
 func directMessage(agent, body string) model.Event {
 	target := "session:" + agent
 	return model.Event{Type: "message.created", Payload: model.MessageEventPayload{Message: model.Message{
@@ -182,14 +186,14 @@ func (rig *privacyRig) everyKind() []writtenEvent {
 		return model.Event{Type: "user_agent_state.updated", Payload: model.UserAgentStateEventPayload{Login: login, SessionID: agent}}
 	}
 	return []writtenEvent{
-		{"a comment on a public issue", model.Event{IssueKey: open, Type: "comment.created", Payload: map[string]any{"body": "hello"}}, true, true},
-		{"a comment on a hidden issue", model.Event{IssueKey: vault, Type: "comment.created", Payload: map[string]any{"body": vaultWords}}, false, false},
-		{"a hidden child of a public issue", model.Event{IssueKey: open, Type: contracts.DispatchChildStatus, Payload: map[string]any{"child_key": *vault, "to": vaultWords}}, false, false},
-		{"a public child of a hidden issue", model.Event{IssueKey: vault, Type: contracts.DispatchChildStatus, Payload: map[string]any{"child_key": *open, "to": vaultWords}}, false, false},
-		{"a public child of a public issue", model.Event{IssueKey: open, Type: contracts.DispatchChildStatus, Payload: map[string]any{"child_key": *open, "to": "done"}}, true, true},
-		{"a child event that names no child", model.Event{IssueKey: open, Type: contracts.DispatchChildStatus, Payload: map[string]any{"to": vaultWords}}, false, false},
-		{"a result of a public check on a hidden issue", model.Event{IssueKey: open, Type: "result.recorded", Payload: map[string]any{"issue": *vault, "check_issue": *open, "surface": vaultWords}}, false, false},
-		{"a result of a public check on a public issue", model.Event{IssueKey: open, Type: "result.recorded", Payload: map[string]any{"issue": *open, "check_issue": *open}}, true, true},
+		{"a comment on a public issue", model.Event{IssueKey: open, Type: "comment.created", Payload: commentPayload("hello")}, true, true},
+		{"a comment on a hidden issue", model.Event{IssueKey: vault, Type: "comment.created", Payload: commentPayload(vaultWords)}, false, false},
+		{"a hidden child of a public issue", model.Event{IssueKey: open, Type: contracts.DispatchChildStatus, Payload: model.ChildStatusEventPayload{ChildKey: *vault, To: vaultWords}}, false, false},
+		{"a public child of a hidden issue", model.Event{IssueKey: vault, Type: contracts.DispatchChildStatus, Payload: model.ChildStatusEventPayload{ChildKey: *open, To: vaultWords}}, false, false},
+		{"a public child of a public issue", model.Event{IssueKey: open, Type: contracts.DispatchChildStatus, Payload: model.ChildStatusEventPayload{ChildKey: *open, To: "done"}}, true, true},
+		{"a child event that names no child", model.Event{IssueKey: open, Type: contracts.DispatchChildStatus, Payload: model.ChildStatusEventPayload{To: vaultWords}}, false, false},
+		{"a result of a public check on a hidden issue", model.Event{IssueKey: open, Type: "result.recorded", Payload: model.CheckResultEventPayload{Issue: *vault, CheckIssue: *open, Role: vaultWords}}, false, false},
+		{"a result of a public check on a public issue", model.Event{IssueKey: open, Type: "result.recorded", Payload: model.CheckResultEventPayload{Issue: *open, CheckIssue: *open}}, true, true},
 		{"an event of a public issue that reached no session", model.Event{IssueKey: open, Type: model.RoleUndeliveredEventType, Payload: model.RoleUndeliveredEventPayload{EventID: 1, EventType: contracts.DispatchChildStatus, Role: vaultWords}}, false, false},
 		{"a conversation with a hidden agent", directMessage(vaultAgent, vaultWords), false, false},
 		{"a conversation with a public agent", directMessage(openAgent, "hello"), true, false},
@@ -295,7 +299,7 @@ func TestAPageGetsOnlyTheEventsThatItsReaderMaySee(t *testing.T) {
 func TestQueuedEventsAreReadAgainAsTheReaderNowSeesThem(t *testing.T) {
 	t.Parallel()
 	comment := func(rig *privacyRig) model.Event {
-		return model.Event{IssueKey: &rig.vault, Type: "comment.created", Payload: map[string]any{"body": vaultWords}}
+		return model.Event{IssueKey: &rig.vault, Type: "comment.created", Payload: commentPayload(vaultWords)}
 	}
 	conversation := func(*privacyRig) model.Event { return directMessage(openAgent, vaultWords) }
 	for _, tc := range []struct {
@@ -695,7 +699,7 @@ func TestAMemberLimitedOnAnOpenPageGetsNobodyElsesMarks(t *testing.T) {
 
 func asksOfReaders(statements []apitest.DrivenStatement) []apitest.DrivenStatement {
 	return slices.DeleteFunc(statements, func(statement apitest.DrivenStatement) bool {
-		return !strings.Contains(statement.Sql, "record_visibility") && !strings.Contains(statement.Sql, "SessionContentClause")
+		return !strings.Contains(statement.Sql, "record_visibility as materialized") && !strings.Contains(statement.Sql, "SessionContentClause")
 	})
 }
 
