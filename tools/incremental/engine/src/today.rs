@@ -511,7 +511,6 @@ impl Today {
                 next.extend(found.into_iter().flatten().filter_map(|found| found.under.as_deref()).flatten());
                 let notes = self.layers_of(asker, question).flat_map(|layer| layer.notes.iter());
                 next.extend(notes.map(|note| facts.notes.get(*note).question));
-                next.extend(self.unlayered(asker, question).flatten());
             }
         }
         false
