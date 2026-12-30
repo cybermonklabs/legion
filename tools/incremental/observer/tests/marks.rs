@@ -2535,8 +2535,11 @@ fn what_a_unit_beside_put_into_a_memory_was_there_for_the_other_one() {
 #[test]
 fn a_file_of_the_start_is_unchanged_only_where_it_was_the_same_at_each_use() {
     // The order `else` is somebody's who is not the work: it writes there.
-    let cases: [(&str, &[&str], &[&str]); 9] = [
+    let cases: [(&str, &[&str], &[&str]); 11] = [
         ("used to start alone", &["read a.txt", "ready one"], &["a.txt"]),
+        // Then nobody can tell what was held at the look, which happens on a busy machine without any pipe.
+        ("while a thread was opening one", &["read a.txt", "opens pipe", "ready one", "read a.txt"], &["a.txt"]),
+        ("and it wrote there", &["read a.txt", "opens pipe", "ready one", "make a.txt", "read a.txt"], &[]),
         ("and read again", &["read a.txt", "ready one", "read a.txt"], &["a.txt"]),
         ("and by another program", &["read a.txt", "ready one", "runs /bin/cat a.txt"], &["a.txt"]),
         ("not used to start", &["ready one", "read a.txt"], &[]),
