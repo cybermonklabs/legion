@@ -2,14 +2,12 @@ import {
   type FormField,
   type Forms,
   numberRange,
-  OPEN_WORD_MAX_BYTES,
-  OPEN_WORD_PATTERN,
   type Standing,
   standingsOf,
   standsAlways,
 } from "../src/envoy-native-forms";
 import { JSON_SEQUENCE_MAX } from "../src/envoy-native-frames";
-import { blockComment, goRegexp, goWordList } from "./gen-go-words";
+import { blockComment, goWordList } from "./gen-go-words";
 
 export type Root = "exported" | "hidden";
 
@@ -20,7 +18,12 @@ export function renderGoForms(
 ): string {
   for (const [name, fields] of Object.entries(forms))
     for (const field of fields)
-      if ((field.kind === "list" || field.openWords !== undefined) && roots[name] === undefined)
+      if (
+        (field.kind === "list" ||
+          field.openWords !== undefined ||
+          field.readOptional !== undefined) &&
+        roots[name] === undefined
+      )
         fail(`${name}.${field.name} stands outside a root form, whose Encode checks it`);
   const types = Object.keys(forms).map((name) => {
     const root = roots[name];
@@ -42,12 +45,7 @@ export function goWords(forms: Forms): string {
       const prefix = field.wordPrefix ?? fail(`${name}.${field.name} names no wordPrefix`);
       words.set(
         prefix,
-        [
-          goWordList(prefix, wordList(prefix), "word", `${name}'s ${field.name}`, field.words),
-          field.openWords === undefined
-            ? ""
-            : `\nvar ${wordPattern(prefix)} = ${goRegexp(OPEN_WORD_PATTERN)}`,
-        ].join("")
+        goWordList(prefix, wordList(prefix), "word", `${name}'s ${field.name}`, field.words)
       );
     }
   }
@@ -73,10 +71,6 @@ function fail(message: string): never {
 
 function wordList(prefix: string): string {
   return `${prefix[0]?.toLowerCase()}${prefix.slice(1)}Words`;
-}
-
-function wordPattern(prefix: string): string {
-  return `${prefix[0]?.toLowerCase()}${prefix.slice(1)}WordPattern`;
 }
 
 function fieldsOf(forms: Forms, name: string): readonly FormField[] {
@@ -214,7 +208,7 @@ function readExpression(field: FormField): string {
       const prefix = field.wordPrefix ?? fail(`${field.name} names no wordPrefix`);
       return field.openWords === undefined
         ? `r.word(${k}, ${wordList(prefix)})`
-        : `r.matching(${k}, ${wordPattern(prefix)}.MatchString, "a word of 1 to ${OPEN_WORD_MAX_BYTES} of [a-z0-9_-]")`;
+        : `r.sessionWord(${k})`;
     }
     case "true":
       return `r.boolean(${k})`;
@@ -239,6 +233,7 @@ function readStatement(forms: Forms, standing: Standing): string {
   const { field } = standing;
   const k = JSON.stringify(field.name);
   const value = `v.${field.go}`;
+  if (field.readOptional !== undefined) return `${value} = readKnown(r, ${k}, read${field.kind})`;
   const checks: string[] = [];
   if (field.kind === "true")
     checks.push(`if !${value} { r.fail("%s must be true when present", ${k}) }`);
@@ -301,6 +296,7 @@ export function writeCondition(forms: Forms, name: string, field: FormField): st
     standingsOf(forms, name).find((s) => s.field === field) ??
     fail(`${field.name} is no field of ${name}`);
   if (standing.always) return "true";
+  if (field.readOptional !== undefined) return nonZero(forms, field);
   const { required } = conditions(forms, standing, "write");
   if (required === "false") return nonZero(forms, field);
   return `${required.includes("&&") ? `(${required})` : required} || ${nonZero(forms, field)}`;
@@ -374,10 +370,25 @@ function listGuards(forms: Forms, name: string): string {
     .join("");
 }
 
+function knownChecks(forms: Forms, name: string): string {
+  return fieldsOf(forms, name)
+    .filter((field) => field.readOptional !== undefined)
+    .map(
+      (field) =>
+        `if err == nil && back.${field.go} == nil { err = fmt.Errorf("native: ${name}: %s is missing or malformed", ${JSON.stringify(field.name)}) }\n`
+    )
+    .join("");
+}
+
 function rootFunctions(forms: Forms, name: string, root: Root): string {
   const exported = root === "exported";
   const decode = `${exported ? "D" : "d"}ecode${name}`;
   const encode = exported ? "Encode" : "encode";
+  const known = knownChecks(forms, name);
+  const back =
+    known === ""
+      ? decode
+      : `func(raw []byte) (${name}, error) {\nback, err := ${decode}(raw)\n${known}return back, err\n}`;
   return `${exported ? `// ${decode} reads a stored ${name} and refuses what its form does not hold.\n` : ""}func ${decode}(raw []byte) (${name}, error) {
 r := readRecord(${JSON.stringify(name)}, raw, ${name}MaxBytes)
 r.refuseRepeatedMember(raw)
@@ -385,8 +396,8 @@ v := read${name}(r)
 return *v, r.failed()
 }
 
-${exported ? `// Encode writes v in the one text that ${decode} reads back to it, and refuses what it refuses.\n` : ""}func (v ${name}) ${encode}() ([]byte, error) {
-${listGuards(forms, name)}${wordGuards(forms, name)}return checked(write${name}(&v), ${decode})
+${exported ? `// Encode writes v in the one text that ${decode} reads back to it, and refuses what it refuses${known === "" ? "" : " or\n// reads as not known"}.\n` : ""}func (v ${name}) ${encode}() ([]byte, error) {
+${listGuards(forms, name)}${wordGuards(forms, name)}return checked(write${name}(&v), ${back})
 }
 `;
 }

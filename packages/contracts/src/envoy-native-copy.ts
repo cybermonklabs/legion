@@ -5,11 +5,11 @@ import {
   type Forms,
   type FormValue,
   formMaxBytes,
-  OPEN_WORD_MAX_BYTES,
   plainTextMaxBytes,
   readFormObject,
 } from "./envoy-native-forms";
 import { NATS_MSG_ID_HEADER, NATS_TTL_HEADER, type NativeHeaders } from "./envoy-native-frames";
+import { SESSION_WORD_MAX_BYTES } from "./envoy-native-session-call";
 
 export const COPY_TEXT_MAX_BYTES = 1_000_000;
 export const COPY_MENTION_KEYS_MAX_BYTES = 16_384;
@@ -239,7 +239,7 @@ export const COPY_WIRE_FORMS = {
       words: FANOUT_GAP_REASONS,
       openWords: "calls v77",
       wordPrefix: "FanoutGap",
-      doc: `Why mail may be missing: one of fan-out's words when it writes, and any word of 1 to ${OPEN_WORD_MAX_BYTES} of [a-z0-9_-] when it is read, so a reader of an older release takes a newer word (calls v77).`,
+      doc: `Why mail may be missing: one of fan-out's words when it writes, and any word of 1 to ${SESSION_WORD_MAX_BYTES} of [a-z0-9_-] when it is read, so a reader of an older release takes a newer word (calls v77).`,
     },
     {
       name: "last_lost_log_seq",

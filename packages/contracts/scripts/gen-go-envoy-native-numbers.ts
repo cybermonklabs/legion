@@ -9,6 +9,7 @@ interface NumberCase {
   readonly go: readonly string[];
   readonly kind: string;
   readonly zero: boolean;
+  readonly read_optional?: true;
   readonly most: string;
   readonly past: string;
 }
@@ -17,7 +18,8 @@ function numberCase(
   form: string,
   field: FormField,
   path: readonly string[],
-  go: readonly string[]
+  go: readonly string[],
+  readOptional: boolean
 ): NumberCase[] {
   const range = numberRange(field);
   if (range === undefined) return [];
@@ -30,6 +32,7 @@ function numberCase(
       go: [...go, field.go, ...item],
       kind: field.kind,
       zero: range.least === 0n,
+      ...(readOptional ? { read_optional: true } : {}),
       most: String(range.most),
       past: String(range.most + 1n),
     },
@@ -41,19 +44,21 @@ function casesOf(
   root: string,
   name: string,
   path: readonly string[],
-  go: readonly string[]
+  go: readonly string[],
+  readOptional = false
 ): NumberCase[] {
   const fields = forms[name];
   if (fields === undefined) throw new Error(`${name} is no form of its table`);
   return fields.flatMap((field) => {
-    if (!(field.kind in forms)) return numberCase(root, field, path, go);
+    if (!(field.kind in forms)) return numberCase(root, field, path, go, readOptional);
     const index = field.exactly === undefined ? [] : ["0"];
     return casesOf(
       forms,
       root,
       field.kind,
       [...path, field.name, ...index],
-      [...go, field.go, ...index]
+      [...go, field.go, ...index],
+      readOptional || field.readOptional !== undefined
     );
   });
 }

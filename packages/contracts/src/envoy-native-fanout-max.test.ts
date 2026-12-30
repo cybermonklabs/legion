@@ -8,6 +8,7 @@ import {
   STREAM_ID_MAX_BYTES,
 } from "./envoy-native-frames";
 import { FANOUT_BUCKET } from "./envoy-native-marks";
+import { SESSION_WORD_MAX_BYTES } from "./envoy-native-session-call";
 import {
   ENVOY_NATIVE_SESSION_ID_MAX_BYTES,
   ENVOY_SESSION_LIST_MAX_BYTES,
@@ -131,7 +132,7 @@ for (const [name, text, max] of [
         last_lost_log_seq: seq,
         since: Number.MAX_SAFE_INTEGER,
       }),
-    c.FANOUT_GAP_MAX_BYTES - (64 - "chain_not_readable".length),
+    c.FANOUT_GAP_MAX_BYTES - (SESSION_WORD_MAX_BYTES - "chain_not_readable".length),
   ],
   [
     "copy body",
@@ -164,15 +165,6 @@ test("the largest signs of both forms read back unchanged", () => {
     { ...sign, write_id: id },
   ] as const)
     expect(f.decodeFanoutSign(f.encodeFanoutSign(value))).toEqual(value);
-});
-
-test("the largest gap entry holds a reason of 64 characters, and one of 65 is refused", () => {
-  const gap = (reason: string) =>
-    `{"reason":"${reason}","last_lost_log_seq":"${seq}","since":${Number.MAX_SAFE_INTEGER}}`;
-  const largest = gap("z".repeat(64));
-  expect(bytes(largest)).toBe(c.FANOUT_GAP_MAX_BYTES);
-  expect(c.decodeFanoutGap(largest).reason).toBe("z".repeat(64));
-  expect(() => c.decodeFanoutGap(gap("z".repeat(65)))).toThrow();
 });
 
 test("one more byte of a bounded field passes no bound", () => {

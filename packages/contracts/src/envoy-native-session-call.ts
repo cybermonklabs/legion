@@ -1,6 +1,10 @@
 import { JSON_SEQUENCE_MAX } from "./envoy-native-frames";
+import {
+  HEARTBEAT_REFUSAL_CODE_MAX_BYTES,
+  HEARTBEAT_REFUSAL_CODE_PATTERN,
+  requestId,
+} from "./envoy-native-heartbeat";
 import { oneForm, RecordReader } from "./envoy-native-record-reader";
-import { HEARTBEAT_REFUSAL_CODE_PATTERN, requestId } from "./envoy-native-heartbeat";
 import { compareBytes, number, objectText, quoted, textBytes } from "./envoy-native-text";
 
 export const SESSION_CALL_REFUSALS = [
@@ -14,7 +18,9 @@ export const SESSION_STORE_ID_MAX_BYTES = 97;
 export const SESSION_STORE_ID_PATTERN = new RegExp(
   `^[A-Za-z0-9._-]{1,${SESSION_STORE_ID_MAX_BYTES}}$`
 );
-/** A refusal's code and a copy's kind, also those of a later release. */
+/** The most bytes of a word that `SESSION_WORD_PATTERN` takes. */
+export const SESSION_WORD_MAX_BYTES = HEARTBEAT_REFUSAL_CODE_MAX_BYTES;
+/** A refusal's code, a copy's kind and a gap's reason, also those of a later release. */
 export const SESSION_WORD_PATTERN = HEARTBEAT_REFUSAL_CODE_PATTERN;
 
 /**
@@ -34,7 +40,7 @@ export type SessionCallAnswer<Result> =
   | { readonly request_id: string; readonly refusal: SessionCallRefusal };
 
 const STORE_ID = `1 to ${SESSION_STORE_ID_MAX_BYTES} letters, digits, dots, hyphens and underscores`;
-const WORD = "one lowercase word of at most 64 bytes";
+const WORD = `one lowercase word of at most ${SESSION_WORD_MAX_BYTES} bytes`;
 
 export const list = (texts: readonly string[]): string => `[${texts.join(",")}]`;
 

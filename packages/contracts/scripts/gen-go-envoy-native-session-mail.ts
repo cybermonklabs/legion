@@ -15,6 +15,7 @@ import {
   SESSION_REFUSE_STATUSES,
   SESSION_STORE_ID_MAX_BYTES,
   SESSION_STORE_ID_PATTERN,
+  SESSION_WORD_MAX_BYTES,
   SESSION_WORD_PATTERN,
 } from "../src/envoy-native-session-mail";
 import { AGENT_INPUT_REFUSED } from "../src/envoy-native-subjects";
@@ -61,6 +62,7 @@ const OTHERS = [
   "SESSION_REFUSE_NEWER_FORMAT",
   "SESSION_STORE_ID_MAX_BYTES",
   "SESSION_STORE_ID_PATTERN",
+  "SESSION_WORD_MAX_BYTES",
   "SESSION_WORD_PATTERN",
 ];
 
@@ -123,14 +125,16 @@ ${goNamedValues("SessionMailGapKind", SESSION_MAIL_GAP_KINDS)}
 )
 
 // The most copies, gaps, copies given again and mailboxes of one page, and the most bytes of a mailbox_id or
-// a log_id. Generated from SESSION_MAIL_PAGE_MAX_COPIES, SESSION_MAIL_PAGE_MAX_GAPS,
-// SESSION_MAIL_PAGE_MAX_GIVEN_AGAIN, SESSION_MAIL_PAGE_MAX_MAILBOXES and SESSION_STORE_ID_MAX_BYTES.
+// a log_id and of a word of a session's calls. Generated from SESSION_MAIL_PAGE_MAX_COPIES,
+// SESSION_MAIL_PAGE_MAX_GAPS, SESSION_MAIL_PAGE_MAX_GIVEN_AGAIN, SESSION_MAIL_PAGE_MAX_MAILBOXES,
+// SESSION_STORE_ID_MAX_BYTES and SESSION_WORD_MAX_BYTES.
 const (
 	SessionMailPageMaxCopies = ${SESSION_MAIL_PAGE_MAX_COPIES}
 	SessionMailPageMaxGaps = ${SESSION_MAIL_PAGE_MAX_GAPS}
 	SessionMailPageMaxGivenAgain = ${SESSION_MAIL_PAGE_MAX_GIVEN_AGAIN}
 	SessionMailPageMaxMailboxes = ${SESSION_MAIL_PAGE_MAX_MAILBOXES}
 	SessionStoreIDMaxBytes = ${SESSION_STORE_ID_MAX_BYTES}
+	SessionWordMaxBytes = ${SESSION_WORD_MAX_BYTES}
 )
 
 var (

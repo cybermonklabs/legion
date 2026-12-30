@@ -1,3 +1,4 @@
+load("//bazel:controls.bzl", "control_inventory_test", "control_run_inventory_test", "go_control_run_test")  # keep
 load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 
 # gazelle:build_tags natslive
@@ -137,6 +138,52 @@ go_tagged_test(
     of = "native_test",
     deadline = 60,
     tag = "natslive",
+)
+
+# keep
+_CONTROLS = [(
+    "control_" + fault.replace("-", "_"),
+    fault,
+    filter,
+    message,
+) for fault, filter, message in [
+    ("began-strict-reader", "TestFanoutFormVectors/a_place_whose_began_is_not_known", "(native: FanoutPlace: missing field began), want"),
+    ("reader-refuses-unknown", "TestFanoutFormVectors/a_gap_reason_that_fan-out_does_not_list", "(native: FanoutGap: reason \"future\" is none of"),
+]]
+
+# keep
+[go_control_run_test(
+    name = name,
+    size = "small",
+    timeout = "short",
+    deadline = 60,
+    filter = filter,
+    library = ":native",
+    message = message,
+    patch = "faults/" + fault + ".patch",
+    services = [],
+    target_compatible_with = ["@platforms//os:linux"],
+    test = ":native_natslive_test",
+) for name, fault, filter, message in _CONTROLS]
+
+# keep
+control_inventory_test(
+    name = "control_inventory_test",
+    size = "small",
+    timeout = "short",
+    controls = [":" + control[0] for control in _CONTROLS],
+    patches = glob(["faults/*.patch"]),
+    roots = ["packages/envoy/listenerwire/native/faults/"],
+)
+
+# keep
+control_run_inventory_test(
+    name = "control_run_inventory_test",
+    size = "small",
+    timeout = "short",
+    patches = glob(["faults/*.patch"]),
+    roots = ["packages/envoy/listenerwire/native/faults/"],
+    runs = [":" + control[0] for control in _CONTROLS],
 )
 
 # keep

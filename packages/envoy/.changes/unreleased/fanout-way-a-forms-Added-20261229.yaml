@@ -14,7 +14,8 @@ body: |-
   stored value that names a member twice is refused. A gap entry is written with one of fan-out's
   own words, `row_lost` among them, and read with any word of 1 to 64 of `[a-z0-9_-]`; a lost log or
   a lost bucket gets no gap from fan-out. A place names where its slice began under the bucket
-  (`began`).
+  (`began`): a write without it is refused, and a read of a place whose `began` is absent or
+  malformed gives the rest of the place and no `began`.
   `SessionListPrefix` and `SessionListMaxBytes` replace `bus.ListTopicPrefix`. Session slices use
   the topology package's FNV-1a assignment (`FanoutSliceOf`) of `native.FanoutSlices`.
 time: 2026-12-29T08:30:00Z

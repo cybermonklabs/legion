@@ -442,9 +442,11 @@ type FanoutPlace struct {
 	LogSeq uint64
 	// That message's server stored time, in nanoseconds since 1970.
 	LogAt int64
-	// Where the slice began under this bucket: its first place there, which the writer sets once and
-	// never changes (calls v81).
-	Began FanoutBegan
+	// Where the slice began under this bucket. The writer sets it at the slice's first place there,
+	// and changes it only where an owner could not read it, and then to number 0. A reader that finds
+	// it absent or malformed reads the place without it, as not known, and a write without it is
+	// refused (calls v81).
+	Began *FanoutBegan
 	// The mailbox identity of mailbox_seq.
 	MailboxID string
 	// The mailbox number through which the rows' copy numbers are right.
@@ -463,7 +465,7 @@ type FanoutPlace struct {
 }
 
 func readFanoutPlace(r *recordReader) *FanoutPlace {
-	r.keys([]string{"log_id", "log_seq", "began", "mailbox_id", "mailbox_seq", "named_seq", "empty_at"}, "log_at", "named_log_id", "named_at", "stopped")
+	r.keys([]string{"log_id", "log_seq", "mailbox_id", "mailbox_seq", "named_seq", "empty_at"}, "log_at", "began", "named_log_id", "named_at", "stopped")
 	v := new(FanoutPlace)
 	v.LogID = r.matching("log_id", ValidStoreIdentity, "a store identity")
 	v.LogSeq = r.uintText("log_seq", 0, JSONSequenceMax)
@@ -476,7 +478,7 @@ func readFanoutPlace(r *recordReader) *FanoutPlace {
 		}
 		v.LogAt = r.timeText("log_at", 1)
 	}
-	v.Began = *readFanoutBegan(r.object("began", r.fields["began"]))
+	v.Began = readKnown(r, "began", readFanoutBegan)
 	v.MailboxID = r.matching("mailbox_id", ValidStoreIdentity, "a store identity")
 	v.MailboxSeq = r.uintText("mailbox_seq", 0, JSONSequenceMax)
 	v.NamedSeq = r.uintText("named_seq", 0, JSONSequenceMax)
@@ -512,7 +514,9 @@ func writeFanoutPlace(v *FanoutPlace) []byte {
 	if v.LogSeq > 0 || v.LogAt != 0 {
 		o.text("log_at", strconv.FormatInt(v.LogAt, 10))
 	}
-	o.raw("began", writeFanoutBegan(&v.Began))
+	if v.Began != nil {
+		o.raw("began", writeFanoutBegan(v.Began))
+	}
 	o.text("mailbox_id", v.MailboxID)
 	o.text("mailbox_seq", strconv.FormatUint(v.MailboxSeq, 10))
 	o.text("named_seq", strconv.FormatUint(v.NamedSeq, 10))
@@ -537,9 +541,16 @@ func DecodeFanoutPlace(raw []byte) (FanoutPlace, error) {
 	return *v, r.failed()
 }
 
-// Encode writes v in the one text that DecodeFanoutPlace reads back to it, and refuses what it refuses.
+// Encode writes v in the one text that DecodeFanoutPlace reads back to it, and refuses what it refuses or
+// reads as not known.
 func (v FanoutPlace) Encode() ([]byte, error) {
-	return checked(writeFanoutPlace(&v), DecodeFanoutPlace)
+	return checked(writeFanoutPlace(&v), func(raw []byte) (FanoutPlace, error) {
+		back, err := DecodeFanoutPlace(raw)
+		if err == nil && back.Began == nil {
+			err = fmt.Errorf("native: FanoutPlace: %s is missing or malformed", "began")
+		}
+		return back, err
+	})
 }
 
 // FanoutOwner is the value of owner.<slice>: the process that owns the slice.

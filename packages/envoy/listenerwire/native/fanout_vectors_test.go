@@ -42,6 +42,10 @@ type fanoutVectors struct {
 		Refused []fanoutKeyVector `json:"refused"`
 	} `json:"keys"`
 	UnlistedGapReasons []string `json:"unlisted_gap_reasons"`
+	UnknownBegan       struct {
+		Place string   `json:"place"`
+		Read  []string `json:"read"`
+	} `json:"unknown_began"`
 }
 
 type fanoutHeaderValue struct {
@@ -116,29 +120,31 @@ func TestFanoutFormVectors(t *testing.T) {
 		t.Fatalf("the shared vectors hold %d forms, the test reads %d", len(vectors.Forms), len(codecs))
 	}
 	for name, codec := range codecs {
-		rows, ok := vectors.Forms[name]
-		if !ok || len(rows.Valid) == 0 || len(rows.Refused) == 0 {
-			t.Fatalf("missing %s vectors", name)
-		}
-		for _, raw := range rows.Valid {
-			if got, err := codec.codec([]byte(raw)); err != nil || string(got) != raw {
-				t.Errorf("%s: got %s (%v), want %s", name, got, err, raw)
+		t.Run(name, func(t *testing.T) {
+			rows, ok := vectors.Forms[name]
+			if !ok || len(rows.Valid) == 0 || len(rows.Refused) == 0 {
+				t.Fatalf("missing %s vectors", name)
 			}
-		}
-		for _, raw := range rows.Refused {
-			if err := codec.decode([]byte(raw)); err == nil {
-				t.Errorf("%s: read %s", name, raw)
+			for _, raw := range rows.Valid {
+				if got, err := codec.codec([]byte(raw)); err != nil || string(got) != raw {
+					t.Errorf("%s: got %s (%v), want %s", name, got, err, raw)
+				}
 			}
-		}
+			for _, raw := range rows.Refused {
+				if err := codec.decode([]byte(raw)); err == nil {
+					t.Errorf("%s: read %s", name, raw)
+				}
+			}
+		})
 	}
+	t.Run("a gap reason that fan-out does not list", func(t *testing.T) { readsUnlistedGapReasons(t, vectors) })
+	t.Run("a place whose began is not known", func(t *testing.T) { readsPlacesWithoutBegan(t, vectors) })
 }
 
-func TestFanoutGapReadsAReasonThatFanoutDoesNotListAndWritesNone(t *testing.T) {
-	vectors := readFanoutVectors(t)
-	if len(vectors.UnlistedGapReasons) == 0 {
-		t.Fatal("missing unlisted gap reasons")
-	}
+func readsUnlistedGapReasons(t *testing.T, vectors fanoutVectors) {
+	longest := 0
 	for _, raw := range vectors.UnlistedGapReasons {
+		longest = max(longest, len(raw))
 		var stored struct {
 			Reason string `json:"reason"`
 		}
@@ -151,6 +157,27 @@ func TestFanoutGapReadsAReasonThatFanoutDoesNotListAndWritesNone(t *testing.T) {
 			continue
 		}
 		if out, err := gap.Encode(); err == nil {
+			t.Errorf("%s: wrote %s", raw, out)
+		}
+	}
+	if longest != native.FanoutGapMaxBytes {
+		t.Errorf("the longest gap entry holds %d bytes, want %d", longest, native.FanoutGapMaxBytes)
+	}
+}
+
+func readsPlacesWithoutBegan(t *testing.T, vectors fanoutVectors) {
+	want, err := native.DecodeFanoutPlace([]byte(vectors.UnknownBegan.Place))
+	if err != nil || want.Began == nil || len(vectors.UnknownBegan.Read) == 0 {
+		t.Fatalf("missing unknown began vectors: %+v (%v)", want, err)
+	}
+	want.Began = nil
+	for _, raw := range vectors.UnknownBegan.Read {
+		got, err := native.DecodeFanoutPlace([]byte(raw))
+		if err != nil || got != want {
+			t.Errorf("%s: read %+v (%v), want %+v", raw, got, err, want)
+			continue
+		}
+		if out, err := got.Encode(); err == nil {
 			t.Errorf("%s: wrote %s", raw, out)
 		}
 	}
@@ -240,14 +267,15 @@ func TestFanoutCopyHeaderEncodeRefusesTheSharedValues(t *testing.T) {
 }
 
 type fanoutNumber struct {
-	Form   string   `json:"form"`
-	Header string   `json:"header"`
-	Path   []string `json:"path"`
-	Go     []string `json:"go"`
-	Kind   string   `json:"kind"`
-	Zero   bool     `json:"zero"`
-	Most   string   `json:"most"`
-	Past   string   `json:"past"`
+	Form         string   `json:"form"`
+	Header       string   `json:"header"`
+	Path         []string `json:"path"`
+	Go           []string `json:"go"`
+	Kind         string   `json:"kind"`
+	Zero         bool     `json:"zero"`
+	Most         string   `json:"most"`
+	Past         string   `json:"past"`
+	ReadOptional bool     `json:"read_optional"`
 }
 
 type numberWalk struct {
@@ -352,7 +380,10 @@ func goNumber(value any, path []string) (root, target reflect.Value) {
 	root.Set(reflect.ValueOf(value))
 	target = root
 	for _, step := range path {
-		for target.Kind() == reflect.Pointer {
+		if target.Kind() == reflect.Pointer {
+			if target.IsNil() {
+				return root, reflect.Value{}
+			}
 			target = target.Elem()
 		}
 		if target.Kind() == reflect.Struct {
@@ -519,8 +550,8 @@ func TestFanoutNumberFields(t *testing.T) {
 					t.Errorf("%s: read %v (%v), written as %v (%v)", text, target, err, out, writeErr)
 				}
 			}
-			if _, err := decode(base, c.Past); err == nil {
-				t.Errorf("read %s with no error", c.Past)
+			if target, err := decode(base, c.Past); target.IsValid() || (err == nil) != c.ReadOptional {
+				t.Errorf("read %s as %v (%v)", c.Past, target, err)
 			}
 			if out, representable, err := encode(base, c.Past); representable && err == nil {
 				t.Errorf("wrote %s as %v with no error", c.Past, out)
@@ -645,13 +676,13 @@ func TestFanoutMaximumValues(t *testing.T) {
 		encode func() ([]byte, error)
 	}{
 		{"row", native.FanoutRowMaxBytes, native.FanoutRow{Copy: seq, StoredAt: ns, MailboxID: store, MessageID: digest, LogID: store, LogSeq: seq, LogTime: ns, Change: u, FromChange: seq, List: entry, PreviousList: entry, RemovalSeq: seq, Steps: steps, SubagentBeforeList: &native.FanoutSubagentBeforeList{LogSeq: seq, StoredAt: ns}, ReadyOwed: &native.FanoutListID{LogSeq: seq, WriteID: id}}.Encode},
-		{"place", native.FanoutPlaceMaxBytes, native.FanoutPlace{LogID: store, LogSeq: seq, LogAt: ns, Began: native.FanoutBegan{LogID: store, LogSeq: seq}, MailboxID: store, MailboxSeq: seq, NamedSeq: seq, NamedLogID: store, NamedAt: ns, EmptyAt: ns, Stopped: &native.FanoutStop{Cause: native.FanoutStopMailboxesFull, Since: ns}}.Encode},
+		{"place", native.FanoutPlaceMaxBytes, native.FanoutPlace{LogID: store, LogSeq: seq, LogAt: ns, Began: &native.FanoutBegan{LogID: store, LogSeq: seq}, MailboxID: store, MailboxSeq: seq, NamedSeq: seq, NamedLogID: store, NamedAt: ns, EmptyAt: ns, Stopped: &native.FanoutStop{Cause: native.FanoutStopMailboxesFull, Since: ns}}.Encode},
 		{"owner", native.FanoutOwnerMaxBytes, native.FanoutOwner{Process: strings.Repeat("\"", native.FanoutProcessMaxBytes)}.Encode},
 		{"behind", native.FanoutBehindMaxBytes, native.FanoutBehind{LogID: store, LogSeq: seq, List: json.RawMessage(`{"a":"` + strings.Repeat("l", native.SessionListMaxBytes-8) + `"}`), ListLogSeq: seq, ListLogID: store, ListWriteID: id, ListCountFrom: seq, Change: u, Reason: native.FanoutBehindRightsNotReadable, NewSession: &native.FanoutNewSession{Counts: counts, LogFirst: seq}}.Encode},
 		{"copy or log sign", native.FanoutSignMaxBytes, logSign.Encode},
 		{"row-entry sign", native.FanoutSignMaxBytes - shorter, entrySign.Encode},
 		{"loss", native.FanoutLossMaxBytes, native.FanoutLoss{Value: id, Before: id, Through: seq, At: seq, StreamID: strings.Repeat("s", native.StreamIDMaxBytes)}.Encode},
-		{"listed gap", native.FanoutGapMaxBytes - (64 - len(native.FanoutGapChainNotReadable)), native.FanoutGap{Reason: native.FanoutGapChainNotReadable, LastLostLogSeq: seq, Since: native.JSONSequenceMax}.Encode},
+		{"listed gap", native.FanoutGapMaxBytes - (native.SessionWordMaxBytes - len(native.FanoutGapChainNotReadable)), native.FanoutGap{Reason: native.FanoutGapChainNotReadable, LastLostLogSeq: seq, Since: native.JSONSequenceMax}.Encode},
 		{"copy body", native.CopyBodyMaxBytes, func() ([]byte, error) { return body.Encode(native.CopyKindMessage) }},
 		{"removal body", native.RemovalBodyMaxBytes, native.RemovalBody{FirstAt: native.JSONSequenceMax, OriginProject: "A123456789"}.Encode},
 	} {
@@ -664,17 +695,6 @@ func TestFanoutMaximumValues(t *testing.T) {
 		if got, decodeErr := native.DecodeFanoutSign(raw); err != nil || decodeErr != nil || got != sign {
 			t.Errorf("sign %+v read back as %+v (%v, %v)", sign, got, err, decodeErr)
 		}
-	}
-	gapWith := func(reason string) []byte {
-		return []byte(`{"reason":"` + reason + `","last_lost_log_seq":"` + strconv.FormatUint(seq, 10) + `","since":` + strconv.FormatUint(native.JSONSequenceMax, 10) + `}`)
-	}
-	if raw := gapWith(strings.Repeat("z", 64)); len(raw) != native.FanoutGapMaxBytes {
-		t.Errorf("gap with a 64-character reason: size %d, want %d", len(raw), native.FanoutGapMaxBytes)
-	} else if got, err := native.DecodeFanoutGap(raw); err != nil || got.Reason != strings.Repeat("z", 64) {
-		t.Errorf("gap with a 64-character reason read as %+v (%v)", got, err)
-	}
-	if got, err := native.DecodeFanoutGap(gapWith(strings.Repeat("z", 65))); err == nil {
-		t.Errorf("gap with a 65-character reason read as %+v", got)
 	}
 	largest := native.CopyHeader{MailboxID: store, MailboxBefore: seq, LogSeq: seq, LogID: store, ListSeq: seq, MessageID: digest, Kind: native.CopyKindProjectRemoved, LogTime: ns, Change: u}
 	gap := native.CopyHeader{MailboxID: store, MailboxBefore: seq, LogID: store, MessageID: digest, Kind: native.CopyKindGap, Change: u}
@@ -733,9 +753,10 @@ func TestFanoutEncodeRefusesWhatTheFormDoesNotHold(t *testing.T) {
 		"steps before the first copy":       native.FanoutRow{LogID: store, Steps: []uint64{1}}.Encode,
 		"a gap flag before the first copy":  native.FanoutRow{LogID: store, Gap: true}.Encode,
 		"a source time in a gap row":        native.FanoutRow{Copy: 1, Gap: true, StoredAt: 1, MailboxID: store, MessageID: digest, LogID: store, LogSeq: 1, LogTime: 1}.Encode,
-		"a log time with no log message":    native.FanoutPlace{LogID: store, LogAt: 1, Began: native.FanoutBegan{LogID: store}, MailboxID: store}.Encode,
-		"a sign with a digest and a writer": native.FanoutSign{Store: store, Bucket: store, Seq: 1, PublicationDigest: digest, WriteID: id}.Encode,
-		"a sign with neither":               native.FanoutSign{Store: store, Bucket: store, Seq: 1}.Encode,
+		"a log time with no log message":    native.FanoutPlace{LogID: store, LogAt: 1, Began: &native.FanoutBegan{LogID: store}, MailboxID: store}.Encode,
+		"a place with a malformed began":    native.FanoutPlace{LogID: store, Began: &native.FanoutBegan{LogID: "bad id"}, MailboxID: store}.Encode,
+		"a sign with a digest and a writer": native.FanoutSign{Store: store, Bucket: store, Seq: 1, StoredAt: 1, PublicationDigest: digest, WriteID: id}.Encode,
+		"a sign with neither":               native.FanoutSign{Store: store, Bucket: store, Seq: 1, StoredAt: 1}.Encode,
 		"a removal as a message body": func() ([]byte, error) {
 			return native.CopyBody{FirstAt: 1, OriginProject: "ACME"}.Encode(native.CopyKindProjectRemoved)
 		},

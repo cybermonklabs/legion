@@ -13,6 +13,7 @@ import {
   STREAM_ID_MAX_BYTES,
 } from "./envoy-native-frames";
 import { RecordReader, readBody } from "./envoy-native-record-reader";
+import { isWord, SESSION_WORD_MAX_BYTES, word } from "./envoy-native-session-call";
 import { isNativeSessionId } from "./envoy-native-subjects";
 import {
   DIGEST_HEX_LENGTH,
@@ -61,6 +62,7 @@ export interface FormField<Name extends string = string> {
   readonly uint64?: string;
   readonly words?: readonly string[];
   readonly openWords?: string;
+  readonly readOptional?: string;
   readonly wordPrefix?: string;
   readonly max?: number;
   readonly exactly?: number;
@@ -98,6 +100,7 @@ type MayBeAbsent<F> = F extends
   | { readonly when: string }
   | { readonly unless: string }
   | { readonly absentWith: readonly unknown[] }
+  | { readonly readOptional: string }
   ? true
   : false;
 type FieldOf<T, N extends keyof T> = T[N] extends readonly (infer F)[] ? F : never;
@@ -117,14 +120,6 @@ export type FormValue<T extends Table<T>, N extends keyof T> = {
 
 const SEQ_MAX = BigInt(JSON_SEQUENCE_MAX);
 
-/** @internal The most characters of a word that a reader takes although its table does not list
- *  it. A word field's `openWords` cites the line that lets its reader take such a word, which
- *  its writer still refuses. */
-export const OPEN_WORD_MAX_BYTES = 64;
-
-/** @internal Such a word: 1 to `OPEN_WORD_MAX_BYTES` of `[a-z0-9_-]`. */
-export const OPEN_WORD_PATTERN = new RegExp(`^[a-z0-9_-]{1,${OPEN_WORD_MAX_BYTES}}$`);
-
 /** @internal The least and the most that a number field holds. */
 export interface NumberRange {
   readonly least: bigint;
@@ -132,10 +127,9 @@ export interface NumberRange {
 }
 
 /** @internal The range of a number field, which TypeScript's engine and the Go generator both
- *  read: 1 to 2^53 − 1 for `uint` and the items of `uints`, 1 to the int64 bound for `time`, and 0
- *  to 2^53 − 1 for `ms`. A field's `zero` cites the part of the contract that lets it hold 0, and
- *  its `uint64` the line that lets a `uint` hold any uint64. Undefined for a field of no number
- *  kind. */
+ *  read: 1 to 2^53 − 1 for `uint`, `ms` and the items of `uints`, and 1 to the int64 bound for
+ *  `time`. A field's `zero` cites the part of the contract that lets it hold 0, and its `uint64`
+ *  the line that lets a `uint` hold any uint64. Undefined for a field of no number kind. */
 export function numberRange(field: FormField): NumberRange | undefined {
   const least = field.zero === undefined ? 1n : 0n;
   switch (field.kind) {
@@ -145,7 +139,7 @@ export function numberRange(field: FormField): NumberRange | undefined {
     case "time":
       return { least, most: INT64_MAX };
     case "ms":
-      return { least: 0n, most: SEQ_MAX };
+      return { least, most: SEQ_MAX };
     default:
       return undefined;
   }
@@ -178,7 +172,8 @@ export function standsAlways(field: FormField): boolean {
     !field.optional &&
     field.when === undefined &&
     field.unless === undefined &&
-    field.absentWith === undefined
+    field.absentWith === undefined &&
+    field.readOptional === undefined
   );
 }
 
@@ -187,8 +182,8 @@ function takesZero(forms: Forms, field: FormField): boolean {
   switch (field.kind) {
     case "uint":
     case "time":
-      return field.zero !== undefined;
     case "ms":
+      return field.zero !== undefined;
     case "uints":
     case "mentions":
     case "prior_id":
@@ -205,8 +200,9 @@ const STANDINGS = new WeakMap<Forms, Map<string, readonly Standing[]>>();
 /** @internal How each field of form `name` stands. It throws for a table that the two readings
  *  would split: a field that may stand without having to must take no zero value, a field that
  *  `unless` or `optionalWith` names must be one that may be absent and takes no zero value, a
- *  field that `zeroUnless` names must always stand, `when` must name a `uint`, and `zero` and
- *  `uint64` must stand on a number kind that has them. */
+ *  field that `zeroUnless` names must always stand, `when` must name a `uint`, `zero` and `uint64`
+ *  must stand on a number kind that has them, and `readOptional` on one nested form that has no
+ *  other reason to be absent. */
 export function standingsOf(forms: Forms, name: string): readonly Standing[] {
   let byName = STANDINGS.get(forms);
   if (byName === undefined) {
@@ -239,18 +235,22 @@ function readStandings(forms: Forms, name: string): readonly Standing[] {
     return named;
   };
   return fields.map((field) => {
-    if (field.zero !== undefined && (numberRange(field) === undefined || field.kind === "ms"))
+    if (field.zero !== undefined && numberRange(field) === undefined)
       refuse(field, "allows 0 on a kind that has no lower bound to lift");
     if (field.uint64 !== undefined && field.kind !== "uint" && field.kind !== "uints")
       refuse(field, "takes any uint64 on a kind that holds no uint64");
     const gate = field.when === undefined ? undefined : earlier(field, field.when);
     if (gate !== undefined && gate.kind !== "uint")
       refuse(field, `stands by ${gate.name}, which is no uint`);
-    if (
-      field.openWords !== undefined &&
-      (field.kind !== "word" || !wordsOf(field).every((word) => OPEN_WORD_PATTERN.test(word)))
-    )
+    if (field.openWords !== undefined && (field.kind !== "word" || !wordsOf(field).every(isWord)))
       refuse(field, "reads open words but is no word field whose words are open words");
+    if (
+      field.readOptional !== undefined &&
+      (!(field.kind in forms) ||
+        field.exactly !== undefined ||
+        !standsAlways({ ...field, readOptional: undefined }))
+    )
+      refuse(field, "is read as not known but is no nested form that every value holds");
     const zeroUnless =
       field.zeroUnless === undefined ? undefined : earlier(field, field.zeroUnless);
     if (zeroUnless !== undefined && !standsAlways(zeroUnless))
@@ -369,11 +369,7 @@ function readValue(
     case "word":
       return field.openWords === undefined
         ? reader.oneOf(name, wordsOf(field))
-        : reader.matching(
-            name,
-            (text) => OPEN_WORD_PATTERN.test(text),
-            `a word of 1 to ${OPEN_WORD_MAX_BYTES} of [a-z0-9_-]`
-          );
+        : word(reader, name);
     case "true":
       if (reader.value(name) !== true) reader.fail(`${name} must be true when present`);
       return true;
@@ -427,6 +423,20 @@ function readValue(
   }
 }
 
+function readKnown(
+  forms: Forms,
+  field: FormField,
+  reader: RecordReader,
+  sources: Sources
+): unknown {
+  if (!reader.has(field.name)) return undefined;
+  try {
+    return readValue(forms, field, reader, sources);
+  } catch {
+    return undefined;
+  }
+}
+
 function readForm(
   forms: Forms,
   name: string,
@@ -441,6 +451,11 @@ function readForm(
   const out: Record<string, unknown> = {};
   for (const s of standings) {
     const { field } = s;
+    if (field.readOptional !== undefined) {
+      const known = readKnown(forms, field, reader, sources);
+      if (known !== undefined) out[field.name] = known;
+      continue;
+    }
     const gate = s.gate === undefined ? 1n : out[s.gate.name];
     const open = typeof gate === "bigint" && gate > 0n;
     const blocked =
@@ -538,7 +553,7 @@ export function plainTextMaxBytes(field: FormField): number {
     case "word":
       return field.openWords === undefined
         ? Math.max(...wordsOf(field).map((word) => word.length))
-        : OPEN_WORD_MAX_BYTES;
+        : SESSION_WORD_MAX_BYTES;
     case "project":
     case "project_key":
       return PROJECT_KEY_MAX_BYTES;
@@ -642,6 +657,9 @@ export function decodeForm<T>(
 
 export function encodeForm(forms: Forms, name: string, value: unknown, maxBytes: number): string {
   const text = writeForm(forms, name, value);
-  decodeForm(forms, name, text, maxBytes);
+  const back = decodeForm<Record<string, unknown>>(forms, name, text, maxBytes);
+  for (const field of formOf(forms, name))
+    if (field.readOptional !== undefined && !(field.name in back))
+      throw new TypeError(`${name}: ${field.name} is missing or malformed`);
   return text;
 }

@@ -42,12 +42,28 @@ test("copy bodies read and write in the form that their kind gives", () => {
 });
 
 test("a gap entry with a reason that fan-out does not list is read, and never written", () => {
-  expect(vectors.unlisted_gap_reasons.length).toBeGreaterThan(0);
+  const longest = Math.max(...vectors.unlisted_gap_reasons.map((text) => text.length));
+  expect(longest).toBe(copy.FANOUT_GAP_MAX_BYTES);
   for (const text of vectors.unlisted_gap_reasons) {
     const gap = copy.decodeFanoutGap(text);
     expect(gap.reason, text).toBe(JSON.parse(text).reason);
     expect(() => copy.encodeFanoutGap(gap as never), text).toThrow();
   }
+});
+
+test("a place whose began is absent or malformed is read without it, and never written", () => {
+  const { place, read } = vectors.unknown_began;
+  const { began, ...rest } = fanout.decodeFanoutPlace(place);
+  expect(began).toBeDefined();
+  expect(read.length).toBeGreaterThan(0);
+  for (const text of read) {
+    const decoded = fanout.decodeFanoutPlace(text);
+    expect(decoded, text).toStrictEqual(rest);
+    expect(() => fanout.encodeFanoutPlace(decoded), text).toThrow("began is missing or malformed");
+  }
+  expect(() =>
+    fanout.encodeFanoutPlace({ ...rest, began: { log_id: "bad id", log_seq: 3n } })
+  ).toThrow("began is missing or malformed");
 });
 
 test("copy headers read and write the shared values", () => {
@@ -140,9 +156,6 @@ const walks: Readonly<Record<string, Walk>> = {
 const ZERO_ALLOWED = [
   "CopyHeader before",
   "CopyHeader change",
-  "CopyBody first_at",
-  "RemovalBody first_at",
-  "FanoutGap since",
   "FanoutRow copy",
   "FanoutRow change",
   "FanoutRow steps.0",
@@ -194,7 +207,8 @@ for (const c of numbers.numbers) {
       expect(decode(doc, text), `read ${text}`).toBe(held(text));
       expect(() => encode(doc, text), `write ${text}`).not.toThrow();
     }
-    expect(() => decode(doc, c.past), `read ${c.past}`).toThrow();
+    if (c.read_optional) expect(decode(doc, c.past), `read ${c.past}`).toBeUndefined();
+    else expect(() => decode(doc, c.past), `read ${c.past}`).toThrow();
     expect(() => encode(doc, c.past), `write ${c.past}`).toThrow();
     if (c.zero) {
       expect(
