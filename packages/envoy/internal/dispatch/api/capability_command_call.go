@@ -446,7 +446,8 @@ func (s *server) documentNamed(ctx context.Context, q core.Queryer, target core.
 	case name == "":
 		err = q.QueryRow(ctx, planDocumentIDQuery, *owner.IssueKey).Scan(&id)
 	case core.IsDocumentID(name):
-		err = q.QueryRow(ctx, `select id::text from artifacts where `+core.ArtifactOwnerKey+` = $1 and id = $2::uuid`, owner.RefPrefix(), name).Scan(&id)
+		where, of := owner.Owned()
+		err = q.QueryRow(ctx, `select id::text from artifacts where `+where+` and id = $2::uuid`, of, name).Scan(&id)
 	default:
 		id, err = core.ResolveDocumentReferenceMatch(ctx, s.Server, q, owner, name,
 			func(slug string) (string, error) {
