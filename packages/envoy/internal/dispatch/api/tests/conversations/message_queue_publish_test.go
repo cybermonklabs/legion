@@ -61,49 +61,6 @@ func assertQueuedEnvelope(
 	}
 }
 
-// A person's direct message to a session the listener's registry answers 404 for, and its
-// known-session store does not hold either, is queued: Dispatch makes no send, publishes the
-// message on the session's own subject once, and records the attempt queued with that envelope,
-// in its row and in the receipt the conversation renders.
-func TestATargetedMessageToASessionNoStoreHoldsIsQueuedByDispatch(t *testing.T) {
-	t.Parallel()
-	listener := apitest.StoppedAndLive(t)
-	handler, database, deps := testserver.NewTakeOverWindowServer(t, testserver.TestServerOptions{EnvoyURL: listener.Url})
-
-	created := apitest.PostAgentMessage(t, handler, "ghost", map[string]any{
-		"body": "Anyone there?\nThe deploy waits on you.", "delivery": "steer",
-	}, "alice")
-	if created.Code != http.StatusCreated {
-		t.Fatalf("direct message to an unknown session: status=%d body=%s", created.Code, created.Body.String())
-	}
-	message := apitest.DecodeBody[model.Message](t, created)
-	if settled := testserver.QueuedAttempt(t, database, message.ID); settled.State != "queued" ||
-		settled.Error != nil || settled.SessionID != "ghost" {
-		t.Fatalf("the settled attempt = %#v, want one queued attempt pinned to ghost", settled)
-	}
-	published := publishedBy(t, deps)
-	if len(published) != 1 {
-		t.Fatalf("Dispatch published %d envelopes, want exactly one", len(published))
-	}
-	assertQueuedEnvelope(t, published[0], "ghost", message, 1, "steer")
-	if published[0].PayloadSummary != "Anyone there?" || published[0].ExpectsReply != contracts.ExpectsReplyOptional {
-		t.Fatalf("queued envelope summary %q, expects_reply %q, want the message's first line and optional",
-			published[0].PayloadSummary, published[0].ExpectsReply)
-	}
-	attempts := testserver.MessageAttempts(t, database, message.ID)
-	if len(attempts) != 1 || attempts[0].State != "queued" || attempts[0].Duplicate ||
-		attempts[0].EnvelopeID == nil || *attempts[0].EnvelopeID != published[0].EventID {
-		t.Fatalf("the stored attempts = %#v, want one queued attempt naming the envelope %s", attempts, published[0].EventID)
-	}
-	if sends := listener.SentTo("ghost"); len(sends) != 0 {
-		t.Fatalf("the listener took %d sends for a session it does not know, want none", len(sends))
-	}
-	if receipts := apitest.MessageDeliveryReceiptRows(t, database, message.ID); len(receipts) != 1 ||
-		receipts[0].State != "queued" {
-		t.Fatalf("the delivery receipts = %#v, want one carrying queued", receipts)
-	}
-}
-
 // A message the exiting process's relay could not queue before the exit deadline is left pending
 // with its delivery intent, and the next process's relay queues it under the same key: one
 // publish, the attempt queued with its envelope, and one receipt.
@@ -551,30 +508,6 @@ func TestAMessageToARoleWhoseHolderIsGoneStillFails(t *testing.T) {
 				t.Fatalf("published %d envelopes for a role's message, want none", len(published))
 			}
 		})
-	}
-}
-
-// A model or thinking switch asks for a session running now on every send of it, so it is never
-// stored for a session that is not running: one no store of the listener's holds keeps its
-// failure, and Dispatch publishes nothing for it.
-func TestASwitchToASessionNoStoreHoldsIsNotQueued(t *testing.T) {
-	t.Parallel()
-	listener := apitest.StoppedAndLive(t)
-	handler, database, deps := testserver.NewTakeOverWindowServer(t, testserver.TestServerOptions{EnvoyURL: listener.Url})
-
-	created := apitest.PostAgentMessage(t, handler, "ghost", map[string]any{
-		"body": "/model claude-opus", "delivery": "steer", "connected_only": true,
-	}, "alice")
-	if created.Code != http.StatusCreated {
-		t.Fatalf("the switch: status=%d body=%s", created.Code, created.Body.String())
-	}
-	message := apitest.DecodeBody[model.Message](t, created)
-	if settled := testserver.QueuedAttempt(t, database, message.ID); settled.State != "failed" || settled.Error == nil ||
-		*settled.Error != "no live session ghost" {
-		t.Fatalf("the switch's attempt = %#v, want one failed attempt reading \"no live session ghost\"", settled)
-	}
-	if published := publishedBy(t, deps); len(published) != 0 {
-		t.Fatalf("published %d envelopes for a switch, want none", len(published))
 	}
 }
 

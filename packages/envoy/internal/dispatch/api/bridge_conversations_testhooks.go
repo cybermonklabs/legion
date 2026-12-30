@@ -56,8 +56,6 @@ type CommentListWarmPlanFieldsForTest struct {
 	MinComments int
 }
 
-const DeletedPostDeliveryErrorForTest = deletedPostDeliveryError
-
 func DeliveryTargetTitleForTest(v *deliveryTarget) string { return v.title }
 
 func EventStreamRelayServerForTest(v *core.EventStreamRelay) *server {

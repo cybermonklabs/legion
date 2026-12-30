@@ -19,16 +19,8 @@ type DecisionDeciderForTest = decisionDecider
 
 type DecisionEntryNodeForTest = decisionEntryNode
 
-var MyRepliesPageArgsForTest = myRepliesPageArgs
-
 const ProjectPlansLimitMaxForTest = projectPlansLimitMax
 
-var QueueMyReplyPageDetailsForTest = queueMyReplyPageDetails
-
 var ServerProjectEventRelationshipsForTest = (*server).ProjectEventRelationships
-
-var ServerScanMyAgentRowsForTest = (*server).scanMyAgentRows
-
-var ServerScanMyReplyRowsForTest = (*server).scanMyReplyRows
 
 func TaskGateResultSnapshotForTest(v *taskGateResult) *workflowstore.TaskWorkflow { return v.snapshot }

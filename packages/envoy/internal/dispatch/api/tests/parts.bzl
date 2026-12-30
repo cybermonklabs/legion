@@ -414,9 +414,6 @@ _PARTS = {
         env_inherit = [
             "DISPATCH_APPEND_COST",
             "DISPATCH_BENCH_DATABASE_URL",
-            "DISPATCH_BENCH_HEAD",
-            "DISPATCH_BENCH_OUT",
-            "DISPATCH_BENCH_PASS",
             "DISPATCH_BENCH_TIMING",
             "DISPATCH_PRIORITIES_ANSWER_FILE",
             "DISPATCH_PRIORITIES_CORPUS_URL",

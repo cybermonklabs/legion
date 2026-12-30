@@ -17,8 +17,6 @@ import (
 // What the tests of delivery alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
-const DeliveryCauseExpiryForTest = deliveryCauseExpiry
-
 var DeliveryColorCountsForTest = deliveryColorCounts
 
 var DeliveryColorFacetsForTest = deliveryColorFacets
@@ -107,10 +105,6 @@ var DeliveryTimelineComputeForTest = deliveryTimelineCompute
 
 type DeliveryTimelineWithMeasuresForTest = deliveryTimelineWithMeasures
 
-func DeliveryViewBodyForTest(v *deliveryView) *deliveryLiveEncoded { return v.body }
-
-func DeliveryViewExpiryForTest(v *deliveryView) time.Time { return v.expiry }
-
 type DeliveryViewFieldsForTest struct {
 	Issues map[string]struct{}
 	Spec   deliveryLiveSpec
@@ -141,8 +135,6 @@ func HubGenerationKnownForTest(v *hubGeneration) bool { return v.known }
 func HubGenerationReadyForTest(v *hubGeneration) chan struct{} { return v.ready }
 
 func HubGenerationSentForTest(v *hubGeneration) deliveryFreshnessVerdict { return v.sent }
-
-func HubGenerationWakeWorkForTest(v *hubGeneration) chan struct{} { return v.wakeWork }
 
 var IssueComponentsEqualForTest = issueComponentsEqual
 

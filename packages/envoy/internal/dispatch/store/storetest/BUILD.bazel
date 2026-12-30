@@ -50,7 +50,6 @@ go_library(
         "upkeep_clock.go",
         "version_form.go",
     ],
-    embedsrcs = ["testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/store/storetest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
@@ -117,7 +116,7 @@ go_test(
 
 # A file the tests of another package read, named in the data of that test:
 # question_map_revision_triggers_test.go of //packages/envoy/internal/dispatch/store reads the
-# migration's first text, which this package embeds, from its runfiles.
+# migration's first text from its runfiles.
 # keep
 exports_files(
     ["testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql"],

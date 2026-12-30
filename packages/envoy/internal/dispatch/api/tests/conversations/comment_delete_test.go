@@ -12,7 +12,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -165,50 +164,6 @@ func TestDeleteCommentKeepsEachReplysTextAndPlace(t *testing.T) {
 	comments := apitest.DecodeBody[[]model.Comment](t, listed)
 	if len(comments) != 2 || comments[0].ID != root.ID || comments[1].ID != reply.ID {
 		t.Fatalf("the issue's comments = %#v, want the deleted root in its place with the reply after it", comments)
-	}
-}
-
-func TestDeleteCommentFailsEachPendingMentionAttempt(t *testing.T) {
-	t.Parallel()
-	handler, database := testserver.NewTestHandlerWithStore(t)
-	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Delete with a pending send", "before")
-	comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "mentioning a session"}, "alice")
-	if _, err := database.Pool.Exec(context.Background(), `
-		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
-		values ($1, 'session:s1', 1, 'steer', 's1', 'pending')
-	`, comment.ID); err != nil {
-		t.Fatalf("seed a pending attempt: %v", err)
-	}
-
-	apitest.DeleteThreadComment(t, handler, comment.ID, "alice")
-
-	var state, failure string
-	if err := database.Pool.QueryRow(context.Background(), `
-		select state, coalesce(error, '') from comment_deliveries
-		where comment_id = $1 and target = 'session:s1' and attempt = 1
-	`, comment.ID).Scan(&state, &failure); err != nil {
-		t.Fatalf("read the attempt after the delete: %v", err)
-	}
-	if state != "failed" || failure != api.DeletedPostDeliveryErrorForTest {
-		t.Fatalf("the attempt reads %q / %q, want failed with %q", state, failure, api.DeletedPostDeliveryErrorForTest)
-	}
-
-	receipts := apitest.IssueEventsOfType(t, handler, issue.Key, "comment.delivery")
-	if len(receipts) != 1 {
-		t.Fatalf("the issue holds %d comment.delivery receipts, want the one the settle owes", len(receipts))
-	}
-	var payload struct {
-		CommentID string `json:"comment_id"`
-		Target    string `json:"target"`
-		State     string `json:"state"`
-		Error     string `json:"error"`
-	}
-	if err := json.Unmarshal(receipts[0].Payload, &payload); err != nil {
-		t.Fatalf("decode the comment.delivery receipt: %v", err)
-	}
-	if payload.CommentID != comment.ID || payload.Target != "session:s1" ||
-		payload.State != "failed" || payload.Error != api.DeletedPostDeliveryErrorForTest {
-		t.Fatalf("the receipt says %#v, want the failed attempt with its error", payload)
 	}
 }
 

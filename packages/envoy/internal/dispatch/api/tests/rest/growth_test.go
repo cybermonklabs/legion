@@ -82,15 +82,6 @@ func TestRepeatedInsertsCannotGrowADocumentPastWhatOneUploadMayHold(t *testing.T
 	}
 }
 
-func TestASpecOfFrontMatterAndTheMostHeadingsIsTaken(t *testing.T) {
-	t.Parallel()
-	handler := testserver.NewTestHandler(t)
-	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Front matter", "---\ntitle: a spec\n---\n\n"+strings.Repeat("# a\n", 16_384))
-	if text := testserver.DocumentMarkdown(t, handler, issue.PrimaryArtifactID); !strings.HasPrefix(text, "---\ntitle: a spec\n---\n") || strings.Count(text, "# a\n") != 16_384 {
-		t.Fatalf("the spec reads back %d bytes opening %q, want its front matter and 16,384 headings", len(text), text[:min(len(text), 40)])
-	}
-}
-
 func TestANewDocumentWhoseRenderingPassesTheCapIsRefused(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)

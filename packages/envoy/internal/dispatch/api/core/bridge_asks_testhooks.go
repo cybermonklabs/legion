@@ -18,8 +18,6 @@ var AskEventKindsForTest = askEventKinds
 
 const EventPayloadPrefixForTest = eventPayloadPrefix
 
-var FailedAttemptTimesQueryForTest = failedAttemptTimesQuery
-
 type GoingRouteMutationFieldsForTest struct {
 	Following *bool
 	Item      string
@@ -39,8 +37,6 @@ const PlanHolderIssueLockWaitForTest = planHolderIssueLockWait
 
 type PlanTaskCancellationForTest = PlanTaskCancellation
 
-var QueueApprovalGatesForTest = QueueApprovalGates
-
 type ReasoningAuthorForTest = ReasoningAuthor
 
 func ReasoningNodeAttributesForTest(v *ReasoningNode) *graphstore.Attributes { return &v.Attributes }
@@ -56,10 +52,6 @@ type ReasoningPointerFieldsForTest struct {
 	Issue   string
 	Pointer graphstore.Tuple
 }
-
-var ScanCommentForTest = ScanComment
-
-var V2AskListForTest = V2AskList
 
 var WithGoingMutationForTest = withGoingMutation
 

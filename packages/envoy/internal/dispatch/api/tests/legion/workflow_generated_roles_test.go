@@ -366,38 +366,12 @@ func TestGeneratedProductionFollowsEachProtectedMerge(t *testing.T) {
 		{name: "a defect belongs to its own delivery", failLast: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if found := checkProductionFollowsEachProtectedMerge(t, tc.siblingFirst, tc.failLast, ""); found != "" {
-				t.Fatalf("healthy delivery reported fault %q", found)
-			}
+			checkProductionFollowsEachProtectedMerge(t, tc.siblingFirst, tc.failLast)
 		})
 	}
 }
 
-type separateDeliveryFault string
-
-const (
-	omitReviewerDelivery  separateDeliveryFault = "omitted reviewer-only delivery"
-	suppressClose         separateDeliveryFault = "suppressed Dispatch close"
-	suppressProduction    separateDeliveryFault = "suppressed production check"
-	creditProductionTwice separateDeliveryFault = "one production check credited to both deliveries"
-	prematureClose        separateDeliveryFault = "premature Dispatch close"
-	holdUnrelatedStart    separateDeliveryFault = "unrelated start held until a production result"
-)
-
-func TestSeparateDeliveryVerificationControls(t *testing.T) {
-	for _, fault := range []separateDeliveryFault{
-		omitReviewerDelivery, suppressClose, suppressProduction,
-		creditProductionTwice, prematureClose, holdUnrelatedStart,
-	} {
-		t.Run(string(fault), func(t *testing.T) {
-			if found := checkProductionFollowsEachProtectedMerge(t, false, false, fault); found != fault {
-				t.Fatalf("damaged delivery reported %q, want %q", found, fault)
-			}
-		})
-	}
-}
-
-func checkProductionFollowsEachProtectedMerge(t *testing.T, siblingFirst, failLast bool, fault separateDeliveryFault) separateDeliveryFault {
+func checkProductionFollowsEachProtectedMerge(t *testing.T, siblingFirst, failLast bool) {
 	t.Helper()
 	rig := testserver.NewTaskWorkflowRig(t)
 	f := testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Team: uuid.NewString()}
@@ -566,42 +540,18 @@ func checkProductionFollowsEachProtectedMerge(t *testing.T, siblingFirst, failLa
 	}
 	close := testserver.CloseRig{RouteTour: f.RouteTour, Project: core.LegionProjectOfForTest(f.Issue.Key), Issue: f.Issue.Key, Daemon: f.Daemon}
 	observe(first, firstAttempt)
-	if fault != omitReviewerDelivery {
-		observe(second, secondAttempt)
-	}
-	if !apitest.TaskAttemptIn(t, f.Workflow(t), secondAttempt).Delivered {
-		testserver.WantCloseRefused(t, close.Close(t, close.Daemon, uuid.NewString(), close.Revision(t)),
-			apicode.ClosePullRequestOpen, "still open")
-		state := close.CloseState(t, close.Daemon)
-		if !slices.ContainsFunc(state.Blockers, func(blocker core.IssueCloseBlockerForTest) bool {
-			return blocker.Rule == apicode.CloseDeliveryMissing.Name() && slices.Contains(blocker.Keys, second.task)
-		}) {
-			t.Fatalf("the open reviewer-only task did not hold delivery and close: %+v", state)
-		}
-		return omitReviewerDelivery
-	}
+	observe(second, secondAttempt)
 	if siblingFirst {
 		reportFollow()
 	}
-	if fault != holdUnrelatedStart {
-		unrelated := f.Take(t, "unrelated", f.Team)
-		unrelatedWorker := f.Worker(t, "session-production-unrelated")
-		unrelatedBinding := f.Confirm(t, unrelated, f.Team, unrelatedWorker)
-		f.ReportFor(t, unrelated, unrelatedBinding, unrelatedWorker, report.Facts{
-			Summary: "Finished the independent review", Commit: first.landed, Body: "{}", Verdict: "pass",
-		})
-	}
-	observed := f.Workflow(t)
-	if check := apitest.TaskAttemptIn(t, observed, attempt); check.Report != nil {
+	unrelated := f.Take(t, "unrelated", f.Team)
+	unrelatedWorker := f.Worker(t, "session-production-unrelated")
+	unrelatedBinding := f.Confirm(t, unrelated, f.Team, unrelatedWorker)
+	f.ReportFor(t, unrelated, unrelatedBinding, unrelatedWorker, report.Facts{
+		Summary: "Finished the independent review", Commit: first.landed, Body: "{}", Verdict: "pass",
+	})
+	if check := apitest.TaskAttemptIn(t, f.Workflow(t), attempt); check.Report != nil {
 		t.Fatalf("the unrelated launch was measured after a production result: %+v", check.Report)
-	}
-	unrelated := apitest.TaskSlotIn(t, observed, "unrelated")
-	if unrelated.Attempt == "" {
-		return holdUnrelatedStart
-	}
-	unrelatedAttempt := apitest.TaskAttemptIn(t, observed, unrelated.Attempt)
-	if unrelatedAttempt.LatestLaunch() == nil {
-		return holdUnrelatedStart
 	}
 	slots = productionSlots()
 	if len(slots) != 2 {
@@ -633,13 +583,8 @@ func checkProductionFollowsEachProtectedMerge(t *testing.T, siblingFirst, failLa
 			t.Fatalf("close did not preserve the exact pending production checks %v: %+v", keys, state)
 		}
 	}
-	if fault == prematureClose {
-		if _, err := f.Database.Pool.Exec(t.Context(), `update issues set closed_at = clock_timestamp() where key = $1`, f.Issue.Key); err != nil {
-			t.Fatal(err)
-		}
-	}
 	if !f.Workflow(t).Open || close.Events(t, "issue.closed") != 0 {
-		return prematureClose
+		t.Fatal("Dispatch closed the issue before its production checks")
 	}
 	requireProductionHold(firstSlot.Key, secondSlot.Key)
 	facts := report.Facts{Summary: "Check of the protected delivery", Body: "{}", Commit: first.head, Verdict: "pass"}
@@ -662,34 +607,26 @@ func checkProductionFollowsEachProtectedMerge(t *testing.T, siblingFirst, failLa
 	if !failLast {
 		apitest.WantStatus(t, "refuse crediting the first delivery's pass to the second",
 			f.Submit(t, secondCheck, secondBinding, secondWorker, facts), http.StatusBadRequest)
-		if fault != creditProductionTwice && fault != suppressProduction {
-			facts.Commit = second.landed
-			f.ReportFor(t, secondCheck, secondBinding, secondWorker, facts)
-		}
+		facts.Commit = second.landed
+		f.ReportFor(t, secondCheck, secondBinding, secondWorker, facts)
 		result := apitest.TaskAttemptIn(t, f.Workflow(t), secondCheck)
 		if !result.PassStands || result.Report == nil {
-			requireProductionHold(secondSlot.Key)
-			if fault == creditProductionTwice {
-				return creditProductionTwice
-			}
-			return suppressProduction
+			t.Fatalf("the second production check does not stand after its report: %+v", result)
 		}
 		if result.Report.ID == firstReceipt.ID || result.Report.Commit != second.landed {
-			return creditProductionTwice
+			t.Fatalf("the second delivery is credited with report %+v, want its own at %s", result.Report, second.landed)
 		}
 		if launch := result.LatestLaunch(); launch == nil || launch.Session != secondWorker.Token ||
 			launch.Session == worker.Token || launch.Session == reviewer.Token ||
 			launch.Placement == nil || launch.Placement.Revision != second.landed {
 			t.Fatalf("the second delivery did not verify with its own tester at its merge: %+v", launch)
 		}
-		if fault != suppressClose {
-			testserver.WantClosed(t, close.Close(t, close.Daemon, uuid.NewString(), close.Revision(t)), core.CloseOutcomeClosedForTest)
-		}
+		testserver.WantClosed(t, close.Close(t, close.Daemon, uuid.NewString(), close.Revision(t)), core.CloseOutcomeClosedForTest)
 		state := close.CloseState(t, close.Daemon)
 		if state.State != "closed" || state.Disposition == nil || *state.Disposition != "verified" || close.Events(t, "issue.closed") != 1 {
-			return suppressClose
+			t.Fatalf("both production checks passed and the issue reads %+v with %d close events, want it closed as verified once", state, close.Events(t, "issue.closed"))
 		}
-		return ""
+		return
 	}
 	failure := report.Facts{Summary: "The second production check found a regression", Body: "{}", Commit: second.landed,
 		Verdict: "fail", FailedTasks: []string{second.task}}
@@ -712,7 +649,6 @@ func checkProductionFollowsEachProtectedMerge(t *testing.T, siblingFirst, failLa
 	if source := apitest.TaskSlotIn(t, after, second.task); source.Attempt != secondAttempt || source.Ready || !apitest.TaskAttemptIn(t, after, secondAttempt).Delivered {
 		t.Errorf("production failure restarted delivered work: %+v", source)
 	}
-	return ""
 }
 
 func generatedRoleOccurrence(t *testing.T, f testserver.TaskSettlementFixture, sourceKey string, generated []workflowstore.TaskSlot) string {

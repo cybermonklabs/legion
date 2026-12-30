@@ -8,8 +8,6 @@ import (
 	"sync"
 
 	"time"
-
-	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // What the tests of access alone borrow of this package's private parts. Each goes when the code it
@@ -38,10 +36,6 @@ const AuthServiceTokenForTest = authServiceToken
 const AuthSharedTokenForTest = authSharedToken
 
 func AuthTimeCredentialForTest(v *AuthTime) authCredential { return v.credential }
-
-type AuthTimeFieldsForTest struct {
-	Seconds *metrics.Histogram
-}
 
 type AuthTimeForTest = AuthTime
 
@@ -74,8 +68,6 @@ func CallerKindFactsBrowserLateOfForTest(v CallerKindFacts) bool { return v.Brow
 const CredentialPersonalTokenForTest = credentialPersonalToken
 
 const CredentialSharedTokenForTest = credentialSharedToken
-
-const CredentialSignInForTest = CredentialSignIn
 
 var ErrCredentialExpiredForTest = ErrCredentialExpired
 
@@ -113,10 +105,6 @@ type MountFieldsForTest struct {
 }
 
 type MountKeyForTest = MountKey
-
-func NewAuthTimeForTest(f AuthTimeFieldsForTest) *AuthTime {
-	return &AuthTime{Seconds: f.Seconds}
-}
 
 func NewIssueWaitsInputForTest(f IssueWaitsInputFieldsForTest) *IssueWaitsInput {
 	return &IssueWaitsInput{field: f.Field, Provided: f.Provided, targets: f.Targets}

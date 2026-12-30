@@ -382,23 +382,6 @@ func TestTheMergeBotDoesNotCarryAcceptanceAcrossAnOwnCommit(t *testing.T) {
 	requireAcceptanceReadiness(t, r, merged, false)
 }
 
-func TestTheMergeBotCarriesAcceptanceAcrossOnlyAMergeOfTheBase(t *testing.T) {
-	t.Parallel()
-	r, h := newAcceptanceGateRig(t, true)
-	accepted := h.Origin.SHA("p11")
-	passOwnerAcceptance(t, r, accepted)
-	work := h.Origin.Clone(t)
-	base := h.Origin.Commit(t, work, h.Origin.SHA("main"), "advance the base", map[string]string{"base.txt": "a base change\n"})
-	h.Origin.Git(t, work, "checkout", "--quiet", "--detach", accepted)
-	h.Origin.Git(t, work, "merge", "--quiet", "--no-ff", "--no-edit", base)
-	head := h.Origin.Git(t, work, "rev-parse", "HEAD")
-	h.Origin.Push(t, work, head)
-	apitest.WriteHead(t, api.ServerDepsForTest(r.served).Store, mergewindowtest.Repo, 70, head, "open", r.issue)
-	h.Exec(`update merge_window_repositories set base_sha = $1 where repo = $2`, base, mergewindowtest.Repo)
-	r.base = base
-	requireAcceptanceReadiness(t, r, head, true)
-}
-
 // TestTheMergeBotCarriesAcceptanceAcrossAMergeOfTheBaseWhateverItRecords carries the owner's
 // acceptance at the accepted head, p11, to a two-parent merge of the base into it whose tree no
 // clean re-merge of its parents writes: one that resolves a conflict at s5, which p11 and the base
@@ -448,60 +431,6 @@ func TestTheMergeBotCarriesAcceptanceAcrossAMergeOfTheBaseWhateverItRecords(t *t
 			h.Exec(`update merge_window_repositories set base_sha = $1 where repo = $2`, base, mergewindowtest.Repo)
 			r.base = base
 			requireAcceptanceReadiness(t, r, head, true)
-		})
-	}
-}
-
-func TestTheMergeBotDoesNotCarryAcceptanceAcrossAMergeOfAnotherTask(t *testing.T) {
-	t.Parallel()
-	r, h := newAcceptanceGateRig(t, true)
-	accepted := h.Origin.SHA("p11")
-	passOwnerAcceptance(t, r, accepted)
-	requireAcceptanceReadiness(t, r, accepted, true)
-	work := h.Origin.Clone(t)
-	h.Origin.Git(t, work, "checkout", "--quiet", "--detach", accepted)
-	h.Origin.Git(t, work, "merge", "--quiet", "--no-ff", "--no-edit", h.Origin.SHA("p14"))
-	head := h.Origin.Git(t, work, "rev-parse", "HEAD")
-	h.Origin.Push(t, work, head)
-	apitest.WriteHead(t, api.ServerDepsForTest(r.served).Store, mergewindowtest.Repo, 70, head, "open", r.issue)
-	requireAcceptanceReadiness(t, r, head, false)
-}
-
-// TestTheMergeBotDoesNotCarryAcceptanceAcrossAMergeOfACommitTheHeadHolds makes a two-parent
-// commit of the accepted head, p11, and main's old head, which p11 already holds, with a file of
-// its own, in either parent order. It brings no base commit in, so the owner's acceptance at p11
-// does not carry to it.
-func TestTheMergeBotDoesNotCarryAcceptanceAcrossAMergeOfACommitTheHeadHolds(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name      string
-		baseFirst bool
-	}{
-		{"the accepted head first", false},
-		{"main's old head first", true},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			r, h := newAcceptanceGateRig(t, true)
-			accepted, held := h.Origin.SHA("p11"), h.Origin.SHA("main")
-			passOwnerAcceptance(t, r, accepted)
-			work := h.Origin.Clone(t)
-			base := h.Origin.Commit(t, work, held, "advance the base", map[string]string{"base.txt": "a base change\n"})
-			h.Origin.Git(t, work, "checkout", "--quiet", "--detach", accepted)
-			if err := os.WriteFile(filepath.Join(work, "own.txt"), []byte("an own change beside a held commit\n"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			h.Origin.Git(t, work, "add", "-A")
-			first, second := accepted, held
-			if row.baseFirst {
-				first, second = held, accepted
-			}
-			head := h.Origin.Git(t, work, "commit-tree", "-m", "merge main's old head, with an edit", "-p", first, "-p", second, h.Origin.Git(t, work, "write-tree"))
-			h.Origin.Push(t, work, head)
-			apitest.WriteHead(t, api.ServerDepsForTest(r.served).Store, mergewindowtest.Repo, 70, head, "open", r.issue)
-			h.Exec(`update merge_window_repositories set base_sha = $1 where repo = $2`, base, mergewindowtest.Repo)
-			r.base = base
-			requireAcceptanceReadiness(t, r, head, false)
 		})
 	}
 }

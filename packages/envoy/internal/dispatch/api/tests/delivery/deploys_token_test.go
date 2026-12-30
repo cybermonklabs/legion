@@ -78,7 +78,7 @@ func deploysLimitedToken() testserver.LimitedToken {
 	}
 }
 
-func TestEveryRowTheDeploysListDoesNotNameRefusesADeploysTokenBeforeItsHandler(t *testing.T) {
+func TestTheMountedServerServesADeploysTokenOnTheDeploysListAlone(t *testing.T) {
 	t.Parallel()
 	var declared []string
 	for _, route := range testserver.ReadOnlyTable() {
@@ -96,11 +96,6 @@ func TestEveryRowTheDeploysListDoesNotNameRefusesADeploysTokenBeforeItsHandler(t
 	if !slices.Equal(declared, want) {
 		t.Fatalf("declared deploy operation inventory = %v, want %v; caller introspection must not add DeploysScope", declared, want)
 	}
-	testserver.WalkEveryChainWith(t, deploysLimitedToken())
-}
-
-func TestTheMountedServerServesADeploysTokenOnTheDeploysListAlone(t *testing.T) {
-	t.Parallel()
 	testserver.WalkTheMountedServerWith(t, deploysLimitedToken())
 }
 

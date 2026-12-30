@@ -203,8 +203,6 @@ type PreparedPullCheckInputForTest = preparedPullCheckInput
 
 var PreparedPullCheckInputValidateForTest = preparedPullCheckInput.validate
 
-var PreparedPullCommitForTest = preparedPullCommit
-
 type PreparedPullObservationFieldsForTest struct {
 	PreparedPull preparedPull
 }

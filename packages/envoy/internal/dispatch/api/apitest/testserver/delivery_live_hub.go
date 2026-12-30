@@ -59,11 +59,9 @@ func NewStillHubRig(t *testing.T, configure func(*core.DeliveryHubForTest)) *Hub
 }
 
 type FakeHubClock struct {
-	On        clock.Clock
-	Fake      *clocktest.Fake
-	mu        sync.Mutex
-	hookMu    sync.Mutex
-	beforeArm func() bool
+	On   clock.Clock
+	Fake *clocktest.Fake
+	mu   sync.Mutex
 }
 
 func noonToday() time.Time { return core.NextUTCMidnightForTest(time.Now()).Add(-12 * time.Hour) }
@@ -93,23 +91,9 @@ func (c *FakeHubClock) Now() time.Time {
 func (c *FakeHubClock) StandsStill() bool { return c.Fake != nil }
 
 func (c *FakeHubClock) At(at time.Time, f func()) core.HubTimerForTest {
-	c.hookMu.Lock()
-	hook := c.beforeArm
-	c.hookMu.Unlock()
-	if hook != nil && hook() {
-		c.hookMu.Lock()
-		c.beforeArm = nil
-		c.hookMu.Unlock()
-	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.On.AfterFunc(at.Sub(c.On.Now()), f)
-}
-
-func (c *FakeHubClock) OnArm(f func() bool) {
-	c.hookMu.Lock()
-	defer c.hookMu.Unlock()
-	c.beforeArm = f
 }
 
 // Advance moves the clock d forward and fires every timer due by then, returning once each has
