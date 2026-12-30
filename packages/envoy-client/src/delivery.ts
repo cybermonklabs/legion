@@ -983,7 +983,7 @@ function privateRecordMatches(
     (envelope.topic === subject || envelope.topic === publicForm(subject)) &&
     "event" in frame &&
     frame.delivery === undefined &&
-    frame.event.project === owner.project &&
+    true &&
     frame.event.issue_key === (owner.issue ?? null) &&
     frame.event.type === owner.type &&
     (owner.issue !== undefined ||
