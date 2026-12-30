@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -524,7 +525,7 @@ func (tour *RouteTour) SubscribeToIssue(t *testing.T, key string) string {
 	t.Helper()
 	session := "session-tour-subscriber-" + uuid.NewString()[:8]
 	tour.Listener.Mu.Lock()
-	tour.Listener.Interests[session] = []string{api.IssueSubscriberBaseForTest(key) + ".>"}
+	tour.Listener.Interests[session] = []string{contracts.LegacyDispatchIssueSubject(key, ">")}
 	tour.Listener.Mu.Unlock()
 	return session
 }
