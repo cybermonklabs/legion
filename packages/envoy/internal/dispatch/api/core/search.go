@@ -465,6 +465,19 @@ func (k SearchKinds) exclusionOn(column string) string {
 	return column + " in (" + strings.Join(left, ", ") + ")"
 }
 
+func (k SearchKinds) versionsOn(column string) string {
+	read := make([]string, 0, len(SearchIndexedKinds))
+	for index, kind := range SearchIndexedKinds {
+		if k&(1<<index) == 0 && index != searchDocumentKind {
+			read = append(read, "'"+kind+"'")
+		}
+	}
+	if len(read) == 0 {
+		return "false"
+	}
+	return column + " in (" + strings.Join(read, ", ") + ")"
+}
+
 func (k SearchKinds) candidateKinds() SearchKinds {
 	if k == SearchNoKind {
 		return 0

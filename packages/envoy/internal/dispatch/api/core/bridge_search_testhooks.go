@@ -214,6 +214,8 @@ var SearchAsOfShownForTest = searchAsOfShown
 
 var SearchAsOfTextsForTest = searchAsOfTexts
 
+const SearchAsOfTextsOfProjectForTest = searchAsOfTextsOfProject
+
 var SearchAsOfVersionAtForTest = searchAsOfVersionAt
 
 var SearchAsOfVersionThenForTest = searchAsOfVersionThen
@@ -374,6 +376,8 @@ var SearchKeywordFallbackOutcomeForTest = searchKeywordFallbackOutcome
 
 var SearchKindsRankedForTest = SearchKinds.ranked
 
+var SearchKindsExclusionOnForTest = SearchKinds.exclusionOn
+
 const SearchListKeywordForTest = searchListKeyword
 
 const SearchListTitleForTest = searchListTitle
@@ -389,6 +393,8 @@ const SearchMeaningUnindexedKindsForTest = searchMeaningUnindexedKinds
 const SearchMessageKindForTest = searchMessageKind
 
 const SearchIssueKindForTest = searchIssueKind
+
+const SearchAskKindForTest = searchAskKind
 
 const SearchNoKindForTest = SearchNoKind
 

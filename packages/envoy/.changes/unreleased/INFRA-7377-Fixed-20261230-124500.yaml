@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A search by meaning at a past time (`as_of`, or a token that carries one) takes less time when it
+  asks for some kinds or for one project. Before, it read every version of every kind that holds
+  its words, and dropped the other kinds and projects at the end.
+  A search that names only projects its reader may not see compares no text and embeds nothing.
+  Before, that held for one project, and not for several.
+  The record of a search at a past time has a step `words_read`, the ranking of its words.
+time: 2026-12-30T12:45:00Z
+custom:
+  Issue: INFRA-7377

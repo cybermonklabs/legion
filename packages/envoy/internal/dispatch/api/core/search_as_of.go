@@ -32,9 +32,9 @@ func searchAsOfMatchedTexts(versions store.TextVersions, ranksFirst bool, kinds 
 	if ranksFirst {
 		columns = "v.kind, v.id, v.issue_key, v.project_key, "
 	}
-	onlyKinds := ""
-	if exclude := kinds.exclusionOn("v.kind"); exclude != "" {
-		onlyKinds = " and not (" + exclude + ")"
+	wanted := " and " + kinds.versionsOn("v.kind")
+	if ranksFirst {
+		wanted += searchAsOfTextsOfProject
 	}
 	projection, ordinary, projected := "", "", ""
 	if kinds&(1<<searchCommentKind) == 0 {
@@ -48,17 +48,22 @@ func searchAsOfMatchedTexts(versions store.TextVersions, ranksFirst bool, kinds 
 		"text_matched as materialized (\n" +
 		"  " + matched + "\n" +
 		"    from (select " + columns + "v.search from text_versions v, q\n" +
-		"           where " + searchAsOfQueryTree + " <> 'T' and v.match_search @@ " + searchAsOfQueryWords + onlyKinds + ordinary + "\n" +
+		"           where " + searchAsOfQueryTree + " <> 'T' and v.match_search @@ " + searchAsOfQueryWords + wanted + ordinary + "\n" +
 		"          offset 0) v, q\n" +
 		"   where v.search @@ q.tsq\n" +
 		"  union all\n" +
 		"  " + matched + "\n" +
 		"    from (select " + columns + "v.search from text_versions v, q\n" +
-		"           where " + searchAsOfQueryTree + " = 'T'" + onlyKinds + ordinary + "\n" +
+		"           where " + searchAsOfQueryTree + " = 'T'" + wanted + ordinary + "\n" +
 		"          offset 0) v, q\n" +
 		"   where v.search @@ q.tsq" + projected + "\n" +
 		"),\n"
 }
+
+const searchAsOfTextsOfProject = `
+             and (case when $2 = '' then true
+                       when v.kind = 'issue' then exists (select from public.issues named_issue where named_issue.key = v.id and named_issue.project_key = $2)
+                       else v.issue_key is null or v.project_key = $2 end)`
 
 func searchAsOfProjectedStatusComments(cut string) string {
 	return `status_comment_versions as materialized (
