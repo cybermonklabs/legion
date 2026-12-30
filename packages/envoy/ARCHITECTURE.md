@@ -284,6 +284,8 @@ The three share one module, which pins their dependency versions, and one image;
 
 - An answering search transaction resolves its current viewer and every row-derived ranking input together, so a gate read or losing hedge cannot lend another snapshot's hidden issue order to its answer.
   The related-item check's meaning stage is the exception: it takes the keyword matches of the stage before it, and matches again only where the caller's access has changed since.
+  A full search for only an issue key runs neither keyword ranking nor a search by meaning, and answers from the recorded references once its transaction has confirmed that the reader may read the key's project.
+  Where the reader may not, it goes on as a search of texts, as for a project that does not exist, so its answer reveals no hidden project.
   Historical candidate bounds apply the item's owner rule before limiting rows; a stored keyword version's project label does not establish ownership of a conversation file.
 
 - The store decides at each boot how keyword search ranks, from the database alone: BM25 where the database holds the extension `pg_textsearch`, PostgreSQL's built-in text search where it does not.
