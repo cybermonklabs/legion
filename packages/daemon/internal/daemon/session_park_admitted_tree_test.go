@@ -879,8 +879,8 @@ func (p *admittedParkRig) parkInOrder(t *testing.T, tree admittedParkTree, write
 	t.Logf("held every Dispatch issue event after stream message %d: %s's event %d as stream messages %v; %s's issue.stopped at its own sequence %d by %s at by_seq %d (cause %s) as stream messages %v; %d others",
 		since, tree.root, event.Seq, admittedParkSequences(source), tree.child, notice.Seq, notice.Payload.By, notice.Payload.BySeq, notice.Payload.Cause,
 		admittedParkSequences(notices), len(others))
-	if notice.Payload.By != tree.root || notice.Payload.BySeq != event.Seq {
-		t.Fatalf("Dispatch's issue.stopped notice of %s names %s at by_seq %d, want %s at %d", tree.child, notice.Payload.By, notice.Payload.BySeq, tree.root, event.Seq)
+	if notice.Payload.By != tree.root || notice.Payload.BySeq != event.Seq || !p.ownNotice(t, tree.child, notice) {
+		t.Fatalf("Dispatch's issue.stopped notice of %s at its sequence %d names %s at by_seq %d, want its own event naming %s at %d", tree.child, notice.Seq, notice.Payload.By, notice.Payload.BySeq, tree.root, event.Seq)
 	}
 	exited := func() bool {
 		for _, worker := range append(append([]admittedParkWorker{child}, roots...), grand...) {
@@ -967,8 +967,8 @@ func (p *admittedParkRig) grandchildStopped(t *testing.T, tree admittedParkTree,
 			notice = admittedParkDecode(msg.Data)
 		}
 	}
-	if notice.Payload.By != tree.root || notice.Payload.BySeq != seq {
-		t.Fatalf("(g) Dispatch's issue.stopped notice of %s names %s at by_seq %d, want %s at %d", key, notice.Payload.By, notice.Payload.BySeq, tree.root, seq)
+	if notice.Payload.By != tree.root || notice.Payload.BySeq != seq || !p.ownNotice(t, key, notice) {
+		t.Fatalf("(g) Dispatch's issue.stopped notice of %s at its sequence %d names %s at by_seq %d, want its own event naming %s at %d", key, notice.Seq, notice.Payload.By, notice.Payload.BySeq, tree.root, seq)
 	}
 	idleRigEventually(t, fmt.Sprintf("the daemon of project %s to claim %s's stop by %s at by_seq %d", r.cfg.Project, key, tree.root, seq), func() bool {
 		return p.stopsSeen(t, key)[tree.root].BySeq == seq
@@ -1683,4 +1683,11 @@ func (p *admittedParkRig) architectClaim(key string) api.OperatorClaim {
 		}
 	}
 	return api.OperatorClaim{}
+}
+
+func (p *admittedParkRig) ownNotice(t *testing.T, key string, notice admittedParkEnvelope) bool {
+	t.Helper()
+	return notice.IssueKey == key && slices.ContainsFunc(p.events(t, key), func(event admittedParkEvent) bool {
+		return event.Type == "issue.stopped" && event.Seq == notice.Seq
+	})
 }
