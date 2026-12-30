@@ -1,11 +1,16 @@
 import type { Browser, BrowserContext, BrowserContextOptions, Page } from "@playwright/test";
 
 import { devSignInError, devSignInPath, reusableSessionCookie } from "./api";
+import { type ConversationChoice, keepTodaysConversation } from "./conversation-option";
 import { harnessSignIn } from "./harness-signin";
 import { measured } from "./measure";
 import { verifiedPersonOf, verifiedSessionCookies } from "./verified-identity";
 
-export async function signIn(context: BrowserContext, login: string): Promise<void> {
+export async function signIn(
+  context: BrowserContext,
+  login: string,
+  { conversation = "today" }: { conversation?: ConversationChoice } = {}
+): Promise<void> {
   await measured("sign-in", async () => {
     if (harnessSignIn === "oidc") {
       await context.addCookies(await verifiedSessionCookies(verifiedPersonOf(login)));
@@ -21,6 +26,7 @@ export async function signIn(context: BrowserContext, login: string): Promise<vo
       throw devSignInError(login, response.status(), await response.text());
     }
   });
+  if (conversation === "today") await keepTodaysConversation(context, login);
 }
 
 export async function asUser(

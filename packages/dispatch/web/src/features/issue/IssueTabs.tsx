@@ -1,9 +1,9 @@
 import type { ReactNode } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 
 import { Tabs } from "../../components/Tabs";
 import { useThreadsWaiting } from "../issue-threads/waiting";
-import { buildIssuePath, type IssueTab, threadsTabOn } from "../refs/page-routes";
+import { buildIssuePath, type IssueTab } from "../refs/page-routes";
 import { issueTabs } from "./issue-tab-list";
 
 export function IssueTabs({
@@ -12,6 +12,7 @@ export function IssueTabs({
   issueKey,
   keptSearch = "",
   onBeforeTabChange,
+  threads = false,
   toolbar,
 }: {
   activeTab: IssueTab;
@@ -19,11 +20,10 @@ export function IssueTabs({
   issueKey: string;
   keptSearch?: string;
   onBeforeTabChange: (current: IssueTab) => void;
+  threads?: boolean;
   toolbar?: ReactNode;
 }): ReactNode {
   const navigate = useNavigate();
-  const { search } = useLocation();
-  const threads = threadsTabOn(search);
   const waiting = useThreadsWaiting(issueKey, threads);
 
   return (

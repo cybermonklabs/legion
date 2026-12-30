@@ -263,6 +263,7 @@ test("with the new page stored, a link to a row of the tree draws today's page w
     if (path !== "/api/v2/issues/{key}/tree") throw new ApiError(404, { code: "NOT_FOUND" });
     return conversationPage([post]);
   }) as never);
+  api.getInbox = async () => [];
   try {
     renderShellAt(1280, 0, 0, [], treeRowPath(issue.key, row));
 

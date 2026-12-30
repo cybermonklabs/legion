@@ -49,7 +49,7 @@ import { clampColumnWidth, DEFAULT_COLUMN_WIDTH } from "./features/agent-view/wo
 import { legacyPinnedIds, useAgentPinWrite } from "./features/agents/pins";
 import { totalUnreadReplies, unreadRepliesLabel } from "./features/agents/unread";
 import { draftStoresSignedIn, draftStoresSignedOut } from "./features/conversation/unsent-drafts";
-import { useConversationTreeHere } from "./features/conversation-tree/tree-here";
+import { useConversationHere } from "./features/conversation-tree/tree-here";
 import { TextAskBlockCard } from "./features/doc/AskBlockCard";
 import { DraftsNotKept } from "./features/inbox/DraftsNotKept";
 import { inboxSignInAddress } from "./features/inbox/entry-state";
@@ -667,8 +667,12 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   const detailsIssue = parseIssuePath(location.pathname)?.key;
   const drawerState = useMarginDrawerState(detailsIssue);
   const detailsDrawer = issueFrame ? drawerState : undefined;
-  const treeHere = useConversationTreeHere(location.pathname, location.search) && !issueFrame;
-  const hasMargin = routeHasMargin(location.pathname, location.search, treeHere);
+  const conversationHere = useConversationHere(location.pathname, location.search);
+  const hasMargin = routeHasMargin(
+    location.pathname,
+    location.search,
+    conversationHere.tree && !issueFrame
+  );
   const marginRailShown = hasMargin && marginHidden;
   const agentColumnShown = workspace.shown && !agentColumnHidden;
   const rightRailShown = marginRailShown || (workspace.shown && agentColumnHidden);
@@ -686,7 +690,8 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
             : "";
   const inboxFillsViewport = useInboxFillsViewport();
   const phoneViewport = useMediaQuery(INBOX_PHONE_VIEWPORT_QUERY);
-  const threadsTab = !issueFrame && threadsTabRoute(location.pathname, location.search);
+  const threadsTab =
+    !issueFrame && threadsTabRoute(location.pathname, location.search, conversationHere.threads);
   const fillsViewport =
     routeFillsViewport(location.pathname) ||
     (threadsTab && !phoneViewport) ||
@@ -780,7 +785,8 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   const unknownRoute = unknownToShell(
     location.pathname,
     location.search,
-    issuePageChoice === "outline"
+    issuePageChoice === "outline",
+    conversationHere.threads
   );
   const routeProject = unknownRoute ? undefined : routeProjectOf(location.pathname);
   useKeymap("global", [
@@ -1200,6 +1206,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
           <CreateIssueDialog
             newPage={issuePageChoice === "outline"}
             onClose={() => setCreateOpen(false)}
+            threads={conversationHere.threads}
           />
         ) : null}
         <LinkClickHost />

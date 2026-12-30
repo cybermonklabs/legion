@@ -6,6 +6,7 @@ import {
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
+import { useConversationHere } from "../conversation-tree/tree-here";
 import { useProjectArtifact } from "../document/useProjectArtifact";
 import { useIssuePageChoice } from "../issue-page/choice";
 import { documentRouteOf, routeProjectOf, unknownToShell } from "../refs/page-routes";
@@ -31,25 +32,31 @@ export interface BarScope {
 export function useBarScope(query: string): BarScope {
   const address = usePageAddress();
   const newPage = useIssuePageChoice()[0] === "outline";
+  const threads = useConversationHere(address.pathname, address.search).threads;
   const [pageProject] = useState(() =>
-    unknownToShell(address.pathname, address.search, newPage)
+    unknownToShell(address.pathname, address.search, newPage, threads)
       ? undefined
       : routeProjectOf(address.pathname)
   );
   const [cursor] = useState(scopeAtCursor);
   const blockScope = cursor?.label;
-  const [projectScope] = useState(() => scopeOfProject(address.pathname, address.search, newPage));
+  const [projectScope] = useState(() =>
+    scopeOfProject(address.pathname, address.search, newPage, threads)
+  );
   const [scopeLevel, setScopeLevel] = useState<BarScopeLevel>("page");
   const [selectedIssues] = useState(readSelectedIssues);
   const [documentRoute] = useState(() => documentRouteOf(address.pathname, address.search));
-  const [pageIssue] = useState(() => issueOfPage(address.pathname, address.search, newPage));
+  const [pageIssue] = useState(() =>
+    issueOfPage(address.pathname, address.search, newPage, threads)
+  );
   const documentName = useProjectArtifact(documentRoute).data?.name;
   const pageScope = scopeOfPage(
     address.pathname,
     address.search,
     documentName,
     selectedIssues,
-    newPage
+    newPage,
+    threads
   );
   const scope =
     scopeLevel === "block" ? blockScope : scopeLevel === "project" ? projectScope : pageScope;

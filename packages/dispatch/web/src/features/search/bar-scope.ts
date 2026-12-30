@@ -5,6 +5,7 @@ import {
   parseIssuePath,
   parseProjectPath,
   routeProjectOf,
+  threadsTabOn,
   unknownToShell,
 } from "../refs/page-routes";
 
@@ -56,9 +57,10 @@ export function scopeAtCursor(): { label: string; id: string } | undefined {
 export function scopeOfProject(
   pathname: string,
   search: string,
-  newPage = false
+  newPage = false,
+  threads = threadsTabOn(search)
 ): string | undefined {
-  if (unknownToShell(pathname, search, newPage)) return undefined;
+  if (unknownToShell(pathname, search, newPage, threads)) return undefined;
   const project = routeProjectOf(pathname);
   return project === undefined ? undefined : `the project ${project}`;
 }
@@ -68,9 +70,10 @@ export function scopeOfPage(
   search: string,
   documentName: string | undefined,
   selected: readonly string[],
-  newPage = false
+  newPage = false,
+  threads = threadsTabOn(search)
 ): string | undefined {
-  if (unknownToShell(pathname, search, newPage)) return undefined;
+  if (unknownToShell(pathname, search, newPage, threads)) return undefined;
   const issue = parseIssuePath(pathname, search);
   if (issue !== undefined) {
     return issue.key;
@@ -82,11 +85,18 @@ export function scopeOfPage(
   if (project.kind === "document") {
     return documentName ?? project.slug;
   }
-  return selected.length === 0 ? scopeOfProject(pathname, search, newPage) : joinKeys(selected);
+  return selected.length === 0
+    ? scopeOfProject(pathname, search, newPage, threads)
+    : joinKeys(selected);
 }
 
-export function issueOfPage(pathname: string, search: string, newPage = false): string | undefined {
-  if (unknownToShell(pathname, search, newPage)) return undefined;
+export function issueOfPage(
+  pathname: string,
+  search: string,
+  newPage = false,
+  threads = threadsTabOn(search)
+): string | undefined {
+  if (unknownToShell(pathname, search, newPage, threads)) return undefined;
   return parseIssuePath(pathname, search)?.key;
 }
 

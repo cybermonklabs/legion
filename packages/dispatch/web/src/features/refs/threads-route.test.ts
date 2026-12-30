@@ -125,3 +125,11 @@ test("behind ?threads=1 the Threads route keeps its issue's search scope and pro
   expect(scopeOfPage(path, "", undefined, [])).toBeUndefined();
   expect(scopeOfProject(path, "")).toBeUndefined();
 });
+
+test("a Threads tab the tree draws, with no ?threads=1, keeps its issue's search scope and project", () => {
+  const path = `/issues/ACME-1/threads/${RECORD}`;
+  expect(unknownToShell(path, "", false, true)).toBe(false);
+  expect(issueOfPage(path, "", false, true)).toBe("ACME-1");
+  expect(scopeOfPage(path, "", undefined, [], false, true)).toBe("ACME-1");
+  expect(scopeOfProject(path, "", false, true)).toBe("the project ACME");
+});
