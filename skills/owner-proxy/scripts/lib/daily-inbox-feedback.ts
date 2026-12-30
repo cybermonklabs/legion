@@ -1,6 +1,8 @@
 import { type DispatchRead, readAsDispatchOwner } from "../kinds/dispatch/transport.ts";
 import { effectiveMode, type ProxyConfig } from "./config.ts";
+import { ownerDispatchRepairSender } from "./daily-answer-feedback.ts";
 import { type FeedbackCounts, inDailyWindow } from "./daily-report.ts";
+import { isDispatchEventId } from "./dispatch-answer-receipt.ts";
 import { readDispatchAskFeedback } from "./dispatch-feedback.ts";
 import type { ProxyEntry } from "./entry.ts";
 import { field } from "./json.ts";
@@ -11,19 +13,9 @@ export async function dailyFeedbackCounts(
   from: Date,
   to: Date,
   read: DispatchRead = readAsDispatchOwner
-): Promise<FeedbackCounts | undefined> {
-  const ownerRepairAttempts = new Map<string, ProxyEntry>();
-  for (const row of records) {
-    if (
-      row.type === "review_repair_attempt" &&
-      row.stage === "repair" &&
-      typeof row.repair_of === "string" &&
-      typeof row.correction_id === "string" &&
-      field(row.write_request, "source") === "dispatch" &&
-      field(row.write_request, "authority") === "owner"
-    )
-      ownerRepairAttempts.set(row.id, row);
-  }
+): Promise<FeedbackCounts> {
+  const byId = new Map(records.map((row) => [row.id, row]));
+  let unattributed = 0;
   const asks = new Map<string, { session: string; tokenId: string; eventId: number }[]>();
   for (const row of records) {
     const repaired = row.type === "review_repair_attempt" && row.stage === "repaired";
@@ -34,40 +26,26 @@ export async function dailyFeedbackCounts(
     )
       continue;
     const id = /\/ask\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i.exec(row.item ?? "")?.[1];
-    if (!id) continue;
-    if (repaired) {
-      const attempt =
-        typeof row.attempt_id === "string" ? ownerRepairAttempts.get(row.attempt_id) : undefined;
-      if (
-        !attempt ||
-        attempt.repair_of !== row.repair_of ||
-        attempt.correction_id !== row.correction_id ||
-        attempt.item !== row.item ||
-        attempt.kind !== row.kind ||
-        attempt.project !== row.project ||
-        attempt.session !== row.judge_session
-      )
-        continue;
-    }
     const eventId = repaired ? field(row.receipt, "source_event_id") : row.source_event_id;
+    const sender = repaired
+      ? ownerDispatchRepairSender(
+          row,
+          typeof row.attempt_id === "string" ? byId.get(row.attempt_id) : undefined
+        )
+      : { session: row.judge_session, tokenId: row.token_id };
     if (
-      typeof row.judge_session !== "string" ||
-      !row.judge_session ||
-      typeof row.token_id !== "string" ||
-      !row.token_id ||
-      typeof eventId !== "number" ||
-      !Number.isSafeInteger(eventId) ||
-      eventId <= 0
+      !id ||
+      typeof sender?.session !== "string" ||
+      !sender.session ||
+      typeof sender.tokenId !== "string" ||
+      !sender.tokenId ||
+      !isDispatchEventId(eventId)
     ) {
-      if (repaired) continue;
-      return;
+      if (!repaired) unattributed++;
+      continue;
     }
     const senders = asks.get(id) ?? [];
-    senders.push({
-      session: row.judge_session,
-      tokenId: row.token_id,
-      eventId,
-    });
+    senders.push({ session: sender.session, tokenId: sender.tokenId, eventId });
     asks.set(id, senders);
   }
   const readOwner = (path: string) => read(config, path);
@@ -89,5 +67,5 @@ export async function dailyFeedbackCounts(
       }
     }
   }
-  return counts;
+  return { ...counts, ...(unattributed > 0 && { unattributed }) };
 }

@@ -80,6 +80,36 @@ test("a reopened ledger keeps the manual cover's owner and project cutoffs", asy
   expect(await reopened.openEntries()).toEqual([]);
 });
 
+test.each([
+  {
+    type: "review_comment",
+    item: ref,
+    project: "REC",
+    revision: 1,
+    mode: "shadow" as const,
+    state: "final",
+    entry_id: found.id,
+    review_id: wake.id,
+    answer_event_id: "owner-comment",
+  },
+  {
+    type: "review_comment_done",
+    state: "confirmed",
+    comment_entry_id: found.id,
+  },
+])("a cold ledger read preserves the $type receipt", async (fields) => {
+  const path = tempPath();
+  const receipt = {
+    ...wake,
+    ...fields,
+    kind: "questions",
+    session: "review-worker",
+  };
+  const section = receipt.item ? "questions" : "proxy";
+  writeFileSync(path, `# ${next}\n\n## ${section}\n\n${renderEntry(receipt)}`);
+  expect(await openLedger(path).readDays()).toEqual([receipt]);
+});
+
 test("file keeps the arrived day after midnight and returns the latest open state per item revision", async () => {
   const path = tempPath();
   const ledger = openLedger(path);

@@ -12,6 +12,7 @@ import type { DailyRunReport } from "./run-report-file.ts";
 export interface FeedbackCounts {
   agreements: number;
   disagreements: number;
+  unattributed?: number;
 }
 
 export function inDailyWindow(value: string, from: Date, to: Date) {
@@ -103,7 +104,6 @@ function previousReports(
   const legacy: { start: number; end: number; recorded: number }[] = [];
   const cutoff = to.toISOString();
   const duration = to.getTime() - from.getTime();
-  let earliest = from.getTime();
   const completed = records.filter(
     (row) => row.type === "daily_report" && (row.state === "sent" || row.state === "local")
   );
@@ -112,14 +112,13 @@ function previousReports(
     const end = Date.parse(`${row.day}${cutoff.slice(10)}`);
     if (!Number.isFinite(end)) continue;
     const start = end - duration;
-    earliest = Math.min(earliest, start);
     if (Array.isArray(row.act_keys)) {
       for (const key of row.act_keys) if (typeof key === "string") keys.add(key);
     } else if (row.acts !== 0) {
       legacy.push({ start, end, recorded: Date.parse(row.at) });
     }
   }
-  return { keys, earliest, legacy };
+  return { keys, legacy };
 }
 
 export async function renderDailyReport({
@@ -160,6 +159,11 @@ export async function renderDailyReport({
     feedbackCounts
       ? `Inbox feedback: ${feedbackCounts.agreements} agreements, ${feedbackCounts.disagreements} disagreements.`
       : "Inbox feedback counts were unavailable.",
+    ...(feedbackCounts?.unattributed
+      ? [
+          `${feedbackCounts.unattributed} unattributed Inbox ${feedbackCounts.unattributed === 1 ? "answer" : "answers"}.`,
+        ]
+      : []),
     ""
   );
   const coverActs = new Set(
@@ -192,7 +196,7 @@ export async function renderDailyReport({
     )
       repairAttempts.add(repairKey(row));
   }
-  const { keys: seenActs, earliest, legacy } = previousReports(records, fileReports, from, to);
+  const { keys: seenActs, legacy } = previousReports(records, fileReports, from, to);
   const actKeys: string[] = [];
   const correctionEntryIds: string[] = [];
   function includeAct(row: ProxyEntry, key: string) {
@@ -201,7 +205,6 @@ export async function renderDailyReport({
     if (
       !Number.isFinite(time) ||
       time >= to.getTime() ||
-      (time < earliest && recorded < earliest) ||
       seenActs.has(key) ||
       legacy.some(
         (window) => window.start <= time && time < window.end && recorded <= window.recorded
@@ -218,17 +221,24 @@ export async function renderDailyReport({
     const day = kindRows.filter((row) => inDailyWindow(actTime(row), from, to));
     for (const row of kindRows) {
       const previous = verdicts.get(JSON.stringify([row.kind, row.item, row.revision]));
-      if (row.type === "confirmed" && row.item) {
+      const readBack = asObject(row.read_back);
+      const sourceAcceptedStaleAct =
+        row.type === "stale_caught" &&
+        typeof row.source_id === "string" &&
+        row.source_id.length > 0 &&
+        typeof row.link === "string" &&
+        row.link.length > 0 &&
+        asObject(readBack?.review) !== null;
+      if (row.item && (row.type === "confirmed" || sourceAcceptedStaleAct)) {
         const receipt = asObject(row.receipt);
         const identity =
           row.source_event_id ?? row.source_id ?? row.intent_id ?? receipt?.id ?? row.id;
         const key = JSON.stringify([kind, row.item, String(identity)]);
         if (!includeAct(row, key)) continue;
-        const correction = allowCorrectionReply
-          ? ` Correction prefix: \`Correct act ${row.id}:\`.`
-          : "";
-        if (allowCorrectionReply) correctionEntryIds.push(row.id);
-        const sourceAnswer = asObject(row.read_back)?.answer ?? receipt?.answer;
+        const canCorrect = allowCorrectionReply && row.type === "confirmed";
+        const correction = canCorrect ? ` Correction prefix: \`Correct act ${row.id}:\`.` : "";
+        if (canCorrect) correctionEntryIds.push(row.id);
+        const sourceAnswer = readBack?.answer ?? receipt?.answer;
         const decision =
           dispatchAnswerDecision(sourceAnswer) ??
           row.act_text ??

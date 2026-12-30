@@ -1,8 +1,8 @@
 import { isDeepStrictEqual } from "node:util";
 import {
-  type NoticeTarget,
+  type DispatchRepairContext,
+  matchesSettledDispatchAsk,
   prepareRepair,
-  type RepairContext,
   type RepairOperation,
   RepairRefused,
   type Replacement,
@@ -15,7 +15,6 @@ import { dispatchRepairReceipt } from "./daily-review-repair-dispatch-receipt.ts
 import { asObject, field } from "./json.ts";
 
 type Row = Record<string, unknown>;
-type DispatchContext = RepairContext & { ask: Row; path: string; notice: NoticeTarget };
 
 function documentVersions(value: unknown) {
   if (!Array.isArray(value) || value.length === 0) return;
@@ -42,7 +41,7 @@ function hasSender(act: unknown, session: string, tokenId: string) {
 }
 
 export async function approvalRepair(
-  ctx: DispatchContext,
+  ctx: DispatchRepairContext,
   replacement: Extract<Replacement, { kind: "approval" }>
 ) {
   const { original, correction, delivery, ask, path } = ctx;
@@ -63,10 +62,7 @@ export async function approvalRepair(
     !documents ||
     !text(askId) ||
     !priorAsk ||
-    priorAsk.id !== askId ||
-    priorAsk.kind !== "approval" ||
-    priorAsk.state !== "answered" ||
-    priorAsk.issue_key !== ask.issue_key ||
+    !matchesSettledDispatchAsk(priorAsk, ask) ||
     !isDeepStrictEqual(documentVersions(field(priorAsk.approval, "documents")), documents) ||
     (editedAt !== null && !time(editedAt)) ||
     !answer ||
@@ -101,10 +97,7 @@ export async function approvalRepair(
   });
   function matchesAsk(value: Row) {
     return (
-      value.id === askId &&
-      value.kind === "approval" &&
-      value.issue_key === ask.issue_key &&
-      value.state === "answered" &&
+      matchesSettledDispatchAsk(value, ask) &&
       value.edited_at === editedAt &&
       isDeepStrictEqual(documentVersions(field(value.approval, "documents")), documents)
     );

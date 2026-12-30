@@ -31,8 +31,7 @@ import "slices"
 // (record.Notice.Blocked and Held) in its raw payload, which the notice read-back serves as it was
 // queued (AnswerControllerNotice, an identity answer). The release before decodes a queued notice
 // strictly and knows no `cycle`, so a rollback takes the key off each queued notice of its project
-// first (store's blocked_cycle_way_back.sql; docs/rollbacks/sections/
-// rolling-back-the-release-that-names-a-blocked-by-cycle.md).
+// first (store's blocked_cycle_way_back.sql).
 const blockedCycleAndMergeReadContract = 20261220050804
 
 func init() {

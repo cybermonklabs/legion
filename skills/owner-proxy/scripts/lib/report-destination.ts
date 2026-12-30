@@ -1,3 +1,5 @@
+import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs";
+import { isAbsolute } from "node:path";
 import type { ProxyConfig } from "./config.ts";
 
 function loopbackOrigin(input: string | undefined): string | undefined {
@@ -12,11 +14,35 @@ function loopbackOrigin(input: string | undefined): string | undefined {
   }
 }
 
+function launchOrigin(path: string | undefined): string | undefined {
+  if (!path || !isAbsolute(path)) return;
+  try {
+    const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const stat = fstatSync(fd);
+      if (
+        !stat.isFile() ||
+        stat.uid !== process.getuid?.() ||
+        (stat.mode & 0o777) !== 0o600 ||
+        stat.nlink !== 1 ||
+        stat.size > 128
+      )
+        return;
+      return loopbackOrigin(readFileSync(fd, "utf8").trimEnd());
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return undefined;
+  }
+}
+
 export function isolatedReportOrigin(
   env: Readonly<Record<string, string | undefined>> = process.env
 ): string | undefined {
   const dispatch = loopbackOrigin(env.DISPATCH_URL);
-  if (dispatch === loopbackOrigin(env.OWNER_PROXY_ISOLATED_DISPATCH_ORIGIN)) return dispatch;
+  if (dispatch && dispatch === launchOrigin(env.OWNER_PROXY_ISOLATED_DISPATCH_ATTESTATION))
+    return dispatch;
 }
 
 export function assertReportDestination(

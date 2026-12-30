@@ -1,6 +1,12 @@
-import { isDeepStrictEqual } from "node:util";
 import type { ProxyConfig } from "./config.ts";
-import { answerChanged, matchesConfirmedAnswer, selectionLabels } from "./daily-answer-feedback.ts";
+import {
+  answerChanged,
+  dispatchRepairAnswers,
+  matchesConfirmedAnswer,
+  matchesRepairAnswer,
+  sameFeedbackItem,
+  selectionLabels,
+} from "./daily-answer-feedback.ts";
 import type { ModeHoldAnswer } from "./daily-mode-holds.ts";
 import { actTime } from "./daily-report.ts";
 import {
@@ -50,7 +56,8 @@ export async function recordDailyFeedback({
     link: string,
     body: string,
     decision: ReviewedCorrection,
-    previousAnswer?: Record<string, unknown>
+    previousAnswer?: Record<string, unknown>,
+    corrects = target.id
   ) => {
     await append({
       type: "owner_answer",
@@ -64,7 +71,7 @@ export async function recordDailyFeedback({
       source,
       answer_event_id: id,
       answered_at: answerAt,
-      corrects: target.id,
+      corrects,
       answer: body,
       previous_answer: previousAnswer,
       link,
@@ -75,6 +82,7 @@ export async function recordDailyFeedback({
     processed.add(id);
   };
 
+  const repairs = [...dispatchRepairAnswers(records).values()];
   for (const entry of [...records]) {
     if (
       entry.type !== "owner_answer" ||
@@ -96,27 +104,39 @@ export async function recordDailyFeedback({
       typeof answer.at !== "string"
     )
       continue;
-    const answeredAt = Date.parse(answer.at);
-    if (!Number.isFinite(answeredAt) || answeredAt > now.getTime()) continue;
-    const act = records.findLast(
-      (record) =>
-        record.type === "confirmed" &&
-        record.kind === entry.kind &&
-        record.item === entry.item &&
-        isDeepStrictEqual(record.revision, entry.revision) &&
-        Date.parse(actTime(record)) < answeredAt &&
-        matchesConfirmedAnswer(record, previous)
+    const answerAt = answer.at;
+    const answeredAt = Date.parse(answerAt);
+    if (
+      !Number.isFinite(answeredAt) ||
+      answeredAt > now.getTime() ||
+      !answerChanged(answer, previous)
+    )
+      continue;
+    const repair = repairs.find(
+      (candidate) =>
+        sameFeedbackItem(candidate.original, entry) &&
+        matchesRepairAnswer(candidate, previous, entry.event_id, answerAt, owner)
     );
-    if (!act || !answerChanged(answer, previous)) continue;
+    const act =
+      repair?.original ??
+      records.findLast(
+        (record) =>
+          record.type === "confirmed" &&
+          sameFeedbackItem(record, entry) &&
+          Date.parse(actTime(record)) < answeredAt &&
+          matchesConfirmedAnswer(record, previous)
+      );
+    if (!act) continue;
     await label(
       act,
       "dispatch",
       id,
-      answer.at,
+      answerAt,
       entry.item,
       String(answer.text ?? selectionLabels(answer.selected)?.join(", ") ?? ""),
       { overturn: true, cost: 0 },
-      previous
+      previous,
+      repair?.entry.id
     );
   }
 

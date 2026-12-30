@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { captureCommand } from "../../../skills/owner-proxy/scripts/lib/commands.ts";
 import type { ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import {
   dailyWindow,
@@ -60,9 +59,15 @@ test("one review work entry appears at the configured UTC boundary and stays unt
 test("the public CLI registers both report and review commands", async () => {
   const cli = new URL("../../../skills/owner-proxy/scripts/owner-proxy.ts", import.meta.url)
     .pathname;
-  const result = await captureCommand([process.execPath, cli], { timeoutMs: 12_000 });
-  expect(result.code).toBe(1);
-  const body = JSON.parse(result.stdout);
+  const child = Bun.spawn([process.execPath, cli], {
+    timeout: 12_000,
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "ignore",
+  });
+  const [code, stdout] = await Promise.all([child.exited, new Response(child.stdout).text()]);
+  expect(code).toBe(1);
+  const body = JSON.parse(stdout);
   expect(body.error).toMatch(/\breport\b/);
   expect(body.error).toMatch(/\breview\b/);
 });

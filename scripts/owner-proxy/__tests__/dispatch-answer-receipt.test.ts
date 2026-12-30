@@ -1,8 +1,12 @@
 import { expect, test } from "bun:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import type { RepairContext } from "../../../skills/owner-proxy/scripts/lib/daily-review-repair-contract.ts";
 import { dispatchRepair } from "../../../skills/owner-proxy/scripts/lib/daily-review-repair-dispatch.ts";
 import { dispatchAnswerEventLink } from "../../../skills/owner-proxy/scripts/lib/dispatch-answer-receipt.ts";
+import { attestDispatchFixture } from "./fixtures/dispatch-attestation.ts";
 
 const askId = "4dbcfc25-3f8a-4a4f-98d6-bafa8941e2fd";
 const askPath = `/api/v1/asks/${askId}`;
@@ -147,21 +151,22 @@ function fixture(events: AnswerEvent[], alreadyRepaired = false) {
   };
 }
 
-function withDispatchOrigin(run: () => Promise<void>, server = origin, isolatedOrigin?: string) {
+function withDispatchOrigin(run: () => Promise<void>, server = origin, attestation?: string) {
   const prior = process.env.DISPATCH_URL;
   const publicOrigin = process.env.DISPATCH_PUBLIC_URL;
-  const priorIsolatedOrigin = process.env.OWNER_PROXY_ISOLATED_DISPATCH_ORIGIN;
+  const priorAttestation = process.env.OWNER_PROXY_ISOLATED_DISPATCH_ATTESTATION;
   process.env.DISPATCH_URL = server;
   process.env.DISPATCH_PUBLIC_URL = origin;
-  if (isolatedOrigin === undefined) delete process.env.OWNER_PROXY_ISOLATED_DISPATCH_ORIGIN;
-  else process.env.OWNER_PROXY_ISOLATED_DISPATCH_ORIGIN = isolatedOrigin;
+  if (attestation === undefined) delete process.env.OWNER_PROXY_ISOLATED_DISPATCH_ATTESTATION;
+  else process.env.OWNER_PROXY_ISOLATED_DISPATCH_ATTESTATION = attestation;
   return run().finally(() => {
     if (prior === undefined) delete process.env.DISPATCH_URL;
     else process.env.DISPATCH_URL = prior;
     if (publicOrigin === undefined) delete process.env.DISPATCH_PUBLIC_URL;
     else process.env.DISPATCH_PUBLIC_URL = publicOrigin;
-    if (priorIsolatedOrigin === undefined) delete process.env.OWNER_PROXY_ISOLATED_DISPATCH_ORIGIN;
-    else process.env.OWNER_PROXY_ISOLATED_DISPATCH_ORIGIN = priorIsolatedOrigin;
+    if (priorAttestation === undefined)
+      delete process.env.OWNER_PROXY_ISOLATED_DISPATCH_ATTESTATION;
+    else process.env.OWNER_PROXY_ISOLATED_DISPATCH_ATTESTATION = priorAttestation;
   });
 }
 
@@ -177,17 +182,23 @@ test.each([
   }, server)
 );
 
-test("an attested isolated answer link stays on the isolated origin", () => {
+test("an attested isolated answer link stays on the isolated origin", async () => {
   const isolated = "http://127.0.0.1:8766";
-  return withDispatchOrigin(
-    async () => {
-      expect(dispatchAnswerEventLink(item, "questions", 42)).toBe(
-        `${isolated}/api/v1/issues/FIX-10/events?ids=42`
-      );
-    },
-    isolated,
-    isolated
-  );
+  const directory = await mkdtemp(join(tmpdir(), "owner-proxy-receipt-"));
+  try {
+    const env = attestDispatchFixture(directory, isolated);
+    await withDispatchOrigin(
+      async () => {
+        expect(dispatchAnswerEventLink(item, "questions", 42)).toBe(
+          `${isolated}/api/v1/issues/FIX-10/events?ids=42`
+        );
+      },
+      isolated,
+      env.OWNER_PROXY_ISOLATED_DISPATCH_ATTESTATION
+    );
+  } finally {
+    await rm(directory, { recursive: true });
+  }
 });
 
 test("a question repair names the replacement answer event and the chosen option", () =>

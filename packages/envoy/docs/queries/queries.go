@@ -1,5 +1,4 @@
-// Package queries holds the measurement's DuckDB query files beside their docs (schemas.md), so
-// that a test runs each file as the docs hold it (internal/linequery).
+// Package queries holds the measurement's DuckDB query files.
 package queries
 
 import "embed"

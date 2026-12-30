@@ -14,6 +14,10 @@ const askID = "4dbcfc25-3f8a-4a4f-98d6-bafa8941e2fd";
 const commentID = "33374420-fdf3-4ba2-8ac0-b62fd842d91c";
 const noticeID = "70ce5da6-1154-424c-97f3-53e35f6d21de";
 const item = `dispatch://FIX-10/ask/${askID}`;
+const artifactID = "e334ae30-069a-4cf5-b77b-779f7a140772";
+const artifactPath = `/api/v1/artifacts/${artifactID}`;
+const projectDocument = "dispatch://FIX/artifact/project-guide-md";
+const projectItem = `${projectDocument}/ask/${askID}`;
 const askPath = `/api/v1/asks/${askID}`;
 const commentsPath = "/api/v1/issues/FIX-10/comments";
 const origin = "https://dispatch.example";
@@ -66,8 +70,11 @@ async function fixture(
   body: (
     rig: ReturnType<typeof source>,
     ledger: ReturnType<typeof openLedger>,
-    config: ProxyConfig
-  ) => Promise<void>
+    config: ProxyConfig,
+    act: ProxyEntry,
+    ownerCorrection: ProxyEntry
+  ) => Promise<void>,
+  project = false
 ) {
   const dir = await mkdtemp(join(tmpdir(), "repair-review-"));
   const ledger = openLedger(join(dir, "ledger.md"));
@@ -77,11 +84,13 @@ async function fixture(
     projects: {},
     shadow_minimum_answers: { questions: 0 },
   } as unknown as ProxyConfig;
-  const priorOrigin = process.env.DISPATCH_URL;
-  process.env.DISPATCH_URL = origin;
+  const priorOrigin = process.env.DISPATCH_PUBLIC_URL;
+  process.env.DISPATCH_PUBLIC_URL = origin;
+  const act = project ? { ...original, item: projectItem, source_event_id: 80 } : original;
+  const ownerCorrection = project ? { ...correction, item: projectItem } : correction;
   try {
-    await ledger.append(original);
-    await ledger.append(correction);
+    await ledger.append(act);
+    await ledger.append(ownerCorrection);
     await ledger.append({
       id: "01KAA000000000000000000003",
       at: "2026-12-11T03:00:00Z",
@@ -94,15 +103,18 @@ async function fixture(
       entry_ids: [original.id],
       sections: { "review-block": original.id },
     });
-    await body(source(ledger), ledger, config);
+    await body(source(ledger, project), ledger, config, act, ownerCorrection);
   } finally {
-    if (priorOrigin === undefined) delete process.env.DISPATCH_URL;
-    else process.env.DISPATCH_URL = priorOrigin;
+    if (priorOrigin === undefined) delete process.env.DISPATCH_PUBLIC_URL;
+    else process.env.DISPATCH_PUBLIC_URL = priorOrigin;
     await rm(dir, { recursive: true, force: true });
   }
 }
 
-function source(ledger: ReturnType<typeof openLedger>) {
+function source(ledger: ReturnType<typeof openLedger>, project: boolean) {
+  const noticePath = project ? `${artifactPath}/comments` : commentsPath;
+  const eventsPath = project ? `${artifactPath}/events` : "/api/v1/issues/FIX-10/events";
+  const artifact = { id: artifactID, issue_key: null, project: "FIX", slug: "project-guide-md" };
   const operations: string[] = [];
   const comments: Record<string, unknown>[] = [];
   const comment = {
@@ -115,14 +127,23 @@ function source(ledger: ReturnType<typeof openLedger>) {
   };
   const ask = {
     id: askID,
-    issue_key: "FIX-10",
+    issue_key: project ? null : "FIX-10",
+    ...(project && { artifact_id: artifactID }),
     kind: "question",
     state: "answered",
     edited_at: editedAt,
-    author: { kind: "user", id: "asker@example.com" },
+    author: project
+      ? { kind: "session", id: "project-document-asker" }
+      : { kind: "user", id: "asker@example.com" },
     answer: structuredClone(originalAnswer),
   };
-  const fault = { loseWrite: false, loseNotice: false, dropReadback: false, forging: false };
+  const fault = {
+    loseWrite: false,
+    loseNotice: false,
+    dropReadback: false,
+    forging: false,
+    foreignEvent: false,
+  };
   const delivery: ReviewRepairDelivery = {
     session,
     async readComments(link) {
@@ -136,13 +157,20 @@ function source(ledger: ReturnType<typeof openLedger>) {
         if (fault.dropReadback && operations.includes("replace")) throw new Error("read failed");
         return { ask: structuredClone(ask) };
       }
-      if (path === "/api/v1/issues/FIX-10/events?order=desc&limit=200") {
+      if (project && path === artifactPath && !body) {
+        operations.push("read-document");
+        return structuredClone(artifact);
+      }
+      if (path === `${eventsPath}?order=desc&limit=200`) {
         operations.push("read-event");
         return [
           {
             id: 89,
             seq: 11,
-            issue_key: "FIX-10",
+            issue_key: ask.issue_key,
+            ...(project && {
+              artifact_id: fault.foreignEvent ? "48e4aa46-2cb2-411a-91c3-deb011167563" : artifactID,
+            }),
             project: "FIX",
             type: "ask.answered",
             actor: { kind: "user", id: email, proven: true, act: ask.answer.act },
@@ -187,15 +215,20 @@ function source(ledger: ReturnType<typeof openLedger>) {
         if (fault.loseWrite) throw new Error("response lost");
         return structuredClone(ask);
       }
-      if (path === commentsPath && !body) return structuredClone(comments);
-      if (path === commentsPath && body) {
+      if (path === noticePath && !body) return structuredClone(comments);
+      if (path === noticePath && body) {
         operations.push("notice");
         expect(authority).toBe("session");
-        expect(body.mentions).toEqual([{ target: "person:asker@example.com" }]);
+        expect(body.ask_id).toBe(askID);
+        expect(body.mentions).toEqual([
+          { target: project ? "session:project-document-asker" : "person:asker@example.com" },
+        ]);
+        expect(body.body).toContain(`${origin}${eventsPath}?ids=89`);
         comments.push({
           id: noticeID,
           created_at: repairedAt,
           ask_id: body.ask_id,
+          ...(project && { issue_key: null, artifact_id: artifactID }),
           body: body.body,
           author: { kind: "session", id: session },
         });
@@ -205,7 +238,7 @@ function source(ledger: ReturnType<typeof openLedger>) {
       throw new Error(`Unexpected request ${path}`);
     },
   };
-  return { ask, comment, delivery, fault, operations };
+  return { ask, artifact, comment, delivery, fault, operations };
 }
 
 test("reads the confirmed question, replaces it under both preconditions and tells the asker after readback", async () => {
@@ -240,6 +273,57 @@ test("reads the confirmed question, replaces it under both preconditions and tel
       "notice",
     ]);
   });
+});
+
+test("corrects a project-document question on its native ask, event and comment routes", async () => {
+  await fixture(async ({ delivery, operations }, ledger, config, act, ownerCorrection) => {
+    const repair = () => repairDailyReviewAct(config, act, ownerCorrection, ledger, delivery);
+    const result = await repair();
+    expect(result).toMatchObject({
+      state: "confirmed",
+      repair: {
+        link: `${origin}${artifactPath}/events?ids=89`,
+        at: repairedAt,
+        source_event_id: 89,
+        decision: "Choose green.",
+      },
+      notice: { id: noticeID, link: `${projectDocument}/comment/${noticeID}` },
+    });
+    expect(operations).toEqual([
+      "read",
+      "read-document",
+      "replace",
+      "read",
+      "read-event",
+      "notice",
+    ]);
+    expect(await repair()).toEqual(result);
+    expect(operations.filter((s) => s === "replace" || s === "notice")).toEqual([
+      "replace",
+      "notice",
+    ]);
+  }, true);
+});
+
+test("refuses a project-document repair when the ask points to a different document", async () => {
+  await fixture(
+    async ({ artifact, delivery, operations }, ledger, config, act, ownerCorrection) => {
+      artifact.slug = "a-different-guide-md";
+      const result = await repairDailyReviewAct(config, act, ownerCorrection, ledger, delivery);
+      expect(result).toMatchObject({ state: "refused" });
+      expect(operations).toEqual(["read", "read-document"]);
+    },
+    true
+  );
+});
+
+test("does not use an answer event owned by another document as a repair receipt", async () => {
+  await fixture(async ({ delivery, fault, operations }, ledger, config, act, ownerCorrection) => {
+    fault.foreignEvent = true;
+    const result = await repairDailyReviewAct(config, act, ownerCorrection, ledger, delivery);
+    expect(result).toMatchObject({ state: "unknown" });
+    expect(operations).toEqual(["read", "read-document", "replace", "read", "read-event"]);
+  }, true);
 });
 
 test.each([

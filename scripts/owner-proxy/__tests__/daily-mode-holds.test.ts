@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { effectiveMode, loadConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
@@ -27,9 +27,11 @@ projects:
     kinds: {questions: decide}
   QUIET:
     kinds: {questions: off}
-credentials: {dispatch: TEST_READ}
+credentials: {dispatch: {read: TEST_READ, write: TEST_WRITE}}
 `
   );
+  const configEdit = new Date("2026-11-03T03:00:00Z");
+  utimesSync(configPath, configEdit, configEdit);
   const config = loadConfig(configPath);
   const ledger = openLedger(config.ledger);
   const append = (fields: Record<string, unknown>) =>
@@ -41,6 +43,35 @@ credentials: {dispatch: TEST_READ}
         ...fields,
       })
     );
+  await append({
+    type: "round",
+    kind: "questions",
+    measurement: "historical",
+    state: "met",
+    at: "2026-10-31T03:00:00Z",
+  });
+  for (const project of [undefined, "OTHER"]) {
+    const report = `dispatch://${project ?? "TEST"}/artifact/shadow-round@v1`;
+    const round = await append({
+      type: "round",
+      kind: "questions",
+      measurement: "shadow",
+      project,
+      report,
+      state: "met",
+      owner_answers: 25,
+      at: "2026-11-01T03:00:00Z",
+    });
+    await append({
+      type: "shadow_report",
+      kind: "questions",
+      project,
+      round_id: round.id,
+      report,
+      answered_at: "2026-11-02T03:00:00Z",
+      at: "2026-11-02T03:00:00Z",
+    });
+  }
   const start = await append({
     type: "start",
     kind: "proxy",
@@ -51,8 +82,8 @@ credentials: {dispatch: TEST_READ}
     kind: "proxy",
     start_id: start.id,
     config_at: config.changed_at,
-    write_grants: { TEST_READ: "fixture-grant" },
-    write_grant_expiries: { TEST_READ: null },
+    write_grants: { TEST_WRITE: "fixture-grant" },
+    write_grant_expiries: { TEST_WRITE: new Date(Date.now() + 86_400_000).toISOString() },
   });
   const notices: string[] = [];
   let answer:
@@ -145,20 +176,6 @@ credentials: {dispatch: TEST_READ}
 
 test("two distinct confirmed acts overturned by the owner cap all decide projects at shadow until the exact ask is answered", async () => {
   const f = await fixture();
-  const round = await f.append({
-    type: "round",
-    kind: "questions",
-    state: "met",
-    owner_answers: 25,
-    at: "2026-11-01T03:00:00Z",
-  });
-  await f.append({
-    type: "shadow_report",
-    kind: "questions",
-    round_id: round.id,
-    answered_at: "2026-11-02T03:00:00Z",
-    at: "2026-11-02T03:00:00Z",
-  });
   const first = await f.confirmed(1, "TEST");
   const second = await f.confirmed(2, "OTHER");
   const reconcileNow = (at = now) =>
@@ -192,6 +209,7 @@ test("two distinct confirmed acts overturned by the owner cap all decide project
   );
   await reconcileNow();
   expect(await mode()).toBe("decide");
+  expect(await mode("OTHER")).toBe("decide");
   expect(f.notices).toHaveLength(0);
 
   await f.correction(second, "2026-11-08T03:00:00Z", "event-second-act");
@@ -225,6 +243,7 @@ test("two distinct confirmed acts overturned by the owner cap all decide project
   await reconcileNow(tomorrow);
   await reconcileNow(tomorrow);
   expect(await mode()).toBe("decide");
+  expect(await mode("OTHER")).toBe("decide");
   expect(await mode("QUIET")).toBe("off");
   const history = await f.ledger.readDays();
   expect(history.filter((row) => row.type === "mode_hold")).toHaveLength(1);
@@ -267,24 +286,6 @@ test.each([
   "two later corrections in a project hold $holdScope from recorded scope $measuredScope",
   async ({ measuredScope, holdScope, siblingMode }) => {
     const f = await fixture();
-    for (const project of [undefined, "OTHER"]) {
-      const round = await f.append({
-        type: "round",
-        kind: "questions",
-        project,
-        state: "met",
-        owner_answers: 25,
-        at: "2026-11-01T03:00:00Z",
-      });
-      await f.append({
-        type: "shadow_report",
-        kind: "questions",
-        project,
-        round_id: round.id,
-        answered_at: "2026-11-02T03:00:00Z",
-        at: "2026-11-02T03:00:00Z",
-      });
-    }
     const listed = await f.confirmed(1, "TEST", "owner");
     const first = await f.confirmed(2, "OTHER", measuredScope);
     const second = await f.confirmed(3, "OTHER", measuredScope);

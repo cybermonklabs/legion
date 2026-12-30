@@ -13,16 +13,16 @@ const corrected = "2026-12-11T03:05:00.512Z";
 const repaired = "2026-12-11T03:06:00.581991Z";
 const originalActor = { kind: "user", id: "owner@example.com", act: { session: "judging" } };
 const dispatchOrigin = "https://dispatch.example";
-const priorDispatchOrigin = process.env.DISPATCH_URL;
+const priorDispatchOrigin = process.env.DISPATCH_PUBLIC_URL;
 const eventPage = "/api/v1/issues/FIX-10/events?order=desc&limit=200";
 
 beforeEach(() => {
-  process.env.DISPATCH_URL = dispatchOrigin;
+  process.env.DISPATCH_PUBLIC_URL = dispatchOrigin;
 });
 
 afterEach(() => {
-  if (priorDispatchOrigin === undefined) delete process.env.DISPATCH_URL;
-  else process.env.DISPATCH_URL = priorDispatchOrigin;
+  if (priorDispatchOrigin === undefined) delete process.env.DISPATCH_PUBLIC_URL;
+  else process.env.DISPATCH_PUBLIC_URL = priorDispatchOrigin;
 });
 
 type FixtureAnswer = {
@@ -449,6 +449,108 @@ test("a closed approval repair binds the complete request and confirms every mem
     link: `${dispatchOrigin}/api/v1/issues/FIX-10/events?ids=92`,
     decision: "Request changes, Add a rollback step.",
     source_event_id: 92,
+  });
+});
+
+test("repairs approval of a project document using its matched version and review", async () => {
+  const id = "ae65ed3b-dfeb-4424-a68f-d021ba8eb994";
+  const ask = "31aac5ba-7271-4dff-8402-b2523056eb44";
+  const review = "ce921c8f-b620-4438-b641-4289e3d183c8";
+  const root = `/api/v1/artifacts/${id}`;
+  const documents = [{ artifact_id: id, version: 7 }];
+  const previous = {
+    at: acted,
+    user: "owner@example.com",
+    selected: ["Approve"],
+    text: "Initial approval",
+    act: { session: "judging", token_id: "original-token" },
+  };
+  const priorAsk = {
+    id: ask,
+    issue_key: null,
+    artifact_id: id,
+    kind: "approval",
+    state: "answered",
+    edited_at: null,
+    author: { kind: "user", id: "asker@example.com" },
+    approval: { documents },
+    answer: previous,
+  };
+  const priorReview = {
+    id: review,
+    ask_id: ask,
+    artifact_id: id,
+    version: 7,
+    state: "approved",
+    reason: previous.text,
+    created_at: acted,
+    actor: { ...originalActor, act: previous.act },
+  };
+  const reason =
+    "Add a rollback step.\n\nThe owner's proxy wrote this.\n\n<!-- owner-proxy-repair:fix -->";
+  const answer = {
+    ...previous,
+    at: repaired,
+    selected: ["Request changes"],
+    text: reason,
+    act: { session: "repair", token_id: "repair-token" },
+  };
+  let corrected = false;
+  const ctx = context(
+    `dispatch://FIX/artifact/${id}/ask/${ask}`,
+    undefined,
+    { documents },
+    async ({ path }) => {
+      if (path === `/api/v1/asks/${ask}`)
+        return { ask: corrected ? { ...priorAsk, answer } : priorAsk };
+      if (path === root) return { id, issue_key: null, project: "FIX", slug: "project-guide-md" };
+      if (path === `${root}/reviews`)
+        return [
+          corrected
+            ? {
+                ...priorReview,
+                id: "aada3d5a-3e5f-4765-90d7-b54eca51c9dd",
+                state: "changes_requested",
+                created_at: repaired,
+                reason,
+                actor: { ...originalActor, act: answer.act },
+              }
+            : priorReview,
+        ];
+      if (path === `${root}/events?order=desc&limit=200`)
+        return [
+          {
+            ...confirmedAnswerEvent(94, ask, "approval", previous, answer),
+            issue_key: null,
+            artifact_id: id,
+          },
+        ];
+      throw new Error(`Unexpected path ${path}`);
+    }
+  );
+  ctx.original.judge_session = "judging";
+  ctx.original.token_id = "original-token";
+  ctx.original.read_back = { ask: priorAsk, answer: previous, reviews: [priorReview] };
+  const change = await dispatchRepair(ctx, {
+    kind: "approval",
+    action: "changes_requested",
+    reason: "Add a rollback step.",
+  });
+  expect(change.current).toBe(true);
+  expect(change.operation.write?.("fix")).toMatchObject({
+    authority: "owner",
+    path: `/api/v2/asks/${ask}/approval-review-corrections`,
+    body: {
+      documents: [{ artifact_id: id, version: 7, expected_review_id: review }],
+      expected_answer_at: acted,
+      state: "changes_requested",
+    },
+  });
+  corrected = true;
+  expect(await change.readBack("repair", "fix", "repair-token")).toMatchObject({
+    link: `${dispatchOrigin}${root}/events?ids=94`,
+    source_event_id: 94,
+    decision: "Request changes, Add a rollback step.",
   });
 });
 

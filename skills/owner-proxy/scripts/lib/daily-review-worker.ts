@@ -3,16 +3,50 @@ import type { FeedbackInput } from "./daily-feedback.ts";
 import { dailyCommentSource, matchesRecordedComment } from "./daily-review-comments.ts";
 import { interpretReviewCorrection } from "./daily-review-correction.ts";
 import { type ReviewRepairDelivery, repairDailyReviewAct } from "./daily-review-repair.ts";
-import { newEntry } from "./entry.ts";
+import { dispatchAskTarget } from "./dispatch-ask.ts";
+import { newEntry, type ProxyEntry } from "./entry.ts";
 import { reportUsingLedger } from "./failure-report.ts";
+import { asObject } from "./json.ts";
 import { stopIsCurrent } from "./judge-work.ts";
 import { LedgerConflictError } from "./ledger.ts";
+import { readProjectRepositories } from "./lifecycle-projects.ts";
 
 type WorkerInput = Omit<FeedbackInput, "delivery"> & {
   id: string;
   delivery: ReviewRepairDelivery;
   interpret?: typeof interpretReviewCorrection;
 };
+
+const githubItem = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/(?:pull|actions\/runs)\/[1-9]\d*$/;
+const repositoryName = /^[\w.-]+\/[\w.-]+$/;
+
+async function correctionRepository(
+  target: ProxyEntry,
+  delivery: ReviewRepairDelivery
+): Promise<string | undefined> {
+  if (!target.item) return;
+  const nativeRepo = githubItem.exec(target.item)?.[1];
+  if (nativeRepo) return nativeRepo.toLowerCase();
+  try {
+    const { issue, project } = dispatchAskTarget(target.item);
+    if (project !== target.project) return;
+    const read = (path: string) => delivery.request({ source: "dispatch", path });
+    if (issue) {
+      const source = asObject(await read(`/api/v1/issues/${issue}`));
+      if (source?.key !== issue) return;
+      const repo = source.resolved_repo;
+      if (repo !== null) {
+        return typeof repo === "string" && repositoryName.test(repo)
+          ? repo.toLowerCase()
+          : undefined;
+      }
+    }
+    const repo = (await readProjectRepositories(read))[project];
+    if (typeof repo === "string" && repositoryName.test(repo)) return repo.toLowerCase();
+  } catch {
+    return;
+  }
+}
 
 export async function processReviewComment({
   id,
@@ -92,6 +126,7 @@ export async function processReviewComment({
   );
   if (!correction) {
     const decision = await interpret(config, target, comment.body);
+    const repository = await correctionRepository(target, delivery);
     const fresh = await ledger.readDays();
     if (stopIsCurrent(fresh)) return { stopped: true };
     if (fresh.some((row) => row.type === "owner_answer" && row.comment_entry_id === id)) {
@@ -124,7 +159,12 @@ export async function processReviewComment({
       link: comment.link,
       feedback: decision.overturn ? "disagree" : "lesson",
       cost: decision.cost,
-      ...(decision.replacement && { owner_answer: { replacement: decision.replacement } }),
+      ...((decision.replacement || repository) && {
+        owner_answer: {
+          ...(decision.replacement && { replacement: decision.replacement }),
+          ...(repository && { repository }),
+        },
+      }),
     });
     try {
       correction = await ledger.append(label, { ifLatest: latest?.id ?? null, ifRunning: true });

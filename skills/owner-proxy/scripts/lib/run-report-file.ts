@@ -2,6 +2,7 @@ import { constants } from "node:fs";
 import { type FileHandle, lstat, mkdir, open } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import type { ProxyConfig } from "./config.ts";
 import { asObject } from "./json.ts";
 
 export interface DailyRunReport {
@@ -16,6 +17,10 @@ export interface DailyRunReport {
   owner: string;
   session?: string;
   destination?: string;
+}
+
+export function dailyReportStream(config: Pick<ProxyConfig, "path" | "owner">) {
+  return JSON.stringify([config.path, config.owner.email.toLowerCase()]);
 }
 
 export function runReportPath(): string {
@@ -85,11 +90,16 @@ async function readReportText(file: FileHandle): Promise<string> {
   return contents.toString("utf8");
 }
 
+async function readReportRows(file: FileHandle) {
+  return (await readReportText(file))
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => asObject(JSON.parse(line)));
+}
+
 async function readDailyReports(file: FileHandle, stream: string) {
   const reports: DailyRunReport[] = [];
-  for (const line of (await readReportText(file)).split("\n")) {
-    if (!line) continue;
-    const row = asObject(JSON.parse(line));
+  for (const row of await readReportRows(file)) {
     if (row?.type !== "daily_report" || row.stream !== stream) continue;
     const correctionEntryIds = row.correction_entry_ids ?? [];
     if (
@@ -134,6 +144,42 @@ export function saveDailyRunReport(report: DailyRunReport): Promise<DailyRunRepo
     await file.writeFile(`${JSON.stringify(report)}\n`);
     await file.sync();
     return report;
+  });
+}
+
+export function saveDailyRunReview(
+  identity: { stream: string; day: string; owner: string },
+  entryIds: ReadonlySet<string>,
+  render: () => string | undefined
+): Promise<string | undefined> {
+  return withRunReport(true, async (file) => {
+    const reviews = (await readReportRows(file)).filter(
+      (row) => row?.type === "daily_review" && row.day === identity.day
+    );
+    const previous = reviews.find((row) => row?.stream === identity.stream);
+    if (previous) {
+      if (typeof previous.body !== "string")
+        throw new Error(`Invalid daily review in ${runReportPath()}`);
+      return previous.body;
+    }
+    const legacyBodies = reviews.flatMap((row) => {
+      if (
+        row?.stream !== undefined ||
+        row?.owner !== identity.owner ||
+        typeof row.body !== "string"
+      )
+        return [];
+      const sections = [...row.body.matchAll(/^## Review ([0-7][0-9A-HJKMNP-TV-Z]{25})$/gm)];
+      return sections.length && sections.every(([, id]) => entryIds.has(id ?? ""))
+        ? [row.body]
+        : [];
+    });
+    if (legacyBodies.length === 1) return legacyBodies[0];
+    const body = render();
+    if (body === undefined) return;
+    await file.writeFile(`${JSON.stringify({ type: "daily_review", ...identity, body })}\n`);
+    await file.sync();
+    return body;
   });
 }
 

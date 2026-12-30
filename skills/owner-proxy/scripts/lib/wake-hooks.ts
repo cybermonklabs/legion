@@ -19,7 +19,7 @@ interface WakeHooks {
     config: ProxyConfig;
     records: readonly ProxyEntry[];
     now: Date;
-  }): readonly WorkItem[];
+  }): readonly WorkItem[] | Promise<readonly WorkItem[]>;
   learningWork?(config: ProxyConfig, ledger: Ledger, now: Date): Promise<readonly WorkItem[]>;
 }
 

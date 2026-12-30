@@ -42,12 +42,18 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	if cause != "" {
 		return RebuildReport{}, VersionResult{}, liveRebuildRefusal(ctx, tx, artifactID, cause, askAfterTwoMinutes)
 	}
-	judged, err := s.persistence.historyHead(ctx, artifactID)
+	var judged historyHead
+	err = whileLoading(ctx, func() error {
+		return loadTimedOut(store.Within(ctx, s.log(), coldReadTimeout, "a stored document's head", func(ctx context.Context) (err error) {
+			judged, err = s.persistence.historyHead(ctx, artifactID)
+			return err
+		}))
+	})
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, fmt.Errorf("%w: read the document's head before rebuild: %v", ErrServiceUnavailable, err)
 	}
 	var validationErr error
-	loaded, err := s.persistence.LoadRoom(ctx, artifactID)
+	loaded, err := s.loadForWrite(ctx, artifactID)
 	switch {
 	case errors.Is(err, ErrDocumentUnloadable):
 		validationErr = err
@@ -108,21 +114,14 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	if err := s.refuseDroppedAskBlocks(ctx, artifactID, tree, dropper{person: true, remover: personOf(actor), actor: actor}); err != nil {
 		return RebuildReport{}, VersionResult{}, err
 	}
-	var closedStates *issueAskStateWrites
+	wroteClosedStates := false
 	if !open {
-		// kept for one release: roll-window-attributes
 		// kept for one release: stored-ask-state
-		twoBuilds, err := anotherBuildServes(ctx, tx)
+		closedStates, err := readIssueAskStateWrites(ctx, tx, artifactID, owner, tree, closedIssueAskState, true)
 		if err != nil {
 			return RebuildReport{}, VersionResult{}, err
 		}
-		closedStates, err = readIssueAskStateWrites(ctx, tx, artifactID, owner, tree, closedIssueAskState, true, twoBuilds)
-		if err != nil {
-			return RebuildReport{}, VersionResult{}, err
-		}
-		if !closedStates.apply(tree) {
-			closedStates = nil
-		}
+		wroteClosedStates = closedStates.repairLive(tree)
 	}
 	canonical, offsets, err := renderTreeWithOffsets(tree)
 	if err != nil {
@@ -169,7 +168,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	}
 	report.SourceVersion = latest.Number
 	report.ValidationError = validationErr.Error()
-	if closedStates != nil {
+	if wroteClosedStates {
 		owed, err := updateOwedStatement(artifactID, owedUpdates{})
 		if err != nil {
 			return RebuildReport{}, VersionResult{}, err
@@ -177,8 +176,6 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		if err := owed.exec(ctx, tx); err != nil {
 			return RebuildReport{}, VersionResult{}, err
 		}
-		// kept for one release: roll-window-attributes
-		logUnindexedAskBlocks(s.logger, *owner.IssueKey, closedStates.marked)
 	}
 	if markdown == nil || latest.holds(canonical) {
 		return report, VersionResult{Version: latest.Version}, nil

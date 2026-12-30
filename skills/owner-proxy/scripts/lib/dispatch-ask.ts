@@ -46,6 +46,8 @@ export async function dispatchGet(path: string, cut?: string): Promise<unknown> 
   return JSON.parse(response.stdout);
 }
 
+export class DispatchAskMismatch extends Error {}
+
 export async function readAsk(
   target: DispatchAskTarget,
   get = dispatchGet,
@@ -55,11 +57,11 @@ export async function readAsk(
   const ask = asObject(field(envelope, "ask"));
   const mismatch = "Dispatch returned an ask other than the requested item";
   if (!ask || ask.id !== target.id || ask.issue_key !== (target.issue ?? null)) {
-    throw new Error(mismatch);
+    throw new DispatchAskMismatch(mismatch);
   }
   if (target.issue) return { ask };
   const artifact = stringField(ask, "artifact_id");
-  if (!/^[0-9a-f-]{36}$/.test(artifact)) throw new Error(mismatch);
+  if (!/^[0-9a-f-]{36}$/.test(artifact)) throw new DispatchAskMismatch(mismatch);
   const document = asObject(await get(`/api/v1/artifacts/${artifact}`, documentCut));
   if (
     !document ||
@@ -68,7 +70,7 @@ export async function readAsk(
     document.issue_key !== null ||
     (target.artifact !== artifact && target.artifact !== document.slug)
   ) {
-    throw new Error(mismatch);
+    throw new DispatchAskMismatch(mismatch);
   }
   return { ask, document };
 }

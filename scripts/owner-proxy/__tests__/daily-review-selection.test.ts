@@ -296,6 +296,17 @@ test("the daily report lists a read-back correction by source time and excludes 
   const untouchedRun = "https://github.com/example/app/actions/runs/539";
   const records = [
     original,
+    newEntry({
+      type: "daily_report",
+      kind: "proxy",
+      day: "2026-11-04",
+      at: "2026-11-04T03:01:00Z",
+      state: "sent",
+      acts: 1,
+      act_keys: [JSON.stringify(["questions", original.item, original.id])],
+      actor: "agent:judge",
+      session: "judge",
+    }),
     correction,
     entry(20, { ...repair, stage: "repair", write_request: { authority: "owner" } }),
     entry(20, { ...repair, stage: "repaired", receipt, at: "2026-11-06T03:04:00Z" }),

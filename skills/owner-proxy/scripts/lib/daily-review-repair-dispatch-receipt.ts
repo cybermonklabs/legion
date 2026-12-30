@@ -2,8 +2,8 @@ import { isDeepStrictEqual } from "node:util";
 import { type RepairContext, sameLogin, text, time } from "./daily-review-repair-contract.ts";
 import {
   dispatchAnswerDecision,
-  dispatchAnswerEventLink,
-  findIssueAnswerEvent,
+  dispatchEventLink,
+  findDispatchAnswerEvent,
   isDispatchEventId,
 } from "./dispatch-answer-receipt.ts";
 import { asObject, field } from "./json.ts";
@@ -18,7 +18,11 @@ export async function dispatchRepairReceipt(
 ) {
   const { at } = answer;
   const issue = ask.issue_key;
-  if (!text(issue) || !time(at)) return;
+  const artifact = ask.artifact_id;
+  if ((!text(issue) && !text(artifact)) || !time(at)) return;
+  const eventsPath = text(issue)
+    ? `/api/v1/issues/${issue}/events`
+    : `/api/v1/artifacts/${artifact}/events`;
   const owner = config.owner.email;
   const senderMatches = (act: unknown) =>
     field(act, "session") === session && field(act, "token_id") === tokenId;
@@ -27,14 +31,17 @@ export async function dispatchRepairReceipt(
     : isDispatchEventId(ask.opened_event_id)
       ? ask.opened_event_id
       : undefined;
-  const eventId = await findIssueAnswerEvent(
-    issue,
+  const eventId = await findDispatchAnswerEvent(
+    eventsPath,
     (path) => delivery.request({ source: "dispatch", path }),
     (event) => {
       const actor = asObject(event.actor);
       const payload = asObject(event.payload);
       const eventAnswer = asObject(payload?.answer);
       return (
+        (text(issue)
+          ? event.issue_key === issue
+          : event.issue_key === null && event.artifact_id === artifact) &&
         event.project === original.project &&
         actor?.kind === "user" &&
         actor.proven === true &&
@@ -55,8 +62,7 @@ export async function dispatchRepairReceipt(
     lowerId
   );
   if (eventId === undefined) return;
-  const kind = ask.kind === "question" ? "questions" : "approvals";
-  const link = dispatchAnswerEventLink(original.item, kind, eventId);
+  const link = dispatchEventLink(original.item, `${eventsPath}?ids=${eventId}`);
   if (!link) return;
   return {
     id: text(answer.id) ? answer.id : `${ask.id}:${at}`,

@@ -1,6 +1,10 @@
-import { isDeepStrictEqual } from "node:util";
 import type { Kind } from "./config.ts";
-import { matchesConfirmedAnswer } from "./daily-answer-feedback.ts";
+import {
+  dispatchRepairAnswers,
+  matchesConfirmedAnswer,
+  matchesRepairAnswer,
+  sameFeedbackItem,
+} from "./daily-answer-feedback.ts";
 import { actTime } from "./daily-report.ts";
 import type { ProxyEntry } from "./entry.ts";
 import { asObject } from "./json.ts";
@@ -26,6 +30,7 @@ export function scopedOverturns(
       )
       .map((entry) => [entry.id, entry])
   );
+  const repairs = dispatchRepairAnswers(records);
   const pairs: Array<{
     act: ProxyEntry;
     answer: ProxyEntry;
@@ -44,21 +49,37 @@ export function scopedOverturns(
       typeof answer.answered_at !== "string"
     )
       continue;
-    const act = acts.get(answer.corrects);
-    if (
-      !act ||
-      act.item !== answer.item ||
-      act.project !== answer.project ||
-      !isDeepStrictEqual(act.revision, answer.revision)
-    )
-      continue;
-    if (answer.source === "dispatch") {
+    const repair = repairs.get(answer.corrects);
+    const original = repair?.original ?? acts.get(answer.corrects);
+    if (original?.mode !== "decide" || !sameFeedbackItem(original, answer)) continue;
+    if (repair) {
       const previous = asObject(answer.previous_answer);
-      if (!previous || !matchesConfirmedAnswer(act, previous)) continue;
+      if (
+        answer.source !== "dispatch" ||
+        typeof answer.answer_event_id !== "string" ||
+        !previous ||
+        !matchesRepairAnswer(
+          repair,
+          previous,
+          Number(answer.answer_event_id),
+          answer.answered_at,
+          owner
+        )
+      )
+        continue;
+    } else if (answer.source === "dispatch") {
+      const previous = asObject(answer.previous_answer);
+      if (!previous || !matchesConfirmedAnswer(original, previous)) continue;
     }
     const time = Date.parse(answer.answered_at);
-    if (time >= now - WEEK && time <= now && time >= Date.parse(actTime(act)))
-      pairs.push({ act, answer, time, scope: recordedRoundScope(act) });
+    if (time >= now - WEEK && time <= now && time >= Date.parse(repair?.at ?? actTime(original))) {
+      pairs.push({
+        act: repair?.entry ?? original,
+        answer,
+        time,
+        scope: recordedRoundScope(original),
+      });
+    }
   }
   pairs.sort((a, b) => a.time - b.time || a.act.id.localeCompare(b.act.id));
   const byScope = new Map<string | undefined, typeof pairs>();

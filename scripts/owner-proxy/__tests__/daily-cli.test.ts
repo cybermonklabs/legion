@@ -2,12 +2,32 @@ import { expect, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { captureCommand } from "../../../skills/owner-proxy/scripts/lib/commands.ts";
 import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
+import { attestDispatchFixture } from "./fixtures/dispatch-attestation.ts";
 
 const cli = new URL("../../../skills/owner-proxy/scripts/owner-proxy.ts", import.meta.url).pathname;
 const feedbackAsk = "01930000-0000-7000-8000-000000000021";
+
+async function runFixtureProcess(
+  cmd: string[],
+  { env, stdin, timeoutMs }: { env: NodeJS.ProcessEnv; stdin?: string; timeoutMs: number }
+) {
+  const child = Bun.spawn({
+    cmd,
+    env,
+    timeout: timeoutMs,
+    stdin: stdin === undefined ? "ignore" : new Blob([stdin]),
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [code, stdout, stderr] = await Promise.all([
+    child.exited,
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+  ]);
+  return { code, stdout, stderr };
+}
 
 async function fixture({ reportTo = true, attested = true } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "test-owner-proxy-daily-"));
@@ -100,15 +120,18 @@ credentials: {dispatch: TEST_READ}
 review_at: 00:00Z
 `
   );
+  const origin = "http://127.0.0.1:1";
+  const dispatchEnv = attested
+    ? attestDispatchFixture(directory, origin)
+    : { DISPATCH_URL: origin, OWNER_PROXY_ISOLATED_DISPATCH_ATTESTATION: undefined };
   const invoke = async (command: string, session = "local-review-parent") => {
-    const output = await captureCommand([process.execPath, cli, command, "--config", config], {
+    const output = await runFixtureProcess([process.execPath, cli, command, "--config", config], {
       timeoutMs: 10_000,
       env: {
         ...process.env,
         PATH: `${directory}:${process.env.PATH}`,
         OWNER_PROXY_TEST_DISPATCH: statePath,
-        DISPATCH_URL: "http://127.0.0.1:1",
-        OWNER_PROXY_ISOLATED_DISPATCH_ORIGIN: attested ? "http://127.0.0.1:1" : "",
+        ...dispatchEnv,
         XDG_STATE_HOME: directory,
         OMP_SESSION_ID: session,
       },
@@ -238,7 +261,7 @@ test("the credentialed correction subprocess rejects the staged ledger", async (
     "../../../skills/owner-proxy/scripts/lib/daily-review-repair-transport.ts",
     import.meta.url
   ).pathname;
-  const result = await captureCommand([process.execPath, child], {
+  const result = await runFixtureProcess([process.execPath, child], {
     timeoutMs: 10_000,
     env: {
       PATH: process.env.PATH,
@@ -306,7 +329,7 @@ test.each([undefined, "fixture-token"])(
         "../../../skills/owner-proxy/scripts/lib/daily-review-repair-transport.ts",
         import.meta.url
       ).pathname;
-      const result = await captureCommand([process.execPath, child], {
+      const result = await runFixtureProcess([process.execPath, child], {
         timeoutMs: 10_000,
         env: {
           PATH: process.env.PATH,

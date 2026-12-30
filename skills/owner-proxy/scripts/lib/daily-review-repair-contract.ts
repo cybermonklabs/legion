@@ -50,7 +50,27 @@ export interface NoticeTarget {
   recipient: string;
   link: string;
   thread?: string;
+  artifactId?: string;
   newerRun?: string;
+}
+
+export interface DispatchRepairContext extends RepairContext {
+  ask: Record<string, unknown>;
+  path: string;
+  notice: NoticeTarget;
+}
+
+export function matchesSettledDispatchAsk(
+  value: Record<string, unknown>,
+  ask: Record<string, unknown>
+): boolean {
+  return (
+    value.id === ask.id &&
+    value.kind === ask.kind &&
+    value.issue_key === ask.issue_key &&
+    value.artifact_id === ask.artifact_id &&
+    value.state === "answered"
+  );
 }
 
 export interface RepairOperation<T> {

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
@@ -348,14 +348,14 @@ test("a report-only correction repairs the exact confirmed answer and tells its 
           return { overturn: true, cost: 0, replacement: { kind: "question", text: replacement } };
         },
       });
-    const priorOrigin = process.env.DISPATCH_URL;
-    process.env.DISPATCH_URL = origin;
+    const priorOrigin = process.env.DISPATCH_PUBLIC_URL;
+    process.env.DISPATCH_PUBLIC_URL = origin;
     try {
       expect(await runWorker()).toMatchObject({ state: "confirmed" });
       expect(await runWorker()).toEqual({ state: "settled" });
     } finally {
-      if (priorOrigin === undefined) delete process.env.DISPATCH_URL;
-      else process.env.DISPATCH_URL = priorOrigin;
+      if (priorOrigin === undefined) delete process.env.DISPATCH_PUBLIC_URL;
+      else process.env.DISPATCH_PUBLIC_URL = priorOrigin;
     }
     expect(operations).toEqual([
       "revalidate comment",
@@ -421,3 +421,195 @@ test("a report reply changed to name another act after queuing cannot authorize 
     expect(result).toMatchObject({ state: "refused" });
     expect((await f.ledger.readDays()).filter((row) => row.trigger === "correction")).toEqual([]);
   }));
+
+async function queuedReview(f: Fixture, act = f.act) {
+  const review = await f.append({
+    type: "daily_review",
+    kind: "proxy",
+    state: "sent",
+    document,
+    sections: { section: act.id },
+    entry_ids: [act.id],
+  });
+  const comment = {
+    id: commentID,
+    by: owner,
+    block: "section",
+    at: commentedAt,
+    link: `${document}/comment/${commentID}`,
+    body: replacement,
+  };
+  const work = await f.append({
+    type: "review_comment",
+    kind: act.kind,
+    review_id: review.id,
+    entry_id: act.id,
+    answer_event_id: comment.id,
+    answered_at: comment.at,
+    block: comment.block,
+    answer: comment.body,
+    link: comment.link,
+  });
+  return { work, comment };
+}
+
+const privateFailureTest = "a failed correction worker keeps its default failure report private";
+test(privateFailureTest, async () => {
+  const sandbox = process.env.OWNER_PROXY_FAILURE_TEST_DIR;
+  if (sandbox) {
+    await withLedger(async (f) => {
+      f.config.ledger = "dispatch://PRIVATE-9/artifact/proxy-ledger-md";
+      const { work } = await queuedReview(f);
+      expect(
+        await processReviewComment({
+          ...f,
+          id: work.id,
+          session: worker,
+          delivery: {
+            session: worker,
+            async readComments(source) {
+              expect(source).toBe(document);
+              return [];
+            },
+            async request() {
+              throw new Error("An unverified owner comment cannot authorize a repair");
+            },
+          },
+        })
+      ).toMatchObject({ state: "refused" });
+      expect(await readFile(join(sandbox, "outbound"), "utf8")).toBe("");
+      const file = join(sandbox, "legion", "owner-proxy", "reports.jsonl");
+      const key = `daily-review-repair:${work.id}`;
+      const records = (await readFile(file, "utf8"))
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      expect(records).toEqual([
+        expect.objectContaining({
+          type: "report",
+          owner: "example-owner",
+          failure: expect.objectContaining({ key, type: "source_unreadable", session: worker }),
+        }),
+      ]);
+      expect((await f.ledger.readDays()).find((row) => row.failure_key === key)).toMatchObject({
+        type: "report",
+        delivery_route: "local",
+      });
+    });
+    return;
+  }
+
+  const dir = await mkdtemp(join(tmpdir(), "correction-failure-"));
+  try {
+    await writeFile(join(dir, "outbound"), "");
+    for (const executable of ["cat", "flock"]) {
+      const path = Bun.which(executable);
+      if (!path) throw new Error(`Missing ${executable} for the isolated correction worker`);
+      await symlink(path, join(dir, executable));
+    }
+    const dispatch = `#!/bin/sh
+{ printf 'dispatch %s\\n' "$*"; cat; printf '\\n'; } >> "$OWNER_PROXY_FAILURE_TEST_DIR/outbound"
+printf '%s\\n' '{"id":"unexpected-inbox-ask"}'
+`;
+    const envoy = `#!/bin/sh
+printf 'envoy %s\\n' "$*" >> "$OWNER_PROXY_FAILURE_TEST_DIR/outbound"
+`;
+    await writeFile(join(dir, "dispatch"), dispatch, { mode: 0o700 });
+    await writeFile(join(dir, "envoy"), envoy, { mode: 0o700 });
+    const child = Bun.spawn({
+      cmd: [process.execPath, "test", import.meta.path, "-t", privateFailureTest],
+      env: {
+        PATH: dir,
+        TMPDIR: dir,
+        OMP_SESSION_ID: worker,
+        OWNER_PROXY_FAILURE_TEST_DIR: dir,
+        XDG_STATE_HOME: dir,
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [exit, stdout, stderr] = await Promise.all([
+      child.exited,
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+    ]);
+    if (exit !== 0) throw new Error(`Isolated worker test exited ${exit}\n${stdout}${stderr}`);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}, 60_000);
+
+const projectAsk = `dispatch://TEST/artifact/project-guide-md/ask/${askID}`;
+const pull = "https://github.com/Example/Native/pull/45";
+const issueMeta = "/api/v1/issues/TEST-2";
+const projectMeta = "/api/v1/projects";
+
+test.each([
+  { name: "native GitHub repository", item: pull, paths: [], repository: "example/native" },
+  {
+    name: "issue repository",
+    item,
+    resolved: "Example/Issue-Repo",
+    paths: [issueMeta],
+    repository: "example/issue-repo",
+  },
+  {
+    name: "project default for an issue with no binding",
+    item,
+    resolved: null,
+    paths: [issueMeta, projectMeta],
+    repository: "example/project-default",
+  },
+  {
+    name: "project default for a project document",
+    item: projectAsk,
+    paths: [projectMeta],
+    repository: "example/project-default",
+  },
+  { name: "unreadable issue binding", item, paths: [issueMeta] },
+  { name: "malformed issue binding", item, resolved: 17, paths: [issueMeta] },
+])("records the correction learning scope for $name", ({ item, paths, repository, ...input }) =>
+  withLedger(async (f) => {
+    const act = await f.append({
+      ...f.act,
+      id: undefined,
+      item,
+      ...(item === pull && { kind: "code_owner_reviews", revision: "a".repeat(40) }),
+    });
+    const { work, comment } = await queuedReview(f, act);
+    const reads: string[] = [];
+    const result = await processReviewComment({
+      ...f,
+      id: work.id,
+      session: worker,
+      delivery: {
+        session: worker,
+        async readComments(source) {
+          expect(source).toBe(document);
+          return [comment];
+        },
+        async request({ source, path, body }) {
+          expect(source).toBe("dispatch");
+          expect(body).toBeUndefined();
+          reads.push(path);
+          if (path === issueMeta && "resolved" in input) {
+            return { key: "TEST-2", resolved_repo: input.resolved };
+          }
+          if (path === projectMeta)
+            return [{ key: "TEST", default_repo: "Example/Project-Default" }];
+          throw new Error(`Metadata unavailable at ${path}`);
+        },
+      },
+      async interpret() {
+        return { overturn: false, cost: 0 };
+      },
+    });
+    expect(result).toEqual({ state: "labelled" });
+    const label = (await f.ledger.readDays()).find(
+      (row) => row.type === "owner_answer" && row.comment_entry_id === work.id
+    );
+    expect(label).toMatchObject({ type: "owner_answer", corrects: act.id, feedback: "lesson" });
+    expect(label?.owner_answer).toEqual(repository ? { repository } : undefined);
+    expect(reads).toEqual([...paths]);
+  })
+);

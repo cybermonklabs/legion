@@ -61,7 +61,9 @@ export async function sendRepairNotice(
         field(writer, "kind") === "session" &&
         field(writer, "id") === started.session &&
         !field(row, "deleted_at") &&
-        (!target.thread || field(row, "ask_id") === target.thread)
+        (!target.thread || field(row, "ask_id") === target.thread) &&
+        (!target.artifactId ||
+          (field(row, "issue_key") === null && field(row, "artifact_id") === target.artifactId))
       ) {
         return { id, link: `${target.link}/comment/${id}`, at };
       }

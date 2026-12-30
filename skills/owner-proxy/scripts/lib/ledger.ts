@@ -1,3 +1,4 @@
+import { resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import {
   entrySection,
@@ -44,6 +45,10 @@ export class LedgerConflictError extends Error {
   override name = "LedgerConflictError";
 }
 
+export function normalizeLedgerRef(ref: string): string {
+  return ref.startsWith("dispatch://") ? ref : resolve(ref);
+}
+
 function entriesOf(backend: LedgerBackend, snapshot: LedgerSnapshot, day: string): ProxyEntry[] {
   const span = backend.dated
     ? datedSection(snapshot.markdown, day)
@@ -68,7 +73,7 @@ function entriesOf(backend: LedgerBackend, snapshot: LedgerSnapshot, day: string
   });
 }
 
-function sameItem(a: ProxyEntry, b: ProxyEntry): boolean {
+export function sameItem(a: ProxyEntry, b: ProxyEntry): boolean {
   return a.item === b.item && a.kind === b.kind && isDeepStrictEqual(a.revision, b.revision);
 }
 
@@ -97,8 +102,10 @@ export function createLedger(backend: LedgerBackend): Ledger {
     readDays,
     async append(input, options) {
       const entry = parseEntry(input);
-      const history = entry.item ? await readDays() : [];
-      const first = history.find((record) => sameItem(record, entry));
+      const first =
+        entry.item && entry.arrived == null
+          ? (await readDays()).find((record) => sameItem(record, entry))
+          : undefined;
       const day = (entry.arrived ?? first?.arrived ?? first?.at ?? entry.at).slice(0, 10);
       for (let attempt = 0; attempt < 5; attempt++) {
         const snapshot = await backend.read(day);
@@ -113,7 +120,11 @@ export function createLedger(backend: LedgerBackend): Ledger {
           return existing;
         }
         if (options?.ifLatest !== undefined) {
-          const latest = ordered(records).findLast((record) => sameItem(record, entry));
+          const latest = ordered(records).findLast(
+            (record) =>
+              sameItem(record, entry) &&
+              (record.type === "cover_act") === (entry.type === "cover_act")
+          );
           if ((latest?.id ?? null) !== options.ifLatest)
             throw new LedgerConflictError(`Ledger claim conflict for ${entry.item}`);
         }
@@ -145,7 +156,7 @@ export function createLedger(backend: LedgerBackend): Ledger {
       const cutoff = new Date(now).valueOf();
       const latest: ProxyEntry[] = [];
       for (const entry of await readDays(undefined, new Date(cutoff).toISOString().slice(0, 10))) {
-        if (!entry.item || Date.parse(entry.at) > cutoff) continue;
+        if (!entry.item || entry.type === "cover_act" || Date.parse(entry.at) > cutoff) continue;
         const index = latest.findIndex((older) => sameItem(older, entry));
         if (index < 0) latest.push(entry);
         else latest[index] = entry;
