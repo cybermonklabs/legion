@@ -46,15 +46,16 @@ func recordJoinedApproval(ctx context.Context, tx pgx.Tx, issue, repo string, nu
 }
 
 func (g *GateReader) confirmJoinedApproval(ctx context.Context, issue, repo string, number int, baseRef, base, head string, evidence taskGateResult, wake bool) error {
-	tx, err := g.s.Begin(ctx)
+	ctx = store.WithoutTurnRequest(ctx)
+	var held *workflowstore.TaskWorkflow
+	tx, err := g.s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
+		held, err = lockMergeEvidence(ctx, tx, issue, evidence.basis)
+		return err
+	})
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	held, err := lockMergeEvidence(ctx, tx, issue, evidence.basis)
-	if err != nil {
-		return err
-	}
 	var active, confirmed bool
 	if err := tx.QueryRow(ctx, `
 		with target as (
@@ -180,18 +181,20 @@ func (g *GateReader) settleLandedJoinedTask(ctx context.Context, prior *workflow
 
 func (g *GateReader) recordLandedTaskCarry(ctx context.Context, prior *workflowstore.TaskWorkflow, pull *workflowstore.TaskPull, source *workflowstore.TaskAttempt, tree string, live *joinedLiveVerification) error {
 	s := g.s
-	tx, err := s.Begin(ctx)
+	ctx = store.WithoutTurnRequest(ctx)
+	var held *workflowstore.TaskWorkflow
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
+		held = nil
+		if err := store.LockDeliveryEvidence(ctx, tx); err != nil {
+			return err
+		}
+		held, err = lockMergeEvidence(ctx, tx, prior.Issue, prior.DeliveredEvidenceBasis(*pull, source))
+		return err
+	})
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	if err := store.LockDeliveryEvidence(ctx, tx); err != nil {
-		return err
-	}
-	held, err := lockMergeEvidence(ctx, tx, prior.Issue, prior.DeliveredEvidenceBasis(*pull, source))
-	if err != nil {
-		return err
-	}
 	current := held.Pull(pull.Repository, pull.Number)
 	work := held.Attempt(source.ID)
 	if !current.Protected || !workflowstore.PlanTask(work.Definition).ProducesWork() || work.Report == nil {
