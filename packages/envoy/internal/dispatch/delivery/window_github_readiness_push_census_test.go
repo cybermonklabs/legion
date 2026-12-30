@@ -386,7 +386,7 @@ func TestGitHubReadinessRereadsTargetBranchAfterStaleListingAtPush(t *testing.T)
 			}
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
-				waited, requests := readAfterStaleListingAtPush(t, branch, readBeforePush)
+				waited, requests := readAfterStaleListingAtPush(t, branch, "base", readBeforePush)
 				t.Logf("pull #7 was read at the pushed commit %s after the push; %d GraphQL requests", waited, requests)
 				if waited > pushCensusBound+30*time.Second {
 					t.Fatalf("pull #7 waited %s after the push for a read at the pushed commit, want at most %s",
@@ -397,7 +397,25 @@ func TestGitHubReadinessRereadsTargetBranchAfterStaleListingAtPush(t *testing.T)
 	}
 }
 
-func readAfterStaleListingAtPush(t *testing.T, branch string, readBeforePush bool) (time.Duration, int32) {
+// A push can arrive before the push that made its parent commit. Dispatch then does not know the
+// branch's tip, and a listing that starts just after the push can still get the old commit from
+// GitHub. The pulls of that branch must still be read at the pushed commit within five minutes.
+func TestGitHubReadinessRereadsTargetBranchAfterStaleListingAtOutOfOrderPush(t *testing.T) {
+	t.Parallel()
+	for _, branch := range []string{"main", "release"} {
+		t.Run(branch, func(t *testing.T) {
+			t.Parallel()
+			waited, requests := readAfterStaleListingAtPush(t, branch, "mid-tip", false)
+			t.Logf("pull #7 was read at the pushed commit %s after the push; %d GraphQL requests", waited, requests)
+			if waited > pushCensusBound+30*time.Second {
+				t.Fatalf("pull #7 waited %s after the push for a read at the pushed commit, want at most %s",
+					waited, pushCensusBound+30*time.Second)
+			}
+		})
+	}
+}
+
+func readAfterStaleListingAtPush(t *testing.T, branch, pushedFrom string, readBeforePush bool) (time.Duration, int32) {
 	t.Helper()
 	ctx := t.Context()
 	f := newPushCensusFixture(t, branch, 1)
@@ -422,7 +440,10 @@ func readAfterStaleListingAtPush(t *testing.T, branch string, readBeforePush boo
 		f.answer("base")
 	}
 	f.advanceTo(t, booted.Add(time.Hour+time.Second))
-	f.push(t, branch, "base", "new-tip")
+	f.push(t, branch, pushedFrom, "new-tip")
+	if pushedFrom != "base" && !readBeforePush && f.storedTip(t) != "" {
+		t.Fatalf("control: the push from %q left the stored tip at %q, want it unknown", pushedFrom, f.storedTip(t))
+	}
 	pushed, before := f.clock.Now(), f.requests.Load()
 	if listed, _ := f.runDue(t); !listed {
 		t.Fatal("control: the hourly listing did not start just after the push")
@@ -440,6 +461,52 @@ func readAfterStaleListingAtPush(t *testing.T, branch string, readBeforePush boo
 		f.runDue(t)
 	}
 	return f.clock.Now().Sub(pushed), f.requests.Load() - before
+}
+
+// An empty listing while the repository owes a census must not also read the known pulls by
+// number. The census retries every five minutes, which is as often as main lists, so the
+// by-number reads would be requests that main does not send.
+func TestGitHubReadinessFalseZeroWhileCensusOwedSendsNoReadsByNumber(t *testing.T) {
+	t.Parallel()
+	for _, branch := range []string{"main", "release"} {
+		t.Run(branch, func(t *testing.T) {
+			t.Parallel()
+			f := newPushCensusFixture(t, branch, 3)
+			if err := ConfigureTaskReadinessRepositories(t.Context(), f.r.pool, []string{pushCensusRepo}); err != nil {
+				t.Fatal(err)
+			}
+			f.advanceTo(t, f.clock.Now().Add(time.Minute))
+			f.push(t, branch, "base", "new-tip")
+			f.answer("new-tip")
+			f.fake.mu.Lock()
+			f.fake.reply = func(w http.ResponseWriter, _, query string) bool {
+				if !isReadinessRunListing(query) {
+					return false
+				}
+				mustEncode(t, w, map[string]any{"data": map[string]any{"repository": map[string]any{
+					"nameWithOwner": pushCensusRepo,
+					"pullRequests":  map[string]any{"totalCount": 0, "pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{}},
+				}}})
+				return true
+			}
+			f.fake.mu.Unlock()
+			pushed, listings, named, requests := f.clock.Now(), f.listings.Load(), f.named.Load(), f.requests.Load()
+			for f.clock.Now().Before(pushed.Add(30 * time.Minute)) {
+				f.advanceTo(t, f.clock.Now().Add(20*time.Second))
+				f.runTargeted(t)
+				f.runDue(t)
+			}
+			listings, named, requests = f.listings.Load()-listings, f.named.Load()-named, f.requests.Load()-requests
+			t.Logf("30 minutes of empty listings after the push: %d listings, %d reads by number, %d GraphQL requests",
+				listings, named, requests)
+			if listings < 5 || listings > 7 {
+				t.Fatalf("control: %d listings in 30 minutes, want the census retried every five minutes", listings)
+			}
+			if named != 0 {
+				t.Errorf("%d reads by number while the census was owed, want none", named)
+			}
+		})
+	}
 }
 
 func (f *pushCensusFixture) evidenceBase(t *testing.T, number int) string {
