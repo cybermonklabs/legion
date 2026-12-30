@@ -27,8 +27,8 @@ go_test(
         "//packages/envoy/alerts:waiting-items-collector.test.yaml",  # keep
     ],
     deadline = 60,  # keep
-    embed = [":waitingmetrics"],
     deps = [
+        ":waitingmetrics",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
