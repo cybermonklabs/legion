@@ -594,9 +594,9 @@ func TestAPauseStopsEndOfAStartItCutShortRunsTheResumesStartPassAgainWhenTheResu
 	testwait.Receive(t, "the launch reaching the runtime", entered)
 	held := r.pauseLegion()
 	passes, logs := &factCollector{}, &testlog.Buffer{}
-	runner := &outbox{pool: r.pool, records: record.NewStore(), supervisor: sup, trees: r.st, project: "legion",
-		dispatchProject: "LEGION", log: slog.New(slog.NewJSONHandler(logs, nil)), now: time.Now, handlers: []intake.Handler{passes},
-		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+	tasks := &taskIssueQueue{roster: make(chan struct{}, 1)}
+	runner := (&workflowRuntime{pool: r.pool, records: record.NewStore(), projectID: "legion", dispatchProject: "LEGION",
+		log: slog.New(slog.NewJSONHandler(logs, nil)), handlers: []intake.Handler{passes}, taskIssues: tasks}).newOutbox(nil, sup, r.st, nil, false)
 	stopped := make(chan error, 1)
 	go func() {
 		stopped <- runner.execute(r.ctx, mustOutboxRow(t, pauseIssue, record.SuperviseRequest{Op: "pause_stop", Tree: pauseIssue,
@@ -623,6 +623,11 @@ func TestAPauseStopsEndOfAStartItCutShortRunsTheResumesStartPassAgainWhenTheResu
 	}
 	if got := strings.Count(logs.String(), `"msg":"outbox pause stop's end landed after its pause's resume; the resume's start pass ran again for the claim"`); got != 1 {
 		t.Fatalf("the row's lines that the late end ran the resume's start pass again = %d, want 1; log:\n%s", got, logs.String())
+	}
+	select {
+	case <-tasks.roster:
+	default:
+		t.Fatal("the late end asked for no new read of the tasks: the resume's own read found the role still launching, so nothing starts it again")
 	}
 }
 

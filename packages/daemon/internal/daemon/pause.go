@@ -296,6 +296,9 @@ func (r *outbox) resumeAfterALateEnd(ctx context.Context, pauseID int64, c super
 	r.log.Info("outbox pause stop's end landed after its pause's resume; the resume's start pass ran again for the claim",
 		"pause", pauseID, "claim", c.Token, "issue", c.Issue)
 	r.wakeUnfinished(ctx)
+	if r.rereadTasks != nil {
+		r.rereadTasks()
+	}
 }
 
 func (r *outbox) pauseStopAnswered(ctx context.Context, row record.OutboxRow, held store.Pause, c supervise.Claim) error {
