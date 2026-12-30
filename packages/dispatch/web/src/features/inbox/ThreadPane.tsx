@@ -211,7 +211,13 @@ export function AskThreadPane({
             ask={thread.document === undefined ? ask : { ...ask, document: thread.document }}
             documentPanel={document}
             documentLoading={!at.ready}
-            head={head}
+            head={{
+              ...head,
+              actions: {
+                ...head.actions,
+                onShowInDocument: at.ready && at.showsDocument ? at.skipToBlock : undefined,
+              },
+            }}
             initialThread={read.data}
             key={ask.id}
             markRead
