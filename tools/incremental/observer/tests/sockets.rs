@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{Scratch, free, run, settings};
+use common::{Scratch, close, free, run, settings};
 use observer::Way;
 use std::io::Read;
 use std::net::{TcpListener, TcpStream, UdpSocket};
@@ -285,7 +285,9 @@ fn ended() -> std::net::SocketAddr {
     let mut client = TcpStream::connect(server.local_addr().unwrap()).unwrap();
     drop(server.accept().unwrap());
     assert_eq!(client.read(&mut [0]).unwrap(), 0);
-    server.local_addr().unwrap()
+    let at = server.local_addr().unwrap();
+    close(server);
+    at
 }
 
 /// Whoever is there when the recorder looks can come after its look and go before the next one. What the work was told

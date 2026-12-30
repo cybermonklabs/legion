@@ -39,13 +39,38 @@ impl Scratch {
     }
 }
 
+/// The states of all sockets that have this port, as the kernel lists them.
+fn at_port(port: u16) -> Vec<String> {
+    let ends = format!(":{port:04X}");
+    let mut states = Vec::new();
+    for table in ["tcp", "tcp6", "udp", "udp6"] {
+        let rows = std::fs::read_to_string(format!("/proc/self/net/{table}")).unwrap_or_default();
+        let words = rows.lines().skip(1).map(|row| row.split_whitespace().collect::<Vec<_>>());
+        states.extend(words.filter(|words| words[1].ends_with(&ends)).map(|words| words[3].to_owned()));
+    }
+    states
+}
+
 /// An address that nobody has, and that nobody is given: the kernel picks ports from above these, for the other tests too.
+///
+/// It only looks. A socket that takes the port and lets it go can be there still when this returns: a child that another test
+/// has just started holds all that was open here until it has its own program.
 pub fn free() -> SocketAddr {
     static NEXT: AtomicU32 = AtomicU32::new(0);
     let next = |_| 10_000 + (std::process::id() % 256 * 64 + NEXT.fetch_add(1, Relaxed)) % 20_000;
-    let is_free = |port: &u16| TcpListener::bind(("0.0.0.0", *port)).is_ok();
-    let port = (0..1000).map(next).map(|port| port as u16).find(is_free).expect("a free port");
+    let port = (0..1000).map(next).map(|port| port as u16).find(|port| at_port(*port).is_empty()).expect("a free port");
     ([127, 0, 0, 1], port).into()
+}
+
+/// Lets a server go, and waits until no child that another test has just started holds it.
+pub fn close(server: TcpListener) {
+    const LISTENS: &str = "0A";
+    let port = server.local_addr().expect("its address").port();
+    drop(server);
+    let begin = std::time::Instant::now();
+    while at_port(port).iter().any(|state| state == LISTENS) && begin.elapsed().as_secs() < 10 {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
 }
 
 impl Drop for Scratch {
