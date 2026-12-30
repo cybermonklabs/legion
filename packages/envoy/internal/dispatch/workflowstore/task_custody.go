@@ -195,8 +195,6 @@ func (w *TaskWorkflow) insertTaskAttempt(ctx context.Context, tx pgx.Tx, slot *T
 		}
 	}
 	var id string
-	// team_seq is the last event of the team's issue when it was open at the grant. A launch does not
-	// count a cancelled close up to it as a stop.
 	if err := tx.QueryRow(ctx, `insert into workflow_task_attempts
 		(issue_key, task_key, task_id, team_run, team_project, plan_id, plan_version, task, previous_attempt, fix_check, failure_round)
 		values ($1, $2, $3, $4, $5, $6, $7,

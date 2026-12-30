@@ -650,6 +650,7 @@ func issueKeyBodyRows() []issueKeyRow {
 			answered(patch, "folded_into", http.StatusForbidden, "STATUS_WRITE_NOT_PERMITTED", fromStep("", pathIssueProject), only(map[string]any{
 				"status": "done", "folded_into": "$", "fold_reason": "The other issue holds this work.", "expected_sequence": 1,
 			})),
+			refused(patch, "folded_into", http.StatusBadRequest, "INVALID_ISSUE", foldTargetBase, setting(map[string]any{"folded_into": "$"})),
 			refused("POST /api/"+version+"/issues/{key}/results", "check", http.StatusBadRequest, "UNKNOWN_CHECK", fromStep("", pathIssueProject), setting(map[string]any{"check": check})),
 			refused("POST /api/"+version+"/issues/{key}/results/dry-run", "check", http.StatusBadRequest, "UNKNOWN_CHECK", fromStep("", pathIssueProject), setting(map[string]any{"check": check})),
 			answered("POST /api/"+version+"/issues/{key}/lenses", "on", http.StatusNotFound, "NOT_FOUND", fromStep("", pathIssueProject), setting(map[string]any{"on": "dispatch://$/spec"})),
@@ -782,6 +783,43 @@ func withVerification(base func(*testing.T, *routeTour, apiRoute) (string, tourR
 }
 
 func noProject(tourRequest) string { return "" }
+
+func foldTargetBase(t *testing.T, tour *routeTour, _ apiRoute) (string, tourRequest) {
+	t.Helper()
+	const architect = "ses-the-census-fold-architect"
+	project := tour.project(t)
+	create := func(body map[string]any) string {
+		t.Helper()
+		created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues", body, "alice")
+		if created.Code != http.StatusCreated {
+			t.Fatalf("create %v: %d %s", body, created.Code, created.Body.String())
+		}
+		issue := decodeBody[tourIssue](t, created)
+		awaitSettled(t, tour.database, issue.Document)
+		return issue.Key
+	}
+	parent := create(map[string]any{"project": project, "title": "A parent that manages a child",
+		"spec": "# Spec\n\nA passage the fold reads.", "labels": []any{"legion"}})
+	child := create(map[string]any{"project": project, "title": "A child the census folds",
+		"spec": "# Spec\n\nA passage the fold reads.", "parent": parent})
+	published := tour.send(t, tour.mountedRoute(t, "PUT /api/v1/issues/{key}/role-holders"), tourRequest{
+		Path: map[string]string{"key": parent}, As: outageByItsDaemon(t, tour, project, nil).As,
+		Body: map[string]any{"holders": []any{map[string]any{"role": "architect", "session": architect}}},
+	}, "")
+	if published.Code != http.StatusOK {
+		t.Fatalf("publish %s's architect: %d %s", parent, published.Code, published.Body.String())
+	}
+	caller := newBrokerCaller(t)
+	answer := liveNamedToken(caller.jkt)
+	answer.Session, answer.Projects = architect, []string{project}
+	token := "a-tour-fold-architect-token-" + child
+	tour.brokerSays(token, answer)
+	return project, tourRequest{
+		Path: map[string]string{"key": child}, As: tourCaller{Token: token, Broker: caller},
+		Body: map[string]any{"status": "done", "folded_into": parent, "fold_reason": "The other issue holds this work.",
+			"expected_sequence": issueLastSeq(t, tour.database, child)},
+	}
+}
 
 func taskPlanBase(t *testing.T, tour *routeTour, _ apiRoute) (string, tourRequest) {
 	t.Helper()
@@ -925,6 +963,14 @@ func issueKeyPathRows() []issueKeyRow {
 		}),
 		row("PUT /api/v2/issues/{key}/workflow/import", http.StatusForbidden, "PROJECT_SCOPE", importing(taskImportBase)),
 		row("PUT /api/v2/issues/{key}/workflow/import/continuation", http.StatusForbidden, "PROJECT_SCOPE", importing(taskContinuationBase)),
+		row("POST /api/v2/issues/{key}/tasks/{task}/take", http.StatusForbidden, "PROJECT_SCOPE", func(t *testing.T, tour *routeTour, unborn string) tourRequest {
+			request := outageByItsDaemon(t, tour, projectOfKey(t, unborn), takeTaskBody(uuid.NewString(), uuid.NewString(), 1))
+			request.Path = keyAnd("task", "work")(unborn)
+			return request
+		}),
+		row("POST /api/v2/issues/{key}/tasks/{task}/release/close", http.StatusNotFound, "ISSUE_NOT_FOUND", on(person, keyAnd("task", "work"), fixed(map[string]any{}))),
+		row("POST /api/v2/issues/{key}/tasks/{task}/release/open", http.StatusNotFound, "ISSUE_NOT_FOUND", on(person, keyAnd("task", "work"),
+			fixed(map[string]any{"release_id": uuid.NewString(), "ended": []any{}}))),
 		row("PUT /api/v2/issues/{key}/workflow/waits/{id}", http.StatusForbidden, "ROLE_HOLDER_FORBIDDEN", on(agent, keyAnd("id", uuid.NewString()),
 			fixed(map[string]any{"ask_id": uuid.NewString(), "ask_revision": 1}))),
 		row("PUT /api/v2/issues/{key}/workflow/waits/{id}/acknowledgement", http.StatusForbidden, "ROLE_HOLDER_FORBIDDEN", on(agent, keyAnd("id", uuid.NewString()),
