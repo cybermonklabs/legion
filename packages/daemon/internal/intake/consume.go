@@ -1291,9 +1291,11 @@ func consumeOwn(consumer jetstream.Consumer, names consumerNaming, spec Consumer
 			if !endedAndConnected(running, consuming, conn, broke, changed) {
 				return
 			}
-			consumer, err := lookUpAgain(running, names, info.Name, spec.Logger)
-			if running.Err() != nil {
-				return
+			var err error
+			if pinned.Load() {
+				if consumer, err = lookUpAgain(running, names, info.Name, spec.Logger); running.Err() != nil {
+					return
+				}
 			}
 			if err == nil {
 				consuming, err = begin(consumer)
