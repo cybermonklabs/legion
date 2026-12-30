@@ -149,11 +149,7 @@ test("a copy of commented text above the original leaves the comment on the orig
     await documentEditor(page).locator("p").first().click({ position: { x: 1, y: 10 } });
     await page.keyboard.press("ControlOrMeta+V");
     await expect(documentEditor(page)).toContainText("gamma.Intro.");
-    await documentEditor(page)
-      .locator("p")
-      .nth(2)
-      .locator(`[data-id="${anchor.mark_id}"]`)
-      .click({ position: { x: 1, y: 10 } });
+    await placeCaret(page, "before", "gamma.", documentEditor(page).locator("p").nth(2));
     await page.keyboard.press("Enter");
     await settledMarkdown(artifactId, (markdown) => /^gamma\.$/m.test(markdown));
 
