@@ -16,17 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func ReplyBlockOwner(nodeID string) refs.ItemKind {
-	if kind, _, _, ok := refs.ParseItemBlockNode(nodeID); ok {
-		return kind
-	}
-	return refs.ItemComment
-}
-
-func itemBodyBlock(kind refs.ItemKind) bool {
-	return kind == refs.ItemComment || kind == refs.ItemMessage
-}
-
 type NamedBlock struct {
 	kind       refs.ItemKind
 	node       string
@@ -118,7 +107,7 @@ func ReplyQuoteRefusal(code apicode.Code, field string, block, quote *string, oc
 }
 
 func (block *NamedBlock) setQuote(text string, quote *string, occurrence *int) error {
-	if itemBodyBlock(block.kind) {
+	if refs.ItemBodyBlock(block.kind) {
 		text = pmdoc.PieceMarkdown(text)
 	}
 	doc, err := pmdoc.Parse(text)
@@ -164,7 +153,7 @@ func HydrateCommentReplyBlocks(ctx context.Context, q Queryer, who model.Actor, 
 	ids := map[refs.ItemKind][]string{}
 	for _, comment := range comments {
 		if comment.RepliesToBlock != nil && comment.ReplyBlock == nil {
-			owner := ReplyBlockOwner(*comment.RepliesToBlock)
+			owner := refs.ReplyBlockOwner(*comment.RepliesToBlock)
 			ids[owner] = append(ids[owner], comment.ID)
 		}
 	}
@@ -200,7 +189,7 @@ func queueCommentReplyBlocks(ctx context.Context, b *pgx.Batch, who model.Actor,
 		if comment.RepliesToBlock == nil || comment.ReplyBlock != nil {
 			continue
 		}
-		switch ReplyBlockOwner(*comment.RepliesToBlock) {
+		switch refs.ReplyBlockOwner(*comment.RepliesToBlock) {
 		case refs.ItemAsk:
 			ids[0] = append(ids[0], comment.ID)
 		case refs.ItemComment:
