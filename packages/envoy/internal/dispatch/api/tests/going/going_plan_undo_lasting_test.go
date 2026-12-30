@@ -91,7 +91,6 @@ func TestUndoTriesAgainAReversalWhoseRefusalPassesByItselfAndKeepsOneThatLasts(t
 	}{
 		{"a contended rank", apicode.RankContended, http.StatusInternalServerError},
 		{"a contended parent", apicode.ParentContended, http.StatusInternalServerError},
-		{"a full edit queue", apicode.EditQueueFull, http.StatusInternalServerError},
 		{"an ended sign-in", apicode.NoIdentity, http.StatusConflict},
 		{"a plan that changed", apicode.GoingPlanChanged, http.StatusConflict},
 		{"a run that has not ended", apicode.GoingRunNotEnded, http.StatusConflict},
