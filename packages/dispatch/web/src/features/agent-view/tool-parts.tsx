@@ -174,6 +174,7 @@ function DiffBody({ diff }: { diff: AgentStreamDiff }): ReactNode {
   return (
     <>
       {diff.files.map((file, index) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: a diff can name one path twice, so a file's place is its identity
         <CodeDiff file={file} key={`${file.path}-${index}`} />
       ))}
       <LeftOut count={diff.omitted} />
@@ -300,6 +301,7 @@ function QuestionWords({ question }: { question: AgentStreamQuestion }): ReactNo
       {question.choices.length === 0 ? null : (
         <ul className="list-disc ps-4">
           {question.choices.map((choice, index) => (
+            // biome-ignore lint/suspicious/noArrayIndexKey: a form can offer one choice twice, so a choice's place is its identity
             <li className="[overflow-wrap:anywhere]" key={`${index}-${choice}`}>
               {choice}
             </li>
@@ -319,6 +321,7 @@ function QuestionPart({ part, tool }: SlotProps): ReactNode {
       {call === undefined ? null : (
         <>
           {[call.question, ...(call.more ?? [])].map((question, index) => (
+            // biome-ignore lint/suspicious/noArrayIndexKey: a form can ask one question twice, so a question's place is its identity
             <QuestionWords key={`${index}-${question.question}`} question={question} />
           ))}
           <LeftOut count={call.omitted} many="questions" one="question" />
