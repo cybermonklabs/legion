@@ -12,6 +12,7 @@ import {
   onMenuControlResize,
   positionMenuControl,
   registerMenuShortcut,
+  shownLeftEdge,
 } from "./editor-menu";
 import { insertHostOf } from "./file-insertion";
 import { runTableAction, type TableItem, tableItems } from "./table-commands";
@@ -115,15 +116,18 @@ class TableMenu {
     if (!caret) return;
     const { left } = caret.table.getBoundingClientRect();
     const { top, bottom } = caret.row.getBoundingClientRect();
+    const boxLeft = shownLeftEdge(this.box);
+    const shownLeft = Math.max(left, boxLeft);
     positionMenuControl(this.button, this.box, left, (top + bottom) / 2, (width) => {
       const firstCell = caret.row.firstElementChild;
-      if (!firstCell) return left - width;
+      if (!firstCell) return shownLeft - width;
       const style = firstCell.ownerDocument.defaultView?.getComputedStyle(firstCell);
       const paddingLeft = Number.parseFloat(style?.paddingLeft ?? "") || 0;
       const cellLeft = firstCell.getBoundingClientRect().left + caret.table.scrollLeft;
       const textLeft = cellLeft + firstCell.clientLeft + paddingLeft;
       const caretLeft = this.view.coordsAtPos(this.view.state.selection.head).left;
-      return Math.max(left, Math.min(textLeft, caretLeft)) - width;
+      const right = Math.max(textLeft, boxLeft + width);
+      return Math.max(shownLeft, Math.min(right, caretLeft)) - width;
     });
     if (!opened?.menu.isOpen) return;
     const choices: MenuChoice[] = [];
@@ -131,7 +135,7 @@ class TableMenu {
       const choice = this.choices.get(item);
       if (choice) choices.push(choice);
     }
-    if (choices.length) opened.menu.update(choices, left, bottom);
+    if (choices.length) opened.menu.update(choices, shownLeft, bottom);
     else opened.menu.close();
   }
 
