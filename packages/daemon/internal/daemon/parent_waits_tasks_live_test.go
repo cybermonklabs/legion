@@ -125,6 +125,7 @@ type treeClose struct {
 	Reason    string
 	Code      string
 	Children  []string
+	Event     int64
 }
 
 type taskFront struct {
@@ -142,6 +143,8 @@ type taskFront struct {
 	pubMu               sync.Mutex
 	holding             map[string]bool
 	queued              []heldPublish
+	fates               []heldFate
+	relays              map[int64]int64
 }
 
 type heldPublish struct {
@@ -150,10 +153,15 @@ type heldPublish struct {
 	raw       json.RawMessage
 }
 
+type heldFate struct {
+	key, fate string
+	id        int64
+}
+
 func newTaskFront(r *busRig) *taskFront {
 	f := &taskFront{r: r, issues: map[string]*treeIssue{}, bindings: map[string][]report.Binding{},
 		answered: map[string]treeClose{}, reads: map[string]int{}, refusesOpenChildren: true, afterClose: map[string]func(){},
-		staleRows: map[string]map[string]any{}, holding: map[string]bool{}}
+		staleRows: map[string]map[string]any{}, holding: map[string]bool{}, relays: map[int64]int64{}}
 	cutoverBoard(r, f.serve)
 	return f
 }
@@ -452,17 +460,22 @@ func (f *taskFront) close(w http.ResponseWriter, req *http.Request, key string) 
 	}
 	after, _ := f.boardState(key)
 	moved := asked.Code == "" && after.status != before.status
-	if then != nil {
+	var closing heldPublish
+	if moved {
+		closing = f.latest(key)
+		asked.Event = closing.id
+	}
+	switch {
+	case then != nil:
 		if moved {
-			f.publishLatest(key)
-			f.childMoved(key, before.status, after.status)
+			f.announce(closing, before.status, after.status)
 			delete(f.afterClose, key)
 			then()
 		}
 		f.closes = append(f.closes, asked)
 		f.answered[ask.RequestID] = asked
 		f.mu.Unlock()
-	} else {
+	case !moved:
 		f.mu.Lock()
 		f.closes = append(f.closes, asked)
 		f.answered[ask.RequestID] = asked
@@ -474,8 +487,11 @@ func (f *taskFront) close(w http.ResponseWriter, req *http.Request, key string) 
 	w.WriteHeader(recorder.Code)
 	_, _ = w.Write(recorder.Body.Bytes())
 	if then == nil && moved {
-		f.publishLatest(key)
-		f.childMoved(key, before.status, after.status)
+		f.announce(closing, before.status, after.status)
+		f.mu.Lock()
+		f.closes = append(f.closes, asked)
+		f.answered[ask.RequestID] = asked
+		f.mu.Unlock()
 	}
 }
 
@@ -506,36 +522,58 @@ func (f *taskFront) emit(key, kind string, actor, payload map[string]any) busEve
 	return e
 }
 
-func (f *taskFront) publishLatest(key string) {
+func (f *taskFront) latest(key string) heldPublish {
 	b := f.r.board
 	b.mu.Lock()
 	seq := b.lastSeq(key)
-	var id int64
-	var raw json.RawMessage
+	latest := heldPublish{key: key}
 	for held, event := range b.events[key] {
 		if liveEventSeq(b.t, key, event) == seq {
-			id, raw = held, event
+			latest.id, latest.raw = held, event
 		}
 	}
 	b.mu.Unlock()
-	if raw == nil {
+	if latest.raw == nil {
 		f.r.t.Errorf("the board holds no event of %s at its revision %d to publish", key, seq)
-		return
+		return latest
 	}
 	var header struct {
 		Type string `json:"type"`
 	}
-	if err := json.Unmarshal(raw, &header); err != nil {
+	if err := json.Unmarshal(latest.raw, &header); err != nil {
 		f.r.t.Errorf("read the type of %s's event at %d: %v", key, seq, err)
-		return
+		return heldPublish{key: key}
 	}
-	f.publishRaw(key, header.Type, id, raw)
+	latest.kind = header.Type
+	return latest
+}
+
+func (f *taskFront) publishLatest(key string) {
+	if latest := f.latest(key); latest.raw != nil {
+		f.publishRaw(key, latest.kind, latest.id, latest.raw)
+	}
+}
+
+func (f *taskFront) announce(event heldPublish, from, to string) {
+	if event.raw != nil {
+		f.publishRaw(event.key, event.kind, event.id, event.raw)
+	}
+	f.relay(event.id, f.childMoved(event.key, from, to))
+}
+
+func (f *taskFront) relay(event, parent int64) {
+	f.pubMu.Lock()
+	defer f.pubMu.Unlock()
+	if parent != 0 {
+		f.relays[event] = parent
+	}
 }
 
 func (f *taskFront) publishRaw(key, kind string, id int64, raw json.RawMessage) {
 	f.pubMu.Lock()
 	if f.holding[key] && slices.Contains([]string{"issue.updated", "issue.closed", "child.status"}, kind) {
 		f.queued = append(f.queued, heldPublish{key: key, kind: kind, id: id, raw: raw})
+		f.fates = append(f.fates, heldFate{key: key, fate: "queued", id: id})
 		f.pubMu.Unlock()
 		return
 	}
@@ -556,12 +594,12 @@ func (f *taskFront) send(key, kind string, id int64, raw json.RawMessage) {
 	}
 }
 
-func (f *taskFront) childMoved(key, from, to string) {
+func (f *taskFront) childMoved(key, from, to string) int64 {
 	held, _ := f.boardState(key)
 	if held.parent == "" || !f.r.board.feeds(held.parent) {
-		return
+		return 0
 	}
-	f.emit(held.parent, "child.status", parentWaitsDispatchActor, map[string]any{"child_key": key, "from": from, "to": to})
+	return f.emit(held.parent, "child.status", parentWaitsDispatchActor, map[string]any{"child_key": key, "from": from, "to": to}).ID
 }
 
 func (f *taskFront) pass(key, id string) {
@@ -611,9 +649,9 @@ func (f *taskFront) move(key, status string, actor map[string]any, handed bool) 
 		"key": key, "status": status, "title": key, "rank": "A1", "labels": liveDispatchLabels(handed), "parent": parent,
 		"resolved_repo": liveRepo, "changed": []string{"status"}, "blocked_by": []string{}, "claim": nil,
 	})
-	f.r.note("drove Dispatch's %s of %s: %s -> %s by %s at sequence %d", kind, key, before, status, actorName(actor), e.Seq)
+	f.r.note("drove Dispatch's %s of %s: %s -> %s by %s at sequence %d, event %d", kind, key, before, status, actorName(actor), e.Seq, e.ID)
 	if before != status {
-		f.childMoved(key, before, status)
+		f.relay(e.ID, f.childMoved(key, before, status))
 	}
 	return e
 }
