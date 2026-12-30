@@ -307,6 +307,62 @@ test("a number the answer does not hold reads as unknown with its own reason, in
   expect(silent.report).toContain(
     "DIFFERENT    delivered.merges: the API answers null and sends no reason beside it"
   );
+  // A part of the split is a member of `parts`; its reason is its entry in `parts_unknown`.
+  const listed = "the waiting time was not read";
+  const modelWork = {
+    part: "model_work",
+    reason: "session hours give no model time net of failed requests",
+  };
+  const objectOf = (value: Json | undefined) =>
+    typeof value === "object" && value !== null && !Array.isArray(value) ? value : null;
+  const withoutWaiting = (answer: Json, entries: Json[]) => {
+    const parts = objectOf(objectOf(objectOf(answer)?.total)?.parts);
+    if (parts === null) return answer;
+    return withMember(answer, "total", {
+      parts: { ...parts, waiting: null },
+      parts_unknown: entries,
+    });
+  };
+  const fromList = await report({
+    item: (answer) => withoutWaiting(answer, [modelWork, { part: "waiting", reason: listed }]),
+  });
+  expect(fromList.report).toContain(
+    `UNKNOWN      total.parts.waiting: the API holds no number here (${listed})`
+  );
+  const unlisted = await report({ item: (answer) => withoutWaiting(answer, [modelWork]) });
+  expect(unlisted.ok).toBe(false);
+  expect(unlisted.report).toContain(
+    "DIFFERENT    total.parts.waiting: the API answers null and sends no reason beside it"
+  );
+});
+
+test("the call counts read as unknown under their one reason, calls_unknown", async () => {
+  const unread = "the calls were not read";
+  const spoken = await report({
+    item: (answer) =>
+      withMember(answer, "cost", {
+        model_calls: null,
+        unpriced: null,
+        uncosted: null,
+        calls_unknown: unread,
+      }),
+  });
+  expect(spoken.report).toContain(
+    `UNKNOWN      cost.unpriced: the API holds no number here (${unread})`
+  );
+  const silent = await report({
+    item: (answer) =>
+      withMember(answer, "cost", {
+        model_calls: null,
+        unpriced: null,
+        uncosted: null,
+        calls_unknown: null,
+      }),
+  });
+  expect(silent.ok).toBe(false);
+  expect(silent.report).toContain(
+    "DIFFERENT    cost.unpriced: the API answers null and sends no reason beside it"
+  );
 });
 
 test("the page's numbers can come from an oracle that is not the page route", async () => {

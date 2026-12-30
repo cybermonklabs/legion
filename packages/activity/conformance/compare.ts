@@ -93,22 +93,33 @@ const countedKinds: readonly Kind[] = ["number", "duration", "usd", "timestamp"]
 
 /**
  * The reason the answer sends beside the member at `pointer`: `<name>_unknown` or `<name>_reason`
- * in the same object, or that object's own `reason` where the whole part is null. The API design
- * binds every null to its reason (R8), and these are the three forms the item's answer writes it
- * in ("The item's answer").
+ * in the same object, that object's own `reason` where the whole part is null, or, for a member of
+ * a map such as `parts`, its entry in the list beside the map (`parts_unknown: [{ part, reason }]`).
+ * The API design binds every null to its reason (R8), and these are the forms the item's answer
+ * writes it in ("The item's answer").
  */
 function reasonBeside(answer: Json, pointer: string): string | null {
+  const unescape = (token: string) => token.replaceAll("~1", "/").replaceAll("~0", "~");
   const cut = pointer.lastIndexOf("/");
-  const parent = readPointer(answer, pointer.slice(0, cut));
+  const parentPointer = pointer.slice(0, cut);
+  const parent = readPointer(answer, parentPointer);
   if (!parent.found || !isObject(parent.value)) return null;
-  const name = pointer
-    .slice(cut + 1)
-    .replaceAll("~1", "/")
-    .replaceAll("~0", "~");
-  for (const beside of [`${name}_unknown`, `${name}_reason`, "reason"]) {
+  const name = unescape(pointer.slice(cut + 1));
+  // The call counts are null together under one reason (`calls_unknown`, bound `together`).
+  const shared = ["model_calls", "unpriced", "uncosted"].includes(name) ? ["calls_unknown"] : [];
+  for (const beside of [`${name}_unknown`, `${name}_reason`, ...shared, "reason"]) {
     const held = parent.value[beside];
     if (typeof held === "string" && held !== "") return held;
   }
+  const up = parentPointer.lastIndexOf("/");
+  if (up === -1) return null;
+  const owner = readPointer(answer, parentPointer.slice(0, up));
+  if (!owner.found || !isObject(owner.value)) return null;
+  const list = owner.value[`${unescape(parentPointer.slice(up + 1))}_unknown`];
+  if (!Array.isArray(list)) return null;
+  for (const entry of list)
+    if (isObject(entry) && entry.part === name && typeof entry.reason === "string")
+      return entry.reason === "" ? null : entry.reason;
   return null;
 }
 
