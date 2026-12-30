@@ -1206,8 +1206,9 @@ func (w *keptRoleWalk) take(ctx context.Context, stored bus.StoredMessage) (kept
 	}
 	claim := keptCopyClaimOf(w.head.cursor, stored.Sequence)
 	claim.unconfirmed = claim.unconfirmed || stored.Keep.Unconfirmed
-	judged := judgeKeptRoleCopy(w.cfg, w.lane.role, w.holder, w.entry, stored, claim, w.now, seen)
-	endsSoon := w.cfg.keptCopyEndsSoon(stored, claim, judged, w.now())
+	at := w.now()
+	judged := judgeKeptRoleCopy(w.cfg, w.lane.role, w.holder, w.entry, stored, claim, func() time.Time { return at }, seen)
+	endsSoon := w.cfg.keptCopyEndsSoon(stored, claim, judged, at)
 	outcome, unanswered := recipientUndecided, false
 	if judged.step == keptCopyForward || endsSoon {
 		var err error
