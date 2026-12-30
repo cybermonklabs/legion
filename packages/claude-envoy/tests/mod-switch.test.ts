@@ -146,6 +146,38 @@ test.each([
   expect(events.flatMap((e) => (e.kind === "rows-read" ? e.uuids : []))).toEqual([...read])
 })
 
+test("a card that comes after a refused request is not read by the next one, however long the model is silent", async () => {
+  const { directory, events, request, run, server } = await startMod({
+    append: async ({ message }) => ({
+      uuid: "row-1",
+      message: { ...message, isMeta: true, role: "user" },
+    }),
+  })
+  await run("session.start", { cwd: directory, isInteractive: true })
+  await run("turn.start", { text: "go", turnId: "turn" })
+  await request("turn", async function* () {
+    yield { kind: "engine", ref: 1 }
+  })
+  await server.request("session.message", {
+    content: [{ type: "text", text: WORDS }],
+    message: { kind: "card", text: WORDS },
+  })
+  await request("turn", async function* () {
+    for (let turns = 0; turns < 3; turns += 1) {
+      await new Promise((resolve) => setImmediate(resolve))
+    }
+  })
+  await run("turn.complete", {
+    answer: "",
+    durationMs: 1,
+    isAborted: true,
+    reason: "aborted",
+    turnId: "turn",
+  })
+  await until("the end of the turn", () => events.some(({ kind }) => kind === "turn-complete"))
+  expect(events.filter(({ kind }) => kind === "rows-read")).toEqual([])
+})
+
 test("a message is handed back only while its session is the one that Claude Code left, however long a resume takes", async () => {
   let session = STARTED_SESSION
   let reads = 0

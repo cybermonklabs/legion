@@ -168,7 +168,11 @@ interface SessionLink {
     next: (input: CommandRunInput) => Promise<CommandRunResult>,
   ) => Promise<CommandRunResult>
   readonly promptEnters: () => Promise<void>
-  readonly stepBegins: () => { readonly requested: () => void; readonly ended: () => void }
+  readonly stepBegins: () => {
+    readonly requested: () => void
+    readonly answered: () => void
+    readonly ended: () => void
+  }
   readonly appended: (
     row: SessionAppendInput,
     door: ModAppendDoor,
@@ -915,6 +919,7 @@ function createLink(): SessionLink {
       })
       return {
         requested,
+        answered: writer.modelAnswered,
         ended: () => {
           isOpen = false
         },
@@ -1075,13 +1080,14 @@ export function register(on: On): void {
         ...(stopReason === undefined ? {} : { stopReason }),
       })
     }
-    const { requested, ended } = link.stepBegins()
+    const { requested, answered, ended } = link.stepBegins()
     const stream = next(request)
     let snapshotAt = 0
     try {
       for await (const chunk of stream) {
         requested()
         accumulate(step, chunk)
+        if (step.parts.length > 0) answered()
         const now = Date.now()
         if (now - snapshotAt >= STEP_SNAPSHOT_MS) {
           snapshotAt = now

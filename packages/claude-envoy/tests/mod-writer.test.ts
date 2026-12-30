@@ -83,7 +83,10 @@ function rig(claudeVersion: string, attribute?: Attribute) {
   })
   const writer = {
     ...written,
-    stepRequested: () => written.stepBegins()(),
+    stepRequested: () => {
+      written.stepBegins()()
+      written.modelAnswered()
+    },
     claimRow(content: readonly ModContentBlock[], uuid: string) {
       const claim = written.claimRow(content)
       if (claim !== undefined) written.rowStored(claim, uuid)
@@ -392,6 +395,7 @@ test("a Stop whose note Claude Code refuses withdraws nothing, and the message t
 test("a repeat of a frame whose message still waits writes nothing, and the record of the write comes with its end", async () => {
   const { appends, frame, submits, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
   writer.turnStarted("turn")
+  writer.modelAnswered()
   expect(await frame("event-1", "m1", "Not that file.")).toEqual({ as: "prompt", waits: true })
   expect(await frame("event-1", "m1", "Not that file.")).toEqual({ as: "prompt", waits: true })
   expect(submits).toHaveLength(1)
@@ -597,19 +601,22 @@ test("a row stored after its turn started is not in the turn's first request, an
 })
 
 test.each([
-  ["sent no request is not in the turn's first request, which the next step sends", []],
-  ["sends the turn's first request is in the next one", ["row-1"]],
-] as const)("a card that comes in a step that %s", async (_, read) => {
-  const { card, events, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+  ["sent no request is not in the turn's first request, which the next step sends", false],
+  ["sends the turn's first request is in the next one", true],
+] as const)("a held card that is written in a step that %s", async (_, isRequest) => {
+  const { appends, card, events, stop, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
   const ends = () => events.flatMap((event) => (event.kind === "rows-read" ? event.uuids : []))
+  stop()
+  const { uuid = "" } = await card("The build is green.")
   writer.turnStarted("turn")
   const requested = writer.stepBegins()
-  await card("The build is green.")
-  if (read.length > 0) requested()
+  await settled()
+  expect(appends).toEqual(["The build is green."])
+  if (isRequest) requested()
   writer.stepRequested()
-  expect(ends()).toEqual([...read])
+  expect(ends()).toEqual(isRequest ? [uuid] : [])
   writer.stepRequested()
-  expect(ends()).toEqual(["row-1"])
+  expect(ends()).toEqual([uuid])
 })
 
 test("a prompt for unread cards that another plugin refuses leaves them unread", async () => {
@@ -824,6 +831,64 @@ test("a step that fails has read the rows it began with, and no prompt quotes th
   expect(prompts.join("\n")).not.toContain("The build is green.")
 })
 
+test.each([
+  [MOD_TURN_PROMPT_CLAUDE_VERSION, "stands", ["row-1"]],
+  [MOD_TURN_PROMPT_CLAUDE_VERSION, "waits", []],
+  [MOD_MIN_CLAUDE_VERSION, "stands", []],
+] as const)(
+  "on %s, a card from before the turn's only request that %s at the turn's end has read %p, and a prompt quotes only an unread one",
+  async (version, line, read) => {
+    const { card, events, keepRows, submits, writer } = rig(version)
+    writer.turnStarted("turn")
+    await card("The build is green.")
+    writer.stepRequested()
+    keepRows(...(line === "stands" ? ["row-1"] : []))
+    await writer.turnEnded("turn", "answer")
+    writer.pointAtTurnEnd("turn")
+    expect(readRows(events)).toEqual([...read])
+    expect(submits).toHaveLength(read.length === 0 ? 1 : 0)
+  },
+)
+
+test.each(["the next step", "the turn's end"] as const)(
+  "a queued prompt from before the turn's first answer ends with %s",
+  async (end) => {
+    const { events, person, submits, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+    writer.turnStarted("turn")
+    await person("m1", "Ship it.")
+    writer.claimRow([{ type: "text", text: "Ship it." }], "row-of-m1")
+    submits[0]?.answer({ text: "Ship it." })
+    await settled()
+    writer.stepRequested()
+    expect(readRows(events)).toEqual([])
+    if (end === "the next step") writer.stepRequested()
+    else await writer.turnEnded("turn", "answer")
+    expect(readRows(events)).toEqual(["row-of-m1"])
+  },
+)
+
+test("an unread card starts one turn, and no further one where that turn fails too", async () => {
+  const { card, events, submits, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+  writer.turnStarted("one")
+  await card("The build is green.")
+  writer.stepBegins()()
+  await writer.turnEnded("one", "error")
+  writer.pointAtTurnEnd("one")
+  expect(submits).toHaveLength(1)
+  submits[0]?.answer({ text: "" })
+  await settled()
+
+  writer.turnStarted("two")
+  await writer.turnEnded("two", "error")
+  writer.pointAtTurnEnd("two")
+  await settled()
+  expect(submits).toHaveLength(1)
+  expect(readRows(events)).toEqual([])
+  writer.turnStarted("three")
+  writer.stepRequested()
+  expect(readRows(events)).toEqual(["row-1"])
+})
+
 test("a Stop withdraws the message whose prompt started the turn, where no request has carried it", async () => {
   const running = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
   const { appends, arm, events, writer } = running
@@ -943,6 +1008,7 @@ test("a ninth card that waits lets the first go, and says that no request carrie
 test("a message that entered a turn is recorded as written once a request carried it, and its repeat before that joins its row", async () => {
   const { frame, store, submits, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
   writer.turnStarted("turn")
+  writer.modelAnswered()
   expect(await frame("evt-1", "m1", "Not that file.")).toEqual({ as: "prompt", waits: true })
   writer.claimRow([{ type: "text", text: "Not that file." }], "row-of-m1")
   submits[0]?.answer({ text: "Not that file." })

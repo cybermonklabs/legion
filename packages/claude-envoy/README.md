@@ -146,7 +146,8 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   (`$.prompt.submit`), a person's message that entered the running turn, or a row
   (`$.session.append`), each once a request carried it. A prompt whose row the mod does not see
   within 2 seconds counts as carried then. A row that an Escape left standing is `done` too in a
-  session without host records, and waits for the next request in one with them. Claude Code writes
+  session without host records, except one that came during a turn in which the model did not answer.
+  That one, and each in a session with host records, waits for the next request. Claude Code writes
   a prompt or a row to the transcript up to about 0.1 seconds after the request, so `done` also waits
   until it stands there: for a person's message in a session without host records 30 seconds at most
   (`SENT_ROW_MS`), and not at all where the mod did not see its row. A Stop that withdraws the
@@ -1219,13 +1220,22 @@ row stands in the transcript already. The mod keeps each row until a request car
 that waited when a step began count once its first piece shows that a request went out (a failed
 request brings one too), once the step is still open after 0.25 seconds (`UNSENT_STEP_MS`), or once
 its turn ends without an abort. A step that an Escape during a compaction ends sends no request and
-brings no piece, so its rows go on waiting, and the turn's first request is still to come. A Stop
-before the first piece cannot tell the two apart, so the mod lets go of a person's message in that
-step: with host records its person hears that the outcome is not known, and without them the message
-counts as read.
+brings no piece, so its rows go on waiting, and the turn's first request is still to come.
+A message that came after the turn began, and before the model's first text, thought or tool call in
+that turn, counts only at a step that begins after this answer: until then an Escape can take its
+row out with the typed prompt. An `engine` piece alone is no answer, since a request that the model
+refuses brings one too. If the turn ends without an answer, the message stays open. If the turn's
+only request is answered, the end of the turn counts a message that came before that request: a
+prompt that entered the turn, and from 2.1.326 on a row that stands then, since Claude Code adds a
+row only with a request.
+A Stop cannot tell whether a request went out with a message that was there when a step began. So
+where such a message of a person has not counted yet, the mod lets go of it: with host records its
+person hears that the outcome is not known, and without them the message counts as read.
 After an aborted turn it asks Claude Code which rows stand (`$.session.messages` with `after`; one
 that does not take `after`, such as 2.1.311, keeps the rows of a turn with a response). A row that
-stands is delivered, in a session with host records once the next request carried it. The mod holds
+stands is delivered, in a session with host records once the next request carried it. Where the next
+prompt continues above a row, Claude Code cuts that row off only then. So the mod asks again as the
+prompt enters and as its first step begins, and holds a row that is gone by then. The mod also holds
 each other one, the prompt that started the turn included, and a card that a stopped session
 refuses, and writes them, in their order, in the `prompt.submit` hook of the prompt that starts the
 next turn, or at the first request of a turn that no such prompt started. A held message that comes

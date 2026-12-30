@@ -294,9 +294,13 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
     warn: () => undefined,
     ...(options.showMs === undefined ? {} : { showMs: options.showMs }),
   })
-  if (options.isIdle !== true) {
+  const request = (): void => {
     writer.stepBegins()()
-    if (options.holdsRequests !== true) requests.add(setInterval(() => writer.stepBegins()(), 10))
+    writer.modelAnswered()
+  }
+  if (options.isIdle !== true) {
+    request()
+    if (options.holdsRequests !== true) requests.add(setInterval(request, 10))
   }
   const told: DeliveryReplyArgs[] = []
   const router = createUserTurnRouter({
@@ -410,7 +414,7 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
         openDelivery,
       )
     },
-    request: () => writer.stepBegins()(),
+    request,
     owed: async () => (await runtime.read()).owed.map(({ identity }) => identity.eventId),
     outcomes: async () => (await runtime.read()).completions.map(({ outcome }) => outcome.kind),
     async named(messageId: string): Promise<string | undefined> {
@@ -927,6 +931,71 @@ test.each([
   expect(await running.outcomes()).toEqual(["stop-not-known"])
   await running.writer.promptEnters()
   expect(await at.showing(WORDS)).toHaveLength(1)
+})
+
+test.each([
+  ["a card", "an error", "stands", 1],
+  ["a card", "an Escape", "stands", 1],
+  ["a card", "an Escape", "is gone at once", 2],
+  ["a card", "an Escape", "is gone before the next prompt", 2],
+  ["a card", "an Escape", "is gone once the next prompt stands", 2],
+  ["a queued prompt", "an error", "stands", 0],
+  ["a queued prompt", "an Escape", "stands", 0],
+  ["a queued prompt", "an Escape", "is gone at once", 1],
+] as const)(
+  "%s that came after a refused request, in a turn without an answer, stays open after %s where its line %s, and shows once more only where the line is gone",
+  async (kind, end, line, appends) => {
+    const at = await conversation()
+    const running = busyProcess(at, IDLE)
+    running.writer.turnStarted(TURN)
+    running.writer.stepBegins()()
+    let isDone = false
+    const sent = kind === "a card" ? running.card(CARD_WORDS) : running.send(FIRST).settled
+    void sent.then(() => {
+      isDone = true
+    })
+    if (kind === "a queued prompt") {
+      await until("the message to wait for the turn", () => running.prompts.length === 1)
+      await running.prompts[0]?.enter()
+    }
+    await until("the message's row", () => running.known.length === 1)
+    const [row = ""] = running.known
+    running.writer.stepBegins()()
+    if (line === "is gone at once") at.takeBack(row)
+    await running.writer.turnEnded(TURN, end === "an error" ? "error" : "aborted")
+    running.writer.pointAtTurnEnd(TURN)
+    await settled()
+    expect(running.read).toEqual([])
+    expect(isDone).toBe(false)
+
+    if (line === "is gone before the next prompt") at.takeBack(row)
+    await running.writer.promptEnters()
+    if (line === "is gone once the next prompt stands") at.takeBack(row)
+    running.writer.turnStarted("next")
+    await until("a request that carries the message", () => {
+      running.request()
+      return isDone
+    })
+    expect(running.read).toEqual([row])
+    expect(running.appends()).toBe(appends)
+    expect(await running.outcomes()).toEqual(["conversation"])
+  },
+)
+
+test("a Stop after a request without an answer calls the outcome of a message that came during its turn not known", async () => {
+  const running = busyProcess(await conversation(), IDLE)
+  running.writer.turnStarted(TURN)
+  const sent = running.send(FIRST)
+  await until("the message to wait for the turn", () => running.prompts.length === 1)
+  await running.prompts[0]?.enter()
+  running.writer.stepBegins()()
+  expect(await running.stop()).toEqual({ withdrawn: [], named: [] })
+  await sent.settled
+  expect(running.read).toEqual([])
+  expect(running.told).toEqual([{ error: CLAUDE_STOP_NOT_KNOWN }])
+  expect(await running.outcomes()).toEqual(["stop-not-known"])
+  await running.writer.promptEnters()
+  expect(running.appends()).toBe(0)
 })
 
 test("a gap's notice that waits at an Escape is recorded only once a request carries it", async () => {

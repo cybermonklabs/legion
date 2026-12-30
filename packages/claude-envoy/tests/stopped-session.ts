@@ -621,6 +621,7 @@ function terminal(around: Around): Claude {
       turn = `terminal-turn-${++turns}`
       writer.turnStarted(turn)
       writer.stepBegins()()
+      writer.modelAnswered()
       session.observe({
         kind: "hello",
         sessionId: identity.id,

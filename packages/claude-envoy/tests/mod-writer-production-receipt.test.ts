@@ -387,6 +387,7 @@ test("writeOnce clears stale store entry when serverVerifiedAbsent is true", asy
   expect(appendCalls).toHaveLength(1)
   expect(store.size).toBe(0)
   writer.stepBegins()()
+  writer.modelAnswered()
   writer.stepBegins()()
   await new Promise((resolve) => setImmediate(resolve))
   expect(store.get(`message:${SESSION}:${EVENT_ID}`)).toEqual({ as: "row", uuid: FRESH_UUID })

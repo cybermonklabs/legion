@@ -210,11 +210,14 @@ test.each([
       ...(recordName === undefined ? {} : { recordName }),
     })
     writer.responded()
+    writer.modelAnswered()
     await writer.turnEnded("busy", "aborted")
     expect(read).toEqual([...readAtOnce])
 
+    await writer.promptEnters()
     writer.turnStarted("next")
     writer.stepBegins()()
+    await settled()
     expect(read).toEqual(["row-1"])
   },
 )
