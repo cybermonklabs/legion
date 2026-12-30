@@ -89,6 +89,10 @@ type PassReport struct {
 
 var beforeWrite func(artifactID string)
 
+const touchIssueSlotStatement = `
+	select public.search_upkeep_touch_issues(array(
+		select issue_key from public.artifacts where id = $1::uuid and issue_key is not null))`
+
 const claimFor = 5 * time.Minute
 
 const sweepBatch = 500
@@ -107,7 +111,11 @@ const sweepBatch = 500
 //     were read. The transaction reads each changed version back through artifact_version_text
 //     and checks every member it wrote against its top, and deletes the mark, where its stamp is
 //     the one claimed, once the document has no change left. An error rolls back that document
-//     alone, whose claim then lapses after claimFor;
+//     alone, whose claim then lapses after claimFor. A write that demotes a version takes the
+//     search upkeep's slot of the document's issue first (search_upkeep_touch_issues), which each
+//     demotion's trigger holds: it waits for the slot with no room lock held, and it never waits
+//     for the room lock, so it can stand in no cycle of the two with a write that takes the slot
+//     first and then the room;
 //  4. clears the claim of each document it claimed and did not finish.
 func Pass(ctx context.Context, db DB, gate Gate, tryRoom RoomTry, limits PassLimits, logger *slog.Logger) (PassReport, error) {
 	var report PassReport
@@ -526,6 +534,11 @@ func writeDocument(ctx context.Context, db DB, tryRoom RoomTry, mark ownedMark, 
 		return documentOutcome{}, fmt.Errorf("begin the version pass's write of document %s: %w", mark.artifactID, err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if len(demotions) > 0 {
+		if _, err := tx.Exec(ctx, touchIssueSlotStatement, mark.artifactID); err != nil {
+			return documentOutcome{}, fmt.Errorf("take the search upkeep's slot of document %s: %w", mark.artifactID, err)
+		}
+	}
 	var highest int
 	locked, err := tryRoom(ctx, tx, mark.artifactID)
 	if err != nil {
