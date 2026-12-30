@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The Kubernetes providers of `ClusteredNatsHub` and `Dispatch` take a plain kubeconfig, so a preview can read the namespace of each object through them. `ClusteredNatsHub`'s `kubeconfig` input is no longer marked secret, and the hub keeps it as secret as the caller gives it. `Dispatch` takes its kubeconfig plain from the cluster's masterAuth, whose client key had made it secret, and its `kubeconfig` output is plain too. Each kubeconfig holds the endpoint, the CA certificate and the `gke-gcloud-auth-plugin` command, and no credential.
+time: 2026-12-30T15:28:11Z
+custom:
+  Issue: INFRA-9366

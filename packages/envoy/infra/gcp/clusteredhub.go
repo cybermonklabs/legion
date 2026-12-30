@@ -93,7 +93,7 @@ func clusteredHubSelector(release string) map[string]string {
 // rolls the pods, since a server takes a level only when it starts. Lower a hub that has had a level
 // to 0, never to unset.
 type ClusteredNatsHubArgs struct {
-	Kubeconfig                pulumi.StringInput                  `pulumi:"kubeconfig" provider:"secret"`
+	Kubeconfig                pulumi.StringInput                  `pulumi:"kubeconfig"`
 	Namespace                 string                              `pulumi:"namespace"`
 	Name                      string                              `pulumi:"name"`
 	ServiceName               string                              `pulumi:"serviceName"`

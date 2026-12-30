@@ -105,9 +105,21 @@ func TestConstructTakesTheKubeconfigAndAuthKeyFromAnotherResource(t *testing.T) 
 	require.NoError(t, err)
 	require.ElementsMatch(t, clusteredHubTypes, m.Types())
 	value, secret := pulumitest.Plain(m.Named(t, kubernetesProviderType, "envoy-nats-kubernetes").Inputs["kubeconfig"])
-	require.True(t, secret, "the kubeconfig reaches the hub's provider as a secret")
+	require.True(t, secret, "a secret kubeconfig stays secret on the hub's provider")
 	require.Equal(t, kubeconfig, value.StringValue())
 	requireClusteredOutputs(t, resp, true)
+}
+
+func TestConstructGivesAPlainKubeconfigToTheHubsProviderPlain(t *testing.T) {
+	t.Parallel()
+	inputs := clusteredPlainInputs()
+	inputs["kubeconfig"] = property.New(kubeconfig).WithDependencies([]resource.URN{upstream})
+	inputs["tailnetAuthKey"] = property.New(authKey).WithSecret(true)
+	m, _, err := constructClustered(t, inputs, false)
+	require.NoError(t, err)
+	value, secret := pulumitest.Plain(m.Named(t, kubernetesProviderType, "envoy-nats-kubernetes").Inputs["kubeconfig"])
+	require.False(t, secret, "a plain kubeconfig reaches the hub's provider plain, so a preview can read the namespace through it")
+	require.Equal(t, kubeconfig, value.StringValue())
 }
 
 func TestConstructTakesClusteredHubWebsocketInputs(t *testing.T) {

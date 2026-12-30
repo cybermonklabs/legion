@@ -59,7 +59,9 @@ func refuseClusteredHubSecret(value pulumi.StringInput, name, input string) pulu
 
 func newClusteredHubKubernetes(ctx *pulumi.Context, comp *ClusteredNatsHub, name string, args *ClusteredNatsHubArgs, s clusteredHubSettings) error {
 	provider, err := kubernetes.NewProvider(ctx, s.name+"-kubernetes", &kubernetes.ProviderArgs{
-		Kubeconfig:             refuseClusteredHubSecret(args.Kubeconfig, name, "kubeconfig"),
+		// The kubeconfig stays as secret as the caller gave it: a plain one lets a preview read
+		// the namespace of each object through this provider.
+		Kubeconfig:             refuseDispatchSeed(args.Kubeconfig, clusteredHubType+" "+name, "kubeconfig"),
 		EnableServerSideApply:  pulumi.Bool(true),
 		EnableConfigMapMutable: pulumi.Bool(true),
 		EnableSecretMutable:    pulumi.Bool(true),

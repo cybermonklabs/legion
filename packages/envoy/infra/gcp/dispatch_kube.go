@@ -248,12 +248,18 @@ func refuseDispatchSecret(v, dispatch, input string) error {
 }
 
 func refuseDispatchSeedInSecret(value pulumi.StringInput, dispatch, input string) pulumi.StringOutput {
-	return pulumi.ToSecret(value.ToStringOutput().ApplyT(func(v string) (string, error) {
+	return pulumi.ToSecret(refuseDispatchSeed(value, dispatch, input)).(pulumi.StringOutput)
+}
+
+// refuseDispatchSeed refuses what refuseDispatchSeedInSecret refuses, and keeps the value as secret
+// as the caller gave it.
+func refuseDispatchSeed(value pulumi.StringInput, dispatch, input string) pulumi.StringOutput {
+	return value.ToStringOutput().ApplyT(func(v string) (string, error) {
 		if err := refuseDispatchSecret(v, dispatch, input); err != nil {
 			return "", err
 		}
 		return v, nil
-	})).(pulumi.StringOutput)
+	}).(pulumi.StringOutput)
 }
 
 func envVars(env []string) corev1.EnvVarArray {
