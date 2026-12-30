@@ -1,0 +1,456 @@
+package cistore
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"time"
+
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/logging"
+)
+
+const (
+	maxRecordBytes     = 384 << 10
+	maxSettlementBytes = 1<<20 - 64<<10
+)
+
+func (s *Store) write(ctx context.Context, identity State, b *batch) error {
+	ctx = bus.ShareLeaderAsks(ctx)
+	key := Key(identity.Owner, identity.Repo, identity.Number, identity.SHA)
+	deadline := s.clock.Now().Add(recordBudget)
+	var retryErr error
+	checks := 0
+	spent := func(attempts int, err error) error {
+		s.logger.Error("ci record exceeded its retry budget",
+			slog.String("owner", identity.Owner),
+			slog.String("repo", identity.Repo),
+			slog.String("number", identity.Number),
+			slog.String("sha", identity.SHA),
+			slog.Int("checks", checks),
+			slog.Int("attempts", attempts),
+			slog.Int("observations", len(b.pending)),
+			slog.String("error", err.Error()))
+		return err
+	}
+	fromLeader, refused := false, false
+	for attempt := 0; ; attempt++ {
+		if retryErr != nil {
+			if s.clock.Now().After(deadline) {
+				return spent(attempt, retryErr)
+			}
+			if !s.reconnected(ctx, deadline, retryErr) {
+				_ = s.clock.Sleep(context.Background(), casBackoff(attempt-1))
+			}
+		}
+		kv := s.kv()
+		read := kv.Get
+		if fromLeader {
+			read = func(key string) (nats.KeyValueEntry, error) { return kv.GetListedFromLeader(ctx, key) }
+		}
+		entry, err := kvCall(ctx, s.logger, s.nextRewatch(), func() (nats.KeyValueEntry, error) { return read(key) })
+		if !fromLeader {
+			eventline.APIError("Store.write", "DIRECT.GET", err)
+		}
+		var rev uint64
+		switch {
+		case err == nil:
+			rev = entry.Revision()
+		case errors.Is(err, nats.ErrKeyNotFound) && !fromLeader:
+			fromLeader = true
+			continue
+		case errors.Is(err, nats.ErrKeyNotFound):
+		case errors.Is(err, bus.ErrUnreadableSubject):
+			return err
+		case errors.Is(err, bus.ErrNoLeaderAnswered) && !refused && !b.heldOnly():
+		case errors.Is(err, bus.ErrNoLeaderAnswered):
+			fromLeader, retryErr = false, err
+			continue
+		case errors.Is(err, errKVUnanswered):
+			return spent(attempt+1, err)
+		case errors.Is(err, bus.ErrTooLarge):
+			return storageRefusal{op: "read", err: err}
+		case kvErrorLasts(err):
+			return err
+		default:
+			retryErr = err
+			continue
+		}
+		stored := func() (State, error) {
+			st := identity
+			if rev != 0 {
+				if err := json.Unmarshal(entry.Value(), &st); err != nil {
+					return State{}, err
+				}
+			}
+			return st, nil
+		}
+		st, err := stored()
+		if err != nil {
+			return err
+		}
+		beforeHash := st.Hash()
+		generation := st.Generation
+		overflowed := st.Overflowed
+		if !b.apply(&st, true, rev != 0) {
+			return nil
+		}
+		if overflowed {
+			b.wasOverflowed = true
+			return fmt.Errorf("%w: %w: head %s's record already overflowed", contracts.ErrCIRecordBound, bus.ErrTooLarge, key)
+		}
+		checks = len(st.Checks)
+		buf, err := sealRecord(key, &st, rev != 0, beforeHash, generation)
+		var bounded boundWrite
+		if errors.Is(err, bus.ErrTooLarge) {
+			if b.fitHeadEvidence {
+				now := s.clock.Now()
+				end, _ := ctx.Deadline()
+				cutoff := now.Add(end.Sub(now) / 2)
+				bounded, err = s.atHeadEvidenceBounds(ctx, cutoff, key, stored, rev != 0, b)
+			} else {
+				bounded, err = s.atBounds(key, stored, rev != 0, b, true)
+			}
+			if err != nil {
+				return err
+			}
+			if bounded.buf == nil {
+				bounded.warn(s.logger, identity)
+				return bounded.refused
+			}
+			buf = bounded.buf
+		} else if err != nil {
+			return err
+		}
+		if rev == 0 {
+			_, err := kvCall(ctx, s.logger, s.nextRewatch(), func() (nats.KeyValueEntry, error) {
+				return kv.GetListedFromLeader(ctx, pendingJobsKey(identity.Owner, identity.Repo, identity.SHA))
+			})
+			if errors.Is(err, bus.ErrUnreadableSubject) {
+				return err
+			}
+		}
+		if s.casHook != nil {
+			s.casHook(key)
+		}
+		_, err = kvCall(ctx, s.logger, s.nextRewatch(), func() (uint64, error) {
+			if rev == 0 {
+				return kv.CreateWithin(ctx, key, buf)
+			}
+			return kv.UpdateWithin(ctx, key, buf, rev)
+		})
+		switch {
+		case err == nil:
+			b.created = rev == 0
+			b.written = true
+			bounded.warn(s.logger, identity)
+			return bounded.refused
+		case errors.Is(err, errKVUnanswered):
+			return spent(attempt+1, err)
+		case errors.Is(err, bus.ErrTooLarge):
+			return storageRefusal{op: "write", err: err}
+		case kvErrorLasts(err):
+			return err
+		case bus.IsCASConflict(err):
+			fromLeader, refused = true, true
+			retryErr = errors.New("cistore: record exceeded CAS budget")
+		default:
+			retryErr = err
+		}
+	}
+}
+
+func (s *Store) reconnected(ctx context.Context, deadline time.Time, lost error) bool {
+	waitCtx, cancel := s.clock.WithDeadline(ctx, deadline)
+	defer cancel()
+	return bus.Reconnected(waitCtx, lost)
+}
+
+func sealRecord(key string, st *State, existing bool, hash string, generation uint64) ([]byte, error) {
+	if existing && st.Hash() != hash {
+		st.SettledHash = ""
+		if st.Generation == generation {
+			bumpGeneration(st)
+		}
+	}
+	buf, err := encodeRecord(st)
+	if err != nil {
+		return nil, err
+	}
+	settlement, err := settlementSize(*st)
+	if err != nil {
+		return nil, err
+	}
+	if err := boundsRefusal(key, len(buf), settlement); err != nil {
+		return nil, err
+	}
+	return buf, nil
+}
+
+type evidenceRefusal struct {
+	message string
+	item    slog.Attr
+	err     error
+}
+
+type boundWrite struct {
+	buf              []byte
+	refused          error
+	evidenceRefusals []evidenceRefusal
+	refusedStatuses  []string
+	refusedNotes     []string
+	refusedFor       error
+	dropped          int
+	droppedFor       error
+	trimmedSuites    int
+	trimmedRuns      int
+}
+
+func (w boundWrite) warn(logger *logging.Logger, head State) {
+	if len(w.evidenceRefusals) == 0 && len(w.refusedStatuses) == 0 && len(w.refusedNotes) == 0 && w.dropped == 0 && w.trimmedSuites == 0 {
+		return
+	}
+	attrs := []slog.Attr{
+		slog.String("owner", head.Owner),
+		slog.String("repo", head.Repo),
+		slog.String("number", head.Number),
+		slog.String("sha", head.SHA),
+	}
+	if w.trimmedSuites > 0 {
+		logger.Info("ci record trimmed the runs of superseded check suites to stay within its bound",
+			append(attrs, slog.Int("suites", w.trimmedSuites), slog.Int("runs", w.trimmedRuns))...)
+	}
+	for _, refusal := range w.evidenceRefusals {
+		logger.Warn(refusal.message, append(attrs, refusal.item, slog.String("error", refusal.err.Error()))...)
+	}
+	for _, name := range w.refusedStatuses {
+		logger.Warn("ci record refused a commit status past its bound",
+			append(attrs, slog.String("context", name), slog.String("error", w.refusedFor.Error()))...)
+	}
+	for _, name := range w.refusedNotes {
+		logger.Warn("ci record refused a note past its bound",
+			append(attrs, slog.String("note", name), slog.String("error", w.refusedFor.Error()))...)
+	}
+	if w.dropped > 0 {
+		logger.Warn("ci record dropped its commit statuses to keep a check within its bound",
+			append(attrs, slog.Int("statuses", w.dropped), slog.String("error", w.droppedFor.Error()))...)
+	}
+}
+
+func (s *Store) atBounds(key string, stored func() (State, error), existing bool, b *batch, markOverflow bool) (boundWrite, error) {
+	var bounded boundWrite
+	fit := func(statuses, drop bool) ([]byte, error) {
+		bounded.trimmedSuites, bounded.trimmedRuns = 0, 0
+		st, err := stored()
+		if err != nil {
+			return nil, err
+		}
+		hash, generation := st.Hash(), st.Generation
+		if drop {
+			st.Statuses = nil
+		}
+		if !b.apply(&st, statuses, existing) {
+			return nil, nil
+		}
+		bounded.trimmedSuites, bounded.trimmedRuns = trimSuperseded(&st, s.verdictApp)
+		return sealRecord(key, &st, existing, hash, generation)
+	}
+	buf, err := fit(true, false)
+	if err == nil {
+		bounded.buf = buf
+		return bounded, nil
+	}
+	if !errors.Is(err, bus.ErrTooLarge) {
+		return boundWrite{}, err
+	}
+	refused := err
+	bounded.refusedStatuses, bounded.refusedNotes, bounded.refusedFor = b.statuses(), b.notes(), refused
+	if len(bounded.refusedStatuses) > 0 || len(bounded.refusedNotes) > 0 {
+		buf, err := fit(false, false)
+		if err == nil {
+			bounded.buf = buf
+			return bounded, nil
+		}
+		if !errors.Is(err, bus.ErrTooLarge) {
+			return boundWrite{}, err
+		}
+		refused = err
+	}
+	st, err := stored()
+	if err != nil {
+		return boundWrite{}, err
+	}
+	if held := len(st.Statuses); held > 0 {
+		buf, err := fit(false, true)
+		if err == nil {
+			if buf != nil {
+				bounded.dropped, bounded.droppedFor = held, refused
+			}
+			bounded.buf = buf
+			return bounded, nil
+		}
+		if !errors.Is(err, bus.ErrTooLarge) {
+			return boundWrite{}, err
+		}
+		refused = err
+	}
+	bounded.refused = fmt.Errorf("%w: %w", contracts.ErrCIRecordBound, refused)
+	bounded.trimmedSuites, bounded.trimmedRuns = 0, 0
+	if markOverflow {
+		bounded.buf, err = encodeOverflowedRecord(st)
+	}
+	return bounded, err
+}
+
+func encodeOverflowedRecord(st State) ([]byte, error) {
+	st.Overflowed = true
+	st.RunsWhole = false
+	buf, err := encodeRecord(&st)
+	if err != nil || len(buf) <= maxRecordBytes {
+		return buf, err
+	}
+	st.Runs, st.JobAttempts, st.DroppedRuns = nil, nil, nil
+	return encodeRecord(&st)
+}
+
+func boundsRefusal(key string, record, settlement int) error {
+	switch {
+	case record > maxRecordBytes:
+		return fmt.Errorf("%w: head %s's record would be %d bytes, past its %d-byte bound",
+			bus.ErrTooLarge, key, record, maxRecordBytes)
+	case settlement > maxSettlementBytes:
+		return fmt.Errorf("%w: head %s's settlement would be %d bytes, past its %d-byte bound",
+			bus.ErrTooLarge, key, settlement, maxSettlementBytes)
+	}
+	return nil
+}
+
+func settlementSize(st State) (int, error) {
+	env, err := settlementEnvelope(st, time.Now().UnixMilli())
+	if err != nil {
+		return 0, err
+	}
+	data, err := json.Marshal(env)
+	if err != nil {
+		return 0, err
+	}
+	return len(data), nil
+}
+
+var errKVRewatched = errors.New("cistore: store rewatched before the KV call was answered")
+
+var errKVUnanswered = errors.New("cistore: the KV call did not answer")
+
+func kvCall[T any](ctx context.Context, logger *logging.Logger, rewatched <-chan struct{}, call func() (T, error)) (T, error) {
+	var zero T
+	if err := ctx.Err(); err != nil {
+		return zero, fmt.Errorf("%w: %w", errKVUnanswered, err)
+	}
+	type answer struct {
+		value    T
+		err      error
+		panicked any
+	}
+	answered := make(chan answer, 1)
+	go func() {
+		var a answer
+		defer func() {
+			if p := recover(); p != nil {
+				a = answer{panicked: p}
+			}
+			answered <- a
+		}()
+		a.value, a.err = call()
+	}()
+	giveUp := func(at string) {
+		go func() {
+			if a := <-answered; a.panicked != nil {
+				logger.Error("cistore: a KV call given up on at "+at+" panicked", slog.String("panic", fmt.Sprint(a.panicked)))
+			}
+		}()
+	}
+	select {
+	case a := <-answered:
+		if a.panicked != nil {
+			panic(a.panicked)
+		}
+		return a.value, a.err
+	case <-rewatched:
+		giveUp("a rewatch")
+		return zero, errKVRewatched
+	case <-ctx.Done():
+		giveUp("its context's end")
+		return zero, fmt.Errorf("%w: %w", errKVUnanswered, ctx.Err())
+	}
+}
+
+func (s *Store) nextRewatch() <-chan struct{} {
+	s.rewatchMu.Lock()
+	defer s.rewatchMu.Unlock()
+	return s.rewatched
+}
+
+func kvErrorLasts(err error) bool {
+	if bus.IsCASConflict(err) {
+		return false
+	}
+	for _, lasting := range lastingKVErrors {
+		if errors.Is(err, lasting) {
+			return true
+		}
+	}
+	var jsErr nats.JetStreamError
+	if errors.As(err, &jsErr) {
+		if api := jsErr.APIError(); api != nil && api.Code >= 400 && api.Code < 500 {
+			return true
+		}
+	}
+	return false
+}
+
+type storageRefusal struct {
+	op  string
+	err error
+}
+
+func (e storageRefusal) Error() string {
+	return fmt.Sprintf("cistore: key-value %s refused: %v", e.op, e.err)
+}
+
+func (e storageRefusal) Unwrap() []error {
+	return withoutRefusal(e.err)
+}
+
+func withoutRefusal(err error) []error {
+	if !errors.Is(err, bus.ErrRefused) {
+		return []error{err}
+	}
+	var causes []error
+	switch wrapped := err.(type) {
+	case interface{ Unwrap() []error }:
+		causes = wrapped.Unwrap()
+	case interface{ Unwrap() error }:
+		causes = []error{wrapped.Unwrap()}
+	}
+	var kept []error
+	for _, cause := range causes {
+		if cause != nil {
+			kept = append(kept, withoutRefusal(cause)...)
+		}
+	}
+	return kept
+}
+
+var lastingKVErrors = []error{
+	nats.ErrConnectionClosed, nats.ErrConnectionDraining, nats.ErrInvalidConnection,
+	nats.ErrAuthorization, nats.ErrAuthExpired, nats.ErrPermissionViolation,
+	nats.ErrBucketNotFound,
+	nats.ErrJetStreamNotEnabled, nats.ErrJetStreamNotEnabledForAccount,
+	nats.ErrMaxPayload, bus.ErrRefused, bus.ErrUnreadableSubject,
+}

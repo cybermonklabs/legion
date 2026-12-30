@@ -1,0 +1,1 @@
+{"kind":"claim-write-refused","role":"implementer","reason":"the store refused the write of the implementer's claim","origin":"daemon","class":"alert","key":"legion-outbox:1"}

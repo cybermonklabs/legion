@@ -1,0 +1,378 @@
+package kvwatch_test
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
+	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// If this test fails because it is brittle, delete it.
+func TestAWatchCreateEndsAtItsClientsRequestWaitAndTheWatcherItBuiltOutlivesIt(t *testing.T) {
+	t.Parallel()
+	t.Run("a create left unanswered ends at the wait", func(t *testing.T) {
+		t.Parallel()
+		fake, requestWait, kv := requestWaitBucket(t)
+		sent := make(chan struct{})
+		unanswered := scripted(kv, func(ctx context.Context, _ jetstream.KeyValue) (jetstream.KeyWatcher, error) {
+			close(sent)
+			<-ctx.Done()
+			return nil, ctx.Err()
+		})
+		logger, _ := jsonLogger(t)
+		w := kvwatch.New("test cache", unanswered.handle(), newSeen(), kvwatch.WithLogger(logger))
+		t.Cleanup(w.Stop)
+		w.Start()
+		testwait.Receive(t, "the first start's create to be sent", sent)
+		fake.Advance(requestWait)
+		if err := w.WaitReady(testwait.Context(t)); err != nil {
+			t.Fatalf("WaitReady once the client's clock passed the create's request wait: %v", err)
+		}
+		if err := w.Err(); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("the first start whose create the server left unanswered = %v, want a timeout at the client's request wait", err)
+		}
+	})
+
+	t.Run("a create that cancels itself before the wait passes answers its cancellation", func(t *testing.T) {
+		t.Parallel()
+		_, _, kv := requestWaitBucket(t)
+		cancelled := scripted(kv, fails(context.Canceled))
+		logger, _ := jsonLogger(t)
+		w := kvwatch.New("test cache", cancelled.handle(), newSeen(), kvwatch.WithLogger(logger))
+		t.Cleanup(w.Stop)
+		w.Start()
+		if err := w.WaitReady(testwait.Context(t)); err != nil {
+			t.Fatalf("WaitReady once the first start's create cancelled itself: %v", err)
+		}
+		if err := w.Err(); !errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("the first start whose create cancelled itself before its request wait passed = %v, want that cancellation and no timeout", err)
+		}
+	})
+
+	t.Run("a watcher installed before the wait outlives it", func(t *testing.T) {
+		t.Parallel()
+		fake, requestWait, kv := requestWaitBucket(t)
+		lives := make(chan context.Context, 1)
+		installed := scripted(kv, func(ctx context.Context, kv jetstream.KeyValue) (jetstream.KeyWatcher, error) {
+			lives <- ctx
+			return kv.WatchAll(ctx)
+		})
+		logger, records := jsonLogger(t)
+		into := newSeen()
+		w := kvwatch.New("test cache", installed.handle(), into, kvwatch.WithLogger(logger), kvwatch.WithAfterFunc((&pending{}).afterFunc()))
+		t.Cleanup(w.Stop)
+		w.Start()
+		lifetime := testwait.Receive(t, "the first start's create", lives)
+		eventually(t, "the first read's completion", w.Following)
+		moving := make(chan uint64, 1)
+		go func() {
+			moving <- goroutinetest.ID()
+			fake.Advance(requestWait)
+		}()
+		mover := testwait.Receive(t, "the goroutine moving the client's clock", moving)
+		returned(t, "the move of the client's clock past the create's request wait to return", mover)
+		testwait.Until(t, "the timer functions the move started to return", func() ([]string, bool) {
+			children := startedIn(mover, "")
+			return children, len(children) == 0
+		})
+		if err := lifetime.Err(); err != nil {
+			t.Fatalf("the context the installed watcher lives in ended once the client's clock passed its create's request wait: %v", err)
+		}
+		if _, err := w.KV().Put("after-the-wait", []byte("1")); err != nil {
+			t.Fatalf("put: %v", err)
+		}
+		eventually(t, "the watcher to deliver a write made after its create's request wait passed", func() bool { return into.has("after-the-wait") })
+		if err := w.Err(); err != nil {
+			t.Fatalf("the watcher ended once its create's request wait passed: %v", err)
+		}
+		if !w.Following() {
+			t.Fatal("the copy stopped following its bucket once its watcher's create's request wait passed")
+		}
+		if logged := atError(records()); len(logged) != 0 {
+			t.Fatalf("the watcher logged %v after its create's request wait passed, want no ERROR", logged)
+		}
+		if ended := matching(records(), "WARN", stoppedWarn); len(ended) != 0 {
+			t.Fatalf("the watcher logged its end after its create's request wait passed: %v", ended)
+		}
+	})
+
+	t.Run("a create that returns after the wait passed answers a timeout and its watcher is retired", func(t *testing.T) {
+		t.Parallel()
+		fake, requestWait, kv := requestWaitBucket(t)
+		built := make(chan *lateWatcher, 1)
+		late := scripted(kv, heldUntilItsContextEnds(built))
+		logger, _ := jsonLogger(t)
+		w := kvwatch.New("test cache", late.handle(), newSeen(), kvwatch.WithLogger(logger))
+		t.Cleanup(w.Stop)
+		w.Start()
+		watcher := testwait.Receive(t, "the first start's create to build its watcher", built)
+		fake.Advance(requestWait)
+		if err := w.WaitReady(testwait.Context(t)); err != nil {
+			t.Fatalf("WaitReady once the client's clock passed the create's request wait: %v", err)
+		}
+		if err := w.Err(); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("the first start whose create returned its watcher after its request wait passed = %v, want a timeout at the client's request wait", err)
+		}
+		wait(t, watcher.stopped, "the late watcher to be stopped")
+		testwait.Until(t, "the goroutines the late watcher's create started to return", func() ([]string, bool) {
+			children := startedIn(watcher.creator, "")
+			return children, len(children) == 0
+		})
+	})
+
+	t.Run("a late watcher whose updates never close is read until the drain bound passes", func(t *testing.T) {
+		t.Parallel()
+		fake, requestWait, kv := requestWaitBucket(t)
+		abandon := &abandonKV{
+			KeyValue: kv.WatchHandle(),
+			stopping: make(chan struct{}),
+			release:  make(chan struct{}),
+			stopped:  make(chan struct{}),
+			reading:  make(chan uint64, 1),
+			updates:  make(chan jetstream.KeyValueEntry),
+		}
+		t.Cleanup(func() { close(abandon.updates) })
+		abandon.end = func() { fake.Advance(requestWait) }
+		var releasing sync.Once
+		release := func() { releasing.Do(func() { close(abandon.release) }) }
+		t.Cleanup(release)
+		logger, _ := jsonLogger(t)
+		w := kvwatch.New("test cache", bus.NewKeyValue(kv.Legacy(), abandon, kv.Streams()), newSeen(), kvwatch.WithLogger(logger))
+		t.Cleanup(w.Stop)
+		w.Start()
+		if err := w.WaitReady(testwait.Context(t)); err != nil {
+			t.Fatalf("WaitReady while the late watcher's stop was held: %v", err)
+		}
+		if err := w.Err(); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("the first start whose create returned its watcher after its request wait passed = %v, want a timeout at the client's request wait", err)
+		}
+		drain := testwait.Receive(t, "the late watcher's drain to start reading it", abandon.reading)
+		wait(t, abandon.stopping, "the late watcher's stop to start")
+		bound := fake.Now().Add(bus.AbandonedWatcherDrain)
+		if slices.ContainsFunc(fake.Armed(), bound.Equal) {
+			t.Fatalf("the drain armed its bound at %v while the late watcher's stop was held, want it armed once the stop returns", bound)
+		}
+		release()
+		wait(t, abandon.stopped, "the late watcher's stop to return")
+		fake.AwaitArmedAt(t, "the late watcher's drain bound, armed once its stop returned", bound)
+		fake.Advance(bus.AbandonedWatcherDrain)
+		returned(t, "the late watcher's drain to return at its bound", drain)
+		testwait.Until(t, "the goroutines the drain started to return", func() ([]string, bool) {
+			children := startedIn(drain, "")
+			return children, len(children) == 0
+		})
+	})
+
+	t.Run("a history read whose caller ends as its watch returns answers that end, and its watcher is read until the drain bound passes", func(t *testing.T) {
+		t.Parallel()
+		fake, _, kv := requestWaitBucket(t)
+		run, end := context.WithCancel(testwait.Context(t))
+		t.Cleanup(end)
+		abandon := &abandonKV{
+			KeyValue: kv.WatchHandle(),
+			end:      end,
+			stopping: make(chan struct{}),
+			release:  make(chan struct{}),
+			stopped:  make(chan struct{}),
+			reading:  make(chan uint64, 1),
+			updates:  make(chan jetstream.KeyValueEntry),
+		}
+		t.Cleanup(func() { close(abandon.updates) })
+		var releasing sync.Once
+		release := func() { releasing.Do(func() { close(abandon.release) }) }
+		t.Cleanup(release)
+		history := bus.NewKeyValue(kv.Legacy(), abandon, kv.Streams())
+		read := make(chan error, 1)
+		go func() {
+			_, err := history.ReadHistory(run, "history")
+			read <- err
+		}()
+		if err := testwait.Receive(t, "the history read to answer while its watcher's stop is held", read); !errors.Is(err, context.Canceled) {
+			t.Fatalf("a history read whose caller ended as its watch returned = %v, want its caller's end", err)
+		}
+		reader := testwait.Receive(t, "the history read to take its watcher's updates", abandon.reading)
+		wait(t, abandon.stopping, "the history read's watcher's stop to start")
+		bound := fake.Now().Add(bus.AbandonedWatcherDrain)
+		if slices.ContainsFunc(fake.Armed(), bound.Equal) {
+			t.Fatalf("the drain armed its bound at %v while the history read's watcher's stop was held, want it armed once the stop returns", bound)
+		}
+		testwait.Until(t, "the history read's watcher to be read while its stop is held", func() (bool, bool) {
+			select {
+			case abandon.updates <- fakeEntry{key: "history"}:
+				return true, true
+			default:
+				return false, false
+			}
+		})
+		release()
+		wait(t, abandon.stopped, "the history read's watcher's stop to return")
+		fake.AwaitArmedAt(t, "the drain bound of the history read's watcher, armed once its stop returned", bound)
+		fake.Advance(bus.AbandonedWatcherDrain)
+		testwait.Until(t, "the goroutines the history read started to return", func() ([]string, bool) {
+			children := startedIn(reader, "")
+			return children, len(children) == 0
+		})
+		select {
+		case abandon.updates <- fakeEntry{key: "history"}:
+			t.Fatal("the history read's watcher was still read once its drain bound passed")
+		default:
+		}
+		select {
+		case again := <-abandon.reading:
+			t.Fatalf("goroutine %d took the history read's watcher's updates a second time", again)
+		default:
+		}
+	})
+
+	t.Run("a history read whose caller ends after its watch delivered every revision answers those revisions while its watcher's stop is held", func(t *testing.T) {
+		t.Parallel()
+		fake, _, kv := requestWaitBucket(t)
+		run, end := context.WithCancel(testwait.Context(t))
+		t.Cleanup(end)
+		abandon := &abandonKV{
+			KeyValue: kv.WatchHandle(),
+			stopping: make(chan struct{}),
+			release:  make(chan struct{}),
+			stopped:  make(chan struct{}),
+			reading:  make(chan uint64, 1),
+			updates:  make(chan jetstream.KeyValueEntry),
+		}
+		t.Cleanup(func() { close(abandon.updates) })
+		var releasing sync.Once
+		release := func() { releasing.Do(func() { close(abandon.release) }) }
+		t.Cleanup(release)
+		history := bus.NewKeyValue(kv.Legacy(), abandon, kv.Streams())
+		type answer struct {
+			entries []jetstream.KeyValueEntry
+			err     error
+		}
+		read := make(chan answer, 1)
+		go func() {
+			entries, err := history.ReadHistory(run, "history")
+			read <- answer{entries, err}
+		}()
+		reader := testwait.Receive(t, "the history read to take its watcher's updates", abandon.reading)
+		want := []jetstream.KeyValueEntry{
+			revisionEntry{fakeEntry: fakeEntry{key: "history"}, revision: 1},
+			revisionEntry{fakeEntry: fakeEntry{key: "history"}, revision: 2},
+		}
+		for _, entry := range [...]jetstream.KeyValueEntry{want[0], want[1], nil} {
+			testwait.Until(t, "the history read to take each entry of its watch's first delivery", func() (jetstream.KeyValueEntry, bool) {
+				select {
+				case abandon.updates <- entry:
+					return entry, true
+				default:
+					return entry, false
+				}
+			})
+		}
+		wait(t, abandon.stopping, "the completed history read's watcher's stop to start")
+		select {
+		case got := <-read:
+			t.Fatalf("the completed history read answered %+v under its caller's live context while its watcher's stop was held, want it to wait for that stop", got)
+		default:
+		}
+		end()
+		got := testwait.Receive(t, "the completed history read to answer its caller's end while its watcher's stop is held", read)
+		if got.err != nil || !slices.Equal(got.entries, want) {
+			t.Fatalf("a history read whose caller ended after its watch delivered every revision = %v, %v, want %v and no error", got.entries, got.err, want)
+		}
+		select {
+		case <-abandon.stopped:
+			t.Fatal("the completed history read's watcher's stop returned before its release")
+		default:
+		}
+		bound := fake.Now().Add(bus.AbandonedWatcherDrain)
+		if slices.ContainsFunc(fake.Armed(), bound.Equal) {
+			t.Fatalf("the drain armed its bound at %v while the completed history read's watcher's stop was held, want it armed once the stop returns", bound)
+		}
+		testwait.Until(t, "the completed history read's watcher to be read while its stop is held", func() (bool, bool) {
+			select {
+			case abandon.updates <- fakeEntry{key: "history"}:
+				return true, true
+			default:
+				return false, false
+			}
+		})
+		release()
+		wait(t, abandon.stopped, "the completed history read's watcher's stop to return")
+		fake.AwaitArmedAt(t, "the drain bound of the completed history read's watcher, armed once its stop returned", bound)
+		fake.Advance(bus.AbandonedWatcherDrain)
+		testwait.Until(t, "the goroutines the completed history read started to return", func() ([]string, bool) {
+			children := startedIn(reader, "")
+			return children, len(children) == 0
+		})
+		select {
+		case abandon.updates <- fakeEntry{key: "history"}:
+			t.Fatal("the completed history read's watcher was still read once its drain bound passed")
+		default:
+		}
+		select {
+		case again := <-abandon.reading:
+			t.Fatalf("goroutine %d took the completed history read's watcher's updates a second time", again)
+		default:
+		}
+	})
+}
+
+type revisionEntry struct {
+	fakeEntry
+	revision uint64
+}
+
+func (e revisionEntry) Revision() uint64 { return e.revision }
+
+type lateWatcher struct {
+	jetstream.KeyWatcher
+	creator uint64
+	once    sync.Once
+	stopped chan struct{}
+}
+
+func (w *lateWatcher) Stop() error {
+	w.once.Do(func() { close(w.stopped) })
+	return w.KeyWatcher.Stop()
+}
+
+func heldUntilItsContextEnds(built chan<- *lateWatcher) watchStep {
+	return func(ctx context.Context, kv jetstream.KeyValue) (jetstream.KeyWatcher, error) {
+		watcher, err := kv.WatchAll(ctx)
+		if err != nil {
+			return nil, err
+		}
+		late := &lateWatcher{KeyWatcher: watcher, creator: goroutinetest.ID(), stopped: make(chan struct{})}
+		built <- late
+		<-ctx.Done()
+		return late, nil
+	}
+}
+
+func requestWaitBucket(t *testing.T) (*clocktest.Fake, time.Duration, bus.KeyValue) {
+	t.Helper()
+	fake := bustest.MovedAtTheGiveUp(t, clocktest.New(time.Now()))
+	wait := cmp.Or(bustest.AnsweredWait(t), bus.RequestTimeout)
+	client := bustest.Client(t, testnats.URL(t), bustest.Answered(t, bus.WithClock(fake), bus.WithRequestWait(wait))...)
+	conn := client.Connection()
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("jetstream: %v", err)
+	}
+	kv, err := bus.EnsureKeyValue(t.Context(), conn, js, &natsgo.KeyValueConfig{Bucket: testBucketName})
+	if err != nil {
+		t.Fatalf("bucket: %v", err)
+	}
+	return fake, wait, kv
+}

@@ -1,0 +1,172 @@
+package docs
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+)
+
+func dropBlock(t *testing.T, prefix string) func(*pmdoc.Node) *pmdoc.Node {
+	t.Helper()
+	return func(tree *pmdoc.Node) *pmdoc.Node {
+		kept := tree.Children[:0]
+		for _, child := range tree.Children {
+			rendered, err := renderTree(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{child}})
+			if err != nil {
+				t.Fatalf("render candidate block: %v", err)
+			}
+			if strings.HasPrefix(strings.TrimSpace(rendered), prefix) {
+				continue
+			}
+			kept = append(kept, child)
+		}
+		tree.Children = kept
+		return tree
+	}
+}
+
+func TestADeletionTheRoomTakesAfterAWritesReadIsVersionedAfterTheWrite(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "before\n\ndoomed paragraph")
+
+	ctx := context.Background()
+	tx, err := service.store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin transactional edit: %v", err)
+	}
+	testcleanup.Add(t, func() { _ = tx.Rollback(context.Background()) })
+	joinedCtx, ledger := service.Join(ctx, tx)
+	testcleanup.Add(t, ledger.Discard)
+
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	if _, err := service.ApplyOps(joinedCtx, artifactID, []model.EditOp{{
+		Op: "replace", Find: "before", With: "after",
+	}}, alice, nil); err != nil {
+		t.Fatalf("joined edit: %v", err)
+	}
+	editLiveTree(t, service, artifactID, dropBlock(t, "doomed paragraph"))
+
+	captured, _, err := service.captureLiveTextAndAuthors(joinedCtx, artifactID, nil)
+	markdown := captured.markdown
+	if err != nil {
+		t.Fatalf("capture live text: %v", err)
+	}
+	if !strings.Contains(markdown, "doomed paragraph") || !strings.Contains(markdown, "after") {
+		t.Fatalf("snapshot markdown = %q, want the write's own state: its edit, and the paragraph the browser deleted after its read", markdown)
+	}
+	if err := ledger.Commit(ctx); err != nil {
+		t.Fatalf("commit the joined edit: %v", err)
+	}
+	settleCurrentGeneration(t, service, artifactID)
+	if latest := latestVersionMarkdown(t, service, artifactID); strings.Contains(latest, "doomed paragraph") || !strings.Contains(latest, "after") {
+		t.Fatalf("the settlement's version = %q, want the write's edit with the browser's deletion", latest)
+	}
+}
+
+func TestAnAnchorWhoseQuoteTheRoomDeletedIsOrphanedByTheVersionWrite(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "before\n\nthe anchored quote paragraph")
+
+	askID := "00000000-0000-4000-8000-0000000000b1"
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	seedAnchoredAsk(t, service, artifactID, askID, "the anchored quote paragraph", "the anchored quote paragraph")
+
+	ctx := context.Background()
+	tx, err := service.store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin transactional edit: %v", err)
+	}
+	testcleanup.Add(t, func() { _ = tx.Rollback(context.Background()) })
+	joinedCtx, ledger := service.Join(ctx, tx)
+	testcleanup.Add(t, ledger.Discard)
+
+	if _, err := service.ApplyOps(joinedCtx, artifactID, []model.EditOp{{
+		Op: "replace", Find: "before", With: "after",
+	}}, alice, nil); err != nil {
+		t.Fatalf("joined edit: %v", err)
+	}
+	editLiveTree(t, service, artifactID, dropBlock(t, "the anchored quote paragraph"))
+
+	if _, err := service.SnapshotVersion(joinedCtx, artifactID, alice); err != nil {
+		t.Fatalf("snapshot version: %v", err)
+	}
+	anchorOf := func(q store.Queryer) model.Anchor {
+		t.Helper()
+		var encoded []byte
+		if err := q.QueryRow(ctx, `select anchor from asks where id = $1`, askID).Scan(&encoded); err != nil {
+			t.Fatalf("read the ask's anchor: %v", err)
+		}
+		var anchor model.Anchor
+		if err := json.Unmarshal(encoded, &anchor); err != nil {
+			t.Fatalf("decode the ask's anchor: %v", err)
+		}
+		return anchor
+	}
+	if anchor := anchorOf(tx); anchor.Orphaned {
+		t.Fatalf("anchor = %#v after the write's version, want it anchored: that version still holds the quote", anchor)
+	}
+	if err := ledger.Commit(ctx); err != nil {
+		t.Fatalf("commit the joined edit: %v", err)
+	}
+	settleCurrentGeneration(t, service, artifactID)
+	if anchor := anchorOf(service.store.Pool); !anchor.Orphaned {
+		t.Fatalf("anchor = %#v after the settlement's version, want it orphaned: the browser deleted the paragraph it quotes", anchor)
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestARoomChangeAfterAWritesReadCostsItsVersionNoRender(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "before")
+
+	ctx := context.Background()
+	tx, err := service.store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin transactional edit: %v", err)
+	}
+	testcleanup.Add(t, func() { _ = tx.Rollback(context.Background()) })
+	joinedCtx, ledger := service.Join(ctx, tx)
+	testcleanup.Add(t, ledger.Discard)
+
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	if _, err := service.ApplyOps(joinedCtx, artifactID, []model.EditOp{{
+		Op: "replace", Find: "before", With: "after",
+	}}, alice, nil); err != nil {
+		t.Fatalf("first joined edit: %v", err)
+	}
+	editLiveTree(t, service, artifactID, appendBlocks(t, "gained in the room"))
+	if _, err := service.ApplyOps(joinedCtx, artifactID, []model.EditOp{{
+		Op: "replace", Find: "after", With: "AFTER",
+	}}, alice, nil); err != nil {
+		t.Fatalf("second joined edit: %v", err)
+	}
+	write := ledger.liveWriteFor(artifactID)
+	if write == nil || !write.renderingStored {
+		t.Fatal("the second edit recorded no rendering")
+	}
+
+	captured, _, err := service.captureLiveTextAndAuthors(joinedCtx, artifactID, nil)
+	tree, markdown := captured.tree, captured.markdown
+	if err != nil {
+		t.Fatalf("capture live text: %v", err)
+	}
+	if tree != write.rendered.Tree {
+		t.Fatal("the snapshot rendered the document again though the write's own state had not moved")
+	}
+	if strings.Contains(markdown, "gained in the room") || !strings.Contains(markdown, "AFTER") {
+		t.Fatalf("snapshot markdown = %q, want the transaction's content alone", markdown)
+	}
+}

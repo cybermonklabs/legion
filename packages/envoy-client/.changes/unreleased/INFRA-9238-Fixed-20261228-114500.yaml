@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A `dispatch` command refused because `DISPATCH_HOST`, the session's id, its state under
+  `DISPATCH_STATE_DIR` or the Dispatch settings are missing or cannot be used (`dispatch doc-read`,
+  `read`, `results`, `search` and `api` among them, and a CI job's `dispatch result --project`) now
+  prints that refusal on standard error and nothing on standard output, where it printed it on
+  standard output and a script read it as the document. It still exits 2.
+time: 2026-12-28T11:45:00Z
+custom:
+  Issue: INFRA-9238

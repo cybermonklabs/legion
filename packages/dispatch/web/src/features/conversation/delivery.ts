@@ -1,0 +1,275 @@
+import type { MessageDeliveryMode } from "@legion/contracts";
+import {
+  DELIVERY_ATTEMPT_STATES,
+  DELIVERY_CAPABILITIES,
+  DELIVERY_DUPLICATE_WINDOW_HOURS,
+  DELIVERY_DUPLICATE_WINDOW_MS,
+  type DeliveryAttemptState,
+  failedSendText,
+  POSSIBLY_DELIVERED_CAUSES,
+} from "@legion/contracts/dispatch-api-constants";
+
+import { exactTimeLabel } from "../../components/list/age";
+import type { AgentPart } from "../refs/AgentName";
+import type { PostDeletion } from "../refs/post-marks";
+
+export const MODE_LABELS: Record<MessageDeliveryMode, string> = {
+  aside: "Aside",
+  btw: "BTW",
+  steer: "Send",
+};
+
+export function capabilityLabel(capability: string): string {
+  const mode = deliveryMode(capability);
+  return mode === undefined ? capability : MODE_LABELS[mode];
+}
+
+export function deliveryMode(value: string): MessageDeliveryMode | undefined {
+  return DELIVERY_CAPABILITIES.find((known) => known === value);
+}
+
+export function deliveryModesOf(capabilities: readonly string[]): MessageDeliveryMode[] {
+  const modes: MessageDeliveryMode[] = [];
+  for (const capability of capabilities) {
+    const mode = deliveryMode(capability);
+    if (mode !== undefined && !modes.includes(mode)) modes.push(mode);
+  }
+  return modes;
+}
+
+export const TITLES_JOINER = " and ";
+
+export const NO_DELIVERY_WORDS = {
+  unknown: {
+    after: {
+      many: " list is a delivery mode this Dispatch knows.",
+      one: " lists is a delivery mode this Dispatch knows.",
+    },
+    before: "None of the capabilities ",
+    it: "it",
+    they: "they",
+  },
+  unlisted: "A session advertises none while its plugin cannot reach its conversation.",
+} as const;
+
+export function noDeliveryReasons(
+  sessions: readonly { readonly capabilities: readonly string[]; readonly title: string }[]
+): string {
+  const listing = sessions.filter((session) => session.capabilities.length > 0);
+  const reasons: string[] = [];
+  if (listing.length < sessions.length) {
+    reasons.push(NO_DELIVERY_WORDS.unlisted);
+  }
+  if (listing.length > 0) {
+    const { unknown } = NO_DELIVERY_WORDS;
+    const subject =
+      listing.length < sessions.length
+        ? listing.map((session) => session.title).join(TITLES_JOINER)
+        : listing.length > 1
+          ? unknown.they
+          : unknown.it;
+    reasons.push(
+      `${unknown.before}${subject}${listing.length > 1 ? unknown.after.many : unknown.after.one}`
+    );
+  }
+  return reasons.join(" ");
+}
+
+export function noDeliveryLine(capabilities: readonly string[]): string | undefined {
+  if (deliveryModesOf(capabilities).length > 0) return undefined;
+  return `This session advertises no delivery mode, so a message sent here records a failed attempt. ${noDeliveryReasons([{ capabilities, title: "This session" }])}`;
+}
+
+export function deliveryOutcomeState(value: string): DeliveryOutcome["state"] {
+  return DELIVERY_ATTEMPT_STATES.find((known) => known === value) ?? "sent";
+}
+
+export function plainDelivery(capabilities: readonly (readonly string[])[]): MessageDeliveryMode {
+  const taking = capabilities.filter((list) => deliveryModesOf(list).length > 0);
+  const everyone = (mode: MessageDeliveryMode) => taking.every((list) => list.includes(mode));
+  return taking.length > 0 && !everyone("steer") && everyone("aside") ? "aside" : "steer";
+}
+
+export function broadcastDelivery(
+  capabilities: readonly (readonly string[])[]
+): MessageDeliveryMode {
+  const taking = capabilities.filter((list) => deliveryModesOf(list).length > 0);
+  const everyone = (mode: MessageDeliveryMode) => taking.every((list) => list.includes(mode));
+  return taking.length > 0 && !everyone("btw") && everyone("aside") ? "aside" : "btw";
+}
+
+export interface DeliveryOutcome {
+  readonly state: DeliveryAttemptState;
+  readonly createdAt: string;
+  readonly duplicate?: boolean;
+  readonly answeredWithError?: boolean;
+  readonly neverTried?: boolean;
+  readonly takenLater?: boolean;
+}
+
+export function failedSendWords(
+  reason: string,
+  attempt: Parameters<typeof failedSendText>[1]
+): string {
+  return failedSendText(reason, attempt, (at) => exactTimeLabel(new Date(at)));
+}
+
+export function rowAnsweredWithError(row: {
+  readonly state: string;
+  readonly envelope_id: string | null;
+}): boolean {
+  return row.state === "failed" && row.envelope_id !== null;
+}
+
+interface TargetAttempt {
+  readonly attempt: number;
+  readonly state: string;
+  readonly target?: string;
+}
+
+export function takenLater(row: TargetAttempt, rows: readonly TargetAttempt[]): boolean {
+  return rows.some(
+    (later) =>
+      later.target === row.target &&
+      later.attempt > row.attempt &&
+      (later.state === "sent" || later.state === "queued")
+  );
+}
+
+const unlessRestarted = "unless the session restarted since it was sent";
+
+function insideDuplicateWindow(createdAt: string, now: number): boolean {
+  const age = now - Date.parse(createdAt);
+  return Number.isFinite(age) && age < DELIVERY_DUPLICATE_WINDOW_MS;
+}
+
+export function isSafeRetry(attempt: DeliveryOutcome, now: number = Date.now()): boolean {
+  return (
+    attempt.state === "failed" &&
+    attempt.duplicate !== true &&
+    attempt.answeredWithError !== true &&
+    attempt.takenLater !== true &&
+    insideDuplicateWindow(attempt.createdAt, now)
+  );
+}
+
+export function resendable(deleted: PostDeletion | null | undefined): boolean {
+  return deleted === null || deleted === undefined;
+}
+
+export const duplicateText = `Already sent by an earlier attempt, so not sent again ${unlessRestarted}`;
+
+export const endedByDeleteText = "Ended by the post's delete";
+
+export const queuedWait = `is stopped; it gets the message if it runs again within ${DELIVERY_DUPLICATE_WINDOW_HOURS} hours`;
+
+export function queuedParts(session: AgentPart): AgentPart[] {
+  return ["Queued: ", session, ` ${queuedWait}`];
+}
+
+export function acceptedParts(session: AgentPart, mode: MessageDeliveryMode): AgentPart[] {
+  return [
+    "Accepted by ",
+    session,
+    ` (${MODE_LABELS[mode]}), not yet confirmed in its conversation`,
+  ];
+}
+
+const acceptedTurn = "Accepted as a turn of the live conversation";
+
+export const acceptedTurnText = `${acceptedTurn}, not yet confirmed in it.`;
+
+export const answeredTurnText = `${acceptedTurn}.`;
+
+const runsTwice = "Sending it again may run it twice.";
+
+export const unknownReadFact = "Dispatch does not know whether the agent read this message.";
+
+export const unknownReadText = `${unknownReadFact} ${runsTwice}`;
+
+export const closedBeforeSeenText = `The session reported that it closed before the agent saw this message. ${runsTwice}`;
+
+export function answeredErrorText(error: string | null | undefined): string {
+  return `The session answered: ${error ?? "the attempt failed"}`;
+}
+
+export const withdrawnText = "A stop withdrew this message before it ran.";
+
+export function acceptedAttemptFailure(row: {
+  readonly accepted_as?: string | null;
+  readonly envelope_id: string | null;
+  readonly error: string | null;
+  readonly state: string;
+  readonly withdrawn_at?: string | null;
+}): string | undefined {
+  if (row.state !== "failed" || row.withdrawn_at != null) return undefined;
+  if (rowAnsweredWithError(row)) return answeredErrorText(row.error);
+  if (row.accepted_as !== "user_turn") return undefined;
+  return `${acceptedTurn}. The attempt failed${row.error === null ? "." : `: ${row.error}`}`;
+}
+
+export const KEPT_FOR_ROLE_WINDOW_MS = 3_600_000;
+
+export const keptForRoleWait =
+  "the role's next session gets it if one takes the role within one hour";
+
+export function keptForRole(
+  target: string | null | undefined,
+  sessionId: string | null | undefined
+): boolean {
+  return (sessionId ?? "") === "" && target?.startsWith("role:") === true;
+}
+
+export function keptForRoleParts(role: AgentPart): AgentPart[] {
+  return ["Kept for ", role, `: ${keptForRoleWait}`];
+}
+
+export function queuedAttemptParts(recipient: AgentPart, kept: boolean): AgentPart[] {
+  return kept ? keptForRoleParts(recipient) : queuedParts(recipient);
+}
+
+export function safeRetryGuidance(surface: "card" | "mention", cause?: string | null): string {
+  const possiblyDelivered = cause != null && POSSIBLY_DELIVERED_CAUSES.includes(cause);
+  if (surface === "mention") {
+    return possiblyDelivered
+      ? "Retry sends it again, so the session can get it twice."
+      : "Retry sends it again.";
+  }
+  const safe = `Retry won't deliver it twice ${unlessRestarted}`;
+  if (!possiblyDelivered) return `${safe}.`;
+  return `${safe}; sending in a different mode delivers it again.`;
+}
+
+export function answeredWithErrorGuidance(surface: "card" | "mention"): string {
+  const answered = "The session answered with an error";
+  return surface === "card"
+    ? `${answered}; send it in another mode instead.`
+    : `${answered}; mention it in a new comment to send it again.`;
+}
+
+export function failureGuidance(
+  attempt: DeliveryOutcome & { readonly error?: string | null },
+  surface: "card" | "mention",
+  now: number = Date.now()
+): string | undefined {
+  if (attempt.neverTried === true || attempt.takenLater === true) return undefined;
+  if (isSafeRetry(attempt, now)) return safeRetryGuidance(surface, attempt.error);
+  if (attempt.answeredWithError === true) return answeredWithErrorGuidance(surface);
+  return undefined;
+}
+
+export function strandedRetryGuidance(
+  mode: MessageDeliveryMode,
+  createdAt: string | undefined,
+  now: number = Date.now()
+): string {
+  const retry = `Nobody is carrying this send. Retry uses ${MODE_LABELS[mode]} again`;
+  if (createdAt === undefined || insideDuplicateWindow(createdAt, now)) {
+    return `${retry}, which cannot deliver it twice ${unlessRestarted}.`;
+  }
+  return `${retry}, and may deliver it twice: the send is older than the window in which a repeat is recognised.`;
+}
+
+export function withGuidance(cause: string, guidance: string): string {
+  return /[.!?]$/.test(cause) ? `${cause} ${guidance}` : `${cause}. ${guidance}`;
+}

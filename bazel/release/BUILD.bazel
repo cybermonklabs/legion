@@ -1,0 +1,17 @@
+load("//bazel/go:defs.bzl", "all_files")
+load("//bazel/tools:defs.bzl", "tool_harness_test")
+
+# keep
+tool_harness_test(
+    name = "release_nats_hub_archive_test",
+    size = "small",
+    src = "release_nats_hub_archive_test.py",
+    data = ["//:.github/workflows/release.yaml"],
+    tools = [
+        "jq",
+        "pyyaml",
+        "tar",
+    ],
+)
+
+all_files()

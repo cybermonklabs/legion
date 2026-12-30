@@ -1,0 +1,19 @@
+{
+  "properties": {
+    "answer": {
+      "$ref": "#/components/schemas/GoingAnswerCapability"
+    },
+    "can_change": {
+      "type": "boolean"
+    },
+    "model_configured": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "model_configured",
+    "answer",
+    "can_change"
+  ],
+  "type": "object"
+}

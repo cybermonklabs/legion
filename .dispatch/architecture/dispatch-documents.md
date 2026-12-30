@@ -1,0 +1,40 @@
+---
+title: Dispatch documents
+parent: dispatch-server
+depends_on:
+  clock: build
+  dispatch-asks: build
+  dispatch-asks-rows: build
+  dispatch-docs: build
+  dispatch-duty: build
+  dispatch-graph: build
+  dispatch-issues: build
+  dispatch-lib: build
+  dispatch-model: build
+  dispatch-platform: build
+  dispatch-pmdoc: build
+  dispatch-projects: build
+  dispatch-refs: build
+  dispatch-store: build
+  dispatch-text: build
+  dispatch-versions: build
+  envoy-listener: build
+paths:
+  - packages/envoy/internal/dispatch/texttrees
+  - packages/envoy/internal/dispatch/texttreefill
+  - packages/envoy/internal/dispatch/specform
+  - packages/envoy/internal/dispatch/model/documents_model.go
+  - packages/envoy/internal/dispatch/api/apicode/documents_codes.go
+  - packages/envoy/internal/dispatch/api/apicode/documents_conditions.go
+  - packages/envoy/cmd/dispatch/settings_text_trees.go
+  - packages/envoy/cmd/dispatch/settings_text_trees_test.go
+  - packages/envoy/cmd/dispatch/boot_config_documents.go
+  - packages/envoy/cmd/dispatch/settings_documents.go
+  - packages/envoy/cmd/dispatch/settings_documents_test.go
+  - packages/envoy/internal/dispatch/api/deps_documents.go
+  - packages/envoy/internal/dispatch/api/core/deps_documents.go
+  - packages/envoy/internal/dispatch/api/server_documents_state.go
+  - packages/envoy/internal/dispatch/api/core/server_documents_state.go
+  - packages/envoy/internal/dispatch/api/apitest/testserver_documents.go
+  - packages/envoy/internal/dispatch/api/apitest/testserver/testserver_documents.go
+---

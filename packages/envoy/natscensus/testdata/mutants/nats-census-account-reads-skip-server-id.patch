@@ -1,0 +1,14 @@
+# nats-census-account-reads-skip-server-id: the account reads take an answer whatever its server_id.
+# package: ./natscensus/
+# must fail: TestAServerThatRestartsBeforeItsAccountReadsStartsItsPassAgain
+--- a/packages/envoy/natscensus/census.go
++++ b/packages/envoy/natscensus/census.go
+@@ -351,7 +351,7 @@
+ 	r.o.seam.beforeAccounts(server)
+ 	graphs := make([]AccountGraph, 0, len(p.accounts))
+ 	err := r.eachAccount(ctx, server, p.accounts, func(account string, a answer) error {
+-		if a.Server.ID != p.identity.ID {
++		if false {
+ 			return restartedAs(server, a.Server.ID, p.identity.ID)
+ 		}
+ 		graph, err := decodeAccountGraph(server, account, a)

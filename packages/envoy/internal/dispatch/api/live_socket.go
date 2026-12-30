@@ -1,0 +1,249 @@
+package api
+
+import (
+	"cmp"
+	"context"
+
+	"encoding/json"
+	"errors"
+
+	"io"
+
+	"math/rand/v2"
+	"net/http"
+
+	"time"
+
+	gws "github.com/gorilla/websocket"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
+)
+
+const (
+	liveSocketStream    = 64
+	liveSocketReadLimit = 8 << 20
+
+	liveSocketReadBuffer = 4096
+
+	liveSocketBuildRetiredReason = "build retired"
+)
+
+func newLiveSocket(ctx context.Context, conn *gws.Conn, credential *model.Credential, deadlines clock.Clock) *core.LiveSocket {
+	ctx, cancel := context.WithCancel(ctx)
+	socket := &core.LiveSocket{
+		Conn:       conn,
+		Ctx:        accesslog.EndsWithItsClient(ctx),
+		Cancel:     cancel,
+		Credential: credential,
+		Queue:      make(chan any, core.LiveSocketQueue),
+		Stream:     make(chan core.LiveStreamFrame, liveSocketStream),
+		Full:       make(chan struct{}),
+		Closed:     make(chan struct{}),
+		Subs:       map[string]*core.LiveSub{},
+		Clock:      cmp.Or[clock.Clock](deadlines, clock.Real()),
+	}
+	socket.Shut.Open()
+	return socket
+}
+
+type liveSocketReadKey struct{}
+
+func (s *server) liveSocketViewerOf(r *http.Request) (*http.Request, model.Viewer, bool, error) {
+	epoch := s.SocketAccess.Epoch()
+	r, viewer, resolved, err := s.RequestViewerOf(r)
+	if err == nil && resolved {
+		r = r.WithContext(context.WithValue(r.Context(), liveSocketReadKey{}, core.LiveSocketRead{Epoch: epoch, Viewer: &viewer}))
+	}
+	return r, viewer, resolved, err
+}
+
+func (s *server) liveSocketReader(ctx context.Context, socket *core.LiveSocket) (model.Actor, <-chan struct{}, error) {
+	socket.ReadMu.Lock()
+	defer socket.ReadMu.Unlock()
+	epoch := s.SocketAccess.Epoch()
+	caller := socket.Caller
+	if socket.Read.Epoch != epoch {
+		viewer, err := s.ViewerOf(ctx, caller)
+		if err != nil {
+			return model.Actor{}, nil, err
+		}
+		socket.Read = core.LiveSocketRead{Epoch: epoch, Viewer: &viewer}
+	}
+	caller.Viewer = socket.Read.Viewer
+	return caller, epoch, nil
+}
+
+func (s *server) socketViewContext(ctx context.Context, stream core.LiveStreamer) (context.Context, <-chan struct{}, error) {
+	socketStream, ok := stream.(*core.LiveSubscriptionStream)
+	if !ok {
+		return ctx, nil, nil
+	}
+	reader, epoch, err := s.liveSocketReader(ctx, socketStream.Socket)
+	if err != nil {
+		return ctx, nil, err
+	}
+	return model.WithSocketReader(ctx, reader), epoch, nil
+}
+
+func withSocketRequestReader(ctx context.Context, reader model.Actor) context.Context {
+	if lazy, ok := ctx.Value(core.RequestViewerKey{}).(*core.LazyViewer); ok && lazy.Read.Load() && lazy.Err == nil {
+		reader.Viewer = &lazy.Viewer
+	}
+	return model.WithSocketReader(ctx, reader)
+}
+
+func (s *server) liveSocketAge() time.Duration {
+	if s.Deps.LiveSocketAge != nil {
+		return s.Deps.LiveSocketAge()
+	}
+	return randomLiveSocketAge()
+}
+
+func randomLiveSocketAge() time.Duration {
+	return contracts.LiveSocketMinAge + rand.N(contracts.LiveSocketMaxAge-contracts.LiveSocketMinAge)
+}
+
+func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
+	actor, signedIn, ok := s.AdmittedCaller(w, r)
+	if !ok {
+		return
+	}
+	build := r.URL.Query().Get(contracts.LiveSocketWebBuildParam)
+	if signedIn && build == "" {
+		core.WriteError(w, r, apicode.WebBuildRequired, "a signed-in page must name its build in web_build")
+		return
+	}
+	live, retired, err := s.retiredBuild(r.Context(), build)
+	if ended := socketCheckEndOf(r); ended != nil {
+		s.WriteAuthenticationError(w, r, socketCheckRefusal(ended))
+		return
+	}
+	if err != nil {
+		s.Log().Warn("dispatch: live socket: could not read whether its page's build is retired", "error", err)
+	}
+	upgrader := gws.Upgrader{EnableCompression: true, ReadBufferSize: liveSocketReadBuffer}
+	conn, err := upgrader.Upgrade(w, r, nil)
+	if err != nil {
+		return
+	}
+	s.UpgradedLiveSockets.Add(1)
+	defer s.UpgradedLiveSockets.Add(-1)
+	aged := s.Clock().NewTimer(s.liveSocketAge())
+	defer aged.Stop()
+	socket := newLiveSocket(r.Context(), conn, actor.Credential, s.Deps.LiveSocketClock)
+	socket.Caller = actor
+	socket.Read, _ = r.Context().Value(liveSocketReadKey{}).(core.LiveSocketRead)
+	socket.BeforePick = s.LiveWriterBeforePick
+	socket.RelayClock, socket.RelayLatency = s.Clock(), s.AgentFrameRelayLatency
+	if retired {
+		s.Log().Info("dispatch: live socket closed: its page's build is retired", "live_entry", live, "web_build", accesslog.Clip(build))
+		socket.CloseUnserved(contracts.LiveSocketBuildRetiredClose, liveSocketBuildRetiredReason)
+		return
+	}
+	if !s.LiveSockets.Add(socket) {
+		socket.CloseUnserved(gws.CloseServiceRestart, "")
+		return
+	}
+	defer s.LiveSockets.Remove(socket)
+	defer conn.Close()
+	defer socket.StopReadDeadline()
+	defer s.DeliveryHub.Close(socket)
+	defer s.endLiveSubscriptions(socket)
+
+	pongWait := 2 * core.DefaultStreamHeartbeat
+	conn.SetReadLimit(liveSocketReadLimit)
+	socket.AwaitPong(pongWait)
+	pings := cmp.Or[clock.Clock](s.Deps.LiveSocketPingClock, clock.Real())
+	conn.SetPongHandler(func(payload string) error {
+		socket.ReceivePong(payload, pings.Now(), pongWait)
+		return nil
+	})
+	readerDone := make(chan struct{})
+	writerDone := make(chan struct{})
+	go func() {
+		defer close(writerDone)
+		defer socket.Ended()
+		socket.Write(r.Context(), s.Lifetime.Done(), pings, aged.C(), readerDone)
+	}()
+
+	var readErr error
+	for {
+		kind, data, err := conn.ReadMessage()
+		if err != nil {
+			readErr = err
+			break
+		}
+		if kind != gws.TextMessage {
+			socket.Send(core.LiveRefusal("", apicode.InvalidFrame, "a frame is one JSON object in a text message"))
+			continue
+		}
+		s.liveSocketFrame(socket, data)
+	}
+	close(readerDone)
+	<-writerDone
+	if errors.Is(readErr, gws.ErrReadLimit) {
+		socket.EndReads(core.LiveSocketCloseWait)
+		_, _ = io.Copy(io.Discard, conn.NetConn())
+	}
+}
+
+func (s *server) liveSocketFrame(socket *core.LiveSocket, data []byte) {
+	var head struct {
+		Type string `json:"type"`
+		Sub  string `json:"sub"`
+	}
+	if err := json.Unmarshal(data, &head); err != nil {
+		socket.Send(core.LiveRefusal("", apicode.InvalidFrame, "a frame is one JSON object with a string type and sub: "+core.JSONFaultText(err)))
+		return
+	}
+	sub := head.Sub
+	if refusal := core.UnstorableJSON("", data); refusal != nil {
+		if !text.Storable(sub) {
+			sub = ""
+		}
+		socket.Send(core.LiveRefusal(sub, refusal.Code, refusal.Message))
+		return
+	}
+	if (head.Type == "subscribe" || head.Type == "unsubscribe") && socket.Ctx.Err() != nil {
+		return
+	}
+	switch head.Type {
+	case "subscribe":
+		var frame LiveSubscribe
+		if err := decodeSocketClientFrame(data, &frame); err != nil {
+			socket.Send(core.LiveRefusal(sub, apicode.InvalidFrame, "a subscribe frame: "+core.JSONFaultText(err)))
+			return
+		}
+		if frame.View.Query != nil {
+			if refusal := unstorableQuery(*frame.View.Query); refusal != nil {
+				socket.Send(core.LiveRefusal(sub, refusal.Code, refusal.Message))
+				return
+			}
+		}
+		s.subscribeLive(socket, frame)
+	case "unsubscribe":
+		var frame LiveUnsubscribe
+		if err := decodeSocketClientFrame(data, &frame); err != nil {
+			socket.Send(core.LiveRefusal(sub, apicode.InvalidFrame, "an unsubscribe frame: "+core.JSONFaultText(err)))
+			return
+		}
+		if frame.Sub == "" {
+			socket.Send(core.LiveRefusal("", apicode.InvalidFrame, "an unsubscribe frame names its sub"))
+			return
+		}
+		s.unsubscribeLive(socket, frame.Sub)
+	default:
+		socket.Send(core.LiveRefusal(sub, apicode.InvalidFrame, "type must be subscribe or unsubscribe"))
+	}
+}
+
+func decodeSocketClientFrame(data []byte, frame any) error {
+	return json.Unmarshal(data, frame)
+}
