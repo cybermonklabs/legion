@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -171,6 +172,10 @@ func TestNoLineOfTheListenersLogHoldsTheTextOfAMessage(t *testing.T) {
 	}
 	awaitLines("listener delivery mode cannot be read unambiguously", map[string]any{"event_id": badMode.EventID, "session_id": follower}, 1)
 
+	wild := logTextMessage(contracts.RoleTopicPrefix + "log-text.*")
+	lane(&natsgo.Msg{Subject: wild.Topic, Data: marshalListenerEnvelope(t, wild)})
+	awaitLines(roleSubjectRefusedLine, map[string]any{"event_id": wild.EventID, "subject": wild.Topic}, 1)
+
 	refused := logTextMessage(followed)
 	refused.DedupeKey = ""
 	misnumbered, misnumberedLane := id.New(), id.New()
@@ -272,7 +277,8 @@ func TestNoLineOfTheListenersLogHoldsTheTextOfAMessage(t *testing.T) {
 	testwait.Receive(t, "the wake report to end", reported)
 
 	const delivery, redelivery = "log-text-delivery-1", "log-text-delivery-2"
-	github := webhook.GitHubHandler(webhookTestSecret, "", "", client, noCI{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), webhook.WithBodies(true))
+	bodies := bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil)
+	github := webhook.GitHubHandler(webhookTestSecret, "", "", client, noCI{}, bodies, webhook.WithBodies(true))
 	opened := bytes.ReplaceAll(recordedDelivery(t, "pull_request-opened"), []byte("Update the README with new information."), []byte(logTextWords))
 	deliver := func(event, id string, body []byte) int {
 		t.Helper()
@@ -317,6 +323,8 @@ func TestNoLineOfTheListenersLogHoldsTheTextOfAMessage(t *testing.T) {
 				suite := body["check_suite"].(map[string]any)
 				suite["id"], suite["app"].(map[string]any)["id"] = words, logTextWords
 			}},
+		{"issue_comment", "issue_comment-created", `github mention detected delivery=\"log-text-marked-2\" `,
+			func(body map[string]any) { body["comment"].(map[string]any)["body"] = "@legion " + logTextWords }},
 	} {
 		var body map[string]any
 		if err := json.Unmarshal(recordedDelivery(t, row.recorded), &body); err != nil {
@@ -327,10 +335,34 @@ func TestNoLineOfTheListenersLogHoldsTheTextOfAMessage(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		deliver(row.event, fmt.Sprintf("log-text-mistyped-%d", i), data)
+		deliver(row.event, fmt.Sprintf("log-text-marked-%d", i), data)
 		if !strings.Contains(defaults.String(), row.line) {
-			t.Errorf("no line of the %s delivery with a value of another type holds %q: %s", row.event, row.line, defaults.String())
+			t.Errorf("no line of the marked %s delivery %d holds %q: %s", row.event, i, row.line, defaults.String())
 		}
+	}
+
+	slackBody := mustJSON(t, map[string]any{"type": "event_callback", "team_id": "TLOGTEXT", "event_id": "EvLogText", "event": map[string]any{
+		"type": "app_mention", "channel": "CLOGTEXT", "user": "ULOGTEXT", "text": logTextWords, "ts": "2.0", "thread_ts": "1.0"}})
+	mention := func(publisher webhook.Publisher) int {
+		t.Helper()
+		request := httptest.NewRequest(http.MethodPost, "/webhook/slack", bytes.NewReader(slackBody))
+		for name, value := range slackHeaders(webhookTestSecret, time.Now(), slackBody) {
+			request.Header.Set(name, value)
+		}
+		recorder := httptest.NewRecorder()
+		webhook.SlackHandler(webhookTestSecret, publisher, bodies)(recorder, request)
+		return recorder.Code
+	}
+	if status := mention(client); status != http.StatusOK {
+		t.Fatalf("UNKNOWN: a Slack message was answered %d, want 200: %s", status, defaults.String())
+	}
+	if stored, err := client.JS().GetLastMsg(bus.Stream, contracts.SlackThreadSubject("TLOGTEXT", "CLOGTEXT", "1.0", "mention")); err != nil || !strings.Contains(string(stored.Data), logTextWords) {
+		t.Fatalf("UNKNOWN: the Slack message's stored copy is %v (%v), want one with a mark", stored, err)
+	}
+	closed := relayRigClient(t, url)
+	closed.Close()
+	if status := mention(closed); status == http.StatusOK || !strings.Contains(defaults.String(), "slack publish failed") {
+		t.Fatalf("UNKNOWN: a Slack message that the bus did not take was answered %d, want it failed with its line: %s", status, defaults.String())
 	}
 
 	stream, err := client.JS().StreamInfo(bus.Stream)
@@ -347,13 +379,22 @@ func TestNoLineOfTheListenersLogHoldsTheTextOfAMessage(t *testing.T) {
 	requireNoLogText(t, map[string]string{"own logger": logs.String(), "receiver": receiver.logs.String(), "default logger": defaults.String(), "event lines": string(events.Bytes())})
 }
 
-//nolint:paralleltest // logtest.SetDefault changes the process.
+//nolint:paralleltest // logtest.SetDefault and eventlinetest.Install change the process.
 func TestNoLineOfTheListenersCIRepairsHoldsTheTextOfAnAnswer(t *testing.T) {
 	every := &slog.HandlerOptions{Level: slog.LevelDebug}
 	defaults, logs := &cmdtest.LockedBuffer{}, &cmdtest.LockedBuffer{}
 	logtest.SetDefault(t, slog.NewJSONHandler(defaults, every))
 	logger := logging.NewWithWriter("test", logs, logging.WithLevel(slog.LevelDebug))
-	repairs, repairTopic := &ciRepairs{logger: logger.Slog()}, contracts.GithubCIRepairSubject("acme", "widgets")
+	events := eventlinetest.Install(t, eventline.Listener, "log-text-repairs", time.Hour)
+	_, uri := testnats.Start(t)
+	client, repairTopic := connectWebhookBus(t, uri), contracts.GithubCIRepairSubject("acme", "widgets")
+	awaitDurable := func(what string, ready func(bus.CIConsumerState) bool) {
+		t.Helper()
+		testwait.Until(t, what, func() (bus.CIConsumerState, bool) {
+			state, err := client.CIConsumerInfo(testwait.Context(t), bus.ListenerCIRepairsDurable)
+			return state, err == nil && state.Exists && ready(state)
+		})
+	}
 	repair := func(payload string) []byte {
 		item := logTextMessage(repairTopic)
 		item.Payload = payload
@@ -364,8 +405,7 @@ func TestNoLineOfTheListenersCIRepairsHoldsTheTextOfAnAnswer(t *testing.T) {
 	}
 	commit := strings.Repeat("ab", 20)
 	pastEveryFloat := `{"id":` + logTextNumber + `e999}`
-	unread := map[string]any{"topic": repairTopic}
-	for i, answer := range []struct {
+	answers := []struct {
 		data    []byte
 		outcome eventline.AckOutcome
 		error   string
@@ -383,15 +423,41 @@ func TestNoLineOfTheListenersCIRepairsHoldsTheTextOfAnAnswer(t *testing.T) {
 		{read(contracts.GithubCheckRun, `"body":{"head_sha":"abc","id":{"text":"`+logTextWords+`"}}`), eventline.AckAck, "", contracts.GithubCheckRun, nil},
 		{read(contracts.GithubLaneStartCoverKind, `"head_sha":"`+commit+`","object_name":"`+logTextWords+`","body":{}`), eventline.AckAck, "", contracts.GithubLaneStartCoverKind, commit},
 		{read(contracts.GithubStatusKind, `"head_sha":"`+logTextWords+`"`), eventline.AckAck, "", contracts.GithubStatusKind, nil},
-		{read(logTextWords, `"body":{}`), eventline.AckAck, "", "unknown", nil},
-	} {
-		if outcome := repairs.fold(testwait.Context(t), repairTopic, answer.data); outcome != answer.outcome {
-			t.Fatalf("UNKNOWN: the CI repair answer %s was settled %s, want %s", answer.data, outcome, answer.outcome)
+		{read(logTextWords, `"object_name":"`+logTextWords+`","body":{}`), eventline.AckAck, "", "unknown", nil},
+	}
+
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	stopped := startCIRepairs(ctx, client, nil, "", logger.Slog())
+	awaitDurable("the listener to create "+bus.ListenerCIRepairsDurable, func(bus.CIConsumerState) bool { return true })
+	last, want := uint64(0), map[float64]string{}
+	for _, answer := range answers {
+		ack, err := client.JS().Publish(repairTopic, answer.data)
+		if err != nil {
+			t.Fatalf("publish the CI repair answer %s: %v", answer.data, err)
 		}
-		lines := linesIn(logs.String(), "listener ci repairs: acknowledged an answer unread", unread)
-		if len(lines) != i+1 {
-			t.Fatalf("UNKNOWN: %d lines of an answer acknowledged unread name the topic %s, want %d: %v", len(lines), repairTopic, i+1, lines)
+		last, want[float64(ack.Sequence)] = ack.Sequence, string(answer.outcome)
+	}
+	awaitDurable("the durable to have every answer acknowledged", func(state bus.CIConsumerState) bool {
+		return state.NumPending == 0 && state.NumAckPending == 0 && state.AckFloorStreamSeq >= last
+	})
+	cancel()
+	testwait.Receive(t, "the repairs fold to stop", stopped)
+
+	settled := map[float64]string{}
+	for _, entry := range events.Entries(t) {
+		if entry["event"] == "envoy.durable_ack" {
+			settled[entry["stream_seq"].(float64)] = entry["outcome"].(string)
 		}
+	}
+	if !maps.Equal(settled, want) {
+		t.Fatalf("UNKNOWN: the event lines settle the answers %v, want %v", settled, want)
+	}
+	lines := linesIn(logs.String(), "listener ci repairs: acknowledged an answer unread", map[string]any{"topic": repairTopic})
+	if len(lines) != len(answers) {
+		t.Fatalf("UNKNOWN: %d lines of an answer acknowledged unread name the topic %s, want %d: %v", len(lines), repairTopic, len(answers), lines)
+	}
+	for i, answer := range answers {
 		line := lines[i]
 		if reason, _ := line["error"].(string); !strings.HasSuffix(reason, answer.error) {
 			t.Errorf("the line of the CI repair answer %s says %q, want it to end with %q", answer.data, reason, answer.error)
@@ -406,5 +472,5 @@ func TestNoLineOfTheListenersCIRepairsHoldsTheTextOfAnAnswer(t *testing.T) {
 	if !strings.Contains(defaults.String(), "github ci check run skipped") {
 		t.Fatalf("UNKNOWN: no line says that a check run without a usable id was left out: %s", defaults.String())
 	}
-	requireNoLogText(t, map[string]string{"own logger": logs.String(), "default logger": defaults.String()})
+	requireNoLogText(t, map[string]string{"own logger": logs.String(), "default logger": defaults.String(), "event lines": string(events.Bytes())})
 }
