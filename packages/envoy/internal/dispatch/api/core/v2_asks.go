@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -354,8 +355,10 @@ func (written *writtenAskV2) WriteUnchanged(w http.ResponseWriter, r *http.Reque
 	written.Write(w, r, status)
 }
 
+const AskHeldSQL = `select exists (select 1 from asks where id = $1)`
+
 func (s *Server) RequireAskV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.RequireHeldV2(w, r, id, "ask", `select exists (select 1 from asks where id = $1)`, AskNotFoundV2(id))
+	return s.RequireHeldV2(w, r, id, "ask", AskHeldSQL, AskNotFoundV2(id))
 }
 
 func (s *Server) RequireIssueV2(w http.ResponseWriter, r *http.Request, key string) bool {
@@ -368,6 +371,17 @@ func (s *Server) RequireIssueV2(w http.ResponseWriter, r *http.Request, key stri
 		return false
 	}
 	return true
+}
+
+func IssueHeld(ctx context.Context, q Queryer, key string) (bool, error) {
+	if HidesIssue(ctx, key) {
+		return false, nil
+	}
+	err := RefuseMissingIssue(ctx, q, key)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 func IssueNotFoundV2(key string) error {
