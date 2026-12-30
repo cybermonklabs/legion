@@ -157,6 +157,7 @@ func TestARecordedPauseWakeRetriesAdmissionAfterTheWriteHold(t *testing.T) {
 	t.Parallel()
 	r := newPauseRig(t, claim.RoleTester)
 	worker := r.claim(claim.RoleTester, supervise.StateQueued)
+	openTree(t, r.pool, worker.Project, worker.Tree)
 	held := r.pauseLegion()
 	if err := r.pauses.launchOwed(r.ctx, worker, held.ID, func(ctx context.Context) error {
 		_, err := r.st.PutClaim(ctx, worker)
