@@ -1000,6 +1000,22 @@ go_test_part(
 
 # keep
 go_test_part(
+    name = "api_preloaded_edit_cap_test",
+    size = "small",
+    timeout = "short",
+    of = "api_issue_list_filters_test",
+    args = [
+        "-test.run",
+        anchored(["TestAnAgentsOverCapCatchUpReturnsDocumentUnloadableWithoutAnAppend"]),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+    tags = _API_PART_TAGS,
+)
+
+# keep
+go_test_part(
     name = "api_issue_list_test",
     size = "small",
     timeout = "short",

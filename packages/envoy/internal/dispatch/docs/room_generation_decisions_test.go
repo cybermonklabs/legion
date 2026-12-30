@@ -150,6 +150,14 @@ func (s *rebuildRaceStore) Load(ctx context.Context, room string) (persistence.L
 	return loaded.loadResult(), nil
 }
 
+func (s *rebuildRaceStore) LoadForEdit(ctx context.Context, room string, client crdt.ClientID) (LoadedDocument, error) {
+	if room == s.room && s.armed.CompareAndSwap(true, false) {
+		s.between()
+		return LoadedDocument{}, fmt.Errorf("%w: injected unloadable history for rebuild race test", ErrDocumentUnloadable)
+	}
+	return s.VersionedStore.LoadForEdit(ctx, room, client)
+}
+
 func TestEveryLockedDecisionReadsTheRoomsGeneration(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -399,7 +407,7 @@ func TestEveryLockedDecisionReadsTheRoomsGeneration(t *testing.T) {
 		if err != nil {
 			t.Fatalf("open rooms pool: %v", err)
 		}
-		lost, err := pair.taskA.lostAtStoredHead(ctx, rooms, &liveWrite{artifactID: pair.artifactID, generation: genOld, loss: check})
+		lost, err := pair.taskA.lostAtStoredHead(ctx, rooms, &liveWrite{artifactID: pair.artifactID, generation: genOld, loss: check}, nil)
 		if err != nil {
 			t.Fatalf("lostAtStoredHead: %v", err)
 		}

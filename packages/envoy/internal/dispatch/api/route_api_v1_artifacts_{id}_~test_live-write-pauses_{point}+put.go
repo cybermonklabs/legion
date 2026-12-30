@@ -9,7 +9,7 @@ var _ = declareRoute(routeDecl{
 	Pattern:     "/api/v1/artifacts/{id}/_test/live-write-pauses/{point}",
 	Caller:      callerRule{Kind: callerSignedIn},
 	Sight:       sightPath,
-	Description: "Test hook: park the document's next live write at a point (after-first-append, after-commit).",
+	Description: "Test hook: park the document's next live write at a point (before-lock, after-first-append, after-commit).",
 	Handler:     (*server).armLiveWritePause,
 	TestHook:    true,
 	WriteClass:  scopeProject,
