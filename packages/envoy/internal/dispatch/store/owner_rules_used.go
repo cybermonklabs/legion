@@ -29,7 +29,7 @@ func databaseOf(q any) string {
 		databases.Store(q, name)
 		return name
 	case pgx.Tx:
-		if conn := q.Conn(); conn != nil {
+		if conn := unwrapped(q).Conn(); conn != nil {
 			return conn.Config().Database
 		}
 	case ownerReads:
