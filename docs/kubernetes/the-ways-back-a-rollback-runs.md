@@ -35,7 +35,7 @@ When you read or write the daemon's database by hand, give `psql` or `pg_dump` a
 Write each field as it is, not as a URL writes it: a password that `postgres_dsn` percent-encodes (`%40` for `@`) goes into the file decoded, and a `:` or a `\` inside a field is written `\:` or `\\`, or libpq reads the line wrong and the command fails to authenticate.
 So each command reads `PGPASSFILE=<pgpass file> psql '<postgres_url>' …`, and libpq takes the password from the file.
 Delete the file when the step is done.
-If the daemon's `postgres_dsn` carries any parameter other than `sslmode`, stop and ask the Legion owner before you use this recipe.
+If the daemon's `postgres_dsn` is not a single-host `postgres://` URL, or carries any parameter other than `sslmode`, stop and ask the Legion owner before you use this recipe.
 
 **The command that prints them.**
 Run it from the root of a checkout of the release the rollback leaves, with `<tag>` the release it goes to, such as `legion-v26.95.0`:

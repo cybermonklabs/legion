@@ -2534,7 +2534,8 @@ Move nothing while such a pod stands, and recover it in this order:
    If the daemon already runs on another cluster's configuration, release the project there first, so that the restart leaves no pod behind in that cluster.
 
 2. For each claim of that pod (its line ends `queued (the next boot does not start it)`), run `legion claims retry --operator-token-file <file> --claim <token>`, which starts its role again in that pod, on its disk and on the session it kept, so it can push.
-   Leave a claim queued to give its unpushed work up: the next release reads a pod where no role process runs through its launcher, asks nobody, and deletes it (`deleted_lost` where that read finds work).
+   Leave a claim queued to give its unpushed work up: the next release reads a pod where no role process runs through its launcher, asks nobody, and deletes it (`deleted_lost` where that read counts an unpushed commit).
+   Where a retry leaves the role waiting for its start, or the role does not start in that pod, stop and ask the Legion owner before step 3.
 
 3. Run the release again.
    It exits 1 where the release records a failure, ends before it finishes, or leaves a Sandbox, and 0 once it finishes with no failure and no pod left.

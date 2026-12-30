@@ -97,6 +97,8 @@
 -- Then stop this release's daemon and run the four reads below.
 -- When any returns a row, start this release again, let it send those rows, and stop it and
 -- read again, until all four return none.
+-- Where the rollback also crosses 20261123050533_idle_release_keeps_no_workspace, stop and ask
+-- the Legion owner before the four reads.
 --
 -- select id, payload->>'tree' as tree from outbox where kind = 'supervise' and payload ? 'awaiting';
 -- select id, issue from outbox where kind = 'notice' and (payload ? 'review' or payload ? 'artifact' or payload->'catch_up' ? 'relaunch');
