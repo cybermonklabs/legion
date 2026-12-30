@@ -710,7 +710,7 @@ The reader of the shared wakes' private subject, `legion-go-<KEY>-private-wake`,
 A daemon that has no old consumer starts them at the next message.
 Boot then updates the Dispatch and GitHub filters without changing their positions.
 To find how far a consumer has read, the daemon opens a short-lived, bounded probe on that consumer's own filter.
-It still reads stream metadata on `ENVOY_NOTIFICATIONS`, which can disclose subject names, and publishes GitHub rate telemetry.
+The grant still allows it to read the info of `ENVOY_NOTIFICATIONS`, which can disclose subject names and which the daemon never asks for, and to publish GitHub rate telemetry.
 Before turning private project intake on, move every daemon sharing the account off the `*` grant.
 A daemon still on `*` can read other clients' replies through `_INBOX.>`.
 The listener family retains that access until its account is separate.
