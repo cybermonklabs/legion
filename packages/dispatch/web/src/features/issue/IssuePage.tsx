@@ -50,6 +50,7 @@ import {
 } from "../refs/page-routes";
 import { usePageReadsPending } from "../refs/reference-reads-together";
 import { buildReferencePath, documentRoute } from "../refs/routes";
+import { KeptPanel } from "../shell/KeptPanel";
 import { type KeyBinding, useKeymap, useKeymapScope } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
@@ -194,13 +195,7 @@ function RoleDocumentPanel({
 }): ReactNode {
   const [documentHasWords, setDocumentHasWords] = useState<boolean | undefined>(undefined);
   return (
-    <div
-      aria-hidden={!active}
-      aria-labelledby={`issue-${tab}-tab`}
-      hidden={!active}
-      id={`issue-${tab}-panel`}
-      role="tabpanel"
-    >
+    <KeptPanel aria-labelledby={`issue-${tab}-tab`} id={`issue-${tab}-panel`} shown={active}>
       {activated ? (
         <Tab
           active={active}
@@ -222,7 +217,7 @@ function RoleDocumentPanel({
           )}
         </Tab>
       ) : null}
-    </div>
+    </KeptPanel>
   );
 }
 
@@ -563,25 +558,21 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
           ) : undefined
         }
       />
-      <div
-        aria-hidden={activeTab !== "dashboard"}
+      <KeptPanel
         aria-labelledby="issue-dashboard-tab"
-        hidden={activeTab !== "dashboard"}
         id="issue-dashboard-panel"
-        role="tabpanel"
+        shown={activeTab === "dashboard"}
       >
         {activatedTabs.dashboard ? (
           <React.Suspense fallback={null}>
             <DashboardTab active={activeTab === "dashboard"} issueKey={issueKey} page="today" />
           </React.Suspense>
         ) : null}
-      </div>
-      <div
-        aria-hidden={activeTab !== "spec"}
+      </KeptPanel>
+      <KeptPanel
         aria-labelledby="issue-spec-tab"
-        hidden={activeTab !== "spec"}
         id="issue-spec-panel"
-        role="tabpanel"
+        shown={activeTab === "spec"}
       >
         {activatedTabs.spec && !(artifactRoute !== undefined && !isPrimaryArtifactRoute) ? (
           <SpecDocument
@@ -601,7 +592,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
             version={isPrimaryArtifactRoute ? artifactRoute?.version : undefined}
           />
         ) : null}
-      </div>
+      </KeptPanel>
       <RoleDocumentPanel
         Tab={VerificationTab}
         activated={activatedTabs.verification}
@@ -622,12 +613,10 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         onVersionChange={selectDocumentVersion}
         tab="plan"
       />
-      <div
-        aria-hidden={activeTab !== "conversation"}
+      <KeptPanel
         aria-labelledby="issue-conversation-tab"
-        hidden={activeTab !== "conversation"}
         id="issue-conversation-panel"
-        role="tabpanel"
+        shown={activeTab === "conversation"}
       >
         {activatedTabs.conversation ? (
           <ConversationTab
@@ -641,15 +630,13 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
             visible={activeTab === "conversation"}
           />
         ) : null}
-      </div>
+      </KeptPanel>
       {activatedTabs.threads ? (
-        <div
-          aria-hidden={activeTab !== "threads"}
+        <KeptPanel
           aria-labelledby="issue-threads-tab"
           className={activeTab === "threads" ? "flex min-h-0 flex-1 flex-col" : undefined}
-          hidden={activeTab !== "threads"}
           id="issue-threads-panel"
-          role="tabpanel"
+          shown={activeTab === "threads"}
         >
           <React.Suspense fallback={null}>
             <ThreadsTab
@@ -658,17 +645,15 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
               title={issue.data.title}
             />
           </React.Suspense>
-        </div>
+        </KeptPanel>
       ) : null}
-      <div
-        aria-hidden={activeTab !== "children"}
+      <KeptPanel
         aria-labelledby="issue-children-tab"
-        hidden={activeTab !== "children"}
         id="issue-children-panel"
-        role="tabpanel"
+        shown={activeTab === "children"}
       >
         {activatedTabs.children ? <ChildrenTab issue={issue.data} /> : null}
-      </div>
+      </KeptPanel>
       <ArtifactRoutePanel
         active={activeTab === "artifacts"}
         artifact={artifactMissing ? undefined : routeDocument}
@@ -704,21 +689,17 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
           />
         ) : null}
       </ArtifactRoutePanel>
-      <div
-        aria-hidden={activeTab !== "activity"}
+      <KeptPanel
         aria-labelledby="issue-activity-tab"
-        hidden={activeTab !== "activity"}
         id="issue-activity-panel"
-        role="tabpanel"
+        shown={activeTab === "activity"}
       >
         {activatedTabs.activity ? <ActivityTab issueKey={issueKey} state={state.data} /> : null}
-      </div>
-      <div
-        aria-hidden={activeTab !== "decisions"}
+      </KeptPanel>
+      <KeptPanel
         aria-labelledby="issue-decisions-tab"
-        hidden={activeTab !== "decisions"}
         id="issue-decisions-panel"
-        role="tabpanel"
+        shown={activeTab === "decisions"}
       >
         {activatedTabs.decisions ? (
           <DecisionsPanel
@@ -727,16 +708,14 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
             issueKey={issueKey}
           />
         ) : null}
-      </div>
-      <div
-        aria-hidden={activeTab !== "collaborators"}
+      </KeptPanel>
+      <KeptPanel
         aria-labelledby="issue-collaborators-tab"
-        hidden={activeTab !== "collaborators"}
         id="issue-collaborators-panel"
-        role="tabpanel"
+        shown={activeTab === "collaborators"}
       >
         {activatedTabs.collaborators ? <CollaboratorsTab issueKey={issueKey} /> : null}
-      </div>
+      </KeptPanel>
     </section>
   );
 }
