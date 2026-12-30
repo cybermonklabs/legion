@@ -74,7 +74,7 @@ Shutdown gives application requests and documents their drain budgets before clo
 It counts lines left at the writer's drain bound as `abandoned` while the same HTTP endpoint can still answer `/metrics`.
 That endpoint stays available until the process exits, without waiting for a scraper, but when the server's listener itself has failed, `/metrics` ends with it.
 A SIGKILL, an out-of-memory kill or a crash from a panic loses queued lines and counts none.
-At stop entry, the default diagnostic logger switches to a separate, empty stop-report queue, so a full request-diagnostic queue does not consume its capacity.
+A stop first switches the default diagnostic logger to a separate, empty stop-report queue and only then ends the server's jobs, so a full request-diagnostic queue does not cost a job its last lines, also before the server opens its routes.
 Callers enqueue stop diagnostics; a single reporter goroutine writes them to the pipe.
 Exit joins its writes only after access-line accounting, within the exit budget.
 The stop-report queue can also overflow or abandon lines at that bound, including reports from document shutdown.
@@ -85,13 +85,13 @@ Neither the drain nor the possible metrics response waits for those pipe writes.
 Each whole-document Markdown upload that replaces a document's text writes an INFO line once its transaction commits:
 
 ```text
-msg="dispatch: an upload orphaned the open anchors of blocks its alignment's bound left undecided" artifact=<artifact-id> orphans=<count>
+msg="dispatch: an upload orphaned the open anchors of blocks its comparisons' bounds left undecided" artifact=<artifact-id> orphans=<count>
 ```
 
-`orphans` counts open anchors left orphaned on blocks whose alignment did not finish within its share of the upload's work budget.
+`orphans` counts open anchors left orphaned on blocks whose alignment did not finish within its share of the upload's work budget, or that the comparison by words reached after its own budget had ended.
 It includes fallen-back parts and unfinished searches in degraded parts, not anchors whose text the upload deleted elsewhere.
 A markless open anchor counts when its stored block id identifies one such live block.
-An upload under the bound logs zero, even when it deletes anchored text.
+An upload under both bounds logs zero, even when it deletes anchored text.
 An upload whose transaction rolls back writes no line, and a document created from Markdown, which holds no anchors yet, writes none.
 
 ## Handler error lines

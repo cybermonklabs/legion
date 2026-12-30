@@ -39,7 +39,8 @@ body: |-
   quote, no refresh moves the row to another block: the row keeps its block id while that block
   stands and loses it otherwise. The same holds after an edit that takes a mark off several places
   or off other words than the quote. The quote of an open comment still follows the first
-  place, and a settlement that writes no version leaves it as it is.
+  place, and a settlement that writes no version leaves it as it is, but where an issue's close
+  only gives blocks their ids, the quote follows the first place too.
   Marked text of a block that lies in exactly one stretch of text that is the quote stands for
   that whole stretch, as when some of a comment's words are cut and pasted back and lose their
   mark.
@@ -54,11 +55,12 @@ body: |-
   membership in every longest in-order run with no edit pinned, and no loose best reading that
   keeps its live block unchanged elsewhere. Containers follow the same rule. Where no block
   stands for it so, as when an upload changes two neighbouring paragraphs or passes the
-  budget, the one uploaded block left that holds the quote stands for it, if the two share
-  more than half of their words and neither has another block as alike. A second such block
-  that holds the quote leaves the comment an orphan, and so does the end of that search's
-  budget. For changed blocks, the marked text must have one exact occurrence inside each
-  matched span, at its live marked range. Uploads do not reinterpret that text as Markdown.
+  budget, and the mark lies inside one block, the one uploaded block left that holds the quote
+  stands for it, if the two share more than half of their words and neither has another block
+  as alike that can hold the mark. A second such block that holds the quote leaves the comment
+  an orphan, and so does the end of that search's budget. For changed blocks, the marked text
+  must have one exact occurrence inside each matched span, at its live marked range. Uploads do
+  not reinterpret that text as Markdown.
   A comment whose mark covers one place moves to other text in one case: the upload deletes
   its block or takes the quote out of it, and a similar block that is new or changed holds its
   quote. Ambiguous blocks and unfinished comparisons can leave comments orphaned.
