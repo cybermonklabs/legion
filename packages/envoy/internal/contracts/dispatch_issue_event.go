@@ -294,7 +294,9 @@ func redactDispatchIssueEvent(kind string, payload map[string]json.RawMessage, s
 	}
 	if raw := payload["cause"]; len(raw) != 0 {
 		var cause struct{ Issue string }
-		if err := json.Unmarshal(raw, &cause); (err != nil && kind != DispatchIssueStopped) || hidden(cause.Issue) {
+		err := json.Unmarshal(raw, &cause)
+		isWord := kind == DispatchIssueStopped && raw[0] == '"'
+		if (err != nil && !isWord) || hidden(cause.Issue) {
 			delete(payload, "cause")
 			delete(payload, "reason")
 			changed = true

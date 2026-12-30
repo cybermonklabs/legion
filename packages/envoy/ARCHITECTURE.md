@@ -745,8 +745,9 @@ The three share one module, which pins their dependency versions, and one image;
 - Each Dispatch event type has one Go payload type, which its writers and its readers share.
   An append takes a value of a payload type that is declared for the event's type, so no writer stores a member that the type does not name.
   Go code that uses a member of a payload reads it from that type, both for an event it has just written and for one it reads back from the database.
-  Only the code that adds, replaces or withholds members of what a reader gets works on the stored JSON, which stays the form that is published: a member that this build does not know still reaches its readers.
+  Only the code that adds, replaces or withholds members of what a reader gets, or decides who may get an event, works on the stored JSON, which stays the form that is published: a member that this build does not know still reaches its readers.
   A payload that does not decode into its type is logged with the event's id and type and is published to those who follow its owner, with the same members withheld as from any other.
+  A notifying event of a type that this build does not declare, as a newer build writes during a deploy, also goes to its owner's route.
   It is never read as an event with empty members, because a missing recipient or author would then look like an event that names none.
   It is quiet only where each event of its type is, since a session that should have woken would otherwise hear nothing of it.
 

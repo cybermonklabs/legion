@@ -53,15 +53,16 @@ func TestTheSecondIssueOfEveryRecordedPayloadIsItsStoredMember(t *testing.T) {
 	if len(told) < 7 {
 		t.Errorf("only %v are recorded with a second issue", told)
 	}
-	for raw, want := range map[string]string{
-		`{"child_key":"SIDE-7","issue":"T-1","to":7}`: "SIDE-7",
-		`{"issue":"SIDE-7","to":7}`:                   "SIDE-7",
-		`{"child_key":7}`:                             "",
-		`{"CHILD_KEY":"SIDE-7","to":7}`:               "",
-		`{"to":7}`:                                    "",
+	for _, row := range []struct{ kind, raw, want string }{
+		{"child.status", `{"child_key":"SIDE-7","issue":"T-1","to":7}`, "SIDE-7"},
+		{"child.status", `{"issue":"SIDE-7","to":7}`, ""},
+		{"child.status", `{"CHILD_KEY":"SIDE-7","issue":"T-1","to":7}`, ""},
+		{"child.status", `{"child_key":7}`, ""},
+		{"child.status", `{"to":7}`, ""},
+		{"result.recorded", `{"issue":"SIDE-7","to":7}`, "SIDE-7"},
 	} {
-		if key, got := SecondIssue(Event{Type: "child.status", Payload: UndecodedEventPayload(raw)}); key != want || !got {
-			t.Errorf("%s, which does not decode, tells of %q (%t), want %q and that it may tell of one", raw, key, got, want)
+		if key, got := SecondIssue(Event{Type: row.kind, Payload: UndecodedEventPayload(row.raw)}); key != row.want || !got {
+			t.Errorf("a %s of %s, which does not decode, tells of %q (%t), want %q and that it may tell of one", row.kind, row.raw, key, got, row.want)
 		}
 	}
 }

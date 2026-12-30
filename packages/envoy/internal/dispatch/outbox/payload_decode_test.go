@@ -186,16 +186,41 @@ func TestPayloadDecodeFailurePublishesAndAdvancesItsOwner(t *testing.T) {
 	}
 }
 
-func TestWriteRecipientAnswerForUndecodablePayloadStillFailsItsRead(t *testing.T) {
+func TestWriteRecipientAnswerKeepsTheRecipientsBesideAnUndecodablePayload(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	seedIssue(t, database, "TT-1", new("session:router"))
-	event := appendEvent(t, database, events.NewBroker(), model.Event{IssueKey: new("TT-1"), Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: model.IssueEventPayload{}})
-	if _, err := database.Pool.Exec(t.Context(), `update events set payload = '{"title":7}'::jsonb where id = $1`, event.ID); err != nil {
+	update := model.Event{IssueKey: new("TT-1"), Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: model.IssueEventPayload{}}
+	written := appendEvents(t, database, events.NewBroker(), update, update, update)
+	unreadable, undeclared, readable := written[0].ID, written[1].ID, written[2].ID
+	if _, err := database.Pool.Exec(t.Context(), `
+		update events set notify = true, type = case id when $2 then 'future.event' else type end,
+			payload = case id when $1 then '{"title":7}' else payload end
+		where id in ($1, $2, $3)
+	`, unreadable, undeclared, readable); err != nil {
 		t.Fatal(err)
 	}
-	if answer, err := SelectWriteDestinations(t.Context(), t.Context, Deps{Store: database}, []int64{event.ID}); err == nil || answer != nil {
-		t.Fatalf("write recipients = %+v (%v), want the unchanged read failure", answer, err)
+	router := []model.WriteRecipient{{Kind: "session", ID: "router", State: "routed"}}
+	for _, row := range []struct {
+		name  string
+		ids   []int64
+		items [][]model.WriteRecipient
+		fails bool
+	}{
+		{"the readable event alone", []int64{readable}, [][]model.WriteRecipient{router}, false},
+		{"beside a payload that does not decode", []int64{unreadable, readable}, [][]model.WriteRecipient{nil, router}, true},
+		{"beside a type that this build does not declare", []int64{undeclared, readable}, [][]model.WriteRecipient{router, router}, true},
+	} {
+		answer, err := SelectWriteDestinations(t.Context(), t.Context, Deps{Store: database}, row.ids)
+		if (err != nil) != row.fails || len(answer) != len(row.items) {
+			t.Errorf("%s: write recipients = %+v (%v), want one answer for each of %d events and an error: %t", row.name, answer, err, len(row.items), row.fails)
+			continue
+		}
+		for index, want := range row.items {
+			if !reflect.DeepEqual(answer[index].Items, want) || len(answer[index].Subjects) == 0 {
+				t.Errorf("%s: event %d reaches %+v on %q, want %+v and the owner's topics", row.name, row.ids[index], answer[index].Items, answer[index].Subjects, want)
+			}
+		}
 	}
 }
 
