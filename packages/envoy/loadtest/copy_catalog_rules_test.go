@@ -2,8 +2,10 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -45,6 +47,62 @@ func TestCopyRulesCoverTheTargetCatalog(t *testing.T) {
 func TestCopyRulesCoverTheCurrentCatalog(t *testing.T) {
 	t.Parallel()
 	requireCopyRulesFitTheSchema(t, storetest.Open(t), false)
+}
+
+// TestTheSeedsRulesAreCheckedOnlyOnTheServersNewestSchema gives the campaign's check a seed database. An
+// empty one has no table without a rule, and one that an earlier build migrated lacks the newest tables,
+// so either would pass while the paid restore still brings a table that no rule covers.
+func TestTheSeedsRulesAreCheckedOnlyOnTheServersNewestSchema(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := t.Context()
+	var newest int64
+	if err := database.Pool.QueryRow(ctx, `select max(version) from schema_migrations`).Scan(&newest); err != nil {
+		t.Fatal(err)
+	}
+	repository := func(versions ...int64) string {
+		repo := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(repo, campaignMigrations), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for _, version := range versions {
+			for _, way := range []string{"up", "down"} {
+				if err := os.WriteFile(filepath.Join(repo, campaignMigrations, fmt.Sprintf("%d_example.%s.sql", version, way)), []byte("select 1;\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		for _, args := range [][]string{{"init", "-q"}, {"add", "."}, {"commit", "-q", "--allow-empty", "-m", "migrations"}} {
+			cmd := exec.Command("git", append([]string{"-c", "user.name=loadgen test", "-c", "user.email=loadgen@example.com", "-c", "init.defaultBranch=main"}, args...)...)
+			cmd.Dir = repo
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("git %v: %v: %s", args, err, out)
+			}
+		}
+		return repo
+	}
+	check := func(repo string) ([]string, error) {
+		dsn := filepath.Join(t.TempDir(), "seed.dsn")
+		if err := os.WriteFile(dsn, []byte(database.Pool.Config().ConnString()+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return podCampaignTools{}.UnruledTables(ctx, dsn, repo, "HEAD")
+	}
+	if unruled, err := check(repository(newest-1, newest)); err != nil || len(unruled) != 0 {
+		t.Errorf("the seed with the server's newest migration %d gave %v and %v, want every table ruled", newest, unruled, err)
+	}
+	if _, err := check(repository(newest, newest+1)); err == nil || !strings.Contains(err.Error(), fmt.Sprint(newest+1)) {
+		t.Errorf("the seed without the server's newest migration %d ended with %v, want its refusal by name", newest+1, err)
+	}
+	if _, err := check(repository()); err == nil || !strings.Contains(err.Error(), campaignMigrations) {
+		t.Errorf("a commit with no migration ended with %v, want its refusal", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `drop schema public cascade; create schema public`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := check(repository(newest)); err == nil || !strings.Contains(err.Error(), fmt.Sprint(newest)) {
+		t.Errorf("an empty seed ended with %v, want its refusal by the missing migration %d", err, newest)
+	}
 }
 
 // TestTheLiveInventoryNamesEachKindOfColumnThatCanHoldWordsOrAnEvent adds columns to a table that
