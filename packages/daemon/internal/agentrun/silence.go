@@ -4,7 +4,6 @@ import (
 	"errors"
 	"time"
 
-	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/acpclient"
 	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/backoff"
@@ -28,10 +27,11 @@ func (r *runner) ask(conn *acpclient.Conn, session *acpclient.Session) {
 			r.hub.ProgramState(legionacp.ProgramSilent, asked)
 			err = <-answer
 		}
-		if refusal := (*acp.RequestError)(nil); err != nil && !errors.As(err, &refusal) {
-			if r.life.Err() == nil {
-				r.log.Warn("the program is not asked again whether it answers", "error", err)
-			}
+		if errors.Is(err, ErrNoFurtherTurn) {
+			r.gone(err)
+			return
+		}
+		if errors.Is(err, acpclient.ErrLost) || r.life.Err() != nil {
 			return
 		}
 		if silent {

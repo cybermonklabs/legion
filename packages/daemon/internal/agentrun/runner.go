@@ -42,6 +42,7 @@ import (
 const (
 	retryDelay   = 5 * time.Second
 	killTimeout  = 10 * time.Second
+	drainTimeout = 2 * time.Second
 	closeTimeout = 10 * time.Second
 	leaveTimeout = 5 * time.Second
 )
@@ -208,7 +209,7 @@ func (r *runner) run(ctx context.Context, listener, clients net.Listener) error 
 	r.notify()
 	r.mu.Unlock()
 	if process != nil {
-		r.kill(process)
+		r.kill(process, conn)
 	}
 	if conn != nil {
 		_ = conn.Close()
@@ -391,7 +392,7 @@ func (r *runner) gone(reason error) {
 	}
 }
 
-func (r *runner) kill(process Process) {
+func (r *runner) kill(process Process, conn *acpclient.Conn) {
 	for failures := 1; ; failures++ {
 		attempt, done := context.WithTimeout(r.life, killTimeout)
 		err := process.End(attempt)
@@ -401,6 +402,13 @@ func (r *runner) kill(process Process) {
 		}
 		r.log.Error("a process of the agent program is still there", "error", err)
 		_ = backoff.Sleep(r.life, backoff.Wait(time.Second, failures))
+	}
+	if conn != nil {
+		select {
+		case <-conn.Drained():
+		case <-time.After(drainTimeout):
+			r.log.Warn("the output of the agent program did not end with it, so its last lines can be missing")
+		}
 	}
 	if err := process.Close(); err != nil {
 		r.log.Debug("close the pipes of the agent program", "error", err)

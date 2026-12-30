@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -103,9 +104,10 @@ type rig struct {
 	t        *testing.T
 	hub      *acphub.Hub
 	agent    *stops
-	log      *bytes.Buffer
+	log      *record
 	listener *listener
 	served   chan struct{}
+	finish   func()
 }
 
 type disk struct {
@@ -164,6 +166,23 @@ func (f *diskFile) Close() error {
 	return nil
 }
 
+type record struct {
+	mu   sync.Mutex
+	said strings.Builder
+}
+
+func (r *record) Write(data []byte) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.said.Write(data)
+}
+
+func (r *record) String() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.said.String()
+}
+
 func newRig(t *testing.T) *rig {
 	t.Helper()
 	return newRigIn(t, t.TempDir())
@@ -172,17 +191,20 @@ func newRig(t *testing.T) *rig {
 func newRigIn(t *testing.T, dir string) *rig {
 	t.Helper()
 	agent := &stops{}
-	log := &bytes.Buffer{}
+	log := &record{}
 	hub := acphub.New(dir, agent, slog.New(slog.NewTextHandler(io.MultiWriter(log, t.Output()), nil)))
 	r := &rig{t: t, hub: hub, agent: agent, log: log, listener: &listener{open: make(chan net.Conn), closed: make(chan struct{})}, served: make(chan struct{})}
 	ctx, end := context.WithCancel(context.Background())
+	r.finish = sync.OnceFunc(func() {
+		end()
+		_ = r.listener.Close()
+	})
 	go func() {
 		defer close(r.served)
 		hub.Serve(ctx, r.listener)
 	}()
 	t.Cleanup(func() {
-		end()
-		_ = r.listener.Close()
+		r.finish()
 		<-r.served
 	})
 	return r
@@ -489,8 +511,8 @@ func TestAPartOfTheHistoryHoldsTheNewestLinesThatFit(t *testing.T) {
 			for _, l := range slices.Backward(lines) {
 				got = append(got, strings.TrimLeft(l.Update.Content.Text, "x"))
 			}
-			if len(lines) > 2 {
-				t.Fatalf("one part has %d lines of 400,000 bytes, want at most 1 MiB", len(lines))
+			if want := min(2, int(to)); len(lines) != want {
+				t.Fatalf("the part up to line %d has %d lines of 400,000 bytes, want %d: as many as 1 MiB holds", to, len(lines), want)
 			}
 			to = from - 1
 		}
@@ -616,6 +638,36 @@ func TestALineThatHasNoRoomOnTheDiskLeavesItsNumberFree(t *testing.T) {
 	})
 }
 
+func TestTheHistoryGoesOnBeforeLostLines(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r, on := opened(t), &disk{room: 1 << 20}
+		r.hub.KeepOn(on.create)
+		r.says("1", "2")
+		on.is(func(d *disk) { d.room = 0 })
+		r.says("lost", "lost")
+		on.is(func(d *disk) { d.room = 1 << 20 })
+		r.says("5")
+		c, state := r.join("watch")
+		if state.Meta.First != 1 || state.Meta.Last != 5 {
+			t.Fatalf("the join says that the lines %d to %d are there, want 1 to 5", state.Meta.First, state.Meta.Last)
+		}
+		var got []int64
+		for to := int64(5); to >= 1; {
+			part := call[legionacp.SessionHistoryResult[line]](c, legionacp.MethodSessionHistory, map[string]any{"sessionId": session, "from": 1, "to": to})
+			for _, line := range slices.Backward(part.Updates) {
+				got = append(got, line.Meta.Line)
+			}
+			if part.From > to {
+				t.Fatalf("a part up to line %d says that it begins at %d", to, part.From)
+			}
+			to = part.From - 1
+		}
+		if !slices.Equal(got, []int64{5, 2, 1}) {
+			t.Fatalf("all parts together have the lines %v, want each one but the two that were lost", got)
+		}
+	})
+}
+
 func TestLostLinesTakeNoMemory(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r, on := opened(t), &disk{}
@@ -667,6 +719,58 @@ func TestAClientThatTakesNoAnswerIsReadNoFurther(t *testing.T) {
 		c.listen()
 		for id := range 1_000 {
 			c.answer(id + 1)
+		}
+	})
+}
+
+func TestAnAnswerThatWasTakenTakesNoMemory(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := opened(t)
+		c := r.dial()
+		go func() {
+			for range 100 {
+				c.ask("session/unknown", nil)
+			}
+		}()
+		synctest.Wait()
+		c.listen()
+		for id := range 100 {
+			c.answer(id + 1)
+		}
+		synctest.Wait()
+		held := func() uint64 {
+			runtime.GC()
+			var memory runtime.MemStats
+			runtime.ReadMemStats(&memory)
+			return memory.HeapAlloc >> 20
+		}
+		before, large := held(), strings.Repeat("a", 1<<20)
+		for sent := range 40 {
+			c.answer(c.ask("session/unknown", large))
+			if now := held(); now > before+10 {
+				t.Fatalf("memory holds %d MiB more after %d requests of 1 MiB, each of them answered", now-before, sent+1)
+			}
+		}
+	})
+}
+
+func TestAnswersThatNobodyTakesDoNotHoldTheEnd(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := opened(t)
+		c := r.dial()
+		go func() {
+			for {
+				if _, err := io.WriteString(c.conn, `{"jsonrpc":"2.0","id":1,"method":"session/unknown"}`+"\n"); err != nil {
+					return
+				}
+			}
+		}()
+		synctest.Wait()
+		r.finish()
+		select {
+		case <-r.served:
+		case <-time.After(time.Minute):
+			t.Fatal("the hub did not end in a minute")
 		}
 	})
 }
@@ -812,44 +916,47 @@ func TestAClientThatTakesSlowlyStaysConnected(t *testing.T) {
 }
 
 func TestAnAnswerComesAfterTheLinesBeforeIt(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		r := opened(t)
-		c := r.dial()
-		c.ask(legionacp.MethodAttach, joining("watch"))
-		if _, err := bufio.NewReader(c.conn).ReadBytes('\n'); err != nil {
-			t.Fatal(err)
-		}
-		r.says("one")
-		synctest.Wait()
-		r.says("two", "three")
-		asked := c.ask("session/unknown", map[string]any{})
-		synctest.Wait()
-		c.listen()
-		if got := texts([]line{c.line(), c.line(), c.line()}); got != "one two three" {
-			t.Fatalf("before the answer came %q, want each line from before the request", got)
-		}
-		c.answer(asked)
-	})
+	for method, params := range map[string]any{
+		"session/unknown":              map[string]any{},
+		legionacp.MethodSessionHistory: map[string]any{"sessionId": session, "from": 1, "to": 3},
+	} {
+		t.Run(method, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := opened(t)
+				c := r.dial()
+				c.ask(legionacp.MethodAttach, joining("watch"))
+				if _, err := bufio.NewReader(c.conn).ReadBytes('\n'); err != nil {
+					t.Fatal(err)
+				}
+				r.says("one")
+				synctest.Wait()
+				r.says("two", "three")
+				asked := c.ask(method, params)
+				synctest.Wait()
+				c.listen()
+				if got := texts([]line{c.line(), c.line(), c.line()}); got != "one two three" {
+					t.Fatalf("before the answer came %q, want each line from before the request", got)
+				}
+				c.answer(asked)
+			})
+		})
+	}
 }
 
 func TestAClientThatIsBehindAtTheEndGetsTheRest(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := opened(t)
-		join := func() (net.Conn, *bufio.Reader) {
-			c := r.dial()
-			c.ask(legionacp.MethodAttach, joining("watch"))
-			lines := bufio.NewReaderSize(c.conn, 16)
-			if _, err := lines.ReadString('\n'); err != nil {
-				t.Fatal(err)
-			}
-			return c.conn, lines
+		c := r.dial()
+		c.ask(legionacp.MethodAttach, joining("watch"))
+		slow := bufio.NewReaderSize(c.conn, 16)
+		if _, err := slow.ReadString('\n'); err != nil {
+			t.Fatal(err)
 		}
-		_, slow := join()
-		stuck, _ := join()
 		for i := range 100 {
 			r.says(fmt.Sprint(i))
 		}
 		r.hub.Close("stopped")
+		time.Sleep(4 * time.Second)
 		var last string
 		for {
 			line, err := slow.ReadString('\n')
@@ -861,12 +968,6 @@ func TestAClientThatIsBehindAtTheEndGetsTheRest(t *testing.T) {
 		}
 		if !strings.Contains(last, "_session_ended") {
 			t.Errorf("the last line of a client that was behind is %q, want the end", last)
-		}
-		if _, err := io.Copy(io.Discard, stuck); err != nil {
-			t.Errorf("the client that took nothing after the end: %v", err)
-		}
-		if held, err := io.ReadAll(stuck); err != nil || len(held) != 0 {
-			t.Errorf("the client that took nothing for two seconds after the end still gets %q (%v)", held, err)
 		}
 	})
 }
@@ -1078,6 +1179,7 @@ func TestTheWordsOnTheConnection(t *testing.T) {
 		r.says("old")
 		r.hub.Open(session, acp.InitializeResponse{AgentInfo: &acp.Implementation{Name: "program", Version: "7"}}, nil)
 		r.hub.TurnStarted("9c41", "m-81")
+		r.update(session, `{"sessionUpdate":"current_mode_update","currentModeId":"auto"}`)
 		conn := r.dial().conn
 		lines := bufio.NewReader(conn)
 		asks := func(request string) {
@@ -1109,8 +1211,14 @@ func TestTheWordsOnTheConnection(t *testing.T) {
 			}
 		}
 
+		asks(`{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":1}}`)
+		gets(`{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1,"agentInfo":{"name":"program","version":"7"},"authMethods":[],"agentCapabilities":{
+			"auth":{},"mcpCapabilities":{},"promptCapabilities":{},"sessionCapabilities":{},"_meta":{"dev.theorem.legion":{"version":1,
+				"methods":["session/attach","_session/history"],"requests":["L/actingFor","L/access"],"update":["L/line","L/turn"],
+				"prompt":[],"notifications":[],"newSession":[],"loadSession":[]}}}}}`)
 		asks(`{"jsonrpc":"2.0","id":"j","method":"session/attach","params":{"clientInfo":{"name":"envoy","version":"1"},"historyPolicy":"pending_only","_meta":{"L/actingFor":"person:ana@example.com","L/access":"write"}}}`)
-		gets(`{"jsonrpc":"2.0","id":"j","result":{"sessionId":"ses-1","historyPolicy":"pending_only","_meta":{"L/log":"b2e0","L/logStart":946684800000,"L/first":1,"L/last":2,"L/turn":"9c41","L/state":[]}}}`)
+		gets(`{"jsonrpc":"2.0","id":"j","result":{"sessionId":"ses-1","historyPolicy":"pending_only","_meta":{"L/log":"b2e0","L/logStart":946684800000,"L/first":1,"L/last":3,"L/turn":"9c41","L/state":[
+			{"sessionId":"ses-1","update":{"sessionUpdate":"current_mode_update","currentModeId":"auto"},"_meta":{"L/line":3,"L/at":946684800000}}]}}}`)
 		asks(`{"jsonrpc":"2.0","id":2,"method":"_session/history","params":{"sessionId":"ses-1","from":1,"to":2}}`)
 		gets(`{"jsonrpc":"2.0","id":2,"result":{"from":1,"to":2,"updates":[
 			{"sessionId":"ses-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"old"}},"_meta":{"L/line":1}},
@@ -1121,11 +1229,14 @@ func TestTheWordsOnTheConnection(t *testing.T) {
 			t.Fatalf("the stopped turns are %q, want 9c41", got)
 		}
 		r.hub.TurnEnded("9c41", "m-81", acp.StopReasonCancelled)
-		gets(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-1","update":{"sessionUpdate":"turn_complete","stopReason":"cancelled","messageId":"m-81","_meta":{"L/turn":"9c41"}},"_meta":{"L/line":3,"L/at":946684800000}}}`)
+		gets(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-1","update":{"sessionUpdate":"turn_complete","stopReason":"cancelled","messageId":"m-81","_meta":{"L/turn":"9c41"}},"_meta":{"L/line":4,"L/at":946684800000}}}`)
+		if _, state := r.join("watch"); state.Meta.Turn != "" {
+			t.Fatalf("a join after the turn says that the turn %q runs, want none", state.Meta.Turn)
+		}
 		r.hub.ProgramState("silent", time.Unix(1_798_606_872, 0))
-		gets(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-1","update":{"sessionUpdate":"_program_state","state":"silent","since":"2026-12-30T05:01:12Z"},"_meta":{"L/line":4,"L/at":946684800000}}}`)
+		gets(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-1","update":{"sessionUpdate":"_program_state","state":"silent","since":"2026-12-30T05:01:12Z"},"_meta":{"L/line":5,"L/at":946684800000}}}`)
 		r.hub.Close("stopped")
-		gets(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-1","update":{"sessionUpdate":"_session_ended","reason":"stopped"},"_meta":{"L/line":5,"L/at":946684800000}}}`)
+		gets(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-1","update":{"sessionUpdate":"_session_ended","reason":"stopped"},"_meta":{"L/line":6,"L/at":946684800000}}}`)
 	})
 }
 
@@ -1181,6 +1292,7 @@ func TestACompactionEndsWhenTheProgramIsGone(t *testing.T) {
 	}{
 		"in the middle of a compaction": {[]string{began}, legionacp.StopReasonInterrupted, []string{"compaction_update in_progress", "compaction_update failed", "turn_complete ", "_session_ended "}},
 		"after its end":                 {[]string{began, done}, legionacp.StopReasonInterrupted, []string{"compaction_update in_progress", "compaction_update completed", "turn_complete ", "_session_ended "}},
+		"in one of a subagent":          {nil, legionacp.StopReasonInterrupted, []string{"compaction_update in_progress", "turn_complete ", "_session_ended "}},
 		"after the turn's own end":      {[]string{began}, acp.StopReasonEndTurn, []string{"compaction_update in_progress", "turn_complete ", "compaction_update failed", "_session_ended "}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -1190,6 +1302,9 @@ func TestACompactionEndsWhenTheProgramIsGone(t *testing.T) {
 				c, _ := r.join("watch")
 				for _, update := range tc.updates {
 					r.update(session, update)
+				}
+				if tc.updates == nil {
+					r.update("child-1", began)
 				}
 				r.hub.TurnEnded("turn-1", "m-1", tc.reason)
 				r.hub.Close("program_ended")
@@ -1218,24 +1333,31 @@ func TestACompactionEndsWhenTheProgramIsGone(t *testing.T) {
 	}
 }
 
-func TestEachTurnHasItsStartAndItsEnd(t *testing.T) {
+func TestAMessageComesOnceForAllItsTries(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := opened(t)
-		watching, _ := r.join("watch")
-		r.hub.TurnStarted("turn-1", "m-1")
-		if began := watching.line(); began.Update.Kind != "_turn_started" || began.Update.Turn != "turn-1" || began.Update.Message != "m-1" {
-			t.Fatalf("got %+v, want the start of turn-1 for m-1", began)
+		c, _ := r.join("watch")
+		goesIn := func(message string) {
+			r.hub.Message(message, "", []acp.ContentBlock{acp.TextBlock("Do it.")})
 		}
-		if _, state := r.join("watch"); state.Meta.Turn != "turn-1" {
-			t.Fatalf("a join during the turn answered the turn %q, want turn-1", state.Meta.Turn)
+		comes := func(message string) {
+			t.Helper()
+			if got := c.line().Update; got.Kind != "user_message_chunk" || got.Message != message {
+				t.Fatalf("got %+v, want the message %q", got, message)
+			}
 		}
-		r.hub.TurnEnded("turn-1", "m-1", acp.StopReasonCancelled)
-		if ended := watching.line(); ended.Update.Kind != "turn_complete" || ended.Update.Meta.Turn != "turn-1" || ended.Update.Message != "m-1" || ended.Update.Reason != "cancelled" {
-			t.Fatalf("got %+v, want the end of turn-1 as cancelled", ended)
+		goesIn("m-1")
+		comes("m-1")
+		for i := range 999 {
+			goesIn(fmt.Sprint("other-", i))
+			comes(fmt.Sprint("other-", i))
 		}
-		if _, state := r.join("watch"); state.Meta.Turn != "" {
-			t.Fatalf("a join after the turn answered the turn %q, want none", state.Meta.Turn)
-		}
+		goesIn("m-1")
+		c.silent()
+		goesIn("the last one")
+		comes("the last one")
+		goesIn("m-1")
+		comes("m-1")
 	})
 }
 

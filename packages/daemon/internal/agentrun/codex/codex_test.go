@@ -3,6 +3,7 @@ package codex_test
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -239,6 +240,17 @@ func TestConversationShowsAMessage(t *testing.T) {
 		if place, err := program.Place(conversation, tc.sought); place != tc.place || err != nil {
 			t.Errorf("%s: the place %+v (%v), want %+v", name, place, err, tc.place)
 		}
+	}
+}
+
+func TestTheQuestionAsksForTheConversationsOfTheDirectory(t *testing.T) {
+	t.Parallel()
+	program, settings := prepare(t)
+	agent := &agentruntest.Agent{ConfigDir: t.TempDir()}
+	_ = program.Ask(t.Context(), agentruntest.Connect(t, agent), nil)
+	asked := agent.Requests()
+	if last := asked[len(asked)-1]; last.Method != acp.AgentMethodSessionList || string(last.Params) != fmt.Sprintf(`{"cwd":%q}`, settings.Directory) {
+		t.Fatalf("the program got %s %s, want the question for the conversations of %s", last.Method, last.Params, settings.Directory)
 	}
 }
 
