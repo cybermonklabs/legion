@@ -308,7 +308,7 @@ class Seen:
             self.untold[path] += 1
         else:
             changed = self.changed()
-            names = [one for one in _listed(path) if re.match(like, one)]
+            names = [one for one in sorted(_names(path)) if re.match(like, one)]
             before = self.like.setdefault(path, {}).setdefault(like, names)
             if any(f"{path}/{one}" not in changed for one in {*names} ^ {*before}):
                 self.whole.add(path)  # what it saw is no longer one answer
@@ -1087,7 +1087,7 @@ def _record(seen: Seen, outs: tuple[str, ...]) -> Record:
         if path not in _dirs and counts.outside_of_folders(path) and is_kept_there(path)
     ]
     made_in = collections.defaultdict[str, list[str]](list)
-    if lists or own_lists:
+    if lists or own_lists or own_dirs:
         for path in sorted({*seen.made, *seen.folders}):
             folder, _, name = path.rpartition("/")
             is_own = path not in seen.listed or (path + "/").startswith(outs)
@@ -1292,14 +1292,6 @@ def _is_named(path: str) -> bool:
     what it is. Where a link points is not in there."""
     found = there(path, follow=False)
     return found is not None and not stat.S_ISLNK(found.st_mode)
-
-
-def _listed(path: str) -> list[str]:
-    with _hooks.quiet():
-        try:
-            return sorted(posix.listdir(path))
-        except OSError:
-            return []
 
 
 def _folder(path: str) -> str:
