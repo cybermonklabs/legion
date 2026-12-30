@@ -28,6 +28,8 @@ type reader struct {
 	by    rolelease.Caller
 	epoch uint64
 	page  map[rolemailbox.ID]native.RoleMailCopy
+	every rolelease.Answer
+	asked bool
 }
 
 // MayAct needs the role's project for a page alone. A holder that lost it hears that its receipt is
@@ -94,7 +96,11 @@ func (r *reader) cut(ctx context.Context, body []byte) (text []byte, sure bool, 
 	}
 	sure = true
 	read := frameprojects.Read(body)
-	seesAll := func() bool { return r.by.SeesAll }
+	seesEvery := func() bool {
+		answer := r.seesEvery(ctx)
+		sure = sure && answer != rolelease.Unknown
+		return answer == rolelease.Yes
+	}
 	text, err = read.Cut(frameprojects.Reader{
 		Session: r.by.Session,
 		Sees: func(project string) bool {
@@ -102,7 +108,7 @@ func (r *reader) cut(ctx context.Context, body []byte) (text []byte, sure bool, 
 			sure = sure && answer != rolelease.Unknown
 			return answer == rolelease.Yes
 		},
-		SeesUnplaced: seesAll, SeesUnknownQuote: seesAll, SeesCutReferences: seesAll,
+		SeesUnplaced: func() bool { return r.by.SeesAll }, SeesUnknownQuote: seesEvery, SeesCutReferences: seesEvery,
 		SeesResult: func(project string) bool {
 			return r.by.SeesAll || project != "" && (project == read.Owner || slices.Contains(r.by.Projects, project))
 		},
@@ -113,6 +119,31 @@ func (r *reader) cut(ctx context.Context, body []byte) (text []byte, sure bool, 
 	}
 	text, err = frameprojects.WithoutListenerFields(text)
 	return text, sure, err
+}
+
+func (r *reader) seesEvery(ctx context.Context) rolelease.Answer {
+	if !r.asked {
+		r.every, r.asked = r.judgeEvery(ctx), true
+	}
+	return r.every
+}
+
+func (r *reader) judgeEvery(ctx context.Context) rolelease.Answer {
+	if r.by.SeesAll {
+		return rolelease.Yes
+	}
+	named, err := r.stores.Projects.Named(ctx)
+	if err != nil {
+		r.logger.WarnContext(ctx, "nobody can say which projects are private", "role", r.facts.Lease.Role.Key(), "error", err)
+		return rolelease.Unknown
+	}
+	public := r.public(ctx)
+	for _, project := range named {
+		if answer := r.by.Sees(project, public); answer != rolelease.Yes {
+			return answer
+		}
+	}
+	return rolelease.Yes
 }
 
 // Page gives the holder of a role its unread messages in stored order.
