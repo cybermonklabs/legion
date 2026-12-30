@@ -11,7 +11,7 @@ import {
   textOf,
 } from "../../test/native/session-bench";
 import { SessionRecord } from "../../test/native/session-record";
-import { type SessionEvent } from "../native/session";
+import type { SessionEvent } from "../native/session";
 
 const holding = (list_seq: bigint, topics: readonly string[]) => ({ ...list, list_seq, topics });
 const stored = (seq: bigint, topics: readonly string[]) => ({
