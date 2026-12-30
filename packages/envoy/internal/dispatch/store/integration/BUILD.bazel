@@ -12,11 +12,10 @@ go_test(
     services = ["postgres"],
     tags = ["cpu:3"],
     deps = [
+        "//packages/envoy/cipheroauth",
         "//packages/envoy/commitid",
-        "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
-        "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/githubreads",
         "//packages/envoy/internal/dispatch/model",
