@@ -14,6 +14,7 @@ import machine
 from leave_out import SOURCE, TESTS, build, failed, pytest
 
 PROGRAMS = TESTS.with_name("test_watch_programs.py")
+PYTHONS_OWN = TESTS.with_name("test_watch_pythons_own.py")
 
 LOCK = """static void put(char kind, const struct part *parts, int count) {
     static _Atomic int busy;
@@ -22,6 +23,9 @@ LOCK = """static void put(char kind, const struct part *parts, int count) {
     if (p) put_in(p, kind, parts, count), leave();
     atomic_store(&busy, 0);
 }"""
+
+LOOK = "    if (what == LOOKS) return !!(had & (LOOKS | TOLD));"
+OWN = "python_s_own_c_code_asks"
 
 # name: (what the source says, what the fault makes of it, the tests that are to see it)
 FAULTS = {
@@ -233,13 +237,13 @@ FAULTS = {
         "by_a_link or refused_depended",
     ),
     "a link to a closed directory is not noted": (
-        "        note_at('l', LOOKS, AT_FDCWD, room, from);\n        long folder",
+        "        note_at('l', 0, AT_FDCWD, room, from);\n        long folder",
         "        long folder",
         "by_a_link or refused_depended",
     ),
     "an open that asks for a directory reads the file that is there": (
-        "int looks = error == EISDIR || ((flags & O_DIRECTORY) && ",
-        "int looks = error == EISDIR || (0 && (flags & O_DIRECTORY) && ",
+        " || ((flags & O_DIRECTORY) && (error == ENOTDIR || error == ENOENT));",
+        ";",
         "asks_for_a_directory",
     ),
     "a failed call notes s without a look": (
@@ -283,8 +287,8 @@ FAULTS = {
         "where_none_is_new",
     ),
     "the names from before what Python announces are noted too": (
-        "(in_stage && interpreters > 0 && from_interpreter(from))) return;",
-        "(0 && from)) return;",
+        "|| is_left_out(CHANGES, from)) return;",
+        "|| (0 && from)) return;",
         "what_python_announces_are_not",
     ),
     "a walk with FTW_CHDIR names its whole path from the directory of the moment": (
@@ -338,9 +342,69 @@ FAULTS = {
         "announced_from_an_open_directory",
     ),
     "a look from an open directory is noted": (
-        "    if (what == LOOKS || hooked != 1) return 1;",
-        "    if (what == LOOKS || hooked != 1) return dir == AT_FDCWD;",
-        "look_of_python_in_the_process",
+        LOOK,
+        "    if (what == LOOKS) return dir == AT_FDCWD && (had & (LOOKS | TOLD));",
+        "somebody_tells_of_it",
+    ),
+    "each look from the interpreter's file is left out": (
+        LOOK,
+        "    if (what == LOOKS) return 1;",
+        OWN,
+    ),
+    "a look that Python announced is noted": (
+        LOOK,
+        "    if (what == LOOKS) return !!(had & TOLD);",
+        OWN,
+    ),
+    "a look of which Python's hooks tell is noted": (
+        LOOK,
+        "    if (what == LOOKS) return !!(had & LOOKS);",
+        "somebody_tells_of_it",
+    ),
+    "who tells of a look tells of all after it": (
+        "    announced &= ~(unsigned)TOLD;",
+        "",
+        f"asks_after_python or ({OWN} and after)",
+    ),
+    "Python announces a look, and all after it": (
+        "from_interpreter(from)) announced &= ~(unsigned)LOOKS;",
+        "0) announced = 0;",
+        f"asks_after_python or ({OWN} and after)",
+    ),
+    "the watch does not see that Python's looks come to it": (
+        "    if (in_stage) atomic_fetch_add_explicit(&looks, 1, memory_order_relaxed);",
+        "",
+        f"asks_after_python or {OWN}",
+    ),
+    "the file of a time zone is not noted": (
+        "    if (*zone == '/') return opened_inside(zone, NULL);",
+        "    if (*zone == '/') return;",
+        "opens_inside_itself",
+    ),
+    "a time zone is not looked for in TZDIR": (
+        '*folder = value_in(environ, "TZDIR=", 6);',
+        "*folder = NULL;",
+        "a_time_zone_is_looked_for",
+    ),
+    "a time zone with a colon is a name": (
+        "    if (zone && *zone == ':') zone++;",
+        "",
+        "a_time_zone_is_looked_for",
+    ),
+    "a file that the C library did not find is read": (
+        "&s, 0) ? 's' : 'r', 0, AT_FDCWD, path, NULL);",
+        "&s, 0) ? 'r' : 'r', 0, AT_FDCWD, path, NULL);",
+        "opens_inside_itself",
+    ),
+    "nobody says that the C library looks for files itself": (
+        "        say_whole('U', (struct part){\"\", 0}, AT_FDCWD, path, why);",
+        "        (void)why;",
+        "looks_for_files_itself",
+    ),
+    "a table that the kernel does not open to a change is silent": (
+        "opened = 0, library->slot = 0, is_deaf = 1;",
+        "opened = 0, library->slot = 0;",
+        "cannot_be_opened_to_a_change",
     ),
     "a look that found something notes nothing": (
         "        note_at('l', LOOKS, dir, path, from);\n        struct stat s;",
@@ -476,6 +540,32 @@ FAULTS = {
         'for (const char *other = ""; *other; other++)',
         "look_after_a_change",
     ),
+    "the library asks for a name that an old libc.so.6 has not": (
+        "static int take_loading(int waits) {\n",
+        "extern int pthread_mutex_trylock(void *);\n"
+        "static int take_loading(int waits) {\n    if (waits > 1) return pthread_mutex_trylock(NULL);\n",
+        "has_what_the_library_asks_for",
+    ),
+    "a library that asks in its start waits for who loads another": (
+        "        if (!waits) return 0;\n",
+        "",
+        "waits_for_nobody",
+    ),
+    "who loads a library cannot load one more in its start": (
+        "while (atomic_load(&loading) != me && !atomic",
+        "while (!atomic",
+        "waits_for_nobody",
+    ),
+    "nobody is told that the next one can load": (
+        "    K3(SYS_futex, &loading, 129, 1);  // FUTEX_WAKE_PRIVATE\n",
+        "",
+        "load_libraries_at_once",
+    ),
+    "two threads change tables and load at once": (
+        "        if (!waits) return 0;\n        K4(SYS_futex, &loading, 128, held, NULL);",
+        "        if (!waits) return 0;\n        return 1;",
+        "load_libraries_at_once",
+    ),
     "what C code loads by a path is not looked at": (
         "if (answer) look_at_libraries(LOADED);",
         "",
@@ -577,9 +667,19 @@ FAULTS = {
         "somebody_else_took",
     ),
     "an open for writing that was refused notes nothing": (
-        "if (refused(error) && path && !closed_above(error, dir, path, from))\n        note_rights(",
+        "if (refused(error) && path && !closed_above(error, what, dir, path, from))\n        note_rights(",
         "if (0) note_rights(",
         "which_rights",
+    ),
+    "an open that is refused because a directory is there reads a file": (
+        "int looks = error == EISDIR || ((flags & O_DIRECTORY)",
+        "int looks = ((flags & O_DIRECTORY)",
+        "who_opens_a_directory or asks_for_a_directory or open-directory",
+    ),
+    "a program that opens a directory reads it": (
+        "listening() && !K2(SYS_fstat, fd, &s) && S_ISDIR(s.st_mode))\n        took(answer, 'l',",
+        "listening() && !K2(SYS_fstat, fd, &s) && S_ISDIR(s.st_mode))\n        took(answer, KIND(flags),",
+        "who_opens_a_directory or asks_for_a_directory or open-directory",
     ),
     "a change of names that was refused notes nothing": (
         "if (refused(error)) note_rights(W_OK, 0, 1,",
@@ -592,12 +692,12 @@ FAULTS = {
         "which_rights",
     ),
     "a directory that may not be searched is not noted": (
-        "found = 1, note_rights(X_OK, 0, 0, AT_FDCWD, room, from);",
+        "found = 1, note_rights(X_OK, 0, 0, 0, AT_FDCWD, room, from);",
         "found = 1;",
         "refused_depended",
     ),
     "a program that may not be run is only looked at": (
-        "if (K4(SYS_faccessat, dir, path, X_OK, 0)) return note_rights(X_OK, 0, 0, dir, path, NULL), 0;",
+        "if (K4(SYS_faccessat, dir, path, X_OK, 0)) return note_rights(X_OK, 0, 0, 0, dir, path, NULL), 0;",
         "if (K4(SYS_faccessat, dir, path, X_OK, 0)) return note_at('l', 0, dir, path, NULL), 0;",
         "refused_depended",
     ),
@@ -720,6 +820,18 @@ ONE_MACHINE = {
 }
 
 
+# Seen where `ctypes` lies in the interpreter's own file, and in no other Python.
+IN_THE_INTERPRETER = {
+    "what C code makes from the interpreter's file is Python's": (
+        "    return in_stage && (announced & what) && interpreters > 0 && from_interpreter(from);",
+        "    return in_stage && interpreters > 0 && from_interpreter(from);",
+        "what_python_announces_are_not",
+    ),
+}
+if "_ctypes" in sys.builtin_module_names:
+    FAULTS |= IN_THE_INTERPRETER
+
+
 def ran(report: pathlib.Path) -> int:
     """How many of the tests in the report ran, that is were not skipped."""
     return sum(
@@ -744,7 +856,8 @@ def main() -> int:
         started = time.monotonic()
         library = scratch / f"fault-{number}.so"
         build(source.replace(old, new), library)
-        pytest(library, scratch / f"fault-{number}.xml", str(TESTS), str(PROGRAMS), "-k", tests)
+        files = map(str, (TESTS, PROGRAMS, PYTHONS_OWN))
+        pytest(library, scratch / f"fault-{number}.xml", *files, "-k", tests)
         bad = failed(scratch / f"fault-{number}.xml")
         verdict = (
             "SEEN"

@@ -11,7 +11,7 @@ import posix
 import re
 import stat
 import sys
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from stat import S_ISDIR
 from typing import Any
 
@@ -40,6 +40,35 @@ _OF_A_PACKAGE = re.compile(r"\.(dist-info|egg-info|egg-link|egg)$", re.IGNORECAS
 
 
 type _Look = tuple[str, str]
+
+
+class _Told:
+    """What tells the library of a look that is the package's own, or of which it tells itself: the
+    library notes each other one of the interpreter, wherever its code lies. Nothing without it."""
+
+    begins: Callable[[], object] = staticmethod(lambda: None)
+    ends: Callable[[], object] = staticmethod(lambda: None)
+    is_listening = False
+
+
+told = _Told()
+
+
+def is_told[**P, T](look: Callable[P, T]) -> Callable[P, T]:
+    @functools.wraps(look)
+    def own_look(*args: P.args, **named: P.kwargs) -> T:
+        told.begins()
+        try:
+            return look(*args, **named)
+        finally:
+            told.ends()
+
+    return own_look
+
+
+stat_of = is_told(posix.stat)
+may = is_told(posix.access)
+link_of = is_told(posix.readlink)
 
 
 @functools.lru_cache(maxsize=1024)
@@ -114,6 +143,7 @@ _KINDS = (
 )
 
 
+@is_told
 def kind_of(entry: os.DirEntry[Any]) -> str:
     """In the words of the engine. For most it takes no look at the disk."""
     if entry.is_symlink():
@@ -154,7 +184,7 @@ def whole(path: str | bytes | os.PathLike[str] | os.PathLike[bytes]) -> str:
             return name
     while name.startswith(("/proc/", "/dev/")) and (found := _OPEN.match(name)):
         try:
-            to = posix.readlink(found[0])
+            to = link_of(found[0])
         except OSError:
             break
         if to[:1] != "/" or to.endswith(" (deleted)"):  # a pipe, or a file without a name
@@ -179,7 +209,7 @@ def _is_plain(path: str) -> bool:
     for part in path.split("/"):
         if part == "..":
             try:
-                posix.readlink(before)
+                link_of(before)
             except OSError as error:
                 if error.errno != errno.EINVAL:
                     return False
@@ -193,7 +223,7 @@ def on_path(program: str) -> str | None:
     """The file that `PATH` gives for this name."""
     for place in posix.environ.get(b"PATH", b"").split(b":"):
         path = os.fsdecode(os.path.join(place, os.fsencode(program)))
-        if posix.access(path, os.X_OK) and not os.path.isdir(path):
+        if may(path, os.X_OK) and not os.path.isdir(path):
             return path
     return None
 
@@ -256,6 +286,6 @@ def folder_of(path: str) -> str:
 def there(path: str, *, follow: bool = True) -> os.stat_result | None:
     """What is at the path. Nobody is told of this look."""
     try:
-        return posix.stat(path, follow_symlinks=follow)
+        return stat_of(path, follow_symlinks=follow)
     except (OSError, ValueError):
         return None

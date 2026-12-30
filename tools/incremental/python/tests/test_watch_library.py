@@ -318,6 +318,21 @@ def test_watch_library_is_the_compiled_source(library: str, tmp_path: pathlib.Pa
     assert pathlib.Path(library).read_bytes() == (tmp_path / "watch.so").read_bytes()
 
 
+# In these glibc versions nobody has to load more than libc.so.6 and libdl, which has the last three there.
+OLDEST, IN_LIBDL = (2, 28), {"dladdr", "dlsym", "dlvsym"}
+
+
+@pytest.mark.skipif(not shutil.which("readelf"), reason="no readelf")
+def test_each_program_has_what_the_library_asks_for(library: str):
+    """Each program that a stage starts loads it, also where the C library is an old one."""
+    words = ["readelf", "--dyn-syms", "--wide", library]
+    said = subprocess.run(words, capture_output=True, text=True, check=True).stdout
+    asked = dict(re.findall(r" UND (\w+)@GLIBC_([\d.]+)", said))
+    assert {"dlsym", "__register_atfork"} <= asked.keys()
+    late = {name for name, at in asked.items() if tuple(map(int, at.split("."))) > OLDEST}
+    assert late - IN_LIBDL == set()
+
+
 # Each function that the library stands in for, in a started program: a file that is there.
 
 OPENS = {
@@ -1281,8 +1296,8 @@ def test_after_watch_end_a_program_gets_no_library(library: str, programs, tmp_p
         library,
         tmp_path,
         f"""
-        import subprocess
         lib.watch_end()
+        import subprocess
         print(subprocess.run([{str(programs["start"])!r}, "posix_spawn", "/usr/bin/env"], capture_output=True, text=True).stdout)
         """,
     )
@@ -1445,22 +1460,98 @@ def test_a_cut_that_python_announces_is_left_out_and_others_are_not(
 
 
 @uses("stat", "lstat", "fstatat", "opendir")
-def test_a_look_of_python_in_the_process_of_a_stage_is_left_out(
-    library: str, tmp_path: pathlib.Path
+@pytest.mark.parametrize("is_told", [True, False])
+def test_a_look_of_python_is_left_out_where_somebody_tells_of_it(
+    is_told: bool, library: str, tmp_path: pathlib.Path
 ):
     (tmp_path / "d").mkdir()
     (tmp_path / "d/plugin.py").write_text("")
     look = """
-    import glob
-    [entry.stat() for entry in os.scandir("d")], list(os.walk("d")), glob.glob("d/*")
-    os.stat("d/plugin.py"), os.lstat("d/plugin.py"), os.path.exists("d/plugin.py")
-    here = os.open("d", os.O_RDONLY)
-    os.stat("plugin.py", dir_fd=here)
-    sys.path.insert(0, "d")
-    import plugin
+    begins, ends = lib.watch_look_begins, lib.watch_look_ends
+    here, entry = os.open("d", os.O_RDONLY), next(os.scandir("d"))
+    for look, *path in (
+        (os.stat, "d/plugin.py"), (os.lstat, "d/none"), (os.access, "d/none.txt", 4), (entry.stat,),
+        (os.path.isdir, "d"), (os.path.lexists, "d/no"), (lambda: os.stat("n", dir_fd=here),),
+    ):
+        TOLD and begins(None, None)
+        try:
+            look(*path)
+        except FileNotFoundError:
+            pass
+        TOLD and ends(None, None)
     """
-    (notes, _), _ = host(library, tmp_path, look)
-    assert [n for n in notes if n[0] in "rsl"] == []
+    (notes, _), _ = host(library, tmp_path, look.replace("TOLD", str(is_told)))
+    asked = [] if is_told else ["d", "d/n", "d/no", "d/none", "d/none.txt", "d/plugin.py"]
+    assert sorted({n[1] for n in notes if n[0] in "sl"}) == [str(tmp_path / name) for name in asked]
+
+
+@uses("access", "watch_look_ends", "watch_looks")
+def test_what_c_code_asks_after_python_is_noted(library: str, tmp_path: pathlib.Path):
+    """The mark of a look that somebody tells of, or that Python announced, is for that look. The
+    interpreter's own file asks too: past `os`, and with `ctypes` where that is built into it."""
+    after = """
+    import posix
+    c, begins, ends = ctypes.CDLL(None), lib.watch_look_begins, lib.watch_look_ends
+    lib.watch_looks.restype = ctypes.c_uint64
+    for who, ask in ((b"c", c.access), (b"python", posix.access)):
+        def asks(name, before=lib.watch_looks()):
+            ask(who + name, 0)
+            assert lib.watch_looks() > before
+        asks(b"-first")
+        begins(None, None), os.stat("."), ends(None, None), asks(b"-after-a-look")
+        begins(None, None), ends(None, None), asks(b"-after-no-look")
+        os.chmod(".", 0o755), asks(b"-after-a-chmod")
+        open("made", "w").close(), asks(b"-after-an-open")
+    """
+    (notes, _), _ = host(library, tmp_path, after)
+    when = ["after-a-chmod", "after-a-look", "after-an-open", "after-no-look", "first"]
+    asked = [str(tmp_path / f"{who}-{one}") for who in ("c", "python") for one in when]
+    assert sorted({n[1] for n in notes if n[0] == "s"}) == asked
+
+
+INSIDE = {
+    "tzset": ("tzset()", "TZ"),
+    "localtime": ("localtime(ctypes.byref(ctypes.c_long(9)))", "TZ"),
+    "localtime_r": ("localtime_r(ctypes.byref(ctypes.c_long(9)), room)", "TZ"),
+    "mktime": ("mktime(room)", "TZ"),
+    "setmntent": ("setmntent(os.environb[b'FILE'], b'r')", "FILE"),
+}
+
+
+@pytest.mark.parametrize("function", INSIDE)
+@pytest.mark.parametrize("name", ["there", "none"])
+def test_a_file_that_the_c_library_opens_inside_itself_is_noted(
+    name: str, function: str, library: str, tmp_path: pathlib.Path
+):
+    call, variable = INSIDE[function]
+    (tmp_path / "there").write_text("")
+    path = str(tmp_path / name)
+    stage = f"room = ctypes.create_string_buffer(256); ctypes.CDLL(None).{call}"
+    (notes, _), _ = host(library, tmp_path, stage, **{variable: path})
+    assert [n[0] for n in notes if n[1] == path] == ["r" if name == "there" else "s"]
+
+
+@uses("tzset")
+def test_a_time_zone_is_looked_for_where_a_variable_says(library: str, tmp_path: pathlib.Path):
+    (tmp_path / "Own").write_text("")
+    stage = "ctypes.CDLL(None).tzset()"
+    (notes, _), _ = host(library, tmp_path, stage, TZ=":Own", TZDIR=str(tmp_path))
+    assert [n[0] for n in notes if n[1] == str(tmp_path / "Own")] == ["r"]
+
+
+LOOKS_ITSELF = {
+    "setlocale": "setlocale(6, b'xx_XX.UTF-8')",
+    "bindtextdomain": "bindtextdomain(b'own', os.environb[b'LOCPATH'])",
+}
+
+
+@pytest.mark.parametrize("function", LOOKS_ITSELF)
+def test_where_the_c_library_looks_for_files_itself_is_said(
+    function: str, library: str, tmp_path: pathlib.Path
+):
+    stage = f"ctypes.CDLL(None).{LOOKS_ITSELF[function]}"
+    (notes, _), _ = host(library, tmp_path, stage, LOCPATH=str(tmp_path))
+    assert [n[1].partition(": ")[0] for n in notes if n[0] == "U"] == [str(tmp_path)]
 
 
 @uses("openat", "fdopendir", "mkdirat", "renameat", "linkat", "symlinkat", "unlinkat")
@@ -1686,6 +1777,8 @@ def standalone_python() -> str | None:
     given = os.environ.get("WATCH_STANDALONE_PYTHON")
     if given:
         return given
+    if "_sqlite3" in sys.builtin_module_names:
+        return sys.executable
     for found in sorted(
         pathlib.Path.home().glob(
             f".local/share/uv/python/cpython-3.1*-linux-{machine.MACHINE}-gnu/bin/python3.1?"
@@ -1778,6 +1871,133 @@ def test_the_functions_go_into_the_tables_of_loaded_libraries(
     assert ("r", str(tmp_path / "by-next.txt")) not in opened
     assert ("b", str(tmp_path / "data.db")) in opened
     assert ("r", str(tmp_path / "before-tables.txt")) not in opened
+
+
+NO_CHANGE = """
+import ctypes, sys
+class Step(ctypes.Structure):
+    _fields_ = [("code", ctypes.c_ushort), ("yes", ctypes.c_ubyte), ("no", ctypes.c_ubyte), ("k", ctypes.c_uint)]
+class Steps(ctypes.Structure):
+    _fields_ = [("size", ctypes.c_ushort), ("steps", ctypes.POINTER(Step))]
+RIGHTS, NUMBER, PROT_READ_WRITE, REFUSE, ALLOW = 32, 0, 3, 0x50000 | 13, 0x7FFF0000
+steps = [(0x20, 0, 0, NUMBER), (0x15, 0, 3, MPROTECT), (0x20, 0, 0, RIGHTS)]
+steps += [(0x15, 0, 1, PROT_READ_WRITE), (6, 0, 0, REFUSE), (6, 0, 0, ALLOW)]
+libc = ctypes.CDLL(None, use_errno=True)
+assert not libc.prctl(38, 1, 0, 0, 0)
+assert not libc.prctl(22, 2, ctypes.byref(Steps(len(steps), (Step * len(steps))(*steps)))), ctypes.get_errno()
+lib = ctypes.CDLL(sys.argv[1])
+assert not lib.watch_begin(b"late.notes")
+ctypes.CDLL("./own.so")
+lib.watch_end()
+"""
+
+
+@uses("watch_begin", "dlopen")
+def test_a_library_whose_table_cannot_be_opened_to_a_change_is_said(
+    library: str, tmp_path: pathlib.Path
+):
+    """The kernel refuses it, as in a sandbox."""
+    source = tmp_path / "own.c"
+    source.write_text(
+        "#include <fcntl.h>\nint own(void) { return open(\"words.txt\", O_RDONLY); }\n"
+    )
+    compile_c(tmp_path / "own.so", "-shared", "-fPIC", "-Wl,-z,relro,-z,now", source)
+    number = {"x86_64": 10, "aarch64": 226}[os.uname().machine]
+    given = {k: v for k, v in os.environ.items() if k not in {"LD_PRELOAD", "INCREMENTAL_WATCH"}}
+    stage = [sys.executable, "-c", f"MPROTECT = {number}\n{NO_CHANGE}", library]
+    subprocess.run(stage, cwd=tmp_path, env=given, check=True, timeout=60)
+    notes, _ = read(str(tmp_path / "late.notes"))
+    said = [n[1].replace("/./", "/") for n in notes if n[0] == "U" and "own.so" in n[1]]
+    assert f"{tmp_path}/own.so: its table of functions can't be changed" in said
+
+
+LOADS = """
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <unistd.h>
+void *volatile got;  // so that the call does not come from the loader, which starts the library
+void ask(void) { got = dlsym(RTLD_DEFAULT, "nothing"); }
+void load_inner(void) { got = dlopen("./inner.so", RTLD_NOW); }
+static void *load(void *name) { return dlopen(name, RTLD_NOW); }
+int both(void) {
+    pthread_t one, two;
+    void *slow, *other;
+    pthread_create(&one, 0, load, "slow.so");
+    usleep(200000);
+    pthread_create(&two, 0, load, "./other.so");
+    pthread_join(one, &slow), pthread_join(two, &other);
+    return slow && other;
+}
+static void *load_many(void *first) {
+    long loaded = 0;
+    for (long i = (long)first; i < 160; i += 8) {
+        char name[32];
+        snprintf(name, sizeof name, "./many%ld.so", i);
+        loaded += dlopen(name, RTLD_NOW) != NULL;
+    }
+    return (void *)loaded;
+}
+int many(void) {
+    pthread_t all[8];
+    long sum = 0;
+    for (long i = 0; i < 8; i++) pthread_create(&all[i], 0, load_many, (void *)i);
+    for (int i = 0; i < 8; i++) {
+        void *loaded;
+        pthread_join(all[i], &loaded), sum += (long)loaded;
+    }
+    return sum;
+}
+"""
+# In its start `slow.so` is in the hands of the loader, which `other.so` waits for.
+SLOW = """
+#include <unistd.h>
+void ask(void);
+__attribute__((constructor)) static void start(void) { usleep(500000), ask(); }
+"""
+OTHER = """
+void load_inner(void);
+__attribute__((constructor)) static void start(void) { load_inner(); }
+"""
+INNER = """
+#include <fcntl.h>
+int reads(void) { return open("words.txt", O_RDONLY); }
+"""
+
+
+@pytest.fixture
+def loads(tmp_path: pathlib.Path) -> str:
+    """The start of a stage that has these libraries, and `loads` with the functions that load them."""
+    for name, text, *words in (
+        ("loads.so", LOADS, "-pthread"),
+        ("slow.so", SLOW),
+        ("other.so", OTHER),
+        ("inner.so", INNER, "-Wl,-z,relro,-z,now"),
+    ):
+        source = tmp_path / f"{name}.c"
+        source.write_text(text)
+        compile_c(tmp_path / name, "-shared", "-fPIC", source, *words)
+    return "loads = ctypes.CDLL('./loads.so', mode=ctypes.RTLD_GLOBAL)"
+
+
+@uses("watch_begin", "dlopen", "dlsym")
+def test_a_library_that_asks_in_its_start_waits_for_nobody_who_loads_another(
+    library: str, loads: str, tmp_path: pathlib.Path
+):
+    """Each would wait for the other. And who loads one can load one more in its start."""
+    given = {"LD_LIBRARY_PATH": str(tmp_path)}
+    _, said = host(library, tmp_path, f"{loads}; print(loads.both())", **given)
+    assert said == "1\n"
+
+
+@uses("watch_begin", "dlopen")
+def test_threads_that_load_libraries_at_once(library: str, loads: str, tmp_path: pathlib.Path):
+    for number in range(160):
+        shutil.copy(tmp_path / "inner.so", tmp_path / f"many{number}.so")
+    (notes, lost), said = host(library, tmp_path, f"{loads}; print(loads.many())")
+    assert (said, lost) == ("160\n", 0)
+    assert [n for n in notes if n[0] == "U"] == []
 
 
 # What a program may do to a library that it does not know of.
@@ -2307,8 +2527,9 @@ def test_each_row_of_the_table_has_a_cell_and_each_cell_a_row():
 
 def test_each_function_that_the_library_stands_in_for_has_a_row():
     source = (CRATE / "watch/watch.c").read_text()
-    stood_in = set(re.findall(r"(?<!#define )STAND\((\w+),", source))
+    stood_in = set(re.findall(r"(?<!#define )STAND\((\w+)\)", source))
     assert stood_in, "no STAND( in watch.c"
+    stood_in -= INSIDE.keys() | LOOKS_ITSELF.keys()
     here = {row.split(" ")[0] for row in rows() if not machine.missing(row.split(" ")[0])}
     assert sorted(stood_in - {name.split("-")[0] for name in here}) == []
 

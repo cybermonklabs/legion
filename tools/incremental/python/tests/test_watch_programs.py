@@ -20,12 +20,11 @@ import zlib
 from collections.abc import Callable, Iterator
 from typing import Any, cast
 
+import machine
 import pytest
 
 import incremental_watch as watch
 from incremental_watch import _explain, _library, _stage
-
-import machine
 
 CRATE = pathlib.Path(__file__).parent.parent
 WORKER = """
@@ -79,17 +78,6 @@ long look(const char *path) {
 }[machine.MACHINE]
 
 type Stages = Callable[..., list[watch.Record]]
-
-
-@pytest.fixture(scope="session")
-def library(tmp_path_factory: pytest.TempPathFactory) -> str:
-    """`WATCH_LIBRARY` names another build of it to test."""
-    given = os.environ.get("WATCH_LIBRARY")
-    made = pathlib.Path(given or tmp_path_factory.mktemp("library") / "watch.so")
-    if not given:
-        flags = machine.cflags()
-        subprocess.run(["cc", *flags, "-o", made, CRATE / "watch/watch.c"], check=True)
-    return watch.write_library(made.read_bytes(), str(tmp_path_factory.mktemp("cache")))
 
 
 @pytest.fixture
@@ -472,14 +460,39 @@ def test_what_c_code_reads_between_two_stages_counts_for_the_later_ones(
     assert "words.txt" in of_project(one) and "words.txt" in of_project(two)
 
 
+LISTER = """
+import functools, os
+@functools.cache
+def answers(): return 1
+answers()
+def lists(): return os.listdir("notes")
+"""
+
+
 @pytest.mark.parametrize(
-    "lists", ["os.listdir('notes')", "glob.glob('notes/*/')", "[*pathlib.Path('notes').glob('*/')]"]
+    "lists",
+    [
+        "os.listdir('notes')",
+        "glob.glob('notes/*/')",
+        "[*pathlib.Path('notes').glob('*/')]",
+        "import lister; lister.lists()",
+    ],
 )
 def test_what_python_opens_itself_is_not_noted_twice(
     lists: str, root: pathlib.Path, library: str
 ) -> None:
+    """The watch asks what a function of a library holds as that lists a directory."""
+    (root.parent / "outside").mkdir()
+    (root.parent / "outside/lister.py").write_text(LISTER)
     ((one,), (*_, raw)) = do(
-        root, library, f"import glob, os, pathlib, wave; open('words.txt').read(); {lists}"
+        root,
+        library,
+        f"import glob, os, pathlib, wave; open('words.txt').read(); {lists}",
+        before=f"""
+            sys.path.append({str(root.parent / "outside")!r})
+            watch._hooks._libraries += (sys.path[-1],)
+            import lister
+        """,
     )
     assert (of_project(one), one["dirs"]) == (["words.txt"], ["notes"])
     assert [line for line in raw if str(root) in line] == []
@@ -538,8 +551,10 @@ def test_a_program_that_nobody_can_hear_is_said(
         given.write_text(what)
     ((one,), _) = do(root, str(given), "import os; os.system('cat words.txt')")
     assert one["files"] == [] and one["missed"] == []
-    (said,) = one["unheard"]
-    assert said.startswith("nobody watched what sh used: ") and str(given) in said
+    of_all, of_sh = sorted(one["unheard"])
+    assert of_all.startswith("nobody hears what C code and programs use here: ")
+    assert of_sh.startswith("nobody watched what sh used: ")
+    assert str(given) in of_all and str(given) in of_sh
 
 
 def test_a_stage_that_watches_programs_itself_is_said(root: pathlib.Path, library: str) -> None:

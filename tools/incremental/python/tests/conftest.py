@@ -2,6 +2,10 @@
 their variables to files, and pytest prints both sides of a comparison that fails."""
 
 import os
+import pathlib
+import subprocess
+
+import pytest
 
 PASSED_ON = {
     *("PATH", "HOME", "LANG", "TMPDIR", "XDG_CACHE_HOME", "CARGO_TARGET_DIR"),
@@ -12,3 +16,19 @@ PASSED_ON = {
 
 for name in os.environ.keys() - PASSED_ON:
     del os.environ[name]
+
+
+@pytest.fixture(scope="session")
+def library(tmp_path_factory: pytest.TempPathFactory) -> str:
+    """`WATCH_LIBRARY` names another build of it to test."""
+    import machine
+
+    import incremental_watch as watch
+
+    crate = pathlib.Path(__file__).resolve().parent.parent
+    given = os.environ.get("WATCH_LIBRARY")
+    made = pathlib.Path(given or tmp_path_factory.mktemp("library") / "watch.so")
+    if not given:
+        flags = machine.cflags()
+        subprocess.run(["cc", *flags, "-o", made, crate / "watch/watch.c"], check=True)
+    return watch.write_library(made.read_bytes(), str(tmp_path_factory.mktemp("cache")))
