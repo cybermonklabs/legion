@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { onlineManager, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
@@ -79,6 +79,58 @@ test("Retry pressed without a connection hands the focus on once the read has ru
     await afterFrameAndTasks();
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "Back" }));
   } finally {
+    disarm();
+    view.unmount();
+    stopFocusFixup();
+    client.clear();
+  }
+});
+
+test("Retry hands the focus on once its read has run, when the connection goes during the read", async () => {
+  const out = Promise.withResolvers<string>();
+  let reads = 0;
+  const read = async (): Promise<string> => {
+    reads += 1;
+    if (reads === 2) throw new Error("The read failed.");
+    if (reads === 3) return out.promise;
+    return reads === 1 ? "One reference" : "Two references";
+  };
+  const client = new QueryClient({
+    defaultOptions: {
+      queries: { retry: (_count, error) => error.name === "TypeError", retryDelay: 0 },
+    },
+  });
+  const online = onlineManager.isOnline();
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const view = render(
+    <main>
+      <button type="button">Back</button>
+      <QueryClientProvider client={client}>
+        <Read read={read} />
+      </QueryClientProvider>
+    </main>
+  );
+  try {
+    await screen.findByText("One reference");
+    await act(() => client.refetchQueries());
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    act(() => retry.focus());
+    await userEvent.setup().keyboard("{Enter}");
+    await afterFrameAndTasks();
+    expect(retry).toHaveAttribute("aria-disabled", "true");
+
+    act(() => onlineManager.setOnline(false));
+    await act(async () => out.reject(new TypeError("Failed to fetch")));
+    await afterFrameAndTasks();
+    expect(client.getQueryState(["read"])?.fetchStatus).toBe("paused");
+    expect(document.activeElement).toBe(retry);
+
+    await act(async () => onlineManager.setOnline(true));
+    expect(await screen.findByText("Two references")).toBeTruthy();
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Back" }));
+  } finally {
+    onlineManager.setOnline(online);
     disarm();
     view.unmount();
     stopFocusFixup();

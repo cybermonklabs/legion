@@ -1,3 +1,4 @@
+import { onlineManager } from "@tanstack/react-query";
 import {
   type ChangeEvent,
   type KeyboardEvent,
@@ -47,7 +48,12 @@ export function heldPress(
 
 export function useReadPress(reading: boolean, read: () => void): ReturnType<typeof heldPress> {
   const endPress = useRef<() => void>(undefined);
-  useEffect(() => (reading ? () => endPress.current?.() : undefined), [reading]);
+  useEffect(() => {
+    if (!reading) return;
+    return () => {
+      if (onlineManager.isOnline()) endPress.current?.();
+    };
+  }, [reading]);
   useEffect(() => () => endPress.current?.(), []);
   return heldPress(reading, () => {
     const before = endPress.current;
