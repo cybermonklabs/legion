@@ -87,13 +87,13 @@ var FindEndUnderIssueForTest = findEndUnderIssue
 
 const GapRouteNotChosenForTest = gapRouteNotChosen
 
+func HandlerRefusalMessageForTest(v *handlerRefusal) string { return v.message }
+
 const GoingRunCallerCheckForTest = goingRunCallerCheck
 
 const GoingRunStreamIdleForTest = goingRunStreamIdle
 
 const GoingStoppedByPersonForTest = goingStoppedByPerson
-
-func HandlerRefusalMessageForTest(v *handlerRefusal) string { return v.message }
 
 const IndexRetirementDeferredLineForTest = indexRetirementDeferredLine
 
