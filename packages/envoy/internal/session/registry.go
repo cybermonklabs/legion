@@ -46,8 +46,8 @@ type SessionEntry struct {
 	// ConsumerStart is the stream sequence the session's consumer starts at, as the registration
 	// that wrote this entry read it (bus.SessionConsumers.Ensure). Every stored message at or after
 	// it is the consumer's to deliver. One below it is in no consumer, and the topic fan-out
-	// counts it as a delivery that failed (fanoutDelivery in cmd/listener/delivery.go; Resolve,
-	// ConsumerHoldsStored). A message on the session's own agent subject is not judged by this
+	// skips it with a log line (fanoutDelivery in cmd/listener/delivery.go; ConsumerStartsAfter).
+	// A message on the session's own agent subject is not judged by this
 	// field: the listener acknowledges it while the session has a record (cmd/listener's
 	// agentSubjectNeedsDelivery). A restart of the consumer normally moves its start forward, to
 	// the sequence after its ack floor, past messages it has acked, so a start recorded before that
@@ -138,15 +138,23 @@ const DeliveryConsumer = "consumer"
 // ConsumerHoldsStored reports whether the session's own consumer holds the stored message of stream
 // sequence storedSeq, so no delivery path owes it anything: a session on consumer delivery is held
 // every message at or after the sequence its consumer starts at (ConsumerStart). A stored message
-// below that start is in no consumer, and the topic fan-out counts it as a delivery that failed
-// (fanoutDelivery in cmd/listener/delivery.go). For a message on the session's own agent subject
+// below that start is in no consumer (ConsumerStartsAfter), and the topic fan-out skips it with a log
+// line (fanoutDelivery in cmd/listener/delivery.go). For a message on the session's own agent subject
 // it says whether the listener holds the message until the consumer takes it (cmd/listener's
 // agentSubjectNeedsDelivery and decideConsumerCopy), or acknowledges it for the consumer the
 // session's next registration starts. storedSeq 0 names a message that is
 // not the durable's copy of a stored one (a core frame), whose stored copy the consumer holds
 // whatever its sequence.
 func (e SessionEntry) ConsumerHoldsStored(storedSeq uint64) bool {
-	return e.Delivery == DeliveryConsumer && (storedSeq == 0 || storedSeq >= e.ConsumerStart)
+	return e.Delivery == DeliveryConsumer && !e.ConsumerStartsAfter(storedSeq)
+}
+
+// ConsumerStartsAfter reports whether the start that this entry records for the session's own
+// consumer (ConsumerStart) is after the stored message of stream sequence storedSeq. It does not say
+// that the session read the message, nor that no consumer holds it: a consumer can start below the
+// recorded start until the session's next registration.
+func (e SessionEntry) ConsumerStartsAfter(storedSeq uint64) bool {
+	return e.Delivery == DeliveryConsumer && storedSeq != 0 && storedSeq < e.ConsumerStart
 }
 
 func (e SessionEntry) HostOrMachine() string {

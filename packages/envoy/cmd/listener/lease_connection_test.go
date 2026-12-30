@@ -112,12 +112,13 @@ func TestALeaseWhoseOwnLinkGoesSilentRenewsItsRecordAgainWithinSeconds(t *testin
 // A connection that goes silent keeps the durable's deliver subject subscribed until the server's
 // pings end it, minutes later on a hub with default pings, and the server spends one delivery of
 // each message on it per ack wait. The row shortens the ack wait while the link is silent, so the
-// message spends more deliveries there than the handler's own limit in a moment. No unsubscribe of
+// message spends more deliveries there in a moment than the 200 that older builds set as the
+// server's limit (spent), and more than the handler's own. No unsubscribe of
 // the lost pod may reach the server: its lease clock is held, so its term does not lapse before the
 // stall, and it sends other bytes right after it, since the relay still passes on the first ones.
-func TestAMessageOutlivesADeadConnectionThatSpentMoreThanTwentyDeliveries(t *testing.T) {
+func TestAMessageOutlivesADeadConnectionThatSpentMoreThanTwoHundredDeliveries(t *testing.T) {
 	t.Parallel()
-	const machineID = "box-dead-connection"
+	const machineID, spent = "box-dead-connection", 200
 	uri := testnats.URL(t)
 	relay := testnats.StartStallRelay(t, uri)
 	lost := startReceiverRigOnHeldLeaseClock(t, relay.URL(), machineID, "pod-lost", func(_ context.Context, msg *natsgo.Msg) {
@@ -146,24 +147,24 @@ func TestAMessageOutlivesADeadConnectionThatSpentMoreThanTwentyDeliveries(t *tes
 	}
 	relay.AwaitParked(t)
 	quick := durable.Config
-	quick.AckWait = 50 * time.Millisecond
+	quick.AckWait = 20 * time.Millisecond
 	update(quick)
 	sequence := publishDurable(t, owner, "sent to the dead connection")
-	testwait.Until(t, "the server to spend more than 20 deliveries on the dead connection", func() (string, bool) {
+	testwait.Until(t, fmt.Sprintf("the server to spend more than %d deliveries on the dead connection", spent), func() (string, bool) {
 		info, err := owner.JS().ConsumerInfo(bus.Stream, lost.consumer)
 		if err != nil {
 			return fmt.Sprintf("read the durable: %v", err), false
 		}
 		return fmt.Sprintf("push-bound %v, %d deliveries, %d pending ack", info.PushBound, info.Delivered.Consumer, info.NumAckPending),
-			info.PushBound && info.Delivered.Consumer > consumerMaxDeliver
+			info.PushBound && info.Delivered.Consumer > spent
 	})
 	update(durable.Config)
 
 	handle, received := recordingHandler()
 	startReceiverRigTakingAnExpiredRecord(t, uri, machineID, "pod-next", handle, testReceiveTiming(), testLeaseTiming())
 	message := awaitReceived(t, received, 2*consumerAckWait, "the next pod")
-	if message.data != "sent to the dead connection" || message.delivered <= consumerMaxDeliver {
-		t.Fatalf("the next pod received %q at delivery %d, want the message past its 20th delivery", message.data, message.delivered)
+	if message.data != "sent to the dead connection" || message.delivered <= spent {
+		t.Fatalf("the next pod received %q at delivery %d, want the message past its delivery %d", message.data, message.delivered, spent)
 	}
 	awaitDurableState(t, owner, lost.consumer, 0, sequence)
 	if again := len(received); again != 0 {

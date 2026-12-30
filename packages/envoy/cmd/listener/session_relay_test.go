@@ -3383,7 +3383,7 @@ func bindTestDurable(t *testing.T, rig *relayRig, name, subject string) {
 		AckPolicy:      natsgo.AckExplicitPolicy,
 		AckWait:        consumerAckWait,
 		MaxAckPending:  consumerMaxAckPending,
-		MaxDeliver:     durableMaxDeliver,
+		MaxDeliver:     -1,
 	}
 	if _, err := rig.harness.client.JS().AddConsumer(bus.Stream, &config); err != nil {
 		t.Fatalf("create the listener's durable: %v", err)
