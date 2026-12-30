@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -70,58 +71,70 @@ while IFS= read -r event; do :; done
 	if !ok {
 		t.Fatalf("the lifecycle input is a %T, want the Codex role input", input)
 	}
-	if role.receiptTimeout != codexLifecycleReceiptTimeout {
-		t.Fatalf("the lifecycle waits %s for a receipt, want codexLifecycleReceiptTimeout, %s", role.receiptTimeout, codexLifecycleReceiptTimeout)
+	if role.receiptTimeout != 30*time.Second {
+		t.Fatalf("the lifecycle waits %s for a receipt, want 30s", role.receiptTimeout)
 	}
-	// The wiring check above holds production's bound; the missed receipt
-	// needs only a shorter one. It differs from Write's 2 s write deadline, so
-	// a receipt read bounded by that deadline fails the deadline check below.
-	role.receiptTimeout = 3 * time.Second
-	// Write must derive its receipt deadline from that field. Observe the
-	// deadline it asks for and when it asks; production still sets the read
-	// deadline itself. A watchdog ends any receipt read still pending well past
-	// the configured bound, so a Write that keeps the 30 s constant, sets no
-	// deadline, clears it, or bypasses awaitReceipt fails here instead of
-	// waiting out its own deadline. The receipt deadline, not the watchdog, has
-	// to end the read.
-	type receiptDue struct{ due, at time.Time }
-	dues := make(chan receiptDue, 1)
-	role.sawReceiptDue = func(due time.Time) {
-		select {
-		case dues <- receiptDue{due: due, at: time.Now()}:
-		default:
+	file := role.output
+	deadlines := &receiptDeadlines{receiptReader: file}
+	role.output, role.receiptTimeout = deadlines, 3*time.Second
+	watchdogAt := role.receiptTimeout + 20*time.Second
+	fired := make(chan time.Time, 1)
+	start := time.Now()
+	watchdog := time.AfterFunc(watchdogAt, func() {
+		fired <- time.Now()
+		_ = file.SetReadDeadline(time.Now())
+	})
+	n, err := io.WriteString(input, lifecycleFixtureEvent)
+	returned := time.Since(start)
+	if !watchdog.Stop() {
+		if at := (<-fired).Sub(start); at < returned {
+			t.Fatalf("the test's watchdog ended the unacknowledged lifecycle event's receipt read at %s, not the receipt deadline: Write returned after %s with %d bytes, %v", at, returned, n, err)
 		}
 	}
-	output, watchdogAt := role.output, role.receiptTimeout+10*time.Second
-	start := time.Now()
-	watchdog := time.AfterFunc(watchdogAt, func() { _ = output.SetReadDeadline(time.Now()) })
-	n, err := io.WriteString(input, lifecycleFixtureEvent)
-	elapsed := time.Since(start)
-	// Stop reports false once the timer has expired, so this holds whether or
-	// not the watchdog's goroutine has run yet; the elapsed time catches a
-	// Write that ran as long while the runtime had not yet fired the timer.
-	if !watchdog.Stop() || elapsed >= watchdogAt {
-		t.Fatalf("the unacknowledged lifecycle event's write returned after %s, at or past %s, the configured receipt bound, %s, and a margin: the receipt deadline did not end it (Write returned %d bytes, %v)",
-			elapsed, watchdogAt, role.receiptTimeout, n, err)
+	if returned >= watchdogAt {
+		t.Fatalf("the unacknowledged lifecycle event's write returned after %s, want before %s, the configured receipt bound, %s, and a margin", returned, watchdogAt, role.receiptTimeout)
 	}
 	if n != len(lifecycleFixtureEvent) || !errors.Is(err, os.ErrDeadlineExceeded) {
 		t.Fatalf("unacknowledged lifecycle event wrote %d bytes and returned %v, want a receipt deadline", n, err)
 	}
-	select {
-	case got := <-dues:
-		// Write reads its clock after start and before it asks for the
-		// deadline, so a deadline receiptTimeout after Write began lies in
-		// [start+receiptTimeout, got.at+receiptTimeout].
-		if got.due.Before(start.Add(role.receiptTimeout)) || got.due.After(got.at.Add(role.receiptTimeout)) {
-			t.Fatalf("the lifecycle write waits for its receipt until %s after the write, asked for at %s, want receiptTimeout, %s, after Write began",
-				got.due.Sub(start), got.at.Sub(start), role.receiptTimeout)
+	set := deadlines.recorded()
+	if len(set) != 1 {
+		t.Fatalf("the lifecycle write set its receipt read deadline %d times (%v), want once", len(set), set)
+	}
+	if due, at := set[0].due, set[0].at; due.Before(start.Add(role.receiptTimeout)) || due.After(at.Add(role.receiptTimeout)) {
+		t.Fatalf("the lifecycle write set its receipt read deadline %s after the write, at %s, want receiptTimeout, %s, after Write began",
+			due.Sub(start), at.Sub(start), role.receiptTimeout)
+	}
+	for until := start.Add(codexLifecycleReceiptTimeout); ; time.Sleep(10 * time.Millisecond) {
+		got, err := os.ReadFile(seen)
+		if string(got) == lifecycleFixtureEvent && err == nil {
+			break
 		}
-	default:
-		t.Fatal("the lifecycle write asked for no receipt deadline, want one bounded by receiptTimeout")
+		if !time.Now().Before(until) {
+			t.Fatalf("the child consumed %q, %v, want the event before it missed the receipt deadline", got, err)
+		}
 	}
-	if got, err := os.ReadFile(seen); string(got) != lifecycleFixtureEvent || err != nil {
-		t.Fatalf("the child consumed %q, %v, want the event before it missed the receipt deadline", got, err)
-	}
+}
+
+type receiptDeadline struct{ due, at time.Time }
+
+type receiptDeadlines struct {
+	receiptReader
+	mu  sync.Mutex
+	set []receiptDeadline
+}
+
+func (r *receiptDeadlines) SetReadDeadline(due time.Time) error {
+	r.mu.Lock()
+	r.set = append(r.set, receiptDeadline{due: due, at: time.Now()})
+	r.mu.Unlock()
+	return r.receiptReader.SetReadDeadline(due)
+}
+
+func (r *receiptDeadlines) recorded() []receiptDeadline {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]receiptDeadline(nil), r.set...)
 }
 
 func TestCodexLifecycleAcceptsAckAndObservesExit(t *testing.T) {

@@ -13,19 +13,17 @@ import (
 
 const codexLifecycleReceiptTimeout = 30 * time.Second
 
+type receiptReader interface {
+	io.ReadCloser
+	SetReadDeadline(time.Time) error
+}
+
 type codexRoleInput struct {
-	pipe   *os.File
-	output *os.File
-	done   chan struct{}
-	cancel context.CancelFunc
-	// receiptTimeout bounds the wait for each receipt. startCodexLifecycle sets
-	// it to codexLifecycleReceiptTimeout; a test may shorten it after startup.
+	pipe           *os.File
+	output         receiptReader
+	done           chan struct{}
+	cancel         context.CancelFunc
 	receiptTimeout time.Duration
-	// sawReceiptDue, when set, is told the deadline of each receipt wait just
-	// before the output pipe's read deadline is set to it. A test sets it to
-	// observe the deadline each caller, Write included, derives from
-	// receiptTimeout.
-	sawReceiptDue func(due time.Time)
 }
 
 func startCodexLifecycle(ctx context.Context, env []string, dir, bun, entry, codex string, stderr io.Writer) (io.WriteCloser, error) {
@@ -84,9 +82,6 @@ func (input *codexRoleInput) Write(data []byte) (int, error) {
 }
 
 func (input *codexRoleInput) awaitReceipt(want string, due time.Time) error {
-	if input.sawReceiptDue != nil {
-		input.sawReceiptDue(due)
-	}
 	if err := input.output.SetReadDeadline(due); err != nil {
 		return err
 	}
