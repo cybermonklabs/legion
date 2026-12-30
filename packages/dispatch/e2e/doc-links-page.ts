@@ -19,6 +19,7 @@ export interface DocLink {
   readonly written: string | null;
   readonly anchor: Drawn;
   readonly title: Drawn | null;
+  readonly wrappedTitle: boolean;
 }
 
 export interface Pointer extends Drawn {
@@ -51,7 +52,12 @@ function mountedEditor(page: Page): Locator {
 }
 
 function docLinksIn(root: Element): DocLink[] {
-  const drawn = (element: Element): Drawn => {
+  const textIn = (node: Node, skip: (element: Element) => boolean): string => {
+    if (node instanceof Text) return node.data;
+    if (node instanceof Element && skip(node)) return "";
+    return Array.from(node.childNodes, (child) => textIn(child, skip)).join("");
+  };
+  const drawn = (element: Element, text: string): Drawn => {
     const linkTarget = element.getAttribute("data-dispatch-href");
     const knownTarget = linkTarget ?? element.getAttribute("data-dispatch-ref");
     return {
@@ -59,7 +65,7 @@ function docLinksIn(root: Element): DocLink[] {
       label: element.getAttribute("aria-label"),
       missing: element.hasAttribute("data-dispatch-missing"),
       target: knownTarget ?? element.getAttribute("data-dispatch-missing"),
-      text: (element.textContent ?? "").replace(/\s+/g, " ").trim(),
+      text: text.replace(/\s+/g, " ").trim(),
       title: element.getAttribute("title"),
     };
   };
@@ -67,12 +73,17 @@ function docLinksIn(root: Element): DocLink[] {
   for (const paragraph of Array.from(root.querySelectorAll("p"))) {
     const slot = paragraph.closest('[contenteditable="false"]');
     if (slot !== null && slot !== root) continue;
-    const anchor = paragraph.querySelector("[data-dispatch-href]:not(.dispatch-reference)");
+    const anchor = paragraph.querySelector("a[data-dispatch-href]:not(.dispatch-reference)");
     if (anchor === null) continue;
     const title = paragraph.querySelector(".dispatch-reference");
+    const painted = textIn(paragraph, (element) => getComputedStyle(element).display === "none");
     links.push({
-      anchor: drawn(anchor),
-      title: title === null ? null : drawn(title),
+      anchor: drawn(
+        anchor,
+        title === null ? painted : textIn(anchor, (element) => element === title)
+      ),
+      title: title === null ? null : drawn(title, painted),
+      wrappedTitle: title !== null && anchor.contains(title),
       written: anchor.getAttribute("data-dispatch-href"),
     });
   }
@@ -95,7 +106,7 @@ function pointersIn(root: Element): Pointer[] {
     const linkTarget = element.getAttribute("data-dispatch-href");
     const knownTarget = linkTarget ?? element.getAttribute("data-dispatch-ref");
     found.push({
-      href: element.getAttribute("href"),
+      href: element instanceof HTMLAnchorElement ? element.getAttribute("href") : null,
       kind: element.classList.contains("dispatch-reference") ? "title" : "link",
       label: element.getAttribute("aria-label"),
       missing: element.hasAttribute("data-dispatch-missing"),

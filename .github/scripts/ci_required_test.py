@@ -1,8 +1,10 @@
+import contextlib
 import importlib.util
 import json
 import math
 import os
 import re
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -168,6 +170,11 @@ case "$*" in
                 if [ -f gazelle ]; then printf '\n%s\n' "$(cat gazelle)"; fi
                 ;;
         esac
+        case "$*" in
+            *'//scripts:*'*)
+                if [ -f script_tests ]; then printf '\n%s\n' "$(cat script_tests)"; fi
+                ;;
+        esac
         ;;
     *'kind(".* rule$", $pool)'*) cat present ;;
     *) exit 2 ;;
@@ -253,6 +260,66 @@ if [ "$1" = "${GO_FAIL:-}" ]; then exit 23; fi
 
 
 class RequiredTest(RequiredFixture):
+    def test_guide_paths_match_the_guide_test_inputs(self):
+        guide = runpy.run_path(str(SCRIPT))['is_guide']
+        for path in ('AGENTS.md', 'CONTRIBUTING.md', 'scripts/e2e/README.md', 'docs/testing.md',
+                     'docs/kubernetes.md', 'docs/rollbacks/a.md', 'docs/testing/a.md',
+                     'docs/kubernetes/a.md', 'docs/site/src/content/docs/dispatch/server/a.md',
+                     'scripts/e2e/docs/nested/a.md', 'packages/envoy/AGENTS.md',
+                     'packages/envoy/cmd/dispatch/README.md', 'ARCHITECTURE.md', 'pkg/ARCHITECTURE.md'):
+            self.assertTrue(guide(path, 'scripts'), path)
+        for path in ('README.md', 'pkg/AGENTS.md', 'docs/testing.md.bak', 'docs/testing/sub/a.md',
+                     'docs/testing-other/a.md', 'docs/rollbacks/a.txt', 'pkg/NOT_ARCHITECTURE.md',
+                     'docs/site/src/content/docs/dispatch/client/a.md', 'scripts/e2e/docs-old/a.md'):
+            self.assertFalse(guide(path, 'scripts'), path)
+
+    def test_e2e_docs_glob_stops_at_child_packages_on_both_sides(self):
+        inputs = runpy.run_path(str(SCRIPT))['changed_inputs']
+        directory = 'scripts/e2e/docs/nested'
+        guide = {'bun_test_semantic_line_breaks_guides'}
+        self.write(directory + '/sample.md')
+        parent = self.commit()
+        self.write(directory + '/BUILD.bazel')
+        self.write(directory + '/sample.md', 'moved into child')
+        child = self.commit()
+        self.write(directory + '/sample.md', 'changed in child')
+        changed = self.commit()
+        (self.root / directory / 'BUILD.bazel').unlink()
+        self.write(directory + '/sample.md', 'back in parent')
+        restored = self.commit()
+        with contextlib.chdir(self.root):
+            for base, head, expected in ((parent, child, guide), (child, changed, set()), (changed, restored, guide)):
+                with self.subTest(base=base, head=head):
+                    self.git('checkout', '-q', '--detach', head)
+                    self.assertEqual(expected, inputs(base, head)[-1])
+
+    def test_a_guide_selects_only_its_check_from_scripts_in_required_ci(self):
+        target = '//scripts:bun_test_semantic_line_breaks_guides'
+        self.results(f'source file //scripts:BUILD\nbun_test rule {target}\nbun_test rule //scripts:other',
+                     path='script_tests')
+        self.write('CONTRIBUTING.md')
+        self.base = self.commit()
+        self.write('CONTRIBUTING.md', 'changed')
+        changed = self.commit()
+        self.write('CONTRIBUTING.md')
+        self.write('nested/ARCHITECTURE.md')
+        added = self.commit()
+        (self.root / 'nested/ARCHITECTURE.md').unlink()
+        (self.root / 'CONTRIBUTING.md').rename(self.root / 'README.md')
+        renamed = self.commit()
+        self.write('CONTRIBUTING.md')
+        unrelated = self.commit()
+        root = 'source file //:BUILD.bazel\nsh_test rule //:unit'
+        self.comparison(root)
+        for head in (changed, added, renamed):
+            with self.subTest(head=head):
+                self.git('checkout', '-q', '--detach', head)
+                self.assertEqual(['//:unit', target], self.select(head, root).stdout.splitlines())
+        self.git('checkout', '-q', '--detach', unrelated)
+        self.assertEqual(['//:unit'], self.select(unrelated, root).stdout.splitlines())
+        self.git('checkout', '-q', '--detach', changed)
+        self.assertEqual('', self.select(changed, 'source file //:BUILD.bazel', mode=('larger',)).stdout)
+
     def test_rename_deletion_and_root(self):
         (self.root / 'pkg/old').rename(self.root / 'scripts/new\n-file')
         (self.root / 'pkg/nested/removed').unlink()
@@ -414,6 +481,31 @@ service_test rule {target}
         self.results(f'source file //{fence}:BUILD.bazel\nsh_test rule {target}\n', path='present')
         result = self.select(head, rows, tags={target: ['manual']}, fails=True)
         self.assertIn('no longer small and nonmanual: ' + target, result.stderr)
+
+    def test_grant_changes_select_the_core_and_gcp_render_tests(self):
+        grant = 'packages/envoy/natsgrant'
+        core = 'packages/envoy/infra/core'
+        gcp = 'packages/envoy/infra/gcp'
+        for package in (grant, core, gcp):
+            self.write(package + '/BUILD.bazel')
+        self.base = self.commit()
+        self.write(grant + '/daemon.go')
+        head = self.commit()
+        builds = ''.join(f'source file //{package}:BUILD.bazel\n' for package in (grant, core, gcp))
+        tests = [f'//{grant}:natsgrant_test', f'//{core}:core_test', f'//{gcp}:gcp_test',
+                 *(f'//{gcp}:gcp_test_shard_{part}' for part in (2, 3, 4))]
+        rows = builds + ''.join(f'sh_test rule {label}\n' for label in tests + [
+            f'//{core}:core_natslive_test', f'//{gcp}:gcp_test_shards_test', f'//{gcp}:gcp_natslive_test'])
+        self.comparison(rows)
+        result = self.select(head, rows)
+        self.assertEqual(sorted(tests + ['//packages/envoy:go_vet_darwin', '//packages/envoy:go_vet_linux']),
+                         result.stdout.splitlines())
+        self.assertNotIn('Changed package: //packages/envoy/infra/', result.stderr)
+        self.assertEqual('', self.select(head, f'source file //{grant}:BUILD.bazel\n', mode=('larger',)).stdout)
+        target = f'//{gcp}:gcp_test_shard_3'
+        self.results(f'source file //{gcp}:BUILD.bazel\nsh_test rule {target}\n', path='present')
+        rejected = self.select(head, rows, tags={target: ['manual']}, fails=True)
+        self.assertIn('no longer small and nonmanual: ' + target, rejected.stderr)
 
     def test_module_uses_its_own_vets_once_even_without_tests(self):
         self.write('packages/envoy/infra/sub/new')
