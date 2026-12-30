@@ -103,6 +103,7 @@ const (
 type LeaderEntry struct {
 	Kind     LeaderKind
 	Revision uint64
+	Created  time.Time
 	Value    []byte
 	Header   nats.Header
 }
@@ -138,7 +139,9 @@ func leaderReadOf(entry nats.KeyValueEntry, err error) (LeaderEntry, error) {
 // the sequence it is stored at. An entry a direct get answered carries none of the headers that
 // tell the server's put from a writer's, so it is no entry to classify here.
 func LeaderEntryOf(newest nats.KeyValueEntry) LeaderEntry {
-	return leaderEntryOf(newest.Operation(), leaderHeader(newest), newest.Revision(), newest.Value())
+	entry := leaderEntryOf(newest.Operation(), leaderHeader(newest), newest.Revision(), newest.Value())
+	entry.Created = newest.Created()
+	return entry
 }
 
 func leaderEntryOf(operation nats.KeyValueOp, header nats.Header, revision uint64, value []byte) LeaderEntry {
