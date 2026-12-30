@@ -210,6 +210,11 @@ _PARTS = {
             "git",
         ],
     ),
+    "issue_key_census_test": _part(
+        ["issue_key_census"],
+        check = _CASES_CHECK,
+        env = {"REQUIRED_CASES": "TestTheIssueKeyCensusPartsHoldEveryRow"},
+    ),
     # A change of cmd/listener runs this part and no shard.
     "listener_sends_test": _part(
         ["listener_sends"],
@@ -478,14 +483,16 @@ _PARTS = {
     ),
 }
 
-# These parts add a build, a server or a setting to a test, or hold one that the race build leaves
-# out, so the package's go_test keeps the test. A test of every other group leaves it.
+# These parts add a build, a server or a setting to a test, hold one that the race build leaves
+# out, or hold a small part's test that Full CI's larger selection must run too, so the package's
+# go_test keeps the test. A test of every other group leaves it.
 _KEPT_BY_THE_GO_TEST = [
     "alone",
     "bm25_ranker",
     "continued_walk",
     "edit_time_rig",
     "either_ranker",
+    "issue_key_census",
     "norace",
     "snapshot_grants",
     "source_guards",

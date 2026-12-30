@@ -56,15 +56,29 @@ GAZELLE_INPUTS = (
 DEMOTION_EXCEPTIONS = set()
 
 DISPATCH = 'packages/envoy/internal/dispatch'
+DISPATCH_API = DISPATCH + '/api'
+CENSUS = DISPATCH_API + '/tests/issues'
+CENSUS_INPUTS = DISPATCH_API + '/testdata/issue_key_census_inputs.txt'
 FENCE = DISPATCH + '/legion/fencemodel'
-OUTBOX = DISPATCH + '/outbox'
+GUIDE_TEST = 'bun_test_semantic_line_breaks_guides'
+DESIGN_TEST = 'check_biome_design'
+DESIGN_RULES_TEST = 'check_biome_design_test'
+FENCE_TEST = 'formal_model_dispatch_fence'
+CENSUS_TEST = 'issue_key_census_test'
+GRANT = 'packages/envoy/natsgrant'
+GRANT_RENDERS = {
+    'packages/envoy/infra/core': {'core_test'},
+    'packages/envoy/infra/gcp': {'gcp_test', 'gcp_test_shard_2', 'gcp_test_shard_3', 'gcp_test_shard_4'},
+}
+PIN = 'packages/daemon'
+PIN_TEST = 'worker_omp_pin_test'
+PIN_INPUTS = {'', 'bazel/tools'}
+RELATED_TESTS = {*(f'//scripts:{name}' for name in (GUIDE_TEST, DESIGN_TEST, DESIGN_RULES_TEST)),
+                 f'//{FENCE}:{FENCE_TEST}', f'//{CENSUS}:{CENSUS_TEST}', f'//{PIN}:{PIN_TEST}',
+                 *(f'//{package}:{name}' for package, names in GRANT_RENDERS.items() for name in names)}
 FENCE_INPUTS = {FENCE, 'tests/models', *(DISPATCH + '/' + name for name in (
     'legion', 'api', 'api/apicode', 'api/core', 'store', 'processes',
 ))}
-PUBLISH_ORDER = {
-    'formal_model_publish_order', 'formal_model_publish_order_small', 'formal_model_publish_order_release',
-    'formal_model_publish_order_handover', 'formal_model_publish_order_typecheck', 'outbox_publish_order_model_test',
-}
 
 KNOWN_FAILURES = {
     '//packages/dispatch:e2e_cross_build_previous_store',
@@ -121,12 +135,12 @@ def changed_inputs(base, head):
         boundary = PurePosixPath(path).name in ('BUILD', 'BUILD.bazel')
         build_changed |= boundary
         if path.startswith(DESIGN_ROOTS) or path in DESIGN_CONFIGS:
-            script_tests.add('check_biome_design')
+            script_tests.add(DESIGN_TEST)
             if PurePosixPath(path).name in DESIGN_CONFIGS:
-                script_tests.add('check_biome_design_test')
+                script_tests.add(DESIGN_RULES_TEST)
         if (path in ('bun.lock', 'scripts/package.json', 'scripts/check-biome-design.sh', 'MODULE.bazel') or
                 (path.startswith('scripts/biome-design/') and path.endswith('.grit'))):
-            script_tests.add('check_biome_design_test')
+            script_tests.add(DESIGN_RULES_TEST)
         for tree in ([after] if status == 'A' and not boundary else [before, after]):
             package = next((parent for parent in parents if parent in tree), None)
             if package is None or tree[package] not in ('100644', '100755'):
@@ -135,7 +149,7 @@ def changed_inputs(base, head):
                 sys.exit(f'Cannot query package {package!r} safely')
             packages.add(package)
             if is_guide(path, package):
-                script_tests.add('bun_test_semantic_line_breaks_guides')
+                script_tests.add(GUIDE_TEST)
         if module := next((parent for parent in parents if parent in VETS), None):
             modules.add(module)
         if path in ('go.mod', 'go.sum') and root_module(paths):
@@ -159,19 +173,35 @@ def owners(base, head):
     return changed_inputs(base, head)[:5]
 
 
-def related_targets(changed, definitions, script_tests):
+def census_inputs(base):
+    entry = git('ls-tree', '--full-tree', '-z', base, '--', CENSUS_INPUTS)
+    if not entry:
+        return set()
+    if entry.split()[0] not in ('100644', '100755'):
+        sys.exit(f'Expected a regular file at {CENSUS_INPUTS}')
+    lines = git('show', f'{base}:{CENSUS_INPUTS}').splitlines()
+    return {line.strip() for line in lines if line.strip() and not line.startswith('#')}
+
+
+def census_wanted(changed, census):
+    return bool(changed & census) or any(
+        name == CENSUS or name == DISPATCH_API
+        or (name.startswith(DISPATCH_API + '/') and not name.startswith(DISPATCH_API + '/tests/'))
+        for name in changed)
+
+
+def related_targets(changed, definitions, script_tests, census):
     targets = {}
     if script_tests:
         targets['scripts'] = script_tests
     if changed & FENCE_INPUTS:
-        targets[FENCE] = {'formal_model_dispatch_fence'}
-    if changed & {'', 'bazel/tools'}:
-        targets['packages/daemon'] = {'worker_omp_pin_test'}
-    if 'packages/envoy/natsgrant' in changed:
-        targets['packages/envoy/infra/core'] = {'core_test'}
-        targets['packages/envoy/infra/gcp'] = {'gcp_test', 'gcp_test_shard_2', 'gcp_test_shard_3', 'gcp_test_shard_4'}
-    if 'tests/models' in changed or any(name == OUTBOX or name.startswith(OUTBOX + '/') for name in changed):
-        targets[OUTBOX] = PUBLISH_ORDER
+        targets[FENCE] = {FENCE_TEST}
+    if changed & PIN_INPUTS:
+        targets[PIN] = {PIN_TEST}
+    if GRANT in changed:
+        targets.update(GRANT_RENDERS)
+    if census:
+        targets[CENSUS] = {CENSUS_TEST}
     for package in targets.keys() & definitions.keys():
         if definitions[package] not in ('100644', '100755'):
             sys.exit(f'No regular BUILD file for related package {package!r}')
@@ -360,8 +390,15 @@ def select(base, head, mode='required'):
     gazelle = mode == 'required' and (build_changed or gazelle_changed(base, head))
     if mode == 'required':
         changed = before | packages
-        related = related_targets(changed, new_tree, script_tests)
-        previous = base_tests(base, before, related_targets(changed, old_tree, script_tests), gazelle)
+        census = census_wanted(changed, census_inputs(base))
+        old_related = related_targets(changed, old_tree, script_tests, census)
+        gone = sorted(label for label in old_related if label[2:].partition(':')[0] not in new_tree)
+        if gone:
+            sys.exit(f'The change removes the package of {", ".join(gone)}')
+        if census and CENSUS not in new_tree:
+            sys.exit(f'No BUILD file for test package {CENSUS!r}')
+        related = related_targets(changed, new_tree, script_tests, census)
+        previous = base_tests(base, before, old_related, gazelle)
     guard = None
     if workspace_changed(base, head):
         guard = '//bazel/go:check_go_mod_tidy' if root_module(paths) else '//bazel/go:check_go_work_sum'
@@ -370,6 +407,9 @@ def select(base, head, mode='required'):
         print(f'Changed package: //{package}', file=sys.stderr)
     if mode == 'required':
         check_demotions(previous - labels, new_tree.keys())
+        unlisted = (related | (previous & RELATED_TESTS)) - labels - DEMOTION_EXCEPTIONS
+        if unlisted:
+            sys.exit(f'Bazel lists no small nonmanual test at {", ".join(sorted(unlisted))}')
         vet_native_modules(native, paths, status_pipe)
         for label in sorted(labels.intersection(KNOWN_FAILURES)):
             print(f'Omitted from required check (fails on main): {label}', file=sys.stderr)
