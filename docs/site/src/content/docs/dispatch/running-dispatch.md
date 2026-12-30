@@ -1405,6 +1405,7 @@ Every role serves `GET /healthz`, `GET /livez` and `GET /metrics`.
 Send document socket requests to processes that include `rooms`, and every other application request to processes that include `api`.
 The keyword fill and the BM25 counts fill run in `api` because they pause on the answer latency that their own process's routes record.
 The search word counts' walk does not pause, so it runs in `worker`, as the job `search word counts walk`, on a lease caller and under a lease of its own, `search-word-counts-fill`.
+The recipients' catch-up runs in `api`, once before the process serves and then on its tick, because the agents' answers view alone needs the rows it writes, and `api` serves that view, also while no `worker` of the same build runs.
 The job table in `packages/envoy/cmd/dispatch/roles.go` says which roles start each job, and configuration can still leave a job idle: a merge window job with no repository named, or a GitHub job with no App key.
 At boot, `dispatch: roles` logs the selected roles, the sizes of their configurable pools, the total `connections`, the declared `lease_callers` and the `process` ID.
 Once the registry admits the process, `dispatch: jobs` lists the jobs that started, without those its configuration leaves idle.

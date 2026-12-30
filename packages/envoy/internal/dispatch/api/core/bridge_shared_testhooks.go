@@ -1009,6 +1009,8 @@ type ReferenceQuestionsForTest = ReferenceQuestions
 
 const ReferenceTargetsMaxForTest = ReferenceTargetsMax
 
+const ReferencesSinceWaitForTest = ReferencesSinceWait
+
 var RefreshSearchTermStatsForTest = RefreshSearchTermStats
 
 const RelatedCheckAllowanceForTest = relatedCheckAllowance

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strconv"
 	"strings"
@@ -23,12 +24,35 @@ import (
 type Broker struct {
 	stream    *Stream[model.Event]
 	committed atomic.Pointer[metrics.Counter]
+	// A nil logger means slog.Default at the time of each warning.
+	logger *slog.Logger
+	// recordsRecipients has each append write its event's static recipients and mark.
+	recordsRecipients bool
 }
 
 const brokerBuffer = 64
 
+// NewBroker returns a broker whose appends write no static recipient and no mark, unless
+// RecordRecipients says so: an outbox of a build that does not know the mark can still take the
+// publisher hold during a roll, and would send a marked event by its own lookups. The outbox looks
+// up the recipients of an event with no mark.
 func NewBroker() *Broker {
 	return &Broker{stream: NewStream[model.Event]()}
+}
+
+// RecordRecipients has b's appends write each event's static recipients and its mark, which go
+// together: a row of an event with no mark would list the event for a session that the outbox's
+// lookups may not choose. Call it before b's first append. It returns b.
+func (b *Broker) RecordRecipients() *Broker {
+	b.recordsRecipients = true
+	return b
+}
+
+func (b *Broker) log() *slog.Logger {
+	if b.logger == nil {
+		return slog.Default()
+	}
+	return b.logger
 }
 
 func (b *Broker) LockOwners(ctx context.Context, tx pgx.Tx, owners ...model.Event) error {
@@ -192,6 +216,12 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 			from (select ` + store.IssueUnmetBlockersOf("$1") + ` as unmet offset 0) stood)`
 		storedUnmet = `payload->'unmet_blockers'`
 	}
+	marked := ""
+	if b.recordsRecipients {
+		marked = `marked as (
+			insert into event_recipients_written (event_id) select id from appended
+		), `
+	}
 	batch.Queue("", `
 		with appended as (
 			insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify, published_at)
@@ -199,7 +229,7 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 				case when $8::boolean then now() end)
 			returning id, seq, created_at, `+storedLogins+` as thread_logins, `+storedClosedAt+` as closed_at,
 				`+storedRankRevision+` as rank_revision, `+storedUnmet+` as unmet_blockers
-		), issue as (
+		), `+marked+`issue as (
 			update issues set last_seq = appended.seq, last_event_at = appended.created_at, last_event_at_seq = appended.seq,
 				updated_at = greatest(issues.updated_at, appended.created_at)
 			from appended where issues.key = $1
@@ -260,7 +290,10 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 			return nil
 		})
 	}
-	return nil
+	if !b.recordsRecipients {
+		return nil
+	}
+	return b.queueStaticRecipients(batch, e, payload)
 }
 
 const SessionAccessChannel = "dispatch_session_access_changed"

@@ -434,10 +434,13 @@ func TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished(t *testing.T) {
 		late := aPersonsComment(t, database)
 		lateTx, lateStart := beginOpenTransaction(t, asWriter)
 		publishIn(t, lateTx, late.ID, contracts.LegacyAgentSubject("session-late"))
-		storetest.WaitPastTheCatchUpMargin(t, database, lateStart)
-		if met := passOn(t, asReader); !met.Hidden {
-			t.Fatal("the pass over the hidden publish computed a bound; want the hidden starts to stop it")
-		}
+		testwait.Until(t, "a pass over the hidden publish to end its read past the publish's start "+lateStart.Format(time.RFC3339Nano)+" (its read's end)", func() (time.Time, bool) {
+			if met := passOn(t, asReader); !met.Hidden {
+				t.Fatal("the pass over the hidden publish computed a bound; want the hidden starts to stop it")
+			}
+			end := store.RecipientsCatchUpReadEndForTest(asReader)
+			return end, !end.Before(lateStart)
+		})
 		if err := lateTx.Commit(ctx); err != nil {
 			t.Fatalf("commit the hidden publish: %v", err)
 		}
