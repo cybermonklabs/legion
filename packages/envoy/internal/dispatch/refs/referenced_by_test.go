@@ -558,7 +558,7 @@ func firstPageCandidateKey(node model.GraphNode) string {
 
 var firstPageLinkTables = []string{"refs", "block_refs", "ask_block_refs", "comment_block_refs", "message_block_refs", "graph_tuples"}
 
-var projectedAlias = regexp.MustCompile(`^projected(_[0-9]+)?$`)
+var projectedAlias = regexp.MustCompile(`^projected(_[0-9]+)*$`)
 
 const nullNodeKey = "(node_kind IS NULL)"
 
