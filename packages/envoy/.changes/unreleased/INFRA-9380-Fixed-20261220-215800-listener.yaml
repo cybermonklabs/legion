@@ -95,4 +95,4 @@ body: |-
   listeners roll out in any order; enforcement starts when Dispatch's writer puts `synced`.
 time: 2026-12-20T21:58:00Z
 custom:
-    Issue: INFRA-9386
+    Issue: INFRA-9380

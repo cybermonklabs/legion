@@ -72,7 +72,7 @@ func awaitCreateFailure(t *testing.T, failed <-chan struct{}) {
 	testwait.Receive(t, "the relay's restart to reach its create", failed)
 }
 
-func TestARestartThatKeptAConsumersFilterForItsSizeIsLogged(t *testing.T) {
+func TestARestartThatLeavesTheSessionsPrivateFiltersOutForTheirSizeIsLogged(t *testing.T) {
 	t.Parallel()
 	const sessionID, line = "ses_long_list", "the session's filter is too large for the bus"
 	relays, logs := newUnitRelays(clocktest.New(time.Unix(0, 0)))

@@ -337,6 +337,13 @@ The three share one module, which pins their dependency versions, and one image;
   A transaction lock passes on at the commit, so a writer's versions are in flight on its room's cursor across the commit, and a decision under the document's lock waits until every recording lands or drops; each recording keeps the cursor that received it, including one transferred from a load.
   A room's batch sends its writes before it takes its room's state, since a write can wait for a lock for much longer than the commit's bound, up to the role's statement timeout, and a stopping process needs the state to close the room's sockets; the batch holds the state for its commit alone, under a bound of its own, so a dead connection cannot keep it.
 
+- A read of a document asks for the document's stored head, or for the stamp of a cached one, on a pool that no load of a whole document uses (`store.DocumentChecksPoolSize`), because a load holds its connection for as long as it folds the history, and a short read behind it would wait as long; a read inside a write's transaction asks for the head on that transaction.
+  A holder of one of its connections runs one statement or one read-only batch, waits for no lock and takes no other connection, so the pool cannot deadlock.
+  A read of an open room that stands behind the head fetches the newer stored updates on that pool, gives the connection back and only then decodes them, because the decoding is the slow part and would keep other reads' checks waiting.
+  As many such reads as the pool has connections hold rows and decode at one time, which bounds the memory they take; a read that needs the whole document gives up its place before it loads, since that load can wait for the rooms' pool.
+  The rows go onto a copy of the room, so the read leaves the room to its catch-up and sends no peer anything, and the copy is judged after it is made, because a room can take a version, refuse an edit or fail until then, and a failed room keeps its edits until its eviction.
+  A read that loads the whole document instead adds the room's edits that are not stored yet, but none of them once the room has refused an edit or failed: a refusal or a failure is marked before another reader can see the list without the edit, so the mark is read after the list.
+
 - A settlement and `backfill-block-ids` count the items a document would hold before they write into its open room, at every size, because no reader loads a document past the items that ygo decodes in one update.
   Where the write does not fit, or an edit lands after each of a few counts, they write nothing: a settlement stays owed, and the backfill names the document and exits 1.
   A settlement whose repairs then do not fit, or that edits outrun in the same way, stores the block ids that it wrote into the room, because failing the room would close the document for everyone in it.
@@ -866,7 +873,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A private project's Dispatch events and Legion records have subjects of their own, the public ones after `private.<PROJECT>.`, and the stream captures each family by name, never `private.>`.
   A filter or a follow of a public subject takes no message under `private.`: a session's consumer gets a private filter beside each public one, and the relay shows a private message only to a session that the private-project rule lets read its project.
-  Where the longer filter does not fit one request to the server, a registration is refused, and a relay's restart keeps the consumer with the filter it has.
+  Where the longer filter does not fit one request to the server, a registration is refused, and a relay's restart gives the consumer the public subjects of the follows alone.
   The subject, the envelope and the event must name one project and one item, and a frame in which they differ is not shown.
   The listener's own durable acknowledges each private message and reports nothing of it on a public subject.
   So a stopped session gets no wake for a private event: these wakes are missing until the listener reports on the private wake subject, `private.<PROJECT>.notifications.legion.wake`, which the stream and the daemon's intake already take and on which no program publishes.
