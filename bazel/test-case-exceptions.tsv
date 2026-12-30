@@ -12424,7 +12424,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/access:access_test	go	["TestAProjectWriteTakesTheOwnerLockBeforeTheRow"]	900	-
 //packages/envoy/internal/dispatch/access:access_test	go	["TestARestrictedViewerReadsNoOtherSessionWhileTheFillIsUnfinished"]	900	-
 //packages/envoy/internal/dispatch/access:access_test	go	["TestASharedSlackChannelNamesItsProjectOnlyToACallerWhoSeesIt"]	900	-
-//packages/envoy/internal/dispatch/access:access_test	go	["TestATokensTieAnnouncesItself"]	900	-
+//packages/envoy/internal/dispatch/access:access_test	go	["TestATokensTieAnnouncesItself"]	900	["//packages/envoy/internal/dispatch/access:access_test","go",["TestATokensTieAndListedReachAnnounceThemselves"]]
 //packages/envoy/internal/dispatch/access:access_test	go	["TestAccessWritesRefuseWhatTheRuleCannotHold"]	900	-
 //packages/envoy/internal/dispatch/access:access_test	go	["TestAnExpiredListenerRecordListsNoProjectsForTheContentRule"]	900	-
 //packages/envoy/internal/dispatch/access:access_test	go	["TestAnExpiredListenerRecordStillRecordsTheProjectsItReached"]	900	-
