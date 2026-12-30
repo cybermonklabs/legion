@@ -1,4 +1,5 @@
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -24,15 +25,26 @@ WRONG_HELPER = (
     "    return subprocess.run(['git', *args], check=True, stdout=subprocess.PIPE, text=True).stdout.strip()\n"
     "merge, base, head = os.environ['CI_MERGE'], os.environ['CI_MERGE_BASE'], os.environ['PR_HEAD']\n"
     "git('fetch', '-q', '--unshallow', '--filter=blob:none', 'origin', os.environ['GITHUB_SHA'], base)\n"
-    "tree = git('merge-tree', '--write-tree', base, head)\n"
+    "tree = subprocess.run(['git', 'merge-tree', '--write-tree', '--no-messages', base, head],\n"
+    "                      stdout=subprocess.PIPE, text=True).stdout.strip()\n"
     "wrong = git('commit-tree', {tree}, '-p', {first}, '-p', {second}, '-m', 'wrong merge')\n"
     "git('checkout', '-q', '--detach', wrong)\n"
     "print(wrong, base)\n"
 )
+CHANGING_HELPER = (
+    "import pathlib, subprocess, sys\n"
+    "printed = subprocess.run([sys.executable, '-I', {script!r}, 'checkout'], check=True,\n"
+    "                         stdout=subprocess.PIPE, text=True).stdout\n"
+    "pathlib.Path({path!r}).write_text('changed\\n')\n"
+    "print(printed, end='')\n"
+)
 WRONG_HELPERS = {
     "the base's tree": WRONG_HELPER.format(tree="base + '^{tree}'", first="base", second="head"),
     "swapped parents": WRONG_HELPER.format(tree="tree", first="head", second="base"),
+    "a changed tracked file": CHANGING_HELPER.format(script=str(SCRIPT), path="proposed.txt"),
+    "an added file": CHANGING_HELPER.format(script=str(SCRIPT), path="added.txt"),
 }
+CONFLICTED_HELPER = WRONG_HELPER.format(tree="tree", first="base", second="head")
 
 
 class MergeTest(unittest.TestCase):
@@ -124,30 +136,57 @@ class MergeTest(unittest.TestCase):
     def comparison_step(self, directory, helper, merge, base):
         steps = yaml.safe_load(WORKFLOW_FILE.read_text())["jobs"]["ci"]["steps"]
         step, = [step for step in steps if step.get("name") == "Find the comparison base"]
-        (directory / ".github/scripts/ci-merge.py").write_text(helper)
+        command = "python3 -I .github/scripts/ci-merge.py checkout"
+        self.assertEqual(1, step["run"].count(command))
+        script = directory.parent / f"{directory.name}.helper.py"
+        script.write_text(helper)
         temp, written = directory.parent / f"{directory.name}.temp", directory.parent / f"{directory.name}.env"
         temp.mkdir()
         env = self.event(CI_MERGE=merge, CI_MERGE_BASE=base, GITHUB_EVENT_NAME="pull_request", PR_BASE_REF="main",
                          PR_BASE=self.base, PUSH_HEAD="", RUNNER_TEMP=str(temp), GITHUB_ENV=str(written))
-        result = subprocess.run(["bash", "-c", step["run"]], cwd=directory, env=env, capture_output=True, text=True)
+        run = step["run"].replace(command, f"python3 -I {shlex.quote(str(script))} checkout")
+        result = subprocess.run(["bash", "-c", run], cwd=directory, env=env, capture_output=True, text=True)
         return result, written.read_text() if written.exists() else ""
 
     def test_the_workflow_refuses_a_merge_that_is_not_the_head_on_its_base(self):
         tip = self.advance("later.txt", "later\n")
         _, outputs, _ = self.choose(2)
-        fresh = outputs["merge"]
-        directory = self.clone(1)
-        result, written = self.comparison_step(directory, SCRIPT.read_text(), fresh, tip)
-        self.assertEqual(0, result.returncode, result.stderr)
-        self.assertIn(f"TESTED_SHA={fresh}\n", written)
-        self.assertIn(f"LEGION_BASE_SHA={tip}\n", written)
+        chosen = ((outputs["merge"], tip), (self.merge, self.base))
+        for merge, base in chosen:
+            directory = self.clone(1)
+            result, written = self.comparison_step(directory, SCRIPT.read_text(), merge, base)
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertIn(f"TESTED_SHA={merge}\n", written)
+            self.assertIn(f"LEGION_BASE_SHA={base}\n", written)
         for wrong, helper in WRONG_HELPERS.items():
-            with self.subTest(wrong=wrong):
-                directory = self.clone(1)
-                result, written = self.comparison_step(directory, helper, fresh, tip)
-                self.assertNotEqual(0, result.returncode)
-                self.assertIn("::error::The tested merge", result.stderr)
-                self.assertEqual("", written)
+            for merge, base in chosen:
+                with self.subTest(wrong=wrong, merge=merge):
+                    directory = self.clone(1)
+                    result, written = self.comparison_step(directory, helper, merge, base)
+                    self.assertNotEqual(0, result.returncode)
+                    self.assertIn("::error::The tested merge", result.stderr)
+                    self.assertEqual("", written)
+
+    def test_the_workflow_refuses_a_merge_with_a_conflict_that_writes_a_tree(self):
+        for name in ("one", "two"):
+            self.advance(f"d/{name}.txt", f"{name}\n")
+        self.git(self.origin, "checkout", "-q", "-b", "into-d")
+        self.write("d/new.txt", "new\n")
+        self.head = self.commit("adds a file to d")
+        self.git(self.origin, "checkout", "-q", "main")
+        self.merge = self.github_merge(self.git(self.origin, "rev-parse", "HEAD"))
+        for name, side in (("one", "x"), ("two", "y")):
+            self.write(f"{side}/{name}.txt", f"{name}\n")
+            (self.origin / "d" / f"{name}.txt").unlink()
+        tip = self.commit("splits d")
+        conflict = subprocess.run(["git", "merge-tree", "--write-tree", "--no-messages", tip, self.head],
+                                  cwd=self.origin, env=self.env, stdout=subprocess.PIPE, text=True)
+        self.assertEqual(1, conflict.returncode)
+        self.assertEqual(1, len(conflict.stdout.split()))
+        result, written = self.comparison_step(self.clone(1), CONFLICTED_HELPER, self.merge, tip)
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("::error::The tested merge", result.stderr)
+        self.assertEqual("", written)
 
     def test_a_job_with_another_commit_encoding_rebuilds_the_same_merge(self):
         tip = self.advance("later.txt", "later\n")
