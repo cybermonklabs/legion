@@ -59,7 +59,7 @@ func TestAnUnreadLaneMessageGivesUpItsWakeAtTheDeliveryLimit(t *testing.T) {
 	if pending, _, _ := sends.Pending(); pending != 0 {
 		t.Fatalf("unjudged notice handed off %d Legion messages", pending)
 	}
-	requireNoWake(t, newWakeReporter(t.Context(), harness.client), wakes, wakeKindAgent, target)
+	requireNoWake(t, newTestWakeReporter(t, harness.client), wakes, wakeKindAgent, target)
 	stored, err := harness.client.NextStoredMessage(testwait.Context(t), lane, run.seq)
 	if err != nil || stored.Sequence != run.seq {
 		t.Fatalf("giving up its wake removed the session's copy: %+v %v", stored, err)

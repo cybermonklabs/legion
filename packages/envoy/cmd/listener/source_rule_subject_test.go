@@ -142,7 +142,7 @@ func TestSourceRuleDurableAcknowledgesBeforeAnyStoppedAgentEffect(t *testing.T) 
 				t.Errorf("rule %t: %d daemon handoffs, want %d", on, count, want)
 			}
 			if on {
-				requireNoWake(t, newWakeReporter(t.Context(), harness.client), wakes, wakeKindAgent, target)
+				requireNoWake(t, newTestWakeReporter(t, harness.client), wakes, wakeKindAgent, target)
 				requireSourceRuleCount(t, harness, "forged_source", "dispatch", 1)
 				streamID, err := harness.client.StreamID(sourceRuleContext(t))
 				if err != nil {
@@ -168,18 +168,19 @@ func TestSourceRuleDurableCountsNoneOfTheListenersOwnReports(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = subscription.Unsubscribe() })
-	startListenerReadyReports(t.Context(), client, logger, time.Hour)
+	keeper := newTestReportKeeper(t, clock.Real())
+	startListenerReadyReports(t.Context(), newWakeReporter(keeper, client), logger, time.Hour)
 	testwait.Until(t, "the listener's ready report to be stored", func() (uint64, bool) {
 		held := storedForwards(t, client, bus.LegionWakeTopic)
 		return held, held == 1
 	})
 	for _, report := range []wakeReport{{Kind: wakeKindAgent, Session: target}, {Kind: wakeKindRole, Role: role}} {
-		wakeStore{}.publishWakeReport(t.Context(), clock.Real(), client, logger, report, freshWakeID(), wakeProject{token: project})
+		publishWakeReport(keeper, client, logger, report, freshWakeID(), wakeProject{token: project})
 	}
 	callerKeyCount(t, client, bus.LegionWakeTopic, 3)
 	callerKeyCount(t, client, contracts.LegionWakeSubject(project), 2)
 	for _, topic := range []string{contracts.LegacyAgentSubject(target), "notifications.team.source-reported"} {
-		if err := publishDeliveryException(clock.Real(), client, listenerTestEnvelope(topic, "source-exception-"+id.New()), "delivery_failed", ""); err != nil {
+		if err := publishTestException(client, listenerTestEnvelope(topic, "source-exception-"+id.New()), "delivery_failed", ""); err != nil {
 			t.Fatal(err)
 		}
 		callerKeyCount(t, client, bus.ExceptionTopicPrefix+topic, 1)
