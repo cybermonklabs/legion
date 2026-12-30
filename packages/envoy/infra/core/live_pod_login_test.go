@@ -124,7 +124,7 @@ func (h *podHub) startListener(t *testing.T) *listenertest.Listener {
 		NATSURL: h.cluster.Servers[2].URL(), MachineID: rigListener, Token: podToken, Unprovisioned: true,
 		Env: []string{bus.ServiceTokenFileEnvVar + "=" + credential, bus.AllowRemoteEnvVar + "=1", bus.ReplicasEnvVar + "=3"},
 	})
-	listener.WaitForOutput(t, `"msg":"envoy-listener ready (NATS connected)"`, `"msg":"legion agent registry opened"`)
+	listener.WaitForOutput(t, `"msg":"envoy-listener ready (NATS connected)"`, `"msg":"legion agent registry opened"`, `"msg":"listener lease acquired"`)
 	return listener
 }
 
@@ -209,7 +209,7 @@ func (h *podHub) stored(t *testing.T) map[string]string {
 		if store.Name() == "KV_"+bus.ListenerStateBucket {
 			info, err := stream.Info(rigContext(t), jetstream.WithSubjectFilter(">"))
 			require.NoError(t, err)
-			lease := "$KV." + bus.ListenerStateBucket + ".lease." + bus.ListenerDurable(rigListener)
+			lease := testnats.KVSubject(bus.ListenerStateBucket, bus.ListenerLeaseKey(rigListener))
 			require.Contains(t, info.State.Subjects, lease, "the lease that the listener renews by itself")
 			delete(info.State.Subjects, lease)
 			wholes[store.Name()] = fmt.Sprintf("%v beside the listener's own lease, ", info.State.Subjects)
