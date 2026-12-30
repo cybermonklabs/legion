@@ -1442,6 +1442,7 @@ dispatch_build_test(
             "TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneBuild",
             "TestTwoBuildsKeepThePriorityMembersEqualToTheWalk",
         ]),
+        DISPATCH_TWOBUILD_READ_BACK_RESTORE = "off",
     ),
     inner = ":dispatch_twobuild_inner",
     services = ["postgres"],

@@ -424,7 +424,7 @@ jobs:
             selected="$RUNNER_TEMP/affected-targets.txt"
             python3 -I "$GITHUB_WORKSPACE/.github/scripts/ci-required.py" "$LEGION_BASE_SHA" "$TESTED_SHA" "$LEGION_PACKAGE_TESTS" > "$selected"
             if [[ "$LEGION_PACKAGE_TESTS" == required ]]; then
-              printf '%s\n' '//packages/envoy:squawk_migrations' >> "$selected"
+              printf '%s\n' '//packages/envoy:edited_migrations' '//packages/envoy:squawk_migrations' >> "$selected"
               LC_ALL=C sort -u -o "$selected" "$selected"
             fi
             printf 'LEGION_SELECTION_COMPLETE=%s\n' "$TESTED_SHA" >> "$GITHUB_ENV"
@@ -596,6 +596,19 @@ jobs:
       BAZEL_REPOSITORY_CACHE: /tmp/legion-bazel/repository-cache
       LEGION_REPORT_SUFFIX: -${{ matrix.part }}
     steps:
+      - name: Check package job results
+        id: package-check
+        if: always() && github.job == 'ci' && env.LEGION_PACKAGE_TESTS == 'required'
+        working-directory: .
+        run: |
+          set -euo pipefail
+          expected=skipped
+          if [[ -n ${LEGION_PACKAGE_PARTS:-} ]]; then expected=success; fi
+          if [[ ${LEGION_PLAN_RESULT:-} != success || ${LEGION_PART_RESULT:-} != "$expected" ]]; then
+            echo '::error::The plan or a required test job did not finish successfully. To retry, re-run all jobs.'
+            exit 1
+          fi
+
       - name: Free disk space
         id: free-disk
         background: true
@@ -758,8 +771,15 @@ jobs:
           collect_parts=''
           if [[ ${LEGION_PACKAGE_TESTS:-} == required ]]; then
             router="$GITHUB_WORKSPACE/.github/scripts/ci-package-parts.py"
-            if [[ -n ${LEGION_PACKAGE_PART:-} ]]; then
+            if [[ $GITHUB_JOB == package-part ]]; then
+              if [[ -z ${LEGION_PACKAGE_PART:-} ]]; then
+                echo '::error::The package worker has no assigned part.'
+                exit 1
+              fi
               python3 -I "$router" take
+            elif [[ -n ${LEGION_PACKAGE_PART:-} ]]; then
+              echo '::error::Only a package worker can take one part of the required tests.'
+              exit 1
             elif [[ -n ${LEGION_PACKAGE_PARTS:-} ]]; then
               cp "$selected" "$BEP_DIR/required-targets.txt"
               if [[ $LEGION_PLAN_RESULT != success || $LEGION_PART_RESULT != success ]]; then
@@ -979,7 +999,7 @@ jobs:
           exit "$result"
 
       - name: Release report disk reserve
-        if: always()
+        if: always() && steps.package-check.outcome != 'failure'
         working-directory: .
         run: |
           rm -f -- "$RUNNER_TEMP/ci-report-disk-reserve"
@@ -1002,7 +1022,7 @@ jobs:
           bash "$GITHUB_WORKSPACE/bazel/tools/test-docker.sh" stop
 
       - name: Collect test reports
-        if: always()
+        if: always() && steps.package-check.outcome != 'failure'
         timeout-minutes: 4
         run: |
           set -euo pipefail
@@ -1104,7 +1124,7 @@ jobs:
           PY
 
       - name: Check for slow test cases
-        if: always()
+        if: always() && steps.package-check.outcome != 'failure'
         timeout-minutes: 2
         run: |
           set -euo pipefail
@@ -1123,7 +1143,7 @@ jobs:
             --exceptions bazel/slow-tests.tsv "$RUNNER_TEMP/bazel-bep/test-reports" "$RUNNER_TEMP/bazel-bep/failed-tests"
 
       - name: Check for runner out-of-memory kills
-        if: always()
+        if: always() && steps.package-check.outcome != 'failure'
         run: |
           set -euo pipefail
           [[ -s "$RUNNER_TEMP/oom-kills-before" ]] || exit 0
@@ -1136,7 +1156,7 @@ jobs:
           fi
 
       - name: Record failed targets and how Bazel ended
-        if: always()
+        if: always() && steps.package-check.outcome != 'failure'
         continue-on-error: true
         timeout-minutes: 2
         env:
@@ -1149,7 +1169,7 @@ jobs:
           fi
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
+        if: always() && steps.package-check.outcome != 'failure'
         with:
           name: bazel-bep-${{ matrix.part }}
           path: ${{ runner.temp }}/bazel-bep/

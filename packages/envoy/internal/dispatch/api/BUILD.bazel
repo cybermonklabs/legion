@@ -739,11 +739,11 @@ go_test_part(
         anchored(_TEST_MEMBERSHIP["dispatch_cli"]),
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
-    data = ["//packages/envoy-client:dispatch_cli_bundle"],
+    data = ["//packages/dispatch-client:dispatch_cli_bundle"],
     deadline = 60,
     env = dict(
         _API_ENV,
-        DISPATCH_TEST_CLI = "$(rlocationpath //packages/envoy-client:dispatch_cli_bundle)",
+        DISPATCH_TEST_CLI = "$(rlocationpath //packages/dispatch-client:dispatch_cli_bundle)",
     ),
     shared = True,
     tags = _API_PART_TAGS,
