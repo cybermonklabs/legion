@@ -2,6 +2,8 @@ kind: Fixed
 body: |-
   With a shared Codex app server, a message that a hook has shown no longer comes again while the
   record of its session is damaged: it waits until that record can be read.
+  The advice to repair or remove a damaged record file no longer shows once the file is whole again. In
+  a pod it says that a removal also loses the list of the session's earlier threads.
 time: 2026-12-31T02:00:00Z
 custom:
   Issue: INFRA-8612

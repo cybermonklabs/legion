@@ -186,6 +186,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A status line waits for the next prompt or tool call of its thread, whichever comes first (`hooks/codex-prompt-hook.ts`, `hooks/codex-tool-hook.ts`).
   The one about a damaged record file says to repair or remove it, and what a removal loses (`damaged` in `packages/envoy-client/src/host/records.ts`).
   A whole file of another session, or one with a record that only a newer release can read, gets no such advice.
+  A new line about the records takes the place of one that no hook has shown, and once the records answer that one goes away and nothing is said, so nobody reads advice about a file that was put right (`placeStatusLine` in `src/codex/codex-delivery.ts`).
   A message that waits for such a place, for Codex or for the server's own next look lets later mail pass after about ten seconds at the longest.
   `codex queue` tells nobody the client ID of the entry that it makes, so the server knows that entry by its words and the time in its ID.
   An entry whose ID tells no time counts by its words for a card alone, since a card carries marks and a person can have typed the same words.

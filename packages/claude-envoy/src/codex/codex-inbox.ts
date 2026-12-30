@@ -8,6 +8,7 @@ import {
   HandledIdentitySchema,
   sayingRepeat,
 } from "@legion/envoy-client/host/identity"
+import type { StatusLine } from "@legion/envoy-client/host/records-outage"
 import { z } from "zod"
 import type { CameBy } from "../came-by-move"
 import { readKeptFile, readKeptFileSync } from "../kept-file"
@@ -27,6 +28,7 @@ export interface CodexInboxItem {
   readonly cardIdentity?: HandledIdentity
   /** True for a status line, which only a hook takes and no sweep queues. */
   readonly status?: true
+  readonly line?: StatusLine
   readonly cameBy?: CameBy
   readonly mayBeRepeat?: true
 }

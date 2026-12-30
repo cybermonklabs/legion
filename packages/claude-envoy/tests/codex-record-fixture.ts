@@ -1028,6 +1028,19 @@ exit "$(cat "$call/exit")"
       return preload
     }
 
+    const clockThatJumps = () => {
+      const jumped = join(root, "the-clock-jumped")
+      const preload = join(root, "clock-that-jumps.ts")
+      writeFileSync(
+        preload,
+        `import { existsSync } from "node:fs"
+const now = Date.now
+Date.now = () => now() + (existsSync(${JSON.stringify(jumped)}) ? 120_000 : 0)
+`,
+      )
+      return { preload, jump: () => writeFileSync(jumped, "") }
+    }
+
     const runHook = async (
       argv: readonly string[],
       input: Readonly<Record<string, unknown>>,
@@ -1103,6 +1116,7 @@ exit "$(cat "$call/exit")"
       breakQueueReads,
       clockAhead: () => clockMovedBy(CLOCK_AHEAD_MS),
       clockBehind: () => clockMovedBy(-CLOCK_AHEAD_MS),
+      clockThatJumps,
       unload,
       root,
       home,

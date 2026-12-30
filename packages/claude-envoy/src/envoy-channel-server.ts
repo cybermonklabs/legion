@@ -59,7 +59,11 @@ import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
 import type { HandledIdentity } from "@legion/envoy-client/host/identity"
 import { createStoreHold } from "@legion/envoy-client/host/record-delivery"
 import type { Binding, HostRead, RecordView } from "@legion/envoy-client/host/records"
-import { type RecordsOutage, recordsOutage } from "@legion/envoy-client/host/records-outage"
+import {
+  type RecordsOutage,
+  recordsOutage,
+  type StatusLine,
+} from "@legion/envoy-client/host/records-outage"
 import {
   createRemovals,
   type RemovalHost,
@@ -366,6 +370,7 @@ interface ChannelNotificationOf<Block> {
   readonly blocks?: readonly Block[]
   /** True for a notice that asks nothing of the model, which starts no turn in an idle session. */
   readonly status?: true
+  readonly line?: StatusLine
   readonly carried?: string
   readonly inputUuid?: string
   readonly repeats?: string
@@ -1010,7 +1015,7 @@ export interface ChannelDeliveryPath extends ChannelDelivery {
   markWaitingPersonMessages(): ChannelWaitingMark
   notice(content: string, addressed?: string, identity?: HandledIdentity): Promise<void>
   /** Shows a notice that asks nothing of the model and wakes no idle session. */
-  status(content: string): Promise<void>
+  status(content: string, line?: StatusLine): Promise<void>
 }
 
 export interface FollowResult {
@@ -1154,6 +1159,7 @@ type HostRecordsOptions =
             readonly file: (sessionId: string) => string
             readonly isLost?: NonNullable<ClaudeRecordRuntimeOptions["isLost"]>
             readonly knowsTakes?: true
+            readonly removalLoses?: string
             readonly leaves?: (
               previous: string,
               next: string,
@@ -2212,14 +2218,12 @@ export function createChannelDelivery(input: ChannelDeliveryInput): ChannelDeliv
         else await input.notifier.notification(card)
       })
     },
-    status(content) {
+    status(content, line) {
       return queued(async () => {
         if (input.stopping?.() === true) return
-        if (input.notifier.card !== undefined) {
-          await input.notifier.card({ content, status: true })
-        } else {
-          await input.notifier.notification({ content, status: true })
-        }
+        const shown = { content, status: true, ...(line === undefined ? {} : { line }) } as const
+        if (input.notifier.card !== undefined) await input.notifier.card(shown)
+        else await input.notifier.notification(shown)
       })
     },
     inbox() {
@@ -2607,7 +2611,7 @@ function recordedDeliveryPath(context: RecordedDeliveryContext): ChannelDelivery
     inbox: () => (vars.recordDelivery ?? legacyDelivery).inbox(),
     notice: (content, addressed, identity) =>
       (vars.recordDelivery ?? legacyDelivery).notice(content, addressed, identity),
-    status: (content) => (vars.recordDelivery ?? legacyDelivery).status(content),
+    status: (content, line) => (vars.recordDelivery ?? legacyDelivery).status(content, line),
     markWaitingPersonMessages: () =>
       (vars.recordDelivery ?? legacyDelivery).markWaitingPersonMessages(),
   }
@@ -2755,8 +2759,8 @@ function installChannelSetup<Host extends object, Mod>(
       await delay(UNREAD_TRANSCRIPT_RETRY_MS)
     }
   }
-  const showStatus = (content: string): Promise<void> =>
-    vars.shuttingDown ? Promise.resolve() : delivery.status(content)
+  const showStatus = (content: string, line?: StatusLine): Promise<void> =>
+    vars.shuttingDown ? Promise.resolve() : delivery.status(content, line)
   const handoffFile = handoffFileOf({ options })
 
   const serialized = <T>(write: () => Promise<T>): Promise<T> => {
@@ -3735,12 +3739,13 @@ function installRecordRestore(
   let recordsFailure: string | undefined
   const runningTurns = new Set<ActiveDelivery>()
   const outages = new Map<string, RecordsOutage>()
-  const outageOf = (sessionId: string): RecordsOutage => {
+  const outageOf = (sessionId: string, removalLoses: string | undefined): RecordsOutage => {
     let outage = outages.get(sessionId)
     if (outage === undefined) {
       outage = recordsOutage({
-        show: (text) => {
-          showStatus(text).catch((error: unknown) => {
+        ...(removalLoses === undefined ? {} : { removalLoses }),
+        show: (text, isOver) => {
+          showStatus(text, { of: "records", isOver }).catch((error: unknown) => {
             sessionStderr(
               `envoy-channel: the session could not be told whether its records answer — ${messageFor(error)}\n`,
             )
@@ -3765,7 +3770,7 @@ function installRecordRestore(
     sessionId: string,
   ): Promise<ReplayStateFile | undefined> => {
     const binding = { sessionId, journalId: sessionId }
-    const outage = outageOf(sessionId)
+    const outage = outageOf(sessionId, "open" in config ? config.removalLoses : undefined)
     const file =
       "open" in config ? config.file(sessionId) : claudeHostRecordsFile(config.configDir, sessionId)
     const openRecords =

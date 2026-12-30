@@ -1,10 +1,11 @@
 import { expect, test } from "bun:test"
-import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { appendFileSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { basename, dirname, join } from "node:path"
 import { ROLE_TOPIC_PREFIX } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity"
 import { span } from "@legion/test-fixtures/wait"
+import { codexHostRecordsFile } from "../src/codex/codex-host-records"
 import { roleStateFile } from "../src/session-identity"
 import { blockedPaths } from "./blocked-paths"
 import {
@@ -62,6 +63,18 @@ async function showBeforeAKill(
   await run.kill()
   journal.append(...rows)
 }
+
+test("a pod's session is told that the removal of a damaged record file loses the list of its earlier threads", async () => {
+  const run = openPod()
+  const journal = run.rollout({ made: 1 })
+  await run.start(journal)
+  await run.kill()
+  appendFileSync(codexHostRecordsFile(run.state, POD_SESSION), "damaged\n")
+  const clock = run.clockThatJumps()
+  await run.start(journal, { preload: clock.preload })
+  clock.jump()
+  expect(await run.postToolUse()).toContain("earlier Codex threads")
+})
 
 test("a pod's session keeps what it handled over a restart of its thread", async () => {
   const run = openPod()
@@ -422,11 +435,15 @@ test("an older thread that is there and cannot be read holds its pod session's m
     subscribed: false,
   })
 
+  const told = await run.postToolUse()
+  expect(told.split("notice: Envoy inbound unavailable")).toHaveLength(2)
+  expect(told).toContain(first.path)
+
   disk.release()
   await run.until("the session to take mail once the older thread can be read", run.subscribed)
   await show(run, next, run.mail("evt-after", "sent while the thread could not be read"))
   expect(await run.relay(unrecorded)).toBe("done")
-  const told = await run.postToolUse()
-  expect(told.split("notice: Envoy inbound unavailable")).toHaveLength(2)
-  expect(told).toContain(first.path)
+  const after = await run.postToolUse()
+  expect(after).toContain("notice: Envoy inbound restored")
+  expect(after).not.toContain("notice: Envoy inbound unavailable")
 })

@@ -436,13 +436,26 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
     requireAnswer()
   }
 
+  const linesPut = new Map<string, { readonly directory: string; readonly name: string }>()
+  let linesPlaced: Promise<void> = Promise.resolve()
+  const placeStatusLine = async ({ line, ...item }: CodexInboxItem): Promise<void> => {
+    const earlier = line === undefined ? undefined : linesPut.get(line.of)
+    const wasUnread =
+      earlier !== undefined && (await withdrawWaiting(earlier.directory, earlier.name))
+    if (line !== undefined) linesPut.delete(line.of)
+    if (wasUnread && line?.isOver === true) return
+    const directory = options.inboxDirectory(options.sessionId())
+    const name = await putInbox(directory, { ...item, content: fitStatusLine(item.content) })
+    if (line?.isOver === false) linesPut.set(line.of, { directory, name })
+  }
+
   return {
     async deliver(item, deliveryKey) {
       requireOpen()
       if (item.status === true) {
-        const directory = options.inboxDirectory(options.sessionId())
-        await putInbox(directory, { ...item, content: fitStatusLine(item.content) })
-        return
+        const placed = linesPlaced.then(() => placeStatusLine(item))
+        linesPlaced = placed.catch(() => undefined)
+        return await placed
       }
       const placed = Promise.withResolvers<void>()
       const earlier = placing

@@ -1,6 +1,14 @@
 import { Database } from "bun:sqlite"
 import { expect, test } from "bun:test"
-import { appendFileSync, existsSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
+import {
+  appendFileSync,
+  existsSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs"
 import { join } from "node:path"
 import { MOVED_ACCEPTED_SEND_REPLY } from "@legion/contracts"
 import { renderInbound } from "@legion/envoy-client/delivery"
@@ -454,27 +462,39 @@ test("a session with a damaged record file is told what to do, and makes a remov
   await run.kill()
   const file = codexHostRecordsFile(run.state, THREAD)
   appendFileSync(file, "damaged\n")
-  const later = join(run.root, "two-minutes-later")
-  const preload = join(run.root, "clock.ts")
-  writeFileSync(
-    preload,
-    `import { existsSync } from "node:fs"
-const now = Date.now
-Date.now = () => now() + (existsSync(${JSON.stringify(later)}) ? 120_000 : 0)
-`,
-  )
+  const clock = run.clockThatJumps()
 
-  await run.start(journal, { preload })
+  await run.start(journal, { preload: clock.preload })
   expect(run.takesNoMail()).toBe(true)
-  writeFileSync(later, "")
+  clock.jump()
   const told = await run.postToolUse()
   expect(told).toContain(file)
   expect(told).toContain("Repair it, or remove it")
+  expect(told).not.toContain("earlier Codex threads")
 
   rmSync(file)
   await run.until("the session to take mail again", run.subscribed)
   expect(await run.relay(shown)).toBe("done")
   expect(run.queuedRuns()).toBe(1)
+})
+
+test("the advice about a damaged record file waits for no prompt once the file is whole again", async () => {
+  const run = open(THREAD)
+  const journal = run.rollout({ made: 1 })
+  await run.start(journal)
+  await run.kill()
+  const file = codexHostRecordsFile(run.state, THREAD)
+  const whole = readFileSync(file)
+  appendFileSync(file, "damaged\n")
+  const clock = run.clockThatJumps()
+  await run.start(journal, { preload: clock.preload })
+  clock.jump()
+  await run.until("the advice to wait for a hook", () => run.waiting() === 1)
+
+  writeFileSync(file, whole)
+  await run.until("the session to take mail again", run.subscribed)
+  expect(await run.relay(run.mail("evt-later", "the tag is cut"))).toBe("queued")
+  expect(run.waiting()).toBe(0)
 })
 
 test("a server ends with its terminal although a sync of its rollout never returns", async () => {

@@ -234,6 +234,9 @@ const NOT_STARTED_NOTE =
 const OTHER_THREAD_NOTE =
   "this codex process serves one Envoy session at a time, and another of its threads is that session now; this thread's Envoy tools work again once a person has sent a prompt in it, and the dispatch tool works now"
 
+const EARLIER_THREADS =
+  "the list of this session's earlier Codex threads, so a message that only they show can show again"
+
 const OWNER_RECHECK_MS = 5_000
 
 export const CODEX_ENVOY_USER_AGENT = `codex-envoy/${CODEX_PACKAGE_VERSION}`
@@ -266,7 +269,7 @@ export function codexCardNotifier(
   deliver: (item: CodexInboxItem, deliveryKey?: string) => Promise<void>,
 ): ChannelNotifier {
   const give = async (
-    { content, eventId, dispatchMessageId, identity, status, cameBy }: ChannelNotification,
+    { content, eventId, dispatchMessageId, identity, status, line, cameBy }: ChannelNotification,
     deliveryKey?: string,
   ): Promise<undefined> => {
     const item: CodexInboxItem = {
@@ -275,6 +278,7 @@ export function codexCardNotifier(
       ...(dispatchMessageId === undefined ? {} : { cardDispatchMessageId: dispatchMessageId }),
       ...(identity === undefined ? {} : { cardIdentity: identity }),
       ...(status === true ? { status } : {}),
+      ...(line === undefined ? {} : { line }),
       ...(cameBy === undefined ? {} : { cameBy }),
     }
     await deliver(item, deliveryKey)
@@ -1701,8 +1705,9 @@ function startCodexThreadRuntime(
       return left
     }
     const outage = recordsOutage({
-      show: (text) => {
-        codexDelivery.deliver({ content: text, status: true }).catch((error: unknown) => {
+      show: (text, isOver) => {
+        const line = { of: "places", isOver }
+        codexDelivery.deliver({ content: text, status: true, line }).catch((error: unknown) => {
           warn(`the session could not be told whether its messages wait — ${messageFor(error)}`)
         })
       },
@@ -2218,7 +2223,9 @@ function startCodexThreadRuntime(
           file: (sessionId) => codexHostRecordsFile(stateDirectory, sessionId),
           isLost: (identity, signal) => takes.isLost(runningSession(), identity, signal),
           knowsTakes: true,
-          ...(podSession === undefined ? { leaves: sessionsBefore.note } : {}),
+          ...(podSession === undefined
+            ? { leaves: sessionsBefore.note }
+            : { removalLoses: EARLIER_THREADS }),
         },
         router: (_state, reply, _taken, _tell, records) => {
           recordRuntime = records

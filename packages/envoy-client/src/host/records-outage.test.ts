@@ -1,11 +1,14 @@
 import { afterEach, expect, jest, test } from "bun:test";
 import { turn } from "@legion/test-fixtures/fake-clock";
 import { createStoreHold } from "./record-delivery";
+import type { Unavailable } from "./records";
 import { recordsOutage } from "./records-outage";
 
 const PLACE = "/state/records.jsonl";
 const DOWN = { kind: "unavailable", reason: "the disk is full" } as const;
 const UP = { kind: "found" } as const;
+const DAMAGED = { ...DOWN, damaged: true } as const;
+const LOST = { ...DOWN, lost: true } as const;
 const MINUTE = 60_000;
 const UNAVAILABLE = expect.stringContaining("Envoy inbound unavailable");
 const RESTORED = expect.stringContaining("Envoy inbound restored");
@@ -26,9 +29,9 @@ function tellerOnClock() {
   return {
     outage,
     told,
-    refusedAt(ms: number, askedAt?: number): number {
+    refusedAt(ms: number, askedAt?: number, answer: Unavailable = DOWN): number {
       clock = ms;
-      outage.refused(DOWN, PLACE, askedAt);
+      outage.refused(answer, PLACE, askedAt);
       return told.length;
     },
     openRefusedAt(ms: number): number {
@@ -48,6 +51,17 @@ function tellerOnClock() {
   };
 }
 
+test("what to do about an outage is told again once it changes, and not while it stays the same", () => {
+  const teller = tellerOnClock();
+  teller.messageAt(0);
+  teller.refusedAt(0);
+  expect(teller.refusedAt(MINUTE + 1, undefined, DAMAGED)).toBe(1);
+  expect(teller.refusedAt(2 * MINUTE, undefined, DAMAGED)).toBe(1);
+  expect(teller.refusedAt(3 * MINUTE, undefined, LOST)).toBe(2);
+  expect(teller.refusedAt(4 * MINUTE)).toBe(2);
+  expect(teller.refusedAt(5 * MINUTE, undefined, LOST)).toBe(2);
+});
+
 test.each([
   ["of a damaged file says to repair or remove it, and what a removal loses", true],
   ["of another refusal names no file to remove", false],
@@ -57,15 +71,17 @@ test.each([
   const outage = recordsOutage({
     show: (text) => told.push(text),
     stopping: () => false,
+    removalLoses: "the list of threads",
     now: () => clock,
   });
-  const answer = isDamaged ? ({ ...DOWN, damaged: true } as const) : DOWN;
+  const answer = isDamaged ? DAMAGED : DOWN;
   outage.openRefused(answer, PLACE);
   clock = MINUTE + 1;
   outage.openRefused(answer, PLACE);
   expect(told).toEqual([expect.stringContaining(PLACE)]);
   expect(told[0]?.includes("Repair it, or remove it")).toBe(isDamaged);
   expect(told[0]?.includes("A removal loses")).toBe(isDamaged);
+  expect(told[0]?.includes("It also loses the list of threads.")).toBe(isDamaged);
 });
 
 test("an outage is told once a message has waited more than a minute in it, and never without one", () => {

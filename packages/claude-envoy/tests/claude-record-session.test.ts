@@ -779,6 +779,7 @@ async function removeRecords(file: string): Promise<() => Promise<void>> {
   }
 }
 
+const DOWN_LINE = { status: true, line: { of: "records", isOver: false } } as const
 const outageLines = (shown: readonly ChannelNotification[]): readonly ChannelNotification[] =>
   shown.filter(({ content }) => content.includes("Envoy inbound unavailable"))
 
@@ -875,7 +876,7 @@ test.each([
       const toldAt = Date.now()
       expect(toldAt - sentAt).toBeGreaterThan(60_000)
       await turnsUntil("ten more minutes", () => Date.now() - toldAt > TEN_MINUTES_MS, step)
-      expect(pod.shown).toEqual([{ content: expect.stringContaining(reason), status: true }])
+      expect(pod.shown).toEqual([{ ...DOWN_LINE, content: expect.stringContaining(reason) }])
       expect(contents(pod.shown)[0]).toContain(recordsFile)
       expect(contents(pod.shown)[0]?.includes("restart")).toBe(isRestartNamed)
       expect(nats.repliesOn("_INBOX.wait")).toContain("progress")
@@ -933,7 +934,7 @@ test("a start whose record file is damaged says so after a minute, and takes its
     expect(toldAt - startedAt).toBeGreaterThan(60_000)
     await turnsUntil("ten more minutes", () => Date.now() - toldAt > TEN_MINUTES_MS, step)
     expect(pod.shown).toEqual([
-      { content: expect.stringContaining("Invalid complete host record JSON"), status: true },
+      { ...DOWN_LINE, content: expect.stringContaining("Invalid complete host record JSON") },
     ])
     expect(contents(pod.shown)[0]).toContain(recordsFile)
     expect(registrations()).toEqual([])
@@ -985,7 +986,7 @@ test("a start whose store never answers says so after a minute, and takes its ma
     expect(toldAt - startedAt).toBeGreaterThan(60_000)
     await turnsUntil("ten more minutes", () => Date.now() - toldAt > TEN_MINUTES_MS, OUTAGE_STEP)
     expect(pod.shown).toEqual([
-      { content: expect.stringContaining("the store has not answered for"), status: true },
+      { ...DOWN_LINE, content: expect.stringContaining("the store has not answered for") },
     ])
     expect(contents(pod.shown)[0]).toContain(claudeHostRecordsFile(pod.configDir, FIRST))
 
