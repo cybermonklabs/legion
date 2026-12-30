@@ -1,6 +1,7 @@
 import { normalizeSubscriptionTopic } from "@legion/contracts";
 import type { ConsumerDeliverySnapshot } from "../consumer-delivery";
 import type { LedgerState } from "../delivery-ledger";
+import { expandSubscriptionTopics } from "../transport";
 import type { FollowLists, FollowPayload, HostRecordPayloads, RecordView } from "./records";
 
 const UNBOUND_STREAM = "legacy-unbound";
@@ -36,6 +37,15 @@ function changed(sets: FollowSets | undefined, change: FollowPayload): FollowSet
   return next;
 }
 
+export function withoutRemoved(
+  state: LedgerState | undefined,
+  topics: readonly string[]
+): LedgerState | undefined {
+  if (state === undefined) return undefined;
+  const removed = new Set(expandSubscriptionTopics(topics));
+  return { ...state, topics: state.topics.filter((topic) => !removed.has(topic)) };
+}
+
 export function savedFollows({ records }: Pick<RecordView, "records">): SavedFollows {
   let sets: FollowSets | undefined;
   let position: ConsumerDeliverySnapshot | undefined;
@@ -49,6 +59,11 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
           follows: { ...change.since },
           ended: change.ended && { ...change.ended },
         };
+      }
+    }
+    if (record?.kind === "removal" && record.payload.state === "taken-out") {
+      for (const topic of expandSubscriptionTopics(record.payload.topics)) {
+        sets?.topics.delete(topic);
       }
     }
     if (record?.kind !== "relay-position") continue;
