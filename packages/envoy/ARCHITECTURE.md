@@ -259,6 +259,11 @@ The three share one module, which pins their dependency versions, and one image;
   The reads guard one other state alone that breaks one of these rules: a comment with no issue and no document, which a later build writes.
   Such a comment resolves to no node, block, block text or short id (`ItemKind.andOwned`).
   A change that breaks one first gives each read of `internal/dispatch/refs` a rule for the state it adds.
+  A block of a document has no `project` row and no `visibility` row of its own in `graph_tuples` where its document's node held the same value when the block was first written.
+  The document's rows then give the value, and the block's row of `graph_nodes` always holds both.
+  This rests on two of these rules: a document never changes its project, and it cannot be reserved for its author.
+  A change that breaks one of the two first writes the rows of that document's blocks.
+  `census --store` compares both columns of each such block with the block's own newest row or, where it has none, its document's (`block_visibility_project`).
 
 - Keep an index through the release that stops reading it, since a process of the build before may still serve beside it and read it.
   Retire it in a later release only after the deployment proves every build that needs it has stopped (`internal/dispatch/store/README.md`, "Retired indexes"); the retirement worker does not check process builds.
