@@ -114,6 +114,11 @@ export async function withFontlessPage(
   try {
     const alice = await asUser(fontless, "alice", { baseURL: launch.baseURL, viewport: size });
     const page = await alice.newPage();
+    await page.addInitScript(() => {
+      const systemFontsOnly = new CSSStyleSheet();
+      systemFontsOnly.replaceSync("*, ::before, ::after { font-family: sans-serif !important }");
+      document.adoptedStyleSheets.push(systemFontsOnly);
+    });
     await expectNoText(page);
     await use(page);
   } finally {
