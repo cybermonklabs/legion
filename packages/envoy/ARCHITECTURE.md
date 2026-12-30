@@ -111,7 +111,7 @@ The three share one module, which pins their dependency versions, and one image;
   The job table (`cmd/dispatch/roles.go`) is where each job's roles are decided, and the pool table (`internal/dispatch/store/role_pools.go`) is where each pool's are.
   A process reserves only its roles' lease callers and opens only their pools, and it refuses to start when its reservations differ from what its roles declare or a pool size is below its floor.
   The BM25 counts fill runs in `api`, where the latency it pauses on is measured.
-  The keyword fill runs in `api` too, and pauses on the load of the whole database.
+  The keyword fill runs in `api` too, and pauses on the load of the whole database: how many other clients are in a transaction, without the sessions that write no row (`store.WritingClientBackend`).
 
 - Each module's dependency fields, server state and test fixtures live in files its component note claims, so changes of different modules edit different files.
   The shared assembly (`NewDeps`, `register` and `buildTestServer`) calls each module's part at its place in one sequence, which fixes the order of initialization and log lines.
@@ -381,6 +381,9 @@ The three share one module, which pins their dependency versions, and one image;
   Every other concurrent build keeps the migration runner's serial rule, and `pgmigrate` refuses sized settings on a build that is not HNSW.
   An issue, ask or message graph is partial on its kind, so every other concurrent build in the database waits for its build before it turns valid.
   So graph builds and `store.BuildSearchIndexes` keep out of each other: each graph build's connection holds `store.MeaningGraphBuildsKey` until its backend ends, a graph pass starts nothing while `store.SearchIndexLockKey` is held, and the search index build starts nothing while `store.MeaningGraphBuildsKey` is held.
+  A graph build can keep a transaction open for hours, so the reads that wait for the open transactions of all clients, or count them, pass over a session with its name and that key (`store.WritingClientBackend`).
+  Those reads are the keyword table's reach, the recipients' catch-up, the keyword fill's load signal and the activation of search upkeep.
+  So send nothing on a graph build's connection that writes a row.
 
 
 - The search coverage report in the worker's log (`embedqueue.RunReport`) holds sums over all projects and names no item and no project, because the log has more readers than the report.
