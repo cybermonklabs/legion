@@ -515,7 +515,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
 
   function resetTurn(): void {
     discardedTurnId = lastTurnId
-    if (turn?.running === true) turn = { reset: true, running: false }
+    if (turn !== undefined) turn = { reset: true, running: false }
     publishTurn()
   }
 

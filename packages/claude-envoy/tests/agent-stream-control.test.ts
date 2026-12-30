@@ -2936,6 +2936,33 @@ test("a turn that a session change resets is not said to be idle", async () => {
   }
 })
 
+test.each([true, false])(
+  "a session that another one replaces after its turn ended (stream follows the session: %p) does not make the new one idle",
+  async (followsSessionId) => {
+    const live = running(undefined, SESSION, { followsSessionId })
+    const states = (session: string) =>
+      live
+        .frames(session)
+        .filter(isAgentStreamTurnFrame)
+        .map(({ idle, running }) => ({ idle, running }))
+    try {
+      await live.control(SESSION, watchRequest)
+      live.mod.push({ kind: "turn-start", turnId: TURN })
+      live.mod.push({ kind: "turn-complete", stopReason: "answer", turnId: TURN })
+      await settle()
+      expect(states(SESSION).at(-1)).toEqual({ idle: true, running: false })
+      live.mod.moveSession(CLEARED)
+      await settle()
+      const replacement = followsSessionId ? CLEARED : SESSION
+      await live.control(replacement, watchRequest)
+      await settle()
+      expect(states(replacement).at(-1)).toEqual({ idle: undefined, running: false })
+    } finally {
+      live.runner.stop()
+    }
+  },
+)
+
 test("the tmux stream clears a lost mod's turn and waits for verified state on reconnect", async () => {
   const stop = stopController(async () => ({ outcome: "nothing" }), "tmux")
   const live = running(undefined, SESSION, { turnStop: stop.controller })
