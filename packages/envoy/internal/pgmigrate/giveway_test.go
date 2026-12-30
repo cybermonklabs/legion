@@ -708,7 +708,7 @@ func TestARunRetriesADeadlockWithASessionThatGivesWay(t *testing.T) {
 			err = testwait.Receive(t, "the run's drop to return", done)
 			requireRetriedAfterDeadlock(t, err, attempts)
 			if got := indexState(t, ctx, admin, "t_s"); !got.Valid {
-				t.Fatalf("t_s = %+v, want it valid", got)
+				t.Fatalf("t_s after the retried drop of t_other = %+v, want it still valid", got)
 			}
 			if got := indexState(t, ctx, admin, "t_other"); got != (relation{}) {
 				t.Fatalf("t_other = %+v, want it dropped", got)

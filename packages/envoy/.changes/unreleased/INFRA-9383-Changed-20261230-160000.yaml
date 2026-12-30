@@ -8,6 +8,10 @@ body: |-
   stands, each new document reads all of `check_states`, a small table whose build is short.
   `events_pull_request_finalized` is the second: until it stands, the first write of a large
   repository's default branch reads all of the repository's pull request events.
+  A `bm25` build over stored rows whose session fails after the statement logs that its table needs a
+  repack, as a build that ends well does.
+  A migration run that recorded an index build and then cannot free its key logs an ERROR line and
+  goes on, in place of ending as failed.
 time: 2026-12-30T16:00:00Z
 custom:
   Issue: INFRA-9383

@@ -58,7 +58,7 @@ func buildOwedSet(t *testing.T, store *Store) map[IndexName]SQLState {
 	}
 }
 
-// c-index-reads, the store test. An empty database migrated through the embedded set starts from
+// An empty database migrated through the embedded set starts from
 // the set's baseline, and its step records every marked build that the baseline does not cover as
 // owed, with no exception: each migration applies with those indexes not built, so no later
 // migration relies on one. The owed set is exactly the owable indexes whose versions the newest
@@ -132,8 +132,8 @@ func TestTheEmbeddedSetAppliesWithItsMarkedBuildsOwed(t *testing.T) {
 	})
 }
 
-// c-index-reads' negative controls: each adds to the embedded set a marked build of ib_held_k on a
-// table of rows, which the store test holds back, and then one more migration. Held back, a later
+// Each case adds to the embedded set a marked build of ib_held_k on a
+// table of rows, which the test above holds back, and then one more migration. Held back, a later
 // alter index … set of ib_held_k fails to apply (SQLSTATE 42P01), and so does a foreign key on its
 // key where the build is unique (42830); after a drop of the column the build names, the job's
 // build fails (42703); and a write whose on conflict targets the unique ib_held_k, not built, fails
@@ -223,7 +223,7 @@ func TestOneShippedIndexBuildIsNeverOwed(t *testing.T) {
 	}
 	if want := []string{"20261229000827_pull_request_heads_one_row.up.sql"}; !slices.Equal(never, want) {
 		t.Errorf("the step builds %v at any size of their tables, so the release waits for each; want %v alone: "+
-			"a later migration joins neededByTheirRelease only with a person's approval of that migration", never, want)
+			"no later migration gets this exception, so ship the code that needs its index one release later; one more name changes a rule that a person approved and needs a person's approval first", never, want)
 	}
 }
 

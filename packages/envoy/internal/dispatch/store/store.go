@@ -696,9 +696,13 @@ func unlockSessionKey(conn *pgxpool.Conn, key int64, name string) {
 		slog.Info("dispatch: "+name+"'s connection was closed before the unlock; its session ended the key",
 			"key", key, "error", err)
 	default:
-		slog.Error("dispatch: "+name+" was not released; its connection leaves the pool",
-			"key", key, "error", err)
+		logUnreleasedKey(name, key, err)
 	}
+}
+
+func logUnreleasedKey(name string, key int64, err error) {
+	slog.Error("dispatch: "+name+" was not released; its connection leaves the pool",
+		"key", key, "error", err)
 }
 
 func closeAndDrop(ctx context.Context, pooled *pgxpool.Conn, bound time.Duration) {
@@ -881,8 +885,11 @@ func (s *Store) applyNonTransactionalMigration(ctx context.Context, locking pgmi
 		return false, err
 	}
 	defer func() {
-		if keyErr := s.freeKeyThenClose(ctx, pooled, migrationLockKey, migrationKeyName); keyErr != nil {
+		keyErr := s.freeKeyThenClose(ctx, pooled, migrationLockKey, migrationKeyName)
+		if err != nil {
 			err = errors.Join(err, keyErr)
+		} else if keyErr != nil {
+			logUnreleasedKey(migrationKeyName, migrationLockKey, keyErr)
 		}
 	}()
 	if err := locking.PinSession(ctx, conn); err != nil {
