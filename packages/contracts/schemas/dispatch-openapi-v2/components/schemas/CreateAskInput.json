@@ -71,6 +71,12 @@
       ]
     },
     "urgency": {
+      "enum": [
+        "low",
+        "med",
+        "high",
+        "blocking"
+      ],
       "type": "string"
     }
   },

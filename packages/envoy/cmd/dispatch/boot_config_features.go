@@ -83,14 +83,18 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	mergeWindowReposValid := err == nil
 	boot.MergeWindowWorkerURL, err = mergeWindowWorkerURL(env, boot.MergeWindowRepos)
 	problems.invalid("DISPATCH_MERGE_WINDOW_WORKER_URL", err)
-	// A refused repository list withholds membership checks, not the settings' own syntax,
-	// values or uniqueness rules.
 	if mergeWindowReposValid {
 		boot.MergeWindowQueueCaps, err = mergeWindowQueueCaps(env, boot.MergeWindowRepos)
 	} else {
 		err = mergeWindowQueueCapsWithoutRepos(env)
 	}
 	problems.invalid("DISPATCH_MERGE_WINDOW_QUEUE_CAPS", err)
+	if mergeWindowReposValid {
+		boot.MergeWindowRunningHolderLimits, err = mergeWindowRunningHolderLimits(env, boot.MergeWindowRepos)
+	} else {
+		err = mergeWindowRunningHolderLimitsWithoutRepos(env)
+	}
+	problems.invalid("DISPATCH_MERGE_WINDOW_RUNNING_HOLDER_LIMITS", err)
 	if mergeWindowReposValid {
 		boot.MergeBotModes, err = mergeBotModes(env, boot.MergeWindowRepos)
 	} else {
@@ -127,6 +131,9 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		err = mergeWindowApprovalCheckWithoutRepos(env)
 	}
 	problems.group("invalid", err, "DISPATCH_MERGE_WINDOW_APPROVAL_CHECK", "DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID")
+	if !mergeWindowReposValid && boot.NATSDisabled && !problems.stop() {
+		collectMergeWindowMembership(env, nil, problems)
+	}
 	if value, set := env.lookup("DISPATCH_CLOSE_PULL_REQUESTS"); set {
 		if value != "on" {
 			problems.invalid("DISPATCH_CLOSE_PULL_REQUESTS", errors.New(`DISPATCH_CLOSE_PULL_REQUESTS must be unset or set to "on"`))

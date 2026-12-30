@@ -644,6 +644,33 @@ describe("renderInbound dispatch events", () => {
     });
   });
 
+  test.each([
+    ["a side question that comes late asks for no answer", targetedDispatchPayload, true, []],
+    [
+      "a side question that comes in time asks for one",
+      targetedDispatchPayload,
+      false,
+      ["expects_reply", "reply_with"],
+    ],
+    [
+      "a comment that comes late asks for one",
+      targetedCommentFrame(),
+      true,
+      ["expects_reply", "reply_with"],
+    ],
+  ])("the card of %s", (_, payload, late, asks) => {
+    const { content } = renderInbound(
+      JSON.stringify(envelope({ source: "dispatch", payload, expects_reply: "required" })),
+      reader,
+      undefined,
+      undefined,
+      { late }
+    );
+    const { envoy } = decode(content) as { envoy: Record<string, unknown> };
+
+    expect(["expects_reply", "reply_with"].filter((field) => field in envoy)).toEqual(asks);
+  });
+
   test("decodes a targeted comment with its target and its comment reply hint", () => {
     const rendered = renderInbound(
       JSON.stringify(

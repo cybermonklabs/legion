@@ -76,6 +76,7 @@ go_test(
         "pointer_rules_test.go",
         "project_check_plan_test.go",
         "project_test.go",
+        "repeat_key_test.go",
         "requirement_check_in_plan_test.go",
         "restating_write_test.go",
         "sibling_rank_test.go",
@@ -89,7 +90,13 @@ go_test(
         anchored(_READS_REST_ON),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/graphstore/graphstore_test.tsv",
-    data = ["//packages/envoy/internal/dispatch/store:files_migrations_any"],  # keep
+    data = [
+        "testdata/sent_by_62_8_0/arms.sql",
+        "testdata/sent_by_62_8_0/frame.sql",
+        "testdata/sent_by_62_8_0/node.sql",
+        "testdata/sent_by_62_8_0/values.sql",
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",
+    ],  # keep
     embed = [":graphstore"],
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres_dispatch"],

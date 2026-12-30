@@ -675,6 +675,7 @@ exports_files(
     ],
     visibility = [
         "//packages/envoy/cmd/listener:__pkg__",
+        "//packages/envoy/internal/dispatch/envoy:__pkg__",
     ],
 )
 

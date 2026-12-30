@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -1193,11 +1194,18 @@ func TestContendedLegacyCheckWakeDoesNotBlockAnotherIssue(t *testing.T) {
 	}
 }
 
+// TestResumeRestoresAHeldWakeConsumedWhileParkedBeforeSettlement parks a verifying root and moves it
+// back to todo through the native issue worker, as production applies each move. The controller's
+// park records the root's own stop, its own todo and a person's backlog keep that stop, and the
+// person's todo after it clears the stop in the same transaction that resumes the park (R36: a
+// stopped root resumes only on a person's todo).
+// A park that records no stop is the shape the release before wrote, which resumes on any move back
+// into the workflow.
 func TestResumeRestoresAHeldWakeConsumedWhileParkedBeforeSettlement(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	pool, records, issue := isolatedOutboxPool(t), record.NewStore(), checkRoot()
-	issue.Phase, issue.Status, issue.DispatchStatus, issue.LastDispatchSeq = phase.Verifying, "backlog", "backlog", 1
+	issue.Phase, issue.Status, issue.DispatchStatus, issue.LastDispatchSeq = phase.Verifying, "in_progress", "in_progress", 1
 	putOutboxIssue(t, pool, records, issue)
 	const project = "legion"
 	openTree(t, pool, project, issue.Tree)
@@ -1208,9 +1216,28 @@ func TestResumeRestoresAHeldWakeConsumedWhileParkedBeforeSettlement(t *testing.T
 	clock := func() time.Time { return now }
 	engine := workflow.New(records, workflow.Config{Project: issue.Project, Steps: config.DesignGateRootIssues.Steps(),
 		Clock: clock}, quietLogger(), workflowtest.Core)
+	board := &nativeStopBoard{events: make(map[int64]json.RawMessage)}
+	queue := nativeStopQueue(t, pool, records, board, engine)
+	move := func(seq int64, actor dispatch.Actor, status, statusRole string) {
+		t.Helper()
+		fields := map[string]any{"title": issue.Title, "rank": issue.Rank, "labels": []string{}}
+		if statusRole != "" {
+			fields["status_role"] = statusRole
+		}
+		board.events[1000+seq] = nativeStatusMove(issue.Key, seq, actor, status, fields)
+		snapshot := dispatch.WorkflowSnapshot{Issue: issue.Key, Project: issue.Project, Open: true, Status: status, Revision: seq}
+		if _, err := queue.applyLifecycle(ctx, snapshot, nativeLifecycleHint(issue.Key, seq)); err != nil {
+			t.Fatalf("the issue worker's apply of %s's move to %s at %d: %v", issue.Key, status, seq, err)
+		}
+	}
+	controller := dispatch.Actor{Kind: "session", ID: "ses-controller"}
+	move(2, controller, "backlog", string(claim.RoleController))
+	if got := readIssue(t, pool, issue.Key); got == nil || !record.VerificationParked(*got) || got.StoppedBy != issue.Key {
+		t.Fatalf("premise: the controller's park reads %+v, want its verification parked and stopped by itself", got)
+	}
 	sup, _ := newOutboxSupervisor(t, project, t.TempDir())
 	runner := &outbox{pool: pool, project: project, dispatchProject: issue.Project, records: records, handlers: []intake.Handler{engine}, supervisor: sup,
-		log: quietLogger(), now: clock, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint,
+		trees: outboxTreeStore(t, pool), log: quietLogger(), now: clock, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint,
 		runs: func(lane record.OutboxLane) bool { return lane == record.LaneLifecycle }}
 	row := leaseCheckWake(t, pool, records, issue.Key, now, record.CheckWakeDue{
 		Look: check.Looks, OpenedAt: check.OpenedAt, RecheckHold: true, Reason: "start hold recheck",
@@ -1230,24 +1257,21 @@ func TestResumeRestoresAHeldWakeConsumedWhileParkedBeforeSettlement(t *testing.T
 	if got := readCheckOpenedAt(t, pool, records, check); got.LookOpen || got.Looks != check.Looks {
 		t.Fatalf("the parked delivery unexpectedly started a look: %+v", got)
 	}
-	result, err := intake.ApplyFact(ctx, pool, "test", "controller-todo", intake.DispatchIssue{
-		Key: issue.Key, Seq: 2, Type: "issue.updated", Title: issue.Title, Status: "todo", Rank: issue.Rank,
-		DaemonActor: true, Requester: claim.RoleController, StatusMoveSeq: 2,
-	}, engine)
-	if err != nil || result.Refusal != nil {
-		t.Fatalf("controller's todo: %+v, %v", result, err)
+	held := func(after string, seq int64, shown string) {
+		t.Helper()
+		got := readIssue(t, pool, issue.Key)
+		if got.DispatchStatus != shown || got.LastDispatchSeq != seq || got.Status != "backlog" || got.StoppedBy != issue.Key {
+			t.Fatalf("after %s %s shows %s at %d and reads status %s, stopped by %q; want %s at %d taken from its event, and the root held at backlog, stopped by itself",
+				after, issue.Key, got.DispatchStatus, got.LastDispatchSeq, got.Status, got.StoppedBy, shown, seq)
+		}
 	}
+	move(3, controller, "todo", string(claim.RoleController))
+	held("the controller's todo", 3, "todo")
+	person := dispatch.Actor{Kind: "user", ID: "operator@example.org"}
+	move(4, person, "backlog", "")
+	held("the person's backlog", 4, "backlog")
+	move(5, person, "todo", "")
 	var status string
-	if err := pool.QueryRow(ctx, "select status from issues where key = $1", issue.Key).Scan(&status); err != nil || status != "backlog" {
-		t.Fatalf("status after the controller's todo = %s, %v, want backlog", status, err)
-	}
-	result, err = intake.ApplyFact(ctx, pool, "test", "person-resumes", intake.DispatchIssue{
-		Key: issue.Key, Seq: 3, Type: "issue.updated", Title: issue.Title, Status: "todo", Rank: issue.Rank,
-		PersonActor: "operator@example.org", StatusChanged: true, StatusMoveSeq: 3,
-	}, engine)
-	if err != nil || result.Refusal != nil {
-		t.Fatalf("person resumes verification: %+v, %v", result, err)
-	}
 	runner.settle(ctx, row, nil)
 	if err := pool.QueryRow(ctx, "select status from issues where key = $1", issue.Key).Scan(&status); err != nil || status != "in_progress" {
 		t.Fatalf("resumed issue status = %s, %v", status, err)

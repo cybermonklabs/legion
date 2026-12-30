@@ -197,6 +197,11 @@
       "type": "string"
     },
     "state": {
+      "enum": [
+        "open",
+        "answered",
+        "resolved"
+      ],
       "type": "string"
     },
     "under": {
@@ -204,6 +209,12 @@
       "type": "string"
     },
     "urgency": {
+      "enum": [
+        "low",
+        "med",
+        "high",
+        "blocking"
+      ],
       "type": "string"
     },
     "waiting_on": {

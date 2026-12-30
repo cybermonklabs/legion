@@ -136,6 +136,15 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   Each build is made once per test process and shared by every test that asks for the same one, in a directory `cmdtest.Main` makes and removes, so a package that builds a command runs its tests through it: `func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }`, or `cmdtest.Run` around another harness's `Main`.
   Under Bazel a target hands its tests the commands it declares through `ENVOY_TEST_BINARIES`: one `{command, binaries}` object or an array of them, each command once.
   A configured manifest refuses a command or flags it does not name, and an `Env` or overlay, and never runs the host go, so the target stays in the sandbox and Bazel can reuse its result.
+  The build gets the environment without `DISPATCH_*`, `CMD_DISPATCH_*` and `ENVOY_*`, so of those only `ENVOY_TEST_GO_OVERLAY` makes a second build, and with `PWD` set to the build's directory.
+  A build by another go command than before is a second build too.
+  A caller that starts a process for each test can build the commands once and name them in `ENVOY_TEST_SHARED_BINARIES`, a list of `{name, dir, target, flags, env, unread, path}` with absolute paths.
+  `env` is the whole environment of the caller's build as an object, and `unread` lists the variables whose value may differ because no build depends on it, such as `TMPDIR`.
+  The caller runs `go build -buildvcs=false -o <path> <flags> <target>` in `dir`, with `PWD` set to `dir` and with the `PATH` that its tests will have: `go test` puts `$GOROOT/bin` first, and only the go of the first directory counts as the same.
+  A build that differs from the entry in anything else runs go.
+  An entry without `flags` or `env` fails every build that reads the list, and a build named twice or a path that is no file fails that build.
+  Nothing compares such a program with its sources, or with the files that the environment points to, such as the toolchain and the file of `go env -w`.
+  So the caller builds it anew before each run, and changes none of those while the tests run.
   A `go build` that produces no binary, such as a compile check of a generated module, is not a build of this kind, but it still runs go through `testgo.Output`.
 
 - A Bun or Node test or test helper that starts go takes `goOutput`, `goOutputSync` or `goSpawnSync` from `@legion/test-fixtures/go-command`: go's standard error reaches the test's output as go writes it, stdout stays separate, and a failure names the command and carries both streams.

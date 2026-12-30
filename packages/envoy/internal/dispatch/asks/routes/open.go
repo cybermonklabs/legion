@@ -18,9 +18,6 @@ import (
 
 const MaxOptions = 8
 
-// Urgencies are the urgencies of an ask.
-var Urgencies = []string{"low", "med", "high", "blocking"}
-
 // Owner is the issue or the document that a route opens an ask on, or lists the asks of.
 type Owner struct {
 	asking.Owner
@@ -37,7 +34,7 @@ type CreateAskInput struct {
 	Kind       string             `json:"kind"`
 	Options    []model.AskOption  `json:"options"`
 	Multiple   *bool              `json:"multiple"`
-	Urgency    string             `json:"urgency"`
+	Urgency    string             `json:"urgency" closedset:"urgency"`
 	Anchor     *model.AnchorInput `json:"anchor"`
 	AskedOf    *string            `json:"asked_of" description:"A signed-in person's email; it stays selected even if the issue's assignee changes. When absent the issue assignee or project default receives the ask."`
 	Under      *string            `json:"under" description:"The dispatch:// address of the node of the issue's conversation tree the ask is written under: the issue itself, which writes it at the top of the tree, or an ask, a comment, a message, a requirement or a check of the issue, a rejected requirement or check included."`
@@ -211,7 +208,7 @@ func askUrgency(value string) (string, error) {
 	switch urgency := strings.TrimSpace(value); {
 	case urgency == "":
 		return "med", nil
-	case slices.Contains(Urgencies, urgency):
+	case slices.Contains(pmdoc.AskUrgencyChoices, urgency):
 		return urgency, nil
 	}
 	return "", apicode.Refuse(apicode.InvalidAsk, "ask urgency must be low, med, high, or blocking")
