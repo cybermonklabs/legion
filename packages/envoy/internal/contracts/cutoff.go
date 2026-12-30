@@ -15,12 +15,15 @@ const (
 	CutoffRest  CutoffGroup = "rest"
 )
 
-const cutoffWord = "cutoff."
+const (
+	cutoffWord       = "cutoff."
+	keptCutoffPrefix = keptPrefix + cutoffWord
+)
 
 // KeptCutoffSubject is the subject of a cutoff in the notification stream: a message by which the stream
 // refuses the late writes of a group that has moved.
 func KeptCutoffSubject(group CutoffGroup, number uint64) string {
-	return fmt.Sprintf("%s%s%s-%d", keptPrefix, cutoffWord, group, number)
+	return fmt.Sprintf("%s%s-%d", keptCutoffPrefix, group, number)
 }
 
 // RoleMailboxCutoffSubject is the subject of one message of a cutoff in a stream of role mail. Such a
