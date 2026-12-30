@@ -1201,6 +1201,17 @@ case $verb in
           echo 'loadgen copy: copy-id is not a complete copy in public.loadtest_copy_progress (a foreign or unfinished copy)' >&2
           exit 1
         fi
+        if [ -n "${FAKE_SCRUB_PROJECTS:-}" ]; then
+          if [[ $c != *'-private-projects "$2"'* ]] ||
+            [ "$(tr ',' '\n' <<<"${cmd[-1]}" | sort -u)" != "$(tr ',' '\n' <<<"$FAKE_SCRUB_PROJECTS" | sort -u)" ]; then
+            echo 'loadgen copy: copy was scrubbed with other -private-projects; restore the dump afresh' >&2
+            exit 1
+          fi
+        fi
+        if [ "${FAKE_SCRUB_RULES_CHANGED:-}" = 1 ]; then
+          echo 'loadgen copy: copy was scrubbed with other privacy rules; restore the dump afresh' >&2
+          exit 1
+        fi
         exit 0
         ;;
       # The wait before a replay's window (replay_tree_fill_wait): loadgen tree-fill reads whether the
@@ -2648,7 +2659,8 @@ unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER
   FAKE_CI_LANE FAKE_CI_LANE_VIEW FAKE_CI_LANE_OWNERS FAKE_CI_LANE_FAIL FAKE_CI_LANE_SERVE_READS FAKE_CI_LANE_BACKFILL_RUNS \
   FAKE_CI_BACKFILL_RC FAKE_CI_LANE_EMPTY_BY_WINDOW FAKE_CI_LANE_MODE_BY_WINDOW FAKE_CI_LANE_GUARD FAKE_FIXTUREBUCKETS_FAIL \
   FAKE_HEALTHZ_COMMIT FAKE_HEALTHZ_OUTBOX FAKE_CI_REPAIRS LOADTEST_CLUSTER_COMMIT FAKE_DRIVE_PARTIAL FAKE_SETTINGS FAKE_SETTINGS_OMIT \
-  FAKE_NO_PROBE_PROJECTS FAKE_PRIVATE_PROJECT FAKE_RANK_DEPLOYMENT FAKE_RANK_CLONE_FAILS FAKE_RANK_LOCK_LOST FAKE_RANK_LOG_LOST FAKE_LOG_PARAMETERS_KEPT FAKE_PG_LOG_SHORT FAKE_PG_SESSIONS FAKE_EXEC_RAW
+  FAKE_NO_PROBE_PROJECTS FAKE_PRIVATE_PROJECT FAKE_RANK_DEPLOYMENT FAKE_RANK_CLONE_FAILS FAKE_RANK_LOCK_LOST FAKE_RANK_LOG_LOST FAKE_LOG_PARAMETERS_KEPT FAKE_PG_LOG_SHORT FAKE_PG_SESSIONS FAKE_EXEC_RAW \
+  FAKE_SCRUB_PROJECTS FAKE_SCRUB_RULES_CHANGED
 unset OMP_SESSION_ID DISPATCH_SESSION_ID PI_SESSION_ID
 export DISPATCH_URL=http://dispatch.invalid DISPATCH_TOKEN_FILE=$fake/token
 export LOADTEST_REPLAY_ISSUE=INFRA-639
@@ -6528,11 +6540,11 @@ reuse_up() {
 part_reuse() {
 
 reuse_up "$tmp/root-reuse"
-run_cluster start --namespace "$ns" --reuse-copy "$reuse_file"
+run_cluster start --namespace "$ns" --reuse-copy "$reuse_file" --private-projects ACME,BETA
 ((RC == 0)) || fail "start --reuse-copy exited $RC: $(cat "$tmp/out")"
 grep -q 'copy -check-target -target cloudsql' "$fake/guard-runs" || fail "start --reuse-copy ran no target guard: $(cat "$fake/guard-runs" 2>/dev/null)"
 # shellcheck disable=SC2016 # The recorded command retains its positional parameter literally.
-grep -qE -- '-copy-id "\$1".* sh copy-20261201T040000Z-m10$' "$fake/reuse-checks" || fail "start --reuse-copy did not check the file's copy-id for completeness: $(cat "$fake/reuse-checks" 2>/dev/null)"
+grep -qE -- '-private-projects "\$2" -copy-id "\$1" sh copy-20261201T040000Z-m10 ACME,BETA$' "$fake/reuse-checks" || fail "start --reuse-copy did not check the file's copy-id and the call's private projects: $(cat "$fake/reuse-checks" 2>/dev/null)"
 grep -qE 'scale deployment dispatch --replicas 1' "$fake/kubectl.log" || fail "start --reuse-copy did not scale the copy's Dispatch to 1"
 guard_at=$(grep -n 'copy -check-target' "$fake/kubectl.log" | head -n1 | cut -d: -f1)
 check_at=$(grep -n 'copy -check-complete' "$fake/kubectl.log" | head -n1 | cut -d: -f1)
@@ -6569,12 +6581,12 @@ reuse_up "$tmp/root-reuse-foreign"
 local malformed=$tmp/reuse-copy-malformed.json invalid
 for invalid in '""' '7' 'null' '[]'; do
   jq --argjson id "$invalid" '.copy_id = $id' "$reuse_file" >"$malformed"
-  run_cluster start --namespace "$ns" --reuse-copy "$malformed"
+  run_cluster start --namespace "$ns" --reuse-copy "$malformed" --private-projects ACME,BETA
   ((RC != 0)) || fail "start --reuse-copy accepted a copy record without a nonempty string ID"
   { [ ! -s "$fake/reuse-checks" ] && [ ! -s "$fake/guard-runs" ] && ! grep -qE 'scale deployment dispatch --replicas [1-9]' "$fake/kubectl.log"; } ||
     fail "start --reuse-copy ran a check or scaled Dispatch for a malformed copy ID"
 done
-FAKE_REUSE=foreign run_cluster start --namespace "$ns" --reuse-copy "$reuse_file"
+FAKE_REUSE=foreign run_cluster start --namespace "$ns" --reuse-copy "$reuse_file" --private-projects ACME,BETA
 ((RC == 1)) || fail "start --reuse-copy of a foreign copy exited $RC, not 1: $(cat "$tmp/out")"
 [ -s "$fake/reuse-checks" ] || fail "start --reuse-copy ran no completeness check"
 ! grep -qE 'scale deployment dispatch --replicas [1-9]' "$fake/kubectl.log" ||
@@ -7028,13 +7040,13 @@ local reuse5=$tmp/tenfold-reuse-copy-m5.json phase_args=(--background-multiple 1
 jq '. + {multiple: 5}' "$reuse_file" >"$reuse5"
 for bad in "$reuse_file|tenfold: --reuse-copy '$reuse_file' records no multiple, which --background-multiple is held to" \
   "$reuse5|tenfold: --background-multiple 10 is above the copy's multiple 5 (--reuse-copy '$reuse5')"; do
-  run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}" "${embed_args[@]}" "${fake_args[@]}" --reuse-copy "${bad%%|*}" "${phase_args[@]}" \
+  run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}" "${embed_args[@]}" "${fake_args[@]}" --reuse-copy "${bad%%|*}" --private-projects ACME,BETA "${phase_args[@]}" \
     --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m --name tfr
   { ((RC != 0)) && grep -qF -- "${bad#*|}" "$tmp/out"; } || fail "tenfold --reuse-copy took a phase it cannot hold to the copy's multiple: $(tail -n 3 "$tmp/out")"
   no_create || fail "tenfold created something before refusing a phase above the reused copy's multiple"
 done
 export FAKE_LOADGEN_FAIL=replay-plan
-run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}" "${embed_args[@]}" "${fake_args[@]}" --reuse-copy "$reuse_file" \
+run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}" "${embed_args[@]}" "${fake_args[@]}" --reuse-copy "$reuse_file" --private-projects ACME,BETA \
   --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m --name tfr --schedule "$replay_schedule_file"
 unset FAKE_LOADGEN_FAIL
 { ((RC != 0)) && grep -qF "tenfold: loadgen replay-plan -source mix refused --schedule '$replay_schedule_file' with the copy's record $reuse_file; nothing was started: fake loadgen: replay-plan failed" "$tmp/out"; } ||
@@ -7043,13 +7055,13 @@ grep -qxF -- "replay-plan -source mix -schedule $replay_schedule_file -schedule-
   fail "tenfold --reuse-copy did not give loadgen replay-plan the reused copy's record: $(grep '^replay-plan' "$fake/loadgen.log")"
 { no_create && [ ! -f "$fake/lock.json" ]; } || fail "tenfold --reuse-copy created something or took the lock before loadgen replay-plan refused its schedule"
 run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}" "${embed_args[@]}" "${fake_args[@]}" \
-  --reuse-copy "$reuse_file" \
+  --reuse-copy "$reuse_file" --private-projects ACME,BETA \
   --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m --probe both --name tfr
 ((RC == 0)) || fail "tenfold --reuse-copy exited $RC: $(cat "$tmp/out")"
 [ -n "$(doc_of Deployment dispatch)" ] || fail "tenfold --reuse-copy's up applied no Dispatch Deployment"
 [ -s "$fake/reuse-checks" ] || fail "tenfold --reuse-copy ran no completeness check"
 # shellcheck disable=SC2016 # The recorded command retains its positional parameter literally.
-grep -qE -- '-copy-id "\$1".* sh copy-20261201T040000Z-m10$' "$fake/reuse-checks" || fail "tenfold --reuse-copy did not check the file's copy-id: $(cat "$fake/reuse-checks")"
+grep -qE -- '-private-projects "\$2" -copy-id "\$1" sh copy-20261201T040000Z-m10 ACME,BETA$' "$fake/reuse-checks" || fail "tenfold --reuse-copy did not check the file's copy-id and the call's private projects: $(cat "$fake/reuse-checks")"
 ! grep -q '^copy-multiply ' "$fake/runner-starts" || fail "tenfold --reuse-copy ran a copy multiply; it must reuse the finished copy"
 ! grep -q '^copy-rank-copy ' "$fake/runner-starts" || fail "tenfold --reuse-copy ran a copy ranking; it must reuse the finished copy"
 grep -q '^replay-mix-tfr ' "$fake/runner-starts" || fail "tenfold --reuse-copy did not run replay-mix"
@@ -8712,7 +8724,7 @@ for job in migrate-dispatch-rank migrate-dispatch; do
 done
 jq -e '.copy.migrate_jobs["migrate-dispatch"].task_run_starts_fill == {state: "skipped"}' "$run_dir/state.json" >/dev/null ||
   fail "a Job whose log holds no line of task-run-starts-fill does not record the pass skipped: $(jq -c '.copy.migrate_jobs' "$run_dir/state.json")"
-run_cluster start --namespace "$ns" --reuse-copy "$reuse_file" --migrate-deadline 3600
+run_cluster start --namespace "$ns" --reuse-copy "$reuse_file" --private-projects ACME,BETA --migrate-deadline 3600
 ((RC == 0)) || fail "start --reuse-copy --migrate-deadline 3600 exited $RC: $(cat "$tmp/out")"
 grep -qxF '  activeDeadlineSeconds: 3600' <<<"$(doc_of Job migrate-dispatch "$fake/jobs.yaml")" ||
   fail "start --migrate-deadline 3600 did not reach the migrate Job: $(doc_of Job migrate-dispatch "$fake/jobs.yaml" | grep activeDeadlineSeconds)"

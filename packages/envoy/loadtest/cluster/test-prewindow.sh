@@ -488,7 +488,7 @@ ids+=("snapshot:20261225 \$(touch $injected)" "snapshot:20261225 ; touch $inject
 for copy_id in "${ids[@]}"; do
   jq -n --arg id "$copy_id" '{schema: 1, copy_id: $id, finished_at: "2026-12-01T05:00:00Z"}' >"$reuse_file"
   rm -f -- "$fake/reuse-copy-id-args" "$fake/guard-runs"
-  CLUSTER_TEST_COPY_CHECKER=$checker run_cluster_override "$fault" start --namespace "$ns" --reuse-copy "$reuse_file"
+  CLUSTER_TEST_COPY_CHECKER=$checker run_cluster_override "$fault" start --namespace "$ns" --reuse-copy "$reuse_file" --private-projects none
   ((RC == 0)) || fail "start --reuse-copy refused an opaque copy ID: exit $RC: $(cat "$tmp/out")"
   grep -q 'copy -check-target -target cloudsql' "$fake/guard-runs" ||
     fail "start --reuse-copy ran no target guard for the opaque copy ID"
