@@ -1,0 +1,5 @@
+kind: Added
+body: Run `envoy-broker policy gate github-apps` with `BROKER_POLICY_GATE_PERSONS` and `BROKER_POLICY_GATE_OWNERS` to compare the current GitHub access rules with Cedar. The gate generates the requests and App operations that it compares, and models whether each side would release the GitHub App names in live grants. It replays no actual request and does not choose Apps. It reports approval moves on shared credentials and refuses a missing or invalid owner table entry without changing live decisions.
+time: 2026-12-22T00:03:47Z
+custom:
+  Issue: pr11868

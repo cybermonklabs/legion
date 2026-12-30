@@ -1,0 +1,21 @@
+# policy-row-fingerprint-not-carried: a converted profile is fingerprinted from its
+# own inputs rather than with the fingerprint the profiles file served it with, which the
+# conversion recorded beside the hash of the inputs it wrote the row from. Where the two
+# differ, the policy gate then reports a live grant of the profile as lost, though the conversion
+# changed nothing (policygate's endsHeldName). Applied with patch -p1 from a copy.
+# must fail: TestConvertedProfileKeepsItsRecordedFingerprint
+
+--- a/packages/envoy/internal/cipher/policy/profileset.go
++++ b/packages/envoy/internal/cipher/policy/profileset.go
+@@ -1009,9 +1009,8 @@
+ 	if err != nil {
+ 		return "", err
+ 	}
+-	if row.ConvertedDigest != "" && row.ConvertedContent != "" && row.ConvertedContent == content {
+-		return row.ConvertedDigest, nil
+-	}
++	// MUTANT: the fingerprint the conversion recorded is never reachable.
++	_ = content
+ 	return digestOf(profile, served), nil
+ }
+ 

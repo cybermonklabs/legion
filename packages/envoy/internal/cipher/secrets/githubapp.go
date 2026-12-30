@@ -32,6 +32,12 @@ type GitHubApp struct {
 	KMS            *KMS
 	KMSKeyVersions map[string]string
 	Log            *slog.Logger
+	// ObserveInstallationRequest is told what became of each request for an installation token. A
+	// request that got no answer leaves nothing for a cleanup to report. With Retry set, it is told
+	// of the last attempt alone.
+	ObserveInstallationRequest func(installationID int64, outcome InstallationRequest)
+	// ObserveInstallationCleanup lets a gate account for tokens that Mint never returns.
+	ObserveInstallationCleanup func(installationID int64, err error)
 }
 
 type githubInstallation struct {
@@ -231,7 +237,15 @@ const revokedUnreleasedMessage = "broker: GitHub did not revoke a token a releas
 func (m GitHubApp) revokeInstallationToken(ctx context.Context, mint *mintRetry, token string, installationID int64) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), revokeTimeout)
 	defer cancel()
-	return m.revokeToken(ctx, mint, token, installationID)
+	err := m.revokeToken(ctx, mint, token, installationID)
+	if m.ObserveInstallationCleanup != nil {
+		m.ObserveInstallationCleanup(installationID, err)
+	}
+	return err
+}
+
+func (m GitHubApp) RevokeInstallationToken(ctx context.Context, kind string, installationID int64, token string) error {
+	return m.revokeInstallationToken(ctx, m.Retry.startOnce(kind), token, installationID)
 }
 
 func (m GitHubApp) revokeToken(ctx context.Context, mint *mintRetry, token string, installationID int64) error {
@@ -301,6 +315,9 @@ func skipJSONValue(decoder *json.Decoder) error {
 
 func (m GitHubApp) giveBackUnusable(ctx context.Context, mint *mintRetry, appID string, installationID int64, token string, why error) {
 	if token == "" {
+		if m.ObserveInstallationCleanup != nil {
+			m.ObserveInstallationCleanup(installationID, why)
+		}
 		m.logger().Warn(unrevokableMessage, "app", appID, "installation", installationID, "error", why)
 		return
 	}
@@ -791,6 +808,40 @@ func (m GitHubApp) installations(ctx context.Context, mint *mintRetry, appID, jw
 	}
 }
 
+// InstallationRequest is what is known of the token that one request asked GitHub for.
+type InstallationRequest int
+
+const (
+	// InstallationRefused: GitHub made no token. It refused, or the request never reached it.
+	InstallationRefused InstallationRequest = iota
+	// InstallationIssued: GitHub answered that it made one, whether or not the answer could be used.
+	InstallationIssued
+	// InstallationUncertain: the request went out and no answer says whether GitHub made one.
+	InstallationUncertain
+)
+
+func installationRequest(err error) InstallationRequest {
+	if err == nil {
+		return InstallationIssued
+	}
+	code := answeredStatus(err)
+	var status *mintStatusError
+	var transport *mintTransportError
+	switch {
+	case errors.As(err, &status):
+		code = status.code
+	case errors.As(err, &transport) && !transport.sent:
+		return InstallationRefused
+	}
+	switch {
+	case code == http.StatusCreated:
+		return InstallationIssued
+	case code >= http.StatusBadRequest && code < http.StatusInternalServerError && code != http.StatusRequestTimeout:
+		return InstallationRefused
+	}
+	return InstallationUncertain
+}
+
 func (m GitHubApp) installationToken(ctx context.Context, mint *mintRetry, jwt, appID string, installationID int64, body []byte, check bool) (githubInstallationToken, error) {
 	const what = "mint GitHub App installation token"
 	request, err := githubRequest(ctx, http.MethodPost, m.base()+"/app/installations/"+strconv.FormatInt(installationID, 10)+"/access_tokens", jwt, body)
@@ -799,6 +850,9 @@ func (m GitHubApp) installationToken(ctx context.Context, mint *mintRetry, jwt, 
 	}
 	payload, err := m.gitHubCall(mint, request, what, githubrate.AppKey(appID), http.StatusCreated, accessTokensResponseLimit, !check,
 		m.giveBackHook(ctx, mint, appID, installationID))
+	if m.ObserveInstallationRequest != nil {
+		m.ObserveInstallationRequest(installationID, installationRequest(err))
+	}
 	if err != nil {
 		return githubInstallationToken{}, err
 	}

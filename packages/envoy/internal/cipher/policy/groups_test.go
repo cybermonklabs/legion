@@ -2,6 +2,7 @@ package policy_test
 
 import (
 	"context"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -169,7 +170,7 @@ func TestEvaluateAdmitsAGroupMember(t *testing.T) {
 	} {
 		got := evaluate(c.secret, c.r)
 		got.Source = ""
-		if got != c.want {
+		if !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s: Evaluate(%s) = %+v, want %+v", c.name, c.secret, got, c.want)
 		}
 	}

@@ -1,0 +1,21 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "github-permissions-fetch_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/sjawhar/envoy/cmd/github-permissions-fetch",
+    visibility = ["//visibility:private"],
+)
+
+go_binary(
+    name = "github-permissions-fetch",
+    embed = [":github-permissions-fetch_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "github-permissions-fetch_test",
+    size = "small",  # keep
+    srcs = ["main_test.go"],
+    embed = [":github-permissions-fetch_lib"],
+)

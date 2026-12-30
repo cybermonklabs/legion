@@ -1,0 +1,5 @@
+kind: Added
+body: Print the full report of `envoy-broker policy gate github-apps` as numbered lines with `--numbered`, and read it back from a saved log with `--read-log`, which refuses a log that lost part of it. The gate's receipt also counts the installation tokens it asked for, the ones whose answer was lost, and the repository samples it asked for and read.
+time: 2026-12-28T07:40:18Z
+custom:
+  Issue: pr11868

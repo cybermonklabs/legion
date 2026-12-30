@@ -2264,6 +2264,12 @@ is read at each policy load and changes the profile's digest, so each release of
 the field before the secret was tagged is refused `403 GRANT_NOT_LIVE` instead. Neither release
 hands anything over.
 
+Two more requests are refused `400 GITHUB_APP_FIELD_REMOVED`. One names a secret tagged
+`project-channels`: a caller that names a private project may use it only behind the airlock, and
+the field hands its token over outside. The other names a secret whose `superseded-by` tag gave its
+name to a profile of another secret: the field narrows a stored `github-app` secret, and that name
+no longer means one.
+
 **Who it is answered for.** `BROKER_GITHUB_APP_FIELD_REQUESTERS` names them: registered services
 and people, separated by commas or spaces, such as
 `BROKER_GITHUB_APP_FIELD_REQUESTERS=example-service,ada@example.com`. A person asking for their
@@ -2438,25 +2444,39 @@ It exits 0 after printing the counts, 2 for a usage error or a database setting 
 
 ### Running a subcommand
 
-The broker takes the subcommands `end-sessions`, `versions` ([A migration recorded under
-another file](#a-migration-recorded-under-another-file)), `revoke-dispatch-signins` (step 3 of
-rolling `BROKER_DISPATCH_SIGNIN` back, above), `old-sessions`, which counts the sessions the broker
-knew before it kept what each session's tokens were issued for, by kind of principal and by service
-account, and names none, `issuer-keys` ([Rotating the token-signing
-key](#rotating-the-token-signing-key)), `profiles check`, which reads the
-file `BROKER_PROFILES_FILE` names and needs no setting, `approvals count`, which reads a file of
-log entries, `policy-config`, which reads a settings file and no setting
-([Ordering a profiles change](#ordering-a-profiles-change)), `policy-head`, which prints the
-committed policy head's identity ([The committed policy head](#the-committed-policy-head)), and
-`policy-addresses`, which lists or retires the addresses the revision fence waits at ([The
-revision fence](#the-revision-fence)); the removed `airlock-check` is refused naming `profiles
-check`, anything else is refused with a usage line, and `envoy-broker` with no argument serves.
-The first five, `policy-head` and `policy-addresses` read the broker's database, sign in to it as
-the server does, and bind no listener. `end-sessions` and `versions` read the broker's settings,
-so either runs in any one-off process of the image that has what the serving broker has, all
-three items below. `revoke-dispatch-signins`, `old-sessions`, `issuer-keys`, `policy-head` and
-`policy-addresses` read no broker setting but `BROKER_DATABASE_URL` (`config.LoadDatabase`), so each
-needs the first item alone, signing in by RDS IAM token or by password as that item says:
+The broker takes these subcommands:
+
+- `end-sessions` ends sessions for one person.
+
+- `versions` lists migrations ([A migration recorded under another file](#a-migration-recorded-under-another-file)).
+
+- `revoke-dispatch-signins` revokes Dispatch sign-ins (step 3 of rolling `BROKER_DISPATCH_SIGNIN` back, above).
+
+- `old-sessions` counts the sessions the broker knew before it recorded what each session's tokens were issued for ([Counting old agent sessions](#counting-old-agent-sessions)).
+
+- `issuer-keys` stages, activates, or lists token-signing keys ([Rotating the token-signing key](#rotating-the-token-signing-key)).
+
+- `profiles check` reads the file `BROKER_PROFILES_FILE` names.
+
+- `approvals count` reads a file of log entries.
+
+- `policy-config` reads a settings file ([Ordering a profiles change](#ordering-a-profiles-change)).
+
+- `policy-head` prints the committed policy head's identity ([The committed policy head](#the-committed-policy-head)).
+
+- `judge-dispatch-check` checks the broker's Dispatch reader.
+
+- `policy-addresses` lists or retires recorded broker addresses ([The revision fence](#the-revision-fence)).
+
+- `policy gate github-apps` compares old and converted GitHub App access rules ([The policy gates](#the-policy-gates)).
+
+The broker refuses the removed `airlock-check` command and names `profiles check` instead.
+It prints usage if it does not recognize the command.
+With no arguments, `envoy-broker` starts the server.
+`end-sessions`, `versions`, `revoke-dispatch-signins`, `old-sessions`, `issuer-keys`, `policy-head`, and `policy-addresses` sign in to the database as the server does, but do not bind a listener.
+The policy gate does the same, except with `--owners-only` or `--read-log`, which do not use the database.
+`end-sessions` and `versions` need all three items below.
+`revoke-dispatch-signins`, `old-sessions`, `issuer-keys`, `policy-head`, and `policy-addresses` need only `BROKER_DATABASE_URL`, with the database credentials described in the first item:
 
 - a route to the broker's database, such as any proxy the broker's pods reach it through, and the
   serving broker's `BROKER_DATABASE_URL`, with whatever else it signs in to the database with:
@@ -2464,24 +2484,27 @@ needs the first item alone, signing in by RDS IAM token or by password as that i
   AWS SDK's default credential chain; where it signs in by password and the URL holds none, the
   password from `PGPASSWORD` or a passfile. `versions` needs the same for
   `BROKER_NATS_LOGIN_DATABASE_URL`, where the serving broker has it;
+
 - `BROKER_PUBLIC_URL` and the secret store's settings, as the serving broker has them
   (`BROKER_SECRETS_STORE`, `BROKER_SECRETS_PREFIX` and that store's key setting), which every
-  process of the image that reads the broker's settings requires;
-- `BROKER_SIGNIN=off`, in place of the serving broker's sign-in: no subcommand signs anyone
-  in. `BROKER_SIGNIN=off` refuses to start beside any sign-in or judge setting, so leave unset the
-  four of the sign-in client, `BROKER_SIGNIN_SESSION_SECONDS` and `BROKER_SIGNIN_DEVICE_AUDIENCE`,
-  and the model settings (`BROKER_JUDGE_MODEL_URL`, `BROKER_JUDGE_MODEL`,
-  `BROKER_JUDGE_MODEL_PROTOCOL`, `BROKER_JUDGE_MODEL_AUDIENCE` and `BROKER_JUDGE_MODEL_ACCOUNT`),
-  since a broker that signs no one in runs no judge. The Dispatch reader can still serve the assignee lookup.
+  process of the image that loads the broker's full settings requires;
+
+- `BROKER_SIGNIN=off`, in place of the serving broker's sign-in.
+  No subcommand signs anyone in.
+  With `BROKER_SIGNIN=off`, leave the four sign-in client settings, `BROKER_SIGNIN_SESSION_SECONDS`, `BROKER_SIGNIN_DEVICE_AUDIENCE`, and `BROKER_SIGNIN_WORKSPACE_DOMAINS` unset.
+  Also leave the model settings unset: `BROKER_JUDGE_MODEL_URL`, `BROKER_JUDGE_MODEL`, `BROKER_JUDGE_MODEL_PROTOCOL`, `BROKER_JUDGE_MODEL_AUDIENCE`, and `BROKER_JUDGE_MODEL_ACCOUNT`.
+  The Dispatch reader can still serve the assignee lookup.
 
 Take those from wherever your deployment keeps them, and run the subcommand wherever it lets you
 run a one-off process of the image: an exec into a broker pod,
 `kubectl -n <namespace> exec <broker pod> -- envoy-broker end-sessions ada@example.com`, or a
-one-off pod, job or container of the image with those settings in its environment. `end-sessions`
-writes through that login, and `revoke-dispatch-signins` and `issuer-keys` through the broker
-itself; `versions` and `policy-head` write nothing. Run `end-sessions`, `revoke-dispatch-signins`
-and `issuer-keys` with the image that serves now, `versions` with the image you mean to roll out,
-and `policy-head` with a released image, never a build of a branch.
+one-off pod, job or container of the image with those settings in its environment.
+`end-sessions` writes through that login, and `revoke-dispatch-signins` and `issuer-keys` write through the broker itself.
+`policy-addresses --retire <address>` deletes the recorded address from the broker database.
+`versions`, `policy-head`, and the policy gate write nothing to the broker database or store.
+Run `end-sessions`, `revoke-dispatch-signins`, and `issuer-keys` with the image that serves now.
+Run `versions` with the image you mean to roll out.
+Run `policy-head` with a released image, not a branch build.
 
 ### A broker that signs nobody in
 
@@ -3500,6 +3523,183 @@ equal), `reference` (the identity from the file, byte for byte) and `head` (the 
 identity); exits 2 and 3 print an error and no such line. A consumer decides by the exit status,
 or by `result` and `differs`, and defines no digest or canonicalizer of its own. Run it, as
 `policy-config`, from the released image the broker ships, never from a build of a branch.
+
+### The policy gates
+
+Before converting GitHub App credentials to Cedar, run the gate from the released broker image with the settings and read access of the broker that serves those credentials.
+It does not change the database or the secret store, apply migrations, or start a listener.
+It uses that broker's store, database, group and project readers, but not its NATS or sign-in files.
+For a profile with no repository list, unless its `value` is `app`, it samples repositories with a metadata-only GitHub installation token and asks GitHub to revoke the token after the read.
+It samples up to two repositories per installation and reports the reason if it cannot read the sample.
+The gate generates the cases that it compares: GitHub requests on a grant's profile, App operations on a caller's binding, and by-name credential decisions.
+It also models whether each side would release the GitHub App names in live grants.
+It replays no actual request.
+It does not choose among Apps.
+
+```sh
+BROKER_POLICY_GATE_PERSONS=group:people@example.com \
+  BROKER_POLICY_GATE_OWNERS=/path/to/owners.json \
+  envoy-broker policy gate github-apps --controls --report gate.json
+```
+
+`BROKER_POLICY_GATE_PERSONS` is required.
+Use `group:<email>` to read the members of a group that covers the people in the deployment.
+The gate uses the broker's existing group member reader and does not list directory users.
+Use `records` only without a directory account; the gate then compares the people named by settings, policy and records, plus outsiders.
+`--controls` injects faults into copies of the deployment's conversion and checks that each fault changes a compared answer.
+It also checks that removing an owner or replacing one with `shared` refuses conversion and names the affected credential in `owner_controls`.
+If a deployment has no case that can expose a fault, the gate adds a case to the copied inputs before it converts them.
+
+An evaluation prints one canonical JSON summary line.
+In Kubernetes, the gate also writes a receipt to `/dev/termination-log`, and fails if it cannot.
+The receipt is one JSON line of twelve numbers, so it fits the pod's termination message whatever the deployment holds: `exit_code`, `differences`, `unknowns`, `controls`, `controls_caught`, `attempted`, `minted`, `uncertain`, `revoked`, `failed_revocations`, `samples` and `samples_read`.
+`attempted` counts the installation tokens the gate asked GitHub for, `minted` the ones GitHub said it granted, and `uncertain` the ones for which the request went out and no answer says.
+An uncertain token can exist at GitHub until it expires, at most an hour later; the gate cannot revoke it.
+`samples` counts the repository samples the comparison asked for, and `samples_read` the ones it read.
+`differences` and `unknowns` are 1 when there are any, and 0 when there are none.
+The summary and the full report name what the other numbers count, and the full report names each difference and each unknown input.
+Run the gate in its own pod or Job, not with `kubectl exec` in a serving broker pod, because it writes that container's termination log.
+Local runs can proceed without a writable termination log.
+With `--report`, the gate writes the full report before it prints the summary.
+The report path must not refer to the termination log.
+Without `--report`, the full report follows the summary on standard output.
+To keep the full report of a pod whose files are lost, use `--numbered` in place of `--report`.
+The full report then follows the summary as numbered lines, compressed and each under 15,000 bytes, since containerd splits a log line at 16 KiB.
+Save the log of that one run to a file and read the report back:
+
+```sh
+envoy-broker policy gate github-apps --read-log gate.log > gate.json
+```
+
+`--read-log` passes over other lines and over a time before a line, and accepts the numbered lines in any order and more than once.
+It exits 3 and prints no report if the log has no undamaged copy of one of the lines, or if it holds a line of another report.
+Exit 0 means that the report is whole, not that the gate passed: the verdict is the `exit_code` of the summary.
+The report lists the cases by route and profile, apart from the fault controls.
+The summary and the full report leave out each total that recorded sessions, people or live grants can change, and show each comparison and each compared profile as 1.
+A difference says which answer changes, for which App and profile.
+It does not name the caller, and it does not say which projects or withheld names the caller had.
+It gives a lifetime only if the two answers differ in nothing else.
+The one caller that a difference names is an account from the settings.
+Only the check of what a later permit could allow names the sort of its caller, such as `a person`, because the gate makes up those callers for each run.
+A difference that only a recorded session shows has the same text as that difference has for a caller that the gate makes up.
+It still adds a line and makes the gate exit 1.
+An unknown input that only a recorded session causes shows too, and makes the gate exit 3 if there is no cause for exit 1.
+A line about the release of a live grant says that it is about one, and does not name the holder.
+A line about a request that a live grant could make has the same text as for a session that asks now.
+The summary and the full report also give the running time, as `duration_ms` and `duration_ns`, and more records can make it longer.
+Keep the summary, the full report, standard error and saved logs private.
+They can name credentials, profiles, repositories, groups, owners and accounts from the settings, and a failure can give an installation and GitHub's error.
+An expected difference and a difference of a control show only the App and the profile.
+The report shows an exact query of an allow row as `omitted`.
+It compares which requests can go, their App and installation slot, and the permissions and repositories requested from the minter.
+For a live grant, it compares whether each side would let the holder have the value again.
+It asks about the names in the grant whose recorded source is a GitHub App, in the order in which a release reads them.
+It stops at the first of those names that today's rules refuse, or that gets no answer, and does not compare the names after it.
+It skips a name that is still in today's policy if the gate cannot compare its App, and the report gives that App with the reason.
+A name that is no longer served counts as a refusal.
+It skips a grant if it cannot read the project facts of the holder, which is an unknown input.
+It assumes that the grant and its session are live, that the holder asks for the target that the grant has, and that the signed record of the grant verifies, except for the judge's part, which it asks about.
+It assumes that a session that acts for no person is in the App's project, if the App has one.
+It asks about the grant as it was decided: automatically, by the model judge or by a person.
+Where a person approved the grant and the name still needs an approval, it also checks that the person can still give it.
+So `released` means that the policy lets the value go, not that the broker would release it: the broker also refuses a grant whose signed approver no longer admits the person who decided it, or is a group that was not read, before and after a conversion alike.
+For a token that the session holds, it asks the converted policy once, with no repository.
+If the profile lists repositories and a policy that applies reads the repository, it asks instead about each listed repository that the token reaches.
+If either side cannot answer for a grant, the report has an unknown input, and never a refusal.
+If today's broker releases that grant, and the converted row ends or refuses it whatever the policy answers, the report has a difference too.
+It checks that the converted profile keeps the fingerprint with which the grant was made, since a grant ends when its profile gets another one.
+It creates no grant and releases no value.
+The report has a line about live grants only for a difference, or for an answer that the gate cannot get.
+The requests that the gate asks for a live grant are in no total.
+It compares each limit of a profile's proxy kind: the hosts, headers, ways, methods and paths, as well as the kind's variables, placeholder prefix and longest grant.
+The converted side reads those limits from the converted profile, or from a kind that the profiles file declares, and never from the profile's old entry in the file.
+A limit that the conversion loses is then a difference, even where no compared request reaches it.
+For each allow row of a proxied profile, the gate asks a request that the row admits.
+For a row with an exact path, it also asks the nearest requests that the row refuses: another query, no query and a path below it.
+The gate asks about two repositories of one account together, by path and header and in one GraphQL query.
+For a profile whose value is `installations`, the report lists under `unreachable_rows` each row that names an account which neither side serves, by its place in the list.
+Such a row does not block, since no request can use it on either side.
+The gate reads the body limit of a row (`operation`) from the two rows alone, and asks no request that depends on it.
+It asks no request that writes for a profile without allow rows.
+If a proxy kind also names a host that is not GitHub's, the gate asks the kind's rows on the GitHub hosts alone, and it asks no GraphQL mutation.
+It still compares those hosts and rows field by field, and the conversion writes no condition on a host or on the type of a GraphQL operation.
+A profile behind a proxy kind counts once under `proxy kinds` in `sources`.
+It compares each field of a converted App with the App's own tags, and its owner with the owner table.
+It also checks what a permit that someone adds later could allow: for each App and profile, whether a use could be automatic, approved by the model judge or approved by a person.
+It checks the same for a profile that someone adds later to each App, and for an App that someone adds later.
+A converted limit that leaves more or less open than the conversion intends is a difference.
+This check asks as an unknown workload, as an unknown person and as a workload that acts for that person, for one second and for a session.
+It names no project, issue or target.
+So it does not see a limit that exempts a requester by name, a request for its project, issue or target, or only a longer grant.
+For an App in a project, the gate also asks each by-name decision as if the project were public, as if it were private and the session named it, and as if it were private and the session did not name it.
+It also asks each decision as if the session named another private project.
+If a service owns an App and the App's `requesters` tag names a person, or the other way round, it also asks as a session that is both.
+It checks that each converted permit names one action and one App or profile.
+The full report lists under `not_converted` each GitHub profile that the conversion leaves out for a known reason.
+There are three such reasons: the broker does not serve its App today; its secret is a `github-installations` secret, the one other type a GitHub profile fits; or the broker refuses the profile by its name alone.
+The report does not list a refused profile whose name is an access word that a served App has: the App's own word is converted under that name.
+A GitHub profile is an unknown input, even on an empty database, if its source is not in the secret listing, or if the `type` tag of that secret is wrong or missing.
+The full report names credentials the broker could not compare because it refused their stored value or binding.
+It reports pending or malformed App values as unknown, not as unchanged refusals.
+Both the summary and full report count installation tokens asked for, minted, uncertain and revoked.
+If GitHub does not confirm a revocation, the report names the installation and the gate exits 1.
+If a token request goes out and gets no answer, GitHub may hold a token that `uncertain` counts and `minted` does not: the gate does not ask again, and the unread repository sample is an unknown input.
+
+- Exit 0: no blocking difference, and no cause for another exit code.
+
+- Exit 1: a difference, a missed control, or an unconfirmed token revocation, even if an input is also unknown.
+
+- Exit 2: invalid arguments or settings.
+
+- Exit 3: a required input is unknown or an App has no valid owner, and there is no cause for exit 1. The gate also exits 3 if it cannot write its output.
+
+If the gate cannot read a required input, that input is unknown.
+The required inputs include each group that a comparison consults, the persons source, project facts and each installation repository sample.
+They also include the stored value of each GitHub App that the broker does not refuse for another reason, and the check of that App's binding.
+An empty secret listing and an empty persons group are also unknown.
+Each of these is unknown whether or not the database has stored decisions or live grants.
+A database with no stored decisions and no live grants is not an unknown input: the gate can exit 0 on it if it reads every required input.
+An input is also unknown if a comparison did not reach the converted policy: a proxied profile has an allow row that no compared request can use and that is not in `unreachable_rows`, or a request that today's broker admits was not asked about each repository that it names.
+The same applies if the gate cannot read the names of each live grant, or cannot tell what a release of one would answer.
+If a decision or a floor gets no answer, the report says so once for each reason, without the caller. If a release gets none, the report says so once. The gate still compares the other answers.
+If Cedar cannot evaluate a policy for a compared request or App operation, the answer there is `error`, and that is a difference.
+The check that a request was asked about each repository leaves out a profile whose `value` is `app`, the request with an invalid path, and a request for which the report already has a difference.
+A group only another kind of secret names is listed under `unread_groups` and does not block.
+The gate uses `BROKER_JUDGE_MODEL_URL` from the serving configuration to tell whether the broker routes eligible requests to a judge.
+Where the judge can decide a name on either side, it also asks the other way: without a judge where the broker has one, and with a judge where it has none.
+So a permit that is lost shows before the setting changes.
+In the same way, it compares the `github_app` field as if the field were on where the deployment has it off.
+It does not call the judge or read the judge's credentials.
+`BROKER_POLICY_GATE_OWNERS` is a required path to the approved owner table.
+The file is one JSON object mapping each App credential name to a person email or `group:<lowercase email>`, for example `{"WIDGETS_APP":"ada@example.com","REVIEW_APP":"group:reviewers@example.com"}`.
+Keys must be unique.
+Keep any existing person or group owner unchanged in the table.
+Write group owners in the table as `group:<lowercase email>`.
+The gate compares eligible table values with legacy tags after trimming whitespace and lowercasing.
+An email and a group with the same address are different owners.
+The full gate exits 3 if the owner table is unset, unreadable, or not valid JSON with unique keys and string values.
+It also exits 3 if an App is missing from the table, a table entry has an invalid owner, or a table key names no listed App.
+No such failure produces conversion rows, even on an empty database.
+Do not re-tag the stored credentials for conversion.
+The report lists two allowed differences: approval moving from anyone to the table owner on a shared credential, and Cedar refusing an unreadable request that the legacy proxy would forward.
+Other changes in credential use block conversion.
+The report names each App's owner and whether it came from its tag or from the table.
+An App the legacy broker refused stays refused and receives a credential row with no use permit.
+The row keeps the App's tier, its accounts and its `admin`, project and proxy tags, so a profile added later is held to them.
+After the conversion a person approves each use of a human-tier App.
+The model judge can approve it instead if the App has a valid `judge` tag and no `admin` tag.
+A gate that reads another policy configuration at the same profile generation, or a lower generation than the committed head, exits 3.
+At a higher generation it reports the changed configuration members and uses its own configuration.
+
+With `BROKER_POLICY_GATE_OWNERS` set, `envoy-broker policy gate github-apps --owners-only` checks the table's JSON syntax and owner values without credentials, a database, or directory access.
+It writes nothing to standard output.
+It exits 2 and names on standard error each App whose owner value is invalid, with the reason and without the value.
+Add `--listing listing.json` to check the table against saved `agent-secrets secret list --json` output.
+The file is a JSON array of rows with `name`, `type`, and `owner` fields; the command skips rows with a `deleted` timestamp.
+This form prints only the report's `owners` object on success.
+An invalid table file, including a duplicate key, exits 2.
+An unresolved owner or extra table key is named on standard error and exits 3.
+A key that does not read as a credential name is shown only by its length.
 
 ### The revision fence
 

@@ -10,6 +10,9 @@ import (
 
 // Requester is an enrolled session or pod as the policy sees it.
 type Requester struct {
+	Holder string // the enrollment holder's stored principal spelling, e.g. person:ada@example.com
+	Person bool   // the holder is a person's own machine login with no pod binding
+
 	// Operator is the email of the person whose machine login the session enrolled under. For a
 	// pod it is the person a person's pod login carried, while the pod still acts for that person
 	// (requests.Machine.requester, enroll.Service.ActingPerson): BROKER_POD_OPERATORS maps the
@@ -59,6 +62,9 @@ type Requester struct {
 type Decision struct {
 	// Outcome is Automatic, Approval or Deny.
 	Outcome string
+	// Kind distinguishes a Cedar judge decision from a person's approval.
+	// It is "automatic", "judge" or "person", and empty for a denial or a tag decision.
+	Kind string
 	// Approver is who decides an Approval: the owner's email, or record.AnyoneApprover for a
 	// shared secret.
 	Approver string
@@ -66,7 +72,52 @@ type Decision struct {
 	Source string
 	// Reason names the rule behind a Deny the policy can name, and is empty for every other
 	// decision: a caller tells a session why it was refused without reading the policy itself.
-	Reason string
+	Reason   string
+	Policies []string // the deciding policy IDs; empty for the tag evaluator
+	// Repository is where no policy permits a grant that was decided at each repository its token
+	// reaches, and empty for every other decision.
+	Repository string
+}
+
+const ReasonNoPolicyPermits = "no-policy-permits"
+
+type Action string
+
+const (
+	ActionUse          Action = "use"
+	ActionAppOperation Action = "app-operation"
+	ActionAppField     Action = "app-field"
+)
+
+type Lifetime struct {
+	Seconds int // zero when Session is true
+	Session bool
+}
+
+// Target is what an App operation names, or what the token a decision hands over can reach. A grant
+// asked for whole passes the zero Target.
+type Target struct {
+	Operation  string
+	Repository string // lowercase owner/name, or empty if there is no repository
+	// Profile is the profile whose token an app-field decision hands over. The resource of that action
+	// is the credential, which can have several.
+	Profile string
+	// Held is the one kind, "judge" or "person", that decided a live grant or is to decide a request, and
+	// empty where any may. The answer is then given at once or by that kind, and by no other. The judge's
+	// is asked for also on a deployment that runs no judge now.
+	Held string
+	Token
+}
+
+// Token is how the token of one grant goes out.
+type Token struct {
+	// Narrowed is the account or the repositories it is to reach (agent-secrets --target), and zero for
+	// all its profile gives.
+	Narrowed record.Target
+	// Handed is whether a release hands it to the session even where its profile is behind a proxy kind,
+	// as one that carries an earlier agent-secrets' github_app field does. The token of a profile behind
+	// no kind goes to the session either way.
+	Handed bool
 }
 
 // ReasonRestrictedMember is the Reason of a Deny for a requester whose person Dispatch calls a

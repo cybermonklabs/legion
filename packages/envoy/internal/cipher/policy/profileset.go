@@ -2,12 +2,14 @@ package policy
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
+	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 )
 
@@ -19,6 +21,11 @@ const profileKeyPrefix = "profile:"
 // profileKey is the key a refused profile has in Set.Refused and the name its RefusedMessage line
 // carries: "profile:" and the profile's name.
 func profileKey(name string) string { return profileKeyPrefix + name }
+
+// ApplyProfiles derives the served profiles without replacing the raw sources the conversion needs.
+func (l Loader) ApplyProfiles(set *Set) *Set {
+	return l.Profiles.apply(set, l.Configuration.Prefix, l.Configuration.UppercaseNamesOff)
+}
 
 // apply is set, the stored secrets a load or a reread read with the values Current refuses taken
 // out (withhold), with the profiles applied, which is the set Current makes live:
@@ -919,4 +926,166 @@ func (s *Set) unservedError(name string) error {
 		text = name + " " + ErrServedOnlyAsProfiles.Error() + ", and each of them is refused: " + strings.Join(profiles, ", ")
 	}
 	return &notServed{kind: ErrServedOnlyAsProfiles, text: text}
+}
+
+// ProfileServedAs is the profile a row is served as and the facts beyond it that its fingerprint
+// reads: the kind it is served behind, that kind's allow and, for a kind of the row's own, that
+// kind whole; its credential's proxy-narrowed mode and its judge seconds. The kind comes from the
+// row and the credential's converted proxy tag (rowKind), never from a live tag read and never
+// from the profiles file's entry for the name. A kind the row names and nothing defines refuses
+// the row: a credential behind the proxy whose limits cannot be read goes nowhere, rather than
+// being handed over as a raw token.
+func ProfileServedAs(row policyrev.ProfileRow, a policyrev.CredentialAttributes, kinds Profiles, judge uint32) (Profile, servedAs, error) {
+	profile, err := profileOfRow(row)
+	if err != nil {
+		return Profile{}, servedAs{}, err
+	}
+	kind, err := rowKind(row, a, kinds)
+	if err != nil {
+		return Profile{}, servedAs{}, err
+	}
+	served := servedAs{narrowed: a.Legacy[TagProxyNarrowed] == ProxyNarrowedTrue}
+	if kind != nil {
+		served.kind, served.kindAllow, served.judge = kind.Name, allowForm(kind.Allow), judge
+		if own := privateKindOf(kind, kinds); own != nil {
+			whole, err := policyrev.EncodePrivateKind(*own)
+			if err != nil {
+				return Profile{}, servedAs{}, fmt.Errorf("its own proxy kind is not one this broker can serve: %w", err)
+			}
+			served.privateKind = string(whole)
+		}
+	}
+	return profile, served, nil
+}
+
+// ProfileContent is the hash of every effective input a profile's fingerprint reads, in canonical
+// form (CanonicalDigest), read from the row and its credential and never from raw column bytes,
+// whose member order and whitespace a jsonb column may change: the row's scope, allow, proxy kind,
+// tier and binding App id, and the kind it is served behind with that kind's allow, its
+// proxy-narrowed mode and its judge seconds. A change of any of them must end the grants decided
+// under the old one, so a change of any of them changes this hash.
+//
+// The conversion records it with the pre-conversion fingerprint (policyrev.ProfileRow's
+// ConvertedContent and ConvertedDigest). ProfileFingerprint compares this hash with the recorded one:
+// equal means the row still holds what was converted, so the recorded fingerprint is the one to
+// serve; different means a real change, and the profile is fingerprinted from its own inputs.
+func ProfileContent(row policyrev.ProfileRow, a policyrev.CredentialAttributes, kinds Profiles, judge uint32) (string, error) {
+	profile, served, err := ProfileServedAs(row, a, kinds, judge)
+	if err != nil {
+		return "", err
+	}
+	_, digest, err := CanonicalDigest(struct {
+		Name         string             `json:"name"`
+		Credential   string             `json:"credential"`
+		GitHub       *GitHubBlock       `json:"github"`
+		Allow        []proxyrules.Allow `json:"allow"`
+		ProxyKind    string             `json:"proxyKind"`
+		Tier         string             `json:"tier"`
+		BindingAppID string             `json:"bindingAppId"`
+		Kind         string             `json:"kind"`
+		KindAllow    string             `json:"kindAllow"`
+		PrivateKind  string             `json:"privateKind"`
+		Narrowed     bool               `json:"proxyNarrowed"`
+		Judge        uint32             `json:"judge"`
+	}{profile.Name, profile.Source, profile.GitHub, profile.Allow, profile.ProxyKind, profile.Tier,
+		row.BindingAppID, served.kind, served.kindAllow, served.privateKind, served.narrowed, served.judge})
+	return strings.TrimPrefix(digest, "sha256:"), err
+}
+
+// ProfileFingerprint is the fingerprint a profile row is served with: the one the conversion
+// recorded, while the row's effective inputs still hash to the one it recorded beside it, and
+// otherwise the profile's own (digestOf, the fingerprint the profiles file writes for the same
+// profile). So an equivalent conversion ends no live grant of the profile, and every later change
+// of its scope, allow, tier, proxy kind, kind allow, narrowed mode or judge seconds moves the
+// fingerprint and ends the grants decided under what it replaced, as a file edit does. The pair is
+// read only together: a row that carries one without the other is fingerprinted from its own
+// inputs.
+func ProfileFingerprint(row policyrev.ProfileRow, a policyrev.CredentialAttributes, kinds Profiles, judge uint32) (string, error) {
+	profile, served, err := ProfileServedAs(row, a, kinds, judge)
+	if err != nil {
+		return "", err
+	}
+	content, err := ProfileContent(row, a, kinds, judge)
+	if err != nil {
+		return "", err
+	}
+	if row.ConvertedDigest != "" && row.ConvertedContent != "" && row.ConvertedContent == content {
+		return row.ConvertedDigest, nil
+	}
+	return digestOf(profile, served), nil
+}
+
+// profileOfRow is the Profile a profile row is served as: its name, its credential, its tier, and
+// the GitHub scope, allow and proxy kind its columns hold. It reads no profiles-file entry: the
+// conversion writes the requesters and the grant cap of one into the policies.
+func profileOfRow(row policyrev.ProfileRow) (Profile, error) {
+	profile := Profile{Name: row.Name, Source: row.Credential, Tier: row.Tier, ProxyKind: row.ProxyKind}
+	github, err := scopeOfRow(row)
+	if err != nil {
+		return Profile{}, err
+	}
+	if github == nil {
+		return Profile{}, errors.New("its row holds no GitHub scope")
+	}
+	profile.GitHub = github
+	if profile.Allow, err = allowOfRow(row); err != nil {
+		return Profile{}, err
+	}
+	return profile, nil
+}
+
+// scopeOfRow is the GitHub scope the row's github column holds, and nil for a column that is null
+// or absent. It reads the column as the profiles file's parser reads the same member
+// (decodeColumn): a name the member does not declare refuses the row, at any depth, rather than
+// being dropped. A row holding "repository" where "repositories" belongs would otherwise be
+// served as the scope the store does not hold — every repository of the installation — so the
+// name is refused and its profile is served to nobody.
+func scopeOfRow(row policyrev.ProfileRow) (*GitHubBlock, error) {
+	var github *GitHubBlock
+	if err := decodeColumn("github", row.GitHub, &github); err != nil {
+		return nil, fmt.Errorf("its GitHub scope is not the scope its row holds: %w", err)
+	}
+	return github, nil
+}
+
+// allowOfRow is the proxy allow the row's allow column holds, read as scopeOfRow reads the scope:
+// nil for a column that is null or absent, which allows every method and path, and an empty list
+// for one holding [], which allows none, so the two are never one.
+func allowOfRow(row policyrev.ProfileRow) ([]proxyrules.Allow, error) {
+	var allow []proxyrules.Allow
+	if err := decodeColumn("allow", row.Allow, &allow); err != nil {
+		return nil, fmt.Errorf("its proxy allow is not the allow its row holds: %w", err)
+	}
+	return allow, nil
+}
+
+// rowKind is the proxy kind the row is served behind, and nil for a profile behind no proxy: the
+// row's own private kind or the kind of the deployment's declared kinds its proxy kind names
+// (policyrev.ProfileRow.Kind), weighed against its credential's converted proxy tag. The kinds
+// are those the profiles file declares (Profiles.Kinds) and never those it makes from a proxy
+// block, which go when the profile's entry leaves the file: a row carries its own copy of such a
+// kind, so what it is served behind does not change with the file.
+//
+// A binding profile serves no credential, so it asks for no kind; a row that both binds an App and
+// names a kind is refused, since nothing says which of the two it is.
+func rowKind(row policyrev.ProfileRow, a policyrev.CredentialAttributes, kinds Profiles) (*proxyrules.Kind, error) {
+	if row.BindingAppID != "" {
+		if row.ProxyKind != "" {
+			return nil, fmt.Errorf("it binds the GitHub App %s and names the proxy kind %q, and a binding profile serves no credential", row.BindingAppID, row.ProxyKind)
+		}
+		return nil, nil
+	}
+	return row.Kind(a.Legacy[TagProxy], kinds.Kinds())
+}
+
+// privateKindOf is kind where it is the row's own — one the profiles file does not declare, so
+// nothing outside the row holds it — and nil where the file declares it or the row is behind no
+// proxy. The row's column is not read for this: a column holding null, or holding a kind the file
+// also declares, is refused or read as none by the resolver (policyrev.ProfileRow.Kind), so one
+// row never means two things here either.
+func privateKindOf(kind *proxyrules.Kind, kinds Profiles) *proxyrules.Kind {
+	if kind == nil || slices.ContainsFunc(kinds.Kinds(), func(k proxyrules.Kind) bool { return k.Name == kind.Name }) {
+		return nil
+	}
+	return kind
 }
