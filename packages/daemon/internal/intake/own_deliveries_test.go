@@ -353,7 +353,7 @@ func TestAReaderStoppedWhileItLooksItsConsumerUpPullsNoMore(t *testing.T) {
 		return sent
 	}
 	r.store(t, "the intake", 1, nats.Header{"Nats-Pin-Id": {"x"}})
-	names := stoppedInLookup{consumerNaming: &fixedNaming{stream: r.stream}, entered: make(chan struct{}), stopped: make(chan struct{})}
+	names := stoppedInLookup{consumerNaming: &fixedNaming{js: r.js, stream: r.stream}, entered: make(chan struct{}), stopped: make(chan struct{})}
 	reading, err := consumeOwn(reader, names, r.spec, func(message jetstream.Msg, _ *jetstream.MsgMetadata) { _ = message.Ack() })
 	if err != nil {
 		t.Fatalf("read: %v", err)

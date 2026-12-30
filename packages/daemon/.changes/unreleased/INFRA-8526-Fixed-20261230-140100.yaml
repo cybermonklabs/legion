@@ -1,0 +1,9 @@
+kind: Fixed
+body: >-
+  A break of the daemon's NATS connection leaves no open pull behind at the hub. Before, each break could leave one more
+  at each of the daemon's durable consumers. With several open pulls the hub delivered as many messages at once, and
+  each has only 30 seconds to be acknowledged. Now each consumer has one open pull after any number of breaks, and also
+  after the daemon missed the hub's heartbeats.
+time: 2026-12-30T14:01:00Z
+custom:
+  Issue: INFRA-8526

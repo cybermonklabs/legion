@@ -138,6 +138,7 @@ type consumerNaming interface {
 	open(ctx context.Context, config jetstream.ConsumerConfig) (jetstream.Consumer, error)
 	info(ctx context.Context, name string) (*jetstream.ConsumerInfo, error)
 	again(ctx context.Context, physical string) (jetstream.Consumer, error)
+	connection(physical string) *nats.Conn
 	watch(ctx context.Context) error
 	close()
 }
@@ -1219,27 +1220,56 @@ type ownReading struct {
 
 func consumeOwn(consumer jetstream.Consumer, names consumerNaming, spec ConsumerSpec, take func(jetstream.Msg, *jetstream.MsgMetadata)) (*ownReading, error) {
 	info := consumer.CachedInfo()
+	stopped := fmt.Errorf("durable consumer %s stopped unexpectedly", info.Name)
+	conn := names.connection(info.Name)
+	if conn == nil {
+		return nil, stopped
+	}
 	own := natsconn.NewOwnDeliveries(info.Stream, info.Name, spec.Logger, spec.Clock)
 	var pinned atomic.Bool
+	var silent chan struct{}
+	var inHand sync.Mutex
+	running, end := context.WithCancel(context.Background())
 	begin := func(consumer jetstream.Consumer) (jetstream.ConsumeContext, error) {
 		pinned.Store(false)
+		missed := make(chan struct{}, 1)
+		silent = missed
 		return consumer.Consume(func(message jetstream.Msg) {
+			inHand.Lock()
+			defer inHand.Unlock()
+			if running.Err() != nil {
+				return
+			}
 			if message.Headers().Get(pinHeader) != "" {
 				pinned.Store(true)
 			}
 			if metadata, delivered := own.OfJetStream(message); delivered {
 				take(message, metadata)
 			}
-		}, jetstream.PullMaxMessages(consumerFetchBatch))
+		}, jetstream.PullMaxMessages(consumerFetchBatch), jetstream.ConsumeErrHandler(func(_ jetstream.ConsumeContext, err error) {
+			if errors.Is(err, jetstream.ErrNoHeartbeat) {
+				select {
+				case missed <- struct{}{}:
+				default:
+				}
+			}
+		}))
+	}
+	broke, changed := conn.StatusChanged(nats.RECONNECTING), conn.StatusChanged(nats.CONNECTED, nats.CLOSED)
+	unwatch := func() {
+		conn.RemoveStatusListener(broke)
+		conn.RemoveStatusListener(changed)
 	}
 	consuming, err := begin(consumer)
 	if err != nil {
+		end()
+		unwatch()
 		return nil, err
 	}
-	running, end := context.WithCancel(context.Background())
-	reading := &ownReading{end: end, closed: make(chan struct{}), err: fmt.Errorf("durable consumer %s stopped unexpectedly", info.Name)}
+	reading := &ownReading{end: end, closed: make(chan struct{}), err: stopped}
 	go func() {
 		defer close(reading.closed)
+		defer unwatch()
 		for {
 			select {
 			case <-running.Done():
@@ -1247,24 +1277,60 @@ func consumeOwn(consumer jetstream.Consumer, names consumerNaming, spec Consumer
 				<-consuming.Closed()
 				return
 			case <-consuming.Closed():
+				if !pinned.Load() {
+					return
+				}
+			case <-broke:
+				consuming.Drain()
+			case <-silent:
+				consuming.Drain()
 			}
-			if !pinned.Load() {
+			if !endedAndConnected(running, consuming, conn, broke, changed) {
+				inHand.Lock()
+				defer inHand.Unlock()
 				return
 			}
-			consumer, err := lookUpAgain(running, names, info.Name, spec.Logger)
-			if running.Err() != nil {
-				return
+			var err error
+			if pinned.Load() {
+				if consumer, err = lookUpAgain(running, names, info.Name, spec.Logger); running.Err() != nil {
+					return
+				}
 			}
 			if err == nil {
 				consuming, err = begin(consumer)
 			}
 			if err != nil {
-				reading.err = fmt.Errorf("read durable consumer %s on after a message with the header %s: %w", info.Name, pinHeader, err)
+				reading.err = fmt.Errorf("begin a new reading of durable consumer %s: %w", info.Name, err)
 				return
 			}
 		}
 	}()
 	return reading, nil
+}
+
+func endedAndConnected(ctx context.Context, consuming jetstream.ConsumeContext, conn *nats.Conn, broke, changed <-chan nats.Status) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	case <-consuming.Closed():
+	}
+	for forget(broke); !conn.IsConnected(); forget(broke) {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-changed:
+			if conn.IsClosed() {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func forget(reports <-chan nats.Status) {
+	for len(reports) > 0 {
+		<-reports
+	}
 }
 
 func (r *ownReading) Stop() { r.end() }

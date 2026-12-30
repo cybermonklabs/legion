@@ -228,6 +228,16 @@ func (d *durableNames) opened(logical string) (done func()) {
 	}
 }
 
+func (d *durableNames) connection(physical string) *nats.Conn {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	open, ok := d.generations[physical]
+	if !ok {
+		return nil
+	}
+	return open.Conn()
+}
+
 func (d *durableNames) watch(context.Context) error { return nil }
 
 func (d *durableNames) close() {
