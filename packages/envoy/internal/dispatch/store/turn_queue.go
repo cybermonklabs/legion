@@ -293,7 +293,7 @@ func (q *turnQueue) age(t *turn) {
 		return
 	}
 	t.aged = true
-	if t.state == turnWaiting && !t.kept {
+	if t.state == turnWaiting {
 		q.keepOnly(t, t.last)
 		q.wakeFree(t)
 	}
