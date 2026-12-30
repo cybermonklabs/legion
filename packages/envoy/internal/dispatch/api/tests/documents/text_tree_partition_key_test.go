@@ -27,7 +27,7 @@ func TestAKeyedStoreThatMakesItsVersionsPartitionLeavesTheKeyUnmarked(t *testing
 	}
 	var running atomic.Bool
 	running.Store(true)
-	keyed := store.WithBeforeCommit(ctx, api.MarkRequestKeyCommittedForTest(testserver.ReadSeededRequestKeyClaim(t, database, "alice", key, 1), &running))
+	keyed := store.WithBeforeCommit(ctx, api.MarkRequestKeyCommittedForTest(testserver.ReadSeededRequestKeyClaim(t, database, "alice", key, 1), &running, func() string { return "" }))
 	version := pmdoc.DisplayTreeVersionNow()
 	partition := fmt.Sprintf("text_trees_v%d", version)
 	storetest.DropTextTreePartition(t, database, version)

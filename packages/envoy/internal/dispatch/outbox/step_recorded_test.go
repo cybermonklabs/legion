@@ -30,7 +30,7 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-var updateRecordFixtures = flag.Bool("update", false, "rewrite packages/contracts/fixtures/dispatch-events/step-recorded.json and plan-recorded.json from the events TestAStepRecordedGoesOutQuietOnItsRecordSubjectAlone publishes")
+var updateRecordFixtures = flag.Bool("update", false, "rewrite packages/contracts/fixtures/dispatch-events/step-recorded.json and plan-recorded.json from the events TestAStepRecordedGoesOutQuietOnItsRecordSubjectAlone publishes, and task-dependency-wake.json from the wake TestTheTaskDependencyWakeIsTheExampleOfItsReaders makes")
 
 var recordFixtures = filepath.Join("..", "..", "..", "..", "contracts", "fixtures", "dispatch-events")
 
@@ -197,7 +197,7 @@ func TestAStepRecordedGoesOutQuietOnItsRecordSubjectAlone(t *testing.T) {
 		eventID := "dispatch-" + strconv.FormatInt(id, 10)
 		if message.Subject != wakeSubject || envelope.Topic != wakeSubject || envelope.EventID != eventID ||
 			envelope.DedupeKey != eventID+":dependency:"+recordIssueKey ||
-			wake != (report.TaskDependencyWake{ID: id, IssueKey: recordIssueKey, Project: "TT", Type: report.TaskDependencyChangedEvent}) {
+			wake != report.NewTaskDependencyWake(id, recordIssueKey, "TT") {
 			t.Fatalf("the issue message on %s is %+v carrying %+v, want the wake of %s in project TT for its plan event",
 				message.Subject, envelope, wake, recordIssueKey)
 		}
@@ -319,6 +319,36 @@ func holdRecordFixture(t *testing.T, name string, captured []json.RawMessage) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("the events published differ from %s but for their ids and times; rewrite it with -update:\ngot  %v\nwant %v", path, got, want)
+	}
+}
+
+// The example is the wake as the outbox publishes it. delivery.test.ts of packages/envoy-client gives
+// it to the reader of each session that follows the woken issue.
+func TestTheTaskDependencyWakeIsTheExampleOfItsReaders(t *testing.T) {
+	t.Parallel()
+	source := contracts.Envelope{EventID: "dispatch-7001", Source: "dispatch", SourceEventID: "7001",
+		DedupeKey: "dispatch-7001", IssuedAt: 1798600000000, TraceID: "trace-7001"}
+	wake, err := taskDependentDestination(source, 7001, taskDependentIssue{project: "TT", issue: recordIssueKey})
+	if err != nil {
+		t.Fatal(err)
+	}
+	published, err := json.MarshalIndent(wake.envelope, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(recordFixtures, "task-dependency-wake.json")
+	if *updateRecordFixtures {
+		if err := os.WriteFile(path, append(published, '\n'), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	example, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(bytes.TrimSpace(example), published) {
+		t.Fatalf("the outbox publishes\n%s\nand the example of its readers is\n%s\nrewrite it with -update", published, example)
 	}
 }
 
@@ -496,7 +526,7 @@ func TestAPlanRecordWakesItsIssueAndTheIssuesOwnEventBesideItDoesNot(t *testing.
 	}
 	var carried report.TaskDependencyWake
 	if err := json.Unmarshal([]byte(planWakes[0].Payload), &carried); err != nil ||
-		carried != (report.TaskDependencyWake{ID: plan.ID, IssueKey: recordIssueKey, Project: "TT", Type: report.TaskDependencyChangedEvent}) {
+		carried != report.NewTaskDependencyWake(plan.ID, recordIssueKey, "TT") {
 		t.Fatalf("plan record %d's wake carries %+v (%v), want plan record %d waking %s of TT", plan.ID, carried, err, plan.ID, recordIssueKey)
 	}
 	if woke := wakesOf(batch[owned.ID]); len(woke) != 0 {

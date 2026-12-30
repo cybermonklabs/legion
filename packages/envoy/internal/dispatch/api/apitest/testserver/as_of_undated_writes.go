@@ -8,17 +8,16 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 func (w *AsOfThreadWorld) ReadTreesAt(t *testing.T, target string, cut asof.Cut) (any, []string) {
 	t.Helper()
 	request := httptest.NewRequest(http.MethodGet, WithAsOf(t, target, cut), nil)
 	request.Header.Set("X-Dispatch-User", "alice")
-	request.Header.Set(core.DisplayTreesHeaderForTest, "1")
+	request.Header.Set(texttrees.Header, "1")
 	response := httptest.NewRecorder()
 	w.Handler.ServeHTTP(response, request)
 	if response.Code != http.StatusOK {

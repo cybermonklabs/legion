@@ -17,7 +17,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -510,7 +510,6 @@ func v2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T, part i
 		if bad400.status != http.StatusBadRequest || bad400.code() != apicode.PageTokenInvalid.Name() {
 			t.Fatalf("capture 400: %s, want 400 %s", bad400, apicode.PageTokenInvalid.Name())
 		}
-		captureResponse(t, "refused-400", bad400)
 	})
 
 	once("changed_after link on both routes", func(t *testing.T) {
@@ -1474,7 +1473,6 @@ func v2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T, part i
 				if after := continuationTablesDigest(t, database); after != before {
 					t.Fatalf("row 7 capture on %s wrote to continuation tables", route.name)
 				}
-				captureResponse(t, "refused-410", ans)
 				captured410 = true
 			} else {
 				requireRefusal(t, 7, "forged past expiry with live row on "+route.name, member, forgedTarget, http.StatusGone, apicode.PageTokenExpired)

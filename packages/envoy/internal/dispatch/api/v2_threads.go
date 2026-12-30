@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -14,11 +15,14 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 var (
@@ -71,9 +75,15 @@ type commentReadV2Query struct {
 }
 
 type commentReadV2 struct {
-	core.ShapedComment `dispatch:"private"`
-	Replies            []core.ShapedComment     `json:"replies"`
-	Blocks             *displaymodel.ItemBlocks `json:"blocks,omitempty"`
+	displaymodel.ShapedComment
+	Replies            []displaymodel.ShapedComment `json:"replies"`
+	Blocks             *displaymodel.ItemBlocks     `json:"blocks,omitempty"`
+	SuggestionDecision *suggestionDecisionRead      `json:"suggestion_decision,omitempty" description:"Actor and time of the recorded suggestion acceptance or rejection, independent of the current thread resolution."`
+}
+
+type suggestionDecisionRead struct {
+	Actor model.Actor `json:"actor"`
+	At    string      `json:"at" format:"date-time"`
 }
 
 type commentStateInput struct {
@@ -181,8 +191,10 @@ type createHandoffV2Input struct {
 	StepSession *string      `json:"step_session"`
 }
 
+const commentHeldSQL = `select exists (select 1 from comments where id = $1)`
+
 func (s *server) requireCommentV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.RequireHeldV2(w, r, id, "comment", `select exists (select 1 from comments where id = $1)`, missingCommentV2(id))
+	return s.RequireHeldV2(w, r, id, "comment", commentHeldSQL, missingCommentV2(id))
 }
 
 func missingCommentV2(id string) error {
@@ -194,12 +206,12 @@ func (s *server) requireReadCommentV2(w http.ResponseWriter, r *http.Request, id
 }
 
 func (s *server) requireAnsweredMessageV2(w http.ResponseWriter, r *http.Request, id string, supplied *model.Actor) bool {
-	held, err := s.HeldV2(r, id, "message", core.MessageHeldSQL)
+	held, err := core.HeldV2(r.Context(), s.Database(), id, "message", core.MessageHeldSQL)
 	switch {
 	case err != nil:
 		s.WriteHandlerError(w, r, err)
 	case !held && s.actsAsSession(r, supplied):
-		s.RefuseMissingMessage(w, r, s.Deps.Store.Pool, core.MissingMessageV2(id))
+		s.RefuseMissingMessage(w, r, s.Database(), core.MissingMessageV2(id))
 	case !held:
 		s.WriteHandlerError(w, r, core.MissingMessageV2(id))
 	}
@@ -217,14 +229,54 @@ func (s *server) getCommentV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	includeBlocks := slices.Contains(core.V2Query[commentReadV2Query](r).Include, "blocks")
+	decision := new(suggestionDecisionRead)
 	read, blocks, err := s.readCommentThread(r.Context(), s.RequestReader(r), id, commentThreadOptions{
-		trees: core.WantsDisplayTrees(r), v2: true, includeBlocks: includeBlocks,
+		trees: texttrees.Wanted(r), v2: true, includeBlocks: includeBlocks,
+		suggestionDecision: decision,
 	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, commentReadV2{ShapedComment: read.Comment, Replies: read.Replies, Blocks: blocks})
+	if decision.At == "" {
+		decision = nil
+	}
+	core.WriteJSON(w, http.StatusOK, commentReadV2{
+		ShapedComment: read.Comment, Replies: read.Replies, Blocks: blocks, SuggestionDecision: decision,
+	})
+}
+
+func queueSuggestionDecision(batch *pgx.Batch, ctx context.Context, comment model.Comment, decision *suggestionDecisionRead) {
+	if comment.Suggestion == nil || comment.Suggestion.Accepted == nil || comment.DeletedAt != nil {
+		return
+	}
+	kind := "suggestion.rejected"
+	if *comment.Suggestion.Accepted {
+		kind = "suggestion.accepted"
+	}
+	batch.Queue(`
+		select actor, created_at from (
+			select id, actor, created_at, type, issue_key, artifact_id from public.events
+			where payload->>'id' = $1 and type in ('suggestion.accepted', 'suggestion.rejected')
+			offset 0
+		) as decisions
+		where type = $2 and issue_key is not distinct from $3::text
+			and artifact_id is not distinct from $4::uuid
+			and ($5::timestamptz is null or created_at <= $5)
+		order by id
+		limit 1
+	`, comment.ID, kind, comment.IssueKey, comment.ArtifactID, core.MentionCut(ctx)).QueryRow(func(row pgx.Row) error {
+		var at time.Time
+		err := row.Scan(&decision.Actor, &at)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("read the decision of comment %s: %w", comment.ID, err)
+		}
+		decision.At = apiform.Timestamp(at)
+		return nil
+	})
 }
 
 func (s *server) editCommentV2(w http.ResponseWriter, r *http.Request) {
@@ -285,7 +337,7 @@ func (s *server) answerPostCorrectionsV2(w http.ResponseWriter, r *http.Request,
 	for index, entry := range read.Entries {
 		items[index] = postCorrectionV2{ID: entry.id, postHistoryEntry: entry}
 	}
-	reader := s.ReadDisplayTrees(r.Context(), core.WantsDisplayTrees(r))
+	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 	for index := range items {
 		reader.Body(&items[index].BodyTree, items[index].Body)
 	}
@@ -355,14 +407,14 @@ func commentStateOf(comment model.Comment) string {
 	return "resolved"
 }
 
-func commentStateSetter(comment model.Comment) core.PutSetter {
+func commentStateSetter(comment model.Comment) apiform.Setter {
 	switch {
 	case !comment.Resolved:
-		return core.NoSetterRecorded
+		return apiform.NoSetterRecorded
 	case comment.ResolvedBy == nil:
-		return core.SetBy("")
+		return apiform.SetBy("")
 	}
-	return core.SetBy(core.ActorIdentity(*comment.ResolvedBy))
+	return apiform.SetBy(apiform.IdentityOf(*comment.ResolvedBy))
 }
 
 func (s *server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
@@ -372,25 +424,14 @@ func (s *server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
 	}
 	var actor model.Actor
 	var ok bool
-	var unchanged func(current string, setter core.PutSetter) bool
-	var state string
+	var sent commentStateInput
 	switch body := core.V2BodyArm(r).(type) {
 	case resolveCommentStateInput:
-		state = body.State
+		sent = commentStateInput(body)
 		actor, ok = s.RequireActor(w, r, body.Actor)
-		unchanged = func(current string, setter core.PutSetter) bool {
-			present := body
-			present.State = current
-			return core.PutChangesNothing(body, present, setter, core.ActorIdentity(actor))
-		}
 	case commentStateInput:
-		state = body.State
+		sent = body
 		actor, ok = s.CorrectionActor(w, r, body.Actor)
-		unchanged = func(current string, setter core.PutSetter) bool {
-			present := body
-			present.State = current
-			return core.PutChangesNothing(body, present, setter, core.ActorIdentity(actor))
-		}
 	default:
 		s.WriteHandlerError(w, r, fmt.Errorf("PUT %s: the state body was decoded as %T, which no state of a comment is", r.URL.Path, body))
 		return
@@ -403,26 +444,21 @@ func (s *server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	current := commentStateOf(comment)
-	decided := current == "accepted" || current == "rejected"
-	if state == "resolved" && decided {
-		current = "resolved"
-	}
-	if core.GoingMutation(r.Context()) == nil && unchanged(current, commentStateSetter(comment)) {
+	if core.GoingMutation(r.Context()) == nil && commentStateUnchanged(comment, sent, actor) {
 		comment.Body = core.ShownCommentBody(r.Context(), comment.Author, comment.Body)
-		shaped := core.NewShapedComment(comment, core.WantsDisplayTrees(r))
-		if state == "accepted" {
+		shaped := texttrees.NewShapedComment(comment, texttrees.Wanted(r))
+		if sent.State == "accepted" {
 			core.WriteJSON(w, http.StatusOK, core.AcceptedComment{ShapedComment: shaped})
 			return
 		}
 		core.WriteJSON(w, http.StatusOK, shaped)
 		return
 	}
-	if state == "resolved" && decided {
-		core.WriteError(w, r, apicode.AlreadyActioned, "suggestion has already been actioned")
+	if err := commentStateRefusal(comment, sent.State); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	switch state {
+	switch sent.State {
 	case "open":
 		s.reopenCommentAs(w, r, actor)
 	case "resolved":
@@ -432,8 +468,29 @@ func (s *server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
 	case "rejected":
 		s.commentActionAs(w, r, actor, "reject")
 	default:
-		s.WriteHandlerError(w, r, fmt.Errorf("PUT %s: the decoder took the state %q, which no arm of a comment's state is", r.URL.Path, state))
+		s.WriteHandlerError(w, r, fmt.Errorf("PUT %s: the decoder took the state %q, which no arm of a comment's state is", r.URL.Path, sent.State))
 	}
+}
+
+func suggestionDecided(comment model.Comment) bool {
+	current := commentStateOf(comment)
+	return current == "accepted" || current == "rejected"
+}
+
+func commentStateUnchanged(comment model.Comment, sent commentStateInput, actor model.Actor) bool {
+	present := sent
+	present.State = commentStateOf(comment)
+	if sent.State == "resolved" && suggestionDecided(comment) {
+		present.State = "resolved"
+	}
+	return apiform.ChangesNothing(sent, present, commentStateSetter(comment), apiform.IdentityOf(actor))
+}
+
+func commentStateRefusal(comment model.Comment, state string) error {
+	if state == "resolved" && suggestionDecided(comment) {
+		return core.Errorf(apicode.AlreadyActioned, "suggestion has already been actioned")
+	}
+	return nil
 }
 
 func (s *server) issueCommentsV2ETag(who model.Actor, key, artifactFilter string, basis core.CommentListBasis, query core.PageQuery, trees bool) string {
@@ -465,7 +522,7 @@ func (s *server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, core.Errorf(apicode.IssueNotFound, "no issue %s", key))
 		return
 	}
-	trees := core.WantsDisplayTrees(r)
+	trees := texttrees.Wanted(r)
 	etag := s.issueCommentsV2ETag(who, key, artifact, basis, query.PageQuery, trees)
 	if core.AnswerNotModified(w, r, etag) {
 		return
@@ -480,7 +537,7 @@ func (s *server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reader := s.ReadDisplayTrees(r.Context(), trees)
-	reads := core.ShapedComments(listed.Items, reader)
+	reads := texttrees.ShapedComments(listed.Items, reader)
 	reader.Resolve()
 	encoded, err := core.EncodeListAnswer(core.NewPage(reads, listed.Total, query.PageQuery))
 	if err != nil {
@@ -509,7 +566,7 @@ func (s *server) getMessageV2(w http.ResponseWriter, r *http.Request) {
 	}
 	answer := messageReadV2{messageThreadV2: messageThreadOf(read)}
 	if slices.Contains(core.V2Query[messageReadV2Query](r).Include, "blocks") {
-		blocks, err := s.itemBlocks(r.Context(), s.Deps.Store.Pool, s.RequestReader(r), refs.ItemMessage, id)
+		blocks, err := s.itemBlocks(r.Context(), s.RequestReader(r), refs.ItemMessage, id)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -595,11 +652,11 @@ func (s *server) putDeliveryStateV2(w http.ResponseWriter, r *http.Request) {
 		}
 		present := body
 		present.State = "accepted"
-		accepter := core.SetBy("")
+		accepter := apiform.SetBy("")
 		if attemptIsFor(attempt.SessionID, actor.ID) {
-			accepter = core.SetBy(core.ActorIdentity(actor))
+			accepter = apiform.SetBy(apiform.IdentityOf(actor))
 		}
-		if core.PutChangesNothing(body, present, accepter, core.ActorIdentity(actor)) {
+		if apiform.ChangesNothing(body, present, accepter, apiform.IdentityOf(actor)) {
 			core.WriteJSON(w, http.StatusOK, core.AcceptedDelivery{MessageDelivery: attempt, Body: message.Body})
 			return
 		}
@@ -646,7 +703,7 @@ func (s *server) listIssueMessagesV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	listed := core.PageOf(roots, query)
-	reads, err := s.hydrateMessageThreads(r.Context(), s.RequestReader(r), listed.Items, core.WantsDisplayTrees(r))
+	reads, err := s.hydrateMessageThreads(r.Context(), s.RequestReader(r), listed.Items, texttrees.Wanted(r))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -680,7 +737,7 @@ func (s *server) listAgentMessagesV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := core.V2Query[agentMessagesV2Query](r)
-	reads, total, err := s.agentConversations(r.Context(), actor, sessionID, &query, core.WantsDisplayTrees(r))
+	reads, total, err := s.agentConversations(r.Context(), actor, sessionID, &query, texttrees.Wanted(r))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -715,7 +772,7 @@ func (s *server) listBroadcastsV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, fmt.Errorf("count the broadcasts: %w", err))
 		return
 	}
-	summaries, err := s.broadcastSummaries(r.Context(), core.WantsDisplayTrees(r), query.Limit, query.Offset)
+	summaries, err := s.broadcastSummaries(r.Context(), texttrees.Wanted(r), query.Limit, query.Offset)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -800,8 +857,8 @@ func (s *server) listIssueHandoffsV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if withBody && core.WantsDisplayTrees(r) {
-		core.ShapeBuilt(true, func(reader *core.DisplayTreeReader) {
+	if withBody && texttrees.Wanted(r) {
+		texttrees.ShapeBuilt(true, func(reader *texttrees.Reader) {
 			for index := range handoffs {
 				core.ShapeHandoffBody(reader, *handoffs[index].Body, &handoffs[index].FieldTrees)
 			}
@@ -819,8 +876,8 @@ func (s *server) createIssueHandoffV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	input := core.V2Body[createHandoffV2Input](r)
-	if !handoffPhasePattern.MatchString(input.Phase) {
-		writeHandoffPhaseError(w, r, input.Phase)
+	if err := handoffPhaseRefusal(input.Phase); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	s.recordHandoffInput(w, r, actor, input.Phase, createHandoffInput{Actor: input.Actor, Body: input.Body, StepSession: input.StepSession})

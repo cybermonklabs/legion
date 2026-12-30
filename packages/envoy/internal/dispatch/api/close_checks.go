@@ -12,15 +12,8 @@ const closeBasisPreviewText = " A status change to done may carry external_links
 	"A new unjudged merged basis returns 409 ISSUE_CLOSE_BASIS_CHANGED."
 
 func (run *statusChangeRun) readClosingChecks(ctx context.Context, steps []core.StatusChangeStep) error {
-	for _, step := range steps {
-		if !step.ChangesStatus() || *step.StatusAfter != "done" {
-			continue
-		}
-		var edit *core.CloseBasisEdit
-		if step.Key == run.key {
-			edit = run.change.CloseEdit
-		}
-		read, err := run.server.ReadCloseChecks(ctx, step.Key, edit, run.change.DryRun)
+	for key, edit := range run.change.ClosingSteps(run.key, steps) {
+		read, err := run.server.ReadCloseChecks(ctx, key, edit, run.change.DryRun)
 		if err != nil {
 			return err
 		}
@@ -33,7 +26,7 @@ func (run *statusChangeRun) readClosingChecks(ctx context.Context, steps []core.
 		if run.closeReads == nil {
 			run.closeReads = make(map[string]*core.CloseCheckRead)
 		}
-		run.closeReads[step.Key] = read
+		run.closeReads[key] = read
 	}
 	return nil
 }

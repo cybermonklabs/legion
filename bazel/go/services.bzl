@@ -51,6 +51,16 @@ SERVICES = {
         },
         data = [],
     ),
+    "postgres_dispatch_disk": struct(
+        label = "//bazel/postgres:server_dispatch_disk",
+        env = {
+            "BROKER_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_dispatch_disk",
+            "DISPATCH_TEST_BAZEL_TEMPLATE": "1",
+            "DISPATCH_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_dispatch_disk",
+            "LEGION_TEST_PG_DSN": _POSTGRES_URL % "//bazel/postgres:server_dispatch_disk",
+        },
+        data = [],
+    ),
     "postgres_dispatch_client": struct(
         label = "//bazel/postgres:server_dispatch_client",
         env = {
@@ -222,12 +232,12 @@ SERVICES = {
         },
         data = [],
     ),
-    "clickhouse_before_stage_visits_check_steps_bounded": struct(
-        label = "//bazel/clickhouse:server_before_stage_visits_check_steps_bounded",
+    "clickhouse_before_public_views_events_quota": struct(
+        label = "//bazel/clickhouse:server_before_public_views_events_quota",
         env = {
-            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_before_stage_visits_check_steps_bounded.native}",
-            "TELEMETRY_CLICKHOUSE_STATE": "before 20261227063100",
-            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_before_stage_visits_check_steps_bounded.http}",
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_before_public_views_events_quota.native}",
+            "TELEMETRY_CLICKHOUSE_STATE": "before 20261230113000",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_before_public_views_events_quota.http}",
         },
         data = [],
     ),
@@ -246,6 +256,15 @@ SERVICES = {
             "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_volume_before_check_attempts.native}",
             "TELEMETRY_CLICKHOUSE_STATE": "before 20261222150341",
             "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_volume_before_check_attempts.http}",
+        },
+        data = [],
+    ),
+    "clickhouse_before_phase_session_end": struct(
+        label = "//bazel/clickhouse:server_before_phase_session_end",
+        env = {
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_before_phase_session_end.native}",
+            "TELEMETRY_CLICKHOUSE_STATE": "before 20261227063300",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_before_phase_session_end.http}",
         },
         data = [],
     ),
