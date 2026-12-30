@@ -3,8 +3,9 @@ import { BAR_FACE } from "./control-size";
 
 export type SearchFieldProps = Omit<
   ComponentPropsWithRef<"input">,
-  "aria-label" | "children" | "className" | "disabled" | "size" | "style" | "type"
+  "aria-disabled" | "aria-label" | "children" | "className" | "disabled" | "size" | "style" | "type"
 > & {
+  readonly "aria-disabled"?: never;
   readonly label: string;
   readonly beside?: boolean;
 };

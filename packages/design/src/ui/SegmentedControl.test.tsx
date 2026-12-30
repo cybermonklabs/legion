@@ -75,3 +75,10 @@ test("a segmented control passes its caller's marks to the group", () => {
   );
   expect(screen.getByRole("group", { name: "Section" }).getAttribute("data-kind")).toBe("section");
 });
+
+test("a segmented control takes no refusal, because its parts would still act", () => {
+  const given = { label: "Kind", onChange: press, parts: PARTS, value: "all" } as const;
+  // @ts-expect-error a refused group would be announced, and a press would still choose
+  render(<SegmentedControl {...given} aria-disabled />);
+  expect(screen.getByRole("group", { name: "Kind" })).toBeTruthy();
+});

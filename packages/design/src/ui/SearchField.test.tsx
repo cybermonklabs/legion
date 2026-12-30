@@ -46,3 +46,9 @@ test("a search field fills its place, or takes the rest of a line", () => {
   rerender(<SearchField beside label="Author" />);
   expect(field.className.split(" ")).toContain("flex-1");
 });
+
+test("a search field takes no refusal, because a person could still type in it", () => {
+  // @ts-expect-error a refused field would be announced, and would still take what is typed
+  render(<SearchField aria-disabled label="Author" />);
+  expect(screen.getByRole("searchbox", { name: "Author" })).toBeTruthy();
+});
