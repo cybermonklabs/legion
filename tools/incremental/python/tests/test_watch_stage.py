@@ -60,6 +60,7 @@ def root(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> pathlib.Pat
 def stage(root: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Finish]:
     """Does one stage after the other in this process, and gives the record of each."""
     monkeypatch.setattr(_stage, "_earlier", _stage.Seen())
+    monkeypatch.setattr(_stage, "_earlier_named", _stage.Seen())
     monkeypatch.setattr(_stage, "_kept", _stage.Kept(_hooks.is_of_project))
     # Not of the C code that the tests' own libraries have.
     monkeypatch.setattr(_c_code, "_looked_at", {*sys.modules})
@@ -537,6 +538,26 @@ def test_the_names_of_a_directory_that_it_moved_away_are_not_its_own(
     assert used(stage(work)) == {"dirs": ["notes"], "left": ["notes"]}
 
 
+@pytest.mark.parametrize("is_other_there", [False, True])
+def test_a_name_that_was_there_only_as_the_stage_listed_it_is_no_name_of_its_begin(
+    is_other_there: bool, root: pathlib.Path, stage: Finish
+) -> None:
+    (root / "notes").mkdir()
+    os.utime(root / "notes", (1, 1))
+
+    def work() -> None:
+        (root / "notes/own.txt").write_text("own")
+        with _hooks.quiet():
+            if is_other_there:
+                (root / "notes/other.txt").write_text("")
+        os.listdir("notes")
+        os.path.exists("notes/no")
+        with _hooks.quiet():
+            (root / "notes/other.txt").unlink(missing_ok=True)
+
+    assert stage(work)["as_of"].keys() == (set() if is_other_there else {"notes/no"})
+
+
 @pytest.mark.parametrize(
     ("before", "expected"),
     [
@@ -962,6 +983,18 @@ def test_what_a_change_fails_for_counts(
     )
 
 
+@pytest.mark.parametrize("folder", ["host", "src"])
+def test_a_file_whose_rights_or_times_the_host_sets_is_none_that_the_stage_asked_for(
+    folder: str, root: pathlib.Path, stage: Finish
+) -> None:
+    (root / "words.txt").write_text("")
+    (root / "times.txt").write_text("")
+    source = "import os\nos.chmod('words.txt', 0o600), os.utime('times.txt')"
+    code = compile(source, str(root / folder / "code.py"), "exec")
+    links = stage(lambda: exec(code, {}))["links"]
+    assert links == ([] if folder == "host" else ["times.txt", "words.txt"])
+
+
 def test_what_is_in_a_file_goes_on_under_its_other_name(root: pathlib.Path, stage: Finish) -> None:
     (root / "words.txt").write_text("old")
     (root / "draft.txt").write_text("old")
@@ -1083,9 +1116,11 @@ def test_where_the_watch_fails_the_stage_goes_on(
 ) -> None:
     (root / "words.txt").write_text("old")
     monkeypatch.syspath_prepend(root)
-    right = asks()
+    right, real = asks(), getattr(_stage.Seen, fails)
 
-    def fail(*given: object, **named: object) -> None:
+    def fail(*given: object, **named: object) -> object:
+        if _hooks.listener is None:  # the stage is over
+            return real(*given, **named)
         raise RuntimeError("a fault of the watch")
 
     monkeypatch.setattr(_stage.Seen, fails, fail)
@@ -1516,6 +1551,7 @@ def test_the_short_way_of_a_new_file_gives_the_same_record(
 
     def record(steps: list[tuple[str, str]]) -> dict[str, object]:
         monkeypatch.setattr(_stage, "_earlier", _stage.Seen())
+        monkeypatch.setattr(_stage, "_earlier_named", _stage.Seen())
         monkeypatch.chdir(root)
         shutil.rmtree(place, ignore_errors=True)
         (place / "b").mkdir(parents=True)
@@ -2059,6 +2095,32 @@ def test_a_change_during_the_check_is_seen(
     assert stage(work)["found_in"] == {"data": answer()}
 
 
+def test_where_a_name_comes_during_the_check_nobody_knows_when_the_look_was_right(
+    root: pathlib.Path, stage: Finish, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (root / "data").mkdir()
+    names, comes = _stage._names, list[str]()
+
+    def and_then_another(folder: str, *kind: Any) -> dict[str, str]:
+        found = names(folder, *kind)
+        for name in comes:
+            (root / "data" / name).touch()
+        return found
+
+    def work() -> None:
+        os.path.exists("data/maybe")
+        replace(root / "data/own")
+        comes.extend(others)
+
+    monkeypatch.setattr(_stage, "_names", and_then_another)
+    others = list[str]()
+    grow_older(root / "data")
+    assert stage(work)["as_of"].keys() == {"data/maybe"}
+    others.append("maybe")
+    grow_older(root / "data")
+    assert stage(work)["as_of"] == {}
+
+
 @pytest.mark.parametrize("command", ["mkdir data/given", "ln -s /etc data/given"])
 def test_a_name_that_is_another_kind_now_is_a_change(
     command: str, root: pathlib.Path, stage: Finish
@@ -2496,6 +2558,28 @@ def test_what_a_look_found_is_said_where_it_is_a_file_or_directory(
     makes[kind](root / "it")
     record = stage(lambda: os.path.exists("it"))
     assert (record["links"], record["got"].get("it")) == (["it"], said)
+
+
+def test_a_right_that_it_does_not_have_is_not_that_nothing_is_there(
+    root: pathlib.Path, stage: Finish
+) -> None:
+    (root / "it").touch(mode=0o600)
+    record = stage(lambda: os.access("it", os.X_OK))
+    assert (record["links"], record["got"]) == (["it"], {})
+
+
+@pytest.mark.parametrize("is_open", [True, False])
+def test_that_a_directory_is_there_which_it_made_is_no_find(
+    is_open: bool, root: pathlib.Path, stage: Finish
+) -> None:
+    def work() -> None:
+        os.mkdir("out")
+        os.stat("out", dir_fd=above if is_open else None)
+
+    above = os.open(".", os.O_RDONLY)
+    record = stage(work)
+    os.close(above)
+    assert (record["own_changed"], record["own_seen"], record["links"]) == (["out/"], [], [])
 
 
 def test_a_root_that_is_a_link_leads_to_no_library(
@@ -3002,6 +3086,22 @@ def test_what_a_stage_reads_itself_beside_a_database_counts_where_it_is_empty(
             open("words.db-wal").close()
 
     assert stage(work)["hollow"] == ["words.db-journal"]
+
+
+def test_what_a_stage_empties_itself_beside_a_database_was_not_empty_for_it(
+    root: pathlib.Path, stage: Finish
+) -> None:
+    (root / "words.db-wal").write_text("")
+
+    def work() -> None:
+        sqlite3.connect("words.db").close()
+        open("words.db-wal", "w").close()
+
+    record = stage(work)
+    assert (record["hollow"], record["left"]) == (
+        ["words.db-journal"],
+        ["words.db", "words.db-wal"],
+    )
 
 
 def test_what_lies_beside_a_database_to_which_a_link_leads_counts(

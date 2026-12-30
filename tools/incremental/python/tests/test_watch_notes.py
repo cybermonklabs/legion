@@ -33,6 +33,7 @@ def root(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> pathlib.Pat
     found = _places.places(str(tmp_path), [str(tmp_path / ".host")])
     monkeypatch.setattr(_stage, "_places", found, raising=False)  # nothing is there before a begin
     monkeypatch.setattr(_stage, "_earlier", _stage.Seen())
+    monkeypatch.setattr(_stage, "_earlier_named", _stage.Seen())
     monkeypatch.setattr(_stage, "_files", frozenset())
     monkeypatch.setattr(_stage, "_dirs", frozenset())
     return tmp_path
@@ -229,6 +230,16 @@ def test_a_directory_whose_names_somebody_else_changed_is_not(
     found = record(root, *noted, "w~/there/own", "d~/there")
     assert found["dirs"] == ["there"]
     assert found["as_of"] == {}
+
+
+@pytest.mark.parametrize(("noted", "is_same"), [("da\0", True), ("fa\0", False)])
+def test_a_directory_in_the_place_of_a_file_is_another_name(
+    noted: str, is_same: bool, root: pathlib.Path
+) -> None:
+    (root / "there/a").mkdir(parents=True)
+    (root / "there/own").write_text("x")
+    found = record(root, f"n~/there\0{noted}", "w~/there/own", "d~/there")
+    assert found["as_of"].keys() == ({"there"} if is_same else set())
 
 
 def test_what_is_installed_and_what_the_host_keeps_does_not_count(root: pathlib.Path) -> None:

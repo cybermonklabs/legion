@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import collections
 import contextlib
+import copy
 import functools
 import itertools
 import os
@@ -19,7 +20,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
-from typing import TypedDict
+from typing import NamedTuple, TypedDict
 
 import incremental_watch._c_code as _c_code
 import incremental_watch._hooks as _hooks
@@ -209,6 +210,7 @@ class Seen:
         self.unseen: dict[str, bool] = {}
         self.began = self.ended = time.time_ns()
         self.is_between = False  # whether it goes on before a stage, and not in one
+        self.takes_all = False  # whether it could get all that earlier stages left
         # That it looked for, and where, each with the names that it had to look in.
         self.modules: dict[tuple[str, str], list[Collection[str] | None]] = {}
         self.got: dict[str, int] = {}  # what the looks at a path found, as for `Listener.found`
@@ -464,7 +466,8 @@ class Seen:
 
     def _can_be_listed(self, path: str) -> None:
         folder = _folder(path)
-        if path not in self.made and (folder in self.lists or folder in _earlier.lists):
+        lists = (self.lists, _earlier.lists, _earlier_named.lists)
+        if path not in self.made and any(folder in one for one in lists):
             self.listed.add(path)
 
     def _changes(self, path: str) -> None:
@@ -512,7 +515,7 @@ class Seen:
         self.set_by_project.add(name)
 
     def imported(self, module: str) -> None:
-        if not self.is_between:  # what is held then, `Kept.begin` looks at
+        if not self.is_between:  # what is held then is no stage's
             _kept.imported(module)
 
     def _is_compared(self, name: str) -> None:
@@ -560,6 +563,7 @@ class _Forked:
     process of the stage reads at the end."""
 
     hears_all = False
+    folders = ()
 
     def __init__(self, library: _library.Library) -> None:
         self._note = library.note
@@ -679,7 +683,8 @@ _running: Seen | None = None
 _notes: _library.Notes | None = None
 _left: list[_library.Notes] = []  # of earlier stages, into which a process that goes on can write
 _unheard: dict[int, tuple[str, str]] = {}  # programs that nobody hears, by process, and its begin
-_earlier = Seen()
+_earlier = Seen()  # what earlier stages left for each later one
+_earlier_named = Seen()  # and with what a later one gets only by a name in a module
 _kept = Kept(_hooks.is_of_project)
 _knows_forks = False
 _started: dict[str, None] = {}  # the programs, as long as one of them can go on
@@ -727,10 +732,11 @@ _fork = _Fork()
 
 def _before_a_fork() -> None:
     told = _hooks.listener
-    if isinstance(told, Seen) and _notes is not None:
-        _fork.number = str(next(_forks))
-        told.forks.add(_fork.number)
+    if isinstance(told, Seen):
         told.has_forked = True
+        if _notes is not None:
+            _fork.number = str(next(_forks))
+            told.forks.add(_fork.number)
 
 
 def _in_a_fork() -> None:
@@ -739,8 +745,9 @@ def _in_a_fork() -> None:
         _hooks.listener = None
         if _held is not None and _notes is not None:
             forked = _Forked(_held)
-            forked.is_here(_fork.number)
+            forked.is_here(_fork.number)  # before Python tells its hooks of anything
             _hooks.listener = forked
+        _kept.is_in_a_fork()
 
 
 def before_stages(root: str, scratch: str) -> None:
@@ -771,6 +778,7 @@ def begin(
     _files, _dirs = frozenset(files), frozenset(dirs)
     _kept.begin()
     _start(root, scratch, aside)
+    _kept.hears()
 
 
 def _names(folder: str, kind: Callable[[os.DirEntry[str]], str] | None = None) -> dict[str, str]:
@@ -914,10 +922,24 @@ def finish_stage(outs: Iterable[str] = ()) -> Record:
     if seen is None:
         raise RuntimeError("no stage has begun")
     given = tuple(os.path.join(out, "") for out in outs)
-    _drop_listed(seen, given)
-    record = _record(seen, given)
+    with _taken_over(seen):
+        _drop_listed(seen, given)
+        record = _record(seen, given)
     _leave(seen, given)
+    _kept.is_over()
     return record
+
+
+@contextlib.contextmanager
+def _taken_over(seen: Seen) -> Iterator[None]:
+    global _earlier
+    before = _earlier
+    if seen.takes_all:
+        _earlier = _earlier_named
+    try:
+        yield
+    finally:
+        _earlier = before
 
 
 def _settle() -> Seen | None:
@@ -926,6 +948,8 @@ def _settle() -> Seen | None:
     pause()
     seen, _running = _running, None
     if seen is not None:
+        if _kept.has_left():
+            seen.takes_all = seen.is_between or seen.has_forked or _kept.takes()
         seen.find_seen_before()
         _hear_notes(seen, [*_left, *([] if _notes is None else [_notes])])
         _find_searches(seen)
@@ -1666,56 +1690,74 @@ def _is_newer(path: str, moment: int) -> bool:
 def _leave(seen: Seen, outs: tuple[str, ...]) -> None:
     """What of it counts for the stages that come after this one in its process, what it declared
     too. What a library asked for is not known to be left, so its variables count in any case."""
+    global _earlier
     counts = _Counts(seen, outs, frozenset())
     of_libraries = seen.variables.keys() - seen.of_project - seen.named_in
-    _earlier.variables.update(dict.fromkeys(of_libraries))
-    asked = [name for name in seen.variables if name not in of_libraries]
-    said = [one for one in seen.missed if one not in seen.of_process]
-    unheard = [one for one in seen.unheard if one not in seen.of_process]
-    paths = [
-        (found, [path for path in found if counts(path)], left)
-        for found, left in (
-            (seen.reads, _earlier.reads),
-            (seen.links, _earlier.links),
-            (seen.lists, _earlier.lists),
-        )
-    ]
-    is_any = any(counted for _, counted, _ in paths) or asked or seen.before_python
-    if not (is_any or seen.searched or said or unheard or _files or _dirs):
-        return
+    for left in (_earlier, _earlier_named):
+        left.variables.update(dict.fromkeys(of_libraries))
+    used = _Used(
+        [(what, list(filter(counts, getattr(seen, what)))) for what in ("reads", "links", "lists")],
+        [name for name in seen.variables if name not in of_libraries],
+        [one for one in seen.missed if one not in seen.of_process],
+        [one for one in seen.unheard if one not in seen.of_process],
+    )
+    is_any = any(paths for _, paths in used.paths) or used.asked or seen.before_python
+    if not (is_any or seen.searched or used.missed or used.unheard or _files or _dirs):
+        if not seen.takes_all:
+            return
     # A module of the project can have got all that the stage had, the values of the host too. One
     # that the stage only imported has what was looked at for that.
-    is_all = seen.is_between or _kept.is_something(seen.set_by_project)
+    is_by_name = None if seen.is_between else _kept.leaves(seen.set_by_project)
+    is_all = is_by_name is None
     is_some = is_all or _kept.is_library_other() or _kept.is_new()
-    for found, counted, left in paths:
+    if seen.takes_all and is_some:  # what it got by a name it can have left where it needs none
+        _earlier = copy.deepcopy(_earlier_named)
+        _kept.is_left_to_all()
+    _put(_earlier, seen, used, is_all=is_all, is_some=is_some)
+    is_by_name = bool(is_by_name)
+    _put(_earlier_named, seen, used, is_all=is_all or is_by_name, is_some=is_some or is_by_name)
+
+
+class _Used(NamedTuple):
+    """Of what a stage used, what can count for a later one."""
+
+    paths: list[tuple[str, list[str]]]
+    asked: list[str]
+    missed: list[str]
+    unheard: list[str]
+
+
+def _put(earlier: Seen, seen: Seen, used: _Used, *, is_all: bool, is_some: bool) -> None:
+    for what, counted in used.paths:
+        found, left = getattr(seen, what), getattr(earlier, what)
         for path in counted:
             is_declared = path in _files or path in _dirs
             is_left = is_all or _kept.is_kept(path)
             if is_left or (is_left is None and is_some and not is_declared):
                 if found is seen.reads and path in seen.hollow and path not in left:
-                    _earlier.hollow.add(path)
+                    earlier.hollow.add(path)
                 elif found is seen.reads and path not in seen.hollow:
-                    _earlier.hollow.discard(path)
+                    earlier.hollow.discard(path)
                 left[path] = None
-                _earlier.found(path, seen.got.get(path, _hooks.SOMETHING))
-                _earlier.since.setdefault(path, seen.since.get(path, seen.began))
+                earlier.found(path, seen.got.get(path, _hooks.SOMETHING))
+                earlier.since.setdefault(path, seen.since.get(path, seen.began))
                 if found is seen.lists:
-                    _earlier.given.setdefault(path, seen.given.get(path, []))
-                    _earlier.untold[path] += seen.untold[path]
+                    earlier.given.setdefault(path, seen.given.get(path, []))
+                    earlier.untold[path] += seen.untold[path]
             elif not is_declared:
-                _earlier.unseen[path] = found is seen.reads
+                earlier.unseen[path] = found is seen.reads
     if is_all:
-        for given, left in ((_files, _earlier.reads), (_dirs, _earlier.lists)):
+        for given, left in ((_files, earlier.reads), (_dirs, earlier.lists)):
             left.update(dict.fromkeys(given))
             for path in given:
-                _earlier.since.setdefault(path, seen.began)
+                earlier.since.setdefault(path, seen.began)
     if not is_some:
-        _earlier.unseen.update(dict.fromkeys(asked, False))
+        earlier.unseen.update(dict.fromkeys(used.asked, False))
         return
-    _earlier.before_python.update(seen.before_python)
-    _earlier.variables.update(dict.fromkeys(asked))
-    _earlier.of_project |= seen.of_project
-    _earlier.named_in |= seen.named_in
-    _earlier.searched |= seen.searched
-    _earlier.missed.update(dict.fromkeys(said))
-    _earlier.unheard.update(dict.fromkeys(unheard))
+    earlier.before_python.update(seen.before_python)
+    earlier.variables.update(dict.fromkeys(used.asked))
+    earlier.of_project |= seen.of_project
+    earlier.named_in |= seen.named_in
+    earlier.searched |= seen.searched
+    earlier.missed.update(dict.fromkeys(used.missed))
+    earlier.unheard.update(dict.fromkeys(used.unheard))
