@@ -1,4 +1,9 @@
-"""Route mixed pull requests and check their exact test lists against the native selection."""
+"""Route mixed pull requests and check their exact test lists against the native selection.
+
+A control of the listener compiles and links its own copy of a large test binary, so together they
+take a part of their own. The list of required tests gives labels and no rule class, so a name tells
+a control there. The plan has no list and no file contents: it sees the patches that controls apply.
+"""
 
 import json
 import os
@@ -18,9 +23,6 @@ HOLD = INFRA + '/writerhold'
 API = ENVOY + '/internal/dispatch/api'
 BUS = ENVOY + '/internal/bus'
 TELEMETRY = ENVOY + '/internal/dispatch/telemetry'
-# A control of the listener compiles and links its own copy of a large test binary, so together they
-# take a worker of their own. The list of required tests gives labels and no rule class, so a name
-# tells a control there. The plan has no list and no file contents: it sees the patches they apply.
 CONTROLS = f'//{PROGRAMS}/listener:control_'
 CONTROL_PATCHES = PROGRAMS + '/listener/faults/'
 PARTS = {'layout', 'web', 'scripts', 'infra', 'writer', 'client', 'tools', 'plugins', 'programs', 'api', 'events', 'vets', 'controls', 'other'}
@@ -134,9 +136,9 @@ def divide(labels, parts):
     separate_listener = ('programs' in parts and ('api' in parts or 'vets' in parts) and
                          any(label.startswith(f'//{PROGRAMS}/dispatch:') for label in labels))
     buckets = {name: [] for name in parts}
-    share_tools = (set(parts) == {'layout', 'web', 'scripts', 'tools', 'other'} and
-                   any(label.startswith('//tests/models:') for label in labels))
     rest = [name for name in parts if name != 'controls']
+    share_tools = (set(rest) == {'layout', 'web', 'scripts', 'tools', 'other'} and
+                   any(label.startswith('//tests/models:') for label in labels))
     for label in labels:
         match = re.fullmatch(r'//([a-zA-Z0-9_./+-]*):([^\s:*]+)', label)
         if (not match or '...' in match[1] or match[2] in ('all', 'all-targets') or

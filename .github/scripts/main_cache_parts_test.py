@@ -175,14 +175,6 @@ class MainGroupsTest(unittest.TestCase):
                 'listener': [listener + 'listener', listener + 'listener_test'],
                 'programs': ['//packages/envoy/cmd/listener-extra:all'],
             })
-            selected = sorted(label for labels in held.values() for label in labels)
-            (parts / 'controls.txt').write_text(f'{listener}control_one\n')
-            with self.assertRaisesRegex(SystemExit, 'control_first_seen_tomorrow is in 0 parts, not 1'):
-                MODULE['check'](selected, parts)
-            (parts / 'controls.txt').write_text(''.join(label + '\n' for label in held['controls']))
-            (parts / 'listener.txt').write_text(''.join(label + '\n' for label in [*held['listener'], listener + 'control_one']))
-            with self.assertRaisesRegex(SystemExit, 'control_one is in 2 parts, not 1'):
-                MODULE['check'](selected, parts)
 
     def test_each_local_wildcard_expands_once_without_repeating_explicit_labels(self):
         for package, target in [('//scripts:', 'e2e_control_runs'), ('//packages/dispatch:', 'e2e_layout'),

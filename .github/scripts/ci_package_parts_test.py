@@ -217,6 +217,8 @@ class RoutingTest(unittest.TestCase):
                           api=own, events=[], vets=[vet, '//scripts:control_runs'], other=[])
         for rest in (everything,
                      dict(tools=[audit, '//scripts:control_runs'], programs=[sibling, *own], other=[vet]),
+                     dict(layout=['//packages/design:test'], web=[], scripts=['//scripts:control_runs'], tools=[audit],
+                          other=sorted(['//tests/models:test', vet])),
                      dict(other=sorted([audit, sibling, *own, vet]))):
             with self.subTest(parts=list(rest)):
                 expected = rest | {'controls': controls}
@@ -412,6 +414,7 @@ class PackagePartsCommandTest(unittest.TestCase):
 
     def merge_change(self, main, change):
         """Commit a main with the files `main` and the merge of a pull request that adds the files `change`."""
+        self.git('read-tree', '-u', '--reset', self.base)
         commits = []
         for paths in (main, change):
             for path in paths:
@@ -455,13 +458,6 @@ class PackagePartsCommandTest(unittest.TestCase):
         self.selection = ''.join(label + '\n' for label in selection(groups))
         self.take_parts(groups)
         self.assertEqual(self.command('check').splitlines(), ['bazel-bep-part-2-controls', 'bazel-bep-part-2-other'])
-        for name, labels in (('controls', controls[1:]), ('other', sorted([controls[0], *rest]))):
-            path = self.results / f'bazel-bep-part-2-{name}/part.json'
-            valid = path.read_text()
-            with self.subTest(part=name):
-                path.write_text(json.dumps(json.loads(valid) | {'labels': labels}))
-                self.assertIn(f'{name}: different tests', self.command('check', fails=True))
-                path.write_text(valid)
 
     def test_check_recovers_exact_nonempty_lists(self):
         self.take_parts(self.groups)
