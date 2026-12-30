@@ -96,6 +96,11 @@ const PLACES: readonly Place[] = [
   },
 ];
 
+function selectText(view: EditorView, from: number, to: number): void {
+  const { doc, tr } = view.state;
+  view.dispatch(tr.setSelection(TextSelection.create(doc, from, to)));
+}
+
 const orders = [
   { alices: 1, bobs: 2, name: "mine first" },
   { alices: 2, bobs: 1, name: "theirs first" },
@@ -285,3 +290,46 @@ for (const forward of [true, false]) {
       ));
   }
 }
+
+test("after an Undo of a deletion of a word and its space my next key leaves what somebody else typed there", async () => {
+  await withTwoEditors(
+    "Hello big world\n",
+    ({ alice, bob, server, sync }) => {
+      selectText(alice, 6, 10);
+      pressKey(alice, "Backspace");
+      sync();
+      placeCaret(bob, 6);
+      typeText(bob, "xy");
+      sync();
+      pressKey(alice, "Mod-z");
+      sync();
+      expect(shown(server)).toBe("Hello bigxy world");
+      typeText(alice, "Q");
+      sync();
+      expect(shown(server)).toBe("HelloQxy world");
+    },
+    SHARED_UNDO
+  );
+});
+
+test("after an Undo and a Redo of typing over a word my next key leaves what somebody else types right behind it", async () => {
+  await withTwoEditors(
+    "abcdefgh\n",
+    ({ alice, bob, server, sync }) => {
+      selectText(alice, 4, 6);
+      typeText(alice, "XY");
+      sync();
+      pressKey(alice, "Mod-z");
+      pressKey(alice, "Mod-y");
+      sync();
+      placeCaret(bob, 6);
+      typeText(bob, "1");
+      sync();
+      expect(shown(server)).toBe("abcXY1fgh");
+      typeText(alice, "Q");
+      sync();
+      expect(shown(server)).toBe("abcQ1fgh");
+    },
+    SHARED_UNDO
+  );
+});
