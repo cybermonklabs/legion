@@ -20,6 +20,7 @@ import { ColumnsMenu } from "../ColumnsMenu";
 import { CONTROL, controlIn } from "../control-names";
 import type { DisplayMenuSection } from "../DisplayMenu";
 import type { FilterChip } from "../filter-chips";
+import { pressArmed } from "../focus-place";
 import { armBarFor } from "../narrow-bar";
 import {
   ControlRow,
@@ -45,6 +46,13 @@ function chip(name: string): HTMLElement {
 
 function queryChip(name: string): HTMLElement | null {
   return screen.queryByRole("button", { name: `Remove ${name} filter` });
+}
+
+function focusName(): string | null {
+  const focused = document.activeElement;
+  return focused === null || focused === document.body
+    ? "the page"
+    : focused.getAttribute("aria-label");
 }
 
 function lineChips(): string[] {
@@ -1484,10 +1492,11 @@ test("a line that widens takes back the chips that now fit, and one that narrows
 });
 
 test("a focused chip that folds into +N more hands the focus to +N more when the reader's key or window narrows the line, and to nothing when the line narrows by itself", async () => {
-  for (const [by, focus] of [
-    ["a key", "2 more filters"],
-    ["the window", "2 more filters"],
-    ["the line alone", "the page"],
+  for (const [by, focused, width, focus] of [
+    ["a key", "Delta", 300, "2 more filters"],
+    ["the window", "Delta", 300, "2 more filters"],
+    ["the window, once +N more is measured", "Gamma", 360, "2 more filters"],
+    ["the line alone", "Delta", 300, "the page"],
   ] as const) {
     const sizes = installResizeObserver();
     const room = { width: 440 };
@@ -1495,21 +1504,62 @@ test("a focused chip that folds into +N more hands the focus to +N more when the
     const view = render(<ChipsBar names={["Alpha", "Beta", "Gamma", "Delta"]} />);
     let restoreWindow = () => {};
     try {
-      act(() => chip("Delta").focus());
+      act(() => chip(focused).focus());
       if (by === "a key") act(() => armBarFor(document.activeElement));
-      room.width = 300;
-      if (by === "the window") restoreWindow = resizeWindow(window.innerWidth - 140);
+      room.width = width;
+      if (by.startsWith("the window")) restoreWindow = resizeWindow(window.innerWidth - 140);
       sizes.resize();
       expect(lineChips()).toEqual(["Alpha", "Beta"]);
       await afterFrameAndTasks();
-      const focused = document.activeElement;
-      expect([
-        by,
-        focused === document.body ? "the page" : focused?.getAttribute("aria-label"),
-      ]).toEqual([by, focus]);
+      expect([by, focusName()]).toEqual([by, focus]);
     } finally {
       view.unmount();
       restoreWindow();
+      restore();
+      sizes.restore();
+    }
+  }
+});
+
+test("a focused chip that a change of the chips folds away hands the focus to nothing, also after a key of the reader's whose press is over", async () => {
+  const drawn = (names: readonly string[]) => (
+    <Bar chips={names.map((label) => ({ label, remove: () => undefined }))} />
+  );
+  for (const [change, before, focused, after] of [
+    [
+      "a chip joins",
+      ["Alpha", "Beta", "Gamma", "Delta"],
+      "Delta",
+      ["Alpha", "Beta", "Gamma", "Delta", "Epsilon"],
+    ],
+    [
+      "the chips change places",
+      ["Alpha", "Beta", "Gamma", "Delta", "Epsilon"],
+      "Gamma",
+      ["Alpha", "Beta", "Delta", "Gamma", "Epsilon"],
+    ],
+  ] as const) {
+    const sizes = installResizeObserver();
+    const room = { width: 440 };
+    const restore = layOutLine(room, { ...FOUR, Epsilon: 100 });
+    const view = render(drawn(before));
+    try {
+      act(() => chip(focused).focus());
+      act(() => armBarFor(document.activeElement));
+      room.width = 430;
+      sizes.resize();
+      await afterFrameAndTasks();
+      expect([change, pressArmed(), focusName()]).toEqual([
+        change,
+        false,
+        `Remove ${focused} filter`,
+      ]);
+      view.rerender(drawn(after));
+      expect([change, lineChips()]).toEqual([change, after.slice(0, 3)]);
+      await afterFrameAndTasks();
+      expect([change, focusName()]).toEqual([change, "the page"]);
+    } finally {
+      view.unmount();
       restore();
       sizes.restore();
     }

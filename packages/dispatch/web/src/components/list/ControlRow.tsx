@@ -60,13 +60,14 @@ function Slot({
 }
 
 interface LineLayout {
+  readonly byReader: boolean;
   readonly room: number;
   readonly gap: number;
   readonly more: number;
   readonly widths: ReadonlyMap<string, number>;
 }
 
-type LineReading = Omit<LineLayout, "more"> & { readonly more: number | undefined };
+type LineReading = Omit<LineLayout, "byReader" | "more"> & { readonly more: number | undefined };
 
 function chipRoom(box: HTMLElement, row: HTMLElement): number {
   const gap = Number.parseFloat(getComputedStyle(row).columnGap) || 0;
@@ -115,7 +116,8 @@ function readLine(
 function merged(
   before: LineLayout | null,
   reading: LineReading | null,
-  keys: readonly string[]
+  keys: readonly string[],
+  byReader: boolean
 ): LineLayout | null {
   if (reading === null) return null;
   const widths = new Map<string, number>();
@@ -131,7 +133,7 @@ function merged(
     before.more === more &&
     before.widths.size === widths.size &&
     [...widths].every(([key, width]) => before.widths.get(key) === width);
-  return same ? before : { gap: reading.gap, more, room: reading.room, widths };
+  return same ? before : { byReader, gap: reading.gap, more, room: reading.room, widths };
 }
 
 function chipsThatFit(keys: readonly string[], line: LineLayout, probe: boolean): number {
@@ -324,7 +326,7 @@ export function ControlRow<TData = unknown>({
   const focusedDisplay = useRef<Element | null>(null);
   const focusedChip = useRef<Element | null>(null);
   const focusedChipKey = useRef<string | undefined>(undefined);
-  const foldedByReader = useRef(false);
+  const layoutBefore = useRef(layout);
 
   const [narrowBar, narrowedByReader, byReader] = useNarrowBar(rowRef);
   const inPhone = phone !== undefined;
@@ -364,15 +366,17 @@ export function ControlRow<TData = unknown>({
   const displayNow = useRef(display);
   displayNow.current = display;
 
-  const measure = useRef(() => {});
+  const causedByReader = () =>
+    layout === layoutBefore.current ? byReader.current() : layout?.byReader === true;
+  const measure = useRef((_byReader: boolean) => {});
   const measuredFor = useRef("");
   useLayoutEffect(() => {
     const drawn = keys.slice(0, shown);
-    measure.current = () => {
+    measure.current = (caused) => {
       const box = boxRef.current;
       if (box === null) return;
       const reading = readLine(box, moreRef.current, drawn, searchGivesWay);
-      setLayout((before) => merged(before, reading, keys));
+      setLayout((before) => merged(before, reading, keys, caused));
     };
     if (boxRef.current === null) {
       measuredFor.current = "";
@@ -381,16 +385,13 @@ export function ControlRow<TData = unknown>({
     const drawing = JSON.stringify([inPanel.length, drawn, searchGivesWay ? search?.value : null]);
     if (drawing === measuredFor.current) return;
     measuredFor.current = drawing;
-    measure.current();
+    measure.current(causedByReader());
   });
   useLayoutEffect(() => {
     if (inPhone) return;
     const box = boxRef.current;
     if (box === null) return;
-    const read = () => {
-      foldedByReader.current = byReader.current();
-      measure.current();
-    };
+    const read = () => measure.current(byReader.current());
     const stopBox = observeStrip(box, read, { childList: true });
     const row = searchGivesWay ? rowRef.current : null;
     const stopRow = row === null ? undefined : observeStrip(row, read, { childList: true });
@@ -417,11 +418,13 @@ export function ControlRow<TData = unknown>({
   });
   const wasNarrow = useRef(narrowBar);
   useLayoutEffect(() => {
+    const folded = causedByReader();
+    layoutBefore.current = layout;
     const held = focusedChip.current;
     if (held === null || held.isConnected) return;
     focusedChip.current = null;
     const narrowed = narrowBar && !wasNarrow.current;
-    const byTheReader = narrowed ? narrowedByReader.current : foldedByReader.current;
+    const byTheReader = narrowed ? narrowedByReader.current : folded;
     const stillOn = chips?.some(({ key, label }) => (key ?? label) === focusedChipKey.current);
     if (byTheReader && stillOn && focusOnDocument()) (moreRef.current ?? triggerNow())?.focus();
   });
