@@ -6,8 +6,8 @@ if (( $# == 0 )); then
   exit 2
 fi
 bazel=${BAZEL:-bazel}
-package=packages/envoy/internal/dispatch/api
-label=//$package:api_test
+package=packages/envoy/internal/dispatch/api/tests/checks
+label=//$package:checks_test
 commit=$(git rev-parse HEAD)
 work=$(mktemp -d)
 trap 'rm -f -- "$work/targets" "$work/declared" "$work/list.log" "$work/test.log"; rmdir -- "$work"' EXIT
@@ -41,6 +41,9 @@ for name in "$@"; do
   started=$SECONDS
   "$bazel" test --config=ci --nocache_test_results --test_output=all \
     "--build_metadata=COMMIT_SHA=$commit" --test_arg=-test.v "--test_arg=-test.run=^($name)\$" "$target" 2>&1 | tee "$work/test.log"
-  jq -Rse --arg line "--- PASS: $name (" 'any(split("\n")[]; startswith($line))' "$work/test.log" >/dev/null
+  if ! jq -Rse --arg line "--- PASS: $name (" 'any(split("\n")[]; startswith($line))' "$work/test.log" >/dev/null; then
+    printf 'Bazel reported no pass for %s on %s.\n' "$name" "$target" >&2
+    exit 1
+  fi
   printf 'Bazel ran and passed %s in %d seconds\n' "$name" "$((SECONDS - started))"
 done
