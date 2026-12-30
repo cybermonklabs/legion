@@ -500,7 +500,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 				parsed = parseGitHubGraphQL(body)
 			}
 		}
-		if why := graphQLOperationRefusal(parsed, operation); why != "" {
+		if why := graphQLOperationRefusal(parsed, operation); why != "" || operation != "" {
 			refuse(http.StatusForbidden, codeNotAllowed, "not allowed by rule: its allow admits it by rows of the GraphQL operation "+operation+" alone, and "+why)
 			return true
 		}
