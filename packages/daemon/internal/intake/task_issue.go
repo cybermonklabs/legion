@@ -484,7 +484,7 @@ func decodeTaskIssueLifecycle(event dispatchEvent) (TaskIssueLifecycle, Dispatch
 	// Dispatch decides who may park an issue, so each park it accepted stops work, a session's too
 	// (R36). The actor it keeps decides who may clear the stop.
 	change.Parked = taskIssueParked(payload.Status)
-	change.Resumed = personOrController && payload.Status == "todo"
+	change.Resumed = personOrController && (payload.Status == "todo" || payload.Status == "in_progress")
 	change.SessionResume = !personOrController && payload.Status == "todo" && record.SessionStop(change.Actor)
 	change.Reopened = change.Resumed && slices.Contains(payload.Changed, "closed_at")
 	change.OwnTodo = event.daemonActor() && payload.Status == "todo"
