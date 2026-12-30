@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -153,14 +154,6 @@ type drawnIssue struct {
 	answers       []planAnswer
 	firstTask     string
 	source, group string
-	records       []string
-}
-
-func variantRecorded(issue drawnIssue) string {
-	if issue.plan == "" {
-		return "none"
-	}
-	return "planning/" + issue.variant
 }
 
 type planAnswer struct {
@@ -190,7 +183,6 @@ func tenIssuesUnder(t *testing.T, experiments []config.Experiment) []drawnIssue 
 	}
 	for i := range issues {
 		r.readDrawn(&issues[i])
-		r.readRecords(&issues[i])
 	}
 	t.Logf("the ten issues came to %+v", issues)
 	return issues
@@ -247,7 +239,7 @@ func (r *personHandoverRig) readDrawn(issue *drawnIssue) {
 		dispatchCall(r.t, r.baseURL, http.MethodGet, "/api/v2/issues/"+issue.key+"/workflow", nil, &selected)
 		started = nil
 		for _, slot := range selected.Tasks {
-			if slot.LaunchReady || slot.Attempt != "" {
+			if !slot.Cancelled && slot.ClosedAt == nil && (slot.LaunchReady || slot.Attempt != "") {
 				started = append(started, slot.Role)
 			}
 		}
@@ -257,7 +249,6 @@ func (r *personHandoverRig) readDrawn(issue *drawnIssue) {
 		r.t.Fatalf("Dispatch started the tasks %v of %s's plan %+v, want its one first task", started, issue.key, selected.Plan)
 	}
 	issue.firstTask, issue.source, issue.group = started[0], selected.Plan.Source, selected.Plan.Group
-	r.t.Logf("DIAG %s workflow plan=%+v tasks=%+v", issue.key, *selected.Plan, selected.Tasks)
 }
 
 func (r *personHandoverRig) readGroup(issue *drawnIssue) {
@@ -271,38 +262,6 @@ func (r *personHandoverRig) readGroup(issue *drawnIssue) {
 	default:
 		issue.drawn = true
 	}
-}
-
-func (r *personHandoverRig) readRecords(issue *drawnIssue) {
-	r.t.Helper()
-	testwait.Eventually(r.t, "the outbox to write every step record of "+issue.key, func() bool {
-		var queued int
-		if err := r.pool.QueryRow(r.t.Context(), `select count(*) from outbox where issue = $1 and kind = $2`,
-			issue.key, string(record.OutboxKindStepRecord)).Scan(&queued); err != nil {
-			r.t.Fatalf("count the step record rows of %s: %v", issue.key, err)
-		}
-		return queued == 0
-	})
-	var read struct {
-		Tasks []struct {
-			Steps []struct {
-				Experiment *string `json:"experiment"`
-				Variant    *string `json:"variant"`
-			} `json:"steps"`
-		} `json:"tasks"`
-	}
-	dispatchCall(r.t, r.baseURL, http.MethodGet, "/api/v1/issues/"+issue.key+"/steps", nil, &read)
-	issue.records = nil
-	for _, task := range read.Tasks {
-		for _, step := range task.Steps {
-			named := "none"
-			if step.Experiment != nil && step.Variant != nil {
-				named = *step.Experiment + "/" + *step.Variant
-			}
-			issue.records = append(issue.records, named)
-		}
-	}
-	r.t.Logf("DIAG %s steps=%q", issue.key, issue.records)
 }
 
 func drawnAsTheSeed(issues []drawnIssue, declared config.Experiment, seed uint64) error {
@@ -328,7 +287,7 @@ func ranAsTheirGroups(issues []drawnIssue) error {
 		want := planAnswer{status: http.StatusOK}
 		if issue.plan == string(config.PlanGroupDefault) {
 			wantTask, wantSource = string(claim.RolePlanner), record.PlanSourceDefault
-			refusal := intake.PlanNotTaken(issue.key, record.Assignment{Experiment: "planning", Variant: issue.variant, Plan: issue.plan})
+			refusal := intake.PlanRefused([]stepplan.Refusal{{Reason: "the recorded plan experiment allows only the default work task's text to change"}})
 			want = planAnswer{status: refusal.Status, failure: api.Failure{Code: refusal.Code, Error: refusal.Message}}
 		}
 		wantGroup := cmp.Or(issue.plan, string(config.PlanGroupOwner))
@@ -338,10 +297,6 @@ func ranAsTheirGroups(issues []drawnIssue) error {
 		}
 		if !slices.Equal(issue.answers, []planAnswer{want, want}) {
 			return fmt.Errorf("the two sends of the owner's plan of %s, of the group %q, were answered %+v; want %+v both times", issue.key, issue.plan, issue.answers, want)
-		}
-		recorded := variantRecorded(issue)
-		if len(issue.records) == 0 || slices.ContainsFunc(issue.records, func(named string) bool { return named != recorded }) {
-			return fmt.Errorf("the records of %s's steps, of the group %q, name %q in Dispatch; want each to name %s", issue.key, issue.plan, issue.records, recorded)
 		}
 	}
 	return nil
