@@ -318,9 +318,6 @@ func (p *plugin) each(ctx context.Context, b *analysed, binary, dir, run, blind 
 		if one.started() {
 			one.caches = cachesOf(b.settings, func(command string) bool { return p.proofs.looks(ctx, command, b.settings["GOROOT"], p.keep) })
 		}
-		if p.ready == nil {
-			one.made = filepath.Dir(binary)
-		}
 		return one.say(p.say, &p.facts, b.Binary, fmt.Sprintf("%s process %d", run, i), r.unitOf)
 	})
 }

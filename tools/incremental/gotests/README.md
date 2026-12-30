@@ -110,11 +110,12 @@ Where the engine did not watch the test (without `--watch`), nobody knows why it
 
 ## A test that uses its own binary
 
-A test can start its own binary again, or read it. The plug-in sees that where the test gives Go's `os` or `syscall` package the path of the binary.
-Then all that the go command makes the binary from stands for that file, and the test runs after each edit in the binary's packages.
+A test can start its own binary again, read it, or hand it to another program. The engine sees each such use, whoever makes it.
+Then the test rests on all that the go command makes the binary from: on every byte of the sources, on the versions of all modules, on the settings of the build, and on where the sources are.
+So such a test runs after any edit in the binary's packages, and in a checkout in another directory.
 An edit of a comment counts too, because the go command writes a hash of each file into the binary.
-It runs in a checkout in another directory too, because the paths of the sources are in the binary.
-Where only another program gets to know the path, such as a script that the test starts, the plug-in does not see it, and the test runs each time.
+It runs too if somebody put another file in the binary's place while it ran.
+A test that only starts its binary again runs in another checkout as well, because nobody hears what that process asks if it gets variables of its own.
 
 ## How a test is started
 

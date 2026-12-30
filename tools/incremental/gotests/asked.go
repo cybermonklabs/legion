@@ -30,10 +30,9 @@ import (
 //	total  the processors of the machine, and "mask" those that the process may use
 //	child  a program was started, which can ask for anything of the machine
 //	pwd    the variable PWD, alone or with all the others
-//	itself the os package or the syscall package gave the path of the test binary to the kernel
 //
 // Of text and amount the test depends on the whole binary (kindWhole), and of total, mask and child on the processors of the
-// machine (kindTotal). For pwd see knowsPlace, and for itself see usesItself.
+// machine (kindTotal). For pwd see knowsPlace.
 //
 //go:embed asked
 var askedFiles embed.FS
@@ -94,7 +93,6 @@ var told = []struct{ file, call, functions string }{
 	{"syscall/exec_unix.go", `runtime.LegionAsked("child")`, `forkExec Exec`},
 	{"syscall/env_unix.go", `if key == "PWD" { runtime.LegionAsked("pwd") }`, `Getenv`},
 	{"syscall/env_unix.go", `runtime.LegionAsked("pwd")`, `Environ`},
-	{"syscall/syscall.go", `legionPath(s)`, `ByteSliceFromString`},
 	{"syscall/syscall_linux.go", `if trap == SYS_SCHED_GETAFFINITY { runtime.LegionMask() }`, `RawSyscall6`},
 }
 
@@ -135,7 +133,7 @@ func tellAll(goroot, work string, replace map[string]string) error {
 		}
 		replace[file] = name
 	}
-	for file, place := range map[string]string{"runtime.go.txt": "runtime/legion.go", "syscall.go.txt": "syscall/legion.go", "early.go.txt": "0legionearly/told.go", "hook.go.txt": hook + "/told.go"} {
+	for file, place := range map[string]string{"runtime.go.txt": "runtime/legion.go", "early.go.txt": "0legionearly/told.go", "hook.go.txt": hook + "/told.go"} {
 		data, err := askedFiles.ReadFile("asked/" + file)
 		if err != nil {
 			return err

@@ -444,6 +444,10 @@ incremental-engine run --watch --give HOME --store store --root project -- my-pl
   With `"start": true`, a part goes out only as far as the program used it to start, such as its own file: `[{"files": ["build/unit-test"], "asked": [0], "start": true}]`.
   For that, the program looks at `$INCREMENTAL_MARK/ready/<unit>` right before the unit's own code begins.
   A file that is used after that look or open at it, and each file where the look never comes, counts as if you had not named it.
+  Say in `"after"` which questions stand for the bytes of these files, if you can: `"after": [1]`.
+  Then such a file goes out also where the unit used it after that look, and the questions in `after` count for the unit beside those in `asked`.
+  They have to say all that the bytes depend on. If the location of the project is in them, name that too: a unit that read them can know it.
+  That holds only for a file that was one and the same at each use: a file that somebody replaced or wrote to counts as if you had not named it.
   If a process does several units one after another, only the first has a start.
   If it does several at once, it looks for each, and the start is over at the first look.
   What lies at the path of such a file goes out too.

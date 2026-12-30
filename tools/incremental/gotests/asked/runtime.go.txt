@@ -72,6 +72,3 @@ var legionMask atomic.Uint32
 func LegionMask() { legionMask.Store(1) }
 
 func LegionMasked() bool { return legionMask.Load() != 0 }
-
-// LegionItself says whether this is the path of the program, as it was started.
-func LegionItself(path string) bool { return len(argslice) > 0 && path == argslice[0] }

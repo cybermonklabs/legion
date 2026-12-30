@@ -127,6 +127,11 @@ pub trait Started {
     fn at_start(&mut self, _unit: &str, _files: &[PathBuf]) -> Vec<String> {
         Vec::new()
     }
+    /// Which of these files the program of a unit used as it started, and were one and the same file at each later use too. Each is
+    /// named as in the questions. There are none where nobody watched.
+    fn unchanged(&mut self, _unit: &str, _files: &[PathBuf]) -> Vec<String> {
+        Vec::new()
+    }
     /// What of these files, with all below them, only these programs used for a unit. Each is named as in the questions. It
     /// has to be asked before [`Started::seen`]. There is nothing where nobody watched.
     fn used_by(&mut self, _unit: &str, _files: &[PathBuf], _programs: &[PathBuf]) -> Vec<String> {
@@ -387,6 +392,10 @@ mod watched {
 
         fn at_start(&mut self, unit: &str, files: &[PathBuf]) -> Vec<String> {
             self.process.at_start(unit, files)
+        }
+
+        fn unchanged(&mut self, unit: &str, files: &[PathBuf]) -> Vec<String> {
+            self.process.unchanged(unit, files)
         }
 
         fn used_by(&mut self, unit: &str, files: &[PathBuf], programs: &[PathBuf]) -> Vec<String> {

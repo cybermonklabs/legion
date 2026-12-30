@@ -2408,6 +2408,25 @@ impl World {
         early.iter().filter(is_whole).map(|path| self.named(path)).collect()
     }
 
+    /// See [`crate::Watched::unchanged`].
+    pub fn unchanged(&self, unit: &str, files: &[PathBuf]) -> Vec<String> {
+        let state = self.state();
+        let Some((uses, _)) = state.spans.of_start(unit) else { return Vec::new() };
+        let is_one = |path: &[u8]| files.iter().any(|at| at.as_os_str().as_encoded_bytes() == path);
+        let uses: Vec<(&Answers, bool)> =
+            uses.into_iter().map(|(place, is_early)| (&state.answers[place], is_early)).collect();
+        // The stamp that each of them had as the program started.
+        let first = uses.iter().filter(|(had, is_early)| *is_early && is_one(&had.path));
+        let first: BTreeMap<&[u8], Stamp> = first.filter_map(|(had, _)| Some((&had.path[..], had.stamp?.0))).collect();
+        // Any answer that somebody closed, or that is of another file, says that not every use was of that one.
+        let is_same = |path: &[u8], stamp: Stamp| {
+            let mut of_it = uses.iter().map(|(had, _)| had).filter(|had| had.path == path);
+            of_it.all(|had| !had.closed && !had.moved && had.stamp.is_none_or(|(one, _)| one == stamp))
+                && answer::stat(path, true).is_ok_and(|there| answer::stamp(&there) == stamp)
+        };
+        first.iter().filter(|(path, stamp)| is_same(path, **stamp)).map(|(path, _)| self.named(path)).collect()
+    }
+
     /// See [`crate::Watched::looked_at`].
     pub fn looked_at(&self, unit: &str, files: &[PathBuf]) -> bool {
         let state = self.state();

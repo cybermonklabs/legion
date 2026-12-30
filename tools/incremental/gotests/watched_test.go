@@ -1245,17 +1245,23 @@ func TestStarts(t *testing.T) {
 	}
 }
 
+func TestHands(t *testing.T) {
+	if out, err := exec.Command("cat", os.Args[0]).Output(); err != nil || len(out) == 0 {
+		t.Fatal(err, len(out))
+	}
+}
+
 func TestOther(t *testing.T) { t.Log(Unused()) }
 `,
 	})
 	w.settled()
 	w.edit("p.go", "Unused() int { return 1 }", "Unused() int { return 2 }")
-	w.expect("an edit to code that neither of the two ran", "TestOther", "TestReads", "TestStarts")
+	w.expect("an edit to code that none of the three ran", "TestHands", "TestOther", "TestReads", "TestStarts")
 	w.expect("no further edit")
 	w.edit("p.go", "Unused() int { return 2 }", "Unused() int { return 1 }")
 	w.expect("the edit was taken back")
 	w.edit("p.go", "Used() int { return 1 }\n\n", "Used() int { return 1 } // a word\n\n")
-	w.expect("an edit of a comment, whose hash is in the binary", "TestReads", "TestStarts")
+	w.expect("an edit of a comment, whose hash is in the binary", "TestHands", "TestReads", "TestStarts")
 }
 
 // A process whose own parent has ended goes on for the test. What it uses counts for that test alone, and it is gone once it
@@ -1473,6 +1479,8 @@ func holds(t *testing.T, binary []byte, err error) {
 }
 
 func TestReadsItself(t *testing.T)   { data, err := os.ReadFile(os.Args[0]); holds(t, data, err) }
+func TestReadsItsExe(t *testing.T)   { data, err := os.ReadFile("/proc/self/exe"); holds(t, data, err) }
+func TestCatItself(t *testing.T)     { data, err := exec.Command("cat", os.Args[0]).Output(); holds(t, data, err) }
 func TestAgainPlace(t *testing.T)    { again(t, "place") }
 func TestAgainNothing(t *testing.T)  { again(t, "nothing") }
 
@@ -1518,8 +1526,8 @@ func TestInAnotherCheckoutEachTestRunsThatCanKnowWhereItIs(t *testing.T) {
 			t.Errorf("%s passes in this checkout, and the engine says %q", test, line)
 		}
 	}
-	if len(said) != 42 {
-		t.Errorf("%d tests, want 42", len(said))
+	if len(said) != 44 {
+		t.Errorf("%d tests, want 44", len(said))
 	}
 }
 

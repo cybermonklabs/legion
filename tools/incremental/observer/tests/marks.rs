@@ -1277,3 +1277,34 @@ fn what_another_unit_put_into_a_memory_meanwhile_was_there_for_the_unit_that_loo
         worker.end();
     }
 }
+
+/// A client says what stands for the bytes of a program that a unit used again after its start. That holds only for the file that
+/// started.
+#[test]
+fn a_file_of_the_start_is_unchanged_only_where_it_was_the_same_at_each_use() {
+    // The order `else` is somebody's who is not the work: it writes there.
+    let cases: [(&str, &[&str], &[&str]); 9] = [
+        ("used to start alone", &["read a.txt", "ready one"], &["a.txt"]),
+        ("and read again", &["read a.txt", "ready one", "read a.txt"], &["a.txt"]),
+        ("and by another program", &["read a.txt", "ready one", "runs /bin/cat a.txt"], &["a.txt"]),
+        ("not used to start", &["ready one", "read a.txt"], &[]),
+        ("it never said that its start was over", &["read a.txt", "read a.txt"], &[]),
+        ("it wrote there", &["read a.txt", "ready one", "make a.txt", "read a.txt"], &[]),
+        ("it put another one there", &["read a.txt", "ready one", "take a.txt", "make a.txt", "read a.txt"], &[]),
+        ("somebody else wrote there", &["read a.txt", "ready one", "else a.txt", "read a.txt"], &[]),
+        ("before it was over", &["read a.txt", "else a.txt", "ready one", "read a.txt"], &[]),
+    ];
+    for (number, (name, orders, wants)) in cases.into_iter().enumerate() {
+        let (scratch, settings) = ready(&format!("unchanged-{number}"));
+        let mut worker = start(&settings, &scratch.at);
+        for order in [&["begin one"], orders, &["end one"]].concat() {
+            match order.strip_prefix("else ") {
+                Some(at) => drop(scratch.write(at, "else\n")),
+                None => assert_eq!(worker.ask(order), "ok", "{name}: {order}"),
+            }
+        }
+        let files = ["a.txt", "b.txt", "."].map(|one| scratch.at.join(one));
+        assert_eq!(worker.watched.unchanged("one", &files), wants, "{name}");
+        worker.end();
+    }
+}

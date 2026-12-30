@@ -70,8 +70,6 @@ type process struct {
 	root string
 	// binary is the recorded test binary, dir names the directory that it ran in, and programs came first in its PATH.
 	binary, dir, programs string
-	// made is the directory that this plug-in built the binary in. It is empty where somebody else gave the binary.
-	made string
 	// caches are the directories that the go command remembers in (cache.go).
 	caches []part
 	limits limits
@@ -275,12 +273,6 @@ func (f *facts) number(q question, answer any) any {
 	return i
 }
 
-// usesItself says whether these looks show that a test gave the kernel the path of its own binary, as one does that starts it
-// again or reads it. A use by another program is not among them. Then the binary counts as a file that is gone, and the test runs.
-func usesItself(looks []marks.Seen) bool {
-	return slices.ContainsFunc(looks, func(one marks.Seen) bool { return one[0] == "itself" })
-}
-
 // say reports one process: its shared questions, and each of its tests.
 //
 // The engine watches the process and knows what each test looked at (marked.go). The plug-in says what no recorder can
@@ -379,17 +371,11 @@ func (p *process) say(to *speaker, f *facts, b *analysis.Binary, name string, un
 			r.Complete = true
 		}
 		if !p.foreign {
-			itself := part{Files: []string{p.binary}, Asked: r.Asked, Start: true}
-			if usesItself(p.marks.SharedSeen) || usesItself(looked[test]) {
-				// The next build puts it elsewhere, and such a test can see all of it, with the paths of the sources.
-				itself.Start, itself.Asked = false, append(itself.Asked, of([]question{own(kindBytes, b.Name), own(kindPaths, b.Name)})...)
-				if p.made != "" {
-					// Whether it may be run counts for a file, and not below a directory. All that is in this one is made for the binary.
-					itself.Files = []string{p.made}
-				}
-			}
+			// The next build puts the binary elsewhere. A test that reads it can see all of it, with the paths of the sources, and
+			// one that starts it again can hear all of that from a process that nobody listens to.
+			after := of([]question{own(kindBytes, b.Name), own(kindPaths, b.Name)})
 			r.Parts, r.Asked = []part{
-				itself,
+				{Files: []string{p.binary}, Asked: r.Asked, Start: true, After: after},
 				{Files: container, Asked: []any{f.number(own(kindProcessors, ""), processors())}, Start: true},
 			}, nil
 		}
