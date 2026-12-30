@@ -64,7 +64,6 @@ func meaningKeptOutcome(answer meaningItemAnswer) meaningFilteredOutcome {
 func (q *meaningQueue) endKept(item *meaningItem, outcome meaningFilteredOutcome, elapsed time.Duration) {
 	item.pass.outcome = max(item.pass.outcome, outcome)
 	item.pass.preparation = max(item.pass.preparation, elapsed)
-	q.coldFrom = q.clock.Now()
 	if outcome != meaningFilteredComplete {
 		q.queueWhole(item.whole)
 	}

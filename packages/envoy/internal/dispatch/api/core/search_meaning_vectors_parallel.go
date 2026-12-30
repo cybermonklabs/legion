@@ -1081,6 +1081,9 @@ func (q *meaningQueue) settle(ctx context.Context, role meaningRole, item *meani
 	defer q.mu.Unlock()
 	defer q.changed.Broadcast()
 	q.running--
+	if item.kind != meaningWalkItem {
+		q.coldFrom = q.clock.Now()
+	}
 	if !answer.dropped && !answer.exhausted {
 		switch item.kind {
 		case meaningWalkItem:

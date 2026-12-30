@@ -54,11 +54,11 @@ var (
 		"TestAFilterPastTheBoundReadsNoVectorOfItsItems",
 		"TestAFilterThatKeepsFewItemsReadsThoseItemsAlone",
 		"TestAFiltersItemsPastTheRowLimitAnswerTheNearest",
-		"TestAListOfAnotherKindLeavesAColdGraphItsWalk",
 		"TestAListThatPassesItsBoundLeavesAColdGraphItsWalk",
 		"TestAReadOfAFiltersItemsThatTimesOutLeavesTheArmComplete",
 		"TestItemsAReaderMayNotReadMoveNoBoundOfTheirSearch",
 		"TestTheReadOfAFiltersItemsVisitsNoItemOfAnotherProject",
+		"TestWorkBeforeAColdGraphsWalkTakesNoneOfItsTime",
 	}
 )
 
