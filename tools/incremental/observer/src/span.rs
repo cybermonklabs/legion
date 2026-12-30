@@ -598,9 +598,10 @@ impl Spans {
         if me.ended.is_some_and(|ended| change.first >= ended) {
             return Beside::Past;
         }
+        let alone = [change.by];
         let units = match (by.is_unit, is_nobodys) {
-            (true, _) => vec![change.by],
-            (_, false) => by.units.clone(),
+            (true, _) => &alone[..],
+            (_, false) => &by.units,
             _ if is_beside => return Beside::Units(vec![String::new()]),
             _ => return Beside::Past,
         };
@@ -614,15 +615,15 @@ impl Spans {
         Beside::Units(units.iter().filter(|unit| ran(unit)).map(|unit| self.targets[*unit].name.clone()).collect())
     }
 
-    /// Whether all that a change was made of was over at this time: each unit that can have made it had ended. What belongs to no
-    /// unit has no end, so there its last time says it.
-    pub fn was_over(&self, change: &Change, at: usize) -> bool {
+    /// From when on all that a change was made of was over: each unit that can have made it had ended. What belongs to no unit
+    /// has no end, so there its last time says it.
+    pub fn over(&self, change: &Change) -> usize {
         let by = &self.targets[change.by];
-        let has_ended = |unit: &usize| self.targets[*unit].ended.is_some_and(|ended| ended <= at);
+        let ended = |unit: &usize| self.targets[*unit].ended.unwrap_or(usize::MAX);
         match (by.is_unit, by.units.is_empty()) {
-            (true, _) => has_ended(&change.by),
-            (_, false) => by.units.iter().all(has_ended),
-            _ => change.last < at,
+            (true, _) => ended(&change.by),
+            (_, false) => by.units.iter().map(ended).max().unwrap_or(usize::MAX),
+            _ => change.last + 1,
         }
     }
 
