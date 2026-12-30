@@ -125,7 +125,7 @@ fn after_the_last_test_of_a_go_project_the_engine_works_no_longer_for_each_test_
         };
         alone(scratch, (0..count).map(|no| asker(&no.to_string(), &binary(no))).collect(), answer, run)
     };
-    grows_with_the_units(files, run, &[ALL]);
+    grows_with_the_units(files, run, &[ALL, ONE]);
 }
 
 /// As the stages of a Python project: chains of ten, where each step reads what the step before made and is mapped over thirty

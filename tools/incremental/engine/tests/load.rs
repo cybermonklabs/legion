@@ -6,7 +6,8 @@
 
 mod common;
 
-use common::{Scratch, engine_program};
+use common::{Closures, Scratch, asker, by_asker, done, engine_program, file, got, layer, own, yes};
+use incremental::drive::{End, Now, status};
 use incremental::message::Question;
 use incremental::store::{Maker, OLDER_PARTS, Store};
 use incremental::world::digest;
@@ -324,6 +325,38 @@ fn status_says_of_a_unit_that_rests_on_the_load_that_only_a_run_can_know() {
         |unit: &str| format!("unknown   {unit}: it rests on the load of the project, which only a run starts");
     let expected = [unknown("a"), "waits     after_a: it needs a".to_owned(), unknown("b")];
     assert_eq!(printed.lines().collect::<Vec<_>>(), expected, "{printed}");
+}
+
+/// The units of two askers ask the same, and only what the one asker gets rests on the load. The units of one asker are decided
+/// by one walk through its answers, which says nothing of the other asker. And where a file changes on which the answers of one
+/// asker rest, each of its units runs, also those that are decided after the first.
+#[test]
+fn what_one_asker_gets_rests_on_the_load_and_what_another_gets_does_not() {
+    let scratch = Scratch::new();
+    ["plain", "loads"].iter().for_each(|asker| scratch.write(asker, "1"));
+    let load = Question::Load("project".to_owned());
+    let answer = |asker: Option<&str>, asked: &Question| match (asked, asker) {
+        (Question::Own(kind, _), None) if kind == "code" => by_asker(),
+        (Question::Own(kind, _), Some(asker)) if kind == "code" => layer(&scratch.read(asker), &[own("binary", asker)]),
+        (Question::Own(_, of), _) if of == "loads" => layer(&scratch.read(of), &[file(of), load.clone()]),
+        (Question::Own(_, of), _) => layer(&scratch.read(of), &[file(of)]),
+        _ => yes(asked),
+    };
+    let asker_of = |unit: &str| unit.split_once('.').unwrap().1.to_owned();
+    let run = |unit: &str| done(unit, vec![got(own("code", "F"), &scratch.read(&asker_of(unit)))]);
+    let names = ["1.plain", "2.loads", "3.plain", "4.loads", "5.plain"];
+    let units = names.iter().map(|unit| asker(unit, &asker_of(unit))).collect();
+    let mut plugin = Closures::new(units, answer, run);
+    scratch.drive(&mut plugin);
+    let now = status(&mut scratch.engine(&mut plugin), &[]).unwrap();
+    let is_unknown = |unit: &&&str| matches!(now[**unit], Now::Unknown);
+    assert_eq!(names.iter().filter(is_unknown).collect::<Vec<_>>(), [&"2.loads", &"4.loads"], "{now:?}");
+    for changed in ["loads", "plain"] {
+        scratch.write(changed, "2");
+        let ends = scratch.drive(&mut plugin);
+        let ran = ends.iter().filter(|(_, end)| matches!(end, End::Ran(..))).map(|(unit, _)| unit.as_str());
+        assert!(ran.eq(names.into_iter().filter(|unit| asker_of(unit) == changed)), "{changed}: {ends:?}");
+    }
 }
 
 /// The engine is killed while it waits for the load program, after it wrote the layers of the run. No layer of that run
