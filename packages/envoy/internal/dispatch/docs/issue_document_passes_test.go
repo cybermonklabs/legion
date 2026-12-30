@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -261,7 +262,7 @@ func TestSettlingAnIssuesDocumentsSettlesARetiredOneAndLeavesADeletedOne(t *test
 	requireOwes(t, service, deleted, true)
 }
 
-func askStateWriteOpens(t *testing.T, service *Service, ctx context.Context, asks []model.Ask, late *LateStates) []string {
+func askStateWriteOpens(t *testing.T, service *Service, ctx context.Context, asks []asks.Ask, late *LateStates) []string {
 	t.Helper()
 	var opened []string
 	service.afterForkRead = func(room string) { opened = append(opened, room) }
@@ -273,7 +274,7 @@ func askStateWriteOpens(t *testing.T, service *Service, ctx context.Context, ask
 	return opened
 }
 
-func discardedAskStateWriteOpens(t *testing.T, service *Service, asks []model.Ask, late *LateStates) []string {
+func discardedAskStateWriteOpens(t *testing.T, service *Service, asks []asks.Ask, late *LateStates) []string {
 	t.Helper()
 	tx, ledger := joinProbe(t, service)
 	defer func() {
@@ -313,17 +314,17 @@ func TestWritingIssueAskStatesOpensOnlyTheDocumentsThatCanShowThem(t *testing.T)
 	withoutBlock.BlockID = nil
 	_, ledger := joinProbe(t, service)
 	before := counter.Count()
-	if opened := askStateWriteOpens(t, service, ledger.ReadContext(context.Background()), []model.Ask{withoutBlock}, nil); len(opened) != 0 || counter.Count() != before {
+	if opened := askStateWriteOpens(t, service, ledger.ReadContext(context.Background()), []asks.Ask{withoutBlock}, nil); len(opened) != 0 || counter.Count() != before {
 		t.Errorf("a question with no block opened %q and sent %d statements, want none", opened, counter.Count()-before)
 	}
-	if opened, want := discardedAskStateWriteOpens(t, service, nil, &LateStates{Ended: []model.Ask{region}}), []string{behind, unindexed, owing}; !slices.Equal(opened, want) {
+	if opened, want := discardedAskStateWriteOpens(t, service, nil, &LateStates{Ended: []asks.Ask{region}}), []string{behind, unindexed, owing}; !slices.Equal(opened, want) {
 		t.Errorf("a repair with no open question opened %q, want %q: the documents whose index is behind or empty, and the one that owes a settlement", opened, want)
 	}
-	if opened, want := discardedAskStateWriteOpens(t, service, []model.Ask{region}, nil), []string{source, copied, behind, unindexed, owing}; !slices.Equal(opened, want) {
+	if opened, want := discardedAskStateWriteOpens(t, service, []asks.Ask{region}, nil), []string{source, copied, behind, unindexed, owing}; !slices.Equal(opened, want) {
 		t.Errorf("a question's state opened %q, want %q: the documents that can show it", opened, want)
 	}
 
-	writeIssueAskStates(t, service, []model.Ask{region}, closer, nil)
+	writeIssueAskStates(t, service, []asks.Ask{region}, closer, nil)
 	for _, document := range append(documents, elsewhere) {
 		shown := strings.Contains(storedMarkdown(t, service.store, document), `state="resolved"`)
 		if want := slices.Contains([]string{source, copied, behind, unindexed}, document); shown != want {
@@ -345,7 +346,7 @@ func TestWritingIssueAskStatesOpensADocumentThatItsTransactionSettled(t *testing
 		t.Fatalf("settle the held edit in the transaction: %v", err)
 	}
 	asked := slices.Collect(maps.Values(ledger.Asks.Blocks(held)))
-	asked = slices.DeleteFunc(asked, func(ask model.Ask) bool { return *ask.BlockID != "fresh" })
+	asked = slices.DeleteFunc(asked, func(ask asks.Ask) bool { return *ask.BlockID != "fresh" })
 	if len(asked) != 1 {
 		t.Fatalf("the settlement opened %d questions of the held edit, want one", len(asked))
 	}
@@ -368,10 +369,10 @@ func TestWritingIssueAskStatesOpensEveryDocumentForABlockIDThatNoIndexHolds(t *t
 	seedSettled(t, service, transportBlock, other)
 	closer := model.Actor{Kind: "user", ID: "closer"}
 	asked := withdrawnAsk(blockAskOn(t, service, source, strings.Repeat("r", text.MaxBlockIDBytes+1)), closer)
-	if opened := discardedAskStateWriteOpens(t, service, []model.Ask{asked}, nil); !slices.Equal(opened, documents) {
+	if opened := discardedAskStateWriteOpens(t, service, []asks.Ask{asked}, nil); !slices.Equal(opened, documents) {
 		t.Errorf("a question whose block id is in no index opened %q, want each document of the issue, %q", opened, documents)
 	}
-	writeIssueAskStates(t, service, []model.Ask{asked}, closer, nil)
+	writeIssueAskStates(t, service, []asks.Ask{asked}, closer, nil)
 	for _, document := range []string{source, copied} {
 		if markdown := storedMarkdown(t, service.store, document); !strings.Contains(markdown, `state="resolved"`) {
 			t.Errorf("document %s shows %q, want the question as resolved", document, markdown)

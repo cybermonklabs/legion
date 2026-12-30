@@ -24,6 +24,7 @@ import (
 	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -248,7 +249,7 @@ func TestWritingIssueAskStatesOnARunTheCloseCutsStoresNothing(t *testing.T) {
 		if err := store.LockOwner(ctx, tx, store.IssueOwner("DOC-1")); err != nil {
 			return fmt.Errorf("lock the issue: %w", err)
 		}
-		return service.WriteIssueAskStates(ctx, "DOC-1", []model.Ask{withdrawnAsk(region, closer)}, closer, nil)
+		return service.WriteIssueAskStates(ctx, "DOC-1", []asks.Ask{withdrawnAsk(region, closer)}, closer, nil)
 	})
 	if !errors.Is(err, ErrIssueClosed) {
 		t.Fatalf("the ask-state write over a run the close cuts = %v, want ErrIssueClosed", err)

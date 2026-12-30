@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -585,7 +586,7 @@ type peerInsertDocs struct {
 	once   sync.Once
 }
 
-func (d *peerInsertDocs) WriteIssueAskStates(ctx context.Context, issueKey string, asks []model.Ask, actor model.Actor, late *docs.LateStates) error {
+func (d *peerInsertDocs) WriteIssueAskStates(ctx context.Context, issueKey string, asks []asks.Ask, actor model.Actor, late *docs.LateStates) error {
 	err := d.API.WriteIssueAskStates(ctx, issueKey, asks, actor, late)
 	if err == nil && late == nil && d.insert != nil {
 		d.once.Do(d.insert)

@@ -71,11 +71,11 @@ func isLifecycleWrite(ctx context.Context) bool {
 // LateStates is what a repair of a closed issue also writes into the documents that it opens anyway:
 // the questions that ended before it, and the blocks that have no question, which lose their stored
 // state.
-type LateStates struct{ Ended []model.Ask }
+type LateStates struct{ Ended []asks.Ask }
 
-func documentsToShow(ctx context.Context, tx pgx.Tx, issueKey string, asks []model.Ask) ([]string, error) {
+func documentsToShow(ctx context.Context, tx pgx.Tx, issueKey string, shown []asks.Ask) ([]string, error) {
 	var blocks []string
-	for _, ask := range asks {
+	for _, ask := range shown {
 		if ask.BlockID == nil {
 			continue
 		}
@@ -87,20 +87,20 @@ func documentsToShow(ctx context.Context, tx pgx.Tx, issueKey string, asks []mod
 	return listDocuments(ctx, tx, issueDocumentsToShow, issueKey, queueFor(ctx, tx).changedDocuments(), blocks)
 }
 
-func (s *Service) WriteIssueAskStates(ctx context.Context, issueKey string, asks []model.Ask, actor model.Actor, late *LateStates) error {
+func (s *Service) WriteIssueAskStates(ctx context.Context, issueKey string, shown []asks.Ask, actor model.Actor, late *LateStates) error {
 	tx, joined := txFromContext(ctx)
 	if !joined {
 		return errUnjoined
 	}
-	if late == nil && !slices.ContainsFunc(asks, func(ask model.Ask) bool { return ask.BlockID != nil }) {
+	if late == nil && !slices.ContainsFunc(shown, func(ask asks.Ask) bool { return ask.BlockID != nil }) {
 		return nil
 	}
-	documents, err := documentsToShow(ctx, tx, issueKey, asks)
+	documents, err := documentsToShow(ctx, tx, issueKey, shown)
 	if err != nil {
 		return err
 	}
 	// kept for one release: stored-ask-state
-	given := asksByID(asks)
+	given := asksByID(shown)
 	if late != nil {
 		maps.Copy(given, asksByID(late.Ended))
 	}
@@ -121,9 +121,9 @@ func (s *Service) WriteIssueAskStates(ctx context.Context, issueKey string, asks
 	return nil
 }
 
-func asksByID(asks []model.Ask) map[string]model.Ask {
-	given := make(map[string]model.Ask, len(asks))
-	for _, ask := range asks {
+func asksByID(listed []asks.Ask) map[string]asks.Ask {
+	given := make(map[string]asks.Ask, len(listed))
+	for _, ask := range listed {
 		given[ask.ID] = ask
 	}
 	return given
@@ -134,12 +134,12 @@ func (s *Service) writeDocumentAskStates(
 	tx pgx.Tx,
 	artifactID string,
 	owner artifactOwner,
-	asks map[string]model.Ask,
+	moved map[string]asks.Ask,
 	actor model.Actor,
 	stripUnindexed bool,
 ) error {
-	given := func(row model.Ask) (model.Ask, bool) {
-		ask, wanted := asks[row.ID]
+	given := func(row asks.Ask) (asks.Ask, bool) {
+		ask, wanted := moved[row.ID]
 		return ask, wanted
 	}
 	err := s.applyLive(ctx, artifactID, actor, func(doc *crdt.Doc, current pmdoc.ValidDocument, _ func(func(*crdt.Transaction))) error {
@@ -399,7 +399,7 @@ func readIssueAskStateWrites(
 	artifactID string,
 	owner artifactOwner,
 	tree *pmdoc.Node,
-	wanted func(row model.Ask) (model.Ask, bool),
+	wanted func(row asks.Ask) (asks.Ask, bool),
 	stripUnindexed bool,
 ) (settlementReconciliation, error) {
 	var writes settlementReconciliation
@@ -418,7 +418,7 @@ func readIssueAskStateWrites(
 		return settlementReconciliation{}, err
 	}
 	// kept for one release: stored-ask-state
-	shown := func(ask, row model.Ask) model.Ask {
+	shown := func(ask, row asks.Ask) asks.Ask {
 		if ask.State != row.State {
 			return ask
 		}
@@ -444,7 +444,7 @@ func readIssueAskStateWrites(
 	return writes, nil
 }
 
-func closedIssueAskState(row model.Ask) (model.Ask, bool) {
+func closedIssueAskState(row asks.Ask) (asks.Ask, bool) {
 	return row, row.State == "resolved" || row.State == "answered"
 }
 

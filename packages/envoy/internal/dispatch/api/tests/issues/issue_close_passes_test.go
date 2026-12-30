@@ -106,7 +106,7 @@ func (h *closeHooks) PrepareIssueClose(ctx context.Context, issueKey string, def
 	return err
 }
 
-func (h *closeHooks) WriteIssueAskStates(ctx context.Context, issueKey string, asks []model.Ask, actor model.Actor, late *docs.LateStates) error {
+func (h *closeHooks) WriteIssueAskStates(ctx context.Context, issueKey string, asks []asks.Ask, actor model.Actor, late *docs.LateStates) error {
 	err := h.API.WriteIssueAskStates(ctx, issueKey, asks, actor, late)
 	if err == nil && h.duringWrite != nil {
 		h.write.Do(h.duringWrite)
@@ -339,7 +339,7 @@ func (r *closeRig) judge(t *testing.T, closed bool) map[string]int {
 	if err != nil {
 		t.Fatalf("mark each document as one that owes work: %v", err)
 	}
-	r.writeStates(t, func(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger) ([]model.Ask, *docs.LateStates, error) {
+	r.writeStates(t, func(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger) ([]asks.Ask, *docs.LateStates, error) {
 		if closed {
 			ended, err := api.ServerAskReadsForTest(testserver.UnsentAskServer()).In(tx).EndedUnchecked(ctx, r.issue)
 			return nil, &docs.LateStates{Ended: ended}, err
@@ -349,7 +349,7 @@ func (r *closeRig) judge(t *testing.T, closed bool) map[string]int {
 			return nil, nil, err
 		}
 		open, err := asks.OpenOfIssue(ctx, ledger.Asks, lock, r.issue)
-		questions := make([]model.Ask, len(open))
+		questions := make([]asks.Ask, len(open))
 		for index, stored := range open {
 			questions[index] = stored.Ask
 		}
@@ -367,7 +367,7 @@ func (r *closeRig) judge(t *testing.T, closed bool) map[string]int {
 	return wrote
 }
 
-func (r *closeRig) writeStates(t *testing.T, read func(context.Context, pgx.Tx, *docs.Ledger) ([]model.Ask, *docs.LateStates, error)) {
+func (r *closeRig) writeStates(t *testing.T, read func(context.Context, pgx.Tx, *docs.Ledger) ([]asks.Ask, *docs.LateStates, error)) {
 	t.Helper()
 	ctx := testwait.Context(t)
 	tx, err := r.database.Pool.Begin(ctx)
@@ -487,9 +487,9 @@ func closeWithWorkOwed(t *testing.T, route closeRoute) {
 	rig.requireNoWorkLeft(t)
 
 	t.Run("a pass over every document sees an old state", func(t *testing.T) {
-		rig.writeStates(t, func(ctx context.Context, tx pgx.Tx, _ *docs.Ledger) ([]model.Ask, *docs.LateStates, error) {
+		rig.writeStates(t, func(ctx context.Context, tx pgx.Tx, _ *docs.Ledger) ([]asks.Ask, *docs.LateStates, error) {
 			ended, err := api.ServerAskReadsForTest(testserver.UnsentAskServer()).In(tx).EndedUnchecked(ctx, rig.issue)
-			old := slices.DeleteFunc(ended, func(ask model.Ask) bool { return *ask.BlockID != elsewhereQuestion })
+			old := slices.DeleteFunc(ended, func(ask asks.Ask) bool { return *ask.BlockID != elsewhereQuestion })
 			for index := range old {
 				old[index].State = asks.StateOpen
 			}

@@ -313,7 +313,7 @@ func (s *Service) textAsks(ctx context.Context, artifactID string, tree *pmdoc.N
 		if err != nil {
 			return err
 		}
-		shown := func(ask model.Ask) model.Ask {
+		shown := func(ask asks.Ask) asks.Ask {
 			answers[ask.ID].ApplyTo(&ask)
 			return ask
 		}
@@ -362,7 +362,7 @@ func askNodeAnswers(ctx context.Context, tx pgx.Tx, ids []string) (map[string]as
 	return answers, nil
 }
 
-func plannedAskNodeAnswer(ask model.Ask) askNodeAnswer {
+func plannedAskNodeAnswer(ask asks.Ask) askNodeAnswer {
 	held := askNodeAnswer{NodeAnswer: asks.NodeAnswer{Named: true, State: ask.State}}
 	// kept for one release: catch-up
 	held.planned = true
@@ -376,7 +376,7 @@ func plannedAskNodeAnswer(ask model.Ask) askNodeAnswer {
 	return held
 }
 
-func textAskOf(blockID string, ask model.Ask, copied string) model.TextAsk {
+func textAskOf(blockID string, ask asks.Ask, copied string) model.TextAsk {
 	entry := model.TextAsk{BlockID: blockID, State: ask.State}
 	if copied != "" {
 		entry.CopiedFrom, entry.CopiedFromDocument = ask.ID, copied
