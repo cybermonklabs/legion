@@ -47,7 +47,7 @@ func emptySourceKeys(t *testing.T, database *store.Store, table, id string) {
 		columns = append(columns, "writer_project", "writer_person", "writer_recorded", "writer_decides", "writer_project_known", "writer_origin", "recipient_project")
 	}
 	withoutTriggers(t, database, func(tx pgx.Tx) error {
-		emptied, err := tx.Exec(t.Context(), `update `+table+` set `+strings.Join(columns, " = null, ")+` = null where id::text = $1`, id)
+		emptied, err := tx.Exec(t.Context(), `update `+table+` set `+strings.Join(columns, " = default, ")+` = default where id::text = $1`, id)
 		if err == nil && emptied.RowsAffected() != 1 {
 			err = fmt.Errorf("emptied the keys of %d rows of %s, want one", emptied.RowsAffected(), table)
 		}
