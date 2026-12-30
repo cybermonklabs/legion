@@ -166,6 +166,20 @@ func TestASearchOfAProjectGivenToItsReaderHoldsWhatItFindsByMeaning(t *testing.T
 				t.Errorf("%s as %s, who was given %s before the search's transaction, embedded its words %d times and answered %s, want %s, which its words find, and %s, which its meaning finds, and no mark",
 					path, apitest.SnapshotReader, apitest.PrivateTestProject, embeddings, answer, wordsFind, meaningFinds)
 			}
+			testserver.AwaitBackgroundWrites(t, rig.Served)
+			records := testserver.SearchRecordsWhere(t, rig.Database, "words = $1", snapshotSearchWord)
+			if len(records) != 2 {
+				t.Fatalf("%d searches are on record, want 2", len(records))
+			}
+			var ended []string
+			for _, step := range records[1].Steps {
+				if step.Name == core.SearchStepStatementForTest {
+					ended = append(ended, step.Outcome)
+				}
+			}
+			if want := []string{core.SearchOutcomeOKForTest, core.SearchOutcomeOKForTest}; !slices.Equal(ended, want) {
+				t.Errorf("the record of %s says that its statements ended %q, want %q: one that found the project shown, and one that searched it", path, ended, want)
+			}
 		})
 	}
 }

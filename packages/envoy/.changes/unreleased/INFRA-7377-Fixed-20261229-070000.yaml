@@ -1,8 +1,8 @@
 kind: Fixed
 body: |-
   A search by meaning at a past time (`as_of`, or a token that carries one) ranks the texts by
-  their words while its query is embedded, and reads an issue or a document only when its rank can
-  put it on the page.
+  their words while its query is embedded, and builds an issue only when its own rank, or that of a
+  text on it, can reach the page.
   It compares the embedded texts with up to two parallel workers of PostgreSQL.
   A search that names a project its reader may not see compares no embedded text.
   Texts that are equally near to the query are compared in the order of their ids, so a search that

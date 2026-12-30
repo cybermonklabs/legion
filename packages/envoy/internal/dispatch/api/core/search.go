@@ -1417,7 +1417,13 @@ func (s *Server) runSearchStages(ctx context.Context, trace *SearchTrace, parame
 			return displaymodel.SearchResponse{Results: []displaymodel.SearchResult{}, Limit: parameters.Limit, Offset: parameters.Offset}, nil
 		}
 	}
-	return s.runSearchPath(ctx, trace, parameters)
+	response, err = s.runSearchPath(ctx, trace, parameters)
+	var shown *searchProjectShown
+	if errors.As(err, &shown) {
+		parameters.Viewer = shown.viewer
+		return s.runSearchPath(ctx, trace, parameters)
+	}
+	return response, err
 }
 
 func (s *Server) runSearchPath(ctx context.Context, trace *SearchTrace, parameters SearchParameters) (displaymodel.SearchResponse, error) {
@@ -1429,7 +1435,8 @@ func (s *Server) runSearchPath(ctx context.Context, trace *SearchTrace, paramete
 	case parameters.wordsAloneAtACut():
 		run = s.runKeywordsOnly
 	case parameters.Project != "" && !parameters.Viewer.Reads(parameters.Project):
-		run = s.runHiddenProject
+		parameters.hiddenProject = true
+		run = s.runKeywordsOnly
 	case s.Deps.Embedder == nil:
 		trace.noteNoEmbedder()
 	default:
@@ -1471,11 +1478,6 @@ func (s *Server) runSearchPath(ctx context.Context, trace *SearchTrace, paramete
 	}
 	trace.startStatement(searchStepStatement)
 	response, err := run(ctx, parameters)
-	var shown *searchProjectShown
-	if errors.As(err, &shown) {
-		parameters.Viewer = shown.viewer
-		return s.runSearchPath(ctx, trace, parameters)
-	}
 	if err != nil {
 		err = SearchFailed(ctx, err)
 	}
@@ -1643,11 +1645,6 @@ type searchProjectShown struct{ viewer model.Viewer }
 
 func (*searchProjectShown) Error() string {
 	return "api: a project the search names became readable while the search ran"
-}
-
-func (s *Server) runHiddenProject(ctx context.Context, parameters SearchParameters) (displaymodel.SearchResponse, error) {
-	parameters.hiddenProject = true
-	return s.runKeywordsOnly(ctx, parameters)
 }
 
 func (s *Server) RunKeywordSearch(ctx context.Context, parameters SearchParameters, bound time.Duration) (displaymodel.SearchResponse, error) {
