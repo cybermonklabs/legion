@@ -1,0 +1,122 @@
+// Package calibration is the recorded calibration of a cold migration of Dispatch's migration set:
+// what coldmigration measured once on a CI runner, and the counts of shared-buffer blocks that a
+// cold migration may take for a time. calibration.json holds the calibration in force, which names
+// the newest baseline of the set that it measured. coldmigration writes a record (--calibrate),
+// baseline cut puts it in place, and coldmigration_test takes its bound from it.
+package calibration
+
+import (
+	"bytes"
+	_ "embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"regexp"
+	"time"
+)
+
+// Path is where a checkout of the repository holds the calibration in force.
+const Path = "packages/envoy/internal/dispatch/store/cmd/coldmigration/calibration/calibration.json"
+
+// CutCommand is the command that makes a baseline and records its calibration, run from the root of
+// a checkout. With no flag it prints what it needs next.
+const CutCommand = "go run ./packages/envoy/internal/dispatch/store/cmd/baseline cut"
+
+//go:embed calibration.json
+var inForce []byte
+
+// Migration is what one measured migration of an empty database took.
+type Migration struct {
+	Files  int           `json:"files"`
+	Time   time.Duration `json:"time_ns"`
+	Blocks int64         `json:"blocks"`
+}
+
+// Record is one calibration. Set is the migration of the set as built, from its newest baseline.
+// Replay is the migration of every file of the set but the baselines, and Newest the part of Replay
+// that the newest files took, whose blocks can cost more time than those of the whole. Runner is the
+// class of the CI runner, and Race whether the measured binary was built with the race detector:
+// a faster machine or build would raise the bound.
+type Record struct {
+	Baseline string    `json:"baseline"`
+	Commit   string    `json:"commit"`
+	Job      string    `json:"job"`
+	Runner   string    `json:"runner"`
+	Race     bool      `json:"race"`
+	Set      Migration `json:"set"`
+	Replay   Migration `json:"replay"`
+	Newest   Migration `json:"newest"`
+}
+
+// Cost is the seconds that a block added to the set takes: the dearer of the two replays' averages.
+func (r Record) Cost() float64 {
+	return max(r.Replay.Time.Seconds()/float64(r.Replay.Blocks), r.Newest.Time.Seconds()/float64(r.Newest.Blocks))
+}
+
+// Figure is the count of blocks at which a cold migration takes the given seconds.
+func (r Record) Figure(seconds float64) int64 {
+	blocks, took := float64(r.Set.Blocks), r.Set.Time.Seconds()
+	return int64(math.Floor(min(blocks*seconds/took, blocks+(seconds-took)/r.Cost())))
+}
+
+// Bound is the most blocks that a cold migration of the set may take: the 20 s figure, rounded down
+// to a thousand.
+func (r Record) Bound() int64 {
+	return r.Figure(20) / 1000 * 1000
+}
+
+// Text is the record as a file holds it.
+func (r Record) Text() []byte {
+	text, err := json.MarshalIndent(r, "", "  ")
+	if err != nil {
+		panic(err)
+	}
+	return append(text, '\n')
+}
+
+// InForce is the calibration that this build's checkout records.
+func InForce() (Record, error) {
+	record, err := Read(inForce)
+	if err != nil {
+		return Record{}, fmt.Errorf("%s: %w", Path, err)
+	}
+	return record, nil
+}
+
+var fullCommit = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+// Read reads a record from text and refuses one that lacks a value.
+func Read(text []byte) (Record, error) {
+	decoder := json.NewDecoder(bytes.NewReader(text))
+	decoder.DisallowUnknownFields()
+	var r Record
+	if err := decoder.Decode(&r); err != nil {
+		return Record{}, fmt.Errorf("it is no calibration record: %w", err)
+	}
+	var problems []error
+	if r.Baseline == "" {
+		problems = append(problems, errors.New("it names no baseline"))
+	}
+	if !fullCommit.MatchString(r.Commit) {
+		problems = append(problems, errors.New("its commit is not 40 lower-case hex digits"))
+	}
+	if r.Job == "" {
+		problems = append(problems, errors.New("it names no job"))
+	}
+	if r.Runner == "" {
+		problems = append(problems, errors.New("it names no runner class"))
+	}
+	for _, part := range []struct {
+		name string
+		m    Migration
+	}{{"set", r.Set}, {"replay", r.Replay}, {"newest", r.Newest}} {
+		if part.m.Files <= 0 || part.m.Time <= 0 || part.m.Blocks <= 0 {
+			problems = append(problems, fmt.Errorf("its %s has no count of files, time or count of blocks above zero", part.name))
+		}
+	}
+	if len(problems) > 0 {
+		return Record{}, errors.Join(problems...)
+	}
+	return r, nil
+}
