@@ -829,7 +829,7 @@ export function CommentTurn({
           {ASK_LINK_WORDS.open_in_document}
         </Link>
       )}
-      <div className="flex justify-end gap-1">
+      <div className="flex justify-end gap-1 any-pointer-coarse:min-h-11">
         {forceExpanded ? null : (
           <Button
             aria-expanded={currentExpanded}
