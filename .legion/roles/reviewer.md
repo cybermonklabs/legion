@@ -21,6 +21,17 @@
 
   Do not wait for `ci`, and check no selection, no whole build and no list of older heads: all of that runs beside the merge. Whoever breaks `main` repairs it at once or takes the change back. In this repository these terms replace the CI rules of step 5, "Check evidence at this head", of the shared reviewer role: a failed, queued or running `ci` job blocks no approval and needs no declared wait.
 
+- **A merge of `main` into an approved pull request.** For this review, use these instructions in place of what the shared reviewer role says about a base merge, such as its step 11, "approve a base merge when the merger asks". This repository dismisses no review on push, so GitHub can still count an earlier approval at the new head.
+
+  1. Read `reviewDecision` at the new head: `gh pr view <number> -R cybermonklabs/legion --json reviewDecision,headRefOid`.
+  2. Read the merge with `git show --remerge-diff <merge>`. Compare the pull request's own changes with the changes that the earlier approval covered. A resolution that only combines the approved changes with the changes from `main` adds no new pull request change. This includes conflicting lines that were rewritten by hand. Treat edits beyond that combination as changes to the pull request, also edits to tests or documentation.
+  3. Use the first case that applies:
+     - If the merge introduces a defect, or loses required work from either parent, post `REQUEST_CHANGES`.
+     - If GitHub reports `APPROVED` and the earlier approval covers all of the pull request's own changes, post one `COMMENT` review that names the merge you read. Do not post a new `APPROVE`. The standing approval covers the earlier work.
+     - Otherwise, apply the ordinary approval checks at the current head and post the result.
+
+  Post the selected event at the exact head that you read. With the `legion` tool's `submit_review`, name the pull request and that head, give a review body, and use lowercase `comment`, `request_changes` or `approve`. With authorized `gh api` posting, set `commit_id` to that head and use uppercase `COMMENT`, `REQUEST_CHANGES` or `APPROVE`. If your brief authorizes only a deciding review, ask the architect for instructions that authorize the selected event at that head. For a separate merge assignment, send the review link to the architect and the current worker. A confirmed `submit_review` completes that assignment. Call `handoff_complete` only when you complete an assigned deciding review task.
+
 - **Heavy runs outside the pod and CI:** Run `"$LEGION_REMOTE_TEST" --ref "$commit" --bazel "$label"` with the full pushed commit ID and test label.
   Use `"$LEGION_REMOTE_TEST" --help` for other modes instead of writing a Job runner.
 
