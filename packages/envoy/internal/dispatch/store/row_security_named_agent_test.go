@@ -66,7 +66,7 @@ func TestTheKeysOfASessionLeaveOutAnEntryThatHidesItsWriter(t *testing.T) {
 		}
 	}
 	reads["dispatch_session_write_event_keys"] = func(entry int) string {
-		return `select exists (select from public.dispatch_session_write_event_keys('KEYCASE-1', '` + entries[entry].session + `', 0, '{}', 100) found
+		return `select exists (select from public.dispatch_session_write_event_keys('KEYCASE-1', '` + entries[entry].session + `', 0, 100) found
 			where found.id = ` + strconv.FormatInt(events[entry], 10) + `)`
 	}
 	reads["dispatch_session_ask_keys"] = func(entry int) string {
@@ -158,7 +158,7 @@ func TestAnAgentWithoutAProjectIsFoundByWhoSeesNoProject(t *testing.T) {
 	}
 	reads := map[string]func(index int) string{
 		"dispatch_session_write_event_keys": func(index int) string {
-			return `public.dispatch_session_write_event_keys('KEYCASE-1', '` + agents[index] + `', 0, '{}', 100) found where found.id = ` + strconv.FormatInt(events[index], 10)
+			return `public.dispatch_session_write_event_keys('KEYCASE-1', '` + agents[index] + `', 0, 100) found where found.id = ` + strconv.FormatInt(events[index], 10)
 		},
 		"dispatch_session_last_event_keys": func(index int) string {
 			return `public.dispatch_session_last_event_keys(array['` + agents[index] + `']) found where found.id = ` + strconv.FormatInt(events[index], 10)

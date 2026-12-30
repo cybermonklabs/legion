@@ -131,7 +131,7 @@ func TestTargetOnlyKeysMoveThroughThreeTablesWithoutChangingSource(t *testing.T)
 	require("after the move commits", database.Pool, "BETA")
 
 	changeRow(t, database, `alter table target_only_source disable trigger user; update target_only_source set project_key = 'GAMMA' where id = 1`)
-	if err := classes.copyKeys(t.Context(), database.Pool, targetSource, map[string]any{"id": 1}); err != nil {
+	if err := classes.copyKeys(t.Context(), database.Pool, targetSource, map[string]string{"id": "1"}); err != nil {
 		t.Fatal(err)
 	}
 	require("after CopyKeys", database.Pool, "GAMMA")
@@ -211,7 +211,7 @@ func TestTargetOnlyProofDetectsAMissingMiddleAndSourceWrites(t *testing.T) {
 			}
 			if strings.HasPrefix(control.name, "copy") {
 				changeRow(t, database, `alter table target_only_source disable trigger user; update target_only_source set project_key = 'BETA' where id = 1`)
-				if err := classes.copyKeys(t.Context(), database.Pool, targetSource, map[string]any{"id": 1}); err != nil {
+				if err := classes.copyKeys(t.Context(), database.Pool, targetSource, map[string]string{"id": "1"}); err != nil {
 					t.Fatal(err)
 				}
 			} else {

@@ -17,6 +17,9 @@ const ownerWithTheTaskTables = "the change that decides whose rows the tables of
 const ownerWithTheKeptCounts = "migration 20261225210000_kept_count_request_reader makes it run as its owner and has every stored count made anew once, " +
 	"and no project can be private before that"
 
+const ownerWithTheSearchUpkeep = "the change that closes the tables of the search's upkeep makes it run as its owner. " +
+	"Until then those tables stand open to requests, and no project can be private while they do"
+
 // callersTriggers holds the reason of each trigger function that touches a table with row security
 // and yet runs with the rights of the request whose write fires it.
 var callersTriggers = map[string]string{
@@ -27,13 +30,17 @@ var callersTriggers = map[string]string{
 	"asks_normalize_approved_carries_version": "it copies a value of a review into the saved question, which names the document itself: " +
 		"as its owner it could show the writer a value of a hidden document. This build writes the value with the question, " +
 		"so the trigger reads a review only for a row of an earlier build, which writes as the tables' owner",
-	"backlink_mark_ask_block_refs":     ownerWithTheKeptCounts,
-	"backlink_mark_ask_blocks":         ownerWithTheKeptCounts,
-	"backlink_mark_block_refs":         ownerWithTheKeptCounts,
-	"backlink_mark_comment_block_refs": ownerWithTheKeptCounts,
-	"backlink_mark_graph_tuples":       ownerWithTheKeptCounts,
-	"backlink_mark_message_block_refs": ownerWithTheKeptCounts,
-	"backlink_mark_refs":               ownerWithTheKeptCounts,
+	"backlink_mark_ask_block_refs":         ownerWithTheKeptCounts,
+	"backlink_mark_ask_blocks":             ownerWithTheKeptCounts,
+	"backlink_mark_block_refs":             ownerWithTheKeptCounts,
+	"backlink_mark_comment_block_refs":     ownerWithTheKeptCounts,
+	"backlink_mark_graph_tuples":           ownerWithTheKeptCounts,
+	"backlink_mark_message_block_refs":     ownerWithTheKeptCounts,
+	"backlink_mark_refs":                   ownerWithTheKeptCounts,
+	"search_upkeep_artifact_versions_mark": ownerWithTheSearchUpkeep,
+	"search_upkeep_artifacts_mark":         ownerWithTheSearchUpkeep,
+	"search_upkeep_embedding_rows":         ownerWithTheSearchUpkeep,
+	"search_upkeep_issues_mark":            ownerWithTheSearchUpkeep,
 	"role_holders_mirror": "it reads no other row, and writes the saved row's holder into a table that has the same policy; " +
 		"a write of this build turns it off and fills both tables itself",
 }

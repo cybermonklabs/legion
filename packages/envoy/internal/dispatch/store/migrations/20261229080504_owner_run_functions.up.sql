@@ -1,3 +1,6 @@
+-- Functions that a request runs as the tables' owner, and trigger functions of a request's writes that keep the server's own
+-- work. The file makes functions and changes the rights of others, so it locks no table.
+
 -- dispatch_search_coverage answers the counts that the writes keep, and answers no row where one of
 -- them could count an item that the caller may not read: a project is private or is being made private, or
 -- the caller is a limited member or does not see every project. It is stable, so its checks and its counts
@@ -58,3 +61,62 @@ end
 $$;
 revoke all on function public.dispatch_search_coverage(text) from public;
 grant execute on function public.dispatch_search_coverage(text) to dispatch_app;
+
+-- A supplied viewer's project privacy predicates read present project facts beyond request row filtering.
+create function public.dispatch_project_hidden_private(project_key text, projects text[]) returns boolean
+language sql stable parallel safe security definer
+set search_path = pg_catalog, public, pg_temp
+as $$
+  select exists (
+    select from public.projects p
+    where p.key = $1 and p.visibility is distinct from 'public'
+      and not coalesce(p.key = any($2), false)
+  )
+$$;
+revoke all on function public.dispatch_project_hidden_private(text, text[]) from public;
+grant execute on function public.dispatch_project_hidden_private(text, text[]) to dispatch_app;
+
+-- Cache keys come from source text already admitted by its own policy. The cache mixes projects,
+-- so only this exact hash/mode read runs as owner; direct request reads remain closed.
+create function public.dispatch_read_display_trees(tree_version integer, sums bytea[], modes smallint[])
+returns table (sum bytea, mode smallint, tree bytea)
+language sql stable parallel safe security definer
+set search_path = pg_catalog, public, pg_temp
+as $$
+  select candidate.sum, candidate.mode, candidate.tree
+  from (
+    select stored.sum, stored.mode, stored.tree
+    from public.text_trees stored
+    where stored.version = $1 and stored.mode = any($3) and stored.sum = any($2)
+    offset 0
+  ) candidate
+  where exists (
+    select 1
+    from unnest($2, $3) as requested (sum, mode)
+    where requested.sum = candidate.sum and requested.mode = candidate.mode
+  )
+$$;
+revoke all on function public.dispatch_read_display_trees(integer, bytea[], smallint[]) from public;
+revoke all on function public.dispatch_read_display_trees(integer, bytea[], smallint[]) from dispatch_row_limited;
+grant execute on function public.dispatch_read_display_trees(integer, bytea[], smallint[]) to dispatch_app;
+
+-- A write of an external link records owed check reads in server-only storage, which no request may write itself.
+-- Only the function's rights change; earlier builds retain their writers and need only an image rollback.
+alter function public.check_states_owe_external_link() security definer;
+alter function public.check_states_owe_external_link() set search_path = pg_catalog, public, pg_temp;
+revoke all on function public.check_states_owe_external_link() from public;
+
+-- Content writes maintain complete check obligations and approval stamps without granting request access to server-only work.
+-- Only trigger-function metadata changes; earlier builds retain their writers and need only an image rollback.
+alter function public.check_states_owe_result() security definer;
+alter function public.check_states_owe_result() set search_path = pg_catalog, public, pg_temp;
+revoke all on function public.check_states_owe_result() from public;
+alter function public.check_states_owe_retraction() security definer;
+alter function public.check_states_owe_retraction() set search_path = pg_catalog, public, pg_temp;
+revoke all on function public.check_states_owe_retraction() from public;
+alter function public.check_states_owe_check_block() security definer;
+alter function public.check_states_owe_check_block() set search_path = pg_catalog, public, pg_temp;
+revoke all on function public.check_states_owe_check_block() from public;
+alter function public.check_states_notify_unstamped_publication() security definer;
+alter function public.check_states_notify_unstamped_publication() set search_path = pg_catalog, public, pg_temp;
+revoke all on function public.check_states_notify_unstamped_publication() from public;

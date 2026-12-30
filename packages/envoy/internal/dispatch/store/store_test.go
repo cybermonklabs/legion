@@ -724,7 +724,7 @@ var handMadeTables = []string{
 func TestTheFirstLockOfEveryMigrationTakesEachTableItLocksInAModeAnAutovacuumBlocks(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	conn := connectWithVersionTable(t, ctx)
+	conn := connectForTest(t, ctx, openEmptyTestStore(t))
 	if err := pgmigratetest.CheckFirstLocksAgainstLocks(ctx, conn, migrationFiles, "migrations"); err != nil {
 		t.Fatal(err)
 	}
@@ -1028,15 +1028,6 @@ func connectForTest(t *testing.T, ctx context.Context, store *Store) *pgx.Conn {
 	}
 	t.Cleanup(func() { conn.Close(context.Background()) })
 	return conn
-}
-
-func connectWithVersionTable(t *testing.T, ctx context.Context) *pgx.Conn {
-	t.Helper()
-	store := openEmptyTestStore(t)
-	if _, err := store.prepareVersionTable(ctx, nil); err != nil {
-		t.Fatalf("make the runner's version table: %v", err)
-	}
-	return connectForTest(t, ctx, store)
 }
 
 // rowsReadOf answers how many rows of table the transaction tx has read so far, by a scan of the

@@ -280,8 +280,9 @@ func TestTheRepackCheckReadsAReadOnlySourceInOneStatementForEachBatch(t *testing
 	}
 
 	sourceURL := repackReaderURL(t, source, map[string]string{"default_transaction_read_only": "on"})
-	if _, err := source.Pool.Exec(ctx, "grant dispatch_reader to "+sourceURL.User.Username()); err != nil {
-		t.Fatalf("make the source's login a member of dispatch_reader: %v", err)
+	reader := sourceURL.User.Username()
+	if _, err := source.Pool.Exec(ctx, "grant dispatch_reader to "+reader+"; alter role "+reader+" bypassrls"); err != nil {
+		t.Fatalf("make the source's login a member of dispatch_reader that no row policy holds: %v", err)
 	}
 	urlFile := filepath.Join(t.TempDir(), "source-url")
 	if err := os.WriteFile(urlFile, []byte(sourceURL.String()+"\n"), 0o600); err != nil {
@@ -316,7 +317,7 @@ func TestTheRepackCheckReadsAReadOnlySourceInOneStatementForEachBatch(t *testing
 	if line == nil {
 		t.Fatalf("versions-repack-check printed no line of its source statements")
 	}
-	const besideBatches = 7
+	const besideBatches = 8
 	if statements, err := strconv.Atoi(line[1]); err != nil || statements != besideBatches+versions {
 		t.Errorf("versions-repack-check sent %s source statements, want %d: %d for one document beside its batches, and a batch for each of %d versions, none of which fits --batch-bytes",
 			line[1], besideBatches+versions, besideBatches, versions)

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"errors"
 	"slices"
 	"testing"
 
@@ -74,8 +75,8 @@ func TestARequestHoldsNoRightOnATableItsPolicyCloses(t *testing.T) {
 	}
 
 	closed := closedRelations(t, database.Pool)
-	if !slices.Contains(closed, "meaning_vectors_default") {
-		t.Fatalf("the catalog's closed relations %q lack the default partition of the meaning vectors", closed)
+	if len(closed) == 0 {
+		t.Fatal("the catalog names no closed table, so the classes are compared with nothing")
 	}
 	policed := readNames(t, database.Pool, `select c.relname::text from pg_catalog.pg_class c
 		where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p') and c.relrowsecurity`)
@@ -125,9 +126,12 @@ func TestTheClosedTableProofFindsEachWayOneOpens(t *testing.T) {
 			alter table public.closed_probe enable row level security;
 			create policy dispatch_row_security on public.closed_probe to dispatch_app using (false) with check (false)`,
 			everyRightOn("closed_probe")},
-		{"a partition made with no policy", `create table public.meaning_vectors_probe (like public.meaning_vectors including all);
-			alter table public.meaning_vectors attach partition public.meaning_vectors_probe for values in ('PROBE')`,
-			append(everyRightOn("meaning_vectors_probe"), "meaning_vectors_probe/policy")},
+		{"a partition made with no policy", `create table public.closed_whole (project_key text) partition by list (project_key);
+			alter table public.closed_whole enable row level security;
+			create policy dispatch_row_security on public.closed_whole to dispatch_app using (false) with check (false);
+			revoke all on public.closed_whole from dispatch_app;
+			create table public.closed_part partition of public.closed_whole for values in ('PROBE')`,
+			append(everyRightOn("closed_part"), "closed_part/policy")},
 	} {
 		t.Run(control.name, func(t *testing.T) {
 			tx, err := database.Pool.Begin(t.Context())
@@ -142,5 +146,67 @@ func TestTheClosedTableProofFindsEachWayOneOpens(t *testing.T) {
 				t.Errorf("the proof finds %q, want %q", got, control.want)
 			}
 		})
+	}
+}
+
+// closedNamesOfTriggers names each closed table, and each function that no request may call, whose name stands in a function
+// that a write of a request runs with the request's own rights: a trigger's, or one that such a function calls. The write
+// would fail there. A function that runs as its owner ends the walk, and so does a trigger on a table that no request writes.
+const closedNamesOfTriggers = withClosedRelations + `, words as materialized (
+	select distinct p.oid, word[1] as word from pg_catalog.pg_proc p
+	cross join lateral regexp_matches(coalesce(pg_get_function_sqlbody(p.oid), p.prosrc), '\w+', 'g') word
+	where p.pronamespace = 'public'::regnamespace and p.prokind = 'f' and not p.prosecdef
+), run as (
+	select g.tgfoid as oid from pg_catalog.pg_trigger g join pg_catalog.pg_proc p on p.oid = g.tgfoid
+	where not g.tgisinternal and not p.prosecdef and g.tgtype & 28 <> 0
+		and (has_any_column_privilege('dispatch_app', g.tgrelid, 'insert, update') or has_table_privilege('dispatch_app', g.tgrelid, 'delete'))
+	union
+	select called.oid from run join words using (oid) join pg_catalog.pg_proc called on called.proname = words.word
+	where called.pronamespace = 'public'::regnamespace and not called.prosecdef
+)
+select run.oid::regproc::text || ' names ' || c.relname from run join words using (oid)
+	join pg_catalog.pg_class c on c.relname = words.word join closed on closed.oid = c.oid
+union
+select run.oid::regproc::text || ' names ' || called.proname from run join words using (oid)
+	join pg_catalog.pg_proc called on called.proname = words.word and called.oid <> run.oid
+	where called.pronamespace = 'public'::regnamespace and called.prorettype <> 'trigger'::regtype
+		and not has_function_privilege('dispatch_app', called.oid, 'execute')
+order by 1`
+
+func TestNoWriteOfARequestFiresATriggerThatReachesAClosedTableOrFunction(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	if faults := readNames(t, database.Pool, closedNamesOfTriggers); len(faults) != 0 {
+		t.Errorf("a request's write would fail in %q: run the trigger's function as its owner, or keep what it names open", faults)
+	}
+
+	const probe = `create table public.closed_probe (id bigint);
+		alter table public.closed_probe enable row level security;
+		create policy dispatch_row_security on public.closed_probe to dispatch_app using (false) with check (false);
+		revoke all on public.closed_probe from dispatch_app;
+		create function public.closed_probe_note() returns void language sql as 'insert into public.closed_probe values (1)';
+		create function public.closed_probe_fire() returns trigger language plpgsql as 'begin perform public.closed_probe_note(); return null; end';
+		create trigger closed_probe_fire after insert on public.comments for each row execute function public.closed_probe_fire()`
+	for _, control := range []struct {
+		name, change string
+		want         []string
+	}{
+		{"a function that a trigger calls", "", []string{"closed_probe_note names closed_probe"}},
+		{"a function that no request may call", `; revoke all on function public.closed_probe_note() from public`,
+			[]string{"closed_probe_fire names closed_probe_note", "closed_probe_note names closed_probe"}},
+		{"the trigger's function runs as its owner", `; alter function public.closed_probe_fire() security definer`, nil},
+		{"no request writes the trigger's table", `; revoke insert, update, delete on public.comments from dispatch_app`, nil},
+	} {
+		if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(t.Context(), probe+control.change); err != nil {
+				return err
+			}
+			if got := readNames(t, tx, closedNamesOfTriggers); !slices.Equal(got, control.want) {
+				t.Errorf("control, %s: the walk finds %q, want %q", control.name, got, control.want)
+			}
+			return errRolledBack
+		}); !errors.Is(err, errRolledBack) {
+			t.Fatal(err)
+		}
 	}
 }

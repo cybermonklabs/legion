@@ -122,7 +122,7 @@ func protectionValues(t *testing.T, column RowSecurityColumn) []string {
 		return []string{"null", "'{}'", "'{person:reader}'", "'{person:writer}'"}
 	case column.Type == "text[]" && strings.HasSuffix(column.Name, "project_keys"):
 		return []string{"null", "'{}'", "'{SEEN}'", "'{OTHER}'", "'{SEEN,OTHER}'", "'{NULL}'", "'{SEEN,NULL}'", "'{*}'", "'{SEEN,*}'", "'{!}'", "'{SEEN,!}'", "'{GONE}'", "'{SEEN,GONE}'"}
-	case column.Name == "owner":
+	case column.Name == "owner" || column.Name == "owner_key":
 		return []string{"null", "'person:writer'"}
 	case column.Name == "maker_key":
 		return []string{"null", "'person:reader'", "'person:writer'", "'session:reader-session'", "'deployment'"}

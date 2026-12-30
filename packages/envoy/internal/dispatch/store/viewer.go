@@ -184,9 +184,9 @@ const buildStep = "1"
 const requestRoleSQL = `set_config('role', set_config('dispatch.request_role', ` +
 	`coalesce(public.dispatch_role_for_build(` + buildStep + `), '` + RequestRole + `'), true), true)`
 
-// MayHideSQL asks public.dispatch_role_for_build whether anything may be hidden from somebody, for the server's own work: step 1
-// is answered without a viewer, which that work does not have. In doubt it says yes.
-const MayHideSQL = `(coalesce(public.dispatch_role_for_build(1), '` + RequestRole + `') <> 'none')`
+// MayHideSQL says whether anything may be hidden from somebody, for the server's own work, which has no viewer and no step
+// of a build to ask for a role with. In doubt it says yes.
+const MayHideSQL = `public.dispatch_may_hide()`
 
 const keptRoleSQL = `set_config('role', case current_setting('dispatch.request_role', true) ` +
 	`when '` + OpenRole + `' then '` + OpenRole + `' when 'none' then 'none' else '` + RequestRole + `' end, true)`

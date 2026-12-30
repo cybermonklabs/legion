@@ -102,6 +102,7 @@ func TestMeaningVectorPartitionsTakeTheProtectionOfTheirTable(t *testing.T) {
 	t.Parallel()
 	db := openLabelTestStore(t)
 	ctx := t.Context()
+	closeTheLaterTables(t, db, "meaning_vectors", "meaning_vectors_default")
 	changeRow(t, db, `insert into projects (key, name, default_assignee) values ('MVOLD', 'Old', 'alice@example.test'), ('MVNEW', 'New', 'alice@example.test')`)
 	changeRow(t, db, `create table public.meaning_vectors_p_mvold (like public.meaning_vectors including all)`)
 	changeRow(t, db, `alter table public.meaning_vectors attach partition public.meaning_vectors_p_mvold for values in ('MVOLD')`)

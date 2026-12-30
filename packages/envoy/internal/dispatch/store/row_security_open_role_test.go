@@ -227,7 +227,7 @@ func TestTheEvidenceOfARunKeepsItsIndexForTheOpenRole(t *testing.T) {
 // file changes nothing and names an administrator's statements, and it runs through once they have run.
 func TestTheReleaseStopsWhereItsLoginMayNotReadyTheOpenRole(t *testing.T) {
 	t.Parallel()
-	const first = "20261229080401_open_role.up.sql"
+	const first = "20261229080400_open_role.up.sql"
 	ahead := openMigratedTestStore(t, migrationBefore(t, openRoleMigration))
 	// The release before knows no table that its own file closes, and has the policies of issues itself.
 	unknown := []string{"issues"}

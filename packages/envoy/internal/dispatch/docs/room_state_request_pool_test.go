@@ -100,7 +100,8 @@ func TestAMembersWritesReachTheRoomStateOfAPrivateDocument(t *testing.T) {
 			member, outsider := roomStateReader(t, "olga", open, "OLD", "PUB"), roomStateReader(t, "eve", true, "PUB")
 			replace := func(head int64) func(context.Context, pgx.Tx) error {
 				return func(ctx context.Context, tx pgx.Tx) error {
-					return announceDocumentReplacement(ctx, tx, roomStateDocument, head, "a process")
+					_, err := announceDocumentReplacement(ctx, tx, roomStateDocument, head, "a process")
+					return err
 				}
 			}
 			for _, step := range []struct {

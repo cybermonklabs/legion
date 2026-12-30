@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-var openRoleRelease = []int{openRoleMigration, 20261229080402, 20261229080403, 20261229080404, 20261229080503}
+var openRoleRelease = []int{openRoleMigration, 20261229080401, 20261229080402, 20261229080403, 20261229080404}
 
 const catalogSQL = `select md5(string_agg(held, ' ' order by held)) from (
 	select format('policy %s %s', oid, xmin) from pg_catalog.pg_policy
@@ -78,7 +78,7 @@ func TestTheRunThatMakesTheOpenRoleMakesTheRolesEqualOnce(t *testing.T) {
 		return database
 	}
 	const (
-		issuesFile = 20261229080503
+		issuesFile = 20261229080401
 		laterRight = `create function public.later_right() returns integer language sql as 'select 1';
 			revoke all on function public.later_right() from public; grant execute on function public.later_right() to dispatch_app;`
 		apart = "the roles differ on later_right()/EXECUTE"

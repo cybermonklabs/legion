@@ -25,17 +25,9 @@ const OwnerManagesProjectPrivacyState OwnerRule = "read and acknowledge a privat
 // configured read-only broker service alone, without granting the caller access to project content.
 const OwnerReadsProjectExclusionRoster OwnerRule = "read a private project's exclusion roster for the configured read-only broker service"
 
-// OwnerRecordsGoingRunGrant writes the credential reference of an admitted command-bar run.
-// Grant references are server-only and cannot be written through the caller's row policies.
-const OwnerRecordsGoingRunGrant OwnerRule = "record an admitted command-bar run's credential reference"
-
 // OwnerCountsOwnRuns reads how many runs the caller has queued and whether one of their runs continues another. A run of
 // a project that the person has lost since is hidden from them, and it still takes its place in both.
 const OwnerCountsOwnRuns OwnerRule = "count the caller's own queued and continued command-bar runs"
-
-// OwnerReadsGoingRunGrant reads the credential reference of an admitted command-bar run.
-// The reference validates its original authority without granting access to stored run content.
-const OwnerReadsGoingRunGrant OwnerRule = "validate an admitted command-bar run's credential reference"
 
 // OwnerReadsGoingLaterWrites reads the latest matching event identity for an authorized reversal.
 // Hidden events must preserve later changes without disclosing their bodies or actors.

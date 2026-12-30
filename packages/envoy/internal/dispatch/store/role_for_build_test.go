@@ -10,6 +10,8 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -57,9 +59,13 @@ $$;`
 
 // openReplacingRelease opens a database from before a release, and gives the files of that release: the function that chooses a
 // request's role is replaced, the wait follows, and the last file closes a table to the role that the function gave before.
-func openReplacingRelease(t *testing.T, wait string) (*Store, fstest.MapFS) {
+func openReplacingRelease(t *testing.T, wait string, configure ...func(*pgxpool.Config)) (*Store, fstest.MapFS) {
 	t.Helper()
-	database := openEmptyTestStore(t)
+	database := openIsolatedStoreWithPool(t, func(config *pgxpool.Config) {
+		for _, set := range configure {
+			set(config)
+		}
+	})
 	changeRow(t, database, `do $$ begin create role dispatch_app nologin; exception when duplicate_object or unique_violation then null; end $$`)
 	changeRow(t, database, `create table public.closed_probe (id integer primary key)`)
 	changeRow(t, database, `grant insert on public.closed_probe to dispatch_app`)
@@ -133,9 +139,10 @@ func TestASaveThatIsOpenAtTheReplacementIsServed(t *testing.T) {
 	}
 }
 
-// TestTheReleaseFailsBesideATransactionThatStaysOpen: an operator reads which transactions hold the release up, without a
-// word of their queries. No later file has run then, so the save can still be made. The next try gets past a transaction
-// that began after the function was replaced.
+// TestTheReleaseFailsBesideATransactionThatStaysOpen: an operator reads which transactions hold the release up, when the wait
+// begins and when it has failed, without a word of their queries. One whose start PostgreSQL does not show counts among them.
+// No later file has run then, so the save can still be made. The next try gets past a transaction that began after the
+// function was replaced.
 func TestTheReleaseFailsBesideATransactionThatStaysOpen(t *testing.T) {
 	t.Parallel()
 	const words = "words of a private item"
@@ -143,12 +150,26 @@ func TestTheReleaseFailsBesideATransactionThatStaysOpen(t *testing.T) {
 		t.Fatalf("a write may run for %v and the release waits for %s", contracts.IdempotencyRunLimit, waitForRoles)
 	}
 	ctx := testwait.Context(t)
-	database, files := openReplacingRelease(t, shortened(t, shippedText(t, waitForRolesPath)))
+	var warned []string
+	database, files := openReplacingRelease(t, shortened(t, shippedText(t, waitForRolesPath)), func(config *pgxpool.Config) {
+		config.ConnConfig.OnNotice = func(_ *pgconn.PgConn, notice *pgconn.Notice) {
+			if notice.SeverityUnlocalized == "WARNING" {
+				warned = append(warned, notice.Message)
+			}
+		}
+	})
 	var held []pgx.Tx
-	want := []string{"2 open transaction(s) may still work as dispatch_app, the oldest for ", "idle in transaction"}
-	for _, application := range []string{"dispatch-issue-patch", "dispatch-settlement"} {
+	want := []string{"3 open transaction(s) may still work as dispatch_app, the oldest for ", "idle in transaction"}
+	for _, transaction := range []struct {
+		application string
+		startHidden bool
+	}{{"dispatch-issue-patch", false}, {"dispatch-settlement", false}, {"dispatch-comment", true}} {
 		tx, pid := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
-		for _, statement := range []string{`set local role dispatch_app`, `set local application_name = '` + application + `'`, `select '` + words + `'`} {
+		statements := []string{`set local role dispatch_app`, `set local application_name = '` + transaction.application + `'`, `select '` + words + `'`}
+		if transaction.startHidden {
+			statements = append([]string{`set local track_activities = off`, `set local track_activities = on`}, statements...)
+		}
+		for _, statement := range statements {
 			if _, err := tx.Exec(ctx, statement); err != nil {
 				t.Fatal(err)
 			}
@@ -157,19 +178,28 @@ func TestTheReleaseFailsBesideATransactionThatStaysOpen(t *testing.T) {
 		if err := tx.QueryRow(ctx, `select date_trunc('second', transaction_timestamp())::text`).Scan(&begun); err != nil {
 			t.Fatal(err)
 		}
-		held, want = append(held, tx), append(want, fmt.Sprintf(`process %d, begun at %s, application "%s", `, pid, begun, application))
+		named := fmt.Sprintf(`process %d, begun at %s, application "%s", `, pid, begun, transaction.application)
+		if transaction.startHidden {
+			named = fmt.Sprintf(`process %d, `, pid)
+		}
+		held, want = append(held, tx), append(want, named)
 	}
 	err := database.migrate(ctx, files)
 	if err == nil {
-		t.Fatal("the release goes on past two transactions that keep their role")
+		t.Fatal("the release goes on past three transactions that keep their role")
 	}
-	for _, part := range want {
-		if !strings.Contains(err.Error(), part) {
-			t.Errorf("the release fails with %q, which lacks %q", err, part)
+	if len(warned) != 1 {
+		t.Fatalf("the release warns %q, want one line, from the start of its wait", warned)
+	}
+	for _, said := range []string{err.Error(), warned[0]} {
+		for _, part := range want {
+			if !strings.Contains(said, part) {
+				t.Errorf("the release says %q, which lacks %q", said, part)
+			}
 		}
-	}
-	if strings.Contains(err.Error(), words) {
-		t.Errorf("the release fails with the words of an open query: %v", err)
+		if strings.Contains(said, words) {
+			t.Errorf("the release says the words of an open query: %s", said)
+		}
 	}
 	contentWant(t, database, `select string_agg(version::text, ', ' order by version) from public.schema_migrations`, roleReplaced)
 	for i, tx := range held {

@@ -35,8 +35,7 @@ func LockRestriction(ctx context.Context, tx pgx.Tx) error {
 // RequireRowSecurity takes LockRestriction for tx and answers ErrRowSecurityNotReady while a request can still run
 // without the row policies: row security is off, turning it on is not finished, or a transaction is open that began
 // before it was seen to be on. tx itself counts as such a transaction, and so does one whose start PostgreSQL does not
-// show this login or does not keep (track_activities). A start that is missing though the state is shown belongs to a
-// transaction that began or ended during the read, and a connection that opened later holds none from before.
+// show this login or does not keep (track_activities). A connection that opened later holds none from before.
 //
 // tx then shares the row of the switch until it ends. Turning row security off writes that row before it asks what is
 // hidden, so it waits for each write that shares it, whether or not that one holds LockRestriction too, and sees what it
@@ -77,8 +76,10 @@ func (s *Store) RowSecurityGaps(ctx context.Context) (since *time.Time, gaps []s
 
 const gapsBesideConditionsSQL = `select
 	array(select 'row security has been on for less than 24 hours'::text from public.row_security_switch where seen_at > now() - interval '24 hours')
-	|| array(select 'the record of who used each session has no start, which the first limited person needs'::text
-		where not exists (select from public.session_history_complete))`
+	|| array(select coalesce(
+			'the record of who used each session is complete only from ' || to_char(min(complete_from) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') || ' on, a time still to come',
+			'the record of who used each session has no start, which the first limited person needs')
+		from public.session_history_complete having count(*) filter (where complete_from <= now()) = 0)`
 
 func (s *Store) rowSecurityGaps(ctx context.Context, conditions []rowSecurityCondition) (since *time.Time, gaps []string, err error) {
 	err = pgx.BeginTxFunc(ctx, s.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
@@ -111,30 +112,43 @@ func switchGaps(ctx context.Context, tx pgx.Tx) (since *time.Time, gaps []string
 	if seen == nil {
 		return since, []string{"turning row security on is not finished: run `envoy-dispatch row-security on` again"}, nil
 	}
-	if _, err := tx.Exec(ctx, `select pg_stat_clear_snapshot()`); err != nil {
-		return nil, nil, fmt.Errorf("read the open transactions afresh: %w", err)
-	}
-	if err := tx.QueryRow(ctx, transactionsFromBeforeSQL, *seen).Scan(&gaps); err != nil {
-		return nil, nil, fmt.Errorf("read the open transactions: %w", err)
+	if gaps, err = transactionsFromBefore(ctx, tx, *seen); err != nil {
+		return nil, nil, err
 	}
 	return since, gaps, nil
 }
 
+// transactionsFromBefore names each open transaction that began by seen, and each whose start PostgreSQL does not show.
+// A session has no start between two transactions either. So one without a start counts only if the same transaction of it
+// stands in pg_locks before and after the read of the activity.
+func transactionsFromBefore(ctx context.Context, tx pgx.Tx, seen time.Time) (named []string, err error) {
+	if _, err := tx.Exec(ctx, `select pg_stat_clear_snapshot()`); err != nil {
+		return nil, fmt.Errorf("read the open transactions afresh: %w", err)
+	}
+	var held []string
+	if err := tx.QueryRow(ctx, `select array(select virtualtransaction from pg_locks where locktype = 'virtualxid')`).Scan(&held); err != nil {
+		return nil, fmt.Errorf("read the locks of the open transactions: %w", err)
+	}
+	if err := tx.QueryRow(ctx, transactionsFromBeforeSQL, seen, held).Scan(&named); err != nil {
+		return nil, fmt.Errorf("read the open transactions: %w", err)
+	}
+	return named, nil
+}
+
 const transactionsFromBeforeSQL = `with in_transaction as materialized (
-	select pid from pg_locks where locktype = 'virtualxid'
+	select pid from pg_locks where locktype = 'virtualxid' and virtualtransaction = any($2)
 )
 select array(
 	select format('process %s of the login %s is in a transaction %s', a.pid, a.usename, coalesce(
-		'from ' || to_char(a.xact_start at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'), 'whose start cannot be read'))
-	from pg_stat_activity a
+		'from ' || to_char(a.begun at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'), 'whose start cannot be read'))
+	from (select *, case pid when pg_backend_pid() then now() else xact_start end as begun from pg_stat_activity) a
 	where a.datname = current_database()
 		and (pg_has_role(a.usesysid, '` + RequestRole + `', 'member')
 			or pg_has_role(a.usesysid, '` + OpenRole + `', 'member')
 			or pg_has_role(a.usesysid, (select relowner from pg_class where oid = 'public.projects'::regclass), 'member'))
-		and (a.xact_start <= $1
-			or a.xact_start is null and coalesce(a.state, 'disabled') = 'disabled' and coalesce(a.backend_start <= $1, true)
-				and a.pid in (select pid from in_transaction))
-	order by a.xact_start nulls first, a.pid
+		and (a.begun <= $1
+			or a.begun is null and coalesce(a.backend_start <= $1, true) and a.pid in (select pid from in_transaction))
+	order by a.begun nulls first, a.pid
 )`
 
 func missingConditions(ctx context.Context, q Queryer, conditions []rowSecurityCondition) ([]string, error) {

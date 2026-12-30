@@ -135,6 +135,7 @@ func (r *txRole) endSavepoints(ctx context.Context) bool {
 
 type requestTx struct {
 	pgx.Tx
+	observer      txObserver
 	role          *txRole
 	ofOwner       bool
 	viewerContext context.Context
@@ -145,6 +146,7 @@ func (t *requestTx) Query(ctx context.Context, sql string, args ...any) (pgx.Row
 	if err := requireStatementRules(ctx, sql); err != nil {
 		return nil, err
 	}
+	t.observer.see(ctx, sql, args)
 	return t.Tx.Query(ctx, sql, args...)
 }
 
@@ -152,6 +154,7 @@ func (t *requestTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.R
 	if err := requireStatementRules(ctx, sql); err != nil {
 		return errRow{err: err}
 	}
+	t.observer.see(ctx, sql, args)
 	return t.Tx.QueryRow(ctx, sql, args...)
 }
 
@@ -159,6 +162,7 @@ func (t *requestTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.C
 	if err := requireStatementRules(ctx, sql); err != nil {
 		return pgconn.CommandTag{}, err
 	}
+	t.observer.see(ctx, sql, args)
 	return t.Tx.Exec(ctx, sql, args...)
 }
 
@@ -166,6 +170,7 @@ func (t *requestTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchRe
 	if err := requireBatchRules(ctx, batch); err != nil {
 		return errBatchResults{err: err}
 	}
+	t.observer.seeBatch(ctx, batch)
 	return t.Tx.SendBatch(ctx, batch)
 }
 
@@ -178,7 +183,7 @@ func (t *requestTx) Begin(ctx context.Context) (pgx.Tx, error) {
 	if ofOwner && !t.ofOwner {
 		t.role.savepoints = append(t.role.savepoints, savepoint)
 	}
-	return &requestTx{Tx: savepoint, role: t.role, ofOwner: ofOwner, viewerContext: t.viewerContext, viewer: t.viewer}, nil
+	return &requestTx{Tx: savepoint, observer: t.observer, role: t.role, ofOwner: ofOwner, viewerContext: t.viewerContext, viewer: t.viewer}, nil
 }
 
 // WrappedTx is a transaction that a Decorator wrapped. The store looks through it for the reader and the

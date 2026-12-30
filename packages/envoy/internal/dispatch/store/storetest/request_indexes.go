@@ -201,6 +201,8 @@ var indexExceptions = append([]indexException{
 	{table: "project_privacy_preparations", function: "dispatch_privacy_active", reason: "the newest preparation of each project decides whether something is private", sizeBound: "one row per change of a project to private, asked by a person"},
 	{table: "project_privacy_preparations", function: "dispatch_role_for_build", reason: "the newest preparation of each project decides whether something is private", sizeBound: "one row per change of a project to private, asked by a person"},
 	{table: "row_security_switch", function: "dispatch_role_for_build", reason: "counts the rows of the switch, since only exactly one says that it is off", sizeBound: "one row"},
+	{table: "project_privacy_preparations", function: "dispatch_may_hide", reason: "the newest preparation of each project decides whether something is private", sizeBound: "one row per change of a project to private, asked by a person"},
+	{table: "row_security_switch", function: "dispatch_may_hide", reason: "counts the rows of the switch, since only exactly one says that it is off", sizeBound: "one row"},
 	{table: "project_privacy_preparations", function: "dispatch_viewer_projects", reason: "asks dispatch_privacy_active whether something is private", sizeBound: "one row per change of a project to private, asked by a person"},
 	{table: "project_privacy_preparations", function: "dispatch_search_coverage", reason: "asks dispatch_privacy_active whether something is private", sizeBound: "one row per change of a project to private, asked by a person"},
 	{table: "project_privacy_preparations", function: "dispatch_every_search_item_readable", reason: "asks dispatch_privacy_active whether something is private", sizeBound: "one row per change of a project to private, asked by a person"},
@@ -210,10 +212,6 @@ var indexExceptions = append([]indexException{
 	{table: "projects", function: "dispatch_comment_search_keys", reason: "asks dispatch_search_sees_every_project whether the reader sees every project", sizeBound: "one row per project, created by a person"},
 	{table: "projects", function: "dispatch_direct_message_keys", reason: "asks dispatch_projects_cover_all whether the reader sees every project", sizeBound: "one row per project, created by a person"},
 	{table: "projects", function: "dispatch_message_search_keys", reason: "asks dispatch_projects_cover_all whether the reader sees every project", sizeBound: "one row per project, created by a person"},
-	{table: "projects", function: "dispatch_search_term_counts", reason: "asks dispatch_search_sees_every_project whether the reader sees every project", sizeBound: "one row per project, created by a person"},
-	{table: "search_term_queue", function: "dispatch_search_term_counts",
-		reason:    "finds the queued writes of the hidden status comments, for which no index serves, and only while a project is private or a member is limited",
-		sizeBound: "the writes since the last refresh, which runs every ten minutes; in a pod 20,000 rows took 6 ms, and the related check has 5 s"},
 	{table: "projects", function: "dispatch_search_condition_words", reason: "asks dispatch_search_sees_every_project whether the reader sees every project", sizeBound: "one row per project, created by a person"},
 	{table: "projects", function: "dispatch_search_coverage", reason: "asks dispatch_search_sees_every_project whether the reader sees every project", sizeBound: "one row per project, created by a person"},
 	{table: "projects", function: "session_content_visible", reason: "a server of an earlier build asks it whether a session's person sees a project that the reader does not, among every project", sizeBound: "one row per project, created by a person"},
@@ -228,6 +226,24 @@ func eventKeyExceptions() []indexException {
 			reason: "asks dispatch_projects_cover_all whether the reader sees every project", sizeBound: "one row per project, created by a person"})
 	}
 	return exceptions
+}
+
+// statementsBeforeTheOwnerReads names, by the function that sends it, each statement that loses its search under the
+// policies, with the tables that it loses it in. Only a test sends one as store.RequestRole: no server works under the
+// policies before these statements read as the owner. The change that moves one there takes it out of this list.
+var statementsBeforeTheOwnerReads = map[string][]string{
+	"internal/dispatch/api.(*server).readIssueParts":        {"artifacts", "projects", "workflow_run_launches", "workflow_run_reports"},
+	"internal/dispatch/api/core.scanIssuePageV2":            {"workflow_run_launches", "workflow_run_reports"},
+	"internal/dispatch/asks.(*Reads).SaidByUnchecked":       {"artifacts", "asks", "issues", "projects"},
+	"internal/dispatch/asks.FactsUnchecked":                 {"artifacts", "events"},
+	"internal/dispatch/deliveryrank.(*Loaded).readInputs":   {"workflow_run_launches", "workflow_run_reports"},
+	"internal/dispatch/deliveryrank.readClosure":            {"workflow_run_launches", "workflow_run_reports"},
+	"internal/dispatch/workflowstore.readTaskWorkflowFacts": {"artifact_reviews"},
+}
+
+func beforeTheOwnerReads(fault IndexFault, listed map[string][]string) bool {
+	sender, _, _ := strings.Cut(fault.Place, " (")
+	return fault.Refused == nil && !fault.Closed && !fault.Check && fault.Function == "" && slices.Contains(listed[sender], fault.Table)
 }
 
 func checkExceptions(exceptions []indexException) error {
@@ -285,6 +301,7 @@ func checkRequestIndexes(bound time.Time, w io.Writer) bool {
 	var faults []IndexFault
 	if err == nil {
 		faults, err = withoutExceptions(report.faults, indexExceptions)
+		faults = slices.DeleteFunc(faults, func(fault IndexFault) bool { return beforeTheOwnerReads(fault, statementsBeforeTheOwnerReads) })
 	}
 	if err != nil {
 		fmt.Fprintf(w, "storetest: FAIL: the request index check could not judge the %d statements sent as %s: %v\n", len(statements), store.RequestRole, err)

@@ -289,6 +289,7 @@ func TestEveryProjectClauseReadsPresentProjects(t *testing.T) {
 	if len(keys) < 2 {
 		t.Fatalf("seed has %d projects, want at least two", len(keys))
 	}
+	requests := storetest.Request(t, database)
 	for _, tc := range []struct {
 		name   string
 		viewer model.Viewer
@@ -300,13 +301,21 @@ func TestEveryProjectClauseReadsPresentProjects(t *testing.T) {
 		{"server", *model.ServerViewer, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var got bool
 			sql := `with projects as (select 'not-a-present-project'::text as key) select ` + EveryProjectClause("$1")
-			if err := database.Pool.QueryRow(ctx, sql, viewerArg(t, tc.viewer)).Scan(&got); err != nil {
-				t.Fatalf("query: %v", err)
-			}
-			if got != tc.want {
-				t.Errorf("EveryProjectClause = %v, want %v", got, tc.want)
+			for name, asked := range map[string]struct {
+				ctx  context.Context
+				pool *store.Pool
+			}{
+				"the tables' owner":            {ctx, database.Pool},
+				"a request under the policies": {store.WithViewer(ctx, store.Viewer{Person: "alice@example.com", Open: true, Sees: tc.viewer.Sees}), requests.Pool},
+			} {
+				var got bool
+				if err := asked.pool.QueryRow(asked.ctx, sql, viewerArg(t, tc.viewer)).Scan(&got); err != nil {
+					t.Fatalf("%s: query: %v", name, err)
+				}
+				if got != tc.want {
+					t.Errorf("%s: EveryProjectClause = %v, want %v", name, got, tc.want)
+				}
 			}
 		})
 	}

@@ -43,10 +43,15 @@ func TestRowSecurityStaysOffWhileAPartitionIsOpen(t *testing.T) {
 	database := openTestStore(t)
 	closeTheLaterTables(t, database)
 	requireUnprotected(t, database, "in a migrated database")
-	changeRow(t, database, `insert into projects (key, name, default_assignee) values ('MVMAIN', 'Main', 'alice@example.test'), ('MVOURS', 'Ours', 'alice@example.test')`)
-	if err := database.attachMeaningVectorPartition(ctx, "MVOURS", "meaning_vectors_p_mvours"); err != nil {
-		t.Fatal(err)
+	pass := func() {
+		t.Helper()
+		if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
+			t.Fatal(err)
+		}
 	}
+	changeRow(t, database, `insert into projects (key, name, default_assignee) values ('MVOURS', 'Ours', 'alice@example.test')`)
+	pass()
+	changeRow(t, database, `insert into projects (key, name, default_assignee) values ('MVMAIN', 'Main', 'alice@example.test')`)
 	ensure(t, database, 610)
 	requireUnprotected(t, database, "once this release has made a partition of each table")
 
@@ -96,12 +101,6 @@ func TestRowSecurityStaysOffWhileAPartitionIsOpen(t *testing.T) {
 		t.Errorf("the command is answered %q (%v), want the open partitions named", missing, err)
 	}
 
-	pass := func() {
-		t.Helper()
-		if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
-			t.Fatal(err)
-		}
-	}
 	pass()
 	requireUnprotected(t, database, "after the pass")
 	requireReads("after the pass", "refused")
@@ -136,6 +135,7 @@ func TestRowSecurityStaysOffWhileAPartitionIsOpen(t *testing.T) {
 func TestALockedPartitionWaitsForTheNextPass(t *testing.T) {
 	ctx := t.Context()
 	database := openTestStore(t)
+	closeTheLaterTables(t, database, "meaning_vectors", "meaning_vectors_default")
 	locked, free := vectorPartitionOfMain(t, database, "MVA"), vectorPartitionOfMain(t, database, "MVB")
 	requireUnprotected(t, database, "before the pass", locked, free)
 	reader, err := database.Pool.Begin(ctx)
@@ -162,4 +162,38 @@ func TestALockedPartitionWaitsForTheNextPass(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireUnprotected(t, database, "after the next pass")
+}
+
+// TestAPartitionOnItsWayBackIsClosedToRequests takes the vectors of a project back into a partition, one vector at a
+// time. The partition first stands beside its table, then in it with a table that keeps the place of the comparison.
+// Requests get every right on a new table by default, so each step has to close what it makes.
+func TestAPartitionOnItsWayBackIsClosedToRequests(t *testing.T) {
+	t.Parallel()
+	database := openLabelTestStore(t)
+	closeTheLaterTables(t, database, "meaning_vectors", "meaning_vectors_default")
+	p := seedPartitionedProject(t, database, "MVBACK", 3)
+	p.attach(t)
+	p.hide(t)
+	p.record(t, "public", 2, "cancelled")
+	var stood []string
+	for unfinished := true; unfinished; {
+		unfinished = p.takeSlice(t, 1)
+		standing := strings.Join(p.rows(t, `select relname::text || case when relispartition then ' in its table' else '' end
+			from pg_class where relkind = 'r' and starts_with(relname, $1) order by relname`, p.partition), ", ")
+		if !slices.Contains(stood, standing) {
+			stood = append(stood, standing)
+		}
+		requireUnprotected(t, database, "with "+standing)
+		open, err := tablesLeftOpen(RowSecurityClasses)(t.Context(), database.Pool)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if named := strings.Join(open, "; "); strings.Contains(named, p.partition) {
+			t.Errorf("with %s a request reaches rows that no policy judges: %s", standing, named)
+		}
+	}
+	want := []string{p.partition, p.partition + " in its table, " + p.partition + "_unchecked", p.partition + " in its table"}
+	if !slices.Equal(stood, want) {
+		t.Errorf("on the way back there stood %q, want %q", stood, want)
+	}
 }

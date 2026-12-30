@@ -255,6 +255,12 @@ func TestTheOpenRoleReadsNoTableThatShowsARequestNoRow(t *testing.T) {
 			}
 		}
 	}
+	const kept = `select count(*)::text from pg_catalog.pg_policy where polname = 'dispatch_open_role' and polrelid = 'elsewhere.kept'::regclass`
+	changeRow(t, database, `create schema elsewhere`)
+	changeRow(t, database, `create table elsewhere.kept (id integer)`)
+	changeRow(t, database, `create policy dispatch_open_role on elsewhere.kept using (true)`)
+	changeRow(t, database, `select public.dispatch_equal_request_roles()`)
+	contentWant(t, database, kept, "1")
 }
 
 // TestARunNamesATableThatShowsTheOpenRoleNoRow: a request that works as dispatch_open would find such a table empty, and

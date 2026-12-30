@@ -7,8 +7,6 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 type textSearchTable struct {
@@ -354,79 +352,6 @@ func TestATextSearchFunctionSearchesItsIndex(t *testing.T) {
 	}
 }
 
-func seedTextSearchCounts(t *testing.T, database *Store) {
-	t.Helper()
-	changeRow(t, database, `insert into search_term_totals (project_key, items, refreshed_at) values ('SEEDA', 50, now())`)
-	changeRow(t, database, `insert into search_term_stats (project_key, lexeme, ndoc) values ('SEEDA', 'astrolabium', 9), ('SEEDA', 'survey', 4)`)
-}
-
-func textSearchCounts(t *testing.T, database *Store, viewer Viewer) []string {
-	t.Helper()
-	var counts []string
-	readAsTextSearcher(t, database, viewer, func(tx pgx.Tx) {
-		rows, err := tx.Query(t.Context(), `select word || ' ' || ndoc || ' of ' || items
-			from public.dispatch_search_term_counts('SEEDA', '{astrolabium,survey,absent}') order by word`)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if counts, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
-			t.Fatal(err)
-		}
-	})
-	return counts
-}
-
-func TestTheWordCountsLeaveOutWhatTheirReaderMayNotRead(t *testing.T) {
-	t.Parallel()
-	database := openTextSearchStore(t)
-	seedTextSearchCounts(t, database)
-	changeRow(t, database, `insert into comments (issue_key, author, body) values ('KEYCASE-1', jsonb_build_object('kind', 'system', 'id', $1::text), $2)`,
-		contracts.DispatchStatusCommentActor, "- KEYCASE-2 moved from `astrolabium` to `done` (`include_children`)")
-	changeRow(t, database, `delete from search_term_queue`)
-	limited := Viewer{Sees: []string{"SEEDA"}, Person: "dave"}
-	if got := textSearchCounts(t, database, limited); len(got) != 0 {
-		t.Errorf("before the key fills end, which leave rows that a limited member may not read, that member gets %v, want nothing", got)
-	}
-	changeRow(t, database, `insert into key_fills (table_name, started_at, done_at)
-		select name, now(), now() from unnest(array['asks', 'comments', 'document_search', 'messages']) name`)
-	kept := []string{"absent 0 of 50", "astrolabium 9 of 50", "survey 4 of 50"}
-	without := []string{"absent 0 of 50", "astrolabium 8 of 50", "survey 4 of 50"}
-	for _, reader := range []struct {
-		name   string
-		viewer Viewer
-		want   []string
-	}{
-		{"a reader of every item", Viewer{Sees: []string{"ALPHA", "BETA", "GAMMA", "SEEDA", "SEEDB"}, Person: "carol", Open: true}, kept},
-		{"a full member who may not read the status comment's line", Viewer{Sees: []string{"SEEDA"}, Person: "dave", Open: true}, without},
-		{"a limited member", limited, without},
-		{"a member who may not read the project", Viewer{Sees: []string{"SEEDB"}, Person: "carol", Open: true}, nil},
-		{"no viewer", Viewer{}, nil},
-	} {
-		if got := textSearchCounts(t, database, reader.viewer); !slices.Equal(got, reader.want) {
-			t.Errorf("%s gets %v, want %v", reader.name, got, reader.want)
-		}
-	}
-}
-
-func TestTheWordCountsReadNoTableWhole(t *testing.T) {
-	t.Parallel()
-	database := openTextSearchStore(t)
-	seedTextSearchCounts(t, database)
-	at := slices.IndexFunc(textSearchTables, func(table textSearchTable) bool { return table.name == "comments" })
-	textSearchTables[at].write(t, database, "other", "routine survey notes", "project_key = 'SEEDA'", []string{}, 2000)
-	changeRow(t, database, `insert into search_term_stats (project_key, lexeme, ndoc) select 'SEEDA', 'word' || n, 1 from generate_series(1, 2000) n`)
-	for _, counted := range []struct{ table, index string }{
-		{"comments", "comments_generated_status"}, {"search_term_stats", "search_term_stats_pkey"},
-	} {
-		changeRow(t, database, "analyze public."+counted.table)
-		got := readsInside(t, database, `select * from public.dispatch_search_term_counts('SEEDA', '{astrolabium}')`, counted.table, counted.index)
-		if got.whole != 0 || got.index == 0 || got.indexRows > 200 {
-			t.Errorf("the counts read %s whole %d times, scanned %s %d times and took %d rows from the table's indexes; want 0, a scan and few",
-				counted.table, got.whole, counted.index, got.index, got.indexRows)
-		}
-	}
-}
-
 func TestEverySearchItemIsReadableWhileNothingIsHidden(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -482,10 +407,7 @@ func TestTheKeptCoverageIsGivenOnlyWhileNothingIsPrivateOrBeingMadePrivate(t *te
 func TestOnlyARequestAndTheOwnerRunTheTextSearchFunctions(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	returns := map[string]string{
-		"dispatch_search_term_counts(text,text[])": "TABLE(word text, ndoc integer, items integer, refreshed_at timestamp with time zone, uncounted uuid[])",
-		"dispatch_every_search_item_readable()":    "boolean",
-	}
+	returns := map[string]string{"dispatch_every_search_item_readable()": "boolean"}
 	for _, table := range textSearchTables {
 		key := table.key + " uuid"
 		if table.name == "search_text_versions" {

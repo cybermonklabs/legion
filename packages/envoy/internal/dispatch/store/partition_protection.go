@@ -58,6 +58,16 @@ func partitionsLeftOpen(ctx context.Context, q Queryer) ([]string, error) {
 	return left, nil
 }
 
+// holdMeaningVectorPartitions reports whether this transaction is the one that may change the partitions. Another
+// server's change makes it answer false at once, and the next pass does what is left.
+func holdMeaningVectorPartitions(ctx context.Context, tx pgx.Tx) (held bool, err error) {
+	if _, err := tx.Exec(ctx, meaningVectorLockWait); err != nil {
+		return false, err
+	}
+	err = tx.QueryRow(ctx, `select pg_try_advisory_xact_lock($1)`, meaningVectorsPartitionAttachLockKey).Scan(&held)
+	return held, err
+}
+
 // protectPartitions gives each unprotected partition the policies of its table. No migration can do that for good: while
 // a release rolls out, a server of the release before can make one more partition after it.
 func (s *Store) protectPartitions(ctx context.Context) error {

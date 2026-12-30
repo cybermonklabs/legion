@@ -733,8 +733,7 @@ func RecordListedReach(ctx context.Context, q store.Queryer, session string, pro
 // project after the switch, so its transcript carries the project's private content from the
 // switch on, as route_roster's trigger keeps a private project a list names.
 //
-// It takes no lock of its own. It names every table by its schema and sets no search_path, as
-// session_content_visible does. The migration holds this text:
+// It takes no lock of its own. The migration holds this text:
 // TestTheMadePrivateTriggerIsTheBodyGoRenders fails while the function a migrated database holds
 // differs from it.
 func projectMadePrivateFunctionBody() string {

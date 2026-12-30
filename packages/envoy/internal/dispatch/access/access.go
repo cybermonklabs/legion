@@ -76,9 +76,10 @@ var VisibleProjectsSQL = visibleProjectsMarker + `
 		cross join lateral (` + visibleProjectsForCredential + `) as resolved`
 
 // Both callers bind a typed row as credential so the SQL rule does not depend on parameter numbers.
+// A function answers whether a project is private: the policy on projects hides that project from the request that asks.
 var visibleProjectsForCredential = `
 		with deployment as (
-			select exists (select 1 from public.projects where visibility = 'private') as private
+			select public.dispatch_privacy_active() as private
 		), person as (
 			select credential.person,
 				case when credential.person is null then null
@@ -236,10 +237,12 @@ func ProjectClause(projectExpr, viewerParam string) string {
 		ViewerFlag(viewerParam, "all"), viewerParam, projectExpr))
 }
 
-// EveryProjectClause passes when the viewer sees every present project. The uncorrelated
-// subquery can be evaluated once per statement; public.projects bypasses an as-of shadow.
+// EveryProjectClause passes when the supplied viewer sees every present project, independent of
+// the request's row filtering and any as-of shadow. PostgreSQL runs the uncorrelated subquery once
+// per statement.
 func EveryProjectClause(viewerParam string) string {
-	return clause("EveryProjectClause", "not exists (select from public.projects every_project where not "+ProjectClause("every_project.key", viewerParam)+")")
+	return clause("EveryProjectClause", `(`+ViewerFlag(viewerParam, "all")+` or (select
+		public.dispatch_projects_cover_all(array(select jsonb_array_elements_text(`+viewerParam+`::jsonb->'sees')))))`)
 }
 
 // HiddenPrivateProjectClause passes when keyExpr names a present private project outside the
@@ -307,13 +310,12 @@ func PersonClause(loginExpr, viewerParam string) string {
 //
 // The server's viewer, the viewer's own session and an open viewer of a deployment that holds no
 // private project are answered in the statement's own SQL, so those rows call nothing and read
-// nothing (R9). Every other row asks session_clause_visible (the migration's function, which names
-// each table by its schema and sets no search_path). Postgres never inlines that function, since
-// its body reads tables, and runs it once per row it asks about; its declared cost is what keeps
-// the statements that bind this clause on their indexes, which the same decision written into the
-// statement does not (refs.TestBacklinkCountStatementReadsEveryArmThroughAnIndex). What one call
-// runs is in TestTheListenerRecordUsesItsPrimaryKey: the listener record read through its primary
-// key.
+// nothing (R9). Every other row asks session_clause_visible. Postgres never inlines that function,
+// since its body reads tables, and runs it once per row it asks about; its declared cost is what
+// keeps the statements that bind this clause on their indexes, which the same decision written into
+// the statement does not (refs.TestBacklinkCountStatementReadsEveryArmThroughAnIndex). What one
+// call runs is in TestTheListenerRecordUsesItsPrimaryKey: the listener record read through its
+// primary key.
 func SessionClause(sessionExpr, viewerParam string) string {
 	return clause("SessionClause", fmt.Sprintf(`(%[3]s or (%[1]s) = %[2]s::jsonb->>'session'
 		or (%[4]s and not %[5]s)
@@ -455,9 +457,7 @@ func SessionContentClause(sessionExpr, viewerParam string) string {
 // function's SQL-standard body (`begin atomic … end`), which PostgreSQL stores parsed:
 // TestTheContentFunctionIsTheBodyGoRenders fails while the function a migrated database holds
 // differs from it, so a change of either rule here ships with a migration that replaces the
-// function. The function sets no search_path, which would save and restore the setting on every
-// call; its names bind once, when the migration creates it, under the runner's search_path, and
-// every table it reads is named by its schema besides, as session_clause_visible names its tables.
+// function.
 //
 // The listener record it reads is the projection of route_roster's one row, which serves reads
 // only until its expires_at (routeRosterTTL past the listener's answer, by the database's clock).

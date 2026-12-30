@@ -1,3 +1,5 @@
+drop function public.dispatch_may_hide();
+
 create or replace function public.dispatch_role_for_build(build_step integer) returns text
 language sql stable parallel safe security definer
 set search_path = pg_catalog, public, pg_temp

@@ -72,6 +72,14 @@ func (p *roleProof) requireEarlier(t *testing.T, when, role string) {
 	}
 }
 
+func (p *roleProof) requireMayHide(t *testing.T, when string, want bool) {
+	t.Helper()
+	var got bool
+	if err := p.system.Pool.QueryRow(context.Background(), `select `+MayHideSQL).Scan(&got); err != nil || got != want {
+		t.Errorf("%s, the server's own work is told that something may be hidden: %t (%v), want %t", when, got, err, want)
+	}
+}
+
 const roleAndRows = `select current_user::text, (select coalesce(array_agg(id order by id), '{}') from rls_probe)`
 
 func (p *roleProof) require(t *testing.T, when, role string, hidden ...int) {
@@ -116,7 +124,7 @@ func (p *roleProof) require(t *testing.T, when, role string, hidden ...int) {
 // TestARequestGetsTheRoleThatHidesInEachStateThatCouldHideSomething is the proof of the function that chooses the role: a
 // mistake in it shows private rows. Each case starts where a request works as dispatch_open, enters one state, and must
 // get dispatch_app from the next transaction on. Its control takes from the function what the case is about, and gets
-// dispatch_open in the same state.
+// dispatch_open in the same state. MayHideSQL holds the same condition for the server's own work, and answers alike.
 func TestARequestGetsTheRoleThatHidesInEachStateThatCouldHideSomething(t *testing.T) {
 	t.Parallel()
 	const makePrivate = `update projects set visibility = 'private' where key = 'PRIV'`
@@ -149,6 +157,7 @@ func TestARequestGetsTheRoleThatHidesInEachStateThatCouldHideSomething(t *testin
 			hidden := append([]int{2}, c.hidden...)
 			p.require(t, "while nothing is hidden", OpenRole, 2)
 			p.requireEarlier(t, "while nothing is hidden", "none")
+			p.requireMayHide(t, "while nothing is hidden", false)
 			if c.restore != nil {
 				c.restore(t, p)
 			} else {
@@ -156,6 +165,7 @@ func TestARequestGetsTheRoleThatHidesInEachStateThatCouldHideSomething(t *testin
 			}
 			p.require(t, "where "+c.state, RequestRole, hidden...)
 			p.requireEarlier(t, "where "+c.state, RequestRole)
+			p.requireMayHide(t, "where "+c.state, true)
 			p.choose(t, c.opensFrom, c.to)
 			p.require(t, "control: with the condition changed, where "+c.state, OpenRole, hidden...)
 			p.requireEarlier(t, "control: with the condition changed, where "+c.state, "none")
@@ -174,6 +184,15 @@ func TestARequestGetsTheRoleThatHidesInEachStateThatCouldHideSomething(t *testin
 		p.require(t, "control: with the error caught", OpenRole, 2)
 	})
 
+	t.Run("a build's step gets an error", func(t *testing.T) {
+		t.Parallel()
+		p := newRoleProof(t)
+		nameRequestRole(t, p.system, `raise exception 'this build may not work here'`)
+		p.requireMayHide(t, "while nothing is hidden", false)
+		p.exec(t, makePrivate)
+		p.requireMayHide(t, "with a private project", true)
+	})
+
 	t.Run("a preparation that was cancelled hides nothing", func(t *testing.T) {
 		t.Parallel()
 		p := newRoleProof(t)
@@ -181,6 +200,7 @@ func TestARequestGetsTheRoleThatHidesInEachStateThatCouldHideSomething(t *testin
 			values ('PRIV', 1, 'preparing', 'owner@example.com', now()), ('PRIV', 2, 'cancelled', 'owner@example.com', now())`)
 		p.require(t, "after it", OpenRole, 2)
 		p.requireEarlier(t, "after it", "none")
+		p.requireMayHide(t, "after it", false)
 	})
 
 	t.Run("no reader is set", func(t *testing.T) {

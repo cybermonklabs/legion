@@ -43,11 +43,7 @@ func (e *adviceQueryError) Unwrap() error {
 
 var sessionWriteTypes = []string{"message.created", "comment.created", "ask.opened"}
 
-var cadenceRecordLineForms = []string{
-	`^Accepted for the merge train: [A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+ at [0-9a-fA-F]{40}$`,
-}
-
-var cadenceRecordLinePattern = regexp.MustCompile(strings.Join(cadenceRecordLineForms, "|"))
+var cadenceRecordLinePattern = regexp.MustCompile(strings.Join(store.CadenceRecordLineForms, "|"))
 
 func isCadenceRecord(body string) bool {
 	firstLine, _, _ := strings.Cut(body, "\n")
@@ -60,7 +56,7 @@ var sessionWritesSinceHumanQuery = `
 		where issue_key = $1 and actor->>'kind' = 'session' and actor->>'id' = $2
 		  and type in (` + store.QuoteLiterals(sessionWriteTypes) + `)
 		  and (type <> 'comment.created' or not coalesce(
-			split_part(payload->>'body', E'\n', 1) ~ any(array[` + store.QuoteLiterals(cadenceRecordLineForms) + `]), false
+			split_part(payload->>'body', E'\n', 1) ~ any(array[` + store.QuoteLiterals(store.CadenceRecordLineForms) + `]), false
 		  ))
 		  and id > (
 			select coalesce(max(id), 0) from events

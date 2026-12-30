@@ -1282,7 +1282,7 @@ end $$;`,
 	}
 }
 
-const openRoleFile = "20261229080401_open_role.up.sql"
+const openRoleFile = "20261229080400_open_role.up.sql"
 
 var (
 	formatConstant   = regexp.MustCompile(`(?i)\bformat\s*\(\s*'([^']*)'`)

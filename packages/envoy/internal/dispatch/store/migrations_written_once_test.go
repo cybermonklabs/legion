@@ -182,7 +182,8 @@ func TestNoMigrationWritesAgainWhatAnotherWrote(t *testing.T) {
 	}
 	files := map[string]string{}
 	for _, at := range paths {
-		if name := path.Base(at); name >= firstOfRequestRoles {
+		// A database runs a baseline or the files that it covers, never both.
+		if name := path.Base(at); name >= firstOfRequestRoles && !strings.HasSuffix(name, "_baseline.up.sql") {
 			files[name] = heldMigration(t, at)
 		}
 	}

@@ -1,4 +1,4 @@
--- 20261229080401_open_role.up.sql - the role of a request while nothing can be hidden from anybody, for a build of step 2
+-- 20261229080400_open_role.up.sql - the role of a request while nothing can be hidden from anybody, for a build of step 2
 -- (dispatch_role_for_build).
 --
 -- dispatch_open has the rights of dispatch_app, given to it by name, and on each table with row security that requests
@@ -133,7 +133,8 @@ begin
        and not exists (select from pg_policy p where p.polrelid = c.oid and p.polname = 'dispatch_open_role')
     union all
     select format('drop policy dispatch_open_role on %s', p.polrelid::regclass)
-      from pg_policy p where p.polname = 'dispatch_open_role' and p.polrelid not in (select id from served)
+      from pg_policy p join pg_class c on c.oid = p.polrelid
+     where p.polname = 'dispatch_open_role' and c.relnamespace = 'public'::regnamespace and c.oid not in (select id from served)
   loop
     execute change;
   end loop;

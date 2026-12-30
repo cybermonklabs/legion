@@ -16,6 +16,10 @@ var serverWorkTriggerFunctions = []string{
 	"check_states_owe_head()",
 	"check_states_owe_pull_request(text,integer)",
 	"meaning_vectors_embedding_delete_stmt()",
+	"issue_role_holders_revise()",
+	"legion_fence_activation()",
+	"check_states_owe_former_head()",
+	"ci_check_map_heads_owe()",
 }
 
 func TestARequestsWriteKeepsTheServerWorkItsTriggersDo(t *testing.T) {
@@ -57,6 +61,24 @@ func TestARequestsWriteKeepsTheServerWorkItsTriggersDo(t *testing.T) {
 			before: "", after: "KEYCASE-1,KEYCASE-2",
 		},
 		{
+			name: "a head that a pull request left marks its issue", function: "check_states_owe_former_head()", projects: "SEEDA",
+			seed: []string{
+				`insert into pull_request_heads (repo, number, head_sha, state, issue_key)
+					values ('example/one', 71, repeat('b', 40), 'open', 'KEYCASE-1')`,
+				`delete from check_states_owed`,
+			},
+			write:  `insert into pull_request_former_heads (repo, number, head_sha) values ('example/one', 71, repeat('a', 40))`,
+			read:   `select coalesce(string_agg(distinct issue_key, ',' order by issue_key), '') from check_states_owed`,
+			before: "", after: "KEYCASE-1",
+		},
+		{
+			name: "an edited comment raises its list's mark at the commit", function: "comments_watermark()", projects: "SEEDA",
+			seed:   []string{`insert into comments (issue_key, author, body) values ('KEYCASE-1', '{"kind":"user","id":"carol"}', 'First words')`},
+			write:  `update comments set body = 'Edited words'`,
+			read:   `select (select body from comments) || ', mark ' || (select seq from comment_list_marks)`,
+			before: "First words, mark 1", after: "Edited words, mark 3",
+		},
+		{
 			name: "a deleted embedded window takes its vector copy with it", function: "meaning_vectors_embedding_delete_stmt()", projects: "SEEDA",
 			seed: []string{
 				`insert into comments (id, issue_key, author, body)
@@ -79,7 +101,7 @@ func TestARequestsWriteKeepsTheServerWorkItsTriggersDo(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
 				database := openTestStore(t)
-				closeTheLaterTables(t, database)
+				closeTheLaterTables(t, database, "check_states_owed", "meaning_vectors", "meaning_vectors_default", "session_projects", "session_reached_projects")
 				seedContentProjects(t, database)
 				for _, statement := range test.seed {
 					contentExec(t, database, statement)
@@ -102,8 +124,8 @@ func TestARequestsWriteKeepsTheServerWorkItsTriggersDo(t *testing.T) {
 					contentWant(t, database, test.read, test.after)
 					return
 				}
-				if !refusedByPolicy(err) || !strings.Contains(err.Error(), "permission denied for table") {
-					t.Errorf("with the caller's rights the write returned %v, want permission denied for the server's table", err)
+				if !refusedByPolicy(err) || !strings.Contains(err.Error(), "permission denied for") {
+					t.Errorf("with the caller's rights the write returned %v, want permission denied for the server's table or function", err)
 				}
 				contentWant(t, database, test.read, test.before)
 			})

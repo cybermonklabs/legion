@@ -60,9 +60,15 @@ var eventKeyFamilies = []eventKeyFamily{
 	{"dispatch_comment_state_event_keys", "text[]", "events_comment_state",
 		"comment.answered", eventByPerson, eventOfItem, "KEYS", []string{"comment_ids"},
 		"t.payload->>'id' =", "(t.payload->>'id') || '' =", "'id'::text) ="},
+	{"dispatch_comment_receipt_event_keys", "text[]", "events_comment_receipts",
+		"comment.delivery", eventByPerson, `jsonb_build_object('comment_id', k.key)`, "KEYS", []string{"comment_ids"},
+		"t.payload->>'comment_id' =", "(t.payload->>'comment_id') || '' =", "'comment_id'::text) ="},
 	{"dispatch_message_state_event_keys", "text[]", "events_message_state",
 		"message.edited", eventByPerson, eventOfItem, "KEYS", []string{"message_ids"},
 		"t.payload->>'id' =", "(t.payload->>'id') || '' =", "'id'::text) ="},
+	{"dispatch_message_copy_event_keys", "text[]", "events_message_copy",
+		"message.delivery", eventByPerson, `jsonb_build_object('message_id', k.key)`, "KEYS", []string{"message_ids"},
+		"coalesce(t.payload->>'message_id', t.payload->>'id') =", "coalesce(t.payload->>'message_id', t.payload->>'id') || '' =", "'id'::text)) ="},
 	{"dispatch_artifact_version_event_keys", "text[], text[]", "events_artifact_version_number",
 		"artifact.version", eventByPerson, `jsonb_build_object('artifact_id', k.key, 'version', jsonb_build_object('number', 3))`,
 		"KEYS, array_fill('3'::text, array[cardinality(KEYS)])", []string{"artifact_ids", "version_numbers"},
@@ -87,9 +93,9 @@ var eventKeyFamilies = []eventKeyFamily{
 		"message.delivery", eventBySession, `'{"state":"failed"}'::jsonb`,
 		"k.key, '-infinity', 'infinity'", []string{"session_id", "since", "through"},
 		"t.actor->>'id' =", "(t.actor->>'id') || '' =", "'id'::text) ="},
-	{"dispatch_session_write_event_keys", "text, text, bigint, text[], integer", "events_issue_session_writes",
+	{"dispatch_session_write_event_keys", "text, text, bigint, integer", "events_issue_session_writes",
 		"ask.opened", eventBySession, `'{}'::jsonb`,
-		"'KEYCASE-1', k.key, 0, '{}', 100", []string{"written_on", "session_id", "after_id", "left_out_comments", "most"},
+		"'KEYCASE-1', k.key, 0, 100", []string{"written_on", "session_id", "after_id", "most"},
 		"t.actor->>'id' =", "(t.actor->>'id') || '' =", "'id'::text) ="},
 	{"dispatch_person_words_event_keys", "text, timestamptz, timestamptz", "events_person_words_destinations",
 		"message.answered", eventByPerson, `'{}'::jsonb`,
@@ -291,7 +297,7 @@ func TestTheSessionWritesFunctionStopsAtItsCap(t *testing.T) {
 	defer connection.Release()
 	const most = 100
 	plan := explaintest.AnalyzedGenericPlan(t, t.Context(), connection, "session_writes", writes.prepared(writes.body(t, database.Pool)),
-		strings.Split(writes.arguments, ", "), []string{"'KEYCASE-1'", "'worker'", "0", "'{}'", strconv.Itoa(most)}, "set local enable_seqscan = off")
+		strings.Split(writes.arguments, ", "), []string{"'KEYCASE-1'", "'worker'", "0", strconv.Itoa(most)}, "set local enable_seqscan = off")
 	var rows float64
 	for _, read := range explaintest.ScanReads(t, plan) {
 		if read.Relation == "events" {
@@ -490,7 +496,7 @@ func TestTheSessionWritesAreCappedAfterThePolicyAndTheCommentsLeftOut(t *testing
 		return family
 	}
 	kept := comments("A finding").write(t, database, []string{"worker", "worker", "worker"}, eventSeenByAll)
-	comments("Accepted: 1\nThe record's text").write(t, database, []string{"worker", "worker"}, eventSeenByAll)
+	comments("Accepted for the merge train: sjawhar/legion#12 at "+strings.Repeat("a1", 20)+"\nThe record's text").write(t, database, []string{"worker", "worker"}, eventSeenByAll)
 	comments("A secret").write(t, database, []string{"worker", "worker"}, eventHidden)
 	comments("Of another session").write(t, database, []string{"other"}, eventSeenByAll)
 	readAsTextSearcher(t, database, Viewer{Sees: []string{"SEEDA"}, Person: "dave", Open: true}, func(tx pgx.Tx) {
@@ -504,7 +510,7 @@ func TestTheSessionWritesAreCappedAfterThePolicyAndTheCommentsLeftOut(t *testing
 			{kept[1], 100, kept[2:]},
 		} {
 			got := readEventIDs(t, tx, fmt.Sprintf(
-				"public.dispatch_session_write_event_keys('KEYCASE-1', 'worker', %d, array['^Accepted: [0-9]+$'], %d) found", read.after, read.most))
+				"public.dispatch_session_write_event_keys('KEYCASE-1', 'worker', %d, %d) found", read.after, read.most))
 			if !slices.Equal(got, read.want) {
 				t.Errorf("the newest %d writes after event %d are %v, want %v", read.most, read.after, got, read.want)
 			}

@@ -70,48 +70,6 @@ as $$
 $$;
 revoke all on function public.dispatch_text_version_search_keys(tsquery, text, integer) from public;
 grant execute on function public.dispatch_text_version_search_keys(tsquery, text, integer) to dispatch_app;
-create function public.dispatch_search_term_counts(project text, words text[]) returns table (word text, ndoc integer, items integer, refreshed_at timestamptz, uncounted uuid[])
-language sql stable parallel safe security definer
-set search_path = pg_catalog, public, pg_temp
-set enable_seqscan = off
-as $$
-  with hidden as materialized (
-    select t.id, t.search
-      from public.comments t
-     where ((t.author->>'kind' = 'system' and t.author->>'id' = 'parent-status-rule') is true)
-       and not (select public.dispatch_search_sees_every_project())
-       and ((("t"."project_key" is not null and (select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))) or "t"."project_key" in (select unnest(((select public.dispatch_viewer_projects()))::text[])) or ("t"."project_key" is null and ((select public.dispatch_viewer_open())))))
-       and t.project_key = project
-       and (select i.project_key from public.issues i where i.key = t.issue_key) = project
-  ), taken as materialized (
-    select k.id, case when k.entry is null then k.search else held.old_search end as search,
-           k.entry is not null and held.old_search is null as uncounted
-      from (select named.id, min(named.entry) as entry, (array_agg(named.search) filter (where named.entry is null))[1] as search
-              from (select h.id, null::bigint as entry, h.search from hidden h
-                    union all
-                    select q.item_id, q.id, null from public.search_term_queue q
-                     where q.kind = 'comment' and (q.item_id in (select h.id from hidden h)) is true) named
-             group by named.id) k
-      left join public.search_term_queue held on held.id = k.entry
-  ), given as (
-    select u.lexeme, count(*) as n
-      from taken k cross join lateral unnest(k.search) u
-      join (select distinct word from unnest(words) word) asked on asked.word = u.lexeme
-     group by u.lexeme
-  )
-  select w.word, greatest(s.ndoc - coalesce(g.n, 0), 0)::integer, t.items, t.refreshed_at,
-         array(select k.id from taken k where k.uncounted)
-    from public.search_term_totals t
-    cross join unnest(words) w(word)
-    left join public.search_term_stats s on s.project_key = t.project_key and s.lexeme = w.word
-    left join given g on g.lexeme = w.word
-   where t.project_key = project
-     and t.project_key = any(((select public.dispatch_viewer_projects()))::text[])
-     and ((select public.dispatch_viewer_open())
-          or exists (select from public.key_fills f where f.table_name = 'comments' and f.done_at is not null))
-$$;
-revoke all on function public.dispatch_search_term_counts(text, text[]) from public;
-grant execute on function public.dispatch_search_term_counts(text, text[]) to dispatch_app;
 create function public.dispatch_every_search_item_readable() returns boolean
 language sql stable parallel safe security definer
 set search_path = pg_catalog, public, pg_temp

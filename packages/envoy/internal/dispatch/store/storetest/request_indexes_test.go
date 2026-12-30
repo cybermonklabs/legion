@@ -188,7 +188,7 @@ func TestTheIndexCheckAnswersTheSameOnSeveralDatabasesAsOnOne(t *testing.T) {
 		statements = append(statements, requestStatement{sql: control.sql, place: fmt.Sprintf("control %d", index)})
 	}
 	statements = append(statements,
-		requestStatement{sql: "select public.dispatch_session_visible($1, $2::jsonb)", place: "a function that runs as its owner", args: []any{"no-such-session", `{"open":true}`}, kept: true},
+		requestStatement{sql: "select public.dispatch_session_visible($1)", place: "a function that runs as its owner", args: []any{"no-such-session"}, kept: true},
 		requestStatement{sql: "select nothing from no_such_table", place: "no plan"},
 	)
 	judged := func(clones int) (texts []string) {
@@ -843,8 +843,8 @@ func TestAWholeReadOnPurposeIsNotLaidOnAFunctionBesideIt(t *testing.T) {
 	t.Parallel()
 	ctx, conn := checkConnection(t)
 	report, err := checkStatementsWithProofs(ctx, conn, []requestStatement{
-		{sql: "select public.dispatch_session_content_visible($1, $2::jsonb), public.dispatch_search_sees_every_project()",
-			place: "prod.caller (caller.go:1)", args: []any{"absent-session", `{"open":true,"sees":[]}`}, kept: true},
+		{sql: "select public.dispatch_session_content_visible($1), public.dispatch_search_sees_every_project()",
+			place: "prod.caller (caller.go:1)", args: []any{"absent-session"}, kept: true},
 	}, nil, ownerFunctionProofs)
 	if err != nil {
 		t.Fatal(err)
@@ -1051,6 +1051,30 @@ func TestAnIndexExceptionAdmitsOnlyTheReadThatItNames(t *testing.T) {
 	}
 }
 
+func TestAStatementThatLosesItsSearchIsAdmittedOnlyByItsSenderAndItsTable(t *testing.T) {
+	t.Parallel()
+	listed := map[string][]string{"internal/dispatch/api.readParts": {"artifacts"}}
+	const sender = "internal/dispatch/api.readParts (parts.go:12)"
+	for _, row := range []struct {
+		name  string
+		fault IndexFault
+		want  bool
+	}{
+		{"a listed table read whole", IndexFault{Place: sender, Table: "artifacts", Whole: true}, true},
+		{"a listed table searched without its key", IndexFault{Place: sender, Table: "artifacts", Without: []string{"id"}}, true},
+		{"another table", IndexFault{Place: sender, Table: "issues", Whole: true}, false},
+		{"another sender", IndexFault{Place: "internal/dispatch/api.readPartsAgain (parts.go:40)", Table: "artifacts", Whole: true}, false},
+		{"a table that gives no row", IndexFault{Place: sender, Table: "artifacts", Closed: true}, false},
+		{"an answer that proves nothing", IndexFault{Place: sender, Table: "artifacts", Refused: errors.New("no plan")}, false},
+		{"plans that a person has to read", IndexFault{Place: sender, Table: "artifacts", Check: true}, false},
+		{"a function of the owner", IndexFault{Place: sender, Table: "artifacts", Function: "reader", Whole: true}, false},
+	} {
+		if got := beforeTheOwnerReads(row.fault, listed); got != row.want {
+			t.Errorf("%s: admitted=%t, want %t", row.name, got, row.want)
+		}
+	}
+}
+
 const (
 	indexCheckChildEnv     = "STORETEST_INDEX_CHECK_CHILD"
 	testsAloneChildEnv     = "STORETEST_TESTS_ALONE_CHILD"
@@ -1158,7 +1182,7 @@ func TestAProcessCountsCatalogueDeferredFunctionsChild(t *testing.T) {
 	}
 	send := func(ctx context.Context, request *store.Store) error {
 		ctx = store.WithOwnerRules(requestContext(ctx), sendingRoute, nil)
-		return store.SendRequestStatementForTest(ctx, request.Pool, `select public.dispatch_session_visible($1, $2::jsonb)`, "absent-session", `{"open":true,"sees":[]}`)
+		return store.SendRequestStatementForTest(ctx, request.Pool, `select public.dispatch_session_visible($1)`, "absent-session")
 	}
 	if sent == inAFill {
 		OpenFilled(t, Filled{Key: "a request of its Fill", Fill: func(ctx context.Context, database *store.Store) error {

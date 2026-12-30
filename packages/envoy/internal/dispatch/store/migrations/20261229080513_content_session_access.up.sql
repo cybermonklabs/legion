@@ -7,36 +7,47 @@
 -- A transcript counts a project's name only while the project exists, so deleting a project would open what it had closed.
 -- A metadata change announces access before commit, while an unchanged heartbeat sends no notification.
 set local lock_timeout = '3s';
-create function public.dispatch_session_visible(session_id text, viewer jsonb) returns boolean
+
+-- Each function takes its reader from the settings of the transaction, as the policies do, and none from its caller.
+-- The reader's own list comes first: it costs more to ask whether anything is private, and a list of agents asks once for
+-- each session.
+create function public.dispatch_viewer_sees(project text) returns boolean
+language sql stable parallel safe
+as $$
+  select coalesce(project = any(string_to_array(nullif(current_setting('dispatch.viewer_sees', true), ''), ',')), false)
+    or project is not null and public.dispatch_viewer_open() and not public.dispatch_privacy_active()
+$$;
+
+create function public.dispatch_session_visible(session_id text) returns boolean
 language sql stable security definer cost 0.0001 set search_path = pg_catalog, public, pg_temp
 begin atomic
 select coalesce((
         select case when held.project_key is null then
-            coalesce(($2->>'open')::boolean, false) or held.id = $2->>'session'
-            or held.person = $2->>'person' and public.dispatch_session_reader_person(held.person, held.first_at, held.seen_before) is not null
-        else ($2->'sees') ? held.project_key end
+            public.dispatch_viewer_open() or held.id = public.dispatch_viewer_session()
+            or held.person = public.dispatch_viewer_person() and public.dispatch_session_reader_person(held.person, held.first_at, held.seen_before) is not null
+        else public.dispatch_viewer_sees(held.project_key) end
         from public.agent_sessions held where held.id = $1
-    ), coalesce(($2->>'open')::boolean, false));
+    ), public.dispatch_viewer_open());
 end;
-revoke all on function public.dispatch_session_visible(text, jsonb) from public;
-grant execute on function public.dispatch_session_visible(text, jsonb) to dispatch_app;
+revoke all on function public.dispatch_session_visible(text) from public;
+grant execute on function public.dispatch_session_visible(text) to dispatch_app;
 
-create function public.dispatch_session_content_visible(session_id text, viewer jsonb) returns boolean
+create function public.dispatch_session_content_visible(session_id text) returns boolean
 language sql stable security definer cost 0.0001 set search_path = pg_catalog, public, pg_temp
 begin atomic
 select coalesce((
-        select (coalesce(($2->>'open')::boolean, false)
-                or held.person = $2->>'person' and public.dispatch_session_reader_person(held.person, held.first_at, held.seen_before) is not null)
-            and (held.project_key is null or ($2->'sees') ? held.project_key)
+        select (public.dispatch_viewer_open()
+                or held.person = public.dispatch_viewer_person() and public.dispatch_session_reader_person(held.person, held.first_at, held.seen_before) is not null)
+            and (held.project_key is null or public.dispatch_viewer_sees(held.project_key))
             and not exists (
                 select from unnest(held.target_project_keys) project(key)
-                where not coalesce(($2->'sees') ? project.key, false)
+                where not public.dispatch_viewer_sees(project.key)
                     and exists (select from public.projects known where known.key = project.key offset 0))
         from public.agent_sessions held where held.id = $1
     ), false);
 end;
-revoke all on function public.dispatch_session_content_visible(text, jsonb) from public;
-grant execute on function public.dispatch_session_content_visible(text, jsonb) to dispatch_app;
+revoke all on function public.dispatch_session_content_visible(text) from public;
+grant execute on function public.dispatch_session_content_visible(text) to dispatch_app;
 
 -- The servers of earlier builds record a session's projects in session_projects and session_reached_projects, and ask
 -- these two functions, so both keep the bodies that read those tables: agent_sessions holds no project for such a
@@ -60,25 +71,22 @@ as $$
   select (select count(*)
        from public.route_roster r cross join lateral jsonb_array_elements(r.sessions) listed
       where (viewer.open and not viewer.private)
-         or public.dispatch_session_visible(listed.value ->> 'session_id', viewer.argument))
-    from (select public.dispatch_viewer_open() as open,
-                 public.dispatch_privacy_active() as private,
-                 jsonb_build_object('open', public.dispatch_viewer_open(), 'person', public.dispatch_viewer_person(),
-                   'sees', to_jsonb(public.dispatch_viewer_projects())) as argument offset 0) viewer
+         or public.dispatch_session_visible(listed.value ->> 'session_id'))
+    from (select public.dispatch_viewer_open() as open, public.dispatch_privacy_active() as private offset 0) viewer
 $$;
 revoke all on function public.dispatch_search_coverage_facts() from public;
 grant execute on function public.dispatch_search_coverage_facts() to dispatch_app;
 
-create function public.session_title_readable(session_id text, viewer jsonb) returns table(present boolean, title text)
+create function public.session_title_readable(session_id text) returns table(present boolean, title text)
 language sql stable parallel safe security definer set search_path = pg_catalog, public, pg_temp
 as $$
-    select true, case when held.project_key is not null and ($2->'sees') ? held.project_key
-        or held.project_key is null and (coalesce(($2->>'open')::boolean, false) or held.owner is not null and held.parties && array['person:' || ($2->>'person')])
+    select true, case when public.dispatch_viewer_sees(held.project_key)
+        or held.project_key is null and (public.dispatch_viewer_open() or held.owner is not null and held.parties && public.dispatch_viewer_parties())
         then held.title end
     from public.session_titles held where held.session_id = $1
 $$;
-revoke all on function public.session_title_readable(text, jsonb) from public;
-grant execute on function public.session_title_readable(text, jsonb) to dispatch_app;
+revoke all on function public.session_title_readable(text) from public;
+grant execute on function public.session_title_readable(text) to dispatch_app;
 
 create function public.agent_sessions_access_changed() returns trigger
 language plpgsql set search_path = pg_catalog, public, pg_temp as $$

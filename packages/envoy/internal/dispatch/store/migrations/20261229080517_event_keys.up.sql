@@ -83,6 +83,19 @@ as $$
 $$;
 revoke all on function public.dispatch_comment_state_event_keys(text[]) from public;
 grant execute on function public.dispatch_comment_state_event_keys(text[]) to dispatch_app;
+create function public.dispatch_comment_receipt_event_keys(comment_ids text[]) returns table (id bigint)
+language sql stable parallel safe security definer
+set search_path = pg_catalog, public, pg_temp
+set plan_cache_mode = force_generic_plan
+as $$
+  select t.id
+    from public.events t
+   where t.type = 'comment.delivery'
+     and t.payload->>'comment_id' = any(comment_ids)
+     and (not (select public.dispatch_request_role()) or ((("t"."subject_project" is not null and (select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))) or "t"."subject_project" = any(((select public.dispatch_viewer_projects()))::text[]) or ("t"."subject_project" is null and (((select public.dispatch_viewer_open())) or ("t"."owner" is not null and "t"."parties" && ((select public.dispatch_viewer_parties()))::text[])))) and ((("t"."target_project_keys" is not null and (select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))) or "t"."target_project_keys" <@ ((select public.dispatch_viewer_projects()))::text[] or ('*' = any("t"."target_project_keys") and ((select public.dispatch_viewer_open())) and (select public.dispatch_projects_cover_all(((select public.dispatch_viewer_projects()))::text[])))) or ("t"."target_project_keys" is null and ((select public.dispatch_viewer_open())))) and ((not "t"."target_owner_required" or ((select public.dispatch_viewer_open())) or "t"."target_parties" && ((select public.dispatch_viewer_parties()))::text[]) or ("t"."target_owner_required" is null and ((select public.dispatch_viewer_open()))))))
+$$;
+revoke all on function public.dispatch_comment_receipt_event_keys(text[]) from public;
+grant execute on function public.dispatch_comment_receipt_event_keys(text[]) to dispatch_app;
 create function public.dispatch_message_state_event_keys(message_ids text[]) returns table (id bigint)
 language sql stable parallel safe security definer
 set search_path = pg_catalog, public, pg_temp
@@ -96,6 +109,19 @@ as $$
 $$;
 revoke all on function public.dispatch_message_state_event_keys(text[]) from public;
 grant execute on function public.dispatch_message_state_event_keys(text[]) to dispatch_app;
+create function public.dispatch_message_copy_event_keys(message_ids text[]) returns table (id bigint)
+language sql stable parallel safe security definer
+set search_path = pg_catalog, public, pg_temp
+set plan_cache_mode = force_generic_plan
+as $$
+  select t.id
+    from public.events t
+   where t.type like 'message.%'
+     and coalesce(t.payload->>'message_id', t.payload->>'id') = any(message_ids)
+     and (not (select public.dispatch_request_role()) or ((("t"."subject_project" is not null and (select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))) or "t"."subject_project" = any(((select public.dispatch_viewer_projects()))::text[]) or ("t"."subject_project" is null and (((select public.dispatch_viewer_open())) or ("t"."owner" is not null and "t"."parties" && ((select public.dispatch_viewer_parties()))::text[])))) and ((("t"."target_project_keys" is not null and (select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))) or "t"."target_project_keys" <@ ((select public.dispatch_viewer_projects()))::text[] or ('*' = any("t"."target_project_keys") and ((select public.dispatch_viewer_open())) and (select public.dispatch_projects_cover_all(((select public.dispatch_viewer_projects()))::text[])))) or ("t"."target_project_keys" is null and ((select public.dispatch_viewer_open())))) and ((not "t"."target_owner_required" or ((select public.dispatch_viewer_open())) or "t"."target_parties" && ((select public.dispatch_viewer_parties()))::text[]) or ("t"."target_owner_required" is null and ((select public.dispatch_viewer_open()))))))
+$$;
+revoke all on function public.dispatch_message_copy_event_keys(text[]) from public;
+grant execute on function public.dispatch_message_copy_event_keys(text[]) to dispatch_app;
 create function public.dispatch_artifact_version_event_keys(artifact_ids text[], version_numbers text[]) returns table (id bigint)
 language sql stable parallel safe security definer
 set search_path = pg_catalog, public, pg_temp
@@ -210,7 +236,7 @@ as $$
 $$;
 revoke all on function public.dispatch_session_failed_delivery_event_keys(text, timestamptz, timestamptz) from public;
 grant execute on function public.dispatch_session_failed_delivery_event_keys(text, timestamptz, timestamptz) to dispatch_app;
-create function public.dispatch_session_write_event_keys(written_on text, session_id text, after_id bigint, left_out_comments text[], most integer) returns table (id bigint)
+create function public.dispatch_session_write_event_keys(written_on text, session_id text, after_id bigint, most integer) returns table (id bigint)
 language sql stable parallel safe security definer
 set search_path = pg_catalog, public, pg_temp
 as $$
@@ -231,13 +257,13 @@ as $$
              and placed.project_key = any(((select public.dispatch_viewer_projects()))::text[]) offset 0)
            or lower(btrim(t.actor->>'owner', E' \t\n\x0b\f\r')) = (select public.dispatch_viewer_person())))
      and t.id > after_id
-     and (t.type <> 'comment.created' or not coalesce(split_part(t.payload->>'body', E'\n', 1) ~ any(left_out_comments), false))
+     and (t.type <> 'comment.created' or not coalesce(split_part(t.payload->>'body', E'\n', 1) ~ any(array['^Accepted for the merge train: [A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+ at [0-9a-fA-F]{40}$']), false))
      and (not (select public.dispatch_request_role()) or ((("t"."subject_project" is not null and (select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))) or "t"."subject_project" = any(((select public.dispatch_viewer_projects()))::text[]) or ("t"."subject_project" is null and (((select public.dispatch_viewer_open())) or ("t"."owner" is not null and "t"."parties" && ((select public.dispatch_viewer_parties()))::text[])))) and ((("t"."target_project_keys" is not null and (select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))) or "t"."target_project_keys" <@ ((select public.dispatch_viewer_projects()))::text[] or ('*' = any("t"."target_project_keys") and ((select public.dispatch_viewer_open())) and (select public.dispatch_projects_cover_all(((select public.dispatch_viewer_projects()))::text[])))) or ("t"."target_project_keys" is null and ((select public.dispatch_viewer_open())))) and ((not "t"."target_owner_required" or ((select public.dispatch_viewer_open())) or "t"."target_parties" && ((select public.dispatch_viewer_parties()))::text[]) or ("t"."target_owner_required" is null and ((select public.dispatch_viewer_open()))))))
    order by t.id desc
    limit most
 $$;
-revoke all on function public.dispatch_session_write_event_keys(text, text, bigint, text[], integer) from public;
-grant execute on function public.dispatch_session_write_event_keys(text, text, bigint, text[], integer) to dispatch_app;
+revoke all on function public.dispatch_session_write_event_keys(text, text, bigint, integer) from public;
+grant execute on function public.dispatch_session_write_event_keys(text, text, bigint, integer) to dispatch_app;
 create function public.dispatch_person_words_event_keys(topic text, since timestamptz, through timestamptz) returns table (id bigint)
 language sql stable parallel safe security definer
 set search_path = pg_catalog, public, pg_temp

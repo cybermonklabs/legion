@@ -641,8 +641,19 @@ So end the ones that any other login already holds to each of these databases (`
 
 **A dump by a login that does not own the tables.** From the release that holds the migration `20261225194950_issue_row_security` on, the table `issues` has row security, whose policies admit every row to such a login.
 `pg_dump` switches row security off by default and then fails on that table with `query would be affected by row-level security policy for table "issues"`.
-Pass `--enable-row-security`, and the dump holds every row.
+Pass `--enable-row-security`.
 A dump by the tables' owner needs no option.
+
+From the release that holds the migration `20261229080407_content_policy_other` on, a dump login that inherits `dispatch_reader` or `dispatch_row_limited` also needs the role `dispatch_dump_reader`.
+Without it the dump lacks every row of `going_request_sources` and `going_request_posts` and each row of `going_events` whose `name` is `item`, and `pg_dump` still ends with exit code 0.
+No migration and no bootstrap makes the role, so a database administrator makes it and gives it to the dump login before these migrations run:
+
+```sql
+CREATE ROLE dispatch_dump_reader NOLOGIN;
+GRANT dispatch_dump_reader TO <dump login> WITH INHERIT TRUE;
+```
+
+A dump login that inherits neither of the two roles needs no `dispatch_dump_reader`.
 
 On AWS, the administrator bootstrap creates `dispatch_app`, `dispatch_open` and `dispatch_row_limited` where they are missing and lets `databaseUser` take the first two.
 Apply the component version that makes these roles before moving `image` to a Dispatch release that needs them.

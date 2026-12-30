@@ -229,7 +229,7 @@ func (c baseConn) BeginRead(ctx context.Context) (pgx.Tx, error) {
 	if err != nil || settings == nil {
 		return tx, err
 	}
-	return &requestTx{Tx: tx}, nil
+	return &requestTx{Tx: tx, observer: target.request.observer(settings, nil)}, nil
 }
 
 func (c baseConn) CheckContext(_ context.Context, method string) error {
@@ -2270,7 +2270,7 @@ func (p *Pool) beginAttempt(ctx context.Context, settings *viewerSettings, optio
 		request = &requestTx{Tx: tx}
 		if settings.form == asRequestRole {
 			request.role = &txRole{}
-			request.Tx = p.request.observed(tx, request.role)
+			request.observer = p.request.observer(settings, request.role)
 		}
 		tx = request
 	}

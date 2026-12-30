@@ -35,11 +35,15 @@ func NoteMountedRoute(route string) {
 	}
 }
 
-type observedTx struct {
-	pgx.Tx
+type txObserver struct {
 	observe         func(ctx context.Context, sql string, args []any)
 	role            *txRole
 	switchedToOwner bool
+}
+
+type observedTx struct {
+	pgx.Tx
+	observer txObserver
 }
 
 type requestObservation struct {
@@ -50,11 +54,18 @@ func newRequestObservation() requestObservation {
 	return requestObservation{observe: observeRequestStatement}
 }
 
-func (r requestObservation) observed(tx pgx.Tx, role *txRole) pgx.Tx {
+func (r requestObservation) observer(settings *viewerSettings, role *txRole) txObserver {
+	if settings.form != asRequestRole {
+		return txObserver{}
+	}
+	return txObserver{observe: r.observe, role: role}
+}
+
+func (r requestObservation) observed(tx pgx.Tx, settings *viewerSettings) pgx.Tx {
 	if r.observe == nil {
 		return tx
 	}
-	return &observedTx{Tx: tx, observe: r.observe, role: role}
+	return &observedTx{Tx: tx, observer: r.observer(settings, nil)}
 }
 
 func (r requestObservation) observeBatch(ctx context.Context, settings *viewerSettings, queued []*pgx.QueuedQuery) {
@@ -66,44 +77,48 @@ func (r requestObservation) observeBatch(ctx context.Context, settings *viewerSe
 	}
 }
 
-func (t *observedTx) see(ctx context.Context, sql string, args []any) {
+func (o *txObserver) see(ctx context.Context, sql string, args []any) {
 	switch {
+	case o.observe == nil:
 	case sql == switchToOwnerSQL:
-		t.switchedToOwner = true
+		o.switchedToOwner = true
 	case sql == switchBackSQL:
-		t.switchedToOwner = false
-	case t.switchedToOwner, t.role != nil && t.role.asOwner, slices.Contains(roleStatements, sql):
+		o.switchedToOwner = false
+	case o.switchedToOwner, o.role != nil && o.role.asOwner, slices.Contains(roleStatements, sql):
 	default:
-		t.observe(ctx, sql, args)
+		o.observe(ctx, sql, args)
 	}
 }
 
-func (t *observedTx) Begin(ctx context.Context) (pgx.Tx, error) {
-	savepoint, err := t.Tx.Begin(ctx)
-	if err != nil {
-		return nil, err
+func (o *txObserver) seeBatch(ctx context.Context, batch *pgx.Batch) {
+	for _, query := range batch.QueuedQueries {
+		o.see(ctx, query.SQL, query.Arguments)
 	}
-	return &observedTx{Tx: savepoint, observe: t.observe, role: t.role, switchedToOwner: t.switchedToOwner}, nil
+}
+
+func seenBatch(ctx context.Context, tx pgx.Tx, batch *pgx.Batch) *pgx.Batch {
+	if request, ok := tx.(*requestTx); ok {
+		request.observer.seeBatch(ctx, batch)
+	}
+	return batch
 }
 
 func (t *observedTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-	t.see(ctx, sql, args)
+	t.observer.see(ctx, sql, args)
 	return t.Tx.Query(ctx, sql, args...)
 }
 
 func (t *observedTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	t.see(ctx, sql, args)
+	t.observer.see(ctx, sql, args)
 	return t.Tx.QueryRow(ctx, sql, args...)
 }
 
 func (t *observedTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
-	t.see(ctx, sql, args)
+	t.observer.see(ctx, sql, args)
 	return t.Tx.Exec(ctx, sql, args...)
 }
 
 func (t *observedTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
-	for _, query := range batch.QueuedQueries {
-		t.see(ctx, query.SQL, query.Arguments)
-	}
+	t.observer.seeBatch(ctx, batch)
 	return t.Tx.SendBatch(ctx, batch)
 }

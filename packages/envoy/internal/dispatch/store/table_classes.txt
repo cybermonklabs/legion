@@ -394,7 +394,7 @@ server_process_keyword_spec_vectors none content
 server_process_mergeable_barriers none content
 server_process_rank_lock_order none content
 server_process_search_upkeep none content
-server_process_session_recording none content
+server_process_session_recording server content
 server_process_version_forms none content
 server_processes none issues
 session_history_complete server content

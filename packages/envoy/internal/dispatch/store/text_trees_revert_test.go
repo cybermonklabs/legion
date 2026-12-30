@@ -171,7 +171,7 @@ func TestTheFirstLockOfARevertsForwardMigrationTakesEachTableItLocks(t *testing.
 	t.Parallel()
 	ctx := context.Background()
 	set := revertSet(t)
-	conn := connectWithVersionTable(t, ctx)
+	conn := connectForTest(t, ctx, openEmptyTestStore(t))
 	if err := pgmigratetest.CheckFirstLocksAgainstLocks(ctx, conn, set, "migrations"); err != nil {
 		t.Fatalf("the first-lock check over the whole set and the revert's forward migration: %v", err)
 	}

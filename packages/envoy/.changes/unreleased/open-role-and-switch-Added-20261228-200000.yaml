@@ -5,7 +5,7 @@ body: |-
   answer stays as it was. `envoy-dispatch row-security status` says how the switch of the row policies stands, and
   `envoy-dispatch row-security on` refuses until a later release brings the checks that it needs. Where the server's login
   may not create roles, a database administrator makes `dispatch_open` and lets the login take it before the migrations
-  run, or they stop at `20261229080401_open_role` and name the statements: on AWS, apply the `Dispatch` component whose
+  run, or they stop at `20261229080400_open_role` and name the statements: on AWS, apply the `Dispatch` component whose
   bootstrap makes the role before you move `image`; on GCP, `packages/envoy/infra/docs/gcp-dispatch-inputs.md` has the
   statements.
 time: 2026-12-28T20:00:00Z
