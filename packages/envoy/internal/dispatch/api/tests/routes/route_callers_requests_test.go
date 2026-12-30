@@ -166,7 +166,7 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 	for _, version := range []string{"/api/v1", "/api/v2"} {
 		requests["GET "+version+"/request-keys/{key}/received"] = func(_ *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
 			return w.readsBuild(m, func(t *testing.T) callerSend {
-				return callerSend{method: http.MethodGet, target: version + "/request-keys/" + testserver.ReceivingRequestKey(t, w.served, "caller-") + "/received"}
+				return callerSend{method: http.MethodGet, target: version + "/request-keys/" + apitest.ReceivingRequestKey(t, w.Set, "caller-") + "/received"}
 			})
 		}
 	}
@@ -288,6 +288,7 @@ func (w *callerWorld) readsBuild(mount callerMount, make func(t *testing.T) call
 			projects = w.projectsOf(t)
 		}
 		send := make(t)
+		w.tieReadSession(t, mount, send.target)
 		return callerBuilt{send: send, target: callerTarget{
 			project: cmp.Or(callerPathProject(send.target), apitest.DriveProject), projects: projects, session: callerPathSession(send.target), person: person,
 		}}
@@ -482,6 +483,21 @@ func callerPathSession(target string) string {
 	return session
 }
 
+func (w *callerWorld) tieReadSession(t *testing.T, mount callerMount, target string) {
+	t.Helper()
+	session := mount.pathValue(target, "{session_id}")
+	if session == "" {
+		return
+	}
+	person := "alice"
+	if slices.Contains(callerSessionAnswersMounts, mount.Name()) {
+		person = apitest.DrivePerson
+	}
+	if err := access.TieSession(t.Context(), w.database.Pool, session, person); err != nil {
+		t.Fatalf("tie %s to %s: %v", session, person, err)
+	}
+}
+
 func callerGET(drive apitest.RowDrive) callerRequest {
 	return func(_ *testing.T, w *callerWorld, mount callerMount) func(t *testing.T) callerBuilt {
 		return w.readsBuild(mount, func(t *testing.T) callerSend {
@@ -569,7 +585,7 @@ func callerTourWrites() map[string]testserver.TourStep {
 		}
 	}
 	steps := maps.Clone(chosen)
-	table := testserver.ReadOnlyTable()
+	table := composedTable(true)
 	for _, route := range table {
 		if route.Version != core.ApiV1ForTest || route.Method == http.MethodGet {
 			continue

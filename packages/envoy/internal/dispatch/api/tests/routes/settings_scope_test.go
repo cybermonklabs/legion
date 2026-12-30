@@ -285,7 +285,7 @@ func TestAStatusOnlyControllerReopensAChildButWritesNoSetting(t *testing.T) {
 func TestASettingsWriteRefusesAControllerReplacedAfterAdmission(t *testing.T) {
 	t.Parallel()
 	writes := controllerSettingsWrites(apitest.BrokerTestProject)
-	routes := api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}}))
+	routes := composedTable(false)
 	if faults := uncoveredControllerRoutes(routes, writes); len(faults) > 0 {
 		t.Fatalf("the cases do not match the routes that name the controller rule:\n%s", strings.Join(faults, "\n"))
 	}

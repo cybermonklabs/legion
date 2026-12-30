@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -263,7 +264,7 @@ func TestAFaultHoldingADocumentsTextIsLoggedByItsTypesSiteAndRoute(t *testing.T)
 		t.Run(name, func(t *testing.T) {
 			logs := &logtest.Recorder{}
 			logtest.SetDefault(t, logs)
-			table := testserver.ReadOnlyTable()
+			table := apptest.Table(true)
 			index := slices.IndexFunc(table, func(route core.ApiRouteForTest) bool {
 				return route.Method == sent.method && route.Pattern == sent.pattern
 			})
