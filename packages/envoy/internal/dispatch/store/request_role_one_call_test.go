@@ -12,7 +12,7 @@ const requestRoleStateSQL = `
 	union all
 	select 'column ' || c.relname || '.' || a.attname || ' ' || array(select held::text from unnest(a.attacl) held where held::text ~ '^dispatch_(app|open)=' order by 1)::text
 	from pg_catalog.pg_attribute a join pg_catalog.pg_class c on c.oid = a.attrelid
-	where c.relnamespace = 'public'::regnamespace and a.attacl is not null and not a.attisdropped
+	where c.relnamespace = 'public'::regnamespace and a.attacl::text ~ '[{,]dispatch_(app|open)=' and not a.attisdropped
 	union all
 	select 'function ' || p.oid::regprocedure || ' ' || array(select held::text from unnest(p.proacl) held where held::text ~ '^dispatch_(app|open)=' order by 1)::text
 	from pg_catalog.pg_proc p where p.pronamespace = 'public'::regnamespace

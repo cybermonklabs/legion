@@ -42,6 +42,7 @@ type keyFillFixture struct {
 	guard   string
 	cleanup string
 	inPlace bool
+	keyed   bool
 	scaled  bool
 }
 
@@ -219,6 +220,7 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 		fixture.row = map[string]string{"writer": agent, "agent_question": `'What is it?'`, "agent_answer": keyFillWords,
 			"copied_project_keys": `'{SEEDB}'::text[]`}
 		fixture.beside = []keyFillClone{{relation: "agent_sessions", row: map[string]string{"id": agent, "project_key": `'SEEDA'`, "placed_by_broker": `true`}}}
+		fixture.keyed = true
 		fixture.sources = 1
 	case "comment_deliveries_error_receipts", "message_deliveries_error_receipts":
 		const silent = 1000

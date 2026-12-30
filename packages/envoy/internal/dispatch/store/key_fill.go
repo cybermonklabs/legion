@@ -143,9 +143,12 @@ const (
 	keyFillXidPoll          = 50 * time.Millisecond
 	keyFillRowTries         = 8
 	keyFillStatementSetting = `select case when remaining >= 10
-		then set_config('statement_timeout', floor(remaining * 0.9)::bigint::text, true) is not null else false end
+		then set_config('statement_timeout', floor(remaining * 0.9)::bigint::text, true) is not null
+			and (lock_limit <= remaining * 0.8 or set_config('lock_timeout', ceil(remaining * 0.6)::bigint::text, true) is not null)
+		else false end
 		from (select 1000 * extract(epoch from current_setting('transaction_timeout')::interval
-			- (clock_timestamp() - transaction_timestamp())) as remaining) held`
+			- (clock_timestamp() - transaction_timestamp())) as remaining,
+			1000 * extract(epoch from current_setting('lock_timeout')::interval) as lock_limit) held`
 )
 
 var keyFillRanOut = []string{pgerrcode.QueryCanceled, pgerrcode.LockNotAvailable, "25P04"}
@@ -153,6 +156,9 @@ var keyFillRanOut = []string{pgerrcode.QueryCanceled, pgerrcode.LockNotAvailable
 var errKeyFillOutOfTime error = &pgconn.PgError{Severity: "ERROR", Code: pgerrcode.QueryCanceled,
 	Message: "the fill's transaction has no time left for its next statement"}
 
+// boundStatement gives the next statement what the transaction has left, and a wait for a lock less than that. PostgreSQL
+// would else end the wait by the statement's limit, and a row that another transaction holds would count as one that is
+// too slow, which has fewer tries (rowTries).
 func boundStatement(ctx context.Context, tx pgx.Tx) error {
 	var bounded bool
 	if err := tx.QueryRow(ctx, keyFillStatementSetting).Scan(&bounded); err != nil {
@@ -505,7 +511,6 @@ func (s *Store) fillKeys(ctx context.Context, log *slog.Logger, classes RowSecur
 		if held[fill.table] {
 			continue
 		}
-		fill.around = s.besideRecordingServers(fill.around)
 		err := s.fillTable(ctx, log, classes, fill)
 		for tries := 1; tries < keyFillFaultTries && fill.faulted(err) != ""; tries++ {
 			if s.clk().Sleep(ctx, keyFillPause) != nil {
@@ -595,6 +600,7 @@ func (s *Store) fillTable(ctx context.Context, log *slog.Logger, classes RowSecu
 	if done, err := s.prepareKeyFill(ctx, fill, progress); err != nil || done {
 		return err
 	}
+	fill.around = s.besideRecordingServers(fill.around)
 	said := s.clk().Now()
 	var filledBefore, lastWalk int64
 	sameWalks := 0
@@ -876,6 +882,8 @@ func (s *Store) walkBlocks(ctx context.Context, walk blockWalk) error {
 			return nil
 		case err == nil:
 			step.tries = rowTries{}
+		case stopsKeyFill(err):
+			return err
 		case ctx.Err() != nil:
 			return ctx.Err()
 		case errors.Is(err, errKeyFillFirstUseHeld), errors.Is(err, errSessionTupleMarkLeft):

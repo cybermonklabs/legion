@@ -563,9 +563,9 @@ func (p keyFillProof) plant(t *testing.T, fill keyFill, first, last int) (run ke
 		maps.Copy(row, fixture.dearest)
 		clones = slices.Concat(clones, fixture.named)
 	}
-	repairs = fill.over != fill.table
+	repairs = fill.over != fill.table || fixture.keyed
 	var emptied []string
-	if fill.over == fill.table {
+	if !repairs {
 		_, stripped := rowSecurityStoredProtection(t, p.database, fill.table)
 		for _, column := range stripped {
 			row[column] = `null`

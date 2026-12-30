@@ -92,6 +92,25 @@ func TestAStopOfTheKeyFillSkipsThePauseAfterItsBatch(t *testing.T) {
 	}
 }
 
+// TestAStopOfTheKeyFillIsKeptInAServerThatEnds: the batch that finds the older server ends beside its server's own end.
+func TestAStopOfTheKeyFillIsKeptInAServerThatEnds(t *testing.T) {
+	t.Parallel()
+	database, classes := openGuardedFill(t, nil)
+	changeRow(t, database, `delete from key_fills`)
+	ctx, end := context.WithCancel(t.Context())
+	batches := 0
+	fill := keyFill{table: guardedParent, around: func(_ context.Context, batch func() (bool, error)) (bool, error) {
+		if batches++; batches != 4 {
+			return batch()
+		}
+		changeRow(t, database, olderServer)
+		done, err := batch()
+		end()
+		return done, err
+	}}
+	requireOlderServerStop(t, database, database.fillKeys(ctx, discardLog, classes, []keyFill{fill}))
+}
+
 func TestTheKeyFillStopsWhereItCannotReadWhichServersRecordSessions(t *testing.T) {
 	t.Parallel()
 	database, classes := openGuardedFill(t, nil)
