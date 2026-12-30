@@ -338,24 +338,25 @@ func (state *startupState) serve() {
 	})
 	slog.Info("dispatch: jobs", "jobs", strings.Join(runner.started, ", "))
 	close(serving)
-	waitBackground := func() {
-		background.Wait()
-		repairWorkers.Wait()
-		appCtx.Architecture().Close()
-		waitFill()
-		waitCounts()
-		waitKeepWarm()
-		waitCancel()
-		state.waitMergeReads()
-		waitForJob(upkeepStopped)
-		waitForJob(embeddingStopped)
-		state.waitPush()
+	waits := []stopStep{
+		{"background work of requests", background.Wait},
+		{jobs[jobBootRepairs].name, repairWorkers.Wait},
+		{"architecture import", func() { appCtx.Architecture().Close() }},
+		{jobs[jobKeywordFill].name, waitFill},
+		{jobs[jobSearchCoverageCounts].name + ", " + jobs[jobSearchUpkeepRecount].name, waitCounts},
+		{jobs[jobEmbedderKeepWarm].name, waitKeepWarm},
+		{jobs[jobMergeGroupCancel].name, waitCancel},
+		{jobs[jobMergeStateReads].name, state.waitMergeReads},
+		{jobs[jobSearchUpkeep].name, func() { waitForJob(upkeepStopped) }},
+		{jobs[jobEmbeddingQueue].name, func() { waitForJob(embeddingStopped) }},
+		{jobs[jobPushSender].name, state.waitPush},
+		{"delivery intakes", waitIntakes},
 	}
 	httpDrain := cmp.Or(boot.HTTPDrain, httpDrainBeforeDocuments)
 	if !boot.MigrateStep {
 		state.serveErr = startServing(ctx, cancel, state.server, state.listener)
 	}
-	exitDeadline, err := serveUntilStopped(ctx, cancel, state.server, state.serveErr, documentService, database.Pool, state.beginStop, waitBackground, waitIntakes,
+	exitDeadline, err := serveUntilStopped(ctx, cancel, state.server, state.serveErr, documentService, database.Pool, state.beginStop, waits,
 		deregisterAfterDrain(registration), registration.Lost(), outboxStopped, httpDrain, shutdownProbes(boot.ShutdownProbe), state.accessLines)
 	state.exitDeadline = exitDeadline
 	if err != nil {

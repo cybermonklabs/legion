@@ -9,6 +9,8 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -187,7 +189,7 @@ func startServing(ctx context.Context, cancel context.CancelFunc, server *http.S
 }
 
 func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *http.Server, serveErr <-chan error,
-	documentService *docs.Service, pool *store.Pool, beginStop func(exitDeadline time.Time), waitBackground, waitIntakes, deregister func(), lost <-chan error, outboxStopped <-chan struct{}, httpDrain time.Duration, probes silenceBounds,
+	documentService *docs.Service, pool *store.Pool, beginStop func(exitDeadline time.Time), waits []stopStep, deregister func(), lost <-chan error, outboxStopped <-chan struct{}, httpDrain time.Duration, probes silenceBounds,
 	lines *accesslog.Lines) (time.Time, error) {
 	var refused error
 	select {
@@ -200,7 +202,7 @@ func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *h
 	beginStop(exitDeadline)
 	pool.ArmLeaseExit(exitDeadline)
 	slog.Info("dispatch: shutting down")
-	shutdown(clock.Real(), server, documentService, pool, waitBackground, waitIntakes, deregister, outboxStopped, httpDrain, exitDeadline, probes)
+	shutdown(clock.Real(), server, documentService, pool, waits, deregister, outboxStopped, httpDrain, exitDeadline, probes)
 	closeAccessLines(lines, max(0, min(accessDrainBound, time.Until(exitDeadline))))
 	select {
 	case err := <-serveErr:
@@ -210,7 +212,11 @@ func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *h
 	}
 }
 
-func shutdown(c clock.Clock, server *http.Server, documentService *docs.Service, pool *store.Pool, waitBackground, waitIntakes, deregister func(), outboxStopped <-chan struct{}, httpDrain time.Duration, exitDeadline time.Time, probes silenceBounds) {
+func shutdown(c clock.Clock, server *http.Server, documentService *docs.Service, pool *store.Pool, waits []stopStep, deregister func(), outboxStopped <-chan struct{}, httpDrain time.Duration, exitDeadline time.Time, probes silenceBounds) {
+	var now currentStep
+	late := c.AfterFunc(exitDeadline.Add(stopReportAfter).Sub(c.Now()), func() { now.report(c, pool, exitDeadline) })
+	defer late.Stop()
+	now.begin(c, "requests in flight")
 	drained := make(chan struct{})
 	go func() {
 		defer close(drained)
@@ -223,18 +229,58 @@ func shutdown(c clock.Clock, server *http.Server, documentService *docs.Service,
 	case <-c.After(httpDrain):
 		slog.Warn("dispatch: settle documents with requests still in flight")
 	}
+	now.begin(c, "document service")
 	documentCtx, cancelDocuments := c.WithTimeout(context.Background(), documentShutdownTimeout)
 	defer cancelDocuments()
 	if err := documentService.Shutdown(documentCtx); err != nil {
 		slog.Warn("dispatch: shutdown document service", "error", err)
 	}
-	waitBackground()
-	waitIntakes()
+	for _, step := range waits {
+		now.begin(c, step.name)
+		step.wait()
+	}
+	now.begin(c, "connections in use")
 	if waitUntilIdle(drained, pool, probes) {
+		now.begin(c, "events outbox")
 		waitForOutbox(c, outboxStopped, exitDeadline)
+		now.begin(c, "registry entry")
 		deregister()
+		now.begin(c, "close of the connection pools")
 		closePool(pool, probes)
 	}
+}
+
+const stopReportAfter = time.Second
+
+type stopStep struct {
+	name string
+	wait func()
+}
+
+type currentStep struct {
+	mu    sync.Mutex
+	name  string
+	began time.Time
+}
+
+func (s *currentStep) begin(c clock.Clock, name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.name, s.began = name, c.Now()
+}
+
+func (s *currentStep) report(c clock.Clock, pool *store.Pool, exitDeadline time.Time) {
+	s.mu.Lock()
+	name, began := s.name, s.began
+	s.mu.Unlock()
+	var inUse []string
+	for _, stats := range pool.Stats() {
+		if n := stats.Stat.AcquiredConns(); n > 0 {
+			inUse = append(inUse, fmt.Sprintf("%s=%d", stats.Name, n))
+		}
+	}
+	slog.Warn("dispatch: the stop still waits after its exit deadline", "waits_for", name, "waited", c.Now().Sub(began).String(),
+		"connections_in_use", strings.Join(inUse, " "), "deadline", exitDeadline)
 }
 
 func waitForOutbox(c clock.Clock, outboxStopped <-chan struct{}, by time.Time) {

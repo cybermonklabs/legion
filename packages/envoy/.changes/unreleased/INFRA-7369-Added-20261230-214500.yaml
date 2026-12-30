@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  A Dispatch server process that still runs one second after its exit deadline, 26 seconds after
+  SIGTERM, logs `dispatch: the stop still waits after its exit deadline`: the step of the stop that
+  holds it (`waits_for`), for how long (`waited`), and the connections in use of each pool
+  (`connections_in_use`). The stop itself does not change: it has no new limit.
+time: 2026-12-30T21:45:00Z
+custom:
+  Issue: INFRA-7369
