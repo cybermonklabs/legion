@@ -421,6 +421,7 @@ func taskLocation(issue Workspace, branch string) (Workspace, error) {
 		return Workspace{}, err
 	}
 	located.TaskCopy = true
+	located.DefaultBranch = issue.DefaultBranch
 	return located, nil
 }
 
@@ -656,7 +657,7 @@ func provisionTaskCopy(ctx, checkout context.Context, run Runner, issue Workspac
 			return Workspace{}, start.openError(ctx, err)
 		}
 		if start.revision != "" && !start.origin.IsZero() {
-			if err := prepareTaskRevision(ctx, run, task.Dir, start.revision, start.origin); err != nil {
+			if err := prepareTaskRevision(ctx, run, task, start.revision, start.origin); err != nil {
 				if ctx.Err() != nil {
 					return Workspace{}, err
 				}
@@ -710,7 +711,7 @@ func registerTaskAt(ctx context.Context, run Runner, task Workspace, revision st
 		return err
 	}
 	if strings.TrimSpace(found.Stdout) != revision {
-		if err := prepareTaskRevision(ctx, run, task.Dir, revision, origin); err != nil {
+		if err := prepareTaskRevision(ctx, run, task, revision, origin); err != nil {
 			return err
 		}
 		gitDir := filepath.Join(task.Clone, ".git")

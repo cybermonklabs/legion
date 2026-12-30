@@ -178,11 +178,11 @@ func (w *workflowRuntime) ensureWorkspace(ctx context.Context, issue string, rep
 	return w.outbox.ensureWorkspace(ctx, issue, repo, defaultBranch)
 }
 
-func (w *workflowRuntime) provisionTask(ctx context.Context, issue string, repo ghrepo.Repository, task runtime.TaskWorktree) (string, error) {
+func (w *workflowRuntime) provisionTask(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string, task runtime.TaskWorktree) (string, error) {
 	if w.outbox == nil {
 		return "", fmt.Errorf("provision the task workspace of %s: the workflow's outbox is not attached", issue)
 	}
-	return w.outbox.provisionTask(ctx, issue, repo, task)
+	return w.outbox.provisionTask(ctx, issue, repo, defaultBranch, task)
 }
 
 func (w *workflowRuntime) ensureReviewObjects(ctx context.Context, issue string, repo ghrepo.Repository, git, base, head string) error {

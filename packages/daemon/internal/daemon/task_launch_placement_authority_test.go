@@ -268,11 +268,12 @@ done
 	p.stream = "tcp://127.0.0.1:0"
 	runner := workspace.NewRunnerIn(procgroup.NoReaper, fixturegit.Isolated(t, layout.Root).Env, workspace.CommandTimeout,
 		map[string]string{"jj": layout.JJ, "git": fixturegit.CompiledGit(t)})
-	p.provisionTask = func(ctx context.Context, issue string, repo ghrepo.Repository, task runtime.TaskWorktree) (string, error) {
+	p.provisionTask = func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string, task runtime.TaskWorktree) (string, error) {
 		located, err := workspace.Location(cfg.StateDir, repo, issue)
 		if err != nil {
 			return "", err
 		}
+		located.DefaultBranch = defaultBranch
 		made, err := workspace.ProvisionTaskAt(ctx, runner, located, task.Name, task.Revision, func(string) {}, nil, workspace.ReviewOrigin{})
 		return made.Dir, err
 	}

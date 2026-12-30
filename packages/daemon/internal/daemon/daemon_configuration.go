@@ -125,7 +125,7 @@ type plan struct {
 	launchRepository        func(ctx context.Context, issue string) (launchRepository, error)
 	recordedRepository      func(ctx context.Context, issue string) (string, error)
 	ensureWorkspace         func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string) error
-	provisionTask           func(context.Context, string, ghrepo.Repository, runtime.TaskWorktree) (string, error)
+	provisionTask           func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string, task runtime.TaskWorktree) (string, error)
 	prepareReview           func(ctx context.Context, issue string, repo ghrepo.Repository, git, base, head string) error
 	roleFile                func(ctx context.Context, repo ghrepo.Repository, branch string, role claim.Role) (prompts.RepositoryRole, error)
 	controllerRoleFile      func(ctx context.Context) (prompts.RepositoryRole, error)

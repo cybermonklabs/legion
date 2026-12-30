@@ -4135,11 +4135,12 @@ func (r *outbox) ensureWorkspace(ctx context.Context, key string, repo ghrepo.Re
 	return r.provisionIn(ctx, key, repo, defaultBranch, true)
 }
 
-func (r *outbox) provisionTask(ctx context.Context, issue string, repo ghrepo.Repository, task runtime.TaskWorktree) (string, error) {
+func (r *outbox) provisionTask(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string, task runtime.TaskWorktree) (string, error) {
 	located, err := workspace.Location(r.stateDir, repo, issue)
 	if err != nil {
 		return "", err
 	}
+	located.DefaultBranch = defaultBranch
 	store, releaseStore := r.provisions.stores.take(located.Clone, r.acts.CloneLockAcross)
 	defer releaseStore()
 	return r.acts.ProvisionTask(ctx, r.stateDir, located, task, store, r.reviewOrigin(repo),

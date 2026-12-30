@@ -453,8 +453,8 @@ func (store *reviewObjectStore) reviewFetchTip(ctx context.Context, pinned strin
 	return "", nil
 }
 
-func prepareTaskRevision(ctx context.Context, run Runner, dir, revision string, origin ReviewOrigin) error {
-	store, err := openReviewPreparation(ctx, run, dir, "", revision)
+func prepareTaskRevision(ctx context.Context, run Runner, task Workspace, revision string, origin ReviewOrigin) error {
+	store, err := openReviewPreparation(ctx, run, task.Dir, "", revision)
 	if err != nil {
 		return err
 	}
@@ -467,7 +467,15 @@ func prepareTaskRevision(ctx context.Context, run Runner, dir, revision string, 
 	if origin.IsZero() {
 		return &MissingReviewHead{Head: revision, Err: commandFailure(args, result)}
 	}
-	tip, err := store.reviewFetchTip(ctx, "")
+	// A fetch can advance Jujutsu's origin bookmark while the clone's Git HEAD stays at its initial commit.
+	var fetched string
+	if task.DefaultBranch != "" {
+		rows, err := readBookmark(ctx, run, task, task.DefaultBranch)
+		if err == nil && rows.origin.present && !rows.origin.conflict && store.format.valid(rows.origin.added[0]) {
+			fetched = rows.origin.added[0]
+		}
+	}
+	tip, err := store.reviewFetchTip(ctx, fetched)
 	if err != nil {
 		return err
 	}

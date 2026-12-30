@@ -78,23 +78,63 @@ func TestNativeTaskWorkspaceReopensWithoutChangingUnpushedWork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	cloneHead := strings.TrimSpace(runSetup(t, issue.Clone, "git", "rev-parse", "HEAD"))
+	runSetup(t, issue.Clone, "git", "update-ref", "--no-deref", "HEAD", cloneHead)
+	fetchMain := func(file string) string {
+		t.Helper()
+		main := pushRemoteBranch(t, run.remote, "main", file)
+		fromOrigin(t, run, issue.Clone, "jj", "git", "fetch", "--branch", "main", "--ignore-working-copy", "-R", issue.Clone)
+		if gitHead := strings.TrimSpace(runSetup(t, issue.Clone, "git", "rev-parse", "HEAD")); gitHead != cloneHead || gitHead == main {
+			t.Fatalf("Git HEAD = %s, want the original clone head %s behind main %s", gitHead, cloneHead, main)
+		}
+		if fetched := commitOf(t, issue.Clone, "main@origin"); fetched != main {
+			t.Fatalf("Jujutsu main@origin = %s, want the fetched main %s", fetched, main)
+		}
+		return main
+	}
+	main := fetchMain("first-main-change.txt")
 	const name, path = "legion/WIDGETS-42.d", "exact.txt"
 	previous := pushRemoteBranch(t, run.remote, "task-source", "previous.txt")
 	at := pushRemoteBranch(t, run.remote, "task-source", path)
-	other := commitOf(t, issue.Clone, "main@origin")
-	if at == other {
-		t.Fatal("the requested and existing revisions must differ")
+	git := fixturegit.Isolated(t, t.TempDir())
+	if _, err := git.Try(issue.Clone, "git", "cat-file", "-e", at+"^{commit}"); err == nil {
+		t.Fatalf("the task revision %s is already local before the task starts", at)
 	}
 	refs := func() string {
-		return runSetup(t, issue.Clone, "git", "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads", "refs/remotes", "refs/tags")
+		return runSetup(t, issue.Clone, "git", "for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes", "refs/tags")
 	}
 	packIndexes := func() []string {
 		t.Helper()
-		packs, err := filepath.Glob(filepath.Join(issue.Clone, ".git", "objects", "pack", "*.idx"))
+		dir := filepath.Join(issue.Clone, ".git", "objects", "pack")
+		entries, err := os.ReadDir(dir)
 		if err != nil {
 			t.Fatal(err)
 		}
+		var packs []string
+		for _, entry := range entries {
+			if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".idx") {
+				packs = append(packs, filepath.Join(dir, entry.Name()))
+			}
+		}
 		return packs
+	}
+	checkIncoming := func(before []string, requested, knownMain string) {
+		t.Helper()
+		received := false
+		for _, index := range packIndexes() {
+			if slices.Contains(before, index) {
+				continue
+			}
+			objects := "\n" + runSetup(t, issue.Clone, "git", "verify-pack", "-v", index)
+			received = received || strings.Contains(objects, "\n"+requested+" ")
+			if strings.Contains(objects, "\n"+knownMain+" ") {
+				t.Errorf("fetching task revision %s transferred the already fetched main commit %s again", requested, knownMain)
+			}
+		}
+		if !received {
+			t.Fatalf("no incoming Git pack contained the requested revision %s", requested)
+		}
+		t.Logf("received task revision %s in a new Git pack; checked for repeated main %s", requested, knownMain)
 	}
 	origin := originWithHelper(run.remote, "")
 	origin.runner = packedTaskFetch{run}
@@ -113,23 +153,13 @@ func TestNativeTaskWorkspaceReopensWithoutChangingUnpushedWork(t *testing.T) {
 	if got := strings.TrimSpace(runSetup(t, working.Dir, "git", "rev-parse", "HEAD^")); got != previous {
 		t.Fatalf("new working copy has parent %s, want the fetched parent %s", got, previous)
 	}
+	if got := strings.TrimSpace(runSetup(t, working.Dir, "git", "rev-parse", "HEAD~2")); got != main {
+		t.Fatalf("remote task's base is %s, want fetched main %s", got, main)
+	}
 	if got := refs(); got != before {
-		t.Fatalf("creating the task workspace changed Git branches or tags: before %q, after %q", before, got)
+		t.Errorf("creating the task workspace added or removed Git branches or tags: before %q, after %q", before, got)
 	}
-	newPacks := 0
-	for _, index := range packIndexes() {
-		if slices.Contains(beforePacks, index) {
-			continue
-		}
-		newPacks++
-		objects := runSetup(t, issue.Clone, "git", "verify-pack", "-v", index)
-		if strings.HasPrefix(objects, other+" ") || strings.Contains(objects, "\n"+other+" ") {
-			t.Errorf("fetching the remote task transferred the shared main commit %s again", other)
-		}
-	}
-	if newPacks == 0 {
-		t.Fatal("the test saw no incoming Git pack to check for duplicated history")
-	}
+	checkIncoming(beforePacks, at, main)
 	runSetup(t, working.Dir, "git", "switch", "-c", "local-work")
 	runSetup(t, working.Dir, "git", "commit", "--allow-empty", "-m", "Unpushed work")
 	localHead := head()
@@ -139,8 +169,9 @@ func TestNativeTaskWorkspaceReopensWithoutChangingUnpushedWork(t *testing.T) {
 		t.Fatal(err)
 	}
 	const newFile = "second-input.txt"
-	next := pushRemoteBranch(t, run.remote, "task-source", newFile)
-	git := fixturegit.Isolated(t, t.TempDir())
+	main = fetchMain("second-main-change.txt")
+	next := pushRemoteBranch(t, run.remote, "reopen-source", newFile)
+	beforePacks = packIndexes()
 	if _, err := git.Try(working.Dir, "git", "cat-file", "-e", next+"^{commit}"); err == nil {
 		t.Fatalf("next revision %s is already local before the task reopens", next)
 	}
@@ -151,14 +182,28 @@ func TestNativeTaskWorkspaceReopensWithoutChangingUnpushedWork(t *testing.T) {
 	if data, err := git.Try(again.Dir, "git", "show", next+":"+newFile); err != nil || strings.TrimSpace(data) != "pushed from another clone" {
 		t.Errorf("the reopened task cannot read its newly requested revision %s: %q (%v)", next, data, err)
 	}
+	checkIncoming(beforePacks, next, main)
 	content, err := os.ReadFile(file)
 	if branch := strings.TrimSpace(runSetup(t, working.Dir, "git", "symbolic-ref", "--short", "HEAD")); branch != "local-work" ||
 		head() != localHead || string(content) != dirty || err != nil {
 		t.Fatalf("reopening changed the branch, unpushed head or dirty file: branch=%s head=%s file=%q (%v)", branch, head(), content, err)
 	}
-	if _, err := ProvisionTaskAt(ctx, run, issue, name, strings.Repeat("d", 40), req.Log, nil, ReviewOrigin{}); err != nil {
+	if _, err := ProvisionTaskAt(ctx, run, issue, name, strings.Repeat("d", 40), req.Log, nil, origin); err != nil {
 		t.Errorf("an unavailable new revision interrupted reopen of the existing workspace: %v", err)
 	}
+
+	issue.DefaultBranch = "not-fetched"
+	runSetup(t, issue.Clone, "git", "update-ref", "--no-deref", "HEAD", main)
+	fallback := pushRemoteBranch(t, run.remote, "fallback-source", "fallback.txt")
+	beforePacks = packIndexes()
+	opened, err := ProvisionTaskAt(ctx, run, issue, "legion/WIDGETS-42.fallback", fallback, req.Log, nil, origin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(runSetup(t, opened.Dir, "git", "rev-parse", "HEAD")); got != fallback {
+		t.Fatalf("task without a fetched default bookmark starts at %s, want %s", got, fallback)
+	}
+	checkIncoming(beforePacks, fallback, main)
 }
 
 type packedTaskFetch struct{ Runner }
