@@ -225,6 +225,7 @@ The function lowers the planner's costs of a worker, because the planner does no
 A search by meaning at a past time with no status, author or `updated_since` ranks the texts by their words in a statement of its own (`searchAsOfWordsQuery`), which it sends while its query is embedded.
 The page's statement takes that ranking as a parameter, and reads an issue or a document only when its rank can put it on the page.
 So the search holds its connection while it waits for the embedding, as a search of the present does.
+Its transaction is `REPEATABLE READ`: with a snapshot for each statement, a write between the two would give an answer that was right at no moment.
 A search that names a project its reader may not see searches by keywords alone, so that its time does not tell how many texts the project holds.
 A document whose text changed after the past time is matched by the text it held then before its issue is read at that time, because reading an issue at a past time costs more than matching a text.
 The past-time keyword statement for comments and documents alone inlines `q` too unless the caller asked for `keywords_only`, so Query Insights lists it under another statement hash than the other past-time statement.
