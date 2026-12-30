@@ -90,7 +90,7 @@ tar(
 
 # keep
 oci_image(
-    name = "replica_image",
+    name = "replica_oci",
     base = "@ci_busybox",
     entrypoint = [
         "/usr/local/bin/pace",
@@ -102,5 +102,5 @@ oci_image(
 # keep
 built_image_loader(
     name = "replica_image",
-    image = ":replica_image",
+    image = ":replica_oci",
 )

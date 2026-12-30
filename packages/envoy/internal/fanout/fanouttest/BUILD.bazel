@@ -52,6 +52,7 @@ go_test(
         "//packages/envoy/internal/fanout/logread",
         "//packages/envoy/internal/fanout/route",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/topology",
         "@com_github_klauspost_compress//zstd",
