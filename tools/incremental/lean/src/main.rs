@@ -108,6 +108,14 @@ fn load(lakeside: &Path, root: &Path, cache: &Path) -> Result<Loaded> {
     Ok((project, graph))
 }
 
+/// Says once what else Lake makes, before anything runs: a run that fails after this says it too.
+fn tell_others(project: &mut Project) -> Result<()> {
+    for other in std::mem::take(&mut project.others) {
+        door::tell(format_args!("leanplug: `lake build` makes {other} too, and this program does not"))?;
+    }
+    Ok(())
+}
+
 /// The thread that loads the project, and then what it gave.
 enum Loading {
     Runs(JoinHandle<Result<Loaded>>),
@@ -118,7 +126,7 @@ enum Loading {
 
 impl Loading {
     /// Waits for the project.
-    fn wait(&mut self) -> Result<&Loaded> {
+    fn wait(&mut self) -> Result<&mut Loaded> {
         *self = match std::mem::replace(self, Self::Failed) {
             Self::Runs(thread) => {
                 let loaded = thread.join().map_err(|_| Error::new("the thread that loads the project ended"))??;
@@ -224,6 +232,7 @@ fn build_ahead(
             let wrong = guess.is_wrong(project, graph);
             if wrong.is_none() {
                 door::open();
+                tell_others(project)?;
             }
             profile::event_at(wrong.as_deref().unwrap_or("the gate is open"));
             Ok(wrong.is_none())
@@ -282,7 +291,7 @@ fn run(options: Options) -> Result<u8> {
         Some(ahead) => ahead,
         None => {
             let start = profile::Span::new(profile::Class::Start);
-            let loaded = loading.replace(Loading::Failed).take()?;
+            let mut loaded = loading.replace(Loading::Failed).take()?;
             let opened = match opened {
                 Some(opened) => opened,
                 None => {
@@ -291,14 +300,12 @@ fn run(options: Options) -> Result<u8> {
                     Opened::new(World::new(root), &options.store)?
                 }
             };
+            tell_others(&mut loaded.0)?;
             let mut plugin = plugin(loaded, &options)?;
             drop(start);
             (build(opened, &mut plugin, &options, None)?, plugin)
         }
     };
-    for other in &plugin.project().others {
-        door::tell(format_args!("leanplug: `lake build` makes {other} too, and this program does not"))?;
-    }
     // The setup file of a module that was put back is written where its outputs come back (`Plugin::outputs_come_back`
     // of the plug-in), and not here: a run that is killed between the two would leave outputs without their file, and
     // the next run, which keeps them, writes none. A build where nothing changed writes and reads no setup file.
