@@ -554,6 +554,10 @@ A link or a mount can lead to the output by another path.
 So before the run ends or a unit starts, the engine finds each answer once more that served on after an output was put back.
 Where one is another answer now, the engine decides all units once more, and from then on it forgets every look at each output that it puts back.
 An edit that somebody makes after the look counts in the next run at the latest: this run may keep a unit on what it saw, and the next run runs it.
+Where a unit read what another one writes and nobody declared that, the two can run in either order, and the result can be out of date as the run ends.
+Then the run ends with one line that says how many such results there are, and of the first three which path to declare and who writes it.
+A host gets all of them in `out_of_date` and can say it in its own way.
+A unit of which the engine knows that it read what is there in the end is not among them, and the exit code is the same as without.
 A file whose times changed and whose bytes, kind, permissions and target did not, as when another environment hard-links it from a shared cache, has not changed.
 `status` looks at each path once as well, since it runs nothing, and so do the reruns of `check`, which the engine starts itself.
 `host` looks anew for each decision: the host runs the units itself.
