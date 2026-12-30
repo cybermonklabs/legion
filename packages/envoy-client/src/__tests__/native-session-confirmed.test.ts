@@ -221,11 +221,17 @@ test("confirmed H15: a record of losses that waits for its save alone holds both
   expect(times(rig)).toEqual([50, 50]);
 });
 
-test("confirmed H16: the same number under another log confirms neither clock", () => {
+test("confirmed H16: the same number under another log confirms neither clock, also before the first answer of a program", () => {
   const rig = running();
   beat(rig, 10, 20);
   beat(rig, 30, 40, { ...known(), log_id: "l2" });
   expect(times(rig)).toEqual([10, 10]);
+  const savedList = { at: { logId: "l1", listSeq: 1n }, topics: [] };
+  const again = new SessionRecord({ changes: [], isNew: false, savedList }).start();
+  beat(again, 30, 40, { ...known(), log_id: "l2" });
+  expect(times(again)).toEqual([undefined, undefined]);
+  beat(again, 50, 60);
+  expect(times(again)).toEqual([50, undefined]);
 });
 
 test("confirmed H17: before the first page of a connection, and while a page says that there is more, only the list is confirmed", () => {
