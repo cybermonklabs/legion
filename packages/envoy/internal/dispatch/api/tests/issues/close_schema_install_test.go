@@ -96,7 +96,7 @@ func TestASweepAnInstallOvertakesTakesAStoredAskStateOutOnce(t *testing.T) {
 		update asks set state = 'resolved', resolution = '{"kind":"resolved","reason":"Settled.","actor":{"kind":"user","id":"alice"},"at":"2026-01-01T00:00:00Z"}'
 		where id = $1`, decision)
 	apitest.SeedExec(t, database, "close the issue in its row alone", `update issues set status = 'done', closed_at = now() where key = $1`, issue.Key)
-	sweep := func() int {
+	sweep := func() int64 {
 		t.Helper()
 		const updates = `select count(*) from doc_updates where artifact_id = $1`
 		before := apitest.CountRows(t, database, updates, issue.PrimaryArtifactID)
