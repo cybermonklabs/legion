@@ -1,0 +1,313 @@
+package goingagent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"runtime/debug"
+	"slices"
+	"sync/atomic"
+
+	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
+)
+
+var (
+	errWaits         = errors.New("the plan waits for its person again")
+	errRowsUnwritten = errors.New("the approved changes are not all written")
+)
+
+const (
+	codeModelCallTime      = "MODEL_CALL_TIME"
+	codeModelRefused       = "MODEL_REFUSED"
+	codeModelContentFilter = "MODEL_CONTENT_FILTER"
+	codeModelFailed        = "MODEL_FAILED"
+	codeAgentKilled        = "AGENT_KILLED"
+
+	replyFrame = "reply"
+	callFrame  = "call"
+	savedNote  = "Noted what was read"
+)
+
+// EndCodes are the reasons an agent ends a run with. The server writes the words of each, and
+// refuses an end that names any other reason.
+var EndCodes = []string{
+	codeModelCallTime, codeModelRefused, codeModelContentFilter, codeModelFailed, codeAgentKilled,
+	agentwire.CodeCallFailed, agentwire.CodeCallRefused, agentwire.CodeCallBudget, agentwire.CodeTimeBudget,
+	agentwire.CodeGrantEnded, agentwire.CodeWriteNotApproved,
+	"SESSION_ENDED", "SIGN_IN_EXPIRED", "TOKEN_REVOKED", "TOKEN_EXPIRED", "MEMBERSHIP_ENDED", "SOURCE_LOST",
+}
+
+// Work is one turn of one run. NewWork builds it for a run the server handed over.
+type Work struct {
+	a       *Agent
+	run     agentwire.ClaimedRun
+	step    int
+	tokens  int
+	lastTry bool
+	unsaved atomic.Bool
+}
+
+// NewWork builds the work of one claimed run, with the steps it already saved counted. Its sources
+// wait to be saved until its first model step.
+func NewWork(a *Agent, run agentwire.ClaimedRun) *Work {
+	w := &Work{a: a, run: run}
+	w.unsaved.Store(true)
+	for _, saved := range run.History {
+		w.step = max(w.step, saved.Step)
+	}
+	return w
+}
+
+// Work works one turn of a run the server handed over, and ends the turn with what it reached. A
+// run the server refused at a renewal ends with that refusal.
+func (a *Agent) Work(process context.Context, run agentwire.ClaimedRun) {
+	started := a.now()
+	bounded, cancel := context.WithTimeout(process, a.runTime())
+	defer cancel()
+	ctx, stop := context.WithCancelCause(bounded)
+	defer stop(nil)
+	a.hold(run.ID, run.LeaseToken, stop, started.Add(a.runTime()+stuckGrace))
+	defer a.forget(run.ID)
+	w := NewWork(a, run)
+	state, err := w.do(ctx)
+	var refused *agentwire.Error
+	lost := errors.As(context.Cause(ctx), &refused)
+	if process.Err() != nil || !lost && errors.Is(ctx.Err(), context.Canceled) || errors.Is(err, errWaits) {
+		return
+	}
+	if lost && err != nil {
+		err = refused
+	}
+	end := agentwire.EndRequest{Run: run.ID, LeaseToken: run.LeaseToken, State: state,
+		Used: agentwire.Budget{WorkingMS: a.now().Sub(started).Milliseconds(), Tokens: w.tokens}}
+	switch {
+	case errors.Is(err, errRowsUnwritten):
+		a.log().Warn("dispatch: approved command-bar changes wait to be written", "run", run.ID, "error", err)
+		end.State = agentwire.StateUnfinished
+	case err != nil:
+		end.State, end.Reason = ending(err)
+		a.log().Warn("dispatch: a command-bar change did not finish", "run", run.ID, "state", end.State, "error", err)
+	}
+	a.finish(ctx, end)
+}
+
+func (a *Agent) finish(ctx context.Context, end agentwire.EndRequest) {
+	ending, done := context.WithTimeout(context.WithoutCancel(ctx), endTime)
+	defer done()
+	if err := a.Wire.End(ending, end); err != nil {
+		if refusal := refusalOf(err); refusal.Code != agentwire.CodeStaleLease {
+			a.log().Error("dispatch: end a command-bar run", "run", end.Run, "error", refusal)
+		}
+	}
+}
+
+func (w *Work) request(kind string) agentwire.CallRequest {
+	return agentwire.CallRequest{Run: w.run.ID, LeaseToken: w.run.LeaseToken, Step: w.step + 1, Call: 1, Kind: kind}
+}
+
+func (w *Work) call(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, *agentwire.Error) {
+	answer, err := w.a.Wire.Call(ctx, request)
+	return answer, refusalOf(err)
+}
+
+func (w *Work) retried(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, *agentwire.Error) {
+	for try := 1; ; try++ {
+		answer, refusal := w.call(ctx, request)
+		if refusal == nil || refusal.Code != agentwire.CodeCallFailed || try == tries || pauseFor(ctx, retryPause) != nil {
+			return answer, refusal
+		}
+	}
+}
+
+func (w *Work) do(ctx context.Context) (state string, err error) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			w.a.log().Error("dispatch: planning a change panicked", "run", w.run.ID, "stack", string(debug.Stack()))
+			err = &agentwire.Error{Code: agentwire.CodeCallPanicked, Message: fmt.Sprint(recovered)}
+		}
+	}()
+	if len(w.run.Rows) != 0 {
+		return w.carryOut(ctx)
+	}
+	switch w.run.Plan {
+	case agentwire.PlanWaiting:
+		return agentwire.StateWaiting, nil
+	case agentwire.PlanMade:
+		return agentwire.StateDone, nil
+	}
+	if w.run.Replied {
+		return agentwire.StateDone, nil
+	}
+	switch w.run.Line {
+	case agentwire.LineAsk:
+		return w.answerQuestion(ctx)
+	case agentwire.LineFile:
+		return agentwire.StateDone, w.Reply(ctx, onlyReply)
+	case agentwire.LineDo:
+		if err := w.answerFirst(ctx); err != nil {
+			return "", err
+		}
+	}
+	return w.propose(ctx)
+}
+
+func (w *Work) carryOut(ctx context.Context) (string, error) {
+	first := w.step + 1
+	for _, row := range w.run.Rows {
+		request := w.request(agentwire.KindRoute)
+		request.Step, request.Row, request.Tool, request.Arguments = first+row.Row, &row.PlanRow, row.Tool, row.Arguments
+		refusal := w.write(ctx, request)
+		switch {
+		case refusal == nil || refusal.Code == agentwire.CodeRowSkipped:
+		case refusal.Code == agentwire.CodeRowWaits:
+			return "", errWaits
+		case passing(refusal):
+			return "", fmt.Errorf("%w: change %d: %w", errRowsUnwritten, row.Row+1, refusal)
+		default:
+			return "", refusal
+		}
+	}
+	return agentwire.StateDone, nil
+}
+
+func (w *Work) write(ctx context.Context, request agentwire.CallRequest) *agentwire.Error {
+	started := w.a.now()
+	for pause := retryPause; ; pause = min(2*pause, longestPause) {
+		_, refusal := w.call(ctx, request)
+		if refusal == nil || !passing(refusal) {
+			w.lastTry = w.lastTry || request.Last
+			return refusal
+		}
+		if request.Last {
+			return refusal
+		}
+		if refusal.Reason != "" {
+			named := *refusal
+			request.Named = &named
+		}
+		switch {
+		case w.lastTry:
+			request.Last = true
+		case w.a.now().Sub(started) < w.a.rowTime():
+			if pauseFor(ctx, pause) != nil {
+				return refusal
+			}
+		default:
+			request.Last = true
+		}
+	}
+}
+
+func passing(refusal *agentwire.Error) bool {
+	return refusal.Code == agentwire.CodeCallFailed || refusal.Code == agentwire.CodeSignInUnavailable
+}
+
+func (w *Work) propose(ctx context.Context) (string, error) {
+	asked := changeplan.Request{Words: w.run.Words, Person: w.run.Person, Now: w.a.now()}
+	if w.run.Page != nil {
+		asked.Issue, asked.Project = w.run.Page.Issue, w.run.Page.Project
+	}
+	for _, turn := range w.run.Earlier {
+		asked.Earlier = append(asked.Earlier, changeplan.Turn{Words: turn.Words, Reply: turn.Reply, Done: turn.Done, Dropped: turn.Dropped})
+	}
+	outcome, err := changeplan.Plan(ctx, w, asked)
+	if err != nil {
+		return "", err
+	}
+	if outcome.Proposal == nil {
+		return agentwire.StateDone, w.Reply(ctx, outcome.Question)
+	}
+	if err := w.saveSources(ctx); err != nil {
+		return "", err
+	}
+	request := w.request(agentwire.KindPlan)
+	request.Proposal = outcome.Proposal
+	_, refusal := w.retried(ctx, request)
+	switch {
+	case refusal == nil:
+		return agentwire.StateWaiting, nil
+	case refusal.Code == agentwire.CodeCallRefused:
+		w.a.log().Warn("dispatch: a planned change was refused", "run", w.run.ID, "error", refusal)
+		return agentwire.StateDone, w.Reply(ctx, refusedReply)
+	default:
+		return "", refusal
+	}
+}
+
+// Reply shows the person the words the bar answers with, and saves them as a step.
+func (w *Work) Reply(ctx context.Context, words string) error {
+	return w.show(ctx, "Replied", replyFrame, map[string]string{"text": words})
+}
+
+// Note shows the person one line about what the run just did, and saves it as a step.
+func (w *Work) Note(ctx context.Context, label string) error {
+	return w.show(ctx, label, callFrame, map[string]string{"label": label})
+}
+
+func (w *Work) show(ctx context.Context, note, frame string, data map[string]string) error {
+	encoded, err := json.Marshal(data)
+	if err != nil {
+		return err
+	}
+	return w.modelStep(ctx, note, agentwire.Frame{Name: frame, Data: encoded})
+}
+
+func (w *Work) saveSources(ctx context.Context) error {
+	if !w.unsaved.Load() {
+		return nil
+	}
+	return w.modelStep(ctx, savedNote)
+}
+
+func (w *Work) modelStep(ctx context.Context, note string, frames ...agentwire.Frame) error {
+	w.unsaved.Store(false)
+	w.step++
+	_, err := w.a.Wire.Step(ctx, agentwire.StepRequest{Run: w.run.ID, LeaseToken: w.run.LeaseToken, Step: w.step,
+		Kind: agentwire.StepModel, Body: json.RawMessage(`{}`), Note: note, Frames: frames})
+	if refusal := refusalOf(err); refusal != nil {
+		w.unsaved.Store(true)
+		return refusal
+	}
+	return nil
+}
+
+func ending(err error) (state, reason string) {
+	var refusal *agentwire.Error
+	var fault changeplan.ModelFault
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return agentwire.StateFailed, codeModelCallTime
+	case errors.As(err, &fault):
+		return agentwire.StateFailed, faultCode(fault.Fault)
+	case !errors.As(err, &refusal):
+		return agentwire.StateFailed, agentwire.CodeCallFailed
+	case refusal.Code == agentwire.CodeGrantEnded && refusal.Reason != "" && endKnown(refusal.Reason):
+		return agentwire.StateStopped, refusal.Reason
+	case refusal.Code == agentwire.CodeCallBudget, refusal.Code == agentwire.CodeTimeBudget:
+		return agentwire.StateStopped, refusal.Code
+	case refusal.Code == agentwire.CodeCallPanicked:
+		return agentwire.StateFailed, codeAgentKilled
+	case refusal.Code != "" && endKnown(refusal.Code):
+		return agentwire.StateFailed, refusal.Code
+	}
+	return agentwire.StateFailed, agentwire.CodeCallFailed
+}
+
+func endKnown(code string) bool {
+	return slices.Contains(EndCodes, code)
+}
+
+func faultCode(fault agentloop.Fault) string {
+	switch fault {
+	case agentloop.FaultTime:
+		return codeModelCallTime
+	case agentloop.FaultRefusal:
+		return codeModelRefused
+	case agentloop.FaultContentFilter:
+		return codeModelContentFilter
+	}
+	return codeModelFailed
+}
