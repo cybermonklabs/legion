@@ -551,11 +551,15 @@ export class DispatchNoRouteError extends DispatchServiceError {
   }
 }
 
+export function answeredByOlderBuild(error: unknown): boolean {
+  return error instanceof DispatchNoRouteError || isNoRoute(error);
+}
+
 export function refusedForGood(error: unknown): boolean {
   return (
     error instanceof DispatchServiceError &&
     error.fromDispatch &&
-    !(error instanceof DispatchNoRouteError || isNoRoute(error)) &&
+    !answeredByOlderBuild(error) &&
     error.status !== 401 &&
     !outage(error.status)
   );
@@ -2459,7 +2463,7 @@ export class DispatchClient {
     resource: "message" | "comment",
     id: string,
     input: Readonly<Record<string, unknown>>,
-    options: { readonly followUp?: boolean; readonly direct?: boolean } = {}
+    options: { readonly followUp?: boolean; readonly direct?: boolean; readonly key?: string } = {}
   ): Promise<void> {
     const route =
       resource === "message"
@@ -2468,6 +2472,7 @@ export class DispatchClient {
           ? ["comments", id, "direct-replies"]
           : ["comments", id, "reply"];
     await this.#write("POST", ["api", "v1", ...route], WRITE_ROWS.deliveryReply, input, {
+      key: options.key,
       query: options.followUp === true ? { follow_up: "true" } : undefined,
     });
   }
@@ -3057,16 +3062,7 @@ export class DispatchClient {
               signal
             );
     } catch (error) {
-      if (
-        receiptId === undefined &&
-        (error instanceof DispatchNoRouteError ||
-          isNoRoute(error) ||
-          (error instanceof DispatchServiceError &&
-            error.fromDispatch &&
-            error.status === 404 &&
-            error.code === "NO_ROUTE" &&
-            error.message.startsWith(NO_ROUTE_MESSAGE_PREFIX)))
-      ) {
+      if (receiptId === undefined && answeredByOlderBuild(error)) {
         throw new Error(
           "Dispatch did not confirm its durable report capability. Send the same handoff_complete call again."
         );
@@ -3561,7 +3557,7 @@ export class DispatchClient {
     path: readonly string[],
     refuse: (route: string) => DispatchServiceError
   ): unknown {
-    if (!(error instanceof DispatchNoRouteError) && !isNoRoute(error)) return error;
+    if (!answeredByOlderBuild(error)) return error;
     return refuse(`POST /${path.map((segment) => encodeURIComponent(segment)).join("/")}`);
   }
 
