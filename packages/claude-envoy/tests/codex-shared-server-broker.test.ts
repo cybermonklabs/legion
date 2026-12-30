@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { generateKeyPairSync } from "node:crypto"
-import { readFileSync, renameSync, writeFileSync } from "node:fs"
+import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { createServer, type Socket } from "node:net"
 import { join } from "node:path"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
@@ -69,15 +69,10 @@ describe("under Codex's shared app server", () => {
         services: fix.services,
       })
       await run.record(A, "alpha")
-
-      await new Promise((r) => setTimeout(r, 500))
-
       fix.writeMarker(A)
 
       await run.until("the pod session registered (root A)", () => run.live(POD_SESSION))
-
       await run.until("the launcher connection", () => fix.connections.length > 0)
-      await new Promise((r) => setTimeout(r, 500))
       expect(fix.connections).toHaveLength(1)
     } finally {
       fix.server.close()
@@ -93,14 +88,10 @@ describe("under Codex's shared app server", () => {
       })
       await run.until("the server's entry", () => run.serversInOrder().length === 1)
       await run.record(A, "alpha")
-
-      await new Promise((r) => setTimeout(r, 500))
-
       fix.writeMarker(A)
 
       await run.until("thread A registered as pod root", () => run.live(POD_SESSION))
       await run.until("the launcher connection", () => fix.connections.length > 0)
-      await new Promise((r) => setTimeout(r, 300))
       expect(fix.connections).toHaveLength(1)
 
       fix.writeMarker(B)
@@ -136,14 +127,10 @@ describe("under Codex's shared app server", () => {
       await run.until("the server's entries", () => run.serversInOrder().length === 2)
       await run.record(A, "alpha")
       await run.record(B, "beta")
-
-      await new Promise((r) => setTimeout(r, 500))
-
       fix.writeMarker(A)
 
       await run.until("thread A registered as pod root", () => run.live(POD_SESSION))
       await run.until("the launcher connection", () => fix.connections.length > 0)
-      await new Promise((r) => setTimeout(r, 500))
 
       expect(fix.connections).toHaveLength(1)
     } finally {
@@ -159,11 +146,15 @@ describe("under Codex's shared app server", () => {
         services: fix.services,
       })
       await run.record(A, "alpha")
-
-      await new Promise((r) => setTimeout(r, 500))
-
       await run.end(A)
-      await new Promise((r) => setTimeout(r, 300))
+      const threadFile = join(
+        run.root,
+        "state",
+        "codex-sessions",
+        String(run.app.pid),
+        `${A}.json`,
+      )
+      await run.until("thread A reclaimed", () => !existsSync(threadFile))
 
       expect(run.registrations).toEqual([])
       expect(fix.connections).toHaveLength(0)
@@ -182,13 +173,10 @@ describe("under Codex's shared app server", () => {
       await run.until("both servers ready", () => run.serversInOrder().length === 2)
       await run.record(A, "alpha")
       await run.record(B, "beta")
-
-      await new Promise((r) => setTimeout(r, 500))
-
       fix.writeMarker(A)
 
       await run.until("the root thread registered", () => run.live(POD_SESSION))
-      await new Promise((r) => setTimeout(r, 1000))
+      await run.until("A's exchange accepted", () => run.exchangeResponses.get(A)?.status === 200)
 
       expect(run.registrations.map(({ session }) => session)).toEqual([POD_SESSION])
       expect(run.registrations.map(({ dir }) => dir)).toEqual([join(run.root, "alpha")])
@@ -209,13 +197,9 @@ describe("under Codex's shared app server", () => {
       })
       await run.until("server ready", () => run.serversInOrder().length === 1)
       await run.record(A, "alpha")
-
-      await new Promise((r) => setTimeout(r, 500))
-
       fix.writeMarker(A)
       await run.until("A registered", () => run.live(POD_SESSION))
       await run.until("A's launcher connection", () => fix.connections.length > 0)
-      await new Promise((r) => setTimeout(r, 300))
       expect(fix.connections).toHaveLength(1)
 
       await run.end(A)
@@ -242,9 +226,6 @@ describe("under Codex's shared app server", () => {
       })
       await run.until("server ready", () => run.serversInOrder().length === 1)
       await run.record(A, "alpha")
-
-      await new Promise((r) => setTimeout(r, 500))
-
       fix.writeMarker(A)
       await run.until("thread A registered", () => run.live(POD_SESSION))
 
@@ -460,9 +441,6 @@ describe("under Codex's shared app server", () => {
           clientUserMessageId: heldSub.clientId,
         },
       })
-      await Bun.sleep(50)
-      const afterStale = run.hub.published.filter((f) => f.subject === "_INBOX.held").length
-      expect(afterStale).toBe(beforeStale)
 
       const before = queueSubmissions.length
       run.send(POD_SESSION, 2, "after-release", "_INBOX.b1")
@@ -475,6 +453,9 @@ describe("under Codex's shared app server", () => {
       await run.until("B done", () =>
         run.hub.published.some((f) => f.subject === "_INBOX.b1" && f.payload === "done"),
       )
+
+      const afterStale = run.hub.published.filter((f) => f.subject === "_INBOX.held").length
+      expect(afterStale).toBe(beforeStale)
 
       const bSub = queueSubmissions.find((s) => s.text.includes("after-release"))
       expect(bSub).toBeDefined()
@@ -505,9 +486,6 @@ describe("under Codex's shared app server", () => {
       })
       await run.until("server ready", () => run.serversInOrder().length === 1)
       await run.record(A, "alpha")
-
-      await new Promise((r) => setTimeout(r, 500))
-
       fix.writeMarker(A)
       await run.until("A registered", () => run.live(POD_SESSION))
 

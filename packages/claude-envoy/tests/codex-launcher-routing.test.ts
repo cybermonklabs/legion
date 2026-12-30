@@ -10,6 +10,7 @@ import {
   LauncherSocket,
 } from "@legion/envoy-client/launcher-client"
 import { HostAbiClient, startHostAbiServer } from "@legion/host-abi"
+import { until } from "@legion/test-fixtures/wait"
 import type { CodexInboxItem } from "../src/codex/codex-inbox"
 import {
   createLauncherTurnDelivery,
@@ -1920,14 +1921,20 @@ describe("host-abi deliveryMode and STANDALONE", () => {
       conn.onEvent(async (event) => ({ id: event.id, accepted: true }))
       await conn.subscribe()
       conn.close()
-      await new Promise((r) => setTimeout(r, 50))
-      try {
-        await server.deliver("dc-ses", "evt-dc", { type: "person-turn" })
-        expect(true).toBe(false)
-      } catch (err: unknown) {
-        expect(err).toBeInstanceOf(DeliveryError)
-        expect((err as InstanceType<typeof DeliveryError>).code).toBe("SUBSCRIBER_DISCONNECTED")
-      }
+      let deliveryError: unknown
+      await until("the subscriber disconnect to reach the server", async () => {
+        try {
+          await server.deliver("dc-ses", "evt-dc", { type: "person-turn" })
+          return false
+        } catch (err) {
+          deliveryError = err
+          return true
+        }
+      })
+      expect(deliveryError).toBeInstanceOf(DeliveryError)
+      expect((deliveryError as InstanceType<typeof DeliveryError>).code).toBe(
+        "SUBSCRIBER_DISCONNECTED",
+      )
     } finally {
       await server.stop()
     }
@@ -2167,7 +2174,7 @@ describe("generation tracking and lifecycle events", () => {
       expect(generation).toBeNull()
 
       server.register({ session: "watch-ses", major: 1, capabilities: ["person-turn"] })
-      await new Promise((r) => setTimeout(r, 50))
+      await until("the registered event", () => events.length >= 1)
 
       expect(events).toHaveLength(1)
       expect(events[0]?.type).toBe("registered")
@@ -2190,12 +2197,12 @@ describe("generation tracking and lifecycle events", () => {
       expect(generation).toBeNull()
 
       server.register({ session: "late-ses", major: 1, capabilities: ["person-turn"] })
-      await new Promise((r) => setTimeout(r, 50))
+      await until("the registered event", () => events.length >= 1)
       expect(events.length).toBeGreaterThanOrEqual(1)
       expect(events[0]?.type).toBe("registered")
 
       server.unregister("late-ses")
-      await new Promise((r) => setTimeout(r, 50))
+      await until("the unregistered event", () => events.length >= 2)
       expect(events.length).toBeGreaterThanOrEqual(2)
       expect(events[1]?.type).toBe("unregistered")
 
@@ -2219,7 +2226,7 @@ describe("generation tracking and lifecycle events", () => {
       const gen1 = generation!
 
       server.register({ session: "gen-ses", major: 1, capabilities: ["person-turn"] })
-      await new Promise((r) => setTimeout(r, 50))
+      await until("the generation_replaced event", () => events.length >= 1)
 
       expect(events.length).toBeGreaterThanOrEqual(1)
       expect(events[0]?.type).toBe("generation_replaced")
@@ -2247,15 +2254,16 @@ describe("generation tracking and lifecycle events", () => {
       })
       await conn1.subscribe()
       conn1.close()
-      await new Promise((r) => setTimeout(r, 50))
-
-      try {
-        await server.deliver(ses, "evt-fail", { type: "person-turn", messageId: "msg-dc" })
-        expect(true).toBe(false)
-      } catch (err: unknown) {
-        expect(err).toBeInstanceOf(DeliveryError)
-        expect((err as InstanceType<typeof DeliveryError>).code).toBe("SUBSCRIBER_DISCONNECTED")
-      }
+      await until("the subscriber disconnect to reach the server", async () => {
+        try {
+          await server.deliver(ses, "evt-fail", { type: "person-turn", messageId: "msg-dc" })
+          return false
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(DeliveryError)
+          expect((err as InstanceType<typeof DeliveryError>).code).toBe("SUBSCRIBER_DISCONNECTED")
+          return true
+        }
+      })
 
       const client2 = new HostAbiClient({ socketPath: server.socketPath })
       const conn2 = await client2.connect(ses)
@@ -2471,14 +2479,8 @@ describe("renderFromEvent contract", () => {
     const event1 = makePersonTurnEvent({ session: "ses-1", conversation: "conv-A" })
     const event2 = makePersonTurnEvent({ session: "ses-1", conversation: "conv-B" })
     const [r1, r2] = await Promise.all([
-      (async () => {
-        await new Promise((r) => setTimeout(r, 10))
-        return renderFromEvent(event1)
-      })(),
-      (async () => {
-        await new Promise((r) => setTimeout(r, 5))
-        return renderFromEvent(event2)
-      })(),
+      Promise.resolve().then(() => renderFromEvent(event1)),
+      Promise.resolve().then(() => renderFromEvent(event2)),
     ])
     expect(r1.delivery?.id).toBe(event1.delivery.id)
     expect(r2.delivery?.id).toBe(event2.delivery.id)
@@ -2506,7 +2508,7 @@ describe("duplicate prevention", () => {
         type: "person-turn",
         messageId: "msg-dup",
       })
-      await new Promise((r) => setTimeout(r, 20))
+      await until("the first delivery to reach the handler", () => resolveEvent !== undefined)
 
       try {
         await server.deliver("dup-ses", "same-evt", { type: "person-turn", messageId: "msg-dup-2" })
@@ -2762,7 +2764,14 @@ describe("owner loop: root and helper with host-abi and launcher socket", () => 
 
       rootConn.close()
       helperConn.close()
-      await new Promise((r) => setTimeout(r, 50))
+      await until("both subscriber disconnects processed", async () => {
+        try {
+          await server.deliver(HELPER_ID, "evt-probe", { type: "person-turn" })
+          return false
+        } catch {
+          return true
+        }
+      })
 
       server.unregister(ROOT_ID)
       server.unregister(HELPER_ID)
