@@ -119,7 +119,8 @@ func TestWindowRulesAreReadOnceAtEachStart(t *testing.T) {
 // merge bot read at once, with no read of GitHub: the required checks with their Apps, the review
 // rule and the merge methods. A ruleset that is deleted or disabled requires nothing more.
 //
-// Fails where the event's ruleset waits for a read of GitHub, or for the next pass, to take effect.
+// Fails where the event's ruleset waits for a read of GitHub, or for the next pass, to take effect,
+// or where an edit delivered after the ruleset's deletion, at the same revision, brings it back.
 func TestWindowRulesetEventIsInEffectWithNoRead(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -163,6 +164,14 @@ func TestWindowRulesetEventIsInEffectWithNoRead(t *testing.T) {
 		if err != nil || repository == nil || !slices.Equal(repository.RequiredChecks, []string{"CodeQL", "ci-ok"}) || repository.Rules.MergeMethods != nil {
 			t.Fatalf("%s: the repository's rules = %+v, %v; want the rules without ruleset 71", tc.name, repository, err)
 		}
+	}
+	if _, err := in.route(ctx, nil, windowRulesetEvent(t, "edited", 71, "active", windowCheckRule("merge-bot", 99))); err != nil {
+		t.Fatal(err)
+	}
+	if repository, err := ReadWindowRepository(ctx, r.pool, "acme/widgets"); err != nil || repository == nil ||
+		!slices.Equal(repository.RequiredChecks, []string{"CodeQL", "ci-ok"}) {
+		t.Fatalf("after an edit of ruleset 71 delivered after its deletion, at the same revision, the repository's rules = %+v, %v; want the rules without ruleset 71",
+			repository, err)
 	}
 	if n := requests.Load(); n != 0 {
 		t.Fatalf("the ruleset events made %d requests of GitHub, want none", n)
@@ -281,5 +290,27 @@ func TestWindowRulesetEventWithoutItsBodyReadsTheRulesetOnce(t *testing.T) {
 			t.Fatalf("after pass %d the repository's rules = %+v, %v after %d lists; want lint, read, after one list",
 				pass+1, repository, err, reads.Load())
 		}
+	}
+	refuse.Store(true)
+	partial := windowRulesetEnvelope(t, map[string]any{
+		"action": "edited", "repository": map[string]any{"full_name": "acme/widgets", "default_branch": "main"},
+		"repository_ruleset": map[string]any{"id": 71, "target": "branch", "enforcement": "active", "updated_at": "2026-09-03T12:06:00Z",
+			"conditions": map[string]any{"ref_name": map[string]any{"include": []string{"~DEFAULT_BRANCH"}, "exclude": []string{}}}},
+	})
+	if _, err := in.route(ctx, nil, partial); err != nil {
+		t.Fatal(err)
+	}
+	repository, err = ReadWindowRepository(ctx, r.pool, "acme/widgets")
+	if err != nil || repository == nil || repository.Rules.Read {
+		t.Fatalf("after an event that gave active ruleset 71 without its rules, whose read failed, the rules = %+v, %v; want them unread", repository, err)
+	}
+	refuse.Store(false)
+	revision.Store("2026-09-03T12:06:00Z")
+	if err := r.Pass(ctx); err != nil {
+		t.Fatalf("the pass after the event without the rules: %v", err)
+	}
+	repository, err = ReadWindowRepository(ctx, r.pool, "acme/widgets")
+	if err != nil || repository == nil || !repository.Rules.Read || !slices.Contains(repository.RequiredChecks, "lint") || reads.Load() != 2 {
+		t.Fatalf("after the pass the repository's rules = %+v, %v after %d lists; want lint, read, after two lists", repository, err, reads.Load())
 	}
 }
