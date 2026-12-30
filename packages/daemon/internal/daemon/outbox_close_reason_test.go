@@ -1,7 +1,7 @@
 package daemon
 
 import (
-	"cmp"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchbody"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -274,8 +276,15 @@ func (l lapsedClose) runHeld(t *testing.T, want error) (settle func()) {
 	return func() { l.second.settle(t.Context(), held, err) }
 }
 
+func architectRuns(t *testing.T, runner *outbox, issue string) {
+	t.Helper()
+	runner.supervisor, _ = newOutboxSupervisor(t, "legion", t.TempDir())
+	architectClaimOn(t, runner.supervisor, issue, supervise.StateWorking, "ses_architect")
+}
+
 func (l lapsedClose) runReopened(t *testing.T, answer *dispatch.Error) (settle func()) {
 	t.Helper()
+	architectRuns(t, l.second, closeRequestIssue)
 	l.closes.board.issue.Status, l.closes.board.issue.LastSeq = "in_progress", l.closes.board.issue.LastSeq+1
 	l.second.requestClose = func(context.Context, string, dispatch.CloseRequest) (dispatch.CloseRecord, error) {
 		return dispatch.CloseRecord{}, answer
@@ -287,7 +296,7 @@ func (l lapsedClose) apply(t *testing.T, source string, fact intake.Fact) {
 	t.Helper()
 	engine := workflow.New(l.second.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Clock: func() time.Time { return l.at }},
 		quietLogger(), workflowtest.Core)
-	if result, err := intake.ApplyFact(t.Context(), l.second.pool, source, "after the first request", fact, engine); err != nil || result.Refusal != nil {
+	if result, err := intake.ApplyFact(t.Context(), l.second.pool, source, uuid.NewString(), fact, engine); err != nil || result.Refusal != nil {
 		t.Fatalf("apply %+v: %+v, %v", fact, result.Refusal, err)
 	}
 }
@@ -297,27 +306,46 @@ func (l lapsedClose) closeAgain(t *testing.T) {
 	l.apply(t, "api", intake.CloseRoot{Issue: closeRequestIssue, Reason: "the fix is on main"})
 }
 
-func (l lapsedClose) shownDone(t *testing.T, person string) {
+func (l lapsedClose) drop(t *testing.T) {
 	t.Helper()
-	source := "dispatch"
-	if person == "" {
-		source = taskStatusReadSource
-	}
-	before := readIssue(t, l.second.pool, closeRequestIssue)
-	l.apply(t, source, intake.DispatchIssue{Key: closeRequestIssue, ResolvedRepo: "acme/widgets", Seq: before.LastDispatchSeq + 1, Type: "issue.closed",
-		Status: record.DoneStatus, Title: closeRequestIssue, HandedOver: before.HandedOver, PersonActor: person, Listed: person == "", StatusChanged: person != ""})
-	if got := readIssue(t, l.second.pool, closeRequestIssue); before.Status == record.DoneStatus || got.Status != record.DoneStatus {
-		t.Fatalf("the close that names person %q took the record from %s to %s, want it to end at done", person, before.Status, got.Status)
+	if err := store.Transact(t.Context(), l.second.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return l.second.records.DropStatusWrites(ctx, tx, closeRequestIssue)
+	}); err != nil {
+		t.Fatalf("drop the close row: %v", err)
 	}
 }
 
-func waitingCloseRow(t *testing.T, runner *outbox) (id int64, created time.Time) {
+func (l lapsedClose) listedDone(t *testing.T) {
 	t.Helper()
-	if err := runner.pool.QueryRow(t.Context(), `select id, created_at from outbox where issue = $1 and kind = $2 and payload->>'kind' = $3`,
-		closeRequestIssue, record.OutboxKindDispatchStatus, record.CloseStatusRow).Scan(&id, &created); err != nil {
-		t.Fatalf("read the waiting close request of %s: %v", closeRequestIssue, err)
+	before := readIssue(t, l.second.pool, closeRequestIssue)
+	l.apply(t, taskStatusReadSource, intake.DispatchIssue{Key: closeRequestIssue, ResolvedRepo: "acme/widgets", Seq: before.LastDispatchSeq + 1, Type: "issue.closed",
+		Status: record.DoneStatus, Title: closeRequestIssue, HandedOver: before.HandedOver, Listed: true})
+	if got := readIssue(t, l.second.pool, closeRequestIssue); before.Status == record.DoneStatus || got.Status != record.DoneStatus {
+		t.Fatalf("the listed close took the record from %s to %s, want it to end at done", before.Status, got.Status)
 	}
-	return id, created
+}
+
+type closeRow struct {
+	ID       int64
+	Payload  record.StatusWrite
+	Attempts int
+	Leased   bool
+	Created  time.Time
+	Next     time.Time
+}
+
+func waitingCloseRows(t *testing.T, runner *outbox) []closeRow {
+	t.Helper()
+	rows, err := runner.pool.Query(t.Context(), `select id, payload, attempts, lease_token <> '' or lease_until is not null, created_at, next_at
+		from outbox where issue = $1 and kind = $2 order by id`, closeRequestIssue, record.OutboxKindDispatchStatus)
+	if err != nil {
+		t.Fatalf("read the close rows of %s: %v", closeRequestIssue, err)
+	}
+	waiting, err := pgx.CollectRows(rows, pgx.RowToStructByPos[closeRow])
+	if err != nil {
+		t.Fatalf("read the close rows of %s: %v", closeRequestIssue, err)
+	}
+	return waiting
 }
 
 type reasonRow struct {
@@ -355,7 +383,7 @@ func TestALostLeasePostsTheCloseReasonOnce(t *testing.T) {
 		name                       string
 		meanwhile                  func(t *testing.T, l lapsedClose) (settleSecond func())
 		closeRows, reasons, posted int
-		queued, comment            string
+		newer                      int
 	}{
 		{
 			name: "the first run ends before the reason is posted",
@@ -419,15 +447,21 @@ func TestALostLeasePostsTheCloseReasonOnce(t *testing.T) {
 			closeRows: 1,
 		},
 		{
-			name: "the close row is dropped while the first run works",
+			name: "the close row is dropped while the first run works, and the first run ends first",
 			meanwhile: func(t *testing.T, l lapsedClose) func() {
-				if err := store.Transact(t.Context(), l.second.pool, func(ctx context.Context, tx pgx.Tx) error {
-					return l.second.records.DropStatusWrites(ctx, tx, closeRequestIssue)
-				}); err != nil {
-					t.Fatalf("drop the close row: %v", err)
-				}
+				l.drop(t)
 				return nil
 			},
+			closeRows: 1,
+		},
+		{
+			name: "the close row is dropped while the first run works, and the dropped row's look ends first",
+			meanwhile: func(t *testing.T, l lapsedClose) func() {
+				l.drop(t)
+				runOutboxAt(t, l.second, l.at)
+				return nil
+			},
+			reasons: 1,
 		},
 		{
 			name: "close_root is called again while the first run works, and the first run ends first",
@@ -435,31 +469,21 @@ func TestALostLeasePostsTheCloseReasonOnce(t *testing.T) {
 				l.closeAgain(t)
 				return nil
 			},
-			closeRows: 1,
+			closeRows: 2, newer: 1,
 		},
 		{
-			name: "close_root is called again while the first run works, and the newer request ends first",
-			meanwhile: func(t *testing.T, l lapsedClose) func() {
-				l.closeAgain(t)
-				runOutboxAt(t, l.second, l.at)
-				return nil
-			},
-			reasons: 1, queued: closeAgainReason, comment: closeAgainReason,
-		},
-		{
-			name: "close_root is called again while the first run works, and the newer reason is posted first",
+			name: "close_root is called again while the first run works, and both rows end before it",
 			meanwhile: func(t *testing.T, l lapsedClose) func() {
 				l.closeAgain(t)
 				runOutboxAt(t, l.second, l.at)
 				runOutboxAt(t, l.second, l.at.Add(time.Second))
 				return nil
 			},
-			posted: 1, comment: closeAgainReason,
+			posted: 1,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			queued, comment := cmp.Or(tc.queued, closeReason), cmp.Or(tc.comment, closeReason)
 			closes := &dispatchCloses{}
 			first := closeOutbox(t, closes)
 			start := first.now().Add(-time.Hour).Truncate(time.Microsecond)
@@ -486,16 +510,16 @@ func TestALostLeasePostsTheCloseReasonOnce(t *testing.T) {
 			}
 
 			runOutboxAt(t, first, start)
-			want := []reasonRow{{id: row, kind: string(record.OutboxKindDispatchMessage), body: queued, next: firstEnds}}
+			want := reasonRow{id: row, kind: string(record.OutboxKindDispatchMessage), body: closeReason, next: firstEnds}
 			if tc.reasons == 1 {
-				want[0].next = lapsed
+				want.next = lapsed
 			}
-			if got := outboxRowsAt(t, first, start); !slices.Equal(got, want) {
-				t.Errorf("outbox after the first run ended = %+v, want only the reason %+v", got, want)
+			if got := outboxRowsAt(t, first, start); len(got) != 1+tc.newer || got[0] != want {
+				t.Errorf("outbox after the first run ended = %+v, want the reason %+v and %d newer rows", got, want, tc.newer)
 			}
 			if settleSecond != nil {
 				settleSecond()
-				if got := outboxRowsAt(t, first, start); !slices.Equal(got, want) {
+				if got := outboxRowsAt(t, first, start); len(got) != 1 || got[0] != want {
 					t.Fatalf("outbox after the second run ended too = %+v, want only the reason, unchanged %+v", got, want)
 				}
 			}
@@ -506,7 +530,7 @@ func TestALostLeasePostsTheCloseReasonOnce(t *testing.T) {
 			if len(closes.sent) != 1 {
 				t.Fatalf("Dispatch was asked to close the issue %d times, want once: %+v", len(closes.sent), closes.sent)
 			}
-			key, body := fmt.Sprintf("legion-LEGION-outbox-%d", row), fmt.Sprintf("%s\n\n<!-- legion-outbox:%d -->", comment, row)
+			key, body := fmt.Sprintf("legion-LEGION-outbox-%d", row), fmt.Sprintf("%s\n\n<!-- legion-outbox:%d -->", closeReason, row)
 			if len(board.posts) != 1 || board.posts[0].key != key || board.posts[0].body != body {
 				t.Fatalf("comments = %+v, want one with the key %q and the body %q", board.posts, key, body)
 			}
@@ -517,18 +541,24 @@ func TestALostLeasePostsTheCloseReasonOnce(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name     string
-		other    bool
-		dropped  bool
+		closed   bool
 		followed func(t *testing.T, l lapsedClose)
+		looks    []bool
+		attempts int
+		sent     int
+		final    string
 		comment  string
+		newer    bool
 	}{
 		{
-			name:     "the answer of the close is lost, and close_root is called again",
+			name:     "the request closed the issue and its answer was lost, and close_root is called again",
+			closed:   true,
 			followed: func(t *testing.T, l lapsedClose) { l.closeAgain(t) },
-			comment:  closeAgainReason,
+			looks:    []bool{true, false}, sent: 1, final: record.DoneStatus, comment: closeReason,
 		},
 		{
-			name: "the answer of the close is lost, and close_root is called again with the issue shown done",
+			name:   "the request closed the issue and its answer was lost, and close_root is called again with the issue shown done",
+			closed: true,
 			followed: func(t *testing.T, l lapsedClose) {
 				tag, err := l.second.pool.Exec(t.Context(), `update issues set dispatch_status = 'done' where key = $1`, closeRequestIssue)
 				if err != nil || tag.RowsAffected() != 1 {
@@ -536,40 +566,66 @@ func TestALostLeasePostsTheCloseReasonOnce(t *testing.T) {
 				}
 				l.closeAgain(t)
 			},
-			comment: closeReason,
+			looks: []bool{true}, sent: 1, final: record.DoneStatus, comment: closeReason,
 		},
 		{
-			name:     "the answer of the close is lost, and a listing that names no actor shows the issue done",
-			followed: func(t *testing.T, l lapsedClose) { l.shownDone(t, "") },
-			comment:  closeReason,
+			name:     "the request closed the issue and its answer was lost, and a listing shows the issue done",
+			closed:   true,
+			followed: func(t *testing.T, l lapsedClose) { l.listedDone(t) },
+			looks:    []bool{true}, sent: 1, final: record.DoneStatus, comment: closeReason,
 		},
 		{
-			name:     "another session closed the issue, and a listing that names no actor shows it done",
-			other:    true,
-			followed: func(t *testing.T, l lapsedClose) { l.shownDone(t, "") },
-		},
-		{
-			name:  "a person closed the issue, and the event that names the person drops the request",
-			other: true, dropped: true,
+			name:   "the request closed the issue and its answer was lost, and a later close_root does not start the look's retries again",
+			closed: true,
 			followed: func(t *testing.T, l lapsedClose) {
-				l.shownDone(t, "operator")
-				if left := closeRowsLeft(t, l.second); left != 0 {
-					t.Fatalf("close rows after a named person's close = %d, want none", left)
+				l.closeAgain(t)
+				if tag, err := l.second.pool.Exec(t.Context(), "update outbox set attempts = 2 where id = $1", l.row); err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("count two failed looks: %d rows, %v; want one", tag.RowsAffected(), err)
 				}
+				l.closeAgain(t)
 			},
+			looks: []bool{true, true, false}, attempts: 2, sent: 1, final: record.DoneStatus, comment: closeReason,
+		},
+		{
+			name:   "the request closed the issue and its answer was lost, and Dispatch refuses the read of the look for good",
+			closed: true,
+			followed: func(t *testing.T, l lapsedClose) {
+				l.listedDone(t)
+				l.closes.board.getErr = &dispatch.Error{Status: http.StatusNotFound, Code: dispatch.IssueNotFound, Message: "no such issue"}
+			},
+			looks: []bool{true}, sent: 1, final: record.DoneStatus,
+		},
+		{
+			name:     "the request closed nothing, and close_root is called again",
+			followed: func(t *testing.T, l lapsedClose) { l.closeAgain(t) },
+			looks:    []bool{true, false}, sent: 1, final: record.DoneStatus, comment: closeAgainReason, newer: true,
+		},
+		{
+			name: "a person closed the issue, a listing shows it, and the person moved it to backlog before the look",
+			followed: func(t *testing.T, l lapsedClose) {
+				l.closes.board.issue.Status = record.DoneStatus
+				l.listedDone(t)
+				l.closes.board.issue.Status = "backlog"
+			},
+			looks: []bool{true}, final: "backlog",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			closes := &dispatchCloses{}
 			runner := closeOutbox(t, closes)
-			ask := runner.requestClose
+			var logs bytes.Buffer
+			runner.log = bufferedLogger(&logs)
+			ask, first := runner.requestClose, true
 			runner.requestClose = func(ctx context.Context, issue string, request dispatch.CloseRequest) (dispatch.CloseRecord, error) {
-				if tc.other {
-					request.RequestID = "another close"
+				if !first {
+					return ask(ctx, issue, request)
 				}
-				if _, err := ask(ctx, issue, request); err != nil {
-					return dispatch.CloseRecord{}, err
+				first = false
+				if tc.closed {
+					if _, err := ask(ctx, issue, request); err != nil {
+						return dispatch.CloseRecord{}, err
+					}
 				}
 				return dispatch.CloseRecord{}, errors.New("read the answer of the close of " + issue + ": unexpected EOF")
 			}
@@ -577,35 +633,54 @@ func TestALostLeasePostsTheCloseReasonOnce(t *testing.T) {
 			board := &reasonBoard{outboxDispatch: closes.board, now: func() time.Time { return runner.now() }}
 			runner.dispatch = board
 			runOutboxAt(t, runner, start)
-			row, created := waitingCloseRow(t, runner)
-			if len(closes.records) != 1 || closes.records[0].Outcome != closedOutcome {
-				t.Fatalf("after the lost answer Dispatch's records are %+v, want the issue closed", closes.records)
+			before := waitingCloseRows(t, runner)
+			if len(before) != 1 || before[0].Payload.OnlyLooks() || before[0].Attempts != 1 || (closes.board.issue.Status == record.DoneStatus) != tc.closed {
+				t.Fatalf("after the lost answer the close rows are %+v and Dispatch shows %s, want one request to retry and the issue closed %t", before, closes.board.issue.Status, tc.closed)
 			}
-			tc.followed(t, lapsedClose{second: runner, at: start.Add(time.Second)})
-			if !tc.dropped {
-				if again, at := waitingCloseRow(t, runner); again != row || !at.Equal(created) {
-					t.Fatalf("the waiting request is row %d created at %s, want row %d created at %s: its close or its post is not found again", again, at, row, created)
-				}
+			row := before[0].ID
+			tc.followed(t, lapsedClose{closes: closes, second: runner, row: row, at: start.Add(time.Second)})
+
+			after := waitingCloseRows(t, runner)
+			var looks []bool
+			for _, waiting := range after {
+				looks = append(looks, waiting.Payload.OnlyLooks())
 			}
-			for _, after := range []time.Duration{2 * time.Minute, 3 * time.Minute, time.Hour} {
-				runOutboxAt(t, runner, start.Add(after))
+			if !slices.Equal(looks, tc.looks) {
+				t.Fatalf("the close rows after the drop only look %v, want %v: %+v", looks, tc.looks, after)
+			}
+			want := closeRow{ID: row, Payload: record.CloseLook(closeReason, 1), Attempts: tc.attempts, Created: before[0].Created, Next: before[0].Created}
+			if after[0] != want {
+				t.Fatalf("the dropped request stays as %+v, want %+v: due at once, and its close and its post are found under its id", after[0], want)
+			}
+			posted := after[0].ID
+			if tc.newer {
+				posted = after[len(after)-1].ID
+			}
+			for _, later := range []time.Duration{2 * time.Minute, 3 * time.Minute, time.Hour} {
+				runOutboxAt(t, runner, start.Add(later))
 			}
 
-			if len(closes.sent) != 1 {
-				t.Fatalf("Dispatch was asked to close the issue %d times, want once: %+v", len(closes.sent), closes.sent)
+			if len(closes.sent) != tc.sent || closes.board.issue.Status != tc.final {
+				t.Fatalf("Dispatch took %d close requests and shows %s, want %d and %s: %+v", len(closes.sent), closes.board.issue.Status, tc.sent, tc.final, closes.sent)
 			}
-			var got, want []string
+			var got, comments []string
 			for _, post := range board.posts {
 				got = append(got, post.key+": "+post.body)
 			}
 			if tc.comment != "" {
-				want = []string{fmt.Sprintf("legion-LEGION-outbox-%d: %s\n\n<!-- legion-outbox:%d -->", row, tc.comment, row)}
+				comments = []string{fmt.Sprintf("legion-LEGION-outbox-%d: %s\n\n<!-- legion-outbox:%d -->", posted, tc.comment, posted)}
 			}
-			if !slices.Equal(got, want) {
-				t.Fatalf("comments = %q, want %q", got, want)
+			if !slices.Equal(got, comments) {
+				t.Fatalf("comments = %q, want %q", got, comments)
 			}
 			if left := queuedReasonRows(t, t.Context(), runner.pool, closeRequestIssue); len(left) != 0 {
 				t.Fatalf("status or comment rows left: %+v, want none", left)
+			}
+			if told := noticeKinds(t, runner)["close-refused"]; told != 0 {
+				t.Fatalf("close-refused notices = %d, want none: a look asks for no close", told)
+			}
+			if lost := strings.Contains(logs.String(), closeReason); lost != (closes.board.getErr != nil) {
+				t.Fatalf("the log names the reason %t, want it named only where Dispatch refused the read:\n%s", lost, logs.String())
 			}
 		})
 	}

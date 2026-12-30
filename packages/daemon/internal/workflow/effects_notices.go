@@ -29,15 +29,7 @@ func (e *Engine) status(ctx context.Context, tx pgx.Tx, issue record.Issue, at p
 		}
 	case phase.AwaitingChildren, phase.Planning, phase.Implementing, phase.Step:
 		if issue.DispatchStatus == "todo" {
-			waiting, err := e.store.LockWaitingClose(ctx, tx, issue.Key, issue.Generation)
-			if err != nil {
-				return err
-			}
-			superseded := []record.StatusRowKind{record.OrdinaryStatusRow}
-			if waiting == nil || waiting.Reason == "" || waiting.ObservedStatus != issue.DispatchStatus {
-				superseded = append(superseded, record.CloseStatusRow)
-			}
-			if err := e.store.DropStatusWritesOfKinds(ctx, tx, issue.Key, superseded...); err != nil {
+			if err := e.store.DropStatusWritesOfKinds(ctx, tx, issue.Key, record.OrdinaryStatusRow, record.CloseStatusRow); err != nil {
 				return err
 			}
 			return e.queueOrdinaryStatus(ctx, tx, issue.Key, "in_progress", issue.DispatchStatus, reason)

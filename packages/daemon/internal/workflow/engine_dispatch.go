@@ -182,9 +182,9 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		if fact.Status != record.DoneStatus && ClosedHere(*issue) {
 			return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
 		}
-		unnamed := fact.PersonActor == "" && fact.ActorSession == ""
+		ownClose := fact.Status == record.DoneStatus && fact.DaemonActor
 		drop := e.store.DropStatusWrites
-		if fact.Status == record.DoneStatus && (fact.DaemonActor || unnamed) {
+		if ownClose {
 			drop = e.store.DropStatusWritesBesideClose
 		}
 		if err := drop(ctx, tx, issue.Key); err != nil {

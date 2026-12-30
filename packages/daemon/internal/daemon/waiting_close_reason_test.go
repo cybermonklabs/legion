@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -32,12 +33,13 @@ type waitingClose struct {
 	board   *liveDispatch
 	runner  *outbox
 	now     time.Time
+	parent  string
 }
 
-func newWaitingClose(t *testing.T, shown string, steps ...record.PlanStep) *waitingClose {
+func newWaitingClose(t *testing.T, shown, parent string, steps ...record.PlanStep) *waitingClose {
 	t.Helper()
 	const key = waitingCloseIssue
-	w := &waitingClose{pool: isolatedOutboxPool(t), records: record.NewStore(), now: time.Now().UTC()}
+	w := &waitingClose{pool: isolatedOutboxPool(t), records: record.NewStore(), now: time.Now().UTC(), parent: parent}
 	w.engine = workflow.New(w.records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	if err := store.Transact(t.Context(), w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, Source: record.PlanSourceOwner, GivenAt: time.Now().UTC()}
@@ -49,15 +51,27 @@ func newWaitingClose(t *testing.T, shown string, steps ...record.PlanStep) *wait
 		}, steps...)); err != nil {
 			return err
 		}
-		_, err := seedIssueAt(ctx, tx, w.records, record.Issue{Key: key, Tree: key, Project: "LEGION", Title: key, Rank: "U",
+		issue := record.Issue{Key: key, Tree: key, Project: "LEGION", Title: key, Rank: "U",
 			Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main", Generation: 1,
-			Status: "in_progress", DispatchStatus: shown, LastDispatchSeq: 4, HandedOver: true}, phase.Testing)
+			Status: "in_progress", DispatchStatus: shown, LastDispatchSeq: 4, HandedOver: true}
+		if parent != "" {
+			above := issue
+			above.Key, above.Tree, above.Title = parent, parent, parent
+			if _, err := seedIssueAt(ctx, tx, w.records, above, phase.Testing); err != nil {
+				return err
+			}
+			issue.Tree, issue.Parent = parent, &parent
+		}
+		_, err := seedIssueAt(ctx, tx, w.records, issue, phase.Testing)
 		return err
 	}); err != nil {
-		t.Fatalf("seed the root at its first testing step: %v", err)
+		t.Fatalf("seed the issue at its first testing step: %v", err)
 	}
 	w.board = newLiveDispatch(t, "LEGION")
-	w.board.show(key, shown)
+	if parent != "" {
+		w.board.show(parent, "in_progress")
+	}
+	w.board.place(key, shown, parent, true)
 	w.board.trackStatusWrites(key, 4)
 	client := dispatch.New(w.board.url, api.DaemonAPIVersion(), nil)
 	w.runner = &outbox{pool: w.pool, records: w.records, dispatchProject: "LEGION", dispatch: client, requestClose: client.RequestClose,
@@ -117,6 +131,40 @@ func (w *waitingClose) passes(t *testing.T, role claim.Role, to phase.Phase) {
 	}
 }
 
+func (w *waitingClose) shows(t *testing.T, status, person string) {
+	t.Helper()
+	w.board.place(waitingCloseIssue, status, w.parent, true)
+	before := recordOf(t, w.pool, w.records, waitingCloseIssue).LastDispatchSeq
+	source, fact := "dispatch", intake.DispatchIssue{Key: waitingCloseIssue, ResolvedRepo: "acme/widgets", Seq: before + 1, Type: "issue.updated",
+		Status: status, Parent: w.parent, Title: waitingCloseIssue, Rank: "U", PersonActor: person, HandedOver: true,
+		StatusChanged: true, StatusMoveSeq: before + 1}
+	if person == "" {
+		source, fact.Type, fact.Listed, fact.StatusChanged, fact.StatusMoveSeq = taskStatusReadSource, "issue.closed", true, false, 0
+	}
+	if w.parent == "" {
+		fact.TaskRootHistory = &intake.TaskRootHistoryRead{After: before, Through: before + 1}
+	}
+	result, err := intake.ApplyFact(t.Context(), w.pool, source, fmt.Sprintf("%s at %d", status, fact.Seq), fact,
+		w.engine, admit.New(w.records, w.engine, 1, "LEGION", quietLogger()))
+	if err != nil || result.Refusal != nil {
+		t.Fatalf("apply the move to %s by %q: %+v, %v", status, person, result, err)
+	}
+	if issue := recordOf(t, w.pool, w.records, waitingCloseIssue); issue.DispatchStatus != status || issue.Generation != 1 {
+		t.Fatalf("after the move to %s by %q the record is %+v, want Dispatch at that status in the same generation", status, person, issue)
+	}
+}
+
+func (w *waitingClose) runs(t *testing.T) {
+	t.Helper()
+	w.now = time.Now().UTC()
+	w.drain(t, record.OutboxKindDispatchStatus)
+	w.now = w.now.Add(time.Second)
+	w.drain(t, record.OutboxKindDispatchStatus, record.OutboxKindDispatchMessage)
+	if left := queuedReasonRows(t, t.Context(), w.pool, waitingCloseIssue); len(left) != 0 {
+		t.Fatalf("status or comment rows left: %+v, want none", left)
+	}
+}
+
 func TestAWaitingCloseRootReasonSurvivesTheLastStep(t *testing.T) {
 	t.Parallel()
 	const key, reason = waitingCloseIssue, closeReason
@@ -132,7 +180,7 @@ func TestAWaitingCloseRootReasonSurvivesTheLastStep(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
-			w := newWaitingClose(t, "in_progress")
+			w := newWaitingClose(t, "in_progress", "")
 			pool, board, engine := w.pool, w.board, w.engine
 
 			var original int64
@@ -173,6 +221,7 @@ func TestAWaitingCloseRootReasonSurvivesTheLastStep(t *testing.T) {
 				w.now = time.Now().UTC()
 			}
 			if tc.refused {
+				architectRuns(t, w.runner, key)
 				board.refuseNextCloseRequest(key, http.StatusConflict, "CLOSE_CHECK_PENDING", "the current check has not passed")
 			}
 			w.drain(t, record.OutboxKindDispatchStatus)
@@ -240,24 +289,22 @@ func TestAWaitingCloseRootReasonSurvivesTheLastStep(t *testing.T) {
 	prober := record.PlanStep{Issue: key, Generation: 1, Task: "test", Position: 2, Role: "prober", Type: "testing"}
 	for _, tc := range []struct {
 		name          string
-		shown         string
-		moved, last   bool
+		lost, moved   bool
 		daemonsOwn    bool
+		last          bool
+		asked         int
 		writes        []string
 		final, posted string
 	}{
-		{name: "a step moves at todo, and Dispatch closes the issue before the step's status", shown: "todo",
-			final: record.DoneStatus, posted: reason},
-		{name: "a step moves at todo, and the last step passes too", shown: "todo", last: true,
-			final: record.DoneStatus, posted: reason},
-		{name: "a step moves after a person moved the issue to todo, and drops the older request", shown: "in_progress", moved: true,
-			writes: []string{"in_progress"}, final: "in_progress"},
-		{name: "a step moves at todo, and drops a request of the daemon's own, which has no reason", shown: "todo", daemonsOwn: true,
-			writes: []string{"in_progress"}, final: "in_progress"},
+		{name: "a step moves at todo before the request ran", writes: []string{"in_progress"}, final: "in_progress"},
+		{name: "a step moves at todo before the request ran, and the last step closes the issue", last: true, asked: 1, final: record.DoneStatus},
+		{name: "the request closed the issue and its answer was lost, and a step moves at todo", lost: true, asked: 1, final: record.DoneStatus, posted: reason},
+		{name: "a person moves the issue to in_progress and back to todo, and a step moves", moved: true, writes: []string{"in_progress"}, final: "in_progress"},
+		{name: "a step moves at todo over the daemon's own request, which has no reason", daemonsOwn: true, writes: []string{"in_progress"}, final: "in_progress"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			w := newWaitingClose(t, tc.shown, prober)
+			w := newWaitingClose(t, "todo", "", prober)
 			if err := store.Transact(t.Context(), w.pool, func(ctx context.Context, tx pgx.Tx) error {
 				return w.records.PutPlanRoles(ctx, tx, key, 1, 1, []record.PlanRole{{Issue: key, Generation: 1, Role: "prober", PlanVersion: 1, Type: "testing", Prompt: "Probe."}})
 			}); err != nil {
@@ -269,35 +316,35 @@ func TestAWaitingCloseRootReasonSurvivesTheLastStep(t *testing.T) {
 			} else {
 				original = w.closeRoot(t)
 			}
+			if tc.lost {
+				ask := w.runner.requestClose
+				w.runner.requestClose = func(ctx context.Context, issue string, request dispatch.CloseRequest) (dispatch.CloseRecord, error) {
+					if _, err := ask(ctx, issue, request); err != nil {
+						return dispatch.CloseRecord{}, err
+					}
+					return dispatch.CloseRecord{}, errors.New("read the answer of the close of " + issue + ": unexpected EOF")
+				}
+				w.now = time.Now().UTC()
+				w.drain(t, record.OutboxKindDispatchStatus)
+				if w.board.statusOf(key) != record.DoneStatus || len(w.comments()) != 0 {
+					t.Fatalf("after the lost answer Dispatch shows %s with the comments %q, want done and none", w.board.statusOf(key), w.comments())
+				}
+			}
 			if tc.moved {
-				w.board.show(key, "todo")
-				result, err := intake.ApplyFact(t.Context(), w.pool, "dispatch", "a person's todo", intake.DispatchIssue{
-					Key: key, ResolvedRepo: "acme/widgets", Seq: 5, Type: "issue.updated", Status: "todo", Title: key, Rank: "U",
-					PersonActor: "operator", HandedOver: true, StatusChanged: true, StatusMoveSeq: 5,
-					TaskRootHistory: &intake.TaskRootHistoryRead{After: 4, Through: 5},
-				}, w.engine, admit.New(w.records, w.engine, 1, "LEGION", quietLogger()))
-				if err != nil || result.Refusal != nil {
-					t.Fatalf("apply the person's todo: %+v, %v", result, err)
-				}
-				if issue := recordOf(t, w.pool, w.records, key); issue.DispatchStatus != "todo" || issue.Generation != 1 {
-					t.Fatalf("after the person's todo the record is %+v, want Dispatch at todo in the same generation", issue)
-				}
+				w.shows(t, "in_progress", "operator")
+				w.shows(t, "todo", "operator")
 			}
 			w.passes(t, claim.RoleTester, phase.Step)
 			if tc.last {
 				w.passes(t, "prober", phase.Done)
 			}
-
-			w.now = time.Now().UTC()
-			w.drain(t, record.OutboxKindDispatchStatus)
-			w.now = w.now.Add(time.Second)
-			w.drain(t, record.OutboxKindDispatchStatus, record.OutboxKindDispatchMessage)
+			w.runs(t)
 
 			if got := w.board.statusWritesOf(key); w.board.statusOf(key) != tc.final || !slices.Equal(got, tc.writes) {
 				t.Fatalf("Dispatch shows %q after the status writes %q, want %q after %q", w.board.statusOf(key), got, tc.final, tc.writes)
 			}
-			if asked := len(w.board.closeRequestsOf(key)); asked != 0 && tc.final != record.DoneStatus {
-				t.Fatalf("the dropped request asked Dispatch to close the issue %d times, want none", asked)
+			if asked := len(w.board.closeRequestsOf(key)); asked != tc.asked {
+				t.Fatalf("Dispatch was asked to close the issue %d times, want %d", asked, tc.asked)
 			}
 			var want []string
 			if tc.posted != "" {
@@ -306,9 +353,43 @@ func TestAWaitingCloseRootReasonSurvivesTheLastStep(t *testing.T) {
 			if got := w.comments(); !slices.Equal(got, want) {
 				t.Fatalf("Dispatch recorded comments %q, want exactly %q", got, want)
 			}
-			if left := queuedReasonRows(t, t.Context(), w.pool, key); len(left) != 0 {
-				t.Fatalf("status or comment rows left: %+v, want none", left)
-			}
 		})
 	}
+	t.Run("a person moves a delivered issue to backlog, and the same event asks for the delivery close", func(t *testing.T) {
+		t.Parallel()
+		w := newWaitingClose(t, "in_progress", "")
+		original := w.closeRoot(t)
+		w.passes(t, claim.RoleTester, phase.Done)
+		w.shows(t, "backlog", "operator")
+		if err := store.Transact(t.Context(), w.pool, func(ctx context.Context, tx pgx.Tx) error {
+			return w.engine.CloseDelivered(ctx, tx, key, "backlog")
+		}); err != nil {
+			t.Fatalf("ask for the delivery close: %v", err)
+		}
+		queued := queuedReasonRows(t, t.Context(), w.pool, key)
+		if len(queued) != 2 || queued[0].id != original || queued[0].observed != record.DoneStatus || queued[0].body != reason ||
+			queued[1].statusKind != record.CloseStatusRow || queued[1].observed != "backlog" || queued[1].body != "" {
+			t.Fatalf("after the event the rows are %+v, want the dropped request only looking and the delivery close beside it", queued)
+		}
+		w.runs(t)
+		if w.board.statusOf(key) != record.DoneStatus || len(w.board.closeRequestsOf(key)) != 1 || len(w.comments()) != 0 {
+			t.Fatalf("Dispatch shows %s after %d close requests with the comments %q, want the delivery close alone to close the issue with no comment",
+				w.board.statusOf(key), len(w.board.closeRequestsOf(key)), w.comments())
+		}
+	})
+	t.Run("a person closes a child whose last step passed, a listing shows it, and the person moves it to backlog", func(t *testing.T) {
+		t.Parallel()
+		w := newWaitingClose(t, "in_progress", "LEGION-207")
+		w.passes(t, claim.RoleTester, phase.Done)
+		wantsOneCloseRow(t, w.pool, key, "in_progress")
+		w.shows(t, record.DoneStatus, "")
+		if left := queuedReasonRows(t, t.Context(), w.pool, key); len(left) != 0 {
+			t.Fatalf("after the listed close the rows are %+v, want the request without a reason deleted", left)
+		}
+		w.shows(t, "backlog", "operator")
+		w.runs(t)
+		if w.board.statusOf(key) != "backlog" || len(w.board.closeRequestsOf(key)) != 0 {
+			t.Fatalf("Dispatch shows %s after %d close requests, want the child left in backlog", w.board.statusOf(key), len(w.board.closeRequestsOf(key)))
+		}
+	})
 }

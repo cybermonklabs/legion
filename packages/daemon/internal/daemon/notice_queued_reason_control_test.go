@@ -282,7 +282,7 @@ func TestSupersedingAQueuedStatusKeepsItsReasonOnce(t *testing.T) {
 			closeRow := queuedReasonRows(t, t.Context(), o.first.pool, closeRequestIssue)[0].id
 			if !tc.besideClose {
 				o.drop(t, func(ctx context.Context, tx pgx.Tx) error {
-					return o.first.records.DropStatusWrites(ctx, tx, closeRequestIssue)
+					return o.first.records.DropOutboxRows(ctx, tx, []int64{closeRow})
 				})
 			}
 			enqueueOutbox(t, o.first.pool, o.first.records, mustOutboxRow(t, closeRequestIssue,

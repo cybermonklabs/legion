@@ -1250,6 +1250,11 @@ func (r *outbox) requestVerifiedClose(ctx context.Context, row record.OutboxRow,
 				"row", row.ID, "issue", row.Issue, "revision", issue.LastSeq, "closed_by_this_row", closed)
 			return r.closeTaken(row, payload, closed)
 		}
+		if payload.OnlyLooks() {
+			r.log.Info("outbox dropped close request found the issue open in Dispatch and asked nothing; its reason is not posted",
+				"row", row.ID, "issue", row.Issue, "revision", issue.LastSeq, "status", issue.Status)
+			return nil
+		}
 		request := dispatch.CloseRequest{RequestID: closeRequestID(r.dispatchProject, row, issue.LastSeq), ExpectedRevision: issue.LastSeq}
 		answer, err := r.requestClose(ctx, row.Issue, request)
 		var refusal *dispatch.Error
@@ -1305,6 +1310,12 @@ func (r *outbox) finishWithReason(row record.OutboxRow, payload record.StatusWri
 }
 
 func closeRefusalTold(r *outbox, row record.OutboxRow, payload record.StatusWrite, cause error) (func(context.Context, pgx.Tx) error, func()) {
+	if payload.OnlyLooks() {
+		return nil, func() {
+			r.log.Warn("outbox dropped close request could not read whether it had closed the issue; its reason is not posted",
+				"row", row.ID, "issue", row.Issue, "reason", refusedPreview(payload.Reason), "error", storetext.FarSideError(cause.Error()))
+		}
+	}
 	told := fmt.Sprintf("Dispatch did not close %s, and the daemon will not ask again: %s. The issue stays open; "+
 		"once what blocks the close is gone, close_root asks Dispatch again.", row.Issue, storetext.FarSideError(cause.Error()))
 	if payload.Reason != "" {

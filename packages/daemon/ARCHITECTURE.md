@@ -105,10 +105,10 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A reason that Dispatch refuses for good is the exception: the architect's `message-refused` notice tells it.
   A close reason waits until Dispatch confirms the close, then takes the close row's id and creation time, so two runs that finish one close find the same post.
   Such a reason replaces a row that another run still holds, because that run can end without queuing the reason.
-  A second `close_root` takes the id and creation time of the request that waits, so its run still finds a close that the first request made and whose answer was lost.
-  A step that moves at `todo` keeps a waiting `close_root` request that was made at `todo`.
-  It drops every other waiting close request, because an older request or the daemon's own could close an issue that a person took back to `todo`.
-  A close that names no actor keeps the waiting request, whose run then asks Dispatch which request closed the issue.
+  A close request that a step, a second `close_root` or a move of the issue drops can no longer close the issue, so a person who takes the issue back is not overruled.
+  Its row stays only to look: under the same id, it posts its reason where that request had closed the issue before its answer was lost, and otherwise it ends.
+  That row is due at once, because the issue's later status rows wait behind it.
+  A dropped close request without a reason is deleted.
   One function normalizes the complete marker-bearing text for both canonical measurement and transport; the durable payload keeps its raw line endings.
   Dispatch's notice receiver owns escaping party addresses and appending bounded artifact-refusal data before the ordinary comment transaction.
   The public `dispatchbody` package exposes that same interpretation for new-reason acceptance; queued rows are not re-admitted by a newer daemon.

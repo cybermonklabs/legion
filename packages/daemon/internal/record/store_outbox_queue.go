@@ -105,9 +105,9 @@ func (s *Postgres) EnqueueID(ctx context.Context, tx pgx.Tx, row OutboxRow) (int
 	return id, nil
 }
 
-// EnqueueUnder queues a row under the id of the status row it takes the place of: the reason that row held, or a newer
-// close request. It drops that row even while another run holds it: that run can end without posting the reason, and a
-// post or a close it did make is found under the same id.
+// EnqueueUnder queues what stays of a status row under that row's id: its reason, or the look of a dropped close
+// request. It drops that row even while another run holds it: that run can end without posting the reason, and a post
+// or a close it did make is found under the same id.
 func (s *Postgres) EnqueueUnder(ctx context.Context, tx pgx.Tx, id int64, row OutboxRow) (bool, error) {
 	if !json.Valid(row.Payload) {
 		return false, fmt.Errorf("enqueue %s for %s: payload is not JSON", row.Kind, row.Issue)
@@ -260,10 +260,11 @@ func (s *Postgres) DropStatusWritesOfKinds(ctx context.Context, tx pgx.Tx, issue
 	return nil
 }
 
-const dropStatusRowsSQL = "delete from outbox where kind = $1 and issue = $2"
+const dropStatusRowsSQL = "delete from outbox where kind = $1 and issue = $2 and (" + onlyLooksSQL + ") is not true"
 
 func (s *Postgres) dropStatusRows(ctx context.Context, tx pgx.Tx, statement, issue string, which ...any) error {
-	rows, err := tx.Query(ctx, statement+` returning id, coalesce(payload->>'kind', ''), coalesce(payload->>'reason', ''), next_at, created_at`,
+	rows, err := tx.Query(ctx, statement+` returning id, coalesce(payload->>'kind', ''), coalesce(payload->>'reason', ''),
+		coalesce((payload->>'closeGeneration')::bigint, 0), next_at, created_at`,
 		append([]any{string(OutboxKindDispatchStatus), issue}, which...)...)
 	if err != nil {
 		return err
@@ -272,21 +273,32 @@ func (s *Postgres) dropStatusRows(ctx context.Context, tx pgx.Tx, statement, iss
 		ID                int64
 		Kind              StatusRowKind
 		Reason            string
+		CloseGeneration   uint64
 		NextAt, CreatedAt time.Time
 	}])
 	if err != nil {
 		return err
 	}
 	for _, row := range dropped {
-		if row.Kind != OrdinaryStatusRow || row.Reason == "" {
+		if row.Reason == "" {
 			continue
 		}
-		reason, err := NewOutboxRow(issue, MessagePost{Body: row.Reason}, row.NextAt)
+		var stays OutboxPayload
+		due := row.NextAt
+		switch row.Kind {
+		case OrdinaryStatusRow:
+			stays = MessagePost{Body: row.Reason}
+		case CloseStatusRow:
+			stays, due = CloseLook(row.Reason, row.CloseGeneration), row.CreatedAt
+		default:
+			continue
+		}
+		kept, err := NewOutboxRow(issue, stays, due)
 		if err != nil {
 			return fmt.Errorf("keep the reason of status row %d: %w", row.ID, err)
 		}
-		reason.CreatedAt = row.CreatedAt
-		if _, err := s.EnqueueUnder(ctx, tx, row.ID, reason); err != nil {
+		kept.CreatedAt = row.CreatedAt
+		if _, err := s.EnqueueUnder(ctx, tx, row.ID, kept); err != nil {
 			return err
 		}
 	}
