@@ -12,7 +12,8 @@ They are not production source.
 - `login-dispatch-network.go.txt` delays PostgreSQL streams in both directions while preserving stream order.
   The distant broker alone uses its relay URLs.
 
-- `login-dispatch-outage.go.txt` runs the case `dispatch-outage`: two auth services in the test's process, a source of signed lists that stops, and the sign-ins at each moment.
+- `login-dispatch-outage.go.txt` runs the case `dispatch-outage` for its two losses at once: of the signed list alone, and of all of Dispatch.
+  Each has two auth services in the test's process, a Dispatch that stops, and the sign-ins in each minute.
   It uses the test helpers of `cmd/cipherd`, so a top-level name here must differ from every one there.
 
 - `login-dispatch-unprepared.patch` removes preparation only in the distance control's separate binary.
