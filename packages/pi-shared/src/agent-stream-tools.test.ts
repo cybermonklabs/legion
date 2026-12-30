@@ -1110,4 +1110,44 @@ describe("a call that started subagents", () => {
       "subagent",
     ]);
   });
+
+  test("names the first children of one call up to the list's bound in its result, and counts the rest", () => {
+    const { published, publisher } = harness(delegate);
+    const { tasks } = AGENT_STREAM_TOOL_LIMITS;
+    const many = (count: number) =>
+      Array.from({ length: count }, (_, index) => ({ ...writer, id: `w-${index}` }));
+    const shown = () => {
+      const view = results(published).at(-1)?.result.view;
+      return view?.kind === "subagent"
+        ? {
+            ids: view.children.map(({ id }) => id),
+            omitted: view.omitted,
+            sent: results(published).length,
+          }
+        : view;
+    };
+    const first = many(tasks).map(({ id }) => id);
+    publisher.record(SUBJECT, task, false);
+    publisher.setSubagents(SUBJECT, many(tasks + 1));
+    publisher.record(SUBJECT, done, false);
+    expect(shown()).toEqual({ ids: first, omitted: 1, sent: 1 });
+
+    publisher.setSubagents(SUBJECT, many(200));
+    expect(shown()).toEqual({ ids: first, omitted: 200 - tasks, sent: 2 });
+
+    const later = many(200).map((child, index) =>
+      index === 100 ? { ...child, state: "completed" as const } : child
+    );
+    publisher.setSubagents(SUBJECT, later);
+    expect(shown()).toEqual({ ids: first, omitted: 200 - tasks, sent: 2 });
+
+    publisher.setSubagents(SUBJECT, [{ ...writer, id: "w-0", state: "completed" as const }]);
+    const view = results(published).at(-1)?.result.view;
+    expect(view?.kind === "subagent" && view.children[0]).toEqual({
+      id: "w-0",
+      state: "completed",
+      title: "Write the fix",
+    });
+    expect(shown()).toEqual({ ids: first, omitted: 200 - tasks, sent: 3 });
+  });
 });
