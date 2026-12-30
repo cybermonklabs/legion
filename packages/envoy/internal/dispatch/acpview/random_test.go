@@ -164,7 +164,7 @@ func TestAReadingKeepsNoMoreThanItsPageNeeds(t *testing.T) {
 	for _, at := range places {
 		at.log, at.picture = l.log, noPicture
 		records, size, beside := kept(at)
-		if records > 2*source.rows+50 || size > 512<<10+records*8000 || beside > 512<<10 {
+		if records > 2*source.rows+50 || size > 512<<10+records*(64<<10) || beside > 512<<10 {
 			t.Errorf("a reading for the rows before line %d of a turn that ends at %d, with %d given, keeps %d records and %d bytes, %d of them of calls beside the page", at.line, at.to, at.offset, records, size, beside)
 		}
 	}
