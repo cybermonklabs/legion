@@ -113,6 +113,9 @@ func TestTheServiceIsReadyWhileItIsConnectedAndServesAgainAfterALoss(t *testing.
 	require.Equal(t, native.RoleSendOutcomeDelivered, session.send(t, sendOf(t, "publish.before", named("INFRA"), nil)).Outcome)
 	proxy.Cut()
 	awaitReady(t, base, http.StatusServiceUnavailable)
+	admin, sends := testnats.Connect(t, url), native.RoleServicePrefix+native.RoleSendVerb+".x"
+	t.Logf("at the first look the hub still listed of the cut connections: %v", testnats.Subscriptions(t, admin, sends))
+	testnats.AwaitNoSubscription(t, admin, sends)
 	proxy.Restore()
 	awaitReady(t, base, http.StatusOK)
 	require.Equal(t, native.RoleSendOutcomeDelivered, session.send(t, sendOf(t, "publish.after", named("INFRA"), nil)).Outcome)

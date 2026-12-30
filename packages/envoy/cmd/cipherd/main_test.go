@@ -42,6 +42,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -539,8 +540,11 @@ func brokerGivingUpInCluster(t *testing.T) (binary, giveUp string) {
 	}), giveUpLine(t)
 }
 
+const giveUpSetting = "BROKER_TEST_GIVE_UP="
+
 func giveUpLine(t *testing.T) string {
-	return "BROKER_TEST_GIVE_UP=" + clock.DeadlineAt(testwait.GiveUpAt(t)).String()
+	end, bounded := testwait.GiveUpAt(t)
+	return giveUpSetting + clock.DeadlineAt(end.Add(wire.OAuthDeadline), bounded).String()
 }
 
 func refusedBrokerEnv(t *testing.T, env []string) []string {
@@ -741,11 +745,30 @@ func startBroker(t *testing.T, options brokerOptions) *brokerProcess {
 		case <-p.Exited:
 		case <-time.After(stopWait(t)):
 		}
+		if said := p.untoldPaths(); t.Failed() && said != "" {
+			t.Logf("the broker at %s could not tell these paths and lists:\n%s", p.Addr, said)
+		}
 	})
 	if !options.NoWaitForListening {
 		p.AwaitListening(t)
 	}
 	return p
+}
+
+var untoldPathMessages = []string{
+	"broker: a token request could not be told its session's mail path",
+	"broker: an introspection could not read its session's mail path",
+	"broker: an introspection could not read the list of projects that its session holds",
+}
+
+func (p *brokerProcess) untoldPaths() string {
+	var said strings.Builder
+	for line := range strings.Lines(p.Log()) {
+		if record, ok := logRecord(line); ok && slices.Contains(untoldPathMessages, fmt.Sprint(record["message"])) {
+			said.WriteString(line)
+		}
+	}
+	return said.String()
 }
 
 func (p *brokerProcess) Log() string {
@@ -1209,17 +1232,35 @@ func airlockEnv(t *testing.T) []string {
 	}
 }
 
+var strictProfileRefusals = []struct {
+	name, contents, refusal string
+}{
+	{
+		name:     "repeated profiles member",
+		contents: `{"generation":1,"profiles":[{"name":"EXAMPLE"}],"profiles":[]}`,
+		refusal:  `"profiles" is written more than once`,
+	},
+	{
+		name:     "declared kind collides with derived kind",
+		contents: `{"generation":1,"kinds":[{"name":"eqxample","hosts":["explicit.example.test"],"ways":["swap"]}],"profiles":[{"name":"EXAMPLE","proxy":{"hosts":["legacy.example.test"]}}]}`,
+		refusal:  `proxy derives kind "eqxample", which the file already declares`,
+	},
+}
+
 func TestMainRefusesAProfilesFileItCannotServe(t *testing.T) {
 	t.Parallel()
 	binary := buildBroker(t)
 	missing := filepath.Join(t.TempDir(), "absent.json")
-	refused := func(t *testing.T, path string, want, absent []string) {
-		t.Helper()
-		out := runRefusedBroker(t, binary, append(airlockEnv(t),
+	envFor := func(t *testing.T, path string) []string {
+		return append(airlockEnv(t),
 			"BROKER_DATABASE_URL=postgres://nonexistent-host-this-test-must-never-reach/db",
 			"BROKER_PUBLIC_URL=https://secrets.internal.example",
 			"BROKER_PROFILES_FILE="+path,
-		)...)
+		)
+	}
+	refused := func(t *testing.T, path string, want, absent []string) {
+		t.Helper()
+		out := runRefusedBroker(t, binary, envFor(t, path)...)
 		if !strings.Contains(out, "BROKER_PROFILES_FILE") {
 			t.Fatalf("broker refused, but its output does not name BROKER_PROFILES_FILE: %s", out)
 		}
@@ -1243,9 +1284,9 @@ func TestMainRefusesAProfilesFileItCannotServe(t *testing.T) {
 		path string
 		want []string
 	}{
-		"a proxy block of a kind the kinds replaced, in a file of kinds": {
+		"an unsupported proxy block kind in a file of kinds": {
 			path: profilesFile(t, `{"kinds": [{"name": "deel", "hosts": ["api.deel.com"], "ways": ["swap"]}], "profiles": [{"name": "DEEL_API_KEY", "proxy": {"hosts": ["api.deel.com"], "kind": "gcp"}}]}`),
-			want: []string{"profiles[0]", "DEEL_API_KEY", "proxy is a proxy block, and a proxy block is no longer read", "declare the kind under kinds", "tag the source, DEEL_API_KEY, proxy="},
+			want: []string{"profiles[0]", "DEEL_API_KEY", "proxy.kind is", "gcp", "a proxy block's kind is"},
 		},
 		"a proxy block of a kind no block took, in a file of no kinds": {
 			path: profilesFile(t, `{"profiles": [{"name": "DEEL_API_KEY", "proxy": {"hosts": ["api.deel.com"], "kind": "gcp"}}]}`),
@@ -1286,6 +1327,22 @@ func TestMainRefusesAProfilesFileItCannotServe(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) { refused(t, c.path, c.want, nil) })
+	}
+	for _, c := range strictProfileRefusals {
+		t.Run(c.name, func(t *testing.T) {
+			path := profilesFile(t, c.contents)
+			exit, out := startRefusedBroker(t, binary, envFor(t, path))
+			if exit != 1 || strings.Contains(out, "broker listening") {
+				t.Fatalf("broker startup = exit %d, want exit 1 before listening: %s", exit, out)
+			}
+			fatal := recordsWith(out, "broker: fatal", nil)
+			if len(fatal) != 1 || !strings.Contains(fmt.Sprint(fatal[0]["error"]), c.refusal) {
+				t.Fatalf("broker startup refusal does not say %q: %s", c.refusal, out)
+			}
+			if detail := fmt.Sprint(fatal[0]["error"]); !strings.Contains(detail, "BROKER_PROFILES_FILE: "+path+": ") {
+				t.Fatalf("broker startup refusal does not name the profiles file %q: %s", path, out)
+			}
+		})
 	}
 	for _, c := range ruleHostRows {
 		t.Run("a host: "+c.name, func(t *testing.T) {

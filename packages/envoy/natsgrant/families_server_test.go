@@ -205,7 +205,7 @@ func TestEarlyFamilyServer(t *testing.T) {
 		"OperatorHeldIn": {"notifications.envoy.agentinput.cut", "notifications.envoy.hold.barrier"},
 		"kind:" + natsgrant.KindRoleStorage: {
 			"notifications.envoy.mailbox.role.INFRA.r.c", "notifications.envoy.kept.daemon.a.b", notice,
-			"notifications.legion.INFRA.wake", "private.INFRA.notifications.legion.INFRA.wake",
+			"notifications.legion.INFRA.wake",
 			"$KV.envoy_role_leases.INFRA.r", "$KV.envoy_role_succession.INFRA.r", "$KV.envoy_role_groups.group.small", "$KV.envoy_role_outcomes.o",
 		},
 	} {

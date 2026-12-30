@@ -479,7 +479,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	}
 	s.reportCapabilities()
 	if workflow != nil {
-		workflow.admission.ReportCapabilities(s.reportCapabilities)
+		workflow.logCapabilities = func() { s.reportCapabilities() }
 		workflow.renameAtBoot(pg.Track(ctx, pg.ClassBoot), s.runtime)
 		plan.nats.log(log, cfg.ScopedNATSIntake)
 		probing := pg.Track(ctx, pg.ClassBoot)
@@ -536,6 +536,9 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 				return intake.ApplyFact(ctx, workflow.pool, source, eventID, fact,
 					append([]intake.Handler{workflowcore.Completion(workflow.runner, eventID)}, workflow.handlers...)...)
 			})
+		}
+		if o.workflowRecords != nil {
+			o.workflowRecords(workflow.records)
 		}
 	}
 

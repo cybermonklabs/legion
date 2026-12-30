@@ -157,15 +157,15 @@ func (r *recordReader) takenOff() map[string][]string {
 	return takenOff
 }
 
-func (o *jsonObject) texts(name string, values []string) *jsonObject {
-	return o.raw(name, jsonList(values, func(value string) []byte { return appendJSONString(nil, value) }))
+func (o *markObject) texts(name string, values []string) *markObject {
+	return o.raw(name, markList(values, func(value string) []byte { return appendJSONString(nil, value) }))
 }
 
 func (r *recordReader) listBase() SessionListBase {
 	return SessionListBase{LogID: r.storeID("log_id"), ListSeq: r.integerWithin("list_seq", 1, JSONSequenceMax)}
 }
 
-func (o *jsonObject) listBase(b SessionListBase) *jsonObject {
+func (o *markObject) listBase(b SessionListBase) *markObject {
 	return o.text("log_id", b.LogID).number("list_seq", b.ListSeq)
 }
 
@@ -240,7 +240,7 @@ func (r *recordReader) listChange(c *SessionListRequest) {
 
 // EncodeSessionListRequest is the text of c. It refuses a request with End and anything else.
 func EncodeSessionListRequest(c SessionListRequest) ([]byte, error) {
-	o := newJSONObject().text("request_id", c.RequestID)
+	o := newMarkObject().text("request_id", c.RequestID)
 	if c.End != "" {
 		if c.Start || c.Whole || c.NewSession || c.Base != nil || c.Replaces != nil || c.Presence != nil || c.PathChange != nil || c.PathChangeSaved != "" || len(c.Add)+len(c.Remove)+len(c.Saved) != 0 {
 			return nil, fmt.Errorf("native: the end of a list beside a change")
@@ -251,7 +251,7 @@ func EncodeSessionListRequest(c SessionListRequest) ([]byte, error) {
 	if c.Base == nil {
 		o.raw("base", []byte("null"))
 	} else {
-		o.object("base", newJSONObject().listBase(*c.Base))
+		o.object("base", newMarkObject().listBase(*c.Base))
 	}
 	o.texts("add", c.Add).texts("remove", c.Remove).boolean("whole", c.Whole).texts("saved", c.Saved).boolean("new_session", c.NewSession)
 	if c.Replaces != nil {
@@ -316,12 +316,12 @@ func (r *recordReader) anyText(key string) string {
 	return text
 }
 
-func (l SessionList) object() *jsonObject {
-	o := newJSONObject().listBase(l.SessionListBase).text("list_id", l.ListID).texts("topics", l.Topics).
-		raw("leaves_out", jsonList(l.LeavesOut, func(g SessionTopicGap) []byte {
-			return newJSONObject().text("topic", g.Topic).texts("what", g.What).bytes()
+func (l SessionList) object() *markObject {
+	o := newMarkObject().listBase(l.SessionListBase).text("list_id", l.ListID).texts("topics", l.Topics).
+		raw("leaves_out", markList(l.LeavesOut, func(g SessionTopicGap) []byte {
+			return newMarkObject().text("topic", g.Topic).texts("what", g.What).bytes()
 		})).
-		object("taken_off", mapObject(l.TakenOff, func(o *jsonObject, reason string, topics []string) { o.texts(reason, topics) }))
+		object("taken_off", mapObject(l.TakenOff, func(o *markObject, reason string, topics []string) { o.texts(reason, topics) }))
 	if l.LeftOut != 0 {
 		o.number("left_out", l.LeftOut).number("left_out_since", l.LeftOutSince)
 	}
@@ -377,8 +377,8 @@ func (r *recordReader) sessionReplaced() SessionReplaced {
 	return replaced
 }
 
-func (s SessionReplaced) object() *jsonObject {
-	o := newJSONObject().text("status", s.Status)
+func (s SessionReplaced) object() *markObject {
+	o := newMarkObject().text("status", s.Status)
 	if s.By != "" {
 		o.text("by", s.By)
 	}
@@ -388,8 +388,8 @@ func (s SessionReplaced) object() *jsonObject {
 	return o
 }
 
-func (s SessionListResult) object() *jsonObject {
-	o := newJSONObject().text("status", s.Status)
+func (s SessionListResult) object() *markObject {
+	o := newMarkObject().text("status", s.Status)
 	if s.List != nil {
 		o.object("list", s.List.object())
 	}
@@ -397,23 +397,23 @@ func (s SessionListResult) object() *jsonObject {
 		o.text("context_id", s.ContextID)
 	}
 	if lacks := s.Lacks.orNil(); lacks != nil {
-		o.object("lacks", newJSONObject().texts("projects", lacks.Projects).boolean("others", lacks.Others))
+		o.object("lacks", newMarkObject().texts("projects", lacks.Projects).boolean("others", lacks.Others))
 	}
 	if s.Status != SessionListStatusStored {
 		return o
 	}
-	o.texts("added", s.Added).raw("refused", jsonList(s.Refused, func(t SessionTopicRefusal) []byte {
-		refusal := newJSONObject().text("topic", t.Topic).text("reason", t.Reason)
+	o.texts("added", s.Added).raw("refused", markList(s.Refused, func(t SessionTopicRefusal) []byte {
+		refusal := newMarkObject().text("topic", t.Topic).text("reason", t.Reason)
 		if t.Instead != "" {
 			refusal.text("instead", t.Instead)
 		}
 		return refusal.bytes()
 	}))
 	if later := s.Later.orNil(); later != nil {
-		o.object("later", newJSONObject().texts("topics", later.Topics).number("retry_after_ms", later.RetryAfterMs))
+		o.object("later", newMarkObject().texts("topics", later.Topics).number("retry_after_ms", later.RetryAfterMs))
 	}
 	if s.Replaced != nil {
-		o.object("replaced", mapObject(s.Replaced, func(o *jsonObject, session string, r SessionReplaced) { o.object(session, r.object()) }))
+		o.object("replaced", mapObject(s.Replaced, func(o *markObject, session string, r SessionReplaced) { o.object(session, r.object()) }))
 	}
 	if s.PathChangeSaved != "" {
 		o.text("path_change_saved", s.PathChangeSaved)

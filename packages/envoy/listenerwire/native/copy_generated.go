@@ -194,7 +194,7 @@ func readCopyBody(r *recordReader) *CopyBody {
 }
 
 func writeCopyBody(v *CopyBody) []byte {
-	o := newJSONObject()
+	o := newMarkObject()
 	o.number("first_at", v.FirstAt)
 	o.text("publication_digest", v.PublicationDigest)
 	o.text("publisher", v.Publisher)
@@ -233,7 +233,7 @@ func readRemovalBody(r *recordReader) *RemovalBody {
 }
 
 func writeRemovalBody(v *RemovalBody) []byte {
-	o := newJSONObject()
+	o := newMarkObject()
 	o.number("first_at", v.FirstAt)
 	o.text("origin_project", v.OriginProject)
 	return o.bytes()
@@ -279,7 +279,7 @@ func readFanoutGap(r *recordReader) *FanoutGap {
 }
 
 func writeFanoutGap(v *FanoutGap) []byte {
-	o := newJSONObject()
+	o := newMarkObject()
 	o.text("reason", v.Reason)
 	if v.LastLostLogSeq != 0 {
 		o.text("last_lost_log_seq", strconv.FormatUint(v.LastLostLogSeq, 10))
