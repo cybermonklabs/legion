@@ -49,6 +49,25 @@ func (r *owingStart) isTakenOverBy(launch supervise.RequestDeliver) {
 	r.wantOwed("once the launch took the start over", "criteria 7/8", "spec 7/8")
 }
 
+func (r *owingStart) doesTheLaunchedTask() {
+	r.t.Helper()
+	task := r.machine().Claim().Pending.ID
+	r.hears(supervise.StreamTurnStart{Claim: r.token, DeliveryID: task})
+	r.hears(supervise.StreamTurnEnd{Claim: r.token})
+	r.hears(supervise.StreamPromptResult{Claim: r.token, DeliveryID: task, AgentInvoked: true})
+	r.dropsTheLaunch()
+}
+
+func (r *owingStart) dropsTheLaunch() {
+	r.t.Helper()
+	if err := r.machine().DropTaskDelivery(r.ctx, importedLaunch); err != nil {
+		r.t.Fatalf("drop the launch: %v", err)
+	}
+	if held := r.machine().Claim().Pending; held != nil {
+		r.t.Fatalf("the architect holds %s after its launch was dropped, want no task", held.ID)
+	}
+}
+
 func (r *owingStart) holdsAStartThatNamesADecision() {
 	r.t.Helper()
 	r.write("keep a person's decision", func(ctx context.Context, tx pgx.Tx) error {
@@ -120,7 +139,7 @@ func aStartThatAnImportMarkedTellsWhatItHolds(t *testing.T) {
 		{"its turn does it", func(r *owingStart, _ string) {
 			r.bringUp()
 			r.wantOwed("once the start was sent", "criteria 7/8 held", "spec 7/8")
-			r.takeTheTask()
+			r.doesTheLaunchedTask()
 		}},
 		{"a provider error ends its turn", func(r *owingStart, start string) {
 			r.bringUp()
@@ -128,12 +147,10 @@ func aStartThatAnImportMarkedTellsWhatItHolds(t *testing.T) {
 			r.wantOwed("once the start's turn began", "spec 7/8")
 			r.turnOfTheStartEndsInAProviderError(start)
 			r.wantOwed("after the provider error", "criteria 7/8 held", "spec 7/8")
-			r.takeTheTask()
+			r.doesTheLaunchedTask()
 		}},
 		{"its launch is dropped", func(r *owingStart, _ string) {
-			if err := r.machine().DropTaskDelivery(r.ctx, importedLaunch); err != nil {
-				r.t.Fatalf("drop the launch: %v", err)
-			}
+			r.dropsTheLaunch()
 			r.wantOwed("once the launch was dropped", "criteria 7/8", "spec 7/8")
 		}},
 		{"its launch takes it over", func(r *owingStart, _ string) {
@@ -141,7 +158,7 @@ func aStartThatAnImportMarkedTellsWhatItHolds(t *testing.T) {
 			launch.TaskLaunchProof = r.machine().Claim().Pending.TaskLaunchProof
 			r.isTakenOverBy(launch)
 			r.bringUp()
-			r.takeTheTask()
+			r.doesTheLaunchedTask()
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
