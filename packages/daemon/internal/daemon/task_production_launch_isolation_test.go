@@ -384,3 +384,106 @@ func (d *nativeProductionLaunchDispatch) ConfirmTaskLaunch(_ context.Context, is
 	}
 	return report.Confirmation{Placement: &d.placement}, nil
 }
+
+func TestANativeTaskStartHeldForItsPodsRoundIsReadAgainWhateverItsKind(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	const repo, model, task = "acme/widgets", "first/first-model", "generated/build/1/default/first"
+	st := taskCustodyTestStore(t)
+	r := newIssueRig(t)
+	r.sup.store, r.sup.deps.Store = st, st
+	pods := &heldTaskStartRuntime{Runtime: r.rt, held: true}
+	r.sup.deps.Runtime = pods
+	r.sup.deps.TaskClaim, r.sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
+	stateDir := t.TempDir()
+	composer, err := prompts.New(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.sup.deps.Specs = specs{stateDir: stateDir, project: r.project, prompts: composer, models: []string{model}}
+	if _, err := st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow); err != nil {
+		t.Fatal(err)
+	}
+	take, err := st.ReserveTaskTake(ctx, custodyTestIssue, task, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
+		t.Fatal(err)
+	}
+	definition := dispatch.WorkflowTask{ID: task, Role: "implementer", Repository: repo, Model: model}
+	attempt := dispatch.WorkflowAttempt{ID: custodyTestAttempt, TaskKey: task, TeamRun: take.TeamRun, Definition: definition, Current: true}
+	slot := dispatch.WorkflowTaskSlot{ID: task, Key: task, TeamRun: take.TeamRun, Attempt: custodyTestAttempt, ReadinessRevision: 6, LaunchReady: true}
+	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true, Status: "in_progress", Labeled: true,
+		Attempts: []dispatch.WorkflowAttempt{attempt}, Tasks: []dispatch.WorkflowTaskSlot{slot}, Revision: slot.ReadinessRevision}
+	if _, err := st.Pool().Exec(ctx, "update issues set last_dispatch_seq = $2 where key = $1", custodyTestIssue, snapshot.Revision); err != nil {
+		t.Fatal(err)
+	}
+	place := report.Placement{Workspace: "issue", PlaceKey: custodyTestIssue, Repository: repo}
+	client := &nativeProductionLaunchDispatch{team: take.TeamRun, placement: place, snapshot: snapshot}
+	w := &workflowRuntime{pool: st.Pool(), bootStore: st, records: record.NewStore(), dispatch: client, dispatchProject: "LEGION", projectID: r.project,
+		outbox: &outbox{supervisor: r.sup}, log: quietLogger(), issueReconcileWake: make(chan struct{}, 1)}
+	offered := make(chan error, 1)
+	w.taskIssues, err = newTaskIssueQueue(w, client, func(ctx context.Context, read dispatch.WorkflowSnapshot, _ intake.IssueHint) error {
+		err := w.launchSelectedTask(ctx, read, read.Tasks[0])
+		offered <- err
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
+		t.Fatalf("the start held for its pod's round: %v", err)
+	}
+	held, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, task, custodyTestAttempt)
+	if err != nil || !found || held.ProcessLocator != nil {
+		t.Fatalf("the held launch = %+v, found=%t, err=%v; want one reserved with no process", held, found, err)
+	}
+	m, unpin, found, err := w.outbox.supervisor.MachineOf(ctx, held.Claim)
+	if err != nil || !found {
+		t.Fatalf("read the held claim %s: found=%t err=%v", held.Claim, found, err)
+	}
+	defer unpin()
+	first := m.View().Claim
+	if first.State != supervise.StateQueued || first.Locator != nil || first.Budgets.LaunchFailures != 0 ||
+		first.AwaitsPod == nil || first.AwaitsPod.Sandbox == nil || first.AwaitsPod.Sandbox.PodUID != oldProductionPod {
+		t.Fatalf("premise: the start of task %s did not wait, uncharged, for pod %s: %+v", task, oldProductionPod, first)
+	}
+	if !w.taskIssues.owesRetry() {
+		t.Fatalf("the start of the implementer task %s waits for the update round of pod %s, and nothing reads %s again; want the read again that a production task's held start gets",
+			task, oldProductionPod, custodyTestIssue)
+	}
+	pods.held = false
+	w.taskIssues.retry(ctx)
+	if err := testwait.Receive(t, "the retry queue to read the held task's issue again", offered); err != nil {
+		t.Fatal(err)
+	}
+	launch, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, task, custodyTestAttempt)
+	after := m.View().Claim
+	if err != nil || !found || launch.TaskLaunch != held.TaskLaunch || launch.ProcessGeneration == 0 ||
+		after.Locator == nil || after.AwaitsPod != nil || len(r.rt.CallsOf("Spawn")) != 1 {
+		t.Fatalf("after the round, the read again did not start the held launch: held %+v, next %+v (found=%t err=%v), claim %+v, spawns %d",
+			held, launch, found, err, after, len(r.rt.CallsOf("Spawn")))
+	}
+}
+
+type heldTaskStartRuntime struct {
+	*fake.Runtime
+	held bool
+}
+
+func (r *heldTaskStartRuntime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
+	if r.held {
+		pod := runtime.Locator{
+			Claim: spec.Claim, Runtime: runtime.RuntimeSandbox,
+			Incarnation: runtime.SandboxIncarnation(oldProductionPod, spec.Generation),
+			Sandbox: &runtime.SandboxLocator{
+				Namespace: "test", Name: "issue-sandbox", Container: runtime.IssuePodContainer,
+				PodUID: oldProductionPod, Generation: spec.Generation,
+			},
+		}
+		return runtime.Locator{}, errors.Join(runtime.ErrTaskPodHeld, &runtime.AwaitingPodRound{Pod: pod, Reason: "built without the task's slot"})
+	}
+	return r.Runtime.Spawn(ctx, spec)
+}
