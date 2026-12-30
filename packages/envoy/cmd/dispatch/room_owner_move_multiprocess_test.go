@@ -51,7 +51,7 @@ func TestAnOwnerMoveLosesNoAcknowledgedEdit(t *testing.T) {
 				t.Fatalf("A folded only %d stored rows, want at least two", rowsBefore)
 			}
 			for range 50 {
-				traffic.finish(t, traffic.start(t, "before-move", false, 1), false)
+				traffic.finish(t, traffic.start(t, "before-move", false), false)
 			}
 			before := *traffic.phases["before-move"]
 			if before.acknowledged != [3]int{50, 50, 50} {
@@ -74,7 +74,7 @@ func TestAnOwnerMoveLosesNoAcknowledgedEdit(t *testing.T) {
 				}
 			}
 			closingA := move == "sigterm"
-			crossing := traffic.start(t, "at-trigger", false, 1)
+			crossing := traffic.start(t, "at-trigger", false)
 			moved := time.Now()
 			if move == "sigterm" {
 				pair.a.Terminate(t)
@@ -83,14 +83,14 @@ func TestAnOwnerMoveLosesNoAcknowledgedEdit(t *testing.T) {
 				t.Cleanup(pair.proxy(pair.a).Restore)
 			}
 			traffic.finish(t, crossing, closingA)
-			traffic.finish(t, traffic.start(t, "during-move", closingA, 1), closingA)
+			traffic.finish(t, traffic.start(t, "during-move", closingA), closingA)
 			if during := traffic.phases["during-move"]; during.acknowledged != [3]int{1, 1, 1} {
 				t.Fatalf("edits acknowledged after the trigger and before C's forced compaction: %+v, want one from each sender", during)
 			}
 			taken := roomProofStartCompaction(t, c, id, 0, true)
 			parked := roomProofCompactionParked(t, c, pause)
 			for moving := true; moving; {
-				traffic.finish(t, traffic.start(t, "during-move", closingA, 1), closingA)
+				traffic.finish(t, traffic.start(t, "during-move", closingA), closingA)
 				select {
 				case err := <-parked:
 					if err != nil {
@@ -114,7 +114,7 @@ func TestAnOwnerMoveLosesNoAcknowledgedEdit(t *testing.T) {
 			roomProofRequireCompactionPending(t, c, taken)
 			t.Logf("ownership moved with both compactions paused: method=%s elapsed=%s fence=%d->%d", move, time.Since(moved), fence, newFence)
 			for range 25 {
-				traffic.finish(t, traffic.start(t, "after-takeover", closingA, 1), closingA)
+				traffic.finish(t, traffic.start(t, "after-takeover", closingA), closingA)
 			}
 			after := *traffic.phases["after-takeover"]
 			if after.acknowledged[1] < 25 || after.acknowledged[2] < 25 || !closingA && after.acknowledged[0] < 25 {
@@ -134,7 +134,7 @@ func TestAnOwnerMoveLosesNoAcknowledgedEdit(t *testing.T) {
 			}
 			if closingA {
 				for !traffic.aClosed {
-					traffic.finish(t, traffic.start(t, "after-takeover", true, 1), true)
+					traffic.finish(t, traffic.start(t, "after-takeover", true), true)
 				}
 			}
 			roomProofCompactionOutcome(t, compacted, "dropped")
@@ -175,7 +175,7 @@ func TestAnOwnerMoveLosesNoAcknowledgedEdit(t *testing.T) {
 			c.call(t, http.MethodDelete, pause, "", http.StatusOK)
 			roomProofCompactionOutcome(t, taken, "compacted")
 			for range 25 {
-				traffic.finish(t, traffic.start(t, "after-compaction", closingA, 1), closingA)
+				traffic.finish(t, traffic.start(t, "after-compaction", closingA), closingA)
 			}
 			traffic.requireCounts(t, closingA)
 			markers := traffic.markers
@@ -243,7 +243,7 @@ type roomProofMoveTraffic struct {
 	aClosed      bool
 }
 
-func (traffic *roomProofMoveTraffic) start(t *testing.T, phase string, closingA bool, browserEdits int) roomProofMoveRound {
+func (traffic *roomProofMoveTraffic) start(t *testing.T, phase string, closingA bool) roomProofMoveRound {
 	t.Helper()
 	counts := traffic.phases[phase]
 	if counts == nil {
@@ -262,29 +262,27 @@ func (traffic *roomProofMoveTraffic) start(t *testing.T, phase string, closingA 
 		answer, err := traffic.process.trySendWithin(traffic.ctx, http.MethodPost, editPath(traffic.artifactID), agentEdit(agentMarker), asAgent())
 		finished <- roomProofCompactionAnswer{answer: answer, err: err}
 	}()
-	for range browserEdits {
-		for sender, browser := range traffic.browsers {
-			select {
-			case <-browser.ended:
-				if sender == 0 && closingA {
-					traffic.aClosed = true
-					continue
-				}
-				t.Fatalf("browser %d ended before the %s edits", sender, phase)
-			default:
+	for sender, browser := range traffic.browsers {
+		select {
+		case <-browser.ended:
+			if sender == 0 && closingA {
+				traffic.aClosed = true
+				continue
 			}
-			name := "browser-a"
-			if sender == 1 {
-				name = "browser-c"
-			}
-			edit := roomProofMoveEdit{sender: sender, marker: marker(sender, name)}
-			status, err := browser.send(roomMessageSync, browser.typeMarker(t, edit.marker))
-			if err != nil && !(sender == 0 && closingA) {
-				t.Fatalf("send %s: %v", edit.marker, err)
-			}
-			edit.status = status
-			round.edits = append(round.edits, edit)
+			t.Fatalf("browser %d ended before the %s edits", sender, phase)
+		default:
 		}
+		name := "browser-a"
+		if sender == 1 {
+			name = "browser-c"
+		}
+		edit := roomProofMoveEdit{sender: sender, marker: marker(sender, name)}
+		status, err := browser.send(roomMessageSync, browser.typeMarker(t, edit.marker))
+		if err != nil && !(sender == 0 && closingA) {
+			t.Fatalf("send %s: %v", edit.marker, err)
+		}
+		edit.status = status
+		round.edits = append(round.edits, edit)
 	}
 	return round
 }
