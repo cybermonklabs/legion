@@ -108,7 +108,7 @@ declare
   author_only jsonb;
   refusals jsonb;
 begin
-  if to_regclass('public.project_privacy_preparations') is not null then
+  if true then
     select coalesce(array_agg(newest.project_key), '{}') into switching
       from (select distinct on (s.project_key) s.project_key, s.state
               from public.project_privacy_preparations s order by s.project_key, s.revision desc) newest
