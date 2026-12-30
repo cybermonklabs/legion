@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -141,9 +142,19 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 		unrelated    bool
 		settles      bool
 		unproved     string
+		live         string
+		release      string
+		laterDelete  bool
 	}{
 		{name: "first_import", delivery: true},
 		{name: "continuation", continuation: true, delivery: true},
+		{name: "live_first_import_after_same_session_advances", live: "advanced"},
+		{name: "live_first_import_after_another_session_takes_the_claim", live: "replaced"},
+		{name: "released_import_after_a_refused_restart_advanced_the_generation", live: "refused_restart"},
+		{name: "left_sandbox_deleted_by_a_later_release", delivery: true, laterDelete: true},
+		{name: "deleted_sandbox_with_forecast_absent", delivery: true, release: "no_forecast"},
+		{name: "deleted_sandbox_before_release_interruption", continuation: true, delivery: true, release: "interrupted"},
+		{name: "deleted_sandbox_before_an_unrelated_release", delivery: true, release: "superseded"},
 		{name: "non_native", retired: true},
 		{name: "unrelated_open_run", unrelated: true},
 		{name: "interrupted_release", unproved: "interrupted"},
@@ -174,6 +185,18 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 				t.Fatal(err)
 			}
 			owner.TreeEpoch = lifetime.Epoch
+			current := owner
+			if tc.live == "advanced" || tc.live == "replaced" || tc.release != "" {
+				current.State, current.ProjectReleaseStopped = supervise.StateIdle, false
+				current.Locator = &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: owner.Token, Incarnation: "1234:5678",
+					Tmux: &runtime.TmuxLocator{Window: "@101", Pane: "%101"}}
+			}
+			if tc.live != "" {
+				current.Generation++
+				if tc.live == "replaced" {
+					current.Session = "ses-replacement"
+				}
+			}
 			const deliveryID = "retained-build-delivery"
 			var deliveries string
 			if tc.delivery {
@@ -181,13 +204,13 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 				delivery := supervise.Delivery{ID: deliveryID, Task: "Build the fixture", Phase: phase.Implementing,
 					Generation: 1, Entry: 7, Role: claim.RoleImplementer, PlanTask: "build",
 					QueuedAt: queuedAt, DeliveredAt: queuedAt, ConfirmedAt: queuedAt}
-				if _, err := st.PutClaimAndDelivery(ctx, owner, delivery); err != nil {
+				if _, err := st.PutClaimAndDelivery(ctx, current, delivery); err != nil {
 					t.Fatal(err)
 				}
 				deliveries = fmt.Sprintf(`, "deliveries":[{"id":%q,"claim_token":%q,"role":"implementer",
 					"generation":1,"entry":7,"plan_task":"build"}]`, deliveryID, owner.Token)
 			}
-			machine, _, err := createPinnedForTest(t, r.sup, ctx, owner)
+			machine, _, err := createPinnedForTest(t, r.sup, ctx, current)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -280,11 +303,23 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 			case "earlier":
 				launchedAt = now.Add(-45 * time.Minute)
 			}
-			if _, err := st.Pool().Exec(ctx, `insert into processed_events (source, event_id, processed_at) values ($1, $2, $3)`,
-				terminalSource, launchEventID(owner.Token, owner.Generation), launchedAt); err != nil {
-				t.Fatal(err)
+			if tc.laterDelete {
+				deleted = api.ReleaseLeft
 			}
-			recordRelease(now.Add(-time.Hour), finishedAt, now.Add(-50*time.Minute), deleted)
+			if tc.live == "" {
+				if _, err := st.Pool().Exec(ctx, `insert into processed_events (source, event_id, processed_at) values ($1, $2, $3)`,
+					terminalSource, launchEventID(owner.Token, owner.Generation), launchedAt); err != nil {
+					t.Fatal(err)
+				}
+				if tc.release != "" {
+					recordDeletedImportSandbox(t, st, r, current, tc.release)
+				} else {
+					recordRelease(now.Add(-time.Hour), finishedAt, now.Add(-50*time.Minute), deleted)
+					if tc.laterDelete {
+						recordLaterSandboxDeletion(t, st, r.project, owner.Issue, now.Add(-40*time.Minute), now.Add(-35*time.Minute), now.Add(-30*time.Minute))
+					}
+				}
+			}
 			var imports atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 				path := "/api/v2/issues/" + owner.Issue + "/workflow/import"
@@ -307,6 +342,26 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 			w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: r.project,
 				log: quietLogger(), outbox: &outbox{supervisor: r.sup}}
 			w.overSupervisor.Store(r.sup)
+			if tc.live != "" {
+				for range 2 {
+					if err := w.prepareTaskWorkflow(ctx, owner.Issue); err != nil {
+						t.Fatalf("import the captured launch while its claim serves another process: %v", err)
+					}
+				}
+				old, found, err := st.LatestTaskLaunch(ctx, owner.Issue, "build", custodyTestAttempt)
+				if err != nil || !found || imports.Load() != 1 || old.Claim != owner.Token || old.Session != owner.Session ||
+					old.ProcessGeneration != owner.Generation || old.BindingID != binding || old.ProcessLocator != nil || old.EndedAt != nil {
+					t.Fatalf("keep the captured launch with no locator from the live replacement: %+v, found %t, imports %d, %v",
+						old, found, imports.Load(), err)
+				}
+				if got := machine.Claim(); got.Session != current.Session || got.Generation != current.Generation ||
+					got.State != current.State || got.ProjectReleaseStopped != current.ProjectReleaseStopped ||
+					(got.Locator == nil) != (current.Locator == nil) ||
+					got.Locator != nil && got.Locator.Incarnation != current.Locator.Incarnation {
+					t.Fatalf("the import changed the live replacement: %+v", got)
+				}
+				return
+			}
 			generation := owner.Generation
 			if !owner.ProjectReleased() {
 				generation = 0
@@ -353,10 +408,10 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 				if old, found, err := st.LatestTaskLaunch(ctx, owner.Issue, "build", custodyTestAttempt); err != nil || found {
 					t.Fatalf("unproved release wrote local native custody: %+v, found %t, %v", old, found, err)
 				}
-				if !owner.ProjectReleased() {
-					return
+				if err := machine.Handle(ctx, start); !errors.Is(err, supervise.ErrLaunchWaits) || starts() != 0 {
+					t.Fatalf("no bare or native start may pass the unproved exact launch: %v, starts %d", err, starts())
 				}
-				recordRelease(now.Add(-30*time.Minute), now.Add(-time.Minute), now, api.ReleaseDeletedClean)
+				return
 			}
 			for range 2 {
 				if err := w.prepareTaskWorkflow(ctx, owner.Issue); err != nil {
@@ -403,6 +458,87 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func recordDeletedImportSandbox(t *testing.T, st *store.Store, rig *issueRig, live supervise.Claim, variant string) {
+	t.Helper()
+	ctx := t.Context()
+	release, stop, err := st.StartProjectRelease(ctx, "LEGION", time.Now, time.Minute)
+	if err != nil || len(stop) != 1 || stop[0].Token != live.Token || stop[0].Session != live.Session {
+		t.Fatalf("start the release with the old live process in its stop set: %+v, %v", stop, err)
+	}
+	pods := &releasePods{}
+	releaser := &projectReleaser{project: rig.project, dispatchProject: "LEGION", mark: &projectRelease{},
+		store: releasingStore{st}, machines: rig.sup, pods: pods, stopTimeout: time.Second,
+		poll: time.Millisecond, reread: time.Millisecond, log: quietLogger()}
+	run := &releaseRun{id: release.ID, bound: release.BoundAt, stop: stop}
+	inventory, _ := releaser.inventory(run, []runtime.ProjectSandbox{{Name: "old-issue-sandbox", Issue: live.Issue,
+		Tree: live.Tree, Kind: runtime.ProjectSandboxIssue}})
+	releaser.stopAndDelete(ctx, run, inventory[0], releaseRead{read: true})
+	stops := rig.rt.CallsOf("Stop")
+	stored, found, err := st.ReadClaim(ctx, live.Token)
+	if err != nil || !found || !stored.ProjectReleased() || stored.Locator != nil || stored.Generation != live.Generation ||
+		stored.Session != live.Session || len(stops) != 1 || stops[0].Locator.Claim != live.Token ||
+		stops[0].Locator.Incarnation != live.Locator.Incarnation || !slices.Equal(pods.deleted, []string{live.Issue}) {
+		t.Fatalf("the release did not durably stop only the captured process and delete its sandbox: %+v, stops %+v, deleted %v, found %t, %v",
+			stored, stops, pods.deleted, found, err)
+	}
+	recorded, found, err := st.ReadProjectRelease(ctx, rig.project)
+	if err != nil || !found || recorded.ID != release.ID || !recorded.FinishedAt.IsZero() {
+		t.Fatalf("read the incremental release before finish: %+v, found %t, %v", recorded, found, err)
+	}
+	view, err := api.ProjectReleaseResponseOf(recorded)
+	if err != nil || len(view.Result.Sandboxes) != 1 || !view.Result.Sandboxes[0].Deleted() || len(view.Result.Claims) != 1 ||
+		view.Result.Claims[0].Ended != "" || view.Result.Claims[0].BootStarts {
+		t.Fatalf("the incremental release must record the deletion before the claim forecast: %+v, %v", view, err)
+	}
+	if variant != "interrupted" {
+		if variant == "superseded" {
+			releaser.writeClaims(ctx, run, nil)
+		}
+		if err := st.FinishProjectRelease(ctx, release.ID, run.snapshot(), time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if ended, err := st.EndProjectReleasesAtBoot(ctx, rig.project, time.Now()); err != nil || ended != 1 {
+		t.Fatalf("end the release at boot: ended %d, %v", ended, err)
+	}
+	if variant == "superseded" {
+		later, stop, err := st.StartProjectRelease(ctx, "LEGION", time.Now, time.Minute)
+		if err != nil || later.ID <= release.ID || len(stop) != 0 {
+			t.Fatalf("a later release cannot list the already queued architect: %+v, stop %+v, %v", later, stop, err)
+		}
+		laterRun := &releaseRun{id: later.ID, bound: later.BoundAt, stop: stop}
+		releaser.inventory(laterRun, nil)
+		if err := st.FinishProjectRelease(ctx, later.ID, laterRun.snapshot(), time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		if ended, err := st.EndProjectReleasesAtBoot(ctx, rig.project, time.Now()); err != nil || ended != 1 {
+			t.Fatalf("end the unrelated release at boot: ended %d, %v", ended, err)
+		}
+	}
+}
+
+// recordLaterSandboxDeletion records an operator's second release after the first one left the issue's
+// Sandbox: the queued architect is in no later stop set, so the later result lists only the deleted Sandbox.
+func recordLaterSandboxDeletion(t *testing.T, st *store.Store, project, issue string, started, finished, ended time.Time) {
+	t.Helper()
+	ctx := t.Context()
+	release, stop, err := st.StartProjectRelease(ctx, "LEGION", func() time.Time { return started }, time.Minute)
+	if err != nil || len(stop) != 0 {
+		t.Fatalf("a later release cannot list the already queued architect: %+v, %v", stop, err)
+	}
+	result, err := json.Marshal(api.ProjectReleaseResult{Sandboxes: []api.ReleasedSandbox{{Name: "old-issue-sandbox",
+		Kind: runtime.ProjectSandboxIssue, Issue: issue, Outcome: api.ReleaseDeletedClean}}, Claims: []api.ReleasedClaim{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.FinishProjectRelease(ctx, release.ID, result, finished); err != nil {
+		t.Fatal(err)
+	}
+	if count, err := st.EndProjectReleasesAtBoot(ctx, project, ended); err != nil || count != 1 {
+		t.Fatalf("end the later release at boot: ended %d, %v", count, err)
 	}
 }
 
