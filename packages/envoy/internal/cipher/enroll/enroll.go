@@ -1194,9 +1194,6 @@ func (s *Service) Renew(ctx context.Context, id, podToken string) (Renewal, erro
 	}
 	hold, cancel := context.WithTimeout(ctx, renewHoldTimeout)
 	defer cancel()
-	if _, err := tx.Exec(hold, `select set_config('transaction_timeout', '0', true), set_config('transaction_timeout', $1, true)`, fmt.Sprintf("%dms", renewRowLifetime.Milliseconds())); err != nil {
-		return Renewal{}, err
-	}
 	if kind == "pod" && recipient == nil {
 		if _, err := s.legacyOwnerDeadline(issuer, cred.Service, subject, existed); err != nil {
 			return Renewal{}, err
