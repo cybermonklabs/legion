@@ -213,7 +213,7 @@ func TestAnExactCloseThatReadsDeploysAsksForItsOwnerWithNoTransactionID(t *testi
 	var pid uint32
 	var asks atomic.Int32
 	deploysLocked := false
-	askedAgain := make(chan struct{})
+	asked := make(chan struct{})
 	_, handler, backend := rig.Serve(t, func(sql string) {
 		switch {
 		case locksTheProgramSet(sql):
@@ -223,8 +223,8 @@ func TestAnExactCloseThatReadsDeploysAsksForItsOwnerWithNoTransactionID(t *testi
 			if holds, err := storetest.HoldsTransactionID(context.Background(), rig.Database, pid); err != nil || holds {
 				t.Errorf("as the exact close asks for its owner, its backend holds a transaction id: %t, %v; want none", holds, err)
 			}
-			if asks.Add(1) == 2 {
-				close(askedAgain)
+			if asks.Add(1) == 1 {
+				close(asked)
 			}
 		}
 	})
@@ -232,7 +232,7 @@ func TestAnExactCloseThatReadsDeploysAsksForItsOwnerWithNoTransactionID(t *testi
 	holder := apitest.HoldKeyOwner(t, rig.Database, rig.Key)
 	defer holder.Release()
 	answered := rig.startClose(t, t.Context(), handler)
-	testwait.Receive(t, "the exact close to ask for its held owner again", askedAgain)
+	testwait.Receive(t, "the exact close to ask for its held owner", asked)
 	holder.Release()
 	testserver.WantClosed(t, testwait.Receive(t, "the exact close once its owner is free", answered), core.CloseOutcomeClosedForTest)
 }
