@@ -77,6 +77,25 @@ const CurrentScopedCIRead = `(h.ci_read_whole_sha is null
 const PendingScopedCIRead = `(` + CurrentScopedCIRead + `
 	and h.ci_read_whole_scoped->>'done' is distinct from 'true')`
 
+const matchedCIForkRepair = `(h.ci_fork_repair->>'sha' = h.head_sha
+	and h.ci_fork_repair->>'pull_id' = h.pull_request_id::text)`
+
+const storedCIForkRepair = `
+	update pull_request_heads h
+	set ci_fork_repair = jsonb_build_object(
+		'repo', lower($3), 'sha', $4::text, 'pull_id', $5::bigint,
+		'only_fork', $6::boolean or coalesce(h.ci_fork_repair->>'pull_id' = $5::bigint::text
+			and h.ci_fork_repair->>'only_fork' = 'true', false))
+	where h.repo = $1 and h.number = $2 and h.head_sha = $4 and h.pull_request_id = $5
+		and lower(h.head_repo) = lower($3)`
+
+const automaticCIRepairScope = `(
+	(lower(asked.record_repo) = lower(coalesce(h.read_via, h.repo))
+		and (h.read_via is not null or (` + matchedCIForkRepair + `
+			and h.ci_fork_repair->>'only_fork' = 'true') is not true))
+	or (` + matchedCIForkRepair + ` and h.ci_fork_repair->>'repo' = lower(asked.record_repo))
+)`
+
 func RequestScopedCIWholeReads(ctx context.Context, q dbWriter, reads []ScopedCIWholeRead) error {
 	if len(reads) == 0 {
 		return nil
@@ -87,17 +106,29 @@ func RequestScopedCIWholeReads(ctx context.Context, q dbWriter, reads []ScopedCI
 		repos[i], records[i], shas[i], numbers[i], webhooks[i] = read.Repo, read.RecordRepo, read.SHA, int64(read.Number), read.WebhookAt
 	}
 	if _, err := q.Exec(ctx, `
-		with v as (
-			select h.repo, h.number, asked.sha, asked.record_repo, asked.webhook_at
+		with requests as materialized (
+			select lower(repo) as repo, number, sha, lower(record_repo) as record_repo, webhook_at
 			from unnest($1::text[], $2::bigint[], $3::text[], $4::text[], $5::bigint[]) as asked(repo, number, sha, record_repo, webhook_at)
-			join pull_request_heads h on lower(h.repo) = lower(asked.repo) and h.number = asked.number
-			where h.state = 'open' and h.head_sha = asked.sha
-			  and h.ci_read_whole_sha is distinct from h.head_sha
-			  and lower(asked.record_repo) in (lower(h.repo), lower(pull_request_head_repository(h.repo, h.head_repo, h.read_via)))
-			  and (not coalesce(`+CurrentScopedCIRead+`, false) or (
-			      h.ci_read_whole_scoped->>'done' = 'true'
-			      and asked.webhook_at > (h.ci_read_whole_scoped->>'webhook_at')::bigint))
+		), locked as materialized (
+			select h.* from (select distinct repo, number from requests) keys
+			join pull_request_heads h on lower(h.repo) = keys.repo and h.number = keys.number
+			where h.state = 'open' and h.ci_read_whole_sha is distinct from h.head_sha
 			order by h.repo, h.number for no key update of h
+		), v as (
+			select h.repo, h.number, picked.sha, picked.record_repo, picked.webhook_at
+			from locked h
+			cross join lateral (
+				select asked.sha, asked.record_repo, asked.webhook_at
+				from requests asked
+				where asked.repo = lower(h.repo) and asked.number = h.number and asked.sha = h.head_sha
+				  and asked.record_repo in (lower(h.repo), lower(pull_request_head_repository(h.repo, h.head_repo, h.read_via)))
+				  and `+automaticCIRepairScope+`
+				  and (not coalesce(`+CurrentScopedCIRead+`, false) or (
+				      h.ci_read_whole_scoped->>'done' = 'true'
+				      and asked.webhook_at > (h.ci_read_whole_scoped->>'webhook_at')::bigint))
+				order by asked.record_repo <> lower(h.repo), asked.webhook_at desc, asked.record_repo
+				limit 1
+			) picked
 		)
 		update pull_request_heads h set ci_read_whole_sha = null, ci_read_whole_asks = h.ci_read_whole_asks + 1,
 		    ci_read_whole_scoped = jsonb_build_object(

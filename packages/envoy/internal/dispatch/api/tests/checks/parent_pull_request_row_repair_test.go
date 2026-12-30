@@ -137,11 +137,20 @@ func newScopedWholeReadRig(t *testing.T, verification string) (*parentMatrixRig,
 	return r, standIn, reconciler
 }
 
+func seedSameHeadForkRepair(t *testing.T, r *parentMatrixRig) {
+	t.Helper()
+	r.Exec(t, `update pull_request_heads
+		set pull_request_id = 4242,
+			ci_fork_repair = jsonb_build_object('repo', lower($2), 'sha', head_sha, 'pull_id', 4242, 'only_fork', false)
+		where repo = $1 and number = 70`, matrixParent, matrixFork)
+}
+
 func TestTheSettlersForkScopedWholeReadRepairsOnlyTheFork(t *testing.T) {
 	t.Parallel()
 	const number, sha = 70, apitest.EachHeadH1
 	check := apitest.CiCheckOrdinary + ` ci_check="` + apitest.CheckStatesJob + `" ci_repo="` + matrixFork + `"`
 	r, standIn, reconciler := newScopedWholeReadRig(t, apitest.CheckStatesBlock("unit", check, "CI runs the fork's unit job."))
+	seedSameHeadForkRepair(t, r)
 	rig := r.CheckStatesRig
 	parentOwner, parentName, _ := strings.Cut(matrixParent, "/")
 	forkOwner, forkName, _ := strings.Cut(matrixFork, "/")
@@ -219,6 +228,7 @@ func TestTwoCIScopesAskOneAutomaticWholeReadPerSettlement(t *testing.T) {
 	verification := apitest.CheckStatesBlock("fork-unit", check+` ci_repo="`+matrixFork+`"`, "CI runs the fork's unit job.") + "\n" +
 		apitest.CheckStatesBlock("parent-unit", check+` ci_repo="`+matrixParent+`"`, "CI runs the parent's unit job.")
 	r, standIn, reconciler := newScopedWholeReadRig(t, verification)
+	seedSameHeadForkRepair(t, r)
 	standIn.concluded(sha, 904, "success")
 	r.settle(t)
 	from := len(standIn.requests)

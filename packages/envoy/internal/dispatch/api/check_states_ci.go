@@ -55,7 +55,7 @@ type prExpiry struct {
 type ciWholeReads struct {
 	ask, keep []checkStatePRRow
 	clear     []checkStateAnsweredRead
-	scoped    map[checkStatePRRow]delivery.ScopedCIWholeRead
+	scoped    map[checkStatePRRow][]delivery.ScopedCIWholeRead
 }
 
 type checkStateAnsweredRead struct {
@@ -307,15 +307,17 @@ func checkStatesListenerCIAt(ctx context.Context, records delivery.CIRecords, he
 	return answers, expiry, whole, overflowed
 }
 
-// with combines each pull's repair candidates, preferring its own repository when both need a read.
+// with combines each pull's repair candidates for the stored scope check.
 func (w ciWholeReads) with(other ciWholeReads) ciWholeReads {
 	for _, row := range other.ask {
 		if !slices.Contains(w.ask, row) {
 			w.ask = append(w.ask, row)
 		}
 	}
-	for row, request := range other.scoped {
-		w.addScoped(row, request)
+	for row, requests := range other.scoped {
+		for _, request := range requests {
+			w.addScoped(row, request)
+		}
 	}
 	for _, row := range other.clear {
 		if !slices.Contains(w.clear, row) {
@@ -332,16 +334,15 @@ func (w ciWholeReads) with(other ciWholeReads) ciWholeReads {
 
 func (w *ciWholeReads) addScoped(row checkStatePRRow, request delivery.ScopedCIWholeRead) {
 	if w.scoped == nil {
-		w.scoped = make(map[checkStatePRRow]delivery.ScopedCIWholeRead)
+		w.scoped = make(map[checkStatePRRow][]delivery.ScopedCIWholeRead)
 	}
-	if held, ok := w.scoped[row]; ok {
-		watermark := max(held.WebhookAt, request.WebhookAt)
-		if !strings.EqualFold(request.RecordRepo, row.repo) {
-			request = held
+	for i, held := range w.scoped[row] {
+		if strings.EqualFold(held.RecordRepo, request.RecordRepo) {
+			w.scoped[row][i].WebhookAt = max(held.WebhookAt, request.WebhookAt)
+			return
 		}
-		request.WebhookAt = watermark
 	}
-	w.scoped[row] = request
+	w.scoped[row] = append(w.scoped[row], request)
 }
 
 // with is e and other together: of a pull request both hold, the earlier of their earliest expiries

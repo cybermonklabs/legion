@@ -419,9 +419,11 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate, f
 	}
 	var urlRepo *string
 	var sourceVersion, sourceSHA, sourceRef, sourceBase string
-	err = tx.QueryRow(ctx, `select pull_request_heads_moves_to(repo, number, url, read_via), xmin::text, head_sha, head_ref, base_ref
+	var sourceWholeRead bool
+	err = tx.QueryRow(ctx, `select pull_request_heads_moves_to(repo, number, url, read_via), xmin::text, head_sha, head_ref, base_ref,
+			ci_read_whole_sha is not distinct from head_sha
 		from pull_request_heads where repo = $1 and number = $2`,
-		row.repo, row.number).Scan(&urlRepo, &sourceVersion, &sourceSHA, &sourceRef, &sourceBase)
+		row.repo, row.number).Scan(&urlRepo, &sourceVersion, &sourceSHA, &sourceRef, &sourceBase, &sourceWholeRead)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return false, failed(err)
 	}
@@ -533,6 +535,20 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate, f
 			where repo = $1 and number = $2
 		`, survivor, row.number, readVia, out.writeName, out.writeID, leftUnread, preservedIssue, droppedHead.source); err != nil {
 			return false, failed(err)
+		}
+		if sameHead && !keepStored && out.answer == identitySame && strings.EqualFold(out.writeName, row.repo) &&
+			locked.pullID > 0 && locked.pullID == droppedHead.pullID {
+			if _, err := tx.Exec(ctx, storedCIForkRepair, survivor, row.number, row.repo, survivorSHA, locked.pullID, false); err != nil {
+				return false, failed(err)
+			}
+			if sourceWholeRead {
+				if err := RequestScopedCIWholeReads(ctx, tx, []ScopedCIWholeRead{{
+					CIWholeRead: CIWholeRead{Repo: survivor, Number: row.number, SHA: survivorSHA},
+					RecordRepo:  row.repo,
+				}}); err != nil {
+					return false, failed(err)
+				}
+			}
 		}
 		if _, err := tx.Exec(ctx, `select check_states_owe_pull_request($1, $2)`, survivor, row.number); err != nil {
 			return false, failed(err)

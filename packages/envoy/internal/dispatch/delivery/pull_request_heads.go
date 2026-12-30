@@ -72,6 +72,7 @@ type PullRequestHead struct {
 	windowClaimRead          bool
 	windowClaimInRepo        bool
 	windowAttributionPending bool
+	ciForkRepair             string
 	commitKeys               *headCommitKeys
 	readInputs               *string
 	keep                     *keptRead
@@ -622,6 +623,20 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 	}
 	written := headWritten{repo: head.Repo, applied: applied, overtaken: overtaken}
 	if applied {
+		if head.ciForkRepair != "" && head.PullRequestID > 0 && !overtaken {
+			onlyFork := !stored || differentPullRequestIDs(locked.pullID, head.PullRequestID)
+			if _, err := tx.Exec(ctx, storedCIForkRepair, head.Repo, head.Number, head.ciForkRepair, head.HeadSHA, head.PullRequestID, onlyFork); err != nil {
+				return headWritten{}, markHeadNotStored(err)
+			}
+		} else if head.FromEvent && head.PullRequestID > 0 {
+			if _, err := tx.Exec(ctx, `
+				update pull_request_heads set ci_fork_repair = ci_fork_repair || '{"only_fork":false}'
+				where repo = $1 and number = $2 and ci_fork_repair->>'pull_id' = $3::bigint::text
+					and ci_fork_repair->>'only_fork' = 'true'
+			`, head.Repo, head.Number, head.PullRequestID); err != nil {
+				return headWritten{}, markHeadNotStored(err)
+			}
+		}
 		if head.windowClaimRead {
 			if _, err := tx.Exec(ctx, storeWindowClaim, head.Repo, head.Number, head.windowClaimKey,
 				head.windowClaimInRepo, head.HeadSHA, head.EventAt, mergewindow.MergeWindowChannel); err != nil {
@@ -3449,13 +3464,6 @@ func (a *Attributor) readPullRequestHead(
 		}
 	}
 	token, err := client.RepositoryToken(ctx, tokenOwner, tokenRepo)
-	if errors.Is(err, githubapp.ErrInstallationSuspended) && stored.readVia == "" && stored.name != "" && !strings.EqualFold(stored.name, repoFull) {
-		// A parent's pull request keyed under the parent whose installation is suspended is read as
-		// an uninstalled parent's is: with the installation token of its head repository, the fork.
-		if headOwner, headRepo, splitErr := refs.SplitGitHubRepo(stored.name); splitErr == nil {
-			token, err = client.RepositoryToken(ctx, headOwner, headRepo)
-		}
-	}
 	if err != nil {
 		if RepositoryUnreadable(err) {
 			refused.refusal = err
@@ -3760,6 +3768,9 @@ func (a *Attributor) ReadCommitPulls(
 			checkedAt = &now
 		}
 		head := read.identified(headRow(key, readVia, payload, attributed, checkedAt))
+		if keyToken != "" && payload.Head.SHA == sha && strings.EqualFold(head.HeadRepo, repoFull) {
+			head.ciForkRepair = repoFull
+		}
 		head.HeldRepositoryID = read.facts.ids.storedHeldID()
 		head.unreadMarks = marks
 		if attributed.complete {

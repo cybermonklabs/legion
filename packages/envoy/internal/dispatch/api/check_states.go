@@ -1048,8 +1048,8 @@ func (c *checkStatesSettler) askWholeReads(ctx context.Context, wholeReads []che
 	for _, subject := range wholeReads {
 		for _, row := range subject.reads.ask {
 			read := delivery.CIWholeRead{Repo: row.repo, Number: row.number, SHA: subject.head}
-			if request, held := subject.reads.scoped[row]; held {
-				scoped = append(scoped, request)
+			if requests := subject.reads.scoped[row]; len(requests) != 0 {
+				scoped = append(scoped, requests...)
 			} else {
 				asks = append(asks, read)
 			}
