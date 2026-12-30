@@ -354,7 +354,7 @@ each issue's pod (every role of it alike) and the image probe's.
   An entry of `pod.env` or `role_config_files` that the configuration added after the pod was made does not reach the pod, even where the pod holds a file at its path.
   A recorded entry that the operator drops from the configuration keeps reaching it.
   A recorded entry under a mount whose files the template does not show is told even after its key left the ConfigMap or Secret, and Oh My Pi then refuses to start, as it did before the record existed.
-  To take a broken overlay out of a kept issue pod before it is next made, have the project's controller replace the pod with `replace_pod`, which replaces it only over a clean read of its workspace ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
+  To take a broken overlay out of a kept issue pod before it is next made, have the project's controller replace the pod with `replace_pod`, which asks the pod's roles to push first and does not read its workspace ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
   The controller's own pod, which no round covers, keeps the entries until a launch replaces it, which its next launch that installs nothing does once the operator's volumes or mounts change ("Turning it on" below).
 
 - **Which files a kept pod holds.**

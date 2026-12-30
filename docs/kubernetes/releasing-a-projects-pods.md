@@ -164,6 +164,21 @@ It asks, stops and saves nothing, and exits 0 when the daemon answers with a dry
 When `--wait` ends before the daemon answers, it exits 1 and says that a dry run records and starts nothing.
 A daemon process that already ran a release answers `--dry-run` with that release instead: the command says so, and prints that release and exits on it as on a release.
 
+**What the launcher's read counts.**
+Where the pod's launcher makes the read (steps 2 and 4), it counts every commit under a working copy, a local bookmark, a local tag or a side head the clone made that no branch or tag on origin reaches, and a change in the working copy (`workspace.ReadWork`, `internal/workspace/work.go`).
+A side head the clone made is a visible head that no working copy and no bookmark reaches and that origin's branches and tags did not reach at the jj operation that made it, such as a role's change left behind when the role ran `jj new <base>` over it; jj's evolution log names that operation (`ownSideHeads`).
+A commit with no change and no description counts for nothing, and so does a commit that an origin branch or a tag known to be on origin reaches.
+So the heads of branches the remote deleted after their merge, which Legion's clones keep visible (`git.abandon-unreachable-commits = false`), read as nothing unpushed.
+An otherwise-unreferenced commit that an origin fetch left visible after origin rewrote or deleted its branch does not count: origin's branch reached it when the fetch brought it in.
+Where jj lists work, Git reads each commit's actual parents and leaves out work reached by origin branches, origin tag targets recorded by jj or merged heads (`lessGitReaches`).
+If the jj query for origin tag targets fails, the read fails.
+On a clone with a `.git/shallow` whose Git lacks part of the history `origin`'s refs reach, a read that still lists work fails, naming `git fetch --unshallow origin` (`historyWhole`).
+Issue pods do not fetch origin tags by default, so a tag a role fetches into the clone with Git, or pushes directly to origin, is absent from the clone's view of origin.
+So where a read lists work, the daemon reads `origin`'s branches and tags of the pod's repository as they stand (`workspace.NewOriginTips`), and reads the workspace again leaving out, with its ancestors, each listed commit one of them names (`leaveOutOriginHeld`, `internal/runtime/sandbox/origin_held.go`).
+It does so again for each commit the next read lists that `origin` names, while the read has room for more heads: the merged heads and the origin tips share the request's limit of 100 heads.
+It weighs only the commits each read lists, the first 20.
+A read of `origin` that fails, or a read again that fails, leaves the read as the last read that succeeded made it.
+
 The release lives in the process that started it, and only a boot of the daemon on the same database ends it: the boot stamps it ended (`endedBy` is `boot`), and a later `GET` says so.
 A restart while the release still runs ends it the same way.
 The restarted daemon waits up to about 90 seconds for the stopping daemon's hold on the project, before it reads or writes the database ([One daemon of a project on a database](one-daemon-of-a-project-on-a-database.md#one-daemon-of-a-project-on-a-database)).
