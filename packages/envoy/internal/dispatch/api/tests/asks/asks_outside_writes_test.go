@@ -121,6 +121,7 @@ func TestEachWriteTakesAnAskAsItsRowHoldsItWhereItsNodeDisagrees(t *testing.T) {
 		answer  string
 		state   string
 		removed string
+		shows   string
 	}{
 		{
 			name: "an answer", ask: question, node: put(bob, west), answer: "answer East., answered_by alice, decided_by alice, selected []", status: http.StatusOK, events: []string{"ask.answered of the ask"},
@@ -184,9 +185,10 @@ func TestEachWriteTakesAnAskAsItsRowHoldsItWhereItsNodeDisagrees(t *testing.T) {
 		},
 		{
 			// The ask's node holds an answer that its row does not. The settlement shows the node, so
-			// it repairs the block in a second version.
+			// it repairs the block in a second version to show that answer.
 			name: "an edit that rewords the question's block", spec: withBlock, ask: block, status: http.StatusOK,
 			events: []string{"artifact.version", "artifact.version", "ask.edited of the ask", "block.repaired"},
+			shows:  `state="answered"`,
 			write:  send(alice, http.MethodPost, "/api/v2/artifacts/{spec}/edits", map[string]any{"ops": []map[string]string{{"op": "replace", "find": "Which way?", "with": "Which way now?"}}}),
 		},
 		{
@@ -320,6 +322,11 @@ func TestEachWriteTakesAnAskAsItsRowHoldsItWhereItsNodeDisagrees(t *testing.T) {
 			}
 			if removed := facts(t, odd, "removed_by"); removed != row.removed {
 				t.Errorf("the graph states %q of who removed the block, want %q", removed, row.removed)
+			}
+			if row.shows != "" {
+				if shown := apitest.AskDirective(t, apitest.LiveTree(t, rig.documents, issue.Spec), "way"); !strings.Contains(shown, row.shows) {
+					t.Errorf("the document shows %s, want %s in it", shown, row.shows)
+				}
 			}
 		})
 	}
