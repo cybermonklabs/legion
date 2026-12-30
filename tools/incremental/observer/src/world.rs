@@ -3050,13 +3050,13 @@ impl World {
 
     /// Each look of a unit at a place that somebody beside it changed: the path, the kind and the unit that did it. An empty name
     /// is what belongs to no unit.
-    fn looks_beside(&self, state: &State, target: usize) -> Vec<(Vec<u8>, u8, String)> {
+    fn looks_beside(&self, state: &State, target: usize, more: &[usize]) -> Vec<(Vec<u8>, u8, String)> {
         let (spans, all) = (&state.spans, &state.owned.races);
         let beside = |at: Option<usize>| move |change: &races::Change| spans.who_changed(change, target, at);
         let over = |change: &races::Change| spans.over(change);
         let hits = |look: &Looked, at: usize| all.hits(look, &races::Who { beside: &beside(Some(at)), over: &over });
         let mut found = Vec::new();
-        for with in spans.looks_of(target) {
+        for with in spans.looks_of(target).chain(more.iter().map(|one| &spans.targets[*one])) {
             for ((place, kind), used_at) in &with.own_places {
                 let look = Looked { place, kind: *kind, number: None };
                 found.extend(hits(&look, *used_at).into_iter().map(|(_, unit)| (place.name.clone(), *kind, unit)));
@@ -3076,14 +3076,17 @@ impl World {
 
     /// The paths of [`World::looks_beside`]: what a unit saw there is not what it would have seen alone.
     fn changed_beside(&self, state: &State, target: usize) -> BTreeSet<Vec<u8>> {
-        self.looks_beside(state, target).into_iter().map(|(path, ..)| path).collect()
+        // What its program used before the unit began goes out with it.
+        let more = state.spans.shared_with(target).0;
+        let more: Vec<usize> = more.into_iter().filter(|one| *one != SHARED).collect();
+        self.looks_beside(state, target, &more).into_iter().map(|(path, ..)| path).collect()
     }
 
     /// Notes with whom a unit raced: each unit that ran beside it and changed what it looked at, with the first such place. What
     /// changed there and belongs to no unit is a gap, since nothing can keep the two apart the next time.
     fn raced(&self, state: &State, target: usize, parts: &[&[u8]], seen: &mut Seen) {
         let mut found: BTreeMap<String, String> = BTreeMap::new();
-        for (path, kind, unit) in self.looks_beside(state, target) {
+        for (path, kind, unit) in self.looks_beside(state, target, &[]) {
             let named = self.named(&path);
             if !self.accepts_by_name(question(kind), &named) && !parts.iter().any(|part| below(&path, part)) {
                 found.entry(unit).or_insert(named);
