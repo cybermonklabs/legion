@@ -1,7 +1,7 @@
 import { expect, mock, test } from "bun:test";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { CopyWordsButton } from "./CopyWordsButton";
-import { installClipboard } from "./clipboard-fixture";
+import { installClipboard, installExecCommand } from "./clipboard-fixture";
 import { PaletteScope } from "./PaletteScope";
 import { TooltipsOff } from "./TooltipsOff";
 
@@ -45,8 +45,7 @@ test("a copy that fails leaves the text of a button with words on the page to se
   const restore = installClipboard(async () => {
     throw new Error("Clipboard permission denied");
   });
-  const original = Object.getOwnPropertyDescriptor(document, "execCommand");
-  Object.defineProperty(document, "execCommand", { configurable: true, value: () => false });
+  const restoreCommand = installExecCommand(() => false);
   try {
     render(
       <CopyWordsButton
@@ -59,8 +58,7 @@ test("a copy that fails leaves the text of a button with words on the page to se
     expect((await screen.findByText("Copy failed")).getAttribute("role")).toBe("status");
     expect(screen.getByText("planner-0001").tagName).toBe("CODE");
   } finally {
-    if (original === undefined) Reflect.deleteProperty(document, "execCommand");
-    else Object.defineProperty(document, "execCommand", original);
+    restoreCommand();
     restore();
   }
 });
@@ -72,9 +70,8 @@ test("a copy the browser refuses after a newer copy does not copy over it", asyn
     written.push(text);
     return written.length === 1 ? held.promise : Promise.resolve();
   });
-  const original = Object.getOwnPropertyDescriptor(document, "execCommand");
   const execCopy = mock(() => true);
-  Object.defineProperty(document, "execCommand", { configurable: true, value: execCopy });
+  const restoreCommand = installExecCommand(execCopy);
   try {
     render(
       <>
@@ -91,8 +88,7 @@ test("a copy the browser refuses after a newer copy does not copy over it", asyn
     expect(execCopy).not.toHaveBeenCalled();
     expect(written).toEqual(["planner-0001", "Planner"]);
   } finally {
-    if (original === undefined) Reflect.deleteProperty(document, "execCommand");
-    else Object.defineProperty(document, "execCommand", original);
+    restoreCommand();
     restore();
   }
 });
@@ -101,8 +97,7 @@ test("a copy the hidden text box takes puts the focus on the button that was pre
   const restore = installClipboard(async () => {
     throw new Error("Clipboard permission denied");
   });
-  const original = Object.getOwnPropertyDescriptor(document, "execCommand");
-  Object.defineProperty(document, "execCommand", { configurable: true, value: copyFromBox });
+  const restoreCommand = installExecCommand(copyFromBox);
   try {
     render(
       <CopyWordsButton
@@ -116,8 +111,7 @@ test("a copy the hidden text box takes puts the focus on the button that was pre
     expect(await screen.findByText("Copied")).toBeDefined();
     expect(document.activeElement === button).toBe(true);
   } finally {
-    if (original === undefined) Reflect.deleteProperty(document, "execCommand");
-    else Object.defineProperty(document, "execCommand", original);
+    restoreCommand();
     restore();
   }
 });
@@ -126,8 +120,7 @@ test("a copy the hidden text box takes gives the focus back to a field that held
   const restore = installClipboard(async () => {
     throw new Error("Clipboard permission denied");
   });
-  const original = Object.getOwnPropertyDescriptor(document, "execCommand");
-  Object.defineProperty(document, "execCommand", { configurable: true, value: copyFromBox });
+  const restoreCommand = installExecCommand(copyFromBox);
   try {
     render(
       <>
@@ -141,8 +134,7 @@ test("a copy the hidden text box takes gives the focus back to a field that held
     expect(await screen.findByText("Copied")).toBeDefined();
     expect(document.activeElement === comment).toBe(true);
   } finally {
-    if (original === undefined) Reflect.deleteProperty(document, "execCommand");
-    else Object.defineProperty(document, "execCommand", original);
+    restoreCommand();
     restore();
   }
 });
@@ -151,8 +143,7 @@ test("a copy the hidden text box takes puts the focus on the button where an ele
   const restore = installClipboard(async () => {
     throw new Error("Clipboard permission denied");
   });
-  const original = Object.getOwnPropertyDescriptor(document, "execCommand");
-  Object.defineProperty(document, "execCommand", { configurable: true, value: copyFromBox });
+  const restoreCommand = installExecCommand(copyFromBox);
   try {
     render(
       <section aria-label="Details" tabIndex={-1}>
@@ -165,8 +156,7 @@ test("a copy the hidden text box takes puts the focus on the button where an ele
     expect(await screen.findByText("Copied")).toBeDefined();
     expect(document.activeElement === button).toBe(true);
   } finally {
-    if (original === undefined) Reflect.deleteProperty(document, "execCommand");
-    else Object.defineProperty(document, "execCommand", original);
+    restoreCommand();
     restore();
   }
 });
@@ -174,8 +164,7 @@ test("a copy the hidden text box takes puts the focus on the button where an ele
 test("the text to select after a failure is the text of the press, not the text now", async () => {
   const held = Promise.withResolvers<void>();
   const restore = installClipboard(() => held.promise);
-  const original = Object.getOwnPropertyDescriptor(document, "execCommand");
-  Object.defineProperty(document, "execCommand", { configurable: true, value: () => false });
+  const restoreCommand = installExecCommand(() => false);
   try {
     const { rerender } = render(
       <CopyWordsButton label="Copy session title" text="Planner" words="title" />
@@ -189,8 +178,7 @@ test("the text to select after a failure is the text of the press, not the text 
     expect(screen.getByText("Planner").tagName).toBe("CODE");
     expect(screen.queryByText("Planner, second day")).toBeNull();
   } finally {
-    if (original === undefined) Reflect.deleteProperty(document, "execCommand");
-    else Object.defineProperty(document, "execCommand", original);
+    restoreCommand();
     restore();
   }
 });

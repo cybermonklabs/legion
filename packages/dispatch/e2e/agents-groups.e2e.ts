@@ -24,7 +24,7 @@ import {
   patchIssue,
   replyToMessageDelivery,
 } from "./api";
-import { designFindings, NOTHING_READ } from "./design-audits";
+import { coveredPresses } from "./design-audits";
 import { expectFootClear } from "./foot-probe";
 import { pendingWrites } from "./keyed-writes";
 import { expectRailAgents } from "./rail";
@@ -490,10 +490,57 @@ test("on a phone the copy buttons of an agent row stand beside a short name, and
         expect.soft(button.top, `"${copy}" is on a line under the name`).toBeLessThan(name.bottom);
         expect.soft(button.height, `"${copy}" is lower than a finger`).toBeGreaterThanOrEqual(44);
       }
-      const covered = (await designFindings(page, `[data-agent-row="${id}"]`, "presses")).filter(
-        (finding) => finding.startsWith(NOTHING_READ) || finding.endsWith("'s press square")
-      );
-      expect.soft(covered, `the row of ${title}`).toEqual([]);
+      expect
+        .soft(await coveredPresses(page, `[data-agent-row="${id}"]`), `the row of ${title}`)
+        .toEqual([]);
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): one session seeded and three page loads on a phone.
+test("on a phone a refused copy leaves both copy buttons of an agent row whole and apart @phone @phone-only", async ({
+  browser,
+}) => {
+  const title = "Legion implementer of the nightly release pipeline and its notes";
+  expect(title).toHaveLength(64);
+  await setLiveSessions([session(TALKER, title)]);
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.addInitScript(() => {
+      navigator.clipboard.writeText = () => Promise.reject(new Error("refused"));
+      document.execCommand = () => false;
+    });
+    const row = agentRow(page, TALKER);
+    const id = row.getByRole("button", { exact: true, name: `Copy session ID ${TALKER}` });
+    const name = row.getByRole("button", { exact: true, name: `Copy session title ${title}` });
+    const places = async () => {
+      const [card, ...faces] = await Promise.all([row, id, name].map((part) => part.boundingBox()));
+      if (!card || !faces[0] || !faces[1]) throw new Error("the row draws no copy buttons");
+      return { card, id: faces[0], name: faces[1] };
+    };
+    for (const refused of [["title"], ["ID"], ["ID", "title"]]) {
+      await page.goto("/agents");
+      await expect(id).toBeVisible();
+      const before = await places();
+      if (refused.includes("ID")) await id.tap();
+      if (refused.includes("title")) await name.tap();
+      await expect(row.getByText("Copy failed", { exact: true })).toHaveCount(refused.length);
+      const after = await places();
+      const said = `with ${refused.join(" and ")} refused`;
+      expect.soft(after.id.width, `${said}, the ID button is narrower`).toBe(before.id.width);
+      expect
+        .soft(after.name.width, `${said}, the title button is narrower`)
+        .toBe(before.name.width);
+      const apart =
+        after.id.x + after.id.width <= after.name.x || after.id.y + after.id.height <= after.name.y;
+      expect.soft(apart, `${said}, the ID button lies under the title button`).toBe(true);
+      expect
+        .soft(after.name.x + after.name.width, `${said}, the title button leaves the row`)
+        .toBeLessThanOrEqual(after.card.x + after.card.width);
+      expect.soft(await coveredPresses(page, `[data-agent-row="${TALKER}"]`), said).toEqual([]);
     }
   } finally {
     await context.close();

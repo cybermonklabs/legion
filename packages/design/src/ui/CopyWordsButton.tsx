@@ -13,7 +13,9 @@ export function CopyWordsButton({ label, marks, text, words }: CopyWordsButtonPr
   const { copy, failedText, status } = useCopy(text);
   const failed = status === "failed";
   return (
-    <span className="relative inline-flex min-w-0 max-w-full flex-wrap items-center gap-1">
+    <span
+      className={`relative inline-flex max-w-full flex-wrap items-center gap-1${failed ? "" : " shrink-0"}`}
+    >
       <PressButton
         aria-label={label}
         onClick={copy}
