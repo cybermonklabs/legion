@@ -82,6 +82,9 @@ func TestACookieDocumentSocketClosesThoughABearerRidesBesideIt(t *testing.T) {
 	case <-bound.Done():
 		t.Fatal("the bearer socket stayed open after the first credential check after revocation")
 	}
+	if got := rig.Logins.Looked.Load() - lookups; got != 0 {
+		t.Errorf("the bearer socket read the cookie %d times through the revoked bearer's final check, want none", got)
+	}
 }
 
 // re-checks that cookie, and the broker is never asked about anything.
@@ -200,7 +203,10 @@ func TestADocumentSocketWhoseAdmissionOutlastsAHeartbeatIsAdmitted(t *testing.T)
 	}()
 	testcleanup.Add(t, func() {
 		stop()
-		<-returned
+		if _, stopped := testwait.Within(returned, apitest.DocumentSocketTestWait); !stopped {
+			t.Error("the held document socket dial did not return after cancellation")
+			return
+		}
 		select {
 		case late := <-answered:
 			if late.conn != nil {
@@ -226,7 +232,7 @@ func TestADocumentSocketWhoseAdmissionOutlastsAHeartbeatIsAdmitted(t *testing.T)
 	at := opened
 	for past := opened.Add(api.RoomReadIntervalForTest + heartbeat); at.Before(past); {
 		at = at.Add(heartbeat)
-		apitest.AwaitArmedAt(t, fake, "the heartbeat while the admission waits", at)
+		apitest.AwaitDocumentSocketHeartbeat(t, fake, "the heartbeat while the admission waits", at)
 		checked := api.ServerHeartbeatChecksForTest(rig.Served).Load()
 		fake.Set(at)
 		testserver.ChecksReturnAlone(t, rig.Served, "the heartbeat at "+at.Format(time.RFC3339Nano)+" while the admission waits to return", checked, 1)

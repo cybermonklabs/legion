@@ -33,7 +33,7 @@ import { parsedJson } from "./json-text";
 import type { CapturedRead } from "./owner-cases-contracts";
 import { type CapturedParse, parsedText, ReplayDocumentReads } from "./replay-document-reads";
 import { hex, isJson, type Json, text, tokenOf } from "./replay-values";
-import { jsonRead, type ServedRead } from "./stand-in-answers";
+import { jsonRead, type ServedRead, UNCAPTURED_READ } from "./stand-in-answers";
 import { NotCaptured } from "./write-route";
 
 export type AnsweredWorld = {
@@ -662,9 +662,14 @@ export class RunMemory {
           : undefined;
       }
       if (sub === "artifacts") {
+        if (!filed && (state === undefined || state.documents.length === 0)) return undefined;
+        const includeDeleted = query.size === 1 && query.get("include_deleted") === "true";
+        if (query.size > 0 && !includeDeleted) return UNCAPTURED_READ;
         if (filed) return jsonRead(this.#withHeld(id, []));
-        const captured = this.#captured(`/api/v1/issues/${id}/artifacts`);
-        return state !== undefined && state.documents.length > 0 && Array.isArray(captured)
+        const captured = this.#captured(
+          `/api/v1/issues/${id}/artifacts${includeDeleted ? "?include_deleted=true" : ""}`
+        );
+        return Array.isArray(captured)
           ? jsonRead(this.#withHeld(id, captured.filter(isJson)))
           : undefined;
       }

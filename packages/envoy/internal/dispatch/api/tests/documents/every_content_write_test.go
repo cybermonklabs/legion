@@ -8,9 +8,12 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -18,8 +21,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -45,13 +51,14 @@ func pageRequest(t *testing.T, handler http.Handler, method, target string, body
 type staleContentCaller struct {
 	name, build string
 	capable     bool
-	code, words string
+	code        string
 }
 
 var staleContentCallers = []staleContentCaller{
-	{name: "a page with the capability", build: apitest.CurrentPageBuild, capable: true, code: "DOCUMENT_DELETED_SINCE_READ", words: docs.DocumentDeletedSinceReadMessage},
-	{name: "a caller that names no build", code: "DOCUMENT_DELETED_SINCE_READ", words: docs.DocumentDeletedSinceReadMessage},
-	{name: "an earlier page", build: apitest.EarlierPageBuild, code: "EARLIER_PAGE_REFUSED", words: docs.EarlierPageRefusedMessage},
+	{name: "a page with the capability", build: apitest.CurrentPageBuild, capable: true, code: "DOCUMENT_DELETED_SINCE_READ"},
+	{name: "a caller that names no build", code: "DOCUMENT_DELETED_SINCE_READ"},
+	{name: "an earlier page v44.1.0", build: "/assets/index-o2uqzBmx.js", code: "EARLIER_PAGE_REFUSED"},
+	{name: "an earlier page F0", build: "/assets/index-BKXOxeNR.js", code: "EARLIER_PAGE_REFUSED"},
 }
 
 type pageWriteState struct {
@@ -92,156 +99,214 @@ func newBrokenTestHookServer(t *testing.T) (http.Handler, *store.Store, core.Dep
 	t.Helper()
 	var broken *apitest.InvalidLoadOnceStore
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{
-		Settle:            time.Hour,
-		TestHooks:         true,
-		DocumentTestHooks: true,
-		Persistence: func(database *store.Store) docs.VersionedStore {
-			broken = &apitest.InvalidLoadOnceStore{VersionedStore: docs.NewPgVersioned(database), Invalid: make(map[string]bool)}
-			return broken
+		Settle:    time.Hour,
+		TestHooks: true,
+		DocsTestOptions: apitest.DocsTestOptions{
+			DocumentSocket:    true,
+			DocumentTestHooks: true,
+			Persistence: func(database *store.Store) docs.VersionedStore {
+				broken = &apitest.InvalidLoadOnceStore{VersionedStore: docs.NewPgVersioned(database), Invalid: make(map[string]bool)}
+				return broken
+			},
 		},
+		DocumentsTestOptions: apitest.DocumentsTestOptions{DocumentDeleteFile: apitest.DocumentDeleteOn(t)},
 	})
 	return handler, database, deps, broken
 }
 
-func seedBlockAskNow(t *testing.T, handler http.Handler, deps core.Deps, title, blockID, markdown, question string) (issueKey, spec, askID string) {
-	t.Helper()
-	issue := apitest.CreateInteractionIssue(t, handler, "TEST", title, "Context\n")
-	written := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
-		"actor": apitest.SessionActor(),
-		"ops":   []map[string]string{{"op": "insert", "after": "end", "markdown": markdown}},
-	})
-	if written.Code != http.StatusOK {
-		t.Fatalf("write ask block: status=%d body=%s", written.Code, written.Body.String())
-	}
-	documents, ok := deps.Docs.(*docs.Service)
-	if !ok {
-		t.Fatalf("document service is %T, want *docs.Service", deps.Docs)
-	}
-	documents.SettleNow(issue.PrimaryArtifactID)
-	apitest.AwaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, blockID, question)
-	return issue.Key, issue.PrimaryArtifactID, apitest.BlockAskID(t, handler, issue.Key, blockID)
-}
-
 type contentWriteFixture struct {
-	t                   *testing.T
-	handler             http.Handler
-	database            *store.Store
-	deps                core.Deps
-	broken              *apitest.InvalidLoadOnceStore
-	issue, askID        string
-	spec                string
-	notes, projectNotes model.Artifact
-	counts              map[string]int64
-	written             int
-	committed           apitest.OpenAPIDocumentForTest
+	handler  http.Handler
+	server   *httptest.Server
+	database *store.Store
+	docs     docs.API
+	broken   *apitest.InvalidLoadOnceStore
 }
 
-func newContentWriteFixture(t *testing.T) *contentWriteFixture {
+func newContentWriteFixture(t *testing.T) contentWriteFixture {
 	t.Helper()
 	handler, database, deps, broken := newBrokenTestHookServer(t)
-	const askBlock = ":::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich one?\n:::\n"
-	issue, spec, askID := seedBlockAskNow(t, handler, deps, "Writes at a count of deletes", "a1", askBlock, "Which one?")
-	f := &contentWriteFixture{
-		t: t, handler: handler, database: database, deps: deps, broken: broken, issue: issue, askID: askID,
-		spec:         spec,
-		notes:        testserver.CreateIssueDocument(t, handler, issue, "notes.md", "Notes.\n"),
-		projectNotes: apitest.UploadDocument(t, handler, "/api/v1/projects/TEST", "project-notes.md", "Project notes.\n").Artifact,
-	}
-	f.counts = map[string]int64{f.spec: 0, f.notes.ID: 0, f.projectNotes.ID: 0}
-	if err := json.Unmarshal(testserver.CommittedOpenAPIOf(t, core.ApiV2ForTest), &f.committed); err != nil {
-		t.Fatalf("read the committed /api/v2 document: %v", err)
-	}
-	return f
-}
-
-func (f *contentWriteFixture) words() string {
-	f.written++
-	return fmt.Sprintf("Wrote w%03d", f.written)
+	server := httptest.NewServer(handler)
+	testcleanup.Add(t, server.Close)
+	return contentWriteFixture{handler: handler, server: server, database: database, docs: deps.Docs, broken: broken}
 }
 
 type contentWriteRoute struct {
-	name, operation, method string
-	document                string
-	stored                  int
-	rebuild                 bool
-	path                    string
-	body                    func(words string) map[string]any
+	name, method, pattern string
+	stored                int
+	rebuild               bool
+	body                  func(name, words string) map[string]any
 }
 
-func (f *contentWriteFixture) routes() []contentWriteRoute {
-	insert := func(words string) map[string]any {
+type contentWriteTarget struct {
+	contentWriteRoute
+	document, path, filename string
+}
+
+func contentWriteRoutes() []contentWriteRoute {
+	insert := func(_, words string) map[string]any {
 		return map[string]any{"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": words + "."}}}
 	}
-	upload := func(name, prefix string) func(string) map[string]any {
-		return func(words string) map[string]any {
-			return map[string]any{"name": name, "content": prefix + " " + words + ".\n"}
-		}
+	upload := func(name, words string) map[string]any {
+		return map[string]any{"name": name, "content": "Notes. " + words + ".\n"}
 	}
-	rebuild := func(words string) map[string]any { return map[string]any{"markdown": "Notes. " + words + ".\n"} }
-	reword := func(words string) map[string]any { return map[string]any{"question": "Which one, " + words + "?"} }
-	notes, project := f.notes, f.projectNotes
+	rebuild := func(_, words string) map[string]any {
+		return map[string]any{"markdown": "Notes. " + words + ".\n"}
+	}
+	reword := func(_, words string) map[string]any {
+		return map[string]any{"question": "Which one, " + words + "?"}
+	}
 	return []contentWriteRoute{
-		{name: "an edit batch at /api/v1", method: http.MethodPost, document: f.spec, stored: http.StatusOK,
-			path: "/api/v1/artifacts/" + f.spec + "/edits", body: insert},
-		{name: "an edit batch at /api/v2", method: http.MethodPost, document: f.spec, stored: http.StatusOK,
-			operation: "/api/v2/artifacts/{id}/edits", path: "/api/v2/artifacts/" + f.spec + "/edits", body: insert},
-		{name: "an edit batch by an issue document's slug", method: http.MethodPost, document: notes.ID, stored: http.StatusOK,
-			path: "/api/v1/issues/" + f.issue + "/artifacts/" + notes.Slug + "/edits", body: insert},
-		{name: "an edit batch by a project document's slug", method: http.MethodPost, document: project.ID, stored: http.StatusOK,
-			path: "/api/v1/projects/TEST/artifacts/" + project.Slug + "/edits", body: insert},
-		{name: "an upload over an issue document at /api/v1", method: http.MethodPost, document: notes.ID, stored: http.StatusCreated,
-			path: "/api/v1/issues/" + f.issue + "/artifacts", body: upload("notes.md", "Notes.")},
-		{name: "an upload over an issue document at /api/v2", method: http.MethodPost, document: notes.ID, stored: http.StatusCreated,
-			operation: "/api/v2/issues/{key}/artifacts", path: "/api/v2/issues/" + f.issue + "/artifacts", body: upload("notes.md", "Notes.")},
-		{name: "an upload over a project document at /api/v1", method: http.MethodPost, document: project.ID, stored: http.StatusCreated,
-			path: "/api/v1/projects/TEST/artifacts", body: upload("project-notes.md", "Project notes.")},
-		{name: "an upload over a project document at /api/v2", method: http.MethodPost, document: project.ID, stored: http.StatusCreated,
-			operation: "/api/v2/projects/{key}/artifacts", path: "/api/v2/projects/TEST/artifacts", body: upload("project-notes.md", "Project notes.")},
-		{name: "a rebuild from markdown at /api/v1", method: http.MethodPost, document: notes.ID, stored: http.StatusOK, rebuild: true,
-			path: "/api/v1/artifacts/" + notes.ID + "/rebuild", body: rebuild},
-		{name: "a rebuild from markdown at /api/v2", method: http.MethodPost, document: notes.ID, stored: http.StatusOK, rebuild: true,
-			operation: "/api/v2/artifacts/{id}/rebuilds", path: "/api/v2/artifacts/" + notes.ID + "/rebuilds", body: rebuild},
-		{name: "a decision block's reword at /api/v1", method: http.MethodPatch, document: f.spec, stored: http.StatusOK,
-			path: "/api/v1/asks/" + f.askID, body: reword},
-		{name: "a decision block's reword at /api/v2", method: http.MethodPatch, document: f.spec, stored: http.StatusOK,
-			operation: "/api/v2/asks/{id}", path: "/api/v2/asks/" + f.askID, body: reword},
+		{name: "edit-by-id-v1", method: http.MethodPost, pattern: "/api/v1/artifacts/{id}/edits", stored: http.StatusOK, body: insert},
+		{name: "edit-by-id-v2", method: http.MethodPost, pattern: "/api/v2/artifacts/{id}/edits", stored: http.StatusOK, body: insert},
+		{name: "edit-by-issue-slug", method: http.MethodPost, pattern: "/api/v1/issues/{key}/artifacts/{slug}/edits", stored: http.StatusOK, body: insert},
+		{name: "edit-by-project-slug", method: http.MethodPost, pattern: "/api/v1/projects/{key}/artifacts/{slug}/edits", stored: http.StatusOK, body: insert},
+		{name: "upload-issue-v1", method: http.MethodPost, pattern: "/api/v1/issues/{key}/artifacts", stored: http.StatusCreated, body: upload},
+		{name: "upload-issue-v2", method: http.MethodPost, pattern: "/api/v2/issues/{key}/artifacts", stored: http.StatusCreated, body: upload},
+		{name: "upload-project-v1", method: http.MethodPost, pattern: "/api/v1/projects/{key}/artifacts", stored: http.StatusCreated, body: upload},
+		{name: "upload-project-v2", method: http.MethodPost, pattern: "/api/v2/projects/{key}/artifacts", stored: http.StatusCreated, body: upload},
+		{name: "rebuild-v1", method: http.MethodPost, pattern: "/api/v1/artifacts/{id}/rebuild", stored: http.StatusOK, rebuild: true, body: rebuild},
+		{name: "rebuild-v2", method: http.MethodPost, pattern: "/api/v2/artifacts/{id}/rebuilds", stored: http.StatusOK, rebuild: true, body: rebuild},
+		{name: "reword-ask-v1", method: http.MethodPatch, pattern: "/api/v1/asks/{id}", stored: http.StatusOK, body: reword},
+		{name: "reword-ask-v2", method: http.MethodPatch, pattern: "/api/v2/asks/{id}", stored: http.StatusOK, body: reword},
 	}
 }
 
-func (f *contentWriteFixture) Request(route contentWriteRoute, caller staleContentCaller, words string, count *int64) *http.Request {
-	f.t.Helper()
-	body := route.body(words)
+func (f contentWriteFixture) eachWriter(t *testing.T, run func(*testing.T, contentWriteTarget, staleContentCaller)) {
+	t.Helper()
+	for index, route := range contentWriteRoutes() {
+		t.Run(route.name, func(t *testing.T) {
+			t.Parallel()
+			project := fmt.Sprintf("WRITE%d", index)
+			issue := apitest.CreateInteractionIssue(t, f.handler, project, "Writes at a count of deletes", "Context.\n").Key
+			for index, caller := range staleContentCallers {
+				t.Run(caller.name, func(t *testing.T) {
+					doc := f.target(t, route, project, issue, fmt.Sprintf("notes-%d.md", index))
+					run(t, doc, caller)
+				})
+			}
+		})
+	}
+}
+
+func (f contentWriteFixture) target(t *testing.T, route contentWriteRoute, project, issue, filename string) contentWriteTarget {
+	t.Helper()
+	key, owner := issue, "/api/v1/issues/"+issue
+	if strings.Contains(route.pattern, "/projects/") {
+		key, owner = project, "/api/v1/projects/"+project
+	}
+	markdown := "Notes.\n"
+	blockID := strings.ToLower(project) + "-" + strings.TrimSuffix(filename, ".md")
+	if route.method == http.MethodPatch {
+		markdown += "\n:::ask{#" + blockID + " urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich one?\n:::\n"
+	}
+	document := apitest.UploadDocument(t, f.handler, owner, filename, markdown).Artifact
+	id := document.ID
+	if route.method == http.MethodPatch {
+		testserver.DocumentServiceIn(t, f.docs).SettleNow(document.ID)
+		apitest.AwaitIndexedAskBlock(t, f.handler, document.ID, blockID, "Which one?")
+		id = apitest.RequireBlockAsk(t, f.handler, issue, document.ID, blockID)
+	}
+	path := strings.NewReplacer("{key}", key, "{id}", id, "{slug}", document.Slug).Replace(route.pattern)
+	return contentWriteTarget{contentWriteRoute: route, document: document.ID, path: path, filename: filename}
+}
+
+func (target contentWriteTarget) Request(t *testing.T, caller staleContentCaller, words string, count *int64) *http.Request {
+	t.Helper()
+	body := target.body(target.filename, words)
 	if count != nil {
 		body["delete_count"] = *count
 	}
-	if route.rebuild {
-		f.broken.FailNextLoad(route.document)
-	}
-	return newPageRequest(f.t, route.method, route.path, body, caller.build, caller.capable)
+	return newPageRequest(t, target.method, target.path, body, caller.build, caller.capable)
 }
 
-func (f *contentWriteFixture) Send(route contentWriteRoute, caller staleContentCaller, words string, count *int64) *httptest.ResponseRecorder {
-	f.t.Helper()
+func (f contentWriteFixture) prepareRebuild(t *testing.T, target contentWriteTarget) {
+	t.Helper()
+	f.evict(t, target.document)
+	f.broken.FailNextLoad(target.document)
+}
+
+func (f contentWriteFixture) Send(t *testing.T, target contentWriteTarget, caller staleContentCaller, words string, count *int64) *httptest.ResponseRecorder {
+	t.Helper()
+	if target.rebuild {
+		f.prepareRebuild(t, target)
+		defer f.broken.TakeInvalid(target.document)
+	}
 	response := httptest.NewRecorder()
-	f.handler.ServeHTTP(response, f.Request(route, caller, words, count))
+	f.handler.ServeHTTP(response, target.Request(t, caller, words, count))
 	return response
 }
 
-func (f *contentWriteFixture) text(document string) string {
-	f.t.Helper()
-	if err := f.deps.Docs.Evict(context.Background(), document); err != nil {
-		f.t.Fatalf("evict %s's room: %v", document, err)
+func (f contentWriteFixture) park(t *testing.T, target contentWriteTarget, caller staleContentCaller, words string, count *int64) func() *httptest.ResponseRecorder {
+	t.Helper()
+	pause := "/api/v1/artifacts/" + target.document + "/_test/write-pauses/after-read"
+	if armed := apitest.DispatchRequest(t, f.handler, http.MethodPut, pause, nil, "alice"); armed.Code != http.StatusNoContent {
+		t.Fatalf("arm the write pause: %d %s", armed.Code, armed.Body.String())
 	}
-	read := apitest.DispatchRequest(f.t, f.handler, http.MethodGet, "/api/v1/artifacts/"+document+"/text", nil, "alice")
-	if read.Code != http.StatusOK {
-		f.t.Fatalf("read %s's text: %d %s", document, read.Code, read.Body.String())
+	request := target.Request(t, caller, words, count)
+	ctx, cancel := context.WithCancel(request.Context())
+	t.Cleanup(cancel)
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		response := httptest.NewRecorder()
+		f.handler.ServeHTTP(response, request.WithContext(ctx))
+		answered <- response
+	}()
+	if parked := apitest.DispatchRequest(t, f.handler, http.MethodGet, pause+"?wait=20s", nil, "alice"); parked.Code != http.StatusOK || !apitest.DecodeBody[api.WritePauseStateForTest](t, parked).Parked {
+		t.Fatalf("the write did not park at after-read: %d %s", parked.Code, parked.Body.String())
 	}
-	return apitest.DecodeBody[core.ArtifactTextForTest](f.t, read).Markdown
+	return func() *httptest.ResponseRecorder {
+		t.Helper()
+		if target.rebuild {
+			f.prepareRebuild(t, target)
+			defer f.broken.TakeInvalid(target.document)
+		}
+		if released := apitest.DispatchRequest(t, f.handler, http.MethodDelete, pause, nil, "alice"); released.Code != http.StatusOK || !apitest.DecodeBody[api.WritePauseStateForTest](t, released).Parked {
+			t.Fatalf("release the parked write: %d %s", released.Code, released.Body.String())
+		}
+		return testwait.Receive(t, "the paused "+target.name, answered)
+	}
 }
 
-func (f *contentWriteFixture) newestVersion(document string) string {
-	f.t.Helper()
-	return newestVersionMarkdown(f.t, f.database, document)
+func (f contentWriteFixture) evict(t *testing.T, document string) {
+	t.Helper()
+	if err := f.docs.Evict(t.Context(), document); err != nil {
+		t.Fatalf("evict %s's room: %v", document, err)
+	}
+}
+
+func (f contentWriteFixture) text(t *testing.T, document string) string {
+	t.Helper()
+	f.evict(t, document)
+	read := apitest.DispatchRequest(t, f.handler, http.MethodGet, "/api/v1/artifacts/"+document+"/text", nil, "alice")
+	if read.Code != http.StatusOK {
+		t.Fatalf("read %s's text: %d %s", document, read.Code, read.Body.String())
+	}
+	return apitest.DecodeBody[core.ArtifactTextForTest](t, read).Markdown
+}
+
+func (f contentWriteFixture) deleteWritten(t *testing.T, document string, want int64) {
+	t.Helper()
+	if mark := apitest.ReadDeleteMark(t, f.database, document); mark.Held != (want > 1) || mark.Count != want-1 || mark.DeletedAt != "" || mark.DeletedBy != "" {
+		t.Fatalf("before DELETE, %s has a delete mark %+v, want a live document at %d deletes", document, mark, want-1)
+	}
+	if state := readPageWriteState(t, f.database, document); state.updates == 0 {
+		t.Fatalf("before DELETE, %s has no stored document updates", document)
+	}
+	apitest.RemovedDocument(t, f.handler, document)
+	if mark := apitest.ReadDeleteMark(t, f.database, document); mark.Count != want || mark.DeletedAt == "" || mark.DeletedBy != "alice" {
+		t.Fatalf("after DELETE, %s has a delete mark %+v, want count %d and marked deleted by alice", document, mark, want)
+	}
+}
+
+func (f contentWriteFixture) restoreWritten(t *testing.T, document string, want int64) {
+	t.Helper()
+	apitest.RestoredDocument(t, f.handler, document)
+	if mark := apitest.ReadDeleteMark(t, f.database, document); mark.Count != want || mark.DeletedAt != "" || mark.DeletedBy != "" {
+		t.Fatalf("after POST restores, %s has a delete mark %+v, want count %d and live", document, mark, want)
+	}
+	if state := readPageWriteState(t, f.database, document); state.updates == 0 {
+		t.Fatalf("after POST restores, %s has no stored document updates", document)
+	}
 }
 
 func newestVersionMarkdown(t *testing.T, database *store.Store, document string) string {
@@ -255,215 +320,206 @@ func newestVersionMarkdown(t *testing.T, database *store.Store, document string)
 	return markdown
 }
 
-func (f *contentWriteFixture) requireStored(what string, route contentWriteRoute, before pageWriteState, response *httptest.ResponseRecorder, words string) {
-	f.t.Helper()
-	if response.Code != route.stored {
-		f.t.Fatalf("%s: %s answered %d %s, want %d", what, route.name, response.Code, response.Body.String(), route.stored)
+func (f contentWriteFixture) requireStored(t *testing.T, what, document string, before pageWriteState, response *httptest.ResponseRecorder, status int, words string) {
+	t.Helper()
+	if response.Code != status {
+		t.Fatalf("%s answered %d %s, want %d", what, response.Code, response.Body.String(), status)
 	}
-	if after := readPageWriteState(f.t, f.database, route.document); after == before {
-		f.t.Fatalf("%s: %s left the document's history at %+v, want the write stored", what, route.name, after)
+	if after := readPageWriteState(t, f.database, document); after.head <= before.head {
+		t.Fatalf("%s left the document's history at %+v, want the write stored after %+v", what, after, before)
 	}
-	if text := f.text(route.document); !strings.Contains(text, words) {
-		f.t.Fatalf("%s: after %s the document reads %q, want %q in it", what, route.name, text, words)
-	}
-}
-
-func (f *contentWriteFixture) requireRefused(what string, route contentWriteRoute, caller staleContentCaller, before pageWriteState, response *httptest.ResponseRecorder, words string) {
-	f.t.Helper()
-	if after := readPageWriteState(f.t, f.database, route.document); after != before {
-		f.t.Fatalf("%s: %s from %s answered %d and left the document's history at %+v, want %+v as it stood: nothing of the write is in doc_updates",
-			what, route.name, caller.name, response.Code, after, before)
-	}
-	if text := f.text(route.document); strings.Contains(text, words) {
-		f.t.Fatalf("%s: a room loaded from Postgres after %s from %s reads %q, holding the write", what, route.name, caller.name, text)
-	}
-	if version := f.newestVersion(route.document); strings.Contains(version, words) {
-		f.t.Fatalf("%s: the newest version after %s from %s holds the write: %q", what, route.name, caller.name, version)
-	}
-	if code, text := testserver.RefusalOf(f.t, response); response.Code != http.StatusConflict || code != caller.code || text != caller.words {
-		f.t.Fatalf("%s: %s from %s answered %d %s, want 409 %s with the words its caller shows",
-			what, route.name, caller.name, response.Code, response.Body.String(), caller.code)
+	if text := f.text(t, document); !strings.Contains(text, words) {
+		t.Fatalf("%s: the document reads %q, want %q in it", what, text, words)
 	}
 }
 
-func (f *contentWriteFixture) restore(documents ...string) {
-	f.t.Helper()
-	for _, document := range documents {
-		f.counts[document]++
-		markDeletedAndRestored(f.t, f.handler, f.database, document, f.counts[document])
+type contentUpdateSnapshot struct {
+	pageWriteState
+	bytes string
+}
+
+func (f contentWriteFixture) updateSnapshot(t *testing.T, document string) contentUpdateSnapshot {
+	t.Helper()
+	var snapshot contentUpdateSnapshot
+	if err := f.database.Pool.QueryRow(t.Context(), `
+		select coalesce(max(version), 0), count(*), coalesce(string_agg(encode(update, 'hex'), ',' order by version), '')
+		from doc_updates where artifact_id = $1
+	`, document).Scan(&snapshot.head, &snapshot.updates, &snapshot.bytes); err != nil {
+		t.Fatalf("read the document's stored updates: %v", err)
+	}
+	return snapshot
+}
+
+func (f contentWriteFixture) checkUnchangedUpdates(t *testing.T, what, document string, before contentUpdateSnapshot, response *httptest.ResponseRecorder) {
+	t.Helper()
+	if after := f.updateSnapshot(t, document); after != before {
+		t.Errorf("%s answered %d and changed doc_updates from %+v to %+v (update bytes changed=%t): nothing of the write is in doc_updates",
+			what, response.Code, before.pageWriteState, after.pageWriteState, after.bytes != before.bytes)
 	}
 }
 
-// Every write of a caller's content names the count of deletes it was made at, delete_count, on
-// every route that stores one (each declared WritesContent: the edit batches, the uploads over a
-// document, the rebuilds from markdown and a decision block's reword), from each caller: a page
-// with the capability, a request that names no page build (the command line's form) and a page
-// build without the capability. A write that names no count is made at 0: stored at count 0,
-// refused at count 1. Stale - made at 0, sent once a delete and a restore (the safe delete's hook)
-// raised the count to 1 - is refused 409 DOCUMENT_DELETED_SINCE_READ to the first two and 409
-// EARLIER_PAGE_REFUSED to the earlier page, and nothing of it is in doc_updates, in a room loaded
-// from Postgres, or in the newest version; each /api/v2 operation lists both codes. Current - made
-// at 1 - is stored. Race: a write paused once its request is read, while a delete and a restore
-// commit, is refused when it goes on and stores nothing, since its transaction reads the count
-// under the lock the delete takes. An accepted suggestion applies text the server already holds,
-// so a suggestion made at 0 is accepted at 1 by each caller and stored.
+func (f contentWriteFixture) checkAbsentText(t *testing.T, what, document, words string, count int64) {
+	t.Helper()
+	if version := newestVersionMarkdown(t, f.database, document); strings.Contains(version, words) {
+		t.Errorf("%s: the newest version holds the write: %q", what, version)
+	}
+	f.evict(t, document)
+	wsURL := "ws" + strings.TrimPrefix(f.server.URL, "http") + "/ws/doc/" + document + "?" + apitest.DeleteCheckPage(true, strconv.FormatInt(count, 10)).Encode()
+	peer := docstest.Dial(t, wsURL, http.Header{"X-Dispatch-User": {"alice"}}, document, crdt.New())
+	defer peer.Close()
+	if err := peer.AskForDocument(); err != nil {
+		t.Fatalf("ask the fresh room for its document: %v", err)
+	}
+	state := testwait.Receive(t, "the fresh room's sync response", peer.Answers)
+	room, err := docspeer.AnswerDoc(state)
+	if err != nil {
+		t.Fatalf("decode the room loaded from Postgres: %v", err)
+	}
+	text := apitest.RenderDocument(t, room)
+	if !strings.Contains(text, "Notes.") {
+		t.Fatalf("the fresh room must return the fixture's original paragraph; got %q", text)
+	}
+	if strings.Contains(text, words) {
+		t.Errorf("%s: a room loaded from Postgres holds the write: %q", what, text)
+	}
+}
+
+func (f contentWriteFixture) checkStale(t *testing.T, what, document string, caller staleContentCaller, before contentUpdateSnapshot, response *httptest.ResponseRecorder, words string, count int64) {
+	t.Helper()
+	f.checkUnchangedUpdates(t, what, document, before, response)
+	f.checkAbsentText(t, what, document, words, count)
+	if response.Code != http.StatusConflict {
+		t.Errorf("%s answered %d %s, want 409 %s", what, response.Code, response.Body.String(), caller.code)
+		return
+	}
+	code, text := testserver.RefusalOf(t, response)
+	if code != caller.code {
+		t.Errorf("%s answered 409 %s: %q, want 409 %s", what, code, text, caller.code)
+	}
+	message := strings.ToLower(text)
+	wantAdvice := []string{"read the document again"}
+	if caller.code == "EARLIER_PAGE_REFUSED" {
+		wantAdvice = []string{"reload", "typed stays"}
+	}
+	for _, phrase := range append([]string{"has been deleted", "nothing was written"}, wantAdvice...) {
+		if !strings.Contains(message, phrase) {
+			t.Errorf("%s answered 409 %s with %q, want refusal text to include %q", what, code, text, phrase)
+		}
+	}
+}
+
+func (f contentWriteFixture) checkRestoreRace(t *testing.T, target contentWriteTarget, caller staleContentCaller, words string, count int64) {
+	t.Helper()
+	resume := f.park(t, target, caller, words, &count)
+	f.deleteWritten(t, target.document, count+1)
+	f.restoreWritten(t, target.document, count+1)
+	before := f.updateSnapshot(t, target.document)
+	f.checkStale(t, fmt.Sprintf("race made at %d, resumed after restore", count), target.document, caller, before, resume(), words, count+1)
+}
+
 func TestEveryContentWriteNamesItsDeleteCount(t *testing.T) {
 	t.Parallel()
 	f := newContentWriteFixture(t)
-	count := func(n int64) *int64 { return &n }
-	clauses := []string{"Alpha clause", "Beta clause", "Gamma clause"}
-	for _, clause := range clauses {
-		if written := apitest.DispatchRequest(t, f.handler, http.MethodPost, "/api/v1/artifacts/"+f.spec+"/edits", map[string]any{
-			"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": clause + "."}},
-		}, "alice"); written.Code != http.StatusOK {
-			t.Fatalf("write %q into the spec: %d %s", clause, written.Code, written.Body.String())
-		}
+	var committed apitest.OpenAPIDocumentForTest
+	if err := json.Unmarshal(testserver.CommittedOpenAPIOf(t, core.ApiV2ForTest), &committed); err != nil {
+		t.Fatalf("read the committed /api/v2 document: %v", err)
 	}
-	suggestions := make([]string, len(clauses))
-	for index, clause := range clauses {
-		created := apitest.SessionRequest(t, f.handler, http.MethodPost, "/api/v1/issues/"+f.issue+"/comments", map[string]any{
-			"body": "suggested", "anchor": map[string]any{"artifact": "spec", "quote": clause},
-			"suggestion": map[string]string{"replace_with": clause + " accepted"}, "actor": apitest.SessionActor(),
-		})
-		if created.Code != http.StatusCreated {
-			t.Fatalf("suggest a replacement of %q: status=%d body=%s", clause, created.Code, created.Body.String())
-		}
-		suggestions[index] = apitest.DecodeBody[model.Comment](t, created).ID
-	}
-
-	routes := f.routes()
-	for _, route := range routes {
-		for _, caller := range staleContentCallers {
-			for _, made := range []*int64{nil, count(0)} {
-				what := "made at 0 naming the count"
-				if made == nil {
-					what = "naming no count at count 0"
-				}
-				words, before := f.words(), readPageWriteState(t, f.database, route.document)
-				f.requireStored(what+" from "+caller.name, route, before, f.Send(route, caller, words, made), words)
-			}
-		}
-	}
-
-	f.restore(f.spec, f.notes.ID, f.projectNotes.ID)
-	for _, route := range routes {
-		for _, caller := range staleContentCallers {
-			for _, made := range []*int64{count(0), nil} {
-				what := "stale, made at 0"
-				if made == nil {
-					what = "naming no count at count 1"
-				}
-				words, before := f.words(), readPageWriteState(t, f.database, route.document)
-				f.requireRefused(what, route, caller, before, f.Send(route, caller, words, made), words)
-			}
-			words, before := f.words(), readPageWriteState(t, f.database, route.document)
-			f.requireStored("current, made at 1 from "+caller.name, route, before, f.Send(route, caller, words, count(f.counts[route.document])), words)
-		}
-		if route.operation != "" {
+	for _, route := range contentWriteRoutes() {
+		if strings.HasPrefix(route.pattern, "/api/v2/") {
 			for _, code := range []string{"DOCUMENT_DELETED_SINCE_READ", "EARLIER_PAGE_REFUSED"} {
-				if listed := f.committed.Paths[route.operation][strings.ToLower(route.method)].RefusalCodes[code]; listed != float64(http.StatusConflict) {
-					t.Errorf("%s %s lists %s at %v in its x-refusal-codes, want 409", route.method, route.operation, code, listed)
+				if listed := committed.Paths[route.pattern][strings.ToLower(route.method)].RefusalCodes[code]; listed != float64(http.StatusConflict) {
+					t.Errorf("%s %s lists %s at %v in its x-refusal-codes, want 409", route.method, route.pattern, code, listed)
 				}
 			}
 		}
 	}
 
-	capable := staleContentCallers[0]
-	for _, route := range routes {
-		pause := "/api/v1/artifacts/" + route.document + "/_test/write-pauses/after-read"
-		if armed := apitest.DispatchRequest(t, f.handler, http.MethodPut, pause, nil, "alice"); armed.Code != http.StatusNoContent {
-			t.Fatalf("arm the write pause of %s: %d %s", route.name, armed.Code, armed.Body.String())
+	f.eachWriter(t, func(t *testing.T, target contentWriteTarget, caller staleContentCaller) {
+		zero, one := int64(0), int64(1)
+		document := target.document
+		for _, row := range []struct {
+			name, words string
+			count       *int64
+		}{
+			{"naming no count at count 0", "Written without a count", nil},
+			{"made at 0 naming the count", "Written at zero", &zero},
+		} {
+			before := readPageWriteState(t, f.database, document)
+			f.requireStored(t, row.name, document, before, f.Send(t, target, caller, row.words, row.count), target.stored, row.words)
 		}
-		words, before := f.words(), readPageWriteState(t, f.database, route.document)
-		request := f.Request(route, capable, words, count(f.counts[route.document]))
-		answered := make(chan *httptest.ResponseRecorder, 1)
-		go func() {
-			response := httptest.NewRecorder()
-			f.handler.ServeHTTP(response, request)
-			answered <- response
-		}()
-		if parked := apitest.DispatchRequest(t, f.handler, http.MethodGet, pause+"?wait=20s", nil, "alice"); parked.Code != http.StatusOK || !apitest.DecodeBody[api.WritePauseStateForTest](t, parked).Parked {
-			t.Fatalf("%s did not park at after-read: %d %s", route.name, parked.Code, parked.Body.String())
-		}
-		f.restore(route.document)
-		if released := apitest.DispatchRequest(t, f.handler, http.MethodDelete, pause, nil, "alice"); released.Code != http.StatusOK {
-			t.Fatalf("release the write pause of %s: %d %s", route.name, released.Code, released.Body.String())
-		}
-		f.requireRefused("race, made at the count before a delete and a restore that committed while it waited", route, capable, before,
-			testwait.Receive(t, "the paused "+route.name, answered), words)
-	}
 
-	for index, caller := range staleContentCallers {
-		method, path, body := http.MethodPost, "/api/v1/comments/"+suggestions[index]+"/accept", any(map[string]any{})
-		if caller.build == "" {
-			method, path, body = http.MethodPut, "/api/v2/comments/"+suggestions[index]+"/state", map[string]string{"state": "accepted"}
+		f.checkRestoreRace(t, target, caller, "Written before the delete", zero)
+
+		const current = "Written at one"
+		before := readPageWriteState(t, f.database, document)
+		f.requireStored(t, "current, made at 1", document, before, f.Send(t, target, caller, current, &one), target.stored, current)
+
+		for _, row := range []struct {
+			name, words string
+			count       *int64
+		}{
+			{"stale, made at 0", "Written at stale zero", &zero},
+			{"naming no count at count 1", "Written without the current count", nil},
+		} {
+			before := f.updateSnapshot(t, document)
+			f.checkStale(t, row.name, document, caller, before, f.Send(t, target, caller, row.words, row.count), row.words, one)
 		}
-		before := readPageWriteState(t, f.database, f.spec)
-		if accepted := pageRequest(t, f.handler, method, path, body, caller.build, caller.capable); accepted.Code != http.StatusOK {
-			t.Fatalf("the accept from %s of a suggestion made at count 0 answered %d %s, want 200", caller.name, accepted.Code, accepted.Body.String())
+
+		f.checkRestoreRace(t, target, caller, "Written before the second delete", one)
+	})
+
+	t.Run("accepted suggestions", func(t *testing.T) {
+		t.Parallel()
+		issue := apitest.CreateInteractionIssue(t, f.handler, "SUGGEST", "Suggestions survive a delete and a restore", "Context.\n").Key
+		owner := "/api/v1/issues/" + issue
+		clauses := []string{"Alpha clause", "Beta clause", "Gamma clause", "Delta clause"}
+		document := apitest.UploadDocument(t, f.handler, owner, "notes.md", strings.Join(clauses, ".\n\n")+".\n").Artifact
+		suggestions := make([]string, len(clauses))
+		for index, clause := range clauses {
+			created := apitest.SessionRequest(t, f.handler, http.MethodPost, owner+"/comments", map[string]any{
+				"body": "suggested", "anchor": map[string]any{"artifact": document.Slug, "quote": clause},
+				"suggestion": map[string]string{"replace_with": clause + " accepted"}, "actor": apitest.SessionActor(),
+			})
+			if created.Code != http.StatusCreated {
+				t.Fatalf("suggest a replacement of %q: status=%d body=%s", clause, created.Code, created.Body.String())
+			}
+			suggestions[index] = apitest.DecodeBody[model.Comment](t, created).ID
 		}
-		if after := readPageWriteState(t, f.database, f.spec); after == before {
-			t.Fatalf("the accept from %s left the spec's history at %+v, want it stored", caller.name, after)
+		f.deleteWritten(t, document.ID, 1)
+		f.restoreWritten(t, document.ID, 1)
+		for index, caller := range staleContentCallers {
+			method, path, body := http.MethodPost, "/api/v1/comments/"+suggestions[index]+"/accept", any(map[string]any{})
+			if caller.build == "" {
+				method, path, body = http.MethodPut, "/api/v2/comments/"+suggestions[index]+"/state", map[string]string{"state": "accepted"}
+			}
+			before := readPageWriteState(t, f.database, document.ID)
+			accepted := pageRequest(t, f.handler, method, path, body, caller.build, caller.capable)
+			f.requireStored(t, "accept a suggestion made at 0 from "+caller.name, document.ID, before, accepted, http.StatusOK, clauses[index]+" accepted")
 		}
-		if text := f.text(f.spec); !strings.Contains(text, clauses[index]+" accepted") {
-			t.Fatalf("after the accept from %s the spec reads %q, want the accepted text", caller.name, text)
-		}
-	}
+	})
 }
 
-// A write of a caller's content whose document a delete marks while the write waits after its
-// first read (docs.WritePauseAfterRead) meets a document still deleted: every route of caller
-// content answers 410 ARTIFACT_DELETED, as it answers a write sent after the delete, from every
-// caller, and not the 409 its count's check would answer, since the count the write names is below
-// the one the delete raised. Nothing of the write is in doc_updates, in a room loaded from Postgres
-// once the document is restored, or in the newest version. The delete takes the document owner's
-// lock (writeDeleteMarkHook), so each route reads the mark under the lock it writes under, before
-// the count's check.
 func TestAWriteWhoseDocumentIsDeletedWhileItWaitsIsToldItIsDeleted(t *testing.T) {
 	t.Parallel()
 	f := newContentWriteFixture(t)
-	for _, route := range f.routes() {
-		for _, caller := range staleContentCallers {
-			pause := "/api/v1/artifacts/" + route.document + "/_test/write-pauses/after-read"
-			if armed := apitest.DispatchRequest(t, f.handler, http.MethodPut, pause, nil, "alice"); armed.Code != http.StatusNoContent {
-				t.Fatalf("arm the write pause of %s: %d %s", route.name, armed.Code, armed.Body.String())
-			}
-			current := f.counts[route.document]
-			words, before := f.words(), readPageWriteState(t, f.database, route.document)
-			request := f.Request(route, caller, words, &current)
-			answered := make(chan *httptest.ResponseRecorder, 1)
-			go func() {
-				response := httptest.NewRecorder()
-				f.handler.ServeHTTP(response, request)
-				answered <- response
-			}()
-			if parked := apitest.DispatchRequest(t, f.handler, http.MethodGet, pause+"?wait=20s", nil, "alice"); parked.Code != http.StatusOK || !apitest.DecodeBody[api.WritePauseStateForTest](t, parked).Parked {
-				t.Fatalf("%s from %s did not park at after-read: %d %s", route.name, caller.name, parked.Code, parked.Body.String())
-			}
-			writeDeleteMark(t, f.handler, route.document, "mark")
-			if released := apitest.DispatchRequest(t, f.handler, http.MethodDelete, pause, nil, "alice"); released.Code != http.StatusOK {
-				t.Fatalf("release the write pause of %s: %d %s", route.name, released.Code, released.Body.String())
-			}
-			response := testwait.Receive(t, "the paused "+route.name, answered)
-			after := readPageWriteState(t, f.database, route.document)
-			writeDeleteMark(t, f.handler, route.document, "clear")
-			f.counts[route.document]++
-			if after != before {
-				t.Fatalf("%s from %s answered %d and left the document's history at %+v, want %+v as it stood: nothing of the write is in doc_updates",
-					route.name, caller.name, response.Code, after, before)
-			}
-			if text := f.text(route.document); strings.Contains(text, words) {
-				t.Fatalf("a room loaded from Postgres after %s from %s reads %q, holding the write", route.name, caller.name, text)
-			}
-			if version := f.newestVersion(route.document); strings.Contains(version, words) {
-				t.Fatalf("the newest version after %s from %s holds the write: %q", route.name, caller.name, version)
-			}
-			if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusGone || code != "ARTIFACT_DELETED" {
-				t.Errorf("%s made at %d from %s, whose document a delete marked while it waited, answered %d %s, want 410 ARTIFACT_DELETED",
-					route.name, current, caller.name, response.Code, response.Body.String())
+	f.eachWriter(t, func(t *testing.T, target contentWriteTarget, caller staleContentCaller) {
+		const words = "Written while deleted"
+		zero := int64(0)
+		document := target.document
+		resume := f.park(t, target, caller, words, &zero)
+		f.deleteWritten(t, document, 1)
+		before := f.updateSnapshot(t, document)
+		response := resume()
+		f.checkUnchangedUpdates(t, "race while still deleted", document, before, response)
+		f.restoreWritten(t, document, 1)
+		f.checkAbsentText(t, "race while still deleted", document, words, 1)
+		if response.Code == http.StatusGone {
+			if code, _ := testserver.RefusalOf(t, response); code == "ARTIFACT_DELETED" {
+				return
 			}
 		}
-	}
+		t.Errorf("race while still deleted answered %d %s, want 410 ARTIFACT_DELETED", response.Code, response.Body.String())
+	})
 }
 
 // A write paused after its request is read holds nothing another write waits on, as the pause's

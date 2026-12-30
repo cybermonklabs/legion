@@ -16,6 +16,7 @@ type DocumentTestHooks interface {
 	RoomCounters(artifactID string) (docs.RoomCounters, error)
 	HoldVerdicts(artifactID string) ([]docs.HoldVerdict, error)
 	YjsState(ctx context.Context, artifactID string) (docs.YjsState, error)
+	CompactDocument(ctx context.Context, artifactID string) (bool, error)
 	HoldRoomPersistence(artifactID string, duration time.Duration) error
 	HoldRoomPersistenceUntilFlush(artifactID string, duration time.Duration) error
 	ArmLiveWritePause(artifactID string, point docs.LiveWritePausePoint) error

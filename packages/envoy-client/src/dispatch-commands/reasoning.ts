@@ -28,6 +28,7 @@ import {
   type SessionContext,
   stringArg,
 } from "./context";
+import { resolveArtifact } from "./document-targets";
 import { refusalWithCode } from "./failures";
 import { withWriteRecipients } from "./results";
 
@@ -400,7 +401,16 @@ export async function premortemConvertCommand(
   const issueKey = issue();
   let report: PremortemReport;
   try {
-    report = await client.convertPremortem(issueKey, stringArg(args, "artifact"), {
+    const document = await resolveArtifact(
+      client,
+      { kind: "issue", issue: issueKey },
+      stringArg(args, "artifact"),
+      {
+        canonical: true,
+        retired: true,
+      }
+    );
+    report = await client.convertPremortem(issueKey, document.artifact.slug, {
       actor,
       prevented_by: args["prevented_by"] as PremortemConvertInput["prevented_by"],
       dry_run: optionalBoolean(args, "preview") === true,

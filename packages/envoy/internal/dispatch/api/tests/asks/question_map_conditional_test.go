@@ -1710,3 +1710,79 @@ func TestAHiddenDocumentsQuestionMapAnswersAsAMissingOnesDoes(t *testing.T) {
 		})
 	}
 }
+
+func TestADocumentsDeleteAndRestoreInvalidateItsTag(t *testing.T) {
+	t.Parallel()
+	srv := newConditionalQuestionMapServer(t, testserver.TestServerOptions{DocumentsTestOptions: apitest.DocumentsTestOptions{DocumentDeleteFile: apitest.DocumentDeleteOn(t)}})
+	database, handler := srv.database, srv.handler
+	issue := qmCreateIssue(t, handler, database, "DELQ", "A deleted document's question map", "# Spec")
+	doc := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "doc.md", qmDocumentOf("Doc", qmAskBlockText("q1", "Q?"))).Artifact.ID
+	testserver.AwaitSettled(t, database, doc)
+	q1 := apitest.RequireBlockAsk(t, handler, issue.Key, doc, "q1")
+	qmAnswerPostgres(t, handler, q1)
+	testserver.AwaitSettled(t, database, doc)
+	before, answer := requireFreshTag(t, srv, "alice", "artifact", doc, "before delete")
+	if len(answer.Questions) != 1 || answer.Questions[0].BlockID != "q1" || answer.Questions[0].Ask != q1 {
+		t.Fatalf("the map before delete = %+v, want q1 and its ask %s", answer.Questions, q1)
+	}
+
+	asked := apitest.AskRowTexts(t, database, q1)
+	apitest.RemovedDocument(t, handler, doc)
+	if after := apitest.AskRowTexts(t, database, q1); !slices.Equal(after, asked) {
+		t.Fatalf("delete rewrote the answered ask: before %v, after %v", asked, after)
+	}
+	for _, tags := range [][]string{{before}, nil} {
+		response, _ := srv.poll(t, "alice", "artifact", doc, tags...)
+		apitest.ExpectRefusal(t, "poll the deleted document", response, http.StatusGone, "ARTIFACT_DELETED")
+		if etag := response.Header().Get("ETag"); etag != "" {
+			t.Errorf("the refusal carries ETag %q, want none", etag)
+		}
+	}
+
+	apitest.RestoredDocument(t, handler, doc)
+	testserver.AwaitSettled(t, database, doc)
+	requireInvalidatedMatchesNoTag(t, srv, "alice", "artifact", doc, before, "after restore", http.StatusOK, qmIssueMap(doc, issue.Key, "q1", q1), nil, true)
+}
+
+func TestAHiddenDeletedDocumentsQuestionMapAnswersAsAMissingOnesDoes(t *testing.T) {
+	t.Parallel()
+	srv := newConditionalQuestionMapServer(t, testserver.TestServerOptions{DocumentsTestOptions: apitest.DocumentsTestOptions{DocumentDeleteFile: apitest.DocumentDeleteOn(t)}})
+	issue := qmCreateIssue(t, srv.handler, srv.database, "HDEL", "Hidden map after delete", "# Spec")
+	doc := qmNewDocument(t, srv.handler, srv.database, issue.Key, "hidden-deleted")
+	apitest.QmSetNodeVisibility(t, srv.database, graphstore.KindArtifact, apitest.QmArtifactRefKey(t, srv.database, doc), graphstore.VisibilityAuthor,
+		`{"kind":"user","id":"alice"}`)
+	apitest.RemovedDocument(t, srv.handler, doc)
+	missing := uuid.NewString()
+	missingResponse, _ := srv.poll(t, "bob", "artifact", missing)
+	if missingResponse.Code != http.StatusOK || missingResponse.Header().Get("ETag") != "" {
+		t.Fatalf("NORESULT: the missing-document control answered %d %s with ETag %q, want an untagged result", missingResponse.Code, missingResponse.Body.String(), missingResponse.Header().Get("ETag"))
+	}
+	actual, _ := srv.poll(t, "bob", "artifact", doc)
+	if actual.Code != missingResponse.Code || strings.ReplaceAll(actual.Body.String(), doc, missing) != missingResponse.Body.String() ||
+		actual.Header().Get("ETag") != missingResponse.Header().Get("ETag") ||
+		actual.Header().Get("Cache-Control") != missingResponse.Header().Get("Cache-Control") {
+		t.Fatalf("the hidden and missing documents answered differently for bob. Hidden %d %s, ETag %q, Cache-Control %q. Missing %d %s, ETag %q, Cache-Control %q.",
+			actual.Code, actual.Body, actual.Header().Get("ETag"), actual.Header().Get("Cache-Control"),
+			missingResponse.Code, missingResponse.Body, missingResponse.Header().Get("ETag"), missingResponse.Header().Get("Cache-Control"))
+	}
+	own, _ := srv.poll(t, "alice", "artifact", doc)
+	apitest.ExpectRefusal(t, "read alice's own deleted document", own, http.StatusGone, "ARTIFACT_DELETED")
+}
+
+func qmAskBlockText(id, question string) string {
+	return ":::ask{#" + id + " urgency=\"med\" multiple=\"false\"}\n" + question +
+		"\n\n- Postgres: The store Dispatch runs on.\n- Files: A directory beside it.\n:::\n"
+}
+
+func qmDocumentOf(title string, blocks ...string) string {
+	return "# " + title + "\n\n" + strings.Join(blocks, "\n")
+}
+
+func qmAnswerPostgres(t *testing.T, handler http.Handler, askID string) {
+	t.Helper()
+	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askID+"/answer",
+		map[string]any{"selected": []string{"Postgres"}, "expected_edited_at": nil}, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("answer ask %s: status=%d body=%s", askID, response.Code, response.Body.String())
+	}
+}

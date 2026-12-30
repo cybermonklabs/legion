@@ -56,6 +56,8 @@ DATABASE_URL='postgres://127.0.0.1:55432/dispatch_<issue>?user=postgres&password
   bun run e2e:multiprocess
 ```
 
+With `DISPATCH_E2E_WEB_DIST_B` unset, build B serves this tree's page. Set it to serve another build's page; `e2e/cross-build-run.sh` sets it, together with `DISPATCH_E2E_BINARY_B`, for the cross-build targets.
+
 ### Supplied server builds
 
 Set `DISPATCH_E2E_SERVER_BIN` to a prebuilt server, or `DISPATCH_E2E_BINARY_B` to the second server in two-process mode.

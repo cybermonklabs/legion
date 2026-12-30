@@ -244,6 +244,7 @@ run_attempt() {
   begin "$run dispatch"
   DATABASE_URL=$database_url FAKE_ENVOY_PORT=1 FAKE_GITHUB_PORT=1 \
     DISPATCH_E2E_AGENT_SECRETS_URL='' \
+    DISPATCH_E2E_SERVER_TMPDIR="$run_dir/tmp" \
     start_process dispatch bash "$root/packages/dispatch/e2e/run-server.sh"
   await_start dispatch "$dispatch_pid" 600 "Dispatch to report its port" \
     dispatch_listening_port "$run_dir/logs/dispatch.log"
@@ -251,7 +252,7 @@ run_attempt() {
     fail "Dispatch logged no port; see $run_dir/logs/dispatch.log"
   dispatch_url=http://127.0.0.1:$dispatch_port
   await_start dispatch "$dispatch_pid" 60 "Dispatch to answer /api/v1/whoami" \
-    curl -fsS -o /dev/null -H 'Authorization: Bearer e2e-token' "$dispatch_url/api/v1/whoami"
+    curl -fsS --max-time 5 -o /dev/null -H 'Authorization: Bearer e2e-token' "$dispatch_url/api/v1/whoami"
   note "Dispatch on $dispatch_url"
   pass
 

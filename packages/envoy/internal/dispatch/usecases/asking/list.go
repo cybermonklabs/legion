@@ -103,7 +103,7 @@ func (a *Asks) RefuseQuestions(source Source, scope refs.ScopeMeta, found refs.Q
 	if !found.Visible {
 		return nil
 	}
-	document := asks.Document{Found: true, Slug: &found.Slug, Name: &found.Name, DeletedAt: found.DeletedAt}
+	document := asks.Document{Found: true, Project: found.ProjectKey, Slug: &found.Slug, Name: &found.Name, DeletedAt: found.DeletedAt}
 	if found.DeletedBy != nil {
 		by, err := json.Marshal(found.DeletedBy)
 		if err != nil {

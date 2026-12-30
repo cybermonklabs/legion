@@ -21,6 +21,7 @@ type orderStep int
 
 const (
 	OwnerStep orderStep = iota
+	RoomStep
 	FenceStep
 	NodeStep
 	ProjectionStep

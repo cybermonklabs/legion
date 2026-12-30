@@ -64,7 +64,7 @@ func (s askServer) RefuseDeleted(document *asks.Document) error {
 	case !document.Found:
 		return Errorf(apicode.ArtifactNotFound, "artifact not found")
 	}
-	artifact := model.Artifact{Slug: *document.Slug, Name: *document.Name}
+	artifact := model.Artifact{Slug: *document.Slug, Name: *document.Name, Project: document.Project}
 	var err error
 	if artifact.DeletedAt, artifact.DeletedBy, err = model.DeletedPostMark(document.DeletedAt, document.DeletedBy); err != nil {
 		return fmt.Errorf("decode the actor that deleted the artifact: %w", err)

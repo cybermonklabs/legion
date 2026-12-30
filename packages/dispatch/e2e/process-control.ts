@@ -82,7 +82,7 @@ export async function deregisterKilledProcess(target: DispatchProcess): Promise<
   );
 }
 
-function registeredInstance(target: DispatchProcess): string {
+export function registeredInstance(target: DispatchProcess): string {
   const instance = processLogLines(target)
     .flatMap((line) => {
       const fields = processLogFields(line);

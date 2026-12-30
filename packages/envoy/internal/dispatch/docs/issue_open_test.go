@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -36,31 +35,6 @@ import (
 )
 
 const closeCutTestMargin = time.Hour
-
-func newHeldAppendsService(t *testing.T, database *store.Store) (*Service, *httptest.Server) {
-	t.Helper()
-	return newHeldAppendsServiceWithCloseMargin(t, database, 0)
-}
-
-func newHeldAppendsServiceWithCloseMargin(t *testing.T, database *store.Store, margin time.Duration) (*Service, *httptest.Server) {
-	t.Helper()
-	service := New(Deps{
-		Store:       database,
-		Events:      events.NewBroker(),
-		Identity:    headerIdentity(database),
-		Origins:     testOrigins,
-		Settle:      time.Hour,
-		CloseMargin: margin,
-		TestHooks:   true,
-	})
-	testcleanup.Add(t, func() {
-		drainToGiveUp(t, service)
-		if err := service.Shutdown(context.Background()); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
-	})
-	return service, newTestServer(t, service)
-}
 
 func TestABatchStraddlingTheIssuesCloseStoresWhatTheRoomTookInTime(t *testing.T) {
 	t.Parallel()
@@ -650,17 +624,6 @@ func settlementRow(t *testing.T, service *Service, artifactID string) string {
 	return row
 }
 
-func closeIssueOnItsOwnGoroutine(t *testing.T, service *Service, issueKey string) chan struct{} {
-	t.Helper()
-	writeIssueClosed(t, service.store, issueKey, true)
-	handled := make(chan struct{})
-	go func() {
-		defer close(handled)
-		service.issueOpenChanged(poolguard.WithTransactionTracking(context.Background()), issueKey)
-	}()
-	return handled
-}
-
 func pendingSettlementActor(t *testing.T, service *Service, artifactID string) *model.Actor {
 	t.Helper()
 	owed, named, err := readOwedSettlement(context.Background(), service.store.Pool, artifactID)
@@ -1175,12 +1138,11 @@ func TestAnIssueWakeClosesAResidentRoomWithoutARecord(t *testing.T) {
 	}
 	closing := make(chan struct{})
 	var closeOnce sync.Once
-	inject := service.srv.OnInject
-	service.srv.OnInject = func(ctx context.Context, info websocket.InjectInfo) error {
-		if info.Room == artifactID && isRoomClose(ctx) {
+
+	service.beforeRoomClosePin = func(room string) {
+		if room == artifactID {
 			closeOnce.Do(func() { close(closing) })
 		}
-		return inject(ctx, info)
 	}
 	handled := closeIssueOnItsOwnGoroutine(t, service, "DOC-1")
 	select {
@@ -1833,12 +1795,11 @@ func TestAListenerReconnectCancelsARegisteredSocketBeforeItsRoomIsReady(t *testi
 				}
 				closing := make(chan struct{})
 				var closeOnce sync.Once
-				inject := service.srv.OnInject
-				service.srv.OnInject = func(ctx context.Context, info websocket.InjectInfo) error {
-					if info.Room == artifactID && isRoomClose(ctx) {
+
+				service.beforeRoomClosePin = func(room string) {
+					if room == artifactID {
 						closeOnce.Do(func() { close(closing) })
 					}
-					return inject(ctx, info)
 				}
 				parked, sockets, letGo := parkRegisteredSocket(t, service)
 				dialed := connectBrowserAsync(server.URL, artifactID, "alice")
@@ -2235,9 +2196,9 @@ func TestAnIssueWakeThatFoundItsRoomInUseLeavesTheReplacementOpen(t *testing.T) 
 			letRetry := func() { retryOnce.Do(func() { close(releaseRetry) }) }
 			testcleanup.Add(t, letRetry)
 			var asks, tries atomic.Int32
-			inject := service.srv.OnInject
-			service.srv.OnInject = func(ctx context.Context, info websocket.InjectInfo) error {
-				if info.Room == artifactID && isRoomClose(ctx) {
+
+			service.beforeRoomClosePin = func(room string) {
+				if room == artifactID {
 					switch asks.Add(1) {
 					case 1:
 						close(asked)
@@ -2246,7 +2207,6 @@ func TestAnIssueWakeThatFoundItsRoomInUseLeavesTheReplacementOpen(t *testing.T) 
 						<-releaseRetry
 					}
 				}
-				return inject(ctx, info)
 			}
 			beforeClose := service.srv.beforeClose
 			service.srv.beforeClose = func(room string) {
@@ -2338,13 +2298,12 @@ func TestAnIssueWakeLeavesOpenARoomThatLoadsWhileItsCloseBegins(t *testing.T) {
 			var once sync.Once
 			letClose := func() { once.Do(func() { close(release) }) }
 			testcleanup.Add(t, letClose)
-			inject := service.srv.OnInject
-			service.srv.OnInject = func(ctx context.Context, info websocket.InjectInfo) error {
-				if info.Room == artifactID && isRoomClose(ctx) && first.CompareAndSwap(false, true) {
+
+			service.beforeRoomClosePin = func(room string) {
+				if room == artifactID && first.CompareAndSwap(false, true) {
 					close(parked)
 					<-release
 				}
-				return inject(ctx, info)
 			}
 			woken := make(chan struct{})
 			go func() {
@@ -2441,12 +2400,11 @@ func TestAnIssueWakeClosesTheRoomThatWasLoadingWhenItRecordedTheChange(t *testin
 	}
 	asked := make(chan struct{})
 	var askOnce sync.Once
-	inject := service.srv.OnInject
-	service.srv.OnInject = func(ctx context.Context, info websocket.InjectInfo) error {
-		if info.Room == artifactID && isRoomClose(ctx) {
+
+	service.beforeRoomClosePin = func(room string) {
+		if room == artifactID {
 			askOnce.Do(func() { close(asked) })
 		}
-		return inject(ctx, info)
 	}
 	handled := closeIssueOnItsOwnGoroutine(t, service, "DOC-1")
 	select {
@@ -2583,18 +2541,16 @@ func TestAnIssueWakeLoadsNoRoomInPlaceOfTheOneItLost(t *testing.T) {
 		t.Fatalf("load the room: %v", err)
 	}
 	load := service.currentLoad(artifactID)
-	inject := service.srv.OnInject
+
 	swept := false
-	service.srv.OnInject = func(ctx context.Context, info websocket.InjectInfo) error {
-		err := inject(ctx, info)
-		if err == nil && info.Room == artifactID && isRoomClose(ctx) && !swept {
+	service.beforeRoomClosePin = func(room string) {
+		if room == artifactID && !swept {
 			swept = true
 			sweepIdleRoomsNow(service)
 			if service.roomHeld(artifactID) {
 				t.Error("the idle sweep left the room, so the wake lost none")
 			}
 		}
-		return err
 	}
 	writeIssueClosed(t, database, "DOC-1", true)
 	service.issueOpenChanged(poolguard.WithTransactionTracking(context.Background()), "DOC-1")
@@ -2603,10 +2559,6 @@ func TestAnIssueWakeLoadsNoRoomInPlaceOfTheOneItLost(t *testing.T) {
 	}
 	if service.roomHeld(artifactID) || service.currentLoad(artifactID) != load && service.currentLoad(artifactID) != nil {
 		t.Fatal("the wake loaded the document again in place of the room it lost")
-	}
-	adapter := &servicePersistenceAdapter{store: service.persistence, service: service}
-	if _, err := adapter.LoadDocContext(withRoomClose(context.Background()), artifactID); !errors.Is(err, ErrServiceUnavailable) || !errors.Is(err, websocket.ErrRoomNotFound) {
-		t.Fatalf("a caller that waits for the load a close was refused got %v, want an error it retries", err)
 	}
 }
 
@@ -2882,7 +2834,10 @@ func TestARefusedAppendWithoutAnInstanceClosesTheRoomThatHasItsNameWhenItCloses(
 	}
 	original := service.srv.GetDoc(artifactID)
 	gate := service.srv.acquireGate(artifactID)
-	gate.Lock()
+	if err := gate.LockContext(t.Context()); err != nil {
+		service.srv.releaseGate(artifactID, gate)
+		t.Fatalf("hold the close gate: %v", err)
+	}
 	letClose := sync.OnceFunc(func() {
 		gate.Unlock()
 		service.srv.releaseGate(artifactID, gate)

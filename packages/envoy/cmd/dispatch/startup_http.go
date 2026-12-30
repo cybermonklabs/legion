@@ -15,20 +15,15 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
-	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/listenfd"
 )
@@ -122,21 +117,11 @@ func (state *startupState) embedderIdentity() string {
 
 func (state *startupState) prepareServer() {
 	ctx, database, appCtx := state.ctx, state.database, state.appCtx
-	boot, natsClient := state.boot, state.natsClient
+	boot := state.boot
 	cancel := state.cancel
 	answersLatency, waitIntakes, waitCancel := state.answersLatency, state.waitIntakes, state.waitCancel
 	leases, runner, shares := state.leases, &state.runner, state.shares
 	textVersionsEventsWake, textVersionsReleasedWake := state.wakes.textVersionsEvents, state.wakes.textVersionsReleased
-	var announcements startup.Publisher
-	if natsClient != nil {
-		announcements = natsClient
-	}
-	announcer := startup.New(startup.Deps{
-		Pool: database.Pool, Publisher: announcements, Commit: buildCommit, TupleKinds: refs.TupleKinds,
-		MembershipWake: state.wakes.announcerMembership, AnnouncedWake: state.wakes.announcerAnnounced,
-		Lists:  startup.BuildLists{Emits: model.RecordEventTypes, EmitsFields: model.RecordEventFields},
-		Agreed: api.DeliveryRankCutover(core.Deps{Store: database, Events: state.broker}, buildCommit),
-	})
 
 	routesHandler, background := routes.New(appCtx, app.MountAPI, boot.Roles)
 	if boot.Roles.Has(dispatchroles.API) {
@@ -205,7 +190,6 @@ func (state *startupState) prepareServer() {
 		state.stopGitHubRate()
 		state.exitBoot()
 	}
-	state.announcer = announcer
 	state.background = background
 	state.routesHandler = routesHandler
 	state.waitFill = waitFill
@@ -251,7 +235,7 @@ func (state *startupState) serve() {
 	handler := dispatchHandler(routesHandler, met, database, release, clock.Deadline{}, natsHealth{client: natsClient, outbox: outbox, presence: state.presence}, outboxPublisher, fileStore, buildCommit, announcer,
 		// kept for one release: decisions-step
 		decisionStep,
-		issuerHealth, reads)
+		issuerHealth, reads, boot.DocumentDeleteFile)
 	if !boot.MigrateStep {
 		state.server = newHTTPServer(handler, time.Now, accesslog.NewObserver(met, mountedMethods()))
 		state.server.Handler = recordRequestStarts(state.server.Handler)

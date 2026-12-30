@@ -140,6 +140,8 @@ var testSettingRows = []setting{
 		Description: "Fixed cadence of a test process's HNSW freeze pass, with its first tick at startup. A positive Go duration at most `1h`, never in a deployment."},
 	{Name: "DISPATCH_TEST_PROCESS_HEARTBEAT", Default: "`" + processes.HeartbeatInterval.String() + "`", Required: "no",
 		Description: "How often a test process stamps its row in the registry of live server processes, in place of the heartbeat a deployment runs it at. The live window stays three heartbeat intervals long. A process refused at boot waits that window and one heartbeat for the process that refused it to stop counting as live. A positive Go duration, for an end-to-end test only and never a real deployment."},
+	{Name: testFleetPodNameSetting, Default: "the host name", Required: "no",
+		Description: "Pod name reported by a test process in `/healthz` `fleet_pods`, in place of the host name a deployment reports, for an end-to-end test only and never a real deployment."},
 	{Name: "DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT", Default: "`10s`", Required: "no",
 		Description: "The statement_timeout of a test process's `GET /api/v1/search/coverage` read, in place of the 10 seconds a deployment holds it to; a positive Go duration, for an end-to-end test only and never a real deployment."},
 	{Name: "DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT", Default: "`5s`", Required: "no",
@@ -265,6 +267,7 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		problems.invalid("DISPATCH_TEST_DB_SIZE_RETRY", fmt.Errorf("DISPATCH_TEST_DB_SIZE_RETRY=%q (expected at most 1m0s: a test shortens the retry without changing the daily size interval)",
 			strings.TrimSpace(env.get("DISPATCH_TEST_DB_SIZE_RETRY"))))
 	}
+	boot.TestFleetPodName = strings.TrimSpace(env.get(testFleetPodNameSetting))
 	if boot.HNSWFreezeInterval > time.Hour {
 		problems.invalid("DISPATCH_TEST_HNSW_FREEZE_INTERVAL", fmt.Errorf("DISPATCH_TEST_HNSW_FREEZE_INTERVAL=%q (expected at most 1h)",
 			strings.TrimSpace(env.get("DISPATCH_TEST_HNSW_FREEZE_INTERVAL"))))

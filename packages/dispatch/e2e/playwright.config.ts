@@ -7,6 +7,7 @@ import {
   busSpecPattern,
   clockProjectNames,
   clockSpecPattern,
+  crossBuildSafeDeleteSpec,
   crossBuildSpec,
   multiprocessSpecs,
   nestingLayoutProjectName,
@@ -67,9 +68,20 @@ const webkitPhoneRows = [
 ];
 const signInSpecs = /\/signin\.multiprocess\.e2e\.ts$/;
 const twoBuildsSpecs = /\/two-builds\.multiprocess\.e2e\.ts$/;
-const dashboardCrossBuildExclusion = new RegExp(
-  `(?:^|[ /])${crossBuildSpec.replaceAll(".", "\\.")} (?!.*${sameBuildStoreTitle.source})`
-);
+const pageCapabilitySpecs = /\/cross-build-page-capabilities\.multiprocess\.e2e\.ts$/;
+// The rows of these cross-build specs other than the store rows whose titles end in
+// sameBuildStoreTitle, which run with both servers from this tree.
+function crossBuildRowsExceptSameBuild(specs: readonly string[]): RegExp {
+  const files = specs.map((spec) => spec.replaceAll(".", "\\.")).join("|");
+  return new RegExp(`(?:^|[ /])(?:${files}) (?!.*${sameBuildStoreTitle.source})`);
+}
+const dashboardCrossBuildExclusion = crossBuildRowsExceptSameBuild([
+  crossBuildSpec,
+  crossBuildSafeDeleteSpec,
+]);
+// With no build B named, the safe-delete spec runs only its two same-build store rows: every
+// other row of it needs a build B.
+const safeDeleteWithoutBuildB = crossBuildRowsExceptSameBuild([crossBuildSafeDeleteSpec]);
 const namesBuildB = binaryB !== undefined || Boolean(process.env.DISPATCH_E2E_WEB_DIST_B);
 const twoProcessWitnessSpecs = /\/concurrent-witness\.multiprocess\.e2e\.ts$/;
 const namesTwoProcessWitness = process.env.DISPATCH_E2E_TWO_PROCESS_WITNESS === "1";
@@ -130,10 +142,15 @@ const multiprocessProjects = [
             signInSpecs,
             verifiedGithubSpecs,
             ...(namesBuildB ? [] : [twoBuildsSpecs]),
+            ...(process.env.DISPATCH_E2E_PAGE_COMPATIBILITY === "1" ? [] : [pageCapabilitySpecs]),
             ...(namesTwoProcessWitness ? [] : [twoProcessWitnessSpecs]),
           ],
     grepInvert:
-      process.env.DISPATCH_E2E_DASHBOARD_SHARD === "1" ? dashboardCrossBuildExclusion : undefined,
+      process.env.DISPATCH_E2E_DASHBOARD_SHARD === "1"
+        ? dashboardCrossBuildExclusion
+        : namesBuildB
+          ? undefined
+          : safeDeleteWithoutBuildB,
     use: { ...devices["Desktop Chrome"] },
     retries: 0,
   },

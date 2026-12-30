@@ -825,12 +825,19 @@ func (s *Server) storeArtifact(
 		)
 	}
 	var responsePayload any
+	var storedReceipt string
+	if kind == "doc" && r.Header.Get(docs.UpdateReceiptsHeader) == "1" {
+		storedReceipt = ledger.UpdateReceipt(artifact.ID)
+	}
 	if err := ledger.CommitReading(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
 		responsePayload, err = answer(ctx, tx, artifact, version)
 		return err
 	}); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
+	}
+	if storedReceipt != "" {
+		w.Header().Set(docs.UpdateReceiptHeader, storedReceipt)
 	}
 	if input.filePicker && target.Session != "" {
 		accesslog.NoteFilePickerUpload(r.Context(), artifact.ID, version.Number)
@@ -976,15 +983,18 @@ func (s *Server) GetArtifact(w http.ResponseWriter, r *http.Request) {
 }
 
 type ArtifactText struct {
-	Asks         []displaymodel.TextAskWithTrees `json:"asks,omitzero"`
-	DeleteCount  *int64                          `json:"delete_count,omitempty"`
-	Markdown     string                          `json:"markdown"`
-	MarkdownTree displaymodel.DisplayTree        `json:"markdown_tree,omitempty"`
-	Token        string                          `json:"token"`
-	Unsettled    bool                            `json:"unsettled"`
-	Version      *int                            `json:"version"`
-	Blocks       *[]model.ArtifactBlock          `json:"blocks,omitempty"`
+	Asks           []displaymodel.TextAskWithTrees `json:"asks,omitzero"`
+	DeleteCount    *int64                          `json:"delete_count,omitempty"`
+	DocumentDelete *bool                           `json:"document_delete,omitempty"`
+	Markdown       string                          `json:"markdown"`
+	MarkdownTree   displaymodel.DisplayTree        `json:"markdown_tree,omitempty"`
+	Token          string                          `json:"token"`
+	Unsettled      bool                            `json:"unsettled"`
+	Version        *int                            `json:"version"`
+	Blocks         *[]model.ArtifactBlock          `json:"blocks,omitempty"`
 }
+
+var documentDeleteAnswers = [...]bool{false, true}
 
 func (s *Server) GetArtifactText(w http.ResponseWriter, r *http.Request) {
 	s.WriteArtifactText(w, r, func(err error) error { return err })
@@ -1023,6 +1033,10 @@ func (s *Server) WriteArtifactText(w http.ResponseWriter, r *http.Request, notFo
 	if answer.DeleteCount, err = s.documentDeleteCount(r.Context(), artifact.ID); err != nil {
 		s.WriteHandlerError(w, r, notFound(err))
 		return
+	}
+	answer.DocumentDelete = &documentDeleteAnswers[0]
+	if s.DocumentDeleteFlag().Allows(artifact.Project) {
+		answer.DocumentDelete = &documentDeleteAnswers[1]
 	}
 	if texttrees.Wanted(r) {
 		reader := s.ReadDisplayTrees(r.Context(), true)
@@ -2136,11 +2150,18 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input EditAr
 			return mutation.Keep(ctx, tx, nil, http.StatusOK)
 		}
 	}
+	var storedReceipt string
+	if r.Header.Get(docs.UpdateReceiptsHeader) == "1" {
+		storedReceipt = ledger.UpdateReceipt(artifact.ID)
+	}
 	if err := ledger.CommitReading(r.Context(), keep); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	committed := s.Clock().Now()
+	if storedReceipt != "" {
+		w.Header().Set(docs.UpdateReceiptHeader, storedReceipt)
+	}
 	release()
 	if edit.Applied > 0 {
 		s.Deps.Docs.ScheduleSettlement(artifact.ID)
@@ -2976,7 +2997,7 @@ func DocumentPlays(artifact model.Artifact, role string) bool {
 		(artifact.Role == "" && !artifact.Retired && artifact.IssueKey != nil && artifact.Slug == model.RoleDocumentSlugs[role])
 }
 
-func documentRoleOf(artifact model.Artifact) string {
+func DocumentRoleOf(artifact model.Artifact) string {
 	for role := range model.RoleDocumentSlugs {
 		if DocumentPlays(artifact, role) {
 			return role
@@ -3077,7 +3098,7 @@ func fileUnderRoleNameRefusal(target ArtifactTarget, kind, name string, found *m
 	}
 	slug, role := minted, ""
 	if found != nil {
-		slug, role = found.Slug, documentRoleOf(*found)
+		slug, role = found.Slug, DocumentRoleOf(*found)
 	} else if played := DocumentRole(target, "doc", minted); played != nil {
 		role = *played
 	}

@@ -8827,7 +8827,7 @@ describe("the lazy schemas a Legion pane's start uses", () => {
 describe("the register requests an architect's call builds at its first use", () => {
   const firstCall = async (
     operation: "register_gate" | "register_plan",
-    parameters: Record<string, unknown>,
+    parameters: { readonly issue: string; readonly artifactId: string; readonly version: number },
     route: string,
     golden: string
   ) => {
@@ -8837,14 +8837,33 @@ describe("the register requests an architect's call builds at its first use", ()
         "utf8"
       )
     ) as Record<string, unknown>;
+    const slug = operation === "register_gate" ? "spec" : "plan";
+    const document = {
+      id: parameters.artifactId,
+      issue_key: parameters.issue,
+      slug,
+      name: `${slug}.md`,
+      kind: "doc",
+      primary: operation === "register_gate",
+      approval: { state: "draft", latest_version: parameters.version },
+    };
     const { value: pane, used: atStart } = await usedBy(() =>
       bootPane({
         role: "architect",
         issue: "REPO-42",
         sessionId: `ses_first_use_${operation}`,
-        extraRoutes: (url) => (url.pathname === route ? Response.json(answer) : undefined),
+        extraRoutes: (url) => {
+          if (url.pathname === route) return Response.json(answer);
+          if (url.host !== "dispatch.register.test") return undefined;
+          if (url.pathname === `/api/v1/issues/${parameters.issue}`) {
+            return Response.json({ key: parameters.issue, artifacts: [document] });
+          }
+          return Response.json({ error: "no route" }, { status: 404 });
+        },
       })
     );
+    process.env.DISPATCH_URL = "http://dispatch.register.test";
+    process.env.DISPATCH_TOKEN = fixtureSecret("dsp");
     const legion = pane.tools.find((tool) => tool.name === "legion");
     if (legion === undefined) throw new Error("the legion tool was not registered");
     const { value: result, used: atCall } = await usedBy(() =>

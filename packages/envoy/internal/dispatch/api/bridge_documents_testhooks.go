@@ -59,6 +59,8 @@ var ServerDocumentSocketStillResolvesForTest = (*server).documentSocketStillReso
 
 var ServerFindArtifactByNameOrSlugForTest = (*server).FindArtifactByNameOrSlug
 
+var ServerJudgeDocumentRestoreForTest = (*server).judgeDocumentRestore
+
 var ServerLimitedTokenMessagesForTest = (*server).LimitedTokenMessages
 
 var ServerLoadAnchorArtifactForTest = (*server).LoadAnchorArtifact

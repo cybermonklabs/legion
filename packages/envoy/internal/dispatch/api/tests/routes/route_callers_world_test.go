@@ -18,6 +18,7 @@ import (
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -402,6 +403,10 @@ func (w *callerWorld) forCaller(t *testing.T, mount callerMount, kind capturedCa
 
 func callerHookedDocuments(t *testing.T, served *api.ServerForTest, deps *core.Deps, database *store.Store) {
 	t.Helper()
+	flag := filepath.Join(t.TempDir(), "document-delete")
+	apitest.WriteFlagForDocumentTest(t, flag, "off")
+	api.ServerDepsForTest(served).DocumentDeleteFile = flag
+	deps.DocumentDeleteFile = flag
 	service := docs.New(docs.Deps{
 		Store: database, Events: deps.Events, Settle: 20 * time.Millisecond, Origins: text.ServerOrigins(apitest.TestServerURL, nil, nil),
 		Logger: callerQuiet, TestHooks: true,

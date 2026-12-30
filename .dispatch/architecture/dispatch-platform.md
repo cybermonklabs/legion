@@ -43,6 +43,7 @@ paths:
   - packages/envoy/internal/dispatch/startup
   - packages/envoy/internal/dispatch/files
   - packages/envoy/internal/dispatch/config
+  - packages/envoy/internal/dispatch/deleteflag
   - packages/envoy/internal/dispatch/platform/routing
   - packages/envoy/internal/dispatch/platform/absent
   - packages/envoy/internal/dispatch/platform/writequeue

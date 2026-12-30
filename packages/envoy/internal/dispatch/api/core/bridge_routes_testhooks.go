@@ -55,6 +55,8 @@ const BrokerNotFoundCodeForTest = brokerNotFoundCode
 
 type BrokerRefusalV2ForTest = brokerRefusalV2
 
+const CallerArtifactDeleteForTest = CallerArtifactDeleteForAPI
+
 const CallerAuthorForTest = CallerAuthorForAPI
 
 const CallerIssueCloserForTest = CallerIssueCloserForAPI

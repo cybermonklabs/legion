@@ -1,0 +1,116 @@
+function metadataQuery(params: URLSearchParams, collectionOwner?: string, legacy = false): boolean {
+  let allowed = params.get("as_of") ? 1 : 0;
+  if (
+    (collectionOwner === "issues" || collectionOwner === "projects") &&
+    params.get("include_deleted") === "true"
+  ) {
+    allowed += 1;
+  }
+  if (collectionOwner === "projects" && legacy && params.get("unlinked") === "true") {
+    allowed += 1;
+  }
+  if (collectionOwner === "projects" && !legacy && params.has("issue")) {
+    if (
+      params.get("issue") !== "none" ||
+      params.get("limit") !== "200" ||
+      !/^(0|[1-9][0-9]*)$/.test(params.get("offset") ?? "") ||
+      params.has("as_of")
+    ) {
+      return false;
+    }
+    allowed += 3 + Number(params.has("reference"));
+  }
+  return params.size === allowed;
+}
+
+function pathSegment(value = ""): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+export function classifyArtifactRequest(
+  method: string,
+  url: URL
+): { kind: "artifact" | "socket"; id: string | undefined; metadata: boolean } | undefined {
+  const segments = url.pathname
+    .replace(/\/{2,}/g, "/")
+    .slice(1)
+    .split("/")
+    .map(pathSegment);
+  const [api, version, resource, id] = segments;
+  if (api === "ws" && version === "doc" && segments.length >= 3) {
+    return { kind: "socket", id: resource || undefined, metadata: false };
+  }
+  if (api !== "api" || (version !== "v1" && version !== "v2") || !id) return undefined;
+  if (resource === "artifacts") {
+    return {
+      kind: "artifact",
+      id,
+      metadata: method === "GET" && segments.length === 4 && metadataQuery(url.searchParams),
+    };
+  }
+  if (
+    (resource !== "issues" && resource !== "projects" && resource !== "agents") ||
+    segments[4] !== "artifacts"
+  ) {
+    return undefined;
+  }
+  const collection = segments.length === 5;
+  const named = version === "v1" && segments.length === 6 && Boolean(segments[5]);
+  return {
+    kind: "artifact",
+    id: undefined,
+    metadata:
+      method === "GET" &&
+      (collection || named) &&
+      metadataQuery(url.searchParams, collection ? resource : undefined, version === "v1"),
+  };
+}
+
+export async function serveFixtureRequest(
+  request: Request,
+  answer: (request: Request) => Response | Promise<Response>
+): Promise<Response> {
+  for (let redirects = 0; ; redirects += 1) {
+    const replay =
+      request.redirect === "follow" && request.body !== null ? request.clone() : request;
+    const response = await answer(request);
+    if (request.redirect === "manual" || ![301, 302, 303, 307, 308].includes(response.status)) {
+      return response;
+    }
+    if (request.redirect === "error") throw new TypeError("Fixture request refused a redirect");
+    const location = response.headers.get("location");
+    if (location === null) return response;
+    if (redirects === 20) throw new TypeError("Fixture request exceeded the redirect limit");
+    const target = new URL(location, request.url);
+    if (target.protocol !== "http:" && target.protocol !== "https:") {
+      throw new TypeError(`Fixture request cannot follow ${target.protocol}`);
+    }
+    const toGet =
+      ((response.status === 301 || response.status === 302) && request.method === "POST") ||
+      (response.status === 303 && request.method !== "GET" && request.method !== "HEAD");
+    request = new Request(target, {
+      method: toGet ? "GET" : replay.method,
+      body: toGet ? null : replay.body,
+      headers: replay.headers,
+      signal: replay.signal,
+      redirect: replay.redirect,
+    });
+  }
+}
+
+export function projectDocumentInventory(project: string, reference?: string, offset = 0): string {
+  const query = new URLSearchParams({ issue: "none" });
+  if (reference !== undefined) {
+    query.set("reference", reference);
+    query.set("include_deleted", "true");
+  }
+  query.set("limit", "200");
+  query.set("offset", String(offset));
+  return `/api/v2/projects/${project}/artifacts?${query}`;
+}
+
+export { projectDocumentPage } from "../../test/project-document-page";

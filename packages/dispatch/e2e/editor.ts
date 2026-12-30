@@ -21,6 +21,7 @@ import {
   documentFrame,
   updateClocks,
 } from "./document-frames";
+import { expectTimeout } from "./expect-timeout";
 import { untilRoutesSeeRequests } from "./held-press";
 import { clickWithRendererDiagnosis, setExpanded, settledState } from "./settled";
 import { asUser } from "./users";
@@ -241,8 +242,8 @@ async function setEditorRange(
   target: EditorRange,
   scope?: Locator
 ): Promise<void> {
-  await editor.waitFor();
-  await editor.focus();
+  await editor.waitFor({ timeout: expectTimeout });
+  await editor.focus({ timeout: expectTimeout });
   await (scope ?? editor).evaluate((root, target) => {
     const range = document.createRange();
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
@@ -510,6 +511,7 @@ export interface DocumentTransport {
   release(): Promise<number>;
   releaseServerFrames(): Promise<void>;
   sever(): Promise<void>;
+  connectedSockets(): readonly { readonly id: number; readonly url: string }[];
   closes(): readonly DocumentSocketClose[];
   clientFrames(): readonly DocumentFrame[];
   serverFrames(): readonly DocumentFrame[];
@@ -664,6 +666,7 @@ export async function documentTransport(
     else connects.push(connect);
   });
   return {
+    connectedSockets: () => live.map(({ id, route }) => ({ id, url: route.url() })),
     clientFrames: () => clientFrames,
     serverFrames: () => serverFrames,
     closes: () => closes,

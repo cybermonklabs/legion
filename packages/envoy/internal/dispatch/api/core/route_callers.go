@@ -22,6 +22,7 @@ const (
 	CallerBearer
 	CallerBrowser
 	CallerPerson
+	CallerArtifactDelete
 	CallerPersonApprove
 	CallerOwnSession
 	CallerLegionDaemon
@@ -109,6 +110,8 @@ func CallerKindFactsOf(kind CallerKind) CallerKindFacts {
 			Refuses: func(_ *Server, _ *http.Request, _ model.Actor, human bool) bool { return !human }}
 	case CallerPersonForAPI:
 		return CallerKindFacts{Name: "callerPerson", Auth: "any", Scopes: V2PersonScope, IntoAnotherSession: true}
+	case CallerArtifactDeleteForAPI:
+		return CallerKindFacts{Name: "callerArtifactDelete", Auth: "any", Scopes: V2PersonScope, Alternative: DocumentDeleteRuleForAPI, Path: "id"}
 	case CallerPersonApproveForAPI:
 		return CallerKindFacts{Name: "callerPersonApprove", Auth: "any", Scopes: V2SettlesScope, IntoAnotherSession: true}
 	case CallerOwnSessionForAPI:

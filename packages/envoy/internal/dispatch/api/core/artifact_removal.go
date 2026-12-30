@@ -5,6 +5,7 @@ import (
 
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/deleteflag"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -38,14 +39,29 @@ type ArtifactDeletedBody struct {
 
 func (refusal *ArtifactDeletedRefusal) Error() string {
 	by := refusal.artifact.DeletedBy
-	return fmt.Sprintf("artifact %s (%s) was deleted by %s %s at %s; this Dispatch does not restore documents yet",
+	return fmt.Sprintf("artifact %s (%s) was deleted by %s %s at %s",
 		refusal.artifact.Slug, refusal.artifact.Name, by.Kind, by.ID,
 		refusal.artifact.DeletedAt.UTC().Format(time.RFC3339))
 }
 
-func (refusal *ArtifactDeletedRefusal) body(code string) ArtifactDeletedBody {
+func (refusal *ArtifactDeletedRefusal) body(code string, restoreEnabled bool) ArtifactDeletedBody {
+	var suffix string
+	switch {
+	case restoreEnabled:
+		suffix = "; dispatch artifact-restore brings it back"
+	case refusal.artifact.Project != "":
+		suffix = "; " + DocumentDeleteOffReason(refusal.artifact.Project)
+	}
 	return ArtifactDeletedBody{
 		Code: code, DeletedAt: *refusal.artifact.DeletedAt, DeletedBy: refusal.artifact.DeletedBy.Recorded(),
-		Error: refusal.Error(),
+		Error: refusal.Error() + suffix,
 	}
+}
+
+func DocumentDeleteOffReason(project string) string {
+	return "document delete and restore are off for project " + project + " (Dispatch flag document_delete)"
+}
+
+func (s *Server) DocumentDeleteFlag() deleteflag.Flag {
+	return deleteflag.Read(s.Deps.DocumentDeleteFile)
 }

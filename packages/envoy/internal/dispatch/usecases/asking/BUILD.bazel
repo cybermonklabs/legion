@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "approval.go",
         "asks.go",
+        "document.go",
         "endings.go",
         "followers.go",
         "issue.go",

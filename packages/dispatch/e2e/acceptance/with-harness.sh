@@ -13,12 +13,13 @@ fi
 exports="$(mktemp)"
 errors="$(mktemp)"
 harness=""
+ready=false
 
 cleanup() {
   if [[ -n "$harness" ]]; then
     kill "$harness" 2>/dev/null
     wait "$harness" 2>/dev/null
-    if ! grep -q '^export DISPATCH_E2E_REUSE_SERVERS=1$' "$exports"; then
+    if ! "$ready"; then
       printf 'the harness stopped before it was up:\n' >&2
       cat -- "$errors" >&2
     fi
@@ -29,15 +30,17 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-bun e2e/harness-up.ts >"$exports" 2>"$errors" &
+exec {harness_output}< <(exec bun e2e/harness-up.ts 2>"$errors")
 harness=$!
 
-until grep -q '^export DISPATCH_E2E_REUSE_SERVERS=1$' "$exports"; do
-  if ! kill -0 "$harness" 2>/dev/null; then
-    exit 1
+while IFS= read -r -u "$harness_output" line; do
+  printf '%s\n' "$line" >>"$exports" || exit 1
+  if [[ $line == 'export DISPATCH_E2E_REUSE_SERVERS=1' ]]; then
+    ready=true
+    break
   fi
-  sleep 1
 done
+"$ready" || exit 1
 
 # shellcheck disable=SC1090 # the stack's own exports, written by e2e/harness-up.ts above
 . "$exports"

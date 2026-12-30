@@ -29,6 +29,11 @@ func NewSettleRig(t *testing.T) SettleRig {
 	return newSettleRigOn(t, TestServerOptions{})
 }
 
+func NewSettleRigOn(t *testing.T, options TestServerOptions) SettleRig {
+	t.Helper()
+	return newSettleRigOn(t, options)
+}
+
 func newSettleRigOn(t *testing.T, options TestServerOptions) SettleRig {
 	t.Helper()
 	issuer := apitest.NewServiceTokenIssuer(t)

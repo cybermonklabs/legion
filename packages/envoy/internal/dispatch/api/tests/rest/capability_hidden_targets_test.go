@@ -551,7 +551,7 @@ func judgedRouteTargetDrives(targets hiddenTargetFixtures) map[string]judgedRout
 		},
 		"DELETE /api/v2/artifacts/{id}": {
 			tool:            "dispatch_artifact_delete",
-			noRefusedReason: "judgeDocumentRemoval checks routeScopeRefusal (person scope, tripped by project-scoped) and actingPersonOf before reading; dispatch_artifact_delete sends no body inputs",
+			noRefusedReason: "judgeDocumentRemoval checks routeScopeRefusal (person scope, tripped by project-scoped) and actingPersonOf before reading; with the document delete flag off, as here, it removes permanently and reads no body input (only a marked delete reads actor)",
 		},
 		"PATCH /api/v2/issues/{key}": {
 			tool:     "dispatch_issue_update",

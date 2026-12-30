@@ -32,16 +32,21 @@ var (
 )
 
 var (
-	// DocumentDeleted is a request that reads or writes a document an earlier build's delete
-	// marked, or that writes under the name or the slug such a document holds.
+	// DocumentDeleted is a read or write of a marked document, or an upload under the name
+	// or slug the marked document keeps.
 	DocumentDeleted = Condition{"document deleted"}
+	// DocumentNotDeletable is a marked deletion of a protected document.
+	DocumentNotDeletable = Condition{"document not deletable"}
 	// ArtifactTouched is the removal of an issue document that holds writing, a later version, an
 	// unsettled edit or anything that names it, or of the spec, a role document or an artifact that
 	// is no document.
 	ArtifactTouched = Condition{"document touched"}
 	// ProjectDocumentRemoved is a project's document on the removal of an untouched issue document.
 	ProjectDocumentRemoved = Condition{"removal of a project document"}
-	// RestoreWithheld is a restore of a document, which this Dispatch refuses.
+	// ArtifactRemovalWithoutPersonScope is a permanent removal requested by a caller
+	// without the person scope when marked deletion is disabled for the project.
+	ArtifactRemovalWithoutPersonScope = Condition{"removal with marked deletion disabled and no person scope"}
+	// RestoreWithheld is a restore in a project where marked deletion is disabled.
 	RestoreWithheld = Condition{"restore withheld"}
 	// EarlierPageWrite is a write of document text from an earlier page, one that names its build
 	// and not the document-delete capability, to a document whose count of deletes is above 0: the

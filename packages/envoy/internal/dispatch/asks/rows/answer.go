@@ -133,16 +133,21 @@ func NodeAnswerJSONOf(ask string) string {
 			'at', ` + nodeValueOf(ask, graphstore.TupleAnsweredAt) + `) end`
 }
 
-// withdrawnOf is the test that the close of its issue closed the ask.
-func withdrawnOf(ask string) string {
+// WithdrawnOf is the test that the close of its issue closed the ask.
+func WithdrawnOf(ask string) string {
 	return ask + `.state = '` + StateResolved + `' and ` + ask + `.resolution->>'kind' = '` + model.AskResolutionWithdrawn + `'`
 }
 
 // RestorableOf is the test that a reopen of its issue opens the ask again: a withdrawn one whose
 // document was not deleted.
 func RestorableOf(ask string) string {
-	return withdrawnOf(ask) + ` and not exists (
+	return WithdrawnOf(ask) + ` and not exists (
 		select from artifact_deletions d
 		where d.deleted_at is not null and d.artifact_id = coalesce(` + ask + `.block_artifact_id,
 			case when ` + ask + `.kind = 'approval' then (` + ask + `.approval->>'artifact_id')::uuid end))`
+}
+
+// DocumentDeletedOf is the test that the delete of its document closed the ask.
+func DocumentDeletedOf(ask string) string {
+	return ask + `.state = '` + StateResolved + `' and ` + ask + `.resolution->>'kind' = '` + model.AskResolutionDocumentDeleted + `'`
 }

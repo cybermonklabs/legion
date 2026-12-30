@@ -201,7 +201,8 @@ func roleRouteDispatchMux(
 	})
 	input := dispatchapi.DepsInput{
 		Store: database, Identity: caller, AgentTokens: tokens, ServerURL: "https://dispatch.example",
-		EnvoyURL: envoyURL, Docs: documents, Events: broker, AgentPublisher: publisher,
+		EnvoyURL: envoyURL, Docs: documents, Events: broker,
+		PostsDepsInput: dispatchapi.PostsDepsInput{AgentPublisher: publisher},
 	}
 	configure(&input)
 	deps, err := dispatchapi.NewDeps(input)

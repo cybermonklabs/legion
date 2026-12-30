@@ -15,33 +15,35 @@ import (
 
 // Switches is one server's switches. Each is read on its own, as the code it steers reads it.
 type Switches struct {
-	capabilityCheckOff  atomic.Bool
-	deleteCountFenceOff atomic.Bool
-	generationCheckOff  atomic.Bool
-	failNextAppend      atomic.Pointer[string]
-	storeDelay          atomic.Int64
-	observerDelay       atomic.Int64
-	holdOffArtifact     atomic.Pointer[string]
-	settlementPause     atomic.Pointer[string]
-	parkedAppendPause   atomic.Pointer[string]
-	earlierPage4410     atomic.Bool
-	pauseMu             sync.Mutex
-	pauseMoved          chan struct{}
+	capabilityCheckOff     atomic.Bool
+	deleteCountFenceOff    atomic.Bool
+	generationCheckOff     atomic.Bool
+	failNextAppend         atomic.Pointer[string]
+	storeDelay             atomic.Int64
+	observerDelay          atomic.Int64
+	holdOffArtifact        atomic.Pointer[string]
+	settlementPause        atomic.Pointer[string]
+	parkedAppendPause      atomic.Pointer[string]
+	earlierPage4410        atomic.Bool
+	countCheckOpenFlagOnly atomic.Bool
+	pauseMu                sync.Mutex
+	pauseMoved             chan struct{}
 }
 
 // Settings is every switch at once, with the names PUT /api/v1/artifacts/_test/safe-delete takes.
 // Its zero value is production's: every check on, no delay and no failure.
 type Settings struct {
-	CapabilityCheckOff    bool   `json:"capability_check_off"`
-	DeleteCountFenceOff   bool   `json:"delete_count_fence_off"`
-	GenerationCheckOff    bool   `json:"generation_check_off"`
-	FailNextAppend        string `json:"fail_next_append"`
-	StoreDelayMS          int64  `json:"store_delay_ms" minimum:"0"`
-	ObserverDelayMS       int64  `json:"observer_delay_ms" minimum:"0"`
-	HoldOffArtifact       string `json:"hold_off_artifact"`
-	SettlementCommitPause string `json:"settlement_commit_pause"`
-	ParkedAppendPause     string `json:"parked_append_pause"`
-	EarlierPageClose4410  bool   `json:"earlier_page_close_4410"`
+	CapabilityCheckOff     bool   `json:"capability_check_off"`
+	DeleteCountFenceOff    bool   `json:"delete_count_fence_off"`
+	GenerationCheckOff     bool   `json:"generation_check_off"`
+	FailNextAppend         string `json:"fail_next_append"`
+	StoreDelayMS           int64  `json:"store_delay_ms" minimum:"0"`
+	ObserverDelayMS        int64  `json:"observer_delay_ms" minimum:"0"`
+	HoldOffArtifact        string `json:"hold_off_artifact"`
+	SettlementCommitPause  string `json:"settlement_commit_pause"`
+	ParkedAppendPause      string `json:"parked_append_pause"`
+	EarlierPageClose4410   bool   `json:"earlier_page_close_4410"`
+	CountCheckOpenFlagOnly bool   `json:"count_check_open_flag_only"`
 }
 
 // Set replaces every switch with settings, so a member settings leaves out turns its check back on.
@@ -57,6 +59,7 @@ func (s *Switches) Set(settings Settings) {
 	s.observerDelay.Store(int64(time.Duration(settings.ObserverDelayMS) * time.Millisecond))
 	s.holdOffArtifact.Store(&settings.HoldOffArtifact)
 	s.earlierPage4410.Store(settings.EarlierPageClose4410)
+	s.countCheckOpenFlagOnly.Store(settings.CountCheckOpenFlagOnly)
 	s.pauseMu.Lock()
 	defer s.pauseMu.Unlock()
 	s.settlementPause.Store(&settings.SettlementCommitPause)
@@ -71,9 +74,14 @@ func (s *Switches) Set(settings Settings) {
 // whose count of deletes is above 0 (Settings.CapabilityCheckOff).
 func (s *Switches) CapabilityCheckOn() bool { return s == nil || !s.capabilityCheckOff.Load() }
 
-// DeleteCountFenceOn reports whether a document socket behind the document's count of deletes is
-// closed (Settings.DeleteCountFenceOff).
+// DeleteCountFenceOn reports whether the delete-count fence is on: a socket of a page with the
+// document-delete capability that carries a count other than the document's own, or an earlier
+// page's socket that carries a lower count, is closed (Settings.DeleteCountFenceOff).
 func (s *Switches) DeleteCountFenceOn() bool { return s == nil || !s.deleteCountFenceOff.Load() }
+
+func (s *Switches) CountCheckOpenFlagOnly() bool {
+	return s != nil && s.countCheckOpenFlagOnly.Load()
+}
 
 // GenerationCheckOn reports whether a write of caller content that names a count of deletes other
 // than the document's is refused (Settings.GenerationCheckOff).

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"sort"
 	"strconv"
@@ -98,10 +99,21 @@ func (s *server) gateCallerScopes(route core.ApiRoute, next http.HandlerFunc) ht
 		next = s.refusingGate(route, facts.ScopeRefuses, next)
 	}
 	admitted := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		actor, _, _ := core.AdmittedCallerOf(r)
+		actor, human, _ := core.AdmittedCallerOf(r)
 		timed := core.AuthTimeOf(r.Context())
 		timed.Start()
 		refusal := callerScopesRefusal(actor, facts)
+		if facts.Alternative == core.DocumentDeleteRuleForAPI {
+			flag := s.DocumentDeleteFlag()
+			r = r.WithContext(context.WithValue(r.Context(), documentDeleteRequestFlagKey{}, flag))
+			if refusal != nil {
+				var allowed bool
+				r, allowed = s.markedDeleteAllowsCaller(r, flag, actor, human)
+				if allowed {
+					refusal = nil
+				}
+			}
+		}
 		timed.Stop()
 		if refusal != nil {
 			s.WriteHandlerError(w, r, refusal)

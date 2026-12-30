@@ -2,7 +2,6 @@ package docs
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -12,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
@@ -20,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
@@ -224,6 +221,71 @@ func TestAWriteOnTheOtherProcessReachesThisProcessesBrowserWithoutAClose(t *test
 		return !roomBehind(t, pair.taskA, pair.artifactID)
 	})
 	requireRoomStillWrites(t, pair.taskA, pair.artifactID, 3)
+}
+
+func TestACatchUpCanceledDuringApplyStillReachesTheBrowser(t *testing.T) {
+	t.Parallel()
+	pair := newProcessPair(t)
+	service, room := pair.taskA, pair.artifactID
+	browser := connectWriter(t, pair.serverA.URL, room, "alice")
+	testwait.Receive(t, "the browser's initial document", browser.Answers)
+
+	live := service.srv.GetDoc(room)
+	if live == nil {
+		t.Fatal("the browser has no resident room")
+	}
+	cursor := service.cursorOf(live)
+	if cursor == nil {
+		t.Fatal("the resident room has no catch-up cursor")
+	}
+	const paragraph = "Bob writes on the other process before catch-up."
+	pair.leaveTaskABehind(t, 1, model.Actor{Kind: "user", ID: "bob"}, paragraph+"\n")
+	head := storedHead(t, pair.database, room)
+	want := storedMarkdown(t, pair.database, room)
+	if !strings.Contains(want, paragraph) || strings.Contains(peerMarkdown(browser), paragraph) {
+		t.Fatal("the other process's paragraph must be stored and absent from the browser before catch-up")
+	}
+
+	turn, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	unsubscribe := live.OnUpdate(func(_ []byte, origin any) {
+		if _, remote := origin.(*remoteUpdateOrigin); remote {
+			cancel()
+		}
+	})
+	defer unsubscribe()
+	outcome, err := service.catchUpRoom(turn, pair.database.Pool, room, live)
+	if !errors.Is(turn.Err(), context.Canceled) {
+		t.Fatal("applying the stored update did not cancel the catch-up turn")
+	}
+	if through, above := cursor.held(); through != head || len(above) != 0 {
+		t.Fatalf("the room cursor holds %d and %v after applying the stored update, want the stored head %d and nothing above", through, above, head)
+	}
+	tree, readErr := service.liveTree(live)
+	if readErr != nil {
+		t.Fatalf("read the live document after catch-up: %v", readErr)
+	}
+	if got, renderErr := renderTree(tree); renderErr != nil || got != want {
+		t.Fatalf("the live document after catch-up renders %q (%v), want %q", got, renderErr, want)
+	}
+	if err != nil || outcome != catchUpApplied {
+		t.Fatalf("catch-up canceled during apply = %v, %v; want catchUpApplied and no error", outcome, err)
+	}
+	if err := service.roomFailure(room); err != nil {
+		t.Fatalf("the room failed after applying the stored update: %v", err)
+	}
+	if service.srv.GetDoc(room) != live {
+		t.Fatal("the room was replaced rather than caught up")
+	}
+	testwait.Until(t, "the browser to receive the catch-up broadcast", func() (string, bool) {
+		select {
+		case <-browser.Ended:
+			t.Fatal("the browser's socket closed during catch-up")
+		default:
+		}
+		got := peerMarkdown(browser)
+		return got, got == want
+	})
 }
 
 func TestAHeadAnnouncementFromThisProcessReadsNothing(t *testing.T) {
@@ -431,6 +493,103 @@ func TestARebuildOnTheOtherProcessClosesAResidentRoom(t *testing.T) {
 			}
 			requireSocketEndedAndReloadsNewHistory(t, pair, browser, build.name, "Rebuilt elsewhere.\n", "First.")
 		})
+	}
+}
+
+func TestAReplacedHistoryCatchUpReleasesItsTransactionAndLaneAtTheBound(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pair := newResidentProcessPair(t)
+	service, room := pair.taskA, pair.artifactID
+	if err := service.warmLiveDocument(ctx, room); err != nil {
+		t.Fatalf("load the room whose history will be replaced: %v", err)
+	}
+	waitForLandedAppends(t, service, room)
+	replaceStoredHistory(t, pair.database, room, "Rebuilt elsewhere.\n")
+
+	holder, err := pair.database.Pool.Dedicated(ctx, "test catch-up lock holder")
+	if err != nil {
+		t.Fatalf("open the room lock holder: %v", err)
+	}
+	defer holder.Close(ctx)
+	if _, err := holder.Exec(ctx, `select pg_advisory_lock(hashtext($1))`, room); err != nil {
+		t.Fatalf("hold the room lock: %v", err)
+	}
+
+	catchUps := service.catchUps
+	now := time.Now()
+	catchUps.now = func() time.Time { return now }
+	listening, _ := startRoomSync(t, newListenerHub(service), newRoomSync(service))
+	type confirmationWait struct {
+		pid                            int32
+		started, databaseNow, localNow time.Time
+	}
+	waiter := testwait.UntilBeforeAnswer(t, "the confirmation transaction to wait for the held room lock", "the connected sweep", listening, func() (confirmationWait, bool) {
+		var w confirmationWait
+		err := holder.QueryRow(ctx, `
+			select waiting.pid, a.xact_start, clock_timestamp()
+			from pg_locks waiting
+			join pg_locks held using (locktype, database, classid, objid, objsubid)
+			join pg_stat_activity a on a.pid = waiting.pid and a.datid = waiting.database
+			where waiting.locktype = 'advisory' and waiting.objsubid = 1
+			  and not waiting.granted and held.granted and held.pid = pg_backend_pid()
+			  and a.xact_start is not null
+		`).Scan(&w.pid, &w.started, &w.databaseNow)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return w, false
+		}
+		if err != nil {
+			t.Fatalf("read the backend waiting for the room lock: %v", err)
+		}
+		w.localNow = time.Now()
+		return w, true
+	})
+
+	const bound, slack = 5 * time.Second, 1500 * time.Millisecond
+	started := waiter.localNow.Add(waiter.started.Sub(waiter.databaseNow))
+	type laneProgress struct {
+		at    time.Time
+		retry time.Duration
+	}
+	marker := make(chan laneProgress, 1)
+	catchUps.lane.push(func(context.Context) {
+		catchUps.mu.Lock()
+		retry := catchUps.deferred[room].Sub(catchUps.now())
+		catchUps.mu.Unlock()
+		marker <- laneProgress{at: time.Now(), retry: retry}
+	})
+
+	deadline := time.NewTimer(time.Until(started.Add(bound + slack)))
+	defer deadline.Stop()
+	<-deadline.C
+	var state string
+	var openSince *time.Time
+	var waiterLocked, holderLocked bool
+	if err := holder.QueryRow(ctx, `
+		select coalesce(a.state, 'absent'), a.xact_start,
+		       exists (select from pg_locks where pid = $1 and locktype = 'advisory'),
+		       exists (select from pg_locks where pid = pg_backend_pid() and locktype = 'advisory' and granted)
+		from (select 1) probe left join pg_stat_activity a on a.pid = $1
+	`, waiter.pid).Scan(&state, &openSince, &waiterLocked, &holderLocked); err != nil {
+		t.Fatalf("read the confirmation backend %d after the bound: %v", waiter.pid, err)
+	}
+	if !holderLocked {
+		t.Fatal("the holder released the room lock before the bound was checked")
+	}
+	if (state != "idle" && state != "absent") || openSince != nil || waiterLocked {
+		t.Errorf("confirmation backend %d did not release its transaction and advisory lock within %s: state=%s, transaction open=%t, advisory lock present=%t",
+			waiter.pid, bound+slack, state, openSince != nil, waiterLocked)
+	}
+	select {
+	case got := <-marker:
+		if elapsed := got.at.Sub(started); elapsed < bound-slack || elapsed > bound+slack {
+			t.Errorf("the queued callback ran after %s, want within %s of the %s transaction bound", elapsed, slack, bound)
+		}
+		if got.retry <= 0 {
+			t.Errorf("the blocked room's retry delay at the queued callback was %s, want a positive delay", got.retry)
+		}
+	default:
+		t.Errorf("the queued callback could not run within %s while the room lock was still held", bound+slack)
 	}
 }
 
@@ -684,6 +843,82 @@ func TestARoomLeftBehindWhileTheListenerWasDownIsCaughtUpOnTheReconnect(t *testi
 	}
 }
 
+func TestADueCatchUpYieldsToAQueuedNoticeBeforeTheNextRoom(t *testing.T) {
+	t.Parallel()
+	for _, trigger := range []string{"due wake", "reconnect sweep"} {
+		t.Run(trigger, func(t *testing.T) {
+			ctx, stop := context.WithCancel(context.Background())
+			defer stop()
+			database := storetest.Open(t)
+			service, _ := newTestServiceInstance(t, database)
+			holdRoomsResident(t, service)
+			rooms := []string{createDocument(t, database, "First."), createDocument(t, database, "Second.")}
+			for _, room := range rooms {
+				if err := service.warmLiveDocument(ctx, room); err != nil {
+					t.Fatalf("load room %s: %v", room, err)
+				}
+				waitForLandedAppends(t, service, room)
+			}
+
+			notes := watchCatchUps(t, service)
+			catchUps := service.catchUps
+			noticeRoom := rooms[0]
+			atNotice := make(chan int, 1)
+			catchUps.decided = func(room string) {
+				if room == noticeRoom {
+					atNotice <- len(notes.reads)
+				}
+			}
+			atListening := make(chan int, 1)
+			rs := newRoomSync(service)
+			rs.listening = func() { atListening <- len(notes.reads) }
+			run := rs.register(newListenerHub(service))
+			lane := catchUps.lane
+			if trigger == "due wake" {
+				now := catchUps.now()
+				catchUps.now = func() time.Time { return now }
+				catchUps.deferred[rooms[0]] = now.Add(-time.Second)
+				catchUps.deferred[rooms[1]] = now.Add(time.Hour)
+			} else {
+				lane.push(rs.connected)
+			}
+			payload := fmt.Sprintf(`{"r":%q,"p":%q}`, noticeRoom, service.processID)
+			lane.push(func(ctx context.Context) {
+				catchUps.headNotified(ctx, payload)
+				if trigger == "due wake" {
+					catchUps.mu.Lock()
+					catchUps.deferred[rooms[1]] = catchUps.now()
+					catchUps.mu.Unlock()
+				}
+			})
+			stopped := make(chan struct{})
+			go func() {
+				defer close(stopped)
+				run(ctx)
+			}()
+			testcleanup.Add(t, func() { testwait.Receive(t, "the room sync to stop", stopped) })
+
+			if got := testwait.Receive(t, "the queued head notice to run", atNotice); got != 1 {
+				t.Fatalf("%d catch-up reads had run at the queued notice, want one", got)
+			}
+			if trigger == "reconnect sweep" {
+				if got := testwait.Receive(t, "the reconnect to finish its sweep", atListening); got != len(rooms) {
+					t.Fatalf("the listening callback ran after %d reads, want %d", got, len(rooms))
+				}
+			}
+			got := []string{
+				testwait.Receive(t, "the first catch-up read", notes.reads),
+				testwait.Receive(t, "the second catch-up read", notes.reads),
+			}
+			slices.Sort(got)
+			slices.Sort(rooms)
+			if !slices.Equal(got, rooms) {
+				t.Fatalf("catch-up read rooms %v, want one read of each of %v", got, rooms)
+			}
+		})
+	}
+}
+
 func waitForCatchUpsIdle(t *testing.T, service *Service, artifactID string) {
 	t.Helper()
 	catchUps := service.catchUps
@@ -748,251 +983,4 @@ func TestABurstOfBareAnnouncementsCostsOneCatchUp(t *testing.T) {
 	if roomBehind(t, pair.taskA, pair.artifactID) {
 		t.Fatal("task A's room is behind the head after the burst's catch-up")
 	}
-}
-
-type documentHeadNotification struct {
-	channel string
-	payload string
-}
-
-func listenForDocumentChanges(t *testing.T, database *store.Store) <-chan documentHeadNotification {
-	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
-	heard := make(chan documentHeadNotification, 16)
-	listening := make(chan struct{})
-	done := make(chan struct{})
-	var connects atomic.Int32
-	listener := &pglisten.Listener{
-		Dial:     database.Pool.Listener,
-		Channels: []string{documentHeadChannel, documentChangedChannel, documentTestMarkerChannel},
-		OnConnected: func() {
-			if connects.Add(1) == 1 {
-				close(listening)
-				return
-			}
-			select {
-			case heard <- documentHeadNotification{channel: listenerRedialed}:
-			case <-ctx.Done():
-			}
-		},
-		OnNotify: func(channel, payload string) {
-			select {
-			case heard <- documentHeadNotification{channel: channel, payload: payload}:
-			case <-ctx.Done():
-			}
-		},
-	}
-	go func() {
-		defer close(done)
-		listener.Run(ctx)
-	}()
-	testcleanup.Add(t, func() {
-		cancel()
-		<-done
-	})
-	testwait.Receive(t, "the test's own listener to listen", listening)
-	return heard
-}
-
-const listenerRedialed = "(the test's listener redialed)"
-
-func requireAnnouncement(t *testing.T, heard <-chan documentHeadNotification, artifactID string, head, generation int64, sender, what string) {
-	t.Helper()
-	for _, want := range []string{documentHeadChannel, documentChangedChannel} {
-		got := testwait.Receive(t, what+": the "+want+" announcement", heard)
-		if got.channel != want {
-			t.Fatalf("%s: heard %s first, want %s then %s", what, got.channel, documentHeadChannel, documentChangedChannel)
-		}
-		if want == documentChangedChannel {
-			if got.payload != artifactID {
-				t.Fatalf("%s: the bare announcement names %s, want %s", what, got.payload, artifactID)
-			}
-			continue
-		}
-		var announced documentHead
-		if err := json.Unmarshal([]byte(got.payload), &announced); err != nil {
-			t.Fatalf("%s: decode the head announcement %q: %v", what, got.payload, err)
-		}
-		if announced.G == nil {
-			t.Fatalf("%s: the head announcement %+v carries no generation, want %d", what, announced, generation)
-		}
-		if announced.R != artifactID || announced.V != head || announced.P != sender || *announced.G != generation {
-			t.Fatalf("%s: the head announcement is {R:%s V:%d P:%s G:%d}, want {R:%s V:%d P:%s G:%d}",
-				what, announced.R, announced.V, announced.P, *announced.G, artifactID, head, sender, generation)
-		}
-	}
-}
-
-const documentTestMarkerChannel = "test_document_announcement_marker"
-
-func requireNoAnnouncement(t *testing.T, database *store.Store, heard <-chan documentHeadNotification, what string) {
-	t.Helper()
-	marker := uuid.NewString()
-	if _, err := database.Pool.Exec(testwait.Context(t), `select pg_notify($1, $2)`, documentTestMarkerChannel, marker); err != nil {
-		t.Fatalf("%s: send the listener's progress marker: %v", what, err)
-	}
-	got := testwait.Receive(t, what+": the listener's progress marker", heard)
-	if got.channel != documentTestMarkerChannel || got.payload != marker {
-		t.Fatalf("%s: heard %s %q", what, got.channel, got.payload)
-	}
-}
-
-type announcementFence struct {
-	persist    *PgVersioned
-	artifactID string
-}
-
-const fenceSender = "the-fence"
-
-func newAnnouncementFence(t *testing.T, database *store.Store) *announcementFence {
-	t.Helper()
-	persist := NewPgVersioned(database)
-	persist.processID = fenceSender
-	return &announcementFence{persist: persist, artifactID: createIssueDocument(t, database, 900, "# Fence")}
-}
-
-func TestADurableAppendIsAnnouncedOnlyWhenItsTransactionCommits(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	artifactID := createDocument(t, database, "# First")
-	heard := listenForDocumentChanges(t, database)
-	persist := NewPgVersioned(database)
-	persist.processID = "process-under-test"
-	ctx := context.Background()
-
-	for _, commit := range []bool{false, true} {
-		tx, err := database.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin the append: %v", err)
-		}
-		defer func() { _ = tx.Rollback(ctx) }()
-		version, err := persist.AppendUpdateTx(ctx, tx, artifactID, paragraphUpdate(), true)
-		if err != nil {
-			t.Fatalf("append an update: %v", err)
-		}
-		requireNoAnnouncement(t, database, heard, "before the append's transaction ended")
-		if !commit {
-			if err := tx.Rollback(ctx); err != nil {
-				t.Fatalf("roll the append back: %v", err)
-			}
-			requireNoAnnouncement(t, database, heard, "a rolled-back append")
-			continue
-		}
-		if err := tx.Commit(ctx); err != nil {
-			t.Fatalf("commit the append: %v", err)
-		}
-		requireAnnouncement(t, heard, artifactID, int64(version), 0, "process-under-test", "a committed append")
-		requireNoAnnouncement(t, database, heard, "after the committed append's one announcement")
-	}
-}
-
-// If this test fails because it is brittle, delete it.
-func TestAJoinedTransactionAnnouncesEachDocumentOnceWithItsLastVersion(t *testing.T) {
-	t.Parallel()
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
-	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
-	heard := listenForDocumentChanges(t, service.store)
-	ctx := context.Background()
-	tx, err := service.store.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the transaction: %v", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	joined, ledger := service.Join(ctx, tx)
-	defer ledger.Discard()
-	agent := model.Actor{Kind: "session", ID: "agent-session"}
-	for _, paragraph := range []string{"Agent's first.", "Agent's second."} {
-		if _, err := service.ApplyOps(joined, artifactID, []model.EditOp{{Op: "insert", Markdown: paragraph, After: "Second."}}, agent, nil); err != nil {
-			t.Fatalf("apply %q: %v", paragraph, err)
-		}
-	}
-	write := joinedLiveWrite(joined, artifactID)
-	if write == nil || len(write.versions) != 2 {
-		t.Fatal("the transaction did not append twice, so nothing here is tested")
-	}
-	last := int64(write.versions[1])
-	requireNoAnnouncement(t, service.store, heard, "before the commit")
-	if err := ledger.Commit(ctx); err != nil {
-		t.Fatalf("commit: %v", err)
-	}
-	requireAnnouncement(t, heard, artifactID, last, 0, service.ProcessID(), "the joined transaction's commit")
-	requireNoAnnouncement(t, service.store, heard, "after the commit's one announcement")
-}
-
-// One transaction a caller joined can append to several documents - an accept writes a document
-// and the issue's own - and owes each of them one room state row write and one announcement at
-// its commit, whatever it appended: the row holds the last version it appended to that document,
-// at the generation the row held, since an append replaces no history (Ledger.announceAppends).
-func TestOneJoinedTransactionAnnouncesEachDocumentOnce(t *testing.T) {
-	t.Parallel()
-	service, firstID := newTestService(t)
-	service.settle = time.Hour
-	secondID := createIssueDocument(t, service.store, 2, "# Second")
-	for _, artifactID := range []string{firstID, secondID} {
-		seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
-	}
-	heard := listenForDocumentChanges(t, service.store)
-	ctx := context.Background()
-	tx, err := service.store.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the transaction: %v", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	joined, ledger := service.Join(ctx, tx)
-	defer ledger.Discard()
-	agent := model.Actor{Kind: "session", ID: "agent-session"}
-	last := map[string]int64{}
-	for _, artifactID := range []string{firstID, secondID} {
-		for _, paragraph := range []string{"Agent's first.", "Agent's second."} {
-			if _, err := service.ApplyOps(joined, artifactID, []model.EditOp{{Op: "insert", Markdown: paragraph, After: "Second."}}, agent, nil); err != nil {
-				t.Fatalf("apply %q to %s: %v", paragraph, artifactID, err)
-			}
-		}
-		write := joinedLiveWrite(joined, artifactID)
-		if write == nil || len(write.versions) != 2 {
-			t.Fatalf("the transaction did not append twice to %s, so nothing here is tested", artifactID)
-		}
-		last[artifactID] = int64(write.versions[1])
-	}
-	requireNoAnnouncement(t, service.store, heard, "before the commit")
-	if err := ledger.Commit(ctx); err != nil {
-		t.Fatalf("commit: %v", err)
-	}
-	requireAnnouncement(t, heard, firstID, last[firstID], 0, service.ProcessID(), "the first document's announcement")
-	requireAnnouncement(t, heard, secondID, last[secondID], 0, service.ProcessID(), "the second document's announcement")
-	requireNoAnnouncement(t, service.store, heard, "after the commit's one announcement per document")
-	for _, artifactID := range []string{firstID, secondID} {
-		if generation, head := docRoomStateRow(t, service.store, artifactID); generation != 0 || head != last[artifactID] {
-			t.Fatalf("the room state row of %s is (%d, %d), want (0, %d)", artifactID, generation, head, last[artifactID])
-		}
-	}
-}
-
-func TestARebuildAnnouncesTheDocumentsChange(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	artifactID := createDocument(t, database, "before\n")
-	service := New(Deps{Store: database, Persistence: &rebuildCaptureStore{VersionedStore: NewPgVersioned(database), invalid: true}})
-	testcleanup.Add(t, func() {
-		drainToGiveUp(t, service)
-		_ = service.Shutdown(context.Background())
-	})
-	heard := listenForDocumentChanges(t, database)
-
-	replacement := "Rebuilt.\n"
-	report, _, err := rebuildDocument(t, service, artifactID, &replacement)
-	if err != nil {
-		t.Fatalf("rebuild the document: %v", err)
-	}
-	requireAnnouncement(t, heard, artifactID, report.Head, 1, "", "the rebuild")
-}
-
-func paragraphUpdate() []byte {
-	doc := crdt.New()
-	fragment := doc.GetXmlFragment(fragmentName)
-	doc.Transact(func(transaction *crdt.Transaction) {
-		fragment.InsertElement(transaction, 0, crdt.NewYXmlElement("paragraph"))
-	})
-	return crdt.EncodeStateAsUpdateV1(doc, nil)
 }

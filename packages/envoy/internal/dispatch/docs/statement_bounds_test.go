@@ -217,10 +217,11 @@ func TestARoomsAppendWaitsForTheRoomsLockPastTheRolesDefault(t *testing.T) {
 	}
 }
 
-// A waiting room lock (withRoomTx with wait true: its writers and a failed room's eviction through
-// passRoomLock or writeCompaction) waits for its holder past the role's default
-// statement_timeout, and its transaction's later statements run under the bound it had before. Here a
-// second transaction holds the room's advisory lock until withRoomTx queues behind it. The batch
+// A waiting room lock (withRoomTx with wait true) waits for its holder past the role's default
+// statement_timeout, and its transaction's later statements run under the bound it had before. A
+// room's writers wait under no statement_timeout. A failed room's eviction through passRoomLock or
+// writeCompaction passes store.ServerTransactionBound, so its wait runs under that bound. Here a
+// second transaction holds the room's advisory lock until withRoomTx, with no bound, queues behind it. The batch
 // of the wait then reads the statement_timeout the wait ran under (lockWaitBounds), which must be
 // none, where the role's default is in force around it. Once the lock is let go withRoomTx answers
 // nil, and its callback reads the role's default in its transaction.
@@ -246,7 +247,7 @@ func TestAWaitingRoomLockWaitsPastTheRolesDefault(t *testing.T) {
 	var inside time.Duration
 	waited := make(chan error, 1)
 	go func() {
-		waited <- persistence.withRoomTx(ctx, artifactID, true, persistence.pool(), func(ctx context.Context, tx pgx.Tx) error {
+		waited <- persistence.withRoomTx(ctx, artifactID, true, persistence.pool(), 0, func(ctx context.Context, tx pgx.Tx) error {
 			var milliseconds int64
 			if err := tx.QueryRow(ctx, `select setting::bigint from pg_settings where name = 'statement_timeout'`).Scan(&milliseconds); err != nil {
 				return err
@@ -256,7 +257,7 @@ func TestAWaitingRoomLockWaitsPastTheRolesDefault(t *testing.T) {
 		})
 	}()
 	if waiting := storetest.WaitForLockWaiters(t, holder, 1); waiting != 1 {
-		t.Fatalf("%d backends wait behind the transaction that holds the room's lock, want withRoomTx's", waiting)
+		t.Fatalf("%d backends wait behind the transaction that holds the room's lock, want 1", waiting)
 	}
 	if err := holder.Commit(ctx); err != nil {
 		t.Fatalf("let the room's lock go: %v", err)

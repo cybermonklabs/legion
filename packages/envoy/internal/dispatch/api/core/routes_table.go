@@ -53,19 +53,21 @@ var (
 	SettingsScope  = RouteScopeSet{model.ScopeSettings}
 )
 
-// ScopeRule is the rule that admits a credential lacking the scopes of a route's caller kind: none
-// (NoScopeRule), where the scopes alone decide, or the rule of a project's registered Legion
-// controller (ControllerRule, controller_rule.go).
+// ScopeRule is the rule that admits a credential lacking the scopes of a route's caller kind.
 type ScopeRule uint8
 
 const (
 	NoScopeRule ScopeRule = iota
 	ControllerRule
+	DocumentDeleteRule
 )
 
 func (rule ScopeRule) String() string {
-	if rule == ControllerRule {
+	switch rule {
+	case ControllerRule:
 		return "controller"
+	case DocumentDeleteRule:
+		return "document-delete"
 	}
 	return ""
 }
@@ -83,7 +85,8 @@ type RouteDecl struct {
 
 	Successor Successor
 
-	TestHook bool
+	TestHook     bool
+	NoRequestKey bool
 
 	WriteClass writeScope
 

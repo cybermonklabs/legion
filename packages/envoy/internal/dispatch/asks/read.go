@@ -160,6 +160,21 @@ func WithdrawnOfIssue(ctx context.Context, u *Unsent, lock store.OwnerLock, issu
 	return u.readOfIssue(ctx, lock, `a.issue_key = $1 and `+rows.RestorableOf(`a`)+` order by a.id`, issue)
 }
 
+const onDocument = `(a.block_artifact_id = $1::uuid or (a.kind = 'approval' and a.approval->>'artifact_id' = $1::text))`
+
+// ClosingOfDocument reads the asks that a delete of the document closes, in the order of their
+// ids: those in its blocks and the approval requests that it leads, open or withdrawn by the close
+// of their issue.
+func ClosingOfDocument(ctx context.Context, u *Unsent, lock store.OwnerLock, artifactID string) ([]Stored, error) {
+	return u.readOfIssue(ctx, lock, onDocument+` and (`+rows.RowOpenOf(`a`)+` or `+rows.WithdrawnOf(`a`)+`) order by a.id`, artifactID)
+}
+
+// DeletedOfDocument reads the asks that a delete of the document closed, in the order of their
+// ids.
+func DeletedOfDocument(ctx context.Context, u *Unsent, lock store.OwnerLock, artifactID string) ([]Stored, error) {
+	return u.readOfIssue(ctx, lock, onDocument+` and `+rows.DocumentDeletedOf(`a`)+` order by a.id`, artifactID)
+}
+
 func (u *Unsent) readOfIssue(ctx context.Context, lock store.OwnerLock, where, issue string) ([]Stored, error) {
 	read, err := u.read(ctx, lock, true, where, issue)
 	if err != nil {

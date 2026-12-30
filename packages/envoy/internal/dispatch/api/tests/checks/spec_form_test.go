@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -56,10 +57,12 @@ func TestParseSpecRoots(t *testing.T) {
 	}
 }
 
+const formFindingArtifactID = "ca24f538-8c7e-4185-9936-a92b52c92959"
+
 func specFormResultOf(findings []core.SpecFormFindingForTest) core.SpecFormResultForTest {
 	issue, root := "ACME-2", "ACME-1"
 	return *core.NewSpecFormResultForTest(core.SpecFormResultFieldsForTest{Documents: []core.SpecFormDocumentForTest{*core.NewSpecFormDocumentForTest(core.SpecFormDocumentFieldsForTest{
-		Artifact:  model.Artifact{ID: "a1", IssueKey: &issue, Name: "spec.md"},
+		Artifact:  model.Artifact{ID: formFindingArtifactID, IssueKey: &issue, Name: "spec.md"},
 		Version:   3,
 		SpecScope: *core.NewSpecScopeForTest(core.SpecScopeFieldsForTest{Scope: core.SpecScopeCoveredForTest, Root: &root}),
 		Findings:  findings,
@@ -71,7 +74,7 @@ func TestTheRefusalBodyHoldsAtMost500Findings(t *testing.T) {
 	findings := make([]core.SpecFormFindingForTest, 501)
 	for index := range findings {
 		findings[index] = core.SpecFormFindingForTest{
-			Document: "spec.md", ArtifactID: "a1", Version: 3,
+			Document: "spec.md", ArtifactID: formFindingArtifactID, Version: 3,
 			Finding: specform.Finding{
 				Node: fmt.Sprintf("s%d", index), Kind: specform.KindStatement, Where: "spec.md version 3",
 				Rule: "sentences", Detail: "it has 3 sentences, and a statement has one or two",
@@ -83,6 +86,10 @@ func TestTheRefusalBodyHoldsAtMost500Findings(t *testing.T) {
 	if body.Code != "SPEC_FORM" || len(body.Findings) != 500 || body.FindingsTotal != 501 || body.ChangesReason != "" {
 		t.Fatalf("body = code %q, %d findings, total %d, changes_reason %q; want SPEC_FORM, 500, 501 and none",
 			body.Code, len(body.Findings), body.FindingsTotal, body.ChangesReason)
+	}
+	const command = "dispatch spec-form --issue ACME-2 --artifact ca24f538-8c7e-4185-9936-a92b52c92959 --version 3"
+	if !strings.Contains(body.Error, command+" lists the first 500 of them.") {
+		t.Fatalf("refusal does not point to %q: %s", command, body.Error)
 	}
 	if body.Findings[499].Node != "s499" {
 		t.Fatalf("the last finding the body holds is %q, want s499, the 500th", body.Findings[499].Node)

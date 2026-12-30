@@ -58,7 +58,10 @@ _INBOX_SEND_TESTS = [
     "web/src/features/inbox/Inbox.own-send-focus.test.tsx",
 ]
 
-_SIGN_OUT_TEST = "web/src/app-sign-out.test.tsx"
+_SIGN_OUT_TESTS = [
+    "web/src/app-sign-out.document-delete.test.tsx",
+    "web/src/app-sign-out.test.tsx",
+]
 
 filegroup(
     name = "design_lint_sources",
@@ -115,7 +118,7 @@ web_test_shards(
     srcs = [":web_unit_closure_srcs"],
     files = glob(
         _WEB_TEST_PATTERNS,
-        exclude = _INBOX_TESTS + _INBOX_SEND_TESTS + [_SIGN_OUT_TEST],
+        exclude = _INBOX_TESTS + _INBOX_SEND_TESTS + _SIGN_OUT_TESTS,
     ),
     small = [
         "web/src/components/list",
@@ -141,7 +144,7 @@ web_test_shard(
         "--timeout",
         "60000",
     ],
-    files = [_SIGN_OUT_TEST],
+    files = _SIGN_OUT_TESTS,
 )
 
 tool_harness_test(
@@ -244,21 +247,73 @@ bun_test(
     script = None,
 )
 
-bun_test(
-    name = "release_smoke_test",
-    size = "small",
-    srcs = ["e2e/release-smoke.test.ts"],
-    bun_args = ["e2e/release-smoke.test.ts"],
-    data = [
-        "e2e/acceptance/release-smoke.sh",
-        "e2e/acceptance/with-harness.sh",
-        "//:.github/scripts/repo-paths.sh",
-        "//packages/envoy/scripts:reads_dispatch",
-        "//packages/test-fixtures:srcs",
+_SCHEMA_ADMISSION_V44_FIXTURE = glob(["e2e/fixtures/schema-admission/legion-envoy-v44.1.0/**"])
+
+_SCHEMA_ADMISSION_FIXTURES = _SCHEMA_ADMISSION_V44_FIXTURE + glob(["e2e/fixtures/schema-admission/legion-envoy-v37.0.0/**"])
+
+filegroup(
+    name = "schema_admission_parity_inputs",
+    testonly = True,
+    srcs = _SCHEMA_ADMISSION_FIXTURES + [
+        "e2e/fixtures/schema-admission/go-parity.ts",
+        "e2e/schema-admission.ts",
+        "web/src/features/doc/schema-creatable.ts",
     ],
-    script = "test:harness",
-    tools = ["tar"],
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
+
+_RELEASE_SMOKE_LONG_ROW = "an ordinary row that fails after 31 seconds still records its error$"
+
+_RELEASE_SMOKE_ADMISSION = "(schema|precondition|read-only|writable|socket receipt|--earlier)"
+
+[
+    bun_test(
+        name = name,
+        size = "medium",
+        srcs = [spec],
+        bun_args = [
+            "--max-concurrency=4",
+            "--test-name-pattern",
+            shell.quote(pattern.replace("$", "$$")),
+            spec,
+        ],
+        data = _SCHEMA_ADMISSION_FIXTURES + [
+            "e2e/acceptance/production-read-receipt.ts",
+            "e2e/acceptance/release-smoke.sh",
+            "e2e/acceptance/release-smoke-check-pair.ts",
+            "e2e/acceptance/release-smoke-phases.json",
+            "e2e/acceptance/with-harness.sh",
+            "e2e/configurations.ts",
+            "e2e/cross-build-safe-delete.multiprocess.e2e.ts",
+            "e2e/harness-broker.ts",
+            "e2e/harness-embedder.ts",
+            "e2e/harness-github-events.ts",
+            "e2e/harness-ports.ts",
+            "e2e/harness-processes.ts",
+            "e2e/harness-real-broker.ts",
+            "e2e/harness-signin.ts",
+            "e2e/pg-url.ts",
+            "e2e/playwright-argv.ts",
+            "e2e/psql.ts",
+            "e2e/release-smoke.fixture.ts",
+            "e2e/schema-admission.ts",
+            "//:.github/scripts/repo-paths.sh",
+            "//packages/envoy/scripts:reads_dispatch",
+            "//packages/test-fixtures:srcs",
+        ],
+        script = "test:harness",
+        tools = ["tar"],
+    )
+    for name, spec, pattern in [
+        (
+            "release_smoke_test",
+            "e2e/release-smoke.test.ts",
+            "^(?!.*(" + _RELEASE_SMOKE_LONG_ROW + "|" + _RELEASE_SMOKE_ADMISSION + "))",
+        ),
+        ("release_smoke_admission_test", "e2e/release-smoke-admission.test.ts", _RELEASE_SMOKE_ADMISSION),
+        ("release_smoke_long_row_test", "e2e/release-smoke-long-row.test.ts", _RELEASE_SMOKE_LONG_ROW),
+    ]
+]
 
 bun_test(
     name = "cross_build_driver_test",
@@ -273,6 +328,145 @@ bun_test(
     bun_args = ["e2e/cross-build-driver.test.ts"],
     script = "test:harness",
     tools = ["node"],
+)
+
+bun_test(
+    name = "schema_admission_test",
+    size = "small",
+    srcs = ["e2e/schema-admission.test.ts"],
+    bun_args = ["e2e/schema-admission.test.ts"],
+    data = _SCHEMA_ADMISSION_FIXTURES + [
+        "e2e/schema-admission.ts",
+        "//packages/contracts:schemas/block-schema.schema.json",
+        "//packages/test-fixtures:srcs",
+    ],
+    script = "test:harness",
+)
+
+bun_test(
+    name = "production_read_decoder_test",
+    size = "small",
+    srcs = [
+        "e2e/acceptance/decode-updates.test.ts",
+        "e2e/acceptance/decode-updates-deployment.test.ts",
+    ],
+    bun_args = [
+        "e2e/acceptance/decode-updates-deployment.test.ts",
+        "e2e/acceptance/decode-updates.test.ts",
+    ],
+    data = [
+        "e2e/acceptance/decode-updates.ts",
+        "e2e/acceptance/production-read.ts",
+        "e2e/acceptance/production-read-evidence.ts",
+        "e2e/acceptance/production-read-fence.ts",
+        "e2e/acceptance/production-read-receipt.ts",
+        "e2e/acceptance/production-registry.fixture.ts",
+        "e2e/acceptance/production-registry-evidence.ts",
+        "e2e/acceptance/production-route.fixture.ts",
+        "e2e/acceptance/production-served-release.ts",
+        "e2e/pg-url.ts",
+        ":e2e_data",
+        ":e2e_shared_inputs",
+        "//packages/proof-editor:srcs",
+    ],
+    script = "test:harness",
+    tools = ["git"],
+)
+
+_PRODUCTION_READ_WAIT_CASE = "(collect a |require a full wait)"
+
+[
+    bun_test(
+        name = name,
+        size = "small",
+        srcs = [spec],
+        bun_args = [
+            "--concurrent",
+            "--max-concurrency=4",
+            "--test-name-pattern",
+            shell.quote(pattern.replace("$", "$$")),
+            spec,
+        ],
+        data = [
+            "e2e/acceptance/production-process-env.sh",
+            "e2e/acceptance/production-read.ts",
+            "e2e/acceptance/production-read-clock.fixture.ts",
+            "e2e/acceptance/production-read-dispatch.fixture.ts",
+            "e2e/acceptance/production-read-evidence.ts",
+            "e2e/acceptance/production-read-fence.ts",
+            "e2e/acceptance/production-read-issue.ts",
+            "e2e/acceptance/production-read-receipt.ts",
+            "e2e/acceptance/production-read-request.sh",
+            "e2e/acceptance/production-read-shell.fixture.ts",
+            "e2e/acceptance/production-read-wait.sh",
+            "e2e/acceptance/production-registry.fixture.ts",
+            "e2e/acceptance/production-registry-evidence.ts",
+            "e2e/acceptance/production-route.fixture.ts",
+            "e2e/acceptance/production-route.ts",
+            "e2e/acceptance/production-route-pin.ts",
+            "e2e/acceptance/production-served-release.ts",
+            "e2e/pg-url.ts",
+            ":e2e_data",
+        ],
+        script = "test:harness",
+    )
+    for name, spec, pattern in [
+        ("production_read_commands_test", "e2e/acceptance/production-read-commands.test.ts", "^(?!reader protocol:)"),
+        (
+            "production_read_protocol_test",
+            "e2e/acceptance/production-read-protocol.test.ts",
+            "^reader protocol: (?!" + _PRODUCTION_READ_WAIT_CASE + ")",
+        ),
+        (
+            "production_read_wait_test",
+            "e2e/acceptance/production-read-wait.test.ts",
+            "^reader protocol: " + _PRODUCTION_READ_WAIT_CASE,
+        ),
+    ]
+]
+
+bun_test(
+    name = "production_registry_test",
+    size = "small",
+    srcs = ["e2e/acceptance/production-registry.test.ts"],
+    bun_args = ["e2e/acceptance/production-registry.test.ts"],
+    data = [
+        ":e2e_data",
+        ":e2e_shared_inputs",
+    ],
+    script = "test:harness",
+    tools = ["postgresql_server"],
+)
+
+bun_test(
+    name = "production_preflight_test",
+    size = "small",
+    srcs = ["e2e/acceptance/production-preflight.test.ts"],
+    bun_args = ["e2e/acceptance/production-preflight.test.ts"],
+    data = [
+        ":e2e_data",
+        ":e2e_shared_inputs",
+    ],
+    script = "test:harness",
+    tools = ["git"],
+)
+
+bun_test(
+    name = "production_delete_check_test",
+    size = "small",
+    srcs = ["e2e/acceptance/production-delete-check.test.ts"],
+    bun_args = ["e2e/acceptance/production-delete-check.test.ts"],
+    data = [
+        "e2e/acceptance/production-delete-check.fixture.ts",
+        "e2e/acceptance/production-delete-check.sh",
+        "e2e/acceptance/production-delete-check.spec.ts",
+        ":e2e_data",
+        ":e2e_shared_inputs",
+        "//packages/contracts:schemas/block-schema.schema.json",
+        "//packages/envoy/internal/dispatch/pmdoc:reads_dispatch",
+    ],
+    script = "test:harness",
+    tools = ["git"],
 )
 
 bun_test(
@@ -628,6 +822,7 @@ filegroup(
         "e2e/psql.ts",
         "e2e/reset.ts",
         "e2e/run-server.sh",
+        "e2e/schema-admission.ts",
         "e2e/seed.ts",
         "e2e/session-ids.ts",
         "e2e/settled.ts",
@@ -711,7 +906,7 @@ filegroup(
             "e2e/test-results/**",
             "web/dist/**",
         ],
-    ) + _LANE_LABELS,
+    ) + _LANE_LABELS + ["//packages/contracts:schemas/block-schema.schema.json"],
 )
 
 filegroup(
@@ -844,6 +1039,50 @@ _HOST_BROWSER_TOOLS = [
     "node",
     "playwright_chromium",
     "postgresql_server",
+]
+
+_STAGING_SMOKE_BINARY = "//packages/envoy:dispatch_staging_smoke_binary"
+
+[
+    bun_script_test(
+        name = name,
+        size = "small",
+        before = _HOST_BROWSER_BEFORE,
+        command = _BUILT + [
+            "bash",
+            "e2e/acceptance/production-delete-test-stack.sh",
+        ] + args,
+        data = _BUILT_DATA + [
+            "e2e/acceptance/production-delete-check.spec.ts",
+            ":e2e_harness_data",
+        ] + ([_STAGING_SMOKE_BINARY] if args else []),
+        directory = "packages/dispatch",
+        env = {
+            "BUN_RUNNER_RUNFILE_ONLY_BINARIES": "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
+            "BUN_RUNNER_RUNFILE_ONLY_WEB_DIST": "$(rlocationpath :web_dist)",
+        } | ({
+            "BUN_RUNNER_RUNFILE_ONLY_STAGING_BINARY": "$(rlocationpath %s)" % _STAGING_SMOKE_BINARY,
+        } if args else {}),
+        overlay = API_GENERATED,
+        tags = [
+            "browser",
+            "e2e-project:chromium",
+            "exclusive-if-local",
+            "x86_64",
+        ],
+        tools = _HOST_BROWSER_TOOLS + ["jq"],
+    )
+    for name, args in [
+        ("e2e_production_safe_delete", []),
+        (
+            "e2e_safe_delete_staging_on",
+            ["staging-on"],
+        ),
+        (
+            "e2e_safe_delete_staging_project",
+            ["staging-project"],
+        ),
+    ]
 ]
 
 _CLOCK_BROWSER_SPECS = E2E_CLOCK_SPECS
@@ -1717,53 +1956,85 @@ test_suite(
     ],
 )
 
-genrule(
-    name = "cross_build_previous_pg_key",
-    testonly = True,
-    outs = ["cross-build-previous-pg.key"],
-    cmd = " ".join([
-        "bash $(location e2e/build-cross-build-postgres.sh)",
-        '"$(location //bazel/postgres:bin_postgres)"',
-        "key",
-        shell.quote(PINS["PREVIOUS_RELEASE_COMMIT"]),
-        '"$(location //scripts/e2e/lib:held-port.py)"',
-        '> "$@"',
-    ]),
-    tools = [
-        "e2e/build-cross-build-postgres.sh",
-        "//bazel/postgres",
-        "//bazel/postgres:bin_postgres",
-        "//scripts/e2e/lib:held-port.py",
-    ],
-)
+_CROSS_BUILD_RELEASES = {
+    "previous": (
+        _MULTIPROCESS_RELEASE,
+        PINS["PREVIOUS_RELEASE_COMMIT"],
+    ),
+}
+
+[
+    genrule(
+        name = "cross_build_%s_pg_key" % release,
+        testonly = True,
+        outs = ["cross-build-%s-pg.key" % release],
+        cmd = " ".join([
+            "bash $(location e2e/build-cross-build-postgres.sh)",
+            '"$(location //bazel/postgres:bin_postgres)"',
+            "key",
+            shell.quote(commit),
+            '"$(location //scripts/e2e/lib:held-port.py)"',
+            '> "$@"',
+        ]),
+        tools = [
+            "e2e/build-cross-build-postgres.sh",
+            "//bazel/postgres",
+            "//bazel/postgres:bin_postgres",
+            "//scripts/e2e/lib:held-port.py",
+        ],
+    )
+    for release, (_, commit) in _CROSS_BUILD_RELEASES.items()
+]
+
+[
+    genrule(
+        name = "cross_build_%s_pg_template" % release,
+        testonly = True,
+        srcs = [
+            ":cross_build_%s_pg_key" % release,
+            build,
+        ],
+        outs = [
+            "cross-build-%s-pg.sha256" % release,
+            "cross-build-%s-pg.tar.gz" % release,
+        ],
+        cmd = " ".join([
+            "bash $(location e2e/build-cross-build-postgres.sh)",
+            '"$(location //bazel/postgres:bin_postgres)"',
+            "build",
+            '"$(location %s)"' % build,
+            '"$(location :cross_build_%s_pg_key)"' % release,
+            '"$(location //scripts/e2e/lib:held-port.py)"',
+            '"$(location :cross-build-%s-pg.tar.gz)"' % release,
+            '"$(location :cross-build-%s-pg.sha256)"' % release,
+        ]),
+        tools = [
+            "e2e/build-cross-build-postgres.sh",
+            "//bazel/postgres",
+            "//bazel/postgres:bin_postgres",
+            "//scripts/e2e/lib:held-port.py",
+        ],
+    )
+    for release, (build, _) in _CROSS_BUILD_RELEASES.items()
+]
 
 genrule(
-    name = "cross_build_previous_pg_template",
+    name = "rollback-migration-delta",
     testonly = True,
     srcs = [
-        ":cross_build_previous_pg_key",
-        _MULTIPROCESS_RELEASE,
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",
+        "@dispatch_rollback_delta//:receipt.txt",
+        "@dispatch_rollback_delta//:up.sha256",
     ],
-    outs = [
-        "cross-build-previous-pg.sha256",
-        "cross-build-previous-pg.tar.gz",
-    ],
+    outs = ["rollback-migration-delta.txt"],
     cmd = " ".join([
-        "bash $(location e2e/build-cross-build-postgres.sh)",
-        '"$(location //bazel/postgres:bin_postgres)"',
-        "build",
-        '"$(location %s)"' % _MULTIPROCESS_RELEASE,
-        '"$(location :cross_build_previous_pg_key)"',
-        '"$(location //scripts/e2e/lib:held-port.py)"',
-        '"$(location :cross-build-previous-pg.tar.gz)"',
-        '"$(location :cross-build-previous-pg.sha256)"',
+        "bash $(location //bazel:dispatch-rollback-delta.sh) verify",
+        "$(location @dispatch_rollback_delta//:receipt.txt)",
+        "$(location @dispatch_rollback_delta//:up.sha256)",
+        '"$@"',
+        "$(locations //packages/envoy/internal/dispatch/store:files_migrations_any)",
     ]),
-    tools = [
-        "e2e/build-cross-build-postgres.sh",
-        "//bazel/postgres",
-        "//bazel/postgres:bin_postgres",
-        "//scripts/e2e/lib:held-port.py",
-    ],
+    tools = ["//bazel:dispatch-rollback-delta.sh"],
 )
 
 cc_binary(
@@ -1772,6 +2043,13 @@ cc_binary(
     srcs = ["e2e/chromium-netlink.c"],
     linkshared = True,
 )
+
+_CROSS_BUILD_SPECS = [
+    "e2e/cross-build.multiprocess.e2e.ts",
+    "e2e/cross-build-safe-delete.multiprocess.e2e.ts",
+]
+
+_CROSS_BUILD_B11_SPEC = "e2e/cross-build-page-capabilities.multiprocess.e2e.ts"
 
 e2e_import_closure(
     name = "e2e_cross_build_closure",
@@ -1782,15 +2060,64 @@ e2e_import_closure(
         for path, modules in _E2E_READERS.items()
         if path != "e2e/shard-weights.json"
     },
-    specs = ["e2e/cross-build.multiprocess.e2e.ts"],
+    specs = _CROSS_BUILD_SPECS + [_CROSS_BUILD_B11_SPEC],
     stack = "real",
 )
 
-_CROSS_BUILD_ROLLBACK = "a rollback:|safe delete: unknown event type\\b"
+_CROSS_BUILD_B11_PHASES = {
+    "_v44_page": (
+        "safe delete: page capability: v44.1.0$",
+        ["v44"],
+    ),
+    "_f0_page": (
+        "safe delete: page capability: F0$",
+        ["f0"],
+    ),
+    "_current_page": ("safe delete: page capability: current$", []),
+    "_wrong_page_class": ("safe delete: page capability: wrong-class control$", []),
+}
+
+_CROSS_BUILD_EARLIER_PAGES = {
+    "v44": (
+        "//packages/envoy/scripts:dispatch_safe_delete_earlier_web",
+        PINS["SAFE_DELETE_EARLIER_COMMIT"],
+    ),
+    "f0": (
+        "//packages/envoy/scripts:dispatch_safe_delete_f0_web",
+        PINS["SAFE_DELETE_F0_COMMIT"],
+    ),
+}
+
+_CROSS_BUILD_EARLIER_PHASES = [
+    "_safe_delete",
+    "_already_open",
+    "_returning_tab",
+    "_earlier_input",
+    "_three_texts",
+    "_stale_reconnect",
+]
+
+_CROSS_BUILD_S1_MERGE_ROW = "safe delete: S1 merge rollback control$"
+
+_CROSS_BUILD_ROLLBACK = "a rollback:|safe delete: (pages|rollback|unknown event type)\\b"
 
 _CROSS_BUILD_COMPATIBILITY = "an already-loaded page|a comment edit |sends a comment naming a session and a role|reads its references as their targets' names"
 
-_CROSS_BUILD_SAFE_DELETE = "safe delete: flag and capability:"
+_CROSS_BUILD_SAFE_DELETE = "safe delete: flag and capability: (?!already open:|returning tab:)"
+
+_CROSS_BUILD_ALREADY_OPEN = "safe delete: flag and capability: already open:"
+
+_CROSS_BUILD_RETURNING_TAB = "safe delete: flag and capability: returning tab:"
+
+_CROSS_BUILD_EARLIER_INPUT = "safe delete: earlier page keeps its rows: a page of"
+
+_CROSS_BUILD_CAPABLE_INPUT = "safe delete: a page of S1 or later keeps its rows$"
+
+_CROSS_BUILD_THREE_TEXTS = "safe delete: three texts:"
+
+_CROSS_BUILD_STALE_RECONNECT = "safe delete: earlier page keeps its rows: stale count-0 reconnect"
+
+_CROSS_BUILD_RELEASE_SMOKE = "safe delete: release smoke:"
 
 _CROSS_BUILD_TRANSPORT = "works against the server"
 
@@ -1806,6 +2133,13 @@ _CROSS_BUILD_MOVED = [
     for suffix, pattern in [
         ("_compatibility", _CROSS_BUILD_COMPATIBILITY),
         ("_safe_delete", _CROSS_BUILD_SAFE_DELETE),
+        ("_already_open", _CROSS_BUILD_ALREADY_OPEN),
+        ("_returning_tab", _CROSS_BUILD_RETURNING_TAB),
+        ("_earlier_input", _CROSS_BUILD_EARLIER_INPUT),
+        ("_s1_or_later_input", _CROSS_BUILD_CAPABLE_INPUT),
+        ("_three_texts", _CROSS_BUILD_THREE_TEXTS),
+        ("_stale_reconnect", _CROSS_BUILD_STALE_RECONNECT),
+        ("_release_smoke", _CROSS_BUILD_RELEASE_SMOKE),
         ("_transport", _CROSS_BUILD_TRANSPORT),
         ("_store", _CROSS_BUILD_STORE),
         ("_reload", _CROSS_BUILD_RELOAD),
@@ -1816,46 +2150,104 @@ _CROSS_BUILD_PHASES = [
     (
         "",
         "--grep-invert",
-        "|".join([pattern for _, pattern in _CROSS_BUILD_MOVED]),
+        "|".join([_CROSS_BUILD_S1_MERGE_ROW] + [pattern for _, pattern in _CROSS_BUILD_MOVED]),
     ),
-] + [(suffix, "--grep", pattern) for suffix, pattern in _CROSS_BUILD_MOVED]
+] + [(suffix, "--grep", pattern) for suffix, pattern in _CROSS_BUILD_MOVED] + [
+    ("_s1_merge_control", "--grep", _CROSS_BUILD_S1_MERGE_ROW),
+] + [(suffix, "--grep", pattern) for suffix, (pattern, _) in _CROSS_BUILD_B11_PHASES.items()]
+
+_CROSS_BUILD_PHASE_SPECS = {
+    suffix: [_CROSS_BUILD_B11_SPEC] if suffix in _CROSS_BUILD_B11_PHASES else _CROSS_BUILD_SPECS
+    for suffix, _, _ in _CROSS_BUILD_PHASES
+}
+
+_CROSS_BUILD_S1_MERGE_RELEASE = "//packages/envoy/scripts:dispatch_s1_merge_control_release"
 
 # If this test fails because it is brittle, delete it.
 [
     bun_script_test(
-        name = "e2e_cross_build_previous" + suffix,
+        name = "e2e_cross_build_previous" + suffix + page_suffix,
         size = "small",
         command = _BUILT + [
             "e2e/cross-build-run.sh",
             filter_flag,
-            shell.quote(pattern),
-        ],
+            shell.quote(pattern.replace("$", "$$")),
+        ] + _CROSS_BUILD_PHASE_SPECS[suffix],
         data = _BUILT_DATA + _REAL_BROWSER_DATA + _RELEASE_BROWSER_DATA + [
-            "e2e/cross-build-run.sh",
-            ":cross-build-previous-pg.sha256",
-            ":cross-build-previous-pg.tar.gz",
-            ":cross_build_previous_pg_key",
-            ":e2e_group_inputs",
-            _MULTIPROCESS_RELEASE,
-            "//packages/contracts:dist",
-        ],
+                   "e2e/cross-build-run.sh",
+                   ":cross-build-%s-pg.sha256" % release,
+                   ":cross-build-%s-pg.tar.gz" % release,
+                   ":cross_build_%s_pg_key" % release,
+                   ":e2e_group_inputs",
+                   build,
+                   "//packages/contracts:dist",
+               ] + ([":rollback-migration-delta"] if not suffix or s1_merge_control else []) +
+               ([_CROSS_BUILD_S1_MERGE_RELEASE] if s1_merge_control else []) +
+               [_CROSS_BUILD_EARLIER_PAGES[page][0] for page in earlier_pages],
         directory = "packages/dispatch",
         env = _UTF8_LOCALE | _BUILT_RUNFILES | _RELEASE_BROWSER_ENV | {
-            "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_PG_DIGEST": "$(rlocationpath :cross-build-previous-pg.sha256)",
-            "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_PG_KEY": "$(rlocationpath :cross_build_previous_pg_key)",
-            "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_PG_TEMPLATE": "$(rlocationpath :cross-build-previous-pg.tar.gz)",
-            "DISPATCH_E2E_EXPECTED_PREVIOUS_RELEASE": PINS["PREVIOUS_RELEASE_COMMIT"],
+            "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_PG_DIGEST": "$(rlocationpath :cross-build-%s-pg.sha256)" % release,
+            "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_PG_KEY": "$(rlocationpath :cross_build_%s_pg_key)" % release,
+            "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_PG_TEMPLATE": "$(rlocationpath :cross-build-%s-pg.tar.gz)" % release,
+            "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_RELEASE": "$(rlocationpath %s)" % build,
+            "DISPATCH_E2E_EXPECTED_PREVIOUS_RELEASE": commit,
+        } | ({
+            "BUN_RUNNER_RUNFILE_ONLY_ROLLBACK_MIGRATION_DELTA": "$(rlocationpath :rollback-migration-delta)",
+        } if not suffix or s1_merge_control else {}) | ({
+            "BUN_RUNNER_RUNFILE_ONLY_S1_MERGE_CONTROL": "$(rlocationpath %s)" % _CROSS_BUILD_S1_MERGE_RELEASE,
+        } if s1_merge_control else {}) | ({
+            "DISPATCH_E2E_PAGE_COMPATIBILITY": "1",
+            "DISPATCH_E2E_DEFAULT_PAGE": earlier_pages[0] if earlier_pages else "",
+        } if observes_page else {}) | ({
+            "DISPATCH_E2E_DEFAULT_PAGE": "f0",
+        } if page_suffix else {}) | {
+            "BUN_RUNNER_RUNFILE_ONLY_PAGE_" + page.upper(): "$(rlocationpath %s)" % _CROSS_BUILD_EARLIER_PAGES[page][0]
+            for page in earlier_pages
+        } | {
+            "DISPATCH_E2E_PAGE_" + page.upper() + "_COMMIT": _CROSS_BUILD_EARLIER_PAGES[page][1]
+            for page in earlier_pages
         },
         overlay = ":e2e_cross_build_closure",
         tags = [
             "cpu:2",
             "release-comparison",
             "x86_64",
-        ],
+        ] + (["manual"] if s1_merge_control or suffix == "_wrong_page_class" else []),
         tools = _HOST_BROWSER_TOOLS + ["tar"],
     )
     for suffix, filter_flag, pattern in _CROSS_BUILD_PHASES
+    for s1_merge_control in [suffix == "_s1_merge_control"]
+    for observes_page in [suffix in _CROSS_BUILD_B11_PHASES]
+    for page_suffix, earlier_pages in (
+        [
+            (
+                "",
+                _CROSS_BUILD_EARLIER_PAGES.keys(),
+            ),
+            (
+                "_f0",
+                ["f0"],
+            ),
+        ] if suffix in _CROSS_BUILD_EARLIER_PHASES else [(
+            "",
+            _CROSS_BUILD_B11_PHASES[suffix][1] if observes_page else [],
+        )]
+    )
+    for release in ["previous"]
+    for build, commit in [_CROSS_BUILD_RELEASES[release]]
 ]
+
+test_suite(
+    name = "e2e_cross_build_earlier_page",
+    tests = [
+        ":e2e_cross_build_previous" + suffix + page_suffix
+        for suffix in _CROSS_BUILD_EARLIER_PHASES
+        for page_suffix in [
+            "",
+            "_f0",
+        ]
+    ],
+)
 
 bun_script_test(
     name = "e2e_cross_build_roster",
@@ -1877,6 +2269,8 @@ bun_script_test(
                 "e2e_cross_build_previous" + suffix,
                 flag,
                 pattern,
+                [spec.removeprefix("e2e/") for spec in _CROSS_BUILD_PHASE_SPECS[suffix]],
+                {"DISPATCH_E2E_PAGE_COMPATIBILITY": "1"} if suffix in _CROSS_BUILD_B11_PHASES else {},
             )
             for suffix, flag, pattern in _CROSS_BUILD_PHASES
         ]),

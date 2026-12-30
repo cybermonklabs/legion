@@ -192,27 +192,13 @@ const holdAgentVersionEvents = `
 		return new;
 	end $$;
 	create trigger hold_agent_version_event before insert on events for each row
-		when (new.type = 'artifact.version' and new.actor->>'id' = '` + apitest.DecidingSession + `')
+		when (new.type in ('artifact.version', 'artifact.removed') and new.actor->>'id' = '` + apitest.DecidingSession + `')
 		execute function hold_agent_version_event('1150019');`
 
-// A Keep reads the decision on the pool, holding no lock, compares the posted sum with it, and only
-// then takes the issue's owner lock, which an agent's write of the decision's document takes too.
-// A write that commits while the Keep waits for that lock changes what the Keep would record, so
-// the Keep reads the decision again under it: an edit of its words is 409 DECISION_CHANGED, and a
-// version that marks it replaced is 404 TARGET_NOT_FOUND, each with no kept_by, no kept_text_sum,
-// no decision_keeps row and no decision.kept written.
-//
-// The agent's write stops at its artifact.version, holding the issue's owner lock, behind a
-// transaction of the test's own (holdAgentVersionEvents). The Keep, posted with the sum the
-// decision read before the write, queues behind the write, and the test's transaction then lets
-// the write go on and commit.
-//
-// A settlement also takes the issue's owner lock, so a count across the database can mistake it
-// for the Keep. Each case drains settlements first and watches the Keep's own pinned backend
-// (oneConnectionHandler and storetest.WaitForQueuedBehind), failing if it answers before queuing.
+// Watch the Keep's own backend: settlements also wait for the issue lock.
 func TestAKeepThatWaitsBehindAWriteOfItsDecisionReadsItAgain(t *testing.T) {
 	t.Parallel()
-	handler, database, deps, s := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	handler, database, deps, s := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{DocumentsTestOptions: apitest.DocumentsTestOptions{DocumentDeleteFile: apitest.DocumentDeleteOn(t)}})
 	ctx := context.Background()
 	apitest.CreateReferenceAPIProject(t, handler, "CORE")
 	issue := apitest.CreateSpecIssue(t, handler, "CORE", "A spec.\n")
@@ -240,14 +226,15 @@ func TestAKeepThatWaitsBehindAWriteOfItsDecisionReadsItAgain(t *testing.T) {
 	keepHandler, keepPID := testserver.OneConnectionHandler(t, deps)
 
 	for _, race := range []struct {
-		what    string
-		request func() (string, map[string]any)
-		status  int
-		code    string
-		want    int
+		what, method string
+		request      func() (string, map[string]any)
+		status       int
+		code         string
+		want         int
 	}{
 		{
-			what: "an edit of its words",
+			method: http.MethodPost,
+			what:   "an edit of its words",
 			request: func() (string, map[string]any) {
 				return "/api/v1/artifacts/" + choices.Id + "/edits", map[string]any{
 					"actor": apitest.SessionActor(), "ops": []map[string]string{apitest.ReplaceOp(apitest.KeptWords, "We ship gRPC first.")},
@@ -256,10 +243,20 @@ func TestAKeepThatWaitsBehindAWriteOfItsDecisionReadsItAgain(t *testing.T) {
 			status: http.StatusConflict, code: "DECISION_CHANGED", want: http.StatusOK,
 		},
 		{
-			what: "a version that marks it replaced",
+			what:   "a delete of its document",
+			method: http.MethodDelete,
+			request: func() (string, map[string]any) {
+				return "/api/v1/artifacts/" + choices.Id, map[string]any{"actor": apitest.SessionActor()}
+			},
+			status: http.StatusGone, code: "ARTIFACT_DELETED", want: http.StatusNoContent,
+		},
+		{
+			method: http.MethodPost,
+			what:   "a version that marks it replaced",
 			request: func() (string, map[string]any) {
 				return owner, map[string]any{
 					"name": "choices.md", "actor": apitest.SessionActor(), "precondition": apitest.UploadBaseNamed(t, handler, owner, "choices.md"),
+					"delete_count": 1,
 					"content": "::::decision{#d1 replaced=\"true\"}\nWe ship gRPC first.\n\n:::reading{#g1}\n" + apitest.KeptReading + "\n:::\n::::\n\n" +
 						":::decision{#d2 replaced=\"true\"}\nWe shipped gRPC first.\n:::\n",
 				}
@@ -282,7 +279,7 @@ func TestAKeepThatWaitsBehindAWriteOfItsDecisionReadsItAgain(t *testing.T) {
 			t.Fatalf("take the key %s waits on: %v", race.what, err)
 		}
 		written := make(chan *httptest.ResponseRecorder, 1)
-		go func() { written <- apitest.SessionRequest(t, handler, http.MethodPost, path, body) }()
+		go func() { written <- apitest.SessionRequest(t, handler, race.method, path, body) }()
 		apitest.WaitForDatabaseLocks(t, holder, 1)
 		kept := make(chan *httptest.ResponseRecorder, 1)
 		go func() {
@@ -313,6 +310,9 @@ func TestAKeepThatWaitsBehindAWriteOfItsDecisionReadsItAgain(t *testing.T) {
 		`, choices.Id).Scan(&rows, &events); err != nil || rows != 0 || events != 0 {
 			t.Fatalf("after the Keep that waited behind %s choices.md holds %d decision_keeps rows and %d decision.kept events (%v), want none",
 				race.what, rows, events, err)
+		}
+		if race.method == http.MethodDelete {
+			apitest.RestoredDocument(t, handler, choices.Id)
 		}
 	}
 }

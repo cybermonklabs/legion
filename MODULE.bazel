@@ -192,6 +192,7 @@ go_deps.module_override(
     ],
     path = "github.com/pganalyze/pg_query_go/v6",
 )
+
 # The upstream native parser tests need HuJSON; no workspace package imports it.
 go_deps.module(
     indirect = True,
@@ -620,6 +621,10 @@ dispatch_build_pins = use_repo_rule("//bazel:dispatch_pins.bzl", "dispatch_build
 
 dispatch_build_pins(name = "dispatch_build_pins")
 
+dispatch_rollback_delta = use_repo_rule("//bazel:dispatch_rollback_delta.bzl", "dispatch_rollback_delta")
+
+dispatch_rollback_delta(name = "dispatch_rollback_delta")
+
 dispatch_release_sources = use_extension("//bazel:dispatch_release_sources.bzl", "dispatch_release_sources")
 dispatch_release_sources.release(
     name = "dispatch_base_release_source",
@@ -632,6 +637,18 @@ dispatch_release_sources.release(
 dispatch_release_sources.release(
     name = "dispatch_rollback_floor_release_source",
     pin = "ROLLBACK_FLOOR_COMMIT",
+)
+dispatch_release_sources.release(
+    name = "dispatch_s1_merge_control_release_source",
+    pin = "S1_MERGE_CONTROL_COMMIT",
+)
+dispatch_release_sources.release(
+    name = "dispatch_safe_delete_earlier_release_source",
+    pin = "SAFE_DELETE_EARLIER_COMMIT",
+)
+dispatch_release_sources.release(
+    name = "dispatch_safe_delete_f0_release_source",
+    pin = "SAFE_DELETE_F0_COMMIT",
 )
 dispatch_release_sources.release(
     name = "dispatch_issue_create_source",
@@ -655,6 +672,9 @@ use_repo(
     "dispatch_previous_release_source",
     "dispatch_release_recipes",
     "dispatch_rollback_floor_release_source",
+    "dispatch_s1_merge_control_release_source",
+    "dispatch_safe_delete_earlier_release_source",
+    "dispatch_safe_delete_f0_release_source",
 )
 
 workspace_packages_repository = use_repo_rule("//bazel/go:workspace_packages_repository.bzl", "workspace_packages_repository")

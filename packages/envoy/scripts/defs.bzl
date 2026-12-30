@@ -58,6 +58,7 @@ load(
     _dispatch_release_fetch = "dispatch_release_fetch",
     _dispatch_release_member = "dispatch_release_member",
     _dispatch_release_source = "dispatch_release_source",
+    _dispatch_release_web = "dispatch_release_web",
     _dispatch_tree_build = "dispatch_tree_build",
 )
 
@@ -226,5 +227,7 @@ dispatch_release_fetch = _dispatch_release_fetch
 dispatch_release_member = _dispatch_release_member
 
 dispatch_release_build = _dispatch_release_build
+
+dispatch_release_web = _dispatch_release_web
 
 dispatch_tree_build = _dispatch_tree_build

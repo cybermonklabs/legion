@@ -11,12 +11,14 @@ import {
 
 import { beginInboxFetch, finishInboxFetch } from "../features/inbox/ask-thread-freshness";
 import type { AdvancesListing, IssueListing } from "../features/project/issues-table-data";
+import { captureManagedIdentityRead } from "../features/writes/write-store";
 import { compareTimestamps, isTimestamp } from "../lib/timestamps";
 
 import {
   ApiError,
   api,
   isFinalGitHubProxyError,
+  isNoIdentity,
   REFERENCE_TARGETS_MAX,
   REFERENCE_TARGETS_MAX_QUERY_CHARS,
 } from "./client";
@@ -40,7 +42,19 @@ import type {
 export const whoAmIQuery = () =>
   queryOptions({
     queryKey: ["whoami"],
-    queryFn: () => api.whoAmI(),
+    queryFn: ({ client, signal }) => {
+      const verified = captureManagedIdentityRead(client);
+      const read = api.whoAmI();
+      read.then(
+        (user) => {
+          if (!signal.aborted) verified?.(user.login);
+        },
+        (error: unknown) => {
+          if (!signal.aborted && isNoIdentity(error)) verified?.(null);
+        }
+      );
+      return read;
+    },
   });
 
 export const goingCapabilityQuery = () =>

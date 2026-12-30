@@ -383,6 +383,53 @@ func TestARemovedDocumentIsAbsentAtACutBeforeItsRemoval(t *testing.T) {
 	}
 }
 
+func TestADocumentDeletedAfterTheCutReadsAsItStoodAtTheCut(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{DocumentsTestOptions: apitest.DocumentsTestOptions{DocumentDeleteFile: apitest.DocumentDeleteOn(t)}})
+	issue := apitest.CreateInteractionIssue(t, handler, "ASDM", "A written document deleted after the cut", "The spec.\n").Key
+	owner := "/api/v1/issues/" + issue
+	document := apitest.UploadDocument(t, handler, owner, "notes.md", "# Notes\n\nWhat the cut holds.\n").Artifact
+	path := "/api/v1/artifacts/" + document.ID
+	reads := []struct{ route, target string }{
+		{"GET /api/v1/issues/{key}/artifacts", owner + "/artifacts"},
+		{"GET /api/v1/issues/{key}", owner},
+		{"GET /api/v1/artifacts/{id}", path},
+		{"GET /api/v1/artifacts/{id}/text", path + "/text"},
+		{"GET /api/v1/artifacts/{id}/versions/{number}", path + "/versions/1"},
+		{"GET /api/v1/issues/{key}/artifacts/{slug}", owner + "/artifacts/" + document.Slug},
+		{"GET /api/v1/issues/{key}/artifacts/{slug}/blocks", owner + "/artifacts/" + document.Slug + "/blocks"},
+	}
+	testserver.AwaitSettled(t, database, document.ID)
+	testserver.SettleServed(t, served)
+	before := make([]apitest.AsOfAnswer, len(reads))
+	for i, read := range reads {
+		before[i] = apitest.DocumentRead(t, handler, read.target)
+		if before[i].Status != http.StatusOK {
+			t.Fatalf("GET %s before delete: status=%d body=%s", read.target, before[i].Status, before[i].Body)
+		}
+		if i < 2 {
+			doc, err := apitest.DecodeAsOfBody(before[i].Body)
+			if _, held := apitest.WithoutElement(doc, document.ID); err != nil || held != 1 {
+				t.Fatalf("GET %s did not list the document once before delete: %v, body=%s", read.target, err, before[i].Body)
+			}
+		}
+	}
+	cut := apitest.DatabaseCut(t, database)
+	apitest.AwaitDatabasePast(t, database, cut.Time())
+	apitest.RemovedDocument(t, handler, document.ID)
+	apitest.ExpectRefusal(t, "read the document now", apitest.DispatchRequest(t, handler, http.MethodGet, path+"/text", nil, "alice"),
+		http.StatusGone, "ARTIFACT_DELETED")
+	testserver.SettleServed(t, served)
+
+	for i, read := range reads {
+		answer := apitest.DocumentRead(t, handler, testserver.WithAsOf(t, read.target, cut))
+		comparison := testserver.AsOfComparison{Route: read.route, Cut: cut, World: &testserver.AsOfWorld{}}
+		for _, problem := range comparison.Problems(before[i], answer) {
+			t.Errorf("GET %s at the cut before delete: %s", read.target, problem)
+		}
+	}
+}
+
 func TestAVersionMadeAfterTheCutIsNotFound(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})

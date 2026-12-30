@@ -15,11 +15,15 @@ PgBouncer refuses a connection that sends a startup parameter it does not know.
 
 A transaction that waits for work outside Postgres ends that work by a limit of its own, and may then sit idle for that limit plus the 15 seconds (`store.AllowIdle`, `store.AllowIdleDuring`):
 
-- 60 seconds for the load of a document, for a command run's calls, for the writes under a pull request head's lock, for the merge window's read of a head's CI record and for a deleted document's room to be free to close.
+- 60 seconds for the load of a document, for a command run's calls, for the writes under a pull request head's lock, and for the merge window's read of a head's CI record.
 
 - 70 seconds for the document's previous writer.
 
-- 5 minutes for a compaction's read.
+- 5 minutes for a standalone compaction read.
+
+Closing a deleted document's room has a five-second transaction deadline, including the wait for the owner lock.
+The transaction sets an idle allowance after it checks the document under that lock.
+Dispatch gives the persistence worker five seconds to compact a room on unload.
 
 The commands `census --store`, `stored-order`, `issue-records` and `delivery-audit` have no limit on their work.
 Each computes over what it reads in read-only transactions, or writes it out, and its session may sit idle for 5 minutes and 15 seconds between two statements of one.

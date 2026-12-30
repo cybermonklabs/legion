@@ -30,3 +30,6 @@ The block-index tick, which indexes the versions of more than 2,000 blocks that 
 The answer worker, readers and maintenance can finish one run concurrently, so its stored terminal frame must be unique.
 Read run-attribution code and API references from the same build, since a deployed page can describe a different build from the checkout.
 
+When the document-delete flag allows the owning project, delete marks the document and keeps its address and run links through restore.
+With the flag off for the project, removal of an untouched document deletes its row and run links.
+

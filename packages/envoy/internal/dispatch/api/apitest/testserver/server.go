@@ -297,6 +297,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Clock: options.DocumentClock, Identity: socketIdentity,
 		Origins: origins, Logger: logs, SafeDeleteHooks: safeDeleteHooks,
 		ShutdownLeavesOwedSettlements: leaveOwed, Metrics: options.Metrics,
+		DocumentDeleteFile: options.DocumentDeleteFile,
 	}))
 	atEnd(func() {
 		apitest.FinishTestServerCleanup(t, "shutdown document service", documentService.Shutdown)

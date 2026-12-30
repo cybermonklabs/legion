@@ -252,12 +252,16 @@ func (s *server) beginArtifactWrite(w http.ResponseWriter, r *http.Request) (pgx
 }
 
 func (s *server) openArtifactWrite(w http.ResponseWriter, r *http.Request, markWrite bool) (pgx.Tx, model.Artifact, core.ArtifactTarget, bool, bool) {
-	ctx := r.Context()
-	artifact, err := core.LoadArtifactRowByID(ctx, s.Deps.Store.Pool, r.PathValue("id"))
+	artifact, err := core.LoadArtifactRowByID(r.Context(), s.Deps.Store.Pool, r.PathValue("id"))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return nil, model.Artifact{}, core.ArtifactTarget{}, false, false
 	}
+	return s.lockArtifactWrite(w, r, artifact, markWrite)
+}
+
+func (s *server) lockArtifactWrite(w http.ResponseWriter, r *http.Request, artifact model.Artifact, markWrite bool) (pgx.Tx, model.Artifact, core.ArtifactTarget, bool, bool) {
+	ctx := r.Context()
 	tx, err := s.Begin(ctx)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)

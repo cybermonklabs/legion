@@ -19,7 +19,7 @@ import (
 	ygsync "github.com/reearth/ygo/sync"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -32,24 +32,13 @@ const (
 	refusedEdit = "TYPED INTO THE ROOM THAT OUTLIVED THE DELETE"
 )
 
-func requireEarlierPageRefused(t *testing.T, serverURL, artifactID string, query url.Values, when string) {
-	t.Helper()
-	connection, response, err := dialPage(t, serverURL, artifactID, query)
-	if err == nil {
-		_ = connection.Close()
-		t.Fatalf("an earlier page's socket %s was upgraded, want the upgrade is refused with 409 EARLIER_PAGE_REFUSED", when)
-	}
-	if response == nil || response.StatusCode != http.StatusConflict {
-		t.Fatalf("an earlier page's socket %s: response=%#v err=%v, want the upgrade is refused with 409", when, response, err)
-	}
-	body, _ := io.ReadAll(response.Body)
-	if !strings.HasPrefix(string(body), "EARLIER_PAGE_REFUSED") {
-		t.Fatalf("an earlier page's socket %s was refused 409 with %q, want EARLIER_PAGE_REFUSED", when, body)
-	}
+func deleteCheckSchemaPair(query url.Values) string {
+	return fmt.Sprintf("page schema %s/%s, server schema %d/%d",
+		query.Get("schema_version"), query.Get("schema_creatable"), pmdoc.SchemaVersion(), pmdoc.SchemaCreatable())
 }
 
 func TestTheDeleteCheck(t *testing.T) {
-	// Not parallel: its first row holds a wall-clock bound, an answer within 100 ms, which misses
+	f0, f0NoCount, v44 := deleteCheckPage(18, 16, "0"), deleteCheckPage(18, 16, ""), deleteCheckPage(22, 18, "0")
 
 	t.Run("at count 0 a token is answered from its admission within 100 ms while a writer holds the document's lock", func(t *testing.T) {
 		ctx := context.Background()
@@ -57,11 +46,29 @@ func TestTheDeleteCheck(t *testing.T) {
 		service, server := newTestServiceInstance(t, database)
 		open := documentOfIssue(t, database, service, 1)
 		closed := documentOfIssue(t, database, service, 2)
+		current := capableDeleteCheckPage("0")
+		currentScope := docstest.ExpectedScope(t, database.Pool, open, current)
 		for _, artifactID := range []string{open, closed} {
-			resident := mustDialPage(t, server.URL, artifactID, capablePage("0"))
-			requireTokenWritable(t, resident, artifactID, "before the lock is taken")
+			resident := mustDialPage(t, server.URL, artifactID, current)
+			sendToken(t, resident, artifactID, current.Get("schema_version"))
+			requireDeleteCheckScope(t, readTokenAnswer(t, resident), currentScope, "before the lock is taken")
 		}
 		writeIssueClosedAgo(t, database, "DOC-2", time.Minute)
+		outsideSchema := capableDeleteCheckPage("0")
+		outsideSchema.Set("schema_creatable", strconv.Itoa(pmdoc.SchemaCreatable()+1))
+		rows := []struct {
+			name       string
+			artifactID string
+			query      url.Values
+			scope      string
+		}{
+			{"an open document, a page with the capability", open, current, currentScope},
+			{"an open document, an F0 page", open, f0, docstest.ExpectedScope(t, database.Pool, open, f0)},
+			{"an open document, an F0 page with no count", open, f0NoCount, docstest.ExpectedScope(t, database.Pool, open, f0NoCount)},
+			{"an open document, a v44.1.0 page", open, v44, docstest.ExpectedScope(t, database.Pool, open, v44)},
+			{"a closed issue's document", closed, current, "readonly"},
+			{"a page outside the schema", open, outsideSchema, docstest.ExpectedScope(t, database.Pool, open, outsideSchema)},
+		}
 		tx, err := database.Pool.Begin(ctx)
 		if err != nil {
 			t.Fatalf("begin the writer's transaction: %v", err)
@@ -72,22 +79,10 @@ func TestTheDeleteCheck(t *testing.T) {
 				t.Fatalf("take the lock of %s: %v", artifactID, err)
 			}
 		}
-		outsideSchema := capablePage("0")
-		outsideSchema.Set("schema_creatable", strconv.Itoa(pmdoc.SchemaCreatable()+1))
-		for _, row := range []struct {
-			name       string
-			artifactID string
-			query      url.Values
-			scope      string
-		}{
-			{"a writable document, a page with the capability", open, capablePage("0"), "read-write"},
-			{"a writable document, an earlier page", open, earlierPage(""), "read-write"},
-			{"a closed issue's document", closed, capablePage("0"), "readonly"},
-			{"a page outside the schema", open, outsideSchema, "readonly"},
-		} {
+		for _, row := range rows {
 			socket := mustDialPage(t, server.URL, row.artifactID, row.query)
 			sent := time.Now()
-			sendToken(t, socket, row.artifactID, strconv.Itoa(pmdoc.SchemaVersion()))
+			sendToken(t, socket, row.artifactID, row.query.Get("schema_version"))
 			answer := readTokenAnswer(t, socket)
 			took := time.Since(sent)
 			if answer.scope != row.scope {
@@ -104,16 +99,27 @@ func TestTheDeleteCheck(t *testing.T) {
 		database := storetest.Open(t)
 		service, server := newTestServiceInstance(t, database)
 		artifactID := documentOfIssue(t, database, service, 1)
-		for _, count := range []string{"", "0"} {
-			socket := mustDialPage(t, server.URL, artifactID, earlierPage(count))
-			requireTokenWritable(t, socket, artifactID, fmt.Sprintf("for an earlier page carrying count %q at count 0", count))
+		for _, query := range []url.Values{f0, f0NoCount, v44} {
+			scope := docstest.ExpectedScope(t, database.Pool, artifactID, query)
+			socket := mustDialPage(t, server.URL, artifactID, query)
+			sendToken(t, socket, artifactID, query.Get("schema_version"))
+			requireDeleteCheckScope(t, readTokenAnswer(t, socket), scope, "at count 0 ("+query.Encode()+")")
 		}
 
 		markDocumentDeleted(t, database, "DOC-1", artifactID)
-		requireEarlierPageRefused(t, server.URL, artifactID, earlierPage(""), "of a document marked deleted")
-		if _, response, err := dialPage(t, server.URL, artifactID, capablePage("1")); err == nil || response == nil || response.StatusCode != http.StatusNotFound {
-			t.Fatalf("a page with the capability of a document marked deleted: response=%#v err=%v, want 404", response, err)
+		requireEarlierPageRefused(t, server.URL, artifactID, f0, "of a document still marked deleted (F0)")
+		requireEarlierPageRefused(t, server.URL, artifactID, f0NoCount, "of a document still marked deleted (F0 with no count)")
+		connection, response, err := dialPage(t, server.URL, artifactID, capableDeleteCheckPage("1"))
+		if connection != nil {
+			_ = connection.Close()
 		}
+		if response != nil {
+			_ = response.Body.Close()
+		}
+		if connection != nil || err == nil || response == nil || response.StatusCode != http.StatusNotFound {
+			t.Fatalf("a page with the capability of a document marked deleted: response=%#v err=%v, want a 404 with no upgraded socket", response, err)
+		}
+		requireEarlierPageRefused(t, server.URL, artifactID, v44, "of a document still marked deleted (v44.1.0)")
 		if err := service.CloseDeletedRoom(context.Background(), artifactID); err != nil {
 			t.Fatalf("close the marked document's room: %v", err)
 		}
@@ -121,11 +127,14 @@ func TestTheDeleteCheck(t *testing.T) {
 		if err := restoreDocument(context.Background(), database, "DOC-1", artifactID); err != nil {
 			t.Fatal(err)
 		}
-		for _, count := range []string{"", "0", "1"} {
-			requireEarlierPageRefused(t, server.URL, artifactID, earlierPage(count), fmt.Sprintf("carrying count %q at count 1", count))
+		for _, query := range []url.Values{f0NoCount, f0, deleteCheckPage(18, 16, "1"), v44, deleteCheckPage(22, 18, "1")} {
+			requireEarlierPageRefused(t, server.URL, artifactID, query, "of a restored document at count 1")
 		}
-		socket := mustDialPage(t, server.URL, artifactID, capablePage("1"))
-		requireTokenWritable(t, socket, artifactID, "for a page with the capability at the restored document's count")
+		fresh := capableDeleteCheckPage("1")
+		scope := docstest.ExpectedScope(t, database.Pool, artifactID, fresh)
+		socket := mustDialPage(t, server.URL, artifactID, fresh)
+		sendToken(t, socket, artifactID, fresh.Get("schema_version"))
+		requireDeleteCheckScope(t, readTokenAnswer(t, socket), scope, "for a page with the capability at the restored document's count")
 	})
 
 	t.Run("a page with the capability below the document's count is closed with 4410 at admission", func(t *testing.T) {
@@ -138,7 +147,7 @@ func TestTheDeleteCheck(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, count := range []string{"0", ""} {
-			connection, response, err := dialPage(t, server.URL, artifactID, capablePage(count))
+			connection, response, err := dialPage(t, server.URL, artifactID, capableDeleteCheckPage(count))
 			if err != nil {
 				t.Fatalf("a page with the capability carrying count %q at count 1: response=%#v err=%v, want an upgrade the server closes", count, response, err)
 			}
@@ -155,8 +164,10 @@ func TestTheDeleteCheck(t *testing.T) {
 		query url.Values
 		code  int
 	}{
-		{"before its token a page with the capability is closed with 4410", capablePage("0"), contracts.DocumentDeletedCloseCode},
-		{"before its token an earlier page is closed with 4412", earlierPage(""), contracts.DocumentAdmissionRevokedCloseCode},
+		{"before its token a page with the capability is closed with 4410", capableDeleteCheckPage("0"), 4410},
+		{"before its token an earlier page is closed with 4412", f0, 4412},
+		{"before its token an F0 page with no count is closed with 4412", f0NoCount, 4412},
+		{"before its token a v44.1.0 page is closed with 4412", v44, 4412},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -173,7 +184,7 @@ func TestTheDeleteCheck(t *testing.T) {
 			sendUpdate(t, writer, rig.artifactID, typedParagraph(t, heldEdit))
 			rig.roomHoldsUnstored(t, heldEdit)
 			sendSyncStep1(t, socket, rig.artifactID)
-			sendToken(t, socket, rig.artifactID, strconv.Itoa(pmdoc.SchemaVersion()))
+			sendToken(t, socket, rig.artifactID, row.query.Get("schema_version"))
 			if err := rig.service.AwaitSocketParked(testwait.Context(t), rig.artifactID, SocketPauseBeforeToken); err != nil {
 				t.Fatalf("wait for the token step to park: %v", err)
 			}
@@ -220,25 +231,53 @@ func TestTheDeleteCheck(t *testing.T) {
 
 	for _, row := range []struct {
 		name    string
+		query   url.Values
 		capable bool
 	}{
-		{"after its token read a page with the capability types into a room that outlived the delete", true},
-		{"after its token read an earlier page types into a room that outlived the delete", false},
+		{"after its token read a page with the capability types into a room that outlived the delete", capableDeleteCheckPage("0"), true},
+		{"after its token read a current-schema page with no capability types into a room that outlived the delete", currentDeleteCheckPage("0"), false},
+		{"after its token read an earlier page types into a room that outlived the delete", f0, false},
+		{"after its token read an F0 page with no count types into a room that outlived the delete", f0NoCount, false},
+		{"after its token read a v44.1.0 page types into a room that outlived the delete", v44, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newStoreHoldRigWith(t, func(deps *Deps) { deps.TestHooks = true })
-			sockets := rig.watchedReaders(t, anEdit(refusedEdit))
+			const keptEdit = "A real socket stored this new paragraph."
+			rules := []frameRule{anEdit(keptEdit), anEdit(refusedEdit)}
+			const capableReader = "the reading socket with the capability"
+			current := capableDeleteCheckPage("0")
+			currentScope := docstest.ExpectedScope(t, rig.database.Pool, rig.artifactID, current)
+			capable := mustDialPage(t, rig.serverURL, rig.artifactID, current)
+			sendToken(t, capable, rig.artifactID, current.Get("schema_version"))
+			requireDeleteCheckScope(t, readTokenAnswer(t, capable), currentScope, "before the stale writer joins")
+			if currentScope != "read-write" {
+				t.Fatalf("the fixture's current page must be able to store the edit: predicted %s for %s", currentScope, deleteCheckSchemaPair(current))
+			}
+			sockets := map[string]*heldFrames{capableReader: rig.watch(capableReader, capable, rules...)}
+			earlierReaders := []struct {
+				name  string
+				query url.Values
+			}{{"F0 reader", f0}, {"F0 reader with no count", f0NoCount}, {"v44.1.0 reader", v44}}
+			for _, reader := range earlierReaders {
+				scope := docstest.ExpectedScope(t, rig.database.Pool, rig.artifactID, reader.query)
+				socket := mustDialPage(t, rig.serverURL, rig.artifactID, reader.query)
+				sendToken(t, socket, rig.artifactID, reader.query.Get("schema_version"))
+				requireDeleteCheckScope(t, readTokenAnswer(t, socket), scope, reader.name)
+				sockets[reader.name] = rig.watch(reader.name, socket, rules...)
+			}
+			sendUpdate(t, capable, rig.artifactID, typedParagraph(t, keptEdit))
+			for _, reader := range earlierReaders {
+				awaitFrame(t, sockets[reader.name], reader.name, keptEdit)
+			}
+			requireNoEarlyFrame(t, "the readers' count-zero relay", sockets)
+
+			pausedScope := docstest.ExpectedScope(t, rig.database.Pool, rig.artifactID, row.query)
 			if err := rig.service.ArmSocketPause(rig.artifactID, SocketPauseAfterTokenRead); err != nil {
 				t.Fatalf("arm the after-token-read pause: %v", err)
 			}
-			query := earlierPage("")
-			if row.capable {
-				query = capablePage("0")
-			}
-			paused := mustDialPage(t, rig.serverURL, rig.artifactID, query)
-			sockets["the paused socket"] = rig.watch("the paused socket", paused, anEdit(refusedEdit))
-			sendToken(t, paused, rig.artifactID, strconv.Itoa(pmdoc.SchemaVersion()))
+			paused := mustDialPage(t, rig.serverURL, rig.artifactID, row.query)
+			sendToken(t, paused, rig.artifactID, row.query.Get("schema_version"))
 			if err := rig.service.AwaitSocketParked(testwait.Context(t), rig.artifactID, SocketPauseAfterTokenRead); err != nil {
 				t.Fatalf("wait for the token step to park: %v", err)
 			}
@@ -249,30 +288,42 @@ func TestTheDeleteCheck(t *testing.T) {
 			if _, err := rig.service.ReleaseSocketPause(rig.artifactID, SocketPauseAfterTokenRead); err != nil {
 				t.Fatalf("release the after-token-read pause: %v", err)
 			}
-			awaitJoined(t, sockets["the paused socket"], "the paused socket")
+			requireDeleteCheckScope(t, readTokenAnswer(t, paused), pausedScope, "after the paused socket's token is released")
 
 			sendUpdate(t, paused, rig.artifactID, typedParagraph(t, refusedEdit))
-			pausedCode := contracts.DocumentAdmissionRevokedCloseCode
+			if pausedScope == "readonly" {
+				flag, err := readUntil(t, paused, hocuspocusSyncStatus).ReadVarUint()
+				if err != nil || flag != 0 {
+					t.Fatalf("the read-only socket's stale edit got SyncStatus %d (%v), want 0 for %s", flag, err, deleteCheckSchemaPair(row.query))
+				}
+			}
+			sockets["the paused socket"] = rig.watch("the paused socket", paused, anEdit(refusedEdit))
+			if pausedScope == "readonly" {
+				sendUpdate(t, capable, rig.artifactID, typedParagraph(t, refusedEdit))
+			}
+			pausedCode := 4412
 			if row.capable {
-				pausedCode = contracts.DocumentDeletedCloseCode
+				pausedCode = 4410
 			}
 			requireClosedWith(t, sockets["the paused socket"], "the paused socket", pausedCode)
-			requireClosedWith(t, sockets["the reading socket with the capability"], "the reading socket with the capability", contracts.DocumentDeletedCloseCode)
-			requireClosedWith(t, sockets["the reading socket without the capability"], "the reading socket without the capability", contracts.DocumentAdmissionRevokedCloseCode)
+			requireClosedWith(t, sockets[capableReader], capableReader, 4410)
+			for _, reader := range earlierReaders {
+				requireClosedWith(t, sockets[reader.name], reader.name, 4412)
+			}
 			requireNoneSaw(t, sockets, refusedEdit, "which the append gate refused")
 			requireNoEarlyFrame(t, "a room that outlived the delete", sockets)
 			waitForRefusedAppendClose(t, rig.service)
 
 			if !row.capable {
-				requireEarlierPageRefused(t, rig.serverURL, rig.artifactID, earlierPage(""), "that reconnects after the close")
+				requireEarlierPageRefused(t, rig.serverURL, rig.artifactID, row.query, "that reconnects after the close")
 			} else {
-				reconnect, response, err := dialPage(t, rig.serverURL, rig.artifactID, capablePage("0"))
+				reconnect, response, err := dialPage(t, rig.serverURL, rig.artifactID, capableDeleteCheckPage("0"))
 				if err != nil {
 					t.Fatalf("the page's reconnect with the count it holds: response=%#v err=%v, want an upgrade the server closes", response, err)
 				}
 				testcleanup.Add(t, func() { _ = reconnect.Close() })
 				requireClosedWithTheDeletedCode(t, reconnect)
-				fresh := mustDialPage(t, rig.serverURL, rig.artifactID, capablePage("1"))
+				fresh := mustDialPage(t, rig.serverURL, rig.artifactID, capableDeleteCheckPage("1"))
 				requireTokenWritable(t, fresh, rig.artifactID, "for the fresh copy at the document's count")
 				sendSyncStep1(t, fresh, rig.artifactID)
 				decoder := readUntil(t, fresh, hocuspocusSync)
@@ -294,6 +345,13 @@ func TestTheDeleteCheck(t *testing.T) {
 	}
 }
 
+func requireDeleteCheckScope(t *testing.T, answer tokenAnswer, scope, when string) {
+	t.Helper()
+	if answer.scope != scope {
+		t.Fatalf("%s: the token was %s, want Authenticated %s", when, answer, scope)
+	}
+}
+
 // A delete closes every socket of its document's room before the room's eviction ends them, each
 // with its own code: an earlier page's with 4412, on which it keeps its editor and its typing, and
 // a page with the capability's with 4410. ygo writes each close frame from the socket's context
@@ -307,8 +365,8 @@ func TestADeleteClosesAnEarlierPagesSocketWith4412(t *testing.T) {
 		settings safedeletehooks.Settings
 		earlier  int
 	}{
-		{"an earlier page's socket is closed with 4412", safedeletehooks.Settings{}, contracts.DocumentAdmissionRevokedCloseCode},
-		{"with earlier_page_close_4410 an earlier page's socket is closed with 4410", safedeletehooks.Settings{EarlierPageClose4410: true}, contracts.DocumentDeletedCloseCode},
+		{"an earlier page's socket is closed with 4412", safedeletehooks.Settings{}, 4412},
+		{"with earlier_page_close_4410 an earlier page's socket is closed with 4410", safedeletehooks.Settings{EarlierPageClose4410: true}, 4410},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -344,7 +402,7 @@ func TestADeleteClosesAnEarlierPagesSocketWith4412(t *testing.T) {
 			})
 			close(hold.release)
 			requireClosedWith(t, sockets["the reading socket without the capability"], "the earlier page's socket", row.earlier)
-			requireClosedWith(t, sockets["the reading socket with the capability"], "the capable page's socket", contracts.DocumentDeletedCloseCode)
+			requireClosedWith(t, sockets["the reading socket with the capability"], "the capable page's socket", 4410)
 			if err := testwait.Receive(t, "the delete's close of the room to return", closed); err != nil {
 				t.Fatalf("close the deleted document's room: %v", err)
 			}
@@ -360,9 +418,9 @@ func TestADeleteClosesAnEarlierPagesSocketWith4412(t *testing.T) {
 		earlier  int
 	}{
 		{"a refused append on a deleted document closes a page with the capability with 4410 and an earlier page with 4412",
-			safedeletehooks.Settings{}, contracts.DocumentAdmissionRevokedCloseCode},
+			safedeletehooks.Settings{}, 4412},
 		{"with earlier_page_close_4410 a refused append on a deleted document closes an earlier page with 4410",
-			safedeletehooks.Settings{EarlierPageClose4410: true}, contracts.DocumentDeletedCloseCode},
+			safedeletehooks.Settings{EarlierPageClose4410: true}, 4410},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -370,15 +428,30 @@ func TestADeleteClosesAnEarlierPagesSocketWith4412(t *testing.T) {
 			rig.switches.Set(row.settings)
 			sockets := rig.watchedReaders(t, anEdit(refusedEdit))
 			const writing = "the writing socket with the capability"
-			writer := mustDialPage(t, rig.serverURL, rig.artifactID, capablePage("0"))
+			const closeWait = 10 * time.Second
+			query := capableDeleteCheckPage("0")
+			scope := docstest.ExpectedScope(t, rig.database.Pool, rig.artifactID, query)
+			writer := mustDialPage(t, rig.serverURL, rig.artifactID, query)
+			sendToken(t, writer, rig.artifactID, query.Get("schema_version"))
+			requireDeleteCheckScope(t, readTokenAnswerBefore(t, writer, time.Now().Add(closeWait)), scope, writing)
+			if scope != "read-write" {
+				t.Fatalf("the fixture's writing socket must be able to send the append the delete will refuse: predicted %s for %s",
+					scope, deleteCheckSchemaPair(query))
+			}
 			sockets[writing] = rig.watch(writing, writer, anEdit(refusedEdit))
-			sendToken(t, writer, rig.artifactID, strconv.Itoa(pmdoc.SchemaVersion()))
-			awaitJoined(t, sockets[writing], writing)
 			markDocumentDeleted(t, rig.database, "DOC-1", rig.artifactID)
 
 			sendUpdate(t, writer, rig.artifactID, typedParagraph(t, refusedEdit))
-			requireClosedWith(t, sockets[writing], writing, contracts.DocumentDeletedCloseCode)
-			requireClosedWith(t, sockets["the reading socket with the capability"], "the reading socket with the capability", contracts.DocumentDeletedCloseCode)
+			testwait.WithinPolling(t, closeWait, testwait.Poll, "the refused append to close the writing and reading sockets with 4410 or 4412", func() bool {
+				for _, frames := range sockets {
+					if frames.end() == nil {
+						return false
+					}
+				}
+				return true
+			})
+			requireClosedWith(t, sockets[writing], writing, 4410)
+			requireClosedWith(t, sockets["the reading socket with the capability"], "the reading socket with the capability", 4410)
 			requireClosedWith(t, sockets["the reading socket without the capability"], "the reading socket without the capability", row.earlier)
 			requireNoneSaw(t, sockets, refusedEdit, "which the append gate refused")
 			waitForRefusedAppendClose(t, rig.service)
@@ -395,11 +468,11 @@ func TestADeleteClosesAnEarlierPagesSocketWith4412(t *testing.T) {
 		code     int
 	}{
 		{"an earlier page's socket that joins during the delete's close is closed with 4412",
-			earlierPage(""), safedeletehooks.Settings{}, contracts.DocumentAdmissionRevokedCloseCode},
+			currentDeleteCheckPage(""), safedeletehooks.Settings{}, 4412},
 		{"a page with the capability's socket that joins during the delete's close is closed with 4410",
-			capablePage("0"), safedeletehooks.Settings{}, contracts.DocumentDeletedCloseCode},
+			capableDeleteCheckPage("0"), safedeletehooks.Settings{}, 4410},
 		{"with earlier_page_close_4410 an earlier page's socket that joins during the delete's close is closed with 4410",
-			earlierPage(""), safedeletehooks.Settings{EarlierPageClose4410: true}, contracts.DocumentDeletedCloseCode},
+			currentDeleteCheckPage(""), safedeletehooks.Settings{EarlierPageClose4410: true}, 4410},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -420,7 +493,9 @@ func TestADeleteClosesAnEarlierPagesSocketWith4412(t *testing.T) {
 				if room == rig.artifactID {
 					admit.Do(func() {
 						close(admitted)
-						<-release
+						if _, released := testwait.Within(release, 10*time.Second); !released {
+							t.Error("the delete-close fixture did not release the late socket admission within 10 seconds")
+						}
 					})
 				}
 			}
@@ -486,7 +561,7 @@ func TestADeleteClosesAnEarlierPagesSocketWith4412(t *testing.T) {
 		if err := rig.service.ArmSocketPause(rig.artifactID, SocketPauseBeforeToken); err != nil {
 			t.Fatalf("arm the before-token pause: %v", err)
 		}
-		socket := mustDialPage(t, rig.serverURL, rig.artifactID, capablePage("0"))
+		socket := mustDialPage(t, rig.serverURL, rig.artifactID, capableDeleteCheckPage("0"))
 		frames := rig.watch("the parked socket", socket)
 		sendToken(t, socket, rig.artifactID, strconv.Itoa(pmdoc.SchemaVersion()))
 		if err := rig.service.AwaitSocketParked(testwait.Context(t), rig.artifactID, SocketPauseBeforeToken); err != nil {
@@ -498,7 +573,7 @@ func TestADeleteClosesAnEarlierPagesSocketWith4412(t *testing.T) {
 		if err := testwait.Receive(t, "the delete's close to return with the token step parked and no release", closed); err != nil {
 			t.Fatalf("close the deleted document's room: %v", err)
 		}
-		requireClosedWith(t, frames, "the parked socket", contracts.DocumentDeletedCloseCode)
+		requireClosedWith(t, frames, "the parked socket", 4410)
 		frames.mu.Lock()
 		defer frames.mu.Unlock()
 		if frames.auths != 0 {

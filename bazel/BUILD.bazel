@@ -6,6 +6,7 @@ exports_files(
     [
         "bazel_patterns.py",
         "ci-tools-excerpt.sh",
+        "dispatch-rollback-delta.sh",
         "fetch-main-history.sh",
     ],
     visibility = ["//visibility:public"],

@@ -22,6 +22,7 @@ export type {
   DispatchCallCheckInput,
   DispatchToolResult,
   ExecuteDispatchToolInput,
+  VerifiedDocumentId,
 } from "./dispatch-commands/context";
 export { asObject } from "./dispatch-commands/context";
 export {
@@ -37,13 +38,16 @@ export type {
   DocumentTargetContext,
 } from "./dispatch-commands/document-targets";
 export {
+  issueDocumentById,
   readDocumentBlocks,
   resolveIssueDocument,
   resolveIssueDocumentId,
+  resolveProjectDocument,
 } from "./dispatch-commands/document-targets";
 export { dispatchRefFromUrl, linkBaseOf } from "./dispatch-commands/links";
+export { normalizeUUID } from "./dispatch-commands/refs";
 export { formatOpenAsksSummary, positionText } from "./dispatch-commands/render-item";
-export { parseDispatchRef } from "./dispatch-owner";
+export { type ParsedDispatchRef, parseDispatchRef } from "./dispatch-owner";
 export { checkDispatchCall, dispatchServerUrls, dryRunAsksDispatch };
 
 export async function executeDispatchTool(

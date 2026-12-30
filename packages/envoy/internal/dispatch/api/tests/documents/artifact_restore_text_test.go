@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -58,23 +59,18 @@ func TestRestoreAnswersRestoreNotAvailable(t *testing.T) {
 
 	for _, version := range []string{"v1", "v2"} {
 		for _, restore := range []struct {
-			what     string
-			id       string
-			status   int
-			code     string
-			sentence string
+			what, id, name string
 		}{
-			{what: "a document a mark names", id: marked.ID, status: http.StatusConflict, code: "RESTORE_NOT_AVAILABLE",
-				sentence: fmt.Sprintf("artifact %s (%s) is not restored: this Dispatch does not restore documents yet", marked.Slug, marked.Name)},
-			{what: "a live document", id: live.ID, status: http.StatusConflict, code: "RESTORE_NOT_AVAILABLE",
-				sentence: fmt.Sprintf("artifact %s (%s) is not restored: this Dispatch does not restore documents yet", live.Slug, live.Name)},
+			{"a document a mark names", marked.ID, marked.Name},
+			{"a live document", live.ID, live.Name},
 		} {
 			response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/"+version+"/artifacts/"+restore.id+"/restores", nil, "alice")
 			code, text := testserver.RefusalOf(t, response)
-			if response.Code != restore.status || code != restore.code || text != restore.sentence {
-				t.Fatalf("restore %s at /api/%s: status=%d body=%s, want %d %s %q", restore.what, version, response.Code,
-					response.Body.String(), restore.status, restore.code, restore.sentence)
+			if response.Code != http.StatusConflict || code != "RESTORE_NOT_AVAILABLE" || !strings.Contains(text, restore.name) {
+				t.Fatalf("restore %s at /api/%s: status=%d body=%s, want 409 RESTORE_NOT_AVAILABLE naming %q",
+					restore.what, version, response.Code, response.Body.String(), restore.name)
 			}
+			apitest.CheckDocumentFlagInRefusal(t, restore.what+" at /api/"+version, text, "TEST")
 		}
 		for _, control := range []struct {
 			what   string
@@ -86,7 +82,7 @@ func TestRestoreAnswersRestoreNotAvailable(t *testing.T) {
 			{what: "a picture", id: picture.ID, status: http.StatusBadRequest, code: "ARTIFACT_KIND_MISMATCH"},
 		} {
 			response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/"+version+"/artifacts/"+control.id+"/restores", nil, "alice")
-			if code, _ := testserver.RefusalOf(t, response); response.Code != control.status || code != control.code {
+			if code, text := testserver.RefusalOf(t, response); response.Code != control.status || code != control.code || strings.Contains(text, "document_delete") {
 				t.Fatalf("restore %s at /api/%s: status=%d body=%s, want %d %s", control.what, version, response.Code,
 					response.Body.String(), control.status, control.code)
 			}

@@ -310,6 +310,11 @@ server_log=""
 if [ -n "${DISPATCH_E2E_SERVER_LOG_DIR:-}" ]; then
   server_log="$DISPATCH_E2E_SERVER_LOG_DIR/dispatch-${DISPATCH_E2E_PROCESS_NAME:-server}.log"
 fi
+release_log_env=()
+if [ -n "${DISPATCH_E2E_RELEASE_LOG_DIR:-}" ]; then
+  server_log="$DISPATCH_E2E_RELEASE_LOG_DIR/$$.log"
+  release_log_env=(DISPATCH_E2E_RELEASE_LOG="$server_log")
+fi
 
 if [ "$dev_embedder" = "1" ] || [ "$fake_embedder" = "1" ]; then
   embedder_off="${DISPATCH_TEST_EMBEDDER_OFF:-0}"
@@ -344,6 +349,13 @@ fi
 push_key="${DISPATCH_E2E_PUSH_VAPID_KEY:-}"
 push_origins="${DISPATCH_E2E_PUSH_ENDPOINT_ORIGINS:-}"
 hooks_reset="${DISPATCH_E2E_NO_TEST_HOOKS-}"
+
+document_delete_dir="$(cd -- "${DISPATCH_E2E_SERVER_TMPDIR:-${TMPDIR:-/tmp}}" && pwd)"
+document_delete_mode="${DISPATCH_E2E_DOCUMENT_DELETE_MODE:-off}"
+case "$document_delete_mode" in
+  off|on|project:*) ;;
+  *) printf 'run-server.sh: DISPATCH_E2E_DOCUMENT_DELETE_MODE must be off, on, or project:<KEY>\n' >&2; exit 2 ;;
+esac
 
 mapfile -t inherited < <(compgen -e)
 for name in "${inherited[@]}"; do
@@ -419,21 +431,33 @@ if [ "$migrate_step" = "1" ]; then
   migrate_env=(DISPATCH_MIGRATE_STEP=on)
 fi
 
-export DATABASE_URL="$database_url" DISPATCH_APP_PEM_B64="$app_pem"
-[ "${#signin_secret_env[@]}" -eq 0 ] || export "${signin_secret_env[@]}"
-[ "${#github_link_secret_env[@]}" -eq 0 ] || export "${github_link_secret_env[@]}"
+document_delete_file="$(mktemp "$document_delete_dir/document-delete.XXXXXXXX")"
+printf '%s\n' "$document_delete_mode" >"$document_delete_file"
+
+push_env=()
 if [ -n "$push_key" ]; then
-  export DISPATCH_PUSH_VAPID_KEY="$push_key"
-  export DISPATCH_PUSH_ENDPOINT_ORIGINS="$push_origins"
+  push_env=(DISPATCH_PUSH_VAPID_KEY="$push_key" DISPATCH_PUSH_ENDPOINT_ORIGINS="$push_origins")
 fi
+rum_secret_env=()
 if [ -n "$rum_application_id" ]; then
-  export DISPATCH_RUM_APPLICATION_ID="$rum_application_id"
-  export DISPATCH_RUM_CLIENT_TOKEN="$rum_client_token"
+  rum_secret_env=(DISPATCH_RUM_APPLICATION_ID="$rum_application_id" DISPATCH_RUM_CLIENT_TOKEN="$rum_client_token")
+fi
+aws_env=()
+if [ "${#file_store_env[@]}" -eq 0 ] && [ "${#fake_embedder_env[@]}" -eq 0 ]; then
+  mapfile -t caller_names < <(compgen -e)
+  for name in "${caller_names[@]}"; do
+    case "$name" in AWS_*) aws_env+=("$name=${!name}") ;; esac
+  done
 fi
 if [ -n "$server_log" ]; then
   exec 2> >(tee -a "$server_log" >&2)
 fi
-exec "${listen[@]}" env \
+exec env -i \
+  PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}" \
+  LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}" GODEBUG="${GODEBUG:-}" \
+  DATABASE_URL="$database_url" DISPATCH_APP_PEM_B64="$app_pem" \
+  "${aws_env[@]}" \
+  "${signin_secret_env[@]}" "${github_link_secret_env[@]}" "${push_env[@]}" "${rum_secret_env[@]}" \
   "${broker_env[@]}" \
   "${file_store_env[@]}" \
   "${fake_embedder_env[@]}" \
@@ -443,6 +467,7 @@ exec "${listen[@]}" env \
   "${rum_env[@]}" \
   DISPATCH_AGENT_TOKEN=e2e-token \
   DISPATCH_APP_CLIENT_ID=Iv1.e2efake \
+  DISPATCH_DOCUMENT_DELETE_FILE="$document_delete_file" \
   DISPATCH_GITHUB_API_BASE="http://127.0.0.1:$fake_github_port" \
   "${github_link_env[@]}" \
   "${iap_env[@]}" \
@@ -456,6 +481,7 @@ exec "${listen[@]}" env \
   "${parent_status_rule_env[@]}" \
   "${served_origins_env[@]}" \
   "${migrate_env[@]}" \
+  "${release_log_env[@]}" \
   DISPATCH_SPEC_ROOTS="$spec_roots" \
   DISPATCH_TEST_EMBEDDER_OFF="$embedder_off" \
   DISPATCH_TEST_HOOKS=1 \
@@ -474,5 +500,4 @@ exec "${listen[@]}" env \
   XDG_CACHE_HOME=/nonexistent \
   XDG_CONFIG_HOME=/nonexistent \
   XDG_DATA_HOME=/nonexistent \
-  "${only_listed[@]}" \
-  "$server_bin"
+  "${listen[@]}" "${only_listed[@]}" "$server_bin"

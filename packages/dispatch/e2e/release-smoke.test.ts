@@ -1,363 +1,32 @@
-import { beforeAll, describe, expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import {
-  appendFileSync,
-  chmodSync,
-  copyFileSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
-import { dirname, join } from "node:path";
-import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
-
-const repository = join(import.meta.dir, "../../..");
-const shortChildSeconds = 15;
-const rowLimit = (...children: readonly "short"[]) =>
-  (children.length * shortChildSeconds + 5) * 1_000;
-
-async function runSmokeChild(argv: string[], cwd: string, env: Record<string, string | undefined>) {
-  const child = Bun.spawn(["timeout", "--kill-after=5s", `${shortChildSeconds}s`, ...argv], {
-    cwd,
-    env,
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const [code, stdout, stderr] = await Promise.all([
-    child.exited,
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-  ]);
-  if (code === 124 || code === 137) throw new Error(`release smoke did not end: ${stderr}`);
-  return { code, stdout, stderr };
-}
-const fixtures = temporaryDirectory("release-smoke-fixtures");
-
-const tag = "legion-envoy-v1.2.3";
-const image = "ghcr.io/example/legion/envoy";
-const versionReference = `${image}:1.2.3`;
-const tagDigest = `sha256:${"a".repeat(64)}`;
-const otherDigest = `sha256:${"b".repeat(64)}`;
-const otherCommit = "1".repeat(40);
-const earlierCommit = "2".repeat(40);
-let tagCommit = "";
-
-const mini = join(fixtures, "repository");
-const registry = join(fixtures, "registry");
-const earlier = join(fixtures, "earlier");
-const unrelated = join(fixtures, "unrelated");
-const bin = join(fixtures, "bin");
-
-function run(argv: readonly string[], cwd: string): string {
-  const result = Bun.spawnSync([...argv], {
-    cwd,
-    env: { HOME: fixtures, PATH: process.env.PATH ?? "/usr/bin:/bin" },
-  });
-  if (result.exitCode !== 0) {
-    throw new Error(`${argv.join(" ")} exited ${result.exitCode}: ${result.stderr.toString()}`);
-  }
-  return result.stdout.toString().trim();
-}
-
-const sleepBinary = Bun.which("sleep");
-
-function serverBinary(path: string, marker: string): void {
-  copyFileSync(sleepBinary as string, path);
-  // The copied tool may have a read-only mode.
-  chmodSync(path, 0o755);
-  appendFileSync(path, `\n${marker}\n`);
-}
-
-function webDist(path: string, name: string): void {
-  mkdirSync(join(path, "assets"), { recursive: true });
-  writeFileSync(
-    join(path, "index.html"),
-    `<!doctype html><script type="module" crossorigin src="/assets/index-${name}.js"></script>\n`
-  );
-  writeFileSync(join(path, "assets", `index-${name}.js`), `console.log("${name}");\n`);
-}
-
-function publish(name: string, commit: string, digest: string): void {
-  const root = join(registry, digest.slice("sha256:".length));
-  const files = join(root, "files");
-  mkdirSync(join(files, "usr/local/bin"), { recursive: true });
-  serverBinary(join(files, "usr/local/bin/envoy-dispatch"), `image ${name}`);
-  serverBinary(join(files, "usr/local/bin/envoy-broker"), `broker ${name}`);
-  webDist(join(files, "srv/dispatch-web"), name);
-  run(["tar", "-cf", join(root, "image.tar"), "-C", files, "usr", "srv"], fixtures);
-  writeFileSync(join(root, "commit"), commit);
-}
-
-const standIns: Record<string, string> = {
-  crane: `#!/bin/bash
-set -u
-digest=\${2##*@}
-case $1 in
-  digest)
-    answer=$(awk -F '\\t' -v reference="$2" '$1 == reference { print $2 }' "$STUB_TAGS")
-    case $answer in
-      "") echo "GET https://ghcr.io/v2/: MANIFEST_UNKNOWN: manifest unknown" >&2; exit 1 ;;
-      down) echo "GET https://ghcr.io/v2/: dial tcp: connection refused" >&2; exit 1 ;;
-      *) echo "$answer" ;;
-    esac ;;
-  config) printf '{"config":{"Labels":{"org.opencontainers.image.revision":"%s"}}}\\n' "$(cat "$STUB_REGISTRY/\${digest#sha256:}/commit")" ;;
-  export) cat "$STUB_REGISTRY/\${digest#sha256:}/image.tar" ;;
-  *) echo "stand-in crane: $*" >&2; exit 64 ;;
-esac
-`,
-  bun: `#!/bin/bash
-set -u
-case "\${1:-} \${2:-}" in
-  "run build:contracts") echo build >> "$STUB_DIR/contracts"; exit "\${STUB_CONTRACTS_STATUS:-0}" ;;
-  "e2e/harness-up.ts ") ;;
-  *) echo "stand-in bun: $*" >&2; exit 64 ;;
-esac
-env > "$STUB_DIR/harness-env"
-stack=$(mktemp -d)
-children=()
-stop() { kill "\${children[@]}" 2>/dev/null; wait 2>/dev/null; rm -rf "$stack"; exit 0; }
-give_up() { echo "stand-in bun: $1" >&2; kill "\${children[@]}" 2>/dev/null; rm -rf "$stack"; exit 1; }
-trap stop TERM INT
-# Each stand-in server binds port 0 and the port is read from what it prints, so no other program
-# can take a port found free first.
-serve() {
-  local name=$1 binary=$2 web=$3 root commit log
-  local binary_of=STUB_\${name}_BINARY web_of=STUB_\${name}_WEB commit_of=STUB_\${name}_COMMIT
-  web=\${!web_of:-$web}
-  commit=\${!commit_of:-$(tr -d '\\n' < "$(dirname "$binary")/COMMIT")}
-  root=$(mktemp -d "$stack/root.XXXXXX")
-  cp -R "$web/." "$root/"
-  printf '{"ok":true,"commit":"%s"}' "$commit" > "$root/healthz"
-  log="$root.server"
-  python3 -u -m http.server 0 --bind 127.0.0.1 --directory "$root" > "$log" 2>&1 &
-  children+=($!)
-  port=""
-  for _ in $(seq 100); do
-    [[ $(< "$log") =~ port\\ ([0-9]+) ]] && { port=\${BASH_REMATCH[1]}; break; }
-    sleep 0.1
-  done
-  [ -n "$port" ] || give_up "the stand-in server of $name named no port within 10 s: $(< "$log")"
-  DISPATCH_PORT=$port DISPATCH_WEB_DIST=$web "\${!binary_of:-$binary}" 600 &
-  children+=($!)
-  for _ in $(seq 100); do
-    curl -fsS -o /dev/null "http://127.0.0.1:$port/healthz" 2>/dev/null && return 0
-    sleep 0.1
-  done
-  give_up "the stand-in server of $name did not answer /healthz within 10 s"
-}
-if [ "\${DISPATCH_E2E_PROCESSES:-1}" = 2 ]; then
-  serve B "$DISPATCH_E2E_BINARY_B" "\${DISPATCH_E2E_WEB_DIST_B:-$DISPATCH_E2E_WEB_DIST}"
-  b=$port
-  serve A "$DISPATCH_E2E_SERVER_BIN" "$DISPATCH_E2E_WEB_DIST"
-  echo "export DISPATCH_E2E_PORT=$port DISPATCH_E2E_PORT_A=$port DISPATCH_E2E_PORT_B=$b"
-else
-  serve A "$DISPATCH_E2E_SERVER_BIN" "$DISPATCH_E2E_WEB_DIST"
-  echo "export DISPATCH_E2E_PORT=$port"
-fi
-echo 'export DISPATCH_E2E_REUSE_SERVERS=1'
-wait
-`,
-  bunx: `#!/bin/bash
-set -u
-[ "\${1:-} \${2:-}" = "playwright test" ] || { echo "stand-in bunx: $*" >&2; exit 64; }
-case " $* " in
-  *" e2e/acceptance/release-smoke-precondition.spec.ts "*)
-    status=$STUB_PRECONDITION
-    printf '%s\\n' "$RELEASE_SMOKE_EARLIER_WEB" >> "$STUB_DIR/preconditions" ;;
-  *)
-    status=$STUB_ROW
-    printf '%s\\n' "$*" >> "$STUB_DIR/rows"
-    # A damaged result file: every result written before this row's run is overwritten.
-    if [ -n "\${STUB_DAMAGE:-}" ]; then
-      for written in "$(dirname "$PLAYWRIGHT_JSON_OUTPUT_NAME")"/rows.d/*; do
-        [ -f "$written" ] && echo '"damaged"' > "$written"
-      done
-    fi ;;
-esac
-tests=""
-[ "$status" = none ] || tests="{\\"status\\":\\"$status\\",\\"results\\":[{\\"status\\":\\"$status\\"}]}"
-printf '{"suites":[{"title":"spec","specs":[{"title":"row","tests":[%s]}],"suites":[]}],"errors":[]}\\n' "$tests" > "$PLAYWRIGHT_JSON_OUTPUT_NAME"
-[ "$status" = expected ]
-`,
-};
-
-beforeAll(() => {
-  if (sleepBinary === null) throw new Error("these rows need sleep on PATH");
-  for (const path of [
-    ".github/scripts/repo-paths.sh",
-    "packages/envoy/scripts/extract-envoy-image.sh",
-    "packages/dispatch/e2e/acceptance/release-smoke.sh",
-    "packages/dispatch/e2e/acceptance/with-harness.sh",
-  ]) {
-    mkdirSync(dirname(join(mini, path)), { recursive: true });
-    symlinkSync(join(repository, path), join(mini, path));
-  }
-  const git = ["git", "-c", "user.name=smoke", "-c", "user.email=smoke@example.invalid"];
-  run([...git, "init", "--quiet"], mini);
-  run([...git, "add", "."], mini);
-  run([...git, "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "release"], mini);
-  run([...git, "tag", tag], mini);
-  tagCommit = run(["git", "rev-parse", `${tag}^{commit}`], mini);
-
-  publish("tag", tagCommit, tagDigest);
-  publish("other", otherCommit, otherDigest);
-
-  mkdirSync(earlier);
-  serverBinary(join(earlier, "envoy-dispatch"), "earlier build");
-  webDist(join(earlier, "web"), "earlier");
-  writeFileSync(join(earlier, "COMMIT"), `${earlierCommit}\n`);
-
-  mkdirSync(unrelated);
-  serverBinary(join(unrelated, "envoy-dispatch"), "built from the checkout");
-  writeFileSync(join(unrelated, "COMMIT"), `${tagCommit}\n`);
-
-  mkdirSync(bin);
-  for (const [name, text] of Object.entries(standIns)) {
-    writeFileSync(join(bin, name), text);
-    chmodSync(join(bin, name), 0o755);
-  }
-});
-
-interface Readings {
-  readonly exe_sha256: string;
-  readonly entry_chunk: string;
-  readonly [reading: string]: string;
-}
-
-interface SmokeRecord {
-  readonly tag: string;
-  readonly rows_commit: string;
-  readonly rows_dirty: boolean | string;
-  readonly digest_wanted: string;
-  readonly digest_wanted_from: string;
-  readonly version_tag_digest: string;
-  readonly commit_tag_digest: string;
-  readonly digest_served: string;
-  readonly served: Readings | null;
-  readonly image_files: Readings | null;
-  readonly earlier_commit: string | null;
-  readonly earlier_served: Readings | null;
-  readonly earlier_files: Readings | null;
-  readonly rows: readonly { readonly row: string; readonly result: string }[];
-  readonly result: string;
-}
-
-interface StandInServer {
-  readonly binary?: string;
-  readonly web?: string;
-  readonly commit?: string;
-}
-
-interface Stub {
-  readonly row?: string;
-  readonly precondition?: string;
-  readonly tags?: Readonly<Record<string, string>>;
-  readonly a?: StandInServer;
-  readonly b?: StandInServer;
-  readonly contracts?: number;
-  readonly damage?: boolean;
-  readonly shell?: Readonly<Record<string, string>>;
-}
-
-interface Smoke {
-  readonly code: number | null;
-  readonly record: SmokeRecord | undefined;
-  readonly stdout: string;
-  readonly stderr: string;
-  readonly rowsRun: readonly string[];
-  readonly preconditions: readonly string[];
-  readonly contractBuilds: number;
-  readonly harness: Readonly<Record<string, string>> | undefined;
-}
-
-function serverEnvironment(name: "A" | "B", server: StandInServer | undefined) {
-  return Object.fromEntries(
-    Object.entries(server ?? {}).map(([what, value]) => [
-      `STUB_${name}_${what.toUpperCase()}`,
-      value,
-    ])
-  );
-}
-
-async function smoke(args: readonly string[], stub: Stub = {}): Promise<Smoke> {
-  const dir = mkdtempSync(join(fixtures, "run-"));
-  const tmp = join(dir, "tmp");
-  mkdirSync(tmp);
-  for (const name of ["rows", "preconditions", "contracts"]) writeFileSync(join(dir, name), "");
-  const tags = stub.tags ?? { [versionReference]: tagDigest, [`${image}:${tagCommit}`]: tagDigest };
-  writeFileSync(
-    join(dir, "tags"),
-    Object.entries(tags)
-      .map(([reference, digest]) => `${reference}\t${digest}\n`)
-      .join("")
-  );
-  const result = await runSmokeChild(
-    ["bash", join(mini, "packages/dispatch/e2e/acceptance/release-smoke.sh"), ...args],
-    dir,
-    {
-      GITHUB_REPOSITORY: "example/legion",
-      HOME: process.env.HOME ?? "",
-      PATH: `${bin}:${process.env.PATH ?? "/usr/bin:/bin"}`,
-      STUB_CONTRACTS_STATUS: String(stub.contracts ?? 0),
-      STUB_DIR: dir,
-      STUB_PRECONDITION: stub.precondition ?? "expected",
-      STUB_REGISTRY: registry,
-      STUB_ROW: stub.row ?? "expected",
-      STUB_TAGS: join(dir, "tags"),
-      ...(stub.damage === true ? { STUB_DAMAGE: "1" } : {}),
-      ...serverEnvironment("A", stub.a),
-      ...serverEnvironment("B", stub.b),
-      ...stub.shell,
-      TMPDIR: tmp,
-    }
-  );
-  const lines = (name: string) => readFileSync(join(dir, name), "utf8").split("\n").filter(Boolean);
-  const harnessFile = join(dir, "harness-env");
-  const stdout = result.stdout.trim();
-  return {
-    code: result.code,
-    contractBuilds: lines("contracts").length,
-    harness: existsSync(harnessFile)
-      ? Object.fromEntries(
-          lines("harness-env")
-            .filter((line) => line.includes("="))
-            .map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)])
-        )
-      : undefined,
-    preconditions: lines("preconditions"),
-    record: stdout === "" ? undefined : (JSON.parse(stdout) as SmokeRecord),
-    rowsRun: lines("rows"),
-    stderr: result.stderr,
-    stdout,
-  };
-}
-
-const row = "e2e/smoke.e2e.ts:an anonymous user is sent to Google sign-in";
-const earlierRow = "e2e/two-builds.multiprocess.e2e.ts:a missing asset answers 404";
-
-const verdict = (run: Smoke) => ({
-  code: run.code,
-  digest_served: run.record?.digest_served,
-  digest_wanted: run.record?.digest_wanted,
-  result: run.record?.result,
-  rows: run.record?.rows.map((each) => `${each.row} ${each.result}`),
-});
-
-const differing = (served: Readings | null | undefined, files: Readings | null | undefined) => ({
-  binary: served?.exe_sha256 !== files?.exe_sha256,
-  commit: served?.healthz_commit !== files?.commit,
-  web:
-    served?.entry_chunk !== files?.entry_chunk ||
-    served?.entry_chunk_sha256 !== files?.entry_chunk_sha256,
-});
+  differing,
+  earlierRow,
+  image,
+  otherCommit,
+  otherDigest,
+  releaseSmokeFixture,
+  rowLimit,
+  tag,
+  tagDigest,
+  verdict,
+  versionReference,
+} from "./release-smoke.fixture";
 
 describe.concurrent("release-smoke.sh", () => {
+  const { earlier, mini, pageOnly, release, smoke, unrelated, writablePair } =
+    releaseSmokeFixture();
+  const row = "e2e/smoke.e2e.ts:an anonymous user is sent to Google sign-in";
+
   test(
     "a stack that serves the tag's image and a row that passes exit 0, wanting the version tag's digest",
     async () => {
-      const passed = await smoke([tag, row]);
+      const passed = await smoke([tag, row], {
+        inheritedTagManifest: join(mini, "unrelated-manifest.json"),
+      });
       expect(verdict(passed), passed.stderr).toEqual({
         code: 0,
         digest_served: tagDigest,
@@ -366,18 +35,19 @@ describe.concurrent("release-smoke.sh", () => {
         rows: [`${row} PASS`],
       });
       expect(passed.stdout.split("\n")).toHaveLength(1);
+      expect(passed.record?.rows[0]?.schema_pair).toBe("UNKNOWN");
       expect(passed.record).toMatchObject({
         commit_tag_digest: tagDigest,
         digest_wanted_from: versionReference,
         earlier_commit: null,
-        rows_commit: tagCommit,
+        rows_commit: release.rowsCommit,
         rows_dirty: false,
         tag,
         version_tag_digest: tagDigest,
       });
       expect(passed.record?.served).toMatchObject({
         exe_sha256: passed.record?.image_files?.exe_sha256,
-        healthz_commit: tagCommit,
+        healthz_commit: release.tagCommit,
         entry_chunk: "/assets/index-tag.js",
       });
       expect(differing(passed.record?.served, passed.record?.image_files)).toEqual({
@@ -388,6 +58,7 @@ describe.concurrent("release-smoke.sh", () => {
       expect(passed.contractBuilds).toBe(1);
       expect(passed.rowsRun).toHaveLength(1);
       expect(passed.rowsRun[0]).toContain("e2e/smoke.e2e.ts");
+      expect(passed.rowManifest).toBeUndefined();
     },
     rowLimit("short")
   );
@@ -396,7 +67,7 @@ describe.concurrent("release-smoke.sh", () => {
     "the server has no test hooks and embeds by itself, whatever the caller's shell asks of the harness",
     async () => {
       const asked = await smoke([tag, row], {
-        shell: {
+        inherited: {
           DISPATCH_E2E_EMBEDDER: "fake",
           DISPATCH_E2E_IDENTITY: "iap",
           DISPATCH_E2E_SIGNIN: "oidc",
@@ -410,16 +81,18 @@ describe.concurrent("release-smoke.sh", () => {
       expect(asked.harness).not.toHaveProperty("DISPATCH_E2E_IDENTITY");
       expect(asked.harness).not.toHaveProperty("DISPATCH_E2E_SIGNIN");
     },
-    20_000
+    rowLimit("short")
   );
 
   test(
     "a release with no version tag wants the digest of its commit tag",
     async () => {
-      const older = await smoke([tag, row], { tags: { [`${image}:${tagCommit}`]: tagDigest } });
+      const older = await smoke([tag, row], {
+        tags: { [`${image}:${release.tagCommit}`]: tagDigest },
+      });
       expect(verdict(older), older.stderr).toMatchObject({ code: 0, digest_wanted: tagDigest });
       expect(older.record).toMatchObject({
-        digest_wanted_from: `${image}:${tagCommit}`,
+        digest_wanted_from: `${image}:${release.tagCommit}`,
         version_tag_digest: "absent",
       });
     },
@@ -429,11 +102,14 @@ describe.concurrent("release-smoke.sh", () => {
   for (const { name, tags } of [
     {
       name: "a commit tag moved to another image than the version tag's",
-      tags: () => ({ [versionReference]: tagDigest, [`${image}:${tagCommit}`]: otherDigest }),
+      tags: () => ({
+        [versionReference]: tagDigest,
+        [`${image}:${release.tagCommit}`]: otherDigest,
+      }),
     },
     {
       name: "a version tag the registry did not answer for",
-      tags: () => ({ [versionReference]: "down", [`${image}:${tagCommit}`]: tagDigest }),
+      tags: () => ({ [versionReference]: "down", [`${image}:${release.tagCommit}`]: tagDigest }),
     },
   ]) {
     test(
@@ -509,44 +185,115 @@ describe.concurrent("release-smoke.sh", () => {
   }
 
   test(
-    "with --earlier, Dispatch B runs the earlier build, its commit is recorded, and a failed precondition leaves each row unrun and UNKNOWN",
+    "a smoke row with no socket phase table entry is UNKNOWN",
     async () => {
-      const held = await smoke([tag, earlierRow, "--earlier", earlier]);
-      expect(verdict(held), held.stderr).toMatchObject({
-        code: 0,
-        digest_served: tagDigest,
-        result: "PASS",
-        rows: [`${earlierRow} PASS`],
+      const rowTitle = "safe delete: release smoke: an unlisted row";
+      const scopeRow = `e2e/cross-build-safe-delete.multiprocess.e2e.ts:${rowTitle}`;
+      const result = await smoke([tag, scopeRow], {
+        rowTitle,
+        rowAnnotations: [],
       });
-      expect(held.record?.earlier_commit).toBe(earlierCommit);
-      expect(held.record?.earlier_served).toMatchObject({
-        exe_sha256: held.record?.earlier_files?.exe_sha256,
-        healthz_commit: earlierCommit,
-        entry_chunk: "/assets/index-earlier.js",
+      expect(result.code, result.stderr).toBe(2);
+      expect(result.record?.rows[0]).toMatchObject({
+        result: "UNKNOWN",
+        detail: `no socket-phase table entry for ${rowTitle}`,
       });
-      expect(differing(held.record?.earlier_served, held.record?.earlier_files)).toEqual({
+    },
+    rowLimit("short")
+  );
+
+  test("each smoke socket phase title identifies one browser test", () => {
+    const source = readFileSync(
+      join(import.meta.dir, "cross-build-safe-delete.multiprocess.e2e.ts"),
+      "utf8"
+    );
+    const titles = [...source.matchAll(/\btest\(\s*["`]([^"`\n]*)/gu)].map(
+      ([, title]) => title ?? ""
+    );
+    const phases = JSON.parse(
+      readFileSync(join(import.meta.dir, "acceptance/release-smoke-phases.json"), "utf8")
+    ) as Record<string, { prefix?: boolean }>;
+    expect(Object.keys(phases).length).toBeGreaterThan(0);
+    for (const [title, entry] of Object.entries(phases)) {
+      expect(
+        titles.filter((actual) => (entry.prefix ? actual.startsWith(title) : actual === title)),
+        title
+      ).toHaveLength(1);
+    }
+  });
+
+  for (const [kind, input] of [
+    ["server", "RELEASE_SMOKE_EXPECTED_SERVER_COMMIT"],
+    ["page", "RELEASE_SMOKE_EXPECTED_PAGE_COMMIT"],
+  ] as const) {
+    test(
+      `a self-consistent Dispatch B ${kind} cannot replace the selected release`,
+      async () => {
+        const run = await smoke(
+          [tag, earlierRow, "--earlier", earlier, "--earlier-page", pageOnly],
+          {
+            inherited: { [input]: otherCommit },
+          }
+        );
+        expect(run.code, run.stderr).toBe(2);
+        expect(run.stderr).toContain(`Dispatch B's ${kind} commit differs from ${input}`);
+        expect(run.harness).toBeUndefined();
+        expect(run.rowsRun).toEqual([]);
+      },
+      rowLimit("short")
+    );
+  }
+
+  test(
+    "Dispatch B runs the named release and serves an independent earlier page",
+    async () => {
+      const pair = {
+        ...writablePair(),
+        verdict: "read-only",
+        reason: "the earlier page cannot read the serving schema's creatable version",
+        page: { version: 16, creatable: 16 },
+      };
+      const run = await smoke([tag, earlierRow, "--earlier", earlier, "--earlier-page", pageOnly], {
+        schemaPairs: [JSON.stringify(pair)],
+      });
+      expect(verdict(run), run.stderr).toMatchObject({ code: 0, result: "PASS" });
+      expect(run.record?.build_b).toEqual({
+        server_commit: release.earlierCommit,
+        server_exe_sha256: createHash("sha256")
+          .update(readFileSync(join(earlier, "envoy-dispatch")))
+          .digest("hex"),
+        page_commit: release.pageCommit,
+      });
+      expect(run.record?.rows[0]?.schema_pair).toEqual(pair);
+    },
+    rowLimit("short")
+  );
+
+  test(
+    "the tagged page cannot satisfy the independent earlier page while the B executable still matches",
+    async () => {
+      const run = await smoke([
+        tag,
+        earlierRow,
+        "--earlier",
+        earlier,
+        "--earlier-page",
+        pageOnly,
+        "--no-earlier-page",
+      ]);
+      expect(verdict(run), run.stderr).toMatchObject({ code: 2, result: "UNKNOWN" });
+      expect(differing(run.record?.earlier_served, run.record?.earlier_files)).toEqual({
         binary: false,
         commit: false,
-        web: false,
+        web: true,
       });
-      expect(held.preconditions).toEqual([join(earlier, "web")]);
-      expect(held.harness).toMatchObject({
-        DISPATCH_E2E_BINARY_B: join(earlier, "envoy-dispatch"),
-        DISPATCH_E2E_PROCESSES: "2",
-        DISPATCH_E2E_WEB_DIST_B: join(earlier, "web"),
+      expect(run.record?.build_b).toMatchObject({
+        server_commit: release.earlierCommit,
+        page_commit: release.pageCommit,
       });
-
-      const refused = await smoke([tag, earlierRow, "--earlier", earlier], {
-        precondition: "unexpected",
-      });
-      expect(verdict(refused), refused.stderr).toMatchObject({
-        code: 2,
-        result: "UNKNOWN",
-        rows: [`${earlierRow} UNKNOWN`],
-      });
-      expect(refused.rowsRun).toEqual([]);
+      expect(run.rowsRun).toEqual([]);
     },
-    rowLimit("short", "short")
+    rowLimit("short")
   );
 
   for (const { reading, args, server } of [
@@ -567,6 +314,7 @@ describe.concurrent("release-smoke.sh", () => {
           result: "UNKNOWN",
           rows: [`${earlierRow} UNKNOWN`],
         });
+        expect(stray.record?.rows[0]?.schema_pair).toBe("UNKNOWN");
         expect(differing(stray.record?.earlier_served, stray.record?.earlier_files)).toEqual({
           binary: reading === "binary",
           commit: reading === "commit",
@@ -584,6 +332,61 @@ describe.concurrent("release-smoke.sh", () => {
       rowLimit("short")
     );
   }
+
+  for (const [buildBChange, reason] of [
+    ["wrong", "Dispatch B does not match the selected server release and page"],
+    ["missing", "the selected server release and page for Dispatch B could not be read"],
+  ] as const) {
+    test(
+      `a ${buildBChange} Dispatch B selection prevents smoke even when the server matches its files`,
+      async () => {
+        const refused = await smoke([tag, earlierRow, "--earlier", earlier], { buildBChange });
+        expect(verdict(refused), refused.stderr).toMatchObject({
+          code: 2,
+          digest_served: tagDigest,
+          result: "UNKNOWN",
+          rows: [`${earlierRow} UNKNOWN`],
+        });
+        expect(refused.record?.earlier_served).toHaveProperty("exe_sha256");
+        expect(refused.record?.earlier_files).toHaveProperty("exe_sha256");
+        expect(differing(refused.record?.earlier_served, refused.record?.earlier_files)).toEqual({
+          binary: false,
+          commit: false,
+          web: false,
+        });
+        expect(refused.record?.earlier_detail).toContain(reason);
+        expect(refused.preconditions).toEqual([]);
+        expect(refused.rowsRun).toEqual([]);
+      },
+      rowLimit("short")
+    );
+  }
+
+  test(
+    "the smoke hands its stack, its Playwright runs and the pair recheck only the variables each needs",
+    async () => {
+      const canary = "GH_TOKEN=release-smoke-canary";
+      const database = "DATABASE_URL=postgresql://smoke@127.0.0.1/smoke";
+      const handed = await smoke([tag, earlierRow, "--earlier", earlier], {
+        inherited: { GH_TOKEN: "release-smoke-canary" },
+      });
+      expect(verdict(handed), handed.stderr).toMatchObject({
+        code: 0,
+        result: "PASS",
+        rows: [`${earlierRow} PASS`],
+      });
+      expect(handed.contractBuilds).toBe(1);
+      expect(handed.contractsEnv).not.toContain(canary);
+      expect(handed.harness?.DISPATCH_E2E_BINARY_B).toBe(join(earlier, "envoy-dispatch"));
+      expect(handed.harness?.GH_TOKEN).toBeUndefined();
+      const listed = (prefix: string) => handed.childEnv.filter((line) => line.startsWith(prefix));
+      expect(listed("PLAYWRIGHT_JSON_OUTPUT_NAME=")).toHaveLength(2);
+      expect(listed("DATABASE_URL=")).toEqual([database, database, database]);
+      expect(listed("GH_TOKEN=")).toEqual([]);
+      expect(listed("DISPATCH_TOKEN=")).toEqual([]);
+    },
+    rowLimit("short")
+  );
 
   test(
     "a skipped row fails the smoke, and a row that matched no test is UNKNOWN",
@@ -627,6 +430,7 @@ describe.concurrent("release-smoke.sh", () => {
         result: "UNKNOWN",
         rows: [`${row} UNKNOWN`],
       });
+      expect(unbuilt.record?.rows[0]?.schema_pair).toBe("UNKNOWN");
       expect(unbuilt.contractBuilds).toBe(1);
       expect(unbuilt.harness).toBeUndefined();
     },

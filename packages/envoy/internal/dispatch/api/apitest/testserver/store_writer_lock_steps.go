@@ -1041,6 +1041,11 @@ type StoreWriterRig struct {
 
 func NewStoreWriterRig(t *testing.T) *StoreWriterRig {
 	t.Helper()
+	return NewStoreWriterRigWithDeleteFile(t, "")
+}
+
+func NewStoreWriterRigWithDeleteFile(t *testing.T, documentDeleteFile string) *StoreWriterRig {
+	t.Helper()
 	const sessions = `[{"session_id":"s1","title":"planner","capabilities":["btw","steer"]}]`
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -1058,6 +1063,7 @@ func NewStoreWriterRig(t *testing.T) *StoreWriterRig {
 	broker := ciphertokentest.NewStubBroker(t)
 	handler, database, deps, served := NewRegisteredTestServer(t, TestServerOptions{
 		EnvoyURL: listener.URL, DocumentClock: clocktest.New(time.Now()), BrokerTokens: apitest.StubBrokerTokens(t, broker),
+		DocumentsTestOptions: apitest.DocumentsTestOptions{DocumentDeleteFile: documentDeleteFile},
 	})
 	issue := apitest.CreateInteractionIssue(t, handler, "LOCK", "The store writers' lock steps", "# Spec\n\nWhat the writers write.\n")
 	document := CreateProjectDocument(t, handler, "LOCK", "Lock steps", "# Lock steps\n\nWhat the writers write.\n")

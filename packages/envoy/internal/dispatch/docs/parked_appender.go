@@ -108,10 +108,13 @@ func (s *Service) storeParkedEntry(room string, entry parkedBytes) {
 	if entry.instance.cursor.takeReplaced() {
 		s.closeRoomOnReplacedHistory(room, entry.instance)
 	}
-	if len(cut) > 0 {
+	switch {
+	case len(cut) > 0:
 		s.refuseCutSender(entry, cut)
-	} else if version == 0 {
+	case version == 0:
 		return
+	default:
+		entry.admission.recordStoredUpdate(version)
 	}
 	entry.instance.storedParked(entry.seq)
 }

@@ -13,11 +13,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Ending is a way in which the state of an ask changes. The Now functions make the nine there
+// Ending is a way in which the state of an ask changes. The Now functions make the ten there
 // are, and each names what comes with it beside the row: whether it writes the ask's links, marks
-// them as told by its event, and has that event carry the ask as a route reads it. A settlement
-// runs before the block index holds the ask's block, so for its endings the ask's own block says
-// that a document holds the links.
+// them as told by its event, has that event carry the ask as a route reads it, and has it tell the
+// ask's thread. A settlement runs before the block index holds the ask's block, so for its endings
+// the ask's own block says that a document holds the links.
 type Ending struct {
 	from   string
 	change Change
@@ -41,6 +41,7 @@ type follows struct {
 	routeEvent   bool
 	bySettlement bool
 	restores     bool
+	quiet        bool
 }
 
 // Given names an answer by who gave it and when.
@@ -78,7 +79,7 @@ func NowResolved(resolution model.AskResolution) Ending {
 	return closing(resolution, follows{writesLinks: true, marksLinks: true, routeEvent: true})
 }
 
-// NowWithdrawn closes an open ask because its issue closed.
+// NowWithdrawn closes an open ask because its issue closed or its document was deleted.
 func NowWithdrawn(resolution model.AskResolution) Ending {
 	return closing(resolution, follows{routeEvent: true})
 }
@@ -88,10 +89,19 @@ func NowRemoved(resolution model.AskResolution) Ending {
 	return closing(resolution, follows{bySettlement: true})
 }
 
-// NowLeftResolved leaves a withdrawn approval request closed at the reopen of its issue, for the
-// reason that the resolution gives.
+// NowLeftResolved leaves a withdrawn approval request closed at the reopen of its issue or the
+// restore of its document, for the reason that the resolution gives.
 func NowLeftResolved(resolution model.AskResolution) Ending {
 	ending := closing(resolution, follows{routeEvent: true})
+	ending.from = StateResolved
+	return ending
+}
+
+// NowReresolved gives a closed ask another resolution and tells its thread nothing: the delete of
+// its document for an ask that the close of its issue closed, and the close of its issue again for
+// one that the delete closed, where the document is restored while the issue is closed.
+func NowReresolved(resolution model.AskResolution) Ending {
+	ending := closing(resolution, follows{routeEvent: true, quiet: true})
 	ending.from = StateResolved
 	return ending
 }
@@ -102,7 +112,8 @@ func closing(resolution model.AskResolution, with follows) Ending {
 	}
 }
 
-// NowReopened opens a withdrawn ask again because its issue opened again.
+// NowReopened opens a withdrawn ask again because its issue opened again or its document was
+// restored.
 func NowReopened(who model.Actor, at time.Time) Ending {
 	return Ending{
 		from: StateResolved, change: by(Reopened(), who, at), event: "ask.opened",
@@ -180,14 +191,19 @@ func Settle(ctx context.Context, u *Unsent, lock store.OwnerLock, id string, end
 	if ending.routeEvent {
 		ask = next.whole()
 	}
-	return ask, u.handOut(ask, ending.event, ending.change.Who, ending.payload(ask, changes, current.scope, previous), Event{
-		logins: events.ThreadLoginsOf(id), stamps: ending.marksLinks, facts: []*graphstore.Uncaused{&held},
-	}), nil
+	event := Event{logins: events.ThreadLoginsOf(id), stamps: ending.marksLinks, facts: []*graphstore.Uncaused{&held}}
+	if ending.quiet {
+		event.logins = nil
+	}
+	return ask, u.handOut(ask, ending.event, ending.change.Who, ending.payload(ask, changes, current.scope, previous), event), nil
 }
 
 func (e Ending) payload(ask Ask, changes model.ReferenceChanges, scope string, previous *model.AskAnswer) any {
 	payload := model.NewAskEventPayload(ask, changes, scope)
 	payload.Restored = e.restores
+	if e.quiet {
+		payload.Quiet, payload.ThreadLogins = true, []string{}
+	}
 	if e.event != "ask.answered" || e.restores {
 		return payload
 	}

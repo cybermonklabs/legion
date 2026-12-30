@@ -24,7 +24,7 @@ func (s *InvalidLoadOnceStore) FailNextLoad(room string) {
 	s.Invalid[room] = true
 }
 
-func (s *InvalidLoadOnceStore) takeInvalid(room string) bool {
+func (s *InvalidLoadOnceStore) TakeInvalid(room string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	invalid := s.Invalid[room]
@@ -36,7 +36,7 @@ func (s *InvalidLoadOnceStore) takeInvalid(room string) bool {
 // loads through it (docs.StoredLoad), and the stored history's own head and generation come back
 // with the undecodable bytes, so the rebuild that follows judges the history that stands.
 func (s *InvalidLoadOnceStore) LoadRoom(ctx context.Context, room string) (docs.StoredLoad, error) {
-	invalid := s.takeInvalid(room)
+	invalid := s.TakeInvalid(room)
 	loaded, err := s.VersionedStore.LoadRoom(ctx, room)
 	if err != nil || !invalid {
 		return loaded, err
@@ -54,7 +54,7 @@ func (s *InvalidLoadOnceStore) Load(ctx context.Context, room string) (persisten
 }
 
 func (s *InvalidLoadOnceStore) LoadDocument(ctx context.Context, room string) (docs.LoadedDocument, error) {
-	if s.takeInvalid(room) {
+	if s.TakeInvalid(room) {
 		return docs.LoadedDocument{}, fmt.Errorf("%w: decode live document: the history this test stored does not decode", docs.ErrDocumentUnloadable)
 	}
 	return s.VersionedStore.LoadDocument(ctx, room)

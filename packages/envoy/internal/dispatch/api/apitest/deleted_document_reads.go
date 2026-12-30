@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func RequireDeletedAnswer(t *testing.T, what string, response *httptest.ResponseRecorder) {
+func RequireDeletedAnswer(t *testing.T, what string, response *httptest.ResponseRecorder) string {
 	t.Helper()
 	var body struct {
 		Code      string       `json:"code"`
@@ -24,8 +24,9 @@ func RequireDeletedAnswer(t *testing.T, what string, response *httptest.Response
 	_ = json.Unmarshal(response.Body.Bytes(), &body)
 	if response.Code != http.StatusGone || body.Code != "ARTIFACT_DELETED" || body.DeletedAt == nil ||
 		body.DeletedBy == nil || body.DeletedBy.Kind != "user" || body.DeletedBy.ID != "alice" ||
-		!strings.HasSuffix(body.Error, "; this Dispatch does not restore documents yet") {
-		t.Errorf("%s: status=%d body=%s, want 410 ARTIFACT_DELETED naming user alice, when, and that this Dispatch does not restore documents yet",
+		!strings.Contains(body.Error, "was deleted by user alice at ") {
+		t.Errorf("%s: status=%d body=%s, want 410 ARTIFACT_DELETED naming user alice and the delete time",
 			what, response.Code, response.Body.String())
 	}
+	return body.Error
 }

@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"strconv"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -14,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const ServerTransactionBound = 5 * time.Second
+const ServerTransactionBound = store.ServerTransactionBound
 
 var ErrTransactionPastBound = errors.New("the transaction ran past the bound of one server transaction")
 
@@ -30,14 +28,10 @@ func underTransactionBound(ctx context.Context) bool {
 }
 
 func limitToTransactionBound(ctx context.Context, tx pgx.Tx) error {
-	deadline, ok := ctx.Deadline()
-	if !ok || !underTransactionBound(ctx) {
+	if !underTransactionBound(ctx) {
 		return nil
 	}
-	left := max(time.Until(deadline), time.Millisecond)
-	limit := strconv.FormatInt(int64((left+time.Millisecond-1)/time.Millisecond), 10) + "ms"
-	_, err := tx.Exec(ctx, `select set_config('transaction_timeout', $1, true), set_config('statement_timeout', $1, true), set_config('lock_timeout', $1, true)`, limit)
-	return err
+	return store.LimitTransactionToDeadline(ctx, tx)
 }
 
 type Committer interface {
@@ -65,7 +59,10 @@ func (e *CommitUnknownError) Error() string {
 func (e *CommitUnknownError) Unwrap() error { return e.Err }
 
 func CommitMarkingUnknown(ctx context.Context, tx Committer) error {
-	err := tx.Commit(ctx)
+	return MarkCommitUnknown(tx.Commit(ctx))
+}
+
+func MarkCommitUnknown(err error) error {
 	var stepFailed *store.BeforeCommitError
 	if err == nil || pgconn.SafeToRetry(err) || errors.As(err, &stepFailed) {
 		return err

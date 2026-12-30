@@ -33,28 +33,14 @@ func countedPage() url.Values {
 	return query
 }
 
-func requireTokenWritable(t *testing.T, connection *gws.Conn, artifactID, when string) {
-	t.Helper()
-	sendToken(t, connection, artifactID, strconv.Itoa(pmdoc.SchemaVersion()))
-	requireAnsweredWritable(t, connection, artifactID, when)
-}
-
-func requireAnsweredWritable(t *testing.T, connection *gws.Conn, artifactID, when string) {
-	t.Helper()
-	decoder := readUntil(t, connection, 2)
-	subtype, err := decoder.ReadVarUint()
-	if err != nil {
-		t.Fatalf("read the authentication subtype: %v", err)
-	}
-	scope, err := decoder.ReadVarString()
-	if err != nil || subtype != 2 || scope != "read-write" {
-		t.Fatalf("the token of a socket its admission found writable was answered subtype %d scope %q (%v) %s, want Authenticated read-write, the admission's answer", subtype, scope, err, when)
-	}
-}
-
 func readTokenAnswer(t *testing.T, connection *gws.Conn) tokenAnswer {
 	t.Helper()
-	_ = connection.SetReadDeadline(rowDeadline(t))
+	return readTokenAnswerBefore(t, connection, rowDeadline(t))
+}
+
+func readTokenAnswerBefore(t *testing.T, connection *gws.Conn, deadline time.Time) tokenAnswer {
+	t.Helper()
+	_ = connection.SetReadDeadline(deadline)
 	defer func() { _ = connection.SetReadDeadline(time.Time{}) }()
 	for {
 		_, message, err := connection.ReadMessage()

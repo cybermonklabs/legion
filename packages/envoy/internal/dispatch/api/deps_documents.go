@@ -9,7 +9,8 @@ import (
 type DocumentsDepsInput struct {
 	// SpecForm is the form of The Spec the process built (NewSpecForm), which set the gate of Docs.
 	// Nil builds one that names no root, through NewSpecForm, on Docs.
-	SpecForm *core.SpecForm
+	SpecForm           *core.SpecForm
+	DocumentDeleteFile string
 }
 
 func newDocumentsDeps(input DocumentsDepsInput, origins text.Origins, documents docs.API) (core.DocumentsDeps, error) {
@@ -21,5 +22,5 @@ func newDocumentsDeps(input DocumentsDepsInput, origins text.Origins, documents 
 		}
 		specForm = &built
 	}
-	return core.DocumentsDeps{SpecForm: *specForm}, nil
+	return core.DocumentsDeps{SpecForm: *specForm, DocumentDeleteFile: input.DocumentDeleteFile}, nil
 }

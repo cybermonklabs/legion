@@ -484,7 +484,7 @@ func readMovedApprovalRequest(ctx context.Context, q pgx.Tx, ledger *docs.Ledger
 		if artifact, ok := rows[document.ArtifactID]; ok {
 			entry.Name = artifact.Name
 			entry.Primary = artifact.Primary
-			entry.Role = documentRoleOf(artifact)
+			entry.Role = DocumentRoleOf(artifact)
 		}
 		moved.Documents = append(moved.Documents, entry)
 	}

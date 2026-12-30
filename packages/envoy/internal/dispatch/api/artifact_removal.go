@@ -10,67 +10,315 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
+	"github.com/sjawhar/envoy/internal/dispatch/deleteflag"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-func (s *server) restoreArtifact(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.CorrectionActor(w, r, core.V2Body[core.ActorInput](r).Actor); !ok {
+type documentDeleteRequestFlagKey struct{}
+
+func (s *server) markedDeleteAllowsCaller(r *http.Request, flag deleteflag.Flag, actor model.Actor, human bool) (*http.Request, bool) {
+	if flag.Mode() != "project" {
+		return r, flag.Mode() == "on"
+	}
+	r, seen, resolved, err := s.RequestViewerOf(r)
+	if err != nil || !resolved {
+		return r, false
+	}
+	canonicalizeUUIDPath(r, "id")
+	viewer := refs.Viewer{Human: human, Session: core.RequestSession(r), Origins: s.Deps.Origins, Projects: seen}
+	id, allowed, err := s.markedDeleteAdmits(r.Context(), s.Deps.Store.Pool, flag, r.PathValue("id"), actor, viewer)
+	if err != nil || !allowed {
+		return r, false
+	}
+	r.SetPathValue("id", id)
+	return r, true
+}
+
+func (s *server) markedDeleteAdmits(ctx context.Context, q core.Queryer, flag deleteflag.Flag, id string, actor model.Actor, viewer refs.Viewer) (string, bool, error) {
+	if flag.Mode() != "project" {
+		return id, flag.Mode() == "on", nil
+	}
+	if access.SeesEveryRow(viewer.Projects) {
+		viewer.Projects = *model.ServerViewer
+	}
+	if mentions.IsIDPrefix(id) {
+		whole, err := s.WholeID(ctx, q, "artifact", refs.Scope{}, id, actor.Recorded(), viewer)
+		if err != nil || whole == "" {
+			return id, false, err
+		}
+		id = whole
+	}
+	project, _, err := artifactProject(ctx, q, id)
+	if err != nil {
+		return id, false, err
+	}
+	return id, flag.Allows(project) && core.ViewerReads(viewer.Projects, project), nil
+}
+
+func (s *server) deleteArtifact(w http.ResponseWriter, r *http.Request) {
+	s.deleteArtifactRequest(w, r, true)
+}
+
+func (s *server) deleteArtifactV2(w http.ResponseWriter, r *http.Request) {
+	s.deleteArtifactRequest(w, r, false)
+}
+
+func (s *server) deleteArtifactRequest(w http.ResponseWriter, r *http.Request, legacyBody bool) {
+	flag, _ := r.Context().Value(documentDeleteRequestFlagKey{}).(deleteflag.Flag)
+	bounded, cancel := boundedTransaction(r.Context())
+	defer cancel()
+	r = r.WithContext(bounded)
+	artifact, err := s.artifactForMarkWrite(r)
+	if !flag.Allows(artifact.Project) {
+		actor, ok := s.ActingPerson(w, r)
+		if !ok {
+			return
+		}
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		s.removeArtifact(w, r, artifact, actor)
 		return
 	}
-	artifact, err := core.LoadArtifactRowByID(r.Context(), s.Deps.Store.Pool, r.PathValue("id"))
+	var input core.ActorInput
+	if legacyBody {
+		if !s.DecodeOptionalJSON(w, r, &input) {
+			return
+		}
+	} else {
+		input = core.V2Body[core.ActorInput](r)
+	}
+	actor, ok := s.CorrectionActor(w, r, input.Actor)
+	if !ok {
+		return
+	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.WriteHandlerError(w, r, restoreRefusal(artifact))
+	s.deleteArtifactAs(w, r, artifact, actor)
 }
 
-func restoreRefusal(artifact model.Artifact) error {
-	if refusal := deletedNotDocumentRefusal(artifact); refusal != nil {
-		return refusal
+func (s *server) artifactForMarkWrite(r *http.Request) (model.Artifact, error) {
+	pool, err := s.ReadyPool()
+	if err != nil {
+		return model.Artifact{}, err
 	}
-	return restoreNotAvailable(artifact)
+	return core.LoadArtifactRowByID(r.Context(), pool, r.PathValue("id"))
 }
 
-func (s *server) beginRemovalWrite(w http.ResponseWriter, r *http.Request) (pgx.Tx, model.Artifact, bool, bool) {
-	tx, artifact, _, open, ok := s.openArtifactWrite(w, r, true)
+func (s *server) beginDocumentMarkWrite(w http.ResponseWriter, r *http.Request, found model.Artifact) (pgx.Tx, model.Artifact, bool, bool) {
+	tx, artifact, _, open, ok := s.lockArtifactWrite(w, r, found, true)
 	return tx, artifact, open, ok
 }
 
-func deletedNotDocumentRefusal(artifact model.Artifact) error {
-	switch {
-	case artifact.IssueKey == nil && artifact.Project == "":
-		return core.Errorf(apicode.ArtifactKindMismatch,
-			"artifact %s (%s) is a file of an agent's conversation; only a document of an issue or a project is restored",
-			artifact.Slug, artifact.Name)
-	case artifact.Kind != "doc":
-		return core.Errorf(apicode.ArtifactKindMismatch,
-			"artifact %s (%s) is a %s; only a document of an issue or a project is restored",
-			artifact.Slug, artifact.Name, artifact.Kind)
+func (s *server) deleteArtifactAs(w http.ResponseWriter, r *http.Request, found model.Artifact, actor model.Actor) {
+	ctx := r.Context()
+	tx, artifact, _, ok := s.beginDocumentMarkWrite(w, r, found)
+	if !ok {
+		return
+	}
+	defer tx.Rollback(ctx)
+	if refusal := markedDeleteRefusal(ctx, tx, artifact); refusal != nil {
+		s.WriteHandlerError(w, r, refusal)
+		return
+	}
+	if artifact.DeletedAt != nil {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if err := docs.LockDocumentRoom(ctx, tx, artifact.ID); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	tx = boundedCommitTx{tx}
+	documentCtx, ledger := s.Deps.Docs.Join(ctx, tx)
+	defer ledger.Discard()
+	events, err := s.WithdrawDocumentAsks(documentCtx, tx, ledger, artifact, actor)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	deletedBy, err := core.EncodeJSON(actor)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if err := core.QueueExec(ledger, deletedMarkStatement, artifact.ID, deletedBy); err != nil {
+		s.WriteHandlerError(w, r, fmt.Errorf("mark the document %s deleted: %w", artifact.ID, err))
+		return
+	}
+	if _, err := docs.AnnounceDocumentRemoved(documentCtx, tx, artifact.ID); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	removed, err := s.QueueEvent(ledger, core.OwnerForArtifact(artifact).Event(
+		"artifact.removed", actor, map[string]any{"artifact": artifact},
+	))
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if err := ledger.Commit(ctx); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	s.Publish(ctx, core.AppendedEvents(append(events, removed)...)...)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+const deletedMarkStatement = `
+	insert into artifact_deletions as d (artifact_id, deleted_at, deleted_by, delete_count)
+	select a.id, now(), $2::jsonb, 1 from artifacts a where a.id = $1
+	on conflict (artifact_id) do update
+		set deleted_at = excluded.deleted_at, deleted_by = excluded.deleted_by, delete_count = d.delete_count + 1`
+
+func (s *server) restoreArtifact(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.CorrectionActor(w, r, core.V2Body[core.ActorInput](r).Actor)
+	if !ok {
+		return
+	}
+	flag := s.DocumentDeleteFlag()
+	bounded, cancel := boundedTransaction(r.Context())
+	defer cancel()
+	r = r.WithContext(bounded)
+	found, err := s.artifactForMarkWrite(r)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if !flag.Allows(found.Project) {
+		s.WriteHandlerError(w, r, restoreRefusal(found, false))
+		return
+	}
+	ctx := r.Context()
+	tx, artifact, open, ok := s.beginDocumentMarkWrite(w, r, found)
+	if !ok {
+		return
+	}
+	defer tx.Rollback(ctx)
+	if refusal := restoreRefusal(artifact, true); refusal != nil {
+		s.WriteHandlerError(w, r, refusal)
+		return
+	}
+	if artifact.DeletedAt == nil {
+		if err := core.LoadArtifactDetails(ctx, tx, []*model.Artifact{&artifact}); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		core.WriteJSON(w, http.StatusOK, artifact)
+		return
+	}
+	tx = boundedCommitTx{tx}
+	documentCtx, ledger := s.Deps.Docs.Join(ctx, tx)
+	defer ledger.Discard()
+	if err := core.QueueExec(ledger, clearedMarkStatement, artifact.ID); err != nil {
+		s.WriteHandlerError(w, r, fmt.Errorf("clear the deleted mark of the document %s: %w", artifact.ID, err))
+		return
+	}
+	restored := artifact
+	restored.DeletedAt, restored.DeletedBy = nil, nil
+	events, err := s.RestoreDocumentAsks(documentCtx, tx, ledger, restored, open, actor)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if err := docs.LockDocumentRoom(ctx, tx, artifact.ID); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if err := s.Deps.Docs.SettleRestoredDocument(documentCtx, restored.ID); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	event, err := s.QueueEvent(ledger, core.OwnerForArtifact(restored).Event(
+		"artifact.restored", actor, map[string]any{"artifact": restored},
+	))
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if err := ledger.CommitReading(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		return core.LoadArtifactDetails(ctx, tx, []*model.Artifact{&restored})
+	}); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	s.Publish(ctx, core.AppendedEvents(append(events, event)...)...)
+	core.WriteJSON(w, http.StatusOK, restored)
+}
+
+const clearedMarkStatement = `
+	update artifact_deletions d set deleted_at = null, deleted_by = null where d.artifact_id = $1`
+
+func markedDeleteRefusal(ctx context.Context, q core.Queryer, artifact model.Artifact) error {
+	if refusal := deletedNotDocumentRefusal(artifact, "deleted"); refusal != nil {
+		return refusal
+	}
+	return documentDeleteProtection(ctx, q, artifact, apicode.ArtifactNotDeletable)
+}
+
+func restoreRefusal(artifact model.Artifact, allowMarkedRestore bool) error {
+	if refusal := deletedNotDocumentRefusal(artifact, "restored"); refusal != nil {
+		return refusal
+	}
+	if !allowMarkedRestore {
+		return restoreNotAvailable(artifact)
 	}
 	return nil
 }
 
-// 404 ARTIFACT_NOT_FOUND before any lock is taken (withinSeenDocument, through beginRemovalWrite's
-// its order: a closed issue's document, 409 ISSUE_CLOSED (refuseClosed); what the row alone answers
-func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.ActingPerson(w, r)
-	if !ok {
-		return
+func deletedNotDocumentRefusal(artifact model.Artifact, write string) error {
+	switch {
+	case artifact.IssueKey == nil && artifact.Project == "":
+		return core.Errorf(apicode.ArtifactKindMismatch,
+			"artifact %s (%s) is a file of an agent's conversation; only a document of an issue or a project is %s",
+			artifact.Slug, artifact.Name, write)
+	case artifact.Kind != "doc":
+		return core.Errorf(apicode.ArtifactKindMismatch,
+			"artifact %s (%s) is a %s; only a document of an issue or a project is %s",
+			artifact.Slug, artifact.Name, artifact.Kind, write)
 	}
-	bounded, cancel := boundedTransaction(r.Context())
-	defer cancel()
-	r = r.WithContext(bounded)
+	return nil
+}
+
+func documentDeleteProtection(ctx context.Context, q core.Queryer, artifact model.Artifact, code apicode.Code) error {
+	reason := ""
+	switch role := core.DocumentRoleOf(artifact); {
+	case artifact.Primary:
+		reason = "it is the issue's primary document"
+	case role != "":
+		reason = "it plays the " + role + " role"
+	case artifact.IssueKey != nil && (artifact.Role == "decisions" || artifact.Role == "" && artifact.Slug == refs.RetiredDecisionsSlug):
+		var owed bool
+		const owedToDecisionsStep = `select exists (select 1 from decisions_documents() where id = $1)`
+		if err := q.QueryRow(ctx, owedToDecisionsStep, artifact.ID).Scan(&owed); err != nil {
+			return fmt.Errorf("read whether the decisions step owes %s: %w", artifact.ID, err)
+		}
+		if !owed {
+			return nil
+		}
+		reason = "the decisions step has not yet moved it into the spec"
+	default:
+		return nil
+	}
+	return core.Errorf(code, "artifact %s (%s) is not deletable: %s", artifact.Slug, artifact.Name, reason)
+}
+
+func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request, found model.Artifact, actor model.Actor) {
 	ctx := r.Context()
-	tx, artifact, open, ok := s.beginRemovalWrite(w, r)
+	tx, artifact, open, ok := s.beginDocumentMarkWrite(w, r, found)
 	if !ok {
 		return
 	}
@@ -203,7 +451,7 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 func artifactRowIsUntouched(artifact model.Artifact) error {
 	switch {
 	case artifact.Kind != "doc":
-		return artifactNotUntouched(artifact, fmt.Sprintf("it is a %s and not a document", artifact.Kind))
+		return artifactNotUntouched(artifact, fmt.Sprintf("it is not a document (kind %s)", artifact.Kind))
 	case artifact.Role != "":
 		return artifactNotUntouched(artifact, fmt.Sprintf("it plays the %s role", artifact.Role))
 	case core.IsSpecDocument(artifact):
@@ -215,6 +463,12 @@ func artifactRowIsUntouched(artifact model.Artifact) error {
 }
 
 func artifactIsUntouched(ctx context.Context, q core.Queryer, artifact model.Artifact) error {
+	refuse := func(reason string) error {
+		if protection := documentDeleteProtection(ctx, q, artifact, apicode.ArtifactNotUntouched); protection != nil {
+			return protection
+		}
+		return artifactNotUntouched(artifact, reason+"; "+core.DocumentDeleteOffReason(artifact.Project))
+	}
 	var versionCount int
 	var madeWithContent, writtenSince bool
 	var settledThrough int64
@@ -230,13 +484,13 @@ func artifactIsUntouched(ctx context.Context, q core.Queryer, artifact model.Art
 	}
 	switch {
 	case writtenSince:
-		return artifactNotUntouched(artifact, "it holds writing")
+		return refuse("it holds writing")
 	case madeWithContent:
-		return artifactNotUntouched(artifact, "its first version is not empty")
+		return refuse("its first version is not empty")
 	case versionCount > 1:
-		return artifactNotUntouched(artifact, "it holds more than one version")
+		return refuse("it holds more than one version")
 	case versionCount != 1:
-		return artifactNotUntouched(artifact, "it holds no version at all")
+		return refuse("it holds no version at all")
 	}
 	var unsettled bool
 	if err := q.QueryRow(ctx, `
@@ -245,7 +499,7 @@ func artifactIsUntouched(ctx context.Context, q core.Queryer, artifact model.Art
 		return fmt.Errorf("read the unsettled edits of %s: %w", artifact.ID, err)
 	}
 	if unsettled {
-		return artifactNotUntouched(artifact, "an edit of it has not settled")
+		return refuse("an edit of it has not settled")
 	}
 	var points struct {
 		comment, ask, approval, review, result, read bool
@@ -268,43 +522,43 @@ func artifactIsUntouched(ctx context.Context, q core.Queryer, artifact model.Art
 	}
 	switch {
 	case points.comment:
-		return artifactNotUntouched(artifact, "a comment points at it")
+		return refuse("a comment points at it")
 	case points.ask:
-		return artifactNotUntouched(artifact, "an ask points at it")
+		return refuse("an ask points at it")
 	case points.approval:
-		return artifactNotUntouched(artifact, "an approval request points at it")
+		return refuse("an approval request points at it")
 	case points.review:
-		return artifactNotUntouched(artifact, "a review points at it")
+		return refuse("a review points at it")
 	case points.result:
-		return artifactNotUntouched(artifact, "a check result points at it")
+		return refuse("a check result points at it")
 	case points.read:
-		return artifactNotUntouched(artifact, "a person has read it")
+		return refuse("a person has read it")
 	}
 	cited, err := refs.DocumentIsCited(ctx, q, artifact.ID, artifact.RefKey)
 	if err != nil {
 		return err
 	}
 	if cited {
-		return artifactNotUntouched(artifact, "something in Dispatch links to it")
+		return refuse("something in Dispatch links to it")
 	}
 	return nil
 }
 
 func artifactNotUntouched(artifact model.Artifact, reason string) error {
 	return core.Errorf(apicode.ArtifactNotUntouched,
-		"artifact %s (%s) is not untouched: %s; a document is removed only while it holds nothing",
+		"artifact %s (%s) is not untouched: %s",
 		artifact.Slug, artifact.Name, reason)
 }
 
 func projectDocumentRemovalRefusal(artifact model.Artifact) error {
 	return core.Errorf(apicode.ArtifactProjectDocument,
-		"artifact %s (%s) belongs to project %s; a project's document is not removed",
-		artifact.Slug, artifact.Name, artifact.Project)
+		"artifact %s (%s) is not removed: %s",
+		artifact.Slug, artifact.Name, core.DocumentDeleteOffReason(artifact.Project))
 }
 
 func restoreNotAvailable(artifact model.Artifact) error {
 	return core.Errorf(apicode.RestoreNotAvailable,
-		"artifact %s (%s) is not restored: this Dispatch does not restore documents yet", artifact.Slug, artifact.Name)
+		"artifact %s (%s) is not restored: %s", artifact.Slug, artifact.Name, core.DocumentDeleteOffReason(artifact.Project))
 }
 
 type artifactClear struct {

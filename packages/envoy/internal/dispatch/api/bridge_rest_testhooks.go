@@ -36,6 +36,8 @@ type BodyKindForTest = bodyKind
 
 var BoundIssueReadAtCutForTest = boundIssueReadAtCut
 
+var BoundedCommitErrorForTest = boundedCommitError
+
 var BoundedTransactionForTest = boundedTransaction
 
 type CheckResultRecordedForTest = checkResultRecorded

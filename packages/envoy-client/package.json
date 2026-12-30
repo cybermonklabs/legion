@@ -349,6 +349,10 @@
       "types": "./test/pattern-analysis.ts",
       "bun": "./test/pattern-analysis.ts"
     },
+    "./test/project-document-page": {
+      "types": "./test/project-document-page.ts",
+      "bun": "./test/project-document-page.ts"
+    },
     "./test/registration-outage": {
       "types": "./test/registration-outage.ts",
       "bun": "./test/registration-outage.ts"

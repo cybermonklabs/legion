@@ -172,12 +172,13 @@ func (call callerCall) Writer() (string, bool) {
 }
 
 var callerRuleTable = map[core.CallerKindForTest]func(w *callerWorld, mount callerMount, call callerCall) callerAdmission{
-	core.CallerNoneForTest:          func(*callerWorld, callerMount, callerCall) callerAdmission { return callerAdmits },
-	core.CallerSignedInForTest:      func(*callerWorld, callerMount, callerCall) callerAdmission { return callerAdmits },
-	core.CallerPersonForTest:        func(*callerWorld, callerMount, callerCall) callerAdmission { return callerAdmits },
-	core.CallerPersonApproveForTest: func(*callerWorld, callerMount, callerCall) callerAdmission { return callerAdmits },
-	core.CallerSignInPersonForTest:  callerSignedRunRule,
-	core.CallerSignInApproveForTest: callerSignedRunRule,
+	core.CallerNoneForTest:           func(*callerWorld, callerMount, callerCall) callerAdmission { return callerAdmits },
+	core.CallerSignedInForTest:       func(*callerWorld, callerMount, callerCall) callerAdmission { return callerAdmits },
+	core.CallerPersonForTest:         func(*callerWorld, callerMount, callerCall) callerAdmission { return callerAdmits },
+	core.CallerArtifactDeleteForTest: func(*callerWorld, callerMount, callerCall) callerAdmission { return callerAdmits },
+	core.CallerPersonApproveForTest:  func(*callerWorld, callerMount, callerCall) callerAdmission { return callerAdmits },
+	core.CallerSignInPersonForTest:   callerSignedRunRule,
+	core.CallerSignInApproveForTest:  callerSignedRunRule,
 	core.CallerThePersonForTest: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
 		return callerExpect(!call.Credential().PersonPod, false)
 	},

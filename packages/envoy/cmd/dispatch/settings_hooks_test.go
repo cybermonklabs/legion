@@ -326,6 +326,15 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("%s did not reach the lease setup: got %q", name, boot.ExtraLeaseCaller)
 		}
 	},
+	"DISPATCH_TEST_FLEET_POD_NAME": func(t *testing.T) {
+		const name = "DISPATCH_TEST_FLEET_POD_NAME"
+		if boot := resolveWith(t, nil); boot.TestFleetPodName != "" {
+			t.Errorf("%s unset: TestFleetPodName = %q, want empty, the host name", name, boot.TestFleetPodName)
+		}
+		if boot := resolveWith(t, map[string]string{name: " pod-b "}); boot.TestFleetPodName != "pod-b" {
+			t.Errorf("%s did not reach the fleet pod report: got %q, want %q", name, boot.TestFleetPodName, "pod-b")
+		}
+	},
 	"DISPATCH_TEST_LEASE_INTERVAL": func(t *testing.T) {
 		const name = "DISPATCH_TEST_LEASE_INTERVAL"
 		if boot := resolveWith(t, nil); boot.LeaseInterval != 0 {

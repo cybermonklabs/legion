@@ -3,5 +3,6 @@
 package apitest
 
 type DocumentsTestOptions struct {
-	SpecRoots string
+	SpecRoots          string
+	DocumentDeleteFile string
 }

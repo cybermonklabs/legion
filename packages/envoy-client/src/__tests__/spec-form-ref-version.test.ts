@@ -114,7 +114,7 @@ test("--version with a --ref that names an issue and no document is refused befo
   expect(requests).toEqual([]);
 });
 
-for (const ref of ["dispatch://ACME-5/spec", "dispatch://ACME-5/artifact/spec.md"]) {
+for (const ref of ["dispatch://ACME-5/spec", "dispatch://ACME-5/artifact/spec"]) {
   test(`control: --version with a --ref that names a document (${ref}) reads that version`, async () => {
     const { code } = await run(["spec-form", "--ref", ref, "--version", "1"]);
     expect(code).toBe(0);
@@ -123,3 +123,16 @@ for (const ref of ["dispatch://ACME-5/spec", "dispatch://ACME-5/artifact/spec.md
     ]);
   });
 }
+
+test("a document ref containing only a filename does not read its version", async () => {
+  const { code, stdout } = await run([
+    "spec-form",
+    "--ref",
+    "dispatch://ACME-5/artifact/spec.md",
+    "--version",
+    "1",
+  ]);
+  expect(code).toBe(1);
+  expect(stdout).toContain('document "spec.md" not found by slug');
+  expect(requests.some((request) => request.includes("/spec-form"))).toBe(false);
+});

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const DocumentSocketPerson = "alice@d.example"
@@ -95,19 +96,22 @@ type VerifierClock struct {
 	mu   sync.Mutex
 	from time.Time
 	held chan struct{}
+	t    *testing.T
 }
 
 func (c *VerifierClock) Now() time.Time {
 	now := c.Fake.Now()
 	c.Reads.Add(1)
 	c.mu.Lock()
-	held := c.held
+	held, owner := c.held, c.t
 	if c.from.IsZero() || now.Before(c.from) {
 		held = nil
 	}
 	c.mu.Unlock()
 	if held != nil {
-		<-held
+		if _, released := testwait.Within(held, DocumentSocketTestWait); !released {
+			owner.Error("the credential check fixture did not release its verifier clock")
+		}
 	}
 	return now
 }
@@ -119,7 +123,7 @@ func (c *VerifierClock) Hold(t *testing.T, from time.Time) (release func()) {
 	testcleanup.Add(t, release)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.from, c.held = from, held
+	c.from, c.held, c.t = from, held, t
 	return release
 }
 

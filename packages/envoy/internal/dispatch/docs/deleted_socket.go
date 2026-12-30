@@ -11,6 +11,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/deleteflag"
+	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -74,8 +76,12 @@ func (s *Service) admitDeleteFence(w http.ResponseWriter, r *http.Request, query
 			return 0, true
 		}
 	}
-	if (carried || !earlier) && count < deletes && s.safeDeleteHooks.DeleteCountFenceOn() {
-		s.refuseDeletedSinceOpened(w, r, room, count, deletes)
+	countMismatch := count != deletes
+	if earlier {
+		countMismatch = carried && count < deletes
+	}
+	if countMismatch && s.safeDeleteHooks.DeleteCountFenceOn() {
+		s.refuseSocketDeleteCount(w, r, room, count, deletes)
 		return 0, true
 	}
 	if _, stale := s.roomOrStale(room, deletes); stale {
@@ -85,8 +91,8 @@ func (s *Service) admitDeleteFence(w http.ResponseWriter, r *http.Request, query
 	return deletes, false
 }
 
-func (s *Service) refuseDeletedSinceOpened(w http.ResponseWriter, r *http.Request, room string, carried, deletes int64) {
-	s.log().Info("dispatch: refuse a document socket whose page read the document before a delete; the page reads it again",
+func (s *Service) refuseSocketDeleteCount(w http.ResponseWriter, r *http.Request, room string, carried, deletes int64) {
+	s.log().Info("dispatch: refuse a document socket whose delete count does not match; the page reads it again",
 		"room", room, "carried_deletes", carried, "deletes", deletes)
 	s.closeRefusedSocket(w, r, documentDeletedCloseCode, contracts.DocumentDeletedCloseReason)
 }
@@ -112,6 +118,45 @@ func earlierPageClose(earlierPage, fourTen bool, why string) deleteClose {
 		return deleteClose{code: documentAdmissionRevokedCloseCode, reason: contracts.DocumentAdmissionRevokedCloseReason, why: why}
 	}
 	return deleteClose{code: documentDeletedCloseCode, reason: contracts.DocumentDeletedCloseReason, why: why}
+}
+
+func (s *Service) openFlagOffSwitch(ctx context.Context, room string) *safedeletehooks.Switches {
+	if s.safeDeleteHooks == nil || s.documentDeleteFile == "" {
+		return nil
+	}
+	flag := deleteflag.Read(s.documentDeleteFile)
+	switch flag.String() {
+	case "off":
+		return s.safeDeleteHooks
+	case "on", "invalid":
+		return nil
+	}
+	var project string
+	err := s.queryFrom(ctx).QueryRow(ctx, `
+		select coalesce(i.project_key, a.project_key, '')
+		from artifacts a left join issues i on i.key = a.issue_key
+		where a.id = $1
+	`, room).Scan(&project)
+	if err == nil && !flag.Allows(project) {
+		return s.safeDeleteHooks
+	}
+	return nil
+}
+
+func (a *schemaAdmission) skipDeleteCount() bool {
+	return a != nil && a.openFlagOff.CountCheckOpenFlagOnly()
+}
+
+func allowOpenFlagAppend(ctx context.Context, updates []BrowserUpdate) bool {
+	if parked, ok := ctx.Value(parkedWriteAdmissionKey{}).(*schemaAdmission); ok {
+		return parked.skipDeleteCount()
+	}
+	for _, update := range updates {
+		if !update.admission.skipDeleteCount() {
+			return false
+		}
+	}
+	return true
 }
 
 func (a *schemaAdmission) countClose(deletes int64, err error) error {

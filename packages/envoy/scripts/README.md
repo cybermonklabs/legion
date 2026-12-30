@@ -2408,7 +2408,7 @@ lets a later reader check a fact.
 Builds one Dispatch build from a commit of this repository into a directory, for the two-build
 test (`cmd/dispatch/twobuild_*_test.go`, `go test -tags twobuild,testhooks`), which runs it beside this tree
 on one Postgres and one NATS, and for the browser suite's cross-build run
-(`packages/dispatch/e2e/cross-build.multiprocess.e2e.ts`), which drives one build's page against
+(`packages/dispatch/e2e/cross-build.multiprocess.e2e.ts` and `packages/dispatch/e2e/cross-build-safe-delete.multiprocess.e2e.ts`), which drives one build's page against
 the other build's server. It extracts `git archive <commit>` into `<dir>/src`, so it makes no
 worktree or branch, and runs `bun install --frozen-lockfile --ignore-scripts`, the contracts'
 explicit `gen:go` and `build`, `bun --bun run build:web`, the commit's own
@@ -2512,6 +2512,10 @@ Bun exits 0 when an optional package fails to download, so a try of the install 
 installed package lacks an optional one that `bun.lock` gives for the machine.
 The release targets include `//packages/envoy/scripts:dispatch_previous_release`,
 `:dispatch_rollback_floor_release` and `:dispatch_base_release`.
+The safe-delete browser phases take the earlier pages from `:dispatch_safe_delete_earlier_web` and `:dispatch_safe_delete_f0_web`.
+Those targets build only the web distribution and carry the page's `COMMIT` and source `blocks.json`.
+The previous-release target supplies the executable and migration inputs for those phases.
+`:dispatch_s1_merge_control_release` supplies the historical executable, `COMMIT` and `SHA256` for the versions control.
 `dispatch_tree_build` lays out this tree's own build the same way, from Bazel outputs of this tree:
 `//packages/envoy/cmd/dispatch:dispatch_current_build`. `dispatch_next_release_build`
 (`packages/envoy/cmd/dispatch/server_variants.bzl`) links release N+1, this tree's server with shipped

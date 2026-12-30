@@ -206,6 +206,10 @@ func TestEachFileSettingRefusesABlankValueAtStart(t *testing.T) {
 				}
 			},
 		},
+		documentDeleteFileSetting: {
+			inMode:    signInEnvironment,
+			outOfMode: signInEnvironment,
+		},
 	}
 
 	maps.Copy(cases, taggedFileSettingCases)

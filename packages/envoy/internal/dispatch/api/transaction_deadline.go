@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
@@ -13,7 +15,11 @@ func boundedTransaction(ctx context.Context) (context.Context, context.CancelFun
 }
 
 func commitUnderBound(ctx context.Context, tx core.Committer) error {
-	err := core.CommitMarkingUnknown(ctx, tx)
+	return boundedCommitError(ctx, tx.Commit(ctx))
+}
+
+func boundedCommitError(ctx context.Context, err error) error {
+	err = core.MarkCommitUnknown(err)
 	var unknown *core.CommitUnknownError
 	switch {
 	case !errors.As(err, &unknown):
@@ -22,4 +28,10 @@ func commitUnderBound(ctx context.Context, tx core.Committer) error {
 		return unknown.Err
 	}
 	return &core.CommitPastBoundError{Err: unknown.Err}
+}
+
+type boundedCommitTx struct{ pgx.Tx }
+
+func (tx boundedCommitTx) Commit(ctx context.Context) error {
+	return commitUnderBound(ctx, tx.Tx)
 }

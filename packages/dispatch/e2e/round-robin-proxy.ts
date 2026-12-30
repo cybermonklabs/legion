@@ -17,6 +17,7 @@ import {
 import {
   forwardedHeaders,
   isWebSocketUpgrade,
+  openUpstream,
   type RelaySocket,
   relayHttp,
   relayWebSocket,
@@ -39,6 +40,14 @@ export interface ProxiedSocket {
   open: boolean;
   readonly openedAt: number;
   closed?: { readonly code: number; readonly reason: string };
+}
+
+export interface RefusedUpgradeRecord {
+  readonly at: number;
+  readonly path: string;
+  readonly upstream: DispatchProcess;
+  readonly status: number;
+  readonly body: string;
 }
 
 export type CapturedAnswer = ProxiedRequest & { readonly status: number | null } & (
@@ -80,6 +89,8 @@ let requests: ProxiedRequest[] = [];
 let sockets: ProxiedSocket[] = [];
 let nextSocketId = 1;
 const turns = { http: 0, websocket: 0 };
+let handshake: "eager" | "passthrough" = "eager";
+let refusedUpgrades: RefusedUpgradeRecord[] = [];
 const stopped = new Set<DispatchProcess>();
 let capture: AnswerCapture | undefined;
 const captureRum = process.env.DISPATCH_E2E_RUM_FIXTURE === "1";
@@ -261,11 +272,28 @@ const ownRoutes: Record<string, { readonly method: string; readonly answer: () =
     },
     method: "POST",
   },
+  "/_proxy/handshake/eager": {
+    answer: () => {
+      handshake = "eager";
+      return new Response(null, { status: 204 });
+    },
+    method: "POST",
+  },
+  "/_proxy/handshake/passthrough": {
+    answer: () => {
+      handshake = "passthrough";
+      return new Response(null, { status: 204 });
+    },
+    method: "POST",
+  },
+  "/_proxy/refused-upgrades": { answer: () => Response.json(refusedUpgrades), method: "GET" },
   "/_proxy/requests": { answer: () => Response.json(requests), method: "GET" },
   "/_proxy/reset": {
     answer: () => {
       requests = [];
       sockets = [];
+      refusedUpgrades = [];
+      handshake = "eager";
       capture = undefined;
       turns.http = 0;
       turns.websocket = 0;
@@ -371,7 +399,29 @@ function serveOn(hostname: string, port: number) {
           target,
           url: url.href,
         };
+        if (handshake === "passthrough") {
+          const answer = await openUpstream(data.url, data.headers).catch((error: unknown) =>
+            unreachable(target, "E2E_UPGRADE_UNANSWERED", `answered no upgrade: ${String(error)}`)
+          );
+          if (answer instanceof Response) return answer;
+          if ("refused" in answer) {
+            const { body, contentType, status } = answer.refused;
+            refusedUpgrades.push({
+              at: Date.now(),
+              body,
+              path: data.path,
+              status,
+              upstream: target,
+            });
+            return new Response(body, {
+              headers: contentType === undefined ? {} : { "Content-Type": contentType },
+              status,
+            });
+          }
+          data.opened = answer.opened;
+        }
         if (server.upgrade(request, { data })) return undefined;
+        data.opened?.socket.close();
         return new Response("WebSocket upgrade failed", { status: 400 });
       }
       const body = await requestBody(request);

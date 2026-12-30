@@ -5,5 +5,6 @@ type DocumentsDeps struct {
 	// DISPATCH_SPEC_ROOTS names, under which the form gate judges the spec and the Verification
 	// document of each issue, and each root's terms.md. The zero SpecForm names no root and covers
 	// no document.
-	SpecForm SpecForm
+	SpecForm           SpecForm
+	DocumentDeleteFile string
 }

@@ -5,11 +5,15 @@ package testserver
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -131,6 +135,64 @@ func (r *StoreWriterRig) DecisionKeep(t *testing.T, ctx context.Context) apitest
 						map[string]any{"text_sha256": decision.TextSHA256}, login), http.StatusOK)
 				},
 			}
+		},
+	}
+}
+
+const documentAskLockStepsText = "# Notes\n\n:::ask{#doc_q urgency=\"med\" multiple=\"false\"}\nDoes the delete withdraw this?\n\n" +
+	"- Postgres: The store Dispatch runs on.\n- Files: A directory beside it.\n:::\n"
+
+func (r *StoreWriterRig) DocumentDeleteOrRestore(name string, restore, closed bool) apitest.StoreWriter {
+	var issue, document string
+	room := apitest.StoreStep{
+		Name: "the document's room lock", Order: apitest.RoomStep, At: "select pg_advisory_xact_lock(hashtext($1))",
+		Hold: func(t *testing.T, ctx context.Context, holder pgx.Tx, _ apitest.StoreWriterRun) {
+			t.Helper()
+			if err := docs.LockDocumentRoom(ctx, holder, document); err != nil {
+				t.Fatalf("hold the room lock of %s: %v", document, err)
+			}
+		},
+	}
+	mark := apitest.StoreStep{
+		Name: "the delete mark", Order: apitest.ProjectionStep, At: "insert into artifact_deletions",
+		Hold: func(t *testing.T, ctx context.Context, holder pgx.Tx, _ apitest.StoreWriterRun) {
+			t.Helper()
+			apitest.HoldRow(t, ctx, holder, `insert into artifact_deletions (artifact_id) values ($1::uuid)
+				on conflict (artifact_id) do update set delete_count = artifact_deletions.delete_count`, document)
+		},
+		Takes: []apitest.TableLock{{Table: "artifact_deletions", Mode: apitest.RowExclusiveMode}},
+	}
+	if restore {
+		mark.At = "update artifact_deletions"
+	}
+	steps := []apitest.StoreStep{apitest.RunOwnerLockStep(&issue), room, r.askRowWrittenStep(), r.eventAppendStep(), r.plainTupleAppendStep(), mark}
+	if restore {
+		steps = []apitest.StoreStep{apitest.RunOwnerLockStep(&issue), room, mark, r.askRowWrittenStep(), r.eventAppendStep(), r.plainTupleAppendStep()}
+	}
+	return apitest.StoreWriter{
+		Name: name, Steps: steps, ProjectKeyShare: true,
+		Ready: func(t *testing.T, ctx context.Context) apitest.StoreWriterRun {
+			issue = apitest.IssueIn(t, r.Handler, r.project, r.fresh("The lock steps of a document ask"))
+			document = apitest.UploadDocument(t, r.Handler, "/api/v1/issues/"+issue, "notes.md", documentAskLockStepsText).Artifact.ID
+			if err := api.ServerDepsForTest(r.Direct).Docs.SettleIssueDocuments(ctx, issue); err != nil {
+				t.Fatalf("settle the documents of %s: %v", issue, err)
+			}
+			apitest.RequireBlockAsk(t, r.Handler, issue, document, "doc_q")
+			if closed {
+				apitest.CloseArtifactIssue(t, r.Handler, issue)
+			}
+			path := "/api/v1/artifacts/" + document
+			method, status := http.MethodDelete, http.StatusNoContent
+			if restore {
+				apitest.RemovedDocument(t, r.Handler, document)
+				method, path, status = http.MethodPost, path+"/restores", http.StatusOK
+			}
+			request := apitest.NewDispatchRequest(t, method, path, nil, "alice")
+			return apitest.StoreWriterRun{Write: func() error {
+				response := httptest.NewRecorder()
+				r.call.ServeHTTP(response, request)
+				return apitest.StatusOrError(response, status)
+			}}
 		},
 	}
 }

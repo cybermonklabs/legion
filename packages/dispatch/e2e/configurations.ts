@@ -78,6 +78,10 @@ export const multiprocessSpecs = /\.multiprocess\.e2e\.ts$/;
 
 export const crossBuildSpec = "cross-build.multiprocess.e2e.ts";
 
+export const crossBuildSafeDeleteSpec = "cross-build-safe-delete.multiprocess.e2e.ts";
+
+export const crossBuildPageCapabilitySpec = "cross-build-page-capabilities.multiprocess.e2e.ts";
+
 export const sameBuildStoreSuffix = " with both servers from this tree";
 
 export const sameBuildStoreTitle = new RegExp(`${sameBuildStoreSuffix}$`);

@@ -12,7 +12,6 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -22,8 +21,8 @@ func requireClosedWithTheDeletedCode(t *testing.T, connection *gws.Conn) {
 	connection.SetReadDeadline(socketDeadline(t))
 	_, message, err := connection.ReadMessage()
 	var closed *gws.CloseError
-	if !errors.As(err, &closed) || closed.Code != documentDeletedCloseCode || closed.Text != contracts.DocumentDeletedCloseReason {
-		t.Fatalf("first frame = %q (%v), want the close %d %q before any sync", message, err, documentDeletedCloseCode, contracts.DocumentDeletedCloseReason)
+	if !errors.As(err, &closed) || closed.Code != 4410 || closed.Text != "DOC_DELETED_SINCE_OPENED" {
+		t.Fatalf("first frame = %q (%v), want the close %d %q before any sync", message, err, 4410, "DOC_DELETED_SINCE_OPENED")
 	}
 }
 

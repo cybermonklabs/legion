@@ -1533,6 +1533,10 @@ export function readingTokenExpiry(
   );
 }
 
+export function artifactVersionPath(id: string, version: number): readonly string[] {
+  return ["api", "v1", "artifacts", id, "versions", String(version)];
+}
+
 const WRITE_RECIPIENTS_PREFERENCE = 'return=representation; include="dispatch-recipients"';
 
 export interface DispatchClientOptions {
@@ -2643,7 +2647,7 @@ export class DispatchClient {
   ): Promise<ArtifactText | ArtifactVersionText> {
     return version === undefined
       ? this.#liveText(id, undefined, read)
-      : this.#read(["api", "v1", "artifacts", id, "versions", String(version)], undefined, read);
+      : this.#read(artifactVersionPath(id, version), undefined, read);
   }
 
   async specForm(id: string, version?: number): Promise<SpecFormRead> {
@@ -2671,11 +2675,7 @@ export class DispatchClient {
     read: AsOfRead = {}
   ): Promise<ArtifactFileVersion> {
     const { method, writes } = UNKEYED_REQUESTS.GET;
-    const url = this.#url(
-      ["api", "v1", "artifacts", id, "versions", String(version)],
-      undefined,
-      read.asOf
-    );
+    const url = this.#url(artifactVersionPath(id, version), undefined, read.asOf);
     const repeat: ReadRepeat = { spent: false };
     return this.#noRoute(async () => {
       const { answer: response } = await this.#send(

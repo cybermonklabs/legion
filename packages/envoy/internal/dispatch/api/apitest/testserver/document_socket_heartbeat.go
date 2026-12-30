@@ -24,13 +24,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type DocumentSocketTokenRig struct {
@@ -93,7 +93,17 @@ func NewDocumentSocketTokenRig(t *testing.T, check time.Duration, fake *clocktes
 	rig.Logins = &apitest.CountedLogins{Identity: person}
 	broker := events.NewBroker()
 	rig.Documents = docs.New(docs.Deps{Store: rig.Database, Events: broker, Identity: person, Settle: time.Hour})
-	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), rig.Documents) })
+	testcleanup.Add(t, func() {
+		shutdown, cancel := context.WithTimeout(context.Background(), apitest.DocumentSocketTestWait)
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { done <- rig.Documents.Shutdown(shutdown) }()
+		if err, returned := testwait.Within(done, apitest.DocumentSocketTestWait+time.Second); !returned {
+			t.Errorf("the document service's shutdown did not return within %s", apitest.DocumentSocketTestWait+time.Second)
+		} else if err != nil {
+			t.Errorf("shut down the document service: %v", err)
+		}
+	})
 	deps, err := api.NewDeps(api.DepsInput{
 		Store: rig.Database, Identity: rig.Logins, AgentTokens: apitest.SharedAgentTokens(t, "agent-token"),
 		ServerURL: apitest.TestServerURL, Docs: rig.Documents, Events: broker, OIDC: serviceVerifier,

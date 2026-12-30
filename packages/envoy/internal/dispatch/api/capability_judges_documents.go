@@ -3,10 +3,13 @@ package api
 import (
 	"context"
 	apiMoveContext "context"
+	"errors"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/deleteflag"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
@@ -109,28 +112,47 @@ func (s *server) judgeDocumentRestore(ctx context.Context, q core.Queryer, calle
 	if _, err := correctionActorOf(ctx, q, caller.Actor, caller.Human, step.Decoded.Body.(core.ActorInput).Actor, ""); err != nil {
 		return nil, err
 	}
+	flag := s.DocumentDeleteFlag()
 	artifact, err := core.LoadArtifactRowByID(ctx, q, step.Path.PathValue("id"))
 	if err != nil {
 		return nil, err
 	}
-	return nil, restoreRefusal(artifact)
+	if !flag.Allows(artifact.Project) {
+		return nil, restoreRefusal(artifact, false)
+	}
+	restored, _, err := judgedMarkWrite(ctx, q, artifact)
+	if err != nil {
+		return nil, err
+	}
+	return nil, restoreRefusal(restored, true)
 }
 
 func (s *server) judgeDocumentRemoval(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep) (*core.RuleAtCall, error) {
+	flag, _ := ctx.Value(documentDeleteRequestFlagKey{}).(deleteflag.Flag)
+	artifact, loadErr := core.LoadArtifactRowByID(ctx, q, step.Path.PathValue("id"))
+	if errors.Is(loadErr, errStepReadsStandIn) && flag.Mode() == "project" {
+		return nil, loadErr
+	}
+	if flag.Allows(artifact.Project) {
+		if _, err := correctionActorOf(ctx, q, caller.Actor, caller.Human, step.Decoded.Body.(core.ActorInput).Actor, ""); err != nil {
+			return nil, err
+		}
+		if loadErr != nil {
+			return nil, loadErr
+		}
+		marked, _, err := judgedMarkWrite(ctx, q, artifact)
+		if err != nil {
+			return nil, err
+		}
+		return nil, markedDeleteRefusal(ctx, q, marked)
+	}
 	if _, err := core.ActingPersonOf(ctx, q, caller.Actor, ""); err != nil {
 		return nil, err
 	}
-	artifact, err := core.LoadArtifactRowByID(ctx, q, step.Path.PathValue("id"))
-	if err != nil {
-		return nil, err
+	if loadErr != nil {
+		return nil, loadErr
 	}
-	open := true
-	if artifact.IssueKey != nil {
-		if open, err = issueArtifactWriteOpen(ctx, *artifact.IssueKey, core.PooledOwnerRead(q), true); err != nil {
-			return nil, err
-		}
-	}
-	removed, err := artifactWriteRow(ctx, q, artifact.ID, true)
+	removed, open, err := judgedMarkWrite(ctx, q, artifact)
 	if err != nil || removed.DeletedAt != nil {
 		return nil, err
 	}
@@ -141,4 +163,16 @@ func (s *server) judgeDocumentRemoval(ctx context.Context, q core.Queryer, calle
 		return nil, err
 	}
 	return nil, artifactIsUntouched(ctx, q, removed)
+}
+
+func judgedMarkWrite(ctx context.Context, q core.Queryer, artifact model.Artifact) (model.Artifact, bool, error) {
+	open := true
+	if artifact.IssueKey != nil {
+		var err error
+		if open, err = issueArtifactWriteOpen(ctx, *artifact.IssueKey, core.PooledOwnerRead(q), true); err != nil {
+			return model.Artifact{}, false, err
+		}
+	}
+	row, err := artifactWriteRow(ctx, q, artifact.ID, true)
+	return row, open, err
 }

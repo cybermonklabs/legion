@@ -6,6 +6,8 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -14,6 +16,39 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
+
+func DocumentDeleteOn(t testing.TB) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "document-delete")
+	if err := os.WriteFile(path, []byte("on\n"), 0o600); err != nil {
+		t.Fatalf("enable document delete: %v", err)
+	}
+	return path
+}
+
+func RestoredDocument(t *testing.T, handler http.Handler, artifactID string) model.Artifact {
+	t.Helper()
+	response := DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/restores", nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("restore document %s: status=%d body=%s, want 200", artifactID, response.Code, response.Body.String())
+	}
+	document := DecodeBody[model.Artifact](t, response)
+	if document.ID != artifactID || document.DeletedAt != nil || document.DeletedBy != nil {
+		t.Fatalf("restore document %s answered %s, want the document live", artifactID, response.Body.String())
+	}
+	return document
+}
+
+func IssueIn(t *testing.T, handler http.Handler, project, title string) string {
+	t.Helper()
+	response := DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": project, "title": title, "spec": "The spec of " + title + ".\n", "force": true,
+	}, "alice")
+	if response.Code != http.StatusCreated {
+		t.Fatalf("create the issue %q: status=%d body=%s", title, response.Code, response.Body.String())
+	}
+	return DecodeBody[model.Issue](t, response).Key
+}
 
 func RemoveDocument(t *testing.T, handler http.Handler, artifactID string) *httptest.ResponseRecorder {
 	t.Helper()

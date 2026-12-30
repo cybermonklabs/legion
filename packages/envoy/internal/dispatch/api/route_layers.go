@@ -57,20 +57,40 @@ func (s *server) judgeLimitedToken(_ context.Context, _ core.Queryer, caller cor
 		step.Route.Method, step.Path)}, nil
 }
 
-func (*server) judgeCallerScopes(_ context.Context, _ core.Queryer, caller core.RuleCaller, step *core.RuleStep, _ []byte) (layerJudgement, error) {
+func (s *server) judgeCallerScopes(ctx context.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, _ []byte) (layerJudgement, error) {
 	if step.Route.Sight == core.SightProjectSettingsForAPI {
 		if err := core.FullMemberRefusal(projectSettingsRefusal, caller.Viewer); err != nil {
 			return layerJudgement{refusal: err}, nil
 		}
 	}
-	return layerJudgement{refusal: callerScopesRefusal(caller.Actor, core.CallerKindFactsOf(step.Route.Caller.Kind))}, nil
+	facts := core.CallerKindFactsOf(step.Route.Caller.Kind)
+	refusal := callerScopesRefusal(caller.Actor, facts)
+	if facts.Alternative != core.DocumentDeleteRuleForAPI {
+		return layerJudgement{refusal: refusal}, nil
+	}
+	flag := s.DocumentDeleteFlag()
+	if refusal != nil {
+		if err := s.findNamedTargets(ctx, q, caller.Viewer, step); err != nil {
+			return layerJudgement{}, err
+		}
+		id, _ := canonicalUUIDSpelling(step.Path.PathValue("id"))
+		viewer := refs.Viewer{Human: caller.Human, Session: caller.Session, Origins: s.Deps.Origins, Projects: caller.Viewer}
+		_, allowed, err := s.markedDeleteAdmits(ctx, q, flag, id, caller.Actor, viewer)
+		if errors.Is(err, errStepReadsStandIn) {
+			return layerJudgement{}, err
+		}
+		if allowed {
+			refusal = nil
+		}
+	}
+	return layerJudgement{refusal: refusal, marked: context.WithValue(ctx, documentDeleteRequestFlagKey{}, flag)}, nil
 }
 
 func (s *server) judgeCallerRule(_ context.Context, _ core.Queryer, caller core.RuleCaller, step *core.RuleStep, _ []byte) (layerJudgement, error) {
 	rule := step.Route.Caller
 	var refusal error
 	switch rule.Kind {
-	case core.CallerSignedInForAPI, core.CallerPersonForAPI, core.CallerFollowerForAPI:
+	case core.CallerSignedInForAPI, core.CallerPersonForAPI, core.CallerFollowerForAPI, core.CallerArtifactDeleteForAPI:
 		return layerJudgement{}, nil
 	case core.CallerBearerForAPI:
 		refusal = core.BearerRefusal(rule)

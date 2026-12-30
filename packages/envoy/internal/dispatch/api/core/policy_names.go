@@ -65,6 +65,8 @@ const (
 	//go:fix inline
 	CallerPersonForAPI = CallerPerson
 	//go:fix inline
+	CallerArtifactDeleteForAPI = CallerArtifactDelete
+	//go:fix inline
 	CallerPersonApproveForAPI = CallerPersonApprove
 	//go:fix inline
 	CallerOwnSessionForAPI = CallerOwnSession
@@ -232,6 +234,8 @@ const (
 
 	//go:fix inline
 	ControllerRuleForAPI = ControllerRule
+	//go:fix inline
+	DocumentDeleteRuleForAPI = DocumentDeleteRule
 
 	//go:fix inline
 	SightPathForAPI = SightPath
