@@ -4181,15 +4181,16 @@ reads it. The family is one of a fixed list, never the request's own `User-Agent
 `aiohttp`, `node`, `node-fetch`, `undici`, `axios`, `bun`, `octokit`, `github-actions-toolkit`,
 `omp`, or `unknown` for any other.
 
-When the proxy credential’s user has the form
-`agent-secrets+<session>+<machine>+<invocation>` (`cipheraddr.AirlockProxyUserFor`), the call log
-records those three fields. These fields are optional: the default user `agent-secrets` does
-not supply them. A grant’s enrollment can cover several sessions of a box, so it cannot
-identify an individual caller. The proxy user is the caller’s own claim and grants no access.
+`agent-secrets NAME -- command` sets the proxy username to
+`agent-secrets+<session>+<machine>+<invocation>`.
+The call log records the available session ID, hostname and an invocation ID shared by the command's requests.
+Clients can still use the bare `agent-secrets` username and omit all three fields.
+A grant’s enrollment can cover several sessions of a box, so it cannot identify an individual caller.
+The proxy username is the caller’s own claim and grants no access.
 A refusal line uses a supplied caller `session` in place of the enrollment’s. This includes a refusal of
 `CONNECT` or of a plain request as well as one on a decrypted connection. A call to the GitHub API
 host also names its `route`: the path with the owner and the repository, each number, each
-40-hex commit, and what follows `contents`, `compare`, `branches`, `git/refs`, `git/ref`,
+full commit id, and what follows `contents`, `compare`, `branches`, `git/refs`, `git/ref`,
 `git/matching-refs` and `releases/tags` made placeholders
 (`/repos/{owner}/{repo}/actions/runs/{id}/jobs`); any other segment, a branch after `commits` or a
 label's name, stays as the path writes it. A GraphQL call's route is `graphql <operation> <field>`
