@@ -56,6 +56,7 @@ go_test(
         "static_recipients_test.go",
         "static_recipients_timing_test.go",
         "stream_test.go",
+        "typed_payload_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/events/events_test.tsv",
     embed = [":events"],
