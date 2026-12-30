@@ -44,7 +44,7 @@ func (s *Service) roomHeld(room string) bool {
 
 const (
 	publishedLossTimeout     = 10 * time.Second
-	publishedLossRoomTimeout = publishedLossTimeout / 2
+	publishedLossRoomTimeout = publishedLossTimeout
 )
 
 func (s *Service) recordPublishedLoss(write *liveWrite) {
