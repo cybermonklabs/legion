@@ -32,6 +32,19 @@ func recordsIn(t *testing.T, store string) records {
 	return all
 }
 
+// empty takes all records out of a store, and gives the directory in which they lie.
+func empty(t *testing.T, store string) string {
+	t.Helper()
+	files := filepath.Join(store, "records")
+	if err := os.RemoveAll(files); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(files, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return files
+}
+
 // at gives these files as the engine writes them at another millisecond, and the millisecond that they have. The first line
 // of a file holds the digest of the rest, which is its name too. The rest begins with the version of the rules, the plug-in
 // with its version, and what else says who wrote it. Then comes the millisecond.
@@ -93,14 +106,12 @@ func TestAnEditOfWhatOneOfTwoRunsOfOneMillisecondUsedRunsTheTest(t *testing.T) {
 		h.forced = true
 		defer func() { h.forced = false }()
 		for range 40 {
-			before := recordsIn(t, store)
+			// The record of a run also says what the last ten runs before it used, and one that took the other way is none.
+			empty(t, store)
 			h.engine(engine, store)
-			if h.way(engine, store) != way {
-				continue
+			if h.way(engine, store) == way {
+				return recordsIn(t, store)
 			}
-			after := recordsIn(t, store)
-			maps.DeleteFunc(after, func(name string, _ []byte) bool { return before[name] != nil })
-			return after
 		}
 		t.Fatalf("the test took way %s in none of 40 runs", way)
 		return nil
@@ -122,13 +133,7 @@ func TestAnEditOfWhatOneOfTwoRunsOfOneMillisecondUsedRunsTheTest(t *testing.T) {
 	// milliseconds before the oldest of eleven that took way A. The newest and ten others count.
 	after := func(edited string, apart, oldest uint64) []string {
 		t.Helper()
-		files := filepath.Join(store, "records")
-		if err := os.RemoveAll(files); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Mkdir(files, 0o755); err != nil {
-			t.Fatal(err)
-		}
+		files := empty(t, store)
 		all := records{}
 		for i := range uint64(earlierRuns + 1) {
 			one, _ := a.at(t, oldest+i)
