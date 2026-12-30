@@ -73,7 +73,7 @@ class _Load:
         if looks_at != path:
             below = self._from_root(path)
         self._looks_at = "", None  # the next look can find a link there
-        if below is None or (self._counts and not self._counts(kind, self.under + below)):
+        if below is None or (self._counts and not self._counts(kind, below)):
             return
         if is_python:
             if (libraries := self._asked_by()) is None:
