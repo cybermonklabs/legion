@@ -21,6 +21,7 @@ go_library(
         "listed.go",
         "members.go",
         "privacy.go",
+        "recipient.go",
         "store.go",
         "tokens.go",
     ],
