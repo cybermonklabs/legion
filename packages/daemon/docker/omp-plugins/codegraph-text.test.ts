@@ -1121,7 +1121,7 @@ function sql(project: string, statement: string) {
   const db = new Database(database(project));
   try {
     db.exec("PRAGMA foreign_keys = ON; PRAGMA synchronous = OFF;");
-    db.exec(statement);
+    db.exec(`BEGIN; ${statement} ROLLBACK;`);
   } finally {
     db.close();
   }
