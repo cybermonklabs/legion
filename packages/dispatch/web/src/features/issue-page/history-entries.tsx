@@ -23,7 +23,7 @@ import { activityDescription } from "../activity/activity-model";
 import { type SentencePart, SentenceParts } from "../activity/SentenceParts";
 import { DeliveryRecipient } from "../conversation/DeliveryRecipient";
 import { HISTORY_ENTRY_ATTRIBUTE } from "../margin/details-focus-keeper";
-import { KEEPS_DETAILS_ATTRIBUTE } from "../margin/Margin";
+import { KEEPS_DETAILS_ATTRIBUTE } from "../margin/details-links";
 import { AgentName } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { EditedMark } from "../refs/PostMarks";
