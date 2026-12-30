@@ -119,18 +119,17 @@ func (s *Server) CreateStoredMessage(
 	connectedOnly bool,
 	actor model.Actor,
 ) (model.Message, *WriteAdvice, error) {
-	tx, err := s.Begin(ctx)
+	var status string
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
+		if issueKey != nil {
+			status, err = s.LockIssue(ctx, tx, *issueKey)
+		}
+		return err
+	})
 	if err != nil {
 		return model.Message{}, nil, err
 	}
 	defer tx.Rollback(ctx)
-	var status string
-	if issueKey != nil {
-		status, err = s.LockIssue(ctx, tx, *issueKey)
-		if err != nil {
-			return model.Message{}, nil, err
-		}
-	}
 	parent, err := LoadMessageReplyParent(ctx, tx, issueKey, input.Target, input.InReplyTo)
 	if err != nil {
 		return model.Message{}, nil, err

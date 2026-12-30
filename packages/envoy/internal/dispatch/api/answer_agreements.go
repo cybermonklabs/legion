@@ -68,39 +68,34 @@ func (s *server) writeAnswerAgreement(ctx context.Context, login string, act *mo
 	if core.HidesID(ctx, askID) {
 		return answerAgreement{}, core.Errorf(apicode.NotFound, "no ask %s", askID)
 	}
-	tx, err := s.Begin(ctx)
-	if err != nil {
-		return answerAgreement{}, err
-	}
-	defer tx.Rollback(ctx)
 	var issueKey, artifactID *string
-	if err := tx.QueryRow(ctx, `select issue_key, artifact_id::text from asks where id = $1`, askID).Scan(&issueKey, &artifactID); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return answerAgreement{}, core.Errorf(apicode.NotFound, "no ask %s", askID)
-		}
-		return answerAgreement{}, err
-	}
-	owner := store.OwnerOf(issueKey, artifactID)
-	if owner == nil {
-		return answerAgreement{}, core.OwnerInvalid()
-	}
 	var askState string
 	var markedAt *string
 	var markedAnswer, askAnswer, nodeAnswer []byte
-	err = store.LockOwnerAndRead(ctx, tx, *owner, `
-		select x.answer, x.answer->>'at', a.state, a.answer, `+asks.NodeAnswerColumn("a")+`
-		from asks a
-		left join (
-			`+core.AnswerEventsQuery(`e.id as event_id, e.payload->'answer' as answer`, `events e`, `e.payload->>'id' = $2`)+`
-		) x on x.event_id = $3
-		where a.id = $1
-	`, []any{askID, askID, eventID}, &markedAnswer, &markedAt, &askState, &askAnswer, &nodeAnswer)
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, `select issue_key, artifact_id::text from asks where id = $1`, askID).Scan(&issueKey, &artifactID); err != nil {
+			return err
+		}
+		owner := store.OwnerOf(issueKey, artifactID)
+		if owner == nil {
+			return core.OwnerInvalid()
+		}
+		return store.LockOwnerAndRead(ctx, tx, *owner, `
+			select x.answer, x.answer->>'at', a.state, a.answer, `+asks.NodeAnswerColumn("a")+`
+			from asks a
+			left join (
+				`+core.AnswerEventsQuery(`e.id as event_id, e.payload->'answer' as answer`, `events e`, `e.payload->>'id' = $2`)+`
+			) x on x.event_id = $3
+			where a.id = $1
+		`, []any{askID, askID, eventID}, &markedAnswer, &markedAt, &askState, &askAnswer, &nodeAnswer)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return answerAgreement{}, core.Errorf(apicode.NotFound, "no ask %s", askID)
 	}
 	if err != nil {
 		return answerAgreement{}, err
 	}
+	defer tx.Rollback(ctx)
 	if markedAnswer == nil || markedAt == nil {
 		return answerAgreement{}, core.Errorf(apicode.AnswerNotFound,
 			"event %d records no answer of ask %s: name the event_id GET /api/v1/me/answers carries on the answer's row", eventID, askID)

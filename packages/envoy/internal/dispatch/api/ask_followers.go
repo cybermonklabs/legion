@@ -103,21 +103,19 @@ func (s *server) writeAskFollower(
 	w http.ResponseWriter, r *http.Request, actor model.Actor, askID, sessionID string, follow bool,
 	readBack func(ctx context.Context, q core.Queryer) error,
 ) bool {
-	tx, err := s.Begin(r.Context())
+	var own core.Owner
+	var scope string
+	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
+		if own, scope, err = s.loadAskOwnerAndScope(ctx, tx, askID); err != nil {
+			return err
+		}
+		return s.Deps.Events.LockOwners(ctx, tx, own.Event("", actor, nil))
+	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return false
 	}
 	defer tx.Rollback(r.Context())
-	own, scope, err := s.loadAskOwnerAndScope(r.Context(), tx, askID)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return false
-	}
-	if err := s.Deps.Events.LockOwners(r.Context(), tx, own.Event("", actor, nil)); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return false
-	}
 	mutation := core.GoingMutation(r.Context())
 	if err := mutation.CheckFollower(r.Context(), tx, askID, sessionID); err != nil {
 		s.WriteHandlerError(w, r, err)

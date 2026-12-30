@@ -382,15 +382,15 @@ func (s *server) claimCommentDeliveryAttempt(
 	if err != nil {
 		return claimedCommentDelivery{}, err
 	}
-	tx, err := s.Begin(ctx)
+	var stored model.Comment
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
+		stored, err = s.lockedCommentAllowingClosed(ctx, tx, comment.ID)
+		return err
+	})
 	if err != nil {
 		return claimedCommentDelivery{}, err
 	}
 	defer tx.Rollback(ctx)
-	stored, err := s.lockedCommentAllowingClosed(ctx, tx, comment.ID)
-	if err != nil {
-		return claimedCommentDelivery{}, err
-	}
 	if stored.DeletedAt != nil {
 		return claimedCommentDelivery{}, core.DeletedPostError(refs.ItemComment)
 	}
@@ -898,13 +898,11 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	tx, err := s.Begin(r.Context())
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	defer tx.Rollback(r.Context())
-	comment, err := s.lockedCommentAllowingClosed(r.Context(), tx, r.PathValue("id"))
+	var comment model.Comment
+	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
+		comment, err = s.lockedCommentAllowingClosed(ctx, tx, r.PathValue("id"))
+		return err
+	})
 	if err != nil {
 		if core.Unaddressed(err) {
 			core.WriteError(w, r, apicode.CommentNotFound, "comment not found")
@@ -913,6 +911,7 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	defer tx.Rollback(r.Context())
 	if comment.DeletedAt != nil {
 		s.WriteHandlerError(w, r, core.DeletedPostError(refs.ItemComment))
 		return
