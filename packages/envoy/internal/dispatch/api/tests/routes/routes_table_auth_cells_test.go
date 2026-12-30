@@ -5,21 +5,21 @@ package routes_test
 import (
 	"encoding/json"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
-	"slices"
-	"strings"
-	"testing"
-
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
 )
 
 // Every row's caller rule is checked against what the server does to an anonymous request, a
@@ -119,7 +119,7 @@ import (
 func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 	t.Parallel()
 	broker := ciphertokentest.NewStubBroker(t)
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{BrokerTokens: apitest.StubBrokerTokens(t, broker)})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{BrokerTokens: apitest.StubBrokerTokens(t, broker), Register: callerfixture.RegisterGitHubRoutes})
 	anonymous := authProbe{name: "anonymous caller"}
 	cookie := authProbe{name: "cookie caller", header: "X-Dispatch-User", value: "alice"}
 	bearer := authProbe{name: "shared bearer", header: "Authorization", value: "Bearer agent-token", personless: true}
@@ -212,7 +212,7 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 		target := apitest.RouteProbePath(policyPath.Replace(route.Pattern))
 		expectAnswer(t, route, caller, sendProbe(t, route, caller, target, body), status, code)
 	}
-	for _, route := range api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})) {
+	for _, route := range callerfixture.ComposedTable(false) {
 		t.Run(route.Method+" "+route.Pattern, func(t *testing.T) {
 			rule := route.Caller
 			if rule.Kind == routing.CallerNone {

@@ -8,4 +8,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-func (s *server) routeOwnHandler(route core.ApiRoute) http.HandlerFunc { return route.Handler }
+func (s *server) routeOwnHandler(route core.ApiRoute) http.HandlerFunc {
+	if route.HandlerKey != "" {
+		return s.withRequestValue(route.Handler)
+	}
+	return route.Handler
+}
