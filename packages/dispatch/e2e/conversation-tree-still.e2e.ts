@@ -5,6 +5,7 @@
 import { baseUrl, createIssue, createProject, e2eAgentToken, userHeaders } from "./api";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
+import { arrivalsAboveMoveNothing } from "./tree-arrivals";
 
 const SESSION = { id: sessionIds.planner, kind: "session" as const };
 
@@ -224,4 +225,17 @@ test("the indent stops at 40% of the row, so a deep chain keeps its words, and a
       `${size} px: a shallow row stands where its step puts it`
     ).toBeLessThan(0.5);
   }
+});
+
+// SLOW(>=2s): a tree of 44 posts, the reader deep in it, and three rows a session writes far above,
+// once as the page draws it and once with the browser's own scroll anchoring off.
+test("rows a session writes far above the reader move no row in the window, by a pixel", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 1000, width: 800 });
+  await arrivalsAboveMoveNothing(page, "FARABOVE", false);
+  await arrivalsAboveMoveNothing(page, "FARANCHOR", true);
+  await arrivalsAboveMoveNothing(page, "FARREAD", false, false);
+  await arrivalsAboveMoveNothing(page, "FARSLOW", false, true, true);
+  await arrivalsAboveMoveNothing(page, "FARLATE", false, false, false, true);
 });

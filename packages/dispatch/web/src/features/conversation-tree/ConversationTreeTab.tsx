@@ -331,6 +331,8 @@ export default function ConversationTreeTab({
   }, [answering, focusRow, tree.rows]);
 
   const anchor = useRef<{ id: string; top: number } | undefined>(undefined);
+  /** The keeper's own last scroll: the box it scrolled and where that box then stood. */
+  const ownScroll = useRef<{ box: HTMLElement; top: number } | undefined>(undefined);
   const room = useRef<HTMLDivElement>(null);
   const anchorState = useRef({ itemOf, lineOf, list, selected, visible });
   anchorState.current = { itemOf, lineOf, list, selected, visible };
@@ -358,6 +360,7 @@ export default function ConversationTreeTab({
       const short = box.scrollTop + moved - (box.scrollHeight - box.clientHeight);
       if (moved > 0 && short > 0) grow(short);
       box.scrollTop += moved;
+      ownScroll.current = { box, top: box.scrollTop };
     },
     record: () => {
       const {
@@ -410,11 +413,23 @@ export default function ConversationTreeTab({
       hold();
       record();
     });
+    /** The event of the keeper's own scroll can come after a later draw in the same frame grew a
+        row above the reader. Taking the place again then would take that growth as the reader's
+        own, and the resize would see nothing to give back; so the keeper's own scroll keeps the
+        place it took when it scrolled, and the resize gives the growth back. Any other scroll, the
+        reader's or another part of the page keeping its own place, takes the place again. */
+    const scrolled = (event: Event) => {
+      const own = ownScroll.current;
+      ownScroll.current = undefined;
+      const target = event.target === document ? document.scrollingElement : event.target;
+      if (own !== undefined && target === own.box && own.box.scrollTop === own.top) return;
+      record();
+    };
     watch.observe(list);
-    window.addEventListener("scroll", record, { capture: true, passive: true });
+    window.addEventListener("scroll", scrolled, { capture: true, passive: true });
     return () => {
       watch.disconnect();
-      window.removeEventListener("scroll", record, { capture: true });
+      window.removeEventListener("scroll", scrolled, { capture: true });
     };
   }, [list]);
 

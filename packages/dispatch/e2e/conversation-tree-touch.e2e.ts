@@ -8,6 +8,7 @@ import { setLiveSessions } from "./agents";
 import { baseUrl, createIssue, createProject, e2eAgentToken, userHeaders } from "./api";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
+import { arrivalsAboveMoveNothing } from "./tree-arrivals";
 
 const PROJECT = "TOUCH";
 
@@ -711,4 +712,15 @@ test("tree-touch-arrive: a row a session writes, and a post the person saves, is
     [...new Set(savedHeights)],
     "the saved row keeps one height from its first frame"
   ).toHaveLength(1);
+});
+
+// SLOW(>=2s): a tree of 44 posts on a touch screen, the reader deep in it, and three rows a session
+// writes far above.
+test("tree-touch-arrive-above: rows a session writes far above the reader move no row in the window, by a pixel", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 1000, width: 800 });
+  await arrivalsAboveMoveNothing(page, "TOUCHABOVE", false);
+  await arrivalsAboveMoveNothing(page, "TOUCHSLOW", false, true, true);
+  await arrivalsAboveMoveNothing(page, "TOUCHLATE", false, false, false, true);
 });
