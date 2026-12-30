@@ -282,3 +282,96 @@ test("the rail lists the pinned agents oldest pin first", async ({ browser }) =>
     await context.close();
   }
 });
+
+const OLD_PINS = "dispatch.agents.pinned:alice";
+const UNSEEN = "01a0e200-4848-7473-acc5-0000000000ff";
+
+async function keepOldPins(page: Page, ids: readonly string[]): Promise<void> {
+  await page.route("**/old-pins-seed", (route) =>
+    route.fulfill({ body: "<p>seed</p>", contentType: "text/html" })
+  );
+  await page.goto("/old-pins-seed");
+  await page.evaluate(([key, kept]) => window.localStorage.setItem(key, kept), [
+    OLD_PINS,
+    JSON.stringify(ids),
+  ] as const);
+}
+
+async function holdPins(page: Page): Promise<{ release: () => void; sent: string[] }> {
+  const sent: string[] = [];
+  const held = Promise.withResolvers<void>();
+  await page.route("**/me/agents/*/state", async (route) => {
+    if (route.request().method() === "PUT") {
+      sent.push(new URL(route.request().url()).pathname.split("/").at(-2) ?? "");
+      await held.promise;
+    }
+    await route.continue().catch(() => undefined);
+  });
+  return { release: held.resolve, sent };
+}
+
+test("scratch: a slower tab sends no old pin that another tab moved", async ({ browser }) => {
+  await setLiveSessions(railSessions());
+  const context = await asUser(browser, "alice");
+  try {
+    const slow = await context.newPage();
+    await keepOldPins(slow, [ALPHA, BETA, GAMMA]);
+    const held = await holdPins(slow);
+    await slow.goto("/");
+    await expect.poll(() => held.sent).toEqual([ALPHA]);
+
+    const fast = await context.newPage();
+    await fast.goto("/");
+    await expect
+      .poll(() => fast.evaluate((key) => window.localStorage.getItem(key), OLD_PINS))
+      .toBeNull();
+    await openRail(fast);
+    await expect(railAgentRows(fast)).toHaveCount(3);
+    await fast.getByRole("button", { exact: true, name: "Unpin Beta from the sidebar" }).click();
+    await expect.poll(async () => (await getAgentStates())[BETA]?.pinned_at).toBeUndefined();
+
+    held.release();
+    await slow.waitForTimeout(3_000);
+    const states = await getAgentStates();
+    console.log("scratch two tabs", JSON.stringify({ sent: held.sent, states }));
+    expect.soft(held.sent).toEqual([ALPHA]);
+    expect.soft(states[BETA]?.pinned_at).toBeUndefined();
+    expect(states[ALPHA]?.pinned_at).toBeDefined();
+    expect(states[GAMMA]?.pinned_at).toBeDefined();
+    expect(await slow.evaluate((key) => window.localStorage.getItem(key), OLD_PINS)).toBeNull();
+  } finally {
+    await context.close();
+  }
+});
+
+test("scratch: a reload in the middle of a pin that cannot be marked says nothing", async ({
+  browser,
+}) => {
+  await setLiveSessions(railSessions());
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await keepOldPins(page, [UNSEEN, ALPHA]);
+    const held = await holdPins(page);
+    await page.goto("/");
+    await expect.poll(() => held.sent).toEqual([UNSEEN]);
+    await page.unroute("**/me/agents/*/state");
+    const answers: string[] = [];
+    page.on("response", (response) => {
+      if (response.request().method() === "PUT" && response.url().includes("/me/agents/"))
+        answers.push(`${response.status()} ${new URL(response.url()).pathname}`);
+    });
+    await page.reload();
+    held.release();
+    await expect
+      .poll(() => page.evaluate((key) => window.localStorage.getItem(key), OLD_PINS))
+      .toBeNull();
+    await page.waitForTimeout(3_000);
+    const text = await page.evaluate(() => document.body.innerText);
+    console.log("scratch reload", JSON.stringify({ answers, notSaved: text.includes("Not saved") }));
+    expect((await getAgentStates())[ALPHA]?.pinned_at).toBeDefined();
+    expect(text).not.toContain("Not saved");
+  } finally {
+    await context.close();
+  }
+});
