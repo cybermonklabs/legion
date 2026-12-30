@@ -13,8 +13,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -26,14 +25,14 @@ type heldState struct {
 	h     *harness
 	hold  *testnats.ReplyHold
 	conn  *natsgo.Conn
-	state bus.KeyValue
+	state envoybustest.KeyValue
 }
 
 func newHeldState(t *testing.T, h *harness) *heldState {
 	t.Helper()
 	hold := testnats.StartReplyHold(t, testnats.URL(t))
 	t.Cleanup(hold.Restore)
-	conn := bustest.HeldClient(t, hold.URL(), bus.WithReconnectWait(10*time.Millisecond)).Connection()
+	conn := envoybustest.HeldClient(t, hold.URL(), envoybustest.WithReconnectWait(10*time.Millisecond)).Connection()
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("JetStream: %v", err)
@@ -47,7 +46,7 @@ func newHeldState(t *testing.T, h *harness) *heldState {
 
 func (s *heldState) sweep() (redeliver.Report, error) {
 	sweeper := s.h.sweeper()
-	sweeper.Open = func(context.Context) (bus.KeyValue, error) { return s.state, nil }
+	sweeper.Open = func(context.Context) (envoybustest.KeyValue, error) { return s.state, nil }
 	return sweeper.Sweep(s.h.t.Context(), redeliver.Options{})
 }
 
@@ -82,10 +81,10 @@ func (s *heldState) losing(t *testing.T, prefix string) (redeliver.Report, error
 	return got.report, got.err
 }
 
-func stateWrite(key string) string { return "$KV." + bus.WebhookRedeliveryBucket + "." + key }
+func stateWrite(key string) string { return "$KV." + envoybustest.WebhookRedeliveryBucket + "." + key }
 
 func stateRead(key string) string {
-	return "$JS.API.DIRECT.GET.KV_" + bus.WebhookRedeliveryBucket + ".$KV." + bus.WebhookRedeliveryBucket + "." + key
+	return "$JS.API.DIRECT.GET.KV_" + envoybustest.WebhookRedeliveryBucket + ".$KV." + envoybustest.WebhookRedeliveryBucket + "." + key
 }
 
 func TestEverySweepBucketCallLostWithItsConnectionIsCarriedOnByTheNextSweep(t *testing.T) {
@@ -114,19 +113,19 @@ func TestEverySweepBucketCallLostWithItsConnectionIsCarriedOnByTheNextSweep(t *t
 				report.Listed, failed.GUID, got, s.h.requests(), redeliver.Redelivered, failed.ID)
 		}
 	}
-	lost := bus.ErrRequestLostWithConnection.Error()
+	lost := envoybustest.ErrRequestLostWithConnection.Error()
 	for _, row := range []struct {
 		name string
 		run  func(t *testing.T, s *heldState)
 	}{
 		{"the cursor read", func(t *testing.T, s *heldState) {
-			if _, err := s.losing(t, stateRead("cursor")); !errors.Is(err, bus.ErrRequestLostWithConnection) {
+			if _, err := s.losing(t, stateRead("cursor")); !errors.Is(err, envoybustest.ErrRequestLostWithConnection) {
 				t.Fatalf("the sweep whose cursor read the drop lost answered %v, want bus.ErrRequestLostWithConnection", err)
 			}
 			completes(t, s)
 		}},
 		{"the index marker read", func(t *testing.T, s *heldState) {
-			if _, err := s.losing(t, stateRead("index")); !errors.Is(err, bus.ErrRequestLostWithConnection) {
+			if _, err := s.losing(t, stateRead("index")); !errors.Is(err, envoybustest.ErrRequestLostWithConnection) {
 				t.Fatalf("the sweep whose index marker read the drop lost answered %v, want bus.ErrRequestLostWithConnection", err)
 			}
 			completes(t, s)
@@ -136,8 +135,8 @@ func TestEverySweepBucketCallLostWithItsConnectionIsCarriedOnByTheNextSweep(t *t
 				t.Fatalf("write the cursor that keeps the delivery out of the listing: %v", err)
 			}
 			failed := unlisted(t, s, "guid-unindexed")
-			_, err := s.losing(t, "$JS.API.STREAM.INFO.KV_"+bus.WebhookRedeliveryBucket)
-			if !errors.Is(err, bus.ErrRequestLostWithConnection) || !strings.Contains(err.Error(), "list the redelivery records: webhook redelivery records: read the bucket's stream state") {
+			_, err := s.losing(t, "$JS.API.STREAM.INFO.KV_"+envoybustest.WebhookRedeliveryBucket)
+			if !errors.Is(err, envoybustest.ErrRequestLostWithConnection) || !strings.Contains(err.Error(), "list the redelivery records: webhook redelivery records: read the bucket's stream state") {
 				t.Fatalf("the sweep whose back-fill scan's read of the stream the drop lost answered %v, want bus.ErrRequestLostWithConnection naming that read", err)
 			}
 			redelivers(t, s, failed)
@@ -148,8 +147,8 @@ func TestEverySweepBucketCallLostWithItsConnectionIsCarriedOnByTheNextSweep(t *t
 			if _, err := s.h.state.Put(redeliver.PendingKey(s.h.clock.Now().Add(-time.Minute), "guid-due"), nil); err != nil {
 				t.Fatalf("write the index entry of guid-due: %v", err)
 			}
-			_, err := s.losing(t, "$JS.API.STREAM.INFO.KV_"+bus.WebhookRedeliveryBucket)
-			if !errors.Is(err, bus.ErrRequestLostWithConnection) || !strings.Contains(err.Error(), "list the due redelivery index entries: webhook redelivery index: read the bucket's stream state") {
+			_, err := s.losing(t, "$JS.API.STREAM.INFO.KV_"+envoybustest.WebhookRedeliveryBucket)
+			if !errors.Is(err, envoybustest.ErrRequestLostWithConnection) || !strings.Contains(err.Error(), "list the due redelivery index entries: webhook redelivery index: read the bucket's stream state") {
 				t.Fatalf("the sweep whose index scan's read of the stream the drop lost answered %v, want bus.ErrRequestLostWithConnection naming that read", err)
 			}
 			redelivers(t, s, failed)
