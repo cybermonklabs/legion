@@ -103,12 +103,15 @@ const V2_ONLY_TREE_PAIRS: readonly string[] = [
   "CommentWriteResponseWithWriteAdvice.body",
   "GoingRequest.words",
   "IssueMessageResponseWithWriteAdvice.body",
+  "IssueTreeAnswer.text",
   "IssueTreeNode.text",
   "MeInboxAsk.question",
   "MessageReadV2.body",
   "MessageThreadV2.body",
   "PostCorrectionV2.body",
   "ReferenceRowV2.name",
+  "WorkflowAskRead.question",
+  "WorkflowIssueAskRead.question",
 ];
 
 export const TREE_PAIRS = {
