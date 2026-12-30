@@ -4,7 +4,7 @@ import { type ReactNode, useContext } from "react";
 import { Link } from "react-router-dom";
 
 import type { Ask, AskUrgency, InboxThreadType, MyReplyRow } from "../../api/types";
-import { ClockIcon, dsGhostControl, dsHeight } from "../../components/design-controls";
+import { dsHeight } from "../../components/design-controls";
 import { Timestamp } from "../../components/list/age";
 import { PriorityControl } from "../../components/list/priority";
 import { StatusGlyph } from "../../components/list/status";
@@ -107,14 +107,11 @@ export interface HeadActions {
   readonly assign?: AssignFacts;
   readonly dismiss?: MyReplyRow;
   readonly more: HeadMore;
-  readonly snooze?:
-    | { readonly kind: "held" }
-    | {
-        readonly askId: string;
-        readonly kind: "ready";
-        readonly label: string;
-        readonly until: string | null;
-      };
+  readonly snooze?: {
+    readonly askId: string;
+    readonly label: string;
+    readonly until: string | null;
+  };
 }
 
 export interface HeadPlaces {
@@ -379,7 +376,7 @@ const SNOOZED_ROOM =
   "md:@min-[27rem]/askhead:@container/snooze md:@min-[27rem]/askhead:min-w-23 md:@min-[27rem]/askhead:flex-1 md:@min-[27rem]/askhead:justify-end";
 
 function isSnoozed(snooze: HeadActions["snooze"]): boolean {
-  return snooze?.kind === "ready" && snooze.until !== null;
+  return snooze !== undefined && snooze.until !== null;
 }
 
 function Snooze({
@@ -392,23 +389,15 @@ function Snooze({
   const snoozed = isSnoozed(snooze);
   return (
     <span className={`relative inline-flex shrink-0 items-center ${snoozed ? SNOOZED_ROOM : ""}`}>
-      <SnoozeRoom until={snooze.kind === "ready" ? snooze.until : null} />
-      {snooze.kind === "ready" ? (
-        <RefusalHost.Provider value={refusalHost}>
-          <SnoozeControl
-            askId={snooze.askId}
-            label={snooze.label}
-            look="design"
-            snoozedUntil={snooze.until}
-          />
-        </RefusalHost.Provider>
-      ) : (
-        // biome-ignore lint/plugin/native-control: the held stand-in for SnoozeControl's own ghost control until the snooze state reads, icon below 768 px and word above it; the design Button takes only a string child and no className
-        <button aria-disabled="true" className={dsGhostControl} type="button">
-          <ClockIcon className="hidden max-md:block @max-[26rem]/askhead:block" />
-          <span className="max-md:sr-only @max-[26rem]/askhead:sr-only">Snooze</span>
-        </button>
-      )}
+      <SnoozeRoom until={snooze.until} />
+      <RefusalHost.Provider value={refusalHost}>
+        <SnoozeControl
+          askId={snooze.askId}
+          label={snooze.label}
+          look="design"
+          snoozedUntil={snooze.until}
+        />
+      </RefusalHost.Provider>
     </span>
   );
 }

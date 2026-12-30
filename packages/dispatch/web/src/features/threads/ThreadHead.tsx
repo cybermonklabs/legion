@@ -103,7 +103,7 @@ export function ThreadHead({
               openPage,
               reference,
             },
-            snooze: snoozeState.state === "ready" ? acts?.snooze : undefined,
+            snooze: acts?.snooze,
           },
           flow: ofAsk ? "wrap" : "line",
           issue: showOwner

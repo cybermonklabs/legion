@@ -892,9 +892,34 @@ test("the card's closed Reaches keeps no count of an earlier read of the subscri
       "the closed control, named with no number"
     ).toBe(control);
     expect(control.textContent, "the closed control's text").toBe("Recipients");
+    expect(
+      [...control.querySelectorAll("[data-strip-size]")].map((copy) =>
+        copy.getAttribute("data-strip-size")
+      ),
+      "the hidden copies that size the closed control"
+    ).toEqual(["Recipients", "Recipients"]);
     const alert = within(section).getByRole("alert");
     expect(alert).toHaveTextContent("Subscribers unavailable — Envoy listener unreachable.");
     expect(within(alert).getByRole("button", { name: "Retry" })).toBeTruthy();
+
+    page.reopen();
+    await waitFor(() =>
+      expect(page.queryClient.isFetching({ queryKey: ["subscribers"] })).toBe(0)
+    );
+    const reopened = screen.getByRole("region", { name: "Recipients" });
+    expect(
+      within(reopened).getByRole("button", { expanded: false, name: "Recipients" }).textContent,
+      "the item closed and opened again within 30 s: no number"
+    ).toBe("Recipients");
+
+    page.getIssueSubscribers.mockResolvedValue([subscriber("b0b0b0b0b0b0b0b0", "Platform PO")]);
+    await act(async () => {
+      await page.queryClient.refetchQueries({ queryKey: ["subscribers", "CORE-1"] });
+    });
+    expect(
+      within(reopened).getByRole("button", { expanded: false, name: "Reaches 3" }).textContent,
+      "the next read that succeeds brings the number back"
+    ).toBe("Reaches 3");
   } finally {
     page.unmount();
   }

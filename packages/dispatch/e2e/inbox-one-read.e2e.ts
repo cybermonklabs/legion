@@ -562,7 +562,9 @@ test("on a folding phone the Inbox opens with the one read unfolded and folded, 
       expect(failed, `${after}: the failed reads`).toEqual([]);
       expect(loads, `${after}: the page's loads since the item opened`).toBe(0);
       expect(
-        traffic.gets.filter((path) => ONE_READ.test(path)),
+        traffic.gets.filter(
+          (path) => ONE_READ.test(path) || REPLACED.some((replaced) => replaced.test(path))
+        ),
         `${after}: the reads of the Inbox since the item opened`
       ).toEqual([]);
       await page.getByRole("button", { name: "Back to the Inbox list" }).click();
