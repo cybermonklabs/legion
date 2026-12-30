@@ -1967,7 +1967,7 @@ func spawn(m *Machine, ctx context.Context, ev Event) error {
 			return err
 		}
 	}
-	requested := exemptWake(ev) || !m.claim.ProjectReleased()
+	requested := true
 	admitted := m.takingReadmission(spawn.Readmission)
 	return m.revive(ctx, "spawn", exemptWake(ev), requested, spawn.Place, start, reviveSession{liftsStop: spawn.Exempt}, func() {
 		if admitted != nil {
