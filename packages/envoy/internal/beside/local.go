@@ -268,7 +268,7 @@ func (l *link) unsubscribe(ctx context.Context, topics []string) (any, error) {
 }
 
 func (l *link) takeRole(ctx context.Context, asking string) (any, error) {
-	// The listener lists a role by this key: "INFRA.infra-lead" is "infra-lead".
+	// The listener lists a role by this key: "_.infra-lead" is "infra-lead".
 	name, err := contracts.RoleClaimOf(asking)
 	if err != nil || !native.ValidRole(name.Role) {
 		return nil, &fault{http.StatusBadRequest, "invalid", fmt.Sprintf("%q is not a role", asking)}

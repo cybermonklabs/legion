@@ -130,7 +130,7 @@ func TestARoleReplacesTheEarlierOne(t *testing.T) {
 	require.Equal(t, "first", said["released"])
 	require.Equal(t, []string{"second"}, p.registered(t).Roles)
 	// The listener lists this one without its project.
-	require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/role", map[string]any{"role": "INFRA.infra-lead"}, &said))
+	require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/role", map[string]any{"role": "_.infra-lead"}, &said))
 	require.Equal(t, "infra-lead", said["role"])
 	require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/role", map[string]any{"role": "second"}, &said))
 	require.Equal(t, "infra-lead", said["released"])
@@ -384,7 +384,7 @@ func TestTheRoleThatLegionGaveStays(t *testing.T) {
 	p := startPod(t, http.NotFoundHandler())
 	status, answer := p.call(t, http.MethodPost, "/v1/roles/set", listenerwire.RoleSetRequest{SessionID: hubSession, Role: "infra-lead"})
 	require.Equal(t, http.StatusOK, status, "%s", answer)
-	for _, same := range []string{"infra-lead", "INFRA.infra-lead"} {
+	for _, same := range []string{"infra-lead", "_.infra-lead"} {
 		var said map[string]any
 		require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/role", map[string]any{"role": same}, &said))
 		require.Equal(t, "infra-lead", said["role"])
