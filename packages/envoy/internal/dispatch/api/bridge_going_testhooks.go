@@ -71,6 +71,8 @@ func NewGoingRunRefusedForTest(f GoingRunRefusedFieldsForTest) *goingRunRefused 
 	return &goingRunRefused{key: f.Key, login: f.Login}
 }
 
+func PlannedStepBodyOfForTest(v plannedStep) []byte { return v.body }
+
 var ReadGoingTerminalEventForTest = readGoingTerminalEvent
 
 func ServerAgentReadsForTest(v *server) *http.Handler { return &v.AgentReads }
@@ -81,15 +83,11 @@ var ServerCreateGoingRequestV2ForTest = (*server).createGoingRequestV2
 
 var ServerGoingCandidateReadForTest = (*server).goingCandidateRead
 
-func ServerGoingForTest(v *server) core.GoingCatalogue { return v.Going }
-
 var ServerGoingGrantCallerOnForTest = (*server).GoingGrantCallerOn
 
 var ServerGoingPeopleCandidatesForTest = (*server).goingPeopleCandidates
 
 var ServerGoingReadCandidatesForTest = (*server).goingReadCandidates
-
-func ServerGoingV2ForTest(v *server) core.GoingCatalogue { return v.GoingV2 }
 
 func ServerGoingWritesForTest(v *server) **http.ServeMux { return &v.GoingWrites }
 
@@ -100,3 +98,5 @@ var ServerReadGoingRequestForTest = (*server).readGoingRequest
 var ServerReadGoingStreamAtForTest = (*server).readGoingStreamAt
 
 var ServerRecordGoingSourcesForTest = (*server).recordGoingSources
+
+var V2DecoderArmOfForTest = (*v2Decoder).armOf

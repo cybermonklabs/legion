@@ -4,9 +4,10 @@
  *  `author` and `person`), the viewer's unread replies, its single reads of a comment and a
  *  message, and the comment a reply writes. */
 
-import type { Locator, Page, TestInfo } from "@playwright/test";
+import type { Locator, Page, Route, TestInfo } from "@playwright/test";
 import { CONTROL } from "../web/src/components/control-names";
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
+import { DWELL_MS } from "../web/src/features/shell/useDwell";
 import { setLiveSessions } from "./agents";
 import {
   createAsk,
@@ -16,6 +17,9 @@ import {
   createMessage,
   createProject,
   getComment,
+  getIssueEvents,
+  getMyState,
+  putIssueState,
   resolveAsk,
   resolveComment,
 } from "./api";
@@ -374,6 +378,68 @@ function unknownId(id: string): string {
 function note(page: Page): Locator {
   return page.locator("[data-issue-threads-pane-note]");
 }
+
+// SLOW(>=2s): another page of the same reader moves the issue page to the outline and back.
+test("another tab's switch of the issue page to the outline and back remounts the Threads tab at its open thread and leaves the focus out of its Reply", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
+  const mine = await createComment(issue.key, { body: "Should the mirror keep its own clock?" });
+  await createComment(
+    issue.key,
+    { body: "Its own clock, one per mirror.", reply_to: mine.id },
+    asSession()
+  );
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await page.goto(threadsAt(issue.key, mine.id));
+    const reply = pane(page).getByRole("textbox", { name: "Reply" });
+    await expect(reply).toBeVisible();
+    await expect(reply).not.toBeFocused();
+    await page.locator("#issue-threads-panel").evaluate((element) => {
+      element.setAttribute("data-before-the-swap", "");
+    });
+    await page.evaluate(() => {
+      document.addEventListener("focusin", (event) => {
+        if (!(event.target instanceof Element)) return;
+        if (event.target.closest("textarea, [contenteditable]") === null) return;
+        const html = document.documentElement;
+        html.dataset.focusedText = `${html.dataset.focusedText ?? ""}${event.target.getAttribute("aria-label") ?? event.target.tagName};`;
+      });
+    });
+
+    const other = await alice.newPage();
+    await other.goto(`/issues/${issue.key}/spec`);
+    for (const choice of ["outline", "tabs"]) {
+      await other.evaluate((value) => {
+        window.localStorage.setItem("dispatch.issue.page:alice", value);
+      }, choice);
+      if (choice === "outline") {
+        await expect(page.locator("#issue-threads-panel")).toHaveCount(0);
+      }
+    }
+    await expect(reply).toBeVisible();
+    await expect(
+      page.locator("#issue-threads-panel[data-before-the-swap]"),
+      "the Threads tab was not mounted again"
+    ).toHaveCount(0);
+    await nextFrames(page);
+    await expect(reply).not.toBeFocused();
+    expect(
+      await page.evaluate(() => document.activeElement?.closest("textarea, [contenteditable]")),
+      "the focus is in a text box"
+    ).toBeNull();
+    expect(
+      await page.evaluate(() => document.documentElement.dataset.focusedText ?? ""),
+      "the focus went into a text box after the swap"
+    ).toBe("");
+  } finally {
+    await alice.close();
+  }
+});
 
 // SLOW(>=2s): it seeds two issues and opens six addresses, each a page load.
 test("a thread's address opens only a thread of its issue: a reply's address opens its thread in its place, another issue's thread says where it is, an unknown one says it is not here, and a failed read says so", async ({
@@ -933,6 +999,10 @@ test("the Threads tab narrows the issue's threads with the Inbox's controls, dra
 
     const sections = head.getByRole("group", { name: "Threads section" });
     await expect(sections.getByRole("button", { name: "Waiting on me 2" })).toBeVisible();
+    await expect(
+      page.getByRole("tab", { name: "Threads 2" }),
+      "the Threads tab counts what Waiting on me counts"
+    ).toBeVisible();
     await sections.getByRole("button", { exact: true, name: "Mine" }).click();
     await expectRows(page, seeded, [seeded.mine, seeded.note], "Mine");
     await sections.getByRole("button", { name: /^Waiting on me/ }).click();
@@ -1167,6 +1237,37 @@ async function expectRecord(page: Page, key: string, record: string | undefined)
   expect(viewParam(page, "section")).toBe("agents");
 }
 
+// SLOW(>=2s): it waits for a reply written after the load to reach the tab, then opens its thread.
+test("the Threads tab counts a reply that waits on the reader as it arrives, and drops the count once the reader has read it", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
+  const mine = await createComment(issue.key, { body: "Should the mirror keep its own clock?" });
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await page.goto(threadsAt(issue.key));
+    await expect(list(page).locator("[data-inbox-row]")).toHaveCount(1);
+    const tab = page.getByRole("tab", { name: /^Threads/u });
+    await expect(tab).toHaveAccessibleName("Threads");
+
+    await createComment(
+      issue.key,
+      { body: "Its own clock, one per mirror.", reply_to: mine.id },
+      asSession()
+    );
+    await expect(tab).toHaveAccessibleName("Threads 1");
+
+    await page.goto(threadsAt(issue.key, mine.id));
+    await expect(page.getByText("Its own clock, one per mirror.")).toBeVisible();
+    await expect(tab).toHaveAccessibleName("Threads");
+  } finally {
+    await alice.close();
+  }
+});
+
 // SLOW(>=2s): it seeds two handoffs and an agent thread, and opens a handoff at three widths.
 test("Agents lists the issue's handoffs among its agent threads by time, opens one with its fields at its own address and steps through them, and counts a handoff as Closed", async ({
   browser,
@@ -1339,6 +1440,120 @@ test("a failed read of one kind of thread leaves the other threads in the list, 
       .click();
     await expect(row(page, comment.id)).toBeVisible();
     await expect(page.getByText("Couldn't load some of this issue's threads.")).toHaveCount(0);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): it seeds thirty threads and reads the tab at three widths.
+test("away from the top of the list, Jump to latest counts the threads since the issue was read and takes the reader back to the newest, and the newest row on screen marks the issue read", async ({
+  browser,
+}, testInfo) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
+  for (let index = 1; index <= 30; index += 1) {
+    await createComment(issue.key, { body: `Mirror ${index} caught up after the restart.` });
+    if (index === 25) {
+      const [read] = await getIssueEvents(issue.key, { limit: 1, order: "desc" });
+      await putIssueState(issue.key, { last_read_seq: read?.seq ?? 0 });
+    }
+  }
+  const [head] = await getIssueEvents(issue.key, { limit: 1, order: "desc" });
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const scroller = page.locator("[data-issue-threads-scroller]");
+    const jumpTo = page.getByRole("button", { name: /^Jump to latest/u });
+    for (const [width, height] of [
+      [1440, 900],
+      [800, 900],
+      [390, 844],
+    ] as const) {
+      await page.setViewportSize({ height, width });
+      const held: Route[] = [];
+      const readMark = `**/api/v1/me/issues/${issue.key}/state`;
+      if (width === 1440) await page.route(readMark, (route) => void held.push(route));
+      await page.goto(threadsAt(issue.key));
+      await expect(list(page).locator("[data-inbox-row]")).toHaveCount(30);
+      await expect(jumpTo).toHaveCount(0);
+      await scroller.evaluate((element) => {
+        element.scrollTop = element.scrollHeight;
+      });
+      await expect(jumpTo).toHaveText(width === 1440 ? "Jump to latest · 5 new" : "Jump to latest");
+      await expect(jumpTo).toBeInViewport({ ratio: 1 });
+      await picture(page, testInfo, `threads-jump-${width}.png`);
+      if (width === 1440) {
+        await page.unroute(readMark);
+        await Promise.all(held.map((route) => route.continue()));
+      }
+      await jumpTo.click();
+      await expect.poll(() => scroller.evaluate((element) => element.scrollTop)).toBe(0);
+      await expect(list(page).locator("[data-inbox-row]").first()).toBeFocused();
+      await expect(jumpTo).toHaveCount(0);
+      if (width === 1440) {
+        await expect
+          .poll(async () => (await getMyState("alice"))[issue.key]?.last_read_seq ?? 0, {
+            message: "the issue is read through its newest event",
+          })
+          .toBe(head?.seq ?? -1);
+      }
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
+test("sorted by Type, the newest thread's row a pixel inside the list's lower edge marks nothing read, and marks the issue read once it is in view", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
+  for (let index = 1; index <= 30; index += 1) {
+    await createAsk(
+      issue.key,
+      { question: `Replay mirror ${index} from its last checkpoint?`, urgency: "low" },
+      asSession()
+    );
+  }
+  const newest = await createComment(issue.key, { body: "Every mirror caught up." });
+  const [head] = await getIssueEvents(issue.key, { limit: 1, order: "desc" });
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    const marks: string[] = [];
+    page.on("request", (request) => {
+      if (request.method() === "PUT" && request.url().endsWith(`/me/issues/${issue.key}/state`)) {
+        marks.push(request.postData() ?? "");
+      }
+    });
+    await page.goto(`${threadsAt(issue.key)}&sort=type`);
+    const rows = list(page).locator("[data-inbox-row]");
+    await expect(rows).toHaveCount(31);
+    const row = list(page).locator(`[data-inbox-row="${replyRowId(newest.id)}"]`);
+    await expect(rows.last()).toHaveAttribute("data-inbox-row", replyRowId(newest.id));
+    const scroller = page.locator("[data-issue-threads-scroller]");
+    const inside = await row.evaluate((element) => {
+      const box = element.closest<HTMLElement>("[data-issue-threads-scroller]");
+      if (box === null) return Number.NaN;
+      box.scrollTop +=
+        element.getBoundingClientRect().top - (box.getBoundingClientRect().bottom - 1);
+      return box.getBoundingClientRect().bottom - element.getBoundingClientRect().top;
+    });
+    expect(inside).toBe(1);
+    await page.waitForTimeout(DWELL_MS * 3);
+    expect(marks).toEqual([]);
+
+    await scroller.evaluate((element) => {
+      element.scrollTop = element.scrollHeight;
+    });
+    await expect(row).toBeInViewport({ ratio: 1 });
+    await expect
+      .poll(async () => (await getMyState("alice"))[issue.key]?.last_read_seq ?? 0, {
+        message: "the issue is read through its newest event",
+      })
+      .toBe(head?.seq ?? -1);
+    expect(marks).toHaveLength(1);
   } finally {
     await alice.close();
   }

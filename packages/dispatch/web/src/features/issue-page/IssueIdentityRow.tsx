@@ -1,3 +1,4 @@
+import { PaletteScope } from "@legion/design/ui";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
@@ -5,7 +6,7 @@ import { pageHeaderControl } from "../../theme/classes";
 import { linkHoverText, pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { buildIssuePath } from "../refs/page-routes";
-import { PageShellNavigationButton, ShellSearchButton } from "../shell/shell-navigation";
+import { ShellNavigationButton, ShellSearchButton } from "../shell/shell-navigation";
 import { type IssueAction, IssueActionsMenu } from "./IssueActionsMenu";
 import { DETAILS_ATTRIBUTE, useMarginDrawer } from "./margin-slot";
 import { PageButton } from "./PageButton";
@@ -29,7 +30,9 @@ export function IssueIdentityRow({
       // biome-ignore lint/plugin: main's 10 px between the header's controls from md up; below md the row wraps, 6 px between controls and 4 px between lines, so that they fit at 320 px
       className="flex min-h-[22px] min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 md:flex-nowrap md:gap-x-2.5"
     >
-      <PageShellNavigationButton className={pageHeaderControl} />
+      <PaletteScope name="page">
+        <ShellNavigationButton variant="secondary-small" />
+      </PaletteScope>
       <ShellSearchButton className={pageHeaderControl} />
       <div
         // biome-ignore lint/plugin: main's existing spacing, which this header keeps

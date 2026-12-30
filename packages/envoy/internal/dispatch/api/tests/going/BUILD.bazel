@@ -20,6 +20,7 @@ go_test(
         "going_card_window_test.go",
         "going_catalogue_hooks_test.go",
         "going_catalogue_test.go",
+        "going_catalogue_v2_test.go",
         "going_change_planner_test.go",
         "going_claim_hold_test.go",
         "going_command_apply_undo_test.go",
