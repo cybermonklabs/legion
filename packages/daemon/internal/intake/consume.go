@@ -752,9 +752,7 @@ func readOneByOne(ctx context.Context, consumer jetstream.Consumer, names consum
 	unlessStopped := func(message jetstream.Msg) {
 		inHand.Lock()
 		defer inHand.Unlock()
-		if ctx.Err() == nil {
-			take(message)
-		}
+		take(message)
 	}
 	for {
 		silent := make(chan struct{}, 1)
