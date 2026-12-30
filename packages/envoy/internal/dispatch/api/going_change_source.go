@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"golang.org/x/sync/errgroup"
 
@@ -228,19 +230,58 @@ func (w *changeWork) Text(ctx context.Context, key string) (string, error) {
 	return all, nil
 }
 
-func (w *changeWork) block(ctx context.Context, ref string) (*changeplan.Block, error) {
-	if ref == "" {
-		return nil, nil
+func (w *changeWork) selection(ctx context.Context, page *goingrun.Context) ([]changeplan.Block, string, error) {
+	named := page.Blocks
+	if len(named) == 0 && page.Block != "" {
+		named = []string{page.Block}
 	}
-	var answer struct {
-		Node struct{ Text string } `json:"node"`
+	if len(named) == 0 {
+		return nil, "", nil
 	}
-	found, err := w.read(ctx, "/api/v2/references", url.Values{"to": {ref}, "limit": {"1"}}, &answer)
-	if err != nil || !found {
-		return nil, err
+	var blocks []changeplan.Block
+	var held []string
+	left := changeBlockUnits
+	for _, ref := range named {
+		var answer struct {
+			Node struct{ Text string } `json:"node"`
+		}
+		found, err := w.read(ctx, "/api/v2/references", url.Values{"to": {ref}, "limit": {"1"}}, &answer)
+		if err != nil {
+			return nil, "", err
+		}
+		if !found {
+			continue
+		}
+		held = append(held, answer.Node.Text)
+		written, _ := text.HeadUnits16(answer.Node.Text, left)
+		left -= text.Units16(written)
+		blocks = append(blocks, changeplan.Block{Ref: ref, Text: written})
 	}
-	written, _ := text.HeadUnits16(answer.Node.Text, changeBlockUnits)
-	return &changeplan.Block{Ref: ref, Text: written}, w.Note(ctx, "Read the selected text")
+	if len(blocks) == 0 {
+		return nil, "", nil
+	}
+	selected := ""
+	if len(blocks) == len(named) && selectionHeld(page.Selection, held) {
+		selected = page.Selection
+	}
+	return blocks, selected, w.Note(ctx, "Read the selected text")
+}
+
+var markdownLinkTarget = regexp.MustCompile(`\]\([^)]*\)`)
+
+func selectionHeld(selection string, texts []string) bool {
+	want := lettersOf(selection)
+	return want != "" && strings.Contains(lettersOf(markdownLinkTarget.ReplaceAllString(strings.Join(texts, "\n"), "]")), want)
+}
+
+func lettersOf(words string) string {
+	var kept strings.Builder
+	for _, r := range words {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			kept.WriteRune(unicode.ToLower(r))
+		}
+	}
+	return kept.String()
 }
 
 type changeComments struct {

@@ -109,9 +109,13 @@ func TestTheSubIssuesOfTheTickedIssuesAreTheirs(t *testing.T) {
 	}
 }
 
-func TestThisParagraphIsTheBlockOfTheSelectedText(t *testing.T) {
+func TestTheSelectedTextAndItsBlocksReachEveryModel(t *testing.T) {
 	t.Parallel()
-	block := &Block{Ref: "dispatch://DEMO-24/spec#b-c3", Text: "The export runs nightly at 02:00."}
+	blocks := []Block{
+		{Ref: "dispatch://DEMO-24/spec#b-c3", Text: "The export runs nightly at 02:00."},
+		{Ref: "dispatch://DEMO-24/spec#b-c4", Text: "It takes about an hour."},
+	}
+	const selection = "nightly at 02:00. It takes"
 	for name, tc := range map[string]struct {
 		words   string
 		yes     map[string]bool
@@ -128,22 +132,22 @@ func TestThisParagraphIsTheBlockOfTheSelectedText(t *testing.T) {
 		var wrote string
 		source := everyState{scripted: scripted{issues: board(demo("DEMO-24", nil)), yes: tc.yes, choices: tc.choices,
 			titles: tc.written, wrote: &wrote}, states: &states, asked: &asked}
-		got := planned(t, source, Request{Words: tc.words, Issue: "DEMO-24", Project: "DEMO", Block: block})
+		got := planned(t, source, Request{Words: tc.words, Issue: "DEMO-24", Project: "DEMO", Blocks: blocks, Selection: selection})
 		if len(got) != 1 || !strings.HasPrefix(got[0], "{") {
 			t.Fatalf("%s: planned %q, want one change", name, got)
 		}
-		var input struct {
-			Block *Block `json:"this_block"`
+		type selected struct {
+			Text   string  `json:"selected_text"`
+			Blocks []Block `json:"selected_blocks"`
 		}
-		if err := json.Unmarshal([]byte(wrote), &input); err != nil || input.Block == nil || *input.Block != *block {
-			t.Errorf("%s: the writing model read %s, want this_block %+v", name, wrote, *block)
+		var input selected
+		if err := json.Unmarshal([]byte(wrote), &input); err != nil || input.Text != selection || !slices.Equal(input.Blocks, blocks) {
+			t.Errorf("%s: the writing model read %s, want the selected text %q and its blocks %+v", name, wrote, selection, blocks)
 		}
 		for _, state := range states {
-			var shown struct {
-				Block *Block `json:"this_block"`
-			}
-			if err := json.Unmarshal([]byte(state), &shown); err != nil || shown.Block == nil || *shown.Block != *block {
-				t.Errorf("%s: a judgment read %s, want this_block %+v", name, state, *block)
+			var shown selected
+			if err := json.Unmarshal([]byte(state), &shown); err != nil || shown.Text != selection || !slices.Equal(shown.Blocks, blocks) {
+				t.Errorf("%s: a judgment read %s, want the selected text %q and its blocks %+v", name, state, selection, blocks)
 				break
 			}
 		}

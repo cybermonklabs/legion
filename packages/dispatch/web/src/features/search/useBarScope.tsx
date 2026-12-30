@@ -15,13 +15,13 @@ import {
   type BarScopeName,
   type BarTargets,
   barTargets,
-  blockReferenceOf,
   issueOfPage,
   readSelectedIssues,
   scopeAtCursor,
   scopeOfPage,
   scopeOfProject,
   scopeWords,
+  selectionContext,
 } from "./bar-scope";
 
 export interface BarScopeChip {
@@ -44,8 +44,10 @@ export function useBarScope(): BarScope {
   const [pageProject] = useState(() =>
     unknownToShell(address.pathname, newPage) ? undefined : routeProjectOf(address.pathname)
   );
-  const [cursor] = useState(scopeAtCursor);
-  const blockScope = cursor?.name;
+  const page = `${address.pathname}${address.search}`;
+  const [cursor] = useState(() => ({ at: page, scope: scopeAtCursor() }));
+  const selected = cursor.at === page ? cursor.scope : undefined;
+  const blockScope = selected?.name;
   const [projectScope] = useState(() => scopeOfProject(address.pathname, newPage));
   const [scopeLevel, setScopeLevel] = useState<BarScopeLevel>("page");
   const [documentRoute] = useState(() => documentRouteOf(address.pathname, address.search));
@@ -72,7 +74,7 @@ export function useBarScope(): BarScope {
         ? undefined
         : { scope, widen: widens ? () => setScopeLevel("project") : undefined },
     context: {
-      block: blockReferenceOf(address.pathname, address.search, cursor?.id ?? ""),
+      ...selectionContext(selected, address.pathname, address.search),
       issue: targets.issue ?? "",
       issues: pageIssues,
       path: address.pathname,

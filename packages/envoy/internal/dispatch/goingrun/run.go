@@ -75,15 +75,18 @@ func lockPersonRuns(ctx context.Context, tx pgx.Tx, login string) error {
 	return store.ExecLockWait(ctx, tx, personLock, login)
 }
 
-// Context is what was on screen when the person asked: the page, its project, issue and the
-// block of the selected text, the issues ticked in a list, and the agent session shown.
+// Context is what was on screen when the person asked: the page, its project and issue, the
+// blocks the selected text touches in document order with Block the first of them, the selected
+// text, the issues ticked in a list, and the agent session shown.
 type Context struct {
-	Path    string   `json:"path"`
-	Project string   `json:"project"`
-	Issue   string   `json:"issue"`
-	Block   string   `json:"block"`
-	Issues  []string `json:"issues,omitempty"`
-	Session string   `json:"session,omitempty"`
+	Path      string   `json:"path"`
+	Project   string   `json:"project"`
+	Issue     string   `json:"issue"`
+	Block     string   `json:"block"`
+	Blocks    []string `json:"blocks,omitempty"`
+	Selection string   `json:"selection,omitempty"`
+	Issues    []string `json:"issues,omitempty"`
+	Session   string   `json:"session,omitempty"`
 }
 
 // Used is the run's budget consumption and its queue, model, pacer and tool timings.
