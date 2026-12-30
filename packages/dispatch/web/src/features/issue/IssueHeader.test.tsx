@@ -374,13 +374,29 @@ test("a title pasted on two lines at the end of the old one is saved as one line
   try {
     await user.click(await editTitleButton());
     const editor = await screen.findByRole("textbox", { name: "Issue title" });
-    await user.paste(", part one\n  and part two");
+    await user.paste(", part one\nand part two");
     const whole = `${base.title}, part one and part two`;
     expect(editor).toHaveValue(whole);
     await user.keyboard("{Enter}");
     await waitFor(() =>
       expect(patches).toHaveBeenCalledWith("CORE-1", { title: whole }, keyedAttempt)
     );
+  } finally {
+    unmount();
+  }
+});
+
+test("a title pasted on two lines into the middle of the old one leaves the caret after it", async () => {
+  const { unmount, user } = header();
+  try {
+    await user.click(await editTitleButton());
+    const editor = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Issue title" });
+    const [start, rest] = [base.title.slice(0, 3), base.title.slice(3)];
+    editor.setSelectionRange(3, 3);
+    await user.paste("A\n  B");
+    expect(editor).toHaveValue(`${start}A   B${rest}`);
+    await user.keyboard("X");
+    expect(editor).toHaveValue(`${start}A   BX${rest}`);
   } finally {
     unmount();
   }
