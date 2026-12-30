@@ -39,6 +39,12 @@ func TestEnvoyDispatchConfigCheckKnowsEveryDispatchVariableThePodRenders(t *test
 			{"GitHub link", dispatchArgsWith(setGitHubLink), nil},
 			{"Azure key", dispatchArgsWith(setAzureKey), nil},
 			{"Azure federation", dispatchArgsWith(setAzureFederation), nil},
+			{"Azure hedge and keep-warm", dispatchArgsWith(func(a *gcp.DispatchArgs) {
+				setAzureFederation(a)
+				a.AzureEmbedHedgeDeployment = pulumi.String("example-hedge-deployment")
+				a.AzureEmbedKeepWarmInterval = pulumi.StringRef("45s")
+				a.AzureEmbedKeepWarmDeployment = pulumi.String("example-embed-deployment")
+			}), []string{"DISPATCH_AZURE_EMBED_HEDGE_DEPLOYMENT", "DISPATCH_EMBED_KEEP_WARM_INTERVAL", "DISPATCH_EMBED_KEEP_WARM_DEPLOYMENT"}},
 			{"public origin", dispatchPublicOriginArgs, nil},
 			{"IAP", dispatchIAPArgs, nil},
 			{"service identity", dispatchServiceIdentityArgs, nil},
