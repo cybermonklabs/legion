@@ -1436,7 +1436,7 @@ func TestAnAsksPartsAreLeftOutAtEveryCut(t *testing.T) {
 			}
 			body["options"] = labels
 		}
-		return apitest.DecodeBody[model.Ask](t, apitest.AsOfSessionWrite(t, handler, http.MethodPost, issue+"/asks", body)).ID
+		return apitest.DecodeBody[displaymodel.AskMentionResponse](t, apitest.AsOfSessionWrite(t, handler, http.MethodPost, issue+"/asks", body)).ID
 	}
 	withOptions := open("Which day do we ship?", "Monday", "Tuesday")
 	questionOnly := open("Do we ship this week?")

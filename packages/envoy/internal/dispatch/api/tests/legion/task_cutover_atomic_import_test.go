@@ -394,7 +394,7 @@ func TestTaskCutoverImportKeepsAWaitWithoutSelectingAPlan(t *testing.T) {
 		"question": "Which version ships?", "actor": map[string]string{"kind": "session", "id": apitest.TourSession},
 	}), http.StatusCreated)
 	contract.Hold(t, rig.RequireMounted(t, http.MethodPost, "/issues/{key}/asks"), asked)
-	ask := apitest.DecodeBody[displaymodel.AskWriteV2](t, asked)
+	ask := apitest.DecodeBody[displaymodel.AskCreatedV2](t, asked)
 	before := readWorkflow(architect).People
 	if len(before.Asks) != 1 || before.Asks[0].ID != ask.ID || before.Asks[0].State != "open" || len(before.Waits) != 0 {
 		t.Fatalf("need one original unanswered question without its imported wait: %+v", before)

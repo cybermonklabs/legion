@@ -466,7 +466,7 @@ type unreadableStateSetter struct {
 	caller unreadableStateCaller
 }
 
-func unreadableStateSetNoOps(t *testing.T, rig *testserver.BrokerTokenRig, routes map[string]core.ApiRouteForTest, family capabilityMatrixFamily, callers []unreadableStateCaller,
+func unreadableStateSetNoOps(t *testing.T, contract *testserver.TourContract, rig *testserver.BrokerTokenRig, routes map[string]core.ApiRouteForTest, family capabilityMatrixFamily, callers []unreadableStateCaller,
 	naming *testserver.BrokerCaller) []unreadableStateSetter {
 	t.Helper()
 	var held []unreadableStateNoOp
@@ -509,7 +509,8 @@ func unreadableStateSetNoOps(t *testing.T, rig *testserver.BrokerTokenRig, route
 			}
 			set := caller.Send(t, rig, call.row, nil, "")
 			if excuse := unreadableStateNoOpExcuse(caller, call); excuse != (unreadableStateExcuse{}) {
-				if code, _ := apitest.UnreadableRowRefusal(set); set.Code != http.StatusForbidden || code != excuse.code {
+				contract.HoldStatusOrDefault(t, call.route, set)
+				if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, set); set.Code != http.StatusForbidden || refusal.Code != excuse.code {
 					t.Errorf("the no-op of %s by %s: the test holds that it cannot set the state (%s), and setting it answered %d %s, want 403 %s",
 						noOp.route, caller.name, excuse.reason, set.Code, strings.TrimSpace(set.Body.String()), excuse.code)
 				}
@@ -703,7 +704,7 @@ func requireUnreadableStatesAnswerAsMissing(t *testing.T, family string) {
 	naming := testserver.NewBrokerCaller(t)
 	var setters []unreadableStateSetter
 	if len(rows)%len(matrix.unreadableTests) == lane {
-		setters = unreadableStateSetNoOps(t, rig, routes, matrix, slices.Concat(callers, others, unreadableStateGatedCallers(t, rig, issuer)), naming)
+		setters = unreadableStateSetNoOps(t, contract, rig, routes, matrix, slices.Concat(callers, others, unreadableStateGatedCallers(t, rig, issuer)), naming)
 	}
 	hidden := slices.Clone(public)
 	for _, setter := range setters {

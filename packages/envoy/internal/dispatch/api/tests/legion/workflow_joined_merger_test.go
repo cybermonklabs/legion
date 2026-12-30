@@ -122,6 +122,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 		{name: "review_transaction_started_before_write", joinRunner: true, editVerification: "check", concurrentReview: "append after", wantDelivered: true, wantCarries: 5},
 		{name: "review_commit_overlaps_write", joinRunner: true, editVerification: "check", concurrentReview: "append before", wantCarries: 5},
 	}
+	contract := testserver.NewTourContract(t)
 	for _, tc := range cases {
 		if verificationTiming != (tc.editVerification != "") {
 			continue
@@ -268,7 +269,6 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 			}
 			const extraReview = "new-review"
 			var planMarkdown, planID, planArtifact string
-			contract := testserver.NewTourContract(t)
 			currentWorkflow := func() workflowstore.TaskWorkflow {
 				t.Helper()
 				return heldTaskWorkflow(t, contract, f.TaskWorkflowRig)

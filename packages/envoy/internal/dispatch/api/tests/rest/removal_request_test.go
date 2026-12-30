@@ -534,6 +534,13 @@ func removalRow18(t *testing.T, rig *removalRig) {
 		t.Fatalf("the program reported %v, want each request once and the oldest first: %v", reported, made)
 	}
 	issue.RequireEnded(t, "after every report", program.Session, false)
+	left := apitest.WantStatus(t, "read the subscribers after every report",
+		apitest.DispatchRequest(t, rig.handler, http.MethodGet, "/api/v2/issues/"+issue.Key+"/subscribers?limit=200", nil, issue.Login), http.StatusOK)
+	contract.Hold(t, testserver.TableRoute(t, "GET /api/v2/issues/{key}/subscribers"), left)
+	subscribers := apitest.DecodeBody[core.PageForTest[core.SubscriberForTest]](t, left)
+	if subscribers.Total != len(subscribers.Items) || slices.ContainsFunc(subscribers.Items, func(row core.SubscriberForTest) bool { return row.SessionID == program.Session }) {
+		t.Fatalf("after every report the subscribers are %+v, want them all on one page and no %s", subscribers, program.Session)
+	}
 }
 
 func removalRow19(t *testing.T, rig *removalRig) {

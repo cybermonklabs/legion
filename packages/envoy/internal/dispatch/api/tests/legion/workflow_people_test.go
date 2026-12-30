@@ -43,7 +43,7 @@ func TestWorkflowPeopleKeepsAnsweredWaitWhileAnotherAskOpens(t *testing.T) {
 			"question": question, "actor": map[string]string{"kind": "session", "id": apitest.TourSession},
 		}), http.StatusCreated)
 		contract.Hold(t, askRoute, resp)
-		row := apitest.DecodeBody[displaymodel.AskWriteV2](t, resp)
+		row := apitest.DecodeBody[displaymodel.AskCreatedV2](t, resp)
 		if row.ID == "" {
 			t.Fatalf("question response has no ID: %s", resp.Body.String())
 		}
@@ -156,7 +156,7 @@ func TestADeclaredWaitNamesThePersonWhoIsAskedAmongItsRecipients(t *testing.T) {
 	asked := apitest.WantStatus(t, "open an ask of a person", testserver.PeopleRequest(t, f.Tour, http.MethodPost,
 		f.Path+"/asks", f.Architect, map[string]string{"question": "Which branch should ship?", "asked_of": "alice"}), http.StatusCreated)
 	contract.Hold(t, f.Tour.RequireMounted(t, http.MethodPost, "/issues/{key}/asks"), asked)
-	ask := apitest.DecodeBody[displaymodel.AskWriteV2](t, asked)
+	ask := apitest.DecodeBody[displaymodel.AskCreatedV2](t, asked)
 	declared := apitest.WantStatus(t, "declare a wait on the open ask", f.Declaration(t, ask.Ask, uuid.NewString(), nil), http.StatusOK)
 	contract.Hold(t, f.Tour.RequireMounted(t, http.MethodPut, "/issues/{key}/workflow/waits/{id}"), declared)
 	answer := apitest.DecodeBody[struct {

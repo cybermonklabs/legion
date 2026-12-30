@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -91,7 +92,9 @@ func TestADocumentTitleIsCorrectedWithoutMovingItsAddress(t *testing.T) {
 		}
 
 		reference := "dispatch://" + issue.Key + "/artifact/" + document.Slug
-		if node := apitest.ReadNode(t, handler, reference); node.Kind != "artifact" || node.ID != document.ID {
+		node := apitest.DecodeBody[core.GraphReferencesReadForTest](t, apitest.WantStatus(t, "read "+reference,
+			apitest.GraphRequest(t, handler, url.Values{"to": {reference}}), http.StatusOK)).Node
+		if node.Kind != "artifact" || node.ID != document.ID {
 			t.Fatalf("%s answers %#v, want the corrected document %s", reference, node, document.ID)
 		}
 		bySlug := apitest.DispatchRequest(t, handler, http.MethodGet, owner+"/artifacts/"+document.Slug, nil, "alice")
@@ -367,15 +370,22 @@ func TestADocumentTitleIsCorrectedWithoutMovingItsAddress(t *testing.T) {
 
 	t.Run("the next upload goes by the new title", func(t *testing.T) {
 		issue := apitest.TitleIssue(t, handler, "Uploads after a correction")
-		owner := "/api/v1/issues/" + issue.Key
-		document := apitest.UploadDocument(t, handler, owner, "Lauch notes", "# Notes\n").Artifact
+		upload := func(name, content string) core.ArtifactUploadResponseForTest {
+			t.Helper()
+			documents := "/api/v1/issues/" + issue.Key + "/artifacts"
+			return apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, apitest.Created(t, "upload "+name,
+				apitest.DispatchRequest(t, handler, http.MethodPost, documents, map[string]any{
+					"name": name, "content": content, "precondition": apitest.UploadBaseNamed(t, handler, documents, name),
+				}, "alice")))
+		}
+		document := upload("Lauch notes", "# Notes\n").Artifact
 		apitest.CorrectedTitle(t, handler, document.ID, "Launch notes")
 
-		next := apitest.UploadDocument(t, handler, owner, "Launch notes", "# Notes\n\nMore.\n")
+		next := upload("Launch notes", "# Notes\n\nMore.\n")
 		if next.Artifact.ID != document.ID || next.Version.Number != 2 {
 			t.Fatalf("the upload under the new title = %#v version %d, want version 2 of %s", next.Artifact, next.Version.Number, document.ID)
 		}
-		under := apitest.UploadDocument(t, handler, owner, "Lauch notes", "# The first title\n")
+		under := upload("Lauch notes", "# The first title\n")
 		if under.Artifact.ID == document.ID || under.Version.Number != 1 || under.Artifact.Slug == document.Slug {
 			t.Fatalf("the upload under the first title = %#v version %d, want a second document", under.Artifact, under.Version.Number)
 		}

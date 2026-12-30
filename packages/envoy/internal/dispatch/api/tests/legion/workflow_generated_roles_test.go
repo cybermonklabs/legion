@@ -233,6 +233,7 @@ func TestGeneratedRolesKeepTwoMergingTasksIndependent(t *testing.T) {
 }
 
 func TestTypedMergerReportRequiresExactProtectedFinalization(t *testing.T) {
+	contract := testserver.NewTourContract(t)
 	for _, tc := range []struct {
 		name string
 		base string
@@ -244,7 +245,6 @@ func TestTypedMergerReportRequiresExactProtectedFinalization(t *testing.T) {
 			f := testserver.NewTaskSettlementFixture(t,
 				map[string]any{"id": "work", "role": "implementer", "merges": true},
 				map[string]any{"id": "review", "role": "reviewer", "attests": []string{"work"}})
-			contract := testserver.NewTourContract(t)
 			testserver.SetDefaultRepository(t, f.Handler, core.LegionProjectOfForTest(f.Issue.Key), apitest.SettlementRepo)
 			if _, err := f.Database.Pool.Exec(t.Context(), `
 				insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
