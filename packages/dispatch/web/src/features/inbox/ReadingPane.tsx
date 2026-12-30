@@ -250,13 +250,16 @@ function MarkingLine({
   const by = mark.read === "settled" ? mark.approved?.by : undefined;
   const agentText = useAgentText(by);
   const counted = (approved: MarkedAgainst): string => {
-    const since = `since v${approved.version}`;
+    const older = version < approved.version;
+    const [one, many, against] = older
+      ? ["difference", "differences", `from v${approved.version}`]
+      : ["change", "changes", `since v${approved.version}`];
     const count =
       changes === "reading"
-        ? `reading the changes ${since}`
+        ? `reading the ${many} ${against}`
         : changes === "failed"
-          ? `could not read the changes ${since}`
-          : `${changes} ${changes === 1 ? "change" : "changes"} ${since}`;
+          ? `could not read the ${many} ${against}`
+          : `${changes} ${changes === 1 ? one : many} ${against}`;
     return approved.by === undefined || approved.by === null
       ? count
       : `${count}, which ${agentText.label(approved.by)} approved`;

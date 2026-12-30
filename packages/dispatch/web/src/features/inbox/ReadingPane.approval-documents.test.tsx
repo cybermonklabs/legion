@@ -705,6 +705,35 @@ test("the change count and Next change follow the document and version the reade
   }
 });
 
+test("a version older than the approved one counts its differences from the approved version, not changes since it", async () => {
+  const user = userEvent.setup();
+  texts["artifact-1:2"] = versionText(
+    2,
+    "# Spec\n\nThe first rule drafts.\n\nThe second rule drafts.\n"
+  );
+  getArtifact.mockImplementation(async (id: string) =>
+    id === SPEC.id
+      ? { ...SPEC, versions: [version(4), version(3), version(2)] }
+      : serveDocuments(id)
+  );
+  const { view } = renderApproval(specApproval());
+
+  try {
+    expect(await screen.findByLabelText("Document version 4")).toBeInTheDocument();
+    await user.selectOptions(screen.getByRole("combobox", { name: "Version 4" }), "2");
+
+    expect(await screen.findByLabelText("Document version 2")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(markingLine().textContent).toContain(
+        "spec.md v2: 2 differences from v3, which alice approved"
+      )
+    );
+    expect(markingLine().textContent).not.toContain("since");
+  } finally {
+    view.unmount();
+  }
+});
+
 function serveVerification(approval: NonNullable<Artifact["approval"]>): void {
   getArtifact.mockImplementation(async (id: string) =>
     id === VERIFICATION.id ? { ...VERIFICATION, approval } : serveDocuments(id)
