@@ -259,7 +259,7 @@ func TestARequestThatWaitsOnNothingWritesItsTimingsAsZero(t *testing.T) {
 	if read := accesslogtest.Timings(t, got); read != [4]int64{} {
 		t.Fatalf("a request that waited on nothing wrote db_ms, db_calls, db_wait_ms and roster_wait_ms %v, want all 0", read)
 	}
-	carries(t, got, "bytes=5", "db_ms=0", "db_calls=0", "db_wait_ms=0", "roster_wait_ms=0", "github_calls=0", "credential=shared-token")
+	carries(t, got, "bytes=5", "db_ms=0", "db_calls=0", "db_wait_ms=0", "roster_wait_ms=0", "horizon_wait_ms=0", "github_calls=0", "credential=shared-token")
 }
 
 func TestTheLineSumsWhatItsTimingWasGivenFromEveryGoroutine(t *testing.T) {
@@ -278,6 +278,7 @@ func TestTheLineSumsWhatItsTimingWasGivenFromEveryGoroutine(t *testing.T) {
 				timing.AddDatabase(1500*time.Microsecond, 2)
 				timing.AddPoolWait(1250 * time.Microsecond)
 				timing.AddRosterWait(750 * time.Microsecond)
+				timing.AddHorizonWait(250 * time.Microsecond)
 				timing.AddAccessCheck(500 * time.Microsecond)
 			})
 		}
@@ -286,11 +287,13 @@ func TestTheLineSumsWhatItsTimingWasGivenFromEveryGoroutine(t *testing.T) {
 		TimingOf(Detached(r.Context())).AddAccessCheck(time.Second)
 		TimingOf(context.Background()).AddAccessCheck(time.Second)
 		TimingOf(context.Background()).AddRosterWait(time.Second)
+		TimingOf(context.Background()).AddHorizonWait(time.Second)
 	}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
-	if read, want := accesslogtest.Timings(t, line(t, logged)), [4]int64{12, 16, 10, 6}; read != want {
+	got := line(t, logged)
+	if read, want := accesslogtest.Timings(t, got), [4]int64{12, 16, 10, 6}; read != want {
 		t.Fatalf("db_ms, db_calls, db_wait_ms and roster_wait_ms = %v, want %v", read, want)
 	}
-	carries(t, line(t, logged), "access_check_ms=4", "access_check_ns=4000000")
+	carries(t, got, "horizon_wait_ms=2", "access_check_ms=4", "access_check_ns=4000000")
 }
 
 type unwrapping struct{ http.ResponseWriter }
@@ -654,11 +657,11 @@ func TestALineNamesTheReadShapeItWasGiven(t *testing.T) {
 				if strings.Contains(got, "read_shape") {
 					t.Fatalf("access-log line %q of a request nothing was noted on carries read_shape", got)
 				}
-				carries(t, got, "bytes=5", "db_ms=0", "db_calls=0", "db_wait_ms=0", "roster_wait_ms=0", "github_calls=0", "credential=shared-token")
+				carries(t, got, "bytes=5", "db_ms=0", "db_calls=0", "db_wait_ms=0", "roster_wait_ms=0", "horizon_wait_ms=0", "github_calls=0", "credential=shared-token")
 				return
 			}
 			last := row.shapes[len(row.shapes)-1]
-			carries(t, got, "bytes=5", "db_ms=0", "db_calls=0", "db_wait_ms=0", "roster_wait_ms=0", "github_calls=0", "read_shape="+last, "credential=shared-token")
+			carries(t, got, "bytes=5", "db_ms=0", "db_calls=0", "db_wait_ms=0", "roster_wait_ms=0", "horizon_wait_ms=0", "github_calls=0", "read_shape="+last, "credential=shared-token")
 			if strings.Count(got, `"read_shape"`) != 1 {
 				t.Errorf("access-log line %q names read_shape other than once", got)
 			}
@@ -1902,7 +1905,7 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 		{"method", text}, {"route", text}, {"path", text}, {"caller_kind", text}, {"caller", text},
 		{"host", text}, {"address", text}, {"peer", text}, {"user_agent", text},
 		{"status", number}, {"elapsed_ms", number}, {"bytes", number}, {"db_ms", number},
-		{"db_calls", number}, {"db_wait_ms", number}, {"roster_wait_ms", number}, {"github_calls", number},
+		{"db_calls", number}, {"db_wait_ms", number}, {"roster_wait_ms", number}, {"horizon_wait_ms", number}, {"github_calls", number},
 		{"commit", text},
 	}
 	aborted := append(slices.Clip(every),
@@ -2111,7 +2114,7 @@ func TestMembersReadsEitherFormOfTheLineInOrder(t *testing.T) {
 		{"method", "GET"}, {"route", "/api/v1/issues/{key}"}, {"path", "/api/v1/issues/ACME-1"},
 		{"caller_kind", "user"}, {"caller", "alice"}, {"host", "example.com"}, {"address", "192.0.2.1"},
 		{"peer", "192.0.2.1"}, {"user_agent", "members test/1"}, {"status", "418"}, {"bytes", "0"},
-		{"db_ms", "0"}, {"db_calls", "0"}, {"db_wait_ms", "0"}, {"roster_wait_ms", "0"}, {"github_calls", "0"}, {"commit", ""},
+		{"db_ms", "0"}, {"db_calls", "0"}, {"db_wait_ms", "0"}, {"roster_wait_ms", "0"}, {"horizon_wait_ms", "0"}, {"github_calls", "0"}, {"commit", ""},
 		{"search_key", "0123456789abcdef"}, {"search_shape", "keyword"},
 	}
 	for form, got := range map[string]string{"JSON": line(t, logged), "text": line(t, text)} {
