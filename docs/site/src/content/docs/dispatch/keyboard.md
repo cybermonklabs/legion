@@ -189,7 +189,10 @@ These work while the focus is in an issue's conversation tree: the Conversation 
 | `Home` / `End` | First row / last row |
 | `←` | Fold the row, or go to the row above it |
 | `→` | Unfold the row, or go to the first row under it |
-| `Enter` | Answer the question, or write a new row under the row |
+| `Enter` | Answer the open question; on a post, write a new row beside it; on any other row, write a new row under it |
+| `Tab` / `Shift+Tab` | Put the row, or the row being written, one level in / one level out |
+| `.` / `,` | Zoom into the row / zoom back out one level |
+| `n` / `q` | Next proposal that waits for you / next open question |
 | `1` – `9`, `0` | Pick a numbered option of the question |
 | `a` | Accept the proposal |
 | `e` | Edit the proposal's words in place |

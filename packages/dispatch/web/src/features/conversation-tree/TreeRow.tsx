@@ -208,6 +208,7 @@ function overflows(line: HTMLElement): boolean {
 }
 
 function useFitSteps(line: RefObject<HTMLElement | null>, drawn: string): void {
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `drawn` is the trigger: each commit of other status words fits the line again, which the effect reads from the line itself
   useLayoutEffect(() => {
     const element = line.current;
     const holder = element?.closest<HTMLElement>("[data-tree-field]");

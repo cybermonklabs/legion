@@ -70,6 +70,18 @@ async function topsInView(page: Page): Promise<ReadonlyMap<string, number>> {
   return new Map(tops as [string, number][]);
 }
 
+async function topsNow(page: Page, rows: readonly string[]): Promise<readonly (number | null)[]> {
+  return page.evaluate((ids) => {
+    const drawn = new Map(
+      [...document.querySelectorAll<HTMLElement>('[role="treeitem"]')].map((row) => [
+        row.getAttribute("data-tree-row") ?? row.id,
+        row.getBoundingClientRect().top,
+      ])
+    );
+    return ids.map((id) => drawn.get(id) ?? null);
+  }, rows);
+}
+
 export type ArrivalCase = {
   readonly project: string;
   readonly anchorOff?: boolean;
@@ -162,11 +174,13 @@ async function arrivalsOn(page: Page, tree: FarTree, one: ArrivalCase): Promise<
     await expect(arrived, `${project}, ${shape}: the row arrived`).toBeAttached();
     await expect(arrived).toContainText(words.slice(0, 20));
     await page.waitForTimeout(slowReads ? 1600 : 800);
-    const after = await topsInView(page);
-    const moved = [...before]
-      .filter(([row]) => after.has(row))
-      .map(([row, top]) => Math.round(((after.get(row) ?? top) - top) * 10) / 10)
-      .filter((by) => Math.abs(by) >= 1);
+    const after = await topsNow(page, [...before.keys()]);
+    const moved = [...before.values()]
+      .map((top, at) => {
+        const now = after[at] ?? null;
+        return now === null ? "gone" : Math.round((now - top) * 10) / 10;
+      })
+      .filter((by) => by === "gone" || Math.abs(by) >= 1);
     expect(
       moved,
       `${project}, ${shape}${anchorOff ? ", with the browser's own anchoring off" : ""}${slowReads ? ", with late reads" : ""}${lateGrowth ? ", with a row above growing in the same frame" : ""}: the rows in the window moved by`

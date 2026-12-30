@@ -35,6 +35,7 @@ import {
   SearchHighlightClassName,
 } from "./search-highlight";
 import { readTextReferences, type TextReference, type TextReferenceFacts } from "./text-references";
+import type { HoldsTreeRow } from "./tree-row-words";
 
 export interface WordStretch {
   readonly start: number;
@@ -527,7 +528,10 @@ function portalHost(
   return { host: opening, wordsKept: true };
 }
 
-export function collectReferenceAnchors(root: HTMLElement): ReferenceAnchor[] {
+export function collectReferenceAnchors(
+  root: HTMLElement,
+  holdsTreeRow?: HoldsTreeRow
+): ReferenceAnchor[] {
   const appOrigins = dispatchOrigins();
   const targets: ReferenceAnchor[] = [];
   const anchors = Array.from(
@@ -566,7 +570,9 @@ export function collectReferenceAnchors(root: HTMLElement): ReferenceAnchor[] {
     const reference = buildDispatchReference(route);
     const marked = markedStretches(anchor);
     const path = referenceHref(route);
-    const inTree = route.kind === "requirement" || route.kind === "check";
+    const inTree =
+      (route.kind === "requirement" || route.kind === "check") &&
+      holdsTreeRow?.(reference) === true;
     if (path === undefined && !inTree && (reads === "words" || !namedWithoutPage(route))) {
       anchor.replaceWith(...anchor.childNodes);
       continue;
