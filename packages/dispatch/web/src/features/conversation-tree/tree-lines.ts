@@ -192,8 +192,6 @@ export function underAddress(
   }
 }
 
-/** Where a row stands for the store: under its parent, after the row above it, or after the parent
- *  itself when it is the first. Undefined when the store cannot name either. */
 export function placeAmong(
   issueKey: string,
   tree: AssembledTree,

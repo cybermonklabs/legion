@@ -365,8 +365,6 @@ export function wroteBy(row: TreeRow, reader: string | undefined): boolean {
   return reader !== undefined && row.by?.kind === "user" && row.by.id === reader;
 }
 
-/** Whether a row made at this time is as new as the other or newer; a row with no time is older
- *  than each row that has one. */
 function asNewAs(at: string | null, other: string | null): boolean {
   if (other === null) return true;
   return at !== null && compareTimestamps(at, other) >= 0;
