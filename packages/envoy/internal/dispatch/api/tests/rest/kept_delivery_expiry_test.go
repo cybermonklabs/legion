@@ -10,7 +10,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -51,7 +51,7 @@ func TestAKeptDeliverysAttemptSettledAfterTheNoticeOfItsCopyWasReadEndsFailed(t 
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A delivery kept for a role", "before")
 	s := testserver.DirectServer(deps)
 	_, url := testnats.Start(t)
-	copies, err := bus.ConnectOwningStream([]string{url})
+	copies, err := envoybustest.ConnectOwningStream([]string{url})
 	if err != nil {
 		t.Fatalf("connect the copies' stream: %v", err)
 	}
@@ -182,27 +182,27 @@ func keptAttemptExpiryEnvelope(t *testing.T, database *store.Store, post listene
 	return envelope
 }
 
-func forwardExpiredKeptAttempt(t *testing.T, deps core.Deps, client *bus.Client, post listenerwire.DispatchPost,
+func forwardExpiredKeptAttempt(t *testing.T, deps core.Deps, client *envoybustest.Client, post listenerwire.DispatchPost,
 	read func() (string, *string, *string, string), role, envelope string,
 ) {
 	t.Helper()
 	item := contracts.MessageEnvelope(contracts.Message{Source: "dispatch", Text: "For the role."},
-		contracts.RoleTopicPrefix+role, bus.PublishDedupePrefix+post.ID)
-	item.EventID, item.SourceEventID = envelope, bus.DispatchPostEventID(post)
+		contracts.RoleTopicPrefix+role, envoybustest.PublishDedupePrefix+post.ID)
+	item.EventID, item.SourceEventID = envelope, envoybustest.DispatchPostEventID(post)
 	data, err := json.Marshal(item)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ack, err := client.JS().Publish(bus.KeptRoleSubject(role), data, natsgo.MsgId(bus.KeptMsgID(item.DedupeKey, role)))
+	ack, err := client.JS().Publish(envoybustest.KeptRoleSubject(role), data, natsgo.MsgId(envoybustest.KeptMsgID(item.DedupeKey, role)))
 	if err != nil {
 		t.Fatalf("store the copy that later reached the holder: %v", err)
 	}
-	stored, err := client.NextStoredMessage(t.Context(), bus.KeptRoleSubject(role), ack.Sequence)
+	stored, err := client.NextStoredMessage(t.Context(), envoybustest.KeptRoleSubject(role), ack.Sequence)
 	if err != nil {
 		t.Fatalf("read the stored copy: %v", err)
 	}
-	if err := client.PublishKeptCopyForwarded(t.Context(), bus.KeptCopyForwarded{
-		NoticedCopy: bus.NoticedCopy{
+	if err := client.PublishKeptCopyForwarded(t.Context(), envoybustest.KeptCopyForwarded{
+		NoticedCopy: envoybustest.NoticedCopy{
 			EventID: envelope, SourceEventID: item.SourceEventID, Role: role, DedupeKey: item.DedupeKey,
 			Sequence: stored.Sequence, KeptAt: stored.Time.UnixMilli(),
 		},
