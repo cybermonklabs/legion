@@ -262,6 +262,7 @@ const (
 	goingRunsSQL                  = `select pg_advisory_xact_lock(hashtextextended('going_runs:' || $1, 0))`
 	goingRunsTry                  = `select pg_try_advisory_xact_lock(hashtextextended('going_runs:' || $1, 0))`
 	goingPlanWritesSQL            = `select pg_advisory_xact_lock(hashtextextended('going_plan_writes:' || $1, 0))`
+	goingPlanWritesTry            = `select pg_try_advisory_xact_lock(hashtextextended('going_plan_writes:' || $1, 0))`
 	externalLinkSQL               = `select pg_advisory_xact_lock(hashtextextended('external-link:' || $1, 0))`
 	provenSessionsSQL             = `select pg_advisory_xact_lock(hashtext('dispatch-proven-sessions'), hashtext($1))`
 	provenSessionsShared          = `select pg_advisory_xact_lock_shared(hashtext('dispatch-proven-sessions'), hashtext($1))`
@@ -605,11 +606,11 @@ var (
 		Statements:    []Statement{{Exclusive, Transaction, goingRunsSQL}, {Tried, Transaction, goingRunsTry}},
 	}
 	GoingPlanWrites = Row{
-		Name: "going-plan-writes", Key: single(extendedHash("going_plan_writes:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
+		Name: "going-plan-writes", Key: single(extendedHash("going_plan_writes:")), Modes: Exclusive | Tried, Scopes: Transaction, Extent: PerEntity,
 		Guards:        "One command-bar run's approved row execution and saved outcomes against duplicate calls, and each reversal's receipt against another reversal of that run.",
 		ChanceMeeting: chance64,
 		KeyCapturedAt: "cae6f56f",
-		Statements:    []Statement{{Exclusive, Transaction, goingPlanWritesSQL}},
+		Statements:    []Statement{{Exclusive, Transaction, goingPlanWritesSQL}, {Tried, Transaction, goingPlanWritesTry}},
 	}
 	ExternalLink = Row{
 		Name: "external-link", Key: single(extendedHash("external-link:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
