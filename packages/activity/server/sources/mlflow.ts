@@ -109,13 +109,14 @@ const notAnId = (experiment: string) =>
 /** MLflow's answer when `mlflowExperiment` holds no active run for `experiment`. */
 export const noActiveRun = (experiment: string, mlflowExperiment: string) =>
   `MLflow holds no active run for experiment ${experiment} in ${mlflowExperiment}`;
-const moreThanOneRun = (experiment: string) =>
+/** MLflow's answer when it holds more than one run for `experiment`. */
+export const moreThanOneRun = (experiment: string) =>
   `MLflow holds more than one run for experiment ${experiment}, and the experiment launcher gives an ID one run`;
 
 /**
  * Whether `reason` is one of this reader's answers for `experiment` that names it already, so a
  * caller that names each experiment before its reason need not name it twice. Only these answers
- * name it; every other reason of the reader is in fixed words.
+ * name it: no other reason of the reader holds the experiment's ID.
  */
 export function answerNamesExperiment(reason: string, experiment: string): boolean {
   return (

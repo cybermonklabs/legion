@@ -472,10 +472,10 @@ export function readExperimentRecord(
         reason = `its record was last read at ${iso(readAt)}, at or before the window's start, so the window is not read yet`;
         line = `${recordExperiment}: ${reason}`;
       } else {
-        reason = `as of the last read of its record, at ${iso(readAt)}: ${shown.reason}`;
-        line = named
-          ? `as of the last read of the record, at ${iso(readAt)}: ${shown.reason}`
-          : `${recordExperiment}: ${reason}`;
+        const asOf = (whose: string) =>
+          `as of the last read of ${whose} record, at ${iso(readAt)}: ${shown.reason}`;
+        reason = asOf("its");
+        line = named ? asOf("the") : `${recordExperiment}: ${reason}`;
       }
     }
     runs.push({
@@ -491,15 +491,15 @@ export function readExperimentRecord(
     });
     if (line !== null) lines.push(line);
   }
-  const unknown = runs.filter((run) => run.reason !== null);
   return {
     record: {
       metrics: [...recordMetrics],
       runs,
-      // With every run unknown, each run's own reason is the whole record's: one run may be
-      // not read yet while another holds no reading in the window. Every run then has a line.
+      // A run has a line exactly when it has a reason. With every run unknown, each run's own
+      // reason is the whole record's: one run may be not read yet while another holds no reading
+      // in the window.
       reason:
-        unknown.length < runs.length || runs.length === 0
+        lines.length < runs.length || runs.length === 0
           ? null
           : runs.length === 1
             ? (runs[0]?.reason ?? null)

@@ -1,6 +1,11 @@
 import { type Model, openModel } from "../../model";
 import { prepareSurfaces, surfaceGenerationRead, writeSurfaces } from "../../model/surface-steps";
-import { type MlflowReader, noActiveRun, type RunRecord } from "../../sources/mlflow";
+import {
+  type MlflowReader,
+  moreThanOneRun,
+  noActiveRun,
+  type RunRecord,
+} from "../../sources/mlflow";
 import { migrations } from "./index";
 import { recordRefresh } from "./record";
 
@@ -113,6 +118,12 @@ export const noRun = (experiment: string): Extract<RunRecord, { state: "unknown"
   repository: null,
   reason: noActiveRun(experiment, "fixture-exp"),
   failure: "answer",
+});
+
+/** MLflow's answer for an experiment with more than one run. */
+export const twoRuns = (experiment: string): Extract<RunRecord, { state: "unknown" }> => ({
+  ...noRun(experiment),
+  reason: moreThanOneRun(experiment),
 });
 
 /** A read that failed after the search found one run, which it names. */

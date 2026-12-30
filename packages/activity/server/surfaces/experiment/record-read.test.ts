@@ -13,6 +13,7 @@ import {
   refresh,
   secondRead,
   span,
+  twoRuns,
   wren,
   wrenRecord,
   wrenRunId,
@@ -266,9 +267,11 @@ test("each reason names an experiment that keeps no record once, in its own word
     for (const name of [oak, mixed]) expect(times(text, name)).toBe(1);
 });
 
-test("an answer of MLflow that names its experiment is named once in the record's reason, inside the read and past it", async () => {
+test("an answer of MLflow that names its experiment is named once in the record's reason and kept whole, inside the read and past it", async () => {
   using opened = model([oak, wren]);
-  await refresh(opened, fakeReader({ [oak]: noRun(oak), "wren-one": noRun("wren-one") }).reader);
+  // A run with no active run and a run with two: the reader's two answers that name the experiment.
+  const [none, two] = [noRun(oak), twoRuns("wren-one")] as const;
+  await refresh(opened, fakeReader({ [oak]: none, "wren-one": two }).reader);
   const times = (text: string | null, part: string) => (text ?? "").split(part).length - 1;
   const readAt = new Date(firstRead).toISOString();
 
@@ -278,16 +281,18 @@ test("an answer of MLflow that names its experiment is named once in the record'
   ]) {
     const inRead = readExperimentRecord(opened.db, selected, span.from, span.to);
     const past = readExperimentRecord(opened.db, selected, span.from, secondRead);
-    for (const name of [oak, "wren-one"]) {
-      expect(times(inRead.record.reason, name)).toBe(1);
-      expect(times(past.record.reason, name)).toBe(1);
+    for (const { experiment, reason } of [none, two]) {
+      expect(times(inRead.record.reason, experiment)).toBe(1);
+      expect(times(past.record.reason, experiment)).toBe(1);
+      expect(inRead.record.reason).toContain(reason);
+      expect(past.record.reason).toContain(reason);
     }
     // Past the read, each line still gives the time of that read.
     expect(times(past.record.reason, readAt)).toBe(2);
   }
 });
 
-test("a reason that does not name its experiment gets the name before it, also when the ID is a word of that reason", async () => {
+test("a reason that does not name its experiment gets the name before it, also when the ID is a word of that reason, inside the read and past it", async () => {
   const [notRead, noReading, failed] = ["read", "window", "refused"];
   using opened = model([notRead, noReading, failed]);
   await refresh(
@@ -303,21 +308,26 @@ test("a reason that does not name its experiment gets the name before it, also w
   const afterReadings = Date.parse("2033-05-02T07:31:00Z");
   const selected = [notRead, noReading, failed];
 
-  const { record, source } = readExperimentRecord(
-    opened.db,
-    selected,
-    afterReadings,
-    afterReadings + 3_600_000
-  );
+  // Inside the read; ending after it, which wraps the reason; and starting at it, which says the
+  // window is not read yet. No window holds a reading of `window`.
+  for (const [from, to] of [
+    [afterReadings, afterReadings + 3_600_000],
+    [afterReadings, secondRead],
+    [firstRead, secondRead],
+  ] as const) {
+    const { record, source } = readExperimentRecord(opened.db, selected, from, to);
 
-  expect(record.runs.map((run) => run.experiment)).toEqual(selected);
-  for (const run of record.runs) {
+    expect(record.runs.map((run) => run.experiment)).toEqual(selected);
     // Each ID is a word of its own run's reason, so a rule that reads words would drop the name.
-    expect(run.reason ?? "").toMatch(new RegExp(`\\b${run.experiment}\\b`));
-    expect(record.reason).toContain(`${run.experiment}: ${run.reason}`);
+    for (const run of record.runs)
+      expect(run.reason ?? "").toMatch(new RegExp(`\\b${run.experiment}\\b`));
+    // Each run's line, in the order of the runs.
+    expect(record.reason).toBe(
+      record.runs.map((run) => `${run.experiment}: ${run.reason}`).join("; ")
+    );
+    for (const run of [record.runs[0], record.runs[2]])
+      expect(source.reason).toContain(`${run?.experiment}: ${run?.reason}`);
   }
-  for (const run of [record.runs[0], record.runs[2]])
-    expect(source.reason).toContain(`${run?.experiment}: ${run?.reason}`);
 });
 
 test("an answer that names another ID gets the experiment's own name before it", async () => {

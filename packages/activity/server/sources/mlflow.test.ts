@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { recordMetrics } from "../../shared/experiment-record";
 import {
+  answerNamesExperiment,
   createMlflowReader,
   createMlflowReaders,
   experimentOf,
@@ -308,11 +309,15 @@ test("refuses an ID that breaks the launcher's rule, such as one with a quote, b
     "b",
     "2bluebell",
     `a${"b".repeat(30)}`,
-  ])
-    expect(await reader.readRecord(id, never)).toEqual({
+  ]) {
+    const record = await reader.readRecord(id, never);
+    expect(record).toEqual({
       ...unknown("answer", expect.stringContaining(id)),
       experiment: id,
     });
+    // The answer names the ID, and a caller that names each experiment once can tell.
+    expect(record.state === "unknown" && answerNamesExperiment(record.reason, id)).toBe(true);
+  }
   expect(sent).toEqual([]);
 });
 
@@ -676,21 +681,33 @@ test("a read stopped while it gets the credential leaves the reader's next read 
 
 test("no active run for the ID is unknown, names no run, and names the ID and the experiment", async () => {
   const { record, sent } = read({ runs: [] });
-  expect(await record).toEqual(
+  const answer = await record;
+  expect(answer).toEqual(
     unknown("answer", expect.stringMatching(new RegExp(`${experiment}.* ${experimentName}`)))
   );
+  // A caller that names each experiment once can tell that this answer names this ID, and not an
+  // ID that this one holds, such as its first word.
+  const names = (id: string) =>
+    answer.state === "unknown" && answerNamesExperiment(answer.reason, id);
+  const firstWord = experiment.slice(0, experiment.indexOf("-"));
+  expect([names(experiment), names(firstWord)]).toEqual([true, false]);
   expect(sent.filter(({ url: address }) => address.pathname.endsWith("/get-history"))).toEqual([]);
 });
 
-test("two runs for the ID are unknown and name no run, because the launcher gives an ID one run", async () => {
+/** MLflow's answer to the run search with two runs for the experiment. */
+function twoRuns() {
   const other = mlflowRun();
   const otherId = "2b7d50ac19e4426fa8c5de3317b06e90";
-  const { record, sent } = read({
-    runs: [mlflowRun(), { ...other, info: { ...other.info, run_id: otherId, run_uuid: otherId } }],
-  });
-  expect(await record).toEqual(
+  return [mlflowRun(), { ...other, info: { ...other.info, run_id: otherId, run_uuid: otherId } }];
+}
+
+test("two runs for the ID are unknown and name no run, because the launcher gives an ID one run", async () => {
+  const { record, sent } = read({ runs: twoRuns() });
+  const answer = await record;
+  expect(answer).toEqual(
     unknown("answer", expect.stringMatching(/more than one run .*bluebell-run.*one run/))
   );
+  expect(answer.state === "unknown" && answerNamesExperiment(answer.reason, experiment)).toBe(true);
   expect(sent.filter(({ url: address }) => address.pathname.endsWith("/get-history"))).toEqual([]);
 });
 
@@ -1097,10 +1114,10 @@ test("a window holds the readings at or after its start and before its end, and 
   });
 });
 
-test("a window with no reading names the newest reading before it", () => {
+test("a window with no reading says so and names the newest reading before it", () => {
   expect(recordInWindow(runRecord, t3 + 1, t4)).toEqual({
     readings: [],
-    reason: expect.stringContaining("2033-02-15T14:21:01.000Z"),
+    reason: expect.stringMatching(/no reading in the window.* 2033-02-15T14:21:01\.000Z$/),
     version: null,
   });
   expect(
@@ -1111,7 +1128,7 @@ test("a window with no reading names the newest reading before it", () => {
     )
   ).toEqual({
     readings: [],
-    reason: expect.stringContaining("2033-02-16T14:21:22.000Z"),
+    reason: expect.stringMatching(/no reading in the window.* 2033-02-16T14:21:22\.000Z$/),
     version: null,
   });
 });
