@@ -260,6 +260,12 @@ _PARTS = {
         plain = True,
         tags = _ALONE,
     ),
+    "approximate_walk_test": _part(
+        ["approximate_walk"],
+        check = _SKIPS_CHECK,
+        plain = True,
+        tags = _MEMORY + ["cpu:4"],
+    ),
     "bm25_ranker_test": _part(
         [
             "either_ranker",
@@ -304,6 +310,12 @@ _PARTS = {
         limit = _SHORT,
         check = _SKIPS_CHECK,
         services = ["postgres17"],
+        tags = _MEMORY + ["cpu:4"],
+    ),
+    "filtered_walk_test": _part(
+        ["filtered_walk"],
+        check = _SKIPS_CHECK,
+        plain = True,
         tags = _MEMORY + ["cpu:4"],
     ),
     "issue_list_test": _part(
