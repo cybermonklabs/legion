@@ -36,6 +36,13 @@ pub struct Change {
     how: u8,
 }
 
+impl Change {
+    /// What one span did once, at this time, where only who did it and when count, as for a port that it took.
+    pub fn once(by: usize, at: usize) -> Self {
+        Self { by, first: at, last: at, how: 0 }
+    }
+}
+
 /// Who made a change, for the unit that is asked about.
 pub enum Beside {
     /// The unit itself, or somebody whose doings count for it.

@@ -25,7 +25,8 @@ pub const REFUSED: &str = "not readable";
 pub const NO_DIRECTORY: &str = "no directory";
 
 /// The names of the facts of the machine that are a question. Each has the same answer while the machine is the same, which
-/// is what makes it one; free space and the clock do not and are gaps. [`address`] names one more for each address.
+/// is what makes it one; free space and the clock do not and are gaps. [`address`] names one more for each address, and
+/// [`listens`] one for each address and port of TCP.
 pub const HOST: &[&str] =
     &["uname", "hostname", "cpus", "processors", "memory", "identity", "limits", "nice", "interfaces", "terminal"];
 
@@ -40,6 +41,37 @@ pub fn address(at: std::net::SocketAddr) -> String {
 
 /// What [`host`] says of an address that the machine does not have.
 pub const NOT_HERE: &str = "not here";
+
+/// The beginning of the name of the fact whether anybody listens for TCP at an address ([`listens`]).
+const LISTENS: &str = "listens tcp ";
+
+/// What [`host`] says of an address where nobody listens. Else it says `somebody`.
+pub const NOBODY: &str = "nobody";
+
+/// The name of the fact whether anybody listens for TCP at this address of the machine: `listens tcp 127.0.0.1:9020`. A call
+/// there gets a connection, or is refused, by that alone.
+pub fn listens(at: std::net::SocketAddr) -> String {
+    format!("{LISTENS}{at}")
+}
+
+/// The address of a fact that [`listens`] names.
+pub fn listened(what: &str) -> Option<std::net::SocketAddr> {
+    what.strip_prefix(LISTENS)?.parse().ok()
+}
+
+/// The kernel's numbers of the sockets that listen where a fact that [`listens`] names says, in the network of this process.
+pub fn listeners_of(what: &str) -> Option<Result<Vec<u64>, i32>> {
+    Some(crate::net::listeners(Path::new("/proc/self/net"), IPPROTO_TCP, listened(what)?))
+}
+
+/// What the fact of [`listens`] says, by these listeners.
+pub fn who_listens(found: Result<Vec<u64>, i32>) -> Got {
+    match found {
+        Ok(all) if all.is_empty() => Got::Found(NOBODY.to_owned()),
+        Ok(_) => Got::Found("somebody".to_owned()),
+        Err(_) => Got::Unknown,
+    }
+}
 
 /// What can be asked for with [`Ask::May`]: to read a file or to list a directory, to write to a file or to change the names
 /// in a directory, and to run a file or to go through a directory.
@@ -550,6 +582,9 @@ pub fn host(what: &str) -> Got {
             Ok(Ok(is_here)) => Got::Found(if is_here { "here" } else { NOT_HERE }.to_owned()),
             _ => Got::Unknown,
         };
+    }
+    if let Some(found) = listeners_of(what) {
+        return who_listens(found);
     }
     let found = unsafe {
         match what {

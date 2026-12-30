@@ -103,6 +103,8 @@ struct OwnPort {
     /// A socket for every address of IPv6 need not be one for those of IPv4.
     only_six: bool,
     by: usize,
+    /// When it took it, by the count of the begins and ends of units.
+    at: usize,
 }
 
 /// A call that asks for an address, with what has to be known before it: its thread can be gone when the kernel has made it.
@@ -299,7 +301,7 @@ impl World {
         let is_known = state.spans.targets[target].hosts.contains_key(&what);
         state.spans.note(target, Item::Host(what.clone()), UNKNOWN);
         if !is_steady && !is_known {
-            let now = answer::host(&what);
+            let now = host_now(&state, &what);
             state.spans.targets[target].hosts.insert(what, Some(now));
         }
     }
@@ -1258,13 +1260,22 @@ impl World {
                 let (ip, port) = (net::end(address.ip()), (self.protocol(call), address.port()));
                 let mut state = self.state();
                 match there {
-                    // It was the work's own and is closed. That nobody has it now is no answer from outside.
                     Ok(who) if who.is_empty() => {
                         let had = state.own_ports.get(&port).map_or(&[][..], Vec::as_slice);
                         let own =
                             had.iter().rev().find(|own| net::covers(own.ip, ip) && !(own.only_six && ip.is_ipv4()));
-                        own.map(|own| vec![own.by])
-                            .ok_or_else(|| "nobody listens there, and that is in no record".to_owned())
+                        match own.map(|own| own.by) {
+                            // It was the work's own and is closed. That nobody has it now is no answer from outside.
+                            Some(by) => Ok(vec![by]),
+                            // Whether anybody listens at loopback in the recorder's own network is a fact of the machine,
+                            // and a refusal is all that the call can get there.
+                            None if port.0 == IPPROTO_TCP && ip.is_loopback() && has_ours(call.tid) == Ok(true) => {
+                                drop(state);
+                                self.host(call.tid, answer::listens(SocketAddr::new(ip, address.port())));
+                                Ok(Vec::new())
+                            }
+                            None => Err("nobody listens there, and that is in no record".to_owned()),
+                        }
                     }
                     Ok(who) => {
                         let own: Option<Vec<usize>> =
@@ -1273,7 +1284,8 @@ impl World {
                         let own = own.ok_or_else(|| "what it answers is not in the record".to_owned());
                         // The kernel may have picked the port, so that bind did not name it.
                         if let Ok(by) = &own {
-                            state.has_port(port, OwnPort { ip, only_six: false, by: by[0] });
+                            let at = state.spans.now.load(Relaxed);
+                            state.has_port(port, OwnPort { ip, only_six: false, by: by[0], at });
                         }
                         own
                     }
@@ -2071,7 +2083,8 @@ impl World {
                 let says = || std::fs::read("/proc/sys/net/ipv6/bindv6only").is_ok_and(|set| set.starts_with(b"1"));
                 let of_six = inode.filter(|_| address.is_ipv6());
                 let only_six = of_six.is_some_and(|inode| *state.only_six.entry(inode).or_insert_with(says));
-                state.has_port((protocol, address.port()), OwnPort { ip: address.ip(), only_six, by: target });
+                let at = state.spans.now.load(Relaxed);
+                state.has_port((protocol, address.port()), OwnPort { ip: address.ip(), only_six, by: target, at });
             }
             Some(Peer::Unix(path)) => {
                 let name = state.owned.place(&path, false).name;
@@ -2286,7 +2299,7 @@ impl World {
             let (place, kind) = match item {
                 Item::Host(what) => {
                     if !self.accepts("host", what) {
-                        let (had, now) = (state.spans.targets[target].hosts.get(what), answer::host(what));
+                        let (had, now) = (state.spans.targets[target].hosts.get(what), host_now(state, what));
                         if had.is_some_and(|had| had.as_ref().is_some_and(|had| *had != now)) {
                             let what = format!("{what}: it changed while the work ran");
                             moved.push(Gap { kind: "host", at: Vec::new(), what });
@@ -2642,6 +2655,27 @@ impl World {
         self.looks_beside(state, target).into_iter().map(|(path, ..)| path).collect()
     }
 
+    /// Each place of TCP where a unit found nobody listening and that a span of the work took beside it, after the look: the unit
+    /// that took it, or an empty name for what belongs to no unit, with the fact. One that took it before the look was there to
+    /// be seen then, and is in the record already ([`World::reach`]).
+    fn listened_beside(&self, state: &State, target: usize) -> Vec<(String, String)> {
+        let mut found = Vec::new();
+        for with in state.spans.looks_of(target) {
+            for (item, used_at) in with.items.iter().zip(&with.used_at) {
+                let Item::Host(what) = item else { continue };
+                let Some(to) = answer::listened(what).filter(|_| !self.accepts("host", what)) else { continue };
+                let had = state.own_ports.get(&(IPPROTO_TCP, to.port())).map_or(&[][..], Vec::as_slice);
+                for own in had.iter().filter(|own| net::covers(own.ip, to.ip()) && !(own.only_six && to.is_ipv4())) {
+                    let change = races::Change::once(own.by, own.at);
+                    if let races::Beside::Units(units) = state.spans.who_changed(&change, target, Some(*used_at)) {
+                        found.extend(units.into_iter().map(|unit| (unit, what.to_string())));
+                    }
+                }
+            }
+        }
+        found
+    }
+
     /// Notes with whom a unit raced: each unit that ran beside it and changed what it looked at, with the first such place. What
     /// changed there and belongs to no unit is a gap, since nothing can keep the two apart the next time.
     fn raced(&self, state: &State, target: usize, parts: &[&[u8]], seen: &mut Seen) {
@@ -2651,6 +2685,9 @@ impl World {
             if !self.accepts_by_name(question(kind), &named) && !parts.iter().any(|part| below(&path, part)) {
                 found.entry(unit).or_insert(named);
             }
+        }
+        for (unit, what) in self.listened_beside(state, target) {
+            found.entry(unit).or_insert(what);
         }
         for (unit, path) in found {
             if !unit.is_empty() {
@@ -2894,6 +2931,17 @@ const KNOWN_DEVICES: &[&[u8]] = &[
 /// ended since, so nothing rests on that.
 fn has_ours(tid: i32) -> Result<bool, i32> {
     mem::shares_our_network(tid).or_else(|error| if mem::is_dead(tid) { Ok(false) } else { Err(error) })
+}
+
+/// A fact of the machine as it is now ([`answer::host`]). Who listens counts without the sockets of the work: those of the unit
+/// itself are its own doing, and a unit beside it that listens there raced with it ([`World::raced`]).
+fn host_now(state: &State, what: &str) -> Got {
+    match answer::listeners_of(what) {
+        Some(found) => answer::who_listens(
+            found.map(|all| all.into_iter().filter(|one| !state.own_sockets.contains_key(one)).collect()),
+        ),
+        None => answer::host(what),
+    }
 }
 
 /// Whether the machine does not have this address, or the thread is in a network of its own.
