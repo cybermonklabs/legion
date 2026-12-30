@@ -361,7 +361,7 @@ fn leads_through_proc(path: &[u8], follows: bool, said: Result<(), i32>) -> bool
         Err(ENOENT) if stat(path, false).is_err() && open_plainly(split(path).0, O_DIRECTORY).is_ok_and(is_plain) => {
             false
         }
-        Err(_) => enters_proc(path, follows),
+        Err(_) => way_into_proc(path, follows).is_some(),
     }
 }
 
@@ -371,8 +371,8 @@ fn is_in_proc(there: &stat64) -> bool {
     *PROC == Some(there.st_dev)
 }
 
-/// Whether a path comes to `/proc`, by its names and by the links on its way.
-fn enters_proc(path: &[u8], follows: bool) -> bool {
+/// Where a path comes to `/proc`, by its names and by the links on its way: the rest of it, from `/proc` on.
+pub fn way_into_proc(path: &[u8], follows: bool) -> Option<Vec<u8>> {
     let names = |path: &[u8]| -> Vec<Vec<u8>> {
         path.split(|byte| *byte == b'/').rev().filter(|name| !name.is_empty()).map(<[u8]>::to_vec).collect()
     };
@@ -390,10 +390,10 @@ fn enters_proc(path: &[u8], follows: bool) -> bool {
         at.push(b'/');
         at.extend_from_slice(&name);
         if at == b"/proc" {
-            return true;
+            return Some(rest.iter().rev().fold(at, |way, name| [&way[..], name].join(&b'/')));
         }
         if rest.is_empty() && !follows {
-            return false;
+            return None;
         }
         match read_link(&at) {
             Ok(to) => {
@@ -401,14 +401,14 @@ fn enters_proc(path: &[u8], follows: bool) -> bool {
                 rest.extend(names(&to));
                 links += 1;
                 if links > 40 {
-                    return false; // the kernel follows no more either
+                    return None; // the kernel follows no more either
                 }
             }
             Err(EINVAL) => {} // no link
-            Err(_) => return false,
+            Err(_) => return None,
         }
     }
-    false
+    None
 }
 
 /// The digest of these bytes, as the engine writes it.

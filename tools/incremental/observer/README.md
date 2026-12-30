@@ -158,8 +158,10 @@ used it. And the right to change what belongs to another user's file, as its mod
 `/tmp`: that rests on who owns it, and no record holds that.
 
 The recorder looks at each path from a process of its own. `/proc/self`, `/dev/fd` and `/dev/stdin` mean the work's process, so
-it reads there where the path leads for the work, and asks about that. A link of somebody's own that leads into `/proc`, such
-as one to `/proc/self/fd`, is the gap `process`, for each unit that uses it: also where nothing is there for the recorder.
+it reads there where the path leads for the work, and asks about that. A link that the unit itself made into `/proc` counts as
+if the unit had named what it leads to. Where such a link goes on by the directory or an open file of a process, and another
+thread or process can change that before the call is done, it is the gap `process`. So is each link into `/proc` that was there
+before the unit, such as one to `/proc/self/fd`: also where nothing is there for the recorder.
 
 Where the client has rights that no mode gives, as root has, a process that gives them up (`setuid`, `capset`, a user
 namespace) may less than the client, which can then not say what that one may. That is the gap `identity`.
