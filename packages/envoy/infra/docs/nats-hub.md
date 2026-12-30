@@ -1401,7 +1401,7 @@ The upgrade:
 
 Take the auth service's release first, then the hub's pin: the hub's roll then restarts every pod after the auth service answers with the denies.
 Where the hub's pin moved first, run a rollout restart of the hub's pods once the auth service's rollout has ended, `kubectl -n <namespace> rollout restart statefulset/<n>`.
-`envoy-infra barrier-read` refuses the hub until one of the two has happened, and names that restart (`envoy-infra barrier-read` and `step-read`).
+`envoy-infra barrier-read` requires a fresh census showing every declared server at the needed login level, no old client outside a held hold, and the hub's deny-render revision (`envoy-infra barrier-read` and `step-read`).
 
 The same release adds Dispatch's two reads of the control store, `$JS.API.STREAM.INFO.ENVOY_CONTROL` and `$JS.API.STREAM.MSG.GET.ENVOY_CONTROL`, to `natsgrant.Dispatch`, and so to `DispatchPermissions` and the auth service's `dispatch` kind.
 They are allows with no deny beside them, so they change no deny digest: a clustered hub takes them for a `dispatchMachineId` user by a reload, and they add no roll to the one above.
@@ -1938,6 +1938,8 @@ From `STORE`, where the containment cut puts `envoy_privacy_answer`, `CLIENTS` i
 The intake receiver sits in `INTAKE`, an account of its own with no JetStream: the account that holds its stores, `ENVOY_INTAKE_DELIVERIES` and `OBJ_envoy_intake_bodies` as `internal/intake/stores` declares them, `JETSTREAM` at the first hold and `STORE` at the containment cut, exports its GitHub and Slack delivery publishes, its body store's chunks and metadata, and its JetStream API calls to `INTAKE` alone, each under its own name.
 `CATCHUP_STORE`, catch-up's storage identity's account, has no JetStream either: each of catch-up's storage calls is a same-name service import into it from the account that holds the call's target, and its own stores, `ENVOY_CATCHUP_REQUESTS`, `KV_envoy_transfers` and `KV_envoy_sender_budget`, sit in `JETSTREAM` at the first hold and in `STORE` at the containment cut, crossing into no account but `CATCHUP_STORE`, none into `CLIENTS`.
 The calls and the subjects of catch-up's streams are the declaration's inputs; production gives none, so no catch-up import renders.
+`ROLE`, the account of the role service's storage identity, has no JetStream: each entry of `natsgrant.RoleStorage` that a store answers is a same-name service import from the account that holds the store, and the watch on the leases delivers through the one inbox prefix that the leases' account exports to it.
+Its store `ENVOY_ROLE_MAILBOXES` moves into `MAILBOXES` at the containment cut, and `KV_envoy_role_groups` and `KV_envoy_role_outcomes` into `STORE`; no call of the three crosses into `CLIENTS`.
 
 The `broker-wake` kind sits alone in `BROKER_WAKE`, with no JetStream and only a same-name service import of `notifications.envoy.brokerwake.*` from `JETSTREAM`.
 The notification stream's acknowledgement returns through that service response to the brokers' `_INBOX_envoy._broker_wake` prefix.
@@ -1999,20 +2001,22 @@ in at that level can publish on a subject of the list, except one with an exempt
 `loginLevel` the hub's file names no level, and every auth service that has the login key answers.
 
 An auth service says which levels it offers in two places: in the name of its connection, as in
-`envoy-broker-callout levels=0-1`, and in its image's label `org.cybermonklabs.envoy.login-levels`. The label
+`envoy-broker-callout levels=0-2`, and in its image's label `org.cybermonklabs.envoy.login-levels`. The label
 also names the broker setting that a level needs. An image without the label offers level 0 alone.
 An auth service follows the hub without a restart of its own. On each new connection it asks for the
 queue of each level that it offers, and keeps the one that the hub accepts.
 
 **Before you raise the level,** check these:
 
-- The pin of `envoy-infra` holds the record of the new level. The component refuses a level that its own
-  release has no record of.
-- `envoy-infra barrier-read` reads the level in that release. Today it does not, so set no level on a hub
-  that serves clients.
-- You can stay at the new level. **On a hub that has the stream ENVOY_NOTIFICATIONS, level 1 is
-  one-way.** That stream already captures subject families whose deny level 0 does not promise, so the
-  hub never goes back to level 0.
+- The pin of `envoy-infra` holds the record of the new level.
+  The component refuses a level that its own release has no record of.
+
+- `envoy-infra barrier-read` and the census parser read the level in that release, and the deployed census prints `census-files-v1`.
+  A stack without the census or that line cannot pass the deployed-grant check.
+
+- You can stay at the new level.
+  **On a hub that has the stream ENVOY_NOTIFICATIONS, level 1 is one-way.**
+  That stream already captures subject families whose deny level 0 does not promise, so the hub never goes back to level 0.
 
 **To raise the level:**
 

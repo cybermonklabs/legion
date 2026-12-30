@@ -1,0 +1,28 @@
+{
+  "type": "artifact.version",
+  "payload": {
+    "artifact_id": "48484848-4848-4848-8848-484848484848",
+    "name": "widget-metrics.csv",
+    "version": {
+      "number": 2,
+      "named": false,
+      "summary": null,
+      "authors": [
+        {
+          "kind": "session",
+          "id": "session-builder",
+          "origin": {
+            "host": "builder-pod",
+            "session_title": "Build widgets"
+          },
+          "service": "system:serviceaccount:agents:builder"
+        }
+      ],
+      "created_at": "2026-12-01T12:00:00.223456Z",
+      "size": 36,
+      "mime": "text/csv",
+      "sha256": "e98d32bbf6994b5c2138cdd2e3dc2a3ba32967a9875f2b2bfb531cb8f9697da6",
+      "token": "sha256:e98d32bbf6994b5c2138cdd2e3dc2a3ba32967a9875f2b2bfb531cb8f9697da6"
+    }
+  }
+}

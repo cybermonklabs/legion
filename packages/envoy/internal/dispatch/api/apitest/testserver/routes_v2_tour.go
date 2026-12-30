@@ -206,14 +206,14 @@ func DeclaredQueryKeys(route core.ApiRouteForTest) []string {
 	return keys
 }
 
-type tourContract struct {
-	location string
+type TourContract struct {
+	Location string
 	Document map[string]any
-	compiler *jsonschema.Compiler
-	compiled map[string]*jsonschema.Schema
+	Compiler *jsonschema.Compiler
+	Compiled map[string]*jsonschema.Schema
 }
 
-func NewTourContract(t *testing.T) *tourContract {
+func NewTourContract(t *testing.T) *TourContract {
 	t.Helper()
 	location, err := filepath.Abs(filepath.Join("../../..", "..", "..", "..", "..", filepath.FromSlash(api.OpenAPIV2DocumentPath)))
 	if err != nil {
@@ -232,10 +232,10 @@ func NewTourContract(t *testing.T) *tourContract {
 	if err := compiler.AddResource(location, document); err != nil {
 		t.Fatalf("load the committed /api/v2 document: %v", err)
 	}
-	return &tourContract{location: location, Document: document, compiler: compiler, compiled: map[string]*jsonschema.Schema{}}
+	return &TourContract{Location: location, Document: document, Compiler: compiler, Compiled: map[string]*jsonschema.Schema{}}
 }
 
-func (contract *tourContract) Hold(t *testing.T, route core.ApiRouteForTest, response *httptest.ResponseRecorder) {
+func (contract *TourContract) Hold(t *testing.T, route core.ApiRouteForTest, response *httptest.ResponseRecorder) {
 	t.Helper()
 	method, status := strings.ToLower(route.Method), strconv.Itoa(response.Code)
 	declared := apitest.OpenAPIAt(contract.Document, "paths", route.Pattern, method, "responses", status)
@@ -279,21 +279,21 @@ func (contract *tourContract) Hold(t *testing.T, route core.ApiRouteForTest, res
 	}
 }
 
-func (contract *tourContract) SchemaAt(t *testing.T, path ...string) *jsonschema.Schema {
+func (contract *TourContract) SchemaAt(t *testing.T, path ...string) *jsonschema.Schema {
 	t.Helper()
 	var pointer strings.Builder
 	for _, token := range path {
 		pointer.WriteString("/" + url.PathEscape(strings.NewReplacer("~", "~0", "/", "~1").Replace(token)))
 	}
-	location := contract.location + "#" + pointer.String()
-	if schema, compiled := contract.compiled[location]; compiled {
+	location := contract.Location + "#" + pointer.String()
+	if schema, compiled := contract.Compiled[location]; compiled {
 		return schema
 	}
-	schema, err := contract.compiler.Compile(location)
+	schema, err := contract.Compiler.Compile(location)
 	if err != nil {
 		t.Fatalf("compile the document's schema at %s: %v", pointer.String(), err)
 	}
-	contract.compiled[location] = schema
+	contract.Compiled[location] = schema
 	return schema
 }
 

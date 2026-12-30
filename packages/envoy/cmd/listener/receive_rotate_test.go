@@ -107,7 +107,7 @@ func (b *releasedBuild) writePolicy(read natsgo.ConsumerConfig) error {
 }
 
 func (b *releasedBuild) bind() error {
-	binding, err := b.client.Subscribe("", bus.Stream, b.consumer, b.handle, natsgo.ManualAck())
+	binding, err := b.client.JS().Subscribe("", b.handle, natsgo.Bind(bus.Stream, b.consumer), natsgo.ManualAck())
 	if err != nil {
 		return err
 	}
@@ -795,6 +795,9 @@ func TestAWildcardSubscriberLeavesTheDurableOnItsSubjectAndThePodReceiving(t *te
 			}
 			handle, received := recordingHandler()
 			timing := testReceiveTiming()
+			if row.transient {
+				timing.moveRetry = 10 * time.Second
+			}
 			started := time.Now()
 			next := startReceiverRigOnHeldLeaseClock(t, uri, row.machineID, "pod-new", handle, timing, patientLeaseTiming())
 			next.awaitState(t, receiveActive, 20*time.Second)
@@ -1491,5 +1494,26 @@ func TestAFreshlyNamedDurableUnderAnOldBuildsPolicyMoves(t *testing.T) {
 					name, info.Config.DeliverSubject, info.Config.AckWait, report.Subject, subject)
 			}
 		})
+	}
+}
+
+func TestAReceiverClaimsNoConsumerOfAnotherName(t *testing.T) {
+	t.Parallel()
+	_, uri := testnats.Start(t)
+	handle, _ := recordingHandler()
+	rig := newReceiverRig(t, uri, "claims-another-name", "pod-a", handle, testReceiveTiming(), testLeaseTiming())
+	before, _, err := attemptListenerDurable(testwait.Context(t), rig.client, rig.consumer, durableRead, nil, "")
+	if err != nil {
+		t.Fatalf("create the durable: %v", err)
+	}
+	if err := rig.receiver.claimDurable(testwait.Context(t), rig.consumer+"-earlier", natsgo.NewInbox()); !errors.Is(err, errDurableHeld) {
+		t.Fatalf("the claim under the name of an earlier consumer = %v, want %v", err, errDurableHeld)
+	}
+	after, err := rig.client.JS().ConsumerInfo(bus.Stream, rig.consumer)
+	if err != nil {
+		t.Fatalf("read the durable after the claim: %v", err)
+	}
+	if after.Config.DeliverSubject != before.Config.DeliverSubject {
+		t.Fatalf("the claim moved the durable to %s, whose messages a term under the other name ignores", after.Config.DeliverSubject)
 	}
 }

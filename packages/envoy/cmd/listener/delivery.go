@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const roleForwardDedupePrefix = contracts.RoleForwardDedupePrefix
@@ -43,8 +44,11 @@ var listenerLaneForwardTimeout = listenerBuildDuration("laneForwardTimeoutBuild"
 
 const (
 	exceptionPublishFailedLine = "listener exception publish failed"
+	programTopicRefusedLine    = "listener ended a message on a program's topic whose envelope names another topic"
 	roleSubjectRefusedLine     = "listener ended a role message published on a subject that is malformed or holds a wildcard, which no copy of it can name as its origin"
 )
+
+const exceptionTries = 3
 
 const listenerDurableOutcomesMetric = "envoy_listener_durable_outcomes_total"
 
@@ -400,15 +404,36 @@ func deliveryExceptionEnvelope(item contracts.Envelope, reason, recipientSession
 	return exception, nil
 }
 
-func publishDeliveryException(client *bus.Client, item contracts.Envelope, reason, recipientSession string) error {
+func publishDeliveryException(clk clock.Clock, client *bus.Client, item contracts.Envelope, reason, recipientSession string) error {
 	exception, err := deliveryExceptionEnvelope(item, reason, recipientSession, 0)
 	if err != nil {
 		return err
 	}
-	if err := client.Publish(exception); err != nil {
+	if client.UsesCoreTransport(exception.Topic) {
+		err = client.Publish(exception)
+	} else {
+		err = storeException(clk, client, exception)
+	}
+	if err != nil {
 		return fmt.Errorf("publish delivery exception: %w", err)
 	}
 	return nil
+}
+
+func storeException(clk clock.Clock, client *bus.Client, exception contracts.Envelope) error {
+	whole, end := clock.WithShownTimeout(clk, context.Background(), bus.PublishBound)
+	defer end()
+	for try := 1; ; try++ {
+		ctx, cancel := clock.WithShownTimeout(clk, whole, bus.PublishBound/exceptionTries)
+		_, err := publishPastInProcess(ctx, clk, func() (bus.StoredAck, error) {
+			return client.PublishAckByKeyWithinKeptFor(ctx, exception, bus.Keep{})
+		})
+		unanswered := ctx.Err() != nil || mayHaveStored(err) || errors.Is(err, nats.ErrNoStreamResponse)
+		cancel()
+		if err == nil || !unanswered || try == exceptionTries || whole.Err() != nil {
+			return err
+		}
+	}
 }
 
 type deliveryOutcome struct {
@@ -444,7 +469,7 @@ func applyDeliveryOutcome(cfg listenerDeliveryHandlerConfig, item contracts.Enve
 	if outcome.exceptionReason != "" && !isExceptionsTopic(item.Topic) && (isControlTopic(item.Topic) || outcome.fanoutRefusal) {
 		if !cfg.edge.publishesException(item) {
 			cfg.edge.withhold(cfg.logger, item, outcome.exceptionReason)
-		} else if err := publishDeliveryException(cfg.client, item, outcome.exceptionReason, outcome.sessionID); err != nil {
+		} else if err := publishDeliveryException(cfg.clk(), cfg.client, item, outcome.exceptionReason, outcome.sessionID); err != nil {
 			cfg.logger.Error(exceptionPublishFailedLine, slog.String("error", err.Error()), slog.String("topic", item.Topic))
 			if outcome.exceptionFailureClearsAttempt {
 				cfg.attemptCache.Clear(key, outcome.sessionID)
@@ -490,6 +515,10 @@ func listenerDeliveryHandler(cfg listenerDeliveryHandlerConfig) func(deliveryMes
 			message.finalize(false)
 			return
 		}
+		if endsUnlessItNamesItsTopic(cfg, message.subject, item) {
+			message.finalize(false)
+			return
+		}
 		if form, ok := contracts.PerSessionFormOf(message.subject); ok {
 			formDelivery(cfg, message, item, form.Session)
 			return
@@ -507,6 +536,17 @@ func listenerDeliveryHandler(cfg listenerDeliveryHandlerConfig) func(deliveryMes
 			fanoutDelivery(cfg, message, item)
 		}
 	}
+}
+
+func endsUnlessItNamesItsTopic(cfg listenerDeliveryHandlerConfig, subject string, item contracts.Envelope) bool {
+	if !strings.HasPrefix(subject, native.ProgramTopicPrefix) || item.Topic == subject {
+		return false
+	}
+	applyDeliveryOutcome(cfg, item, deliveryOutcome{metricStatus: "skipped", log: func(logger *logging.Logger) {
+		logger.Warn(programTopicRefusedLine, slog.String("event_id", item.EventID), slog.String("source", item.Source),
+			slog.String("source_session", item.SourceSession), slog.String("subject", subject), slog.String("topic", item.Topic))
+	}})
+	return true
 }
 
 func writeCoreLaneRoleSend(item contracts.Envelope) {
