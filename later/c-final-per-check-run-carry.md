@@ -1,6 +1,6 @@
 # Part C: run-or-carry list for the frozen candidate
 
-- Candidate: `39aaf09edf24c70b459cd449c282aaedef511149`. It differs from `fed742864339e58171a3646a99fc901474842cb4` only in the unit test file `host-records-stop-returns.test.ts`. This list was first made for `494bfce5`. `9dea2775` then changed three lines in `copiedFollows`, and `fed74286` changed about 20 lines in `extensions/envoy.ts`, as the last three rows of the next table say. No row's decision changes by either. It holds main `06f2ab4dcf8e55502d9f8d943893a9fb95f4332f`.
+- Candidate: `39aaf09edf24c70b459cd449c282aaedef511149`. The head of #16358 is now `108a38117378d1d185d29d338757f704814352c5`. It differs only in `skills/envoy/SKILL.md` and two changelog entries, and holds no other change to code or tests. So every row here counts for it: the scripted model does not act on the skill's words. It differs from `fed742864339e58171a3646a99fc901474842cb4` only in the unit test file `host-records-stop-returns.test.ts`. This list was first made for `494bfce5`. `9dea2775` then changed three lines in `copiedFollows`, and `fed74286` changed about 20 lines in `extensions/envoy.ts`, as the last three rows of the next table say. No row's decision changes by either. It holds main `06f2ab4dcf8e55502d9f8d943893a9fb95f4332f`.
 - Prior tested head: `b40986ef56c578e16e561fb891a7f379b04260d6`, on main `85babb4cd3fa44a0d047af4af58c1374dac9c974`.
 - Driver: `f108a8cb0a26bcda5b8499f15825fedc5e9bf64d` for the rows still to run. The carried rows name their runs.
 - Authority: spec v50, Verification v44, and the architect's bar in dispatch://INFRA-8612/comment/b8f0d1a0-5978-46ee-a6ec-9d403f6cffdf. The bar says: "your runs on `b40986ef` count for each row that these five don't touch. At the pushed head: the rows with a Stop or a Retry of a typed message, the fork, and one plain pass over the rest of the list's first rows."
@@ -23,6 +23,8 @@
 
 ## Run
 
+**All rows of this table pass at `39aaf09e`.** Plain: [52675175816](https://github.com/cybermonklabs/legion/actions/runs/52675175816). Fork: [52675120204](https://github.com/cybermonklabs/legion/actions/runs/52675120204). Held: [52675236269](https://github.com/cybermonklabs/legion/actions/runs/52675236269) on `b3f53cae`. Private: the SQL receipt run at `39aaf09e`. Details are in dispatch://INFRA-8612/artifact/tester-runs-md, "Part C at its pushed head 39aaf09e".
+
 | Schedule | Stores | Decision | Build | Reason |
 | --- | --- | --- | --- | --- |
 | `stop/own-picture-returned-card` | file, sql | run | plain | Stop of a typed message; steer and aside, submitted and never submitted |
@@ -40,14 +42,13 @@
 | `upgrade/over-an-older-build-on-the-database` | sql | run | plain | Retry of a typed message after the upgrade |
 | `upgrade/killed-at-the-take` | file, sql | run | plain | Retry of a typed message, and an open attempt taken over from the release |
 | `upgrade/other-mode-after-the-upgrade` | file, sql | run | plain | Stop on the release and Retries after the upgrade |
-| `stop/corrected-then-stopped` | file, sql | run | plain | Stop and a second attempt of a typed message |
+| `stop/corrected-then-stopped` | sql | run | plain | Stop and a second attempt of a typed message. The row always opens the SQL store, so there is no file run of it |
 | `stop/retried-then-stopped` | file, sql | run | plain | Stop and a second attempt of a typed message |
 | `stop/behind-a-picture` | file, sql | run | plain | Stop of a typed message |
 | `stop/stopped-while-asking` | file, sql | run | plain | Stop of a typed message |
 | `stop/stop-not-known-retry` | file, sql | run | held | Stop, then a Retry after a restart |
 | `stop/still-in-envoy` | file, sql | run | plain | Stop of a typed message |
 | `receipt-time/requested-save` | sql | run | private | SQL: run once with the disk witness, on the private runner. File: carry (p99 15 ms), since the diff changes how a journal is read at a start and no save |
-| `rollback/new-old-new`, `handled/answer-behind-a-proxy` | pods | run | kind | run in kind pods; no result yet |
 | `lost-record/pi-fork-written-by-main` | file, sql | run | fork | the bar's point 6: a card that today's release wrote in the fork, after the upgrade. No other row drives it. Its fixture is in the final driver `f108a8cb` |
 | `expiry/reconnect-losses` | file, sql | run | plain | the b409 run used the listener of main `3395b1b2`, which did not hold #2404. That change rewrote the expiry walk that this row drives. On the candidate's own listener |
 | `expiry/unread-losses` | file, sql | run | plain | the same |
@@ -60,6 +61,8 @@ A carry keeps the result and the controls of its run. "plain pass" marks one of 
 
 | Schedule | Stores | Decision | Run | Why the diff does not reach it |
 | --- | --- | --- | --- | --- |
+| `rollback/new-old-new` | pods | carry | 52656975029 | session mail, and one `!` command of the older build, which the repeat line leaves out; no Stop, no Retry of a typed message, no fork |
+| `handled/answer-behind-a-proxy` | pods | carry | 52656975029 | side questions and commands without a restart, Stop or Retry; acceptance ended before Dispatch went away |
 | `upgrade/accepted-before-note` | file | carry | 52618213561 | only the same attempt comes back, and it had its line at b409 already; no Stop |
 | `upgrade/accepted-before-note-on-the-database` | sql | carry | 52618213561 | only the same attempt comes back, and it had its line at b409 already; no Stop |
 | `handled/message-kinds` | file, sql | carry | 52618628099 | only the same attempt comes back, and it had its line at b409 already; no Stop |
