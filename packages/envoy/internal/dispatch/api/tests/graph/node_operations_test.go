@@ -292,6 +292,34 @@ func TestANodeStandsOnlyUnderASourceOfItsIssue(t *testing.T) {
 	}
 }
 
+func TestTheIssueReadSaysWhetherTheConversationHoldsARequirementOrACheck(t *testing.T) {
+	t.Parallel()
+	rig := newNodeOperationsRig(t)
+	other := apitest.CreateInteractionIssue(t, rig.handler, "SIDE", "Another conversation tree", "A spec.\n").Key
+	holds := func(when, issue string, want bool) {
+		t.Helper()
+		response := apitest.WantStatus(t, "read "+issue, apitest.DispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/issues/"+issue, nil, "bob"), http.StatusOK)
+		read := apitest.DecodeBody[map[string]json.RawMessage](t, response)
+		if wanted, _ := json.Marshal(want); string(read["conversation_nodes"]) != string(wanted) {
+			t.Fatalf("%s, the read of %s answers conversation_nodes %q, want %s", when, issue, read["conversation_nodes"], wanted)
+		}
+	}
+
+	holds("on a new issue", rig.issue, false)
+	source := rig.source()
+	rig.comment("alice", map[string]any{"body": "Which order?"})
+	apitest.CreateIssueAsk(t, rig.handler, rig.issue, "Which order do writes keep?")
+	holds("with only posts and an ask", rig.issue, false)
+
+	proposal := rig.requirement(nodeOperationsAgent, source)
+	holds("after an agent proposes a requirement", rig.issue, true)
+	holds("with a requirement on another issue alone", other, false)
+	if rejected := rig.write("alice rejects the proposal", "alice", nodeOp("delete", proposal))[0]; rejected.State != graphstore.StateGone {
+		t.Fatalf("the rejected proposal is %s, want gone", rejected.State)
+	}
+	holds("after alice rejects the requirement", rig.issue, true)
+}
+
 // If this test fails because it is brittle, delete it.
 func TestOnlyACredentialThatHoldsApproveSettlesARequirement(t *testing.T) {
 	t.Parallel()
