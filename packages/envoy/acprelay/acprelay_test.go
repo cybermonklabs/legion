@@ -7,7 +7,9 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -121,11 +123,11 @@ func TestOneViewerTooManyIsRefused(t *testing.T) {
 	require.ErrorIs(t, err, ErrRefused)
 }
 
-func TestALostOrForeignPieceClosesOnlyItsViewer(t *testing.T) {
+func TestALostPieceClosesOnlyItsViewer(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
 	agents, nc, other := serve(t, url), testnats.Connect(t, url), testnats.Connect(t, url)
-	ups, err := other.SubscribeSync(subject(session, "up.*"))
+	ups, err := other.SubscribeSync(Subject(session, "up.*"))
 	require.NoError(t, err)
 	require.NoError(t, other.Flush())
 
@@ -136,7 +138,7 @@ func TestALostOrForeignPieceClosesOnlyItsViewer(t *testing.T) {
 
 	answer, err := ups.NextMsg(5 * time.Second)
 	require.NoError(t, err)
-	require.NoError(t, other.PublishMsg(&nats.Msg{Subject: answer.Subject, Header: nats.Header{kind: {data}, number: {"7"}}, Data: []byte("x")}))
+	require.NoError(t, other.PublishMsg(&nats.Msg{Subject: answer.Subject, Reply: string(answer.Data), Header: nats.Header{kind: {data}, number: {"7"}}, Data: []byte("x")}))
 	_, err = fromBroken.ReadByte()
 	require.ErrorContains(t, err, "a piece is lost")
 	says(t, stays, bufio.NewReader(agent), "still here")
@@ -144,40 +146,61 @@ func TestALostOrForeignPieceClosesOnlyItsViewer(t *testing.T) {
 
 func TestASecondProgramOfTheSessionDoesNotTouchTheView(t *testing.T) {
 	t.Parallel()
-	_, url := testnats.Start(t)
-	agents := serve(t, url)
-	late := make(chan struct{})
-	serveWith(t, url, func(context.Context) (io.ReadWriteCloser, error) {
-		<-late
-		return nil, errors.New("too late")
-	})
-	nc, other := testnats.Connect(t, url), testnats.Connect(t, url)
-	ups, err := other.SubscribeSync(subject(session, "up.*"))
-	require.NoError(t, err)
-	require.NoError(t, other.Flush())
+	for _, row := range []struct {
+		name string
+		dial func() (io.ReadWriteCloser, error)
+		last string
+	}{
+		{"it refuses", func() (io.ReadWriteCloser, error) { return nil, errors.New("too late") }, refused},
+		{"it opens and its agent speaks", func() (io.ReadWriteCloser, error) {
+			ours, theirs := net.Pipe()
+			go func() { _, _ = io.WriteString(theirs, "from the second\n") }()
+			return ours, nil
+		}, data},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			_, url := testnats.Start(t)
+			agents := serve(t, url)
+			late := make(chan struct{})
+			serveWith(t, url, func(context.Context) (io.ReadWriteCloser, error) {
+				<-late
+				return row.dial()
+			})
+			nc, other := testnats.Connect(t, url), testnats.Connect(t, url)
+			ups, err := other.SubscribeSync(Subject(session, "up.*"))
+			require.NoError(t, err)
+			require.NoError(t, other.Flush())
 
-	_, from := dialed(t, nc)
-	agent := <-agents
-	says(t, agent, from, "before")
-	close(late)
-	for {
-		msg, err := ups.NextMsg(5 * time.Second)
-		require.NoError(t, err)
-		if msg.Header.Get(kind) == refused {
-			break
-		}
+			_, from := dialed(t, nc)
+			agent := <-agents
+			says(t, agent, from, "before")
+			first, err := ups.NextMsg(5 * time.Second)
+			require.NoError(t, err)
+			require.Equal(t, opened, first.Header.Get(kind))
+			_, err = ups.NextMsg(5 * time.Second)
+			require.NoError(t, err)
+			close(late)
+			for {
+				msg, err := ups.NextMsg(5 * time.Second)
+				require.NoError(t, err)
+				if msg.Header.Get(kind) == row.last {
+					break
+				}
+			}
+			says(t, agent, from, "after")
+		})
 	}
-	says(t, agent, from, "after")
 }
 
 func TestOnlyAReplySubjectOfTheSessionIsAnswered(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
 	agents, nc := serve(t, url), testnats.Connect(t, url)
-	for _, reply := range []string{"_INBOX.a.1", subject("session-2", "up.a"), subject(session, "up.a.b")} {
+	for _, reply := range []string{"_INBOX.a.1", Subject("session-2", "up.a"), Subject(session, "up.a.b")} {
 		in, err := nc.SubscribeSync(reply)
 		require.NoError(t, err)
-		require.NoError(t, nc.PublishMsg(&nats.Msg{Subject: subject(session, "open"), Reply: reply}))
+		require.NoError(t, nc.PublishMsg(&nats.Msg{Subject: Subject(session, "open"), Reply: reply}))
 		_, err = in.NextMsg(200 * time.Millisecond)
 		require.ErrorIs(t, err, nats.ErrTimeout, reply)
 	}
@@ -192,16 +215,20 @@ func TestASilentSideEndsAndAQuietOneStays(t *testing.T) {
 	nc := testnats.Connect(t, url)
 	const beat = 100 * time.Millisecond
 	ends := func(name string) *nats.Subscription {
-		in, err := listen(nc, subject(session, "up."+name))
+		in, err := nc.SubscribeSync(Subject(session, "up."+name))
 		require.NoError(t, err)
 		return in
 	}
-	a, b := start(nc, ends("a"), subject(session, "up.b"), beat), start(nc, ends("b"), subject(session, "up.a"), beat)
+	a, b := start(nc, ends("a"), Subject(session, "up.b"), beat), start(nc, ends("b"), Subject(session, "up.a"), beat)
 	defer func() { _, _ = a.Close(), b.Close() }()
-	alone := start(nc, ends("alone"), subject(session, "up.nobody"), beat)
+	ends("mute")
+	facesMute := start(nc, ends("c"), Subject(session, "up.mute"), beat)
+	facesNobody := start(nc, ends("d"), Subject(session, "up.nobody"), beat)
 
-	_, err := alone.Read(make([]byte, 1))
+	_, err := facesMute.Read(make([]byte, 1))
 	require.ErrorContains(t, err, "silent")
+	_, err = facesNobody.Read(make([]byte, 1))
+	require.ErrorIs(t, err, nats.ErrNoResponders)
 	time.Sleep(3 * beat)
 	says(t, a, bufio.NewReader(b), "quiet, and still here")
 }
@@ -216,4 +243,90 @@ func TestALineThatIsTooLargeEndsTheConnection(t *testing.T) {
 	require.Error(t, err)
 	_, err = agent.Read(make([]byte, 1))
 	require.ErrorIs(t, err, io.EOF)
+}
+
+// Nobody reads what came, and the end is noticed all the same.
+func TestASideThatReadsNothingStillEnds(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	nc := testnats.Connect(t, url)
+	at, from := Subject(session, "up.a"), Subject(session, "down.a")
+	_, err := nc.SubscribeSync(from)
+	require.NoError(t, err)
+	send := func(n int, body []byte) {
+		require.NoError(t, nc.PublishMsg(&nats.Msg{Subject: at, Reply: from, Header: nats.Header{kind: {data}, number: {strconv.Itoa(n)}}, Data: body}))
+	}
+	ended := func(c *conn) {
+		select {
+		case <-c.done:
+		case <-time.After(10 * time.Second):
+			require.Fail(t, "the connection stays open")
+		}
+	}
+	for _, row := range []struct {
+		name, why string
+		beat      time.Duration
+		pieces    int
+	}{{"the other side is silent", "silent", 100 * time.Millisecond, 2}, {"too much is unread", "took too little", time.Minute, unreadMost/pieceMost + 1}} {
+		t.Run(row.name, func(t *testing.T) {
+			in, err := nc.SubscribeSync(at)
+			require.NoError(t, err)
+			c := start(nc, in, from, row.beat)
+			for n := range row.pieces {
+				send(n+1, make([]byte, pieceMost))
+			}
+			ended(c)
+			_, err = io.Copy(io.Discard, c)
+			require.ErrorContains(t, err, row.why)
+		})
+	}
+}
+
+func TestAWriteThatFailsEndsTheConnection(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	nc := testnats.Connect(t, url)
+	in, err := nc.SubscribeSync(Subject(session, "up.a"))
+	require.NoError(t, err)
+	c := start(nc, in, "", time.Minute)
+	defer func() { _ = c.Close() }()
+	_, err = c.Write([]byte("{}\n"))
+	require.ErrorIs(t, err, nats.ErrBadSubject)
+	_, err = c.Write([]byte("{}\n"))
+	require.ErrorIs(t, err, io.ErrClosedPipe)
+}
+
+// stuck is an agent that takes nothing.
+type stuck struct {
+	writes chan struct{}
+	closed chan struct{}
+	once   sync.Once
+}
+
+func (s *stuck) Read([]byte) (int, error) { <-s.closed; return 0, io.EOF }
+
+func (s *stuck) Write([]byte) (int, error) {
+	s.writes <- struct{}{}
+	<-s.closed
+	return 0, io.ErrClosedPipe
+}
+
+func (s *stuck) Close() error { s.once.Do(func() { close(s.closed) }); return nil }
+
+func TestAnAgentThatTakesNothingIsLeftWhenItsViewerLeaves(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	agent := &stuck{writes: make(chan struct{}, 1), closed: make(chan struct{})}
+	defer func() { _ = agent.Close() }()
+	serveWith(t, url, func(context.Context) (io.ReadWriteCloser, error) { return agent, nil })
+	viewer, _ := dialed(t, testnats.Connect(t, url))
+	_, err := io.WriteString(viewer, "{}\n")
+	require.NoError(t, err)
+	<-agent.writes
+	require.NoError(t, viewer.Close())
+	select {
+	case <-agent.closed:
+	case <-time.After(10 * time.Second):
+		require.Fail(t, "the connection to the agent stays open")
+	}
 }
