@@ -28,7 +28,7 @@ function store(file: string, steps?: HostFileSteps, of = binding) {
   return createHostFileRecords({
     file,
     binding: of,
-    journal: async () => ({ kind: "found", value: journal }),
+    journal: async () => ({ kind: "found", value: { ...journal, journalId: of.journalId } }),
     findRow: async () => ({ kind: "absent" }),
     confirmRows: async () => ({ kind: "absent" }),
     steps,
