@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  In Codex, a message that a hook took waits no longer than its turn: also where a `/resume` left the
+  turn open, or a shared app server unloaded the thread. After `/new` or `/fork` the Envoy tools of the
+  new thread work at once, and those of a thread that Envoy does not serve now send nothing. A role
+  that a session claims after a move gets its mail also where the session before had seen the same
+  event. Words that a person queued by hand stay in the queue when a message has the same words. A
+  notice that comes while a transcript is still being read is no longer lost. A fork that cannot read
+  a source has its whole minute, and one bad row in the file of a session's turns loses no other row.
+time: 2026-12-30T16:00:00Z
+custom:
+  Issue: INFRA-8612
