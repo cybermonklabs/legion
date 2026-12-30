@@ -170,8 +170,13 @@ function useSingleView(
   record: string | undefined,
   shown: boolean,
   rowOf: (threadId: string) => string | undefined
-): { readonly land: (threadId: string) => void; readonly remember: () => void } {
+): {
+  readonly land: (threadId: string) => void;
+  readonly openedBy: (opener: HTMLElement | undefined) => void;
+  readonly remember: () => void;
+} {
   const rowOfNow = useRef(rowOf);
+  const opener = useRef<HTMLElement | undefined>(undefined);
   useLayoutEffect(() => {
     rowOfNow.current = rowOf;
   });
@@ -187,10 +192,16 @@ function useSingleView(
       placed.current = undefined;
       const back = listPlace.current;
       listPlace.current = undefined;
-      if (!single) return;
-      const scroller = box.querySelector<HTMLElement>(LIST_SCROLLER);
+      const from = was === NEW_THREAD ? opener.current : undefined;
+      opener.current = undefined;
+      const scroller = single ? box.querySelector<HTMLElement>(LIST_SCROLLER) : null;
       if (scroller !== null && back !== undefined) scroller.scrollTop = back;
       if (was === undefined || !focusFell()) return;
+      if (from?.isConnected) {
+        from.focus({ preventScroll: true });
+        return;
+      }
+      if (!single) return;
       const id = rowOfNow.current(was);
       const row =
         (id === undefined
@@ -224,6 +235,9 @@ function useSingleView(
   return {
     land: (threadId) => {
       landing.current = single ? threadId : undefined;
+    },
+    openedBy: (element) => {
+      opener.current = element;
     },
     remember: () => {
       if (!single || box === null) return;
@@ -752,7 +766,8 @@ export default function ThreadsTab({
   const controls = (
     <ThreadsControls
       closedOf={closedOf}
-      onNewThread={() => {
+      onNewThread={(element) => {
+        single.openedBy(element);
         if (record === undefined) single.remember();
         else open(undefined, true);
         setComposing(true);
