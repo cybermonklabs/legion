@@ -36,7 +36,7 @@ type MentionListener struct {
 	Landed          func(MentionListenerSend)
 	arrived         chan string
 	lookupsHeld     int
-	lookupsAnswered int
+	LookupsAnswered int
 }
 
 type mentionStall struct {
@@ -93,7 +93,7 @@ func NewMentionListenerOn(t *testing.T, now func() time.Time) (*httptest.Server,
 			defer func() {
 				state.Mu.Lock()
 				defer state.Mu.Unlock()
-				state.lookupsAnswered++
+				state.LookupsAnswered++
 			}()
 		}
 		switch {

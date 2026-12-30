@@ -3,6 +3,7 @@
 package rest_test
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -17,8 +18,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-func delegatedRequest(request *http.Request) *http.Request {
-	return api.WithDecodedV2ForTest(request, &core.V2RequestForTest{Delegated: true})
+func readBodyAs(route core.ApiRouteForTest, request *http.Request, delegated bool) error {
+	decoder := api.MustV2DecoderForTest(route)
+	if !delegated {
+		_, err := api.V2DecoderReadBodyForTest(decoder, request)
+		return err
+	}
+	request = api.WithDecodedV2ForTest(request, &core.V2RequestForTest{Delegated: true})
+	data, err := api.V2DecoderReadJSONBytesForTest(decoder, request)
+	if err != nil {
+		return err
+	}
+	_, decodeErr, refusal := api.DecodeDelegatedBodyForTest(&route, request, data)
+	return cmp.Or(decodeErr, refusal)
 }
 
 func TestAMemberRuleHoldsForEveryBodyThatIsRead(t *testing.T) {
@@ -118,17 +130,14 @@ func TestADelegatedRequestWithNoBodyIsRefusedWhereItsStateIsAskedFor(t *testing.
 		{"another caller", "resolved", false, ""},
 	} {
 		for _, length := range []int64{0, -1} {
-			decoder := api.MustV2DecoderForTest(core.ApiRouteForTest{
+			route := core.ApiRouteForTest{
 				Method: http.MethodPost, Pattern: "/walked",
 				Body:       core.RequestBodyForTest{Kind: core.BodyJSONForTest, Type: struct{}{}, Optional: true},
 				Delegation: core.DelegationResolveForTest, DelegationState: row.state,
-			})
+			}
 			request := apitest.RawJSONRequest(http.MethodPost, "/walked", "")
 			request.ContentLength = length
-			if row.delegated {
-				request = delegatedRequest(request)
-			}
-			_, err := api.V2DecoderReadBodyForTest(decoder, request)
+			err := readBodyAs(route, request, row.delegated)
 			if got := refusalCodeOf(err); got != row.want {
 				t.Errorf("%s, content length %d: refusal %q (%v), want %q", row.name, length, got, err, row.want)
 			}
@@ -153,11 +162,7 @@ func TestADelegatedListBodyIsNoStateRequest(t *testing.T) {
 			{"a delegated caller's permitted state", `{"state":"` + route.DelegationState + `"}`, true, ""},
 			{"another caller's list", `[]`, false, "STATE_INVALID"},
 		} {
-			request := apitest.RawJSONRequest(route.Method, "/walked", row.body)
-			if row.delegated {
-				request = delegatedRequest(request)
-			}
-			_, err := api.V2DecoderReadBodyForTest(api.MustV2DecoderForTest(route), request)
+			err := readBodyAs(route, apitest.RawJSONRequest(route.Method, "/walked", row.body), row.delegated)
 			if got := refusalCodeOf(err); got != row.want {
 				t.Errorf("%s %s, %s: %q (%v), want %q", route.Method, route.Pattern, row.name, got, err, row.want)
 			}
