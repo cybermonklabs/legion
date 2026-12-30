@@ -2,6 +2,7 @@ import { Tab, TabList, Tabs } from "@legion/design/ui";
 import type { ReactNode } from "react";
 
 import type { AskApprovalDocument, Version } from "../../api/types";
+import { StripMeasure } from "../../components/strip-text";
 import { borderDefault } from "../../theme/shell-classes";
 
 export const REQUEST_DOCUMENTS_LABEL = "Document shown";
@@ -21,16 +22,22 @@ export function DocumentTabs({
   return (
     <Tabs value={shown}>
       <TabList aria-label={REQUEST_DOCUMENTS_LABEL} className="mb-2 border-b-0">
-        {documents.map((document) => (
-          <Tab
-            data-approval-document-tab={document.artifact_id}
-            key={document.artifact_id}
-            onClick={() => onPick(document.artifact_id)}
-            value={document.artifact_id}
-          >
-            {`${document.name} v${document.version}`}
-          </Tab>
-        ))}
+        {documents.map((document) => {
+          const words = `${document.name} v${document.version}`;
+          return (
+            <Tab
+              data-approval-document-tab={document.artifact_id}
+              key={document.artifact_id}
+              onClick={() => onPick(document.artifact_id)}
+              value={document.artifact_id}
+            >
+              <span className="inline-grid *:col-start-1 *:row-start-1">
+                <StripMeasure className="font-semibold" text={words} />
+                <span>{words}</span>
+              </span>
+            </Tab>
+          );
+        })}
       </TabList>
     </Tabs>
   );

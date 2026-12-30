@@ -673,7 +673,9 @@ const APPROVAL_PARTS = {
   "a document's name": "[data-request-document] > :first-child",
   "a document's tab": "[data-approval-document-tab]",
   "a reply's words": "[data-ask-thread] [data-reply] p:not([data-quote-skip])",
+  "the change line": "[data-approval-marking]",
   "the document tabs": '[role="tablist"][aria-label="Document shown"]',
+  "the version picker": "[data-approval-version]",
 } as const;
 
 for (const { covers, width } of [
