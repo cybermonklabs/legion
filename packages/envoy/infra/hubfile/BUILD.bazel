@@ -21,6 +21,7 @@ go_test(
     name = "hubfile_test",
     size = "small",
     srcs = ["hubfile_test.go"],
+    data = glob(["testdata/**"]),
     deps = [
         ":hubfile",
         "//packages/envoy/natslayout",

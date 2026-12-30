@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -306,14 +307,22 @@ func stringList(t *testing.T, v any) []string {
 }
 
 // The read finds the hub's file only by the volume that the chart mounts, so a chart that mounts it in
-// another form would make the read refuse every hub.
+// another form would make the read refuse every hub. The test's server names each object's namespace,
+// as the API server does and the chart does not.
 func TestTheBarrierReadFindsTheFileThatTheChartMounts(t *testing.T) {
 	t.Parallel()
 	r := renderClusteredHub(t)
 	configMap := r.release + "-config"
+	served := func(kind, name string) map[string]any {
+		object := maps.Clone(r.one(t, kind, name))
+		metadata := maps.Clone(object["metadata"].(map[string]any))
+		metadata["namespace"] = r.namespace
+		object["metadata"] = metadata
+		return object
+	}
 	objects := map[string]map[string]any{
-		"/apis/apps/v1/namespaces/" + r.namespace + "/statefulsets/" + r.release: r.one(t, "StatefulSet", r.release),
-		"/api/v1/namespaces/" + r.namespace + "/configmaps/" + configMap:         r.one(t, "ConfigMap", configMap),
+		"/apis/apps/v1/namespaces/" + r.namespace + "/statefulsets/" + r.release: served("StatefulSet", r.release),
+		"/api/v1/namespaces/" + r.namespace + "/configmaps/" + configMap:         served("ConfigMap", configMap),
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		object, held := objects[request.URL.Path]
