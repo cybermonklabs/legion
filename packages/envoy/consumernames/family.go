@@ -2,7 +2,6 @@ package consumernames
 
 import (
 	"fmt"
-	"strconv"
 	"strings"
 
 	"github.com/nats-io/nats.go/jetstream"
@@ -24,7 +23,6 @@ const (
 	DispatchDeliveryDurable = "delivery-events"
 	DispatchJobDurable      = "delivery-jobs"
 	daemonDurablePrefix     = "legion-go-"
-	ListenerDurablePrefix   = "listener-"
 )
 
 func SessionNaming() Naming {
@@ -36,26 +34,6 @@ func SessionNaming() Naming {
 		},
 		CheckKey: CheckKey,
 	}
-}
-
-func DurableNaming() Naming {
-	durable := func(key string) string {
-		durable, _ := durableOfKey(key)
-		return durable
-	}
-	return Naming{Prefix: durable, Fixed: durable, Metadata: func(key string) map[string]string {
-		return map[string]string{LogicalMetadataKey: durable(key)}
-	}, CheckKey: checkListenerDurableKey}
-}
-
-func checkListenerDurableKey(key string) error {
-	if err := CheckDurableKey(key); err != nil {
-		return err
-	}
-	if durable, _ := durableOfKey(key); len(durable) <= len(ListenerDurablePrefix) || !strings.HasPrefix(durable, ListenerDurablePrefix) {
-		return fmt.Errorf("%w: %q is the key of the durable %q, no listener's (%s<machine id>)", ErrInvalidKey, key, durable, ListenerDurablePrefix)
-	}
-	return nil
 }
 
 func LogicalNaming() Naming {
@@ -160,8 +138,6 @@ func FamilyNaming(family, logical string) (Naming, error) {
 	case family == DispatchFamily:
 		naming = LogicalNaming()
 		naming.CheckKey = checkDispatchKey
-	case strings.HasPrefix(logical, durableKeyPrefix):
-		naming = DurableNaming()
 	default:
 		naming = SessionNaming()
 	}
@@ -193,28 +169,4 @@ func (naming Naming) names() *Names {
 
 func (n *Names) Naming() Naming {
 	return Naming{Prefix: n.cfg.Prefix, Fixed: n.cfg.Fixed, Metadata: n.cfg.Metadata, CheckKey: n.cfg.CheckKey}
-}
-
-func durableOfKey(key string) (string, bool) {
-	escaped, ok := strings.CutPrefix(key, durableKeyPrefix)
-	if !ok || escaped == "" {
-		return "", false
-	}
-	var durable strings.Builder
-	for i := 0; i < len(escaped); i++ {
-		if escaped[i] != '=' {
-			durable.WriteByte(escaped[i])
-			continue
-		}
-		if i+2 >= len(escaped) {
-			return "", false
-		}
-		b, err := strconv.ParseUint(escaped[i+1:i+3], 16, 8)
-		if err != nil {
-			return "", false
-		}
-		durable.WriteByte(byte(b))
-		i += 2
-	}
-	return durable.String(), true
 }
