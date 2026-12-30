@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -180,6 +182,73 @@ func TestASendForARoleLeavesItsKeepRoomForTheOriginHeader(t *testing.T) {
 	}
 	if got := counterValue(t, metricsBody(t, rig.harness), `envoy_origin_headers_dropped_total{path="keep",source="dispatch"}`); got > 0 {
 		t.Errorf("the listener counts %d headers left out, want none", got)
+	}
+}
+
+func TestASendToARolesHolderLeavesRoomAfterItsEpoch(t *testing.T) {
+	t.Parallel()
+	const role, target, limit = "holder-room", "ses_holder_room", sizedCap + native.OriginHeaderRoomBytes
+	rig := newSenderLimitRig(t, bus.WithMaxPayloadCap(limit))
+	useDispatchPrincipal(rig.deps, sizedPrincipal)
+	rig.deps.confirmed = newConfirmedRecord(t)
+	claimRoleFor(t, rig.deps.registry, rig.deps.sessions, target, role, nil)
+	roles, err := rig.harness.client.JS().KeyValue(bus.RoleClaimBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry, err := roles.Get(role)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var claim store.RoleClaim
+	if err := json.Unmarshal(entry.Value(), &claim); err != nil {
+		t.Fatal(err)
+	}
+	claim.GrantID = "9223372036854775807-" + strings.Repeat("a", 32)
+	claim.BoundEpoch, claim.BoundGrantID = math.MaxInt64, claim.GrantID
+	body, err := json.Marshal(claim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := roles.Update(role, body, entry.Revision()); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "the holder's widest epoch", func() bool {
+		held, epoch, err := readRoleClaimHolder(t.Context(), *rig.deps.delivery, role)
+		return err == nil && held == target && epoch == math.MaxInt64
+	})
+	send := func(length int, key string) *httptest.ResponseRecorder {
+		return inventoryMessageCall(t, rig.mux, "send", map[string]any{
+			"source": "dispatch", "target_session": target, "role": role, "message": sizedPayload(length), "idempotency_key": key,
+		}, true, sizedPrincipal)
+	}
+	const calibration = 300
+	if answer := send(calibration, "calibration"); answer.Code != http.StatusOK {
+		t.Fatalf("calibration: %d %s", answer.Code, answer.Body.String())
+	}
+	subject := contracts.LegacyAgentSubject(target)
+	stored := inventoryLastStored(t, rig.harness.client, subject)
+	var forwarded contracts.Envelope
+	if err := json.Unmarshal(stored.Data, &forwarded); err != nil || forwarded.HolderEpoch == nil || *forwarded.HolderEpoch != math.MaxInt64 {
+		t.Fatalf("calibration did not store the widest epoch: %s (%v)", stored.Data, err)
+	}
+	measured := inventoryMessageBytes(&natsgo.Msg{Data: stored.Data, Header: natsgo.Header{natsgo.MsgIdHdr: stored.Header.Values(natsgo.MsgIdHdr)}})
+	atRoom := calibration + limit - native.OriginHeaderRoomBytes - measured
+	before := inventoryStoredCount(t, rig.harness.client, ">")
+	answer := send(atRoom+1, "one-too-big")
+	if answer.Code != http.StatusRequestEntityTooLarge || !strings.Contains(answer.Body.String(), fmt.Sprintf("a message of %d bytes", limit-native.OriginHeaderRoomBytes+1)) {
+		t.Fatalf("one byte past the room: %d %s", answer.Code, answer.Body.String())
+	}
+	if after := inventoryStoredCount(t, rig.harness.client, ">"); after != before {
+		t.Fatalf("the refused send stored %d messages", after-before)
+	}
+	if answer := send(atRoom, "fits-at-end"); answer.Code != http.StatusOK {
+		t.Fatalf("exact room: %d %s", answer.Code, answer.Body.String())
+	}
+	stored = inventoryLastStored(t, rig.harness.client, subject)
+	measured = inventoryMessageBytes(&natsgo.Msg{Data: stored.Data, Header: natsgo.Header{natsgo.MsgIdHdr: stored.Header.Values(natsgo.MsgIdHdr)}})
+	if measured != limit-native.OriginHeaderRoomBytes {
+		t.Fatalf("the stored send takes %d bytes, want %d and exactly 8 KiB free", measured, limit-native.OriginHeaderRoomBytes)
 	}
 }
 

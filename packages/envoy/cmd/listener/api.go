@@ -692,6 +692,9 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				return
 			}
 			item.HolderEpoch = envelopeHolderEpoch(holderEpoch)
+			if refuseTooLargeToPublish(w, d, record, item, placed.msgID) {
+				return
+			}
 		}
 		found, foundState, err := d.shownSessionEntry(ctx, r, recipientSession, sendRequestBound(sendSessionReadTimeout), notGone)
 		if hidden, confErr := edgeScopeOf(r, nil).hidesConfirmed(ctx, d.sessions, recipientSession, found, err); confErr != nil {
@@ -734,6 +737,9 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				return
 			}
 			target, recipientState, err = result.Entry, result.HolderState, nil
+			if refuseTooLargeToPublish(w, d, record, item, placed.msgID) {
+				return
+			}
 		}
 		hasEntry := err == nil
 		wakeOwed := false
