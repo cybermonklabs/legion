@@ -177,6 +177,17 @@ beside it that took the port after the call and before the end of the unit makes
 is not loopback, and for a unit in a network of its own, that nobody listens stays the gap `network`. A server of somebody
 else that comes after the call and goes before the record is made is not seen, as a file that changes and changes back is not.
 
+The kernel's list of sockets is not enough to say `nobody`. A packet rule, such as an `iptables` REDIRECT or DNAT or an `nft`
+redirect, can pass the port on to a server that listens at another port, and the list then shows nobody where a call
+connects. So where the list shows nobody, the recorder makes a call of its own while the unit's call waits, and again when it
+makes the record; only a refusal is `nobody`. Where its first call connects, gets no reply within 2 seconds or fails else, the
+unit has the gap `network: 127.0.0.1:9020: what it answers is not in the record`. Where the call at the record connects, the
+fact changed while the work ran. The engine calls too when it checks the record, and a call that connects there is
+`somebody`. Each call reaches whatever server the rule passes the port on to, once, and sends nothing. A rule that matches
+only some processes, by user, by cgroup or by the firewall mark of the socket, can treat the unit's call and the recorder's
+differently. When the record is made, a port where only the work's own servers listen is `nobody` with no call, since a
+call would reach them.
+
 A call to a server of the unit's own is no gap, but the kernel has to pick a port for the unit's end of it. Where the network
 has more than half as many sockets as there are ports to pick from, nobody can say that one was left, and that is a gap too.
 

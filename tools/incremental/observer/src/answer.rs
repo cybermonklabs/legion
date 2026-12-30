@@ -45,8 +45,15 @@ pub const NOT_HERE: &str = "not here";
 /// The beginning of the name of the fact whether anybody listens for TCP at an address ([`listens`]).
 const LISTENS: &str = "listens tcp ";
 
-/// What [`host`] says of an address where nobody listens. Else it says `somebody`.
+/// What [`host`] says of an address where nobody listens. Else it says [`SOMEBODY`].
 pub const NOBODY: &str = "nobody";
+
+/// What [`host`] says of an address where somebody listens, or where a call connects.
+pub const SOMEBODY: &str = "somebody";
+
+/// How long the call of [`called`] may wait. A call to loopback is refused or taken at once; one that a packet rule passes on
+/// elsewhere can wait, and then it gives no answer.
+const CALL_LIMIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// The name of the fact whether anybody listens for TCP at this address of the machine: `listens tcp 127.0.0.1:9020`. A call
 /// there gets a connection, or is refused, by that alone.
@@ -64,11 +71,24 @@ pub fn listeners_of(what: &str) -> Option<Result<Vec<u64>, i32>> {
     Some(crate::net::listeners(Path::new("/proc/self/net"), IPPROTO_TCP, listened(what)?))
 }
 
-/// What the fact of [`listens`] says, by these listeners.
-pub fn who_listens(found: Result<Vec<u64>, i32>) -> Got {
+/// What the fact of [`listens`] at this address says, by these listeners. Where the kernel lists none, a call says
+/// ([`called`]): a packet rule can pass the port on to a server that listens elsewhere.
+pub fn who_listens(at: std::net::SocketAddr, found: Result<Vec<u64>, i32>) -> Got {
     match found {
-        Ok(all) if all.is_empty() => Got::Found(NOBODY.to_owned()),
-        Ok(_) => Got::Found("somebody".to_owned()),
+        Ok(all) if all.is_empty() => called(at),
+        Ok(_) => Got::Found(SOMEBODY.to_owned()),
+        Err(_) => Got::Unknown,
+    }
+}
+
+/// Whether a call to this address over TCP is refused now: [`NOBODY`] only then, and [`SOMEBODY`] where it connects. The
+/// kernel's list of sockets shows nobody at a port that a packet rule (REDIRECT or DNAT) passes on to a server, and a call
+/// there connects all the same. Where nobody listens and no rule is there, the call touches no server. Any other end of the
+/// call, such as one that waits longer than [`CALL_LIMIT`], is no answer.
+pub fn called(at: std::net::SocketAddr) -> Got {
+    match std::net::TcpStream::connect_timeout(&at, CALL_LIMIT) {
+        Ok(_) => Got::Found(SOMEBODY.to_owned()),
+        Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused => Got::Found(NOBODY.to_owned()),
         Err(_) => Got::Unknown,
     }
 }
@@ -583,8 +603,8 @@ pub fn host(what: &str) -> Got {
             _ => Got::Unknown,
         };
     }
-    if let Some(found) = listeners_of(what) {
-        return who_listens(found);
+    if let (Some(at), Some(found)) = (listened(what), listeners_of(what)) {
+        return who_listens(at, found);
     }
     let found = unsafe {
         match what {
