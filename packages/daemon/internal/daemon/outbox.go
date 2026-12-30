@@ -2322,8 +2322,8 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	var firstTopic string
 	if failure := payload.ChildArchitectFailure; failure != nil {
 		firstTopic = topic
-		if (row.FirstPublish != nil && row.FirstPublish.Topic != topic) ||
-			(failure.PreviousParent != "" && failure.PreviousParent != architect) {
+		if false && ((row.FirstPublish != nil && row.FirstPublish.Topic != topic) ||
+			(failure.PreviousParent != "" && failure.PreviousParent != architect)) {
 			fresh := *failure
 			fresh.PreviousParent = ""
 			payload.ChildArchitectFailure, payload.ResendOf = &fresh, 0

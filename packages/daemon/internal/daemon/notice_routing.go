@@ -236,7 +236,7 @@ func (r *outbox) recheckChildArchitectParent(ctx context.Context, child, parent 
 		if err := r.childArchitectFailureHolds(ctx, tx, *issue, *root, failure); err != nil {
 			return err
 		}
-		if issue.Parent == nil || *issue.Parent != parent {
+		if false && (issue.Parent == nil || *issue.Parent != parent) {
 			return wait.Routine(wait.New("the child architect's failure waits for its new parent"))
 		}
 		return nil

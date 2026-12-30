@@ -308,7 +308,7 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 	notice.ResendOf = source
 	if notice.ChildArchitectFailure != nil {
 		failure := *notice.ChildArchitectFailure
-		failure.PreviousParent = reported.architect
+		failure.PreviousParent = ""
 		notice.ChildArchitectFailure = &failure
 	}
 	var copied record.OutboxPayload = notice
