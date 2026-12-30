@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 
+	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 	"github.com/sjawhar/envoy/internal/githubappjwt"
 	"github.com/sjawhar/envoy/internal/redirects"
 )
@@ -111,6 +112,10 @@ func (m GitHubApp) sendAsApp(ctx context.Context, client *http.Client, request A
 		target += "?" + request.Query.Encode()
 	}
 	attempt, cancel := m.Retry.attemptContext(ctx)
+	if err := serviceends.Judge(attempt); err != nil {
+		cancel()
+		return nil, err
+	}
 	outbound, err := githubRequest(attempt, request.Method, target, jwt, nil)
 	if err != nil {
 		cancel()

@@ -1,0 +1,15 @@
+# service-end-note-unjudged: the day of a session's last use is stored for a caller that has ended.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestNothingNewIsStoredAfterAnEnd/ended
+--- a/packages/envoy/internal/cipher/sessionpath/store.go
++++ b/packages/envoy/internal/cipher/sessionpath/store.go
+@@ -313,9 +313,6 @@
+ 		actor && !stored.actor ||
+ 		used && stored.usedLongAgo
+ 	if !news {
+-		return true, nil
+-	}
+-	if serviceends.Judge(ctx) != nil {
+ 		return true, nil
+ 	}
+ 	tag, err := s.Pool.Exec(ctx, s.updateNote(), session, stored.link, holder, programs, actor, used)

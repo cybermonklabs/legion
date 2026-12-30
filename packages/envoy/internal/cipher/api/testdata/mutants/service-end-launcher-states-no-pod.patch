@@ -1,0 +1,13 @@
+# service-end-launcher-states-no-pod: the open answer of a launcher does not name the pod of its login.
+# package: ./internal/cipher/api/
+# must fail: TestTheOpenAnswerOfAProofClosesWithItsPod/a_launcher
+--- a/packages/envoy/internal/cipher/api/server.go
++++ b/packages/envoy/internal/cipher/api/server.go
+@@ -617,7 +617,6 @@
+ 		writeUnavailable(w, "DATABASE_UNAVAILABLE", "read launcher credential", err)
+ 		return caller{}, false
+ 	}
+-	openanswer.State(r.Context(), serviceends.Origin{Pod: cred.PodUID})
+ 	return caller{launcher: cred}, true
+ }
+ 

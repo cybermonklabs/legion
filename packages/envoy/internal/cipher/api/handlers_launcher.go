@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/podperson"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
@@ -58,12 +59,15 @@ type tokenLoginResponse struct {
 // since the address's bucket guards the verifier's fetches of the issuer's keys, and a check or
 // login that fails after its caller hung up. So a token the
 // check refuses keeps its address's request whatever else is down, the database included.
+// A login of a pod or an account that the operator has ended spends its address's request alone, so it takes
+// nothing of its account's ceiling from the other pods.
 // A token that has expired is 401 TOKEN_EXPIRED, one that does not verify 401 TOKEN_INVALID, one
 // that lives longer than an hour from its issue 401 TOKEN_TOO_LONG_LIVED, one whose account
 // BROKER_SERVICE_LOGINS does not name for the requested service 403 ACCOUNT_NOT_LISTED, and for a
 // person's pod of a role namespace each refusal writePodPersonRefusal answers, a request
 // object that does not verify or repeats a jti 400 REQUEST_INVALID, a key another live credential
-// holds 409 KEY_HOLDS_LIVE_CREDENTIAL, a key a live read token is bound to 409
+// holds 409 KEY_HOLDS_LIVE_CREDENTIAL, a pod or account that the operator has ended 403 service_ended, a key a
+// live read token is bound to 409
 // KEY_BINDS_READ_TOKEN, and a broker that trusts no Kubernetes token issuer answers 404
 // TOKEN_LOGIN_OFF. An unavailable issuer, person's pod cluster, or roster answers 503 with
 // Retry-After, not a final refusal, and a login whose caller hung up 503 REQUEST_ENDED.
@@ -91,8 +95,21 @@ func (s *server) tokenLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	recorder.NoteCaller(caller{service: account}.principal(authService).record())
+	ended := s.deps.OpenAnswers.Check(r.Context(), accountOrigin(account))
+	if errors.Is(ended, serviceends.ErrEnded) {
+		refuseJudged(w, ended)
+		return
+	}
 	giveBackLogin, refused := s.launcherLimiter.refuseLogin(w, account.Subject, account.PodUID)
 	if refused {
+		return
+	}
+	if ended != nil {
+		if !tokenLoginEnded(w, r) {
+			refuseJudged(w, ended)
+			giveBackLogin()
+			giveBackAddress()
+		}
 		return
 	}
 	cred, err := login.TokenLogin(r.Context(), account, body.Request)
@@ -162,12 +179,15 @@ func writeTokenLoginRefusal(w http.ResponseWriter, err error) (couldNotComplete 
 // label names no person 403 POD_UNOWNED; a token the cluster no longer accepts for a live pod 403
 // POD_GONE (the token login answers this one 401 TOKEN_INVALID, machine.ErrTokenInvalid wrapping
 // it); an account the rosters do not hold 403 POD_IDENTITY_MISMATCH; and a cluster that did not
-// answer 503 CLUSTER_UNAVAILABLE, which the pod sends again. Each names the pod and never the
+// answer 503 CLUSTER_UNAVAILABLE, which the pod sends again; and a caller that has ended, or of
+// which nobody could read whether it has, as refuseJudged answers it. Each names the pod and never the
 // token.
 func writePodPersonRefusal(w http.ResponseWriter, err error) (answered, unavailable bool) {
 	switch {
 	case err == nil || errors.Is(err, machine.ErrTokenInvalid) || errors.Is(err, machine.ErrAccountNotListed):
 		return false, false
+	case refuseJudged(w, err):
+		return true, errors.Is(err, serviceends.ErrUnjudged)
 	case rosterUnavailable(w, "decide a person's pod", err):
 		return true, true
 	case errors.Is(err, podperson.ErrClusterUnavailable):

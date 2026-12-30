@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/ends"
 	"github.com/sjawhar/envoy/internal/cipher/logindb"
+	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -46,8 +47,10 @@ func (s Store) Change(ctx context.Context, rules Rules, r ChangeRequest) (Change
 	var v verdict
 	err := s.in(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) (bool, error) {
 		var err error
-		v, err = s.change(ctx, tx, rules, r)
-		return v.stores, err
+		if v, err = s.change(ctx, tx, rules, r); err != nil || !v.stores {
+			return false, err
+		}
+		return true, serviceends.Judge(ctx)
 	})
 	if err != nil {
 		return Changed{}, nil, err

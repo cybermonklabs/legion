@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 	"github.com/sjawhar/envoy/internal/githubappjwt"
 )
 
@@ -170,7 +171,7 @@ func (m GitHubApp) CheckValue(ctx context.Context, name, secretType, value strin
 	if err := m.boundKeyVersion(name, parsed.GitHubAppKMS); err != nil {
 		return err
 	}
-	_, err = m.kmsJWT(ctx, m.Retry.startApp(typeGitHubAppKMS, parsed.GitHubAppKMS.AppID), name, parsed.GitHubAppKMS)
+	_, err = m.kmsJWT(serviceends.WithJudge(ctx, nil), m.Retry.startApp(typeGitHubAppKMS, parsed.GitHubAppKMS.AppID), name, parsed.GitHubAppKMS)
 	return err
 }
 
