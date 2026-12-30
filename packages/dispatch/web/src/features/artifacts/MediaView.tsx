@@ -55,7 +55,7 @@ export function MediaView({
   const type =
     (Object.hasOwn(MEDIA_TYPE, extension) ? MEDIA_TYPE[extension] : undefined) ??
     storedType(version);
-  return <MediaPlayer blob={blob} kind={kind} name={artifact.name} type={type} />;
+  return <MediaPlayer key={type} blob={blob} kind={kind} name={artifact.name} type={type} />;
 }
 
 function MediaPlayer({

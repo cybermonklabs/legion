@@ -1,5 +1,4 @@
-/** @stack real: synthetic video, a generated test tone and undecodable media */
-import { createHash } from "node:crypto";
+/** @stack real synthetic video, a generated test tone and undecodable media */
 import { readFile, writeFile } from "node:fs/promises";
 
 import { readFailed, unplayable } from "../web/src/features/artifacts/file-words";
@@ -7,34 +6,12 @@ import { baseUrl, createIssue, createProject, uploadIssueFile } from "./api";
 import { filePage, uploadFixture } from "./file-kinds";
 import { stackValue } from "./harness-ports";
 import { databaseAddress } from "./pg-url";
+import { sql } from "./psql";
+import { sqlLiteral } from "./seed";
 import { expect, type Page, test } from "./test";
 import { expectQueriesSettled, watchLoad } from "./traffic";
 import { withAlice } from "./users";
-
-function testTone(seconds = 0.5): Buffer {
-  const rate = 8_000;
-  const samples = rate * seconds;
-  const wav = Buffer.alloc(44 + samples * 2);
-  wav.write("RIFF", 0);
-  wav.writeUInt32LE(wav.length - 8, 4);
-  wav.write("WAVEfmt ", 8);
-  wav.writeUInt32LE(16, 16);
-  wav.writeUInt16LE(1, 20);
-  wav.writeUInt16LE(1, 22);
-  wav.writeUInt32LE(rate, 24);
-  wav.writeUInt32LE(rate * 2, 28);
-  wav.writeUInt16LE(2, 32);
-  wav.writeUInt16LE(16, 34);
-  wav.write("data", 36);
-  wav.writeUInt32LE(samples * 2, 40);
-  for (let index = 0; index < samples; index += 1) {
-    wav.writeInt16LE(
-      Math.round(Math.sin((2 * Math.PI * 440 * index) / rate) * 16_000),
-      44 + index * 2
-    );
-  }
-  return wav;
-}
+import { testTone } from "./wav-fixture";
 
 async function focusAfterStale(page: Page): Promise<void> {
   await page.evaluate(() => {
@@ -43,32 +20,6 @@ async function focusAfterStale(page: Page): Promise<void> {
     window.dispatchEvent(new Event("visibilitychange"));
   });
 }
-
-// This checks the same tone without the Dispatch viewer, in the same browser image.
-// SLOW(>=2s): waits for the browser's audio decoder.
-test("the browser plays the synthetic tone directly @firefox @webkit", async ({ browser }) => {
-  await withAlice(browser, async (page) => {
-    const tone = testTone();
-    expect(createHash("sha256").update(tone).digest("hex")).toBe(
-      "3c005e102128c6d23fa1a6e66106f45c715d1f9966fcda5ce5162adb246114bc"
-    );
-    const data = [...tone];
-    await page.setContent("<audio controls></audio>");
-    await page.locator("audio").evaluate((audio: HTMLAudioElement, bytes: number[]) => {
-      audio.src = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: "audio/wav" }));
-    }, data);
-    await expect
-      .poll(() => page.locator("audio").evaluate((audio: HTMLAudioElement) => audio.duration))
-      .toBeCloseTo(0.5, 1);
-    await page.locator("audio").evaluate(async (audio: HTMLAudioElement) => {
-      audio.muted = true;
-      await audio.play();
-    });
-    await expect
-      .poll(() => page.locator("audio").evaluate((audio: HTMLAudioElement) => audio.currentTime))
-      .toBeGreaterThan(0.1);
-  });
-});
 
 // SLOW(>=2s): plays identical synthetic bytes in a stock element and the uploaded file view.
 test("the stock audio element and the uploaded file play the same waveform @firefox @webkit", async ({
@@ -119,7 +70,6 @@ test("the stock audio element and the uploaded file play the same waveform @fire
   });
 });
 
-// Each engine's media decoding; the WebKit build on Linux may not decode VP8.
 // SLOW(>=2s): waits for playback to advance.
 test("a video can be sought and played @firefox", async ({ browser }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -155,7 +105,6 @@ test("a video can be sought and played @firefox", async ({ browser }) => {
   });
 });
 
-// Each engine's audio decoding.
 // SLOW(>=2s): writes the tone and waits for playback to advance.
 test("a generated test tone can play @firefox @webkit", async ({ browser }, testInfo) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -195,7 +144,6 @@ test("a generated test tone can play @firefox @webkit", async ({ browser }, test
   });
 });
 
-// Each engine reports its own undecodable media error.
 // SLOW(>=2s): waits for the browser's decoder to reject the file.
 test("undecodable media shows the error line @firefox @webkit", async ({ browser }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -243,7 +191,75 @@ test("undecodable media shows the error line @firefox @webkit", async ({ browser
   });
 });
 
-// Each engine must release the old media object when the selected version changes.
+type FailedVideo = { readonly src: string; readonly type: string | undefined };
+
+// SLOW(>=2s): waits for native decoder failures before and after the artifact's name changes.
+test("renaming undecodable media retries the decoder for the new type", async ({ browser }) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Rename undecodable media" });
+  const file = await uploadFixture(issue.key, "garbage.mp4");
+  await withAlice(browser, async (page) => {
+    await page.addInitScript(() => {
+      const types = new Map<string, string>();
+      const failures: FailedVideo[] = [];
+      Reflect.set(window, "failedVideos", failures);
+      const create = URL.createObjectURL.bind(URL);
+      URL.createObjectURL = (object) => {
+        const src = create(object);
+        if (object instanceof Blob) types.set(src, object.type);
+        return src;
+      };
+      document.addEventListener(
+        "error",
+        (event) => {
+          const video = event.target;
+          if (!(video instanceof HTMLVideoElement) || video.error === null) return;
+          failures.push({ src: video.src, type: types.get(video.src) });
+        },
+        true
+      );
+    });
+    await page.goto(filePage(issue.key, file.slug));
+    const before = page.getByRole("region", { name: "garbage.mp4 version 1", exact: true });
+    await expect(before.getByText(unplayable, { exact: true })).toBeVisible();
+    const originalFailures = await page.evaluate(
+      () => Reflect.get(window, "failedVideos") as FailedVideo[]
+    );
+    expect(originalFailures).toEqual([{ src: expect.stringMatching(/^blob:/), type: "video/mp4" }]);
+
+    async function renameFileFixture(previous: string, name: string): Promise<void> {
+      const renamed = await sql(
+        `WITH renamed AS (
+           UPDATE artifacts SET name = ${sqlLiteral(name)}
+           WHERE id = ${sqlLiteral(file.id)} AND name = ${sqlLiteral(previous)}
+           RETURNING name
+         ) SELECT name FROM renamed`
+      );
+      expect(renamed, "the test artifact was renamed in the database").toBe(name);
+      await focusAfterStale(page);
+    }
+
+    await renameFileFixture("garbage.mp4", "renamed.m4v");
+    const sameType = page.getByRole("region", { name: "renamed.m4v version 1", exact: true });
+    await expect(sameType.getByText(unplayable, { exact: true })).toBeVisible();
+    expect(await page.evaluate(() => Reflect.get(window, "failedVideos"))).toEqual(originalFailures);
+
+    await renameFileFixture("renamed.m4v", "garbage.webm");
+    const renamed = page.getByRole("region", { name: "garbage.webm version 1", exact: true });
+    await expect(renamed).toBeVisible();
+    await expect(renamed.getByText(unplayable, { exact: true })).toBeVisible();
+    const failures = await page.evaluate(
+      () => Reflect.get(window, "failedVideos") as FailedVideo[]
+    );
+    expect(failures).toEqual([
+      originalFailures[0],
+      { src: expect.stringMatching(/^blob:/), type: "video/webm" },
+    ]);
+    expect(failures[1]?.src).not.toBe(failures[0]?.src);
+    await expect(renamed.locator("video")).toHaveCount(0);
+  });
+});
+
 // SLOW(>=2s): opens two versions and waits for the decoder.
 test("switching media versions releases the previous object @firefox @webkit", async ({
   browser,

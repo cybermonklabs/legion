@@ -3,6 +3,7 @@
  *  report the browser sends to the policy's `report-uri`.
  */
 
+import { readFile } from "node:fs/promises";
 import { createServer } from "node:https";
 import type { AddressInfo } from "node:net";
 
@@ -18,7 +19,12 @@ import { type KnownReport, knownReports } from "./csp-known-reports";
 import { documentEditor } from "./editor";
 import { expectTimeout } from "./expect-timeout";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
-import { listedRequests, reviewedRoutes, waitForRouteSettled } from "./review-routes";
+import {
+  issueFileVideoRoute,
+  listedRequests,
+  reviewedRoutes,
+  waitForRouteSettled,
+} from "./review-routes";
 import { seedReviewRoutes } from "./review-seed";
 import { expect, type Locator, type Page, test } from "./test";
 import { throwawayCertificate } from "./throwaway-certificate";
@@ -104,7 +110,10 @@ for (const route of reviewedRoutes) {
   test(`${route.name} raises no CSP violation the known reports do not name`, async ({
     browser,
   }) => {
-    const seed = await seedReviewRoutes({ boundMs: expectTimeout });
+    const seed = await seedReviewRoutes({
+      boundMs: expectTimeout,
+      includeVideo: route === issueFileVideoRoute,
+    });
     await withAlice(browser, async (page) => {
       await page.addInitScript(recordViolations);
       await page.goto(route.path(seed));
@@ -132,12 +141,16 @@ for (const route of reviewedRoutes) {
   });
 }
 
-// SLOW(>=2s): seeds the review corpus and waits for the video decoder.
+// SLOW(>=2s): seeds the review corpus and plays the clip under the server policy and on a control page.
 test("the video view holds under the enforced page policy", async ({ browser }) => {
-  const route = reviewedRoutes.find((entry) => entry.name === "issue-file-video");
-  if (route === undefined) throw new Error("the reviewed video route is missing");
-  const seed = await seedReviewRoutes({ boundMs: expectTimeout });
-  await withAlice(browser, async (page) => {
+  expect(new URL(baseUrl).hostname, "the media policy probe needs a loopback Dispatch server").toBe(
+    "127.0.0.1"
+  );
+  const route = issueFileVideoRoute;
+  const seed = await seedReviewRoutes({ boundMs: expectTimeout, includeVideo: true });
+  const alice = await asUser(browser, "alice", { ignoreHTTPSErrors: true });
+  try {
+    const page = await alice.newPage();
     await page.addInitScript(recordViolations);
     const response = await page.goto(route.path(seed));
     const policy = response?.headers()["content-security-policy"];
@@ -155,8 +168,92 @@ test("the video view holds under the enforced page policy", async ({ browser }) 
     const violations = await page.evaluate(() => window.__cspViolations);
     expect(Array.isArray(violations)).toBe(true);
     expect(violations).toEqual([]);
-  });
+    await expectWithheldMedia(page);
+  } finally {
+    await alice.close();
+  }
 });
+
+async function tryVideoSource(page: Page, src: string): Promise<number | null> {
+  return page.evaluate(async (src) => {
+    const video = document.createElement("video");
+    video.muted = true;
+    document.body.append(video);
+    try {
+      video.src = src;
+      await video.play();
+      return null;
+    } catch (error) {
+      if (video.error === null) throw error;
+      return video.error.code;
+    } finally {
+      video.remove();
+    }
+  }, src);
+}
+
+async function expectWithheldMedia(page: Page): Promise<void> {
+  const clip = await readFile(new URL("./fixtures/file-kinds/clip.webm", import.meta.url));
+  const host = "127.0.0.1";
+  let mediaRequests = 0;
+  const outside = createServer(throwawayCertificate([host]), (request, response) => {
+    if (request.url !== "/clip.webm") {
+      response.writeHead(404).end();
+      return;
+    }
+    mediaRequests += 1;
+    response
+      .writeHead(200, {
+        "cache-control": "no-store",
+        "content-length": clip.length,
+        "content-type": "video/webm",
+      })
+      .end(clip);
+  });
+  const listening = Promise.withResolvers<void>();
+  outside.once("error", listening.reject);
+  outside.listen(0, host, listening.resolve);
+  await listening.promise;
+  try {
+    const origin = `https://${host}:${(outside.address() as AddressInfo).port}`;
+    expect(origin).not.toBe(new URL(page.url()).origin);
+    const sources = [
+      { blocked: origin, name: "cross-origin URL", src: `${origin}/clip.webm` },
+      { blocked: "data", name: "data URL", src: `data:video/webm;base64,${clip.toString("base64")}` },
+    ];
+    const control = await page.context().newPage();
+    try {
+      await control.setContent("<!doctype html><title>Media source control</title>");
+      for (const { name, src } of sources) {
+        expect(await tryVideoSource(control, src), `${name} plays outside the policy`).toBeNull();
+      }
+    } finally {
+      await control.close();
+    }
+    const requestsBefore = mediaRequests;
+    expect(requestsBefore, "the control browser reached the loopback media server").toBeGreaterThan(0);
+
+    for (const { blocked, name, src } of sources) {
+      expect(await tryVideoSource(page, src), `the page refuses playback from the ${name}`).toBe(4);
+      await expect
+        .poll(
+          async () =>
+            (await violationsOf(page)).map((violation) => ({
+              ...violation,
+              blocked: blockedOrigin(violation.blocked),
+            })),
+          { message: `the enforced media-src directive reports the ${name} sink` }
+        )
+        .toContainEqual({ blocked, directive: "media-src", disposition: "enforce" });
+    }
+    expect(mediaRequests, "the enforced page did not contact the loopback media server").toBe(
+      requestsBefore
+    );
+  } finally {
+    outside.closeAllConnections();
+    outside.close();
+  }
+}
 
 test.afterAll(() => {
   const stale = knownReports

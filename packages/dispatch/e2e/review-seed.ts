@@ -592,19 +592,16 @@ async function awaitNothingOwed(boundMs: number, signal: AbortSignal | undefined
 
 export async function seedReviewRoutes({
   boundMs,
+  includeVideo = false,
   signal,
 }: {
   readonly boundMs: number;
+  readonly includeVideo?: boolean;
   readonly signal?: AbortSignal;
 }): Promise<ReviewSeed> {
   const workspace = await seedWorkspace({ boundMs, signal });
   await setLiveSessions(reviewSessions);
   const issue = workspace.issues.workflow;
-
-  const video = await uploadFixture(issue, "clip.webm");
-  if (video.slug !== "clip-webm") {
-    throw new Error(`seedReviewRoutes: unexpected video slug ${video.slug}`);
-  }
 
   await sql(
     `INSERT INTO projects (key, name, default_assignee) VALUES ('ACME', 'Acme', 'alice') ON CONFLICT DO NOTHING`
@@ -694,6 +691,12 @@ Each page is read once it is drawn.
   }
 
   const runbook = await getProjectArtifact("CORE", "runbook");
+  let issueVideo: ReviewSeed["issueVideo"];
+  if (includeVideo) {
+    const owner = await createIssue({ project: "ACME", title: "Video file for browser review" });
+    const file = await uploadFixture(owner.key, "clip.webm");
+    issueVideo = { issue: owner.key, slug: file.slug };
+  }
 
   await awaitNothingOwed(boundMs, signal);
 
@@ -703,6 +706,7 @@ Each page is read once it is drawn.
     broadcast: workspace.broadcast.id,
     issue,
     issueArtifactSlug: requirements.artifact.slug,
+    ...(issueVideo === undefined ? {} : { issueVideo }),
     machine: firstMachine(),
     person: PERSON,
     readMarks,
