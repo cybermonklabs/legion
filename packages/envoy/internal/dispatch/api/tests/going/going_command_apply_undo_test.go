@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
@@ -32,23 +31,7 @@ import (
 
 func newHeaderCommandWitness(t *testing.T) testserver.CommandWitness {
 	t.Helper()
-	return newHeaderCommandWitnessWithOptions(t, testserver.TestServerOptions{})
-}
-
-func newHeaderCommandWitnessWithOptions(t *testing.T, options testserver.TestServerOptions) testserver.CommandWitness {
-	t.Helper()
-	mux, db, _, served := testserver.NewRegisteredTestServer(t, options)
-	return headerCommandWitness(mux, db, served, t.Context())
-}
-
-func headerCommandWitness(mux http.Handler, db *store.Store, served *api.ServerForTest, ctx context.Context) testserver.CommandWitness {
-	asPerson := func(login string) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			r.Header.Set(identity.UserHeader, login)
-			mux.ServeHTTP(w, r.WithContext(ctx))
-		})
-	}
-	return testserver.CommandWitness{Db: db, Alice: asPerson(apitest.CommandWitnessAlice), Bob: asPerson(apitest.CommandWitnessBob), Person: asPerson, Server: served}
+	return testserver.NewHeaderCommandWitnessWithOptions(t, testserver.TestServerOptions{})
 }
 
 func TestSignedInCommandApprovalAndUndo(t *testing.T) {
@@ -412,7 +395,7 @@ func TestApprovedRowsBehindABusyIssueKeepToTheirConnections(t *testing.T) {
 	t.Parallel()
 	const rows, runsPerPerson = api.GoingCallSlotsForTest + 4, 3
 	database := storetest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) { config.MaxConns = 3 * api.GoingCallSlotsForTest })
-	w := newHeaderCommandWitnessWithOptions(t, testserver.TestServerOptions{Store: database})
+	w := testserver.NewHeaderCommandWitnessWithOptions(t, testserver.TestServerOptions{Store: database})
 	registry := metrics.New()
 	w.Db.Pool.RegisterTurnMetrics(registry)
 	first := testserver.SeedCommandDocument(t, w)
@@ -522,7 +505,6 @@ func TestTheNextRowWaitsForARowThatABusyIssueRefuses(t *testing.T) {
 
 type busyUndo struct {
 	testserver.CommandDocumentFixture
-	handler  http.Handler
 	pauses   *clocktest.Fake
 	registry *metrics.Registry
 	hold     *lockstep.Hold
@@ -532,15 +514,14 @@ type busyUndo struct {
 func undoBehindABusyIssue(t *testing.T) busyUndo {
 	t.Helper()
 	pauses := clocktest.New(time.Now())
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Clock: pauses})
-	f := testserver.SeedCommandDocument(t, headerCommandWitness(handler, database, served, t.Context()))
+	f := testserver.SeedCommandDocument(t, testserver.NewHeaderCommandWitnessWithOptions(t, testserver.TestServerOptions{Clock: pauses}))
 	registry := metrics.New()
 	f.Db.Pool.RegisterTurnMetrics(registry)
 	plan := f.ApproveDocument(t, testserver.CommandDocumentWords, f.SuggestChange(t), 0)
 	*api.ServerGoingTurnLimitForTest(f.Server) = 200 * time.Millisecond
 	testserver.AwaitSettled(t, f.Db, f.Artifact)
 	return busyUndo{
-		CommandDocumentFixture: f, handler: handler, pauses: pauses, registry: registry, run: apitest.CommandBarRuns + "/" + plan.Run,
+		CommandDocumentFixture: f, pauses: pauses, registry: registry, run: apitest.CommandBarRuns + "/" + plan.Run,
 		hold: apitest.HoldIssueElsewhere(t, storetest.SecondProcess(t, f.Db), f.Issue),
 	}
 }
@@ -558,7 +539,7 @@ func TestAnUndoWhoseCallerLeavesWhileItWaitsIsNotCarriedOut(t *testing.T) {
 	ended := make(chan struct{})
 	go func() {
 		defer close(ended)
-		apitest.ReverseCommand(headerCommandWitness(f.handler, f.Db, f.Server, caller).Alice, f.run)
+		f.Alice.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPut, f.run+"/reversal", nil).WithContext(caller))
 	}()
 	testwait.Until(t, "the undo to pause after the busy issue refused a try (the tries refused, and the clock's timers)", func() (string, bool) {
 		select {
