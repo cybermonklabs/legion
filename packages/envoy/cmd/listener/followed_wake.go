@@ -161,7 +161,7 @@ func (m *followedWakeMemo) forgetProjectAt(sessionID string, at time.Time) {
 	}
 	select {
 	case <-pending.done:
-		if pending.project.session.unread {
+		if pending.project.session.unread || pending.until.IsZero() {
 			pending.until = at
 		}
 	default:
