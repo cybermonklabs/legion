@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -51,11 +52,33 @@ func ranOf(set []pgmigrate.Migration, database deployed) ranBy {
 	return r
 }
 
-func (r ranBy) stop(m pgmigrate.Migration) string {
+type stop struct {
+	line    string
+	refused bool
+}
+
+func (r ranBy) stop(m pgmigrate.Migration) stop {
 	if refusal, ok := r.refused[m.Version]; ok {
-		return fmt.Sprintf("%s records %s with an identity that the file does not accept. A deploy does not repair that: %s", r.name, m.Name, refusal)
+		return stop{refused: true, line: fmt.Sprintf("%s records %s with an identity that the file does not accept. A deploy does not repair that: %s", r.name, m.Name, refusal)}
 	}
-	return fmt.Sprintf("%s did not run %s", r.name, m.Name)
+	return stop{line: fmt.Sprintf("%s did not run %s", r.name, m.Name)}
+}
+
+func remedyOf(stops []stop) string {
+	var lines strings.Builder
+	refused := false
+	for _, s := range stops {
+		_, _ = fmt.Fprintf(&lines, "\n  %s", s.line)
+		refused = refused || s.refused
+	}
+	if len(stops) == 0 || slices.ContainsFunc(stops, func(s stop) bool { return !s.refused }) {
+		lines.WriteString("\nWait for a deploy that runs the files that did not run. Then read the table of each database again.")
+	}
+	if refused {
+		lines.WriteString("\nFor each row that a file does not accept, read the table again. If the row is the same, do what its line above says.")
+	}
+	lines.WriteString("\nThen run this command again.")
+	return lines.String()
 }
 
 func chooseSource(ctx context.Context, repo, main string, set []pgmigrate.Migration, databases []deployed) (sourceChoice, error) {
@@ -75,20 +98,21 @@ func chooseSource(ctx context.Context, repo, main string, set []pgmigrate.Migrat
 		}
 	}
 	var ran []ranBy
-	var lacking, stops, refused []string
+	var lacking, stops []stop
+	var refused []string
 	for _, database := range databases {
 		r := ranOf(set, database)
 		ran = append(ran, r)
 		stopped := false
 		for _, m := range set {
 			if _, ok := r.refused[m.Version]; ok {
-				refused = append(refused, r.stop(m))
+				refused = append(refused, r.stop(m).line)
 			}
 			if m.Baseline != nil || r.ran[m.Version] {
 				continue
 			}
 			if covered[m.Version] {
-				lacking = append(lacking, r.stop(m)+", which the newest baseline "+newest.Name+" covers")
+				lacking = append(lacking, r.stop(m))
 				break
 			}
 			if !stopped {
@@ -98,8 +122,7 @@ func chooseSource(ctx context.Context, repo, main string, set []pgmigrate.Migrat
 		}
 	}
 	if len(lacking) > 0 {
-		return sourceChoice{}, noCut{"a new baseline must cover each file that the newest one covers:\n  " + strings.Join(lacking, "\n  ") +
-			"\nWait for a deploy that runs these files. Then read the table again and run this command again."}
+		return sourceChoice{}, noCut{"a new baseline must cover each file that the newest baseline " + newest.Name + " covers:" + remedyOf(lacking)}
 	}
 	changes, err := gitLines(ctx, repo, "log", "--first-parent", "--format=%H %P", main, "--", migrationsPath)
 	if err != nil {
@@ -151,12 +174,12 @@ func releaseAt(ctx context.Context, repo, commit string) (tag, release string, e
 	return tags[0], commits[0], nil
 }
 
-func nothingGained(newest pgmigrate.Migration, stops []string) noCut {
+func nothingGained(newest pgmigrate.Migration, stops []stop) noCut {
 	if newest.Baseline == nil {
-		return noCut{"no commit of main holds only files that every database ran:\n  " + strings.Join(stops, "\n  ")}
+		return noCut{"no commit of main holds only files that every database ran:" + remedyOf(stops)}
 	}
-	return noCut{fmt.Sprintf("a cut would cover no more files than the newest baseline %s, which covers %d:\n  %s\nWait for a deploy that runs newer files. Then read the table again and run this command again.",
-		newest.Name, len(newest.Baseline.Covers), strings.Join(stops, "\n  "))}
+	return noCut{fmt.Sprintf("a cut would cover no more files than the newest baseline %s, which covers %d:%s",
+		newest.Name, len(newest.Baseline.Covers), remedyOf(stops))}
 }
 
 func ranAll(databases []ranBy, versions []int) bool {

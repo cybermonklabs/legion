@@ -59,6 +59,7 @@ func newCutCheckout(t *testing.T, more crafted) *cutCheckout {
 	repo.hold(pinsPath, "{}\n")
 	repo.hold(calibration.Path, string(recordOf(nextOlder, 1, 1_000_000).Text()))
 	repo.hold(workflowPath, nextWorkflow)
+	repo.hold(storeBuildPath, "go_test(\n    name = \"store_test\",\n    shards = 7,  # keep\n)\n")
 	first := crafted{
 		nextA: "create table next_a (id integer primary key, made_at timestamptz not null default now());\ninsert into next_a (id) values (2), (1);\n",
 		nextB: "create table next_b (id integer primary key);\n",
@@ -168,6 +169,25 @@ func requireWords(t *testing.T, text string, words ...string) {
 	}
 }
 
+func requireNoWords(t *testing.T, text string, words ...string) {
+	t.Helper()
+	for _, w := range words {
+		if strings.Contains(text, w) {
+			t.Errorf("the output holds %q", w)
+		}
+	}
+}
+
+func (c *cutCheckout) goesOn(says, not []string, args ...string) {
+	c.t.Helper()
+	code, stdout, _ := c.run(args...)
+	if code != exitDone {
+		c.t.Errorf("the run that goes on exited %d; want %d", code, exitDone)
+	}
+	requireWords(c.t, stdout, says...)
+	requireNoWords(c.t, stdout, not...)
+}
+
 func TestOneCommandLeavesAProvenBaselineAndGoesOnFromTheCheckout(t *testing.T) {
 	t.Parallel()
 	c := newCutCheckout(t, nil)
@@ -227,17 +247,26 @@ func TestOneCommandLeavesAProvenBaselineAndGoesOnFromTheCheckout(t *testing.T) {
 		t.Errorf("the pins are %+v", pins)
 	}
 
+	const (
+		makeBranch   = "git switch --create"
+		commitCut    = "git add " + migrationsPath + "/" + nextName
+		pushScratch  = "git worktree add"
+		readScratch  = "git ls-remote origin refs/heads/20261210000000_baseline-cold-migration-calibration"
+		commitRecord = "git add " + calibration.Path
+		addEntry     = "> \"$entry\""
+		tests        = "bazel test"
+	)
+	requireWords(t, stdout, makeBranch, commitCut, `-m "The databases: production (4 rows), staging (5 rows). `, readScratch, pushScratch)
+	c.goesOn([]string{makeBranch, commitCut, readScratch}, nil)
+	c.git("switch", "-q", "--create", "next-baseline")
+	c.goesOn([]string{commitCut}, []string{makeBranch})
 	c.git("add", "-A")
 	c.git("commit", "-q", "-m", "the cut")
-	code, stdout, _ = c.run()
-	if code != exitDone {
-		t.Errorf("the run after the cut exited %d; want %d", code, exitDone)
-	}
-	requireWords(t, stdout, nextName, "-cold-migration-calibration", "--calibration")
+	c.goesOn([]string{nextName, readScratch, pushScratch, "--calibration"}, []string{makeBranch, commitCut, commitRecord, tests})
 	c.requireUnchanged()
 
-	raceless, faster := recordOf(nextName, 1, 500_000), recordOf(nextName, 1, 500_000)
-	raceless.Race, faster.Runner = false, "faster-runner"
+	raceless, faster, otherCommit := recordOf(nextName, 1, 500_000), recordOf(nextName, 1, 500_000), recordOf(nextName, 3, 500_000)
+	raceless.Race, faster.Runner, otherCommit.Commit = false, "faster-runner", strings.Repeat("d", 40)
 	for _, row := range []struct {
 		name    string
 		records []calibration.Record
@@ -247,6 +276,7 @@ func TestOneCommandLeavesAProvenBaselineAndGoesOnFromTheCheckout(t *testing.T) {
 		{"two records", []calibration.Record{recordOf(nextName, 1, 500_000), recordOf(nextName, 2, 500_000)}, []string{"2 records"}},
 		{"one job three times", []calibration.Record{recordOf(nextName, 1, 500_000), recordOf(nextName, 1, 500_000), recordOf(nextName, 1, 500_000)}, []string{"1 jobs"}},
 		{"a binary without the race detector", []calibration.Record{raceless, recordOf(nextName, 2, 500_000), recordOf(nextName, 3, 500_000)}, []string{"race detector"}},
+		{"records of two commits", []calibration.Record{recordOf(nextName, 1, 500_000), recordOf(nextName, 2, 500_000), otherCommit}, []string{"two commits", otherCommit.Commit}},
 		{"another runner class", []calibration.Record{faster, recordOf(nextName, 2, 500_000), recordOf(nextName, 3, 500_000)}, []string{"faster-runner", nextRunner}},
 	} {
 		code, _, stderr := c.run("--calibration", recordsIn(t, row.records...))
@@ -269,9 +299,21 @@ func TestOneCommandLeavesAProvenBaselineAndGoesOnFromTheCheckout(t *testing.T) {
 	if !bytes.Equal(recorded, lowest.Text()) {
 		t.Errorf("the calibration in force is\n%s\nwant the record with the lowest 20 s figure\n%s", recorded, lowest.Text())
 	}
-	requireWords(t, stdout, "400000 blocks", "main has no change to a statement")
+	requireWords(t, stdout, "400000 blocks", nextOlder, "1000000 blocks", "main has no change to a statement", commitRecord, addEntry, tests, "seq 2 7", "a baseline of 3 migrations")
+	requireNoWords(t, stdout, pushScratch, commitCut)
 	c.git("add", "-A")
 	c.git("commit", "-q", "-m", "the calibration")
+	c.goesOn([]string{addEntry, tests}, []string{commitRecord})
+	c.goesOn([]string{readScratch, pushScratch, calibration.CutCommand + " --calibrate"}, []string{commitCut, tests}, "--calibrate")
+	const entry = entriesPath + "/EXAMPLE-1-Changed-20261210-000000.yaml"
+	c.hold(entriesPath+"/EXAMPLE-1-Fixed-20261210-000000.yaml", "kind: Fixed\nbody: 'Another change.'\n")
+	c.git("add", "-A")
+	c.git("commit", "-q", "-m", "another entry")
+	c.goesOn([]string{addEntry}, nil)
+	c.hold(entry, "kind: Changed\nbody: 'An empty database starts from a newer baseline.'\n")
+	c.git("add", "-A")
+	c.git("commit", "-q", "-m", "the entry")
+	c.goesOn([]string{entry, tests}, []string{addEntry, commitRecord})
 
 	c.git("checkout", "-q", "-b", "moved", "origin/main")
 	replaces := func(name string) string {
@@ -282,16 +324,14 @@ func TestOneCommandLeavesAProvenBaselineAndGoesOnFromTheCheckout(t *testing.T) {
 		nextB: replaces(nextB) + "create table next_b (id bigint primary key);\n",
 	})
 	moved := c.commit(edited)
-	c.git("checkout", "-q", "main")
+	c.git("checkout", "-q", "next-baseline")
 	c.setMain(moved)
 	code, stdout, _ = c.run()
 	if code != exitDone {
 		t.Errorf("the last run exited %d; want %d", code, exitDone)
 	}
 	requireWords(t, stdout, migrationsPath+"/"+nextB, "only comments in 1 other files", "bazel test")
-	if strings.Contains(stdout, nextA) || strings.Contains(stdout, nextC) {
-		t.Error("the last run names a covered file of which main changed no statement")
-	}
+	requireNoWords(t, stdout, nextA, nextC)
 	c.requireUnchanged()
 }
 
@@ -325,25 +365,97 @@ func TestACutThatFailsItsProofChangesNoFile(t *testing.T) {
 	}
 }
 
+func newBaselinedCheckout(t *testing.T) *cutCheckout {
+	t.Helper()
+	c := &cutCheckout{scratchRepo: newScratchRepo(t)}
+	source := c.commit(crafted{nextA: "select 1;\n"})
+	c.set = crafted{nextA: "select 1;\n", nextOlder: baselineOver(t, crafted{nextA: "select 1;\n"}, nextA)}
+	c.set[nextOlder] = strings.ReplaceAll(c.set[nextOlder], strings.Repeat("a", 40), source)
+	c.hold(calibration.Path, string(recordOf(nextOlder, 1, 1_000_000).Text()))
+	c.hold(workflowPath, nextWorkflow)
+	c.setMain(c.commit(c.set))
+	return c
+}
+
+func TestAShallowCloneNamesEveryInputThatTheRunLacks(t *testing.T) {
+	t.Parallel()
+	origin := newBaselinedCheckout(t)
+	c := &cutCheckout{scratchRepo: &scratchRepo{t: t, dir: filepath.Join(t.TempDir(), "clone")}}
+	origin.git("clone", "-q", "--depth", "1", "--branch", "main", "file://"+origin.dir, c.dir)
+	for _, row := range []struct {
+		name      string
+		says, not []string
+		args      []string
+	}{
+		{"a new cut", []string{"1. The checkout holds only a part", "git fetch --unshallow --tags", "2. --database-url", "3. --recorded"}, []string{"no release tag"}, nil},
+		{"a calibration alone", []string{"1. The checkout holds only a part"}, []string{"2. "}, []string{"--calibrate"}},
+	} {
+		code, _, stderr := c.run(row.args...)
+		if code != exitNoAnswer {
+			t.Errorf("%s: the run exited %d; want %d", row.name, code, exitNoAnswer)
+		}
+		requireWords(t, stderr, row.says...)
+		requireNoWords(t, stderr, row.not...)
+	}
+	c.hold(migrationsPath+"/"+nextName, baselineOver(t, crafted{nextA: "select 1;\n"}, nextA))
+	code, _, stderr := c.run()
+	if code != exitNoAnswer {
+		t.Errorf("a cut that goes on: the run exited %d; want %d", code, exitNoAnswer)
+	}
+	requireWords(t, stderr, "1. The checkout holds only a part")
+	requireNoWords(t, stderr, "2. ")
+}
+
+func TestTheVersionOfANewBaselineIsAboveEachOtherOne(t *testing.T) {
+	t.Parallel()
+	c := &nextCut{now: func() time.Time { return time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC) }}
+	for highest, want := range map[int]int{
+		2:              20261210000000,
+		20261209235959: 20261210000000,
+		20261210000000: 20261210000001,
+		20261231235959: 20270101000000,
+	} {
+		if version := c.version([]pgmigrate.Migration{{Version: 1}, {Version: highest}}); version != want {
+			t.Errorf("after version %d, the new baseline has version %d; want %d", highest, version, want)
+		}
+	}
+}
+
+func TestAServerThatCannotMakeTheBytesOfABaselineIsRefused(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		server   serverFacts
+		problems []string
+	}{
+		{"PostgreSQL 18 with the collation of libc", serverFacts{18, "UTF8", "en_US.utf8", "c"}, nil},
+		{"another spelling of the collation", serverFacts{18, "UTF8", "en_US.UTF-8", "c"}, nil},
+		{"PostgreSQL 17", serverFacts{17, "UTF8", "en_US.utf8", "c"}, []string{"PostgreSQL 17"}},
+		{"another encoding", serverFacts{18, "SQL_ASCII", "en_US.utf8", "c"}, []string{"SQL_ASCII"}},
+		{"another provider", serverFacts{18, "UTF8", "en_US.utf8", "i"}, []string{`"i"`}},
+		{"an older server with another collation", serverFacts{17, "UTF8", "C", "c"}, []string{"PostgreSQL 17", "collation C"}},
+	} {
+		problems := row.server.problems("template0")
+		if len(problems) != len(row.problems) {
+			t.Errorf("%s: the problems are %q; want %d", row.name, problems, len(row.problems))
+			continue
+		}
+		for i, words := range row.problems {
+			requireWords(t, problems[i], words)
+		}
+	}
+}
+
 func TestACalibrationAloneTakesTheRecordsOfTheNewestBaseline(t *testing.T) {
 	t.Parallel()
-	repo := newScratchRepo(t)
-	c := &cutCheckout{scratchRepo: repo}
-	source := repo.commit(crafted{nextA: "select 1;\n"})
-	identity := nextA + " sha256:" + pgmigrate.Checksum([]byte("select 1;\n"))
-	c.set = crafted{nextA: "select 1;\n", nextOlder: "-- pgmigrate:baseline\n-- pgmigrate:from " + source + "\n-- pgmigrate:release " + source + "\n-- pgmigrate:covers " + identity + " applied sha256:" + pgmigrate.Checksum([]byte("select 1;\n")) + "\n\nselect 1;\n"}
-	repo.hold(calibration.Path, string(recordOf(nextOlder, 1, 1_000_000).Text()))
-	repo.hold(workflowPath, nextWorkflow)
-	c.setMain(c.commit(c.set))
+	c := newBaselinedCheckout(t)
 
 	code, stdout, _ := c.run("--calibrate")
 	if code != exitDone {
 		t.Errorf("without records, the run exited %d; want %d", code, exitDone)
 	}
 	requireWords(t, stdout, nextOlder, "gh run download", "--calibration")
-	if strings.Contains(stdout, "undo") {
-		t.Error("the steps say how to undo a cut that nobody made")
-	}
+	requireNoWords(t, stdout, "undo")
 	c.requireUnchanged()
 
 	lowest := recordOf(nextOlder, 3, 500_000)
@@ -351,7 +463,7 @@ func TestACalibrationAloneTakesTheRecordsOfTheNewestBaseline(t *testing.T) {
 	if code != exitDone {
 		t.Errorf("with three records, the run exited %d; want %d", code, exitDone)
 	}
-	if recorded, err := os.ReadFile(filepath.Join(repo.dir, filepath.FromSlash(calibration.Path))); err != nil || !bytes.Equal(recorded, lowest.Text()) {
+	if recorded, err := os.ReadFile(filepath.Join(c.dir, filepath.FromSlash(calibration.Path))); err != nil || !bytes.Equal(recorded, lowest.Text()) {
 		t.Errorf("the calibration in force is %q, %v; want the record with the lowest 20 s figure", recorded, err)
 	}
 	requireWords(t, stdout, "500000 blocks", calibration.Path)
@@ -384,11 +496,12 @@ func TestACutThatCannotFinishSaysWhyAndChangesNoFile(t *testing.T) {
 		{"no input", "", nil, exitNoAnswer, []string{"1. --database-url", "2. --recorded", recordedQuery, "dev-postgres.sh"}},
 		{"no server", "", production, exitNoAnswer, []string{"1. --database-url"}},
 		{"no database", "", server, exitNoAnswer, []string{"1. --recorded", recordedQuery}},
-		{"a server that does not answer", "", append([]string{"--database-url", "postgres://user:canary-word@127.0.0.1:1/none"}, production...), exitNoAnswer, []string{"1. --database-url", "127.0.0.1"}},
+		{"a server that does not answer", "", append([]string{"--database-url", "postgres://user:canary-word@127.0.0.1:1/none"}, production...), exitNoAnswer, []string{"1. --database-url", "connection refused"}},
 		{"another collation", other, append(slices.Clone(server), production...), exitNoAnswer, []string{"1. --database-url", "collation C", "en_US.utf8"}},
 		{"a file with a line of another form", "", append(slices.Clone(server), "--recorded", "production="+writeRecorded(t, "1\t0001_a.up.sql\n")), exitNoAnswer, []string{"the file of production", "2 fields"}},
 		{"an empty file", "", append(slices.Clone(server), "--recorded", "production="+writeRecorded(t, "")), exitNoAnswer, []string{"the file of production", "no row"}},
 		{"a file with no name", "", append(slices.Clone(server), "--recorded", c.recorded), exitNoAnswer, []string{"--recorded number 1", "<name>=<file>"}},
+		{"two files with one name", "", append(append(slices.Clone(server), production...), production...), exitNoAnswer, []string{"two --recorded flags have the name production"}},
 		{"a database that lacks a covered file", "", append(append(slices.Clone(server), production...), "--recorded", "staging="+writeRecorded(t, strings.Join(slices.DeleteFunc(slices.Clone(lines), func(line string) bool { return strings.Contains(line, nextB) }), ""))), exitFinding, []string{"staging", nextB, nextOlder, "deploy"}},
 		{"nothing newer than the newest baseline", "", append(slices.Clone(server), "--recorded", "production="+writeRecorded(t, strings.Join(withC, ""))), exitFinding, []string{"no more files", nextOlder, "deploy"}},
 		{"a statement that no cut takes", "", append(slices.Clone(server), production...), exitNoAnswer, []string{"20261202000001_owner.up.sql", "carried", "guards", "varying.go"}},
@@ -406,9 +519,7 @@ func TestACutThatCannotFinishSaysWhyAndChangesNoFile(t *testing.T) {
 				t.Errorf("the run exited %d; want %d", code, row.code)
 			}
 			requireWords(t, stdout+stderr, row.says...)
-			if strings.Contains(stdout+stderr, "canary-word") {
-				t.Error("the run printed the password of the URL")
-			}
+			requireNoWords(t, stdout+stderr, "canary-word")
 			run.requireUnchanged()
 		})
 	}
@@ -432,9 +543,7 @@ func TestACutThatCannotFinishSaysWhyAndChangesNoFile(t *testing.T) {
 			t.Errorf("the run exited %d; want %d", code, exitNoAnswer)
 		}
 		requireWords(t, stderr, ". --database-url", "example_absent", "initdb")
-		if strings.Contains(stderr, "commented") {
-			t.Error("the run asks for an extension that only a comment names")
-		}
+		requireNoWords(t, stderr, "commented")
 		c.requireUnchanged()
 	})
 	t.Run("a checkout behind main", func(t *testing.T) {
@@ -452,6 +561,6 @@ func TestACutThatCannotFinishSaysWhyAndChangesNoFile(t *testing.T) {
 		if code != exitNoAnswer {
 			t.Errorf("the run exited %d; want %d", code, exitNoAnswer)
 		}
-		requireWords(t, stderr, "git fetch origin main")
+		requireWords(t, stderr, "1. The checkout does not hold the commits of main", "2. --database-url", "3. --recorded")
 	})
 }

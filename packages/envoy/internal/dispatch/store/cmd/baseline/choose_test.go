@@ -53,8 +53,12 @@ func TestTheSourceIsTheNewestCommitOfMainThatEveryDatabaseRanInFull(t *testing.T
 	tip := repo.commit(fifth)
 	repo.setMain(tip)
 
+	foreign := strings.Repeat("0", 64)
 	refused := ranFiles(t, "staging", fifth, a, b, c, late)
-	refused.rows[3].Identity.Checksum = strings.Repeat("0", 64)
+	refused.rows[3].Identity.Checksum = foreign
+	refusedCovered := ranFiles(t, "staging", fifth, a, b, c)
+	refusedCovered.rows[1].Identity.Checksum = foreign
+	const wait, repair = "Wait for a deploy", "For each row that a file does not accept"
 	for _, row := range []struct {
 		name      string
 		databases []deployed
@@ -62,13 +66,16 @@ func TestTheSourceIsTheNewestCommitOfMainThatEveryDatabaseRanInFull(t *testing.T
 		cut       int
 		files     int
 		says      []string
+		not       string
 	}{
-		{"one database lacks a file that merged late", []deployed{ranFiles(t, "production", fifth, a, b, c, late, later), ranFiles(t, "staging", fifth, a, b, c)}, unrelated, 5, 3, nil},
-		{"every database ran a commit and no later file", []deployed{ranFiles(t, "production", fifth, a, b, c, late)}, withLate, 5, 4, nil},
-		{"every database ran the tip", []deployed{ranFiles(t, "production", fifth, a, b, c, late, later)}, tip, 7, 5, nil},
-		{"nothing newer than the newest baseline ran", []deployed{ranFiles(t, "production", fifth, a, b)}, "", 0, 0, []string{"production", late, "deploy"}},
-		{"a database lacks a file that the newest baseline covers", []deployed{ranFiles(t, "production", fifth, a, b, c), ranFiles(t, "staging", fifth, a, c)}, "", 0, 0, []string{"staging", b, baseline, "deploy"}},
-		{"a database records another identity", []deployed{refused}, "", 0, 0, []string{"staging", c, strings.Repeat("0", 64)}},
+		{"one database lacks a file that merged late", []deployed{ranFiles(t, "production", fifth, a, b, c, late, later), ranFiles(t, "staging", fifth, a, b, c)}, unrelated, 5, 3, nil, ""},
+		{"every database ran a commit and no later file", []deployed{ranFiles(t, "production", fifth, a, b, c, late)}, withLate, 5, 4, nil, ""},
+		{"every database ran the tip", []deployed{ranFiles(t, "production", fifth, a, b, c, late, later)}, tip, 7, 5, nil, ""},
+		{"nothing newer than the newest baseline ran", []deployed{ranFiles(t, "production", fifth, a, b)}, "", 0, 0, []string{"production", late, wait}, repair},
+		{"a database lacks a file that the newest baseline covers", []deployed{ranFiles(t, "production", fifth, a, b, c), ranFiles(t, "staging", fifth, a, c)}, "", 0, 0, []string{"staging", b, baseline, wait}, repair},
+		{"a database records another identity", []deployed{refused}, "", 0, 0, []string{"staging", c, foreign, repair}, wait},
+		{"a database records another identity of a file that the newest baseline covers", []deployed{refusedCovered}, "", 0, 0, []string{"staging", b, foreign, baseline, repair}, wait},
+		{"one database lacks a covered file and another records another identity of it", []deployed{ranFiles(t, "production", fifth, a, c), refusedCovered}, "", 0, 0, []string{"production did not run " + b, foreign, wait, repair}, ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -82,6 +89,9 @@ func TestTheSourceIsTheNewestCommitOfMainThatEveryDatabaseRanInFull(t *testing.T
 					if !strings.Contains(err.Error(), words) {
 						t.Errorf("the answer %q does not hold %q", err, words)
 					}
+				}
+				if row.not != "" && strings.Contains(err.Error(), row.not) {
+					t.Errorf("the answer %q holds %q, which is no remedy here", err, row.not)
 				}
 				return
 			}
