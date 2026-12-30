@@ -205,6 +205,9 @@ func (h home) marks() string { return filepath.Join(string(h), "marks") }
 // number is the file with the number of the test process, where another program started it.
 func (h home) number() string { return filepath.Join(string(h), "number") }
 
+// signal is the file with the signal that ended the test process, where one did.
+func (h home) signal() string { return filepath.Join(string(h), "signal") }
+
 func (h home) make() error {
 	// Without a new token the go command starts a process that looks for counters to send, and leaves it running.
 	local := filepath.Join(h.counters(), "local")
@@ -261,7 +264,8 @@ func marked(args []string) (int, error) {
 	if ended.Exited() {
 		return ended.ExitStatus(), nil
 	}
-	return 2, fmt.Errorf("the test process: signal: %s", ended.Signal())
+	signal := "signal: " + ended.Signal().String()
+	return 2, errors.Join(errors.New("the test process: "+signal), os.WriteFile(h.signal(), []byte(signal), 0o644))
 }
 
 // takeOrphans makes this process the parent of each one below it whose own parent ends first. Whose work such a process does

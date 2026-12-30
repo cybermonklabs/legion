@@ -44,6 +44,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -75,6 +76,14 @@ type plugin struct {
 	runs int
 	// turns are of each test binary.
 	turns map[string]*turn
+	// built are the directories in which each test binary was built.
+	built map[string][]*built
+
+	// ending is held while a line says that nothing more comes for a run request, so ended has them in the order of these lines:
+	// for each the binary that its tests ran from. The first taken of them are out of it again (leaveTaken).
+	ending sync.Mutex
+	ended  []*built
+	taken  int
 }
 
 // builders is how many packages are built at the same time, whatever -p says. Each build is a go command of its own, which starts as
@@ -155,8 +164,10 @@ func run() error {
 	// Where the input ends, the engine is gone, and the next one works in the same tree.
 	ctx, stop := context.WithCancel(context.Background())
 	var running sync.WaitGroup
+	defer p.leaveBuilt()
 	defer running.Wait()
 	defer stop()
+	runs := 0
 	return requests(os.Stdin, func(r request) error {
 		switch {
 		case r.Answer != nil:
@@ -168,12 +179,15 @@ func run() error {
 			for i, u := range r.Run.Units {
 				units[i] = u.Unit
 			}
+			// With this one the engine has p.packages of them open at most, so it has taken the ends of all others.
+			runs++
+			taken := runs - p.packages
 			running.Go(func() {
-				err := p.run(ctx, units)
+				at, err := p.run(ctx, units, taken)
 				if err != nil {
 					err = p.say.tell("failed", err.Error())
 				} else {
-					err = p.say.tell("done", r.Run.ID)
+					err = p.end(r.Run.ID, at)
 				}
 				if err != nil {
 					fmt.Fprintln(os.Stderr, "gotests:", err)
@@ -253,8 +267,9 @@ func (p *plugin) binary(ctx context.Context, name string) (*analysed, error) {
 	return b, nil
 }
 
-// run does the work of these units, which are tests of one package.
-func (p *plugin) run(ctx context.Context, units []string) error {
+// run does the work of these units, which are tests of one package, where the engine has taken the ends of this many run requests at
+// least. It gives the directory with their binary, or nil where somebody else built it.
+func (p *plugin) run(ctx context.Context, units []string, taken int) (*built, error) {
 	of, _, _ := strings.Cut(units[0], " ")
 	names := make([]string, len(units))
 	for i, u := range units {
@@ -262,41 +277,153 @@ func (p *plugin) run(ctx context.Context, units []string) error {
 	}
 	b, err := p.binary(ctx, of)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	p.mu.Lock()
 	p.runs++
 	run := fmt.Sprint(of, " ", p.runs)
 	p.mu.Unlock()
 	if p.ready != nil {
-		return p.each(ctx, b, p.ready.file, p.ready.dir, run, "", names)
+		return nil, p.each(ctx, b, p.ready.file, p.ready.dir, run, "", names)
 	}
-	// The name is the same in each run, since the record of a test that uses its own binary holds it.
-	at, leave, err := claim([]string{"binary", of})
+	at, done, err := p.builtOf(of)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer leave()
-	work := string(at)
-	if err := os.Mkdir(work, 0o755); err != nil {
-		return err
-	}
-	p.building <- struct{}{}
-	binary, err := build(ctx, b, p.rewriter, p.root, work, p.flags)
-	<-p.building
-	if err != nil {
-		return err
+	defer done()
+	// Not before builtOf, or the binary of this package could go and be built again, and not after the build, which needs the room.
+	p.leaveTaken(taken)
+	if !at.holds(b) {
+		p.building <- struct{}{}
+		err := at.build(ctx, b, p.rewriter, p.root, p.flags)
+		<-p.building
+		if err != nil {
+			return nil, err
+		}
 	}
 	changed, err := b.compiler.doubted(ctx, p.root, b.settings)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if same, err := b.same(ctx, p.root, p.keep, p.flags); err != nil {
-		return err
+		return nil, err
 	} else if !same {
 		changed = "a file that the binary is built from can have changed while it was built"
 	}
-	return p.each(ctx, b, binary, b.place, run, changed, names)
+	if changed != "" {
+		at.of = nil
+	}
+	return at, p.each(ctx, b, at.binary, b.place, run, changed, names)
+}
+
+// end says that nothing more comes for a run request, whose tests ran from this binary.
+func (p *plugin) end(id uint64, at *built) error {
+	p.ending.Lock()
+	defer p.ending.Unlock()
+	p.ended = append(p.ended, at)
+	return p.say.tell("done", id)
+}
+
+// leaveTaken takes away each binary about which the engine asks nothing any more, where it has taken the ends of this many run
+// requests at least. It takes them in the order in which the plug-in said them.
+func (p *plugin) leaveTaken(taken int) {
+	p.ending.Lock()
+	n := min(max(taken-p.taken, 0), len(p.ended))
+	ended := p.ended[:n:n]
+	p.ended, p.taken = p.ended[n:], p.taken+n
+	p.ending.Unlock()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, at := range ended {
+		if at == nil {
+			continue
+		}
+		if at.runs--; at.runs == 0 {
+			p.built[at.name] = slices.DeleteFunc(p.built[at.name], func(one *built) bool { return one == at })
+			at.leave()
+		}
+	}
+}
+
+// built is a directory with a test binary. The engine asks about each file that a test used when it takes the end of that test, and
+// that can be long after the plug-in has said it. So the directory stays until the engine has taken the end of each run request whose
+// tests ran from it, which leaveTaken knows when a later request comes, or until the engine has said its last word. As many
+// as there can be run requests at once are there at most: a run of many packages has no room for all of their binaries.
+//
+// Its name is the same in each run, since the record of a test that uses its own binary holds it. So a later run of the
+// same package takes the directory of an earlier one, and builds there only where the binary is another one now.
+type built struct {
+	name  string
+	at    home
+	leave func()
+	busy  bool
+	// runs counts the run requests that took this directory and whose end the engine may not have taken yet.
+	runs int
+	// of is what the binary was built from, or nil where that is not known, and made is the file as the build left it.
+	of     *analysed
+	binary string
+	made   os.FileInfo
+}
+
+func (p *plugin) builtOf(of string) (at *built, done func(), err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	i := slices.IndexFunc(p.built[of], func(one *built) bool { return !one.busy })
+	if i >= 0 {
+		at = p.built[of][i]
+	} else {
+		at = &built{name: of}
+		if at.at, at.leave, err = claim([]string{"binary", of}); err != nil {
+			return nil, nil, err
+		}
+		if p.built == nil {
+			p.built = map[string][]*built{}
+		}
+		p.built[of] = append(p.built[of], at)
+	}
+	at.busy = true
+	at.runs++
+	return at, func() {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		at.busy = false
+	}, nil
+}
+
+func (p *plugin) leaveBuilt() {
+	for _, all := range p.built {
+		for _, one := range all {
+			one.leave()
+		}
+	}
+}
+
+func (o *built) holds(b *analysed) bool {
+	if o.of != b {
+		return false
+	}
+	now, err := os.Lstat(o.binary)
+	return err == nil && os.SameFile(o.made, now) && now.Size() == o.made.Size() && now.ModTime().Equal(o.made.ModTime())
+}
+
+func (o *built) build(ctx context.Context, b *analysed, rewriter, root string, f flags) error {
+	o.of = nil
+	if err := takeAway(string(o.at)); err != nil {
+		return err
+	}
+	if err := os.Mkdir(string(o.at), 0o755); err != nil {
+		return err
+	}
+	binary, err := build(ctx, b, rewriter, root, string(o.at), f)
+	if err != nil {
+		return err
+	}
+	made, err := os.Lstat(binary)
+	if err != nil {
+		return err
+	}
+	o.of, o.binary, o.made = b, binary, made
+	return nil
 }
 
 // each runs these tests of one binary. A blind that is not empty says why none of them may be kept.

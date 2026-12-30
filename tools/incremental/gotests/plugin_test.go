@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/testwait"
 )
@@ -50,6 +52,8 @@ type host struct {
 	// of is the package that a plain go test is given, where that is not the one at the root.
 	of    string
 	cache string
+	// stderr takes what the plug-in and the tests say, where that is not only for a failure.
+	stderr io.Writer
 }
 
 func openPlaces(dir string) {
@@ -69,6 +73,7 @@ type kept struct {
 	ended string
 	facts map[question]string
 	why   string
+	word  string
 	// parts says that the plug-in named files that the unit used only in part.
 	parts bool
 }
@@ -102,6 +107,9 @@ func (h *host) start() *talk {
 	}
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
+	if h.stderr != nil {
+		cmd.Stderr = h.stderr
+	}
 	if err := cmd.Start(); err != nil {
 		h.t.Fatal(err)
 	}
@@ -327,7 +335,7 @@ func (h *host) record(c *talk, out map[string]string) {
 		}
 	}
 	for _, r := range lines {
-		k := kept{ended: r.Ended, facts: map[question]string{}, parts: len(r.Parts) > 0}
+		k := kept{ended: r.Ended, word: r.Word, facts: map[question]string{}, parts: len(r.Parts) > 0}
 		if r.Complete != true {
 			k.why = fmt.Sprint(r.Complete)
 		}
@@ -571,6 +579,250 @@ func TestATestThatEndsTheProcessLeavesTheOthersToRunAgain(t *testing.T) {
 		if ended != "done" {
 			t.Errorf("%s is %s once nothing ends the process", test, ended)
 		}
+	}
+}
+
+// ends holds a test for each way in which a process can end while the test runs.
+const ends = `package project
+
+import (
+	"os"
+	"syscall"
+	"testing"
+	"time"
+)
+
+func TestExits(t *testing.T) { os.Exit(3) }
+
+func TestIsKilled(t *testing.T) {
+	_ = syscall.Kill(os.Getpid(), syscall.SIGKILL)
+	time.Sleep(time.Minute)
+}
+`
+
+func TestATestThatEndsItsProcessIsSaidWithHowItEnded(t *testing.T) {
+	h := only(t, map[string]string{"p.go": "package project\n", "p_test.go": ends})
+	h.settle()
+	for test, want := range map[string]string{
+		"TestExits":    "the process ended while it ran, with exit status 3",
+		"TestIsKilled": "the process ended while it ran, with signal: killed",
+	} {
+		if got := h.records[root+test]; got.ended != "failed" || got.word != want {
+			t.Errorf("%s is %s: %q, want failed: %q", test, got.ended, got.word, want)
+		}
+	}
+}
+
+// says holds a test whose text does not fit into one pipe.
+const says = `package project
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+)
+
+func TestSaysMuch(t *testing.T) {
+	for range 130 {
+		fmt.Println(strings.Repeat("x", 1000))
+	}
+}
+`
+
+// slow takes nothing for a while from the first text of a test on.
+type slow struct {
+	once sync.Once
+	wait time.Duration
+}
+
+func (s *slow) Write(text []byte) (int, error) {
+	if bytes.Contains(text, []byte("xxx")) {
+		s.once.Do(func() { time.Sleep(s.wait) })
+	}
+	return len(text), nil
+}
+
+// Whoever takes the output of the plug-in can be busy for longer than a program that a test leaves may hold the output of the test.
+func TestATestIsHeardHoweverLateItsOutputIsTaken(t *testing.T) {
+	h := only(t, map[string]string{"p.go": "package project\n", "p_test.go": says})
+	h.args = append(h.args, "-timeout", "30s")
+	h.stderr = &slow{wait: limits{time: 30 * time.Second}.leftover() + 2*time.Second}
+	h.settle()
+	if got := h.records[root+"TestSaysMuch"]; got.ended != "done" || got.word != "pass" {
+		t.Errorf("a test that passed, and whose output was taken late, is %s: %q", got.ended, got.word)
+	}
+}
+
+// binary is where the plug-in builds the test binary of a package, the first one or a later one that is there beside it.
+func (h *host) binary(of string, n int) string {
+	return filepath.Join(h.cache, "gotests", "0", fmt.Sprintf("%s-%d", digest("binary", of)[:12], n), "binary", filepath.Base(of)+".test")
+}
+
+// The engine asks about the files that a test used when it takes the end of the test, and that can be after the plug-in has said the last word
+// of the run.
+func TestTheBinaryStaysUntilTheEngineHasSaidItsLastWord(t *testing.T) {
+	h := only(t, map[string]string{"p.go": "package project\n\nfunc one() int { return 1 }\n", "p_test.go": "package project\n\nimport \"testing\"\n\nfunc TestOne(t *testing.T) { t.Log(one()) }\n"})
+	of, _, _ := strings.Cut(root, " ")
+	at := h.binary(of, 0)
+	// None of the runs tells the plug-in that the engine has taken the end of another one.
+	h.args = append(h.args, "-p", "4")
+	c := h.start()
+	run := func(what string) os.FileInfo {
+		t.Helper()
+		out := map[string]string{}
+		c.say(map[string]any{"run": map[string]any{"id": 7, "units": []map[string]string{{"unit": root + "TestOne"}}}})
+		if h.record(c, out); out[root+"TestOne"] != "done" {
+			t.Fatalf("%s: %v", what, out)
+		}
+		there, err := os.Stat(at)
+		if err != nil {
+			t.Fatalf("%s is over, and the engine can still ask: %v", what, err)
+		}
+		return there
+	}
+	first := run("the first run")
+	if again := run("a second run"); !os.SameFile(first, again) || !again.ModTime().Equal(first.ModTime()) {
+		t.Error("a second run with no edit put another file in the place of the binary")
+	}
+	h.edit("p.go", "return 1", "return 2")
+	if other := run("a run after an edit"); other.ModTime().Equal(first.ModTime()) {
+		t.Error("a run after an edit used the binary from before it")
+	}
+	if err := errors.Join(c.in.Close(), c.cmd.Wait()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(at); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the engine has said its last word, and the binary stays: %v", err)
+	}
+}
+
+// The engine has as many run requests open at most as the plug-in says, and takes the plug-in's lines in their order. So each new request
+// says how many ends it has taken, and the binaries of these can go: a run of many packages has no room for all of them.
+func TestABinaryGoesOnceTheEngineHasTakenTheEndOfEachRunFromIt(t *testing.T) {
+	passes := "package p\n\nimport \"testing\"\n\nfunc TestOne(t *testing.T) {}\nfunc TestTwo(t *testing.T) {}\n"
+	began, let := filepath.Join(t.TempDir(), "began"), filepath.Join(t.TempDir(), "go on")
+	h := only(t, map[string]string{"b/p_test.go": passes, "c/p_test.go": passes, "d/p_test.go": passes, "a/p_test.go": `package p
+
+import (
+	"os"
+	"testing"
+	"time"
+)
+
+func TestOne(t *testing.T) {
+	if err := os.WriteFile(` + strconv.Quote(began) + `, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for end := time.Now().Add(5 * time.Minute); ; time.Sleep(20 * time.Millisecond) {
+		if _, err := os.Stat(` + strconv.Quote(let) + `); err == nil {
+			return
+		} else if time.Now().After(end) {
+			t.Fatal(err)
+		}
+	}
+}
+`})
+	h.args = append(h.args, "-p", "2", "./...")
+	c := h.start()
+	run := func(id int, unit string) {
+		t.Helper()
+		c.say(map[string]any{"run": map[string]any{"id": id, "units": []map[string]string{{"unit": "example.com/project/" + unit}}}})
+	}
+	ends := func(id int) {
+		t.Helper()
+		for {
+			m := c.next()
+			var one ran
+			if m["ran"] != nil && (json.Unmarshal(m["ran"], &one) != nil || one.Ended != "done") {
+				t.Fatalf("%s", m["ran"])
+			}
+			if done := m["done"]; done != nil {
+				if string(done) != strconv.Itoa(id) {
+					t.Fatalf("the plug-in is done with %s, want %d", done, id)
+				}
+				return
+			}
+		}
+	}
+	are := func(when, want string) {
+		t.Helper()
+		var there []string
+		for _, name := range []string{"a", "b", "c", "d"} {
+			if _, err := os.Stat(h.binary("example.com/project/"+name, 0)); err == nil {
+				there = append(there, name)
+			}
+		}
+		if got := strings.Join(there, " "); got != want {
+			t.Errorf("%s the binaries of these are there: %q, want %q", when, got, want)
+		}
+	}
+	run(1, "a TestOne")
+	for end := time.Now().Add(5 * time.Minute); ; time.Sleep(20 * time.Millisecond) {
+		if _, err := os.Stat(began); err == nil {
+			break
+		} else if time.Now().After(end) {
+			t.Fatal(err)
+		}
+	}
+	run(2, "b TestOne")
+	ends(2)
+	are("after the first end, which the engine may not have taken,", "a b")
+	first, err := os.Stat(h.binary("example.com/project/b", 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	run(3, "b TestTwo")
+	ends(3)
+	are("where a run came whose binary is one that could go", "a b")
+	if again, err := os.Stat(h.binary("example.com/project/b", 0)); err != nil || !os.SameFile(first, again) || !again.ModTime().Equal(first.ModTime()) {
+		t.Errorf("the binary was there and was built again: %v", err)
+	}
+	if err := os.WriteFile(let, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ends(1)
+	run(4, "c TestOne")
+	ends(4)
+	are("after the ends of both runs of b were taken, and perhaps not that of a, which began first,", "a c")
+	run(5, "d TestOne")
+	ends(5)
+	are("after the end of a was taken too", "c d")
+	if err := errors.Join(c.in.Close(), c.cmd.Wait()); err != nil {
+		t.Fatal(err)
+	}
+	are("after the engine has said its last word", "")
+}
+
+// Each test uses its binary after its own start, so the engine asks about that file at the end of the test.
+func TestTestsThatUseTheirOwnBinaryAreKeptHoweverManyPackagesThereAre(t *testing.T) {
+	engine := program(t)
+	files := map[string]string{}
+	for _, name := range []string{"a", "b", "c", "d", "e", "f"} {
+		files[name+"/p_test.go"] = `package p
+
+import (
+	"os"
+	"os/exec"
+	"testing"
+)
+
+func TestInner(t *testing.T) {}
+
+func TestStartsItself(t *testing.T) {
+	if out, err := exec.Command(os.Args[0], "-test.run=^TestInner$").CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+}
+`
+	}
+	h := only(t, files)
+	h.args = append(h.args, "-p", "2", "./...")
+	store := t.TempDir()
+	if ran, _ := h.engine(engine, store); len(ran) != 12 {
+		t.Fatalf("these ran at first: %v, want all 12 tests", ran)
+	}
+	if ran, _ := h.engine(engine, store); len(ran) != 0 {
+		t.Errorf("these ran again after no edit: %v", ran)
 	}
 }
 
