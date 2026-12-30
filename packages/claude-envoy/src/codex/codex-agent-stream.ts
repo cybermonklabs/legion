@@ -1,18 +1,25 @@
-import { type AgentStreamControlMessage, agentStreamFramesSubject } from "@legion/contracts"
-import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
-import type { ChannelConnection } from "../channel-topics"
-import { redactFields } from "../claude-transcript-events"
-import { controlSubscription } from "../control-subscription"
-import type { CodexRollout, CodexRowSource, RolloutRead } from "./codex-history"
 import {
-  attachmentNote,
-  type CodexAttachmentNote,
-  type CodexTranscriptEvent,
-} from "./codex-transcript"
+  type AgentStreamControlMessage,
+  agentStreamFramesSubject,
+  type TranscriptSources,
+} from "@legion/contracts"
+import { messageFor } from "@legion/envoy-client/errors"
+import { type AgentStreamHistorySource, AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
+import { AgentStreamChildren } from "@legion/pi-shared/agent-stream-children"
+import { WorkHold } from "../agent-work"
+import type { ChannelConnection } from "../channel-topics"
+import { type ChildFollower, ChildFollowers } from "../child-followers"
+import { controlSubscription } from "../control-subscription"
+import { type CodexChildOptions, followCodexChild } from "./codex-child-rollouts"
+import type { CodexRollout, RolloutRead } from "./codex-history"
+import { CODEX_PROVIDER, codexRowDrawing } from "./codex-rows"
+import { CodexSubagentRollouts } from "./codex-subagent-rollouts"
+import type { CodexTranscriptEvent } from "./codex-transcript"
+import { CodexWork } from "./codex-work"
 
 export interface CodexAgentStream {
-  event(event: CodexTranscriptEvent, read?: RolloutRead): void
-  attachRollout(rollout: CodexRollout): void
+  event(event: CodexTranscriptEvent, read?: RolloutRead, owner?: CodexRollout): void
+  attachRollout(rollout: CodexRollout, codexHome?: string): () => void
   rebind(sessionId: string): void
   useConnection(connection: ChannelConnection): void
   stop(): void
@@ -25,143 +32,9 @@ export interface CodexAgentStreamOptions {
   readonly warn?: (text: string) => void
   readonly admitted?: (session: string) => Promise<void>
   readonly liveView?: boolean
-}
-
-const CODEX_PROVIDER = "openai"
-
-export interface CodexRowContext {
-  readonly paths: readonly string[]
-  readonly model: string | undefined
-}
-
-export type CodexRowTranscriptEvent = Extract<
-  CodexTranscriptEvent,
-  { kind: "event" | "user" | "assistant" | "reasoning" | "tool-call" | "tool-result" }
->
-
-export type CodexRowEvent =
-  | CodexRowTranscriptEvent
-  | { readonly kind: "note"; readonly note: CodexAttachmentNote }
-
-export interface CodexRowMessage {
-  readonly role: "user" | "assistant" | "event" | "toolResult"
-  readonly timestamp: number
-  readonly [field: string]: unknown
-}
-
-export interface CodexRow {
-  readonly message: CodexRowMessage
-  readonly dispatchMessageId: string | undefined
-}
-
-export function codexRow(
-  event: CodexRowEvent,
-  timestamp: number,
-  context: CodexRowContext,
-  toolName?: string,
-): CodexRow {
-  switch (event.kind) {
-    case "event":
-      return {
-        dispatchMessageId: undefined,
-        message: {
-          id: event.id,
-          origin: event.origin,
-          role: "event",
-          timestamp,
-          ...(event.content === undefined
-            ? {}
-            : { content: event.card ? event.content : redactFields(event.content, context.paths) }),
-        },
-      }
-    case "note": {
-      const { note } = event
-      const filled = redactFields(note.filled, [...context.paths, note.path])
-      return {
-        dispatchMessageId: undefined,
-        message: {
-          content: `${note.opening}${filled}${note.closing}`,
-          id: note.id,
-          origin: "Codex context",
-          role: "event",
-          timestamp,
-        },
-      }
-    }
-    case "user":
-      return {
-        dispatchMessageId: event.dispatchMessageId,
-        message:
-          event.card === undefined
-            ? {
-                content: [{ text: event.text, type: "text" }],
-                role: "user",
-                streamId: event.id,
-                timestamp,
-              }
-            : {
-                content: [],
-                delivered: { body: event.text, notes: event.card.notes, sender: event.card.sender },
-                role: "user",
-                streamId: event.id,
-                timestamp,
-              },
-      }
-    case "assistant":
-      return {
-        dispatchMessageId: undefined,
-        message: {
-          content: [{ text: event.text, type: "text" }],
-          ...(context.model === undefined
-            ? {}
-            : { model: context.model, provider: CODEX_PROVIDER }),
-          role: "assistant",
-          streamId: event.id,
-          timestamp,
-        },
-      }
-    case "reasoning":
-      return {
-        dispatchMessageId: undefined,
-        message: {
-          content: [{ thinking: event.text, type: "thinking" }],
-          role: "assistant",
-          streamId: event.id,
-          timestamp,
-        },
-      }
-    case "tool-call": {
-      let args: unknown = event.arguments
-      try {
-        args = JSON.parse(event.arguments)
-      } catch {}
-      return {
-        dispatchMessageId: undefined,
-        message: {
-          content: [{ arguments: args, id: event.callId, name: event.name, type: "toolCall" }],
-          role: "assistant",
-          streamId: event.id,
-          timestamp,
-        },
-      }
-    }
-    case "tool-result":
-      return {
-        dispatchMessageId: undefined,
-        message: {
-          content: [{ text: event.output, type: "text" }],
-          role: "toolResult",
-          timestamp,
-          toolCallId: event.callId,
-          toolName: toolName ?? "tool",
-        },
-      }
-  }
-}
-
-interface Taken<T extends CodexTranscriptEvent = CodexTranscriptEvent> {
-  readonly event: T
-  readonly read: RolloutRead | undefined
+  readonly startedAt?: number
+  readonly followChild?: (id: string, options: CodexChildOptions) => ChildFollower
+  readonly transcriptSources: (session: string, rollout?: string) => TranscriptSources
 }
 
 export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAgentStream {
@@ -169,6 +42,7 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
   const warn =
     options.warn ?? ((text: string): void => void process.stderr.write(`envoy-channel: ${text}\n`))
   let session = options.sessionId
+  let followed = 0
   const control = controlSubscription({
     connection: options.connection,
     session: () => session,
@@ -176,52 +50,77 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     ...(options.liveView === undefined ? {} : { liveView: options.liveView }),
     warn,
     answer: answerControl,
+    answered: (forSession) => publisher.publishWork(agentStreamFramesSubject(forSession)),
     history: async (request, forSession) => {
-      const page = await publisher.history(forSession, request.before)
-      return page === undefined ? undefined : JSON.stringify(page)
+      if (!childPages.owns(request.before)) {
+        const page = await publisher.history(forSession, request.before)
+        return page === undefined ? undefined : JSON.stringify(page)
+      }
+      const asked = followed
+      const page = await childPages.history(forSession, request.before)
+      return page === undefined || asked !== followed ? undefined : JSON.stringify(page)
     },
   })
   const publisher = new AgentStreamPublisher({
     now,
     publish: (subject, payload) => control.publish(subject, payload),
+    transcriptSources: () => options.transcriptSources(session, rollout?.path),
   })
-  let rollout: CodexRollout | undefined
-  let allocated = 0
-  let context: CodexRowContext = { model: undefined, paths: [] }
-  const learn = (values: readonly unknown[]): void => {
-    let paths: string[] | undefined
-    for (const value of values) {
-      if (typeof value !== "string" || (paths ?? context.paths).includes(value)) continue
-      paths ??= [...context.paths]
-      paths.push(value)
+  const childPages = new AgentStreamChildren()
+  const childRollouts = new CodexSubagentRollouts(warn, (path) =>
+    options.transcriptSources(session, path),
+  )
+  const childRecords = new Map<
+    string,
+    { readonly path: string; readonly source: AgentStreamHistorySource<unknown> }
+  >()
+  const hold = new WorkHold((plan, subagents) => {
+    const listed = new Set(subagents.map(({ id }) => id))
+    for (const id of childRecords.keys()) if (!listed.has(id)) childRecords.delete(id)
+    publisher.setPlan(framesSubject(), plan)
+    publisher.setSubagents(
+      framesSubject(),
+      subagents.map((subagent) => {
+        const record = childRecords.get(subagent.id)
+        return record === undefined
+          ? subagent
+          : { ...subagent, transcriptCursor: childPages.cursor(record.path, record.source) }
+      }),
+    )
+  })
+  const hostStarted = now()
+  const work = new CodexWork({ publish: hold.publish, startedAt: options.startedAt ?? hostStarted })
+  let children: ChildFollowers | undefined
+  let firstRead: (() => void) | undefined
+  const childEvent = (id: string, event: CodexTranscriptEvent): void => {
+    if (control.stopped) return
+    try {
+      work.child(id, event)
+    } catch (error) {
+      warn(`the live view could not read a subagent's turn — ${messageFor(error)}`)
     }
-    if (paths !== undefined) context = { ...context, paths }
   }
-  const toolNames = new Map<string, string>()
-  let held:
-    | {
-        readonly message: Taken<Extract<CodexTranscriptEvent, { kind: "attachment-notes" }>>
-        readonly later: Taken[]
-      }
-    | undefined
-  let opening: Taken[] | undefined
+  let rollout: CodexRollout | undefined
 
   const framesSubject = (): string => agentStreamFramesSubject(session)
-  const at = (wanted: number): number => {
-    allocated = Math.max(wanted, allocated + 1)
-    return allocated
-  }
-  const draw = (row: CodexRow, source: CodexRowSource | undefined): void => {
-    if (!publisher.record(framesSubject(), row.message, false, row.dispatchMessageId)) return
-    rollout?.drawn(row, source)
-  }
+  const drawing = codexRowDrawing(
+    (row, source, place) => {
+      const position = place === undefined ? undefined : { at: place }
+      if (!publisher.record(framesSubject(), row.message, false, row.dispatchMessageId, position)) {
+        return
+      }
+      rollout?.drawn(row, source)
+    },
+    () => publishSettings(),
+  )
 
   const publishSettings = (): void => {
-    if (context.model === undefined) {
+    const model = drawing.model()
+    if (model === undefined) {
       publisher.setSettings(framesSubject(), { reported: false })
       return
     }
-    const id = `${CODEX_PROVIDER}/${context.model}`
+    const id = `${CODEX_PROVIDER}/${model}`
     publisher.setSettings(framesSubject(), {
       model: id,
       models: [id],
@@ -246,147 +145,98 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
   }
   control.start()
   publishSettings()
-
-  const apply = ({ event, read }: Taken): void => {
-    switch (event.kind) {
-      case "paths":
-        learn(event.values)
-        return
-      case "settings":
-        if (event.model !== context.model) {
-          context = { ...context, model: event.model }
-          publishSettings()
-        }
-        return
-      case "event":
-      case "user":
-      case "assistant":
-      case "reasoning":
-      case "tool-call":
-      case "tool-result": {
-        if (event.kind === "event" && event.paths !== undefined) learn(event.paths)
-        if (event.kind === "tool-call") toolNames.set(event.callId, event.name)
-        const toolName = event.kind === "tool-result" ? toolNames.get(event.callId) : undefined
-        const row = codexRow(event, at(event.at), context, toolName)
-        const id = event.kind === "tool-result" ? event.callId : event.id
-        draw(
-          row,
-          rollout === undefined || read === undefined
-            ? undefined
-            : {
-                context,
-                pick: { id, kind: event.kind },
-                read,
-                ...(toolName === undefined ? {} : { toolName }),
-              },
-        )
-        return
-      }
-      default:
-        return
-    }
-  }
-  const release = (
-    user: Taken<Extract<CodexTranscriptEvent, { kind: "user" }>> | undefined,
-  ): void => {
-    if (held === undefined) return
-    const { message, later } = held
-    held = undefined
-    for (const item of message.event.items) {
-      if (item.kind !== "note") {
-        apply({ event: item, read: message.read })
-        continue
-      }
-      if (user === undefined) continue
-      const note = attachmentNote(item, user.event)
-      if (note === undefined) continue
-      draw(
-        codexRow({ kind: "note", note }, at(message.event.at), context),
-        rollout === undefined || message.read === undefined || user.read === undefined
-          ? undefined
-          : {
-              context,
-              pick: { id: item.id, kind: "note" },
-              read: message.read,
-              user: { id: user.event.id, read: user.read },
-            },
-      )
-    }
-    for (const taken of later) apply(taken)
-  }
-
-  const take = (taken: Taken): void => {
-    const { event } = taken
-    if (held !== undefined) {
-      switch (event.kind) {
-        case "user":
-          release({ event, read: taken.read })
-          break
-        case "turn-started":
-        case "turn-ended":
-        case "attachment-notes":
-          release(undefined)
-          break
-        default:
-          held.later.push(taken)
-          return
-      }
-    }
-    if (event.kind === "attachment-notes") {
-      held = { later: [], message: { event, read: taken.read } }
-      return
-    }
-    apply(taken)
-  }
+  work.publish()
 
   const forget = (): void => {
-    toolNames.clear()
-    allocated = 0
-    context = { model: context.model, paths: [] }
-    held = undefined
-    opening = undefined
+    children?.follow([])
+    children = undefined
+    firstRead = undefined
+    drawing.forget()
+    childRecords.clear()
+    childPages.clear()
+    childRollouts.clear()
     rollout = undefined
+    followed += 1
   }
 
   return {
-    event(event, read) {
-      if (control.stopped) return
-      const taken: Taken = { event, read }
-      if (opening !== undefined) {
-        if (event.kind === "event" || event.kind === "attachment-notes") {
-          opening.push(taken)
-          return
-        }
-        const rows = opening
-        opening = undefined
-        if (event.kind === "paths") learn(event.values)
-        for (const row of rows) {
-          if (row.event.kind === "event" && row.event.paths !== undefined) learn(row.event.paths)
-        }
-        for (const row of rows) take(row)
+    event(event, read, owner) {
+      if (control.stopped || (owner !== undefined && owner !== rollout)) return
+      try {
+        work.event(event)
+      } catch (error) {
+        warn(`the live view could not read a work event — ${messageFor(error)}`)
       }
-      take(taken)
-      if (event.kind === "turn-started") opening = []
+      if (firstRead === undefined) children?.follow(work.listed())
+      drawing.event(event, read)
     },
-    attachRollout(next) {
-      if (control.stopped) return
+    attachRollout(next, codexHome) {
+      if (control.stopped) return () => undefined
+      work.reset()
+      hold.release()
+      const read = hold.hold()
       forget()
+      firstRead = read
       publisher.resetConversation()
+      if (codexHome !== undefined) {
+        const follow = options.followChild ?? followCodexChild
+        children = new ChildFollowers((id) => {
+          let heard = false
+          return follow(id, {
+            event: (event) => {
+              heard = true
+              childEvent(id, event)
+            },
+            hold: () => {
+              if (firstRead !== read) return () => undefined
+              const release = hold.hold()
+              return () => {
+                if (!heard) work.unheard(id, hostStarted)
+                release()
+              }
+            },
+            home: codexHome,
+            warn,
+            found: (path) => {
+              childRecords.set(id, { path, source: childRollouts.source(path) })
+              work.publish()
+            },
+          })
+        })
+      }
       rollout = next
       publisher.attachHistory(session, next)
+      publisher.publishSources(framesSubject())
+      return () => {
+        if (rollout !== next) return
+        children?.follow(work.listed())
+        firstRead = undefined
+        read()
+      }
     },
     rebind(next) {
       if (control.stopped || next === session) return
+      work.stop(now())
+      hold.release()
       session = next
       publisher.reset()
       forget()
       publishSettings()
+      work.reset()
       control.moved()
     },
     useConnection(next) {
       control.useConnection(next)
     },
     stop() {
+      if (!control.stopped) {
+        work.stop(now())
+        hold.release()
+      }
+      children?.follow([])
+      childRollouts.clear()
+      childPages.clear()
+      childRecords.clear()
       control.stop()
     },
   }
