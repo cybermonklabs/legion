@@ -4,10 +4,9 @@ import { flushSync } from "react-dom";
 import type { Artifact, IssueChild, IssueDetails } from "../../api/types";
 import { HeaderLabelChip } from "../../components/list/labels";
 import { PriorityEditor } from "../../components/list/priority";
-import { StatusOutline } from "../../components/list/status";
+import { StatusSelect } from "../../components/list/status-select";
 import { approvalPillClassName } from "../../components/Pill";
 import {
-  bgTransparent,
   pageSegmentBg,
   pageSegmentProgressBg,
   pageWaitingBg,
@@ -29,7 +28,6 @@ import { AssigneeControl } from "../issue/AssigneeControl";
 import { gatedStepEntries } from "../issue/gated-steps";
 import { UnreachableRouteMarker } from "../issue/RouteReach";
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
-import { issueStatuses, openIssueStatuses, statusLabel } from "../project/board-model";
 import { PAGE_WORDS } from "./NoTooltips";
 import { PullRequestLink } from "./PullRequestLink";
 import { authorText, pageChrome } from "./page-structure";
@@ -53,7 +51,6 @@ export function IssuePropertiesRow({
   priorityWrite: IssuePriorityWrite;
   writes: IssueHeaderWrites;
 }): ReactNode {
-  const selectableStatuses = isClosed ? issueStatuses : openIssueStatuses;
   const status = writes.pendingStatus ?? issue.status;
   const openAsks = (issue.open_asks ?? []).filter((ask) => ask.state === "open");
   const waiting = useWaitingItems(issue.key, { fullIssue: true, trees: true }).items;
@@ -70,28 +67,18 @@ export function IssuePropertiesRow({
 
   return (
     <div
-      className={`flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1.5 border-b px-3.5 pt-1 pb-2.5 text-sm leading-5 min-[761px]:gap-x-3 min-[761px]:px-7 min-[761px]:pt-0.5 min-[761px]:pb-[7px] ${pageLineBorder} ${pageMutedText}`}
+      className={`flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1.5 border-b px-3.5 pt-1 pb-2.5 text-sm leading-5 min-[761px]:gap-x-3 min-[761px]:px-7 min-[761px]:pt-0.5 min-[761px]:pb-[7px] any-pointer-coarse:pt-1.5 ${pageLineBorder} ${pageMutedText}`}
       data-testid="issue-state-actions"
     >
       {}
       <WaitingPressHold />
       {}
-      <StatusOutline status={status}>
-        {}
-        <select
-          aria-label={PROPERTY_LABELS.status}
-          className={`min-w-0 cursor-pointer appearance-none font-inherit outline-none [field-sizing:content] disabled:cursor-not-allowed disabled:opacity-50 ${bgTransparent} ${focusVisibleRing}`}
-          disabled={isClosed}
-          onChange={(event) => writes.pickStatus(event.target.value)}
-          value={status}
-        >
-          {selectableStatuses.map((choice) => (
-            <option key={choice} value={choice}>
-              {statusLabel(choice)}
-            </option>
-          ))}
-        </select>
-      </StatusOutline>
+      <StatusSelect
+        isClosed={isClosed}
+        label={PROPERTY_LABELS.status}
+        onPick={writes.pickStatus}
+        status={status}
+      />
       {}
       <PriorityEditor
         disabled={isClosed}

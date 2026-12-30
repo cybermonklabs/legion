@@ -1,5 +1,6 @@
 /** @stack real live session settings frames, switch round trips through fake Envoy, `page.reload()`
  *  after writes */
+import { dragPointer, pane, paneDivider } from "./agent-workspace";
 import {
   type FakeSession,
   getSentMessages,
@@ -16,8 +17,10 @@ import {
   replyToMessageDelivery,
   setAgentStreamResponder,
 } from "./api";
+import { listOf, pickFromList } from "./filters";
 import { settledState } from "./settled";
 import { type Browser, type BrowserContext, expect, type Locator, type Page, test } from "./test";
+import { centerOf } from "./touch";
 import { asUser } from "./users";
 
 const PHONE_PROJECTS = ["iphone", "webkit-iphone"];
@@ -174,10 +177,8 @@ function header(page: Page) {
 async function expectPicked(page: Page, model: string, level: string): Promise<void> {
   const { model: modelPicker, shownModel, shownThinking, thinking } = header(page);
   await expect(modelPicker).toBeVisible();
-  await expect(modelPicker).toHaveValue(model);
   await expect(shownModel).toHaveText(model);
   await expect(thinking).toBeVisible();
-  await expect(thinking).toHaveValue(level);
   await expect(shownThinking).toHaveText(level);
 }
 
@@ -245,11 +246,25 @@ test("the header shows the session's reported model and thinking level before an
     await page.goto(livePath(session.session_id));
     await expectPicked(page, "anthropic/model-a", "auto");
     const { model, notice, thinking } = header(page);
-    await expect(model.locator("optgroup")).toHaveCount(2);
-    await expect(model.locator("optgroup").first()).toHaveAttribute("label", "anthropic");
-    await expect(model.locator("optgroup").last()).toHaveAttribute("label", "openai");
-    await expect(model.locator("option")).toHaveText(MODELS);
-    await expect(thinking.locator("option")).toHaveText(LEVELS);
+    await model.click();
+    const models = listOf(model);
+    await expect(models.getByRole("group")).toHaveCount(2);
+    await expect(models.getByRole("group").first()).toHaveAccessibleName("anthropic");
+    await expect(models.getByRole("group").last()).toHaveAccessibleName("openai");
+    await expect(models.getByRole("option")).toHaveText(MODELS);
+    await expect(models.getByRole("group", { name: "anthropic" }).getByRole("option")).toHaveText(
+      MODELS.slice(0, 2)
+    );
+    await expect(models.getByRole("group", { name: "openai" }).getByRole("option")).toHaveText(
+      MODELS.slice(2)
+    );
+    await expect(models.getByRole("option", { selected: true })).toHaveText("anthropic/model-a");
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("listbox")).toHaveCount(0);
+    await thinking.click();
+    await expect(listOf(thinking).getByRole("option")).toHaveText(LEVELS);
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("listbox")).toHaveCount(0);
     await expect(page.getByTestId("agent-thread-empty")).toBeVisible();
     await expect(page.getByTestId("agent-message-assistant")).toHaveCount(0);
     await expect(notice).toHaveCount(0);
@@ -345,7 +360,7 @@ test("the header says why a session shows less: an Oh My Pi that does not report
     );
     await page.reload();
     await expect(model).toBeVisible();
-    await expect(model).toHaveValue("anthropic/model-a");
+    await expect(model).toHaveText("anthropic/model-a");
     await expect(shownThinking).toBeVisible();
     await expect(shownThinking).toHaveText("no adjustable thinking");
     await expect(thinking).toHaveCount(0);
@@ -358,10 +373,12 @@ test("the header says why a session shows less: an Oh My Pi that does not report
     );
     await page.reload();
     await expect(thinking).toBeVisible();
-    await expect(thinking).toHaveValue("");
     await expect(shownThinking).toHaveText("model default");
-    await expect(shownThinking).toBeDisabled();
-    await expect(model).toHaveValue("anthropic/model-a");
+    await thinking.click();
+    await expect(listOf(thinking).getByRole("option")).toHaveText(LEVELS);
+    await expect(listOf(thinking).getByRole("option", { selected: true })).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(shownModel).toHaveText("anthropic/model-a");
     await expect(notice).toHaveCount(0);
   } finally {
     await context.close();
@@ -385,14 +402,14 @@ test("a model picked in the header is the viewer's own Send of /model, holds Sen
     await input.fill("now review the diff");
     await expect(send).toBeEnabled();
 
-    await model.selectOption("anthropic/model-b");
+    await pickFromList(model, "anthropic/model-b");
     await expect(status).toBeVisible();
     await expect(status).toHaveText("Switching model to anthropic/model-b…");
     await expect(send).toBeDisabled();
     await expect(input).toHaveAccessibleName(PENDING_HINT);
     await expect(model).toBeDisabled();
     await expect(thinking).toBeDisabled();
-    await expect(model).toHaveValue("anthropic/model-a");
+    await expect(model).toHaveText("anthropic/model-a");
 
     await expect.poll(async () => (await sentSwitches()).length, PROBE).toBe(1);
     expect(await sentSwitches()).toEqual([
@@ -424,7 +441,7 @@ test("a model picked in the header is the viewer's own Send of /model, holds Sen
 
     const mode = page.getByRole("combobox", { name: "Delivery mode" });
     await mode.selectOption("btw");
-    await model.selectOption("anthropic/model-a");
+    await pickFromList(model, "anthropic/model-a");
     await expect(status).toHaveText("Switching model to anthropic/model-a…");
     await expect.poll(async () => (await sentSwitches()).length, PROBE).toBe(2);
     expect((await sentSwitches())[1]).toEqual({
@@ -452,10 +469,10 @@ test("a thinking level picked in the header sends /effort, and the session's ans
     await expectPicked(page, "anthropic/model-a", "auto");
     const { status, thinking } = header(page);
 
-    await thinking.selectOption("high");
+    await pickFromList(thinking, "high");
     await expect(status).toBeVisible();
     await expect(status).toHaveText("Switching thinking level to high…");
-    await expect(thinking).toHaveValue("auto");
+    await expect(thinking).toHaveText("auto");
     await expect.poll(async () => (await sentSwitches()).length, PROBE).toBe(1);
     expect(await sentSwitches()).toEqual([
       {
@@ -494,7 +511,7 @@ test("a switch the session refuses shows its reason and leaves the header on the
     await expectPicked(page, "anthropic/model-a", "auto");
     const { model, status } = header(page);
 
-    await model.selectOption("openai/model-c");
+    await pickFromList(model, "openai/model-c");
     await expect(status).toHaveText("Switching model to openai/model-c…");
     const stored = await storedSwitch(id, "/model openai/model-c");
     await answer(id, stored, "Failed to set model: No API key for openai/model-c");
@@ -525,7 +542,7 @@ test("a switch from the header is stored under the person who made it and names 
     await bob.page.goto(livePath(id));
     await expectPicked(bob.page, "anthropic/model-a", "auto");
 
-    await header(bob.page).model.selectOption("anthropic/model-b");
+    await pickFromList(header(bob.page).model, "anthropic/model-b");
     await expect(header(bob.page).status).toHaveText("Switching model to anthropic/model-b…");
     const stored = await storedSwitch(id, "/model anthropic/model-b");
     expect(stored.author).toEqual(expect.objectContaining({ id: "bob", kind: "user" }));
@@ -638,7 +655,7 @@ test("a switch the session never answers says so after 30 seconds and keeps the 
     const send = page.getByRole("button", { name: "Send" });
     await page.getByTestId("agent-composer").locator("textarea").fill("carry on");
 
-    await model.selectOption("anthropic/model-b");
+    await pickFromList(model, "anthropic/model-b");
     await expect(status).toHaveText("Switching model to anthropic/model-b…");
     const stored = await storedSwitch(id, "/model anthropic/model-b");
     await expect(
@@ -660,7 +677,7 @@ test("a switch the session never answers says so after 30 seconds and keeps the 
     await expect(status).toHaveText("The session answered: Model set to anthropic/model-b.");
 
     await setSessionSendStatus(id, 404);
-    await model.selectOption("openai/model-c");
+    await pickFromList(model, "openai/model-c");
     await expect(status).toHaveText(/^No answer came from the session: \S/);
     await expect(status).not.toHaveText(NO_ANSWER);
     await expect(model).toBeEnabled();
@@ -686,7 +703,7 @@ test("a switch to a session that is not running is refused rather than stored fo
     const { model, status, thinking } = header(page);
 
     await setSessionStopped(id, true);
-    await model.selectOption("anthropic/model-b");
+    await pickFromList(model, "anthropic/model-b");
     await expect(status).toHaveText("No answer came from the session: the session is stopped");
     await expect(model).toBeEnabled();
     await expect(thinking).toBeEnabled();
@@ -715,7 +732,7 @@ test("a switch's answer and the session's frame land in either order, and an ear
     await expectPicked(page, "anthropic/model-a", "auto");
     const { model, status, thinking } = header(page);
 
-    await model.selectOption("anthropic/model-b");
+    await pickFromList(model, "anthropic/model-b");
     await expect(status).toHaveText("Switching model to anthropic/model-b…");
     const toModelB = await storedSwitch(id, "/model anthropic/model-b");
     await answer(id, toModelB, "Model set to anthropic/model-b.");
@@ -726,7 +743,7 @@ test("a switch's answer and the session's frame land in either order, and an ear
     await expectPicked(page, "anthropic/model-b", "auto");
     await expect(status).toHaveText("The session answered: Model set to anthropic/model-b.");
 
-    await thinking.selectOption("high");
+    await pickFromList(thinking, "high");
     await expect(status).toHaveText("Switching thinking level to high…");
     const toHigh = await storedSwitch(id, "/effort high");
     await publishAgentStreamFrame(id, reported(4, "anthropic/model-b", "high"));
@@ -737,7 +754,7 @@ test("a switch's answer and the session's frame land in either order, and an ear
     await expect(status).toHaveText("The session answered: Thinking set to high.");
     await expect(thinking).toBeEnabled();
 
-    await model.selectOption("anthropic/model-a");
+    await pickFromList(model, "anthropic/model-a");
     await expect(status).toHaveText("Switching model to anthropic/model-a…");
     const toModelA = await storedSwitch(id, "/model anthropic/model-a");
     await expect(
@@ -745,7 +762,7 @@ test("a switch's answer and the session's frame land in either order, and an ear
     ).toBeVisible();
     await page.clock.fastForward(30_000);
     await expect(status).toHaveText(NO_ANSWER);
-    await thinking.selectOption("low");
+    await pickFromList(thinking, "low");
     await expect(status).toHaveText("Switching thinking level to low…");
     const toLow = await storedSwitch(id, "/effort low");
     await answer(id, toModelA, "Model set to anthropic/model-a.");
@@ -762,6 +779,142 @@ test("a switch's answer and the session's frame land in either order, and an ear
     await expect(status).toHaveText("The session answered: Thinking set to low.");
     await expectPicked(page, "anthropic/model-a", "low");
     await expect(model).toBeEnabled();
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): open two live conversations on a wide touch screen, then tap beside each wrapped picker.
+test("on a wide touch screen, the wrapped lines of a narrow pane leave each picker its own 44 px", async ({
+  browser,
+}) => {
+  const [left, right] = [liveSession(22), liveSession(23)];
+  const model = "anthropic/a-model-with-a-name-as-wide-as-the-picker-allows";
+  const level = "a-level-with-a-name-as-wide-as-the-picker-allows";
+  await setLiveSessions([left, right]);
+  for (const { session_id: id } of [left, right]) {
+    const settings = settingsFrame(1, model, { level, levels: [level] }, [model]);
+    await publishAgentStreamFrame(id, replayOf(id, [settings, commandsFrame(2)]), "replay");
+  }
+  const context = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 900, width: 1366 },
+  });
+  const page = await context.newPage();
+  try {
+    await page.goto(livePath(left.session_id));
+    await page.getByRole("button", { name: "Hide sidebar" }).click();
+    await page.goto(`${livePath(left.session_id)}?beside=${right.session_id}`);
+    const view = pane(page, "left");
+    const divider = paneDivider(page);
+    const { x: from, y: across } = await centerOf(divider);
+    await dragPointer(page, divider, { x: from - 200, y: across });
+    await expect.poll(async () => (await view.boundingBox())?.width).toBe(390);
+    const delivery = view.getByRole("combobox", { name: "Delivery mode" });
+    const pickers = [
+      view.getByRole("combobox", { name: "Model" }),
+      view.getByRole("combobox", { name: "Thinking level" }),
+    ];
+    const middle = async (control: Locator) => {
+      const box = await control.boundingBox();
+      if (box === null) throw new Error("the control has no box");
+      return { half: box.height / 2, x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    };
+    for (const picker of pickers) await expect(picker).toBeVisible();
+    const [send, first, second] = await Promise.all([delivery, ...pickers].map(middle));
+    expect(first.y, "Model stands on a line under Delivery mode").toBeGreaterThan(send.y);
+    expect(second.y, "Thinking level stands on a line under Model").toBeGreaterThan(first.y);
+
+    for (const picker of pickers) {
+      for (const beside of [-20, 20]) {
+        const { x, y } = await middle(picker);
+        await page.touchscreen.tap(x, y + beside);
+        await expect(picker, `a tap ${beside} px from its middle`).toHaveAttribute(
+          "aria-expanded",
+          "true"
+        );
+        await page.keyboard.press("Escape");
+        await expect(page.getByRole("listbox")).toHaveCount(0);
+      }
+    }
+    expect(
+      await delivery.evaluate(
+        (node, point) => node.contains(document.elementFromPoint(point.x, point.y)),
+        { x: send.x, y: send.y + send.half - 1 }
+      ),
+      "the foot of Delivery mode is its own"
+    ).toBe(true);
+  } finally {
+    await context.close();
+  }
+});
+
+test("on a phone the live view opens a long model list with 44 px rows, and the list scrolls inside itself @phone @phone-only", async ({
+  browser,
+}, testInfo) => {
+  const session = liveSession(21);
+  const id = session.session_id;
+  const models = Array.from({ length: 40 }, (_, at) => `openai/model-${at + 1}`);
+  await setLiveSessions([session]);
+  await publishAgentStreamFrame(
+    id,
+    replayOf(id, [
+      settingsFrame(1, "openai/model-1", { level: "auto", levels: LEVELS }, models),
+      commandsFrame(2),
+    ]),
+    "replay"
+  );
+  const { context, page } = await viewer(browser, testInfo.project.name, "alice");
+  try {
+    await page.setViewportSize({ height: 664, width: 390 });
+    await page.goto(livePath(id));
+    await expectPicked(page, "openai/model-1", "auto");
+    expect(
+      await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches),
+      "this browser reports no touch screen, so its heights say nothing about one"
+    ).toBe(true);
+    const { model, status, thinking } = header(page);
+    for (const [name, trigger] of [
+      ["Model", model],
+      ["Thinking level", thinking],
+    ] as const) {
+      const box = await trigger.boundingBox();
+      expect(box?.height, `the height of ${name}`).toBeGreaterThanOrEqual(44);
+    }
+
+    await model.tap();
+    const list = listOf(model);
+    const rows = list.getByRole("option");
+    await expect(rows).toHaveText(models);
+    const read = () =>
+      list.evaluate((node) => {
+        const { bottom, left, right, top } = node.getBoundingClientRect();
+        const heights = [...node.querySelectorAll('[role="option"]')].map(
+          (row) => row.getBoundingClientRect().height
+        );
+        return {
+          inWindow: left >= 0 && right <= innerWidth && top >= 0 && bottom <= innerHeight,
+          pageScroll: scrollY,
+          pageWidth: document.documentElement.scrollWidth,
+          scrolls: node.scrollHeight > node.clientHeight,
+          shortest: Math.min(...heights),
+        };
+      });
+    const opened = await read();
+    expect(opened.shortest, "the height of the shortest row").toBeGreaterThanOrEqual(44);
+    expect(opened).toMatchObject({ inWindow: true, pageWidth: 390, scrolls: true });
+
+    const last = rows.last();
+    await expect(last).not.toBeInViewport();
+    await last.scrollIntoViewIfNeeded();
+    await expect(last).toBeInViewport({ ratio: 1 });
+    expect(await read(), "the page moved as the list scrolled").toEqual(opened);
+    await last.tap();
+    await expect(status).toHaveText("Switching model to openai/model-40…");
+    await expect(list).toHaveCount(0);
+    await expect
+      .poll(async () => (await sentSwitches()).map((sent) => sent.message), PROBE)
+      .toEqual(["/model openai/model-40"]);
   } finally {
     await context.close();
   }
