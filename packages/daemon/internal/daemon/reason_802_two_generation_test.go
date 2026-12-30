@@ -158,6 +158,21 @@ func TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration(t *testing.T) 
 					kept.Report.HandoffID != run.Record.Report || kept.Report.PullRequest == nil || kept.Report.PullRequest.Number != 21878 {
 					t.Fatalf("older generation did not retain the original delivery history for %s: %+v", run.Record.ID, kept)
 				}
+				requireReason802HistoricalAttempt(t, imported.Attempts, run, false)
+			}
+			for _, run := range source.Runs {
+				switch run.Record.ID {
+				case twoGenerationWorkRun:
+					if tc.missingEvidence {
+						if kept := findImportAttempt(imported.Attempts, run.Record.ID); kept != nil {
+							t.Fatalf("work without a handoff supplied an imported report: %+v", kept)
+						}
+						continue
+					}
+					requireReason802HistoricalAttempt(t, imported.Attempts, run, tc.want == run.Record.ID)
+				case twoGenerationSecondRun:
+					requireReason802HistoricalAttempt(t, imported.Attempts, run, false)
+				}
 			}
 			planner := findImportAttempt(imported.Attempts, twoGenerationPlannerRun)
 			if planner == nil || !planner.Current || (planner.Report != nil) != tc.currentReport {
@@ -189,14 +204,21 @@ func TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration(t *testing.T) 
 		source.Runs[0].BlockID, source.Runs[1].BlockID = "b-default", "b-default"
 		source.Tasks[0].BlockID, source.Tasks[1].BlockID = "b-default", "b-default"
 		newest := source.Runs[0]
-		older := reason802OlderRuns(newest)[0]
-		older.Task, older.BlockID, older.Place = "docs", "b-docs", 2
+		olderDefault := reason802OlderRuns(newest)
+		olderDocs := olderDefault[0]
+		olderDocs.Task, olderDocs.BlockID, olderDocs.Place = "docs", "b-docs", 2
+		olderDocs.PRNumber = 21879
+		olderDocs.Record.ID = "10fa355a-cc9e-42b6-938a-6b9ac27be296"
+		olderDocs.Record.Report = "2232f055-24f7-44f8-b44f-8d0b79625d58"
+		olderDocs.Record.Session = "session-9633-generation-2-docs"
 		unrelated := newest
 		unrelated.Task, unrelated.BlockID, unrelated.Place = "docs", "b-retired-docs", 2
 		unrelated.Record.ID, unrelated.Record.Report, unrelated.Record.Session = twoGenerationSecondRun, twoGenerationSecondReport, twoGenerationSecondSession
-		source.Runs = append(source.Runs, older, unrelated)
+		source.Runs = append(source.Runs, olderDefault...)
+		source.Runs = append(source.Runs, olderDocs, unrelated)
 		source.Tasks = append(source.Tasks,
-			store.LegacyTaskState{Task: "docs", BlockID: "b-docs", Generation: 2, State: "done", PassedHead: older.EndCommit},
+			store.LegacyTaskState{Task: "default", BlockID: "b-default", Generation: 2, State: "done", PassedHead: olderDefault[0].EndCommit},
+			store.LegacyTaskState{Task: "docs", BlockID: "b-docs", Generation: 2, State: "done", PassedHead: olderDocs.EndCommit},
 			store.LegacyTaskState{Task: "docs", BlockID: "b-retired-docs", Generation: 3, State: "done", PassedHead: unrelated.EndCommit},
 		)
 		for _, order := range []string{"forward", "reverse"} {
@@ -214,14 +236,68 @@ func TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration(t *testing.T) 
 				if imported.Plan == nil || len(imported.Plan.Tasks) != 2 {
 					t.Fatalf("imported plan = %+v, want the two selected tasks", imported.Plan)
 				}
+				for taskID, blockID := range map[string]string{"default": "b-default", "docs": "b-docs"} {
+					if !slices.ContainsFunc(imported.Plan.Tasks, func(task dispatch.TaskImportPlanTask) bool {
+						return task.ID == taskID && task.BlockID == blockID
+					}) {
+						t.Fatalf("imported plan tasks = %+v, want %s to retain block %s", imported.Plan.Tasks, taskID, blockID)
+					}
+				}
 				if kept := findImportAttempt(imported.Attempts, unrelated.Record.ID); kept != nil {
 					t.Fatalf("unrelated block supplied an imported attempt: %+v", kept)
 				}
-				if len(imported.Attempts) != 3 {
-					t.Fatalf("imported attempts = %+v, want the two deliveries and current planner", imported.Attempts)
+				if len(imported.Attempts) != 5 {
+					t.Fatalf("imported attempts = %+v, want the four retained reports and current planner", imported.Attempts)
 				}
-				requireReason802HistoricalAttempt(t, imported.Attempts, newest, true)
-				requireReason802HistoricalAttempt(t, imported.Attempts, older, true)
+				for _, run := range []store.LegacyTaskRun{newest, olderDocs} {
+					requireReason802HistoricalAttempt(t, imported.Attempts, run, true)
+					kept := findImportAttempt(imported.Attempts, run.Record.ID)
+					if len(kept.Launches) != 1 || kept.Launches[0].Placement == nil || kept.Launches[0].Placement.PlaceKey != run.BlockID {
+						t.Fatalf("selected task %s launches = %+v, want placement on original block %s", run.Task, kept.Launches, run.BlockID)
+					}
+				}
+				for _, run := range olderDefault {
+					requireReason802HistoricalAttempt(t, imported.Attempts, run, false)
+				}
+			})
+		}
+	})
+
+	t.Run("crossed-block-passed-head", func(t *testing.T) {
+		for _, tc := range []struct {
+			name         string
+			selectedHead string
+			otherHead    string
+			wantResult   bool
+		}{
+			{name: "other-block-matches", selectedHead: twoGenerationPullHead, otherHead: twoGenerationPassedHead},
+			{name: "selected-block-matches", selectedHead: twoGenerationPassedHead, otherHead: twoGenerationPullHead, wantResult: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				for _, order := range []string{"forward", "reverse"} {
+					t.Run(order, func(t *testing.T) {
+						stage, source := twoGenerationSource(t, twoGenerationPassedHead)
+						stage.Tasks = json.RawMessage(`[
+							{"id":"default","block_id":"b-default","role":"planner","generation":4,"legacy_task":"default","legacy_place":1,"merges":true}
+						]`)
+						source.Runs[0].BlockID, source.Runs[1].BlockID = "b-default", "b-default"
+						source.Tasks[0].BlockID, source.Tasks[0].PassedHead = "b-default", tc.selectedHead
+						source.Tasks[1].BlockID = "b-default"
+						source.Tasks = append(source.Tasks, store.LegacyTaskState{
+							Task: twoGenerationTask, BlockID: "b-retired", Generation: 3, State: "done", PassedHead: tc.otherHead,
+						})
+						work := source.Runs[0]
+						if order == "reverse" {
+							slices.Reverse(source.Runs)
+							slices.Reverse(source.Tasks)
+						}
+						imported, err := convertTaskWorkflow(twoGenerationIssue, stage, twoGenerationTeam, source, nil)
+						if err != nil {
+							t.Fatal(err)
+						}
+						requireReason802HistoricalAttempt(t, imported.Attempts, work, tc.wantResult)
+					})
+				}
 			})
 		}
 	})
@@ -235,6 +311,7 @@ func TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration(t *testing.T) 
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const handoff = "9f72e8b9-2035-410e-92a1-2fde3d054a1b"
+			const currentCommit = twoGenerationPullHead
 			binding := store.LegacyTaskBinding{
 				ID: "e8434ae6-2dd4-4c47-bed5-094224ef9568", Run: twoGenerationPlannerRun, Number: 7,
 				Claim: "current-planner-claim", Session: twoGenerationPlannerSession, Given: true, Retired: true,
@@ -244,6 +321,7 @@ func TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration(t *testing.T) 
 			planner := &source.Runs[1]
 			planner.State, planner.Claim, planner.Wait = "closed", binding.Claim, nil
 			planner.Record.Result, planner.Record.Report = "failed", handoff
+			planner.EndCommit, planner.Record.EndCommit = currentCommit, currentCommit
 			if tc.currentIndex == 0 {
 				slices.Reverse(source.Runs)
 			}
@@ -257,8 +335,9 @@ func TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration(t *testing.T) 
 			current := imported.Attempts[tc.currentIndex]
 			if !current.Current || current.Result || current.Task != twoGenerationTask || current.Decision != "fail" ||
 				current.Report == nil || current.Report.Verdict != "fail" || current.Report.Run != twoGenerationPlannerRun ||
-				current.Report.HandoffID != handoff || current.Report.Session != binding.Session || current.Report.Launch != binding.Number {
-				t.Fatalf("current attempt lost its exact report: %+v, report %+v", current, current.Report)
+				current.Report.HandoffID != handoff || current.Report.Session != binding.Session || current.Report.Launch != binding.Number ||
+				current.Report.Commit != currentCommit {
+				t.Fatalf("current attempt lost its exact report at %s: %+v, report %+v", currentCommit, current, current.Report)
 			}
 			if len(current.Launches) != 1 {
 				t.Fatalf("current attempt launches = %+v, want the recorded launch only", current.Launches)

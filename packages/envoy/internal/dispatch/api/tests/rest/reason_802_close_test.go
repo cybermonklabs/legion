@@ -130,6 +130,14 @@ func newReason802Rig(t *testing.T, dir, variant string, stamp bool, edit ...func
 
 func importReason802Rig(t *testing.T, rig testserver.TaskWorkflowRig, dir, variant string, stamp bool, edit ...func(*reason802Import)) reason802Rig {
 	t.Helper()
+	imported := importReason802RigWithoutMerge(t, rig, dir, variant, stamp, edit...)
+	apitest.WriteKnownMergeOnBase(t, rig.Database, reason802Repository, reason802Pull, reason802PullHead, rig.Issue.Key, "main", reason802Squash)
+	apitest.VerifyFixturePullRepository(t, rig.Database, reason802Repository, reason802Pull)
+	return imported
+}
+
+func importReason802RigWithoutMerge(t *testing.T, rig testserver.TaskWorkflowRig, dir, variant string, stamp bool, edit ...func(*reason802Import)) reason802Rig {
+	t.Helper()
 	loaded := reason802Payload(t, dir, variant, rig.Issue.Key, stamp)
 	for _, change := range edit {
 		change(&loaded)
@@ -137,8 +145,15 @@ func importReason802Rig(t *testing.T, rig testserver.TaskWorkflowRig, dir, varia
 	apitest.SeedExec(t, rig.Database, "the default branch of "+reason802Repository,
 		`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
 		values ($1, 'main', 'base', '{}', now()) on conflict (repo) do nothing`, reason802Repository)
+	keepReason802Handoffs(t, rig, loaded)
+	apitest.WantStatus(t, "import the two generations", rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, loaded.body), http.StatusOK)
+	return reason802Rig{TaskWorkflowRig: rig, loaded: loaded, task: "default"}
+}
+
+func keepReason802Handoffs(t *testing.T, rig testserver.TaskWorkflowRig, loaded reason802Import) {
+	t.Helper()
 	if len(loaded.handoffs) == 0 {
-		t.Fatalf("the %s payload carries no handoff to carry across", variant)
+		t.Fatal("the payload carries no handoff")
 	}
 	// The daemon's accepted handoffs, carried into this Dispatch under their own identities. The
 	// import resolves each receipt.handoff_id against these rows (workflowstore/task_import.go,
@@ -149,11 +164,6 @@ func importReason802Rig(t *testing.T, rig testserver.TaskWorkflowRig, dir, varia
 			values ($1::uuid, $2, 'implement', $4, '{}', jsonb_build_object('kind','session','id',$3::text), $3)`,
 			id, rig.Issue.Key, loaded.sessions[i], i+1)
 	}
-	apitest.WantStatus(t, "import the two generations", rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, loaded.body), http.StatusOK)
-
-	apitest.WriteKnownMergeOnBase(t, rig.Database, reason802Repository, reason802Pull, reason802PullHead, rig.Issue.Key, "main", reason802Squash)
-	apitest.VerifyFixturePullRepository(t, rig.Database, reason802Repository, reason802Pull)
-	return reason802Rig{TaskWorkflowRig: rig, loaded: loaded, task: "default"}
 }
 
 func anchorReason802Delivery(t *testing.T, loaded *reason802Import) {
@@ -276,7 +286,9 @@ func TestTheEarlierProvenResultStandsOnlyWhenTheNoWorkPlannerEnds(t *testing.T) 
 func TestNewestEarlierImportClosesOnlyAfterItsIndependentCheck(t *testing.T) {
 	t.Parallel()
 	dir := "reason802"
-	if artifacts := os.Getenv("LEGION_GO_JOB_ARTIFACTS"); artifacts != "" && os.Getenv("LEGION_TEST_REASON802_GENERATIONS_WRITE") == "1" {
+	artifacts := os.Getenv("LEGION_GO_JOB_ARTIFACTS")
+	generated := artifacts != "" && os.Getenv("LEGION_TEST_REASON802_GENERATIONS_WRITE") == "1"
+	if generated {
 		dir = filepath.Join(artifacts, "reason802-generations")
 	}
 	const check = "delivery-receipt"
@@ -338,6 +350,12 @@ func TestNewestEarlierImportClosesOnlyAfterItsIndependentCheck(t *testing.T) {
 			reason802Delivered, reportedCommit, reason802PullHead, reason802Squash); count != 1 {
 			t.Fatalf("found %d durable inclusions for the original delivery, want exactly one", count)
 		}
+		if count := apitest.CountRows(t, rig.Database, `select count(*) from pull_request_heads
+			where lower(repo) = lower($1) and number = $2 and issue_key = $3
+				and state = 'merged' and base_ref = 'main' and merge_commit_sha = $4`,
+			reason802Repository, reason802Pull, rig.Issue.Key, reason802Squash); count != 1 {
+			t.Fatalf("found %d protected delivery rows for the positive control, want one", count)
+		}
 	})
 	t.Run("finalized-pull-excludes-reported-commit", func(t *testing.T) {
 		rig, compares := newFinalizedRig(t, "diverged")
@@ -353,6 +371,72 @@ func TestNewestEarlierImportClosesOnlyAfterItsIndependentCheck(t *testing.T) {
 		}
 		if got := rig.EventCount(t, rig.Issue.Key, "issue.closed"); got != 0 {
 			t.Fatalf("a finalized pull that excluded the report wrote %d close events", got)
+		}
+	})
+	newDefaultBranchRig := func(t *testing.T, protected bool) reason802Rig {
+		t.Helper()
+		workflow := testserver.NewTaskWorkflowRig(t)
+		workflow.ServeTaskPullIdentity(reason802Repository, reason802Pull)
+		testserver.SetDefaultRepository(t, workflow.Handler, core.LegionProjectOfForTest(workflow.Issue.Key), reason802Repository)
+		repoPath := "/repos/" + reason802Repository
+		workflow.Github.Answer(http.MethodGet, repoPath+"/git/ref/heads/main", func(w http.ResponseWriter, _ *http.Request) {
+			core.WriteJSON(w, http.StatusOK, map[string]any{"ref": "refs/heads/main", "object": map[string]string{"sha": reason802Squash}})
+		})
+		workflow.Github.Answer(http.MethodGet, repoPath+"/compare/main..."+reason802Squash, func(w http.ResponseWriter, _ *http.Request) {
+			core.WriteJSON(w, http.StatusOK, map[string]string{"status": "identical"})
+		})
+		workflow.Github.Answer(http.MethodGet, repoPath+"/compare/"+reason802PullHead+"..."+reportedCommit, func(w http.ResponseWriter, _ *http.Request) {
+			core.WriteJSON(w, http.StatusOK, map[string]string{"status": "behind"})
+		})
+		importWorkflow := importReason802RigWithoutMerge
+		if protected {
+			importWorkflow = importReason802Rig
+		}
+		rig := importWorkflow(t, workflow, dir, "newest-delivered", false, func(loaded *reason802Import) {
+			anchorReason802Delivery(t, loaded)
+		})
+		rig.endPlanner(t)
+		repositoryID, pullID := apitest.TestPullIDs(reason802Repository, reason802Pull)
+		if count := apitest.CountRows(t, rig.Database, `select count(*) from workflow_task_slots s
+			join workflow_run_launches l on l.issue_key = s.issue_key and l.run_id = s.result_attempt
+			where s.issue_key = $1 and s.task_id = $2 and s.attempt is null and s.result_attempt = $3
+				and l.launch = 1 and (l.placement->>'repository_id')::bigint = $4 and (l.placement->>'pull_id')::bigint = $5`,
+			rig.Issue.Key, rig.task, reason802Delivered, repositoryID, pullID); count != 1 {
+			t.Fatalf("found %d released slots selecting the earlier delivery with its exact fixture pull IDs, want one", count)
+		}
+		verification := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue.Key, "verification.md", apitest.CiCheckBlock(check, `when="default_branch"`))
+		apitest.ApproveVersion(t, rig.Handler, verification.Artifact.ID, "alice", 1)
+		testserver.CloseCheckResult(t, rig.Handler, rig.Issue.Key, check, "pass", reason802Squash)
+		if stands := apitest.CheckOf(t, apitest.ReadResults(t, rig.Handler, rig.Issue.Key), check).PassStands; stands.Answer != model.PassStandsYes || stands.Commit != reason802Squash {
+			t.Fatalf("check pass stands = %+v, want a standing pass at %s", stands, reason802Squash)
+		}
+		return rig
+	}
+	t.Run("default-branch-pass-with-protected-delivery", func(t *testing.T) {
+		rig := newDefaultBranchRig(t, true)
+		testserver.WantClosed(t, rig.Close(t), core.CloseOutcomeClosedForTest)
+		if count := apitest.CountRows(t, rig.Database, `select count(*) from workflow_merge_inclusions
+			where accepted_attempt = $1 and reported_sha = $2 and head_sha = $3 and merge_sha = $4 and included`,
+			reason802Delivered, reportedCommit, reason802PullHead, reason802Squash); count != 1 {
+			t.Fatalf("found %d positive inclusions with protected delivery, want one", count)
+		}
+		if got := rig.EventCount(t, rig.Issue.Key, "issue.closed"); got != 1 {
+			t.Fatalf("protected delivery wrote %d close events, want one", got)
+		}
+	})
+	t.Run("missing-protected-delivery", func(t *testing.T) {
+		rig := newDefaultBranchRig(t, false)
+		if count := apitest.CountRows(t, rig.Database, `select count(*) from pull_request_heads
+			where lower(repo) = lower($1) and number = $2`, reason802Repository, reason802Pull); count != 0 {
+			t.Fatalf("found %d pull rows for the missing delivery, want zero", count)
+		}
+		testserver.WantCloseRefused(t, rig.Close(t), apicode.CloseDeliveryMissing, rig.task, "no delivered pull request merge")
+		if count := apitest.CountRows(t, rig.Database, `select count(*) from workflow_merge_inclusions
+			where accepted_attempt = $1 and included`, reason802Delivered); count != 0 {
+			t.Fatalf("found %d positive inclusions with no protected delivery, want zero", count)
+		}
+		if got := rig.EventCount(t, rig.Issue.Key, "issue.closed"); got != 0 {
+			t.Fatalf("missing protected delivery wrote %d close events", got)
 		}
 	})
 	t.Run("missing-original-launch-identity", func(t *testing.T) {
@@ -372,5 +456,85 @@ func TestNewestEarlierImportClosesOnlyAfterItsIndependentCheck(t *testing.T) {
 		if got := rig.EventCount(t, rig.Issue.Key, "issue.closed"); got != 0 {
 			t.Fatalf("an ambiguous newest result wrote %d close events", got)
 		}
+	})
+	t.Run("changed-head-history", func(t *testing.T) {
+		const handoff = "896a18d6-b10d-4456-aec6-076d964832f8"
+		const receipt = "d8bb6753-0c02-51b8-8624-a626db80a817"
+		workflow := testserver.NewTaskWorkflowRig(t)
+		variant := "newest-delivered"
+		if generated {
+			variant = "superseded-newest-head"
+		}
+		loaded := reason802Payload(t, dir, variant, workflow.Issue.Key, false)
+		if loaded.handoff != handoff || loaded.session != reason802Session || loaded.commit != reportedCommit {
+			t.Fatalf("history has handoff %s, session %s, commit %s, want %s, %s, %s",
+				loaded.handoff, loaded.session, loaded.commit, handoff, reason802Session, reportedCommit)
+		}
+		for _, entry := range loaded.body["attempts"].([]any) {
+			attempt := entry.(map[string]any)
+			if !generated && attempt["id"] == reason802Delivered {
+				delete(attempt, "result")
+			}
+			if attempt["result"] == true {
+				t.Fatalf("history payload selected attempt %v", attempt["id"])
+			}
+		}
+		keepReason802Handoffs(t, workflow, loaded)
+		setAuthority := func(t *testing.T, session string) {
+			t.Helper()
+			apitest.SeedExec(t, workflow.Database, "set the retained handoff's session authority",
+				`update handoffs set step_session = $3 where id = $1 and issue_key = $2`, handoff, workflow.Issue.Key, session)
+			var recorded string
+			if err := workflow.Database.Pool.QueryRow(t.Context(), `select step_session from handoffs
+				where id = $1 and issue_key = $2`, handoff, workflow.Issue.Key).Scan(&recorded); err != nil || recorded != session {
+				t.Fatalf("stored handoff session = %q, error = %v, want %q", recorded, err, session)
+			}
+		}
+		send := func(t *testing.T) *httptest.ResponseRecorder {
+			t.Helper()
+			return workflow.Call(t, http.MethodPut, "/workflow/import", workflow.Daemon, loaded.body)
+		}
+		t.Run("mismatched-handoff-session", func(t *testing.T) {
+			setAuthority(t, "session-9633-unrelated")
+			before := workflow.Snapshot(t)
+			refused := apitest.WantStatus(t, "refuse the same issue handoff from a different session", send(t), http.StatusConflict)
+			apitest.WantCode(t, refused, apicode.RunReportConflict.Name())
+			after := workflow.Snapshot(t)
+			if after.Revision != before.Revision || len(after.Plan.Tasks) != len(before.Plan.Tasks) || len(after.Attempts) != len(before.Attempts) {
+				t.Fatalf("refusal changed the workflow from %+v to %+v", before, after)
+			}
+			var imports, attempts, launches, reports int64
+			if err := workflow.Database.Pool.QueryRow(t.Context(), `select
+				(select count(*) from workflow_task_imports where issue_key = $1),
+				(select count(*) from workflow_task_attempts where issue_key = $1),
+				(select count(*) from workflow_run_launches where issue_key = $1),
+				(select count(*) from workflow_run_reports where issue_key = $1)`, workflow.Issue.Key).
+				Scan(&imports, &attempts, &launches, &reports); err != nil || imports != 0 || attempts != 0 || launches != 0 || reports != 0 {
+				t.Fatalf("refused import left imports=%d attempts=%d launches=%d reports=%d: %v", imports, attempts, launches, reports, err)
+			}
+		})
+		t.Run("matching-handoff-session", func(t *testing.T) {
+			setAuthority(t, reason802Session)
+			apitest.CheckImportReceipt(t, send(t), loaded.body["import_id"].(string), loaded.body["plan"].(map[string]any)["id"].(string), 1)
+			if count := apitest.CountRows(t, workflow.Database, `select count(*) from workflow_run_reports r
+				join workflow_run_launches l using (issue_key, run_id, launch)
+				join handoffs h on h.id = r.handoff_id and h.issue_key = r.issue_key and h.step_session = l.session
+				where r.issue_key = $1 and r.run_id = $2 and r.id = $3 and r.handoff_id = $4
+					and r.commit_id = $5 and r.verdict = 'pass' and r.launch = 1 and l.session = $6
+					and l.binding_id = $7 and l.retired and l.placement->>'repository_id' is null and l.placement->>'pull_id' is null`,
+				workflow.Issue.Key, reason802Delivered, receipt, handoff, reportedCommit, reason802Session, reason802Binding); count != 1 {
+				t.Fatalf("found %d copies of the exact retired history report and authorized handoff, want one", count)
+			}
+			rig := reason802Rig{TaskWorkflowRig: workflow, loaded: loaded, task: "default"}
+			rig.endPlanner(t)
+			if count := apitest.CountRows(t, rig.Database, `select count(*) from workflow_task_slots
+				where issue_key = $1 and task_id = $2 and attempt is null and result_attempt is null`, rig.Issue.Key, rig.task); count != 1 {
+				t.Fatalf("found %d released slots without a result, want one", count)
+			}
+			testserver.WantCloseRefused(t, rig.Close(t), apicode.CloseDeliveryMissing, rig.task)
+			if got := rig.EventCount(t, rig.Issue.Key, "issue.closed"); got != 0 {
+				t.Fatalf("changed-head history wrote %d close events", got)
+			}
+		})
 	})
 }
