@@ -3,7 +3,6 @@ import { type MutationKey, QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
-import { signOutItem } from "./__tests__/account-menu";
 import { commentThreadPage } from "./__tests__/comment-fixture";
 import {
   commentA,
@@ -58,7 +57,7 @@ async function typeIntoPlanner(user: UserEvent, words: string) {
   return { field, row };
 }
 
-const SIGNED_IN_LINE = /^Signed in as \S+$/;
+const SIGNED_IN_LINE = /^Signed in as$/;
 
 function shellsDrawn() {
   const logins: string[] = [];
@@ -341,7 +340,7 @@ async function afterASignOut(where: SignedOutIn): Promise<Record<string, unknown
       await user.paste(typed);
 
       if (signer === undefined) {
-        await user.click(await signOutItem(user));
+        await user.click(screen.getByRole("button", { name: "Sign out" }));
       } else {
         login = undefined;
         act(() => signer.say({ signedOut: "alice" }));

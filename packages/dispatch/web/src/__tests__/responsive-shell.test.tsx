@@ -225,7 +225,6 @@ afterEach(() => {
   Object.assign(api, originalApi);
   window.matchMedia = originalMatchMedia;
   window.sessionStorage.removeItem("dispatch.agents.open:alice");
-  window.localStorage.removeItem("dispatch.shell.sidebar:alice");
 });
 
 test("tablet uses the drawer and bottom-sheet controls instead of hidden desktop landmarks", async () => {
@@ -522,7 +521,7 @@ test("a phone finds the pinned agents in the sidebar sheet", async () => {
 
   await user.click(await screen.findByRole("button", { name: "Open navigation" }));
   const sheet = await screen.findByRole("dialog", { name: "Navigation" });
-  await within(sheet).findByRole("link", { name: "Running Planner" });
+  await within(sheet).findByRole("link", { name: "Planner" });
   expect(
     within(sheet).getByRole("button", { name: "Unpin Planner from the sidebar" })
   ).toBeTruthy();
@@ -568,47 +567,6 @@ test("a phone gives open agents their own sheet and sleeps a linked second pane"
       name: "Unpin Planner from the sidebar",
     })
   ).toBeInTheDocument();
-});
-
-function expectRailControls(bar: HTMLElement, names: readonly string[]) {
-  for (const name of names) within(bar).getByRole("button", { name });
-  for (const button of within(bar).getAllByRole("button")) {
-    const name = button.getAttribute("aria-label") ?? button.textContent;
-    expect(button, `${name} is not the shared control`).toHaveAttribute("data-design-focus");
-    expect(button, `${name} is not on the rail palette`).toHaveAttribute("data-palette", "rail");
-  }
-}
-
-test("the phone header and its drawer draw their buttons with the shared controls in the rail's colours", async () => {
-  const user = userEvent.setup();
-  renderShellAt(390);
-  const opener = await screen.findByRole("button", { name: "Open navigation" });
-  const header = opener.closest("header");
-  if (header === null) throw new Error("Open navigation stands in no header");
-  expectRailControls(header, ["Peek at the inbox without leaving this page", "Open navigation"]);
-  await user.click(opener);
-  const drawer = screen.getByRole("dialog", { name: "Navigation" });
-  await within(drawer).findByRole("link", { name: "Core" });
-  expectRailControls(drawer, ["Close navigation", "Hide projects", "Search", "New issue"]);
-  expect(
-    within(drawer).getByRole("navigation", { name: "Navigation" }).closest("[data-palette]"),
-    "the drawer's own markup reads no palette"
-  ).toHaveAttribute("data-palette", "rail");
-});
-
-test("the column and the narrow rail draw their buttons with the shared controls in the rail's colours", async () => {
-  const user = userEvent.setup();
-  renderShellAt(1440);
-  const hide = await screen.findByRole("button", { name: "Hide sidebar" });
-  const column = hide.closest("aside");
-  if (column === null) throw new Error("Hide sidebar stands in no column");
-  expectRailControls(column, ["Dispatch", "Hide projects", "Hide sidebar"]);
-  expect(
-    within(column).getByRole("navigation", { name: "Navigation" }).closest("[data-palette]"),
-    "the column's own markup reads no palette"
-  ).toHaveAttribute("data-palette", "rail");
-  await user.click(hide);
-  expectRailControls(screen.getByTestId("sidebar-rail"), ["Show sidebar"]);
 });
 
 test.each([

@@ -1,6 +1,6 @@
 import { Menu as BaseMenu } from "@base-ui/react/menu";
 import { createContext, useContext, useState } from "react";
-import { buttonLook, PLAIN_LOOK } from "./button-look";
+import { buttonLook } from "./Button";
 import {
   isInputMethodKey,
   PANEL_MARKER,
@@ -62,11 +62,10 @@ export function Menu<Payload = unknown>({
 export type MenuTriggerProps<Payload = unknown> = Omit<
   BaseMenu.Trigger.Props<Payload>,
   "className"
-> & { className?: string; keepSelection?: boolean; variant?: "ghost" | "plain" };
+> & { className?: string; keepSelection?: boolean };
 
 export function MenuTrigger<Payload = unknown>({
   keepSelection = false,
-  variant = "ghost",
   className,
   render,
   onMouseDown,
@@ -80,11 +79,7 @@ export function MenuTrigger<Payload = unknown>({
       {...(render ? undefined : palette)}
       data-design-focus=""
       render={render}
-      className={
-        render
-          ? className
-          : `${variant === "plain" ? PLAIN_LOOK : buttonLook("ghost", false)} ${className ?? ""}`
-      }
+      className={render ? className : `${buttonLook("ghost", false)} ${className ?? ""}`}
       aria-disabled={held || props["aria-disabled"] || undefined}
       onMouseDown={(event) => {
         if (keepSelection) event.preventDefault();

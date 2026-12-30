@@ -36,8 +36,7 @@ function declarations(
 }
 
 const ROOT = /^(:root|:root,:host)$/;
-type Palette = Readonly<Record<string, string>>;
-const PAGE_PALETTE: Palette = {
+const PAGE_PALETTE: Readonly<Record<string, string>> = {
   accent: "page-ink",
   bg: "page-paper",
   border: "page-line",
@@ -54,52 +53,16 @@ const PAGE_PALETTE: Palette = {
   "text-disabled": "page-quiet",
   "text-muted": "page-muted",
 };
-const RAIL_PALETTE: Palette = {
-  accent: "rail-accent",
-  bg: "rail",
-  border: "rail-raised",
-  "border-choice": "rail-ink-muted",
-  "border-strong": "rail-raised",
-  danger: "rail-danger",
-  "empty-state": "rail-ink-muted",
-  "on-primary": "rail",
-  primary: "rail-badge",
-  surface: "rail",
-  "surface-hover": "rail-raised",
-  "surface-recessed": "rail",
-  text: "rail-ink",
-  "text-disabled": "rail-ink-muted",
-  "text-muted": "rail-ink-secondary",
-};
-const ICON_RAIL_PALETTE: Palette = {
-  accent: "icon-rail-accent",
-  bg: "icon-rail",
-  border: "icon-rail-active",
-  "border-choice": "icon-rail-text",
-  "border-strong": "icon-rail-active",
-  danger: "rail-danger",
-  "empty-state": "icon-rail-text",
-  "on-primary": "icon-rail",
-  primary: "icon-rail-accent",
-  surface: "icon-rail",
-  "surface-hover": "icon-rail-active",
-  "surface-recessed": "icon-rail",
-  text: "icon-rail-text",
-  "text-disabled": "icon-rail-text",
-  "text-muted": "icon-rail-text",
-};
 const APP_ROLES = "the app's colours, kept for the parts inside the page";
-type Expect = (role: string, colour: string) => readonly [property: string, value: string];
-const ownColour: Expect = (role, colour) => [`--color-${role}`, `var(--color-${colour})`];
-const PALETTE_RULES: Readonly<Record<string, readonly [palette: Palette, expect: Expect]>> = {
-  "[data-palette=page]": [PAGE_PALETTE, ownColour],
-  "[data-palette=page]>:not([data-palette=page])": [
-    PAGE_PALETTE,
-    (role) => [`--color-${role}`, `var(--app-${role})`],
+const PALETTE_RULES: Readonly<
+  Record<string, (role: string, colour: string) => readonly [property: string, value: string]>
+> = {
+  "[data-palette=page]": (role, colour) => [`--color-${role}`, `var(--color-${colour})`],
+  "[data-palette=page]>:not([data-palette=page])": (role) => [
+    `--color-${role}`,
+    `var(--app-${role})`,
   ],
-  "[data-palette=rail]": [RAIL_PALETTE, ownColour],
-  "[data-palette=icon-rail]": [ICON_RAIL_PALETTE, ownColour],
-  [APP_ROLES]: [PAGE_PALETTE, (role) => [`--app-${role}`, `var(--color-${role})`]],
+  [APP_ROLES]: (role) => [`--app-${role}`, `var(--color-${role})`],
 };
 
 function paletteRule(path: readonly string[]): string | undefined {
@@ -127,9 +90,11 @@ function paletteDifferences(css: string): string[] {
     }
   }
   read(css, []);
-  return Object.entries(PALETTE_RULES).flatMap(([rule, [palette, expect]]) => {
+  return Object.entries(PALETTE_RULES).flatMap(([rule, expect]) => {
     const values = declared.get(rule) ?? new Map<string, string>();
-    const expected = new Map(Object.entries(palette).map(([role, colour]) => expect(role, colour)));
+    const expected = new Map(
+      Object.entries(PAGE_PALETTE).map(([role, colour]) => expect(role, colour))
+    );
     return [...new Set([...expected.keys(), ...values.keys()])]
       .filter((property) => values.get(property) !== expected.get(property))
       .map(
@@ -238,8 +203,6 @@ for (const [index, scheme] of (["light", "dark"] as const).entries()) {
 }
 if (differences.length === 0) {
   console.log(`the new issue page: ${Object.keys(PAGE_PALETTE).length} of its own roles match`);
-  console.log(`the navigation column: ${Object.keys(RAIL_PALETTE).length} of its own roles match`);
-  console.log(`the icon rail: ${Object.keys(ICON_RAIL_PALETTE).length} of its own roles match`);
 } else {
   console.error(differences.join("\n"));
   process.exitCode = 1;
