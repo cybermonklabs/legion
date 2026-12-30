@@ -6,7 +6,6 @@ import (
 	"cmp"
 	"context"
 	"fmt"
-	"io"
 	"log/slog"
 	"maps"
 	"slices"
@@ -19,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -189,48 +187,30 @@ func TestParentStatusRepairFinishedWithoutChangesReadsTheCloudFormAlone(t *testi
 			t.Errorf("parentStatusRepairFinishedWithoutChanges(%q) = true, want false", output)
 		}
 	})
-	for _, form := range []struct {
-		name    string
-		handler func(io.Writer) slog.Handler
-		read    bool
-	}{
-		{"text", func(w io.Writer) slog.Handler { return slog.NewTextHandler(w, nil) }, false},
-		{"slogJSON", func(w io.Writer) slog.Handler { return slog.NewJSONHandler(w, nil) }, false},
-		{"Cloud", logging.NewCloudHandler, true},
-	} {
+	for _, form := range serverLogForms {
 		t.Run(form.name, func(t *testing.T) {
 			t.Parallel()
-			render := func(t *testing.T, message string, attrs ...slog.Attr) string {
-				t.Helper()
-				var written strings.Builder
-				record := slog.NewRecord(time.Date(2026, 12, 18, 17, 51, 17, 21_000_000, time.UTC), slog.LevelInfo, message, 0)
-				record.AddAttrs(attrs...)
-				if err := form.handler(&written).Handle(context.Background(), record); err != nil {
-					t.Fatal(err)
-				}
-				return written.String()
-			}
 			const message = "dispatch: parent status repair finished"
-			complete := render(t, message, slog.Int("reopened", 0), slog.Int("failed", 0))
+			complete := form.info(t, message, slog.Int("reopened", 0), slog.Int("failed", 0))
 			for _, row := range []struct {
 				name, output string
 				want         bool
 			}{
 				{"complete", complete, true},
-				{"wrong-reopened", render(t, message, slog.Int("reopened", 1), slog.Int("failed", 0)), false},
-				{"missing-reopened", render(t, message, slog.Int("failed", 0)), false},
-				{"wrong-failed", render(t, message, slog.Int("reopened", 0), slog.Int("failed", 1)), false},
-				{"missing-failed", render(t, message, slog.Int("reopened", 0)), false},
-				{"message-prefix", render(t, "not dispatch: parent status repair finished", slog.Int("reopened", 0), slog.Int("failed", 0)), false},
-				{"message-suffix", render(t, "dispatch: parent status repair finished again", slog.Int("reopened", 0), slog.Int("failed", 0)), false},
-				{"message-in-attribute", render(t, "dispatch: another repair finished", slog.String("detail", message), slog.Int("reopened", 0), slog.Int("failed", 0)), false},
-				{"fields-on-separate-records", render(t, message, slog.Int("reopened", 0)) + render(t, message, slog.Int("failed", 0)), false},
+				{"wrong-reopened", form.info(t, message, slog.Int("reopened", 1), slog.Int("failed", 0)), false},
+				{"missing-reopened", form.info(t, message, slog.Int("failed", 0)), false},
+				{"wrong-failed", form.info(t, message, slog.Int("reopened", 0), slog.Int("failed", 1)), false},
+				{"missing-failed", form.info(t, message, slog.Int("reopened", 0)), false},
+				{"message-prefix", form.info(t, "not dispatch: parent status repair finished", slog.Int("reopened", 0), slog.Int("failed", 0)), false},
+				{"message-suffix", form.info(t, "dispatch: parent status repair finished again", slog.Int("reopened", 0), slog.Int("failed", 0)), false},
+				{"message-in-attribute", form.info(t, "dispatch: another repair finished", slog.String("detail", message), slog.Int("reopened", 0), slog.Int("failed", 0)), false},
+				{"fields-on-separate-records", form.info(t, message, slog.Int("reopened", 0)) + form.info(t, message, slog.Int("failed", 0)), false},
 				{"incomplete-trailing-record", strings.TrimSuffix(complete, "\n"), false},
 				{"mixed-migrate-report-and-log", "migrate: AsksOutsideAnchorArtifactIndex count=0\n" + complete + "migrate: completed release build test-build\n", true},
 			} {
 				t.Run(row.name, func(t *testing.T) {
 					t.Parallel()
-					if got, want := parentStatusRepairFinishedWithoutChanges(row.output), row.want && form.read; got != want {
+					if got, want := parentStatusRepairFinishedWithoutChanges(row.output), row.want && form.current; got != want {
 						t.Errorf("parentStatusRepairFinishedWithoutChanges(%q) = %t, want %t", row.output, got, want)
 					}
 				})
@@ -311,7 +291,7 @@ var bootRepairTakeovers = []struct {
 				}, model.ReferenceChanges{}, "")
 				for _, event := range []model.Event{
 					{IssueKey: &issue, Type: "ask.opened", Actor: author, Payload: opened},
-					{IssueKey: &issue, Type: "issue.closed", Actor: closer, Payload: map[string]any{"key": issue, "status": "done"}},
+					{IssueKey: &issue, Type: "issue.closed", Actor: closer, Payload: model.IssueEventPayload{Issue: model.Issue{Key: issue, Status: "done"}}},
 				} {
 					if _, err := broker.Append(ctx, tx, event); err != nil {
 						t.Fatalf("append %s for %s: %v", event.Type, issue, err)

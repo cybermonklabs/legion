@@ -527,7 +527,7 @@ func (r *e2eRig) requireRefusedStart(t *testing.T, databaseURL, what string, set
 		Binary: r.binary, Env: settings, Without: []string{"DISPATCH_IDENTITY_HEADER_TRUSTED"},
 	})
 	served := testwait.Until(t, "Dispatch to exit or serve after a start with "+what, func() (bool, bool) {
-		if _, listened := listeningAddress(process.Output.String()); listened {
+		if logLine(listeningMessage).in(process.Output.String()) {
 			return true, true
 		}
 		select {
@@ -551,7 +551,7 @@ func (r *e2eRig) requireRefusedStart(t *testing.T, databaseURL, what string, set
 		}
 	}
 	t.Logf("a start with %s: exit %d; %s", what, code, refusal)
-	if _, listened := listeningAddress(output); code == 0 || !strings.Contains(output, naming) || listened {
+	if code == 0 || !strings.Contains(output, naming) || logLine(listeningMessage).in(output) {
 		t.Errorf("a start with %s exited %d, want a refusal naming %q before it serves:\n%s", what, code, naming, output)
 	}
 }

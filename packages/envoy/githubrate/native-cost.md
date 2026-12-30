@@ -166,7 +166,9 @@ Every record has these fields:
 The log handler that writes a record adds its own envelope: `logging.NewCloudHandler`, which Dispatch writes receipts through, adds `time`, `severity` and `message`, and slog's JSON handler, which the daemon writes them through, adds `time`, `level` and `msg`.
 The reader takes either envelope, and neither affects the calculation.
 `time`, `level` and `msg` are each optional: a `time` that is present must be an RFC 3339 string, a `level` a string, and a `msg` exactly `github_native_cost_receipt`.
-A record with `severity` or `message` needs the whole Cloud envelope.
+A record with `severity` or `message` needs the whole Cloud envelope: a `time` in UTC, a `severity` of `DEBUG`, `INFO`, `WARNING` or `ERROR`, a `message` that is exactly `github_native_cost_receipt`, and neither `level` nor `msg`.
+The receipt schema holds a record to the same envelope rules, but the two can differ on a time spelled as neither handler writes it, such as a leap second or a comma before the fraction.
+The reader also refuses a record that names a member twice, which JSON Schema cannot express.
 A build with no source revision can emit receipts but cannot prove a manifest's deployed revision.
 Release binaries pass their stamped source commit; a clean unstamped checkout can use Go's VCS revision.
 A dirty unstamped build names no revision.
@@ -235,13 +237,14 @@ A crossing range whose lower amount fits but upper amount exceeds the budget is 
 
 ## Shared controls
 
-`testdata/native/complete.jsonl` contains a REST request, a seven-point GraphQL answer, another caller's eleven-point answer, an explicit zero price and a quiet second process.
+The fixtures are in `packages/envoy/githubreceipts/testdata/native`.
+`complete.jsonl` contains a REST request, a seven-point GraphQL answer, another caller's eleven-point answer, an explicit zero price and a quiet second process.
 `membership.json` independently lists both executions.
 `pass.json` and `fail.json` differ only in the fixed GraphQL budget.
 `incomplete.jsonl` retains an unpriced answer and omits the membership-listed quiet process; `unknown.json` cannot pass.
 `old-reading.jsonl` remains incomplete native evidence.
 
-The package's grouped native tests derive missing-answer, timeout, unpriced, unfinished, unknown-installation, absent-participant, missing-close, sequence, reset-drift, join/leave, restart and boundary cases from this one fixture set.
+The grouped native tests of `packages/envoy/githubreceipts` derive missing-answer, timeout, unpriced, unfinished, unknown-installation, absent-participant, missing-close, sequence, reset-drift, join/leave, restart and boundary cases from this one fixture set.
 Emitter tests feed actual shared receipts to the canonical reader.
 The Dispatch smoke boots the actual server and runs the built command on its emitted stream.
 External consumers use the built canonical reader directly as documented above, preserving its JSON result and exit status.

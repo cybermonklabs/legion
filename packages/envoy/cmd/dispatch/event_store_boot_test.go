@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -29,7 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
-	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -53,15 +51,7 @@ func noEventStoreMigrationApplied() lineWant {
 
 func TestNoEventStoreMigrationAppliedIsReadInTheCloudForm(t *testing.T) {
 	t.Parallel()
-	for _, form := range []struct {
-		name    string
-		handler func(io.Writer) slog.Handler
-		read    bool
-	}{
-		{"slog's text", func(w io.Writer) slog.Handler { return slog.NewTextHandler(w, nil) }, false},
-		{"slog's JSON", func(w io.Writer) slog.Handler { return slog.NewJSONHandler(w, nil) }, false},
-		{"logging.NewCloudHandler's JSON", logging.NewCloudHandler, true},
-	} {
+	for _, form := range serverLogForms {
 		for _, applied := range []struct {
 			name     string
 			versions []int
@@ -71,11 +61,10 @@ func TestNoEventStoreMigrationAppliedIsReadInTheCloudForm(t *testing.T) {
 			{"no version applied, as an empty list", []int{}, true},
 			{"two versions applied", []int{1, 2}, false},
 		} {
-			var written strings.Builder
-			slog.New(form.handler(&written)).Info(eventStoreAppliedLine, "applied", applied.versions)
-			lines := dispatchlog.ServerLines(written.String())
-			if got, want := slices.ContainsFunc(lines, noEventStoreMigrationApplied().holds), applied.want && form.read; got != want {
-				t.Errorf("%s, %s: the second boot's read holds the line %q = %t, want %t", form.name, applied.name, written.String(), got, want)
+			written := form.info(t, eventStoreAppliedLine, slog.Any("applied", applied.versions))
+			lines := dispatchlog.ServerLines(written)
+			if got, want := slices.ContainsFunc(lines, noEventStoreMigrationApplied().holds), applied.want && form.current; got != want {
+				t.Errorf("%s, %s: the second boot's read holds the line %q = %t, want %t", form.name, applied.name, written, got, want)
 			}
 		}
 	}

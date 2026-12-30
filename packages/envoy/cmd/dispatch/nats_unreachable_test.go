@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -31,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -352,6 +354,79 @@ func (w lineWant) where(what string, holds func(dispatchlog.Line) bool) lineWant
 }
 
 func (w lineWant) String() string { return w.what }
+
+type serverLogForm struct {
+	name    string
+	handler func(io.Writer) slog.Handler
+	current bool
+}
+
+var serverLogForms = []serverLogForm{
+	{"slog's text", func(w io.Writer) slog.Handler { return slog.NewTextHandler(w, nil) }, false},
+	{"slog's JSON", func(w io.Writer) slog.Handler { return slog.NewJSONHandler(w, nil) }, false},
+	{"Cloud Logging's JSON", logging.NewCloudHandler, true},
+}
+
+func (form serverLogForm) line(t *testing.T, at time.Time, level slog.Level, message string, attrs ...slog.Attr) string {
+	t.Helper()
+	var written strings.Builder
+	record := slog.NewRecord(at, level, message, 0)
+	record.AddAttrs(attrs...)
+	if err := form.handler(&written).Handle(t.Context(), record); err != nil {
+		t.Fatalf("%s: write %q: %v", form.name, message, err)
+	}
+	return written.String()
+}
+
+func (form serverLogForm) info(t *testing.T, message string, attrs ...slog.Attr) string {
+	t.Helper()
+	return form.line(t, time.Date(2026, 12, 18, 17, 51, 17, 21_000_000, time.UTC), slog.LevelInfo, message, attrs...)
+}
+
+func TestALineOfTheServersLogIsFoundInTheFormsOfItsBuild(t *testing.T) {
+	t.Parallel()
+	for _, form := range serverLogForms {
+		for _, row := range []struct {
+			message string
+			attrs   []slog.Attr
+			want    lineWant
+		}{
+			{"dispatch: connect the outbox's reply path", nil, logLine("dispatch: connect the outbox's reply path")},
+			{"dispatch: listening", []slog.Attr{slog.String("addr", "127.0.0.1:1234")}, logLine("dispatch: listening", "addr", "127.0.0.1:1234")},
+		} {
+			for _, earlierBuild := range []bool{false, true} {
+				process := &dispatchProcess{Process: &cmdtest.Process{Output: &cmdtest.LockedBuffer{}}, port: 1234, earlierBuild: earlierBuild}
+				if process.loggedLine(row.want) {
+					t.Errorf("%s, earlier build %t: an empty log holds a line of %s", form.name, earlierBuild, row.want)
+				}
+				line := form.info(t, row.message, row.attrs...)
+				if _, err := process.Output.Write([]byte(line)); err != nil {
+					t.Fatal(err)
+				}
+				read := form.current || earlierBuild
+				if got := process.loggedLine(row.want); got != read {
+					t.Errorf("%s, earlier build %t: the log %q holds a line of %s = %t, want %t", form.name, earlierBuild, line, row.want, got, read)
+				}
+				if got, want := process.listening(), read && row.message == listeningMessage; got != want {
+					t.Errorf("%s, earlier build %t: the log %q says that the server listens = %t, want %t", form.name, earlierBuild, line, got, want)
+				}
+			}
+		}
+	}
+	for _, damaged := range []struct{ name, line string }{
+		{"no time", `{"severity":"INFO","message":"dispatch: listening","addr":"127.0.0.1:1234"}`},
+		{"slog's name of a severity", `{"time":"2026-12-18T17:51:17.021Z","severity":"WARN","message":"dispatch: listening","addr":"127.0.0.1:1234"}`},
+		{"two envelopes", `{"time":"2026-12-18T17:51:17.021Z","severity":"INFO","message":"dispatch: listening","level":"INFO","msg":"dispatch: listening","addr":"127.0.0.1:1234"}`},
+	} {
+		process := &dispatchProcess{Process: &cmdtest.Process{Output: &cmdtest.LockedBuffer{}}, port: 1234}
+		if _, err := process.Output.Write([]byte(damaged.line + "\n")); err != nil {
+			t.Fatal(err)
+		}
+		if process.listening() {
+			t.Errorf("a line with %s says that the server listens: %s", damaged.name, damaged.line)
+		}
+	}
+}
 
 func (p *dispatchProcess) serverLines() []dispatchlog.Line {
 	return p.linesOf(p.Output.String())

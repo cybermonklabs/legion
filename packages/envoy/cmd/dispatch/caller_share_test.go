@@ -29,7 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -213,27 +212,9 @@ func TestAStoppingServerLogsTheShareLinesOfEachMinuteThatEndsBeforeItExits(t *te
 
 func TestChargedOnLinesSumsTheRequestLinesOfTheCloudForm(t *testing.T) {
 	t.Parallel()
-	for _, form := range []struct {
-		name    string
-		handler func(io.Writer) slog.Handler
-		read    bool
-	}{
-		{"text", func(w io.Writer) slog.Handler { return slog.NewTextHandler(w, nil) }, false},
-		{"slogJSON", func(w io.Writer) slog.Handler { return slog.NewJSONHandler(w, nil) }, false},
-		{"Cloud", logging.NewCloudHandler, true},
-	} {
+	for _, form := range serverLogForms {
 		t.Run(form.name, func(t *testing.T) {
 			t.Parallel()
-			render := func(t *testing.T, message string, attrs ...slog.Attr) string {
-				t.Helper()
-				var written strings.Builder
-				record := slog.NewRecord(time.Date(2026, 12, 18, 17, 51, 17, 21_000_000, time.UTC), slog.LevelInfo, message, 0)
-				record.AddAttrs(attrs...)
-				if err := form.handler(&written).Handle(context.Background(), record); err != nil {
-					t.Fatal(err)
-				}
-				return written.String()
-			}
 			requestAttrs := func(kind string, milliseconds int64) []slog.Attr {
 				attrs := []slog.Attr{
 					slog.String("method", http.MethodGet),
@@ -278,9 +259,9 @@ func TestChargedOnLinesSumsTheRequestLinesOfTheCloudForm(t *testing.T) {
 				{"", 19},
 				{accesslog.KindToken, 23},
 			} {
-				output.WriteString(render(t, accesslog.Message, requestAttrs(request.kind, request.milliseconds)...))
+				output.WriteString(form.info(t, accesslog.Message, requestAttrs(request.kind, request.milliseconds)...))
 			}
-			output.WriteString(render(t, "dispatch: request authenticated with a previous shared agent token",
+			output.WriteString(form.info(t, "dispatch: request authenticated with a previous shared agent token",
 				slog.Int("entry", 2),
 				slog.String("address", "127.0.0.1"),
 				slog.String("user_agent", "caller-share-reader"),
@@ -294,12 +275,12 @@ func TestChargedOnLinesSumsTheRequestLinesOfTheCloudForm(t *testing.T) {
 				{"not dispatch: request", accesslog.KindSession, 31},
 			} {
 				attrs := append(requestAttrs(nearMiss.kind, nearMiss.milliseconds), slog.String("detail", accesslog.Message))
-				output.WriteString(render(t, nearMiss.message, attrs...))
+				output.WriteString(form.info(t, nearMiss.message, attrs...))
 			}
-			output.WriteString(strings.TrimSuffix(render(t, accesslog.Message, requestAttrs(accesslog.KindUser, 101)...), "\n"))
+			output.WriteString(strings.TrimSuffix(form.info(t, accesslog.Message, requestAttrs(accesslog.KindUser, 101)...), "\n"))
 			p := process(t, output.String())
 			completed, want, wantLines := 0, map[string]int64{}, map[string]int64{}
-			if form.read {
+			if form.current {
 				completed = 6
 				want, wantLines = map[string]int64{"person": 18, "session": 13, "address": 59}, map[string]int64{"person": 2, "session": 1, "address": 3}
 			}
@@ -333,9 +314,9 @@ func TestChargedOnLinesSumsTheRequestLinesOfTheCloudForm(t *testing.T) {
 							}
 							attrs = append(attrs, attr)
 						}
-						line := render(t, accesslog.Message, attrs...)
+						line := form.info(t, accesslog.Message, attrs...)
 						lines := process(t, line).serverLines()
-						if !form.read {
+						if !form.current {
 							if len(lines) != 0 {
 								t.Errorf("read %q as a line of the server", line)
 							}
