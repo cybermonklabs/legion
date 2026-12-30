@@ -49,7 +49,7 @@ func searchAsOfMatchedTexts(versions store.TextVersions, ranksFirst bool, kinds 
 		"text_matched as materialized (\n" +
 		"  " + matched + "\n" +
 		"    from (select " + columns + "v.search from text_versions v, q\n" +
-		"           where " + searchAsOfQueryTree + " <> 'T' and v.match_search @@ " + searchAsOfQueryWords + wanted + ordinary + "\n" +
+		"           where " + searchAsOfQueryTree + " <> 'T' and v.match_search @@ " + searchAsOfQueryWords + searchAsOfPhraseFirst + wanted + ordinary + "\n" +
 		"          offset 0) v, q\n" +
 		"   where v.search @@ q.tsq\n" +
 		"  union all\n" +
@@ -60,6 +60,13 @@ func searchAsOfMatchedTexts(versions store.TextVersions, ranksFirst bool, kinds 
 		"   where v.search @@ q.tsq" + projected + "\n" +
 		"),\n"
 }
+
+const searchAsOfPhraseFirst = `
+             and (case when q.tsq::text !~ '<' then true
+                       else v.match_search @@ q.tsq
+                         or v.kind = 'issue' and (v.id, v.event_seq) in (
+                              select s.id, s.event_seq from public.search_text_versions_spec s
+                               where s.spec_vector = 'version' and s.fill_token = (select f.token from public.search_text_versions_fill f where f.id = 1)) end)`
 
 const searchAsOfTextsOfProject = `
              and (case when $2 = '' then true
