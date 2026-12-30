@@ -241,7 +241,7 @@ export class UnwrittenFrames {
     const timer = setTimeout(() => late.resolve(undefined), STOP_SAVE_WAIT_MS);
     try {
       if (turn.mayBeRepeat) {
-        await save(turn);
+        void save(turn);
         const told = this.#tellWithdrawn({ ...turn, messageID, withdrawnAt: this.#moments });
         await Promise.race([told, late.promise]);
         return false;
