@@ -1,6 +1,8 @@
 """errors.py <port> <log of its server> <matrix.jsonl> <dsn>: the first read of each route that gave no 200, once more, with what the server logs about it, and what the database holds of that document."""
 import json, os, re, subprocess, sys, time, urllib.request as r
 port, log, rows, dsn = sys.argv[1], sys.argv[2], [json.loads(l) for l in open(sys.argv[3])], sys.argv[4]; seen = set()
+one = subprocess.run(['psql', dsn, '-qXAt', '-c', "select id from public.artifacts where project_key = 'PADDOC' order by id limit 1"], capture_output=True, text=True).stdout.strip(); cut = next(x['target'].split('as_of=')[1].split('&')[0] for x in rows if 'as_of=' in x['target'])
+if one: rows += [dict(kind='route', route=f'a document that fills the table, {w}', size='one', at='', status=['?'], target=f'/api/v1/artifacts/{one}/text' + t) for w, t in (('at a past time', f'?as_of={cut}'), ('now', ''))]
 for x in rows:
     if x['kind'] != 'route' or x['status'] == ['200'] or (x['route'], x['size'].split()[0]) in seen: continue
     seen.add((x['route'], x['size'].split()[0])); at = os.path.getsize(log)
