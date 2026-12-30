@@ -208,7 +208,7 @@ func readLegionBoardSetting(ctx context.Context, pool *store.Pool, project strin
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, legion.ErrNoSettings
 	}
-	return private, err
+	return private, nil
 }
 
 func (p *legionBoardPopulation) readTelemetry(ctx context.Context, reader *telemetry.Reader, visible []string, now time.Time) {
