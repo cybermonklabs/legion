@@ -390,6 +390,8 @@ The three share one module, which pins their dependency versions, and one image;
   The repository that has waited longest goes first, so failing repositories cannot keep the others out.
   GitHub reads finish before Dispatch opens the transaction that stores a default branch and its finalized-event corrections.
   The repository lock and correction writes share that transaction's 15-second deadline.
+  A plan that binds pull requests takes their repositories' shared locks in a fixed order before the pull request and issue-owner locks, since a default-branch correction takes its repository's exclusive lock before correcting the issues' events.
+  A pull request that the plan finds bound already needs no such lock.
 
 - Dispatch's hourly leased pass (`internal/dispatch/hnswfreeze`) freezes each HNSW heap before wraparound autovacuum is due, on one counted direct PostgreSQL connection, with `INDEX_CLEANUP OFF`, so ordinary autovacuum keeps index cleanup.
   Its live proofs (`internal/dispatch/hnswfreeze/freezetest`, `cmd/dispatch-freeze-test`) are app-owned proof support, not server maintenance.
@@ -406,6 +408,31 @@ The three share one module, which pins their dependency versions, and one image;
   Its hold runs on the shared connection pool, because a pool that stalls may lose the hold: one of the processes then takes it again.
 
 - Only the triggers that fill them write `artifacts.ref_key` and the `search` columns.
+
+- The triggers that give a row its keys are made from one list, `store.RowSecurityClasses` (`internal/dispatch/store/row_security_classes.go`), and nothing reads those keys yet.
+  The stamp of a link starts with a short way (`store/row_security_stamp_plain.go`): a new row takes the project of its own item, and that of the item it names, at once where neither has an owner, a second project or a marker.
+  A new link to a row without keys stays without keys until the fill of its table, which gives it those of the full way.
+  Every other row goes the full way, which finds the locks of the short way held in the same order.
+  A write that states nodes, tuples or references first locks the rows that their stamps read, in one statement and in the order of that list (`store.QueueGraphSourceLocks`), so two writes that cite each other's items cannot deadlock in their stamps.
+
+- A row that finds its source by a value alone, such as a commit or a pull request's number, can be stored while another transaction stores the source.
+  Both take an advisory lock on the value first, so the later of the two sees the other's row (`store/row_security_value_locks.go`).
+  A row takes it in shared mode, for each commit and for each number whose item is missing; the insert of the source takes it alone.
+  Each of the two then waits for the other's transaction to end, so a row that an issue write stores beside its other work holds no keys: `pull_request_link_reads` (`RowSecurityBeside`).
+  Every writer about a pull request takes its locks in one order, or two of them deadlock: the lock on its head, the owners of the issues that it credits or notifies, its head rows, the lock on its number, those on its commits by key, its item, the commits that the item retains, the merge groups from the front of the queue, the stagings, the runs of all these with their deploys, the locks on the issues and links that it names and nobody has stored, the heads that task workflows carry of it, the CI rows (workflow runs, check runs, suites, statuses, jobs), and last the change log (`delivery/item_locks.go`, `store/pull_request_item_locks.go`, `cievents/handlers.go`).
+  A writer of several rows of CI or several deploys takes the locks on all their commits, groups and runs before the first of them.
+  A row whose commit a stored pull request has, but no item records yet, counts as unread, as a row does whose number has no item; the item's record then gives it its keys.
+
+- A stored row about a GitHub repository, such as a deploy, a run, a merge-queue record or a pull request, belongs to no project of its own.
+  It stores the projects whose issues claim a pull request that it is about, and two flags: whether no own word of a pull request names an issue, and whether some of those words are not read yet.
+  A null flag means that the row is not filled.
+  The server writes a pull request's stored row with an insert that turns into an update, and PostgreSQL stamps the proposed row first, so that stamp takes the keys of the stored row (`Upserted`).
+
+- A row that names an item which is not found takes a marker as its target, and no project's key can be one.
+  `*` stands on a link whose source is not found (`refs`, `priority_tuples`, `graph_tuples`), and on an event that has no issue, document or project although its type is about one: such a row can name a hidden item, so it is for a reader who sees every project.
+  `!` stands on a copy of an item's words whose item is not found (`embeddings`, `embedding_window_states`, `search_text_versions`): it is for nobody, because the words can be from a direct message between other people.
+  A stored marker counts as not filled, so the row's next stamp gives it its real keys once the item exists.
+  The server writes a link's source before the link, so `*` hides no link that is still being written.
 
 - Row-level security on `issues` is enabled without `FORCE`, with two all-command policies: the role `dispatch_app` reads and writes only projects named by `dispatch_viewer_projects()`, and every other database login keeps its access through `not (select dispatch_request_role())`.
   No server runs a statement as `dispatch_app`: each request's SQL runs on the one shared pool as the tables' owner, whom no policy holds, and the server's own access checks decide what an answer shows.
@@ -505,6 +532,9 @@ The three share one module, which pins their dependency versions, and one image;
 - A results read discovers whole-read requests before persisting them in one conditional batch.
   Close preflight uses that discovery without flushing on the pool; it persists a nonempty batch in a short transaction that takes none of the close action's commit hooks but the fence's check of a daemon's close, so a refused close stores the refresh without committing its Idempotency-Key.
   Dry-run, read-only and at-cut reads add no refresh writes.
+  A results or checks read may omit an observed head's store after 100 ms of lock waiting; a result or status write may omit it after 1 s.
+  Its head stores share that budget across the evidence, repository, head, owner and item locks and across restarted attempts.
+  A plan save cannot omit its head or binding, so neither plan route takes this optional-store budget.
 
 - Dispatch's CI intake writes a Postgres CI record from the listener's copies of GitHub's CI deliveries on `ENVOY_CI_COPIES`, its receipt of each copy on `ENVOY_CI_RECEIPTS` and the repair's answers on the GitHub lane, through the durables `dispatch-ci`, `dispatch-ci-receipts` and `dispatch-ci-notifications`.
   The intake binds the `dispatch-ci` and `dispatch-ci-receipts` the topology declares and creates `dispatch-ci-notifications` itself;
@@ -542,14 +572,26 @@ The three share one module, which pins their dependency versions, and one image;
   Stored claims without a mark count as the claims, so a release that raises `attributiontext.Version` marks every item in its migration.
   PL/pgSQL keeps the plan of a function's first call for the whole session, so the triggers compare the old and the new rows of a statement without a join: a nested loop that suits one row takes minutes for a thousand.
 
-- Head writes, stored-attribution passes, observed-word stores, default-branch corrections and task-plan saves take the shared delivery-evidence lock before repository, pull-request or issue-owner locks.
+- A stored row that knows only a commit, such as a deploy, a run or a CI check, counts as unread while Dispatch knows neither a pull request of the commit nor that it is on the default branch.
+  A head of the commit opens such rows in its own transaction.
+  A commit that reaches the default branch leaves a mark in `landed_commits`, whether a merge, a push, a comparison with GitHub or a run of that branch says so, and the worker of the item claims stamps the rows again.
+  Every stamp takes a shared lock on its commit before it looks, so the worker tries the same lock first: once it gets it, each write that could not see the landing has ended.
+  It holds that lock until its stamps are committed, so a write that names the commit waits for the landing and cannot come between its rows.
+  Where a write is still open, or holds a row of the commit for longer than 200 ms, it gives everything back and comes again a second later.
+
+- Direct head writes, stored-attribution passes, observed-word head stores, parent credit moves, default-branch corrections and task-plan saves take the shared delivery-evidence lock before repository, head or issue-owner locks.
   A transaction holding the graph lock exclusively already excludes checked admission.
-  Head writers take the shared repository lock before pull-request and owner locks, so a default-branch correction can take it exclusively before acquiring event owners.
-  Every write of a pull request's head, delivery row or item takes the advisory lock of that pull request under the repository's name as it is spelled, in lower case (`refs.PullRequestHeadLock`).
+  Delivery-row-only writes through `withPullRequestHeadLock` and item-mark settlement take none: they change no head attribution, task binding or finalized outcome that checked admission counts.
+  A head or delivery write takes the advisory lock of its pull request under the repository's name as it is spelled, in lower case (`refs.PullRequestHeadLock`).
   The item has that name with one trailing `.git` taken off, once.
   The write settles its item in the same transaction only where it holds the lock of the item's own name.
   A write under another spelling, or without the lock, as of a link, an issue or a server of the release before, leaves a mark in `pull_request_item_claim_marks`, and a `worker` settles it.
-  A transaction that locks head rows and their item takes the heads first, in the order of their names, and a write under another spelling locks no head but its own.
+  A transaction that locks head rows and their item takes the heads first, in the order of their names, even where it holds the item's own key.
+  A write under another spelling locks no head but its own; the writer under the item's own name locks every spelling before the item's commits.
+  Head writes, observed-word writes, stored-attribution passes and task-plan bindings predict finalized-event and eligibility-notice owners before locking their rows and values, then check that set again before appending events.
+  An observed-word write locks its rows before it stores the head, so it decides its owners again once it holds them and takes none that it did not prepare.
+  An enlarged set restarts a server write in a fresh transaction, for at most three attempts, then leaves the head unwritten (`ErrHeadNotStored`); a plan save rolls back with its stale-plan answer so its caller can save again.
+  A settled terminal head needs no prediction or owner lock when stored again.
   While something is hidden from somebody, the request that left the mark settles it after its commit, for at most 2 seconds.
   The trigger names the writer in a notice to its connection, so a transaction that left no mark asks nothing more.
   A write that changes stored runs or deliveries locks their heads, their items and their runs, in that order, before the lock of the delivery change log.
@@ -558,10 +600,6 @@ The three share one module, which pins their dependency versions, and one image;
   A save waits for at most 2 seconds (`store.SaveLockWait`), then writes nothing, takes no number and answers `503 TRANSACTION_TIMEOUT`.
   Every writer takes the locks on issue keys before those on addresses, each in the order of the lock's key, and a pass that settles several pull requests in one transaction takes those of all of them first (`lock_unfound_item_sources`).
   The credit pass commits after every 25 stored rows (`attributionMovesTogether`), so that no save waits for a whole pass.
-  Before locking those rows, a finalizing head write, stored-credit pass or task-plan binding locks every event owner it predicts, including dependents notified by a protected or joined merge.
-  An observed-word write uses that complete prepared set after locking its rows and takes no new owner there.
-  If the final event set needs another owner, a head write or stored-credit pass rolls back and tries again with the larger set, for at most three attempts; a task-plan save returns a stale conflict instead.
-  None of those paths acquires another event owner while holding its rows.
 
 - Which `before_merge` checks of an issue apply to a pull request is one function, `internal/dispatch/checkapply`'s `ChecksForPR`, which the results read, the check states settler and the merge bot's gate call.
   A check that names branches applies to the pull requests on them, and one that names none to the pull requests on branches no check names.

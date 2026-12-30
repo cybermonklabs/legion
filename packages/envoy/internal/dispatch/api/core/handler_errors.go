@@ -207,6 +207,9 @@ func refusedLongValue(r *http.Request, err error) *longValue {
 }
 
 func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err error) {
+	if r != nil && leftToTheSecondRun(r.Context(), err) {
+		return
+	}
 	err = s.uploadRefusal(err)
 	if value := refusedLongValue(r, err); value != nil {
 		WriteError(w, r, value.Code, value.Name+" is too long to store")

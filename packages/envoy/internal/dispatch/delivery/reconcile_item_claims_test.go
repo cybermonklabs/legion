@@ -16,9 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestReconcileReadsObservedPullRequestWordsEvenWhenLinksDecide(t *testing.T) {
@@ -811,102 +809,5 @@ func requireObservedUnreadState(t *testing.T, rig *itemProtectionRig, key PullRe
 	}
 	if got != want {
 		t.Fatalf("observed item %+v = %+v, want %+v", key, got, want)
-	}
-}
-
-func TestAnObservedFinalHeadAndACitedLinkWriterDoNotDeadlock(t *testing.T) {
-	t.Parallel()
-	t.Run("a closed head ends its commit hold before waiting for its owner", func(t *testing.T) {
-		m := newEveryMove(t)
-		const number = 2394
-		m.link(m.issues.own, firstSourceURL(number))
-		head := crossingHead(gadgetsRepo, number, m.issues.own, firstSourceHead(number), formerHeadsAt(0))
-		if err := UpsertPullRequestHead(m.ctx, m.pool, nil, head); err != nil {
-			t.Fatal(err)
-		}
-		pull := firstSourcePull{title: "Work", body: "Dispatch: " + m.issues.own,
-			branch: head.HeadRef, commits: []string{"Work"}}
-		m.fake.handle("GET /repos/acme/gadgets/pulls/2394", func(w http.ResponseWriter, _ *http.Request) {
-			payload := firstSourcePullJSON(number, pull)
-			payload["state"] = "closed"
-			mustEncode(t, w, payload)
-		})
-		m.fake.handle("GET /repos/acme/gadgets/pulls/2394/commits", func(w http.ResponseWriter, _ *http.Request) {
-			mustEncode(t, w, firstSourceCommitsJSON(number, pull))
-		})
-		now := time.Now()
-		if err := RecordCommitPullAnswered(m.ctx, m.pool, gadgetsRepo, head.HeadSHA, now.Add(CommitPullHeldMost), now, false); err != nil {
-			t.Fatal(err)
-		}
-		holder := holdIssueOwnerLock(t, m.ctx, m.pool, m.issues.own)
-		writer, writerPID := oneConnectionPool(t, m.pool)
-		done := make(chan error, 1)
-		go func() {
-			r := NewReconcile(writer, m.fake.newTestClient(), m.broker, NewAttributor())
-			r.readsEveryWord = true
-			done <- r.readObservedItemClaims(m.ctx, PullRequestKey{Repo: gadgetsRepo, Number: number},
-				now, newCallBudget(attributionBackfillCalls))
-		}()
-		if err, ended := storetest.WaitForQueuedBehind(t, holder, writerPID, done); ended {
-			t.Fatalf("the closed observed head answered %v before waiting for its owner", err)
-		}
-		if !rowLockedByAnother(t, m.ctx, m.pool, `select 1 from commit_pull_reads where repo=$1 and sha=$2`, gadgetsRepo, head.HeadSHA) {
-			t.Error("the observed write waited for its owner before ending its commit hold")
-		}
-		if rowLockedByAnother(t, m.ctx, m.pool, `select 1 from pull_request_heads where repo=$1 and number=$2`, gadgetsRepo, number) {
-			t.Error("the closed observed head locked its row before its event owner")
-		}
-		if err := holder.Rollback(m.ctx); err != nil {
-			t.Fatal(err)
-		}
-		if err := testwait.Receive(t, "the closed observed head after its owner is released", done); err != nil {
-			t.Fatal(err)
-		}
-		requireHolds(t, m.ctx, m.pool, "after the closed observed head")
-		if got := readHead(t, m.ctx, m.pool, gadgetsRepo, number); got.State != "closed" {
-			t.Errorf("the observed head has state %q, want closed", got.State)
-		}
-		if got := finalizedPayloads(t, m.ctx, m.pool, m.issues.own); len(got) != 1 || got[0].State != "closed" {
-			t.Errorf("the observed closed head appended %+v, want one closed event", got)
-		}
-	})
-	m := newEveryMove(t)
-	const number = 2393
-	const cited = "https://github.com/acme/gadgets/issues/8393"
-	m.link(m.issues.own, firstSourceURL(number))
-	head := crossingHead(gadgetsRepo, number, m.issues.own, firstSourceHead(number), formerHeadsAt(0))
-	if err := UpsertPullRequestHead(m.ctx, m.pool, nil, head); err != nil {
-		t.Fatal(err)
-	}
-	pull := &firstSourcePull{title: "Work", body: "Dispatch: " + m.issues.own + "\nFixes " + cited,
-		branch: head.HeadRef, commits: []string{"Work"}, merged: true}
-	serveFirstSourcePull(t, m.fake, number, pull)
-	hold := &statementHold{}
-	writer, writerPID := crossingPool(t, m.pool, hold, endsTheCycle)
-	reached, release := hold.arm(statementWith("public.owner_lock("))
-	defer release()
-	done := make(chan error, 1)
-	go func() {
-		r := NewReconcile(writer, m.fake.newTestClient(), m.broker, NewAttributor())
-		r.readsEveryWord = true
-		done <- r.readObservedItemClaims(m.ctx, PullRequestKey{Repo: gadgetsRepo, Number: number},
-			time.Now(), newCallBudget(attributionBackfillCalls))
-	}()
-	testwait.Receive(t, "the observed head's first owner acquisition", reached)
-	if rowLockedByAnother(t, m.ctx, m.pool, `select 1 from pull_request_heads where repo=$1 and number=$2`, gadgetsRepo, number) {
-		t.Error("the observed head locked its row before its event owners")
-	}
-	other, otherPID := crossingPool(t, m.pool, nil, leavesTheCycle)
-	linked := make(chan error, 1)
-	go func() { linked <- writeIssueLinkInPatchOrder(m.ctx, other, m.issues.own, cited) }()
-	linkErr, ended := storetest.WaitForQueuedBehindBackend(t, &store.Store{Pool: m.pool}, writerPID, otherPID, linked)
-	release()
-	requireNotDeadlocked(t, "the observed finalization", testwait.Receive(t, "the observed head", done))
-	if !ended {
-		linkErr = testwait.Receive(t, "the observed head's cited link writer", linked)
-	}
-	requireNotDeadlocked(t, "the observed head's cited link writer", linkErr)
-	if got := finalizedPayloads(t, m.ctx, m.pool, m.issues.own); len(got) != 1 || got[0].State != "merged" {
-		t.Errorf("the observed final head appended %+v, want one merged event", got)
 	}
 }

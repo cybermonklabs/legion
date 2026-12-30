@@ -68,7 +68,7 @@ func Follow(ctx context.Context, u *Unsent, lock store.OwnerLock, id, session st
 	following.Changed = !row.held
 	return following, u.queue(ctx, func(b *store.WriteBatch) error {
 		var err error
-		*following.facts, err = plan.queue(b)
+		*following.facts, err = plan.queue(ctx, b)
 		return err
 	})
 }
@@ -155,7 +155,7 @@ func planFollowNewAsk(askID string, author model.Actor, at time.Time) plannedFol
 	}
 }
 
-func (p plannedFollow) queue(b *store.WriteBatch) (graphstore.Uncaused, error) {
+func (p plannedFollow) queue(ctx context.Context, b *store.WriteBatch) (graphstore.Uncaused, error) {
 	if p.sessionID == "" {
 		return graphstore.Uncaused{}, nil
 	}
@@ -164,7 +164,7 @@ func (p plannedFollow) queue(b *store.WriteBatch) (graphstore.Uncaused, error) {
 	if fits {
 		nodes = []graphstore.Node{graphstore.SessionNode(p.sessionID, p.who, p.at, graphstore.NoEvent)}
 	}
-	arms, params, facts, err := graphstore.WriteArmsUncaused(6, nodes, nil, nil)
+	arms, params, facts, err := graphstore.WriteArmsUncaused(ctx, 6, nodes, nil, nil)
 	if err != nil {
 		return graphstore.Uncaused{}, fmt.Errorf("follow ask %q: %w", p.askID, err)
 	}

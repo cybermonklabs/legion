@@ -19,6 +19,7 @@ func normalizeIssueAdvances(ids []string) ([]string, error) {
 	if len(ids) > contracts.MaxIssueAdvances {
 		return nil, apiform.CountExceeded(apicode.AdvancesInput, "advances", len(ids), contracts.MaxIssueAdvances)
 	}
+	ids = slices.Clone(ids)
 	slices.Sort(ids)
 	return slices.Compact(ids), nil
 }

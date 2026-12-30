@@ -95,8 +95,13 @@ type OutageCreate struct {
 }
 
 // createIssueFrom is the create both versions of POST issues make of the body each has read, with
-// outage nil, and the create of the dedicated outage route (outageJoin), with its hook.
+// outage nil, and the create of the dedicated outage route (outageJoin), with its hook. A document
+// that names the issue before it exists can be saved at the same moment, and the two can deadlock.
 func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input CreateIssueInput, outage *OutageCreate) {
+	WriteAgainAfterDeadlock(r, func(r *http.Request) { s.createIssueOnce(w, r, input, outage) })
+}
+
+func (s *Server) createIssueOnce(w http.ResponseWriter, r *http.Request, input CreateIssueInput, outage *OutageCreate) {
 	r, ok := s.WithDocumentWriter(w, r)
 	if !ok {
 		return

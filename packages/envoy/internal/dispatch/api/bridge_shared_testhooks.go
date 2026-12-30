@@ -251,6 +251,8 @@ type GoingRequestForTest = goingRequest
 
 type GoingReviewInputForTest = goingReviewInput
 
+var GoingRunEndsForTest = goingRunEnds
+
 func GoingRunGoneRemovedForTest(v *goingRunGone) bool { return v.removed }
 
 func GoingRunGoneStatedForTest(v *goingRunGone) bool { return v.stated }

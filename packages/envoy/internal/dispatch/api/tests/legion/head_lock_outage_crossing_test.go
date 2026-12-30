@@ -36,13 +36,11 @@ func outageCrossingStore(t *testing.T, database *store.Store, deadlockTimeout st
 	return one, pid
 }
 
-func outageRunCommit(id int64) string { return fmt.Sprintf("%040x", id) }
-
 func seedOutageDeployRun(t *testing.T, pool *store.Pool, repo string, id int64, pullRequest *int, done time.Time) {
 	t.Helper()
 	created, success := done.Add(-time.Hour), delivery.DeliveryJobConclusionSuccess
 	if err := delivery.UpsertRun(t.Context(), pool, delivery.DeliveryRun{
-		Repo: repo, RunID: id, Kind: delivery.DeliveryRunKindDeploy, PRNumber: pullRequest, HeadSHA: outageRunCommit(id),
+		Repo: repo, RunID: id, Kind: delivery.DeliveryRunKindDeploy, PRNumber: pullRequest, HeadSHA: fmt.Sprintf("%040x", id),
 		HeadCommitAt: created, CreatedAt: &created, StartedAt: created, CompletedAt: &done,
 		URL: fmt.Sprintf("https://github.com/%s/actions/runs/%d", repo, id), HeadBranch: new("main"), Event: new("push"),
 	}); err != nil {
@@ -55,8 +53,6 @@ func seedOutageDeployRun(t *testing.T, pool *store.Pool, repo string, id int64, 
 	}
 }
 
-// TestADeployRecorderAnOutageJoinAndAHeadsIssueMoveDoNotDeadlock stops the recorder between its two deploys, behind an
-// uncommitted deploy of the later run.
 func TestADeployRecorderAnOutageJoinAndAHeadsIssueMoveDoNotDeadlock(t *testing.T) {
 	t.Parallel()
 	const (
@@ -80,7 +76,7 @@ func TestADeployRecorderAnOutageJoinAndAHeadsIssueMoveDoNotDeadlock(t *testing.T
 		t.Fatalf("seed the delivery settings: %v", err)
 	}
 	head := delivery.PullRequestHead{
-		Repo: repo, Number: number, HeadSHA: outageRunCommit(named), HeadRef: "work", BaseRef: "main", State: "open",
+		Repo: repo, Number: number, HeadSHA: "head-501", HeadRef: "work", BaseRef: "main", State: "open",
 		IssueKey: &outage, AttributionComplete: true, AttributionReason: "the head branch work",
 	}
 	if err := delivery.UpsertPullRequestHead(ctx, pool, events.NewBroker(), head); err != nil {
@@ -92,13 +88,11 @@ func TestADeployRecorderAnOutageJoinAndAHeadsIssueMoveDoNotDeadlock(t *testing.T
 
 	holder, err := pool.Begin(ctx)
 	if err != nil {
-		t.Fatalf("begin the holder of the later run's deploy: %v", err)
+		t.Fatalf("begin the later run's holder: %v", err)
 	}
 	defer func() { _ = holder.Rollback(context.Background()) }()
-	if tag, err := holder.Exec(ctx, `insert into deploys (repo, program, commit_sha, deployed_at, source, run_id, recorded_by)
-		select repo, 'delivery', head_sha, completed_at, 'delivery_run', run_id, '{"kind":"system","id":"holder"}'
-		from delivery_runs where repo = $1 and run_id = $2`, repo, later); err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("hold the deploy of run %d: %d rows, %v", later, tag.RowsAffected(), err)
+	if tag, err := holder.Exec(ctx, `select 1 from delivery_runs where repo = $1 and run_id = $2 for update`, repo, later); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("hold run %d: %d rows, %v", later, tag.RowsAffected(), err)
 	}
 
 	recorder, recorderPID := outageCrossingStore(t, r.Database, "100ms")
@@ -111,7 +105,7 @@ func TestADeployRecorderAnOutageJoinAndAHeadsIssueMoveDoNotDeadlock(t *testing.T
 		recorded <- err
 	}()
 	if err, ended := storetest.WaitForQueuedBehind(t, holder, recorderPID, recorded); ended {
-		t.Fatalf("the deploys were recorded (%v) while the deploy of run %d was held", err, later)
+		t.Fatalf("the deploys were recorded (%v) while run %d was held", err, later)
 	}
 
 	mover, moverPID := outageCrossingStore(t, r.Database, "1h")
@@ -147,14 +141,17 @@ func TestADeployRecorderAnOutageJoinAndAHeadsIssueMoveDoNotDeadlock(t *testing.T
 
 	var credited string
 	var deploys, written, comments, moves int
+	var runReached, deployReached bool
 	if err := pool.QueryRow(ctx, `select
 			(select issue_key from pull_request_heads where repo = $1 and number = $2),
 			(select count(*) from deploys where source = 'delivery_run' and run_id in ($3, $4)),
 			(select count(*) from events where project_key = $5 and type = $6),
 			(select count(*) from comments where issue_key = $7),
-			(select count(*) from events where type = $8 and issue_key in ($7, $9))`,
+			(select count(*) from events where type = $8 and issue_key in ($7, $9)),
+			(select coalesce('MOVE' = any(target_project_keys), false) from delivery_runs where repo = $1 and run_id = $3),
+			(select coalesce('MOVE' = any(target_project_keys), false) from deploys where source = 'delivery_run' and run_id = $3)`,
 		repo, number, named, later, apitest.BrokerTestProject, delivery.DeployWrittenEventType, outage, delivery.AttributionEventType, other).
-		Scan(&credited, &deploys, &written, &comments, &moves); err != nil {
+		Scan(&credited, &deploys, &written, &comments, &moves, &runReached, &deployReached); err != nil {
 		t.Fatalf("read what the crossing committed: %v", err)
 	}
 	if credited != other || moves != 3 {
@@ -165,5 +162,8 @@ func TestADeployRecorderAnOutageJoinAndAHeadsIssueMoveDoNotDeadlock(t *testing.T
 	}
 	if comments != 2 {
 		t.Errorf("the outage holds %d comments, want one for each join", comments)
+	}
+	if !runReached || !deployReached {
+		t.Errorf("the move reached run %d %t and its deploy %t, want both to carry the new issue's project", named, runReached, deployReached)
 	}
 }

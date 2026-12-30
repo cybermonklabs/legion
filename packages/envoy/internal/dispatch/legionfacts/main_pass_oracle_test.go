@@ -518,15 +518,15 @@ func (r *passStatementRecorder) TraceBatchEnd(context.Context, *pgx.Conn, pgx.Tr
 // (storetest.Traced), sends every statement main's narrow pass sent at 6fe28d84, as often as main
 // sent it, but the eight rewritten reads (rewrittenReads), whose text it sends in place of main's,
 // the reads of the whole project it sends no more (narrowedReads), and the reads this head adds
-// (addedReads), each as often as its row says, plus SaveStatementTimeout,
-// LiftDefaultStatementTimeout and RestoreStatementTimeout once each, which ExecLockWait sends
+// (addedReads), each as often as its row says, plus KeepAndLiftDefaultStatementTimeout and
+// RestoreStatementTimeout once each, which ExecLockWait sends
 // around the cursor lock in one batch, and no other. Each statement is normalized
 // (normalizedSQL). Each rewritten read must be sent in this head's text as many times as
 // mainPassFile holds main's text of it, and in main's text never (rewrittenDifference); a file
 // that holds no statement of one of them is no recording of every statement main's pass sent, and
 // fails the test rather than be counted. Each narrowed read must be held by the recording as often
 // as its row says and sent never. The rest, what the pass sent less this head's eight texts and its
-// added reads, and the file's statements less main's eight and the narrowed reads, with those three
+// added reads, and the file's statements less main's eight and the narrowed reads, with those two
 // settings added once each, must be equal as multisets. A recording writes every statement main's
 // pass sent, and fails unless main's pass sent each of the eight exactly as its file holds it.
 //
@@ -618,8 +618,7 @@ func TestAPassKeepsMainsOtherStatements(t *testing.T) {
 		t.Fatalf("%s holds no statement besides the rewritten reads, so the control has none to change", mainPassFile)
 	}
 	want = append(want,
-		normalizedSQL(store.SaveStatementTimeout),
-		normalizedSQL(store.LiftDefaultStatementTimeout),
+		normalizedSQL(store.KeepAndLiftDefaultStatementTimeout),
 		normalizedSQL(store.RestoreStatementTimeout),
 	)
 	if difference := statementsDifference(rest, want); difference != "" {

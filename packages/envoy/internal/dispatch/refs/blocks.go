@@ -541,6 +541,7 @@ func PlanBlocks(ctx context.Context, q store.Queryer, form versions.Form, index 
 		if len(beside.Nodes) > 0 || len(beside.Tuples) > 0 {
 			indexing.stated = graphstore.PlanUncaused(beside.Nodes, nil)
 			indexing.stated.Tuples = append(indexing.stated.Tuples, beside.Tuples...)
+			indexing.stated.SourceLocks.Append(beside.SourceLocks)
 		}
 		return indexing, nil
 	}
@@ -573,6 +574,7 @@ func PlanBlocks(ctx context.Context, q store.Queryer, form versions.Form, index 
 		indexing.stated.Tuples = append(indexing.stated.Tuples, graphstore.UncausedTuple{Tuple: tuple})
 	}
 	indexing.stated.Tuples = append(indexing.stated.Tuples, beside.Tuples...)
+	indexing.stated.SourceLocks.Append(beside.SourceLocks)
 	indexing.held = BlockIndex{blocks: texts.held, respellable: texts.respellable, links: heldLinks, stand: index.stand.indexedAt(version.Number, rule), placed: placed}
 	return indexing, nil
 }
@@ -925,6 +927,16 @@ func (b BlockIndexing) Queue(batch *store.WriteBatch) {
 		graphstore.QueueNodes(batch, b.stated)
 		return
 	}
+	var inputs store.GraphSourceLockInputs
+	if err := b.stated.AppendSourceLocks(&inputs, batch.Run()); err != nil {
+		batch.QueueBuilt("", "select 1", func() ([]any, error) { return nil, err })
+		return
+	}
+	if err := b.appendReferenceSourceLocks(&inputs); err != nil {
+		batch.QueueBuilt("", "select 1", func() ([]any, error) { return nil, err })
+		return
+	}
+	store.QueueGraphSourceLocks(batch, inputs)
 	artifactID, version := b.artifactID, b.version
 	if !b.part {
 		b.queueStand(batch)
@@ -1717,7 +1729,8 @@ func storedBlocks(ctx context.Context, q store.Queryer, artifactID string) (map[
 // blockPair is one link a block holds: the block's id, the edge's kind and its target, and the
 // block types it points at (nil: any). nodeKind and nodeAddress name the node the link hangs on
 // where it is not the block's own: an ask block's shaped hangs on the ask's node, whose row is
-// marked ('ask', <ask id>) (TypedFacts.pairs).
+// marked ('ask', <ask id>) (TypedFacts.pairs). writer, where it is not nil, states the pair's tuple
+// in place of the version's writer.
 type blockPair struct {
 	blockID     string
 	kind        string
@@ -1725,6 +1738,7 @@ type blockPair struct {
 	toTypes     []string
 	nodeKind    string
 	nodeAddress string
+	writer      *model.Actor
 }
 
 // from is the node the pair's tuple is stated out of: the node it names of its own (an ask's, for

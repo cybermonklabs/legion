@@ -275,15 +275,15 @@ func questionMapStoredTriggers(t *testing.T, ctx context.Context, database *Stor
 	return stored
 }
 
-func requireTheHeadsTriggers(t *testing.T, which string, database, head map[string]questionMapStoredTrigger) {
+func requireTheTriggersOf(t *testing.T, which string, database map[string]questionMapStoredTrigger, whose string, want map[string]questionMapStoredTrigger) {
 	t.Helper()
-	for _, name := range slices.Sorted(maps.Keys(head)) {
+	for _, name := range slices.Sorted(maps.Keys(want)) {
 		got, ok := database[name]
 		switch {
 		case !ok:
-			t.Errorf("%s holds no trigger %s, which the head's database holds as %q", which, name, head[name].definition)
-		case got != head[name]:
-			t.Errorf("%s holds the trigger %s as %+v, and the head's database as %+v", which, name, got, head[name])
+			t.Errorf("%s holds no trigger %s, which %s holds as %q", which, name, whose, want[name].definition)
+		case got != want[name]:
+			t.Errorf("%s holds the trigger %s as %+v, and %s as %+v", which, name, got, whose, want[name])
 		}
 	}
 }
@@ -353,11 +353,12 @@ func TestTheQuestionMapRevisionTriggersAreOneMigrationForEachTable(t *testing.T)
 			t.Errorf("the head's database holds the trigger %s on %q, want it on %s", name, got.table, wanted[name].table)
 		}
 	}
-	requireTheHeadsTriggers(t, "a database that ran e46dcf5c's text", questionMapStoredTriggers(t, ctx, firstText, names), head)
+	split := questionMapStoredTriggers(t, ctx, openMigratedTestStore(t, lastTriggerVersion), names)
+	requireTheTriggersOf(t, "a database that ran e46dcf5c's text", questionMapStoredTriggers(t, ctx, firstText, names), "a database that ran the nine migrations", split)
 	if err := firstText.Migrate(ctx); err != nil {
 		t.Fatalf("migrate the database that ran e46dcf5c's text as the next release's boot does: %v", err)
 	}
-	requireTheHeadsTriggers(t, "that database migrated to the head", questionMapStoredTriggers(t, ctx, firstText, names), head)
+	requireTheTriggersOf(t, "that database migrated to the head", questionMapStoredTriggers(t, ctx, firstText, names), "the head's database", head)
 
 	locks := openMigratedTestStore(t, questionMapRevisionsVersion)
 	for i, table := range questionMapTriggerTables {

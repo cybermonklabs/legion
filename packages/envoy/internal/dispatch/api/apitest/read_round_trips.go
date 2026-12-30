@@ -39,7 +39,7 @@ var (
 )
 
 var (
-	askCountsStage      = ReadStage{"store.SaveStatementTimeout", "store.StatementTimeoutConfig", "refs.QueueAskBacklinkCounts", "store.RestoreStatementTimeout", "refs.AskPartRowsStatement"}
+	askCountsStage      = ReadStage{"store.KeepAndSetStatementTimeout", "refs.QueueAskBacklinkCounts", "store.RestoreStatementTimeout", "refs.AskPartRowsStatement"}
 	AskDetailsStage     = slices.Concat(ReadStage{"openedEventIDsStatement", "asks.Rewordings"}, askCountsStage)
 	AskThreadStage      = ReadStage{"inboxsql.AskReplyChains", "asks.Edits", "asks.Followers", "asks.Reaches"}
 	AnsweredThreadStage = slices.Concat(AskThreadStage, ReadStage{"asks.Answers"})
@@ -115,16 +115,14 @@ func SameReadStage(got, want ReadStage) bool {
 	return slices.Equal(left, right)
 }
 
-var statementTimeoutConfigPrefix = strings.TrimSuffix(store.StatementTimeoutConfig(time.Millisecond), "1', true)")
+var keepAndSetPrefix = strings.TrimSuffix(store.KeepAndSetStatementTimeout(time.Millisecond), "1' end, true)")
 
 func StatementBoundName(sql string) string {
 	switch {
-	case sql == store.SaveStatementTimeout:
-		return "store.SaveStatementTimeout"
+	case strings.HasPrefix(sql, keepAndSetPrefix):
+		return "store.KeepAndSetStatementTimeout"
 	case sql == store.RestoreStatementTimeout:
 		return "store.RestoreStatementTimeout"
-	case strings.HasPrefix(sql, statementTimeoutConfigPrefix):
-		return "store.StatementTimeoutConfig"
 	}
 	return ""
 }

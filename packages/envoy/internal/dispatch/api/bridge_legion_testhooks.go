@@ -48,6 +48,8 @@ func CheckStatesSettlerTaskGateForTest(v *checkStatesSettler) **GateReader { ret
 
 var DelegationBodyRefusalForTest = delegationBodyRefusal
 
+var EndChangedPlanApprovalsForTest = endChangedPlanApprovals
+
 var GateReaderOrdinaryTaskHeadForTest = (*GateReader).ordinaryTaskHead
 
 var GateReaderReturnTaskHeadForTest = (*GateReader).returnTaskHead

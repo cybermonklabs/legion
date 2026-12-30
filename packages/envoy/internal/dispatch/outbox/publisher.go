@@ -1194,7 +1194,10 @@ func deferPastWindow(events []*batchEvent) []outcome {
 // holds the hold, as its destination is. They
 // take no owner row - this statement runs on a pooled connection with no transaction of its own
 // - and each is repeat-safe under the store's two partial repeat keys, which is what a record
-// that is retried needs.
+// that is retried needs. The arms lock their sources before the statement takes an event: a use of
+// a session holds the session while it writes the events that mark its agent
+// (store.RecordSessionUse), so a record that held such an event and then asked for the session
+// would deadlock with it.
 //
 // A write that fails leaves the events it covered (one owner's, or the batch end's remainder) as
 // they were read, which is what a process that dies between NATS's acknowledgements and this write
@@ -1261,13 +1264,15 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 	// arms bind. A batch that reached no node of the store adds neither text nor parameter.
 	args := []any{publisherHold, holder, ids, states, attempts, delays, until, failures, reachedIDs, reachedTopics,
 		owedKnown, owedIDs, owed, owedSeqs, refusedIDs, refusedSubjects, refusedErrors, invalidDirectSubject, batched, reachedBatched, deps.take}
-	arms, stored, err := graphstore.WriteArmsWhere(len(args)+1, reached.nodes, reached.tuples, reached.claims,
+	arms, stored, err := graphstore.WriteArmsWhere(ctx, len(args)+1, reached.nodes, reached.tuples, reached.claims,
 		graphstore.ConditionalTuples{Where: `(select mine from event_record_hold)`, Tuples: reached.batched})
 	if err != nil {
 		return false, fmt.Errorf("record the batch's outcome: %w", err)
 	}
+	afterSources := ""
 	if arms != "" {
 		arms = ",\n" + arms
+		afterSources = "\n\t\t\t  and " + graphstore.SourcesLocked
 	}
 	args = append(args, stored...)
 	var holds bool
@@ -1308,7 +1313,7 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 			  )
 			order by e.id
 			for no key update of e
-		), recorded as (
+		)`+arms+`, recorded as (
 			update events e set
 				published_destinations = e.published_destinations || array(
 					select t.topic from unnest(r.topics) with ordinality as t(topic, position)
@@ -1344,9 +1349,9 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 			left join first_direct_refusal d on d.id = o.id
 			where e.id = o.id and e.published_at is null
 			  and (o.marked or h.mine or r.id is not null or f.id is not null)
-			  and (o.state <> 'owed_again' or e.owed_keys is distinct from coalesce(w.keys, '{}') or e.owed_seq is distinct from o.owed_seq)
+			  and (o.state <> 'owed_again' or e.owed_keys is distinct from coalesce(w.keys, '{}') or e.owed_seq is distinct from o.owed_seq)`+afterSources+`
 			returning o.marked as closed, d.id as warning_id
-		)`+arms+`
+		)
 		select mine, (select count(*) from recorded where closed),
 			(select array_agg(warning_id) from recorded where warning_id is not null)
 		from event_record_hold

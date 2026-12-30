@@ -45,19 +45,12 @@ const (
 func seedStampSources(t *testing.T, database *Store) {
 	t.Helper()
 	seedContentProjects(t, database)
-	seedContentCatalog(t, database, stampedTables())
-	changeRow(t, database, `do $$
-declare held record;
-begin
-  for held in select conrelid::regclass as relation, conname from pg_constraint
-    where connamespace = 'public'::regnamespace and conrelid <> 0 and contype in ('c', 'f') and conparentid = 0 loop
-    execute format('alter table %s drop constraint if exists %I cascade', held.relation, held.conname);
-  end loop;
-end $$;
-alter table comment_list_marks disable trigger comment_list_marks_guard;
-alter table comment_watermarks disable trigger comment_watermarks_guard`)
+	seedContentCatalog(t, database, slices.DeleteFunc(stampedTables(), func(name string) bool { return RowSecurityClasses[name].TargetOnly }))
+	dropRowConstraints(t, database)
+	changeRow(t, database, `alter table comment_list_marks disable trigger comment_list_marks_guard;
+		alter table comment_watermarks disable trigger comment_watermarks_guard`)
+	setSessionHistory(t, database, "2026-01-01")
 	for _, statement := range []string{
-		`insert into session_history_complete (complete_from) values ('2026-01-01')`,
 		`update agent_sessions set first_at = '2026-02-01', seen_before = false`,
 		`update delivery_intents set post_kind = 'comment', post_id = (select id from comments order by ctid limit 1)`,
 		`update request_key_steps set entry = '{"key":"KEYCASE-1"}'`,
@@ -95,6 +88,11 @@ alter table comment_watermarks disable trigger comment_watermarks_guard`)
 		{"search_text_versions", map[string]any{"id": "KEYCASE-2", "project_key": "SEEDB"}},
 		{"search_text_versions", map[string]any{"event_seq": 2, "project_key": "SEEDB"}},
 		{"events", map[string]any{"id": 900000001, "seq": 900000001, "issue_key": "KEYCASE-2", "project_key": nil, "artifact_id": nil}},
+		{"events", map[string]any{"id": 900000002, "seq": 900000002, "issue_key": "KEYCASE-2", "project_key": nil, "artifact_id": nil}},
+		{"graph_nodes", map[string]any{"kind": "handoff", "id": movedHandoff}},
+		{"graph_nodes", map[string]any{"kind": "person", "id": "stamp-person"}},
+		{"workflow_nodes", map[string]any{"kind": "step", "id": "stamp-node", "made_by": json.RawMessage(writer)}},
+		{"workflow_tuples", map[string]any{"seq": 900000001, "from_kind": "step", "from_id": "stamp-step", "kind": "part_of", "to_kind": "issue", "to_id": "KEYCASE-2"}},
 		{"request_key_steps", map[string]any{"id": 900000002, "login": "dave", "entry": json.RawMessage(`{"key":"KEYCASE-2"}`)}},
 		{"request_key_steps", map[string]any{"id": 900000003, "idempotency_key": "moved-key", "entry": json.RawMessage(`{"key":"KEYCASE-2"}`)}},
 	} {
@@ -104,6 +102,98 @@ alter table comment_watermarks disable trigger comment_watermarks_guard`)
 	}
 	contentExec(t, database, `delete from going_requests where id = $1`, unusedID)
 	contentExec(t, database, `delete from search_coverage_issues where key = 'KEYCASE-2'`)
+	changeRow(t, database, `update graph_nodes set kind = kind where subject_project is null and owner is null;
+		update graph_tuples set kind = kind where project_key is null and owner is null`)
+	seedTargetSources(t, database)
+}
+
+func dropRowConstraints(t *testing.T, database *Store) {
+	t.Helper()
+	changeRow(t, database, `do $$
+declare held record;
+begin
+  for held in select conrelid::regclass as relation, conname from pg_constraint
+    where connamespace = 'public'::regnamespace and conrelid <> 0 and contype in ('c', 'f') and conparentid = 0 loop
+    execute format('alter table %s drop constraint if exists %I cascade', held.relation, held.conname);
+  end loop;
+end $$`)
+}
+
+func seedTargetSources(t *testing.T, database *Store) {
+	t.Helper()
+	const repo, other = "acme/widgets", "SEEDB"
+	commit := map[string]any{"repo": repo, "head_sha": "shared"}
+	pullRequest := map[string]any{"repo": repo, "number": 1}
+	run := map[string]any{"repo": repo, "run_id": 1}
+	listed := []map[string]any{{"number": 1}}
+	listedOther := []map[string]any{{"number": 2}}
+	for _, row := range []struct {
+		table  string
+		values map[string]any
+	}{
+		{"pull_request_heads", map[string]any{"repo": repo, "number": 1, "head_sha": "shared", "state": "open", "issue_key": "KEYCASE-1"}},
+		{"pull_request_heads", map[string]any{"repo": repo, "number": 2, "head_sha": "moved-key", "state": "open", "issue_key": "KEYCASE-2"}},
+		{"pull_request_heads", map[string]any{"repo": repo, "number": 900000001, "head_sha": "far", "state": "open", "issue_key": "KEYCASE-2"}},
+		{"pull_request_heads", map[string]any{"repo": other, "number": 1, "head_sha": "shared", "state": "open", "issue_key": "KEYCASE-2"}},
+		{"delivery_pull_requests", map[string]any{"repo": repo, "number": 1, "issue_key": "KEYCASE-1"}},
+		{"delivery_pull_requests", map[string]any{"repo": other, "number": 1, "issue_key": "KEYCASE-2"}},
+		{"delivery_runs", map[string]any{"repo": repo, "run_id": 1, "pr_number": 1}},
+		{"delivery_runs", map[string]any{"repo": repo, "run_id": 900000001, "pr_number": 2}},
+		{"delivery_runs", map[string]any{"repo": other, "run_id": 1, "pr_number": 1}},
+		{"delivery_run_jobs", run},
+		{"delivery_run_warnings", run},
+		{"deploys", map[string]any{"repo": repo, "source": "delivery_run", "run_id": 1, "commit_sha": "shared"}},
+		{"delivery_changes", map[string]any{"repo": repo, "kind": "pull_request", "ref": "1"}},
+		{"ci_check_runs", commit},
+		{"ci_check_suites", commit},
+		{"ci_commit_statuses", commit},
+		{"ci_workflow_jobs", commit},
+		{"ci_workflow_runs", commit},
+		{"ci_workflow_runs", map[string]any{"repo": repo, "head_sha": "landed", "run_id": 900000001, "check_suite_id": 900000001, "on_default_branch": true, "event": "push"}},
+		{"ci_merged_head_runs", map[string]any{"repo": repo, "pull_request": 1}},
+		{"merge_bot_outcomes", pullRequest},
+		{"merge_bot_pull_request_claims", map[string]any{"repo": repo, "number": 1, "body_issue_key": "KEYCASE-2"}},
+		{"merge_bot_staging_left", map[string]any{"repo": repo, "number": 1, "issue_key": "KEYCASE-2"}},
+		{"merge_bot_tells", pullRequest},
+		{"merge_bot_tree_checks", map[string]any{"repo": repo, "head_sha": "shared", "members": listedOther}},
+		{"merge_window_events", pullRequest},
+		{"merge_window_label_writes", pullRequest},
+		{"merge_window_stack_lending", map[string]any{"repo": repo, "lower_pr": 1, "lower_issue": "KEYCASE-1", "lender_issue": "KEYCASE-2"}},
+		{"pull_request_attribution_moves", map[string]any{"repo": repo, "number": 1, "from_key": "KEYCASE-1", "to_key": "KEYCASE-2"}},
+		{"pull_request_event_window_checks", pullRequest},
+		{"pull_request_former_heads", pullRequest},
+		{"pull_request_reads_owed", pullRequest},
+		{"pull_request_reviews", pullRequest},
+		{"pull_request_window_checks", pullRequest},
+		{"pull_request_window_facts", pullRequest},
+		{"pull_request_window_files", pullRequest},
+		{"branch_commits", map[string]any{"repo": repo, "sha": "shared"}},
+		{"merge_window_repositories", map[string]any{"repo": "acme/gadgets", "default_branch": "dave", "base_sha": "tip"}},
+		{"ci_check_map_heads", map[string]any{"repo": repo, "commit_sha": "shared"}},
+		{"ci_check_maps", map[string]any{"repo": repo, "commit_sha": "shared"}},
+		{"commit_holds", map[string]any{"repo": repo, "commit_sha": "shared", "merge_sha": "none"}},
+		{"commit_pull_reads", map[string]any{"repo": repo, "sha": "shared"}},
+		{"merge_window_code_owners", map[string]any{"repo": repo}},
+		{"merge_window_repositories", map[string]any{"repo": repo, "default_branch": "main", "base_sha": "tip"}},
+		{"merge_window_merge_groups", map[string]any{"repo": repo, "head_ref": "refs/heads/gh-readonly-queue/main/pr-1-base", "head_sha": "none", "base_sha": "tip"}},
+		{"merge_window_merge_groups", map[string]any{"repo": repo, "head_ref": "refs/heads/gh-readonly-queue/main/pr-2-base", "head_sha": "dave", "base_sha": "tip"}},
+		{"merge_bot_stagings", map[string]any{"repo": repo, "members": listed, "commits": []any{}, "sha": "none"}},
+		{"merge_bot_stagings", map[string]any{"repo": repo, "id": movedVersion, "members": listedOther, "commits": []any{}, "ended_at": "2026-01-01T00:00:00Z"}},
+		{"merge_bot_merges", map[string]any{"repo": repo, "layers": listed}},
+		{"merge_bot_run_causes", map[string]any{"repo": repo, "named": []int{1}, "group_sha": "missing"}},
+		{"merge_bot_staging_cancels", map[string]any{"repo": repo, "run": 1}},
+		{"merge_bot_staging_pushes", map[string]any{"repo": repo, "run": 1}},
+		{"workflow_task_pull_requests", map[string]any{"repo": repo, "number": 1, "issue_key": "KEYCASE-1"}},
+		{"workflow_task_carried_heads", map[string]any{"repository": repo, "pull_request": 1, "issue_key": "KEYCASE-1"}},
+		{"repository_default_branches", map[string]any{"repo": repo}},
+		{"workflow_task_readiness_repositories", map[string]any{"repo": repo}},
+	} {
+		plant(t, database, row.table, row.values)
+		repository := strings.TrimPrefix(RowSecurityClasses[row.table].repository(), "t.")
+		contentExec(t, database, keyFillTableSetting(row.table)+"; update public."+row.table+" set "+repository+" = "+repository)
+	}
+	changeRow(t, database, `select public.fill_pull_request_item_claims(stored.repo, stored.number) from (
+		select repo, number from public.pull_request_heads union select repo, number from public.delivery_pull_requests) stored`)
 }
 
 func cloneStoredRow(t *testing.T, database *Store, table string, patch map[string]any) error {
@@ -133,11 +223,24 @@ func cloneStoredRow(t *testing.T, database *Store, table string, patch map[strin
 
 const fileOfASession = `project_key = null, issue_key = null, session_id = 'catalog-session'`
 
+const namesOtherIssue = `to_kind = 'issue', to_id = 'KEYCASE-2'`
+
+const namesAuthor = `kind = 'authored_by', to_kind = 'person', to_id = 'stamp-person'`
+
+const (
+	copiesPullRequest   = `type = 'issue.deployed', payload = '{"repo":"acme/widgets","number":1}'`
+	copiesLending       = `type = 'merge_window.stack_lending_changed', payload = '{"repo":"acme/widgets","lending":[{"lower":1,"lender":2}]}'`
+	copiesMissingDeploy = `type = 'deploy.recorded', payload = '{"repo":"acme/widgets","program":"gone","commit":"gone"}'`
+)
+
+const ofUnknownCommit = `head_sha = 'gone'`
+
 var stampStates = map[string][]string{
 	"agent_sessions": {`project_key = null`},
 	"messages": {
 		`issue_key = null, author = '{"kind":"user","id":"carol"}'`,
 		`in_reply_to = '` + movedMessage + `', replies_to_quote = null, replies_to_block = null`,
+		`issue_key = 'KEYCASE-2' then copied_project_keys = '{ALPHA}'`,
 		`author = '{"kind":"system","id":"dispatch-reviewer"}', body = (select id || ' again, so that' from asks where id <> '` + movedAsk + `' limit 1)`,
 	},
 	"comments":                {`issue_key = null`},
@@ -152,7 +255,7 @@ var stampStates = map[string][]string{
 	"user_document_reads":     {`artifact_id = '` + sessionFile + `'`},
 	"going_requests":          {`project = ''`},
 	"going_runs":              {`context = '{}'`},
-	"events":                  {`type = 'comment.created', issue_key = null, payload = '{}'`, `issue_key = null, payload = '{"id":"` + movedComment + `"}'`, `issue_key = null, actor = '{"kind":"user","id":"carol"}'`},
+	"events":                  {`type = 'comment.created', issue_key = null, payload = '{}'`, `issue_key = null, payload = '{"id":"` + movedComment + `"}'`, `issue_key = null, actor = '{"kind":"user","id":"carol"}'`, copiesPullRequest, copiesLending, copiesMissingDeploy},
 	"going_events":            {`data = '{"kind":"issue","id":"KEYCASE-2"}'`, `name = 'item', data = '{"kind":"issue","id":"KEYCASE-1"}'`},
 	"going_plan_rows":         {`row = 3`},
 	"going_request_sources":   {`item_id = '` + movedComment + `'`},
@@ -183,6 +286,44 @@ var stampStates = map[string][]string{
 	},
 	"session_titles": {`writer_actor = '{"kind":"user","id":"carol"}'`},
 	"request_keys":   {`recovery = '{}', source_relation = 'messages'`, `recovery = '{}', source_id = '` + movedMessage + `'`},
+
+	"ask_block_refs":     {namesOtherIssue},
+	"block_refs":         {namesOtherIssue, namesAuthor},
+	"comment_block_refs": {namesOtherIssue},
+	"message_block_refs": {namesOtherIssue},
+	"refs":               {`from_kind = 'issue', from_id = 'KEYCASE-1', ` + namesOtherIssue},
+	"priority_tuples":    {`from_kind = 'issue', from_id = 'KEYCASE-1', ` + namesOtherIssue},
+	"graph_nodes":        {`kind = 'interaction', id = '` + unusedID + `'`, `kind = 'message', id = '` + movedMessage + `'`, `kind = 'note', id = 'unplaced-note', made_by = '{"kind":"user","id":"carol"}'`},
+	"graph_tuples": {
+		`from_kind = 'handoff', from_id = '` + movedHandoff + `', ` + namesOtherIssue,
+		`from_kind = 'note', from_id = 'missing-node', to_kind = 'note', to_id = 'missing-target', who = '{"kind":"user","id":"carol"}'`,
+		`to_kind = 'issue', to_id = 'KEYCASE-1', copied_owner_required = true, copied_parties = '{person:carol}'`,
+		namesAuthor,
+		`kind = 'authored_by', asserted = true, to_kind = 'session', to_id = 'unplaced-session', who = '{"kind":"session","id":"unplaced-session","project":"SEEDB"}'`,
+	},
+	"workflow_nodes": {`kind = 'step', id = 'stamp-step'`},
+	"workflow_tuples": {
+		`from_kind = 'step', from_id = 'stamp-node', ` + namesOtherIssue,
+		`from_kind = 'step', from_id = 'missing-node', to_kind = 'step', to_id = 'missing-target', who = '{"kind":"user","id":"carol"}'`,
+	},
+	"ci_check_runs":         {ofUnknownCommit},
+	"ci_check_suites":       {ofUnknownCommit},
+	"ci_workflow_jobs":      {ofUnknownCommit},
+	"ci_workflow_runs":      {ofUnknownCommit + `, event = 'push', on_default_branch = false`, ofUnknownCommit + `, event = 'pull_request', on_default_branch = true`},
+	"deploys":               {`commit_sha = 'gone'`},
+	"merge_bot_tree_checks": {`members = '[]'`},
+	"delivery_changes": {
+		`kind = 'pull_request', repo = 'acme/widgets', ref = '1', copied_owner_required = true`,
+		`kind = 'run', repo = 'acme/widgets', ref = '900000001'`,
+		`kind = 'issue_facts', repo = 'SEEDB', ref = 'KEYCASE-1'`,
+	},
+	"delivery_pull_requests":         {`item_words_unread = false`},
+	"delivery_runs":                  {`pr_number = null`, `pr_number = null, head_sha = 'gone', head_branch = 'main', event = 'push'`},
+	"branch_commits":                 {`sha = 'gone', branch = 'main', on_branch = false`, `sha = 'gone', repo = 'acme/gadgets', branch = 'work', on_branch = true`},
+	"merge_window_stack_lending":     {`lower_pr = 0, lender_pr = 0`, `lender_pr = 1, lower_issue = '', lender_issue = ''`},
+	"pull_request_attribution_moves": {`number = 0`, `from_key = '', to_key = ''`},
+	"pull_request_heads":             {`item_words_unread = false`},
+	"pull_request_items":             {`item_words_unread = false`},
 }
 
 var stampValues = map[string][]string{
@@ -196,14 +337,14 @@ var stampValues = map[string][]string{
 	"jsonb": {
 		`{"kind":"user","id":"dave","project":"SEEDB"}`, `[{"kind":"user","id":"dave","project":"SEEDB"}]`, `{"kind":"user","id":"dave"}`,
 		`{"project":"SEEDB"}`, `{"kind":"issue","id":"KEYCASE-2"}`, `{"id":"` + movedMessage + `"}`, `{"id":"` + movedComment + `"}`,
-		`{"message_id":"` + movedMessage + `"}`, `{"key":"KEYCASE-2"}`, `{"plan":"1"}`, `{}`,
+		`{"message_id":"` + movedMessage + `"}`, `{"key":"KEYCASE-2"}`, `{"plan":"1"}`, `{"source":"going_requests"}`, `{}`, `[{"number":2}]`,
 	},
 	"boolean": {"true", "false"},
 	"text[]":  {`{SEEDB}`, `{KEYCASE-2}`, `{person:dave}`, `{dave}`, `{}`},
 	"integer": {"2", "1"}, "bigint": {"900000001", "1"}, "smallint": {"2", "1"},
 	"double precision": {"2"}, "real": {"2"}, "numeric": {"2"}, "bytea": {`\x02`}, "tsvector": {"moved"}, "date": {"2026-03-04"},
 	"timestamp with time zone": {"2026-03-04T05:06:07Z", "2025-12-31T00:00:00Z"}, "interval": {"2 minutes"}, "xid8": {"900000001"}, "json": {`{"moved":true}`},
-	"integer[]": {"{2}"}, "bigint[]": {"{2}"}, "uuid[]": {"{" + movedArtifact + "}"},
+	"integer[]": {"{2}"}, "bigint[]": {"{2}", "{900000001}"}, "uuid[]": {"{" + movedArtifact + "}"},
 }
 
 const copiedOnce = "the row keeps the protection that it copied when it was written, and no later write of this column copies again"
@@ -264,11 +405,26 @@ var errStampTried = errors.New("the write was tried")
 
 type stampedRow struct{ keys, want, value, written string }
 
+func stampMetadata(t *testing.T, database *Store, table string) (metadata RowSecurityMetadata, protection []string) {
+	t.Helper()
+	if !RowSecurityClasses[table].TargetOnly {
+		protection, _ = rowSecurityStoredProtection(t, database, table)
+		return rowSecurityMetadataOf(t, table), protection
+	}
+	expected, err := RowSecurityExpectedKeys(RowSecurityClasses, table)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, column := range rowSecurityStoredColumns(RowSecurityClasses, table) {
+		protection = append(protection, column.Name)
+	}
+	return RowSecurityMetadata{Columns: RowSecurityColumns(RowSecurityClasses, table), ExpectedKeys: expected}, protection
+}
+
 func stampProblems(t *testing.T, database *Store, table string, everyColumn bool) (wrong, unmoved, putBack []string) {
 	t.Helper()
 	ctx := t.Context()
-	metadata := rowSecurityMetadataOf(t, table)
-	protection, _ := rowSecurityStoredProtection(t, database, table)
+	metadata, protection := stampMetadata(t, database, table)
 	stored, expected := make([]string, len(metadata.Columns)), make([]string, len(metadata.Columns))
 	for i, column := range metadata.Columns {
 		stored[i] = "t." + pgx.Identifier{column.Name}.Sanitize()
@@ -291,9 +447,12 @@ func stampProblems(t *testing.T, database *Store, table string, everyColumn bool
 		if err != nil {
 			return fmt.Errorf("read which columns the keys of %s use: %w", table, err)
 		}
+		seeded := "t." + pgx.Identifier{RowSecurityClasses[table].KeyColumn()}.Sanitize() + " is not distinct from 'SEEDA'"
+		if RowSecurityClasses[table].TargetOnly {
+			seeded = "coalesce('SEEDA' = any(t." + pgx.Identifier{RowSecurityClasses[table].TargetColumn()}.Sanitize() + "), false)"
+		}
 		var others []string
-		if err := tx.QueryRow(ctx, `select coalesce((array_agg(t.ctid::text order by (t.`+pgx.Identifier{RowSecurityClasses[table].KeyColumn()}.Sanitize()+
-			` is not distinct from 'SEEDA') desc, t.ctid))[2:], '{}') from public.`+table+` t`).Scan(&others); err != nil {
+		if err := tx.QueryRow(ctx, `select coalesce((array_agg(t.ctid::text order by (`+seeded+`) desc, t.ctid))[2:], '{}') from public.`+table+` t`).Scan(&others); err != nil {
 			return err
 		}
 		held := " t.ctid <> all('{}'::tid[])"
@@ -539,8 +698,10 @@ func requireEveryWriteStamps(t *testing.T, tables []string) {
 			retained := !entry.TargetOnly && (entry.Writer || slices.ContainsFunc(entry.Parents, func(parent RowSecurityParent) bool { return parent.Copy })) &&
 				slices.Contains([]string{entry.KeyColumn(), "owner", entry.PartiesColumn(), "writer_decides", "writer_origin"}, column)
 			writerRecord := entry.Writer && slices.Contains([]string{"writer_project", "writer_person", "writer_recorded"}, column)
-			recipientDecision := entry.Recipient != "" && slices.Contains([]string{"recipient_project", "recipient_person", "recipient_decided"}, column)
-			if !retained && !writerRecord && !recipientDecision {
+			decided := recordsRecipientDecision(entry, column)
+			kept := entry.SourceRuleFor != "" &&
+				slices.Contains([]string{entry.TargetColumn(), "target_owner_required", "target_parties", "source_rule_required", "words_unread"}, column)
+			if !retained && !writerRecord && !decided && !kept {
 				t.Errorf("the stamp of %s puts back every value written to %s, which is neither retained protection, nor its writing credential, nor what its recipient gave it", table, column)
 			}
 		}
@@ -563,6 +724,7 @@ func TestAStampListWithoutOneColumnLeavesOtherKeys(t *testing.T) {
 		{"writer", "messages", "author"},
 		{"copy", "delivery_intents", "post_id"},
 		{"protection", "handoffs", "project_key"},
+		{"target", "pull_request_reviews", "number"},
 	} {
 		t.Run(removed.holds, func(t *testing.T) {
 			named := func(problem string) bool {

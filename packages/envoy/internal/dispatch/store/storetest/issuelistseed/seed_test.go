@@ -853,14 +853,15 @@ func TestTheSeedLeavesNoTaskProgressForTheBootToWrite(t *testing.T) {
 // predate issue_task_progress_rules (20261209152803), as c-v2-tenfold's control at aefc0ed5 does.
 // There the seed writes no stamp, and the issues land as on the schema that holds the table. Such a
 // schema has none of what reads the table either: task_progress_owe (20261222175306) and its
-// deferred triggers on artifact_versions and issues (20261222175307, 20261222175308), which the
-// test drops with it, as those migrations' down files do, since an insert of an issue runs the
-// trigger at commit.
+// deferred triggers on artifact_versions and issues (20261222175307, 20261222175308), nor the later
+// trigger that gives an issue's keys to its rows. The test drops them with it, since an insert of an
+// issue runs both.
 func TestTheSeedWritesNoStampWhereTheSchemaHasNoStampTable(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	if _, err := database.Pool.Exec(context.Background(), `
 		drop trigger task_progress_owe_issues on issues;
+		drop trigger zz_row_security_propagate on issues;
 		drop trigger task_progress_owe_versions on artifact_versions;
 		drop function task_progress_owe();
 		drop table issue_task_progress_rules`); err != nil {

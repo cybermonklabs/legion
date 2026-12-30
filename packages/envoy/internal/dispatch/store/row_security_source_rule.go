@@ -9,7 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const listedPullRequestNumber = `case when listed.number::text ~ '^[0-9]{1,9}$' then listed.number::text::integer end`
+const listedPullRequestNumber = `case when listed.number::text ~ '^[1-9][0-9]{0,9}$' then case when listed.number::text::bigint <= 2147483647 then listed.number::text::integer end end`
 
 func (t RowSecurityTable) repository() string { return cmp.Or(t.Repository, "t.repo") }
 
@@ -27,19 +27,20 @@ func bareColumn(column string) string { return column }
 
 func unstoredPullRequest(numbers, repository string) string {
 	return "exists (select from jsonb_array_elements(" + numbers + ") listed(number) where listed.number not in ('0', 'null') and not exists (" +
-		"select from public.pull_request_items item where item.repo = lower(" + repository + ") and item.number = " + listedPullRequestNumber + "))"
+		"select from public.pull_request_items item where item.repo = " + ItemRepositorySQL(repository) + " and item.number = " + listedPullRequestNumber + "))"
 }
 
 func unrecordedCommit(edge RowSecurityParent, repository string) string {
-	return `exists (select from (select ` + edge.Value + ` as sha, lower(` + repository + `) as repo) named cross join lateral (
-		select h.repo, h.number from public.pull_request_heads h where lower(h.repo) = named.repo and h.head_sha = named.sha
+	return `exists (select from (select given.sha, ` + itemSpellings("given.repo") + ` as spellings
+			from (select ` + edge.Value + ` as sha, ` + ItemRepositorySQL(repository) + ` as repo) given) named cross join lateral (
+		select h.repo, h.number from public.pull_request_heads h where lower(h.repo) = any(named.spellings) and h.head_sha = named.sha
 		union all select h.repo, h.number from public.pull_request_heads h
-			where h.read_via is not null and h.head_sha = named.sha and lower(h.read_via) = named.repo
+			where h.read_via is not null and h.head_sha = named.sha and lower(h.read_via) = any(named.spellings)
 		union all select h.repo, h.number from public.pull_request_former_heads f
 			join public.pull_request_heads h on h.repo = f.repo and h.number = f.number
-			where f.head_sha = named.sha and (lower(h.repo) = named.repo or lower(h.read_via) = named.repo)
+			where f.head_sha = named.sha and (lower(h.repo) = any(named.spellings) or lower(h.read_via) = any(named.spellings))
 		) stored where not exists (select from public.pull_request_item_heads p where (` + edge.On + `)
-			and p.repo = regexp_replace(lower(stored.repo), '\.git$', '') and p.number = stored.number))`
+			and p.repo = ` + ItemRepositorySQL("stored.repo") + ` and p.number = stored.number))`
 }
 
 func sourceRuledRow(edge RowSecurityParent, predicate string, read *stampSourceCache) string {
@@ -77,10 +78,9 @@ func (l RowSecurityList) sourceRuleOfRow(name string, read *stampSourceCache) (r
 		return table.SourceRuleWhen, table.WordsUnreadWhen
 	}
 	some := func(predicate string) string { return l.sourceRuledRows(name, predicate, read) }
-	protected, words := "not "+some("")+" or "+some("p.source_rule_required"), some("p.words_unread")
+	unread = some("p.words_unread")
 	if table.PullRequests != "" {
-		unstored := " or " + unstoredPullRequest(table.PullRequests, table.repository())
-		protected, words = protected+unstored, words+unstored
+		unread += " or " + unstoredPullRequest(table.PullRequests, table.repository())
 	}
 	for _, edge := range table.Targets {
 		if edge.Table == "pull_request_item_heads" {
@@ -88,12 +88,21 @@ func (l RowSecurityList) sourceRuleOfRow(name string, read *stampSourceCache) (r
 			if read != nil {
 				unrecorded = read.ownerValue(unrecorded) + "::boolean"
 			}
-			protected, words = protected+" or "+unrecorded, words+" or "+unrecorded
+			unread += " or " + unrecorded
 		}
 		if edge.Awaited != "" {
-			words += " or (" + edge.Awaited + ") and not " + sourceRuledRow(edge, "", read)
+			awaited := edge.Awaited
+			if read != nil {
+				for _, known := range table.Targets {
+					if known.Second && !known.Copy && l.gives(known) {
+						awaited = strings.ReplaceAll(awaited, "exists (select from public."+known.Table+" p where "+known.On+")", read.exists(known, ""))
+					}
+				}
+			}
+			unread += " or not " + sourceRuledRow(edge, "", read) + " and (" + awaited + ")"
 		}
 	}
+	protected := "not " + some("") + " or " + some("p.source_rule_required") + " or " + unread
 	settled := func(column, held string) string {
 		unfilled := some("p." + column + " is null")
 		if table.SourceRuleFor != "" {
@@ -101,7 +110,7 @@ func (l RowSecurityList) sourceRuleOfRow(name string, read *stampSourceCache) (r
 		}
 		return "case when " + unfilled + " then null::boolean else " + held + " end"
 	}
-	return settled("source_rule_required", protected), settled("words_unread", words)
+	return settled("source_rule_required", protected), settled("words_unread", unread)
 }
 
 func sourceRuleKeyCheck(table RowSecurityTable) string {

@@ -132,7 +132,7 @@ func RecordTaskPullAttribution(ctx context.Context, tx pgx.Tx, broker *events.Br
 }
 
 func recordTaskPullAttribution(ctx context.Context, tx pgx.Tx, broker *events.Broker, repo string, number int, issue string, heldOwners ...store.Owner) error {
-	left, found, err := headIssueBefore(ctx, tx, repo, number)
+	left, found, err := headIssueBefore(ctx, tx, repo, number, nil)
 	if err != nil {
 		return err
 	}
@@ -150,6 +150,5 @@ func recordTaskPullAttribution(ctx context.Context, tx pgx.Tx, broker *events.Br
 	if _, err := writeHeadAttributionAndLinkRead(ctx, tx, broker, head, left, broker != nil && left == nil, heldOwners...); err != nil {
 		return err
 	}
-	_, err = tx.Exec(ctx, followHeadIssue, repo, number, issue)
-	return err
+	return followHeadIssue(ctx, tx, head)
 }

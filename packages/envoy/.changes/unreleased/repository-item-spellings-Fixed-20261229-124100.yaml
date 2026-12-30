@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Pull-request delivery rows and events follow the same repository item for bare
+  names and names with one trailing .git. Repeated suffixes keep their distinct
+  item identity. Row stamps, deferred claims and CI prelocks use that identity
+  without changing the head locks held by an earlier running build.
+time: 2026-12-29T12:41:00Z

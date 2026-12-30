@@ -19,15 +19,9 @@ const CommitPullReadStaleAfter = 5 * time.Minute
 
 const CommitPullSettledFor = time.Hour
 
-// CommitPullHeldMost bounds the hold of an answer that names no pull request headed at its
-// commit: each hold ends between half of it and all of it after its claim, spread by the commit
-// and the claim (CommitPullHeldUntil), so 36 h or more and under 72 h. The next day's results
-// sweep finds such a commit still held and asks GitHub nothing about it; with 12 to 24 h, a sweep
-// 15 h or more after the last asked about most result commits again, 5,599 to 7,240 calls on one
-// installation (INFRA-3663). A head stored at the commit ends the hold at once
-// (upsertPullRequestHeadInTx's endCommitPullReads). A stored ETag cannot replace the hold: each
-// pull request in GitHub's answer embeds its repository's pushed_at, so the answer and its ETag
-// change at every push to the repository.
+// CommitPullHeldMost bounds an answer that names no pull request at its commit, spread between
+// half and all of the interval. A stored head ends the hold. GitHub embeds repository pushed_at
+// in every answer, so an ETag changes at every push and cannot replace this bound.
 const CommitPullHeldMost = 72 * time.Hour
 
 const commitPullHeldSpread = uint32(CommitPullHeldMost / 2 / time.Second)
@@ -192,7 +186,7 @@ func (c *CommitPullReads) Settle(repoFull, sha string, now time.Time) (time.Time
 }
 
 func RecordCommitPullAnswered(ctx context.Context, pool *store.Pool, repoFull, sha string, notBefore, now time.Time, renamed bool) error {
-	if err := execDiscoveryWrite(ctx, pool, `
+	if err := keepAnswer(ctx, pool, `
 		insert into commit_pull_reads (repo, sha, not_before, answered) values ($1, $2, $3, true)
 		on conflict (repo, sha) do update
 			set not_before = case
@@ -213,9 +207,22 @@ func RecordCommitPullAnswered(ctx context.Context, pool *store.Pool, repoFull, s
 }
 
 const (
+	// giveUpOnLock ends a statement of its transaction that has to wait for a lock. The least lock_timeout says so for every
+	// kind of lock, a row's included, and 0 would wait without end.
 	giveUpOnLock = `set local lock_timeout = '1ms'`
+	// waitForLocks ends giveUpOnLock before the commit, which takes one lock of the whole server for its notifications.
 	waitForLocks = `set local lock_timeout to default`
 )
+
+// keepAnswer stores what GitHub answered a read, unless another transaction holds a lock that the row needs, as the write of
+// a head holds its commit. A read waits for no writer: the next one asks GitHub again.
+func keepAnswer(ctx context.Context, pool *store.Pool, sql string, args ...any) error {
+	return writeDiscovery(ctx, pool, func(b *store.WriteBatch) {
+		b.Queue("", giveUpOnLock)
+		b.Queue("", sql, args...)
+		b.Queue("", waitForLocks)
+	})
+}
 
 func writeDiscovery(ctx context.Context, pool *store.Pool, queue func(b *store.WriteBatch)) error {
 	tx, err := duty.BeginFenced(store.WithoutBeforeCommit(ctx), pool, pgx.TxOptions{})
@@ -239,20 +246,8 @@ func execDiscoveryWrite(ctx context.Context, pool *store.Pool, sql string, args 
 	})
 }
 
-func endCommitPullReads(ctx context.Context, tx pgx.Tx, repoFull, sha string) error {
-	var held bool
-	if err := tx.QueryRow(ctx, `
-		select exists (select 1 from commit_pull_reads where sha = $2 and lower(repo) = lower($1))
-	`, repoFull, sha).Scan(&held); err != nil {
-		return fmt.Errorf("read the holds of %s at %s: %w", repoFull, sha, err)
-	}
-	if !held {
-		return nil
-	}
-	if _, err := tx.Exec(ctx, `delete from commit_pull_reads where sha = $2 and lower(repo) = lower($1)`, repoFull, sha); err != nil {
-		return fmt.Errorf("end the holds of %s at %s: %w", repoFull, sha, err)
-	}
-	return nil
+func queueEndOfCommitPullReads(batch *pgx.Batch, repoFull, sha string) {
+	store.QueueExec(batch, "end the read holds of the commit", `delete from commit_pull_reads where sha = $2 and lower(repo) = lower($1)`, repoFull, sha)
 }
 
 func AnsweredCommitPulls(ctx context.Context, q store.Queryer, shas []string, now time.Time) (map[[2]string]bool, error) {

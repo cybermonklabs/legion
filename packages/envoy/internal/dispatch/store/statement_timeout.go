@@ -95,23 +95,35 @@ func recordDefaultStatementTimeout(ctx context.Context, conn *pgconn.PgConn) err
 //
 // Queue it by itself, with no restore after it, only on a connection that holds no transaction: in a
 // transaction the lift can last until the transaction ends.
-const LiftDefaultStatementTimeout = `select pg_catalog.set_config('statement_timeout', ` +
-	`case when coalesce(pg_catalog.current_setting('` + defaultStatementTimeout + `', true), '') OPERATOR(pg_catalog.<>) '' ` +
+const LiftDefaultStatementTimeout = `select pg_catalog.set_config('statement_timeout', ` + liftedStatementTimeout + `, true)`
+
+const liftedStatementTimeout = `case when coalesce(pg_catalog.current_setting('` + defaultStatementTimeout + `', true), '') OPERATOR(pg_catalog.<>) '' ` +
 	`then case when pg_catalog.current_setting('statement_timeout') OPERATOR(pg_catalog.=) pg_catalog.current_setting('` + defaultStatementTimeout + `', true) ` +
 	`then '0' else pg_catalog.current_setting('statement_timeout') end ` +
 	`else (select case when setting OPERATOR(pg_catalog.=) reset_val then '0' else setting end ` +
-	`from pg_catalog.pg_settings where name OPERATOR(pg_catalog.=) 'statement_timeout') end, true)`
+	`from pg_catalog.pg_settings where name OPERATOR(pg_catalog.=) 'statement_timeout') end`
 
 const statementTimeoutBefore = "dispatch.statement_timeout_before"
 
+const keepAndSetStatementTimeout = `select pg_catalog.set_config('statement_timeout', case when ` +
+	`pg_catalog.set_config('` + statementTimeoutBefore + `', pg_catalog.current_setting('statement_timeout'), true) is not null then `
+
 const (
-	// SaveStatementTimeout keeps the statement_timeout in force in statementTimeoutBefore,
-	// transaction-local, for RestoreStatementTimeout (QueueStatementTimeout).
-	SaveStatementTimeout = `select pg_catalog.set_config('` + statementTimeoutBefore + `', pg_catalog.current_setting('statement_timeout'), true)`
-	// RestoreStatementTimeout sets the statement_timeout SaveStatementTimeout kept,
-	// transaction-local.
+	// KeepAndLiftDefaultStatementTimeout is LiftDefaultStatementTimeout that first keeps the
+	// statement_timeout in force in statementTimeoutBefore, transaction-local, for
+	// RestoreStatementTimeout. The condition of a case does the keeping, because Postgres
+	// evaluates a condition before its result and promises no order for two columns of a select.
+	KeepAndLiftDefaultStatementTimeout = keepAndSetStatementTimeout + liftedStatementTimeout + ` end, true)`
+	// RestoreStatementTimeout sets the statement_timeout that KeepAndLiftDefaultStatementTimeout
+	// or KeepAndSetStatementTimeout kept, transaction-local.
 	RestoreStatementTimeout = `select pg_catalog.set_config('statement_timeout', pg_catalog.current_setting('` + statementTimeoutBefore + `'), true)`
 )
+
+// KeepAndSetStatementTimeout is StatementTimeoutConfig that first keeps the statement_timeout in
+// force, as KeepAndLiftDefaultStatementTimeout does.
+func KeepAndSetStatementTimeout(d time.Duration) string {
+	return keepAndSetStatementTimeout + "'" + strconv.FormatInt(StatementTimeout(d).Milliseconds(), 10) + "' end, true)"
+}
 
 // QueueStatementTimeout queues on b the statements that hold the statement b queues next to a
 // statement_timeout of d, and answers restore, which the caller calls once that statement is
@@ -122,19 +134,19 @@ const (
 // statements keep the bound they had, or the implicit transaction of a pipeline sent on a pool's
 // connection, which ends at the pipeline's end. Every setting is transaction-local
 // (set_config(…, true)), so no pooled connection carries one out of its transaction, and the one
-// in force before is kept in a setting of the transaction's own (SaveStatementTimeout) and set
-// again from there (RestoreStatementTimeout), since b's statements are sent before any of them
-// answers. In a pipeline the three cost no round trip. They do not nest: nothing queued between
-// a save and its restore queues another save.
+// in force before is kept in a setting of the transaction's own by the statement that sets the
+// bound (KeepAndSetStatementTimeout) and set again from there (RestoreStatementTimeout), since b's
+// statements are sent before any of them answers. In a pipeline the two cost no round trip. They
+// do not nest: nothing queued between a bound and its restore queues another bound.
 func QueueStatementTimeout(b *pgx.Batch, d time.Duration) (restore func()) {
-	return queueAround(func(sql string) { b.Queue(sql) }, StatementTimeoutConfig(d))
+	return queueAround(func(sql string) { b.Queue(sql) }, KeepAndSetStatementTimeout(d))
 }
 
 // QueueLiftDefaultStatementTimeout is QueueStatementTimeout for a lock wait: for the statement b
 // queues next alone, it lifts the statement_timeout where that is the session's default and keeps
-// a bound the transaction set of its own (LiftDefaultStatementTimeout).
+// a bound the transaction set of its own (KeepAndLiftDefaultStatementTimeout).
 func QueueLiftDefaultStatementTimeout(b *pgx.Batch) (restore func()) {
-	return queueAround(func(sql string) { b.Queue(sql) }, LiftDefaultStatementTimeout)
+	return queueAround(func(sql string) { b.Queue(sql) }, KeepAndLiftDefaultStatementTimeout)
 }
 
 // LockWaiter is what ExecLockWait runs on: a transaction, a savepoint of one, or a connection.
@@ -144,9 +156,9 @@ type LockWaiter interface {
 
 // ExecLockWait runs sql with args on q, a statement whose only work is to take a lock, with the
 // session's default statement_timeout lifted for that statement alone
-// (QueueLiftDefaultStatementTimeout): it sends four statements in one round trip, the save of the
-// statement_timeout in force (SaveStatementTimeout), the lift (LiftDefaultStatementTimeout), sql,
-// and the restore of the saved bound (RestoreStatementTimeout). The lock's holder may rightly
+// (QueueLiftDefaultStatementTimeout): it sends three statements in one round trip, the one that
+// keeps the statement_timeout in force and lifts it (KeepAndLiftDefaultStatementTimeout), sql, and
+// the restore of the kept bound (RestoreStatementTimeout). The lock's holder may rightly
 // hold it past the role's default (RoleStatementTimeout) - a block-index pass over a large
 // document holds its owner's lock for tens of seconds - and a wait that default cut would fail a
 // write that succeeds once the holder lets go. The holder's
@@ -161,8 +173,8 @@ func ExecLockWait(ctx context.Context, q LockWaiter, sql string, args ...any) er
 }
 
 // ExecLockWaitTag is ExecLockWait answering the lock's command tag, for a caller that reads how
-// many rows the lock took (RowsAffected): the save, the lift, the lock and the restore in one round
-// trip, as ExecLockWait sends them.
+// many rows the lock took (RowsAffected): the lift, the lock and the restore in one round trip, as
+// ExecLockWait sends them.
 func ExecLockWaitTag(ctx context.Context, q LockWaiter, sql string, args ...any) (pgconn.CommandTag, error) {
 	batch := &pgx.Batch{}
 	restore := QueueLiftDefaultStatementTimeout(batch)
@@ -265,7 +277,7 @@ func closeSession(conn *pgxpool.Conn, err error) error {
 // statements after it the one in force before.
 func (b *WriteBatch) QueueStatementTimeout(d time.Duration) (restore func()) {
 	queue := func(sql string) { b.Queue("bound a statement's statement_timeout", sql) }
-	return queueAround(queue, StatementTimeoutConfig(d))
+	return queueAround(queue, KeepAndSetStatementTimeout(d))
 }
 
 // QueueLockWait queues on b, as Queue does, sql with args, a statement whose only work is to take
@@ -275,23 +287,13 @@ func (b *WriteBatch) QueueStatementTimeout(d time.Duration) (restore func()) {
 // answers the lock's Queued.
 func (b *WriteBatch) QueueLockWait(what, sql string, args ...any) Queued {
 	queue := func(sql string) { b.Queue("lift a lock wait's default statement_timeout", sql) }
-	restore := queueAround(queue, LiftDefaultStatementTimeout)
+	restore := queueAround(queue, KeepAndLiftDefaultStatementTimeout)
 	lock := b.Queue(what, sql, args...)
 	restore()
 	return lock
 }
 
-func queueAround(queue func(sql string), set string) (restore func()) {
-	queue(SaveStatementTimeout)
-	queue(set)
+func queueAround(queue func(sql string), keepAndSet string) (restore func()) {
+	queue(keepAndSet)
 	return func() { queue(RestoreStatementTimeout) }
-}
-
-func readBeforeBound(results pgx.BatchResults) error {
-	for range 2 {
-		if _, err := results.Exec(); err != nil {
-			return err
-		}
-	}
-	return nil
 }

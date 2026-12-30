@@ -281,6 +281,9 @@ func RecordProductionDeploys(ctx context.Context, pool *store.Pool, broker *even
 	if candidates, err = productionDeployCandidates(ctx, tx, settings); err != nil || len(candidates) == 0 {
 		return 0, err
 	}
+	if err := lockRowsAheadOfDeploys(ctx, tx, settings.DeployRepo, candidates); err != nil {
+		return 0, err
+	}
 	actor, err := json.Marshal(DeployedEventActor)
 	if err != nil {
 		return 0, err
