@@ -588,12 +588,13 @@ jobs:
           (env.CLAUDE_STATE == 'skipped' || (env.CLAUDE_STATE == 'reserved' && steps.claude_names.outcome == 'success'))
         run: echo 'ready=true' >> "$GITHUB_OUTPUT"
 
-  # The worker image and the Legion archives are written once per commit and per version, so
-  # they need no queue: two runs never write the same name with different bytes. The source
-  # guard is read again before the Legion version tag and release.
   publish_worker:
     needs: publish
     if: ${{ !cancelled() && needs.publish.outputs.worker == 'true' }}
+    concurrency:
+      group: release-publish-legion
+      cancel-in-progress: false
+      queue: max
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment:
