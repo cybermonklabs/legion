@@ -188,8 +188,8 @@ type Daemon interface {
 // it reads compactions.
 //
 // Background gives the ID and the Name of each background job that runs, always in the same order. When the
-// program dies, the runner tells the agent that these jobs ended with it. A job that started in the turn that
-// runs can be missing until that turn ends. A program that tells the agent itself gives none.
+// program dies, the runner tells the agent which jobs these were. A job that started in the turn that runs can
+// be missing until that turn ends. A program that tells the agent itself gives none.
 //
 // Shows says whether the conversation, as the program keeps it on the disk, shows this prompt of the
 // runner. Place says where the model can see a message there, whoever put it there, and gives the zero
