@@ -104,7 +104,7 @@ func TestAnUploadsLookupsReadOnlyTheirOwnersArtifacts(t *testing.T) {
 			if _, err := core.LookupArtifactByNameOrSlug(ctx, upload, owner.target, "note-3.md"); err != nil {
 				t.Fatalf("look up an artifact of the owner by its name: %v", err)
 			}
-			if slug, err := core.ServerNextArtifactSlugForTest(&core.Server{}, ctx, upload, owner.target, "new.md"); err != nil || slug != "new-md" {
+			if slug, err := core.ServerNextArtifactSlugForTest(&core.Server{}, ctx, upload, owner.target, "new.md", nil); err != nil || slug != "new-md" {
 				t.Fatalf("the slug of a new artifact = %q, %v; want new-md", slug, err)
 			}
 			if len(upload.Sent) != 2 {
@@ -273,7 +273,7 @@ func TestAnUploadsLookupsAnswerAsTheOwnerExpressionDoes(t *testing.T) {
 		apitest.SeedExec(t, database, "that issue's artifact", `
 			insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
 			values ('TEST', 'TEST', 'glossary-md', 'glossary.md', 'file', '{"kind":"user","id":"alice"}')`)
-		next, err := core.ServerNextArtifactSlugForTest(&core.Server{}, t.Context(), database.Pool, core.ArtifactTarget{Project: "TEST"}, "glossary.md")
+		next, err := core.ServerNextArtifactSlugForTest(&core.Server{}, t.Context(), database.Pool, core.ArtifactTarget{Project: "TEST"}, "glossary.md", nil)
 		if err != nil || next != "glossary-md-2" {
 			t.Errorf("the slug of a new artifact beside TEST/glossary-md = %q, %v; want glossary-md-2", next, err)
 		}
@@ -309,7 +309,7 @@ func requireUploadAnswer(t *testing.T, database *store.Store, owner uploadOwner,
 		t.Errorf("%q by the upload's lookup = %+v\nby the owner expression = %+v", reference, found, expressed)
 	}
 
-	next, err := core.ServerNextArtifactSlugForTest(&core.Server{}, ctx, database.Pool, owner.target, reference)
+	next, err := core.ServerNextArtifactSlugForTest(&core.Server{}, ctx, database.Pool, owner.target, reference, nil)
 	if err != nil || next != want.next {
 		t.Errorf("the slug of a new artifact %q = %q, %v; want %q", reference, next, err, want.next)
 	}

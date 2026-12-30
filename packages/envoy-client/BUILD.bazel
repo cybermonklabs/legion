@@ -582,7 +582,10 @@ envoy_bun_test(
         size = "small",
         srcs = [test],
         # The ask reference hooks boot and stop Dispatch. Each case sets its own five-second limit.
-        bun_args = (["--timeout", "60000"] if lane.startswith("ask_ref") else []) + [test],
+        bun_args = ([
+            "--timeout",
+            "60000",
+        ] if lane.startswith("ask_ref") else []) + [test],
         candidates = _TEST_SUPPORT,
         data = _STALL_DATA,
         env = _STALL_ENV,
