@@ -240,6 +240,13 @@ func DecodeGitHubCICopyReference(subject string, envelope Envelope) (GitHubCIRec
 
 const GithubReadinessKind = "readiness"
 
+// GithubOrganizationToken is the repository token of the readiness subject of a repository_ruleset
+// event of an organization's own ruleset, which names the organization and no repository:
+// notifications.github.<org>.~org.readiness (GithubReadinessEnvelope). No repository's token is it:
+// GitHub's repository names hold only letters, digits, '.', '-' and '_', and the token of a name
+// holds no '.' (SanitizeSubjectSegment).
+const GithubOrganizationToken = "~org"
+
 // GithubBodyKind is the kind of the subject notifications.github.<owner>.<repo>.body, on which the
 // listener publishes one copy of each delivery's envelope that carries GitHub's body
 // (GithubEnvelopes), for the readers of the whole body. Like every named-only kind, no wildcard

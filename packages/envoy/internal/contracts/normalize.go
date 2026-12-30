@@ -99,12 +99,21 @@ func GithubRepositoryCacheEnvelope(input GithubEnvelopeInput) (Envelope, bool) {
 }
 
 // GithubReadinessEnvelope normalizes an invalidation from the configured readiness App's
-// webhook. The ordinary GitHub event normalizer never emits this readiness envelope.
+// webhook. The ordinary GitHub event normalizer never emits this readiness envelope. A
+// repository_ruleset event of an organization's own ruleset names the organization and no
+// repository: its envelope goes on the organization's readiness subject (GithubOrganizationToken),
+// and its payload names the organization (org) and no repository.
 func GithubReadinessEnvelope(input GithubEnvelopeInput) (Envelope, bool) {
 	if input.Event != "status" && input.Event != "repository_ruleset" && input.Event != "check_run" {
 		return Envelope{}, false
 	}
 	owner, repo := githubRepo(input.Body)
+	if input.Event == "repository_ruleset" && input.Body["repository"] == nil {
+		owner, repo = nestedString(input.Body, "organization", "login"), GithubOrganizationToken
+		if owner == "" {
+			return Envelope{}, false
+		}
+	}
 	item := GithubEnvelope(input)
 	if input.Event == "check_run" {
 		run, _ := input.Body["check_run"].(map[string]any)
@@ -1368,6 +1377,9 @@ func githubPayload(event string, body map[string]any) string {
 		data = map[string]string{"kind": "policy", "repo": repo, "action": action,
 			"ruleset_id":         nestedNumberString(body, "repository_ruleset", "id"),
 			"ruleset_updated_at": nestedString(body, "repository_ruleset", "updated_at")}
+		if body["repository"] == nil {
+			data["org"] = nestedString(body, "organization", "login")
+		}
 	case "status":
 		sha, name, state := stringValue(body["sha"]), stringValue(body["context"]), stringValue(body["state"])
 		if sha == "" || name == "" || state == "" {
