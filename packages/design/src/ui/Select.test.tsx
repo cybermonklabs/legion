@@ -44,8 +44,12 @@ async function openStepsOnTodo() {
 
 const focusedWords = () => document.activeElement?.textContent;
 
-async function settled() {
-  await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+async function nextFrames() {
+  await act(async () => {
+    const frames = Promise.withResolvers<void>();
+    requestAnimationFrame(() => requestAnimationFrame(() => frames.resolve()));
+    await frames.promise;
+  });
 }
 
 test.each(INPUT_METHOD_MARKS)(
@@ -86,7 +90,7 @@ test.each(
     const todo = row("Todo");
     const leftToBrowser = fireEvent.keyDown(todo, { ...marked, key });
     fireEvent.keyUp(todo, { ...marked, key });
-    await settled();
+    await nextFrames();
     expect(picked.mock.calls).toEqual([]);
     expect(trigger.getAttribute("aria-expanded")).toBe("true");
     expect(focusedWords()).toBe("Todo");
@@ -103,7 +107,7 @@ test.each(INPUT_METHOD_MARKS)(
   async (_mark, marked) => {
     const { list } = await openStepsOnTodo();
     const leftToBrowser = fireEvent.keyDown(list, { ...marked, key: "b" });
-    await settled();
+    await nextFrames();
     expect(focusedWords()).toBe("Todo");
     expect(leftToBrowser).toBe(true);
 

@@ -1443,6 +1443,98 @@ async function openScrollingPage(page: Page, key: string, width: number): Promis
   await nextFrames(page);
 }
 
+for (const width of [IPHONE_13.width, 1366]) {
+  // SLOW(>=2s): the header's seed and a load of the issue on a touch screen
+  test(`on a touch screen ${width} px wide Status takes a press over 44 px and covers no control above or below it`, async ({
+    browser,
+  }) => {
+    const seeded = await seedHeader();
+    const context = await asUser(browser, "alice", {
+      hasTouch: true,
+      viewport: viewportAt(width),
+    });
+    try {
+      await withIssuePage(context, "alice");
+      const page = await context.newPage();
+      await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+      await expectHeaderDrawn(page);
+      expect(
+        await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches),
+        "UNKNOWN: the window has no touch screen, so no press area stands"
+      ).toBe(true);
+      const status = issueHeader(page).getByRole("combobox", { name: "Status" });
+      const readPressArea = () =>
+        status.evaluate((pill, height) => {
+          const { left, right, top, bottom } = pill.getBoundingClientRect();
+          const middle = (top + bottom) / 2;
+          const covered: string[] = [];
+          let near = 0;
+          for (const other of document.querySelectorAll("a, button")) {
+            const box = other.getBoundingClientRect();
+            if (other === pill || !other.checkVisibility() || box.width === 0) continue;
+            if (Math.min(right, box.right) - Math.max(left, box.left) < 1) continue;
+            near += 1;
+            const over =
+              Math.min(middle + height / 2, box.bottom) - Math.max(middle - height / 2, box.top);
+            if (over > 0.5) {
+              covered.push(`${other.getAttribute("aria-label") ?? other.textContent}: ${over} px`);
+            }
+          }
+          const missed: number[] = [];
+          for (let away = 1 - height / 2; away < height / 2; away += 1) {
+            const hit = document.elementFromPoint((left + right) / 2, middle + away);
+            if (!pill.contains(hit)) missed.push(away);
+          }
+          return { covered, missed, near };
+        }, 44);
+      const clear = { covered: [], missed: [], near: expect.any(Number) };
+      const apart = await readPressArea();
+      expect.soft(apart, "the press area with the line at its full width").toEqual(clear);
+      expect(apart.near, "UNKNOWN: no control stands over or under Status").toBeGreaterThan(1);
+
+      const tap = async (edge: "the title's last" | "the area's first" | "the area's last") => {
+        const pill = await status.boundingBox();
+        const title = await editTitleButton(page).boundingBox();
+        if (pill === null || title === null) throw new Error("the header lost a control");
+        const middle = pill.y + pill.height / 2;
+        const y = {
+          "the area's first": middle - 21,
+          "the area's last": middle + 21,
+          "the title's last": title.y + title.height - 1,
+        }[edge];
+        await page.touchscreen.tap(pill.x + pill.width / 2, y);
+      };
+      await tap("the title's last");
+      const editor = issueHeader(page).getByRole("textbox", { name: "Issue title" });
+      await expect.soft(editor, "a tap on the title's lower edge edits no title").toBeFocused();
+      await page.keyboard.press("Escape");
+      await expect(editor).toHaveCount(0);
+      for (const edge of ["the area's first", "the area's last"] as const) {
+        await tap(edge);
+        await expect
+          .soft(status, `a tap on ${edge} pixel opens no list`)
+          .toHaveAttribute("aria-expanded", "true");
+        await page.keyboard.press("Escape");
+        await expect(status).toHaveAttribute("aria-expanded", "false");
+      }
+
+      await status.evaluate((pill) => {
+        const line = pill.closest<HTMLElement>('[data-testid="issue-state-actions"]');
+        if (line === null) throw new Error("Status stands in no properties line");
+        const right = Number.parseFloat(getComputedStyle(line).paddingRight);
+        const width = pill.getBoundingClientRect().right - line.getBoundingClientRect().left;
+        line.style.maxWidth = `${Math.ceil(width + right)}px`;
+      });
+      await nextFrames(page);
+      expect
+        .soft(await readPressArea(), "the press area with the next control on a line under it")
+        .toEqual(clear);
+    } finally {
+      await context.close();
+    }
+  });
+}
+
 // SLOW(>=2s): 3,328 ms on chromium and 1,642 ms on iphone (one worker, Job e2e-rows-rdf2g at
 // If this test fails because it is brittle, delete it.
 test("the band stays when the page scrolls, and on a phone the header goes @phone", async ({

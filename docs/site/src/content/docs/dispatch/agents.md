@@ -396,9 +396,9 @@ If a different row holds focus, it keeps focus.
   `/effort <level>` to the session as your own message, always as **Send** whatever **Send as**
   says, and it appears in the conversation under your name, which is the record of who switched
   and to what. The row changes only when the session reports the new value. With the keyboard,
-  an arrow key opens a picker's list and then moves through it without switching anything, a
-  letter goes to the next row that starts with it, and **Enter** switches to the row reached;
-  **Escape** closes the list and keeps the current value.
+  **Up**, **Down** or **Enter** opens a picker's list. In the list **Up** and **Down** move without
+  switching anything, a letter goes to the next row that starts with it, and **Enter** switches to
+  the row reached; **Escape** closes the list and keeps the current value.
 - Under that row, a line says what happened to your switch: `The session answered: …` with the
   session's reply as written, such as `Model set to anthropic/claude-opus-5.` or the reason it
   refused (`Failed to set model: No API key for …`). When no answer comes within 30 seconds, or the

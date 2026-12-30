@@ -343,9 +343,14 @@ test("a held picker keeps focus and its keys, and no pick on it picks", async ()
   expect(picker("Model")).toBeEnabled();
   expect(picker("Thinking level")).toBeEnabled();
 
-  await pickIn(user, () => picker("Model"), "openai/model-c");
-  await user.keyboard("{Escape}");
-  await waitFor(() => expect(isOpen(picker("Model"))).toBe(false));
+  for (const [name, row] of [
+    ["Model", "openai/model-c"],
+    ["Thinking level", "low"],
+  ] as const) {
+    await pickIn(user, () => picker(name), row);
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(isOpen(picker(name))).toBe(false));
+  }
 
   const thinking = picker("Thinking level");
   await openWithKey(user, thinking, "auto");
