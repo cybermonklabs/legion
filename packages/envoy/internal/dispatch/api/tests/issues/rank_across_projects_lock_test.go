@@ -29,7 +29,7 @@ func testCrossRankRestarts(t *testing.T) {
 		ctx, cancel := crossRankContext(t)
 		defer cancel()
 		moveX := r.Send(ctx, "equal X", http.MethodPatch, "/api/v1/issues/"+x, apitest.CrossRankPlace(a, y))
-		moveY := r.Send(ctx, "equal Y", http.MethodPatch, "/api/v1/issues/"+y, apitest.CrossRankPlace(a, x))
+		moveY := testserver.CrossRankElsewhere(r).Send(ctx, "equal Y", http.MethodPatch, "/api/v1/issues/"+y, apitest.CrossRankPlace(a, x))
 		r.AwaitBehind(holder, "equal X", moveX)
 		r.AwaitBehind(holder, "equal Y", moveY)
 		if err := holder.Commit(context.Background()); err != nil {
@@ -88,11 +88,11 @@ func testCrossRankWaitsForCreate(t *testing.T) {
 	defer cancel()
 	create := r.Send(ctx, "Q create", http.MethodPost, "/api/v1/issues", map[string]any{"project": "QQ", "title": "New in Q", "force": true})
 	testwait.Receive(t, "the create to read Q's last rank", trace.Arrived)
-	move := r.Send(ctx, "equal move", http.MethodPatch, "/api/v1/issues/"+moved, apitest.CrossRankPlace(a, q1))
-	r.RankKeyWaiter("QQ", "equal move", move)
+	move := testserver.CrossRankElsewhere(r).Send(ctx, "equal move", http.MethodPatch, "/api/v1/issues/"+moved, apitest.CrossRankPlace(a, q1))
+	r.AwaitBlockedBy("equal move", "Q create", move)
 	select {
 	case response := <-move:
-		t.Fatalf("the move finished without waiting for Q's rank key: %d %s", response.Code, response.Body)
+		t.Fatalf("the move finished without waiting for the create in Q: %d %s", response.Code, response.Body)
 	default:
 	}
 	trace.Release()
@@ -142,7 +142,7 @@ func testCrossRankCollidingKeys(t *testing.T) {
 	defer cancel()
 	holder := r.HoldOwners(a, c)
 	first := r.Send(ctx, "keys P R", http.MethodPatch, "/api/v1/issues/"+movedP, apitest.CrossRankPlace(a, r1))
-	second := r.Send(ctx, "keys R T", http.MethodPatch, "/api/v1/issues/"+movedT, apitest.CrossRankPlace(c, r2))
+	second := testserver.CrossRankElsewhere(r).Send(ctx, "keys R T", http.MethodPatch, "/api/v1/issues/"+movedT, apitest.CrossRankPlace(c, r2))
 	r.AwaitBehind(holder, "keys P R", first)
 	r.AwaitBehind(holder, "keys R T", second)
 	if err := holder.Commit(context.Background()); err != nil {
@@ -165,7 +165,7 @@ func testCrossRankContention(t *testing.T) {
 		defer cancel()
 		answer := r.Send(ctx, "four collisions", http.MethodPatch, "/api/v1/issues/"+moved, apitest.CrossRankPlace(a, b))
 		for collision := 1; collision <= 4; collision++ {
-			r.RankKeyWaiter("BB", "four collisions", answer)
+			r.AwaitRankTries("BB", "four collisions", answer)
 			owners, err := r.Db.Pool.Begin(ctx)
 			if err != nil {
 				t.Fatal(err)
@@ -219,9 +219,10 @@ func testCrossRankContention(t *testing.T) {
 		r.HoldRankKey("BB")
 		ctx, cancel := context.WithCancel(testwait.Context(t))
 		answer := r.Send(ctx, "cancelled wait", http.MethodPatch, "/api/v1/issues/"+moved, apitest.CrossRankPlace(a, b))
-		waiter := r.RankKeyWaiter("BB", "cancelled wait", answer)
+		r.AwaitRankTries("BB", "cancelled wait", answer)
 		cancel()
 		testwait.Receive(t, "the cancelled move to return", answer)
+		waiter := r.Trace.TxBackend("cancelled wait")
 		testwait.Eventually(t, "the cancelled wait's backend to hold and wait for no lock", func() bool {
 			var locks int
 			err := r.Db.Pool.QueryRow(context.Background(), `select count(*) from pg_locks where pid = $1 and locktype = 'advisory'`, waiter).Scan(&locks)
@@ -235,7 +236,7 @@ func testCrossRankContention(t *testing.T) {
 
 func testCrossRankEqualVersusOrdinary(t *testing.T) {
 	trace := apitest.NewCrossRankTrace(func(s apitest.CrossRankStatement) bool {
-		return s.Request == "same-project move" && strings.Contains(s.SQL, "pg_advisory_xact_lock(hashtext('issue-rank:'")
+		return s.Request == "same-project move" && strings.Contains(s.SQL, "advisory_xact_lock(hashtext('issue-rank:'")
 	})
 	defer trace.Release()
 	r := testserver.NewCrossRankRig(t, trace)
@@ -246,8 +247,8 @@ func testCrossRankEqualVersusOrdinary(t *testing.T) {
 	defer cancel()
 	ordinary := r.Send(ctx, "same-project move", http.MethodPatch, "/api/v1/issues/"+q3, apitest.CrossRankPlace(q1, q2))
 	testwait.Receive(t, "the same-project move to take Q's rank lock", trace.Arrived)
-	equal := r.Send(ctx, "equal move", http.MethodPatch, "/api/v1/issues/"+moved, apitest.CrossRankPlace(a, q1))
-	r.RankKeyWaiter("QQ", "equal move", equal)
+	equal := testserver.CrossRankElsewhere(r).Send(ctx, "equal move", http.MethodPatch, "/api/v1/issues/"+moved, apitest.CrossRankPlace(a, q1))
+	r.AwaitBlockedBy("equal move", "same-project move", equal)
 	trace.Release()
 	requireCrossRank(t, "same-project move", ordinary, http.StatusOK)
 	requireCrossRank(t, "equal move", equal, http.StatusOK)
@@ -269,7 +270,7 @@ func testCrossRankLoneNeighbourVersusEqualRun(t *testing.T) {
 	equal := r.Send(ctx, "equal move", http.MethodPatch, "/api/v1/issues/"+equalMoved, apitest.CrossRankPlace(a, b))
 	testwait.Receive(t, "the equal move to write its run", trace.Arrived)
 	holder := trace.TxBackend("equal move")
-	lone := r.Send(ctx, "lone move", http.MethodPatch, "/api/v1/issues/"+loneMoved, apitest.CrossRankPlace("", d))
+	lone := testserver.CrossRankElsewhere(r).Send(ctx, "lone move", http.MethodPatch, "/api/v1/issues/"+loneMoved, apitest.CrossRankPlace("", d))
 	testwait.Until(t, "the move before "+d+" to wait for the equal move", func() (uint32, bool) {
 		select {
 		case early := <-lone:
@@ -292,7 +293,7 @@ func testCrossRankLoneNeighbourVersusEqualRun(t *testing.T) {
 
 func testCrossRankEqualVersusDependencyWrite(t *testing.T, field string) {
 	trace := apitest.NewCrossRankTrace(func(s apitest.CrossRankStatement) bool {
-		return s.Request == "create under a parent" && strings.Contains(s.SQL, "hashtext('dispatch-issue-dependencies'), hashtext($1)")
+		return s.Request == "create under a parent" && strings.Contains(s.SQL, "hashtext('dispatch-issue-dependencies'), hashtext(")
 	})
 	defer trace.Release()
 	r := testserver.NewCrossRankRig(t, trace)
@@ -308,7 +309,7 @@ func testCrossRankEqualVersusDependencyWrite(t *testing.T, field string) {
 	} else {
 		body["priority"] = 2
 	}
-	move := r.Send(ctx, "combined move", http.MethodPatch, "/api/v1/issues/"+moved, body)
+	move := testserver.CrossRankElsewhere(r).Send(ctx, "combined move", http.MethodPatch, "/api/v1/issues/"+moved, body)
 	testwait.Eventually(t, "the combined move to wait for PP's dependency lock", func() bool {
 		select {
 		case early := <-move:
