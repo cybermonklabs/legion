@@ -11,6 +11,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/session"
@@ -253,6 +254,47 @@ func TestAStoppedSessionWhoseProjectsNobodyRecordedIsWokenByPublicMessagesAlone(
 	}
 	rig.requireWoken(t, privEvent)
 	rig.handEvent(t, infraEvent, unscoped, unheard)
+}
+
+func TestAStoppedAgentIsWokenByTheNoticesThatALiveOneGets(t *testing.T) {
+	t.Parallel()
+	const (
+		shared, tokenless, identified = "ses_stopped_shared", "ses_stopped_tokenless", "ses_stopped_identified"
+		named, narrow                 = "ses_stopped_named", "ses_stopped_narrow"
+		unheard, earlier              = "ses_stopped_unheard", "ses_stopped_earlier"
+	)
+	rig := newPrivateRig(t)
+	requireStatus(t, rig.callShared(t, http.MethodPost, "/v1/interests/subscribe", consumerRegistration(shared, "epoch-1", issueWild)), http.StatusOK, "the registration with the shared key")
+	requireStatus(t, rig.services(t)["open loopback"](http.MethodPost, "/v1/interests/subscribe", consumerRegistration(tokenless, "epoch-1", issueWild)), http.StatusOK, "the registration with no token")
+	requireStatus(t, rig.subscribe(t, rig.personToken(named, "INFRA", "PUB"), named, issueWild), http.StatusOK, "the registration of a token that names PUB")
+	requireStatus(t, rig.subscribe(t, rig.personToken(narrow, "INFRA"), narrow, issueWild), http.StatusOK, "the registration of a token that does not name PUB")
+	rig.makePrivate(t, "PRIV")
+	subject, public := undeliveredFrame(t, "INFRA", "PUB")
+	_, private := undeliveredFrame(t, "INFRA", "PRIV")
+	registered := map[string]frameAction{shared: framePass, tokenless: framePass, named: framePass, narrow: frameDrop}
+	relays := &sessionRelays{sessions: rig.deps.sessions, private: rig.private}
+	for id, want := range registered {
+		if live := relays.privateWithholds(id, bus.SessionMessage{Subject: subject, Data: public}); live.action != want {
+			t.Fatalf("the running %s: action %d (%q) for a notice of an event of a public project, want %d", id, live.action, live.reason, want)
+		}
+		stopSession(t, rig.mux, id, "")
+		testwait.Eventually(t, id+" to be gone with its projects on its record", func() bool {
+			_, state := rig.harness.sessions.Lookup(id)
+			record, recorded := rig.deps.known.Get(id)
+			return state == session.Gone && recorded && record.ScopeRecorded()
+		})
+	}
+	awaitConsumerDeletes(t, rig.deps.consumers, "the wakes")
+	registerScoped(t, rig.deps.known, ciphertoken.IdentityPrincipal("operator@example.com"), []string{}, identified)
+	if err := rig.deps.sessions.Put(earlier, session.SessionEntry{MachineID: "test-machine", Projects: []string{"INFRA", "PRIV"}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{identified, unheard, earlier} {
+		putWakeFollower(t, rig.harness, id, issueWild, true)
+	}
+	wakes := startFollowedWakeRig(t, rig.harness, rig.deps.known, rig.private)
+	wakes.hand(t, subject, public, shared, tokenless, identified, named, unheard, earlier)
+	wakes.hand(t, subject, private)
 }
 
 func TestAListenerWithoutAPrivateListLeavesTheWakesItCannotJudgeToTheOthers(t *testing.T) {

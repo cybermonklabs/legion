@@ -282,6 +282,7 @@ func TestAnAgentKeepsItsEntryAndRoleWhileNeitherTheListNorItsRecordCanBeRead(t *
 			}
 			entry.UpdatedAt = time.Now().Add(-2 * session.LiveWindow).UnixMilli()
 			putRecord(t, holder.harness.client, privIntruder, entry)
+			lapsed := epochLeaderClaim(t, holder.deps.registry, holder.own)
 			reads, fake := row.lose(t, holder)
 			blind()
 
@@ -307,6 +308,9 @@ func TestAnAgentKeepsItsEntryAndRoleWhileNeitherTheListNorItsRecordCanBeRead(t *
 			renewed.UpdatedAt = entry.UpdatedAt
 			if !reflect.DeepEqual(renewed, entry) {
 				t.Errorf("the heartbeat changed the agent's entry from %+v to %+v, want the renewal alone", entry, renewed)
+			}
+			if claim := epochLeaderClaim(t, holder.deps.registry, holder.own); claim.RenewedAt <= lapsed.RenewedAt {
+				t.Errorf("%s was last renewed at %d, want it renewed after %d", holder.own, claim.RenewedAt, lapsed.RenewedAt)
 			}
 			answer := other.call(t, http.MethodPost, other.namedToken(another, "INFRA"), "/v1/roles/set", string(mustJSON(t, map[string]any{"session_id": another, "role": holder.own, "client_instance_id": "another-process", "soft": true})))
 			requireStatus(t, answer, http.StatusConflict, "another agent's claim of "+holder.own)

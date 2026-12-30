@@ -68,7 +68,7 @@ func privateFrameVerdict(held mailAccess, current func() (private []string, read
 		}
 		return reader.settled(cutFrame(text, frameprojects.Reader{
 			Session: scope.reader, Sees: reader.sees, SeesResult: reader.seesResult,
-			SeesUnplaced: reader.seesUnplaced, SeesUnknownQuote: reader.seesUnknownQuote,
+			SeesUnplaced: reader.seesUnplaced, SeesUnknownQuote: reader.seesUnknownQuote, SeesCutReferences: reader.seesEveryProject,
 		}))
 	})
 }
@@ -161,11 +161,16 @@ func (r *privateReader) seesUnplaced() bool {
 }
 
 func (r *privateReader) seesUnknownQuote() bool {
-	if !r.readable || !r.held.known {
+	r.pending = r.pending || !r.held.known
+	return r.seesEveryProject()
+}
+
+func (r *privateReader) seesEveryProject() bool {
+	if !r.readable {
 		r.pending = true
 		return false
 	}
-	return !slices.ContainsFunc(r.private, func(project string) bool { return !slices.Contains(r.held.receives, project) })
+	return r.held.known && !slices.ContainsFunc(r.private, func(project string) bool { return !slices.Contains(r.held.receives, project) })
 }
 
 func (r *privateReader) undeliveredVerdict(projects []string) frameVerdict {

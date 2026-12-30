@@ -766,7 +766,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Who may see a session goes by the projects its token names: the lists, the lookups, a role's holder and the sender details on its messages.
   So an agent stays hidden with its project when its person loses that project.
   What a session receives goes by those projects without the refused ones.
-  The projects, the refused ones and the time of the check are written as one value (`session.TokenProjects`), and the two questions have a type each in `cmd/listener` (`sessionScope`, `mailAccess`), so neither can be answered with the other's list.
+  The projects, the refused ones and the time of the check are written as one value (`session.TokenProjects`), and the two questions have a type each in `cmd/listener` (`sessionScope`, `mailAccess`).
+  `mailAccess` holds two lists: `receives` says of which private projects the session gets messages, and `named`, every project its token names, only whether a result or a notice of a public project is shown to it.
   A caller is judged by the projects Dispatch still allows its token, except about its own session: a token that names the session sees it where one of the projects it was issued for is one of the session's.
 
 - Mail uses the oldest original Dispatch project check that Cipher supplied with that registration or landed role claim, and that check counts for nine minutes.
@@ -775,6 +776,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A cache hit, heartbeat, preliminary role refresh or renewal starts no new project-check age, and a refusal keeps its own time.
   Wildcard interests remain accepted, and each frame is judged at delivery, so public mail continues while private mail waits.
   A stopped session's followed-topic wake uses its last recorded projects without the refused ones, whatever the age of their check, so a member can be woken to register again.
+  A stopped session that registered without a token, or of which nothing is recorded, is woken as a running one without a token is given its mail: by public projects alone.
 
 - The listener filters automatic sender metadata before storage by the destination's allowed private projects.
   A copy stored for a successor or daemon can remove more of the existing stamp for that destination, and never restores details the original stamp did not have.
@@ -803,10 +805,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The agent that acted for a person is such a session too, because an `act` has no place for its project: its `session` becomes `dispatch`, without proof, title or directory, wherever an actor stands (`contracts.RedactDispatchActors`), and only that agent reads its own id.
   `dispatch` there says that the frame does not tell the agent; Dispatch's API tells it to a reader who may see it.
   Such a frame also leaves out a `references_changed` entry that names a hidden project in any of its fields or no project at all, and the text of a reply whose source the listener does not know.
+  A reply with a quote of an unknown source waits while the session's project check is missing or too old.
+  A frame that the listener cannot cut without the list of private projects waits while it cannot read that list.
   A `result.recorded` and a `result.retracted` are of the check's project and of the project of the issue that recorded the result, and a session gets one only if it may see both.
   While a project is private, a `role.undelivered` reaches only a session whose token names each project of its `event_projects` but the event's own, and an edge listener asks for that one too.
   A session without a token gets it where every project of its `event_projects` is public, and the results of a `check.state_changed` by the same rule.
   Where a session's project check is too old, either event waits only if it names a private project.
+  While the list of private projects cannot be read, either event waits, unless a check that still counts already settles it.
   Of a `check.state_changed` that does not say where its results were recorded (`result_sources`) it then keeps no result, and a `role.undelivered` without `event_projects` is withheld; an edge listener passes both whole.
   A panic of the code that cuts an event costs that event and not the listener: the session does not get it, and the listener logs its id and type at ERROR.
   The event routes of Dispatch hide less (`contracts.DispatchEventRelationships`): the issues of other projects that the event of an issue, a check result or a comment names.

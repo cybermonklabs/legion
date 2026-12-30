@@ -15,6 +15,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/legionagents"
@@ -606,6 +607,7 @@ type sessionScope struct {
 	projects []string
 	refused  []string
 	known    bool
+	noToken  bool
 }
 
 type mailAccess struct {
@@ -622,15 +624,21 @@ func (s sessionScope) mail() mailAccess {
 }
 
 func entryScope(entry session.SessionEntry) sessionScope {
-	return sessionScope{projects: entry.Projects, refused: entry.RefusedProjects, known: len(entry.Projects) > 0 || entry.CredentialRecorded()}
+	return sessionScope{
+		projects: entry.Projects, refused: entry.RefusedProjects,
+		known: len(entry.Projects) > 0 || entry.CredentialRecorded(), noToken: !entry.BrokerToken,
+	}
 }
 
 func recordScope(record session.KnownSession) sessionScope {
-	return sessionScope{projects: record.ScopeProjects(), refused: record.ScopeRefusedProjects(), known: record.ScopeRecorded()}
+	return sessionScope{
+		projects: record.ScopeProjects(), refused: record.ScopeRefusedProjects(),
+		known: record.ScopeRecorded(), noToken: record.ScopeRecorded() && ciphertoken.TokenlessPrincipal(record.Principal),
+	}
 }
 
 func (s sessionScope) same(other sessionScope) bool {
-	return s.known == other.known && (!s.known || slices.Equal(s.projects, other.projects) && slices.Equal(s.refused, other.refused))
+	return s.known == other.known && s.noToken == other.noToken && (!s.known || slices.Equal(s.projects, other.projects) && slices.Equal(s.refused, other.refused))
 }
 
 var errSessionUnjudged = fmt.Errorf("read a session's known-session record, which says whose session it is: %w", session.ErrKnownSessionsUnavailable)

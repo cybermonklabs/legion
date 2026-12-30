@@ -223,6 +223,9 @@ func TestThePrivateFrameVerdict(t *testing.T) {
 	reply := comment("INFRA-1", "a reply")
 	reply.ReplyBlock = &model.ReplyBlock{Node: "comment/11111111-1111-4111-8111-111111111111#quoted", BlockID: "quoted", Text: "a quote", Quote: new("a quote")}
 	quoting := routed(t, issueEvent("INFRA", "comment.created", reply), commentSubject, "")
+	updatedSubject := contracts.DispatchIssueSubject("INFRA", "INFRA-1", "issue.updated")
+	cutReferences := routed(t, issueEvent("INFRA", "issue.updated", json.RawMessage(
+		`{"title":"one","references_changed":[{"kind":"issue","id":"INFRA-2"},{"kind":"issue","id":"PUB-1"}],"references_changed_truncated":true,"references_changed_truncated_kinds":["issue"]}`)), updatedSubject, "")
 	for _, row := range []struct {
 		name    string
 		copied  *privateProjects
@@ -266,12 +269,17 @@ func TestThePrivateFrameVerdict(t *testing.T) {
 		{"a broker entry with an expired project confirmation, a notice of an event of a public project that its token does not name", known, "ses_stale", undeliveredSubject, undelivered("INFRA", "PUB"), frameDrop},
 		{"a broker entry with an expired project confirmation, a notice that names no projects", known, "ses_stale", undeliveredSubject, undelivered(), frameDrop},
 		{"a broker entry with an expired project confirmation, a notice of an event of PRIV", known, "ses_stale", undeliveredSubject, undelivered("INFRA", "PRIV"), frameGiveBack},
+		{"a broker entry with an expired project confirmation, a notice of an event of PRIV, which its token does not name", known, "ses_stale_pub", undeliveredSubject, undelivered("INFRA", "PRIV"), frameGiveBack},
 		{"a broker entry with an expired project confirmation, a notice of an event of a public project, no list", blind, "ses_stale_pub", undeliveredSubject, undelivered("INFRA", "PUB"), frameGiveBack},
 		{"a broker session that PUB refused, a notice of an event of PUB, which is public again", known, "ses_refused", undeliveredSubject, undelivered("INFRA", "PUB"), framePass},
 		{"a broker session that PRIV refused, a notice of an event of PRIV", known, "ses_refused", undeliveredSubject, undelivered("INFRA", "PRIV"), frameDrop},
 		{"a broker session that PUB refused, a notice of an event of PUB, no list", blind, "ses_refused", undeliveredSubject, undelivered("INFRA", "PUB"), frameGiveBack},
 		{"a broker entry with an expired project confirmation, a comment on a public issue that another agent wrote", known, "ses_stale", commentSubject, byAgent, framePass},
 		{"a broker entry with an expired project confirmation, a reply on a public issue with a quote of no named project", known, "ses_stale", commentSubject, quoting, frameGiveBack},
+		{"a broker entry with an expired project confirmation, a public event whose list of references was cut", known, "ses_stale", updatedSubject, cutReferences, framePass},
+		{"a broker entry with an expired project confirmation, a public event whose list of references was cut, no list", blind, "ses_stale", updatedSubject, cutReferences, frameGiveBack},
+		{"a broker session, a public event whose list of references was cut", known, "ses_infra", updatedSubject, cutReferences, framePass},
+		{"no entry, a public event whose list of references was cut", known, "ses_unadmitted", updatedSubject, cutReferences, framePass},
 		{"no entry, PRIV private", known, "ses_unadmitted", privEvent, nil, frameGiveBack},
 		{"no entry, a public project", known, "ses_unadmitted", infraEvent, nil, framePass},
 		{"a broker session, no list", blind, "ses_infra", privEvent, nil, frameGiveBack},
@@ -291,12 +299,16 @@ func TestThePrivateFrameVerdict(t *testing.T) {
 		if sent := got.data(row.data); got.action == framePass && bytes.Contains(sent, []byte(contracts.UndeliveredProjectsField)) {
 			t.Errorf("%s: the frame names the projects of the event that reached no session: %s", row.name, sent)
 		}
+		if sent := got.data(row.data); got.action == framePass && bytes.Contains(sent, []byte("references_changed_truncated")) {
+			t.Errorf("%s: the frame says that its list of references was cut: %s", row.name, sent)
+		}
 	}
 
 	private := func(copied *privateProjects, session string) func(string, []byte) frameVerdict {
 		return func(subject string, data []byte) frameVerdict {
-			verdict := judgedFrame(t, relays(copied), session, bus.SessionMessage{Subject: subject, Data: data})
-			return atItsSession(verdict, data)
+			judge, msg := relays(copied), bus.SessionMessage{Subject: subject, Data: data}
+			requireRecordedVerdict(t, "the state of a check, for "+session, judge, session, msg, judge.privateWithholds(session, msg))
+			return atItsSession(judgedFrame(t, judge, session, msg), data)
 		}
 	}
 	edge := func(subject string, data []byte) frameVerdict {

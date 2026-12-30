@@ -44,6 +44,12 @@ func IdentityPrincipal(subject string) string {
 	return principalIdentity + subject
 }
 
+// TokenlessPrincipal reports whether principal is one that a request without a broker token gives:
+// none, or the identity that it was verified as.
+func TokenlessPrincipal(principal string) bool {
+	return principal == "" || strings.HasPrefix(principal, principalIdentity)
+}
+
 func (c Caller) ActsForPersonOf(principal string) bool {
 	if c.Person == "" || c.ProjectScope != ProjectScopePerson || c.Consented != nil || c.ReadOnly || c.ResultsOnly || c.ApproveOnly || c.Delegated {
 		return false
