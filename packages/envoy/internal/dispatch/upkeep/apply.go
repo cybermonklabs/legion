@@ -85,7 +85,6 @@ const enqueueIssue = `with removed as (
 	update embeddings set text_snapshot = $2, content_hash = $3, covers = null,
 	  project_key = embeddings_owner_project_key('issue', $1), pending_since = coalesce($4, now())
 	where kind = 'issue' and id = $1 and $8
-	  and (text_snapshot, content_hash, covers) is distinct from ($2::text, $3::text, null::text[])
 ), queued as (
 	insert into embedding_queue (kind, id, text_snapshot, content_hash, project_key, pending_since)
 	select 'issue', $1, $2, $3, embeddings_owner_project_key('issue', $1), coalesce($4, now()) where not $7
