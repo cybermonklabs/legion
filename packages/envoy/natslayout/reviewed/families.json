@@ -96,6 +96,14 @@
     "capture_account": { "first-hold": "JETSTREAM", "containment": "JETSTREAM" }
   },
   {
+    "pattern": "notifications.envoy.kept.unseen",
+    "writers": ["dispatch-outbox"],
+    "except": [],
+    "class": "may-join",
+    "writer_accounts": { "first-hold": ["CLIENTS"], "containment": ["CLIENTS"] },
+    "capture_account": { "first-hold": "JETSTREAM", "containment": "JETSTREAM" }
+  },
+  {
     "pattern": "notifications.envoy.kept.role.>",
     "writers": ["listener", "webhook-listener", "dispatch-listener", "dispatch-outbox"],
     "except": [],
@@ -460,7 +468,7 @@
     "pattern": "$KV.envoy_privacy_answer.>",
     "writers": ["dispatch-outbox", "held-operator"],
     "except": [],
-    "class": "never-joins",
+    "class": "may-join",
     "writer_accounts": { "first-hold": ["CLIENTS", "JETSTREAM"], "containment": ["CLIENTS", "STORE"] },
     "capture_account": { "first-hold": "JETSTREAM", "containment": "STORE" }
   },

@@ -30,6 +30,7 @@
     {"subject":"notifications.envoy.kept.for.*.role.>","exempt":["Dispatch","Listener","ListenerHost","WebhookListener","WebhookListenerHost"]},
     {"subject":"notifications.envoy.kept.cursor.>","exempt":["Dispatch","Listener","ListenerHost","WebhookListener","WebhookListenerHost","kind:role-move"]},
     {"subject":"notifications.envoy.kept.for.*.cursor.>","exempt":["Dispatch","Listener","ListenerHost","WebhookListener","WebhookListenerHost","kind:role-move"]},
+    {"subject":"notifications.envoy.kept.unseen","exempt":["Dispatch"]},
     {"subject":"notifications.envoy.resume.>","exempt":["Edge","Listener","ListenerHost","WebhookListener","WebhookListenerHost"]},
     {"subject":"notifications.envoy.takeover.>","exempt":["Dispatch","Listener","ListenerHost","WebhookListener","WebhookListenerHost"]},
     {"subject":"notifications.envoy.exceptions.notifications.agent.>","exempt":["Dispatch","Edge","Listener","ListenerHost","WebhookListener","WebhookListenerHost"]},

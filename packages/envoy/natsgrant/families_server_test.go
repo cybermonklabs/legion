@@ -66,6 +66,7 @@ func earlyFamilySubjects() map[string][]string {
 		"notifications.envoy.mailbox.hold.barrier":             {"notifications.envoy.mailbox.hold.barrier"},
 		"notifications.envoy.kept.cursor.>":                    {"notifications.envoy.kept.cursor.example"},
 		"notifications.envoy.kept.for.*.cursor.>":              {"notifications.envoy.kept.for.5.cursor.example"},
+		"notifications.envoy.kept.unseen":                      {"notifications.envoy.kept.unseen"},
 		"notifications.legion.*.input.v1.>":                    {"notifications.legion.example.input.v1.ses_a.instruction", "notifications.legion.example.input.v1.a.b.control"},
 		"notifications.envoy.github_rate.>":                    {"notifications.envoy.github_rate.example.scope"},
 		"notifications.envoy.refused_message_end.>":            {"notifications.envoy.refused_message_end.ses_example"},

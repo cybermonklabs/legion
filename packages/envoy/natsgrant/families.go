@@ -98,6 +98,7 @@ func protectedFamilies() []protectedFamily {
 		listenerWritten(bus.KeptRoleForSubjects(">")),
 		listenerWritten(bus.KeptTopicPrefix+"cursor.>", writerRoleMove),
 		listenerWritten(bus.KeptTopicPrefix+"for.*.cursor.>", writerRoleMove),
+		family(bus.UnseenSessionSubject, "Dispatch", "static:dispatch", "static:dispatch-stg"),
 		sessionListenerWritten(bus.SessionResumeSubjectPrefix+">", edge...),
 		listenerWritten(bus.TakeoverSubjectPrefix + ">"),
 		listenerWritten(bus.ExceptionTopicPrefix+contracts.AgentTopicPrefix+">", edge...),

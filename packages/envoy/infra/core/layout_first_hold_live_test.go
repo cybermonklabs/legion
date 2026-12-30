@@ -1,6 +1,7 @@
 package core_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -144,19 +145,19 @@ func TestTodaysOperationsWorkThroughCLIENTS(t *testing.T) {
 func TestEveryClosedListFamilyAndLegionLaneStillLands(t *testing.T) {
 	t.Parallel()
 	writer := &rigStatic{name: "fixture-clients-writer", account: natslayout.ClientsAccount, grant: natsgrant.Permissions{Publish: []string{">"}, Subscribe: []string{"_INBOX.>"}}}
-	sides, added := storeSides(t, natsLayout(t, natslayout.StepFirstHold), bus.Stream, "KV_"+bus.PrivateProjectsBucket)
+	buckets := []string{bus.PrivateProjectsBucket, topology.PrivacyAnswerBucket}
+	sides, added := storeSides(t, natsLayout(t, natslayout.StepFirstHold), bus.Stream, "KV_"+buckets[0], "KV_"+buckets[1])
 	r := startStepRig(t, natslayout.StepFirstHold, nil, "", append(added, writer)...)
 	side := static(t, r.s.url, sides[bus.Stream].name, sides[bus.Stream].seed)
 	notifications := createIn(t, side.Conn, bus.Stream, bus.StreamCarriedSubjects()...)
-	privateProjects := createIn(t, side.Conn, "KV_"+bus.PrivateProjectsBucket, "$KV."+bus.PrivateProjectsBucket+".>")
+	stores := map[string]jetstream.Stream{}
+	for _, bucket := range buckets {
+		stores["$KV."+bucket+".>"] = createIn(t, side.Conn, "KV_"+bucket, "$KV."+bucket+".>")
+	}
 	c := static(t, r.s.url, writer.name, writer.seed)
 	for _, family := range append(reviewed.ClosedCrossings(), reviewed.LegionLanes()...) {
 		t.Run(family, func(t *testing.T) {
-			stream := notifications
-			if strings.HasPrefix(family, "$KV."+bus.PrivateProjectsBucket+".") {
-				stream = privateProjects
-			}
-			requireStored(t, c.Conn, stream, instance(family))
+			requireStored(t, c.Conn, cmp.Or(stores[family], notifications), instance(family))
 		})
 	}
 	t.Run("kept-lane", func(t *testing.T) {

@@ -4,7 +4,7 @@
 # must fail: TestLoginLevelRecordNewest
 --- a/packages/envoy/natsgrant/families.go
 +++ b/packages/envoy/natsgrant/families.go
-@@ -92,7 +92,7 @@
+@@ -95,7 +95,7 @@
  		listenerWritten(bus.KeptTopicPrefix + "role.>"),
  		listenerWritten(bus.KeptExpiredSubjectPrefix+">", writerRoleStorage),
  		listenerWritten(bus.KeptTopicPrefix+"for.>", writerRoleMove),
@@ -12,4 +12,4 @@
 +		listenerWritten(bus.KeptRoleForSubjects(">"), writerRoleMove),
  		listenerWritten(bus.KeptTopicPrefix+"cursor.>", writerRoleMove),
  		listenerWritten(bus.KeptTopicPrefix+"for.*.cursor.>", writerRoleMove),
- 		sessionListenerWritten(bus.SessionResumeSubjectPrefix+">", edge...),
+ 		family(bus.UnseenSessionSubject, "Dispatch", "static:dispatch", "static:dispatch-stg"),
