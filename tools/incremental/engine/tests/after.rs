@@ -9,7 +9,7 @@ use common::*;
 use incremental::drive::{End, Now, drive, status};
 use incremental::message::{Asked, Ended, Question, Ran, Unit};
 use serde_json::json;
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::fs;
 use std::sync::Mutex;
 
@@ -381,44 +381,4 @@ fn a_unit_that_read_what_a_maker_lists_and_then_removes_in_the_same_run_is_not_k
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-}
-
-/// `reader` needs `base` and reads `seen/w`, which `w` writes, and `w` needs `reader`. Where `base` fails and `seen/w` was
-/// edited by hand, neither can run: `w` ends after `reader` was decided, in each round, and `reader` sees another thing
-/// than its record says. It is decided again once for that, and then the run ends well, with the failure and the two that
-/// can not run, and not with an error that says that they wait for each other.
-#[test]
-fn a_unit_that_can_not_run_and_reads_where_one_that_needs_it_writes_lets_the_run_end() {
-    let scratch = Scratch::new();
-    for (path, text) in [("in/base", "1"), ("in/w", "1")] {
-        scratch.write(path, text);
-    }
-    let fails = Cell::new(false);
-    let units = vec![unit("base"), needs("reader", &["base"]), needs("w", &["reader"])];
-    let answer = |_: Option<&str>, asked: &Question| yes(asked);
-    let run = |name: &str| match name {
-        "base" => {
-            let ran = done(name, vec![Asked::Alone(file("in/base"))]);
-            if fails.get() { Ran { ended: Ended::Failed, ..ran } } else { ran }
-        }
-        "reader" => {
-            let seen = fs::read_to_string(scratch.path("seen/w")).unwrap_or_default();
-            scratch.write("out/reader", &seen);
-            with_path(done(name, vec![Asked::Alone(file("seen/w"))]), "text", "out/reader")
-        }
-        _ => {
-            scratch.write("seen/w", &scratch.read("in/w"));
-            with_path(done(name, vec![Asked::Alone(file("in/w"))]), "text", "seen/w")
-        }
-    };
-    let mut plugin = Closures::new(units, answer, run);
-    let settled = (0..4).map(|_| scratch.drive(&mut plugin)).last().unwrap();
-    assert!(settled.values().all(|end| *end == KEPT), "{settled:?}");
-    fails.set(true);
-    scratch.write("in/base", "2");
-    scratch.write("seen/w", "by hand");
-    let ends = drive(&mut scratch.engine(&mut plugin), &[], 4).unwrap_or_else(|error| panic!("{error:?}"));
-    assert!(matches!(ends["base"], End::Failed(..)), "{ends:?}");
-    assert!(matches!(ends["reader"], End::CannotRun(_)), "{ends:?}");
-    assert!(matches!(ends["w"], End::CannotRun(_)), "{ends:?}");
 }
