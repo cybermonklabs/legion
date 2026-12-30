@@ -70,6 +70,7 @@ bun_test(
         "schemas/daemon-state/*.schema.json",
     ]) + [
         "fixtures/dispatch-events/check-state-changed.json",
+        "fixtures/dispatch-events/node-changed.json",
         "fixtures/dispatch-targeted-delivery.json",
         "fixtures/subject-project.json",
         "schemas/launcher.schema.json",
@@ -479,6 +480,7 @@ exports_files(
 exports_files(
     [
         "fixtures/dispatch-events/check-state-changed.json",
+        "fixtures/dispatch-events/node-changed.json",
     ],
     visibility = [
         "//packages/daemon/internal/intake:__pkg__",
@@ -569,6 +571,12 @@ exports_files(
         "//packages/envoy/positions:__pkg__",
         "//packages/envoy/presence:__pkg__",
     ],
+)
+
+# keep
+exports_files(
+    ["fixtures/envoy-native/dispatch-endpoints.json"],
+    visibility = ["//packages/envoy/listenerwire:__pkg__"],
 )
 
 # keep

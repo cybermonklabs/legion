@@ -111,7 +111,7 @@ func newPrivateRigWith(t *testing.T, options privateRigOptions) *privateRig {
 			t.Fatalf("connect with %s=1: %v", bus.StreamsOperatorMadeEnvVar, err)
 		}
 		t.Cleanup(client.Close)
-		conn, private.operatorMade = client.Connection, client.StreamsOperatorMade()
+		conn, private.missingIsUnread = client.Connection, client.StreamsOperatorMade()
 	}
 	onStillClock(rig.deps, rig.harness.sessionClock)
 	rig.deps.privateProjects = private
@@ -858,10 +858,11 @@ func TestThePrivateProjectsReaderTakesTheOperatorMadeSetting(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
 	for _, tc := range []struct {
-		setting string
-		acts    bool
-	}{{"", true}, {"1", false}} {
-		t.Run(fmt.Sprintf("%s=%q", bus.StreamsOperatorMadeEnvVar, tc.setting), func(t *testing.T) {
+		setting   string
+		endpoints bool
+		acts      bool
+	}{{"", false, true}, {"1", false, false}, {"", true, false}} {
+		t.Run(fmt.Sprintf("%s=%q, the endpoints for Dispatch %t", bus.StreamsOperatorMadeEnvVar, tc.setting, tc.endpoints), func(t *testing.T) {
 			lookup := func(key string) (string, bool) {
 				if key == bus.StreamsOperatorMadeEnvVar {
 					return tc.setting, true
@@ -873,7 +874,7 @@ func TestThePrivateProjectsReaderTakesTheOperatorMadeSetting(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(client.Close)
-			private := privateProjectsFor(config.Service{}, client, logging.New("test"), lookup)
+			private := privateProjectsFor(config.Service{}, tc.endpoints, client, logging.New("test"), lookup)
 			private.refresh(t.Context())
 			if projects, acts := private.current(); acts != tc.acts || len(projects) != 0 {
 				t.Errorf("over a hub with no %s the reader holds %v (a list it may act on: %t), want none and %t", bus.PrivateProjectsBucket, projects, acts, tc.acts)

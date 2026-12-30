@@ -34,8 +34,8 @@ type ConnectOption interface{ apply(*connectOpts) }
 // DialOption is a ConnectOption Dial honours too: WithCredential, WithConnectInBackground,
 // WithSilentCutDetection, WithSilentCutPingInterval, WithPromptReconnect, WithWriteDeadline,
 // WithInboxPrefix, WithLogger, WithReconnectErrClock, WithClock, WithDialClock, WithReconnectWait,
-// WithRedialWait, WithRefusedSubscriptions and WithConnectionChanges. Dial's name and environment are its
-// parameters, so WithName and WithEnvironment are not DialOptions, and neither are the options of a client's JetStream
+// WithRedialWait, WithRefusedSubscriptions, WithConnectionChanges, and First and After of a StartTries. Dial's name
+// and environment are its parameters, so WithName and WithEnvironment are not DialOptions, and neither are the options of a client's JetStream
 // (WithReplicas, WithPublishAcknowledgementClock).
 type DialOption func(*connectOpts)
 
@@ -79,6 +79,7 @@ type connectOpts struct {
 	afterPublishTransport       func(topic string, jetStream bool)
 	requestExpiry               func(deadline time.Time) (expired <-chan time.Time, flushSettled func())
 	background                  bool
+	firstRound                  firstRound
 	silentCutDetection          bool
 	silentCutPingInterval       time.Duration
 	promptReconnect             bool
@@ -287,8 +288,9 @@ func WithRefusedSubscriptions() DialOption {
 // WithConnectionChanges calls changed each time that the connection is up, and with the error of each
 // try that failed and of each connection that ended. nats.go's first round reports the error of its last
 // address alone, once it has tried them all. So a Dial under WithConnectInBackground gives nats.go its
-// first address as the last one and dials no other in that round: changed hears each address's own error,
-// in the order of the list. It then also leaves out each address that a server advertises.
+// first address as the last one and dials at most that one in that round, as PrepareDial says: changed
+// hears each address's own error, in the order of the list. It then also leaves out each address that a
+// server advertises.
 func WithConnectionChanges(changed func(up bool, err error)) DialOption {
 	return func(o *connectOpts) { o.connectionChanged = changed }
 }
@@ -483,6 +485,7 @@ type Client struct {
 	slowConsumers           atomic.Uint64
 	marker                  atomic.Pointer[markerGate]
 	coreQueues              []string
+	queueSubscriptions      []*QueueSubscriptions
 	streamMessageReads      bool
 	maxPayloadCap           int64
 	inboxPrefix             string
@@ -533,7 +536,7 @@ type Client struct {
 // returns the connection before it has connected (a core subscription made on it before then is
 // sent once it connects), WithSilentCutDetection, WithPromptReconnect, WithWriteDeadline,
 // WithRedialWait, WithInboxPrefix, WithLogger, WithReconnectErrClock, WithRefusedSubscriptions,
-// WithConnectionChanges, and, for a test, WithClock, WithDialClock and WithReconnectWait.
+// WithConnectionChanges, First and After of a StartTries, and, for a test, WithClock, WithDialClock and WithReconnectWait.
 // WithConnectInBackground implies WithPromptReconnect, whose connection stays open
 // however often a server refuses it.
 //
@@ -561,8 +564,10 @@ func DialContext(ctx context.Context, name string, urls []string, environment fu
 // PrepareDial makes each of Dial's refusals of its arguments and its environment, and returns the
 // dial that is left, which opens no connection before the caller runs it. Under
 // WithConnectInBackground that dial still tries each server once before it returns, or the first alone
-// under WithConnectionChanges, and a server that takes the connection and says nothing holds it for the
-// connect timeout. A caller that cannot wait for that runs it in a goroutine of its own.
+// under WithConnectionChanges, and a server that takes the connection and says nothing holds it for
+// the connect timeout. Each server whose try has not begun once firstRoundBound has passed is left to
+// the background. StartTries says how the connections of one start share that bound. A caller that
+// cannot wait for that runs it in a goroutine of its own.
 func PrepareDial(name string, urls []string, environment func(string) (string, bool), options ...DialOption) (func() (*nats.Conn, error), error) {
 	return prepareDial(context.Background(), name, urls, environment, options...)
 }
@@ -594,7 +599,7 @@ func prepareDial(ctx context.Context, name string, urls []string, environment fu
 	}
 	settings := opts.connectionSettings(credential)
 	lines := newCallbackLines(opts.logger, name)
-	callbacks := connectCallbacks{notConnected: opts.notConnected, eachAddress: opts.background && opts.connectionChanged != nil}
+	callbacks := connectCallbacks{notConnected: opts.notConnected, eachAddress: opts.background && opts.connectionChanged != nil, firstRound: opts.firstRound}
 	dial := func(first nats.Option) (*nats.Conn, error) {
 		conn, err := connectWithContext(ctx, lines, name, dialled, allOf(settings, first), dialer, opts.dialClock, callbacks, opts.reconnectErrClock)
 		if err == nil && operatorMade {
@@ -770,8 +775,10 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		c.retention.interest = opts.interestRetention
 	}
 	lines := newCallbackLines(c.log(), c.name)
+	callbacks := c.callbacks()
+	callbacks.firstRound = opts.firstRound
 	dial := func(first nats.Option) (*nats.Conn, error) {
-		return connectTrying(context.Background(), tries, wait, c.ownDialClock(), lines, c.name, urls, allOf(c.connectionSettings, first), dialer, c.callbacks(), c.reconnectErrClock)
+		return connectTrying(context.Background(), tries, wait, c.ownDialClock(), lines, c.name, urls, allOf(c.connectionSettings, first), dialer, callbacks, c.reconnectErrClock)
 	}
 	if opts.background {
 		c.awaitingConnection = true
@@ -1687,6 +1694,9 @@ func (c *Client) onAsyncError(nc *nats.Conn, err error) {
 	if nc != c.Conn {
 		return
 	}
+	for _, held := range c.queueSubscriptions {
+		held.refused(refusal)
+	}
 	c.subscriptionsMu.Lock()
 	defer c.subscriptionsMu.Unlock()
 	core := &c.subscriptions[coreSubscription]
@@ -2568,9 +2578,14 @@ func (k MsgKey) String() string { return k.key }
 
 // MsgIDKey is the base of an envelope's key-derived Nats-Msg-Ids and of the listener's delivery
 // records: the dedupe key itself for a publisher-owned key and for the Legion daemon's legion-
-// family, followed by '#' and a digest of the summary and payload for a daemon outbox key, and
-// CallerKeyPrefix followed by the dedupe key for every other key.
+// family, followed by '#' and a digest of the summary and payload for a daemon outbox key,
+// ProgramKeyPrefix followed by the topic, a space, which no subject holds, and the dedupe key for a
+// program's message, whatever form its key has, and CallerKeyPrefix followed by the dedupe key for
+// every other key.
 func MsgIDKey(item contracts.Envelope) MsgKey {
+	if item.Source == contracts.ProgramSource {
+		return MsgKey{key: contracts.ProgramKeyPrefix + item.Topic + " " + item.DedupeKey}
+	}
 	if contracts.IsLegionOutboxKey(item.DedupeKey) {
 		content := strconv.AppendInt(make([]byte, 0, 21+len(item.PayloadSummary)+len(item.Payload)), int64(len(item.PayloadSummary)), 10)
 		content = append(content, ':')

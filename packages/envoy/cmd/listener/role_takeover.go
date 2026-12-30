@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const takeoverRecordLife = roleKeepWindow
@@ -316,7 +317,8 @@ func handOverTakenRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 		return ctx.Err()
 	}
 	defer guard.letGo()
-	return handOverKeptRole(ctx, cfg, role, cfg.now, guard)
+	_, err := handOverKeptRole(ctx, cfg, role, cfg.now, guard)
+	return err
 }
 
 func runTakenRolePasses(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) error {
@@ -893,7 +895,7 @@ type roleFrameResult struct {
 
 func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID, streamID string, msg bus.SessionMessage, frame roleframe.Frame, reserve func() bool) roleFrameResult {
 	role := frame.Role
-	if role == "" || m.cfg.edge != nil {
+	if role == "" || m.cfg.edge != nil || strings.HasPrefix(msg.Subject, native.ProgramTopicPrefix) {
 		return roleFrameResult{}
 	}
 	eventID, _ := roleframe.FieldText("event_id", frame.EventID)
@@ -942,6 +944,8 @@ func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID, streamID s
 			slog.String("role", role),
 			slog.String("event_id", eventID),
 			slog.String("error", err.Error()))
+	} else {
+		m.takenElsewhere(sessionID, streamID, msg.StreamSeq)
 	}
 	if uncopied {
 		return roleFrameResult{handled: true, ended: ended}
