@@ -1194,7 +1194,7 @@ func TestAHandOverWhoseTryMayBeStoredIsAnsweredMaybeStored(t *testing.T) {
 		if held := rig.one(t, contracts.LegacyAgentSubject(passHolder)); held.PayloadSummary != "the second sender's words" {
 			t.Fatalf("%s holds %q, want the send that was answered maybe_stored", passHolder, held.PayloadSummary)
 		}
-		takenFromTheHoldersMail := func(item contracts.Envelope) bool { return strings.HasPrefix(item.DedupeKey, takenFrameKeyPrefix) }
+		takenFromTheHoldersMail := func(item contracts.Envelope) bool { return strings.HasPrefix(item.DedupeKey, contracts.TakeoverKeyPrefix) }
 		if sent := slices.DeleteFunc(rig.copies(t, bus.KeptRoleSubject(passRole)), takenFromTheHoldersMail); len(sent) != 1 || sent[0].PayloadSummary != "the first sender's words" {
 			t.Fatalf("the sends kept %+v, want the first sender's message alone", sent)
 		}
