@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
@@ -112,7 +113,12 @@ func (s *server) lateBodyAsk(r *http.Request) func() error {
 			return nil
 		}
 		asked = now
-		return s.callerResolvesAgain(r)
+		session := accesslog.ActingSession(r.Context())
+		err := s.callerResolvesAgain(r)
+		if session != "" {
+			accesslog.NoteActingSession(r.Context(), session)
+		}
+		return err
 	}
 }
 

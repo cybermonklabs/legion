@@ -455,6 +455,43 @@ func TestAWritesCallerIsJudgedAgainOnceASecond(t *testing.T) {
 	}
 }
 
+// A write that names its session in ?session= is charged to that session when its body ends late too,
+// though the server resolves the request's token again meanwhile: the access line and the charge of the
+// request's database time both name the session.
+//
+// Control: a second question that does not note the session again charges the token.
+//
+//nolint:paralleltest // it swaps the default logger (CaptureLog).
+func TestAWriteWhoseBodyEndsLateIsChargedToTheSessionItNames(t *testing.T) {
+	const named = "session-the-request-names"
+	for _, row := range []struct {
+		name string
+		late time.Duration
+	}{
+		{"comes at once", 0},
+		{"ends two seconds late", 2 * time.Second},
+	} {
+		t.Run("a thread's read mark whose body "+row.name, func(t *testing.T) {
+			logged := apitest.CaptureLog(t)
+			start := time.Date(2026, time.December, 2, 10, 0, 0, 0, time.UTC)
+			fake, registry := clocktest.New(start), metrics.New()
+			shares, charged := apitest.NewObservedShares(registry, fake)
+			handler, _, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+				Store: apitest.FlooredStore(t), Clock: fake, Metrics: registry, Shares: shares,
+			})
+			token := apitest.MintPersonalToken(t, handler, "alice", apitest.ActingTokenName, nil)
+			request := httptest.NewRequest(http.MethodPut, "/api/v1/me/threads/019a0000-1234-7000-8000-000000000004/read?session="+named,
+				strings.NewReader(`{"read_through":"`+start.Format(time.RFC3339)+`"}`))
+			request.Header.Set("Content-Type", "application/json")
+			request.Header.Set("Authorization", "Bearer "+token.Token)
+			before := len(apitest.AccessLines(t, logged))
+			apitest.MeasureCharges(handler, logged, charged, "session", http.StatusNoContent).
+				Send(t, endLate(t, request, 1, func() { fake.Advance(row.late) }), named)
+			apitest.Carries(t, apitest.OneAccessLogLine(t, logged, before), `caller_kind=session`, `caller=`+named)
+		})
+	}
+}
+
 type lapsingVerifier struct {
 	core.ServiceTokenVerifier
 	lapsed atomic.Pointer[string]
