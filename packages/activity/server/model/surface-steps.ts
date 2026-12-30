@@ -151,11 +151,14 @@ export interface RefreshStep {
   /** Publishes only with the Pulls credits it used while preparing. */
   needsPullCredits?: true;
   /**
-   * Set to false when the step reads no store, so the store's replica status says nothing about
-   * its data: the surface keeps no pending store source, and its stored read counts as verified.
-   * A surface reads no store when none of its steps does.
+   * Set to false when the surface's data comes from neither the store nor the core's store data,
+   * so the store's replica status says nothing about it: a recovered store source does not reset
+   * its checkpoint, it keeps no pending store source, and at each publication with a replica
+   * check its stored read, kept or not, counts as verified. The record qualifies: its data is
+   * MLflow's readings, and the core's memberships only choose which experiments are read. A
+   * surface needs no replica only when every one of its steps sets this.
    */
-  readsStore?: false;
+  needsStoreReplica?: false;
   /**
    * Reads what the surface needs. `signal` aborts when the refresh stops or when the step passes
    * the budget; let the abort throw. The returned write runs in the publish transaction, in a
@@ -182,9 +185,9 @@ export interface RefreshStep {
   published?(generation: string): void;
 }
 
-/** True when no step of a surface reads the store. */
-const readsNoStore = (steps: readonly RefreshStep[]) =>
-  steps.every((step) => step.readsStore === false);
+/** True when no step of a surface needs the store's replica. */
+const needsNoReplica = (steps: readonly RefreshStep[]) =>
+  steps.every((step) => step.needsStoreReplica === false);
 
 /**
  * The time a surface's preparation and write may take together, from the start of the surface
@@ -314,11 +317,12 @@ export async function prepareSurfaces(
      WHERE surface = ?1 AND NOT EXISTS (SELECT 1 FROM surface_history_unverified WHERE surface = ?1)`
   );
   const lasts = new Map(
-    [...bySurface.keys()].map((name) => {
+    [...bySurface].map(([name, list]) => {
       const last = surfacePreparation(db, name);
       const resetCheckpoint =
         unavailableAtStart !== null &&
         last?.generation != null &&
+        !needsNoReplica(list) &&
         (inheritedReplicaReads ||
           reads.get(name)?.generation !== last.generation ||
           replicaSourcesToRetry(db, name).some((source) => !unavailableAtStart.has(source)));
@@ -547,11 +551,11 @@ export function writeSurfaces(
       fail.run(item.surface, observedAt, reason);
     }
   }
-  // A surface that reads no store holds no pending store source, and its stored read, kept or
+  // A surface that needs no replica holds no pending store source, and its stored read, kept or
   // not, is verified; this also clears what an earlier writer or migration saved for it.
   if (unavailable !== null)
     for (const item of ordered)
-      if (readsNoStore(item.steps)) {
+      if (needsNoReplica(item.steps)) {
         db.run("DELETE FROM replica_pending_reads WHERE surface = ?", [item.surface]);
         db.run(
           `INSERT OR REPLACE INTO surface_replica_reads

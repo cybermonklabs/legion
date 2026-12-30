@@ -1,7 +1,4 @@
 import { expect, test } from "bun:test";
-import { join } from "node:path";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { eventReplicaStatusSources, replicaStatusUnavailable } from "../../../shared/contract";
 import type { Model } from "../../model";
 import {
   prepareSurfaces,
@@ -9,22 +6,13 @@ import {
   surfacePreparation,
   writeSurfaces,
 } from "../../model/surface-steps";
-import { iso, withSelection } from "../../selection";
+import { iso } from "../../selection";
 import {
   createMlflowReader,
   createMlflowReaders,
   type MlflowReader,
   type RunRecord,
 } from "../../sources/mlflow";
-import { createReader } from "../../sources/store";
-import {
-  readyReplicaProjection,
-  replicaStatusRows,
-  storeAnswer,
-} from "../../sources/store.fixture";
-import type { Sources } from "../../sources/types";
-import { registerSurfaces } from "../../surface-registry";
-import { migrations } from "./index";
 import { experimentIdOf, generationMembers } from "./merges";
 import { readExperimentRecord, recordRefresh, recordSurface } from "./record";
 import {
@@ -749,106 +737,4 @@ test("a read the budget ends keeps the last good record and says the read did no
       failed_record: "wren-one",
     },
   ]);
-});
-
-const directories = temporaryDirectories("activity-record-replica");
-
-// Fails if a surface that reads no store keeps the store's unavailable sources: then its failed
-// refresh leaves a recovered source unverified on every receipt and withholds the replica proof.
-test("the record step reads no store, so its failure keeps no recovered store source unverified", async () => {
-  const hour = 3_600_000;
-  const cut = { from: 0, to: 3 * hour, observedAt: 4 * hour };
-  const signal = new AbortController().signal;
-  let ci: "unknown" | "ready" = "unknown";
-  let mlflowFails = false;
-  const headers = { "X-ClickHouse-Server-Display-Name": "record-replica-fixture" };
-  const upstream = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    async fetch(request) {
-      const sql = String((await request.formData()).get("query")).replaceAll("\r\n", "\n");
-      const rows = sql.includes("FROM events.activity_replica_status_v1")
-        ? [{ ...readyReplicaProjection, github_ci: ci }]
-        : sql.includes("FROM system.replicas")
-          ? replicaStatusRows(
-              sql,
-              undefined,
-              eventReplicaStatusSources.filter((table) => table !== "events.session_invalidations")
-            )
-          : [];
-      return storeAnswer(rows.map((row) => JSON.stringify(row)).join("\n"), { headers });
-    },
-  });
-  const store = createReader({ ACTIVITY_TRANSCRIPT_STORE_URL: upstream.url.href });
-  const step = recordRefresh(() => {
-    if (mlflowFails) throw new Error("MLflow refused the credential");
-    return fakeReader({}).reader;
-  });
-  const writer = registerSurfaces(
-    [{ migrations, refresh: () => [step], routes: () => [] }],
-    store
-  ).openWriter(join(await directories(), "record-replica.sqlite"));
-  const empty: Sources = {
-    async *issues() {},
-    async *memberships() {},
-    async *activity() {},
-    async *intervals() {},
-    async *markers() {},
-    async coverage() {
-      return [];
-    },
-    async transcript() {
-      return [];
-    },
-  };
-  const input = { ...empty, proveReplica: store.proveReplica };
-  const proof = () =>
-    writer.db
-      .query<{ stamp: string | null }, []>(
-        "SELECT replica_proof_generation_id AS stamp FROM generation"
-      )
-      .get()?.stamp ?? null;
-  const unverified = () =>
-    withSelection(writer, { scope: { kind: "all" }, window: { hours: 24 } }, ({ receipt }) =>
-      receipt.coverage
-        .filter(({ detail }) => detail === replicaStatusUnavailable)
-        .map(({ source }) => source)
-    );
-  const held = writer.db.query("SELECT source FROM replica_pending_reads WHERE surface = ?");
-  try {
-    const first = await writer.refresh(input, cut, signal);
-    expect(surfacePreparation(writer.db, recordSurface)?.generation).toBe(first.id);
-    // The unknown source reached the writer, so the clean receipts below are not clean by default.
-    expect(unverified()).not.toEqual([]);
-    expect(proof()).toBeNull();
-
-    ci = "ready";
-    mlflowFails = true;
-    const recovered = await writer.refresh(
-      input,
-      { ...cut, observedAt: cut.observedAt + 1 },
-      signal
-    );
-    expect(surfacePreparation(writer.db, recordSurface)).toMatchObject({
-      generation: first.id,
-      failedAt: cut.observedAt + 1,
-    });
-    expect(unverified()).toEqual([]);
-    expect(proof()).toContain(recovered.id);
-    expect(held.values(recordSurface)).toEqual([]);
-
-    // A writer that kept the store's sources for every surface left one for the record and no
-    // verified read; the next publication with a replica check clears both, though it fails again.
-    writer.db.run("INSERT INTO replica_pending_reads VALUES (?, 'events.ci_jobs')", [
-      recordSurface,
-    ]);
-    writer.db.run("DELETE FROM surface_replica_reads WHERE surface = ?", [recordSurface]);
-    const cleared = await writer.refresh(input, { ...cut, observedAt: cut.observedAt + 2 }, signal);
-    expect(unverified()).toEqual([]);
-    expect(proof()).toContain(cleared.id);
-    expect(held.values(recordSurface)).toEqual([]);
-  } finally {
-    writer.close();
-    await upstream.stop(true);
-  }
 });

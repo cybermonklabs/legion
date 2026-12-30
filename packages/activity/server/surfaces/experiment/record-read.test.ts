@@ -269,8 +269,8 @@ test("each reason names an experiment that keeps no record once, in its own word
 
 test("an answer of MLflow that names its experiment is named once in the record's reason and kept whole, inside the read and past it", async () => {
   using opened = model([oak, wren]);
-  // A run with no active run and a run with two: the reader's answers that name the experiment
-  // and can reach the record, whose IDs all keep the launcher's rule.
+  // An experiment whose ID finds no active run and one whose ID finds two runs: the reader's
+  // answers that name the experiment and can reach the record, whose IDs all keep the launcher's rule.
   const [none, two] = [noRun(oak), twoRuns("wren-one")] as const;
   await refresh(opened, fakeReader({ [oak]: none, "wren-one": two }).reader);
   const times = (text: string | null, part: string) => (text ?? "").split(part).length - 1;

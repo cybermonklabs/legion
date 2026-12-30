@@ -269,7 +269,7 @@ export function recordRefresh(
 ): RefreshStep {
   return {
     surface: recordSurface,
-    readsStore: false,
+    needsStoreReplica: false,
     async prepare(cut, signal, { db, generation, budgetEndsAt }): Promise<WriteGeneration> {
       const reader = readers();
       const experiments = readQueue(db, generationMembers(generation));
@@ -496,9 +496,9 @@ export function readExperimentRecord(
     record: {
       metrics: [...recordMetrics],
       runs,
-      // A run has a line exactly when it has a reason. With every run unknown, each run's own
-      // reason is the whole record's: one run may be not read yet while another holds no reading
-      // in the window.
+      // A run has a line exactly when it has a reason, so the whole record has a reason only when
+      // every run is unknown: one run may be not read yet while another holds no reading in the
+      // window. One run's reason is the whole record's; with more runs, each gives one line.
       reason:
         lines.length < runs.length || runs.length === 0
           ? null

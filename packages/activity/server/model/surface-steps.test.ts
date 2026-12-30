@@ -11,6 +11,7 @@ import {
   surfaceStepBudgetMs,
   type TimeRange,
 } from "./index";
+import { prepareSurfaces, surfaceGenerationRead } from "./surface-steps";
 
 const day = 86_400_000;
 const signal = () => new AbortController().signal;
@@ -223,6 +224,53 @@ test("surfaces prepare at the same time, read only, with their own last preparat
       { surface: "b", generation: second.id },
     ]);
     expect(surfacePreparation(model.db, "c")?.reason).toStartWith("its refresh failed");
+  } finally {
+    errors.mockRestore();
+    model.close();
+  }
+});
+
+// Fails if a surface that needs no store replica starts again from an empty checkpoint when the
+// replica check cannot vouch for its stored read, or if one such step spares its whole surface.
+test("only a surface whose every step needs no store replica keeps its checkpoint when its stored read is unverified", async () => {
+  const model = openModel(":memory:", migrations);
+  const errors = quiet();
+  try {
+    // No replica check ran here, so no stored read below is verified on the replica.
+    const first = await model.refresh(source(), cut(1), signal(), [
+      step("a"),
+      step("b"),
+      step("c"),
+    ]);
+    const seen: Record<string, { last: string | null; reset: boolean | undefined }[]> = {};
+    const watch = (surface: string, needsStoreReplica?: false): RefreshStep => ({
+      surface,
+      ...(needsStoreReplica === false && { needsStoreReplica }),
+      async prepare(_cut, _signal, { last, resetCheckpoint }) {
+        seen[surface] = [
+          ...(seen[surface] ?? []),
+          { last: last?.generation ?? null, reset: resetCheckpoint },
+        ];
+        return () => undefined;
+      },
+    });
+    await prepareSurfaces(
+      model.db,
+      surfaceGenerationRead(model.db, "experiment_memberships"),
+      [watch("a", false), watch("b"), watch("c", false), watch("c")],
+      { ...cut(2), previous: null },
+      signal(),
+      5_000,
+      new Set()
+    );
+    expect(seen).toEqual({
+      a: [{ last: first.id, reset: false }],
+      b: [{ last: null, reset: true }],
+      c: [
+        { last: null, reset: true },
+        { last: null, reset: true },
+      ],
+    });
   } finally {
     errors.mockRestore();
     model.close();
