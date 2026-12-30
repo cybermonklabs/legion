@@ -325,12 +325,12 @@ records its person as its operator as well.
 
 A person's sign-in on a machine registers one enrollment, which every session of that person on
 the machine signs as, and which names no session. Nothing launches it, so nothing else renews it:
-each `agent-secrets` command that signs as the sign-in keeps it renewed. The command records that
-it used the sign-in, and a request it leaves waiting for a person, in the sign-in's renewal
-directory beside its record (`<hash>.renewal` in the sign-in store), and starts the sign-in's one
-renewer, `agent-secrets renew --sign-in`, where none runs. The renewer runs in a session of its own
-and holds the flock of that directory's `lock` for its whole life, so two commands at once start
-one renewer between them. It renews the enrollment the sign-in's record names when a third of the
+each `agent-secrets` command that signs as the sign-in keeps it renewed. The command records its
+use and any request it leaves waiting for a person in `<hash>.renewal/<scope>` beside the sign-in
+record. The scope identifies the login and broker. If no renewer serves that scope, the command
+starts `agent-secrets renew --sign-in`. The renewer runs in a session of its own and holds the
+scope directory's `lock` for its whole life, so simultaneous commands in the same scope start
+one renewer between them. It renews the enrollment the sign-in record names when a third of the
 lease has passed, as `agent-secrets renew` renews a box, while the machine needs it:
 
 - a command used the sign-in less than one lease ago;
@@ -348,8 +348,9 @@ enrollment for good, as after the person revokes the sign-in or its credential l
 exiting 76; and once for 30 minutes, or two leases where the lease is longer, no renewal got
 through or no answer of the broker said whether anything needs the enrollment, exiting 1, so a
 renewer whose broker went away does not retry forever. A refused enrollment is recorded in the
-`lock` file, and no later renewer sends it again. A new `agent-secrets login` writes a record
-that names a new enrollment, which the running renewer renews from its next renewal on.
+scope's `lock` file. A later renewer for the same login and broker skips that enrollment. A new
+`agent-secrets login` replaces the record, and the renewer for the old login stops when it sees
+the replacement. The next command for the new login starts its renewer.
 
 The broker renews a sign-in's session only while the launcher credential its sign-in holds on
 that machine is live: not revoked, not past its expiry, and the machine's account still listed for
@@ -402,13 +403,12 @@ starts one: the next command of the sign-in, or within a second a use command st
 a person, which looks each second. A grant is lost, and a request cancelled, if neither runs
 before the lease lapses. A grant with no end lasts while the sign-in is in use. The renewer
 itself registers no enrollment: a command that finds the enrollment ended registers the next
-one, as before, and keeps that one renewed. Each renewer writes to `renewer.log` in the renewal
-directory why it stopped, each renewal that failed, each trade that failed, and a record of itself
-it could not write; one stopped by SIGTERM or SIGINT writes no line. While it runs, each renewer
-also names itself by its pid in the renewal directory's `renewers`, and removes that file as it
-exits, so the sign-in's renewers are read from that directory rather than from every process on
-the machine. A renewer killed outright leaves its file, which names a renewer no longer running,
-and whose pid the kernel can later give to another process: read `/proc/<pid>/cmdline` before you
+one, as before, and keeps that one renewed. Each renewer writes to `<hash>.renewal/<scope>/renewer.log`
+why it stopped, each renewal or trade that failed, and a record of itself it could not write.
+A renewer stopped by SIGTERM or SIGINT writes no line. While it runs, it also records its process
+ID in that scope's `renewers` directory and removes the file as it exits. A renewer killed outright
+leaves its file, whose process ID the kernel can later give to another process. Read
+`/proc/<pid>/cmdline` before you
 act on a pid from that directory.
 
 ### When no broker is serving
@@ -575,6 +575,23 @@ reports it (`(agent-secrets-helper <release>)`), not the release installed on di
 after an upgrade until the helper restarts. A helper from before that report answers
 `unknown op version`, and the line ends `(a helper from before this release; its binary is
 /proc/<pid>/exe)`, naming the process on the socket.
+
+`agent-secrets identity --source --binding` reports JSON with `broker`, `source` and a signer revision.
+For `sign-in`, the revision is `sign_in.revision` and the report also identifies the login and enrollment.
+For the other sources, use the top-level `revision`.
+Pass those three fields joined by colons as `--identity-binding` to `agent-secrets NAME --identity-binding VALUE -- COMMAND`.
+The command checks the broker, uses the named identity source, and requires the broker to acknowledge a fresh request under that identity.
+An earlier grant or pending request cannot satisfy the bound request.
+A bound request requires a broker release that supports `fresh_grant`.
+Callers that have selected an identity with `--binding` must pass `--identity-binding` on the exec form.
+Callers without a selected identity can continue to use the ordinary exec form.
+The staged developer-box installer will ship an AWS credential program that uses the binding report and the bound exec form.
+Its exec form polls its own request with the selected signer.
+Standalone `request`, standalone `status`, and `github-session` serve other callers.
+A cached machine enrollment and a helper that confirms its own enrollment can be bound.
+A direct sign-in can re-enroll under the same login while the selected record is current.
+The command rechecks a direct sign-in or a bound helper after values arrive and before starting the child.
+A bound helper also confirms its enrollment in each signing reply, including the reply used to release the grant.
 
 ## Machine login
 
