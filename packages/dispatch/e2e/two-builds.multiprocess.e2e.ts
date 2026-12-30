@@ -227,7 +227,7 @@ async function seedEveryRoute(): Promise<Seeded> {
     name: "rollout.txt",
   });
   const issueTone = await uploadIssueFile(issue.key, {
-    bytes: testTone(),
+    bytes: new Uint8Array(testTone()),
     contentType: "audio/wav",
     name: "rollout.wav",
   });
