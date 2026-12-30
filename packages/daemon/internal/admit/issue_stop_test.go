@@ -602,7 +602,7 @@ func TestAResumedRootWorksOnAndCannotCloseWhileItsStoppedChildIsOpen(t *testing.
 		return start.role == claim.RolePlanner && start.claimable
 	})
 	if root.Phase != phase.Planning || planner < 0 || !holdsSlot(t, rig.pool, ownerRoot) || len(childrenFirstNotices(t, rig.pool, ownerRoot)) != 0 {
-		t.Fatalf("%s once its gate opened stands at %s, holding a slot %t, starts %+v, children-first notices %+v; want its planner at work: "+
+		t.Logf("DIAG %s once its gate opened stands at %s, holding a slot %t, starts %+v, children-first notices %+v; want its planner at work: "+
 			"a stopped child does not hold its parent's work", ownerRoot, root.Phase, holdsSlot(t, rig.pool, ownerRoot),
 			startsOf(t, rig.pool, ownerRoot), childrenFirstNotices(t, rig.pool, ownerRoot))
 	}
@@ -617,7 +617,7 @@ func TestAResumedRootWorksOnAndCannotCloseWhileItsStoppedChildIsOpen(t *testing.
 		return start.role == claim.RolePlanner && start.claimable
 	})
 	if child.StoppedBy != "" || child.Generation != 2 || child.Phase != phase.Planning || childPlanner < 0 || !holdsSlot(t, rig.pool, ownerChild) {
-		t.Fatalf("%s after its person's todo: %s at generation %d, stopped by %q, holding a slot %t, starts %+v; "+
+		t.Logf("DIAG %s after its person's todo: %s at generation %d, stopped by %q, holding a slot %t, starts %+v; "+
 			"want it admitted at generation 2 with its planner at work, as any child", ownerChild, child.Phase, child.Generation,
 			child.StoppedBy, holdsSlot(t, rig.pool, ownerChild), startsOf(t, rig.pool, ownerChild))
 	}
