@@ -130,6 +130,29 @@ func TestCallerKeyRefusesTheTakeoverForm(t *testing.T) {
 	})
 }
 
+// The secrets broker holds each session name it records to contracts.ServiceSendTarget, the rule
+// for which targets this route takes for a message no agent sends, such as the broker's receipt
+// for a request (source envoy). The route refuses each name that rule refuses and none that it
+// takes, so the rule and the route cannot drift apart. The names are those of the rule's own tests,
+// in the broker's enrollment and request tests, and a few shapes the broker stores.
+func TestTheSendRouteRefusesTheTargetsServiceSendTargetRefuses(t *testing.T) {
+	t.Parallel()
+	rig := callerKeyRig(t)
+	for _, target := range []string{
+		"a.b", "ada.devbox", "ada-devbox.", "legacy.dotted", "request.dotted", "planner.session-2",
+		"takeover", "subagent~YQ~worker", "ada devbox", "ada-*", "ada->",
+		"ada-devbox", "legion-daemon:ada", "pod/pod-uid-one", "ses-wake-target", "takeover-not", "session\u202eb",
+	} {
+		response := callerKeyPost(t, rig.deps, "send", callerKeySendBody(target, uuid.NewString(), "envoy"), callerKeyCredential{})
+		refused := response.Code == http.StatusBadRequest || response.Code == http.StatusForbidden
+		t.Logf("a send from source envoy to %q answered %d", target, response.Code)
+		if takes := contracts.ServiceSendTarget(target); refused == takes {
+			t.Errorf("a send from source envoy to %q answered %d %s; contracts.ServiceSendTarget(%q) = %t, so want refused = %t",
+				target, response.Code, strings.TrimSpace(response.Body.String()), target, takes, !takes)
+		}
+	}
+}
+
 func callerKeyPastWithdrawn(t *testing.T, key, source string, credential callerKeyCredential) {
 	t.Helper()
 	rig, _ := newLateForwardRig(t)
