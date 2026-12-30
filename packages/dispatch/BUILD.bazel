@@ -1226,6 +1226,12 @@ filegroup(
     for project, specs in _STUB_ENGINE_SPECS.items()
 ]
 
+# By default, `linux-sandbox` passes through the machine's `/etc/hosts` and `/etc/resolv.conf`
+# without including their contents in the test's cache key, so machines with different copies can
+# share a cached result.
+# With `--nosandbox_default_allow_network`, `linux-sandbox` gives actions without
+# `requires-network` only loopback, so they cannot reach external nameservers listed in
+# `/etc/resolv.conf`.
 _SEALED_BROWSER_DATA = _BUILT_DATA + [
     ":e2e_harness_data",
     "e2e/sealed-browser-run.sh",
