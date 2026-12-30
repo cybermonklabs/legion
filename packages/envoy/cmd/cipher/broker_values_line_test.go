@@ -108,8 +108,11 @@ func TestTheRequestFormsPrintTheBrokersValuesOnOneLine(t *testing.T) {
 	t.Run("request, a state the broker made up", func(t *testing.T) {
 		forgedBroker(t, map[string]any{"POST /v1/requests": map[string]any{"request_id": "req-1", "state": forged}})
 		var stdout, stderr bytes.Buffer
-		run([]string{"request", "--reason", "need it", "SOME_SECRET"}, &stdout, &stderr)
-		everyLineIsOne(t, "request's stdout", stdout.String(), 1)
+		code := run([]string{"request", "--reason", "need it", "SOME_SECRET"}, &stdout, &stderr)
+		const want = "agent-secrets request: the broker returned an unexpected request state\n"
+		if code != 1 || stdout.Len() != 0 || stderr.String() != want {
+			t.Fatalf("request = %d (stdout %q, stderr %q), want 1 with empty stdout and %q", code, stdout.String(), stderr.String(), want)
+		}
 	})
 	t.Run("request, a lifetime the broker did not give", func(t *testing.T) {
 		forgedBroker(t, map[string]any{"POST /v1/requests": map[string]any{
