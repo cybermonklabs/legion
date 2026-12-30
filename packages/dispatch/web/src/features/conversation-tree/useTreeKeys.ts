@@ -33,6 +33,7 @@ export interface TreeKeys {
   readonly startEdit: (row: TreeRow) => void;
   readonly toggleFold: (id: string, open?: boolean) => void;
   readonly tree: AssembledTree;
+  readonly moveRow: (id: string, way: "indent" | "outdent") => void;
   readonly zoom: string | null;
   readonly zoomTo: (id: string | null) => void;
 }
@@ -106,7 +107,7 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
       ? row
       : undefined;
   };
-  /** Words a menu act left on the row go when a key moves the reader. */
+  /** Words a refused move left on the row go when a key moves the reader. */
   const clearWords = () => {
     const { acts, selected } = keys();
     if (selected !== null) acts.say(selected, undefined);
@@ -136,6 +137,30 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
         if (zoom === null) return;
         clearWords();
         zoomTo(zoomAbove(tree, zoom));
+      },
+    },
+    {
+      effect: "moves nothing",
+      id: "tree-indent",
+      keys: "Tab",
+      label: "Put the row under the one above it",
+      palette: false,
+      run: () => {
+        const { moveRow, selected, tree } = keys();
+        if (selected === null || !tree.rows.has(selected)) return;
+        moveRow(selected, "indent");
+      },
+    },
+    {
+      effect: "moves nothing",
+      id: "tree-outdent",
+      keys: "Shift+Tab",
+      label: "Put the row out, under its parent's parent",
+      palette: false,
+      run: () => {
+        const { moveRow, selected, tree } = keys();
+        if (selected === null || !tree.rows.has(selected)) return;
+        moveRow(selected, "outdent");
       },
     },
     {

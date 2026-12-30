@@ -27,8 +27,17 @@ import {
 import { TREE_WORDS } from "./tree-words";
 
 export const REQUIREMENT_HAS_CHECKS = "REQUIREMENT_HAS_CHECKS";
+export const NODE_OPERATION_INPUT = "NODE_OPERATION_INPUT";
 
-export type ActKind = "accept" | "reject" | "text" | "undo";
+export type ActKind = "accept" | "move" | "reject" | "text" | "undo";
+
+/** Where a row stands: under this node, after this one of its children, and, for a check, the
+ *  requirements it serves there. */
+export interface NodePlace {
+  readonly under: string;
+  readonly after?: string;
+  readonly serves?: readonly string[];
+}
 
 export interface UndoStep {
   readonly kind: Exclude<ActKind, "undo"> | "create";
@@ -36,6 +45,8 @@ export interface UndoStep {
   readonly addresses: readonly string[];
   readonly text?: string;
   readonly created?: StoredNode & { readonly line: string };
+  /** Where the row stood before a move, so Ctrl+Z puts it back. */
+  readonly place?: NodePlace;
   /** The write that takes this act back where node-operations cannot: a post's or a question's
    *  own route. */
   readonly request?: WriteRequest;
@@ -79,6 +90,8 @@ export interface NodeActs {
   /** Takes the row away: a proposal through node-operations, a post or a question through its own
    *  route, with the write that puts it back where it stood. */
   drop(row: TreeRow, gone: WriteRequest | undefined, again: WriteRequest | undefined): void;
+  /** Moves the row's node to its new place, with the place it came from for Ctrl+Z. */
+  move(row: TreeRow, address: string, to: NodePlace, back: NodePlace): void;
   reject(row: TreeRow): void;
   /** What a key or a menu item could not do, said on the row the reader is on. */
   say(row: string, words: string | undefined): void;
@@ -255,6 +268,10 @@ export function useNodeActs({
         );
       } else if (code === REQUIREMENT_HAS_CHECKS) {
         note(acted, TREE_WORDS.notes.hasChecks);
+      } else if (press.act === "move" && code === NODE_OPERATION_INPUT) {
+        /** The server refuses to move a reply, which the read does not mark: it says so, and the
+            row keeps its place. */
+        note(acted, TREE_WORDS.notes.replyStays);
       } else if (endedWithoutVerdict(error)) {
         note(acted, TREE_WORDS.notes.unknown);
       } else {
@@ -302,6 +319,33 @@ export function useNodeActs({
       });
     },
     [send, withRevision]
+  );
+
+  const placeOps = useCallback(
+    (address: string, place: NodePlace): NodeOperation[] => {
+      const moved: NodeOperation = withRevision({
+        node: address,
+        op: "move",
+        under: place.under,
+        ...(place.after === undefined ? {} : { after: place.after }),
+      });
+      return place.serves === undefined
+        ? [moved]
+        : [moved, { node: address, op: "set", serves: place.serves }];
+    },
+    [withRevision]
+  );
+
+  const move = useCallback(
+    (row: TreeRow, address: string, to: NodePlace, back: NodePlace) => {
+      send({
+        act: "move",
+        ops: placeOps(address, to),
+        rows: [row.id],
+        step: { addresses: [address], kind: "move", place: back, rows: [row.id] },
+      });
+    },
+    [placeOps, send]
   );
 
   const drop = useCallback(
@@ -453,6 +497,12 @@ export function useNodeActs({
       });
       return;
     }
+    if (step.kind === "move" && step.place !== undefined) {
+      const address = step.addresses[0];
+      if (address === undefined) return;
+      send({ act: "undo", ops: placeOps(address, step.place), rows: step.rows, undone: step });
+      return;
+    }
     if (step.request !== undefined) {
       send({ act: "undo", ops: [], request: step.request, rows: step.rows, undone: step });
       return;
@@ -463,9 +513,9 @@ export function useNodeActs({
         : withRevision({ node: address, op: step.kind === "accept" ? "unsettle" : "restore" })
     );
     send({ act: "undo", ops, rows: step.rows, undone: step });
-  }, [forget, send, takeBack, undoSteps, withRevision]);
+  }, [forget, placeOps, send, takeBack, undoSteps, withRevision]);
 
   const say = useCallback((row: string, words: string | undefined) => note([row], words), [note]);
 
-  return { accept, drop, notes, pending, reject, remember, save, say, undo, undoSteps };
+  return { accept, drop, move, notes, pending, reject, remember, save, say, undo, undoSteps };
 }
