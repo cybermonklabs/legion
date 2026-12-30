@@ -180,7 +180,6 @@ func closePreparationFailure(snapshot CloseSnapshot, err error) error {
 
 type closeStamp struct {
 	read, stamped *pmdoc.Node
-	before        string
 	renamed       []stampedAsk
 }
 
@@ -190,9 +189,6 @@ func (s *Service) stampClose(op *liveOperation, mint func() string) (closeStamp,
 		return closeStamp{}, err
 	}
 	made := closeStamp{read: valid.Node()}
-	if made.before, err = renderBeforeClose(made.read); err != nil {
-		return closeStamp{}, err
-	}
 	_, err = op.change(func() error {
 		var stampErr error
 		made.stamped, _, made.renamed, _, stampErr = stampBlockIDs(op.fork, nil, nil, nil, mint)
@@ -215,19 +211,18 @@ type closeVersion struct {
 	rendering *layoutRendering
 }
 
-func (s *Service) stageCloseVersion(op *liveOperation, stamp closeStamp, again bool) (closeVersion, error) {
+func (s *Service) stageCloseVersion(op *liveOperation, stamp closeStamp) (closeVersion, error) {
 	schema := pmdoc.ServedSchema()
-	made, tree := closeVersion{before: stamp.before}, stamp.stamped
+	var made closeVersion
+	tree := stamp.stamped
 	if len(op.updates) > 0 {
 		valid, err := s.readForkTree(op.fork)
 		if err != nil {
 			return closeVersion{}, err
 		}
 		tree = valid.Node()
-		if again {
-			if made.before, err = renderBeforeClose(stamp.read); err != nil {
-				return closeVersion{}, err
-			}
+		if made.before, err = renderBeforeClose(stamp.read); err != nil {
+			return closeVersion{}, err
 		}
 	}
 	markdown, offsets, layout, err := renderTreeWithLayout(tree)
@@ -319,12 +314,7 @@ func (s *Service) prepareCloseDocument(ctx context.Context, ledger *Ledger, writ
 			return err
 		}
 	}
-	rerender := false
-	made, err := underDocumentSchema(ctx, room, func() (closeVersion, error) {
-		again := rerender
-		rerender = true
-		return s.stageCloseVersion(&op, stamp, again)
-	})
+	made, err := underDocumentSchema(ctx, room, func() (closeVersion, error) { return s.stageCloseVersion(&op, stamp) })
 	if err != nil {
 		return err
 	}

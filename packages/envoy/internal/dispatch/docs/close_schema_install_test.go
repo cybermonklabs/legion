@@ -130,6 +130,7 @@ func TestACloseAcrossAnInstallStoresWhatACloseAfterItStores(t *testing.T) {
 			overtaken := 0
 			for at, installed := 1, true; installed; at++ {
 				t.Run(fmt.Sprintf("an install at check %d", at), func(t *testing.T) {
+					installed = false
 					var record closeRecord
 					if record, installed = write(t, at); !installed {
 						return

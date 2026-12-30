@@ -307,6 +307,7 @@ go_test(
         "ci_check_test.go",
         "clock_seams_hooks_test.go",
         "clock_seams_test.go",
+        "close_schema_install_test.go",
         "closed_edit_source_gate_test.go",
         "closed_issue_comment_hooks_test.go",
         "closed_issue_comment_test.go",
