@@ -33,7 +33,7 @@ interface CreateArtifactOptions {
 
 export type CreateArtifactInput = CreateArtifactOptions &
   (
-    | { readonly file: Blob; readonly content?: undefined; readonly expected_picture_ref?: string }
+    | { readonly file: Blob; readonly content?: undefined }
     | { readonly content: string; readonly file?: undefined }
     | { readonly file?: undefined; readonly content?: undefined }
   );

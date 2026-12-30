@@ -112,10 +112,8 @@ func withQuestionPictures(question, pictures string) string {
 	return question + "\n\n" + pictures
 }
 
-func keepQuestionPictures(question, pictures string) string {
-	if pictures == "" {
-		return question
-	}
+// shownPictures is the set of image addresses that question shows, wherever in it.
+func shownPictures(question string) map[string]bool {
 	shown := make(map[string]bool)
 	if strings.Contains(question, "![") {
 		pmdoc.Walk(pmdoc.ReadForDisplay(question, pmdoc.DisplayLatest), func(node *pmdoc.Node) bool {
@@ -125,6 +123,27 @@ func keepQuestionPictures(question, pictures string) string {
 			return true
 		})
 	}
+	return shown
+}
+
+// withPictures ends question with a paragraph of the picture lines, in order, but for a line whose
+// picture question already shows, which it does not show twice. question is kept as written.
+func withPictures(question string, lines []string) string {
+	shown := shownPictures(question)
+	var missing []string
+	for _, line := range lines {
+		if !shown[pictureAddress(line)] {
+			missing = append(missing, line)
+		}
+	}
+	return withQuestionPictures(question, strings.Join(missing, "\n"))
+}
+
+func keepQuestionPictures(question, pictures string) string {
+	if pictures == "" {
+		return question
+	}
+	shown := shownPictures(question)
 	var missing []string
 	for line := range strings.SplitSeq(pictures, "\n") {
 		if !shown[pictureAddress(line)] {

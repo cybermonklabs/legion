@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect } from "bun:test";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import type { ArtifactUploadResponse, AskRead } from "@legion/contracts";
+import type { AskRead } from "@legion/contracts";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { dispatchCliLive, type useDispatchCliDirectories } from "./dispatch-cli-live";
 import { type DispatchStack, startDispatchStack } from "./dispatch-stack";
@@ -112,55 +112,21 @@ export function useAskRefStack(directories: ReturnType<typeof useDispatchCliDire
     return path;
   }
 
-  async function bearingUpload(title: string) {
+  // Adds a document named "Ridge PNG" to the issue and retires it. A retired document leaves the
+  // issue's document lists and keeps its slug, ridge-png, so the next upload of ridge.png gets
+  // ridge-png-2. The API has no route that retires a document, so this writes the row that marks
+  // it retired.
+  async function retireDocument(issue: string): Promise<void> {
     if (stack === undefined) throw new Error("the Dispatch stack did not start");
-    const { url, token } = stack;
-    const { key } = await createIssue(PROJECT, title);
-    const name = "bearing.png";
-    const file = Bun.file(await picture(key, name), { type: "image/png" });
-    const ref = `dispatch://${key}/artifact/bearing-png`;
-    const post = (expectedRef?: string) => {
-      const body = new FormData();
-      body.set("name", name);
-      body.set("actor", JSON.stringify({ kind: "session", id: SESSION }));
-      if (expectedRef !== undefined) body.set("expected_picture_ref", expectedRef);
-      body.set("file", file, name);
-      return fetch(`${url}/api/v1/issues/${key}/artifacts`, {
-        method: "POST",
-        headers: { Authorization: `Bearer ${token}` },
-        body,
-      });
-    };
-
-    const seed = await post();
-    const seedBody = await seed.text();
-    expect(seed.status, seedBody).toBe(201);
-    const before = await readArtifacts(key);
-    expect(before.filter((row) => row.name === name)).toEqual([
-      {
-        id: expect.any(String),
-        name,
-        deleted_at: null,
-        versions: [{ number: 1, mime: "image/png" }],
-      },
-    ]);
-    const expectNextPin = async () => {
-      const accepted = await post(`${ref}@v2`);
-      const text = await accepted.text();
-      expect(accepted.status, text).toBe(201);
-      const { artifact, version } = JSON.parse(text) as ArtifactUploadResponse;
-      expect(`dispatch://${artifact.issue_key}/artifact/${artifact.slug}@v${version.number}`).toBe(
-        `${ref}@v2`
-      );
-      expect(await readArtifacts(key)).toEqual(
-        before.map((row) =>
-          row.name === name
-            ? { ...row, versions: [...row.versions, { number: 2, mime: "image/png" }] }
-            : row
-        )
-      );
-    };
-    return { key, ref, post, before, expectNextPin };
+    const { artifact } = await asPerson<{ artifact: { id: string; slug: string } }>(
+      "POST",
+      `/api/v1/issues/${issue}/artifacts`,
+      { name: "Ridge PNG", content: "# Ridge\n\nThe old ridge notes.\n" }
+    );
+    expect(artifact.slug).toBe("ridge-png");
+    await stack.readDatabase(async (sql) => {
+      await sql`insert into artifact_retirements (artifact_id) values (${artifact.id}::uuid)`;
+    });
   }
 
   return {
@@ -169,13 +135,13 @@ export function useAskRefStack(directories: ReturnType<typeof useDispatchCliDire
     asPerson,
     ask,
     askV1,
-    bearingUpload,
     cli,
     createIssue,
     editQuestionFile,
     expectAsk,
     picture,
     readArtifacts,
+    retireDocument,
     runAs,
   };
 }

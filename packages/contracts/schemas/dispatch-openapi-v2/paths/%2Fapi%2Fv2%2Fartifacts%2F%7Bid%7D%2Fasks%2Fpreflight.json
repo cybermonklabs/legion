@@ -1,6 +1,6 @@
 {
   "post": {
-    "description": "Check an ask on a project document and its planned image uploads against the current document and project. A 204 response means the checks passed. The route stores nothing.",
+    "description": "Check an ask on a project document, and the image uploads planned before it, against the current document and project, as the uploads and POST /api/v2/artifacts/{id}/asks would check them. pictures names images already uploaded. Each upload names the file it will send, which is also its caption: Dispatch gives it the address its upload to the project would get once the earlier uploads are stored, refuses it as the upload would be refused, and checks the question with every picture's line. A 204 response means the checks passed. The route stores nothing.",
     "operationId": "postApiV2ArtifactsByIdAsksPreflight",
     "parameters": [
       {
@@ -167,7 +167,6 @@
       "NUL_CHARACTER": 400,
       "OIDC_ISSUER_UNAVAILABLE": 503,
       "OIDC_TOKEN_INVALID": 401,
-      "PRECONDITION_FAILED": 409,
       "PROJECT_SCOPE": 403,
       "PROOF_STORE_UNAVAILABLE": 503,
       "QUERY_KEY_UNKNOWN": 400,

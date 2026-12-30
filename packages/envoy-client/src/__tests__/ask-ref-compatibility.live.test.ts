@@ -25,6 +25,7 @@ describe.skipIf(!dispatchStackEnabled)("ask attachment compatibility through Dis
     editQuestionFile,
     expectAsk,
     picture,
+    readArtifacts,
     runAs,
   } = useAskRefStack(directories);
 
@@ -60,7 +61,7 @@ describe.skipIf(!dispatchStackEnabled)("ask attachment compatibility through Dis
     expect(await asPerson<AskRead["ask"][]>("GET", `/api/v1/issues/${key}/asks`)).toEqual([]);
   }, 5_000);
 
-  test("edit-ask points reference edits at the document for a block-backed ask", async () => {
+  test("edit-ask points reference and picture edits at the document for a block-backed ask", async () => {
     const { key } = await createIssue(PROJECT, "Keep the block as the source of its question");
     const markdown = `:::ask{#route-choice urgency="med" multiple="false"}\n${QUESTION}\n\n- Ridge\n:::`;
     await cli(
@@ -77,11 +78,15 @@ describe.skipIf(!dispatchStackEnabled)("ask attachment compatibility through Dis
       return rows.find((candidate) => candidate.block_id === "route-choice");
     });
     const ref = await addRef(key, FIRST_NAME);
+    const image = await picture(key, "ridge.png");
+    const artifactsBefore = await readArtifacts(key);
 
     for (const flags of [
       ["--ref", ref],
       ["--clear-ref"],
       ["--question", REWORDED, "--ref", ref, "--delete-count", "0"],
+      ["--image", image],
+      ["--clear-images"],
     ]) {
       const attempt = await runAs(SESSION, "edit-ask", ["--ask", row.id, ...flags]);
       const output = attempt.stdout + attempt.stderr;
@@ -89,6 +94,7 @@ describe.skipIf(!dispatchStackEnabled)("ask attachment compatibility through Dis
       expect(output).toContain("ASK_BLOCK_TEXT");
     }
     await expectAsk(key, row.id, QUESTION, []);
+    expect(await readArtifacts(key)).toEqual(artifactsBefore);
 
     await cli("edit-ask", "--ask", row.id, "--question", REWORDED);
     await expectAsk(key, row.id, REWORDED, []);

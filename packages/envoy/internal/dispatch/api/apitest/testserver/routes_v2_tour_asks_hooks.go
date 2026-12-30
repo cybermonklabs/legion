@@ -79,6 +79,10 @@ func asksTourSteps() []TourStep {
 			Setup: onAsk(nil, map[string]any{"asked_of": "alice"}), Missing: askMissing,
 		},
 		{
+			Method: http.MethodPost, Pattern: "/asks/{id}/preflight", Status: http.StatusNoContent,
+			Setup: onAsk(nil, map[string]any{"question": "Which way does the tour go now?"}), Missing: askMissing,
+		},
+		{
 			Method: http.MethodDelete, Pattern: "/asks/{id}/followers/{session_id}", Status: http.StatusNoContent,
 			Setup:   follower(func(*testing.T, *RouteTour) string { return apitest.TourSession }),
 			Missing: askMissing,

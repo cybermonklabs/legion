@@ -459,6 +459,16 @@ const server = Bun.serve({
     if (pathname === "/api/v1/issues/DSP-5/comments") {
       return Response.json([]);
     }
+    // This Dispatch lists the ask preflight, so the ask command measures the authored question
+    // alone and lets Dispatch judge the rendered one.
+    if (pathname === "/api/v2" && request.method === "GET") {
+      return Response.json({
+        items: [{ method: "POST", path: "/api/v2/issues/{key}/asks/preflight" }],
+      });
+    }
+    if (pathname === "/api/v2/issues/DSP-1/asks/preflight" && request.method === "POST") {
+      return new Response(null, { status: 204 });
+    }
     if (pathname === "/api/v1/issues/DSP-1/asks" && request.method === "POST") {
       return Response.json({
         id: "ask-a",

@@ -1,12 +1,17 @@
 kind: Fixed
 body: |-
-  Dispatch applies its 1,000 UTF-16 code unit limit to the authored question. A reword keeps
-  attached references and pinned pictures, and a reference edit can replace or clear the attachment.
-  On an older ask without attachment metadata, Dispatch can recover a final `Ref:` line that
-  matches an existing mention on the first question or reference edit. A `Ref:` paragraph typed
-  into a new CLI or browser ask, or into a replacement question, stays part of the question.
-  Before uploading pictures, the CLI checks the planned ask on servers that advertise preflight.
-  An online dry run uses the same check. If a later refusal leaves pictures behind, the CLI lists
+  Dispatch applies its 1,000 UTF-16 code unit limit to the authored question. An ask edit keeps
+  the attached reference and the pictures unless it changes them: `ref` replaces or clears the
+  reference, and the new `pictures` member of `PATCH /api/v1/asks/{id}` and
+  `PATCH /api/v2/asks/{id}` replaces the pictures, or removes them with an empty list. Dispatch
+  adds no `Ref:` footer when the wording already cites the attached reference. On an older ask
+  with no reference record, a reword keeps a final `Ref:` line only while the ask still holds its
+  mention of that target. The ask preflight routes take the file name of each planned upload and
+  check the address that the upload will get, so a slug taken by a retired document no longer
+  stops `dispatch ask`. The new `POST /api/v2/asks/{id}/preflight` checks an edit and its planned
+  uploads before anything is stored. The CLI sends an edit that changes the reference or the
+  pictures together with other fields, and no question, as one `PATCH /api/v1/asks/{id}`, and only
+  to a server that lists that preflight. If a later refusal leaves pictures behind, the CLI lists
   the stored picture versions.
 time: 2026-12-30T08:23:37Z
 custom:

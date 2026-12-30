@@ -278,10 +278,6 @@
                 "minimum": 0,
                 "type": "integer"
               },
-              "expected_picture_ref": {
-                "description": "the expected versioned Dispatch reference for the picture. A mismatch refuses the upload before it saves a version",
-                "type": "string"
-              },
               "file": {
                 "description": "the uploaded bytes; its kind is read from them, whatever the part declares",
                 "format": "binary",

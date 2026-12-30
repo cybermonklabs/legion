@@ -39,7 +39,20 @@ export function dispatch_edit_ask() {
         .string()
         .nullable()
         .describe(
-          "Attach or replace the reference on an ask opened with dispatch ask. Use --clear-ref (null) to remove it, or omit both flags to keep it. For an ask block, edit the document."
+          "Attach or replace the reference on an ask opened with dispatch ask. Use --clear-ref (null) to remove it, or omit both flags to keep it. For an ask block, edit the document. " +
+            "An updated Dispatch server attaches the reference and adds a Ref: line only when the wording does not already cite it. " +
+            "With an older Dispatch server, also send --question: the CLI then writes the Ref: line into the new wording. Without it, the edit is refused and nothing changes."
+        )
+        .optional(),
+      images: z
+        .array(z.string({ min: 1 }), { min: 1 })
+        .nullable()
+        .describe(
+          "In the CLI, replace the pictures of an ask opened with dispatch ask with local PNG, JPEG, GIF or WebP files, in order, each up to 25 MiB. " +
+            "The command checks the bytes, not the extension, and uploads the files to the ask's issue or project. " +
+            "Use --clear-images (null) to remove the pictures, or omit both flags to keep them. It can be the only change in the edit. For an ask block, edit the document. " +
+            "With an older Dispatch server, also send --question: the CLI then writes the new picture lines into the new wording. Without it, the command uploads nothing and changes nothing. " +
+            "A refused edit does not undo the uploads. The error names each picture version that was stored."
         )
         .optional(),
       options: z
@@ -63,6 +76,7 @@ export function dispatch_edit_ask() {
         const input = value as {
           readonly question?: unknown;
           readonly ref?: unknown;
+          readonly images?: unknown;
           readonly options?: unknown;
           readonly multiple?: unknown;
           readonly urgency?: unknown;
@@ -71,6 +85,8 @@ export function dispatch_edit_ask() {
           typeof input.question === "string" ||
           typeof input.ref === "string" ||
           input.ref === null ||
+          Array.isArray(input.images) ||
+          input.images === null ||
           Array.isArray(input.options) ||
           typeof input.multiple === "boolean" ||
           typeof input.urgency === "string"

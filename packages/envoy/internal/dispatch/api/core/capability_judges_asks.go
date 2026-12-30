@@ -3,9 +3,14 @@ package core
 import (
 	"context"
 	"encoding/base64"
+	"errors"
+	"fmt"
 	"slices"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -59,8 +64,19 @@ func (s *Server) askPeopleRefusal(ctx context.Context, q Queryer, owner Owner, q
 	return err
 }
 
-// Preflight checks the ask's current owner, anchor and planned uploads without calling the writer.
-func (k AskKit) Preflight(ctx context.Context, ask asking.NewAsk, actor model.Actor, pictures []askroutes.AskPictureInput, uploads []askroutes.AskPictureUpload) error {
+// PlanPictures gives each image upload that a preflight plans on owner the picture its upload would
+// store, without calling the writer.
+func (k AskKit) PlanPictures(ctx context.Context, owner asking.Owner, uploads []askroutes.AskPictureUpload) ([]askroutes.AskPictureInput, error) {
+	pool, err := k.ReadyPool()
+	if err != nil {
+		return nil, err
+	}
+	return k.planAskPictures(ctx, pool, OwnerOf(owner.IssueKey, owner.ArtifactID), uploads)
+}
+
+// PreflightOpen checks the ask's current owner, anchor and the people it names without calling the
+// writer.
+func (k AskKit) PreflightOpen(ctx context.Context, ask asking.NewAsk, actor model.Actor) error {
 	pool, err := k.ReadyPool()
 	if err != nil {
 		return err
@@ -74,64 +90,129 @@ func (k AskKit) Preflight(ctx context.Context, ask asking.NewAsk, actor model.Ac
 			return err
 		}
 	}
-	if err := k.askPeopleRefusal(ctx, pool, owner, ask.Question); err != nil {
+	return k.askPeopleRefusal(ctx, pool, owner, ask.Question)
+}
+
+// PreflightReword checks an edit of the stored ask's words, and the image uploads it plans, as the
+// write would (judgeAskReword reads the same), without calling the writer. The ask's own rules come
+// before the uploads, and the wording rules after them, over the pictures the uploads add.
+func (k AskKit) PreflightReword(ctx context.Context, id string, input askroutes.EditAskInput, editor asking.Editor, uploads []askroutes.AskPictureUpload) error {
+	pool, err := k.ReadyPool()
+	if err != nil {
 		return err
 	}
-	if uploads == nil {
-		return nil
+	stored, owner, err := k.preflightStoredAsk(ctx, pool, id)
+	if err != nil {
+		return err
 	}
-	if len(uploads) != len(pictures) {
-		return InputErrorf("uploads", apicode.InvalidAsk, "uploads must have one entry for each picture")
+	if err := k.AskUses().Server.RefuseDeleted(stored.Document); err != nil {
+		return err
 	}
+	edit, err := askroutes.EditOf(input)
+	if err != nil {
+		return err
+	}
+	if len(uploads) > 0 {
+		if err := asking.RefuseEdit(stored.Ask, edit, editor); err != nil {
+			return err
+		}
+		uploaded, err := k.planAskPictures(ctx, pool, owner, uploads)
+		if err != nil {
+			return err
+		}
+		var given []askroutes.AskPictureInput
+		if input.Pictures != nil {
+			given = *input.Pictures
+		}
+		pictures := append(slices.Clone(given), uploaded...)
+		input.Pictures = &pictures
+		if edit, err = askroutes.EditOf(input); err != nil {
+			return err
+		}
+	}
+	return k.AskUses().RefuseRewording(ctx, pool, stored.Ask, edit, editor)
+}
+
+// PreflightHandOn checks that the stored ask may be handed to another person, without calling the
+// writer.
+func (k AskKit) PreflightHandOn(ctx context.Context, id string) error {
+	pool, err := k.ReadyPool()
+	if err != nil {
+		return err
+	}
+	stored, _, err := k.preflightStoredAsk(ctx, pool, id)
+	if err != nil {
+		return err
+	}
+	return asking.RefuseHandingOn(stored.Ask)
+}
+
+// preflightStoredAsk reads the ask that a preflight edits, and refuses it where its owner is not open.
+func (k AskKit) preflightStoredAsk(ctx context.Context, q Queryer, id string) (asks.Stored, Owner, error) {
+	stored, err := asks.StoredUnchecked(ctx, q, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = askroutes.NoAsk(id)
+	}
+	if err != nil {
+		return asks.Stored{}, Owner{}, err
+	}
+	owner := OwnerOf(stored.Ask.IssueKey, stored.Ask.ArtifactID)
+	return stored, owner, OpenOwnerRefusal(ctx, q, owner, RefusedWhenClosed)
+}
+
+// planAskPictures gives each image upload on owner, in order, the picture its upload would store:
+// the address that the upload would get once the uploads before it are stored (as
+// fileUploadDestination assigns it, and nextArtifactSlug against every stored reference key),
+// captioned by its file name. An upload that the upload route would refuse is refused as that route
+// refuses it.
+func (s *Server) planAskPictures(ctx context.Context, q Queryer, owner Owner, uploads []askroutes.AskPictureUpload) ([]askroutes.AskPictureInput, error) {
 	if len(uploads) == 0 {
-		return nil
+		return nil, nil
 	}
 	target := ArtifactTarget{IssueKey: owner.IssueKey}
 	if target.IssueKey == nil {
-		target.Project, err = k.AskReads().In(pool).OwnerProject(ctx, owner.IssueKey, owner.ArtifactID)
+		project, err := s.AskReads().In(q).OwnerProject(ctx, owner.IssueKey, owner.ArtifactID)
 		if err != nil {
-			return err
+			return nil, err
 		}
+		target.Project = project
 	}
-	return k.preflightAskUploads(ctx, pool, target, pictures, uploads)
-}
-
-func (s *Server) preflightAskUploads(ctx context.Context, q Queryer, target ArtifactTarget, pictures []askroutes.AskPictureInput, uploads []askroutes.AskPictureUpload) error {
 	planned := make(plannedArtifacts, len(uploads))
+	pictures := make([]askroutes.AskPictureInput, len(uploads))
 	for index, upload := range uploads {
-		picture := pictures[index]
 		header, err := base64.StdEncoding.DecodeString(upload.Header)
 		if err != nil {
-			return InputErrorf("uploads", apicode.InvalidArtifact, "picture upload header must be base64-encoded")
+			return nil, InputErrorf("uploads", apicode.InvalidArtifact, "picture upload header must be base64-encoded")
 		}
 		if upload.Size < 0 || len(header) > min(upload.Size, 512) {
-			return InputErrorf("uploads", apicode.InvalidArtifact, "picture upload header must fit within the file and use at most 512 bytes")
+			return nil, InputErrorf("uploads", apicode.InvalidArtifact, "picture upload header must fit within the file and use at most 512 bytes")
 		}
-		input, err := formUploadInput(JsonArtifactUpload{Name: picture.Name}, &UploadFile{ContentType: upload.MIME, Content: header})
+		input, err := formUploadInput(JsonArtifactUpload{Name: upload.Name}, &UploadFile{ContentType: upload.MIME, Content: header})
 		if err != nil {
-			return err
+			return nil, err
 		}
 		kind, _, err := uploadKindOf(input, target, upload.Size)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if kind != "image" {
-			return InputErrorf("uploads", apicode.InvalidArtifact, "%q must upload as a PNG, JPEG, GIF or WebP image", picture.Name)
+			return nil, InputErrorf("uploads", apicode.InvalidArtifact, "%q must upload as a PNG, JPEG, GIF or WebP image", upload.Name)
 		}
 		destination, err := s.fileUploadDestination(ctx, q, target, input, kind, planned)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		artifact := destination.uploaded(target, kind)
 		if destination.created {
 			artifact.Name = input.name
 		}
 		number := destination.standing().Number + 1
-		if err := pictureUploadRefusal(target, artifact.Slug, number, picture.Ref); err != nil {
-			return err
-		}
 		artifact.Versions = []model.Version{{Number: number}}
 		planned[artifact.Slug] = artifact
+		pictures[index] = askroutes.AskPictureInput{
+			Name: upload.Name,
+			Ref:  fmt.Sprintf("dispatch://%s/artifact/%s@v%d", target.RefPrefix(), artifact.Slug, number),
+		}
 	}
-	return nil
+	return pictures, nil
 }

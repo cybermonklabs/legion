@@ -284,10 +284,6 @@ func MultipartSchema(writesContent bool) map[string]any {
 			"description": "the base this upload replaces as one JSON object, as the JSON body's " +
 				"`precondition` field",
 		},
-		"expected_picture_ref": map[string]any{
-			"type":        "string",
-			"description": "the expected versioned Dispatch reference for the picture. A mismatch refuses the upload before it saves a version",
-		},
 		contracts.DispatchUploadSourceField: map[string]any{
 			"type": "string",
 			"description": "Only POST /api/v1/agents/{session_id}/artifacts uses this field for access log attribution. " +

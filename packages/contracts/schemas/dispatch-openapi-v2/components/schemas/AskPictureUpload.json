@@ -9,12 +9,17 @@
       "description": "Media type to declare when uploading the file.",
       "type": "string"
     },
+    "name": {
+      "description": "The file name that the upload will send, which is also the picture's caption.",
+      "type": "string"
+    },
     "size": {
       "description": "File size in bytes.",
       "type": "integer"
     }
   },
   "required": [
+    "name",
     "size",
     "mime",
     "header"

@@ -101,6 +101,7 @@ function canonicalExternalIssueRef(value: string): string {
 
 const pictureSendingTools: Readonly<Record<string, true>> = {
   dispatch_ask: true,
+  dispatch_edit_ask: true,
   dispatch_comment: true,
   dispatch_message: true,
 };
@@ -694,7 +695,11 @@ export async function checkDispatchCall(input: DispatchCallCheckInput): Promise<
   const pictures =
     pictureSendingTools[tool] === true ? await localPictures(owner.args.images, cwd, problems) : [];
   const checkedArgs = parsed.success && !standIn ? (parsed.data as ToolArguments) : owner.args;
-  if (tool === "dispatch_ask" && typeof checkedArgs.question === "string" && pictures.length > 0) {
+  if (
+    (tool === "dispatch_ask" || tool === "dispatch_edit_ask") &&
+    typeof checkedArgs.question === "string" &&
+    pictures.length > 0
+  ) {
     const minimum = withAskPictures(
       checkedArgs.question,
       pictures.map(({ name }) => pictureLine(name, "dispatch://x/artifact/x@v1"))

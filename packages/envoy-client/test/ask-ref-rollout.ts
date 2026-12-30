@@ -240,6 +240,137 @@ try {
           );
         }
       );
+      // An ask the candidate CLI opens with a reference to chart.md and the north buoy picture.
+      async function openPictured(title: string) {
+        const key = await issue(title);
+        await api("POST", `/api/v1/issues/${key}/artifacts`, {
+          name: "chart.md",
+          content: "# Chart\n\nThe inlet is east of the pier.\n",
+        });
+        const target = `dispatch://${key}/artifact/chart-md`;
+        const opened = await good(
+          candidate,
+          "ask",
+          "--issue",
+          key,
+          "--question",
+          beforeWording,
+          "--ref",
+          target,
+          "--image",
+          pictureA
+        );
+        const id = /^Asked ([0-9a-f-]{36}) on /m.exec(opened)?.[1];
+        assert.ok(id, opened);
+        const route = `/api/v1/asks/${id}`;
+        const picture = (name: string) =>
+          `![${name}.png](dispatch://${key}/artifact/${name}-png@v1)`;
+        const { ask } = await api("GET", route);
+        assert.equal(
+          ask.question,
+          `${beforeWording}\n\nRef: ${target}\n\n${picture("north-buoy")}`
+        );
+        return { key, id, route, target, picture };
+      }
+      await check(
+        `the candidate CLI's --ref with --urgency, which the ${previousServer ? "previous server would drop, is refused before any write" : "candidate server applies in one edit"}`,
+        async () => {
+          const { key, id, route, picture } = await openPictured("Change reference and urgency");
+          await api("POST", `/api/v1/issues/${key}/artifacts`, {
+            name: "tide.md",
+            content: "# Tide\n\nHigh water is at noon.\n",
+          });
+          const other = `dispatch://${key}/artifact/tide-md`;
+          const before = await snapshot(key);
+          const result = await cli(
+            candidate,
+            "edit-ask",
+            "--ask",
+            id,
+            "--ref",
+            other,
+            "--urgency",
+            "high"
+          );
+          const output = result.out + result.err;
+          if (previousServer) {
+            assert.notEqual(result.exit, 0, output);
+            assert.deepEqual(await snapshot(key), before, "a refused mixed edit changed the issue");
+            return;
+          }
+          assert.equal(result.exit, 0, output);
+          const { ask } = await api("GET", route);
+          assert.equal(
+            ask.question,
+            `${beforeWording}\n\nRef: ${other}\n\n${picture("north-buoy")}`
+          );
+          assert.equal(ask.urgency, "high");
+        }
+      );
+      await check(
+        `the candidate CLI's --image with no new wording is ${previousServer ? "refused before any upload" : "the ask's new picture"}`,
+        async () => {
+          const { key, id, route, target, picture } = await openPictured(
+            "Replace the buoy picture"
+          );
+          const before = await snapshot(key);
+          const result = await cli(candidate, "edit-ask", "--ask", id, "--image", pictureB);
+          const output = result.out + result.err;
+          if (previousServer) {
+            assert.notEqual(result.exit, 0, output);
+            assert.deepEqual(
+              await snapshot(key),
+              before,
+              "a refused picture edit changed the asks or the artifacts"
+            );
+            return;
+          }
+          assert.equal(result.exit, 0, output);
+          const { ask } = await api("GET", route);
+          assert.equal(
+            ask.question,
+            `${beforeWording}\n\nRef: ${target}\n\n${picture("south-buoy")}`
+          );
+        }
+      );
+      await check("the candidate CLI's --image with new wording replaces the picture", async () => {
+        const { key, id, route, target, picture } = await openPictured(
+          "Reword and replace a picture"
+        );
+        const changed = join(work, `${key}-reword.md`);
+        await Bun.write(changed, afterWording);
+        await good(
+          candidate,
+          "edit-ask",
+          "--ask",
+          id,
+          "--question-file",
+          changed,
+          "--image",
+          pictureB
+        );
+        const { ask } = await api("GET", route);
+        assert.equal(ask.question, `${afterWording}\n\nRef: ${target}\n\n${picture("south-buoy")}`);
+      });
+      await check(
+        "the candidate CLI's --clear-images with new wording keeps the reference",
+        async () => {
+          const { key, id, route, target } = await openPictured("Reword and clear a picture");
+          const changed = join(work, `${key}-reword.md`);
+          await Bun.write(changed, afterWording);
+          await good(
+            candidate,
+            "edit-ask",
+            "--ask",
+            id,
+            "--question-file",
+            changed,
+            "--clear-images"
+          );
+          const { ask } = await api("GET", route);
+          assert.equal(ask.question, `${afterWording}\n\nRef: ${target}`);
+        }
+      );
       if (previousServer) {
         await check(
           "older server refuses a 967-unit ask whose pictures exceed its rendered question limit",
@@ -283,7 +414,7 @@ try {
       await stack.stop();
     }
   }
-  assert.equal(count, 7, "UNKNOWN: some rollout cases did not run");
+  assert.equal(count, 15, "UNKNOWN: some rollout cases did not run");
   assert.deepEqual(failures, []);
 } finally {
   await rm(work, { recursive: true, force: true });

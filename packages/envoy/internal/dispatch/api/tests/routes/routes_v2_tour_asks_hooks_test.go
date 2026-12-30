@@ -147,3 +147,45 @@ func TestAskPreflightDoesNotClaimOrReplayARequestKey(t *testing.T) {
 		})
 	}
 }
+
+func TestAskEditPreflightDoesNotClaimOrReplayARequestKey(t *testing.T) {
+	t.Parallel()
+	tour := testserver.NewRouteTour(t)
+	askID := tour.Ask(t, tour.Issue(t))
+	request := testserver.TourRequest{Path: map[string]string{"id": askID}, As: testserver.TourPerson("alice"),
+		Body: map[string]string{"question": "Which way does the keyed tour go?"}}
+	edit := tour.RequireMounted(t, http.MethodPatch, "/asks/{id}")
+	used := uuid.NewString()
+	recorded := tour.Send(t, edit, request, used)
+	apitest.RequireTaken(t, "reword the ask under a request key", recorded, http.StatusOK)
+	kept := apitest.RequestKeysNaming(t, tour.Database, used)[used]
+	if kept == "" || recorded.Header().Get(contracts.IdempotencyKeyHeader) != used {
+		t.Fatalf("the keyed reword did not echo and store %q: headers=%v row=%s", used, recorded.Header(), kept)
+	}
+	keptQuestion := func() int64 {
+		return apitest.CountRows(t, tour.Database, `select count(*) from asks where id = $1 and question = $2`,
+			askID, "Which way does the keyed tour go?")
+	}
+	if count := keptQuestion(); count != 1 {
+		t.Fatalf("the keyed reword left %d asks with its question, want one", count)
+	}
+
+	preflight := tour.RequireMounted(t, http.MethodPost, "/asks/{id}/preflight")
+	request.Body = map[string]string{"question": "Which way should the tour go next?"}
+	fresh := uuid.NewString()
+	for _, key := range []string{"", used, fresh} {
+		response := tour.Send(t, preflight, request, key)
+		if response.Code != http.StatusNoContent || response.Body.Len() != 0 ||
+			len(response.Header().Values(contracts.IdempotencyKeyHeader)) != 0 ||
+			len(response.Header().Values(contracts.IdempotencyReplayedHeader)) != 0 {
+			t.Errorf("edit preflight with key %q: status=%d headers=%v body=%s, want 204 without a body or request-key headers",
+				key, response.Code, response.Header(), response.Body.String())
+		}
+	}
+	if keys := apitest.RequestKeysNaming(t, tour.Database, used, fresh); len(keys) != 1 || keys[used] != kept {
+		t.Errorf("the edit preflight changed the request key store: rows=%v, want only the reword's existing row", keys)
+	}
+	if count := keptQuestion(); count != 1 {
+		t.Errorf("the edit preflight changed the ask: %d asks keep the reword's question, want one", count)
+	}
+}

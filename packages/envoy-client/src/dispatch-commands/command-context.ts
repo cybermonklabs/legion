@@ -3,12 +3,7 @@ import { goTrimSpace } from "@legion/contracts/go-blank";
 import { defaultExec, resolveOrigin } from "../dispatch-cwd";
 import { DispatchWriteLandedError } from "../dispatch-http";
 import type { Owner } from "../dispatch-owner";
-import {
-  shownPictures,
-  type UploadedPicture,
-  uploadPictures,
-  withUploadedPictures,
-} from "../dispatch-picture-tools";
+import { shownPictures, uploadPictures, withUploadedPictures } from "../dispatch-picture-tools";
 import { ToolInputError } from "../tool-input-errors";
 import type { Reading } from "./as-of";
 import {
@@ -73,8 +68,7 @@ export async function commandContext(
   };
   const uploadToOwner = (
     owner: string,
-    upload: (input: CreateArtifactInput) => Promise<ArtifactUploadResponse>,
-    planned?: readonly UploadedPicture[]
+    upload: (input: CreateArtifactInput) => Promise<ArtifactUploadResponse>
   ) =>
     uploadPictures(
       pictures,
@@ -87,13 +81,12 @@ export async function commandContext(
             { cause: error }
           );
         }),
-      actor,
-      planned
+      actor
     );
-  const uploadTo = (to: Owner, planned?: readonly UploadedPicture[]) =>
+  const uploadTo = (to: Owner) =>
     to.kind === "project"
-      ? uploadToOwner(to.project, (upload) => client.projectArtifact(to.project, upload), planned)
-      : uploadToOwner(to.issue, (upload) => client.artifact(to.issue, upload), planned);
+      ? uploadToOwner(to.project, (upload) => client.projectArtifact(to.project, upload))
+      : uploadToOwner(to.issue, (upload) => client.artifact(to.issue, upload));
   const { hostSession } = session;
   return {
     ...session,

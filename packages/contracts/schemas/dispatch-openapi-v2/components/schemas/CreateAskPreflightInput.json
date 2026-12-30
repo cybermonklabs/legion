@@ -65,7 +65,7 @@
       "type": "string"
     },
     "uploads": {
-      "description": "When planning uploads, one entry for each picture in the same order.",
+      "description": "Images to upload before the ask, each one more picture after pictures, in order. Dispatch gives each upload the address its upload would get once the earlier ones are stored, refuses an upload as the upload itself would be refused, and checks the question with every picture's line.",
       "items": {
         "$ref": "#/components/schemas/AskPictureUpload"
       },

@@ -133,6 +133,7 @@ var deletedDocumentAnswers = map[string]deletedDocumentAnswer{
 	"PUT /api/v2/asks/{id}/state":                   answer410,
 	"PATCH /api/v1/asks/{id}":                       answer410,
 	"PATCH /api/v2/asks/{id}":                       answer410,
+	"POST /api/v2/asks/{id}/preflight":              answer410,
 	"POST /api/v1/asks/{id}/rewrites":               answer410,
 	"POST /api/v2/asks/{id}/rewrites":               answer410,
 	"POST /api/v1/asks/{id}/instructed-rewrites":    answer410,

@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
@@ -17,6 +18,7 @@ type EditAskInput struct {
 	Question         *string            `json:"question" description:"New wording. When authored_question is supplied, question carries the rendered text for older servers."`
 	AuthoredQuestion *string            `json:"authored_question,omitempty" description:"New authored wording when question carries the rendered text for older servers."`
 	Ref              *string            `json:"ref,omitempty" description:"Omit to keep the attached reference, send a Dispatch reference to replace it, or send an empty string to clear it. For a block-backed ask, edit the document."`
+	Pictures         *[]AskPictureInput `json:"pictures,omitempty" description:"Omit to keep the ask's pictures. Send images uploaded before the edit, each named by its artifact version reference, to make them the ask's pictures, in order, after its wording and its reference; an empty list removes them. A picture the wording already shows is not shown again. Without question, the wording is the current one without its pictures. For a block-backed ask, edit the document."`
 	Options          *[]model.AskOption `json:"options"`
 	Multiple         *bool              `json:"multiple"`
 	Urgency          *string            `json:"urgency"`
@@ -25,21 +27,8 @@ type EditAskInput struct {
 }
 
 func (input EditAskInput) empty() bool {
-	return input.Question == nil && input.AuthoredQuestion == nil && input.Ref == nil &&
+	return input.Question == nil && input.AuthoredQuestion == nil && input.Ref == nil && input.Pictures == nil &&
 		input.Options == nil && input.Multiple == nil && input.Urgency == nil
-}
-
-// EditAskReferenceInput changes an ask's attached reference together with its options, multiple or
-// urgency. A block-backed ask takes no reference edit, so this edit writes no document text and
-// takes no delete count.
-type EditAskReferenceInput struct {
-	Ref              *string            `json:"ref" description:"Send a Dispatch reference to replace the attached reference, or an empty string to clear it."`
-	Question         *string            `json:"question,omitempty" description:"Refused. This route keeps the question; reword it with PATCH /api/v1/asks/{id}."`
-	AuthoredQuestion *string            `json:"authored_question,omitempty" description:"Refused, as question is."`
-	Options          *[]model.AskOption `json:"options"`
-	Multiple         *bool              `json:"multiple"`
-	Urgency          *string            `json:"urgency"`
-	Actor            *model.Actor       `json:"actor"`
 }
 
 // EditAskV2Input rewords an ask, or hands it to another person.
@@ -62,30 +51,93 @@ func (h *Routes) Edit(w http.ResponseWriter, r *http.Request) {
 	if !h.decode(w, r, &input) {
 		return
 	}
-	h.editV1(w, r, input)
-}
-
-// EditReference applies a reference edit together with other fields on /api/v1.
-func (h *Routes) EditReference(w http.ResponseWriter, r *http.Request) {
-	var input EditAskReferenceInput
-	if !h.decode(w, r, &input) {
-		return
-	}
-	if input.Ref == nil || input.Question != nil || input.AuthoredQuestion != nil ||
-		(input.Options == nil && input.Multiple == nil && input.Urgency == nil) {
-		h.Kit.Refuse(w, r, apicode.RefuseInput("ref", apicode.InvalidAsk,
-			"send ref and at least one of options, multiple or urgency, without a question"))
-		return
-	}
-	h.editV1(w, r, EditAskInput{Ref: input.Ref, Options: input.Options, Multiple: input.Multiple, Urgency: input.Urgency, Actor: input.Actor})
-}
-
-func (h *Routes) editV1(w http.ResponseWriter, r *http.Request, input EditAskInput) {
 	ask, ok := h.reword(w, r, input, nil)
 	if !ok {
 		return
 	}
 	h.Kit.Answer(w, http.StatusOK, h.shaped(r, ask))
+}
+
+// EditAskPreflightInput describes an edit of an ask and the images that will be uploaded before it.
+type EditAskPreflightInput struct {
+	EditAskV2Input
+	Uploads []AskPictureUpload `json:"uploads,omitempty" description:"Images to upload before the edit, each one more picture after pictures, in order; without pictures, the uploads alone are the ask's pictures from now on. Dispatch gives each upload the address its upload would get once the earlier ones are stored."`
+}
+
+// PreflightEdit checks an edit of an ask, and the image uploads it plans, as the edit and the
+// uploads would, without storing any of them.
+func (h *Routes) PreflightEdit(w http.ResponseWriter, r *http.Request, input EditAskPreflightInput) {
+	id, ok := h.readableAsk(w, r)
+	if !ok {
+		return
+	}
+	if err := h.preflightEdit(r, id, input); err != nil {
+		h.Kit.Refuse(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// preflightEdit goes through the steps of EditV2 in its order, and stops before each write.
+func (h *Routes) preflightEdit(r *http.Request, id string, input EditAskPreflightInput) error {
+	edit := input.EditAskV2Input
+	if len(input.Uploads) > 0 && edit.Pictures == nil {
+		edit.Pictures = &[]AskPictureInput{}
+	}
+	if err := RefuseTwoEdits(edit); err != nil {
+		return err
+	}
+	if edit.AskedOf != nil {
+		return h.preflightHandOn(r, id, *edit.AskedOf)
+	}
+	if err := RefuseEmptyEdit(edit.EditAskInput); err != nil {
+		return err
+	}
+	who, _, err := h.Kit.Writer(r, edit.Actor)
+	if err != nil {
+		return err
+	}
+	if _, err := EditOf(edit.EditAskInput); err != nil {
+		return err
+	}
+	caller, err := h.Kit.Caller(r)
+	if err != nil {
+		return err
+	}
+	editor := asking.Editor{Who: who, HoldsPerson: caller.Credential.Holds(model.ScopePerson)}
+	if caller.Credential.IsPerson() {
+		person, err := h.Kit.Person(r)
+		if err != nil {
+			return err
+		}
+		person.Credential = nil
+		acting, err := apiform.ActingSession(r.Context(), person, edit.Actor, h.Kit.MayNameSession)
+		if err != nil {
+			return err
+		}
+		editor.AsPerson = &acting
+	}
+	return h.Kit.PreflightReword(r.Context(), id, edit.EditAskInput, editor, input.Uploads)
+}
+
+func (h *Routes) preflightHandOn(r *http.Request, id, named string) error {
+	if _, err := h.Kit.Person(r); err != nil {
+		return err
+	}
+	caller, err := h.Kit.Caller(r)
+	if err != nil {
+		return err
+	}
+	if err := RefusePersonPod(caller.Credential, ToHandOn); err != nil {
+		return err
+	}
+	if err := RefuseNobodyAsked(named); err != nil {
+		return err
+	}
+	if _, err := h.Kit.MayBeAsked(r.Context(), named, func() (string, error) { return h.Asks.Reads.ProjectUnchecked(r.Context(), id) }); err != nil {
+		return err
+	}
+	return h.Kit.PreflightHandOn(r.Context(), id)
 }
 
 // EditV2 rewords an ask or hands it on, on /api/v2.
@@ -187,6 +239,13 @@ func EditOf(input EditAskInput) (asking.Edit, error) {
 		if err := asking.RefuseEmptyQuestion(*edit.Question); err != nil {
 			return asking.Edit{}, err
 		}
+	}
+	if input.Pictures != nil {
+		lines, err := askPictureLines(*input.Pictures)
+		if err != nil {
+			return asking.Edit{}, err
+		}
+		edit.Pictures = &lines
 	}
 	if input.Options != nil {
 		options := linedOptions(*input.Options)

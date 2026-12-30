@@ -394,7 +394,6 @@ func callerWrites() map[string]callerRequest {
 	}
 
 	add("PATCH /api/v1/asks/{id}", byID("/api/v1/asks/", "", aliceAsk, map[string]any{"question": "Which way does alice go now?"}))
-	add("PATCH /api/v1/asks/{id}/reference", byID("/api/v1/asks/", "/reference", aliceAsk, map[string]any{"ref": "", "multiple": true}))
 	add("PATCH /api/v1/issues/{key}", issue("", func(*testing.T, *testserver.RouteTour, apitest.TourIssue) any {
 		return map[string]any{"title": "The tour renamed this issue"}
 	}))

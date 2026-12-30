@@ -290,14 +290,17 @@ Oh My Pi does not add this list to model requests.
 Claude Code includes a capped list when the session starts, resumes or compacts, and when a subagent starts.
 
 `dispatch ask` checks the authored question before it adds links and images.
-When the server supports ask preflight, it checks the planned ask and picture uploads before
-the CLI stores any pictures. An online `--dry-run` can run the same check.
-If the ask fails after uploads, the error lists the picture versions the CLI stored.
-`dispatch edit-ask` keeps an attached reference when it rewords the question.
-Use `--ref <address>` to replace it or `--clear-ref` to remove it.
-This applies to an attachment made with `--ref`. You can change a paragraph you wrote in the
+When the server supports ask preflight, the server checks the ask and assigns each picture its
+address before the CLI uploads anything. An online `--dry-run` runs the same check and uploads
+nothing. If the ask fails after uploads, the error lists the picture versions the CLI stored.
+`dispatch edit-ask` keeps the attached reference and pictures unless you change them.
+Use `--ref <address>` to replace the reference or `--clear-ref` to remove it.
+Use `--image <file>`, once per picture, to replace the pictures, or `--clear-images` to remove them.
+These change only what `dispatch ask` attached. You can change a paragraph you wrote in the
 question by editing the question text.
-To change a reference written into a document's ask block, edit that block.
+An older server changes the reference or pictures only together with new wording, so also send
+`--question`. Without it, the edit is refused before the CLI uploads or writes anything.
+To change a reference or picture in a document's ask block, edit that block.
 When the question offers choices, give each choice its own `--option` so the reader can select it.
 Put supporting facts in the issue or in a document it links to.
 

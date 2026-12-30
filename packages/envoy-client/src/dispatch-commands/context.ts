@@ -245,7 +245,7 @@ export interface CommandContext extends SessionContext {
     upload: (upload: CreateArtifactInput) => Promise<ArtifactUploadResponse>
   ): Promise<string>;
   writePictures(owner: Owner, text: string): Promise<string>;
-  uploadPictures(owner: Owner, planned?: readonly UploadedPicture[]): Promise<UploadedPicture[]>;
+  uploadPictures(owner: Owner): Promise<UploadedPicture[]>;
   readonly shown: Set<string> | undefined;
 }
 

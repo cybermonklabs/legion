@@ -2301,18 +2301,7 @@ export class DispatchClient {
   }
 
   async editAsk(id: string, input: EditAskInput): Promise<WithWriteRecipients<AskWithTrees>> {
-    const path = ["api", "v1", "asks", id];
-    if (
-      typeof input.ref === "string" &&
-      typeof input.question !== "string" &&
-      typeof input.authored_question !== "string" &&
-      (Array.isArray(input.options) ||
-        typeof input.multiple === "boolean" ||
-        typeof input.urgency === "string")
-    ) {
-      path.push("reference");
-    }
-    return this.#write("PATCH", path, WRITE_ROWS.editAsk, input);
+    return this.#write("PATCH", ["api", "v1", "asks", id], WRITE_ROWS.editAsk, input);
   }
 
   async comment(issue: string, input: CreateCommentInput): Promise<Advised<CommentWriteResponse>> {
@@ -3601,8 +3590,6 @@ export class DispatchClient {
       form.set("precondition", JSON.stringify(input.precondition));
     if (input.delete_count !== undefined) form.set("delete_count", String(input.delete_count));
     if (input.actor !== undefined) form.set("actor", JSON.stringify(input.actor));
-    if (input.expected_picture_ref !== undefined)
-      form.set("expected_picture_ref", input.expected_picture_ref);
     form.set("file", input.file, input.name);
     return this.#form(path, form, row, key);
   }
@@ -3638,10 +3625,15 @@ export class DispatchClient {
     body?: string,
     read: CutlessRead = {}
   ): Promise<RouteAnswer> {
-    const askPreflight =
-      method === "POST" && /^\/api\/v2\/(?:issues|artifacts)\/[^/]+\/asks\/preflight$/.test(path);
-    const writes = UNKEYED_REQUESTS[method].writes && !askPreflight;
     const target = new URL(path.slice(1), `${this.#baseUrl}/`);
+    // The ask preflights store nothing and take no request key. The path is matched without its
+    // query string, so a query cannot turn a preflight into a keyed write.
+    const askPreflight =
+      method === "POST" &&
+      /\/api\/v2\/(?:(?:issues|artifacts)\/[^/]+\/asks|asks\/[^/]+)\/preflight$/.test(
+        target.pathname
+      );
+    const writes = UNKEYED_REQUESTS[method].writes && !askPreflight;
     const url = target.toString();
     const encoded = body === undefined ? undefined : { content: body, type: "application/json" };
     if (method === "POST" && target.pathname.endsWith("/api/v2/session-moves")) {

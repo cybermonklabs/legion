@@ -43,6 +43,13 @@
         "array"
       ]
     },
+    "pictures": {
+      "description": "Omit to keep the ask's pictures. Send images uploaded before the edit, each named by its artifact version reference, to make them the ask's pictures, in order, after its wording and its reference; an empty list removes them. A picture the wording already shows is not shown again. Without question, the wording is the current one without its pictures. For a block-backed ask, edit the document.",
+      "items": {
+        "$ref": "#/components/schemas/AskPictureInput"
+      },
+      "type": "array"
+    },
     "question": {
       "description": "New wording. When authored_question is supplied, question carries the rendered text for older servers.",
       "type": [

@@ -95,7 +95,6 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 	question := func(block string) string { return askOfBlock(t, handler, owner+"/asks", questions.ID, block) }
 	rewritten := func(block string) string { return askOfBlock(t, handler, owner+"/asks", rewrites.ID, block) }
 	followedV1, followedV2, snoozed := question("followed_v1"), question("followed_v2"), question("snoozed")
-	referenced := apitest.CreateEditableAsk(t, handler, issue.Key).ID
 
 	request := func(method, target string, body any) func(t *testing.T) *httptest.ResponseRecorder {
 		return func(t *testing.T) *httptest.ResponseRecorder {
@@ -266,11 +265,8 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 			request(http.MethodPost, "/api/v1/asks/"+question("resolved")+"/resolve", map[string]any{"kind": "resolved", "reason": "Settled on the issue."})},
 		{"PUT /api/v1/asks/{id}/asked-of", questions.ID, http.StatusOK,
 			request(http.MethodPut, "/api/v1/asks/"+question("handed_on")+"/asked-of", map[string]any{"asked_of": "bob"})},
-		{"PATCH /api/v1/asks/{id}/reference", threads.ID, http.StatusOK, func(t *testing.T) *httptest.ResponseRecorder {
-			return apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+referenced+"/reference", map[string]any{
-				"ref": "dispatch://" + issue.Key + "/artifact/" + threads.Slug, "urgency": "high", "actor": apitest.SessionActor(),
-			})
-		}},
+		{"POST /api/v2/asks/{id}/preflight", spec, http.StatusNoContent,
+			request(http.MethodPost, "/api/v2/asks/"+askID+"/preflight", map[string]string{"question": "Which one, checked first?"})},
 		{"PUT /api/v1/asks/{id}/followers/{session_id}", questions.ID, http.StatusNoContent, func(t *testing.T) *httptest.ResponseRecorder {
 			return apitest.SessionRequest(t, handler, http.MethodPut, "/api/v1/asks/"+followedV1+"/followers/"+askFollowerV1,
 				map[string]any{"actor": map[string]any{"kind": "session", "id": askFollowerV1}})
