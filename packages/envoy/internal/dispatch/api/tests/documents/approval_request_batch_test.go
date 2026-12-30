@@ -159,13 +159,13 @@ func countedApprovalRequest(t *testing.T, handler http.Handler, artifactID strin
 //     document's issue, the question map its events name (requestApproval);
 //  15. the open approval ask naming this document, which there is none of
 //     (asks.OpenRequest);
-//  16. the person this request reaches, which the answer names (askWaitingOnPerson, the one rule
+//  16. the person this request reaches, which the answer names (asks.WaitsOn, the one rule
 //     every read of that person shares), read over the owner before the ask's row is queued;
 //  17. the latest approved review the request carries (docs.LatestApprovedReview); the new ask's
 //     id is drawn in the process (asks.NewFor) and its time was read in 14, so neither costs
 //     a round trip;
 //  18. the question's references as they stand, which the replacement is planned against
-//     (queueNewAskReferences, through refs.PlanReplace);
+//     (asks.Open, through refs.PlanReplaceFrom);
 //  19. the ask's block state, read for its parts' plan (refs.PlanAskParts, through
 //     refs.ReadItemIndex);
 //  20. a batch of 22: the whole write phase, sent back to back - the ask's node, in its
