@@ -4,6 +4,7 @@ go_library(
     name = "claudebridge",
     srcs = [
         "bridge.go",
+        "cancel.go",
         "claudeout.go",
         "config.go",
         "fionread_darwin.go",
@@ -37,6 +38,7 @@ go_test(
         "bounds_test.go",
         "bridge_stop_test.go",
         "bridge_test.go",
+        "cancel_test.go",
         "carried_test.go",
         "claudeout_test.go",
         "model_calls_test.go",

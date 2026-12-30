@@ -683,3 +683,31 @@ exports_files(
 all_files()
 
 workspace_sources(name = "tree")
+
+envoy_bun_test(
+    name = "control_told_again",
+    size = "small",
+    srcs = ["src/host/records-outage.test.ts"],
+    data = _TEST_DATA,
+    api = True,
+    bun_args = ["--timeout", "45000", "./src/host/records-outage.test.ts", "-t", "'a session that is taken up again'"],
+    candidates = _TEST_SUPPORT,
+    env = {"LEGION_CONTROL": "told-again"},
+    reads = _RUNTIME_READS,
+    script = None,
+    tmpdir_left_empty = True,
+)
+
+envoy_bun_test(
+    name = "control_end_told",
+    size = "small",
+    srcs = ["src/host/records-outage.test.ts"],
+    data = _TEST_DATA,
+    api = True,
+    bun_args = ["--timeout", "45000", "./src/host/records-outage.test.ts", "-t", "'a session that is taken up again'"],
+    candidates = _TEST_SUPPORT,
+    env = {"LEGION_CONTROL": "end-told"},
+    reads = _RUNTIME_READS,
+    script = None,
+    tmpdir_left_empty = True,
+)

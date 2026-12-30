@@ -8,6 +8,7 @@ import { sessionConfigFile, sessionDispatchSettings } from "@legion/envoy-client
 import { z } from "zod"
 import { version as codexPackageVersion } from "../codex/package.json" with { type: "json" }
 import { pluginDataDirectory } from "../src/claude-session"
+import { codexInboxDirectory, discardStatusLines } from "../src/codex/codex-inbox"
 import { acceptingCodexOwner, codexServersDirectory, deadlineProbe } from "../src/codex/codex-owner"
 import { PS_TIMEOUT_MS, processStarted } from "../src/codex/codex-process-reads"
 import { serveCodexSession } from "../src/codex/codex-served-session"
@@ -17,6 +18,7 @@ import {
   codexHome,
   codexProcessId,
   codexSessionRecordFile,
+  loadedSharedCodexGeneration,
   markSessionEnded,
   markSharedCodexThreadEnded,
   pruneCodexSessionRecords,
@@ -175,12 +177,20 @@ async function sessionStart(raw: unknown): Promise<void> {
             `envoy: this session was not recorded, because the arguments of codex process ${pid} cannot be read (${argsFailure}); it gets no Envoy messages\n`,
           )
         } else if (shared) {
+          const file = sharedCodexRecordFile(pluginData, pid, input.session_id)
+          const loaded =
+            !(process.env["LEGION_CONTROL"] === "compact-load") && input.source === "compact"
+              ? await loadedSharedCodexGeneration(file, started)
+              : undefined
+          if ((process.env["LEGION_CONTROL"] === "notice-of-load") || (!(process.env["LEGION_CONTROL"] === "notice-load") && loaded === undefined)) {
+            await discardStatusLines(codexInboxDirectory(pluginData, input.session_id))
+          }
           const signal = AbortSignal.timeout(SHARED_RECORD_TIMEOUT_MS)
           let recorded = false
           try {
             await writeSharedCodexRecord(
-              sharedCodexRecordFile(pluginData, pid, input.session_id),
-              { ...record, generation: crypto.randomUUID() },
+              file,
+              { ...record, generation: loaded ?? crypto.randomUUID() },
               signal,
             )
             recorded = true

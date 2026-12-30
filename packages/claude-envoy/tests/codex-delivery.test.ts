@@ -37,6 +37,7 @@ import {
   sentRuns,
   takeInbox,
   takenBy,
+  waitingItems,
 } from "../src/codex/codex-inbox"
 import { RUN_ID_MAX_MS } from "../src/codex/codex-run-claims"
 import { codexCardNotifier } from "../src/codex/codex-server"
@@ -733,6 +734,27 @@ describe("createCodexDelivery", () => {
       { content: "idle status", status: true },
       { content: "turn status", status: true },
     ])
+    delivery.stop()
+  })
+
+  test("a line of an outage takes the place of the one before it that no hook has shown, and its end takes that one away", async () => {
+    const directory = inbox()
+    const { delivery } = harness(directory)
+    const tell = async (content: string, of: string, isOver = false): Promise<void> =>
+      await delivery.deliver({ content, status: true, line: { of, isOver } })
+    const contents = async (): Promise<readonly string[]> =>
+      (await waitingItems(directory)).map(({ item }) => item.content)
+
+    await tell("the listener does not answer", "listener")
+    await tell("the file is damaged", "records")
+    await tell("the file is gone", "records")
+    expect(await contents()).toEqual(["the listener does not answer", "the file is gone"])
+    await tell("the records answer", "records", true)
+    expect(await contents()).toEqual(["the listener does not answer"])
+
+    expect(await takeInbox(directory, "hook")).toHaveLength(1)
+    await tell("the listener answers", "listener", true)
+    expect(await contents()).toEqual(["the listener answers"])
     delivery.stop()
   })
 

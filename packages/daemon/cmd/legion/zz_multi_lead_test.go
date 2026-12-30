@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -200,6 +201,28 @@ func instrumentSessionStartMarker(t *testing.T, pluginDir string) {
 	if err := os.WriteFile(entrypoint, prependMarker(original, marker), 0o700); err != nil {
 		t.Fatalf("write instrumented codex-hook.js: %v", err)
 	}
+}
+
+// A channel server first removes what waits in its thread's inbox and then dials NATS, so its dial
+// is the sign that a message put there from now on stays.
+func startSilentNATS(t *testing.T) (url string, dialled <-chan struct{}) {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen for the NATS dial: %v", err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	first := make(chan struct{})
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		close(first)
+		<-t.Context().Done()
+	}()
+	return "nats://" + listener.Addr().String(), first
 }
 
 func verifyChannelHookInstalled(t *testing.T, pluginDir string) {
@@ -637,6 +660,7 @@ func TestMultiLeadDelivery(t *testing.T) {
 		launch := write("launch-bridge", fmt.Sprintf("#!/bin/sh\nexec '%s' \"$@\"\n", strings.ReplaceAll(legion, "'", `'"'"'`)), 0o700)
 
 		argv := install.Argv(launch, model.URL+"/v1", selection, prompt, gateway)
+		natsURL, natsDialled := startSilentNATS(t)
 		worker := exec.CommandContext(ctx, argv[0], argv[1:]...)
 		worker.Dir = workspace
 		workerPath := os.Getenv("PATH")
@@ -652,7 +676,7 @@ func TestMultiLeadDelivery(t *testing.T) {
 			"AGENT_SECRETS_MACHINE_IDENTITY=kubernetes", "AGENT_SECRETS_KEY_DIR=" + keysDir,
 			"AGENT_SECRETS_MACHINE_TOKEN_FILE=" + filepath.Join(keysDir, "projected"),
 			"DISPATCH_TOKEN_BROKER=1", "BUN_RUNTIME_TRANSPILER_CACHE_PATH=0",
-			"ENVOY_URL=" + listener, "ENVOY_NATS_URL=nats://127.0.0.1:1",
+			"ENVOY_URL=" + listener, "ENVOY_NATS_URL=" + natsURL,
 			"XDG_RUNTIME_DIR=" + root,
 		}, install.Environment(home, prompt, spec)...)
 
@@ -730,6 +754,11 @@ func TestMultiLeadDelivery(t *testing.T) {
 		}
 		if chk.owner != nil && chk.standby != nil && chk.owner.pid == chk.standby.pid {
 			t.Errorf("%s: owner and standby have the same pid=%d (must be distinct processes)", name, chk.owner.pid)
+		}
+		select {
+		case <-natsDialled:
+		case <-ctx.Done():
+			t.Fatalf("%s: no channel server dialled NATS: %v", name, context.Cause(ctx))
 		}
 
 		controlNonce := randomHex(8)
