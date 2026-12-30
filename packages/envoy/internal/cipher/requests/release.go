@@ -913,7 +913,6 @@ func (m *Machine) awaitAuditLocks(ctx context.Context, read []releasedName) erro
 }
 
 func (m *Machine) awaitAuditStatements(ctx context.Context, grantID string, checked grantRelease, use grantUse, read []releasedName, legacyUntil time.Time) error {
-	_ = m.auditGrantUsed(ctx, grantID, checked, use, read, legacyUntil, true)
 	return ctx.Err()
 }
 
