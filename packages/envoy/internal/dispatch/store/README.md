@@ -83,11 +83,21 @@ Stop writing the old shape no earlier than the release after the one that stops 
 In the same release as the code that depends on a migration, only add: a table, index, trigger, nullable or defaulted column, or a constraint declared `NOT VALID`.
 `NOT VALID` skips only the scan of the stored rows, and a later update of a row that breaks the constraint fails, so a constraint or a unique index that a write of the release before can break comes in a later release.
 The migration-lock test refuses ACCESS EXCLUSIVE, which a new column, a new check and `SET NOT NULL` take, on a table of its held list: keep the new data in a table of its own, as `issue_folds` does.
+It allows that lock to a migration that `testdata/lock_form_migrations.txt` names, which it runs beside a holder of each table that the migration locks.
+It refuses such a migration that leaves a table as it was: Postgres takes the lock of `add column if not exists` before it looks for the column.
+Such a migration that locks one table or view sets `lock_timeout` to at most 3 s first, because every later request for the table queues behind its wait.
+One that locks several never waits: behind `set local lock_timeout` its first statement is one `lock table … nowait` for all of them, and the runner tries again after a refusal.
+A partitioned table counts as several, and `lock table` on the parent takes its partitions.
+A migration that stops the reads of a table in `busy_tables.txt` locks no other table, since those tables are seldom free together.
 In the release of that code, do not drop or rename a table or column, change a column type in place, or tighten a constraint that a running build can violate, except for the derived-table replacement below.
 
 - Add a `NOT NULL` column with a default and have the release that ships it write the column on every insert.
   A constant default does not rewrite the table.
   A later release can remove the default once every running build supplies the column.
+
+- Give a new column a name that no other table has if the previous build joins the two tables and writes that name with no table in front.
+  Postgres refuses such a statement as ambiguous (SQLSTATE `42702`), and in a sub-select the name can silently read the new column instead of the outer query's.
+  A search for the name does not show this, because the join is often a constant of another file.
 
 - To rename a column, add the new column, backfill it and write both columns in the expanding release.
   The previous build writes only the old column during the roll, so read that one until a second backfill, which must also overwrite the rows where the two columns differ, and run again after a rollback to a build that writes only the old column; an in-place `ALTER TABLE … RENAME COLUMN` breaks the previous build's queries.
