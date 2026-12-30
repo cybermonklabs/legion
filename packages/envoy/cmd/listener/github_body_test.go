@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -303,4 +304,175 @@ func TestABodyCopyPastTheHubsLimitWithItsHeadersGoesAsTheMarker(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The envelopes of an issue, an issue comment, a review comment and a sub_issues delivery carry
+// what ctx-memory reads of them (INFRA-3663) only where ENVOY_GITHUB_BODIES is on: then each of
+// the delivery's envelopes and its body copy carry those fields as GitHub sent them, and a body
+// that lacks one goes as the omitted marker on each.
+func TestTheListenerPublishesWhatCtxReadsOfIssuesAndCommentsOnlyWhenEnabled(t *testing.T) {
+	t.Parallel()
+	const repository = "notifications.github.scrubbed-login-1.Hello-World."
+	opened := recordedDelivery(t, "issues-opened")
+	comment := recordedDelivery(t, "issue_comment-created")
+	var lacking map[string]any
+	if err := json.Unmarshal(comment, &lacking); err != nil {
+		t.Fatal(err)
+	}
+	delete(lacking["comment"].(map[string]any), "html_url")
+	incomplete, err := json.Marshal(lacking)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deliveries := []struct {
+		event, own string
+		body       []byte
+		read       []string // some of the fields ctx reads, each of which the body holds; none for a body that lacks one
+		absent     []string // fields the body holds that no envelope may carry
+	}{
+		{"issues", "issue.1", opened, []string{"action", "repository.id", "issue.number", "issue.user.id", "issue.user.type", "issue.assignees.0.login", "issue.updated_at"}, []string{"sender"}},
+		{"issue_comment", "issue.1.comment", comment, []string{"issue.number", "comment.id", "comment.html_url", "comment.user.id", "comment.user.type"}, []string{"sender", "issue.title"}},
+		{"pull_request_review_comment", "pr.2.comment", recordedDelivery(t, "pull_request_review_comment-created"), []string{"pull_request.number", "comment.id", "comment.user.type", "installation.id"}, []string{"sender", "pull_request.title"}},
+		{"sub_issues", "issue.1.sub_issue", subIssueAdded(t, opened), []string{"parent_issue.number", "parent_issue.user.type", "parent_issue.assignees.0.login"}, []string{"sender", "sub_issue"}},
+		{"issue_comment", "issue.1.comment", incomplete, nil, nil},
+	}
+	for _, d := range deliveries {
+		for _, path := range slices.Concat(d.read, d.absent) {
+			if _, ok := jsonAt(t, d.body, path); !ok {
+				t.Fatalf("the %s delivery holds no %s, so its check could not fail", d.event, path)
+			}
+		}
+	}
+	for _, row := range []struct {
+		name string
+		env  []string
+		on   bool
+	}{
+		{name: "unset"},
+		{name: "on", env: []string{"ENVOY_GITHUB_BODIES=on"}, on: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			_, uri := testnats.Start(t)
+			conn := testnats.Connect(t, uri)
+			js, err := conn.JetStream(testnats.MaxWait(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			listener := startCILaneListener(t, uri, "github-ctx-fields-"+row.name, true, ciLaneListenerEnv(row.env...)...)
+			ids := make([]string, len(deliveries))
+			for i, d := range deliveries {
+				ids[i] = uuid.NewString()
+				requireDelivered(t, listener, d.event, ids[i], d.body)
+			}
+			held := map[string][]contracts.Envelope{}
+			for _, msg := range streamMessages(t, js, bus.Stream) {
+				if !strings.HasPrefix(msg.Subject, contracts.GithubTopicPrefix) {
+					continue
+				}
+				var item contracts.Envelope
+				if err := json.Unmarshal(msg.Data, &item); err != nil {
+					t.Fatalf("decode the envelope on %s: %v", msg.Subject, err)
+				}
+				item.Topic = msg.Subject
+				held[item.SourceEventID] = append(held[item.SourceEventID], item)
+			}
+			for i, d := range deliveries {
+				items := held[ids[i]]
+				var subjects []string
+				for _, item := range items {
+					subjects = append(subjects, item.Topic)
+				}
+				want := []string{repository + d.own}
+				if row.on {
+					want = append(want, repository+contracts.GithubBodyKind)
+				}
+				if !slices.Equal(subjects, want) {
+					t.Errorf("the %s delivery %d is held on %q, want %q", d.event, i, subjects, want)
+					continue
+				}
+				for _, item := range items {
+					switch marker := item.GithubBodyOmitted; {
+					case !row.on:
+						if item.GithubEvent != "" || item.GithubBody != "" || marker != nil {
+							t.Errorf("%s carries event %q, %d bytes of body and marker %v, want none", item.Topic, item.GithubEvent, len(item.GithubBody), marker)
+						}
+					case d.read == nil:
+						if item.GithubBody != "" || marker == nil || marker.BodyBytes != int64(len(d.body)) || marker.Number != "1" || marker.ObjectID != "1000005" || !strings.Contains(marker.BodyOmitted, "comment.html_url") {
+							t.Errorf("%s of the comment without its html_url carries %d bytes of body and marker %+v, want the marker of comment 1000005 on issue 1", item.Topic, len(item.GithubBody), marker)
+						}
+					default:
+						if item.GithubEvent != d.event || marker != nil || item.GithubBody != items[0].GithubBody {
+							t.Errorf("%s carries event %q and marker %v, and a body other than the delivery's envelope's: %t; want %s and the same body on each", item.Topic, item.GithubEvent, marker, item.GithubBody != items[0].GithubBody, d.event)
+						}
+						for _, path := range d.read {
+							sent, _ := jsonAt(t, d.body, path)
+							if kept, ok := jsonAt(t, []byte(item.GithubBody), path); !ok || !reflect.DeepEqual(kept, sent) {
+								t.Errorf("%s carries %s = %v (%t), want %v as GitHub sent it", item.Topic, path, kept, ok, sent)
+							}
+						}
+						for _, path := range d.absent {
+							if _, ok := jsonAt(t, []byte(item.GithubBody), path); ok {
+								t.Errorf("%s carries the delivery's %s", item.Topic, path)
+							}
+						}
+					}
+				}
+			}
+		})
+	}
+}
+
+// subIssueAdded is a sub_issue_added delivery as GitHub sends it to the parent's repository, with
+// both issues in it: octokit/webhooks holds no sub_issues example, so the parent is the issue of
+// the issues opened delivery and the sub-issue a copy of it numbered 2.
+func subIssueAdded(t *testing.T, opened []byte) []byte {
+	t.Helper()
+	var parent, child map[string]any
+	for _, into := range []*map[string]any{&parent, &child} {
+		dec := json.NewDecoder(bytes.NewReader(opened))
+		dec.UseNumber()
+		if err := dec.Decode(into); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sub, issue := child["issue"].(map[string]any), parent["issue"].(map[string]any)
+	sub["number"], sub["id"], sub["title"] = json.Number("2"), json.Number("1000009"), "A sub-issue"
+	body, err := json.Marshal(map[string]any{
+		"action": "sub_issue_added", "parent_issue_id": issue["id"], "parent_issue": issue, "sub_issue_id": sub["id"], "sub_issue": sub,
+		"repository": parent["repository"], "sender": parent["sender"],
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return body
+}
+
+// jsonAt is the value at the dotted path in raw, its numbers as sent; a number names an array's item.
+func jsonAt(t *testing.T, raw []byte, path string) (any, bool) {
+	t.Helper()
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var value any
+	if err := dec.Decode(&value); err != nil {
+		t.Fatalf("decode %s: %v", raw, err)
+	}
+	for name := range strings.SplitSeq(path, ".") {
+		switch held := value.(type) {
+		case map[string]any:
+			var ok bool
+			if value, ok = held[name]; !ok {
+				return nil, false
+			}
+		case []any:
+			i, err := strconv.Atoi(name)
+			if err != nil || i < 0 || i >= len(held) {
+				return nil, false
+			}
+			value = held[i]
+		default:
+			return nil, false
+		}
+	}
+	return value, true
 }
