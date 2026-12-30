@@ -204,6 +204,15 @@ test.each([
     issueReason: "issue snapshots",
     sessionCountKnown: false,
   },
+  {
+    name: "unverified issue links and partial issue snapshots in an empty project",
+    project: "ORCHARD",
+    missingParent: true,
+    linksComplete: false,
+    membershipsComplete: true,
+    issueReason: "issue links",
+    sessionCountKnown: false,
+  },
 ])("an empty Timeline with $name", async (fixture) => {
   const {
     missingParent,
@@ -346,7 +355,7 @@ test("the Timeline reports the count and shows a coverage action when transcript
   }
 });
 
-test("describes unknown public ancestry beside the issue tree count only", async () => {
+test("explains unknown parents beside the issue tree count only", async () => {
   const rootScope: Scope = { kind: "roots", roots: [recordedIssue] };
   const projectScope: Scope = { kind: "project", project: "SAMPLE" };
   const rootQuery = timelineQuery(recordedIssue);
@@ -366,14 +375,17 @@ test("describes unknown public ancestry beside the issue tree count only", async
   try {
     const { container, rerender } = render(view(client, rootScope));
     const screen = within(container);
-    const parentReason = /^(?=.*\bparents?\b)(?=.*\bpublic\b)/i;
     await screen.findByRole("button", { name: `Inspect ${recordedIssue}` });
-    const summary = container.querySelector<HTMLElement>(".scope-summary")!;
-    const reason = within(summary).getByText(parentReason);
-    expect(reason.closest(".scope-summary > span")?.textContent).toMatch(/\b1 issue\b/i);
+    const issueFigure = container.querySelector(".scope-summary > span:first-child");
+    expect(issueFigure?.textContent).toMatch(/\b1 issue\b/i);
+    const reason = issueFigure?.querySelector(".work-coverage-note");
+    expect(reason?.textContent).toMatch(/\bparents?\b/i);
+    expect(reason?.textContent).not.toMatch(/\breach the store\b/i);
     rerender(view(client, projectScope));
     await screen.findByText("1 issue");
-    expect(Boolean(screen.queryByText(parentReason))).toBe(false);
+    expect(
+      container.querySelector(".scope-summary > span:first-child .work-coverage-note")
+    ).toBeNull();
   } finally {
     client.clear();
     fetchMock.mockRestore();

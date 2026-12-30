@@ -774,7 +774,10 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
     ({ source }) => source === sessionsBeingAddedSource
   );
   const groupGap =
-    snapshotGap ?? membershipGaps[0] ?? (readScope === "experiments" ? pendingMembers : undefined);
+    (readScope === "roots" ? snapshotGap : undefined) ??
+    membershipGaps[0] ??
+    snapshotGap ??
+    (readScope === "experiments" ? pendingMembers : undefined);
   const groupCount = experimentScope
     ? (first?.totals.experiments ?? 0)
     : (first?.totals.issues ?? 0);
@@ -849,7 +852,7 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
                   {" · "}
                   {snapshotGap
                     ? "Parent issues unknown. Activity could not establish some parents from the public history it reads."
-                    : "This tree can omit issues whose parents Activity cannot establish from the public history."}
+                    : "This tree can omit issues whose parents Activity cannot establish from the public history it reads."}
                 </small>
               )}
               {groupGap &&

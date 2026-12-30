@@ -525,8 +525,17 @@ try {
   await changeScope();
   await browser("find", "label", "Experiment IDs", "fill", "trial-a");
   await click("Apply scope");
-  await text("Experiment list incomplete");
   await text("Experiment count unknown");
+  assert.match(
+    String(
+      await evaluate('document.querySelector(".scope-summary > span:first-child").textContent')
+    ),
+    /\bexperiment membership\b/i
+  );
+  assert.doesNotMatch(
+    String(await evaluate('document.querySelector("[data-testid=timeline-empty]").textContent')),
+    /\bno experiments in this scope\b/i
+  );
   await showsScope("trial-a");
   assert.deepEqual(await evaluate("[...new URL(location.href).searchParams].sort()"), [
     ["experiment", "trial-a"],
