@@ -2,6 +2,9 @@ package admit
 
 import (
 	"context"
+	"fmt"
+	"io"
+	"log/slog"
 	"testing"
 	"time"
 
@@ -9,6 +12,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
@@ -62,22 +66,80 @@ func TestAnUnlabelledTodoLeavesCapacityAvailableWithoutWakingTheController(t *te
 	assertControllerNotices(t, pool, nil)
 }
 
-func TestPeriodicAdmissionStillReportsCapabilitiesWithoutWakingTheController(t *testing.T) {
+// The tick wakes no controller: the controller gets only the creation, close and priority-change feeds
+// (dispatch://INFRA-3570/spec#b-w-engine-controller-feeds).
+func TestTheControllerTickWakesNoControllerWhateverTheSlots(t *testing.T) {
 	t.Parallel()
-	pool := migratedPool(t)
-	admission := quiet(t, 1)
-	registerController(t, pool)
-	checks := 0
-	admission.ReportCapabilities(func() []string {
-		checks++
-		return []string{"secrets", "resource-limits"}
+	t.Run("no controller registered", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		tick(t, pool, admission, "tick-1")
+		assertControllerNotices(t, pool, nil)
 	})
-	tick(t, pool, admission, "tick-1")
-	tick(t, pool, admission, "tick-2")
-	if checks != 2 {
-		t.Fatalf("two periodic passes checked capabilities %d times, want two", checks)
-	}
-	assertControllerNotices(t, pool, nil)
+	t.Run("a free slot and repeated ticks", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		registerController(t, pool)
+		tick(t, pool, admission, "tick-1")
+		tick(t, pool, admission, "tick-2")
+		assertControllerNotices(t, pool, nil)
+	})
+	t.Run("the only slot held by a tree whose root has not started", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		registerController(t, pool)
+		seedSlotted(t, pool, "LEGION-WAITING-ON-CLAIM", "A")
+		for i := range 24 {
+			tick(t, pool, admission, fmt.Sprintf("tick-%d", i))
+		}
+		assertControllerNotices(t, pool, nil)
+	})
+	t.Run("the only slot held by a started tree", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		registerController(t, pool)
+		seedSlotted(t, pool, "LEGION-RUNNING", "A")
+		running := issue(t, pool, "LEGION-RUNNING")
+		running.Phase = phase.Planning
+		putIssue(t, pool, running)
+		tick(t, pool, admission, "tick-1")
+		assertControllerNotices(t, pool, nil)
+	})
+}
+
+func TestNoControllerWakeCarriesWhatLegionWaitsOn(t *testing.T) {
+	t.Parallel()
+	t.Run("the tick and an unlabelled todo queue nothing", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission := quiet(t, 2)
+		registerController(t, pool)
+		seedSlotted(t, pool, "LEGION-208", "A")
+		seedWaiting(t, pool, "LEGION-211", "B")
+		putIssue(t, pool, record.Issue{
+			Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+			Project: testProject, Title: "LEGION-209", Tree: "LEGION-208", Phase: phase.Admitted, Generation: 1, Status: "todo", Rank: "C",
+		})
+		seedMirror(t, pool, "LEGION-209", "todo", "LEGION-300")
+		seedMirror(t, pool, "LEGION-211", "todo", "LEGION-301")
+		seedMirror(t, pool, "LEGION-300", "in_progress")
+
+		apply(t, pool, admission, "todo-1", unlabelledTodo("LEGION-1"), engineStub{})
+		tick(t, pool, admission, "tick-1")
+
+		assertControllerNotices(t, pool, nil)
+	})
+	t.Run("a freed slot queues nothing", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission := quiet(t, 2)
+		registerController(t, pool)
+		seedSlotted(t, pool, "LEGION-208", "A")
+		seedWaiting(t, pool, "LEGION-211", "B")
+		seedMirror(t, pool, "LEGION-211", "todo", "LEGION-301")
+
+		apply(t, pool, admission, "phase-done", intake.DispatchIssue{Key: "LEGION-208", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "in_progress", Title: "LEGION-208", Rank: "A", HandedOver: handed}, engineStub{store: record.NewStore(), done: "LEGION-208"})
+
+		assertControllerNotices(t, pool, nil)
+	})
 }
 
 func TestMultipleSlotReleasesDoNotWakeTheController(t *testing.T) {

@@ -590,6 +590,9 @@ func TestATreeTakenBackIsNeitherHeldNorReportedBlockedOnALaterPass(t *testing.T)
 	assertSlots(t, pool, []record.Slot{{Issue: running, Index: 0, AdmittedAt: fixedNow}})
 	assertWaiting(t, pool, []string{root})
 	assertControllerNotices(t, pool, nil)
+	if reading := tickReadingOf(t, pool, admission); len(reading.held) != 0 || len(reading.blocked) != 0 {
+		t.Fatalf("the tick read the held rows %#v and the blocked rows %#v, want none: %s was taken back", reading.held, reading.blocked, root)
+	}
 
 	done := issue(t, pool, running)
 	done.Phase = phase.Done

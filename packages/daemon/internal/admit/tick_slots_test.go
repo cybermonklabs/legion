@@ -32,22 +32,9 @@ func slotsReadingSaid(t *testing.T, reading record.SlotsReading) string {
 	return string(encoded)
 }
 
-func loggedTickSlots(t *testing.T, logged *bytes.Buffer) record.SlotsReading {
-	t.Helper()
-	lines := loggedLines(t, logged, "admission: slots reading")
-	if len(lines) != 1 {
-		t.Fatalf("the tick logged %d slots readings, want one:\n%s", len(lines), logged.String())
-	}
-	var entry struct {
-		Slots *record.SlotsReading `json:"slots"`
-	}
-	if err := json.Unmarshal(lines[0], &entry); err != nil || entry.Slots == nil {
-		t.Fatalf("the tick's log has no slots reading (%v): %s", err, lines[0])
-	}
-	return *entry.Slots
-}
-
-func TestTickLogsTheSlotsLineWithoutWakingTheController(t *testing.T) {
+// The tick reads the slots for the daemon's log and sends the controller nothing
+// (dispatch://INFRA-3570/spec#b-w-engine-controller-feeds).
+func TestTheTickLogsTheSlotsLine(t *testing.T) {
 	t.Parallel()
 	const slotCap = 4
 	pool := migratedPool(t)
@@ -84,8 +71,18 @@ func TestTickLogsTheSlotsLineWithoutWakingTheController(t *testing.T) {
 
 	tick(t, pool, admission, "tick-slots")
 
-	gotSlots := loggedTickSlots(t, &logged)
 	assertControllerNotices(t, pool, nil)
+	lines := loggedLines(t, &logged, "admission: slots reading")
+	if len(lines) != 1 {
+		t.Fatalf("the tick logged %d slots readings, want 1:\n%s", len(lines), logged.String())
+	}
+	var line struct {
+		Slots *record.SlotsReading `json:"slots"`
+	}
+	if err := json.Unmarshal(lines[0], &line); err != nil || line.Slots == nil {
+		t.Fatalf("the slots reading's log line carries no reading (%v): %s", err, lines[0])
+	}
+	ticked := line.Slots
 	want := record.SlotsReading{
 		InUse: 5, Cap: slotCap, P0: 1,
 		Working:           record.StateCount{Count: 1, Oldest: &turnStart},
@@ -95,12 +92,12 @@ func TestTickLogsTheSlotsLineWithoutWakingTheController(t *testing.T) {
 		BelowFirstWaiting: &record.BelowFirstWaiting{Count: 3, First: "ACME-4"},
 	}
 	want.Line = record.SlotsLine(want)
-	if got, wanted := slotsReadingSaid(t, gotSlots), slotsReadingSaid(t, want); got != wanted {
-		t.Fatalf("the tick logged slots %s, want %s", got, wanted)
+	if got, wanted := slotsReadingSaid(t, *ticked), slotsReadingSaid(t, want); got != wanted {
+		t.Fatalf("the tick's slots reading = %s, want %s", got, wanted)
 	}
-	if !strings.HasPrefix(gotSlots.Line, "slots: 5 of 4 in use (1 P0): 1 working") ||
-		!strings.Contains(gotSlots.Line, "ACME-4, which waits for a slot.") {
-		t.Fatalf("the logged slots line is %q, want 5 of 4 in use, 1 of them P0, and ACME-4 waiting", gotSlots.Line)
+	if !strings.HasPrefix(ticked.Line, "slots: 5 of 4 in use (1 P0): 1 working") ||
+		!strings.Contains(ticked.Line, "ACME-4, which waits for a slot.") {
+		t.Fatalf("the tick's line is %q, want the slots line naming 5 of 4 in use, 1 of them P0, and ACME-4 waiting", ticked.Line)
 	}
 
 	var stated *record.SlotsReading
@@ -119,10 +116,10 @@ func TestTickLogsTheSlotsLineWithoutWakingTheController(t *testing.T) {
 		stated = state.Admission.Slots
 	})
 	if stated == nil {
-		t.Fatal("the state over the same records carries no admission.slots")
+		t.Fatalf("the state over the same records carries no admission.slots, while the tick logged %s", lines[0])
 	}
-	if got, ticked := slotsReadingSaid(t, *stated), slotsReadingSaid(t, gotSlots); got != ticked {
-		t.Fatalf("the state's admission.slots = %s and the tick logged slots = %s, want the same reading", got, ticked)
+	if got, tickedSaid := slotsReadingSaid(t, *stated), slotsReadingSaid(t, *ticked); got != tickedSaid {
+		t.Fatalf("the state's admission.slots = %s and the tick's slots reading = %s: one reading of one project reads the same wherever it is read", got, tickedSaid)
 	}
 }
 
@@ -140,7 +137,7 @@ func (s *unreadHolderClaims) HolderClaims(ctx context.Context, tx pgx.Tx, _, _ s
 	return nil, errors.New("select 1/0 answered a row")
 }
 
-func TestATickWhoseSlotsReadingFailsStillPromotesWithoutWakingTheController(t *testing.T) {
+func TestATickWhoseSlotsReadingFailsStillPromotesAndLogsTheFailure(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	var logged bytes.Buffer
