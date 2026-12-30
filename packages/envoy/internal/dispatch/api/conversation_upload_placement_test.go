@@ -30,8 +30,8 @@ func newConversationPlacementRig(t *testing.T) *privateProjectRig {
 	seedMember(t, rig.database, rig.deps, "alice", "full", "")
 	seedMember(t, rig.database, rig.deps, "carol", "full", "")
 	useSession(t, rig.database, placedSession, "alice", privateTestProject)
-	seedExec(t, rig.database, "a private project's session", `insert into agent_sessions (id, project_key, placed_by_broker, person)
-		values ($1, $2, true, 'alice')`, placedSession, privateTestProject)
+	seedExec(t, rig.database, "a private project's session", `update agent_sessions set project_key = $2, placed_by_broker = true where id = $1`,
+		placedSession, privateTestProject)
 	rig.makePrivate(t)
 	return rig
 }
@@ -228,8 +228,8 @@ func TestAHiddenConversationsFilesStandOnTheirWritersSide(t *testing.T) {
 	rig := newConversationPlacementRig(t)
 	const personalSession = "session-that-its-person-placed"
 	useSession(t, rig.database, personalSession, "alice", privateTestProject)
-	seedExec(t, rig.database, "a session that no broker placed", `insert into agent_sessions (id, project_key, placed_by_broker, person)
-		values ($1, $2, false, 'alice')`, personalSession, privateTestProject)
+	seedExec(t, rig.database, "a session that no broker placed", `update agent_sessions set project_key = $2, placed_by_broker = false where id = $1`,
+		personalSession, privateTestProject)
 	for _, session := range []string{placedSession, personalSession} {
 		t.Run(session, func(t *testing.T) {
 			outsiders, _ := uploadToConversation(t, rig, "v1", session, "carol", "outsider.txt", "Words of an outsider.")

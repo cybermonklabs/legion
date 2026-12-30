@@ -13,14 +13,14 @@ func SeedGraphArms(t testing.TB, database *store.Store) []GraphArmFixture {
 	t.Helper()
 	seeded := SeedBacklinks(t, database)
 	ctx := context.Background()
+	if _, err := store.RecordSessionUse(ctx, database.Pool, store.SessionUse{Session: "session-backlink", Person: "alice", Project: "CORE", Broker: true}); err != nil {
+		t.Fatalf("record graph follower session use: %v", err)
+	}
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin graph arm endpoints: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := store.RecordSessionUse(ctx, tx, store.SessionUse{Session: "session-backlink", Person: "alice", Project: "CORE", Broker: true}); err != nil {
-		t.Fatalf("record graph follower session use: %v", err)
-	}
 	comment := func(body string) string {
 		return scanFixture(t, tx, "read comment "+body, `select id::text from comments where body = $1 order by created_at, id limit 1`, body)
 	}

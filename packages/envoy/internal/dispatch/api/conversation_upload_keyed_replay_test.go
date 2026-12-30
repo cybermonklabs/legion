@@ -24,8 +24,6 @@ func TestConversationUploadRechecksSessionBeforeReadingAKeyedReplay(t *testing.T
 			seedMember(t, rig.database, rig.deps, "carol", "full", "")
 			const session, missing = "keyed-upload-own-session", "keyed-upload-missing-session"
 			useSession(t, rig.database, session, "bob")
-			seedExec(t, rig.database, "the limited member's visible upload session",
-				`insert into agent_sessions (id, person) values ($1, 'bob')`, session)
 			rig.makePrivate(t)
 			send := func(target, person, key string, malformed bool) (*httptest.ResponseRecorder, int64) {
 				t.Helper()

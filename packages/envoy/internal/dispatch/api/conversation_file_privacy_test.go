@@ -190,6 +190,7 @@ func TestAnUploadUnderAHiddenFilesNameMakesTheCallersOwnFile(t *testing.T) {
 	firstV2 := uploadConversationFile(t, rig, "alice", "report.txt", "Alice's hidden v2-name file.")
 	seedMember(t, rig.database, rig.deps, "bob", "restricted", "")
 	useSession(t, rig.database, agentSession, "bob")
+	sealSessionUses(t, rig.database, agentSession, false)
 	seedExec(t, rig.database, "Bob's own upload session", `insert into agent_sessions (id, person) values ($1, 'bob') on conflict (id) do update set person = excluded.person, project_key = null`, agentSession)
 	second := uploadConversationFile(t, rig, "bob", "notes.txt", "Bob's independent file.")
 	if second.Artifact.ID == first.Artifact.ID || second.Artifact.Slug != "notes-txt-2" || second.Version.Number != 1 || len(second.Artifact.Versions) != 1 {
@@ -313,7 +314,6 @@ func TestConversationUploadKeepsOwnLimitedAndFullMemberAdmission(t *testing.T) {
 	seedMember(t, rig.database, rig.deps, "bob", "restricted", "")
 	seedMember(t, rig.database, rig.deps, "carol", "full", "")
 	useSession(t, rig.database, own, "bob")
-	seedExec(t, rig.database, "the limited member's own session", `insert into agent_sessions (id, person) values ($1, 'bob')`, own)
 	seedExec(t, rig.database, "a private project's session", `insert into agent_sessions (id, project_key, placed_by_broker, person)
 		values ($1, $2, true, 'alice')`, hidden, privateTestProject)
 	rig.makePrivate(t)

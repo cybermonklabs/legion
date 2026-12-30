@@ -387,7 +387,7 @@ func TestWhatAPersonSendsToAWaitingSessionIsStored(t *testing.T) {
 			t.Errorf("the upload at %s answered %s, want version 1 of %s with %d bytes", version, answer, name, len(words))
 		}
 		requireFileReads(t, rig, dave, file, false)
-		requireTaken(t, "the session reads "+name, rig.send(t, bobAsShared, http.MethodGet, "/api/v1/artifacts/"+file+"/versions/1", nil), http.StatusOK)
+		requireTaken(t, "the session reads "+name, rig.send(t, daveAsShared, http.MethodGet, "/api/v1/artifacts/"+file+"/versions/1", nil), http.StatusOK)
 		files = append(files, file)
 	}
 	message := createdID(t, postAgentMessage(t, rig.handler, sharedReceiver, map[string]any{"body": words, "delivery": "aside"}, "dave"))
@@ -407,8 +407,11 @@ func TestWhatAPersonSendsToAWaitingSessionIsStored(t *testing.T) {
 func TestAPostThatWaitsForTheUsesOfItsWriterIsStored(t *testing.T) {
 	t.Parallel()
 	rig := newHandedRig(t)
+	useSession(t, rig.database, copyReceiver, brokerTestPerson, brokerTestProject)
+	seedExec(t, rig.database, "the receiver's project", `update agent_sessions set project_key = $2, placed_by_broker = true where id = $1`,
+		copyReceiver, brokerTestProject)
 	const token = "a-token-of-the-unsealed-sender"
-	answer := liveNamedToken(rig.caller.jkt)
+	answer := personScopedTokenAnswer(rig.caller.jkt)
 	answer.Session = unsealedSender
 	rig.broker.Says(token, answer)
 	posted := rig.send(t, token, http.MethodPost, "/api/v1/agents/"+copyReceiver+"/messages", map[string]any{
