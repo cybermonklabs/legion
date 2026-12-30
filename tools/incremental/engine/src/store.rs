@@ -568,6 +568,16 @@ impl Store {
         self.waiting.iter().flat_map(|one| one.file.outputs(unit)).collect()
     }
 
+    /// Shows the outputs of each record that there is, of whichever version, with its unit.
+    pub fn each_output(&self, mut show: impl FnMut(&str, &BTreeMap<String, Kept>)) {
+        for (unit, all) in &self.records {
+            all.iter().for_each(|record| show(unit, &record.outputs));
+        }
+        for one in &self.waiting {
+            one.file.units().for_each(|unit| one.file.outputs(unit).iter().for_each(|outputs| show(unit, outputs)));
+        }
+    }
+
     /// The questions that the run of the one record asked itself and the other record does not have.
     pub fn new_questions(&self, old: &Record, new: &Record) -> Vec<Question> {
         let questions = |lists: &[Notes]| -> BTreeSet<Question> {
