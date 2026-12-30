@@ -794,7 +794,7 @@ func TestLegacyPodProofGuardsGitHubProfileCheckMint(t *testing.T) {
 					Domain: "example.com", Groups: groups, Now: func() time.Time { return now },
 					Workers: map[string]podperson.ManagedWorker{"central": {
 						Settings: podperson.ManagedSettings{Namespaces: []string{"engineering"}, LegacyOwnerLabelCutover: &cutover},
-						Worker:   &podperson.APIServer{URL: worker.URL, Source: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: reader})},
+						Worker:   &podperson.APIServer{URL: worker.URL, HTTP: worker.Client(), Source: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: reader})},
 					}},
 				},
 			}
