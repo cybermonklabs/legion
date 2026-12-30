@@ -79,14 +79,7 @@ pub fn arguments(command: &[OsString]) -> Answer {
     Answer::Found(digest(format!("{:?}", command.get(1..).unwrap_or_default()).as_bytes()))
 }
 
-/// Whether one of these names this gap or this fact of the machine: by its kind (`host`), or by the start of its text
-/// (`host: cpus`).
-pub fn accepts(accepted: &[String], what: &str) -> bool {
-    accepted.iter().any(|one| {
-        what.strip_prefix(one.as_str())
-            .is_some_and(|rest| one.contains(": ") || rest.is_empty() || rest.starts_with(": "))
-    })
-}
+pub use crate::accept::accepts;
 
 /// What a unit used, as the recorder saw it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -257,8 +250,9 @@ fn kill_below(pid: u32) {
 fn below(pid: u32) -> Vec<u32> {
     let parent_of = |entry: std::fs::DirEntry| -> Option<(u32, u32)> {
         let child = entry.file_name().to_str()?.parse().ok()?;
-        let stat = std::fs::read_to_string(entry.path().join("stat")).ok()?;
-        // The name of the program stands in brackets and may hold anything; the parent is the second field after it.
+        // The name of the program stands in brackets and may hold anything, also what is no text: the kernel cuts it at 15 bytes, in
+        // the middle of a letter too. The parent is the second field after it.
+        let stat = String::from_utf8_lossy(&std::fs::read(entry.path().join("stat")).ok()?).into_owned();
         let parent = stat.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse().ok()?;
         Some((child, parent))
     };
@@ -551,22 +545,28 @@ pub const OUTPUT_EDITED: &str = "an edit of an output while its own unit runs, w
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::accepts;
+    use super::below;
+    use std::process::{Command, Stdio};
 
     thread_local! {
         /// Whether the system tells this thread nothing about who writes to a file, as of a file of another user.
         pub static NOBODY_TELLS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
 
+    /// The kernel cuts the name of a program at 15 bytes, here in the middle of the last letter. The process has to be found all the
+    /// same, or it goes on once its plug-in was stopped.
     #[test]
-    fn a_client_accepts_by_kind_or_by_the_start_of_the_text() {
-        let accepted = ["host: cpus".to_owned(), "lock".to_owned(), "host: /work: how much".to_owned()];
-        for what in ["host: cpus", "lock: a: whether", "host: /work: how much space is free"] {
-            assert!(accepts(&accepted, what), "{what}");
-        }
-        for what in ["host: uname", "host", "locks: a", "host: /other: how much space is free"] {
-            assert!(!accepts(&accepted, what), "{what}");
-        }
+    fn a_process_whose_name_ends_in_half_a_letter_is_below_its_parent() {
+        let dir = std::env::temp_dir().join(format!("incremental-half-a-letter-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let name = dir.join("aaaaaaaaaaaaaaü");
+        std::os::unix::fs::symlink("/bin/sh", &name).unwrap();
+        let mut child = Command::new(&name).args(["-c", "read x"]).stdin(Stdio::piped()).spawn().unwrap();
+        let found = below(std::process::id());
+        drop(child.stdin.take());
+        child.wait().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(found.contains(&child.id()), "{} is not among {found:?}", child.id());
     }
 
     /// A client that starts one piece of work by itself, and no plug-in that marks units, says where the results are

@@ -12,6 +12,7 @@
 //! 5. When a unit has ended, every answer that it got is asked again. One that moved, and that the work did not move, is a
 //!    gap; so is every call whose effect is not known here. A gap that nobody accepted makes the record incomplete.
 
+use crate::accept;
 use crate::answer::{self, Stamp};
 use crate::cache::Cache;
 use crate::guard::Guard;
@@ -109,7 +110,7 @@ struct OwnPort {
 
 /// A call that asks for an address, with what has to be known before it: its thread can be gone when the kernel has made it.
 #[derive(Clone)]
-struct Asks {
+pub struct Asks {
     call: Call,
     /// `None` for a socket that has none yet and listens. The kernel picks one for it.
     peer: Option<Peer>,
@@ -119,6 +120,12 @@ struct Asks {
     is_ours: Result<bool, i32>,
     /// Whether the machine's setting keeps this port from the thread. Then the setting is in the record.
     is_low: bool,
+}
+
+impl Asks {
+    pub fn call(&self) -> &Call {
+        &self.call
+    }
 }
 
 struct State {
@@ -144,7 +151,7 @@ struct State {
     addresses: HashMap<u64, Peer>,
     /// The work's sockets of IPv6, each with whether it takes nothing of IPv4.
     only_six: HashMap<u64, bool>,
-    /// The calls that ask for an address right now, by their threads ([`World::awaits`]).
+    /// The calls that ask for an address, by their threads, from the read of the call until [`World::awaits`].
     asks: HashMap<i32, Asks>,
     /// Whether the one look came that only the recorder knows of.
     canary: bool,
@@ -1520,24 +1527,19 @@ impl World {
             .unwrap_or_else(|_| self.blind(format!("the recorder failed at call {}", call.nr)));
     }
 
-    /// Whether what the kernel gives for this call counts, which [`World::take`] has just read. Then [`World::ended`] has to
-    /// hear of it before the thread goes on.
-    pub fn awaits(&self, tid: i32, nr: i32) -> bool {
-        [SYS_bind, SYS_listen].contains(&nr.into()) && self.state().asks.contains_key(&tid)
+    /// The call that [`World::take`] has just read, where what the kernel gives for it counts. If the kernel makes it,
+    /// [`World::ended`] has to hear of that before the thread goes on.
+    ///
+    /// Whoever waits for it has this alone. Its thread can end with no word, and another one that begins a program then gets the
+    /// number, so nothing may be found by that later.
+    pub fn awaits(&self, tid: i32, nr: i32) -> Option<Asks> {
+        [SYS_bind, SYS_listen].contains(&nr.into()).then(|| self.state().asks.remove(&tid)).flatten()
     }
 
-    /// What the kernel gave for the call that [`World::awaits`] names, or nothing where it made the call and nobody could see
-    /// that. The thread is stopped behind its call, or it is gone.
-    pub fn ended(&self, tid: i32, gave: Option<i64>) {
-        let asks = self.state().asks.remove(&tid);
-        if let Some(asks) = asks {
-            self.surely(&asks.call, || self.asked(&asks, gave));
-        }
-    }
-
-    /// The kernel did not make this call: its thread ended before that, or a signal came first and the call comes again.
-    pub fn never_made(&self, tid: i32) {
-        self.state().asks.remove(&tid);
+    /// What the kernel gave for a call that [`World::awaits`] named, or nothing where it can have made the call and nobody could
+    /// see that. The thread is stopped behind its call, or it is gone.
+    pub fn ended(&self, asks: &Asks, gave: Option<i64>) {
+        self.surely(&asks.call, || self.asked(asks, gave));
     }
 
     /// A signal can end a call of this process before the recorder has taken it, and nothing makes it again. Such a call says
@@ -2103,7 +2105,10 @@ impl World {
         match peer {
             Some(Peer::Inet(address)) => {
                 // Where the work did not say it, the machine does.
-                let says = || std::fs::read("/proc/sys/net/ipv6/bindv6only").is_ok_and(|set| set.starts_with(b"1"));
+                let says = || match std::fs::read("/proc/sys/net/ipv6/bindv6only") {
+                    Ok(set) => set.starts_with(b"1"),
+                    Err(error) => error.kind() != std::io::ErrorKind::NotFound, // then it is of nobody but itself
+                };
                 let of_six = inode.filter(|_| address.is_ipv6());
                 let only_six = of_six.is_some_and(|inode| *state.only_six.entry(inode).or_insert_with(says));
                 state.has_port((protocol, address.port()), OwnPort { ip: address.ip(), only_six, by: target });
@@ -2244,7 +2249,9 @@ impl World {
     /// its output are pipes to the recorder's own client, which says itself what it puts there, and it has only standard
     /// error beside them.
     pub fn inherited(&self, piped: bool) {
-        let open = std::fs::read_dir("/proc/self/fd").into_iter().flatten();
+        let Ok(open) = std::fs::read_dir("/proc/self/fd") else {
+            return self.blind("nobody could see which descriptors the work was born with".to_owned());
+        };
         let mut open: Vec<i32> = open.filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok()).collect();
         open.retain(|fd| !piped || *fd == 2);
         open.sort_unstable();
@@ -2371,7 +2378,7 @@ impl World {
             let name = self.named(&path);
             let mut is_question = |kind: &'static str, has_moved: bool, what: &str| {
                 // The client does not want this very one compared.
-                if self.is_left_out(kind, &name) {
+                if self.accepts_by_name(kind, &name) {
                     moved.push(Gap { kind, at: path.clone(), what: String::new() });
                     return false;
                 }
@@ -2448,24 +2455,17 @@ impl World {
         (facts, moved)
     }
 
-    /// Whether the client named this path, or a directory above it, as one that is not to be compared.
-    fn is_left_out(&self, kind: &str, name: &str) -> bool {
-        let named = self.settings.accepted.iter().filter_map(|one| one.split_once(": "));
-        named.into_iter().any(|(one, path)| one == kind && below(name.as_bytes(), path.as_bytes()))
-    }
-
-    /// The same, where the client named this very one, or the start of its text, and not only its kind.
+    /// Whether the client named this one, and not only its kind: `file: <path>` leaves that path out of the comparison,
+    /// `moved: <path>: <what>` takes it out of the record. Its very text, or a beginning that ends with `*` (`file: lib/*`).
     fn accepts_by_name(&self, kind: &str, what: &str) -> bool {
-        let named = self.settings.accepted.iter().filter_map(|one| one.split_once(": "));
-        named.into_iter().any(|(one, rest)| one == kind && what.starts_with(rest))
+        let mut named = self.settings.accepted.iter().filter(|one| one.contains(": ")).peekable();
+        named.peek().is_some() && accept::takes(named, &format!("{kind}: {what}"))
     }
 
-    /// Whether the client accepted this gap.
+    /// Whether the client accepted this gap: by its kind, by its very text, or by a beginning that ends with `*`.
     fn accepts(&self, kind: &str, what: &str) -> bool {
-        self.settings.accepted.iter().any(|one| match one.split_once(": ") {
-            None => one == kind,
-            Some((one, rest)) => one == kind && what.starts_with(rest),
-        })
+        let text = if what.is_empty() { kind.to_owned() } else { format!("{kind}: {what}") };
+        accept::takes(&self.settings.accepted, &text)
     }
 
     /// What others have beside the unit's own in the directories that it made for its results and listed.
@@ -2620,7 +2620,7 @@ impl World {
             } else if kind == FILE
                 && let Some((stamp, _)) = &had.stamp
                 && programs.iter().any(|(file, _)| *file == (stamp.dev, stamp.ino))
-                && !self.is_left_out("file", &self.named(&had.path))
+                && !self.accepts_by_name("file", &self.named(&had.path))
             {
                 these.extend(programs.iter().filter(|(file, _)| *file == (stamp.dev, stamp.ino)).map(|(_, by)| *by));
             }
@@ -2690,7 +2690,7 @@ impl World {
         let mut found: BTreeMap<String, String> = BTreeMap::new();
         for (path, kind, unit) in self.looks_beside(state, target) {
             let named = self.named(&path);
-            if !self.is_left_out(question(kind), &named) && !parts.iter().any(|part| below(&path, part)) {
+            if !self.accepts_by_name(question(kind), &named) && !parts.iter().any(|part| below(&path, part)) {
                 found.entry(unit).or_insert(named);
             }
         }
@@ -2999,6 +2999,19 @@ fn parse_peer(address: &[u8], tid: i32) -> Option<Peer> {
     }
 }
 
+/// For the tests of who waits for the answer to a call.
+#[cfg(test)]
+impl World {
+    pub fn asks_for(&self, tid: i32, at: SocketAddr) -> Asks {
+        let call = Call { tid, nr: SYS_bind as i32, arch: 0, args: [0; 6] };
+        Asks { call, peer: Some(Peer::Inet(at)), by: SHARED, is_ours: Ok(true), is_low: false }
+    }
+
+    pub fn gaps_of_all(&self) -> Vec<String> {
+        self.state().spans.targets.iter().flat_map(|of| of.gaps.keys().map(|gap| gap.what.clone())).collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3009,6 +3022,10 @@ mod tests {
     /// Where the clock of the stamps is coarse, a file can change right after it was read and keep its stamp. By the end of a long
     /// read it is old, and it was not when that began.
     #[test]
+    #[cfg_attr(
+        not(a_change_can_keep_its_stamp),
+        ignore = "not checked on this kernel: a change always moves the stamp here"
+    )]
     fn no_digest_is_kept_of_a_file_that_was_young_when_the_read_began() {
         use std::os::unix::fs::FileExt;
         let world = World::new(Settings::default(), &[], String::new());
@@ -3018,16 +3035,19 @@ mod tests {
         let begins_with = |byte: u8| {
             std::fs::File::options().write(true).open(&at).unwrap().write_all_at(&[byte], 0).unwrap();
         };
-        let mut kept_its_stamp = 0;
-        for time in 0..40 {
-            begins_with(time * 2);
+        // Few changes keep the stamp, so it goes on until some did.
+        let (mut kept_its_stamp, mut tries) = (0, 0_u32);
+        while kept_its_stamp < 12 && tries < 2000 {
+            let byte = (tries * 2) as u8;
+            tries += 1;
+            begins_with(byte);
             let there = answer::stat(path, true).unwrap();
             let stamp = answer::stamp(&there);
             let mut had = Answers { path: path.to_vec(), stamp: Some((stamp, there.st_mode)), ..Answers::default() };
             std::thread::scope(|scope| {
                 scope.spawn(|| {
                     std::thread::sleep(std::time::Duration::from_micros(300));
-                    begins_with(time * 2 + 1);
+                    begins_with(byte + 1);
                 });
                 world.settle(&mut had);
             });
@@ -3038,15 +3058,20 @@ mod tests {
             let known = world.digests().get(&stamp).cloned();
             assert!(
                 known.is_none_or(|sum| answer::hash(path).is_ok_and(|(now, _)| now == sum)),
-                "time {time}: the digest of what it held before"
+                "try {tries}: the digest of what it held before"
             );
         }
         std::fs::remove_file(&at).unwrap();
-        println!("it changed and kept its stamp {kept_its_stamp} times of 40");
+        println!("it changed and kept its stamp {kept_its_stamp} times of {tries}");
+        assert!(kept_its_stamp > 0, "not checked: no change kept its stamp");
     }
 
     /// The same for a directory: a name that comes behind who lists it, in the tick of the last change, leaves the stamp as it was.
     #[test]
+    #[cfg_attr(
+        not(a_change_can_keep_its_stamp),
+        ignore = "not checked on this kernel: a change always moves the stamp here"
+    )]
     fn no_stamp_is_kept_for_a_listing_of_a_directory_that_was_young_when_it_began() {
         let at = std::env::temp_dir().join(format!("observer-young-names-{}", std::process::id()));
         std::fs::create_dir(&at).unwrap();
@@ -3073,6 +3098,7 @@ mod tests {
         }
         std::fs::remove_dir_all(&at).unwrap();
         println!("a name came behind the listing and left the stamp as it was {missed} times of 40");
+        assert!(missed > 0, "not checked: no new name left the stamp as it was");
         assert_eq!(wrong, 0, "of {missed}: the stamp stands for a listing without that name");
     }
 
@@ -3118,6 +3144,7 @@ mod tests {
     #[test]
     fn what_the_work_reads_in_the_middle_of_a_long_write_is_what_the_record_says_or_a_gap() {
         use std::os::unix::fs::FileExt;
+        let _alone = mem::STARTS.lock().unwrap_or_else(|held| held.into_inner());
         const SIZE: usize = 256 << 20;
         let world = World::new(Settings::default(), &[], String::new());
         let at = std::env::temp_dir().join(format!("observer-long-{}", std::process::id()));
@@ -3142,8 +3169,10 @@ mod tests {
                 while answer::stamp(&answer::stat(path, true).unwrap()) == before {
                     std::hint::spin_loop();
                 }
-                // By now the time says that nothing has changed for a while.
-                std::thread::sleep(std::time::Duration::from_millis(25));
+                // By now the time says that nothing changes any more. A fast machine writes all of it in 25 ms.
+                while !mem::tells(path, answer::stamp(&answer::stat(path, true).unwrap()).ctime) {
+                    std::hint::spin_loop();
+                }
                 world.look(me, path);
                 last(&reader)
             });
@@ -3168,6 +3197,8 @@ mod tests {
     /// still says so where the descriptor is closed.
     #[test]
     fn what_somebody_writes_through_a_map_from_before_the_look_is_no_answer() {
+        // A process that another test makes has this map too until its program starts, and so holds the file open.
+        let _alone = mem::STARTS.lock().unwrap_or_else(|held| held.into_inner());
         let world = World::new(Settings::default(), &[], String::new());
         let at = std::env::temp_dir().join(format!("observer-mapped-{}", std::process::id()));
         let path = at.as_os_str().as_encoded_bytes();
@@ -3273,13 +3304,11 @@ mod tests {
         let asks = |by| Asks { call, peer: Some(peer.clone()), by, is_ours: Ok(true), is_low: false };
         // The kernel did not make the first one.
         world.state().asks.insert(tid, asks(one));
-        world.never_made(tid);
-        assert!(!world.awaits(tid, call.nr) && gaps(one).is_empty());
-        world.state().asks.insert(tid, asks(one + 1));
-        world.ended(tid, None);
+        assert!(world.awaits(tid, SYS_connect as i32).is_none() && world.awaits(tid, call.nr).is_some());
+        assert!(world.awaits(tid, call.nr).is_none() && gaps(one).is_empty());
+        world.ended(&asks(one + 1), None);
         assert!(gaps(one + 1).len() == 1 && gaps(one + 1)[0].contains("nobody could see"), "{:?}", gaps(one + 1));
-        world.state().asks.insert(tid, asks(one));
-        world.ended(tid, Some(-i64::from(EADDRNOTAVAIL)));
+        world.ended(&asks(one), Some(-i64::from(EADDRNOTAVAIL)));
         assert_eq!(gaps(one), Vec::<String>::new());
         for of in [one, one + 1] {
             assert!(world.state().spans.targets[of].hosts.contains_key("address 192.0.2.1"), "{of}");

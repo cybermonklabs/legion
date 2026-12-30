@@ -111,11 +111,12 @@ None of it is about a language (`Settings`):
 - `variables`: the variables that the work is given. No recorder sees which of them were read, so each counts for every
   unit of the process. A variable that the process has and that nobody named here is a gap.
 - `accepted`: the gaps that the client accepts, and the facts of the machine that it does not want compared: by kind
-  (`host`), or by kind and the start of the text (`host: cpus`, `host: /work: how much space`). They do not make a record
-  incomplete, and every record that has one names it. A path that changed during the run and is accepted by its name
-  (`moved: /var/run/state`) is no question any more. With `moved` alone it stays one, with the answer that the work got.
-  `file: <path>`, `link: <path>` and `dir: <path>` take that question out in the same way, also for all below the path. It
-  is written as in the record.
+  (`host`), by the very text (`host: cpus`), or by a beginning of the text that ends with `*` (`host: /work: how much*`).
+  No other beginning counts. They do not make a record incomplete, and every record that has one names it. A path that
+  changed during the run and is accepted by its name (`moved: /var/run/state: *`) is no question any more. With `moved`
+  alone it stays one, with the answer that the work got. `file: <path>`, `link: <path>` and `dir: <path>` take that
+  question out in the same way: that path alone, or with `file: <path>/*` all below it. A path is written as in the record.
+  An accept that took nothing while a text began with it is in `accept::tally()`, and `incremental-observe run` names it.
   Each Go program reads `/proc/self/cgroup`, `/proc/self/mountinfo` and the group's `cpu.max` as it starts. They hold the
   numbers of the container, so without that no record of a Go program holds in another container. For `uname` and
   `hostname` the same is true of another machine. `plug-in` is for a program that only hands out the work (above).
@@ -262,6 +263,9 @@ pairs by_chance` takes other pairs than the 400 of each run, and says for each o
 - **macOS has nothing like it.** It has no seccomp and no `ptrace` that can stop a call; its sandbox cannot report what a
   process used, and `DYLD_INSERT_LIBRARIES` is refused for a program that is signed, which every system program is. On
   macOS a plug-in has to vouch for its own records (`observed_by: plug-in`).
+- **Locks by `fcntl` of the program that uses the recorder.** The recorder opens files in the process of that program and closes
+  them again, and with that the kernel drops each `fcntl` lock that the process has on such a file. The engine locks by `flock`,
+  which stays. A program that links the recorder itself loses its `fcntl` locks on files that the work looks at.
 - A thread that rewrites a path in the work's memory between the recorder's read of it and the kernel's would deceive the
   recorder. Nobody has tried that here.
 - **What comes and goes while a unit runs, by somebody who is not watched.** Three things leave no trace: a file made where

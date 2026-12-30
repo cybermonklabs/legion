@@ -1324,71 +1324,23 @@ def test_a_cut_that_python_announces_is_left_out_and_others_are_not(
     assert [n for n in notes if n[0] in "wb"] == [("b", str(tmp_path / "b.txt"))]
 
 
-# What the library tells to Python's hooks of the looks by entries of os.scandir, once it learned how these look.
-ENTRIES = """
-    lib.watch_learn.argtypes = [ctypes.c_int]
-    lib.watch_learn(1)
-    for look in (os.DirEntry.stat, lambda e: e.stat(follow_symlinks=False), os.DirEntry.is_dir, os.DirEntry.is_file):
-        for place in ("/proc/self", os.open("/proc/self", os.O_RDONLY)):
-            look(next(e for e in os.scandir(place) if e.name == "exe"))
-    print(lib.watch_learn(0) > 0)
-    def hear(event, args):
-        if event == "incremental_watch.entry":
-            print(os.fsdecode(args[0]), "at" if args[1] == -100 else "from", args[2] >> 12)
-    sys.addaudithook(hear)
-    """
-FILE, DIRECTORY = "8", "4"
-
-
-@uses("stat", "lstat", "fstatat", "opendir", "watch_learn")
-def test_a_look_by_an_entry_of_os_scandir_is_told_to_python(library: str, tmp_path: pathlib.Path):
-    (tmp_path / "d/sub").mkdir(parents=True)
-    (tmp_path / "d/a.txt").write_text("a")
-    (tmp_path / "d/gone.txt").write_text("a")
-    (tmp_path / "d/link").symlink_to("a.txt")
-    look = """
-    entries = {e.name: e for e in os.scandir("d")}
-    os.remove("d/gone.txt")
-    for name in ("a.txt", "link", "sub"):
-        entries[name].stat()
-    entries["link"].stat(follow_symlinks=False)
-    try:
-        entries["gone.txt"].stat()
-    except FileNotFoundError:
-        pass
-    here = os.open("d", os.O_RDONLY)
-    [e.stat() for e in os.scandir(here) if e.name == "a.txt"]
-    """
-    (notes, _), said = host(library, tmp_path, ENTRIES + look)
-    at = [
-        f"d/a.txt at {FILE}",
-        f"d/link at {FILE}",
-        f"d/sub at {DIRECTORY}",
-        "d/link at 10",
-        "d/gone.txt at 0",
-    ]
-    assert said.splitlines() == ["True", *at, f"a.txt from {FILE}"]
-    assert [n for n in notes if n[0] in "rsl"] == []
-
-
-@uses("stat", "lstat", "opendir", "watch_learn")
-def test_another_look_in_a_directory_that_os_scandir_listed_is_not_told(
+@uses("stat", "lstat", "fstatat", "opendir")
+def test_a_look_of_python_in_the_process_of_a_stage_is_left_out(
     library: str, tmp_path: pathlib.Path
 ):
-    """As when Python imports a module from there: it asks for the time of the source."""
     (tmp_path / "d").mkdir()
     (tmp_path / "d/plugin.py").write_text("")
     look = """
     import glob
-    list(os.scandir("d")), list(os.walk("d")), glob.glob("d/*")
+    [entry.stat() for entry in os.scandir("d")], list(os.walk("d")), glob.glob("d/*")
     os.stat("d/plugin.py"), os.lstat("d/plugin.py"), os.path.exists("d/plugin.py")
     here = os.open("d", os.O_RDONLY)
     os.stat("plugin.py", dir_fd=here)
     sys.path.insert(0, "d")
     import plugin
     """
-    (notes, _), said = host(library, tmp_path, ENTRIES + look)
-    assert said == "True\n" and [n for n in notes if n[0] in "rsl"] == []
+    (notes, _), _ = host(library, tmp_path, look)
+    assert [n for n in notes if n[0] in "rsl"] == []
 
 
 @uses("openat", "fdopendir", "mkdirat", "renameat", "linkat", "symlinkat", "unlinkat")
@@ -1410,25 +1362,6 @@ def test_what_python_announced_from_an_open_directory_is_left_out(
     """
     (notes, _), _ = host(library, tmp_path, look)
     assert [n for n in notes if str(tmp_path) in n[1]] == []
-
-
-@uses("mkdir", "opendir", "watch_own_listing")
-def test_what_the_watch_lists_in_an_audit_hook_leaves_the_call_that_python_announced_out(
-    library: str, tmp_path: pathlib.Path
-):
-    (tmp_path / "d").mkdir()
-    stage = """
-        lib.watch_own_listing.argtypes = [ctypes.c_int]
-        def names(event, args):
-            if event == "os.mkdir":
-                lib.watch_own_listing(1)
-                list(os.scandir("d"))
-                lib.watch_own_listing(0)
-        sys.addaudithook(names)
-        os.mkdir("new")
-        """
-    (notes, _), _ = host(library, tmp_path, stage)
-    assert [text for kind, text in notes if kind == "m"] == []
 
 
 POOL = (
@@ -1493,10 +1426,12 @@ def test_a_started_python_lists_the_project_only_where_its_code_does(
     (root / "importlib_metadata/__init__.py").write_text("__import__('os').listdir('.')\n")
     (root / name).write_text(code.format(root=str(root)))
     stage.run(sys.executable, name, cwd=root)
+    own = stage.kinds("D")
     project = [
-        path for path in stage.kinds("d") if path == str(root) or path.startswith(f"{root}/")
+        path for path in stage.kinds("d") + own if path == str(root) or path.startswith(f"{root}/")
     ]
     assert project == ([] if listed is None else [os.path.normpath(root / listed)])
+    assert all(path in own for path in project), "its own code asked for it"
     assert read is None or str(root / read) in stage.kinds("r")
 
 
@@ -1513,7 +1448,7 @@ def test_a_started_python_that_looks_for_the_installed_packages_notes_each_place
     (tmp_path / "tool.py").write_text(code)
     stage.run(sys.executable, "tool.py", cwd=tmp_path)
     assert f"{tmp_path}/importlib.metadata" in stage.kinds("i")
-    assert str(tmp_path) not in stage.kinds("d")
+    assert str(tmp_path) not in stage.kinds("d") + stage.kinds("D")
 
 
 # case: (the program's code, the places noted for a module, the places not noted); helper.py is in the program's directory.
@@ -1553,7 +1488,12 @@ def test_a_started_python_notes_each_place_where_it_looks_for_a_module(
     (tmp_path / "helper.py").write_text("")
     (tmp_path / "tool.py").write_text(code.format(**places))
     assert stage.run(sys.executable, "tool.py", cwd=tmp_path).returncode == 0
-    modules = stage.kinds("i")
+    notes, _ = stage.read()
+    modules = {text for kind, text in notes if kind in "ij"}
+    # j says that nothing was there, and only of a place where that is so.
+    there = {text for kind, text in notes if kind == "i" and text.startswith(places["root"])}
+    assert there <= {places["root"] + "/helper", places["root"] + "/importlib.metadata"}
+    assert places["root"] + "/helper" not in {text for kind, text in notes if kind == "j"}
     assert [
         place.format(**places) for place in noted if place.format(**places) not in modules
     ] == []
@@ -1565,8 +1505,8 @@ def test_a_started_python_notes_each_place_where_it_looks_for_a_module(
 STAGE_WITH_A_PYTHON = """
 import os, subprocess, sys
 import incremental_watch as watch
-root, scratch, order, code = sys.argv[1:]
-watch.install(own=[])
+root, scratch, order, code, library = sys.argv[1:]
+watch.install(own=[], programs=library)
 watch.begin(root, scratch)
 if order == "list-first":
     os.listdir(root)
@@ -1589,7 +1529,7 @@ LISTED_BESIDE_AN_IMPORT = {
 
 
 @pytest.mark.parametrize("case", sorted(LISTED_BESIDE_AN_IMPORT))
-@uses("opendir", "open64", "watch_note", "watch_keep", "watch_tables")
+@uses("opendir", "open64", "watch_note", "watch_keep", "watch_programs")
 def test_a_listing_of_the_project_counts_beside_an_import_from_it(
     case: str, library: str, tmp_path: pathlib.Path
 ):
@@ -1608,8 +1548,9 @@ def test_a_listing_of_the_project_counts_beside_an_import_from_it(
             scratch,
             order,
             code.format(root=str(root)),
+            library,
         ],
-        env=given | {"LD_PRELOAD": library, "INCREMENTAL_WATCH": "", "PYTHONPATH": str(CRATE)},
+        env=given | {"PYTHONPATH": str(CRATE)},
         cwd=tmp_path,
         capture_output=True,
         text=True,

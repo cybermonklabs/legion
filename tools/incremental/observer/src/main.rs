@@ -23,7 +23,7 @@ options of run:
   --root <dir>       the directory of the project; a path below it is named from here
   --result <path>    where results are made; what is below it is no input
   --variable <name>  a variable that the work is given
-  --accept <gap>     a gap that the client accepts, as `kind` or `kind: the start of its text`
+  --accept <gap>     a gap that the client accepts: a kind, `kind: its very text`, or `kind: a beginning*`
   --mark <dir>       where the work says that a unit begins and ends
   --unit <name>      write the record of this unit, and not of the whole process
   --by notify|trace|none   how to watch
@@ -162,6 +162,9 @@ fn run(options: &Options) -> Result<i32, String> {
     if let Some(out) = &options.out {
         let text = serde_json::to_vec(&record).map_err(|error| error.to_string())?;
         std::fs::write(out, text).map_err(|error| format!("{}: {error}", out.display()))?;
+    }
+    for (one, what) in observer::accept::tally().unfit() {
+        eprintln!("--accept {one:?} took nothing, and {what:?} begins with it: a beginning needs a * at the end");
     }
     Ok(ended)
 }

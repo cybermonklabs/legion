@@ -55,18 +55,24 @@ impl Project {
     }
 
     fn run(&self) -> BTreeMap<String, String> {
+        self.said().0
+    }
+
+    /// What [`Project::run`] gives, and what the engine wrote to standard error.
+    fn said(&self) -> (BTreeMap<String, String>, String) {
         let mut engine = self.engine("run");
         engine.arg("--root").arg(self.scratch.path("")).args(&self.options);
         engine.args(["--", env!("CARGO_BIN_EXE_marked-plugin")]).args(&self.units);
         let ran = engine.output().unwrap();
-        assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
+        let errors = String::from_utf8_lossy(&ran.stderr).into_owned();
+        assert!(ran.status.success(), "{errors}");
         let lines = String::from_utf8(ran.stdout).unwrap();
         let line = |line: &str| {
             let (word, rest) = line.split_once(' ')?;
             let (unit, why) = rest.trim_start().split_once(": ")?;
             Some((unit.to_owned(), format!("{word}: {why}")))
         };
-        lines.lines().map(|one| line(one).unwrap()).collect()
+        (lines.lines().map(|one| line(one).unwrap()).collect(), errors)
     }
 
     /// The units that ran.
@@ -416,6 +422,24 @@ fn a_fact_of_the_machine_that_is_accepted_is_named_and_not_compared() {
     let record = project.records("name")[0].to_string();
     assert!(record.contains(r#"{"accepted":"host: uname"}"#) && !record.contains(r#"{"host":"uname"}"#), "{record}");
     assert_eq!(project.ran(), NONE);
+}
+
+/// Only the very text of a fact counts, or a beginning that ends with `*`. An accept that took nothing while a text began with
+/// it is named at the end of the run: else a line that took a beginning before would stop working in silence.
+#[test]
+fn an_accept_that_took_nothing_while_a_text_began_with_it_is_named() {
+    let mut project = Project::new(&["name=shell:uname"], &["--watch", "--accept", "host: unam"]);
+    let (_, errors) = project.said();
+    let record = project.records("name")[0].to_string();
+    assert!(record.contains(r#"{"host":"uname"}"#) && !record.contains("host: unam"), "{record}");
+    let line = r#"--accept "host: unam" took nothing in this run, and "host: uname" begins with it"#;
+    assert!(errors.contains(line), "{errors}");
+    project.options = vec!["--watch", "--accept", "host: unam*"];
+    let project = Project { scratch: Scratch::new(), ..project };
+    let (_, errors) = project.said();
+    let record = project.records("name")[0].to_string();
+    assert!(record.contains(r#"{"accepted":"host: uname"}"#) && !record.contains(r#"{"host":"uname"}"#), "{record}");
+    assert!(!errors.contains("took nothing"), "{errors}");
 }
 
 /// The second run starts with this priority. A unit that asked for its own runs, and one that did not is kept. They write

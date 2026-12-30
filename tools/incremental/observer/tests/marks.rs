@@ -520,10 +520,12 @@ fn what_is_shared_and_read_again_after_a_change_has_both_answers() {
     worker.end();
 }
 
+/// Only the very text of the gap, or a beginning that ends with `*`: the path alone is the start of the text and takes nothing.
 #[test]
 fn what_moved_and_is_accepted_by_its_name_is_no_question() {
+    let uuid = "moved: /proc/sys/kernel/random/uuid";
     for (accepted, is_question, is_whole) in
-        [("moved: /proc/sys/kernel/random/uuid", false, true), ("moved", true, true), ("host", true, false)]
+        [(&format!("{uuid}: *")[..], false, true), (uuid, true, false), ("moved", true, true), ("host", true, false)]
     {
         let (scratch, mut settings) = ready(&format!("accepted-{}", accepted.len()));
         settings.accepted = vec![accepted.to_owned()];
@@ -547,17 +549,23 @@ fn what_moved_and_is_accepted_by_its_name_is_no_question() {
 #[test]
 fn a_file_that_the_client_does_not_want_compared_is_named_as_in_the_record() {
     let (scratch, mut settings) = ready("not-compared");
-    // A path, and not the start of one: `b` is not `b.txt`.
-    settings.accepted = ["file: a.txt", "file: b", "file: /proc/self/cgroup"].map(str::to_owned).to_vec();
+    scratch.write("lib/one.txt", "one\n");
+    scratch.write("doc/two.txt", "two\n");
+    // A path, and not the start of one: `b` is not `b.txt`, and `doc` is not `doc/two.txt`. `lib/*` takes all below `lib`.
+    let accepted = ["file: a.txt", "file: b", "file: /proc/self/cgroup", "file: lib/*", "file: doc"];
+    settings.accepted = accepted.map(str::to_owned).to_vec();
     let mut worker = start(&settings, &scratch.at);
-    for order in ["begin one", "read a.txt", "read b.txt", "read /proc/self/cgroup", "end one"] {
+    let reads = ["read a.txt", "read b.txt", "read /proc/self/cgroup", "read lib/one.txt", "read doc/two.txt"];
+    for order in [&["begin one"][..], &reads, &["end one"]].concat() {
         worker.ask(order);
     }
     let one = worker.watched.seen("one", &[], &[]);
-    assert_eq!(files(&one.asked), ["b.txt"]);
+    let files = files(&one.asked);
+    assert!(files.contains(&"b.txt".to_owned()) && files.contains(&"doc/two.txt".to_owned()), "{files:?}");
+    assert!(!files.iter().any(|file| ["a.txt", "lib/one.txt"].contains(&file.as_str())), "{files:?}");
     // No name of the scratch directory: the record holds where the project is at another place.
     let accepted: Vec<&str> = one.accepted.iter().map(String::as_str).collect();
-    assert_eq!(accepted, ["file: /proc/self/cgroup", "file: a.txt"]);
+    assert_eq!(accepted, ["file: /proc/self/cgroup", "file: a.txt", "file: lib/one.txt"]);
     assert_eq!(one.gaps, Vec::<String>::new());
     worker.end();
 }
@@ -685,6 +693,35 @@ fn what_a_helper_read_for_one_unit_counts_for_the_next() {
         &["begin one", "begin two", "helper", "ask a.txt", "end one", "ask b.txt", "end two"],
         "helper-while-two",
     );
+}
+
+/// The kernel cuts the name of a program behind 15 bytes, also in the middle of a letter. What is no text then is still a
+/// process, which can hold what it read.
+#[test]
+fn a_helper_whose_name_is_cut_in_the_middle_of_a_letter_counts_as_any_other() {
+    for (program, name) in [("abcdefghijklmno", "helper-named"), ("abcdefghijklmn\u{e9}", "helper-cut")] {
+        for is_first in [true, false] {
+            let (scratch, settings) = ready(name);
+            std::os::unix::fs::symlink("/bin/sh", scratch.at.join(program)).unwrap();
+            let line = "while read what; do test -n \"$kept\" || read kept < $what; echo $kept; done";
+            scratch.write("helper.sh", line);
+            let mut worker = start(&settings, &scratch.at);
+            let starts = format!("starts {} helper.sh", scratch.at.join(program).display());
+            let begins = if is_first { [&*starts, "begin one"] } else { ["begin one", &*starts] };
+            for order in begins.into_iter().chain(["ask a.txt", "end one", "begin two", "ask b.txt", "end two"]) {
+                assert_eq!(worker.ask(order), "ok", "{order}");
+            }
+            let one = worker.watched.seen("one", &[], &[]);
+            let runs_on = one.gaps.iter().any(|gap| gap.contains("left the process"));
+            assert_eq!(runs_on, !is_first, "{program}: {:?}", one.gaps);
+            let mut lists = Lists::default();
+            drop(lists.all(&one));
+            let two = worker.watched.seen("two", &[], &[]);
+            let has = files(&lists.all(&two)).contains(&"a.txt".to_owned());
+            assert!(has, "{program}, started first: {is_first}: `two` got what was in a.txt");
+            worker.end();
+        }
+    }
 }
 
 #[test]
