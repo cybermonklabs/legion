@@ -458,10 +458,12 @@ describe("the Codex live view", () => {
     expect(messages[2]?.["parts"]).toEqual([
       {
         argsText: '{\n  "cmd": "ls"\n}',
+        kind: "execute",
         title: "ls",
         toolCallId: "c1",
         toolName: "exec_command",
         type: "tool-call",
+        view: { command: "ls", kind: "execute" },
       },
     ])
     expect(messages[3]).toMatchObject({ dispatchMessageId: "message-2" })
