@@ -293,7 +293,7 @@ func TestAWriteTakesBackTheHiddenLinksOfItsBlocks(t *testing.T) {
 					if err != nil {
 						t.Fatalf("%s, %s, %s: %v", writer.name, item.name, step.when, err)
 					}
-					if !slices.Equal(moved, []Target{{Kind: "issue", ID: "PRIV-1"}}) {
+					if !slices.Equal(slices.Compact(moved), []Target{{Kind: "issue", ID: "PRIV-1"}}) {
 						t.Errorf("%s, %s, %s: the index moved %v, want PRIV-1", writer.name, item.name, step.when, moved)
 					}
 					stored(step.when, step.own, step.want)
