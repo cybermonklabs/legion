@@ -2,7 +2,6 @@ package embedqueue
 
 import (
 	"context"
-	"fmt"
 	"testing"
 	"time"
 
@@ -18,17 +17,7 @@ const beforeUpkeepSwitch = 20261230112300
 
 func openBeforeUpkeepSwitch(t *testing.T) *store.Store {
 	t.Helper()
-	return storetest.OpenFrom(t, "this tree's runner through 20261230112300 (legacy upkeep trigger functions)",
-		func(databaseURL string) error {
-			ctx := context.Background()
-			database, err := store.Open(ctx, databaseURL)
-			if err != nil {
-				return fmt.Errorf("open the database before the upkeep switch: %w", err)
-			}
-			storetest.WithBuildDeadline(database)
-			defer database.Pool.Close()
-			return database.MigrateThrough(ctx, beforeUpkeepSwitch)
-		})
+	return storetest.OpenThrough(t, beforeUpkeepSwitch)
 }
 
 func activateTestQueue(t *testing.T, db *store.Store) {

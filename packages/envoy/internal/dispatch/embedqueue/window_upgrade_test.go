@@ -41,6 +41,7 @@ func openWindowUpgradeDatabase(t *testing.T) *store.Store {
 }
 
 const queuedWindowStatementsBeforePreparation = `
+	create table public.search_upkeep_switched (id boolean primary key);
 	create function public.embedding_queue_windows(p_kind text, p_owner text)
 	returns table (id text, covers text[], content_hash text) language sql stable as $$
 	  select q.id, q.covers, q.content_hash from public.embedding_queue q
@@ -299,6 +300,7 @@ func TestWindowPreparationRepairsInheritedBlockMembershipWithoutASourceEdit(t *t
 				t.Fatalf("the old writer must clear debt and stamp the incoming source version despite stale covers: %v", err)
 			}
 
+			mustExec(t, database.Pool, `drop table public.search_upkeep_switched`)
 			if err := database.MigrateThrough(ctx, 20261230112200); err != nil {
 				t.Fatalf("install window preparation without another source write: %v", err)
 			}

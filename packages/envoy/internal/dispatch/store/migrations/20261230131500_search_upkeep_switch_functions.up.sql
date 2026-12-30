@@ -134,6 +134,10 @@ begin
   if public.search_upkeep_has_switched() then
     return null;
   end if;
+  if tg_op = 'UPDATE' and old.markdown is not null and new.markdown is null
+    and new.artifact_id = old.artifact_id and new.number = old.number then
+    return null;
+  end if;
   if tg_op <> 'INSERT' then
     select a.issue_key into v_old from public.artifacts a where a.id = old.artifact_id and a.is_primary;
   end if;

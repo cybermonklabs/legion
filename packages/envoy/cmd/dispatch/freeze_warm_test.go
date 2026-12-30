@@ -875,7 +875,7 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 func TestFreezeWarmWaitsForCoverageDeltasBeforeTheSwitch(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	database := openBeforeUpkeepSwitch(t)
+	database := storetest.OpenThrough(t, 20261230112300)
 	if _, err := database.BuildSearchIndexes(ctx); err != nil {
 		t.Fatalf("build the search indexes: %v", err)
 	}
@@ -905,21 +905,6 @@ func TestFreezeWarmWaitsForCoverageDeltasBeforeTheSwitch(t *testing.T) {
 		probe: "refs_and_search_queues_empty",
 		owe:   oweCoverageDelta,
 		clear: clearCoverageDelta,
-	})
-}
-
-func openBeforeUpkeepSwitch(t *testing.T) *store.Store {
-	t.Helper()
-	const beforeSwitch = 20261230112300
-	return storetest.OpenFrom(t, fmt.Sprintf("this tree's runner through %d (openBeforeUpkeepSwitch)", beforeSwitch), func(databaseURL string) error {
-		ctx := context.Background()
-		database, err := store.Open(ctx, databaseURL)
-		if err != nil {
-			return fmt.Errorf("open the database: %w", err)
-		}
-		storetest.WithBuildDeadline(database)
-		defer database.Pool.Close()
-		return database.MigrateThrough(ctx, beforeSwitch)
 	})
 }
 

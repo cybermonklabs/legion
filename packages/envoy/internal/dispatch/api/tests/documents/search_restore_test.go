@@ -35,7 +35,6 @@ type upkeepStage struct {
 }
 
 var upkeepStages = []upkeepStage{
-	{name: "schema-preparation", first: 20261230112000, complete: completeUpkeepSwitch},
 	{name: "contraction", first: 20261230131500, complete: completeUpkeepSwitch},
 }
 
