@@ -214,6 +214,7 @@ func (w questionWork) Write(ctx context.Context, system, input string, onText fu
 	if !streams {
 		return w.changeWork.Write(ctx, system, input)
 	}
+	w.sources.passOn(input)
 	var written string
 	err := w.whileSeen(ctx, func(ctx context.Context) (err error) {
 		var tokens int
@@ -253,6 +254,9 @@ func (w questionWork) Show(ctx context.Context, frame string, data any) error {
 	shown := agentwire.Frame{Name: frame, Data: encoded}
 	if frame == question.FrameReply {
 		return w.modelStep(ctx, "Replied", shown)
+	}
+	if err := w.sources.passOnFrames(shown); err != nil {
+		return err
 	}
 	if err := w.saveSources(ctx); err != nil {
 		return err
