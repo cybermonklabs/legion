@@ -411,7 +411,7 @@ for (const width of [SPLIT_WIDTH, PHONE_LAYOUT_WIDTH]) {
           ? await holdRequests(page, "GET", /\/api\/v1\/inbox(?:\?|$)/)
           : undefined;
       try {
-        await pressAndRelease(submit, "POST", new RegExp(`/api/v1/artifacts/${artifact}/reviews$`));
+        await pressAndRelease(submit, "POST", new RegExp(`/api/v1/asks/${ask.id}/answer$`));
         if (read === undefined) {
           await expectInboxLanding(page, ask.id, next?.ask.id, width, dialog);
         } else {
