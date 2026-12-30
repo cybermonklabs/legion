@@ -328,4 +328,82 @@ describe("envoy OMP extension", () => {
       await fixture.handlers.get("session_shutdown")?.({}, context);
     }
   });
+
+  test("a subagent names the task call that started it, and that call's result names the subagent as it starts and ends", async () => {
+    globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+    const { default: envoyExtension }: EnvoyModule = await import(
+      "./envoy.ts?agent-stream-children-call"
+    );
+    const session = "ses_children_call";
+    const childFile = `/stored-sessions/2026-12-28T20-00-00-000Z_${session}/Scout.jsonl`;
+    const context = storedContext(session, storedChild(childFile));
+    const task = { description: "Read the relay", id: "Scout", agent: "scout" };
+    Object.assign(context.sessionManager, {
+      getBranch: () => [
+        {
+          id: "call",
+          message: {
+            content: [
+              { arguments: { tasks: [task] }, id: "call-task", name: "task", type: "toolCall" },
+            ],
+            role: "assistant",
+            timestamp: 10,
+          },
+          parentId: null,
+          type: "message",
+        },
+        {
+          id: "result",
+          message: {
+            content: [{ text: "Started 1 subagent", type: "text" }],
+            isError: false,
+            role: "toolResult",
+            timestamp: 20,
+            toolCallId: "call-task",
+            toolName: "task",
+          },
+          parentId: "call",
+          type: "message",
+        },
+      ],
+    });
+    const fixture = createPi();
+    await envoyExtension(fixture.pi);
+    await fixture.handlers.get("session_start")?.({}, context);
+    const frames = () =>
+      natsState.published
+        .filter(({ subject }) => subject === agentStreamFramesSubject(session))
+        .map(({ data }) => JSON.parse(decoder.decode(data)) as AgentStreamFrame);
+    const children = () =>
+      frames().flatMap((frame) =>
+        frame.kind === "tool-result" &&
+        frame.result.toolCallId === "call-task" &&
+        frame.result.view?.kind === "subagent"
+          ? [frame.result.view.children.map(({ id, state }) => [id, state])]
+          : []
+      );
+    try {
+      await replayAnswer(session, "inbox-call-watch");
+      const payload = {
+        agent: "scout",
+        agentSource: "bundled",
+        description: "Read the relay",
+        detached: true,
+        id: "Scout",
+        index: 0,
+        parentToolCallId: "call-task",
+        sessionFile: childFile,
+      };
+      fixture.pi.events.emit("task:subagent:lifecycle", { ...payload, status: "started" });
+      fixture.pi.events.emit("task:subagent:lifecycle", { ...payload, status: "completed" });
+      const rows = frames().flatMap((frame) => (frame.kind === "subagents" ? frame.subagents : []));
+      expect(rows.map(({ state, toolCallId }) => [state, toolCallId])).toEqual([
+        ["running", "call-task"],
+        ["completed", "call-task"],
+      ]);
+      expect(children()).toEqual([[["Scout", "running"]], [["Scout", "completed"]]]);
+    } finally {
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    }
+  });
 });
