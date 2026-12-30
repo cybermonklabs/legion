@@ -345,7 +345,7 @@ func (p *privateProjects) refreshAsking(ctx context.Context, each time.Duration)
 	if conn != nil && conn == p.refusedOn && p.now().Before(p.refusedUntil) {
 		return
 	}
-	ctx, cancel := clock.WithShownTimeout(p.clock, ctx, bus.RequestTimeout)
+	ctx, cancel := clock.WithShownTimeout(p.clock, ctx, each)
 	defer cancel()
 	projects, held, err := p.read(ctx, conn, asked, each)
 	switch {
