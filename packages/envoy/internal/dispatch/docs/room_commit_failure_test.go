@@ -286,6 +286,33 @@ func storedMarkRecord(t *testing.T, database *store.Store, artifactID, markID st
 	return held
 }
 
+func newFailingBatchRoom(t *testing.T) (*Service, string, *commitFailure, *heldBatchWindow, <-chan error, func()) {
+	t.Helper()
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
+	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
+		t.Fatalf("load the room: %v", err)
+	}
+	waitForLandedAppends(t, service, artifactID)
+	failure := armCommitFailure(t, service.store, artifactID)
+	window := holdBatchWindow(t, service, artifactID)
+	failed, releaseFailure := watchFailedCommits(t, service, artifactID)
+	return service, artifactID, failure, window, failed, releaseFailure
+}
+
+func requireResentTextStoredOnce(t *testing.T, service *Service, artifactID string, peer *crdt.Doc, text string) {
+	t.Helper()
+	resendUntilStored(t, service, artifactID, 1, model.Actor{Kind: "user", ID: "bob"}, peer)
+	stored := storedMarkdown(t, service.store, artifactID)
+	if count := strings.Count(stored, text); count != 1 {
+		t.Errorf("the stored document holds %q %d times, want once:\n%s", text, count, stored)
+	}
+	if checked := assertStoredOrder(t, service, artifactID); checked.UpdatesChecked == 0 {
+		t.Fatal("the check compared no update, so a clean result means nothing")
+	}
+}
+
 // A room's batch whose commit fails fails its room, and the versions that commit had in flight
 // are dropped rather than held. Postgres ends the failed transaction, and the document's lock
 // with it, before the client reads the error, so the writer queued on that lock takes it while
@@ -293,39 +320,9 @@ func storedMarkRecord(t *testing.T, database *store.Store, artifactID, markID st
 // and then reads the room's committed run, with the room already failed. Nothing it writes holds
 // text the store does not hold after it, nothing stores the failed batch's updates twice, and the
 // room reloads at the stored head, where the browser's keystroke is stored once it syncs again.
-// A settlement whose own commit fails fails its room before it drops its versions in the same
-// way, so the writer queued behind it stores nothing of a room holding a repair the store never
-// got, nor the keystrokes the room took after that repair.
 func TestARoomBatchWhoseCommitFailsFailsItsRoom(t *testing.T) {
 	t.Parallel()
 	bob := model.Actor{Kind: "user", ID: "bob"}
-
-	newFailingBatchRoom := func(t *testing.T) (*Service, string, *commitFailure, *heldBatchWindow, <-chan error, func()) {
-		t.Helper()
-		service, artifactID := newTestService(t)
-		service.settle = time.Hour
-		seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
-		if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
-			t.Fatalf("load the room: %v", err)
-		}
-		waitForLandedAppends(t, service, artifactID)
-		failure := armCommitFailure(t, service.store, artifactID)
-		window := holdBatchWindow(t, service, artifactID)
-		failed, releaseFailure := watchFailedCommits(t, service, artifactID)
-		return service, artifactID, failure, window, failed, releaseFailure
-	}
-
-	requireRecovered := func(t *testing.T, service *Service, artifactID string, peer *crdt.Doc, text string) {
-		t.Helper()
-		resendUntilStored(t, service, artifactID, 1, bob, peer)
-		stored := storedMarkdown(t, service.store, artifactID)
-		if count := strings.Count(stored, text); count != 1 {
-			t.Errorf("the stored document holds %q %d times, want once:\n%s", text, count, stored)
-		}
-		if checked := assertStoredOrder(t, service, artifactID); checked.UpdatesChecked == 0 {
-			t.Fatal("the check compared no update, so a clean result means nothing")
-		}
-	}
 
 	t.Run("a joined write queued behind the batch", func(t *testing.T) {
 		service, artifactID, failure, window, failed, releaseFailure := newFailingBatchRoom(t)
@@ -369,7 +366,7 @@ func TestARoomBatchWhoseCommitFailsFailsItsRoom(t *testing.T) {
 			t.Errorf("the document's head is %d once the joined write queued behind the failed batch answered, want %d", stored, head)
 		}
 		releaseBatch()
-		requireRecovered(t, service, artifactID, peer, "Bob's paragraph.")
+		requireResentTextStoredOnce(t, service, artifactID, peer, "Bob's paragraph.")
 	})
 
 	t.Run("a settlement queued behind the batch", func(t *testing.T) {
@@ -414,7 +411,7 @@ func TestARoomBatchWhoseCommitFailsFailsItsRoom(t *testing.T) {
 			t.Errorf("the settlement queued behind the failed batch left %d versions, want the %d before it: it versioned a failed room", after, versions)
 		}
 		releaseBatch()
-		requireRecovered(t, service, artifactID, peer, "Bob's paragraph.")
+		requireResentTextStoredOnce(t, service, artifactID, peer, "Bob's paragraph.")
 	})
 
 	t.Run("a second batch of the room", func(t *testing.T) {
@@ -439,7 +436,7 @@ func TestARoomBatchWhoseCommitFailsFailsItsRoom(t *testing.T) {
 
 		testwait.Eventually(t, "the room to fail", roomFailed)
 		requireNoFailedVersionHeld(t, cursor, head+1)
-		requireRecovered(t, service, artifactID, peer, "Bob's paragraph.")
+		requireResentTextStoredOnce(t, service, artifactID, peer, "Bob's paragraph.")
 		resendUntilStored(t, service, artifactID, 2, model.Actor{Kind: "user", ID: "carol"}, second)
 		if stored := storedMarkdown(t, service.store, artifactID); strings.Count(stored, "Carol's paragraph.") != 1 {
 			t.Errorf("the stored document holds Carol's paragraph %d times, want once:\n%s",
@@ -525,6 +522,14 @@ func TestARoomBatchWhoseCommitFailsFailsItsRoom(t *testing.T) {
 			t.Error("the room whose append of an update no class names failed is not failed (StoreUpdateStored)")
 		}
 	})
+}
+
+// A settlement whose own commit fails fails its room before it drops its versions, as a batch
+// does, so the writer queued behind it stores nothing of a room holding a repair the store never
+// got, nor the keystrokes the room took after that repair.
+func TestASettlementWhoseCommitFailsFailsItsRoom(t *testing.T) {
+	t.Parallel()
+	bob := model.Actor{Kind: "user", ID: "bob"}
 
 	t.Run("a settlement whose own commit fails", func(t *testing.T) {
 		service, artifactID := newTestService(t)
@@ -565,7 +570,7 @@ func TestARoomBatchWhoseCommitFailsFailsItsRoom(t *testing.T) {
 		if !roomFailed() {
 			t.Error("the room whose settlement's commit failed is not failed")
 		}
-		requireRecovered(t, service, artifactID, peer, "A paragraph repeating the first block's id.")
+		requireResentTextStoredOnce(t, service, artifactID, peer, "A paragraph repeating the first block's id.")
 	})
 
 	t.Run("a version queued behind a settlement whose own commit fails", func(t *testing.T) {
@@ -632,7 +637,7 @@ func TestARoomBatchWhoseCommitFailsFailsItsRoom(t *testing.T) {
 			t.Errorf("the settlement whose own commit failed ended as %d (%v), want it ended on the room it failed", outcome.next, err)
 		}
 
-		requireRecovered(t, service, artifactID, peer, "A paragraph repeating the first block's id.")
+		requireResentTextStoredOnce(t, service, artifactID, peer, "A paragraph repeating the first block's id.")
 		resendUntilStored(t, service, artifactID, 2, carol, behind)
 		if stored := storedMarkdown(t, service.store, artifactID); strings.Count(stored, "Carol's keystroke after the stamp.") != 1 {
 			t.Errorf("the stored document holds Carol's keystroke %d times, want once:\n%s",
@@ -708,275 +713,277 @@ func TestARoomBatchWhoseCommitFailsFailsItsRoom(t *testing.T) {
 			t.Errorf("the settlement whose own commit failed ended as %d (%v), want it ended on the room it failed", outcome.next, err)
 		}
 
-		requireRecovered(t, service, artifactID, peer, "A paragraph repeating the first block's id.")
+		requireResentTextStoredOnce(t, service, artifactID, peer, "A paragraph repeating the first block's id.")
 		resendUntilStored(t, service, artifactID, 2, carol, behind)
 		if stored := storedMarkdown(t, service.store, artifactID); strings.Count(stored, "Carol's keystroke after the stamp.") != 1 {
 			t.Errorf("the stored document holds Carol's keystroke %d times, want once:\n%s",
 				strings.Count(stored, "Carol's keystroke after the stamp."), stored)
 		}
 	})
+}
 
-	t.Run("a live write committing while its room loads", func(t *testing.T) {
-		for _, commits := range []bool{true, false} {
-			name := "a good commit"
+func TestARoomThatLoadsBesideALiveWritesCommitHoldsNoFailedVersion(t *testing.T) {
+	t.Parallel()
+	for _, commits := range []bool{true, false} {
+		name := "a good commit"
+		if !commits {
+			name = "a failed commit"
+		}
+		t.Run(name, func(t *testing.T) {
+			service, artifactID := newTestService(t)
+			service.settle = time.Hour
+			seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
+			closeDocumentRoom(t, service, artifactID)
+			var failure *commitFailure
 			if !commits {
-				name = "a failed commit"
+				failure = armCommitFailure(t, service.store, artifactID)
 			}
-			t.Run(name, func(t *testing.T) {
-				service, artifactID := newTestService(t)
-				service.settle = time.Hour
-				seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
-				closeDocumentRoom(t, service, artifactID)
-				var failure *commitFailure
-				if !commits {
-					failure = armCommitFailure(t, service.store, artifactID)
-				}
 
-				entered, release := make(chan struct{}), make(chan struct{})
-				var once, closed sync.Once
-				releaseLoad := func() { closed.Do(func() { close(release) }) }
-				testcleanup.Add(t, releaseLoad)
-				load := service.srv.OnLoadDocument
-				service.srv.OnLoadDocument = func(ctx context.Context, room string, doc *crdt.Doc) error {
-					if room == artifactID {
-						once.Do(func() {
-							close(entered)
-							<-release
-						})
-					}
-					return load(ctx, room, doc)
+			entered, release := make(chan struct{}), make(chan struct{})
+			var once, closed sync.Once
+			releaseLoad := func() { closed.Do(func() { close(release) }) }
+			testcleanup.Add(t, releaseLoad)
+			load := service.srv.OnLoadDocument
+			service.srv.OnLoadDocument = func(ctx context.Context, room string, doc *crdt.Doc) error {
+				if room == artifactID {
+					once.Do(func() {
+						close(entered)
+						<-release
+					})
 				}
-				loaded := make(chan error, 1)
-				go func() { loaded <- service.warmLiveDocument(context.Background(), artifactID) }()
-				testwait.Receive(t, "the room's load to reach the window it is held in", entered)
+				return load(ctx, room, doc)
+			}
+			loaded := make(chan error, 1)
+			go func() { loaded <- service.warmLiveDocument(context.Background(), artifactID) }()
+			testwait.Receive(t, "the room's load to reach the window it is held in", entered)
 
-				read := storedHead(t, service.store, artifactID)
-				ctx := context.Background()
-				tx, err := service.store.Pool.Begin(ctx)
-				if err != nil {
-					t.Fatalf("begin the write's transaction: %v", err)
+			read := storedHead(t, service.store, artifactID)
+			ctx := context.Background()
+			tx, err := service.store.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the write's transaction: %v", err)
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			if _, _, err := lockArtifactOwner(ctx, tx, artifactID); err != nil {
+				t.Fatalf("lock document owner: %v", err)
+			}
+			joined, ledger := service.Join(ctx, tx)
+			defer ledger.Discard()
+			if _, err := service.ApplyOps(joined, artifactID, []model.EditOp{
+				{Op: "insert", Markdown: "Agent's paragraph.", After: "Second."},
+			}, model.Actor{Kind: "session", ID: "agent-session"}, nil); err != nil {
+				t.Fatalf("apply the write while the room loads: %v", err)
+			}
+			committed := make(chan error, 1)
+			go func() { committed <- ledger.writes.Commit(ctx) }()
+			if !commits {
+				failure.failTheWaitingCommit(t)
+			}
+			err = testwait.Receive(t, "the write's commit to answer", committed)
+			if commits && err != nil {
+				t.Fatalf("commit the write while the room loads: %v", err)
+			}
+			if !commits {
+				if err == nil {
+					t.Fatal("the write's commit answered no error, so nothing here is tested")
 				}
-				defer func() { _ = tx.Rollback(ctx) }()
-				if _, _, err := lockArtifactOwner(ctx, tx, artifactID); err != nil {
-					t.Fatalf("lock document owner: %v", err)
-				}
-				joined, ledger := service.Join(ctx, tx)
-				defer ledger.Discard()
-				if _, err := service.ApplyOps(joined, artifactID, []model.EditOp{
-					{Op: "insert", Markdown: "Agent's paragraph.", After: "Second."},
-				}, model.Actor{Kind: "session", ID: "agent-session"}, nil); err != nil {
-					t.Fatalf("apply the write while the room loads: %v", err)
-				}
-				committed := make(chan error, 1)
-				go func() { committed <- ledger.writes.Commit(ctx) }()
-				if !commits {
-					failure.failTheWaitingCommit(t)
-				}
-				err = testwait.Receive(t, "the write's commit to answer", committed)
-				if commits && err != nil {
-					t.Fatalf("commit the write while the room loads: %v", err)
-				}
-				if !commits {
-					if err == nil {
-						t.Fatal("the write's commit answered no error, so nothing here is tested")
-					}
-					failure.disarm(t)
-				}
+				failure.disarm(t)
+			}
 
-				appended, reserved := loadReservations(t, service, artifactID)
-				if len(reserved) != 0 {
-					t.Errorf("the load's record holds %v reserved once the commit answered, want none", reserved)
-				}
-				if commits && len(appended) != 1 {
-					t.Errorf("the load's record holds %v landed, want the write's one version", appended)
-				}
-				if !commits && len(appended) != 0 {
-					t.Errorf("the load's record holds %v landed after a commit that stored nothing, want none", appended)
-				}
+			appended, reserved := loadReservations(t, service, artifactID)
+			if len(reserved) != 0 {
+				t.Errorf("the load's record holds %v reserved once the commit answered, want none", reserved)
+			}
+			if commits && len(appended) != 1 {
+				t.Errorf("the load's record holds %v landed, want the write's one version", appended)
+			}
+			if !commits && len(appended) != 0 {
+				t.Errorf("the load's record holds %v landed after a commit that stored nothing, want none", appended)
+			}
 
-				releaseLoad()
-				loadErr := testwait.Receive(t, "the room to load", loaded)
-				if commits {
-					if loadErr != nil {
-						t.Fatalf("load the room while the write committed: %v", loadErr)
-					}
-					cursor := residentCursor(t, service, artifactID)
-					if waiting := inFlightVersions(cursor); len(waiting) != 0 {
-						t.Errorf("the room that loaded holds %v in flight, want none", waiting)
-					}
-					if roomBehind(t, service, artifactID) {
-						t.Error("the room that loaded while this process's write committed stands behind the head")
-					}
-					ledger.publish()
-					return
-				}
-				if err := service.awaitRoomRecovery(ctx, artifactID); err != nil {
-					t.Fatalf("wait for the failed room's eviction: %v", err)
-				}
-				if err := service.warmLiveDocument(ctx, artifactID); err != nil {
-					t.Fatalf("load the room again after the failed commit: %v", err)
+			releaseLoad()
+			loadErr := testwait.Receive(t, "the room to load", loaded)
+			if commits {
+				if loadErr != nil {
+					t.Fatalf("load the room while the write committed: %v", loadErr)
 				}
 				cursor := residentCursor(t, service, artifactID)
-				if through := cursor.heldThrough(); through != read {
-					t.Errorf("the room stands at %d after a commit that stored nothing, want the head it read, %d", through, read)
+				if waiting := inFlightVersions(cursor); len(waiting) != 0 {
+					t.Errorf("the room that loaded holds %v in flight, want none", waiting)
 				}
-				requireNoFailedVersionHeld(t, cursor, read+1)
-			})
+				if roomBehind(t, service, artifactID) {
+					t.Error("the room that loaded while this process's write committed stands behind the head")
+				}
+				ledger.publish()
+				return
+			}
+			if err := service.awaitRoomRecovery(ctx, artifactID); err != nil {
+				t.Fatalf("wait for the failed room's eviction: %v", err)
+			}
+			if err := service.warmLiveDocument(ctx, artifactID); err != nil {
+				t.Fatalf("load the room again after the failed commit: %v", err)
+			}
+			cursor := residentCursor(t, service, artifactID)
+			if through := cursor.heldThrough(); through != read {
+				t.Errorf("the room stands at %d after a commit that stored nothing, want the head it read, %d", through, read)
+			}
+			requireNoFailedVersionHeld(t, cursor, read+1)
+		})
+	}
+}
+
+func TestAnotherProcessCommitsAtTheVersionAFailedCommitLeft(t *testing.T) {
+	t.Parallel()
+	t.Run("a catch-up applies it", func(t *testing.T) {
+		pair := newProcessPair(t)
+		pair.leaveTaskABehind(t, 1, model.Actor{Kind: "user", ID: "bob-on-task-b"}, "B's first paragraph.\n")
+		service, artifactID := pair.taskA, pair.artifactID
+		cursor := residentCursor(t, service, artifactID)
+		behindAt := cursor.heldThrough()
+		failure := armCommitFailure(t, pair.database, artifactID)
+		window := holdBatchWindow(t, service, artifactID)
+		failed, releaseFailure := watchFailedCommits(t, service, artifactID)
+		releaseFailure()
+		evicting, releaseEviction := holdFailedEviction(t, service, artifactID)
+
+		typeInRoom(t, service, artifactID, 2, model.Actor{Kind: "user", ID: "alice-on-task-a"},
+			appendBlocks(t, "A's paragraph.\n"))
+		testwait.Receive(t, "task A's batch to read its run", window.measured)
+		window.releaseMeasure()
+		window.releaseCommit()
+		failedAt := storedHead(t, pair.database, artifactID) + 1
+		failure.failTheWaitingCommit(t)
+		requireCommitFailed(t, "task A's batch's commit to fail", failed)
+		failure.disarm(t)
+		testwait.Receive(t, "task A's failed room to reach its eviction", evicting)
+		requireNoFailedVersionHeld(t, cursor, failedAt)
+
+		editAsBrowserPeer(t, pair.taskB, artifactID, 3, model.Actor{Kind: "user", ID: "bob-on-task-b"},
+			appendBlocks(t, "B's second paragraph.\n"))
+		waitForLandedAppends(t, pair.taskB, artifactID)
+		if head := storedHead(t, pair.database, artifactID); head != failedAt {
+			t.Fatalf("the document's head is %d, want %d: task B did not take the number the failed commit left", head, failedAt)
 		}
+
+		live := service.srv.GetDoc(artifactID)
+		outcome, err := service.catchUpRoom(context.Background(), pair.database.Pool, artifactID, live)
+		if err != nil || outcome != catchUpApplied {
+			t.Fatalf("catch task A's room up = %v, %v, want catchUpApplied", outcome, err)
+		}
+		markdown := failedRoomMarkdown(t, live)
+		for _, want := range []string{"B's first paragraph.", "B's second paragraph."} {
+			if !strings.Contains(markdown, want) {
+				t.Errorf("task A's room renders %q after its catch-up, want %q: the failed version hid task B's row", markdown, want)
+			}
+		}
+		if through := cursor.heldThrough(); through != failedAt || through == behindAt {
+			t.Errorf("task A's cursor stands at %d after its catch-up, want the head %d", through, failedAt)
+		}
+		releaseEviction()
 	})
 
-	t.Run("another process commits at the failed version", func(t *testing.T) {
-		t.Run("a catch-up applies it", func(t *testing.T) {
-			pair := newProcessPair(t)
-			pair.leaveTaskABehind(t, 1, model.Actor{Kind: "user", ID: "bob-on-task-b"}, "B's first paragraph.\n")
-			service, artifactID := pair.taskA, pair.artifactID
-			cursor := residentCursor(t, service, artifactID)
-			behindAt := cursor.heldThrough()
-			failure := armCommitFailure(t, pair.database, artifactID)
-			window := holdBatchWindow(t, service, artifactID)
-			failed, releaseFailure := watchFailedCommits(t, service, artifactID)
-			releaseFailure()
-			evicting, releaseEviction := holdFailedEviction(t, service, artifactID)
+	t.Run("a version capture reads the store", func(t *testing.T) {
+		pair := newProcessPair(t)
+		service, artifactID := pair.taskA, pair.artifactID
+		if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
+			t.Fatalf("load task A's room: %v", err)
+		}
+		waitForLandedAppends(t, service, artifactID)
+		live := service.srv.GetDoc(artifactID)
+		instance := service.instanceOf(live)
+		cursor := residentCursor(t, service, artifactID)
+		failure := armCommitFailure(t, pair.database, artifactID)
+		failed, releaseFailure := watchFailedCommits(t, service, artifactID)
+		failedAt := storedHead(t, pair.database, artifactID) + 1
 
-			typeInRoom(t, service, artifactID, 2, model.Actor{Kind: "user", ID: "alice-on-task-a"},
-				appendBlocks(t, "A's paragraph.\n"))
-			testwait.Receive(t, "task A's batch to read its run", window.measured)
-			window.releaseMeasure()
-			window.releaseCommit()
-			failedAt := storedHead(t, pair.database, artifactID) + 1
-			failure.failTheWaitingCommit(t)
-			requireCommitFailed(t, "task A's batch's commit to fail", failed)
-			failure.disarm(t)
-			testwait.Receive(t, "task A's failed room to reach its eviction", evicting)
-			requireNoFailedVersionHeld(t, cursor, failedAt)
+		parked := make(chan error, 1)
+		go func() {
+			ctx := withRoomCursor(context.Background(), &instance.cursor)
+			_, err := service.persistence.AppendParkedUpdate(ctx, artifactID, parkedUpdate(433))
+			parked <- err
+		}()
+		failure.failTheWaitingCommit(t)
+		requireCommitFailed(t, "task A's parked append to fail its commit", failed)
+		failure.disarm(t)
+		if waiting := inFlightVersions(cursor); len(waiting) != 1 || waiting[0] != failedAt {
+			t.Fatalf("task A's cursor holds %v in flight on the failure path, want the failed version %d", waiting, failedAt)
+		}
 
-			editAsBrowserPeer(t, pair.taskB, artifactID, 3, model.Actor{Kind: "user", ID: "bob-on-task-b"},
-				appendBlocks(t, "B's second paragraph.\n"))
-			waitForLandedAppends(t, pair.taskB, artifactID)
-			if head := storedHead(t, pair.database, artifactID); head != failedAt {
-				t.Fatalf("the document's head is %d, want %d: task B did not take the number the failed commit left", head, failedAt)
-			}
+		editAsBrowserPeer(t, pair.taskB, artifactID, 3, model.Actor{Kind: "user", ID: "bob-on-task-b"},
+			appendBlocks(t, "B's paragraph.\n"))
+		waitForLandedAppends(t, pair.taskB, artifactID)
+		if head := storedHead(t, pair.database, artifactID); head != failedAt {
+			t.Fatalf("the document's head is %d, want %d: task B did not take the number the failed commit left", head, failedAt)
+		}
 
-			live := service.srv.GetDoc(artifactID)
-			outcome, err := service.catchUpRoom(context.Background(), pair.database.Pool, artifactID, live)
-			if err != nil || outcome != catchUpApplied {
-				t.Fatalf("catch task A's room up = %v, %v, want catchUpApplied", outcome, err)
-			}
-			markdown := failedRoomMarkdown(t, live)
-			for _, want := range []string{"B's first paragraph.", "B's second paragraph."} {
-				if !strings.Contains(markdown, want) {
-					t.Errorf("task A's room renders %q after its catch-up, want %q: the failed version hid task B's row", markdown, want)
-				}
-			}
-			if through := cursor.heldThrough(); through != failedAt || through == behindAt {
-				t.Errorf("task A's cursor stands at %d after its catch-up, want the head %d", through, failedAt)
-			}
-			releaseEviction()
+		captured := make(chan error, 1)
+		var answered atomic.Bool
+		go func() {
+			_, err := namedVersion(t, service, artifactID, "the capture's version",
+				model.Actor{Kind: "session", ID: "versioner-a"})
+			answered.Store(true)
+			captured <- err
+		}()
+		waiters := residentCursor(t, service, artifactID)
+		testwait.Eventually(t, "the version capture to wait for the in-flight version or answer without it", func() bool {
+			return waiters.resolutionWaiters() > 0 || answered.Load()
 		})
+		releaseFailure()
+		if err := testwait.Receive(t, "task A's parked append to answer", parked); err == nil {
+			t.Fatal("the parked append whose commit failed answered no error")
+		}
+		if err := testwait.Receive(t, "the version capture to answer", captured); err != nil {
+			t.Fatalf("name a version while the failed versions were dropped: %v", err)
+		}
+		markdown, at := latestVersionOf(t, pair.database, artifactID)
+		if !strings.Contains(markdown, "B's paragraph.") {
+			t.Errorf("the saved version = %q at %d, want task B's paragraph, which the store holds at %d", markdown, at, failedAt)
+		}
+		requireNoFailedVersionHeld(t, cursor, failedAt)
+	})
 
-		t.Run("a version capture reads the store", func(t *testing.T) {
-			pair := newProcessPair(t)
-			service, artifactID := pair.taskA, pair.artifactID
-			if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
-				t.Fatalf("load task A's room: %v", err)
-			}
-			waitForLandedAppends(t, service, artifactID)
-			live := service.srv.GetDoc(artifactID)
-			instance := service.instanceOf(live)
-			cursor := residentCursor(t, service, artifactID)
-			failure := armCommitFailure(t, pair.database, artifactID)
-			failed, releaseFailure := watchFailedCommits(t, service, artifactID)
-			failedAt := storedHead(t, pair.database, artifactID) + 1
+	t.Run("a live write whose commit fails", func(t *testing.T) {
+		pair := newProcessPair(t)
+		pair.leaveTaskABehind(t, 1, model.Actor{Kind: "user", ID: "bob-on-task-b"}, "B's first paragraph.\n")
+		service, artifactID := pair.taskA, pair.artifactID
+		cursor := residentCursor(t, service, artifactID)
+		failure := armCommitFailure(t, pair.database, artifactID)
+		evicting, releaseEviction := holdFailedEviction(t, service, artifactID)
+		failedAt := storedHead(t, pair.database, artifactID) + 1
 
-			parked := make(chan error, 1)
-			go func() {
-				ctx := withRoomCursor(context.Background(), &instance.cursor)
-				_, err := service.persistence.AppendParkedUpdate(ctx, artifactID, parkedUpdate(433))
-				parked <- err
-			}()
-			failure.failTheWaitingCommit(t)
-			requireCommitFailed(t, "task A's parked append to fail its commit", failed)
-			failure.disarm(t)
-			if waiting := inFlightVersions(cursor); len(waiting) != 1 || waiting[0] != failedAt {
-				t.Fatalf("task A's cursor holds %v in flight on the failure path, want the failed version %d", waiting, failedAt)
-			}
+		written := make(chan error, 1)
+		go func() {
+			_, err := joinedApplyOps(service, artifactID, []model.EditOp{
+				{Op: "insert", Markdown: "Agent's paragraph.", After: "Second."},
+			}, model.Actor{Kind: "session", ID: "agent-session"}, nil)
+			written <- err
+		}()
+		failure.failTheWaitingCommit(t)
+		if err := testwait.Receive(t, "the live write to answer", written); err == nil {
+			t.Fatal("the live write whose commit failed answered no error")
+		}
+		failure.disarm(t)
+		testwait.Receive(t, "task A's failed room to reach its eviction", evicting)
+		requireNoFailedVersionHeld(t, cursor, failedAt)
 
-			editAsBrowserPeer(t, pair.taskB, artifactID, 3, model.Actor{Kind: "user", ID: "bob-on-task-b"},
-				appendBlocks(t, "B's paragraph.\n"))
-			waitForLandedAppends(t, pair.taskB, artifactID)
-			if head := storedHead(t, pair.database, artifactID); head != failedAt {
-				t.Fatalf("the document's head is %d, want %d: task B did not take the number the failed commit left", head, failedAt)
-			}
+		editAsBrowserPeer(t, pair.taskB, artifactID, 3, model.Actor{Kind: "user", ID: "bob-on-task-b"},
+			appendBlocks(t, "B's second paragraph.\n"))
+		waitForLandedAppends(t, pair.taskB, artifactID)
+		if head := storedHead(t, pair.database, artifactID); head != failedAt {
+			t.Fatalf("the document's head is %d, want %d: task B did not take the number the failed commit left", head, failedAt)
+		}
 
-			captured := make(chan error, 1)
-			var answered atomic.Bool
-			go func() {
-				_, err := namedVersion(t, service, artifactID, "the capture's version",
-					model.Actor{Kind: "session", ID: "versioner-a"})
-				answered.Store(true)
-				captured <- err
-			}()
-			waiters := residentCursor(t, service, artifactID)
-			testwait.Eventually(t, "the version capture to wait for the in-flight version or answer without it", func() bool {
-				return waiters.resolutionWaiters() > 0 || answered.Load()
-			})
-			releaseFailure()
-			if err := testwait.Receive(t, "task A's parked append to answer", parked); err == nil {
-				t.Fatal("the parked append whose commit failed answered no error")
+		live := service.srv.GetDoc(artifactID)
+		outcome, err := service.catchUpRoom(context.Background(), pair.database.Pool, artifactID, live)
+		if err != nil || outcome != catchUpApplied {
+			t.Fatalf("catch task A's room up = %v, %v, want catchUpApplied", outcome, err)
+		}
+		markdown := failedRoomMarkdown(t, live)
+		for _, want := range []string{"B's first paragraph.", "B's second paragraph."} {
+			if !strings.Contains(markdown, want) {
+				t.Errorf("task A's room renders %q after its catch-up, want %q: the failed version hid task B's row", markdown, want)
 			}
-			if err := testwait.Receive(t, "the version capture to answer", captured); err != nil {
-				t.Fatalf("name a version while the failed versions were dropped: %v", err)
-			}
-			markdown, at := latestVersionOf(t, pair.database, artifactID)
-			if !strings.Contains(markdown, "B's paragraph.") {
-				t.Errorf("the saved version = %q at %d, want task B's paragraph, which the store holds at %d", markdown, at, failedAt)
-			}
-			requireNoFailedVersionHeld(t, cursor, failedAt)
-		})
-
-		t.Run("a live write whose commit fails", func(t *testing.T) {
-			pair := newProcessPair(t)
-			pair.leaveTaskABehind(t, 1, model.Actor{Kind: "user", ID: "bob-on-task-b"}, "B's first paragraph.\n")
-			service, artifactID := pair.taskA, pair.artifactID
-			cursor := residentCursor(t, service, artifactID)
-			failure := armCommitFailure(t, pair.database, artifactID)
-			evicting, releaseEviction := holdFailedEviction(t, service, artifactID)
-			failedAt := storedHead(t, pair.database, artifactID) + 1
-
-			written := make(chan error, 1)
-			go func() {
-				_, err := joinedApplyOps(service, artifactID, []model.EditOp{
-					{Op: "insert", Markdown: "Agent's paragraph.", After: "Second."},
-				}, model.Actor{Kind: "session", ID: "agent-session"}, nil)
-				written <- err
-			}()
-			failure.failTheWaitingCommit(t)
-			if err := testwait.Receive(t, "the live write to answer", written); err == nil {
-				t.Fatal("the live write whose commit failed answered no error")
-			}
-			failure.disarm(t)
-			testwait.Receive(t, "task A's failed room to reach its eviction", evicting)
-			requireNoFailedVersionHeld(t, cursor, failedAt)
-
-			editAsBrowserPeer(t, pair.taskB, artifactID, 3, model.Actor{Kind: "user", ID: "bob-on-task-b"},
-				appendBlocks(t, "B's second paragraph.\n"))
-			waitForLandedAppends(t, pair.taskB, artifactID)
-			if head := storedHead(t, pair.database, artifactID); head != failedAt {
-				t.Fatalf("the document's head is %d, want %d: task B did not take the number the failed commit left", head, failedAt)
-			}
-
-			live := service.srv.GetDoc(artifactID)
-			outcome, err := service.catchUpRoom(context.Background(), pair.database.Pool, artifactID, live)
-			if err != nil || outcome != catchUpApplied {
-				t.Fatalf("catch task A's room up = %v, %v, want catchUpApplied", outcome, err)
-			}
-			markdown := failedRoomMarkdown(t, live)
-			for _, want := range []string{"B's first paragraph.", "B's second paragraph."} {
-				if !strings.Contains(markdown, want) {
-					t.Errorf("task A's room renders %q after its catch-up, want %q: the failed version hid task B's row", markdown, want)
-				}
-			}
-			releaseEviction()
-		})
+		}
+		releaseEviction()
 	})
 }
