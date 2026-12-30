@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -34,18 +35,20 @@ func TestALimitedMembersWriteKeepsThePrioritiesItDoesNotRead(t *testing.T) {
 		read := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, path, nil, limitedPriorityMember)
 		apitest.RequireTaken(t, "read the issue as a limited member", read, http.StatusOK)
 		shown := apitest.DecodeBody[model.Issue](t, read)
-		written := apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, path, map[string]any{
-			"title": "Renamed by a limited member through " + version, "advances": []string{}, "advances_revision": shown.AdvancesRevision,
-		}, limitedPriorityMember)
-		apitest.RequireTaken(t, "write back the priorities as they were read", written, http.StatusOK)
-		answered := apitest.DecodeBody[model.Issue](t, written)
-		if strings.Contains(written.Body.String(), goal) || answered.Advances == nil || len(answered.Advances) != 0 || answered.AdvancesRevision != 0 {
-			t.Errorf("the limited member's write answers priorities or their revision: %s", written.Body)
-		}
-		after := apitest.ReadTestIssue(t, rig.Handler, issue)
-		if !slices.Equal(after.Advances, before.Advances) || after.AdvancesRevision != before.AdvancesRevision {
-			t.Errorf("the limited member's write left the priorities %v at revision %d, want %v at %d",
-				after.Advances, after.AdvancesRevision, before.Advances, before.AdvancesRevision)
+		for held, revision := range map[string]int64{"that they read": shown.AdvancesRevision, "that a full member reads": before.AdvancesRevision} {
+			written := apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, path, map[string]any{
+				"title": "Renamed by a limited member through " + version, "advances": []string{}, "advances_revision": revision,
+			}, limitedPriorityMember)
+			apitest.RequireTaken(t, "write back the priorities as they were read, at the revision "+held, written, http.StatusOK)
+			answered := apitest.DecodeBody[model.Issue](t, written)
+			if strings.Contains(written.Body.String(), goal) || answered.Advances == nil || len(answered.Advances) != 0 || answered.AdvancesRevision != 0 {
+				t.Errorf("the limited member's write answers priorities or their revision: %s", written.Body)
+			}
+			after := apitest.ReadTestIssue(t, rig.Handler, issue)
+			if !slices.Equal(after.Advances, before.Advances) || after.AdvancesRevision != before.AdvancesRevision {
+				t.Errorf("the limited member's write left the priorities %v at revision %d, want %v at %d",
+					after.Advances, after.AdvancesRevision, before.Advances, before.AdvancesRevision)
+			}
 		}
 	}
 }
@@ -98,6 +101,45 @@ func TestAWriterIsHeldToThePriorityRevisionItReads(t *testing.T) {
 	}
 	if held != 2 {
 		t.Errorf("the issue is under %d of its 2 goals after the write", held)
+	}
+}
+
+func TestALimitedMembersStatusChangeAnswersNoPriority(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	const goal = "goal-of-the-changed-issues"
+	apitest.CreateTestPriority(t, rig.Handler, map[string]any{"id": goal, "title": "The goal"}, apitest.BrokerTestPerson)
+	parent := rig.Issue(t, apitest.BrokerTestProject, "Work under a goal", map[string]any{"advances": []string{goal}})
+	rig.Issue(t, apitest.BrokerTestProject, "A child of the work", map[string]any{"parent": parent})
+	testserver.SeedMember(t, rig.Database, rig.Deps, limitedPriorityMember, "restricted", apitest.BrokerTestProject)
+	path := "/api/v1/issues/" + parent + "/status-change"
+	change := map[string]any{"status": "in_progress", "include_children": true, "dry_run": true}
+	full := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, path, change, apitest.BrokerTestPerson)
+	apitest.RequireTaken(t, "try the change as a full member", full, http.StatusOK)
+	if !strings.Contains(full.Body.String(), goal) {
+		t.Fatalf("the full member's change does not name %s: %s", goal, full.Body)
+	}
+	key := uuid.NewString()
+	for _, call := range []struct {
+		name, key string
+		dry       bool
+	}{{"a dry run", "", true}, {"the change", key, false}, {"its repeat", key, false}} {
+		change["dry_run"] = call.dry
+		request := apitest.NewDispatchRequest(t, http.MethodPost, path, change, limitedPriorityMember)
+		if call.key != "" {
+			request.Header.Set(contracts.IdempotencyKeyHeader, call.key)
+		}
+		response := rig.Serve(request)
+		apitest.RequireTaken(t, call.name+" of a limited member", response, http.StatusOK)
+		answer := apitest.DecodeBody[core.StatusChangeAnswerForTest](t, response)
+		if strings.Contains(response.Body.String(), goal) || answer.Issue.Key != parent || answer.Issue.Advances == nil || answer.Issue.AdvancesRevision != 0 {
+			t.Errorf("%s of a limited member answers %s, want %s without priorities", call.name, response.Body, parent)
+		}
+		for _, entry := range answer.Changed {
+			if entry.Issue != nil && (len(entry.Issue.Advances) != 0 || entry.Issue.AdvancesRevision != 0) {
+				t.Errorf("%s of a limited member gives %s the priorities %v at revision %d", call.name, entry.Key, entry.Issue.Advances, entry.Issue.AdvancesRevision)
+			}
+		}
 	}
 }
 

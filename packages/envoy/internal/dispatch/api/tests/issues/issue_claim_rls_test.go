@@ -42,13 +42,13 @@ func TestAClaimRefusalNamesNoHiddenHolder(t *testing.T) {
 			apitest.RequireTaken(t, "claim as the private holder", rig.Serve(rig.Caller.Presenting(t, http.MethodPost, "/api/v1/issues/"+issue+"/claim",
 				holderToken, map[string]any{"actor": apitest.ClaimActorBody(holder, title)})), http.StatusOK)
 			rig.MakePrivate(t)
-			testserver.SeedMember(t, rig.Database, rig.Deps, "carol", "full", apitest.PrivateTestProject)
+			testserver.SeedMember(t, rig.Database, rig.Deps, "carol@example.com", "full", apitest.PrivateTestProject)
 			testserver.SeedMember(t, rig.Database, rig.Deps, "bob", "full", "")
 
 			for version, method := range map[core.ApiVersion]string{core.ApiV1: http.MethodPost, core.ApiV2: http.MethodPut} {
 				code, status, _ := core.CodePair(version, row.code)
 				path := fmt.Sprintf("/api/v%d/issues/%s/claim", version, issue)
-				for login, seesHolder := range map[string]bool{"carol": true, "bob": false} {
+				for login, seesHolder := range map[string]bool{"carol@example.com": true, "bob": false} {
 					response := apitest.DispatchRequest(t, rig.Handler, method, path, map[string]any{}, login)
 					refusal := apitest.DecodeBody[struct {
 						Claim json.RawMessage `json:"claim"`

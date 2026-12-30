@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The steps of an issue, in `include=steps` on `GET /api/v2/issues` and `GET /api/v2/projects/{key}/issues`, in `GET /issues/{key}/steps` of v1 and v2 and in `GET /api/v2/issues/{key}/step-tasks`, name only the sessions, reports, plan documents and agents that the reader may see. For any other, `session` and `agent` are empty, `report` and `plan_document` are null, and so is a task's `document`. The steps, their order and `step_count` are the same for every reader of the issue, and no answer changes while nothing is hidden from the reader.
+  The table that orders an issue's steps stores the project of the issue and carries row-level security for the role `dispatch_app`, and the two views over it count the steps that the reader may see. The triggers of the table run as its owner, and the functions that keep it grant no `EXECUTE` to `PUBLIC`.
+  A write that would place a step on a second issue, or that makes a step gone or gives it a visibility other than `project`, is refused and changes nothing. To move a step, retract its placement before you add the new one.
+time: 2026-12-30T00:28:00Z
+custom:
+  Issue: INFRA-10020

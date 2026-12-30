@@ -227,4 +227,24 @@ func TestALimitedMemberReadsNoStrategicPriorityOfAnIssue(t *testing.T) {
 			}
 		}
 	}
+	for _, at := range []string{"now", "at the cut"} {
+		list := func(login, filter string) string {
+			path := "/api/v1/issues?project=" + apitest.BrokerTestProject + filter
+			if at != "now" {
+				path = testserver.WithAsOf(t, path, cut)
+			}
+			response := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, path, nil, login)
+			apitest.RequireTaken(t, login+" lists "+path, response, http.StatusOK)
+			return response.Body.String()
+		}
+		every, none := list(limitedPriorityMember, ""), list(limitedPriorityMember, "&advances=goal-of-no-issue")
+		for filter, want := range map[string]string{"none": every, "any": none, own: none, above: none} {
+			if got := list(limitedPriorityMember, "&advances="+filter); got != want {
+				t.Errorf("%s, the limited member lists advances=%s as\n%s\nwant what they get where no issue stands under a priority\n%s", at, filter, got, want)
+			}
+		}
+		if got := list(apitest.UnlistedPerson, "&advances=any"); got != list(apitest.UnlistedPerson, "") || got == none {
+			t.Errorf("%s, the full member lists advances=any as %s, want every issue of the project", at, got)
+		}
+	}
 }

@@ -23,7 +23,7 @@ func TestAReadersReferencesAreTaggedAsThatReaderReadsThem(t *testing.T) {
 		map[string]any{"body": "See dispatch://" + cited, "actor": map[string]any{"kind": "session", "id": writer}}), http.StatusCreated)
 	placeAgent(t, rig.Database, writer, apitest.PrivateTestProject)
 	rig.MakePrivate(t)
-	testserver.SeedMember(t, rig.Database, rig.Deps, "carol", "full", apitest.PrivateTestProject)
+	testserver.SeedMember(t, rig.Database, rig.Deps, "carol@example.com", "full", apitest.PrivateTestProject)
 	testserver.SeedMember(t, rig.Database, rig.Deps, "bob", "full", "")
 
 	read := func(login, validator string) *httptest.ResponseRecorder {
@@ -34,7 +34,7 @@ func TestAReadersReferencesAreTaggedAsThatReaderReadsThem(t *testing.T) {
 		}
 		return rig.Serve(request)
 	}
-	inside := read("carol", "")
+	inside := read("carol@example.com", "")
 	apitest.RequireTaken(t, "read the references as a member of the private project", inside, http.StatusOK)
 	if !strings.Contains(inside.Body.String(), writer) {
 		t.Fatalf("the member's references do not name %s: %s", writer, inside.Body)
@@ -44,7 +44,7 @@ func TestAReadersReferencesAreTaggedAsThatReaderReadsThem(t *testing.T) {
 	if strings.Contains(outside.Body.String(), writer) || !strings.Contains(outside.Body.String(), citing) {
 		t.Errorf("the outsider's references name %s or lack %s: %s", writer, citing, outside.Body)
 	}
-	for login, validator := range map[string]string{"carol": inside.Header().Get("ETag"), "bob": outside.Header().Get("ETag")} {
+	for login, validator := range map[string]string{"carol@example.com": inside.Header().Get("ETag"), "bob": outside.Header().Get("ETag")} {
 		if again := read(login, validator); validator == "" || again.Code != http.StatusNotModified || again.Body.Len() != 0 {
 			t.Errorf("%s asks again with the validator %q: %d %s, want 304", login, validator, again.Code, again.Body)
 		}
