@@ -678,9 +678,9 @@ func (p *Pool) Listener(ctx context.Context) (*pgx.Conn, error) {
 // applicationName. The caller closes it. It is outside the nested-acquire guard
 // (poolguard.ErrNestedAcquire) for the reason the other separate pools are: a connection that belongs to no
 // shared-pool caller cannot close the cycle the guard prevents, so a request holding one of the
-// shared pool's transactions may use one. The hub and room-sync sender keep their exact names
-// because room sync discovers members by prefix. Other production listeners include the shared
-// pool's application name, if set.
+// shared pool's transactions may use one. The hub keeps its exact name, because a server of an
+// earlier release finds the other servers by its prefix (ListenerApplicationPrefix). Other
+// production listeners include the shared pool's application name, if set.
 func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn, error) {
 	if err := p.conn.CheckContext(ctx, "Dedicated"); err != nil {
 		return nil, err
@@ -1153,9 +1153,9 @@ const registryPoolSize = 1
 // RegistryPoolSize returns the maximum number of connections in the server process registry's pool.
 func RegistryPoolSize() int32 { return registryPoolSize }
 
-// ListenerConnections counts the production listener rows for all roles: the shared hub,
-// room-sync sender, event relay, delivery hub and outbox LISTEN. The event relay and delivery
-// hub hold their listeners only while subscribed, including while a live view is open.
+// ListenerConnections counts the production listener rows for all roles: the shared hub, event
+// relay, delivery hub and outbox LISTEN. The event relay and delivery hub hold their listeners
+// only while subscribed, including while a live view is open.
 // The test hooks' fan-out is not included because only dispatchd-test holds one.
 const ListenerConnections = int(poolKindCount - hubListener)
 
