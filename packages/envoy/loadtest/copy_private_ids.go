@@ -11,9 +11,11 @@ import (
 	"fmt"
 	"maps"
 	"math/rand/v2"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -466,6 +468,9 @@ func eachWord(s string, fn func(word string)) {
 	}
 }
 
+// copyJSONEscapes undoes the escapes of <, > and & in Go's JSON, whose letters join the word behind them.
+var copyJSONEscapes = strings.NewReplacer(`\u003c`, "<", `\u003e`, ">", `\u0026`, "&")
+
 func (x *copyPrivateIDs) keptWord(word string) bool {
 	if utf8.RuneCountInString(word) < 2 || x.keep[word] {
 		return true
@@ -474,6 +479,7 @@ func (x *copyPrivateIDs) keptWord(word string) bool {
 }
 
 func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects []string, repos []copyRename, seed uint64, checkpoint *copyScrubCheckpoint) (*copyPrivateIDs, error) {
+	phase := phaseTimer()
 	pool := database.Pool
 	byTable, err := keptTextColumns(ctx, pool)
 	if err != nil {
@@ -483,9 +489,11 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 	if err != nil {
 		return nil, err
 	}
+	phase("a-schema")
 	if err := schema.validateOwnership(ctx, pool, privateProjects); err != nil {
 		return nil, err
 	}
+	phase("b-ownership")
 	tables := copyIDTables(schema, byTable)
 	x := &copyPrivateIDs{seed: seed, keep: maps.Clone(copyServerVocabulary), words: map[string]string{}, keys: map[string]string{}, taken: map[string]bool{}}
 	x.keep["author"] = true
@@ -563,7 +571,16 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 		privateKeys[key] = true
 	}
 
+	phase("c-role-names")
 	words := map[string]bool{}
+	readWords := func(s string) {
+		eachWord(s, func(word string) {
+			x.taken[strings.ToLower(word)] = true
+			if !x.keptWord(word) {
+				words[word] = true
+			}
+		})
+	}
 	for _, t := range tables {
 		if !t.holds {
 			continue
@@ -574,30 +591,22 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 		}
 		var value string
 		if _, err := pgx.ForEachRow(rows, []any{&value}, func() error {
-			eachWord(value, func(word string) {
-				x.taken[strings.ToLower(word)] = true
-				if !x.keptWord(word) {
-					words[word] = true
-				}
-			})
+			readWords(value)
+			if plain := copyJSONEscapes.Replace(value); plain != value {
+				readWords(plain)
+			}
 			return nil
 		}); err != nil {
 			return nil, fmt.Errorf("read the private words of %s: %w", t.name, err)
 		}
 	}
+	phase("private-rows")
 	documents, err := privateVersionDocuments(ctx, pool, privateProjects)
 	if err != nil {
 		return nil, err
 	}
 	roleIDs := map[string]bool{}
-	collect := copyVersionMaps{repos: repos, seed: seed, words: func(s string) {
-		eachWord(s, func(word string) {
-			x.taken[strings.ToLower(word)] = true
-			if !x.keptWord(word) {
-				words[word] = true
-			}
-		})
-	}, roles: func(role string) { roleIDs[role] = true }}
+	collect := copyVersionMaps{repos: repos, seed: seed, words: readWords, roles: func(role string) { roleIDs[role] = true }}
 	if err := collect.versionWords(ctx, pool, documents); err != nil {
 		return nil, err
 	}
@@ -617,6 +626,7 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 		return nil, err
 	}
 
+	phase("versions-and-json")
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return nil, err
@@ -643,6 +653,7 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 			delete(words, word)
 		}
 	}
+	phase("public-words")
 	maps.DeleteFunc(words, func(word string, _ bool) bool { return publicJSON[word] })
 	private := slices.Sorted(maps.Keys(words))
 	for _, word := range private {
@@ -669,9 +680,11 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 		}
 		x.keys[key] = image
 	}
+	phase("draw")
 	if err := x.avoidHeld(ctx, tx, slices.Concat(tables, copyHeldTables(schema, byTable))); err != nil {
 		return nil, err
 	}
+	phase("avoid-held")
 	keyRenames := make([]copyRename, len(held))
 	for i, key := range held {
 		keyRenames[i] = copyRename{old: key, new: x.keys[key]}
@@ -685,6 +698,7 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 	if err != nil {
 		return nil, err
 	}
+	phase("documents")
 	restoreReadiness, err := pauseTriggers(ctx, tx, copyReadinessTriggers, nil)
 	if err != nil {
 		return nil, err
@@ -697,6 +711,7 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 		return nil, err
 	}
 
+	phase("json")
 	restore, err := pauseKeptByTriggers(ctx, tx, len(keyRenames) > 0)
 	if err != nil {
 		return nil, err
@@ -728,9 +743,11 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 			return nil, fmt.Errorf("drop the meaning vectors partition of %s, whose rows its new key holds: %w", r.old, err)
 		}
 	}
+	phase("rename-keys")
 	if err := x.rewriteRows(ctx, tx, tables, x.renamedKeys(privateProjects), private); err != nil {
 		return nil, err
 	}
+	phase("rewrite-rows")
 	if err := x.rewriteEventReferences(ctx, tx, x.renamedKeys(privateProjects)); err != nil {
 		return nil, err
 	}
@@ -753,6 +770,7 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
+	phase("events-answers-commit")
 	return x, finishRenamedPrivateIDs(ctx, database, renamed, reseed)
 }
 
@@ -1292,6 +1310,13 @@ func (x *copyPrivateIDs) rewriteEventReferences(ctx context.Context, tx pgx.Tx, 
 	return err
 }
 
+// copyValueDocument tells a value tuple's JSON from its plain text. The server casts or decodes the
+// JSON, and the id rule would take its null, and the n of an escaped line break, for a private word's.
+func copyValueDocument(c copyRepoColumn, s string) bool {
+	return c.name == "to_id" && copyRules[c.table].ValueTuplesOf != "" &&
+		(strings.HasPrefix(s, "{") || strings.HasPrefix(s, "[")) && json.Valid([]byte(s))
+}
+
 func (x *copyPrivateIDs) value(c copyRepoColumn, v any) (any, bool, error) {
 	key, text := x.text, x.text
 	switch c.table + "." + c.name {
@@ -1311,7 +1336,7 @@ func (x *copyPrivateIDs) value(c copyRepoColumn, v any) (any, bool, error) {
 				return out, out != s, nil
 			}
 		}
-		if c.typ == "json" || c.typ == "jsonb" {
+		if c.typ == "json" || c.typ == "jsonb" || copyValueDocument(c, s) {
 			return x.jsonText(s, key, text)
 		}
 		out := text(s)
@@ -1627,4 +1652,12 @@ func dropOldKeyRows(ctx context.Context, tx pgx.Tx, byTable map[string][]copyRep
 		}
 	}
 	return nil
+}
+
+func phaseTimer() func(string) {
+	last, whole := time.Now(), time.Now()
+	return func(name string) {
+		fmt.Fprintf(os.Stderr, "\nPHASE %s %d of %d ms\n", name, time.Since(last).Milliseconds(), time.Since(whole).Milliseconds())
+		last = time.Now()
+	}
 }
