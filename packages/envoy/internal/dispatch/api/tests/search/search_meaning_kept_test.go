@@ -46,6 +46,7 @@ const (
 	keptSideItems  = 14
 	keptHiddenRows = 19
 	keptWriters    = 4
+	keptComments   = 3
 )
 
 var (
@@ -163,6 +164,9 @@ func writeKeptBase(t testing.TB, handler http.Handler, database *store.Store, de
 			backlog: createKeptIssue(t, handler, project, "Kept thread of the backlog", "alice"),
 		}
 		apitest.SetIssueStatus(t, handler, own.backlog, keptStatus)
+		for number := range keptComments {
+			apitest.SearchComment(t, handler, own.triage, "alice", keptSeed{number: number + 1, similarity: 300}.text("comment"))
+		}
 		written["issue"][own.triage], written["issue"][own.backlog] = triage.written(), backlog.written()
 		threads[project] = own
 	}
@@ -918,11 +922,27 @@ func TestAListThatPassesItsBoundLeavesAColdGraphItsWalk(t *testing.T) {
 	}
 }
 
-// A list of one kind that completes takes none of that time from the walk of another kind either: with
-// one connection, the issues' list passes its bound, the messages' list then takes longer than a cold
+// Nor does other work that ends before that walk take any of its time. With one connection, the issues'
+// list passes its bound, then a list, a count or an exact read of another kind takes longer than a cold
 // walk has and completes, and the issues' cold walk still answers what it answers from a warm graph.
-func TestAListOfAnotherKindLeavesAColdGraphItsWalk(t *testing.T) {
+func TestWorkBeforeAColdGraphsWalkTakesNoneOfItsTime(t *testing.T) {
 	t.Parallel()
+	for _, work := range []struct {
+		name, kind string
+		item       core.MeaningItemKindForTest
+	}{
+		{"a list of messages", "message", core.MeaningKeptItemForTest},
+		{"a count of comments", "comment", core.MeaningPassItemForTest},
+		{"an exact read of the counted comments", "comment", core.MeaningCodeItemForTest},
+	} {
+		t.Run(work.name, func(t *testing.T) {
+			requireColdWalkAfter(t, work.kind, work.item)
+		})
+	}
+}
+
+func requireColdWalkAfter(t *testing.T, other string, slowItem core.MeaningItemKindForTest) {
+	t.Helper()
 	w := newKeptWorld(t)
 	w.served.MeaningQueueHelpers = -1
 	w.served.MeaningGraphTuning = func(kind store.MeaningGraphKind) store.MeaningGraphKind {
@@ -933,17 +953,20 @@ func TestAListOfAnotherKindLeavesAColdGraphItsWalk(t *testing.T) {
 		return kind
 	}
 	var slow time.Duration
+	var order []string
 	w.hold = func(seen core.MeaningItemSeenForTest) []string {
-		if core.MeaningItemSeenKindForTest(&seen) != core.MeaningKeptItemForTest {
-			return []string{"set local hnsw.ef_search = 1000"}
-		}
-		if core.MeaningItemSeenGraphForTest(&seen) == "message" {
+		item := core.MeaningItemSeenKindForTest(&seen)
+		order = append(order, core.MeaningItemSeenGraphForTest(&seen)+" "+core.MeaningItemMarkerForTest[item])
+		if item == slowItem && core.MeaningItemSeenGraphForTest(&seen) == other {
 			w.clock.Advance(slow)
+		}
+		if item == core.MeaningWalkItemForTest {
+			return []string{"set local hnsw.ef_search = 1000"}
 		}
 		return nil
 	}
 	filter := w.sinceTheNewest(t, "issue", w.mostVectors(t, "issue", keptHome)+1)
-	warm := w.search(t, w.served, keptReader, "issue message", keptHome, filter)
+	warm := w.search(t, w.served, keptReader, "issue "+other, keptHome, filter)
 	issues := w.keeps("issue", keptProjects(keptHome), filter)
 	found := 0
 	for _, id := range warm.ids {
@@ -952,11 +975,20 @@ func TestAListOfAnotherKindLeavesAColdGraphItsWalk(t *testing.T) {
 		}
 	}
 	if found != keptDepth || found == len(warm.ids) {
-		t.Fatalf("%s, from warm graphs, answered %d issues in %d results, want %d and messages beside them", warm.what, found, len(warm.ids), keptDepth)
+		t.Fatalf("%s, from warm graphs, answered %d issues in %d results, want %d and results of kind %s beside them", warm.what, found, len(warm.ids), keptDepth, other)
 	}
-	apitest.SeedExec(t, w.database, "forget that the graphs were read", `delete from public.meaning_vectors_residency`)
+	apitest.SeedExec(t, w.database, "forget that the issues' graph was read", `delete from public.meaning_vectors_residency where graph_oid = to_regclass('public.' || $1)`,
+		store.MeaningGraphName("meaning_vectors_p_"+strings.ToLower(keptHome), "issue"))
 	for _, slow = range []time.Duration{0, core.MeaningColdBudgetForTest + 100*time.Millisecond} {
-		w.search(t, w.served, keptReader, "issue message", keptHome, filter).require(t, warm.ids, "issue "+core.MeaningFilteredRowBoundForTest.String(), []string{keptHome}, "kept", "kept", "walk")
+		order = nil
+		got := w.search(t, w.served, keptReader, "issue "+other, keptHome, filter)
+		if !slices.Equal(got.ids, warm.ids) || got.degraded != "" {
+			t.Errorf("%s, an item of kind %s taking %v, answered\n  %v marked %q\nwant what warm graphs answer\n  %v unmarked", got.what, other, slow, got.ids, got.degraded, warm.ids)
+		}
+		list, before, walk := slices.Index(order, "issue kept"), slices.Index(order, other+" "+core.MeaningItemMarkerForTest[slowItem]), slices.Index(order, "issue walk")
+		if list < 0 || before < list || walk < before {
+			t.Errorf("%s read %v, want the issues' list, then the %s item of kind %s, then the issues' walk", got.what, order, core.MeaningItemMarkerForTest[slowItem], other)
+		}
 	}
 }
 
