@@ -1086,6 +1086,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - A search by meaning, the related-item check and its cross-project leg send the statements of `internal/dispatch/api/search_meaning_before_arms.go`, which walk `embeddings_cosine_issue`, `embeddings_cosine_ask_part` and `embeddings_cosine_message_block`, or read a small project's vectors exactly through `embeddings_kind_project`.
   Each graph holds every project's vectors of its kind, so on a walk a row the reader may not read is never returned or counted, and can still change which readable items a search finds by meaning.
 
+- Lock the rows of `embeddings` in the order of `kind` and `id` before a statement writes several of them, as `lockVectors` in [`internal/dispatch/embedqueue/store.go`](internal/dispatch/embedqueue/store.go) does.
+  A writer of windows takes the owner's search upkeep slot before these rows, because the embedder does.
+
 - Postgres ends a session of Dispatch that sits idle in a transaction for 15 seconds (`internal/dispatch/store/idle_transaction.go`), so a process that freezes or loses its link lets go of its locks.
   A transaction that waits for longer work outside Postgres first gives that work a limit of its own, and lets its session sit idle for 15 seconds more than that limit: its lock never goes free while the work that it protects still runs.
   One exception is the close of a deleted document's room: once begun, it runs to its end and may outlive the document's lock, and it closes only the room that it took.
