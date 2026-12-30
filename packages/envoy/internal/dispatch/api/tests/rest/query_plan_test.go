@@ -26,6 +26,37 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
+func requireEventsByKeys(t testing.TB, plan json.RawMessage, subject string, keys ...string) {
+	t.Helper()
+	var called []string
+	for _, node := range explaintest.Nodes(t, plan) {
+		if !strings.HasSuffix(node.FunctionName, "_event_keys") {
+			continue
+		}
+		called = append(called, node.FunctionName)
+		if node.Loops > 1 {
+			t.Errorf("%s calls %s %.0f times, want at most once:\n%s", subject, node.FunctionName, node.Loops, plan)
+		}
+	}
+	slices.Sort(called)
+	if called = slices.Compact(called); !slices.Equal(called, keys) {
+		t.Errorf("%s finds its events by %v, want %v:\n%s", subject, called, keys, plan)
+	}
+	reads := 0
+	for _, read := range explaintest.ScanReads(t, plan) {
+		if read.Relation != "events" || read.Node.Type == "Bitmap Heap Scan" {
+			continue
+		}
+		reads++
+		if read.Node.Index != "events_pkey" || !explaintest.CondNamesFirstKey(read.Node.IndexCond, "id") {
+			t.Errorf("%s reads events by %s on `%s`, want the ids that a function gives:\n%s", subject, read.Node, read.Node.IndexCond, plan)
+		}
+	}
+	if reads == 0 {
+		t.Errorf("%s reads no events:\n%s", subject, plan)
+	}
+}
+
 // Ask reads and transitions must seek events by payload ID. Otherwise their cost
 // grows with the global event history.
 // If this test fails because it is brittle, delete it.
@@ -33,9 +64,13 @@ func TestAskEventQueriesAvoidSequentialEventsScan(t *testing.T) {
 	t.Parallel()
 	_, database := testserver.NewTestHandlerWithStore(t)
 	t.Run("check opened event before owner lock", func(t *testing.T) {
-		plan := apitest.PlanWithoutSeqScans(t, database, asks.FactsStatement, "10000000-0000-0000-0000-000000000001")
-		explaintest.NewIndexKeys(database.Pool).RequireIndexKeyed(t, plan,
-			apitest.AskPayloadIndex, "load the ask owner before locking it", explaintest.CondRequired)
+		plan := explaintest.AnalyzedPlanUnder(t, t.Context(), database.Pool, asks.FactsStatement, []string{
+			`select set_config('dispatch.viewer_sees', coalesce((select string_agg(key, ',') from public.projects), ''), true),
+				set_config('dispatch.viewer_open', 'true', true), set_config('dispatch.viewer_person', '', true),
+				set_config('dispatch.viewer_session', '', true), set_config('dispatch.viewer_project', '', true)`,
+			"set local role " + store.RequestRole, "set local enable_seqscan = off",
+		}, "10000000-0000-0000-0000-000000000001")
+		requireEventsByKeys(t, plan, "load the ask owner before locking it", "dispatch_ask_event_keys")
 	})
 }
 
