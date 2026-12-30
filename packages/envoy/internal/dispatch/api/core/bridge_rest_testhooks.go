@@ -12,11 +12,7 @@ import (
 // What the tests of rest alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
-var ApproveOnlyRequestForTest = approveOnlyRequest
-
 var BeginSearchTermRefreshForTest = beginSearchTermRefresh
-
-const BodyUploadForTest = BodyUploadForAPI
 
 const BroadcastResolveTimeoutForTest = broadcastResolveTimeout
 
@@ -26,7 +22,11 @@ const CheckWhenAfterMergeForTest = CheckWhenAfterMerge
 
 const CheckWhenDefaultBranchForTest = CheckWhenDefaultBranch
 
-type CliBindingForTest = cliBinding
+var ChooseGoingRouteForTest = ChooseGoingRoute
+
+type CliBindingForTest = CliBinding
+
+var CommandUUIDForTest = CommandUUID
 
 var CommentThreadPageQueryForTest = commentThreadPageQuery
 
@@ -60,11 +60,17 @@ var EventPageForTest = EventPage
 
 var GitHubCommitRefForTest = gitHubCommitRef
 
-func HandlerRefusalCodeForTest(v *handlerRefusal) string { return v.code }
-
 var InboxCountRowWaitsOnForTest = InboxCountRow.WaitsOn
 
 var IsUniqueViolationForTest = IsUniqueViolation
+
+type JudgedRouteForTest = judgedRoute
+
+func JudgedRouteJudgeForTest(v *judgedRoute) CapabilityJudge { return v.Judge }
+
+var LensAddressForTest = LensAddress
+
+var LensKindNamedForTest = LensKindNamed
 
 var LimitToTransactionBoundForTest = limitToTransactionBound
 
@@ -112,6 +118,8 @@ func NewOpenApprovalRequestForTest(f OpenApprovalRequestFieldsForTest) *OpenAppr
 
 const NoRequirementsGapForTest = NoRequirementsGap
 
+var OneFileOfEachKindForTest = oneFileOfEachKind
+
 var OpenApprovalAsksAtCutStatementForTest = openApprovalAsksAtCutStatement
 
 var OpenApprovalAsksStatementForTest = openApprovalAsksStatement
@@ -142,11 +150,11 @@ type PersonMarksLockForTest = personMarksLock
 
 const ProjectDocumentReferencesSQLForTest = projectDocumentReferencesSQL
 
+type ProjectResolverForTest = ProjectResolver
+
 var QueueOwnAgentReplyRootLockForTest = queueOwnAgentReplyRootLock
 
 var ReadJSONBodyForTest = ReadJSONBody
-
-var ReadOnlyCredentialForTest = readOnlyCredential
 
 type ReasoningEndForTest = ReasoningEnd
 
@@ -164,7 +172,17 @@ var ReviewerActorForTest = ReviewerActor
 
 var RouteRowPolicyForTest = RouteRow.policy
 
+var RuleAtCallOfForTest = RuleAtCallOf
+
+func RuleCallerViewerForTest(v *RuleCaller) model.Viewer { return v.Viewer }
+
+func RuleStepDecodedForTest(v *RuleStep) *V2Request { return v.Decoded }
+
+func RuleStepPathForTest(v *RuleStep) PathValues { return v.Path }
+
 var ScanOpenApprovalRequestsForTest = scanOpenApprovalRequests
+
+const ScopeProjectInBodyForTest = ScopeProjectInBodyForAPI
 
 var ScopedMessageReplyChainsQueryForTest = scopedMessageReplyChainsQuery
 
@@ -193,3 +211,5 @@ func V2RequestBodyReadForTest(v *V2Request) bool { return v.BodyRead }
 func V2RequestMembersForTest(v *V2Request) map[string]json.RawMessage { return v.Members }
 
 var V2UploadForTest = v2Upload
+
+var ArtifactKindForTest = artifactKind

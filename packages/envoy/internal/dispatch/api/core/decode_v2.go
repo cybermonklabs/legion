@@ -121,12 +121,16 @@ func RequestSession(r *http.Request) string {
 
 func RequestSessionSent(r *http.Request) string {
 	if request, decoded := DecodedV2(r); decoded {
-		if values := request.Values["session"]; len(values) > 0 {
-			return values[0]
-		}
-		return ""
+		return request.SessionSent()
 	}
 	return r.URL.Query().Get("session")
+}
+
+func (request *V2Request) SessionSent() string {
+	if values := request.Values["session"]; len(values) > 0 {
+		return values[0]
+	}
+	return ""
 }
 
 func (route ApiRoute) v2Bound() bool {

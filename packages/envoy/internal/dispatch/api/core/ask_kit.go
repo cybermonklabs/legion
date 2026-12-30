@@ -39,7 +39,7 @@ func (k AskKit) Decode(r *http.Request, input any) error { return DecodeJSON(r, 
 func (k AskKit) Answer(w http.ResponseWriter, status int, body any) { WriteJSON(w, status, body) }
 
 func (k AskKit) Refuse(w http.ResponseWriter, r *http.Request, err error) {
-	k.WriteIDPrefixError(w, r, err)
+	k.WriteHandlerError(w, r, err)
 }
 
 func (k AskKit) Caller(r *http.Request) (askroutes.Caller, error) {
@@ -77,11 +77,11 @@ func (k AskKit) RequireRead(w http.ResponseWriter, r *http.Request, missing erro
 }
 
 func (k AskKit) MayBeAsked(ctx context.Context, login string, project func() (string, error)) (string, error) {
-	return k.AllowedProjectLogin(ctx, login, project)
+	return AllowedProjectLogin(ctx, k.Deps.Store.Pool, login, project)
 }
 
 func (k AskKit) SignedIn(ctx context.Context, login string) (string, error) {
-	return k.AllowedLogin(ctx, login)
+	return AllowedLogin(ctx, k.Deps.Store.Pool, login)
 }
 
 func (k AskKit) Wrote(ctx context.Context, askID string, texts []string, events ...model.Event) {

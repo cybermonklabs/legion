@@ -184,8 +184,10 @@ type createHandoffV2Input struct {
 	StepSession *string      `json:"step_session"`
 }
 
+const commentHeldSQL = `select exists (select 1 from comments where id = $1)`
+
 func (s *server) requireCommentV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.RequireHeldV2(w, r, id, "comment", `select exists (select 1 from comments where id = $1)`, missingCommentV2(id))
+	return s.RequireHeldV2(w, r, id, "comment", commentHeldSQL, missingCommentV2(id))
 }
 
 func missingCommentV2(id string) error {
@@ -197,7 +199,7 @@ func (s *server) requireReadCommentV2(w http.ResponseWriter, r *http.Request, id
 }
 
 func (s *server) requireAnsweredMessageV2(w http.ResponseWriter, r *http.Request, id string, supplied *model.Actor) bool {
-	held, err := s.HeldV2(r, id, "message", core.MessageHeldSQL)
+	held, err := core.HeldV2(r.Context(), s.Deps.Store.Pool, id, "message", core.MessageHeldSQL)
 	switch {
 	case err != nil:
 		s.WriteHandlerError(w, r, err)
@@ -375,25 +377,14 @@ func (s *server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
 	}
 	var actor model.Actor
 	var ok bool
-	var unchanged func(current string, setter apiform.Setter) bool
-	var state string
+	var sent commentStateInput
 	switch body := core.V2BodyArm(r).(type) {
 	case resolveCommentStateInput:
-		state = body.State
+		sent = commentStateInput(body)
 		actor, ok = s.RequireActor(w, r, body.Actor)
-		unchanged = func(current string, setter apiform.Setter) bool {
-			present := body
-			present.State = current
-			return apiform.ChangesNothing(body, present, setter, apiform.IdentityOf(actor))
-		}
 	case commentStateInput:
-		state = body.State
+		sent = body
 		actor, ok = s.CorrectionActor(w, r, body.Actor)
-		unchanged = func(current string, setter apiform.Setter) bool {
-			present := body
-			present.State = current
-			return apiform.ChangesNothing(body, present, setter, apiform.IdentityOf(actor))
-		}
 	default:
 		s.WriteHandlerError(w, r, fmt.Errorf("PUT %s: the state body was decoded as %T, which no state of a comment is", r.URL.Path, body))
 		return
@@ -406,26 +397,21 @@ func (s *server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	current := commentStateOf(comment)
-	decided := current == "accepted" || current == "rejected"
-	if state == "resolved" && decided {
-		current = "resolved"
-	}
-	if core.GoingMutation(r.Context()) == nil && unchanged(current, commentStateSetter(comment)) {
+	if core.GoingMutation(r.Context()) == nil && commentStateUnchanged(comment, sent, actor) {
 		comment.Body = core.ShownCommentBody(r.Context(), comment.Author, comment.Body)
 		shaped := texttrees.NewShapedComment(comment, texttrees.Wanted(r))
-		if state == "accepted" {
+		if sent.State == "accepted" {
 			core.WriteJSON(w, http.StatusOK, core.AcceptedComment{ShapedComment: shaped})
 			return
 		}
 		core.WriteJSON(w, http.StatusOK, shaped)
 		return
 	}
-	if state == "resolved" && decided {
-		core.WriteError(w, r, apicode.AlreadyActioned, "suggestion has already been actioned")
+	if err := commentStateRefusal(comment, sent.State); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	switch state {
+	switch sent.State {
 	case "open":
 		s.reopenCommentAs(w, r, actor)
 	case "resolved":
@@ -435,8 +421,29 @@ func (s *server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
 	case "rejected":
 		s.commentActionAs(w, r, actor, "reject")
 	default:
-		s.WriteHandlerError(w, r, fmt.Errorf("PUT %s: the decoder took the state %q, which no arm of a comment's state is", r.URL.Path, state))
+		s.WriteHandlerError(w, r, fmt.Errorf("PUT %s: the decoder took the state %q, which no arm of a comment's state is", r.URL.Path, sent.State))
 	}
+}
+
+func suggestionDecided(comment model.Comment) bool {
+	current := commentStateOf(comment)
+	return current == "accepted" || current == "rejected"
+}
+
+func commentStateUnchanged(comment model.Comment, sent commentStateInput, actor model.Actor) bool {
+	present := sent
+	present.State = commentStateOf(comment)
+	if sent.State == "resolved" && suggestionDecided(comment) {
+		present.State = "resolved"
+	}
+	return apiform.ChangesNothing(sent, present, commentStateSetter(comment), apiform.IdentityOf(actor))
+}
+
+func commentStateRefusal(comment model.Comment, state string) error {
+	if state == "resolved" && suggestionDecided(comment) {
+		return core.Errorf(apicode.AlreadyActioned, "suggestion has already been actioned")
+	}
+	return nil
 }
 
 func (s *server) issueCommentsV2ETag(who model.Actor, key, artifactFilter string, basis core.CommentListBasis, query core.PageQuery, trees bool) string {
@@ -822,8 +829,8 @@ func (s *server) createIssueHandoffV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	input := core.V2Body[createHandoffV2Input](r)
-	if !handoffPhasePattern.MatchString(input.Phase) {
-		writeHandoffPhaseError(w, r, input.Phase)
+	if err := handoffPhaseRefusal(input.Phase); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	s.recordHandoffInput(w, r, actor, input.Phase, createHandoffInput{Actor: input.Actor, Body: input.Body, StepSession: input.StepSession})

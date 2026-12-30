@@ -84,22 +84,11 @@ func (h *Routes) open(w http.ResponseWriter, r *http.Request, owner Owner, input
 	if err != nil {
 		return refused(err)
 	}
-	ask := asking.NewAsk{Owner: owner.Owner, Question: lineending.ToLF(input.Question), Options: linedOptions(input.Options), Quote: input.Anchor}
-	if ask.Kind, err = askKind(input.Kind); err != nil {
+	ask, err := newAsk(input, true)
+	if err != nil {
 		return refused(err)
 	}
-	if err := asking.RefuseOverlong(input.Question, "question"); err != nil {
-		return refused(err)
-	}
-	if err := asking.RefuseEmptyQuestion(ask.Question); err != nil {
-		return refused(err)
-	}
-	if err := refuseOptions(ask.Options); err != nil {
-		return refused(err)
-	}
-	if err := asking.RefuseLongWording(ask.Question, ask.Options); err != nil {
-		return refused(err)
-	}
+	ask.Owner, ask.Quote = owner.Owner, input.Anchor
 	offered, endOffer := h.Kit.Offer(r, ask.Question)
 	defer endOffer()
 	ask.Multiple = input.Multiple != nil && *input.Multiple
@@ -130,6 +119,41 @@ func (h *Routes) open(w http.ResponseWriter, r *http.Request, owner Owner, input
 	committed := h.Clock.Now()
 	h.Kit.Wrote(r.Context(), opened.Ask.ID, texttrees.AskWrittenTexts(nil, opened.Ask.Question, opened.Ask.Options), opened.Events...)
 	return opened, offered(opened.Ask, committed), true
+}
+
+// RefuseNewAsk refuses the form of a new ask. questionSent is false for a check of a request that is still
+// to say its question: what depends on the words of the question is not judged then.
+func RefuseNewAsk(input CreateAskInput, questionSent bool) error {
+	if _, err := newAsk(input, questionSent); err != nil {
+		return err
+	}
+	_, err := askUrgency(input.Urgency)
+	return err
+}
+
+func newAsk(input CreateAskInput, questionSent bool) (asking.NewAsk, error) {
+	ask := asking.NewAsk{Question: lineending.ToLF(input.Question), Options: linedOptions(input.Options)}
+	var err error
+	if ask.Kind, err = askKind(input.Kind); err != nil {
+		return asking.NewAsk{}, err
+	}
+	if questionSent {
+		if err := asking.RefuseOverlong(input.Question, "question"); err != nil {
+			return asking.NewAsk{}, err
+		}
+		if err := asking.RefuseEmptyQuestion(ask.Question); err != nil {
+			return asking.NewAsk{}, err
+		}
+	}
+	if err := refuseOptions(ask.Options); err != nil {
+		return asking.NewAsk{}, err
+	}
+	if questionSent {
+		if err := asking.RefuseLongWording(ask.Question, ask.Options); err != nil {
+			return asking.NewAsk{}, err
+		}
+	}
+	return ask, nil
 }
 
 func linedOptions(options []model.AskOption) []model.AskOption {

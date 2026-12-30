@@ -56,22 +56,22 @@ var (
 	unseenAsksStatement = `select a.id::text from ` + askrows.Sight("$2") + ` a where a.id = any($1::uuid[]) and not a.sees`
 )
 
-type hidingResolver func(ctx context.Context, q core.Queryer, r *http.Request, viewer model.Viewer) (bool, error)
+type hidingResolver func(ctx context.Context, q core.Queryer, path core.PathValues, viewer model.Viewer) (bool, error)
 
-func askUnseen(ctx context.Context, q core.Queryer, r *http.Request, viewer model.Viewer) (bool, error) {
-	found, sees, err := core.ReadAskSeen(ctx, q, r.PathValue("id"), viewer)
+func askUnseen(ctx context.Context, q core.Queryer, path core.PathValues, viewer model.Viewer) (bool, error) {
+	found, sees, err := core.ReadAskSeen(ctx, q, path.PathValue("id"), viewer)
 	return found && !sees, err
 }
 
-func markedAskUnseen(ctx context.Context, q core.Queryer, r *http.Request, viewer model.Viewer) (bool, error) {
-	if kind := r.PathValue("kind"); kind != "ask" && kind != "thread" {
+func markedAskUnseen(ctx context.Context, q core.Queryer, path core.PathValues, viewer model.Viewer) (bool, error) {
+	if kind := path.PathValue("kind"); kind != "ask" && kind != "thread" {
 		return false, nil
 	}
-	return askUnseen(ctx, q, r, viewer)
+	return askUnseen(ctx, q, path, viewer)
 }
 
-func issueMissingOrUnseen(ctx context.Context, q core.Queryer, r *http.Request, viewer model.Viewer) (bool, error) {
-	found, sees, err := core.ScanSeen(q.QueryRow(ctx, seenIssueStatement, r.PathValue("key"), access.VisibilityArgument(viewer)), "the issue "+r.PathValue("key"))
+func issueMissingOrUnseen(ctx context.Context, q core.Queryer, path core.PathValues, viewer model.Viewer) (bool, error) {
+	found, sees, err := core.ScanSeen(q.QueryRow(ctx, seenIssueStatement, path.PathValue("key"), access.VisibilityArgument(viewer)), "the issue "+path.PathValue("key"))
 	return !found || !sees, err
 }
 
@@ -99,6 +99,21 @@ func (s *server) seenTargetOf(route core.ApiRoute, handler http.HandlerFunc) (hi
 		return issueMissingOrUnseen, func(w http.ResponseWriter, r *http.Request) { handler(w, markPathKeyHidden(r)) }
 	}
 	return nil, nil
+}
+
+func (s *server) seenStepTarget(ctx context.Context, q core.Queryer, route *core.ApiRoute, path core.PathValues, viewer model.Viewer) (context.Context, error) {
+	hides, _ := s.seenTargetOf(*route, nil)
+	if hides == nil || access.SeesEveryRow(viewer) {
+		return ctx, nil
+	}
+	hide, err := hides(asof.WithoutCut(ctx), q, path, viewer)
+	if err != nil || !hide {
+		return ctx, err
+	}
+	if id, named := access.CanonicalID(path.PathValue("id")); named {
+		return access.Hide(ctx, []string{id}, nil), nil
+	}
+	return access.Hide(ctx, nil, []string{path.PathValue("key")}), nil
 }
 
 func (s *server) heldByTheHiddenTargetCheck(route core.ApiRoute) bool {

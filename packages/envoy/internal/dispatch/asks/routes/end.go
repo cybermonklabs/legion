@@ -61,22 +61,8 @@ func (h *Routes) answer(w http.ResponseWriter, r *http.Request, person model.Act
 	if !ok {
 		return asking.Written{}, false
 	}
-	answer := asking.Answer{Selected: input.Selected}
-	if input.Text != nil {
-		answer.Text = new(pmdoc.LineFeeds(*input.Text))
-		if length := text.Units16(*answer.Text); length > contracts.DispatchEventBodyMax {
-			return refused(apiform.CapExceeded("text", length, contracts.DispatchEventBodyMax))
-		}
-	}
-	var provided bool
-	var err error
-	if answer.EditedAt, provided, err = precondition("expected_edited_at", input.ExpectedEditedAt); err != nil {
-		return refused(err)
-	}
-	if !provided {
-		return refused(apicode.Refuse(apicode.AskRevisionRequired, "expected_edited_at is required"))
-	}
-	if answer.Replaces, err = replacedAnswer(input.ExpectedAnswerAt); err != nil {
+	answer, err := AnswerOf(input)
+	if err != nil {
 		return refused(err)
 	}
 	caller, ok := h.caller(w, r)
@@ -93,6 +79,30 @@ func (h *Routes) answer(w http.ResponseWriter, r *http.Request, person model.Act
 	}
 	h.Kit.Wrote(r.Context(), id, nil, written.Events...)
 	return written, true
+}
+
+// AnswerOf is the answer that a request gives, or why its form is refused. Whether it is ApproveOnly is
+// the credential's to say.
+func AnswerOf(input AnswerAskInput) (asking.Answer, error) {
+	answer := asking.Answer{Selected: input.Selected}
+	if input.Text != nil {
+		answer.Text = new(pmdoc.LineFeeds(*input.Text))
+		if length := text.Units16(*answer.Text); length > contracts.DispatchEventBodyMax {
+			return asking.Answer{}, apiform.CapExceeded("text", length, contracts.DispatchEventBodyMax)
+		}
+	}
+	var provided bool
+	var err error
+	if answer.EditedAt, provided, err = precondition("expected_edited_at", input.ExpectedEditedAt); err != nil {
+		return asking.Answer{}, err
+	}
+	if !provided {
+		return asking.Answer{}, apicode.RefuseInput("expected_edited_at", apicode.AskRevisionRequired, "expected_edited_at is required")
+	}
+	if answer.Replaces, err = replacedAnswer(input.ExpectedAnswerAt); err != nil {
+		return asking.Answer{}, err
+	}
+	return answer, nil
 }
 
 func precondition(field string, raw json.RawMessage) (value *string, provided bool, err error) {
@@ -160,7 +170,7 @@ func (h *Routes) closer(w http.ResponseWriter, r *http.Request, supplied *model.
 		return model.Actor{}, false
 	}
 	caller, ok := h.caller(w, r)
-	if !ok || writer.Kind != "session" || !caller.Credential.IsPerson() {
+	if !ok || !CloserActsAsPerson(writer, caller.Credential.IsPerson()) {
 		return writer, ok
 	}
 	asker, ok := author()
@@ -173,25 +183,20 @@ func (h *Routes) closer(w http.ResponseWriter, r *http.Request, supplied *model.
 	return h.personWithAgent(w, r, supplied)
 }
 
+// CloserActsAsPerson says that writer closes the ask of another as its person: isPerson says that its
+// credential is that person's. Whether the ask is another's is the caller's to test.
+func CloserActsAsPerson(writer model.Actor, isPerson bool) bool {
+	return writer.Kind == "session" && isPerson
+}
+
 func (h *Routes) resolve(w http.ResponseWriter, r *http.Request, closer model.Actor, id, kind, reason string, read asking.ReadBack) (asks.Ask, bool) {
 	refused := func(err error) (asks.Ask, bool) {
 		h.Kit.Refuse(w, r, err)
 		return asks.Ask{}, false
 	}
-	kind = strings.TrimSpace(kind)
-	reason = strings.TrimSpace(pmdoc.LineFeeds(reason))
-	if kind != "retracted" && kind != "resolved" {
-		return refused(apicode.Refuse(apicode.InvalidResolution, `resolution kind must be "retracted" or "resolved", not %s`, strconv.Quote(kind)))
-	}
-	if reason == "" {
-		return refused(apicode.Refuse(apicode.InvalidResolution, "resolution requires a kind and reason"))
-	}
-	if length := text.Units16(reason); length > contracts.DispatchEventBodyMax {
-		return refused(apiform.CapExceeded("reason", length, contracts.DispatchEventBodyMax))
-	}
-	if strings.HasPrefix(reason, asks.SettlementRetractionReason) {
-		return refused(apicode.Refuse(apicode.InvalidResolution,
-			"reason may not begin with %s, which marks a retraction the document's settlement wrote", strconv.Quote(asks.SettlementRetractionReason)))
+	kind, reason, err := ResolutionOf(kind, reason)
+	if err != nil {
+		return refused(err)
 	}
 	caller, ok := h.caller(w, r)
 	if !ok {
@@ -206,6 +211,27 @@ func (h *Routes) resolve(w http.ResponseWriter, r *http.Request, closer model.Ac
 	}
 	h.Kit.Wrote(r.Context(), id, nil, written.Events...)
 	return written.Ask, true
+}
+
+// ResolutionOf is the kind and the reason of a resolution as they are stored, or why a request may not give
+// them.
+func ResolutionOf(kind, reason string) (string, string, error) {
+	kind = strings.TrimSpace(kind)
+	reason = strings.TrimSpace(pmdoc.LineFeeds(reason))
+	if kind != "retracted" && kind != "resolved" {
+		return "", "", apicode.Refuse(apicode.InvalidResolution, `resolution kind must be "retracted" or "resolved", not %s`, strconv.Quote(kind))
+	}
+	if reason == "" {
+		return "", "", apicode.Refuse(apicode.InvalidResolution, "resolution requires a kind and reason")
+	}
+	if length := text.Units16(reason); length > contracts.DispatchEventBodyMax {
+		return "", "", apiform.CapExceeded("reason", length, contracts.DispatchEventBodyMax)
+	}
+	if strings.HasPrefix(reason, asks.SettlementRetractionReason) {
+		return "", "", apicode.Refuse(apicode.InvalidResolution,
+			"reason may not begin with %s, which marks a retraction the document's settlement wrote", strconv.Quote(asks.SettlementRetractionReason))
+	}
+	return kind, reason, nil
 }
 
 // DeclineAskInput closes an ask because the person asked does not want to decide it.
@@ -243,9 +269,9 @@ func (h *Routes) decline(w http.ResponseWriter, r *http.Request, person model.Ac
 	if !ok {
 		return asks.Ask{}, false
 	}
-	note := strings.TrimSpace(pmdoc.LineFeeds(textOf(input.Note)))
-	if length := text.Units16(note); length > contracts.DispatchEventBodyMax {
-		h.Kit.Refuse(w, r, apiform.CapExceeded("note", length, contracts.DispatchEventBodyMax))
+	note, err := DeclineNoteOf(input.Note)
+	if err != nil {
+		h.Kit.Refuse(w, r, err)
 		return asks.Ask{}, false
 	}
 	if !h.mayRead(w, r) {
@@ -258,6 +284,15 @@ func (h *Routes) decline(w http.ResponseWriter, r *http.Request, person model.Ac
 	}
 	h.Kit.Wrote(r.Context(), id, nil, written.Events...)
 	return written.Ask, true
+}
+
+// DeclineNoteOf is the note of a decline as it is stored, or why a request may not give it.
+func DeclineNoteOf(sent *string) (string, error) {
+	note := strings.TrimSpace(pmdoc.LineFeeds(textOf(sent)))
+	if length := text.Units16(note); length > contracts.DispatchEventBodyMax {
+		return "", apiform.CapExceeded("note", length, contracts.DispatchEventBodyMax)
+	}
+	return note, nil
 }
 
 type (
@@ -332,12 +367,7 @@ func (h *Routes) putAnswer(w http.ResponseWriter, r *http.Request, ask asks.Ask,
 			h.Kit.Refuse(w, r, err)
 			return false, false
 		}
-		sent, current := body, body
-		if sent.Text != nil {
-			sent.Text = new(pmdoc.LineFeeds(*sent.Text))
-		}
-		current.Selected, current.Text = held.Selected, held.Text
-		if apiform.ChangesNothing(sent, current, apiform.SetBy(model.CanonicalLogin(held.User)), person.ID) {
+		if AnswerChangesNothing(ask, body, person) {
 			return true, true
 		}
 	}
@@ -346,20 +376,41 @@ func (h *Routes) putAnswer(w http.ResponseWriter, r *http.Request, ask asks.Ask,
 	return false, ok
 }
 
+// AnswerChangesNothing says that the ask holds the answer that person sends in body already.
+func AnswerChangesNothing(ask asks.Ask, body AnswerAskStateInput, person model.Actor) bool {
+	held := ask.Answer
+	if ask.State != asks.StateAnswered || held == nil {
+		return false
+	}
+	sent, current := body, body
+	if sent.Text != nil {
+		sent.Text = new(pmdoc.LineFeeds(*sent.Text))
+	}
+	current.Selected, current.Text = held.Selected, held.Text
+	return apiform.ChangesNothing(sent, current, apiform.SetBy(model.CanonicalLogin(held.User)), person.ID)
+}
+
 func (h *Routes) putResolution(w http.ResponseWriter, r *http.Request, ask asks.Ask, body ResolveAskStateInput, written *Written) (unchanged, ok bool) {
 	closer, ok := h.closer(w, r, body.Actor, func() (model.Actor, bool) { return ask.Author, true })
 	if !ok {
 		return false, false
 	}
-	if held := ask.Resolution; ask.State == asks.StateResolved && held != nil && held.Kind == body.State {
-		sent, current := body, body
-		sent.Reason, current.Reason = strings.TrimSpace(pmdoc.LineFeeds(sent.Reason)), pmdoc.LineFeeds(held.Reason)
-		if apiform.ChangesNothing(sent, current, apiform.SetBy(apiform.IdentityOf(held.Actor)), apiform.IdentityOf(closer)) {
-			return true, true
-		}
+	if ResolutionChangesNothing(ask, body, closer) {
+		return true, true
 	}
 	_, ok = h.resolve(w, r, closer, ask.ID, body.State, body.Reason, written.ReadBack)
 	return false, ok
+}
+
+// ResolutionChangesNothing says that closer resolved the ask in the words of body already.
+func ResolutionChangesNothing(ask asks.Ask, body ResolveAskStateInput, closer model.Actor) bool {
+	held := ask.Resolution
+	if ask.State != asks.StateResolved || held == nil || held.Kind != body.State {
+		return false
+	}
+	sent, current := body, body
+	sent.Reason, current.Reason = strings.TrimSpace(pmdoc.LineFeeds(sent.Reason)), pmdoc.LineFeeds(held.Reason)
+	return apiform.ChangesNothing(sent, current, apiform.SetBy(apiform.IdentityOf(held.Actor)), apiform.IdentityOf(closer))
 }
 
 func (h *Routes) putDecline(w http.ResponseWriter, r *http.Request, ask asks.Ask, body DeclineAskStateInput, written *Written) (unchanged, ok bool) {
@@ -372,13 +423,22 @@ func (h *Routes) putDecline(w http.ResponseWriter, r *http.Request, ask asks.Ask
 		if h.refusePersonPod(w, r, "a decline") {
 			return false, false
 		}
-		sent, current := body, body
-		sent.Reason = new(strings.TrimSpace(pmdoc.LineFeeds(textOf(body.Reason))))
-		current.Reason = new(pmdoc.LineFeeds(held.Reason))
-		if apiform.ChangesNothing(sent, current, apiform.SetBy(apiform.IdentityOf(held.Actor)), apiform.IdentityOf(person)) {
+		if DeclineChangesNothing(ask, body, person) {
 			return true, true
 		}
 	}
 	_, ok = h.decline(w, r, person, ask.ID, DeclineAskInput{Note: body.Reason, Actor: body.Actor}, written.ReadBack)
 	return false, ok
+}
+
+// DeclineChangesNothing says that person declined the ask with the note of body already.
+func DeclineChangesNothing(ask asks.Ask, body DeclineAskStateInput, person model.Actor) bool {
+	held := ask.Resolution
+	if ask.State != asks.StateResolved || held == nil || held.Kind != model.AskResolutionDeclined {
+		return false
+	}
+	sent, current := body, body
+	sent.Reason = new(strings.TrimSpace(pmdoc.LineFeeds(textOf(body.Reason))))
+	current.Reason = new(pmdoc.LineFeeds(held.Reason))
+	return apiform.ChangesNothing(sent, current, apiform.SetBy(apiform.IdentityOf(held.Actor)), apiform.IdentityOf(person))
 }

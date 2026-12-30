@@ -144,7 +144,7 @@ func (s *Server) QuestionSourceID(w http.ResponseWriter, r *http.Request, caller
 	}
 	whole, err := s.AskReads().SourceID(r.Context(), kind, id, caller.Recorded(), refs.Viewer{Human: human, Origins: s.Deps.Origins, Projects: projects})
 	if err != nil {
-		s.WriteIDPrefixError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return "", false
 	}
 	return whole, true

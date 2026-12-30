@@ -97,7 +97,7 @@ type IssueWriteStep struct {
 	fold         bool
 }
 
-func (step IssueWriteStep) ChangesStatus() bool {
+func (step IssueWriteStep) changesStatus() bool {
 	return step.StatusAfter != nil && *step.StatusAfter != step.StatusBefore
 }
 
@@ -105,7 +105,17 @@ func (step IssueWriteStep) changesParent() bool {
 	return step.Reparent && !StringPointersEqual(step.ParentBefore, step.ParentAfter)
 }
 
-func issueWritePlanOfPatch(before model.Issue, status *string, parentProvided bool, parent *string) IssueWritePlan {
+func (step IssueWriteStep) reaches(holds func(string) bool) (closes, moves bool) {
+	closes = step.changesStatus() && *step.StatusAfter == "done" && holds(step.Project)
+	moves = step.changesParent() && step.ParentAfter != nil
+	return closes, moves
+}
+
+func issueWritePlanOfPatch(call IssueWriteCall, read issueWriteRead, before model.Issue) IssueWritePlan {
+	var status *string
+	if call.Fields.Status != nil {
+		status = &read.status
+	}
 	return IssueWritePlan{Steps: []IssueWriteStep{{
 		Key:          before.Key,
 		Title:        before.Title,
@@ -113,8 +123,9 @@ func issueWritePlanOfPatch(before model.Issue, status *string, parentProvided bo
 		StatusBefore: before.Status,
 		StatusAfter:  status,
 		ParentBefore: before.Parent,
-		Reparent:     parentProvided,
-		ParentAfter:  parent,
+		Reparent:     read.parentProvided,
+		ParentAfter:  read.parent,
+		fold:         read.fold != nil,
 	}}}
 }
 
@@ -159,7 +170,7 @@ func ReadIssueWriteRows(ctx context.Context, q Queryer, keys []string) (map[stri
 
 func (call *IssueWriteCall) UnlinkFrom(parent string) {
 	call.Fields.Parent = json.RawMessage("null")
-	call.Step.Leaves = func(_ context.Context, _ pgx.Tx, before model.Issue) (bool, error) {
+	call.Step.Leaves = func(_ context.Context, _ Queryer, before model.Issue) (bool, error) {
 		return before.Status == "done" || before.Parent == nil || *before.Parent != parent, nil
 	}
 }
@@ -268,16 +279,17 @@ func OpenBelow(key string, children map[string][]*plannedIssue) []parentStatusCo
 	return found
 }
 
-func ParentStatusConflictOf(ctx context.Context, q pgx.Tx, plan IssueWritePlan, holds func(string) bool, caller string) (*ParentStatusConflict, error) {
+func ParentStatusConflictOf(ctx context.Context, q Queryer, plan IssueWritePlan, holds func(string) bool, caller string) (*ParentStatusConflict, error) {
 	if holds == nil {
 		return nil, nil
 	}
 	var closes, moves []IssueWriteStep
 	for _, step := range plan.Steps {
-		if step.ChangesStatus() && *step.StatusAfter == "done" && holds(step.Project) {
+		closing, moving := step.reaches(holds)
+		if closing {
 			closes = append(closes, step)
 		}
-		if step.changesParent() && step.ParentAfter != nil {
+		if moving {
 			moves = append(moves, step)
 		}
 	}

@@ -100,6 +100,14 @@ type createAgentMessageInput struct {
 	ConnectedOnly  bool    `json:"connected_only"`
 }
 
+func (input createAgentMessageInput) messageTo(sessionID string) core.CreateMessageInput {
+	target := "session:" + sessionID
+	return core.CreateMessageInput{
+		Body: input.Body, InReplyTo: input.InReplyTo, InReplyToBlock: input.InReplyToBlock,
+		Quote: input.Quote, Occurrence: input.Occurrence, Target: &target, Delivery: &input.Delivery,
+	}
+}
+
 func (s *server) createAgentMessage(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.ActingPerson(w, r)
 	if !ok {
@@ -118,13 +126,9 @@ func hasLiveViewMessageSource(r *http.Request) bool {
 }
 
 func (s *server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor model.Actor, input createAgentMessageInput) {
-	target := "session:" + r.PathValue("session_id")
-	messageInput := core.CreateMessageInput{
-		Body: input.Body, InReplyTo: input.InReplyTo, InReplyToBlock: input.InReplyToBlock,
-		Quote: input.Quote, Occurrence: input.Occurrence, Target: &target, Delivery: &input.Delivery,
-		LiveView:      hasLiveViewMessageSource(r),
-		ReturnPending: actor.Act == nil && webcaps.RequestHasCapability(r, contracts.WebCapabilitySendAtCommit),
-	}
+	messageInput := input.messageTo(r.PathValue("session_id"))
+	messageInput.LiveView = hasLiveViewMessageSource(r)
+	messageInput.ReturnPending = actor.Act == nil && webcaps.RequestHasCapability(r, contracts.WebCapabilitySendAtCommit)
 	delivery, err := core.ValidateCreateMessage(&messageInput)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -219,7 +223,7 @@ func (s *server) rereadMessageReply(w http.ResponseWriter, r *http.Request, id s
 	if errors.Is(err, pgx.ErrNoRows) {
 		if !s.replayDefinitionAnswer(w, r, id, status, stored) {
 			w.Header().Del(contracts.IdempotencyReplayedHeader)
-			s.SendOnToTheLaterBuild(w, r)
+			s.WriteMissingMessage(w, r, core.ErrLaterPost)
 		}
 		return
 	}
@@ -335,7 +339,7 @@ func (s *server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, se
 				"a direct conversation is read as a session in it: name yours in ?session=")
 			return messageRead{}, false
 		}
-		if err := s.RefuseNamedConversationSession(r.Context(), caller, session); err != nil {
+		if err := s.RefuseNamedConversationSession(r.Context(), s.Deps.Store.Pool, caller, session); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return messageRead{}, false
 		}

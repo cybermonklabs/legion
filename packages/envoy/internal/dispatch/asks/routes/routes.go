@@ -135,11 +135,20 @@ func (h *Routes) refusePersonPod(w http.ResponseWriter, r *http.Request, decisio
 	if !ok {
 		return true
 	}
-	if !caller.Credential.PersonPod {
-		return false
+	if err := RefusePersonPod(caller.Credential, decision); err != nil {
+		h.Kit.Refuse(w, r, err)
+		return true
 	}
-	h.refuse(w, r, apicode.PersonPodToken, apiform.PersonPodRefusal(decision+" is the person's own decision"))
-	return true
+	return false
+}
+
+// RefusePersonPod refuses a person's own decision, which decision names, to the credential of a person's
+// pod. credential may be nil.
+func RefusePersonPod(credential *model.Credential, decision string) error {
+	if credential == nil || !credential.PersonPod {
+		return nil
+	}
+	return apicode.Refuse(apicode.PersonPodToken, "%s", apiform.PersonPodRefusal(decision+" is the person's own decision"))
 }
 
 func (h *Routes) askID(w http.ResponseWriter, r *http.Request) (string, bool) {

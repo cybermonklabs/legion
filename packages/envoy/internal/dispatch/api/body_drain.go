@@ -32,10 +32,8 @@ func expectsContinue(r *http.Request) bool {
 var drainKeptHeaders = [...]string{"Deprecation", "Link", "Sunset", core.TokenExpiresHeader}
 
 func (s *server) drainBeforeAnswer(route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
-	version, limit, tooLarge := route.Version, route.BodyLimit.Bytes, core.BodyLimitRefusal(route.BodyLimit)
-	if tooLarge == core.ErrUploadTooLarge {
-		tooLarge = core.UploadTooLarge(s.Deps.LargeFileStorage)
-	}
+	version := route.Version
+	limit, tooLarge := s.bodyBoundOf(&route)
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Body == nil || r.Body == http.NoBody {
 			handler(w, r)
@@ -53,6 +51,18 @@ func (s *server) drainBeforeAnswer(route core.ApiRoute, handler http.HandlerFunc
 			readFor:        s.readFor,
 		}, r)
 	}
+}
+
+func (s *server) bodyBoundOf(route *core.ApiRoute) (limit int64, tooLarge *apicode.Refused) {
+	tooLarge = core.BodyLimitRefusal(route.BodyLimit)
+	if tooLarge == core.ErrUploadTooLarge {
+		tooLarge = core.UploadTooLarge(s.Deps.LargeFileStorage)
+	}
+	return route.BodyLimit.Bytes, tooLarge
+}
+
+func bodyBoundKeepsStatus(status int) bool {
+	return status == http.StatusUnauthorized
 }
 
 type drainedBody struct {
@@ -102,7 +112,7 @@ func (w *drainingWriter) begin(status int) {
 	case err != nil:
 		w.ResponseWriter.Header().Set("Connection", "close")
 		return
-	case status == http.StatusUnauthorized:
+	case bodyBoundKeepsStatus(status):
 		return
 	}
 	header := w.ResponseWriter.Header()

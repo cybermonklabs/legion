@@ -24,6 +24,8 @@ type DeciderFieldsForTest struct {
 	Timeout time.Duration
 }
 
+var GoingCLIOnlyForTest = GoingCLIOnly
+
 func GoingAnswerItemsErrForTest(v *goingAnswerItems) error { return v.err }
 
 type GoingAnswerItemsFieldsForTest struct {
@@ -47,7 +49,11 @@ const GoingGrantSignInExpiredForTest = goingGrantSignInExpired
 
 var GoingKeepLinkWordsForTest = goingKeepLinkWords
 
+var GoingOneOfArgumentsForTest = goingOneOfArguments
+
 const GoingReplyFrameForTest = goingReplyFrame
+
+var GoingRequestBodyForTest = GoingRequestBody
 
 type GoingRosterForTest = goingRoster
 

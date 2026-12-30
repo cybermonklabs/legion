@@ -250,7 +250,7 @@ func (s *Server) SubscriptionRemover(w http.ResponseWriter, r *http.Request, nam
 	case CredentialProvesSession(caller) && sessionErr == nil && asTheSession.ID == r.PathValue("session_id"):
 		return asTheSession, true
 	case caller.Credential.Holds(model.ScopePerson):
-		acting, err := s.actingPersonOf(r, caller)
+		acting, err := s.actingPersonFrom(r, caller)
 		if err == nil {
 			err = s.mayNameSession(r.Context(), acting, r.PathValue("session_id"))
 		}

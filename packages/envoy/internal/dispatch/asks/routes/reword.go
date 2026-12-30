@@ -32,6 +32,14 @@ type EditAskV2Input struct {
 	AskedOf *string `json:"asked_of"`
 }
 
+// RefuseTwoEdits refuses a request that both rewords an ask and hands it on.
+func RefuseTwoEdits(input EditAskV2Input) error {
+	if input.AskedOf != nil && !input.empty() {
+		return apicode.Refuse(apicode.InvalidAsk, "a PATCH of an ask rewords it or hands it on (asked_of), not both; send them as two requests")
+	}
+	return nil
+}
+
 // Edit rewords an ask on /api/v1.
 func (h *Routes) Edit(w http.ResponseWriter, r *http.Request) {
 	var input EditAskInput
@@ -52,10 +60,11 @@ func (h *Routes) EditV2(w http.ResponseWriter, r *http.Request, input EditAskV2I
 		return
 	}
 	written := h.NewWritten(r)
-	switch {
-	case input.AskedOf != nil && !input.empty():
-		h.refuse(w, r, apicode.InvalidAsk, "a PATCH of an ask rewords it or hands it on (asked_of), not both; send them as two requests")
+	if err := RefuseTwoEdits(input); err != nil {
+		h.Kit.Refuse(w, r, err)
 		return
+	}
+	switch {
 	case input.AskedOf != nil:
 		person, ok := h.personWithCredential(w, r)
 		if !ok {
@@ -73,17 +82,9 @@ func (h *Routes) EditV2(w http.ResponseWriter, r *http.Request, input EditAskV2I
 }
 
 func (h *Routes) reword(w http.ResponseWriter, r *http.Request, input EditAskInput, read asking.ReadBack) (asks.Ask, bool) {
-	if input.empty() {
-		h.refuse(w, r, apicode.InvalidAsk, "ask edit requires at least one field")
+	if err := RefuseEmptyEdit(input); err != nil {
+		h.Kit.Refuse(w, r, err)
 		return asks.Ask{}, false
-	}
-	edit := asking.Edit{Multiple: input.Multiple, Deletes: input.DeleteCount}
-	if input.Question != nil {
-		edit.Question = new(pmdoc.LineFeeds(*input.Question))
-	}
-	if input.Options != nil {
-		options := linedOptions(*input.Options)
-		edit.Options = &options
 	}
 	editor := asking.Editor{}
 	var ok bool
@@ -94,7 +95,8 @@ func (h *Routes) reword(w http.ResponseWriter, r *http.Request, input EditAskInp
 	if !ok {
 		return asks.Ask{}, false
 	}
-	if err := refuseEdit(&edit, input.Urgency); err != nil {
+	edit, err := EditOf(input)
+	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return asks.Ask{}, false
 	}
@@ -124,25 +126,38 @@ func (h *Routes) reword(w http.ResponseWriter, r *http.Request, input EditAskInp
 	return ask, true
 }
 
-func refuseEdit(edit *asking.Edit, urgency *string) error {
-	if edit.Question != nil {
+// RefuseEmptyEdit refuses a rewording that gives no words.
+func RefuseEmptyEdit(input EditAskInput) error {
+	if input.empty() {
+		return apicode.RefuseInput("question", apicode.InvalidAsk, "ask edit requires at least one field")
+	}
+	return nil
+}
+
+// EditOf is the edit that a request makes of an ask's words, or why their form is refused.
+func EditOf(input EditAskInput) (asking.Edit, error) {
+	edit := asking.Edit{Multiple: input.Multiple, Deletes: input.DeleteCount}
+	if input.Question != nil {
+		edit.Question = new(pmdoc.LineFeeds(*input.Question))
 		if err := asking.RefuseEmptyQuestion(*edit.Question); err != nil {
-			return err
+			return asking.Edit{}, err
 		}
 	}
-	if edit.Options != nil {
-		if err := refuseOptions(*edit.Options); err != nil {
-			return err
+	if input.Options != nil {
+		options := linedOptions(*input.Options)
+		if err := refuseOptions(options); err != nil {
+			return asking.Edit{}, err
 		}
+		edit.Options = &options
 	}
-	if urgency != nil {
-		named, err := askUrgency(*urgency)
+	if input.Urgency != nil {
+		named, err := askUrgency(*input.Urgency)
 		if err != nil {
-			return err
+			return asking.Edit{}, err
 		}
 		edit.Urgency = &named
 	}
-	return nil
+	return edit, nil
 }
 
 // AskAskedOfInput names the person whom an ask is handed to.
@@ -175,8 +190,8 @@ func (h *Routes) handTo(w http.ResponseWriter, r *http.Request, person model.Act
 	if h.refusePersonPod(w, r, "handing the ask to another person") {
 		return false
 	}
-	if named == "" {
-		h.refuse(w, r, apicode.InvalidAsk, "asked_of must be a person's email")
+	if err := RefuseNobodyAsked(named); err != nil {
+		h.Kit.Refuse(w, r, err)
 		return false
 	}
 	login, err := h.Kit.MayBeAsked(r.Context(), named, func() (string, error) { return h.Asks.Reads.ProjectUnchecked(r.Context(), id) })
@@ -194,6 +209,14 @@ func (h *Routes) handTo(w http.ResponseWriter, r *http.Request, person model.Act
 	}
 	h.Kit.Wrote(r.Context(), id, nil, written.Events...)
 	return true
+}
+
+// RefuseNobodyAsked refuses to hand an ask to a person whom the request does not name.
+func RefuseNobodyAsked(named string) error {
+	if named == "" {
+		return apicode.Refuse(apicode.InvalidAsk, "asked_of must be a person's email")
+	}
+	return nil
 }
 
 func readInto(ask *asks.Ask) asking.ReadBack {

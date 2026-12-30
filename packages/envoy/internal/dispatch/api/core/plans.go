@@ -117,7 +117,7 @@ func (s *Server) gateIssuePlan(route ApiRoute, next http.HandlerFunc) http.Handl
 				s.WriteHandlerError(w, r, err)
 				return
 			}
-			if !s.IsIssueDaemon(r, actor, key) {
+			if !s.isIssueDaemon(r, actor, key) {
 				s.RefuseCaller(w, r, route.Caller)
 				return
 			}

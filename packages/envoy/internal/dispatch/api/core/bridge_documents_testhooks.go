@@ -95,6 +95,8 @@ var NewContainerIndexForTest = newContainerIndex
 
 type OutsideSchemaTextForTest = OutsideSchemaText
 
+var ParseIssueAssigneeForTest = parseIssueAssignee
+
 var ParseIssueComponentsForTest = parseIssueComponents
 
 var ParseIssueParentForTest = parseIssueParent

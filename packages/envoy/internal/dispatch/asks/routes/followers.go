@@ -122,16 +122,24 @@ func (h *Routes) changeFollowerV2(w http.ResponseWriter, r *http.Request, follow
 func (h *Routes) pathSession(w http.ResponseWriter, r *http.Request, follows bool) (string, bool) {
 	sent := r.PathValue("session_id")
 	apiform.WarnLoneCR(r.Context(), "session_id", sent)
+	session, err := FollowerSessionOf(sent, follows)
+	if err != nil {
+		h.Kit.Refuse(w, r, err)
+	}
+	return session, err == nil
+}
+
+// FollowerSessionOf is the session that a path names as a follower of an ask, or why it may not. follows is
+// false for a session that is to follow the ask no longer.
+func FollowerSessionOf(sent string, follows bool) (string, error) {
 	session := strings.TrimSpace(sent)
 	if session == "" {
-		h.refuse(w, r, apicode.FollowerInput, "follower session id is required")
-		return "", false
+		return "", apicode.Refuse(apicode.FollowerInput, "follower session id is required")
 	}
 	if follows && !native.ValidSubjectToken(session) {
-		h.refuse(w, r, apicode.FollowerInput, "follower session id must be one literal notification address token")
-		return "", false
+		return "", apicode.Refuse(apicode.FollowerInput, "follower session id must be one literal notification address token")
 	}
-	return session, true
+	return session, nil
 }
 
 func (h *Routes) writeFollower(w http.ResponseWriter, r *http.Request, who model.Actor, follow asking.Follow, read asking.ReadBack) bool {
@@ -154,10 +162,7 @@ func (h *Routes) followerWriter(w http.ResponseWriter, r *http.Request, caller C
 	if caller.Actor.Act == nil {
 		itself.Act = nil
 	}
-	if err == nil && itself.ID == session {
-		return itself, true
-	}
-	if caller.Credential.Holds(model.ScopePerson) {
+	if FollowerActsAsPerson(itself, err, caller.Credential.Holds(model.ScopePerson), session) {
 		person, ok := h.person(w, r)
 		if !ok {
 			return model.Actor{}, false
@@ -168,9 +173,19 @@ func (h *Routes) followerWriter(w http.ResponseWriter, r *http.Request, caller C
 		}
 		return h.actingSession(w, r, person, supplied)
 	}
-	if err == nil {
+	if err == nil && itself.ID != session {
 		err = errFollowerOfAnotherSession
 	}
-	h.Kit.Refuse(w, r, err)
-	return model.Actor{}, false
+	if err != nil {
+		h.Kit.Refuse(w, r, err)
+		return model.Actor{}, false
+	}
+	return itself, true
+}
+
+// FollowerActsAsPerson says that a change of the follower session is its person's: the credential holds the
+// person scope, and the caller is not that session itself. unnamed is why the request names no session to
+// act as, or nil.
+func FollowerActsAsPerson(itself model.Actor, unnamed error, holdsPerson bool, session string) bool {
+	return holdsPerson && (unnamed != nil || itself.ID != session)
 }

@@ -81,10 +81,7 @@ func (a *Asks) RequestApproval(ctx context.Context, request ApprovalRequest, who
 		if err != nil {
 			return err
 		}
-		documents := requested.Documents
-		if open != nil {
-			documents = withMissing(open.Approval.Documents, documents)
-		}
+		documents := RequestedOver(open, requested.Documents)
 		waitsOn, err := request.Judge(ctx, tx, open, documents)
 		if err != nil {
 			return err
@@ -99,7 +96,11 @@ func (a *Asks) RequestApproval(ctx context.Context, request ApprovalRequest, who
 			return request.Changed(ctx, tx, nil, ask.Approval.Documents)
 		}
 		previous := slices.Clone(open.Approval.Documents)
-		if ask, appended, err = a.renewRequest(joined, ledger, requested, *open, renewal{documents: documents, summary: request.Summary, waitsOn: waitsOn}, who); err != nil {
+		renewed, err := renewalOf(*open, documents, request.Summary, waitsOn)
+		if err != nil {
+			return err
+		}
+		if ask, appended, err = a.renewRequest(joined, ledger, requested, *open, renewed, who); err != nil {
 			return err
 		}
 		openings, err := events.OpenedEventIDs(ctx, tx, []string{ask.ID})
@@ -155,27 +156,40 @@ func (a *Asks) openRequest(ctx context.Context, tx store.Tx, ledger *docs.Ledger
 type renewal struct {
 	documents        []model.AskApprovalDocument
 	summary, waitsOn string
+	changed          bool
+}
+
+// RefuseRenewing refuses a request for approval that would rewrite the open one while the person asked
+// reads it: one with another summary, or with a document that the open one does not name. documents are
+// RequestedOver's, an empty summary keeps the one that stands, and waitsOn is "human" or "agent".
+func RefuseRenewing(open asks.Ask, documents []model.AskApprovalDocument, summary, waitsOn string) error {
+	_, err := renewalOf(open, documents, summary, waitsOn)
+	return err
+}
+
+func renewalOf(open asks.Ask, documents []model.AskApprovalDocument, summary, waitsOn string) (renewal, error) {
+	stands, err := asks.ApprovalSummary(open)
+	if err != nil {
+		return renewal{}, err
+	}
+	stands = pmdoc.LineFeeds(stands)
+	if summary == "" {
+		summary = stands
+	}
+	changed := summary != stands || len(documents) != len(open.Approval.Documents)
+	if waitsOn == "human" && changed {
+		return renewal{}, apicode.Refuse(apicode.ApprovalWaitsOnHuman,
+			"the approval request already waits on the human, asking %q, and a different summary or another document would rewrite the card they are reading, so nothing was changed; raise what changed with the human first, in the request's thread or as an ask block in the document, and once they have agreed to every point in it and a reply or a new version leaves the request waiting on you, hand it back with the new summary",
+			open.Question)
+	}
+	return renewal{documents: documents, summary: summary, waitsOn: waitsOn, changed: changed}, nil
 }
 
 func (a *Asks) renewRequest(ctx context.Context, ledger *docs.Ledger, requested Requested, open asks.Ask, renewal renewal, who model.Actor) (asks.Ask, []*model.Event, error) {
-	summary, err := asks.ApprovalSummary(open)
-	if err != nil {
-		return asks.Ask{}, nil, err
-	}
-	summary = pmdoc.LineFeeds(summary)
-	if renewal.summary == "" {
-		renewal.summary = summary
-	}
-	changed := renewal.summary != summary || len(renewal.documents) != len(open.Approval.Documents)
 	ask, lock := open, requested.Lock
 	var appended []*model.Event
-	switch {
-	case renewal.waitsOn == "human" && changed:
-		return asks.Ask{}, nil, apicode.Refuse(apicode.ApprovalWaitsOnHuman,
-			"the approval request already waits on the human, asking %q, and a different summary or another document would rewrite the card they are reading, so nothing was changed; raise what changed with the human first, in the request's thread or as an ask block in the document, and once they have agreed to every point in it and a reply or a new version leaves the request waiting on you, hand it back with the new summary",
-			open.Question)
-	case renewal.waitsOn == "agent":
-		if changed {
+	if renewal.waitsOn == "agent" {
+		if renewal.changed {
 			// Readers of the event see the versions that the hand-back below asks about.
 			documents := asks.AskedAgain(renewal.documents)
 			_, renewed, err := asks.RenewApproval(ctx, ledger.Asks, lock, open.ID, asks.Renewal{Documents: documents, Summary: renewal.summary}, who)
@@ -189,6 +203,7 @@ func (a *Asks) renewRequest(ctx context.Context, ledger *docs.Ledger, requested 
 			appended = append(appended, event)
 		}
 		var handedBack *asks.Event
+		var err error
 		if ask, handedBack, err = asks.HandBack(ctx, ledger.Asks, lock, open.ID, who); err != nil {
 			return asks.Ask{}, nil, err
 		}
@@ -216,8 +231,13 @@ func (a *Asks) renewRequest(ctx context.Context, ledger *docs.Ledger, requested 
 	})
 }
 
-func withMissing(named, documents []model.AskApprovalDocument) []model.AskApprovalDocument {
-	all := slices.Clone(named)
+// RequestedOver are the documents that a request for approval asks about: those of the open request that it
+// renews, and then those of documents that the open one does not name. open is nil for a new request.
+func RequestedOver(open *asks.Ask, documents []model.AskApprovalDocument) []model.AskApprovalDocument {
+	if open == nil {
+		return documents
+	}
+	all := slices.Clone(open.Approval.Documents)
 	for _, document := range documents {
 		if !slices.ContainsFunc(all, func(held model.AskApprovalDocument) bool { return held.ArtifactID == document.ArtifactID }) {
 			all = append(all, document)

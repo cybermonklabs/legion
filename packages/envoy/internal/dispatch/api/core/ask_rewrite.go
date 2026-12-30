@@ -465,19 +465,21 @@ func rewriteEdit(rewrite reviewer.Text, record model.AskRewriteEdit) asking.Edit
 	return edit
 }
 
-type handlerRefusal struct {
-	status        int
-	code, message string
+type HandlerRefusal struct {
+	Status  int    `json:"-" dispatch:"private"`
+	Code    string `json:"-" dispatch:"private"`
+	Message string `json:"-" dispatch:"private"`
 }
 
-func (s *Server) HandlerRefusalOf(err error) handlerRefusal {
-	answer := &ErrorAnswer{HeaderForAPI: http.Header{}, Status: http.StatusOK}
-	s.WriteHandlerError(answer, nil, err)
+func (s *Server) HandlerRefusalOf(r *http.Request, err error) HandlerRefusal {
+	answer := &ErrorAnswer{HeaderForAPI: http.Header{}, Status: http.StatusOK, CallerLogs: r != nil}
+	s.WriteHandlerError(answer, r, err)
 	var body ErrorBody
 	if decodeErr := json.Unmarshal(answer.Body.Bytes(), &body); decodeErr != nil {
-		return handlerRefusal{status: http.StatusInternalServerError, code: apicode.InternalError.V1Name(), message: err.Error()}
+		code, _ := RefusalPair(r, apicode.InternalError)
+		return HandlerRefusal{Status: http.StatusInternalServerError, Code: code, Message: err.Error()}
 	}
-	return handlerRefusal{status: answer.Status, code: body.Code, message: body.Error}
+	return HandlerRefusal{Status: answer.Status, Code: body.Code, Message: body.Error}
 }
 
 func (s *Server) AskRewriteRefusal(err error) string {
@@ -494,8 +496,8 @@ func (s *Server) AskRewriteRefusal(err error) string {
 	case errors.As(err, &invalid):
 		return "the decision block cannot hold the rewrite: " + invalid.Error()
 	}
-	if refusal := s.HandlerRefusalOf(err); refusal.status < http.StatusInternalServerError {
-		return refusal.message
+	if refusal := s.HandlerRefusalOf(nil, err); refusal.Status < http.StatusInternalServerError {
+		return refusal.Message
 	}
 	return ""
 }

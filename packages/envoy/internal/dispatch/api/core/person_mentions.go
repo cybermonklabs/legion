@@ -12,15 +12,22 @@ import (
 
 func mentionedPeople(out *[]string) func([]string, *string) error {
 	return func(people []string, unknown *string) error {
-		if unknown != nil {
-			return Errorf(apicode.MentionInput, "person %q has not signed in", *unknown)
+		if err := personMentionRefusal(unknown); err != nil {
+			return err
 		}
 		*out = people
 		return nil
 	}
 }
 
-func visiblePersonMentions(ctx context.Context, q Queryer, write threads.Write, people, explicit []string) ([]string, error) {
+func personMentionRefusal(unknown *string) error {
+	if unknown != nil {
+		return Errorf(apicode.MentionInput, "person %q has not signed in", *unknown)
+	}
+	return nil
+}
+
+func VisiblePersonMentions(ctx context.Context, q Queryer, write threads.Write, people, explicit []string) ([]string, error) {
 	viewer, restricted := RestrictedPersonViewer(ctx)
 	if !restricted || len(people) == 0 {
 		return people, nil
@@ -47,7 +54,7 @@ func visiblePersonMentions(ctx context.Context, q Queryer, write threads.Write, 
 }
 
 func queuePersonMentions(ctx context.Context, q Queryer, queue WriteQueue, write threads.Write, people, explicit []string, out *[]string) error {
-	people, err := visiblePersonMentions(ctx, q, write, people, explicit)
+	people, err := VisiblePersonMentions(ctx, q, write, people, explicit)
 	if err != nil {
 		return err
 	}

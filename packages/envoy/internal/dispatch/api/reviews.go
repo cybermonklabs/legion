@@ -336,8 +336,8 @@ func (s *server) holdRequestedDocuments(
 	if err != nil {
 		return refused(err)
 	}
-	if artifact.Kind != "doc" {
-		return refused(core.Errorf(apicode.NotDocument, "only documents can be approved"))
+	if err := approvedDocumentRefusal(artifact); err != nil {
+		return refused(err)
 	}
 	owner := core.OwnerForArtifact(artifact)
 	lock, _, err := core.HoldOwnerForWrite(ctx, tx, owner, core.RefusedWhenClosed)
@@ -365,9 +365,7 @@ func (s *server) holdRequestedDocuments(
 	}
 	applyApproval()
 	requested.Spec = core.Deref(spec)
-	approval := requested.artifact.Approval
-	requested.Approved, err = docs.NamedDocumentsApproved(ctx, tx, documents, artifact.ID,
-		approval != nil && approval.State == "approved" && approval.Kind == docs.ReviewKindPerson)
+	requested.Approved, err = approvalRequestSettled(ctx, tx, documents, requested.artifact)
 	return requested, err
 }
 
@@ -383,6 +381,13 @@ func approvalSummaryOf(sent *string) (string, error) {
 		return "", core.Errorf(apicode.SummaryInput, "summary is blank; say what the human is approving, or omit it")
 	}
 	return summary, nil
+}
+
+func approvedDocumentRefusal(artifact model.Artifact) error {
+	if artifact.Kind != "doc" {
+		return core.Errorf(apicode.NotDocument, "only documents can be approved")
+	}
+	return nil
 }
 
 func (s *server) approvalRequestDocuments(ctx context.Context, q core.Queryer, artifact model.Artifact, includeVerification bool, version core.ApiVersion) ([]model.AskApprovalDocument, error) {
@@ -429,6 +434,11 @@ func approvalAfterRequest(approval model.ArtifactApproval, ask model.Ask) model.
 		approval.Documents = ask.Approval.Documents
 	}
 	return approval
+}
+
+func approvalRequestSettled(ctx context.Context, q core.Queryer, documents []model.AskApprovalDocument, artifact model.Artifact) (bool, error) {
+	return docs.NamedDocumentsApproved(ctx, q, documents, artifact.ID,
+		artifact.Approval != nil && artifact.Approval.State == "approved" && artifact.Approval.Kind == docs.ReviewKindPerson)
 }
 
 const maxApprovalVersion = 9_999_999_999
@@ -559,7 +569,7 @@ func planReviewVersionRefusal(ctx context.Context, q core.Queryer, artifactID st
 		return core.Errorf(apicode.NoVersion, "the document has no settled version to review yet")
 	}
 	if version < 1 || version > latest {
-		return core.Errorf(apicode.InvalidReview, "version must name a settled version of the plan, between 1 and %d", latest)
+		return core.InputErrorf("version", apicode.InvalidReview, "version must name a settled version of the plan, between 1 and %d", latest)
 	}
 	return nil
 }

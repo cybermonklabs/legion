@@ -15,27 +15,9 @@ func (s *Server) resolveAnchor(ctx context.Context, tx pgx.Tx, owner Owner, inpu
 	if input == nil {
 		return nil, "", nil, nil
 	}
-	artifactRef := strings.TrimSpace(input.Artifact)
-	if artifactRef == "" {
-		return nil, "", nil, Errorf(apicode.InvalidAnchor, "anchor artifact is required")
-	}
-	quotePath := input.Quote != nil && input.MarkID == nil
-	markPath := input.Quote == nil && input.MarkID != nil && input.Occurrence == nil
-	if !quotePath && !markPath {
-		return nil, "", nil, Errorf(apicode.InvalidAnchor, "anchor must provide quote with optional occurrence or mark_id")
-	}
-	if input.Quote != nil && *input.Quote == "" {
-		return nil, "", nil, Errorf(apicode.InvalidAnchor, "anchor quote must not be empty")
-	}
-	if input.MarkID != nil && strings.TrimSpace(*input.MarkID) == "" {
-		return nil, "", nil, Errorf(apicode.InvalidAnchor, "anchor mark_id must not be empty")
-	}
-	artifact, err := s.LoadAnchorArtifact(ctx, tx, owner, artifactRef)
+	artifact, err := s.anchorDocument(ctx, tx, owner, input)
 	if err != nil {
 		return nil, "", nil, err
-	}
-	if artifact.Kind != "doc" {
-		return nil, "", nil, Errorf(apicode.NotDocument, "anchors require a document artifact")
 	}
 	mutation := GoingMutation(ctx)
 	if mutation != nil && kind == docs.MarkSuggestion {
@@ -86,8 +68,38 @@ func (s *Server) resolveAnchor(ctx context.Context, tx pgx.Tx, owner Owner, inpu
 	return &anchor, artifact.Name, nil, nil
 }
 
-func (s *Server) LoadAnchorArtifact(ctx context.Context, tx pgx.Tx, owner Owner, artifactRef string) (model.Artifact, error) {
-	return LiveArtifact(s.ReadAnchorArtifact(ctx, tx, owner, artifactRef))
+func (s *Server) anchorDocument(ctx context.Context, q Queryer, owner Owner, input *model.AnchorInput) (model.Artifact, error) {
+	artifactRef := strings.TrimSpace(input.Artifact)
+	if artifactRef == "" {
+		return model.Artifact{}, InputErrorf("anchor.artifact", apicode.InvalidAnchor, "anchor artifact is required")
+	}
+	quotePath := input.Quote != nil && input.MarkID == nil
+	markPath := input.Quote == nil && input.MarkID != nil && input.Occurrence == nil
+	if !quotePath && !markPath {
+		refusal := Errorf(apicode.InvalidAnchor, "anchor must provide quote with optional occurrence or mark_id")
+		if input.Quote == nil && input.MarkID == nil {
+			refusal.Input = "anchor.quote"
+		}
+		return model.Artifact{}, refusal
+	}
+	if input.Quote != nil && *input.Quote == "" {
+		return model.Artifact{}, Errorf(apicode.InvalidAnchor, "anchor quote must not be empty")
+	}
+	if input.MarkID != nil && strings.TrimSpace(*input.MarkID) == "" {
+		return model.Artifact{}, Errorf(apicode.InvalidAnchor, "anchor mark_id must not be empty")
+	}
+	artifact, err := s.LoadAnchorArtifact(ctx, q, owner, artifactRef)
+	if err != nil {
+		return model.Artifact{}, err
+	}
+	if artifact.Kind != "doc" {
+		return model.Artifact{}, Errorf(apicode.NotDocument, "anchors require a document artifact")
+	}
+	return artifact, nil
+}
+
+func (s *Server) LoadAnchorArtifact(ctx context.Context, q Queryer, owner Owner, artifactRef string) (model.Artifact, error) {
+	return LiveArtifact(s.ReadAnchorArtifact(ctx, q, owner, artifactRef))
 }
 
 func (s *Server) ReadAnchorArtifact(ctx context.Context, q Queryer, owner Owner, artifactRef string) (model.Artifact, error) {
