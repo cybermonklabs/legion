@@ -530,21 +530,31 @@ export function windowedExperimentMembers(db: Database, generation: string, memb
   return `SELECT * FROM (${periods}) WHERE from_at < $to AND to_at > $from`;
 }
 
-/** Defines `scoped_experiment_members`: the rows of `experiment_memberships` for the selected
+/**
+ * Defines `scoped_experiment_members`: the rows of `experiment_memberships` for the selected
  * experiments, or the selected label's rows (`experimentLabelKey`), whose sessions belong to them in
- * the window, with their `from_at` and `to_at`. */
+ * the window, with their `from_at` and `to_at`. With `launched`, an experiment ID selects only the
+ * rows whose evidence is the launcher's transcript path: the API design's top-level item "takes the
+ * sessions whose transcript path holds the ID on the `linux-experiments` host", so a row kept from
+ * another rule, such as a repository's working folder, selects nothing.
+ */
 export function experimentScopeSql(
   db: Database,
   generation: string,
   scope: Extract<Scope, { kind: "experiments" | "label" }>,
   from: number,
-  to: number
+  to: number,
+  { launched = false }: { launched?: boolean } = {}
 ): { members: string; bindings: Bindings } {
+  const evidence =
+    launched && scope.kind === "experiments"
+      ? ` AND EXISTS (SELECT 1 FROM json_each(evidence) WHERE value = 'experiment_path')`
+      : "";
   return {
     members: `scoped_experiment_members AS (${windowedExperimentMembers(
       db,
       generation,
-      "SELECT * FROM experiment_memberships WHERE experiment_id IN (SELECT value FROM json_each($experiments))"
+      `SELECT * FROM experiment_memberships WHERE experiment_id IN (SELECT value FROM json_each($experiments))${evidence}`
     )})`,
     bindings: {
       experiments: JSON.stringify(

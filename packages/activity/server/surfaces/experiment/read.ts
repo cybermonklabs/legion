@@ -399,7 +399,8 @@ export function readExperimentWithCost(
     read.receipt.generation,
     scope,
     read.from,
-    read.to
+    read.to,
+    { launched: true }
   );
   const trims = read.trims ?? { fromTrimNs: 0, toTrimNs: 0 };
   const callBindings = { ...bindings, ...trims };
@@ -409,18 +410,29 @@ export function readExperimentWithCost(
   // gives each session its role and issue. The table outlives this call so that the rest of the
   // read, the v2 seam's own session queries, reads the same population instead of deriving it a
   // second time; every read drops it first, so a read that failed midway leaves nothing behind.
+  // A label's sessions and roles are its own issue ties (API design, "Membership and role, at
+  // the API boundary"): the row's role is the label ties' worker role, and its issue is a tie of
+  // the label's project inside the label's period, never a tie of another project.
+  const legion =
+    scope.kind === "label"
+      ? `SELECT e.host, e.session_id, min(m.role) AS role, min(m.issue_key) AS issue_key
+        FROM scoped_experiment_members e JOIN memberships m USING (host, session_id)
+        WHERE m.issue_key IN (SELECT issue_key FROM issues WHERE project = $labelProject)
+          AND m.started_at < coalesce(e.ended_at, m.started_at + 1)
+          AND coalesce(m.ended_at, e.started_at + 1) > e.started_at
+        GROUP BY e.host, e.session_id`
+      : `SELECT host, session_id, min(role) AS role, min(issue_key) AS issue_key FROM memberships
+        WHERE (host, session_id) IN (SELECT host, session_id FROM scoped_experiment_members)
+        GROUP BY host, session_id`;
   if (options.sessions !== "prepared") {
     db.run("DROP TABLE IF EXISTS temp.experiment_read_sessions");
     db.query(
-      `CREATE TEMP TABLE experiment_read_sessions AS WITH ${members}, legion AS (
-        SELECT host, session_id, min(role) AS role, min(issue_key) AS issue_key FROM memberships
-        WHERE (host, session_id) IN (SELECT host, session_id FROM scoped_experiment_members)
-        GROUP BY host, session_id
-      )
+      `CREATE TEMP TABLE experiment_read_sessions AS WITH ${members}, legion AS (${legion})
       SELECT e.host, e.session_id, e.from_at, e.to_at, e.title,
-        coalesce(l.role, e.role, 'unknown') AS role, l.issue_key
+        ${scope.kind === "label" ? "coalesce(e.role, l.role, 'unknown')" : "coalesce(l.role, e.role, 'unknown')"} AS role,
+        l.issue_key
       FROM scoped_experiment_members e LEFT JOIN legion l USING (host, session_id)`
-    ).run(bindings);
+    ).run(scope.kind === "label" ? { ...bindings, labelProject: scope.project } : bindings);
   }
   // Every statement reads the population through the window, so one table built for a wider
   // window serves a read of any window inside it. The table a single read builds holds exactly

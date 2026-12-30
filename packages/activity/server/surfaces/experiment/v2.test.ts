@@ -1551,3 +1551,69 @@ test.each([
     expect([path, served.status, served.body.window?.from]).toEqual([path, 200, instant]);
   }
 });
+
+/** The session row of `session` in an item answered with `include=sessions`. */
+const rowOf = (body: { sessions: { session_id: string }[] }, session: string) =>
+  body.sessions.find(({ session_id }) => session_id === session);
+
+test("a label counts a session only inside its label ties, not over the session's whole span", async () => {
+  using model = experimentModel();
+  withProject(model);
+  model.db.run("DELETE FROM experiment_memberships WHERE session_id <> 'measured'");
+  const noon = day.from + 12 * hour;
+  // The session runs from midnight to 13:00, and its only tie to the label from noon to 13:00.
+  model.db.run("UPDATE session_spans SET to_at = ? WHERE session_id = 'measured'", [noon + hour]);
+  model.db.run(
+    "UPDATE experiment_memberships SET started_at = ?, ended_at = ? WHERE experiment_id = 'ACME/experiment:forest-exp-a'",
+    [noon, noon + hour]
+  );
+  const served = await get(model, liveItem, { ...window, include: "sessions" });
+  expect(served.status).toBe(200);
+  expect(served.body.sessions.map(({ session_id }: { session_id: string }) => session_id)).toEqual([
+    "measured",
+  ]);
+  expect(served.body.sessions[0]).toMatchObject({ open_ms: 3_600_000, hours: 1 });
+  expect([served.body.total.open_ms, served.body.total.hours]).toEqual([3_600_000, 1]);
+  // The control: the launch's own row holds the session over its whole span.
+  const launched = await get(model, "/api/v2/activity/experiments/forest-exp-a", {
+    ...window,
+    include: "sessions",
+  });
+  expect([launched.status, launched.body.sessions[0].open_ms]).toEqual([200, 13 * hour]);
+});
+
+test("a label's session takes its role and issue from the label's own ties, never from another project's", async () => {
+  using model = experimentModel();
+  withProject(model);
+  model.db.run(
+    "INSERT INTO issues VALUES ('ACME-2', 'ACME', 'Unlabelled', 'todo'), ('ABC-1', 'ABC', 'Another project', 'todo')"
+  );
+  // The label's own tie, a tie of the same project without the label, and another project's tie.
+  model.db.run(
+    `INSERT INTO memberships (issue_key, host, session_id, title, role, started_at, ended_at, evidence)
+     VALUES ('ACME-1', 'box-1', 'measured', NULL, 'prover', ?1, NULL, '["title"]'),
+       ('ACME-2', 'box-1', 'measured', NULL, 'builder', ?1, NULL, '["title"]'),
+       ('ABC-1', 'box-1', 'measured', NULL, 'architect', ?1, NULL, '["title"]')`,
+    [day.from]
+  );
+  const served = await get(model, liveItem, { ...window, include: "sessions" });
+  expect(served.status).toBe(200);
+  const row = rowOf(served.body, "measured") as unknown as { role: string; issue_key: string };
+  expect([row.role, row.issue_key]).toEqual(["prover", "ACME-1"]);
+  expect(served.body.roles.map(({ role }: { role: string }) => role)).toEqual([
+    "prover",
+    "reviewer",
+  ]);
+});
+
+test("the top-level item takes only the launcher's sessions: a row kept from a repository's folder is NOT_FOUND", async () => {
+  using model = experimentModel();
+  const path = "/api/v2/activity/experiments/linux-exp-b";
+  const kept = await get(model, path, window);
+  expect([kept.status, kept.body.code]).toEqual([404, "NOT_FOUND"]);
+  model.db.run(
+    `UPDATE experiment_memberships SET evidence = '["experiment_path"]' WHERE experiment_id = 'linux-exp-b'`
+  );
+  const launched = await get(model, path, window);
+  expect([launched.status, launched.body.total.sessions]).toEqual([200, 1]);
+});

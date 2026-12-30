@@ -113,14 +113,21 @@ export function mergeClaimPeriods(periods: readonly ClaimPeriod[]): ClaimPeriod[
 // keeps the whole span.
 const claimOnly = `m.evidence = '["claim"]'`;
 
+// A project label's row holds the label's issue ties of the session, and the API design gives a
+// tie its own periods ("The view decides membership before projecting the intersected claim
+// periods to millisecond ticks"), so a label's session belongs only from the ties' start to their
+// end; a launch's or a trial folder's evidence covers the whole session.
+const labelTie = `m.evidence = '["issue_label"]'`;
+
 /**
  * The periods in which each membership row's session belongs to its issue or experiment: the
  * session's observed span, or, when a claim is the only evidence, the part of that span inside
  * each of the row's claim periods (`membership_claims`). A claim-only row without stored periods
- * belongs from its own start to its end. `members` selects rows of `memberships` (`issue`) or
- * `experiment_memberships` (`experiment`, which has no claim rows); the result keeps their
- * columns and adds `from_at` and `to_at`, one row per period. Sessions without a span have no row.
- * The SQL reads `generation`; it throws `StaleSessionSpansError` when the spans describe another.
+ * belongs from its own start to its end, and so does a project label's row. `members` selects rows
+ * of `memberships` (`issue`) or `experiment_memberships` (`experiment`, which has no claim rows);
+ * the result keeps their columns and adds `from_at` and `to_at`, one row per period. Sessions
+ * without a span have no row. The SQL reads `generation`; it throws `StaleSessionSpansError` when
+ * the spans describe another.
  */
 export function belongingPeriods(
   db: Database,
@@ -131,7 +138,15 @@ export function belongingPeriods(
   const spans = sessionSpans(db, generation);
   const whole = `SELECT m.*, s.from_at AS from_at, s.to_at AS to_at
     FROM (${members}) m CROSS JOIN ${spans} s ON s.host = m.host AND s.session_id = m.session_id`;
-  if (kind === "experiment") return whole;
+  if (kind === "experiment")
+    return `${whole} WHERE NOT ${labelTie}
+    UNION ALL
+    SELECT * FROM (
+      SELECT m.*, max(s.from_at, m.started_at) AS from_at,
+        min(s.to_at, coalesce(m.ended_at, s.to_at)) AS to_at
+      FROM (${members}) m CROSS JOIN ${spans} s ON s.host = m.host AND s.session_id = m.session_id
+      WHERE ${labelTie}
+    ) WHERE to_at > from_at`;
   return `${whole} WHERE NOT ${claimOnly}
     UNION ALL
     SELECT * FROM (

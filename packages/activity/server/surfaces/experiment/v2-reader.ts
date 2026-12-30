@@ -750,11 +750,18 @@ function uncoveredItem(
   };
 }
 
-/** An experiment ID with no membership row at all is NOT_FOUND, whatever the window. */
+/**
+ * An experiment with no membership row at all is NOT_FOUND, whatever the window. A label's key
+ * names its rows; an ID names only the rows of the launcher's transcript path, as the item selects
+ * them (`experimentScopeSql`).
+ */
 function requireExperiment(db: Database, experiment: string) {
   const found = db
     .query<{ found: 1 }, [string]>(
-      "SELECT 1 AS found FROM experiment_memberships WHERE experiment_id = ?1 LIMIT 1"
+      `SELECT 1 AS found FROM experiment_memberships WHERE experiment_id = ?1
+         AND (instr(?1, '/') > 0
+           OR EXISTS (SELECT 1 FROM json_each(evidence) WHERE value = 'experiment_path'))
+       LIMIT 1`
     )
     .get(experiment);
   if (found === null)

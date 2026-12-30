@@ -443,31 +443,27 @@ describe("the Experiment readers' windows", () => {
     });
   });
 
-  test("repository membership answers session figures but cannot supply a merge scope", async () => {
+  test("an ID selects only its launcher's sessions: a row kept from a repository's working folder selects none", async () => {
     using model = experimentModel();
     mergesRead(model);
     const window = { from: "2026-12-26T00:00:00Z", to: "2026-12-26T06:00:00Z" };
     const id = "linux-exp-b";
-    const historical = await item(model, window, id);
-    const { total, roles, delivered, sources } = historical.body;
-    expect(historical.status).toBe(200);
+    const kept = await item(model, window, id);
+    expect([kept.status, kept.body.total.sessions]).toEqual([200, 0]);
+
+    model.db.run("UPDATE experiment_memberships SET evidence = ? WHERE experiment_id = ?", [
+      '["experiment_path"]',
+      id,
+    ]);
+    const launched = await item(model, window, id);
+    const { total, roles, delivered, sources } = launched.body;
+    expect(launched.status).toBe(200);
     expect(total.sessions).toBe(1);
     expect(roles.map((role) => [role.role, role.sessions])).toEqual([["prover", 1]]);
     expect(delivered.merges).toBeNull();
     expect(delivered.repositories).toEqual([]);
     expect(delivered.reason ?? "").toContain(id);
     expect(sources.merges.reason ?? "").toContain(id);
-
-    model.db.run("UPDATE experiment_memberships SET evidence = ? WHERE experiment_id = ?", [
-      '["experiment_path"]',
-      id,
-    ]);
-    const bound = await item(model, window, id);
-    expect(bound.status).toBe(200);
-    expect(bound.body.total.sessions).toBe(1);
-    expect(bound.body.delivered.merges).toBeNull();
-    expect(bound.body.delivered.reason ?? "").toContain(id);
-    expect(bound.body.delivered.reason).not.toBe(delivered.reason);
   });
 
   test("both readers read the available part of an hour", async () => {
@@ -1264,6 +1260,9 @@ describe("the experiment list", () => {
   test("each experiment's count is the item reader's session count for the same window", async () => {
     using model = experimentModel();
     const window = { from: iso(day.from + 6 * hour), to: iso(day.from + 12 * hour) };
+    model.db.run(
+      `UPDATE experiment_memberships SET evidence = '["experiment_path"]' WHERE session_id = 'elsewhere'`
+    );
     model.db.run(
       `INSERT INTO experiment_memberships VALUES ('linux-exp-b', 'box-3', 'ended', NULL, 'prover', ?, ?, '["experiment_path"]')`,
       [day.from, day.from + 6 * hour]

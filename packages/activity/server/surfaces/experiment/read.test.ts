@@ -1057,8 +1057,8 @@ describe("hosts whose calls were not read", () => {
 
   test("with two unread hosts each role names only its own host", () => {
     using model = experimentModel();
-    model.db.run(`UPDATE experiment_memberships SET role = 'builder', experiment_id = 'forest-exp-a'
-      WHERE session_id = 'elsewhere'`);
+    model.db.run(`UPDATE experiment_memberships SET role = 'builder', experiment_id = 'forest-exp-a',
+      evidence = '["experiment_path"]' WHERE session_id = 'elsewhere'`);
     model.db.run(
       "UPDATE experiment_memberships SET role = 'reviewer' WHERE session_id = 'unmeasured'"
     );
@@ -1557,7 +1557,8 @@ describe("work certified for only part of a session's time in the window", () =>
       ('box-2', 'uncounted', 'waiting'), ('box-3', 'elsewhere', 'unmeasured')`);
     model.db.run("DELETE FROM session_work_coverage WHERE session_id = 'uncounted'");
     model.db.run(
-      "UPDATE experiment_memberships SET experiment_id = 'forest-exp-a' WHERE host = 'box-3'"
+      `UPDATE experiment_memberships SET experiment_id = 'forest-exp-a',
+        evidence = '["experiment_path"]' WHERE host = 'box-3'`
     );
     model.db.run("INSERT INTO coverage VALUES ('transcripts', 'box-3', ?1, 'complete', NULL, ?1)", [
       day.to,

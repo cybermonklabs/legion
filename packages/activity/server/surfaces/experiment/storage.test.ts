@@ -1139,6 +1139,9 @@ test.each(["open", "started"] as const)(
     model.db.run(
       "DELETE FROM experiment_memberships WHERE session_id NOT IN ('measured', 'elsewhere')"
     );
+    model.db.run(
+      `UPDATE experiment_memberships SET evidence = '["experiment_path"]' WHERE session_id = 'elsewhere'`
+    );
     const hour = at("2026-12-27T11:00:00Z");
     const window = { from: hour, to: hour + hourMs };
     let blocked = false;
