@@ -385,8 +385,13 @@ func (s *server) gateDeliveryRetry(_ core.ApiRoute, next http.HandlerFunc) http.
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		actor, ok := s.RequireActor(w, r, retry.Actor)
+		caller, human, ok := s.AdmittedCaller(w, r)
 		if !ok {
+			return
+		}
+		actor, _, err := s.ResolveRecordedActor(r, caller, human, retry.Actor)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 		if err := directRetryRefusal(actor, owner); err != nil {

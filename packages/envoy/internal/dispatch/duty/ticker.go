@@ -111,7 +111,7 @@ func RunLeasedAfterEachPassOn(ctx context.Context, c clock.Clock, logger *slog.L
 	RunLeasedPassesAfterEachOn(ctx, c, logger, leases, interval, LeasedPass{Lease: name, Pass: pass})
 }
 
-// LeasedPass is one pass of a RunLeasedPassesAfterEach loop: the lease it runs under, and the pass,
+// LeasedPass is one pass of a RunLeasedPassesAfterEachOn loop: the lease it runs under, and the pass,
 // which answers the wait before its own next tick, as RunLeasedAfterEachPass's pass does.
 type LeasedPass struct {
 	Lease string
