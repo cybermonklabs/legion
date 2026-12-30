@@ -184,7 +184,7 @@ func conversationSQL(seed, id, session, ownerDenied string) (threads, columns st
 			       min(target) filter (where in_reply_to is null) as target,
 			       bool_or(own_reply) as own_reply
 			from conversation_up group by candidate having bool_or(in_reply_to is null)
-		), conversation_evidence as (
+		), conversation_evidence as materialized (
 			select jsonb_object_agg(candidate::text, jsonb_build_object('issue', issue_key, 'target', target, 'root', node)) as by_id
 			from conversation_root
 		)`
