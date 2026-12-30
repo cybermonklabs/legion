@@ -4,17 +4,19 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/codegraphsched"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodGet, Pattern: "/codegraph-test-hold-status", Versions: onlyV2,
-		Caller: callerRule{Kind: callerAdmin}, Sight: sightPath, Read: readNoHistory, ProjectOf: projectPathCodegraphOwner,
+var _ = core.DeclareRow(func(base *core.Server) core.RouteRow {
+	s := &server{Server: base}
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/codegraph-test-hold-status", Versions: core.OnlyV2,
+		Caller: core.CallerRule{Kind: core.CallerAdminForAPI}, Sight: core.SightPathForAPI, Read: core.ReadNoHistory, ProjectOf: core.ProjectPathCodegraphOwner,
 		Description: "Read a CodeGraph test hold's expiry and the object writers still draining.",
-		Handler:     s.inspectCodegraphHold, Resource: "codegraph-test-hold-status", Kind: kindSingleton,
-		Query: codegraphHoldQuery{}, Shape: routeShape{Status: http.StatusOK, Response: codegraphsched.HoldStatus{}},
-		Refusals: listRefusals(adminRequiredRefusal, projectMissingRefusal, codegraphTestBucketsRefusal,
+		Handler:     s.inspectCodegraphHold, Resource: "codegraph-test-hold-status", Kind: core.KindSingletonForAPI,
+		Query: codegraphHoldQuery{}, Shape: core.RouteShape{Status: http.StatusOK, Response: codegraphsched.HoldStatus{}},
+		Refusals: core.ListRefusals(adminRequiredRefusal, core.ProjectMissingRefusal, codegraphTestBucketsRefusal,
 			apicode.Refusal{Condition: apicode.CodegraphRowMissing, Code: apicode.NotFound}),
 	}
 })

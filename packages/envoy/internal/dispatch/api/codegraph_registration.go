@@ -6,34 +6,21 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"maps"
 	"net/http"
 	"net/url"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/codegraphsched"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
 // CodegraphRegistrationConfig names the regional pairs and the identity of the release gate.
-type CodegraphRegistrationConfig struct {
-	ProductionBuckets map[string]string
-	TestBuckets       map[string]string
-	Audience          string
-	Subject           string
-	TokenVerifier     interface {
-		Verify(context.Context, string) (oidc.Claims, error)
-	}
-}
-
-func (config CodegraphRegistrationConfig) cloned() CodegraphRegistrationConfig {
-	config.ProductionBuckets = maps.Clone(config.ProductionBuckets)
-	config.TestBuckets = maps.Clone(config.TestBuckets)
-	return config
-}
+type CodegraphRegistrationConfig = core.CodegraphRegistrationConfig
 
 type codegraphRegistrationQuery struct {
 	Hash string `query:"hash" required:"true"`
@@ -49,10 +36,8 @@ type codegraphRegistrationResponse struct {
 	Test           bool              `json:"test"`
 }
 
-var codegraphGateCredential = &model.Credential{}
-
 func (s *server) decideCodegraphRegistrationToken(next http.HandlerFunc) http.HandlerFunc {
-	config := s.deps.CodegraphRegistration
+	config := s.Deps.CodegraphRegistration
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if r.Method != http.MethodGet {
@@ -63,15 +48,15 @@ func (s *server) decideCodegraphRegistrationToken(next http.HandlerFunc) http.Ha
 		raw, _ := auth.BearerToken(r)
 		if config.TokenVerifier != nil && config.Audience != "" && config.Subject != "" && raw != "" {
 			if issuer, err := oidc.UnverifiedIssuer(raw); err == nil && issuer == oidc.GoogleIssuer {
-				timed := authTimeOf(r.Context())
-				timed.start()
+				timed := core.AuthTimeOf(r.Context())
+				timed.Start()
 				claims, err := config.TokenVerifier.Verify(r.Context(), raw)
-				timed.stop()
+				timed.Stop()
 				if err == nil && claims.Issuer == oidc.GoogleIssuer && claims.Subject == config.Subject &&
 					len(claims.Audience) == 1 && claims.Audience[0] == config.Audience {
 					accesslog.Note(r.Context(), accesslog.KindService, claims.Subject)
-					caller := resolvedCaller{actor: model.Actor{Service: &claims.Subject, Proven: true, Credential: codegraphGateCredential}}
-					r = r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, caller))
+					caller := core.ResolvedCaller{Actor: model.Actor{Service: &claims.Subject, Proven: true, Credential: core.CodegraphGateCredential}}
+					r = r.WithContext(context.WithValue(r.Context(), core.ResolvedCallerKey{}, caller))
 				}
 			}
 		}
@@ -79,64 +64,43 @@ func (s *server) decideCodegraphRegistrationToken(next http.HandlerFunc) http.Ha
 	}
 }
 
-func (s *server) gateCodegraphRegistration(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
-	admin := s.carryViewer(s.refusingGate(route, refusesWithoutCodegraphOwnerAdmin, next))
-	return func(w http.ResponseWriter, r *http.Request) {
-		caller, _, ok := s.admittedCaller(w, r)
-		if !ok {
-			return
-		}
-		if caller.Credential == codegraphGateCredential {
-			next(w, r)
-			return
-		}
-		admin(w, r)
-	}
-}
-
-func refusesWithoutCodegraphOwnerAdmin(s *server, r *http.Request, _ model.Actor, _ bool) bool {
-	viewer, read := viewerFrom(r.Context())
-	owner := s.deps.CodegraphOwnerProject
-	return !read || owner == "" || !s.adminReaches(r, viewer, owner)
-}
-
 func (s *server) readCodegraphRegistration(w http.ResponseWriter, r *http.Request) {
 	query, err := url.ParseQuery(r.URL.RawQuery)
-	test, _, validTest := parseQueryBool(query, "test", false, false)
+	test, _, validTest := apiform.QueryBool(query, "test", false, false)
 	if err != nil || len(query) != 2 || len(query["hash"]) != 1 || !codegraphDigest.MatchString(query.Get("hash")) || !validTest {
-		writeError(w, r, apicode.InvalidQuery, "supply one lowercase 64-hex hash and one test value of true or false")
+		core.WriteError(w, r, apicode.InvalidQuery, "supply one lowercase 64-hex hash and one test value of true or false")
 		return
 	}
 	hash := query.Get("hash")
-	buckets := s.deps.CodegraphRegistration.ProductionBuckets
+	buckets := s.Deps.CodegraphRegistration.ProductionBuckets
 	if test {
-		buckets = s.deps.CodegraphRegistration.TestBuckets
+		buckets = s.Deps.CodegraphRegistration.TestBuckets
 	}
 	if len(buckets) != 2 || buckets["us-west1"] == "" || buckets["us-central1"] == "" {
-		writeError(w, r, apicode.CodegraphRegistrationUnavailable, "the bucket pair for this CodeGraph scope is not configured")
+		core.WriteError(w, r, apicode.CodegraphRegistrationUnavailable, "the bucket pair for this CodeGraph scope is not configured")
 		return
 	}
-	pool, err := s.readyPool()
+	pool, err := s.ReadyPool()
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	registration, err := codegraphsched.ReadEngineRegistration(r.Context(), pool, hash, test)
 	if errors.Is(err, codegraphsched.ErrNotFound) {
-		writeError(w, r, apicode.NotFound, "no CodeGraph engine is registered for that hash and scope")
+		core.WriteError(w, r, apicode.NotFound, "no CodeGraph engine is registered for that hash and scope")
 		return
 	}
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	settings, err := json.Marshal(registration.Settings)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	digest := sha256.Sum256(settings)
-	WriteJSON(w, http.StatusOK, codegraphRegistrationResponse{
+	core.WriteJSON(w, http.StatusOK, codegraphRegistrationResponse{
 		Buckets: buckets, Hash: hash, Release: registration.Release,
 		SettingsDigest: hex.EncodeToString(digest[:]), State: registration.State, Test: test,
 	})

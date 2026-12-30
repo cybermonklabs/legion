@@ -2,7 +2,7 @@ package apicode
 
 import "net/http"
 
-var CodegraphRegistrationUnavailable = both("CODEGRAPH_REGISTRATION_UNAVAILABLE", http.StatusServiceUnavailable)
+var CodegraphRegistrationUnavailable = both("CODEGRAPH_REGISTRATION_UNAVAILABLE", http.StatusServiceUnavailable, "This deployment does not configure both regional buckets of the CodeGraph scope that the registration read names.")
 
 var (
 	CodegraphInputInvalid             = Condition{"CodeGraph operator input is invalid"}

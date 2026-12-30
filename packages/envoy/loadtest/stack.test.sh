@@ -17,7 +17,7 @@ rig() {
   # shellcheck source=loadtest/stack.sh
   source "$here/stack.sh"
   mkdir -p -- "$BIN" "$LOGS" "$PGBIN" "$ROOT/tmp"
-  printf '%s\n' '{"ports":{"postgres":10001,"proxy":10002,"dispatch":10003,"pprof":10004,"metrics":10005,"nats":10006,"listener":10007,"envoy_proxy":10008},"dispatch_token":"agent-token","listener_token":"listener-token"}' >"$STACK"
+  printf '%s\n' '{"name":"loadtest-test","ports":{"postgres":10001,"proxy":10002,"dispatch":10003,"pprof":10004,"metrics":10005,"nats":10006,"listener":10007,"envoy_proxy":10008},"dispatch_token":"agent-token","listener_token":"listener-token"}' >"$STACK"
   printf 'SET_BY_STACK_TEST=from-file\n' >"$ROOT/dispatch.env"
   export LOADTEST_DISPATCH_ENV=$ROOT/dispatch.env
   trace=$ROOT/trace
@@ -105,7 +105,7 @@ case_migrate_step() (
     'DISPATCH_AGENT_TOKEN="agent-token"' "DISPATCH_WEB_DIST=\"$ROOT/webdist\"" \
     'DISPATCH_IDENTITY="header:X-Dispatch-User"' 'DISPATCH_IDENTITY_HEADER_TRUSTED="1"' \
     'DISPATCH_PORT="10003"' 'DISPATCH_SERVER_URL="http://127.0.0.1:10003"' \
-    'NATS_URLS="nats://127.0.0.1:10006"' 'ENVOY_URL="http://127.0.0.1:10007"' \
+    'NATS_URLS="nats://127.0.0.1:10006"' 'ENVOY_MACHINE_ID="loadtest-test"' 'ENVOY_URL="http://127.0.0.1:10007"' \
     'ENVOY_TOKEN="listener-token"' "ENVOY_ACCOUNT_TOKEN_FILE=\"$RUN/dispatch-listener-token\"" \
     'SET_BY_STACK_TEST="from-file"'; do
     if ! grep -qxF "declare -x $pair" "$ROOT/migrate.env" || ! grep -qxF "declare -x $pair" "$ROOT/launch.env"; then
@@ -664,6 +664,17 @@ case_seed_reuse() (
   grep -qx dispatch "$trace" || fail 'no-record reset did not use the Dispatch checkout migrations'
 )
 
+case_seed_boot_deadline() (
+  rig seed-boot-deadline
+  launch_dispatch() { printf 'deadline %s\n' "$6" >>"$trace"; }
+  unset LOADTEST_DISPATCH_HEALTHZ_SECONDS
+  seed_step start-dispatch
+  export LOADTEST_DISPATCH_HEALTHZ_SECONDS=1800
+  seed_step start-dispatch
+  seed_step start-dispatch 7200
+  expect_trace $'deadline 120\ndeadline 1800\ndeadline 7200'
+)
+
 case_start_dispatch() (
   rig start-dispatch
   json_set "$STACK" '.dispatch_db = "dispatch_kept"'
@@ -808,7 +819,12 @@ BASH
   running() { [ "$1" = postgres ]; }
   stop_one() { printf 'stop %s\n' "$1" >>"$trace"; }
   start_dispatch() { :; }
-  loadgen() { :; }
+  loadgen() {
+    case ${2:-} in
+      -h) printf '  -issues n\n'; [[ $mode == *-old-loadgen ]] || printf '  -plan-only\n' ;;
+      -plan-only) [[ " $* " != *' 400000 '* && " $* " != *' nosuch '* ]] || { echo "loadgen refuses $*" >&2; return 1; } ;;
+    esac
+  }
   build_commit() { echo checkout; }
   build_dirty() { echo false; }
   dispatch_seed_tree() { printf '%s\n' "$ROOT/corpus-tree"; }
@@ -826,21 +842,84 @@ BASH
       *) fail "unexpected SQL: $*" ;;
     esac
   }
-  local mode complaint occupied saved status
-  for mode in wrong-corpus both boot-zero boot-large input-missing input-file input-no-toc input-no-sidecar \
+  local mode complaint occupied saved status meta
+  local scale_meta='{"corpus":"issue-list-scale","migration":2,"counts":{"issues":600}}'
+  for mode in wrong-corpus scale-polls scale-asks scale-min-events scale-profile scale-too-many lists-profile-unknown \
+    scale-old-loadgen lists-profile-old-loadgen \
+    kept-scale-polls kept-scale-asks kept-scale-min-events kept-scale-profile kept-scale-other-size both boot-zero boot-large input-missing input-file input-no-toc input-no-sidecar \
     input-invalid-json input-empty-json input-trailing-slash output-missing-parent output-file-parent output-unwritable-parent \
     output-trailing-slash output-path output-json output-booted output-booted-json \
     output-path-link output-json-link output-booted-link output-booted-json-link output-seeded output-seeded-no-meta; do
-    unset LOADTEST_CORPUS_DUMP_IN LOADTEST_CORPUS_DUMP_OUT LOADTEST_CORPUS_BOOT_SECONDS
+    unset LOADTEST_CORPUS_DUMP_IN LOADTEST_CORPUS_DUMP_OUT LOADTEST_CORPUS_BOOT_SECONDS LOADTEST_ISSUE_LIST_PROFILE
+    export LOADTEST_ISSUE_LIST_ISSUES=600
     local -a args=(--force --corpus dispatch-seed)
-    complaint='' occupied='' saved=''
-    printf '{"corpus":"dispatch-seed","migration":2}\n' >"$SEED_META"
+    complaint='' occupied='' saved='' meta='{"corpus":"dispatch-seed","migration":2}'
+    [[ $mode != kept-scale-* ]] || meta=$scale_meta args=()
+    printf '%s\n' "$meta" >"$SEED_META"
     printf 'kept seed\n' >"$ROOT/seed.json"
     case $mode in
       wrong-corpus)
         export LOADTEST_CORPUS_DUMP_OUT=$ROOT/corpus-dump
         args=(--force)
         complaint=--corpus
+        ;;
+      scale-polls)
+        args=(--force --corpus issue-list-scale --polls)
+        complaint=--polls
+        ;;
+      scale-asks)
+        printf '{}\n' >"$ROOT/asks.json"
+        args=(--force --corpus issue-list-scale --asks-census "$ROOT/asks.json")
+        complaint=--asks-census
+        ;;
+      scale-min-events)
+        args=(--force --corpus issue-list-scale --min-events 13000)
+        complaint=--min-events
+        ;;
+      scale-profile)
+        export LOADTEST_ISSUE_LIST_PROFILE=tenfold
+        args=(--force --corpus issue-list-scale)
+        complaint=LOADTEST_ISSUE_LIST_PROFILE
+        ;;
+      scale-too-many)
+        export LOADTEST_ISSUE_LIST_ISSUES=400000
+        args=(--force --corpus issue-list-scale)
+        complaint=400000
+        ;;
+      lists-profile-unknown)
+        export LOADTEST_ISSUE_LIST_PROFILE=nosuch
+        args=(--force --corpus issue-lists)
+        complaint=nosuch
+        ;;
+      scale-old-loadgen)
+        args=(--force --corpus issue-list-scale)
+        complaint=-plan-only
+        ;;
+      lists-profile-old-loadgen)
+        export LOADTEST_ISSUE_LIST_PROFILE=tenfold
+        args=(--force --corpus issue-lists)
+        complaint=-plan-only
+        ;;
+      kept-scale-polls)
+        args=(--polls)
+        complaint=--polls
+        ;;
+      kept-scale-asks)
+        printf '{}\n' >"$ROOT/asks.json"
+        args=(--asks-census "$ROOT/asks.json")
+        complaint=--asks-census
+        ;;
+      kept-scale-min-events)
+        args=(--min-events 13000)
+        complaint=--min-events
+        ;;
+      kept-scale-profile)
+        export LOADTEST_ISSUE_LIST_PROFILE=tenth
+        complaint=LOADTEST_ISSUE_LIST_PROFILE
+        ;;
+      kept-scale-other-size)
+        export LOADTEST_ISSUE_LIST_ISSUES=178440
+        complaint='holds 600 issues'
         ;;
       both)
         export LOADTEST_CORPUS_DUMP_IN=$ROOT/old-corpus LOADTEST_CORPUS_DUMP_OUT=$ROOT/new-corpus
@@ -928,7 +1007,7 @@ BASH
     if [ "$mode" = output-seeded-no-meta ]; then
       [ ! -e "$SEED_META" ] || fail 'seed wrote metadata before refusing an existing template'
     else
-      [[ -f "$SEED_META" && $(<"$SEED_META") == '{"corpus":"dispatch-seed","migration":2}' ]] ||
+      [[ -f "$SEED_META" && $(<"$SEED_META") == "$meta" ]] ||
         fail "seed changed its metadata before refusing $mode"
     fi
     [[ -f "$ROOT/seed.json" && $(<"$ROOT/seed.json") == 'kept seed' ]] ||
@@ -944,7 +1023,14 @@ BASH
     fi
   done
 
-  unset LOADTEST_CORPUS_DUMP_OUT LOADTEST_CORPUS_BOOT_SECONDS
+  unset LOADTEST_CORPUS_DUMP_OUT LOADTEST_CORPUS_BOOT_SECONDS LOADTEST_ISSUE_LIST_PROFILE
+  printf '%s\n' "$scale_meta" >"$SEED_META"
+  for LOADTEST_ISSUE_LIST_ISSUES in 600 ''; do
+    : >"$trace"
+    cmd_seed
+    expect_trace 'trigger dispatch_seed'
+  done
+
   export LOADTEST_CORPUS_DUMP_IN=$ROOT/valid-input
   mkdir -- "$LOADTEST_CORPUS_DUMP_IN"
   printf 'restored corpus\n' >"$LOADTEST_CORPUS_DUMP_IN/toc.dat"
@@ -1020,10 +1106,10 @@ for name in pg-statements step-name; do
   [[ ${1:-all} == all ]] || exit "$failed"
 done
 case ${1:-all} in
-  all | migrate-step | historical | record-without-key | no-metadata | migrate-fails | readyz-timeout | record-readers | replay-reuse | seed-reuse | start-dispatch | seed-record | corpus-options | replay-manifest-reuse | nats-module) ;;
+  all | migrate-step | historical | record-without-key | no-metadata | migrate-fails | readyz-timeout | record-readers | replay-reuse | seed-reuse | seed-boot-deadline | start-dispatch | seed-record | corpus-options | replay-manifest-reuse | nats-module) ;;
   *) fail "unknown case: $1" ;;
 esac
-for name in migrate-step historical record-without-key no-metadata migrate-fails readyz-timeout record-readers replay-reuse seed-reuse start-dispatch seed-record corpus-options replay-manifest-reuse nats-module; do
+for name in migrate-step historical record-without-key no-metadata migrate-fails readyz-timeout record-readers replay-reuse seed-reuse seed-boot-deadline start-dispatch seed-record corpus-options replay-manifest-reuse nats-module; do
   [[ ${1:-all} == all || $1 == "$name" ]] || continue
   case $name in
     no-metadata)

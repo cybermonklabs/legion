@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/codegraphsched"
 )
 
@@ -24,12 +25,12 @@ type codegraphHoldQuery struct {
 var codegraphTestBucketsRefusal = apicode.Refusal{Condition: apicode.CodegraphTestBucketsUnverified, Code: apicode.CodegraphTestBucketsUnavailable}
 
 func (s *server) verifyCodegraphTestBuckets(w http.ResponseWriter, r *http.Request) bool {
-	if s.deps.CodegraphTestGuard == nil {
-		writeError(w, r, apicode.CodegraphTestBucketsUnavailable, "CodeGraph test bucket verification is not configured")
+	if s.Deps.CodegraphTestGuard == nil {
+		core.WriteError(w, r, apicode.CodegraphTestBucketsUnavailable, "CodeGraph test bucket verification is not configured")
 		return false
 	}
-	if err := s.deps.CodegraphTestGuard(r.Context()); err != nil {
-		writeError(w, r, apicode.CodegraphTestBucketsUnavailable, "Could not verify the CodeGraph test buckets: "+err.Error())
+	if err := s.Deps.CodegraphTestGuard(r.Context()); err != nil {
+		core.WriteError(w, r, apicode.CodegraphTestBucketsUnavailable, "Could not verify the CodeGraph test buckets: "+err.Error())
 		return false
 	}
 	return true
@@ -46,38 +47,38 @@ func (s *server) changeCodegraphHold(w http.ResponseWriter, r *http.Request, sco
 }
 
 func (s *server) setCodegraphHold(w http.ResponseWriter, r *http.Request) {
-	input := v2Body[codegraphHoldInput](r)
+	input := core.V2Body[codegraphHoldInput](r)
 	s.changeCodegraphHold(w, r, input.HoldScope, func(ctx context.Context, admin *codegraphsched.Admin) error {
 		return admin.SetHold(ctx, input.HoldScope, input.Seconds, input.Disposable)
 	})
 }
 
 func (s *server) clearCodegraphHold(w http.ResponseWriter, r *http.Request) {
-	scope := v2Body[codegraphsched.HoldScope](r)
+	scope := core.V2Body[codegraphsched.HoldScope](r)
 	s.changeCodegraphHold(w, r, scope, func(ctx context.Context, admin *codegraphsched.Admin) error {
 		return admin.ClearHold(ctx, scope)
 	})
 }
 
 func (s *server) inspectCodegraphHold(w http.ResponseWriter, r *http.Request) {
-	input := v2Query[codegraphHoldQuery](r)
+	input := core.V2Query[codegraphHoldQuery](r)
 	scope := codegraphsched.HoldScope{Kind: input.Kind, Test: input.Test, RepositoryID: input.RepositoryID, EngineHash: input.EngineHash}
 	if err := scope.Validate(); err != nil {
-		writeError(w, r, apicode.InvalidQuery, err.Error())
+		core.WriteError(w, r, apicode.InvalidQuery, err.Error())
 		return
 	}
 	if !s.verifyCodegraphTestBuckets(w, r) {
 		return
 	}
-	pool, err := s.readyPool()
+	pool, err := s.ReadyPool()
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	status, err := codegraphsched.NewAdmin(pool, s.clock().Now).InspectHold(r.Context(), scope)
+	status, err := codegraphsched.NewAdmin(pool, s.Clock().Now).InspectHold(r.Context(), scope)
 	if err != nil {
 		s.writeCodegraphError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, status)
+	core.WriteJSON(w, http.StatusOK, status)
 }

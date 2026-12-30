@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/consumernames/pgstore"
 	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/natsconn"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natsversion"
 
@@ -130,12 +131,13 @@ type intakeLane struct {
 	consumer jetstream.Consumer
 	progress *consumerProgress
 	dispatch bool
-	started  jetstream.ConsumeContext
+	started  *ownReading
 }
 
 type consumerNaming interface {
 	open(ctx context.Context, config jetstream.ConsumerConfig) (jetstream.Consumer, error)
 	info(ctx context.Context, name string) (*jetstream.ConsumerInfo, error)
+	again(ctx context.Context, physical string) (jetstream.Consumer, error)
 	watch(ctx context.Context) error
 	close()
 }
@@ -194,7 +196,11 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 	}
 	now := spec.Clock.Now()
 	for i := range consumers.lanes {
-		consumers.lanes[i].progress.opened = now
+		progress := consumers.lanes[i].progress
+		if err := readRemadeFailures(ctx, pool, spec.Project, progress.name, remade); err != nil {
+			return nil, err
+		}
+		progress.opened = now
 	}
 	deletePreviousConsumers(ctx, stream, spec)
 	opened = true
@@ -278,12 +284,9 @@ func (c *Consumers) infoAtOpen(ctx context.Context, name string) (*jetstream.Con
 
 func (c *Consumers) moveRankFailures(ctx context.Context, row natsgrant.DaemonConsumer) error {
 	pattern := "^" + strings.ReplaceAll(regexp.QuoteMeta(row.Filter), `\*`, `[^.]+`) + "$"
-	if err := store.Transact(ctx, c.pool, func(ctx context.Context, tx pgx.Tx) error {
+	return store.Transact(ctx, c.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return record.NewStore().MoveOpenIntakeFailures(ctx, tx, c.spec.Project, row.StartsAfter, row.Name, pattern, c.created)
-	}); err != nil {
-		return err
-	}
-	return readRemadeFailures(ctx, c.pool, c.spec.Project, row.Name, c.remade)
+	})
 }
 
 func (c *Consumers) replaceLane(name string, consumer jetstream.Consumer) {
@@ -623,7 +626,7 @@ func (c *Consumers) sharedDispatchTarget(ctx context.Context) (int64, error) {
 	if errors.Is(err, context.DeadlineExceeded) {
 		detail = ". The read's bound passed before NATS answered"
 	}
-	c.spec.Logger.Warn("intake: the last stored message for the Dispatch consumer could not be read, so a reconcile waits for the stream's last message, which can hold the roots longer"+detail,
+	c.spec.Logger.Warn("intake: where the Dispatch consumer's stored messages end is not known, so a reconcile waits for the stream's last message, which can hold the roots longer"+detail,
 		"consumer", name, "error", err)
 	stream, err := readNotificationStream(ctx, c.js)
 	if err != nil {
@@ -821,8 +824,8 @@ func (c *Consumers) readSharedDispatchLast(ctx context.Context, name string, con
 func (c *Consumers) scopedDispatchPosition(ctx context.Context, reconcile bool) (DispatchConsumerPosition, error) {
 	var group errgroup.Group
 	var mu sync.Mutex
-	var idleFloor, busyFloor int64
-	var hasIdle, hasBusy bool
+	var ackFloor, covered int64
+	var hasLane, hasBusy bool
 	for i := range c.lanes {
 		lane := &c.lanes[i]
 		if !lane.dispatch {
@@ -835,12 +838,11 @@ func (c *Consumers) scopedDispatchPosition(ctx context.Context, reconcile bool) 
 			}
 			mu.Lock()
 			defer mu.Unlock()
-			if position.Idle {
-				if !hasIdle || position.AckFloorStream < idleFloor {
-					idleFloor, hasIdle = position.AckFloorStream, true
-				}
-			} else if !hasBusy || position.AckFloorStream < busyFloor {
-				busyFloor, hasBusy = position.AckFloorStream, true
+			if !hasLane || position.AckFloorStream < ackFloor {
+				ackFloor, hasLane = position.AckFloorStream, true
+			}
+			if !position.Idle && (!hasBusy || position.CoveredThrough < covered) {
+				covered, hasBusy = position.CoveredThrough, true
 			}
 			return nil
 		})
@@ -848,10 +850,7 @@ func (c *Consumers) scopedDispatchPosition(ctx context.Context, reconcile bool) 
 	if err := group.Wait(); err != nil {
 		return DispatchConsumerPosition{}, err
 	}
-	if hasBusy {
-		return DispatchConsumerPosition{AckFloorStream: busyFloor}, nil
-	}
-	return DispatchConsumerPosition{AckFloorStream: idleFloor, Idle: hasIdle}, nil
+	return DispatchConsumerPosition{AckFloorStream: ackFloor, CoveredThrough: covered, Idle: hasLane && !hasBusy}, nil
 }
 
 func (c *Consumers) dispatchLanePosition(ctx context.Context, name string, reconcile bool) (DispatchConsumerPosition, error) {
@@ -886,8 +885,8 @@ func (c *Consumers) busyLanePosition(ctx context.Context, position DispatchConsu
 	case err != nil:
 		c.spec.Logger.Warn("intake: a scoped Dispatch consumer's first open message could not be read, so its position is its ack floor, which can hold the roots longer",
 			"consumer", info.Name, "error", err)
-	case first != nil:
-		position.AckFloorStream = int64(first.Sequence) - 1
+	case first != 0:
+		position.CoveredThrough = int64(first) - 1
 	}
 	return position, nil
 }
@@ -898,7 +897,8 @@ func (c *Consumers) consumerPosition(ctx context.Context, name, label string) (p
 		return DispatchConsumerPosition{}, 0, nil, nil, fmt.Errorf("read %s consumer info: %w", label, err)
 	}
 	waiting = info.NumPending + uint64(info.NumAckPending)
-	position = DispatchConsumerPosition{AckFloorStream: int64(info.AckFloor.Stream), Idle: waiting == 0}
+	floor := int64(info.AckFloor.Stream)
+	position = DispatchConsumerPosition{AckFloorStream: floor, CoveredThrough: floor, Idle: waiting == 0}
 	if !position.Idle {
 		return position, waiting, info, nil, nil
 	}
@@ -911,7 +911,7 @@ func (c *Consumers) consumerPosition(ctx context.Context, name, label string) (p
 		}
 		return position, waiting, info, err, nil
 	}
-	position.Idle = stored == nil
+	position.Idle = stored == 0
 	return position, waiting, info, nil, nil
 }
 
@@ -964,9 +964,6 @@ func newConsumerProgress(name string) *consumerProgress {
 }
 
 func (p *consumerProgress) hold(metadata *jetstream.MsgMetadata) {
-	if metadata == nil {
-		return
-	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.held[metadata.Sequence.Stream] = metadata.Timestamp.UTC()
@@ -976,9 +973,7 @@ func (p *consumerProgress) settle(metadata *jetstream.MsgMetadata, at time.Time)
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.handled = at
-	if metadata != nil {
-		delete(p.held, metadata.Sequence.Stream)
-	}
+	delete(p.held, metadata.Sequence.Stream)
 }
 
 func (p *consumerProgress) oldestHeld(info *jetstream.ConsumerInfo) (oldest uint64, stored time.Time, delivered int) {
@@ -1154,16 +1149,16 @@ func (c *Consumers) Run(ctx context.Context, handlers ...Handler) error {
 
 func (c *Consumers) consumeConsumer(ctx context.Context, lane intakeLane, handlers []Handler) error {
 	if lane.started != nil {
-		return waitConsumer(ctx, lane.consumer, lane.started)
+		return lane.started.wait(ctx)
 	}
-	consuming, err := c.beginConsumer(ctx, lane, handlers)
+	reading, err := c.beginConsumer(ctx, lane, handlers)
 	if err != nil {
 		return err
 	}
-	return waitConsumer(ctx, lane.consumer, consuming)
+	return reading.wait(ctx)
 }
 
-func (c *Consumers) beginConsumer(ctx context.Context, lane intakeLane, handlers []Handler) (jetstream.ConsumeContext, error) {
+func (c *Consumers) beginConsumer(ctx context.Context, lane intakeLane, handlers []Handler) (*ownReading, error) {
 	consumer, progress := lane.consumer, lane.progress
 	lag := &lagWatch{consumer: progress.name, logger: c.spec.Logger, now: c.spec.Clock.Now}
 	names := &issueNames{}
@@ -1189,29 +1184,25 @@ func (c *Consumers) beginConsumer(ctx context.Context, lane intakeLane, handlers
 		}
 	}
 	delivered := consumer.CachedInfo().Delivered.Stream
-	consuming, err := consumer.Consume(func(message jetstream.Msg) {
-		metadata, err := message.Metadata()
-		if err != nil {
-			metadata = nil
-		}
+	reading, err := consumeOwn(consumer, c.names, c.spec, func(message jetstream.Msg, metadata *jetstream.MsgMetadata) {
 		lag.observe(message, metadata)
 		progress.hold(metadata)
 		subject := message.Subject()
-		inFilter := !c.spec.Scoped || metadata == nil || metadata.NumDelivered < 2 || filterTakes(filter, subject)
+		inFilter := !c.spec.Scoped || metadata.NumDelivered < 2 || filterTakes(filter, subject)
 		if !inFilter || !c.wantsDelivery(subject) {
-			if skipMessage(ctx, message, metadata, run, handlers) {
+			if run.acknowledgeUnapplied(ctx, message, metadata, decodedMessage{}) {
 				progress.settle(metadata, c.spec.Clock.Now())
 			}
 			return
 		}
-		if gaps != nil && metadata != nil {
+		if gaps != nil {
 			sequence := metadata.Sequence.Stream
 			if sequence > delivered+1 {
 				gaps.enqueue(delivered+1, sequence-1)
 			}
 			delivered = max(delivered, sequence)
 		}
-		if lane.dispatch && c.handoffIssue(ctx, message, metadata, progress) {
+		if lane.dispatch && c.handoffIssue(ctx, message, metadata, run, progress) {
 			return
 		}
 		if rank == nil {
@@ -1223,39 +1214,120 @@ func (c *Consumers) beginConsumer(ctx context.Context, lane intakeLane, handlers
 		default:
 			c.returnDispatchMessage(message, metadata)
 		}
-	}, jetstream.PullMaxMessages(consumerFetchBatch))
+	})
 	if err != nil || rank == nil {
-		return consuming, err
+		return reading, err
 	}
 	if gaps != nil {
-		go c.watchTaskStreamGaps(ctx, consuming.Closed(), gaps)
+		go c.watchTaskStreamGaps(ctx, reading.closed, gaps)
 	}
 	go func() {
 		for {
 			select {
 			case <-ctx.Done():
 				return
-			case <-consuming.Closed():
+			case <-reading.closed:
 				return
 			case work := <-rank:
 				handle(work.message, work.metadata)
 			}
 		}
 	}()
-	return consuming, nil
+	return reading, nil
 }
 
-func waitConsumer(ctx context.Context, consumer jetstream.Consumer, consuming jetstream.ConsumeContext) error {
+const pinHeader = "Nats-Pin-Id"
+
+type ownReading struct {
+	end    context.CancelFunc
+	closed chan struct{}
+	err    error
+}
+
+func consumeOwn(consumer jetstream.Consumer, names consumerNaming, spec ConsumerSpec, take func(jetstream.Msg, *jetstream.MsgMetadata)) (*ownReading, error) {
+	info := consumer.CachedInfo()
+	own := natsconn.NewOwnDeliveries(info.Stream, info.Name, spec.Logger, spec.Clock)
+	var pinned atomic.Bool
+	begin := func(consumer jetstream.Consumer) (jetstream.ConsumeContext, error) {
+		pinned.Store(false)
+		return consumer.Consume(func(message jetstream.Msg) {
+			if message.Headers().Get(pinHeader) != "" {
+				pinned.Store(true)
+			}
+			if metadata, delivered := own.OfJetStream(message); delivered {
+				take(message, metadata)
+			}
+		}, jetstream.PullMaxMessages(consumerFetchBatch))
+	}
+	consuming, err := begin(consumer)
+	if err != nil {
+		return nil, err
+	}
+	running, end := context.WithCancel(context.Background())
+	reading := &ownReading{end: end, closed: make(chan struct{}), err: fmt.Errorf("durable consumer %s stopped unexpectedly", info.Name)}
+	go func() {
+		defer close(reading.closed)
+		for {
+			select {
+			case <-running.Done():
+				consuming.Stop()
+				<-consuming.Closed()
+				return
+			case <-consuming.Closed():
+			}
+			if !pinned.Load() {
+				return
+			}
+			consumer, err := lookUpAgain(running, names, info.Name, spec.Logger)
+			if running.Err() != nil {
+				return
+			}
+			if err == nil {
+				consuming, err = begin(consumer)
+			}
+			if err != nil {
+				reading.err = fmt.Errorf("read durable consumer %s on after a message with the header %s: %w", info.Name, pinHeader, err)
+				return
+			}
+		}
+	}()
+	return reading, nil
+}
+
+func (r *ownReading) Stop() { r.end() }
+
+func (r *ownReading) wait(ctx context.Context) error {
 	select {
 	case <-ctx.Done():
-		consuming.Stop()
-		<-consuming.Closed()
+		r.Stop()
+		<-r.closed
 		return nil
-	case <-consuming.Closed():
+	case <-r.closed:
 		if ctx.Err() != nil {
 			return nil
 		}
-		return fmt.Errorf("durable consumer %s stopped unexpectedly", consumer.CachedInfo().Name)
+		return r.err
+	}
+}
+
+const (
+	lookupWait     = 250 * time.Millisecond
+	lookupWaitMost = 5 * time.Second
+)
+
+func lookUpAgain(ctx context.Context, names consumerNaming, physical string, logger *slog.Logger) (jetstream.Consumer, error) {
+	for wait := lookupWait; ; wait = min(2*wait, lookupWaitMost) {
+		consumer, err := names.again(ctx, physical)
+		var answer jetstream.JetStreamError
+		if err == nil || errors.As(err, &answer) || errors.Is(err, nats.ErrConnectionClosed) {
+			return consumer, err
+		}
+		logger.Warn("intake: the lookup of a durable consumer got no answer and is tried again", "consumer", physical, "wait", wait, "error", err)
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(wait):
+		}
 	}
 }
 
@@ -1349,7 +1421,7 @@ type lagWatch struct {
 }
 
 func (l *lagWatch) observe(message jetstream.Msg, metadata *jetstream.MsgMetadata) {
-	if metadata == nil || metadata.NumDelivered > 1 {
+	if metadata.NumDelivered > 1 {
 		return
 	}
 	now := l.now()
@@ -1361,18 +1433,6 @@ func (l *lagWatch) observe(message jetstream.Msg, metadata *jetstream.MsgMetadat
 	l.logger.Warn("intake: a durable consumer is behind its stream; every event it has not reached yet waits for it",
 		"consumer", l.consumer, "behindSeconds", int64(behind/time.Second), "pending", metadata.NumPending, "delivered", metadata.NumDelivered,
 		"subject", message.Subject(), "stream_seq", metadata.Sequence.Stream, "published_at", metadata.Timestamp.UTC().Format(time.RFC3339))
-}
-
-func skipMessage(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, run consumerRun, _ []Handler) bool {
-	mayHaveFailed := run.mayHaveFailed(metadata)
-	work, cancel := context.WithTimeout(pg.Worker(ctx, pg.ClassSupervise), run.spec.HandlerLimit)
-	defer cancel()
-	if err := run.position(metadata, mayHaveFailed).clearFailure(work, run.pool); err != nil {
-		nakResolve(run.spec, message, metadata, "",
-			nakOutcome("delete the open failure of a message the intake no longer follows", "nak a message the intake no longer follows", err))
-		return false
-	}
-	return acknowledged(ctx, message, metadata, run, mayHaveFailed, true)
 }
 
 func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, run consumerRun, handlers []Handler) bool {
@@ -1393,12 +1453,11 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 			logMessage(spec.Logger, slog.LevelInfo, "an issue event named in the old form", message, "legacy_count", count)
 		}
 	}
-	mayHaveFailed := run.mayHaveFailed(metadata)
-
 	if decoded.Fact == nil {
-		return acknowledged(ctx, message, metadata, run, mayHaveFailed, false)
+		return run.acknowledgeUnapplied(ctx, message, metadata, decoded)
 	}
-	if metadata != nil && metadata.NumDelivered >= 2 {
+	mayHaveFailed := run.mayHaveFailed(metadata)
+	if metadata.NumDelivered >= 2 {
 		if decided, handled := run.noteRedelivery(ctx, message, metadata, decoded); decided {
 			return handled
 		}
@@ -1414,7 +1473,7 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 
 	if run.appliedCopy(work, metadata, position, decoded) {
 		stop()
-		logDuplicate(log, decoded, consumerOf(metadata), deliveredCount(metadata))
+		logDuplicate(log, decoded, metadata.Consumer, metadata.NumDelivered)
 		return run.acknowledgeTaskSource(ctx, message, metadata, decoded, mayHaveFailed)
 	}
 	started := time.Now()
@@ -1428,11 +1487,11 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 	if outlived || cut {
 		if outlived {
 			logMessage(spec.Logger, slog.LevelInfo, "an intake fact outlived its acknowledgement window and was held in progress while it ran", message,
-				"consumer", consumerOf(metadata), "event_id", decoded.EventID, "delivered", deliveredCount(metadata), "took", took)
+				"consumer", metadata.Consumer, "event_id", decoded.EventID, "delivered", metadata.NumDelivered, "took", took)
 		}
 		if cut {
 			logMessage(spec.Logger, slog.LevelWarn, "an intake handler outran its limit and was cut", message,
-				"consumer", consumerOf(metadata), "event_id", decoded.EventID, "fact", fmt.Sprintf("%T", decoded.Fact), "limit", spec.HandlerLimit)
+				"consumer", metadata.Consumer, "event_id", decoded.EventID, "fact", fmt.Sprintf("%T", decoded.Fact), "limit", spec.HandlerLimit)
 		}
 	}
 
@@ -1443,26 +1502,21 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 	case outcomeApplied:
 		run.remember(metadata, decoded)
 		return run.acknowledgeTaskSource(ctx, message, metadata, decoded, mayHaveFailed)
-	case outcomeNotStored:
-		return acknowledged(ctx, message, metadata, run, mayHaveFailed, true)
 	case outcomeDuplicate:
 		run.remember(metadata, decoded)
-		logDuplicate(log, decoded, consumerOf(metadata), deliveredCount(metadata))
+		logDuplicate(log, decoded, metadata.Consumer, metadata.NumDelivered)
 		return run.acknowledgeTaskSource(ctx, message, metadata, decoded, mayHaveFailed)
 	default:
-		return acknowledged(ctx, message, metadata, run, mayHaveFailed, false)
+		return run.acknowledgeUnapplied(ctx, message, metadata, decoded)
 	}
 }
 
-func acknowledged(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, run consumerRun, mayHaveFailed, deleted bool) bool {
+func acknowledged(message jetstream.Msg, metadata *jetstream.MsgMetadata, run consumerRun, mayHaveFailed bool) bool {
 	if !ackMessage(run.spec.Logger, message, metadata) {
 		return false
 	}
-	switch {
-	case mayHaveFailed && deleted:
+	if mayHaveFailed {
 		run.remade.forget(logicalConsumer(metadata), metadata.Sequence.Stream)
-	case mayHaveFailed:
-		run.cleared(ctx, metadata)
 	}
 	return true
 }
@@ -1476,7 +1530,6 @@ const (
 
 	outcomeDuplicate
 
-	outcomeNotStored
 	outcomeNak
 )
 
@@ -1485,6 +1538,8 @@ type messageOutcome struct {
 	what    string
 	nakWhat string
 	err     error
+	// settled says the message was handled and only its open failure's delete failed.
+	settled bool
 }
 
 func ackOutcome() messageOutcome { return messageOutcome{kind: outcomeAcked} }
@@ -1492,8 +1547,6 @@ func ackOutcome() messageOutcome { return messageOutcome{kind: outcomeAcked} }
 func appliedOutcome() messageOutcome { return messageOutcome{kind: outcomeApplied} }
 
 func duplicateOutcome() messageOutcome { return messageOutcome{kind: outcomeDuplicate} }
-
-func notStoredOutcome() messageOutcome { return messageOutcome{kind: outcomeNotStored} }
 
 func nakOutcome(what, nakWhat string, err error) messageOutcome {
 	return messageOutcome{kind: outcomeNak, what: what, nakWhat: nakWhat, err: err}
@@ -1566,7 +1619,7 @@ func outdatedFactLog(eventID string, fact Fact, outdatedBy int64) (string, []any
 func readDispatchFact(work context.Context, log messageLog, position *streamPosition, spec ConsumerSpec, pool store.TxPool, decoded decodedMessage) (decodedMessage, messageOutcome, bool) {
 	id, ok := dispatchEventNumber(decoded.EnvelopeID)
 	if !ok {
-		outcome := dropNotStored(work, log, position, pool, decoded,
+		outcome := dropNotStored(log, decoded,
 			"reason", "its event_id is not dispatch-<n> with n a Dispatch event id, so it names no event Dispatch stores, and it was not read")
 		return decoded, outcome, true
 	}
@@ -1601,7 +1654,7 @@ func readDispatchFact(work context.Context, log messageLog, position *streamPosi
 		if projectUpdate {
 			answer = fmt.Sprintf("global log first event has an id higher than %d", id)
 		}
-		return decoded, dropNotStored(work, log, position, pool, decoded, "dispatch_answer", answer), true
+		return decoded, dropNotStored(log, decoded, "dispatch_answer", answer), true
 	}
 	var stored dispatchDecoded
 	switch decoded.Fact.(type) {
@@ -1630,13 +1683,10 @@ func readDispatchFact(work context.Context, log messageLog, position *streamPosi
 	return decoded, messageOutcome{}, false
 }
 
-func dropNotStored(work context.Context, log messageLog, position *streamPosition, pool store.TxPool, decoded decodedMessage, attributes ...any) messageOutcome {
-	if err := position.clearFailure(work, pool); err != nil {
-		return nakOutcome("delete the open failure of a Dispatch fact Dispatch does not store", "nak the Dispatch fact Dispatch does not store", err)
-	}
+func dropNotStored(log messageLog, decoded decodedMessage, attributes ...any) messageOutcome {
 	log(slog.LevelWarn, DispatchEventNotStoredLine,
 		append([]any{"event_id", decoded.EnvelopeID, "issue", decoded.IssueKey, "project", decoded.ProjectKey, "seq", decoded.ClaimedSeq}, attributes...)...)
-	return notStoredOutcome()
+	return ackOutcome()
 }
 
 func dispatchEventNumber(eventID string) (int64, bool) {
@@ -1664,13 +1714,6 @@ func logDuplicate(log messageLog, decoded decodedMessage, consumer string, deliv
 	)
 }
 
-func consumerOf(metadata *jetstream.MsgMetadata) string {
-	if metadata == nil {
-		return ""
-	}
-	return metadata.Consumer
-}
-
 func prepareRepository(ctx context.Context, spec ConsumerSpec, fact Fact) (Fact, error) {
 	issue, ok := fact.(DispatchIssue)
 	if !ok || spec.PrepareRepository == nil {
@@ -1692,7 +1735,7 @@ func prepareArtifact(ctx context.Context, spec ConsumerSpec, fact Fact) (Fact, e
 }
 
 func nakResolve(spec ConsumerSpec, message jetstream.Msg, metadata *jetstream.MsgMetadata, eventID string, outcome messageOutcome) {
-	delivered := deliveredCount(metadata)
+	delivered := metadata.NumDelivered
 	delay, waiting := retryDelay(delivered, spec, outcome.err)
 	level, what := slog.LevelWarn, outcome.what
 	if waiting {
@@ -1703,7 +1746,7 @@ func nakResolve(spec ConsumerSpec, message jetstream.Msg, metadata *jetstream.Ms
 		logMessage(spec.Logger, slog.LevelError, outcome.nakWhat, message, "event_id", eventID, "error", nakErr)
 		return
 	}
-	eventline.NewDurableAck(ackLineDurable(metadata), message.Subject(), metadata, eventline.AckNak).Write()
+	eventline.NewDurableAck(logicalConsumer(metadata), message.Subject(), metadata, eventline.AckNak).Write()
 }
 
 func ackMessage(logger *slog.Logger, message jetstream.Msg, metadata *jetstream.MsgMetadata) bool {
@@ -1711,15 +1754,8 @@ func ackMessage(logger *slog.Logger, message jetstream.Msg, metadata *jetstream.
 		logMessage(logger, slog.LevelError, "ack intake message", message, "error", err)
 		return false
 	}
-	eventline.NewDurableAck(ackLineDurable(metadata), message.Subject(), metadata, eventline.AckAck).Write()
+	eventline.NewDurableAck(logicalConsumer(metadata), message.Subject(), metadata, eventline.AckAck).Write()
 	return true
-}
-
-func ackLineDurable(metadata *jetstream.MsgMetadata) string {
-	if metadata == nil {
-		return ""
-	}
-	return logicalConsumer(metadata)
 }
 
 func logMessage(logger *slog.Logger, level slog.Level, message string, delivery jetstream.Msg, attributes ...any) {

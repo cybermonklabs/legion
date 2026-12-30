@@ -42,6 +42,7 @@ jobs:
       id-token: write
     env:
       VERSION: ${{ inputs.version }}
+      MERGE_PROOFS_ARCHIVE: envoy-merge-proofs-amd64.oci.tar
     outputs:
       image: ${{ steps.image.outputs.name }}
       digest: ${{ steps.listener.outputs.digest }}
@@ -74,6 +75,13 @@ jobs:
           pattern: '*-image-oci-*'
           path: ${{ runner.temp }}/oci
           merge-multiple: true
+      - name: Require the merge proofs archive
+        if: inputs.version == '' || (steps.source.outcome == 'success' && steps.source.outputs.current == 'true')
+        run: |
+          if [ ! -f "$RUNNER_TEMP/oci/$MERGE_PROOFS_ARCHIVE" ]; then
+            printf 'Missing required image archive: %s\n' "$MERGE_PROOFS_ARCHIVE" >&2
+            exit 1
+          fi
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
@@ -100,6 +108,11 @@ jobs:
         if: inputs.version == '' || (steps.source.outcome == 'success' && steps.source.outputs.current == 'true')
         env: *registry
         run: '"$GITHUB_WORKSPACE/.github/scripts/release-publish-index.sh" "$IMAGE-intake-receiver" "$RUNNER_TEMP"/oci/envoy-intake-receiver-{amd64,arm64}.oci.tar >> "$GITHUB_OUTPUT"'
+      - name: Publish the merge proofs index
+        id: merge_proofs
+        if: inputs.version == '' || (steps.source.outcome == 'success' && steps.source.outputs.current == 'true')
+        env: *registry
+        run: '"$GITHUB_WORKSPACE/.github/scripts/release-publish-index.sh" "$IMAGE-merge-proofs" "$RUNNER_TEMP/oci/$MERGE_PROOFS_ARCHIVE" >> "$GITHUB_OUTPUT"'
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         if: (inputs.version == '' || (steps.source.outcome == 'success' && steps.source.outputs.current == 'true')) && steps.listener.outputs.signed != 'true'
         with:
@@ -115,6 +128,11 @@ jobs:
         with:
           subject-name: ${{ steps.image.outputs.name }}-intake-receiver
           subject-digest: ${{ steps.intake.outputs.digest }}
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        if: (inputs.version == '' || (steps.source.outcome == 'success' && steps.source.outputs.current == 'true')) && steps.merge_proofs.outputs.signed != 'true'
+        with:
+          subject-name: ${{ steps.image.outputs.name }}-merge-proofs
+          subject-digest: ${{ steps.merge_proofs.outputs.digest }}
       - name: Tag the attested commit indexes
         if: inputs.version == '' || (steps.source.outcome == 'success' && steps.source.outputs.current == 'true')
         env:
@@ -125,6 +143,8 @@ jobs:
           MERGE_WINDOW_SIGNED: ${{ steps.merge_window.outputs.signed }}
           INTAKE_DIGEST: ${{ steps.intake.outputs.digest }}
           INTAKE_SIGNED: ${{ steps.intake.outputs.signed }}
+          MERGE_PROOFS_DIGEST: ${{ steps.merge_proofs.outputs.digest }}
+          MERGE_PROOFS_SIGNED: ${{ steps.merge_proofs.outputs.signed }}
         run: |
           tag_commit() {
             if [ "$3" != true ]; then
@@ -134,6 +154,7 @@ jobs:
           tag_commit "$IMAGE" "$LISTENER_DIGEST" "$LISTENER_SIGNED"
           tag_commit "$IMAGE-merge-window" "$MERGE_WINDOW_DIGEST" "$MERGE_WINDOW_SIGNED"
           tag_commit "$IMAGE-intake-receiver" "$INTAKE_DIGEST" "$INTAKE_SIGNED"
+          tag_commit "$IMAGE-merge-proofs" "$MERGE_PROOFS_DIGEST" "$MERGE_PROOFS_SIGNED"
 
   # The version tag, the release, the latest image and the release pin run after the guard in the
   # Listener's own queue, so a run that a newer release supersedes writes none of them.

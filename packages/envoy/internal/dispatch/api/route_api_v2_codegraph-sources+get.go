@@ -1,14 +1,19 @@
 package api
 
-import "net/http"
+import (
+	"net/http"
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodGet, Pattern: "/codegraph-sources", Versions: onlyV2,
-		Caller: callerRule{Kind: callerAdmin}, Sight: sightPath, Read: readNoHistory, ProjectOf: projectPathCodegraphOwner,
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+)
+
+var _ = core.DeclareRow(func(base *core.Server) core.RouteRow {
+	s := &server{Server: base}
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/codegraph-sources", Versions: core.OnlyV2,
+		Caller: core.CallerRule{Kind: core.CallerAdminForAPI}, Sight: core.SightPathForAPI, Read: core.ReadNoHistory, ProjectOf: core.ProjectPathCodegraphOwner,
 		Description: "Read the CodeGraph source list and its revision in one scope. Use test=true for the test list.",
-		Handler:     s.listCodegraphSources, Resource: "codegraph-sources", Kind: kindSingleton,
-		Query: codegraphScopeQuery{}, Shape: routeShape{Status: http.StatusOK, Response: codegraphSourceList{}},
-		Refusals: listRefusals(adminRequiredRefusal, projectMissingRefusal),
+		Handler:     s.listCodegraphSources, Resource: "codegraph-sources", Kind: core.KindSingletonForAPI,
+		Query: codegraphScopeQuery{}, Shape: core.RouteShape{Status: http.StatusOK, Response: codegraphSourceList{}},
+		Refusals: core.ListRefusals(adminRequiredRefusal, core.ProjectMissingRefusal),
 	}
 })

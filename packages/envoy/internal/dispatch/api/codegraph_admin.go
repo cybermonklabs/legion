@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/codegraphsched"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 )
@@ -106,12 +107,12 @@ var (
 )
 
 func (s *server) listCodegraphSources(w http.ResponseWriter, r *http.Request) {
-	pool, err := s.readyPool()
+	pool, err := s.ReadyPool()
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	list, err := codegraphsched.NewAdmin(pool, s.clock().Now).ListSources(r.Context(), v2Query[codegraphScopeQuery](r).Test)
+	list, err := codegraphsched.NewAdmin(pool, s.Clock().Now).ListSources(r.Context(), core.V2Query[codegraphScopeQuery](r).Test)
 	if err != nil {
 		s.writeCodegraphError(w, r, err)
 		return
@@ -122,44 +123,44 @@ func (s *server) listCodegraphSources(w http.ResponseWriter, r *http.Request) {
 			answer.Sources = append(answer.Sources, codegraphSourceView{Repo: source.Repo, RepositoryID: source.RepositoryID, DefaultBranch: source.DefaultBranch})
 		}
 	}
-	WriteJSON(w, http.StatusOK, answer)
+	core.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *server) addCodegraphSource(w http.ResponseWriter, r *http.Request) {
-	input := v2Body[codegraphSourceInput](r)
+	input := core.V2Body[codegraphSourceInput](r)
 	parts := codegraphRepository.FindStringSubmatch(input.Repo)
 	if parts == nil {
-		writeError(w, r, apicode.InvalidBody, "repo must name github.com/owner/repository")
+		core.WriteError(w, r, apicode.InvalidBody, "repo must name github.com/owner/repository")
 		return
 	}
 	repo := strings.ToLower(input.Repo)
 	source := codegraphsched.Source{Repo: repo, DefaultBranch: input.Branch, Test: input.Test, Enabled: true, AuthorizationOnly: input.AuthorizationOnly}
-	approvedID := s.deps.CodegraphAuthorizationOnlySources[repo]
+	approvedID := s.Deps.CodegraphAuthorizationOnlySources[repo]
 	if input.AuthorizationOnly {
 		if !input.Test {
-			writeError(w, r, apicode.InvalidBody, "authorization-only enrollment requires test=true")
+			core.WriteError(w, r, apicode.InvalidBody, "authorization-only enrollment requires test=true")
 			return
 		}
 		if !s.verifyCodegraphTestBuckets(w, r) {
 			return
 		}
 		if approvedID <= 0 || input.RepositoryID == nil || *input.RepositoryID != approvedID {
-			writeError(w, r, apicode.InvalidBody, "authorization-only enrollment requires an approved repository and exact GitHub repository ID")
+			core.WriteError(w, r, apicode.InvalidBody, "authorization-only enrollment requires an approved repository and exact GitHub repository ID")
 			return
 		}
 		source.RepositoryID = approvedID
 	} else {
 		if approvedID > 0 {
-			writeError(w, r, apicode.InvalidBody, "the approved repository requires authorization-only enrollment")
+			core.WriteError(w, r, apicode.InvalidBody, "the approved repository requires authorization-only enrollment")
 			return
 		}
 		metadata, err := s.codegraphRepositoryMetadata(r.Context(), parts[1], parts[2])
 		if err != nil || metadata.ID <= 0 || !strings.EqualFold(metadata.FullName, parts[1]+"/"+parts[2]) {
-			writeError(w, r, apicode.SourceAccess, "GitHub did not verify the repository's current name, ID and default branch")
+			core.WriteError(w, r, apicode.SourceAccess, "GitHub did not verify the repository's current name, ID and default branch")
 			return
 		}
 		if input.RepositoryID != nil && *input.RepositoryID != metadata.ID {
-			writeError(w, r, apicode.InvalidBody, "repositoryId does not match the repository's GitHub ID")
+			core.WriteError(w, r, apicode.InvalidBody, "repositoryId does not match the repository's GitHub ID")
 			return
 		}
 		source.RepositoryID = metadata.ID
@@ -173,7 +174,7 @@ func (s *server) addCodegraphSource(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) codegraphRepositoryMetadata(ctx context.Context, owner, repo string) (githubapp.RepositoryAnswer, error) {
-	app := s.deps.GitHub
+	app := s.Deps.GitHub
 	metadata, err := app.Repository(ctx, "", owner, repo)
 	if errors.Is(err, githubapp.ErrRepositoryUnreadable) {
 		token, tokenErr := app.RepositoryToken(ctx, owner, repo)
@@ -186,21 +187,21 @@ func (s *server) codegraphRepositoryMetadata(ctx context.Context, owner, repo st
 }
 
 func (s *server) removeCodegraphSource(w http.ResponseWriter, r *http.Request) {
-	input := v2Body[codegraphSourceRemoval](r)
+	input := core.V2Body[codegraphSourceRemoval](r)
 	s.mutateCodegraph(w, r, func(ctx context.Context, admin *codegraphsched.Admin) error {
 		return admin.RemoveSource(ctx, input.Repo, input.Test)
 	})
 }
 
 func (s *server) withdrawCodegraphGeneration(w http.ResponseWriter, r *http.Request) {
-	input := v2Body[codegraphWithdrawal](r)
+	input := core.V2Body[codegraphWithdrawal](r)
 	s.mutateCodegraph(w, r, func(ctx context.Context, admin *codegraphsched.Admin) error {
 		return admin.Withdraw(ctx, input.Generation, input.Test)
 	})
 }
 
 func (s *server) faultCodegraphSource(w http.ResponseWriter, r *http.Request) {
-	input := v2Body[codegraphFaultInput](r)
+	input := core.V2Body[codegraphFaultInput](r)
 	s.mutateCodegraph(w, r, func(ctx context.Context, admin *codegraphsched.Admin) error {
 		return admin.SetFault(ctx, input.Repo, codegraphsched.Fault{
 			Kind: input.Kind, Bucket: input.Bucket, Seconds: input.Seconds, EveryAttempt: input.EveryAttempt,
@@ -209,12 +210,12 @@ func (s *server) faultCodegraphSource(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) listCodegraphEngines(w http.ResponseWriter, r *http.Request) {
-	pool, err := s.readyPool()
+	pool, err := s.ReadyPool()
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	engines, err := codegraphsched.NewAdmin(pool, s.clock().Now).ListEngines(r.Context(), v2Query[codegraphScopeQuery](r).Test)
+	engines, err := codegraphsched.NewAdmin(pool, s.Clock().Now).ListEngines(r.Context(), core.V2Query[codegraphScopeQuery](r).Test)
 	if err != nil {
 		s.writeCodegraphError(w, r, err)
 		return
@@ -227,33 +228,33 @@ func (s *server) listCodegraphEngines(w http.ResponseWriter, r *http.Request) {
 			ActivatedAt: engine.ActivatedAt, RetireAt: engine.RetireAt,
 		})
 	}
-	WriteJSON(w, http.StatusOK, answer)
+	core.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *server) addCodegraphEngine(w http.ResponseWriter, r *http.Request) {
-	input := v2Body[codegraphEngineInput](r)
+	input := core.V2Body[codegraphEngineInput](r)
 	var compact bytes.Buffer
 	if !codegraphRelease.MatchString(input.Release) || !codegraphDigest.MatchString(input.ArchiveSHA256) ||
 		json.Compact(&compact, input.Engine) != nil || len(compact.Bytes()) == 0 || compact.Bytes()[0] != '{' {
-		writeError(w, r, apicode.InvalidBody, "a release tag, archive SHA-256, and engine JSON object are required")
+		core.WriteError(w, r, apicode.InvalidBody, "a release tag, archive SHA-256, and engine JSON object are required")
 		return
 	}
 	var identity codegraphEngineIdentity
 	if err := json.Unmarshal(compact.Bytes(), &identity); err != nil || identity.CLI != strings.TrimPrefix(input.Release, "v") {
-		writeError(w, r, apicode.InvalidBody, "engine CLI version does not match the release tag")
+		core.WriteError(w, r, apicode.InvalidBody, "engine CLI version does not match the release tag")
 		return
 	}
 	digest := sha256.Sum256(compact.Bytes())
 	if input.Hash != hex.EncodeToString(digest[:]) {
-		writeError(w, r, apicode.InvalidBody, "hash does not match the engine JSON")
+		core.WriteError(w, r, apicode.InvalidBody, "hash does not match the engine JSON")
 		return
 	}
 	if input.Settings == nil {
-		writeError(w, r, apicode.InvalidBody, "settings must be an object")
+		core.WriteError(w, r, apicode.InvalidBody, "settings must be an object")
 		return
 	}
 	if err := identity.verifySettings(input.Settings); err != nil {
-		writeError(w, r, apicode.InvalidBody, err.Error())
+		core.WriteError(w, r, apicode.InvalidBody, err.Error())
 		return
 	}
 	s.mutateCodegraph(w, r, func(ctx context.Context, admin *codegraphsched.Admin) error {
@@ -313,7 +314,7 @@ func (identity codegraphEngineIdentity) verifySettings(settings map[string]strin
 
 func (s *server) changeCodegraphEngine(change func(*codegraphsched.Admin, context.Context, string, bool) error) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		input := v2Body[codegraphEngineSelection](r)
+		input := core.V2Body[codegraphEngineSelection](r)
 		s.mutateCodegraph(w, r, func(ctx context.Context, admin *codegraphsched.Admin) error {
 			return change(admin, ctx, input.Hash, input.Test)
 		})
@@ -321,9 +322,9 @@ func (s *server) changeCodegraphEngine(change func(*codegraphsched.Admin, contex
 }
 
 func (s *server) requestCodegraphProbe(w http.ResponseWriter, r *http.Request) {
-	input := v2Body[codegraphProbeInput](r)
+	input := core.V2Body[codegraphProbeInput](r)
 	if !input.Test {
-		writeError(w, r, apicode.InvalidBody, "fetch probes require test=true")
+		core.WriteError(w, r, apicode.InvalidBody, "fetch probes require test=true")
 		return
 	}
 	var receipt codegraphProbeReceipt
@@ -332,22 +333,22 @@ func (s *server) requestCodegraphProbe(w http.ResponseWriter, r *http.Request) {
 		receipt.Job, err = admin.EnqueueFetchProbe(ctx, input.Repo, input.Worker)
 		return err
 	}) {
-		WriteJSON(w, http.StatusAccepted, receipt)
+		core.WriteJSON(w, http.StatusAccepted, receipt)
 	}
 }
 
 func (s *server) getCodegraphProbe(w http.ResponseWriter, r *http.Request) {
-	pool, err := s.readyPool()
+	pool, err := s.ReadyPool()
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	status, err := codegraphsched.NewAdmin(pool, s.clock().Now).FetchProbe(r.Context(), r.PathValue("job"))
+	status, err := codegraphsched.NewAdmin(pool, s.Clock().Now).FetchProbe(r.Context(), r.PathValue("job"))
 	if err != nil {
 		s.writeCodegraphError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, status)
+	core.WriteJSON(w, http.StatusOK, status)
 }
 
 func (s *server) mutateCodegraph(w http.ResponseWriter, r *http.Request, mutate func(context.Context, *codegraphsched.Admin) error) {
@@ -358,19 +359,19 @@ func (s *server) mutateCodegraph(w http.ResponseWriter, r *http.Request, mutate 
 
 func (s *server) writeCodegraph(w http.ResponseWriter, r *http.Request, mutate func(context.Context, *codegraphsched.Admin) error) bool {
 	ctx := r.Context()
-	tx, err := s.begin(ctx)
+	tx, err := s.Begin(ctx)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return false
 	}
 	defer tx.Rollback(ctx)
-	admin := codegraphsched.NewAdminTx(tx, s.clock().Now).WithBuildProfileCheck(s.deps.CodegraphBuildProfile)
+	admin := codegraphsched.NewAdminTx(tx, s.Clock().Now).WithBuildProfileCheck(s.Deps.CodegraphBuildProfile)
 	if err := mutate(ctx, admin); err != nil {
 		s.writeCodegraphError(w, r, err)
 		return false
 	}
 	if err := tx.Commit(ctx); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return false
 	}
 	return true
@@ -379,27 +380,27 @@ func (s *server) writeCodegraph(w http.ResponseWriter, r *http.Request, mutate f
 func (s *server) writeCodegraphError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, codegraphsched.ErrInvalid):
-		writeError(w, r, apicode.InvalidBody, err.Error())
+		core.WriteError(w, r, apicode.InvalidBody, err.Error())
 	case errors.Is(err, codegraphsched.ErrNotFound):
-		writeError(w, r, apicode.NotFound, err.Error())
+		core.WriteError(w, r, apicode.NotFound, err.Error())
 	case errors.Is(err, codegraphsched.ErrConflict):
-		writeError(w, r, apicode.AlreadyActioned, err.Error())
+		core.WriteError(w, r, apicode.AlreadyActioned, err.Error())
 	default:
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 	}
 }
 
-func codegraphAdminWrite(resource, description string, input any, handler http.HandlerFunc) routeRow {
-	return routeRow{
-		Method: http.MethodPost, Pattern: "/" + resource, Versions: onlyV2,
-		Caller: callerRule{Kind: callerAdminApprove}, Sight: sightPath, Scope: scopeProject,
-		ProjectOf: projectPathCodegraphOwner, OwnProjectOnly: true,
-		Description: description, Handler: handler, Resource: resource, Kind: kindCollection,
+func codegraphAdminWrite(resource, description string, input any, handler http.HandlerFunc) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodPost, Pattern: "/" + resource, Versions: core.OnlyV2,
+		Caller: core.CallerRule{Kind: core.CallerAdminApproveForAPI}, Sight: core.SightPathForAPI, Scope: core.ScopeProjectForAPI,
+		ProjectOf: core.ProjectPathCodegraphOwner, OwnProjectOnly: true,
+		Description: description, Handler: handler, Resource: resource, Kind: core.KindCollectionForAPI,
 		GoingExempt: "a CodeGraph operator changes base settings directly",
-		Body:        requestBody{Kind: bodyJSON, Type: input},
-		Shape:       routeShape{Status: http.StatusNoContent},
+		Body:        core.RequestBody{Kind: core.BodyJSON, Type: input},
+		Shape:       core.RouteShape{Status: http.StatusNoContent},
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal, adminRequiredRefusal, projectMissingRefusal,
+			core.UndeclaredKeyRefusal, adminRequiredRefusal, core.ProjectMissingRefusal,
 			{Condition: apicode.CodegraphInputInvalid, Code: apicode.InvalidBody},
 			{Condition: apicode.CodegraphRowMissing, Code: apicode.NotFound},
 			{Condition: apicode.CodegraphWriteConflict, Code: apicode.AlreadyActioned},

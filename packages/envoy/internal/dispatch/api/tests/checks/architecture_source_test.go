@@ -1,0 +1,894 @@
+//go:build testhooks
+
+package checks_test
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+const (
+	shaRelease = "dddddddddddddddddddddddddddddddddddddddd"
+	shaBroken  = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	shaNul     = "0000000000000000000000000000000000000000"
+	shaNulKey  = "0000000000000000000000000000000000000001"
+)
+
+func syncSources(t *testing.T, handler http.Handler, project string) []apitest.ArchitectureSourceResponse {
+	t.Helper()
+	synced := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects/"+project+"/architecture-sources/sync", nil, "alice")
+	if synced.Code != http.StatusOK {
+		t.Fatalf("sync %s sources: status=%d body=%s", project, synced.Code, synced.Body.String())
+	}
+	return apitest.DecodeStrict[[]apitest.ArchitectureSourceResponse](t, synced)
+}
+
+func sourceID(t *testing.T, database *store.Store, project, repo string) int64 {
+	t.Helper()
+	var id int64
+	if err := database.Pool.QueryRow(context.Background(),
+		`select id from architecture_sources where project_key = $1 and repo = $2`, project, repo).Scan(&id); err != nil {
+		t.Fatalf("read the id of %s source %s: %v", project, repo, err)
+	}
+	return id
+}
+
+func sourceEvents(t *testing.T, database *store.Store) []string {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `
+		select coalesce(project_key, '') || ' ' || (payload->'source'->>'repo') || '@' || (payload->'source'->>'branch') ||
+		       ' deleted=' || (payload->>'deleted') || ' by ' || (actor->>'id')
+		from events where type = 'settings.architecture_source.updated' order by id
+	`)
+	if err != nil {
+		t.Fatalf("query events: %v", err)
+	}
+	defer rows.Close()
+	events := []string{}
+	for rows.Next() {
+		var event string
+		if err := rows.Scan(&event); err != nil {
+			t.Fatalf("scan event: %v", err)
+		}
+		events = append(events, event)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read events: %v", err)
+	}
+	return events
+}
+
+// A project lists its sources in the order it added them; saving a repository it already has
+// changes that source's branch in place.
+func TestArchitectureSourcesListAddAndChangeBranch(t *testing.T) {
+	t.Parallel()
+	fake := apitest.TwoSourceFake()
+	fake.Installations["legion/arch"] = "write"
+	handler, database := testserver.NewArchitectureSourceServer(t, fake)
+	apitest.CreateTestProject(t, handler, "CORE")
+
+	if empty := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/projects/CORE/architecture-sources", nil, "alice"); empty.Code != http.StatusOK ||
+		strings.TrimSpace(empty.Body.String()) != "[]" {
+		t.Fatalf("list without a source: status=%d body=%s", empty.Code, empty.Body.String())
+	}
+	if absent := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/projects/NOPE/architecture-sources", nil, "alice"); absent.Code != http.StatusNotFound {
+		t.Fatalf("list for a project that does not exist: status=%d body=%s", absent.Code, absent.Body.String())
+	}
+
+	saved := testserver.PutSource(t, handler, "CORE", "Legion/Arch.git", "main")
+	if got, want := saved.String(), "CORE legion/arch@main enabled=true commit=- error=- components=0"; got != want {
+		t.Fatalf("saved source = %s, want %s", got, want)
+	}
+	if fake.TokenMints != 1 {
+		t.Fatalf("access check minted %d tokens, want 1", fake.TokenMints)
+	}
+	var installationID int64
+	if err := database.Pool.QueryRow(context.Background(),
+		"select installation_id from architecture_sources where project_key = 'CORE' and repo = 'legion/arch'").Scan(&installationID); err != nil || installationID != 77 {
+		t.Fatalf("persisted installation id: got %d, err %v, want 77", installationID, err)
+	}
+
+	testserver.PutSource(t, handler, "CORE", "acme/infra", "main")
+	apitest.CreateTestProject(t, handler, "APP")
+	testserver.PutSource(t, handler, "APP", "acme/infra", "main")
+
+	if got, want := apitest.SourceStrings(apitest.ListSources(t, handler, "CORE")), []string{
+		"CORE legion/arch@main enabled=true commit=- error=- components=0",
+		"CORE acme/infra@main enabled=true commit=- error=- components=0",
+	}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("CORE sources = %q, want %q", got, want)
+	}
+	settings := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/settings/architecture-sources", nil, "alice")
+	if settings.Code != http.StatusOK {
+		t.Fatalf("list every source: status=%d body=%s", settings.Code, settings.Body.String())
+	}
+	if got, want := apitest.SourceStrings(apitest.DecodeStrict[[]apitest.ArchitectureSourceResponse](t, settings)), []string{
+		"APP acme/infra@main enabled=true commit=- error=- components=0",
+		"CORE legion/arch@main enabled=true commit=- error=- components=0",
+		"CORE acme/infra@main enabled=true commit=- error=- components=0",
+	}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("every source = %q, want %q", got, want)
+	}
+
+	if got, want := apitest.SourceStrings(syncSources(t, handler, "CORE")), []string{
+		"CORE legion/arch@main enabled=true commit=" + apitest.ShaArch + " error=- components=2",
+		"CORE acme/infra@main enabled=true commit=" + apitest.ShaInfra + " error=- components=1",
+	}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("synced CORE sources = %q, want %q", got, want)
+	}
+
+	before := sourceID(t, database, "CORE", "legion/arch")
+	if got, want := testserver.PutSource(t, handler, "CORE", "legion/arch", "release").String(), "CORE legion/arch@release enabled=true commit=- error=- components=2"; got != want {
+		t.Fatalf("re-saved source = %s, want %s", got, want)
+	}
+	if after := sourceID(t, database, "CORE", "legion/arch"); after != before {
+		t.Fatalf("re-save moved legion/arch from id %d to %d", before, after)
+	}
+	if got, want := apitest.SourceStrings(apitest.ListSources(t, handler, "CORE")), []string{
+		"CORE legion/arch@release enabled=true commit=- error=- components=2",
+		"CORE acme/infra@main enabled=true commit=" + apitest.ShaInfra + " error=- components=1",
+	}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("CORE sources after the re-save = %q, want %q", got, want)
+	}
+
+	if got, want := sourceEvents(t, database), []string{
+		"CORE legion/arch@main deleted=false by alice",
+		"CORE acme/infra@main deleted=false by alice",
+		"APP acme/infra@main deleted=false by alice",
+		"CORE legion/arch@release deleted=false by alice",
+	}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("source events = %q, want %q", got, want)
+	}
+}
+
+// Removing one source retires only the components it projected: another source's components and
+// edges stay, and an issue attached to one of each keeps the removed one as unknown. The times
+// recorded for the removed components (component_facts) go with them; the other source's stay.
+func TestArchitectureSourceDeleteRemovesOnlyItsComponents(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewArchitectureSourceServer(t, apitest.TwoSourceFake())
+	apitest.CreateTestProject(t, handler, "CORE")
+	testserver.PutSource(t, handler, "CORE", "legion/arch", "main")
+	testserver.PutSource(t, handler, "CORE", "acme/infra", "main")
+	syncSources(t, handler, "CORE")
+	issue := apitest.CreateComponentIssue(t, handler, "Both sources", nil, map[string]any{"mode": "explicit", "ids": []string{"api", "deploy"}})
+
+	projection := func() string {
+		t.Helper()
+		var components string
+		var depends, snapshots int
+		if err := database.Pool.QueryRow(context.Background(), `
+			select coalesce((select string_agg(s.repo || ' ' || c.id, ', ' order by s.id, c.id)
+			                 from components c join architecture_sources s on s.project_key = c.project_key and s.id = c.source_id
+			                 where c.project_key = 'CORE'), ''),
+			       (select count(*) from component_depends where project_key = 'CORE'),
+			       (select count(*) from architecture_snapshots where project_key = 'CORE')
+		`).Scan(&components, &depends, &snapshots); err != nil {
+			t.Fatalf("read the projection: %v", err)
+		}
+		return fmt.Sprintf("%s; depends=%d snapshots=%d", components, depends, snapshots)
+	}
+	if got, want := projection(), "legion/arch api, legion/arch store, acme/infra deploy; depends=1 snapshots=2"; got != want {
+		t.Fatalf("projection before the delete = %q, want %q", got, want)
+	}
+	facts := func() string {
+		t.Helper()
+		var recorded string
+		if err := database.Pool.QueryRow(context.Background(), `
+			select coalesce(string_agg(id || ' made=' || (made_at is not null and changed_at = made_at and digest is not null), ', ' order by id), '')
+			from component_facts where project_key = 'CORE'
+		`).Scan(&recorded); err != nil {
+			t.Fatalf("read the component facts: %v", err)
+		}
+		return recorded
+	}
+	if got, want := facts(), "api made=true, deploy made=true, store made=true"; got != want {
+		t.Fatalf("component facts before the delete = %q, want %q", got, want)
+	}
+
+	if deleted := apitest.DispatchRequest(t, handler, http.MethodDelete, apitest.SourcePath("CORE", "Legion/Arch"), nil, "alice"); deleted.Code != http.StatusNoContent {
+		t.Fatalf("delete legion/arch: status=%d body=%s", deleted.Code, deleted.Body.String())
+	}
+	if got, want := projection(), "acme/infra deploy; depends=0 snapshots=2"; got != want {
+		t.Fatalf("projection after the delete = %q, want %q", got, want)
+	}
+	if got, want := facts(), "deploy made=true"; got != want {
+		t.Fatalf("component facts after the delete = %q, want %q", got, want)
+	}
+	read := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key, nil, "alice"))
+	if !reflect.DeepEqual(read.Components.IDs, []string{"deploy"}) || !reflect.DeepEqual(read.Components.Unknown, []string{"api"}) {
+		t.Fatalf("issue components after the delete = %+v, want deploy live and api retired", read.Components)
+	}
+	if got, want := apitest.SourceStrings(apitest.ListSources(t, handler, "CORE")), []string{
+		"CORE acme/infra@main enabled=true commit=" + apitest.ShaInfra + " error=- components=1",
+	}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("CORE sources after the delete = %q, want %q", got, want)
+	}
+
+	for _, repo := range []string{"legion/arch", "other/repo"} {
+		again := apitest.DispatchRequest(t, handler, http.MethodDelete, apitest.SourcePath("CORE", repo), nil, "alice")
+		if again.Code != http.StatusNotFound || apitest.DecodeBody[map[string]string](t, again)["code"] != "SOURCE_NOT_FOUND" {
+			t.Fatalf("delete %s, not a source: status=%d body=%s", repo, again.Code, again.Body.String())
+		}
+	}
+	if got, want := sourceEvents(t, database), []string{
+		"CORE legion/arch@main deleted=false by alice",
+		"CORE acme/infra@main deleted=false by alice",
+		"CORE legion/arch@main deleted=true by alice",
+	}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("source events = %q, want %q", got, want)
+	}
+}
+
+func TestAgentUsesEveryArchitectureSourceRoute(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewArchitectureSourceServer(t, apitest.TwoSourceFake())
+	apitest.CreateTestProject(t, handler, "CORE")
+	session := func(id string) map[string]string { return map[string]string{"kind": "session", "id": id} }
+	writer := testserver.PersonalTokenHolding(t, database, model.ScopeSettings)
+
+	shared := apitest.AgentRequest(t, handler, http.MethodPut, apitest.SourcePath("CORE", "legion/arch"), map[string]any{
+		"branch": "main", "actor": session("agent-architecture-put"),
+	}, "agent-token")
+	if shared.Code != http.StatusForbidden || shared.Header().Get("WWW-Authenticate") != core.InsufficientScopeChallengeForTest(model.ScopeSettings) {
+		t.Fatalf("the shared token's put: status=%d body=%s, want 403 naming settings", shared.Code, shared.Body.String())
+	}
+	unnamed := apitest.AgentRequest(t, handler, http.MethodPut, apitest.SourcePath("CORE", "legion/arch"), map[string]any{"branch": "main"}, writer)
+	if unnamed.Code != http.StatusBadRequest || apitest.DecodeBody[map[string]string](t, unnamed)["code"] != "ACTOR_KIND" {
+		t.Fatalf("agent put without an actor: status=%d body=%s", unnamed.Code, unnamed.Body.String())
+	}
+	for _, repo := range []string{"legion/arch", "acme/infra"} {
+		saved := apitest.AgentRequest(t, handler, http.MethodPut, apitest.SourcePath("CORE", repo), map[string]any{
+			"branch": "main", "actor": session("agent-architecture-put"),
+		}, writer)
+		if saved.Code != http.StatusOK {
+			t.Fatalf("agent put %s: status=%d body=%s", repo, saved.Code, saved.Body.String())
+		}
+	}
+	var authors string
+	if err := database.Pool.QueryRow(t.Context(), `
+		select string_agg(repo || ' by ' || (created_by->>'id'), ', ' order by id) from architecture_sources where project_key = 'CORE'
+	`).Scan(&authors); err != nil || authors != "legion/arch by agent-architecture-put, acme/infra by agent-architecture-put" {
+		t.Fatalf("source authors = %q (err %v)", authors, err)
+	}
+
+	for _, target := range []string{"/api/v1/settings/architecture-sources", "/api/v1/projects/CORE/architecture-sources"} {
+		listed := apitest.AgentRequest(t, handler, http.MethodGet, target, nil, "agent-token")
+		if listed.Code != http.StatusOK || len(apitest.DecodeStrict[[]apitest.ArchitectureSourceResponse](t, listed)) != 2 {
+			t.Fatalf("agent GET %s: status=%d body=%s", target, listed.Code, listed.Body.String())
+		}
+	}
+	one := apitest.AgentRequest(t, handler, http.MethodPost, apitest.SourcePath("CORE", "legion/arch")+"/sync", nil, "agent-token")
+	if one.Code != http.StatusOK {
+		t.Fatalf("agent sync legion/arch: status=%d body=%s", one.Code, one.Body.String())
+	}
+	if got, want := apitest.DecodeStrict[testserver.ArchitectureSourceWrite](t, one).String(), "CORE legion/arch@main enabled=true commit="+apitest.ShaArch+" error=- components=2"; got != want {
+		t.Fatalf("agent synced legion/arch = %s, want %s", got, want)
+	}
+	every := apitest.AgentRequest(t, handler, http.MethodPost, "/api/v1/projects/CORE/architecture-sources/sync", nil, "agent-token")
+	if every.Code != http.StatusOK {
+		t.Fatalf("agent sync every source: status=%d body=%s", every.Code, every.Body.String())
+	}
+	if got, want := apitest.SourceStrings(apitest.DecodeStrict[[]apitest.ArchitectureSourceResponse](t, every)), []string{
+		"CORE legion/arch@main enabled=true commit=" + apitest.ShaArch + " error=- components=2",
+		"CORE acme/infra@main enabled=true commit=" + apitest.ShaInfra + " error=- components=1",
+	}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("agent synced sources = %q, want %q", got, want)
+	}
+	if tree := apitest.AgentRequest(t, handler, http.MethodGet, "/api/v1/projects/CORE/architecture", nil, "agent-token"); tree.Code != http.StatusOK {
+		t.Fatalf("agent tree: status=%d body=%s", tree.Code, tree.Body.String())
+	}
+	removed := apitest.AgentRequest(t, handler, http.MethodDelete, apitest.SourcePath("CORE", "acme/infra"), map[string]any{
+		"actor": session("agent-architecture-delete"),
+	}, writer)
+	if removed.Code != http.StatusNoContent {
+		t.Fatalf("agent delete acme/infra: status=%d body=%s", removed.Code, removed.Body.String())
+	}
+	if got, want := sourceEvents(t, database), []string{
+		"CORE legion/arch@main deleted=false by agent-architecture-put",
+		"CORE acme/infra@main deleted=false by agent-architecture-put",
+		"CORE acme/infra@main deleted=true by agent-architecture-delete",
+	}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("source events = %q, want %q", got, want)
+	}
+}
+
+func TestArchitectureSourceAccessFailuresAnswer409(t *testing.T) {
+	t.Parallel()
+	fake := &apitest.FakeGitHubApp{Installations: map[string]string{"legion/noread": "none"}}
+	handler, database := testserver.NewArchitectureSourceServer(t, fake)
+	apitest.CreateTestProject(t, handler, "CORE")
+
+	notInstalled := apitest.DispatchRequest(t, handler, http.MethodPut, apitest.SourcePath("CORE", "legion/missing"), map[string]string{"branch": "main"}, "alice")
+	body := apitest.DecodeBody[map[string]string](t, notInstalled)
+	if notInstalled.Code != http.StatusConflict || body["code"] != "SOURCE_ACCESS" || !strings.Contains(body["error"], "not installed on legion/missing") {
+		t.Fatalf("uninstalled repository: status=%d body=%s", notInstalled.Code, notInstalled.Body.String())
+	}
+
+	noContents := apitest.DispatchRequest(t, handler, http.MethodPut, apitest.SourcePath("CORE", "legion/noread"), map[string]string{"branch": "main"}, "alice")
+	body = apitest.DecodeBody[map[string]string](t, noContents)
+	if noContents.Code != http.StatusConflict || body["code"] != "SOURCE_ACCESS" || !strings.Contains(body["error"], "Contents: read") {
+		t.Fatalf("contents none: status=%d body=%s", noContents.Code, noContents.Body.String())
+	}
+
+	if sources := apitest.ListSources(t, handler, "CORE"); len(sources) != 0 {
+		t.Fatalf("refused saves wrote sources: %q", apitest.SourceStrings(sources))
+	}
+	if events := sourceEvents(t, database); len(events) != 0 {
+		t.Fatalf("refused saves wrote events: %q", events)
+	}
+}
+
+func TestArchitectureSourceWithoutAppKeyAnswers409(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	apitest.CreateTestProject(t, handler, "CORE")
+	response := apitest.DispatchRequest(t, handler, http.MethodPut, apitest.SourcePath("CORE", "legion/arch"), map[string]string{"branch": "main"}, "alice")
+	body := apitest.DecodeBody[map[string]string](t, response)
+	if response.Code != http.StatusConflict || body["code"] != "SOURCE_ACCESS" || !strings.Contains(body["error"], "private key") {
+		t.Fatalf("no app key: status=%d body=%s", response.Code, response.Body.String())
+	}
+}
+
+func TestArchitectureSourceInputValidation(t *testing.T) {
+	t.Parallel()
+	fake := &apitest.FakeGitHubApp{
+		Installations: map[string]string{"legion/arch": "read", "mona-cat_octo/arch": "read"},
+		Repos:         map[string]*apitest.FakeArchitectureRepo{"mona-cat_octo/arch": {Commit: apitest.ShaArch, Files: apitest.ArchFiles()}},
+	}
+	handler, _ := testserver.NewArchitectureSourceServer(t, fake)
+	apitest.CreateTestProject(t, handler, "CORE")
+
+	for name, input := range map[string]struct{ repo, branch string }{
+		"extra segment":                {"legion/arch%2Fdeep", "main"},
+		"whitespace":                   {"legion/ar%20ch", "main"},
+		"missing branch":               {"legion/arch", "  "},
+		"owner charset":                {"leg!on/arch", "main"},
+		"owner dot":                    {"le.gion/arch", "main"},
+		"owner slash":                  {"leg%2Fion/arch", "main"},
+		"owner edge dash":              {"-legion/arch", "main"},
+		"owner edge underscore":        {"_legion/arch", "main"},
+		"owner past 39 characters":     {strings.Repeat("a", 40) + "/arch", "main"},
+		"dot-dot after .git trim":      {"legion/...git", "main"},
+		"dot after .git trim":          {"legion/..git", "main"},
+		"empty after .git trim":        {"legion/.git", "main"},
+		"empty after two .git trims":   {"acme/.git.git", "main"},
+		"dot-dot after two .git trims": {"acme/...git.git", "main"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			response := apitest.DispatchRequest(t, handler, http.MethodPut, apitest.SourcePath("CORE", input.repo), map[string]string{"branch": input.branch}, "alice")
+			if response.Code != http.StatusBadRequest || apitest.DecodeBody[map[string]string](t, response)["code"] != "SOURCE_INPUT" {
+				t.Fatalf("%s: status=%d body=%s", name, response.Code, response.Body.String())
+			}
+		})
+	}
+	for _, request := range []struct{ method, target string }{
+		{http.MethodDelete, apitest.SourcePath("CORE", "leg!on/arch")},
+		{http.MethodPost, apitest.SourcePath("CORE", "leg!on/arch") + "/sync"},
+	} {
+		response := apitest.DispatchRequest(t, handler, request.method, request.target, nil, "alice")
+		if response.Code != http.StatusBadRequest || apitest.DecodeBody[map[string]string](t, response)["code"] != "SOURCE_INPUT" {
+			t.Fatalf("%s %s: status=%d body=%s", request.method, request.target, response.Code, response.Body.String())
+		}
+	}
+	if fake.TokenMints != 0 {
+		t.Fatalf("invalid input reached GitHub: %d mints", fake.TokenMints)
+	}
+	if owner, name, err := core.ParseSourceRepoForTest("/arch"); err == nil {
+		t.Fatalf("parseSourceRepo(/arch) = %q, %q; want an empty owner refused", owner, name)
+	}
+	if owner, name, err := core.ParseSourceRepoForTest(" Legion/Arch.git\n"); err != nil || owner != "legion" || name != "arch" {
+		t.Fatalf("parseSourceRepo(%q) = %q, %q, %v; want legion and arch", " Legion/Arch.git\n", owner, name, err)
+	}
+
+	if saved := testserver.PutSource(t, handler, "CORE", "Mona-Cat_Octo/arch", "main"); saved.Repo != "mona-cat_octo/arch" {
+		t.Fatalf("saved a managed user's source as %q, want mona-cat_octo/arch", saved.Repo)
+	}
+
+	missingProject := apitest.DispatchRequest(t, handler, http.MethodPut, apitest.SourcePath("NOPE", "legion/arch"), map[string]string{"branch": "main"}, "alice")
+	if missingProject.Code != http.StatusNotFound {
+		t.Fatalf("unknown project: status=%d body=%s", missingProject.Code, missingProject.Body.String())
+	}
+}
+
+func TestArchitectureSourceRePutRevalidatesBeforeWriting(t *testing.T) {
+	t.Parallel()
+	fake := &apitest.FakeGitHubApp{
+		Installations: map[string]string{"legion/arch": "write"},
+		Repos:         map[string]*apitest.FakeArchitectureRepo{"legion/arch": {Commit: apitest.ShaOne, Files: apitest.ArchFiles()}},
+	}
+	handler, _ := testserver.NewArchitectureSourceServer(t, fake)
+	apitest.CreateTestProject(t, handler, "CORE")
+	testserver.PutSource(t, handler, "CORE", "legion/arch", "main")
+
+	fake.Installations = map[string]string{}
+	rePut := apitest.DispatchRequest(t, handler, http.MethodPut, apitest.SourcePath("CORE", "legion/arch"), map[string]string{"branch": "release"}, "alice")
+	if rePut.Code != http.StatusConflict || apitest.DecodeBody[map[string]string](t, rePut)["code"] != "SOURCE_ACCESS" {
+		t.Fatalf("re-put after uninstall: status=%d body=%s", rePut.Code, rePut.Body.String())
+	}
+	if got, want := apitest.SourceStrings(apitest.ListSources(t, handler, "CORE")), []string{
+		"CORE legion/arch@main enabled=true commit=- error=- components=0",
+	}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("sources after the failed re-put = %q, want %q", got, want)
+	}
+}
+
+// A branch the repository does not have is refused before any write, as the sync would refuse it:
+// 409 SOURCE_ACCESS naming the branch and the repository, and no source row or event.
+func TestArchitectureSourcePutRefusesAMissingBranch(t *testing.T) {
+	t.Parallel()
+	fake := &apitest.FakeGitHubApp{
+		Installations: map[string]string{"legion/arch": "read"},
+		Repos:         map[string]*apitest.FakeArchitectureRepo{"legion/arch": {Commit: apitest.ShaOne, Files: apitest.ArchFiles(), BranchMissing: true}},
+	}
+	handler, database := testserver.NewArchitectureSourceServer(t, fake)
+	apitest.CreateTestProject(t, handler, "CORE")
+
+	refused := apitest.DispatchRequest(t, handler, http.MethodPut, apitest.SourcePath("CORE", "legion/arch"), map[string]string{"branch": "gone"}, "alice")
+	if refused.Code != http.StatusConflict {
+		t.Fatalf("put on a missing branch: status=%d body=%s, want 409 SOURCE_ACCESS", refused.Code, refused.Body.String())
+	}
+	if body := apitest.DecodeBody[map[string]string](t, refused); body["code"] != "SOURCE_ACCESS" || !strings.Contains(body["error"], "the branch does not exist: gone on legion/arch") {
+		t.Fatalf("put on a missing branch: body=%s, want SOURCE_ACCESS naming gone on legion/arch", refused.Body.String())
+	}
+	if sources := apitest.ListSources(t, handler, "CORE"); len(sources) != 0 {
+		t.Fatalf("refused save wrote sources: %q", apitest.SourceStrings(sources))
+	}
+	if events := sourceEvents(t, database); len(events) != 0 {
+		t.Fatalf("refused save wrote events: %q", events)
+	}
+}
+
+// Re-pointing a source at a branch the repository does not have is refused the same way, and the
+// stored source keeps its branch, its sync bookkeeping and its components.
+func TestArchitectureSourceRePutRefusesAMissingBranch(t *testing.T) {
+	t.Parallel()
+	fake := &apitest.FakeGitHubApp{
+		Installations: map[string]string{"legion/arch": "read"},
+		Repos:         map[string]*apitest.FakeArchitectureRepo{"legion/arch": {Commit: apitest.ShaOne, Files: apitest.ArchFiles()}},
+	}
+	handler, database := testserver.NewArchitectureSourceServer(t, fake)
+	apitest.CreateTestProject(t, handler, "CORE")
+	testserver.PutSource(t, handler, "CORE", "legion/arch", "main")
+	synced := testserver.SyncSource(t, handler, "CORE", "legion/arch")
+	want := "CORE legion/arch@main enabled=true commit=" + apitest.ShaOne + " error=- components=2"
+	if got := synced.String(); got != want {
+		t.Fatalf("synced source = %s, want %s", got, want)
+	}
+
+	fake.Repos["legion/arch"].BranchMissing = true
+	refused := apitest.DispatchRequest(t, handler, http.MethodPut, apitest.SourcePath("CORE", "legion/arch"), map[string]string{"branch": "gone"}, "alice")
+	if refused.Code != http.StatusConflict {
+		t.Fatalf("re-put on a missing branch: status=%d body=%s, want 409 SOURCE_ACCESS", refused.Code, refused.Body.String())
+	}
+	if body := apitest.DecodeBody[map[string]string](t, refused); body["code"] != "SOURCE_ACCESS" || !strings.Contains(body["error"], "the branch does not exist: gone on legion/arch") {
+		t.Fatalf("re-put on a missing branch: body=%s, want SOURCE_ACCESS naming gone on legion/arch", refused.Body.String())
+	}
+	sources := apitest.ListSources(t, handler, "CORE")
+	if got := apitest.SourceStrings(sources); !reflect.DeepEqual(got, []string{want}) {
+		t.Fatalf("sources after the refused re-put = %q, want %q", got, []string{want})
+	}
+	if sources[0].LastSyncAt == nil || synced.LastSyncAt == nil || *sources[0].LastSyncAt != *synced.LastSyncAt {
+		t.Fatalf("refused re-put moved last_sync_at from %v to %v", synced.LastSyncAt, sources[0].LastSyncAt)
+	}
+	if got, want := sourceEvents(t, database), []string{"CORE legion/arch@main deleted=false by alice"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("source events = %q, want %q", got, want)
+	}
+}
+
+// A save takes only the name of a branch the repository has. A full commit SHA, a relative ref,
+// HEAD or a `refs/` path each resolve to a commit on the sync's commits read, but none is a
+// branch: each is refused before any write, 409 SOURCE_ACCESS naming the value and the
+// repository, with no source row and no event; and re-pointing a saved source at one leaves the
+// source on its branch.
+func TestArchitectureSourcePutRefusesACommitThatIsNoBranch(t *testing.T) {
+	t.Parallel()
+	fake := &apitest.FakeGitHubApp{
+		Installations: map[string]string{"legion/arch": "read"},
+		Repos:         map[string]*apitest.FakeArchitectureRepo{"legion/arch": {Commit: apitest.ShaOne, Files: apitest.ArchFiles()}},
+	}
+	handler, database := testserver.NewArchitectureSourceServer(t, fake)
+	apitest.CreateTestProject(t, handler, "CORE")
+	commitish := []string{apitest.ShaOne, "main~1", "main^", "HEAD", "refs/heads/main"}
+
+	refuse := func(t *testing.T, branch string) {
+		t.Helper()
+		refused := apitest.DispatchRequest(t, handler, http.MethodPut, apitest.SourcePath("CORE", "legion/arch"), map[string]string{"branch": branch}, "alice")
+		if refused.Code != http.StatusConflict {
+			t.Fatalf("put on %q: status=%d body=%s, want 409 SOURCE_ACCESS", branch, refused.Code, refused.Body.String())
+		}
+		if body := apitest.DecodeBody[map[string]string](t, refused); body["code"] != "SOURCE_ACCESS" || !strings.Contains(body["error"], "the branch does not exist: "+branch+" on legion/arch") {
+			t.Fatalf("put on %q: body=%s, want SOURCE_ACCESS naming %s on legion/arch", branch, refused.Body.String(), branch)
+		}
+	}
+	for _, branch := range commitish {
+		t.Run("save "+branch, func(t *testing.T) {
+			refuse(t, branch)
+			if sources := apitest.ListSources(t, handler, "CORE"); len(sources) != 0 {
+				t.Fatalf("refused save of %q wrote sources: %q", branch, apitest.SourceStrings(sources))
+			}
+			if events := sourceEvents(t, database); len(events) != 0 {
+				t.Fatalf("refused save of %q wrote events: %q", branch, events)
+			}
+		})
+	}
+
+	testserver.PutSource(t, handler, "CORE", "legion/arch", "main")
+	for _, branch := range commitish {
+		t.Run("re-save "+branch, func(t *testing.T) {
+			refuse(t, branch)
+			if got, want := apitest.SourceStrings(apitest.ListSources(t, handler, "CORE")), []string{
+				"CORE legion/arch@main enabled=true commit=- error=- components=0",
+			}; !reflect.DeepEqual(got, want) {
+				t.Fatalf("sources after the refused re-save of %q = %q, want %q", branch, got, want)
+			}
+			if got, want := sourceEvents(t, database), []string{"CORE legion/arch@main deleted=false by alice"}; !reflect.DeepEqual(got, want) {
+				t.Fatalf("source events after the refused re-save of %q = %q, want %q", branch, got, want)
+			}
+		})
+	}
+}
+
+// The server's importer records a refusal of the notes under the build the server serves, so a
+// process of another build reads that tree again.
+func TestTheSyncRouteRecordsARefusalOfTheNotesUnderTheServersBuild(t *testing.T) {
+	t.Parallel()
+	fake := apitest.TwoSourceFake()
+	options := testserver.ArchitectureAppOptions(t, fake)
+	options.BuildCommit = shaRelease
+	handler, database, _ := testserver.NewTestServer(t, options)
+	apitest.CreateTestProject(t, handler, "CORE")
+	testserver.PutSource(t, handler, "CORE", "legion/arch", "main")
+	arch := fake.Repos["legion/arch"]
+	arch.Commit = shaBroken
+	arch.Files = map[string]string{"api.md": "x\n", "API.md": "duplicate\n"}
+
+	synced := testserver.SyncSource(t, handler, "CORE", "legion/arch")
+	if synced.LastError == nil || !strings.Contains(*synced.LastError, "duplicate component id") {
+		t.Fatalf("the sync of notes that do not parse = %s; want the parse failure on the row", synced)
+	}
+	var build string
+	if err := database.Pool.QueryRow(context.Background(), `
+		select coalesce(failed_tree_build, '<null>') from architecture_sources
+		where project_key = 'CORE' and repo = 'legion/arch' and failed_tree_at = last_sync_at`).Scan(&build); err != nil {
+		t.Fatalf("read the recorded refusal: %v", err)
+	}
+	if build != shaRelease {
+		t.Fatalf("the refusal is recorded under build %q; want the server's, %q", build, shaRelease)
+	}
+}
+
+// The one-source Refresh route (and the `dispatch architecture-sync --repo` command that rides
+// it): a happy import answers the updated row; a rejected model still answers 200 with the reason
+// on the row, because the HTTP call itself succeeded and the previous projection stays up; a
+// credential or branch problem is 409. It imports its own source only.
+func TestArchitectureSourceSyncRoute(t *testing.T) {
+	t.Parallel()
+	fake := apitest.TwoSourceFake()
+	handler, database := testserver.NewArchitectureSourceServer(t, fake)
+	apitest.CreateTestProject(t, handler, "CORE")
+	arch := fake.Repos["legion/arch"]
+	arch.Commit = apitest.ShaOne
+
+	if missing := apitest.AgentRequest(t, handler, http.MethodPost, apitest.SourcePath("CORE", "legion/arch")+"/sync", nil, "agent-token"); missing.Code != http.StatusNotFound ||
+		apitest.DecodeBody[map[string]string](t, missing)["code"] != "SOURCE_NOT_FOUND" {
+		t.Fatalf("sync without a source: status=%d body=%s", missing.Code, missing.Body.String())
+	}
+	testserver.PutSource(t, handler, "CORE", "legion/arch", "main")
+	testserver.PutSource(t, handler, "CORE", "acme/infra", "main")
+	if want := []string{"legion/arch@main", "acme/infra@main"}; !reflect.DeepEqual(fake.HeadReads, want) {
+		t.Fatalf("head reads of the saves = %q, want %q", fake.HeadReads, want)
+	}
+	fake.HeadReads = nil
+	if other := apitest.DispatchRequest(t, handler, http.MethodPost, apitest.SourcePath("CORE", "other/repo")+"/sync", nil, "alice"); other.Code != http.StatusNotFound ||
+		apitest.DecodeBody[map[string]string](t, other)["code"] != "SOURCE_NOT_FOUND" {
+		t.Fatalf("sync of a repository that is not a source: status=%d body=%s", other.Code, other.Body.String())
+	}
+
+	synced := apitest.AgentRequest(t, handler, http.MethodPost, apitest.SourcePath("CORE", "legion/arch")+"/sync", nil, "agent-token")
+	if synced.Code != http.StatusOK {
+		t.Fatalf("sync: status=%d body=%s", synced.Code, synced.Body.String())
+	}
+	if got := apitest.DecodeStrict[testserver.ArchitectureSourceWrite](t, synced); got.String() != "CORE legion/arch@main enabled=true commit="+apitest.ShaOne+" error=- components=2" || got.LastSyncAt == nil {
+		t.Fatalf("sync response: %s (last_sync_at %v)", got, got.LastSyncAt)
+	}
+	components := func() string {
+		t.Helper()
+		var ids string
+		if err := database.Pool.QueryRow(context.Background(), `
+			select coalesce(string_agg(id, ',' order by id), '') from components where project_key = 'CORE'
+		`).Scan(&ids); err != nil {
+			t.Fatalf("read components: %v", err)
+		}
+		return ids
+	}
+	if got := components(); got != "api,store" {
+		t.Fatalf("components = %q, want api,store", got)
+	}
+
+	arch.Commit = shaBroken
+	arch.Files = map[string]string{"api.md": "x\n", "API.md": "duplicate\n"}
+	rejected := testserver.SyncSource(t, handler, "CORE", "legion/arch")
+	if rejected.LastError == nil || !strings.Contains(*rejected.LastError, "duplicate component id") {
+		t.Fatalf("rejected response last_error: %s", rejected)
+	}
+	if rejected.LastCommit == nil || *rejected.LastCommit != apitest.ShaOne || rejected.Components != 2 {
+		t.Fatalf("rejected import moved the source: %s", rejected)
+	}
+	if got := components(); got != "api,store" {
+		t.Fatalf("components after a rejected import = %q, want api,store", got)
+	}
+
+	arch.Commit = shaNul
+	arch.Files = map[string]string{"api.md": "---\ntitle: \"HTTP\\0API\"\n---\nThe API.\n", "store.md": "---\ntitle: Store\n---\nThe store.\n"}
+	escaped := testserver.SyncSource(t, handler, "CORE", "legion/arch")
+	if escaped.LastError == nil || !strings.Contains(*escaped.LastError, "api.md: front matter title") || escaped.LastCommit == nil || *escaped.LastCommit != apitest.ShaOne {
+		t.Fatalf("front matter NUL response: %s", escaped)
+	}
+
+	arch.Commit = shaNulKey
+	arch.Files = map[string]string{"api.md": "---\n\"\\0\": value\n---\nThe API.\n", "store.md": "---\ntitle: Store\n---\nThe store.\n"}
+	key := testserver.SyncSource(t, handler, "CORE", "legion/arch")
+	if key.LastError == nil || !strings.Contains(*key.LastError, "api.md: front matter") || strings.IndexByte(*key.LastError, 0) >= 0 || key.LastCommit == nil || *key.LastCommit != apitest.ShaOne {
+		t.Fatalf("front matter NUL key response: %s", key)
+	}
+
+	arch.TreeStatus = http.StatusInternalServerError
+	syncUnderAKey := func() *httptest.ResponseRecorder {
+		return apitest.KeyedRequest(t, handler, http.MethodPost, apitest.SourcePath("CORE", "legion/arch")+"/sync", nil, "alice", "sync-while-github-fails")
+	}
+	unread := syncUnderAKey()
+	if unread.Code != http.StatusOK {
+		t.Fatalf("sync while GitHub fails: status=%d body=%s", unread.Code, unread.Body.String())
+	}
+	failed := apitest.DecodeStrict[testserver.ArchitectureSourceWrite](t, unread)
+	if failed.LastError == nil || !strings.Contains(*failed.LastError, "status 500") || failed.LastCommit == nil || *failed.LastCommit != apitest.ShaOne {
+		t.Fatalf("sync while GitHub fails: %s; want GitHub's failure on the row", failed)
+	}
+	arch.TreeStatus = 0
+	if again := syncUnderAKey(); again.Code != http.StatusOK || !apitest.Replayed(again) || apitest.DecodeStrict[testserver.ArchitectureSourceWrite](t, again).String() != failed.String() {
+		t.Fatalf("the same sync sent again under its key: status=%d replayed=%t body=%s; want %s replayed", again.Code, apitest.Replayed(again), again.Body.String(), failed)
+	}
+
+	arch.BranchMissing = true
+	blocked := apitest.DispatchRequest(t, handler, http.MethodPost, apitest.SourcePath("CORE", "legion/arch")+"/sync", nil, "alice")
+	if blocked.Code != http.StatusConflict || apitest.DecodeBody[map[string]string](t, blocked)["code"] != "SOURCE_ACCESS" {
+		t.Fatalf("missing branch: status=%d body=%s", blocked.Code, blocked.Body.String())
+	}
+
+	for _, read := range fake.HeadReads {
+		if read != "legion/arch@main" {
+			t.Fatalf("the one-source sync read %s; head reads %q", read, fake.HeadReads)
+		}
+	}
+	if got, want := apitest.ListSources(t, handler, "CORE")[1].String(), "CORE acme/infra@main enabled=true commit=- error=- components=0"; got != want {
+		t.Fatalf("acme/infra after legion/arch's syncs = %s, want %s", got, want)
+	}
+}
+
+func TestASyncWhoseCommitFailsLandsOnceThroughARetry(t *testing.T) {
+	t.Parallel()
+	const v2 = "/api/v2/projects/CORE/architecture-syncs"
+	both := []string{"legion/arch", "acme/infra"}
+	for _, route := range []struct {
+		name, target string
+		body         any
+		imports      []string
+	}{
+		{"one source", apitest.SourcePath("CORE", "acme/infra") + "/sync", nil, []string{"acme/infra"}},
+		{"every source", "/api/v1/projects/CORE/architecture-sources/sync", nil, both},
+		{"every source for an older client", "/api/v1/projects/CORE/architecture-source/sync", nil, both},
+		{"every source at v2", v2, map[string]any{}, both},
+		{"named sources at v2", v2, map[string]any{"repos": both}, both},
+	} {
+		for _, commit := range []struct{ name, wrote string }{
+			{"of the installation", `select installation_id = 77 from architecture_sources where repo = 'acme/infra'`},
+			{"of the import", `select exists (select from components where id = 'deploy')`},
+		} {
+			t.Run(route.name+", the commit "+commit.name, func(t *testing.T) {
+				t.Parallel()
+				handler, database := testserver.NewArchitectureSourceServer(t, apitest.TwoSourceFake())
+				apitest.CreateTestProject(t, handler, "CORE")
+				testserver.PutSource(t, handler, "CORE", "legion/arch", "main")
+				testserver.PutSource(t, handler, "CORE", "acme/infra", "main")
+				apitest.SeedExec(t, database, "installations that GitHub has replaced", `update architecture_sources set installation_id = 1`)
+				send := func(ctx context.Context) *httptest.ResponseRecorder {
+					request := apitest.NewDispatchRequest(t, http.MethodPost, route.target, route.body, "alice").WithContext(ctx)
+					request.Header.Set(contracts.IdempotencyKeyHeader, "sync-after-a-failed-commit")
+					response := httptest.NewRecorder()
+					handler.ServeHTTP(response, request)
+					return response
+				}
+
+				var failed atomic.Bool
+				broken := send(store.WithBeforeRequestWriteCommit(t.Context(), func(ctx context.Context, tx pgx.Tx) error {
+					var wrote bool
+					if err := tx.QueryRow(ctx, commit.wrote).Scan(&wrote); err != nil {
+						return err
+					}
+					if wrote {
+						failed.Store(true)
+						return fmt.Errorf("the test fails the commit %s", commit.name)
+					}
+					return nil
+				}))
+				if !failed.Load() {
+					t.Fatalf("no commit %s was failed: %d %s", commit.name, broken.Code, broken.Body)
+				}
+				if broken.Code != http.StatusInternalServerError {
+					t.Errorf("the sync whose commit failed: %d %s, want 500", broken.Code, broken.Body)
+				}
+				for _, source := range apitest.ListSources(t, handler, "CORE") {
+					if source.LastError != nil {
+						t.Errorf("the failed commit is recorded as the result of a sync: %s", source)
+					}
+				}
+				again := send(t.Context())
+				if again.Code != http.StatusOK || apitest.Replayed(again) {
+					t.Fatalf("the same sync sent again under its key: %d %s (replayed=%t), want 200 run", again.Code, again.Body, apitest.Replayed(again))
+				}
+				want := []string{
+					"CORE legion/arch@main enabled=true commit=- error=- components=0",
+					"CORE acme/infra@main enabled=true commit=" + apitest.ShaInfra + " error=- components=1",
+				}
+				if len(route.imports) == 2 {
+					want[0] = "CORE legion/arch@main enabled=true commit=" + apitest.ShaArch + " error=- components=2"
+				}
+				if got := apitest.SourceStrings(apitest.ListSources(t, handler, "CORE")); !reflect.DeepEqual(got, want) {
+					t.Errorf("both tries left the sources %q, want %q", got, want)
+				}
+				rows, err := database.Pool.Query(t.Context(), `
+					select type || ' ' || (payload->>'repo') from events where type like 'architecture.%' order by id`)
+				if err != nil {
+					t.Fatalf("read the events of the imports: %v", err)
+				}
+				events, err := pgx.CollectRows(rows, pgx.RowTo[string])
+				if err != nil {
+					t.Fatalf("read the events of the imports: %v", err)
+				}
+				synced := make([]string, len(route.imports))
+				for index, repo := range route.imports {
+					synced[index] = "architecture.synced " + repo
+				}
+				if !reflect.DeepEqual(events, synced) {
+					t.Errorf("both tries left the events %q, want %q", events, synced)
+				}
+			})
+		}
+	}
+}
+
+// The every-source Refresh imports each source whatever another's import did, and answers every
+// row with its own outcome: one source's model error or access failure is on that row, and the
+// other source still imports.
+func TestArchitectureSourcesSyncEverySource(t *testing.T) {
+	t.Parallel()
+	handler, _ := testserver.NewTestHandlerWithStore(t)
+	apitest.CreateTestProject(t, handler, "CORE")
+	for _, target := range []string{"/api/v1/projects/CORE/architecture-sources/sync", "/api/v1/projects/NOPE/architecture-sources/sync"} {
+		missing := apitest.DispatchRequest(t, handler, http.MethodPost, target, nil, "alice")
+		if missing.Code != http.StatusNotFound || apitest.DecodeBody[map[string]string](t, missing)["code"] != "SOURCE_NOT_FOUND" {
+			t.Fatalf("POST %s without a source: status=%d body=%s", target, missing.Code, missing.Body.String())
+		}
+	}
+
+	healthy := map[string]string{
+		"legion/arch": "CORE legion/arch@main enabled=true commit=" + apitest.ShaArch + " error=- components=2",
+		"acme/infra":  "CORE acme/infra@main enabled=true commit=" + apitest.ShaInfra + " error=- components=1",
+	}
+	for _, tc := range []struct {
+		name    string
+		failing string
+		access  bool
+		want    string
+	}{
+		{"model error on the second source", "acme/infra", false,
+			`CORE acme/infra@main enabled=true commit=` + apitest.ShaInfra + ` error=broken.md: unknown parent "nowhere" components=1`},
+		{"model error on the first source", "legion/arch", false,
+			`CORE legion/arch@main enabled=true commit=` + apitest.ShaArch + ` error=broken.md: unknown parent "nowhere" components=2`},
+		{"access failure on the second source", "acme/infra", true,
+			"CORE acme/infra@main enabled=true commit=" + apitest.ShaInfra + " error=the branch does not exist: main on acme/infra components=1"},
+		{"access failure on the first source", "legion/arch", true,
+			"CORE legion/arch@main enabled=true commit=" + apitest.ShaArch + " error=the branch does not exist: main on legion/arch components=2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := apitest.TwoSourceFake()
+			handler, _ := testserver.NewArchitectureSourceServer(t, fake)
+			apitest.CreateTestProject(t, handler, "CORE")
+			testserver.PutSource(t, handler, "CORE", "legion/arch", "main")
+			testserver.PutSource(t, handler, "CORE", "acme/infra", "main")
+			if got, want := apitest.SourceStrings(syncSources(t, handler, "CORE")), []string{healthy["legion/arch"], healthy["acme/infra"]}; !reflect.DeepEqual(got, want) {
+				t.Fatalf("first sync = %q, want %q", got, want)
+			}
+
+			failing := fake.Repos[tc.failing]
+			if tc.access {
+				failing.BranchMissing = true
+			} else {
+				failing.Commit = shaBroken
+				failing.Files = map[string]string{"broken.md": "---\ntitle: Broken\nparent: nowhere\n---\nBroken.\n"}
+			}
+			fake.HeadReads = nil
+			synced := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects/CORE/architecture-sources/sync", nil, "alice")
+			if synced.Code != http.StatusOK {
+				t.Fatalf("sync every source: status=%d body=%s", synced.Code, synced.Body.String())
+			}
+			if want := []string{"legion/arch@main", "acme/infra@main"}; !reflect.DeepEqual(fake.HeadReads, want) {
+				t.Fatalf("head reads = %q, want both sources attempted: %q", fake.HeadReads, want)
+			}
+			want := []string{healthy["legion/arch"], healthy["acme/infra"]}
+			if tc.failing == "legion/arch" {
+				want[0] = tc.want
+			} else {
+				want[1] = tc.want
+			}
+			rows := apitest.DecodeStrict[[]apitest.ArchitectureSourceResponse](t, synced)
+			if got := apitest.SourceStrings(rows); !reflect.DeepEqual(got, want) {
+				t.Fatalf("sync every source = %q, want %q", got, want)
+			}
+			for _, row := range rows {
+				if row.LastSyncAt == nil || row.CreatedAt == "" || !strings.Contains(string(row.CreatedBy), `"alice"`) {
+					t.Fatalf("row %s: last_sync_at %v created_at %q created_by %s", row, row.LastSyncAt, row.CreatedAt, row.CreatedBy)
+				}
+			}
+			if got := apitest.SourceStrings(apitest.ListSources(t, handler, "CORE")); !reflect.DeepEqual(got, want) {
+				t.Fatalf("listed after the sync = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// Re-pointing a source at another branch whose architecture files are
+// byte-identical must still re-project: the PUT resets the subtree memory so
+// the next sync records a snapshot for the new branch's commit rather than
+// taking the unchanged-tree short-circuit against the old branch's import.
+func TestArchitectureSourceRePutReprojectsAnIdenticalTree(t *testing.T) {
+	t.Parallel()
+	fake := &apitest.FakeGitHubApp{
+		Installations: map[string]string{"legion/arch": "read"},
+		Repos:         map[string]*apitest.FakeArchitectureRepo{"legion/arch": {Commit: apitest.ShaOne, Files: apitest.ArchFiles()}},
+	}
+	handler, database := testserver.NewArchitectureSourceServer(t, fake)
+	apitest.CreateTestProject(t, handler, "CORE")
+	testserver.PutSource(t, handler, "CORE", "legion/arch", "main")
+	testserver.SyncSource(t, handler, "CORE", "legion/arch")
+
+	fake.Repos["legion/arch"].Commit = shaRelease
+	testserver.PutSource(t, handler, "CORE", "legion/arch", "release")
+	testserver.SyncSource(t, handler, "CORE", "legion/arch")
+
+	var snapshots int
+	var snapshotCommit string
+	if err := database.Pool.QueryRow(context.Background(), `
+		select count(*), (select commit from architecture_snapshots where project_key = 'CORE' order by id desc limit 1)
+		from architecture_snapshots where project_key = 'CORE'
+	`).Scan(&snapshots, &snapshotCommit); err != nil {
+		t.Fatalf("snapshots: %v", err)
+	}
+	if snapshots != 2 || snapshotCommit != shaRelease {
+		t.Fatalf("snapshots = %d newest %q, want 2 with %s (the re-pointed source must re-project)", snapshots, snapshotCommit, shaRelease)
+	}
+	var owned string
+	if err := database.Pool.QueryRow(context.Background(), `
+		select string_agg(distinct s.commit, ',') from components c
+		join architecture_snapshots s on s.id = c.snapshot_id where c.project_key = 'CORE'
+	`).Scan(&owned); err != nil || owned != shaRelease {
+		t.Fatalf("components owned by snapshot %q err %v, want %s", owned, err, shaRelease)
+	}
+}
