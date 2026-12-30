@@ -15,7 +15,8 @@ const OwnerDerivesIssueEvents OwnerRule = "append the issue events a write deriv
 // OwnerRepairsIssueTree restores closed ancestors and their documents and asks when a visible child reopens.
 const OwnerRepairsIssueTree OwnerRule = "reopen the closed issues above a child"
 
-// OwnerJudgesSpecForm applies approved definitions across hidden spec ancestors without disclosing them, and tells a
+// OwnerJudgesSpecForm reads every approved definition of a spec, so that which of them count for a document follows the
+// document's project and not its reader: a private project's count for that project's documents alone. It also tells a
 // write that gives a check a CI job whether the check holds a result, whoever may see it.
 const OwnerJudgesSpecForm OwnerRule = "judge a document's form by the whole spec and every recorded result"
 
