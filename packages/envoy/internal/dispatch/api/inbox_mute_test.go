@@ -990,8 +990,8 @@ func TestMuteAndDismissFollowDeepIssueMessages(t *testing.T) {
 func TestMutedAskThreadStaysRestorableWhenTheAskIsHandedToTheMuter(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{inboxMuteEnabled: true})
-	served.deps.ResolveWriteDestinations = func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
-		return outbox.SelectWriteDestinations(ctx, outbox.Deps{Store: database}, ids)
+	served.deps.ResolveWriteDestinations = func(ctx context.Context, envoy func() context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
+		return outbox.SelectWriteDestinations(ctx, envoy, outbox.Deps{Store: database}, ids)
 	}
 	issue := createInteractionIssue(t, handler, "TEST", "Prepare a release", "A spec")
 	assignIssue(t, handler, issue.Key, "bob")

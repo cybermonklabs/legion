@@ -1110,11 +1110,13 @@ func (s *server) answerHeldKey(
 	case keyRecovered:
 		stored := held.storedSuccess()
 		if stored != nil && !route.resumes {
-			ended, err := s.answerEndedByDelete(r.Context(), held)
-			if err != nil {
+			var ended bool
+			var err error
+			if held, ended, err = s.heldAnswerNow(r, held); err != nil {
 				s.refuseKeyed(w, r, route, err, nil)
 				return true
 			}
+			stored = held.storedSuccess()
 			if ended {
 				stored = nil
 			}
@@ -1272,7 +1274,7 @@ func (s *server) replayAnswer(w http.ResponseWriter, r *http.Request, route keye
 			return
 		}
 	}
-	ended, err := s.answerEndedByDelete(r.Context(), held)
+	held, ended, err := s.heldAnswerNow(r, held)
 	if err != nil {
 		s.refuseKeyed(w, r, route, err, nil)
 		return
@@ -1342,13 +1344,13 @@ const answerEndedQuery = `
 	    )
 `
 
-func (s *server) answerEndedByDelete(ctx context.Context, held heldRequestKey) (bool, error) {
+func answerEndedByDelete(ctx context.Context, q store.Queryer, held heldRequestKey) (bool, error) {
 	holdings := answerHoldingsOf(held.storedSuccess())
 	if len(holdings.ids) == 0 {
 		return false, nil
 	}
 	var ended bool
-	if err := s.deps.Store.Pool.QueryRow(ctx, answerEndedQuery,
+	if err := q.QueryRow(ctx, answerEndedQuery,
 		holdings.ids, holdings.versionDocuments, holdings.versionNumbers,
 	).Scan(&ended); err != nil {
 		return false, fmt.Errorf("read whether a delete ended a kept answer: %w", err)

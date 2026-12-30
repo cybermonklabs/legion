@@ -496,6 +496,8 @@ function customEventOrigin(message: Record<string, unknown>): string | undefined
       return "Oh My Pi workflowz keyword";
     case "xdev-mount-notice":
       return "Oh My Pi xdev mount notice";
+    case "tool-command-mount-notice":
+      return "Oh My Pi tool command mount notice";
     case "legion-phase-reminder":
       return "Legion phase reminder";
     case "legion-cyber-policy-retry":
