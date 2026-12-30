@@ -362,6 +362,43 @@ test("a changed line's number takes its line's own colour, since the muted colou
   ]);
 });
 
+test("a diff whose line numbers are too large to count apart still draws only its own lines", async () => {
+  const user = userEvent.setup();
+  type Lines = AgentStreamDiff["files"][number]["hunks"][number]["lines"];
+  const edited = (seq: number, lines: Lines): AgentStreamFrame[] => [
+    callFrame(1, [EDIT]),
+    resultFrame(seq, {
+      isError: false,
+      output: "Edited src/parser.ts",
+      status: "completed",
+      toolCallId: "edit-1",
+      view: {
+        diff: {
+          files: [
+            {
+              hunks: [{ lines, newStart: Number.MAX_SAFE_INTEGER, oldStart: 1 }],
+              path: "src/parser.ts",
+            },
+          ],
+        },
+        kind: "edit",
+      },
+    }),
+  ];
+  const drawn = () =>
+    screen.getAllByTestId("agent-diff-line").map((line) => line.lastElementChild?.textContent);
+  const view = draw(
+    edited(
+      2,
+      ["a", "b", "c", "d"].map((text) => ({ kind: "added", text }))
+    )
+  );
+  await user.click(screen.getByTestId("agent-tool-header"));
+  expect(drawn()).toEqual(["a", "b", "c", "d"]);
+  redraw(view, edited(3, [{ kind: "removed", text: "e" }]));
+  expect(drawn()).toEqual(["e"]);
+});
+
 test("an edit that failed on one file keeps the tool's own words beside the lines it changed", async () => {
   const user = userEvent.setup();
   draw([
