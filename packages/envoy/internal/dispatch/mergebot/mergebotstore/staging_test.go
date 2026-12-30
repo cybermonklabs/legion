@@ -295,6 +295,45 @@ func TestTheStagingReadGivesAPushItsLostWorkAndReason(t *testing.T) {
 	}
 }
 
+// A pod of the release before this one stores lost work with its own insert, with no reason and no
+// names, so a push can hold its row beside the recovery a pod of this release stored. The recovery
+// as the staging read gives it is the push's recovery, and a call with another reason still stores
+// nothing.
+func TestObserveCancelsResumesARecoveryBesideAnEarlierBuildsLostWork(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, work, reason string
+		named              []int
+		other              string
+	}{
+		{"names none", "workflow (cancelled)", mergebot.PushOutsideCancel, []int{}, mergebot.PushRunsAgain},
+		{"runs again", "a shard", mergebot.PushRunsAgain, nil, mergebot.PushRunsAgain},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s, p, g := pushStaging(t)
+			if _, ok, err := s.ObserveCancels(t.Context(), g.Repo, g.ID, 1, 101, []string{tc.work}, tc.named, tc.reason); !ok || err != nil {
+				t.Fatalf("this release's recovery = %v, %v", ok, err)
+			}
+			if _, err := p.Exec(t.Context(), `insert into merge_bot_staging_cancels(repo,staging,n,run,work) select $1,$2,$3,$4,work from unnest($5::text[]) work on conflict do nothing`, g.Repo, g.ID, 1, 101, []string{"start"}); err != nil {
+				t.Fatal(err)
+			}
+			got, _, _, err := s.InFlightStaging(t.Context(), g.Repo)
+			if err != nil {
+				t.Fatal(err)
+			}
+			push := got.Pushes[0]
+			if counts, ok, err := s.ObserveCancels(t.Context(), g.Repo, g.ID, 1, 101, []string{tc.work, "start"}, push.CancelNamed, tc.other); ok || err != nil || len(counts) != 0 {
+				t.Fatalf("a recovery with another reason than the read's %q = %v %v %v", push.CancelReason, counts, ok, err)
+			}
+			counts, ok, err := s.ObserveCancels(t.Context(), g.Repo, g.ID, 1, 101, push.Cancelled, push.CancelNamed, push.CancelReason)
+			if !ok || err != nil || !reflect.DeepEqual(counts, map[string]int{tc.work: 1, "start": 1}) {
+				t.Fatalf("the recovery as read, %+v = %v %v %v", push, counts, ok, err)
+			}
+		})
+	}
+}
+
 // The store keeps a timeout's jobs with the end of the push's run: once, for the push's own run
 // alone, and never with no job.
 func TestRecordStagingTimeoutStoresItsJobsWithTheRunsEnd(t *testing.T) {
@@ -410,9 +449,11 @@ func TestEndStagingWaitsForAPushsStoredLostWork(t *testing.T) {
 		{mergebot.StagingLands, false},
 		{mergebot.StagingLeaves, false},
 		{mergebot.StagingSplits, false},
+		{mergebot.StagingUnknown, false},
 		{mergebot.StagingNotReady, true},
 		{mergebot.StagingRetryUnproven, true},
 		{mergebot.StagingCancelledThrice, true},
+		{mergebot.StagingStalled, true},
 	} {
 		t.Run(string(tc.verdict), func(t *testing.T) {
 			t.Parallel()
@@ -420,14 +461,29 @@ func TestEndStagingWaitsForAPushsStoredLostWork(t *testing.T) {
 			if _, ok, err := s.ObserveCancels(t.Context(), g.Repo, g.ID, 1, 101, []string{"start"}, nil, mergebot.PushOutsideCancel); !ok || err != nil {
 				t.Fatalf("lost work = %v, %v", ok, err)
 			}
+			var ok bool
+			var err error
 			left := []mergebot.StagingLeft{{Repo: g.Repo, Staging: g.ID, Number: 2, Head: "head-2", Reason: mergebot.LeftOwnFailure, Run: 101, Test: "//pkg:x_test"}}
-			ok, err := s.EndStaging(t.Context(), g.Repo, g.ID, 1, 101, tc.verdict, left, nil, mergebot.ModeStage)
+			switch tc.verdict {
+			case mergebot.StagingUnknown:
+				left = nil
+				ok, err = s.EndUnknownStaging(t.Context(), g.Repo, g.ID, 1, 101, "the unit failed for no named cause", true, mergebot.ModeStage)
+			case mergebot.StagingStalled:
+				left = nil
+				before, _, _, readErr := s.InFlightStaging(t.Context(), g.Repo)
+				if readErr != nil {
+					t.Fatal(readErr)
+				}
+				ok, err = s.EndStalledStaging(t.Context(), g.Repo, g.ID, before.Progress(), "stalled", mergebot.ModeStage)
+			default:
+				ok, err = s.EndStaging(t.Context(), g.Repo, g.ID, 1, 101, tc.verdict, left, nil, mergebot.ModeStage)
+			}
 			var verdict *string
 			var departures int
 			if err := p.QueryRow(t.Context(), `select verdict,(select count(*) from merge_bot_staging_left where repo=$1 and staging=$2) from merge_bot_stagings where repo=$1 and id=$2`, g.Repo, g.ID).Scan(&verdict, &departures); err != nil {
 				t.Fatal(err)
 			}
-			if ok != tc.ends || err != nil || (verdict != nil) != tc.ends || (departures == 1) != tc.ends {
+			if ok != tc.ends || err != nil || (verdict != nil) != tc.ends || departures != map[bool]int{true: len(left)}[tc.ends] {
 				t.Fatalf("end = %v, %v; verdict %v, %d departures; want it to end: %t", ok, err, verdict, departures, tc.ends)
 			}
 		})

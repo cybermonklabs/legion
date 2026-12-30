@@ -255,24 +255,56 @@ func TestStagingPushRunKeepsATimeoutOverAnEarlierBuildsLostWork(t *testing.T) {
 // stores a push's lost work.
 const earlierBuildLostWork = `insert into merge_bot_staging_cancels(repo,staging,n,run,work) select $1,$2,$3,$4,work from unnest($5::text[]) work on conflict do nothing`
 
+// lostWorkStoredFirst stores the push's lost work, as another pod whose listing lost the run, just
+// before the bot's first end of the staging from the run.
 type lostWorkStoredFirst struct {
 	mergebot.StagingStore
 	stored bool
 }
 
+func (s *lostWorkStoredFirst) storeFirst(ctx context.Context, repo string, id uuid.UUID, n int, run int64) error {
+	if s.stored {
+		return nil
+	}
+	s.stored = true
+	if _, ok, err := s.StagingStore.ObserveCancels(ctx, repo, id, n, run, []string{"start"}, nil, mergebot.PushOutsideCancel); err != nil || !ok {
+		return fmt.Errorf("the other pod's lost work was not stored: %t, %v", ok, err)
+	}
+	return nil
+}
+
 func (s *lostWorkStoredFirst) EndStaging(ctx context.Context, repo string, id uuid.UUID, expectPush int, expectRun int64, verdict mergebot.StagingVerdict, left []mergebot.StagingLeft, halves [][]int, mode string) (bool, error) {
-	if !s.stored {
-		s.stored = true
-		if _, ok, err := s.StagingStore.ObserveCancels(ctx, repo, id, expectPush, expectRun, []string{"start"}, nil, mergebot.PushOutsideCancel); err != nil || !ok {
-			return false, fmt.Errorf("the other pod's lost work was not stored: %t, %v", ok, err)
-		}
+	if err := s.storeFirst(ctx, repo, id, expectPush, expectRun); err != nil {
+		return false, err
 	}
 	return s.StagingStore.EndStaging(ctx, repo, id, expectPush, expectRun, verdict, left, halves, mode)
 }
 
+func (s *lostWorkStoredFirst) EndUnknownStaging(ctx context.Context, repo string, id uuid.UUID, expectPush int, expectRun int64, reason string, namesOnlyMembers bool, mode string) (bool, error) {
+	if err := s.storeFirst(ctx, repo, id, expectPush, expectRun); err != nil {
+		return false, err
+	}
+	return s.StagingStore.EndUnknownStaging(ctx, repo, id, expectPush, expectRun, reason, namesOnlyMembers, mode)
+}
+
+// requireAStaleVerdictWaits checks that the bot's end from a run read before another pod stored
+// the push's lost work did not end the staging, and that the next step sent the stored recovery's
+// push.
+func requireAStaleVerdictWaits(t *testing.T, r *stagingRig, other *lostWorkStoredFirst) {
+	t.Helper()
+	r.step(t)
+	if s := r.first(t); !other.stored || s.Verdict != "" || !reflect.DeepEqual(s.Cancels, map[string]int{"start": 1}) || len(recoveryLeft(t, r)) != 0 {
+		t.Fatalf("a verdict read before the stored lost work ended the staging: stored=%t verdict %q, cancels %v, departures %+v; %s", other.stored, s.Verdict, s.Cancels, recoveryLeft(t, r), r.logs.String())
+	}
+	r.step(t)
+	if s := r.first(t); s.Verdict != "" || len(s.Pushes) != 2 || s.Pushes[1].Reason != mergebot.PushOutsideCancel || len(recoveryLeft(t, r)) != 0 {
+		t.Fatalf("the stored recovery did not send the next push: verdict %q, pushes %+v; %s", s.Verdict, s.Pushes, r.logs.String())
+	}
+}
+
 // A verdict from a run that the bot read before another pod stored the push's lost work does not
 // end the staging: here the run's failed test names member 2, and the other pod's listing lost the
-// run. No member leaves, and the next step goes on with the stored recovery.
+// run. No member leaves, and the bot goes on with the stored recovery.
 func TestMergeBotStagingAStaleVerdictWaitsForAStoredRecovery(t *testing.T) {
 	t.Parallel()
 	r, d := pushStagingRig(t)
@@ -282,13 +314,46 @@ func TestMergeBotStagingAStaleVerdictWaitsForAStoredRecovery(t *testing.T) {
 	r.g.jobs[200] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "in_progress"}}
 	other := &lostWorkStoredFirst{StagingStore: r.s}
 	r.b.Stagings = other
+	requireAStaleVerdictWaits(t, r, other)
+}
+
+// The same holds for a unit's red run that names no culprit: the unit is not held at its base, and
+// the bot goes on with the stored recovery.
+func TestMergeBotStagingAStaleUnknownVerdictWaitsForAStoredRecovery(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	r.group.Members = r.group.Members[:1]
+	r.recordGroup(t)
+	r.g.everyRun(redStagingJobs())
+	r.g.jobs[200] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "in_progress"}}
+	other := &lostWorkStoredFirst{StagingStore: r.s}
+	r.b.Stagings = other
+	requireAStaleVerdictWaits(t, r, other)
+}
+
+// A pod of the release before this one stores lost work with its own insert, which takes no
+// reason and no names, so it can store a work beside the recovery a pod of this release stored for
+// the same push. The bot resumes that recovery from both rows, as the staging read gives them, and
+// sends the next push.
+func TestMergeBotStagingResumesARecoveryBesideAnEarlierBuildsLostWork(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	r.g.jobs[100] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "in_progress"}}
+	r.g.jobs[200] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "in_progress"}}
 	r.step(t)
-	if s := r.first(t); !other.stored || s.Verdict != "" || len(s.Pushes) != 1 || !reflect.DeepEqual(s.Cancels, map[string]int{"start": 1}) || len(recoveryLeft(t, r)) != 0 {
-		t.Fatalf("a verdict read before the stored lost work ended the staging: stored=%t %+v; %s", other.stored, s, r.logs.String())
+	s := r.first(t)
+	if len(s.Pushes) != 1 || s.Pushes[0].Run != 100 {
+		t.Fatalf("the first push's run was not bound: %+v", s)
+	}
+	if _, ok, err := r.s.ObserveCancels(t.Context(), stagingRepo, s.ID, 1, 100, []string{"workflow (cancelled)"}, []int{}, mergebot.PushOutsideCancel); err != nil || !ok {
+		t.Fatalf("this release's recovery = %t, %v", ok, err)
+	}
+	if _, err := r.p.Exec(t.Context(), earlierBuildLostWork, stagingRepo, s.ID, 1, 100, []string{"start"}); err != nil {
+		t.Fatal(err)
 	}
 	r.step(t)
-	if s := r.first(t); s.Verdict != "" || len(s.Pushes) != 2 || s.Pushes[1].Reason != mergebot.PushOutsideCancel || len(recoveryLeft(t, r)) != 0 {
-		t.Fatalf("the stored recovery did not send the next push: %+v; %s", s, r.logs.String())
+	if s := r.first(t); s.Verdict != "" || len(s.Pushes) != 2 || s.Pushes[1].Reason != mergebot.PushOutsideCancel || !reflect.DeepEqual(s.Cancels, map[string]int{"start": 1, "workflow (cancelled)": 1}) {
+		t.Fatalf("the recovery beside an earlier build's lost work was not resumed: verdict %q, cancels %v, pushes %+v; %s", s.Verdict, s.Cancels, s.Pushes, r.logs.String())
 	}
 }
 

@@ -21,8 +21,10 @@ body: >-
   after it stored its lost work is finished from that stored work, and the next push's reason and
   the named pull requests stored with it, at the next step, by the build-service tester too. The
   first lost work stored for a push is its recovery, so a pod that read the push earlier stores no
-  second one, does not end the staging from the run it read, and stores no end of that run, and the
-  store binds no run to that push after it holds the work. The third push of a
+  second one, does not end the staging from the run it read, also with an unknown cause, and stores
+  no end of that run, and the store binds no run to that push after it holds the work. Lost work
+  that a pod of an earlier build stores beside the recovery does not stop the recovery: the next
+  step goes on with the recovery as the staging read gives it. The third push of a
   staging that ends with no result ends it, whatever work named each end, and each member's
   departure names that end's cause, such as `workflow (startup_failure)`.
 time: 2026-12-29T15:32:07Z

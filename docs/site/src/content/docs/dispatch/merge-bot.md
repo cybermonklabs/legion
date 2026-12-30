@@ -611,11 +611,15 @@ that stored work, the next push's reason, outside cancel or failed tests run aga
 requests that the departures of a third such end name, which the bot stored with it, with no new
 read of GitHub. The build-service tester also goes on with stored lost work before it reads the
 build service again. The first lost work stored for a push is its recovery: a pod that read the push
-before that store and decides another recovery stores nothing and goes on with the stored one. Nor
-does such a pod end the staging from the run it read, or store the run's end: the store takes no
-passing, leaving or splitting end and no completion for a push whose lost work it holds, and the
-ends that read no run still end the staging. The store binds no run to a push whose lost work it
-holds, so a run that a pod finds after another stored that work does not replace the recovery.
+before that store and decides another recovery stores nothing and goes on with the stored one. A
+pod of the earlier build in a rolling release stores lost work with no reason and no names, and can
+store it beside the recovery; the recovery that the staging read gives, the least reason and names
+of the push's rows, is still the push's recovery, so the next step goes on with it. Nor
+does a pod that read the push before that store end the staging from the run it read, or store the
+run's end: the store takes no passing, leaving, splitting or unknown end and no completion for a
+push whose lost work it holds, and the ends that read no run still end the staging. The store binds
+no run to a push whose lost work it holds, so a run that a pod finds after another stored that work
+does not replace the recovery.
 Recovery pushes the same staging SHA to the next numbered ref. It records each affected job name
 once for that push; counts survive new runs, attempts and process restarts. The **third**
 observation for any work, or the third of the staging's pushes to end with no result whatever

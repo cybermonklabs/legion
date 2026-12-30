@@ -22,7 +22,7 @@ const stagingPassedAtSQL = `coalesce(s.tested_at,case when s.verdict in ('passed
 const stagingAuthoritySQL = `s.verdict in ('passed','lands') and s.discarded_at is null and ` + stagingPassedAtSQL + ` is not null`
 
 // runVerdicts are the ends that a run's result gives a staging.
-var runVerdicts = []mergebot.StagingVerdict{mergebot.StagingPassed, mergebot.StagingLands, mergebot.StagingLeaves, mergebot.StagingSplits}
+var runVerdicts = []mergebot.StagingVerdict{mergebot.StagingPassed, mergebot.StagingLands, mergebot.StagingLeaves, mergebot.StagingSplits, mergebot.StagingUnknown}
 
 // Every read returns the database clock in the statement that reads its state.
 // Pushes and cancellation counts are read in the same snapshot as their parent.
@@ -300,6 +300,8 @@ func (s *Store) RecordStagingRun(ctx context.Context, repo string, id uuid.UUID,
 // it, and answers how often each work of the staging was lost. The first lost work stored for a
 // push is its recovery: a call with other works, names or reason, as from a pod that read the push
 // before that store, stores nothing and answers false, so the caller reads the stored recovery.
+// The names and reason it compares are those the staging read gives the push, the least of its
+// rows', so the recovery read back is the same recovery beside a row an earlier build stored.
 // A push with a stored timeout has a result, so a call for it stores nothing and answers false.
 func (s *Store) ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n int, run int64, works []string, named []int, reason string) (map[string]int, bool, error) {
 	works = slices.Compact(slices.Sorted(slices.Values(works)))
@@ -307,7 +309,7 @@ func (s *Store) ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n
 	ok, err := s.transition(ctx, repo, id, n, run, func(tx pgx.Tx) (bool, error) {
 		var stored []string
 		var same, timedOut bool
-		if err := tx.QueryRow(ctx, `select coalesce(array_agg(work),'{}'),coalesce(bool_and(reason=$4 and named_pull_requests is not distinct from $5::integer[]),true),
+		if err := tx.QueryRow(ctx, `select coalesce(array_agg(work),'{}'),min(reason) is not distinct from $4 and min(named_pull_requests) is not distinct from $5::integer[],
  exists(select from merge_bot_staging_pushes p where p.repo=$1 and p.staging=$2 and p.n=$3 and p.timed_out is not null)
  from merge_bot_staging_cancels where repo=$1 and staging=$2 and n=$3`, repo, id, n, reason, named).Scan(&stored, &same, &timedOut); err != nil {
 			return false, err
@@ -349,11 +351,8 @@ func (s *Store) ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n
 // recovery. The other ends still end it.
 func (s *Store) EndStaging(ctx context.Context, repo string, id uuid.UUID, expectPush int, expectRun int64, verdict mergebot.StagingVerdict, left []mergebot.StagingLeft, halves [][]int, mode string) (bool, error) {
 	return s.transition(ctx, repo, id, expectPush, expectRun, func(tx pgx.Tx) (bool, error) {
-		if slices.Contains(runVerdicts, verdict) {
-			var lost bool
-			if err := tx.QueryRow(ctx, `select exists(select from merge_bot_staging_cancels where repo=$1 and staging=$2 and n=$3)`, repo, id, expectPush).Scan(&lost); err != nil || lost {
-				return false, err
-			}
+		if lost, err := runVerdictAfterLostWork(ctx, tx, repo, id, expectPush, verdict); err != nil || lost {
+			return false, err
 		}
 		count := 0
 		if verdict == mergebot.StagingCancelledThrice {
@@ -376,6 +375,17 @@ func (s *Store) EndStaging(ctx context.Context, repo string, id uuid.UUID, expec
 		}
 		return true, nil
 	})
+}
+
+// runVerdictAfterLostWork answers whether verdict is a run's and push n of staging id holds stored
+// lost work.
+func runVerdictAfterLostWork(ctx context.Context, tx pgx.Tx, repo string, id uuid.UUID, n int, verdict mergebot.StagingVerdict) (bool, error) {
+	if !slices.Contains(runVerdicts, verdict) {
+		return false, nil
+	}
+	var lost bool
+	err := tx.QueryRow(ctx, `select exists(select from merge_bot_staging_cancels where repo=$1 and staging=$2 and n=$3)`, repo, id, n).Scan(&lost)
+	return lost, err
 }
 
 func (s *Store) Staging(ctx context.Context, repo string, id uuid.UUID) (mergebot.Staging, bool, error) {
