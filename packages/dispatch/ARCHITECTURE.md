@@ -77,6 +77,17 @@ Each concern goes through one module (paths under `web/src/`):
 
 - Keys: `useKeymap` (`features/shell/keymap.ts`), one stack of scopes, so an open dialog's keys win.
 
+- Keys typed into a document that stops taking text: `features/shell/typing-hold.ts`, which holds them so that none becomes a command, since the person who types has not seen that the cursor is gone.
+  A hold starts where the document's text, an answer box in it or its link address box loses the cursor without an act of the person: the editor is taken away or built again, or it turns read-only, for whatever reason and however long ago.
+  It holds until the cursor stands in a document's text that takes keys, or the person presses Tab or presses the pointer outside the document.
+  A press into the document ends it only once its text takes keys, also where the text is gone and the press lands where it stood.
+  A focus that the page sets on a control or in another field ends nothing.
+  In a list or a table Tab is typing, so there it is held too, and Control+M and then Tab ends the hold, as it leaves the text at other times.
+  A held key reaches no listener and no focused control, going down or coming up, and a field that the page has focused takes no text, paste or composition either.
+  The browser keeps its own shortcuts with Ctrl or Cmd and the F keys, but for those that move or delete in a text and those that the page or the editor binds.
+  The loss counts as the person's act where the focus or the address changed with a press, Escape, Tab or a shortcut of theirs.
+  `main.tsx` imports it before every other module, because listeners on `window` run in the order in which they were added, and other modules add theirs as they load.
+
 - Agents: `features/refs/AgentName.tsx`, or `useAgentText` for a string, so every surface shows the same title, state and link.
 
 - Focus: a control that cannot act is held (`components/held-press.ts`), not disabled, which would drop the reader's focus; a press that removes a control hands focus on through `components/focus-place.ts`.
