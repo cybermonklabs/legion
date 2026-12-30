@@ -146,7 +146,7 @@ func TestVerifyTableAnchorSnapshotsRejectsMarkAddedAfterPrevalidation(t *testing
 	if !markText(tree) {
 		t.Fatal("delete cell text missing")
 	}
-	err = verifyTableAnchorSnapshots(tree, []model.EditOp{op}, []tableAnchorSnapshot{snapshot}, "")
+	err = verifyTableAnchorSnapshots(tree, []model.EditOp{op}, []tableAnchorSnapshot{snapshot}, "", notInTransaction)
 	var invalid *ErrInvalidOp
 	if !errors.As(err, &invalid) || invalid.Field != "index" || !strings.Contains(invalid.Reason, "changed during validation") {
 		t.Fatalf("table snapshot validation error = %v", err)
@@ -165,7 +165,7 @@ func TestVerifyTableAnchorSnapshotsNamesNoAnchorOfAPlacementRefusal(t *testing.T
 		t.Fatalf("table snapshot = %#v table=%t err=%v", snapshot, table, err)
 	}
 	ops := []model.EditOp{deleteRow, {Op: "insert", After: "Rule.", Markdown: "## H"}}
-	err = verifyTableAnchorSnapshots(tree, ops, []tableAnchorSnapshot{snapshot}, "")
+	err = verifyTableAnchorSnapshots(tree, ops, []tableAnchorSnapshot{snapshot}, "", notInTransaction)
 	var placement *ErrInsertDoesNotFit
 	if !errors.As(err, &placement) || !strings.Contains(err.Error(), "operation 1:") {
 		t.Fatalf("the verified batch = %T %v, want INSERT_DOES_NOT_FIT at operation 1", err, err)
@@ -205,7 +205,7 @@ func TestCheckTableAnchorRowsRejectsCommentReopenedAfterPrevalidation(t *testing
 	tree := liveTree(t, service, artifactID)
 	tableID := tree.Children[0].ID()
 	ops := []model.EditOp{{Op: "delete_row", Block: tableID, Index: []byte("1")}}
-	snapshots, err := service.prevalidateOperations(context.Background(), artifactID, tree, ops)
+	snapshots, err := service.prevalidateOperations(context.Background(), artifactID, tree, ops, notInTransaction)
 	if err != nil {
 		t.Fatalf("prevalidate resolved comment: %v", err)
 	}

@@ -1,6 +1,6 @@
 -- The gaps in the lines' sequences: the lines and marks the copy lost.
 --
--- Parameters: window_start and window_end, the window; entries, the copy (schemas.md).
+-- Parameters: window_start and window_end, the window; entries, the copy.
 -- Answers one row for each gap: the program, replica and lifetime id, the first and last line
 -- number missing, and the part of the window between the kept entries around the gap, where the
 -- lost lines were written. A gap qualifies the numbers that read that program's lines, and never

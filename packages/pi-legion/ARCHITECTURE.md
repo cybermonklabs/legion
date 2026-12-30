@@ -36,6 +36,12 @@ It reaches pi-envoy only through the interface `packages/pi-shared/ARCHITECTURE.
   A failed Dispatch read keeps the last assignee read for the issue, also in a subagent's worker thread, so an outage does not change the prompt an issue's runs get.
   It changes a run's blocks at `before_agent_start` and each request's system text at `before_provider_request`, so a turn Oh My Pi starts without preparing a run carries the same arm.
 
+- A Task child's live instruction-trial lookup waits at most 1 s to choose its prompt.
+  Only its root's authenticated roster can supply an arm.
+  After the bound the child keeps its ordinary prompt, but a late positive answer records unverified ancestry without an issue or arm, once, at its first provider request or immediately if that request has gone out.
+  No answer or a no-trial answer records nothing.
+  The listener does not keep the worker alive, and shutdown, a session change or replacement of a run that sent no request closes it.
+
 - A claimed role in the memory arm looks up Oh My Pi's enabled `reflect` tool before the first task reaches the model.
   The daemon carries the arm in the launch attributes, and the tool uses the session's configured memory bank.
   Oh My Pi records the attempt's outcome with the task.

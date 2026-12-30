@@ -50,13 +50,7 @@ func SameSinceShown(row Row, now Observation, plan Plan, landings []Landing) boo
 		if landing.Plan != plan.Number || landing.Row >= row.Number || effect == nil {
 			continue
 		}
-		if slices.Contains(effect.Fields, "priority") || slices.Contains(effect.Fields, "parent") {
-			for _, derived := range []string{"resolved_priority", "priority_from"} {
-				if _, holds := before[derived]; holds {
-					before[derived] = live[derived]
-				}
-			}
-		}
+		followInheritedPriority(before, live, row.Item, effect)
 		if effect.Item != row.Item {
 			continue
 		}
@@ -80,6 +74,31 @@ func SameSinceShown(row Row, now Observation, plan Plan, landings []Landing) boo
 		shown.Before, _ = json.Marshal(before)
 	}
 	return SameBefore(shown, now)
+}
+
+func followInheritedPriority(before, live map[string]json.RawMessage, item string, effect *Effect) {
+	if _, holds := before["resolved_priority"]; !holds {
+		return
+	}
+	var source, now *string
+	_ = json.Unmarshal(before["priority_from"], &source)
+	_ = json.Unmarshal(live["priority_from"], &now)
+	var written *int
+	wrote := slices.Contains(effect.Fields, "priority") && json.Unmarshal(effect.After["priority"], &written) == nil
+	from := func(key *string) bool { return key != nil && *key == effect.Item }
+	follow := func(resolved, origin json.RawMessage) {
+		before["resolved_priority"], before["priority_from"] = resolved, origin
+	}
+	switch {
+	case effect.Item == item && slices.Contains(effect.Fields, "parent"),
+		wrote && written == nil && (effect.Item == item || from(source)):
+		follow(live["resolved_priority"], live["priority_from"])
+	case wrote && effect.Item == item:
+		follow(effect.After["priority"], json.RawMessage("null"))
+	case wrote && (from(source) || from(now)):
+		origin, _ := json.Marshal(effect.Item)
+		follow(effect.After["priority"], origin)
+	}
 }
 
 func (r Row) Change() agentwire.PlanChange {

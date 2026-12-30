@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -15,42 +16,35 @@ type memberInput struct {
 
 const maxMemberPage = 100
 
-const adminRequiredText = "only an administrator of this Dispatch (DISPATCH_ADMINS), signed in as themselves rather than through an agent's credential, reads and changes its members"
-
-func refusesAllButAnAdmin(s *server, r *http.Request, _ model.Actor, _ bool) bool {
-	viewer, read := viewerFrom(r.Context())
-	return !read || !s.adminReaches(r, viewer, "")
-}
-
 func (s *server) listMembers(w http.ResponseWriter, r *http.Request) {
-	query := v2Query[pageQuery](r)
-	pool, err := s.readyPool()
+	query := core.V2Query[core.PageQuery](r)
+	pool, err := s.ReadyPool()
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	members, total, err := access.ListMembers(r.Context(), pool, query.Limit, query.Offset)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, newPage(members, total, query))
+	core.WriteJSON(w, http.StatusOK, core.NewPage(members, total, query))
 }
 
 func (s *server) putMember(w http.ResponseWriter, r *http.Request) {
-	kind, err := access.ParseMemberKind(v2Body[memberInput](r).MemberKind)
+	kind, err := access.ParseMemberKind(core.V2Body[memberInput](r).MemberKind)
 	if err != nil {
-		writeError(w, r, apicode.MemberInput, err.Error())
+		core.WriteError(w, r, apicode.MemberInput, err.Error())
 		return
 	}
 	if kind == model.MemberRestricted {
-		writeError(w, r, apicode.RestrictedMemberUnavailable, "making a person a restricted member is not yet available in this release")
+		core.WriteError(w, r, apicode.RestrictedMemberUnavailable, "making a person a restricted member is not yet available in this release")
 		return
 	}
 	ctx := r.Context()
-	tx, err := s.begin(ctx)
+	tx, err := s.Begin(ctx)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(ctx)
@@ -61,29 +55,29 @@ func (s *server) putMember(w http.ResponseWriter, r *http.Request) {
 		s.writeMemberOwns(w, r, owns)
 		return
 	case errors.Is(err, access.ErrPrincipalInput), errors.Is(err, access.ErrMemberKindInput):
-		writeError(w, r, apicode.MemberInput, err.Error())
+		core.WriteError(w, r, apicode.MemberInput, err.Error())
 		return
 	case errors.Is(err, access.ErrMemberNotFound):
-		writeError(w, r, apicode.MemberNotFound, err.Error())
+		core.WriteError(w, r, apicode.MemberNotFound, err.Error())
 		return
 	case err != nil:
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, member)
+	core.WriteJSON(w, http.StatusOK, member)
 }
 
 func (s *server) writeMemberOwns(w http.ResponseWriter, r *http.Request, owns *access.MemberOwns) {
-	viewer, err := s.callerViewer(r)
+	viewer, err := s.CallerViewer(r)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	writeError(w, r, apicode.MemberOwns, owns.Message(func(project string) bool {
-		return viewerReads(viewer, project)
+	core.WriteError(w, r, apicode.MemberOwns, owns.Message(func(project string) bool {
+		return core.ViewerReads(viewer, project)
 	}))
 }

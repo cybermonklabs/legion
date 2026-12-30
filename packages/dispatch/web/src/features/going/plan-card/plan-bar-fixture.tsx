@@ -1,0 +1,363 @@
+import { jest, type Mock, spyOn } from "bun:test";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, render, screen, within } from "@testing-library/react";
+import type { UserEvent } from "@testing-library/user-event";
+import { MemoryRouter } from "react-router-dom";
+
+import { tick } from "../../../__tests__/fake-clock";
+import { type HeldStream, holdStreams } from "../../../__tests__/held-streams";
+import { userOnFakeClock } from "../../../__tests__/user";
+import { ApiError, api, type WriteRequest } from "../../../api/client";
+import { whoAmIQuery } from "../../../api/queries";
+import type { SearchResult } from "../../../api/types";
+import { SearchPalette } from "../../search/SearchPalette";
+import { searchAnswer } from "../../search/search-fixture";
+import { KeymapProvider } from "../../shell/KeymapProvider";
+import { changePlan, changeRun, planRow } from "./plan-fixture";
+import type { ChangePlan, ChangeRun, PlanRow } from "./run-api";
+
+export const RUN_ROUTE = "/api/v2/going-runs/{id}";
+export const PAGE = "/projects/DEMO/issues";
+export const ASKED = "set DEMO-15 to P1";
+export const DO_ROW = "search-option-do";
+
+export const astrolabe: SearchResult = {
+  href: "/issues/DEMO-3",
+  id: "DEMO-3",
+  kind: "issue",
+  owner: { key: "DEMO-3", kind: "issue", status: "todo", title: "Astrolabe history" },
+  rank: 1,
+  snippet: "Astrolabe history",
+};
+
+export const threeRows: readonly PlanRow[] = [
+  planRow(0),
+  planRow(1, {
+    after: { parent: "DEMO-1", title: "Parse footnotes" },
+    before: null,
+    class: "create_plain",
+    fields: ["issue"],
+    issue: undefined,
+    item: "DEMO",
+  }),
+  planRow(2, {
+    after: { parent: "$1" },
+    before: { parent: "DEMO-1" },
+    fields: ["parent"],
+    needs: [1],
+  }),
+];
+
+export interface Sent {
+  readonly body: unknown;
+  readonly key: string | undefined;
+  readonly method: string;
+  readonly path: string;
+}
+
+export type Answer = (body: unknown) => unknown;
+
+export interface Reopening {
+  readonly forgetReads?: boolean;
+  readonly login?: string;
+  readonly path?: string;
+}
+
+export interface LineAsked {
+  readonly context: unknown;
+  readonly words: string;
+}
+
+export interface Bar {
+  readonly answers: Map<string, Answer>;
+  readonly lineAnswer: { current: (words: string) => Promise<{ line: string }> };
+  readonly linesAsked: LineAsked[];
+  readonly onClose: Mock<() => void>;
+  readonly readFault: { current: unknown };
+  readonly readHold: { current: Promise<void> | undefined };
+  readonly reads: string[];
+  readonly runs: Map<string, ChangeRun>;
+  readonly sent: Sent[];
+  readonly streams: HeldStream[];
+  readonly user: UserEvent;
+  readonly reopen: (reopening?: Reopening) => void;
+  readonly restore: () => void;
+}
+
+export const ASKER = "ana@example.com";
+
+export function wordsOf(body: unknown): string {
+  const words = typeof body === "object" && body !== null ? Reflect.get(body, "words") : "";
+  return typeof words === "string" ? words : "";
+}
+
+export function openBar({
+  asks = false,
+  canAnswer = asks,
+  canChange = true,
+  hits = [],
+}: {
+  readonly asks?: boolean;
+  readonly canAnswer?: boolean;
+  readonly canChange?: boolean;
+  readonly hits?: readonly SearchResult[];
+} = {}): Bar {
+  const runs = new Map<string, ChangeRun>();
+  const sent: Sent[] = [];
+  const readFault: { current: unknown } = { current: undefined };
+  const readHold: { current: Promise<void> | undefined } = { current: undefined };
+  const reads: string[] = [];
+  const answers = new Map<string, Answer>([
+    [
+      "POST /api/v2/going-runs",
+      (body) => {
+        const id = `run-${runs.size + 1}`;
+        const made = changeRun({ id, words: wordsOf(body) });
+        runs.set(id, made);
+        return made;
+      },
+    ],
+  ]);
+  const answer = (method: string, path: string, body: unknown): unknown => {
+    const given = answers.get(`${method} ${path}`);
+    if (given !== undefined) {
+      const answered = given(body);
+      const reviewed = /^\/api\/v2\/going-runs\/([^/]+)\/plan-review$/u.exec(path)?.[1];
+      const keep = (plan: unknown) => {
+        const run = reviewed === undefined ? undefined : runs.get(reviewed);
+        if (run !== undefined && plan !== null && typeof plan === "object") {
+          runs.set(run.id, { ...run, plan: plan as ChangePlan });
+        }
+        return plan;
+      };
+      return answered instanceof Promise ? answered.then(keep) : keep(answered);
+    }
+    const stopped = /^\/api\/v2\/going-runs\/([^/]+)\/state$/u.exec(path)?.[1];
+    const run = stopped === undefined ? undefined : runs.get(stopped);
+    if (method === "PUT" && run !== undefined) {
+      const ended = {
+        ...run,
+        state: "stopped" as const,
+        stop_reason: "STOPPED: its person stopped it",
+      };
+      runs.set(run.id, ended);
+      return ended;
+    }
+    throw new Error(`nothing answers ${method} ${path}`);
+  };
+  const realGet = api.get.bind(api) as (...args: unknown[]) => Promise<unknown>;
+  const capability = {
+    answer: { configured: asks, model: asks ? "answer-model" : "" },
+    can_answer: canAnswer,
+    can_change: canChange,
+    model_configured: false,
+  };
+  const linesAsked: LineAsked[] = [];
+  const lineAnswer: {
+    current: (words: string) => Promise<{ line: string; decided: boolean }>;
+  } = {
+    current: () => Promise.reject(new ApiError(404, { code: "NOT_FOUND", error: "no such route" })),
+  };
+  const spies = [
+    spyOn(api, "search").mockResolvedValue(searchAnswer([...hits])),
+    spyOn(api, "getGoingCapability").mockResolvedValue(capability),
+    spyOn(api, "getNewIssueSettings").mockResolvedValue({ label: "", session: "" }),
+    spyOn(api, "nameGoingLine").mockImplementation((async (input: {
+      readonly context: unknown;
+      readonly words: string;
+    }) => {
+      linesAsked.push({ context: input.context, words: input.words });
+      return lineAnswer.current(input.words);
+    }) as typeof api.nameGoingLine),
+    spyOn(api, "send").mockImplementation((async (
+      request: WriteRequest,
+      bounds?: { readonly key?: string }
+    ) => {
+      sent.push({
+        body: request.body,
+        key: bounds?.key,
+        method: request.method,
+        path: request.path,
+      });
+      return answer(request.method, request.path, request.body);
+    }) as typeof api.send),
+    spyOn(api, "get").mockImplementation(((
+      pattern: string,
+      params: { readonly id?: string },
+      ...rest: unknown[]
+    ) => {
+      if (pattern !== RUN_ROUTE) return realGet(pattern, params, ...rest);
+      reads.push(params.id ?? "");
+      if (readFault.current !== undefined) return Promise.reject(readFault.current);
+      const answerRead = () => {
+        const run = runs.get(params.id ?? "");
+        return run === undefined
+          ? Promise.reject(new ApiError(404, { code: "RUN_NOT_FOUND", error: "no such run" }))
+          : Promise.resolve(structuredClone(run));
+      };
+      return readHold.current === undefined ? answerRead() : readHold.current.then(answerRead);
+    }) as typeof api.get),
+  ];
+  const held = holdStreams();
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  queryClient.setQueryDefaults(whoAmIQuery().queryKey, { staleTime: Number.POSITIVE_INFINITY });
+  const signIn = (login: string) =>
+    queryClient.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login });
+  signIn(ASKER);
+  const onClose = jest.fn(() => {});
+  const palette = (path = PAGE) =>
+    render(
+      <MemoryRouter initialEntries={[path]}>
+        <QueryClientProvider client={queryClient}>
+          <KeymapProvider>
+            <SearchPalette onClose={onClose} open />
+          </KeymapProvider>
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+  let view = palette();
+  return {
+    answers,
+    lineAnswer,
+    linesAsked,
+    onClose,
+    readFault,
+    readHold,
+    reads,
+    reopen: ({ forgetReads = false, login, path }: Reopening = {}) => {
+      view.unmount();
+      if (forgetReads) queryClient.removeQueries({ queryKey: ["going-run"] });
+      if (login !== undefined) signIn(login);
+      view = palette(path);
+    },
+    restore: () => {
+      for (const spy of spies) spy.mockRestore();
+      held.readStream.mockRestore();
+      view.unmount();
+      queryClient.clear();
+    },
+    runs,
+    sent,
+    streams: held.reads,
+    user: userOnFakeClock(),
+  };
+}
+
+export async function flush(): Promise<void> {
+  await tick(200, 10);
+}
+
+const BOX_NAMES = /^(Search|Say what to change|Answer, or say what to change)$/u;
+
+export function box(): HTMLTextAreaElement {
+  const found = screen.getByRole("combobox", { name: BOX_NAMES });
+  if (!(found instanceof HTMLTextAreaElement)) throw new Error("the search box is not a textarea");
+  return found;
+}
+
+export function runView(): HTMLElement {
+  return screen.getByTestId("plan-run");
+}
+
+export function writes(bar: Bar, method: string, path: string): readonly unknown[] {
+  return bar.sent
+    .filter((one) => one.method === method && one.path === path)
+    .map((one) => one.body);
+}
+
+export function runOf(bar: Bar, id: string): ChangeRun {
+  const run = bar.runs.get(id);
+  if (run === undefined) throw new Error(`no run ${id}`);
+  return run;
+}
+
+let eventId = 0;
+
+export async function give(bar: Bar, run: string, name: string, data: unknown): Promise<void> {
+  const stream = bar.streams
+    .filter((one) => one.path === `/api/v2/going-runs/${run}/events`)
+    .at(-1);
+  if (stream === undefined) throw new Error(`no stream reads ${run}`);
+  eventId += 1;
+  await act(async () =>
+    stream.give(`id: ${eventId}\nevent: ${name}\ndata: ${JSON.stringify(data)}\n\n`)
+  );
+  await flush();
+}
+
+export async function typeWords(bar: Bar, words: string): Promise<void> {
+  await bar.user.click(box());
+  await bar.user.paste(words);
+  await tick(600, 50);
+}
+
+export async function startRun(bar: Bar, words = ASKED): Promise<void> {
+  await typeWords(bar, words);
+  await bar.user.keyboard("{Enter}");
+  await flush();
+}
+
+export async function showPlan(bar: Bar, plan: ChangePlan, run = "run-1"): Promise<void> {
+  bar.runs.set(run, { ...runOf(bar, run), plan, state: "waiting" });
+  await give(bar, run, "plan", { plan: plan.plan, state: plan.state });
+}
+
+export async function planSeen(bar: Bar, plan = changePlan(threeRows)): Promise<void> {
+  await startRun(bar);
+  await showPlan(bar, plan);
+  await tick(700, 100);
+}
+
+export function ticks(): HTMLElement[] {
+  return within(screen.getByRole("region", { name: "Plan" })).getAllByRole("checkbox");
+}
+
+export function planRowElement(row: number): HTMLElement {
+  const found = runView().querySelector<HTMLElement>(`[data-plan-row="${row}"]`);
+  if (found === null) throw new Error(`no plan row ${row}`);
+  return found;
+}
+
+export async function pressRepeatedEnter(target: HTMLElement): Promise<void> {
+  await act(async () => {
+    target.dispatchEvent(
+      new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "Enter", repeat: true })
+    );
+  });
+  await flush();
+}
+
+export function runsStarted(bar: Bar): readonly unknown[] {
+  return bar.sent
+    .filter((sent) => sent.method === "POST" && sent.path === "/api/v2/going-runs")
+    .map((sent) =>
+      typeof sent.body === "object" && sent.body !== null ? Reflect.get(sent.body, "line") : ""
+    );
+}
+
+export function planFoot(): HTMLElement {
+  const found = runView().querySelector<HTMLElement>("[data-plan-foot]");
+  if (found === null) throw new Error("the plan has no foot");
+  return found;
+}
+
+export const comment = planRow(0, {
+  after: { body: "Keep the handle in view." },
+  before: {},
+  class: "text",
+  fields: ["comment"],
+  tool: "dispatch_comment",
+});
+
+export const message = planRow(1, {
+  after: {
+    body: "Put the back-link first.",
+    delivery: "aside",
+    session: "session-1",
+    to: "Architect of DEMO-15",
+  },
+  before: {},
+  class: "send",
+  fields: ["message"],
+  tool: "dispatch_send_to_agent",
+});

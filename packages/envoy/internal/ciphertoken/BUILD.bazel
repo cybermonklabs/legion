@@ -67,7 +67,6 @@ go_test(
         "//:bazel_pins",  # keep
     ],
     embed = [":ciphertoken"],
-    services = ["postgres_dispatch"],
     tools = ["quint"],  # keep
     deps = [
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",
@@ -76,8 +75,6 @@ go_test(
         "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/ciphertoken/ciphertokentest",
         "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/dispatch/store/dpopreplay",
-        "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dpopproof",
         "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/goroutinetest",

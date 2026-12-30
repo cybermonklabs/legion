@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -47,7 +48,7 @@ var workflowAsksSQL = `
 	where a.issue_key = $1 and ($2::uuid is null or a.id = $2)
 	order by a.created_at, a.id`
 
-func workflowAsksOf(ctx context.Context, q queryer, issue string, id *string) ([]workflowstore.WorkflowAsk, error) {
+func workflowAsksOf(ctx context.Context, q core.Queryer, issue string, id *string) ([]workflowstore.WorkflowAsk, error) {
 	rows, err := q.Query(ctx, workflowAsksSQL, issue, id)
 	if err != nil {
 		return nil, fmt.Errorf("read the asks of %s: %w", issue, err)
@@ -105,7 +106,7 @@ func workflowAsksOf(ctx context.Context, q queryer, issue string, id *string) ([
 	return out, rows.Err()
 }
 
-func readWorkflowAsk(ctx context.Context, q queryer, issue, id string) (workflowstore.WorkflowAsk, error) {
+func readWorkflowAsk(ctx context.Context, q core.Queryer, issue, id string) (workflowstore.WorkflowAsk, error) {
 	asks, err := workflowAsksOf(ctx, q, issue, &id)
 	if err != nil {
 		return workflowstore.WorkflowAsk{}, err

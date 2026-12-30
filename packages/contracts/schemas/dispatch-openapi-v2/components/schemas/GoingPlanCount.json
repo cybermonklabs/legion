@@ -1,0 +1,47 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "changes": {
+      "type": "integer"
+    },
+    "issues": {
+      "type": "integer"
+    },
+    "plan": {
+      "type": "integer"
+    },
+    "run": {
+      "type": "string"
+    },
+    "state": {
+      "enum": [
+        "waiting",
+        "approved",
+        "done",
+        "rejected"
+      ],
+      "type": "string"
+    },
+    "version": {
+      "type": "string"
+    },
+    "waiting": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "run",
+    "plan",
+    "version",
+    "state",
+    "changes",
+    "waiting",
+    "issues",
+    "at"
+  ],
+  "type": "object"
+}

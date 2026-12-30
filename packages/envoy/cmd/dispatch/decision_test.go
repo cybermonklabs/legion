@@ -19,7 +19,8 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agentwire"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	dispatchapp "github.com/sjawhar/envoy/internal/dispatch/app"
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
@@ -87,7 +88,7 @@ func (s *systemOneStandIn) calls() []string {
 	return append([]string(nil), s.bearers...)
 }
 
-func decide(t *testing.T, decider *api.Decider) error {
+func decide(t *testing.T, decider *core.Decider) error {
 	t.Helper()
 	questions := map[string]agentloop.Question{"fixture": {Type: "noul", Instructions: "Does the fixture match?"}}
 	result, err := decider.Decide(t.Context(), questions, json.RawMessage(`{"fixture":"test"}`))
@@ -185,8 +186,8 @@ func TestDecisionModelWithNoTokenFileIsUnreachable(t *testing.T) {
 		if decider.Reachable(t.Context()) {
 			t.Errorf("%s token file: Reachable = true, want unreachable", name)
 		}
-		if err := decide(t, decider); !errors.Is(err, api.ErrDecisionModelUnreachable) {
-			t.Errorf("%s token file: Decide = %v, want %v", name, err, api.ErrDecisionModelUnreachable)
+		if err := decide(t, decider); !errors.Is(err, core.ErrDecisionModelUnreachable) {
+			t.Errorf("%s token file: Decide = %v, want %v", name, err, core.ErrDecisionModelUnreachable)
 		}
 	}
 	if calls := standIn.calls(); len(calls) != 0 {

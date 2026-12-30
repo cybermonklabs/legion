@@ -1827,9 +1827,19 @@ type storeActivation struct {
 	entered       chan struct{}
 	release       chan error
 	withdrawFails atomic.Int32
+	holds         atomic.Int32
+	announceFails error
 }
 
 func (a *storeActivation) Announce(ctx context.Context, candidacy policy.Candidacy) error {
+	if a.holds.Add(-1) >= 0 {
+		a.entered <- struct{}{}
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	if a.announceFails != nil {
+		return a.announceFails
+	}
 	row := a.row
 	row.ProfileGeneration, row.ProfileFileDigest, row.ConfigurationDigest, row.SnapshotDigest =
 		candidacy.Generation, candidacy.ProfileFile, candidacy.Configuration, candidacy.Snapshot
@@ -2100,9 +2110,14 @@ func TestAProcessActivatesItsGenerationOnlyOnceEveryAddressHasOne(t *testing.T) 
 //     the head, which the test holds for update, until a's load turns policy.PrepareEvery old: the
 //     commit is rolled back, the head stays at generation 1, and once the head is let go a loads
 //     again and offers a fresh candidate.
+//   - expires_before_its_offer: a's Announce waits, as it does while the NATS hub refuses the
+//     process, until a's load turns policy.PrepareEvery old: a records no offer of that load, and
+//     loads again before it announces anything.
+//   - offer_not_recorded: the write of a's offer ends at a time limit of its own, as it does on a
+//     store that does not answer: Activate fails with that error and loads nothing.
 func TestAStagedProcessOffersAndCommitsOnlyWhatItCanStandBehind(t *testing.T) {
 	t.Parallel()
-	for _, row := range []string{"withdraw_fails", "held_catch_up", "expires_waiting_for_lock"} {
+	for _, row := range []string{"withdraw_fails", "held_catch_up", "expires_waiting_for_lock", "expires_before_its_offer", "offer_not_recorded"} {
 		t.Run(row, func(t *testing.T) {
 			t.Parallel()
 			r := newRevisionRig(t)
@@ -2151,8 +2166,38 @@ func TestAStagedProcessOffersAndCommitsOnlyWhatItCanStandBehind(t *testing.T) {
 			until, signal := context.WithCancel(t.Context())
 			defer signal()
 			lists := switched.lists.Load()
+			switch row {
+			case "expires_before_its_offer":
+				newA.holds.Store(1)
+			case "offer_not_recorded":
+				newA.announceFails = fmt.Errorf("record the offer: %w", context.DeadlineExceeded)
+				refused := make(chan error, 1)
+				go func() { refused <- currentA.Activate(t.Context(), until) }()
+				if err := testwait.Receive(t, "Activate to refuse the start", refused); !errors.Is(err, newA.announceFails) {
+					t.Fatalf("Activate whose offer could not be recorded = %v; want %v", err, newA.announceFails)
+				}
+				if listed := switched.lists.Load() - lists; listed != 0 {
+					t.Fatalf("a's replacement listed %d times after its offer could not be recorded; want its start refused", listed)
+				}
+				return
+			}
 			doneA := make(chan error, 1)
 			go func() { doneA <- currentA.Activate(t.Context(), until) }()
+			if row == "expires_before_its_offer" {
+				awaitWait("a's replacement's Announce to wait", newA, doneA)
+				r.clock.Advance(policy.PrepareEvery - time.Nanosecond)
+				if rows, listed := r.replicaRows(t, "a-new"), switched.lists.Load()-lists; rows != 0 || listed != 0 {
+					t.Fatalf("a's replacement wrote %d rows and listed %d times while its Announce waited; want neither", rows, listed)
+				}
+				r.clock.Advance(time.Nanosecond)
+				awaitWait("a's replacement to load again and offer", newA, doneA)
+				if listed := switched.lists.Load() - lists; listed != 1 || r.replicaSnapshot(t, "a-new") == "" {
+					t.Fatalf("a's replacement listed %d times before its first offer; want one load after the first turned old", listed)
+				}
+				signal()
+				testwait.Receive(t, "a's replacement's Activate", doneA)
+				return
+			}
 			awaitWait("a's replacement's Activate to wait", newA, doneA)
 			offered := r.replicaSnapshot(t, "a-new")
 			if row == "held_catch_up" {

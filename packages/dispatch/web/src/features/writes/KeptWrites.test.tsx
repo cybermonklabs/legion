@@ -282,6 +282,39 @@ test("Discard on the last row of the sign-in page's kept list moves focus to the
   }
 });
 
+test("Discard on the last row of the not-kept list moves focus to the kept list's Discard", async () => {
+  const user = userEvent.setup();
+  const { client, writes } = await refusedWhileSignedOut(["CORE-1 set to done"]);
+  writes.signedIn("alice");
+  await writes
+    .run({
+      detail: null,
+      kind: plainWrite,
+      label: "Approval of a machine login",
+      method: "POST",
+      presentation: "indicator",
+      stored: false,
+      write: () => Promise.reject(new ApiError(422, { code: "RECORD", error: "refused" })),
+    })
+    .catch((error: unknown) => error);
+  writes.signedIn(undefined);
+  const view = render(
+    <QueryClientProvider client={client}>
+      <KeptWrites />
+    </QueryClientProvider>
+  );
+  try {
+    const dropped = screen.getByRole("region", { name: "Changes not kept" });
+    act(() => within(dropped).getByRole("button", { name: "Discard" }).focus());
+    await user.keyboard("{Enter}");
+    expect(dropped).not.toBeInTheDocument();
+    const kept = screen.getByRole("region", { name: "Kept changes" });
+    expect(within(kept).getByRole("button", { name: "Discard" })).toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});
+
 test("Discard pressed with the pointer on the sign-in page's kept list moves no focus to the next Discard", async () => {
   const user = userEvent.setup();
   const { client, writes } = await refusedWhileSignedOut([

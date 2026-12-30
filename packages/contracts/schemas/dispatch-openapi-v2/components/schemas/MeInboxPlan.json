@@ -1,0 +1,55 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "changes": {
+      "type": "integer"
+    },
+    "context": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/GoingRunContext"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "conversation": {
+      "type": "string"
+    },
+    "issues": {
+      "type": "integer"
+    },
+    "plan": {
+      "type": "integer"
+    },
+    "run": {
+      "type": "string"
+    },
+    "title": {
+      "type": "string"
+    },
+    "version": {
+      "type": "string"
+    },
+    "waiting": {
+      "type": "integer"
+    },
+    "words": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "run",
+    "conversation",
+    "title",
+    "words",
+    "context",
+    "plan",
+    "version",
+    "changes",
+    "waiting",
+    "issues"
+  ],
+  "type": "object"
+}

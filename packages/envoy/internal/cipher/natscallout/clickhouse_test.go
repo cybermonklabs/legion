@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslevel"
 )
 
 func newIssuer(t *testing.T) (nkeys.KeyPair, string) {
@@ -80,7 +81,7 @@ func TestClickHouseIsAdmittedIntoTheHubAccountWithItsGrant(t *testing.T) {
 		require.Equal(t, natsgrant.ClickHouse(), decision.Grant)
 		require.Equal(t, "clickhouse/"+userPublic, decision.Name)
 		require.Equal(t, expires.Unix(), decision.Expires.Unix())
-		user, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), req, now, decision, nil)
+		user, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), natslevel.Newest(), req, now, decision, nil)
 		require.Nil(t, refused)
 		require.Equal(t, config.GlobalNATSAccount, user.Audience)
 		require.ElementsMatch(t, natsgrant.ClickHouse().Publish, []string(user.Pub.Allow))

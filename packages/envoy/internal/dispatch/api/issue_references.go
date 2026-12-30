@@ -8,18 +8,19 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 func (s *server) getIssueReferences(w http.ResponseWriter, r *http.Request) {
-	who, ok := s.actingReader(w, r)
+	who, ok := s.ActingReader(w, r)
 	if !ok {
 		return
 	}
 	versionsValues := r.URL.Query()["versions"]
 	if len(versionsValues) > 1 {
-		s.writeHandlerError(w, r, errorf(apicode.InvalidQuery, "versions must be given once, as all or latest"))
+		s.WriteHandlerError(w, r, core.Errorf(apicode.InvalidQuery, "versions must be given once, as all or latest"))
 		return
 	}
 	var latestOnly bool
@@ -29,24 +30,24 @@ func (s *server) getIssueReferences(w http.ResponseWriter, r *http.Request) {
 		case "latest":
 			latestOnly = true
 		default:
-			s.writeHandlerError(w, r, errorf(apicode.InvalidQuery, "versions must be all or latest"))
+			s.WriteHandlerError(w, r, core.Errorf(apicode.InvalidQuery, "versions must be all or latest"))
 			return
 		}
 	}
-	var shape readShape
+	var shape core.ReadShape
 	if latestOnly {
-		shape.members = append(shape.members, readShapeMember{"versions", "latest"})
+		shape.Members = append(shape.Members, core.ReadShapeMember{Name: "versions", Value: "latest"})
 	}
 	if s.readReferenceDisclosure(w, r, who, latestOnly, shape) {
 		return
 	}
-	noteReadShape(r.Context(), shape)
+	core.NoteReadShape(r.Context(), shape)
 	members, read, err := s.issueReferenceMembers(r.Context(), who, r.PathValue("key"), latestOnly)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	trees := wantsDisplayTrees(r)
+	trees := core.WantsDisplayTrees(r)
 	var answer bytes.Buffer
 	if err := json.NewEncoder(&answer).Encode(newIssueReferencesRead(model.IssueReferences{
 		Members:    members,
@@ -54,10 +55,10 @@ func (s *server) getIssueReferences(w http.ResponseWriter, r *http.Request) {
 		Links:      read.Links,
 		LinkedFrom: read.LinkedFrom,
 	}, trees)); err != nil {
-		s.writeHandlerError(w, r, fmt.Errorf("encode the issue's references: %w", err))
+		s.WriteHandlerError(w, r, fmt.Errorf("encode the issue's references: %w", err))
 		return
 	}
-	if answerNotModified(w, r, s.referencesETag(answer.Bytes(), latestOnly, trees)) {
+	if core.AnswerNotModified(w, r, s.referencesETag(answer.Bytes(), latestOnly, trees)) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -66,13 +67,12 @@ func (s *server) getIssueReferences(w http.ResponseWriter, r *http.Request) {
 }
 
 // issueReferenceMembers reads the issue's status alone to answer a key no issue has, as
-// pgx.ErrNoRows, before it reads the closure. The whole issue row names events (the close
-// evidence of its blockers, store.IssueUnmetBlockersOf), and this route reads events only under
-// the closure's budget (issueClosure), so a lock on events answers the bounded refusal.
+// pgx.ErrNoRows, before it reads the closure. The whole issue row names events, and this route
+// reads events only under the closure's budget (issueClosure), so a lock on events answers the bounded refusal.
 func (s *server) issueReferenceMembers(
 	ctx context.Context, who model.Actor, key string, latestOnly bool,
 ) ([]model.ReferenceMember, refs.References, error) {
-	if _, _, err := issueStatus(ctx, key, pooledOwnerRead(s.deps.Store.Pool)); err != nil {
+	if _, _, err := core.IssueStatus(ctx, key, core.PooledOwnerRead(s.Deps.Store.Pool)); err != nil {
 		return nil, refs.References{}, err
 	}
 	closure, err := s.issueClosure(ctx, who, key)
@@ -83,7 +83,7 @@ func (s *server) issueReferenceMembers(
 	for index, member := range closure.Members {
 		refKeys[index] = member.RefKey
 	}
-	artifacts, err := s.loadArtifactsByRefKey(ctx, s.deps.Store.Pool, refKeys, latestOnly)
+	artifacts, err := s.loadArtifactsByRefKey(ctx, s.Deps.Store.Pool, refKeys, latestOnly)
 	if err != nil {
 		return nil, refs.References{}, err
 	}
@@ -94,7 +94,7 @@ func (s *server) issueReferenceMembers(
 			return nil, refs.References{}, fmt.Errorf("reference target %q disappeared while loading closure", closureMember.RefKey)
 		}
 		members = append(members, model.ReferenceMember{
-			Artifact: visibleArtifactAttribution(ctx, *artifact),
+			Artifact: core.VisibleArtifactAttribution(ctx, *artifact),
 			Kind:     closureMember.Kind,
 			Address:  closureMember.Address,
 			Depth:    closureMember.Depth,
@@ -105,13 +105,13 @@ func (s *server) issueReferenceMembers(
 }
 
 func (s *server) issueClosure(ctx context.Context, who model.Actor, issueKey string) (refs.References, error) {
-	who, err := s.graphReader(ctx, who)
+	who, err := s.GraphReader(ctx, who)
 	if err != nil {
 		return refs.References{}, err
 	}
 	closure, err := s.inClosureRead(ctx, who, issueKey)
 	if err != nil && closureBoundHit(err) {
-		return refs.References{}, errorf(apicode.ReferencesTimeout,
+		return refs.References{}, core.Errorf(apicode.ReferencesTimeout,
 			"the issue's reference closure ran past its %s bound, so no reference was read; try again later", s.referencesClosureAllowance())
 	}
 	if err != nil {

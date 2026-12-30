@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -17,46 +18,46 @@ type goingApprovalModeInput struct {
 }
 
 func (s *server) getGoingApprovalMode(w http.ResponseWriter, r *http.Request) {
-	person, ok := s.actingPerson(w, r)
+	person, ok := s.ActingPerson(w, r)
 	if !ok {
 		return
 	}
-	mode, err := goingrun.SavedMode(r.Context(), s.deps.Store.Pool, model.CanonicalLogin(person.ID))
+	mode, err := goingrun.SavedMode(r.Context(), s.Deps.Store.Pool, model.CanonicalLogin(person.ID))
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, goingApprovalMode{Mode: mode})
+	core.WriteJSON(w, http.StatusOK, goingApprovalMode{Mode: mode})
 }
 
 func (s *server) putGoingApprovalMode(w http.ResponseWriter, r *http.Request) {
-	person, ok := s.actingPerson(w, r)
+	person, ok := s.ActingPerson(w, r)
 	if !ok {
 		return
 	}
 	var input goingApprovalModeInput
-	if err := decodeJSON(r, &input); err != nil {
-		s.writeHandlerError(w, r, err)
+	if err := core.DecodeJSON(r, &input); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if !goingrun.KnownMode(input.Mode) {
-		writeError(w, r, apicode.RunModeUnknown, "mode must be ask or auto_review")
+		core.WriteError(w, r, apicode.RunModeUnknown, "mode must be ask or auto_review")
 		return
 	}
 	ctx := r.Context()
-	tx, err := s.begin(ctx)
+	tx, err := s.Begin(ctx)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(ctx)
 	if err := goingrun.SaveMode(ctx, tx, model.CanonicalLogin(person.ID), input.Mode); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, goingApprovalMode{Mode: input.Mode})
+	core.WriteJSON(w, http.StatusOK, goingApprovalMode{Mode: input.Mode})
 }

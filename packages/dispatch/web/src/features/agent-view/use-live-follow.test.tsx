@@ -1489,6 +1489,61 @@ test("an answered Dispatch read with neither Send anchor restores the live end",
   }
 });
 
+test("a line held before the view leaves the front is where the reader left it when the view comes back, though its own turn reflowed above it meanwhile", async () => {
+  const live = startHarness([...SIX]);
+
+  try {
+    const parts = [400, 40, 400].map((height) => {
+      const part = document.createElement("div");
+      part.setAttribute("data-height", String(height));
+      return part;
+    });
+    const [above, reading] = parts;
+    drawnTurn(live, "c").append(...parts);
+    await settle();
+    live.scroll({ scrollTop: 460 });
+    await settle();
+    const place = () =>
+      (reading?.getBoundingClientRect().top ?? 0) - live.viewport().getBoundingClientRect().top;
+    const before = place();
+
+    const release = live.holdLine();
+    live.update({ front: false });
+    above?.setAttribute("data-height", "520");
+    act(() => live.resize());
+    await settle();
+    live.update({ front: true });
+    await settle();
+    release();
+    await settle();
+    expect(place()).toBe(before);
+  } finally {
+    live.stop();
+  }
+});
+
+test("a line held before the view leaves the front, which the shorter thread can no longer show at its place, brings the reader back to the live end, which they then follow", async () => {
+  const live = startHarness([...SIX]);
+
+  try {
+    live.scroll({ scrollTop: 240 });
+    await settle();
+    expect(live.atEnd()).toBe(false);
+    const release = live.holdLine();
+    live.update({ front: false });
+    live.layout({ grown: { e: -60, f: -60 } });
+    act(() => live.resize());
+    await settle();
+    live.update({ front: true });
+    await settle();
+    release();
+    await settle();
+    expect(live.atEnd()).toBe(true);
+  } finally {
+    live.stop();
+  }
+});
+
 // If this test fails because it is brittle, delete it.
 test("a rebuild that finishes behind the front view does not clear its saved place", async () => {
   jest.useFakeTimers();

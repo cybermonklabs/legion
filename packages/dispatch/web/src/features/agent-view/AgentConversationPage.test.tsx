@@ -2025,6 +2025,52 @@ test("the first live turn shows a disabled earlier-turn control until the replay
   expect(read).not.toHaveBeenCalled();
 });
 
+test.each([
+  ["says the session can send them", "Waiting to check for earlier turns."],
+  ["says the session cannot send them", "This session cannot send earlier turns."],
+  ["fails", "Waiting to check for earlier turns."],
+] as const)(
+  "the check for earlier turns that a replay with no cursor starts shows one line and no button, before the check answers and after it %s",
+  async (answer, line) => {
+    const check = Promise.withResolvers<Awaited<ReturnType<typeof api.getAgentStreamHistory>>>();
+    const settle = () =>
+      answer === "fails"
+        ? check.reject(new Error("the check failed"))
+        : check.resolve({
+            frames: [],
+            kind: "history",
+            session_id: SESSION,
+            v: 1,
+            ...(answer === "says the session cannot send them" && { supported: false }),
+          });
+    const read = spyOn(api, "getAgentStreamHistory").mockReturnValue(check.promise);
+    spies.push(read);
+    renderLiveView({
+      agentState: {},
+      messages: [],
+      putAgentState: answerAgentStates(),
+      responding: true,
+    });
+    const socket = sockets.latest();
+    act(() => {
+      socket.receive({
+        type: "agent",
+        sub: agentSubscription(socket),
+        event: "replay",
+        data: { frames: [userFrame(1, 1, "A turn the replay holds")], session_id: SESSION, v: 1 },
+      });
+    });
+    const thread = within(await screen.findByTestId("agent-thread"));
+    expect(await thread.findByText("Waiting to check for earlier turns.")).toBeInTheDocument();
+    expect(thread.queryByRole("button", { name: "Load earlier turns" })).toBeNull();
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+
+    await act(async () => settle());
+    expect(await thread.findByText(line)).toBeInTheDocument();
+    expect(thread.queryByRole("button", { name: "Load earlier turns" })).toBeNull();
+  }
+);
+
 test("a person's message the session took as its own turn shows once, still naming its author", async () => {
   const at = (iso: string) => Date.parse(iso);
   renderLiveView({

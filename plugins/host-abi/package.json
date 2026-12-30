@@ -1,0 +1,20 @@
+{
+  "name": "@legion/host-abi",
+  "version": "0.0.0",
+  "license": "Apache-2.0",
+  "type": "module",
+  "private": true,
+  "description": "The typed local interface between a Claude Code or Codex Envoy plugin and that host's other plugins",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "bun x --no-install tsgo --noEmit",
+    "test": "bun test",
+    "test:host": "bun test test/host/"
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.2",
+    "typescript": "^5.3.0"
+  }
+}

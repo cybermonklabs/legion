@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -96,9 +97,9 @@ select held.id, held.issue_key, held.field, held.value, earlier.value
         limit 1) earlier`
 
 func (s *server) listLegionObservations(w http.ResponseWriter, r *http.Request) {
-	pool, err := s.readyPool()
+	pool, err := s.ReadyPool()
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	project, ok := s.legionProject(w, r)
@@ -107,13 +108,13 @@ func (s *server) listLegionObservations(w http.ResponseWriter, r *http.Request) 
 	}
 	query, err := readLegionObservationsQuery(r)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	window := []any{project, query.From, query.To, query.Issue, query.Field, query.CompareFrom, query.CompareTo}
-	reader, err := s.requestViewer(r.Context())
+	reader, err := s.RequestViewer(r.Context())
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	var items []legionObservationItem
@@ -124,10 +125,10 @@ func (s *server) listLegionObservations(w http.ResponseWriter, r *http.Request) 
 		items, total, err = readSeenLegionObservations(r.Context(), pool, project, query, window)
 	}
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, newPage(items, total, pageQuery{Limit: query.Limit, Offset: query.Offset}))
+	core.WriteJSON(w, http.StatusOK, core.NewPage(items, total, core.PageQuery{Limit: query.Limit, Offset: query.Offset}))
 }
 
 func readLegionObservations(ctx context.Context, q store.Queryer, count, page string, query legionObservationsQuery, window []any, sight ...any) ([]legionObservationItem, int, error) {
@@ -154,14 +155,14 @@ func readSeenLegionObservations(ctx context.Context, pool *store.Pool, project s
 		return nil, 0, err
 	}
 	defer tx.Rollback(ctx)
-	ctx, reader, err := snapshotViewerOf(ctx, tx)
+	ctx, reader, err := core.SnapshotViewerOf(ctx, tx)
 	if err != nil {
 		return nil, 0, err
 	}
-	if !viewerReads(reader, project) {
-		return nil, 0, errProjectNotFound()
+	if !core.ViewerReads(reader, project) {
+		return nil, 0, core.ErrProjectNotFound()
 	}
-	misses, err := missesProject(ctx, tx, reader)
+	misses, err := core.MissesProject(ctx, tx, reader)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -192,7 +193,7 @@ func seenObservedIssues(ctx context.Context, q store.Queryer, window []any) ([]s
 	if err != nil {
 		return nil, err
 	}
-	seen, err := seenIssueKeys(ctx, q, slices.DeleteFunc(keys, func(key string) bool { return key == legion.AdmissionKey }))
+	seen, err := core.SeenIssueKeys(ctx, q, slices.DeleteFunc(keys, func(key string) bool { return key == legion.AdmissionKey }))
 	return append(seen, legion.AdmissionKey), err
 }
 
@@ -233,7 +234,7 @@ func repeatedObservations(ctx context.Context, tx pgx.Tx, reader model.Viewer, w
 }
 
 func holdObservationsToSight(ctx context.Context, q store.Queryer, reader model.Viewer, items []legionObservationItem) error {
-	admissions, waits := make([]*legion.Admission, len(items)), make([]*daemonWait, len(items))
+	admissions, waits := make([]*legion.Admission, len(items)), make([]*core.DaemonWait, len(items))
 	var keys, asks []string
 	for index, item := range items {
 		if observedNothing(item.Value) {
@@ -242,20 +243,20 @@ func holdObservationsToSight(ctx context.Context, q store.Queryer, reader model.
 		switch item.Field {
 		case legion.FieldAdmission:
 			admissions[index] = legion.AdmissionOf(item.Value)
-			keys = append(keys, legionAdmissionIssueKeys(admissions[index])...)
+			keys = append(keys, core.LegionAdmissionIssueKeys(admissions[index])...)
 		case legion.FieldTree:
 			keys = append(keys, legion.JSONString(item.Value))
 		case legion.FieldWaitingOn:
-			if waits[index] = daemonWaitOf(item.Issue, item.Value); waits[index] != nil {
+			if waits[index] = core.DaemonWaitOf(item.Issue, item.Value); waits[index] != nil {
 				asks = append(asks, waits[index].Ask)
 			}
 		}
 	}
-	seenKeys, err := seenIssues(ctx, q, keys)
+	seenKeys, err := core.SeenIssues(ctx, q, keys)
 	if err != nil {
 		return err
 	}
-	seenAsks, err := asksSeen(ctx, q, reader, asks)
+	seenAsks, err := core.AsksSeen(ctx, q, reader, asks)
 	if err != nil {
 		return err
 	}
@@ -267,7 +268,7 @@ func holdObservationsToSight(ctx context.Context, q store.Queryer, reader model.
 		shown := false
 		switch field := item.Field; {
 		case field == legion.FieldAdmission:
-			filterLegionAdmission(admissions[index], seenKeys, nil)
+			core.FilterLegionAdmission(admissions[index], seenKeys, nil)
 			item.Value, shown = legion.AdmissionValue(admissions[index]), true
 		case field == legion.FieldWaitingOn:
 			if wait := waits[index]; wait != nil && (wait.Ask == "" || seenAsks[wait.Ask]) {
@@ -303,7 +304,7 @@ func readLegionObservationsQuery(r *http.Request) (legionObservationsQuery, erro
 	query := legionObservationsQuery{Limit: legionObservationsMaxLimit}
 	given, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil {
-		return query, errorf(apicode.InvalidQuery, "the query is no query string this route can read: %v", err)
+		return query, core.Errorf(apicode.InvalidQuery, "the query is no query string this route can read: %v", err)
 	}
 	once := func(key string, code apicode.Code) (string, bool, error) {
 		values := given[key]
@@ -313,20 +314,20 @@ func readLegionObservationsQuery(r *http.Request) (legionObservationsQuery, erro
 		case 1:
 			return values[0], true, nil
 		}
-		return "", false, errorf(code, "%s is given %d times; it takes one value", key, len(values))
+		return "", false, core.Errorf(code, "%s is given %d times; it takes one value", key, len(values))
 	}
-	bound := func(key string) (legionObservationBound, bool, error) {
+	bound := func(key string) (core.LegionObservationBound, bool, error) {
 		raw, present, err := once(key, apicode.InvalidQuery)
 		if err != nil || !present {
-			return legionObservationBound{}, present, err
+			return core.LegionObservationBound{}, present, err
 		}
 		parsed, err := parseLegionObservationBound(raw)
 		if err != nil {
-			return legionObservationBound{}, true, errorf(apicode.InvalidQuery, "%s must be an RFC3339 time, such as 2026-11-17T09:00:00Z", key)
+			return core.LegionObservationBound{}, true, core.Errorf(apicode.InvalidQuery, "%s must be an RFC3339 time, such as 2026-11-17T09:00:00Z", key)
 		}
 		return parsed, true, nil
 	}
-	window := func(fromKey, toKey string) (from, to legionObservationBound, present bool, err error) {
+	window := func(fromKey, toKey string) (from, to core.LegionObservationBound, present bool, err error) {
 		from, hasFrom, err := bound(fromKey)
 		if err != nil {
 			return from, to, false, err
@@ -337,9 +338,9 @@ func readLegionObservationsQuery(r *http.Request) (legionObservationsQuery, erro
 		}
 		switch {
 		case hasFrom != hasTo:
-			return from, to, false, errorf(apicode.InvalidQuery, "%s and %s must be given together", fromKey, toKey)
-		case hasFrom && from.after(to):
-			return from, to, false, errorf(apicode.InvalidQuery, "%s must not be after %s", fromKey, toKey)
+			return from, to, false, core.Errorf(apicode.InvalidQuery, "%s and %s must be given together", fromKey, toKey)
+		case hasFrom && from.After(to):
+			return from, to, false, core.Errorf(apicode.InvalidQuery, "%s must not be after %s", fromKey, toKey)
 		}
 		return from, to, hasFrom, nil
 	}
@@ -348,13 +349,13 @@ func readLegionObservationsQuery(r *http.Request) (legionObservationsQuery, erro
 		return query, err
 	}
 	if !present {
-		return query, errorf(apicode.InvalidQuery, "from and to are required")
+		return query, core.Errorf(apicode.InvalidQuery, "from and to are required")
 	}
-	query.From, query.To = from.ceilToMicrosecond(), to.ceilToMicrosecond()
+	query.From, query.To = from.CeilToMicrosecond(), to.CeilToMicrosecond()
 	if compareFrom, compareTo, present, err := window("compare_from", "compare_to"); err != nil {
 		return query, err
 	} else if present {
-		start, end := compareFrom.ceilToMicrosecond(), compareTo.ceilToMicrosecond()
+		start, end := compareFrom.CeilToMicrosecond(), compareTo.CeilToMicrosecond()
 		query.CompareFrom, query.CompareTo = &start, &end
 	}
 	for _, filter := range []struct {
@@ -374,7 +375,7 @@ func readLegionObservationsQuery(r *http.Request) (legionObservationsQuery, erro
 	} else if present {
 		limit, err := strconv.ParseInt(raw, 10, 0)
 		if err != nil || limit < 1 || limit > legionObservationsMaxLimit {
-			return query, errorf(apicode.InvalidLimit, "limit must be one integer from 1 to %d", legionObservationsMaxLimit)
+			return query, core.Errorf(apicode.InvalidLimit, "limit must be one integer from 1 to %d", legionObservationsMaxLimit)
 		}
 		query.Limit = int(limit)
 	}
@@ -383,29 +384,24 @@ func readLegionObservationsQuery(r *http.Request) (legionObservationsQuery, erro
 	} else if present {
 		offset, err := strconv.ParseInt(raw, 10, 0)
 		if err != nil || offset < 0 {
-			return query, errorf(apicode.InvalidOffset, "offset must be one integer of 0 or more")
+			return query, core.Errorf(apicode.InvalidOffset, "offset must be one integer of 0 or more")
 		}
 		query.Offset = int(offset)
 	}
 	return query, nil
 }
 
-type legionObservationBound struct {
-	whole    time.Time
-	fraction string
-}
-
 var legionObservationBoundRFC3339 = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])$`)
 
 var errLegionObservationBoundShape = errors.New("the bound does not have the RFC3339 shape")
 
-func parseLegionObservationBound(raw string) (legionObservationBound, error) {
+func parseLegionObservationBound(raw string) (core.LegionObservationBound, error) {
 	if !legionObservationBoundRFC3339.MatchString(raw) {
-		return legionObservationBound{}, errLegionObservationBoundShape
+		return core.LegionObservationBound{}, errLegionObservationBoundShape
 	}
 	parsed, err := time.Parse(time.RFC3339, raw)
 	if err != nil {
-		return legionObservationBound{}, err
+		return core.LegionObservationBound{}, err
 	}
 	var fraction string
 	if at := strings.IndexByte(raw, '.'); at >= 0 {
@@ -415,27 +411,5 @@ func parseLegionObservationBound(raw string) (legionObservationBound, error) {
 		}
 		fraction = strings.TrimRight(raw[at+1:end], "0")
 	}
-	return legionObservationBound{whole: parsed.UTC().Truncate(time.Second), fraction: fraction}, nil
-}
-
-func (b legionObservationBound) after(other legionObservationBound) bool {
-	if !b.whole.Equal(other.whole) {
-		return b.whole.After(other.whole)
-	}
-	return b.fraction > other.fraction
-}
-
-func (b legionObservationBound) ceilToMicrosecond() time.Time {
-	count := 0
-	for index := range 6 {
-		count *= 10
-		if index < len(b.fraction) {
-			count += int(b.fraction[index] - '0')
-		}
-	}
-	at := b.whole.Add(time.Duration(count) * time.Microsecond)
-	if len(b.fraction) > 6 {
-		at = at.Add(time.Microsecond)
-	}
-	return at
+	return core.LegionObservationBound{Whole: parsed.UTC().Truncate(time.Second), Fraction: fraction}, nil
 }

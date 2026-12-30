@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -58,7 +59,7 @@ func requireFleetSharesTaskNeeds(ctx context.Context, tx pgx.Tx, issue string, t
 	if err != nil || shares {
 		return err
 	}
-	return errorf(apicode.TaskTakeFleetBehind,
+	return core.Errorf(apicode.TaskTakeFleetBehind,
 		"task %s needs work of another issue; %s; send the same take again later",
 		task.ID, qualifiedNeedActivationMissing())
 }
