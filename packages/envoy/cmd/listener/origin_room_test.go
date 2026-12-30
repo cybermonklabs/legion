@@ -2,6 +2,7 @@ package main
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -9,6 +10,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -231,6 +234,13 @@ func TestAKeyedSendWithAProjectLeavesItsRoomForTheOriginHeader(t *testing.T) {
 	}
 }
 
+func bytesBesideOrigin(stored *natsgo.RawStreamMsg) int {
+	header := maps.Clone(stored.Header)
+	delete(header, originWire)
+	delete(header, natsgo.ExpectedStreamHdr)
+	return inventoryMessageBytes(&natsgo.Msg{Data: stored.Data, Header: header})
+}
+
 func TestARoleHoldersCopyLeavesRoomAfterWhatTheRouteAdds(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -273,10 +283,7 @@ func TestARoleHoldersCopyLeavesRoomAfterWhatTheRouteAdds(t *testing.T) {
 				if err := json.Unmarshal(stored.Data, &item); err != nil || item.HolderEpoch == nil || uint64(*item.HolderEpoch) != epoch || !row.added(item, stored.Header) {
 					t.Fatalf("the stored copy %s with headers %v (%v) lacks its holder's epoch %d or what this row adds", stored.Data, stored.Header, err, epoch)
 				}
-				header := maps.Clone(stored.Header)
-				delete(header, originWire)
-				delete(header, natsgo.ExpectedStreamHdr)
-				return inventoryMessageBytes(&natsgo.Msg{Data: stored.Data, Header: header})
+				return bytesBesideOrigin(stored)
 			}
 			const calibration = 300
 			if answer := send(calibration, "calibration"); answer.Code != http.StatusOK {
@@ -298,5 +305,84 @@ func TestARoleHoldersCopyLeavesRoomAfterWhatTheRouteAdds(t *testing.T) {
 				t.Fatalf("the stored copy takes %d bytes, want %d and exactly 8 KiB free", measured, limit-native.OriginHeaderRoomBytes)
 			}
 		})
+	}
+}
+
+type beforeSecondLeaderReadKV struct {
+	natsgo.KeyValue
+	leader bus.KeyValue
+	key    string
+	reads  *atomic.Int32
+	before func()
+}
+
+func (kv beforeSecondLeaderReadKV) NewestFromLeader(ctx context.Context, key string) (natsgo.KeyValueEntry, error) {
+	if key == kv.key && kv.reads.Add(1) == 2 {
+		kv.before()
+	}
+	return kv.leader.NewestFromLeader(ctx, key)
+}
+
+func TestASendsRoomCountsTheEpochItsHolderGainsWhileTheRouteReads(t *testing.T) {
+	t.Parallel()
+	const limit = sizedCap + native.OriginHeaderRoomBytes
+	rig := newSenderLimitRig(t, bus.WithMaxPayloadCap(limit))
+	useDispatchPrincipal(rig.deps, sizedPrincipal)
+	client, registry, sessions := rig.harness.client, rig.deps.registry, rig.deps.sessions
+	send := func(name string, length int) (string, *httptest.ResponseRecorder) {
+		t.Helper()
+		role, target := "gained-epoch-"+name, "ses_gained_epoch_"+name
+		grantAsThePreviousBuild(t, client, role, target, holdingProcess)
+		putRecord(t, client, target, session.SessionEntry{
+			MachineID: "test-machine", SelfSubscribed: true, ClientInstanceID: holdingProcess,
+			UpdatedAt: time.Now().Add(-(session.LiveWindow + 5*time.Minute)).UnixMilli(),
+		})
+		if held, epoch, err := readRoleClaimHolder(t.Context(), *rig.deps.delivery, role); err != nil || held != target || epoch != 0 {
+			t.Fatalf("role %s's claim names %q at epoch %d (%v), want %s at none", role, held, epoch, err, target)
+		}
+		reads := &atomic.Int32{}
+		var base bus.KeyValue
+		swapRegistryRoleHandle(t, registry, func(current bus.KeyValue) bus.KeyValue {
+			base = current
+			return bus.NewKeyValue(beforeSecondLeaderReadKV{KeyValue: current.Legacy(), leader: current, key: role, reads: reads, before: func() {
+				registerInstance(t, sessions, target, holdingProcess)
+				if _, _, err := registry.SetRoleWithPrevious(testwait.Context(t), store.RoleClaimRequest{SessionID: target, MachineID: "test-machine", Role: role, ClientInstanceID: holdingProcess}); err != nil {
+					t.Errorf("%s claims %s again: %v", target, role, err)
+				}
+			}}, current.WatchHandle(), current.Streams())
+		})
+		defer swapRegistryRoleHandle(t, registry, func(bus.KeyValue) bus.KeyValue { return base })
+		answer := inventoryMessageCall(t, rig.mux, "send", map[string]any{
+			"source": "dispatch", "target_session": target, "role": role, "keep_for": "1h",
+			"message": sizedPayload(length), "idempotency_key": "gained-epoch-key-" + name,
+		}, true, sizedPrincipal)
+		if reads.Load() < 2 {
+			t.Fatalf("the send read %s's claim %d times, want again after it found its session not live: %d %.300s", role, reads.Load(), answer.Code, answer.Body.String())
+		}
+		return target, answer
+	}
+	taken := func(target string, answer *httptest.ResponseRecorder) int {
+		t.Helper()
+		if answer.Code != http.StatusOK {
+			t.Fatalf("the send to %s is answered %d %.300s, want 200", target, answer.Code, answer.Body.String())
+		}
+		stored := inventoryLastStored(t, client, contracts.LegacyAgentSubject(target))
+		var item contracts.Envelope
+		if err := json.Unmarshal(stored.Data, &item); err != nil || item.HolderEpoch == nil {
+			t.Fatalf("the copy stored for %s, %.300s (%v), names no epoch, want the one its holder gained", target, stored.Data, err)
+		}
+		return bytesBesideOrigin(stored)
+	}
+	const calibration = 300
+	atRoom := calibration + limit - native.OriginHeaderRoomBytes - taken(send("a", calibration))
+	target, answer := send("b", atRoom+1)
+	if answer.Code != http.StatusRequestEntityTooLarge || !strings.Contains(answer.Body.String(), fmt.Sprintf("a message of %d bytes", limit-native.OriginHeaderRoomBytes+1)) {
+		t.Errorf("a send one byte past the room is answered %d %.300s, want 413 with the epoch counted", answer.Code, answer.Body.String())
+	}
+	if stored := inventoryStoredCount(t, client, contracts.LegacyAgentSubject(target)); stored != 0 {
+		t.Errorf("the send one byte past the room stored %d copies, want none", stored)
+	}
+	if got := taken(send("c", atRoom)); got != limit-native.OriginHeaderRoomBytes {
+		t.Errorf("the stored copy takes %d bytes, want %d and exactly 8 KiB free", got, limit-native.OriginHeaderRoomBytes)
 	}
 }
