@@ -117,6 +117,13 @@ function words(value: unknown): readonly string[] {
     .filter((item): item is string => typeof item === "string");
 }
 
+function listed(field: string, before: Values | null, after: Values): boolean {
+  if (field !== "components") return true;
+  return [before?.[field], after[field]].every(
+    (side) => side === undefined || side === null || valuesOf(side).mode === "explicit"
+  );
+}
+
 function partText(part: Part): string {
   switch (part.kind) {
     case "text":
@@ -199,18 +206,26 @@ class RowReader {
         return typeof holder === "string" ? [{ kind: "text", text: holder }] : [];
       }
       case "components": {
-        const { mode } = valuesOf(value);
+        const { mode, reason } = valuesOf(value);
         const ids = words(value);
         if (mode === "explicit" && ids.length > 0) return [{ kind: "text", text: ids.join(", ") }];
-        return typeof mode === "string" && mode in COMPONENT_MODES
-          ? [{ kind: "text", text: COMPONENT_MODES[mode] ?? mode }]
-          : [];
+        if (typeof mode !== "string" || !(mode in COMPONENT_MODES)) return [];
+        const named = COMPONENT_MODES[mode] ?? mode;
+        return [
+          {
+            kind: "text",
+            text:
+              mode === "none" && typeof reason === "string" && reason !== ""
+                ? `${named} — ${reason}`
+                : named,
+          },
+        ];
       }
       case "rank": {
         const { after: below, before: above } = valuesOf(value);
-        if (typeof above === "string") return [{ kind: "text", text: "Above" }, this.issue(above)];
-        if (typeof below === "string") return [{ kind: "text", text: "Below" }, this.issue(below)];
-        return [];
+        const over = typeof above === "string" ? [text("Above"), this.issue(above)] : [];
+        if (typeof below !== "string") return over;
+        return [...over, text(over.length === 0 ? "Below" : "and below"), this.issue(below)];
       }
       default:
         return typeof value === "string" ? [{ kind: "text", text: value }] : [];
@@ -246,7 +261,7 @@ class RowReader {
   change(field: string, before: Values | null, after: Values): ValueChange | undefined {
     const label = FIELD_LABELS[field];
     if (label === undefined) return undefined;
-    if (LIST_FIELDS[field] !== undefined) {
+    if (LIST_FIELDS[field] !== undefined && listed(field, before, after)) {
       const was = words(before?.[field]);
       const now = words(after[field]);
       return {
