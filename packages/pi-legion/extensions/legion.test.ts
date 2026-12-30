@@ -5508,11 +5508,11 @@ async function launchedController(options: LaunchedControllerOptions): Promise<L
     if (url.pathname.startsWith("/legion/")) {
       return Response.json({ error: "no route" }, { status: 404 });
     }
-    if (url.pathname === "/v1/roles/set") {
+    if (isRoleSetPath(url.pathname)) {
       const refused = body?.role === token ? await options.roleClaim?.() : undefined;
       if (refused !== undefined) return refused;
       if (
-        body?.soft === true &&
+        (body?.soft === true || url.pathname === "/v1/roles/set-if-holder") &&
         body.session_id !== holder &&
         body.previous_session_id !== holder &&
         !listener.lost
@@ -7187,7 +7187,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     }
     expect(failure).toBeInstanceOf(Error);
     expect((failure as Error).name).toBe("EnvoyApiError");
-    expect(claims).toBe(5 * LISTENER_CALL_ATTEMPTS);
+    expect(claims).toBe(LISTENER_CALL_ATTEMPTS + 4);
     const waits = notices.filter((notice) => notice.message.includes("was answered 503"));
     expect(waits.map((notice) => notice.message.match(/at attempt (\d+)/)?.[1])).toEqual([
       "1",
@@ -7258,9 +7258,9 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     }
     expect(claimWaitsLogged(warnings)).toEqual([1_000, 2_000, 4_000, 8_000]);
     expect(elapsedMs).toBeGreaterThanOrEqual(
-      1_000 + 2_000 + 4_000 + 8_000 + CONTROLLER_CLAIM_BUSY_ATTEMPTS * BUSY_CLAIM_TRANSPORT_WAITS_MS
+      1_000 + 2_000 + 4_000 + 8_000 + BUSY_CLAIM_TRANSPORT_WAITS_MS
     );
-    expect(claims).toBe(CONTROLLER_CLAIM_BUSY_ATTEMPTS * LISTENER_CALL_ATTEMPTS);
+    expect(claims).toBe(LISTENER_CALL_ATTEMPTS + CONTROLLER_CLAIM_BUSY_ATTEMPTS - 1);
     expect(failure).toBeInstanceOf(Error);
     expect((failure as Error).message).toBe(
       `this controller holds its Envoy role ${controller.token}; only the handover of the session it replaces is missing, still not recorded after ${CONTROLLER_CLAIM_BUSY_ATTEMPTS} claims: ${handoverText}`
