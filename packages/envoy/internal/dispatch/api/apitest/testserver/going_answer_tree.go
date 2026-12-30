@@ -4,7 +4,6 @@ package testserver
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -36,7 +35,7 @@ func (rig GoingRoutesRig) RecordAnswer(t *testing.T, frames ...going.Event) stri
 	return run.ID
 }
 
-func (rig GoingRoutesRig) AnswerBody(t *testing.T, target, lastEventID string, trees bool) string {
+func (rig GoingRoutesRig) Answer(t *testing.T, target, lastEventID string, trees bool) *httptest.ResponseRecorder {
 	t.Helper()
 	request := httptest.NewRequest(http.MethodGet, target, nil)
 	request.Header.Set("X-Dispatch-User", "alice")
@@ -51,18 +50,14 @@ func (rig GoingRoutesRig) AnswerBody(t *testing.T, target, lastEventID string, t
 	if response.Code != http.StatusOK {
 		t.Fatalf("%s with trees=%t: %d %s", target, trees, response.Code, response.Body.String())
 	}
-	return response.Body.String()
+	return response
 }
 
 func (rig GoingRoutesRig) AnswerFrames(t *testing.T, target, lastEventID string, trees bool) []model.GraphFrame {
 	t.Helper()
-	body := rig.AnswerBody(t, target, lastEventID, trees)
+	answer := rig.Answer(t, target, lastEventID, trees)
 	if strings.HasSuffix(target, "/stream") {
-		return apitest.StreamedFrames(t, body)
+		return apitest.StreamedFrames(t, answer.Body.String())
 	}
-	var read model.GraphReferences
-	if err := json.Unmarshal([]byte(body), &read); err != nil {
-		t.Fatalf("decode the answer of %s: %v: %s", target, err, body)
-	}
-	return read.Node.Frames
+	return apitest.DecodeBody[model.GraphReferences](t, answer).Node.Frames
 }

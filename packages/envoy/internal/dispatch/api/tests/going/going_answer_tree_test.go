@@ -148,15 +148,20 @@ func TestAnAnswerReadWithTreesKeepsTheBytesOfItsFrames(t *testing.T) {
 			t.Parallel()
 			id := rig.RecordAnswer(t, row.frames...)
 			references := "/references?" + url.Values{"to": {"dispatch://interaction/" + id}}.Encode()
+			contract := testserver.NewTourContract(t)
 			for _, read := range []struct {
-				target string
-				want   []string
+				target, route string
+				want          []string
 			}{
-				{"/api/v2/going-requests/" + id + "/stream", row.stream},
-				{"/api/v1" + references, row.graph},
-				{"/api/v2" + references, row.graph},
+				{"/api/v2/going-requests/" + id + "/stream", "GET /api/v2/going-requests/{id}/stream", row.stream},
+				{"/api/v1" + references, "", row.graph},
+				{"/api/v2" + references, "GET /api/v2/references", row.graph},
 			} {
-				body := rig.AnswerBody(t, read.target, "", true)
+				answer := rig.Answer(t, read.target, "", true)
+				if read.route != "" {
+					contract.Hold(t, testserver.TableRoute(t, read.route), answer)
+				}
+				body := answer.Body.String()
 				for _, want := range read.want {
 					if !strings.Contains(body, want) {
 						t.Errorf("%s with trees answers\n%s\nwant it to hold\n%s", read.target, body, want)
