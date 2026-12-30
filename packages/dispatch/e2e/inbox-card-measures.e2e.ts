@@ -20,6 +20,7 @@ import {
   withOpenedAsk,
 } from "./api";
 import { asTester, PROJECT, seedProject, seedSurface } from "./ask-card";
+import { CARD_PARTS, expectOnePlaceEach, settledParts, watchParts } from "./card-parts";
 import { recordNumbers } from "./inbox-layout-widths";
 import { inboxPane, readingView } from "./inbox-pane";
 import { replyRowId, seedCommentThread } from "./inbox-threads";
@@ -365,81 +366,6 @@ test("the question keeps at least half the card's width at each width the two la
   }
 });
 
-const PARTS = {
-  button: "[data-held-foot] button",
-  card: ":is(article[data-ask-card], [data-ask-record], article[data-inbox-thread-card])",
-  foot: "[data-held-foot]",
-  head: "[data-pane-head-line], [data-ask-card-head]",
-  kind: "[data-ask-kind]",
-  options: "[data-ask-card] fieldset",
-  question: "[data-ask-question]",
-  reply: "[data-held-foot] textarea",
-  state: "[data-inbox-approval-state], [data-ask-state]",
-} as const;
-
-type Drawn = Record<string, { readonly at: number[]; readonly boxes: { x: number; y: number }[] }>;
-
-async function watchParts(page: Page): Promise<void> {
-  await page.addInitScript((parts) => {
-    const drawn: Record<string, { at: number[]; boxes: { x: number; y: number }[] }> = {};
-    let changed = 0;
-    Reflect.set(window, "cardParts", () => ({ changed, drawn, now: performance.now() }));
-    const read = () => {
-      const root =
-        document.querySelector('[data-testid="inbox-reading-view"]') ??
-        document.querySelector('[data-testid="inbox-pane"]');
-      if (root !== null) {
-        for (const [part, css] of Object.entries(parts)) {
-          const seen = new Map<string, number>();
-          for (const node of root.querySelectorAll<HTMLElement>(css)) {
-            const box = node.getBoundingClientRect();
-            if (box.height === 0 || !node.checkVisibility()) continue;
-            const name =
-              part === "button"
-                ? `button ${(node.getAttribute("aria-label") ?? node.textContent ?? "").trim()}`
-                : part;
-            const count = (seen.get(name) ?? 0) + 1;
-            seen.set(name, count);
-            const key = count === 1 ? name : `${name} ${count}`;
-            const place = { x: Math.round(box.left), y: Math.round(box.top) };
-            const entry = drawn[key];
-            const last = entry?.boxes.at(-1);
-            if (entry === undefined) {
-              drawn[key] = { at: [performance.now()], boxes: [place] };
-              changed = performance.now();
-            } else if (last === undefined || last.x !== place.x || last.y !== place.y) {
-              entry.boxes.push(place);
-              entry.at.push(performance.now());
-              changed = performance.now();
-            }
-          }
-        }
-      }
-      requestAnimationFrame(read);
-    };
-    requestAnimationFrame(read);
-  }, PARTS);
-}
-
-async function settledParts(page: Page, what: string): Promise<Drawn> {
-  await page.waitForLoadState("networkidle");
-  await expect
-    .poll(
-      () =>
-        page.evaluate(() => {
-          const read = Reflect.get(window, "cardParts") as () => { changed: number; now: number };
-          const { changed, now } = read();
-          return now - changed;
-        }),
-      { message: `${what}: a second with nothing redrawn`, timeout: 20_000 }
-    )
-    .toBeGreaterThan(1000);
-  return page.evaluate(() => {
-    const read = Reflect.get(window, "cardParts") as () => { drawn: Drawn };
-    return read().drawn;
-  });
-}
-
 const DRAWN_PARTS: Record<Kind, readonly string[]> = {
   approval: [
     "card",
@@ -512,20 +438,8 @@ async function expectStill(
       for (const part of DRAWN_PARTS[kind]) {
         expect.soft(Object.keys(drawn), `${at}: the parts drawn`).toContain(part);
       }
-      for (const [part, { boxes }] of Object.entries(drawn)) {
-        const first = boxes[0];
-        const settled = boxes.at(-1);
-        if (first === undefined || settled === undefined) continue;
-        const moved = Math.max(
-          ...boxes.map((box) => Math.max(Math.abs(box.x - settled.x), Math.abs(box.y - settled.y)))
-        );
+      for (const [part, moved] of Object.entries(expectOnePlaceEach(drawn, at))) {
         numbers[`${kind} ${width} ${load} ${part}`] = moved;
-        expect
-          .soft(
-            boxes,
-            `${at}: ${part} from its first drawing to the settled one, moved ${moved} px`
-          )
-          .toHaveLength(1);
       }
     }
   }
@@ -568,7 +482,7 @@ for (const kind of KINDS) {
     page,
   }, testInfo: TestInfo) => {
     const items = await seedItems();
-    await watchParts(page);
+    await watchParts(page, CARD_PARTS);
     const wording = kind === "decision" ? await holdBlockWording(page) : undefined;
     const numbers: Record<string, number> = {};
     try {
