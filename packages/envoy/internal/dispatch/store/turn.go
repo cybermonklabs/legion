@@ -417,9 +417,6 @@ func (w *turnWriter) takeKnown(ctx context.Context, tx *turnTx, known []turnWant
 		}
 		if err := take(ctx, tx.Tx, known[start:end]); err != nil {
 			if inLine && errors.Is(err, errTurnBusy) {
-				if end-start > 1 {
-					return errLineUnnamed
-				}
 				tx.elsewhere = known[start].lock
 			}
 			return err
@@ -440,7 +437,7 @@ func (w *turnWriter) standFor(ctx context.Context, tx pgx.Tx, wants []turnWant) 
 	left, limited := w.left()
 	if limited {
 		if left <= 0 {
-			return errLineUnnamed
+			return w.expired(locks[0])
 		}
 		restore := QueueStatementTimeout(batch, left)
 		batch.Queue(statement, args...)
