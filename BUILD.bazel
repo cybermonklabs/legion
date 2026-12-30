@@ -793,6 +793,7 @@ _RELEASE_PROGRAMS = {
         "//packages/daemon/cmd/legion-harness",
         "//packages/daemon/cmd/legion-toolwrap",
         "//packages/daemon/cmd/legiond",
+        "//tools/moves/cmd/legion-carry",
     ],
     "legion_envoy": [
         "//packages/envoy/cmd/cipher",
