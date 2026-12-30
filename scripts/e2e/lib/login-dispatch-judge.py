@@ -26,7 +26,7 @@ def contact_age(row):
 
 
 def alarm_contact_age(moment):
-    return contact_age(moment)
+    return moment["db_at_ns"] - max(moment["exported_contact_s"].values(), default=0) * SECOND
 
 
 def at_age(row, moment):
@@ -82,6 +82,9 @@ def judge_outage(config, rows):
     for name in OUTAGE_MOMENTS[1:-1]:
         if moments[name]["contact_at_ns"] + moments[name]["aged_ns"] != contact:
             failures.append("the contact moved before " + name + " while the source was away")
+        for service in OUTAGE_SERVICES:
+            if moments[name]["exported_contact_s"].get(service) != moments[name]["contact_at_ns"] // SECOND:
+                failures.append(service + " did not export the stored contact at " + name)
     if not 60 * SECOND < alarm_contact_age(moments["minute-1"]) < 120 * SECOND:
         failures.append("the alarm's condition did not hold at minute one")
     for name in OUTAGE_AGES:

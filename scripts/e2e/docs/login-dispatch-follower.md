@@ -94,7 +94,7 @@ The decision's service and reason come from that service's own `broker_nats_call
 2. The source of the signed list stops.
    Questions about people are still answered.
 
-3. At minute one, the contact is older than 60 seconds, which is the condition of the alarm.
+3. At minute one, the contact that both services export is older than 60 seconds, which is the condition of the alarm.
    Every login stands.
 
 4. At minute nine, every login still stands, and everybody signs in again.
@@ -109,6 +109,7 @@ The decision's service and reason come from that service's own `broker_nats_call
 
 The minutes count from the stored contact, by the database's clock.
 The stored contact is never newer than the last answer that the source gave, by the same clock.
+From minute one to minute eleven, each service exports the stored contact as `broker_nats_access_list_contact_timestamp_seconds`.
 The outage itself is measured by the test's own monotonic clock.
 
 The judge fails the case for each of these conditions that does not hold, for a moment that is missing or repeated, and for a source that was away for less than eleven minutes.
