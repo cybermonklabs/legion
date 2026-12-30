@@ -34,14 +34,18 @@ Both `bazel build` and `bazel test` use the runner's disk under Bazel's output b
 This lets a cold `bazel test` unpack the Go modules and the Bun install together without filling a shared memory filesystem.
 The sandbox's `TEST_TMPDIR` and private `/tmp` remain on a different filesystem from `/dev/shm`, so tests can exercise cross-filesystem operations.
 `--config=ci` pins no sandbox, so it runs on machines without that CI sandbox configuration.
-On Linux with unprivileged user namespaces, run the sandbox canaries with the CI options:
+On Linux with unprivileged user namespaces, generate the Bazel options with `sandbox-rc.sh` and give them to Bazel, rather than reading `sandbox.bazelrc` directly: the mount of the committed `/etc/hosts` file exists only in the generated output, and its bytes go into the test cache key.
 
 ```sh
-bazel --bazelrc=.github/actions/setup-bazel/sandbox.bazelrc test --config=ci //tools/testservices/sandboxcanary:all
+sandbox_rc=$(mktemp)
+bash .github/actions/setup-bazel/sandbox-rc.sh > "$sandbox_rc" &&
+  bazel --bazelrc="$sandbox_rc" test --config=ci //tools/testservices/sandboxcanary:all
 ```
 
 One canary asks for a separate network namespace; the other checks that the default gives it one.
 Both also check that the runner's sockets are unreachable.
+The committed hosts file names no runner, so the options also give each sandboxed action the hostname `localhost`, which that file maps to loopback addresses, and both canaries check that the hostname is mapped so.
+Without that name, a lookup of the runner's hostname goes to a nameserver that no action in a network namespace of its own reaches, and the musl resolver of Bazel's Alpine git waits out a 5-second timeout each time git, with no identity configured, looks the hostname up for a default identity, as it does to write a reflog entry.
 CI adds its sandbox policy digest to the test environment, and both canaries declare `.bazelrc` because it sets the default network policy.
 A sandboxed service owner carries `block-network`, or `requires-network` where it is `requires-docker`, and reuses results like any other test unless its target is tagged `external`, `local`, or `requires-network` without `requires-docker`: a sandbox exit keeps it `external`, which `cacheable` lifts only for `local`.
 Outside the `requires-docker` exception, targets using `no-sandbox`, `requires-network` or `local` are also external by default.
@@ -50,7 +54,7 @@ Its report names each call it converts, pins or refuses, and why.
 
 `bazel/postgres` supplies checksum-pinned PostgreSQL 18, PostgreSQL 17, PostgreSQL 16 and PgBouncer archives.
 `postgres17` (`//bazel/postgres:server17`) is the nearest stand-in for Aurora PostgreSQL 17: PostgreSQL 17 with pgvector and without `pg_textsearch`.
-Its `DISPATCH_TEST_DATABASE_URL` names a login that is no superuser and reads no superuser-only setting, so a target on it tests Dispatch's search without BM25 (`store_builtin_ranker_test`, `api_builtin_ranker_test`).
+Its `DISPATCH_TEST_DATABASE_URL` names a login that is no superuser and reads no superuser-only setting, so a target on it tests Dispatch's search without BM25 (`store_builtin_ranker_test`, and `builtin_ranker_test` in `internal/dispatch/api/tests/search`).
 The database owner can create trusted extensions, including the `btree_gin` that Dispatch's migrations create.
 The PostgreSQL 18 service starts with pinned `en_US.utf8` and `C.utf8` locale data, lists only those locales when it initializes its catalog, and uses the pinned UTC timezone.
 `postgres_dispatch` (`//bazel/postgres:server_dispatch`) is the PostgreSQL 18 service with `storetest`'s Open template already in it, so a test that names it replays no migration.
@@ -58,6 +62,7 @@ A test that needs an empty server, another template or a superuser's settings of
 The `PostgresSnapshot` action (`//bazel/postgres:dispatch_snapshot`) makes the template once from the embedded migrations and the pinned server, and archives the stopped cluster; each service unpacks its own writable copy.
 The GNU libc version of the machine that runs Bazel is an input of the action, because PostgreSQL compares collations with it: machines of one version share the archive.
 With remote execution, the workers build and restore the archive, and the image in their platform's properties is the key (`bazel/remote/README.md`).
+`postgres_dispatch_client` uses the same template and pins the snapshot action to the Bazel client so a test with `requires-docker` restores it on a machine with the same GNU libc version.
 The archive records the version it was made with, and a server on a machine of another version refuses it and names both; `pg_server_other_libc_test` checks that.
 `storetest` checks the template's name and full digest before the first test and refuses an absent or stale one; it never migrates a replacement.
 
@@ -120,17 +125,27 @@ The migrated ClickHouse services in `//bazel/clickhouse` use a cached native bac
 They restore nothing else outside `events`, so a check of what a migration makes there, such as a settings profile, always finds none.
 The `state_before_*` targets apply only the migrations older than their cutoff, and `state_ci_wait_volume` also loads the historical CI rows before taking the backup.
 `clickhouse_migrated`, `clickhouse_migrated_in_memory`, `clickhouse_volume_migrated` and `clickhouse_volume_timeline` use `//bazel/clickhouse:state_migrated`.
-`clickhouse_before_starting_state`, `clickhouse_before_unknown_intervals` and `clickhouse_volume_before_check_attempts` each use the cutoff fixture of their name.
+`clickhouse_before_phase_session_end`, `clickhouse_before_starting_state`, `clickhouse_before_unknown_intervals` and `clickhouse_volume_before_check_attempts` each use the cutoff fixture of their name.
 `clickhouse_claims` caps the server at 3.2 GiB of memory, the services with `volume` in their name at 1.6 GiB, and the others at 819 MiB.
 Each service that restores a state sets `TELEMETRY_CLICKHOUSE_STATE` so the first `telemetrytest.Start` keeps the restored store and `Migrate` skips migrations already applied.
 A later `Start` in the same binary, for example under `-test.count` or in a second top-level test, clears the store, and the test applies the migrations that it needs again, unless it sets `KeepSchema`.
 So a test saves that time only where it is the first of its target to start the store, or where the tests of the target share one store.
+Before the first restore, the launcher reads the ClickHouse executable in 16 parts at once.
+On a busy disk, a server that reads the executable one page at a time for its integrity check can spend most of the test waiting for it.
+After eight seconds the launcher tells the readers to stop and gives them one second to exit before it kills them.
+The server starts even if a reader fails or the launcher cannot write the warning.
+The server still checks its executable, and the read and restore count against the test's time limit.
 The `clickhouse` service starts empty and each test applies its migrations.
 The test of one migration applies the migrations up to that one and no later one, with `migrateThrough` in `telemetry/store_test.go`, so that its time does not grow with each new migration.
-Two tests apply all of them on purpose, because each asks what the newest public views show of a row stored earlier: `TestLegionReaderReadsNoCICopyOfAPrivateRepository` and `TestAResultStoredBeforeCheckAttemptsReachesNoPublicView`.
+Four tests apply all of them on purpose.
+`TestLegionReaderReadsNoCICopyOfAPrivateRepository` and `TestAResultStoredBeforeCheckAttemptsReachesNoPublicView` each ask what the newest public views show of a row stored earlier.
+`TestAStoredRecoveredLaunchStartsAtItsPostUntilItsMarkAndRefresh` and `TestAStoredVisitAfterAPhaseVisitStartsInsideItUntilItsMarkAndRefresh` each ask what a whole upgrade leaves of the visits stored before it: no migration may change them.
 `TestLaterMigrationsKeepTheStoredRowsAndTypeNewOnes` guards what those tests do not see: it takes a store with rows through the newest migrations, counts every table's rows before and after them, and reads the fields of what arrives after them.
 When its whole target takes more than 20 s on a calm machine, move its start forward: give the target a prepared state with a later cutoff, and set `laterMigrationsStart` to that cutoff.
 Then also run the timeline's refresh once after the last migration, over the rows that the older release stored: today the test leaves that out for its time.
+`TestEachLaterMigrationRunsAgainOverWhatItMade` and `TestEachNewestMigrationRunsAgainOverWhatItMade` send each migration from `laterMigrationsStart` on a second time, each in its own target: the first those before `newestMigrationsStart`, the second those from it on.
+When the second takes more than 15 s on the build service, move its start forward: give the target a prepared state of its own with a later cutoff, and set `newestMigrationsStart` to that cutoff.
+Leave `state_before_phase_session_end` cut before `20261227063300`: the two tests of the stored visits need the store just before that migration.
 After migrating and before taking the backup, the fixture builder disables `fsync_after_insert` and `fsync_part_directory` on the test store's MergeTree tables so test inserts do not wait for other writes on a shared disk.
 Production migrations enable both settings on most of the store's MergeTree tables so that acknowledged rows survive a crash.
 Every ClickHouse service in `//bazel/clickhouse` runs with `fsync_metadata` off, because a restore writes a metadata file for each table and view, almost one at a time, and would wait for a busy disk at each of them.

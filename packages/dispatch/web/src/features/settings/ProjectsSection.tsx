@@ -1,5 +1,6 @@
 import { PROJECT_NAME_MAX } from "@legion/contracts/dispatch-api-constants";
 import { parseGitHubRepository } from "@legion/contracts/github-repository-names";
+import { Button, Field, Input } from "@legion/design/ui";
 import type { Mutation, QueryKey } from "@tanstack/react-query";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useState } from "react";
@@ -28,13 +29,10 @@ import {
   TableShell,
 } from "../../components/TableShell";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
-import { dangerHoverText, textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
+import { textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
   dangerText,
-  inputClasses,
-  linkHoverText,
-  linkText,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
@@ -44,10 +42,10 @@ import { type KeyedPress, stoppedNote, useKeyedWrite } from "../writes/useKeyedW
 import {
   NOT_OWNER_NAME,
   settingsFieldLabel,
+  settingsFormListTrigger,
   settingsListText,
   settingsListTrigger,
   settingsMonoInput,
-  settingsSubmitButton,
 } from "./classes";
 
 export function ProjectsSection(): ReactNode {
@@ -122,8 +120,8 @@ export function ProjectsSection(): ReactNode {
               ) : (
                 projects.data.map((candidate) => (
                   <TableRow key={candidate.key}>
-                    <TableCell mono tone="primary">
-                      {candidate.key}
+                    <TableCell tone="primary">
+                      <code className="font-mono">{candidate.key}</code>
                     </TableCell>
                     <TableCell tone="secondary">{candidate.name}</TableCell>
                     <TableCell>
@@ -170,12 +168,10 @@ export function ProjectsSection(): ReactNode {
             className={`mt-6 grid gap-4 rounded-xl border p-4 sm:grid-cols-[1fr_2fr_1fr_auto] sm:items-end ${borderDefault}`}
             onSubmit={submitProject}
           >
-            <label className={settingsFieldLabel} htmlFor="project-key">
-              Key
-              <input
+            <Field label="Key">
+              <Input
                 {...heldField(createProject.isPending)}
-                className={settingsMonoInput}
-                id="project-key"
+                mono
                 onChange={(event) => {
                   createProject.forgetUnanswered();
                   setProjectKey(event.target.value.trim().toUpperCase());
@@ -185,13 +181,10 @@ export function ProjectsSection(): ReactNode {
                 title={projectKey === "" ? undefined : projectKey}
                 value={projectKey}
               />
-            </label>
-            <label className={settingsFieldLabel} htmlFor="project-name">
-              Name
-              <input
+            </Field>
+            <Field label="Name">
+              <Input
                 {...heldField(createProject.isPending)}
-                className={`rounded-md px-3 py-2 text-ellipsis ${inputClasses(false)} ${textPrimaryOnSurface}`}
-                id="project-name"
                 maxLength={PROJECT_NAME_MAX}
                 onChange={(event) => setProjectName(event.target.value)}
                 placeholder="Core"
@@ -199,26 +192,22 @@ export function ProjectsSection(): ReactNode {
                 title={projectName === "" ? undefined : projectName}
                 value={projectName}
               />
-            </label>
+            </Field>
             <div className={settingsFieldLabel}>
               {}
               <span aria-hidden="true">Default assignee</span>
               {}
               <PersonSelect
-                className={`w-full min-w-0 ${settingsListTrigger}`}
+                className={`w-full min-w-0 ${settingsFormListTrigger}`}
                 disabled={createProject.isPending || newProjectAssignee === ""}
                 label="Default assignee"
                 onPick={setProjectAssignee}
                 value={newProjectAssignee === "" ? undefined : newProjectAssignee}
               />
             </div>
-            <button
-              aria-disabled={createProject.isPending || undefined}
-              className={settingsSubmitButton}
-              type="submit"
-            >
+            <Button pending={createProject.isPending} type="submit" variant="primary">
               New project
-            </button>
+            </Button>
           </form>
           {createProject.unanswered === undefined ? null : (
             <div className="mt-4">
@@ -489,7 +478,7 @@ function DefaultRepositoryCell({
   };
   return (
     <>
-      <form className="flex flex-wrap items-center gap-x-3 gap-y-2" onSubmit={save}>
+      <form className="flex flex-wrap items-center gap-x-3 gap-y-3" onSubmit={save}>
         <input
           aria-invalid={refused || undefined}
           aria-label={`Default repository of ${project}`}
@@ -504,22 +493,22 @@ function DefaultRepositoryCell({
           title={(draft ?? repo ?? "") === "" ? undefined : (draft ?? repo ?? "")}
           value={draft ?? repo ?? ""}
         />
-        <button
+        <Button
           aria-label={`Save the default repository of ${project}`}
-          className={`font-medium ${linkText} ${linkHoverText}`}
           type="submit"
+          variant="link"
         >
           Save
-        </button>
+        </Button>
         {repo === null ? null : (
-          <button
+          <Button
             aria-label={`Clear the default repository of ${project}`}
-            className={`font-medium ${dangerText} ${dangerHoverText}`}
-            {...heldPress(write.pending, () => submit(null))}
-            type="button"
+            onClick={heldPress(write.pending, () => submit(null)).onClick}
+            pending={write.pending}
+            variant="link-danger"
           >
             Clear
-          </button>
+          </Button>
         )}
       </form>
       {refused ? (

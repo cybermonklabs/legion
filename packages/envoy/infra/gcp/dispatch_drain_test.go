@@ -57,7 +57,7 @@ func TestDispatchDrainInputsRenderAndRefuse(t *testing.T) {
 	}
 	noWait := func(preStop int) string {
 		return fmt.Sprintf("preStopSeconds %d is below 1: envoy-dispatch keeps answering for this wait while its pod's removal from routing reaches "+
-			"every proxy, and with none a request still sent there finds the server gone; leave it unset for 5", preStop)
+			"every proxy, and with none a request still sent there gets 503 NOT_READY, or no answer once the server has exited; leave it unset for 5", preStop)
 	}
 	for _, row := range []struct {
 		name, input string

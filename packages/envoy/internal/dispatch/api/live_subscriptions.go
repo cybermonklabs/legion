@@ -9,31 +9,22 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
-	"sync/atomic"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-var errLiveSocketClosed = errors.New("dispatch: the live socket closed")
-
-type liveSubscription interface{ stop() }
-
-type liveStreamer interface {
-	SendWait(ctx context.Context, frame any) error
-	Holds(scope string) bool
-}
-
 type runningSubscription struct {
 	cancel    context.CancelFunc
 	done      chan struct{}
-	agentExit *natsExitWait
+	agentExit *core.NatsExitWait
 }
 
-func (running *runningSubscription) stop() {
+func (running *runningSubscription) Stop() {
 	running.cancel()
 	if running.agentExit == nil {
 		<-running.done
@@ -41,30 +32,13 @@ func (running *runningSubscription) stop() {
 	}
 	select {
 	case <-running.done:
-	case <-running.agentExit.ctx.Done():
+	case <-running.agentExit.Ctx.Done():
 		select {
 		case <-running.done:
 		default:
-			running.agentExit.abandonedSubscriptions.Add(1)
+			running.agentExit.AbandonedSubscriptions.Add(1)
 		}
 	}
-}
-
-type natsExitWait struct {
-	ctx                    context.Context
-	expire                 context.CancelFunc
-	abandonedSubscriptions atomic.Int64
-}
-
-func (exit *natsExitWait) arm(deadline time.Time) {
-	if deadline.IsZero() {
-		return
-	}
-	if left := time.Until(deadline); left > 0 {
-		time.AfterFunc(left, exit.expire)
-		return
-	}
-	exit.expire()
 }
 
 func runSubscription(ctx context.Context, life func(ctx context.Context)) *runningSubscription {
@@ -78,156 +52,100 @@ func runSubscription(ctx context.Context, life func(ctx context.Context)) *runni
 	return running
 }
 
-type liveKind struct {
-	resumes bool
-	start   func(ctx context.Context, stream liveStreamer, sub string, view LiveView, resume *EventsLiveResume) (liveSubscription, *LiveError)
-}
-
-type liveSub struct {
-	streamed *streamedLiveSub
-}
-
-type streamedLiveSub struct {
-	running liveSubscription
-	stream  *liveSubscriptionStream
-}
-
-type liveSubscriptionStream struct {
-	socket   *liveSocket
-	stopped  atomic.Bool
-	progress eventWriteProgress
-}
-
-type liveStreamFrame struct {
-	from  *liveSubscriptionStream
-	frame any
-}
-
-type eventWriteProgress struct {
-	written int64
-	dropped []queuedLiveEvent
-}
-
-type eventCursorBarrier chan eventWriteProgress
-
-func flushEventWrites(ctx context.Context, stream liveStreamer) (eventWriteProgress, bool) {
-	reply := make(eventCursorBarrier, 1)
+func flushEventWrites(ctx context.Context, stream core.LiveStreamer) (core.EventWriteProgress, bool) {
+	reply := make(core.EventCursorBarrier, 1)
 	if stream.SendWait(ctx, reply) != nil {
-		return eventWriteProgress{}, false
+		return core.EventWriteProgress{}, false
 	}
 	select {
 	case progress := <-reply:
 		return progress, true
 	case <-ctx.Done():
-		return eventWriteProgress{}, false
+		return core.EventWriteProgress{}, false
 	}
 }
 
-func (stream *liveSubscriptionStream) SendWait(ctx context.Context, frame any) error {
-	if err := stream.ended(ctx); err != nil {
-		return err
-	}
-	select {
-	case stream.socket.stream <- liveStreamFrame{from: stream, frame: frame}:
-		return nil
-	case <-ctx.Done():
-	case <-stream.socket.closed:
-	}
-	return stream.ended(ctx)
-}
-
-func (stream *liveSubscriptionStream) ended(ctx context.Context) error {
-	select {
-	case <-stream.socket.closed:
-		return errLiveSocketClosed
-	default:
-		return ctx.Err()
-	}
-}
-
-func (stream *liveSubscriptionStream) Holds(scope string) bool { return stream.socket.holds(scope) }
-
-func (s *server) subscribeLive(socket *liveSocket, frame LiveSubscribe) {
+func (s *server) subscribeLive(socket *core.LiveSocket, frame LiveSubscribe) {
 	sub := frame.Sub
 	if sub == "" {
-		socket.Send(liveRefusal("", "INVALID_FRAME", "a subscribe frame names its sub"))
+		socket.Send(core.LiveRefusal("", apicode.InvalidFrame, "a subscribe frame names its sub"))
 		return
 	}
 	kind := frame.View.Kind
-	_, delivery := deliveryLiveKinds[kind]
-	other, served := s.liveKinds[kind]
+	_, delivery := core.DeliveryLiveKinds[kind]
+	other, served := s.LiveKinds[kind]
 	if !delivery && !served {
-		socket.Send(liveRefusal(sub, "INVALID_FRAME", "view.kind "+strconv.Quote(kind)+" is not a view this socket serves"))
+		socket.Send(core.LiveRefusal(sub, apicode.InvalidFrame, "view.kind "+strconv.Quote(kind)+" is not a view this socket serves"))
 		return
 	}
-	var deliveryResume *DeliveryLiveResume
-	var eventsResume *EventsLiveResume
+	var deliveryResume *core.DeliveryLiveResume
+	var eventsResume *core.EventsLiveResume
 	var err error
 	switch {
 	case delivery:
 		if frame.View.SessionID != nil {
-			socket.Send(liveRefusal(sub, "INVALID_FRAME", "a "+kind+" view names no session_id"))
+			socket.Send(core.LiveRefusal(sub, apicode.InvalidFrame, "a "+kind+" view names no session_id"))
 			return
 		}
-		deliveryResume, err = decodeLiveResume[DeliveryLiveResume](frame.Resume)
-	case other.resumes:
-		eventsResume, err = decodeLiveResume[EventsLiveResume](frame.Resume)
+		deliveryResume, err = decodeLiveResume[core.DeliveryLiveResume](frame.Resume)
+	case other.Resumes:
+		eventsResume, err = decodeLiveResume[core.EventsLiveResume](frame.Resume)
 	case hasLiveResume(frame.Resume):
 		err = errors.New("view.kind " + strconv.Quote(kind) + " takes no resume")
 	}
 	if err != nil {
-		socket.Send(liveRefusal(sub, "INVALID_FRAME", "a subscribe frame's resume: "+err.Error()))
+		socket.Send(core.LiveRefusal(sub, apicode.InvalidFrame, "a subscribe frame's resume: "+core.JSONFaultText(err)))
 		return
 	}
-	held := socket.subs[sub]
-	if held == nil && len(socket.subs) >= contracts.LiveSocketMaxSubscriptions {
-		socket.Send(liveRefusal(sub, "TOO_MANY_SUBSCRIPTIONS", fmt.Sprintf(
+	held := socket.Subs[sub]
+	if held == nil && len(socket.Subs) >= contracts.LiveSocketMaxSubscriptions {
+		socket.Send(core.LiveRefusal(sub, apicode.TooManySubscriptions, fmt.Sprintf(
 			"a socket holds at most %d subscriptions; unsubscribe one before subscribing another", contracts.LiveSocketMaxSubscriptions)))
 		return
 	}
 
 	if delivery {
-		if held != nil && held.streamed != nil {
+		if held != nil && held.Streamed != nil {
 			s.endLive(socket, sub, held)
 		}
-		ctx := poolguard.WithTransactionTracking(socket.ctx)
+		ctx := poolguard.WithTransactionTracking(socket.Ctx)
 		var caller model.Actor
 		var readerEpoch <-chan struct{}
 		var err error
-		if kind == legionBoardView {
-			readerEpoch = s.socketAccess.Epoch()
-			caller = socket.caller
+		if kind == core.LegionBoardView {
+			readerEpoch = s.SocketAccess.Epoch()
+			caller = socket.Caller
 			var viewer model.Viewer
-			viewer, err = s.viewerOf(ctx, caller)
+			viewer, err = s.ViewerOf(ctx, caller)
 			caller.Viewer = &viewer
 		} else {
 			caller, readerEpoch, err = s.liveSocketReader(ctx, socket)
 		}
 		if err != nil {
-			slog.Error("dispatch: live socket could not read the projects its caller sees", "error", err)
-			socket.Send(liveRefusal(sub, apicode.InternalError.V1Name(), "the subscription could not read the projects its caller sees"))
+			slog.Error("dispatch: live socket could not read the projects its caller sees", apirefusal.LogFields(err)...)
+			socket.Send(core.LiveRefusal(sub, apicode.InternalError, "the subscription could not read the projects its caller sees"))
 			return
 		}
-		subscription := deliverySubscription{Sub: sub, View: frame.View.DeliveryLiveView, Resume: deliveryResume, Caller: caller, readerEpoch: readerEpoch}
-		if kind == legionBoardView {
+		subscription := core.DeliverySubscription{Sub: sub, View: frame.View.DeliveryLiveView, Resume: deliveryResume, Caller: caller, ReaderEpoch: readerEpoch}
+		if kind == core.LegionBoardView {
 			subscription.Visible = caller.Viewer.Sees
 		}
-		if s.deliveryHub.Subscribe(socket, subscription) {
-			socket.subs[sub] = &liveSub{}
+		if s.DeliveryHub.Subscribe(socket, subscription) {
+			socket.Subs[sub] = &core.LiveSub{}
 		}
 		return
 	}
 	if held != nil {
 		s.endLive(socket, sub, held)
 	}
-	ctx, err := poolguard.ForConcurrentRead(socket.ctx)
+	ctx, err := poolguard.ForConcurrentRead(socket.Ctx)
 	if err != nil {
-		slog.Error("dispatch: live socket could not mark a subscription's context for the pool", "error", err)
-		socket.Send(liveRefusal(sub, apicode.InternalError.V1Name(), "the subscription could not start"))
+		slog.Error("dispatch: live socket could not mark a subscription's context for the pool", apirefusal.LogFields(err)...)
+		socket.Send(core.LiveRefusal(sub, apicode.InternalError, "the subscription could not start"))
 		return
 	}
-	stream := &liveSubscriptionStream{socket: socket}
-	running, refusal := other.start(ctx, stream, sub, frame.View, eventsResume)
+	stream := &core.LiveSubscriptionStream{Socket: socket}
+	running, refusal := other.Start(ctx, stream, sub, frame.View, eventsResume)
 	if refusal != nil {
 		refusal.Sub = sub
 		socket.Send(*refusal)
@@ -235,39 +153,39 @@ func (s *server) subscribeLive(socket *liveSocket, frame LiveSubscribe) {
 	}
 	if running == nil {
 		slog.Error("dispatch: a live view kind neither started nor refused a subscription", "kind", kind)
-		socket.Send(liveRefusal(sub, apicode.InternalError.V1Name(), "the subscription could not start"))
+		socket.Send(core.LiveRefusal(sub, apicode.InternalError, "the subscription could not start"))
 		return
 	}
-	socket.subs[sub] = &liveSub{streamed: &streamedLiveSub{running: running, stream: stream}}
+	socket.Subs[sub] = &core.LiveSub{Streamed: &core.StreamedLiveSub{Running: running, Stream: stream}}
 }
 
-func (s *server) unsubscribeLive(socket *liveSocket, sub string) {
-	if held := socket.subs[sub]; held != nil {
+func (s *server) unsubscribeLive(socket *core.LiveSocket, sub string) {
+	if held := socket.Subs[sub]; held != nil {
 		s.endLive(socket, sub, held)
 	}
 }
 
-func (s *server) endLive(socket *liveSocket, sub string, held *liveSub) {
-	delete(socket.subs, sub)
-	if held.streamed == nil {
-		s.deliveryHub.Unsubscribe(socket, sub)
+func (s *server) endLive(socket *core.LiveSocket, sub string, held *core.LiveSub) {
+	delete(socket.Subs, sub)
+	if held.Streamed == nil {
+		s.DeliveryHub.Unsubscribe(socket, sub)
 		return
 	}
-	held.streamed.stream.stopped.Store(true)
-	socket.ending.Add(1)
+	held.Streamed.Stream.Stopped.Store(true)
+	socket.Ending.Add(1)
 	go func() {
-		defer socket.ending.Done()
-		held.streamed.running.stop()
+		defer socket.Ending.Done()
+		held.Streamed.Running.Stop()
 	}()
 }
 
-func (s *server) endLiveSubscriptions(socket *liveSocket) {
-	for sub, held := range socket.subs {
-		if held.streamed != nil {
+func (s *server) endLiveSubscriptions(socket *core.LiveSocket) {
+	for sub, held := range socket.Subs {
+		if held.Streamed != nil {
 			s.endLive(socket, sub, held)
 		}
 	}
-	socket.ending.Wait()
+	socket.Ending.Wait()
 }
 
 func hasLiveResume(raw json.RawMessage) bool {
@@ -282,7 +200,7 @@ func decodeLiveResume[T any](raw json.RawMessage) (*T, error) {
 	if err := decodeSocketClientFrame(raw, &resume); err != nil {
 		return nil, err
 	}
-	if undeclared := undeclaredMembers(&resume, raw); len(undeclared) > 0 {
+	if undeclared := core.UndeclaredMembers(&resume, raw); len(undeclared) > 0 {
 		return nil, errors.New("this view's resume does not take " + strings.Join(undeclared, ", "))
 	}
 	return &resume, nil

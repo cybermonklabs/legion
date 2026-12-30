@@ -4,7 +4,7 @@
 # must fail: TestAPersonTakesThePlaceOfAServiceBehindASession/another-person-after-the-person
 --- a/packages/envoy/internal/cipher/sessionpath/sessionpath.go
 +++ b/packages/envoy/internal/cipher/sessionpath/sessionpath.go
-@@ -80,7 +80,7 @@
+@@ -83,7 +83,7 @@
  }
  
  func takesThePlaceOf(holder, stored string) bool {

@@ -1,6 +1,6 @@
+import { hearPresses } from "@legion/design/ui";
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
-import { hearPresses } from "../issue-page/focus-keeper";
 import { refPreviewCardContains, refPreviewOpenedIn } from "../refs/ref-preview-card";
 
 /** The read a list draws, held back while the pointer travels over it, so a row does not move
@@ -103,6 +103,7 @@ export function useMotionHold<T>(
     };
   }, [leave, move, press, release]);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `of` is the trigger: another subject drops the hold the last one left, and the reset reads only a ref and the setter
   useLayoutEffect(() => {
     movingNow.current = false;
     setHeld(null);
