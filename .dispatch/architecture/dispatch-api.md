@@ -43,6 +43,7 @@ depends_on:
   dispatch-store: build
   dispatch-telemetry: build
   dispatch-text: build
+  dispatch-upkeep: build
   dispatch-usecases: build
   dispatch-versions: build
   dispatch-web: runtime

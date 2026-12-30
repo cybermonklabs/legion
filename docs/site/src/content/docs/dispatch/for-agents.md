@@ -619,6 +619,27 @@ To answer one block rather than the whole item, pass its reference to
 answering that block, and `dispatch read` of the reply prints `Re: block <id>:` and the block's
 text before its body, or `Re: block <id> (removed)` once an edit removed it.
 
+An issue's conversation tree puts each ask and comment under the item it answers. To write one
+there, pass that item's reference to `dispatch ask --under` or `dispatch comment --under`; the
+command writes on the issue the reference names, so it needs no `--issue`. The
+issue itself, `dispatch://KEY`, puts the ask or comment at the top of the tree. An ask, a comment, a
+message, a requirement or a check of the issue puts it under that item; a requirement or a check
+address names no issue, so give `--issue` with it. `--after REF` puts the new ask or comment right
+below REF, a node that stands right under the same item, and `--after` with the `--under` address
+itself puts it first. `--responds-to REF` names the earlier ask or comment that the new one responds
+to, one that stands right under the same item: without `--under` the new ask or comment goes under
+that item too, and without `--after` right after REF and the rows that respond to it. `dispatch read
+--view conversation` prints the link as `responds to REF`. A comment under an ask or a comment is the reply to
+it, and a comment under a message is sent as that message's reply, so you need not know which kind
+of item you answer. A reply names its item where a reply always does, in `ask_id`, `reply_to` or
+`in_reply_to`; any other ask or comment, its result and its `ask.opened` or `comment.created`
+event name the item in `under`. A reply to a message takes no mentions, and its body links notify
+people alone, as any message's do. A reference that names no item of the issue you can read is
+refused with `400 UNDER_INPUT`, and the words are the same whatever the cause; a message reference
+goes to the message route, which refuses a deleted message, or one of another issue, in its own
+words. Against a Dispatch server older than `under`, the command reports that the item was written
+at the top of the issue instead.
+
 ## The HTTP API
 
 The `dispatch` commands cover everyday work. For anything else, the [HTTP API reference](/legion/dispatch/reference/api/)

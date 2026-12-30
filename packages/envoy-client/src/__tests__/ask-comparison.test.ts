@@ -349,6 +349,24 @@ describe("a question that no earlier answer settles", () => {
     ]);
   });
 
+  test.each([
+    { under: `dispatch://${ISSUE}`, after: `dispatch://${ISSUE}/comment/${EARLIER_ASK}` },
+    { responds_to: `dispatch://${ISSUE}/comment/${EARLIER_ASK}` },
+  ])("placed in the conversation tree starts with its place, %j", async (place) => {
+    const asked = await asking(
+      {
+        start: running,
+        read: reading({ state: "clear" }),
+        create: () =>
+          Response.json({ ...storedAsk(), under: `dispatch://${ISSUE}` }, { status: 201 }),
+      },
+      place
+    );
+    expect(asked.error).toBeUndefined();
+    expect(asked.starts.map(({ body }) => body)).toMatchObject([place]);
+    expect(asked.creates.map(({ body }) => body)).toMatchObject([place]);
+  });
+
   test("on a project document is compared on the document's route", async () => {
     const asked = await asking(
       { start: running, read: reading({ state: "clear" }) },
