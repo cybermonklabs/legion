@@ -382,6 +382,21 @@ func (s *server) readIssueWrite(ctx context.Context, call issueWriteCall) (issue
 	return read, nil
 }
 
+func (s *server) closeAuthority(call issueWriteCall, parentProvided bool, parent *string, replacement *[]string, added []string) closeAuthority {
+	if call.close.needsManagingParent() {
+		return func(ctx context.Context) error {
+			pool, err := s.readyPool()
+			if err != nil {
+				return err
+			}
+			return call.close.authorizeAgain(ctx, pool, call.writer, call.key)
+		}
+	}
+	return func(ctx context.Context) error {
+		return s.refuseUnauthorizedCloseBeforeSettlement(ctx, call, parentProvided, parent, replacement, added)
+	}
+}
+
 func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ issueWriteResult, attemptErr error) {
 	requestCtx := ctx
 	if call.closeRetry != nil && call.closeRetry.ctx != nil {
@@ -425,10 +440,9 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 		if input.Labels != nil {
 			replacement = &labels
 		}
-		if !call.close.needsManagingParent() {
-			if err := s.refuseUnauthorizedCloseBeforeSettlement(ctx, call, parentProvided, parent, replacement, labelsAdd); err != nil {
-				return issueWriteResult{}, err
-			}
+		authorize := s.closeAuthority(call, parentProvided, parent, replacement, labelsAdd)
+		if err := authorize(ctx); err != nil {
+			return issueWriteResult{}, err
 		}
 		if call.close != nil {
 			settleCtx := call.outliving
@@ -436,7 +450,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 				settleCtx = ctx
 			}
 			s.settleIssueBeforeClose(settleCtx, key)
-			read, err := s.readVerifiedCloseChecks(ctx, key)
+			read, err := s.readVerifiedCloseChecks(ctx, key, authorize)
 			if err != nil {
 				return issueWriteResult{}, err
 			}
@@ -450,7 +464,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 			if call.step != nil && call.step.readClose != nil {
 				read, err = call.step.readClose(ctx)
 			} else {
-				read, err = s.readCloseChecks(ctx, key, edit, false)
+				read, err = s.readCloseChecks(ctx, key, edit, authorize)
 			}
 			if err != nil {
 				return issueWriteResult{}, err

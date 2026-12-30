@@ -253,7 +253,8 @@ func TestARereadOfACloseComparesNoCommitWithABranchTheRequestCompared(t *testing
 			confirmations := closeRequestStaleOnce(t, served, database, issue, 12)
 			reads := closeRequestLiveReads(served)
 
-			requireTaken(t, "the close on the "+path.name, closeRequestClose(t, handler, issue, path.statusChange), http.StatusOK)
+			closeCheckRefusal(t, closeRequestClose(t, handler, issue, path.statusChange), http.StatusServiceUnavailable, "ISSUE_CHECKS_CHANGED", "Retry the close")
+			closeCheckStatus(t, database, issue, "triage", false)
 			if got := reads.Load(); got < 2 || confirmations.Load() < 2 {
 				t.Errorf("the close read %d times and confirmed %d times, want a read again after the stale confirmation", got, confirmations.Load())
 			}

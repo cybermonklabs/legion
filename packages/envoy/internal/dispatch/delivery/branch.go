@@ -162,13 +162,32 @@ func (c *Branches) ApplyCommitOnBranch(
 	read := c.readCommitOnBranch(ctx, write, pool, client, answers, carry, repoFull, branch, sha, now, fetched)
 	observed = read.observed
 	if carry == nil && read.asked {
-		if err := recordBranchComparison(ctx, pool, repoFull, read.branch, sha, read.onBranch, now); err != nil {
-			slog.Warn("dispatch: record a commit's branch answer", "repo", repoFull, "branch", read.branch, "commit", sha, "error", err)
-		} else {
-			observed = BranchObservation{Answer: read.answer, Read: true, Stored: true}
-		}
+		observed = storeBranchRead(ctx, pool, repoFull, sha, read, now)
 	}
 	return read.answer, read.compared, observed
+}
+
+// StoreCommitOnBranch answers as ApplyCommitOnBranch does through carry, which keeps the
+// repository metadata it learns and records none of it, and stores the membership it took from
+// GitHub or from a merge in answers. Its observation says Stored only when that store succeeded.
+func (c *Branches) StoreCommitOnBranch(
+	ctx context.Context, pool *store.Pool, client *githubapp.Client, answers HeadAnswers,
+	carry *BranchCarry, repoFull, branch, sha string, now time.Time, fetched *BranchComparison,
+) (answer BranchAnswer, asked *BranchComparison, observed BranchObservation) {
+	read := c.readCommitOnBranch(ctx, nil, pool, client, answers, carry, repoFull, branch, sha, now, fetched)
+	observed = read.observed
+	if read.asked || read.learned {
+		observed = storeBranchRead(ctx, pool, repoFull, sha, read, now)
+	}
+	return read.answer, read.compared, observed
+}
+
+func storeBranchRead(ctx context.Context, pool *store.Pool, repoFull, sha string, read branchRead, now time.Time) BranchObservation {
+	if err := recordBranchComparison(ctx, pool, repoFull, read.branch, sha, read.onBranch, now); err != nil {
+		slog.Warn("dispatch: record a commit's branch answer", "repo", repoFull, "branch", read.branch, "commit", sha, "error", err)
+		return read.observed
+	}
+	return BranchObservation{Answer: read.answer, Read: true, Stored: true}
 }
 
 // BranchObservation is the stored membership a comparison read, before a merge the caller learned
@@ -217,6 +236,7 @@ func (c *Branches) PrefetchDefaultBranchCommit(
 type branchRead struct {
 	answer   BranchAnswer
 	asked    bool
+	learned  bool
 	branch   string
 	onBranch bool
 	compared *BranchComparison
@@ -247,16 +267,18 @@ func (c *Branches) readCommitOnBranch(
 		c.keepStored(carry, CloseBranchQuery{Repo: strings.ToLower(repoFull), Branch: branch, Commit: sha}, effectiveStoredBranchAnswer(stored, found, now))
 	}
 	var observed BranchObservation
+	var learned bool
 	if err != nil {
 		slog.Warn("dispatch: read a commit's branch answer", "repo", repoFull, "branch", branch, "commit", sha, "error", err)
 	} else {
 		observed = BranchObservation{Answer: effectiveStoredBranchAnswer(stored, found, now), Read: true}
 		if mergeLearnedOnBranch(answers, repoFull, branch, sha) {
+			learned = observed.Answer != BranchCarries
 			stored, found = BranchCommit{OnBranch: true, CheckedAt: now}, true
 		}
 	}
 	if found && stored.stands(now) {
-		return branchRead{answer: branchAnswerOf(stored.OnBranch), observed: observed}
+		return branchRead{answer: branchAnswerOf(stored.OnBranch), learned: learned, branch: branch, onBranch: stored.OnBranch, observed: observed}
 	}
 	if read != RepositoryReadable {
 		return branchRead{answer: BranchUnknown, observed: observed}

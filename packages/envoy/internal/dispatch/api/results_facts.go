@@ -278,6 +278,22 @@ func (f *liveFacts) OnBranch(ctx context.Context, repo, branch, sha string) deli
 	return answer
 }
 
+func (f *liveFacts) fillOnBranch(ctx context.Context, repo, branch, sha string) (delivery.BranchAnswer, bool) {
+	s := f.server
+	request := f.requestOf(ctx)
+	key := [3]string{strings.ToLower(repo), branch, sha}
+	answer, asked, observed := s.branches.StoreCommitOnBranch(
+		ctx, s.deps.Store.Pool, s.deps.resultsGitHub(), f.answers,
+		f.branchCarry(), repo, branch, sha, s.resultsNow(), request.branches[key])
+	if asked != nil && ctx.Err() == nil {
+		keepAnswer(&request.branches, key, asked)
+	}
+	if observed.Stored {
+		f.storedShared = true
+	}
+	return answer, observed.Stored
+}
+
 func (f *liveFacts) ExactOnBranch(ctx context.Context, repo, branch, sha string) delivery.BranchAnswer {
 	return f.server.exactBranchAnswer(ctx, repo, branch, sha)
 }
@@ -361,9 +377,8 @@ func (f *liveFacts) MergedPull(ctx context.Context, repo string, number int) (re
 		pulls, err := s.deps.Attributor.ReadPullRequestHead(ctx, s.deps.Store.Pool, s.deps.resultsGitHub(), &f.messages, repo, number, now, f.answers)
 		f.answers.Add(pulls)
 		refreshErr = err
-	} else if f.requestOf(ctx).firstRefresh(mergeRowOf(repo, number)) {
-		refreshErr = s.deps.Attributor.RefreshPullRequestHead(ctx, s.deps.Store.Pool, s.deps.resultsGitHub(), s.deps.Events, &f.messages, repo, number, now)
-		f.storedShared = true
+	} else {
+		refreshErr = f.refreshMergedPull(ctx, repo, number)
 	}
 	if refreshErr != nil {
 		slog.Warn("dispatch: refresh a merged pull request a results read orders", "repo", repo, "number", number, "error", refreshErr)
@@ -374,6 +389,21 @@ func (f *liveFacts) MergedPull(ctx context.Context, repo string, number int) (re
 		return refreshedMerge{}, true
 	}
 	return refreshedMerge{pull: pull, found: found}, true
+}
+
+func (f *liveFacts) fillMergedPull(ctx context.Context, repo string, number int) {
+	if err := f.refreshMergedPull(ctx, repo, number); err != nil {
+		slog.Warn("dispatch: refresh a merged pull request a close's stored view lacks", "repo", repo, "number", number, "error", err)
+	}
+}
+
+func (f *liveFacts) refreshMergedPull(ctx context.Context, repo string, number int) error {
+	if !f.requestOf(ctx).firstRefresh(mergeRowOf(repo, number)) {
+		return nil
+	}
+	s := f.server
+	f.storedShared = true
+	return s.deps.Attributor.RefreshPullRequestHead(ctx, s.deps.Store.Pool, s.deps.resultsGitHub(), s.deps.Events, &f.messages, repo, number, s.resultsNow())
 }
 
 func (f *liveFacts) MergedRow(ctx context.Context, repo string, number int) (delivery.MergedPullRequest, bool, error) {
@@ -410,6 +440,14 @@ func (f *liveFacts) Holds(ctx context.Context, repo, commit, merge string) deliv
 }
 
 func (f *liveFacts) DefaultBranch(ctx context.Context, repo string) (string, delivery.RepositoryRead) {
+	return f.defaultBranch(ctx, repo, f.branchWrite())
+}
+
+func (f *liveFacts) fillDefaultBranch(ctx context.Context, repo string) (string, delivery.RepositoryRead) {
+	return f.defaultBranch(ctx, repo, nil)
+}
+
+func (f *liveFacts) defaultBranch(ctx context.Context, repo string, write *delivery.BranchWrite) (string, delivery.RepositoryRead) {
 	s := f.server
 	if f.readOnly {
 		return s.branches.ReadDefaultBranchOf(ctx, s.deps.resultsGitHub(), &f.carried, repo, s.resultsNow())
@@ -419,7 +457,7 @@ func (f *liveFacts) DefaultBranch(ctx context.Context, repo string) (string, del
 	if answer, held := request.defaults[key]; held {
 		return answer.branch, answer.read
 	}
-	branch, read := s.branches.DefaultBranchOf(ctx, s.deps.resultsGitHub(), s.branchWrite(), repo, s.resultsNow())
+	branch, read := s.branches.DefaultBranchOf(ctx, s.deps.resultsGitHub(), write, repo, s.resultsNow())
 	keepAnswer(&request.defaults, key, defaultBranchAnswer{branch: branch, read: read})
 	return branch, read
 }

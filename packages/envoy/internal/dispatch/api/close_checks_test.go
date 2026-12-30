@@ -1142,7 +1142,7 @@ func TestTheStoredDecisionRefusesAClosingReadWhoseLiveRefusalIsDropped(t *testin
 	closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckOrdinary))
 	closeCheckResult(t, handler, issue, "k1", "fail", closeCheckStoredMerge(t, database, issue))
 	ctx := withCloseRequest(t.Context())
-	read, err := served.readCloseChecks(ctx, issue, nil, false)
+	read, err := served.readCloseChecks(ctx, issue, nil, anyCloseCaller)
 	if err != nil || read == nil || read.run == nil || read.refusal == nil {
 		t.Fatalf("the close's read = %+v, %v; want a refusal with a stored run", read, err)
 	}
@@ -1151,6 +1151,10 @@ func TestTheStoredDecisionRefusesAClosingReadWhoseLiveRefusalIsDropped(t *testin
 		t.Fatalf("the confirmation of a read whose live answers %v do not pass, with its refusal dropped, answered %v; want the close to read again",
 			read.run.answers, err)
 	}
+}
+
+func anyCloseCaller(context.Context) error {
+	return nil
 }
 
 type closeCheckBeforeSettlementDocs struct {

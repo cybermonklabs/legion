@@ -8,8 +8,11 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestAGroupClosesRetryChecksTheCallersAuthorityBeforeItReadsOrSettlesAgain(t *testing.T) {
@@ -367,4 +370,160 @@ func TestAGroupCloseCountsAnIssuesStaleWindowsAcrossItsReturnToConfirmation(t *t
 	}
 	closeCheckStatus(t, database, child, "triage", false)
 	closeCheckStatus(t, database, parent, "triage", false)
+}
+
+func TestAGroupRetryChecksTheCallersAuthorityBeforeEachRound(t *testing.T) {
+	t.Parallel()
+	for _, round := range []string{"refusal_round", "settlement_round"} {
+		t.Run(round, func(t *testing.T) {
+			t.Parallel()
+			rig := childStatusRigOn(t, resultsGitHubOptions(t, map[string]bool{closeCheckRepo: true}, nil, "main", closeRequestDiverged))
+			setDefaultRepository(t, rig.handler, brokerTestProject, closeCheckRepo)
+			root := rig.issue(t, []string{"legion"}, "", "in_progress")
+			child := rig.issue(t, nil, root, "todo")
+			grandchild := rig.personIssue(t, map[string]any{"parent": child, "spec": "Context\n"})
+			closeCheckDocument(t, rig.handler, grandchild.Key, ciCheckBlock("k1", ciCheckOrdinary))
+			head := closeCheckStoredMerge(t, rig.database, grandchild.Key)
+			pass := resultBody("k1", "pass", head, nil)
+			delete(pass, "role")
+			fail := resultBody("k1", "fail", head, nil)
+			delete(fail, "role")
+			requireTaken(t, "record a person's pass", recordResult(t, rig.handler, grandchild.Key, pass), http.StatusCreated)
+			var failure string
+			if round == "refusal_round" {
+				failed := recordResult(t, rig.handler, grandchild.Key, fail)
+				requireTaken(t, "record a failure", failed, http.StatusCreated)
+				failure = decodeBody[recordedResult](t, failed).Result.ID
+			}
+			controller := rig.provenSession(t, childStatusController)
+			var mu sync.Mutex
+			changed := false
+			var before []childStatusSnapshot
+			var readsAtRevocation int64
+			versions := uploadedVersionCount(t, rig.database, grandchild.PrimaryArtifactID)
+			reads := closeRequestLiveReads(rig.served)
+			rig.served.closeConfirming = func(_ context.Context, key string) func() {
+				mu.Lock()
+				first := key == grandchild.Key && !changed
+				changed = changed || first
+				mu.Unlock()
+				if !first {
+					return nil
+				}
+				if round == "refusal_round" {
+					if retracted := retractAsPerson(t, rig.handler, failure, "The failure was recorded against the wrong run."); retracted.Code/100 != 2 {
+						t.Errorf("retract the failure: %d %s", retracted.Code, retracted.Body.String())
+					}
+				} else if failed := recordResult(t, rig.handler, grandchild.Key, fail); failed.Code != http.StatusCreated {
+					t.Errorf("record a failure: %d %s", failed.Code, failed.Body.String())
+				}
+				if _, err := replaceDocumentText(rig.database, rig.served.deps.Docs, grandchild.PrimaryArtifactID,
+					"Context\n\nAn edit made after the group was read.\n", model.Actor{Kind: "user", ID: brokerTestPerson}); err != nil {
+					t.Errorf("edit the grandchild's spec: %v", err)
+				}
+				seedExec(t, rig.database, "unbind the project's status controller",
+					`update project_controllers set status_session = null where project_key = $1`, brokerTestProject)
+				snapshot, count := childStatusSnapshotOf(t, rig, root, child, grandchild.Key), uploadedVersionCount(t, rig.database, grandchild.PrimaryArtifactID)
+				mu.Lock()
+				before, versions, readsAtRevocation = snapshot, count, reads.Load()
+				mu.Unlock()
+				return nil
+			}
+			answer := controller.send(t, http.MethodPost, legionStatusChangePath(child), map[string]any{"status": "done", "include_children": true})
+			mu.Lock()
+			defer mu.Unlock()
+			if !changed {
+				t.Fatalf("the close never confirmed the grandchild: %d %s", answer.Code, answer.Body.String())
+			}
+			requireRefused(t, answer, http.StatusForbidden, "STATUS_WRITE_NOT_PERMITTED")
+			requireChildStatusUnchanged(t, rig, before, root, child, grandchild.Key)
+			if after := uploadedVersionCount(t, rig.database, grandchild.PrimaryArtifactID); after != versions {
+				t.Errorf("the refused close left the grandchild's spec %d versions, not %d: it settled the pending edit", after, versions)
+			}
+			if got := reads.Load(); got != readsAtRevocation {
+				t.Errorf("the close read its issues %d more times after its caller lost authority, want none", got-readsAtRevocation)
+			}
+		})
+	}
+}
+
+type closeStatusReadHook struct {
+	armed    atomic.Bool
+	reads    atomic.Int32
+	members  []string
+	database *store.Store
+	failures chan error
+}
+
+func (h *closeStatusReadHook) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if !h.armed.Load() || data.SQL != issueStatusRead || len(data.Args) != 1 {
+		return ctx
+	}
+	key, _ := data.Args[0].(string)
+	member := false
+	for _, held := range h.members {
+		member = member || held == key
+	}
+	if !member {
+		return ctx
+	}
+	statement := ""
+	switch h.reads.Add(1) {
+	case 1:
+		statement = `update issues set status = 'done', closed_at = now() where key = any($1)`
+	case int32(len(h.members)) + 1:
+		statement = `update issues set status = 'triage', closed_at = null where key = any($1)`
+	default:
+		return ctx
+	}
+	if _, err := h.database.Pool.Exec(context.WithoutCancel(ctx), statement, h.members); err != nil {
+		h.failures <- err
+	}
+	return ctx
+}
+
+func (h *closeStatusReadHook) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func TestAGroupCloseConfirmsItsIssuesBeforeItsFirstWriteWhenItReadNoneOfThem(t *testing.T) {
+	t.Parallel()
+	const grandchildMerge = "9e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e"
+	hook := &closeStatusReadHook{failures: make(chan error, 2)}
+	options := resultsGitHubOptions(t, map[string]bool{closeCheckRepo: true}, nil, "main", func(base, head string) (int, string) {
+		if base == "main" && head == grandchildMerge {
+			return http.StatusOK, "behind"
+		}
+		return http.StatusOK, "diverged"
+	})
+	options.store, options.tracer = storetest.Open(t), hook
+	handler, _, _, _ := newRegisteredTestServer(t, options)
+	database := options.store
+	hook.database = database
+	parent := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "A group close whose issues another caller closes and opens").Key
+	child := closeGroupMember(t, handler, parent, "The child whose check fails")
+	grandchild := closeGroupMember(t, handler, child, "The grandchild the group writes first")
+	hook.members = []string{grandchild, child, parent}
+	closeCheckDocument(t, handler, grandchild, ciCheckBlock("k9", `when="after_merge"`))
+	writeKnownMergeOnBase(t, database, closeCheckRepo, 51, grandchildMerge, grandchild, "main", grandchildMerge)
+	closeCheckResult(t, handler, grandchild, "k9", "pass", grandchildMerge)
+	closeCheckDocument(t, handler, child, ciCheckBlock("k1", ciCheckOrdinary))
+	writePullRequestHeads(t, database, pullRequestHead{repo: closeCheckRepo, number: 52, state: "merged", issue: child, mergedAt: &mergedHeadsAt})
+	closeCheckResult(t, handler, child, "k1", "fail", fmt.Sprintf("%040d", 52))
+
+	hook.armed.Store(true)
+	answer := dispatchRequest(t, handler, http.MethodPost, legionStatusChangePath(parent),
+		map[string]any{"status": "done", "include_children": true}, "alice")
+	hook.armed.Store(false)
+	select {
+	case err := <-hook.failures:
+		t.Fatalf("close or open the group's issues as another caller: %v", err)
+	default:
+	}
+	if got, want := hook.reads.Load(), int32(len(hook.members))+1; got < want {
+		t.Fatalf("the change read whether its issues are open %d times, want at least %d: one closed read of each issue and one read after they opened again", got, want)
+	}
+	closeCheckRefusal(t, answer, http.StatusConflict, closeCheckNotPassing, child, "k1 (no, fail)")
+	closeCheckNoChanges(t, answer)
+	for _, key := range hook.members {
+		closeCheckStatus(t, database, key, "triage", false)
+	}
 }

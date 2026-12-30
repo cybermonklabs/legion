@@ -82,7 +82,7 @@ func closeDifferentialDecisions(ctx context.Context, s *server, key string, cold
 	if err != nil {
 		return nil, nil, err
 	}
-	read := &closeCheckRead{copies: closeCopiesOf(reader)}
+	read := &closeCheckRead{copies: closeCopiesOf(reader), authorize: anyCloseCaller}
 	if read.run, err = s.closeRunOf(ctx, reader); err != nil {
 		return nil, nil, err
 	}

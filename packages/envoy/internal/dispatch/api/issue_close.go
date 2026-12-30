@@ -191,6 +191,21 @@ func (c *issueCloseRequest) authorize(ctx context.Context, q queryer, writer iss
 	return authorizeManagingParentClose(ctx, q, writer, key, project, parent)
 }
 
+func (c *issueCloseRequest) authorizeAgain(ctx context.Context, q queryer, writer issueWriter, key string) error {
+	var project string
+	var parent *string
+	if err := q.QueryRow(ctx, `select project_key, parent_key from issues where key = $1`, key).Scan(&project, &parent); errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	held, found, err := readCloseRecord(ctx, q, key, c.requestID)
+	if err != nil {
+		return err
+	}
+	return c.authorize(ctx, q, writer, key, project, parent, held, found)
+}
+
 func (c *issueCloseRequest) mark(actor model.Actor) *model.IssueCloseMark {
 	if c == nil {
 		return &model.IssueCloseMark{Disposition: model.IssueCloseOrdinary, Actor: actor}
@@ -765,7 +780,7 @@ func (s *server) verifiedCloseChecksOf(ctx context.Context, pool *store.Pool, is
 	return inputs, checks, nil
 }
 
-func (s *server) verifiedCloseReader(ctx context.Context, issueKey string, inputs closeCheckInputs, readOnly bool) (context.Context, *comparisonReader, func(), error) {
+func (s *server) verifiedCloseReader(ctx context.Context, issueKey string, inputs closeCheckInputs) (context.Context, *comparisonReader, func(), error) {
 	if githubrate.CallerOf(ctx) == GitHubCaller {
 		ctx = githubrate.WithCaller(ctx, ResultsCaller)
 	}
@@ -780,11 +795,11 @@ func (s *server) verifiedCloseReader(ctx context.Context, issueKey string, input
 	if inputs.basis.repo != "" {
 		repo = &inputs.basis.repo
 	}
-	reader := newComparisonReader(s, noCommitNamed, readOnly, map[string]repositoryAnswer{issueKey: {repo: repo, answered: true}})
+	reader := newComparisonReader(s, noCommitNamed, true, map[string]repositoryAnswer{issueKey: {repo: repo, answered: true}})
 	return store.WithoutBeforeCommit(ctx), reader, release, nil
 }
 
-func (s *server) readVerifiedCloseChecks(ctx context.Context, issueKey string) (*verifiedCloseCheckRead, error) {
+func (s *server) readVerifiedCloseChecks(ctx context.Context, issueKey string, authorize closeAuthority) (*verifiedCloseCheckRead, error) {
 	pool, err := s.readyPool()
 	if err != nil {
 		return nil, err
@@ -796,22 +811,18 @@ func (s *server) readVerifiedCloseChecks(ctx context.Context, issueKey string) (
 	if err != nil {
 		return nil, err
 	}
-	read := &verifiedCloseCheckRead{close: &closeCheckRead{inputs: inputs, verified: true}}
+	read := &verifiedCloseCheckRead{close: &closeCheckRead{inputs: inputs, verified: true, authorize: authorize}}
 	if len(checks) == 0 {
 		return read, nil
 	}
-	ctx, reader, release, err := s.verifiedCloseReader(ctx, issueKey, inputs, false)
+	ctx, reader, release, err := s.verifiedCloseReader(ctx, issueKey, inputs)
 	defer release()
 	if err != nil {
 		return nil, err
 	}
 	reader.live().trace = &factTrace{blocks: cloneCheckBlocks(checks)}
 	reader.asked = &closeKeySet{}
-	_, err = s.decideChecks(ctx, reader, issueKey, checks, nil)
-	if flushed := reader.live().requestOf(ctx).flushWholeReads(ctx, pool); flushed != nil {
-		return nil, flushed
-	}
-	if err != nil {
+	if _, err := s.decideChecks(ctx, reader, issueKey, checks, nil); err != nil {
 		return nil, err
 	}
 	read.checks = checks
@@ -844,7 +855,7 @@ func (s *server) readVerifiedCloseState(ctx context.Context, issueKey string) (*
 	if len(checks) == 0 {
 		return read, nil
 	}
-	ctx, reader, release, err := s.verifiedCloseReader(ctx, issueKey, inputs, true)
+	ctx, reader, release, err := s.verifiedCloseReader(ctx, issueKey, inputs)
 	defer release()
 	if err != nil {
 		return nil, err
@@ -899,12 +910,11 @@ func (read closeDeployRead) selectPrograms(rows []displaymodel.Deploy) []display
 	if read.implicit {
 		return rows
 	}
-	return slices.DeleteFunc(rows, func(deploy displaymodel.Deploy) bool {
+	return slices.DeleteFunc(slices.Clone(rows), func(deploy displaymodel.Deploy) bool {
 		return !slices.Contains(read.programs, deploy.Program)
 	})
 }
 
-// The close owns the reader's deployment snapshot after comparison is complete.
 func checkedDeployReads(checks []displaymodel.CheckBlock, answers map[string]currentDeploysAnswer) map[string]closeDeployRead {
 	if len(answers) == 0 {
 		return nil

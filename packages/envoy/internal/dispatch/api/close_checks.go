@@ -257,6 +257,8 @@ func (s *server) closeCheckInputsOf(ctx context.Context, q queryer, key string, 
 	return inputs, artifact, err
 }
 
+type closeAuthority func(ctx context.Context) error
+
 type closeCheckRead struct {
 	inputs       closeCheckInputs
 	edit         *delivery.CloseBasisEdit
@@ -266,6 +268,14 @@ type closeCheckRead struct {
 	refusal      error
 	copies       closeCopies
 	run          *closeRun
+	authorize    closeAuthority
+}
+
+func (read *closeCheckRead) authorizeWholeReads(ctx context.Context, request *closeRequest) error {
+	if len(request.pendingWholeReads()) == 0 {
+		return nil
+	}
+	return read.authorize(ctx)
 }
 
 type closeRun struct {
@@ -291,7 +301,7 @@ func (run *closeRun) queries(edit *delivery.CloseBasisEdit, copies closeCopies) 
 	return queries
 }
 
-func (s *server) readCloseChecks(ctx context.Context, key string, edit *delivery.CloseBasisEdit, readOnly bool) (*closeCheckRead, error) {
+func (s *server) readCloseChecks(ctx context.Context, key string, edit *delivery.CloseBasisEdit, authorize closeAuthority) (*closeCheckRead, error) {
 	pool, err := s.readyPool()
 	if err != nil {
 		return nil, err
@@ -299,7 +309,7 @@ func (s *server) readCloseChecks(ctx context.Context, key string, edit *delivery
 	if _, open, err := issueStatus(ctx, key, pooledOwnerRead(pool)); err != nil || !open {
 		return nil, err
 	}
-	if readOnly {
+	if authorize == nil {
 		return s.readCloseChecksReadOnly(ctx, pool, key, edit)
 	}
 	snapshot, err := delivery.ReadCloseFacts(ctx, pool, key, delivery.CloseFactQueries{Edit: edit})
@@ -310,7 +320,7 @@ func (s *server) readCloseChecks(ctx context.Context, key string, edit *delivery
 	if err != nil {
 		return nil, err
 	}
-	read := &closeCheckRead{inputs: inputs, edit: edit}
+	read := &closeCheckRead{inputs: inputs, edit: edit, authorize: authorize}
 	moves, _, err := s.closeBasisMoves(ctx, pool, key, inputs, edit, snapshot)
 	if err != nil {
 		return nil, err
@@ -324,10 +334,14 @@ func (s *server) readCloseChecks(ctx context.Context, key string, edit *delivery
 		return read, nil
 	}
 	ctx = store.WithoutBeforeCommit(ctx)
-	results, reader, err := s.discoverIssueChecksView(ctx, key, noCommitNamed, readOnly, nil, nil, resultsView{closeChecks: true})
+	results, reader, err := s.discoverIssueChecksView(ctx, key, noCommitNamed, false, nil, nil, resultsView{closeChecks: true})
 	if reader != nil {
 		read.storedShared = reader.live().storedShared
-		if flushErr := reader.live().requestOf(ctx).flushWholeReads(ctx, pool); flushErr != nil {
+		request := reader.live().requestOf(ctx)
+		if err := read.authorizeWholeReads(ctx, request); err != nil {
+			return nil, err
+		}
+		if flushErr := request.flushWholeReads(ctx, pool); flushErr != nil {
 			read.refusal = flushErr
 			return read, nil
 		}
@@ -359,13 +373,21 @@ func (s *server) runCloseChecks(ctx context.Context, pool *store.Pool, key strin
 	for _, check := range checks {
 		read.run.answers[check.BlockID] = check.PassStands.Answer
 	}
-	prepared := s.prepareCloseRun(ctx, pool, key, read)
-	if prepared == nil && read.refusal != nil && read.run.storedView != nil {
-		read.run.observed, prepared = s.decideFromStorage(ctx, pool, key, read, *read.run.storedView, false, read.run.keys, read.run.live.observed)
+	if err := s.prepareCloseRun(ctx, pool, key, read); err != nil {
+		return nil, err
 	}
-	flushed = read.run.live.requestOf(ctx).flushWholeReads(ctx, pool)
+	if read.refusal != nil && read.run.storedView != nil {
+		if read.run.observed, err = s.decideFromStorage(ctx, pool, key, read, *read.run.storedView, false, read.run.keys, read.run.live.observed); err != nil {
+			return nil, err
+		}
+	}
+	request := read.run.live.requestOf(ctx)
+	if err := read.authorizeWholeReads(ctx, request); err != nil {
+		return nil, err
+	}
+	flushed = request.flushWholeReads(ctx, pool)
 	read.storedShared = read.run.live.storedShared
-	return flushed, prepared
+	return flushed, nil
 }
 
 func (s *server) readCloseChecksReadOnly(ctx context.Context, q queryer, key string, edit *delivery.CloseBasisEdit) (*closeCheckRead, error) {
@@ -465,7 +487,10 @@ func (s *server) prepareCloseRun(ctx context.Context, q queryer, key string, rea
 			if !misses.any() {
 				return nil
 			}
-			filled, restate := s.fillCloseMisses(ctx, key, read, misses)
+			filled, restate, err := s.fillCloseMisses(ctx, key, read, misses)
+			if err != nil {
+				return err
+			}
 			if restate || misses.keys.size() > 0 {
 				break
 			}
@@ -477,7 +502,10 @@ func (s *server) prepareCloseRun(ctx context.Context, q queryer, key string, rea
 	return nil
 }
 
-func (s *server) fillCloseMisses(ctx context.Context, key string, read *closeCheckRead, misses closeMisses) (filled, restate bool) {
+func (s *server) fillCloseMisses(ctx context.Context, key string, read *closeCheckRead, misses closeMisses) (filled, restate bool, err error) {
+	if err := read.authorize(ctx); err != nil {
+		return false, false, err
+	}
 	live, copies := read.run.live, &read.copies
 	for _, hold := range misses.holds {
 		pair := [3]string{hold.Repo, hold.Commit, hold.Merge}
@@ -488,20 +516,26 @@ func (s *server) fillCloseMisses(ctx context.Context, key string, read *closeChe
 	}
 	for _, branch := range misses.branches {
 		pair := [3]string{strings.ToLower(branch.Repo), branch.Branch, branch.Commit}
-		if _, held := copies.branches[pair]; !held {
-			keepAnswer(&copies.branches, pair, live.OnBranch(ctx, branch.Repo, branch.Branch, branch.Commit))
+		if _, held := copies.branches[pair]; held {
+			continue
+		}
+		switch answer, stored := live.fillOnBranch(ctx, branch.Repo, branch.Branch, branch.Commit); {
+		case stored:
+			restate = true
+		case answer == delivery.BranchUnknown || answer == delivery.BranchUnseen:
+			keepAnswer(&copies.branches, pair, answer)
 			filled = true
 		}
 	}
 	for _, merged := range misses.merged {
 		if !copies.request.refreshedRow(mergeRowOf(merged.Repo, merged.Number)) {
-			live.MergedPull(ctx, merged.Repo, merged.Number)
+			live.fillMergedPull(ctx, merged.Repo, merged.Number)
 			restate = true
 		}
 	}
 	for _, repo := range misses.defaults {
 		if _, held := copies.defaults[strings.ToLower(repo)]; !held {
-			branch, answered := live.DefaultBranch(ctx, repo)
+			branch, answered := live.fillDefaultBranch(ctx, repo)
 			copies.defaults[strings.ToLower(repo)] = defaultBranchAnswer{branch: branch, read: answered}
 			filled = true
 		}
@@ -521,7 +555,7 @@ func (s *server) fillCloseMisses(ctx context.Context, key string, read *closeChe
 	if len(misses.ci) > 0 && live.readMissedCI(ctx, key, misses.ci) {
 		filled = true
 	}
-	return filled, restate
+	return filled, restate, nil
 }
 
 type storedDecision struct {
@@ -643,6 +677,9 @@ func (s *server) confirmCloseCheckRead(ctx context.Context, q queryer, key strin
 	if err := confirmContainingMerges(ctx, q, read.copies.containing); err != nil {
 		return false, err
 	}
+	if read.verified {
+		return recheck, read.refusal
+	}
 	for repo, before := range read.copies.deploys {
 		if before.err != nil {
 			continue
@@ -750,7 +787,7 @@ func (run *statusChangeRun) readClosingChecks(ctx context.Context, steps []statu
 		if !step.closes() {
 			continue
 		}
-		read, err := run.server.readCloseChecks(ctx, step.key, run.closeEdit(step.key), run.change.dryRun)
+		read, err := run.server.readCloseChecks(ctx, step.key, run.closeEdit(step.key), run.authority(step.key))
 		if err != nil {
 			return err
 		}
@@ -767,7 +804,7 @@ func (run *statusChangeRun) readClosingChecks(ctx context.Context, steps []statu
 		if read.refusal == nil {
 			continue
 		}
-		if err := run.confirmClosingChecks(ctx, []string{step.key}, newCloseWindowCounts(), false); err != nil {
+		if err := run.confirmClosingChecks(ctx, []string{step.key}, newCloseWindowCounts()); err != nil {
 			return err
 		}
 	}
@@ -781,20 +818,35 @@ func (run *statusChangeRun) closeEdit(key string) *delivery.CloseBasisEdit {
 	return nil
 }
 
+func (run *statusChangeRun) authority(key string) closeAuthority {
+	if run.change.dryRun {
+		return nil
+	}
+	return func(ctx context.Context) error {
+		return run.server.refuseUnauthorizedCloseBeforeSettlement(ctx, issueWriteCall{writer: run.writer, key: key}, false, nil, nil, nil)
+	}
+}
+
 func (run *statusChangeRun) settleClosingChecks(ctx context.Context, steps []statusChangeStep) error {
+	if run.closeReads == nil {
+		run.closeReads = make(map[string]*closeCheckRead)
+	}
 	run.settled = make(map[string]bool, len(run.closeReads))
 	for _, step := range steps {
 		if !step.closes() {
 			continue
 		}
 		if run.closeReads[step.key] != nil {
+			if err := run.authority(step.key)(ctx); err != nil {
+				return err
+			}
 			run.server.settleIssueBeforeClose(run.outliving, step.key)
 			run.settled[step.key] = true
 		}
 		run.closing = append(run.closing, step.key)
 	}
 	run.counts = newCloseWindowCounts()
-	return run.confirmClosingChecks(ctx, run.closing, run.counts, false)
+	return run.confirmClosingChecks(ctx, run.closing, run.counts)
 }
 
 func (run *statusChangeRun) readAgainInGroup(key string) func(ctx context.Context) (*closeCheckRead, error) {
@@ -815,12 +867,12 @@ func (run *statusChangeRun) confirmAgain(ctx context.Context, keys ...string) er
 			run.counts.confirmed[key] = 0
 		}
 	}
-	return run.confirmClosingChecks(ctx, run.closing, run.counts, true)
+	return run.confirmClosingChecks(ctx, run.closing, run.counts)
 }
 
 const statusChangeCloseConfirmations = 1 + closeCheckAttempts
 
-func (run *statusChangeRun) confirmClosingChecks(ctx context.Context, keys []string, counts *closeWindowCounts, authorize bool) error {
+func (run *statusChangeRun) confirmClosingChecks(ctx context.Context, keys []string, counts *closeWindowCounts) error {
 	s := run.server
 	pool, err := s.readyPool()
 	if err != nil {
@@ -828,12 +880,11 @@ func (run *statusChangeRun) confirmClosingChecks(ctx context.Context, keys []str
 	}
 	return s.closeWindows(ctx, keys, run.closeReads, statusChangeCloseConfirmations, counts, func(ctx context.Context, key string, read *closeCheckRead) error {
 		if read == nil {
-			if authorize {
-				if err := s.refuseUnauthorizedCloseBeforeSettlement(ctx, issueWriteCall{writer: run.writer, key: key}, false, nil, nil, nil); err != nil {
-					return err
-				}
+			authorize := run.authority(key)
+			if err := authorize(ctx); err != nil {
+				return err
 			}
-			reread, err := s.readCloseChecks(ctx, key, run.closeEdit(key), false)
+			reread, err := s.readCloseChecks(ctx, key, run.closeEdit(key), authorize)
 			run.closeReads[key] = reread
 			if err != nil || reread == nil {
 				return err
