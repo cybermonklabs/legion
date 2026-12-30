@@ -60,20 +60,12 @@ const (
 )
 
 // Refusal is why the native path does not take a topic. Reason is empty for a topic that is Taken or
-// Direct.
+// Direct, and else one of the words that the read service gives a session's library, such as
+// SessionTopicReasonPrivateLane.
 type Refusal struct {
 	Kind   FollowKind
 	Reason string
 }
-
-// The reasons of a Refusal, in the words that the read service gives a session's library.
-const (
-	RefusedNotATopic            = "not_a_topic"
-	RefusedPrivateLane          = "private_lane"
-	RefusedNameOfAnotherSession = "name_of_another_session"
-	RefusedRawCI                = "raw_ci"
-	RefusedCINotYet             = "ci_not_yet"
-)
 
 const (
 	agentTopicPrefix      = "notifications.agent."
@@ -89,23 +81,23 @@ const (
 // what the session may read.
 func FollowRefusal(sessionID, topic string) Refusal {
 	if !ValidFollowedSubject(topic) {
-		return Refusal{NothingToday, RefusedNotATopic}
+		return Refusal{NothingToday, SessionTopicReasonNotATopic}
 	}
 	tokens := strings.Split(topic, ".")
 	under := func(prefix string) bool { return strings.HasPrefix(topic, prefix) }
 	switch {
 	case under(rawCITopicPrefix):
-		return Refusal{NothingToday, RefusedRawCI}
+		return Refusal{NothingToday, SessionTopicReasonRawCi}
 	case under(githubTopicPrefix) && len(tokens) > 4 && tokens[4] == "ci":
-		return Refusal{OnlyOldPath, RefusedCINotYet}
+		return Refusal{OnlyOldPath, SessionTopicReasonCiNotYet}
 	case isDirectNameOf(sessionID, topic):
 		return Refusal{Kind: Direct}
 	case under(agentTopicPrefix) && !strings.ContainsAny(agentName(topic), ".*>"):
-		return Refusal{NothingToday, RefusedNameOfAnotherSession}
+		return Refusal{NothingToday, SessionTopicReasonNameOfAnotherSession}
 	case under(githubRateTopicPrefix):
-		return Refusal{OnlyOldPath, RefusedPrivateLane}
+		return Refusal{OnlyOldPath, SessionTopicReasonPrivateLane}
 	case under(agentTopicPrefix), under(roleTopicPrefix), under(legionTopicPrefix), under(envoyTopicPrefix), under(DispatchAgentPrefix), under(GithubMergeStatePrefix):
-		return Refusal{NothingToday, RefusedPrivateLane}
+		return Refusal{NothingToday, SessionTopicReasonPrivateLane}
 	}
 	return Refusal{}
 }
