@@ -419,12 +419,34 @@ the Hawk model gateway, keyed by a projected ServiceAccount token, with a `model
 the operator keeps their own copies of the two files in a directory of their own ([Operator configuration](operator-configuration.md#operator-configuration)), and the Stage 4a proof runs on the example with its own copy of its ConfigMap.
 
 **A Claude Code role's model route is the operator's too.**
-A phase worker `worker_backends` puts on `claude` runs Claude Code in its pod (a role the plan in force of an issue defines runs on Oh My Pi on that issue, whatever `worker_backends` names for its name), and Claude Code reads its route from its own environment:
-`ANTHROPIC_API_KEY`, and `ANTHROPIC_BASE_URL` and `ANTHROPIC_MODEL` for a gateway.
-Legion adds no key and no settings file for it.
-The credential goes in `provider_keys` (`ANTHROPIC_API_KEY: <the providers Secret's key>`), which the shim exports into the agent's environment and nowhere else;
-the other two, which are not credentials, go in `runtime.kubernetes.pod.env`.
-With the key there, the repository's own Claude Code settings cannot send the role's model calls to another address ([Phase workers on Claude Code](../deployment.md#phase-workers-on-claude-code) says what that leaves open).
+A phase worker that `worker_backends` puts on `claude` runs Claude Code in its pod.
+A role defined by the issue's plan uses Oh My Pi.
+Set `ANTHROPIC_BASE_URL` and `ANTHROPIC_MODEL` in `runtime.kubernetes.pod.env`.
+To use a rotating gateway credential, set `model_key_command` to a command such as `cat /path/to/projected/token`.
+Only Claude Code roles run that helper.
+Use a daemon and worker image from the same release for `model_key_command`.
+Existing issue pods keep their original worker binary and bundled Claude plugin until the pod is replaced.
+[Contract discipline](contract-discipline.md#contract-discipline)
+`legion config check` names the project's Claude Code roles, and `legion state --json` shows claims and their locators.
+Check the retained pods of issues that can start or resume one of those roles, including issues that have no active Claude claim yet:
+
+```sh
+kubectl -n "$namespace" get pods -l "legion.dev/project=$project,legion.dev/issue" \
+  -o 'custom-columns=POD:.metadata.name,ISSUE:.metadata.labels.legion\.dev/issue,IMAGE:.spec.containers[?(@.name=="roles")].image,IMAGE_ID:.status.containerStatuses[?(@.name=="roles")].imageID'
+kubectl -n "$namespace" exec "$pod" -c roles -- /opt/legion/bin/legion version --contracts
+kubectl -n "$namespace" exec "$pod" -c roles -- jq -er '.legion.daemonApiVersion' /opt/legion/claude-envoy/package.json
+kubectl -n "$namespace" exec "$pod" -c roles -- cat /opt/legion/claude-envoy/dist/build-commit
+```
+
+Compare each `roles` container's actual image digest to the matching worker release for its platform.
+In `legion version --contracts`, look for entry `20261229185957` with slug `claude-model-key-command`.
+The Claude plugin's contract and build commit must match that release.
+Enable the helper after the affected pods pass these checks.
+A Claude role that resumes on an older pod still uses that pod's bridge and plugin.
+A bridge without the entry ignores the helper pointer and uses native Claude Code settings when there is no environment API key.
+
+For an environment key, put `ANTHROPIC_API_KEY: <the providers Secret's key>` in `provider_keys`.
+Legion holds the configured route against repository settings for either form ([Phase workers on Claude Code](../deployment.md#phase-workers-on-claude-code)).
 The split is `pod.env`'s own rule: it refuses a credential-shaped name outright (`entry <n> sets a credential-shaped variable: a credential comes from a
 Secret, …`), which is why the key takes the `provider_keys` route.
 A provider key reaches every role's child under this runtime, Oh My Pi's included
@@ -505,7 +527,7 @@ A `worker_backends` entry that puts a phase worker on `claude` is accepted here 
 the worker image carries the claude-envoy plugin and Claude Code's pin, and such a role's pod installs the pinned Claude Code at launch, verifies it, and runs `legion claude-bridge -- <that
 claude> -p …` in place of Oh My Pi, its launch failing loudly when the fetch fails or does not verify (the image's contents in [Worker image](worker-image.md#worker-image);
 the refusal that named `runtime: tmux` is gone; the loader still refuses the architect, whom no harness but Oh My Pi runs).
-What an operator supplies for such a role is its model route (`provider_keys` and `pod.env`, above).
+What an operator supplies for such a role is its model route (`model_key_command` or `provider_keys`, and `pod.env`, above).
 Every address a pod is handed must be one a pod can reach, so `daemon_url`, `envoy_url`, `dispatch_url` and each `nats_urls` entry may be neither loopback nor the unspecified address, and neither may the worker-stream host a pod dials:
 `advertise_host` when the file sets one, `bind` otherwise.
 `bind` and the host of each of those URLs and of `agent_secrets.url` must be ASCII.
@@ -682,7 +704,7 @@ It checks the image pin and the image that each pod of the daemon's Deployment r
 Opt in only on `GATE OPEN` (exit 0): `GATE SHUT` (exit 1) means the pin or a running daemon is older than the commit, and `UNKNOWN` (exit 3) means one of them could not be read.
 Its [guide](../../packages/envoy/scripts/README.md#daemon-release-gatesh) names the project manifest and the renderer that it needs.
 Run `packages/envoy/scripts/scoped-daemon-proof.py --help` for the release proof inputs.
-The proof exits 0 when every check passed, 1 when a check failed, 2 for an invalid input, and 3 (`UNKNOWN`) when it could not read the candidate or its scratch data.
+The proof exits 0 when every check passed, 1 when a check failed, 2 for an invalid input, and 3 (`UNKNOWN`) when it could not read the candidate or its scratch data, or when the hub refused a check at the second try alone.
 Start the exact candidate daemon on a disposable loopback hub named `legion-scoped-proof-<id>` with scratch-only credentials and a scoped broker entry.
 The release must include and enable the [per-project wake consumer](https://github.com/cybermonklabs/legion/pull/12670).
 Use a scratch NATS auth callout configuration that places the daemon in the global account.
@@ -702,7 +724,8 @@ Run it while the old daemon is connected: a daemon that has left the hub gives `
 The narrower grant keeps the shared wake and public role-delivery exceptions.
 It reads public Dispatch issue and rank events and public GitHub events across projects, and private Dispatch and wake subjects, and the notices that Envoy stores for a daemon, only for the account's exchange projects.
 Each intake consumer has one filter.
-The scoped grant cannot delete either project wake consumer name, `legion-go-<KEY>-wake-project` or `legion-go-<KEY>-wake-project%2`.
+A project's own wakes have two readers with fixed names, one for each subject: `legion-go-<KEY>-wake-project` for the public one and `legion-go-<KEY>-wake-project%2` for the private one.
+The scoped grant lets the daemon make each with its own subject alone, and delete, pause or reset neither.
 Boot creates the new Dispatch consumers at the old Dispatch consumer's acknowledgement floor plus one.
 The private wake consumer starts at the old shared wake consumer's floor plus one.
 A daemon that has no old consumer starts them at the next message.

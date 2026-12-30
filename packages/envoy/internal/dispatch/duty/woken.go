@@ -94,6 +94,11 @@ func RunWoken(ctx context.Context, loop WokenLoop) {
 	loop.run(ctx, Exclusive)
 }
 
+// RunWokenFenced is RunWoken with each pass of a leased loop under ExclusiveFenced.
+func RunWokenFenced(ctx context.Context, loop WokenLoop) {
+	loop.run(ctx, ExclusiveFenced)
+}
+
 // MergeWakes is the one wake a WokenLoop reads, signalled by any of wakes: a loop woken by more
 // than one channel (legionfacts.Run). It keeps the shape a pglisten.Hub
 // wake has: a buffer of one and a send that never blocks, so any number of changes collapse into
