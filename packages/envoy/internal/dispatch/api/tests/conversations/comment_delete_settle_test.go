@@ -46,7 +46,6 @@ func TestTheLatestVersionsStoresHoldNoWordOfAPendingInsertOnceItsDeleteCommits(t
 		t.Fatalf("suggest the insert on the project document: status=%d body=%s", created.Code, created.Body.String())
 	}
 	notesInsert := apitest.DecodeBody[model.Comment](t, created)
-	testserver.RefreshTermStats(t, database, "TEST")
 
 	specRef := "dispatch://" + issue.Key + "/spec"
 	blocks := apitest.DecodeBody[[]model.ArtifactBlock](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks", nil, "alice"))

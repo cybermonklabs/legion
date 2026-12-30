@@ -17,8 +17,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Description: fmt.Sprintf("Run the related-item check an issue create runs over a title and a text as long "+
 			"as an issue's spec (checked as the title, a "+
 			"newline and the text; either alone is enough), writing no issue, ask, suggestion or related_checks "+
-			"record and waiting at most 5 seconds. A check whose text holds a word to weigh, of a project that has "+
-			"no term statistics yet, starts the refresh that writes them, as every related-item check does. "+
+			"record and waiting at most 5 seconds. The check weighs each word by how many of the project's items "+
+			"hold it: it reads the word counts the database keeps, or counts over the items where those do not "+
+			"cover the project yet, and changes neither. "+
 			"A title over %d characters is 400 CAP_EXCEEDED, "+
 			"and the text is held to the body's 1 MiB bound. exclude_issue leaves that issue of the project and "+
 			"everything it holds out of the results and out of the word statistics; exclude_issues leaves each of up to "+

@@ -122,7 +122,6 @@ func TestRelatedCheckListsTheRareWordMatchNotTheCommonWordMatches(t *testing.T) 
 	}
 	keys := apitest.SeedRelatedTitles(t, database, "RARE", append(titles, "Dashboard ledger for zymurgy batches"))
 	common, target := keys[:len(titles)], keys[len(titles)]
-	testserver.RefreshTermStats(t, database, "RARE")
 
 	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": "RARE", "title": "Zymurgy ledger totals are wrong on the dashboard", "force": true,
@@ -158,7 +157,6 @@ func TestRelatedCheckRanksMoreChosenWordsAboveOneRepeated(t *testing.T) {
 	}
 	keys := apitest.SeedRelatedTitles(t, database, "COORD", titles)
 	repeater, holder := keys[0], keys[1]
-	testserver.RefreshTermStats(t, database, "COORD")
 	for _, stage := range []struct {
 		name     string
 		embedder embed.Embedder
@@ -183,6 +181,41 @@ func TestRelatedCheckRanksMoreChosenWordsAboveOneRepeated(t *testing.T) {
 	}
 }
 
+func TestRelatedCheckOrdersItemsOfEqualCoordinationByDateThenID(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Clock: clocktest.Held()})
+	apitest.CreateSuggestionProject(t, handler, "TIED")
+	keys := apitest.SeedRelatedTitles(t, database, "TIED", []string{
+		strings.Repeat("Zymurgy ledger ", 4), "Zymurgy notes for the autumn ledger", "Zymurgy notes for the winter ledger",
+	})
+	older, first, second := keys[0], keys[1], keys[2]
+	apitest.SeedExec(t, database, "date TIED's issues", `
+		update issues set updated_at = timestamptz '2026-12-01 12:00:00Z' - case when key = $1 then interval '1 day' else interval '0' end
+		 where project_key = 'TIED'`, older)
+	for _, stage := range []struct {
+		name     string
+		embedder embed.Embedder
+		search   string
+	}{
+		{"keywords only", nil, "keywords_only"},
+		{"meaning and keywords", &apitest.FakeEmbedder{}, "meaning_and_keywords"},
+	} {
+		t.Run(stage.name, func(t *testing.T) {
+			t.Parallel()
+			deps := deps
+			deps.Embedder = stage.embedder
+			suggestions := awaitRelatedCheck(t, testserver.DirectServer(deps),
+				*core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "TIED", Text: "Zymurgy ledger", Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
+			if suggestions.Search != stage.search {
+				t.Fatalf("suggestions = %+v, want searched by %s", suggestions, stage.search)
+			}
+			if got, want := apitest.RelatedOwnerKeys(suggestions.Related), []string{first, second, older}; !slices.Equal(got, want) {
+				t.Fatalf("related = %v, want %v: each holds both words, %s and %s changed at one time, and %s a day before them", got, want, first, second, older)
+			}
+		})
+	}
+}
+
 func meaningServer(t *testing.T, embedder *apitest.FakeEmbedder) (http.Handler, *store.Store, *api.ServerForTest) {
 	t.Helper()
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Embedder: embedder})
@@ -200,7 +233,11 @@ type heldQueryEmbedder struct {
 }
 
 func (e *heldQueryEmbedder) Embed(ctx context.Context, _ []string, _ embed.InputType) ([][]float32, error) {
-	e.called <- ctx
+	select {
+	case e.called <- ctx:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 	<-ctx.Done()
 	return nil, ctx.Err()
 }
@@ -234,9 +271,9 @@ func TestRelatedCheckMeaningListsASameMeaningItemWithNoSharedWord(t *testing.T) 
 // no word of the text at all and only means the same. It is listed because the check scores its
 // two legs by the rank each gave a row (relatedFusedSQL), under which the meaning leg's first
 // row stands level with the keyword leg's first row. Scored by search's weighted sum
-// (searchFusedSQL) the check cannot list it: that sum weighs the keyword leg's
-// relatedCoordinationRank, a sum of BM25 idf worth about two for one matched lexeme, against a
-// cosine worth at most searchMeaningWeight, so each of the ten outscores the meaning-only item
+// (searchFusedSQL) the check cannot list it: that sum weighs the keyword leg's coordination
+// (relatedKeywordCoordination), a sum of BM25 idf worth about two for one matched lexeme, against
+// a cosine worth at most searchMeaningWeight, so each of the ten outscores the meaning-only item
 // several times over and takes a place in the page ahead of it.
 //
 // The keyword-only run first is what says the page really is crowded: every item it lists is one
@@ -265,7 +302,6 @@ func TestRelatedCheckMeaningListsASameMeaningItemBehindAFullKeywordPage(t *testi
 	crowd := apitest.SeedRelatedTitles(t, database, "CROWD", titles)
 	seedRelatedVectors(t, database, embedder, crowd, vectors)
 	key := apitest.CreateSearchIssue(t, handler, "CROWD", title, spec)
-	testserver.RefreshTermStats(t, database, "CROWD")
 	apitest.ProcessAllPending(t, database, embedder)
 
 	crowded := awaitRelatedCheck(t, srv, *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "CROWD", Text: text, KeywordsOnly: true, Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
@@ -351,7 +387,7 @@ func TestRelatedCheckMeaningEmbedderPastThreeSecondsSearchesByKeywordsOnly(t *te
 	apitest.CreateSuggestionProject(t, handler, "MSLOW")
 	key := apitest.CreateSearchIssue(t, handler, "MSLOW", "Nightly backups overrun their window", "")
 	srv := testserver.DirectServer(deps)
-	embedder := &heldQueryEmbedder{FakeEmbedder: &apitest.FakeEmbedder{}, called: make(chan context.Context, 1)}
+	embedder := &heldQueryEmbedder{FakeEmbedder: &apitest.FakeEmbedder{}, called: make(chan context.Context, queryEmbeddingCalls)}
 	api.ServerDepsForTest(srv).Embedder = embedder
 	clk := clocktest.New(apitest.FakeClockEpoch)
 	api.ServerDepsForTest(srv).Clock = clk
@@ -411,7 +447,10 @@ func moveToRelatedAllowance(t *testing.T, clk *clocktest.Fake, allowance time.Du
 func checkOnTheSide(srv *api.ServerForTest, ctx context.Context, input core.RelatedInputForTest) <-chan *displaymodel.Suggestions {
 	answered := make(chan *displaymodel.Suggestions, 1)
 	go func() {
-		answered <- api.ServerRelatedCheckForTest(srv, core.WithHeldViewerForTest(ctx, apitest.EveryProjectViewer), input)
+		if viewer, err := input.Viewer(ctx); err == nil {
+			ctx = core.WithHeldViewerForTest(ctx, viewer)
+		}
+		answered <- api.ServerRelatedCheckForTest(srv, ctx, input)
 	}()
 	return answered
 }
@@ -439,11 +478,10 @@ func relatedVectorCrowd(count int) ([]string, [][]float32) {
 // arc from the query, so the index's graph links each to its neighbours along it and a wide
 // enough walk reaches them all; vectors that are all equally far from each other leave some
 // unreachable in a graph this small. The check's server here runs with sequential scans and sorts
-// made costly, as a corpus large enough for the planner to choose the index does on its own (a
-// handful of test rows is otherwise read whole and sorted exactly,
-// TestSearchMeaningLegsUseTheHNSWIndexNotASequentialScan); the pool copies the shared pool's
-// configuration, so it runs without JIT, which the disabled plans' inflated costs would otherwise
-// spend seconds compiling (store's sessionSettings).
+// made costly, as a corpus large enough for the planner to choose the index does on its own:
+// a handful of test rows is otherwise read whole and sorted exactly. The pool copies the shared
+// pool's configuration, so it runs without JIT, which the disabled plans' inflated costs would
+// otherwise spend seconds compiling (store's sessionSettings).
 func TestRelatedCheckMeaningFindsAProjectsItemBeyondOtherProjectsNearerVectors(t *testing.T) {
 	t.Parallel()
 	const text = "Find what this is about"
@@ -480,12 +518,11 @@ func TestRelatedCheckMeaningFindsAProjectsItemBeyondOtherProjectsNearerVectors(t
 // check is recorded so.
 func TestRelatedCheckBoundsPastTheAllowanceIsNotMadeAndRecorded(t *testing.T) {
 	t.Parallel()
-	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Clock: clocktest.Held()})
+	handler, database, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Clock: clocktest.Held()})
 	apitest.CreateSuggestionProject(t, handler, "STUCK")
 	apitest.CreateSearchIssue(t, handler, "STUCK", "Quarterly zymurgy ledger drifts", "")
 	source := apitest.CreateSearchIssue(t, handler, "STUCK", "Zymurgy ledger totals drift", "")
-	testserver.AwaitTermStatsRefresh(t, served, "STUCK")
-	testserver.RefreshTermStats(t, database, "STUCK")
+	apitest.DrainSearchItems(t, context.Background(), database)
 	srv := testserver.DirectServer(deps)
 	(*api.ServerSuggestionTimeoutForTest(srv)) = 500 * time.Millisecond
 	clk := clocktest.New(apitest.FakeClockEpoch)
@@ -496,8 +533,8 @@ func TestRelatedCheckBoundsPastTheAllowanceIsNotMadeAndRecorded(t *testing.T) {
 		t.Fatalf("begin lock tx: %v", err)
 	}
 	testcleanup.Add(t, func() { _ = lockTx.Rollback(context.Background()) })
-	if _, err := lockTx.Exec(context.Background(), "lock table search_term_stats in access exclusive mode"); err != nil {
-		t.Fatalf("lock search_term_stats: %v", err)
+	if _, err := lockTx.Exec(context.Background(), "lock table search_items in access exclusive mode"); err != nil {
+		t.Fatalf("lock search_items: %v", err)
 	}
 	answered := checkOnTheSide(srv, t.Context(), *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{
 		Project: "STUCK", Text: "Zymurgy ledger totals drift", Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer),
@@ -530,12 +567,11 @@ func TestRelatedCheckBoundsPastTheAllowanceIsNotMadeAndRecorded(t *testing.T) {
 // time, so the records route must not count it as skipped for time.
 func TestRelatedCheckBoundsARequestThatEndsFirstIsRecordedCancelled(t *testing.T) {
 	t.Parallel()
-	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Clock: clocktest.Held()})
+	handler, database, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Clock: clocktest.Held()})
 	apitest.CreateSuggestionProject(t, handler, "GONE")
 	apitest.CreateSearchIssue(t, handler, "GONE", "Quarterly zymurgy ledger drifts", "")
 	source := apitest.CreateSearchIssue(t, handler, "GONE", "Zymurgy ledger totals drift", "")
-	testserver.AwaitTermStatsRefresh(t, served, "GONE")
-	testserver.RefreshTermStats(t, database, "GONE")
+	apitest.DrainSearchItems(t, context.Background(), database)
 	srv := testserver.DirectServer(deps)
 
 	lockTx, err := database.Pool.Begin(context.Background())
@@ -543,8 +579,8 @@ func TestRelatedCheckBoundsARequestThatEndsFirstIsRecordedCancelled(t *testing.T
 		t.Fatalf("begin lock tx: %v", err)
 	}
 	testcleanup.Add(t, func() { _ = lockTx.Rollback(context.Background()) })
-	if _, err := lockTx.Exec(context.Background(), "lock table search_term_stats in access exclusive mode"); err != nil {
-		t.Fatalf("lock search_term_stats: %v", err)
+	if _, err := lockTx.Exec(context.Background(), "lock table search_items in access exclusive mode"); err != nil {
+		t.Fatalf("lock search_items: %v", err)
 	}
 	request, endRequest := context.WithCancel(context.Background())
 	defer endRequest()
@@ -592,7 +628,7 @@ func TestDecisionBlockViewerTimeoutIsSharedAndRecorded(t *testing.T) {
 	entered := make(chan struct{})
 	answered := make(chan []core.DecisionBlockCheckForTest, 1)
 	go func() {
-		answered <- api.ServerDecisionBlockChecksForTest(srv, t.Context(), artifact, blocks, model.Actor{Kind: "user", ID: "alice"},
+		answered <- api.ServerDecisionBlockChecksForTest(srv, t.Context(), artifact, blocks, model.Actor{Kind: "user", ID: "alice"}, clk.Now(),
 			func(ctx context.Context) (model.Viewer, error) {
 				close(entered)
 				<-ctx.Done()
@@ -631,13 +667,12 @@ func TestDecisionBlockViewerTimeoutIsSharedAndRecorded(t *testing.T) {
 // and record cancelled, which the records route does not count as skipped for time.
 func TestRelatedCheckBoundsDecisionBlocksPastTheAllowanceAreRecordedTimeout(t *testing.T) {
 	t.Parallel()
-	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Clock: clocktest.Held()})
+	handler, database, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Clock: clocktest.Held()})
 	apitest.CreateSuggestionProject(t, handler, "DBTO")
 	apitest.CreateSearchIssue(t, handler, "DBTO", "Quarterly zymurgy ledger drifts", "")
 	spec := "# Spec\n\nPlanning notes.\n"
 	issue := testserver.CreateAdviceIssue(t, handler, "DBTO", "Quarterly planning", &spec)
-	testserver.AwaitTermStatsRefresh(t, served, "DBTO")
-	testserver.RefreshTermStats(t, database, "DBTO")
+	apitest.DrainSearchItems(t, context.Background(), database)
 	srv := testserver.DirectServer(deps)
 	(*api.ServerSuggestionTimeoutForTest(srv)) = 500 * time.Millisecond
 	clk := clocktest.New(apitest.FakeClockEpoch)
@@ -648,8 +683,8 @@ func TestRelatedCheckBoundsDecisionBlocksPastTheAllowanceAreRecordedTimeout(t *t
 		t.Fatalf("begin lock tx: %v", err)
 	}
 	testcleanup.Add(t, func() { _ = lockTx.Rollback(context.Background()) })
-	if _, err := lockTx.Exec(context.Background(), "lock table search_term_stats in access exclusive mode"); err != nil {
-		t.Fatalf("lock search_term_stats: %v", err)
+	if _, err := lockTx.Exec(context.Background(), "lock table search_items in access exclusive mode"); err != nil {
+		t.Fatalf("lock search_items: %v", err)
 	}
 	blocks := []docs.AddedAskBlock{
 		{ID: "rounding", Question: "Should zymurgy ledger totals round down?"},
@@ -658,9 +693,10 @@ func TestRelatedCheckBoundsDecisionBlocksPastTheAllowanceAreRecordedTimeout(t *t
 	artifact := model.Artifact{ID: issue.PrimaryArtifactID, IssueKey: &issue.Key, Project: "DBTO"}
 	answered := make(chan []core.DecisionBlockCheckForTest, 1)
 	go func() {
-		answered <- api.ServerDecisionBlockChecksForTest(srv, t.Context(), artifact, blocks, model.Actor{Kind: "user", ID: "alice"}, func(ctx context.Context) (model.Viewer, error) {
-			return api.ServerViewerOfForTest(srv, ctx, model.BrowserActor("alice"))
-		})
+		answered <- api.ServerDecisionBlockChecksForTest(srv, core.WithRequestViewerForTest(t.Context(), model.BrowserActor("alice")), artifact, blocks,
+			model.Actor{Kind: "user", ID: "alice"}, clk.Now(), func(ctx context.Context) (model.Viewer, error) {
+				return api.ServerViewerOfForTest(srv, ctx, model.BrowserActor("alice"))
+			})
 	}()
 	apitest.WaitForDatabaseLocks(t, lockTx, 1)
 	moveToRelatedAllowance(t, clk, (*api.ServerSuggestionTimeoutForTest(srv)))
@@ -710,7 +746,6 @@ func TestRelatedCheckRecordBlockedPastItsSecondIsWrittenOnceTheLockIsReleased(t 
 	apitest.CreateSuggestionProject(t, handler, "MIGR")
 	keys := apitest.SeedRelatedTitles(t, database, "MIGR", []string{"Quarterly zymurgy ledger drifts", "Zymurgy ledger totals drift"})
 	source := keys[1]
-	testserver.RefreshTermStats(t, database, "MIGR")
 	srv := testserver.DirectServer(deps)
 	(*api.ServerSuggestionTimeoutForTest(srv)) = 500 * time.Millisecond
 	clk := clocktest.New(apitest.FakeClockEpoch)
@@ -800,7 +835,6 @@ func TestRelatedCheckRecordRetryStartedWhileShutdownWaitsIsWaitedFor(t *testing.
 	apitest.CreateSuggestionProject(t, handler, "SHUT")
 	keys := apitest.SeedRelatedTitles(t, database, "SHUT", []string{"Quarterly zymurgy ledger drifts", "Zymurgy ledger totals drift"})
 	source := keys[1]
-	testserver.RefreshTermStats(t, database, "SHUT")
 	(*api.ServerSuggestionTimeoutForTest(srv)) = 500 * time.Millisecond
 
 	lockTx, err := database.Pool.Begin(context.Background())
@@ -1046,16 +1080,8 @@ func TestRelatedCheckDoesNotNeedAnswerHistoryForAskState(t *testing.T) {
 	retracted := asks.Recorded(asks.StateResolved, nil, &retraction)
 	retracted.Who, retracted.At, retracted.Event = retraction.Actor, retraction.At, graphstore.NoEvent
 	apitest.SettleAskAsTheCatchUp(t, fixture.database, fixture.asks["closed"], retracted)
-	var results []displaymodel.SearchResult
-	for _, name := range []string{"twice", "closed"} {
-		var issueKey string
-		if err := fixture.database.Pool.QueryRow(context.Background(),
-			`select issue_key from asks where id = $1`, fixture.asks[name]).Scan(&issueKey); err != nil {
-			t.Fatalf("read the %s ask's issue: %v", name, err)
-		}
-		results = append(results, displaymodel.SearchResult{
-			Kind: "ask", ID: fixture.asks[name], Owner: model.SearchOwner{Kind: "issue", Key: issueKey, Status: "todo"},
-		})
+	results := []displaymodel.SearchResult{
+		{Kind: "ask", ID: fixture.asks["twice"]}, {Kind: "ask", ID: fixture.asks["closed"]},
 	}
 	lockTx, err := fixture.database.Pool.Begin(t.Context())
 	if err != nil {
@@ -1065,14 +1091,9 @@ func TestRelatedCheckDoesNotNeedAnswerHistoryForAskState(t *testing.T) {
 	if _, err := lockTx.Exec(t.Context(), "lock table events in access exclusive mode"); err != nil {
 		t.Fatalf("lock events: %v", err)
 	}
-	ctx := testwait.Context(t)
-	suggestions := displaymodel.Suggestions{}
-	api.ServerFillRelatedItemsForTest(fixture.srv, ctx, *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "PARTIAL"}), results, &suggestions)
-	states := make(map[string]string, 2)
-	for _, item := range suggestions.Related {
-		if item.Ask != nil {
-			states[item.ID] = item.Ask.State
-		}
+	states, err := core.RelatedAskStatesForTest(testwait.Context(t), fixture.database.Pool, results)
+	if err != nil {
+		t.Fatalf("read the asks' states: %v", err)
 	}
 	if states[fixture.asks["twice"]] != "answered" || states[fixture.asks["closed"]] != "resolved" {
 		t.Fatalf("related states = %v, want answered and resolved without reading the locked events table", states)
@@ -1195,10 +1216,9 @@ func TestRelatedCheckListsTheIssueItselfAndNotItsOwnDocument(t *testing.T) {
 	const title = "Astrolabe drift spoils the mooring calibration"
 	const spec = "The astrolabe drifts during the quadrant sweep and the mooring calibration is spoiled."
 	const text = "Astrolabe drift during mooring"
-	handler, database, srv := meaningServer(t, &apitest.FakeEmbedder{Vectors: map[string][]float32{}})
+	handler, _, srv := meaningServer(t, &apitest.FakeEmbedder{Vectors: map[string][]float32{}})
 	apitest.CreateSuggestionProject(t, handler, "OWNROW")
 	key := apitest.CreateSearchIssue(t, handler, "OWNROW", title, spec)
-	testserver.RefreshTermStats(t, database, "OWNROW")
 
 	suggestions := awaitRelatedCheck(t, onHeldClock(srv),
 		*core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "OWNROW", Text: text, KeywordsOnly: true, Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
@@ -1230,13 +1250,9 @@ func TestRelatedCheckListsTheIssueItselfAndNotItsOwnDocument(t *testing.T) {
 // tests above (TestRelatedCheckListsTheIssueItselfAndNotItsOwnDocument, the two open-ask tests and
 // TestRelatedCheckKeepsTheBetterRankedOfAnIssuesTwoDocuments) stay as they are and prove the other
 // half, that a real corpus really does hand the loop these orders; neither replaces the other.
-// The rows need a server because fillRelatedItems
-// reads its ask states from the pool first, and an id that no ask row carries leaves Ask nil,
-// which is all these cases need.
+// The rows carry no ask state, which these cases do not read.
 func TestRelatedCheckKeepsOneRowPerOwnerInEveryArrivalOrder(t *testing.T) {
 	t.Parallel()
-	_, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
-	srv := testserver.DirectServer(deps)
 	for _, test := range []struct {
 		name    string
 		arrived []string
@@ -1277,7 +1293,7 @@ func TestRelatedCheckKeepsOneRowPerOwnerInEveryArrivalOrder(t *testing.T) {
 				}
 			}
 			var suggestions displaymodel.Suggestions
-			api.ServerFillRelatedItemsForTest(srv, context.Background(), *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "SWEEP"}), results, &suggestions)
+			core.FillRelatedItemsForTest(*core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "SWEEP"}), results, &suggestions)
 			if len(suggestions.Related) != 1 || suggestions.Related[0].ID != results[test.want].ID {
 				t.Fatalf("rows %v kept %+v, want the %s row at %d (%s) alone: %s",
 					test.arrived, suggestions.Related, test.arrived[test.want], test.want, results[test.want].ID, test.why)

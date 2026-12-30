@@ -302,15 +302,10 @@ func (s *Server) gateTaskCustodyWriter(route ApiRoute, next http.HandlerFunc) ht
 			return
 		}
 		if !writer.ProvesProjectDaemon(project) {
-			executes := false
-			if rule.Kind == CallerTaskReleaseForAPI {
-				// The proven daemon of another project that executes the issue's task work releases
-				// the custody its team holds; closeTask and openTask decide which (heldTaskRelease).
-				executes, err = s.executesOutsideTask(r, route, writer)
-				if err != nil {
-					s.WriteHandlerError(w, r, err)
-					return
-				}
+			executes, err := s.executesOutsideTask(r, route, writer)
+			if err != nil {
+				s.WriteHandlerError(w, r, err)
+				return
 			}
 			if !executes {
 				s.RefuseCaller(w, r, rule)

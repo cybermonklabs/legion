@@ -47,12 +47,12 @@ func OpenRelatedFixtureAsks(t *testing.T, handler http.Handler, owners, question
 	return ids
 }
 
-func MeaningVerdictBound(t *testing.T) time.Duration {
+func MeaningVerdictBound(t testing.TB) time.Duration {
 	t.Helper()
 	return SharedWaitBound(t)
 }
 
-func SharedWaitBound(t *testing.T) time.Duration {
+func SharedWaitBound(t testing.TB) time.Duration {
 	t.Helper()
 	end, bounded := testwait.GiveUpAt(t)
 	if !bounded {

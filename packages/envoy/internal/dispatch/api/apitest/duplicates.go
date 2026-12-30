@@ -40,25 +40,25 @@ func RequireCreatedIssue(t *testing.T, response *httptest.ResponseRecorder) mode
 	return DecodeBody[model.Issue](t, response)
 }
 
-type duplicateRefusal struct {
+type DuplicateRefusal struct {
 	Error      string                     `json:"error"`
 	Code       string                     `json:"code"`
 	Candidates []model.DuplicateCandidate `json:"candidates"`
 }
 
-func RequireDuplicateRefusal(t *testing.T, response *httptest.ResponseRecorder) duplicateRefusal {
+func RequireDuplicateRefusal(t *testing.T, response *httptest.ResponseRecorder) DuplicateRefusal {
 	t.Helper()
 	if response.Code != http.StatusConflict {
 		t.Fatalf("near copy: status=%d body=%s", response.Code, response.Body.String())
 	}
-	body := DecodeBody[duplicateRefusal](t, response)
+	body := DecodeBody[DuplicateRefusal](t, response)
 	if body.Code != "POSSIBLE_DUPLICATE" {
 		t.Fatalf("refusal code = %q, want POSSIBLE_DUPLICATE", body.Code)
 	}
 	return body
 }
 
-func NearCopyVerdictBound(t *testing.T) time.Duration {
+func NearCopyVerdictBound(t testing.TB) time.Duration {
 	t.Helper()
 	return SharedWaitBound(t)
 }
@@ -71,6 +71,12 @@ const (
 		"and the weighbridge answers only while the loading dock has power. " +
 		"Buffer each crate locally and reconcile the weights when the dock comes back."
 )
+
+func DuplicateCopyBody(project string) map[string]any {
+	return map[string]any{
+		"project": project, "title": "Astrolabe calibration drifts after a reseat", "spec": DuplicateSpecAstrolabe,
+	}
+}
 
 type GateBoundStandIn struct {
 	Began chan context.Context

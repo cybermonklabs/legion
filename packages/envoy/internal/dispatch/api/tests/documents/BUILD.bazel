@@ -88,6 +88,7 @@ go_test(
         "conversion_approval_test.go",
         "deleted_document_reads_test.go",
         "deleted_document_routes_test.go",
+        "display_link_bound_test.go",
         "document_delete_asks_hooks_test.go",
         "document_delete_asks_test.go",
         "document_mark_writers_test.go",

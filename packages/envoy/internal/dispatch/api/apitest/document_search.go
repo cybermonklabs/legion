@@ -11,11 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const (
-	DocumentSearchWord         = "zebra"
-	DocumentSearchDocumentWord = "plateau"
-	DocumentSearchOldWord      = "quagga"
-)
+const DocumentSearchWord = "zebra"
 
 const (
 	DocumentSearchTitle     = "Zebra census plan"

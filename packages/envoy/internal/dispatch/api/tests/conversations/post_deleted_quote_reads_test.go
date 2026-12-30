@@ -13,7 +13,7 @@ import (
 
 func TestEveryReadThatGivesADeletedPostsWordsAsPartOfAnotherGivesNoneOfThem(t *testing.T) {
 	t.Parallel()
-	handler, database := testserver.NewTestHandlerWithStore(t)
+	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Posts other reads quote", "before")
 	cited := testserver.CreateProjectDocument(t, handler, "TEST", "Cited notes", "# Cited notes\n\nAlpha bravo.\n")
 	related := func(match string) string {
@@ -40,14 +40,12 @@ func TestEveryReadThatGivesADeletedPostsWordsAsPartOfAnotherGivesNoneOfThem(t *t
 		{"1.22 GET /api/v1/projects/{key}/related, a comment it finds", func(t *testing.T, letter, phrase string) (postCopies, string, func()) {
 			match := "quokkafound" + letter
 			post, withdraw := comment(t, match+" calibration drifted, "+phrase+".")
-			testserver.RefreshTermStats(t, database, "TEST")
 			post.absent = true
 			return post, related(match), withdraw
 		}},
 		{"1.22 GET /api/v1/projects/{key}/related, a message it finds", func(t *testing.T, letter, phrase string) (postCopies, string, func()) {
 			match := "quokkafound" + letter
 			post, withdraw := message(t, match+" calibration drifted, "+phrase+".")
-			testserver.RefreshTermStats(t, database, "TEST")
 			post.absent = true
 			return post, related(match), withdraw
 		}},

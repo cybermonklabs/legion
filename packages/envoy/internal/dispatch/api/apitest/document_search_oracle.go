@@ -178,40 +178,6 @@ var (
 	MainRelatedKeywordQuery = mainRelatedQOpener + mainRelatedTermWeights(9) + mainSearchQueryBody(mainRelatedKeywordLegs, mainRelatedFusedSQL)
 )
 
-const MainRelatedProbeSQL = `
-with probe as (
-  select l.lexeme, quote_literal(l.lexeme)::tsquery as tq from unnest($2::text[]) l(lexeme)
-),
-any_probe as (
-  select string_agg(quote_literal(lexeme), ' | ')::tsquery as tq from probe
-),
-document_hits as (
-  select distinct u.lexeme
-    from artifacts a
-    join lateral (select v.search from artifact_versions v where v.artifact_id = a.id order by v.number desc limit 1) v on true
-    cross join any_probe
-    cross join lateral unnest(v.search) u
-   where a.kind = 'doc' and a.project_key = $1
-     and a.issue_key is distinct from $3 and a.id is distinct from $4::uuid
-     and v.search @@ any_probe.tq and u.lexeme = any($2::text[])
-)
-select p.lexeme from probe p
- where exists (select 1 from issues i where i.search @@ p.tq and i.project_key = $1 and i.key <> $3)
-    or exists (select 1 from document_hits d where d.lexeme = p.lexeme)
-    or exists (select 1 from comments c
-                 left join issues i on i.key = c.issue_key
-                 left join artifacts a on a.id = c.artifact_id
-                where c.search @@ p.tq and coalesce(i.project_key, a.project_key) = $1
-                  and c.issue_key is distinct from $3 and ($4::uuid is null or c.artifact_id is distinct from $4::uuid))
-    or exists (select 1 from asks k
-                 left join issues i on i.key = k.issue_key
-                 left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
-                where k.search @@ p.tq and coalesce(i.project_key, a.project_key) = $1
-                  and k.issue_key is distinct from $3
-                  and ($4::uuid is null or coalesce(k.artifact_id, k.block_artifact_id) is distinct from $4::uuid))
-    or exists (select 1 from messages m join issues i on i.key = m.issue_key
-                where m.search @@ p.tq and i.project_key = $1 and m.issue_key <> $3)`
-
 func PairVectorSQL(axis, other, similarity string) string {
 	return fmt.Sprintf(`('[' || repeat('0,', (%[1]s) - 1) || ((%[3]s)::float8)::text
 	        || ',' || repeat('0,', (%[2]s) - (%[1]s) - 1) || sqrt(1 - ((%[3]s)::float8) ^ 2)::text

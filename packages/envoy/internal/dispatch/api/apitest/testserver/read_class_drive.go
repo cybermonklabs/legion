@@ -405,7 +405,7 @@ func (w *DriveWorld) Precheck(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("%s: GET %s answered %d %s", what, target, response.Code, response.Body.String())
 		}
-		apitest.RequireReadsWrites(t, what, statements)
+		apitest.RequireReadsWrites(t, "", what, statements)
 		return statements
 	}
 	count := func(statements []apitest.DrivenStatement, pattern *regexp.Regexp) (all, unmarked int) {
@@ -439,14 +439,7 @@ func (w *DriveWorld) Precheck(t *testing.T) {
 			upserts, unmarked, apitest.WritesIn(roster))
 	}
 
-	related := send(readOnly, "the pre-check's related read of a project with no term statistics",
-		"/api/v1/projects/$precheckProject/related?title=Drive+every+row&text=The+issue+page+lists+every+open+ask")
-	totals, unmarked := count(related, apitest.StatementOf(`\b(insert\s+into|update)\s+search_term_totals\b`))
-	if totals == 0 || unmarked != totals {
-		t.Fatalf("the pre-check's related read made %d writes of search_term_totals, %d of them on the server's own context, want the refresh's, all there: %v",
-			totals, unmarked, apitest.WritesIn(related))
-	}
-	t.Logf("the pre-check saw a session's tie on its first read, one insert into text_trees, one upsert of route_roster on the server's own context, and %d writes of search_term_totals there", totals)
+	t.Logf("the pre-check saw a session's tie on its first read, one insert into text_trees and one upsert of route_roster on the server's own context")
 	w.staleRoster(t)
 }
 
@@ -461,18 +454,21 @@ func (w *DriveWorld) DriveRead(t *testing.T, name string, drive apitest.RowDrive
 	}
 	if drive.StepReportTarget != "" {
 		t.Run("step report", func(t *testing.T) {
-			w.driveReadTarget(t, name, drive.StepReportTarget, drive, tally, w.reportRead.RequireReceipt)
+			w.driveReadTarget(t, name, name, drive.StepReportTarget, drive, tally, w.reportRead.RequireReceipt)
 		})
 		t.Run("task report", func(t *testing.T) {
-			w.driveReadTarget(t, name, drive.Target, drive, tally, checkAnswer)
+			w.driveReadTarget(t, name, name, drive.Target, drive, tally, checkAnswer)
 		})
 	} else {
-		w.driveReadTarget(t, name, drive.Target, drive, tally, checkAnswer)
+		w.driveReadTarget(t, name, name, drive.Target, drive, tally, checkAnswer)
+	}
+	if drive.Plain != nil {
+		w.driveReadTarget(t, name, "", drive.Plain.Target, *drive.Plain, tally, nil)
 	}
 	tally.Rows++
 }
 
-func (w *DriveWorld) driveReadTarget(t *testing.T, name, path string, drive apitest.RowDrive, tally *apitest.DriveTally, checkAnswer func(*testing.T, string, *httptest.ResponseRecorder)) {
+func (w *DriveWorld) driveReadTarget(t *testing.T, name, row, path string, drive apitest.RowDrive, tally *apitest.DriveTally, checkAnswer func(*testing.T, string, *httptest.ResponseRecorder)) {
 	t.Helper()
 	target := w.Fill(t, path)
 	pattern := strings.TrimPrefix(name, http.MethodGet+" ")
@@ -501,7 +497,7 @@ func (w *DriveWorld) driveReadTarget(t *testing.T, name, path string, drive apit
 		statements := w.Tracer.Window(t, what, 0, func() { answer = w.Rig.Serve(readOnly.Request(t, target)) })
 		tally.Windows++
 		tally.Statements += len(statements)
-		for _, write := range apitest.RequireReadsWrites(t, what, statements) {
+		for _, write := range apitest.RequireReadsWrites(t, row, what, statements) {
 			tally.Writes[write]++
 			if write == "insert text_trees" && !slices.Contains(tally.TreesStored, name) {
 				tally.TreesStored = append(tally.TreesStored, name)
@@ -546,7 +542,7 @@ func (w *DriveWorld) driveReadTarget(t *testing.T, name, path string, drive apit
 			var answered *httptest.ResponseRecorder
 			what := writer.Who + " on " + target
 			statements := w.Tracer.Window(t, what, 0, func() { answered = w.Rig.Serve(writer.Request(t, target)) })
-			apitest.RequireReadsWrites(t, what, statements)
+			apitest.RequireReadsWrites(t, row, what, statements)
 			for _, query := range []*regexp.Regexp{apitest.ProofInsert, drive.Statement} {
 				if !apitest.HoldsStatement(statements, query) {
 					t.Errorf("%s: the window holds no statement matching %s:\n%s", what, query, apitest.StatementList(statements))
@@ -595,7 +591,7 @@ func (w *DriveWorld) driveExpiredLink(t *testing.T, target string, drive apitest
 	request := drivenRequest(apitest.NewDispatchRequest(t, http.MethodGet, target, nil, apitest.DrivePerson))
 	var answer *httptest.ResponseRecorder
 	statements := w.Tracer.Window(t, what, 0, func() { answer = w.Rig.Serve(request) })
-	apitest.RequireReadsWrites(t, what, statements)
+	apitest.RequireReadsWrites(t, "", what, statements)
 	for _, want := range []*regexp.Regexp{drive.Statement, apitest.RefreshClaim, apitest.RefreshedPair} {
 		if want != nil && !apitest.HoldsStatement(statements, want) {
 			t.Errorf("%s: the window holds no statement matching %s among %d:\n%s", what, want, len(statements), apitest.StatementList(statements))

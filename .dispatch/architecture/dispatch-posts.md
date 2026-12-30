@@ -5,6 +5,8 @@ depends_on:
   contracts: build
   dispatch-asks: build
   dispatch-lib: build
+  dispatch-model: build
+  dispatch-outbox: build
   dispatch-pmdoc: build
   dispatch-text: build
   release-engineering: build

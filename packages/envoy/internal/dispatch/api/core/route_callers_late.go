@@ -309,28 +309,37 @@ func echoSupersessionRefusalKey(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// executesOutsideTask reports whether a caller that is not the path issue's own daemon is
-// the proven daemon of the project that executes the task work the request names. A team of
-// another project takes a task by naming a team issue of its own project, then confirms,
-// retires and releases the attempt recorded with its project. The router admits that daemon
-// on those routes alone; the native handler still decides the team's authority in its own
-// transaction. Every other caller, including a proven session that is no daemon, stays
-// refused before anything is read.
+// OutsideTeam is where a request names the team of another project that it acts for. A route that
+// states one admits that project's proven daemon beside the daemon of the path's issue: a team of
+// another project takes a task by naming a team issue of its own project, then confirms, retires
+// and releases the attempt recorded with its project. The native handler still decides the team's
+// authority in its own transaction.
+type OutsideTeam int
+
+const (
+	OutsideTeamNone OutsideTeam = iota
+	OutsideTeamOfTake
+	OutsideTeamOfRun
+	OutsideTeamWithAttempt
+)
+
+// executesOutsideTask reports whether a caller that is not the path issue's own daemon is the proven
+// daemon of the project that executes the task work the request names (OutsideTeam). Every other
+// caller, including a proven session that is no daemon, stays refused before anything is read.
 func (s *Server) executesOutsideTask(r *http.Request, route ApiRoute, writer IssueWriter) (bool, error) {
 	ctx, issue, project := r.Context(), r.PathValue("key"), writer.CallerProject
 	if project == "" || !writer.ProvesProjectDaemon(project) || HidesIssue(ctx, issue) {
 		return false, nil
 	}
-	switch kind := route.Caller.Kind; {
-	case kind == CallerReportDaemonForAPI && route.Resource == "take":
+	switch route.OutsideTeam {
+	case OutsideTeamOfTake:
 		decoded, read := DecodedV2(r)
 		if !read || !decoded.BodyRead {
 			return false, nil
 		}
 		take, ok := decoded.Body.(report.TaskTake)
 		return ok && take.TeamIssue != "" && take.TeamIssue != issue && LegionProjectOf(take.TeamIssue) == project, nil
-	case kind == CallerReportDaemonForAPI && route.Resource == "launches" &&
-		(route.Method == http.MethodPut || route.Method == http.MethodDelete):
+	case OutsideTeamOfRun:
 		target, err := RunReportTargetOf(r)
 		if err != nil {
 			return false, nil
@@ -341,7 +350,7 @@ func (s *Server) executesOutsideTask(r *http.Request, route ApiRoute, writer Iss
 		}
 		executing, _, err := TaskRunAuthority(ctx, pool, target.Issue, target.Run)
 		return err == nil && executing == project, err
-	case kind == CallerTaskReleaseForAPI:
+	case OutsideTeamWithAttempt:
 		pool, err := s.ReadyPool()
 		if err != nil {
 			return false, err

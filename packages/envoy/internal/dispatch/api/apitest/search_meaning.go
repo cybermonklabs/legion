@@ -79,7 +79,12 @@ func QueryVector() []float32 { return AngledVector(1, 1) }
 
 func DefaultVector() []float32 { return AngledVector(0, 1) }
 
-func IssueEmbeddingText(title, spec string) string { return title + "\n\n" + spec + "\n" }
+func IssueEmbeddingText(title, spec string) string {
+	if strings.TrimSpace(spec) == "" {
+		return title
+	}
+	return title + "\n\n" + spec + "\n"
+}
 
 func ProcessAllPending(t *testing.T, database *store.Store, embedder embed.Embedder) {
 	t.Helper()

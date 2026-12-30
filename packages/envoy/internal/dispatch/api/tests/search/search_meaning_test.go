@@ -46,7 +46,7 @@ func TestSearchFindsAMeaningOnlyMatch(t *testing.T) {
 		apitest.IssueEmbeddingText(title, spec): apitest.AngledVector(0.9, 2),
 		"wibbleflorp":                           apitest.QueryVector(),
 	}}
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Embedder: embedder})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder}})
 	issue := apitest.CreateInteractionIssue(t, handler, "MEAN", title, spec)
 	apitest.ProcessAllPending(t, database, embedder)
 
@@ -70,7 +70,7 @@ func TestSearchFindsAMeaningOnlyMatch(t *testing.T) {
 func TestSearchAskStateRidesAMeaningMatch(t *testing.T) {
 	t.Parallel()
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{"wibbleflorp": apitest.QueryVector()}}
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Embedder: embedder})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder}})
 	issue := apitest.CreateInteractionIssue(t, handler, "MEAN", "Bearing upkeep", "Routine upkeep notes.")
 	askID := apitest.CreateSearchAsk(t, handler, issue.Key, "Which lubricant for the bearings?", "Clock oil", "Grease")
 	given := apitest.AnswerSearchAsk(t, handler, askID, map[string]any{"text": "Clock oil, sparingly."})
@@ -109,7 +109,7 @@ func TestSearchMeaningFloorExcludesWeakMatches(t *testing.T) {
 		apitest.IssueEmbeddingText(lineTitle, spec): apitest.AngledVector(atFloor, 3),
 		"wibbleflorp": apitest.QueryVector(),
 	}}
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Embedder: embedder})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder}})
 	weak := apitest.CreateInteractionIssue(t, handler, "WEAK", weakTitle, spec)
 	line := apitest.CreateInteractionIssue(t, handler, "LINE", lineTitle, spec)
 	apitest.ProcessAllPending(t, database, embedder)
@@ -135,7 +135,7 @@ func TestSearchMeaningFloorExcludesWeakMatches(t *testing.T) {
 func TestSearchAnswersKeywordOnlyWhenTheEmbedderFails(t *testing.T) {
 	t.Parallel()
 	embedder := &apitest.FakeEmbedder{Err: errors.New("bedrock: simulated outage")}
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Embedder: embedder})
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder}})
 	issue := apitest.CreateInteractionIssue(t, handler, "DEGR", "Astrolabe calibration guide", "Keyword body text.")
 	embedder.CallsMu.Lock()
 	before := embedder.Calls
@@ -181,7 +181,7 @@ func TestSearchAnswersKeywordOnlyWithNoEmbedderConfigured(t *testing.T) {
 func TestSearchSkipsTheEmbedderForAStopWordOnlyQuery(t *testing.T) {
 	t.Parallel()
 	embedder := &apitest.FakeEmbedder{}
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Embedder: embedder})
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder}})
 	apitest.CreateInteractionIssue(t, handler, "SKIP", "Astrolabe calibration guide", "Keyword body text.")
 	embedder.CallsMu.Lock()
 	before := embedder.Calls
@@ -222,7 +222,7 @@ func TestSearchFusesAnItemFoundByBothListsAboveOneFoundOnlyByMeaning(t *testing.
 		apitest.IssueEmbeddingText(meaningOnlyTitle, meaningOnlySpec): apitest.AngledVector(0.4, 3),
 		"lantern inspection": apitest.QueryVector(),
 	}}
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Embedder: embedder})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder}})
 	both := apitest.CreateInteractionIssue(t, handler, "FUSE", bothTitle, bothSpec)
 	meaningOnly := apitest.CreateInteractionIssue(t, handler, "FUSM", meaningOnlyTitle, meaningOnlySpec)
 	apitest.ProcessAllPending(t, database, embedder)
@@ -277,7 +277,7 @@ func TestSearchNeverRanksAVectorOfAnotherIdentity(t *testing.T) {
 		apitest.IssueEmbeddingText(foreignTitle, spec): apitest.AngledVector(0.95, 3),
 		"wibbleflorp": apitest.QueryVector(),
 	}}
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Embedder: embedder})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder}})
 	right := apitest.CreateInteractionIssue(t, handler, "RGHT", rightTitle, spec)
 	foreign := apitest.CreateInteractionIssue(t, handler, "FRGN", foreignTitle, spec)
 	apitest.ProcessAllPending(t, database, embedder)
@@ -319,7 +319,7 @@ func TestSearchOnAProcessWhoseEmbedderIsNotActiveAnswersItsTextMatches(t *testin
 		"Celestial instrument upkeep": apitest.AngledVector(0.95, 3),
 		"astrolabe":                   apitest.QueryVector(),
 	}}
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Embedder: embedder})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder}})
 	keyword := apitest.CreateInteractionIssue(t, handler, "INAC", "Astrolabe calibration guide", "Routine upkeep notes.")
 	apitest.CreateInteractionIssue(t, handler, "INAM", "Celestial instrument upkeep", "Routine upkeep notes.")
 	apitest.ProcessAllPending(t, database, embedder)
@@ -365,7 +365,7 @@ func maxBlock(word string) string {
 func TestACommentAndMessageOfOneLongestBlockReachTheEmbedderWhole(t *testing.T) {
 	t.Parallel()
 	embedder := &recordingEmbedder{FakeEmbedder: &apitest.FakeEmbedder{}}
-	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Embedder: embedder})
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder}})
 	issue := apitest.CreateInteractionIssue(t, handler, "LONG", "Longest bodies", "Body text.")
 	commentBody, messageBody := maxBlock("astrolabe"), maxBlock("sextant")
 	comment := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{"body": commentBody}, "alice")
@@ -468,7 +468,7 @@ func TestSearchAndWritesRideOutAnAzureOutage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build the Azure client: %v", err)
 	}
-	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Embedder: client})
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{Embedder: client}})
 	issue := apitest.CreateInteractionIssue(t, handler, "AZUR", "Astrolabe calibration guide", "Keyword body text.")
 
 	degraded := apitest.SearchResponse(t, handler, "q=astrolabe")
@@ -553,7 +553,7 @@ func TestMeaningSearchFindsAMessageByItsBestBlock(t *testing.T) {
 	t.Parallel()
 	const query = "theodolite recalibration"
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{query: apitest.QueryVector()}}
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Embedder: embedder})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder}})
 	issue := apitest.CreateInteractionIssue(t, handler, "BEST", "Survey gear", "Body text.")
 	message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{
 		"body": "Alpha notes on the mounting bracket.\n\nBeta notes on the tripod legs.\n\nThe theodolite needs recalibration before the survey.",
@@ -587,7 +587,7 @@ func TestALongBlocksTailIsFoundByMeaning(t *testing.T) {
 	const tail = "Vernier scales are read against the limb."
 	const line = "Routine survey notes repeated at length. "
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{"wibbleflorp": apitest.QueryVector()}}
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Embedder: embedder})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder}})
 	issue := apitest.CreateInteractionIssue(t, handler, "TAIL", "Long block", "Body text.")
 	body := strings.Repeat(line, (contracts.DispatchBlockUnits-len(tail))/len(line)) + tail
 	message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{"body": body}, "alice")
@@ -630,7 +630,7 @@ func TestAnOptionIsTheHitThroughTheWindowHoldingItsQuestion(t *testing.T) {
 	t.Parallel()
 	const query = "graphite powder"
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{query: apitest.QueryVector()}}
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Embedder: embedder})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder}})
 	issue := apitest.CreateInteractionIssue(t, handler, "OPTS", "Lubricant choice", "Body text.")
 	askID := apitest.CreateSearchAsk(t, handler, issue.Key, "Which lubricant for the bearings?", "Clock oil", "Graphite powder")
 	question, option := apitest.AskPartID(t, database, askID, 0), apitest.AskPartID(t, database, askID, 2)
@@ -665,7 +665,7 @@ func TestAnOptionIsTheHitThroughTheWindowHoldingItsQuestion(t *testing.T) {
 func TestMeaningSearchFindsOtherItemsPastOneLongMessagesWindows(t *testing.T) {
 	t.Parallel()
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{"wibbleflorp": apitest.QueryVector()}}
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Embedder: embedder})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder}})
 	issue := apitest.CreateInteractionIssue(t, handler, "CROWD", "Crowded windows", "Body text.")
 	const windowChars = 1200
 	paragraphs := make([]string, contracts.SearchKindDepth+1)
@@ -723,7 +723,7 @@ func TestAFilteredProjectScopedSearchFindsItsMessagesPastThatCrowd(t *testing.T)
 func requireMessagesPastAnotherProjectsCrowd(t *testing.T, filter string) {
 	t.Helper()
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{"wibbleflorp": apitest.QueryVector()}}
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Embedder: embedder})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder}})
 	loud := apitest.CreateInteractionIssue(t, handler, "LOUD", "Another project's issue", "Body text.")
 	mine := apitest.CreateInteractionIssue(t, handler, "MINE", "This project's issue", "Body text.")
 
@@ -782,7 +782,7 @@ func TestAFilteredMeaningSearchFindsTheMessageItsFiltersKeep(t *testing.T) {
 	t.Parallel()
 	const project = "FLTR"
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{"wibbleflorp": apitest.QueryVector()}}
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Embedder: embedder})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder}})
 	loud := apitest.CreateInteractionIssue(t, handler, project, "The issue every filter cuts", "Body text.")
 	crowd := apitest.CreateIssueMessage(t, handler, loud.Key,
 		map[string]any{"body": "A message every filter cuts."}, "bob")
@@ -867,7 +867,7 @@ func TestAFilteredProjectScopedSearchAnswersForUnlabelledVectors(t *testing.T) {
 		"wibbleflorp":                           apitest.QueryVector(),
 		apitest.IssueEmbeddingText(title, spec): apitest.AngledVector(0.9, 2),
 	}}
-	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Embedder: embedder})
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder}})
 	issue := apitest.CreateInteractionIssue(t, handler, project, title, spec)
 	comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "A remark to find."}, "alice")
 	message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{"body": "A message to find."}, "alice")

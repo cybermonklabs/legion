@@ -2,14 +2,23 @@
 title: Dispatch checks and results
 parent: dispatch-server
 depends_on:
+  clock: build
+  contracts: build
   daemon: runtime
+  dispatch-delivery: build
+  dispatch-docs: build
   dispatch-documents: build
+  dispatch-duty: build
   dispatch-github: build
   dispatch-issues: build
   dispatch-legion: build
   dispatch-lib: build
+  dispatch-model: build
   dispatch-platform: build
+  dispatch-pmdoc: build
+  dispatch-refs: build
   dispatch-store: build
+  envoy: build
   envoy-ci-evidence: build
   envoy-eventline: build
   envoy-listener: build

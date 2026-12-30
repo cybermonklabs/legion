@@ -101,7 +101,7 @@ const AsOfNoHistoryForTest = AsOfNoHistoryForAPI
 
 const AsOfParameterForTest = AsOfParameter
 
-var AskAnswersStatementForTest = AskAnswersStatement
+var AskAnswersStatementForTest = askAnswersStatement
 
 type AskReadForTest = AskRead
 
@@ -819,7 +819,7 @@ func NewSuggestionSourceForTest(f SuggestionSourceFieldsForTest) *suggestionSour
 }
 
 func NewV2IssueListTextKeyForTest(f V2IssueListTextKeyFieldsForTest) *v2IssueListTextKey {
-	return &v2IssueListTextKey{examined: f.Examined, filters: f.Filters}
+	return &v2IssueListTextKey{examined: f.Examined, filters: f.Filters, routes: f.Routes}
 }
 
 func NewV2RequestForTest(f V2RequestFieldsForTest) *V2Request {
@@ -1035,15 +1035,9 @@ var RelatedKeywordQueryForTest = relatedKeywordQuery
 
 const RelatedMeaningAllowanceForTest = relatedMeaningAllowance
 
-var RelatedMeaningScopedExcludingQueryForTest = relatedMeaningScopedExcludingQuery
-
-var RelatedMeaningScopedQueryForTest = relatedMeaningScopedQuery
-
 const RelatedNoneForTest = RelatedNone
 
 const RelatedNotMadeForTest = RelatedNotMade
-
-const RelatedProbeSQLForTest = relatedProbeSQL
 
 var RelatedQOpenerForTest = relatedQOpener
 
@@ -1218,8 +1212,6 @@ var SearchFusedSQLForTest = searchFusedSQL
 const SearchFusionKForTest = searchFusionK
 
 var SearchIndexedKindsForTest = SearchIndexedKinds
-
-var SearchKeywordLegsForTest = searchKeywordLegs
 
 var SearchKeywordRankForTest = searchKeywordRank
 
@@ -1462,6 +1454,7 @@ type V2IssueFilterSetForTest = v2IssueFilterSet
 type V2IssueListTextKeyFieldsForTest struct {
 	Examined bool
 	Filters  v2IssueFilterSet
+	Routes   bool
 }
 
 var V2ReaderCutsForTest = v2ReaderCuts

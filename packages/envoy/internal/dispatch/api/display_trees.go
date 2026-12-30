@@ -46,20 +46,3 @@ func newArtifactApprovalRead(approval model.ArtifactApproval, trees bool) displa
 	})
 	return read
 }
-
-func newAskAnswerWithTree(answer *model.AskAnswer, reader *core.DisplayTreeReader) *displaymodel.AskAnswerWithTree {
-	read := core.AskAnswerWithTree(answer)
-	if read != nil {
-		reader.TextOf(&read.TextTree, answer.Text)
-		core.RegisterChosenLabels(reader, read)
-	}
-	return read
-}
-
-func newAskResolutionWithTree(resolution *model.AskResolution, reader *core.DisplayTreeReader) *displaymodel.AskResolutionWithTree {
-	read := core.AskResolutionWithTree(resolution)
-	if read != nil {
-		reader.Text(&read.ReasonTree, resolution.Reason)
-	}
-	return read
-}

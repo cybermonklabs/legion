@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -24,7 +25,7 @@ import (
 // grant admits no other caller.
 func TestLegionOutageAcceptsOnlyItsProvenProjectDaemon(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{IssueCreateScope: true, OutageIssueProjects: []string{apitest.BrokerTestProject}})
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{IssuesTestOptions: apitest.IssuesTestOptions{IssueCreateScope: true, OutageIssueProjects: []string{apitest.BrokerTestProject}}})
 	project := apitest.BrokerTestProject
 	if got := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": "Outage"}); got.Code != http.StatusCreated {
 		t.Fatalf("create project: %d %s", got.Code, got.Body.String())
@@ -107,7 +108,7 @@ func TestLegionOutageAcceptsOnlyItsProvenProjectDaemon(t *testing.T) {
 // A refusal kept under the key would answer that repeat the 403 again.
 func TestLegionOutageOpensOnceTheDeploymentGrantsItsProject(t *testing.T) {
 	t.Parallel()
-	ungranted := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{IssueCreateScope: true})
+	ungranted := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{IssuesTestOptions: apitest.IssuesTestOptions{IssueCreateScope: true}})
 	if got := ungranted.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": apitest.BrokerTestProject, "name": "Outage"}); got.Code != http.StatusCreated {
 		t.Fatalf("create project: %d %s", got.Code, got.Body.String())
 	}
@@ -124,7 +125,10 @@ func TestLegionOutageOpensOnceTheDeploymentGrantsItsProject(t *testing.T) {
 		t.Fatalf("the refused join left %d outage rows, want none", got)
 	}
 
-	granted := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Store: ungranted.Database, IssueCreateScope: true, OutageIssueProjects: []string{apitest.BrokerTestProject}})
+	granted := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
+		Store:             ungranted.Database,
+		IssuesTestOptions: apitest.IssuesTestOptions{IssueCreateScope: true, OutageIssueProjects: []string{apitest.BrokerTestProject}},
+	})
 	granted.Broker.Says("daemon", testserver.LiveDaemonToken(caller.Jkt))
 	opened := apitest.DecodeBody[core.LegionOutageRecordForTest](t, apitest.WantStatus(t, "the same join under its key once the project is granted", granted.Serve(join()), http.StatusOK))
 	if opened.Issue == "" || opened.Ended {
@@ -135,15 +139,20 @@ func TestLegionOutageOpensOnceTheDeploymentGrantsItsProject(t *testing.T) {
 	}
 }
 
-// A join opens one issue, assigned to the project's default and holding the error as a comment;
-// another obligation adds a comment; a repeat of an effect adds nothing; a changed body under the
-// same effect is refused; the end closes the issue through the issue writer once.
+// A join opens one issue, assigned to the project's default and holding the error as a comment, and
+// embeds nothing, since an outage's create runs no related-item check; another obligation adds a
+// comment; a repeat of an effect adds nothing; a changed body under the same effect is refused; the
+// end closes the issue through the issue writer once.
 func TestLegionOutageOpensCommentsAndClosesOnce(t *testing.T) {
 	t.Parallel()
 	r := testserver.NewOutageRig(t)
 	first := r.Send(t, "o-1", apitest.OutageJoin(1, 11, "A/x", "launch refused: no pod"))
 	if first.Code != http.StatusOK {
 		t.Fatalf("first join: %d %s", first.Code, first.Body.String())
+	}
+	(*api.ServerReadWorkersForTest(r.Served)).Wait()
+	if r.Embedder.Calls != 0 {
+		t.Errorf("the join that opened the outage's issue embedded %d texts, want none: no check reads them", r.Embedder.Calls)
 	}
 	opened := apitest.DecodeBody[core.LegionOutageRecordForTest](t, first)
 	var assignee, status string

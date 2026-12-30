@@ -28,7 +28,7 @@ func v1Route(s *server, declaration core.RouteDecl) core.ApiRoute {
 		StatusChangeForm: declaration.StatusChangeForm, AnswersLatency: declaration.AnswersLatency,
 		AbsentFields: declaration.AbsentFields, Freshness: declaration.Freshness, Deadline: declaration.Deadline,
 		GoingExempt: declaration.GoingExempt, Judge: declaration.Judge, DeploysScope: declaration.DeploysScope,
-		TargetsPathIssue: declaration.TargetsPathIssue, ProjectOf: core.ProjectPathOf(declaration.ProjectOf, declaration.Pattern),
+		TargetsPathIssue: declaration.TargetsPathIssue, SendsOnLaterPost: declaration.SendsOnLaterPost, ProjectOf: core.ProjectPathOf(declaration.ProjectOf, declaration.Pattern),
 	}
 	switch {
 	case declaration.HandlerKey != "":

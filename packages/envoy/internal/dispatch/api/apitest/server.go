@@ -335,7 +335,7 @@ func NewDispatchRequest(t testing.TB, method, target string, body any, login str
 	return request
 }
 
-func MultipartRequest(t *testing.T, handler http.Handler, target string, fields map[string]string, filename, contentType string, content []byte, login string) *httptest.ResponseRecorder {
+func MultipartRequest(t testing.TB, handler http.Handler, target string, fields map[string]string, filename, contentType string, content []byte, login string) *httptest.ResponseRecorder {
 	t.Helper()
 	body, bodyType, err := MultipartUpload(fields, filename, contentType, content)
 	if err != nil {

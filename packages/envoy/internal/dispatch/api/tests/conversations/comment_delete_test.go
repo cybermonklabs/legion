@@ -619,11 +619,10 @@ func TestAKeyedReplayAfterTheDeleteGivesNoPartOfTheBody(t *testing.T) {
 
 func TestAKeyedRelatedCheckRepeatedAfterTheDeleteGivesNoSnippetOfThePost(t *testing.T) {
 	t.Parallel()
-	handler, database := testserver.NewTestHandlerWithStore(t)
+	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A related check of a deleted comment", "before")
 	const phrase = "zarquonquokkatelemetry"
 	comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": phrase + " calibration drifted overnight."}, "alice")
-	testserver.RefreshTermStats(t, database, "TEST")
 	check := map[string]any{"title": phrase + " calibration", "keywords_only": true}
 	first := apitest.KeyedRequest(t, handler, http.MethodPost, "/api/v1/projects/TEST/related", check, "alice", "related-then-delete")
 	if first.Code != http.StatusOK || !strings.Contains(first.Body.String(), phrase) {

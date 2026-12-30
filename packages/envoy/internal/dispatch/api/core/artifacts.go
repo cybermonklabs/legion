@@ -2115,6 +2115,7 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input EditAr
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	committed := s.Clock().Now()
 	release()
 	if edit.Applied > 0 {
 		s.Deps.Docs.ScheduleSettlement(artifact.ID)
@@ -2123,7 +2124,7 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input EditAr
 	responsePayload.LostOps = lostOps(ledger, artifact.ID)
 	blocks := &editBlocks{
 		DecisionBlocksAdded: len(edit.AddedAskBlocks),
-		DecisionBlockChecks: s.DecisionBlockChecks(r.Context(), artifact, edit.AddedAskBlocks, actor,
+		DecisionBlockChecks: s.DecisionBlockChecks(r.Context(), artifact, edit.AddedAskBlocks, actor, committed,
 			func(ctx context.Context) (model.Viewer, error) { return s.CallerViewer(r.WithContext(ctx)) }),
 	}
 	if artifact.IssueKey == nil || advice == nil {

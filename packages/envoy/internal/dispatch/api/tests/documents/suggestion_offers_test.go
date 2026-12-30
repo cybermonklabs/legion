@@ -138,7 +138,6 @@ func seedCrossProjectOffers(t *testing.T, asking, other string, count int) offer
 		offered = append(offered, testserver.SeedAnsweredQuestion(t, handler, database, embedder, owner,
 			seed.question, seed.answer, seed.similarity, seed.axis))
 	}
-	testserver.RefreshTermStats(t, database, asking)
 	apitest.ProcessAllPending(t, database, embedder)
 	return offerFixture{
 		handler: handler, database: database, deps: deps,

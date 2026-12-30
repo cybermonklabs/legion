@@ -3,11 +3,9 @@
 package search_test
 
 import (
-	"context"
 	"net/url"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -39,7 +37,6 @@ func TestSearchRanksTheItemHoldingEveryWordAboveItemsHoldingSome(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database, Identity: apitest.HeaderIdentity(database)})
-	ctx := context.Background()
 
 	issue := apitest.CreateInteractionIssue(t, handler, "SRCH", "Harbour pilot roster", "")
 	answer := apitest.SearchComment(t, handler, issue.Key, "alice", "The lighthouse keeper logs the tide at dawn.")
@@ -49,7 +46,6 @@ func TestSearchRanksTheItemHoldingEveryWordAboveItemsHoldingSome(t *testing.T) {
 		"tide":       apitest.SearchComment(t, handler, issue.Key, "alice", "Spring tide floods the slipway."),
 		"dawn":       apitest.SearchComment(t, handler, issue.Key, "alice", "Fog cleared well before dawn."),
 	}
-	api.RefreshEverySearchTermStats(ctx, database.Pool)
 
 	const held = "lighthouse keeper logs the tide at dawn"
 	for _, q := range []string{held, held + " zzzabsent"} {

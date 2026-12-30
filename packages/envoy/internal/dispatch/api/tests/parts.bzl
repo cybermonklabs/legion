@@ -137,10 +137,6 @@ _PARTS = {
         limit = _limit("medium", "long", 900),
         check = _SKIPS_CHECK,
     ),
-    "access_plan_test": _part(
-        ["access_plan"],
-        check = _SKIPS_CHECK,
-    ),
     "architecture_notes_test": _part(
         ["architecture_notes"],
         check = _SKIPS_CHECK,
@@ -199,6 +195,11 @@ _PARTS = {
         ["listing_blocks"],
         check = _SKIPS_CHECK,
         tags = ["resources:memory:4000"],
+    ),
+    "long_queue_test": _part(
+        ["long_queue"],
+        limit = _SHORT,
+        check = _SKIPS_CHECK,
     ),
     "no_database_test": _part(
         ["no_database"],
@@ -295,6 +296,13 @@ _PARTS = {
         ["snapshot_grants"],
         check = _SKIPS_CHECK,
         plain = True,
+        services = ["postgres17"],
+        tags = _MEMORY + ["cpu:4"],
+    ),
+    "continued_walk_postgres17_test": _part(
+        groups = ["continued_walk"],
+        limit = _SHORT,
+        check = _SKIPS_CHECK,
         services = ["postgres17"],
         tags = _MEMORY + ["cpu:4"],
     ),
@@ -439,6 +447,7 @@ _PARTS = {
 _KEPT_BY_THE_GO_TEST = [
     "alone",
     "bm25_ranker",
+    "continued_walk",
     "either_ranker",
     "norace",
     "pg_stat",

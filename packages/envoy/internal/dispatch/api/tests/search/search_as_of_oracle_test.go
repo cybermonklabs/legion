@@ -190,7 +190,7 @@ func cutMainMessageUnchangedAfter(message, cut string) string {
 // cut: its walk by rules 1 to 4 of the walk's acceptance (cutWalksHold), and its reads by rule 6,
 // no more blocks under the head's statement than under main's (cutReadsHold). It reads both
 // statements in the same database, in the same run and under the same scan settings
-// (cutReadsArmBlocks). Counting whole arms includes both the ordered walk and the tests of windows
+// (cutReadsSampler). Counting whole arms includes both the ordered walk and the tests of windows
 // that fail before the LIMIT. It runs the cases of cutReadsEachCase: no item, one in twenty and one
 // in two changed after the cut, each for every reader and for a reader who may see few. With
 // nothing changed and every reader, it plants the two controls of rule 6 that read every arm
@@ -294,7 +294,8 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 //
 // The undegraded-page assertion has its own control, once in one_message_crosses_cap with nothing
 // changed and every reader: cutControlDegradedPage holds the meaning statement behind a table
-// lock until its 100 ms share ends it, and requires cutRoutedPageCheck to report meaning_timeout.
+// lock until a 100 ms bound on that statement alone ends it, and requires cutRoutedPageCheck to
+// report meaning_timeout.
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // beside parallel tests it exceeds the 60 s case cap on a busy machine.
@@ -1222,9 +1223,10 @@ func cutControlDegradedPage(t *testing.T, database *store.Store, embedder *apite
 	t.Helper()
 	statements := &apitest.StatementCounter{}
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		Store: database, Tracer: statements, Embedder: embedder, CutStatementBound: apitest.PastTheRun + 100*time.Millisecond,
+		Store: database, Tracer: statements, Embedder: embedder, CutStatementBound: 2 * apitest.PastTheRun,
 	})
 	(*api.ServerSearchCutKeywordBudgetForTest(served)) = apitest.PastTheRun
+	served.MeaningStatementBound = 100 * time.Millisecond
 	release := apitest.HoldMeaningStatements(t, database)
 	defer release()
 	target := testserver.WithAsOf(t, "/api/v1/search/results?"+search.query.Encode(), cut)
@@ -1331,13 +1333,16 @@ func cutExpectedAbsent(t *testing.T, served *api.ServerForTest, cut asof.Cut, pa
 	t.Helper()
 	answer := core.NewPastAnswerForTest(core.PastAnswerFieldsForTest{ResponseWriter: httptest.NewRecorder(), Route: cutSearchRoute, Absent: testserver.DeclaredAbsent(cutSearchRoute), Cut: cut, Misnamed: api.MisnamedAbsentForTest})
 	ctx := context.WithValue(asof.WithCut(t.Context(), cut), core.PastAnswerKeyForTest{}, answer)
-	if len(page.Results) > 0 {
-		if err := api.ServerSearchAsksAtTheCutForTest(served, ctx, page.Results, false); err != nil {
-			t.Fatalf("searchAsksAtTheCut over main's page: %v", err)
-		}
+	if err := core.ServerSearchAsksAtTheCutForTest(served.Server, ctx, api.ServerDepsForTest(served).Store.Pool, page.Results, core.PageItemsAsksForTest(page.Results), false); err != nil {
+		t.Fatalf("searchAsksAtTheCut over main's page: %v", err)
 	}
 	answer.WriteHeader(http.StatusOK)
 	return answer.Header().Get(contracts.DispatchAsOfAbsentHeader)
+}
+
+func cutReadResponse(t *testing.T, database *store.Store, statement explaintest.Statement, offset int) displaymodel.SearchResponse {
+	t.Helper()
+	return cutScanResponse(t, database, statement, offset, nil)
 }
 
 func cutScanResponse(t *testing.T, database *store.Store, statement explaintest.Statement, offset int, trailing *cutTrailingRows) displaymodel.SearchResponse {

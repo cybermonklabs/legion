@@ -169,7 +169,7 @@ type ShapedAsk struct {
 
 func (a *ShapedAsk) Shape(reader *DisplayTreeReader) {
 	a.Options = AskOptionReads(a.Ask.Options)
-	a.Answer = AskAnswerWithTree(a.Ask.Answer)
+	a.Answer = askAnswerWithTree(a.Ask.Answer)
 	a.Resolution = AskResolutionWithTree(a.Ask.Resolution)
 	a.Rewrite = newAskRewriteRead(a.Ask.Rewrite, reader)
 	a.NamedDocument = model.NamedDocumentOf(a.Scope)
@@ -479,7 +479,16 @@ func registerHandoffText(reader *DisplayTreeReader, trees *map[string]displaymod
 	}, text)
 }
 
-func AskAnswerWithTree(answer *model.AskAnswer) *displaymodel.AskAnswerWithTree {
+func NewAskAnswerWithTree(answer *model.AskAnswer, reader *DisplayTreeReader) *displaymodel.AskAnswerWithTree {
+	read := askAnswerWithTree(answer)
+	if read != nil {
+		reader.TextOf(&read.TextTree, answer.Text)
+		RegisterChosenLabels(reader, read)
+	}
+	return read
+}
+
+func askAnswerWithTree(answer *model.AskAnswer) *displaymodel.AskAnswerWithTree {
 	if answer == nil {
 		return nil
 	}
@@ -491,6 +500,14 @@ func ArtifactApprovalWithTree(approval *model.ArtifactApproval) *displaymodel.Ar
 		return nil
 	}
 	return &displaymodel.ArtifactApprovalWithTree{ArtifactApproval: *approval}
+}
+
+func NewAskResolutionWithTree(resolution *model.AskResolution, reader *DisplayTreeReader) *displaymodel.AskResolutionWithTree {
+	read := AskResolutionWithTree(resolution)
+	if read != nil {
+		reader.Text(&read.ReasonTree, resolution.Reason)
+	}
+	return read
 }
 
 func AskResolutionWithTree(resolution *model.AskResolution) *displaymodel.AskResolutionWithTree {

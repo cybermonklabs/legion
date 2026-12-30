@@ -9,6 +9,9 @@ import (
 
 func newSearchDeps(input SearchDepsInput) core.SearchDeps {
 	return core.SearchDeps{
+		HedgeEmbedder:         input.HedgeEmbedder,
+		EmbedKeepWarmInterval: input.EmbedKeepWarmInterval,
+		EmbedKeepWarmIdentity: input.EmbedKeepWarmIdentity,
 		SearchHedgeAfter:      input.SearchHedgeAfter,
 		SearchAddedIssues:     input.SearchAddedIssues,
 		SearchItemsWorkerRuns: input.SearchItemsWorkerRuns,
@@ -18,6 +21,14 @@ func newSearchDeps(input SearchDepsInput) core.SearchDeps {
 type SearchDepsInput struct {
 	// Embedder embeds a search request's query for meaning search; nil turns it off.
 	Embedder embed.Embedder
+	// HedgeEmbedder is where a query embedding's second call goes; nil sends it to Embedder. See
+	// Deps.HedgeEmbedder.
+	HedgeEmbedder embed.Embedder
+	// EmbedKeepWarmInterval and EmbedKeepWarmIdentity are the keep-warm's interval
+	// (DISPATCH_EMBED_KEEP_WARM_INTERVAL) and the identity of the deployment it calls, both zero
+	// where it does not run. See Deps.EmbedKeepWarmInterval.
+	EmbedKeepWarmInterval time.Duration
+	EmbedKeepWarmIdentity string
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER. See Deps.SearchHedgeAfter.
 	SearchHedgeAfter  time.Duration
 	SearchAddedIssues bool

@@ -445,7 +445,7 @@ func TestIssueReferencesRefuseWhenALaterStatementReachesTheBound(t *testing.T) {
 	if response := apitest.IssueReferencesRequest(t, handler, issue.Key, ""); response.Code != http.StatusOK {
 		t.Fatalf("references before the lock: status=%d body=%s, want 200", response.Code, response.Body.String())
 	}
-	testserver.AwaitTermStatsRefresh(t, served, "CORE")
+	testserver.AwaitBackgroundWrites(t, served)
 
 	apitest.HoldLock(t, database, "lock table events in access exclusive mode")
 	acquired := database.Pool.Stat().AcquiredConns()

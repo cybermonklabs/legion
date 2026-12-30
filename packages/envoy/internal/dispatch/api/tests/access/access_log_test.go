@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -1288,7 +1289,6 @@ func TestASearchsRequestLineNamesItsKeyAndShape(t *testing.T) {
 	issue := apitest.CreateInteractionIssue(t, handler, "SHAPE", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
 	apitest.SearchComment(t, handler, issue.Key, "alice", "The lighthouse keeper logs the tide at dawn.")
 	apitest.ProcessAllPending(t, database, embedder)
-	api.RefreshEverySearchTermStats(context.Background(), database.Pool)
 	logged := apitest.CaptureLog(t)
 
 	for _, shape := range []struct {
@@ -1411,7 +1411,8 @@ func TestASearchAtACutNamesItsKeyAndShape(t *testing.T) {
 	const degradedQuery = "lighthouse keeper"
 	embedder := apitest.RefusingQueryEmbedder{FakeEmbedder: &apitest.FakeEmbedder{Vectors: map[string][]float32{}}, Refused: degradedQuery}
 	logged, logger := apitest.ServerLog()
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Embedder: embedder, Clock: clocktest.Held(), Logger: logger})
+	held := clocktest.Held()
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Embedder: embedder, Clock: held, Logger: logger})
 	issue := apitest.CreateInteractionIssue(t, handler, "CUTSHAPE", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
 	apitest.SearchComment(t, handler, issue.Key, "alice", "The lighthouse keeper logs the tide at dawn.")
 	apitest.ProcessAllPending(t, database, embedder)
@@ -1655,5 +1656,67 @@ func TestARequestLineNamesWhereItsCutCameFrom(t *testing.T) {
 				t.Errorf("got cut %q, want %q (an empty want is no cut member): %s", got, row.wantCut, line)
 			}
 		})
+	}
+}
+
+// A continued list names its page on its request line through the server's whole chain: a first
+// page with continuation=true, on either list, is continuation=first; a later page by its
+// page_token is continuation=later; page_token beside offset=x, which the decoder refuses before
+// any handler runs, is later; continuation=true beside offset=5, refused PAGE_TOKEN_OFFSET, is
+// first; and ?continuation=false&offset=250 carries no field. The field comes last on each line,
+// and no line names the value of page_token.
+func TestAContinuedListNamesItsPageOnTheAccessLine(t *testing.T) {
+	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
+	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Clock: clocktest.Held()})
+	corpus, err := issuelistseed.Seed(t.Context(), database.Pool, issuelistseed.Scale(120))
+	if err != nil {
+		t.Fatalf("seed Scale(120): %v", err)
+	}
+	reader := issuelistseed.Login(1)
+	list := "/api/v2/issues?project=" + corpus.LargestProject
+	logged := apitest.CaptureLog(t)
+
+	type request struct {
+		name, target string
+		status       int
+		want         string
+	}
+	firstPage := request{"a first page", list + "&limit=2&continuation=true", http.StatusOK, accesslog.ContinuationFirst}
+	first := apitest.DispatchRequest(t, handler, http.MethodGet, firstPage.target, nil, reader)
+	if first.Code != http.StatusOK {
+		t.Fatalf("the first page: status=%d body=%s", first.Code, first.Body.String())
+	}
+	later, token := apitest.NextTargetOf(t, first)
+	rows := []request{
+		{"a later page", later, http.StatusOK, accesslog.ContinuationLater},
+		{"a later page beside advances=any, refused PAGE_TOKEN_FILTERS", later + "&advances=any", http.StatusBadRequest, accesslog.ContinuationLater},
+		{"page_token beside offset=x, which the decoder refuses", list + "&offset=x&page_token=" + token.Encode(), http.StatusBadRequest, accesslog.ContinuationLater},
+		{"continuation=true beside offset=5, refused PAGE_TOKEN_OFFSET", list + "&continuation=true&offset=5", http.StatusBadRequest, accesslog.ContinuationFirst},
+		{"continuation=false beside offset=250", list + "&continuation=false&offset=250", http.StatusOK, ""},
+		{"a first page of one project's list", "/api/v2/projects/" + corpus.LargestProject + "/issues?limit=2&continuation=true", http.StatusOK, accesslog.ContinuationFirst},
+	}
+	for _, row := range rows {
+		if resp := apitest.DispatchRequest(t, handler, http.MethodGet, row.target, nil, reader); resp.Code != row.status {
+			t.Fatalf("%s: status=%d body=%s, want %d", row.name, resp.Code, resp.Body.String(), row.status)
+		}
+	}
+
+	lines := apitest.AccessLines(t, logged)
+	sent := append([]request{firstPage}, rows...)
+	if len(lines) != len(sent) {
+		t.Fatalf("%d requests wrote %d access-log lines:\n%s", len(sent), len(lines), strings.Join(lines, "\n"))
+	}
+	for index, row := range sent {
+		line := lines[index]
+		form := accesslogtest.Field(line, "advances_form")
+		if want := map[bool]string{true: "keyword"}[strings.Contains(row.target, "advances=")]; form != want {
+			t.Errorf("%s: access-log line %q names advances_form %q, want %q", row.name, line, form, want)
+		}
+		if page := accesslogtest.Field(line, "continuation"); page != row.want {
+			t.Errorf("%s: access-log line %q names the continuation %q, want %q", row.name, line, page, row.want)
+		}
+		if strings.Contains(line, token.Encode()) {
+			t.Errorf("%s: access-log line %q carries the value of page_token", row.name, line)
+		}
 	}
 }

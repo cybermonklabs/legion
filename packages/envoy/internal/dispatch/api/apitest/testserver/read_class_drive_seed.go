@@ -135,31 +135,7 @@ func (w *DriveWorld) WaitReadWork(ctx context.Context) error {
 	if err := (*api.ServerReadWorkersForTest(s)).WaitContext(ctx); err != nil {
 		return fmt.Errorf("read stages: %w", err)
 	}
-	rows, err := w.Raw.Pool.Query(ctx, `select key from projects`)
-	if err != nil {
-		return fmt.Errorf("read the projects whose statistics may be refreshing: %w", err)
-	}
-	var projects []string
-	for rows.Next() {
-		var project string
-		if err := rows.Scan(&project); err != nil {
-			rows.Close()
-			return err
-		}
-		projects = append(projects, project)
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return err
-	}
-	for _, project := range projects {
-		select {
-		case <-api.ServerTermStatsForTest(s).DoChan(project, func() (any, error) { return nil, nil }):
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
+
 	return api.ServerDetachedForTest(s).WaitContext(ctx)
 }
 
@@ -393,13 +369,13 @@ func (w *DriveWorld) SeedSample(t *testing.T, i int) {
 	alice := "alice"
 	repoOwner, repoName := apitest.DriveRepository(i)
 	repo := repoOwner + "/" + repoName
-	related, precheck, suffix := apitest.DriveRelatedProject, apitest.PrecheckRelatedProject, ""
+	related, suffix := apitest.DriveRelatedProject, ""
 	if i != 0 {
 		apitest.SeedPeople(t, w.Raw, ada)
-		related, precheck, suffix = fmt.Sprintf("RELB%02d", i), "", fmt.Sprintf("-%02d", i)
+		related, suffix = fmt.Sprintf("RELB%02d", i), fmt.Sprintf("-%02d", i)
 	}
 	w.Values["session"], w.Values["person"], w.Values["project"] = session, ada, project
-	w.Values["relatedProject"], w.Values["precheckProject"] = related, precheck
+	w.Values["relatedProject"] = related
 	w.Values["githubOwner"], w.Values["githubRepo"] = repoOwner, repoName
 	windowOwner, windowName := apitest.DriveWindowRepository(i)
 	windowRepo := windowOwner + "/" + windowName
@@ -409,10 +385,8 @@ func (w *DriveWorld) SeedSample(t *testing.T, i int) {
 		w.Values["historySession"] = fmt.Sprintf("01a0e090-4848-7473-acc5-%012x", i)
 	}
 
-	for _, key := range []string{project, related, precheck} {
-		if key != "" {
-			w.As(t, alice, http.MethodPost, "/api/v1/projects", map[string]any{"key": key, "name": "The " + key + " project"}, http.StatusCreated)
-		}
+	for _, key := range []string{project, related} {
+		w.As(t, alice, http.MethodPost, "/api/v1/projects", map[string]any{"key": key, "name": "The " + key + " project"}, http.StatusCreated)
 	}
 	w.As(t, alice, http.MethodPut, "/api/v1/projects/"+project+"/default-repository", map[string]any{"repo": repo}, http.StatusOK)
 	w.As(t, alice, http.MethodPut, "/api/v1/projects/"+project+"/default-assignee", map[string]any{"assignee": ada}, http.StatusOK)

@@ -183,7 +183,6 @@ func newDeletedFixture(t *testing.T, key string) *deletedFixture {
 		subject.linkRef = "dispatch://" + refOwner + "/artifact/" + link.Slug
 		awaitLinked(t, handler, subject.ref, link.ID)
 	}
-	testserver.RefreshTermStatsPass(t, database, key)
 	return f
 }
 
@@ -854,7 +853,7 @@ func hasDocumentHit(response displaymodel.SearchResponse, id string) bool {
 
 func TestTheSearchArmsLeaveOutADeletedDocument(t *testing.T) {
 	t.Parallel()
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Embedder: &apitest.FakeEmbedder{}})
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{Embedder: &apitest.FakeEmbedder{}}})
 	database.TextVersionsReachMargin = apitest.AsOfReachMargin
 	issue := apitest.CreateInteractionIssue(t, handler, "DELS", "Searches of a deleted document", "The spec.\n")
 	document := testserver.UploadSearchDocument(t, handler, issue.Key, "field-notes.md",

@@ -3,11 +3,15 @@
 package routes_test
 
 import (
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -98,7 +102,9 @@ func TestASearchHoldsItsRowsToTheGrantsOfItsOwnSnapshot(t *testing.T) {
 // on a server with no embedder, where its keyword stage alone answers, and reads what its caller
 // sees twice, the gate's read and that stage's transaction's; the /api/v2 check runs on a server
 // with an embedder, where its meaning stage, in a transaction beginSearchScan opens, answers
-// beside its keyword stage, and both are held.
+// beside its keyword stage, and both are held. The keyword stage picks the text's words under its
+// own read too (pickRelatedTerms), so PRIV's issue lends the reader's check no word, where the
+// owner's check searches for the words that issue holds.
 func TestARelatedCheckHoldsItsRowsToTheGrantsOfItsOwnSnapshot(t *testing.T) {
 	t.Parallel()
 	const title, text = snapshotSearchWord + " orrery", snapshotSearchWord + " orrery drift"
@@ -128,9 +134,14 @@ func TestARelatedCheckHoldsItsRowsToTheGrantsOfItsOwnSnapshot(t *testing.T) {
 			if response.Code != http.StatusOK {
 				t.Fatalf("%s as %s: %d %s, want 200", check.path, apitest.SnapshotReader, response.Code, response.Body.String())
 			}
-			if made := apitest.DecodeBody[displaymodel.Suggestions](t, response); made.Outcome != core.RelatedNoneForTest {
+			made := apitest.DecodeBody[displaymodel.Suggestions](t, response)
+			if made.Outcome != core.RelatedNoneForTest {
 				t.Errorf("%s as %s answered outcome %q, want %q, a check made that offers nothing: %s",
 					check.path, apitest.SnapshotReader, made.Outcome, core.RelatedNoneForTest, response.Body.String())
+			}
+			if made.SearchQuery != "" {
+				t.Errorf("%s as %s searched for %q, want no word: the words are counted over the rows of %s, which the reader lost before the check's transactions",
+					check.path, apitest.SnapshotReader, made.SearchQuery, apitest.PrivateTestProject)
 			}
 			for _, secret := range []string{taken, snapshotSearchSecret} {
 				if strings.Contains(response.Body.String(), secret) {
@@ -143,6 +154,10 @@ func TestARelatedCheckHoldsItsRowsToTheGrantsOfItsOwnSnapshot(t *testing.T) {
 				t.Fatalf("control: %s as %s, who reads %s: %d %s, want %s offered",
 					check.path, apitest.BrokerTestPerson, apitest.PrivateTestProject, owner.Code, owner.Body.String(), taken)
 			}
+			if picked := apitest.DecodeBody[displaymodel.Suggestions](t, owner).SearchQuery; !strings.Contains(picked, snapshotSearchWord) {
+				t.Fatalf("control: %s as %s searched for %q, want %s, a word the issue of %s lends the pick",
+					check.path, apitest.BrokerTestPerson, picked, snapshotSearchWord, apitest.PrivateTestProject)
+			}
 			if check.meaning {
 				return
 			}
@@ -151,5 +166,149 @@ func TestARelatedCheckHoldsItsRowsToTheGrantsOfItsOwnSnapshot(t *testing.T) {
 				return rig.AsPerson(t, check.method, check.path, check.body).Code
 			})
 		})
+	}
+}
+
+// A related check whose meaning stage answers holds what it offers to the grants that stage reads
+// in its own transaction (relatedMeaningSearch), though the stage ranks the rows the keyword
+// stage matched under the keyword stage's grants, and offers the answered questions the
+// cross-project leg read under grants of its own: the reader loses PRIV between the keyword
+// stage's read of what it sees and the meaning stage's (betweenTheStagesReads), and the check,
+// searched by meaning and keywords, names nothing of PRIV. Each case runs on a held clock
+// (clocktest.Held), so no bound of the check ends and the meaning stage's answer is the check's.
+// The owner's same check offers what the reader's left out, the control that it is one the check
+// would offer.
+//
+// In the first case PRIV is the check's own project, and the reader loses it once the keyword
+// stage's match has found PRIV's issue: the meaning stage keeps none of the match. In the second
+// the check is of BRK, which the reader keeps, PRIV is a project only the cross-project leg
+// reaches, and the reader loses it once the leg has read its grants: the check offers none of the
+// answered questions the leg read of PRIV.
+func TestARelatedChecksMeaningStageHoldsWhatItOffersToItsOwnGrants(t *testing.T) {
+	t.Parallel()
+	t.Run("the check's own project", func(t *testing.T) {
+		t.Parallel()
+		hook := &apitest.BetweenTheStagesReads{Acted: make(chan struct{})}
+		rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Tracer: hook, Embedder: &apitest.FakeEmbedder{}, Clock: clocktest.Held()})
+		apitest.SeedSnapshotReader(t, rig.Database)
+		taken := rig.Issue(t, apitest.PrivateTestProject, snapshotSearchWord+" orrery "+snapshotSearchSecret, nil)
+		var takeErr error
+		hook.Act = func() { takeErr = apitest.TakeProject(rig.Database, rig.Deps.Events, apitest.PrivateTestProject) }
+		testserver.AwaitQuietDatabase(t, rig.Database, false)
+		path := "/api/v2/projects/" + apitest.PrivateTestProject + "/related-searches"
+		body := map[string]any{"title": snapshotSearchWord + " orrery", "text": snapshotSearchWord + " orrery drift"}
+
+		hook.Armed.Store(true)
+		response := rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodPost, path, body, "", ""), apitest.SnapshotReader))
+		hook.RequireActed(t, path+" as "+apitest.SnapshotReader, &takeErr)
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s as %s: %d %s, want 200", path, apitest.SnapshotReader, response.Code, response.Body.String())
+		}
+		if made := apitest.DecodeBody[displaymodel.Suggestions](t, response); made.Search != core.RelatedMeaningAndKeywordsForTest || made.Outcome != core.RelatedNoneForTest {
+			t.Errorf("%s as %s answered search %q, outcome %q, want %q and %q, the meaning stage's answer offering nothing: %s",
+				path, apitest.SnapshotReader, made.Search, made.Outcome, core.RelatedMeaningAndKeywordsForTest, core.RelatedNoneForTest, response.Body.String())
+		}
+		for _, secret := range []string{taken, snapshotSearchSecret} {
+			if strings.Contains(response.Body.String(), secret) {
+				t.Errorf("%s as %s, who lost %s after the keyword stage's match, names %q: %s",
+					path, apitest.SnapshotReader, apitest.PrivateTestProject, secret, response.Body.String())
+			}
+		}
+
+		owner := rig.AsPerson(t, http.MethodPost, path, body)
+		if owner.Code != http.StatusOK || !strings.Contains(owner.Body.String(), taken) {
+			t.Fatalf("control: %s as %s, who reads %s: %d %s, want %s offered",
+				path, apitest.BrokerTestPerson, apitest.PrivateTestProject, owner.Code, owner.Body.String(), taken)
+		}
+	})
+	t.Run("a project only the cross-project leg reaches", func(t *testing.T) {
+		t.Parallel()
+		embedder := apitest.NewCrossProjectEmbedder()
+		for _, text := range apitest.CrossProjectQueryTexts() {
+			embedder.Vectors[text] = apitest.QueryVector()
+		}
+		hook := &apitest.BetweenTheStagesReads{Leg: true, Acted: make(chan struct{})}
+		rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Tracer: hook, Embedder: embedder, Clock: clocktest.Held()})
+		apitest.SeedSnapshotReader(t, rig.Database)
+		rig.Issue(t, apitest.BrokerTestProject, "Backlog shedding drill", nil)
+		owner := apitest.CreateSearchIssue(t, rig.Handler, apitest.PrivateTestProject, "Backlog runbook", "What to do when the backlog grows.")
+		offered := testserver.SeedAnsweredQuestion(t, rig.Handler, rig.Database, embedder, owner,
+			"When the backlog grows, which store do we empty first?",
+			"Empty the page store first; the index store costs more to rebuild.", 0.9, 2)
+		apitest.ProcessAllPending(t, rig.Database, embedder)
+		var takeErr error
+		hook.Act = func() { takeErr = apitest.TakeProject(rig.Database, rig.Deps.Events, apitest.PrivateTestProject) }
+		testserver.AwaitQuietDatabase(t, rig.Database, false)
+		path := "/api/v1/projects/" + apitest.BrokerTestProject + "/related"
+		body := map[string]any{"title": apitest.CrossProjectQuestion}
+
+		hook.Armed.Store(true)
+		response := rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodPost, path, body, "", ""), apitest.SnapshotReader))
+		hook.RequireActed(t, path+" as "+apitest.SnapshotReader, &takeErr)
+		got := apitest.CrossRouteSuggestions(t, path+" as "+apitest.SnapshotReader, response)
+		if got.Search != core.RelatedMeaningAndKeywordsForTest {
+			t.Fatalf("%s as %s answered search %q, want %q: only the meaning stage's answer offers other projects' questions",
+				path, apitest.SnapshotReader, got.Search, core.RelatedMeaningAndKeywordsForTest)
+		}
+		if len(got.OtherProjects) != 0 {
+			t.Errorf("%s as %s, who lost %s after the cross-project leg read its grants, was offered %+v, want nothing",
+				path, apitest.SnapshotReader, apitest.PrivateTestProject, got.OtherProjects)
+		}
+		for _, secret := range []string{offered, owner} {
+			if strings.Contains(response.Body.String(), secret) {
+				t.Errorf("%s as %s, who lost %s after the cross-project leg read its grants, names %q: %s",
+					path, apitest.SnapshotReader, apitest.PrivateTestProject, secret, response.Body.String())
+			}
+		}
+
+		control := apitest.CrossRouteSuggestions(t, "control: "+path+" as "+apitest.BrokerTestPerson, rig.AsPerson(t, http.MethodPost, path, body))
+		if ids := apitest.CrossProjectItemIDs(control.OtherProjects); len(ids) != 1 || ids[0] != offered {
+			t.Fatalf("control: %s as %s, who reads %s, was offered %v, want the answered question %s",
+				path, apitest.BrokerTestPerson, apitest.PrivateTestProject, ids, offered)
+		}
+	})
+}
+
+// A related ask carries the state that the snapshot which found it held (relatedSearch): once the
+// check has found the ask, the ask is answered and the reader loses PRIV, and the check still says
+// open. The owner's check after that says answered, the control that the answer was written.
+func TestARelatedAskCarriesTheStateOfTheSnapshotThatFoundIt(t *testing.T) {
+	t.Parallel()
+	hook := &apitest.BetweenTheStagesReads{After: core.RelatedKeywordQueryForTest, Acted: make(chan struct{})}
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Tracer: hook, Clock: clocktest.Held()})
+	apitest.SeedSnapshotReader(t, rig.Database)
+	ask := apitest.CreateSearchAsk(t, rig.Handler, rig.Issue(t, apitest.PrivateTestProject, "Storage planning", nil),
+		"Which zeppelin hangar holds the airships?", "North", "South")
+	var actErr error
+	hook.Act = func() {
+		answered := rig.AsPerson(t, http.MethodPost, "/api/v1/asks/"+ask+"/answer",
+			map[string]any{"text": "The north one.", "expected_edited_at": nil})
+		if answered.Code != http.StatusOK {
+			actErr = fmt.Errorf("answer the ask: %d %s", answered.Code, answered.Body.String())
+			return
+		}
+		actErr = apitest.TakeProject(rig.Database, rig.Deps.Events, apitest.PrivateTestProject)
+	}
+	testserver.AwaitQuietDatabase(t, rig.Database, false)
+	path := "/api/v1/projects/" + apitest.PrivateTestProject + "/related"
+	body := map[string]any{"title": "Zeppelin hangar", "keywords_only": true}
+	stateOf := func(what string, response *httptest.ResponseRecorder) string {
+		t.Helper()
+		related := apitest.DecodeBody[displaymodel.Suggestions](t, apitest.WantStatus(t, what, response, http.StatusOK)).Related
+		at := slices.IndexFunc(related, func(offer displaymodel.WriteSuggestion) bool { return offer.ID == ask })
+		if at < 0 || related[at].Ask == nil {
+			t.Fatalf("%s offers %+v, want the ask %s with its state", what, related, ask)
+		}
+		return related[at].Ask.State
+	}
+
+	hook.Armed.Store(true)
+	response := rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodPost, path, body, "", ""), apitest.SnapshotReader))
+	hook.RequireActed(t, path+" as "+apitest.SnapshotReader, &actErr)
+	if state := stateOf(path+" as "+apitest.SnapshotReader, response); state != "open" {
+		t.Errorf("the ask answered after the check found it carries the state %q, want open, the state of the snapshot that found it", state)
+	}
+	if state := stateOf("control: "+path+" as "+apitest.BrokerTestPerson, rig.AsPerson(t, http.MethodPost, path, body)); state != "answered" {
+		t.Fatalf("control: the ask carries the state %q to %s, want answered", state, apitest.BrokerTestPerson)
 	}
 }

@@ -71,8 +71,8 @@ func (a *workflowAskRead) shape(ask workflowstore.WorkflowAsk, reader *core.Disp
 	core.RegisterAskTexts(reader, texttrees.AskContent{Question: ask.Question, Options: ask.Options}, func(text texttrees.AskText) *displaymodel.DisplayTree {
 		return core.AskWordingTreeField(&a.QuestionTree, a.Options, text)
 	})
-	a.Answer = newAskAnswerWithTree(ask.Answer, reader)
-	a.Resolution = newAskResolutionWithTree(ask.Resolution, reader)
+	a.Answer = core.NewAskAnswerWithTree(ask.Answer, reader)
+	a.Resolution = core.NewAskResolutionWithTree(ask.Resolution, reader)
 }
 
 type workflowIssueAskRead struct {
@@ -124,8 +124,8 @@ func newWorkflowPeopleRead(people workflowstore.WorkflowPeople, reader *core.Dis
 	for index, wait := range people.Waits {
 		read.Waits[index] = workflowWaitRead{
 			WorkflowWait: wait,
-			Answer:       newAskAnswerWithTree(wait.Answer, reader),
-			Resolution:   newAskResolutionWithTree(wait.Resolution, reader),
+			Answer:       core.NewAskAnswerWithTree(wait.Answer, reader),
+			Resolution:   core.NewAskResolutionWithTree(wait.Resolution, reader),
 		}
 	}
 	return read

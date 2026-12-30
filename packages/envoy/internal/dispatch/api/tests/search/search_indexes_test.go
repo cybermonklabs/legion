@@ -5,6 +5,7 @@ package search_test
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"slices"
@@ -23,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -259,6 +261,10 @@ func TestTheBackgroundSearchIndexBuildTriesAgainUntilTheKeyIsFree(t *testing.T) 
 			t.Fatalf("drop %s: %v", index.Name, err)
 		}
 	}
+	before, err := database.MissingSearchIndexes(ctx)
+	if err != nil || before == 0 {
+		t.Fatalf("with every search index dropped, MissingSearchIndexes answered %b, %v; want missing indexes and no error", before, err)
+	}
 	holder, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig)
 	if err != nil {
 		t.Fatal(err)
@@ -274,7 +280,7 @@ func TestTheBackgroundSearchIndexBuildTriesAgainUntilTheKeyIsFree(t *testing.T) 
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		api.RunSearchIndexBuildOnForTest(taskCtx, fake, database, retry)
+		api.RunSearchIndexBuildOnForTest(taskCtx, fake, slog.New(&logtest.Recorder{}), database, retry)
 	}()
 	query := url.Values{"q": {"orrery"}, "project": {"RIDXT"}, "keywords_only": {"true"}}.Encode()
 	for try := 1; try <= 2; try++ {
@@ -291,8 +297,8 @@ func TestTheBackgroundSearchIndexBuildTriesAgainUntilTheKeyIsFree(t *testing.T) 
 		if answer := apitest.DecodeBody[searchIndexAnswer](t, response); answer.Degraded != contracts.SearchDegradedIndexesBuilding || len(answer.Results) != 0 {
 			t.Fatalf("a search while the key holds the build off answered %+v, degraded %q; want no hit, marked %s", answer.Results, answer.Degraded, contracts.SearchDegradedIndexesBuilding)
 		}
-		if on := searchIndexCount(t, database); on != 0 {
-			t.Fatalf("after try %d with the key held, %d search indexes are on search_items; want none", try, on)
+		if missing, err := database.MissingSearchIndexes(ctx); err != nil || missing != before {
+			t.Fatalf("after try %d with the key held, MissingSearchIndexes answered %b, %v; want %b, as before the first try, and no error", try, missing, err, before)
 		}
 		if try == 2 {
 			var freed bool
@@ -309,19 +315,4 @@ func TestTheBackgroundSearchIndexBuildTriesAgainUntilTheKeyIsFree(t *testing.T) 
 	if body := apitest.SearchResponse(t, handler, query); len(body.Results) != 1 || body.Degraded != "" {
 		t.Fatalf("after the background build, q=orrery answered %+v, degraded %q; want the issue, unmarked", body.Results, body.Degraded)
 	}
-}
-
-func searchIndexCount(t *testing.T, database *store.Store) int {
-	t.Helper()
-	names := make([]string, 0, len(store.SearchIndexes()))
-	for _, index := range store.SearchIndexes() {
-		names = append(names, index.Name)
-	}
-	var count int
-	if err := database.Pool.QueryRow(context.Background(), `select count(*)
-		from pg_index i join pg_class c on c.oid = i.indexrelid
-		where i.indrelid = 'search_items'::regclass and c.relname = any($1::text[])`, names).Scan(&count); err != nil {
-		t.Fatalf("count the search indexes on search_items: %v", err)
-	}
-	return count
 }

@@ -25,7 +25,7 @@ func (s *Server) CommentProjectionKind(ctx context.Context, comment model.Commen
 func CommentMarkRecord(comment model.Comment, replies []model.Comment, suggestionKind string) docs.MarkRecord {
 	record := docs.MarkRecord{
 		Kind:      "comment",
-		By:        docs.MarkWriter(comment.Author),
+		By:        docs.MarkAuthorOf(comment.Author),
 		CreatedAt: TimestampValue(comment.CreatedAt),
 		Text:      comment.Body,
 		Resolved:  comment.Resolved,
@@ -33,7 +33,7 @@ func CommentMarkRecord(comment model.Comment, replies []model.Comment, suggestio
 	}
 	for _, reply := range replies {
 		record.Replies = append(record.Replies, docs.MarkReply{
-			By:   docs.MarkWriter(reply.Author),
+			By:   docs.MarkAuthorOf(reply.Author),
 			Text: reply.Body,
 			At:   TimestampValue(reply.CreatedAt),
 		})

@@ -72,6 +72,14 @@ func CrossProjectItemIDs(items []displaymodel.WriteSuggestion) []string {
 	return ids
 }
 
+func CrossRouteSuggestions(t *testing.T, what string, response *httptest.ResponseRecorder) *displaymodel.Suggestions {
+	t.Helper()
+	if response.Code != http.StatusOK {
+		t.Fatalf("%s: status=%d body=%s", what, response.Code, response.Body.String())
+	}
+	return DecodeBody[*displaymodel.Suggestions](t, response)
+}
+
 func CrossAdvice(t *testing.T, what string, response *httptest.ResponseRecorder) *displaymodel.Suggestions {
 	t.Helper()
 	if response.Code != http.StatusCreated && response.Code != http.StatusOK {

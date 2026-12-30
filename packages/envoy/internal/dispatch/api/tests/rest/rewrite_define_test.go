@@ -208,7 +208,7 @@ func TestARewriteThatStartsARunAnswersAnUnknownAudience(t *testing.T) {
 	hold, release := apitest.HeldReply(t)
 	rig := testserver.NewRewriteRig(t, []string{"btw", "aside", "steer"},
 		modeltest.Rule{Contains: apitest.RewriteMarker, Reply: modeltest.Reply{Text: apitest.KeptRewrite(t), Hold: hold}})
-	api.ServerDepsForTest(rig.Served).ResolveWriteDestinations = func(context.Context, []int64) ([]model.WriteEventDestinations, error) {
+	api.ServerDepsForTest(rig.Served).ResolveWriteDestinations = func(context.Context, func() context.Context, []int64) ([]model.WriteEventDestinations, error) {
 		return nil, nil
 	}
 	id := rig.Ask(apitest.RewriteQuestion)

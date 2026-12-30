@@ -41,9 +41,9 @@ func searchBuiltinMatched(projects searchProjectScope, kinds SearchKinds, p sear
              offset 0) v
      offset 0) scored
    where %[4]s and numnode(plainto_tsquery('english', $1)) > 0 and s.search @@ %[5]s%[6]s
-     and not (s.kind = 'comment' and %[7]s))`,
+     and not %[7]s)`,
 		searchBuiltinScore("v.search"), titled, fmt.Sprintf(searchBuiltinNameFits, searchVectorByteLimit), searchBM25Label(projects), searchBM25AnyWord("$1"),
-		searchBM25Filters(projects, kinds, p), searchBM25StatusComment(searchParam(p.viewer)))
+		searchBM25Filters(projects, kinds, p), searchBM25StatusItem(p))
 }
 
 func searchBuiltinProjectedComments(projects searchProjectScope, p searchBM25Params) string {

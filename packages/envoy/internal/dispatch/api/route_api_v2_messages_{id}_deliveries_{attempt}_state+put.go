@@ -10,7 +10,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPut, Pattern: "/messages/{id}/deliveries/{attempt}/state", Caller: core.CallerRule{Kind: core.CallerBearerForAPI, Refusal: apicode.AcceptForbidden}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Sight: core.SightPathForAPI, SendsOnLaterPost: true,
 		Description: "The attempt's session records that it took the message as its user's own turn, " +
 			"under a bearer credential, the session naming itself in actor: a cookie caller and another " +
 			"session's attempt are 403 ACCEPT_FORBIDDEN. One compare-and-set: only a direct message to " +

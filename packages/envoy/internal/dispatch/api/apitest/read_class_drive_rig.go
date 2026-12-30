@@ -41,7 +41,7 @@ type PoolStatements struct {
 }
 
 func (p *PoolStatements) Record(ctx context.Context, sql string) {
-	writes, readable := driveWritesOf(sql)
+	writes, readable := DriveWritesOf(sql)
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.statements = append(p.statements, DrivenStatement{Sql: sql, Writes: writes, Readable: readable, Marked: ctx.Value(CountedRead{}) != nil, oracle: ctx.Value(WritingOracle{}) != nil})
@@ -90,7 +90,7 @@ func (p *PoolStatements) auditGap(t *testing.T, what string) {
 	}
 	statements := p.Since(p.Checked)
 	p.Checked += len(statements)
-	RequireReadsWrites(t, "between windows "+what, NonOracleStatements(statements))
+	RequireReadsWrites(t, "", "between windows "+what, NonOracleStatements(statements))
 }
 
 func NonOracleStatements(statements []DrivenStatement) []DrivenStatement {
@@ -157,14 +157,16 @@ var (
 		`\b.*\bwhere\b.*\brefresh_claimant\s*=\s*\$\d+::uuid)`)
 )
 
-func driveWritesOf(statement string) ([]string, bool) {
+func DriveWritesOf(statement string) ([]string, bool) {
 	read := driveUpdateColumn.ReplaceAllStringFunc(statement, func(column string) string {
 		return updateWord.ReplaceAllString(column, "update_column")
 	})
 	return WritesOf(read)
 }
 
-func readMayWrite(verb, table, statement string) bool {
+var continuedIssueLists = []string{"GET /api/v2/issues", "GET /api/v2/projects/{key}/issues"}
+
+func ReadMayWrite(row, verb, table, statement string) bool {
 	switch table {
 	case "dpop_proofs", "session_owners", "text_trees", "route_roster", "event_horizon", "search_records":
 		return verb == "insert"
@@ -172,7 +174,7 @@ func readMayWrite(verb, table, statement string) bool {
 		return verb == "update" && LastUsedUpdate.MatchString(statement)
 	case "github_connections":
 		return verb == "update" && refreshUpdate.MatchString(statement)
-	case "search_term_stats", "search_term_totals", "search_term_queue", "github_rate_limits":
+	case "github_rate_limits":
 		return true
 	case "github_repository_generations", "github_repository_visibility", "github_reader_proofs",
 		"github_read_claims", "github_snippet_files", "github_snippet_refs":
@@ -181,6 +183,8 @@ func readMayWrite(verb, table, statement string) bool {
 		return verb == "update" || verb == "delete"
 	case "doc_compaction_owed":
 		return verb == "delete"
+	case "issue_continuations", "issue_continuation_keys":
+		return verb == "insert" && slices.Contains(continuedIssueLists, row)
 	}
 	return false
 }
@@ -196,7 +200,7 @@ func WritesIn(statements []DrivenStatement) []string {
 	return written
 }
 
-func RequireReadsWrites(t *testing.T, what string, statements []DrivenStatement) []string {
+func RequireReadsWrites(t *testing.T, row, what string, statements []DrivenStatement) []string {
 	t.Helper()
 	var written []string
 	for _, statement := range statements {
@@ -206,7 +210,7 @@ func RequireReadsWrites(t *testing.T, what string, statements []DrivenStatement)
 		for _, write := range statement.Writes {
 			written = append(written, write)
 			verb, table, _ := strings.Cut(write, " ")
-			if !readMayWrite(verb, table, statement.Sql) {
+			if !ReadMayWrite(row, verb, table, statement.Sql) {
 				t.Errorf("%s: the window holds %s %s, which a read may not write: %s", what, verb, table, oneLine(statement.Sql))
 			}
 		}

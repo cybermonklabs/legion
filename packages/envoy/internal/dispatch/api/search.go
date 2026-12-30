@@ -28,8 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -59,6 +57,24 @@ func parseSearchKinds(values []string) (core.SearchKinds, bool) {
 }
 
 const searchTimeoutMessage = "the search did not finish within its %s bound, so its result is unknown: this is not an empty result; a narrower query may finish inside the bound"
+
+func (s *server) searchRefusal(ctx context.Context, span time.Duration, err error) error {
+	if errors.Is(err, core.ErrSearchDeadlinePassed) {
+		return core.Errorf(apicode.SearchTimeout, searchTimeoutMessage, store.StatementTimeout(span))
+	}
+	if !errors.Is(err, core.ErrSearchTimedOut) {
+		err = core.SearchFailed(ctx, core.SearchEndedAt(err, span))
+	}
+	if !errors.Is(err, core.ErrSearchTimedOut) {
+		return err
+	}
+	bound := s.StatementBound()
+	var ended *core.EndedSearchStatement
+	if errors.As(err, &ended) {
+		bound = ended.Bound
+	}
+	return core.Errorf(apicode.SearchTimeout, searchTimeoutMessage, store.StatementTimeout(bound))
+}
 
 const searchRequestKeyHex = 16
 
@@ -149,15 +165,20 @@ func (s *server) search(w http.ResponseWriter, r *http.Request) {
 	parameters := core.SearchParameters{Text: searchText, Project: project, NumberProject: numberProject,
 		Status: status, Author: author, Since: since, Kinds: kinds, Limit: limit, Offset: offset,
 		KeywordsOnly: keywordsOnly, Trees: core.WantsDisplayTrees(r), Reading: &reading, Who: who, Viewer: viewer}
+	parameters, err := s.StartSearch(r.Context(), parameters)
+	if err != nil {
+		s.WriteHandlerError(w, r, s.searchRefusal(r.Context(), s.SearchSpan(r.Context()), err))
+		return
+	}
 	if cut, atCut := asof.CutFrom(r.Context()); atCut {
-		versions, err := s.Deps.Store.TextVersionsAt(asof.WithoutCut(r.Context()), cut.Time())
+		versions, err := s.Deps.Store.TextVersionsAt(asof.WithoutCut(r.Context()), cut.Time(), parameters.Deadline.Sub(parameters.Clock.Now()))
 		var notReached *store.TextVersionsNotReachedError
 		switch {
 		case errors.As(err, &notReached):
 			writeSearchNotFilled(w, r, cut, notReached)
 			return
 		case err != nil:
-			s.WriteHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, s.searchRefusal(r.Context(), s.SearchSpan(r.Context()), err))
 			return
 		}
 		parameters.Versions = &versions
@@ -192,70 +213,28 @@ func searchQueryTooComplex(err error) bool {
 
 func (s *server) searchAnswer(r *http.Request, origin searchorigin.Origin, parameters core.SearchParameters) (displaymodel.SearchResponse, error) {
 	ctx := r.Context()
-	engine, err := core.ReadSearchEngine(asof.WithoutCut(ctx), s.Deps.Store.Pool, parameters.Text)
+	span := s.SearchSpan(ctx)
+	parameters, err := s.StartSearch(ctx, parameters)
+	if err != nil {
+		return displaymodel.SearchResponse{}, s.searchRefusal(ctx, span, err)
+	}
+	reads := s.SearchReads(parameters)
+	engine, err := core.ReadSearchEngine(asof.WithoutCut(ctx), reads, parameters.Text)
 	if searchQueryTooComplex(err) {
 		return displaymodel.SearchResponse{}, core.Errorf(apicode.InvalidQuery,
 			"q holds more operators before one word than Postgres's query parser can hold; one dash excludes a word, and two cancel")
 	}
 	if err != nil {
-		return displaymodel.SearchResponse{}, err
+		return displaymodel.SearchResponse{}, s.searchRefusal(ctx, span, err)
 	}
-	parameters.Engine = &engine
+	parameters.Engine, parameters.Display = &engine, true
 	response, err := s.RunSearch(ctx, origin, parameters)
-	if errors.Is(err, core.ErrSearchTimedOut) {
-		bound := s.StatementBound()
-		var ended *core.EndedSearchStatement
-		if errors.As(err, &ended) {
-			bound = ended.Bound
-		}
-		return displaymodel.SearchResponse{}, core.Errorf(apicode.SearchTimeout, searchTimeoutMessage, store.StatementTimeout(bound))
-	}
 	if err != nil {
-		return displaymodel.SearchResponse{}, err
+		return displaymodel.SearchResponse{}, s.searchRefusal(ctx, span, err)
 	}
-	trace := core.SearchTraceOf(ctx)
 	response.Query.Operators = engine.Operators()
-	response.SearchID = trace.RecordID()
-	if len(response.Results) == 0 {
-		return response, nil
-	}
-	if _, atCut := asof.CutFrom(ctx); atCut {
-		step := trace.Start(searchStepAsksAtCut)
-		err := s.searchAsksAtTheCut(ctx, response.Results, parameters.Trees)
-		step.EndWith(ctx, err)
-		if err != nil {
-			trace.Fail(ctx, err)
-			return displaymodel.SearchResponse{}, err
-		}
-	}
-	started := time.Now()
-	step := trace.Start(searchStepDisplay)
-	err = s.readSearchDisplay(ctx, parameters.Who, response.Results, parameters.Trees)
-	step.EndWith(ctx, err)
-	if err != nil {
-		trace.Fail(ctx, err)
-		return displaymodel.SearchResponse{}, err
-	}
-	response.TookMS += time.Since(started).Milliseconds()
+	response.SearchID = core.SearchTraceOf(ctx).RecordID()
 	return response, nil
-}
-
-func (s *server) readSearchDisplay(ctx context.Context, who model.Actor, results []displaymodel.SearchResult, trees bool) error {
-	reader := s.ReadDisplayTrees(ctx, trees)
-	if s.BeforeSearchAskStates != nil {
-		if err := s.BeforeSearchAskStates(ctx); err != nil {
-			return err
-		}
-	}
-	nameSearchHitDocuments(results)
-	if err := s.attachAskStates(ctx, s.Deps.Store.Pool, who, results, reader); err != nil {
-		return err
-	}
-	if err := attachItemAuthors(ctx, s.Deps.Store.Pool, who, results); err != nil {
-		return err
-	}
-	reader.Resolve()
-	return nil
 }
 
 func firstTerm(query string) string {

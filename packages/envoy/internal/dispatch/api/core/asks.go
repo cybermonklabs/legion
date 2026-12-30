@@ -221,6 +221,8 @@ func (s *Server) OpenAsk(
 		s.WriteHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
 	}
+	embedding := s.startRelatedEmbedding(r.Context(), input.Question)
+	defer embedding.end()
 	multiple := false
 	if input.Multiple != nil {
 		multiple = *input.Multiple
@@ -413,6 +415,7 @@ func (s *Server) OpenAsk(
 		s.WriteHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
 	}
+	committed := s.Clock().Now()
 	ask.OpenedEventID = &event.ID
 	s.Publish(r.Context(), AppendedEvents(appended...)...)
 	s.StoreDisplayTrees(r.Context(), ask.ID, texttrees.AskWrittenTexts(nil, ask.Question, ask.Options)...)
@@ -422,8 +425,9 @@ func (s *Server) OpenAsk(
 	} else if owner.ArtifactID != nil {
 		source.artifactID = *owner.ArtifactID
 	}
-	suggestions := s.RelatedCheckOf(r, RelatedInput{
+	suggestions, _ := s.RelatedCheckOf(r, RelatedInput{
 		Text: ask.Question, Title: ask.Question, source: source, Question: true, record: true,
+		meaningBy: s.writeMeaningDeadline(committed, 0), embedding: embedding,
 	})
 	return ask, advice, suggestions, true
 }
@@ -520,7 +524,7 @@ const askAnswersPresentStatement = `
 
 const askAnswerColumns = `e.payload->>'id', e.payload->'answer', e.id`
 
-func AskAnswersStatement(ctx context.Context) string {
+func askAnswersStatement(ctx context.Context) string {
 	if _, atCut := asof.CutFrom(ctx); atCut {
 		from, filter := inboxsql.AskEventsSource(ctx)
 		return AnswerEventsQuery(askAnswerColumns, from, filter)
@@ -528,15 +532,27 @@ func AskAnswersStatement(ctx context.Context) string {
 	return askAnswersPresentStatement
 }
 
+func (s *Server) loadAskAnswersByAsk(ctx context.Context, q store.Queryer, askIDs []string) (map[string][]model.AskAnswer, error) {
+	if len(askIDs) == 0 {
+		return map[string][]model.AskAnswer{}, nil
+	}
+	rows, err := q.Query(ctx, askAnswersStatement(ctx), askIDs)
+	if err != nil {
+		return nil, fmt.Errorf("load ask answers: %w", err)
+	}
+	defer rows.Close()
+	return scanAskAnswers(rows, askIDs)
+}
+
 func QueueAskAnswersByAsk(ctx context.Context, b *pgx.Batch, askIDs []string, answers *map[string][]model.AskAnswer) {
-	b.Queue(AskAnswersStatement(ctx), askIDs).Query(func(rows pgx.Rows) error {
+	b.Queue(askAnswersStatement(ctx), askIDs).Query(func(rows pgx.Rows) error {
 		var err error
-		*answers, err = ScanAskAnswers(rows, askIDs)
+		*answers, err = scanAskAnswers(rows, askIDs)
 		return err
 	})
 }
 
-func ScanAskAnswers(rows pgx.Rows, askIDs []string) (map[string][]model.AskAnswer, error) {
+func scanAskAnswers(rows pgx.Rows, askIDs []string) (map[string][]model.AskAnswer, error) {
 	answers := make(map[string][]model.AskAnswer, len(askIDs))
 	for _, askID := range askIDs {
 		answers[askID] = []model.AskAnswer{}

@@ -230,7 +230,8 @@ func suggestionsBehindLock(
 
 	answered := make(chan *displaymodel.Suggestions, 1)
 	go func() {
-		answered <- api.ServerRelatedCheckForTest(srv, context.Background(), *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: project, Text: text, Source: source, Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
+		answered <- api.ServerRelatedCheckForTest(srv, core.WithHeldViewerForTest(context.Background(), apitest.EveryProjectViewer),
+			*core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: project, Text: text, Source: source, Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
 	}()
 	if s, early := storetest.WaitForQueuedBehind(t, lockTx, callPID, answered); early {
 		t.Fatalf("the related-item check answered %+v before its query waited behind the lock on %s, want its allowance to end while it waits", s, table)
@@ -412,11 +413,10 @@ func TestCreateIssueSuggestsTheOpenSurvivorAboveAClosedDuplicate(t *testing.T) {
 // TestCreateAskExcludesItsOwnIssue: an ask's own issue, and everything it owns, is never among the
 // ask's suggestions, so a reply on that issue can never be counted as acting on one. Another
 // issue shares one of the question's words with the own issue, so the search runs and matches
-// the own issue and its spec too; only the other may be listed. The term statistics are refreshed
-// once both issues exist, as the periodic refresh would have.
+// the own issue and its spec too; only the other may be listed.
 func TestCreateAskExcludesItsOwnIssue(t *testing.T) {
 	t.Parallel()
-	handler, database := testserver.NewTestHandlerWithStore(t)
+	handler := testserver.NewTestHandler(t)
 	apitest.CreateSuggestionProject(t, handler, "OWN")
 	own := apitest.CreateSuggestionIssue(t, handler, map[string]any{
 		"project": "OWN", "title": "Choose a transport for the billing service public API",
@@ -425,7 +425,6 @@ func TestCreateAskExcludesItsOwnIssue(t *testing.T) {
 	other := apitest.CreateSuggestionIssue(t, handler, map[string]any{
 		"project": "OWN", "title": "Billing invoices render slowly", "force": true,
 	})
-	testserver.RefreshTermStats(t, database, "OWN")
 	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+own+"/asks", map[string]any{
 		"question": "Should the billing service public API use REST or GraphQL?",
 	}, "alice")

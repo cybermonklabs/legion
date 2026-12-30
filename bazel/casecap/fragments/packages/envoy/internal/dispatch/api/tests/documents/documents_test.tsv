@@ -379,7 +379,6 @@
 ["TestEveryAskCreateStoresItsNode"]	300
 ["TestEveryBlockIsPartOfItsDocument"]	300
 ["TestEveryDocumentArmAnswersWhatMainsStatementDoes"]	300
-["TestEveryDocumentArmSearchesTheDocumentSearchIndex"]	300
 ["TestEveryMessageCreateStoresItsNode"]	300
 ["TestEveryMessageWriteIndexesItsBlocks"]	300
 ["TestEveryObjectNodeWriterTakesTheStoreLockOrder"]	300

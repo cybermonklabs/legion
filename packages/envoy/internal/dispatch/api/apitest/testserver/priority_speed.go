@@ -4,6 +4,7 @@ package testserver
 
 import (
 	"context"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -12,7 +13,8 @@ import (
 
 type SpeedTrace struct {
 	RoundTrips
-	sent []apitest.SpeedStatement
+	Settings bool
+	sent     []apitest.SpeedStatement
 }
 
 func (s *SpeedTrace) Take() ([]apitest.SpeedStatement, int) {
@@ -24,8 +26,14 @@ func (s *SpeedTrace) Take() ([]apitest.SpeedStatement, int) {
 	return sent, roundTrips
 }
 
+func (s *SpeedTrace) Peek() []apitest.SpeedStatement {
+	s.Mu.Lock()
+	defer s.Mu.Unlock()
+	return slices.Clone(s.sent)
+}
+
 func (s *SpeedTrace) keep(ctx context.Context, sql string, arguments []any) {
-	if ctx.Value(apitest.CountedRead{}) == nil || apitest.SettingSelect.MatchString(sql) || apitest.TransactionEdge.MatchString(sql) {
+	if ctx.Value(apitest.CountedRead{}) == nil || !s.Settings && (apitest.SettingSelect.MatchString(sql) || apitest.TransactionEdge.MatchString(sql)) {
 		return
 	}
 	s.Mu.Lock()

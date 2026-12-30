@@ -667,18 +667,6 @@ func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, read)
 }
 
-func (s *server) loadAskAnswersByAsk(ctx context.Context, q core.Queryer, askIDs []string) (map[string][]model.AskAnswer, error) {
-	if len(askIDs) == 0 {
-		return map[string][]model.AskAnswer{}, nil
-	}
-	rows, err := q.Query(ctx, core.AskAnswersStatement(ctx), askIDs)
-	if err != nil {
-		return nil, fmt.Errorf("load ask answers: %w", err)
-	}
-	defer rows.Close()
-	return core.ScanAskAnswers(rows, askIDs)
-}
-
 var (
 	askRowSelect = `
 		select ` + inboxsql.AskReadColumns + `, `

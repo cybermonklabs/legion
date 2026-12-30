@@ -39,6 +39,7 @@ type SearchParameters struct {
 	KeywordsOnly   bool        `json:"-" dispatch:"private"`
 	WaitForMeaning bool        `json:"-" dispatch:"private"`
 	Trees          bool        `json:"-" dispatch:"private"`
+	Display        bool        `json:"-" dispatch:"private"`
 	ownKeys        []string
 	stopWordsOnly  bool
 	Reading        *searchReading      `json:"-" dispatch:"private"`
@@ -49,14 +50,15 @@ type SearchParameters struct {
 	Who            model.Actor  `json:"-" dispatch:"private"`
 	Viewer         model.Viewer `json:"-" dispatch:"private"`
 	LogKey         string       `json:"-" dispatch:"private"`
-	clock          clock.Clock
+	Clock          clock.Clock  `json:"-" dispatch:"private"`
+	Deadline       time.Time    `json:"-" dispatch:"private"`
 }
 
 func (p SearchParameters) boundClock() clock.Clock {
-	if p.clock == nil {
+	if p.Clock == nil {
 		return clock.Real()
 	}
-	return p.clock
+	return p.Clock
 }
 
 func (p SearchParameters) projectScope() searchProjectScope {

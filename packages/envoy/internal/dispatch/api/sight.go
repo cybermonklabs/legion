@@ -135,7 +135,7 @@ func (s *server) holdToSightClass(route core.ApiRoute, next http.HandlerFunc) ht
 				s.WriteHandlerError(w, r, err)
 				return
 			}
-			if !found && core.CredentialProvesSession(caller) && slices.Contains(laterPostRoutes, name) {
+			if !found && route.SendsOnLaterPost && core.CredentialProvesSession(caller) {
 				s.RefuseMissingMessage(w, r, s.Deps.Store.Pool, core.ErrMessageMissing)
 				return
 			}

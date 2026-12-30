@@ -2,12 +2,22 @@
 title: Dispatch search
 parent: dispatch-server
 depends_on:
+  contracts: build
   dispatch-asks: build
   dispatch-documents: build
+  dispatch-embedqueue: build
   dispatch-issues: build
+  dispatch-model: build
+  dispatch-platform: build
+  dispatch-pmdoc: build
   dispatch-posts: build
   dispatch-projects: build
+  dispatch-refs: build
+  dispatch-store: build
+  dispatch-text: build
   dispatch-versions: build
+  envoy: build
+  envoy-listener: build
 paths:
   - packages/envoy/internal/dispatch/store/searchtest
   - packages/envoy/internal/dispatch/searchorigin

@@ -10,9 +10,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/projects/{key}/issues", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightPathForAPI,
-		Read:  s.DeclaredRead("GET /api/v1/issues"),
+		Read:  core.ReadNoHistoryNoted(core.IssueContinuationWriteNote),
 		Description: "List one project's issues, filtered: the rows GET /api/v2/issues?project={key} answers for the " +
-			"same filters. " + core.IssueListText + " " + core.IncludedPageLimitText(core.V2IssueList, projectIssuesV2Query{}) + core.IssueListTotalText +
+			"same filters. " + core.IssueListText + " " + core.IncludedPageLimitText(core.V2IssueList, projectIssuesV2Query{}) + core.IssueListTotalText + core.IssueListContinuationText +
 			" 404 PROJECT_NOT_FOUND for a project that does not exist or that the reader may not see.",
 		Handler:  (&server{Server: s}).listProjectIssuesV2,
 		Resource: "issues", Kind: core.KindCollectionForAPI, Key: "{key}",

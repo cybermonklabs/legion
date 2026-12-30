@@ -43,6 +43,7 @@ type AsOfWorld struct {
 	openQuestion, handbookAsk, deletedComment, deletedMessage string
 	resolved                                                  string
 	Hidden                                                    string
+	parentOwner                                               model.SearchOwner
 }
 
 func SeedAsOfWorld(t *testing.T, handler http.Handler, database *store.Store) *AsOfWorld {
@@ -66,6 +67,7 @@ func SeedAsOfWorld(t *testing.T, handler http.Handler, database *store.Store) *A
 		"spec": "# Spec\n\nThe parent's spec, as first written.\n", "advances": []string{apitest.AsOfKeptPriority},
 	})
 	w.Parent, w.spec = parent.Key, parent.PrimaryArtifactID
+	w.parentOwner = model.SearchOwner{Kind: "issue", Key: parent.Key, Title: "Read the past as it was", Status: "triage"}
 	w.child = apitest.AsOfIssue(t, handler, map[string]any{
 		"project": apitest.AsOfProject, "title": "A child that waits on the blocker", "parent": w.Parent,
 		"blocked_by": []string{w.other}, "labels": []string{"child"},
@@ -264,6 +266,13 @@ func (w *AsOfWorld) WriteAfterTheCut(t *testing.T, handler http.Handler) {
 	}
 }
 
+func (w *AsOfWorld) hitOfTheParent(kind, id, snippet string) apitest.AsOfFixedSearchHit {
+	return apitest.AsOfFixedSearchHit{
+		Kind: kind, ID: id, Rank: 0.0014903130101375892, Snippet: snippet,
+		Owner: w.parentOwner, Href: "/issues/" + w.Parent + "/" + kind + "s/" + id,
+	}
+}
+
 type AsOfRow struct {
 	Route  string
 	Reads  func(w *AsOfWorld) []apitest.AsOfRead
@@ -275,12 +284,65 @@ func asOfOne(target func(w *AsOfWorld) string) func(w *AsOfWorld) []apitest.AsOf
 }
 
 func asOfSearchReads(path string) func(w *AsOfWorld) []apitest.AsOfRead {
-	return func(*AsOfWorld) []apitest.AsOfRead {
+	return func(w *AsOfWorld) []apitest.AsOfRead {
 		return []apitest.AsOfRead{
-			{Target: path + "?" + url.Values{"q": {apitest.AsOfSearchWord}, "keywords_only": {"true"}}.Encode(), Hidden: true},
-			{Target: path + "?" + url.Values{"q": {apitest.AsOfTwoWordQuery}, "keywords_only": {"true"}}.Encode()},
-			{Target: path + "?" + url.Values{"q": {apitest.AsOfEditedMessageWord}, "keywords_only": {"true"}}.Encode()},
-			{Target: path + "?" + url.Values{"q": {apitest.AsOfResolvedQuestionWord}, "keywords_only": {"true"}}.Encode(), Resolved: true},
+			{
+				Target: path + "?" + url.Values{"q": {apitest.AsOfSearchWord}, "keywords_only": {"true"}}.Encode(),
+				Hidden: true,
+				FixedSearch: func(caller apitest.AsOfReader) []apitest.AsOfFixedSearchHit {
+					comments := []apitest.AsOfFixedSearchHit{w.hitOfTheParent("comment", w.threadRoot,
+						"The <mark>lighthouse</mark> keeps its first log, corrected before the cut.")}
+					if caller.Login == apitest.BrokerTestPerson {
+						comments = append(comments, w.hitOfTheParent("comment", w.Hidden,
+							"The <mark>lighthouse</mark> notes its author keeps to herself."))
+					}
+					slices.SortFunc(comments, func(a, b apitest.AsOfFixedSearchHit) int { return strings.Compare(a.ID, b.ID) })
+					return append(comments, apitest.AsOfFixedSearchHit{
+						Kind: "document", ID: w.handbook, Rank: 0.0014903130101375892,
+						Snippet: "# Handbook\n\nThe <mark>lighthouse</mark> handbook.\n",
+						Owner: model.SearchOwner{
+							Kind: "document", Project: apitest.AsOfProject, Slug: w.handbookSlug, ArtifactID: w.handbook, Name: "handbook.md",
+						},
+						Href: "/projects/" + apitest.AsOfProject + "/documents/" + w.handbookSlug + "?q=" + apitest.AsOfSearchWord,
+					})
+				},
+				KnownMatches: func(caller apitest.AsOfReader) []apitest.AsOfKnownMatch {
+					matches := []apitest.AsOfKnownMatch{
+						{Field: "world.threadRoot", Kind: "comment", ID: w.threadRoot},
+						{Field: "world.handbook", Kind: "document", ID: w.handbook},
+					}
+					if caller.Login == apitest.BrokerTestPerson {
+						matches = append(matches, apitest.AsOfKnownMatch{Field: "world.hidden", Kind: "comment", ID: w.Hidden})
+					}
+					return matches
+				},
+			},
+			{
+				Target:      path + "?" + url.Values{"q": {apitest.AsOfTwoWordQuery}, "keywords_only": {"true"}}.Encode(),
+				EmptySearch: true,
+				FixedSearch: func(apitest.AsOfReader) []apitest.AsOfFixedSearchHit { return nil },
+			},
+			{
+				Target: path + "?" + url.Values{"q": {apitest.AsOfEditedMessageWord}, "keywords_only": {"true"}}.Encode(),
+				FixedSearch: func(apitest.AsOfReader) []apitest.AsOfFixedSearchHit {
+					return []apitest.AsOfFixedSearchHit{w.hitOfTheParent("message", w.editedMessage,
+						"The draft as edited before the cut: a <mark>plover</mark>.")}
+				},
+				KnownMatches: func(apitest.AsOfReader) []apitest.AsOfKnownMatch {
+					return []apitest.AsOfKnownMatch{{Field: "world.editedMessage", Kind: "message", ID: w.editedMessage}}
+				},
+			},
+			{
+				Target:   path + "?" + url.Values{"q": {apitest.AsOfResolvedQuestionWord}, "keywords_only": {"true"}}.Encode(),
+				Resolved: true,
+				FixedSearch: func(apitest.AsOfReader) []apitest.AsOfFixedSearchHit {
+					return []apitest.AsOfFixedSearchHit{w.hitOfTheParent("ask", w.resolved,
+						"Does the <mark>osprey</mark> survey go first? Yes No  ")}
+				},
+				KnownMatches: func(apitest.AsOfReader) []apitest.AsOfKnownMatch {
+					return []apitest.AsOfKnownMatch{{Field: "world.resolved", Kind: "ask", ID: w.resolved}}
+				},
+			},
 		}
 	}
 }
@@ -573,7 +635,7 @@ func (c AsOfComparison) Problems(then, asOf apitest.AsOfAnswer) []string {
 		problems = append(problems, c.Window(c.Cut, thenDoc, asOfDoc)...)
 	}
 	apitest.DropAbsent(thenDoc, asOfDoc, absent)
-	if difference, found := apitest.FirstDifference("", thenDoc, asOfDoc); found && !apitest.AsOfSearchRoutes[c.Route] {
+	if difference, found := apitest.FirstDifference("", thenDoc, asOfDoc); found {
 		problems = append(problems, difference)
 	}
 	return problems

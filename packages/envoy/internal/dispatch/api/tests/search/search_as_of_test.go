@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -25,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 const searchAtCutQuery = "wibbleflorp"
@@ -405,6 +407,51 @@ func TestAMeaningSearchAtACutCountsNoWindowOfAnItemItsReaderMayNotSee(t *testing
 				t.Errorf("the search at the cut as %s finds the %s past the hidden windows: %t, want %t", reader, items.kind, found, want)
 			}
 		}
+	}
+}
+
+func TestAnIssueSearchAtACutOfOneProjectReadsThatProjectAlone(t *testing.T) {
+	t.Parallel()
+	const project, other = "ISCA", "ISCB"
+	statements := &apitest.StatementCounter{}
+	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{Tracer: statements, CutStatementBound: apitest.PastTheRun}, project, "Rig the schooner", "The rigging plan.")
+	near := apitest.CreateInteractionIssue(t, w.handler, other, "Caulk the hull", "The caulking plan.").Key
+	w.Settle(t)
+	testserver.WindowOwedOwners(t, (*api.ServerDepsForTest(w.served)))
+	apitest.EmbedWindowsAs(t, w.database, w.embedder, searchMeaningArmKinds["issue"], w.issue, apitest.AngledVector(0.7, 3))
+	apitest.EmbedWindowsAs(t, w.database, w.embedder, searchMeaningArmKinds["issue"], near, apitest.AngledVector(0.9, 4))
+	apitest.ProcessAllPending(t, w.database, w.embedder)
+	cut := w.Cut(t)
+	w.Fill(t, cut)
+
+	issues := func(scope url.Values) url.Values {
+		scope["q"], scope["kind"] = []string{searchAtCutQuery}, []string{"issue"}
+		return scope
+	}
+	if every := w.searchAt(t, issues(url.Values{}), cut); every.hit("issue", w.issue) == nil || every.hit("issue", near) == nil {
+		t.Fatalf("the issue search of every project at the cut misses %s or %s: %+v", w.issue, near, every.Results)
+	}
+	if scoped := w.searchAt(t, issues(url.Values{"project": {project}}), cut); scoped.hit("issue", w.issue) == nil || scoped.hit("issue", near) != nil {
+		t.Errorf("the issue search of %s at the cut answers %+v, want %s and not %s of %s", project, scoped.Results, w.issue, near, other)
+	}
+	sent := searchStatementSent(t, statements, w.handler,
+		testserver.WithAsOf(t, "/api/v1/search/results?"+issues(url.Values{"project": {project}}).Encode(), cut), cut.String(), "meaning statements",
+		func(sql string) bool { return strings.Contains(sql, "meaning_issue_candidates") }, cutRoutedPageCheck(0))
+	run := func(args []any) searchAnswer {
+		return searchAnswer{SearchResponse: cutReadResponse(t, w.database, explaintest.Statement{SQL: sent.SQL, Args: args}, 0)}
+	}
+	if read := run(sent.Args); read.hit("issue", w.issue) == nil || read.hit("issue", near) != nil {
+		t.Errorf("the statement the issue search of %s at the cut sent answers %+v, want %s and not %s", project, read.Results, w.issue, near)
+	}
+	renamed := slices.Clone(sent.Args)
+	at := slices.Index(renamed, any(project))
+	if at < 0 {
+		t.Fatalf("the issue search of %s at the cut binds its project nowhere", project)
+	}
+	renamed[at] = other
+	if read := run(renamed); read.hit("issue", w.issue) != nil || read.hit("issue", near) == nil {
+		t.Errorf("control: the statement bound to %s answers %+v, want %s and not %s, so its bound project is what limits it",
+			other, read.Results, near, w.issue)
 	}
 }
 

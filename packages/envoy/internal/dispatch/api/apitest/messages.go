@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func CreateIssueMessage(t *testing.T, handler http.Handler, issueKey string, input map[string]any, login string) model.Message {
+func CreateIssueMessage(t testing.TB, handler http.Handler, issueKey string, input map[string]any, login string) model.Message {
 	t.Helper()
 	response := DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/messages", input, login)
 	if response.Code != http.StatusCreated {

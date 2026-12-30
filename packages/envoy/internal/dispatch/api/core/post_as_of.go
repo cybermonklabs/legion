@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var (
@@ -39,7 +40,11 @@ func LeaveOutUndatedAttempts[Attempt any](ctx context.Context, place string, att
 }
 
 func (s *Server) IdsReadAtTheCut(ctx context.Context, statement string, ids []string, cut asof.Cut) (map[string]bool, error) {
-	rows, err := s.Deps.Store.Pool.Query(ctx, statement, ids, cut.Time())
+	return idsReadAtTheCutOn(ctx, s.Deps.Store.Pool, statement, ids, cut)
+}
+
+func idsReadAtTheCutOn(ctx context.Context, q store.Queryer, statement string, ids []string, cut asof.Cut) (map[string]bool, error) {
+	rows, err := q.Query(ctx, statement, ids, cut.Time())
 	if err != nil {
 		return nil, err
 	}

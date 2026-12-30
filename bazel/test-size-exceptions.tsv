@@ -716,7 +716,6 @@
 //packages/envoy/internal/dispatch/api/tests/routes:no_database_test	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_42
 //packages/envoy/internal/dispatch/api/tests/routes:routes_test	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_27
 //packages/envoy/internal/dispatch/api/tests/routes:routes_test_shard_2	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_28
-//packages/envoy/internal/dispatch/api/tests/search:access_plan_test	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_access_plan_test
 //packages/envoy/internal/dispatch/api/tests/search:no_database_test	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_43
 //packages/envoy/internal/dispatch/api/tests/search:search_test	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_29
 //packages/envoy/internal/dispatch/api/tests/search:search_test_shard_2	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_30

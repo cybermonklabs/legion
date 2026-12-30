@@ -452,6 +452,7 @@ func TestAnchorMarksCannotGrowALiveDocumentPastWhatItsMarksMayCarry(t *testing.T
 	if response := byAgent(filled); response.Code != http.StatusCreated {
 		t.Fatalf("an agent's ask whose mark fills the last %d bytes: status=%d body=%.500s, want 201", agentsMark, response.Code, response.Body.String())
 	}
+	full := fmt.Sprintf("(they carried %d)", limit)
 	for index := filled + 1; index < len(words); index++ {
 		for _, ask := range []struct {
 			by       string
@@ -460,8 +461,8 @@ func TestAnchorMarksCannotGrowALiveDocumentPastWhatItsMarksMayCarry(t *testing.T
 			{"an agent", byAgent(index)},
 			{"a person", apitest.DispatchRequest(t, handler, http.MethodPost, target, question(index), "alice")},
 		} {
-			if !apitest.RefusedTooLarge(t, ask.response) || !strings.Contains(ask.response.Body.String(), "carry at most 1 MiB") {
-				t.Fatalf("the ask of %s on %s, over full marks: status=%d body=%.500s, want 413 CAP_EXCEEDED naming the marks' bound", ask.by, words[index], ask.response.Code, ask.response.Body.String())
+			if !apitest.RefusedTooLarge(t, ask.response) || !strings.Contains(ask.response.Body.String(), "carry at most 1 MiB") || !strings.Contains(ask.response.Body.String(), full) {
+				t.Fatalf("the ask of %s on %s, over full marks: status=%d body=%.500s, want 413 CAP_EXCEEDED naming the marks' bound and %q", ask.by, words[index], ask.response.Code, ask.response.Body.String(), full)
 			}
 		}
 	}

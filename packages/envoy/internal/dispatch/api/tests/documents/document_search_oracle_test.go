@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 var meaningDocumentDateBase = time.Date(2026, time.March, 1, 0, 0, 0, 0, time.UTC)
@@ -95,9 +94,7 @@ func newMeaningDocumentDateFixture(t *testing.T) meaningDocumentDateFixture {
 			t.Fatalf("write %s: %v", step.what, err)
 		}
 	}
-	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze`); err != nil {
-		t.Fatalf("write the statistics: %v", err)
-	}
+	apitest.DrainThenAnalyze(t, ctx, database, "analyze")
 	rows, err := database.Pool.Query(ctx, `
 		select a.id::text, a.project_key, i.updated_at, array_agg(v.created_at order by v.number)
 		from artifacts a
@@ -136,11 +133,11 @@ func fullMeaningArmStatement(scope core.MeaningProjectScopeForTest, kinds core.S
 }
 
 func fullRelatedMeaningArmStatement(scope core.MeaningProjectScopeForTest, excluding bool) string {
-	seen, excluded := 14, ""
+	seen, excluded := core.RelatedMeaningSeenForTest, ""
 	if excluding {
-		seen, excluded = 15, core.RelatedExcludedOwnersForTest(14)
+		seen, excluded = core.RelatedMeaningExcludingSeenForTest, core.RelatedExcludedOwnersForTest(16)
 	}
-	return core.RelatedQOpenerForTest(seen) + core.RelatedTermWeightsForTest(12) + core.SearchMeaningArmsForTest(seen, scope, core.SearchSinceForTest, 0) +
+	return core.RelatedOpenerForTest(12, seen) + core.SearchMeaningArmsForTest(seen, scope, core.SearchSinceForTest, 0) +
 		core.SearchMeaningRankedPageForTest(core.RelatedKeywordLegsForTest, core.RelatedFusedSQLForTest, excluded, core.SearchPresentTextsForTest, "", seen, 0)
 }
 
@@ -155,15 +152,19 @@ type meaningDocumentArmStatement struct {
 func (f meaningDocumentDateFixture) Statements(t *testing.T) []meaningDocumentArmStatement {
 	t.Helper()
 	word := meaningDocumentDateWord
-	related := func(project string, excluding bool) []any {
-		arguments := slices.Concat(
-			[]any{"'" + word + "'", project, core.SuggestionSearchDepthForTest, word, core.HeadlineOptionsForTest, 0, contracts.SearchKindDepth, core.SearchFusionKForTest},
-			[]any{embed.Literal(apitest.QueryVector()), core.SearchMeaningFloorForTest, f.embedder.Identity()},
-			[]any{[]string{word}, []float64{2.5}})
+	related := func(project string, excluding bool) (live, main []any) {
+		terms := core.RelatedTermsForTest{Terms: []core.RelatedTermForTest{{Lexeme: word, IDF: 2.5}}, TSQuery: "'" + word + "'"}
+		search := slices.Concat(
+			[]any{terms.TSQuery, project, core.SuggestionSearchDepthForTest, word, core.HeadlineOptionsForTest, 0, contracts.SearchKindDepth, core.SearchFusionKForTest},
+			[]any{embed.Literal(apitest.QueryVector()), core.SearchMeaningFloorForTest, f.embedder.Identity()})
+		matches := testserver.RelatedMatchesOver(t, f.database, project, apitest.EveryProjectViewer, terms)
+		live = slices.Concat(search, core.RelatedMatchesArgumentsForTest(matches))
+		main = slices.Concat(search, []any{[]string{word}, []float64{2.5}})
 		if excluding {
-			arguments = append(arguments, []string{"issue:" + f.issueKey})
+			owners := []string{"issue:" + f.issueKey}
+			live, main = append(live, owners), append(main, owners)
 		}
-		return append(arguments, testserver.DocumentSearchSeen()...)
+		return append(live, testserver.DocumentSearchSeen()...), apitest.WithoutViewer(apitest.SearchArgumentsWithoutOrigins(append(main, testserver.DocumentSearchSeen()...)))
 	}
 	var statements []meaningDocumentArmStatement
 	for _, search := range []struct {
@@ -194,18 +195,19 @@ func (f meaningDocumentDateFixture) Statements(t *testing.T) []meaningDocumentAr
 			}
 		}
 	}
-	for _, check := range []meaningDocumentArmStatement{
-		{name: "relatedMeaningQuery", live: fullRelatedMeaningArmStatement(core.MeaningEveryProjectForTest, false), main: mainAt4975RelatedMeaningQuery,
-			arguments: related("", false)},
-		{name: "relatedMeaningScopedQuery", live: fullRelatedMeaningArmStatement(core.MeaningOneProjectForTest, false), main: apitest.MainAt4975RelatedMeaningScopedQuery,
-			project: f.project, arguments: related(f.project, false)},
-		{name: "relatedMeaningExcludingQuery", live: fullRelatedMeaningArmStatement(core.MeaningEveryProjectForTest, true),
-			main: mainAt4975RelatedMeaningExcludingQuery, arguments: related("", true)},
-		{name: "relatedMeaningScopedExcludingQuery", live: fullRelatedMeaningArmStatement(core.MeaningOneProjectForTest, true),
-			main: mainAt4975RelatedMeaningScopedExcludingQuery, project: f.project, arguments: related(f.project, true)},
+	for _, check := range []struct {
+		name, live, main, project string
+		excluding                 bool
+	}{
+		{"relatedMeaningScopedQuery", fullRelatedMeaningArmStatement(core.MeaningOneProjectForTest, false), apitest.MainAt4975RelatedMeaningScopedQuery, f.project, false},
+		{"relatedMeaningScopedExcludingQuery", fullRelatedMeaningArmStatement(core.MeaningOneProjectForTest, true),
+			mainAt4975RelatedMeaningScopedExcludingQuery, f.project, true},
 	} {
-		check.mainArguments = apitest.WithoutViewer(apitest.SearchArgumentsWithoutOrigins(check.arguments))
-		statements = append(statements, check)
+		arguments, mainArguments := related(check.project, check.excluding)
+		statements = append(statements, meaningDocumentArmStatement{
+			name: check.name, live: check.live, main: check.main, project: check.project,
+			arguments: arguments, mainArguments: mainArguments,
+		})
 	}
 	return statements
 }

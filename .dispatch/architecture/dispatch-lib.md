@@ -4,6 +4,8 @@ parent: dispatch-server
 depends_on:
   clock: build
   contracts: build
+  dispatch-pmdoc: build
+  dispatch-text: build
   weborigin: build
 paths:
   - packages/envoy/internal/dispatch/blockwire
@@ -23,6 +25,7 @@ paths:
   - packages/envoy/internal/dispatch/subjectnames/subjectnamestest
   - packages/envoy/internal/dispatch/writingcheck/plainwords
   - packages/envoy/dispatchwire
+  - packages/envoy/dispatchwire/events
   - packages/envoy/dispatchwire/report
   - packages/envoy/dispatchbody/lineending
 ---
