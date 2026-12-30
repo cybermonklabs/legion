@@ -166,7 +166,7 @@ func TestDirectAskKindsTwoInstallsOvertakeStoreWhatOneJudgmentAfterThemStores(t 
 		if kind == "open" {
 			ask = apitest.DecodeBody[model.Ask](t, response)
 		}
-		shown := testserver.SingleAsk(t, handler, ask.ID)
+		shown := singleAsk(t, handler, ask.ID)
 		stored.state, stored.question = shown.State, shown.Question
 		stored.answered, stored.closed = shown.Answer != nil, shown.Resolution != nil
 		return stored, checks.Load()

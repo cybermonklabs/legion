@@ -415,7 +415,7 @@ func BenchmarkARequestPlacingBlocksWithManyCopiesInOneContainer(b *testing.B) {
 				shape.document = shape.list + "\n"
 				shape.size = pmdoc.MeasureDocument(shape.document)
 				b.Logf("the document is %d bytes and %d elements (counted %t)", shape.size.Bytes, shape.size.Elements, shape.size.Counted)
-				nested := core.FootnoteParseOfForTest(t.Context(), shape.document, "document", true).Nested
+				nested := core.FootnoteParseOfForTest(b.Context(), shape.document, "document", true).Nested
 				shape.parsed = make([]string, len(shape.texts))
 				for index, text := range shape.texts {
 					prefix, found := core.RangedPrefixForTest(shape.document, nested, text)
@@ -432,7 +432,7 @@ func BenchmarkARequestPlacingBlocksWithManyCopiesInOneContainer(b *testing.B) {
 			if shape.unranged > 0 {
 				b.Fatalf("the parse of the document gives %d of its %d paragraphs no range", shape.unranged, len(shape.texts))
 			}
-			core.FootnoteParseOfForTest(t.Context(), shape.document, "document", true)
+			core.FootnoteParseOfForTest(b.Context(), shape.document, "document", true)
 			b.ReportAllocs()
 			b.ResetTimer()
 			for range b.N {

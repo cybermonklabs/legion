@@ -99,7 +99,7 @@ func TestATaskTakeAnInstallOvertakesJudgesItsSourceApprovalAgain(t *testing.T) {
 					t.Fatalf("the refusal is %s %s, want the source's missing approval", code, reason)
 				}
 			}
-			if checks.Load() < 1+tc.takes {
+			if int(checks.Load()) < 1+tc.takes {
 				t.Fatalf("the take reached %d commits, want at least %d", checks.Load(), 1+tc.takes)
 			}
 			if attempts := rig.Snapshot(t).Attempts; len(attempts) != tc.takes {

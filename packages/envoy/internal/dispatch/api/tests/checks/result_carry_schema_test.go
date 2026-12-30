@@ -41,5 +41,5 @@ func TestACarriedResultTwoInstallsOvertakeCopiesItsEvidenceOnce(t *testing.T) {
 	if gotRows, carried, gotEvents := stored(); gotRows != rows+1 || carried != 1 || gotEvents != events+1 {
 		t.Fatalf("carry left rows=%d carried=%d events=%d, want one more row and event than %d and %d, and one carried", gotRows, carried, gotEvents, rows, events)
 	}
-	requireCarryAt(t, rig.handler, apitest.FormerB, apitest.DecodeBody[apitest.RecordedResult](t, response).Result.ID)
+	requireCarryAt(t, rig.Handler, apitest.FormerB, apitest.DecodeBody[apitest.RecordedResult](t, response).Result.ID)
 }

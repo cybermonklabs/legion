@@ -119,7 +119,7 @@ func TestAnIssueCreateTwoInstallsOvertakeStoresWhatACreateMadeAfterThemStores(t 
 		apitest.CreateDuplicateTestProject(t, handler, "SCHEMA")
 		before := apitest.IssueCreateRowCounts(t, database)
 		gateRuns, checks := 0, 0
-		(*api.ServerNearCopyGateRunForTest(served)) = func() { gateRuns++ }
+		served.NearCopyGateRun = func() { gateRuns++ }
 		service := deps.Docs.(*docs.Service)
 		service.OnWriteSchemaCheckForTest(func() {
 			if checks++; checks <= len(installs) {
@@ -129,7 +129,7 @@ func TestAnIssueCreateTwoInstallsOvertakeStoresWhatACreateMadeAfterThemStores(t 
 			}
 		})
 		testcleanup.Add(t, func() { service.OnWriteSchemaCheckForTest(nil) })
-		issue := requireAnsweredCreate(t, apitest.CreateIssueRequest(t, handler, map[string]any{
+		issue := testserver.RequireAnsweredCreate(t, apitest.CreateIssueRequest(t, handler, map[string]any{
 			"project": "SCHEMA", "title": "Astrolabe calibration drifts after a reseat",
 			"spec": apitest.DuplicateSpecAstrolabe + "\n\n:::callout{#c1}\nRecord each offset.\n:::\n",
 		}))
