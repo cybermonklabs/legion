@@ -966,6 +966,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A group's change does not record whom it took out, so a resume across one tells each reader outside the group to read all again.
   No event records when a person's limit began, so an open view ends when its reader becomes a limited member, whatever it showed, and a limited member's page reads all again at each resume.
   An SQL statement alone that makes a project private leaves no event either: its readers' views end, but their pages are not told to read again.
+  A write of the visibility that a project already has appends no event, since it takes the project from nobody.
+  A change of access whose stored payload cannot be read ends the view, since the server then cannot tell who lost the project.
   The access notice of the database can get lost, so each process of the `api` role also asks every five seconds, while a socket is open, whether anything is restricted, and if so each socket reads its reader again (the job `socket access refresh`, `internal/dispatch/api/socket_access_refresh.go`).
 
 - An events view sends an event only to a reader who sees the event's project and that of its second issue (`contracts.DispatchSecondIssueField`), which needs no statement.
@@ -980,7 +982,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - The live view of an agent and each page of its history ask `session_content_visible` before anything goes to the agent (`internal/dispatch/api/live_agent.go`, `agent_stream_history.go`).
   A refused reader gets what an agent that does not exist gives: `responding: false` in a view that stays open, and the history's `AGENT_HISTORY_NO_ANSWER` or unsupported probe.
+  A token sees a private project only where its list names it, so it is refused its own person's agent that worked in another one, which the person's browser opens.
   An open view asks again each time the socket's access epoch closes, which the check above does within five seconds of a change, and waits three seconds for the answer, so it sends nothing more ten seconds after its reader lost the agent.
+  While the database answers slowly, the check itself can take five seconds more, so the bound is then 13 seconds.
+  The check keeps that limit, because a shorter one would never get an answer from a database that needs four seconds, and the view would stay open.
   When the answer changes or does not come, the view keeps back its frames that still wait for the socket's writer and ends, and the page's next view gives the new answer.
 
 - Before a session gets a frame, the listener takes out of its Dispatch event what names a project that the session may not see (`frameprojects.Text.Cut`).

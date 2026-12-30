@@ -217,10 +217,6 @@ type Deps struct {
 	// neither Clock nor LiveSocketClock, so a test that holds a socket's reads or moves the
 	// server's clock still has its sockets pinged on the wall clock.
 	LiveSocketPingClock clock.Clock
-	// SocketAccessClock is what the check of what open sockets may see runs on. Nil is
-	// clock.Real(), as a deployment leaves it; only a test sets another. It is not Clock, so a test
-	// that moves the server's clock from one timer to the next meets none of this check's.
-	SocketAccessClock clock.Clock
 	// GoingStreamPollClock is what an open going stream's poll runs on: the wait of goingStreamPoll
 	// between two reads of the record for the frames its run stored since the last
 	// (streamGoingAnswer). Nil is clock.Real(), as a deployment leaves it; only a test sets
@@ -280,10 +276,12 @@ type Deps struct {
 	// listRouteRoster's read of the listener's session list (routeRosterTimeout, or
 	// rosterCache.timeout where a test sets one), the budget of a broadcast's resolution of its
 	// recipients (resolveBroadcastSessions, broadcastResolveAllowance), the listener client's
-	// window, the related-item check's allowance (relatedBounds), an agent view's wait for its
+	// window, the related-item check's allowance (relatedBounds), an agent view's wait for the
+	// answer whether its reader may see the agent (agentStreamSightTimeout) and for its
 	// replay (agentStreamReplayTimeout), its re-arm
 	// of the session (agentStreamWatchInterval) and its retry after a failed relay call
-	// (agentStreamRetry), a going run's window and its stream's deadline (startGoingRun,
+	// (agentStreamRetry), the check of what open sockets may see and the bound on its read
+	// (socketAccessRefreshInterval), a going run's window and its stream's deadline (startGoingRun,
 	// streamGoingAnswer), the since read's wait (sinceHorizon), the bounded closure read's start,
 	// budget and context bound (inClosureRead), a failed feed's retry (endEventsAfterFailure), a
 	// test-hook call's timeout and its poll (testHookFanout.call), the moment each agent-state

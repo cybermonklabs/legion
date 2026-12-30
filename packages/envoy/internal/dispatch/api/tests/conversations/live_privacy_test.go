@@ -351,7 +351,7 @@ func TestAHiddenAgentAnswersAsOneThatDoesNotExist(t *testing.T) {
 		for _, version := range []string{"/api/v1", "/api/v2"} {
 			for _, read := range [][]string{{"cursor"}, {"probe"}, {"probe", "true"}} {
 				response := rig.history(t, login, version, agent, read[0], read[1:]...)
-				got = append(got, fmt.Sprintf("%d %v %s", response.Code, response.Header()["Cache-Control"], strings.ReplaceAll(response.Body.String(), agent, "the agent")))
+				got = append(got, fmt.Sprintf("%d %v %s", response.Code, response.Header(), strings.ReplaceAll(response.Body.String(), agent, "the agent")))
 			}
 		}
 		client.SubscribeAgent(t, "next", absentAgent)
@@ -367,6 +367,41 @@ func TestAHiddenAgentAnswersAsOneThatDoesNotExist(t *testing.T) {
 	}
 	if seen := strings.Join(answers(bob, vaultAgent), "\n"); strings.Count(seen, vaultWords) != 4 {
 		t.Errorf("bob, whom the project lists, got\n%s\nwant the replay, the frame and two pages of history", seen)
+	}
+}
+
+func TestAPersonalTokenReadsItsPersonsAgentOnlyWhereItListsTheProject(t *testing.T) {
+	t.Parallel()
+	rig := newPrivacyRig(t, nil)
+	for _, tc := range []struct {
+		name     string
+		projects []string
+		opens    bool
+	}{
+		{"lists VAULT", []string{"VAULT"}, true},
+		{"lists no project", []string{}, false},
+	} {
+		token := apitest.MintListingToken(t, rig.Handler, bob, tc.name, tc.projects)
+		client := rig.DialBuild(t, "dev", apitest.WithBearer(token))
+		answers := map[string][]string{}
+		for _, agent := range []string{absentAgent, vaultAgent} {
+			client.SubscribeAgent(t, agent, agent)
+			got := []string{client.AgentFrame(t, agent, api.AgentEventResponderForTest)}
+			for _, version := range []string{"/api/v1", "/api/v2"} {
+				for _, before := range []string{"cursor", "probe"} {
+					response := apitest.AgentRequest(t, rig.Handler, http.MethodGet, version+"/agents/"+agent+"/stream/history?before="+before, nil, token)
+					got = append(got, fmt.Sprintf("%d %v %s", response.Code, response.Header(), strings.ReplaceAll(response.Body.String(), agent, "the agent")))
+				}
+			}
+			answers[agent] = got
+		}
+		seen, absent := answers[vaultAgent], answers[absentAgent]
+		if opens := seen[0] == responding && strings.Count(strings.Join(seen, "\n"), vaultWords) == 2; opens != tc.opens {
+			t.Errorf("bob's agent opened for his token that %s: %t, want %t:\n%s", tc.name, opens, tc.opens, strings.Join(seen, "\n"))
+		}
+		if !tc.opens && !slices.Equal(seen, absent) {
+			t.Errorf("bob's token that %s got\n%s\nwant what an absent agent answers\n%s", tc.name, strings.Join(seen, "\n"), strings.Join(absent, "\n"))
+		}
 	}
 }
 
@@ -482,6 +517,9 @@ func TestAnAgentViewEndsWhenItsQuestionGetsNoAnswer(t *testing.T) {
 	limit := rig.fake.Now().Add(api.AgentStreamSightTimeoutForTest)
 	rig.fake.AwaitArmedAt(t, "the limit of the question", limit)
 	rig.fake.Set(limit)
+	end := limit.Add(api.AgentStreamRetryForTest)
+	rig.fake.AwaitArmedAt(t, "the pause before the view's end", end)
+	rig.fake.Set(end)
 	if reason := client.EndedAs(t, "agent"); reason != api.LiveEndedDroppedForTest {
 		t.Errorf("the view ended as %q, want %q", reason, api.LiveEndedDroppedForTest)
 	}

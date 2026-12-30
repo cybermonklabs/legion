@@ -2,7 +2,6 @@ package api
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/json"
 	"encoding/json/jsontext"
@@ -118,7 +117,7 @@ func holdUnseenAgentView(ctx context.Context, stream core.LiveStreamer, sub, _ s
 }
 
 func (s *server) streamReadsSession(ctx context.Context, stream core.LiveStreamer, sessionID string) (bool, <-chan struct{}, error) {
-	ctx, cancel := cmp.Or[clock.Clock](s.Deps.SocketAccessClock, clock.Real()).WithTimeout(ctx, agentStreamSightTimeout)
+	ctx, cancel := s.Clock().WithTimeout(ctx, agentStreamSightTimeout)
 	defer cancel()
 	readerCtx, epoch, err := s.socketViewContext(ctx, stream)
 	if err != nil {
