@@ -1,12 +1,20 @@
-import { Button } from "@legion/design/ui";
+import {
+  Button,
+  Icon,
+  Select,
+  SelectItem,
+  SelectPopup,
+  SelectTrigger,
+  SelectValue,
+} from "@legion/design/ui";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import { ApiError, api, apiErrorMessage, isNotOfferedYet } from "../../api/client";
 import { type PageRead, usePageRead } from "../../api/page-error";
 import { membersQuery, meQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type { Member } from "../../api/types";
-import { armAcceptedPress } from "../../components/focus-place";
+import { armPickFrom } from "../../components/focus-place";
 import { PageError } from "../../components/PageError";
 import { QueryError } from "../../components/QueryError";
 import { RefreshFailed } from "../../components/RefreshFailed";
@@ -22,7 +30,6 @@ import {
 } from "../../components/TableShell";
 import { textPrimaryOnCanvas, textSecondaryOnCanvas } from "../../theme/shell-classes";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
-import { settingsMonoInput } from "./classes";
 
 const pageSize = 100;
 
@@ -52,6 +59,60 @@ function MembersStep({
   );
 }
 
+const MEMBER_KINDS: Readonly<Record<Member["member_kind"], string>> = {
+  full: "Full member",
+  restricted: "Limited member",
+};
+
+function MemberKind({
+  held,
+  member,
+  onPick,
+  saving,
+}: {
+  readonly held: boolean;
+  readonly member: Member;
+  readonly onPick: (kind: Member["member_kind"]) => void;
+  readonly saving: boolean;
+}): ReactNode {
+  const label = `Member kind for ${member.email}`;
+  const trigger = useRef<HTMLButtonElement>(null);
+  return (
+    <span className="inline-flex flex-wrap items-center gap-2">
+      <Select<Member["member_kind"]>
+        items={MEMBER_KINDS}
+        onValueChange={(kind) => {
+          if (kind === null || kind === member.member_kind) return;
+          if (trigger.current !== null) armPickFrom(trigger.current);
+          onPick(kind);
+        }}
+        readOnly={held}
+        value={member.member_kind}
+      >
+        <SelectTrigger
+          aria-disabled={held || undefined}
+          aria-label={label}
+          data-acts-at-once=""
+          ref={trigger}
+          sizing="content"
+        >
+          <SelectValue />
+          <Icon name="chevron-down" />
+        </SelectTrigger>
+        <SelectPopup align="start" aria-label={label}>
+          <SelectItem value="full">{MEMBER_KINDS.full}</SelectItem>
+          <SelectItem value="restricted">{MEMBER_KINDS.restricted}</SelectItem>
+        </SelectPopup>
+      </Select>
+      {saving ? (
+        <span className={`text-xs ${textSecondaryOnCanvas}`} role="status">
+          Saving…
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
 export function MembersSection(): ReactNode {
   const queryClient = useQueryClient();
   const [{ offset, step, reading }, setPage] = useState<{
@@ -59,12 +120,9 @@ export function MembersSection(): ReactNode {
     readonly step?: "next" | "previous";
     readonly reading: boolean;
   }>({ offset: 0, reading: false });
-  const me = useQuery(meQuery());
-  const canManageMembers = me.data?.admin === true;
   const query = membersQuery(pageSize, offset);
   const members = useQuery({
     ...query,
-    enabled: canManageMembers,
     placeholderData: keepPreviousData,
   });
   const save = useKeyedWrite({
@@ -99,7 +157,6 @@ export function MembersSection(): ReactNode {
   if (reading && read.fetchStatus === "idle") setPage({ offset, reading: false, step });
   const notOffered = isNotOfferedYet(read.error);
   const page = read.replaced && !notOffered ? undefined : members.data;
-  if (!canManageMembers) return null;
   if (page === undefined && (read.kind === "loading" || notOffered)) return null;
   const items = page?.items ?? [];
   const stepRead: PageRead = reading ? read : { ...read, fetchStatus: "idle" };
@@ -131,22 +188,12 @@ export function MembersSection(): ReactNode {
                     <span className="[overflow-wrap:anywhere]">{member.email}</span>
                   </TableHeadCell>
                   <TableCell>
-                    <select
-                      aria-label={`Member kind for ${member.email}`}
-                      className={`min-h-11 ${settingsMonoInput}`}
-                      aria-disabled={held || undefined}
-                      onChange={(event) => {
-                        if (held) return;
-                        const kind = event.target.value === "restricted" ? "restricted" : "full";
-                        if (kind === member.member_kind) return;
-                        armAcceptedPress(event.currentTarget);
-                        save.mutate({ email: member.email, kind });
-                      }}
-                      value={member.member_kind}
-                    >
-                      <option value="full">Full member</option>
-                      <option value="restricted">Limited member</option>
-                    </select>
+                    <MemberKind
+                      held={held}
+                      member={member}
+                      onPick={(kind) => save.mutate({ email: member.email, kind })}
+                      saving={save.isPending && save.variables?.email === member.email}
+                    />
                   </TableCell>
                 </TableRow>
               ))}

@@ -6,6 +6,7 @@ import userEvent from "@testing-library/user-event";
 import { onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks, frameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
+import { PICK_WAYS, pickBy, pickIn } from "../../__tests__/issue-picks";
 import { expectKept, expectReplaced, noAnswer, refusal } from "../../__tests__/kept-page";
 import { userOnFakeClock } from "../../__tests__/user";
 import { type ApiError, api, notOfferedYetError } from "../../api/client";
@@ -26,24 +27,10 @@ const restores: (() => void)[] = [];
 
 beforeEach(() => {
   client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
-  const getMe = spyOn(api, "getMe").mockResolvedValue({
-    admin: true,
-    cut: null,
-    kind: "user",
-    member_kind: "full",
-    person: "alice",
-    project: null,
-    project_scope: null,
-    scopes: [],
-    service: null,
-    session: null,
-    sign_in_required: false,
-  });
   listMembers = spyOn(api, "listMembers").mockResolvedValue(PAGE);
   putMember = spyOn(api, "putMember");
   restores.push(
     emulateChromiumFocusFixup(),
-    () => getMe.mockRestore(),
     () => listMembers.mockRestore(),
     () => putMember.mockRestore()
   );
@@ -66,8 +53,7 @@ function renderMembers(): void {
   );
 }
 
-const memberKind = () =>
-  screen.findByRole<HTMLSelectElement>("combobox", { name: `Member kind for ${EMAIL}` });
+const memberKind = () => screen.findByRole("combobox", { name: `Member kind for ${EMAIL}` });
 
 const readAgain = () => act(() => client.invalidateQueries({ queryKey: ["members"] }));
 
@@ -79,7 +65,7 @@ test("a member's kind keeps its select and the focus when the read after it meet
   });
   renderMembers();
   const kind = await memberKind();
-  await userEvent.setup().selectOptions(kind, "restricted");
+  await pickIn(userEvent.setup(), () => kind, "Limited member");
   await waitFor(() => expect(putMember).toHaveBeenCalledTimes(1));
   await screen.findByRole("button", { name: "Retry" });
   expect(kind).toBeInTheDocument();
@@ -96,9 +82,9 @@ test("a member's kind can still be changed after a later read of the members get
   expectKept("the members", kind, "the member's kind");
   expect(kind).not.toHaveAttribute("aria-disabled");
 
-  await userEvent.setup().selectOptions(kind, "restricted");
+  await pickIn(userEvent.setup(), () => kind, "Limited member");
   await waitFor(() => expect(putMember).toHaveBeenCalledTimes(1));
-  await waitFor(() => expect(kind.value).toBe("restricted"));
+  await waitFor(() => expect(kind).toHaveTextContent(/^Limited member$/));
 });
 
 test("the members go when Dispatch refuses a later read of them, and stay gone while the next gets no answer", async () => {
@@ -588,19 +574,49 @@ test.each(["leaves", "leaves and comes back"])(
   }
 );
 
-test("a member's kind hands the focus to the error's Retry when Dispatch refuses the read after it", async () => {
-  putMember.mockImplementation(async () => {
-    await frameAndTasks();
-    listMembers.mockRejectedValue(refusal());
-    return { ...member, member_kind: "restricted" };
-  });
-  renderMembers();
-  const kind = await memberKind();
-  await userEvent.setup().selectOptions(kind, "restricted");
-  await waitFor(() => expect(kind).not.toBeInTheDocument());
-  await afterFrameAndTasks();
-  expectReplaced("You cannot read this");
-});
+test.each(PICK_WAYS)(
+  "a member's kind keeps the focus, takes no second pick and says that it saves until its write ends, picked %s",
+  async (how) => {
+    const saved = Promise.withResolvers<Member>();
+    putMember.mockReturnValue(saved.promise);
+    renderMembers();
+    const kind = await memberKind();
+    const user = userEvent.setup();
+    await pickBy(how, user, kind, "Limited member");
+    await waitFor(() => expect(putMember).toHaveBeenCalledTimes(1));
+    await afterFrameAndTasks();
+    expect(kind).toHaveFocus();
+    expect(kind).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByRole("status")).toHaveTextContent("Saving…");
+    await user.keyboard("l");
+    await pickBy("with the arrows and Enter", user, kind, "Limited member");
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(kind).toHaveAttribute("aria-expanded", "false"));
+    expect(putMember).toHaveBeenCalledTimes(1);
+
+    await act(async () => saved.resolve({ ...member, member_kind: "restricted" }));
+    await waitFor(() => expect(kind).not.toHaveAttribute("aria-disabled"));
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(kind).toHaveFocus();
+  }
+);
+
+test.each(PICK_WAYS)(
+  "a member's kind hands the focus to the error's Retry when Dispatch refuses the read after it, picked %s",
+  async (how) => {
+    putMember.mockImplementation(async () => {
+      await frameAndTasks();
+      listMembers.mockRejectedValue(refusal());
+      return { ...member, member_kind: "restricted" };
+    });
+    renderMembers();
+    const kind = await memberKind();
+    await pickBy(how, userEvent.setup(), kind, "Limited member");
+    await waitFor(() => expect(kind).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+    expectReplaced("You cannot read this");
+  }
+);
 
 test("Retry of members that never loaded stays while its read is out, sends one read for two presses, and hands the focus on once they load", async () => {
   listMembers.mockRejectedValue(noAnswer());

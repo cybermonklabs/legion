@@ -61,6 +61,7 @@ import { spyOnTimingMarks } from "../../__tests__/first-screen-timing";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { focusedName, heldNotDisabled, pressHeld } from "../../__tests__/held-press";
+import { pickIn } from "../../__tests__/issue-picks";
 import {
   errorFrame,
   type FakeLiveSocket,
@@ -6617,12 +6618,19 @@ async function renderWithPickers(replay: AgentStreamFrame[]): Promise<LiveView> 
   return view;
 }
 
-function picker(name: "Model" | "Thinking level"): HTMLSelectElement {
-  return screen.getByRole("combobox", { name }) as HTMLSelectElement;
+function picker(name: "Model" | "Thinking level"): HTMLElement {
+  return screen.getByRole("combobox", { name });
 }
 
-function held(select: HTMLSelectElement): boolean {
-  return select.getAttribute("aria-disabled") === "true";
+async function pickModelOnFakeClock(model: string): Promise<void> {
+  const user = userOnFakeClock();
+  await user.click(picker("Model"));
+  await tick(20);
+  await pickIn(user, () => picker("Model"), model);
+}
+
+function held(trigger: HTMLElement): boolean {
+  return trigger.getAttribute("aria-disabled") === "true";
 }
 
 function spyOnSwitchSends() {
@@ -6650,9 +6658,9 @@ test("the header shows the model and thinking level each settings frame reports,
     commandsFrame(3, SWITCHES),
   ]);
 
-  expect(picker("Model").value).toBe("anthropic/model-a");
+  expect(picker("Model").textContent).toBe("anthropic/model-a");
   expect(screen.getByTestId("agent-session-model").textContent).toBe("anthropic/model-a");
-  expect(picker("Thinking level").value).toBe("auto");
+  expect(picker("Thinking level").textContent).toBe("auto");
   expect(screen.queryByTestId("agent-settings-notice")).not.toBeInTheDocument();
 
   view.frame(
@@ -6661,9 +6669,9 @@ test("the header shows the model and thinking level each settings frame reports,
       thinking: { level: null, levels: ["low", "high"] },
     })
   );
-  await waitFor(() => expect(picker("Model").value).toBe("openai/fallback"));
+  await waitFor(() => expect(picker("Model").textContent).toBe("openai/fallback"));
   expect(screen.getByTestId("agent-session-model").textContent).toBe("openai/fallback");
-  expect(picker("Thinking level").value).toBe("");
+  expect(picker("Thinking level").textContent).toBe("model default");
   expect(screen.getByTestId("agent-session-thinking").textContent).toBe("model default");
 });
 
@@ -7023,7 +7031,7 @@ test("a pick sends /model or /effort as a Send for a running session, whatever S
   const view = await renderWithPickers([settingsFrame(1), commandsFrame(2, SWITCHES)]);
   await pickMode(user, "btw");
 
-  await user.selectOptions(picker("Model"), "custom/model@v2:high");
+  await pickIn(user, () => picker("Model"), "custom/model@v2:high");
   await waitFor(() =>
     expect(createAgentMessage).toHaveBeenCalledWith(
       SESSION,
@@ -7039,7 +7047,7 @@ test("a pick sends /model or /effort as a Send for a running session, whatever S
   ]);
   await waitFor(() => expect(held(picker("Thinking level"))).toBe(false));
 
-  await user.selectOptions(picker("Thinking level"), "high");
+  await pickIn(user, () => picker("Thinking level"), "high");
   await waitFor(() =>
     expect(createAgentMessage).toHaveBeenLastCalledWith(
       SESSION,
@@ -7061,7 +7069,7 @@ test("while a switch waits the pickers and Send hold, and its reply and frame la
   await type(user, input, "and then run the tests");
   await waitFor(() => expect(sendHeld()).toBe(false));
 
-  await user.selectOptions(picker("Model"), "anthropic/model-b");
+  await pickIn(user, () => picker("Model"), "anthropic/model-b");
   expect((await screen.findByTestId("agent-switch-status")).textContent).toBe(
     "Switching model to anthropic/model-b…"
   );
@@ -7074,7 +7082,7 @@ test("while a switch waits the pickers and Send hold, and its reply and frame la
   );
   expect(input).toHaveAccessibleName("Waiting for the session to answer the switch…");
   expect(input.value).toBe("and then run the tests");
-  expect(picker("Model").value).toBe("anthropic/model-a");
+  expect(picker("Model").textContent).toBe("anthropic/model-a");
 
   const first = message("switch-1", "/model anthropic/model-b");
   await view.storeThread([
@@ -7085,13 +7093,13 @@ test("while a switch waits the pickers and Send hold, and its reply and frame la
       "The session answered: Model set to anthropic/model-b."
     )
   );
-  expect(picker("Model").value).toBe("anthropic/model-a");
+  expect(picker("Model").textContent).toBe("anthropic/model-a");
   expect(held(picker("Model"))).toBe(false);
   expect(sendHeld()).toBe(false);
   view.frame(settingsFrame(3, { model: "anthropic/model-b" }));
-  await waitFor(() => expect(picker("Model").value).toBe("anthropic/model-b"));
+  await waitFor(() => expect(picker("Model").textContent).toBe("anthropic/model-b"));
 
-  await user.selectOptions(picker("Thinking level"), "high");
+  await pickIn(user, () => picker("Thinking level"), "high");
   await waitFor(() => expect(sendHeld()).toBe(true));
   view.frame(
     settingsFrame(4, {
@@ -7099,7 +7107,7 @@ test("while a switch waits the pickers and Send hold, and its reply and frame la
       thinking: { level: "high", levels: ["auto", "low", "high"] },
     })
   );
-  await waitFor(() => expect(picker("Thinking level").value).toBe("high"));
+  await waitFor(() => expect(picker("Thinking level").textContent).toBe("high"));
   expect(screen.getByTestId("agent-switch-status").textContent).toBe(
     "Switching thinking level to high…"
   );
@@ -7118,7 +7126,7 @@ test("while a switch waits the pickers and Send hold, and its reply and frame la
     )
   );
   expect(sendHeld()).toBe(false);
-  expect(picker("Thinking level").value).toBe("high");
+  expect(picker("Thinking level").textContent).toBe("high");
 });
 
 test("a refused switch shows the session's reason and the header keeps its values", async () => {
@@ -7126,7 +7134,7 @@ test("a refused switch shows the session's reason and the header keeps its value
   spyOnSwitchSends();
   const view = await renderWithPickers([settingsFrame(1), commandsFrame(2, SWITCHES)]);
 
-  await user.selectOptions(picker("Model"), "openai/model-c");
+  await pickIn(user, () => picker("Model"), "openai/model-c");
   await screen.findByTestId("agent-switch-status");
   await view.storeThread([
     {
@@ -7139,9 +7147,9 @@ test("a refused switch shows the session's reason and the header keeps its value
       "The session answered: Failed to set model: No API key for openai/model-c"
     )
   );
-  expect(picker("Model").value).toBe("anthropic/model-a");
+  expect(picker("Model").textContent).toBe("anthropic/model-a");
   expect(screen.getByTestId("agent-session-model").textContent).toBe("anthropic/model-a");
-  expect(picker("Thinking level").value).toBe("auto");
+  expect(picker("Thinking level").textContent).toBe("auto");
 });
 
 test("a pending switch shows a failed delivery even after the reply deadline", async () => {
@@ -7159,11 +7167,12 @@ test("a pending switch shows a failed delivery even after the reply deadline", a
     state: "pending",
   } as const;
   const sent = message("switch-1", "/model anthropic/model-b", { deliveries: [attempt] });
-  spyOnSwitchSends().mockResolvedValue(sent);
+  const answer = Promise.withResolvers<Message>();
+  spyOnSwitchSends().mockReturnValue(answer.promise);
   const view = await renderWithPickers([settingsFrame(1), commandsFrame(2, SWITCHES)]);
   await onFakeClock(async () => {
-    const user = userOnFakeClock();
-    await user.selectOptions(picker("Model"), "anthropic/model-b");
+    await pickModelOnFakeClock("anthropic/model-b");
+    await act(async () => answer.resolve(sent));
     await tick(0);
     expect(screen.getByTestId("agent-switch-status").textContent).toBe(
       "Switching model to anthropic/model-b…"
@@ -7195,8 +7204,7 @@ test("a switch whose key has run out says so, and frees the pickers", async () =
   await renderWithPickers([settingsFrame(1), commandsFrame(2, SWITCHES)]);
 
   await onFakeClock(async () => {
-    const user = userOnFakeClock();
-    await user.selectOptions(picker("Model"), "anthropic/model-b");
+    await pickModelOnFakeClock("anthropic/model-b");
     await tick(0);
     expect(createAgentMessage).toHaveBeenCalledTimes(1);
 
@@ -7220,8 +7228,7 @@ test("a switch the reader stopped says picking again sends a new switch", async 
   await screen.findByRole("combobox", { name: "Model" });
 
   await onFakeClock(async () => {
-    const user = userOnFakeClock();
-    await user.selectOptions(picker("Model"), "anthropic/model-b");
+    await pickModelOnFakeClock("anthropic/model-b");
     await jump(SEND_DEADLINE_MS);
     const late = writesOf(view)
       .rows()
@@ -7737,7 +7744,7 @@ test("a pending switch holds its own session's Send, and a send out on another h
   await screen.findByRole("combobox", { name: "Model" });
   await modeSettled("steer");
 
-  await user.selectOptions(picker("Model"), "anthropic/model-b");
+  await pickIn(user, () => picker("Model"), "anthropic/model-b");
   await waitFor(() =>
     expect(createAgentMessage).toHaveBeenCalledWith(
       SESSION,

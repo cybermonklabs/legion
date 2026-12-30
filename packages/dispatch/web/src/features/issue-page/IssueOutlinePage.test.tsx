@@ -9,7 +9,7 @@ import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { afterFrameAndTasks, frameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { focusedName, heldNotDisabled, pressHeld } from "../../__tests__/held-press";
-import { signedInHolding } from "../../__tests__/issue-picks";
+import { PICK_WAYS, pickBy, signedInHolding } from "../../__tests__/issue-picks";
 import { expectKept, noAnswer, refusal } from "../../__tests__/kept-page";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { pickNamed } from "../../__tests__/list-picks";
@@ -580,30 +580,32 @@ test.each([
   }
 );
 
-test("a picked Status hands the focus to the error's Back to inbox when Dispatch refuses the read after it", async () => {
-  const user = userEvent.setup();
-  const stopFocusFixup = emulateChromiumFocusFixup();
-  const page = openOutlinePage({ of: { ...issue, status: "todo" } });
-  const patchIssue = answerIssuePatches().mockImplementation(async () => {
-    await frameAndTasks();
-    await frameAndTasks();
-    page.getIssue.mockRejectedValue(new ApiError(403, { error: "not yours" }));
-    throw savedBefore;
-  });
-  try {
-    const status = await screen.findByLabelText("Status");
-    act(() => status.focus());
-    await user.selectOptions(status, "in_progress");
-    await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
-    const landing = await screen.findByRole("link", { name: "Back to inbox" });
-    await afterFrameAndTasks();
-    expect(focusedName(landing, "Back to inbox")).toBe("Back to inbox");
-  } finally {
-    page.restore();
-    stopFocusFixup();
-    patchIssue.mockRestore();
+test.each(PICK_WAYS)(
+  "a picked Status hands the focus to the error's Back to inbox when Dispatch refuses the read after it, picked %s",
+  async (how) => {
+    const user = userEvent.setup();
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const page = openOutlinePage({ of: { ...issue, status: "todo" } });
+    const patchIssue = answerIssuePatches().mockImplementation(async () => {
+      await frameAndTasks();
+      await frameAndTasks();
+      page.getIssue.mockRejectedValue(new ApiError(403, { error: "not yours" }));
+      throw savedBefore;
+    });
+    try {
+      const status = await screen.findByLabelText("Status");
+      await pickBy(how, user, status, "In progress");
+      await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
+      const landing = await screen.findByRole("link", { name: "Back to inbox" });
+      await afterFrameAndTasks();
+      expect(focusedName(landing, "Back to inbox")).toBe("Back to inbox");
+    } finally {
+      page.restore();
+      stopFocusFixup();
+      patchIssue.mockRestore();
+    }
   }
-});
+);
 
 const HEADER_SAVES = {
   "Close issue": { from: { ...issue, status: "todo" }, by: "the menu", to: { status: "done" } },

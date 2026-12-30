@@ -11,7 +11,7 @@ import {
   mintAgentToken,
   patchIssue,
 } from "./api";
-import { listTrigger } from "./filters";
+import { listTrigger, pickFromList } from "./filters";
 import { afterPress, expectFocus, untilRoutesSeeRequests } from "./held-press";
 import { openIssueDetails } from "./issue-details";
 import { openDetails } from "./issue-page";
@@ -205,8 +205,7 @@ for (const { after, savedBefore } of READS) {
     const reads = await refuseReadsAfterWrite(page, `/api/v1/issues/${key}`, { savedBefore });
     await page.goto(`/issues/${key}`);
     const status = page.getByRole("combobox", { exact: true, name: "Status" });
-    await status.focus();
-    await status.selectOption("in_progress");
+    await pickFromList(status, "In progress");
     const back = page.getByRole("link", { exact: true, name: "Back to inbox" });
     await expect(back).toBeVisible();
     expect(reads.written(), "the pick sends one write").toBe(1);

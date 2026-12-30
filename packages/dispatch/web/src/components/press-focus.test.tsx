@@ -15,6 +15,7 @@ import {
   pressWriteOut,
   useFocusLossOwner,
 } from "./focus-place";
+import { StatusSelect } from "./list/status-select";
 import { focusGoesTo, pageMoveAhead, useFocusAfterPress } from "./press-focus";
 
 function Shell({ aside, children }: { aside?: ReactNode; children: ReactNode }): ReactNode {
@@ -90,6 +91,19 @@ test("a click passes over a control at which the reader's next key would act at 
       <button data-acts-at-once="" type="button">
         Discard
       </button>
+    </>
+  );
+  await userEvent.click(button("Leave"));
+  await settled();
+  expect(button("Before")).toHaveFocus();
+});
+
+test("a click passes over the Status picker, on which a letter picks a status at once", async () => {
+  shell(
+    <>
+      <button type="button">Before</button>
+      <Leaving />
+      <StatusSelect isClosed={false} label="Status" onPick={() => {}} status="todo" />
     </>
   );
   await userEvent.click(button("Leave"));

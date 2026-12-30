@@ -1,9 +1,11 @@
+import { expect } from "bun:test";
 import type { QueryKey } from "@tanstack/react-query";
-import { within } from "@testing-library/react";
+import { act, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 
 import { DispatchQueryClient } from "../api/query-client";
 import type { Issue, IssueDetails } from "../api/types";
+import { afterFrameAndTasks } from "./frames";
 import { panelOf } from "./list-picks";
 
 export const issue: Issue = {
@@ -92,6 +94,42 @@ export async function pickIn(
 ): Promise<void> {
   if (trigger().getAttribute("aria-expanded") !== "true") await user.click(trigger());
   await user.click(await within(panelOf(trigger())).findByRole("option", { name }));
+}
+
+type PickWay = "with the mouse" | "with the arrows and Enter" | "with a letter on the closed list";
+
+export const PICK_WAYS: PickWay[] = [
+  "with the mouse",
+  "with the arrows and Enter",
+  "with a letter on the closed list",
+];
+
+export async function pickBy(
+  way: PickWay,
+  user: UserEvent,
+  trigger: HTMLElement,
+  name: string
+): Promise<void> {
+  if (way === "with the mouse") {
+    await pickIn(user, () => trigger, name);
+    return;
+  }
+  act(() => trigger.focus());
+  await afterFrameAndTasks();
+  if (way === "with a letter on the closed list") {
+    await user.keyboard(name.charAt(0).toLowerCase());
+    return;
+  }
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(trigger).toHaveAttribute("aria-expanded", "true"));
+  await afterFrameAndTasks();
+  await user.keyboard("{ArrowDown}{Enter}");
+}
+
+export async function openChoices(user: UserEvent, trigger: HTMLElement): Promise<HTMLElement> {
+  if (trigger.getAttribute("aria-expanded") !== "true") await user.click(trigger);
+  await waitFor(() => expect(trigger).toHaveAttribute("aria-expanded", "true"));
+  return panelOf(trigger);
 }
 
 export async function pickRepo(
