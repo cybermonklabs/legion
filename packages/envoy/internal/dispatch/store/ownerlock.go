@@ -91,11 +91,12 @@ type ownerLockLevel struct {
 	statement string
 	skips     bool
 	named     string
+	mode      turnMode
 }
 
 var (
-	ownerLockExclusive = &ownerLockLevel{statement: ownersLock}
-	ownerLockShared    = &ownerLockLevel{statement: ownersLockShared, named: " for share"}
+	ownerLockExclusive = &ownerLockLevel{statement: ownersLock, mode: turnExclusive}
+	ownerLockShared    = &ownerLockLevel{statement: ownersLockShared, named: " for share", mode: turnShared}
 	ownerLockTry       = &ownerLockLevel{statement: ownersTryLock, skips: true, named: " without waiting"}
 )
 
@@ -143,6 +144,12 @@ func LockOwners(ctx context.Context, q OwnerLocker, owners ...Owner) error {
 }
 
 func lockOwnersAt(ctx context.Context, q OwnerLocker, level *ownerLockLevel, owners []Owner, read *guardedRead) ([]Owner, error) {
+	if turn := openingTurn(q); turn != nil && !level.skips {
+		return owners, turn.take(ctx, q, ownerTurnLocks(owners), level.mode, read)
+	}
+	if watch := watchedTurns.Load(); watch != nil && !level.skips {
+		watch.locks(q, owners)
+	}
 	keys := lockKeys(owners)
 	if level.skips {
 		rows, err := q.Query(ctx, level.statement, OwnerLockNamespace, keys)
@@ -258,6 +265,9 @@ func (read *guardedRead) scan(results pgx.BatchResults) error {
 // QueueLockOwner waits for nothing where its transaction already holds the owner's lock exclusive,
 // because PostgreSQL grants a transaction again at once an advisory lock that it holds.
 func QueueLockOwner(b *WriteBatch, owner Owner) {
+	if watchedTurns.Load() != nil {
+		b.watched = append(b.watched, owner)
+	}
 	b.QueueLockWait(fmt.Sprintf("lock %s %s", owner.Kind, owner.Key), ownerLock, OwnerLockNamespace, owner.LockKey())
 }
 

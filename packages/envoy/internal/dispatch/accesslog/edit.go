@@ -53,7 +53,7 @@ func EditOf(ctx context.Context) Edit {
 	return Edit{rec: rec}
 }
 
-// AwaitTurn records that a conditional edit joins the queue of its document's conditional edits now,
+// AwaitTurn records that the edit starts to wait for its turn among the edits of its document now,
 // for edit_queue_wait_ms. The caller calls answered once the edit has its turn or gave up.
 func (e Edit) AwaitTurn() (answered func()) {
 	return e.timed(func(facts *editFacts) **time.Duration { return &facts.queueWait })

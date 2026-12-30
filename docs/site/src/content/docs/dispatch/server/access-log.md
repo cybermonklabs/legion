@@ -41,7 +41,7 @@ The line must never hold a token, a cookie, the raw query string, a request body
 An issue list's line names only the query parameters that the lists take (`query_keys`): any other name in a query can be text that its caller wrote, as after an `&` that a search did not encode.
 
 Dashboard pages and assets, health checks and metrics scrapes write no access line, so that they do not bury the callers; a page or asset request refused for its `X-Forwarded-For` does write one.
-A missing line does not prove that a request never arrived: the `403` for a cookie write from another origin or at a former address, the `421` for a wrong host in local sign-in mode, the `503 NOT_READY` of a process that is starting, and the `307` that Go's request router gives an unclean path or one without its trailing slash come before any route and write none.
+A missing line does not prove that a request never arrived: the `403` for a cookie write from another origin or at a former address, the `421` for a wrong host in local sign-in mode, the `503 NOT_READY` of a process that is starting or stopping, and the `307` that Go's request router gives an unclean path or one without its trailing slash come before any route and write none.
 After `DISPATCH_API_V1_END`, the `410` for a request to a path under `/api/v1` does write one, so that its `address` and `user_agent` show what still calls that version; a `/api/v1` read that a `GET /api/v2/reference-reads` request names is answered `410` too, with no line of its own.
 On a line whose `caller_kind` is `session`, the session id is the caller's own text unless `credential` starts with `broker-token:`.
 For callers that share one credential, `address` and `user_agent` can tell them apart.
@@ -59,17 +59,19 @@ Join the token line's `grant_id` to `grant` on the broker's `broker: released a 
 
 The line of a `POST` to a document's `edits` route also has these fields:
 
-- `edit_queue_wait_ms`: the wait of an edit with a `precondition` for its turn among the other such edits of its document in this process.
+- `edit_queue_wait_ms`: the wait of an edit with operations or a `precondition` for its turn among the other such edits of its document in this process, without the load that follows.
 
 - `edit_lock_wait_ms`: its wait for the lock that all writes to the document's issue share, or all writes to the document where it has no issue, from the request for the lock to the database's answer.
 
 - `edit_lock_held_ms`: the time from that answer to the end of its commit or its rollback, with its waits for any further locks.
   The database can release the lock earlier when it aborts the transaction.
 
-- `edit_load_ms`: its loads of the document from the database, with decoding and construction of the copy that the edit changes, including a check or copy of a document already in memory during the load.
+- `edit_load_ms`: its loads of the document from the database, whole or only the updates that a copy in memory lacks, with decoding and construction of the copy that the edit changes, including a check or copy of a document already in memory during the load.
 
-- `edit_servers_wait_ms`: its question to the other Dispatch processes about what they hold of the document, from the send to the answer of the process that owns the document or to the end of the wait, including a failed send.
-  Only an edit that writes text asks, and only when another process owns the document.
+- `edit_servers_wait_ms`: its questions to other Dispatch processes about the document, from each send to the answer of the process that owns it or to the end of the wait, including a failed send.
+  It asks only when another process owns the document.
+  An edit that writes text asks what that process holds of it.
+  An edit that replaces the stored history of a document past the decode limit asks whether the document is open there, and can also ask whether that process still runs.
 
 - `edit_document_open`: whether this process had the document open when the edit first read it, including prevalidation.
 
@@ -80,16 +82,34 @@ A missing field is a step that the edit did not need or did not reach, so a `0` 
 `edit_history_bytes` is also missing when its read failed or took longer than 250 ms: the edit goes on without it.
 An edit of an open document usually loads nothing.
 A true `edit_document_open` beside an `edit_load_ms` means that a later read needed the stored history: the open copy was behind the database, or it closed in between.
-The load and the wait for another process are part of `edit_lock_held_ms` when they happen under the lock, so do not add them to it.
+An edit with operations or a `precondition` loads a document that is not open before it asks for the lock, so that load is not part of `edit_lock_held_ms`.
+A later load and the wait for another process are part of `edit_lock_held_ms` when they happen under the lock, so do not add them to it.
 After its commit, an edit that added text checks that the document kept it, and can load the document again: that time is in `elapsed_ms` alone.
 
 ## Access writer
 
-A log pipe that stops reading holds no request on its access line: the lines wait in a bounded queue, and a goroutine of their own writes them.
-A full queue drops new lines, so an access line is no guarantee, and `envoy_dispatch_access_lines_total` counts each line under `written`, `dropped`, `failed` or `abandoned`.
-No scrape reads `abandoned`: it counts the lines still queued at the end of a shutdown, after the HTTP server has stopped, and one WARN line names their count.
-A SIGKILL or an out-of-memory kill loses the queued lines and counts none.
-Dispatch writes its other log lines synchronously, so a pipe that stops reading still stalls whatever writes one, the shutdown included, until Kubernetes ends the pod at its grace period.
+A log pipe that stops reading holds no request on its access line or on a diagnostic written to that pipe.
+Both use bounded queues with writer goroutines.
+Until the diagnostic queue starts, before the server listens, diagnostics go straight to standard error, and a logger made in that time writes to the queue once it has started.
+The serving diagnostic queue and the stop-report queue each hold at most 4,096 writes or 8 MiB of queued data, and one write can hold several lines, as a search coverage report does.
+The access queue has the same limits.
+Queued data is not the whole buffer allocation: a writer also holds its in-flight line and small buffers for reuse.
+Each writer bounds the sum of its line-buffer capacities at 24 MiB, or 72 MiB across the three writers, excluding allocator and queue bookkeeping overhead.
+Once drained, each retains at most 8 MiB plus 2 KiB of line-buffer capacity; buffers larger than 2 KiB are not kept for reuse.
+A full queue drops new lines, so an access line is no guarantee, and `envoy_dispatch_access_lines_total` counts each access line under `written`, `dropped`, `failed` or `abandoned`.
+Diagnostics and stop reports count separately in `envoy_dispatch_diagnostic_lines_total`, under the same four outcomes.
+Their queued writes can also be lost at a full queue, a failed write or the exit deadline.
+A job that holds a lease writes its diagnostics to the diagnostic queue too, so a held pipe does not delay its pass or the release of its lease.
+
+Shutdown gives application requests and documents their drain budgets before closing the access writer.
+It counts lines left at the writer's drain bound as `abandoned` while the same HTTP endpoint can still answer `/metrics`.
+That endpoint stays available until the process exits, without waiting for a scraper, but when the server's listener itself has failed, `/metrics` ends with it.
+A SIGKILL, an out-of-memory kill or a crash from a panic loses queued lines and counts none.
+At stop entry, the default diagnostic logger switches to a separate, empty stop-report queue, so a full request-diagnostic queue does not consume its capacity.
+Callers enqueue stop diagnostics; a single reporter goroutine writes them to the pipe.
+Exit joins its writes only after access-line accounting, within the exit budget.
+The stop-report queue can also overflow or abandon lines at that bound, including reports from document shutdown.
+Neither the drain nor the possible metrics response waits for those pipe writes.
 
 ## Handler error lines
 

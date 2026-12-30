@@ -59,6 +59,8 @@ const (
 // same words.
 const Message = "dispatch: request"
 
+const RolesMessage = "dispatch: roles"
+
 var stderrLogger = slog.New(logging.NewCloudHandler(os.Stderr))
 
 var installed atomic.Pointer[slog.Logger]
@@ -163,6 +165,7 @@ type recorder struct {
 	searchKey              string
 	searchShape            string
 	searchFallback         string
+	overloadRefusal        string
 	searchDegraded         string
 	searchDegradedCause    string
 	nearCopy, relatedCheck notedStep
@@ -898,12 +901,19 @@ func MarkedClosedByClient(ctx context.Context) bool {
 // Detached masks, and a context.WithoutCancel of the request's context, which carries its line
 // but never ends, answer false. A child of that last one, which the server cancels itself, answers
 // true once the client has left.
+// Once a stream's recorded deadline is reached, ClientEnded reports false.
 func ClientEnded(ctx context.Context) bool {
 	if ctx.Err() != context.Canceled {
 		return false
 	}
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
-	return rec != nil && errors.Is(rec.request.Err(), context.Canceled)
+	if rec == nil || !errors.Is(rec.request.Err(), context.Canceled) {
+		return false
+	}
+	rec.mu.Lock()
+	deadline := rec.stream.deadline
+	rec.mu.Unlock()
+	return deadline.IsZero() || time.Now().Before(deadline)
 }
 
 // MarkClientEnded marks the line of ctx's request closed by its client when ClientEnded(ctx): the
@@ -1120,6 +1130,19 @@ func NoteReadShape(ctx context.Context, shape string) {
 	rec.mu.Unlock()
 }
 
+// NoteOverloadRefusal records that the request's answer refuses work to stay within a limit, under
+// the refusal's error code, which OverloadRefusalsMetric counts once for the answer. A later call
+// replaces the earlier.
+func NoteOverloadRefusal(ctx context.Context, code string) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return
+	}
+	rec.mu.Lock()
+	rec.overloadRefusal = code
+	rec.mu.Unlock()
+}
+
 // CutSource is where the cut of a past-time request came from. Zero means no cut.
 type CutSource uint8
 
@@ -1295,19 +1318,19 @@ func NoteStreamEnd(ctx context.Context, cause string) {
 	}
 }
 
-// Deadline records at, the write deadline the stream set on its connection, on the real clock as
-// a connection's deadline is; a later call replaces it. net/http cancels the request's context
-// when a write fails at that deadline, as it does when the client closes, so from the first call
-// the recorder watches for the context's end and reads when it came: an end at or after the
-// deadline is the server's timeout and not the client's close, so MarkClosedByClient reports false
-// for it, and the line of a stream that ends early names stream_end=timeout beside aborted=true.
-// An end before it is the client's close, as on any route.
+// Deadline records the deadline the stream sets for reads and writes on its connection.
+// The deadline uses the real clock, and a later call replaces it. net/http cancels the
+// request's context if a read or write meets the deadline. The recorder compares the
+// time of the cancel with the deadline and logs stream_end=timeout and aborted=true
+// if the deadline cuts the stream short. A cancel before the deadline is a client close.
 func (s Stream) Deadline(at time.Time) {
 	if s.rec == nil {
 		return
 	}
 	stream := &s.rec.stream
+	s.rec.mu.Lock()
 	stream.deadline = at
+	s.rec.mu.Unlock()
 	if stream.cancelled == nil {
 		cancelled := make(chan time.Time, 1)
 		stream.cancelled = cancelled
@@ -1498,20 +1521,17 @@ func closedRecorder(w http.ResponseWriter) *recorder {
 // read that meets the end of the stream), or reset the stream, or a deadline set on the connection
 // ran out. A client that gives up waiting - a page at its own deadline, a proxy at its timeout -
 // closes the same way, so a 499 says the client left, and its line's elapsed_ms says how long it
-// waited. One Dispatch route leaves a deadline set on its connection while its handler works: api's
-// streamed issue listing (GET /api/v1/issues), whose bound is its connection's write deadline and
-// which records that deadline on its line (Stream.Deadline). A cancel at or after it is the
-// server's timeout: MarkClosedByClient reports false, and the stream's line, of an early end,
-// reads stream_end=timeout and aborted=true, a fault and never a 499; only a cancel before it is
-// the client's close. No other route leaves a deadline set on its connection past the end of the
-// body while its handler works (api's readFor), and Dispatch shuts down without closing a
+// waited. Streamed listings set one deadline for reading and writing and record that same deadline
+// on the log line (Stream.Deadline). A cancel at or after it is the server's timeout:
+// MarkClosedByClient reports false, and the line of an early end reads stream_end=timeout and
+// aborted=true. A cancel before it is the client's close. Dispatch shuts down without closing a
 // connection under a request (cmd/dispatch's shutdown). A cancel that Dispatch makes - a handler's
 // own context, the server's lifetime - leaves it live. w is the writer a handler was given: the
 // walk follows each layer's Unwrap, as http.ResponseController does. A Part answers for the
 // request it is a part of and marks nothing: the request's own handler marks it, on its goroutine,
 // once its parts are done. A writer this package did not wrap, or one that hides what it wraps
-// (api.keyedAnswer, whose answer a key keeps), reports false. A route that ends the body it has
-// begun when its client closes (api's streamed issue listing) panics with http.ErrAbortHandler
+// (api.keyedAnswer, whose answer a key keeps), reports false. A streamed listing that ends the
+// body it has begun when its client closes panics with http.ErrAbortHandler
 // after it marks the request closed, so net/http drops the connection and a client that only
 // half-closed does not read the cut body as whole; the line of a marked request reads 499 and
 // never aborted.
@@ -1783,6 +1803,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	inboxQuoted, inboxQuotedSet := rec.inboxQuoted, rec.inboxQuotedSet
 	ciHeads, ciHeadsSet := rec.ciHeads, rec.ciHeadsSet
 	edit := rec.edit
+	overloadRefusal := rec.overloadRefusal
 	rec.mu.Unlock()
 	status, closed := rec.status, rec.closedByClient.Load()
 	switch {
@@ -1800,6 +1821,9 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 			observed = http.StatusInternalServerError
 		}
 		rec.observer.observe(rec.method, rec.route, observed, observedEnd.Sub(rec.start))
+	}
+	if rec.observer != nil && overloadRefusal != "" {
+		rec.observer.refused(rec.method, rec.route, status, overloadRefusal)
 	}
 	if rec.observer != nil && rec.priorities.api != 0 {
 		observed := status

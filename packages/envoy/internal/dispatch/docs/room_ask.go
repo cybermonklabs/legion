@@ -67,6 +67,11 @@ func (s *Service) askRoomOwner(ctx context.Context, standing roomowner.Standing,
 	return answers, err
 }
 
+func (s *Service) probeRoomOwner(ctx context.Context, process string) error {
+	defer accesslog.EditOf(ctx).AskServers()()
+	return s.roomBus.Probe(ctx, process)
+}
+
 // Queried gives up only the ownership fence the asker read, and only the first time it judges a
 // question, since the bus can bring a question late or again. It remembers each one for twice the
 // minute that a seal opens for, because an asker's clock can be ahead of this process's. Past its

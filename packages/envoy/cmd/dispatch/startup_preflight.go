@@ -24,11 +24,11 @@ import (
 )
 
 func prepareStartup(build buildOptions) *startupState {
-	logs := os.Stderr
+	log := &switchedLines{direct: os.Stderr}
 	if build.holdLines {
-		logs = os.Stdout
+		log.direct = os.Stdout
 	}
-	slog.SetDefault(slog.New(slog.NewTextHandler(logs, nil)))
+	slog.SetDefault(slog.New(slog.NewTextHandler(log, nil)))
 	env := processSettings()
 	slog.Info("dispatch: starting", "processor", processor.Name())
 	boot, err := resolveBootConfig(env)
@@ -116,6 +116,7 @@ func prepareStartup(build buildOptions) *startupState {
 		leases:          leases,
 		declaredCallers: declaredCallers,
 		met:             metrics.New(),
+		log:             log,
 	}
 	state.lines.Watch(signals, state.killAfter)
 	state.cancel = func() {
@@ -138,6 +139,12 @@ func (state *startupState) holdStopForSignal() {
 const heldStandardErrorFD = 3
 
 const stopEndedLine = "dispatch: the ordered stop and its deferred cleanup ended"
+
+func (state *startupState) reportStopEnded() {
+	if state.holdLines {
+		slog.Info(stopEndedLine)
+	}
+}
 
 func (state *startupState) startEventLines() {
 	if state.holdLines {
