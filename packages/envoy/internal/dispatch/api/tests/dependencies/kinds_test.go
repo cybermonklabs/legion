@@ -237,6 +237,14 @@ func delegated(roles dependencyRoles) map[string]any {
 	return map[string]any{"id": "work", "role": "implementer", "child_issue": roles.key("child")}
 }
 
+func admitting(beside map[string]any) func(dependencyRoles) *http.Request {
+	return func(roles dependencyRoles) *http.Request {
+		body := map[string]any{"expected_sequence": roles.sequence("issue"), "check_admission": true, "status": "in_progress"}
+		maps.Copy(body, beside)
+		return roles.as(roles.daemon, http.MethodPatch, "/api/v1/issues/"+roles.key("issue"), body)
+	}
+}
+
 type dependencyKind struct {
 	name                       string
 	seed                       dependencySeed
@@ -248,6 +256,7 @@ type dependencyKind struct {
 
 func dependencyKinds() []dependencyKind {
 	const closed, legionRun = `status = 'done', closed_at = now()`, `status = 'in_progress', labels = '{legion}'`
+	noComponents := map[string]any{"mode": "none", "reason": "It changes no component."}
 	issue := []string{"issue"}
 	parent := []string{"parent"}
 	blockers := []string{"blocker", "far"}
@@ -256,6 +265,11 @@ func dependencyKinds() []dependencyKind {
 		roles.waits("issue", "removed")
 		roles.waits("added root", "far")
 		roles.waits("removed root", "beyond")
+	})
+	admissible := planting("issue", "blocker").then(func(roles dependencyRoles) {
+		roles.waits("issue", "blocker")
+		roles.set("blocker", closed)
+		roles.set("issue", `labels = '{legion}'`)
 	})
 	move := planting("issue", "parent", "blocker", "distant").then(func(roles dependencyRoles) {
 		roles.waits("issue", "blocker")
@@ -498,17 +512,16 @@ func dependencyKinds() []dependencyKind {
 			request: patching("v2", "issue", map[string]any{"labels": []string{}}),
 		},
 		{
-			name: "check_admission", shared: issue, keepsGraph: true,
-			seed: planting("issue", "blocker").then(func(roles dependencyRoles) {
-				roles.waits("issue", "blocker")
-				roles.set("blocker", closed)
-				roles.set("issue", `labels = '{legion}'`)
-			}),
-			request: func(roles dependencyRoles) *http.Request {
-				return roles.as(roles.daemon, http.MethodPatch, "/api/v1/issues/"+roles.key("issue"), map[string]any{
-					"expected_sequence": roles.sequence("issue"), "check_admission": true, "status": "in_progress",
-				})
-			},
+			name: "check_admission", seed: admissible, shared: issue, keepsGraph: true,
+			request: admitting(nil),
+		},
+		{
+			name: "check_admission beside components", seed: admissible, exclusive: issue, keepsGraph: true,
+			request: admitting(map[string]any{"components": noComponents}),
+		},
+		{
+			name: "check_admission beside a repo", seed: admissible, exclusive: issue, keepsGraph: true,
+			request: admitting(map[string]any{"repo": "acme/widgets"}),
 		},
 		{
 			name: "a first plan", seed: planting("issue"), exclusive: issue,
@@ -613,7 +626,7 @@ func dependencyKinds() []dependencyKind {
 		},
 		{
 			name: "components set", seed: planting("issue"), exclusive: issue, noDeploymentLock: true, keepsGraph: true,
-			request: patching("v2", "issue", map[string]any{"components": map[string]any{"mode": "none", "reason": "It changes no component."}}),
+			request: patching("v2", "issue", map[string]any{"components": noComponents}),
 		},
 		{
 			name: "components cleared", exclusive: issue, noDeploymentLock: true, keepsGraph: true,

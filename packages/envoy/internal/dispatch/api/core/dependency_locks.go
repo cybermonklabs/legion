@@ -28,16 +28,10 @@ func MarkDependencyWrites(ctx context.Context) context.Context {
 	return context.WithValue(ctx, dependencyWriteMark{}, new(atomic.Bool))
 }
 
-// AsDependencyWrite is MarkDependencyWrites for a write that is one whatever locks it takes. A plan
-// write that changes no need still takes issue owners in two steps, beside writes that take the same
-// owners in one.
-func AsDependencyWrite(ctx context.Context) context.Context {
-	ctx = MarkDependencyWrites(ctx)
-	markDependencyWrite(ctx)
-	return ctx
-}
-
-func markDependencyWrite(ctx context.Context) {
+// MarkDependencyWrite notes in ctx a dependency write. LockDependencyWrite notes each one that takes
+// its locks. A plan write that changes no need takes none of them, and still takes issue owners in two
+// steps, beside writes that take the same owners in one.
+func MarkDependencyWrite(ctx context.Context) {
 	if mark, ok := ctx.Value(dependencyWriteMark{}).(*atomic.Bool); ok {
 		mark.Store(true)
 	}
@@ -51,34 +45,23 @@ func isDependencyWrite(ctx context.Context) bool {
 // LockDependencyWrite is treelocks.Lock with refusals: tooMany is the code of a write that would
 // lock more trees than one write may.
 func (s *Server) LockDependencyWrite(ctx context.Context, tx pgx.Tx, write treelocks.Write, tooMany apicode.Code) (*treelocks.Trees, error) {
-	markDependencyWrite(ctx)
+	MarkDependencyWrite(ctx)
 	trees, err := treelocks.Lock(ctx, tx, write)
 	if many, ok := errors.AsType[*treelocks.TooManyError](err); ok {
 		s.TreeLocks.Trees.Observe(float64(many.Trees))
 		return nil, Errorf(tooMany, "the dependency graph reads more than 1,024 issue trees")
 	}
-	return trees, s.treesLocked(ctx, trees, err)
-}
-
-// LockIssueTree is treelocks.LockOne with the refusal of a conflict.
-func (s *Server) LockIssueTree(ctx context.Context, tx pgx.Tx, issue string) (*treelocks.Trees, error) {
-	markDependencyWrite(ctx)
-	trees, err := treelocks.LockOne(ctx, tx, issue)
-	return trees, s.treesLocked(ctx, trees, err)
-}
-
-func (s *Server) treesLocked(ctx context.Context, trees *treelocks.Trees, err error) error {
-	if err == nil {
-		s.TreeLocks.RoundsRepeated.Add(int64(trees.Rounds - 1))
-		s.TreeLocks.Trees.Observe(float64(trees.Count()))
-		return nil
-	}
 	if conflict, ok := errors.AsType[*treelocks.ConflictError](err); ok {
 		s.TreeLocks.RoundsRepeated.Add(int64(conflict.Rounds - 1))
 		s.TreeLocks.Trees.Observe(float64(conflict.Needed))
-		return s.writeConflict(ctx, "its issue trees changed in each round", "trees", conflict.Trees, "rounds", conflict.Rounds)
+		return nil, s.writeConflict(ctx, "its issue trees changed in each round", "trees", conflict.Trees, "rounds", conflict.Rounds)
 	}
-	return err
+	if err != nil {
+		return nil, err
+	}
+	s.TreeLocks.RoundsRepeated.Add(int64(trees.Rounds - 1))
+	s.TreeLocks.Trees.Observe(float64(trees.Count()))
+	return trees, nil
 }
 
 // RefuseWriteConflict maps the error of a write's transaction. A check that meets an issue created

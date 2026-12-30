@@ -213,7 +213,7 @@ func TestTheReadsUnderTheLocksAnswerAPrivateKeyAsAMissingKey(t *testing.T) {
 			return core.ValidateIssueParentForTest(ctx, tx, own, caller, key)
 		}},
 		{"writeBlockedBy", "BLOCKED_BY_INPUT", func(tx pgx.Tx, caller, key string) error {
-			return core.WriteBlockedByForTest(ctx, tx, own, apitest.BrokerTestProject, caller, *core.NewIssueWaitsInputForTest(core.IssueWaitsInputFieldsForTest{
+			return core.WriteBlockedByForTest(ctx, tx, nil, own, apitest.BrokerTestProject, caller, *core.NewIssueWaitsInputForTest(core.IssueWaitsInputFieldsForTest{
 				Targets: []string{key}, Provided: true, Field: core.BlockedByMemberForTest,
 			}))
 		}},

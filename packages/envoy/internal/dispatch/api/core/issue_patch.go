@@ -635,8 +635,9 @@ func (s *Server) PrepareIssueWrite(
 		input.RefuseOpenForeignChildren || mayStop ||
 		input.Status != nil && StatusWriteLocksDependencies(prior, !mayReopen, status)
 	dependencyWrite := changesGraph || input.CheckAdmission
+	setsTreeFields := input.Advances != nil || componentsProvided || repoProvided
 	ruleStatus := input.Status != nil && s.Deps.ParentStatusRule.On()
-	var checkStatusRights, provenSessions, authorityChain bool
+	var provenSessions bool
 	var project string
 	var trees *treelocks.Trees
 	readsProject := dependencyWrite || input.Status != nil || input.Rank != nil || restoreRank
@@ -670,30 +671,24 @@ func (s *Server) PrepareIssueWrite(
 			return IssueWriteResult{}, err
 		}
 	}
-	if readsProject {
-		checkStatusRights = ruleStatus && s.Deps.ParentStatusRule.Holds(project)
-		if dependencyWrite {
-			if joined == nil {
-				if err := RefuseUnseenDependencies(ctx, tx, callerProject, targets, parentKey); err != nil {
-					return IssueWriteResult{}, err
-				}
-				if trees, err = s.LockDependencyWrite(ctx, tx, issueTreesOf(key, read, changesGraph), apicode.DependencyCycle); err != nil {
-					return IssueWriteResult{}, err
-				}
-			} else if trees, err = joined.treesFor(ctx, tx, key); err != nil {
+	if dependencyWrite || setsTreeFields {
+		if joined == nil {
+			if err := RefuseUnseenDependencies(ctx, tx, callerProject, targets, parentKey); err != nil {
 				return IssueWriteResult{}, err
 			}
-		}
-		authorityChain = checkStatusRights || provenSessions || fold != nil
-		if restoreRank || (input.Rank != nil && !rankPlan.Equal) {
-			if err := boardrank.Lock(ctx, tx, project); err != nil {
+			write := issueTreesOf(key, read, changesGraph || setsTreeFields)
+			write.TreesAlone = !dependencyWrite
+			if trees, err = s.LockDependencyWrite(ctx, tx, write, apicode.DependencyCycle); err != nil {
 				return IssueWriteResult{}, err
 			}
+		} else if trees, err = joined.treesFor(ctx, tx, key); err != nil {
+			return IssueWriteResult{}, err
 		}
 	}
-
-	if !dependencyWrite && (input.Advances != nil || componentsProvided || repoProvided) {
-		if _, err := s.LockIssueTree(ctx, tx, key); err != nil {
+	checkStatusRights := ruleStatus && s.Deps.ParentStatusRule.Holds(project)
+	authorityChain := checkStatusRights || provenSessions || fold != nil
+	if restoreRank || (input.Rank != nil && !rankPlan.Equal) {
+		if err := boardrank.Lock(ctx, tx, project); err != nil {
 			return IssueWriteResult{}, err
 		}
 	}

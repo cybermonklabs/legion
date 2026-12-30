@@ -411,7 +411,7 @@ func TestTheRoundsAnswerEachEvent(t *testing.T) {
 				t.Fatal(err)
 			}
 			w := g.writer()
-			trees, err := LockOne(t.Context(), w.tx, "LEG-1")
+			trees, err := Lock(t.Context(), w.tx, Write{Exclusive: []string{"LEG-1"}, TreesAlone: true})
 			if err != nil {
 				t.Fatal(err)
 			}

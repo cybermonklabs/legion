@@ -20,11 +20,14 @@ const (
 )
 
 // Write names the trees a write changes and reads, by an issue of each. NewRoots are issues that the
-// write leaves with no parent: each becomes the root of a tree of its own. Walk reads all that the
-// write's checks will read. It runs once without locks and once in each round, and decides nothing.
+// write leaves with no parent: each becomes the root of a tree of its own. TreesAlone is a write that
+// changes what a tree's readers read and no edge of the graph, so it takes no deployment lock. Walk
+// reads all that the write's checks will read. It runs once without locks and once in each round, and
+// decides nothing.
 type Write struct {
 	Exclusive, Shared []string
 	NewRoots          []string
+	TreesAlone        bool
 	Walk              func(ctx context.Context, tx pgx.Tx, holder Holder) error
 }
 
@@ -111,19 +114,11 @@ func changedMode(ctx context.Context, issue string) advisorystore.Mode {
 // locks, and the next round starts with that tree too. So a write never waits for a tree while it
 // holds a later one. The third miss is a ConflictError.
 func Lock(ctx context.Context, tx pgx.Tx, write Write) (*Trees, error) {
-	if _, err := advisorystore.LockDeploymentIssueDependencies(deploymentMode).Exec(ctx, tx); err != nil {
-		return nil, err
+	if !write.TreesAlone {
+		if _, err := advisorystore.LockDeploymentIssueDependencies(deploymentMode).Exec(ctx, tx); err != nil {
+			return nil, err
+		}
 	}
-	return lockTrees(ctx, tx, write)
-}
-
-// LockOne takes issue's tree exclusive, and not the deployment's lock: it is for a write that
-// changes what a tree's readers read and no edge of the graph.
-func LockOne(ctx context.Context, tx pgx.Tx, issue string) (*Trees, error) {
-	return lockTrees(ctx, tx, Write{Exclusive: []string{issue}})
-}
-
-func lockTrees(ctx context.Context, tx pgx.Tx, write Write) (*Trees, error) {
 	named := write.named(ctx)
 	wanted := maps.Clone(named)
 	if write.Walk != nil {

@@ -18,7 +18,7 @@ func withAPIVersion(version core.ApiVersion, handler http.HandlerFunc) http.Hand
 
 func withMount(served *core.Mount, handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		ctx := context.WithValue(r.Context(), core.MountKey{}, served)
+		ctx := core.MarkDependencyWrites(context.WithValue(r.Context(), core.MountKey{}, served))
 		handler(w, r.WithContext(apiform.WithLoneCRs(ctx, func(field string) { served.WarnOfALoneCR(r, field) })))
 	}
 }

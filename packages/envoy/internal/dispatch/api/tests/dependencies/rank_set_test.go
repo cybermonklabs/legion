@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -118,4 +119,28 @@ func TestAPriorityWriteBesideANewLinkLosesNoRankRevision(t *testing.T) {
 			}
 		})
 	}
+}
+
+//nolint:paralleltest // The rig turns on the process-wide writer of qualified plan needs.
+func TestARankBesideComponentsWaitsForItsTreeWithNoRankLock(t *testing.T) {
+	rig := newDependencyRig(t)
+	roles := planting("issue", "other").then(func(roles dependencyRoles) {
+		for _, role := range []string{"issue root", "issue", "other root", "other"} {
+			roles.set(role, `rank = 'M' || number || '5'`)
+		}
+	})(t, rig, "RANKED")
+	tree := holdTree(t, rig.Database, roles.key("issue root"))
+	write := start(t, rig.Handler, patching("v2", "issue", map[string]any{
+		"rank": map[string]string{"before": roles.key("other root")}, "components": map[string]any{"mode": "none", "reason": "It changes no component."},
+	})(roles), nil)
+	write.waitsBehind(t, rig.Database, tree)
+	var free bool
+	if err := tree.tx.QueryRow(t.Context(), `select pg_try_advisory_xact_lock(hashtext('issue-rank:' || $1))`, roles.project).Scan(&free); err != nil {
+		t.Fatal(err)
+	}
+	if !free {
+		t.Error("the write holds its project's rank lock while it waits for its issue tree")
+	}
+	tree.release(t)
+	apitest.WantStatus(t, "the write", write.answers(t), http.StatusOK)
 }

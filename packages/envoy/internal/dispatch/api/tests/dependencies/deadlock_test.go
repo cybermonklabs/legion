@@ -87,6 +87,7 @@ func TestAGraphWriteEndedAsADeadlockCanBeSentAgain(t *testing.T) {
 	}{
 		{"a create", "a create with blockers", nil},
 		{"a close", "a close", nil},
+		{"a close by a state write", "a close by a state write", nil},
 		{"a plan that needs an issue", "a plan that needs an issue", nil},
 		{"a plan that changes no need", "a new version of a plan that needs an issue", keptNeeds},
 		{"an import", "an import of a plan", nil},
