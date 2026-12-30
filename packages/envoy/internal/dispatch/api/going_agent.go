@@ -32,6 +32,7 @@ const (
 	goingAgentFrameTime = 10 * time.Second
 	goingCallTime       = 60 * time.Second
 	goingCallSlots      = 16
+	goingTurnWait       = 10 * time.Second
 )
 
 type AgentListener struct {
@@ -47,6 +48,7 @@ type AgentListener struct {
 	closeIn    func()
 	instance   string
 	slots      chan struct{}
+	rows       rowsInOrder
 	leaseSlots atomic.Int64
 	renewed    atomic.Int64
 	health     atomic.Pointer[agentwire.Health]
