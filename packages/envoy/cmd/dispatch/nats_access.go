@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/envoybus"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/natscred"
 )
 
 const (
@@ -78,6 +79,6 @@ func (a natsAccesses) follow(ctx context.Context, clk clock.Clock, log *slog.Log
 	}
 }
 
-func connectRoleService(caller dispatchenvoy.RoleCaller, urls []string, lookup func(string) (string, bool)) (*envoybus.RoleService, error) {
-	return envoybus.ConnectRoleService(roleServiceConnection, urls, lookup, caller.ReplyPrefix, caller.Subject)
+func connectRoleService(caller dispatchenvoy.RoleCaller, urls []string, lookup func(string) (string, bool), credential natscred.Credential) (*envoybus.RoleService, error) {
+	return envoybus.ConnectRoleService(roleServiceConnection, urls, lookup, caller.ReplyPrefix, caller.Subject, envoybus.WithRoleServiceCredential(credential))
 }

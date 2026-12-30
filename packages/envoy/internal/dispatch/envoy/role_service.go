@@ -24,7 +24,6 @@ const (
 	roleSendPlaces    = 16
 	roleSendPlaceWait = 2 * time.Second
 	roleSendWait      = native.RolePassWait + time.Second
-	roleSendHeadroom  = 8 << 10
 )
 
 // RoleCaller is Dispatch as a caller of the role service: the subject that it asks on, the prefix that
@@ -140,7 +139,7 @@ func (s *RoleSender) encode(request rolesend.Request) (body []byte, fits bool) {
 	if connection := s.service.MaxPayload(); connection > 0 {
 		limit = min(limit, connection)
 	}
-	return body, int64(len(body)) <= limit-roleSendHeadroom
+	return body, int64(len(body)) <= limit-native.OriginHeaderRoomBytes
 }
 
 func (s *RoleSender) takePlace(ctx context.Context) error {

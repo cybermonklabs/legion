@@ -117,7 +117,7 @@ func (state *startupState) connectMessageBus() (closeNATS func()) {
 	}
 
 	if boot.RoleDelivery == roleDeliveryService && runner.allows(jobOutboxPublisher) {
-		client, err := connectRoleService(boot.RoleCaller, envoyConfig.Envoy.NatsURLs, env.lookup)
+		client, err := connectRoleService(boot.RoleCaller, envoyConfig.Envoy.NatsURLs, env.lookup, boot.NATSCredential)
 		if err != nil {
 			slog.Error("dispatch: connect the role service", "error", err)
 			state.exitBoot()

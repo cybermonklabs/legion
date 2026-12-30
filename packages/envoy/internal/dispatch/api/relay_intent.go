@@ -180,28 +180,24 @@ func (s *server) tryIntent(
 		return s.settlePastBoundIntent(ctx, intent, attempt, state, now, fence)
 	}
 	sendBy := beforeClock.Add(limit.Sub(now))
-	stamped, err := s.stampFirstTry(ctx, intent.ID, state.firstTried)
-	if err != nil || stamped == nil {
+	try, err := s.stampTry(ctx, intent, state.firstTried, outcome.failure == "")
+	if err != nil || try == nil {
 		if undoErr := attempt.undoStopped(ctx, fence); undoErr != nil {
 			return model.IntentOutcome{}, undoErr
 		}
 		return model.IntentOutcome{LeftToLaterRelease: err == nil}, err
 	}
-	var firstTryWritten *time.Time
-	if state.firstTried == nil {
-		firstTryWritten = stamped
-	}
-	state.firstTried = stamped
+	state.firstTried = &try.firstTried
 	now, err = s.relayNow(ctx)
 	if err != nil {
-		_, cleanupErr := s.endUnsentTry(ctx, intent, attempt, state, firstTryWritten, limit, sendBy, fence)
+		_, cleanupErr := s.endUnsentTry(ctx, intent, attempt, state, *try, limit, sendBy, fence)
 		if cleanupErr == model.ErrFencePassed {
 			return model.IntentOutcome{}, err
 		}
 		return model.IntentOutcome{}, errors.Join(err, cleanupErr)
 	}
 	if !now.Before(limit) {
-		return s.endUnsentTry(ctx, intent, attempt, state, firstTryWritten, limit, sendBy, fence)
+		return s.endUnsentTry(ctx, intent, attempt, state, *try, limit, sendBy, fence)
 	}
 	if outcome.failure == "" {
 		prepared.deadline = func() time.Time {
@@ -215,7 +211,7 @@ func (s *server) tryIntent(
 		outcome = s.sendResolvedDelivery(ctx, prepared)
 		*sendMade = *sendMade || outcome.sendMade
 		if outcome.leftUnsent() {
-			return s.endUnsentTry(ctx, intent, attempt, state, firstTryWritten, limit, sendBy, fence)
+			return s.endUnsentTry(ctx, intent, attempt, state, *try, limit, sendBy, fence)
 		}
 		outcome.observeDelivered(fence)
 	}
@@ -280,14 +276,16 @@ func (s *server) tryIntent(
 
 func (s *server) endUnsentTry(
 	ctx context.Context, intent model.DeliveryIntent, attempt relayedAttempt, state relayAttemptState,
-	firstTryWritten *time.Time, limit, sendBy time.Time, fence model.Fence,
+	try stampedTry, limit, sendBy time.Time, fence model.Fence,
 ) (model.IntentOutcome, error) {
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), unsentTryCleanup)
 	defer cancel()
-	if firstTryWritten != nil {
-		if err := s.clearFirstTry(cleanup, intent.ID, *firstTryWritten, fence); err != nil {
+	if try.isFirst || try.tookCause != nil {
+		if err := s.undoStamp(cleanup, intent.ID, try, fence); err != nil {
 			return model.IntentOutcome{}, err
 		}
+	}
+	if try.isFirst {
 		state.firstTried = nil
 	}
 	if err := attempt.undoStopped(cleanup, fence); err != nil {
@@ -575,31 +573,47 @@ const settleIntentSQL = `
 		    receipt_event_id = $4
 		where id = $1 and state = 'pending'`
 
-var stampFirstTrySQL = `
-		update delivery_intents set first_tried_at = coalesce(first_tried_at, now())
+type stampedTry struct {
+	firstTried time.Time
+	isFirst    bool
+	tookCause  *string
+}
+
+var stampTrySQL = `
+		update delivery_intents
+		set first_tried_at = coalesce(first_tried_at, now()),
+		    last_error = case when $3 then null else last_error end
 		where id = $1 and state = 'pending' and first_tried_at is not distinct from $2::timestamptz
 		  and not ` + model.LaterReleaseIntentSQL("delivery_intents") + `
 		returning first_tried_at`
 
-func (s *server) stampFirstTry(ctx context.Context, intentID string, firstTried *time.Time) (*time.Time, error) {
-	var stamped *time.Time
-	err := s.Deps.Store.Pool.QueryRow(ctx, stampFirstTrySQL, intentID, firstTried).Scan(&stamped)
+// stampTry marks a try of intent right before it. Where the try sends to a role, it takes away the cause of
+// an earlier try that did not arrive: if Dispatch stops before it records this try, that cause would
+// speak for a message that the role's holder may have (earlierCause).
+func (s *server) stampTry(ctx context.Context, intent model.DeliveryIntent, firstTried *time.Time, sends bool) (*stampedTry, error) {
+	try := stampedTry{isFirst: firstTried == nil}
+	if cause := core.Deref(intent.LastError); sends && routeRole(intent.Target) != "" && rolesend.LastingCause(cause) == "" && cause != "" {
+		try.tookCause = intent.LastError
+	}
+	err := s.Deps.Store.Pool.QueryRow(ctx, stampTrySQL, intent.ID, firstTried, try.tookCause != nil).Scan(&try.firstTried)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
-	return stamped, err
+	return &try, err
 }
 
-func (s *server) clearFirstTry(ctx context.Context, intentID string, written time.Time, fence model.Fence) error {
+func (s *server) undoStamp(ctx context.Context, intentID string, try stampedTry, fence model.Fence) error {
 	tx, err := s.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	if _, err := tx.Exec(ctx, `
-		update delivery_intents set first_tried_at = null
+		update delivery_intents
+		set first_tried_at = case when $3 then null else first_tried_at end,
+		    last_error = coalesce(last_error, $4)
 		where id = $1 and state = 'pending' and first_tried_at = $2
-	`, intentID, written); err != nil {
+	`, intentID, try.firstTried, try.isFirst, try.tookCause); err != nil {
 		return err
 	}
 	if err := fence.Lock(ctx, tx); err != nil {
