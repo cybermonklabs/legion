@@ -257,6 +257,13 @@ func (d *onePlaceDocument) requireDrawn(t *testing.T, when, want string) {
 	}
 }
 
+func (d *onePlaceDocument) requireDrawnUntilSettled(t *testing.T, when, want string) {
+	t.Helper()
+	d.requireDrawn(t, when, want)
+	d.settle(t)
+	d.requireDrawn(t, when+" and two settlements", want)
+}
+
 func (d *onePlaceDocument) requireRefusedAccept(t *testing.T, actor model.Actor) {
 	t.Helper()
 	before := drawPlaces(liveTree(t, d.service, d.artifactID), "", "")

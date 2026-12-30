@@ -22,12 +22,14 @@ func TestAnAcceptedSuggestionChangesOnlyItsOwnWords(t *testing.T) {
 		if err := d.accept(bob); err != nil {
 			t.Fatalf("accept the delete: %v", err)
 		}
-		d.requireDrawn(t, "after the accept", "A blue sky. | Intro. | A  sky. | Other. | Tail.")
+		d.requireDrawnUntilSettled(t, "after the accept", "A blue sky. | Intro. | A  sky. | Other. | Tail.")
 	})
 	t.Run("a delete with no own place", func(t *testing.T) {
 		d := newOnePlaceDocument(t, service, twice, "blue", onePlaceDelete)
 		d.peerEdits(t, copyWords(1, "blue", 1, "then "))
 		d.requireRefusedAccept(t, bob)
+		d.settle(t)
+		d.require(t, onePlaceWant{drawn: "Intro. | blue then blue, done. | Tail.", quote: "blue", keeps: "blue then blue, done."})
 	})
 	for _, kind := range []onePlaceKind{onePlaceReplace, onePlaceDelete} {
 		t.Run(kind.name+" with unmarked words between the marked ones", func(t *testing.T) {
@@ -45,7 +47,7 @@ func TestAnAcceptedSuggestionChangesOnlyItsOwnWords(t *testing.T) {
 		if err := d.reject(bob); err != nil {
 			t.Fatalf("reject the replace: %v", err)
 		}
-		d.requireDrawn(t, "after the reject", "Intro. | blue then blue, done. | Tail.")
+		d.requireDrawnUntilSettled(t, "after the reject", "Intro. | blue then blue, done. | Tail.")
 	})
 }
 
@@ -94,7 +96,7 @@ func TestAnInsertedSuggestionKeepsItsMarksUntilItsDecision(t *testing.T) {
 				if err := d.reject(bob); err != nil {
 					t.Fatalf("reject the insert: %v", err)
 				}
-				d.requireDrawn(t, "after the reject", row.rejected)
+				d.requireDrawnUntilSettled(t, "after the reject", row.rejected)
 			})
 		}
 		t.Run(row.name+", accepted", func(t *testing.T) {
@@ -102,7 +104,7 @@ func TestAnInsertedSuggestionKeepsItsMarksUntilItsDecision(t *testing.T) {
 			if err := d.accept(bob); err != nil {
 				t.Fatalf("accept the insert: %v", err)
 			}
-			d.requireDrawn(t, "after the accept", row.accepted)
+			d.requireDrawnUntilSettled(t, "after the accept", row.accepted)
 		})
 	}
 }
@@ -201,6 +203,7 @@ func TestTheAnchorBlockBackfillPinsOnlyTheCommentsOwnPlace(t *testing.T) {
 				t.Errorf("%s: the backfill pinned %s to %s, want %s", name, anchor.name, block, want)
 			}
 		}
+		d.settle(t)
 	}
 }
 

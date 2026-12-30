@@ -57,9 +57,7 @@ func TestEachCommentStandsOnOnePlaceOfItsOwnWords(t *testing.T) {
 		if err := d.accept(bob); err != nil {
 			t.Fatalf("accept the suggestion: %v", err)
 		}
-		d.requireDrawn(t, "after the accept", "A blue sky. | Intro. | A green sky. | Other. | Tail.")
-		d.settle(t)
-		d.requireDrawn(t, "after the settlement", "A blue sky. | Intro. | A green sky. | Other. | Tail.")
+		d.requireDrawnUntilSettled(t, "after the accept", "A blue sky. | Intro. | A green sky. | Other. | Tail.")
 	})
 	t.Run("the accept of a replace with no own place", func(t *testing.T) {
 		d := newOnePlaceDocument(t, service, "Intro.\n\nblue then , done.\n\nTail.\n", "blue", onePlaceReplace)
@@ -76,9 +74,7 @@ func TestEachCommentStandsOnOnePlaceOfItsOwnWords(t *testing.T) {
 		if err := d.reject(bob); err != nil {
 			t.Fatalf("reject the insert: %v", err)
 		}
-		d.requireDrawn(t, "after the reject", "Intro. |  then , done. | Tail.")
-		d.settle(t)
-		d.requireDrawn(t, "after the settlement of the reject", "Intro. |  then , done. | Tail.")
+		d.requireDrawnUntilSettled(t, "after the reject", "Intro. |  then , done. | Tail.")
 	})
 	t.Run("a settlement that only takes marks off", func(t *testing.T) {
 		d := newOnePlaceDocument(t, service, "Intro.\n\nA blue sky.\n\nA blue sea.\n", "blue", onePlaceComments...)
