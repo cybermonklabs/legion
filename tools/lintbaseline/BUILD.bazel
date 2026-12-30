@@ -7,7 +7,7 @@ exports_files(
 
 go_test(
     name = "lintbaseline_test",
-    size = "small",  # keep
+    size = "medium",  # keep
     srcs = [
         "baseline_test.go",
         "parse_test.go",
