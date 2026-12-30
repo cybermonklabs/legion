@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"sync"
 	"time"
 
@@ -43,6 +44,10 @@ func copyVectorTriggers() []string {
 	return names
 }
 
+// copyOwedTriggers owe an issue a settle of its check states for each review of its Verification. A
+// replica's review is its source's, and check_state_serials holds what the source owes.
+var copyOwedTriggers = []string{"check_states_owe_verification_approval"}
+
 // pauseQuietTriggers commits the triggers' pause, which every connection of the multiply then
 // reads, and keeps the mode of each for resumeQuietTriggers.
 func (mp *copyMultiplier) pauseQuietTriggers(ctx context.Context) error {
@@ -50,7 +55,7 @@ func (mp *copyMultiplier) pauseQuietTriggers(ctx context.Context) error {
 		if _, err := tx.Exec(ctx, "create table loadtest_copy.paused_triggers (table_name text, name text, enabled text)"); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, "insert into loadtest_copy.paused_triggers "+copyQuietTriggersSQL, copyQuietTables, copyVectorTriggers()); err != nil {
+		if _, err := tx.Exec(ctx, "insert into loadtest_copy.paused_triggers "+copyQuietTriggersSQL, copyQuietTables, slices.Concat(copyVectorTriggers(), copyOwedTriggers[:0])); err != nil {
 			return fmt.Errorf("list the triggers the multiply pauses: %w", err)
 		}
 		return eachPausedTrigger(ctx, tx, func(p pausedTrigger) string { return "disable" })
