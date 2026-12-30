@@ -46,8 +46,6 @@ var CloneActorForTest = cloneActor
 
 const CloseOutcomeAlreadyClosedForTest = closeOutcomeAlreadyClosed
 
-var CollectDeclaredMembersForTest = collectDeclaredMembers
-
 type ComponentsScanForTest = ComponentsScan
 
 var ComponentsScanResolveForTest = ComponentsScan.Resolve
@@ -82,8 +80,6 @@ const DuplicateTitleWordsSQLForTest = duplicateTitleWordsSQL
 
 var EventPayloadJSONForTest = eventPayloadJSON
 
-var ExternalURLForTest = externalURL
-
 func GithubExternalLinkLockKeyForTest(v *githubExternalLink) string { return v.lockKey }
 
 var GithubLinkFormsForTest = githubLinkForms
@@ -95,6 +91,8 @@ type GroupForTest = group
 const GroupInWorkForTest = groupInWork
 
 const GroupNotStartedForTest = groupNotStarted
+
+var HoldClosedIssueForTest = holdClosedIssue
 
 type HolderLivenessFieldsForTest struct {
 	Fetched bool
@@ -224,8 +222,6 @@ var LegionIssueStateOfForTest = legionIssueStateOf
 
 type LogPageForTest[T any] = LogPage[T]
 
-var MovedLoginsForTest = MovedLogins
-
 var NameTreeKindsForTest = nameTreeKinds
 
 var NearCopyCheckNotMadeForTest = nearCopyCheckNotMade
@@ -313,8 +309,6 @@ func QueuedRouteRosterNowForTest(v *queuedRouteRoster) time.Time { return v.now 
 
 var ReadOutageItemForTest = ReadOutageItem
 
-var ReaderIssueAsksQueryOpenForTest = ReaderIssueAsksQueryOpen
-
 const RepoLabelPrefixForTest = repoLabelPrefix
 
 type RepoScanForTest = repoScan
@@ -324,8 +318,6 @@ var RepoScanResolveForTest = (*repoScan).resolve
 var RepoScanTargetsForTest = (*repoScan).targets
 
 var ResolveIssueWaitsForTest = resolveIssueWaits
-
-type RewriteWordingReadForTest = RewriteWordingRead
 
 type RiskTextsForTest = RiskTexts
 
@@ -396,10 +388,6 @@ var StatusGroupForTest = StatusGroup
 var StopCauseOfForTest = stopCauseOf
 
 type StopNoticeForTest = stopNotice
-
-type SupersededApprovalGateForTest = supersededApprovalGate
-
-const ThreadActivityTimeForTest = ThreadActivityTime
 
 func TitleWordMarkedForTest(v *titleWord) bool { return v.marked }
 
@@ -484,7 +472,5 @@ var V2OrdersForTest = v2Orders
 var ServerPrioritySideDropsForTest = (*Server).prioritySideDrops
 
 var V2PersonScopeForTest = V2PersonScope
-
-var WriteIssueClaimForTest = writeIssueClaim
 
 var WriteIssueComponentsForTest = writeIssueComponents

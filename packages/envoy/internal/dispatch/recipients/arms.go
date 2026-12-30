@@ -13,13 +13,15 @@ import (
 
 // Rules are the rules of model that the arms and Statement read, since this package imports no
 // package of the server: as SQL text, model.MentionSessionSQL and model.MentionAbandonedSQL,
-// model.RoleRoutePattern and model.SessionRoutePattern, and model.PersonWordsSQL, which Statement
-// writes as person_words. events.StaticRecipientsRules is the one value every caller passes. Arms
-// and Statement refuse Rules that leave any of them out, since a statement built from them would
-// record no row, or the wrong rows, and say nothing.
+// model.RoleRoutePattern and model.SessionRoutePattern, model.PersonWordsSQL, which Statement
+// writes as person_words, and the rows of asks' followers, which asks/followrows selects.
+// events.StaticRecipientsRules is the one value every caller passes. Arms and Statement refuse
+// Rules that leave any of them out, since a statement built from them would record no row, or the
+// wrong rows, and say nothing.
 type Rules struct {
 	MentionSession, MentionAbandoned, PersonWords func(row string) string
 	RoleRoutePattern, SessionRoutePattern         string
+	AskFollowers                                  string
 }
 
 func (r Rules) complete() error {
@@ -33,6 +35,7 @@ func (r Rules) complete() error {
 		{"RoleRoutePattern", r.RoleRoutePattern != ""},
 		{"SessionRoutePattern", r.SessionRoutePattern != ""},
 		{"PersonWords", r.PersonWords != nil},
+		{"AskFollowers", r.AskFollowers != ""},
 	} {
 		if !field.set {
 			missing = append(missing, field.name)
@@ -464,7 +467,7 @@ func (a *armBuilder) followers() {
 	const follower = "followed.session_id"
 	a.add(11, "5", `
 	select 'follower' as reason, 'session' as kind, `+follower+` as addressee, followed.rank
-	from `+numbered(Followers("array["+id+"]"), "ask_id, session_id")+` as followed`+
+	from `+numbered(Followers(a.rules.AskFollowers, "array["+id+"]"), "ask_id, session_id")+` as followed`+
 		where(a.notActor(nil, follower)))
 }
 

@@ -13,17 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 )
 
-func requireCarriedTo(t *testing.T, handler http.Handler, artifactID string, from, number int, what string) {
-	t.Helper()
-	read := apitest.ReadApproval(t, handler, artifactID)
-	if read.Approval == nil || read.Approval.State != "approved" || read.Approval.LatestVersion != number ||
-		read.Approval.Version == nil || *read.Approval.Version != number || read.Approval.By == nil || read.Approval.By.ID != "alice" ||
-		read.Approval.CarriesVersion == nil || *read.Approval.CarriesVersion != from {
-		t.Fatalf("%s: the spec's approval = %s, want approved by alice at version %d, carrying version %d",
-			what, apitest.DescribeApproval(read), number, from)
-	}
-}
-
 func TestWhileTwoBuildsServeAnAnswerKeepsTheApprovalCurrent(t *testing.T) {
 	t.Parallel()
 	handler, database, documentService := testserver.SettlingCarryDocuments(t, time.Hour)
@@ -50,7 +39,7 @@ func TestWhileTwoBuildsServeAnAnswerKeepsTheApprovalCurrent(t *testing.T) {
 	if _, written := testserver.DocumentTexts(t, handler, spec); answered != approved+1 || !strings.Contains(written, `state="answered" answered_by="alice"`) {
 		t.Fatalf("the answered spec is at version %d reading:\n%s\nwant version %d holding the answer the roll window wrote", answered, written, approved+1)
 	}
-	requireCarriedTo(t, handler, spec, approved, answered, "after the answer")
+	apitest.RequireCarriedTo(t, handler, spec, approved, answered, "after the answer")
 }
 
 func TestWhileTwoBuildsServeAReopenThatRestoresAnAskKeepsTheApprovalCurrent(t *testing.T) {
@@ -88,5 +77,5 @@ func TestWhileTwoBuildsServeAReopenThatRestoresAnAskKeepsTheApprovalCurrent(t *t
 	if _, written := testserver.DocumentTexts(t, handler, spec); reopened != closed+1 || !strings.Contains(written, `#reopen-decision urgency="med" multiple="false" state="open"`) {
 		t.Fatalf("the reopened issue's spec is at version %d reading:\n%s\nwant version %d showing the restored decision open", reopened, written, closed+1)
 	}
-	requireCarriedTo(t, handler, spec, closed, reopened, "after the reopen")
+	apitest.RequireCarriedTo(t, handler, spec, closed, reopened, "after the reopen")
 }

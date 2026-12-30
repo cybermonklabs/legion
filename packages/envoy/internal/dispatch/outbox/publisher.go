@@ -1529,7 +1529,7 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 					if target.issue == source && !own {
 						continue
 					}
-					dest, buildErr := taskDependentDestination(event.item, event.event.ID, target)
+					dest, buildErr := taskDependentDestination(event.item, event.event, target)
 					if buildErr != nil {
 						err = errors.Join(err, buildErr)
 						break
@@ -1537,7 +1537,7 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 					to.addDestination(dest)
 				}
 				if target, held := grantTargets[event.event.ID]; held {
-					dest, buildErr := taskDependentDestination(event.item, event.event.ID, target)
+					dest, buildErr := taskDependentDestination(event.item, event.event, target)
 					if buildErr != nil {
 						err = errors.Join(err, buildErr)
 					} else {
@@ -1545,7 +1545,7 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 					}
 				}
 				for _, target := range joinedTargets[event.event.ID] {
-					dest, buildErr := taskDependentDestination(event.item, event.event.ID, target)
+					dest, buildErr := taskDependentDestination(event.item, event.event, target)
 					if buildErr != nil {
 						err = errors.Join(err, buildErr)
 						break
@@ -1735,9 +1735,9 @@ func readTaskDependentIssues(ctx context.Context, db store.Queryer, sources, own
 	return targets, nil
 }
 
-func taskDependentDestination(source contracts.Envelope, sourceID int64, target taskDependentIssue) (destination, error) {
-	typeName := report.TaskDependencyChangedEvent
-	payload, err := json.Marshal(report.TaskDependencyWake{ID: sourceID, IssueKey: target.issue, Project: target.project, Type: typeName})
+func taskDependentDestination(source contracts.Envelope, event model.Event, target taskDependentIssue) (destination, error) {
+	wake := report.NewTaskDependencyWake(event.ID, int64(event.Seq), target.issue, target.project)
+	payload, err := json.Marshal(wake)
 	if err != nil {
 		return destination{}, fmt.Errorf("encode task dependency wake for %s: %w", target.issue, err)
 	}
@@ -1745,7 +1745,7 @@ func taskDependentDestination(source contracts.Envelope, sourceID int64, target 
 		EventID:        source.EventID,
 		Source:         source.Source,
 		SourceEventID:  source.SourceEventID,
-		Topic:          contracts.DispatchIssueSubject(target.project, target.issue, typeName),
+		Topic:          contracts.DispatchIssueSubject(target.project, target.issue, wake.Type),
 		DedupeKey:      source.DedupeKey + ":dependency:" + target.issue,
 		IssuedAt:       source.IssuedAt,
 		Payload:        string(payload),

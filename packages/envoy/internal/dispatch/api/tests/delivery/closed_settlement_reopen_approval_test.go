@@ -344,7 +344,7 @@ func TestAnApprovalGivenBetweenTheReopenAndItsSettlementStaysApproved(t *testing
 		t.Fatalf("the reopened issue's settlement left the spec at version %d reading:\n%s\nwant version %d showing the restored decision open, with no state on its opener, the one version the reopen wrote", reopened, written, closed+1)
 	}
 	apitest.RequireLiveText(t, handler, spec, `#reopen-decision state="open"`)
-	requireCarriedTo(t, handler, spec, closed, reopened, "after the reopen's settlement")
+	apitest.RequireCarriedTo(t, handler, spec, closed, reopened, "after the reopen's settlement")
 }
 
 const closeReopenSpec = "Context\n\n" +
