@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +19,14 @@ func TestWindowGraphQLRequestBytes(t *testing.T) {
 	repo := windowRepo{full: "acme/widgets", owner: "acme", name: "widgets"}
 	const numbered = `{"n0":7,"n1":8,"n10":17,"n11":18,"n2":9,"n3":10,"n4":11,"n5":12,"n6":13,"n7":14,"n8":15,"n9":16,"name":"widgets","owner":"acme"}`
 	numbers := []int{7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18}
+	golden, err := os.ReadFile("testdata/window_graphql_queries.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var queries map[string]string
+	if err := json.Unmarshal(golden, &queries); err != nil {
+		t.Fatal(err)
+	}
 	for _, row := range []struct {
 		name      string
 		variables []string
@@ -54,6 +63,14 @@ func TestWindowGraphQLRequestBytes(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
+			query, ok := queries[row.name]
+			if !ok {
+				t.Fatalf("testdata/window_graphql_queries.json has no query for %q", row.name)
+			}
+			encoded, err := json.Marshal(query)
+			if err != nil {
+				t.Fatal(err)
+			}
 			pool, ctx := deliveryTestPool(t)
 			fake := newFakeGitHub(t)
 			var bodies [][]byte
@@ -77,13 +94,7 @@ func TestWindowGraphQLRequestBytes(t *testing.T) {
 				t.Fatalf("sent %d GraphQL requests, want %d", len(bodies), len(row.variables))
 			}
 			for i, raw := range bodies {
-				var sent struct {
-					Query json.RawMessage `json:"query"`
-				}
-				if err := json.Unmarshal(raw, &sent); err != nil {
-					t.Fatal(err)
-				}
-				want := `{"query":` + string(sent.Query) + `,"variables":` + row.variables[i] + `}`
+				want := `{"query":` + string(encoded) + `,"variables":` + row.variables[i] + `}`
 				if string(raw) != want {
 					t.Errorf("request %d bytes = %s, want %s", i, raw, want)
 				}
