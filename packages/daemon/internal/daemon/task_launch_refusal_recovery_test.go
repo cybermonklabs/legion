@@ -213,7 +213,7 @@ func TestALaunchStaysBoundWhileItsSearchFindsAProcess(t *testing.T) {
 	}
 	r.searches.standing.Store(false)
 	r.searches.searched = nil
-	r.deliverSettled()
+	r.nextPacedRead(3)
 	r.startedAfterItsSearch(bound)
 }
 
@@ -259,6 +259,13 @@ func (s *deliveryWriteOutage) PutDelivery(ctx context.Context, worker claim.Toke
 	return s.Store.PutDelivery(ctx, worker, d)
 }
 
+func (p *importedStart) restartWith(change func(*supervise.Deps)) {
+	p.t.Helper()
+	change(&p.sup.deps)
+	p.restartFrom(p.stored())
+	p.serve()
+}
+
 func TestAReadyWorkerIsNeverSentTheTextThatItsConfirmationReplaced(t *testing.T) {
 	t.Parallel()
 	for _, restart := range []bool{false, true} {
@@ -266,7 +273,7 @@ func TestAReadyWorkerIsNeverSentTheTextThatItsConfirmationReplaced(t *testing.T)
 			t.Parallel()
 			p := newImportedStart(t)
 			writes := &deliveryWriteOutage{Store: p.st}
-			p.sup.deps.Store = writes
+			p.restartWith(func(d *supervise.Deps) { d.Store = writes })
 			p.deliverSettled()
 			worker := p.readyWorker()
 			const later = "Build it with the names of the later plan."
@@ -296,12 +303,14 @@ func TestATaskWaitsWhileItsLaunchCannotBeRead(t *testing.T) {
 	t.Parallel()
 	p := newImportedStart(t)
 	var down atomic.Bool
-	p.sup.deps.TaskSessionOwed = func(ctx context.Context, d supervise.Delivery) (bool, error) {
-		if down.Load() {
-			return false, errors.New("the database system is starting up")
+	p.restartWith(func(d *supervise.Deps) {
+		d.TaskSessionOwed = func(ctx context.Context, owed supervise.Delivery) (bool, error) {
+			if down.Load() {
+				return false, errors.New("the database system is starting up")
+			}
+			return p.st.TaskSessionOwed(ctx, owed)
 		}
-		return p.st.TaskSessionOwed(ctx, d)
-	}
+	})
 	p.deliverSettled()
 	down.Store(true)
 	worker := p.readyWorker()
