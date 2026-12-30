@@ -281,6 +281,8 @@ type Service struct {
 	hostname                    string
 	logger                      *slog.Logger
 	beforePeerApply             func(room string)
+
+	afterConditionalEditAdmission func(artifactID string)
 }
 
 func (s *Service) log() *slog.Logger {

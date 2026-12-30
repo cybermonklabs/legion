@@ -114,6 +114,7 @@ packages/daemon/docker/bazel.bazelrc               quality-class=config
 packages/daemon/docker/fonts/local.conf            quality-class=config
 packages/daemon/internal/fixturegit/gitcache.gitconfig quality-class=config
 packages/daemon/internal/vwsclient/vwsv1/vws.proto   quality-class=vendored
+packages/envoy/internal/dispatch/legion/fencemodel/faults/*.patch quality-class=test-data
 packages/envoy/scripts/with-envoy-secrets          quality-class=shell
 packages/envoy/scripts/scrub-github-fixture        quality-class=shell
 packages/claude-envoy/skills/*                     quality-class=link

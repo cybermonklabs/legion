@@ -47,7 +47,7 @@ func TestAKeyedWriteSlowerThanItsClientFinishesAndIsReplayed(t *testing.T) {
 	running := make(chan struct{})
 	release, releaseOnce := apitest.HeldUntilReleased(t)
 	options := testserver.TestServerOptions{Clock: clocktest.New(apitest.FakeClockEpoch)}
-	rig := newWritingRigWith(t, options, func(run int32, w http.ResponseWriter, r *http.Request, write rigWrite) {
+	rig := testserver.NewWritingRigWith(t, options, func(run int32, w http.ResponseWriter, r *http.Request, write testserver.RigWrite) {
 		if run == 1 {
 			close(running)
 			select {
