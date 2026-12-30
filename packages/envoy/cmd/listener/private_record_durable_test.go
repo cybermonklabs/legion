@@ -53,7 +53,7 @@ func TestListenerPrivateRecordFilterUpgradePreservesItsDurableAndUnreadMessages(
 	if before.AckFloor.Consumer != 1 || before.NumAckPending != 1 || before.NumPending != 1 {
 		t.Fatalf("old durable does not hold the expected cursor and owed messages: %+v", before)
 	}
-	if _, err := correctListenerDurable(t.Context(), rig.client, rig.durable, before); err != nil {
+	if _, err := correctListenerDurable(t.Context(), rig.client, before); err != nil {
 		t.Fatal(err)
 	}
 	after, err := js.ConsumerInfo(bus.Stream, rig.durable)
