@@ -447,22 +447,11 @@ func (s *server) commitPlanDisposition(w http.ResponseWriter, r *http.Request, t
 // issue's plan task holds custody or the issue selects a task plan, no positional plan is written,
 // selected or not.
 func (s *server) refuseLegacyPlanWrite(r *http.Request, tx pgx.Tx, issue, project string, actor *model.Actor) error {
-	ctx := r.Context()
-	managed, err := core.TaskPlanHasCustody(ctx, tx, issue)
-	if err != nil {
+	managed, err := core.RunsTaskWorkflow(r.Context(), tx, issue)
+	if err != nil || !managed {
 		return err
 	}
-	if !managed {
-		selected, err := workflowstore.NewestPlan(ctx, tx, issue)
-		if err != nil {
-			return err
-		}
-		managed = selected.TaskForm()
-	}
-	if managed {
-		return s.refusePositionalPlan(r, issue, project, actor)
-	}
-	return nil
+	return s.refusePositionalPlan(r, issue, project, actor)
 }
 
 // refusePositionalPlan refuses a positional plan for an issue whose task workflow selects its plan.
