@@ -132,7 +132,10 @@ func (s *supervision) proveOutsideTaskCapability(w *workflowRuntime) outsideTask
 				if w.roleFiles == nil {
 					return nil, fmt.Errorf("read task role %q of %s: the daemon has no repository role reader", role, repo)
 				}
-				roles, _, err := w.roleFiles.definitions(ctx, repo, branch, []string{string(role)})
+				roles, refused, err := w.roleFiles.readDefinitions(ctx, repo, branch, []string{string(role)}, true)
+				if definition, bad := refused[string(role)]; bad {
+					return nil, fmt.Errorf("%w: %s", api.ErrTaskTakeRefused, definition.Reason)
+				}
 				return roles, err
 			}
 		}

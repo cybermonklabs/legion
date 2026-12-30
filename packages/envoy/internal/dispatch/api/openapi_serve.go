@@ -19,17 +19,18 @@ type openAPIRepresentation struct {
 }
 
 type ServedOpenAPI struct {
-	routes []core.ApiRoute
-	once   sync.Once
-	plain  openAPIRepresentation
-	gzip   openAPIRepresentation
-	err    error
+	routes              []core.ApiRoute
+	invocationsDeclared bool
+	once                sync.Once
+	plain               openAPIRepresentation
+	gzip                openAPIRepresentation
+	err                 error
 }
 
 func (document *ServedOpenAPI) load() error {
 	document.once.Do(func() {
 		started := time.Now()
-		plain, err := renderV2OpenAPIDocument(document.routes)
+		plain, err := renderV2OpenAPIDocument(document.routes, document.invocationsDeclared)
 		document.routes = nil
 		if err != nil {
 			document.err = err
