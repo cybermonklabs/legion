@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { describe, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { openModel, type ReadModel, type SurfacePreparation } from "../../model";
 import { readFailureCause } from "../../model/surface-steps";
 import { withSelection } from "../../selection";
@@ -630,11 +630,29 @@ describe("one refresh", () => {
 });
 
 describe("a filled window and the refreshes after it write the tables one fill writes at the same cut", () => {
+  const writers: PullsWriter[] = [];
+  beforeEach(() => {
+    writers.push(pullsWriter(states));
+    writers.push(pullsWriter(states));
+  });
+  afterEach(async () => {
+    await Promise.all(writers.splice(0).map((writer) => writer.close()));
+  });
+
   test.each(Object.keys(incrementalCases))("after %s", async (name) => {
-    const { incremental, full } = incrementalSteps(name);
-    const tables = (steps: typeof full) =>
-      publishSteps(states, steps, (writer) => pullsTables(writer.db));
-    expect(await tables(incremental)).toEqual(await tables(full));
+    const opened = writers.splice(0);
+    try {
+      const [incrementalWriter, fullWriter] = opened;
+      if (!incrementalWriter || !fullWriter) throw new Error("Both Pulls writers must be open.");
+      const { incremental, full } = incrementalSteps(name);
+      const tables = async (writer: PullsWriter, steps: readonly Step[]) => {
+        for (const step of steps) await writer.publish(step);
+        return pullsTables(writer.db);
+      };
+      expect(await tables(incrementalWriter, incremental)).toEqual(await tables(fullWriter, full));
+    } finally {
+      await Promise.all(opened.map((writer) => writer.close()));
+    }
   });
 });
 

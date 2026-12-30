@@ -191,7 +191,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
         answers.push({ experiment, owner, ...(await answer(model, experiment, owner)) });
     const unread = await (async () => {
       using fresh = routeModel();
-      return answer(fresh, "linux-exp-one", "acme");
+      return await answer(fresh, "linux-exp-one", "acme");
     })();
     expect(
       answers.map(({ experiment, owner, status, sessions, graded, shown }) => ({

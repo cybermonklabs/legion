@@ -10,17 +10,29 @@ import {
   versionControlEnvironment,
   versionControlIdentity,
 } from "@legion/test-fixtures/version-control-environment";
-import { migrate } from "../../model";
-import type { Params, StoreReader } from "../../sources/store";
-import type { ReadCut } from "../../sources/types";
+import { eventReplicaStatusSources } from "../../../shared/contract";
+import { migrate, surfacePreparation } from "../../model";
+import { createReader, type Params, type StoreReader } from "../../sources/store";
+import {
+  readyReplicaProjection,
+  replicaStatusRows,
+  storeAnswer,
+} from "../../sources/store.fixture";
+import type { ReadCut, Sources } from "../../sources/types";
 import { visibleRepositoriesSql } from "../../sources/visibility";
+import { registerSurfaces } from "../../surface-registry";
 import { type Git, mirrorPath, systemGit } from "../change-effect/mirror";
+import { migrations as pullsMigrations } from "../pulls/schema";
+import { queries as pullsQueries } from "../pulls/source";
+import { pullsStep } from "../pulls/storage";
 import {
   containedIn,
   currentDeploysSql,
   deploysMigrations,
   deploysStep,
+  deploysSurface,
   inFolder,
+  mergeCommitsByNumberSql,
   mergeCommitsSql,
   type RepositoryReader,
   readProduction,
@@ -35,6 +47,8 @@ const signal = new AbortController().signal;
 const widgets = "example/widgets";
 const oneApp = "example/one-app";
 const at = (clock: string) => Date.parse(`2026-12-20T${clock}Z`);
+const currentDeploymentsReason = /(?:current|latest|newer) (?:deploy|build)/i;
+const outsideProgramFolderReason = /outside.*program folder/i;
 const cut: ReadCut = {
   from: at("00:00:00"),
   to: at("23:00:00"),
@@ -43,8 +57,8 @@ const cut: ReadCut = {
 };
 
 type Built = {
-  mirrors: string;
-  commits: Record<string, string | undefined>;
+  readonly mirrors: string;
+  readonly commits: Readonly<Record<string, string | undefined>>;
 };
 
 async function build(
@@ -58,8 +72,10 @@ async function build(
   const git = systemGit(env);
   const mirrors = join(root, "data", "change-effect-mirrors");
   const directory = mirrorPath(mirrors, repository);
+  setupSignal.throwIfAborted();
   const init = await git(["init", "-q", "--bare", "-b", "main", directory], setupSignal);
   if (init.code !== 0) throw new Error(`git init: ${init.stderr}`);
+  setupSignal.throwIfAborted();
 
   const history = [
     ["start", "start", ["docs/readme.md"]],
@@ -115,7 +131,7 @@ beforeAll(async () => {
     build(mirrorRoot, widgets, ["alpha", "nested/beta"], setupSignal),
     build(mirrorRoot, oneApp, ["alpha"], setupSignal),
   ]);
-}, setupTimeoutMs);
+}, 20_000);
 
 const systemMirrorRead = systemGit(process.env);
 const mirrorReadResults = new Map<string, Awaited<ReturnType<Git>>>();
@@ -156,18 +172,22 @@ function storeOf(
     const read: Read = { sql, params };
     reads.push(read);
     const lower = Number(params.lower ?? 0);
-    const repositories = (params.repositories ?? []) as readonly string[];
+    const keyed = sql === mergeCommitsByNumberSql;
+    const repositories = (params.repositories ??
+      (keyed ? [params.repository] : [])) as readonly string[];
+    const numbers = params.numbers as readonly number[] | undefined;
     const written = merges.filter(
       (row) =>
         repositories.includes(row.repo) &&
+        (numbers === undefined || numbers.includes(row.number)) &&
         (row.written ?? row.receivedAt) >= lower &&
         (row.visible ?? row.written ?? row.receivedAt) <= Number(params.observedAt)
     );
-    if (sql === mergeCommitsSql) read.merges = written.map(({ number }) => number);
+    if (sql === mergeCommitsSql || keyed) read.merges = written.map(({ number }) => number);
     const rows =
       sql === currentDeploysSql
         ? deploys.map((row) => ({ ...row, deployedAt: String(row.deployedAt) }))
-        : sql === mergeCommitsSql
+        : sql === mergeCommitsSql || keyed
           ? written.map(({ written: _, visible: __, ...row }) => ({
               ...row,
               receivedAt: String(row.receivedAt),
@@ -217,13 +237,18 @@ async function refresh(
     pathReads?: number;
     /** Merges the Pull requests surface credits to no issue, so no check-in shows them. */
     uncredited?: readonly number[];
+    omittedDelivery?: Merge;
     at?: ReadCut;
     last?: number;
     reads?: Read[];
   }
 ) {
   const step = deploysStep({
-    store: storeOf(options.deploys, options.merges, options.reads),
+    store: storeOf(
+      options.deploys,
+      options.merges.filter((row) => row !== options.omittedDelivery),
+      options.reads
+    ),
     git: readImmutableMirror,
     root: options.mirrors,
     repository: options.repository,
@@ -266,6 +291,173 @@ const merge = (repo: string, number: number, commit: string): Merge => ({
   receivedAt: at("12:00:00"),
 });
 
+test.each(["raw lag", "lost parts", "projection refusal", "other replica"] as const)(
+  "a Pulls history preflight with %s keeps ordinary Pulls and Deploys refreshes",
+  async (fault) => {
+    const pull = { repo: widgets, number: 7 };
+    const openedAt = at("01:00:00");
+    const commit = "a".repeat(40);
+    const headers = { "X-ClickHouse-Server-Display-Name": "deploys-fixture" };
+    const historyRange = { from: cut.from, to: at("03:00:00"), observedAt: at("04:00:00") };
+    let phase: "initial" | "history" | "next" = "initial";
+    let checkingOwner = false;
+    let faultReplies = 0;
+    const upstream = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(request) {
+        const sql = String((await request.formData()).get("query")).replaceAll("\r\n", "\n");
+        let rows: readonly object[] = [];
+        if (sql.includes("FROM system.replicas")) {
+          const owner = sql.includes("'github_deliveries'");
+          if (phase === "next" && owner) checkingOwner = true;
+          rows = replicaStatusRows(
+            sql,
+            (name): Readonly<Record<string, string>> => {
+              if (phase !== "next" || !owner || name !== "events.github_deliveries") return {};
+              if (fault === "raw lag" && sql.includes("log_pointer")) {
+                faultReplies++;
+                return { log_pointer: "19" };
+              }
+              if (fault === "lost parts" && sql.includes("lost_part_count")) {
+                faultReplies++;
+                return { lost_part_count: "1" };
+              }
+              return {};
+            },
+            eventReplicaStatusSources.filter((name) => name !== "events.session_invalidations")
+          );
+        } else if (sql.includes("FROM events.activity_replica_status_v1")) {
+          if (checkingOwner && (fault === "projection refusal" || fault === "other replica")) {
+            faultReplies++;
+            const missing = fault === "other replica";
+            return new Response(missing ? "Code: 60. UNKNOWN_TABLE" : "Code: 497. ACCESS_DENIED", {
+              status: missing ? 404 : 403,
+              headers: {
+                ...headers,
+                ...(missing && { "X-ClickHouse-Server-Display-Name": "different-replica" }),
+                "X-ClickHouse-Exception-Code": missing ? "60" : "497",
+              },
+            });
+          }
+          rows = [
+            { ...readyReplicaProjection, github_ci: phase === "initial" ? "ready" : "unknown" },
+          ];
+        } else if (sql === pullsQueries.credits) {
+          rows = [
+            {
+              ...pull,
+              issueKey: phase === "next" ? "DEMO-2" : "DEMO-1",
+              project: "DEMO",
+              terminal: null,
+              terminalAt: null,
+            },
+          ];
+        } else if (sql === pullsQueries.newest) {
+          rows = [{ ...pull, newest: openedAt }];
+        } else if (sql === pullsQueries.listed.github) {
+          rows = [
+            {
+              ...pull,
+              kind: "pr",
+              id: "pull-opened",
+              action: "opened",
+              label: "Fixture pull request",
+              outcome: "open",
+              revision: commit,
+              reason: "",
+              at: openedAt,
+              mergedAt: null,
+              receivedAt: openedAt,
+            },
+          ];
+        } else if (sql === currentDeploysSql) {
+          rows = [
+            {
+              repo: widgets,
+              program: "fixture",
+              commit,
+              deployedAt: phase === "next" ? openedAt + 1 : openedAt,
+            },
+          ];
+        } else if (sql === visibleRepositoriesSql) {
+          rows = [{ repository: widgets }];
+        }
+        return storeAnswer(rows.map((row) => JSON.stringify(row)).join("\n"), { headers });
+      },
+    });
+    const store = createReader({ ACTIVITY_TRANSCRIPT_STORE_URL: upstream.url.href });
+    const root = await temp();
+    const model = registerSurfaces(
+      [
+        {
+          migrations: [...pullsMigrations, ...deploysMigrations],
+          refresh: () => [
+            pullsStep(store),
+            deploysStep({ store, git: readImmutableMirror, root, repository: reader([], {}) }),
+          ],
+          routes: () => [],
+        },
+      ],
+      store
+    ).openWriter(join(root, "pulls-and-deploys.sqlite"));
+    const sources: Sources = {
+      async *issues() {},
+      async *memberships() {},
+      async *activity() {},
+      async *intervals() {},
+      async *markers() {},
+      async coverage() {
+        return [];
+      },
+      async transcript() {
+        return [];
+      },
+      proveReplica: store.proveReplica,
+    };
+    const credits = model.db.query("SELECT issue_key FROM pulls_credit");
+    const deploys = model.db.query("SELECT newest_deploy FROM overview_deploy_repo");
+    const historyWarnings = model.db.query(
+      "SELECT source FROM replica_coverage_notices WHERE surface = 'pulls' ORDER BY source"
+    );
+    const proof = model.db.query("SELECT replica_proof_generation_id AS stamp FROM generation");
+    try {
+      await model.refresh(sources, historyRange, signal);
+      expect(credits.values()).toEqual([["DEMO-1"]]);
+      expect(deploys.values()).toEqual([[openedAt]]);
+      phase = "history";
+      await model.fillHistory(Date.now() + 30_000, signal);
+      const savedWarnings = historyWarnings.values();
+      expect(savedWarnings).toContainEqual(["events.github_deliveries"]);
+      expect(proof.get()).toEqual({ stamp: null });
+
+      phase = "next";
+      const after = await model.refresh(
+        sources,
+        { ...historyRange, observedAt: historyRange.observedAt + 1 },
+        signal
+      );
+      expect(faultReplies).toBeGreaterThan(0);
+      expect({
+        pulls: surfacePreparation(model.db, "pulls")?.generation,
+        deploys: surfacePreparation(model.db, deploysSurface)?.generation,
+        credits: credits.values(),
+        deployPayload: deploys.values(),
+      }).toEqual({
+        pulls: after.id,
+        deploys: after.id,
+        credits: [["DEMO-2"]],
+        deployPayload: [[openedAt + 1]],
+      });
+      expect(historyWarnings.values()).toEqual(savedWarnings);
+      expect(proof.get()).toEqual({ stamp: null });
+    } finally {
+      model.close();
+      await upstream.stop(true);
+    }
+  }
+);
+
 test("says which of the programs a merge affects run it, and leaves shared changes not known", async () => {
   const { mirrors, commits } = widgetsMirror;
   const db = model();
@@ -307,16 +499,24 @@ test("says which of the programs a merge affects run it, and leaves shared chang
   expect(production?.rows.get(`${widgets}#1`)).toEqual({ deployed: 1, affected: 1, reason: null });
   expect(production?.rows.get(`${widgets}#2`)).toEqual({ deployed: 1, affected: 1, reason: null });
   expect(production?.rows.get(`${widgets}#3`)).toEqual({ deployed: 1, affected: 2, reason: null });
-  expect(production?.rows.get(`${widgets}#4`)).toEqual({ deployed: 0, affected: 2, reason: null });
+  expect(production?.rows.get(`${widgets}#4`)).toEqual({
+    deployed: null,
+    affected: null,
+    reason: expect.stringMatching(currentDeploymentsReason),
+  });
   expect(production?.rows.get(`${widgets}#5`)).toEqual({
     deployed: null,
     affected: null,
-    reason: "a changed path lies outside every program folder",
+    reason: expect.stringMatching(outsideProgramFolderReason),
   });
-  expect(production?.counts).toEqual({ inProduction: 2, partly: 1, waiting: 1, notKnown: 1 });
-  expect(production?.reasons).toEqual([
-    { reason: "a changed path lies outside every program folder", merges: 1 },
-  ]);
+  expect(production?.counts).toEqual({ inProduction: 2, partly: 1, waiting: 0, notKnown: 2 });
+  expect(production?.reasons).toHaveLength(2);
+  expect(production?.reasons).toEqual(
+    expect.arrayContaining([
+      { reason: expect.stringMatching(outsideProgramFolderReason), merges: 1 },
+      { reason: expect.stringMatching(currentDeploymentsReason), merges: 1 },
+    ])
+  );
   expect(production?.repositories).toEqual([
     { repository: widgets, programs: 2, newestDeployAt: at("10:00:00") },
   ]);
@@ -379,16 +579,16 @@ test("counts every program of a repository whose programs are not its folders", 
   // Nothing of the repository is a program folder, so each merge affects both deployments, and a
   // change to the documentation is placed like any other.
   expect(production?.rows.get(`${oneApp}#11`)).toEqual({
-    deployed: 0,
-    affected: 2,
-    reason: null,
+    deployed: null,
+    affected: null,
+    reason: expect.stringMatching(currentDeploymentsReason),
   });
   expect(production?.rows.get(`${oneApp}#12`)).toEqual({
     deployed: 2,
     affected: 2,
     reason: null,
   });
-  expect(production?.counts).toEqual({ inProduction: 1, partly: 0, waiting: 1, notKnown: 0 });
+  expect(production?.counts).toEqual({ inProduction: 1, partly: 0, waiting: 0, notKnown: 1 });
   db.close();
 });
 
@@ -418,7 +618,7 @@ test("leaves the merges of a repository with no deploy records not known", async
   expect(production?.rows.get("example/no-deploys#4")).toEqual({
     deployed: null,
     affected: null,
-    reason: "the repository has no deploy records",
+    reason: expect.stringMatching(/no deploy(?:ment)? records/i),
   });
   // An unknown merge never counts as waiting for a deploy.
   expect(production?.counts).toEqual({ inProduction: 1, partly: 0, waiting: 0, notKnown: 1 });
@@ -506,9 +706,11 @@ test("reads only the merges a check-in credits, and never a merge no selection s
   ]);
   expect(production?.rows.get(`${widgets}#1`)?.affected).toBe(1);
   // A merge the step never read, though its repository has deploys, reads as not known, not waiting.
-  expect(production?.rows.get(`${widgets}#9`)?.reason).toBe(
-    "the production data does not cover this merge"
-  );
+  expect(production?.rows.get(`${widgets}#9`)).toEqual({
+    deployed: null,
+    affected: null,
+    reason: expect.stringMatching(/deployment evidence.*merge/i),
+  });
   expect(production?.counts.waiting).toBe(0);
   db.close();
 });
@@ -562,14 +764,14 @@ test("the whole figure is unknown, not a shown zero, when no merge can be placed
     { repository: "example/no-deploys", number: 4 },
     { repository: "example/no-deploys", number: 5 },
   ]);
-  expect(none?.unknownReason).toBe("the repository has no deploy records");
+  expect(none?.unknownReason).toMatch(currentDeploymentsReason);
   expect(none?.counts).toEqual({ inProduction: 0, partly: 0, waiting: 0, notKnown: 2 });
-  // When one merge is placed, the figure is not blanked: the counts stand over the placed set.
+  // The recorded placement is still available when current production is unknown.
   const some = readProduction(db, [
     { repository: widgets, number: 1 },
     { repository: "example/no-deploys", number: 4 },
   ]);
-  expect(some?.unknownReason).toBeNull();
+  expect(some?.unknownReason).toMatch(currentDeploymentsReason);
   expect(some?.counts).toEqual({ inProduction: 1, partly: 0, waiting: 0, notKnown: 1 });
 });
 
@@ -612,9 +814,10 @@ test("nextPage reads the rel=next URL from a GitHub Link header", () => {
 });
 
 test("a read model built by the first schema takes the new column and the step prepares against it", async () => {
-  const root = await temp();
   const { mirrors, commits } = widgetsMirror;
-  const path = join(root, "earlier-head.sqlite");
+  const commit = commits.alphaOnly ?? expect.unreachable();
+  const staleDirs = JSON.stringify([]);
+  const path = join(temp(), "earlier-head.sqlite");
   const first = deploysMigrations[0] ?? expect.unreachable();
   // A read model of the head before the reader version: the first migration alone, recorded as
   // applied, with a changed-path row an older reader left behind.
@@ -624,12 +827,18 @@ test("a read model built by the first schema takes the new column and the step p
   earlier.run("INSERT INTO schema_migrations (id) VALUES (?)", [first.id]);
   earlier.run("INSERT INTO overview_deploy_change (repo, commit_sha, dirs) VALUES (?,?,?)", [
     widgets,
-    commits.alphaOnly ?? "",
-    JSON.stringify(["alpha"]),
+    commit,
+    staleDirs,
   ]);
   earlier.close();
   const db = new Database(path);
   migrate(db, deploysMigrations);
+  const cachedPath = db.query<{ dirs: string; reader: number }, [string, string]>(
+    "SELECT dirs, reader FROM overview_deploy_change WHERE repo = ? AND commit_sha = ?"
+  );
+  const migratedPath = cachedPath.get(widgets, commit);
+  expect(migratedPath?.dirs).toBe(staleDirs);
+  expect(migratedPath?.reader).toBe(0);
   db.run(
     "CREATE TABLE pulls_credit (repo TEXT, number INTEGER, issue_key TEXT, project TEXT, terminal TEXT, terminal_at INTEGER)"
   );
@@ -645,12 +854,8 @@ test("a read model built by the first schema takes the new column and the step p
         deployedAt: at("09:00:00"),
       },
     ],
-    merges: [merge(widgets, 1, commits.alphaOnly ?? "")],
-    repository: reader(
-      ["alpha", "nested/beta"],
-      { [commits.alphaOnly ?? ""]: ["alpha/main.go"] },
-      counts
-    ),
+    merges: [merge(widgets, 1, commit)],
+    repository: reader(["alpha", "nested/beta"], { [commit]: ["alpha/main.go"] }, counts),
   });
   // The step prepared, where before this migration every refresh of an existing model failed on
   // the missing column.
@@ -662,13 +867,10 @@ test("a read model built by the first schema takes the new column and the step p
   });
   // The row the older reader left carries no reader version, so its paths are read again.
   expect(counts.paths).toBe(1);
-  expect(
-    db
-      .query<{ reader: number }, [string]>(
-        "SELECT reader FROM overview_deploy_change WHERE commit_sha = ?"
-      )
-      .get(commits.alphaOnly ?? "")?.reader
-  ).toBe(1);
+  expect(cachedPath.get(widgets, commit)).toEqual({
+    dirs: JSON.stringify(["alpha"]),
+    reader: 1,
+  });
   db.close();
 });
 
@@ -736,11 +938,15 @@ test("reads changed paths only for a repository placed by folder, never for one 
     { repository: oneApp, number: 3 },
   ]);
   // The whole-repository merges are placed with no path read at all, over every program.
-  // #2's commit is an ancestor of the deploy, so both programs run it; #3's is not, so neither.
+  // #2's commit is an ancestor of both recorded builds. Neither build contains #3.
   expect(production?.rows.get(`${oneApp}#2`)).toEqual({ deployed: 2, affected: 2, reason: null });
-  expect(production?.rows.get(`${oneApp}#3`)).toEqual({ deployed: 0, affected: 2, reason: null });
+  expect(production?.rows.get(`${oneApp}#3`)).toEqual({
+    deployed: null,
+    affected: null,
+    reason: expect.stringMatching(currentDeploymentsReason),
+  });
   expect(production?.rows.get(`${widgets}#1`)?.affected).toBe(1);
-  expect(production?.counts).toEqual({ inProduction: 2, partly: 0, waiting: 1, notKnown: 0 });
+  expect(production?.counts).toEqual({ inProduction: 2, partly: 0, waiting: 0, notKnown: 1 });
   // No changed-path row is kept for the repository deployed whole.
   expect(
     db
@@ -752,7 +958,7 @@ test("reads changed paths only for a repository placed by folder, never for one 
   db.close();
 });
 
-test("a merge set that is not complete with nothing placed is unknown, and a complete one is a zero", async () => {
+test("a selection with no recorded merge leaves current production unknown", async () => {
   const { mirrors, commits } = widgetsMirror;
   const db = model();
   await refresh(db, {
@@ -769,18 +975,24 @@ test("a merge set that is not complete with nothing placed is unknown, and a com
     merges: [merge(widgets, 1, commits.alphaOnly ?? "")],
     repository: reader(["alpha", "nested/beta"], { [commits.alphaOnly ?? ""]: ["alpha/main.go"] }),
   });
-  // A selection whose merge set is itself incomplete, with no merge placed: no zero to show.
-  const partial = readProduction(db, [], false);
-  expect(partial?.counts).toEqual({ inProduction: 0, partly: 0, waiting: 0, notKnown: 0 });
-  expect(partial?.unknownReason).toBe(
-    "none of this selection's merges could be placed in a running build"
-  );
-  // The same with a complete merge set is a true zero: the selection simply merged nothing.
-  const complete = readProduction(db, [], true);
-  expect(complete?.counts).toEqual({ inProduction: 0, partly: 0, waiting: 0, notKnown: 0 });
-  expect(complete?.unknownReason).toBeNull();
-  // One placed merge is a figure either way, incomplete set or not.
-  expect(readProduction(db, [{ repository: widgets, number: 1 }], false)?.unknownReason).toBeNull();
+  const production = readProduction(db, []);
+  expect(production?.counts).toEqual({ inProduction: 0, partly: 0, waiting: 0, notKnown: 0 });
+  expect(production?.unknownReason).toMatch(/verify.*pull request credit/);
+  expect(production?.rows.size).toBe(0);
+  expect(production?.reasons).toEqual([]);
+
+  const unplaced = readProduction(db, [{ repository: widgets, number: 2 }]);
+  expect(unplaced?.counts).toEqual({ inProduction: 0, partly: 0, waiting: 0, notKnown: 1 });
+  expect(unplaced?.rows.get(`${widgets}#2`)).toEqual({
+    deployed: null,
+    affected: null,
+    reason: expect.stringMatching(/verify deployment evidence/),
+  });
+
+  const placed = readProduction(db, [{ repository: widgets, number: 1 }]);
+  expect(placed?.counts).toEqual({ inProduction: 1, partly: 0, waiting: 0, notKnown: 0 });
+  expect(placed?.rows.get(`${widgets}#1`)).toEqual({ deployed: 1, affected: 1, reason: null });
+  expect(placed?.unknownReason).toMatch(currentDeploymentsReason);
   db.close();
 });
 
@@ -793,6 +1005,595 @@ const mergesRead = (reads: readonly Read[]) =>
     .filter((read) => read.sql === mergeCommitsSql)
     .map(({ params, merges }) => [params.repositories, merges])
     .sort();
+const mergeLookups = (reads: readonly Read[]) =>
+  reads
+    .filter(({ sql }) => sql === mergeCommitsByNumberSql)
+    .map(({ params, merges }) => [params.repository, params.numbers, merges]);
+
+test("stock discovery starts recent and a cold cache looks up only missing credited merge keys", async () => {
+  const { mirrors, commits } = widgetsMirror;
+  const historical = Array.from({ length: 10 }, (_, index) =>
+    merge(widgets, 100 + index, commits.alphaOnly ?? "")
+  );
+  const options = {
+    mirrors,
+    deploys: [
+      { repo: widgets, program: "app", commit: commits.both ?? "", deployedAt: at("09:00:00") },
+    ],
+    merges: [merge(widgets, 1, commits.alphaOnly ?? ""), ...historical],
+    uncredited: historical.map(({ number }) => number),
+    repository: reader([], {}),
+  };
+  const db = model();
+  const key = { repository: widgets, number: 1 };
+  try {
+    const cold: Read[] = [];
+    await refresh(db, { ...options, reads: cold });
+    expect(cold.filter(({ params }) => params.lower === 0)).toEqual([]);
+    expect(mergeLookups(cold)).toEqual([[widgets, [1], [1]]]);
+    expect(cold.flatMap(({ merges }) => merges ?? [])).toEqual([1]);
+    expect(readProduction(db, [key])?.rows.get(`${widgets}#1`)).toEqual({
+      deployed: 1,
+      affected: 1,
+      reason: null,
+    });
+    expect(db.query("SELECT observed FROM overview_deploy_read").get()).toBeNull();
+
+    const warm: Read[] = [];
+    await refresh(db, { ...options, at: later, last: kept, reads: warm });
+    expect(warm.flatMap(({ merges }) => merges ?? [])).toEqual([]);
+    expect(warm.filter(({ params }) => params.lower === 0 || params.numbers !== undefined)).toEqual(
+      []
+    );
+    expect(readProduction(db, [key])?.rows.get(`${widgets}#1`)?.deployed).toBe(1);
+    expect(db.query("SELECT observed FROM overview_deploy_read").get()).toBeNull();
+  } finally {
+    db.close();
+  }
+});
+
+test("a known delivery gap retries only its repository and reads no unrelated history", async () => {
+  const { mirrors, commits } = widgetsMirror;
+  const prior = merge(widgets, 1, commits.alphaOnly ?? "");
+  const missing = {
+    ...merge(widgets, 2, commits.betaOnly ?? ""),
+    receivedAt: at("23:24:00"),
+    written: at("23:25:00"),
+    visible: at("23:40:00"),
+  };
+  const unrelated = Array.from({ length: 10 }, (_, index) =>
+    merge(oneApp, 100 + index, oneAppMirror.commits.alphaOnly ?? "")
+  );
+  const options = {
+    mirrors,
+    deploys: [
+      { repo: widgets, program: "app", commit: commits.both ?? "", deployedAt: at("09:00:00") },
+      {
+        repo: oneApp,
+        program: "app",
+        commit: oneAppMirror.commits.both ?? "",
+        deployedAt: at("09:00:00"),
+      },
+    ],
+    merges: [prior, missing, ...unrelated],
+    repository: reader([], {}),
+  };
+  const db = model();
+  try {
+    await refresh(db, { ...options, uncredited: [2] });
+    // A model left by an older writer can already contain a saved bound.
+    db.run("DELETE FROM overview_deploy_read");
+    db.run("INSERT INTO overview_deploy_read VALUES (?, ?)", [
+      kept,
+      JSON.stringify([oneApp, widgets]),
+    ]);
+    const next = { ...options, at: later, last: kept };
+    await refresh(db, { ...next, omittedDelivery: missing });
+    const key = { repository: widgets, number: 2 };
+    expect(readProduction(db, [key])?.rows.get(`${widgets}#2`)?.reason).toMatch(/merge delivery/i);
+    expect(db.query("SELECT observed FROM overview_deploy_read").get()).toEqual({ observed: kept });
+    const retry: Read[] = [];
+    await refresh(db, { ...next, last: laterObserved, reads: retry });
+    expect(
+      retry
+        .filter(({ sql, params }) => sql === mergeCommitsSql && params.lower === 0)
+        .map(({ params, merges }) => [params.repositories, merges])
+    ).toEqual([[[widgets], [1, 2]]]);
+    expect(
+      retry
+        .filter(({ sql, params }) => sql === mergeCommitsSql && params.lower !== 0)
+        .map(({ params, merges }) => [params.repositories, params.lower, merges])
+    ).toEqual([[[oneApp], at("23:30:00"), []]]);
+    expect(retry.flatMap(({ merges }) => merges ?? []).filter((number) => number >= 100)).toEqual(
+      []
+    );
+    expect(readProduction(db, [key])?.rows.get(`${widgets}#2`)?.deployed).toBe(1);
+    expect(db.query("SELECT observed FROM overview_deploy_read").get()).toEqual({ observed: kept });
+  } finally {
+    db.close();
+  }
+});
+
+const afterKept = (minutes: number) => {
+  const observedAt = kept + minutes * minute;
+  return { ...cut, to: observedAt - minute, observedAt };
+};
+
+async function warmDeliveryCache(db: Database) {
+  const { mirrors, commits } = widgetsMirror;
+  const otherCommit = oneAppMirror.commits.alphaOnly ?? "";
+  const missing = {
+    ...merge(widgets, 2, commits.betaOnly ?? ""),
+    receivedAt: at("23:24:00"),
+    written: at("23:25:00"),
+    visible: kept + 60 * minute,
+  };
+  const history = Array.from({ length: 10 }, (_, index) => ({
+    ...merge(oneApp, 100 + index, otherCommit),
+    receivedAt: at("23:48:00"),
+    written: at("23:49:00"),
+  }));
+  const options = {
+    mirrors,
+    deploys: [
+      { repo: widgets, program: "app", commit: commits.both ?? "", deployedAt: at("09:00:00") },
+      {
+        repo: oneApp,
+        program: "app",
+        commit: oneAppMirror.commits.both ?? "",
+        deployedAt: at("09:00:00"),
+      },
+    ],
+    merges: [
+      merge(widgets, 1, commits.alphaOnly ?? ""),
+      missing,
+      merge(oneApp, 99, otherCommit),
+      ...history,
+    ],
+    repository: reader([], {}),
+    uncredited: history.map(({ number }) => number),
+  };
+  await refresh(db, { ...options, uncredited: [2, ...options.uncredited] });
+  db.run("DELETE FROM overview_deploy_read");
+  db.run("INSERT INTO overview_deploy_read VALUES (?, ?)", [
+    kept,
+    JSON.stringify([oneApp, widgets]),
+  ]);
+  const reads: Read[] = [];
+  await refresh(db, {
+    ...options,
+    at: afterKept(40),
+    last: kept,
+    uncredited: [2, ...options.uncredited],
+    reads,
+  });
+  expect(reads.flatMap(({ merges }) => merges ?? [])).toEqual([
+    100, 101, 102, 103, 104, 105, 106, 107, 108, 109,
+  ]);
+  return { options, missing, otherCommit };
+}
+
+test("an aged checkpoint cannot replay unrelated deliveries on three consecutive gap retries", async () => {
+  const db = model();
+  try {
+    const { options, missing } = await warmDeliveryCache(db);
+    let previous = afterKept(65);
+    await refresh(db, {
+      ...options,
+      at: previous,
+      last: kept + 40 * minute,
+      omittedDelivery: missing,
+    });
+    const unrelatedReads: number[][] = [];
+    for (const minutes of [80, 95, 110]) {
+      const next = afterKept(minutes);
+      const reads: Read[] = [];
+      await refresh(db, {
+        ...options,
+        at: next,
+        last: previous.observedAt,
+        omittedDelivery: missing,
+        reads,
+      });
+      previous = next;
+      expect(mergesRead(reads.filter(({ params }) => params.lower === 0))).toEqual([
+        [[widgets], [1]],
+      ]);
+      unrelatedReads.push(
+        reads.flatMap(({ merges }) => merges ?? []).filter((number) => number >= 99)
+      );
+    }
+    expect(unrelatedReads).toEqual([[], [], []]);
+    const recovery: Read[] = [];
+    await refresh(db, {
+      ...options,
+      at: afterKept(125),
+      last: previous.observedAt,
+      reads: recovery,
+    });
+    expect(mergesRead(recovery.filter(({ params }) => params.lower === 0))).toEqual([
+      [[widgets], [1, 2]],
+    ]);
+    expect(recovery.flatMap(({ merges }) => merges ?? []).filter((number) => number >= 99)).toEqual(
+      []
+    );
+    expect(
+      readProduction(db, [{ repository: widgets, number: 2 }])?.rows.get(`${widgets}#2`)
+    ).toMatchObject({ deployed: 1, affected: 1 });
+    expect(db.query("SELECT observed FROM overview_deploy_read").get()).toEqual({ observed: kept });
+  } finally {
+    db.close();
+  }
+});
+
+test("a retry does not replay a repository recovered by an older writer", async () => {
+  const db = model();
+  try {
+    const { mirrors, commits } = widgetsMirror;
+    const first = merge(widgets, 1, commits.alphaOnly ?? "");
+    const recovered = merge(widgets, 2, commits.betaOnly ?? "");
+    const history = Array.from({ length: 10 }, (_, index) =>
+      merge(widgets, 100 + index, first.commit)
+    );
+    const options = {
+      mirrors,
+      deploys: [
+        { repo: widgets, program: "app", commit: commits.both ?? "", deployedAt: at("09:00:00") },
+      ],
+      merges: [first, recovered, ...history],
+      uncredited: history.map(({ number }) => number),
+      repository: reader([], {}),
+    };
+    await refresh(db, { ...options, omittedDelivery: recovered });
+    const selection = [{ repository: widgets, number: recovered.number }];
+    expect(readProduction(db, selection)?.rows.get(`${widgets}#2`)?.reason).toMatch(
+      /merge delivery/i
+    );
+
+    // The prototype replaces the publication and updates its cache and checkpoint, leaving
+    // the newer writer's discovery and retry state alone.
+    db.transaction(() => {
+      const insert = db.query("INSERT INTO overview_deploy_merged VALUES (?, ?, ?, ?)");
+      for (const row of options.merges.slice(1))
+        insert.run(row.repo, row.number, row.commit, row.receivedAt);
+      db.run("INSERT INTO overview_deploy_merge VALUES (?, ?, ?, ?, 1, 1, NULL)", [
+        recovered.repo,
+        recovered.number,
+        recovered.commit,
+        recovered.receivedAt,
+      ]);
+      for (const [generation, cut] of [
+        ["prototype-recovery", afterKept(20)],
+        ["prototype-next", afterKept(40)],
+      ] as const) {
+        db.run("UPDATE overview_deploy_publication SET generation = ?, observed = ?", [
+          generation,
+          cut.observedAt,
+        ]);
+        db.run("DELETE FROM overview_deploy_read");
+        db.run("INSERT INTO overview_deploy_read VALUES (?, ?)", [
+          cut.observedAt,
+          JSON.stringify([widgets]),
+        ]);
+      }
+    }).immediate();
+    expect(readProduction(db, selection)?.rows.get(`${widgets}#2`)?.deployed).toBe(1);
+
+    const reads: Read[] = [];
+    const resumed = afterKept(60);
+    await refresh(db, { ...options, at: resumed, last: afterKept(40).observedAt, reads });
+    expect(mergesRead(reads)).toEqual([[[widgets], []]]);
+    expect(reads.find(({ sql }) => sql === mergeCommitsSql)?.params.lower).toBe(
+      afterKept(45).observedAt
+    );
+    expect(mergeLookups(reads)).toEqual([]);
+    expect(readProduction(db, selection)?.rows.get(`${widgets}#2`)).toEqual({
+      deployed: 1,
+      affected: 1,
+      reason: null,
+    });
+  } finally {
+    db.close();
+  }
+});
+
+test("a repository returning during another repository's retry starts with recent discovery and exact keys", async () => {
+  const db = model();
+  try {
+    const { options, missing } = await warmDeliveryCache(db);
+    const withoutOther = options.deploys.filter(({ repo }) => repo !== oneApp);
+    const scopedOptions = { ...options, deploys: withoutOther };
+    await refresh(db, {
+      ...scopedOptions,
+      at: afterKept(55),
+      last: kept + 40 * minute,
+      uncredited: [2, ...options.uncredited],
+    });
+    expect(
+      db.query("SELECT number FROM overview_deploy_merged WHERE repo = ?").all(oneApp)
+    ).toEqual([]);
+    await refresh(db, {
+      ...scopedOptions,
+      at: afterKept(65),
+      last: kept + 55 * minute,
+      omittedDelivery: missing,
+    });
+    const reads: Read[] = [];
+    await refresh(db, {
+      ...options,
+      at: afterKept(80),
+      last: kept + 65 * minute,
+      uncredited: [99, ...options.uncredited.filter((number) => number !== 100)],
+      reads,
+    });
+    expect(mergesRead(reads.filter(({ params }) => params.lower === 0))).toEqual([
+      [[widgets], [1, 2]],
+    ]);
+    expect(reads.flatMap(({ merges }) => merges ?? []).filter((number) => number >= 99)).toEqual([
+      100,
+    ]);
+    expect(mergeLookups(reads)).toEqual([[oneApp, [100], [100]]]);
+    expect(
+      reads
+        .filter(({ sql, params }) => sql === mergeCommitsSql && params.lower !== 0)
+        .map(({ params }) => [params.repositories, params.lower])
+    ).toEqual([[[oneApp], kept + 65 * minute]]);
+    expect(
+      readProduction(db, [{ repository: oneApp, number: 100 }])?.rows.get(`${oneApp}#100`)
+    ).toMatchObject({ deployed: 1, affected: 1 });
+  } finally {
+    db.close();
+  }
+});
+
+test("ordinary discovery continues for an unaffected repository during a persistent gap", async () => {
+  const db = model();
+  try {
+    const { options, missing, otherCommit } = await warmDeliveryCache(db);
+    for (const [previous, next] of [
+      [40, 65],
+      [65, 80],
+    ] as const)
+      await refresh(db, {
+        ...options,
+        at: afterKept(next),
+        last: kept + previous * minute,
+        omittedDelivery: missing,
+      });
+    const arriving = {
+      ...merge(oneApp, 110, otherCommit),
+      receivedAt: kept + 81 * minute,
+      written: kept + 82 * minute,
+    };
+    const reads: Read[] = [];
+    await refresh(db, {
+      ...options,
+      at: afterKept(95),
+      last: kept + 80 * minute,
+      omittedDelivery: missing,
+      merges: [...options.merges, arriving],
+      reads,
+    });
+    expect(reads.flatMap(({ merges }) => merges ?? []).filter((number) => number >= 99)).toEqual([
+      110,
+    ]);
+    expect(mergeLookups(reads)).toEqual([]);
+    const production = readProduction(db, [
+      { repository: widgets, number: 2 },
+      { repository: oneApp, number: 110 },
+    ]);
+    expect(production?.rows.get(`${widgets}#2`)?.reason).toMatch(/merge delivery/i);
+    expect(production?.rows.get(`${oneApp}#110`)).toEqual({
+      deployed: 1,
+      affected: 1,
+      reason: null,
+    });
+  } finally {
+    db.close();
+  }
+});
+
+test("an omitted delivery for a known merge leaves its production unknown and keeps the merge frontier", async () => {
+  const { mirrors, commits } = widgetsMirror;
+  const deploys = [
+    { repo: widgets, program: "app", commit: commits.both ?? "", deployedAt: at("09:00:00") },
+  ];
+  const earlier = merge(widgets, 1, commits.alphaOnly ?? "");
+  const newMerge = {
+    ...merge(widgets, 2, commits.betaOnly ?? ""),
+    receivedAt: at("23:24:00"),
+    written: at("23:25:00"),
+    visible: at("23:40:00"),
+  };
+  const keptLower = kept - 15 * minute;
+  const advancedLower = laterObserved - 15 * minute;
+  expect(newMerge.written).toBeGreaterThanOrEqual(keptLower);
+  expect(newMerge.written).toBeLessThan(advancedLower);
+
+  const options = { mirrors, deploys, merges: [earlier, newMerge], repository: reader([], {}) };
+  const key = { repository: widgets, number: 2 };
+
+  const placement = { deployed: 1, affected: 1, reason: null };
+  const deliveryReads = (reads: readonly Read[]) =>
+    reads
+      .filter(({ sql }) => sql === mergeCommitsSql)
+      .map(({ params, merges }) => ({ params, merges }));
+  const incremental = { repositories: [widgets], lower: keptLower, observedAt: laterObserved };
+  const frontier = (db: Database) => db.query("SELECT observed FROM overview_deploy_read").get();
+  const healthy = model();
+  const omitted = model();
+  try {
+    for (const db of [healthy, omitted]) {
+      await refresh(db, { ...options, uncredited: [2] });
+      db.run("INSERT INTO overview_deploy_read VALUES (?, ?)", [kept, JSON.stringify([widgets])]);
+    }
+    const next = { ...options, at: later, last: kept };
+
+    const healthyReads: Read[] = [];
+    await refresh(healthy, { ...next, reads: healthyReads });
+    expect(deliveryReads(healthyReads)).toEqual([{ params: incremental, merges: [2] }]);
+    expect(readProduction(healthy, [key])?.rows.get(`${widgets}#2`)).toEqual(placement);
+    expect(frontier(healthy)).toEqual({ observed: kept });
+
+    const omissionReads: Read[] = [];
+    await refresh(omitted, { ...next, omittedDelivery: newMerge, reads: omissionReads });
+    expect(deliveryReads(omissionReads)).toEqual([{ params: incremental, merges: [] }]);
+    expect(mergeLookups(omissionReads)).toEqual([[widgets, [2], []]]);
+    const missing = readProduction(omitted, [key]);
+    expect(missing?.rows.get(`${widgets}#2`)).toEqual({
+      deployed: null,
+      affected: null,
+      reason: expect.stringMatching(/merge delivery/i),
+    });
+    expect(missing?.unknownReason).toMatch(/merge delivery/i);
+    expect(frontier(omitted)).toEqual({ observed: kept });
+    const earlierKey = { repository: widgets, number: 1 };
+    expect(readProduction(omitted, [earlierKey])?.rows.get(`${widgets}#1`)).toEqual(placement);
+
+    const retryReads: Read[] = [];
+    await refresh(omitted, {
+      ...next,
+      last: laterObserved,
+      omittedDelivery: earlier,
+      reads: retryReads,
+    });
+    expect(deliveryReads(retryReads)).toEqual([
+      { params: { ...incremental, lower: 0 }, merges: [2] },
+    ]);
+    expect(readProduction(omitted, [key])?.rows.get(`${widgets}#2`)).toEqual(placement);
+    expect(readProduction(omitted, [earlierKey])?.rows.get(`${widgets}#1`)).toEqual(placement);
+    expect(frontier(omitted)).toEqual({ observed: kept });
+
+    const resumedReads: Read[] = [];
+    await refresh(omitted, { ...next, last: laterObserved, reads: resumedReads });
+    expect(deliveryReads(resumedReads)).toEqual([
+      { params: { ...incremental, lower: advancedLower }, merges: [] },
+    ]);
+    expect(mergeLookups(resumedReads)).toEqual([]);
+    expect(readProduction(omitted, [key])?.rows.get(`${widgets}#2`)).toEqual(placement);
+    expect(readProduction(omitted, [earlierKey])?.rows.get(`${widgets}#1`)).toEqual(placement);
+  } finally {
+    healthy.close();
+    omitted.close();
+  }
+});
+
+test("an omitted newer deployment leaves current production unknown even when an older build is read", async () => {
+  const { mirrors, commits } = widgetsMirror;
+  const older = {
+    repo: widgets,
+    program: "app",
+    commit: commits.start ?? "",
+    deployedAt: at("09:00:00"),
+  };
+  const newer = { ...older, commit: commits.both ?? "", deployedAt: at("23:35:00") };
+  const authoritativeDeploys = [older, newer];
+  const options = {
+    mirrors,
+    merges: [merge(widgets, 1, commits.alphaOnly ?? "")],
+    repository: reader([], {}),
+  };
+  const key = { repository: widgets, number: 1 };
+
+  async function readLatest(deployHistory: readonly Deploy[]) {
+    const db = model();
+    try {
+      await refresh(db, { ...options, deploys: [older] });
+      db.run("DELETE FROM overview_deploy_read");
+      db.run("INSERT INTO overview_deploy_read VALUES (?, ?)", [kept, JSON.stringify([widgets])]);
+      const latest = deployHistory.at(-1) ?? expect.unreachable();
+      await refresh(db, { ...options, deploys: [latest], at: later, last: kept });
+      expect(db.query("SELECT observed FROM overview_deploy_read").get()).toEqual({
+        observed: kept,
+      });
+      return readProduction(db, [key]);
+    } finally {
+      db.close();
+    }
+  }
+
+  const full = await readLatest(authoritativeDeploys);
+  const omitted = await readLatest(authoritativeDeploys.filter((deploy) => deploy !== newer));
+  const quiet = await readLatest([older]);
+
+  expect(full?.newestDeployAt).toBe(at("23:35:00"));
+  expect(full?.rows.get(`${widgets}#1`)).toEqual({ deployed: 1, affected: 1, reason: null });
+  expect(omitted).toEqual(quiet);
+  expect(omitted).toMatchObject({
+    newestDeployAt: at("09:00:00"),
+    unknownReason: expect.stringMatching(currentDeploymentsReason),
+  });
+  expect(omitted?.rows.get(`${widgets}#1`)).toMatchObject({
+    deployed: null,
+    affected: null,
+    reason: expect.stringMatching(currentDeploymentsReason),
+  });
+  expect(full?.unknownReason).toMatch(currentDeploymentsReason);
+});
+
+test("a newly returned deployment recovers its credited delivery outside recent discovery", async () => {
+  const { mirrors, commits } = widgetsMirror;
+  const earlier = {
+    repo: widgets,
+    program: "app",
+    commit: commits.both ?? "",
+    deployedAt: at("09:00:00"),
+  };
+  const missedDeploy = {
+    repo: oneApp,
+    program: "app",
+    commit: oneAppMirror.commits.both ?? "",
+    deployedAt: at("23:35:00"),
+  };
+  const delivery = {
+    ...merge(oneApp, 2, oneAppMirror.commits.alphaOnly ?? ""),
+    receivedAt: at("23:24:00"),
+    written: at("23:25:00"),
+    visible: at("23:40:00"),
+  };
+  const options = {
+    mirrors,
+    merges: [merge(widgets, 1, commits.alphaOnly ?? ""), delivery],
+    repository: reader([], {}),
+  };
+  const db = model();
+  const requested = [{ repository: oneApp, number: 2 }];
+  try {
+    await refresh(db, { ...options, deploys: [earlier], uncredited: [2] });
+    db.run("DELETE FROM overview_deploy_read");
+    db.run("INSERT INTO overview_deploy_read VALUES (?, ?)", [kept, JSON.stringify([widgets])]);
+    const fault: Read[] = [];
+    await refresh(db, { ...options, deploys: [earlier], at: later, last: kept, reads: fault });
+    expect(mergesRead(fault)).toEqual([[[widgets], []]]);
+    expect(mergeLookups(fault)).toEqual([]);
+    expect(readProduction(db, requested)?.rows.get(`${oneApp}#2`)).toMatchObject({
+      affected: null,
+      deployed: null,
+      reason: expect.stringMatching(/no deploy records/i),
+    });
+    expect(db.query("SELECT observed FROM overview_deploy_read").get()).toEqual({ observed: kept });
+
+    const retry: Read[] = [];
+    await refresh(db, {
+      ...options,
+      deploys: [earlier, missedDeploy],
+      at: later,
+      last: laterObserved,
+      reads: retry,
+    });
+    expect(mergesRead(retry)).toEqual([[[oneApp, widgets], []]]);
+    expect(mergeLookups(retry)).toEqual([[oneApp, [2], [2]]]);
+    expect(readProduction(db, requested)?.rows.get(`${oneApp}#2`)).toEqual({
+      affected: 1,
+      deployed: 1,
+      reason: null,
+    });
+    expect(readProduction(db, requested)?.unknownReason).toMatch(currentDeploymentsReason);
+    expect(db.query("SELECT observed FROM overview_deploy_read").get()).toEqual({ observed: kept });
+  } finally {
+    db.close();
+  }
+});
 
 test("a refresh after a kept one reads the running builds whole and only the merges written since it, and keeps the rest", async () => {
   const { mirrors, commits } = widgetsMirror;
@@ -826,7 +1627,7 @@ test("a refresh after a kept one reads the running builds whole and only the mer
     },
   ];
   const db = model();
-  await refresh(db, { mirrors, deploys, merges, repository });
+  await refresh(db, { mirrors, deploys, merges, repository, uncredited: [4] });
   deploys[0] = {
     repo: widgets,
     program: "alpha",
@@ -878,7 +1679,7 @@ test("a refresh after a kept one reads the running builds whole and only the mer
   full.close();
 });
 
-test("a merge first credited after the kept read is placed from the kept merges, with no read of its own", async () => {
+test("a merge newly credited after recent discovery is looked up by number", async () => {
   const { mirrors, commits } = widgetsMirror;
   const repository = reader(["alpha", "nested/beta"], {
     [commits.alphaOnly ?? ""]: ["alpha/main.go"],
@@ -904,7 +1705,7 @@ test("a merge first credited after the kept read is placed from the kept merges,
     },
   ];
   const db = model();
-  await refresh(db, { mirrors, deploys, merges, repository, uncredited: [9] });
+  await refresh(db, { mirrors, deploys, merges, repository, uncredited: [5, 9] });
   const reads: Read[] = [];
   await refresh(db, {
     mirrors,
@@ -916,6 +1717,7 @@ test("a merge first credited after the kept read is placed from the kept merges,
     reads,
   });
   expect(mergesRead(reads)).toEqual([[[widgets], [5]]]);
+  expect(mergeLookups(reads)).toEqual([[widgets, [9], [9]]]);
   expect(
     readProduction(db, [{ repository: widgets, number: 9 }])?.rows.get(`${widgets}#9`)
   ).toEqual({ deployed: 1, affected: 1, reason: null });
@@ -925,7 +1727,7 @@ test("a merge first credited after the kept read is placed from the kept merges,
   db.close();
 });
 
-test("a repository the kept merges do not cover has its merges read whole, and a kept preparation with no kept read reads every repository whole", async () => {
+test("an empty cache and a newly followed repository look up only their credited historical deliveries", async () => {
   const byFolder = widgetsMirror;
   const whole = oneAppMirror;
   const repository = reader(["alpha", "nested/beta"], {
@@ -962,6 +1764,7 @@ test("a repository the kept merges do not cover has its merges read whole, and a
     deploys: widgetsBuilds,
     merges,
     repository,
+    uncredited: [6],
     last: kept - 15 * minute,
     reads: first,
   });
@@ -969,7 +1772,8 @@ test("a repository the kept merges do not cover has its merges read whole, and a
     first
       .filter(({ sql }) => sql === mergeCommitsSql)
       .map(({ params }) => [params.repositories, params.lower])
-  ).toEqual([[[widgets], 0]]);
+  ).toEqual([[[widgets], at("23:15:00")]]);
+  expect(mergeLookups(first)).toEqual([[widgets, [1], [1]]]);
   const deploys = [
     ...widgetsBuilds,
     { repo: oneApp, program: "blue", commit: whole.commits.both ?? "", deployedAt: at("23:35:00") },
@@ -985,9 +1789,19 @@ test("a repository the kept merges do not cover has its merges read whole, and a
     reads,
   });
   expect(mergesRead(reads)).toEqual([
-    [[oneApp], [11]],
+    [[oneApp], []],
     [[widgets], [6]],
   ]);
+  expect(
+    reads
+      .filter(({ sql }) => sql === mergeCommitsSql)
+      .map(({ params }) => [params.repositories, params.lower])
+      .sort()
+  ).toEqual([
+    [[oneApp], at("23:30:00")],
+    [[widgets], at("23:15:00")],
+  ]);
+  expect(mergeLookups(reads)).toEqual([[oneApp, [11], [11]]]);
   expect(
     readProduction(db, [{ repository: widgets, number: 6 }])?.rows.get(`${widgets}#6`)
   ).toEqual({ deployed: 1, affected: 1, reason: null });

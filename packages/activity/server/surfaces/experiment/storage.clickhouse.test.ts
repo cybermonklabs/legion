@@ -3,7 +3,6 @@ import { routeRunner } from "../../http";
 import { type Model, surfaceStepBudgetMs } from "../../model";
 import { prepareSurfaces, surfaceGenerationRead, writeSurfaces } from "../../model/surface-steps";
 import { createReader, type StoreReader } from "../../sources/store";
-import type { SurfaceDependencies } from "../../surface-modules";
 import { clickhouseUrl } from "./clickhouse.fixture";
 import type { Experiment } from "./contract";
 import { routes } from "./index";
@@ -23,7 +22,8 @@ const clickhouse = clickhouseUrl(import.meta.file);
 const database = `activity_calls_${crypto.randomUUID().replaceAll("-", "")}`;
 const local = (sql: string) =>
   sql
-    .replace(/\bevents\.tool_call_days_scoped\b/g, `${database}.tool_days`)
+    .replace(/\bevents\.tool_call_days_at_cut_v1\b/g, `${database}.tool_days`)
+    .replace(/\bevents\.activity_replica_status_v1\b/g, `${database}.replica_status`)
     .replace(/\bFROM usage\b/g, `FROM ${database}.usage`)
     .replace(/\bevents\.session_batches\b/g, `${database}.session_batches`)
     .replace(/\btranscripts\.(load_starts|loads|usage|tool_calls|resets)\b/g, `${database}.$1`);
@@ -61,7 +61,7 @@ async function publish(model: Model, observedAt = experimentWindow.observedAt) {
 
 async function item(model: Model, bounds: { from: string; to: string }): Promise<Experiment> {
   const runner = withSettings({ ACTIVITY_EXPERIMENT_PROJECT: fixtureProject }, () =>
-    routeRunner(routes({ model } as unknown as SurfaceDependencies))
+    routeRunner(routes({ model, store }))
   );
   const params = new URLSearchParams({ experiment: "forest-exp-a", ...bounds });
   const reply = await runner.run(
@@ -91,7 +91,14 @@ describe.skipIf(!clickhouse)("Experiment exact call windows on ClickHouse", () =
                     AND toDate(parseDateTime64BestEffort({until:String}, 3, 'UTC'))
         AND host IN {hosts:Array(String)}
         AND (empty({days:Array(Date)}) OR day IN {days:Array(Date)})
-        AND (NOT {starts_only:Bool} OR started = 1)`);
+        AND (NOT {starts_only:Bool} OR started = 1)
+        AND (empty({key_hosts:Array(String)}) OR (host, session_id) IN (
+          SELECT arrayJoin(arrayZip({key_hosts:Array(String)}, {key_sessions:Array(String)}))))
+        AND {observed_at:DateTime64(3, 'UTC')} > toDateTime64('2026-12-27 01:30:00', 3, 'UTC')`);
+    await statement(`CREATE VIEW ${database}.replica_status AS
+      SELECT 'ready' AS dispatch, 'ready' AS github_ci, 'ready' AS issue_timeline,
+        'ready' AS experiment_tool_days, 'ready' AS session_changes,
+        'ready' AS experiment_tool_days_at_cut`);
     await statement(`CREATE TABLE ${database}.usage (
       host String, session_id String, ts DateTime64(3, 'UTC'), cost_usd Nullable(Float64),
       batch UInt64
@@ -191,8 +198,9 @@ describe.skipIf(!clickhouse)("Experiment exact call windows on ClickHouse", () =
           hosts: ["box-1"],
           from: at(window.from),
           to: at(window.from) + 2,
-          since: "2026-12-26 19:09:00",
-          until: "2026-12-26 19:09:00",
+          since: "2026-12-26T19:09:00.123Z",
+          until: "2026-12-26T19:09:00.125Z",
+          observed: experimentWindow.observedAt,
         },
         (raw) =>
           raw as {

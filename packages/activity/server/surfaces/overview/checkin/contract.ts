@@ -18,6 +18,8 @@ export const checkinSections = [
 export const checkinSectionSchema = z.enum(checkinSections);
 export type CheckinSection = z.infer<typeof checkinSectionSchema>;
 
+export const buildObservationHeader = "Activity-Build-Observation";
+
 /** The issue rows the page shows before its "Show all". */
 export const doneRows = 10;
 /** The rows each Not merged group shows before its "Show all". */
@@ -109,14 +111,14 @@ export const notMergedSchema = z
     "The Not merged groups must sum to the open pull requests."
   );
 /**
- * How a merged pull request stands in the running builds: in the build of `deployed` of the
- * `affected` programs its changed paths reach, which the page reads as "in the running build of N
- * of M programs". Both are null when the answer is not known, and `reason` then says why.
+ * Placement in the recorded builds read at `observedAt`. Both counts are null when the answer is
+ * unknown. In that case `reason` explains which evidence is missing.
  */
 export const mergeProductionSchema = z.strictObject({
   deployed: z.int().nonnegative().nullable(),
   affected: z.int().nonnegative().nullable(),
   reason: z.string().min(1).nullable(),
+  observedAt: timestampSchema.optional(),
 });
 export const checkinMergedSchema = z.strictObject({
   ...pullFields,
@@ -310,6 +312,7 @@ export interface CheckinInput {
   since?: string;
   caller: string;
   observedAt?: number;
+  buildObservation?: boolean;
   dispatchOrigin?: string;
   window: Selection["window"];
 }

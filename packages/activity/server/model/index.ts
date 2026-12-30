@@ -62,6 +62,12 @@ import {
   retainLegacyIssueTimelineVisibility,
   stageIssueTimeline,
 } from "./issue-timeline";
+import {
+  adoptLegacyReplicaRecovery,
+  coreReplicaRead,
+  pendingReplicaSources,
+  publishCoreReplicaRead,
+} from "./replica-recovery";
 import { type Migration, migrate, rawWorkTables, tableColumns, tables } from "./schema";
 import {
   createSpanStager,
@@ -762,8 +768,8 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     `SELECT id IS NOT NULL AND waiting_rows_generation_id = id AND experiment_definition IS ?1 AS same
       FROM generation`
   );
-  const replicaReadReady = db.query<{ ready: number }, []>(
-    "SELECT id IS NOT NULL AND replica_read_generation_id = id AS ready FROM generation"
+  const replicaRecoveryReady = db.query<{ ready: number }, []>(
+    "SELECT id IS NOT NULL AND replica_recovery_generation_id = id AS ready FROM generation"
   );
   const checkpoint =
     db.query(`UPDATE generation SET id = ?, start_at = ?, end_at = ?, observed_at = ?,
@@ -774,9 +780,12 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     experiment_keys_generation_id = ?1, waiting_rows_generation_id = ?1,
     experiment_cut_notes_generation_id = ?1,
     link_rows_generation_id = ?1,
-    replica_proof_generation_id = CASE WHEN ?7 THEN '${replicaProofStampPrefix}' || ?1 END,
-    replica_read_generation_id = CASE WHEN ?8 THEN ?1 END,
+    replica_proof_generation_id = NULL,
+    replica_read_generation_id = CASE WHEN ?7 THEN ?1 END,
+    replica_recovery_generation_id = CASE WHEN ?7 THEN ?1 END,
     experiment_definition = ?6, certified_generation_id = NULL`);
+  const finishPublication = db.query(`UPDATE generation SET published_at = ?2,
+    replica_proof_generation_id = CASE WHEN ?3 THEN '${replicaProofStampPrefix}' || ?1 END`);
   const changed = db.query("INSERT OR IGNORE INTO changed_sessions VALUES (?, ?)");
   const refreshActivityBoundary = db.query(`INSERT OR IGNORE INTO stage_activity_boundary
     SELECT a.host, a.session_id FROM activity a
@@ -1328,6 +1337,16 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     FROM markers m WHERE m.id LIKE '${dispatchMarkerId}%' AND m.at >= ?1 AND m.at < ?2
     ON CONFLICT (issue_key, id) DO NOTHING`);
   const coverage = db.query("INSERT INTO stage_coverage VALUES (?, ?, ?, ?, ?, ?)");
+  const publishReplicaNotices = db.query(`INSERT INTO coverage (source, state, detail)
+    SELECT source, 'unknown', ? FROM (
+      SELECT source FROM replica_coverage_notices
+      UNION SELECT source FROM replica_pending_reads
+      UNION SELECT source FROM replica_retained_sessions
+    )`);
+  const hasUnverifiedSurfaceReads = db.query(
+    `SELECT 1 FROM surface_preparations p LEFT JOIN surface_replica_reads r USING (surface)
+     WHERE p.generation_id IS NOT NULL AND p.generation_id IS NOT r.generation_id LIMIT 1`
+  );
   // The projects the generation knows, whose stage marks the writer reads one at a time.
   const knownProjects = db.query<{ project: string }, []>(
     "SELECT DISTINCT project FROM stage_issues"
@@ -1425,10 +1444,12 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     surfaces: Awaited<ReturnType<typeof prepareSurfaces>>,
     surfaceBudgetMs: number,
     experimentDefinition: string | null,
-    replica: { checked: boolean; verified: boolean }
+    unavailable: ReadonlySet<string> | null
   ): Generation {
     if ((reader.current()?.id ?? null) !== (previous?.id ?? null))
       throw new Error("The published generation changed during refresh.");
+    if (unavailable !== null && previous !== null && replicaRecoveryReady.get()?.ready !== 1)
+      adoptLegacyReplicaRecovery(db);
     const id = crypto.randomUUID();
     const fromDay = previous
       ? Math.ceil(Math.max(cut.from, previous.from) / workDayMs) * workDayMs
@@ -1527,8 +1548,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
       cut.observedAt,
       Date.now(),
       experimentDefinition,
-      Number(replica.verified),
-      Number(replica.checked)
+      Number(unavailable !== null)
     );
     if (compare) stageProjectWorkDays(db, fromDay, toDay, 1, id);
     publishProjectWorkFalls(db, id);
@@ -1536,9 +1556,17 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
       if (write(db, id) !== undefined) throw new Error("A refresh step must write synchronously.");
     }
     recordIssueTimelineWithdrawalScope(db);
-    keptSteps = writeSurfaces(db, surfaces, id, cut.observedAt, surfaceBudgetMs, replica.checked);
+    keptSteps = writeSurfaces(db, surfaces, id, cut.observedAt, surfaceBudgetMs, unavailable);
+    if (unavailable !== null) publishCoreReplicaRead(db, unavailable, !incremental);
+    const replicaNotices = publishReplicaNotices.run(replicaStatusUnavailable).changes;
     const publishedAt = Date.now();
-    db.run("UPDATE generation SET published_at = ?", [publishedAt]);
+    finishPublication.run(
+      id,
+      publishedAt,
+      Number(
+        unavailable !== null && replicaNotices === 0 && hasUnverifiedSurfaceReads.get() === null
+      )
+    );
     recordRefreshTime.run(Math.max(0, publishedAt - cut.observedAt));
     keepRecentRefreshTimes.run(recentRefreshes);
     return {
@@ -1557,7 +1585,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     ensureTimelineIndexes: () => ensureTimelineIndexes.immediate(),
     hasCertifiedGeneration,
     sameExperimentSource: (sources) =>
-      (sources.proveReplica === undefined || replicaReadReady.get()?.ready === 1) &&
+      (sources.proveReplica === undefined || replicaRecoveryReady.get()?.ready === 1) &&
       savedExperimentSource.get(experimentDefinitionOf(sources))?.same === 1,
     async refresh(
       sources,
@@ -1631,10 +1659,19 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         const replicaChecked = sources.proveReplica !== undefined;
         let sessionCut = cut;
         const staged = stageWrites();
+        const unavailableAtStart = replicaChecked ? new Set(unavailableReplicaStatus()) : null;
+        const inheritedReplicaReads =
+          replicaChecked && previous !== null && replicaRecoveryReady.get()?.ready !== 1;
+        const recoveringReplica =
+          inheritedReplicaReads ||
+          (unavailableAtStart !== null &&
+            pendingReplicaSources(db, coreReplicaRead).some(
+              (source) => !unavailableAtStart.has(source)
+            ));
         const delta =
           previous &&
           hasCertifiedGeneration() &&
-          (!replicaChecked || replicaReadReady.get()?.ready === 1) &&
+          !recoveringReplica &&
           sources.changedSessions &&
           (!sources.experiments || experimentCoverage.get() !== null) &&
           from >= previous.from &&
@@ -1959,7 +1996,6 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           }
         }
         const experimentSessions = experimentKeys.all();
-        let keptUnreadRevision = false;
         if (sources.intervalRevisions) {
           operation = stage("reading classifier revisions");
           const unread: SessionKey[] = [];
@@ -2014,7 +2050,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             // as for any pending certificate, and the next refresh reads its revision again,
             // because it keeps no answer.
             stageEach(unread, ({ host, sessionId }) => {
-              if (keepLastRevision.run(host, sessionId).changes > 0) keptUnreadRevision = true;
+              keepLastRevision.run(host, sessionId);
               forgetRevisionAnswer.run(host, sessionId);
             });
             console.error(
@@ -2287,7 +2323,8 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             db,
             provedProjects ?? issueTimelineHistoryProjects(db)
           ).held;
-          const base = sameProjectsVisible && !visibilityHeld ? lastTimeline : null;
+          const base =
+            sameProjectsVisible && !visibilityHeld && !recoveringReplica ? lastTimeline : null;
           const received = await sources.issueTimeline(cut, base, signal);
           signal.throwIfAborted();
           const answer = requireIssueTimelineReceipt(received, observedAt);
@@ -2913,34 +2950,17 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           cut,
           signal,
           surfaceBudgetMs,
-          replicaChecked
+          unavailableAtStart,
+          inheritedReplicaReads
         );
         signal.throwIfAborted();
-        let replicaVerified = replicaChecked;
+        let unavailable: ReadonlySet<string> | null = null;
         if (sources.proveReplica) {
           operation = stage("rechecking the store replica");
           await sources.proveReplica(signal);
-          const unavailable = new Set(unavailableReplicaStatus());
-          const previouslyUnverified = db.query<{ source: string }, [string, number]>(`
-            SELECT DISTINCT source FROM coverage
-            WHERE state = 'unknown' AND detail = ?1 AND (
-              ?2
-              OR EXISTS (SELECT 1 FROM stage_held_sessions)
-              OR EXISTS (SELECT 1 FROM stage_cut_held WHERE data_at IS NOT NULL)
-              OR EXISTS (
-                SELECT 1 FROM stage_session_work_history WHERE disposition <> 'recovered'
-              )
-              OR EXISTS (SELECT 1 FROM surface_preparations WHERE generation_id IS NOT NULL)
-            )`);
-          for (const { source } of previouslyUnverified.all(
-            replicaStatusUnavailable,
-            Number(delta !== null || keptUnreadRevision)
-          ))
-            unavailable.add(source);
-          replicaVerified = unavailable.size === 0;
-          for (const source of unavailable)
-            coverage.run(source, null, null, "unknown", replicaStatusUnavailable, null);
+          unavailable = new Set(unavailableReplicaStatus());
         }
+        signal.throwIfAborted();
         requireReplicaScope();
         operation = stage("publishing the generation");
         const started = performance.now();
@@ -2955,7 +2975,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
               surfaces,
               surfaceBudgetMs,
               experimentDefinitionOf(sources),
-              { checked: replicaChecked, verified: replicaVerified }
+              unavailable
             )
           );
         } finally {

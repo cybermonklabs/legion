@@ -6,8 +6,14 @@ import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
-import { openModel } from "../../model";
-import type { Params, StoreReader } from "../../sources/store";
+import { replicaStatusUnavailable } from "../../../shared/contract";
+import { openModel, surfacePreparation } from "../../model";
+import { createReader, type Params, type StoreReader } from "../../sources/store";
+import {
+  readyReplicaProjection,
+  replicaStatusRows,
+  storeAnswer,
+} from "../../sources/store.fixture";
 import type { Sources } from "../../sources/types";
 import { visibleRepositoriesSql } from "../../sources/visibility";
 import type { EffectInput } from "./contract";
@@ -15,7 +21,7 @@ import { gitEnvironment, migrations, refresh } from "./index";
 import { compare } from "./method";
 import { type MirrorSnapshot, mirrorPath } from "./mirror";
 import { type ChangePoint, classifyAttempt, placeHead, readEvidence } from "./source";
-import { type MirrorView, mirrorReader, writeMirror } from "./storage";
+import { type MirrorView, mirrorReader, mirrorStep, writeMirror } from "./storage";
 import { origin } from "./test-origin";
 
 // These rows run the surface's own refresh, as the server registers it: the settings come from
@@ -24,7 +30,6 @@ import { origin } from "./test-origin";
 const temp = temporaryDirectories("activity-change-effect-refresh", {
   root: memoryRoot({ need: 16 * 1024 * 1024 }),
 });
-// Each row builds a repository and runs the refresh two or three times; see mirror.test.ts.
 const gitRowGuardMs = 40_000;
 const signal = new AbortController().signal;
 const empty: Sources = {
@@ -116,6 +121,101 @@ const place = (
 ) => classifyAttempt({ head, created, pulls: [] }, "push", change, view, new Map(), new Map());
 
 test(
+  "a Change Effect failure receipt cannot verify the saved workflow heads",
+  async () => {
+    useRowGuard(gitRowGuardMs);
+    const repo = await origin(await temp());
+    const repository = "example/project";
+    const hour = 3_600_000;
+    const from = Date.parse("2026-01-02T00:00:00Z");
+    const cut = (hours: number) => ({
+      from,
+      to: from + hours * hour,
+      observedAt: from + hours * hour,
+    });
+    let phase: "unverified" | "refused" | "healthy" = "unverified";
+    const upstream = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(request) {
+        const form = await request.formData();
+        const sql = String(form.get("query")).replaceAll("\r\n", "\n");
+        const headers = { "X-ClickHouse-Server-Display-Name": "change-effect-fixture" };
+        let rows: object[] = [];
+        if (sql.includes("FROM events.activity_replica_status_v1"))
+          rows = [
+            { ...readyReplicaProjection, github_ci: phase === "unverified" ? "unknown" : "ready" },
+          ];
+        else if (sql.includes("FROM system.replicas")) rows = replicaStatusRows(sql);
+        else if (sql === visibleRepositoriesSql) rows = [{ repository }];
+        else if (sql.startsWith("/* change-effect: run-heads */")) {
+          if (phase === "refused")
+            return new Response("Code: 497. ACCESS_DENIED", {
+              status: 403,
+              headers: { ...headers, "X-ClickHouse-Exception-Code": "497" },
+            });
+          rows = [
+            {
+              repository,
+              run_id: phase === "unverified" ? "7" : "8",
+              run_attempt: 1,
+              revision: phase === "unverified" ? repo.pull : repo.synced,
+              received_ms: from + hour,
+              windowed: 0,
+            },
+          ];
+        }
+        return storeAnswer(rows.map((row) => JSON.stringify(row)).join("\n"), { headers });
+      },
+    });
+    const read = createReader({ ACTIVITY_TRANSCRIPT_STORE_URL: upstream.url.href });
+    const model = openModel(":memory:", migrations);
+    const sources = { ...empty, proveReplica: read.proveReplica };
+    const steps = [
+      mirrorStep({
+        store: read,
+        git: repo.git,
+        root: await temp(),
+        repositories: [repository],
+        windows: [],
+        remote: () => repo.remote,
+      }),
+    ];
+    const heads = model.db.query("SELECT run, revision FROM change_effect_run_heads ORDER BY run");
+    const receipt = model.db.query("SELECT error FROM change_effect_mirrors WHERE repository = ?");
+    const notice = model.db.query("SELECT state FROM coverage WHERE source = ? AND detail = ?");
+    const proof = model.db.query("SELECT replica_proof_generation_id AS stamp FROM generation");
+    try {
+      const initial = await model.refresh(sources, cut(2), signal, steps);
+      expect(heads.values()).toEqual([["7", repo.pull]]);
+      expect(receipt.get(repository)).toEqual({ error: null });
+      expect(notice.get("events.ci_runs", replicaStatusUnavailable)).toEqual({ state: "unknown" });
+      expect(proof.get()).toEqual({ stamp: null });
+
+      phase = "refused";
+      const retained = await model.refresh(sources, cut(3), signal, steps);
+      expect(retained.id).not.toBe(initial.id);
+      expect(heads.values()).toEqual([["7", repo.pull]]);
+      expect(receipt.get(repository)).toEqual({ error: expect.stringContaining("run heads") });
+      expect(surfacePreparation(model.db, "change-effect")?.generation).toBe(initial.id);
+      expect(notice.get("events.ci_runs", replicaStatusUnavailable)).toEqual({ state: "unknown" });
+      expect(proof.get()).toEqual({ stamp: null });
+
+      phase = "healthy";
+      const recovered = await model.refresh(sources, cut(4), signal, steps);
+      expect(heads.values()).toEqual([["8", repo.synced]]);
+      expect(receipt.get(repository)).toEqual({ error: null });
+      expect(notice.get("events.ci_runs", replicaStatusUnavailable)).toBeNull();
+      expect(proof.get()).toEqual({ stamp: expect.stringContaining(recovered.id) });
+    } finally {
+      model.close();
+      await upstream.stop(true);
+    }
+  },
+  gitRowGuardMs
+);
+
+test(
   "the production refresh places a head that the mirror holds but no ref names",
   async () => {
     useRowGuard(gitRowGuardMs);
@@ -171,16 +271,16 @@ test(
     const database = join(await temp(), "activity.sqlite");
     (await productionRefresh(repo, database, refreshAnswers([repo.merged], [], true))).close();
     // main is rewritten to a history that shares no commit with the old one.
-    await repo.run("switch", "-q", "--orphan", "rewritten");
-    const [, newSecond, , newTip] = await repo.commitEmptySeries(
-      "refs/heads/rewritten",
-      undefined,
-      ["new first", "new second", "new third", "new fourth"]
+    const rewritten = "refs/heads/rewritten";
+    const [, newSecond, , newTip] = await repo.importCommits(
+      ["new first", "new second", "new third", "new fourth"].map((message) => ({
+        ref: rewritten,
+        message,
+      })),
+      [rewritten]
     );
-    if (!newSecond || !newTip) throw new Error("The rewritten branch is missing commits");
-    await repo.run("branch", "-q", "-f", "main", newTip);
-    await repo.run("switch", "-q", "main");
-    await repo.run("branch", "-q", "-D", "rewritten");
+    if (!newSecond || !newTip) throw new Error("Missing revisions in the rewritten history.");
+    await repo.run("update-ref", "refs/heads/main", newTip, repo.merged);
     const change: ChangePoint = {
       revision: newSecond,
       branch: "main",
@@ -209,16 +309,18 @@ test(
   async () => {
     useRowGuard(gitRowGuardMs);
     const repo = await origin(await temp());
-    await repo.run("switch", "-q", "-c", "release", repo.first);
-    await repo.commit("release work");
-    await repo.run("switch", "-q", "-c", "fix");
-    await repo.commit("fix");
-    await repo.run("switch", "-q", "release");
-    await repo.run("merge", "-q", "--no-ff", "-m", "merge fix into release", "fix");
-    const merge = await repo.run("rev-parse", "HEAD");
-    const later = await repo.commit("later release work");
-    await repo.run("switch", "-q", "main");
-    await repo.run("branch", "-q", "-D", "fix");
+    const release = "refs/heads/release";
+    const fix = "refs/heads/fix";
+    const [, , merge, later] = await repo.importCommits(
+      [
+        { ref: release, message: "release work", from: repo.first },
+        { ref: fix, message: "fix", from: ":1" },
+        { ref: release, message: "merge fix into release", from: ":1", merge: ":2" },
+        { ref: release, message: "later release work" },
+      ],
+      [fix]
+    );
+    if (!merge || !later) throw new Error("Missing revisions in the release history.");
     const change: ChangePoint = {
       revision: merge,
       branch: "release",
@@ -524,13 +626,13 @@ test(
   async () => {
     useRowGuard(gitRowGuardMs);
     const repo = await origin(await temp());
-    await repo.run("switch", "-q", "-c", "release", repo.first);
-    const changes = await repo.commitEmptySeries(
-      "refs/heads/release",
-      repo.first,
-      Array.from({ length: 40 }, (_, index) => `release ${index}`)
+    const changes = await repo.importCommits(
+      Array.from({ length: 40 }, (_, index) => ({
+        ref: "refs/heads/release",
+        message: `release ${index}`,
+        from: index === 0 ? repo.first : undefined,
+      }))
     );
-    await repo.run("switch", "-q", "main");
     const reach = [9, 33, 39];
     const heads = [...reach.map((index) => changes[index] ?? ""), repo.merged];
     const model = await productionRefresh(

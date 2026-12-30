@@ -1,6 +1,8 @@
 import type { Database } from "bun:sqlite";
+import { replicaStatusUnavailable } from "../../shared/contract";
 import { activityIndexMigrationSql } from "./activity-index";
 import { experimentMembershipColumns, experimentMembershipMigrationSql } from "./experiments";
+import { uncheckedSurfaceHistory } from "./replica-recovery";
 import { membershipClaimColumns, sessionSpansMigrationSql } from "./session-spans";
 import { workComparisonMigrationSql } from "./work-comparison";
 import { workHistoryMigrationSql, workSumsMigrationSql } from "./work-sums";
@@ -488,6 +490,83 @@ const issueTimelineWithdrawalScope: Migration = {
     SELECT issue_key, mark_id, project, withdrawal, 1 FROM issue_timeline_held_scope;`,
 };
 
+const replicaCoverageNotices: Migration = {
+  id: "core.036",
+  sql: `CREATE TABLE replica_coverage_notices (
+    surface TEXT NOT NULL, source TEXT NOT NULL, PRIMARY KEY (surface, source)
+  ) WITHOUT ROWID, STRICT;
+  INSERT INTO replica_coverage_notices
+    SELECT DISTINCT '', source FROM coverage
+    WHERE state = 'unknown' AND detail = '${replicaStatusUnavailable}';`,
+};
+
+const replicaRecovery: Migration = {
+  id: "core.037",
+  sql: `CREATE TABLE replica_pending_reads (
+    surface TEXT NOT NULL, source TEXT NOT NULL, PRIMARY KEY (surface, source)
+  ) WITHOUT ROWID, STRICT;
+  CREATE TABLE replica_retained_sessions (
+    source TEXT NOT NULL, host TEXT NOT NULL, session_id TEXT NOT NULL,
+    PRIMARY KEY (host, session_id, source)
+  ) WITHOUT ROWID, STRICT;
+  INSERT INTO replica_pending_reads SELECT surface, source FROM replica_coverage_notices
+    WHERE surface = '';
+  INSERT INTO replica_pending_reads
+    SELECT p.surface, n.source FROM replica_coverage_notices n CROSS JOIN surface_preparations p
+    WHERE n.surface = '' AND p.generation_id IS NOT NULL;
+  DELETE FROM replica_coverage_notices WHERE surface = '';`,
+};
+
+const replicaRecoveryOwnership: Migration = {
+  id: "core.038",
+  sql: "ALTER TABLE generation ADD COLUMN replica_recovery_generation_id TEXT",
+};
+
+const surfaceHistoryReplicaProof: Migration = {
+  id: "core.039",
+  sql: `CREATE TABLE surface_history_unverified (surface TEXT PRIMARY KEY) WITHOUT ROWID, STRICT;
+  CREATE TRIGGER mark_surface_history_unverified
+    AFTER INSERT ON surface_history_unverified
+    BEGIN
+      DELETE FROM surface_replica_reads WHERE surface = NEW.surface;
+      UPDATE generation SET replica_proof_generation_id = NULL;
+      INSERT INTO coverage (source, state, detail)
+        SELECT NEW.surface || ' history', 'unknown', '${uncheckedSurfaceHistory}'
+        WHERE NOT EXISTS (
+          SELECT 1 FROM coverage
+          WHERE source = NEW.surface || ' history' AND detail = '${uncheckedSurfaceHistory}'
+        );
+    END;
+  CREATE TRIGGER revoke_surface_history_proof
+    AFTER UPDATE OF complete_from ON surface_preparations
+    WHEN OLD.complete_from IS NOT NULL
+      AND OLD.generation_id = NEW.generation_id
+      AND OLD.observed_at IS NEW.observed_at
+      AND OLD.surface = NEW.surface
+      AND EXISTS (SELECT 1 FROM generation WHERE id = NEW.generation_id)
+    BEGIN
+      INSERT OR REPLACE INTO surface_history_unverified (surface) VALUES (NEW.surface);
+    END;
+  CREATE TRIGGER retain_unverified_surface_history
+    AFTER UPDATE OF published_at ON generation
+    WHEN OLD.id = NEW.id AND EXISTS (SELECT 1 FROM surface_history_unverified)
+    BEGIN
+      UPDATE generation SET replica_proof_generation_id = NULL
+        WHERE replica_proof_generation_id IS NOT NULL;
+      INSERT INTO coverage (source, state, detail)
+        SELECT h.surface || ' history', 'unknown', '${uncheckedSurfaceHistory}'
+        FROM surface_history_unverified h WHERE NOT EXISTS (
+          SELECT 1 FROM coverage
+          WHERE source = h.surface || ' history' AND detail = '${uncheckedSurfaceHistory}'
+        );
+    END;
+  INSERT INTO surface_history_unverified (surface)
+    SELECT p.surface FROM surface_preparations p
+    JOIN surface_replica_reads r ON r.surface = p.surface AND r.generation_id = p.generation_id
+    CROSS JOIN generation g
+    WHERE g.replica_recovery_generation_id = g.id AND p.surface IN ('pulls', 'experiment');`,
+};
+
 export function migrate(db: Database, migrations: readonly Migration[] = []): void {
   const registered = [
     core,
@@ -528,6 +607,10 @@ export function migrate(db: Database, migrations: readonly Migration[] = []): vo
     issueTimelineVisibility,
     issueTimelineProjectHolds,
     issueTimelineWithdrawalScope,
+    replicaCoverageNotices,
+    replicaRecovery,
+    replicaRecoveryOwnership,
+    surfaceHistoryReplicaProof,
     ...migrations,
   ];
   const ids = new Set<string>();

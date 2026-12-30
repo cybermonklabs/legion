@@ -1,6 +1,4 @@
 import { afterEach, expect, test } from "bun:test";
-import { join } from "node:path";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { type Model, openModel } from "../../model";
 import { createSources } from "../../sources";
 import type { StoreReader } from "../../sources/store";
@@ -10,7 +8,6 @@ import { answer } from "./job";
 import { createQuery } from "./query";
 import { recordedTreeKeys } from "./recorded-fixture";
 
-const temp = temporaryDirectories("activity-ask-claims");
 const window = { from: "2025-01-01T21:00:22.014Z", to: "2025-01-02T21:00:22.014Z" };
 const from = Date.parse(window.from);
 const to = Date.parse(window.to);
@@ -29,7 +26,7 @@ const store: StoreReader = async function* (sql, params, decode) {
 /** One session with one claim-only link to DEMO-16, claimed twice inside the window, and activity
  * before, inside and between the claims (3, 7 and 5 events). */
 function fixture(): SurfaceDependencies {
-  const model = openModel(join(temp(), "model.sqlite"));
+  const model = openModel(":memory:");
   models.push(model);
   const { db } = model;
   db.run(

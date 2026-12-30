@@ -178,10 +178,10 @@ export async function fixture(
           hours
         )
       ),
-    get: (route: "" | "/page", params: URLSearchParams) =>
+    get: (route: "" | "/page", params: URLSearchParams, headers: Record<string, string> = {}) =>
       handle(
         new Request(`http://localhost/api/overview/checkin${route}?${params}`, {
-          headers: { "Tailscale-User-Login": caller },
+          headers: { ...headers, "Tailscale-User-Login": caller },
         })
       ),
   };

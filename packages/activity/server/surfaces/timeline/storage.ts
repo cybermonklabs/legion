@@ -246,7 +246,12 @@ export function refresh(): readonly RefreshStep[] {
         };
         // The write replaces every part of the last generation, so its checkpoint replaces the
         // stored one; a checkpoint at the window's start is a complete fill.
-        return { write, completeFrom: checkpoint ?? cut.from, invalidates: true };
+        return {
+          write,
+          completeFrom: checkpoint ?? cut.from,
+          invalidates: true,
+          replacesHistory: true,
+        };
       },
       // One UTC day before the checkpoint, read from the published generation; the write joins
       // it to the rows already there.
@@ -268,7 +273,7 @@ export function refresh(): readonly RefreshStep[] {
           writePart(writer, generation, cut, part);
           return undefined;
         };
-        return oldest ? write : { write, completeFrom: from };
+        return { write, completeFrom: oldest ? null : from, proof: "committed" as const };
       },
     },
   ];

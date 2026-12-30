@@ -51,6 +51,8 @@ No transaction is open while a read waits for its next row: the writes left at t
 When a read fails, the rows it gave before the failure are staged, so a refresh that handles that failure keeps them; a failure to stage them is thrown in its place, with the read's failure as its cause.
 When the code that handles a read's rows throws, the refresh fails, and the writes left do not run.
 The service starts the writer, its read workers and surface children by running its own entry again with a mode (`--refresh`, `--read <lane>`, `--surface <name>`), through `selfCommand` in `server/self-command.ts`: in an executable from `bun build --compile` the entry is inside Bun's embedded file system and Bun passes it to the child itself, so the command leaves it out.
+The same entry runs `--launch-surface` in a worker thread to start a surface child and relay its messages.
+The entry handles this mode before loading the surfaces.
 Each read worker holds a read-only connection and reads the last committed generation while the writer publishes.
 Read workers, surface children and the writer wait up to 5 s for a SQLite lock.
 The main process's visibility lookup has zero busy timeout.
@@ -66,10 +68,22 @@ Before replacing a generation with an active legacy hold, the writer records a h
 A certified publication that excludes a held project lets readers use the remaining evidence while retaining the withdrawal identifier for saved answers.
 A missing or stale receipt leaves the saved generation readable when the source has given no evidence of a visibility withdrawal.
 The observation cut includes loads committed before it.
-Each refresh samples the readable backing tables' replication status before reading source rows, and accepts answers only from the backend that answered the checks.
-A readable source with replica lag or a response from another backend leaves the saved data, its age and its read checkpoint in place.
-Sources whose status is hidden or ambiguous can keep reading changes, with an incomplete-results notice and no verified replica stamp.
-The first refresh after a writer without these checks rebuilds each retained read from the store before it reuses that read's checkpoint.
+Each refresh checks the backing tables' replica status before and after reading source rows and requires the same backend for the checks and the data.
+A lagging replica or a response from another backend leaves the saved data, its age and its read checkpoint in place.
+When status is hidden or ambiguous, a refresh can publish changes with an incomplete-results notice and without a verified replica stamp.
+When a source's status becomes available, the writer replaces the core data with a full read before it clears that source's pending recovery.
+If that read keeps older rows for a held session or an unread classifier revision, the notice follows the saved rows until they are replaced or leave the window.
+Each surface keeps the pending sources for its foreground reads and the notices for its history parts.
+When the foreground check can verify one of those sources, only the owning surface retries from an empty checkpoint.
+That surface removes a history notice when a successful foreground write replaces the saved history and the source stays available through publication.
+When the Activity check still reports a Pulls history source as unavailable, Pulls can check that source using its own policy before and after reading a fresh preparation.
+Both checks must prove the source on the Activity backend, and only the history notice for Pulls is cleared on that evidence.
+Without a positive first check Pulls can keep its ordinary checkpoint, and loss of the evidence after the read holds the saved preparation.
+A failed preparation, failed write or receipt-only write preserves the surface's previous checkpoint and notices.
+The generation's replica proof requires clean checks and the absence of outstanding notices.
+The writer stamps the generation when it saves the replica recovery state.
+A generation published by a writer without that stamp needs a full core read and a fresh read of each saved surface before those checkpoints can be reused.
+During that publication the writer carries forward any prior replica warnings for the core and for each saved surface that still needs replacement.
 The [source reader guide](server/sources/README.md#replica-lag) describes the counters and the limits of the check.
 A present session row from one of those batches proves the session existed at the cut.
 The session batch index records touches, including resets and writes to messages and calls, so it can help identify a replaced row but cannot establish existence or membership.
@@ -107,11 +121,17 @@ The coverage says for each host how many sessions changed in the store after the
 The next refresh reads such a session again, whatever the change read names.
 A failed surface preparation or write leaves that surface's last good preparation in place and the next refresh tries again.
 The same applies when the surface spends more than its budget (`surfaceStepBudgetMs`, 60 s from the start of the surface phase).
-A changed or unidentified store replica fails the refresh even when the surface handled that failure.
+A changed or unidentified backend on ordinary refresh reads fails the refresh even when a surface handled that failure.
 Foreground steps prepare at the same time and read staged core data through `context.generation`.
 Each write runs in a savepoint of its own, so a write that fails half way leaves its tables as they were.
 Overview prepares deployment placement from the Pulls credits for the same refresh.
 When both steps run, the writer keeps that placement only if it keeps the Pulls write.
+The stock deployment and credit reads support observations of the rows they returned, so they leave any saved merge checkpoint fixed.
+Each followed, visible repository keeps its recent delivery read position with its cached deliveries.
+When that cache is evicted, the repository starts from the current recent window and looks up missing credited pull requests by number.
+A whole-repository retry requires a missing credited delivery recorded with a reusable cache in the current Deploys publication.
+An older writer can replace that publication without updating the retry flag, so the next refresh ignores flags from earlier publications.
+Other repositories continue their recent reads from their own saved positions.
 The steps of one surface are kept or dropped together: when one fails, the others are stopped.
 `surface_preparations` keeps, for each surface, the generation of its last kept write, the exact time from which its data is complete, and its last failure.
 A first fill larger than the budget goes in parts, newest first.
@@ -121,8 +141,16 @@ The partial surface whose last full turn was oldest fills first and keeps the wa
 A completion can leave time for the next surface.
 History reads in short statements against the committed cut and reads published core data through `context.generation`.
 Experiment and Pulls history check their own backend before and after fetching each part.
+An explicit unknown status in the Pulls projection holds the history part even when the raw counters look healthy.
+Pulls uses raw counters when a missing projection response identifies the backend that answered the counters.
 The publisher commits the surface write, the checkpoint and any replica coverage together while the generation and previous checkpoint still match.
-When a part reports unavailable sources, the publisher records them as unknown and clears the verified replica stamp.
+A history checkpoint write revokes the owning surface's replica stamp and the generation's replica proof, even if it leaves the checkpoint at the same time.
+The transaction records an incomplete-history notice for that surface and leaves the core recovery stamp in place.
+A checked history part can carry forward the matching surface stamp and an existing replica proof.
+When a history source's coverage is unavailable, the writer records the notice, clears the generation's replica proof, and retries from the last certified checkpoint on a later turn.
+A later append cannot recover a lost stamp or clear an existing notice.
+A foreground publication carries the warning forward while the owning history remains in the read model.
+At upgrade, matching saved Pulls and Experiment replica stamps that predate this check require an owning replacement because those stamps cover both foreground-only data and data with appended history.
 History failure keeps current data and its age.
 Coverage shows the last history error after three full turns without a part.
 Stage marks are the one exception, because they are marks, not measures: the writer reads stage visits one project at a time, in parts of 32 of that project's issues, and a project whose read fails publishes without its stage marks.
@@ -290,7 +318,8 @@ A session's inspector starts reading the first transcript page when it opens, an
 
 1. Export `routes(deps)` from `server/surfaces/<name>/index.ts`.
    Source runs discover these entries by path.
-   The production bundle uses the same discovery rule and imports the entries at build time.
+   The production build uses the same discovery rule to include the entries in the bundle.
+   The bundle evaluates the entries when the surface loader runs.
    A route pairs the response schema with its handler, so the service uses the same schema for response validation and OpenAPI.
    Declare each route's accepted query fields.
    A route that does not read the selection sets `usesSelection: false`.
@@ -341,7 +370,8 @@ A session's inspector starts reading the first transcript page when it opens, an
    Register at most one history step per surface.
    The step receives the current published cut and makes one checkpoint of earlier work or returns `null` when no part is ready.
    The history callback writes only its own tables.
-   Return `unavailableReplicaSources` with the write and checkpoint when replica status could not be verified, using `completeFrom: null` for a completed fill.
+   Return `proof` with the checkpoint after checking the Store before and after the read, including the unavailable sources, or when the part is computed from committed core inputs.
+   Use `completeFrom: null` for a completed fill.
    Pass the supplied abort signal to each history read, and keep each synchronous history write within a few seconds.
    Pass the surface name to `withPage` so the reader checks the checkpoint and generation together before reading the next page.
    Cache partial pages by the checkpoint as well as the generation.
@@ -354,11 +384,11 @@ A session's inspector starts reading the first transcript page when it opens, an
    `deps` holds `dispatchOrigin`, `spawnSurface` and the issue visibility metadata lookup.
 
 6. Export `surfaceProcess` (`{ name, run(deps, channel) }`) from the server surface entry for a main route's reads and for work that outlives a request.
-   A main route starts it with `deps.spawnSurface(name, receive)`, which returns a `SurfaceChild`.
+   A main route requests it with `deps.spawnSurface(name, receive)`, which returns a `SurfaceChild` while the launch runs on a separate thread.
    The service starts the child from its own entry file with `--surface <name>`, with its own read model, sources and store.
    The child and the main process exchange structured-clone messages over the channel.
-   Kill the child to stop its work, for example when the request's signal aborts: that also stops a running SQLite statement and hangs up its store requests.
-   The child exits when the service stops.
+   Killing the child also stops a running SQLite statement and hangs up its store requests.
+   The service stops and reaps its children on shutdown, including a child whose launch is still in progress.
 
 A surface does not edit a shared list to register any of its entry points.
 Keep core schema changes with the core writer and update all readers of the changed shape.
@@ -372,6 +402,9 @@ Read a selection through `withSelection` from `server/selection.ts`, or `withPag
 They resolve the window and read the rows in one SQLite transaction, and `receipt.window` reports the bounds read.
 Read session spans and belonging periods only through `sessionSpans` and `belongingPeriods`, with the generation of the read; `withSelection` answers their refusal, and a route that must answer it in another way catches `StaleSessionSpansError` inside its read.
 The server binds the scope and verifies detail membership before a live transcript read.
+The Experiment tool-time route runs in the store lane and checks the retained tool data on one backend at its saved observation and the oldest saved row observation for each host.
+It checks the generation and the saved cuts again before returning tool values.
+An unverified host leaves its tool and cost values unknown.
 The request signal carries cancellation and the request deadline to the reader.
 The reader limits each live store query to the whole seconds left in the request.
 When less than one second is left, it refuses to send a query.
@@ -389,7 +422,9 @@ On a generation conflict, restart the list rather than joining pages from differ
 Ask runs each question as a job.
 `POST /api/ask`, `/api/ask/status` and `/api/ask/cancel` keep the job table in the main process.
 `POST /api/ask` refuses a question that conflicts with the selected period or scope with HTTP 409.
-For a valid question it starts one Ask `surfaceProcess` and returns the job immediately.
+For a valid question it requests one Ask `surfaceProcess` and returns the job immediately.
+A launch request that throws returns a failed job in the POST response.
+A failure learned after the launch request is accepted updates the job shown by `/api/ask/status`.
 The child checks project, issue and session names against the snapshot before any model call, then plans, reads and answers.
 Each of its read model reads uses one generation in one transaction, and a newer generation restarts that read once.
 When Ask reads issue events or verified Dispatch events, the child saves the keys and projects named by the request alongside the resolved issue and project dependencies.

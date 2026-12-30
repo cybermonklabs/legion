@@ -30,7 +30,7 @@ const proofTables = {
     required: activityTables,
     extra: [...eventReplicaStatusSources, "events.graded_runs"],
   },
-  experimentHistory: { required: experimentHistoryTables, extra: ["events.tool_call_days"] },
+  experimentHistory: { required: experimentHistoryTables, extra: [] },
   pullsHistory: {
     required: [],
     extra: [
@@ -64,6 +64,26 @@ const queue = status.extend({
   parts_to_check: counter,
   lost_part_count: counter,
 });
+const visibility = ["events.project_visibility", "events.project_visibility_ranked"];
+const projectionSources = {
+  dispatch: ["events.dispatch_events", "events.issue_facts", ...visibility],
+  github_ci: [
+    "events.github_deliveries",
+    "events.ci_runs",
+    "events.ci_jobs",
+    "events.ci_markers",
+    ...visibility,
+  ],
+  issue_timeline: ["events.issue_timeline_rows", ...visibility],
+  experiment_tool_days: ["events.tool_call_days"],
+  session_changes: ["events.session_invalidations"],
+};
+const projectionFields = Object.keys(projectionSources) as (keyof typeof projectionSources)[];
+const pullsProjectionFields = ["github_ci", "issue_timeline"] as const;
+const projectedTables = new Set(Object.values(projectionSources).flat());
+const toolCutField = "experiment_tool_days_at_cut";
+const projection = z.record(z.string(), z.unknown());
+const verdict = z.enum(["ready", "lagging", "unknown"]);
 
 export const replicaRefreshFailure =
   "The transcript store did not prove a replica at the cut, so the activity data refresh failed.";
@@ -87,6 +107,7 @@ type ReplicaScope = {
   backend?: string;
   failure?: ReplicaCutError;
   unavailable?: readonly string[];
+  proved?: ReadonlySet<string>;
 };
 const scope = new AsyncLocalStorage<ReplicaScope>();
 
@@ -96,6 +117,17 @@ export function withReplicaScope<Args extends unknown[], Result>(
   proof: ReplicaProof = "activity"
 ) {
   return (...args: Args) => scope.run({ proof }, () => refresh(...args));
+}
+
+export async function checkPinnedPullsReplica(
+  prove: NonNullable<StoreReader["proveReplica"]>,
+  signal: AbortSignal
+): Promise<ReadonlySet<string>> {
+  const backend = scope.getStore()?.backend;
+  if (backend === undefined) return new Set();
+  const check: ReplicaScope = { proof: "pullsHistory", backend };
+  await scope.run(check, () => prove(signal));
+  return check.proved ?? new Set();
 }
 
 /** Lists the sources whose replica status could not be read in both preflight statements. */
@@ -118,7 +150,10 @@ export function replicaStatusCoverage(): Coverage[] {
 export function checkReplicaResponse(response: Response) {
   const current = scope.getStore();
   if (current === undefined || (current.backend === undefined && !current.checking)) return;
-  const backend = response.headers.get("X-ClickHouse-Server-Display-Name");
+  bindReplicaBackend(current, response.headers.get("X-ClickHouse-Server-Display-Name"));
+}
+
+function bindReplicaBackend(current: ReplicaScope, backend: string | null | undefined) {
   if (!backend || (current.backend !== undefined && backend !== current.backend)) {
     current.failure ??= new ReplicaCutError(
       backend ? "the backend changed" : "missing backend identity"
@@ -134,13 +169,65 @@ export function requireReplicaScope() {
   if (failure) throw failure;
 }
 
+async function projectedStatus(read: StoreReader, signal: AbortSignal, includeToolCut: boolean) {
+  const current = scope.getStore();
+  if (current === undefined) throw new ReplicaCutError("missing refresh scope");
+  current.checking = true;
+  const fields = includeToolCut ? [...projectionFields, toolCutField] : projectionFields;
+  try {
+    const rows = await Array.fromAsync(
+      read(
+        `SELECT ${fields.join(", ")} FROM events.activity_replica_status_v1`,
+        {},
+        (row) => row,
+        signal
+      )
+    );
+    const row = rows.length === 1 ? projection.safeParse(rows[0]).data : undefined;
+    if (row === undefined && current.proof === "pullsHistory")
+      throw new ReplicaCutError("replica status is unavailable for Pulls history");
+    return row;
+  } catch (cause) {
+    signal.throwIfAborted();
+    if (cause instanceof ReplicaCutError) throw cause;
+    const missingView =
+      cause instanceof Error && "clickHouseCode" in cause && cause.clickHouseCode === 60;
+    if (current.proof === "pullsHistory") {
+      if (!missingView)
+        throw new ReplicaCutError("replica status is unavailable for Pulls history", { cause });
+      if (current.backend === undefined) throw new ReplicaCutError("missing backend identity");
+      const backend = "replicaBackend" in cause ? cause.replicaBackend : undefined;
+      bindReplicaBackend(current, typeof backend === "string" ? backend : undefined);
+    }
+  }
+  return undefined;
+}
+
+export async function proveExperimentToolReplica(
+  read: StoreReader,
+  signal: AbortSignal,
+  savedCut = false
+) {
+  const row = await projectedStatus(read, signal, true);
+  const tools = verdict.safeParse(row?.[toolCutField]).data;
+  if (tools === "lagging" && !savedCut)
+    throw new ReplicaCutError(`replication is behind for ${toolCutField}`);
+  if (tools === undefined || tools === "unknown" || (savedCut && row?.session_changes !== "ready"))
+    throw new ReplicaCutError("replica status is unavailable for the Experiment tool observation");
+  const current = scope.getStore();
+  if (current?.proof === "experimentHistory" && row?.experiment_tool_days !== "ready")
+    current.unavailable = [...new Set([...(current.unavailable ?? []), "events.tool_call_days"])];
+}
+
 /** Checks replication before the backend supplies transcript data for the refresh. */
 export async function proveReplica(read: StoreReader, signal: AbortSignal) {
   const current = scope.getStore();
   if (current === undefined) throw new ReplicaCutError("missing refresh scope");
   current.checking = true;
   const { required, extra } = proofTables[current.proof];
-  const tables = [...required, ...extra];
+  const directExtra =
+    current.proof === "activity" ? extra.filter((name) => !projectedTables.has(name)) : extra;
+  const tables = [...required, ...directExtra];
   const requiredTables = new Set<string>(required);
   const tableFilter = `FROM system.replicas WHERE (database, table) IN (${tables
     .map((name) => {
@@ -153,6 +240,7 @@ export async function proveReplica(read: StoreReader, signal: AbortSignal) {
   const queueSql = `SELECT database, table, is_readonly, is_session_expired,
     queue_size, parts_to_check, lost_part_count ${tableFilter}`;
   const unavailable = new Set(current.unavailable);
+  const checked = current.proof === "pullsHistory" ? new Set(tables) : undefined;
   const missingRequired = new Set<string>();
   let laggingTable: string | undefined;
   const check = async <Row extends z.output<typeof status>>(
@@ -189,11 +277,26 @@ export async function proveReplica(read: StoreReader, signal: AbortSignal) {
     });
     if (missingRequired.size > 0)
       throw new ReplicaCutError(`no replication status for ${[...missingRequired].join(", ")}`);
+    if (current.proof === "pullsHistory" || current.proof === "activity") {
+      const row = await projectedStatus(read, signal, false);
+      const fields = current.proof === "pullsHistory" ? pullsProjectionFields : projectionFields;
+      for (const field of fields) {
+        if (row === undefined && current.proof === "pullsHistory") break;
+        const state = verdict.safeParse(row?.[field]).data;
+        if (state === "lagging") throw new ReplicaCutError(`replication is behind for ${field}`);
+        for (const source of projectionSources[field]) {
+          if (state === "ready") checked?.add(source);
+          else unavailable.add(source);
+        }
+      }
+    }
     if (current.backend === undefined) throw new ReplicaCutError("missing backend identity");
     // Check the queue even if a log is behind: it can report persistent part loss.
     if (laggingTable !== undefined)
       throw new ReplicaCutError(`replication is behind for ${laggingTable}`, { retryable: true });
     current.unavailable = [...unavailable];
+    if (checked)
+      current.proved = new Set([...checked].filter((source) => !unavailable.has(source)));
   } catch (cause) {
     signal.throwIfAborted();
     if (cause instanceof ReplicaCutError) throw cause;

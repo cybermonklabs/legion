@@ -177,11 +177,11 @@ export const costHour = (
     unpriced,
   ]);
 export const toolHour = (model: Model, [host, session]: readonly [string, string], start: number) =>
-  model.db.run("INSERT INTO experiment_tool_hours VALUES (?, ?, ?, 'bash', 1000, 1)", [
-    host,
-    session,
-    start,
-  ]);
+  model.db.run(
+    `INSERT INTO experiment_tool_hours (host, session_id, hour, class, ms, calls)
+     VALUES (?, ?, ?, 'bash', 1000, 1)`,
+    [host, session, start]
+  );
 export const workHour = (
   model: Model,
   [host, session]: readonly [string, string],

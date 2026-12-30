@@ -27,9 +27,11 @@ import {
 import {
   type PullRow,
   type PullsList,
+  pullCreditCoverageReason,
   pullSortLabels,
   pullSortSchema,
   pullStateSchema,
+  pullsCoverageSources,
   pullsListSchema,
   unstartedStatuses,
 } from "../../../../server/surfaces/pulls/contract";
@@ -168,8 +170,7 @@ function CutoffControl({
         </p>
         {!observedAt && first && (
           <p>
-            No cutoff is set. The list includes every record that the store received by{" "}
-            <UtcTime value={first.observedAt} />.
+            No cutoff is set. The saved observation is <UtcTime value={first.observedAt} />.
           </p>
         )}
         <form
@@ -437,11 +438,11 @@ function PullsView({ selection, onWindowRead, queryParameters, setQueryParameter
               data-dashes={first ? dashed : undefined}
               className="text-sm font-semibold"
             >
-              {first ? (
+              {first && first.total > 0 ? (
                 <>
-                  {plural(first.total, "pull request", "pull requests")} credited to{" "}
-                  {first.receipt.scope.kind === "all" ? "any issue" : first.receipt.label}
-                  {q || state !== "all" ? " match the search and state" : ""}, all time.{" "}
+                  {plural(first.total, "pull request", "pull requests")} found for{" "}
+                  {first.receipt.scope.kind === "all" ? "all projects" : first.receipt.label}
+                  {q || state !== "all" ? " with these filters" : ""}.{" "}
                   <span className="font-normal text-text-muted" data-absent={[...absent].join(" ")}>
                     Counts are for {countSpan(selection, first.receipt.window)}.
                     {absence && ` ${absence}`}
@@ -507,12 +508,13 @@ function PullsView({ selection, onWindowRead, queryParameters, setQueryParameter
           )}
           {first && rows.length === 0 && (
             <EmptyState
-              label="Empty pull requests list"
+              label="Unknown pull request coverage"
               marks={{ "data-empty": q || state !== "all" ? "filters" : "scope" }}
               message={
-                q || state !== "all"
-                  ? "No pull requests match these filters."
-                  : "No pull requests in this scope."
+                first.receipt.coverage.find(
+                  ({ source, state }) =>
+                    source === pullsCoverageSources.credit && state !== "complete"
+                )?.detail ?? pullCreditCoverageReason
               }
             />
           )}

@@ -25,6 +25,8 @@ _WARMING_TESTS = [
     "web/src/warming.test.ts",
 ]
 
+_SOURCE_NAMES_TESTS = ["scripts/source-names.test.ts"]
+
 _REQUIRED_CLICKHOUSE_TESTS = [
     "server/surfaces/experiment/clickhouse-fixture.clickhouse.test.ts",
     "server/surfaces/experiment/grades.clickhouse.test.ts",
@@ -96,7 +98,7 @@ _COLLIDING_SURFACE_LANES = [
 _TESTS = glob(
     _TEST_PATTERNS,
     allow_empty = True,
-    exclude = _POOL_TESTS + _STORE_TESTS + _SERVICE_TESTS + _WARMING_TESTS + _SURFACE_TEST_FILES + _CLICKHOUSE_TESTS,
+    exclude = _POOL_TESTS + _STORE_TESTS + _SERVICE_TESTS + _WARMING_TESTS + _SURFACE_TEST_FILES + _SOURCE_NAMES_TESTS + _CLICKHOUSE_TESTS,
 )
 
 _UNASSIGNED_SURFACE_TESTS = [
@@ -134,6 +136,11 @@ _APP = glob(
     allow_empty = True,
     exclude = ["web/dist/**"],
 ) + _CONFIG
+
+_TYPECHECK_DATA = _APP + glob([
+    "perf/**",
+    "scripts/**",
+])
 
 bun_test(
     name = "bun_test",
@@ -174,6 +181,16 @@ bun_test(
 )
 
 bun_test(
+    name = "bun_test_source_names",
+    size = "small",
+    srcs = _SOURCE_NAMES_TESTS,
+    bun_args = ["./" + path for path in _SOURCE_NAMES_TESTS],
+    data = [path for path in _TYPECHECK_DATA if path not in _SOURCE_NAMES_TESTS],
+    script = None,
+    tools = ["node"],
+)
+
+bun_test(
     name = "bun_test_clickhouse",
     size = "small",
     srcs = _CLICKHOUSE_TESTS,
@@ -199,7 +216,8 @@ bun_test(
 bun_script_test(
     name = "typecheck",
     size = "small",
-    data = _APP,
+    data = _TYPECHECK_DATA,
+    tags = ["cpu:4"],
     tools = ["node"],
 )
 

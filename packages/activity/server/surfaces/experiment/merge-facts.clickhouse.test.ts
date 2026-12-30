@@ -2,7 +2,6 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { openModel } from "../../model";
 import { iso } from "../../selection";
 import { createReader, type StoreReader, StoreResponseError } from "../../sources/store";
-import type { SurfaceDependencies } from "../../surface-modules";
 import { clickhouseUrl } from "./clickhouse.fixture";
 import type { Experiment } from "./contract";
 import { migrations, routes } from "./index";
@@ -464,23 +463,23 @@ describe.skipIf(!clickhouse)("the merge facts step against a stand-in of the sco
     const alone = (id: string) =>
       withSettings(
         { ACTIVITY_EXPERIMENT_PROJECT: project, ACTIVITY_EXPERIMENT_REPOSITORY_OWNER: "acme" },
-        () => {
-          const dependencies: Pick<SurfaceDependencies, "model"> = { model: readModel };
-          const [route] = routes(dependencies as SurfaceDependencies);
+        async () => {
+          const [route] = routes({ model: readModel, store: standin.store });
           if (!route) throw new Error("the Experiment surface has no route");
-          const page = route.handle({
+          const page = (await route.handle({
             selection: {
               scope: { kind: "experiments", ids: [id] },
               window: { from: iso(from), to: iso(to) },
             },
-          } as Parameters<typeof route.handle>[0]) as Experiment;
+            signal: new AbortController().signal,
+          } as Parameters<typeof route.handle>[0])) as Experiment;
           return {
             pulls: numbers(page.delivered),
             grades: { functions: page.graded.functionsAdded, points: page.graded.pointsAdded },
           };
         }
       );
-    expect([alone("study-a"), alone("study-b")]).toEqual([
+    expect([await alone("study-a"), await alone("study-b")]).toEqual([
       { pulls: [1], grades: { functions: null, points: null } },
       { pulls: [2], grades: { functions: null, points: null } },
     ]);

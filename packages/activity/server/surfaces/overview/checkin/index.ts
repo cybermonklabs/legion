@@ -16,6 +16,7 @@ import {
 } from "../claims";
 import type { Claims } from "../figures";
 import {
+  buildObservationHeader,
   type Checkin,
   type CheckinChange,
   type CheckinComment,
@@ -363,15 +364,13 @@ class CheckinRead {
       prerequisites: current,
       searched: claims.openPulls.state === "complete",
       production: merges,
-      // The merge set covers this selection when the pull request data is complete from the
-      // start its lists read, which is the point the merged claim itself decides on: a window
-      // inside the complete range is complete, one whose earlier days still load is not.
-      mergesCurrent: this.mergeSetCovers(),
+      buildObservation: this.input.buildObservation,
     });
     if (this.pullRead === null) this.sources = pullsRefused(this.sources);
     else
       this.sources = {
         ...this.sources,
+        pullsRead: this.pullRead,
         pullsUnknown: this.pullRead.counts.unknown,
         pullsBehind: this.pullRead.behind,
         ...(this.pullRead.production
@@ -387,14 +386,6 @@ class CheckinRead {
           : {}),
       };
     return this.pullRead;
-  }
-
-  /** Whether the pull request data is complete for the span this check-in's lists read. */
-  private mergeSetCovers() {
-    const { pulls } = this.sources;
-    if (pulls.state !== "current") return false;
-    const listsStart = Math.min(this.selection.from, Date.parse(this.checkpoint.at));
-    return pulls.completeFrom === null || pulls.completeFrom <= listsStart;
   }
 
   private hoursRead: Map<string, number> | null | undefined;
@@ -469,11 +460,8 @@ class CheckinRead {
    */
   private doneIssues(): CheckinDoneIssue[] | null {
     const pulls = this.pulls();
-    const finished = this.claims().finished.state !== "unknown";
-    if (pulls === null && !finished) {
-      this.hours([]);
-      return null;
-    }
+    const claims = this.claims();
+    const finished = claims.finished.state !== "unknown";
     const done = new Set(
       finished
         ? this.db
@@ -484,6 +472,10 @@ class CheckinRead {
             .map(({ key }) => key)
         : []
     );
+    if (claims.merged.state === "unknown" && done.size === 0) {
+      this.hours([]);
+      return null;
+    }
     const merged = pulls?.merged ?? [];
     const named = [
       ...done,
@@ -526,7 +518,7 @@ class CheckinRead {
         title: titles.get(key) ?? null,
         href: dispatchLink(this.input.dispatchOrigin, key),
         done: finished ? done.has(key) : null,
-        merges: pulls === null ? null : list.length,
+        merges: list.length > 0 || claims.merged.state === "complete" ? list.length : null,
         newestMerge: list[0]?.mergedAt ?? null,
         pulls: list,
         openByReason: [...(open.get(key) ?? [])]
@@ -578,7 +570,7 @@ class CheckinRead {
 
   notMerged(): Checkin["notMerged"] {
     const pulls = this.pulls();
-    if (pulls === null) return null;
+    if (pulls === null || this.claims().openPulls.state === "unknown") return null;
     const groups = this.groups(pulls);
     return {
       total: groups.reduce((sum, [, rows]) => sum + rows.length, 0),
@@ -594,7 +586,7 @@ class CheckinRead {
   /** The rest of one Not merged group after its cursor. */
   notMergedPage(reason: NotMergedReason, cursor: Cursor): Page<CheckinOpenPull> {
     const pulls = this.pulls(false);
-    if (pulls === null) return emptyPage();
+    if (pulls === null || this.claims().openPulls.state === "unknown") return emptyPage();
     const rows = this.groups(pulls).find(([group]) => group === reason)?.[1] ?? [];
     return this.listPage("notMerged", rows, pullKey, groupRows, cursor, reason);
   }
@@ -748,7 +740,10 @@ export function readCheckin(
     },
     coverage: [...(pullLists?.coverage ?? []), ...read.hosts()],
     counts: read.counts(),
-    pullCounts: pullLists?.counts ?? null,
+    pullCounts:
+      claims.openPulls.state === "unknown" && claims.merged.state === "unknown"
+        ? null
+        : (pullLists?.counts ?? null),
     production: productionOf(pullLists),
     doneByIssue,
     notMerged: read.notMerged(),
@@ -793,7 +788,7 @@ export function checkinRoutes({
         ...checkinParameters,
         { name: "generation", description: "Require the named read model generation." },
       ],
-      handle({ url, selection, caller }) {
+      handle({ request, url, selection, caller }) {
         const since = param(url, "since", timestampSchema);
         const observed = param(url, "observedAt", timestampSchema);
         const generation = param(url, "generation", identifier);
@@ -809,6 +804,7 @@ export function checkinRoutes({
                 caller,
                 dispatchOrigin,
                 observedAt: observed === undefined ? undefined : Date.parse(observed),
+                buildObservation: request.headers.get(buildObservationHeader) === "1",
                 window: selection.window,
               },
               pulls,
@@ -833,7 +829,7 @@ export function checkinRoutes({
           description: "The Not merged group to continue; required with the notMerged section.",
         },
       ],
-      handle({ url, selection, caller }) {
+      handle({ request, url, selection, caller }) {
         const section = param(url, "section", checkinSectionSchema, true) as CheckinSection;
         const reason =
           section === "notMerged"
@@ -854,6 +850,7 @@ export function checkinRoutes({
                 caller,
                 dispatchOrigin,
                 observedAt: observedAt === undefined ? undefined : Date.parse(observedAt),
+                buildObservation: request.headers.get(buildObservationHeader) === "1",
                 window: selection.window,
               },
               pulls,

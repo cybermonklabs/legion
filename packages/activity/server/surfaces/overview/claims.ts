@@ -7,6 +7,7 @@ import {
   readHostCoverage,
   type SelectionRead,
 } from "../../selection";
+import { pullCreditCoverageReason, pullsCoverageSources } from "../pulls/contract";
 import { deploysSurface } from "./deploys";
 import { type Claims, laggingHost } from "./figures";
 
@@ -28,6 +29,10 @@ export interface OverviewSources {
   overview: SourceState;
   /** S5: the Pulls surface. */
   pulls: SourceState;
+  pullsRead?: {
+    coverage: readonly Coverage[];
+    counts: { open: number; merged: number };
+  };
   /** S10: the production tables, which say which running builds hold each merge. */
   deploys?: SourceState;
   /** S9: the Timeline's prepared session hours, set once a read of them has answered. */
@@ -54,8 +59,7 @@ export interface OverviewSources {
   /** S10: the merges of the check-in the production step cannot place, once it has answered,
    * with how many merges each reason covers. Such a merge is never waiting for a deploy. */
   productionNotKnown?: { merges: number; reasons: { reason: string; merges: number }[] };
-  /** S10: a reason the whole production figure is unknown, not partial — every merge of the
-   * selection is in a repository with no current deploy, so no zero is shown as fact. */
+  /** S10: why current production is unknown for the selection. */
   productionUnknown?: string;
 }
 
@@ -265,6 +269,22 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
     ]
       .filter((text) => text !== null)
       .join(" ") || null;
+  const credit = sources.pullsRead?.coverage.find(
+    ({ source }) => source === pullsCoverageSources.credit
+  );
+  const creditGap = credit && credit.state !== "complete" ? pullCreditCoverageReason : null;
+  const detailOf = (gaps: readonly (string | null)[]) =>
+    gaps.filter((text) => text !== null).join(" ");
+  const pullList = (observed: number | undefined, timing: string | null) => {
+    const gaps = [timing, unknownPulls, creditGap];
+    if (creditGap !== null && observed === 0) {
+      const unknown = detailOf(gaps);
+      return { source: { state: "missing", reason: unknown } as const, unknown, gaps };
+    }
+    return { source: pulls, unknown: missing(pulls, pullData), gaps };
+  };
+  const merged = pullList(sources.pullsRead?.counts.merged, pullLists);
+  const open = pullList(sources.pullsRead?.counts.open, pullData);
   // The card states the not-known count and each reason under its own figure, so this gap says
   // only what the card cannot: that the answer covers this selection's merges and no others.
   const notPlaced =
@@ -280,7 +300,7 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
   ): Coverage => {
     if (unknown !== null)
       return { source, host: null, through: null, state: "unknown", detail: unknown };
-    const detail = gaps.filter((text) => text !== null).join(" ");
+    const detail = detailOf(gaps);
     return {
       source,
       host: null,
@@ -298,10 +318,7 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
     return figure(
       source,
       parts.map(([state]) => state),
-      noIssues ??
-        (parts.every(([state]) => state.state === "missing")
-          ? gaps.filter((text) => text !== null).join(" ")
-          : null),
+      noIssues ?? (parts.every(([state]) => state.state === "missing") ? detailOf(gaps) : null),
       gaps
     );
   };
@@ -327,10 +344,7 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
         ? "The lists leave out work done on these hosts after the time shown for each."
         : null,
     ]),
-    merged: figure(pullRequests, [pulls], noIssues ?? missing(pulls, pullData), [
-      pullLists,
-      unknownPulls,
-    ]),
+    merged: figure(pullRequests, [merged.source], noIssues ?? merged.unknown, merged.gaps),
     production: figure(
       `${pullRequests} and deploy records`,
       [pulls, deploys],
@@ -352,10 +366,9 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
           : null),
       [checkinData, early]
     ),
-    openPulls: figure(pullRequests, [pulls, overview], noIssues ?? missing(pulls, pullData), [
-      pullData,
+    openPulls: figure(pullRequests, [open.source, overview], noIssues ?? open.unknown, [
+      ...open.gaps,
       workData && `The open prerequisites are not known. ${workData}`,
-      unknownPulls,
     ]),
     counts: workFigure,
     series: workFigure,
@@ -381,18 +394,18 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
     doneThrough: line(
       `${pullRequests} and ${checkin}`,
       [
-        [pulls, pullLists],
+        [merged.source, pullLists],
         [overview, checkinData],
       ],
-      [early, unknownPulls]
+      [early, unknownPulls, creditGap]
     ),
     notMergedThrough: line(
       `${pullRequests} and ${work}`,
       [
-        [pulls, pullData],
+        [open.source, pullData],
         [overview, workData],
       ],
-      [unknownPulls]
+      [unknownPulls, creditGap]
     ),
     recordsThrough: line(checkin, [[overview, checkinData]]),
     workThrough: line(work, [[overview, workData]]),

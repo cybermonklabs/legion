@@ -358,13 +358,19 @@ export async function overviewFixture(path = ":memory:") {
       [key, to - 2 * hour, ms]
     );
   const handle = createHandler(routes({ model, store, sources: createSources({}, store) }));
-  const get = async (path: string, query: Record<string, string | null> = {}) => {
+  const get = async (
+    path: string,
+    query: Record<string, string | null> = {},
+    headers: Record<string, string> = {}
+  ) => {
     const params = new URLSearchParams();
     for (const [name, value] of Object.entries({ ...fixtureQuery, ...query }))
       if (value !== null) params.set(name, value);
+    const requestHeaders = new Headers(headers);
+    requestHeaders.set("Tailscale-User-Login", reader);
     const response = await handle(
       new Request(`http://localhost${path}?${params}`, {
-        headers: { "Tailscale-User-Login": reader },
+        headers: requestHeaders,
       })
     );
     return { status: response.status, body: (await response.json()) as unknown };
@@ -434,6 +440,15 @@ export async function overviewFixture(path = ":memory:") {
           cut();
         };
       },
+      omitPullCredit: (number: number) =>
+        changing(
+          db,
+          "pulls_credit",
+          `repo = '${repo}' AND number = ${number}`,
+          "DELETE FROM pulls_credit WHERE repo = ? AND number = ?",
+          repo,
+          number
+        ),
       /** S5: the kept rows of pull request `number` are behind, changed at `changedAt`. */
       pullsRowsBehind: (number: number, changedAt: number) =>
         changing(

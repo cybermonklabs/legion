@@ -1057,11 +1057,11 @@ describe("the count, the cost and both figures for each proof over a window's wh
   );
 
   const toolRow = (session: string, start: number, ms: number) => (model: Model) =>
-    model.db.run("INSERT INTO experiment_tool_hours VALUES ('box-1', ?, ?, 'bash', ?, 1)", [
-      session,
-      start,
-      ms,
-    ]);
+    model.db.run(
+      `INSERT INTO experiment_tool_hours (host, session_id, hour, class, ms, calls)
+       VALUES ('box-1', ?, ?, 'bash', ?, 1)`,
+      [session, start, ms]
+    );
 
   test("tool time counts the window's first and last hours and no hour outside them, in the classes, each listed session's classes and the other sessions' classes", () => {
     const hours = [window.from - hour, window.from, window.to - hour, window.to];
