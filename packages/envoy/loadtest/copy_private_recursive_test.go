@@ -70,7 +70,7 @@ func TestCopyRecursivePrivateOwnership(t *testing.T) {
 		t.Logf("owned tables before (%d): %q", len(before), before)
 		t.Logf("owned tables after (%d): %q", len(after), after)
 		t.Logf("owned tables added: %q; removed: %q", added, removed)
-		if len(removed) != 0 || !slices.Equal(added, []string{"artifact_version_forms", "index_upkeep_tables", "refs", "search_opened_hits", "search_records", "session_titles"}) {
+		if len(removed) != 0 || !slices.Equal(added, []string{"artifact_version_forms", "broadcasts", "index_upkeep_tables", "refs", "search_opened_hits", "search_records", "session_titles"}) {
 			t.Errorf("owned-table membership changed unexpectedly: added=%v removed=%v", added, removed)
 		}
 	})
