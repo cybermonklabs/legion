@@ -1326,7 +1326,7 @@ async function roll(
         });
       }
       return answers;
-    }, lazy);
+    }, lazy.slice(1));
     const wrong = fetched.flatMap(({ file, sha256, status, type }) => {
       const kind = file.endsWith(".css") ? "text/css" : "text/javascript";
       const problems = [
