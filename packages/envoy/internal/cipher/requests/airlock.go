@@ -839,16 +839,7 @@ func (m *Machine) airlockConnection(ctx context.Context, set *policy.Set, presen
 	if err != nil {
 		return AirlockConnection{}, err
 	}
-	conn.Names, err = m.proxyNamesOf(ctx, set, conn.GrantID, decidedBy, held, withheld, enr)
-	var paused RequesterGroupUnread
-	switch {
-	case errors.As(err, &paused):
-		// Paused, not ended: the refusal comes with the grant and its names, Paused set, so the
-		// proxy's watch of a call it already carries for the grant reads on to the grant's values
-		// read, which a real end of another of its names reaches (proxy's readCarried).
-		conn.Paused = &paused
-		return conn, err
-	case err != nil:
+	if conn.Names, err = m.proxyNamesOf(ctx, set, conn.GrantID, decidedBy, held, withheld, enr); err != nil {
 		return AirlockConnection{}, err
 	}
 	if len(conn.Names) == 0 {
@@ -905,14 +896,14 @@ func (m *Machine) proxyNamesOf(ctx context.Context, set *policy.Set, grantID, de
 			if set.Secrets[name].RequesterRole == "" {
 				continue
 			}
-			switch reason, unread := set.RequesterRestriction(name, requester); reason {
+			switch reason, _ := set.RequesterRestriction(name, requester); reason {
 			case policy.ReasonRequesterNotListed:
 				return nil, asEndedGrant(grantID, m.endFenced(ctx, set, projectFacts{}, grantID, requesterNotListed(name)))
 			case policy.ReasonRequesterGroupUnread:
 				if paused == nil {
 					// The groups the one look that decided the pause found unread: a read landing
 					// after it must not leave a pause that names no group.
-					paused = &RequesterGroupUnread{Name: name, Groups: strings.Join(unread, ", ")}
+					paused = &RequesterGroupUnread{Name: name, Groups: strings.Join(set.UnreadRequesterGroups(name), ", ")}
 				}
 			}
 		}
