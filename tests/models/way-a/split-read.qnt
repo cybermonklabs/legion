@@ -2367,12 +2367,32 @@ module wayAReadService {
   run rsLateLookUnseenSwitch = rsOldDelivered("listLoss", MIN).expect(rsLossUnseen)
 
 
-  action rsTakenOverUnlooked: bool =
+  action rsRoundUnlooked: bool =
     rsListsPassed("cutCases").then(rsNextForBoth("B")).then(logCut(2)).then(publish("A")).then(rsNextForBoth("B"))
-      .then(r2Takes)
-      .then(handle("r2", "s1", false)).then(handle("r2", "s1", false))
+  action rsNewOwnerRound: bool =
+    handle("r2", "s1", false).then(handle("r2", "s1", false))
       .then(handle("r2", "s2", false)).then(handle("r2", "s2", false)).then(wk("r2"))
+  action rsTakenOverUnlooked: bool = rsRoundUnlooked.then(r2Takes).then(rsNewOwnerRound)
   run rsTakeoverUnseenSwitch = rsTakenOverUnlooked.expect(rsLossUnseen)
+  run rsTakeoverEachCopySwitch = rsRoundUnlooked.then(r2Takes).expect(rsLossSigned)
+  run rsTakeoverOwnCopySwitch = rsTakenOverUnlooked.expect(rsLossSigned)
+
+
+  action rsTakenOverPastM: bool =
+    rsRoundUnlooked.then(writeRow("r1", "s1")).then(writeRow("r1", "s2")).then(writeM("r1")).then(r2Takes)
+      .then(rsNewOwnerRound)
+  run rsTakeoverPastMUnseenSwitch = rsTakenOverPastM.expect(rsLossUnseen)
+  run rsTakeoverPastMOwnCopySwitch = rsTakenOverPastM.expect(rsLossSigned)
+
+
+  action rsCopiesOf(r: str, s: str): bool = handle(r, s, false).then(pushAny).then(storeAny)
+  action rsTakenOverOnTheWay: bool =
+    rsListsPassed("cutCases").then(publish("B")).then(rsPass("s1")).then(rsPass("s2")).then(pushAny).then(pushAny)
+      .then(logCut(2)).then(publish("A")).then(publish("B")).then(r2Takes).then(storeAny).then(storeAny)
+      .then(followTail("r2")).then(handle("r2", "s1", false)).then(rsCopiesOf("r2", "s1"))
+      .then(handle("r2", "s2", false)).then(rsCopiesOf("r2", "s2")).then(wk("r2"))
+  run rsTakeoverOnTheWayUnseenSwitch = rsTakenOverOnTheWay.expect(rsLossUnseen)
+  run rsTakeoverOnTheWayOwnCopySwitch = rsTakenOverOnTheWay.expect(rsLossSigned)
 
   action rsBatchThenLoss: bool =
     rsListsPassed("listLoss").then(publish("B")).then(publish("B"))

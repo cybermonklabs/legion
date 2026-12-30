@@ -77,7 +77,12 @@ module wayA {
 
 
 
+
+
+
+
   pure val LEAD_LOOK = "off"
+  pure val OLD_LEAD_FORMS = Set("old-lead", "each-copy", "own-copy")
 
 
   pure val LOSS_ONLY_WITH_LEAD_CHANGE = false
@@ -1558,6 +1563,13 @@ module wayA {
 
 
 
+  def rsOtherAt(n: int, at: int): bool = n >= log.first and (n > log.last or utime(ent(n).uid) != at)
+  def rsCopyOther(cs: Set[Copy], rec: MRec): bool = LEAD_LOOK == "each-copy" and rsLooks and (
+    cs.exists(c => c.seq > 0 and present(c.logId) and rsOtherAt(c.seq, stime(c)))
+      or (rec.seq > 0 and present(rec.logId) and rsOtherAt(rec.seq, rec.t)))
+
+
+
 
 
 
@@ -1571,7 +1583,7 @@ module wayA {
       and not((start + 1).to(log.last).exists(q => q >= log.first and ent(q).kind == "list" and ent(q).sess == s))
       and 1.to(start).exists(q => q <= log.last and ent(q).kind == "list" and ent(q).sess == s))
     val tailRead = if (FAULT == "no-tail-read") Set() else mbox.copies.filter(c => c.at > bkt.m and not(hidden(c)))
-    val sign = endLost(tailRead, bkt.hi)
+    val sign = endLost(tailRead, bkt.hi) or rsCopyOther(tailRead, bkt.hi)
     all {
       allowed("takeover") or bkt.owner == "", me.role != "owner", active(me),
       bkt' = {
@@ -1895,20 +1907,31 @@ module wayA {
     if (LEAD_LOOK == "off") Set(bkt.pseq)
     else if (other and LEAD_LOOK != "no-numbers") me.goodNum.to(newest).union(Set(bkt.pseq))
     else Set(bkt.pseq, newest)
+
+
+
+  def rsUnsaid(me: Rep): bool = LEAD_LOOK == "own-copy" and bkt.plog == log.id and SESSIONS.exists(s =>
+    me.read.keys().exists(n => n > bkt.pseq and n < me.sc.get(s) and n >= log.first and not(rsReadOther(me, n))
+      and ent(n).kind == "msg" and follows(listAt(s, n)).contains(ent(n).topic)
+      and visibleTo(ent(n).topic, listAt(s, n).sees, me.lpriv)
+      and not(copiesOf(s).exists(c =>
+        if (c.gapTo > 0) c.gapLog == log.id and c.gapFrom <= n and n <= c.gapTo
+        else c.logId == log.id and c.seq == n and stime(c) == utime(ent(n).uid)))))
   action rsLookAgain(r: str): bool =
     val me = nodes.get(r)
-    val lost = bkt.plog == log.id and rsLookTakes(me).exists(n => rsReadOther(me, n))
+    val lost = bkt.plog == log.id and (rsLookTakes(me).exists(n => rsReadOther(me, n)) or rsUnsaid(me))
     val found = lost and FAULT != "place-without-look"
     all {
       rsLooks, active(me), me.role == "owner", lost or not(me.looked),
       bkt' = if (found) { ...bkt, sign: true } else bkt,
       ghost' = if (found) { ...ghost, signLog: log.id, signPlace: bkt.pseq } else ghost,
       nodes' = nodes.set(r, if (found) me else {
-        ...me, looked: true, goodLead: if (LEAD_LOOK == "old-lead" and rsYoungLead) 0 else log.lead.id,
+        ...me, looked: true, goodLead: if (OLD_LEAD_FORMS.contains(LEAD_LOOK) and rsYoungLead) 0 else log.lead.id,
         goodNum: maxOf(me.read.keys()),
       }),
       env' = env, log' = log, mbox' = mbox, wire' = wire, keepRest,
     }
+
 
 
 
@@ -1918,11 +1941,12 @@ module wayA {
     val e = log.lead.lost.get(p)
     all {
       rsLooks, log.lead.lost.keys().contains(p), env.now < log.lead.since + OLDLEAD, bkt.plog == log.id,
+      not(me.read.keys().contains(p)) or me.read.get(p) == e.uid,
       active(me), me.role == "owner", me.pend.get(s).st == "idle",
       setNode(r, { ...rsNotesRead(me, p, e.uid), sc: me.sc.set(s, p + 1),
         lst: if (e.kind == "list" and e.sess == s) me.lst.set(s, e) else me.lst }),
     }
-  def rsMayPlace(me: Rep): bool = not(rsLooks) or me.looked or FAULT == "place-before-look"
+  def rsMayPlace(me: Rep): bool = not(rsLooks) or (me.looked and not(rsUnsaid(me))) or FAULT == "place-before-look"
   action handle(r: str, s: str, batch: bool): bool =
     val p = nodes.get(r).sc.get(s)
     val me = rsReadNext(nodes.get(r), p)
@@ -14869,12 +14893,32 @@ module wayAReadService {
   run rsLateLookUnseenSwitch = rsOldDelivered("listLoss", MIN).expect(rsLossUnseen)
 
 
-  action rsTakenOverUnlooked: bool =
+  action rsRoundUnlooked: bool =
     rsListsPassed("cutCases").then(rsNextForBoth("B")).then(logCut(2)).then(publish("A")).then(rsNextForBoth("B"))
-      .then(r2Takes)
-      .then(handle("r2", "s1", false)).then(handle("r2", "s1", false))
+  action rsNewOwnerRound: bool =
+    handle("r2", "s1", false).then(handle("r2", "s1", false))
       .then(handle("r2", "s2", false)).then(handle("r2", "s2", false)).then(wk("r2"))
+  action rsTakenOverUnlooked: bool = rsRoundUnlooked.then(r2Takes).then(rsNewOwnerRound)
   run rsTakeoverUnseenSwitch = rsTakenOverUnlooked.expect(rsLossUnseen)
+  run rsTakeoverEachCopySwitch = rsRoundUnlooked.then(r2Takes).expect(rsLossSigned)
+  run rsTakeoverOwnCopySwitch = rsTakenOverUnlooked.expect(rsLossSigned)
+
+
+  action rsTakenOverPastM: bool =
+    rsRoundUnlooked.then(writeRow("r1", "s1")).then(writeRow("r1", "s2")).then(writeM("r1")).then(r2Takes)
+      .then(rsNewOwnerRound)
+  run rsTakeoverPastMUnseenSwitch = rsTakenOverPastM.expect(rsLossUnseen)
+  run rsTakeoverPastMOwnCopySwitch = rsTakenOverPastM.expect(rsLossSigned)
+
+
+  action rsCopiesOf(r: str, s: str): bool = handle(r, s, false).then(pushAny).then(storeAny)
+  action rsTakenOverOnTheWay: bool =
+    rsListsPassed("cutCases").then(publish("B")).then(rsPass("s1")).then(rsPass("s2")).then(pushAny).then(pushAny)
+      .then(logCut(2)).then(publish("A")).then(publish("B")).then(r2Takes).then(storeAny).then(storeAny)
+      .then(followTail("r2")).then(handle("r2", "s1", false)).then(rsCopiesOf("r2", "s1"))
+      .then(handle("r2", "s2", false)).then(rsCopiesOf("r2", "s2")).then(wk("r2"))
+  run rsTakeoverOnTheWayUnseenSwitch = rsTakenOverOnTheWay.expect(rsLossUnseen)
+  run rsTakeoverOnTheWayOwnCopySwitch = rsTakenOverOnTheWay.expect(rsLossSigned)
 
   action rsBatchThenLoss: bool =
     rsListsPassed("listLoss").then(publish("B")).then(publish("B"))

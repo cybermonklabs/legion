@@ -173,28 +173,41 @@ alone_one() { local src main init inv seed out steps; IFS=: read -r src main ini
 export -f alone_one
 alone() { local s src; for src in way_a v43; do for s in 0xa1 0xa2 0xa3 0xa4 0xa5 0xa6; do echo "$src:wayAListSim:initProfile(\"listLoss\"):AtLeastOnce:$s"; done; done |
   xargs -d '\n' -P "${P:-6}" -I{} bash -c 'alone_one "$1"' _ {} | sort; cat "$work"/alone.*.brief 2>/dev/null | head -700; }
-# The repair of the look by who leads the log. lead_copy LEAD_LOOK LOSS_ONLY_WITH_LEAD_CHANGE: a copy with these values.
-lead_copy() { local n="lead-$1-$2"; mkdir -p "$work/v/$n"
-  sed "s/^  pure val LEAD_LOOK = \"off\"\$/  pure val LEAD_LOOK = \"$1\"/; s/^  pure val LOSS_ONLY_WITH_LEAD_CHANGE = false\$/  pure val LOSS_ONLY_WITH_LEAD_CHANGE = $2/" "$m" > "$d/$n.qnt"
-  grep -E '^  pure val (LEAD_LOOK|LOSS_ONLY_WITH_LEAD_CHANGE) = ' "$d/$n.qnt" | tr '\n' ' '; echo "$n"; }
-# Each run of the repair under each pair of values, with what it has to give.
-leadlook() { local bad=0 l c want run a s v
-  for v in off:true minute:true no-minute:true old-lead:true no-numbers:true minute:false; do lead_copy ${v/:/ }; done
-  while read -r l c want; do
-    a=$(awk '/^module /{on = ($2 == "wayAReadService")} on && /^ +run rs[A-Za-z]+Switch /{print $2}' "$m" | paste -sd '|')
-    printf '%s\t%s\t%s\t%s\n' "$d/lead-$l-$c.qnt" wayAReadService "lead-$l-$c" "$a" | work_off > "$work/lead.got" 2>&1
-    for run in $(tr '|' ' ' <<< "$a"); do
-      grep -qE "(^|,)$run(,|\$)" <<< "$want" && a=green || a=red; [ "$c" = false ] && ! grep -q '^rsLeadLoss' <<< "$run" && continue
-      grep -q " $run $a\$" "$work/lead.got" && echo "OK LEAD_LOOK=$l assumption=$c $run $a" || { echo "WRONG LEAD_LOOK=$l assumption=$c $run want=$a got=$(grep " $run " "$work/lead.got" | grep -oE '\w+$')"; bad=1; }; done
-  done << 'EOF'
-off true rsLeadLossUnseenSwitch,rsOldDeliveredUnseenSwitch,rsLateLookUnseenSwitch,rsTakeoverUnseenSwitch
-minute true rsLeadLossListSignedSwitch,rsLeadLossCutSignedSwitch,rsOldDeliveredListSignedSwitch,rsOldDeliveredCutSignedSwitch,rsLateLookUnseenSwitch,rsTakeoverUnseenSwitch
-no-minute true rsLeadLossListSignedSwitch,rsLeadLossCutSignedSwitch,rsOldDeliveredUnseenSwitch,rsLateLookUnseenSwitch,rsTakeoverUnseenSwitch
-old-lead true rsLeadLossListSignedSwitch,rsLeadLossCutSignedSwitch,rsOldDeliveredListSignedSwitch,rsOldDeliveredCutSignedSwitch,rsLateLookSignedSwitch,rsTakeoverUnseenSwitch
-no-numbers true rsLeadLossUnseenSwitch,rsOldDeliveredUnseenSwitch,rsLateLookUnseenSwitch,rsTakeoverUnseenSwitch
-minute false rsLeadLossUnseenSwitch
-EOF
+# The repair of the look by who leads the log. lead_copy LEAD_LOOK LOSS_ONLY_WITH_LEAD_CHANGE MODE: a copy with these.
+lead_copy() { local n="lead-$1-$2-$3" s
+  s="s/^  pure val LEAD_LOOK = \"off\"\$/  pure val LEAD_LOOK = \"$1\"/; s/^  pure val LOSS_ONLY_WITH_LEAD_CHANGE = false\$/  pure val LOSS_ONLY_WITH_LEAD_CHANGE = $2/; s/^  pure val MODE = \"batch\"\$/  pure val MODE = \"$3\"/"
+  sed "$s" "$m" > "$d/$n.qnt"; grep -E '^  pure val (LEAD_LOOK|LOSS_ONLY_WITH_LEAD_CHANGE|MODE) = ' "$d/$n.qnt" | tr '\n' ' '; echo "$n"; }
+# Each run of the repair under each setting, with what it has to give.
+LEADTABLE='off true batch rsLeadLossUnseenSwitch,rsOldDeliveredUnseenSwitch,rsLateLookUnseenSwitch,rsTakeoverUnseenSwitch,rsTakeoverOnTheWayUnseenSwitch
+minute true batch rsLeadLossListSignedSwitch,rsLeadLossCutSignedSwitch,rsOldDeliveredListSignedSwitch,rsOldDeliveredCutSignedSwitch,rsLateLookUnseenSwitch,rsTakeoverUnseenSwitch,rsTakeoverOnTheWayUnseenSwitch
+no-minute true batch rsLeadLossListSignedSwitch,rsLeadLossCutSignedSwitch,rsOldDeliveredUnseenSwitch,rsLateLookUnseenSwitch,rsTakeoverUnseenSwitch,rsTakeoverOnTheWayUnseenSwitch
+old-lead true batch rsLeadLossListSignedSwitch,rsLeadLossCutSignedSwitch,rsOldDeliveredListSignedSwitch,rsOldDeliveredCutSignedSwitch,rsLateLookSignedSwitch,rsTakeoverUnseenSwitch,rsTakeoverOnTheWayUnseenSwitch
+each-copy true batch rsLeadLossListSignedSwitch,rsLeadLossCutSignedSwitch,rsOldDeliveredListSignedSwitch,rsOldDeliveredCutSignedSwitch,rsLateLookSignedSwitch,rsTakeoverEachCopySwitch,rsTakeoverOnTheWayUnseenSwitch
+own-copy true batch rsLeadLossListSignedSwitch,rsLeadLossCutSignedSwitch,rsOldDeliveredListSignedSwitch,rsOldDeliveredCutSignedSwitch,rsLateLookSignedSwitch,rsTakeoverOwnCopySwitch,rsTakeoverOnTheWayOwnCopySwitch
+no-numbers true batch rsLeadLossUnseenSwitch,rsOldDeliveredUnseenSwitch,rsLateLookUnseenSwitch,rsTakeoverUnseenSwitch,rsTakeoverOnTheWayUnseenSwitch
+minute false batch rsLeadLossUnseenSwitch
+minute true single-own rsLeadLossListSignedSwitch,rsLeadLossCutSignedSwitch,rsOldDeliveredListSignedSwitch,rsOldDeliveredCutSignedSwitch,rsLateLookUnseenSwitch,rsTakeoverUnseenSwitch,rsTakeoverPastMUnseenSwitch,rsTakeoverOnTheWayUnseenSwitch
+old-lead true single-own rsLeadLossListSignedSwitch,rsLeadLossCutSignedSwitch,rsOldDeliveredListSignedSwitch,rsOldDeliveredCutSignedSwitch,rsLateLookSignedSwitch,rsTakeoverUnseenSwitch,rsTakeoverPastMUnseenSwitch,rsTakeoverOnTheWayUnseenSwitch
+each-copy true single-own rsLeadLossListSignedSwitch,rsLeadLossCutSignedSwitch,rsOldDeliveredListSignedSwitch,rsOldDeliveredCutSignedSwitch,rsLateLookSignedSwitch,rsTakeoverEachCopySwitch,rsTakeoverPastMUnseenSwitch,rsTakeoverOnTheWayUnseenSwitch
+own-copy true single-own rsLeadLossListSignedSwitch,rsLeadLossCutSignedSwitch,rsOldDeliveredListSignedSwitch,rsOldDeliveredCutSignedSwitch,rsLateLookSignedSwitch,rsTakeoverOwnCopySwitch,rsTakeoverPastMOwnCopySwitch,rsTakeoverOnTheWayOwnCopySwitch'
+leadlook() { local bad=0 l c mo want run a w
+  a=$(awk '/^module /{on = ($2 == "wayAReadService")} on && /^ +run rs[A-Za-z]+Switch /{print $2}' "$m" | paste -sd '|')
+  while read -r l c mo want; do lead_copy "$l" "$c" "$mo" >&2; printf '%s\t%s\t%s\t%s\n' "$d/lead-$l-$c-$mo.qnt" wayAReadService "lead-$l-$c-$mo" "$a"; done <<< "$LEADTABLE" | work_off > "$work/lead.got" 2>&1
+  while read -r l c mo want; do for run in ${a//|/ }; do
+    [ "$c" = false ] && [[ $run != rsLeadLoss* ]] && continue
+    [[ ",$want," == *",$run,"* ]] && w=green || w=red
+    grep -q "^lead-$l-$c-$mo wayAReadService $run $w\$" "$work/lead.got" && echo "OK LEAD_LOOK=$l assumption=$c mode=$mo $run $w" || { echo "WRONG LEAD_LOOK=$l assumption=$c mode=$mo $run want=$w got=$(grep "^lead-$l-$c-$mo .* $run " "$work/lead.got" | grep -oE '\w+$')"; bad=1; }; done; done <<< "$LEADTABLE"
+  [ $bad = 0 ] || for l in $(grep -oE '^lead-\S+' "$work/lead.got" | sort -u); do echo "## $l"; WHY=60 why "$l"; done
   return $bad; }
+# The lists' free search with the switch on and the assumption, under each rule, AtLeastOnce itself among them.
+form_search() { local v s e; IFS=: read -r v s <<< "$1"; local out="$work/fs.$v.$s"
+  file="$d/lead-$v-true-batch.qnt" search wayAListSim 40 10000 "$s" "$out.itf.json" $core $reader; e=$?
+  echo "FORMSEARCH $v seed=$s exit=$e $(grep -oE '(placeSignSeen|lossDealtSeen|lossHiddenSeen) was observed in [0-9]+' "$out.itf.json.txt" | sort -u | sed 's/ was observed in /=/' | tr '\n' ' ')"
+  [ $e = 0 ] || { echo "##### $v $s"; grep -vE '^ *$' "$out.itf.json.txt" | tail -8 | cut -c1-300; node $d/itf.cjs "$out.itf.json" 220; } > "$out.brief"; return 0; }
+export -f form_search; export core
+formsearch() { local v s; for v in old-lead each-copy own-copy; do lead_copy $v true batch; done
+  for v in old-lead each-copy own-copy; do for s in 0x91 0x5e1707; do echo "$v:$s"; done; done | xargs -d '\n' -P 6 -I{} bash -c 'form_search "$1"' _ {} | sort | tee "$work/formsearch.out"
+  cat "$work"/fs.*.brief 2>/dev/null | head -1200; ! grep -qv 'exit=0 ' "$work/formsearch.out"; }
 # AtLeastOnce alone under the repair by a search, and on the form, to show whether such a search reaches the hole.
 # Every rule of the list searches from the profiles in which the log loses its end, alone.
 loss_one() { local prof seed out e bad; IFS=: read -r prof seed <<< "$1"; out="$work/loss.$prof.$seed"
@@ -205,24 +218,23 @@ loss_one() { local prof seed out e bad; IFS=: read -r prof seed <<< "$1"; out="$
 export -f loss_one; export listcore reader
 losssearch() { local prof s; for prof in listLoss listSign; do for s in 0x91 0x5e1707 0xc0ffee; do echo "$prof:$s"; done; done | xargs -d '\n' -P 3 -I{} bash -c 'loss_one "$1"' _ {} | sort | tee "$work/losssearch.out"
   cat "$work"/loss.*.brief 2>/dev/null | head -1500; ! grep -qv 'exit=0 ' "$work/losssearch.out"; }
-leadsearch() { local s l; for l in minute no-minute old-lead; do lead_copy $l true; done
-  for s in 0xa1 0x5e1707 0xc0ffee 0x7f4a21; do echo "way_a:wayAListSim:initProfile(\"listLoss\"):AtLeastOnce:$s"
-    for l in minute no-minute old-lead; do echo "lead-$l-true:wayAListSim:initProfile(\"listLoss\"):AtLeastOnce:$s"; echo "lead-$l-true:wayASim:initProfile(\"cutCases\"):AtLeastOnce:$s"; done; done |
-    xargs -d '\n' -P "${P:-6}" -I{} bash -c 'alone_one "$1"' _ {} | sort
-  cat "$work"/alone.*.brief 2>/dev/null | head -1500; return 0; }
-# The search near one loss: VALUE:PROFILE:STEP:SEED. The form without the repair shows whether it reaches the order.
-nearloss_one() { local v prof st seed out e; IFS=: read -r v prof st seed <<< "$1"; out="$work/nl/$v.$prof.$st.$seed"
-  timeout -k 10 "$LIMIT" "$q" run "$work/nl/$v/way_a_loss_near.qnt" --main wayALossNear --init "initProfile(\"$prof\")" --step "$st" --invariants AtLeastOnce --witnesses lossHiddenSeen numbersSignSeen placeSignSeen --max-steps 50 --max-samples 20000 --seed "$seed" --mbt --out-itf "$out.itf.json" --verbosity 2 > "$out" 2>&1; e=$?
-  echo "NEARLOSS $v $prof $st seed=$seed exit=$e states=$(grep -c '^\[State' "$out") $(grep -oE '(lossHiddenSeen|numbersSignSeen|placeSignSeen) was observed in [0-9]+' "$out" | sort -u | sed 's/ was observed in /=/' | tr '\n' ' ')"
+# The search near one loss: VALUE:MODE:PROFILE:STEP:SEED. The form without the repair shows whether it reaches the order.
+nearloss_one() { local v mo prof st seed out e; IFS=: read -r v mo prof st seed <<< "$1"; out="$work/nl/$v.$mo.$prof.$st.$seed"
+  timeout -k 10 "$LIMIT" "$q" run "$work/nl/$v-$mo/way_a_loss_near.qnt" --main wayALossNear --init "initProfile(\"$prof\")" --step "$st" --invariants AtLeastOnce SignOnlyAfterLoss --witnesses lossHiddenSeen numbersSignSeen placeSignSeen --max-steps 50 --max-samples 20000 --seed "$seed" --mbt --out-itf "$out.itf.json" --verbosity 2 > "$out" 2>&1; e=$?
+  local bad=""; [ $e = 1 ] && bad=$(tac "$out" | awk '/^\[State/{exit} 1' | grep -oE 'AtLeastOnce|SignOnlyAfterLoss' | sort -u | tr '\n' ' ')
+  echo "NEARLOSS $v $mo $prof $st seed=$seed exit=$e broken=[${bad% }] states=$(grep -c '^\[State' "$out") $(grep -oE '(lossHiddenSeen|numbersSignSeen|placeSignSeen) was observed in [0-9]+' "$out" | sort -u | sed 's/ was observed in /=/' | tr '\n' ' ')"
   [ $e -gt 1 ] && tail -4 "$out" | cut -c1-300
-  [ $e = 1 ] && { echo "##### $v $prof $st seed=$seed"; node $d/itf.cjs "$out.itf.json" 200 | grep -vE 'log\.ents\[[0-9]+\]\.(before|built|count|ended|firstWrite|fw|fwr|gen|ofSeq|ofWrite|ro|sees|since|stay|topics|write):|pend\[|^  wire|ghost\.(due|topic)|env\.(wid|stored)'; } > "$out.brief"; return 0; }
+  [ $e = 1 ] && { echo "##### $v $mo $prof $st seed=$seed"; node $d/itf.cjs "$out.itf.json" 200 | grep -vE 'log\.ents\[[0-9]+\]\.(before|built|count|ended|firstWrite|fw|fwr|gen|ofSeq|ofWrite|ro|sees|since|stay|topics|write):|pend\[|^  wire|ghost\.(due|topic)|env\.(wid|stored)'; } > "$out.brief"; return 0; }
 export -f nearloss_one
-lossnear() { local v prof st s; mkdir -p "$work/nl"
-  for v in off minute no-minute old-lead no-numbers; do lead_copy $v true; mkdir -p "$work/nl/$v"; cp "$d/lead-$v-true.qnt" "$work/nl/$v/way_a.qnt"; cp $d/way_a_loss_near.qnt "$work/nl/$v/"; done
-  "$q" typecheck "$work/nl/off/way_a_loss_near.qnt" || return 1
-  for v in off minute no-minute old-lead no-numbers; do for s in 0x91 0x5e1707 0xc0ffee; do for st in listLoss:step listLoss:stepSoon cutCases:step cutCases:stepTaken; do echo "$v:$st:$s"; done; done; done |
-    xargs -d '\n' -P "${P:-7}" -I{} bash -c 'nearloss_one "$1"' _ {} | sort | tee "$work/lossnear.out"
-  cat "$work"/nl/*.0x91.brief 2>/dev/null | head -1500; ! grep -qE 'exit=([2-9]|[0-9]{2,})' "$work/lossnear.out"; }
+lossnear() { local v mo st s x; mkdir -p "$work/nl"
+  for x in off:batch minute:batch no-minute:batch old-lead:batch no-numbers:batch each-copy:batch own-copy:batch old-lead:single-own each-copy:single-own own-copy:single-own; do v=${x%:*}; mo=${x#*:}
+    lead_copy "$v" true "$mo"; mkdir -p "$work/nl/$v-$mo"; cp "$d/lead-$v-true-$mo.qnt" "$work/nl/$v-$mo/way_a.qnt"; cp $d/way_a_loss_near.qnt "$work/nl/$v-$mo/"; done
+  "$q" typecheck "$work/nl/off-batch/way_a_loss_near.qnt" || return 1
+  { for s in 0x91 0x5e1707 0xc0ffee; do
+      for v in off minute no-minute old-lead no-numbers each-copy own-copy; do for st in listLoss:step listLoss:stepSoon cutCases:step cutCases:stepTaken; do echo "$v:batch:$st:$s"; done; done
+      for v in old-lead each-copy own-copy; do echo "$v:single-own:cutCases:stepTaken:$s"; done; done; } |
+    xargs -d '\n' -P "${P:-8}" -I{} bash -c 'nearloss_one "$1"' _ {} | sort | tee "$work/lossnear.out"
+  for x in "$work"/nl/*.0x91.brief; do [ -e "$x" ] && head -160 "$x"; done; ! grep -qE 'exit=([2-9]|[0-9]{2,})' "$work/lossnear.out"; }
 # The lost message on the form of the shared part's author, in both modes, with the states of one run.
 theirs() { local mode bad=0 t
   for mode in single-own batch; do t="$work/theirs-$mode"; mkdir -p "$t" && cp $d/way_a_loss_in_round.qnt "$t/" && sed "s/^  pure val MODE = \"batch\"\$/  pure val MODE = \"$mode\"/" $d/working.qnt > "$t/way_a.qnt"
@@ -279,9 +291,9 @@ for want in "$@"; do
     probes) step probes probes || rc=1 ;;
     alone) step alone alone || rc=1 ;;
     leadlook) step leadlook leadlook || rc=1 ;;
-    leadsearch) step leadsearch leadsearch || rc=1 ;;
     losssearch) step losssearch losssearch || rc=1 ;;
     lossnear) step lossnear lossnear || rc=1 ;;
+    formsearch) step formsearch formsearch || rc=1 ;;
     theirs) step theirs theirs || rc=1 ;;
     whys) step whys whys || rc=1 ;;
     forms) step forms forms || rc=1 ;;
