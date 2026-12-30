@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
@@ -114,7 +116,7 @@ func TestOriginalBrokerReplayMismatchRollsBackEarlierRowsAndSwitch(t *testing.T)
 	}
 }
 
-func lostUses(t *testing.T, uses int) (restored *oauthstore.Store, lost []oauthwire.NumberedUse) {
+func lostUses(t *testing.T, uses int) (restored *oauthstore.Store, pool *pgxpool.Pool, lost []oauthwire.NumberedUse) {
 	t.Helper()
 	before, _ := newStore(t)
 	for i := range uses {
@@ -133,8 +135,8 @@ func lostUses(t *testing.T, uses int) (restored *oauthstore.Store, lost []oauthw
 			}
 		}
 		if len(lost) == uses {
-			restored, _ = newStore(t)
-			return restored, lost
+			restored, pool = newStore(t)
+			return restored, pool, lost
 		}
 		if err := before.ConfirmUses(t.Context(), batch, useAnswer(batch, nil)); err != nil {
 			t.Fatal(err)
@@ -168,12 +170,16 @@ func TestARestoredBrokerThatIssuedFirstGetsItsLostRowsBack(t *testing.T) {
 	for _, uses := range []int{1, 600} {
 		t.Run(strconv.Itoa(uses), func(t *testing.T) {
 			t.Parallel()
-			s, lost := lostUses(t, uses)
+			s, pool, lost := lostUses(t, uses)
+			projects := []string{"ACME"}
+			own := oauthwire.OwnSessionUse{Number: 5, Kind: oauthwire.OwnUseRecord, Session: "told-by-dispatch", Projects: &projects}
+			numbered := oauthwire.NumberedUse{Number: lost[len(lost)-1].Number + 1, Kind: oauthwire.DispatchOwnRecord, Session: own.Session, Own: &own, Principals: []string{}, CoveredBy: []int64{}}
+			held := append(slices.Clone(lost), numbered)
 			fresh, err := s.RecordUse(t.Context(), numberedUse("issued-first", factsIssued))
 			if err != nil {
 				t.Fatal(err)
 			}
-			if fresh <= lost[len(lost)-1].Number {
+			if fresh <= numbered.Number {
 				t.Fatalf("the new use has the number %d below a lost one, so the test proves nothing", fresh)
 			}
 			if err := guardUse(t, s, fresh, "issued-first"); err != nil {
@@ -185,7 +191,10 @@ func TestARestoredBrokerThatIssuedFirstGetsItsLostRowsBack(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				answer := dispatchHolding(batch, lost)
+				answer := dispatchHolding(batch, held)
+				if answer.OwnNewest = own.Number; batch.Request.OwnNewest < own.Number {
+					answer.OwnUses = []oauthwire.OwnSessionUse{own}
+				}
 				if err := s.ConfirmUses(t.Context(), batch, answer); err != nil {
 					t.Fatal(err)
 				}
@@ -196,6 +205,10 @@ func TestARestoredBrokerThatIssuedFirstGetsItsLostRowsBack(t *testing.T) {
 			batch, err := s.UseBatch(t.Context())
 			if err != nil || !complete || batch.ReplayPending {
 				t.Fatalf("after 6 messages complete=%t, replay pending=%t, %v", complete, batch.ReplayPending, err)
+			}
+			var ownNumbers []int64
+			if err := pool.QueryRow(t.Context(), `select array_agg(number) from oauth_token_facts where kind = 'dispatch_own'`).Scan(&ownNumbers); err != nil || !slices.Equal(ownNumbers, []int64{numbered.Number}) {
+				t.Fatalf("Dispatch's own row stands in the record at %v, %v; want it once, at its number %d of before the restore", ownNumbers, err, numbered.Number)
 			}
 			for _, use := range append(lost, oauthwire.NumberedUse{Number: fresh, Session: "issued-first"}) {
 				if a, err := s.ReadUseAdmission(t.Context(), use.Session, use.Number); err != nil || !a.Known || !a.Sealed {

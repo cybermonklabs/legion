@@ -121,6 +121,7 @@ func TestABrokerTakesBackOnlyRowsThatItsMessageShowsAsMissing(t *testing.T) {
 		{"a gap on an earlier page", earlierPage, []int64{7}, 20, false, true},
 		{"complete on an earlier page", earlierPage, []int64{7}, 20, true, false},
 		{"complete on an earlier page with no gap", earlierPage, nil, 20, true, false},
+		{"complete on an earlier page with a row above the newest", earlierPage, []int64{25}, 25, true, false},
 		{"a row that a later page answers for", earlierPage, []int64{15}, 20, false, false},
 	} {
 		answer := oauthwire.UseConfirmation{Confirmed: c.request.Uses[len(c.request.Uses)-1].Number, BrokerNewest: c.newest, BrokerComplete: c.complete}
