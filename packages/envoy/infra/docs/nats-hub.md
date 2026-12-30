@@ -842,9 +842,10 @@ paths are those of the backup. A session that was moved since reads as `legacy`,
    | Every other session | nothing if `GET` names its path, else `{"from": "none", "to": "legacy"}` |
 
 4. While each run of the tool is still ended, write the `link` that `GET` now answers for a session into
-   the tool's open record of it, as the `after` of its next request. A path that was set again has
-   another `link` than before the restore, and a request that names the old one is refused with
-   `other_path` for good.
+   the tool's open record of it: as the record's `path_link` and, where a request is open, as that
+   request's `after`, in one write. A record that holds two different links there does not decode. A
+   path that was set again has another `link` than before the restore, and a request that names the old
+   one is refused with `other_path` for good.
 5. One minute after the last request, set `BROKER_NATS_SESSION_PROFILES` back on each of these copies. The programs ask every
    30 seconds in that time and come back by themselves.
 

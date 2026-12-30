@@ -1050,6 +1050,11 @@
       "reason": "not a JSON object"
     },
     {
+      "name": "a request in place of another path than path_link",
+      "value": "{\"v\":2,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"native\",\"opened_at\":\"2026-12-29T10:02:11Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"ask\",\"step_since\":\"2026-12-29T10:02:11Z\",\"request\":{\"to\":\"native\",\"after\":\"2222222222222222222222222222222222222222222222222222222222222222\"},\"path_link\":\"1111111111111111111111111111111111111111111111111111111111111111\"}",
+      "reason": "the request names another path than path_link"
+    },
+    {
       "name": "a request of null",
       "value": "{\"v\":2,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"native\",\"opened_at\":\"2026-12-29T10:02:11Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"ask\",\"step_since\":\"2026-12-29T10:02:11Z\",\"request\":null,\"path_link\":\"1111111111111111111111111111111111111111111111111111111111111111\"}",
       "reason": "not a JSON object"

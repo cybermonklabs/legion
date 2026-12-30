@@ -29,7 +29,7 @@ type Transfer struct {
 }
 
 // TransferRequest is a change of path that the sign-in service has been asked for and has not
-// answered: to To, in place of the path whose link is After.
+// answered: to To, in place of the path whose link is After, which is the record's PathLink.
 type TransferRequest struct {
 	To    Side
 	After string
@@ -235,6 +235,9 @@ func decodeKnownTransfer(r *recordReader, state TransferState) Transfer {
 		}
 		if t.Delete && t.Request != nil && t.Request.To == SideLegacy {
 			r.fail("delete beside a request to the old side")
+		}
+		if t.Request != nil && t.Request.After != t.PathLink {
+			r.fail("the request names another path than path_link")
 		}
 	}
 	return t

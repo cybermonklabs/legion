@@ -646,13 +646,17 @@ export function decodeEnvoyTransfer(body: string | Uint8Array): EnvoyTransfer {
   const request = reader.has("request") ? decodeRequest(reader.object("request")) : undefined;
   if (deletes !== (step === "delete")) reader.fail("delete and the step delete come together");
   if (deletes && request?.to === "legacy") reader.fail("delete beside a request to the old side");
+  const link = reader.matching("path_link", isDigestHex, LINK);
+  if (request !== undefined && request.after !== link) {
+    reader.fail("the request names another path than path_link");
+  }
   return {
     ...base,
     state,
     step,
     step_since: reader.time("step_since"),
     ...(request === undefined ? {} : { request }),
-    path_link: reader.matching("path_link", isDigestHex, LINK),
+    path_link: link,
     ...(deletes ? { delete: deletes } : {}),
     ...last,
   };
