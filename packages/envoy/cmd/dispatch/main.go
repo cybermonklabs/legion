@@ -38,7 +38,9 @@ func main() {
 
 func serveDispatch(build buildOptions) {
 	startup := prepareStartup(build)
-	startup.holds.startLines(startup.marks)
+	startup.holds.beforeLines()
+	startLines(startup.marks)
+	startup.holds.afterLines()
 	defer startup.lines.StopLog()
 	runDispatch(startup)
 }

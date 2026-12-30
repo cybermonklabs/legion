@@ -91,18 +91,20 @@ func buildSwitch(name, value string) (bool, error) {
 	return value == "on", nil
 }
 
-func (h testHolds) diagnostics() *os.File {
+func (h testHolds) diagnostics(standard *os.File) *os.File {
 	if h.lines {
 		return os.Stdout
 	}
-	return os.Stderr
+	return standard
 }
 
-func (h testHolds) startLines(marks []eventline.Option) {
+func (h testHolds) beforeLines() {
 	if h.lines {
 		holdStandardError()
 	}
-	startLines(marks)
+}
+
+func (h testHolds) afterLines() {
 	if h.lines {
 		os.Stderr = os.Stdout
 	}

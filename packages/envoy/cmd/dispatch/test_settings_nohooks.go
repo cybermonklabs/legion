@@ -6,17 +6,17 @@ import (
 	"context"
 	"net"
 	"os"
-
-	"github.com/sjawhar/envoy/eventline"
 )
 
 type testHolds struct{}
 
 func (*buildOptions) readTestSettings() error { return nil }
 
-func (testHolds) diagnostics() *os.File { return os.Stderr }
+func (testHolds) diagnostics(standard *os.File) *os.File { return standard }
 
-func (testHolds) startLines(marks []eventline.Option) { startLines(marks) }
+func (testHolds) beforeLines() {}
+
+func (testHolds) afterLines() {}
 
 func (testHolds) failServeOnSignal(net.Listener) {}
 
