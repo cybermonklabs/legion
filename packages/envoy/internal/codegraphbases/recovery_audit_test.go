@@ -26,9 +26,11 @@ func TestPrepareWaitsForRecoveryAcrossEngines(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
 		foreignEngine bool
+		holdLeases    bool
 	}{
-		{"same engine reuses owner base", false},
-		{"foreign engine resumes selection", true},
+		{name: "same engine reuses owner base"},
+		{name: "foreign engine resumes selection", foreignEngine: true},
+		{name: "foreign engine refuses fourth base with held leases", foreignEngine: true, holdLeases: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fake, objects := newObjectTestStore(t)
@@ -46,7 +48,11 @@ func TestPrepareWaitsForRecoveryAcrossEngines(t *testing.T) {
 				waiterEngine = prepareContractIdentity(2000)
 			}
 			owner := seedPrepareContractBase(t, fake, ownerEngine, 3, ownerRevision, []byte("verified owner database"))
-			waiter := seedPrepareContractBase(t, fake, waiterEngine, 4, waiterRevision, []byte("verified waiter database"))
+			waiterRaw := []byte("verified waiter database")
+			if tc.holdLeases {
+				waiterRaw = bytes.Repeat(waiterRaw, 4)
+			}
+			waiter := seedPrepareContractBase(t, fake, waiterEngine, 4, waiterRevision, waiterRaw)
 			ownerIndex, waiterIndex := prepareContractIndexName(ownerEngine.index.Hash), prepareContractIndexName(waiterEngine.index.Hash)
 			index := Index{Engine: owner.engine, Entries: []Entry{owner.entry}}
 			if tc.foreignEngine {
@@ -132,6 +138,11 @@ func TestPrepareWaitsForRecoveryAcrossEngines(t *testing.T) {
 				t.Fatalf("owner did not start its database GET: %v", ctx.Err())
 			}
 			stage := filepath.Join(ownerRepo, "staging", owner.entry.Generation)
+			stageLock := filepath.Join(stage, "staging.lock")
+			var ownerStageFD int
+			if tc.foreignEngine {
+				ownerStageFD = recoveryStageOwnerFD(t, stageLock)
+			}
 			lifecycleExists(t, filepath.Join(stage, "recovery"), true)
 			wantRawSize := strconv.FormatInt(owner.entry.Raw.Size, 10) + "\n"
 			if rawSize, err := os.ReadFile(filepath.Join(stage, "raw-size")); err != nil || string(rawSize) != wantRawSize {
@@ -155,14 +166,25 @@ func TestPrepareWaitsForRecoveryAcrossEngines(t *testing.T) {
 			if err != nil {
 				t.Fatalf("waiting prepare did not release fetch.lock during owner recovery: %v", err)
 			}
-			assertPrepareContractStageWaiter(t, fetchLock, filepath.Join(stage, "staging.lock"))
+			assertPrepareContractStageWaiter(t, fetchLock, stageLock)
 			if got := waiterGETs.Load(); got != 0 {
 				t.Fatalf("waiting prepare requested its database %d times during owner recovery", got)
 			}
 			assertCapacityDownloads(t, fake.history()[beforeWaiter:])
 			lifecycleExists(t, filepath.Join(waiterRepo, "staging", waiter.entry.Generation), false)
-			for _, lease := range leases {
-				lifecycleRelease(t, lease)
+			var stageHold *os.File
+			if tc.foreignEngine {
+				fd, err := unix.FcntlInt(uintptr(ownerStageFD), unix.F_DUPFD_CLOEXEC, 0)
+				if err != nil {
+					t.Fatalf("retain owner staging lock across installation: %v", err)
+				}
+				stageHold = os.NewFile(uintptr(fd), stageLock)
+				defer stageHold.Close()
+			}
+			if !tc.holdLeases {
+				for _, lease := range leases {
+					lifecycleRelease(t, lease)
+				}
 			}
 			close(releaseOwner)
 
@@ -175,8 +197,65 @@ func TestPrepareWaitsForRecoveryAcrossEngines(t *testing.T) {
 			case <-ctx.Done():
 				t.Fatalf("owner prepare did not finish after its database response: %v", ctx.Err())
 			}
-			assertPrepareContractBase(t, filepath.Join(ownerRepo, "bases", owner.entry.Generation), owner)
+			ownerBase := filepath.Join(ownerRepo, "bases", owner.entry.Generation)
+			assertPrepareContractBase(t, ownerBase, owner)
 			assertPrepareContractRegistration(t, ownerRepo, ownerCheckout, owner)
+			if tc.foreignEngine {
+				ownerLease := filepath.Join(ownerBase, "lease")
+				assertRecoveryExclusiveLock(t, ownerLease, nil)
+				leases = append(leases, lifecycleFlock(t, ownerLease, unix.LOCK_SH))
+			}
+
+			if tc.holdLeases {
+				heldSizes[owner.entry.Generation] = owner.entry.Raw.Size
+				heldBytes += owner.entry.Raw.Size
+				assertRecoveryExclusiveLock(t, filepath.Join(ownerBase, "staging.lock"), unix.EWOULDBLOCK)
+				for _, lease := range leases {
+					assertRecoveryExclusiveLock(t, lease.Name(), unix.EWOULDBLOCK)
+				}
+				assertCapacityStore(t, ownerRepo, heldSizes, heldBytes)
+				assertRecoveryEmptyWaiterStore(t, waiterRepo)
+				if waiter.entry.Raw.Size < heldBytes {
+					t.Fatalf("fixture would exceed the byte limit too: installed %d raw bytes, proposed %d", heldBytes, waiter.entry.Raw.Size)
+				}
+				if room, err := hasFreeSpace(c.Root, waiter.entry.Raw.Size); err != nil || !room {
+					t.Fatalf("fixture needs free space for the waiter database plus the reserve: room=%t err=%v", room, err)
+				}
+				t.Logf("before foreign-engine admission: three leased bases %v, %d raw bytes installed, %d proposed", heldSizes, heldBytes, waiter.entry.Raw.Size)
+			}
+			if stageHold != nil {
+				if err := stageHold.Close(); err != nil {
+					t.Fatalf("release the waiter from the installed owner's staging lock: %v", err)
+				}
+			}
+
+			var got outcome
+			select {
+			case got = <-waiterFinished:
+			case <-ctx.Done():
+				t.Fatalf("waiting prepare remained blocked after owner recovery: %v", ctx.Err())
+			}
+			if tc.holdLeases {
+				for _, lease := range leases {
+					assertRecoveryExclusiveLock(t, lease.Name(), unix.EWOULDBLOCK)
+				}
+				assertCapacityStore(t, ownerRepo, heldSizes, heldBytes)
+				if got.err == nil && got.prepared.Generation == waiter.entry.Generation {
+					assertPrepareContractBase(t, filepath.Join(waiterRepo, "bases", waiter.entry.Generation), waiter)
+					assertCapacityStore(t, waiterRepo, map[string]int64{waiter.entry.Generation: waiter.entry.Raw.Size}, waiter.entry.Raw.Size)
+					assertCapacityDownloads(t, fake.history(), owner.entry, waiter.entry)
+					t.Fatalf("foreign-engine prepare admitted a fourth retained generation: %+v, waiter database GETs=%d", got.prepared, waiterGETs.Load())
+				}
+				if got.prepared != (Prepared{}) || !errors.Is(got.err, ErrBaseMissing) {
+					t.Errorf("foreign-engine prepare with three leased bases = %+v, %v, want empty Prepared and ErrBaseMissing", got.prepared, got.err)
+				}
+				if n := waiterGETs.Load(); n != 0 {
+					t.Errorf("waiter database GETs = %d, want 0", n)
+				}
+				assertRecoveryEmptyWaiterStore(t, waiterRepo)
+				assertCapacityDownloads(t, fake.history(), owner.entry)
+				return
+			}
 
 			wantFixture := owner
 			var wantBytes int64
@@ -187,17 +266,12 @@ func TestPrepareWaitsForRecoveryAcrossEngines(t *testing.T) {
 				wantDownloads = append(wantDownloads, waiter.entry)
 				lifecycleExists(t, filepath.Join(waiterRepo, "bases", owner.entry.Generation), false)
 			}
-			select {
-			case got := <-waiterFinished:
-				want := Prepared{Generation: wantFixture.entry.Generation, Store: filepath.Join(c.Root, waiterEngine.index.Hash), DownloadedBytes: wantBytes}
-				if got.err != nil {
-					t.Fatalf("waiting prepare after owner installed %s returned %v, want generation %s (waiter database GETs=%d)", owner.entry.Generation, got.err, want.Generation, waiterGETs.Load())
-				}
-				if got.prepared != want {
-					t.Fatalf("waiting prepare = %+v, want %+v", got.prepared, want)
-				}
-			case <-ctx.Done():
-				t.Fatalf("waiting prepare remained blocked after owner recovery: %v", ctx.Err())
+			want := Prepared{Generation: wantFixture.entry.Generation, Store: filepath.Join(c.Root, waiterEngine.index.Hash), DownloadedBytes: wantBytes}
+			if got.err != nil {
+				t.Fatalf("waiting prepare after owner installed %s returned %v, want generation %s (waiter database GETs=%d)", owner.entry.Generation, got.err, want.Generation, waiterGETs.Load())
+			}
+			if got.prepared != want {
+				t.Fatalf("waiting prepare = %+v, want %+v", got.prepared, want)
 			}
 			assertPrepareContractBase(t, filepath.Join(waiterRepo, "bases", wantFixture.entry.Generation), wantFixture)
 			assertPrepareContractRegistration(t, waiterRepo, waiterCheckout, wantFixture)
@@ -206,6 +280,58 @@ func TestPrepareWaitsForRecoveryAcrossEngines(t *testing.T) {
 			assertPrepareContractNoStaging(t, waiterRepo)
 		})
 	}
+}
+
+func recoveryStageOwnerFD(t *testing.T, path string) int {
+	t.Helper()
+	lock, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const procFD = "/proc/self/fd"
+	descriptors, err := os.ReadDir(procFD)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fd := -1
+	for _, descriptor := range descriptors {
+		info, err := os.Stat(filepath.Join(procFD, descriptor.Name()))
+		if err != nil || !os.SameFile(lock, info) {
+			continue
+		}
+		if fd != -1 {
+			t.Fatalf("multiple descriptors opened the owner staging lock %s before the waiter started", path)
+		}
+		fd, err = strconv.Atoi(descriptor.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if fd == -1 {
+		t.Fatalf("no descriptor held the owner staging lock %s before the waiter started", path)
+	}
+	return fd
+}
+
+func assertRecoveryExclusiveLock(t *testing.T, path string, want error) {
+	t.Helper()
+	probe, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer probe.Close()
+	if err := unix.Flock(int(probe.Fd()), unix.LOCK_EX|unix.LOCK_NB); !errors.Is(err, want) {
+		t.Fatalf("exclusive lock probe for %s returned %v, want %v", path, err, want)
+	}
+}
+
+func assertRecoveryEmptyWaiterStore(t *testing.T, repoDir string) {
+	t.Helper()
+	bases, err := os.ReadDir(filepath.Join(repoDir, "bases"))
+	if len(bases) != 0 || (err != nil && !errors.Is(err, os.ErrNotExist)) {
+		t.Fatalf("waiter installed bases = %v, %v, want empty", bases, err)
+	}
+	assertPrepareContractNoStaging(t, repoDir)
 }
 
 func TestPrepareAfterFailedRecoveryReservation(t *testing.T) {

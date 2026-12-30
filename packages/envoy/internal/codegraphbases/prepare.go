@@ -708,7 +708,7 @@ func (c Consumer) markFromIndex(repo string, repositoryID int64, engine, onlyFro
 
 func markWithdrawal(repoDir, repo, engine, generation string, repositoryID int64, supplier string) error {
 	if supplier == allWithdrawalSuppliers {
-		if err := writeWithdrawal(repositoryWithdrawalPath(repoDir, generation, repositoryID)); err != nil {
+		if err := writeWithdrawalTombstone(repoDir, repositoryWithdrawalPath(repoDir, generation, repositoryID)); err != nil {
 			return err
 		}
 	}
@@ -716,7 +716,7 @@ func markWithdrawal(repoDir, repo, engine, generation string, repositoryID int64
 	base := filepath.Join(repoDir, "bases", generation)
 	info, err := os.Lstat(base)
 	if errors.Is(err, fs.ErrNotExist) {
-		return writeWithdrawal(legacy)
+		return writeWithdrawalTombstone(repoDir, legacy)
 	}
 	if err != nil {
 		return err
@@ -737,7 +737,24 @@ func markWithdrawal(repoDir, repo, engine, generation string, repositoryID int64
 			return err
 		}
 	}
-	return errors.Join(writeWithdrawal(legacy), writeWithdrawal(filepath.Join(base, "withdrawn")))
+	if err := writeWithdrawalTombstone(repoDir, legacy); err != nil {
+		return err
+	}
+	return writeWithdrawal(filepath.Join(base, "withdrawn"))
+}
+
+func writeWithdrawalTombstone(repoDir, path string) error {
+	if err := writeWithdrawal(path); err != nil {
+		return err
+	}
+	// Persist the entries for any directories created below the repository.
+	for dir := filepath.Dir(path); dir != repoDir; {
+		dir = filepath.Dir(dir)
+		if err := syncDirectory(dir); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func writeWithdrawal(path string) error {
@@ -760,6 +777,9 @@ func (c Consumer) finishSelection(ctx context.Context, checkout, repo string, re
 	defer lease.Close()
 	if _, err := localManifest(base, repo, repositoryID, engine, selected.id); err != nil {
 		return Prepared{}, fmt.Errorf("check selected base %s: %w", selected.id, err)
+	}
+	if err := syncInstalledBase(base); err != nil {
+		return Prepared{}, fmt.Errorf("sync installed base %s: %w", selected.id, err)
 	}
 	if err := ctx.Err(); err != nil {
 		return Prepared{}, err

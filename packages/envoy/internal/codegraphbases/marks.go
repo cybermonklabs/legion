@@ -215,9 +215,6 @@ func (c Consumer) readRepoMarks(ctx context.Context, engine, repo string, reposi
 			continue
 		}
 		bucket, err := readSourceBucket(filepath.Join(base, "source-bucket"))
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
 		if err != nil {
 			failure := fmt.Errorf("UNKNOWN: source bucket for %s engine %s generation %s: %w", repo, engine, generation, err)
 			c.log("%v", failure)
@@ -259,7 +256,7 @@ func (c Consumer) readRepoMarks(ctx context.Context, engine, repo string, reposi
 			}
 			index, complete, err := c.Objects.readCandidateIndex(ctx, bucket, repo, id, engine)
 			readAt := time.Now().UnixMilli()
-			if errors.Is(err, storage.ErrObjectNotExist) {
+			if errors.Is(err, storage.ErrObjectNotExist) && !buckets[bucket] {
 				continue
 			}
 			if err != nil {

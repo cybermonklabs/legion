@@ -695,12 +695,165 @@ func TestReadRepoMarksDistinguishesMissingIndexFromDeniedRead(t *testing.T) {
 				t.Fatalf("wrong Marks input or freshness: requests=%d, reads=%v", requests.Load(), reads)
 			}
 			if status == http.StatusNotFound {
-				if err != nil || strings.Contains(log.String(), "read index for") {
-					t.Errorf("true absent index was logged as an outage: %v, %q", err, log.String())
+				if !errors.Is(err, storage.ErrObjectNotExist) ||
+					!strings.Contains(log.String(), "read index for "+lifecycleRepo) ||
+					!strings.Contains(log.String(), "fixture-west") ||
+					!strings.Contains(log.String(), storage.ErrObjectNotExist.Error()) {
+					t.Errorf("missing supplying index was not diagnosed: %v, %q", err, log.String())
 				}
 			} else if err == nil || !strings.Contains(err.Error(), "expected index response") {
 				t.Errorf("denied index was indistinguishable from absence: %v, %q", err, log.String())
 			}
+		})
+	}
+}
+
+func TestMarksDistinguishesMissingSupplierAuthorityFromOptionalIndex(t *testing.T) {
+	for _, state := range []string{"healthy", "supplier-index-404", "missing-source-bucket"} {
+		t.Run(state, func(t *testing.T) {
+			t.Setenv("CODEGRAPH_BASES_IMAGE_LIST", filepath.Join(t.TempDir(), "absent.json"))
+			fake, objects := newObjectTestStore(t)
+			checkout, revision := prepareContractCheckout(t)
+			identity := prepareContractIdentity(1000)
+			engine := identity.index.Hash
+			fixture := seedPrepareContractBase(t, fake, identity, 1, revision, []byte("installed fixture"))
+			fake.putJSON(prepareContractIndexName(engine), Index{Engine: fixture.engine, Entries: []Entry{fixture.entry}})
+			c := prepareContractConsumer(t, objects)
+			prepareContractRun(t, c, checkout, fixture, fixture.entry.Database.Size)
+
+			generation := fixture.entry.Generation
+			repoDir := filepath.Join(c.Root, engine, objectTestRepo)
+			base := filepath.Join(repoDir, "bases", generation)
+			assertPrepareContractBase(t, base, fixture)
+			oldTombstone := filepath.Join(repoDir, "withdrawn", generation)
+			oldMark := filepath.Join(base, "withdrawn")
+			lifecycleWrite(t, oldTombstone, "")
+			lifecycleWrite(t, oldMark, "")
+			marksInstalledBase(t, c.Root, identity, lifecycleRepo, lifecycleGeneration, objectTestBucket, objectTestRepositoryID+1)
+
+			const optionalRepo = "forge.example/team/initial"
+			const priorSupplierRead, priorHealthyRead = 1234, 5678
+			supplierKey := fmt.Sprintf("v1/%s/repositories/%d", objectTestRepo, objectTestRepositoryID)
+			healthyKey := fmt.Sprintf("v1/%s/repositories/%d", lifecycleRepo, objectTestRepositoryID+1)
+			optionalKey := fmt.Sprintf("v1/%s/repositories/%d", optionalRepo, objectTestRepositoryID+2)
+			if err := writeJSONFile(filepath.Join(c.Root, engine, "marks-read"), map[string]map[string]int64{
+				supplierKey: {objectTestBucket: priorSupplierRead},
+				healthyKey:  {objectTestBucket: priorHealthyRead},
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			var wantDiagnostic, wantLocation, wantCause string
+			switch state {
+			case "supplier-index-404":
+				wantDiagnostic = "read index for " + objectTestRepo
+				wantLocation = objectTestBucket
+				wantCause = storage.ErrObjectNotExist.Error()
+			case "missing-source-bucket":
+				receipt := filepath.Join(base, "source-bucket")
+				if err := os.Remove(receipt); err != nil {
+					t.Fatal(err)
+				}
+				_, err := os.Lstat(receipt)
+				var absent *os.PathError
+				if !errors.As(err, &absent) || !errors.Is(absent, os.ErrNotExist) {
+					t.Fatalf("source-bucket receipt must be absent before Marks: %v", err)
+				}
+				wantDiagnostic = "source bucket for " + objectTestRepo
+				wantLocation = "generation " + generation
+				wantCause = absent.Err.Error()
+			}
+
+			var supplierReads, optionalReads atomic.Int32
+			var log bytes.Buffer
+			c.Log = &log
+			prefix := "/storage/v1/b/" + objectTestBucket + "/o/"
+			indexSuffix := "/engines/" + engine + "/index.json"
+			c.Objects.Client = marksFixture(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet {
+					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+					w.WriteHeader(http.StatusMethodNotAllowed)
+					return
+				}
+				switch r.URL.Path {
+				case prefix + "v1/sources.json":
+					w.Header().Set("X-Goog-Generation", "42")
+					fmt.Fprintf(w, `{"revision":1,"sources":[{"repo":%q,"repositoryId":%d,"defaultBranch":"main"},{"repo":%q,"repositoryId":%d,"defaultBranch":"main"}]}`,
+						optionalRepo, objectTestRepositoryID+2, lifecycleRepo, objectTestRepositoryID+1)
+				case prefix + supplierKey + indexSuffix:
+					supplierReads.Add(1)
+					if state == "supplier-index-404" {
+						storageTestHTTPError(w, http.StatusNotFound, "supplying index absent")
+						return
+					}
+					writeMarksIndex(w, engine, generation)
+				case prefix + healthyKey + indexSuffix:
+					writeMarksIndex(w, engine, lifecycleGeneration)
+				case prefix + optionalKey + indexSuffix:
+					optionalReads.Add(1)
+					storageTestHTTPError(w, http.StatusNotFound, "first optional index absent")
+				default:
+					t.Errorf("unexpected request %s", r.URL.Path)
+					http.NotFound(w, r)
+				}
+			})
+			before := time.Now().UnixMilli()
+			runErr := c.Marks(t.Context())
+			after := time.Now().UnixMilli()
+			clock := marksClock(t, c.Root, engine)
+
+			wantSupplierReads := int32(1)
+			if state == "missing-source-bucket" {
+				wantSupplierReads = 0
+			}
+			if got := supplierReads.Load(); got != wantSupplierReads {
+				t.Errorf("supplying index reads = %d, want %d", got, wantSupplierReads)
+			}
+			if got := optionalReads.Load(); got != 1 {
+				t.Errorf("initial optional index reads = %d, want one real 404", got)
+			}
+			if len(clock) != 2 || len(clock[supplierKey]) != 1 || len(clock[healthyKey]) != 1 {
+				t.Errorf("expected clocks for just the two supplying indexes, got %v", clock)
+			}
+			if got := clock[healthyKey][objectTestBucket]; got <= priorHealthyRead || got < before || got > after {
+				t.Errorf("healthy repository clock = %d, want a fresh observation in [%d, %d]", got, before, after)
+			}
+			if got := clock[supplierKey][objectTestBucket]; state == "healthy" {
+				if got <= priorSupplierRead || got < before || got > after {
+					t.Errorf("supplying index clock = %d, want a fresh observation in [%d, %d]", got, before, after)
+				}
+			} else if got != priorSupplierRead {
+				t.Errorf("supplying index clock = %d, want exact prior observation %d", got, priorSupplierRead)
+			}
+
+			healthyDir := filepath.Join(c.Root, engine, lifecycleRepo)
+			for _, marker := range []string{
+				oldTombstone,
+				oldMark,
+				filepath.Join(healthyDir, "withdrawn", lifecycleGeneration),
+				filepath.Join(healthyDir, "bases", lifecycleGeneration, "withdrawn"),
+			} {
+				body, err := os.ReadFile(marker)
+				if err != nil || len(body) != 0 {
+					t.Errorf("withdrawal marker %s = %q, want an empty file: %v", marker, body, err)
+				}
+			}
+			lifecycleExists(t, filepath.Join(c.Root, engine, optionalRepo, "withdrawn"), false)
+			if strings.Contains(log.String(), optionalRepo) || strings.Contains(fmt.Sprint(runErr), optionalRepo) {
+				t.Errorf("initial optional index 404 should be silent: %v, %q", runErr, log.String())
+			}
+			if state == "healthy" {
+				if runErr != nil || log.Len() != 0 {
+					t.Errorf("healthy suppliers with an initial optional 404: %v, %q", runErr, log.String())
+				}
+				return
+			}
+			for line := range strings.SplitSeq(log.String(), "\n") {
+				if strings.Contains(line, wantDiagnostic) && strings.Contains(line, wantLocation) && strings.Contains(line, wantCause) {
+					return
+				}
+			}
+			t.Errorf("want diagnostic containing %q, %q and %q: %v, %q", wantDiagnostic, wantLocation, wantCause, runErr, log.String())
 		})
 	}
 }

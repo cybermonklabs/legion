@@ -59,10 +59,6 @@ func (c Consumer) register(checkout, repo, engineHash, generation string) error 
 			break
 		}
 	}
-	record := checkoutRegistration{checkout, generation, engineHash, time.Now().UnixMilli()}
-	if err := writeJSONFile(path, record); err != nil {
-		return err
-	}
 	for _, entry := range entries {
 		name := entry.Name()
 		if name == filename || !strings.HasSuffix(name, ".json") {
@@ -82,7 +78,8 @@ func (c Consumer) register(checkout, repo, engineHash, generation string) error 
 			return err
 		}
 	}
-	return nil
+	record := checkoutRegistration{checkout, generation, engineHash, time.Now().UnixMilli()}
+	return writeJSONFile(path, record)
 }
 
 func checkoutRegistrations(dir, engine string) (map[string]bool, error) {
@@ -318,10 +315,10 @@ func (c Consumer) gcRepoLocked(ctx context.Context, engineHash, repo string, loc
 			continue
 		}
 		if err == nil {
-			err = collectGenerations(filepath.Join(dir, "staging"), stagingGenerations, nil)
+			err = collectGenerations(filepath.Join(dir, "staging"), stagingGenerations)
 			bases := filepath.Join(dir, "bases")
 			if engine == engineHash {
-				err = errors.Join(err, collectGenerations(bases, detachedGenerations, nil))
+				err = errors.Join(err, collectGenerations(bases, detachedGenerations))
 				if err == nil {
 					cmd := c.command(ctx, "base", "gc", "--repo", repo)
 					cmd.ExtraFiles = []*os.File{lock}
@@ -334,9 +331,9 @@ func (c Consumer) gcRepoLocked(ctx context.Context, engineHash, repo string, loc
 					}
 				}
 			} else {
-				retained, registrationErr := checkoutRegistrations(dir, engine)
+				_, registrationErr := checkoutRegistrations(dir, engine)
 				if registrationErr == nil {
-					err = errors.Join(err, collectGenerations(bases, retiredGenerations, retained))
+					err = errors.Join(err, collectGenerations(bases, retiredGenerations))
 				} else {
 					err = errors.Join(err, registrationErr)
 				}
@@ -362,7 +359,7 @@ const (
 	detachedGenerations
 )
 
-func collectGenerations(dir string, collection generationCollection, retained map[string]bool) error {
+func collectGenerations(dir string, collection generationCollection) error {
 	ids, err := generationDirs(dir)
 	if err != nil {
 		return err
@@ -375,7 +372,7 @@ func collectGenerations(dir string, collection generationCollection, retained ma
 			}
 			continue
 		}
-		if collection == detachedGenerations || !ValidGeneration(id) || retained[id] {
+		if collection == detachedGenerations || !ValidGeneration(id) {
 			continue
 		}
 		generation := filepath.Join(dir, id)

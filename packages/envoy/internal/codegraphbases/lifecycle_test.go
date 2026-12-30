@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -193,61 +192,67 @@ func TestStoreGCKeepsTombstoneUntilRetiredEngineStoreIsRemoved(t *testing.T) {
 	lifecycleExists(t, retiredStore, false)
 }
 
-func TestStoreGCKeepsRetiredBaseUntilPrepareRegistrationExpires(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		c := Consumer{Root: t.TempDir()}
-		engine, retired := strings.Repeat("a", 64), strings.Repeat("b", 64)
-		retiredStore := filepath.Join(c.Root, retired)
-		repoDir := filepath.Join(retiredStore, lifecycleRepo)
-		base := filepath.Join(repoDir, "bases", lifecycleGeneration)
-		db := filepath.Join(base, "codegraph.db")
-		leasePath := filepath.Join(base, "lease")
-		unregisteredBase := filepath.Join(repoDir, "bases", lifecycleOtherGeneration)
-		lifecycleWrite(t, db, "prepared database")
-		lifecycleWrite(t, leasePath, "")
-		lifecycleWrite(t, filepath.Join(unregisteredBase, "codegraph.db"), "unregistered database")
-		lifecycleWrite(t, filepath.Join(unregisteredBase, "lease"), "")
-		lease := lifecycleFlock(t, leasePath, unix.LOCK_SH)
+func TestStoreGCCollectsRegisteredOtherEngineBaseAfterLeaseRelease(t *testing.T) {
+	root := t.TempDir()
+	engine, retired := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	activeStore, retiredStore := filepath.Join(root, engine), filepath.Join(root, retired)
+	activeRepo, retiredRepo := filepath.Join(activeStore, lifecycleRepo), filepath.Join(retiredStore, lifecycleRepo)
+	activeBase := filepath.Join(activeRepo, "bases", lifecycleGeneration)
+	registeredBase := filepath.Join(retiredRepo, "bases", lifecycleGeneration)
+	leasedBase := filepath.Join(retiredRepo, "bases", lifecycleOtherGeneration)
+	unheldBase := filepath.Join(retiredRepo, "bases", "00000000-0000-4000-8000-000000000003")
+	for _, base := range []string{activeBase, registeredBase, leasedBase, unheldBase} {
+		lifecycleWrite(t, filepath.Join(base, "codegraph.db"), "base bytes")
+		lifecycleWrite(t, filepath.Join(base, "lease"), "")
+	}
+	registeredLease := lifecycleFlock(t, filepath.Join(registeredBase, "lease"), unix.LOCK_SH)
+	lease := lifecycleFlock(t, filepath.Join(leasedBase, "lease"), unix.LOCK_SH)
 
-		checkout, err := filepath.EvalSymlinks(t.TempDir())
-		if err != nil {
+	checkout, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	registrationName := prepareRegistrationName(checkout, lifecycleGeneration)
+	activeRegistration := filepath.Join(activeRepo, "overlays", registrationName)
+	retiredRegistration := filepath.Join(retiredRepo, "overlays", registrationName)
+	invocation := filepath.Join(root, "invocation")
+	t.Setenv("LIFECYCLE_EXPECT_ENGINE", activeStore)
+	t.Setenv("LIFECYCLE_EXPECT_REGISTRATION", activeRegistration)
+	t.Setenv("LIFECYCLE_GC_CALLED", invocation)
+	c := Consumer{Root: root, CodeGraph: lifecycleCLI(t, `
+test "$*" = "base gc --repo forge.example/team/project"
+test "$CODEGRAPH_SHARED_DIR" = "$LIFECYCLE_EXPECT_ENGINE"
+test -f "$LIFECYCLE_EXPECT_REGISTRATION"
+printf 'gc\n' >> "$LIFECYCLE_GC_CALLED"
+`)}
+	for _, hash := range []string{engine, retired} {
+		if err := c.register(checkout, lifecycleRepo, hash, lifecycleGeneration); err != nil {
 			t.Fatal(err)
 		}
-		if err := c.register(checkout, lifecycleRepo, retired, lifecycleGeneration); err != nil {
-			t.Fatal(err)
-		}
-		registration := filepath.Join(repoDir, "overlays", prepareRegistrationName(checkout, lifecycleGeneration))
+	}
 
-		if err := c.GC(t.Context(), engine); err != nil {
-			t.Fatal(err)
-		}
-		lifecycleExists(t, db, true)
-		lifecycleExists(t, registration, true)
-		lifecycleExists(t, unregisteredBase, false)
+	if err := c.GC(t.Context(), engine); err != nil {
+		t.Fatal(err)
+	}
+	lifecycleExists(t, filepath.Join(activeBase, "codegraph.db"), true)
+	lifecycleExists(t, filepath.Join(registeredBase, "codegraph.db"), true)
+	lifecycleExists(t, retiredRegistration, true)
+	lifecycleExists(t, filepath.Join(leasedBase, "codegraph.db"), true)
+	lifecycleExists(t, unheldBase, false)
 
-		if err := lease.Close(); err != nil {
-			t.Fatal(err)
-		}
-		if err := c.GC(t.Context(), engine); err != nil {
-			t.Fatal(err)
-		}
-		lifecycleExists(t, db, true)
-		lifecycleExists(t, registration, true)
-
-		time.Sleep(7*24*time.Hour - time.Minute)
-		if err := c.GC(t.Context(), engine); err != nil {
-			t.Fatal(err)
-		}
-		lifecycleExists(t, db, true)
-		lifecycleExists(t, registration, true)
-
-		time.Sleep(2 * time.Minute)
-		if err := c.GC(t.Context(), engine); err != nil {
-			t.Fatal(err)
-		}
-		lifecycleExists(t, base, false)
-		lifecycleExists(t, retiredStore, false)
-	})
+	lifecycleRelease(t, registeredLease)
+	lifecycleRelease(t, lease)
+	if err := c.GC(t.Context(), engine); err != nil {
+		t.Fatal(err)
+	}
+	lifecycleExists(t, filepath.Join(activeBase, "codegraph.db"), true)
+	lifecycleExists(t, activeRegistration, true)
+	if data, err := os.ReadFile(invocation); err != nil || string(data) != "gc\ngc\n" {
+		t.Fatalf("active engine command record = %q, %v", data, err)
+	}
+	lifecycleExists(t, leasedBase, false)
+	lifecycleExists(t, registeredBase, false)
+	lifecycleExists(t, retiredStore, false)
 }
 
 func TestStoreGCRefusesUnreadablePrepareRegistration(t *testing.T) {
@@ -296,7 +301,7 @@ func TestStoreGCRefusesUnreadablePrepareRegistration(t *testing.T) {
 			} else if err == nil || !strings.Contains(err.Error(), wantPath) {
 				t.Errorf("GC accepted unreadable registration %s: %v", state, err)
 			}
-			lifecycleExists(t, db, true)
+			lifecycleExists(t, db, state != "valid")
 		})
 	}
 }
@@ -669,7 +674,7 @@ func TestCollectGenerationsRefusesOpaqueCanonicalEntry(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			err := collectGenerations(dir, retiredGenerations, nil)
+			err := collectGenerations(dir, retiredGenerations)
 			if opaque {
 				if err == nil || !strings.Contains(err.Error(), lifecycleGeneration) {
 					t.Errorf("opaque generation scored a clean collection: %v", err)
@@ -716,6 +721,61 @@ func TestRegisterRepairsUnreadablePriorOwnedRecord(t *testing.T) {
 				t.Errorf("owned unreadable registration still wedges GC: %v, %v", retained, err)
 			}
 			lifecycleExists(t, prior, false)
+		})
+	}
+}
+
+func TestRegisterDoesNotPublishBeforeDeletingPriorPrepareRegistration(t *testing.T) {
+	for _, name := range []string{"ordinary_replacement", "prior_deletion_fails"} {
+		t.Run(name, func(t *testing.T) {
+			c := Consumer{Root: t.TempDir()}
+			checkout, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			engine := strings.Repeat("a", 64)
+			repo := filepath.Join(c.Root, engine, lifecycleRepo)
+			lock, err := lockRepo(t.Context(), c.Root, lifecycleRepo)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer lock.Close()
+			lifecycleWrite(t, filepath.Join(repo, "bases", lifecycleGeneration, "lease"), "")
+			if err := c.register(checkout, lifecycleRepo, engine, lifecycleGeneration); err != nil {
+				t.Fatal(err)
+			}
+			dir := filepath.Join(repo, "overlays")
+			prior := filepath.Join(dir, prepareRegistrationName(checkout, lifecycleGeneration))
+			next := filepath.Join(dir, prepareRegistrationName(checkout, lifecycleOtherGeneration))
+			lifecycleExists(t, next, false)
+
+			if name == "prior_deletion_fails" {
+				if err := os.Remove(prior); err != nil {
+					t.Fatal(err)
+				}
+				blocker := filepath.Join(prior, "keep")
+				lifecycleWrite(t, blocker, "")
+				err := c.register(checkout, lifecycleRepo, engine, lifecycleOtherGeneration)
+				var removal *os.PathError
+				if !errors.As(err, &removal) || removal.Path != prior || !errors.Is(err, unix.ENOTEMPTY) {
+					t.Fatalf("register returned %v, want ENOTEMPTY removing %s", err, prior)
+				}
+				lifecycleExists(t, blocker, true)
+				if _, err := os.Lstat(next); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("new prepare registration %s after old registration deletion failed: stat = %v", next, err)
+				}
+				return
+			}
+
+			if err := c.register(checkout, lifecycleRepo, engine, lifecycleOtherGeneration); err != nil {
+				t.Fatal(err)
+			}
+			lifecycleExists(t, prior, false)
+			lifecycleExists(t, next, true)
+			retained, err := checkoutRegistrations(repo, engine)
+			if err != nil || len(retained) != 1 || !retained[lifecycleOtherGeneration] {
+				t.Fatalf("holds after ordinary replacement = %v, %v, want only %s", retained, err, lifecycleOtherGeneration)
+			}
 		})
 	}
 }
@@ -789,7 +849,7 @@ func TestTryRemoteDoesNotWaitOnOpaqueStagingGeneration(t *testing.T) {
 	}
 }
 
-func TestStoreGCRespectsOrdinaryRegistrationExpiry(t *testing.T) {
+func TestStoreGCIgnoresOrdinaryRegistrationsForOtherEngines(t *testing.T) {
 	for _, expired := range []bool{false, true} {
 		t.Run(fmt.Sprintf("expired=%t", expired), func(t *testing.T) {
 			c := Consumer{Root: t.TempDir()}
@@ -813,8 +873,8 @@ func TestStoreGCRespectsOrdinaryRegistrationExpiry(t *testing.T) {
 				t.Errorf("ordinary checkout registration blocked retired GC: %v", err)
 			}
 			lifecycleExists(t, unregistered, false)
-			lifecycleExists(t, retained, !expired)
-			lifecycleExists(t, filepath.Join(c.Root, retired), !expired)
+			lifecycleExists(t, retained, false)
+			lifecycleExists(t, filepath.Join(c.Root, retired), false)
 		})
 	}
 }

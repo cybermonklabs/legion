@@ -108,8 +108,10 @@ type storeUsage struct {
 	recovery *stagingLocation
 }
 
+const storeGenerationLimit = 2
+
 func (u storeUsage) fits(size int64) bool {
-	if size <= 0 || u.count >= 2 {
+	if size <= 0 || u.count >= storeGenerationLimit {
 		return false
 	}
 	proposed := uint64(size)
@@ -278,6 +280,9 @@ func (c Consumer) tryRemote(ctx context.Context, checkout, repo string, reposito
 		result, err := c.finishSelection(ctx, checkout, repo, repositoryID, engine, regionalBucket, local)
 		return result, false, err
 	}
+	if recovery && usage.count > storeGenerationLimit {
+		return Prepared{}, false, fmt.Errorf("%w: %s already holds a recovery generation above the store limit", ErrBaseMissing, repo)
+	}
 	stage, err := reserve(repoDir, best.entry, recovery)
 	if err != nil {
 		if errors.Is(err, unix.ENOSPC) {
@@ -440,6 +445,11 @@ func baseReadLease(ctx context.Context, base string) (_ *os.File, err error) {
 	return file, nil
 }
 
+func syncInstalledBase(base string) error {
+	bases := filepath.Dir(base)
+	return errors.Join(syncDirectory(base), syncDirectory(bases), syncDirectory(filepath.Dir(bases)))
+}
+
 func install(repoDir string, entry Entry, staging string) error {
 	bases := filepath.Join(repoDir, "bases")
 	if err := os.MkdirAll(bases, 0700); err != nil {
@@ -579,6 +589,9 @@ func (c Consumer) fetchEntry(ctx context.Context, bucket, repo string, repositor
 		}
 		if err := c.verifyInstalledSupplier(ctx, repoDir, base, repo, repositoryID, engine, entry.Generation, indexReads); err != nil {
 			return Prepared{}, err
+		}
+		if err := syncInstalledBase(base); err != nil {
+			return Prepared{}, fmt.Errorf("sync installed base %s: %w", entry.Generation, err)
 		}
 		if err := ctx.Err(); err != nil {
 			return Prepared{}, err
