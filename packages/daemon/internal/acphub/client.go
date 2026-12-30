@@ -72,6 +72,9 @@ func (c *client) read(ctx context.Context) {
 		}
 		c.handle(ctx, asked)
 	}
+	if errors.Is(lines.Err(), bufio.ErrTooLong) {
+		c.hub.log.Warn("a client of the agent sent a line that is too long, and is disconnected", "most", largestLine)
+	}
 }
 
 func (c *client) handle(ctx context.Context, asked request) {
@@ -163,12 +166,17 @@ func (c *client) history(asked request) {
 		c.reply(asked, nil, invalid(fmt.Errorf("the lines %d to %d are not in 1 to %d", params.From, params.To, last)))
 		return
 	case params.To < first:
-		c.reply(asked, nil, acp.NewInvalidParams(map[string]any{"error": "these lines are gone", legionacp.KeyFirst: first}))
+		c.reply(asked, nil, gone(first))
 		return
 	}
 	from, part := h.lines.newest(params.From, params.To, partBytes)
 	c.queue(answer{text: func() ([]byte, error) {
 		data, err := part.read()
+		if errors.Is(err, os.ErrClosed) {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			return response(asked, nil, gone(h.lines.first()))
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -181,6 +189,10 @@ func (c *client) history(asked request) {
 		}
 		return response(asked, result, nil)
 	}})
+}
+
+func gone(first int64) *acp.RequestError {
+	return acp.NewInvalidParams(map[string]any{"error": "these lines are gone", legionacp.KeyFirst: first})
 }
 
 func (c *client) cancel(asked request) {

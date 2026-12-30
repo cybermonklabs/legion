@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -97,6 +98,8 @@ func told(t *testing.T, params json.RawMessage) string {
 			Message string `json:"messageId"`
 			Stop    string `json:"stopReason"`
 			Reason  string `json:"reason"`
+			State   string `json:"state"`
+			Since   string `json:"since"`
 			Content struct {
 				Text string `json:"text"`
 			} `json:"content"`
@@ -119,6 +122,8 @@ func told(t *testing.T, params json.RawMessage) string {
 		return fmt.Sprintf("ends %s with %s", update.Meta.Turn, update.Stop)
 	case legionacp.UpdateSessionEnded:
 		return "over: " + update.Reason
+	case legionacp.UpdateProgramState:
+		return "the program: " + update.State + " since " + update.Since
 	default:
 		return ""
 	}
@@ -343,6 +348,78 @@ func TestAnAgentThatNoClientCanJoinStillWorks(t *testing.T) {
 		wantReasons(t, r, launcherwire.EndReasonCompleted)
 		if err := r.end(); err != nil {
 			t.Fatal(err)
+		}
+	})
+}
+
+func TestAProgramThatHangsShowsWithinAMinute(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.agent.Model = "one"
+		works, stuck := make(chan struct{}), make(chan struct{})
+		close(works)
+		var hang atomic.Bool
+		r.agent.Hang = func() <-chan struct{} {
+			if hang.Load() {
+				return stuck
+			}
+			return works
+		}
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			time.Sleep(time.Hour)
+			return turn.Reply("Done.")
+		}
+		r.launch()
+		v := r.view("watch")
+		began := r.turn("m-1", "Do it.").next().(launcherwire.TurnStarted)
+		pass(2 * time.Hour)
+		lines := []string{"begins " + began.Turn + ` for "m-1"`, "in: Do it.", "out: Done.", "ends " + began.Turn + " with end_turn"}
+		v.wants(lines...)
+
+		hung := time.Now()
+		hang.Store(true)
+		pass(time.Minute)
+		v.mu.Lock()
+		last := v.lines[len(v.lines)-1]
+		v.mu.Unlock()
+		since, err := time.Parse(time.RFC3339Nano, strings.TrimPrefix(last, "the program: silent since "))
+		if err != nil || since.Before(hung) || since.After(time.Now()) {
+			t.Fatalf("a minute after the program hung at %s, the last line is %q", hung, last)
+		}
+		lines = append(lines, last)
+		pass(time.Hour)
+		v.wants(lines...)
+		hang.Store(false)
+		close(stuck)
+		v.wants(append(lines, "the program: answers since "+time.Now().UTC().Format(time.RFC3339Nano))...)
+	})
+}
+
+func TestAMessageThatNeedsANewTryComesOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		refusals := 2
+		r.agent.Refuse = func(string) *acp.RequestError {
+			if refusals == 0 {
+				return nil
+			}
+			refusals--
+			return &acp.RequestError{Code: -32603, Message: "API Error: 529 Overloaded"}
+		}
+		r.launch()
+		v := r.view("watch")
+		r.turn("m-1", "Do it.")
+		pass(time.Hour)
+		v.mu.Lock()
+		defer v.mu.Unlock()
+		var kinds []string
+		for _, line := range v.lines {
+			kinds = append(kinds, strings.Fields(line)[0])
+		}
+		want := []string{"begins", "in:", "ends", "begins", "ends", "begins", "out:", "ends"}
+		if !slices.Equal(kinds, want) {
+			t.Fatalf("the client has the lines\n%s\nwant them to begin with %q", strings.Join(v.lines, "\n"), want)
 		}
 	})
 }

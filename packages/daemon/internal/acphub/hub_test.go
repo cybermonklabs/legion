@@ -646,6 +646,70 @@ func TestAJoinHasWhatStillHolds(t *testing.T) {
 	})
 }
 
+func TestAnUpdateThatChangesNothingAddsNoLine(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := opened(t)
+		c, _ := r.join("watch")
+		for _, tc := range []struct {
+			update string
+			adds   bool
+		}{
+			{`{"sessionUpdate":"session_info_update","title":"Repair","updatedAt":"then"}`, true},
+			{`{"sessionUpdate":"session_info_update","title":"Repair","updatedAt":"then"}`, false},
+			{`{"sessionUpdate":"session_info_update","title":"Repair"}`, false},
+			{`{"sessionUpdate":"session_info_update","title":"Look"}`, true},
+			{`{"sessionUpdate":"session_info_update","title":"Repair"}`, true},
+			{`{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ha"}}`, true},
+			{`{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ha"}}`, true},
+		} {
+			r.update(session, tc.update)
+			if !tc.adds {
+				c.silent()
+				continue
+			}
+			c.line()
+		}
+		if from, lines := c.history(1, 5); from != 1 || len(lines) != 5 {
+			t.Fatalf("the history begins at line %d and has %d lines, want 5 from line 1", from, len(lines))
+		}
+	})
+}
+
+func TestAPartThatGoesBeforeItIsReadIsGone(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := opened(t)
+		r.hub.KeepLines(20_000)
+		long := strings.Repeat("x", 900)
+		for range 12 {
+			r.says(long)
+		}
+		c := r.dial()
+		c.ask(legionacp.MethodAttach, joining("watch"))
+		if _, err := bufio.NewReader(c.conn).ReadBytes('\n'); err != nil {
+			t.Fatal(err)
+		}
+		r.says("the line that the client does not take yet")
+		synctest.Wait()
+		asked := c.ask(legionacp.MethodSessionHistory, map[string]any{"sessionId": session, "from": 1, "to": 1})
+		synctest.Wait()
+		for range 10 {
+			r.says(long)
+		}
+		c.listen()
+		c.line()
+		var gone message
+		for gone = c.next(); gone.ID == nil; gone = c.next() {
+		}
+		var data struct {
+			Error string `json:"error"`
+			First int64  `json:"dev.theorem.legion/first"`
+		}
+		if string(gone.ID) != fmt.Sprint(asked) || gone.Error == nil || gone.Error.Code != -32602 || json.Unmarshal(gone.Error.Data, &data) != nil || data.Error != "these lines are gone" || data.First < 2 {
+			t.Fatalf("a part that went after the request got %+v (error %v), want that its lines are gone", gone, gone.Error)
+		}
+	})
+}
+
 func TestAJoinDropsTheOldestEndedSubagentsOverTheLimit(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := opened(t)

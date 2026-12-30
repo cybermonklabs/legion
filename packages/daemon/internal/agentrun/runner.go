@@ -192,6 +192,7 @@ func (r *runner) run(ctx context.Context, listener, clients net.Listener) error 
 	process, conn, exited, err := r.start(ctx)
 	ran := err == nil
 	if ran {
+		work.Go(func() { r.ask(conn, r.session) })
 		err = r.watch(ctx, conn, exited)
 	}
 

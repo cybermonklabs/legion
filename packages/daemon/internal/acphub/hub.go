@@ -60,6 +60,7 @@ type Hub struct {
 	program acp.InitializeResponse
 	turn    string
 	state   map[topic]standing
+	told    map[string]bool
 	losing  bool
 	closed  bool
 }
@@ -68,7 +69,7 @@ type Hub struct {
 func New(dir string, agent Agent, log *slog.Logger) *Hub {
 	return &Hub{
 		agent: agent, log: log, name: uuid.NewString(), began: time.Now(),
-		lines: newLines(dir), changed: make(chan struct{}), state: make(map[topic]standing),
+		lines: newLines(dir), changed: make(chan struct{}), state: make(map[topic]standing), told: make(map[string]bool),
 	}
 }
 
@@ -106,7 +107,8 @@ func (h *Hub) Open(session string, program acp.InitializeResponse, options []acp
 	h.notify()
 }
 
-// Update adds the params of a session/update of the program, also from before Open.
+// Update adds the params of a session/update of the program, also from before Open. It adds no line
+// for one that changes nothing of what a join says still holds.
 func (h *Hub) Update(params json.RawMessage) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -123,10 +125,14 @@ func (h *Hub) TurnStarted(turn, message string) {
 }
 
 // Message adds a message that went into the conversation, and who wrote it. The program does not send
-// it itself before the next start.
+// it itself before the next start. A message that goes in again, for a new try, is added once.
 func (h *Hub) Message(message, actor string, blocks []acp.ContentBlock) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.told[message] {
+		return
+	}
+	h.told[message] = true
 	for _, block := range blocks {
 		h.say(acp.SessionUpdateUserMessageChunk{
 			SessionUpdate: updateUserMessage, MessageId: new(acp.MessageId(message)), Content: block,
@@ -143,6 +149,13 @@ func (h *Hub) TurnEnded(turn, message string, reason acp.StopReason) {
 	h.say(legionacp.TurnComplete{
 		SessionUpdate: legionacp.UpdateTurnComplete, StopReason: reason, Message: message, Meta: metaOf(legionacp.KeyTurn, turn),
 	})
+}
+
+// ProgramState adds that the program does not answer, or answers again, since that time.
+func (h *Hub) ProgramState(state string, since time.Time) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.say(legionacp.ProgramState{SessionUpdate: legionacp.UpdateProgramState, State: state, Since: since.UTC()})
 }
 
 // Close adds the end of the session as the last line. Each connection closes when its client has it.
@@ -181,7 +194,8 @@ func (h *Hub) say(update any) {
 }
 
 func (h *Hub) add(params json.RawMessage) {
-	if h.closed {
+	name, now, changes := h.change(params)
+	if h.closed || !changes {
 		return
 	}
 	var at time.Time
@@ -198,7 +212,8 @@ func (h *Hub) add(params json.RawMessage) {
 		h.log.Error("a line for the agent's clients is lost, and more until one can be written", "line", h.lines.last(), "error", err)
 	}
 	h.losing = err != nil
-	h.keep(params, at)
+	now.line, now.at = h.lines.last(), at
+	h.keep(name, now)
 	h.notify()
 }
 

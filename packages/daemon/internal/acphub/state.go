@@ -1,11 +1,14 @@
 package acphub
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/json"
 	"maps"
 	"slices"
 	"time"
+
+	"github.com/sjawhar/envoy/legionacp"
 )
 
 const (
@@ -16,7 +19,7 @@ const (
 
 var stateKinds = []string{
 	"available_commands_update", optionsUpdate, "current_mode_update",
-	"plan", "plan_update", "session_info_update", subagentUpdate, "usage_update",
+	"plan", "plan_update", "session_info_update", subagentUpdate, "usage_update", legionacp.UpdateProgramState,
 }
 
 type topic struct{ session, kind, subagent string }
@@ -44,30 +47,34 @@ func about(params json.RawMessage) (line aboutLine) {
 	return line
 }
 
-func (h *Hub) keep(params json.RawMessage, at time.Time) {
+func (h *Hub) change(params json.RawMessage) (name topic, now standing, changes bool) {
 	line := about(params)
-	if !slices.Contains(stateKinds, line.Update.Kind) {
-		return
+	var sent struct {
+		Update fields `json:"update"`
 	}
-	name := topic{session: line.Session, kind: line.Update.Kind}
+	if !slices.Contains(stateKinds, line.Update.Kind) || json.Unmarshal(params, &sent) != nil {
+		return topic{}, standing{}, true
+	}
+	name = topic{session: line.Session, kind: line.Update.Kind}
 	if name.kind == subagentUpdate {
 		name.subagent = line.Update.Subagent
 	}
-	var held struct {
-		Update fields `json:"update"`
-	}
-	if json.Unmarshal(params, &held) != nil {
-		return
-	}
-	before := h.state[name]
-	now := standing{line: h.lines.last(), at: at, update: maps.Clone(before.update), ended: before.ended}
+	now = h.state[name]
+	update := make(fields, len(now.update)+len(sent.Update))
+	maps.Copy(update, now.update)
+	maps.Copy(update, sent.Update)
+	changes = !maps.EqualFunc(update, now.update, func(a, b json.RawMessage) bool { return bytes.Equal(a, b) })
+	now.update = update
 	if state := line.Update.State.State; state != "" {
 		now.ended = state == "idle"
 	}
-	if now.update == nil {
-		now.update = make(fields, len(held.Update))
+	return name, now, changes
+}
+
+func (h *Hub) keep(name topic, now standing) {
+	if name.kind == "" {
+		return
 	}
-	maps.Copy(now.update, held.Update)
 	h.state[name] = now
 	if name.kind == subagentUpdate {
 		h.dropEndedSubagent(name.session)

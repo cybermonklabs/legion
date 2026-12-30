@@ -63,9 +63,12 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The hub keeps the newest 128 MiB of them, on the disk with the role's journal.
   When that disk is full, it drops all but the newest quarter, and a line that still finds no room is lost and its number stays free: the agent goes on.
   A client that asks for older ones gets an error with the first line that is still there, and a client that is so slow that its next line is gone loses its connection.
+  An update that changes nothing of what a join says still holds, such as the settings again, gets no line.
   The numbering begins again with each start of the program, because `session/load` then sends the conversation again: a client sees a new name of the log and starts over.
   The program's own connection stays with the runner: clients never speak to the program, and only the runner knows which turn runs, so a stop goes through it and names the turn.
   The hub believes what a connection says of its person and of its right to write.
+  Every 20 seconds the runner asks the program a question that changes nothing and that the adapter before the program cannot answer alone, and after 30 seconds without an answer the clients see that the program does not answer.
+  A long tool call answers it, so only a program that hangs shows so.
   An agent has the same user as the launcher, so the mode of the socket does not protect it: it is in the roles directory, over which each role's mount namespace has an empty file system.
   A launcher without `--roles-dir` has no such place, so nobody can join its agent, and its log says so.
   The commands in `beside` of the agent order run outside the role's namespaces, get the path of the socket, start again when they end, and end with the run.

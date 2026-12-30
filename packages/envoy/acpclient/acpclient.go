@@ -248,6 +248,11 @@ func (c *Conn) Authenticate(ctx context.Context, r acp.AuthenticateRequest) (acp
 	return request(ctx, c, func(ctx context.Context) (acp.AuthenticateResponse, error) { return c.csc.Authenticate(ctx, r) })
 }
 
+// ListSessions gives the sessions that the agent has saved.
+func (c *Conn) ListSessions(ctx context.Context, r acp.ListSessionsRequest) (acp.ListSessionsResponse, error) {
+	return request(ctx, c, func(ctx context.Context) (acp.ListSessionsResponse, error) { return c.csc.ListSessions(ctx, r) })
+}
+
 // Call sends an extension method on this same connection and returns the agent's answer.
 func (c *Conn) Call(ctx context.Context, method string, params any) (json.RawMessage, error) {
 	return request(ctx, c, func(ctx context.Context) (json.RawMessage, error) { return c.csc.CallExtension(ctx, method, params) })
