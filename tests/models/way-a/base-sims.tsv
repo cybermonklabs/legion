@@ -45,3 +45,5 @@ word-copies-at-signin	wayAOpenBothSim	init	single-own	two	stranded
 none	wayAWayAllSim	init	single-own	two	stranded
 word-own-only	wayAWayAllSim	init	single-own	two	stranded
 word-copies-at-signin	wayAWayAllSim	init	single-own	two	stranded
+none	wayAPmSim	init	single-own	two	variant
+done-anybody	wayAPmSim	init	single-own	two	variant
