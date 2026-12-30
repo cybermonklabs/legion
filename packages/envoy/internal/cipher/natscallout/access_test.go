@@ -180,8 +180,10 @@ func TestALoginThatDependsOnTheContactEndsWithIt(t *testing.T) {
 				t.Parallel()
 				now := time.Now()
 				s := newJobSession(t, "ses_a", 15*time.Minute, ciphertoken.ProjectScopeNamed, "ACME")
+				request := s.requestAt(t, "nonce", now)
+				request.Received = now
 				_, err := Decide(t.Context(), Deps{Introspect: introspector(s), Now: func() time.Time { return now }, Paths: judgedPath(admission, applied(keepsTheProject, left, private)),
-					EachMember: true, Member: memberIs("", errors.New("a job has no person")), NativeGrant: fixtureNativeGrant, Lists: listAnswer("a-list", nil, nil)}, nil, s.requestAt(t, "nonce", now))
+					EachMember: true, Member: memberIs("", errors.New("a job has no person")), NativeGrant: fixtureNativeGrant, Lists: listAnswer("a-list", nil, nil)}, nil, request)
 				requirePathRefusal(t, err, "ses_a", labelAccessContactLost)
 			})
 		}

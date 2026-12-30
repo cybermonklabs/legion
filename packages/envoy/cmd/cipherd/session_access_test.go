@@ -231,7 +231,7 @@ func (p *hubProcess) signIn(t *testing.T, who, project string) (outcome string, 
 				return id, differs, err
 			},
 			NativeGrant: natsgrant.Session, Member: asked, EachMember: each,
-		}, nil, natscallout.Request{Nonce: nonce, Token: token, Sig: base64.RawURLEncoding.EncodeToString([]byte(signed))})
+		}, nil, natscallout.Request{Received: began, Nonce: nonce, Token: token, Sig: base64.RawURLEncoding.EncodeToString([]byte(signed))})
 		took = time.Since(began)
 		cancel()
 		var refused *natscallout.Refusal
