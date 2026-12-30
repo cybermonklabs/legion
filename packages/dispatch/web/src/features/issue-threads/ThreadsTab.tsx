@@ -5,6 +5,7 @@ import {
   createContext,
   memo,
   type ReactNode,
+  type RefCallback,
   use,
   useCallback,
   useEffect,
@@ -127,6 +128,10 @@ function useUnreadFrom(issueKey: string): string | undefined {
 
 function listOf(box: HTMLElement): HTMLElement | null {
   return box.querySelector<HTMLElement>(`${LIST} > ul`) ?? box.querySelector<HTMLElement>(LIST);
+}
+
+function drawnRows(box: HTMLElement | null): HTMLElement[] {
+  return [...(box?.querySelectorAll<HTMLElement>(`${LIST} [data-inbox-row]`) ?? [])];
 }
 
 function focusFell(): boolean {
@@ -506,11 +511,13 @@ function emptyWords(view: ThreadsView, more: boolean): string {
 }
 
 function ShowMoreThreads({
+  buttonRef,
   failed,
   left,
   reads,
   start,
 }: {
+  buttonRef: RefCallback<HTMLElement>;
   failed: boolean;
   left: number | undefined;
   reads: readonly ButtonRead[];
@@ -518,6 +525,7 @@ function ShowMoreThreads({
 }): ReactNode {
   const more = useReadButton({
     reads,
+    ref: buttonRef,
     start,
     words: {
       busy: "Loading more threads…",
@@ -676,10 +684,20 @@ export default function ThreadsTab({
   useFootInset(jumpRef, jumpShown && phone, "top");
   useFloatEdges(jumpRef, jumpShown && phone);
   const jumpLeft = useFocusHandOff(() =>
-    box !== null && focusFell()
-      ? (box.querySelector<HTMLElement>(`${LIST} [data-inbox-row]`) ?? listOf(box))
-      : null
+    box !== null && focusFell() ? (drawnRows(box)[0] ?? listOf(box)) : null
   );
+  const lastBeforeMore = useRef<string | undefined>(undefined);
+  const moreLeft = useFocusHandOff(() => {
+    if (box === null || !focusFell()) return null;
+    const drawn = drawnRows(box);
+    const last = drawn.findIndex((row) => row.dataset.inboxRow === lastBeforeMore.current);
+    return drawn[last + 1] ?? drawn[last] ?? listOf(box);
+  });
+  useLayoutEffect(() => {
+    if (list.loadingMore) return;
+    const last = shown.at(-1);
+    lastBeforeMore.current = last === undefined ? undefined : threadsRowId(last);
+  });
   const shownRecords = shown.flatMap((row) => {
     const shownRecord = recordOf(threadsRowId(row));
     return shownRecord === undefined ? [] : [shownRecord];
@@ -770,6 +788,7 @@ export default function ThreadsTab({
   const showMore =
     list.more === undefined ? null : (
       <ShowMoreThreads
+        buttonRef={moreLeft}
         failed={list.moreFailed}
         left={list.left}
         reads={list.moreReads}
@@ -858,9 +877,7 @@ export default function ThreadsTab({
             <Button
               data-issue-threads-jump=""
               onClick={() => {
-                const drawn = [
-                  ...(box?.querySelectorAll<HTMLElement>(`${LIST} [data-inbox-row]`) ?? []),
-                ];
+                const drawn = drawnRows(box);
                 const newest = drawn.find((row) => row.dataset.inboxRow === newestShownId);
                 if (newest === undefined || newest === drawn[0]) {
                   box?.querySelector<HTMLElement>(LIST_SCROLLER)?.scrollTo({ top: 0 });

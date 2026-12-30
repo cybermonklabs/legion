@@ -596,6 +596,10 @@ function threadRowIds(): (string | undefined)[] {
   );
 }
 
+function focusedRowId(): string | undefined {
+  return document.activeElement?.closest<HTMLElement>("[data-inbox-row]")?.dataset.inboxRow;
+}
+
 function expectHeld(control: HTMLButtonElement, name: string, busy: string): void {
   expect(focusedName(control, name) ?? "nothing").toBe(name);
   expect(control.isConnected).toBe(true);
@@ -776,13 +780,14 @@ test("All says that the whole list failed while all three of its reads have fail
   expect(reads.asked()).toMatchObject({ asks: 3, comments: 3, messages: 3 });
 });
 
-test("the partial-state Retry reads its failed roots without retrying a failed refresh of the loaded list", async () => {
+test("a failed refresh of the list beside failed roots stands in one line, and its Retry reads both", async () => {
   const user = userEvent.setup();
   const reads = stubThreadsReads(
     ["ask root", "comment root"],
     [...UNREAD, unread("comment", "detail-comment")]
   );
   const { client, control: retry } = await drawThreadsWith("Retry", "&section=waiting");
+  expect(screen.getByText("Couldn't load the state of some threads.")).toBeInTheDocument();
   const inbox = spyOn(api, "getInbox").mockRejectedValue(refused());
   restores.push(inbox);
   const before = inbox.mock.calls.length;
@@ -790,7 +795,9 @@ test("the partial-state Retry reads its failed roots without retrying a failed r
     await client.refetchQueries({ exact: true, queryKey: inboxQuery().queryKey });
   });
   expect(inbox).toHaveBeenCalledTimes(before + 1);
-  expect(screen.getByText("Couldn't load the state of some threads.")).toBeInTheDocument();
+  expect(screen.getAllByRole("alert")).toHaveLength(1);
+  expect(screen.getByRole("alert")).toHaveTextContent("Couldn't refresh this issue's threads.");
+  inbox.mockResolvedValue([]);
   act(() => retry.focus());
   await user.keyboard("{Enter}");
   await waitFor(() => {
@@ -798,7 +805,7 @@ test("the partial-state Retry reads its failed roots without retrying a failed r
     expect(reads.asked()["comment root"]).toBe(2);
   });
   expectHeld(retry, "Retry", "Retrying…");
-  expect(inbox).toHaveBeenCalledTimes(before + 1);
+  expect(inbox).toHaveBeenCalledTimes(before + 2);
   await reads.endSecond();
   await waitFor(() => expect(retry.isConnected).toBe(false));
   expect(threadRowIds()).toEqual(WAITING_ROWS);
@@ -829,11 +836,11 @@ function stubLastPage() {
   };
 }
 
-test("Show more threads keeps the focus while the last page is out, sends one read for two presses and hands the focus on as it goes", async () => {
+test("Show more keeps the focus while the last page is out, sends one read for two presses and gives the focus to the first thread it added as it goes", async () => {
   const user = userEvent.setup();
   const page = stubLastPage();
-  const { control: more, main } = await drawThreadsWith("Show more threads");
-  await pressHeld(user, more, { name: "Show more threads", sent: page.sent });
+  const { control: more } = await drawThreadsWith("Show more");
+  await pressHeld(user, more, { name: "Show more", sent: page.sent });
   expect(more).toHaveTextContent("Loading more threads…");
   expect(threadRowIds()).toEqual(["reply:newest-comment"]);
 
@@ -842,20 +849,125 @@ test("Show more threads keeps the focus while the last page is out, sends one re
   await afterFrameAndTasks();
   expect(threadRowIds()).toEqual(["reply:newest-comment", "reply:oldest-comment"]);
   expect(page.sent()).toBe(1);
-  expect(document.body).not.toHaveFocus();
-  expect(main.contains(document.activeElement)).toBe(true);
+  expect(focusedRowId()).toBe("reply:oldest-comment");
 });
 
-test("Show more threads is held while its read waits for the network, and reads once when the network is back", async () => {
+test("Show more that draws the last loaded threads reads nothing, goes and gives the focus to the first thread it added", async () => {
+  const user = userEvent.setup();
+  stubThreadsReads([]);
+  const comments = spyOn(api, "listCommentThreads").mockResolvedValue({
+    ...NO_THREADS,
+    threads: Array.from({ length: 25 }, (_, at) => commentThread(`c-${at}`, 59 - at)),
+  });
+  restores.push(comments);
+  const { control: more } = await drawThreadsWith("Show more (5 left)");
+  expect(threadRowIds()).toHaveLength(20);
+  const read = comments.mock.calls.length;
+  act(() => more.focus());
+  await user.keyboard("{Enter}");
+  expect(more.isConnected).toBe(false);
+  await afterFrameAndTasks();
+  expect(threadRowIds()).toHaveLength(25);
+  expect(comments.mock.calls.length).toBe(read);
+  expect(focusedRowId()).toBe("reply:c-20");
+});
+
+test("Show more pressed while a refresh is out is held from the press until its page is there, and takes no second press", async () => {
+  const user = userEvent.setup();
+  stubThreadsReads([]);
+  const refresh = Promise.withResolvers<CommentThreadPage>();
+  const older = Promise.withResolvers<CommentThreadPage>();
+  const first = { before: CURSOR, remaining: 1, threads: [commentThread("newest", 59)] };
+  let refreshing = false;
+  const comments = spyOn(api, "listCommentThreads").mockImplementation(async (_key, query) => {
+    if (query?.before !== undefined) return older.promise;
+    return refreshing ? refresh.promise : first;
+  });
+  restores.push(comments);
+  const { client, control: more } = await drawThreadsWith("Show more");
+  const olderReads = () =>
+    comments.mock.calls.filter(([, query]) => query?.before !== undefined).length;
+  refreshing = true;
+  act(() => {
+    void client.invalidateQueries({ queryKey: issueCommentThreadsQuery(ISSUE.key).queryKey });
+  });
+  await afterFrameAndTasks();
+  expect(more).not.toHaveAttribute("aria-disabled");
+  act(() => more.focus());
+  for (const _press of [1, 2]) {
+    await user.keyboard("{Enter}");
+    await afterFrameAndTasks();
+    expectHeld(more, "Show more", "Loading more threads…");
+    expect(olderReads()).toBe(0);
+  }
+  await act(async () => refresh.resolve(first));
+  await waitFor(() => expect(olderReads()).toBe(1));
+  await afterFrameAndTasks();
+  expectHeld(more, "Show more", "Loading more threads…");
+  await act(async () => older.resolve({ ...NO_THREADS, threads: [commentThread("oldest", 1)] }));
+  await waitFor(() => expect(more.isConnected).toBe(false));
+  await afterFrameAndTasks();
+  expect(olderReads()).toBe(1);
+  expect(focusedRowId()).toBe("reply:oldest");
+});
+
+test("Retry of a refresh that failed is held from the press until the list answers, also once an older page has loaded, and an older page's read holds Show more alone", async () => {
+  const user = userEvent.setup();
+  stubThreadsReads([]);
+  const line = "Couldn't refresh this issue's threads.";
+  const first = { before: CURSOR, remaining: 1, threads: [commentThread("newest", 59)] };
+  const older = Promise.withResolvers<CommentThreadPage>();
+  let answer: () => Promise<CommentThreadPage> = async () => first;
+  const comments = spyOn(api, "listCommentThreads").mockImplementation(async (_key, query) =>
+    query?.before === undefined ? answer() : older.promise
+  );
+  restores.push(comments);
+  const { client, control: more } = await drawThreadsWith("Show more");
+  const firstReads = () =>
+    comments.mock.calls.filter(([, query]) => query?.before === undefined).length;
+  answer = async () => {
+    throw refused();
+  };
+  await act(() =>
+    client.refetchQueries({ queryKey: issueCommentThreadsQuery(ISSUE.key).queryKey })
+  );
+  await screen.findByText(line);
+  await pressHeld(user, more, {
+    name: "Show more",
+    sent: () => comments.mock.calls.filter(([, query]) => query?.before !== undefined).length,
+  });
+  const retry = screen.getByRole<HTMLButtonElement>("button", { name: "Retry" });
+  expect(retry).not.toHaveAttribute("aria-disabled");
+  const failed = firstReads();
+  await act(async () => older.resolve({ ...NO_THREADS, threads: [commentThread("oldest", 1)] }));
+  await waitFor(() => expect(threadRowIds()).toEqual(["reply:newest", "reply:oldest"]));
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  expect(screen.queryAllByText(line)).toHaveLength(1);
+  expect(retry.isConnected).toBe(true);
+
+  const read = Promise.withResolvers<CommentThreadPage>();
+  answer = () => read.promise;
+  const before = firstReads();
+  expect(before).toBeGreaterThanOrEqual(failed);
+  await pressHeld(user, retry, { name: "Retry", sent: () => firstReads() - before });
+  expect(retry).toHaveTextContent("Retrying…");
+  await act(async () => read.resolve(first));
+  await waitFor(() => expect(retry.isConnected).toBe(false));
+  await afterFrameAndTasks();
+  expect(screen.queryByText(line)).toBeNull();
+  expect(document.body).not.toHaveFocus();
+});
+
+test("Show more is held while its read waits for the network, and reads once when the network is back", async () => {
   const user = userEvent.setup();
   const page = stubLastPage();
-  const { control: more } = await drawThreadsWith("Show more threads");
+  const { control: more } = await drawThreadsWith("Show more");
   act(() => onlineManager.setOnline(false));
   act(() => more.focus());
   for (const _press of [1, 2]) {
     await user.keyboard("{Enter}");
     await afterFrameAndTasks();
-    expectHeld(more, "Show more threads", "Loading more threads…");
+    expectHeld(more, "Show more", "Loading more threads…");
     expect(page.sent()).toBe(0);
   }
 

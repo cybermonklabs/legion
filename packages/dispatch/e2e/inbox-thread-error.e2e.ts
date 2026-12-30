@@ -10,6 +10,7 @@ import { emptyState } from "./inbox-search";
 import {
   agentRowId,
   asSession,
+  COMPACT_VIEWPORT_WIDTH,
   holdReadMarks,
   replyRowId,
   seedAgentThread,
@@ -115,7 +116,9 @@ for (const view of VIEWS) {
     let inboxReads = 0;
     try {
       await page.goto(view);
-      await expect.poll(() => listState(page)).toEqual({ empty: [], refused: false, rows });
+      await expect
+        .poll(() => listState(page, STALE_TEXT))
+        .toEqual({ empty: [], refused: false, rows });
       await page.route(inboxRead, async (route) => {
         inboxReads += 1;
         await route.fulfill(REFUSAL);
@@ -126,7 +129,7 @@ for (const view of VIEWS) {
         asSession()
       );
       await expect
-        .poll(() => listState(page), {
+        .poll(() => listState(page, STALE_TEXT), {
           message: `${view}: a refused thread read says so over its rows and draws no empty state`,
         })
         .toEqual({ empty: [], refused: true, rows });
@@ -139,7 +142,7 @@ for (const view of VIEWS) {
         asSession()
       );
       await expect
-        .poll(() => listState(page), {
+        .poll(() => listState(page, STALE_TEXT), {
           message: `${view}: a thread read that answers takes the line away`,
         })
         .toEqual({ empty: [], refused: false, rows });
@@ -254,7 +257,7 @@ test("inbox access: a refused read of the Inbox takes every row and the number a
   let ending: "current" | "refused" | "unanswered" | "recovering" = "current";
   let reads = 0;
   const recovery = Promise.withResolvers<void>();
-  await page.setViewportSize({ height: 900, width: SPLIT_WIDTH });
+  await page.setViewportSize({ height: 900, width: COMPACT_VIEWPORT_WIDTH });
   await page.route(inboxRead, async (route) => {
     reads += 1;
     if (ending === "recovering") await recovery.promise;

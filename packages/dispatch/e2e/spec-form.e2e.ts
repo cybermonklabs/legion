@@ -854,6 +854,7 @@ test("header kept Approve refused after the reader moved: body keeps the focus @
     expect(refused.status(), "Dispatch did not refuse the kept Approve").toBe(409);
     expect(await refused.json()).toMatchObject({ code: "SPEC_FORM" });
 
+    await nextFrames(page);
     await liveUpdateTakesTheParentLink(page, tree.header.key, ROOT);
     await nextFrames(page);
     const offsets = await scrollOffsets(page);

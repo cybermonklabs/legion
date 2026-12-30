@@ -701,6 +701,20 @@ const TAKEN_AWAY: Record<string, (page: Page) => Promise<TakenAway>> = {
     await expect(drawerRow(page, id)).toHaveCount(0);
     return { act: () => control.press("Enter"), control, target: drawerRow(page, id) };
   },
+  "Show more of the old issue page's threads, with no thread left to read": async (page) => {
+    await setLiveSessions([THREAD_SESSION]);
+    await createProject({ key: "CORE", name: "Core" });
+    const issue = await createIssue({ project: "CORE", title: "Many threads" });
+    await seedBulkReplyThreads({ count: 15, issueKey: issue.key, prefix: "Bulk" });
+    for (let ask = 1; ask <= 8; ask += 1) {
+      await createAsk(issue.key, { question: `Question ${ask}?` }, asSession());
+    }
+    await page.goto(`/issues/${issue.key}/threads?threads=1`);
+    const rows = page.getByRole("main").locator("[data-inbox-row]");
+    await expect(rows).toHaveCount(20);
+    const control = page.getByRole("button", { exact: true, name: "Show more (3 left)" });
+    return { act: () => control.press("Enter"), control, target: rows.nth(20) };
+  },
   "Enter on a thread's row below 1024 px": async (page) => {
     const { id } = await narrowThreads(page, 1000);
     const control = threadRow(page, id).getByRole("link");

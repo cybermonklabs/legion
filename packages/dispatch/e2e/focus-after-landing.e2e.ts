@@ -666,7 +666,9 @@ for (const another of [true, false]) {
     const { ask } = withOpenedAsk(await requestApproval(artifact, {}, asSession()));
     await page.goto("/?assignee=everyone");
     const head = await askControls(page, ask.id);
-    await head.getByRole("button", { exact: true, name: "Request changes" }).press("Enter");
+    const opener = head.getByRole("button", { exact: true, name: "Request changes" });
+    await expect(opener).toBeEnabled();
+    await opener.press("Enter");
     const dialog = page.getByRole("dialog", { name: "Request changes" });
     await dialog.getByRole("textbox").fill("Name the rollback step.");
     const read = await holdInboxRead(page);
