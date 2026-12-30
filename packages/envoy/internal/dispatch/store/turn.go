@@ -344,9 +344,6 @@ func (w *turnWriter) try(ctx context.Context, inLine bool) (_ pgx.Tx, elsewhere 
 	if err != nil {
 		return nil, turnLock{}, err
 	}
-	if tx.rolledBack {
-		return nil, turnLock{}, errors.New("store: the opening of a write rolled its transaction back and returned no error")
-	}
 	tx.opening = false
 	w.queue.grant(w.turn)
 	granted = true
