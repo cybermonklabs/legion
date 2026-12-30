@@ -32,6 +32,7 @@ GITHUB_SESSION = [
     "TestGitHubSessionReportsLegacyOnlyForARoleWithoutAProfile",
     "TestGitHubSessionReportsUnreleasedGrantDecisions",
     "TestGitHubSessionRequiresAPrivateRuntimeDirectory",
+    "TestGitHubSessionRoleRoutingRefusalsCostNoGitHubRequests",
     "TestGitHubSessionStockCLI",
 ]
 

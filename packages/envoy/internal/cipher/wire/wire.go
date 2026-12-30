@@ -14,6 +14,27 @@ const HeaderGitHubCipherUnreachable = "X-Legion-Cipher-Unreachable"
 // GitHubSessionCapability selects the profile of the current daemon-assigned role.
 const GitHubSessionCapability = "GITHUB_SESSION"
 
+// HeaderGitHubNoLookup asks the proxy to refuse, before any GitHub request, a call that it could
+// bind to an account only by looking up a repository id or node id, or that names no repository.
+const HeaderGitHubNoLookup = "X-Cipher-GitHub-No-Lookup"
+
+// HeaderGitHubOwnerRoute is the role helper's mark on such a refusal: Legion then sends the same
+// request once on the owner credential route.
+const HeaderGitHubOwnerRoute = "X-Legion-GitHub-Owner-Route"
+
+// The proxy's refusal codes for the two calls HeaderGitHubNoLookup keeps off the broker.
+const (
+	CodeGitHubNeedsLookup    = "GITHUB_ACCOUNT_NEEDS_LOOKUP"
+	CodeGitHubAccountUnnamed = "GITHUB_ACCOUNT_UNNAMED"
+)
+
+// HeaderProxyForwarded and HeaderProxyCode tell a proxy caller whether a call went upstream and
+// the code of a refusal that sent nothing.
+const (
+	HeaderProxyForwarded = "Cipher-Proxy-Forwarded"
+	HeaderProxyCode      = "Cipher-Proxy-Code"
+)
+
 const ReleaseDeadline = 25 * time.Second
 
 const RelayedDeadline = 4 * time.Second

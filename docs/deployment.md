@@ -66,14 +66,21 @@ The `agent-secrets` helper must be running, with the machine login a person appr
 That login must be allowed to request both Apps' broker secrets.
 A daemon started from a plain shell is no session: each `token_command` then fails with `NOT_A_SESSION` ([Troubleshooting](site/src/content/docs/broker/guides/troubleshooting.md)).
 
-For managed `gh` calls from new panes, set `LEGION_TMUX_GITHUB_BROKER_URL` to the Cipher origin after the broker serves the GitHub role-step route and the profiles for every role the daemon launches.
-Give each role's profile (a profile with `sessionPrincipal`) a `github-installations` source: Cipher's proxy then carries the pane's calls with the tokens that the source's minter already stored, and Cipher asks GitHub nothing more.
-Cipher refuses a role profile of a `github-app` or `github-app-kms` source `GITHUB_SESSION_PROFILE_ABSENT`, and that role's panes keep the token route they use without the URL.
+Upgrade every Cipher replica before storing token bundles with `app_id` or starting a daemon configured for role sessions, because older replicas reject the field in both the bundle and the role-step request.
+For managed `gh` calls from new panes, set `LEGION_TMUX_GITHUB_BROKER_URL` to the Cipher origin after the profiles for every launched role are active.
+Serve each role profile (`sessionPrincipal`) from a `github-installations` secret whose minter writes the numeric `app_id` alongside `shapeVersion` and `installations` in every value.
+Set `app_id` to the App the minter used to mint every token in that secret.
+Use separate sources for the implement and review Apps when `github_apps.implement.app_id` and `github_apps.review.app_id` differ.
+The daemon sends the App ID it uses for the role's owner credentials.
+Cipher uses the stored tokens without asking GitHub for an installation list or token.
+If the step or source lacks an App ID, the IDs differ, or the source is a GitHub App key, Cipher returns `GITHUB_SESSION_PROFILE_ABSENT` and the pane uses its owner credentials.
 The daemon needs a supported machine identity.
 With the URL set, the daemon generates or loads its launcher key and logs its fingerprint at startup.
 Set Cipher's `BROKER_TMUX_LAUNCHER_THUMBPRINT` to that fingerprint before launching routed panes.
 Each pane signs in for its active step, and an operator must relaunch existing panes to give them the route.
-If Cipher is unreachable, managed `gh` calls from those panes fail with a Cipher error.
+Once a session is ready, requests sent to Cipher fail with a Cipher error during an outage.
+The relay sends GitHub API request bodies larger than 1 MiB and requests to download destinations directly.
+With a live session, the relay uses the pane's owner credentials when Cipher declines before contacting GitHub because the request names no account or identifies a repository only by node ID or numeric ID.
 
 ## The `legion-implementer` and `legion-reviewer` Apps
 

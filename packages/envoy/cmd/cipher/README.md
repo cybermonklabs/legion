@@ -102,9 +102,15 @@ the value on stdin, for example `agent-secrets secret set DEMO_API_KEY < value.t
 ## Deploy
 
 For Legion's daemon-authorized GitHub CLI sessions, see [How the daemon launcher gets tokens](../../../../docs/deployment.md#how-the-daemon-launcher-gets-tokens).
-Serve each role's profile from a `github-installations` secret: the broker refuses a role
-profile of a GitHub App key `GITHUB_SESSION_PROFILE_ABSENT`, and `agent-secrets github-session`
-then reports `legacy` on its ready descriptor so that the worker keeps its own GitHub route.
+The `github-installations` value's numeric `app_id` must match the `app_id` in the daemon's role
+step. If either ID is missing, the IDs differ, or the profile uses a GitHub App key, the broker
+reports `GITHUB_SESSION_PROFILE_ABSENT` and `agent-secrets github-session` reports `legacy` on its
+ready descriptor.
+Enable role sessions after every broker replica supports refusing ID lookups for role sessions.
+
+For an active role session, the helper marks the broker's account-routing refusal when a request
+requires a repository lookup or lacks an owner and repository in its REST path or GraphQL fields.
+`legion gh` then sends that request with the owner credential.
 
 ## Test
 

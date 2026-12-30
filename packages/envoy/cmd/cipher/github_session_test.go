@@ -74,6 +74,63 @@ func TestGitHubSessionSignalsOnlyADialFailureForWrites(t *testing.T) {
 	}
 }
 
+func TestGitHubSessionMarksOnlyBrokerRoutingRefusals(t *testing.T) {
+	t.Parallel()
+	const (
+		noLookup = "X-Cipher-GitHub-No-Lookup"
+		marker   = "X-Legion-GitHub-Owner-Route"
+	)
+	canonicalMarker := http.CanonicalHeaderKey(marker)
+	for _, row := range []struct {
+		name, code, forwarded, want string
+		pilot                       bool
+	}{
+		{name: "repository id", code: "GITHUB_ACCOUNT_NEEDS_LOOKUP", forwarded: "false", want: "1"},
+		{name: "unnamed", code: "GITHUB_ACCOUNT_UNNAMED", forwarded: "false", want: "1"},
+		{name: "pilot refusal", code: "GITHUB_ACCOUNT_UNNAMED", forwarded: "false", pilot: true},
+		{name: "forwarded response", code: "GITHUB_ACCOUNT_UNNAMED", forwarded: "true"},
+		{name: "ambiguous response", code: "GITHUB_ACCOUNT_UNNAMED", forwarded: "unknown"},
+		{name: "policy refusal", code: "NOT_ALLOWED", forwarded: "false"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			const refusal = "fixture refusal"
+			upstream := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				wantHeader := "1"
+				if row.pilot {
+					wantHeader = ""
+				}
+				if got := req.Header.Get(noLookup); got != wantHeader {
+					t.Errorf("request to the broker has no-lookup header %q; want %q", got, wantHeader)
+				}
+				return &http.Response{
+					StatusCode: http.StatusBadRequest,
+					Header: http.Header{
+						"Cipher-Proxy-Code":      {row.code},
+						"Cipher-Proxy-Forwarded": {row.forwarded},
+						canonicalMarker:          {"forged"},
+					},
+					Trailer: http.Header{canonicalMarker: {"forged"}},
+					Body:    io.NopCloser(strings.NewReader(refusal)),
+					Request: req,
+				}, nil
+			})
+			relay := newGitHubSessionRelay("fixture-marker", "fixture-proxy", row.pilot, false, upstream, nil, nil, io.Discard, func() {})
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/rate_limit", nil)
+			req.Host = "api.github.com"
+			req.Header.Set("Authorization", "Bearer fixture-marker")
+			req.Header.Set(noLookup, "client value")
+			response := httptest.NewRecorder()
+			relay.ServeHTTP(response, req)
+			got := response.Result()
+			defer got.Body.Close()
+			if signal := got.Header.Get(marker); got.StatusCode != http.StatusBadRequest || signal != row.want || got.Trailer.Get(marker) != "" || response.Body.String() != refusal || got.Header.Get("Cipher-Proxy-Code") != row.code {
+				t.Errorf("status %d, owner-route marker %q, trailer %q, code %q, body %q; want 400, marker %q, no trailer, code %q and the broker's refusal",
+					got.StatusCode, signal, got.Trailer.Get(marker), got.Header.Get("Cipher-Proxy-Code"), response.Body.String(), row.want, row.code)
+			}
+		})
+	}
+}
+
 func TestGitHubSessionRequiresAPrivateRuntimeDirectory(t *testing.T) {
 	var callCount atomic.Int32
 	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

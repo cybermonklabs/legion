@@ -127,7 +127,7 @@ func TestAMebibyteOfNamesIsDecidedWithEachNameOnce(t *testing.T) {
 	if refusal == nil || refusal.code != codeGitHubAccountsMixed || !strings.Contains(refusal.why, "u0 and u1") {
 		t.Fatalf("the chooser answered %+v; want GITHUB_ACCOUNTS_MIXED naming u0 and u1", refusal)
 	}
-	names, _ := namedAccounts(request, boundHost, boundHost, graphql)
+	names, _, _ := namedAccounts(request, boundHost, boundHost, graphql)
 	if len(names) != accounts || names[0].account != "u0" || names[accounts-1].account != fmt.Sprintf("u%d", accounts-1) {
 		t.Fatalf("the body's %d accounts read as %d names; want each once, in the body's order", accounts, len(names))
 	}

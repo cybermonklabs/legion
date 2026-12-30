@@ -84,6 +84,27 @@ func TestAReleaseMintsNothingAndTheFirstCallMintsOnce(t *testing.T) {
 	}
 }
 
+func TestGitHubNoLookupRefusalPrecedesTheFirstCallMint(t *testing.T) {
+	profile := policytest.KindsFileOf(profileKindsJSON, `{"name":"`+profileName+`","source":"`+profileSource+`","github":{"accounts":["acme"],"repositories":["acme/proofs"],"permissions":`+readOnly+`},"allow":`+scopeAllow+`}`)
+	pr := newProfileRig(t, profile, readWorld(), Options{GitHubAPIHost: boundHost})
+	_, released := pr.grant(t, profileName, "")
+	client := pr.client(released.ProxyPassword)
+	auth := "Bearer " + released.Names[profileName].Slots[requests.GitHubSlot("acme")]
+	const header = "X-Cipher-GitHub-No-Lookup"
+	before := len(pr.minting.Requests())
+	answer, _ := pr.get(client, "https://"+boundHost+"/repositories/101", "Authorization", auth, header, "1")
+	if code := answer.Header.Get(codeHeader); answer.StatusCode != http.StatusBadRequest || code != "GITHUB_ACCOUNT_NEEDS_LOOKUP" {
+		t.Errorf("numeric id answered %d %q; want 400 GITHUB_ACCOUNT_NEEDS_LOOKUP", answer.StatusCode, code)
+	}
+	if mint, calls := len(pr.minting.Requests())-before, len(pr.upstream(0)); mint != 0 || calls != 0 {
+		t.Errorf("the refused request made %d requests to the App minter and %d API requests; want zero of both", mint, calls)
+	}
+	answer, _ = pr.get(client, "https://"+boundHost+"/repos/acme/proofs", "Authorization", auth, header, "1")
+	if mint, calls := len(pr.mintsAsked(t)), len(pr.upstream(0)); answer.StatusCode != http.StatusOK || mint != 1 || calls != 1 {
+		t.Errorf("the named request answered %d, made %d mint requests and %d API requests; want 200 and one of each", answer.StatusCode, mint, calls)
+	}
+}
+
 // TestARepositoryOutOfReachIsRefusedAtTheGrantsCalls: a grant that nobody was asked about, of a
 // repository the App's installation does not reach, is released: the session gets its placeholder,
 // the release writes its grant.used row, and GitHub is asked for no token. The first call is where

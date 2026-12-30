@@ -1867,9 +1867,13 @@ The broker evaluates every name
   get what GitHub answers that token, and the check acts on 401 alone.
   A `github-installations` value holds installation tokens that a minter outside the broker
   minted before any request and stores again every few minutes, so the broker holds no App key
-  for them: `{"shapeVersion": 1, "installations": {"<account login>": {"installation_id": 42,
+  for them: `{"shapeVersion": 1, "app_id": 123456, "installations": {"<account login>": {"installation_id": 42,
   "token": "…", "expires_at": "<RFC 3339 time>", "permissions": {"contents": "read",
-  "metadata": "read"}, "repository_selection": "all"}}}`. For an installation on selected
+  "metadata": "read"}, "repository_selection": "all"}}}`.
+  A source for a Legion role profile must include the numeric `app_id` of the App that minted every token in the value.
+  Cipher requires it to match the App the daemon recorded for that role step.
+  A value without `app_id` can still serve ordinary profiles.
+  For an installation on selected
   repositories, `"repository_selection": "selected"` comes with one of three: the token's own list
   `"repositories": ["<account>/<name>", …]` with the installation's own selection
   `"installation_repositories"` beside it, for a token the minter asked for with no repositories

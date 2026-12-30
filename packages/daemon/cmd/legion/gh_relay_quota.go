@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 )
@@ -86,22 +87,31 @@ func (r *ghRelay) usesOwnerToken(request *http.Request) bool {
 }
 
 func (r *ghRelay) cipherRoundTrip(request *http.Request) (*http.Response, error) {
-	githubAPI := request.URL.Host == ghQuotaHost || request.URL.Host == "uploads.github.com"
+	if request.URL.Host != ghQuotaHost && request.URL.Host != "uploads.github.com" {
+		return nil, nil
+	}
+	if request.ContentLength > ghRelayReplayBound ||
+		(request.Body != nil && request.Body != http.NoBody && request.GetBody == nil) {
+		return nil, nil
+	}
 	auth := request.Header.Values("Authorization")
-	if githubAPI && r.kind == ghKindRun && len(auth) == 1 && auth[0] != "" &&
+	if r.kind == ghKindRun && len(auth) == 1 && auth[0] != "" &&
 		auth[0] == r.owner.explicitAuthorization && !r.usesOwnerToken(request) {
 		return nil, nil
+	}
+	marker, err := ghconfig.DirToken(r.cipherDir)
+	if err != nil || marker == "" {
+		return nil, errors.New("the agent's Cipher GitHub session has no credential marker")
 	}
 	proxied := request.Clone(request.Context())
 	proxied.URL.Scheme = "http"
 	proxied.Host = request.URL.Host
-	proxied.Header.Del("Authorization")
-	if githubAPI {
-		marker, err := ghconfig.DirToken(r.cipherDir)
-		if err != nil || marker == "" {
-			return nil, errors.New("the agent's Cipher GitHub session has no credential marker")
+	proxied.Header.Set("Authorization", "Bearer "+marker)
+	if request.GetBody != nil {
+		proxied.Body, err = request.GetBody()
+		if err != nil {
+			return nil, fmt.Errorf("copy request body for Cipher: %w", err)
 		}
-		proxied.Header.Set("Authorization", "Bearer "+marker)
 	}
 	response, err := r.cipher.RoundTrip(proxied)
 	if err != nil {
@@ -110,6 +120,10 @@ func (r *ghRelay) cipherRoundTrip(request *http.Request) (*http.Response, error)
 	if response.StatusCode == http.StatusBadGateway && response.Header.Get(ghCipherUnavailableHeader) == "1" {
 		response.Body.Close()
 		return nil, errors.New("Cipher is unreachable")
+	}
+	if response.StatusCode == http.StatusBadRequest && response.Header.Get(cipherwire.HeaderGitHubOwnerRoute) == "1" {
+		response.Body.Close()
+		return nil, nil
 	}
 	response.Header.Del(ghCipherUnavailableHeader)
 	return response, nil

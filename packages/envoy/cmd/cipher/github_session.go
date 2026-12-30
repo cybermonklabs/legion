@@ -708,11 +708,23 @@ func newGitHubSessionRelay(sentinel, token string, pilot, uploads bool, api, dow
 				}
 				if auth != "" {
 					p.Out.Header.Set("Authorization", "Bearer "+auth)
+					if !pilot {
+						p.Out.Header.Set(cipherwire.HeaderGitHubNoLookup, "1")
+					}
 				}
 			},
 			ModifyResponse: func(res *http.Response) error {
 				res.Header.Del(githubSessionUnavailableHeader)
 				res.Trailer.Del(githubSessionUnavailableHeader)
+				res.Header.Del(cipherwire.HeaderGitHubOwnerRoute)
+				res.Trailer.Del(cipherwire.HeaderGitHubOwnerRoute)
+				if !pilot && auth != "" && res.StatusCode == http.StatusBadRequest &&
+					res.Header.Get(cipherwire.HeaderProxyForwarded) == "false" {
+					switch res.Header.Get(cipherwire.HeaderProxyCode) {
+					case cipherwire.CodeGitHubNeedsLookup, cipherwire.CodeGitHubAccountUnnamed:
+						res.Header.Set(cipherwire.HeaderGitHubOwnerRoute, "1")
+					}
+				}
 				if res.StatusCode == http.StatusProxyAuthRequired {
 					refused()
 				}

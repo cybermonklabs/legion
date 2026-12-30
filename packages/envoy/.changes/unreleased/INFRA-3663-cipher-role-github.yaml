@@ -2,8 +2,9 @@ kind: Added
 body: |-
     Cipher can issue a GitHub session from the profile for the role the Legion daemon registers.
     The session uses the installation for each repository owner and the permissions configured for that role.
-    A role's profile must be served from a github-installations secret, so the session asks GitHub for no listing or token.
-    Cipher refuses a role profile of a GitHub App key with GITHUB_SESSION_PROFILE_ABSENT, and agent-secrets github-session then reports legacy so the worker keeps its own GitHub route.
+    A role session uses tokens from a github-installations secret only when its app_id matches the App the daemon recorded for that step.
+    Cipher reports GITHUB_SESSION_PROFILE_ABSENT for missing or mismatched App IDs and for GitHub App key sources, so the worker keeps its owner credential route.
+    The helper marks account-routing refusals for requests that need a repository lookup or lack an owner and repository in the REST path or GraphQL fields, before Cipher sends anything to GitHub.
     The session relays a repository archive's redirect to codeload.github.com, and a release asset's redirect to its signed download host, without credentials.
 time: 2026-12-29T15:18:34Z
 custom:

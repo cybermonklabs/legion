@@ -325,6 +325,8 @@ func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 	}
 	defer response.Body.Close()
 	ghRelayStripHopHeaders(response.Header)
+	response.Header.Del(cipherwire.HeaderGitHubOwnerRoute)
+	response.Trailer.Del(cipherwire.HeaderGitHubOwnerRoute)
 	response, capture := cache.response(response)
 	defer capture.release()
 	for name, values := range response.Header {
@@ -378,6 +380,7 @@ func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 		}
 	}
 	capture.store()
+	response.Trailer.Del(cipherwire.HeaderGitHubOwnerRoute)
 	for name, values := range response.Trailer {
 		w.Header()[name] = values
 	}
