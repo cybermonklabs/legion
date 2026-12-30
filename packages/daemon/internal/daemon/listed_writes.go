@@ -353,13 +353,7 @@ func (w *workflowRuntime) offerListedEvents(ctx context.Context, events []intake
 }
 
 func (w *workflowRuntime) listingPassesOwnStop(ctx context.Context, recorded record.Issue, upTo int64) ([]intake.IssueHint, error) {
-	if recorded.StoppedBy != "" || recorded.ReadmittedSeq >= upTo {
-		return nil, nil
-	}
-	if recorded.ReadmittedSeq <= 0 {
-		return w.queuedRootStopsInListing(ctx, recorded, upTo)
-	}
-	if recorded.Parent == nil {
+	if recorded.StoppedBy != "" || recorded.Parent == nil || recorded.ReadmittedSeq <= 0 || recorded.ReadmittedSeq >= upTo {
 		return nil, nil
 	}
 	log, err := w.dispatch.EventsAfter(ctx, recorded.Key, recorded.ReadmittedSeq)
@@ -384,25 +378,6 @@ func (w *workflowRuntime) listingPassesOwnStop(ctx context.Context, recorded rec
 		}
 		if notice {
 			events = append(events, intake.IssueHint{Issue: recorded.Key, Kind: intake.StopReachedEventType, Event: entry.id, Revision: entry.seq})
-		}
-	}
-	return w.untakenEvents(ctx, events)
-}
-
-func (w *workflowRuntime) queuedRootStopsInListing(ctx context.Context, recorded record.Issue, upTo int64) ([]intake.IssueHint, error) {
-	if recorded.Status != "todo" || !recorded.HandedOver || !claim.IsTreeRoot(recorded.Key, recorded.Tree) ||
-		len(recorded.Ancestry) == 0 || recorded.HandoutSeq > 0 || recorded.CarriesRun() || !recorded.Behind(upTo) {
-		return nil, nil
-	}
-	// A parent's close can wake a queued root after its stop commits but before its notice arrives.
-	missed, err := intake.ReadTaskMissedStops(ctx, w.dispatch.EventsPage, recorded.Key, recorded.LastDispatchSeq, upTo)
-	if err != nil {
-		return nil, fmt.Errorf("read the stop history of queued root %s through revision %d: %w", recorded.Key, upTo, err)
-	}
-	var events []intake.IssueHint
-	for _, event := range missed {
-		if notice := event.Notice; notice != nil {
-			events = append(events, intake.IssueHint{Issue: recorded.Key, Kind: intake.StopReachedEventType, Event: notice.Event, Revision: notice.Fact.Seq})
 		}
 	}
 	return w.untakenEvents(ctx, events)

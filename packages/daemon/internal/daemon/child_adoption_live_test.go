@@ -59,6 +59,7 @@ func TestAQueuedRootUnderALiveTreeJoinsItLive(t *testing.T) {
 	r.step("ancestry-held-root-queues-once-a-recorded-ancestor-leaves", r.ancestryHeldRootQueuesOnceARecordedAncestorLeaves)
 	r.step("ancestry-held-root-queues-when-its-parent-closes-and-leaves", r.ancestryHeldRootQueuesWhenItsParentClosesAndLeaves)
 	r.step("committed-descendant-stop-survives-close-and-detach", r.committedDescendantStopSurvivesCloseAndDetach)
+	r.step("descendant-label-removal-survives-close-and-detach", r.descendantLabelRemovalSurvivesCloseAndDetach)
 }
 
 func newChildAdoptionLive(t *testing.T) *childAdoptionLive {
@@ -678,13 +679,27 @@ func (r *childAdoptionLive) ancestryHeldRootQueuesWhenItsParentClosesAndLeaves()
 	r.note("the Dispatch stand-in shows %s backlog under %s; the daemon has no event of it", p, r.tree)
 	r.publishIssue(h, "todo", p, true)
 	r.note("drove %s labelled todo under %s: an issue.updated envelope", h, p)
-	r.recordedAsAncestryHeld(h)
+	before := r.recordedAsAncestryHeld(h)
 	r.ancestryHeldWithASlotFree(h)
 	if r.recorded(p) != nil {
 		r.t.Fatalf("the daemon records %s before the close, want it unrecorded", p)
 	}
 
-	eventID := r.publishIssue(p, record.DoneStatus, "", false)
+	actor := map[string]string{"kind": "user", "id": "operator"}
+	closeEvent, eventID, kind := r.storeIssueUpdate(actor, p, record.DoneStatus, "", false)
+	if kind != "issue.closed" {
+		r.t.Fatalf("close of %s stored %s, want issue.closed", p, kind)
+	}
+	r.board.mu.Lock()
+	shown := r.board.lastSeq(h)
+	r.board.mu.Unlock()
+	recorded := r.recorded(h).LastDispatchSeq
+	if recorded != before.LastDispatchSeq || shown != recorded || shown != 1 {
+		r.t.Fatalf("want %s at revision 1 when %s closes, got initial local %d, current local %d, Dispatch %d",
+			h, p, before.LastDispatchSeq, recorded, shown)
+	}
+	r.note("after storing the ancestor close, before delivery: %s remains at local and Dispatch revision %d", h, shown)
+	r.publishEnvelope("notifications.dispatch.issue."+p+"."+kind, "dispatch", fmt.Sprintf("dispatch-%d", eventID), string(closeEvent))
 	r.note("drove %s's ordinary close and move to no parent as one issue.closed envelope", p)
 	r.takesTheFreeSlot(h)
 	if reads := r.board.idReadsOf(eventID); !slices.Equal(reads, []liveDispatchIDRead{{Issue: p, ID: eventID}}) {
@@ -734,6 +749,53 @@ func (r *childAdoptionLive) committedDescendantStopSurvivesCloseAndDetach() {
 		t.Fatalf("want %s still todo with its stop by %s at revision %d, got %s with stop by %q at %d",
 			descendant, ancestor, stopSeq, r.board.statusOf(descendant), got.StoppedBy, got.StopSeq)
 	}
+}
+
+func (r *childAdoptionLive) descendantLabelRemovalSurvivesCloseAndDetach() {
+	t := r.t
+	t.Helper()
+	ancestor, descendant := r.key(29), r.key(30)
+	r.board.place(ancestor, "backlog", r.tree, false)
+	r.publishIssue(descendant, "todo", ancestor, true)
+	before := r.recordedAsAncestryHeld(descendant)
+	r.ancestryHeldWithASlotFree(descendant)
+	if r.recorded(ancestor) != nil || before.LastDispatchSeq != 1 || before.ReadmittedSeq != 0 || before.HandoutSeq != 0 || before.StoppedBy != "" {
+		t.Fatalf("want %s unrecorded and %s fresh at revision 1, got ancestor %v, revision %d, readmission %d, handout %d, stop %q",
+			ancestor, descendant, r.recorded(ancestor), before.LastDispatchSeq, before.ReadmittedSeq, before.HandoutSeq, before.StoppedBy)
+	}
+
+	actor := map[string]string{"kind": "user", "id": "operator"}
+	removed, removeID, removeKind := r.storeIssueUpdate(actor, descendant, "todo", ancestor, false)
+	added, addID, addKind := r.storeIssueUpdate(actor, descendant, "todo", ancestor, true)
+	removeSeq, addSeq := liveEventSeq(t, descendant, removed), liveEventSeq(t, descendant, added)
+	if removeKind != "issue.updated" || addKind != "issue.updated" || removeSeq != 2 || addSeq != 3 {
+		t.Fatalf("want only label edits at revisions 2 and 3 of %s, got %s at %d and %s at %d", descendant, removeKind, removeSeq, addKind, addSeq)
+	}
+	r.note("stored %s's label removal at revision %d (event %d) and label-only restoration at revision %d (event %d), both todo and neither delivered",
+		descendant, removeSeq, removeID, addSeq, addID)
+	closeID := r.publishIssue(ancestor, record.DoneStatus, "", false)
+	r.note("delivered only %s's ordinary close and detach (event %d)", ancestor, closeID)
+
+	architect := r.token(descendant, claim.RoleArchitect)
+	testwait.WithinPolling(t, childAdoptionWait, 100*time.Millisecond, "the descendant's admission or recovery of its own label removal", func() bool {
+		return r.recorded(descendant).StoppedBy != "" || slices.Contains(r.board.statusWritesOf(descendant), "in_progress")
+	})
+	checkAdmission := func() bool {
+		view := r.issue(descendant)
+		return view.Slot != nil || view.Architect != nil || r.launched(architect) || slices.Contains(r.board.statusWritesOf(descendant), "in_progress")
+	}
+	if testwait.Holds(liveSettle, 100*time.Millisecond, checkAdmission) {
+		got, view := r.recorded(descendant), r.issue(descendant)
+		t.Fatalf("%s was admitted after close %d with its label-removal and restoration events withheld: recorded revision %d, slot %v, architect launch %t, status writes %v",
+			descendant, closeID, got.LastDispatchSeq, view.Slot, r.launched(architect), r.board.statusWritesOf(descendant))
+	}
+	got := r.recorded(descendant)
+	if got.StoppedBy != descendant || got.StopSeq != removeSeq || r.board.statusOf(descendant) != "todo" {
+		t.Fatalf("want %s still todo with its own label-removal stop at revision %d, got %s with stop by %q at %d",
+			descendant, removeSeq, r.board.statusOf(descendant), got.StoppedBy, got.StopSeq)
+	}
+	r.note("read back: %s is todo with its own label-removal stop at revision %d after restoration at %d, no slot, architect launch or in_progress write",
+		descendant, got.StopSeq, addSeq)
 }
 
 func (r *childAdoptionLive) storeCloseAndDescendantStop(ancestor, descendant string) (json.RawMessage, int64, int64, int64) {
@@ -876,8 +938,13 @@ func (r *childAdoptionLive) storeIssueUpdateLocked(actor map[string]string, key,
 	if issue.parent != parent {
 		changed = append(changed, "parent")
 	}
+	labelChange := ""
 	if issue.handed != handed {
 		changed = append(changed, "labels")
+		labelChange = "removed"
+		if handed {
+			labelChange = "added"
+		}
 	}
 	issue.status, issue.parent, issue.handed, issue.listedSeq = status, parent, handed, seq
 	b.issues[key] = issue
@@ -889,6 +956,9 @@ func (r *childAdoptionLive) storeIssueUpdateLocked(actor map[string]string, key,
 	eventID := b.nextEventIDLocked()
 	payload := b.issueBody(key)
 	payload["changed"] = changed
+	if labelChange != "" {
+		payload["legion_label_change"] = labelChange
+	}
 	at := time.Now().UTC().Format(time.RFC3339Nano)
 	if kind == "issue.closed" {
 		payload["closed_at"] = at

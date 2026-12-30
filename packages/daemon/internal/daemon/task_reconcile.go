@@ -340,7 +340,7 @@ func (q *taskIssueQueue) wakeQueuedRootsAfterParentChange(ctx context.Context, a
 		return err
 	}
 	for _, root := range roots {
-		q.work.wakeIssueReconcile(root.Key)
+		q.wakeLifecycleIssue(ctx, root.Key)
 	}
 	return nil
 }
