@@ -62,6 +62,7 @@ var (
 		"TestItemsAReaderMayNotReadMoveNoBoundOfTheirSearch",
 		"TestTheItemsOfAnAuthorOfNearlyAllAreReadInTheirProjectAlone",
 		"TestTheReadOfAFiltersItemsVisitsNoItemOfAnotherProject",
+		"TestTheRecordNamesOneListWithItsOwnTime",
 		"TestWorkBeforeAColdGraphsWalkTakesNoneOfItsTime",
 	}
 )

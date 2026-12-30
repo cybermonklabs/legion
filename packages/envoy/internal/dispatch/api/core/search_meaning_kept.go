@@ -29,26 +29,10 @@ func (q *meaningQueue) readsKept(arm *meaningVectorArmKind) bool {
 	return q.cutItems == nil && q.parameters.filtered() && slices.Contains(searchMeaningVectorArms, arm)
 }
 
-func (q *meaningQueue) queueKept(slice meaningSlice) {
-	at := slices.IndexFunc(q.keptPasses, func(pass *meaningFilteredPassState) bool { return pass.graph == slice.arm.graph.Key })
-	if at < 0 {
-		at = len(q.keptPasses)
-		q.keptPasses = append(q.keptPasses, &meaningFilteredPassState{graph: slice.arm.graph.Key})
-	}
-	q.queue(&meaningItem{kind: meaningKeptItem, arm: slice.arm, project: slice.project, copies: slice.reach.Copies, pass: q.keptPasses[at], whole: slice})
-}
-
-func meaningKeptSteps(passes []*meaningFilteredPassState) []SearchStep {
-	var last meaningFilteredPassState
-	for _, pass := range passes {
-		if cmp.Or(cmp.Compare(pass.outcome, last.outcome), cmp.Compare(pass.preparation, last.preparation)) > 0 {
-			last = *pass
-		}
-	}
-	if last.outcome == 0 {
-		return nil
-	}
-	return []SearchStep{{Name: searchStepFilteredPass, US: last.preparation.Microseconds(), Outcome: last.outcome.String(), Path: last.graph}}
+type meaningKeptEnd struct {
+	graph   string
+	outcome meaningFilteredOutcome
+	elapsed time.Duration
 }
 
 func meaningKeptOutcome(answer meaningItemAnswer) meaningFilteredOutcome {
@@ -62,8 +46,9 @@ func meaningKeptOutcome(answer meaningItemAnswer) meaningFilteredOutcome {
 }
 
 func (q *meaningQueue) endKept(item *meaningItem, outcome meaningFilteredOutcome, elapsed time.Duration) {
-	item.pass.outcome = max(item.pass.outcome, outcome)
-	item.pass.preparation = max(item.pass.preparation, elapsed)
+	if cmp.Or(cmp.Compare(outcome, q.worstKept.outcome), cmp.Compare(elapsed, q.worstKept.elapsed)) > 0 {
+		q.worstKept = meaningKeptEnd{graph: item.arm.graph.Key, outcome: outcome, elapsed: elapsed}
+	}
 	if outcome != meaningFilteredComplete {
 		q.queueWhole(item.whole)
 	}

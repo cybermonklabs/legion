@@ -275,7 +275,7 @@ type meaningQueue struct {
 	causes                  []string
 	coldDrops               searchColdDrops
 	filteredPasses          []*meaningFilteredPassState
-	keptPasses              []*meaningFilteredPassState
+	worstKept               meaningKeptEnd
 	filteredPlace           bool
 }
 
@@ -603,7 +603,7 @@ func (q *meaningQueue) build(read []meaningSlice, failed bool) {
 		case slice.reach.State == store.MeaningReachExact:
 			exact[slice.arm] = append(exact[slice.arm], slice)
 		case q.readsKept(slice.arm):
-			q.queueKept(slice)
+			q.queue(&meaningItem{kind: meaningKeptItem, arm: slice.arm, project: slice.project, copies: slice.reach.Copies, whole: slice})
 		default:
 			q.queueWhole(slice)
 		}
@@ -1340,7 +1340,10 @@ func (q *meaningQueue) recordFilteredPasses(trace *SearchTrace) {
 				Outcome: pass.outcome.String(), Path: pass.graph})
 		}
 	}
-	trace.steps = append(trace.steps, meaningKeptSteps(q.keptPasses)...)
+	if q.worstKept.outcome != 0 {
+		trace.steps = append(trace.steps, SearchStep{Name: searchStepFilteredPass, US: q.worstKept.elapsed.Microseconds(),
+			Outcome: q.worstKept.outcome.String(), Path: q.worstKept.graph})
+	}
 }
 
 func (q *meaningQueue) recordRounds(trace *SearchTrace, joined time.Time, outcome string) {

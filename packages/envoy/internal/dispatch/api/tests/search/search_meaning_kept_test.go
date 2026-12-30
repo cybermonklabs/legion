@@ -360,6 +360,7 @@ type keptAnswer struct {
 	degraded string
 	items    map[string][]string
 	passes   []string
+	times    []time.Duration
 }
 
 func (w *keptWorld) search(t *testing.T, served *api.ServerForTest, viewer model.Viewer, kind, project string, filter keptFilter) keptAnswer {
@@ -416,7 +417,7 @@ func (w *keptWorld) searchText(t *testing.T, served *api.ServerForTest, viewer m
 	record := searchRecordThroughAPI(t, w.handler, oneSearchRecord(t, w.database, "words = $1", parameters.Text).ID)
 	for _, step := range record.Steps {
 		if step.Name == core.SearchStepFilteredPassForTest {
-			got.passes = append(got.passes, step.Path+" "+step.Outcome)
+			got.passes, got.times = append(got.passes, step.Path+" "+step.Outcome), append(got.times, time.Duration(step.US)*time.Microsecond)
 		}
 	}
 	return got
@@ -1001,6 +1002,45 @@ func TestAFilterIsReadFromItsItemsUpToTheWalksBreakEven(t *testing.T) {
 				got.what, len(ids)+added, len(ids), got.items, got.passes, got.degraded)
 		}
 	})
+}
+
+// The record of a search of several projects names one of its lists, with that list's own time: the
+// list that ended worst, however fast, and the slowest of lists that ended alike, whichever of them
+// is read last.
+func TestTheRecordNamesOneListWithItsOwnTime(t *testing.T) {
+	t.Parallel()
+	w := newKeptWorld(t)
+	w.served.MeaningQueueHelpers = -1
+	const slow, fast = 800 * time.Millisecond, 5 * time.Millisecond
+	author, status := keptFilters[0], keptFilters[1]
+	for _, row := range []struct {
+		name       string
+		filter     keptFilter
+		home, side time.Duration
+		sideItems  []string
+		outcome    string
+		took       time.Duration
+	}{
+		{"a fast list past its bound beside a slow whole one", status, slow, fast, []string{"kept", "walk", "short"}, core.MeaningFilteredRowBoundForTest.String(), fast},
+		{"two whole lists, the first slower", author, slow, fast, []string{"kept"}, core.SearchOutcomeOK, slow},
+		{"two whole lists, the second slower", author, fast, slow, []string{"kept"}, core.SearchOutcomeOK, slow},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			w.hold = func(seen core.MeaningItemSeenForTest) []string {
+				if core.MeaningItemSeenKindForTest(&seen) == core.MeaningKeptItemForTest {
+					w.clock.Advance(map[string]time.Duration{keptHome: row.home, keptSide: row.side}[core.MeaningItemSeenProjectsForTest(&seen)[0]])
+				}
+				return nil
+			}
+			got := w.search(t, w.served, keptReader, "issue", "", row.filter)
+			if !slices.Equal(got.items[keptHome], []string{"kept"}) || !slices.Equal(got.items[keptSide], row.sideItems) {
+				t.Fatalf("%s read %v, want a whole list of %s, and %v of %s", got.what, got.items, keptHome, row.sideItems, keptSide)
+			}
+			if !slices.Equal(got.passes, []string{"issue " + row.outcome}) || !slices.Equal(got.times, []time.Duration{row.took}) {
+				t.Errorf("%s records %v in %v, want one list, issue %s in %v", got.what, got.passes, got.times, row.outcome, row.took)
+			}
+		})
+	}
 }
 
 // The time that a list of a filter's items takes is none of the time that a walk of a graph not
