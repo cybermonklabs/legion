@@ -42,7 +42,7 @@ func (p ProjectPrivacy) Explained() bool {
 // write is not known, and only a project that never had a switch shows that it was public.
 func (p ProjectPrivacy) PublicFor(writtenPrivate *bool) bool {
 	switch {
-	case p.Private || !p.Explained():
+	case p.Private:
 		return false
 	case writtenPrivate == nil:
 		return p.Newest == 0
