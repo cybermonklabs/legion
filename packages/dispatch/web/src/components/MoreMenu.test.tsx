@@ -1,6 +1,7 @@
 import { expect, mock, test } from "bun:test";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { type ReactNode, useState } from "react";
 
 import type { BarActionProps } from "./BarAction";
 import { MoreMenu } from "./MoreMenu";
@@ -64,6 +65,189 @@ test("a press on an item shuts the menu, puts the reader back on More, and calls
     expect(marked).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("menu")).toBeNull();
     expect(more).toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});
+
+function MoreWithView({ actions }: { actions: readonly BarActionProps[] }): ReactNode {
+  const [open, setOpen] = useState(false);
+  const [value, setValue] = useState("board");
+  return (
+    <MoreMenu
+      actions={actions}
+      display={{
+        label: "View",
+        onOpenChange: setOpen,
+        open,
+        sections: [
+          {
+            id: "layout",
+            onChange: setValue,
+            options: [
+              { label: "Board", value: "board" },
+              { label: "List", value: "list" },
+            ],
+            value,
+          },
+        ],
+      }}
+    />
+  );
+}
+
+test("More says that it opens a menu, and the menu stands in no dialog", async () => {
+  const user = userEvent.setup();
+  const view = render(<MoreMenu actions={[action("Mark all read")]} />);
+  try {
+    const more = screen.getByRole("button", { name: "More" });
+    expect(more).toHaveAttribute("aria-haspopup", "menu");
+    expect(more).toHaveAttribute("aria-expanded", "false");
+    await user.click(more);
+    expect(more).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("menu", { name: "More" })).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await user.click(more);
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(more).toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("the arrow keys stop at the first and the last item", async () => {
+  const user = userEvent.setup();
+  const view = render(<MoreMenu actions={[action("Mark all read"), action("Upload")]} />);
+  try {
+    await user.click(screen.getByRole("button", { name: "More" }));
+    const first = screen.getByRole("menuitem", { name: "Mark all read" });
+    const last = screen.getByRole("menuitem", { name: "Upload" });
+    await user.keyboard("{ArrowUp}");
+    expect(first).toHaveFocus();
+    await user.keyboard("{ArrowDown}{ArrowDown}");
+    expect(last).toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("Tab and Shift+Tab walk the items, and past either end they shut the menu and go back to More", async () => {
+  const user = userEvent.setup();
+  const view = render(<MoreMenu actions={[action("Mark all read"), action("Upload")]} />);
+  try {
+    const more = screen.getByRole("button", { name: "More" });
+    await user.click(more);
+    await user.tab();
+    expect(screen.getByRole("menuitem", { name: "Upload" })).toHaveFocus();
+    await user.tab({ shift: true });
+    expect(screen.getByRole("menuitem", { name: "Mark all read" })).toHaveFocus();
+    await user.tab({ shift: true });
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(more).toHaveFocus();
+    await user.click(more);
+    await user.tab();
+    await user.tab();
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(more).toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a letter goes to the item that starts with it", async () => {
+  const user = userEvent.setup();
+  const view = render(<MoreMenu actions={[action("Mark all read"), action("Upload")]} />);
+  try {
+    await user.click(screen.getByRole("button", { name: "More" }));
+    await user.keyboard("u");
+    expect(screen.getByRole("menuitem", { name: "Upload" })).toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("the keys of the View panel stay in it, and Escape shuts it, then the menu", async () => {
+  const user = userEvent.setup();
+  const view = render(<MoreWithView actions={[action("Mark all read"), action("Upload")]} />);
+  try {
+    const more = screen.getByRole("button", { name: "More" });
+    await user.click(more);
+    const item = screen.getByRole("menuitem", { name: "View" });
+    expect(item).toHaveFocus();
+    expect(item).toHaveAttribute("aria-haspopup", "dialog");
+    await user.keyboard("{Enter}");
+    const panel = screen.getByRole("dialog", { name: "View" });
+    expect(within(panel).getByRole("radio", { name: "Board" })).toHaveFocus();
+    await user.keyboard("{ArrowDown}");
+    expect(within(panel).getByRole("radio", { name: "List" })).toHaveFocus();
+    expect(within(panel).getByRole("radio", { name: "List" })).toBeChecked();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "View" })).toBeNull();
+    expect(screen.getByRole("menu", { name: "More" })).toBeTruthy();
+    expect(item).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(more).toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a refused item takes the focus and says why, and a press on it does nothing and leaves the menu open", async () => {
+  const user = userEvent.setup();
+  const pressed = mock(() => {});
+  const refusal = { id: "closed", words: "This issue is closed." };
+  const view = render(
+    <>
+      <MoreMenu
+        actions={[
+          action("New document", { onPress: pressed, refusal }),
+          action("Show Icebox", { checked: false, onPress: pressed, refusal }),
+        ]}
+      />
+      <p id="closed">This issue is closed.</p>
+    </>
+  );
+  try {
+    await user.click(screen.getByRole("button", { name: "More" }));
+    const item = screen.getByRole("menuitem", { name: "New document" });
+    const check = screen.getByRole("menuitemcheckbox", { name: "Show Icebox" });
+    expect(item).toHaveFocus();
+    expect(item).toHaveAttribute("aria-disabled", "true");
+    expect(item).toHaveAccessibleDescription("This issue is closed.");
+    await user.keyboard("{Enter}{ }");
+    await user.click(item);
+    await user.keyboard("{ArrowDown}");
+    expect(check).toHaveFocus();
+    await user.keyboard("{Enter}{ }");
+    await user.click(check);
+    expect(pressed).not.toHaveBeenCalled();
+    expect(screen.getByRole("menu", { name: "More" })).toBeTruthy();
+  } finally {
+    view.unmount();
+  }
+});
+
+function Leaving(): ReactNode {
+  const [gone, setGone] = useState(false);
+  return (
+    <MoreMenu
+      actions={[
+        ...(gone ? [] : [action("Show Icebox", { checked: false, onPress: () => setGone(true) })]),
+        action("Lanes", { checked: true }),
+      ]}
+    />
+  );
+}
+
+test("an item whose own press takes it away hands the focus to the next one", async () => {
+  const user = userEvent.setup();
+  const view = render(<Leaving />);
+  try {
+    await user.click(screen.getByRole("button", { name: "More" }));
+    await user.click(screen.getByRole("menuitemcheckbox", { name: "Show Icebox" }));
+    expect(screen.queryByRole("menuitemcheckbox", { name: "Show Icebox" })).toBeNull();
+    expect(screen.getByRole("menuitemcheckbox", { name: "Lanes" })).toHaveFocus();
   } finally {
     view.unmount();
   }
