@@ -282,10 +282,11 @@ func (b *fakeBucket) Read(_ context.Context, object string, generation, limit in
 }
 
 type memJournal struct {
-	mu          sync.Mutex
-	events      []BuildEvent
-	readFail    bool
-	afterAppend func(BuildEvent)
+	mu           sync.Mutex
+	events       []BuildEvent
+	readFail     bool
+	afterAppend  func(BuildEvent)
+	afterIntents func()
 }
 
 func (j *memJournal) AppendBuildEvent(_ context.Context, e BuildEvent) error {
@@ -316,8 +317,8 @@ func (j *memJournal) BuildEvents(_ context.Context, repo string, staging uuid.UU
 
 func (j *memJournal) UnfinishedBuildIntents(context.Context) ([]BuildEvent, error) {
 	j.mu.Lock()
-	defer j.mu.Unlock()
 	if j.readFail {
+		j.mu.Unlock()
 		return nil, errors.New("the journal's database is unreachable")
 	}
 	finished := map[string]bool{}
@@ -331,6 +332,11 @@ func (j *memJournal) UnfinishedBuildIntents(context.Context) ([]BuildEvent, erro
 		if e.Kind == BuildJobIntent && !finished[buildRunKey(e.Repo, e.Staging, e.Push)] {
 			out = append(out, e)
 		}
+	}
+	after := j.afterIntents
+	j.mu.Unlock()
+	if after != nil {
+		after()
 	}
 	return out, nil
 }
@@ -346,6 +352,7 @@ type fakeWatchStream struct {
 	ack           int
 	lists         int
 	listErrors    []error
+	listBlock     chan struct{}
 	endEmpty      int
 	lose          bool
 	active        int
@@ -376,7 +383,17 @@ func (w *fakeWatch) notify() {
 	w.changed = make(chan struct{})
 }
 
-func (w *fakeWatch) ListWatch(_ context.Context, q BuildWatchQuery) (BuildWatchBatch, error) {
+func (w *fakeWatch) ListWatch(ctx context.Context, q BuildWatchQuery) (BuildWatchBatch, error) {
+	w.mu.Lock()
+	block := w.stream(q.Resource).listBlock
+	w.mu.Unlock()
+	if block != nil {
+		select {
+		case <-block:
+		case <-ctx.Done():
+			return BuildWatchBatch{}, ctx.Err()
+		}
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	s := w.stream(q.Resource)
@@ -643,6 +660,11 @@ func newBuildRig(t *testing.T) *buildRig {
 
 func (r *buildRig) startWatch() {
 	r.t.Helper()
+	r.runWatch()
+	r.awaitWatches(1)
+}
+
+func (r *buildRig) runWatch() {
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	tester := r.tester
@@ -654,7 +676,6 @@ func (r *buildRig) startWatch() {
 		cancel()
 		<-stopped
 	}
-	r.awaitWatches(1)
 }
 
 func (r *buildRig) awaitWatches(open int) {
@@ -669,6 +690,11 @@ func (r *buildRig) awaitWatches(open int) {
 
 func (r *buildRig) restart(edit func(*BuildTester)) {
 	r.t.Helper()
+	r.restartWithoutWaiting(edit)
+	r.awaitWatches(1)
+}
+
+func (r *buildRig) restartWithoutWaiting(edit func(*BuildTester)) {
 	r.stopWatch()
 	old := r.tester
 	r.tester = &BuildTester{Settings: old.Settings, Manager: old.Manager, Workers: old.Workers, Bucket: old.Bucket,
@@ -677,7 +703,7 @@ func (r *buildRig) restart(edit func(*BuildTester)) {
 	if edit != nil {
 		edit(r.tester)
 	}
-	r.startWatch()
+	r.runWatch()
 }
 
 func (r *buildRig) publishTargetReports(_ context.Context, repo, run, commit string, body []byte) error {
