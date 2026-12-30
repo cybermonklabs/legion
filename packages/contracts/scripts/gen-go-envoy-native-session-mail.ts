@@ -11,7 +11,7 @@ import {
   SESSION_MAIL_PAGE_MAX_COPIES,
   SESSION_MAIL_PAGE_MAX_GAPS,
   SESSION_MAIL_PAGE_MAX_GIVEN_AGAIN,
-  SESSION_MAIL_PAGE_MAX_MAILBOXES,
+  SESSION_MAX_MAILBOXES,
   SESSION_REFUSE_STATUSES,
   SESSION_STORE_ID_MAX_BYTES,
   SESSION_STORE_ID_PATTERN,
@@ -57,7 +57,7 @@ const OTHERS = [
   "SESSION_MAIL_PAGE_MAX_COPIES",
   "SESSION_MAIL_PAGE_MAX_GAPS",
   "SESSION_MAIL_PAGE_MAX_GIVEN_AGAIN",
-  "SESSION_MAIL_PAGE_MAX_MAILBOXES",
+  "SESSION_MAX_MAILBOXES",
   "SESSION_REFUSE_NEWER_FORMAT",
   "SESSION_STORE_ID_MAX_BYTES",
   "SESSION_STORE_ID_PATTERN",
@@ -123,14 +123,17 @@ const (
 ${goNamedValues("SessionMailGapKind", SESSION_MAIL_GAP_KINDS)}
 )
 
-// The most copies, gaps, copies given again and mailboxes of one page, and the most bytes of a mailbox_id or
-// a log_id. Generated from SESSION_MAIL_PAGE_MAX_COPIES, SESSION_MAIL_PAGE_MAX_GAPS,
-// SESSION_MAIL_PAGE_MAX_GIVEN_AGAIN, SESSION_MAIL_PAGE_MAX_MAILBOXES and SESSION_STORE_ID_MAX_BYTES.
+// SessionMaxMailboxes is the most mailboxes that a session reads at once: its own and those of 64 replaced sessions.
+// Generated from SESSION_MAX_MAILBOXES.
+const SessionMaxMailboxes = ${SESSION_MAX_MAILBOXES}
+
+// The most copies, gaps and copies given again of one page, and the most bytes of a mailbox_id or a log_id.
+// Generated from SESSION_MAIL_PAGE_MAX_COPIES, SESSION_MAIL_PAGE_MAX_GAPS, SESSION_MAIL_PAGE_MAX_GIVEN_AGAIN and
+// SESSION_STORE_ID_MAX_BYTES.
 const (
 	SessionMailPageMaxCopies = ${SESSION_MAIL_PAGE_MAX_COPIES}
 	SessionMailPageMaxGaps = ${SESSION_MAIL_PAGE_MAX_GAPS}
 	SessionMailPageMaxGivenAgain = ${SESSION_MAIL_PAGE_MAX_GIVEN_AGAIN}
-	SessionMailPageMaxMailboxes = ${SESSION_MAIL_PAGE_MAX_MAILBOXES}
 	SessionStoreIDMaxBytes = ${SESSION_STORE_ID_MAX_BYTES}
 )
 

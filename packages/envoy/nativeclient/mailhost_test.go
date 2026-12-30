@@ -21,7 +21,7 @@ func TestSessionMail_R19_AnItemCarriesTheNumberThatTheLibraryHasTakenIn(t *testi
 	host := &givenItems{}
 	m := &ownMail{
 		s: &Session{ctx: t.Context()}, host: host, awake: make(chan struct{}, 1), kick: make(chan struct{}, 1), watched: newMailWatch(),
-		core: newMailCore(newFollows(followSearchLimits(), false, followed{}, nil), newInbox(me, searchLimits()), newCoverage(time.Now(), "")),
+		core: newMailCore(newFollows(me, followSearchLimits(), false, followRecord{}, nil), newInbox(me, searchLimits()), newCoverage(time.Now(), "")),
 	}
 	whole := copyOf(1)
 	m.core.box.items = []*boxItem{{key: nameOf(1), copy: &whole, state: open, given: 1}}

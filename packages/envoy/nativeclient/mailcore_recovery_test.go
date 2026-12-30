@@ -64,7 +64,7 @@ func (w *coreCase) laterGapNamesNoTopics() {
 
 func TestMailCore_FO5_APageGapHasTheMarkAfterACrash(t *testing.T) {
 	t.Parallel()
-	for _, saved := range []followed{{}, coreSaved(90)} {
+	for _, saved := range []followRecord{{}, coreSaved(90)} {
 		t.Run(fmt.Sprint("remembered ", saved.at != nil), func(t *testing.T) {
 			w := newCoreCase(t, saved)
 			w.recovers()

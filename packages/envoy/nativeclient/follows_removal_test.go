@@ -1,8 +1,10 @@
 package nativeclient
 
 import (
+	"encoding/base64"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -120,7 +122,7 @@ func TestFollows_FO12_AnOpenCallDecidesOnTheTopicThatItAdds(t *testing.T) {
 			"changed, with the removal": func(r *followRun, number uint64) {
 				r.hears(withoutTopic(changedList("l1", 12), topicC))
 				if isMarked {
-					r.brings("save l1:12 [], " + cGone + ", followed c #" + fmt.Sprint(number))
+					r.brings("save l1:12 [], " + cGone + ", removed c #" + fmt.Sprint(number))
 					r.saves()
 					r.brings("list saved c, on l1:12")
 					return
@@ -151,7 +153,7 @@ func TestFollows_FO12_AnOpenCallDecidesOnTheTopicThatItAdds(t *testing.T) {
 				r.f.connect(false, r.now)
 				r.beats("l1", 11, namesGone(topicC))
 				if isMarked {
-					r.brings("save l1:11 [], " + cGone + ", followed c #" + fmt.Sprint(number))
+					r.brings("save l1:11 [], " + cGone + ", removed c #" + fmt.Sprint(number))
 					r.saves()
 					r.brings("list saved c, on l1:11")
 					return
@@ -335,7 +337,7 @@ func TestFollows_FO12_TheSavedListLosesTheTopicForARestart(t *testing.T) {
 			if slices.Contains(n.list.topics, topicC) || !slices.Contains(n.list.topics, topicB) || n.list.leaves[topicC] != nil || n.list.leaves[topicB] == nil {
 				t.Fatalf("the saved list is %+v, want it without c alone", *n.list)
 			}
-			again := runsWith(t, *n.list)
+			again := runsWith(t, followRecord{followed: *n.list})
 			again.f.next(again.now)
 			again.hears(changedList("l1", 14, topicC, topicB, topicA))
 			if n := again.f.next(again.now).news; n == nil || n.takenOn[topicC] != changedElsewhere || n.takenOn[topicB] != "" || len(n.takenOff) != 0 {
@@ -732,4 +734,174 @@ func TestFollows_FO12_ATopicThatCameBackIsRefusedOnceMore(t *testing.T) {
 	r.saves()
 	r.hears(refuses(13))
 	r.brings("save l1:13 [], " + refused)
+}
+
+func ownSubagent(child string) string {
+	return "notifications.agent.subagent~" + base64.RawURLEncoding.EncodeToString([]byte(me)) + "~" + child
+}
+
+func TestFollows_FO21_TheOwnNamesAreToldInNeitherDirection(t *testing.T) {
+	t.Parallel()
+	for _, own := range []string{ownSubagent("child"), "notifications.agent." + me, "notifications.agent.ACME." + me} {
+		t.Run(own, func(t *testing.T) {
+			t.Parallel()
+			r := signedInWith(t)
+			followed := r.wishes(own, false)
+			r.brings("list add " + shortTopics(own) + ", on l1:11")
+			r.hears(storedList("l1", 12))
+			r.brings("save l1:12 [], " + followed)
+			r.saves()
+			r.wishes(topicD, false)
+			r.brings("list add d, on l1:12")
+			r.hears(changedList("l1", 13, own, topicB))
+			r.brings("save l1:13 ["+shortTopics(own)+" b], on b changed_elsewhere", "list add d, on l1:13")
+			r.saves()
+			r.hears(changedList("l1", 14))
+			r.brings("save l1:14 [], off b changed_elsewhere", "list add d, on l1:14")
+			r.saves()
+			r.follows(own, true)
+			r.hears(changedList("l1", 9))
+			r.brings("asks the host")
+			r.f.hostList(nil, true, r.now)
+			r.brings("save l1:9 []", "list add d "+shortTopics(own)+", on l1:9")
+		})
+	}
+	for _, other := range []string{"notifications.agent.ses_b", "notifications.agent.ACME.ses_b", strings.Replace(ownSubagent("child"), "~", "~A", 1)} {
+		t.Run(other, func(t *testing.T) {
+			t.Parallel()
+			r := signedInWith(t, other)
+			r.wishes(topicD, false)
+			r.brings("list add d, on l1:11")
+			r.hears(changedList("l1", 12))
+			r.brings("save l1:12 [], off "+shortTopics(other)+" changed_elsewhere", "list add d, on l1:12")
+		})
+	}
+}
+
+func TestFollows_FO8_ATopicFromAMoveIsToldOnce(t *testing.T) {
+	t.Parallel()
+	r := runsWith(t, savedList(10))
+	r.brings("list start, on l1:10")
+	added := func(a native.SessionListResult) native.SessionListResult {
+		a.Added = []string{topicC}
+		return a
+	}
+	r.hears(added(storedList("l1", 11, topicC)))
+	r.brings("save l1:11 [c], on c move")
+	followed := r.wishes(topicA, false)
+	r.brings("list add a, on l1:11")
+	r.hears(added(storedList("l1", 12, topicC, topicA)))
+	r.saves()
+	r.brings("save l1:12 [c a], "+followed, "list saved c, on l1:12")
+}
+
+func TestFollows_FO12_OnlyAListNewerThanTheNewestThatNamedTheRemovalEndsIt(t *testing.T) {
+	t.Parallel()
+	for _, seq := range []uint64{14, 16} {
+		t.Run(fmt.Sprint("the late list is ", seq), func(t *testing.T) {
+			t.Parallel()
+			r := signedInWith(t, topicC)
+			followed := r.wishes(topicA, false)
+			r.brings("list add a, on l1:11")
+			r.beats("l1", 12, namesGone(topicC))
+			r.brings("save l1:11 [], " + cGone)
+			r.saves()
+			r.beats("l1", 15, namesGone(topicC))
+			r.brings()
+			r.hears(storedList("l1", seq, topicC, topicA))
+			if seq < 15 {
+				r.brings("save l1:14 [a], "+followed, "list saved c, on l1:14")
+				return
+			}
+			r.brings("save l1:16 [c a], on c changed_elsewhere, "+followed, "list on l1:16")
+		})
+	}
+}
+
+func TestFollows_FO21_ATopicThatWasAwayBehindASlowSaveIsToldAsBack(t *testing.T) {
+	t.Parallel()
+	behind := func(t *testing.T, topics ...string) *followRun {
+		r := signedInWith(t, topics...)
+		slow := r.wishes(topicA, false)
+		r.brings("list add a, on l1:11")
+		r.hears(storedList("l1", 12, append(slices.Clone(topics), topicA)...))
+		r.brings("save " + listText("l1", 12, append(slices.Clone(topics), topicA)...) + ", " + slow)
+		r.wishes(topicD, false)
+		r.brings("list add d, on l1:12")
+		return r
+	}
+	t.Run("another program ends it and follows it again", func(t *testing.T) {
+		t.Parallel()
+		r := behind(t, topicC)
+		r.hears(changedList("l1", 13, topicA))
+		r.brings("list add d, on l1:13")
+		r.hears(changedList("l1", 14, topicA, topicC))
+		r.saves()
+		r.brings("save l1:14 [a c], on c changed_elsewhere", "list add d, on l1:14")
+	})
+	t.Run("the agent ends it and follows it again", func(t *testing.T) {
+		t.Parallel()
+		r := behind(t, topicC)
+		r.hears(changedList("l1", 13, topicC, topicA))
+		ended := r.wishes(topicC, true)
+		r.brings("list add d, remove c, on l1:13")
+		r.hears(storedList("l1", 14, topicA, topicD))
+		followed := r.wishes(topicC, false)
+		r.brings("list add c, on l1:14")
+		r.hears(storedList("l1", 15, topicA, topicD, topicC))
+		r.saves()
+		n := r.f.next(r.now).news
+		if n == nil || len(n.takenOn)+len(n.takenOff) != 0 || !strings.HasSuffix(saveText(n), ended+", "+followed) {
+			t.Fatalf("the host is to save %+v, want the two answers alone", n)
+		}
+	})
+	t.Run("only a list in between had it", func(t *testing.T) {
+		t.Parallel()
+		r := behind(t, topicC)
+		r.hears(changedList("l1", 13, topicC, topicA, topicB))
+		r.brings("list add d, on l1:13")
+		r.hears(changedList("l1", 14, topicC, topicA))
+		r.saves()
+		r.brings("save l1:14 [c a]", "list add d, on l1:14")
+	})
+	t.Run("the service takes it off, and another program follows it again", func(t *testing.T) {
+		t.Parallel()
+		r := behind(t, topicC)
+		r.hears(withoutTopic(changedList("l1", 13, topicA), topicC))
+		r.brings("list add d, on l1:13")
+		r.hears(changedList("l1", 14, topicA, topicC))
+		r.saves()
+		r.brings("save l1:13 [a], "+cGone, "list add d, on l1:14")
+		r.saves()
+		r.brings("save l1:14 [a c], on c changed_elsewhere")
+	})
+}
+
+func TestFollows_ASavedWishAndANewOneShareNoNumber(t *testing.T) {
+	t.Parallel()
+	c := hostChange(topicA, false, 2)
+	r := runsWith(t, savedList(10), c)
+	r.brings("list start, on l1:10")
+	r.hears(storedList("l1", 11))
+	r.brings("save l1:11 []", "list add a, on l1:11")
+	r.saves()
+	ended := r.wishes(topicA, true)
+	r.hears(storedList("l1", 12, topicA))
+	r.brings("save l1:12 [a]", "list remove a, on l1:12")
+	r.saves()
+	r.hears(storedList("l1", 13))
+	r.brings("save l1:13 [], followed a #2, " + ended)
+}
+
+func TestFollows_FO12_AHeartbeatWithoutAListEndsNoRemoval(t *testing.T) {
+	t.Parallel()
+	r := signedInWith(t, topicC)
+	followed := r.wishes(topicA, false)
+	r.brings("list add a, on l1:11")
+	r.beats("l1", 11, namesGone(topicC))
+	r.brings("save l1:11 [], " + cGone)
+	r.saves()
+	r.beats("l1", 0)
+	r.hears(withoutTopic(storedList("l1", 12, topicA), topicC))
+	r.brings("save l1:12 [a], "+followed, "list saved c, on l1:12")
 }

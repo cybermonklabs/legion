@@ -17,6 +17,8 @@ export const SESSION_CALL_REFUSALS = [
   "no_list",
   "list_too_large",
 ] as const;
+/** The most mailboxes that a session reads at once: its own and those of 64 replaced sessions. */
+export const SESSION_MAX_MAILBOXES = 65;
 /** The most bytes of a `mailbox_id` or a `log_id`, which is a text without a meaning for its reader. */
 export const SESSION_STORE_ID_MAX_BYTES = 97;
 export const SESSION_STORE_ID_PATTERN = new RegExp(

@@ -61,7 +61,7 @@ func newOwnMail(s *Session, mail SessionMail, host SessionMailHost) *ownMail {
 		lists: map[uint64]context.CancelFunc{}, calls: map[string]context.CancelFunc{}, ids: map[uint64]string{},
 		watched: newMailWatch(),
 	}
-	saved := followed{path: mail.PathChangeSaved, wasAsked: mail.ListWasAsked}
+	saved := followRecord{followed: followed{path: mail.PathChangeSaved}, wasAsked: mail.ListWasAsked}
 	if l := mail.List; l != nil {
 		saved.topics, saved.leaves, saved.takenOff, saved.cameBy = slices.Clone(l.Topics), maps.Clone(l.LeavesOut), maps.Clone(l.TakenOff), l.At.CameBy
 		if l.At.Write != "" {
@@ -69,7 +69,7 @@ func newOwnMail(s *Session, mail SessionMail, host SessionMailHost) *ownMail {
 		}
 	}
 	times, most := s.times, min(s.times.RepeatMost, mailRepeatMost)
-	list := newFollows(followLimits{
+	list := newFollows(s.cfg.Session, followLimits{
 		putOff: times.PutOff, repeat: times.Repeat, repeatMost: most, stalled: times.Still, spread: s.spread,
 	}, mail.IsNew, saved, m.numbered(mail.Changes, 0, m.now()))
 	box := newInbox(s.cfg.Session, boxLimits{open: mostOpen, putOff: times.PutOff, repeat: times.Repeat, repeatMost: most, spread: s.spread, judge: m.judge})

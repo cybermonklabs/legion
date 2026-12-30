@@ -1089,7 +1089,7 @@
     },
     {
       "name": "a list with everything",
-      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"write\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[{\"topic\":\"notifications.>\",\"what\":[\"private_projects\",\"no_project\",\"direct_mail\",\"later_word\"]}],\"taken_off\":{\"10\":[\"a\"],\"9\":[],\"private_project\":[\"notifications.dispatch.acme.>\"]},\"left_out\":2,\"left_out_since\":1798387100000,\"came_by\":7},\"added\":[\"notifications.slack.>\"],\"refused\":[{\"topic\":\"notifications.github.acme.api.ci\",\"reason\":\"raw_ci\",\"instead\":\"notifications.github.acme.api.ci.>\"},{\"topic\":\"\",\"reason\":\"later_word\"}],\"later\":{\"topics\":[\"notifications.dispatch.acme.issue.ACME-1\"],\"retry_after_ms\":3000}}}",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"write\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\",\"notifications.>\",\"notifications.slack.>\"],\"leaves_out\":[{\"topic\":\"notifications.>\",\"what\":[\"private_projects\",\"no_project\",\"direct_mail\",\"later_word\"]}],\"taken_off\":{\"10\":[\"a\"],\"9\":[],\"private_project\":[\"notifications.dispatch.acme.>\"]},\"left_out\":2,\"left_out_since\":1798387100000,\"came_by\":7},\"added\":[\"notifications.slack.>\"],\"refused\":[{\"topic\":\"notifications.github.acme.api.ci\",\"reason\":\"raw_ci\",\"instead\":\"notifications.github.acme.api.ci.>\"},{\"topic\":\"\",\"reason\":\"later_word\"}],\"later\":{\"topics\":[\"notifications.dispatch.acme.issue.ACME-1\"],\"retry_after_ms\":3000}}}",
       "decoded": {
         "request_id": "0123456789abcdef0123456789abcdef",
         "result": {
@@ -1101,7 +1101,9 @@
             "list_id": "s1.0a",
             "topics": [
               "notifications.github.acme.api.pr.>",
-              "notifications.dispatch.acme.issue.ACME-1"
+              "notifications.dispatch.acme.issue.ACME-1",
+              "notifications.>",
+              "notifications.slack.>"
             ],
             "leaves_out": [
               {
@@ -1139,7 +1141,7 @@
     },
     {
       "name": "a change that stands with each field at its highest number or its longest text",
-      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllll\",\"list_seq\":9007199254740991,\"write\":\"ffffffffffffffffffffffffffffffff\",\"list_id\":\"sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"topics\":[],\"leaves_out\":[{\"topic\":\"a\",\"what\":[\"wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww\"]}],\"taken_off\":{\"rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr\":[\"a\"]},\"left_out\":9007199254740991,\"left_out_since\":9007199254740991,\"came_by\":9007199254740991},\"added\":[],\"refused\":[{\"topic\":\"a\",\"reason\":\"rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr\"}],\"later\":{\"topics\":[\"a\"],\"retry_after_ms\":9007199254740991},\"replaced\":{\"ses_b\":{\"status\":\"wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww\"},\"ses_c\":{\"status\":\"try_again\",\"retry_after_ms\":9007199254740991}},\"gap\":{\"gap_id\":\"ffffffffffffffffffffffffffffffff\",\"kind\":\"gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg\",\"session\":\"ses_a\",\"mailbox_id\":\"mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm\",\"last_lost\":9007199254740991,\"since\":9007199254740991},\"path_change_saved\":\"mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm\"}}",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllll\",\"list_seq\":9007199254740991,\"write\":\"ffffffffffffffffffffffffffffffff\",\"list_id\":\"sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"topics\":[\"notifications.github.acme.api.pr.>\"],\"leaves_out\":[{\"topic\":\"notifications.github.acme.api.pr.>\",\"what\":[\"wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww\"]}],\"taken_off\":{\"rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr\":[\"notifications.dispatch.acme.issue.ACME-1\"]},\"left_out\":9007199254740991,\"left_out_since\":9007199254740991,\"came_by\":9007199254740991},\"added\":[],\"refused\":[{\"topic\":\"notifications.slack.>\",\"reason\":\"rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr\"}],\"later\":{\"topics\":[\"notifications.github.acme.web.pr.>\"],\"retry_after_ms\":9007199254740991},\"replaced\":{\"ses_b\":{\"status\":\"wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww\"},\"ses_c\":{\"status\":\"try_again\",\"retry_after_ms\":9007199254740991}},\"gap\":{\"gap_id\":\"ffffffffffffffffffffffffffffffff\",\"kind\":\"gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg\",\"session\":\"ses_a\",\"mailbox_id\":\"mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm\",\"last_lost\":9007199254740991,\"since\":9007199254740991},\"path_change_saved\":\"mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm\"}}",
       "decoded": {
         "request_id": "0123456789abcdef0123456789abcdef",
         "result": {
@@ -1149,15 +1151,17 @@
             "list_seq": 9007199254740991,
             "write": "ffffffffffffffffffffffffffffffff",
             "list_id": "sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
-            "topics": [],
+            "topics": ["notifications.github.acme.api.pr.>"],
             "leaves_out": [
               {
-                "topic": "a",
+                "topic": "notifications.github.acme.api.pr.>",
                 "what": ["wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww"]
               }
             ],
             "taken_off": {
-              "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr": ["a"]
+              "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr": [
+                "notifications.dispatch.acme.issue.ACME-1"
+              ]
             },
             "left_out": 9007199254740991,
             "left_out_since": 9007199254740991,
@@ -1166,12 +1170,12 @@
           "added": [],
           "refused": [
             {
-              "topic": "a",
+              "topic": "notifications.slack.>",
               "reason": "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr"
             }
           ],
           "later": {
-            "topics": ["a"],
+            "topics": ["notifications.github.acme.web.pr.>"],
             "retry_after_ms": 9007199254740991
           },
           "replaced": {
@@ -1197,7 +1201,7 @@
     },
     {
       "name": "a change that stands with each field at its lowest number or its shortest text",
-      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"l\",\"list_seq\":1,\"write\":\"00000000000000000000000000000000\",\"list_id\":\"s\",\"topics\":[],\"leaves_out\":[{\"topic\":\"a\",\"what\":[\"w\"]}],\"taken_off\":{\"r\":[\"a\"]},\"left_out\":1,\"left_out_since\":1,\"came_by\":1},\"added\":[],\"refused\":[{\"topic\":\"a\",\"reason\":\"r\"}],\"later\":{\"topics\":[\"a\"],\"retry_after_ms\":1},\"replaced\":{\"ses_b\":{\"status\":\"w\"},\"ses_c\":{\"status\":\"try_again\",\"retry_after_ms\":1}},\"gap\":{\"gap_id\":\"00000000000000000000000000000000\",\"kind\":\"g\",\"session\":\"ses_a\",\"mailbox_id\":\"m\",\"last_lost\":1,\"since\":1},\"path_change_saved\":\"m\"}}",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"l\",\"list_seq\":1,\"write\":\"00000000000000000000000000000000\",\"list_id\":\"s\",\"topics\":[\"notifications.github.acme.api.pr.>\"],\"leaves_out\":[{\"topic\":\"notifications.github.acme.api.pr.>\",\"what\":[\"w\"]}],\"taken_off\":{\"r\":[\"notifications.dispatch.acme.issue.ACME-1\"]},\"left_out\":1,\"left_out_since\":1,\"came_by\":1},\"added\":[],\"refused\":[{\"topic\":\"notifications.slack.>\",\"reason\":\"r\"}],\"later\":{\"topics\":[\"notifications.github.acme.web.pr.>\"],\"retry_after_ms\":1},\"replaced\":{\"ses_b\":{\"status\":\"w\"},\"ses_c\":{\"status\":\"try_again\",\"retry_after_ms\":1}},\"gap\":{\"gap_id\":\"00000000000000000000000000000000\",\"kind\":\"g\",\"session\":\"ses_a\",\"mailbox_id\":\"m\",\"last_lost\":1,\"since\":1},\"path_change_saved\":\"m\"}}",
       "decoded": {
         "request_id": "0123456789abcdef0123456789abcdef",
         "result": {
@@ -1207,15 +1211,15 @@
             "list_seq": 1,
             "write": "00000000000000000000000000000000",
             "list_id": "s",
-            "topics": [],
+            "topics": ["notifications.github.acme.api.pr.>"],
             "leaves_out": [
               {
-                "topic": "a",
+                "topic": "notifications.github.acme.api.pr.>",
                 "what": ["w"]
               }
             ],
             "taken_off": {
-              "r": ["a"]
+              "r": ["notifications.dispatch.acme.issue.ACME-1"]
             },
             "left_out": 1,
             "left_out_since": 1,
@@ -1224,12 +1228,12 @@
           "added": [],
           "refused": [
             {
-              "topic": "a",
+              "topic": "notifications.slack.>",
               "reason": "r"
             }
           ],
           "later": {
-            "topics": ["a"],
+            "topics": ["notifications.github.acme.web.pr.>"],
             "retry_after_ms": 1
           },
           "replaced": {
@@ -1425,7 +1429,7 @@
     },
     {
       "name": "a replaced session and the one that has its mail with the longest names",
-      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"write\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"list_id\":\"s1.0a\",\"topics\":[],\"leaves_out\":[],\"taken_off\":{}},\"added\":[],\"refused\":[],\"replaced\":{\"sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\":{\"status\":\"held\",\"by\":\"sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\"}}}}",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"write\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"list_id\":\"s1.0a\",\"topics\":[],\"leaves_out\":[],\"taken_off\":{}},\"added\":[],\"refused\":[],\"replaced\":{\"sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\":{\"status\":\"held\",\"by\":\"ttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt\"}}}}",
       "decoded": {
         "request_id": "0123456789abcdef0123456789abcdef",
         "result": {
@@ -1444,7 +1448,7 @@
           "replaced": {
             "sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss": {
               "status": "held",
-              "by": "sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss"
+              "by": "ttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt"
             }
           }
         }
@@ -1947,7 +1951,7 @@
     },
     {
       "name": "words of a later release at their longest",
-      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"write\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[{\"topic\":\"a\",\"what\":[\"wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww\"]}],\"taken_off\":{\"rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr\":[\"a\"]}},\"added\":[],\"refused\":[]}}",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"write\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[{\"topic\":\"notifications.github.acme.api.pr.>\",\"what\":[\"wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww\"]}],\"taken_off\":{\"rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr\":[\"notifications.slack.>\"]}},\"added\":[],\"refused\":[]}}",
       "decoded": {
         "request_id": "0123456789abcdef0123456789abcdef",
         "result": {
@@ -1963,12 +1967,14 @@
             ],
             "leaves_out": [
               {
-                "topic": "a",
+                "topic": "notifications.github.acme.api.pr.>",
                 "what": ["wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww"]
               }
             ],
             "taken_off": {
-              "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr": ["a"]
+              "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr": [
+                "notifications.slack.>"
+              ]
             }
           },
           "added": [],
@@ -2405,19 +2411,19 @@
     },
     {
       "name": "a topic that leaves out an empty word",
-      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"write\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[{\"topic\":\"a\",\"what\":[\"later_word\",\"\"]}],\"taken_off\":{}},\"added\":[],\"refused\":[]}}",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"write\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[{\"topic\":\"notifications.github.acme.api.pr.>\",\"what\":[\"later_word\",\"\"]}],\"taken_off\":{}},\"added\":[],\"refused\":[]}}",
       "refused": true,
       "reason": "what 1 is not one lowercase word of at most 64 bytes"
     },
     {
       "name": "a topic that leaves out a word with a space",
-      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"write\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[{\"topic\":\"a\",\"what\":[\"Bad Word\"]}],\"taken_off\":{}},\"added\":[],\"refused\":[]}}",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"write\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[{\"topic\":\"notifications.github.acme.api.pr.>\",\"what\":[\"Bad Word\"]}],\"taken_off\":{}},\"added\":[],\"refused\":[]}}",
       "refused": true,
       "reason": "what 0 is not one lowercase word of at most 64 bytes"
     },
     {
       "name": "a topic that leaves out a word of 65 letters",
-      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"write\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"list_id\":\"s1.0a\",\"topics\":[],\"leaves_out\":[{\"topic\":\"a\",\"what\":[\"wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww\"]}],\"taken_off\":{}},\"added\":[],\"refused\":[]}}",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"write\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\"],\"leaves_out\":[{\"topic\":\"notifications.github.acme.api.pr.>\",\"what\":[\"wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww\"]}],\"taken_off\":{}},\"added\":[],\"refused\":[]}}",
       "refused": true,
       "reason": "what 0 is not one lowercase word of at most 64 bytes"
     },
@@ -2441,7 +2447,7 @@
     },
     {
       "name": "a refused topic without its reason",
-      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"write\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{}},\"added\":[],\"refused\":[{\"topic\":\"notifications.github.acme.api.pr.>\"}]}}",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"write\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{}},\"added\":[],\"refused\":[{\"topic\":\"notifications.github.acme.api.ci\"}]}}",
       "refused": true,
       "reason": "reason is not one lowercase word of at most 64 bytes"
     },
@@ -2459,13 +2465,13 @@
     },
     {
       "name": "a refused topic with one to follow that is no text",
-      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"write\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{}},\"added\":[],\"refused\":[{\"topic\":\"notifications.github.acme.api.pr.>\",\"reason\":\"raw_ci\",\"instead\":1}]}}",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"write\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{}},\"added\":[],\"refused\":[{\"topic\":\"notifications.github.acme.api.ci\",\"reason\":\"raw_ci\",\"instead\":1}]}}",
       "refused": true,
       "reason": "instead is not a string"
     },
     {
       "name": "a refused topic with an empty one to follow",
-      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"write\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{}},\"added\":[],\"refused\":[{\"topic\":\"notifications.github.acme.api.pr.>\",\"reason\":\"raw_ci\",\"instead\":\"\"}]}}",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"write\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{}},\"added\":[],\"refused\":[{\"topic\":\"notifications.github.acme.api.ci\",\"reason\":\"raw_ci\",\"instead\":\"\"}]}}",
       "refused": true,
       "reason": "instead is empty"
     },

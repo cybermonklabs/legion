@@ -152,7 +152,7 @@ func TestFollows_FO4_TheHostKnowsFewerTopics(t *testing.T) {
 	t.Run("the service has the list", func(t *testing.T) {
 		t.Parallel()
 		w := newFollowWorld()
-		w.disk.saved = followed{}
+		w.disk.saved = followRecord{}
 		w.starts()
 		w.calls = nil
 		w.plays(t, "the list is answered", "the list is answered")
@@ -162,8 +162,8 @@ func TestFollows_FO4_TheHostKnowsFewerTopics(t *testing.T) {
 	t.Run("nobody has it", func(t *testing.T) {
 		t.Parallel()
 		w := newFollowWorld()
-		w.disk.saved = followed{}
-		w.core.known, w.core.latest = followed{}, followed{}
+		w.disk.saved = followRecord{}
+		w.core.known = followBaseline{}
 		w.plays(t, "the service has no list any more", "the list is answered", "the host saves", "the host knows no list")
 		w.sees(t, "start", "gone")
 		if !slices.Equal(w.calls[:2], []string{"start", "start, whole []"}) {
@@ -173,7 +173,7 @@ func TestFollows_FO4_TheHostKnowsFewerTopics(t *testing.T) {
 	t.Run("nobody has it, and the program crashes", func(t *testing.T) {
 		t.Parallel()
 		w := newFollowWorld()
-		w.disk.saved = followed{}
+		w.disk.saved = followRecord{}
 		w.plays(t, "the service has no list any more", "the list is answered", "the host saves", "the host knows no list", "the program starts again", "the list is answered", "the host knows no list")
 		w.sees(t, "start; start", "gone; gone")
 	})
@@ -329,9 +329,10 @@ func TestFollows_FO15_TheFirstListHasNoAnswer(t *testing.T) {
 func TestFollows_FO16_ANewSessionIsSaidUntilItsFirstList(t *testing.T) {
 	t.Parallel()
 	w := newFollowWorld()
-	w.has, w.topics, w.disk.saved, w.wants, w.calls = false, nil, followed{}, map[string]bool{}, nil
-	w.core = newFollows(followSearchLimits(), true, followed{}, nil)
+	w.has, w.topics, w.disk.saved, w.wants, w.calls = false, nil, followRecord{}, map[string]bool{}, nil
+	w.core = newFollows(me, followSearchLimits(), true, followRecord{}, nil)
 	w.air = nil
+	w.core.renewed(w.context, w.now)
 	w.core.connect(true, w.now)
 	w.pump()
 	w.plays(t, "the list is answered", "the host gives its list", "the answer is lost", "time passes", "the list is answered", "the list is answered",
@@ -522,12 +523,12 @@ func TestFollows_LO11_AHeartbeatNeverReplacesTheOwnBase(t *testing.T) {
 	for _, seq := range []uint64{0, 7, 90} {
 		t.Run(callID(seq), func(t *testing.T) {
 			w := signsIn(t)
-			base, first := *w.core.base, w.core.first
+			base, first := *w.core.base(), w.core.first
 			h := followBeat{list: listNumber{"l1", seq}, answers: w.core.answers}
 			w.core.beats(h, w.now)
 			due := w.core.next(w.now)
-			if w.core.base == nil || *w.core.base != base || w.core.first != first {
-				t.Fatalf("heartbeat replaced own position or threshold: %+v, %+v", w.core.base, w.core.first)
+			if w.core.base() == nil || *w.core.base() != base || w.core.first != first {
+				t.Fatalf("heartbeat replaced own position or threshold: %+v, %+v", w.core.base(), w.core.first)
 			}
 			if due.list == nil || due.list.Start || due.list.Whole || due.list.Base == nil || *due.list.Base != base {
 				t.Fatalf("reconciliation = %+v, want own base without start or whole", due.list)
@@ -557,7 +558,7 @@ func TestFollows_FO5_RememberedListWaitsForItsMark(t *testing.T) {
 	for w.news != nil {
 		w.saves()
 	}
-	base := *w.core.base
+	base := *w.core.base()
 	w.plays(t, "the service has no list any more", "a heartbeat goes out", "the heartbeat is answered", "the list is answered")
 	if w.asked || w.air != nil || w.news == nil {
 		t.Fatalf("remembered recovery asks host or sends before save: host=%t air=%+v news=%+v", w.asked, w.air, w.news)
@@ -587,15 +588,15 @@ func TestFollows_FO6_AWholeListNeverIncludesUnansweredChanges(t *testing.T) {
 
 func TestFollows_FO20_SavedPositionStartsAndSurvivesNoList(t *testing.T) {
 	base := &native.SessionListBase{LogID: "earlier", ListSeq: 90211, Write: callID(91)}
-	f := newFollows(followSearchLimits(), false, followed{at: base, topics: []string{topicC}}, nil)
+	f := newFollows(me, followSearchLimits(), false, followRecord{followed: followed{at: base, topics: []string{topicC}}}, nil)
 	f.connect(true, boxStart)
 	first := f.next(boxStart).list
 	if first == nil || first.Base == nil || *first.Base != *base || !first.Start || len(first.Add) != 0 {
 		t.Fatalf("first request = %+v, want saved triple and no change", first)
 	}
 	f.answered(f.call.number, &native.SessionCallAnswer[native.SessionListResult]{Result: &native.SessionListResult{Status: native.SessionListStatusNoList}}, boxStart)
-	if f.base == nil || *f.base != *base {
-		t.Fatalf("no_list erased saved triple: %+v", f.base)
+	if f.base() == nil || *f.base() != *base {
+		t.Fatalf("no_list erased saved triple: %+v", f.base())
 	}
 }
 
@@ -603,7 +604,7 @@ func TestFollows_FO28_OnlyEqualStaysAreCompared(t *testing.T) {
 	for _, pair := range [][2]uint64{{0, 0}, {7, 7}, {0, 7}, {5, 7}, {7, 0}} {
 		t.Run(callID(pair[0])+"/"+callID(pair[1]), func(t *testing.T) {
 			base := &native.SessionListBase{LogID: "l1", ListSeq: 10, Write: callID(10)}
-			f := newFollows(followSearchLimits(), false, followed{at: base, topics: []string{topicC}, cameBy: pair[0]}, nil)
+			f := newFollows(me, followSearchLimits(), false, followRecord{followed: followed{at: base, topics: []string{topicC}, cameBy: pair[0]}}, nil)
 			f.connect(true, boxStart)
 			f.next(boxStart)
 			l := &native.SessionList{SessionListBase: native.SessionListBase{LogID: "l1", ListSeq: 11, Write: callID(11)}, CameBy: pair[1]}
@@ -665,7 +666,7 @@ func TestFollows_HB11_OnlySavedNumberAndWriteConfirm(t *testing.T) {
 		w.saves()
 	}
 	for _, run := range []struct{ read, gaps, wrong bool }{{false, false, false}, {true, true, false}, {true, false, true}, {true, false, false}} {
-		h := followBeat{list: listNumber{w.core.base.LogID, w.core.base.ListSeq}, write: w.core.base.Write, listRead: run.read, gaps: run.gaps, answers: w.core.answers, sent: w.now}
+		h := followBeat{list: listNumber{w.core.base().LogID, w.core.base().ListSeq}, write: w.core.base().Write, listRead: run.read, gaps: run.gaps, answers: w.core.answers, sent: w.now}
 		if run.wrong {
 			h.write = "other"
 		}
@@ -722,7 +723,7 @@ func TestFollows_LO12_SearchRecoveryBoundaries(t *testing.T) {
 		w, _ := replayFollows(events)
 		w.settles()
 		if w.wrong != "" {
-			t.Errorf("%v: %s; calls=%q heard=%q saved=%+v latest=%+v known=%+v", events, w.wrong, w.calls, w.heard, w.disk.saved, w.core.latest, w.core.known)
+			t.Errorf("%v: %s; calls=%q heard=%q saved=%+v known=%+v", events, w.wrong, w.calls, w.heard, w.disk.saved, w.core.willHave())
 		}
 	}
 }
@@ -825,7 +826,7 @@ func TestFollows_FO24_PassiveRightsWaitIsPerPairAndNeverGatesReads(t *testing.T)
 			w := signsIn(t)
 			f := w.core
 			f.context = "ours"
-			f.latest.context = "theirs"
+			f.rights = followRights{context: "theirs"}
 			f.restated[followContexts{"ours", "theirs"}] = w.now
 			f.reconcile, f.differs = followNeed{true, f.calls}, native.SessionListBase{LogID: "l1", ListSeq: 90, Write: callID(90)}
 			if d := f.next(w.now); d.token || d.list != nil {
@@ -843,7 +844,7 @@ func TestFollows_FO24_PassiveRightsWaitIsPerPairAndNeverGatesReads(t *testing.T)
 				f.saved = []string{topicC}
 				at = w.now
 			case "new pair":
-				f.latest.context = "another"
+				f.rights = followRights{context: "another"}
 				at = w.now
 			}
 			d := f.next(at)
@@ -870,7 +871,7 @@ func TestFollows_FO25_EachOutgoingObligationChecksHeldRights(t *testing.T) {
 		w := signsIn(t)
 		f := w.core
 		f.context = "ours"
-		f.latest.context = "theirs"
+		f.rights = followRights{context: "theirs"}
 		f.restated[followContexts{"ours", "theirs"}] = w.now
 		if saved {
 			f.saved = []string{topicC}
@@ -901,11 +902,11 @@ func TestFollows_FO27_RenewalNeitherCreatesNorClearsStart(t *testing.T) {
 			if run == "whole" {
 				f.signs = followNeed{true, f.calls}
 				f.owes = followNeed{true, f.calls}
-				f.sendsWhole([]string{topicC}, w.now)
+				f.sendsWhole([]string{topicC}, nil, w.now)
 				f.listWasAsked = true
 			}
-			f.latest.context = "theirs"
-			base := *f.base
+			f.rights = followRights{context: "theirs"}
+			base := *f.base()
 			if !f.next(w.now).token {
 				t.Fatal("mismatch did not ask fresh token")
 			}
@@ -925,7 +926,7 @@ func TestFollows_FO30_RememberedDeferredFollowIsAtomicAndStable(t *testing.T) {
 		f.signs = followNeed{true, f.calls}
 		f.owes = followNeed{true, f.calls}
 		f.listWasAsked = true
-		f.sendsWhole([]string{topicC}, w.now)
+		f.sendsWhole([]string{topicC}, nil, w.now)
 		f.next(w.now)
 		result := &native.SessionListResult{Status: native.SessionListStatusStored, List: &native.SessionList{SessionListBase: native.SessionListBase{LogID: "l1", ListSeq: 30, Write: callID(30)}, ListID: "stable"}, Later: &native.SessionTopicsLater{Topics: []string{topicC}, RetryAfterMs: 30000}}
 		number := f.call.number
@@ -943,7 +944,7 @@ func TestFollows_FO30_RememberedDeferredFollowIsAtomicAndStable(t *testing.T) {
 		if newerEnd {
 			changes = append(changes, followChange{topic: topicC, ends: true, number: 400, id: "host-end"})
 		}
-		restarted := newFollows(followSearchLimits(), false, *n.list, changes)
+		restarted := newFollows(me, followSearchLimits(), false, followRecord{followed: *n.list}, changes)
 		restarted.connect(true, w.now)
 		r := restarted.next(w.now).list
 		if r == nil || len(r.Add)+len(r.Remove) != 0 {
@@ -968,9 +969,7 @@ func TestFollows_LO11_LowerChangedWaitsForHostAndRestoredNotice(t *testing.T) {
 		for _, base := range []uint64{90211, 5000000} {
 			w := signsIn(t)
 			f := w.core
-			f.base = &native.SessionListBase{LogID: "l1", ListSeq: base, Write: callID(base)}
-			f.known.at = f.base
-			f.latest.at = f.base
+			f.known.at = &native.SessionListBase{LogID: "l1", ListSeq: base, Write: callID(base)}
 			if sign {
 				f.signs = followNeed{true, f.calls}
 				f.owes = followNeed{true, f.calls}
@@ -1004,7 +1003,7 @@ func TestFollows_LO11_LowerChangedWaitsForHostAndRestoredNotice(t *testing.T) {
 func TestFollows_LO14_WriteIdentityAndUnreadableBase(t *testing.T) {
 	w := signsIn(t)
 	f := w.core
-	base := *f.base
+	base := *f.base()
 	h := followBeat{list: listNumber{base.LogID, base.ListSeq}, write: "different", listRead: true, sent: w.now, answers: f.answers}
 	if f.beats(h, w.now) {
 		t.Fatal("equal number with different write confirmed")
@@ -1014,14 +1013,14 @@ func TestFollows_LO14_WriteIdentityAndUnreadableBase(t *testing.T) {
 		t.Fatalf("write reconciliation = %+v", d)
 	}
 	f.answered(f.call.number, &native.SessionCallAnswer[native.SessionListResult]{Refusal: &native.SessionCallRefusal{Code: native.SessionCallRefusalUnavailable, RetryAfterMs: 1000}}, w.now)
-	if *f.base != base || f.next(w.now).asksHost {
+	if *f.base() != base || f.next(w.now).asksHost {
 		t.Fatal("unreadable base adopted or started whole recovery")
 	}
 }
 
 func TestFollows_LO15_StartupBaseAndRunningNewLogAreDifferent(t *testing.T) {
 	base := &native.SessionListBase{LogID: "old", ListSeq: 90, Write: callID(90)}
-	f := newFollows(followSearchLimits(), false, followed{at: base, topics: []string{topicC}}, nil)
+	f := newFollows(me, followSearchLimits(), false, followRecord{followed: followed{at: base, topics: []string{topicC}}}, nil)
 	f.connect(true, boxStart)
 	r := f.next(boxStart).list
 	if r == nil || r.Base == nil || *r.Base != *base || r.Whole {

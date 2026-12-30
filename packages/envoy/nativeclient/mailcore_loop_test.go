@@ -2,6 +2,7 @@ package nativeclient
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -92,6 +93,23 @@ func TestMailCore_EN4_WithoutASignInNoPageIsWaitedFor(t *testing.T) {
 	}
 }
 
+func TestMailCore_EN4_AfterNoListTheEndWaitsForNoReceipt(t *testing.T) {
+	t.Parallel()
+	w := signedCore(t)
+	w.hears(1)
+	w.page(pageOf(1, 1))
+	w.handles(nameOf(1))
+	w.reconnects("ours")
+	w.ends(true)
+	if w.read == nil || !w.c.isBusy() {
+		t.Fatalf("the read %+v is out and the core is busy %t, want the page before the receipt", w.read, w.c.isBusy())
+	}
+	w.mailSaysNoList()
+	if w.c.isBusy() {
+		t.Fatal("the end waits for a receipt that cannot go: no page comes without a sign-in, and none follows")
+	}
+}
+
 func TestMailCore_HB8_WhatCameLiveAndWhatByAPage(t *testing.T) {
 	t.Parallel()
 	w := signedCore(t)
@@ -145,5 +163,94 @@ func TestMailCore_RC8_TheLastHandledCopyOfTheFirstPageAlone(t *testing.T) {
 	}
 	if due := w.c.next(w.now); due.lastHandled != nil {
 		t.Fatalf("on the next connection %+v is told once more", due.lastHandled)
+	}
+}
+
+func TestMailCore_EN6_AReceiptAndARefusalGoWhileNoListStands(t *testing.T) {
+	t.Parallel()
+	for _, forGood := range []bool{false, true} {
+		w := signedCore(t)
+		w.hears(2)
+		w.page(pageOf(2, 1, 2))
+		w.hasGiven(nameOf(1), nameOf(2))
+		w.c.list.beats(followBeat{list: listNumber{listAt(100).LogID, 0}, answers: w.c.list.answers}, w.now)
+		w.pump()
+		w.recovers()
+		receipts := len(w.receipts)
+		w.handles(nameOf(1))
+		at := slices.IndexFunc(w.c.box.items, func(i *boxItem) bool { return i.key == nameOf(2) })
+		w.c.said(nameOf(2), w.c.box.items[at].given, boxNever, native.SessionRefuseReason{DeadLetterReason: native.DeadLetterReason{Kind: native.RefuseKindHostRefused}}, w.now)
+		due := w.c.next(w.now)
+		if len(w.receipts) != receipts+1 || w.receipts[receipts].Places[me] != spotOf(1) || len(due.box.refusals) != 1 || due.box.refusals[0].Seq != 2 {
+			t.Fatalf("while no list stands the receipts %+v and the refusals %+v go, want one receipt for copy 1 and the refusal of copy 2", w.receipts[receipts:], due.box.refusals)
+		}
+		if !forGood {
+			continue
+		}
+		w.c.stops()
+		w.c.list.held = true
+		w.c.list.end(w.now.Add(20 * time.Second))
+		w.pump()
+		w.answer(native.SessionListResult{Status: native.SessionListStatusNoList})
+		if !w.c.isBusy() {
+			t.Fatal("the end waits neither for the receipt nor for the refusal")
+		}
+		w.confirmReceipt()
+		if !w.c.isBusy() {
+			t.Fatal("the end does not wait for the refusal")
+		}
+		w.c.box.refusalAnswered(nameOf(2), w.c.box.refusals[nameOf(2)].number, &native.SessionCallAnswer[native.SessionRefuseResult]{Result: &native.SessionRefuseResult{Status: native.SessionRefuseStatusRefused}}, w.now)
+		w.pump()
+		if w.c.isBusy() {
+			w.confirmReceipt()
+		}
+		if w.c.isBusy() || w.list != nil {
+			t.Fatalf("both have their answers, the end waits %t and %+v has gone before it may", w.c.isBusy(), w.list)
+		}
+		w.c.list.letsEnd(w.now, time.Second)
+		w.pump()
+		if w.list == nil || w.list.End == "" {
+			t.Fatalf("after both answers %+v goes, want the end of the list", w.list)
+		}
+	}
+}
+
+func TestMailCore_EN6_OnAConnectionWithoutAPageTheEndWaitsForNoReceipt(t *testing.T) {
+	t.Parallel()
+	w := signedCore(t)
+	w.hears(1)
+	w.page(pageOf(1, 1))
+	w.c.disconnect()
+	w.handles(nameOf(1))
+	receipts := len(w.receipts)
+	w.connects("ours")
+	w.c.list.beats(followBeat{list: listNumber{listAt(100).LogID, 0}, answers: w.c.list.answers}, w.now)
+	w.pump()
+	w.answer(native.SessionListResult{Status: native.SessionListStatusNoList})
+	w.c.stops()
+	w.c.list.end(w.now.Add(20 * time.Second))
+	w.pump()
+	if w.c.isBusy() || len(w.receipts) != receipts {
+		t.Fatalf("the end waits %t and %d receipts go, want neither: no page has come, and none will", w.c.isBusy(), len(w.receipts)-receipts)
+	}
+}
+
+func TestMailCore_RC8_OnlyAPageThatCountsBringsTheLastHandledMessage(t *testing.T) {
+	t.Parallel()
+	w := newCoreCase(t, coreSaved(90))
+	w.answer(coreList(native.SessionListStatusStored, 100))
+	w.persist()
+	w.c.box.beats(boxBeat{store: storeTwo, at: w.now}, w.now)
+	for _, store := range []string{storeOne, storeTwo} {
+		p := pageOf(1)
+		p.MailboxID = store
+		p.HostHandled = &native.SessionHandled{LogID: logOne, LogSeq: 1, MessageID: "in " + store}
+		if err := w.c.paged(w.c.box.read.number, &native.SessionCallAnswer[native.SessionMailPage]{Result: &p}, w.now); err != nil {
+			t.Fatal(err)
+		}
+		due := w.c.next(w.now)
+		if told := due.lastHandled != nil; told != (store == storeTwo) {
+			t.Fatalf("after the page of mailbox %s the last handled message is %+v, want only that of the present mailbox", store, due.lastHandled)
+		}
 	}
 }
