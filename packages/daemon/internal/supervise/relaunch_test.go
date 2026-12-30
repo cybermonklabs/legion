@@ -844,3 +844,51 @@ func TestARelaunchSentenceDeliveryGivesWayToANewerTask(t *testing.T) {
 		}
 	})
 }
+
+func TestAnOperatorTaskTakesThePlaceOfARelaunchSentenceDeliveryATurnTookWhoseResultIsStillToCome(t *testing.T) {
+	t.Parallel()
+	const task = "review it"
+	h := newHarness(t)
+	h.reach(StateIdle)
+	h.observe(runtime.Gone)
+	h.relaunched()
+	relaunch := h.pending()
+	if !relaunchTask(relaunch.ID) || !slices.Contains(h.outstanding(), relaunch.ID) {
+		t.Fatalf("the relaunched claim holds %+v with %v outstanding, want the relaunch's delivery acknowledged", relaunch, h.outstanding())
+	}
+
+	h.must(StreamTurnStart{Claim: testToken})
+	h.mustQuiet(StreamTurnEnd{Claim: testToken})
+	if p := h.pending(); h.state() != StateIdle || p.ID != relaunch.ID || p.ConfirmedAt.IsZero() || !slices.Contains(h.outstanding(), relaunch.ID) {
+		t.Fatalf("after the turn that took the relaunch's delivery ended without its result the claim is %s holding %+v with %v outstanding, want it idle with that delivery confirmed and its result still to come",
+			h.state(), p, h.outstanding())
+	}
+	h.wantEndedTold(true, relaunch.ID, "once the turn took the relaunch's delivery")
+	before := len(h.prompts())
+
+	h.must(RequestDeliver{Claim: testToken, Task: task, Reason: "operator task"})
+
+	taken := h.records.of("supervise: the pending task was taken by a turn, so the newer task takes its place")
+	if len(taken) != 1 {
+		t.Fatalf("the operator's task logged %d lines that the taken delivery gives way to it, want one; log:\n%s", len(taken), h.logs.String())
+	}
+	if id, ok := taken[0].attr("taken"); !ok || id.String() != relaunch.ID {
+		t.Fatalf("the line names the taken delivery %v, want %s", id, relaunch.ID)
+	}
+	p := h.pending()
+	if p.ID == relaunch.ID || p.Relaunch() || p.Task != task || !p.ConfirmedAt.IsZero() {
+		t.Fatalf("the claim holds %+v after the operator's task, want that task in the place of the relaunch's delivery", p)
+	}
+	if stored, held := h.store.delivery(testToken); !held || stored.ID != p.ID {
+		t.Fatalf("the store holds the delivery %+v (held %v), want the operator's task %s in the place of the retired relaunch delivery", stored, held, p.ID)
+	}
+	h.wantEndedTold(false, "", "once the operator's task took the place of the relaunch's delivery")
+	prompts := h.prompts()
+	if want := relaunchSentence(h.claim().EndedWork, true) + "\n\n" + task; len(prompts) != before+1 ||
+		prompts[before].DeliveryID != p.ID || prompts[before].Message != want {
+		t.Fatalf("the claim was sent %+v after the operator's task, want %q alone under %s", prompts[before:], want, p.ID)
+	}
+
+	h.must(StreamTurnStart{Claim: testToken})
+	h.wantEndedTold(true, p.ID, "once a turn took the operator's task")
+}
