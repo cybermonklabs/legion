@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -158,7 +159,7 @@ func TestAnAskStateWriteSkipsADocumentRetiredAfterItsListWasRead(t *testing.T) {
 		t.Fatalf("begin the retirement: %v", err)
 	}
 	defer retirement.Rollback(ctx)
-	if _, err := docs.RetireDocument(ctx, retirement, notes.ID, alice, "The test retires it."); err != nil {
+	if _, err := docs.RetireDocument(ctx, retirement, events.NewBroker(), notes.ID, alice, "The test retires it."); err != nil {
 		t.Fatalf("retire %s: %v", notes.ID, err)
 	}
 	written := make(chan error, 1)

@@ -797,7 +797,8 @@ func TestTheSweepSettlesAnUndeliverableMentionBehindItsOwnersLockHoldingNoTransa
 // superseded by the delivery sweep: the attempt that overtook it delivered the comment, so the
 // rule that decides what stands (model.MentionAttemptStandsSQL) leaves nothing to send, and
 // without the sweep's settle pass the attempt would stay pending for good. The sweep settles it
-// failed with possiblySentSupersededText, gives its claim back and sends nothing. That pass
+// failed with possiblySentSupersededText, gives its claim back, appends the attempt's one
+// comment.delivery receipt stating that outcome and sends nothing. That pass
 // (settleSupersededMentions) is one of the two this issue keeps running in production
 // (server.go, SettleDeliveries).
 //
@@ -818,7 +819,7 @@ func TestTheSweepSettlesAnOvertakenAttemptNoSenderSettled(t *testing.T) {
 	if retry.Code != http.StatusCreated {
 		t.Fatalf("retry the mention: status=%d body=%s", retry.Code, retry.Body.String())
 	}
-	asAnOlderBuildsAttempt(t, database, comment, 1, 0)
+	apitest.AsAnOlderBuildsAttempt(t, database, comment, 1, 0)
 	testserver.RelaySeededIntents(t, served, database, comment)
 	sent := testserver.WaitForCommentDeliveries(t, database, comment, "the Retry's attempt sent",
 		func(attempts []model.CommentDelivery) bool {
@@ -841,6 +842,11 @@ func TestTheSweepSettlesAnOvertakenAttemptNoSenderSettled(t *testing.T) {
 	}
 	if !apitest.UnclaimedSettled(t, database, comment, "session:s1", 1) {
 		t.Fatal("the attempt the sweep superseded kept a claim")
+	}
+	if receipts, row := apitest.CommentDeliveryReceipts(t, database, comment, "session:s1", 1),
+		apitest.CommentAttemptRow(t, database, comment, "session:s1", 1); receipts != row {
+		t.Fatalf("the comment.delivery receipts of the attempt the sweep superseded = %q, want the one receipt %q its settle appended",
+			receipts, row)
 	}
 	if sends := state.BodiesTo("s1"); len(sends) != 1 {
 		t.Fatalf("the listener took %v of the comment, want the Retry's send alone: a superseded attempt "+

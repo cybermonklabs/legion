@@ -83,6 +83,8 @@ var ServerWhileCallerResolvesForTest = (*server).whileCallerResolves
 
 var ServerWriteMeInboxForTest = (*server).writeMeInbox
 
+const SessionAnswersMaxCharsForTest = sessionAnswersMaxChars
+
 type SessionMoveAnswerForTest = sessionMoveAnswer
 
 type SessionMoveConsumedForTest = sessionMoveConsumed
