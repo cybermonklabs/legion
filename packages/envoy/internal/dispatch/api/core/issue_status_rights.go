@@ -120,7 +120,11 @@ func authorizeManagingParentClose(ctx context.Context, q Queryer, writer IssueWr
 }
 
 func authorizeRootDisplayStatus(ctx context.Context, q Queryer, writer IssueWriter, step IssueWriteStep, session, status string) error {
-	if writer.Actor.Proven && CredentialProvesSession(writer.Actor) && session == writer.Actor.ID && !writer.ProvesProjectDaemon(step.Project) {
+	if writer.ProvesProjectDaemon(step.Project) {
+		if tasks, err := RunsTaskWorkflow(ctx, q, step.Key); err != nil || !tasks {
+			return err
+		}
+	} else if writer.Actor.Proven && CredentialProvesSession(writer.Actor) && session == writer.Actor.ID {
 		holder, err := ReadIssueActorRole(ctx, q, step.Key, writer.Actor)
 		if err != nil {
 			return err

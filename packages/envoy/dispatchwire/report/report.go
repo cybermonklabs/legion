@@ -228,11 +228,34 @@ type TaskChanged struct {
 }
 
 // TaskDependencyWake identifies a source receipt and the issue that must read its current facts.
+// Seq is the source event's, never a revision of IssueKey. A daemon that does not know Type passes
+// over the event only where Seq is above 0, Notify is present and Payload is an object, and
+// otherwise reports a broken delivery. A session that follows IssueKey is shown an unreadable event
+// unless Actor is there, and nothing where the event is quiet.
 type TaskDependencyWake struct {
-	ID       int64  `json:"id"`
-	IssueKey string `json:"issue_key"`
-	Project  string `json:"project"`
-	Type     string `json:"type"`
+	ID       int64     `json:"id"`
+	IssueKey string    `json:"issue_key"`
+	Project  string    `json:"project"`
+	Seq      int64     `json:"seq"`
+	Type     string    `json:"type"`
+	Actor    WakeActor `json:"actor"`
+	Notify   bool      `json:"notify"`
+	Quiet    bool      `json:"quiet"`
+	Payload  struct{}  `json:"payload"`
+}
+
+// WakeActor names the writer of a wake.
+type WakeActor struct {
+	Kind string `json:"kind"`
+	ID   string `json:"id"`
+}
+
+// NewTaskDependencyWake answers the quiet wake of issue, in project, by the event source. Its Seq is
+// that event's own, or 1 for an event that no issue owns, which has none. A system actor writes it:
+// whoever wrote the source event did not act on issue, and its readers may not see that writer.
+func NewTaskDependencyWake(source, seq int64, issue, project string) TaskDependencyWake {
+	return TaskDependencyWake{ID: source, IssueKey: issue, Project: project, Seq: max(seq, 1),
+		Type: TaskDependencyChangedEvent, Actor: WakeActor{Kind: "system", ID: "dispatch-task-dependency"}, Quiet: true}
 }
 
 type Refusal struct {
