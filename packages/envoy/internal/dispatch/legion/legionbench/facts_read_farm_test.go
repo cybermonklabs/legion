@@ -10,13 +10,15 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-const boardReadRuns = 11
+const (
+	boardReadRuns     = 11
+	boardReadSettings = `set local enable_seqscan = off; set local plan_cache_mode = force_generic_plan`
+)
 
 type planNode struct {
 	Type          string     `json:"Node Type"`
@@ -125,7 +127,7 @@ func TestFarmBoardFactsRead(t *testing.T) {
 		{name: "closed", sql: reads.Closed.SQL, types: []string{"text", "text[]", "text[]"}, literals: []string{project, keys, roots}},
 	}
 	generic := func(name, statement string, types, literals []string) planNode {
-		plan := explaintest.AnalyzedGenericPlan(t, ctx, connection, name, statement, types, literals, legionfacts.BoardReadSettings)
+		plan := explaintest.AnalyzedGenericPlan(t, ctx, connection, name, statement, types, literals, boardReadSettings)
 		var root planNode
 		if err := json.Unmarshal(plan, &root); err != nil {
 			t.Fatalf("decode the plan: %v", err)

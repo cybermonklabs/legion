@@ -1,19 +1,18 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 # gazelle:build_tags farm
+# gazelle:build_tags testhooks
 
 go_library(
     name = "legionfacts",
     srcs = [
-        "close.go",
         "consumer.go",
         "facts.go",
         "feeds.go",
         "kept.go",
         "scope.go",
-        "settled.go",
+        "settled_testhooks.go",
         "store.go",
-        "stored_numbers.go",
         "workflow_feed.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/legionfacts",
@@ -56,11 +55,13 @@ go_test(
         "join_test.go",
         "kept_bounds_test.go",
         "kept_farm_test.go",
+        "kept_hooks_test.go",
         "later_page_loss_test.go",
         "lock_waits_test.go",
         "main_pass_oracle_test.go",
         "measurement_farm_test.go",
         "narrow_read_test.go",
+        "numbers_reader_test.go",
         "parent_standing_flip_test.go",
         "pass_line_test.go",
         "pass_reads_bound_test.go",
@@ -93,6 +94,7 @@ go_test(
         "statement_tracer_test.go",
         "stored_numbers_test.go",
         "stored_repo_test.go",
+        "stored_rows_test.go",
         "title_stands_test.go",
         "touched_scope_crossover_farm_test.go",
         "touched_scope_farm_test.go",

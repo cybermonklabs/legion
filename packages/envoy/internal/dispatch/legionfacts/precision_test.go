@@ -46,7 +46,7 @@ func TestAStoredRowGrownToAMomentIsTheComputationAtThatMomentToATenThousandthOfA
 				grown++
 			}
 			compared++
-			want := computation.FactsAt(moment)
+			want := computation.Grown(computation.Growth, moment.Sub(computation.AsOf))
 			got := map[string]float64{"work_hours": row.WorkHours, "slot_hours": row.SlotHours}
 			wanted := map[string]float64{"work_hours": want.WorkHours, "slot_hours": want.SlotHours}
 			for column, hours := range row.PhaseHours {

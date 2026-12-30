@@ -42,6 +42,23 @@ type repairRig struct {
 	duringRead func()
 }
 
+func (p *Publisher) Read(ctx context.Context, o Object, callerKind string) (Read, error) {
+	stream := p.RawStream
+	if stream == "" {
+		stream = testnatsstream.NotificationsStream
+	}
+	r, _, err := p.readInStream(ctx, o, callerKind, stream, 0, nil)
+	return r, err
+}
+
+func (p *Publisher) Repair(ctx context.Context, o Object, f Fields, callerKind string) ([]envoybustest.StoredAck, error) {
+	r, err := p.Read(ctx, o, callerKind)
+	if err != nil {
+		return nil, err
+	}
+	return p.PublishRead(ctx, r, f)
+}
+
 func newRepairRig(t *testing.T, change func(*nats.StreamConfig), mint ...http.HandlerFunc) *repairRig {
 	t.Helper()
 	client, err := envoybustest.ConnectOwningStream([]string{testnats.URL(t)}, envoybustest.WithReplicas(1))

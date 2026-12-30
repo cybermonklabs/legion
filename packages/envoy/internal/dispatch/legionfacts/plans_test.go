@@ -17,64 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-func TestReadClosedInReadsTheClosedFactsIndex(t *testing.T) {
-	ctx := t.Context()
-	pool := factsDatabase(t)
-	now := time.Date(2026, 11, 13, 0, 0, 0, 0, time.UTC)
-	if _, err := pool.Exec(ctx, `
-		insert into issue_facts (project_key, issue_key, opened_at, closed_at)
-		select project, project || '-' || n, $1::timestamptz - make_interval(days => n % 365 + 10),
-		       case when n % 10 <> 0 then $1::timestamptz - make_interval(days => n % 365) end
-		from unnest(array['FA', 'FB', 'FC', 'FD', 'FE']) as project, generate_series(1, 4000) as n
-		order by n % 365 desc, project
-	`, now); err != nil {
-		t.Fatalf("seed the facts: %v", err)
-	}
-	if err := testdb.ExecSetupMaintenance(ctx, pool, `analyze issue_facts`); err != nil {
-		t.Fatalf("analyze: %v", err)
-	}
-	from := now.AddDate(0, 0, -28)
-	closed, err := ReadClosedIn(ctx, pool, "FC", from, now, now)
-	if err != nil {
-		t.Fatalf("ReadClosedIn: %v", err)
-	}
-	want := []string{}
-	for n := 1; n <= 4000; n++ {
-		if n%10 != 0 && n%365 >= 1 && n%365 <= 28 {
-			want = append(want, fmt.Sprintf("FC-%d", n))
-		}
-	}
-	got := []string{}
-	for _, row := range closed {
-		got = append(got, row.Issue)
-	}
-	if slices.Sort(got); !slices.Equal(got, slices.Sorted(slices.Values(want))) {
-		t.Errorf("ReadClosedIn answered %d issues of FC closed in 28 days, want the %d the seed closed there; it missed %v", len(got), len(want), absent(want, setOf(got)))
-	}
-	var raw []byte
-	if err := pool.QueryRow(ctx, "explain (format json) "+wideSelect+closedInWhere, "FC", from, now).Scan(&raw); err != nil {
-		t.Fatalf("explain ReadClosedIn: %v", err)
-	}
-	connection, err := pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("acquire a connection for the plan: %v", err)
-	}
-	defer connection.Release()
-	generic := explaintest.GenericPlan(t, ctx, connection, "closed_in", wideSelect+closedInWhere, []string{"text", "timestamptz", "timestamptz"},
-		[]string{"'FC'", "'" + from.Format(time.RFC3339) + "'", "'" + now.Format(time.RFC3339) + "'"})
-	requireIndexReads(t, "ReadClosedIn", "issue_facts", "issue_facts_closed",
-		map[string]json.RawMessage{"with the values": explaintest.OnePlan(t, raw), "under the generic plan": generic})
-	t.Logf("ReadClosedIn answered %d issues of FC closed in 28 days", len(closed))
-}
-
-func setOf(keys []string) map[string]bool {
-	set := make(map[string]bool, len(keys))
-	for _, key := range keys {
-		set[key] = true
-	}
-	return set
-}
-
 func requireIndexReads(t *testing.T, read, relation, index string, plans map[string]json.RawMessage) {
 	t.Helper()
 	for how, plan := range plans {

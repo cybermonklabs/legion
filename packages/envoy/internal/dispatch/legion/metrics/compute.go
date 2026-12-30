@@ -5,18 +5,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
-)
-
-// Scope is which of a project's Legion issues a series counts: the cut every series of the Legion
-// evals is stored in (CutSeries), every issue, the roots of their trees or the rest.
-type Scope string
-
-const (
-	ScopeAll      Scope = "all"
-	ScopeRoots    Scope = "roots"
-	ScopeChildren Scope = "children"
 )
 
 // The bars of metric 2: Legion's six roles, each holding the phases that role works, a bar for each
@@ -104,13 +93,6 @@ func stepRolesOf(timeline []PhaseSpan) []string {
 	return roles
 }
 
-// ownBar is whether role names one of the seven bars (bars), not the bar of a role an issue's plan
-// defines: what tells the bars of such roles apart in an issue's parts and in a day's
-// (PhaseTimeDay, FoldPhaseTime).
-func ownBar(role string) bool {
-	return slices.ContainsFunc(bars, func(own bar) bool { return own.Role == role })
-}
-
 // The four classes of issue a Legion session filed (metric 4).
 const (
 	ClassInTreeAtDesign  = "in_tree_at_design"
@@ -119,17 +101,11 @@ const (
 	ClassByTheController = "by_the_controller"
 )
 
-// classes is every class, in the order legion-splitting's series list them.
-var classes = []string{ClassInTreeAtDesign, ClassInTreeLater, ClassOutOfTree, ClassByTheController}
-
-// FilingClasses returns the classes a filing may record, in display order.
-func FilingClasses() []string { return slices.Clone(classes) }
-
 // BarPart is one issue's part of one bar of metric 2: its hours on the bar and their five
 // segments, and whether any of its bar spans fall on the bar at all (HoldsHours), which is what a
 // bar's issue count counts. A bar's whole time is the sum of its parts' segments, and its median
-// per issue is the median of its parts' segment totals, one per finished issue (barPartsOf,
-// PhaseTimeDay, FoldPhaseTime). Hours is that total rounded as every number of a fold is.
+// per issue is the median of its parts' segment totals, one per finished issue (barPartsOf). Hours
+// is that total rounded (round).
 type BarPart struct {
 	Hours      float64  `json:"hours"`
 	HoldsHours bool     `json:"holds_hours"`
@@ -419,8 +395,7 @@ func firstWorkerEvent(issue *Issue) (time.Time, bool) {
 
 // barPartsOf is one issue's part of metric 2, keyed by role: its time on each of its bars
 // (barsOf), shared out over the five segments, each hour going to the first segment of the
-// precedence that holds. The per-issue facts store these parts (ProjectFactsClosed) and
-// PhaseTimeDay adds them up across the finished issues.
+// precedence that holds. The per-issue facts store these parts (ProjectFactsClosed).
 //
 // The hours shared out are the issue's work time and nothing else (the spec's "Rule details —
 // Parked and pre-work hours in phase time": "An hour that work time to merge leaves out is on no
@@ -458,8 +433,7 @@ type reworkRow struct {
 }
 
 // reworkOf is one issue's part of metric 3, whose hours after the first review are the measure of
-// its bar spans from that review on. The per-issue facts store these parts
-// (ProjectFactsClosed) and ReworkDay adds them up across the finished issues.
+// its bar spans from that review on. The per-issue facts store these parts (ProjectFactsClosed).
 func (c *computation) reworkOf(issue *Issue) reworkRow {
 	phases := c.timelineOf(issue)
 	row := reworkRow{reviewRounds: reviewRounds(issue, phases), sentBack: sentBackOnce(issue, phases)}
@@ -694,17 +668,6 @@ func tablePhase(phase string) string {
 	return phase
 }
 
-// quantile is the q-th quantile of samples in ascending order, "linear interpolation between the
-// closest ranks", and zero for none: the delivery measures' own rule (measures.Quantile), rounded
-// as every number of a fold is.
-func quantile(sorted measures.SortedSamples, q float64) float64 {
-	if sorted.Len() == 0 {
-		return 0
-	}
-	return round(sorted.Quantile(q))
-}
-
-// hours is a duration in hours, rounded as every number of a fold is.
 func hours(spent time.Duration) float64 {
 	return round(spent.Hours())
 }
@@ -713,15 +676,4 @@ func hours(spent time.Duration) float64 {
 // answer carries floating-point noise.
 func round(value float64) float64 {
 	return math.Round(value*1e4) / 1e4
-}
-
-// rounded rounds each of a bar's segments.
-func rounded(segments Segments) Segments {
-	return Segments{
-		WaitingOnPerson:   round(segments.WaitingOnPerson),
-		InATurn:           round(segments.InATurn),
-		CIWait:            round(segments.CIWait),
-		WaitingOnChildren: round(segments.WaitingOnChildren),
-		Idle:              round(segments.Idle),
-	}
 }

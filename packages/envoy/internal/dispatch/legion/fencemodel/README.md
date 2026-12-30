@@ -38,7 +38,7 @@ It checks that both tests exist and stops before the model pipeline if either fa
 The manifest selects only `TestTheFenceCodeAgreesWithItsModel`, so baseline-only regression assertions never run against a planted fault.
 
 The models command passes the depth's seeds and its count of traces per seed (`LEGION_MODEL_SEEDS`, `LEGION_MODEL_CASES`).
-A run of the test by name with `go test` uses one seed and 24 traces of 32 steps.
+A run of the test by name with `go test` takes `-tags testhooks`, since the hooks are compiled only with it, and uses one seed and 24 traces of 32 steps.
 It needs `DISPATCH_TEST_DATABASE_URL` and the pinned Quint, as [Tools](../../../../../../tests/models/README.md#tools) says.
 
 ## Planted faults

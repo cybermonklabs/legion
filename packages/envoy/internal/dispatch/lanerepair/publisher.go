@@ -47,34 +47,7 @@ func (p *Publisher) CopyStream() string {
 	return cievidence.CopiesStream
 }
 
-// Pending is how many messages Dispatch's CI durable (bus.DispatchCIDurable) holds that it has not
-// delivered yet, its num_pending, and whether the hub holds the durable: what the repair's cutoff
-// reads before a pass (plan D7).
-func (p *Publisher) Pending(ctx context.Context) (pending uint64, exists bool, err error) {
-	state, err := p.Bus.CIConsumerInfoOn(ctx, p.CopyStream(), bus.DispatchCIDurable)
-	if err != nil {
-		return 0, false, fmt.Errorf("lanerepair: read %s: %w", bus.DispatchCIDurable, err)
-	}
-	return state.NumPending, state.Exists, nil
-}
-
 var publishWaits = []time.Duration{time.Second, 2 * time.Second, 4 * time.Second}
-
-// Read reads o once, its calls to GitHub counted under callerKind (githubrate.WithCaller): it
-// mints o's repository's installation token, reads the selected stream's last sequence and epoch
-// as the read's boundary (the notification stream if RawStream is unset), and reads o with
-// Readers[o.Kind]. It publishes nothing and keeps each answer as GitHub gave it: Publish removes a
-// check run's output.text when it publishes it. A complete refusal to mint an installation
-// token answers one Answer of phase contracts.RepairPhaseToken with GitHub's status and no
-// body. An error is a read with no answer to publish, including a cut-off token refusal.
-func (p *Publisher) Read(ctx context.Context, o Object, callerKind string) (Read, error) {
-	stream := p.RawStream
-	if stream == "" {
-		stream = bus.Stream
-	}
-	r, _, err := p.readInStream(ctx, o, callerKind, stream, 0, nil)
-	return r, err
-}
 
 // ReadInEpoch snapshots the copy stream and lets the caller claim a recovery after credentials
 // are ready and before its object request. It reports whether that request may have reached GitHub,
@@ -172,16 +145,6 @@ func mintStatus(err error) (int, bool) {
 func (p *Publisher) PublishRead(ctx context.Context, r Read, f Fields) ([]bus.StoredAck, error) {
 	owner, repo, _ := strings.Cut(r.Object.Repo, "/")
 	return p.Publish(ctx, contracts.GithubCIRepairSubject(owner, repo), r, f)
-}
-
-// Repair reads o (Read) and publishes its answers (PublishRead), for a caller that needs nothing
-// between the two.
-func (p *Publisher) Repair(ctx context.Context, o Object, f Fields, callerKind string) ([]bus.StoredAck, error) {
-	r, err := p.Read(ctx, o, callerKind)
-	if err != nil {
-		return nil, err
-	}
-	return p.PublishRead(ctx, r, f)
 }
 
 // Publish is PublishRead's publish on subject, for a caller that fills r itself: the backfill,

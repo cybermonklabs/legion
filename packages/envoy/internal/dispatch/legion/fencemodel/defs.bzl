@@ -6,6 +6,7 @@ load("@rules_go//go:def.bzl", _go_test = "go_test", _go_test_binary = "go_test_b
 load("//bazel:go_patch.bzl", "go_patched_library")
 load("//bazel/go:defs.bzl", "all_files")
 load("//bazel/tools:defs.bzl", "with_tools_test")
+load("//packages/envoy:test_tags.bzl", "envoy_test_tags")
 
 def _fault_executable(inner, fault):
     return "%s_%s" % (inner, fault)
@@ -13,7 +14,8 @@ def _fault_executable(inner, fault):
 def go_inner_test(name, deps = [], fault_base = None, faults = {}, **kwargs):
     """rules_go's go_test, tagged ci-inner and manual, with no args or services of its own, and
     for each of `faults` a test executable, `<name>_<fault>`, tagged manual, which links
-    `fault_base` built from that fault's patch.
+    `fault_base` built from that fault's patch. Each compiles with the package's envoy_test_tags,
+    as bazel/go/defs.bzl's go_test does.
 
     The manual tag keeps the test out of the ci job, which tests with --test_tag_filters=-manual,
     so only the model's target runs it, and that target carries every attribute of the run
@@ -39,7 +41,8 @@ def go_inner_test(name, deps = [], fault_base = None, faults = {}, **kwargs):
       **kwargs: passed to rules_go's go_test (srcs).
     """
     all_files()
-    _go_test(name = name, deps = deps, data = ["//:bazel_pins"], tags = ["ci-inner", "manual"], **kwargs)
+    gotags = envoy_test_tags(native.package_name())
+    _go_test(name = name, deps = deps, data = ["//:bazel_pins"], gotags = gotags, tags = ["ci-inner", "manual"], **kwargs)
     if faults and fault_base not in deps:
         fail("%s: fault_base %r is not one of its deps, so no fault's patch would reach the test" % (name, fault_base))
     for fault, patch in faults.items():
@@ -50,6 +53,7 @@ def go_inner_test(name, deps = [], fault_base = None, faults = {}, **kwargs):
             name = executable,
             deps = [":" + library if dep == fault_base else dep for dep in deps],
             data = ["//:bazel_pins"],
+            gotags = gotags,
             tags = ["manual"],
             testonly = True,
             **kwargs

@@ -1,10 +1,8 @@
 // Package legionfacts computes one issue's stored Legion facts and writes them to issue_facts
 // (dispatch://INFRA-2915), with the issues Legion sessions filed, which it writes to
 // issue_filings (dispatch://INFRA-2916). The facts are computed once and stored as rows, so a
-// reader of them reads rows and computes nothing but the close of each open part at its own
-// clock (Row.At): the board reads a project's open rows and the closed rows it shows, and joins
-// the two (ReadOpen, ReadShownClosed, Join), and a reader of the Legion measures reads the issues
-// closed in a window (ReadClosedIn) and the filings made in one (ReadFilingsIn).
+// reader of them reads rows and computes nothing but the growth of each open part to its own
+// clock (metrics.IssueFacts.Grown).
 //
 // The computation holds no loop and no lease: facts.go answers the rows and the filings of a key
 // set (computeKeys) or of a whole project (ComputeProject), and store.go writes them (WriteProject,
@@ -43,7 +41,7 @@ import (
 // (20261128041128). A fact's column is its name in snake case but for PhaseHours, which is
 // hours_by_phase, Tree, which is root_key, and the two hours after the first review,
 // implementing_after_first_review and testing_after_first_review.
-// Root is no column: a read sets it from root_key (scanRow), as the computation answers it.
+// Root is no column: it is true where root_key is the issue's own key.
 //
 // PhaseHours holds the board's column ids, a column with no hours left out, so an issue whose
 // work took no measured time holds an empty map and still has a row: a row means Legion worked
@@ -61,8 +59,8 @@ import (
 // The facts are closed at AsOf, the newest input the issue's facts read: every part of the issue
 // still running at it - its current phase, its current segment, its current wait - began at or
 // before AsOf, and Growth is how fast each fact grows after it (metrics.Growth, empty for a
-// closed issue). A row as stored holds the facts as of AsOf, which no clock moves; a reader gives
-// them at its own clock with At, which is the one computation a read makes.
+// closed issue). A row as stored holds the facts as of AsOf, which no clock moves; Grown gives them
+// at a later clock.
 type Row struct {
 	Project string
 	Issue   string

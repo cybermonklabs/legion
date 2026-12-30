@@ -144,7 +144,7 @@ func projectionMetricResultsOf(population *Population) projectionMetricResults {
 			continue
 		}
 		day := measures.Midnight(*row.ClosedAt)
-		finished[day] = append(finished[day], row.FactsAt(population.To))
+		finished[day] = append(finished[day], row.Grown(row.Growth, population.To.Sub(row.AsOf)))
 	}
 	for _, row := range result.Filings {
 		day := measures.Midnight(row.At)

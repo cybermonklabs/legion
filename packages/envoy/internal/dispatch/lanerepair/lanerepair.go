@@ -1,8 +1,8 @@
 // Package lanerepair reads a repository's named CI objects from GitHub and publishes each answer
 // on notifications.github.<owner>.<repo>.ci.repair. Dispatch's CI intake applies each answer.
-// A read and its publish are two calls (Publisher.Read and Publisher.PublishRead), so a caller
-// sees the answers before the last message goes out; Publisher.Repair runs both. The package keeps
-// no store, queue or timer: a caller names each object and decides when to read it.
+// A read and its publish are two calls (Publisher.ReadInEpoch and Publisher.PublishRead), so a
+// caller sees the answers before the last message goes out. The package keeps no store, queue or
+// timer: a caller names each object and decides when to read it.
 //
 // Only publisher.go touches the hub; this file holds the read's types and its readers.
 package lanerepair
