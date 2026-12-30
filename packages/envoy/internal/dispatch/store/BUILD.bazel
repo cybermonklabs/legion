@@ -168,6 +168,7 @@ go_test(
         "@com_github_wasilibs_go_pgquery//parser",
         "@org_golang_google_protobuf//proto",
         "@org_golang_google_protobuf//reflect/protoreflect",
+        "@org_golang_x_sync//errgroup",
     ],
 )
 
