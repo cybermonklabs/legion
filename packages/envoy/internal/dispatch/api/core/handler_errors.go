@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/conversationnodes"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -219,6 +220,16 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 	if errors.As(err, &formRefusal) {
 		code, status := RefusalPair(r, apicode.SpecForm)
 		WriteJSON(w, status, formRefusal.body(code))
+		return
+	}
+	roomFailed := errors.Is(err, docs.ErrServiceUnavailable)
+	var staleEpoch *legion.StaleEpochError
+	if errors.As(err, &staleEpoch) && (!roomFailed || staleAtOwnEpoch(r, staleEpoch)) {
+		WriteError(w, r, apicode.StaleEpoch, staleEpoch.Error()+"; this write's transaction rolled back")
+		return
+	}
+	if !roomFailed && errors.Is(err, legion.ErrFenceIsolation) {
+		WriteError(w, r, apicode.InternalError, "internal server error")
 		return
 	}
 	var apiErr *apicode.Refused
@@ -452,6 +463,10 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 	}
 	if errors.Is(err, docs.ErrInvalidMarkdown) || errors.Is(err, pmdoc.ErrBlockPointer) {
 		WriteError(w, r, apicode.InvalidMarkdown, err.Error())
+		return
+	}
+	if errors.Is(err, docs.ErrDocumentLive) {
+		WriteError(w, r, apicode.DocumentLive, err.Error())
 		return
 	}
 	if docs.IsTooLarge(err) {
