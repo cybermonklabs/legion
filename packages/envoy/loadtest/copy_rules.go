@@ -229,8 +229,17 @@ var copyRules = map[string]copyTableRule{
 	},
 	"broadcasts": {
 		Table:        copyRuleGlobal,
-		MetaTextCols: []string{"author", "body", "delivery"},
-		Why:          "global broadcast records referenced by messages.broadcast_id",
+		TextCols:     []string{"body"},
+		MetaTextCols: []string{"author", "delivery"},
+		PKCols:       []string{"id"},
+		PrivateScrubWhere: `(
+			exists (select 1 from messages m where m.broadcast_id = t.id and ` + hiddenMessageWhere("m") + `)
+			and not exists (select 1 from messages m where m.broadcast_id = t.id and m.deleted_at is null and not ` + hiddenMessageWhere("m") + `)
+		)`,
+		Why: "global broadcast records referenced by messages.broadcast_id; one is private when a copy of it is hidden and no visible copy stands, a deleted " +
+			"copy not being one that stands: beside a visible copy its author and words are public in that copy's row. No column names or counts a recipient, " +
+			"and no event records a broadcast but each copy's own message.created. The copy still shows, where production does not, that a visible copy belongs " +
+			"to a broadcast with a hidden one",
 	},
 	"priority_nodes": {
 		Table:        copyRuleGlobal,
@@ -1148,7 +1157,8 @@ var copyRules = map[string]copyTableRule{
 		Table: copyRuleOmit,
 		Why: "the listener's last answer of its live sessions, each with its title, directory, host and tmux place, the actor metadata an " +
 			"actor's origin holds, which the origin scrub cannot read; its answer serves reads only until its expires_at, a TTL past production's " +
-			"answer, and the copy's server stores its own listener's answer at its first read of the roster (api/issue_route_status.go)",
+			"answer, and the copy's server stores its own listener's answer at its first read of the roster (api/issue_route_status.go); " +
+			"the scrub empties it at its end alone, since a session of no project is hidden or shown by the projects this answer lists for it (hiddenPartiesWhere)",
 	},
 	"route_roster_session_projects": {
 		Table: copyRuleOmit,
@@ -1196,8 +1206,8 @@ var copyRules = map[string]copyTableRule{
 				select 1 from unnest(t.result_kinds, t.result_ids) as r(kind, id)
 				where (r.kind = 'issue' and exists (select 1 from issues i where i.key = r.id and i.project_key = any($1::text[])))
 				   or (r.kind in ('document', 'artifact') and exists (select 1 from artifacts a where a.id::text = r.id and a.project_key = any($1::text[])))
-				   or (r.kind = 'comment' and exists (select 1 from comments c left join issues i on i.key = c.issue_key left join artifacts a on a.id = c.artifact_id where c.id::text = r.id and coalesce(i.project_key, a.project_key) = any($1::text[])))
-				   or (r.kind = 'ask' and exists (select 1 from asks k left join issues i on i.key = k.issue_key left join artifacts a on a.id = k.artifact_id where k.id::text = r.id and coalesce(i.project_key, a.project_key) = any($1::text[])))
+				   or (r.kind = 'comment' and exists (select 1 from comments c left join issues i on i.key = c.issue_key left join artifacts a on a.id = c.artifact_id where c.id::text = r.id and (coalesce(i.project_key, a.project_key) = any($1::text[]) or ` + hiddenFileWhere("a") + `)))
+				   or (r.kind = 'ask' and exists (select 1 from asks k left join issues i on i.key = k.issue_key left join artifacts a on a.id = k.artifact_id where k.id::text = r.id and (coalesce(i.project_key, a.project_key) = any($1::text[]) or ` + hiddenFileWhere("a") + `)))
 				   or (r.kind = 'message' and exists (select 1 from messages m join issues i on i.key = m.issue_key where m.id::text = r.id and i.project_key = any($1::text[])))
 			)
 		)`,
@@ -1562,6 +1572,7 @@ var copyRules = map[string]copyTableRule{
 		PKCols:        []string{"id"},
 		PrivateScrubWhere: `(
 			t.project_key = any($1::text[])
+			or ` + hiddenFileWhere("t") + `
 			or exists (select 1 from issues i where i.key = t.issue_key and i.project_key = any($1::text[]))
 			or exists (select 1 from graph_nodes gn where gn.kind = 'artifact' and gn.id = t.ref_key and gn.visibility = 'author')
 			or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = t.issue_key and gn.visibility = 'author')
@@ -1579,6 +1590,7 @@ var copyRules = map[string]copyTableRule{
 			select 1 from artifacts a left join issues i on i.key = a.issue_key
 			where a.id = t.artifact_id and (
 				coalesce(a.project_key, i.project_key) = any($1::text[])
+				or ` + hiddenFileWhere("a") + `
 				or exists (select 1 from graph_nodes gn where gn.kind = 'artifact' and gn.id = a.ref_key and gn.visibility = 'author')
 				or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = a.issue_key and gn.visibility = 'author')
 			)
@@ -1599,6 +1611,7 @@ var copyRules = map[string]copyTableRule{
 			select 1 from artifact_versions v join artifacts a on a.id = v.artifact_id left join issues i on i.key = a.issue_key
 			where v.id = t.version_id and (
 				coalesce(a.project_key, i.project_key) = any($1::text[])
+				or ` + hiddenFileWhere("a") + `
 				or exists (select 1 from graph_nodes gn where gn.kind = 'artifact' and gn.id = a.ref_key and gn.visibility = 'author')
 				or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = a.issue_key and gn.visibility = 'author')
 			)
@@ -1721,7 +1734,7 @@ var copyRules = map[string]copyTableRule{
 		PKCols:       []string{"id"},
 		PrivateScrubWhere: `(
 			exists (select 1 from issues i where i.key = t.issue_key and i.project_key = any($1::text[]))
-			or exists (select 1 from artifacts a where a.id = t.artifact_id and a.project_key = any($1::text[]))
+			or exists (select 1 from artifacts a where a.id = t.artifact_id and (a.project_key = any($1::text[]) or ` + hiddenFileWhere("a") + `))
 			or exists (select 1 from graph_nodes gn where gn.kind = 'comment' and gn.id = t.id::text and gn.visibility = 'author')
 			or exists (select 1 from graph_nodes gn where gn.kind = t.node_kind and gn.id = t.node_address and gn.visibility = 'author')
 			or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = t.issue_key and gn.visibility = 'author')
@@ -1738,7 +1751,9 @@ var copyRules = map[string]copyTableRule{
 			select 1 from comments c left join issues i on i.key = c.issue_key left join artifacts a on a.id = c.artifact_id
 			where c.id = t.comment_id and (
 				coalesce(i.project_key, a.project_key) = any($1::text[])
+				or ` + hiddenFileWhere("a") + `
 				or exists (select 1 from graph_nodes gn where gn.kind = 'comment' and gn.id = c.id::text and gn.visibility = 'author')
+				or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = c.issue_key and gn.visibility = 'author')
 				or exists (select 1 from graph_nodes gn where gn.kind = 'comment_block' and gn.id = 'comment/' || c.id::text || '#' || t.block_id and gn.visibility = 'author')
 			)
 		)`,
@@ -1753,7 +1768,9 @@ var copyRules = map[string]copyTableRule{
 			select 1 from comments c left join issues i on i.key = c.issue_key left join artifacts a on a.id = c.artifact_id
 			where c.id = t.comment_id and (
 				coalesce(i.project_key, a.project_key) = any($1::text[])
+				or ` + hiddenFileWhere("a") + `
 				or exists (select 1 from graph_nodes gn where gn.kind = 'comment' and gn.id = c.id::text and gn.visibility = 'author')
+				or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = c.issue_key and gn.visibility = 'author')
 				or exists (select 1 from graph_nodes gn where gn.kind = 'comment_block' and gn.id = 'comment/' || c.id::text || '#' || t.block_id and gn.visibility = 'author')
 			)
 		)`,
@@ -1779,7 +1796,9 @@ var copyRules = map[string]copyTableRule{
 			select 1 from comments c left join issues i on i.key = c.issue_key left join artifacts a on a.id = c.artifact_id
 			where c.id = t.comment_id and (
 				coalesce(i.project_key, a.project_key) = any($1::text[])
+				or ` + hiddenFileWhere("a") + `
 				or exists (select 1 from graph_nodes gn where gn.kind = 'comment' and gn.id = c.id::text and gn.visibility = 'author')
+				or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = c.issue_key and gn.visibility = 'author')
 			)
 		)`,
 		Why: "mention attempts, pending ones included: the relay's adoption pass works those at the copy's start " +
@@ -1822,7 +1841,7 @@ var copyRules = map[string]copyTableRule{
 			"and keep the session they name: the answers read takes the answer's user and the decline's actor, each a person, and no read joins either to a session",
 		PrivateScrubWhere: `(
 			exists (select 1 from issues i where i.key = t.issue_key and i.project_key = any($1::text[]))
-			or exists (select 1 from artifacts a where a.id = t.artifact_id and a.project_key = any($1::text[]))
+			or exists (select 1 from artifacts a where a.id = t.artifact_id and (a.project_key = any($1::text[]) or ` + hiddenFileWhere("a") + `))
 			or exists (select 1 from graph_nodes gn where gn.kind = 'ask' and gn.id = t.id::text and gn.visibility = 'author')
 			or exists (select 1 from graph_nodes gn where gn.kind = t.node_kind and gn.id = t.node_address and gn.visibility = 'author')
 			or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = t.issue_key and gn.visibility = 'author')
@@ -1844,7 +1863,9 @@ var copyRules = map[string]copyTableRule{
 			select 1 from asks k left join issues i on i.key = k.issue_key left join artifacts a on a.id = k.artifact_id
 			where k.id = t.ask_id and (
 				coalesce(i.project_key, a.project_key) = any($1::text[])
+				or ` + hiddenFileWhere("a") + `
 				or exists (select 1 from graph_nodes gn where gn.kind = 'ask' and gn.id = k.id::text and gn.visibility = 'author')
+				or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = k.issue_key and gn.visibility = 'author')
 				or exists (select 1 from graph_nodes gn where gn.kind = 'ask_block' and gn.id = 'ask/' || k.id::text || '#' || t.block_id and gn.visibility = 'author')
 			)
 		)`,
@@ -1859,7 +1880,9 @@ var copyRules = map[string]copyTableRule{
 			select 1 from asks k left join issues i on i.key = k.issue_key left join artifacts a on a.id = k.artifact_id
 			where k.id = t.ask_id and (
 				coalesce(i.project_key, a.project_key) = any($1::text[])
+				or ` + hiddenFileWhere("a") + `
 				or exists (select 1 from graph_nodes gn where gn.kind = 'ask' and gn.id = k.id::text and gn.visibility = 'author')
+				or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = k.issue_key and gn.visibility = 'author')
 				or exists (select 1 from graph_nodes gn where gn.kind = 'ask_block' and gn.id = 'ask/' || k.id::text || '#' || t.block_id and gn.visibility = 'author')
 			)
 		)`,
@@ -1901,6 +1924,7 @@ var copyRules = map[string]copyTableRule{
 		PKCols:       []string{"id"},
 		PrivateScrubWhere: `(
 			exists (select 1 from issues i where i.key = t.issue_key and i.project_key = any($1::text[]))
+			or ` + hiddenMessageWhere("t") + `
 			or exists (select 1 from graph_nodes gn where gn.kind = 'message' and gn.id = t.id::text and gn.visibility = 'author')
 			or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = t.issue_key and gn.visibility = 'author')
 		)`,
@@ -1916,7 +1940,9 @@ var copyRules = map[string]copyTableRule{
 			select 1 from messages m left join issues i on i.key = m.issue_key
 			where m.id = t.message_id and (
 				i.project_key = any($1::text[])
+				or ` + hiddenMessageWhere("m") + `
 				or exists (select 1 from graph_nodes gn where gn.kind = 'message' and gn.id = m.id::text and gn.visibility = 'author')
+				or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = m.issue_key and gn.visibility = 'author')
 				or exists (select 1 from graph_nodes gn where gn.kind = 'message_block' and gn.id = 'message/' || m.id::text || '#' || t.block_id and gn.visibility = 'author')
 			)
 		)`,
@@ -1941,7 +1967,9 @@ var copyRules = map[string]copyTableRule{
 			select 1 from messages m left join issues i on i.key = m.issue_key
 			where m.id = t.message_id and (
 				i.project_key = any($1::text[])
+				or ` + hiddenMessageWhere("m") + `
 				or exists (select 1 from graph_nodes gn where gn.kind = 'message' and gn.id = m.id::text and gn.visibility = 'author')
+				or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = m.issue_key and gn.visibility = 'author')
 			)
 		)`,
 		Why: "message attempts, pending ones included: the relay's adoption pass works those at the copy's start " +
@@ -1958,14 +1986,18 @@ var copyRules = map[string]copyTableRule{
 				select 1 from comments c left join issues i on i.key = c.issue_key left join artifacts a on a.id = c.artifact_id
 				where c.id = t.comment_id and (
 					coalesce(i.project_key, a.project_key) = any($1::text[])
+					or ` + hiddenFileWhere("a") + `
 					or exists (select 1 from graph_nodes gn where gn.kind = 'comment' and gn.id = c.id::text and gn.visibility = 'author')
+					or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = c.issue_key and gn.visibility = 'author')
 				)
 			)
 			or exists (
 				select 1 from messages m left join issues i on i.key = m.issue_key
 				where m.id = t.message_id and (
 					i.project_key = any($1::text[])
+					or ` + hiddenMessageWhere("m") + `
 					or exists (select 1 from graph_nodes gn where gn.kind = 'message' and gn.id = m.id::text and gn.visibility = 'author')
+					or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = m.issue_key and gn.visibility = 'author')
 				)
 			)
 		)`,
@@ -2006,10 +2038,12 @@ var copyRules = map[string]copyTableRule{
 		PrivateScrubWhere: `(
 			t.project_key = any($1::text[])
 			or exists (select 1 from issues i where i.key = t.issue_key and i.project_key = any($1::text[]))
-			or exists (select 1 from artifacts a where a.id = t.artifact_id and a.project_key = any($1::text[]))
+			or exists (select 1 from artifacts a where a.id = t.artifact_id and (a.project_key = any($1::text[]) or ` + hiddenFileWhere("a") + `))
 			or exists (select 1 from issues i where i.key = t.payload->>'issue' and (
 				i.project_key = any($1::text[])
 				or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = i.key and gn.visibility = 'author')))
+			or (t.issue_key is null and starts_with(t.type, 'message.') and exists (select 1 from messages m where m.id::text = coalesce(t.payload->>'message_id', t.payload->>'id') and ` + hiddenMessageWhere("m") + `))
+			or (t.type = 'user_agent_state.updated' and ` + hiddenPartiesWhere(`array['session:' || (t.payload->>'session_id')]`) + `)
 			or exists (select 1 from graph_nodes gn where gn.source_event = t.id and gn.visibility = 'author')
 			or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = t.issue_key and gn.visibility = 'author')
 		)`,
@@ -2111,11 +2145,11 @@ var copyRules = map[string]copyTableRule{
 		PrivateScrubWhere: `(
 			(t.from_kind = 'issue' and exists (select 1 from issues i where i.key = t.from_id and i.project_key = any($1::text[])))
 			or (t.to_kind = 'issue' and exists (select 1 from issues i where i.key = t.to_id and i.project_key = any($1::text[])))
-			or (t.from_kind = 'artifact' and exists (select 1 from artifacts a left join issues i on i.key = a.issue_key where (a.ref_key = t.from_id or a.id::text = t.from_id) and coalesce(a.project_key, i.project_key) = any($1::text[])))
-			or (t.to_kind = 'artifact' and exists (select 1 from artifacts a left join issues i on i.key = a.issue_key where (a.ref_key = t.to_id or a.id::text = t.to_id) and coalesce(a.project_key, i.project_key) = any($1::text[])))
-			or (t.from_kind = 'comment' and exists (select 1 from comments c left join issues i on i.key = c.issue_key left join artifacts a on a.id = c.artifact_id where c.id::text = t.from_id and coalesce(i.project_key, a.project_key) = any($1::text[])))
-			or (t.from_kind = 'ask' and exists (select 1 from asks k left join issues i on i.key = k.issue_key left join artifacts a on a.id = k.artifact_id where k.id::text = t.from_id and coalesce(i.project_key, a.project_key) = any($1::text[])))
-			or (t.from_kind = 'message' and exists (select 1 from messages m left join issues i on i.key = m.issue_key where m.id::text = t.from_id and i.project_key = any($1::text[])))
+			or (t.from_kind = 'artifact' and exists (select 1 from artifacts a left join issues i on i.key = a.issue_key where (a.ref_key = t.from_id or a.id::text = t.from_id) and (coalesce(a.project_key, i.project_key) = any($1::text[]) or ` + authorIssueWhere("a.issue_key") + `)))
+			or (t.to_kind = 'artifact' and exists (select 1 from artifacts a left join issues i on i.key = a.issue_key where (a.ref_key = t.to_id or a.id::text = t.to_id) and (coalesce(a.project_key, i.project_key) = any($1::text[]) or ` + authorIssueWhere("a.issue_key") + `)))
+			or (t.from_kind = 'comment' and exists (select 1 from comments c left join issues i on i.key = c.issue_key left join artifacts a on a.id = c.artifact_id where c.id::text = t.from_id and (coalesce(i.project_key, a.project_key) = any($1::text[]) or ` + hiddenFileWhere("a") + ` or ` + authorIssueWhere("c.issue_key") + `)))
+			or (t.from_kind = 'ask' and exists (select 1 from asks k left join issues i on i.key = k.issue_key left join artifacts a on a.id = k.artifact_id where k.id::text = t.from_id and (coalesce(i.project_key, a.project_key) = any($1::text[]) or ` + hiddenFileWhere("a") + ` or ` + authorIssueWhere("k.issue_key") + `)))
+			or (t.from_kind = 'message' and exists (select 1 from messages m left join issues i on i.key = m.issue_key where m.id::text = t.from_id and (i.project_key = any($1::text[]) or ` + hiddenMessageWhere("m") + ` or ` + authorIssueWhere("m.issue_key") + `)))
 			or exists (select 1 from graph_nodes gn where gn.kind = t.from_kind and gn.id = t.from_id and gn.visibility = 'author')
 			or exists (select 1 from graph_nodes gn where gn.kind = t.to_kind and gn.id = t.to_id and gn.visibility = 'author')
 		)`,
@@ -2132,7 +2166,7 @@ var copyRules = map[string]copyTableRule{
 		MetaTextCols:      []string{"kind", "supertag", "visibility", "state"},
 		PKCols:            []string{"kind", "id"},
 		ReplicaWhere:      `t.kind <> 'interaction'`,
-		PrivateScrubWhere: `(t.project_key = any($1::text[]) or t.visibility = 'author')`,
+		PrivateScrubWhere: `(t.project_key = any($1::text[]) or t.visibility = 'author' or ` + hiddenNodeWhere("t") + `)`,
 		KeptJSONFields: map[string]copyKeptField{
 			"source": {Why: "an interaction's source, the table that projects the run (graphstore.AttributeSource), by which the hour's sweep removes a run (api's goRunGone)", Values: copyInteractionSources},
 		},
@@ -2168,17 +2202,23 @@ var copyRules = map[string]copyTableRule{
 		PKCols:        []string{"kind", "id"},
 		PrivateScrubWhere: `(
 			t.project_key = any($1::text[])
+			or (t.kind = 'comment_block' and exists (select 1 from comments c left join artifacts a on a.id = c.artifact_id where c.id::text = split_part(split_part(t.id, '#', 1), '/', 2) and (` + hiddenFileWhere("a") + ` or ` + authorIssueWhere("c.issue_key") + `)))
+			or (t.kind = 'ask_part' and exists (select 1 from asks k left join artifacts a on a.id = k.artifact_id where k.id::text = split_part(split_part(t.id, '#', 1), '/', 2) and (` + hiddenFileWhere("a") + ` or ` + authorIssueWhere("k.issue_key") + `)))
+			or (t.kind = 'message_block' and exists (select 1 from messages m where m.id::text = split_part(split_part(t.id, '#', 1), '/', 2) and (` + hiddenMessageWhere("m") + ` or ` + authorIssueWhere("m.issue_key") + `)))
+			or (t.kind = 'document_block' and exists (select 1 from artifacts a where a.id::text = split_part(t.id, '#', 1) and (` + authorIssueWhere("a.issue_key") + `
+				or exists (select 1 from graph_nodes gn where gn.kind = 'artifact' and gn.id = a.ref_key and gn.visibility = 'author'))))
 			or (t.kind = 'issue' and exists (select 1 from issues i where i.key = t.id and i.project_key = any($1::text[])))
 			or (t.kind = 'issue' and exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = t.id and gn.visibility = 'author'))
 			or exists (
 				select 1 from graph_nodes gn
 				where gn.visibility = 'author' and (
-					(t.kind = 'document_block' and gn.kind = 'artifact' and gn.id = split_part(t.id, '#', 1))
-					or (t.kind = 'document_block' and gn.kind = 'block' and gn.id = t.id)
+					(t.kind = 'document_block' and gn.kind = 'block' and gn.id = t.id)
 					or (t.kind = 'comment_block' and gn.kind = 'comment' and gn.id = split_part(split_part(t.id, '#', 1), '/', 2))
 					or (t.kind = 'comment_block' and gn.kind = 'comment_block' and gn.id = t.id)
 					or (t.kind = 'ask_part' and gn.kind = 'ask' and gn.id = split_part(split_part(t.id, '#', 1), '/', 2))
+					or (t.kind = 'ask_part' and gn.kind = 'ask_block' and gn.id = t.id)
 					or (t.kind = 'message_block' and gn.kind = 'message' and gn.id = split_part(split_part(t.id, '#', 1), '/', 2))
+					or (t.kind = 'message_block' and gn.kind = 'message_block' and gn.id = t.id)
 				)
 			)
 		)`,
@@ -2224,7 +2264,8 @@ var copyRules = map[string]copyTableRule{
 		TextCols: []string{"title"},
 		PKCols:   []string{"session_id"},
 		PrivateScrubWhere: `(
-			exists (select 1 from session_projects sp where sp.session_id = t.session_id and sp.project_key = any($1::text[]))
+			` + hiddenPartiesWhere("array['session:' || t.session_id]") + `
+			or exists (select 1 from session_projects sp where sp.session_id = t.session_id and sp.project_key = any($1::text[]))
 			or exists (select 1 from session_reached_projects srp where srp.session_id = t.session_id and srp.project_key = any($1::text[]))
 			or exists (select 1 from artifacts a left join issues i on i.key = a.issue_key where a.session_id = t.session_id and coalesce(a.project_key, i.project_key) = any($1::text[]))
 			or exists (select 1 from events e left join issues i on i.key = e.issue_key left join artifacts a on a.id = e.artifact_id where e.actor->>'id' = t.session_id and coalesce(e.project_key, i.project_key, a.project_key) = any($1::text[]))
