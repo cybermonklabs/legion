@@ -245,8 +245,8 @@ session has a record, another listener leaves its messages to this one where the
 (`session.AgentOwnedElsewhere`). With no other listener to decide the message, its wake is lost,
 and the released pod that it would wake stays released.
 
-To keep the durable's cursor, recreate it from its own config at one past its ack floor. Do it
-while no listener runs for that machine. A listener that holds the machine's delivery lease, or runs without one, and
+To keep the durable's cursor, recreate it from its own config at the start that "Where the new
+durable starts" gives. Do it while no listener runs for that machine. A listener that holds the machine's delivery lease, or runs without one, and
 reads the durable between the delete and the add creates it again at deliver policy `new` before
 the add can recreate it at its cursor.
 
@@ -259,16 +259,51 @@ That delete is refused until a later release gives Dispatch's grant the delete o
 ```bash
 d='listener-<machine id>'
 nats consumer info ENVOY_NOTIFICATIONS "$d" --json > old.json
-jq '(.ack_floor.stream_seq + 1) as $next | .config | del(.idle_heartbeat, .flow_control) | .ack_policy = "explicit" | .deliver_policy = "by_start_sequence" | .opt_start_seq = $next' old.json > new.json
-nats consumer rm ENVOY_NOTIFICATIONS "$d" -f
-nats consumer add ENVOY_NOTIFICATIONS --config new.json
+```
+
+Set `start` from `old.json` as the next section says, and then:
+
+```bash
+jq -e --argjson start "$start" '.config | del(.idle_heartbeat, .flow_control, .opt_start_seq, .opt_start_time) + $start | .ack_policy = "explicit"' old.json > new.json &&
+  nats consumer rm ENVOY_NOTIFICATIONS "$d" -f &&
+  nats consumer add ENVOY_NOTIFICATIONS --config new.json
 ```
 
 The next holder of the machine's delivery lease, or the next listener that runs without one, applies the rest of its consumer policy to the
 recreated durable (its filter, the full wildcard `>`, ack wait, max ack pending, max deliver and
 inactive threshold) and subscribes to its deliver subject. It keeps the durable's start. The
-durable then delivers again each message past the ack floor that the old durable had acknowledged
-out of order.
+durable then delivers again each message past its start that the old durable had acknowledged.
+
+### Where the new durable starts
+
+The exact start is one past the old durable's ack floor, the position up to which it had
+acknowledged every message. But the floor that `nats consumer info` shows can stand still for days
+while the durable goes on: after a message that NATS stopped delivering without an acknowledgement,
+it moves only once no message waits for one. A start there delivers again everything that the stream
+still holds. So compare it first:
+
+```bash
+nats stream info ENVOY_NOTIFICATIONS --json > stream.json
+jq --slurpfile stream stream.json '{next: (.ack_floor.stream_seq + 1), first: $stream[0].state.first_seq, delivered: .delivered.stream_seq, waiting: .num_ack_pending}' old.json
+```
+
+Where `next` is not below `first`, and `delivered` is not far past it, start at the floor:
+
+```bash
+start=$(jq -c '{deliver_policy: "by_start_sequence", opt_start_seq: (.ack_floor.stream_seq + 1)}' old.json)
+```
+
+Where `next` lies below `first`, or `delivered` is far past it with only a few messages `waiting`,
+start by time, two hours before the listener last ran normally, in UTC:
+
+```bash
+start='{"deliver_policy": "by_start_time", "opt_start_time": "<YYYY-MM-DDThh:mm:ssZ>"}'
+```
+
+Two hours, because the listener can keep giving a message back for about 88 minutes before it gives
+it up, and a restart begins that anew. With `ENVOY_UNPLACEABLE_RETRY_WINDOW` above 5 minutes, go back
+20 times that window and half an hour more. A start by time delivers every message stored since then
+again, and skips an older one that the old durable still owes.
 
 ### Moving a listener off a fresh durable name
 
@@ -311,8 +346,7 @@ Stop if it prints none, or if another one is the bound one, and find out why fir
 
 If there is an old consumer, and `listener-<machine id>` does not exist, make the fixed durable first, with
 that machine's own listener credential, as above. The old listener can run meanwhile, and nothing
-is deleted. The new consumer takes one thing from the old one, the position up to which it had
-acknowledged. Copy no other setting: another listener can have changed one, such as `headers_only`,
+is deleted. The new consumer takes one thing from the old one, its position. Copy no other setting: another listener can have changed one, such as `headers_only`,
 and the new listener's start corrects only its own consumer policy. The deliver subject is a new
 one too, since the old listener holds the old one and would get the new consumer's messages.
 
@@ -320,8 +354,14 @@ one too, since the old listener holds the old one and would get the new consumer
 old='listener-<machine id>~<22 characters>'
 d="${old%~*}"
 inbox="_INBOX.$(openssl rand -hex 11)"
-nats consumer info ENVOY_NOTIFICATIONS "$old" --json > old.json &&
-  jq --arg d "$d" --arg inbox "$inbox" '{name: $d, durable_name: $d, deliver_subject: $inbox, ack_policy: "explicit", replay_policy: "instant", deliver_policy: "by_start_sequence", opt_start_seq: (.ack_floor.stream_seq + 1)}' old.json > new.json &&
+nats consumer info ENVOY_NOTIFICATIONS "$old" --json > old.json
+```
+
+Set `start` from `old.json` as "Where the new durable starts" says. For a start by time, take two
+hours before now where the old listener runs normally. Then:
+
+```bash
+jq -n --arg d "$d" --arg inbox "$inbox" --argjson start "$start" '{name: $d, durable_name: $d, deliver_subject: $inbox, ack_policy: "explicit", replay_policy: "instant"} + $start' > new.json &&
   nats consumer add ENVOY_NOTIFICATIONS --config new.json
 ```
 

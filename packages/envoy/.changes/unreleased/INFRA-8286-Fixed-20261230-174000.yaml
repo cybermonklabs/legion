@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The recipes for a listener's durable no longer always start it one past the ack floor that
+  `nats consumer info` shows, since that floor can stand still for days and the new durable would
+  then deliver everything the stream still holds. `packages/envoy/deploy/README.md`, "Where the new
+  durable starts", says how to tell, and gives a start by time for that case. The error of a refused
+  durable points there.
+time: 2026-12-30T17:40:00Z
+custom:
+    Issue: INFRA-8286
