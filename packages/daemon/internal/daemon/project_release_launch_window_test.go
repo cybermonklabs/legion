@@ -89,6 +89,7 @@ func TestProjectReleaseStopsTheArchitectLaunchedBeforeBacklogDelivery(t *testing
 	stop := testwait.ReceiveWithin(t, time.Minute, "the Backlog commit", "boot should reach the architect's authorized launch", commits)
 	launched := testwait.ReceiveWithin(t, time.Minute, "the launcher acknowledgment", "the sandbox should start the architect before Backlog delivery", window.launched)
 	rig.launch(issue)
+	time.Sleep(6 * time.Second)
 	loc := rig.api.claim(window.token).Locator
 	if loc == nil {
 		t.Fatal("the registered architect has no process locator")
