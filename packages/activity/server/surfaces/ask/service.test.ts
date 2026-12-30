@@ -5,7 +5,7 @@ import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
 import { askJobSchema } from "../../../shared/ask";
-import { apiRoutes } from "../../../shared/routes";
+import { type ApiRoute, apiRoutes } from "../../../shared/routes";
 import { start } from "../../index";
 import { processRow } from "../../process-row";
 import { childProcesses } from "../../service.fixture";
@@ -81,7 +81,11 @@ async function startAsk(fetch: (request: Request) => Response | Promise<Response
     ACTIVITY_REFRESH_SECONDS: "3600",
     ACTIVITY_READ_WORKERS: "1",
   });
-  const at = (path: string) => new URL(path, service.server.url);
+  const at = (route: ApiRoute, query = "") => {
+    const url = new URL(route, service.server.url);
+    url.search = query;
+    return url;
+  };
   const selection = `root=DEMO-1&from=${new Date(to - 3_000_000).toISOString()}&to=${new Date(to - 1_000).toISOString()}`;
   return { service, store, at, selection };
 }
@@ -105,7 +109,7 @@ processRow(
     });
     try {
       await service.ready;
-      const started = await timed(at(`${apiRoutes.ask}?${selection}`), {
+      const started = await timed(at(apiRoutes.ask, selection), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ question: "Merged pull request number 999999999" }),
@@ -125,15 +129,15 @@ processRow(
       expect(await guide.text()).toContain("# Activity for agents");
 
       const preview = await timed(at(apiRoutes.preview));
-      const timeline = await timed(at(`${apiRoutes.timelineSummary}?${selection}`));
+      const timeline = await timed(at(apiRoutes.timelineSummary, selection));
       expect(preview.status).toBe(200);
       expect(timeline.status).toBe(200);
       expect(preview.ms).toBeLessThan(300);
       expect(timeline.ms).toBeLessThan(300);
-      expect((await timed(at(`${apiRoutes.askStatus}?id=${id}`))).body.status).toBe("reading");
+      expect((await timed(at(apiRoutes.askStatus, `id=${id}`))).body.status).toBe("reading");
 
       const cancelledAt = performance.now();
-      const cancelled = await timed(at(`${apiRoutes.askCancel}?id=${id}`), {
+      const cancelled = await timed(at(apiRoutes.askCancel, `id=${id}`), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
       });
@@ -171,7 +175,7 @@ processRow("an Ask question answers while every read worker is kept stopped", as
       stopWorkers();
       return (await health()) !== "ready";
     });
-    const started = await timed(at(`${apiRoutes.ask}?${selection}`), {
+    const started = await timed(at(apiRoutes.ask, selection), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ question: "How many issues are in scope?" }),
@@ -181,7 +185,7 @@ processRow("an Ask question answers while every read worker is kept stopped", as
     const job = await until("the question finishes with its read workers stopped", async () => {
       stopWorkers();
       await health();
-      const state = askJobSchema.parse((await timed(at(`${apiRoutes.askStatus}?id=${id}`))).body);
+      const state = askJobSchema.parse((await timed(at(apiRoutes.askStatus, `id=${id}`))).body);
       return state.status === "planning" || state.status === "reading" ? undefined : state;
     });
     expect(job).toMatchObject({ status: "complete", answer: { kind: "verified" } });

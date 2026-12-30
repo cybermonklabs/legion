@@ -1,23 +1,40 @@
 import { expect, test } from "bun:test";
-import { readdirSync, readFileSync, statSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { readFileSync } from "node:fs";
+import { join, posix } from "node:path";
 import type { Selection } from "../shared/contract";
-import { apiRoutes } from "../shared/routes";
+import { everyFile, isCode, root } from "../shared/package-files.fixture";
+import { routePaths } from "../shared/route-paths.fixture";
+import { apiRoutes, timelineDetailRoutes } from "../shared/routes";
 import { loadFirstReads } from "./first-reads";
 import { callerHeader, createHandler } from "./http";
 import { loadSurfaceModules } from "./surface-modules";
 import { registerSurfaces } from "./surface-registry";
 
-const packageRoot = resolve(import.meta.dir, "..");
 const caller = { [callerHeader]: "reader@example.invalid" };
-const outputs = new Set(["preview", ".preview-bundle", "dist", "web/dist", ".codegraph"]);
+const undocumented = new Map<string, string>([
+  [apiRoutes.guide, "the agent guide is Markdown that points to the OpenAPI document"],
+  [apiRoutes.openapi, "the OpenAPI document cannot list itself"],
+  [
+    apiRoutes.health,
+    "the readiness probe answers before the caller check, for the service manager",
+  ],
+]);
+
+interface Answer {
+  method: string;
+  path: string;
+  status: number;
+  body: string;
+}
 
 interface Served {
   documented: Record<string, Record<string, unknown>>;
   status: Map<string, number>;
+  answers: Answer[];
+  unknown: Answer;
 }
 
-async function served(): Promise<Served> {
+async function readTable(): Promise<Served> {
   const registry = registerSurfaces(await loadSurfaceModules(), () => {
     throw new Error("Reading the route table must not query the store");
   });
@@ -48,18 +65,30 @@ async function served(): Promise<Served> {
       ],
       { guide: "# Activity API" }
     );
-    const get = (path: string) =>
-      handle(new Request(new URL(path, "http://localhost"), { headers: caller }));
-    const document = await (await get(apiRoutes.openapi)).json();
-    const documented = document.paths as Served["documented"];
+    const answer = async (path: string, method = "GET"): Promise<Answer> => {
+      const response = await handle(
+        new Request(new URL(path, "http://localhost"), { method, headers: caller })
+      );
+      return { method, path, status: response.status, body: await response.text() };
+    };
+    const documented = JSON.parse((await answer(apiRoutes.openapi)).body)
+      .paths as Served["documented"];
+    const unknown = await answer("/api/no-such-route");
+    const answers: Answer[] = [];
+    for (const [path, operations] of Object.entries(documented))
+      for (const method of Object.keys(operations))
+        answers.push(await answer(path, method.toUpperCase()));
     const status = new Map<string, number>();
     for (const path of Object.values(apiRoutes))
-      if (!(path in documented)) status.set(path, (await get(path)).status);
-    return { documented, status };
+      if (!(path in documented)) status.set(path, (await answer(path)).status);
+    return { documented, status, answers, unknown };
   } finally {
     model.close();
   }
 }
+
+let table: Promise<Served> | undefined;
+const served = () => (table ??= readTable());
 
 const getPaths = ({ documented, status }: Served) => [
   ...Object.keys(documented).filter((path) => "get" in (documented[path] ?? {})),
@@ -73,12 +102,41 @@ test("each route that the handler documents is a path of the routes module", asy
   expect(paths.filter((path) => !Object.values<string>(apiRoutes).includes(path))).toEqual([]);
 });
 
-test("each path of the routes module is a documented route or a path the handler answers", async () => {
+test("each documented route answers its own method with something other than the answer to a path that does not exist", async () => {
+  const { answers, unknown } = await served();
+  expect(unknown.status).toBe(404);
+  expect(JSON.parse(unknown.body)).toMatchObject({ error: { code: "not_found" } });
+  expect(answers.length).toBeGreaterThan(20);
+  expect(
+    answers
+      .filter(({ status, body }) => status === unknown.status && body === unknown.body)
+      .map(({ method, path }) => `${method} ${path} answers that the path does not exist`)
+  ).toEqual([]);
+});
+
+test("each path of the routes module is a documented route or one of the listed paths that the handler answers outside OpenAPI", async () => {
   const { documented, status } = await served();
-  const own = [...status.keys()];
-  expect(own.length).toBeGreaterThan(0);
+  expect([
+    ...[...status.keys()]
+      .filter((path) => !undocumented.has(path))
+      .map((path) => `${path} is a path of the routes module that OpenAPI does not document`),
+    ...[...undocumented.keys()]
+      .filter((path) => !status.has(path))
+      .map((path) => `${path} is listed as answered outside OpenAPI, but OpenAPI documents it`),
+  ]).toEqual([]);
   expect([...status].filter(([, code]) => code !== 200)).toEqual([]);
-  expect([...Object.keys(documented), ...own].sort()).toEqual(Object.values(apiRoutes).sort());
+  expect([...Object.keys(documented), ...status.keys()].sort()).toEqual(
+    Object.values(apiRoutes).sort()
+  );
+});
+
+test("the Timeline detail group is each documented route directly under the Timeline route", async () => {
+  const { documented } = await served();
+  const under = Object.keys(documented).filter(
+    (path) => posix.dirname(path) === apiRoutes.timeline
+  );
+  expect(under.length).toBeGreaterThan(5);
+  expect(under.sort()).toEqual([...timelineDetailRoutes].sort());
 });
 
 test("every page's first read is a GET route that the handler serves", async () => {
@@ -111,53 +169,32 @@ test("every page's first read is a GET route that the handler serves", async () 
   expect(reads.filter(({ read }) => read !== null && !paths.includes(read))).toEqual([]);
 });
 
-function filesOfKind(extension: string, directory = "."): string[] {
-  return readdirSync(join(packageRoot, directory), { withFileTypes: true }).flatMap((entry) => {
-    const path = directory === "." ? entry.name : `${directory}/${entry.name}`;
-    const kind = entry.isSymbolicLink() ? statSync(join(packageRoot, path)) : entry;
-    if (kind.isDirectory())
-      return entry.name === "node_modules" || outputs.has(path) ? [] : filesOfKind(extension, path);
-    return path.endsWith(extension) ? [path] : [];
-  });
-}
-
-function requestedPaths(script: string): string[] {
-  const found: string[] = [];
-  for (const match of script.matchAll(/\/(?:api|healthz)(?:\/[\w.-]+)*(?![\w/-])/g)) {
-    const before = script.slice(0, match.index);
-    if (/(?:^|[\s'"=(`])$/.test(before) || /[a-z]+:\/\/[^\s/'"]*$/.test(before))
-      found.push(match[0]);
-  }
-  return found;
-}
-
-test("each path that a shell script of the package requests is a GET route that the handler serves", async () => {
-  const paths = getPaths(await served());
-  const requests = filesOfKind(".sh").flatMap((path) =>
-    requestedPaths(readFileSync(join(packageRoot, path), "utf8")).map((request) => ({
-      path,
-      request,
-    }))
+test("each route path that a file of the package other than code names is a path of the routes module, and each path a shell script requests is a GET route the handler serves", async () => {
+  const gets = getPaths(await served());
+  const routes: string[] = Object.values(apiRoutes);
+  const read = everyFile().filter((file) => !isCode(file));
+  const named = read.flatMap((file) =>
+    routePaths(readFileSync(join(root, file), "utf8")).map((path) => ({ file, path }))
   );
-  expect([...new Set(requests.map(({ path }) => path))]).toEqual(
-    expect.arrayContaining(["deploy/activity-preview.sh", "deploy/activity-preview.test.sh"])
+  const naming = new Set(named.map(({ file }) => file));
+  expect([...naming]).toEqual(
+    expect.arrayContaining([
+      "README.md",
+      "server/agent-guide.md",
+      "deploy/activity-preview.sh",
+      "deploy/activity-preview.test.sh",
+    ])
   );
-  expect(requests.length).toBeGreaterThan(3);
-  expect(requests.filter(({ request }) => !paths.includes(request))).toEqual([]);
-});
-
-test("each route path that a Markdown file of the package names is a path of the routes module", () => {
-  const named = filesOfKind(".md").flatMap((path) =>
-    requestedPaths(readFileSync(join(packageRoot, path), "utf8")).map((request) => ({
-      path,
-      request,
-    }))
-  );
-  expect([...new Set(named.map(({ path }) => path))]).toEqual(
-    expect.arrayContaining(["README.md", "server/agent-guide.md"])
-  );
+  expect(naming.size).toBeGreaterThan(5);
   expect(named.length).toBeGreaterThan(10);
-  expect(
-    named.filter(({ request }) => !Object.values<string>(apiRoutes).includes(request))
-  ).toEqual([]);
+  expect([
+    ...named
+      .filter(({ path }) => !routes.includes(path))
+      .map(({ file, path }) => `${file} names ${path}, which is not a path of the routes module`),
+    ...named
+      .filter(({ file, path }) => file.endsWith(".sh") && !gets.includes(path))
+      .map(
+        ({ file, path }) => `${file} requests ${path}, which is not a GET route the handler serves`
+      ),
+  ]).toEqual([]);
 });

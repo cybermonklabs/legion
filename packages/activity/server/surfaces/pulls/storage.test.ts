@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { describe, expect, spyOn, test } from "bun:test";
-import { apiRoutes } from "../../../shared/routes";
+import { type ApiRoute, apiRoutes } from "../../../shared/routes";
 import { openModel, type ReadModel, type SurfacePreparation } from "../../model";
 import { readFailureCause } from "../../model/surface-steps";
 import { withSelection } from "../../selection";
@@ -66,7 +66,7 @@ const iso = (time: number) => new Date(time).toISOString();
 
 async function pullsRoute(
   writer: PullsWriter,
-  path: string,
+  path: ApiRoute,
   root: string,
   window: { from: number; to: number },
   extra: Record<string, string> = {}
@@ -1079,7 +1079,7 @@ describe("the surface step contract", () => {
             root: "DEMO-1",
             from: iso(outside.from),
             to: iso(outside.to),
-            ...(path.endsWith("/detail") ? pull : {}),
+            ...(path === apiRoutes.pullsDetail ? pull : {}),
             generation: core.id,
           });
           const response = await writer.fetch(

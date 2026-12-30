@@ -7,6 +7,7 @@ import { type Selection, selectionFrom, selectionParams } from "../../shared/con
 import {
   answerWindowAttribute,
   answerWindowKey,
+  apiRoutes,
   inspectorAttribute,
   loadingSelector,
   parseReadTag,
@@ -89,13 +90,13 @@ async function answer(url: URL): Promise<Response> {
   }
   if (url.pathname === timelineFirstRead.read(selection).path)
     return Response.json(timelineAnswer(receipt, count, true));
-  if (url.pathname.endsWith("/roles"))
+  if (url.pathname === apiRoutes.timelineRoles)
     return Response.json({
       receipt,
       roles: { rows: [{ ...measures, role: "builder", sessions: 1 }], next: null },
       total: 1,
     });
-  if (url.pathname.endsWith("/sessions")) {
+  if (url.pathname === apiRoutes.timelineSessions) {
     return Response.json({
       receipt,
       sessions: {
@@ -114,7 +115,7 @@ async function answer(url: URL): Promise<Response> {
       },
     });
   }
-  if (url.pathname.endsWith("/transcript")) {
+  if (url.pathname === apiRoutes.timelineTranscript) {
     return Response.json({
       receipt,
       entries: {
@@ -130,7 +131,7 @@ async function answer(url: URL): Promise<Response> {
       },
     });
   }
-  if (url.pathname.endsWith("/skills")) {
+  if (url.pathname === apiRoutes.timelineSkills) {
     return Response.json({
       receipt,
       sessions: [
@@ -158,7 +159,7 @@ async function answer(url: URL): Promise<Response> {
       ],
     });
   }
-  if (url.pathname.endsWith("/skill-subagents")) {
+  if (url.pathname === apiRoutes.timelineSkillSubagents) {
     return Response.json({ receipt, subagents: [], total: 0, next: null });
   }
   const result = await fixture.get(url.pathname, {
@@ -244,7 +245,7 @@ test.each([
       if (url.pathname === path && url.searchParams.get("hours") === "168") {
         return Promise.resolve(Response.json(first));
       }
-      if (url.pathname.endsWith("/checkin") && url.searchParams.get("from") === from) {
+      if (url.pathname === apiRoutes.overviewCheckin && url.searchParams.get("from") === from) {
         return answer(url).then(async (response) => {
           const checkin = checkinSchema.parse(await response.json());
           const issues = checkin.doneByIssue ?? expect.unreachable();
@@ -416,14 +417,18 @@ test("expanding the Timeline group starts a press read", async () => {
   const button = view.container.querySelector(selector) ?? expect.unreachable();
   fireEvent.click(button);
   await until("the group press request", () =>
-    reads.some(({ address }) => new URL(address, location.origin).pathname.endsWith("/roles"))
+    reads.some(
+      ({ address }) => new URL(address, location.origin).pathname === apiRoutes.timelineRoles
+    )
   );
   expect(
     view.container.querySelector(`[${rowGroupAttribute}="DEMO-1"] button[aria-expanded="true"]`) !==
       null
   ).toBe(true);
   expect(
-    reads.find(({ address }) => new URL(address, location.origin).pathname.endsWith("/roles"))?.tag
+    reads.find(
+      ({ address }) => new URL(address, location.origin).pathname === apiRoutes.timelineRoles
+    )?.tag
   ).toEqual({ role: "press", attempt: 1, window: windowKey(issue.window) });
   await until(
     "the role row to draw",
@@ -498,7 +503,7 @@ test.each([true, false])(
   "Overview resolves the declared experiment disclosure with lagging=%s",
   async (lagging) => {
     hold = (url) => {
-      if (!url.pathname.endsWith("/checkin")) return undefined;
+      if (url.pathname !== apiRoutes.overviewCheckin) return undefined;
       return answer(url).then(async (response) => {
         const checkin = checkinSchema.parse(await response.json());
         checkin.coverage = lagging
@@ -568,9 +573,9 @@ test.each([
     const transcript = Promise.withResolvers<Response>();
     const skills = Promise.withResolvers<Response>();
     hold = (url) =>
-      url.pathname.endsWith("/transcript")
+      url.pathname === apiRoutes.timelineTranscript
         ? transcript.promise
-        : url.pathname.endsWith("/skills")
+        : url.pathname === apiRoutes.timelineSkills
           ? skills.promise
           : undefined;
     const view = open(timeline, selection);
@@ -612,21 +617,21 @@ test.each([
       {
         press: "tab-transcript",
         tab: "transcript",
-        path: "/transcript",
+        path: apiRoutes.timelineTranscript,
         held: transcript,
         payload: "The transcript fixture entry",
       },
       {
         press: "tab-skills",
         tab: "skills",
-        path: "/skills",
+        path: apiRoutes.timelineSkills,
         held: skills,
         payload: "fixture-skill",
       },
     ] as const) {
       await press(test.press);
       const path = await until(`the ${test.tab} read to start`, () =>
-        reads.find(({ address }) => new URL(address, location.origin).pathname.endsWith(test.path))
+        reads.find(({ address }) => new URL(address, location.origin).pathname === test.path)
       );
       expect(path.tag?.role).toBe("press");
       expect(Boolean(activePanel(test.tab)?.querySelector(loadingSelector))).toBe(true);

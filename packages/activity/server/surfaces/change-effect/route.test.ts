@@ -6,7 +6,6 @@ import type { EffectEvidence } from "./method";
 import { changeEffectRoutes, parseCases } from "./route";
 import { beforeChangeCase as historicalCase } from "./test-case";
 
-const url = `http://localhost${apiRoutes.changeEffect}`;
 const emptyEvidence: EffectEvidence = {
   baseline: { total: null, failed: null, samples: [] },
   comparison: { total: null, failed: null, samples: [] },
@@ -40,7 +39,7 @@ const noMerge = async () => {
 };
 
 function request(body: unknown, caller: string | null = "tester") {
-  return new Request(url, {
+  return new Request(`http://localhost${apiRoutes.changeEffect}`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -98,7 +97,9 @@ test("a configured case runs with its own windows and cutoff, whatever the reque
     })
   );
   const choices = await handler(
-    new Request(`${url}/cases`, { headers: { "Tailscale-User-Login": "tester" } })
+    new Request(`http://localhost${apiRoutes.changeEffectCases}`, {
+      headers: { "Tailscale-User-Login": "tester" },
+    })
   );
   expect(effectCasesSchema.parse(await choices.json())).toEqual({
     rows: [
@@ -216,7 +217,9 @@ test("the merge lookup validates its fields before it reads the store", async ()
   );
   const lookup = (query: string) =>
     handler(
-      new Request(`${url}/merge?${query}`, { headers: { "Tailscale-User-Login": "tester" } })
+      new Request(`http://localhost${apiRoutes.changeEffectMerge}?${query}`, {
+        headers: { "Tailscale-User-Login": "tester" },
+      })
     );
   for (const query of [
     "repository=Example/Project&number=0",

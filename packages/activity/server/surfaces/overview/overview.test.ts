@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { apiRoutes } from "../../../shared/routes";
+import { type ApiRoute, apiRoutes } from "../../../shared/routes";
 import { createHandler } from "../../http";
 import { openModel } from "../../model";
 import { createSources } from "../../sources";
@@ -11,7 +11,6 @@ import { overviewSchema } from "./contract";
 import { migrations, routes } from "./index";
 
 const window = { from: "2026-12-23T20:00:00Z", to: "2026-12-23T21:00:00Z" };
-const local = `http://127.0.0.1${apiRoutes.overview}`;
 const store: StoreReader = () => {
   throw new Error("Overview must not read the source store from its HTTP handler.");
 };
@@ -29,10 +28,14 @@ test("Overview requires identity, binds event and receipt time independently, an
       .run(from, to, observed, observed);
     model.db.run("INSERT INTO issues VALUES ('DEMO-1', 'DEMO', 'Selected root', 'todo')");
     const handler = createHandler(routes({ model, store, sources: createSources({}, store) }));
-    const ask = (query: URLSearchParams, authenticated = true, path = local) =>
+    const ask = (
+      query: URLSearchParams,
+      authenticated = true,
+      route: ApiRoute = apiRoutes.overview
+    ) =>
       handler(
         new Request(
-          `${path}?${query}`,
+          `http://127.0.0.1${route}?${query}`,
           authenticated
             ? {
                 headers: { "Tailscale-User-Login": "reader@example.com" },
@@ -42,10 +45,10 @@ test("Overview requires identity, binds event and receipt time independently, an
       );
     const params = new URLSearchParams({ root: "DEMO-1", ...window });
     expect((await ask(params, false)).status).toBe(401);
-    expect((await ask(params, false, `${local}/checkin`)).status).toBe(401);
+    expect((await ask(params, false, apiRoutes.overviewCheckin)).status).toBe(401);
     params.set("observedAt", "2026-12-23T21:01:00.001Z");
     expect((await ask(params)).status).toBe(409);
-    expect((await ask(params, true, `${local}/checkin`)).status).toBe(409);
+    expect((await ask(params, true, apiRoutes.overviewCheckin)).status).toBe(409);
     params.set("observedAt", "2026-12-23T20:50:00Z");
     const response = await ask(params);
     expect(response.status).toBe(200);
@@ -57,12 +60,12 @@ test("Overview requires identity, binds event and receipt time independently, an
     expect(result.work.counts).toBeNull();
     expect(result.work.claims.counts.state).toBe("unknown");
     params.set("since", "2026-12-23T21:00:00Z");
-    expect((await ask(params, true, `${local}/checkin`)).status).toBe(400);
+    expect((await ask(params, true, apiRoutes.overviewCheckin)).status).toBe(400);
     params.set("since", "2026-12-23T20:45:00Z");
     params.set("generation", "another");
-    expect((await ask(params, true, `${local}/checkin`)).status).toBe(409);
+    expect((await ask(params, true, apiRoutes.overviewCheckin)).status).toBe(409);
     params.set("generation", "overview-test");
-    const checkinResponse = await ask(params, true, `${local}/checkin`);
+    const checkinResponse = await ask(params, true, apiRoutes.overviewCheckin);
     expect({
       status: checkinResponse.status,
       body: await checkinResponse.clone().json(),

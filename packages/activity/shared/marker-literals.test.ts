@@ -1,35 +1,104 @@
 import { expect, test } from "bun:test";
 import { readdirSync, readFileSync, statSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 import ts from "typescript";
+import { surfaceDirectory, surfacePaths, webSurfaceDirectory } from "../server/surface-paths";
+import {
+  entries,
+  everyFile,
+  isCode,
+  kindOf,
+  otherKinds,
+  root,
+  runnerFile,
+} from "./package-files.fixture";
 import * as markers from "./page-markers";
+import { pathStart, routePaths } from "./route-paths.fixture";
 
-const root = resolve(import.meta.dir, "..");
 const definitions = ["shared/page-markers.ts", "shared/routes.ts"];
-const outputs = new Set(["preview", ".preview-bundle", "dist", "web/dist", ".codegraph"]);
-const codeFile = /\.(?:[cm]?[jt]sx?|html)$/;
-const configFile = /\.(?:json|toml)$/;
-const isCode = (path: string) => codeFile.test(path) || configFile.test(path);
-const otherKinds = new Map<string, string>([
-  [".md", "prose, whose route paths route-table.test.ts checks"],
-  [".sh", "shell, whose requested paths route-table.test.ts checks"],
-  [".css", "style sheets, which page-markers-css.test.ts checks against each class export"],
-  [".py", "test oracles in Python"],
-  [".service", "a systemd unit"],
-  [".timer", "a systemd unit"],
-  [".slice", "a systemd unit"],
-  [".bazel", "the build"],
-  [".bzl", "the build"],
-  [".gitignore", "the files Git leaves out"],
+const surfaceRoot = resolve(surfaceDirectory, "../..");
+const viteRoot = "web";
+const appEntries = {
+  server: "server/index.ts",
+  surfaces: surfacePaths(join(root, relative(surfaceRoot, surfaceDirectory))),
+  firstReads: surfacePaths(join(root, relative(surfaceRoot, webSurfaceDirectory)), "first-read.ts"),
+  page: `${viteRoot}/index.html`,
+};
+const moduleScripts = Array.from(
+  readFileSync(join(root, appEntries.page), "utf8").matchAll(
+    /<script\b[^>]*\btype="module"[^>]*\bsrc="\/([^"]+)"/g
+  ),
+  ([, source]) => `${viteRoot}/${source}`
+);
+const compilerOptions: ts.CompilerOptions = {
+  ...ts.parseJsonConfigFileContent(
+    ts.readConfigFile(join(root, "tsconfig.json"), ts.sys.readFile).config,
+    ts.sys,
+    root
+  ).options,
+  preserveSymlinks: true,
+};
+
+function reachable(starts: string[]): Set<string> {
+  const found = new Set<string>();
+  const pending = [...starts];
+  for (let path = pending.pop(); path !== undefined; path = pending.pop()) {
+    if (found.has(path)) continue;
+    found.add(path);
+    if (!/\.[cm]?[jt]sx?$/.test(path)) continue;
+    const file = join(root, path);
+    const { importedFiles } = ts.preProcessFile(readFileSync(file, "utf8"), true, true);
+    for (const { fileName } of importedFiles) {
+      const resolved = ts.resolveModuleName(fileName, file, compilerOptions, ts.sys).resolvedModule;
+      if (!resolved || resolved.isExternalLibraryImport) continue;
+      const next = relative(root, resolved.resolvedFileName);
+      if (!next.startsWith("..") && !next.endsWith(".d.ts")) pending.push(next);
+    }
+  }
+  return found;
+}
+
+const appCode = reachable([
+  appEntries.server,
+  ...[...appEntries.surfaces, ...appEntries.firstReads].map((path) => relative(root, path)),
+  appEntries.page,
+  ...moduleScripts,
 ]);
-const appFolders = ["server/", "web/src/"];
-const isAppCode = (path: string) =>
-  appFolders.some((folder) => path.startsWith(folder)) &&
-  !/\.test\.tsx?$/.test(path) &&
-  !path.includes("/testdata/") &&
-  !path.slice(path.lastIndexOf("/") + 1).includes("fixture");
-const servedPath =
-  /^(?:[a-z][a-z\d+.-]*:\/\/[\w.-]+(?::\d+)?)?(?:\/api(?:\/[^\s?#]+)?|\/healthz)(?:[?#]\S*)?$/;
+const isAppCode = (path: string) => appCode.has(path);
+
+function renderedElements(): string[] {
+  const names = new Set<string>();
+  for (const path of appCode) {
+    if (!/\.[jt]sx$/.test(path)) continue;
+    const source = readFileSync(join(root, path), "utf8");
+    const visit = (node: ts.Node) => {
+      if (
+        (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) &&
+        ts.isIdentifier(node.tagName) &&
+        /^[a-z]/.test(node.tagName.text)
+      )
+        names.add(node.tagName.text);
+      ts.forEachChild(node, visit);
+    };
+    visit(ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX));
+  }
+  for (const [, name] of readFileSync(join(root, appEntries.page), "utf8").matchAll(
+    /<([a-z][\w-]*)/g
+  ))
+    if (name) names.add(name);
+  return [...names].sort();
+}
+
+const elements = renderedElements();
+const pathsIn = new Map<string, string[]>();
+const pathsOf = (text: string) => {
+  let paths = pathsIn.get(text);
+  if (!paths) {
+    paths = routePaths(text);
+    pathsIn.set(text, paths);
+  }
+  return paths;
+};
 
 const commonWords = new Map<string, string>([
   ["first", "a read role, which TypeScript checks as a ReadRole, and a word of prose"],
@@ -48,39 +117,45 @@ const commonWords = new Map<string, string>([
   ["loading", "the loading class, a loading state and a word of prose"],
   ["fold", "the Timeline fold class and a word of prose"],
 ]);
-const sharedWords: { path: string; text: string; reason: string }[] = [
-  {
-    path: "web/src/app.tsx",
-    text: "experiments",
-    reason: "the scope type option, which names the contract's scope kind",
-  },
-  {
-    path: "web/src/surfaces/overview/checkin.tsx",
-    text: "experiments",
-    reason: "the check-in section's own data-checkin value",
-  },
-  { path: "web/src/surfaces/overview/index.tsx", text: "overview", reason: "the page's CSS class" },
-  { path: "web/src/surfaces/overview/page.tsx", text: "overview", reason: "the page's CSS class" },
-  { path: "web/src/surfaces/timeline/index.tsx", text: "timeline", reason: "the page's CSS class" },
-];
+const sharedWords: { path: string; text: string; owner: string; count: number; reason: string }[] =
+  [
+    {
+      path: "web/src/app.tsx",
+      text: "experiments",
+      owner: "value",
+      count: 1,
+      reason: "the scope type option, which names the contract's scope kind",
+    },
+    {
+      path: "web/src/surfaces/overview/checkin.tsx",
+      text: "experiments",
+      owner: "data-checkin",
+      count: 1,
+      reason: "the check-in section's own data-checkin value",
+    },
+    {
+      path: "web/src/surfaces/overview/index.tsx",
+      text: "overview",
+      owner: "className",
+      count: 1,
+      reason: "the page's CSS class",
+    },
+    {
+      path: "web/src/surfaces/overview/page.tsx",
+      text: "overview",
+      owner: "className",
+      count: 1,
+      reason: "the page's CSS class",
+    },
+    {
+      path: "web/src/surfaces/timeline/index.tsx",
+      text: "timeline",
+      owner: "className",
+      count: 1,
+      reason: "the page's CSS class",
+    },
+  ];
 const stopWords = new Set(["a", "an", "and", "for", "in", "is", "of", "on", "or", "the", "to"]);
-
-function entries(directory: string): { folders: string[]; files: string[] } {
-  const folders: string[] = [];
-  const files: string[] = [];
-  for (const entry of readdirSync(join(root, directory), { withFileTypes: true })) {
-    const path = directory === "." ? entry.name : `${directory}/${entry.name}`;
-    const kind = entry.isSymbolicLink()
-      ? statSync(join(root, path), { throwIfNoEntry: false })
-      : entry;
-    if (kind?.isDirectory()) {
-      if (entry.name !== "node_modules" && !outputs.has(path)) folders.push(path);
-    } else if (kind?.isFile()) {
-      files.push(path);
-    }
-  }
-  return { folders: folders.sort(), files: files.sort() };
-}
 
 function rowsOfTree(): [string, number, string[]][] {
   const rows: [string, number, string[]][] = [];
@@ -94,24 +169,26 @@ function rowsOfTree(): [string, number, string[]][] {
   return rows;
 }
 
-function everyFile(): string[] {
-  const found: string[] = [];
-  const pending = ["."];
-  for (let directory = pending.pop(); directory !== undefined; directory = pending.pop()) {
-    const { folders, files } = entries(directory);
-    pending.push(...folders);
-    found.push(...files);
-  }
-  return found.sort();
+const buildOutputs = ["preview", ".preview-bundle", "dist", "web/dist", ".codegraph"];
+const leftOut = (path: string) =>
+  path.split("/").includes("node_modules") ||
+  buildOutputs.some((output) => path === output || path.startsWith(`${output}/`));
+
+function walk(directory: string): string[] {
+  return readdirSync(join(root, directory), { recursive: true, withFileTypes: true }).flatMap(
+    (entry) => {
+      const path = relative(root, join(entry.parentPath, entry.name));
+      if (leftOut(path)) return [];
+      if (entry.isFile()) return [path];
+      if (!entry.isSymbolicLink()) return [];
+      const kind = statSync(join(root, path), { throwIfNoEntry: false });
+      return kind?.isDirectory() ? walk(path) : kind?.isFile() ? [path] : [];
+    }
+  );
 }
 
-const everyCodeFile = () => everyFile().filter(isCode);
-
-function kindOf(path: string): string {
-  const name = path.slice(path.lastIndexOf("/") + 1);
-  const dot = name.lastIndexOf(".");
-  return dot <= 0 ? name : name.slice(dot);
-}
+const walked = walk(".").sort();
+const walkedCode = walked.filter(isCode);
 
 interface Value {
   name: string;
@@ -137,6 +214,7 @@ interface Literal {
   afterSubstitution?: boolean;
   attribute?: boolean;
   classes?: boolean;
+  owner?: string;
 }
 
 interface FileStrings {
@@ -155,7 +233,7 @@ const scriptKinds: Record<string, ts.ScriptKind> = {
   jsx: ts.ScriptKind.JSX,
 };
 
-type Place = Pick<Literal, "attribute" | "classes">;
+type Place = Pick<Literal, "attribute" | "classes" | "owner">;
 
 function scriptStrings(path: string, source: string, firstLine = 1): FileStrings {
   const extension = path.slice(path.lastIndexOf(".") + 1);
@@ -170,16 +248,39 @@ function scriptStrings(path: string, source: string, firstLine = 1): FileStrings
       ? `apiRoutes.${node.name.text}`
       : undefined;
   const aliases = new Map<string, string>();
+  const route = (node: ts.Expression) =>
+    routeName(node) ?? (ts.isIdentifier(node) ? aliases.get(node.text) : undefined);
+  const origin = /^(?:h|[a-z][a-z\d+.-]*:\/\/[^/\s?#]*)?$/;
+  const leadingRoute = (node: ts.Expression): string | undefined => {
+    if (ts.isParenthesizedExpression(node)) return leadingRoute(node.expression);
+    if (ts.isNewExpression(node) && node.expression.getText(file) === "URL" && node.arguments?.[0])
+      return leadingRoute(node.arguments[0]);
+    if (ts.isTemplateExpression(node)) {
+      let before = node.head.text;
+      for (const span of node.templateSpans) {
+        const name = route(span.expression);
+        if (name || !origin.test(before)) return origin.test(before) ? name : undefined;
+        before += `h${span.literal.text}`;
+      }
+      return undefined;
+    }
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken)
+      return (
+        leadingRoute(node.left) ??
+        (ts.isStringLiteralLike(node.left) && origin.test(node.left.text)
+          ? route(node.right)
+          : undefined)
+      );
+    return route(node);
+  };
   const collectAliases = (node: ts.Node) => {
     if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
-      const name = routeName(node.initializer);
+      const name = leadingRoute(node.initializer);
       if (name) aliases.set(node.name.text, name);
     }
     ts.forEachChild(node, collectAliases);
   };
   collectAliases(file);
-  const route = (node: ts.Expression) =>
-    routeName(node) ?? (ts.isIdentifier(node) ? aliases.get(node.text) : undefined);
   const strings: FileStrings = { literals: [], built: [] };
   const push = (node: ts.Node, text: string, place: Place, joined = false) =>
     strings.literals.push({
@@ -213,7 +314,24 @@ function scriptStrings(path: string, source: string, firstLine = 1): FileStrings
     if (ts.isJsxAttribute(node)) {
       push(node.name, node.name.getText(file), {});
       if (node.initializer)
-        visit(node.initializer, { attribute: true, classes: named(node, "className") });
+        visit(node.initializer, {
+          attribute: true,
+          classes: named(node, "className"),
+          owner: node.name.getText(file),
+        });
+      return;
+    }
+    if (
+      ts.isCallExpression(node) &&
+      ts.isPropertyAccessExpression(node.expression) &&
+      node.expression.name.text === "setAttribute"
+    ) {
+      visit(node.expression, place);
+      const [name, value, ...rest] = node.arguments;
+      if (name) visit(name, {});
+      const owner = name && ts.isStringLiteralLike(name) ? name.text : "setAttribute";
+      if (value) visit(value, { attribute: true, classes: owner === "class", owner });
+      for (const argument of rest) visit(argument, place);
       return;
     }
     if (
@@ -222,7 +340,7 @@ function scriptStrings(path: string, source: string, firstLine = 1): FileStrings
       named(node.expression.expression, "classList")
     ) {
       visit(node.expression, place);
-      for (const argument of node.arguments) visit(argument, { classes: true });
+      for (const argument of node.arguments) visit(argument, { classes: true, owner: "classList" });
       return;
     }
     if (
@@ -231,7 +349,7 @@ function scriptStrings(path: string, source: string, firstLine = 1): FileStrings
       named(node.left, "className")
     ) {
       visit(node.left, place);
-      visit(node.right, { classes: true });
+      visit(node.right, { classes: true, owner: "className" });
       return;
     }
     if (ts.isBinaryExpression(node) && comparisons.has(node.operatorToken.kind)) {
@@ -311,27 +429,56 @@ function htmlStrings(source: string): FileStrings {
       strings.literals.push({ text: name, line });
       const value = attribute[2] ?? attribute[3] ?? attribute[4];
       if (value !== undefined)
-        strings.literals.push({ text: value, line, attribute: true, classes: name === "class" });
+        strings.literals.push({
+          text: value,
+          line,
+          attribute: true,
+          classes: name === "class",
+          owner: name,
+        });
     }
   }
   return strings;
 }
 
-function quotedStrings(source: string): FileStrings {
+function quotedStrings(source: string, decode: (quoted: string) => string): FileStrings {
   const literals: Literal[] = [];
   source.split("\n").forEach((line, index) => {
     for (const quoted of line.matchAll(/"(?:[^"\\]|\\.)*"|'[^']*'/g)) {
-      const text = quoted[0].startsWith('"') ? JSON.parse(quoted[0]) : quoted[0].slice(1, -1);
+      const text = quoted[0].startsWith('"') ? decode(quoted[0]) : quoted[0].slice(1, -1);
       literals.push({ text, line: index + 1 });
     }
   });
   return { literals, built: [] };
 }
 
+const tomlString = (quoted: string) =>
+  (Bun.TOML.parse(`value = ${quoted}`) as { value: string }).value;
+
 function stringsOf(path: string, source: string): FileStrings {
   if (path.endsWith(".html")) return htmlStrings(source);
-  if (/\.(?:json|toml)$/.test(path)) return quotedStrings(source);
+  if (path.endsWith(".json")) return quotedStrings(source, JSON.parse);
+  if (path.endsWith(".toml")) return quotedStrings(source, tomlString);
   return scriptStrings(path, source);
+}
+
+function stringsIn(path: string, source: string): number {
+  const extension = path.slice(path.lastIndexOf(".") + 1);
+  const kind = scriptKinds[extension];
+  if (kind === undefined) return /["']/.test(source) ? 1 : 0;
+  let count = 0;
+  const visit = (node: ts.Node): void => {
+    if (
+      (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
+      node.moduleSpecifier !== undefined
+    )
+      return;
+    if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) return;
+    if (ts.isStringLiteralLike(node) || ts.isTemplateLiteralToken(node)) count += 1;
+    ts.forEachChild(node, visit);
+  };
+  visit(ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true, kind));
+  return count;
 }
 
 function prose(text: string): boolean {
@@ -347,16 +494,20 @@ function prose(text: string): boolean {
 function copies(value: string): (literal: Literal) => boolean {
   const escaped = RegExp.escape(value);
   if (value.startsWith("/")) {
-    const start = String.raw`(?:(?<![\w./\\-])|(?<=[a-z][a-z\d+.-]*:\/\/[\w.-]+(?::\d+)?))`;
-    const whole = new RegExp(`${start}${escaped}(?![\\w./\\\\-])`);
-    const prefix = new RegExp(`${start}${escaped}/$`);
-    return ({ text, joined }) => whole.test(text) || (joined === true && prefix.test(text));
+    const prefix = new RegExp(`${pathStart}${escaped}/$`);
+    return ({ text, joined }) =>
+      pathsOf(text).includes(value) || (joined === true && prefix.test(text));
   }
   const token = new RegExp(`(?<![\\w-])${escaped}(?![\\w-])`);
   if (commonWords.has(value)) {
     const attributeSelector = new RegExp(`\\[[\\w-]+=(["']?)${escaped}\\1\\]`);
-    const classSelector = new RegExp(`(?:^|(?<=[\\s>+~,(]))\\.${escaped}(?![\\w-])`);
-    const innerClassSelector = new RegExp(`(?<=[\\s>+~,(])\\.${escaped}(?![\\w-])`);
+    const element = `(?:${elements.join("|")})`;
+    const classSelector = new RegExp(
+      `(?:^|(?<=[\\s>+~,(\\])]|(?:^|[\\s>+~,(])${element}))\\.${escaped}(?![\\w-])`
+    );
+    const innerClassSelector = new RegExp(
+      `(?<=[\\s>+~,(\\])]|[\\s>+~,(]${element})\\.${escaped}(?![\\w-])`
+    );
     return ({ text, attribute, classes, afterSubstitution }) =>
       attributeSelector.test(text) ||
       (afterSubstitution ? innerClassSelector : classSelector).test(text) ||
@@ -368,20 +519,49 @@ function copies(value: string): (literal: Literal) => boolean {
 
 const values = exportedValues();
 const rules = values.map((value) => ({ ...value, copies: copies(value.value) }));
+const routeEntries = Object.entries(markers.apiRoutes);
+const suffixes = routeEntries
+  .flatMap(([name, path]) =>
+    routeEntries
+      .filter(([, prefix]) => prefix !== markers.apiRoutes.guide && path.startsWith(`${prefix}/`))
+      .map(([after, prefix]) => ({
+        name: `apiRoutes.${name}`,
+        after: `apiRoutes.${after}`,
+        starts: new RegExp(`^${RegExp.escape(path.slice(prefix.length))}(?![\\w.-])`),
+        length: path.length - prefix.length,
+      }))
+  )
+  .sort((one, other) => other.length - one.length);
 
 function findingsOf(path: string, { literals, built }: FileStrings): string[] {
   const findings: string[] = [];
-  const shared = new Set(
-    sharedWords.filter((entry) => entry.path === path).map(({ text }) => text)
-  );
+  const shared = sharedWords.filter((entry) => entry.path === path);
+  const sharedOf = (literal: Literal) =>
+    shared.find(({ text, owner }) => text === literal.text && owner === literal.owner);
+  const held = new Map<(typeof sharedWords)[number], number>();
+  for (const literal of literals) {
+    const entry = sharedOf(literal);
+    if (entry) held.set(entry, (held.get(entry) ?? 0) + 1);
+  }
+  const exempt = (literal: Literal) => {
+    const entry = sharedOf(literal);
+    return entry !== undefined && held.get(entry) === entry.count;
+  };
   for (const literal of literals) {
     for (const { name, value, copies } of rules) {
-      if (copies(literal) && !(commonWords.has(value) && shared.has(literal.text)))
+      if (copies(literal) && !(commonWords.has(value) && exempt(literal)))
         findings.push(`${path}:${literal.line} ${JSON.stringify(literal.text)} copies ${name}`);
     }
-    if (isAppCode(path) && servedPath.test(literal.text))
+    if (isAppCode(path) && pathsOf(literal.text).length > 0)
       findings.push(
         `${path}:${literal.line} ${JSON.stringify(literal.text)} writes out a served path`
+      );
+    const rest = literal.afterSubstitution
+      ? undefined
+      : suffixes.find(({ starts }) => starts.test(literal.text));
+    if (rest)
+      findings.push(
+        `${path}:${literal.line} ${JSON.stringify(literal.text)} writes the rest of ${rest.name} after ${rest.after}`
       );
   }
   for (const { name, line } of built) findings.push(`${path}:${line} builds a path from ${name}`);
@@ -399,21 +579,40 @@ test("the marker module exports the values this test looks for", () => {
 });
 
 test.each(rows)("no code in %s (%i files) copies a marker or route value", (_, count, files) => {
-  const read = files.map((path) => ({
-    path,
-    strings: stringsOf(path, readFileSync(join(root, path), "utf8")),
-  }));
+  const read = files.map((path) => {
+    const source = readFileSync(join(root, path), "utf8");
+    return { path, source, strings: stringsOf(path, source) };
+  });
   expect([read.length, read.length > 0]).toEqual([count, true]);
-  expect(read.reduce((sum, { strings }) => sum + strings.literals.length, 0)).toBeGreaterThan(0);
+  expect(
+    read
+      .filter(({ path, source, strings }) => strings.literals.length < stringsIn(path, source))
+      .map(({ path }) => path)
+  ).toEqual([]);
   expect(read.flatMap(({ path, strings }) => findingsOf(path, strings))).toEqual([]);
 });
 
-test("the rows read every code file of the package but the definitions, each in one row", () => {
+test("the rows and the package file list hold what a separate walk of the package finds, and the rows hold each code file but the definitions in one row", () => {
   const read = rows.flatMap(([, , files]) => files);
   expect(read.length).toBe(new Set(read).size);
-  const every = everyCodeFile();
-  expect([...read, ...definitions].sort()).toEqual(every);
-  const count = (pattern: RegExp) => every.filter((path) => pattern.test(path)).length;
+  const missing = (found: string[], held: string[], where: string) => {
+    const set = new Set(held);
+    return found.filter((path) => !set.has(path)).map((path) => `${path} ${where}`);
+  };
+  const rowFiles = [...read, ...definitions];
+  const listed = everyFile();
+  const runner = (path: string) => !path.includes("/") && runnerFile(path);
+  expect([
+    ...missing(walkedCode, rowFiles, "is not in a row"),
+    ...missing(rowFiles, walkedCode, "is in a row, but the walk did not find it"),
+    ...missing(
+      walked.filter((path) => !runner(path)),
+      listed,
+      "is not in the package file list"
+    ),
+    ...missing(listed, walked, "is in the package file list, but the walk did not find it"),
+  ]).toEqual([]);
+  const count = (pattern: RegExp) => walkedCode.filter((path) => pattern.test(path)).length;
   expect([
     count(/\.test\.tsx?$/) > 100,
     count(/^e2e\/.*\.e2e\.ts$/) > 0,
@@ -431,19 +630,32 @@ test("each file of the package is a kind the scan reads or a reviewed other kind
   ).toEqual([]);
 });
 
-test("app code writes out no served path, and tests and fixtures may", () => {
+test("app code is what the server build and the page's module script import, and it writes out no served path", () => {
+  expect(appEntries.surfaces.length).toBeGreaterThan(3);
+  expect(appEntries.firstReads.length).toBeGreaterThan(0);
+  expect(moduleScripts.length).toBeGreaterThan(0);
+  expect(appCode.size).toBeGreaterThan(100);
+  expect(
+    [appEntries.server, appEntries.page, ...moduleScripts, "server/http.ts", "web/src/app.tsx"]
+      .concat(
+        [...appEntries.surfaces, ...appEntries.firstReads].map((path) => relative(root, path))
+      )
+      .filter((path) => !appCode.has(path))
+  ).toEqual([]);
+  expect([...appCode].filter((path) => /\.test\.tsx?$/.test(path))).toEqual([]);
   expect(names(copiesIn("server/http.ts", 'if (path === "/api/secret") return;'))).toEqual([
     "path",
   ]);
   expect(
     names(copiesIn("web/src/app.tsx", `const probe = "${markers.apiRoutes.health}";`))
   ).toEqual(["apiRoutes.health", "path"]);
+  expect(names(copiesIn(appEntries.page, '<script>fetch("/api/secret")</script>'))).toEqual([
+    "path",
+  ]);
   expect(copiesIn("server/http.ts", 'const prefix = "/api/";')).toEqual([]);
   expect(copiesIn("server/http.test.ts", 'const probe = "/api/secret";')).toEqual([]);
   expect(copiesIn("server/model/testdata/probe.json", '{ "probe": "/api/secret" }')).toEqual([]);
-  expect(copiesIn("server/surfaces/pulls/rows-fixture.ts", 'const probe = "/api/secret";')).toEqual(
-    []
-  );
+  expect(copiesIn("web/src/unimported.ts", 'const probe = "/api/secret";')).toEqual([]);
 });
 
 test("a copied route or marker is found in each kind of code file and each kind of string", () => {
@@ -461,6 +673,9 @@ test("a copied route or marker is found in each kind of code file and each kind 
     `const option = <option value="${customWindowOption}">Custom dates</option>;`,
     `row.classList.add("${timelineFoldClass}");`,
     `const fold = "main .${timelineFoldClass}";`,
+    `const compound = document.querySelector("p.${loadingClass}");`,
+    `const after = document.querySelector("[open].${loadingClass}");`,
+    `node.setAttribute("class", "${loadingClass}");`,
   ].join("\n");
   expect(names(copiesIn("planted.tsx", script))).toEqual([
     "pendingAttribute",
@@ -475,6 +690,9 @@ test("a copied route or marker is found in each kind of code file and each kind 
     "readRoles",
     "timelineFoldClass",
     "timelineFoldClass",
+    "loadingClass",
+    "loadingClass",
+    "loadingClass",
   ]);
   const html = `<div class="${loadingClass}"></div>\n<script>fetch("${apiRoutes.timeline}")</script>`;
   expect(names(copiesIn("planted.html", html))).toEqual(["apiRoutes.timeline", "loadingClass"]);
@@ -485,6 +703,37 @@ test("a copied route or marker is found in each kind of code file and each kind 
   expect(names(copiesIn("package.json", `{ "proxy": "${apiRoutes.guide}" }`))).toEqual([
     "apiRoutes.guide",
   ]);
+  expect(copiesIn("planted.toml", 'quote = "\\U0001F600"')).toEqual([]);
+  expect(names(copiesIn("planted.toml", 'url = "\\u002Fapi/timeline"'))).toEqual([
+    "apiRoutes.timeline",
+  ]);
+});
+
+test("a route path is found before punctuation, after a host and after a shell variable", () => {
+  const { apiRoutes } = markers;
+  const found = [
+    `const a = "Read the roles from ${apiRoutes.timelineRoles}.";`,
+    `const b = "See (${apiRoutes.timeline}), then go on.";`,
+    `const c = "Ask ${apiRoutes.timelineSummary}; or ${apiRoutes.timelineSummary}#top";`,
+    `const d = "$ACTIVITY_URL${apiRoutes.pulls}?repo=owner/name";`,
+    `const e = "\${ACTIVITY_URL}${apiRoutes.pullsDetail}, then";`,
+    `const f = "http://127.0.0.1:8790${apiRoutes.experiment}: the page";`,
+  ].join("\n");
+  expect(names(copiesIn("sentence.ts", found))).toEqual([
+    "apiRoutes.timelineRoles",
+    "apiRoutes.timeline",
+    "apiRoutes.timelineSummary",
+    "apiRoutes.pulls",
+    "apiRoutes.pullsDetail",
+    "apiRoutes.experiment",
+  ]);
+  const quiet = [
+    `const a = "${apiRoutes.timeline}.json";`,
+    `const b = "${apiRoutes.timeline}./other";`,
+    `const c = "word${apiRoutes.timeline}";`,
+    'const d = "Every route lives under /api/ on the server.";',
+  ].join("\n");
+  expect(copiesIn("sentence.ts", quiet)).toEqual([]);
 });
 
 test("a path built from a route's path and a suffix is found", () => {
@@ -497,6 +746,14 @@ test("a path built from a route's path and a suffix is found", () => {
     'const d = apiRoutes.timeline + "/" + route;',
     "const e = `http://localhost/api/${path}`;",
     'const g = [apiRoutes.timeline, "roles"].join("/");',
+    "const base = `http://localhost${apiRoutes.ask}`;",
+    "const h = `${base}${path}`;",
+    'const local = "http://127.0.0.1" + apiRoutes.overview;',
+    "const i = `${local}/checkin`;",
+    "const url = new URL(apiRoutes.changeEffect, origin);",
+    "const j = `${url}/cases`;",
+    "const port = `http://127.0.0.1:${serverPort}${apiRoutes.pulls}`;",
+    "const k = port + suffix;",
   ].join("\n");
   // biome-ignore-end lint/suspicious/noTemplateCurlyInString: the source rows end here.
   expect(names(copiesIn("built.ts", built))).toEqual([
@@ -506,10 +763,53 @@ test("a path built from a route's path and a suffix is found", () => {
     "apiRoutes.overviewCheckin",
     "apiRoutes.timeline",
     "apiRoutes.timeline",
+    "apiRoutes.ask",
+    "apiRoutes.overview",
+    "apiRoutes.changeEffect",
+    "apiRoutes.pulls",
   ]);
   // biome-ignore lint/suspicious/noTemplateCurlyInString: the row is source text that writes a template.
   const whole = "const f = `http://localhost${apiRoutes.timeline}?${query}`;";
   expect(copiesIn("whole.ts", whole)).toEqual([]);
+});
+
+test("a string that starts with the rest of a route after another route is found", () => {
+  // biome-ignore-start lint/suspicious/noTemplateCurlyInString: each row is source text that writes a template.
+  const rest = [
+    "const get = (route: string, suffix: string) => fetch(`http://localhost${route}${suffix}`);",
+    'get(apiRoutes.timeline, "/roles");',
+    'request("/status?id=" + id);',
+    "const page = `/checkin/page?${query}`;",
+    'if (url.pathname.endsWith("/skill-subagents")) return answer;',
+  ].join("\n");
+  // biome-ignore-end lint/suspicious/noTemplateCurlyInString: the source rows end here.
+  expect(copiesIn("rest.test.ts", rest)).toEqual([
+    'rest.test.ts:2 "/roles" writes the rest of apiRoutes.timelineRoles after apiRoutes.timeline',
+    'rest.test.ts:3 "/status?id=" writes the rest of apiRoutes.askStatus after apiRoutes.ask',
+    'rest.test.ts:4 "/checkin/page?" writes the rest of apiRoutes.overviewCheckinPage after apiRoutes.overview',
+    'rest.test.ts:5 "/skill-subagents" writes the rest of apiRoutes.timelineSkillSubagents after apiRoutes.timeline',
+  ]);
+  // biome-ignore-start lint/suspicious/noTemplateCurlyInString: each row is source text that writes a template.
+  const quiet = [
+    "const status = `/proc/${pid}/status`;",
+    'const detail = await get(apiRoutes.timelineRoles, "DEMO-9");',
+    "const url = `${detail}${time}`;",
+    "const response = await fetch(apiRoutes.pullsDetail);",
+    "const total = response + offset;",
+    'const other = ["/listing", "/rolesets", "/api/list"];',
+  ].join("\n");
+  // biome-ignore-end lint/suspicious/noTemplateCurlyInString: the source rows end here.
+  expect(copiesIn("quiet.test.ts", quiet)).toEqual([]);
+});
+
+test("a file yields at least as many strings as its parse holds, and a file without one may yield none", () => {
+  expect([
+    stringsIn("value.ts", "export const value = 42;"),
+    stringsIn("index.ts", 'export { value } from "./value";'),
+    stringsIn("one.ts", 'const one = "one";'),
+    stringsIn("plain.json", "42"),
+  ]).toEqual([0, 0, 1, 0]);
+  expect(stringsOf("value.ts", "export const value = 42;").literals).toEqual([]);
 });
 
 test("prose, longer names, comments, module names and common words elsewhere are quiet", () => {
@@ -531,20 +831,29 @@ test("prose, longer names, comments, module names and common words elsewhere are
   expect(copiesIn("header.ts", `headers.get("${readHeader}");`)).toHaveLength(1);
 });
 
-test("each reviewed shared word is a common word that the file still holds as a copy", () => {
-  for (const { path, text, reason } of sharedWords) {
+test("each reviewed shared word is a common word that the file holds as a copy at its place, as often as reviewed", () => {
+  for (const { path, text, owner, count, reason } of sharedWords) {
     expect([commonWords.has(text), reason.length > 0]).toEqual([true, true]);
     const { literals } = stringsOf(path, readFileSync(join(root, path), "utf8"));
-    const held = literals.filter((literal) =>
-      rules.some(({ value, copies }) => value === text && copies(literal))
+    const held = literals.filter(
+      (literal) =>
+        literal.owner === owner &&
+        rules.some(({ value, copies }) => value === text && copies(literal))
     );
-    expect(held.length).toBeGreaterThan(0);
+    expect([path, held.length]).toEqual([path, count]);
   }
+  const app = "web/src/app.tsx";
+  const shared = sharedWords.find(({ path }) => path === app);
+  expect(names(copiesIn(app, `const p = <p data-empty="${shared?.text}" />;`))).toEqual([
+    "pullsExperimentEmpty.data-empty",
+  ]);
+  const twice = `const a = <option value="${shared?.text}" />;\nconst b = <option value="${shared?.text}" />;`;
+  expect(copiesIn(app, twice)).toHaveLength(2);
 });
 
 test("the modules that define the values are exempt, and would be found otherwise", () => {
   for (const path of definitions) {
     expect(copiesIn(path, readFileSync(join(root, path), "utf8")).length).toBeGreaterThan(0);
   }
-  expect(everyCodeFile()).toEqual(expect.arrayContaining(definitions));
+  expect(walkedCode).toEqual(expect.arrayContaining(definitions));
 });

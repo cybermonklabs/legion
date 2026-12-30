@@ -147,16 +147,24 @@ _OUTPUTS = [
     ".codegraph/**",
 ]
 
-# The route table checks each path that a shell script of the package requests.
-_SHELL_SCRIPTS = glob(
-    ["**/*.sh"],
-    exclude = _OUTPUTS,
-)
-
-# The route table checks each route path that the package's Markdown names.
-_MARKDOWN = glob(
-    ["**/*.md"],
-    exclude = _OUTPUTS + ["perf/**"] + [pattern for pattern in _SOURCES if pattern.endswith("/**")],
+# The route table checks each route path that a non-code file of the package names. The folders
+# that other data already holds are left out, so no file is listed twice.
+_OTHER_FILES = glob(
+    ["**/*"],
+    exclude = _OUTPUTS + [
+        "**/*.ts",
+        "**/*.tsx",
+        "**/*.js",
+        "**/*.jsx",
+        "**/*.cjs",
+        "**/*.mjs",
+        "**/*.cts",
+        "**/*.mts",
+        "**/*.html",
+        "**/*.json",
+        "**/*.toml",
+        "perf/**",
+    ] + [pattern for pattern in _SOURCES if pattern.endswith("/**")],
 )
 
 bun_test(
@@ -166,7 +174,7 @@ bun_test(
         "Surface tests need a matching server/surfaces/<name>/index.ts. Files without one include " +
         ", ".join(_UNASSIGNED_SURFACE_TESTS),
     ),
-    data = _TEST_DATA + _PERF_SCRIPTS + _SHELL_SCRIPTS + _MARKDOWN + [
+    data = _TEST_DATA + _PERF_SCRIPTS + _OTHER_FILES + [
         "e2e/scenario.ts",
         "scripts/prepare-comparison-calibration.ts",
     ],
@@ -200,6 +208,8 @@ bun_test(
     data = _TEST_DATA,
 )
 
+# The scan reads every file of the package, BUILD.bazel among them, so its data is the whole
+# package tree.
 bun_test(
     name = "bun_test_markers",
     size = "small",
@@ -207,7 +217,7 @@ bun_test(
     bun_args = _MARKER_TESTS,
     data = glob(
         ["**/*"],
-        exclude = _OUTPUTS + ["BUILD.bazel"],
+        exclude = _OUTPUTS,
     ) + [label for label in _CONFIG if label.startswith("//")],
 )
 

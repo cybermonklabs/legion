@@ -1134,7 +1134,7 @@ test("the page passes fixed bounds to both routes and uses the bounds from the i
       async (input: string | URL | Request, init?: RequestInit) => {
         const url = new URL(String(input), location.href);
         if (ownRead(init)) asked.push(url);
-        return Response.json(url.pathname.endsWith("/list") ? list : answer);
+        return Response.json(url.pathname === apiRoutes.experimentList ? list : answer);
       },
       { preconnect: globalThis.fetch.preconnect }
     )

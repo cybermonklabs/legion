@@ -33,11 +33,12 @@ test("a follow-up submits both roots and the fixed window, then cancels only its
       params: Object.fromEntries(url.searchParams),
       body: typeof options?.body === "string" ? JSON.parse(options.body) : null,
     });
-    const status = url.pathname.endsWith("/cancel")
-      ? "cancelled"
-      : url.pathname.endsWith("/status")
-        ? "reading"
-        : "planning";
+    const status =
+      url.pathname === apiRoutes.askCancel
+        ? "cancelled"
+        : url.pathname === apiRoutes.askStatus
+          ? "reading"
+          : "planning";
     return Response.json({ id: jobId, status, elapsedMs: 60 });
   });
   try {

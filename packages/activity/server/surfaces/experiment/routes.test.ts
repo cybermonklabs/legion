@@ -4,7 +4,7 @@ import {
   sessionsBeingAddedSource,
   workRemeasurementSource,
 } from "../../../shared/contract";
-import { apiRoutes } from "../../../shared/routes";
+import { type ApiRoute, apiRoutes } from "../../../shared/routes";
 import { workTimeClassification } from "../../../shared/timeline";
 import { routeRunner } from "../../http";
 import type { Model } from "../../model";
@@ -42,7 +42,7 @@ type Answered<T> = {
 
 async function answer<T>(
   model: Model,
-  path: string,
+  path: ApiRoute,
   query: Record<string, string>
 ): Promise<Answered<T>> {
   const runner = withSettings({ ACTIVITY_EXPERIMENT_PROJECT: fixtureProject }, () =>

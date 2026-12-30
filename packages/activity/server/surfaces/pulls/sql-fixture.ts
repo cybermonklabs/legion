@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 import assert from "node:assert/strict";
-import { apiRoutes } from "../../../shared/routes";
+import { type ApiRoute, apiRoutes } from "../../../shared/routes";
 import { type Recording, recordSql, replaySql } from "../../sources/sql-workload";
 import type { SurfaceModule } from "../../surface-modules";
 import { pullsDetailSchema, pullsListSchema } from "./contract";
@@ -449,7 +449,7 @@ export function checkRefresh({ db, listed }: PullsFixture) {
 
 /** The list, and the detail of a pull request on both sides of its review's receipt. */
 export async function checkRoutes({ fetch, generation }: PullsFixture) {
-  async function get(path: string, params: Record<string, string>) {
+  async function get(path: ApiRoute, params: Record<string, string>) {
     const query = new URLSearchParams({
       root: "DEMO-1",
       from: new Date(clock("16:10:34.000")).toISOString(),

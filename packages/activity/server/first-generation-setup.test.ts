@@ -3,7 +3,7 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait";
 import { z } from "zod";
 import { errorSchema } from "../shared/contract";
-import { apiRoutes } from "../shared/routes";
+import { type ApiRoute, apiRoutes } from "../shared/routes";
 import { start } from "./index";
 import { serviceEntry, serviceSettings } from "./service.fixture";
 import { storeAnswer, withReplicaFixture } from "./sources/store.fixture";
@@ -34,9 +34,11 @@ beforeAll(async () => {
   await started.ready;
 });
 
-async function get(path: string) {
+async function get(route: ApiRoute, query = "") {
   if (!service) throw new Error("The service did not start.");
-  const response = await fetch(new URL(path, service.url), { headers: caller });
+  const url = new URL(route, service.url);
+  url.search = query;
+  const response = await fetch(url, { headers: caller });
   return { status: response.status, body: (await response.json()) as unknown };
 }
 
@@ -50,7 +52,7 @@ test("a refresh whose setup fails shows as failed, with a fixed reason and the n
     return body.success && { status: answer.status, detail: body.data.detail };
   });
   expect(health.status).toBe(503);
-  const read = await get(`${apiRoutes.timelineSummary}?hours=24`);
+  const read = await get(apiRoutes.timelineSummary, "hours=24");
   expect(read.status).toBe(503);
   expect(errorSchema.parse(read.body).error).toEqual({
     code: "model_unavailable",

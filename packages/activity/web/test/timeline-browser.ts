@@ -15,19 +15,11 @@ import {
   windowControlAttribute,
   windowKey,
 } from "../../shared/page-markers";
+import { timelineDetailRoutes } from "../../shared/routes";
 import { activityAddress } from "../src/address";
 import { timelineFirstRead } from "../src/surfaces/timeline/first-read";
 
-const timelineDetailRoutes = JSON.stringify([
-  apiRoutes.timelineSummary,
-  apiRoutes.timelineRoles,
-  apiRoutes.timelineSessions,
-  apiRoutes.timelineMarkers,
-  apiRoutes.timelineTranscript,
-  apiRoutes.timelineSkills,
-  apiRoutes.timelineSkillSubagents,
-  apiRoutes.timelineWorkflowSkillSessions,
-]);
+const detailRoutes = JSON.stringify(timelineDetailRoutes);
 
 const origin = process.argv[2];
 assert(origin, "Supply the activity Vite origin");
@@ -212,7 +204,7 @@ try {
   await click("Transcript", "tab");
   await text("A transcript entry from the fixture.");
   const detailRequests = (await evaluate(
-    `performance.getEntriesByType("resource").map(e => new URL(e.name)).filter(u => ${timelineDetailRoutes}.includes(u.pathname)).map(u => [u.pathname.split("/").pop(), u.searchParams.get("generation"), u.searchParams.get("hours"), u.searchParams.has("from") || u.searchParams.has("to")])`
+    `performance.getEntriesByType("resource").map(e => new URL(e.name)).filter(u => ${detailRoutes}.includes(u.pathname)).map(u => [u.pathname.split("/").pop(), u.searchParams.get("generation"), u.searchParams.get("hours"), u.searchParams.has("from") || u.searchParams.has("to")])`
   )) as [string, string | null, string | null, boolean][];
   assert.deepEqual(detailRequests[0], ["roles", "fixture-generation", "24", false]);
   // The first transcript page starts when the session panel opens, before the Events tab.
@@ -442,7 +434,7 @@ try {
     await evaluate(
       `performance.getEntriesByType("resource").filter(entry => {
         const path = new URL(entry.name).pathname;
-        return path === ${JSON.stringify(apiRoutes.timeline)} || ${timelineDetailRoutes}.includes(path);
+        return path === ${JSON.stringify(apiRoutes.timeline)} || ${detailRoutes}.includes(path);
       }).length`
     ),
     0
@@ -566,7 +558,7 @@ try {
   await text("A transcript entry from Trial-A.");
   assert.deepEqual(
     await evaluate(
-      `performance.getEntriesByType("resource").map(e => new URL(e.name)).filter(u => ${timelineDetailRoutes}.includes(u.pathname)).map(u => [u.pathname.split("/").pop(), u.searchParams.get("experimentId"), u.searchParams.get("generation")])`
+      `performance.getEntriesByType("resource").map(e => new URL(e.name)).filter(u => ${detailRoutes}.includes(u.pathname)).map(u => [u.pathname.split("/").pop(), u.searchParams.get("experimentId"), u.searchParams.get("generation")])`
     ),
     [
       ["roles", "Trial-A", "fixture-experiment-generation"],

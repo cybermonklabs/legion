@@ -2,7 +2,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
 import { errorSchema } from "../shared/contract";
-import { apiRoutes } from "../shared/routes";
+import { type ApiRoute, apiRoutes } from "../shared/routes";
 import { summarySchema } from "../shared/timeline";
 import { start } from "./index";
 import { serviceEntry, serviceSettings } from "./service.fixture";
@@ -49,13 +49,15 @@ beforeAll(async () => {
   await started.ready;
 });
 
-async function get(path: string) {
+async function get(route: ApiRoute, query = "") {
   if (!service) throw new Error("The service did not start.");
-  const response = await fetch(new URL(path, service.url), { headers: caller });
+  const url = new URL(route, service.url);
+  url.search = query;
+  const response = await fetch(url, { headers: caller });
   return { status: response.status, body: (await response.json()) as unknown };
 }
 const health = () => get(apiRoutes.health);
-const read = () => get(`${apiRoutes.timelineSummary}?hours=24`);
+const read = () => get(apiRoutes.timelineSummary, "hours=24");
 const detail = (body: unknown) => String((body as { detail?: unknown } | null)?.detail);
 const state = (body: unknown) => (body as { state?: unknown } | null)?.state;
 const error = (body: unknown) => errorSchema.safeParse(body).data?.error;

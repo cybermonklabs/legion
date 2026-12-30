@@ -55,13 +55,11 @@ export function routes({ model, dispatchOrigin }: SurfaceDependencies) {
       path: apiRoutes.overview,
       schema: overviewSchema,
       experiments: true,
-      summary:
-        "Read open work and linked sessions for the selection. Read changes since a checkpoint from /api/overview/checkin.",
+      summary: `Read open work and linked sessions for the selection. Read changes since a checkpoint from ${apiRoutes.overviewCheckin}.`,
       parameters: [
         {
           name: "since",
-          description:
-            "Optional UTC checkpoint, as on /api/overview/checkin. The should-move card reads staleness from it; without it, the same default the check-in resolves.",
+          description: `Optional UTC checkpoint, as on ${apiRoutes.overviewCheckin}. The should-move card reads staleness from it; without it, the same default the check-in resolves.`,
         },
         { name: "observedAt", description: "Optional UTC cutoff for source receipts." },
         { name: "generation", description: "Require the named read model generation." },

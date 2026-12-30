@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { pageSize } from "../../../../shared/contract";
-import { apiRoutes } from "../../../../shared/routes";
+import { type ApiRoute, apiRoutes } from "../../../../shared/routes";
 import { createHandler } from "../../../http";
 import { openModel } from "../../../model";
 import { createSources } from "../../../sources";
@@ -138,7 +138,7 @@ async function overview(snapshots: Snapshot[]) {
     routes({ model, store: noStore, sources: createSources({}, noStore) })
   );
   const query = { root: "TEST-1", from: iso(from), to: iso(to) };
-  const get = async (path: string, more: Record<string, string> = {}) =>
+  const get = async (path: ApiRoute, more: Record<string, string> = {}) =>
     (
       await handle(
         new Request(`http://localhost${path}?${new URLSearchParams({ ...query, ...more })}`, {

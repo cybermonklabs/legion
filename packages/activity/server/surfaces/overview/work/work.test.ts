@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { pageSize } from "../../../../shared/contract";
-import { apiRoutes } from "../../../../shared/routes";
+import { type ApiRoute, apiRoutes } from "../../../../shared/routes";
 import { createHandler } from "../../../http";
 import { openModel, type ReadModel } from "../../../model";
 import { withSelection } from "../../../selection";
@@ -183,7 +183,7 @@ function routes(model: ReadModel) {
   const handle = createHandler(
     overviewRoutes({ model, store: noStore, sources: createSources({}, noStore) })
   );
-  return (path: string, query: Record<string, string | undefined>) => {
+  return (path: ApiRoute, query: Record<string, string | undefined>) => {
     const params = new URLSearchParams();
     for (const [name, value] of Object.entries(query))
       if (value !== undefined) params.set(name, value);

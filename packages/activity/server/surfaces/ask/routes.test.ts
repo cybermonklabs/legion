@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { type AskInput, type AskJob, askJobSchema } from "../../../shared/ask";
 import { errorSchema } from "../../../shared/contract";
-import { apiRoutes } from "../../../shared/routes";
+import { type ApiRoute, apiRoutes } from "../../../shared/routes";
 import { callerHeader, createHandler } from "../../http";
 import { openModel } from "../../model";
 import { issueTimelineReplayVisibility } from "../../model/issue-timeline";
@@ -18,15 +18,20 @@ import { answer, failureCode, type RunMessage, runJob } from "./job";
 import { createQuery, runQuery } from "./query";
 
 const time = Date.parse("2025-02-14T00:00:00.000Z");
-const base = `http://localhost${apiRoutes.ask}`;
 const selection = "root=DEMO-1&related=NEXT-2&from=2025-02-13T00:00:00Z&to=2025-02-14T00:00:00Z";
 const window = { from: "2025-02-13T00:00:00.000Z", to: "2025-02-14T00:00:00.000Z" };
 const alice = "alice@example.com";
 const bob = "bob@example.com";
 const json = "application/json";
 
-function request(path: string, caller: string, body?: object, contentType = json) {
-  return new Request(`${base}${path}`, {
+function request(
+  route: ApiRoute,
+  query: string,
+  caller: string,
+  body?: object,
+  contentType = json
+) {
+  return new Request(`http://localhost${route}?${query}`, {
     method: body ? "POST" : "GET",
     headers: { [callerHeader]: caller, "Content-Type": contentType },
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -133,7 +138,9 @@ async function service(
 }
 
 async function status(handle: (request: Request) => Promise<Response>, id: string) {
-  return askJobSchema.parse(await (await handle(request(`/status?id=${id}`, alice))).json());
+  return askJobSchema.parse(
+    await (await handle(request(apiRoutes.askStatus, `id=${id}`, alice))).json()
+  );
 }
 
 async function settle(handle: (request: Request) => Promise<Response>, id: string) {
@@ -336,10 +343,10 @@ async function issueEventsService({
         : issueEventsSelection);
 
   function replay(id: string, route: AnswerRoute = "status", question = demoEventsQuestion) {
-    if (route === "status") return handle(request(`/status?id=${id}`, alice));
-    if (route === "cancel") return handle(request(`/cancel?id=${id}`, alice, {}));
+    if (route === "status") return handle(request(apiRoutes.askStatus, `id=${id}`, alice));
+    if (route === "cancel") return handle(request(apiRoutes.askCancel, `id=${id}`, alice, {}));
     return handle(
-      request(`?${jobSelections.get(id) ?? selectionFor(question)}`, alice, {
+      request(apiRoutes.ask, jobSelections.get(id) ?? selectionFor(question), alice, {
         question,
         mode: "exploratory",
         previous: id,
@@ -349,13 +356,14 @@ async function issueEventsService({
 
   async function start(question: string, options: Pick<AskInput, "mode" | "previous"> = {}) {
     const previousChild = children.at(-1);
-    const url = (options.previous && jobSelections.get(options.previous)) || selectionFor(question);
+    const query =
+      (options.previous && jobSelections.get(options.previous)) || selectionFor(question);
     const response = await handle(
-      request(`?${url}`, alice, { question, mode: "exploratory", ...options })
+      request(apiRoutes.ask, query, alice, { question, mode: "exploratory", ...options })
     );
     expect(response.status).toBe(200);
     const { id } = askJobSchema.parse(await response.json());
-    jobSelections.set(id, url);
+    jobSelections.set(id, query);
     const child = children.at(-1);
     if (!child || child === previousChild) throw new Error("Ask did not start a child.");
     return { id, exited: child.exited };
@@ -1039,7 +1047,7 @@ test.each(["witnessed", "unwitnessed"])(
       for (let index = 0; index < 8; index++) {
         const caller = `occupant-${index}@example.com`;
         const response = await fixture.handle(
-          request(`?${issueEventsSelection}`, caller, {
+          request(apiRoutes.ask, issueEventsSelection, caller, {
             question: openEventsQuestion,
             mode: "exploratory",
           })
@@ -1817,7 +1825,7 @@ test("aborting a replay kills its child and leaves the saved answer available", 
     await fixture.publish();
     const abort = new AbortController();
     const replay = fixture.handle(
-      new Request(request(`/status?id=${saved.id}`, alice), { signal: abort.signal })
+      new Request(request(apiRoutes.askStatus, `id=${saved.id}`, alice), { signal: abort.signal })
     );
     await checked.promise;
     const replayChild = fixture.children.at(-1);
@@ -1843,7 +1851,8 @@ test("POST starts a question over the experiment selection", async () => {
   try {
     const started = await handle(
       request(
-        `?experiment=exp-alpha&experiment=exp-beta&from=${window.from}&to=${window.to}`,
+        apiRoutes.ask,
+        `experiment=exp-alpha&experiment=exp-beta&from=${window.from}&to=${window.to}`,
         alice,
         {
           question: "How many sessions are there?",
@@ -1872,9 +1881,14 @@ test("a selected experiment ID containing a date can be named in the question", 
       "INSERT INTO coverage VALUES ('experiment membership', 'host-a', NULL, 'unknown', NULL, NULL)"
     );
     const response = await handle(
-      request(`?experiment=exp-2025-01-01&from=${window.from}&to=${window.to}`, alice, {
-        question: "Which sessions ran in experiment EXP-2025-01-01?",
-      })
+      request(
+        apiRoutes.ask,
+        `experiment=exp-2025-01-01&from=${window.from}&to=${window.to}`,
+        alice,
+        {
+          question: "Which sessions ran in experiment EXP-2025-01-01?",
+        }
+      )
     );
     expect(response.status).toBe(200);
     const { id } = askJobSchema.parse(await response.json());
@@ -1900,7 +1914,7 @@ test("a follow-up accepts the same experiment set in another order", async () =>
     );
     const period = `from=${window.from}&to=${window.to}`;
     const first = await handle(
-      request(`?experiment=exp-alpha&experiment=exp-beta&${period}`, alice, {
+      request(apiRoutes.ask, `experiment=exp-alpha&experiment=exp-beta&${period}`, alice, {
         question: "How many sessions are there?",
       })
     );
@@ -1908,7 +1922,7 @@ test("a follow-up accepts the same experiment set in another order", async () =>
     const { id } = askJobSchema.parse(await first.json());
     expect((await settle(handle, id)).status).toBe("complete");
     const follow = await handle(
-      request(`?experiment=exp-beta&experiment=exp-alpha&${period}`, alice, {
+      request(apiRoutes.ask, `experiment=exp-beta&experiment=exp-alpha&${period}`, alice, {
         question: "How many sessions ran?",
         previous: id,
       })
@@ -1931,7 +1945,7 @@ test("a question about a known experiment names the scope conflict under an issu
       [time - 3_600_000, time]
     );
     const response = await handle(
-      request(`?${selection}`, alice, { question: "What ran on EXP-ALPHA?" })
+      request(apiRoutes.ask, selection, alice, { question: "What ran on EXP-ALPHA?" })
     );
     expect(response.status).toBe(200);
     const { id } = askJobSchema.parse(await response.json());
@@ -1949,7 +1963,7 @@ test("POST refuses generic experiment wording with 409 before starting a job", a
   const { handle, children, model } = await service(neverQuery);
   try {
     const result = await handle(
-      request(`?${selection}`, alice, { question: "What did the experiment show?" })
+      request(apiRoutes.ask, selection, alice, { question: "What did the experiment show?" })
     );
     expect(result.status).toBe(409);
     expect(await result.json()).toMatchObject({ error: { code: "scope_conflict" } });
@@ -1965,7 +1979,7 @@ test("refuses another period or all projects with 409 before a job exists", asyn
     ["Across the fleet, count issues. Use the selected tree only.", "scope_conflict"],
     ["How many issues are in scope? Use the last 7 days.", "window_conflict"],
   ] as const) {
-    const result = await handle(request(`?${selection}`, alice, { question }));
+    const result = await handle(request(apiRoutes.ask, selection, alice, { question }));
     expect(result.status).toBe(409);
     expect(await result.json()).toMatchObject({ error: { code } });
   }
@@ -1980,7 +1994,7 @@ test("fails a named project or issue outside the selection before any model call
     "How many issues are in scope without NEXT-3?",
   ]) {
     // The main process refuses what the words alone show; the job refuses the rest.
-    const response = await handle(request(`?${selection}`, alice, { question }));
+    const response = await handle(request(apiRoutes.ask, selection, alice, { question }));
     const body = await response.json();
     const refusal =
       response.status === 409 ? body : await settle(handle, askJobSchema.parse(body).id);
@@ -1991,11 +2005,17 @@ test("fails a named project or issue outside the selection before any model call
 test("requires JSON so a browser cannot start or cancel Ask with a cross-origin simple request", async () => {
   const { handle } = await service(neverQuery);
   const start = await handle(
-    request(`?${selection}`, alice, { question: "How many issues are in scope?" }, "text/plain")
+    request(
+      apiRoutes.ask,
+      selection,
+      alice,
+      { question: "How many issues are in scope?" },
+      "text/plain"
+    )
   );
   expect(start.status).toBe(415);
   const cancel = await handle(
-    request("/cancel?id=07859af4-4b77-4007-9390-d7017aaabe11", alice, {}, "text/plain")
+    request(apiRoutes.askCancel, "id=07859af4-4b77-4007-9390-d7017aaabe11", alice, {}, "text/plain")
   );
   expect(cancel.status).toBe(415);
 });
@@ -2008,7 +2028,7 @@ test("names the field of an invalid body", async () => {
     [{ question: "How many?", extra: true }, "extra"],
     [{ question: "How many?", previous: "not-a-uuid" }, "previous"],
   ] as const) {
-    const response = await handle(request(`?${selection}`, alice, body));
+    const response = await handle(request(apiRoutes.ask, selection, alice, body));
     expect(response.status).toBe(400);
     expect(await response.json()).toMatchObject({ error: { code: "invalid_question", field } });
   }
@@ -2022,7 +2042,7 @@ test("acknowledges a negated widening at once and cancel kills only the owner's 
     return Promise.withResolvers<never>().promise;
   });
   const started = await handle(
-    request(`?${selection}`, alice, {
+    request(apiRoutes.ask, selection, alice, {
       question: "How many issues are in scope, not across all projects?",
     })
   );
@@ -2033,11 +2053,11 @@ test("acknowledges a negated widening at once and cancel kills only the owner's 
     scope: { kind: "roots", roots: ["DEMO-1", "NEXT-2"] },
     focus: [],
   });
-  expect((await handle(request(`/status?id=${job.id}`, bob))).status).toBe(404);
-  expect((await handle(request(`/cancel?id=${job.id}`, bob, {}))).status).toBe(404);
+  expect((await handle(request(apiRoutes.askStatus, `id=${job.id}`, bob))).status).toBe(404);
+  expect((await handle(request(apiRoutes.askCancel, `id=${job.id}`, bob, {}))).status).toBe(404);
   expect(children[0]?.killed).toBe(false);
   expect((await settle(handle, job.id)).status).toBe("reading");
-  const stopped = await handle(request(`/cancel?id=${job.id}`, alice, {}));
+  const stopped = await handle(request(apiRoutes.askCancel, `id=${job.id}`, alice, {}));
   expect(askJobSchema.parse(await stopped.json()).status).toBe("cancelled");
   expect(children[0]?.killed).toBe(true);
 });
@@ -2089,11 +2109,13 @@ test("a cancelled question discards an answer that arrives after the cancel", as
   );
   const job = askJobSchema.parse(
     await (
-      await handle(request(`?${selection}`, alice, { question: "How many issues are in scope?" }))
+      await handle(
+        request(apiRoutes.ask, selection, alice, { question: "How many issues are in scope?" })
+      )
     ).json()
   );
   await reading.promise;
-  await handle(request(`/cancel?id=${job.id}`, alice, {}));
+  await handle(request(apiRoutes.askCancel, `id=${job.id}`, alice, {}));
   release.resolve();
   // The main process received the late answer before this continuation runs.
   await answered.promise;
@@ -2107,7 +2129,9 @@ test("a cancelled question discards an answer that arrives after the cancel", as
 test("a question process over its memory limit is killed and the question fails", async () => {
   const { handle, children } = await service(() => Promise.withResolvers<never>().promise);
   const started = askJobSchema.parse(
-    await (await handle(request(`?${selection}`, alice, { question: "What happened?" }))).json()
+    await (
+      await handle(request(apiRoutes.ask, selection, alice, { question: "What happened?" }))
+    ).json()
   );
   const child = children[0];
   if (!child) throw new Error("No Ask process started.");
@@ -2121,7 +2145,9 @@ test("a question process over its memory limit is killed and the question fails"
 test("a job process that stops before it answers gives an unknown result, not a hang", async () => {
   const { handle, children } = await service(() => Promise.withResolvers<never>().promise);
   const started = askJobSchema.parse(
-    await (await handle(request(`?${selection}`, alice, { question: "What happened?" }))).json()
+    await (
+      await handle(request(apiRoutes.ask, selection, alice, { question: "What happened?" }))
+    ).json()
   );
   children[0]?.kill();
   expect(await settle(handle, started.id)).toMatchObject({
@@ -2189,12 +2215,12 @@ test("a follow-up keeps the previous question's issue and refuses a changed sele
   });
   const first = askJobSchema.parse(
     await (
-      await handle(request(`?${selection}`, alice, { question: "Investigate NEXT-3." }))
+      await handle(request(apiRoutes.ask, selection, alice, { question: "Investigate NEXT-3." }))
     ).json()
   );
   expect((await settle(handle, first.id)).status).toBe("complete");
   const moved = await handle(
-    request("?root=DEMO-1&from=2025-02-13T00:00:00Z&to=2025-02-14T00:00:00Z", alice, {
+    request(apiRoutes.ask, "root=DEMO-1&from=2025-02-13T00:00:00Z&to=2025-02-14T00:00:00Z", alice, {
       question: "Show the evidence.",
       previous: first.id,
     })
@@ -2203,7 +2229,10 @@ test("a follow-up keeps the previous question's issue and refuses a changed sele
   const follow = askJobSchema.parse(
     await (
       await handle(
-        request(`?${selection}`, alice, { question: "Show the evidence.", previous: first.id })
+        request(apiRoutes.ask, selection, alice, {
+          question: "Show the evidence.",
+          previous: first.id,
+        })
       )
     ).json()
   );
@@ -2246,7 +2275,7 @@ test("a follow-up after a count does not carry the count's issue", async () => {
   });
   const ask = async (question: string, previous?: string) => {
     const started = askJobSchema.parse(
-      await (await handle(request(`?${selection}`, alice, { question, previous }))).json()
+      await (await handle(request(apiRoutes.ask, selection, alice, { question, previous }))).json()
     );
     expect((await settle(handle, started.id)).status).toBe("complete");
     return started.id;
@@ -2339,7 +2368,7 @@ test("a second follow-up still reads the session the first question named", asyn
     "Show me the transcript.",
   ]) {
     const job = askJobSchema.parse(
-      await (await handle(request(`?${selection}`, alice, { question, previous }))).json()
+      await (await handle(request(apiRoutes.ask, selection, alice, { question, previous }))).json()
     );
     expect((await settle(handle, job.id)).status).toBe("complete");
     previous = job.id;
@@ -2458,7 +2487,9 @@ test("a question whose process cannot start fails at once and frees its place", 
     })
   );
   for (let round = 0; round < 3; round++) {
-    const response = await handle(request(`?${selection}`, alice, { question: "What happened?" }));
+    const response = await handle(
+      request(apiRoutes.ask, selection, alice, { question: "What happened?" })
+    );
     expect(response.status).toBe(200);
     const job = askJobSchema.parse(await response.json());
     expect(job).toMatchObject({ status: "failed", error: { code: "answer_unavailable" } });
@@ -2474,7 +2505,9 @@ test("the service runs at most eight question processes across all callers", asy
       statuses.push(
         (
           await handle(
-            request(`?${selection}`, `caller-${caller}@example.com`, { question: "What happened?" })
+            request(apiRoutes.ask, selection, `caller-${caller}@example.com`, {
+              question: "What happened?",
+            })
           )
         ).status
       );

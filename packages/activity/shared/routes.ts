@@ -1,3 +1,14 @@
+const timelineDetail = {
+  timelineSummary: "/api/timeline/summary",
+  timelineRoles: "/api/timeline/roles",
+  timelineSessions: "/api/timeline/sessions",
+  timelineMarkers: "/api/timeline/markers",
+  timelineTranscript: "/api/timeline/transcript",
+  timelineSkills: "/api/timeline/skills",
+  timelineSkillSubagents: "/api/timeline/skill-subagents",
+  timelineWorkflowSkillSessions: "/api/timeline/workflow-skill-sessions",
+} as const;
+
 export const apiRoutes = {
   guide: "/api",
   openapi: "/api/openapi.json",
@@ -10,14 +21,7 @@ export const apiRoutes = {
   overviewWorkPage: "/api/overview/work/page",
   overviewShouldMovePage: "/api/overview/work/should-move/page",
   timeline: "/api/timeline",
-  timelineSummary: "/api/timeline/summary",
-  timelineRoles: "/api/timeline/roles",
-  timelineSessions: "/api/timeline/sessions",
-  timelineMarkers: "/api/timeline/markers",
-  timelineTranscript: "/api/timeline/transcript",
-  timelineSkills: "/api/timeline/skills",
-  timelineSkillSubagents: "/api/timeline/skill-subagents",
-  timelineWorkflowSkillSessions: "/api/timeline/workflow-skill-sessions",
+  ...timelineDetail,
   experiment: "/api/experiment",
   experimentList: "/api/experiment/list",
   pulls: "/api/pulls",
@@ -32,3 +36,5 @@ export const apiRoutes = {
 } as const;
 
 export type ApiRoute = (typeof apiRoutes)[keyof typeof apiRoutes];
+
+export const timelineDetailRoutes = Object.values(timelineDetail);

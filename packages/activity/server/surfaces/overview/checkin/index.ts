@@ -826,7 +826,7 @@ export function checkinRoutes({
         "Read the next page of one check-in section, or the rest of one Not merged group, with the claim of its figure.",
       parameters: [
         ...checkinParameters,
-        cursorParameter,
+        { ...cursorParameter, required: true },
         { name: "section", description: "The check-in section to continue.", required: true },
         {
           name: "reason",
