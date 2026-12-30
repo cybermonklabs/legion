@@ -109,7 +109,7 @@ Each can make the pool open one connection in its place.
 Connections that a burst opens while a pool grows to its size are not counted here.
 
 `dispatch_db_foreign_cancels_total` counts the statements that failed with SQLSTATE `57014` and the text `canceling statement due to user request` while Dispatch had no cancel of its own under way for their connection.
-A `pg_cancel_backend` of an operator or of a job counts, and so does a cancel of Dispatch's own that comes late and ends the connection's next statement ([a cancel that comes late](/legion/dispatch/server/dropped-requests/#a-cancel-that-comes-late)).
+A `pg_cancel_backend` of an operator, of a job or of a migration counts, and so does a cancel of Dispatch's own that comes late and ends the connection's next statement ([a cancel that comes late](/legion/dispatch/server/dropped-requests/#a-cancel-that-comes-late)).
 A statement that ends at its `statement_timeout` does not count, although it fails with the same SQLSTATE.
 On a server whose `lc_messages` is not English the text is another one, so nothing counts here.
 

@@ -121,11 +121,11 @@ type openOptions struct {
 	hasMaxConnIdleTime  bool
 	idleSessionEnded    func(EndedSession)
 	largeTableBytes     int64
-	hasLargeTableBytes  bool
-	extraMigrations     fs.FS
+	migrations          []pgmigrate.Migration
 	indexBuildBudget    time.Duration
 	hasIndexBuildBudget bool
-	retired             []string
+	retired             []retiredIndex
+	refusal             error
 	decorators          []Decorator
 }
 
@@ -190,22 +190,11 @@ func Open(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, 
 	if options.hasMaxConnIdleTime && options.maxConnIdleTime <= 0 {
 		return nil, fmt.Errorf("max connection idle time %v (expected a positive Go duration)", options.maxConnIdleTime)
 	}
-	if options.hasLargeTableBytes && options.largeTableBytes <= 0 {
-		return nil, fmt.Errorf("store.WithLargeTableBytes(%d): the large-table bound is a positive count of bytes", options.largeTableBytes)
-	}
 	if options.hasIndexBuildBudget && options.indexBuildBudget <= 0 {
 		return nil, fmt.Errorf("store.WithIndexBuildBudget(%s): the small-build budget is a positive duration", options.indexBuildBudget)
 	}
-	retired, err := parseRetiredIndexes(options.retired)
-	if err != nil {
-		return nil, err
-	}
-	var migrations []pgmigrate.Migration
-	if options.extraMigrations != nil {
-		var err error
-		if migrations, err = extendedMigrations(options.extraMigrations); err != nil {
-			return nil, fmt.Errorf("the extra migrations refused: %w", err)
-		}
+	if options.refusal != nil {
+		return nil, options.refusal
 	}
 	s, err := open(ctx, databaseURL, options, sizes)
 	if err != nil {
@@ -213,8 +202,8 @@ func Open(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, 
 	}
 	s.largeTableBytes = options.largeTableBytes
 	s.budget = options.indexBuildBudget
-	s.retired = retired
-	s.migrations = migrations
+	s.retired = options.retired
+	s.migrations = options.migrations
 	return s, nil
 }
 
@@ -234,9 +223,6 @@ func open(ctx context.Context, databaseURL string, options openOptions, sizes ef
 	config, err := PoolConfig(databaseURL)
 	if err != nil {
 		return nil, err
-	}
-	if setsApplicationName(config.ConnConfig.RuntimeParams, IndexBuildApplication) {
-		return nil, fmt.Errorf("the connection config (%s, PGAPPNAME or PGOPTIONS) sets application_name to %s, by a parameter of that name in any letter case or by a -c or -- switch of options, the name Dispatch reserves for the background index build's own session (store.IndexBuildApplication), which a migration run cancels where it holds a lock the run waits for; set another application_name", DSNSetting, IndexBuildApplication)
 	}
 	config.MaxConns = int32(sizes[sharedPool])
 	if options.maxConnIdleTime > 0 {

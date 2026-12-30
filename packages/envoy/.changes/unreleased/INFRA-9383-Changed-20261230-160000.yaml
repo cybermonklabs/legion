@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  While an owed index build waits for another session, the `owed index build` job logs
+  `dispatch: a session holds up an owed index build` at INFO, once for each session in the way, with
+  the migration, the index, its table, the lock's mode and object, and the session's pid, user,
+  application, state and transaction age. It reads what the build waits for once a minute.
+  The job builds two owed indexes before every other. `check_states_artifact` is the first: until it
+  stands, each new document reads all of `check_states`, a small table whose build is short.
+  `events_pull_request_finalized` is the second: until it stands, the first write of a large
+  repository's default branch reads all of the repository's pull request events.
+time: 2026-12-30T16:00:00Z
+custom:
+  Issue: INFRA-9383

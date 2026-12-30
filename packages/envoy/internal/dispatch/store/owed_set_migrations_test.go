@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -236,10 +238,7 @@ func TestABuildItsReleaseReliesOnIsNeverOwed(t *testing.T) {
 	}
 	open := func(t *testing.T) *Store {
 		t.Helper()
-		store := openMigratedTestStore(t, shipped[at-1].Version)
-		store.budget = time.Nanosecond
-		store.markedBuildBytes = func(context.Context, pgmigrate.Querier, string) (int64, error) { return math.MaxInt64, nil }
-		return store
+		return openMigratedTestStore(t, shipped[at-1].Version)
 	}
 	requireBuilt := func(t *testing.T, store *Store) uint32 {
 		t.Helper()
@@ -264,13 +263,35 @@ func TestABuildItsReleaseReliesOnIsNeverOwed(t *testing.T) {
 		}
 		return oid
 	}
-	t.Run("a table past the bound and a spent budget", func(t *testing.T) {
-		t.Parallel()
-		requireBuilt(t, open(t))
-	})
-	t.Run("the leftover of a failed build too", func(t *testing.T) {
+	t.Run("a table past the bound", func(t *testing.T) {
 		t.Parallel()
 		store := open(t)
+		store.budget = SmallIndexBuildBudget
+		for _, statement := range []string{
+			"alter table pull_request_heads alter column title set storage external",
+			`insert into pull_request_heads (repo, number, head_sha, state, title)
+				select 'acme/wide', n, 'a', 'open', repeat('x', 1024 * 1024) from generate_series(1, 65) n`,
+		} {
+			if _, err := store.Pool.Exec(ctx, statement); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if bytes, _, err := tableSize(ctx, store.Pool, "pull_request_heads"); err != nil || bytes <= store.LargeTableBytes() {
+			t.Fatalf("pull_request_heads holds %d bytes, error %v; want more than the bound, %d", bytes, err, store.LargeTableBytes())
+		}
+		requireBuilt(t, store)
+	})
+	t.Run("a large table and a spent budget", func(t *testing.T) {
+		t.Parallel()
+		store := open(t)
+		store.markedBuildBytes = func(context.Context, pgmigrate.Querier, string) (int64, error) { return math.MaxInt64, nil }
+		store.budget = time.Nanosecond
+		requireBuilt(t, store)
+	})
+	t.Run("the leftover of a failed build", func(t *testing.T) {
+		t.Parallel()
+		store := open(t)
+		store.budget = SmallIndexBuildBudget
 		if _, err := store.Pool.Exec(ctx, `insert into pull_request_heads (repo, number, head_sha, state)
 			values ('Acme/Widgets', 7, 'a', 'open'), ('acme/widgets', 7, 'a', 'open')`); err != nil {
 			t.Fatalf("store one pull request in two spellings: %v", err)

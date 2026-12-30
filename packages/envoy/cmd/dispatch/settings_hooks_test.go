@@ -818,12 +818,12 @@ func TestDispatchdTestServesItsHooksWithoutTheSetting(t *testing.T) {
 	}
 }
 
-// The document service main builds carries its test hooks switched on in dispatchd-test, whatever
-// the settings say (documentDeps, documentTestHooks): set or not, the old switch changes nothing.
 func init() {
 	taggedIntegerSettingCases["DISPATCH_TEST_LARGE_TABLE_BYTES"] = integerSettingCase{digits: "4096"}
 }
 
+// The document service main builds carries its test hooks switched on in dispatchd-test, whatever
+// the settings say (documentDeps, documentTestHooks): set or not, the old switch changes nothing.
 func TestDocumentDepsTurnTheDocumentTestHooksOn(t *testing.T) {
 	t.Parallel()
 	for _, overrides := range []map[string]string{{}, {"DISPATCH_TEST_HOOKS": "1"}, {"DISPATCH_TEST_HOOKS": "0"}} {
