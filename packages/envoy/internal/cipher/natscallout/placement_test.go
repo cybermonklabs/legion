@@ -3,6 +3,7 @@
 package natscallout
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -17,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -300,6 +302,126 @@ func TestAKindStaysInTheGlobalAccountUntilTheSettingNamesIt(t *testing.T) {
 			for _, word := range changingWords(t, step) {
 				placedWith(append(slices.Clone(firstKinds[word]), word)...)
 			}
+		})
+	}
+}
+
+// momentAt is a moment as the setting writes it.
+func momentAt(moment time.Time) string { return moment.UTC().Format("2006-01-02T15:04:05Z") }
+
+// A word with a moment places its kind on one side of the moment as a word without one, and on the
+// other as a setting without the word: kind@moment before and from the moment on, and
+// kind@until:moment the other way round. A login that starts before the moment ends at it. Every
+// other login lasts as it does without a moment: one that starts later, one of another kind and one
+// at a server with no step, where nobody changes over.
+func TestAWordsMomentMovesItsKindAndEndsItsLogins(t *testing.T) {
+	t.Parallel()
+	start := time.Now().Truncate(time.Second)
+	moment := start.Add(5 * time.Minute)
+	reader := natslayout.Occupant{Kind: natsgrant.KindJSRead, User: "jsread-mailboxes"}
+	dispatch := serviceOccupant(config.NATSDispatch)
+	type placed struct{ account, refused string }
+	global := placed{account: "$G"}
+	for _, row := range []struct {
+		name          string
+		occupant      natslayout.Occupant
+		word          string
+		before, after placed
+		lasts         time.Duration
+	}{
+		{"dispatch", dispatch, "dispatch", global, placed{account: "CLIENTS"}, 15 * time.Minute},
+		{"operator", operatorService, "operator", global, placed{account: "CLIENTS"}, 10 * time.Minute},
+		{"clickhouse", clickHouseOccupant, "clickhouse", global, placed{account: "CLICKHOUSE"}, 15 * time.Minute},
+		{"service of jsread", natslayout.Occupant{Kind: natsgrant.KindJSRead, User: natscred.ServiceUser}, "jsread", global, placed{refused: "reader_user_required"}, 15 * time.Minute},
+		{"reader of jsread", reader, "jsread", placed{refused: "reader_user_not_placed"}, placed{account: readerAccounts[reader.User]}, 15 * time.Minute},
+	} {
+		for _, way := range []struct {
+			name, mark    string
+			before, after placed
+		}{
+			{"there", "@", row.before, row.after},
+			{"back", "@until:", row.after, row.before},
+		} {
+			t.Run(row.name+" "+way.name, func(t *testing.T) {
+				t.Parallel()
+				r := newPlacementRig(t, config.NATSDispatch, config.NATSOperator, config.NATSJSRead, config.NATSDaemon)
+				r.setPhase(t, natsgrant.OperatorPhaseReleased)
+				r.deps.Changed = changed(t, "session", row.word+way.mark+momentAt(moment))
+				answer := func(t *testing.T, at time.Time, occupant natslayout.Occupant, tags ...string) (placed, time.Duration) {
+					t.Helper()
+					r.deps.Now = func() time.Time { return at }
+					req := r.request(t, occupant, tags)
+					req.IssuedAt = at.Truncate(time.Second)
+					decision, err := Decide(t.Context(), r.deps, r.services, req)
+					user, refused := admit(placementAccount, fixtureInventory(t), req, at, decision, asRefusal(err))
+					if refused != nil {
+						return placed{refused: refused.Label}, 0
+					}
+					return placed{account: user.Audience}, time.Unix(user.Expires, 0).Sub(req.IssuedAt)
+				}
+				for _, sign := range []struct {
+					name  string
+					at    time.Time
+					want  placed
+					lasts time.Duration
+				}{
+					{"five minutes before", start, way.before, 5 * time.Minute},
+					{"a millisecond before", moment.Add(-time.Millisecond), way.before, time.Second},
+					{"at the moment", moment, way.after, row.lasts},
+					{"a minute after", moment.Add(time.Minute), way.after, row.lasts},
+				} {
+					got, lasts := answer(t, sign.at, row.occupant, sessionTag)
+					require.Equal(t, sign.want, got, sign.name)
+					if got.refused == "" {
+						require.Equal(t, sign.lasts, lasts, "how long a login lasts that starts %s", sign.name)
+					}
+				}
+				got, lasts := answer(t, start, serviceOccupant(config.NATSDaemon), sessionTag)
+				require.Equal(t, global, got, "a kind that the setting does not name")
+				require.Equal(t, 15*time.Minute, lasts, "a login of a kind that the setting does not name")
+				if row.occupant != reader {
+					got, lasts = answer(t, start, row.occupant)
+					require.Equal(t, placed{account: placementAccount}, got, "at a server with no step")
+					require.Equal(t, row.lasts, lasts, "a login at a server with no step")
+				}
+			})
+		}
+	}
+}
+
+// A sign-in whose decision begins before its kind's moment and ends after it is decided again: it is
+// answered in the account that its kind stands in by then, and not in the one that its kind has left,
+// where the server would end it at once. One that is decided in time is decided once.
+func TestASignInDecidedOverItsKindsMomentIsDecidedAgain(t *testing.T) {
+	t.Parallel()
+	moment := time.Now().Truncate(time.Second).Add(time.Minute)
+	for _, row := range []struct {
+		name    string
+		takes   time.Duration
+		account string
+		asked   int
+	}{
+		{"in time", time.Millisecond, "$G", 1},
+		{"over the moment", time.Second, "CLIENTS", 2},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newPlacementRig(t, config.NATSDispatch)
+			r.setPhase(t, natsgrant.OperatorPhaseReleased)
+			r.deps.Changed = changed(t, "session", "dispatch@"+momentAt(moment))
+			at := moment.Add(-time.Second)
+			r.deps.Now = func() time.Time { return at }
+			verify, asked := r.deps.ServiceToken, 0
+			r.deps.ServiceToken = func(ctx context.Context, raw string) (identity.Caller, error) {
+				asked++
+				at = at.Add(row.takes)
+				return verify(ctx, raw)
+			}
+			a := &answerer{deps: r.deps, services: r.services, decide: Decide, clock: r.deps.clock()}
+			decision, refused := a.decideWithin(t.Context(), time.Now().Add(time.Minute))(r.request(t, serviceOccupant(config.NATSDispatch), []string{sessionTag}))
+			require.Nil(t, refused)
+			require.Equal(t, row.account, decision.Account)
+			require.Equal(t, row.asked, asked, "how often the sign-in was decided")
 		})
 	}
 }
