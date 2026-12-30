@@ -731,12 +731,20 @@ func (s *server) storeArtifact(
 	}
 	var issueStatus *string
 	var project, session *string
+	var waits bool
 	switch {
 	case target.Session != "":
 		session = &target.Session
 		if err := lockAgentArtifacts(r.Context(), tx, target.Session); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
+		}
+		if waits, err = conversationWaits(r.Context(), tx, target.Session); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if waits {
+			ledger.WriteAsOwner(store.OwnerStoresWaitingFile)
 		}
 	case target.IssueKey != nil:
 		issueStatus, err = s.requireOpenOwnerStatus(r.Context(), tx, issueOwner(*target.IssueKey))
@@ -794,9 +802,12 @@ func (s *server) storeArtifact(
 			s.writeHandlerError(w, r, createRoleNameRefusal(input.name, slug, *role))
 			return
 		}
-		artifact, documentNode, err = docs.QueueNewArtifact(r.Context(), ledger, docs.NewArtifact{
-			ID: id, IssueKey: target.IssueKey, Project: project, Session: session, RefPrefix: target.refPrefix(),
-			Slug: slug, Name: input.name, Kind: kind, Role: role, CreatedBy: actor,
+		err = writeConversationFile(r.Context(), tx, waits, func(pgx.Tx) (err error) {
+			artifact, documentNode, err = docs.QueueNewArtifact(r.Context(), ledger, docs.NewArtifact{
+				ID: id, IssueKey: target.IssueKey, Project: project, Session: session, RefPrefix: target.refPrefix(),
+				Slug: slug, Name: input.name, Kind: kind, Role: role, CreatedBy: actor,
+			})
+			return err
 		})
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -981,9 +992,11 @@ func (s *server) storeArtifact(
 		)
 	}
 	var responsePayload any
-	if err := ledger.CommitReading(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
-		responsePayload, err = answer(ctx, tx, artifact, version)
-		return err
+	if err := ledger.CommitReading(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
+		return writeConversationFile(ctx, tx, waits, func(tx pgx.Tx) (err error) {
+			responsePayload, err = answer(ctx, tx, artifact, version)
+			return err
+		})
 	}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return

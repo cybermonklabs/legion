@@ -1213,6 +1213,7 @@ A marked row names none of the projects that its session is already known to hav
 The judgement of a receiving session adds them (`SessionUseKnownTargetsSQL`): it refuses the row to a session that may not read one that was used by the time of the row's words.
 An old account of the session, or a restore that closed it, only makes a project possible: that refuses a row that waits for an origin alone, since the decision will count the project then.
 A session whose own uses are unknown still gets what was written to it, unless a use on record refuses it.
+A person's file in the conversation of such a session is stored all the same: the request writes it as the owner (`OwnerStoresWaitingFile`), and its uploader reads it in the answer to the upload and then only once the session is judged.
 
 `session_use_waiting` holds a line for each row and session that it waits for, with the reason: `uses`, `old` or `origin`.
 Two writers stamp a row again without a request:

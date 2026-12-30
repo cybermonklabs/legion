@@ -7,7 +7,7 @@ import (
 )
 
 var _ = declareRoute(routeDecl{
-	OwnerRules: []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerJudgesSpecForm, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences, store.OwnerAllocatesArtifactAddress, store.OwnerNumbersArtifactVersion, store.OwnerStatesDerivedGraph},
+	OwnerRules: []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerJudgesSpecForm, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences, store.OwnerAllocatesArtifactAddress, store.OwnerNumbersArtifactVersion, store.OwnerStatesDerivedGraph, store.OwnerStoresWaitingFile},
 	Method:     http.MethodPost,
 	Pattern:    "/api/v1/agents/{session_id}/artifacts",
 	Caller:     callerRule{Kind: callerOwnSession},

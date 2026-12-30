@@ -1,12 +1,17 @@
 package api
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -350,4 +355,76 @@ func TestAnItemIsAnsweredOnlyOnceItsSessionMayHaveIt(t *testing.T) {
 			}
 		}
 	})
+}
+
+// onePass ends a background loop at its first pause.
+type onePass struct{ clock.Clock }
+
+func (onePass) Sleep(context.Context, time.Duration) error { return context.Canceled }
+
+func decideWaitingEntries(t *testing.T, database *store.Store) {
+	t.Helper()
+	database.RunSessionUseWaitingInBackground(t.Context(), slog.Default(), onePass{}, true, func(context.Context) (bool, error) { return true, nil })
+}
+
+// TestWhatAPersonSendsToAWaitingSessionIsStored: a file and a message are both taken while a use of the session can be
+// missing. The file holds the mark of the session, so its uploader reads it in the answer to the upload and then only
+// once the session is judged.
+func TestWhatAPersonSendsToAWaitingSessionIsStored(t *testing.T) {
+	t.Parallel()
+	rig := newHandedRig(t)
+	const words = "What the person sends."
+	dave := store.Viewer{Person: "dave", Open: true, Sees: []string{brokerTestProject}}
+	var files []string
+	for _, version := range []string{"v1", "v2"} {
+		name := version + "-notes.txt"
+		file, answer := uploadToConversation(t, rig, version, sharedReceiver, "dave", name, words)
+		var sent artifactUploadResponse
+		if err := json.Unmarshal([]byte(answer), &sent); err != nil {
+			t.Fatal(err)
+		}
+		if sent.Artifact.Name != name || sent.Version.Number != 1 || sent.Version.Size == nil || *sent.Version.Size != len(words) {
+			t.Errorf("the upload at %s answered %s, want version 1 of %s with %d bytes", version, answer, name, len(words))
+		}
+		requireFileReads(t, rig, dave, file, false)
+		requireTaken(t, "the session reads "+name, rig.send(t, bobAsShared, http.MethodGet, "/api/v1/artifacts/"+file+"/versions/1", nil), http.StatusOK)
+		files = append(files, file)
+	}
+	message := createdID(t, postAgentMessage(t, rig.handler, sharedReceiver, map[string]any{"body": words, "delivery": "aside"}, "dave"))
+	if cause := handedItemWaitsFor(t, rig.database, handedItem{id: message, kind: receivedKinds[0]}); cause != "origin" {
+		t.Errorf("the message waits for %q, want origin", cause)
+	}
+
+	sealSessionUses(t, rig.database, sharedReceiver, false)
+	decideWaitingEntries(t, rig.database)
+	for _, file := range files {
+		requireFileReads(t, rig, dave, file, true)
+	}
+}
+
+// TestAPostThatWaitsForTheUsesOfItsWriterIsStored: nobody can say yet whether the receiver may have the words of a
+// session that can have used any project. That refuses no post.
+func TestAPostThatWaitsForTheUsesOfItsWriterIsStored(t *testing.T) {
+	t.Parallel()
+	rig := newHandedRig(t)
+	const token = "a-token-of-the-unsealed-sender"
+	answer := liveNamedToken(rig.caller.jkt)
+	answer.Session = unsealedSender
+	rig.broker.Says(token, answer)
+	posted := rig.send(t, token, http.MethodPost, "/api/v1/agents/"+copyReceiver+"/messages", map[string]any{
+		"actor": model.Actor{Kind: "session", ID: unsealedSender}, "body": handedWords, "delivery": "aside",
+	})
+	requireTaken(t, "a post by a session whose uses are not known", posted, http.StatusCreated)
+	message := createdID(t, posted)
+	if cause := handedItemWaitsFor(t, rig.database, handedItem{id: message, kind: receivedKinds[0]}); cause != "uses" {
+		t.Errorf("the message waits for %q, want uses", cause)
+	}
+	var project, state string
+	if err := rig.database.Pool.QueryRow(t.Context(), `select coalesce(m.project_key, ''), d.state from messages m
+		join message_deliveries d on d.message_id = m.id where m.id = $1`, message).Scan(&project, &state); err != nil {
+		t.Fatal(err)
+	}
+	if project != brokerTestProject || state != model.DeliveryStatePending {
+		t.Errorf("the message has the project %q and its delivery is %s, want %s and %s", project, state, brokerTestProject, model.DeliveryStatePending)
+	}
 }

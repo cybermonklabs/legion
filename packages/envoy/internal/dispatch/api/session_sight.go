@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -223,6 +224,9 @@ func (s *server) refuseStoredRecipients(ctx context.Context, q store.Queryer, ta
 			continue
 		}
 		allowed, err := access.RecipientMayReadStored(ctx, q, actor, table, id, "")
+		if errors.Is(err, envoybus.ErrItemUndecided) {
+			continue
+		}
 		if err != nil {
 			return err
 		}

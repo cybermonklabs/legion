@@ -132,6 +132,11 @@ func (l *Ledger) AsOwner(rule store.OwnerRule, seen bool, repair func() error) e
 	return repair()
 }
 
+// WriteAsOwner keeps every later deferred write of l under rule.
+func (l *Ledger) WriteAsOwner(rule store.OwnerRule) {
+	l.repair = ownerRepair{rule: rule}
+}
+
 func (l *Ledger) ownerStep(step WriteStep) WriteStep {
 	rule := l.repair.rule
 	if rule == "" {

@@ -8,6 +8,11 @@ const OwnerAllocatesArtifactAddress OwnerRule = "allocate an artifact's unused a
 // replace. Hidden historical versions must not cause a collision or be returned to that caller.
 const OwnerNumbersArtifactVersion OwnerRule = "number a file's next version across hidden history"
 
+// OwnerStoresWaitingFile stores a file in a conversation that the caller sees and whose session can still have a use
+// that is not on record. The file holds the mark of that session, so its uploader reads it only in the answer to the
+// upload until the session is judged.
+const OwnerStoresWaitingFile OwnerRule = "store a file in a conversation that waits for the uses of its session"
+
 // OwnerReadsVersionAddress resolves a version's immutable conversation-file address without
 // reading its content. No routing metadata is returned before that exact version passes row security.
 const OwnerReadsVersionAddress OwnerRule = "resolve the address of a visible file version"

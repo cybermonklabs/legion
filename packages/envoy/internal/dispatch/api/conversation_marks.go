@@ -4,10 +4,38 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+var conversationWaitsStatement = `select coalesce(public.session_use_judging() and ` + access.SessionClause("$1::text", "$2") + `
+	and public.session_use_waits($1::text, 'uses', clock_timestamp()) is not null, false)`
+
+// conversationWaits is whether the caller sees session while a use of it can still be missing. A file that the caller
+// puts into its conversation then takes the mark of the session, which the caller does not pass.
+func conversationWaits(ctx context.Context, tx pgx.Tx, session string) (waits bool, err error) {
+	viewer := viewerFrom(ctx)
+	if access.SeesEveryRow(viewer) {
+		return false, nil
+	}
+	err = store.AsOwnerIn(ctx, tx, store.OwnerStoresWaitingFile, func(q store.Queryer) error {
+		return q.QueryRow(ctx, conversationWaitsStatement, session, access.VisibilityArgument(viewer)).Scan(&waits)
+	})
+	if err != nil {
+		return false, fmt.Errorf("read whether a conversation waits for the uses of its session: %w", err)
+	}
+	return waits, nil
+}
+
+func writeConversationFile(ctx context.Context, tx pgx.Tx, waits bool, write func(pgx.Tx) error) error {
+	if !waits {
+		return write(tx)
+	}
+	return store.AsOwner(ctx, tx, store.OwnerStoresWaitingFile, write)
+}
 
 func conversationSight(ctx context.Context, q queryer, session string) (*bool, error) {
 	viewer := viewerFrom(ctx)
