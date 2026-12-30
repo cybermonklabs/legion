@@ -187,6 +187,48 @@ const stateEventsGolden = z.strictObject({
     .min(1),
 });
 
+const stateProjectionHistoryRow = z.strictObject({
+  commit: z.number().int().nonnegative(),
+  issue: z.string(),
+  at: LegionInstant,
+});
+
+const stateProjectionGolden = z.strictObject({
+  initial: z.strictObject({ at: LegionInstant, state: LegionObservedStateResponse }),
+  commits: z
+    .array(
+      z.strictObject({
+        name: z.string().min(1),
+        at: LegionInstant,
+        messages: z.array(EnvelopeSchema).min(1),
+        state: LegionObservedStateResponse,
+      })
+    )
+    .min(1),
+  final: LegionObservedStateResponse,
+  history: z
+    .array(
+      z.union([
+        stateProjectionHistoryRow.extend({
+          field: z.literal("admission"),
+          value: LegionObservedStateResponse.shape.admission,
+        }),
+        stateProjectionHistoryRow.extend({
+          field: z.literal("settings"),
+          value: LegionObservedStateResponse.shape.settings,
+        }),
+        stateProjectionHistoryRow.extend({
+          field: z
+            .string()
+            .min(1)
+            .refine((field) => field !== "admission" && field !== "settings"),
+          value: legionStateMessage.shape.events.element.options[0].shape.changes.element.shape.new,
+        }),
+      ])
+    )
+    .min(1),
+});
+
 const nonEmptyAt152 = z.string().min(1);
 const timestampAt152 = z.iso.datetime({ offset: true });
 const cacheViewAt152 = z.object({
@@ -240,6 +282,7 @@ const schemas: Record<string, z.ZodType> = {
   "state-last-pause.json": LegionStateResponse,
   "state-controller-claim.json": LegionStateResponse,
   "state-events.json": stateEventsGolden,
+  "state-projection.json": stateProjectionGolden,
   "state-narrowed-repositories.json": stateWithRepositoriesAt152,
   "issue-record.json": LegionIssueRecordResponse,
   "issue-task-record.json": LegionIssueRecordResponse,
@@ -1799,7 +1842,11 @@ const CLOSE_WAIT = {
     { repo: "acme/gadgets", number: 8, hold: "open", since: "2026-12-05T09:00:00Z" },
   ],
   inFlight: [
-    { task: "default", head: "8f0ecfb8a1ee42b3e6378561532842befd2946a3", since: "2026-12-25T17:20:08Z" },
+    {
+      task: "default",
+      head: "8f0ecfb8a1ee42b3e6378561532842befd2946a3",
+      since: "2026-12-25T17:20:08Z",
+    },
   ],
   nextChanges: 1,
   unapproved: { checks: ["c-removed"], since: "2026-11-27T06:00:00Z" },
