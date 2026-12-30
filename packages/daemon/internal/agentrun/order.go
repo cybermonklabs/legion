@@ -162,6 +162,7 @@ func (r *runner) answered(t *turn, response acp.PromptResponse, failure error) {
 
 func (r *runner) ending(t *turn, response acp.PromptResponse, failure error) *journal.Ending {
 	ending := r.program.Ending(response, failure)
+	r.running = running(r.program.Background()) // The end can say that the program died, with no update after it.
 	if ending.Reason == launcherwire.EndReasonCompleted && t.compacting.status == acp.CompactionStatusFailed {
 		ending.Reason, ending.Error = launcherwire.EndReasonFailed, journal.TurnError{Message: t.compacting.failure}
 	}
@@ -307,7 +308,6 @@ func (r *runner) saveEnd(t *turn) error {
 	if ending.Reason == launcherwire.EndReasonFailed && t.kind != journal.KindCompact {
 		ending.NextTry = r.nextTry(ending.Error)
 	}
-	r.running = running(r.program.Background()) // The end can say that the program died, with no update after it.
 	r.saveRunning()
 	end, err := r.journal.EndTurn(t.id, ending, t.keys, r.calls.open()...)
 	if err := r.failure(err); err != nil && !errors.Is(err, journal.ErrNoNewTry) {

@@ -158,7 +158,7 @@ type Daemon interface {
 
 // Program is an agent program: how it starts, and what its messages mean. Nothing else in this
 // package knows a program. One value serves one run of the program, because it can remember what the
-// program said earlier. The runner calls Update, Nested, Extension and Ending one at a time.
+// program said earlier. The runner calls Update, Nested, Extension, Ending and Background one at a time.
 //
 // Skills gives the skill installer's name for the program, and the directory from which the program
 // reads the skills of its role. Command gives the command that starts the program.
