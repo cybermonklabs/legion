@@ -835,6 +835,9 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 		refusal.filtered = mayHaveWritten || !consumerCallAnswered(err)
 		return sessionDeliveryOutcome{}, refusal, unlock
 	}
+	if create != nil || start.Created {
+		m.registrations.meet(body.SessionID)
+	}
 	if creating := m.inFlight(body.SessionID); create != nil && creating != nil {
 		gap, err := m.resumeGap(ctx, body.SessionID, resume, toldResume, streamID, lastSeq, creating.start)
 		if err != nil {

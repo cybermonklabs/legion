@@ -228,14 +228,10 @@ func plantNothingKept(t *testing.T) {
 		causeWant{path: causeFull, status: http.StatusConflict, reason: string(refusedNotRequested)})
 	c.fullThenUnchanged(t, s, "a refused registration, which kept nothing")
 
-	from := c.wire.syncRig(t, c.a.sessionConsumerRig)
-	next := newCauseRig(t, c.url, false, causeRigConfig{})
-	c.a.relays.setOwned(false)
-	c.wire.syncRig(t, c.a.sessionConsumerRig)
-	next.relays.setOwned(true)
-	c.wire.awaitPull(t, s.consumer, from)
-	c.a = next
-	c.fullThenUnchanged(t, s, "a restart of the listener")
+	c.handOver(t, s, newCauseRig(t, c.url, false, causeRigConfig{}))
+	c.register(t, s, "the first registration after a restart of the listener, which finds the consumer there", wantFullPath)
+	c.fullThenUnchanged(t, s, "the first registration after a restart of the listener")
+	c.register(t, s, "the second heartbeat on the unchanged path after a restart of the listener", wantUnchangedPath)
 }
 
 func plantEntryWrittenByAnother(t *testing.T) {

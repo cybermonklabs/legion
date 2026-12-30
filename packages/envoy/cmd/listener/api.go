@@ -3167,6 +3167,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			defer func() {
 				if !accepted {
 					d.consumers.registrations.forgetGeneration(body.SessionID, initialGeneration)
+					d.forgetDeparted(machineID, body.SessionID)
 				}
 			}()
 		}

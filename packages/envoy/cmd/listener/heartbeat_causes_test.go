@@ -322,26 +322,19 @@ func anotherTaskRepairUnanswered(t *testing.T) {
 	r.next(t, "a second listener's repair whose consumer create went unanswered", true, func() { awaitPulled(t, r.a.consumers, []string{r.s.id}) })
 }
 
-func TestAFollowMadeAgainOutlastsTheUnansweredUpdateThatLeftIt(t *testing.T) {
-	t.Parallel()
-	const left, kept = "notifications.team.late-left", "notifications.team.late-kept"
-	s := newCauseSession(t, "late_update", left, kept)
-	url := testnats.URL(t)
-	relay := testnats.StartUnansweredRelayOn(t, url, "$JS.API.CONSUMER.CREATE."+bus.Stream+"."+s.consumer)
-	c := newCauseCaseOn(t, url, causeRigConfig{deliveryURL: relay.URL()}, heartbeatWireSubject)
-	c.keep(t, s)
-	followed := c.a.filters(t, s.id)
-
+func (c *causeCase) holdUnsubscribe(t *testing.T, relay *testnats.UnansweredRelay, s *causeSession, left string) (followed []string, land func()) {
+	t.Helper()
+	followed = c.a.filters(t, s.id)
 	release := make(chan struct{})
 	unhold := sync.OnceFunc(func() { close(release) })
 	t.Cleanup(unhold)
 	relay.HoldNext(release)
 	calling, hangUp := context.WithCancel(testwait.Context(t))
 	defer hangUp()
-	ended := make(chan struct{})
+	body, ended := unsubscribeBody(t, s.id, left), make(chan struct{})
 	go func() {
 		defer close(ended)
-		c.a.sendWithContext(calling, http.MethodPost, "/v1/interests/unsubscribe", `{"session_id":"`+s.id+`","topics":["`+left+`"]}`, nil)
+		c.a.sendWithContext(calling, http.MethodPost, "/v1/interests/unsubscribe", body, nil)
 	}()
 	testwait.Until(t, "the update without the left topic to be sent", func() (int, bool) {
 		sent := relay.Sent()
@@ -352,14 +345,25 @@ func TestAFollowMadeAgainOutlastsTheUnansweredUpdateThatLeftIt(t *testing.T) {
 	if got := c.a.filters(t, s.id); !slices.Equal(got, followed) {
 		t.Fatalf("the plant did not take: the consumer of %s filters on %v before the held update landed, want %v", s.id, got, followed)
 	}
-
-	land := sync.OnceFunc(func() {
+	return followed, sync.OnceFunc(func() {
 		unhold()
 		testwait.Until(t, "the held update to land", func() ([]string, bool) {
 			got := c.a.filters(t, s.id)
 			return got, len(got) < len(followed)
 		})
 	})
+}
+
+func TestAFollowMadeAgainOutlastsTheUnansweredUpdateThatLeftIt(t *testing.T) {
+	t.Parallel()
+	const left, kept = "notifications.team.late-left", "notifications.team.late-kept"
+	s := newCauseSession(t, "late_update", left, kept)
+	url := testnats.URL(t)
+	relay := testnats.StartUnansweredRelayOn(t, url, "$JS.API.CONSUMER.CREATE."+bus.Stream+"."+s.consumer)
+	c := newCauseCaseOn(t, url, causeRigConfig{deliveryURL: relay.URL()}, heartbeatWireSubject)
+	c.keep(t, s)
+	followed, land := c.holdUnsubscribe(t, relay, s, left)
+
 	consumers := c.a.deps.consumers.consumers
 	consumers.SetUpdateFault(func(string) error {
 		land()
@@ -372,6 +376,51 @@ func TestAFollowMadeAgainOutlastsTheUnansweredUpdateThatLeftIt(t *testing.T) {
 		t.Fatalf("the consumer of %s filters on %v once the update that got no answer has landed, want %v: the registration after it was answered 200 for %s", s.id, got, followed, left)
 	}
 	c.fullThenUnchanged(t, s, "a registration whose update overtook an unanswered one")
+}
+
+func TestANewListenerSetsTheFilterAgainAfterALateUpdateOfTheOneBefore(t *testing.T) {
+	t.Parallel()
+	const left, kept = "notifications.team.handed-left", "notifications.team.handed-kept"
+	for _, row := range []struct {
+		name  string
+		sends bool
+	}{
+		{"TheFirstRegistrationSendsAnUpdate", true},
+		{"TheFirstRegistrationSendsNothing", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s := newCauseSession(t, "late_handover", left, kept)
+			url := testnats.URL(t)
+			updates := "$JS.API.CONSUMER.CREATE." + bus.Stream + "." + s.consumer
+			relay := testnats.StartUnansweredRelayOn(t, url, updates)
+			c := newCauseCaseOn(t, url, causeRigConfig{deliveryURL: relay.URL()})
+			c.keep(t, s)
+			followed, land := c.holdUnsubscribe(t, relay, s, left)
+			requireFollowed := func(when string) {
+				t.Helper()
+				if got := c.a.filters(t, s.id); !slices.Equal(got, followed) {
+					t.Fatalf("%s: the consumer of %s filters on %v, want %v: the registration was answered 200 for %s", when, s.id, got, followed, left)
+				}
+			}
+
+			next := newCauseRig(t, url, false, causeRigConfig{})
+			if !row.sends {
+				c.fullOn(t, next, s, "the registration on the new listener before it relays the session")
+			}
+			c.handOver(t, s, next)
+
+			c.register(t, s, "the first registration once the new listener relays the session", wantFullPath)
+			if sent := c.wire.count(updates, c.lastFrom, len(c.wire.log)); (sent > 0) != row.sends {
+				t.Fatalf("the plant did not take: the first registration on the new listener sent %d updates of %s, want some: %t", sent, s.consumer, row.sends)
+			}
+			requireFollowed("after the first registration on the new listener")
+			land()
+			c.register(t, s, "the heartbeat after the late update landed", wantFullPath)
+			requireFollowed("after the late update and the heartbeat that followed it")
+			c.register(t, s, "the second heartbeat after the late update landed", wantUnchangedPath)
+		})
+	}
 }
 
 func TestATaskWithoutTheDurableBindingRunsTheFullPath(t *testing.T) {
@@ -392,7 +441,8 @@ func TestATaskWithoutTheDurableBindingRunsTheFullPath(t *testing.T) {
 	c.a.relays.setOwned(true)
 	awaitPulled(t, c.a.consumers, []string{s.id})
 	requireRegistrationMemory(t, c.a, 0, "the listener regained its machine's durable binding, before any heartbeat")
-	c.fullThenUnchanged(t, s, "the listener regained its machine's durable binding")
+	c.register(t, s, "the first registration once the listener regained its machine's durable binding", wantFullPath)
+	c.fullThenUnchanged(t, s, "the first registration under the regained durable binding")
 }
 
 func TestAConsumerARestartRecreatedIsAnsweredAtItsNewStart(t *testing.T) {

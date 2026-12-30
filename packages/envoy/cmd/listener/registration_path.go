@@ -21,12 +21,16 @@ func (d *listenerDeps) initRegistrationMemory(machineID string) {
 	}
 	d.consumers.registrationWatch.Do(func() {
 		d.sessions.OnChange(func(change session.Change) {
-			entry, err := d.sessions.Get(change.SessionID)
-			if err != nil || entry.MachineID != machineID {
-				d.consumers.registrations.mark(change.SessionID)
-			}
+			d.forgetDeparted(machineID, change.SessionID)
 		})
 	})
+}
+
+func (d *listenerDeps) forgetDeparted(machineID, sessionID string) {
+	entry, err := d.sessions.Get(sessionID)
+	if err != nil || entry.MachineID != machineID {
+		d.consumers.registrations.forget(sessionID)
+	}
 }
 
 func (m *sessionDelivery) bindingHeld() bool {
@@ -154,7 +158,7 @@ func (m *sessionDelivery) heldUncaptured(sessionID string, requested []string, p
 }
 
 func (d *listenerDeps) keepRegistration(body listenerwire.SubscribeRequest, projects []string, brokerToken bool, principal, machineID string, generation uint64, registered registeredSession, uncaptured map[string]struct{}) {
-	if !d.consumers.bindingHeld() {
+	if !d.consumers.bindingHeld() || !d.consumers.registrations.meetAgain(body.SessionID, generation) {
 		return
 	}
 	body.HolderEpochs = nil

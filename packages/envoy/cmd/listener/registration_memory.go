@@ -57,7 +57,7 @@ var registrationCauses = []registrationCauseEntry{
 		arises: "requestPrincipal, registeringProjects, brokerCaller, session.Admission.Holds", reaches: reachDecision},
 	{cause: causeAdmissionMoved, what: "the admission does not hold, or the known record's leader no longer stands at the admission's revision: another principal's admission and its clear among them",
 		arises: "session.KnownSessions.AdmitRegistration and LeaderHoldsAdmission, read last", reaches: reachDecision},
-	{cause: causeNothingKept, what: "nothing kept: a first registration, a listener restart, a mark, a 503 after registrationPlanAttempts, any answer but 200",
+	{cause: causeNothingKept, what: "nothing kept: a first registration, a listener restart, the first registration that finds a consumer this process did not create, a mark, a 503 after registrationPlanAttempts, any answer but 200",
 		arises: "the listener's own memory of the session", reaches: reachLocal},
 	{cause: causeEntryWrittenByAnother, what: "the entry written by another writer: a role claim's PutClearingGap, an edge renewal, a gap mark set or cleared, a delete or a reap on any listener, a lapse",
 		arises: "session.SessionRegistry's other writes and deletes", reaches: reachRevision},
@@ -160,6 +160,7 @@ type registrationState struct {
 type registrationMemory struct {
 	mu       sync.Mutex
 	sessions map[string]registrationState
+	met      map[string]struct{}
 }
 
 var registrationGeneration atomic.Uint64
@@ -188,6 +189,34 @@ func (m *registrationMemory) mark(sessionID string) {
 	m.mu.Unlock()
 }
 
+func (m *registrationMemory) meet(sessionID string) {
+	m.mu.Lock()
+	m.meetLocked(sessionID)
+	m.mu.Unlock()
+}
+
+func (m *registrationMemory) meetAgain(sessionID string, generation uint64) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.sessions[sessionID].generation == generation && m.meetLocked(sessionID)
+}
+
+func (m *registrationMemory) meetLocked(sessionID string) bool {
+	if m.met == nil {
+		m.met = make(map[string]struct{})
+	}
+	_, before := m.met[sessionID]
+	m.met[sessionID] = struct{}{}
+	return before
+}
+
+func (m *registrationMemory) forget(sessionID string) {
+	m.mu.Lock()
+	delete(m.sessions, sessionID)
+	delete(m.met, sessionID)
+	m.mu.Unlock()
+}
+
 func (m *registrationMemory) forgetGeneration(sessionID string, generation uint64) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -199,6 +228,7 @@ func (m *registrationMemory) forgetGeneration(sessionID string, generation uint6
 func (m *registrationMemory) clear() {
 	m.mu.Lock()
 	clear(m.sessions)
+	clear(m.met)
 	m.mu.Unlock()
 }
 
