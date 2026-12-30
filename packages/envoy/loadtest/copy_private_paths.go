@@ -650,7 +650,7 @@ func (r *copyPathRows) read(ctx context.Context, tx pgx.Tx, types map[string]map
 	}
 	var key pullKey
 	if _, err := pgx.ForEachRow(rows, []any{&key.repo, &key.number}, func() error {
-		linked[pullKey{strings.ToLower(key.repo), key.number}] = true
+		linked[key] = true
 		return nil
 	}); err != nil {
 		return in, err
