@@ -1892,7 +1892,17 @@ test("below the split width the list drawn again while the first thread read is 
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
   const threads = holdThreadsRead();
-  const { queryClient, unmount } = renderInbox();
+  const { queryClient, unmount } = renderInbox("/", { asksReadBefore: rows });
+  const readAsksAgain = async () => {
+    const read = threads.nextRead();
+    let refetched = Promise.resolve();
+    await act(async () => {
+      refetched = queryClient.refetchQueries({ queryKey: ["inbox"] });
+      await read.requested;
+    });
+    await read.land([]);
+    await act(() => refetched);
+  };
 
   try {
     await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b", "ask-c"]));
@@ -1901,9 +1911,7 @@ test("below the split width the list drawn again while the first thread read is 
     await user.unhover(shortRow("ask-a"));
 
     served = rows.slice(1);
-    await act(async () => {
-      await queryClient.refetchQueries({ queryKey: ["inbox"] });
-    });
+    await readAsksAgain();
     await waitFor(() => expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument());
     expect(address()).toBe("/?item=ask-a");
     expect(screen.getByTestId("inbox-list").closest("[hidden]")).toBeNull();
@@ -1911,9 +1919,7 @@ test("below the split width the list drawn again while the first thread read is 
 
     act(() => shortRow("ask-b").focus());
     served = [];
-    await act(async () => {
-      await queryClient.refetchQueries({ queryKey: ["inbox"] });
-    });
+    await readAsksAgain();
     await waitFor(() => expect(rowIds()).toEqual(["ask-b"]));
     expect(shortRow("ask-b")).toHaveFocus();
 
@@ -2702,7 +2708,7 @@ test("beside the column, Back over a row opened below the split width goes back 
   }
 });
 
-test("below the split width a reload onto a thread row whose read lands after the asks' opens that row, with its way back", async () => {
+test("below the split width a return onto a thread row whose read lands after the asks' opens that row, with its way back", async () => {
   const user = userEvent.setup();
   const rows = [inboxIssue("ask-a", "CORE-1", "Which approach?")];
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
@@ -2710,11 +2716,10 @@ test("below the split width a reload onto a thread row whose read lands after th
   const getIssue = mockIssueReads();
   const getComment = mockCommentThreadReads([]);
   const threads = holdThreadsRead();
-  const { unmount } = renderInbox([
-    "/agents",
-    "/",
-    { pathname: "/", search: "?item=reply:c1", state: { inboxOverList: true } },
-  ]);
+  const { unmount } = renderInbox(
+    ["/agents", "/", { pathname: "/", search: "?item=reply:c1", state: { inboxOverList: true } }],
+    { asksReadBefore: rows }
+  );
 
   try {
     await waitFor(() => expect(rowIds()).toEqual(["ask-a"]));
@@ -3167,7 +3172,8 @@ async function onFirstScreenOfLoad<T>(
   key: string,
   route: string,
   ready: (queryClient: QueryClient) => Promise<T>,
-  timed: (loaded: T, load: FirstScreenLoad) => Promise<void>
+  timed: (loaded: T, load: FirstScreenLoad) => Promise<void>,
+  { asksReadBefore }: { readonly asksReadBefore?: readonly InboxRow[] } = {}
 ): Promise<void> {
   const timings: typeof BrowserTimings = await import(`../../lib/browser-timings.ts?${key}`);
   const hold = spyOn(browserTimings, "holdFirstScreenWithoutContent").mockImplementation(
@@ -3176,7 +3182,7 @@ async function onFirstScreenOfLoad<T>(
   const rum = spyOnRum("navigation");
   const elementTiming = elementTimingObserver();
   const originalURL = location.href;
-  const { queryClient, unmount } = renderInbox(route, { main: true });
+  const { queryClient, unmount } = renderInbox(route, { asksReadBefore, main: true });
   try {
     const loaded = await ready(queryClient);
     await onFakeClock(async () => {
@@ -3207,18 +3213,25 @@ async function onFirstScreenOfLoad<T>(
 async function timesFirstScreenOfLoad(
   key: string,
   route: string,
-  drawn: () => Promise<{ painted: Element; target: Element }>
+  drawn: () => Promise<{ painted: Element; target: Element }>,
+  options: { readonly asksReadBefore?: readonly InboxRow[] } = {}
 ): Promise<void> {
-  await onFirstScreenOfLoad(key, route, drawn, async ({ painted, target }, { mark, paint }) => {
-    expect(watchedTarget()).toBe(target);
-    await jump(310);
-    paint(painted, 300);
-    expect(mark.mock.calls).toEqual([
-      [TIMING_MARK.firstScreen, { duration_ms: 300, render_source: "element" }],
-    ]);
-    await jump(PRESS_LIMIT_MS);
-    expect(mark).toHaveBeenCalledTimes(1);
-  });
+  await onFirstScreenOfLoad(
+    key,
+    route,
+    drawn,
+    async ({ painted, target }, { mark, paint }) => {
+      expect(watchedTarget()).toBe(target);
+      await jump(310);
+      paint(painted, 300);
+      expect(mark.mock.calls).toEqual([
+        [TIMING_MARK.firstScreen, { duration_ms: 300, render_source: "element" }],
+      ]);
+      await jump(PRESS_LIMIT_MS);
+      expect(mark).toHaveBeenCalledTimes(1);
+    },
+    options
+  );
 }
 
 test.each([
@@ -3288,15 +3301,20 @@ test.each([
     });
     mocks.getCredentialPending.mockResolvedValue({ pending: [secretRequest()] });
     try {
-      await timesFirstScreenOfLoad(`credential-requests-${width}-${threads}`, "/", async () => {
-        if (threads === "refused") await screen.findByText("Could not load your replies.");
-        await screen.findByRole("heading", { name: "Credential requests" });
-        await waitFor(() =>
-          expect(screen.queryByRole("status", { name: "Loading your inbox" })).toBeNull()
-        );
-        const heading = screen.getByRole("heading", { name: "Credential requests" });
-        return { painted: heading, target: heading };
-      });
+      await timesFirstScreenOfLoad(
+        `credential-requests-${width}-${threads}`,
+        "/",
+        async () => {
+          if (threads === "refused") await screen.findByText("Could not load your replies.");
+          await screen.findByRole("heading", { name: "Credential requests" });
+          await waitFor(() =>
+            expect(screen.queryByRole("status", { name: "Loading your inbox" })).toBeNull()
+          );
+          const heading = screen.getByRole("heading", { name: "Credential requests" });
+          return { painted: heading, target: heading };
+        },
+        threads === "refused" ? { asksReadBefore: [] } : {}
+      );
     } finally {
       getCredentialCapabilities.mockRestore();
       listMyReplies.mockRestore();
@@ -3360,7 +3378,8 @@ test.each([
           expect(watchedTarget()).toBe(target);
           paint(target, PRESS_LIMIT_MS + 300);
           expect(mark).not.toHaveBeenCalled();
-        }
+        },
+        failure === "asks" ? {} : { asksReadBefore: [] }
       );
     } finally {
       heldThreads?.restore();

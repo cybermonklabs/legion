@@ -717,8 +717,6 @@ async function theConstruction(
   };
   applyAccess(currentAccess);
 
-  opts.beforeBuild?.(view);
-
   const collabService = editor.ctx.get(collabServiceCtx);
   relaxAskContentCheck(editor.ctx.get(schemaCtx));
   relaxTableContentCheck(editor.ctx.get(schemaCtx));
@@ -947,6 +945,13 @@ async function theConstruction(
       return torndown;
     },
   };
+
+  try {
+    opts.beforeBuild?.(view);
+  } catch (error) {
+    void handle.destroy();
+    throw error;
+  }
 
   const bind = async (): Promise<ProofEditorHandle> => {
     const fragment = opts.ydoc.getXmlFragment("prosemirror");

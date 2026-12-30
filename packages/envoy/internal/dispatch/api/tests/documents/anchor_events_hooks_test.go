@@ -437,7 +437,12 @@ func TestEveryWriterOfAnAnchoredStateEventCarriesTheAnchorTheWriteLeft(t *testin
 	for _, row := range rows {
 		named[row.event] = true
 	}
-	for _, kind := range slices.Concat(asof.CommentStateTypes(), asof.AskStateTypes()) {
+	commentKinds := []string{
+		"comment.created", "comment.answered", "comment.edited", "comment.deleted",
+		"comment.resolved", "comment.reopened", "comment.anchor_refreshed",
+		"suggestion.accepted", "suggestion.rejected",
+	}
+	for _, kind := range slices.Concat(commentKinds, asof.AskStateTypes()) {
 		if !named[kind] {
 			t.Errorf("no row names a writer of %s, which the as-of read takes a row's state from", kind)
 		}

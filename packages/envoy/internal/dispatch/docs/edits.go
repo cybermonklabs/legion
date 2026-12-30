@@ -500,7 +500,7 @@ func landInsert(valid pmdoc.ValidDocument, boundary pmdoc.Boundary, at pmdoc.Ran
 	return valid.InsertAt(boundary, with)
 }
 
-func (t *batchTree) writeInsert(valid pmdoc.ValidDocument, boundary pmdoc.Boundary, at pmdoc.Range, with *pmdoc.Node, backs blockReadBacks) (*pmdoc.Node, error) {
+func (t *batchTree) writeInsert(valid pmdoc.ValidDocument, boundary pmdoc.Boundary, at pmdoc.Range, with *pmdoc.Node, backs blockReadBacks, kept *pmdoc.WrittenReadBack) (*pmdoc.Node, error) {
 	tree := valid.Node()
 	out, err := landInsert(valid, boundary, at, with)
 	if err != nil {
@@ -511,7 +511,7 @@ func (t *batchTree) writeInsert(valid pmdoc.ValidDocument, boundary pmdoc.Bounda
 		if err != nil {
 			return nil, err
 		}
-		out = pmdoc.AgreeWithReadBack(tree, out, index, index, false)
+		out = pmdoc.AgreeWithReadBack(tree, out, index, index, false, kept)
 	}
 	if err := pmdoc.RepeatedBlockID(tree, out, with); err != nil {
 		return nil, &ErrInvalidOp{Field: "markdown", Reason: err.Error()}
@@ -519,7 +519,7 @@ func (t *batchTree) writeInsert(valid pmdoc.ValidDocument, boundary pmdoc.Bounda
 	if backs == nil {
 		return out, nil
 	}
-	if err := t.refuseMisreadWrite("markdown", out, with); err != nil {
+	if err := t.refuseMisreadWrite("markdown", out, with, kept); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -802,47 +802,52 @@ func checkEditPrecondition(tree *pmdoc.Node, precondition model.EditPrecondition
 	return "", &ErrPreconditionFailed{CurrentDocument: currentDocument, Mismatches: mismatches}
 }
 
-func requirePreconditionCoverage(tree *batchTree, ops []model.EditOp, precondition model.EditPrecondition, before string, working stillWorking) (unguarded []model.EditBlockPrecondition, err error) {
-	if precondition.Document != "" {
-		return nil, nil
-	}
+type guardCoverage struct {
+	covered, required, uncovered, rewritten map[string]struct{}
+}
+
+func newGuardCoverage(precondition model.EditPrecondition) *guardCoverage {
 	covered := make(map[string]struct{}, len(precondition.Blocks))
 	for _, block := range precondition.Blocks {
 		covered[block.ID] = struct{}{}
 	}
-	required, uncovered, rewritten := make(map[string]struct{}), make(map[string]struct{}), make(map[string]struct{})
-	if _, err := runBatch(tree, ops, func(current *batchTree, op model.EditOp) error {
-		names, removed, rewrites, err := operationPreconditionBlocks(current, op)
+	return &guardCoverage{
+		covered: covered, required: make(map[string]struct{}), uncovered: make(map[string]struct{}), rewritten: make(map[string]struct{}),
+	}
+}
+
+func (g *guardCoverage) collect(current *batchTree, op model.EditOp) error {
+	names, removed, rewrites, err := operationPreconditionBlocks(current, op)
+	if err != nil {
+		return err
+	}
+	for _, id := range names {
+		g.required[id] = struct{}{}
+	}
+	if len(removed) > 0 {
+		valid, err := current.validated("UncoveredBlocks")
 		if err != nil {
 			return err
 		}
-		for _, id := range names {
-			required[id] = struct{}{}
+		for _, block := range valid.UncoveredBlocks(removed, g.covered) {
+			g.uncovered[block] = struct{}{}
 		}
-		if len(removed) > 0 {
-			valid, err := current.validated("UncoveredBlocks")
-			if err != nil {
-				return err
-			}
-			for _, block := range valid.UncoveredBlocks(removed, covered) {
-				uncovered[block] = struct{}{}
-			}
-		}
-		for _, id := range rewrites {
-			rewritten[id] = struct{}{}
-		}
-		return nil
-	}, before, nil, working); err != nil {
-		return nil, err
 	}
-	if missing := unnamedBlocks(required, covered); len(missing) > 0 {
+	for _, id := range rewrites {
+		g.rewritten[id] = struct{}{}
+	}
+	return nil
+}
+
+func (g *guardCoverage) unguarded(start *batchTree, before string) ([]model.EditBlockPrecondition, error) {
+	if missing := unnamedBlocks(g.required, g.covered); len(missing) > 0 {
 		return nil, &ErrInvalidPrecondition{Reason: "blocks must include tokens for resolved blocks: " + strings.Join(missing, ", ")}
 	}
-	unremoved, unrewritten := unnamedBlocks(uncovered, covered), unnamedBlocks(rewritten, covered)
+	unremoved, unrewritten := unnamedBlocks(g.uncovered, g.covered), unnamedBlocks(g.rewritten, g.covered)
 	if len(unremoved) == 0 && len(unrewritten) == 0 {
 		return nil, nil
 	}
-	valid, err := tree.validated("EncodeTokenJSON")
+	valid, err := start.validated("EncodeTokenJSON")
 	if err != nil {
 		return nil, err
 	}
@@ -854,6 +859,44 @@ func requirePreconditionCoverage(tree *batchTree, ops []model.EditOp, preconditi
 		return nil, &ErrPreconditionFailed{CurrentDocument: before, Mismatches: []model.EditPreconditionMismatch{}, Unguarded: refused}
 	}
 	return readBlockTokens(unrewritten, tokens.blocks), nil
+}
+
+func requirePreconditionCoverage(tree *batchTree, ops []model.EditOp, precondition model.EditPrecondition, before string, working stillWorking) (unguarded []model.EditBlockPrecondition, err error) {
+	if precondition.Document != "" {
+		return nil, nil
+	}
+	coverage := newGuardCoverage(precondition)
+	if _, err := runBatch(tree, ops, coverage.collect, before, nil, working); err != nil {
+		return nil, err
+	}
+	return coverage.unguarded(tree, before)
+}
+
+func applyGuardedBatch(start *batchTree, ops []model.EditOp, precondition model.EditPrecondition, before string, working stillWorking) (batch editBatch, unguarded []model.EditBlockPrecondition, err error) {
+	if precondition.Document != "" {
+		batch, err = applyBatch(start, ops, nil, before, working)
+		return batch, nil, err
+	}
+	coverage := newGuardCoverage(precondition)
+	var refused error
+	operation := -1
+	batch, err = applyBatch(start, ops, func(current *batchTree, op model.EditOp) error {
+		operation++
+		if refused == nil {
+			if err := coverage.collect(current, op); err != nil {
+				refused = stampOperation(operation, err)
+			}
+		}
+		return nil
+	}, before, working)
+	if err == nil {
+		err = refused
+	}
+	if err != nil {
+		return editBatch{}, nil, err
+	}
+	unguarded, err = coverage.unguarded(start, before)
+	return batch, unguarded, err
 }
 
 func unnamedBlocks(blocks, covered map[string]struct{}) []string {
@@ -1101,6 +1144,7 @@ type editBatch struct {
 	moveBlocks   map[string]bool
 	backs        blockReadBacks
 	linked       bool
+	kept         *pmdoc.WrittenReadBack
 }
 
 type operationWrite struct {
@@ -1588,11 +1632,11 @@ func appendFootnoteLabels(labels, more []string) []string {
 	return labels
 }
 
-func (t *batchTree) refuseMisreadWrite(field string, out, fragment *pmdoc.Node) error {
+func (t *batchTree) refuseMisreadWrite(field string, out, fragment *pmdoc.Node, kept *pmdoc.WrittenReadBack) error {
 	if t.deferReadBack(field, out, fragment) {
 		return nil
 	}
-	return invalidSchemaOp(field, pmdoc.RefuseMisreadWrite(t.node, out))
+	return invalidSchemaOp(field, pmdoc.RefuseMisreadWrite(t.node, out, kept))
 }
 
 func (t *batchTree) deferReadBack(field string, out, fragment *pmdoc.Node) bool {
@@ -1755,17 +1799,21 @@ func runBatch(start *batchTree, ops []model.EditOp, validate operationValidator,
 		for index := range ops {
 			predicted = appendFootnoteLabels(predicted, replacements[index])
 		}
-		_, _ = runBatchWithFootnotes(newBatchTree(start.node), ops, nil, before, nil, predicted, replacements, working)
+		_, _ = runBatchWithFootnotes(newBatchTree(start.node), ops, nil, before, nil, nil, predicted, replacements, working)
 		for index := range ops {
 			labels = appendFootnoteLabels(labels, replacements[index])
 		}
 	}
 	if mayDefineFootnotesBesideLinks(ops) {
-		if first, err := runBatchWithFootnotes(newBatchTree(start.node), ops, nil, before, nil, labels, nil, working); err == nil && first.linked {
+		if first, err := runBatchWithFootnotes(newBatchTree(start.node), ops, nil, before, nil, nil, labels, nil, working); err == nil && first.linked {
 			labels = appendFootnoteLabels(labels, pmdoc.FootnoteDefinitionLabels(first.tree))
 		}
 	}
-	return runBatchWithFootnotes(start, ops, validate, before, backs, labels, nil, working)
+	var kept *pmdoc.WrittenReadBack
+	if backs != nil {
+		kept = &pmdoc.WrittenReadBack{}
+	}
+	return runBatchWithFootnotes(start, ops, validate, before, backs, kept, labels, nil, working)
 }
 
 var linkDefinitionLabel = regexp.MustCompile(`(?s)\[(?:[^\]\\^]|\\.)(?:[^\]\\]|\\.)*\]:`)
@@ -1781,7 +1829,7 @@ func mayDefineFootnotesBesideLinks(ops []model.EditOp) bool {
 	return footnotes && links
 }
 
-func runBatchWithFootnotes(start *batchTree, ops []model.EditOp, validate operationValidator, before string, backs blockReadBacks, labels []string, replacements map[int][]string, working stillWorking) (editBatch, error) {
+func runBatchWithFootnotes(start *batchTree, ops []model.EditOp, validate operationValidator, before string, backs blockReadBacks, kept *pmdoc.WrittenReadBack, labels []string, replacements map[int][]string, working stillWorking) (editBatch, error) {
 	tree := start
 	tree.footnotes = labels
 	beforeTree := start.node
@@ -1803,7 +1851,7 @@ func runBatchWithFootnotes(start *batchTree, ops []model.EditOp, validate operat
 	if tellOperationsApart {
 		blockText = pmdoc.BlockText(tree.node)
 	}
-	markedBefore := anchoredMarkSet(tree.node)
+	markedBefore := anchoredMarkSplits(tree.node)
 	var removedMarks map[pmdoc.MarkRef]markRecord
 	deferredAt, deferredField := -1, ""
 	for index, op := range ops {
@@ -1828,7 +1876,7 @@ func runBatchWithFootnotes(start *batchTree, ops []model.EditOp, validate operat
 		if op.Op == "delete" {
 			deleted, next, err = deleteOperation(tree, op)
 		} else {
-			next, err = applyOperation(tree, op, budget, backs)
+			next, err = applyOperation(tree, op, budget, backs, kept)
 		}
 		if err != nil {
 			return editBatch{}, stampOperation(index, err)
@@ -1868,7 +1916,7 @@ func runBatchWithFootnotes(start *batchTree, ops []model.EditOp, validate operat
 			}
 		}
 		if len(markedBefore) > 0 {
-			markedAfter := anchoredMarkSet(next)
+			markedAfter := anchoredMarkSplits(next)
 			if removedMarks, err = recordRemovedMarkBlocks(removedMarks, tree.node, markedBefore, markedAfter); err != nil {
 				return editBatch{}, stampOperation(index, err)
 			}
@@ -1886,7 +1934,7 @@ func runBatchWithFootnotes(start *batchTree, ops []model.EditOp, validate operat
 		tree = tree.next(next, wrote)
 	}
 	if deferredAt >= 0 {
-		if err := pmdoc.RefuseMisreadWrite(beforeTree, tree.node); err != nil {
+		if err := pmdoc.RefuseMisreadWrite(beforeTree, tree.node, kept); err != nil {
 			return editBatch{}, stampOperation(deferredAt, invalidSchemaOp(deferredField, err))
 		}
 	}
@@ -1907,6 +1955,7 @@ func runBatchWithFootnotes(start *batchTree, ops []model.EditOp, validate operat
 		moveBlocks:   moveBlocks,
 		backs:        backs,
 		linked:       budget.ReadLinkDefinition(),
+		kept:         kept,
 	}, nil
 }
 
@@ -2186,20 +2235,20 @@ func withLineFeeds(op model.EditOp) model.EditOp {
 	return op
 }
 
-func applyOperation(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget, backs blockReadBacks) (*pmdoc.Node, error) {
+func applyOperation(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget, backs blockReadBacks, kept *pmdoc.WrittenReadBack) (*pmdoc.Node, error) {
 	into, inside, err := intoBlock(op)
 	if err != nil {
 		return nil, err
 	}
 	switch op.Op {
 	case "replace":
-		return applyReplace(tree, op, budget, backs)
+		return applyReplace(tree, op, budget, backs, kept)
 	case "insert":
 		if op.Markdown == "" {
 			return nil, invalidOp("markdown")
 		}
 		if inside {
-			return insertInto(tree, op, into, budget, backs)
+			return insertInto(tree, op, into, budget, backs, kept)
 		}
 		anchor, after, err := anchorOf(op)
 		if err != nil {
@@ -2218,7 +2267,7 @@ func applyOperation(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget,
 				return nil, invalidSchemaOp("markdown", err)
 			}
 			if backs != nil {
-				if err := tree.refuseMisreadWrite("markdown", out, out); err != nil {
+				if err := tree.refuseMisreadWrite("markdown", out, out, kept); err != nil {
 					return nil, err
 				}
 			}
@@ -2266,7 +2315,7 @@ func applyOperation(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget,
 		if err := insertDoesNotFit(boundary, with, anchorField(after), anchor); err != nil {
 			return nil, err
 		}
-		return tree.writeInsert(valid, boundary, at, with, backs)
+		return tree.writeInsert(valid, boundary, at, with, backs, kept)
 	case "delete_row":
 		if op.Block == "" {
 			return nil, invalidOp("block")
@@ -2597,7 +2646,7 @@ func intoBlock(op model.EditOp) (blockID string, inside bool, err error) {
 	return blockID, true, nil
 }
 
-func insertInto(tree *batchTree, op model.EditOp, blockID string, budget *pmdoc.WriteBudget, backs blockReadBacks) (*pmdoc.Node, error) {
+func insertInto(tree *batchTree, op model.EditOp, blockID string, budget *pmdoc.WriteBudget, backs blockReadBacks, kept *pmdoc.WrittenReadBack) (*pmdoc.Node, error) {
 	valid, err := tree.validated("InsertInto")
 	if err != nil {
 		return nil, invalidSchemaOp("markdown", err)
@@ -2618,7 +2667,7 @@ func insertInto(tree *batchTree, op model.EditOp, blockID string, budget *pmdoc.
 	if backs == nil {
 		return out, nil
 	}
-	if err := tree.refuseMisreadWrite("markdown", out, with); err != nil {
+	if err := tree.refuseMisreadWrite("markdown", out, with, kept); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -3247,7 +3296,7 @@ func matchedText(at pmdoc.TextblockAt, r pmdoc.Range) string {
 	return text.String()
 }
 
-func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget, backs blockReadBacks) (*pmdoc.Node, error) {
+func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget, backs blockReadBacks, kept *pmdoc.WrittenReadBack) (*pmdoc.Node, error) {
 	if op.Find == "" {
 		return nil, invalidOp("find")
 	}
@@ -3331,7 +3380,7 @@ func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget, b
 				return nil, err
 			}
 		}
-		next = settleBlockReplacement(valid, next, found, at, r, removed, with, op.With)
+		next = settleBlockReplacement(valid, next, found, at, r, removed, with, op.With, kept)
 	}
 	if backs == nil {
 		return next, nil
@@ -3352,7 +3401,7 @@ func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget, b
 		tree.deferReadBack("with", next, with)
 		return next, nil
 	}
-	return next, tree.refuseMisreadWrite("with", next, with)
+	return next, tree.refuseMisreadWrite("with", next, with, kept)
 }
 
 func markInlineReplacement(tree *batchTree, r pmdoc.Range, with *pmdoc.Node, spelled pmdoc.Spelling) {
@@ -3517,9 +3566,9 @@ func refuseRepeatedWrittenBlockID(before, spliced, fragment *pmdoc.Node) error {
 	return nil
 }
 
-func settleBlockReplacement(valid pmdoc.ValidDocument, next *pmdoc.Node, found matchBlocks, at pmdoc.TextblockAt, r, removed pmdoc.Range, fragment *pmdoc.Node, with string) *pmdoc.Node {
+func settleBlockReplacement(valid pmdoc.ValidDocument, next *pmdoc.Node, found matchBlocks, at pmdoc.TextblockAt, r, removed pmdoc.Range, fragment *pmdoc.Node, with string, kept *pmdoc.WrittenReadBack) *pmdoc.Node {
 	trimSplitEdges(splitHalves(valid.Node(), next, writtenBlockOrder(next), at, r, fragment), r, removed)
-	next = settleAccepted(valid, next, found, with)
+	next = settleAccepted(valid, next, found, with, kept)
 	carryReplacedBlockIDs(next, at, r, fragment)
 	return next
 }

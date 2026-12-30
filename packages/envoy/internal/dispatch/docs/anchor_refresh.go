@@ -204,8 +204,9 @@ func commentMarkType(table string) string {
 }
 
 type markRecord struct {
-	kind markRecordKind
-	at   pmdoc.RangeBlock
+	kind  markRecordKind
+	at    pmdoc.RangeBlock
+	quote string
 }
 
 type markRecordKind uint8
@@ -284,29 +285,36 @@ const (
 	RefreshWritesNothing
 )
 
-func anchoredMarkSet(tree *pmdoc.Node) map[pmdoc.MarkRef]struct{} {
+func anchoredMarkSplits(tree *pmdoc.Node) map[pmdoc.MarkRef]bool {
 	marks := pmdoc.ListMarks(tree)
 	if len(marks) == 0 {
 		return nil
 	}
-	set := make(map[pmdoc.MarkRef]struct{}, len(marks))
+	splits := make(map[pmdoc.MarkRef]bool, len(marks))
 	for _, mark := range marks {
-		set[mark.MarkRef] = struct{}{}
+		splits[mark.MarkRef] = mark.Split
 	}
-	return set
+	return splits
 }
 
 func recordRemovedMarkBlocks(
 	removed map[pmdoc.MarkRef]markRecord,
 	before *pmdoc.Node,
-	was, now map[pmdoc.MarkRef]struct{},
+	was, now map[pmdoc.MarkRef]bool,
 ) (map[pmdoc.MarkRef]markRecord, error) {
+	if removed == nil {
+		removed = make(map[pmdoc.MarkRef]markRecord)
+	}
 	var gone []pmdoc.MarkRef
-	for ref := range was {
-		if _, stands := now[ref]; stands {
+	for ref, split := range was {
+		if _, recorded := removed[ref]; recorded {
 			continue
 		}
-		if _, recorded := removed[ref]; !recorded {
+		if split {
+			removed[ref] = markRecord{kind: markUnknown}
+			continue
+		}
+		if _, stands := now[ref]; !stands {
 			gone = append(gone, ref)
 		}
 	}
@@ -328,11 +336,8 @@ func recordRemovedMarkBlocks(
 	if err != nil {
 		return removed, fmt.Errorf("read the blocks of the marks a write removed: %w", err)
 	}
-	if removed == nil {
-		removed = make(map[pmdoc.MarkRef]markRecord, len(marks))
-	}
 	for index, ref := range marks {
-		removed[ref] = markRecord{kind: markRemoved, at: blocks[index]}
+		removed[ref] = markRecord{kind: markRemoved, at: blocks[index], quote: anchorQuote(found[ref].Quote)}
 	}
 	return removed, nil
 }
@@ -357,14 +362,14 @@ type changedAnchor struct {
 }
 
 func (s *Service) refreshAnchors(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.Node, actor model.Actor, decided string) error {
-	return s.refreshAnchorsOf(ctx, tx, artifactID, tree, actor, decided, false)
+	return s.refreshAnchorsOf(ctx, tx, artifactID, tree, actor, decided, false, true)
 }
 
 func (s *Service) refreshSettledAnchors(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.Node, actor model.Actor) error {
-	return s.refreshAnchorsOf(ctx, tx, artifactID, tree, actor, "", true)
+	return s.refreshAnchorsOf(ctx, tx, artifactID, tree, actor, "", true, true)
 }
 
-func (s *Service) refreshAnchorsOf(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.Node, actor model.Actor, decided string, settled bool) error {
+func (s *Service) refreshAnchorsOf(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.Node, actor model.Actor, decided string, settled, unversioned bool) error {
 	var surviving []string
 	if settled {
 		surviving = anchorMarkIDs(tree)
@@ -376,7 +381,7 @@ func (s *Service) refreshAnchorsOf(ctx context.Context, tx pgx.Tx, artifactID st
 	anchors := slices.DeleteFunc(append(open, closed...), func(mark anchoredMark) bool {
 		return mark.id == decided && anchorTable(mark.markType) == "comments"
 	})
-	var found map[pmdoc.MarkRef]pmdoc.MarkFound
+	var found map[pmdoc.MarkRef][]pmdoc.MarkFound
 	var blocks []pmdoc.RangeBlock
 	var placed map[pmdoc.MarkRef]int
 	var ids map[string]struct{}
@@ -385,9 +390,13 @@ func (s *Service) refreshAnchorsOf(ctx context.Context, tx pgx.Tx, artifactID st
 		for index, mark := range anchors {
 			keys[index] = mark.markRef()
 		}
-		found = pmdoc.FindMarks(tree, keys)
-		var ranges []pmdoc.Range
-		ranges, placed = markRanges(anchors, found)
+		found = pmdoc.FindMarkPlaces(tree, keys)
+		ranges := make([]pmdoc.Range, 0, len(found))
+		placed = make(map[pmdoc.MarkRef]int, len(found))
+		for ref, places := range found {
+			placed[ref] = len(ranges)
+			ranges = append(ranges, places[0].Range)
+		}
 		if blocks, ids, err = pmdoc.BlockIDsForRanges(tree, ranges); err != nil {
 			return fmt.Errorf("read the blocks of the anchored marks of %s: %w", artifactID, err)
 		}
@@ -396,19 +405,23 @@ func (s *Service) refreshAnchorsOf(ctx context.Context, tx pgx.Tx, artifactID st
 	var changed []changedAnchor
 	for _, mark := range anchors {
 		refreshed := mark.anchor
-		hit, ok := found[mark.markRef()]
+		places := found[mark.markRef()]
 		var record markRecord
 		if live != nil {
 			record, _ = live.markRecordOf(mark)
 		}
-		if ok {
-			record = markRecord{kind: markFound, at: blocks[placed[mark.markRef()]]}
+		if len(places) > 0 {
+			record = markRecord{kind: markFound, at: blocks[placed[mark.markRef()]], quote: anchorQuote(places[0].Quote)}
 		}
 		if !mark.closed {
-			refreshed.Orphaned = !ok
-			if ok {
-				refreshed.Quote = anchorQuote(hit.Quote)
+			refreshed.Orphaned = len(places) == 0
+			if len(places) > 0 && (!unversioned || (!settled && len(places) == 1)) {
+				refreshed.Quote = record.quote
 			}
+		}
+		onOtherWords := (mark.closed || record.kind == markRemoved) && record.quote != mark.anchor.Quote
+		if len(places) > 1 || onOtherWords {
+			record = markRecord{kind: markUnknown}
 		}
 		refreshed.BlockID = anchorBlockAfter(record, mark.closed, mark.anchor.BlockID, ids)
 		refresh, moved := model.AnchorRefreshOf(mark.anchor, refreshed)

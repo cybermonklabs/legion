@@ -381,7 +381,7 @@ func TestEveryPathGivesAnAnchorTheSameBlockForTheSameFacts(t *testing.T) {
 			}
 
 			before := row.before(true)
-			removed, err := recordRemovedMarkBlocks(nil, before, anchoredMarkSet(before), anchoredMarkSet(after))
+			removed, err := recordRemovedMarkBlocks(nil, before, anchoredMarkSplits(before), anchoredMarkSplits(after))
 			if err != nil {
 				t.Fatalf("record the marks the write removed: %v", err)
 			}
@@ -420,6 +420,28 @@ func TestEveryPathGivesAnAnchorTheSameBlockForTheSameFacts(t *testing.T) {
 						t.Errorf("%s gives the anchor the block %q (closed %t), want %q", path.name, got, closed, row.want)
 					}
 				}
+			}
+		})
+	}
+}
+
+func TestAnUploadsVerdictGivesWayOnlyToARemovalBeforeItInItsTransaction(t *testing.T) {
+	t.Parallel()
+	row := anchoredMark{id: "00000000-0000-4000-8000-0000000000a2", markType: string(MarkComment), anchor: model.Anchor{MarkID: "c1"}}
+	for _, before := range []struct {
+		name        string
+		kind, reads markRecordKind
+	}{
+		{name: "an edit took the mark out", kind: markRemoved, reads: markRemoved},
+		{name: "an edit left the mark on several places", kind: markUnknown, reads: markLostByUpload},
+	} {
+		t.Run(before.name, func(t *testing.T) {
+			t.Parallel()
+			var write liveWrite
+			write.recordRemovedMarks(map[pmdoc.MarkRef]markRecord{row.markRef(): {kind: before.kind}})
+			write.recordUploadVerdicts([]anchoredMark{row}, map[anchorRowKey]markRecord{row.rowKey(): {kind: markLostByUpload}})
+			if record, _ := write.markRecordOf(row); record.kind != before.reads {
+				t.Errorf("the refresh after the upload reads the record kind %d, want %d", record.kind, before.reads)
 			}
 		})
 	}
