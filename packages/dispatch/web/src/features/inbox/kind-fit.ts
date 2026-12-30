@@ -12,7 +12,10 @@ function columnGap(element: Element): number {
 }
 
 function besideTheTitle(issue: Element, title: Element): number {
-  const others = [...issue.children].filter((part) => !part.contains(title) && wide(part) > 0);
+  const others = [...issue.children].filter(
+    (part) =>
+      !part.contains(title) && wide(part) > 0 && getComputedStyle(part).position !== "absolute"
+  );
   return others.reduce((room, part) => room + wide(part) + columnGap(issue), 0);
 }
 
