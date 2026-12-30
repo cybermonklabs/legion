@@ -2097,7 +2097,7 @@ var workerAloneWork = []workerAloneRow{
 	{job: jobIndexRetirement, seed: (*workerAloneRig).seedRetiredIndexes, check: workerAloneSQL(
 		`select to_regclass('public.embeddings_cosine') is null`)},
 	{job: jobSearchIndexCompaction, wait: 5 * time.Second, seed: (*workerAloneRig).seedSearchSegments, check: workerAloneSQL(
-		`select (bm25_level_counts('search_items_bm25_message'))[1] < 9`)},
+		`select (bm25_level_counts('search_items_bm25_ask'))[1] < 9`)},
 	{job: jobMergeWindowJournalPrune, seed: (*workerAloneRig).seedMergeWindowJournal, check: workerAloneSQL(`select
 		not exists (select from merge_window_events where repo = 'acme/alone')
 		and not exists (select from merge_window_dispatch_changes where issue = 'ACME-1' and source_id = 'alone')`)},
@@ -2578,13 +2578,13 @@ func (r *workerAloneRig) seedRetiredIndexes() {
 }
 
 func (r *workerAloneRig) seedSearchSegments() {
-	r.exec(`alter index search_items_bm25_message set (compaction = 'manual')`)
+	r.exec(`alter index search_items_bm25_ask set (compaction = 'manual')`)
 	for n := range 9 {
 		r.exec(`insert into search_items (kind, id, written_at, node_kind, node_id, text, search)
-			values ('message', $1, now(), 'message', $1, 'a segment', to_tsvector('english', 'a segment'))`, fmt.Sprintf("segment-%d", n))
-		r.exec(`select bm25_spill_index('search_items_bm25_message')`)
+			values ('ask', $1, now(), 'ask', $1, 'a segment', to_tsvector('english', 'a segment'))`, fmt.Sprintf("segment-%d", n))
+		r.exec(`select bm25_spill_index('search_items_bm25_ask')`)
 	}
-	if !r.sqlBool(`select (bm25_level_counts('search_items_bm25_message'))[1] = 9`) {
+	if !r.sqlBool(`select (bm25_level_counts('search_items_bm25_ask'))[1] = 9`) {
 		r.t.Fatal("nine spills left another number of segments than nine")
 	}
 }

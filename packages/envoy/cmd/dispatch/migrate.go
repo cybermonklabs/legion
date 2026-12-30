@@ -160,6 +160,9 @@ func copyMovedPosts(ctx context.Context, database *store.Store) error {
 	if _, err := docs.DrainCopiedBlockTexts(ctx, database.Pool); err != nil {
 		return err
 	}
+	if _, err := database.DeleteMessageSearchItems(ctx); err != nil {
+		return err
+	}
 	return store.MarkMovedPostsCopyDone(ctx, database.Pool)
 }
 

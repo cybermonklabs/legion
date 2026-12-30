@@ -593,8 +593,6 @@ go_test(
 _API_PART_TAGS = ["resources:memory:2500"]
 
 # keep
-go_test_part(
-# keep
 [
     go_test_part(
         name = "api_release_one_%s_test" % name,
