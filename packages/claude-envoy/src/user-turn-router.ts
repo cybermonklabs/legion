@@ -257,7 +257,7 @@ export interface UserTurnRouterOptions {
   readonly inbox?: (input: ChannelNotification) => Promise<ChannelNotificationOutcome>
   readonly refreshSettings: () => void
   readonly warn: (text: string) => void
-  readonly tell: TellSession
+  readonly tell?: TellSession
   readonly commandWaitingMs?: number
   readonly records?: ClaudeRecordRuntime
   readonly lateRowMs?: number
@@ -456,7 +456,7 @@ export function createModUserTurnRouter<Effort>(
   const shownPictures = new Set<string>()
   const awaited: AwaitedRow[] = []
   const answered = new Set<string>()
-  const lost = lostAnswers((notice, sessionId) => options.tell(notice, sessionId))
+  const lost = lostAnswers((notice, sessionId) => options.tell?.(notice, sessionId))
 
   const expectRow = (body: string, messageId: string): AwaitedRow => {
     const row = { body, messageId }
