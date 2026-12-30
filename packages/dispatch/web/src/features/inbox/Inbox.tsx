@@ -451,6 +451,12 @@ const NO_ROWS_LEFT: ReadonlySet<string> = new Set();
 /** The checkbox a row draws for its mark (`MarkCheckbox`), the one checkbox every row has. */
 const MARK_SELECTOR = '[role="checkbox"]';
 
+const listsAsksOnly = ({ agent, section }: InboxRoute): boolean =>
+  agent !== undefined || section === "needs-you";
+
+const readsThreads = (route: InboxRoute): boolean =>
+  !listsAsksOnly(route) && (route.show ?? "inbox") === "inbox";
+
 function DoneShowMore({ read, start }: NonNullable<InboxThreadRows["showMore"]>): ReactNode {
   const more = useReadButton({
     reads: [read],
@@ -1327,12 +1333,15 @@ function InboxBody({
   // Escape is a panel's while one stands open, never the selection's. A field's popover stands
   // open only inside the open Filter panel.
   const barOpen = filterOpen || viewOpen;
+  const pressReads = (next: InboxRoute) => {
+    const otherAsks = inboxWaitingOn(next.assignees, viewer) !== waitingOn;
+    if (!otherAsks && (!readsThreads(next) || readsThreads(filter))) return;
+    const press = pressOfWrite();
+    const out = pressSaveStarts(press);
+    pressOfChoice.begin(press, () => out(false));
+  };
   const changeFilter = (next: InboxRoute, remembered = false) => {
-    if (inboxWaitingOn(next.assignees, viewer) !== waitingOn) {
-      const press = pressOfWrite();
-      const out = pressSaveStarts(press);
-      pressOfChoice.begin(press, () => out(false));
-    }
+    pressReads(next);
     if (onFilterChange) {
       onFilterChange(next);
     } else {
@@ -1688,7 +1697,7 @@ function InboxBody({
   // An agent filter and `?section=needs-you` both narrow the list to asks, so neither lists a
   // thread: one is about what an agent asked, the other about what waits on the reader now. The
   // Dismissed view is the other way round - an ask is never dismissed, so it holds threads alone.
-  const asksOnly = agent !== undefined || filter.section === "needs-you";
+  const asksOnly = listsAsksOnly(filter);
   const fromAgent = useMemo(
     () =>
       agent === undefined
@@ -1716,7 +1725,7 @@ function InboxBody({
   const threads = useInboxThreadRows({ asksOnly, keptAt, listRef, show });
   const listReads = [inboxRead, ...threads.reads];
   const inboxErrorControl = useErrorControl(done ? [] : listReads);
-  const pressOfChoice = usePressOfRead([inboxRead]);
+  const pressOfChoice = usePressOfRead(done ? [inboxRead] : listReads);
   const signInDraws: InboxDraws = whoAmI.isPending ? "skeleton" : "error";
   const draws =
     viewer === undefined
@@ -3944,6 +3953,7 @@ function InboxBody({
       item: filter.item,
       q: filter.q,
     });
+    pressReads(next);
     if (onFilterChange) onFilterChange(next);
     else {
       navigate(buildInboxPath(next), {
@@ -4888,14 +4898,14 @@ function InboxBody({
     threads.showMore === undefined ? null : <DoneShowMore {...threads.showMore} />;
 
   const threadsFailed = threads.refused && !done;
-  const besideFailedAsks = threads.reads.some(({ kind }) => kind === "old")
-    ? ASKS_FAILED_OLD_THREADS_TEXT
-    : ASKS_FAILED_TEXT;
-  const asksFailedText = threadsFailed ? INBOX_FAILED_TEXT : besideFailedAsks;
-  const listFailure =
-    asksFailed || threadsFailed
-      ? { message: asksFailed ? asksFailedText : THREADS_REFUSED_TEXT, reads: listReads }
-      : undefined;
+  const listFailed = asksFailed || threadsFailed;
+  const listFailedText = (threadDrawn: boolean): string => {
+    if (!asksFailed) return THREADS_REFUSED_TEXT;
+    if (threadsFailed) return INBOX_FAILED_TEXT;
+    return threadDrawn && threads.reads.some(({ kind }) => kind === "old")
+      ? ASKS_FAILED_OLD_THREADS_TEXT
+      : ASKS_FAILED_TEXT;
+  };
   const refreshFailed = (
     <RefreshFailed className="mb-3" drawn={!asksFailed} reads={listReads} what="your inbox" />
   );
@@ -4946,8 +4956,13 @@ function InboxBody({
           ref: listScroller,
         }}
       >
-        {listFailure !== undefined ? (
-          <ListReadFailed {...listFailure} control={inboxErrorControl} focus />
+        {listFailed ? (
+          <ListReadFailed
+            control={inboxErrorControl}
+            focus
+            message={listFailedText(false)}
+            reads={listReads}
+          />
         ) : rowsPending ? (
           <LoadingSkeleton label="Loading your inbox" />
         ) : emptyMessage === undefined ? null : (
@@ -5163,9 +5178,13 @@ function InboxBody({
         rootRef={listRef}
         scroller={mode === "columns" ? listScroller : scroller}
       >
-        {listFailure === undefined ? null : (
-          <ListReadFailed {...listFailure} control={inboxErrorControl} />
-        )}
+        {listFailed ? (
+          <ListReadFailed
+            control={inboxErrorControl}
+            message={listFailedText(presented.current.some(({ row }) => row.kind === "thread"))}
+            reads={listReads}
+          />
+        ) : null}
         {asksReading && !presented.current.some(({ row }) => row.kind === "ask") ? (
           <LoadingSkeleton label="Loading your inbox" />
         ) : null}

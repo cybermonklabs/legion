@@ -3515,6 +3515,7 @@ test("the Inbox's Type list draws no count for any type while the thread read is
           .filter((name) => /, \d+ rows?$/u.test(name))
           .map((name) => `thread read ${how}: the Type list offers "${name}"`)
       );
+      await page.goto("about:blank");
       await page.unrouteAll({ behavior: "ignoreErrors" });
     }
     await page.goto("/");

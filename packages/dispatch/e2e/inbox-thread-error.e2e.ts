@@ -4,7 +4,7 @@
 import { CONTROL } from "../web/src/components/control-names";
 import { setLiveSessions } from "./agents";
 import { createAsk, createComment, createIssue, createProject } from "./api";
-import { barAction, control, rowControls } from "./filters";
+import { control, controlRow, rowControls } from "./filters";
 import { nextFrames } from "./frames";
 import { assigneeOptions, openAssigneeFilter } from "./inbox-filter";
 import { inboxList, selectedRow, selectRow } from "./inbox-pane";
@@ -420,11 +420,14 @@ test("where a pick in Assignee and the threads both get no answer, one line stan
 });
 
 interface ChoicePress {
-  readonly control: (page: Page) => Promise<Locator>;
+  readonly control: (page: Page) => Locator;
   readonly lands: (page: Page) => Locator;
   readonly name: string;
   readonly opens: string;
+  readonly width: number;
 }
+
+const SWITCH_IN_BAR_WIDTH = 1440;
 
 const filterTrigger = (page: Page): Locator => control(rowControls(page), CONTROL.panelTrigger);
 const sectionPart =
@@ -433,30 +436,34 @@ const sectionPart =
     page.getByRole("group", { name: "Inbox section" }).getByRole("button", { name });
 
 const BLOCKED_ON_YOU: ChoicePress = {
-  control: async (page) => sectionPart(/^Blocked on you/)(page),
+  control: sectionPart(/^Blocked on you/),
   lands: sectionPart(/^Blocked on you/),
   name: "Blocked on you",
   opens: "/?assignee=bob",
+  width: SWITCH_IN_BAR_WIDTH,
 };
 
 const CHOICE_PRESSES: readonly ChoicePress[] = [
   {
-    control: async (page) => page.getByRole("button", { name: "Remove Assignee: bob filter" }),
+    control: (page) => page.getByRole("button", { name: "Remove Assignee: bob filter" }),
     lands: filterTrigger,
     name: "the assignee's ×",
     opens: "/?assignee=bob",
+    width: SPLIT_WIDTH,
   },
   {
-    control: (page) => barAction(page, "Clear filters"),
+    control: (page) => controlRow(page).getByRole("button", { exact: true, name: "Clear filters" }),
     lands: filterTrigger,
     name: "Clear filters in the bar",
     opens: "/?assignee=bob",
+    width: SPLIT_WIDTH,
   },
   {
-    control: async (page) => emptyState(page).getByRole("button", { name: "Clear filters" }),
+    control: (page) => emptyState(page).getByRole("button", { name: "Clear filters" }),
     lands: inboxList,
     name: "Clear filters under the empty list",
     opens: "/?assignee=bob&project=NONE",
+    width: SPLIT_WIDTH,
   },
   BLOCKED_ON_YOU,
 ];
@@ -471,23 +478,28 @@ async function holdInboxReads(page: Page, status: number | undefined): Promise<(
 }
 
 async function pressForAnotherChoice(page: Page, press: ChoicePress): Promise<void> {
-  const pressed = await press.control(page);
-  await pressed.focus();
+  await press.control(page).focus();
   await page.keyboard.press("Enter");
   await nextFrames(page);
   await expect(press.lands(page), `${press.name}, while the read is out`).toBeFocused();
 }
 
 const ALL: ChoicePress = {
-  control: async (page) => sectionPart(/^All$/)(page),
+  control: sectionPart(/^All$/),
   lands: sectionPart(/^All$/),
   name: "All, over a remembered assignee",
   opens: "/?section=needs-you",
+  width: SWITCH_IN_BAR_WIDTH,
 };
 
-for (const press of [...CHOICE_PRESSES, ALL]) {
+const ALL_THREADS: ChoicePress = {
+  ...ALL,
+  name: "All, over no remembered assignee",
+};
+
+for (const press of [...CHOICE_PRESSES, ALL, ALL_THREADS]) {
   // SLOW(>=2s): seeds asks and threads, loads the page three times and waits out a read's retries.
-  test(`the Inbox press ${press.name}, which reads another choice's list, keeps the focus with an answer and with none, and gives it to the error's Retry at a refusal`, async ({
+  test(`the Inbox press ${press.name}, which starts a read, keeps the focus with an answer and with none, and gives it to the error's Retry at a refusal`, async ({
     page,
   }) => {
     const { search } = await readyToPickBob(page);
@@ -498,9 +510,10 @@ for (const press of [...CHOICE_PRESSES, ALL]) {
       await search.press("Enter");
       await expect.poll(() => new URL(page.url()).searchParams.getAll("assignee")).toEqual(["bob"]);
     }
+    await page.setViewportSize({ height: 900, width: press.width });
     for (const status of [undefined, 500, 403]) {
       await page.goto(press.opens);
-      await expect(await press.control(page)).toBeVisible();
+      await expect(press.control(page)).toBeVisible();
       const release = await holdInboxReads(page, status);
       try {
         await pressForAnotherChoice(page, press);
@@ -510,7 +523,9 @@ for (const press of [...CHOICE_PRESSES, ALL]) {
           await expect(failure.getByRole("button", { name: "Retry" })).toBeFocused();
           continue;
         }
-        const failed = page.getByRole("alert").filter({ hasText: ASKS_FAILED_TEXT });
+        const failed = page
+          .getByRole("alert")
+          .filter({ hasText: press === ALL_THREADS ? REFUSED_TEXT : ASKS_FAILED_TEXT });
         if (status === undefined) await expect(inboxList(page).getByRole("status")).toHaveCount(0);
         else await expect(failed).toBeVisible();
         await nextFrames(page);
@@ -531,7 +546,7 @@ for (const press of CHOICE_PRESSES.filter(({ opens }) => opens === "/?assignee=b
     const seeded = await seed();
     const threads = [...seeded.replies, ...seeded.agents].sort();
     await createIssue({ project: "CORE", title: "Another person's issue" }, { login: "bob" });
-    await page.setViewportSize({ height: 900, width: SPLIT_WIDTH });
+    await page.setViewportSize({ height: 900, width: press.width });
     await page.route(ofChoice, (route) => route.fulfill(REFUSAL));
     await page.goto(press.opens);
     await expect

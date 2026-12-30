@@ -80,6 +80,7 @@ import {
   RequestTimeoutError,
 } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
+import { readState } from "../../api/page-error";
 import {
   dismissedThreadsQuery,
   inboxThreadsQuery,
@@ -3991,6 +3992,46 @@ test.each(
   }
 );
 
+const THREADS_PRESSES: { ends: string; lands: string; name: string | RegExp; opens: string }[] = [
+  { ends: "Retry", lands: "All", name: "All", opens: "/?section=needs-you" },
+  { ends: "Retry", lands: "Filter", name: /^Remove Asks from /, opens: "/?agent=session-1" },
+  {
+    ends: "Retry",
+    lands: "Filter",
+    name: "Clear filters",
+    opens: "/?agent=session-1&type=question",
+  },
+  { ends: "Done", lands: "Done", name: "Done", opens: "/?show=done" },
+];
+
+test.each(THREADS_PRESSES)(
+  "a press on $name at $opens, which starts the first read of the threads, leaves the focus on $ends when that read is refused",
+  async ({ ends, lands, name, opens }) => {
+    const user = userEvent.setup();
+    const mine = issueAsk({ author: { id: "session-1", kind: "session" }, id: "ask-mine" });
+    const layout = layDismissedRows("inbox-list", false);
+    await withChoiceReads(opens, [mine], async ({ client, getInbox, listMyReplies }) => {
+      await waitFor(() => expect(rowIds()).toHaveLength(1));
+      const { queryKey } = inboxThreadsQuery();
+      expect(client.getQueryState(queryKey)?.dataUpdateCount ?? 0).toBe(0);
+      const threads = Promise.withResolvers<MyRepliesResponse>();
+      getInbox.mockResolvedValue([mine]);
+      listMyReplies.mockReturnValue(threads.promise);
+      await user.click(screen.getByRole("button", { name }));
+      await waitFor(() => expect(client.getQueryState(queryKey)?.fetchStatus).toBe("fetching"));
+      for (const _ of [0, 1, 2]) await afterFrameAndTasks();
+      expect(screen.getByRole("button", { name: lands })).toHaveFocus();
+      await act(async () =>
+        threads.reject(new ApiError(403, { code: "TEST_REFUSED", error: "Not yours" }))
+      );
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent("Could not load your inbox.");
+      for (const _ of [0, 1, 2]) await afterFrameAndTasks();
+      expect(screen.getByRole("button", { name: ends })).toHaveFocus();
+    }).finally(layout);
+  }
+);
+
 test.each(CHOICE_PRESSES)(
   "after a choice whose read got no answer, a press on $name keeps the frame and the focus while the next choice's read is out",
   async ({ lands, name }) => {
@@ -4074,6 +4115,23 @@ test("where a pick's questions and the threads both got no answer, one line stan
     await waitFor(() => expect(rowIds()).toHaveLength(3));
     expect(threadReads()).toBe(before + 1);
     expect(retry).not.toBeInTheDocument();
+  });
+});
+
+test("where a choice's questions and the threads both got no answer and the choice draws no thread, the line does not say that threads are shown", async () => {
+  await withChoiceReads("/?assignee=bob", DOWN, async (reads) => {
+    const { client, getInbox, listMyReplies } = reads;
+    await threadsAnswerAlone(reads);
+    await screen.findByText("Could not load the questions.");
+    getInbox.mockRejectedValue(DOWN);
+    listMyReplies.mockRejectedValue(DOWN);
+    const { queryKey } = inboxThreadsQuery();
+    await act(() => client.invalidateQueries({ queryKey }));
+    await waitFor(() => expect(readState(client, queryKey).kind).toBe("old"));
+    for (const _ of [0, 1, 2]) await afterFrameAndTasks();
+    expect(rowIds()).toEqual([]);
+    expect(screen.getByText("Could not load the questions.")).toBeInTheDocument();
+    expect(screen.queryByText(/^Could not refresh your inbox/)).not.toBeInTheDocument();
   });
 });
 

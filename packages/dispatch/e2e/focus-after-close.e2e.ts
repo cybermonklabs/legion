@@ -45,6 +45,7 @@ import { seedFakeGithub } from "./fake-github-helpers";
 import { setModelRules } from "./fake-model-helpers";
 import { tabTo } from "./focus";
 import { refuseChanges, updateBanner } from "./foot-floats";
+import { nextFrames } from "./frames";
 import { holdRequests } from "./held-press";
 import { drawer } from "./inbox-drawer";
 import {
@@ -1130,6 +1131,7 @@ for (const [name, first] of [
       "data-inbox-reading-row",
       order[1 - first] ?? ""
     );
+    await nextFrames(page);
     await expectHandoff(page, control, name);
     await page.keyboard.press("Tab");
     await expect(page.locator(":focus"), `${name}: Tab reaches a control`).toHaveCount(1);

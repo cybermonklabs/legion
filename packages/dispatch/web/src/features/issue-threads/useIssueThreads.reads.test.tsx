@@ -872,6 +872,50 @@ test("Show more that draws the last loaded threads reads nothing, goes and gives
   expect(focusedRowId()).toBe("reply:c-20");
 });
 
+test("Show more pressed over no row keeps the focus as the first row moves it into the list while one more page is out, and gives it to that row as it goes", async () => {
+  const user = userEvent.setup();
+  stubThreadsReads([]);
+  const daemons = commentThread("daemon", 59);
+  const second = Promise.withResolvers<CommentThreadPage>();
+  const third = Promise.withResolvers<CommentThreadPage>();
+  const comments = spyOn(api, "listCommentThreads").mockImplementation(async (_key, query) => {
+    if (query?.before === positionOf("first", 40)) return third.promise;
+    if (query?.before !== undefined) return second.promise;
+    const author = { id: "legion-daemon:CORE", kind: "session" as const };
+    return {
+      before: positionOf("daemon", 59),
+      remaining: 2,
+      threads: [{ ...daemons, comment: { ...daemons.comment, author } }],
+    };
+  });
+  restores.push(comments);
+  const { control: more } = await drawThreadsWith("Show more");
+  expect(threadRowIds()).toEqual([]);
+  act(() => more.focus());
+  await user.keyboard("{Enter}");
+  await afterFrameAndTasks();
+  expectHeld(more, "Show more", "Loading more threads…");
+
+  await act(async () =>
+    second.resolve({
+      before: positionOf("first", 40),
+      remaining: 1,
+      threads: [commentThread("first", 40)],
+    })
+  );
+  await waitFor(() => expect(threadRowIds()).toEqual(["reply:first"]));
+  await afterFrameAndTasks();
+  const moved = screen.getByRole<HTMLButtonElement>("button", { name: "Loading more threads…" });
+  expect(moved.closest("ul")).not.toBeNull();
+  expectHeld(moved, "Show more", "Loading more threads…");
+
+  await act(async () => third.resolve({ ...NO_THREADS, threads: [commentThread("last", 20)] }));
+  await waitFor(() => expect(moved.isConnected).toBe(false));
+  await afterFrameAndTasks();
+  expect(threadRowIds()).toEqual(["reply:first", "reply:last"]);
+  expect(focusedRowId()).toBe("reply:first");
+});
+
 test("Show more pressed while a refresh is out is held from the press until its page is there, and takes no second press", async () => {
   const user = userEvent.setup();
   stubThreadsReads([]);

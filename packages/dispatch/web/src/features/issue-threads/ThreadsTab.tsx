@@ -689,6 +689,8 @@ export default function ThreadsTab({
   const lastBeforeMore = useRef<string | undefined>(undefined);
   const moreLeft = useFocusHandOff(() => {
     if (box === null || !focusFell()) return null;
+    const moved = box.querySelector<HTMLElement>("[data-issue-threads-more]");
+    if (list.loadingMore && moved !== null) return moved;
     const drawn = drawnRows(box);
     const last = drawn.findIndex((row) => row.dataset.inboxRow === lastBeforeMore.current);
     return drawn[last + 1] ?? drawn[last] ?? listOf(box);
