@@ -80,10 +80,10 @@ import {
 } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import {
-  asksWaitingCountQuery,
   dismissedThreadsQuery,
   inboxThreadsQuery,
   myAnswersQuery,
+  myInboxCountQuery,
   projectsQuery,
 } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
@@ -366,7 +366,7 @@ test("Inbox puts every ask waiting on the viewer under Waiting on you", async ()
   );
 
   try {
-    await screen.findByText("Which approach?");
+    await within(await screen.findByTestId("inbox-list")).findByText("Which approach?");
     expect(headings()).toEqual(["Waiting on you (2)"]);
   } finally {
     view.unmount();
@@ -667,7 +667,7 @@ test("below the split width with no row open, `y` reads as moving nobody on a th
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
   const getAsk = mockAskReads(rows);
   const threads = holdThreadsRead();
-  const { unmount } = renderInbox();
+  const { unmount } = renderInbox("/", { asksReadBefore: rows });
   const effectOfY = () => appKeymap.effectOf(new KeyboardEvent("keydown", { key: "y" }));
 
   try {
@@ -2764,7 +2764,7 @@ test("an address without ?assignee= lists the reader's own questions alone, unde
   const getAsk = mockAskReads(rows);
   const { unmount } = renderInbox("/?group=waiting-on");
   try {
-    await screen.findByText("Which approach?");
+    await within(await screen.findByTestId("inbox-list")).findByText("Which approach?");
     expect(rowIds()).toEqual(["ask-mine"]);
     expect(headings()).toEqual(["Waiting on you (1)"]);
     expect((await filterTrigger(user)).textContent).toBe("Assignee · you");
@@ -2785,7 +2785,7 @@ test("picking another person lists their questions at ?assignee=<email>, under W
   const listUsers = mockPeople();
   const { unmount } = renderInbox("/?group=waiting-on");
   try {
-    await screen.findByText("Which approach?");
+    await within(await screen.findByTestId("inbox-list")).findByText("Which approach?");
     expect(headings()).toEqual(["Waiting on you (1)"]);
 
     await toggleAssignee(user, /bob/);
@@ -2884,7 +2884,7 @@ test("the assignee control's trigger counts a selection of several rather than n
   const getAsk = mockAskReads(rows);
   const { unmount } = renderInbox("/?assignee=alice&assignee=bob");
   try {
-    await screen.findByText("Bob's question?");
+    await within(await screen.findByTestId("inbox-list")).findByText("Bob's question?");
     expect((await filterTrigger(user)).textContent).toBe("Assignee · 2");
   } finally {
     unmount();
@@ -2901,7 +2901,7 @@ test("the assignee control reads people on opening and refreshes on reopening, n
   const listUsers = mockPeople();
   const { queryClient, unmount } = renderInbox();
   try {
-    await screen.findByText("Which approach?");
+    await within(await screen.findByTestId("inbox-list")).findByText("Which approach?");
     expect(listUsers).not.toHaveBeenCalled();
     await act(async () => {
       queryClient.setQueryData(
@@ -3012,7 +3012,7 @@ test("no field draws a count while the thread read is out or refused, the Type l
           new ApiError(500, { code: "TEST_REFUSED", error: "test refusal" })
         );
       }
-      const { queryClient, unmount } = renderInbox();
+      const { queryClient, unmount } = renderInbox("/", { asksReadBefore: asks });
       try {
         await screen.findByText("Second question?");
         await waitFor(() => expect(listMyReplies).toHaveBeenCalled());
@@ -3057,11 +3057,14 @@ test("no field draws a count while the thread read is out or refused, the Type l
         "Approval, 0 rows",
         "Threads, 2 rows",
       ]);
-      for (const label of ["Priority", "Assignee"]) {
-        const names = await fieldOptionNames(user, label);
-        expect(names.length, `${label}'s values`).toBeGreaterThan(0);
-        expect(names.filter((name) => !COUNTED.test(name))).toEqual([]);
-      }
+      const priorities = await fieldOptionNames(user, "Priority");
+      expect(priorities.length, "Priority's values").toBeGreaterThan(0);
+      expect(priorities.filter((name) => !COUNTED.test(name))).toEqual([]);
+      const people = await fieldOptionNames(user, "Assignee");
+      expect(people.length, "Assignee's values").toBeGreaterThan(1);
+      expect(people.filter((name) => COUNTED.test(name))).toEqual([
+        expect.stringMatching(/^alice, you, /),
+      ]);
     } finally {
       unmount();
     }
@@ -3088,7 +3091,9 @@ test.each([
     const rows = [issueAsk()];
     const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
     const getAsk = mockAskReads([...rows, issueAsk({ id: "ask-done" })]);
-    const listMyReplies = spyOn(api, "listMyReplies").mockImplementation(async () => {
+    const listReplies = api.listMyReplies.bind(api);
+    const listMyReplies = spyOn(api, "listMyReplies").mockImplementation(async (page) => {
+      if (page.state !== "dismissed") return listReplies(page);
       if (dismissed === "refused") throw new ApiError(500, { code: "TEST_REFUSED" });
       if (dismissed === "out") return new Promise<never>(() => {});
       return {
@@ -3200,8 +3205,10 @@ test.each([
   "an empty Done narrowed by $narrows says nothing matches only when it read both: answers $answers, dismissed $dismissed",
   async ({ answers, dismissed, line, narrows, says }) => {
     const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
-    const listMyReplies = spyOn(api, "listMyReplies").mockImplementation(async () => {
-      if (dismissed === "refused") throw new ApiError(403, { code: "TEST_REFUSED" });
+    const listMyReplies = spyOn(api, "listMyReplies").mockImplementation(async (input) => {
+      if (input?.state === "dismissed" && dismissed === "refused") {
+        throw new ApiError(403, { code: "TEST_REFUSED" });
+      }
       return { as_of: "2026-10-12T00:00:00Z", limit: 50, offset: 0, rows: [], total: 0 };
     });
     const listMyAnswers = spyOn(api, "listMyAnswers").mockImplementation(async () => {
@@ -3244,8 +3251,10 @@ test.each(["answers", "dismissed"] as const)(
     const user = userEvent.setup();
     let refuse = true;
     const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
-    const listMyReplies = spyOn(api, "listMyReplies").mockImplementation(async () => {
-      if (failed === "dismissed" && refuse) throw new ApiError(403, { code: "TEST_REFUSED" });
+    const listMyReplies = spyOn(api, "listMyReplies").mockImplementation(async (input) => {
+      if (input?.state === "dismissed" && failed === "dismissed" && refuse) {
+        throw new ApiError(403, { code: "TEST_REFUSED" });
+      }
       return { as_of: "2026-10-12T00:00:00Z", limit: 50, offset: 0, rows: [], total: 0 };
     });
     const listMyAnswers = spyOn(api, "listMyAnswers").mockImplementation(async () => {
@@ -3290,8 +3299,10 @@ test.each([
   async ({ answers, dismissed, says }) => {
     const user = userEvent.setup();
     const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
-    const listMyReplies = spyOn(api, "listMyReplies").mockImplementation(async () => {
-      if (dismissed === "refused") throw new ApiError(403, { code: "TEST_REFUSED" });
+    const listMyReplies = spyOn(api, "listMyReplies").mockImplementation(async (input) => {
+      if (input?.state === "dismissed" && dismissed === "refused") {
+        throw new ApiError(403, { code: "TEST_REFUSED" });
+      }
       return { as_of: "2026-10-12T00:00:00Z", limit: 50, offset: 0, rows: [], total: 0 };
     });
     const listMyAnswers = spyOn(api, "listMyAnswers").mockImplementation(async () => {
@@ -3438,7 +3449,7 @@ test.each(["held", "refused"] as const)(
         ? new Promise<never>(() => {})
         : Promise.reject(new ApiError(500, { code: "TEST_REFUSED", error: "test refusal" }))
     );
-    const { queryClient, unmount } = renderInbox();
+    const { queryClient, unmount } = renderInbox("/", { asksReadBefore: [] });
     try {
       await waitFor(() =>
         expect(queryClient.getQueryState(inboxThreadsQuery().queryKey)?.status).toBe(
@@ -3582,7 +3593,7 @@ test("the Project list says the rows are still being read beside the projects it
   const listMyReplies = spyOn(api, "listMyReplies").mockImplementation(
     () => new Promise<never>(() => {})
   );
-  const { unmount } = renderInbox();
+  const { unmount } = renderInbox("/", { asksReadBefore: [issueAsk({ id: "ask-1" })] });
   try {
     await waitFor(() => expect(rowIds()).toEqual(["ask-1"]));
     const listbox = await searchProjects(user, "CORE");
@@ -3711,13 +3722,96 @@ test("a failed people read says so and leaves the assignee filter working from t
     await screen.findByText("Nothing matches these filters");
     await openAssignee(user);
     await screen.findByText("Could not load the people list.");
-    expect(await assigneeOptionTexts()).toEqual(["Unassigned0", "✓carol@example.com0"]);
+    expect(await assigneeOptionTexts()).toEqual(["Unassigned", "✓carol@example.com0"]);
 
     const listbox = await screen.findByRole("listbox", { name: "Assignee options" });
     await user.click(within(listbox).getByRole("option", { name: /carol/ }));
     expect(filterAddress()).toBe("/?assignee=everyone");
     await user.click(within(listbox).getByRole("option", { name: /Unassigned/ }));
     expect(filterAddress()).toBe("/?assignee=unassigned");
+  } finally {
+    unmount();
+    listUsers.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+test("while an Assignee pick's read is out the page and its panel stay, with no count and no empty state, and its rows and counts once it answers", async () => {
+  const user = userEvent.setup();
+  const rows = filterRows();
+  const [mine, bobs] = rows;
+  if (mine === undefined || bobs === undefined) throw new Error("filterRows lost its first rows");
+  let answer: InboxRow[] = [mine];
+  const held: (() => void)[] = [];
+  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => {
+    const answered = answer;
+    if (getInbox.mock.calls.length > 1) {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      held.push(resolve);
+      await promise;
+    }
+    return answered;
+  });
+  const getAsk = mockAskReads(rows);
+  const listUsers = mockPeople();
+  const { unmount } = renderInbox("/");
+  try {
+    await within(await screen.findByTestId("inbox-list")).findByText("Which approach?");
+    await openAssignee(user);
+    expect(await assigneeOptionTexts()).toEqual(["Unassigned", "✓aliceyou · 1", "bob"]);
+    const listbox = screen.getByRole("listbox", { name: "Assignee options" });
+
+    answer = rows;
+    await user.click(within(listbox).getByRole("option", { name: /bob/ }));
+    expect(filterAddress()).toBe("/?assignee=alice&assignee=bob");
+    await waitFor(() => expect(held).toHaveLength(1));
+    expect(listbox.isConnected).toBe(true);
+    expect(await assigneeOptionTexts()).toEqual(["Unassigned", "✓aliceyou", "✓bob"]);
+    expect(rowIds()).toEqual(["ask-mine"]);
+
+    answer = [bobs];
+    await user.click(within(listbox).getByRole("option", { name: /alice/ }));
+    expect(filterAddress()).toBe("/?assignee=bob");
+    await waitFor(() => expect(held).toHaveLength(2));
+    expect(listbox.isConnected).toBe(true);
+    expect(rowIds()).toEqual([]);
+    expect(screen.queryByText("Nothing matches this filter")).not.toBeInTheDocument();
+    expect(screen.getByRole("status", { name: "Loading your inbox" })).toBeTruthy();
+
+    for (const release of held) release();
+    await within(screen.getByTestId("inbox-list")).findByText("Bob's question?");
+    expect(rowIds()).toEqual(["ask-bob"]);
+    expect(await assigneeOptionTexts()).toEqual(["Unassigned", "aliceyou", "✓bob1"]);
+  } finally {
+    unmount();
+    listUsers.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+test("the Assignee panel counts a person only where the list's read holds their asks: the reader on their own list, every person under Everyone", async () => {
+  const user = userEvent.setup();
+  const rows = filterRows();
+  const [mine] = rows;
+  if (mine === undefined) throw new Error("filterRows lost its first row");
+  let answer: InboxRow[] = [mine];
+  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => answer);
+  const getAsk = mockAskReads(rows);
+  const listUsers = mockPeople();
+  const { unmount } = renderInbox("/");
+  try {
+    await within(await screen.findByTestId("inbox-list")).findByText("Which approach?");
+    await openAssignee(user);
+    expect(await assigneeOptionTexts()).toEqual(["Unassigned", "✓aliceyou · 1", "bob"]);
+
+    answer = rows;
+    const listbox = screen.getByRole("listbox", { name: "Assignee options" });
+    await user.click(within(listbox).getByRole("option", { name: /alice/ }));
+    expect(filterAddress()).toBe("/?assignee=everyone");
+    await within(screen.getByTestId("inbox-list")).findByText("Bob's question?");
+    expect(await assigneeOptionTexts()).toEqual(["Unassigned0", "aliceyou · 1", "bob1"]);
   } finally {
     unmount();
     listUsers.mockRestore();
@@ -3737,9 +3831,9 @@ test("a selected person the people list does not hold is still a row of the assi
     await screen.findByText("Nothing matches these filters");
     await openAssignee(user);
     expect(await assigneeOptionTexts()).toEqual([
-      "Unassigned0",
-      "aliceyou · 1",
-      "bob1",
+      "Unassigned",
+      "aliceyou",
+      "bob",
       "✓carol@example.com0",
     ]);
   } finally {
@@ -4728,7 +4822,7 @@ test("Blocked on you counts the reader's own questions, and does not move when t
   const getAsk = mockAskReads(rows);
   const own = renderInbox();
   try {
-    await screen.findByText("Which approach?");
+    await within(await screen.findByTestId("inbox-list")).findByText("Which approach?");
     expect(rowIds()).toEqual(["ask-mine"]);
     expect(screen.getByRole("button", { name: /Blocked on you: 1 item/ })).toBeTruthy();
   } finally {
@@ -4736,18 +4830,20 @@ test("Blocked on you counts the reader's own questions, and does not move when t
   }
   const everyone = renderInbox("/?assignee=everyone");
   try {
-    await screen.findByText("Bob's question?");
+    await within(await screen.findByTestId("inbox-list")).findByText("Bob's question?");
     expect([...rowIds()].sort()).toEqual(["ask-bob", "ask-mine", "ask-orphan"]);
     expect(screen.getByRole("button", { name: /Blocked on you: 1 item/ })).toBeTruthy();
   } finally {
     everyone.unmount();
   }
+  const waitingCount = spyOn(api, "getAsksWaitingCount").mockResolvedValue({ count: 1 });
   const narrowed = renderInbox(`/?assignee=${FIXTURE_PROJECT_DEFAULT}`);
   try {
     await within(await screen.findByTestId("inbox-list")).findByText("Orphan question?");
-    expect(screen.getByRole("button", { name: /Blocked on you: 1 item/ })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: /Blocked on you: 1 item/ })).toBeTruthy();
   } finally {
     narrowed.unmount();
+    waitingCount.mockRestore();
     getAsk.mockRestore();
     getInbox.mockRestore();
   }
@@ -4984,7 +5080,7 @@ test("a snooze whose moment has passed is an ordinary row again", async () => {
   const getAsk = mockAskReads([lapsed]);
   const { unmount } = renderInbox("/?group=waiting-on");
   try {
-    await screen.findByText("Which format?");
+    await within(await screen.findByTestId("inbox-list")).findByText("Which format?");
     expect(headings()).toEqual(["Waiting on you (1)"]);
     expect(rowIds()).toEqual(["ask-lapsed"]);
     expect(screen.getByRole("button", { name: /Blocked on you: 1 item/ })).toBeTruthy();
@@ -6959,7 +7055,7 @@ test("the Inbox ask and Reply tags show P0 and give the source in their name and
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
   const threads = holdThreadsRead();
-  const { unmount } = renderInbox("/?group=priority&item=own-p0");
+  const { unmount } = renderInbox("/?group=priority&item=own-p0", { asksReadBefore: rows });
   try {
     await threads.land([inheritedReply]);
     await screen.findByText("Root", { exact: true });
@@ -7227,7 +7323,7 @@ test("?item= naming a thread row whose read lands after the asks' selects that r
   const getIssue = mockIssueReads();
   const getComment = mockCommentThreadReads([]);
   const threads = holdThreadsRead();
-  const { unmount } = renderInbox("/?item=reply:c1");
+  const { unmount } = renderInbox("/?item=reply:c1", { asksReadBefore: rows });
 
   try {
     await waitFor(() => expect(rowIds()).toEqual(["ask-a"]));
@@ -7265,7 +7361,7 @@ test("?item= naming a thread row whose read lands while a pointer moves over the
   const getIssue = mockIssueReads();
   const getComment = mockCommentThreadReads([]);
   const threads = holdThreadsRead();
-  const { unmount } = renderInbox("/?item=reply:c1");
+  const { unmount } = renderInbox("/?item=reply:c1", { asksReadBefore: rows });
 
   try {
     await waitFor(() => expect(rowIds()).toEqual(["ask-a"]));
@@ -7299,7 +7395,7 @@ test("a thread read held during a row press cannot open the default pane before 
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
   const threads = holdThreadsRead();
-  const { unmount } = renderInbox("/?assignee=everyone");
+  const { unmount } = renderInbox("/?assignee=everyone", { asksReadBefore: rows });
 
   try {
     await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b"]));
@@ -7379,7 +7475,7 @@ test("a view of thread rows says nothing needs the reader only once its thread r
   const getInbox = spyOn(api, "getInbox").mockReturnValue(asks.promise);
   const getAsk = mockAskReads(rows);
   const threads = holdThreadsRead();
-  const { queryClient, unmount } = renderInbox("/?type=reply");
+  const { queryClient, unmount } = renderInbox("/?type=reply", { asksReadBefore: rows });
 
   try {
     await landAsksWhileThreadsAreOut(asks, rows, queryClient);
@@ -7405,7 +7501,7 @@ test("a view of thread rows whose thread read answers none says nothing matches 
   const getInbox = spyOn(api, "getInbox").mockReturnValue(asks.promise);
   const getAsk = mockAskReads(rows);
   const threads = holdThreadsRead();
-  const { queryClient, unmount } = renderInbox("/?type=reply");
+  const { queryClient, unmount } = renderInbox("/?type=reply", { asksReadBefore: rows });
 
   try {
     await landAsksWhileThreadsAreOut(asks, rows, queryClient);
@@ -7430,7 +7526,7 @@ test("a view of Questions waits for the thread read, since an answered question'
   const getInbox = spyOn(api, "getInbox").mockReturnValue(asks.promise);
   const getAsk = mockAskReads(rows);
   const threads = holdThreadsRead();
-  const { queryClient, unmount } = renderInbox("/?type=question");
+  const { queryClient, unmount } = renderInbox("/?type=question", { asksReadBefore: rows });
 
   try {
     await landAsksWhileThreadsAreOut(asks, rows, queryClient);
@@ -7451,23 +7547,25 @@ test("a view of Questions waits for the thread read, since an answered question'
   }
 });
 
-test("a view whose assignee filter names somebody else says nothing matches it without waiting for the thread read", async () => {
+test("a view whose assignee filter names somebody else says nothing matches it once its one read answers", async () => {
   const rows = [inboxIssue("ask-a", "CORE-1", "Which approach?")];
   const asks = Promise.withResolvers<InboxRow[]>();
   const getInbox = spyOn(api, "getInbox").mockReturnValue(asks.promise);
   const getAsk = mockAskReads(rows);
-  const threads = holdThreadsRead();
-  const { queryClient, unmount } = renderInbox("/?assignee=bob");
+  const { unmount } = renderInbox("/?assignee=bob");
 
   try {
-    await landAsksWhileThreadsAreOut(asks, rows, queryClient);
+    await act(async () => {
+      asks.resolve(rows);
+      await asks.promise;
+    });
+    await screen.findByRole("region", { name: "Inbox list" });
     const emptyState = await screen.findByRole("region", { name: "Inbox empty state" });
     expect(within(emptyState).getByText("Nothing matches these filters")).toBeTruthy();
     expect(screen.queryByRole("status", { name: "Loading your inbox" })).not.toBeInTheDocument();
     expect(rowIds()).toEqual([]);
   } finally {
     unmount();
-    threads.restore();
     getAsk.mockRestore();
     getInbox.mockRestore();
   }
@@ -7479,7 +7577,7 @@ test("a view whose Urgency filter leaves out every row says nothing matches its 
   const getInbox = spyOn(api, "getInbox").mockReturnValue(asks.promise);
   const getAsk = mockAskReads(rows);
   const threads = holdThreadsRead();
-  const { queryClient, unmount } = renderInbox("/?urgency=high");
+  const { queryClient, unmount } = renderInbox("/?urgency=high", { asksReadBefore: rows });
 
   try {
     await landAsksWhileThreadsAreOut(asks, rows, queryClient);
@@ -7558,7 +7656,7 @@ test.each([
     const getInbox = spyOn(api, "getInbox").mockReturnValue(asks.promise);
     const getAsk = mockAskReads(rows);
     const threads = holdThreadsRead();
-    const { queryClient, unmount } = renderInbox(path);
+    const { queryClient, unmount } = renderInbox(path, { asksReadBefore: rows });
 
     try {
       await landAsksWhileThreadsAreOut(asks, rows, queryClient);
@@ -7581,7 +7679,9 @@ test("a view of Threads with no priority waits for its thread read before showin
   const getInbox = spyOn(api, "getInbox").mockReturnValue(asks.promise);
   const getAsk = mockAskReads(rows);
   const threads = holdThreadsRead();
-  const { queryClient, unmount } = renderInbox("/?type=agent&priority=none");
+  const { queryClient, unmount } = renderInbox("/?type=agent&priority=none", {
+    asksReadBefore: rows,
+  });
 
   try {
     await landAsksWhileThreadsAreOut(asks, rows, queryClient);
@@ -7609,7 +7709,9 @@ test("a view whose Urgency filter leaves out none selects its first row beside t
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
   const threads = holdThreadsRead();
-  const { queryClient, unmount } = renderInbox("/?type=question&urgency=med");
+  const { queryClient, unmount } = renderInbox("/?type=question&urgency=med", {
+    asksReadBefore: rows,
+  });
 
   try {
     await landAsksWhileThreadsAreOut(asks, rows, queryClient);
@@ -7636,7 +7738,9 @@ test("a view of Threads and questions with a specific urgency selects the linked
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
   const threads = holdThreadsRead();
-  const { queryClient, unmount } = renderInbox("/?type=agent,question&urgency=high&item=ask-b");
+  const { queryClient, unmount } = renderInbox("/?type=agent,question&urgency=high&item=ask-b", {
+    asksReadBefore: rows,
+  });
 
   try {
     await landAsksWhileThreadsAreOut(asks, rows, queryClient);
@@ -8393,9 +8497,7 @@ test("the reader's own answer takes its row off the list and selects the next on
     };
   });
   const { queryClient, unmount } = renderInbox();
-  const stopCountReader = new QueryObserver(queryClient, asksWaitingCountQuery()).subscribe(
-    () => {}
-  );
+  const stopCountReader = new QueryObserver(queryClient, myInboxCountQuery()).subscribe(() => {});
 
   try {
     const pane = await screen.findByTestId("inbox-pane");
@@ -8437,9 +8539,7 @@ test("an answer the server refuses keeps its question in the column, and a retry
   const answerAsk = answerAskAnswers().mockImplementation(() => refusal.promise);
   const getAsksWaitingCount = spyOn(api, "getAsksWaitingCount").mockResolvedValue({ count: 1 });
   const { queryClient, unmount } = renderInbox();
-  const stopCountReader = new QueryObserver(queryClient, asksWaitingCountQuery()).subscribe(
-    () => {}
-  );
+  const stopCountReader = new QueryObserver(queryClient, myInboxCountQuery()).subscribe(() => {});
 
   try {
     const pane = await screen.findByTestId("inbox-pane");

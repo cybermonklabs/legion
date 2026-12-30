@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -40,7 +41,7 @@ const issueUpdatedNow = "greatest(updated_at, clock_timestamp())"
 
 type UpdateIssueInput struct {
 	Title          *string               `json:"title"`
-	Status         *string               `json:"status"`
+	Status         *string               `json:"status" closedset:"issue_status"`
 	FoldedInto     *string               `json:"folded_into,omitempty"`
 	FoldReason     *string               `json:"fold_reason,omitempty"`
 	Rank           *RankInput            `json:"rank"`
@@ -205,7 +206,7 @@ type IssueWriteResult struct {
 	Appended        []*model.Event            `json:"-" dispatch:"private"`
 	NamedEvents     []int64                   `json:"-" dispatch:"private"`
 	Closed          bool                      `json:"-" dispatch:"private"`
-	Withdrawn       []model.Ask               `json:"-" dispatch:"private"`
+	Withdrawn       []asks.Ask                `json:"-" dispatch:"private"`
 	Moved           *StatusChangeMove         `json:"-" dispatch:"private"`
 	NeedsChange     *issueNeedsChange         `json:"-" dispatch:"private"`
 	ReopenedAbove   reopenedIssues            `json:"-" dispatch:"private"`
@@ -574,7 +575,7 @@ func (s *Server) PrepareIssueWrite(
 	input, actor := call.Fields, call.Writer.Actor
 	mutation := GoingMutation(ctx)
 	restoreRank := mutation != nil && mutation.Rank != nil
-	waits, waitsProvided, changesBlockers := read.waits, read.waits.Provided, read.changesBlockers
+	waitsProvided, changesBlockers := read.waits.Provided, read.changesBlockers
 	blockerAdds, blockerRemoves, advances, status := read.blockerAdds, read.blockerRemoves, read.advances, read.status
 	priority, priorityProvided, assignee, assigneeProvided := read.priority, read.priorityProvided, read.assignee, read.assigneeProvided
 	parent, parentProvided, components, componentsProvided := read.parent, read.parentProvided, read.components, read.componentsProvided
@@ -691,19 +692,13 @@ func (s *Server) PrepareIssueWrite(
 		}
 	}
 
-	parentAbsent, err := readPatchIssues(ctx, tx, key, parentKey)
-	if err != nil {
+	if err := RefuseMissingIssue(ctx, tx, key); err != nil {
 		return IssueWriteResult{}, err
-	}
-	parentAbsent = parentAbsent || read.parentAbsent
-	moveWrite := p0
-	if parentAbsent {
-		moveWrite.parent = nil
 	}
 	var move priorityMove
 	var inheriting []refs.IssueDescendant
 	if priorityProvided || parentProvided {
-		if move, err = readPriorityMove(ctx, tx, key, moveWrite); err != nil {
+		if move, err = readPriorityMove(ctx, tx, key, p0); err != nil {
 			return IssueWriteResult{}, err
 		}
 		if len(move.changed) > 0 {
@@ -718,7 +713,7 @@ func (s *Server) PrepareIssueWrite(
 	if fold != nil && !unseenFold {
 		named = append(named, fold.target)
 	}
-	if parent != nil && !parentAbsent {
+	if parent != nil && !read.parentAbsent {
 		named = append(named, *parent)
 		if authorityChain {
 			var ancestors []string
@@ -744,42 +739,46 @@ func (s *Server) PrepareIssueWrite(
 	for _, below := range inheriting {
 		named = append(named, below.Key)
 	}
-	// A planned stop reads its recipients here, before the first owner lock, so that they join the one
-	// sorted set of owners this write locks rather than being locked one at a time after it.
 	var stopOwners []string
-	if mayStop && joined == nil && !unseenFold {
-		stopOwners, err = StopFanoutRecipients(ctx, tx, key)
-		if err != nil {
-			return IssueWriteResult{}, err
-		}
-		named = append(named, stopOwners...)
-	}
-	if joined == nil && !unseenFold && (closes || mayReopen) {
-		blockers := []string{key}
-		if mayReopen {
-			above, err := refs.IssueAncestors(ctx, tx, key)
+	// verifyTarget refuses an unseen fold once this issue is locked, so the write locks no issue that only a
+	// fold which lands would touch.
+	if !unseenFold {
+		// A planned stop reads its recipients here, before the first owner lock, so that they join the one
+		// sorted set of owners this write locks rather than being locked one at a time after it.
+		if mayStop && joined == nil {
+			stopOwners, err = StopFanoutRecipients(ctx, tx, key)
 			if err != nil {
 				return IssueWriteResult{}, err
 			}
-			blockers = append(blockers, above...)
+			named = append(named, stopOwners...)
 		}
-		waiting, err := IssuesWaitingOn(ctx, tx, blockers)
-		if err != nil {
-			return IssueWriteResult{}, err
+		if joined == nil && (closes || mayReopen) {
+			blockers := []string{key}
+			if mayReopen {
+				above, err := refs.IssueAncestors(ctx, tx, key)
+				if err != nil {
+					return IssueWriteResult{}, err
+				}
+				blockers = append(blockers, above...)
+			}
+			waiting, err := IssuesWaitingOn(ctx, tx, blockers)
+			if err != nil {
+				return IssueWriteResult{}, err
+			}
+			named = append(named, waiting...)
 		}
-		named = append(named, waiting...)
-	}
-	if input.CheckAdmission && !unseenFold {
-		// checkIssueAdmission reads the blockers at READ COMMITTED. Their owner locks, taken here in
-		// the one lock order with the issue's own (store.LockOwners), make a write of a blocker -
-		// every status write takes its issue's owner lock - either commit before that read, which
-		// then sees it, or wait for this write's commit. The dependency lock taken above holds the
-		// blocker set itself, so a plain status write needs no dependency lock.
-		blockers, err := readAdmissionBlockerKeys(ctx, tx, key)
-		if err != nil {
-			return IssueWriteResult{}, err
+		if input.CheckAdmission {
+			// checkIssueAdmission reads the blockers at READ COMMITTED. Their owner locks, taken here in
+			// the one lock order with the issue's own (store.LockOwners), make a write of a blocker -
+			// every status write takes its issue's owner lock - either commit before that read, which
+			// then sees it, or wait for this write's commit. The dependency lock taken above holds the
+			// blocker set itself, so a plain status write needs no dependency lock.
+			blockers, err := readAdmissionBlockerKeys(ctx, tx, key)
+			if err != nil {
+				return IssueWriteResult{}, err
+			}
+			named = append(named, blockers...)
 		}
-		named = append(named, blockers...)
 	}
 	var chain []string
 	if joined != nil {
@@ -884,7 +883,7 @@ func (s *Server) PrepareIssueWrite(
 		moved = &move
 	}
 	if parentProvided && parent != nil {
-		if parentAbsent {
+		if read.parentAbsent {
 			return IssueWriteResult{}, parentNotFound(*parent)
 		}
 		if err := validateIssueParent(ctx, tx, key, callerProject, *parent); err != nil {
@@ -1145,7 +1144,7 @@ func (s *Server) PrepareIssueWrite(
 			}
 		}
 		if waitsProvided {
-			if err := writeBlockedBy(ctx, tx, key, before.Project, callerProject, waits); err != nil {
+			if err := writeBlockedBy(ctx, tx, key, before.Project, callerProject, targets); err != nil {
 				return IssueWriteResult{}, err
 			}
 		}
@@ -1257,7 +1256,7 @@ func (s *Server) PrepareIssueWrite(
 				return IssueWriteResult{}, err
 			}
 		}
-		var withdrawn []model.Ask
+		var withdrawn []asks.Ask
 		appended := append([]*model.Event{}, restoredEvents...)
 		if closing {
 			if withdrawn, appended, err = closingAsks.Write(documentCtx, ledger); err != nil {
@@ -1268,9 +1267,9 @@ func (s *Server) PrepareIssueWrite(
 		if err != nil {
 			return IssueWriteResult{}, err
 		}
-		eventType := "issue.updated"
+		kind := model.IssueUpdated
 		if statusChanged && after.Status == "done" {
-			eventType = "issue.closed"
+			kind = model.IssueClosed
 		}
 		changedFields := IssueChangedFields(before, after)
 		payload, err := buildIssueWriteEventPayload(ctx, tx, before, after, changedFields)
@@ -1291,7 +1290,7 @@ func (s *Server) PrepareIssueWrite(
 		payload.WriteID = call.WriteID
 		payload.AcceptancePreviousStatus = call.acceptancePreviousStatus(before, after, closing)
 		payload.ClosedByPerson = closing && call.Writer.Credential.IsPerson()
-		if eventType == "issue.closed" {
+		if kind == model.IssueClosed {
 			if fold != nil {
 				if err := workflowstore.RevokeFoldedTaskAttempts(ctx, tx, key); err != nil {
 					return IssueWriteResult{}, err
@@ -1356,7 +1355,7 @@ func (s *Server) PrepareIssueWrite(
 				return IssueWriteResult{}, err
 			}
 		}
-		event, err := s.queueIssueChangeEvent(ledger, eventType, actor, payload, logins)
+		event, err := s.queueIssueChangeEvent(ledger, kind, actor, payload, logins)
 		if err != nil {
 			return IssueWriteResult{}, err
 		}
@@ -1372,13 +1371,13 @@ func (s *Server) PrepareIssueWrite(
 			return IssueWriteResult{}, err
 		}
 		appended = append(appended, event)
-		if joined != nil && eventType == "issue.closed" && joined.Reason != nil {
+		if joined != nil && kind == model.IssueClosed && joined.Reason != nil {
 			supplement := payload
 			supplement.Changed = []string{}
 			supplement.WriteID = ""
 			supplement.Close = nil
 			supplement.FinalClosedAt = true
-			updated, err := s.queueIssueChangeEvent(ledger, "issue.updated", actor, supplement, nil)
+			updated, err := s.queueIssueChangeEvent(ledger, model.IssueUpdated, actor, supplement, nil)
 			if err != nil {
 				return IssueWriteResult{}, err
 			}
@@ -1435,7 +1434,7 @@ func (s *Server) PrepareIssueWrite(
 			appended = append(appended, stopEvents...)
 		}
 		if previousClaim != nil {
-			released, err := s.QueueEvent(ledger, ClaimEvent("issue.released", key, actor, after, previousClaim, "closed", payload.Ancestors))
+			released, err := s.QueueEvent(ledger, ClaimEvent(model.IssueReleased, key, actor, after, previousClaim, "closed", payload.Ancestors))
 			if err != nil {
 				return IssueWriteResult{}, err
 			}
@@ -1465,8 +1464,8 @@ func (s *Server) PrepareIssueWrite(
 		}
 		if parentChanged {
 			if before.Parent != nil {
-				removedEvent, err := s.QueueEvent(ledger, IssueOwner(*before.Parent).Event(
-					contracts.DispatchChildRemoved, actor, map[string]any{contracts.DispatchChildKeyField: after.Key},
+				removedEvent, err := s.QueueEvent(ledger, model.ChildRemoved.New(
+					IssueOwner(*before.Parent).Event("", actor, nil), actor, model.ChildEventPayload{ChildKey: after.Key},
 				))
 				if err != nil {
 					return IssueWriteResult{}, err
@@ -1474,8 +1473,8 @@ func (s *Server) PrepareIssueWrite(
 				appended = append(appended, removedEvent)
 			}
 			if after.Parent != nil {
-				addedEvent, err := s.QueueEvent(ledger, IssueOwner(*after.Parent).Event(
-					contracts.DispatchChildAdded, actor, map[string]any{contracts.DispatchChildKeyField: after.Key},
+				addedEvent, err := s.QueueEvent(ledger, model.ChildAdded.New(
+					IssueOwner(*after.Parent).Event("", actor, nil), actor, model.ChildEventPayload{ChildKey: after.Key},
 				))
 				if err != nil {
 					return IssueWriteResult{}, err
@@ -1772,7 +1771,7 @@ func (s *Server) queueInheritedPriorityEvents(
 		payload.Changed = changed
 		payload.Ancestors = chains[key]
 		markParkUnchanged(&payload)
-		event, err := s.QueueEvent(ledger, IssueOwner(key).Event("issue.updated", actor, payload))
+		event, err := s.QueueEvent(ledger, model.IssueUpdated.New(IssueOwner(key).Event("", actor, nil), actor, payload))
 		if err != nil {
 			return nil, err
 		}
@@ -1781,7 +1780,7 @@ func (s *Server) queueInheritedPriorityEvents(
 	return queued, nil
 }
 
-func AskIDs(asks []model.Ask) []string {
+func AskIDs(asks []asks.Ask) []string {
 	ids := make([]string, 0, len(asks))
 	for _, ask := range asks {
 		ids = append(ids, ask.ID)

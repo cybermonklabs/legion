@@ -43,6 +43,8 @@ const STACK = `flex flex-col items-start ${CONTROL_GAP}`;
 
 const SLACK_PX = 0.5;
 
+const CHIPS_ROOM = "min-w-24 flex-1";
+
 function Slot({
   children,
   stacked = false,
@@ -98,8 +100,9 @@ function readLine(
 ): LineReading | null {
   const width = box.getBoundingClientRect().width;
   const strip = box.firstElementChild;
-  if (width === 0 || !(strip instanceof HTMLElement)) return null;
   const row = box.parentElement;
+  if (!(strip instanceof HTMLElement)) return null;
+  if (width === 0 && (row === null || row.getBoundingClientRect().width === 0)) return null;
   const room = searchGivesWay && row !== null ? chipRoom(box, row) : width;
   const gap = Number.parseFloat(getComputedStyle(strip).columnGap) || 0;
   const moreWidth = more?.getBoundingClientRect().width;
@@ -488,12 +491,14 @@ export function ControlRow<TData = unknown>({
 
   const chipsBox = (
     <div
-      className={`flex min-w-0 flex-nowrap items-center gap-2 ${
+      className={`flex flex-nowrap items-center gap-2 ${
         narrowBar && inPanel.length > 0
-          ? "shrink-0"
+          ? "min-w-0 shrink-0"
           : searchGivesWay
-            ? "flex-auto [flex-shrink:0.001]"
-            : "flex-1"
+            ? "min-w-0 flex-auto [flex-shrink:0.001]"
+            : all.length > 0 && search !== undefined
+              ? CHIPS_ROOM
+              : "min-w-0 flex-1"
       }`}
       ref={boxRef}
     >

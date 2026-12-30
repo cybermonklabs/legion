@@ -428,7 +428,7 @@ func (s *server) acceptDeliveryLocked(w http.ResponseWriter, r *http.Request, ac
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	event := core.MessageEvent(message, "message.accepted", actor, model.MessageAcceptedEventPayload{
+	event := core.MessageEvent(message, model.MessageAccepted, actor, model.MessageAcceptedEventPayload{
 		MessageID: message.ID, Attempt: number, SessionID: actor.ID,
 		AcceptedAs: acceptedAsUserTurn, Target: core.MessageTarget(message.Target),
 	})
@@ -476,16 +476,16 @@ func (s *server) recordPendingMessageDelivery(
 	delivery string,
 	retry func(ctx context.Context, tx pgx.Tx, pending pendingMessageDelivery, superseded *model.MessageDelivery) error,
 ) error {
-	tx, err := s.Begin(ctx)
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
+		if message.IssueKey != nil {
+			_, err = s.LockIssue(ctx, tx, *message.IssueKey)
+		}
+		return err
+	})
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	if message.IssueKey != nil {
-		if _, err := s.LockIssue(ctx, tx, *message.IssueKey); err != nil {
-			return err
-		}
-	}
 	var target string
 	var deleted bool
 	if message.IssueKey != nil {
@@ -597,14 +597,11 @@ func finishPendingMessageDelivery(
 	if err != nil {
 		return err
 	}
-	frame, err := json.Marshal(struct {
-		Event    model.Event `json:"event"`
-		Delivery any         `json:"delivery"`
-	}{
+	frame, err := json.Marshal(model.DeliveryFrame{
 		Event: core.MessageEvent(
-			message, "message.created", message.Author, thread.Payload(message, model.ReferenceChanges{}),
+			message, model.MessageCreated, message.Author, thread.Payload(message, model.ReferenceChanges{}),
 		),
-		Delivery: map[string]any{"attempt": pending.attempt, "mode": pending.resolved.Delivery},
+		Delivery: model.FrameDelivery{Attempt: pending.attempt, Mode: pending.resolved.Delivery},
 	})
 	if err != nil {
 		return fmt.Errorf("encode target delivery frame: %w", err)
@@ -655,7 +652,7 @@ func (s *server) insertMessageDeliveryAttempt(
 func messageDeliveryReceipt(
 	message model.Message, actor model.Actor, attempt model.MessageDelivery, title string,
 ) model.Event {
-	return core.MessageEvent(message, "message.delivery", actor,
+	return core.MessageEvent(message, model.MessageDeliveryEvent, actor,
 		model.MessageDeliveryEventPayload{
 			MessageID: attempt.MessageID, Attempt: attempt.Attempt, Delivery: attempt.Delivery,
 			SessionID: attempt.SessionID, Target: core.MessageTarget(message.Target), Title: title,
@@ -779,31 +776,26 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	tx, err := s.Begin(r.Context())
+	var message model.Message
+	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
+		if message, err = s.deliveredMessage(ctx, tx, r.PathValue("id")); err != nil || message.IssueKey == nil {
+			return err
+		}
+		if _, err = s.LockIssue(ctx, tx, *message.IssueKey); err != nil {
+			return err
+		}
+		message, err = s.LoadMessage(ctx, tx, "", message.ID)
+		return err
+	})
+	if errors.Is(err, core.ErrMessageMissing) {
+		s.RefuseMissingMessage(w, r, s.Deps.Store.Pool, core.ErrMessageMissing)
+		return
+	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(r.Context())
-	message, err := s.deliveredMessage(r.Context(), tx, r.PathValue("id"))
-	if errors.Is(err, core.ErrMessageMissing) {
-		s.RefuseMissingMessage(w, r, tx, core.ErrMessageMissing)
-		return
-	}
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if message.IssueKey != nil {
-		if _, err := s.LockIssue(r.Context(), tx, *message.IssueKey); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-		if message, err = s.LoadMessage(r.Context(), tx, "", message.ID); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-	}
 	if err := core.WithdrawnMessageRefusal(message.DeletedAt != nil); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -1155,7 +1147,7 @@ func (s *server) insertSessionReply(
 	if err != nil {
 		return model.Message{}, model.Event{}, err
 	}
-	event, err := s.AppendCausingEvent(ctx, tx, core.MessageEvent(reply, "message.answered", actor, payload), plan.node)
+	event, err := s.AppendCausingEvent(ctx, tx, core.MessageEvent(reply, model.MessageAnswered, actor, payload), plan.node)
 	if err != nil {
 		return model.Message{}, model.Event{}, err
 	}

@@ -197,6 +197,10 @@ func TestAReleasedClaimKeepsItsMarkThroughARebootWhilePaced(t *testing.T) {
 		t.Errorf("store after requeueing: state=%s generation=%d release stop=%t, want the original queued release",
 			stored.State, stored.Generation, stored.ProjectReleaseStopped)
 	}
+	h.restart()
+	if released, err := h.m.ReleaseUnfinishedLaunch(h.ctx); err != nil || !released {
+		t.Fatalf("the next boot could not take up the requeued release start: %t, %v", released, err)
+	}
 	h.must(RequestSpawn{Claim: h.token, Unfinished: true})
 	h.wantStarts(h.token, 2)
 	if stored := h.store.load(h.token); stored.State != StateLaunching || stored.Generation != generation+1 || stored.ProjectReleaseStopped {
