@@ -47,7 +47,6 @@ func TestAPlainTextReadAfterAnInstallAnswersTheInstalledSpelling(t *testing.T) {
 // served schema still spells alike is served as it is stored, and no such read renders.
 //
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
-
 func TestAPlainTextReadOfADocumentOpenedAfterAnInstallAnswersTheInstalledSchema(t *testing.T) {
 	for _, opened := range []struct {
 		name string
@@ -114,7 +113,6 @@ func TestAPlainTextReadOfADocumentOpenedAfterAnInstallAnswersTheInstalledSchema(
 // them where the installed schema spells the document shorter.
 //
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
-
 func TestAnEditThatDroppedItsImageLinksKeepsThemWhereAnInstallMakesRoom(t *testing.T) {
 	useCalloutKindUncreatable(t)
 	const link = "https://u.test"
