@@ -1,4 +1,4 @@
-load("//bazel:controls.bzl", "go_control_test")  # keep
+load("//bazel:controls.bzl", "go_control_run_test", "go_control_test")  # keep
 load("//bazel/go:by_hand.bzl", "go_test_by_hand")
 load("//bazel/go:coverage_binary.bzl", "go_coverage_test_binary")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
@@ -150,7 +150,12 @@ go_library(
         "sparse.go",
         "sparse_document.go",
         "splice.go",
+        "stream_anchors.go",
+        "stream_find.go",
         "stream_read.go",
+        "stream_spelling.go",
+        "stream_substitute.go",
+        "stream_token.go",
         "stream_walk.go",
         "table.go",
         "task_form_comments.go",
@@ -342,6 +347,8 @@ go_test(
         "span_escape_test.go",
         "staged_manifest_bytes_hooks_test.go",
         "staged_test.go",
+        "stream_find_token_test.go",
+        "stream_frozen_test.go",
         "stream_read_test.go",
         "stream_walk_test.go",
         "strikethrough_test.go",
@@ -491,6 +498,42 @@ go_test_by_hand(
     name = "pmdoc_comment_trials",
     of = "pmdoc_test",
     tests = COMMENT_TRIALS,
+)
+
+# keep
+go_test_part(
+    name = "pmdoc_stream_find_token_test",
+    size = "small",
+    of = "pmdoc_test",
+    args = [
+        "-test.run",
+        "^(TestStreamed.*|TestAMarkedQuote.*|TestAnAmbiguousQuoteReadsTheTextOnceForAllItsPlaces)$$",
+    ],
+    deadline = 60,
+    shared = True,
+    tags = [],
+)
+
+# keep
+go_control_run_test(
+    name = "control_stream_token_omit_href",
+    deadline = 60,
+    filter = "TestStreamedTokenIncludesUntouchedAttributes",
+    library = ":pmdoc",
+    message = "changing the untouched link href did not change the token",
+    patch = "testdata/stream-token-omit-href.patch",
+    test = ":pmdoc_stream_find_token_test",
+)
+
+# keep
+go_control_run_test(
+    name = "control_stream_find_truncate_space",
+    deadline = 60,
+    filter = "TestStreamedFinderExtendsNormalizedMatchThroughTrailingWhitespace",
+    library = ":pmdoc",
+    message = "want [4,9)",
+    patch = "testdata/stream-find-truncate-space.patch",
+    test = ":pmdoc_stream_find_token_test",
 )
 
 # keep

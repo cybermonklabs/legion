@@ -95,7 +95,7 @@ func requireMarkedQuoteMatchesFrozen(t *testing.T, value string, marks []byte, q
 	t.Helper()
 	flat, quote := markedText(value, marks), markedText(quoted, quoteMarks)
 	var got []int
-	for _, match := range normalizedMarkdownQuoteMatches(flat, &quote) {
+	for _, match := range streamedMarkedMatches(flat, &quote) {
 		got = append(got, match.offset)
 	}
 	if want := frozenMarkedQuoteOffsets(flat, quote); !slices.Equal(got, want) {
@@ -228,7 +228,7 @@ func BenchmarkFindAllUnits(b *testing.B) {
 	b.Run("live", func(b *testing.B) {
 		b.ReportAllocs()
 		for b.Loop() {
-			if matches := findAllUnits(units, pattern); len(matches) != 0 {
+			if matches := streamedUnitOffsets(units, pattern); len(matches) != 0 {
 				b.Fatalf("found %d matches, want none", len(matches))
 			}
 		}
@@ -249,7 +249,7 @@ func BenchmarkFindAllRunes(b *testing.B) {
 	b.Run("live", func(b *testing.B) {
 		b.ReportAllocs()
 		for b.Loop() {
-			if matches := findAllRunes(text, pattern); len(matches) != 0 {
+			if matches := streamedRuneOffsets(text, pattern); len(matches) != 0 {
 				b.Fatalf("found %d matches, want none", len(matches))
 			}
 		}
@@ -409,7 +409,7 @@ func TestAnAmbiguousQuoteNamesItsPlacesLikeFrozenContext16(t *testing.T) {
 			if len(matches) < 2 {
 				continue
 			}
-			value := finder.text.value
+			value := finder.text.flattened().value
 			want := make([]Candidate, 0, len(matches))
 			for _, match := range matches {
 				want = append(want, Candidate{
@@ -506,7 +506,7 @@ func FuzzFindAllUnitsMatchesFrozen(f *testing.F) {
 			return
 		}
 		text, pattern := utf16.Encode([]rune(haystack)), utf16.Encode([]rune(needle))
-		got, want := findAllUnits(text, pattern), frozenFindAllUnits(text, pattern)
+		got, want := streamedUnitOffsets(text, pattern), frozenFindAllUnits(text, pattern)
 		if !slices.Equal(got, want) {
 			t.Fatalf("findAllUnits(%q, %q) = %v, frozen %v", haystack, needle, got, want)
 		}
@@ -522,7 +522,7 @@ func FuzzFindAllRunesMatchesFrozen(f *testing.F) {
 			return
 		}
 		text, pattern := []rune(haystack), []rune(needle)
-		got, want := findAllRunes(text, pattern), frozenFindAllRunes(text, pattern)
+		got, want := streamedRuneOffsets(text, pattern), frozenFindAllRunes(text, pattern)
 		if !slices.Equal(got, want) {
 			t.Fatalf("findAllRunes(%q, %q) = %v, frozen %v", haystack, needle, got, want)
 		}
@@ -621,7 +621,7 @@ func TestAMarkedQuoteInARepeatedTextIsNotCheckedRuneByRune(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			flat, quote := markedText(strings.Repeat("a", runes), row.marks), markedText(strings.Repeat("a", runes/2), row.quoted)
 			before := findWork.Load()
-			if matches := len(normalizedMarkdownQuoteMatches(flat, &quote)); matches != row.matches {
+			if matches := len(streamedMarkedMatches(flat, &quote)); matches != row.matches {
 				t.Fatalf("the quote matches %d times, want %d", matches, row.matches)
 			}
 			if words, most := findWork.Load()-before, (runes/2+1)*row.words; words > most {

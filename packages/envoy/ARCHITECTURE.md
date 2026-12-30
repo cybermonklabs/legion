@@ -208,6 +208,11 @@ The three share one module, which pins their dependency versions, and one image;
   Nested document, footnote-parse and tree reads share the preparation's captured schema and retry budget.
   Only the accepted attempt publishes response fields, cache entries and detached display-tree stores; a committed write is never repeated to prepare its response.
 
+- Document tokens keep the deployed `sha256:` contract: lowercase SHA-256 of exactly `ValidDocument.TokenJSON`'s bytes.
+  Transaction reads stream those bytes from live nodes and raw mark attributes without decoding untouched text runs into a second tree.
+  Whole-tree and live quote searches use one matcher and text reader, including UTF-16 positions, source markup and trailing whitespace.
+  The surrounding document step's schema check discards a result overtaken by an install; a streamed pass does not pin each parser call.
+
 - The room is the only writer of its rendering; a resident read keeps a rebuilt rendering in its own cache entry and never writes it back into the room.
   A settlement goes on past an install that lands before its version, because one that stopped would leave a question without its author, and the next pass credits whoever edited last.
   A settlement whose version an install overtakes reads the room and its authors again and runs the version stage again, so it keeps the repairs it has already made to its room and their events, which another pass would not recreate.

@@ -2125,7 +2125,7 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 			return pmdoc.ValidDocument{}, err
 		}
 		tree := start.node
-		before, err := checkEditPrecondition(tree, *precondition)
+		before, err := checkStreamedEditPrecondition(txn, fragment, *precondition)
 		if err != nil {
 			return pmdoc.ValidDocument{}, adviseRemovedPreconditionBlock(start, ops, err)
 		}
@@ -3070,21 +3070,6 @@ func reviewedDocumentChanged(expected, current string) error {
 			Scope: "document", Expected: expected, Current: &current,
 		}},
 	}
-}
-
-func checkReviewedDocument(ctx context.Context, tree pmdoc.ValidDocument) error {
-	expected := reviewedDocument(ctx)
-	if expected == "" {
-		return nil
-	}
-	current, err := validToken(tree)
-	if err != nil {
-		return err
-	}
-	if current != expected {
-		return reviewedDocumentChanged(expected, current)
-	}
-	return nil
 }
 
 // PreviewEdit runs the same structural operations and guard checks as ApplyOps

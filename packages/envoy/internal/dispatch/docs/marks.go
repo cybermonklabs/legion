@@ -99,16 +99,14 @@ func (s *Service) MarkQuote(ctx context.Context, artifactID string, mark MarkSpe
 	}
 	err := s.applyLive(ctx, artifactID, mark.By, func(txn *crdt.Transaction, current pmdoc.ValidDocument) error {
 		fragment := txn.GetXmlFragment(fragmentName)
-		valid, err := startTree(current, txn)
-		if err != nil {
+		if _, err := startTree(current, txn); err != nil {
 			return err
 		}
-		tree := valid.Node()
-		if err := checkReviewedDocument(ctx, valid); err != nil {
+		if err := checkReviewedTransaction(ctx, txn, fragment); err != nil {
 			return err
 		}
 
-		_, markErr := markQuoteInTxn(txn, fragment, tree, quote, occurrence, nil, mark)
+		_, markErr := markQuoteInTxn(txn, fragment, quote, occurrence, nil, mark)
 		return markErr
 	})
 	if err != nil {
@@ -140,8 +138,8 @@ func anchorQuote(covered string) string {
 	return lineending.ToLF(covered)
 }
 
-func markQuoteInTxn(txn *crdt.Transaction, fragment *crdt.YXmlFragment, doc *pmdoc.Node, quote string, occurrence, near *int, spec MarkSpec) (pmdoc.Range, error) {
-	range_, err := pmdoc.FindQuote(doc, quote, occurrence, near)
+func markQuoteInTxn(txn *crdt.Transaction, fragment *crdt.YXmlFragment, quote string, occurrence, near *int, spec MarkSpec) (pmdoc.Range, error) {
+	range_, err := pmdoc.NewLiveFinder(txn, fragment).Quote(quote, occurrence, near)
 	if err != nil {
 		return pmdoc.Range{}, err
 	}
