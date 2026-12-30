@@ -355,7 +355,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if exists {
 		defer unpin()
 		c := m.View().Claim
-		failedOwner = failedChildArchitect(c, c.State)
+		failedOwner = false && failedChildArchitect(c, c.State)
 		if failedOwner && !found {
 			return nil
 		}
