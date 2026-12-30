@@ -21,7 +21,7 @@ import {
 import { countOf, itemOf, waitingOf } from "./dashboard-support";
 import { holdFirstRequest } from "./editor";
 import { control, controlRow } from "./filters";
-import { inboxPane, inboxRow, selectRow } from "./inbox-pane";
+import { inboxPane, inboxRow, openFootConversation, selectRow } from "./inbox-pane";
 import {
   asSession,
   COMPACT_VIEWPORT_WIDTH,
@@ -180,6 +180,7 @@ export async function askReadClearsRow(page: Page): Promise<ReadScene> {
   await page.goto("/");
   await selectRow(page, replyRowId(ask));
   const card = inboxPane(page).locator(`article[data-ask-card="${ask}"]`);
+  await openFootConversation(card);
   const thread = card.getByTestId(`thread-${ask}`);
   const reply = thread.locator("[data-reply]").filter({ hasText: oldest });
   await expect(reply).toBeVisible();
