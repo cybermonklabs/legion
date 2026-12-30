@@ -110,6 +110,7 @@ function DeclineAct({
         }}
         pending={pending}
         refused={refused}
+        tabIndex={refused === undefined ? undefined : -1}
         variant={look}
         {...marks?.pageChrome}
       >

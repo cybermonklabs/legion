@@ -170,6 +170,8 @@ export function MachineLoginPage(): ReactNode {
   useDocumentTitle("Machine login · Dispatch");
 
   const emptyCode = code.trim() === "";
+  const refusal =
+    !lookup.isPending && emptyCode ? "Enter the code shown on the machine." : undefined;
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (lookup.isPending || emptyCode) return;
@@ -221,9 +223,8 @@ export function MachineLoginPage(): ReactNode {
         <Button
           onClick={armHeldClick}
           pending={lookup.isPending}
-          refused={
-            !lookup.isPending && emptyCode ? "Enter the code shown on the machine." : undefined
-          }
+          refused={refusal}
+          tabIndex={refusal === undefined ? undefined : -1}
           type="submit"
           variant="primary"
         >

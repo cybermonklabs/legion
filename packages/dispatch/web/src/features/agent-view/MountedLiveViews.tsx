@@ -85,6 +85,7 @@ function PaneControls({
             if (next !== undefined) workspace.openAt(next, other);
           }}
           refused={unavailable}
+          tabIndex={unavailable === undefined ? undefined : -1}
           variant="secondary-compact"
         >
           ⊞

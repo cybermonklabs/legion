@@ -60,7 +60,12 @@ function NewPriorityForm({
         placeholder="What the new priority is"
         value={title}
       />
-      <Button refused={refusal} title={refusal} type="submit">
+      <Button
+        refused={refusal}
+        tabIndex={refusal === undefined ? undefined : -1}
+        title={refusal}
+        type="submit"
+      >
         Add priority
       </Button>
       <Button onClick={onClose}>Cancel</Button>

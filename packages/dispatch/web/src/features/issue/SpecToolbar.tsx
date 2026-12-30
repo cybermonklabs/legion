@@ -82,6 +82,7 @@ export function SpecToolbar({
         }}
         pending={toolbar.isNamingVersion}
         refused={nameRefusal}
+        tabIndex={nameRefusal === undefined ? undefined : -1}
         variant="ghost"
       >
         {toolbar.isNamingVersion ? "Naming…" : "Name"}

@@ -70,6 +70,7 @@ function ChoiceRow({
         }}
         pending={checking || question.writing !== undefined}
         refused={refusal}
+        tabIndex={checking || refusal !== undefined ? -1 : undefined}
       >
         {writing ? "Saving…" : label}
       </Button>

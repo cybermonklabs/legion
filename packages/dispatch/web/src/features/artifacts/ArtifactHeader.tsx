@@ -112,6 +112,7 @@ export function ArtifactHeader({
         onClick={heldPress(toolbar.isNamingVersion, toolbar.requestNamedVersion).onClick}
         pending={toolbar.isNamingVersion}
         refused={isClosed ? CLOSED_ISSUE_NAME_VERSION_REFUSAL : undefined}
+        tabIndex={isClosed ? -1 : undefined}
         variant="secondary-compact"
       >
         {toolbar.isNamingVersion ? "Naming…" : "Name version"}

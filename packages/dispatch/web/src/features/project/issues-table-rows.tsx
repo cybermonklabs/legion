@@ -208,6 +208,7 @@ function EpicActions({
                         onMerge(target, actionsRef.current);
                       }}
                       refused={target === "" ? NO_MERGE_TARGET : undefined}
+                      tabIndex={target === "" ? -1 : undefined}
                       title={target === "" ? NO_MERGE_TARGET : undefined}
                     >
                       Merge…
