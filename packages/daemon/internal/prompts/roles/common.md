@@ -22,8 +22,9 @@ Find faults that threaten the goal. Say when a request conflicts with the goal o
   Any role, the controller included, restarts another red run only when all of these hold.
   The run is still at its first attempt.
   It tested an older base that lacks a fix now on the target branch.
-  The failed check passes at a commit that merges the same head into the target branch's tip, pushed to a branch other than the pull request's (in Legion, `"$LEGION_REMOTE_TEST" --ref <that commit>` with `--bazel <label>` for a test target or `--script <path> <args>` for a workflow script).
-  The repository's guide says that a rerun of all jobs of that workflow tests the head on the current base, and the run's first attempt already ran that version of the workflow.
+  The failed check passes at a commit that merges the same head into the target branch's tip, pushed to a branch other than the pull request's (in Legion, for a test target, `"$LEGION_REMOTE_TEST" --ref <that commit> --bazel <label>`).
+  The repository's guide says that a rerun of all jobs of that run tests the head on the current base, and none of the guide's exceptions holds for the run.
+  In Legion, that means the run's first attempt ran a workflow that does so, the head merges into the target branch's tip without a conflict, and that merge leaves `.github/workflows/ci.yaml` as the first attempt ran it.
   Then start one rerun of all jobs (`gh run rerun <run-id>`).
   In every other case, wait for the pull request's next push.
 
