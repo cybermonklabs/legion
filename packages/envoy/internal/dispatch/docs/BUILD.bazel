@@ -652,6 +652,7 @@ go_test(
         "typed_block_delete_test.go",
         "typed_block_insert_test.go",
         "unobserved_commit_test.go",
+        "upload_after_compaction_test.go",
         "upload_anchors_test.go",
         "upload_block_ids_hooks_test.go",
         "upload_block_ids_test.go",

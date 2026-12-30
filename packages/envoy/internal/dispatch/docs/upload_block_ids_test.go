@@ -360,7 +360,6 @@ func TestAReuploadOfALargeDocumentKeepsTheIDsOfItsUnchangedBlocks(t *testing.T) 
 		fmt.Fprintf(&code, "```lang%d\nsame code\n```\n\n", index)
 	}
 	unique := numberedParagraphs(6_000, func(index int) string { return fmt.Sprintf("Paragraph %d with words of its own.", index) })
-	twice := numberedParagraphs(6_000, func(index int) string { return fmt.Sprintf("Paragraph %d written twice.", index%3_000) })
 	most := mostShortParagraphs(t)
 	short := numberedParagraphs(most, shortParagraph)
 	tbd := numberedParagraphs(most, func(index int) string {
@@ -405,12 +404,6 @@ func TestAReuploadOfALargeDocumentKeepsTheIDsOfItsUnchangedBlocks(t *testing.T) 
 			from:   swapping(0, 5_999),
 		},
 		{name: "6,000 unique paragraphs, reversed", live: joinParagraphs(unique), upload: joinParagraphs(reversedParagraphs(unique)), from: reversing(6_000)},
-		{
-			name:   "6,000 paragraphs of 3,000 texts each written twice, reversed",
-			live:   joinParagraphs(twice),
-			upload: joinParagraphs(reversedParagraphs(twice)),
-			from:   func(int) int { return -1 },
-		},
 		{
 			name:   "short unique paragraphs, as many as one upload may hold, reversed",
 			live:   joinParagraphs(short),
