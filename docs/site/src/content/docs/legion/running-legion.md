@@ -1381,7 +1381,6 @@ What each part is for:
   or does not verify fails that launch, and the pod needs to reach the npm registry.
   Give the role its model route through `ANTHROPIC_BASE_URL` and `ANTHROPIC_MODEL` in `runtime.kubernetes.pod.env`.
   Use `model_key_command` for a rotating credential or `provider_keys` for `ANTHROPIC_API_KEY`.
-  See `docs/deployment.md` ("Phase workers on Claude Code").
 - **`role_config_files`** (optional) gives one role Oh My Pi settings overlays no other role gets,
   for example a model fallback chain for the roles whose output a machine checks:
 
