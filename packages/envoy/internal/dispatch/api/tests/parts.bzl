@@ -199,6 +199,14 @@ _PARTS = {
         check = _SKIPS_CHECK,
         tags = ["resources:memory:1400"],
     ),
+    "dependency_kinds_test": _part(
+        ["dependency_kinds"],
+        check = _SKIPS_CHECK,
+    ),
+    "dependency_tree_limit_test": _part(
+        ["dependency_tree_limit"],
+        check = _SKIPS_CHECK,
+    ),
     "dispatch_cli_test": _part(
         ["dispatch_cli"],
         limit = _limit("small", "moderate", 60),
@@ -440,6 +448,7 @@ _PARTS = {
             "DISPATCH_READS_QUERY_SALT",
             "DISPATCH_RECORD_BASE",
             "DISPATCH_RECORD_GOLDENS",
+            "DISPATCH_SEARCH_BACKLOG_MEASURE",
             "DISPATCH_SEARCH_WORKERS_MEASURE",
             "V1_ANSWERS_CHANGE_REPLY",
             "V1_ANSWERS_DATABASE_URL",

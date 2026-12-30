@@ -109,7 +109,7 @@ func (s *server) editMessageAs(w http.ResponseWriter, r *http.Request, actor mod
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	correction, logins, err := s.messageCorrectionEvent(r.Context(), tx, &message, "message.edited", actor, referenceChanges)
+	correction, logins, err := s.messageCorrectionEvent(r.Context(), tx, &message, model.MessageEdited, actor, referenceChanges)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -209,7 +209,7 @@ func (s *server) deleteMessageAttempt(r *http.Request, actor model.Actor) (model
 	message.Body = ""
 	message.DeletedAt = &deletedAt
 	message.DeletedBy = &actor
-	correction, logins, err := s.messageCorrectionEvent(r.Context(), tx, &message, "message.deleted", actor, referenceChanges)
+	correction, logins, err := s.messageCorrectionEvent(r.Context(), tx, &message, model.MessageDeleted, actor, referenceChanges)
 	if err != nil {
 		return model.Message{}, nil, err
 	}
@@ -262,7 +262,7 @@ func (s *server) messageCorrectionEvent(
 	ctx context.Context,
 	tx pgx.Tx,
 	message *model.Message,
-	eventType string,
+	kind model.EventPayload[model.MessageEventPayload],
 	actor model.Actor,
 	changes model.ReferenceChanges,
 ) (model.Event, *events.Logins, error) {
@@ -282,7 +282,7 @@ func (s *server) messageCorrectionEvent(
 		payload.ReplyBody = ""
 		payload.ReplyBlock = deleteEventReplyBlock(payload.ReplyBlock)
 	}
-	return core.MessageEvent(*message, eventType, actor, payload), events.ThreadLoginsOf(root), nil
+	return core.MessageEvent(*message, kind, actor, payload), events.ThreadLoginsOf(root), nil
 }
 
 func planMessageChangedForRun(ctx context.Context, tx pgx.Tx, message model.Message, at time.Time, by model.Actor) (graphstore.Uncaused, error) {
