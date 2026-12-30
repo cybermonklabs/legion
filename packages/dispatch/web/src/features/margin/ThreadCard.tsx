@@ -3,7 +3,7 @@ import { hashKey, type MutationKey } from "@tanstack/react-query";
 import { type ReactNode, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import type { Actor, Suggestion } from "../../api/types";
-import { ownStopOf } from "../../components/focus-place";
+import { causedByReader, ownStopOf } from "../../components/focus-place";
 import { armHeldClick } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { Pill } from "../../components/Pill";
@@ -513,13 +513,12 @@ export function ThreadCard({
   const replyClosed = useRef(false);
   const expandButton = useRef<HTMLButtonElement>(null);
   const replyLeft = useFocusHandOff(() => expandButton.current, replyClosed);
-  const replyTaken = useFocusHandOff(() => {
-    const card = articleRef.current;
-    return card === null || expandButton.current !== null ? undefined : ownStopOf(card);
-  });
-  const failureLeft = useFocusHandOff(() =>
-    articleRef.current === null ? undefined : ownStopOf(articleRef.current)
+  const cardUnlessPressed = (left: HTMLElement) =>
+    articleRef.current === null || causedByReader(left) ? undefined : ownStopOf(articleRef.current);
+  const replyTaken = useFocusHandOff((left) =>
+    expandButton.current === null ? cardUnlessPressed(left) : undefined
   );
+  const failureLeft = useFocusHandOff(cardUnlessPressed);
   const closeReply = (byReader: boolean) => {
     replyClosed.current = byReader;
     onToggle();

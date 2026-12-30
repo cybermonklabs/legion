@@ -2260,6 +2260,45 @@ test("a late read that takes a failed action's line away while its Retry has the
   }
 });
 
+test("under Open, a Retry pressed from the keyboard hands the focus on when the read after its landing drops the comment", async () => {
+  const user = userEvent.setup();
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const root = comment("retried-comment", { body: "Comment to resolve" });
+  const resolved = { ...root, resolved: true };
+  const stub = stubLists({ comments: [root] });
+  const reread = Promise.withResolvers<CommentThreadPage>();
+  const list = api.listCommentThreads as Mock<typeof api.listCommentThreads>;
+  const answer = Promise.withResolvers<Comment>();
+  const write = spyOn(api, "resolveComment")
+    .mockRejectedValueOnce(new ApiError(409, { error: "the server is down" }))
+    .mockReturnValue(answer.promise);
+  const view = render(<main>{tab({ "CORE-1": issueState() }, true, newQueryClient())}</main>);
+  try {
+    await screen.findByText(root.body);
+    await user.click(screen.getByRole("button", { name: "Open" }));
+    await user.click(screen.getByRole("button", { name: "Expand thread" }));
+    await user.click(screen.getByRole("button", { name: "Resolve" }));
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    list.mockReturnValue(reread.promise);
+    act(() => retry.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(write).toHaveBeenCalledTimes(2));
+    await afterFrameAndTasks();
+    await act(async () => answer.resolve(resolved));
+    await act(async () => reread.resolve(commentThreadPage([resolved])));
+    await waitFor(() => expect(screen.queryByText(root.body)).toBeNull());
+    await afterFrameAndTasks();
+    expect(screen.getByRole("button", { name: "Closed" })).toHaveFocus();
+  } finally {
+    answer.resolve(resolved);
+    reread.resolve(commentThreadPage([resolved]));
+    view.unmount();
+    write.mockRestore();
+    stub.restore();
+    stopFocusFixup();
+  }
+});
+
 test("on a phone under Open, Resolve pressed from the keyboard in the thread hands the focus on when the read after its landing drops the comment", async () => {
   const user = userEvent.setup();
   const restoreViewport = stubViewport(PHONE_WIDTH);
@@ -2302,6 +2341,55 @@ test("on a phone under Open, Resolve pressed from the keyboard in the thread han
     stub.restore();
     stopFocusFixup();
     restoreViewport();
+  }
+});
+
+test("the Retry of a kept reply under a decided suggestion keeps the focus by its own press when it lands and its box goes", async () => {
+  const user = userEvent.setup();
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const root = suggested("kept-reply");
+  const stub = stubLists({ comments: [root] });
+  const answer = Promise.withResolvers<Comment>();
+  const send = spyOn(api, "createComment")
+    .mockRejectedValueOnce(new ApiError(409, { error: "the server is down" }))
+    .mockReturnValue(answer.promise);
+  const client = newQueryClient();
+  const view = render(<main>{tab({ "CORE-1": issueState() }, true, client)}</main>);
+  const landed = comment("landed-reply", { body: "Kept reply", reply_to: root.id });
+  try {
+    await screen.findByText(root.body);
+    await user.click(screen.getByRole("button", { name: "Open" }));
+    await user.click(screen.getByRole("button", { name: "Expand thread" }));
+    const field = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Reply" });
+    const form = field.closest("form");
+    if (form === null) throw new Error("expected the card's reply form");
+    await user.click(field);
+    await user.paste("Kept reply");
+    await user.click(within(form).getByRole("button", { name: "Send" }));
+    await within(form).findByText(refusedText);
+    stub.lists.comments = [rejectedByBob(root)];
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: ["comments", "CORE-1"] });
+    });
+    await screen.findByText(/^Rejected by/);
+    const again = within(form).getByRole("button", { name: "Retry" });
+    act(() => again.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+    stub.lists.comments = [rejectedByBob(root), landed];
+    await act(async () => answer.resolve(landed));
+    await waitFor(() => expect(form.isConnected).toBe(false));
+    await afterFrameAndTasks();
+    expect(
+      screen.getByRole("button", { name: `Copy reference dispatch://CORE-1/comment/${root.id}` })
+    ).toHaveFocus();
+  } finally {
+    answer.resolve(landed);
+    view.unmount();
+    client.clear();
+    send.mockRestore();
+    stub.restore();
+    stopFocusFixup();
   }
 });
 

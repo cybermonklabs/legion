@@ -157,7 +157,9 @@ function AgreeControl({ answer }: { answer: MyAnswerRow & { event_id: number } }
   const pressedHere = (sent: AgreePress) => sent.eventId === answer.event_id;
   const standingOf = (sent: AgreePress) => {
     if (!pressedHere(sent)) return "left";
-    return view?.marks.known === true && stood === sent.agreed ? "saved" : "here";
+    if (view?.marks.known !== true) return "here";
+    const saved = sent.agreed ? stood : !view.marks.byEvent.has(sent.eventId);
+    return saved ? "saved" : "here";
   };
   const endClaim = useClaimedRefusal(
     write.owns,
