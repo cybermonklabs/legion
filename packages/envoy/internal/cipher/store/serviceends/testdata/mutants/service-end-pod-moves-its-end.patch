@@ -1,0 +1,14 @@
+# service-end-pod-moves-its-end: a second end of a pod replaces the time, the reason and the operator of its first one.
+# package: ./internal/cipher/store/serviceends/
+# must fail: TestAPodKeepsItsFirstEndAndAnAccountItsLast
+--- a/packages/envoy/internal/cipher/store/serviceends/serviceends.go
++++ b/packages/envoy/internal/cipher/store/serviceends/serviceends.go
+@@ -146,7 +146,7 @@
+ 	err = tx.QueryRow(ctx, `insert into service_ends as stored (kind, record, ended_at, reason, ended_by)
+ 		values ($1, $2, coalesce($3, clock_timestamp()), $4, $5)
+ 		on conflict (kind, record) do update set ended_at = excluded.ended_at, reason = excluded.reason, ended_by = excluded.ended_by
+-			where case stored.kind when 'pod' then excluded.ended_at < stored.ended_at else excluded.ended_at > stored.ended_at end
++			where excluded.ended_at > stored.ended_at
+ 		returning ended_at`, end.Kind, end.Record, given, end.Reason, end.By).Scan(&at)
+ 	if errors.Is(err, pgx.ErrNoRows) {
+ 		err = tx.QueryRow(ctx, `select ended_at from service_ends where kind = $1 and record = $2`, end.Kind, end.Record).Scan(&at)
