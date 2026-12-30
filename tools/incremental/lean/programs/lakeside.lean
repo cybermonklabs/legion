@@ -5,13 +5,16 @@ import Lake.Load.Workspace
 # `lakeside CACHE`: what Lake knows of the project in the current directory, for the plug-in in Rust
 
 It reads one line of JSON for each request on standard input and writes one line of JSON for each reply. It ends when its
-input ends. Two requests:
+input ends. Three requests:
 
 - `{"load": null}`: everything that does not depend on the content of a source or on another module's record. The
   project and its toolchain, each library with what its modules share, and each module that `lake build` could reach:
   its name, library and files. A module is listed under the library in which Lake finds it (`Workspace.findModule?`),
   or under the library of the default target that names it, as `lake build` takes it. The toolchain's modules with their
   imports are in a file below `CACHE`, made once for each toolchain.
+- `{"load": "short"}`: the same for a reader that forms most values of the modules itself. Two long texts stand behind the line
+  of JSON, and it says how many bytes each has (`behind`): the list of the toolchain's files, and the modules, each on a line of
+  its own (`linesOf`). A check compares the two.
 - `{"headers": [path, …]}`: the header of each source, by Lean's own reader (`Lean.parseImports'`), with the SHA-256 and
   size of the text that it read.
 
@@ -201,6 +204,82 @@ def identityOf (facts : Facts) (m : Lake.Module) : Json × Array String × Array
   (without (identityJson spec) ownKeys, normalizeFlags (compileFlags m false sourceName) sources,
     normalizeFlags (compileFlags m true sourceName) sources)
 
+/-- What the name and the library of a module decide. -/
+structure Values where
+  name : String
+  /-- The parts of the name, where each of them is a text. -/
+  parts : Option (List String)
+  /-- Its path below a directory of outputs, without an ending. -/
+  path : String
+  source : String
+  /-- The source as the compiler gets it. -/
+  sourceName : String
+  dynlib : String
+  deriving BEq
+
+/-- The values of `m`, each as Lake forms it. -/
+def valuesOf (m : Lake.Module) : Values where
+  name := m.name.toString
+  parts := m.name.components.mapM fun
+    | .str _ s => some s
+    | _ => none
+  path := "/".intercalate (m.name.components.map (·.toString (escape := false)))
+  source := m.leanFile.toString
+  sourceName := (FilePath.join "." (relPathFrom m.pkg.dir m.leanFile)).toString
+  dynlib := m.dynlibName
+
+/-- What stands before the name in the values of the modules of a library. -/
+structure Before where
+  source : String
+  sourceName : String
+  dynlib : String
+
+/-- Lake says it with the values of a module that has the name `X`. -/
+def beforeOf (lib : LeanLib) : Before :=
+  let x := valuesOf {lib, name := `X}
+  let before (text ending : String) := (text.dropEnd ending.length).toString
+  {source := before x.source "X.lean", sourceName := before x.sourceName "X.lean", dynlib := before x.dynlib "X"}
+
+/-- The values that the plug-in forms of a module's name where it is told no more (`Module::formed` in `src/project.rs`).
+Both have to do the same with the same texts. -/
+def formed (before : Before) (name : String) : Values :=
+  let parts := name.splitOn "."
+  let path := "/".intercalate parts
+  let dynlib := before.dynlib ++ "_".intercalate (parts.map (·.replace "_" "__"))
+  {name, parts := some parts, path, source := before.source ++ path ++ ".lean",
+    sourceName := before.sourceName ++ path ++ ".lean", dynlib}
+
+/-- Why nobody can say in which library a build takes `m`: a target names it in another library than Lake's search, and which
+one `lake build` takes depends on the names of the modules that import it (`Project.clash?`). -/
+def clash? (ws : Workspace) (facts : Facts) (m : Lake.Module) : Option String := do
+  let other ← ws.findModule? m.name
+  guard (other.lib.name != m.lib.name || other.pkg.baseName != m.pkg.baseName)
+  guard (other.leanFile != m.leanFile || (identityOf facts other).1.compress != (identityOf facts m).1.compress ||
+    other.weakLeanArgs ++ other.leanArgs != m.weakLeanArgs ++ m.leanArgs)
+  some s!"{m.lib.name} and {other.lib.name} both have it and compile it in different ways, and which one `lake build` takes depends on the names of the modules that import it"
+
+/-- These modules, each with the place of its library. A line has the name and that place where the plug-in forms the values of
+Lake itself, which this finds out for each module. Every other one has an empty line, and stands whole in the second part. -/
+def linesOf (ws : Workspace) (facts : Facts) (befores : Array Before) (isWhole : Bool) (modules : Array (Lake.Module × Nat)) :
+    String × Array Json := Id.run do
+  let mut lines := ""
+  let mut whole := #[]
+  for (m, lib) in modules do
+    let values := valuesOf m
+    let clash := clash? ws facts m
+    let several := decide ((ws.findModules m.name).size > 1)
+    let isFormed := !isWhole && !several && clash.isNone && values.name.all (fun c => c != '\t' && c != '\n') &&
+      befores[lib]?.any (values == formed · values.name)
+    if isFormed then
+      lines := lines ++ values.name ++ "\t" ++ toString lib ++ "\n"
+    else
+      lines := lines.push '\n'
+      whole := whole.push <| Json.mkObj [
+        ("name", toJson values.name), ("lib", toJson lib), ("components", componentsOf m.name), ("path", toJson values.path),
+        ("source", toJson values.source), ("source_name", toJson values.sourceName), ("clash", toJson clash),
+        ("several", toJson several), ("dynlib", toJson values.dynlib)]
+  return (lines, whole)
+
 /-- An import as the replies give it. -/
 def importJson (i : Import) : Json :=
   Json.mkObj [("module", toJson i.module), ("all", toJson i.importAll), ("public", toJson i.isExported),
@@ -366,7 +445,7 @@ def installOf : IO (Option ElanInstall × Option LeanInstall × Option LakeInsta
   return (← findElanInstall?, some (← LeanInstall.get root (collocated := true)), ← findLakeInstall?)
 
 /-- The reply to `load`. -/
-def load (cache : FilePath) : IO Json := do
+def load (cache : FilePath) (isWhole : Bool) : IO (Json × Array String) := do
   let dir ← IO.currentDir
   let (elan?, lean?, lake?) ← installOf
   let some lean := lean? | throw <| IO.userError "no Lean toolchain is found"
@@ -396,7 +475,8 @@ def load (cache : FilePath) : IO Json := do
   -- each library once, with what its modules share, from its first module
   let mut libs : Array Json := #[]
   let mut libIndex : Std.HashMap (String × Name) Nat := {}
-  let mut mods : Array Json := #[]
+  let mut befores : Array Before := #[]
+  let mut placed : Array (Lake.Module × Nat) := #[]
   for m in modules do
     let key := (m.pkg.baseName.toString, m.lib.name)
     let index ← match libIndex[key]? with
@@ -404,6 +484,8 @@ def load (cache : FilePath) : IO Json := do
       | none =>
         let (identity, flags, flagsModule) := identityOf facts m
         let lib := m.lib
+        let before := beforeOf lib
+        befores := befores.push before
         libs := libs.push <| Json.mkObj [
           ("package", toJson m.pkg.baseName.toString), ("name", toJson lib.name.toString),
           ("project", toJson (m.pkg.baseName == ws.root.baseName)), ("package_dir", toJson m.pkg.dir.toString),
@@ -414,28 +496,19 @@ def load (cache : FilePath) : IO Json := do
           ("elab_in_server", toJson (m.leanOptions.values.find? `Elab.inServer matches some (.ofBool true))),
           ("postpone_compile", toJson m.postponeCompile), ("unsupported", toJson (unsupported? ws m <|> (← lacks? ws m))),
           ("needs", Json.arr (needsOf ws lib)),
+          ("before", Json.mkObj [("source", toJson before.source), ("source_name", toJson before.sourceName),
+            ("dynlib", toJson before.dynlib)]),
           ("identity", identity), ("identity_flags", toJson flags), ("identity_flags_module", toJson flagsModule),
           ("native", ← nativeOf lib)]
         libIndex := libIndex.insert key (libs.size - 1)
         pure (libs.size - 1)
-    -- a target that names the module in another library than Lake's search: which one `lake build` takes depends on
-    -- the names of the modules that import it (`Project.clash?`)
-    let clash := match ws.findModule? m.name with
-      | some other =>
-        if other.lib.name != m.lib.name || other.pkg.baseName != m.pkg.baseName then
-          if other.leanFile != m.leanFile || (identityOf facts other).1.compress != (identityOf facts m).1.compress ||
-              other.weakLeanArgs ++ other.leanArgs != m.weakLeanArgs ++ m.leanArgs then
-            some s!"{m.lib.name} and {other.lib.name} both have it and compile it in different ways, and which one `lake build` takes depends on the names of the modules that import it"
-          else none
-        else none
-      | none => none
-    let several := decide ((ws.findModules m.name).size > 1)
-    mods := mods.push <| Json.mkObj [
-      ("name", toJson m.name.toString), ("lib", toJson index), ("components", componentsOf m.name),
-      ("path", toJson ("/".intercalate (m.name.components.map (·.toString (escape := false))))),
-      ("source", toJson m.leanFile.toString),
-      ("source_name", toJson (FilePath.join "." (relPathFrom m.pkg.dir m.leanFile)).toString),
-      ("clash", toJson clash), ("several", toJson several), ("dynlib", toJson m.dynlibName)]
+    placed := placed.push (m, index)
+  -- Lake's functions form each value of each module here, so several threads share the modules.
+  let size := placed.size / 4 + 1
+  let parts := (Array.range 4).map fun at_ => Task.spawn (prio := .dedicated) fun _ =>
+    linesOf ws facts befores isWhole (placed.extract (at_ * size) ((at_ + 1) * size))
+  let lines := parts.foldl (init := "") fun lines part => lines ++ part.get.1
+  let mods := parts.flatMap (·.get.2)
   let programs := ws.packages.foldl (init := #[]) fun acc pkg =>
     pkg.leanExes.foldl (init := acc) fun acc exe =>
       if (ws.findModules exe.config.root).isEmpty then acc.push (toJson exe.config.root.toString) else acc
@@ -449,18 +522,21 @@ def load (cache : FilePath) : IO Json := do
   let places := (ws.packages.flatMap placesOf ++ nativePlaces) |>.filterMap fun (name, d) =>
     let rel := relName root d
     if (FilePath.mk rel).isAbsolute then none else some (Json.arr #[toJson name, toJson rel])
-  return Json.mkObj [
+  let behind := if isWhole then #[] else #[("modules", lines)] ++ (toolchain.files.map (("toolchain_files", ·))).toArray
+  let reply := Json.mkObj [
+    ("behind", toJson (behind.map fun (name, text) => (name, text.utf8ByteSize))),
     ("root", toJson root.toString), ("lean", toJson lean.lean.toString), ("sysroot", toJson lean.sysroot.toString),
     ("githash", toJson lean.githash), ("lean_path", toJson ws.leanPath.toString),
     ("env", Json.arr (env.map fun (k, v) => Json.arr #[toJson k, toJson v])),
     ("compiler_digest", toJson toolchain.compilerDigest.hex), ("core_contrib_digest", toJson toolchain.coreContribDigest.hex),
     ("runtime_digest", toJson (runtimeDigest.map (·.hex))),
     ("runtime_stamps", toJson (if ← stamps.pathExists then some stamps.toString else none)),
-    ("toolchain_digest", toJson toolchain.digest), ("toolchain_files", toJson toolchain.files),
+    ("toolchain_digest", toJson toolchain.digest), ("toolchain_files", toJson (if isWhole then toolchain.files else none)),
     ("toolchain_graph", toJson toolchain.graph.toString), ("toolchain_graph_sha256", toJson toolchain.graphSha),
     ("places", Json.arr places),
     ("targets", toJson (named.map (·.name.toString))), ("others", toJson others), ("programs", Json.arr programs),
     ("claims", Json.arr claims), ("libs", Json.arr libs), ("modules", Json.arr mods), ("native", ← toolsOf lean)]
+  return (reply, behind.map (·.2))
 
 /-- The reply to `headers`. -/
 def headers (paths : Array String) : IO Json := do
@@ -485,12 +561,13 @@ def main (args : List String) : IO UInt32 := do
   repeat
     let line ← stdin.getLine
     if line.isEmpty then break
-    let reply ← try
+    let (reply, behind) ← try
         let j ← IO.ofExcept (Json.parse line)
-        if (j.getObjVal? "load").isOk then LakeSide.load cache
-        else if let .ok paths := j.getObjValAs? (Array String) "headers" then LakeSide.headers paths
-        else pure (Json.mkObj [("error", toJson s!"no such request: {line.trimAscii}")])
-      catch e => pure (Json.mkObj [("error", toJson (toString e))])
+        if let .ok what := j.getObjVal? "load" then LakeSide.load cache (isWhole := what != .str "short")
+        else if let .ok paths := j.getObjValAs? (Array String) "headers" then pure (← LakeSide.headers paths, #[])
+        else pure (Json.mkObj [("error", toJson s!"no such request: {line.trimAscii}")], #[])
+      catch e => pure (Json.mkObj [("error", toJson (toString e))], #[])
     stdout.putStr (reply.compress.push '\n')
+    behind.forM stdout.putStr
     stdout.flush
   return 0
