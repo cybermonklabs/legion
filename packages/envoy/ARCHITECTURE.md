@@ -176,6 +176,8 @@ The three share one module, which pins their dependency versions, and one image;
   A read that names no issue, document or ask leaves out what its reader may not see, by one rule (`access.OwnedRowClause`); the caller of one that names them has judged them before.
   The functions that end in `Unchecked` and the select `Judged` hold no such rule.
   `Locked`, `OfBlocks` and `OpenRequest` read for a write: they take the lock of the ask's owner, judge nobody, and need no such name.
+  An ask of this package (`asks.Ask`) has no JSON names and refuses to be encoded or decoded, since it would lose fields there without an error.
+  `Ask.Wire` makes the form that answers and stored events carry, `model.Ask`, and the compiler refuses it when the two types differ.
   A list that joins several subjects puts a finished select of `asks/rows` in its statement, by the names of the columns that it needs, and pays for no lookup that it does not name.
   Two places keep a rule of their own.
   The answers of a session (`internal/dispatch/sessionanswers`) show an ask on a file of an agent's conversation to everyone, as the text of their route says.
@@ -522,6 +524,16 @@ The three share one module, which pins their dependency versions, and one image;
 - An answering search transaction resolves its current viewer and every row-derived ranking input together, so a gate read or losing hedge cannot lend another snapshot's hidden issue order to its answer.
   The related-item check's meaning stage is the exception: it takes the keyword matches of the stage before it, and matches again only where the caller's access has changed since.
   Historical candidate bounds apply the item's owner rule before limiting rows; a stored keyword version's project label does not establish ownership of a conversation file.
+  An issue-only search can answer a key without either ranker only after confirming that its project exists and is readable in that transaction; otherwise a key-shaped word takes the full search, so it reveals no hidden project.
+  A present search of one bare number of at least 10 digits, with no kind named, classifies its bounded candidates by their own text outside link addresses, independently of the list that found them, so an unavailable keyword index cannot change a returned holder's lead.
+  Its first statement returns the finished candidates, scores, passages and totals; the meaning search runs once.
+  The same transaction reads only those candidates' current source fields whose indexed vectors match the quoted number, then projects each field separately through the Markdown parser.
+  Stored document and primary-spec Markdown enters the same projection as every other current field, including displayed ask blocks and plan tasks; only link-address digits are masked.
+  The indexed vector must match PostgreSQL's quoted-number rules; each whole projected field then uses PostgreSQL's text parser to find the same number without building a size-limited vector.
+  A source gap containing removed markup leaves a bar between kept text spans; a gap containing only white space keeps white space.
+  Addresses that stand in text keep their punctuation with their digits masked, so PostgreSQL reads the surrounding text in the same context without matching a number inside the address.
+  Candidate selection, parsing and paging share one snapshot and one deadline, and the split adds no cap beyond the existing list depths.
+  Other searches use the shared ranking pieces in one final statement.
 
 - The store decides at each boot how keyword search ranks, from the database alone: BM25 where the database holds the extension `pg_textsearch`, PostgreSQL's built-in text search where it does not.
   No setting chooses, since a setting could contradict the database.

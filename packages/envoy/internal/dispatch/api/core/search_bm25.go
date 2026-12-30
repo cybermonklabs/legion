@@ -644,6 +644,10 @@ func searchNamedKeyMeets(matches string) string {
 }
 
 func searchBM25Fused(addIssues bool, window searchWindow) string {
+	return searchBM25FusedAs(addIssues, window, "fused")
+}
+
+func searchBM25FusedAs(addIssues bool, window searchWindow, fused string) string {
 	added := ""
 	if addIssues {
 		added = fmt.Sprintf(`
@@ -673,7 +677,7 @@ documents_best as (
    where d.kind = 'document' and l.issue_key is not null
    order by l.issue_key, d.score desc, l.id
 ),
-fused as (
+%[4]s as (
   select f.kind, f.id, f.own_lead,
          case when f.kind = 'issue'
               then greatest(f.score, coalesce(b.score + %[2]g, 0))
@@ -683,7 +687,7 @@ fused as (
     from fused_lists f
     left join documents_best b on f.kind = 'issue' and b.issue_key = f.id%[3]s
 ),
-`, searchOwnKeyScoreSQL, searchIssueAboveItsDocument, added)
+`, searchOwnKeyScoreSQL, searchIssueAboveItsDocument, added, fused)
 }
 
 func searchIssueAddedFilters(window searchWindow) string {
@@ -794,6 +798,10 @@ func countMatched(ctx context.Context, tx pgx.Tx, parameters SearchParameters, e
 }
 
 func searchBM25QueryBody(projects searchProjectScope, window searchWindow, kinds SearchKinds, exclude string, p searchBM25Params, missing store.SearchIndexSet) string {
+	return searchBM25KeywordCandidates(projects, window, kinds, exclude, p) + searchBM25FusedPage(projects, window, kinds, p, missing)
+}
+
+func searchBM25KeywordCandidates(projects searchProjectScope, window searchWindow, kinds SearchKinds, exclude string, p searchBM25Params) string {
 	return searchBM25Top(p) + searchKindsCTE(searchBM25Legs(projects, window, kinds), exclude, p.seen) + `ranked as (
   select *, row_number() over (partition by kind, list order by own desc, r desc, updated_at desc, id) as pos
     from kinds
@@ -801,7 +809,7 @@ func searchBM25QueryBody(projects searchProjectScope, window searchWindow, kinds
 legs as (
   select * from ranked where pos <= $7
 ),
-` + searchBM25FusedPage(projects, window, kinds, p, missing)
+`
 }
 
 func searchBM25FusedPage(projects searchProjectScope, window searchWindow, kinds SearchKinds, p searchBM25Params, missing store.SearchIndexSet) string {
@@ -825,6 +833,10 @@ const searchBM25LegsUnique = `legs_unique as (
 `
 
 func searchBM25MeaningPage(projects searchProjectScope, window searchWindow, kinds, meaningKinds SearchKinds, exclude string, p searchBM25Params, missing store.SearchIndexSet) string {
+	return searchBM25MeaningCandidates(projects, window, kinds, meaningKinds, exclude, p) + searchBM25FusedPage(projects, window, kinds, p, missing)
+}
+
+func searchBM25MeaningCandidates(projects searchProjectScope, window searchWindow, kinds, meaningKinds SearchKinds, exclude string, p searchBM25Params) string {
 	var arms strings.Builder
 	arms.WriteString(searchBM25Legs(projects, window, kinds))
 	for index, kind := range SearchIndexedKinds {
@@ -846,7 +858,7 @@ func searchBM25MeaningPage(projects searchProjectScope, window searchWindow, kin
                   where s.kind = k.kind and s.id = k.id
                     and s.search @@ ` + must + `::tsquery)
 ),
-` + searchOwnWindowLegs(kinds, p.seen, p.vectors, "issue_author") + searchBM25FusedPage(projects, window, kinds, p, missing)
+` + searchOwnWindowLegs(kinds, p.seen, p.vectors, "issue_author")
 }
 
 const searchFlagWordsText = `regexp_replace($1, '(?<=^[^"]*(?:"[^"]*"[^"]*)*)(^|[ \t\n\r\f\v(!&|<])(--[-]*[!&|()<]*[^- \t\n\r\f\v"!&|()<](?:[^ \t\n\r\f\v"]*[^ \t\n\r\f\v"!&|()<])?)([()!&|<]*)(?=[ \t\n\r\f\v"]|$)', '\1"\2"\3', 'g')`
