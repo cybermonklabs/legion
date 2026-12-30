@@ -559,10 +559,10 @@ Other environment:
 		if ms, err = newMixSetup(o, mixPools{}); err != nil {
 			return err
 		}
-		if ms.sessions < 1 {
-			return fmt.Errorf("-mix %s at -mix-hour %s times -session-multiple %g registers no live session", o.mixPath, o.hour, o.sessions)
+		if ms.registered < 1 {
+			return fmt.Errorf("-mix %s at -mix-hour %s times -session-multiple %g and -registered-session-multiple %g registers no live session", o.mixPath, o.hour, o.sessions, o.registered)
 		}
-		*sessions, *live = ms.sessions, ms.liveSockets
+		*sessions, *live = ms.registered, ms.liveSockets
 	case replay:
 		o, err := rf.options(*rngSeed)
 		if err != nil {
@@ -873,6 +873,7 @@ type sessionsSummary struct {
 	StreamConsumers   streamConsumers         `json:"stream_consumers"`
 	ActiveAtWindowEnd *int64                  `json:"active_at_window_end"`
 	ActiveError       string                  `json:"active_error,omitempty"`
+	Listed            *listedSessions         `json:"listed,omitempty"`
 }
 
 type summary struct {
@@ -1101,6 +1102,16 @@ func execute(cfg runConfig, sf seedFile) error {
 	if merges != nil {
 		merges.publish(ctx, st.winStart, st.winEnd)
 	}
+	var listed chan *listedSessions
+	if st.mix != nil && st.mix.setup.registered < st.mix.setup.sessions {
+		listed = make(chan *listedSessions, 1)
+		go func() {
+			inWindow, done := context.WithDeadline(ctx, st.winEnd)
+			defer done()
+			sleepUntil(inWindow, st.winStart)
+			listed <- watchListedSessions(inWindow, a, listedSessionsEvery)
+		}()
+	}
 	var staged chan struct{}
 	if cfg.attributionStage > 0 {
 		staged = make(chan struct{})
@@ -1206,6 +1217,9 @@ func execute(cfg runConfig, sf seedFile) error {
 	sum := st.buildSummary(ns, lp, reg, live, ed, pr, liveSocketsOpen)
 	sum.BoxBusyBefore, sum.BoxBusyGate = meta.BoxBusyBefore, meta.BoxBusyGate
 	sum.Sessions.ActiveAtWindowEnd = activeAtEnd
+	if listed != nil {
+		sum.Sessions.Listed = <-listed
+	}
 	if activeErr != nil {
 		sum.Sessions.ActiveError = activeErr.Error()
 	}
