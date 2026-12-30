@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -207,6 +208,157 @@ func TestAPagedSessionListAnswersEachSessionOnceWhileSessionsRegisterAndLeave(t 
 	if totals := pageTotals(pages); !slices.Equal(totals, []int{6, 6, 6}) {
 		t.Errorf("the pages carry the totals %v, want 6 on each, the six sessions of the first page's snapshot", totals)
 	}
+	t.Run("round2LaggingReplica", probeLaggingSessionReplica)
+}
+
+func probeLaggingSessionReplica(t *testing.T) {
+	d, _ := stalledSessionsRig(t)
+	proxy := testnats.StartProxy(t, d.client.Conn.ConnectedUrl())
+	replica, _ := stalledSessionsRigOn(t, proxy.URL())
+	replica.clock = nil
+	for _, id := range []string{"a", "c", "d"} {
+		register(t, d, id, session.SessionEntry{MachineID: "test-machine", Title: "worker " + id})
+	}
+	awaitSessionCopy(t, replica, "a", "c", "d")
+	current, lagging := sessionListServer(t, d), sessionListServer(t, replica)
+	proxy.FreezeServerReplies()
+	defer proxy.Restore()
+	replica.sessions.Disconnected()
+	register(t, d, "b", session.SessionEntry{MachineID: "test-machine", Title: "worker b"})
+
+	const list = "/v1/sessions"
+	currentBefore := readSessionPage(t, current, list)
+	laggingBefore := readSessionPage(t, lagging, list)
+	if !slices.Equal(currentBefore.ids, []string{"a", "b", "c", "d"}) || !slices.Equal(laggingBefore.ids, []string{"a", "c", "d"}) {
+		t.Fatalf("control: current=%v lagging=%v, want [a b c d] and [a c d]", currentBefore.ids, laggingBefore.ids)
+	}
+	t.Logf("control: current=%v lagging=%v", currentBefore.ids, laggingBefore.ids)
+	first := readSessionPage(t, current, list+"?limit=1")
+	if !slices.Equal(first.ids, []string{"a"}) || first.total != 4 || first.next == "" {
+		t.Fatalf("first page = %+v, want a, total 4 and a next link", first)
+	}
+
+	start := time.Now()
+	response := getSessions(t, lagging, first.next)
+	elapsed := time.Since(start)
+	pages, next := []sessionPage{first}, first.next
+	switch response.StatusCode {
+	case http.StatusServiceUnavailable:
+		if retries := response.Header.Values("Retry-After"); !slices.Equal(retries, []string{"5"}) {
+			t.Errorf("lagging replica sent Retry-After %q, want one value of 5", retries)
+		}
+		answer := readFilteredQuery[listenerwire.APIError](t, response, first.next, http.StatusServiceUnavailable)
+		if answer.Code != "refilling" || answer.Error != "envoy: the agent list is refilling; try again in a moment" {
+			t.Errorf("lagging replica's 503 body = %+v", answer)
+		}
+		t.Logf("lagging continuation = HTTP 503 after %v, Retry-After=5, code=%s", elapsed, answer.Code)
+	case http.StatusOK:
+		second := sessionPageOf(t, response, first.next)
+		if !slices.Equal(second.ids, []string{"b"}) || second.total != 4 || second.next == "" {
+			t.Fatalf("lagging continuation = %+v, want b, total 4 and a next link", second)
+		}
+		t.Logf("lagging continuation = HTTP 200 after %v, IDs=%v, total=%d", elapsed, second.ids, second.total)
+		pages, next = append(pages, second), second.next
+	default:
+		defer response.Body.Close()
+		raw, _ := io.ReadAll(response.Body)
+		t.Fatalf("lagging continuation = HTTP %d with %s, want 503 refilling or 200 with b", response.StatusCode, raw)
+	}
+	pages = append(pages, readSessionPages(t, current, next)...)
+	currentAfter := readSessionPage(t, current, list)
+	if !slices.Equal(currentAfter.ids, currentBefore.ids) {
+		t.Fatalf("control: current membership changed from %v to %v", currentBefore.ids, currentAfter.ids)
+	}
+	want := [][]string{{"a"}, {"b"}, {"c"}, {"d"}}
+	if !slices.EqualFunc(pageIDs(pages), want, slices.Equal) || !slices.Equal(pageTotals(pages), []int{4, 4, 4, 4}) {
+		t.Fatalf("walk = %v with totals %v, want %v with total 4 on every page", pageIDs(pages), pageTotals(pages), want)
+	}
+	t.Logf("walk = %v, totals=%v, current after=%v", pageIDs(pages), pageTotals(pages), currentAfter.ids)
+}
+
+func probeLegacySessionBytes(t *testing.T) {
+	d, now := stalledSessionsRig(t)
+	now.advance(time.Unix(1798000000, 0).Sub(now.Now()))
+	register(t, d, "probe-b", session.SessionEntry{MachineID: "box", Host: "host<&", Title: "review <&", Dir: "/tree/b", SelfSubscribed: true})
+	register(t, d, "probe-a", session.SessionEntry{MachineID: "box", Dir: "/tree/a"})
+	server := sessionListServer(t, d)
+	for _, target := range []string{"/v1/sessions", "/v1/sessions?dir=%2Ftree%2Fb", "/v1/sessions?ids="} {
+		response := getSessions(t, server, target)
+		raw, err := io.ReadAll(response.Body)
+		response.Body.Close()
+		if err != nil || response.StatusCode != http.StatusOK || len(response.Header.Values("Link")) != 0 || len(response.Header.Values("Envoy-Total")) != 0 {
+			t.Fatalf("GET %s: status %d, header %v, read error %v", target, response.StatusCode, response.Header, err)
+		}
+		t.Logf("legacy body %s %q", target, raw)
+	}
+}
+
+func probeLegacySelectorsBeforePage(t *testing.T) {
+	d, now := stalledSessionsRig(t)
+	register(t, d, "g-stalled", session.SessionEntry{MachineID: "box", Dir: "/repo/tree", Title: "worker & review", SelfSubscribed: true})
+	now.advance(90 * time.Second)
+	for id, entry := range map[string]session.SessionEntry{
+		"a-wrong-dir":   {MachineID: "box", Dir: "/other/tree", Title: "worker & review"},
+		"b-wrong-title": {MachineID: "box", Dir: "/repo/tree", Title: "worker"},
+		"c-not-in-ids":  {MachineID: "box", Dir: "/repo/tree", Title: "worker & review"},
+		"e-live":        {MachineID: "box", Dir: "/repo/tree", Title: "worker & review"},
+	} {
+		register(t, d, id, entry)
+	}
+	server := sessionListServer(t, d)
+	const first = "/v1/sessions?limit=1&ids=g-stalled,e-live,b-wrong-title,a-wrong-dir&dir=%2Frepo&title=%26+review"
+	for _, tc := range []struct {
+		target string
+		ids    [][]string
+		totals []int
+	}{
+		{first, [][]string{{"e-live"}}, []int{1}},
+		{first + "&include=unresponsive", [][]string{{"e-live"}, {"g-stalled"}}, []int{2, 2}},
+		{"/v1/sessions?ids=&limit=1", [][]string{{}}, []int{0}},
+	} {
+		pages := readSessionPages(t, server, tc.target)
+		if !slices.EqualFunc(pageIDs(pages), tc.ids, slices.Equal) || !slices.Equal(pageTotals(pages), tc.totals) {
+			t.Fatalf("GET %s walk = %v, totals=%v; want %v, totals=%v", tc.target, pageIDs(pages), pageTotals(pages), tc.ids, tc.totals)
+		}
+		t.Logf("GET %s walk = %v, totals=%v", tc.target, pageIDs(pages), pageTotals(pages))
+	}
+}
+
+func probePagingRefusals(t *testing.T, server *httptest.Server) {
+	excluded := make([]string, 201)
+	for i := range excluded {
+		excluded[i] = "s" + strconv.Itoa(i)
+	}
+	for _, tc := range []struct{ raw, key, code string }{
+		{"limit=", "limit", ""},
+		{"page_token=", "page_token", "page_token_invalid"},
+		{"page_token=%ZZ", "page_token", "page_token_invalid"},
+		{"limit=%ZZ", "limit", ""},
+		{"limit=1&limit=1", "limit", ""},
+		{"page_token=a&page_token=b", "page_token", "page_token_invalid"},
+		{"machine=a&machine=a", "machine", ""},
+		{"subagents=false&subagents=false", "subagents", ""},
+		{"untitled=false&untitled=false", "untitled", ""},
+		{"untitled=maybe", "untitled", ""},
+		{"exclude_ids=a&exclude_ids=b", "exclude_ids", ""},
+		{"exclude_ids=" + strings.Join(excluded, ","), "exclude_ids", ""},
+	} {
+		t.Run(tc.raw, func(t *testing.T) {
+			response := getSessionsRaw(t, server, tc.raw)
+			var answer struct {
+				Code     string   `json:"code"`
+				Expected []string `json:"expected"`
+			}
+			defer response.Body.Close()
+			if err := json.NewDecoder(response.Body).Decode(&answer); err != nil {
+				t.Fatalf("HTTP %d error body: %v", response.StatusCode, err)
+			}
+			if response.StatusCode != http.StatusBadRequest || answer.Code != tc.code || !slices.Equal(answer.Expected, []string{tc.key}) {
+				t.Fatalf("HTTP %d with %+v, want 400, code %q, expected [%s]", response.StatusCode, answer, tc.code, tc.key)
+			}
+			t.Logf("HTTP %d, code=%q expected=%q", response.StatusCode, answer.Code, answer.Expected)
+		})
+	}
 }
 
 func TestALaterPageWaitsUntilItsCopyHoldsEverySessionTheFirstPageCounted(t *testing.T) {
@@ -289,6 +441,7 @@ func TestAFilteredSessionPageLeadsPastTheSessionsItsSelectorsLeaveOut(t *testing
 	if totals := pageTotals(pages); !slices.Equal(totals, []int{3, 3, 3}) {
 		t.Errorf("GET %s and its next links carry the totals %v, want 3 on each", first, totals)
 	}
+	t.Run("round2LegacySelectors", probeLegacySelectorsBeforePage)
 }
 
 func TestEachSessionSelectorLeavesOutOnlyTheSessionsItNames(t *testing.T) {
@@ -371,6 +524,7 @@ func TestASessionListWithoutALimitAnswersTheWholeArrayAlone(t *testing.T) {
 			t.Errorf("GET %s carries Envoy-Total %q, want 3", target, totals)
 		}
 	}
+	t.Run("round2LegacyBytes", probeLegacySessionBytes)
 }
 
 func TestAPageTokenCarriesOnlyTheReadItsSelectorsMade(t *testing.T) {
@@ -420,6 +574,7 @@ func TestASessionListRefusesAPagingKeyOrTokenItCannotRead(t *testing.T) {
 		register(t, d, id, session.SessionEntry{MachineID: "test-machine", Title: "worker " + id})
 	}
 	server := sessionListServer(t, d)
+	t.Run("round2RawRefusals", func(t *testing.T) { probePagingRefusals(t, server) })
 	issued := pageTokenOf(t, readSessionPage(t, server, "/v1/sessions?limit=1"))
 	raw, err := base64.RawURLEncoding.DecodeString(issued)
 	var fields map[string]any
