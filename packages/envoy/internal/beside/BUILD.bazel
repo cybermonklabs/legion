@@ -50,6 +50,7 @@ go_test(
     },  # keep
     race = "on",  # keep: the launcher's and the listener's goroutines share one list of messages
     deps = [
+        "//packages/envoy/acpclient",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",

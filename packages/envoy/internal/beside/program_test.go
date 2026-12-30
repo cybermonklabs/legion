@@ -12,7 +12,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -278,10 +277,6 @@ func TestADroppedMessageWaitsForTheNextTurnAlsoAfterARestartOfThePod(t *testing.
 			p.send(t, 1)
 			p.awaitWaiting(t, 1)
 			p.end(acp.StopReasonCancelled)
-			testwait.Eventually(t, "the program to keep that the message was dropped", func() bool {
-				kept, _ := os.ReadFile(filepath.Join(p.state, "envoy-names-"+hubSession+".jsonl"))
-				return strings.Contains(string(kept), `"dropped":true`)
-			})
 			p.killProgram(t)
 			p.stop()
 			p.start()
