@@ -2,7 +2,9 @@ package natscensus
 
 // Seam is where a test acts between the requests of a server's pass, sees a pass start again, and says
 // at the end of Options.Wait whether the census listens for another. Owed gets the name of the server
-// that was asked, empty where every server was, the subject, and the number of answers so far.
+// that was asked, empty where every server was, the subject, and the number of answers so far. The
+// census asks for the accounts of one server at the same time, so it calls Owed from several
+// goroutines at once.
 type Seam = seam
 
 // WithSeam is o with s as its seam. It keeps o's Owed where s sets none.
