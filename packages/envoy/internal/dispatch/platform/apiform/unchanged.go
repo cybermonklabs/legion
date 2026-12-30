@@ -33,6 +33,12 @@ func ChangesNothing[T any](sent, current T, setter Setter, caller string) bool {
 	return sameMembers(reflect.ValueOf(&sent).Elem(), reflect.ValueOf(&current).Elem())
 }
 
+// OnWire says that a request or an answer carries the field. The tag dispatch:"private" keeps a field
+// off the wire that another package needs exported.
+func OnWire(field reflect.StructField) bool {
+	return field.IsExported() && field.Tag.Get("dispatch") != "private"
+}
+
 func sameMembers(sent, current reflect.Value) bool {
 	if sent.Type() == reflect.TypeFor[time.Time]() {
 		return sent.Interface().(time.Time).Equal(current.Interface().(time.Time))
@@ -49,7 +55,7 @@ func sameMembers(sent, current reflect.Value) bool {
 	case reflect.Struct:
 		for index := range sent.NumField() {
 			field := sent.Type().Field(index)
-			if (field.IsExported() && field.Tag.Get("dispatch") != "private" || field.Anonymous) && !sameMembers(sent.Field(index), current.Field(index)) {
+			if (OnWire(field) || field.Anonymous) && !sameMembers(sent.Field(index), current.Field(index)) {
 				return false
 			}
 		}

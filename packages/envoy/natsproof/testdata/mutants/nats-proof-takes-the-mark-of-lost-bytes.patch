@@ -1,0 +1,15 @@
+# nats-proof-takes-the-mark-of-lost-bytes: a subject with a byte that is no text, or with the character that a server shows for one, is compared, so a server that runs another subject passes.
+# package: ./natsproof/
+# must fail: TestLiveAccountsOfAFileOfAnotherFormAreNotCompared/a_subject_with_bytes_that_are_no_text
+# must fail: TestLiveAccountsOfAFileOfAnotherFormAreNotCompared/a_subject_with_the_character_that_a_server_shows_for_such_bytes
+--- a/packages/envoy/natsproof/forms.go
++++ b/packages/envoy/natsproof/forms.go
+@@ -13,7 +13,7 @@
+ 	"github.com/sjawhar/envoy/natslayout"
+ )
+ 
+-const word = `(?:(?:[^\s\pC\pZ\x{FFFD}.*>$%{}"\\]|%[0-9A-Fa-f]{2})+|\$[A-Z]+)`
++const word = `(?:(?:[^\s\pC\pZ.*>$%{}"\\]|%[0-9A-Fa-f]{2})+|\$[A-Z]+)`
+ 
+ var (
+ 	nameForm    = regexp.MustCompile(`^(?:\$G|[A-Za-z0-9_-]+)$`)
