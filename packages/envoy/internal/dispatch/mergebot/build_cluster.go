@@ -60,19 +60,21 @@ func (p BuildPod) terminal() bool {
 	return testEnded || p.Phase == "Succeeded" || p.Phase == "Failed"
 }
 
-// BuildWatchJobs and BuildWatchPods name the resources observed on a worker.
+// BuildWatchJobs and BuildWatchPods name the resources that Dispatch watches.
 const (
 	BuildWatchJobs = "jobs"
 	BuildWatchPods = "pods"
 )
 
-// BuildWatchQuery selects the resources carrying one run token on one worker.
+// BuildWatchQuery selects Dispatch's Jobs or pods on one cluster: each that carries the label.
 type BuildWatchQuery struct {
-	Cluster, Resource, Label, Token string
+	Resource, Label string
 }
 
-// BuildWatchObject is a version of a worker Job or pod.
+// BuildWatchObject is a version of a Job or pod, with the run token of its label. Deleted says
+// that the version is the last one before its delete.
 type BuildWatchObject struct {
+	Deleted        bool
 	Version, Token string
 	Job            *BuildJob
 	Pod            *BuildPod
@@ -85,18 +87,19 @@ type BuildWatchBatch struct {
 	Objects  []BuildWatchObject
 }
 
-// BuildWatchSource lists and watches the configured workers.
+// BuildWatchSource lists and watches the Jobs or pods of one cluster.
 type BuildWatchSource interface {
-	Clusters() []string
 	ListWatch(ctx context.Context, q BuildWatchQuery) (BuildWatchBatch, error)
 	Watch(ctx context.Context, q BuildWatchQuery, version string, consume func(BuildWatchBatch) error) error
 }
 
-// ErrBuildWatchExpired means that the worker can no longer resume the watch from its cursor.
-var ErrBuildWatchExpired = errors.New("build service: worker watch cursor expired")
+// ErrBuildWatchExpired means that the cluster can no longer resume the watch from its cursor.
+var ErrBuildWatchExpired = errors.New("build service: watch cursor expired")
 
-// BuildManager is the manager cluster's Jobs and Workloads in the tester's namespace.
+// BuildManager is the manager cluster's Jobs and Workloads in the tester's namespace. Its watch
+// gives the changes of the Jobs.
 type BuildManager interface {
+	BuildWatchSource
 	// CreateJob creates job, whose name the API server gives from its generateName, and returns
 	// that name and the Job's UID from the create's answer. ErrBuildNoAnswer says that the
 	// outcome is unknown.

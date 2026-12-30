@@ -303,34 +303,9 @@ func (k *Kube) podsPath() string {
 	return "/api/v1/namespaces/" + url.PathEscape(k.namespace) + "/pods"
 }
 
-// Workers reads the workers' copies of the Jobs and their pods, one client per worker.
-type Workers map[string]*Kube
-
-func (w Workers) cluster(name string) (*Kube, error) {
-	k := w[name]
-	if name == "" || k == nil {
-		return nil, fmt.Errorf("mergebotbuild: no endpoint for worker %q", name)
-	}
-	return k, nil
-}
-
-// Clusters returns the configured worker names in sorted order.
-func (w Workers) Clusters() []string {
-	names := make([]string, 0, len(w))
-	for name := range w {
-		names = append(names, name)
-	}
-	slices.Sort(names)
-	return names
-}
-
-func (w Workers) watchCollection(query mergebot.BuildWatchQuery) (*Kube, string, error) {
-	k, err := w.cluster(query.Cluster)
-	if err != nil {
-		return nil, "", err
-	}
-	if query.Label == "" || query.Token == "" {
-		return nil, "", errors.New("mergebotbuild: worker watch requires an attempt label and token")
+func (k *Kube) watchCollection(query mergebot.BuildWatchQuery) (string, error) {
+	if query.Label == "" {
+		return "", errors.New("mergebotbuild: a watch requires the run token label")
 	}
 	var path string
 	switch query.Resource {
@@ -339,9 +314,9 @@ func (w Workers) watchCollection(query mergebot.BuildWatchQuery) (*Kube, string,
 	case mergebot.BuildWatchPods:
 		path = k.podsPath()
 	default:
-		return nil, "", fmt.Errorf("mergebotbuild: unsupported worker watch resource %q", query.Resource)
+		return "", fmt.Errorf("mergebotbuild: unsupported watch resource %q", query.Resource)
 	}
-	return k, path + "?labelSelector=" + url.QueryEscape(query.Label+"="+query.Token), nil
+	return path + "?labelSelector=" + url.QueryEscape(query.Label), nil
 }
 
 func decodeWatchObject(query mergebot.BuildWatchQuery, data json.RawMessage) (mergebot.BuildWatchObject, error) {
@@ -364,16 +339,16 @@ func decodeWatchObject(query mergebot.BuildWatchQuery, data json.RawMessage) (me
 		object.Pod, metadata = &pod, p.Metadata.kubeObjectMetadata
 	}
 	if metadata.ResourceVersion == "" {
-		return mergebot.BuildWatchObject{}, errors.New("mergebotbuild: worker object has no resourceVersion")
+		return mergebot.BuildWatchObject{}, errors.New("mergebotbuild: watched object has no resourceVersion")
 	}
 	object.Version = metadata.ResourceVersion
 	object.Token = metadata.Labels[query.Label]
 	return object, nil
 }
 
-// ListWatch reads a consistent snapshot of an attempt's objects and its collection resourceVersion.
-func (w Workers) ListWatch(ctx context.Context, query mergebot.BuildWatchQuery) (mergebot.BuildWatchBatch, error) {
-	k, path, err := w.watchCollection(query)
+// ListWatch reads a consistent snapshot of Dispatch's objects and its collection resourceVersion.
+func (k *Kube) ListWatch(ctx context.Context, query mergebot.BuildWatchQuery) (mergebot.BuildWatchBatch, error) {
+	path, err := k.watchCollection(query)
 	if err != nil {
 		return mergebot.BuildWatchBatch{}, err
 	}
@@ -388,7 +363,7 @@ func (w Workers) ListWatch(ctx context.Context, query mergebot.BuildWatchQuery) 
 		return mergebot.BuildWatchBatch{}, err
 	}
 	if list.Metadata.ResourceVersion == "" || list.Metadata.Continue != "" {
-		return mergebot.BuildWatchBatch{}, errors.New("mergebotbuild: worker list did not give a complete versioned snapshot")
+		return mergebot.BuildWatchBatch{}, errors.New("mergebotbuild: list did not give a complete versioned snapshot")
 	}
 	batch := mergebot.BuildWatchBatch{Version: list.Metadata.ResourceVersion, Snapshot: true}
 	for _, item := range list.Items {
@@ -401,20 +376,20 @@ func (w Workers) ListWatch(ctx context.Context, query mergebot.BuildWatchQuery) 
 	return batch, nil
 }
 
-// Watch streams an attempt's object changes and bookmarks from version until the stream closes or consume returns an error.
-func (w Workers) Watch(ctx context.Context, query mergebot.BuildWatchQuery, version string, consume func(mergebot.BuildWatchBatch) error) error {
-	k, path, err := w.watchCollection(query)
+// Watch streams the changes of Dispatch's objects and bookmarks from version until the stream
+// closes or consume returns an error.
+func (k *Kube) Watch(ctx context.Context, query mergebot.BuildWatchQuery, version string, consume func(mergebot.BuildWatchBatch) error) error {
+	path, err := k.watchCollection(query)
 	if err != nil {
 		return err
 	}
 	if version == "" {
-		return errors.New("mergebotbuild: worker watch requires a resourceVersion")
+		return errors.New("mergebotbuild: watch requires a resourceVersion")
 	}
 	params := url.Values{
 		"watch":               {"true"},
 		"resourceVersion":     {version},
 		"allowWatchBookmarks": {"true"},
-		"timeoutSeconds":      {"45"},
 	}
 	resp, err := k.request(ctx, http.MethodGet, path+"&"+params.Encode(), nil)
 	if err != nil {
@@ -440,7 +415,7 @@ func (w Workers) Watch(ctx context.Context, query mergebot.BuildWatchQuery, vers
 		}
 		if err := decoder.Decode(&event); err != nil {
 			if input.N == 0 {
-				return errors.New("mergebotbuild: worker watch reached the response size limit")
+				return errors.New("mergebotbuild: watch reached the response size limit")
 			}
 			return err
 		}
@@ -451,6 +426,7 @@ func (w Workers) Watch(ctx context.Context, query mergebot.BuildWatchQuery, vers
 			if err != nil {
 				return err
 			}
+			object.Deleted = event.Type == "DELETED"
 			batch = mergebot.BuildWatchBatch{Version: object.Version, Objects: []mergebot.BuildWatchObject{object}}
 		case "BOOKMARK":
 			var bookmark struct {
@@ -460,7 +436,7 @@ func (w Workers) Watch(ctx context.Context, query mergebot.BuildWatchQuery, vers
 				return err
 			}
 			if bookmark.Metadata.ResourceVersion == "" {
-				return errors.New("mergebotbuild: worker bookmark has no resourceVersion")
+				return errors.New("mergebotbuild: bookmark has no resourceVersion")
 			}
 			batch.Version = bookmark.Metadata.ResourceVersion
 		case "ERROR":
@@ -476,7 +452,7 @@ func (w Workers) Watch(ctx context.Context, query mergebot.BuildWatchQuery, vers
 			}
 			return statusError{code: status.Code, body: status.Message[:min(len(status.Message), kubeStatusTextLimit)]}
 		default:
-			return fmt.Errorf("mergebotbuild: unexpected worker watch event type %.100q", event.Type)
+			return fmt.Errorf("mergebotbuild: unexpected watch event type %.100q", event.Type)
 		}
 		if err := consume(batch); err != nil {
 			return err
@@ -485,7 +461,6 @@ func (w Workers) Watch(ctx context.Context, query mergebot.BuildWatchQuery, vers
 }
 
 var (
-	_ mergebot.BuildManager     = (*Kube)(nil)
-	_ mergebot.BuildBucket      = Bucket{}
-	_ mergebot.BuildWatchSource = Workers(nil)
+	_ mergebot.BuildManager = (*Kube)(nil)
+	_ mergebot.BuildBucket  = Bucket{}
 )

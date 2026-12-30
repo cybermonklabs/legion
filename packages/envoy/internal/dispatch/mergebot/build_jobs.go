@@ -21,7 +21,6 @@ const (
 	DefaultBuildAdmitLimit = 60 * time.Minute
 	DefaultBuildEndGrace   = 15 * time.Minute
 	DefaultBuildDeadline   = 10800 * time.Second
-	DefaultBuildInterval   = 30 * time.Second
 	// DefaultBuildMaxObject bounds each object of a run that Dispatch reads into memory.
 	DefaultBuildMaxObject = 256 << 20
 	// DefaultBuildMaxRun bounds the bytes of all of a run's objects that Dispatch holds at once.
@@ -55,15 +54,15 @@ type WriterPin struct {
 type BuildSettings struct {
 	Namespace                  string
 	TokenLabel                 string
+	// Worker is the worker cluster where the Job templates place Dispatch's Jobs. Dispatch reads
+	// no other: a Job that the manager places elsewhere is lost.
 	Worker                     string
-	ClusterAnnotation          string
 	Bucket, Prefix             string
 	NativeJob, ArmJob, KataJob json.RawMessage
 	Parts                      int
 	AdmitLimit                 time.Duration
 	EndGrace                   time.Duration
 	Deadline                   time.Duration
-	Interval                   time.Duration
 	MaxObjectBytes             int64
 	MaxRunBytes                int64
 	NativePlatform             string
@@ -88,9 +87,6 @@ func (s BuildSettings) WithDefaults() BuildSettings {
 	if s.Deadline == 0 {
 		s.Deadline = DefaultBuildDeadline
 	}
-	if s.Interval == 0 {
-		s.Interval = DefaultBuildInterval
-	}
 	if s.MaxObjectBytes == 0 {
 		s.MaxObjectBytes = DefaultBuildMaxObject
 	}
@@ -109,7 +105,7 @@ func (s BuildSettings) WithDefaults() BuildSettings {
 // Validate refuses settings that leave a name of the build service unset.
 func (s BuildSettings) Validate() error {
 	var missing []string
-	for name, v := range map[string]string{"namespace": s.Namespace, "token label": s.TokenLabel, "bucket": s.Bucket, "prefix": s.Prefix} {
+	for name, v := range map[string]string{"namespace": s.Namespace, "token label": s.TokenLabel, "worker": s.Worker, "bucket": s.Bucket, "prefix": s.Prefix} {
 		if v == "" {
 			missing = append(missing, name)
 		}
@@ -126,12 +122,6 @@ func (s BuildSettings) Validate() error {
 	}
 	if !strings.HasSuffix(s.Prefix, "/") {
 		return fmt.Errorf("build-service tester: prefix %q does not end in /", s.Prefix)
-	}
-	if s.Worker == "" && s.ClusterAnnotation != "" {
-		return errors.New("build-service tester: cluster_annotation requires worker")
-	}
-	if s.Worker != "" && s.ClusterAnnotation == "" {
-		return errors.New("build-service tester: worker requires cluster_annotation")
 	}
 	if s.RemoteCache == "" {
 		if s.CacheCredentialHelper != "" {
@@ -324,9 +314,6 @@ func (s BuildSettings) renderJob(req buildJobRequest) (json.RawMessage, bool, er
 		return nil, false, errors.New("build-service tester: the Job template has no pod spec")
 	}
 	setBuildMetadataValue(podTemplate, "labels", s.TokenLabel, req.Token)
-	if s.Worker != "" {
-		setBuildMetadataValue(podTemplate, "annotations", s.ClusterAnnotation, s.Worker)
-	}
 	if current, ok := podSpec["activeDeadlineSeconds"].(float64); !ok || int64(current) > deadline {
 		podSpec["activeDeadlineSeconds"] = deadline
 	}
