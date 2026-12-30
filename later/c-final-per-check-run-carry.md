@@ -1,6 +1,6 @@
 # Part C: run-or-carry list for the frozen candidate
 
-- Candidate: `39aaf09edf24c70b459cd449c282aaedef511149`. The head of #16358 is now `108a38117378d1d185d29d338757f704814352c5`. It differs only in `skills/envoy/SKILL.md` and two changelog entries, and holds no other change to code or tests. So every row here counts for it: the scripted model does not act on the skill's words. It differs from `fed742864339e58171a3646a99fc901474842cb4` only in the unit test file `host-records-stop-returns.test.ts`. This list was first made for `494bfce5`. `9dea2775` then changed three lines in `copiedFollows`, and `fed74286` changed about 20 lines in `extensions/envoy.ts`, as the last three rows of the next table say. No row's decision changes by either. It holds main `06f2ab4dcf8e55502d9f8d943893a9fb95f4332f`.
+- Candidate: `39aaf09edf24c70b459cd449c282aaedef511149`. The head of #16358 is now `d8a888daf895a46fddbab10b39137b20c20967dc`, which merges main `1f0680d3`. Every row here counts for it too, as "The merge of main" below says. Before it stood `108a38117378d1d185d29d338757f704814352c5`, which differs only in `skills/envoy/SKILL.md` and two changelog entries, and holds no other change to code or tests. So every row here counts for it: the scripted model does not act on the skill's words. It differs from `fed742864339e58171a3646a99fc901474842cb4` only in the unit test file `host-records-stop-returns.test.ts`. This list was first made for `494bfce5`. `9dea2775` then changed three lines in `copiedFollows`, and `fed74286` changed about 20 lines in `extensions/envoy.ts`, as the last three rows of the next table say. No row's decision changes by either. It holds main `06f2ab4dcf8e55502d9f8d943893a9fb95f4332f`.
 - Prior tested head: `b40986ef56c578e16e561fb891a7f379b04260d6`, on main `85babb4cd3fa44a0d047af4af58c1374dac9c974`.
 - Driver: `f108a8cb0a26bcda5b8499f15825fedc5e9bf64d` for the rows still to run. The carried rows name their runs.
 - Authority: spec v50, Verification v44, and the architect's bar in dispatch://INFRA-8612/comment/b8f0d1a0-5978-46ee-a6ec-9d403f6cffdf. The bar says: "your runs on `b40986ef` count for each row that these five don't touch. At the pushed head: the rows with a Stop or a Retry of a typed message, the fork, and one plain pass over the rest of the list's first rows."
@@ -160,6 +160,16 @@ These changes came with main and not with part C. I propose no run for them beyo
 - **Pods:** the two pod rows are the ones whose store or proxy only a pod has. Other schedules allow a pod too, and their runs are local.
 - The control of `handled/command-deadline-*` with the deadline off has never run.
 - `outage/line-stops-nothing` passed only with the corrected fixture (52630659335). Its first run failed on the fixture.
+
+## The merge of main
+
+`d8a888da` merges main `1f0680d3` into `108a3811`. No row runs again:
+
+- **Part C's own lines** are the same before and after in all 284 files but `packages/contracts/src/dispatch-api-constants.ts`, where a comment was merged by hand.
+- **Oh My Pi plugin:** main brings the guard that turns off Oh My Pi's own `ask` tool, picture data for the live view, and a change to the NATS login with a broker token. No row uses that tool or that login.
+- **Listener:** log lines, counters, stop handling, and a shortcut that skips a subject with no message. The start position, the expiry walk and the notices decide as before.
+- **Dispatch:** the code that sends, retries, stops and accepts moved to `api/core` and decides as before. The outbox has a NATS connection of its own. In this rig it still sends one message at a time.
+- An independent reader found no row to run again. It could not read all of Dispatch's sending code, and I read that part. Neither of us read each database migration.
 
 ## The independent read
 
