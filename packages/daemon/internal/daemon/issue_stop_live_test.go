@@ -41,7 +41,7 @@ func TestAStoppedTreeStaysStoppedAcrossARestartAndItsRootsResumeUntilEachIssuesO
 	r := newOwnerStepsRig(t, newLiveProofOn(t, natsURL), startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL}), 1, config.Project{},
 		func(r *ownerStepsRig) { r.cfg.DispatchTokenBroker, r.cfg.DispatchTokenFile = true, "" })
 	root := r.key
-	plan := r.document("plan.md", ":::plan_task{#a role=\"implementer\" agent=\"implementer\" merges=\"false\"}\nMake the change the issue asks for.\n:::\n")
+	plan := r.document("plan.md", ":::plan_task{#a steps=\"implementer reviewer\"}\nMake the change the issue asks for.\n:::\n")
 	if status, body := r.registerPlan(plan, 1); status != http.StatusOK {
 		t.Fatalf("register_plan of %s's task-form plan = %d %s, want 200", root, status, body)
 	}
