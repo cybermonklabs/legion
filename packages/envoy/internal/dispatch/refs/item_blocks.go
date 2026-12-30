@@ -1469,9 +1469,7 @@ func IndexOwedItemBlocks(ctx context.Context, pool Pool, item OwedItemBlock, ori
 	if err != nil {
 		return false, err
 	}
-	if afterReindexPlan != nil {
-		afterReindexPlan()
-	}
+	reindexPlanned()
 	if pmdoc.ServedSchema() != schema {
 		return false, nil
 	}

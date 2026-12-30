@@ -497,6 +497,7 @@ go_test(
         "refused_suffix_room_test.go",
         "refused_update_writers_test.go",
         "removed_by_lock_steps_test.go",
+        "removed_restore_hooks_test.go",
         "removed_restore_test.go",
         "render_formatting_test.go",
         "render_reuse_hooks_test.go",
