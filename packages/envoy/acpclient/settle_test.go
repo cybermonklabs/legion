@@ -107,7 +107,7 @@ func TestAnAnswerWaitsForTheNotificationsBeforeIt(t *testing.T) {
 // first is then seen to end it, on every run.
 func TestTheReadersCauseIsKeptBeforeThePipeEnds(t *testing.T) {
 	t.Parallel()
-	c := &Conn{queue: make(chan notification, 1), broken: make(chan struct{})}
+	c := &Conn{queue: make(chan notification, 1)}
 	c.cond = sync.NewCond(&c.mu)
 	toSDK, fromSplit := io.Pipe()
 
