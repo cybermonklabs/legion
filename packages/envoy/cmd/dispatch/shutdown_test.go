@@ -37,9 +37,9 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/dispatchlog"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
@@ -513,7 +513,7 @@ func TestShutdownWaitsForDeliveryWorkBeforeClosingThePool(t *testing.T) {
 }
 
 type stallingPublisher struct {
-	bustest.NoBatches
+	envoybustest.NoBatches
 	entered, release chan struct{}
 	once             sync.Once
 }
@@ -522,7 +522,7 @@ func (p *stallingPublisher) Connected() bool { return true }
 
 func (p *stallingPublisher) ConnectionChanged() <-chan struct{} { return nil }
 
-func (p *stallingPublisher) WindowUntil(func() time.Time) bus.Sender { return p }
+func (p *stallingPublisher) WindowUntil(func() time.Time) envoybustest.Sender { return p }
 
 func (p *stallingPublisher) PublishAsync(contracts.Envelope) <-chan error {
 	p.once.Do(func() { close(p.entered) })
@@ -532,7 +532,7 @@ func (p *stallingPublisher) PublishAsync(contracts.Envelope) <-chan error {
 	return answer
 }
 
-func (p *stallingPublisher) Request(string, contracts.Envelope, bus.RequestOptions) <-chan error {
+func (p *stallingPublisher) Request(string, contracts.Envelope, envoybustest.RequestOptions) <-chan error {
 	return p.PublishAsync(contracts.Envelope{})
 }
 
@@ -709,7 +709,7 @@ func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 		t.Fatalf("seed the delivery settings: %v", err)
 	}
 	_, natsURL := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
+	envoybustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
 	publisher := connectEventPublisher(t, natsURL)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -753,8 +753,8 @@ func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 	app := testGitHubApp(t, githubServer.URL)
 
 	stopIntakes, err := delivery.StartIntakes(ctx, delivery.IntakeDeps{
-		Connect: func(name string) (*bus.Client, error) {
-			return bus.Connect([]string{natsURL}, bus.WithName(name))
+		Connect: func(name string) (*envoybustest.Client, error) {
+			return envoybustest.Connect([]string{natsURL}, envoybustest.WithName(name))
 		},
 		Pool:       database.Pool,
 		Leases:     intakeLeasesOf(t, database.Pool),
@@ -767,7 +767,7 @@ func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 	}
 	t.Cleanup(stopIntakes)
 	consumer := func() *natsgo.ConsumerInfo {
-		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		info, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 		if err != nil {
 			return nil
 		}
@@ -847,11 +847,11 @@ func testGitHubApp(t *testing.T, baseURL string) *githubapp.Client {
 	return app
 }
 
-func connectEventPublisher(t *testing.T, natsURL string) *bus.Client {
+func connectEventPublisher(t *testing.T, natsURL string) *envoybustest.Client {
 	t.Helper()
-	publisher, err := bus.Connect([]string{natsURL},
-		bus.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())),
-		bus.WithPublishAcknowledgementClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
+	publisher, err := envoybustest.Connect([]string{natsURL},
+		envoybustest.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())),
+		envoybustest.WithPublishAcknowledgementClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	if err != nil {
 		t.Fatalf("connect the event publisher: %v", err)
 	}
@@ -863,8 +863,8 @@ func TestAPanicAfterTheIntakesStartEndsTheProcess(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	_, natsURL := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
-	publisher, err := bus.Connect([]string{natsURL})
+	envoybustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
+	publisher, err := envoybustest.Connect([]string{natsURL})
 	if err != nil {
 		t.Fatalf("connect the publisher: %v", err)
 	}
@@ -874,8 +874,8 @@ func TestAPanicAfterTheIntakesStartEndsTheProcess(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	stopIntakes, err := delivery.StartIntakes(ctx, delivery.IntakeDeps{
-		Connect: func(name string) (*bus.Client, error) {
-			return bus.Connect([]string{natsURL}, bus.WithName(name))
+		Connect: func(name string) (*envoybustest.Client, error) {
+			return envoybustest.Connect([]string{natsURL}, envoybustest.WithName(name))
 		},
 		Pool:       database.Pool,
 		Leases:     intakeLeasesOf(t, database.Pool),
@@ -1620,12 +1620,12 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	} else {
 		environment["NATS_URLS"] = options.NATSURL
 		if !options.SkipProvision {
-			bustest.ProvisionStream(t, []string{options.NATSURL}, testnatsstream.Settings{})
+			envoybustest.ProvisionStream(t, []string{options.NATSURL}, testnatsstream.Settings{})
 			_, js := streamCheckBus(t, options.NATSURL)
-			if err := bustest.ProvisionPrivateProjects(js, 1); err != nil {
+			if err := envoybustest.ProvisionPrivateProjects(js, 1); err != nil {
 				t.Fatalf("provision private-projects bucket: %v", err)
 			}
-			if err := bustest.ProvisionCIEvidence(js, 1); err != nil {
+			if err := envoybustest.ProvisionCIEvidence(js, 1); err != nil {
 				t.Fatalf("provision CI evidence streams: %v", err)
 			}
 		}

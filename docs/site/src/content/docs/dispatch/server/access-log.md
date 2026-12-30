@@ -96,7 +96,7 @@ The handler declares another answer kind before header commitment:
 - Each frame of an event stream (the going-request and going-run streams, and the model-draft streams of a Rewrite and a Define) has one 10 s budget, which starts where the frame begins and covers its writes and its flush.
   The stream has no total duration bound, and a pause between its frames cuts nothing.
 
-- The unpaged issue listing (`GET /api/v1/issues` streamed) ends every write at its own bound, counted from the listing's start.
+- Each streamed listing (`GET /api/v1/issues` without a page, and `GET /api/v1/projects/{key}/artifacts`) ends every write at its own bound, counted from the listing's start.
   The bound is 130 s unless `DISPATCH_ISSUE_STREAM_BOUND` sets another.
   The whole-answer budget does not apply to it once it writes; an error it answers before its first write is a whole answer.
 

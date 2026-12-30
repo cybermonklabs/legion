@@ -4,7 +4,8 @@ body: |-
   download write to 20 seconds, and each event-stream frame's writes and flush to
   10 seconds; the going-request, going-run and model-draft streams are event
   streams, and a pause between their frames cuts nothing. The unpaged issue
-  listing ends its writes at its own bound, 130 seconds from its start unless
+  listing and a project's artifact listing each end their writes at a bound of
+  their own, 130 seconds from the listing's start unless
   `DISPATCH_ISSUE_STREAM_BOUND` sets another. Downloads and event streams have
   no total duration bound, a download write's budget starts after its source
   read, and upgraded sockets retain their protocol's write limits. A request
