@@ -102,7 +102,6 @@ func answeringBroker(t *testing.T, status int, body map[string]any) string {
 	return server.URL
 }
 
-// If this test fails because it is brittle, delete it.
 func TestNatscredPrintsNoCredential(t *testing.T) {
 	token := madeUpToken(madeUpClaims())
 	parts := strings.Split(token, ".")
