@@ -65,6 +65,7 @@ export function WaitingDialog({
   useEffect(() => {
     const wait = new AbortController();
     const listens = { capture: true, signal: wait.signal };
+    window.addEventListener("pointerdown", moveOn, listens);
     window.addEventListener("click", moveOn, listens);
     window.addEventListener("focusin", moveOn, listens);
     window.addEventListener("keydown", press, listens);

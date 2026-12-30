@@ -202,6 +202,8 @@ test("a dialog that opened before the code has come keeps the screen and the foc
 for (const [how, moveOn] of Object.entries({
   "presses another control": (user: UserEvent, { elsewhere }: OpenedPage) => user.click(elsewhere),
   "presses the page itself": (user: UserEvent) => user.click(document.body),
+  "presses another control with a screen reader": async (_user: UserEvent, page: OpenedPage) =>
+    act(() => page.elsewhere.click()),
   "goes to a text field": async (_user: UserEvent, { search }: OpenedPage) =>
     act(() => search.focus()),
   "uses a key on another control": async (user: UserEvent) => {
@@ -221,6 +223,32 @@ for (const [how, moveOn] of Object.entries({
     expect(document.activeElement).toBe(kept);
   });
 }
+
+for (const [where, target] of Object.entries({
+  "another control": ({ elsewhere }: OpenedPage) => elsewhere,
+  "the page itself": () => document.body,
+})) {
+  test(`a press on ${where} that is not let go yet, or ends as a drag, takes the wait back`, async () => {
+    const page = openPage();
+    await page.user.click(page.opener);
+    await page.user.pointer({ keys: "[MouseLeft>]", target: target(page) });
+    await arrives();
+    expect(waiting()).toBeNull();
+    expect(dialog()).toBeNull();
+
+    await page.user.pointer([{ target: page.search }, { keys: "[/MouseLeft]" }]);
+    expect(dialog()).toBeNull();
+  });
+}
+
+test("a second press on the control that asked for the dialog leaves the wait as it is", async () => {
+  const { opener, user } = openPage();
+  await user.click(opener);
+  await user.pointer({ keys: "[MouseLeft>]", target: opener });
+  expect(waiting()).not.toBeNull();
+  await arrives();
+  expect(dialog()).toBeVisible();
+});
 
 test("code that cannot load says so in a dialog, whose Close gives the focus back, and the next press asks for it again", async () => {
   const { opener, user } = openPage();

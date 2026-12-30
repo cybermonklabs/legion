@@ -1,6 +1,7 @@
-import { Dialog, DialogPopup, type DialogPopupProps } from "@legion/design/ui";
+import type { DialogPopupProps } from "@legion/design/ui";
 import type { ReactNode, RefObject } from "react";
 
+import type { PanelParts } from "../../components/panel-parts-loader";
 import { usePackageDialog } from "./useDialog";
 
 export interface AppDialogProps
@@ -17,8 +18,9 @@ export function AppDialogBody({
   initialFocusRef,
   label,
   onClose,
+  parts: { Dialog, DialogPopup },
   ...popup
-}: AppDialogProps): ReactNode {
+}: AppDialogProps & { readonly parts: PanelParts }): ReactNode {
   const dialog = usePackageDialog({ initialFocusRef, onClose });
   return (
     <Dialog {...dialog.root}>

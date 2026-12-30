@@ -1,4 +1,3 @@
-export { Radio, RadioGroup } from "@legion/design/ui";
-export { AppDialogBody } from "../features/shell/AppDialogBody";
+export { Dialog, DialogPopup, Radio, RadioGroup } from "@legion/design/ui";
 export { DisplayChoices } from "./DisplayChoices";
 export { PanelPopoverBody } from "./PanelPopoverBody";
