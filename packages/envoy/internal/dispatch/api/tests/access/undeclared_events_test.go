@@ -84,7 +84,7 @@ func TestAnUndeclaredEventIsReadWhileNothingIsHidden(t *testing.T) {
 	}
 	both := []string{apitest.BrokerTestProject, apitest.PrivateTestProject}
 	require("with everything public", both, map[string]bool{"bob": true, apitest.BrokerTestPerson: true})
-	testserver.SeedMember(t, rig.Database, rig.Deps, "carol", "restricted", apitest.BrokerTestProject)
+	limitMember(t, rig.Database, "carol", apitest.BrokerTestProject)
 	require("with everything public and one person limited", both, map[string]bool{"bob": true, apitest.BrokerTestPerson: true})
 	require("with everything public, for the limited person", []string{apitest.BrokerTestProject}, map[string]bool{"carol": false})
 	rig.MakePrivate(t)

@@ -112,7 +112,7 @@ func TestV2EventPagesUseTheCanonicalActorProjection(t *testing.T) {
 	for _, kind := range []string{"ask.opened", "ask.answered", "ask.edited", "ask.resolved", "ask.handed_back", "ask.asked_of", "ask.anchor_refreshed"} {
 		cases = append(cases, actorCase{kind: kind, approval: true, actor: hidden, concealed: true}, actorCase{kind: kind, actor: hidden, concealed: true})
 	}
-	for _, kind := range []string{"issue.updated", "comment.created", "message.created", "result.recorded", "tour.marker"} {
+	for _, kind := range []string{"issue.updated", "comment.created", "message.created", "result.recorded", "issue.closed"} {
 		cases = append(cases, actorCase{kind: kind, actor: hidden, concealed: true}, actorCase{kind: kind, actor: source})
 	}
 	cases = append(cases,

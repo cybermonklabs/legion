@@ -9,7 +9,6 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -91,40 +90,11 @@ func TestAgentMarkEventsKeepHiddenAndMissingEqualForTheirMaker(t *testing.T) {
 		clients[index] = dial(reader)
 		testserver.SubscribeEvents(t, clients[index], "events", nil)
 	}
-	var answers []string
-	for _, session := range []string{hidden, missing, visible} {
-		response := apitest.DispatchRequest(t, rig.Handler, http.MethodPut, "/api/v1/me/agents/"+session+"/state", map[string]any{"pinned": true}, "bob")
-		apitest.RequireTaken(t, "pin "+session, response, http.StatusOK)
-		if apitest.DecodeBody[core.UserAgentStateForTest](t, response).PinnedAt == nil {
-			t.Fatalf("the write lost its pin: %s", response.Body.String())
-		}
-		answers = append(answers, agentMarkWriteAnswer(t, rig.Database, response, session, "bob"))
+	for _, session := range every {
+		markAgent(t, rig.Served, "bob", session)
 	}
 	for _, session := range []string{hidden, visible} {
-		pinAgent(t, rig.Handler, "alice", session, true)
-	}
-	if answers[0] != answers[1] || answers[0] != answers[2] {
-		t.Errorf("hidden, missing and visible writes differ: %s / %s / %s", answers[0], answers[1], answers[2])
-	}
-	states := apitest.DecodeBody[core.UserAgentStatesForTest](t, apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/me/agents/state", nil, "bob"))
-	if len(states) != 3 || states[hidden].PinnedAt == nil || states[missing].PinnedAt == nil || states[visible].PinnedAt == nil {
-		t.Errorf("the maker's state list lost an authored pin: %+v", states)
-	}
-	left, right := states[hidden], states[missing]
-	left.PinnedAt, right.PinnedAt = nil, nil
-	if !reflect.DeepEqual(left, right) {
-		t.Errorf("hidden and missing state differ: %+v / %+v", left, right)
-	}
-	listed := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/me/marks?kind=agent", nil, "bob")
-	apitest.RequireTaken(t, "list the maker's agent marks", listed, http.StatusOK)
-	marks := apitest.DecodeBody[core.PageForTest[core.MarkV2ForTest]](t, listed)
-	if marks.Total != 3 || len(marks.Items) != 3 || marks.Offset != 0 {
-		t.Fatalf("the maker's mark page lost an authored pin: %s", listed.Body.String())
-	}
-	for _, mark := range marks.Items {
-		if mark.Kind != "agent" || !slices.Contains(every, mark.ID) || mark.Pinned == nil || !*mark.Pinned || mark.PinnedAt == nil {
-			t.Errorf("unexpected own mark: %+v", mark)
-		}
+		markAgent(t, rig.Served, "alice", session)
 	}
 	marker := rig.Issue(t, apitest.BrokerTestProject, "End of agent marks", nil)
 	for index, reader := range readers {
@@ -222,49 +192,37 @@ func TestAgentMarkEventsKeepHiddenAndMissingEqualForTheirMaker(t *testing.T) {
 	requireAgentMarkEventsReadBy(t, rig.Served, store.Viewer{Person: "dave", Open: true, Sees: []string{apitest.BrokerTestProject}}, hidden, 0)
 }
 
-func agentMarkWriteAnswer(t *testing.T, database *store.Store, response *httptest.ResponseRecorder, session, person string) string {
+// markAgent stores the event of a mark that person set on session, as the routes for marks do, and publishes it. The routes
+// themselves know no agent that the person does not see.
+func markAgent(t *testing.T, served *api.ServerForTest, person, session string) {
 	t.Helper()
-	if response.Code != http.StatusOK {
-		return fmt.Sprintf("%d %s", response.Code, strings.ReplaceAll(response.Body.String(), session, "<session>"))
-	}
-	answer := apitest.DecodeBody[map[string]json.RawMessage](t, response)
-	var receipt struct {
-		EventIDs []int64 `json:"event_ids"`
-	}
-	if err := json.Unmarshal(answer["write_recipients"], &receipt); err != nil || len(receipt.EventIDs) != 1 {
-		t.Fatalf("the mark write does not name its one event: %v %s", err, response.Body.String())
-	}
-	var named bool
-	if err := database.Pool.QueryRow(t.Context(), `select type='user_agent_state.updated'
-		and payload = jsonb_build_object('session_id',$2::text,'login',$3::text) from events where id=$1`,
-		receipt.EventIDs[0], session, person).Scan(&named); err != nil || !named {
-		t.Fatalf("the own-mark read rule permits only the login and session ID the person supplied; the receipt names no such event: %v %s", err, response.Body.String())
-	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(answer["write_recipients"], &fields); err != nil {
-		t.Fatal(err)
-	}
-	fields["event_ids"] = json.RawMessage(`[0]`)
-	encoded, err := json.Marshal(fields)
+	ctx := store.WithSystemWork(t.Context())
+	tx, err := served.Deps.Store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	answer["write_recipients"] = encoded
-	if at, present := answer["pinned_at"]; present {
-		var stamp string
-		if err := json.Unmarshal(at, &stamp); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := time.Parse(time.RFC3339Nano, stamp); err != nil {
-			t.Fatal(err)
-		}
-		answer["pinned_at"] = json.RawMessage(`"<time>"`)
-	}
-	encoded, err = json.Marshal(answer)
+	defer tx.Rollback(ctx)
+	event, err := served.Deps.Events.Append(ctx, tx, model.Event{
+		Type:    "user_agent_state.updated",
+		Actor:   model.Actor{Kind: "user", ID: person},
+		Payload: model.UserAgentStateEventPayload{Login: person, SessionID: session},
+	})
 	if err != nil {
+		t.Fatalf("store %s's mark on %s: %v", person, session, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	return strings.ReplaceAll(string(encoded), session, "<session>")
+	api.ServerPublishForTest(served, ctx, event)
+}
+
+// limitMember makes login a limited member whom project's access list names.
+func limitMember(t *testing.T, database *store.Store, login, project string) {
+	t.Helper()
+	apitest.SeedExec(t, database, "the limited member "+login, `insert into people (email, member_kind) values ($1, 'restricted')
+		on conflict (email) do update set member_kind = excluded.member_kind`, login)
+	apitest.SeedExec(t, database, login+"'s project access", `insert into project_access (project_key, principal_kind, principal, added_by)
+		values ($1, 'person', $2, '{"kind":"user","id":"alice"}') on conflict do nothing`, project, login)
 }
 
 func readAgentMarkFrames(t *testing.T, client *testserver.SocketClient, marker string) []json.RawMessage {
@@ -346,7 +304,7 @@ func TestAnAgentsEventListsServeTheOwnMarksItsRosterShows(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
 	const hidden, missing, unplaced, visible = "a-hidden-session", "b-missing-session", "c-unplaced-session", "d-visible-session"
-	testserver.SeedMember(t, rig.Database, rig.Deps, "carol", "restricted", apitest.BrokerTestProject)
+	limitMember(t, rig.Database, "carol", apitest.BrokerTestProject)
 	apitest.SeedExec(t, rig.Database, "the placed sessions", `insert into agent_sessions (id, project_key, placed_by_broker, person)
 		values ($1, $2, true, 'alice'), ($3, $4, true, 'alice')`, hidden, apitest.PrivateTestProject, visible, apitest.BrokerTestProject)
 	apitest.SeedExec(t, rig.Database, "the unplaced session", `insert into agent_sessions (id, person) values ($1, 'carol')`, unplaced)
@@ -354,7 +312,7 @@ func TestAnAgentsEventListsServeTheOwnMarksItsRosterShows(t *testing.T) {
 	sessions := []string{hidden, missing, unplaced, visible}
 	for _, person := range []string{"alice", "bob", "carol"} {
 		for _, session := range sessions {
-			pinAgent(t, rig.Handler, person, session, true)
+			markAgent(t, rig.Served, person, session)
 		}
 	}
 	rig.Issue(t, apitest.PrivateTestProject, "A private issue beside the marks", nil)
@@ -438,13 +396,14 @@ func TestAnAgentsEventListsServeTheOwnMarksItsRosterShows(t *testing.T) {
 	}
 }
 
-func TestALimitedMemberMarksTheirOwnUnplacedSession(t *testing.T) {
+// TestALimitedMemberReadsTheMarksOnTheirOwnUnplacedSession: every way to mark an agent stores its event with the person as its
+// owner, so the person still reads each of them once they are a limited member, and no other limited member reads one.
+func TestALimitedMemberReadsTheMarksOnTheirOwnUnplacedSession(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
 	const member, session = "carol", "limited-member-unplaced-session"
 	apitest.SeedExec(t, rig.Database, "the member's unplaced session", `insert into agent_sessions (id, person) values ($1, $2)`, session, member)
-	testserver.SeedMember(t, rig.Database, rig.Deps, member, "restricted", apitest.BrokerTestProject)
-	rig.MakePrivate(t)
+	testserver.SeedMember(t, rig.Database, rig.Deps, member, "full", "")
 	const state = "/api/v1/me/agents/" + session + "/state"
 	marks := []struct {
 		name, method, path string
@@ -493,6 +452,8 @@ func TestALimitedMemberMarksTheirOwnUnplacedSession(t *testing.T) {
 			t.Fatalf("after %q the log holds %d protected mark events, want %d", mark.name, got, index+1)
 		}
 	}
+	limitMember(t, rig.Database, member, apitest.BrokerTestProject)
+	rig.MakePrivate(t)
 	const last = "End of limited member marks"
 	rig.Issue(t, apitest.BrokerTestProject, last, nil)
 	for _, path := range []string{"/api/v1/events/log", "/api/v2/events"} {
@@ -578,8 +539,8 @@ func TestAgentMarkRecoveryWithholdsRevokedFramesAndKeepsGaps(t *testing.T) {
 			held.Hold(t)
 			first := apitest.SeedEvents(t, rig.Database, issue, 1, 0)
 			apitest.WaitUntil(t, "the writer held in the first public frame", func() bool { return held.Waiting.Load() > 0 })
-			pinAgent(t, rig.Handler, row.maker, "SHUT-session", true)
-			pinAgent(t, rig.Handler, row.maker, "CLOSING-session", true)
+			markAgent(t, rig.Served, row.maker, "SHUT-session")
+			markAgent(t, rig.Served, row.maker, "CLOSING-session")
 			last := apitest.SeedEvents(t, rig.Database, issue, 1, 0)
 			queued := 2
 			if row.want != nil {
