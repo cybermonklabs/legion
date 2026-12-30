@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -604,14 +605,14 @@ func checkoutOrigins(ctx context.Context, checkout string) ([2]string, error) {
 	firstEffective := strings.TrimSuffix(strings.TrimSuffix(string(effective), "\n"), "\r")
 	var reserved string
 	for i, origin := range [2]string{firstEffective, firstConfigured} {
-		repo, host := repositoryFromOrigin(origin)
-		if ValidRepo(repo) {
-			repos[i] = repo
+		if host := strings.ToLower(gitTransportHost(origin)); isEngineStoreEntryHost(host) {
+			if reserved == "" {
+				reserved = host
+			}
 			continue
 		}
-		host = strings.ToLower(host)
-		if reserved == "" && isEngineStoreEntryHost(host) {
-			reserved = host
+		if repo := repositoryFromOrigin(origin); ValidRepo(repo) {
+			repos[i] = repo
 		}
 	}
 	if repos == ([2]string{}) && reserved != "" {
@@ -643,40 +644,142 @@ func checkoutSource(repos [2]string, sources Sources) (Source, error) {
 	return Source{}, ErrUnlisted
 }
 
-func repositoryFromOrigin(origin string) (repo, transportHost string) {
+func repositoryFromOrigin(origin string) string {
 	var host, pathname string
 	if strings.Contains(origin, "://") {
 		locator, err := url.Parse(origin)
 		if err != nil {
-			return "", ""
+			return ""
 		}
 		switch locator.Scheme {
 		case "https", "http", "ssh", "git", "git+ssh", "ssh+git":
 		default:
-			return "", ""
+			return ""
 		}
 		host, pathname = locator.Hostname(), locator.EscapedPath()
-		transportHost = host
 	} else {
 		var found bool
 		host, pathname, found = strings.Cut(origin, ":")
 		if !found || strings.ContainsRune(host, '/') {
-			return "", ""
+			return ""
 		}
 		user, after, hasUser := strings.Cut(host, "@")
 		if hasUser {
 			if user == "" {
-				return "", ""
+				return ""
 			}
 			host = after
 		}
-		transportHost = host
-		if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
-			transportHost = host[1 : len(host)-1]
-		} else if !hasUser && strings.HasPrefix(pathname, ":") {
-			return "", ""
+		bracketed := strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]")
+		if !hasUser && !bracketed && strings.HasPrefix(pathname, ":") {
+			return ""
 		}
 	}
 	pathname = strings.TrimLeft(pathname, "/")
-	return host + "/" + strings.TrimSuffix(strings.TrimSuffix(pathname, "/"), ".git"), transportHost
+	return host + "/" + strings.TrimSuffix(strings.TrimSuffix(pathname, "/"), ".git")
+}
+
+func gitTransportHost(origin string) string {
+	scheme := 0
+	for scheme < len(origin) && isURLSchemeChar(scheme == 0, origin[scheme]) {
+		scheme++
+	}
+	if rest, helper := strings.CutPrefix(origin[scheme:], "::"); helper {
+		if strings.Contains(rest, "://") {
+			return gitTransportHost(rest)
+		}
+		return ""
+	}
+	if name, rest, found := strings.Cut(origin, "://"); found {
+		switch strings.ToLower(name) {
+		case "ssh", "git", "git+ssh", "ssh+git":
+			return sshDestinationHost(percentDecoded(rest), '/')
+		case "http", "https", "ftp", "ftps":
+			return curlHost(origin, rest)
+		}
+		return ""
+	}
+	colon, slash := strings.IndexByte(origin, ':'), strings.IndexByte(origin, '/')
+	if colon < 0 || 0 <= slash && slash < colon {
+		return ""
+	}
+	return sshDestinationHost(origin, ':')
+}
+
+func isURLSchemeChar(first bool, c byte) bool {
+	return 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || !first && (c == '+' || c == '-' || c == '.')
+}
+
+func sshDestinationHost(s string, separator byte) string {
+	open, end := -1, 0
+	if at := strings.Index(s, "@["); at >= 0 {
+		open = at + 1
+	} else if strings.HasPrefix(s, "[") {
+		open = 0
+	}
+	if open >= 0 {
+		if closing := strings.IndexByte(s[open+1:], ']'); closing >= 0 {
+			end = open + 1 + closing
+		} else {
+			open = -1
+		}
+	}
+	if path := strings.IndexByte(s[end:], separator); path >= 0 {
+		s = s[:end+path]
+	}
+	host, tail := s, s
+	if open >= 0 {
+		host, tail = s[:open]+s[open+1:end], s[end+1:]
+	}
+	port := false
+	if colon := strings.IndexByte(tail, ':'); colon >= 0 {
+		port = gitPort(tail[colon+1:])
+		if open < 0 && (port || colon == len(tail)-1) {
+			host = host[:colon]
+		}
+	}
+	if colon := strings.IndexByte(host, ':'); !port && colon >= 0 && gitPort(host[colon+1:]) {
+		host = host[:colon]
+	}
+	return host[strings.LastIndexByte(host, '@')+1:]
+}
+
+func gitPort(s string) bool {
+	digits := strings.TrimLeft(s, " \t\n\v\f\r")
+	negative := strings.HasPrefix(digits, "-")
+	if negative || strings.HasPrefix(digits, "+") {
+		digits = digits[1:]
+	}
+	port, err := strconv.ParseUint(digits, 10, 16)
+	return err == nil && (!negative || port == 0)
+}
+
+func curlHost(origin, rest string) string {
+	if locator, err := url.Parse(origin); err == nil {
+		return locator.Hostname()
+	}
+	if end := strings.IndexAny(rest, "/?#"); end >= 0 {
+		rest = rest[:end]
+	}
+	authority := rest[strings.LastIndexByte(rest, '@')+1:]
+	if strings.HasPrefix(authority, "[") {
+		return ""
+	}
+	host, _, _ := strings.Cut(authority, ":")
+	return percentDecoded(host)
+}
+
+func percentDecoded(s string) string {
+	var decoded strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] == '%' && i+2 < len(s) {
+			if b, err := hex.DecodeString(s[i+1 : i+3]); err == nil && b[0] != 0 {
+				decoded.WriteByte(b[0])
+				i += 2
+				continue
+			}
+		}
+		decoded.WriteByte(s[i])
+	}
+	return decoded.String()
 }
