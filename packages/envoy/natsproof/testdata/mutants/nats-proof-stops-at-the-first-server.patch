@@ -1,0 +1,15 @@
+# nats-proof-stops-at-the-first-server: the comparison ends at the first server that differs.
+# package: ./natsproof/
+# must fail: TestLiveAccountsThatDifferOnTwoServersAreAllNamed
+--- a/packages/envoy/natsproof/readings.go
++++ b/packages/envoy/natsproof/readings.go
+@@ -171,6 +171,9 @@
+ 	}
+ 	if r.complete {
+ 		for _, name := range servers {
++			if len(r.found) > 0 {
++				break
++			}
+ 			causes = append(causes, r.compare(answered[name], d.accounts)...)
+ 		}
+ 	}

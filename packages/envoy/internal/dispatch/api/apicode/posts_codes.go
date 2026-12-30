@@ -70,10 +70,6 @@ var (
 )
 
 var (
-	QueuedOnBus = both("QUEUED_ON_BUS", http.StatusNotFound, "The queued-messages test hook reads a process that queues targeted messages on the bus, not in the hook's recorder.")
-)
-
-var (
 	// RecoveryUnreadable refuses a request that needs a post a later build wrote with no message
 	// side, which this build does not hold: a repeat of a keyed write whose recovery point or stored
 	// answer names one, and a session's take or answer of a direct one, with a key or without.

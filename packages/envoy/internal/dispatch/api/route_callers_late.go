@@ -81,7 +81,7 @@ func (s *server) gateUploadActor(route core.ApiRoute, next http.HandlerFunc) htt
 				}
 				supplied = upload.Input.Supplied
 			}
-			_, err := s.BearerSessionActor(r, caller, supplied)
+			_, _, err := s.ResolveBearerSession(r, caller, supplied)
 			return true, err
 		})
 		defer prepared.close()
