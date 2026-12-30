@@ -2,21 +2,14 @@ package core
 
 import (
 	"context"
-
 	"errors"
 	"fmt"
-
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
-
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
-
-	"github.com/sjawhar/envoy/internal/dispatch/text"
-
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -76,15 +69,10 @@ func ModelFailure(failed *reviewer.ModelError) string {
 }
 
 func (s *Server) AskAddress(ctx context.Context, id string) string {
-	var issueKey, project, slug string
-	if err := s.Deps.Store.Pool.QueryRow(ctx, `
-		select coalesce(k.issue_key, ''), coalesce(a.project_key, ''), coalesce(a.slug, '')
-		from asks k left join artifacts a on a.id = k.artifact_id
-		where k.id = $1::uuid`, id).Scan(&issueKey, &project, &slug); err != nil {
-		return id
-	}
-	if address := refs.AskRef(text.Ref{IssueKey: issueKey, Project: project, Document: slug, ID: id}); address != "" {
-		return address
+	if facts, err := asks.FactsUnchecked(ctx, s.Deps.Store.Pool, id); err == nil {
+		if address := facts.Address(); address != "" {
+			return address
+		}
 	}
 	return id
 }
