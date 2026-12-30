@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	envoystore "github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -175,7 +176,7 @@ func DriveListener(t *testing.T, sessionsJSON string, interests map[string][]str
 			for _, session := range slices.Sorted(maps.Keys(interests)) {
 				topics := interests[session]
 				if subject != "" {
-					if topics = apitest.ListenerTopicsMatching(topics, subject); len(topics) == 0 {
+					if topics = envoystore.MatchingTopics(topics, subject); len(topics) == 0 {
 						continue
 					}
 				}
@@ -190,7 +191,7 @@ func DriveListener(t *testing.T, sessionsJSON string, interests map[string][]str
 				return
 			}
 			if subject != "" {
-				topics = apitest.ListenerTopicsMatching(topics, subject)
+				topics = envoystore.MatchingTopics(topics, subject)
 			}
 			core.WriteJSON(w, http.StatusOK, map[string]any{"session_id": session, "topics": topics, "updated_at": 1700000000000})
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":

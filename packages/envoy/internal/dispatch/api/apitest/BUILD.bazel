@@ -676,7 +676,6 @@ go_library(
         "//packages/envoy/internal/pglisten",
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/roles",
-        "//packages/envoy/internal/routing",
         "//packages/envoy/internal/session",
         "//packages/envoy/internal/store",
         "//packages/envoy/internal/testcleanup",
