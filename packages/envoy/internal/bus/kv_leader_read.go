@@ -288,12 +288,14 @@ func (kv KeyValue) leaderMessage(ctx context.Context, key string, revision uint6
 		return fmt.Errorf("read key %s of KV bucket %s at revision %d from its stream's leader: %w", key, kv.Bucket(), revision, err)
 	}
 	stream := "KV_" + kv.Bucket()
-	js, err := JetStreamOn(kv.streams.Conn())
+	conn := kv.streams.Conn()
+	js, err := JetStreamOn(conn)
 	if err != nil {
 		return nil, named(err)
 	}
+	js = unwatchedJetStream(js)
 	message, err := leaderGet(kv.owner, ctx, kv.owner.ownBucketReadTimeout(), stream, func(opt nats.JSOpt) (*nats.RawStreamMsg, error) {
-		return get(js, stream, opt)
+		return watchedOn(opt.(nats.ContextOpt).Context, kv.owner, conn, func() (*nats.RawStreamMsg, error) { return get(js, stream, opt) })
 	})
 	if errors.Is(err, nats.ErrMsgNotFound) {
 		return nil, nats.ErrKeyNotFound

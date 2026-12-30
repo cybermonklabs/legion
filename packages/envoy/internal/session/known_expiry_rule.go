@@ -193,6 +193,11 @@ func (e *KnownExpiry) Stop() {
 	}
 }
 
+// Untold reports whether a loss is on the record that no report covers.
+func (e *KnownExpiry) Untold() bool {
+	return e != nil && slices.ContainsFunc(e.Lost, func(lost ExpiryCandidate) bool { return !e.reported(lost.Key()) })
+}
+
 // Owes reports whether the session is owed the message under key.
 func (e *KnownExpiry) Owes(key ExpiryKey) bool {
 	return e != nil && slices.ContainsFunc(e.Owed, func(owed ExpiryCandidate) bool { return owed.Key() == key })

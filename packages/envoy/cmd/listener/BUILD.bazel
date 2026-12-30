@@ -1333,6 +1333,7 @@ go_test(
         "served_series_test.go",
         "server_change_test.go",
         "session_consumer_clean_stop_test.go",
+        "session_consumer_copy_behind_hooks_test.go",
         "session_consumer_deployed_subjects_test.go",
         "session_consumer_filter_fence_test.go",
         "session_consumer_finished_delete_test.go",

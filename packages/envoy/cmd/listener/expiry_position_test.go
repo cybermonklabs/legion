@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -271,7 +273,17 @@ func (r *expiryRig) judgeStop(t testing.TB) {
 	t.Helper()
 	evidence := r.relays.watchStop(r.sessionID)
 	defer evidence.release()
-	r.deps.consumers.keepSettledPosition(testwait.Context(t), r.sessionID, evidence)
+	r.saveAtStop(t, evidence)
+}
+
+func (r *expiryRig) saveAtStop(t testing.TB, evidence *stopEvidence) {
+	t.Helper()
+	gone := func(context.Context, string) (session.SessionEntry, error) {
+		return session.SessionEntry{}, natsgo.ErrKeyNotFound
+	}
+	if registered, err := r.deps.consumers.keepSettledPosition(testwait.Context(t), gone, r.sessionID, evidence); registered || err != nil {
+		t.Errorf("the save of a session with no entry found one: %t, %v", registered, err)
+	}
 }
 
 // newShiftedExpiryRig is a rig whose server tells the time that has passed, so that new mail is young after old mail.
