@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  After a restart of the hub, a session on the mail path `native` no longer waits for a database commit of
+  its own. The auth service writes the paths and the lists of projects of all sign-ins that wait at the same
+  moment in one transaction, so a wave of sign-ins on `native` ends about as soon as one on `legacy`. A
+  sign-in that comes alone goes out at once, and none is answered before its rows are stored. A statement
+  that the database refuses keeps out its own session alone. The regular deletion of old paths and lists
+  leaves a row that a sign-in has locked to its next round.
+time: 2026-12-30T18:10:00Z
+custom:
+    Issue: INFRA-9351

@@ -1,0 +1,14 @@
+# nats-people-lists-written-alone: the list of a sign-in is not written with the others that wait.
+# package: ./cmd/cipherd/
+# must fail: TestThePathAndTheListOfASignInAreWrittenTogether
+--- a/packages/envoy/cmd/cipherd/session_paths_boot.go
++++ b/packages/envoy/cmd/cipherd/session_paths_boot.go
+@@ -88,7 +88,7 @@
+ func newSessionPaths(pool *pgxpool.Pool, schema string, settings config.NATSSessionPaths, looks bool, metrics *natscallout.Metrics) sessionPaths {
+ 	writes := logindb.NewWrites(pool)
+ 	return sessionPaths{
+-		store: sessionpath.Store{Pool: pool, Schema: schema, Writes: writes}, lists: sessionlist.Store{Pool: pool, Schema: schema, Looks: looks, Writes: writes},
++		store: sessionpath.Store{Pool: pool, Schema: schema, Writes: writes}, lists: sessionlist.Store{Pool: pool, Schema: schema, Looks: looks},
+ 		rules: settings.Rules, text: settings.Install, metrics: metrics,
+ 	}
+ }

@@ -8,6 +8,7 @@ go_library(
         "logindb.go",
         "rows.go",
         "tx.go",
+        "writes.go",
     ],
     embedsrcs = glob(["migrations/**"]),  # keep
     importpath = "github.com/sjawhar/envoy/internal/cipher/logindb",
@@ -34,14 +35,18 @@ go_test(
     size = "small",
     srcs = [
         "dead_linux_test.go",
+        "export_test.go",
         "logindb_test.go",
         "pool_test.go",
         "silent_test.go",
+        "writes_test.go",
     ],
+    data = glob(["testdata/**"]),
     services = ["postgres"],
     deps = [
         ":logindb",
         "//packages/envoy/internal/cipher/natshold",
+        "//packages/envoy/internal/cipher/sessionlist",
         "//packages/envoy/internal/cipher/sessionpath",
         "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/cipher/store/storetest",
