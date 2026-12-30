@@ -242,7 +242,7 @@ export class ListOrder {
     const entry = this.#host.fails();
     if (entry === undefined) return false;
     this.#judge.saveFailed(entry);
-    this.#library.saveFailed(entry.id);
+    this.#library.saveFailed();
     return true;
   }
 

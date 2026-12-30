@@ -25,18 +25,18 @@ export class ListLibrary {
   #state: Follows;
 
   constructor(disk: Disk) {
-    this.#state = newFollows(disk);
+    this.#state = newFollows("s", disk);
   }
 
   get saves(): readonly NewsEntry[] {
     return this.#state.news;
   }
   get answers(): number {
-    return this.#state.listAnswers;
+    return this.#state.answeredCall;
   }
   get moment(): ListMoment {
-    const { listAnswers, savedNews } = this.#state;
-    return { listAnswers, savedNews };
+    const { answeredCall, savedNews } = this.#state;
+    return { answeredCall, savedNews };
   }
   get isHostAsked(): boolean {
     return isHostAsked(this.#state);
@@ -68,8 +68,8 @@ export class ListLibrary {
   saved(id: number): void {
     this.#state = saveNews(this.#state, id);
   }
-  saveFailed(id: number): void {
-    this.#state = askEndFailed(this.#state, id);
+  saveFailed(): void {
+    this.#state = askEndFailed(this.#state);
   }
   signIn(why: "rights" | "log"): void {
     this.#state = signIn(this.#state, why);
@@ -112,6 +112,7 @@ export class ListLibrary {
       },
       {
         firstList: this.#state.firstList,
+        now: 0,
         isOwn: true,
         isFree: true,
         isKnown: false,

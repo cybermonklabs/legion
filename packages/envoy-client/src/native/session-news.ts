@@ -63,7 +63,6 @@ export interface NewsQueue {
   readonly savedList?: KnownList;
   readonly news: readonly NewsEntry[];
   readonly newsCount: number;
-  readonly saved: ReadonlySet<string>;
 }
 
 export const listAt = ({ log_id, list_seq }: SessionListBase): ListAt => ({
@@ -113,11 +112,40 @@ export function isRemovalBeingSaved({ news }: NewsQueue, topic: string): boolean
   return news.some(({ news }) => removedBy(news).has(topic));
 }
 
+/** Whether a notice of the service about this topic, a move or a removal, still waits for the host's write. */
+export function isNoticeBeingSaved({ news }: NewsQueue, topic: string): boolean {
+  return news.some(({ news }) => removedBy(news).has(topic) || movedBy(news).includes(topic));
+}
+
+/** The topics that this notice says the service added after a move. */
+export const movedBy = ({ takenOn }: SessionNews): readonly string[] =>
+  takenOn.filter(({ reason }) => reason === "move").map(({ topic }) => topic);
+
 /** The topics that this notice says the service took off, and not another program. */
 export const removedBy = ({ takenOff }: SessionNews): ReadonlySet<string> =>
   new Set(
     takenOff.filter(({ reason }) => reason !== "changed_elsewhere").map(({ topic }) => topic)
   );
+
+type TopicWord = Omit<TopicChange, "topic">;
+
+export const isOfKnownTopic = ({ kind, wasFollowed }: TopicWord): boolean =>
+  kind === "follow" && wasFollowed === true;
+
+/** What the host keeps of its words on a topic after it has written this: where it hears that the topic is back, a follow is a new wish. */
+export function wordsAfter(
+  words: readonly TopicWord[],
+  topic: string,
+  news: SessionNews
+): readonly TopicWord[] {
+  const isRemoved = removedBy(news).has(topic);
+  const left = words.filter(
+    (word) => !news.answered.includes(word.id) && !(isRemoved && isOfKnownTopic(word))
+  );
+  return news.takenOn.some((word) => word.topic === topic)
+    ? left.map(({ id, kind }) => ({ id, kind }))
+    : left;
+}
 
 /** What the host knows of its topics after it has written this. */
 export function afterSave(before: KnownList | undefined, news: SessionNews): KnownList | undefined {
