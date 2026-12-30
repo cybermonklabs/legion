@@ -21,7 +21,7 @@ var (
 	misplacedLineKey          = parser.NewContextKey()
 )
 
-var addressBehindLabel = regexp.MustCompile(`(?s)^\[(?:[^\]\\]|\\.)*\]:\s*\S`)
+var addressBehindLabel = regexp.MustCompile(`(?s)^\[(?:[^\]\\]|\\.)*\]:\s*(?:<(?:[^>\\]|\\.)*>|\S+)`)
 
 type linkReferenceDefinitions struct{ parser.ParagraphTransformer }
 
@@ -71,8 +71,17 @@ func (t linkReferenceDefinitions) transformWhole(node *ast.Paragraph, reader gmt
 	kept := make([]int, 0, len(written))
 	for ; block != next; block = block.NextSibling() {
 		kept = lineStarts(kept, block.Lines(), reader.Source())
-		if definition, ok := block.(*ast.LinkReferenceDefinition); ok && !holdsItsAddress(definition, reader.Source()) {
+		definition, ok := block.(*ast.LinkReferenceDefinition)
+		if !ok {
+			continue
+		}
+		text := segmentsText(definition.Lines(), reader.Source())
+		address := addressBehindLabel.FindString(text)
+		if address == "" {
 			break
+		}
+		if address == text {
+			definition.Title = nil
 		}
 	}
 	for index, start := range written {
@@ -80,10 +89,6 @@ func (t linkReferenceDefinitions) transformWhole(node *ast.Paragraph, reader gmt
 			pc.Set(misplacedLineKey, start)
 		}
 	}
-}
-
-func holdsItsAddress(definition *ast.LinkReferenceDefinition, source []byte) bool {
-	return addressBehindLabel.MatchString(segmentsText(definition.Lines(), source))
 }
 
 func lineStarts(starts []int, lines *gmtext.Segments, source []byte) []int {

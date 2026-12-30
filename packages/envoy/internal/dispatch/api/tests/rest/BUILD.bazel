@@ -123,6 +123,7 @@ go_test(
         "queued_delivery_store_test.go",
         "read_only_token_test.go",
         "reason_802_close_test.go",
+        "refusal_bytes_test.go",
         "rejection_writes_test.go",
         "removal_indexed_check_test.go",
         "removal_request_test.go",

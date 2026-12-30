@@ -10,7 +10,7 @@ body: |-
   and names the word it refused. Each pool size is a
   setting with today's size as its default and a floor below which the boot, `config check`
   and `migrate` refuse it, as they refuse a size for a pool that the process's roles do not open:
-  `DISPATCH_POOL_SIZE_SHARED` (51), `_ROOMS` (4), `_ROOM_APPENDS` (8), `_COMPACTION` (2),
+  `DISPATCH_POOL_SIZE_SHARED` (48), `_ROOMS` (4), `_ROOM_APPENDS` (8), `_COMPACTION` (2),
   `_EVENT_HORIZON` (2), `_OUTBOX` (2), `_TEXT_TREES` (2) and `_LEASES` (the callers the roles
   declare). Only `worker` has lease callers, so a `DISPATCH_POOL_SIZE_LEASES` above 0 stops the
   boot of a process without it. Each process logs `dispatch: roles`, with its roles, its pool sizes, its connection
