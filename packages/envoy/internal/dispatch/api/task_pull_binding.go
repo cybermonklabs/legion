@@ -119,23 +119,15 @@ func (s *server) prepareTaskPullRequests(ctx context.Context, issue, callerProje
 }
 
 func (reads taskPullReads) lock(ctx context.Context, tx pgx.Tx) error {
-	if len(reads.observed) == 0 {
-		return nil
-	}
-	repositories := make([]string, 0, len(reads.observed))
-	numbers := make([]int, 0, len(reads.observed))
+	repositories, args := make([]string, 0, len(reads.observed)), make([]string, 0, len(reads.observed))
 	for ref := range reads.observed {
 		repositories = append(repositories, ref.Repository)
-		numbers = append(numbers, ref.Number)
+		args = append(args, refs.PullRequestHeadLockArg(ref.Repository, ref.Number))
 	}
 	if err := delivery.LockRepositoryHeadWrites(ctx, tx, repositories); err != nil {
 		return err
 	}
-	return store.ExecLockWait(ctx, tx, `
-		select pg_advisory_xact_lock(key)
-		from (select distinct `+refs.PullRequestHeadLockKeyOf("p.repo")+` as key
-		      from unnest($1::text[], $2::bigint[]) p(repo, number) order by key offset 0) locked`,
-		repositories, numbers)
+	return store.LockAdvisories(ctx, tx, refs.PullRequestHeadAdvisoryKey, args)
 }
 
 func bindTaskPullRequests(ctx context.Context, tx pgx.Tx, broker *events.Broker, plan *workflowstore.Plan, reads taskPullReads) error {
