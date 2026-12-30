@@ -133,6 +133,7 @@ const EMPTY_WORDS: Readonly<Record<string, string>> = {
   assignee: "Pick an assignee.",
   blocked_by: "A blocker row needs an issue.",
   components: "Name a component, or say in words to attach none.",
+  labels_add: "Name a label to add.",
   parent: "Write the parent as a key, such as DEMO-12.",
   priority: "Pick a priority.",
   reason: "A close needs a reason.",
@@ -152,7 +153,6 @@ const CLEARED_ON_ANY_ROW: Readonly<Record<string, unknown>> = {
   due_date: null,
   external_links: [],
   labels: [],
-  labels_add: [],
   spec: "",
 };
 
@@ -176,10 +176,11 @@ function valuesOf(value: unknown): Values {
 }
 
 function listOf(words: string): readonly string[] {
-  return words
+  const items = words
     .split(/[,\n]/u)
     .map((item) => item.trim())
     .filter((item) => item !== "");
+  return [...new Set(items)];
 }
 
 function strings(value: unknown): readonly string[] | undefined {
