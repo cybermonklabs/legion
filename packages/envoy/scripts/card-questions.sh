@@ -158,6 +158,10 @@ case "$command" in
       { cat "${workdir}/accessor.err" >&2; unknown "the read of whether the database has the version accessor failed"; }
     case "$accessor" in
       true)
+        # load-card-corpus refuses a step that makes a trigger, so psql loads what gives the corpus's rows their facts.
+        pg_url_run "$DATABASE_URL" psql -X -q -1 -v ON_ERROR_STOP=1 \
+          -f "${root}/packages/envoy/internal/dispatch/store/storetest/facts/hand_written_rows.sql" >"${workdir}/facts.log" 2>&1 ||
+          { cat "${workdir}/facts.log" >&2; unknown "the facts of the corpus's rows could not be prepared"; }
         if ! python3 -c 'import os, sys; os.execvpe(sys.argv[1], sys.argv[1:], {name: os.environ[name] for name in ("PATH", "DATABASE_URL")})' \
           "$binary" load-card-corpus "${workdir}/load-plan.jsonl" >"${corpus}/load.log" 2>&1; then
           tail -n 20 "${corpus}/load.log" >&2
@@ -165,6 +169,8 @@ case "$command" in
             unknown "the database has the version accessor, and the binary has no load-card-corpus to write through it"
           unknown "the corpus could not be loaded; the end of its log is above"
         fi
+        pg_url_run "$DATABASE_URL" psql -X -q -v ON_ERROR_STOP=1 -c 'drop schema by_hand cascade' >"${workdir}/facts.log" 2>&1 ||
+          { cat "${workdir}/facts.log" >&2; unknown "what gave the corpus's rows their facts could not be removed"; }
         ;;
       false)
         python3 "$measure" plan-sql --plan "${workdir}/load-plan.jsonl" >"${workdir}/corpus.sql"

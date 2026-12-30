@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -71,6 +72,7 @@ func asThePreviousBuild(t *testing.T, database *store.Store, issue string, write
 
 func beginAsThePreviousBuild(t *testing.T, database *store.Store, issue string) pgx.Tx {
 	t.Helper()
+	facts.LetRowsDiffer(t, database.Pool)
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {

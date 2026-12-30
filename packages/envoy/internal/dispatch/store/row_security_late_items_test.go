@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 type storedStatement struct {
@@ -47,6 +49,7 @@ var wholeTextKinds = []string{"ask", "comment", "document", "message"}
 func TestACopyTakesTheKeysOfAnItemThatComesAfterIt(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	facts.LoadHandWrittenRows(t, database.Pool)
 	seedContentProjects(t, database)
 	tables := slices.Sorted(maps.Keys(itemCopies))
 	kinds := kindsOfTables(t, database, tables)
