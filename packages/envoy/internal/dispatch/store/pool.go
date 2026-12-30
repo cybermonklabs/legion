@@ -1815,9 +1815,6 @@ func (p *Pool) applicationName(name string) string {
 // HealthCheckPeriod configured on the shared pool (WithMaxConnIdleTime).
 func (p *Pool) separateConfig(size int, name, applicationName string, settings map[string]string) *pgxpool.Config {
 	config := p.ConfigNamed(name)
-	if shared, ok := p.pool.Config().ConnConfig.Tracer.(*poolTracer); ok {
-		config.ConnConfig.Tracer = namedPool(config.ConnConfig.Tracer, name, shared.timer.times)
-	}
 	config.MaxConns = int32(size)
 	// Both minimums, not just MinConns: a floor inherited from the shared pool's DSN would be
 	// a target these pools cannot reach - pool_min_idle_conns=2 on a one-connection health
@@ -1924,10 +1921,13 @@ func (p *Pool) Config() *pgxpool.Config {
 }
 
 // ConfigNamed is Config for a pool or a connection of its own, which reports each of its sessions that Postgres ends for
-// sitting idle in a transaction (WithIdleSessionEnded), and counts the cancels of its statements (StatementCancels), under
-// name.
+// sitting idle in a transaction (WithIdleSessionEnded), counts the cancels of its statements (StatementCancels) and
+// observes its waits for a connection (namedPool) under name.
 func (p *Pool) ConfigNamed(name string) *pgxpool.Config {
 	config := p.pool.Config()
+	if shared, ok := config.ConnConfig.Tracer.(*poolTracer); ok {
+		config.ConnConfig.Tracer = namedPool(shared, name, shared.timer.times)
+	}
 	if p.idleSessionEnded != nil {
 		config.ConnConfig.OnPgError = reportingIdleSessionEnds(name, p.onPgError, p.idleSessionEnded)
 	}
