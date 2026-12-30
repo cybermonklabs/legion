@@ -73,7 +73,7 @@ var (
 	AccessAccountMissing   = Condition{"caller no access account"}
 	AccessListChallenge    = Condition{"access list question without a challenge"}
 	AccessListHeld         = Condition{"open transaction that changes who may see a project"}
-	AccessListNotAnswered  = Condition{"no access list kept, or its pass held by another server"}
+	AccessListNotAnswered  = Condition{"no access list kept, its pass held by another server, or the server stopping"}
 	PrivacyStoreMissing    = Condition{"caller is not a listed privacy store or does not represent the named store"}
 	PrivacyRevisionNotOpen = Condition{"revision is not the project's open privacy preparation"}
 	// AccessPersonMissing is a read of a person's access answer that names no person.

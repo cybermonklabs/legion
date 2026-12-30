@@ -1107,7 +1107,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 ## The access list
 
 - `accesslist` alone gives out Dispatch's list of who may see which project, and it alone writes its number, its rows and its bucket.
-  A list's number rises with each change, so a follower can tell a newer list from an older one, also after a restore of the database.
+  A list's number rises with each change, so a follower can tell a newer list from an older one.
+  The copy in the bucket does not undo a restore of the database: the next change gives the restored access a number above that copy's, and a follower takes it.
 
 - Each write of an owner, an access list or a group calls `access.NoteChange` first in its transaction.
   It takes the lock of the lists beside other such writes and notes the change in a row of its own.

@@ -1,0 +1,14 @@
+{
+  "properties": {
+    "challenge": {
+      "type": "string"
+    },
+    "record": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "challenge"
+  ],
+  "type": "object"
+}

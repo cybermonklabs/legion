@@ -10,6 +10,7 @@ ALONE = ["TestATakeoverRecordWriteThatLosesToAReplicatingWriteIsMoved"]
 go_library(
     name = "bus",
     srcs = [
+        "access_list.go",
         "acknowledged_sends.go",
         "addressed.go",
         "adoption.go",
@@ -57,6 +58,7 @@ go_library(
         "kv_stored_keys.go",
         "kv_watcher.go",
         "lane_rule.go",
+        "leader_key.go",
         "line_fit.go",
         "listener_ci_repairs.go",
         "marker_gate.go",

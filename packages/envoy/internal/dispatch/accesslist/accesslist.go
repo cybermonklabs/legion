@@ -1,7 +1,8 @@
 // Package accesslist keeps the numbered list of who may see which project, which the services beside
 // Dispatch follow (accesswire). A Keeper reads the list by Dispatch's own rule, gives each new one a
 // number, answers a follower's question with it, and keeps the newest one outside Dispatch's database,
-// signed, so that a restore of the database cannot make an older one the newest.
+// signed. That copy does not undo a restore of the database: the next change gives the restored access
+// a higher number, and a follower takes it.
 //
 // It is the only writer of access_lists, and the only one that takes rows from access_list_changes. No
 // write of access raises a number: it leaves a note there (access.NoteChange, and a trigger for every
@@ -56,8 +57,8 @@ var (
 	ErrNotKept = errors.New("this Dispatch keeps no access list")
 	// ErrPassHeld says that another server's pass took longer than this one waits for it.
 	ErrPassHeld = errors.New("another server's pass over the access list has not ended")
-
-	errStopped = errors.New("this server is stopping")
+	// ErrStopped says that this server stops, so no pass of it answers the question.
+	ErrStopped = errors.New("this server is stopping")
 )
 
 // Config is what a Keeper works with. Key signs, and a list outside also counts as Dispatch's own under
@@ -145,7 +146,7 @@ func (k *Keeper) Answer(ctx context.Context, question accesswire.Question) (acce
 	case <-ctx.Done():
 		return accesswire.Answer{}, ctx.Err()
 	case <-k.stopped:
-		return accesswire.Answer{}, errStopped
+		return accesswire.Answer{}, ErrStopped
 	case answered := <-reply:
 		if answered.err != nil {
 			return accesswire.Answer{}, answered.err
@@ -165,7 +166,7 @@ func (k *Keeper) pass(ctx context.Context) error {
 	now, err := readDatabase(ctx, k.config.DB, outside{})
 	switch {
 	case err != nil:
-		answer(asked, numbering{err: err})
+		refuse(ctx, asked, err)
 	case now.owesNumber():
 		now, err = k.renew(ctx, now, asked)
 	default:
@@ -191,6 +192,13 @@ func answer(asked []chan<- numbering, with numbering) {
 	for _, reply := range asked {
 		reply <- with
 	}
+}
+
+func refuse(ctx context.Context, asked []chan<- numbering, err error) {
+	if errors.Is(ctx.Err(), context.Canceled) {
+		err = ErrStopped
+	}
+	answer(asked, numbering{err: err})
 }
 
 func (k *Keeper) renew(ctx context.Context, now database, asked []chan<- numbering) (database, error) {
@@ -222,7 +230,7 @@ func (k *Keeper) renew(ctx context.Context, now database, asked []chan<- numberi
 		}
 		return markStored(ctx, tx, now.newest)
 	})
-	answer(asked, numbering{err: err})
+	refuse(ctx, asked, err)
 	return now, err
 }
 

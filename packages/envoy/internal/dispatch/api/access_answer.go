@@ -61,6 +61,8 @@ type accessListQuestion struct {
 	Record    accesswire.Record `json:"record,omitzero"`
 }
 
+type accessListAnswer accesswire.Answer
+
 func (s *server) askForAccessList(w http.ResponseWriter, r *http.Request) {
 	question := accesswire.Question(core.V2Body[accessListQuestion](r))
 	if question.Challenge == "" {
@@ -71,11 +73,11 @@ func (s *server) askForAccessList(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case errors.Is(err, accesslist.ErrLocked):
 		core.WriteError(w, r, apicode.AccessListLocked, err.Error())
-	case errors.Is(err, accesslist.ErrNotKept), errors.Is(err, accesslist.ErrPassHeld):
+	case errors.Is(err, accesslist.ErrNotKept), errors.Is(err, accesslist.ErrPassHeld), errors.Is(err, accesslist.ErrStopped):
 		core.WriteError(w, r, apicode.AccessListUnavailable, err.Error())
 	case err != nil:
 		s.WriteHandlerError(w, r, err)
 	default:
-		core.WriteJSON(w, http.StatusOK, answer)
+		core.WriteJSON(w, http.StatusOK, accessListAnswer(answer))
 	}
 }

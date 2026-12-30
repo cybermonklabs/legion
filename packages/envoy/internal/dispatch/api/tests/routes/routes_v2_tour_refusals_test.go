@@ -139,6 +139,9 @@ var tourRefusals = map[string][]tourRefusal{
 		{Name: "a key of no issue, whose project's daemon the caller cannot prove: the caller rule refuses before the issue is read",
 			Change: refusalPath("key", "NOPE-404"), Code: apicode.RunReportForbidden},
 	},
+	"POST /api/v2/access/list": {
+		{Name: "an empty challenge", Change: refusalBody("challenge", ""), Code: apicode.InvalidBody},
+	},
 	"POST /api/v2/projects": {
 		{Name: "a key that is no project key", Change: refusalBody("key", "lower"), Code: apicode.InvalidProject},
 	},

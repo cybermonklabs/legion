@@ -98,6 +98,11 @@ func NewRouteTour(t *testing.T) *RouteTour {
 
 func NewRouteTourTracing(t *testing.T, queryTracer pgx.QueryTracer) *RouteTour {
 	t.Helper()
+	return newRouteTour(t, queryTracer, false)
+}
+
+func newRouteTour(t *testing.T, queryTracer pgx.QueryTracer, keepsAccessList bool) *RouteTour {
+	t.Helper()
 	fakeURL, listener := NewFakeListener(t, nil, nil)
 	listenerURL := TourDeliveryListener(t, fakeURL)
 	github := &apitest.TourGitHub{Answers: map[string]http.HandlerFunc{}}
@@ -136,6 +141,7 @@ func NewRouteTourTracing(t *testing.T, queryTracer pgx.QueryTracer) *RouteTour {
 		Oidc:                     serviceTokens.Verifier(t),
 		ProjectRepositoryReaders: []core.ServiceSubject{{Subject: apitest.ProjectRepositoryReader}},
 		AccessAccounts:           []core.ServiceSubject{{Subject: apitest.TourAccessAccount}},
+		KeepsAccessList:          keepsAccessList,
 		PrivacyStores:            PrivacyTestStores(),
 		ExclusionRosterReaders:   map[string]string{apitest.TourExclusionProject: apitest.TourExclusionService, "NOROSTER": apitest.TourExclusionService},
 		AgentStream:              agentStream,

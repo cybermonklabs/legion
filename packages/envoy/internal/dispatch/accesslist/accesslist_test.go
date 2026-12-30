@@ -280,6 +280,41 @@ func TestTheListThatGetsANumberIsReadUnderTheLock(t *testing.T) {
 	require.Equal(t, 2, r.count(t, `select count(*) from access_lists`))
 }
 
+type afterTheFirstReading struct {
+	once sync.Once
+	do   func()
+}
+
+func (a *afterTheFirstReading) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	return context.WithValue(ctx, a, data.SQL)
+}
+
+func (a *afterTheFirstReading) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+	if ctx.Value(a) == databaseSQL && a.do != nil {
+		a.once.Do(a.do)
+	}
+}
+
+func TestAPassKnowsTheListThatAnotherServerStoredAfterItsFirstReading(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	reading := &afterTheFirstReading{}
+	server, other := r.newServer(t, reading), r.newServer(t, nil)
+	require.NoError(t, server.pass(t.Context()))
+	overtaken := false
+	reading.do = func() {
+		r.write(t, list("KITE", ana))
+		require.NoError(t, other.pass(t.Context()))
+		overtaken = true
+	}
+	require.NoError(t, server.pass(t.Context()))
+	require.True(t, overtaken)
+	r.requireStands(t)
+	require.True(t, readOutsideList(t, r.outside(t)).Sees(ana, "KITE"))
+	require.Equal(t, 2, r.count(t, `select count(*) from access_lists`))
+	server.requireNoAlert(t)
+}
+
 func readOutsideList(t *testing.T, stands document) accesswire.List {
 	t.Helper()
 	list, err := accesswire.Open(stands.Record, gunzip(t, stands.List))

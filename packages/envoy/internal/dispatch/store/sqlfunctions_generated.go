@@ -3,6 +3,8 @@
 package store
 
 var writingSQLFunctions = map[string]struct{}{
+	"access_list_note_change":                              {},
+	"access_list_note_statement":                           {},
 	"artifact_deletions_question_revisions":                {},
 	"artifact_reviews_event_seq":                           {},
 	"artifact_versions_document_search":                    {},

@@ -280,6 +280,9 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		database = storetest.Open(t)
 	}
 	checksTestCIRecord(options.checksTestOptions, database)
+	if options.KeepsAccessList {
+		options.AccessList, _, _ = RunAccessList(t, database)
+	}
 	if options.Tracer != nil {
 		database = &store.Store{Pool: storetest.Traced(t, database.Pool, options.Tracer, nil)}
 	}

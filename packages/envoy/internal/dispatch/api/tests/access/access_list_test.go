@@ -5,29 +5,21 @@ package access_test
 import (
 	"context"
 	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"errors"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/accesswire"
-	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslist"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/natscred"
-	"github.com/sjawhar/envoy/natsgrant"
 )
 
 const accessListPath = "/api/v2/access/list"
@@ -37,28 +29,17 @@ type accessListFixture struct {
 	account string
 	other   string
 	key     *ecdsa.PrivateKey
+	stop    func()
 }
 
 func newAccessListFixture(t *testing.T) accessListFixture {
 	t.Helper()
 	database := storetest.Open(t)
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	require.NoError(t, err)
-	outside, err := envoybus.ConnectAccessList("dispatch", []string{"nats://127.0.0.1:1"}, func(string) (string, bool) { return "", false },
-		natscred.Credential{}, natsgrant.DispatchReplyPrefix("example-dispatch"))
-	require.NoError(t, err)
-	t.Cleanup(outside.Close)
-	keeper, err := accesslist.New(accesslist.Config{DB: storetest.SecondProcess(t, database).Pool, Outside: outside, Key: key,
-		Logger: slog.New(slog.NewTextHandler(&logtest.Buffer{}, nil))})
-	require.NoError(t, err)
+	keeper, key, stop := testserver.RunAccessList(t, database)
 	issuer := apitest.NewServiceTokenIssuer(t)
 	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{Store: database, Oidc: issuer.Verifier(t), AccessList: keeper,
 		AccessAccounts: []core.ServiceSubject{{Subject: apitest.ServiceTokenSubject}}})
-	ctx, stop := context.WithCancel(context.Background())
-	var running sync.WaitGroup
-	running.Go(func() { keeper.Run(ctx, nil) })
-	t.Cleanup(func() { stop(); running.Wait() })
-	return accessListFixture{AccessFixture: f, key: key, account: issuer.MintMethod(t, apitest.ServiceTokenAudience),
+	return accessListFixture{AccessFixture: f, key: key, stop: stop, account: issuer.MintMethod(t, apitest.ServiceTokenAudience),
 		other: issuer.Mint(t, issuer.Signing, issuer.Claims("system:serviceaccount:legion:another-workload", apitest.ServiceTokenAudience))}
 }
 
@@ -143,6 +124,16 @@ func TestTheAccessListSaysThatATransactionIsOpen(t *testing.T) {
 	requireNamesNobody(t, locked)
 	require.NoError(t, open.Commit(t.Context()))
 	require.True(t, f.ask(t, accesswire.Record{}).List.Sees(apitest.AccessRestricted, "KITE"))
+}
+
+func TestAServerThatStopsGivesNoAccessList(t *testing.T) {
+	t.Parallel()
+	f := newAccessListFixture(t)
+	f.ask(t, accesswire.Record{})
+	f.stop()
+	response := apitest.AgentRequest(t, f.Handler, http.MethodPost, accessListPath, accesswire.NewQuestion(accesswire.Record{}), f.account)
+	apitest.WantAccess(t, "a question to a server that stops", response, http.StatusServiceUnavailable, apicode.AccessListUnavailable)
+	require.Contains(t, response.Body.String(), "this server is stopping")
 }
 
 func TestADispatchThatKeepsNoAccessListSaysWhy(t *testing.T) {

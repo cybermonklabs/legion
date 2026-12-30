@@ -1,0 +1,16 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "list": {
+      "format": "base64",
+      "type": "string"
+    },
+    "signed": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "signed"
+  ],
+  "type": "object"
+}

@@ -55,7 +55,7 @@ var (
 	// may see a project is still open. Ask again: the database ends one that is left open.
 	AccessListLocked = v2Only("ACCESS_LIST_LOCKED", http.StatusServiceUnavailable, "A transaction that changes who may see a project is still open, so the access list has no number yet. Ask again.")
 
-	AccessListUnavailable = v2Only("ACCESS_LIST_UNAVAILABLE", http.StatusServiceUnavailable, "This Dispatch keeps no access list, or another server's pass over it has not ended.")
+	AccessListUnavailable = v2Only("ACCESS_LIST_UNAVAILABLE", http.StatusServiceUnavailable, "This Dispatch keeps no access list, another server's pass over it has not ended, or this server is stopping.")
 )
 
 var (

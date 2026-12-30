@@ -10,6 +10,7 @@ go_test(
         "accepted_session_charge_test.go",
         "access_cases_test.go",
         "access_cases_world_test.go",
+        "access_list_test.go",
         "access_log_test.go",
         "agent_token_expiry_test.go",
         "agent_token_mint_test.go",
@@ -105,6 +106,7 @@ go_test(
         "source_tree",
     ],  # keep
     deps = [
+        "//packages/envoy/accesswire",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/dispatchwire/report",
@@ -119,6 +121,7 @@ go_test(
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
+        "//packages/envoy/internal/dispatch/accesslist",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/accesslog/accesslogtest",
         "//packages/envoy/internal/dispatch/api",
@@ -178,6 +181,7 @@ go_test(
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_reearth_ygo//crdt",
+        "@com_github_stretchr_testify//require",
     ],
 )
 

@@ -3,7 +3,6 @@ package api
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/accesswire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
@@ -11,7 +10,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/access/list", Caller: core.CallerRule{Kind: core.CallerAccessAccountForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightOpenOnlyForAPI,
+		Sight: core.SightOpenOnlyForAPI, Scope: core.ScopeNoWriteForAPI, NoRequestKey: true,
 		Description: "Ask for the numbered list of who may see which project, which a service that decides the same as Dispatch follows. " +
 			"The question names a random challenge and the signed record of the list that the service applied last. " +
 			"The answer is signed over the challenge, the list's number and hash, and how long to wait until the next question. " +
@@ -21,11 +20,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"list is set, a service token not listed for this route is 401 UNAUTHORIZED. Other callers receive " +
 			"403 ACCESS_ACCOUNT_REQUIRED. While a transaction that changes who may see a project stays open, the answer is " +
 			"503 ACCESS_LIST_LOCKED. A Dispatch that keeps no list, since it lacks NATS, DISPATCH_ACCESS_LIST_KEY or " +
-			"ENVOY_MACHINE_ID, answers 503 ACCESS_LIST_UNAVAILABLE.",
+			"ENVOY_MACHINE_ID, answers 503 ACCESS_LIST_UNAVAILABLE, and so does a server that is stopping.",
 		Handler:  (&server{Server: s}).askForAccessList,
 		Resource: "access-list", Kind: core.KindComputationForAPI,
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: accessListQuestion{}},
-		Shape: core.RouteShape{Status: http.StatusOK, Response: accesswire.Answer{}},
+		Shape: core.RouteShape{Status: http.StatusOK, Response: accessListAnswer{}},
 		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.AccessAccountRefusal,
 			{Condition: apicode.AccessListChallenge, Code: apicode.InvalidBody},
 			{Condition: apicode.AccessListHeld, Code: apicode.AccessListLocked},

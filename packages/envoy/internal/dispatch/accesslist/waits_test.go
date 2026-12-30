@@ -35,13 +35,10 @@ func requireSoon(t *testing.T, what string, write func() error) {
 	ended := make(chan error, 1)
 	began := time.Now()
 	go func() { ended <- write() }()
-	select {
-	case err := <-ended:
-		require.NoError(t, err, what)
-		require.Less(t, time.Since(began), time.Second, what)
-	case <-time.After(5 * time.Second):
-		t.Fatalf("%s: no answer after 5 seconds", what)
-	}
+	err, answered := testwait.Within(ended, 5*time.Second)
+	require.True(t, answered, "%s: no answer after 5 seconds", what)
+	require.NoError(t, err, what)
+	require.Less(t, time.Since(began), time.Second, what)
 }
 
 func TestARemovalDoesNotWaitForNATS(t *testing.T) {
@@ -83,7 +80,7 @@ func TestATransactionLeftOpenHoldsUpNobodyAndIsEnded(t *testing.T) {
 	require.NoError(t, err)
 	left := time.Now()
 
-	r.write(t, list("KITE", pavel))
+	requireSoon(t, "a change beside an open transaction", func() error { return writeOn(t.Context(), r.database, list("KITE", pavel)) })
 	asked := make(chan error, 1)
 	go func() {
 		_, err := server.Answer(context.Background(), accesswire.NewQuestion(follower.record))
@@ -180,10 +177,9 @@ func TestAFollowerHasARemovalOnAnotherServerWithinFourSeconds(t *testing.T) {
 	require.True(t, follower.list.Sees(ana, "KITE"))
 	require.NoError(t, writeOn(t.Context(), other.store, unlist("KITE", ana)))
 	removed := time.Now()
-	testwait.Pause(accesswire.MaxWait)
 	require.Equal(t, accesswire.NewList, follower.ask(t, asked))
 	require.False(t, follower.list.Sees(ana, "KITE"))
-	require.Less(t, time.Since(removed), 4*time.Second)
+	require.Less(t, time.Since(removed), 4*time.Second-accesswire.MaxWait, "a follower asks again after MaxWait")
 }
 
 func TestAQuestionIsAnsweredFromWhatTheDatabaseHoldsAfterItArrived(t *testing.T) {
@@ -215,6 +211,31 @@ func TestAQuestionIsAnsweredFromWhatTheDatabaseHoldsAfterItArrived(t *testing.T)
 	verdict, err := follower.keys.Judge(question, testwait.Receive(t, "the answer", answered), accesswire.Record{})
 	require.NoError(t, err)
 	require.False(t, verdict.List.Sees(ana, "KITE"), "the answer is older than the question")
+}
+
+func TestAQuestionToAServerThatStopsIsRefusedAsThat(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	halted := newHalt("jsonb_build_object", false)
+	server := r.newServer(t, halted)
+	refused := make(chan error, 1)
+	go func() {
+		_, err := server.Answer(context.Background(), accesswire.NewQuestion(accesswire.Record{}))
+		refused <- err
+	}()
+	testwait.Eventually(t, "the question to wait", func() bool {
+		server.mu.Lock()
+		defer server.mu.Unlock()
+		return len(server.asked) == 1
+	})
+	ctx, stop := context.WithCancel(t.Context())
+	ended := make(chan error, 1)
+	go func() { ended <- server.pass(ctx) }()
+	testwait.Receive(t, "the pass to have taken the question", halted.reached)
+	stop()
+	close(halted.released)
+	require.ErrorIs(t, testwait.Receive(t, "the refusal", refused), ErrStopped)
+	require.Error(t, testwait.Receive(t, "the pass to end", ended))
 }
 
 func TestANewKeySignsTheListOutsideAgain(t *testing.T) {

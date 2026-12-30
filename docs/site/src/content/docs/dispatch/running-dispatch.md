@@ -372,6 +372,54 @@ restart each step needs. Its README (`packages/envoy/infra/README.md`) holds the
 procedure: which pods roll, what a dropped generation costs, and the two lists the component
 refuses.
 
+## The access list's key
+
+Dispatch gives other services one signed list of who may see which project (`POST /api/v2/access/list`), so that each of them ends what a person may no longer see.
+It keeps the newest list in the NATS bucket `envoy_access_list` as well, outside its database.
+To turn the list on:
+
+1. Make a key.
+   The first line that this prints is the private key, and the second one its public key:
+
+   ```sh
+   openssl ecparam -name prime256v1 -genkey -noout -out access-list.pem
+   openssl ec -in access-list.pem -outform DER | dd bs=1 skip=7 count=32 | basenc --base64url | tr -d '=\n'; echo
+   openssl ec -in access-list.pem -pubout -outform DER | base64 -w0; echo
+   rm access-list.pem
+   ```
+
+2. Set `DISPATCH_ACCESS_LIST_KEY` to the private key on every server, and set `ENVOY_MACHINE_ID`.
+   Dispatch has to reach NATS with a credential other than a static user, and its grant has to hold the bucket.
+3. Name the service account of each service that asks for the list in `DISPATCH_ACCESS_ACCOUNTS`.
+4. Restart Dispatch.
+   The line `dispatch: signs the access list` names the public key again.
+5. Give the public key to each service that follows the list.
+
+Where one of these settings is missing, Dispatch starts all the same.
+It then gives no list, answers each question with `503 ACCESS_LIST_UNAVAILABLE`, and logs what is missing as `dispatch: gives no access list and keeps none outside its database`.
+
+### A list that the database does not know
+
+Dispatch logs `dispatch: the database does not know the access list that stands outside it, and Dispatch writes nothing over it` at once, and again at least once a minute while it lasts.
+The usual cause is a database that was restored from a backup: the bucket still holds the list from after that backup.
+
+1. Leave the list in `envoy_access_list` where it is.
+   It is the only record of who could see what before the restore, and a later release of Dispatch compares the two.
+2. Check by hand who was removed since the backup, and remove them again.
+   Dispatch does not do this: it goes by the restored database, and with the next change the services that follow the list do so too.
+
+### Changing the access list's key
+
+A service refuses a list under a key that it does not know, so it gets the new public key first:
+
+1. Make the new key as above, and add its public key to the ones that each service that follows the list already has.
+2. On every server, set `DISPATCH_ACCESS_LIST_KEY` to the new key and add the old public key to `DISPATCH_ACCESS_LIST_OLD_PUBLIC_KEYS`.
+   Dispatch signs the list in the bucket again within seconds, under the same number.
+   Servers with the old key and servers with the new one can run side by side meanwhile.
+3. After 30 days, remove the old public key from Dispatch and from each service.
+
+After a key leaks, do step 3 as soon as step 2 has rolled.
+
 ## Running it on your machine
 
 To see Dispatch working, seeded with example issues, asks, agents and a broadcast and opened

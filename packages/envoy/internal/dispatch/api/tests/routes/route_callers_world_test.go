@@ -323,6 +323,7 @@ func newCallerWrites(t *testing.T, server callerServer, service *apitest.Service
 		PushPublicKey:            apitest.PushTestPublicKey,
 		AccessAccounts:           callerProjectRepositoryReaders,
 		SessionMoveConsumers:     callerProjectRepositoryReaders,
+		KeepsAccessList:          true,
 		Admins:                   callerAdmins,
 		ExclusionRosterReaders:   callerExclusionRosterReaders,
 		ListenerRosterUncached:   true,

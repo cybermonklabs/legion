@@ -66,6 +66,10 @@ func accessTourSteps() []TourStep {
 			},
 		},
 		{
+			Method: http.MethodPost, Pattern: "/access/list", Status: http.StatusOK,
+			Setup: accessListQuestion, SetupIsolated: tourWithAccessList,
+		},
+		{
 			Method: http.MethodGet, Pattern: "/projects/{key}/membership", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				return TourRequest{
@@ -102,4 +106,22 @@ func accessTourSteps() []TourStep {
 			},
 		},
 	}
+}
+
+func accessListQuestion(t *testing.T, tour *RouteTour) TourRequest {
+	t.Helper()
+	return TourRequest{Body: map[string]any{"challenge": "tour"}, As: TourBearer(tour.ServiceTokens.MintAs(t, apitest.TourAccessAccount))}
+}
+
+// tourWithAccessList makes a tour whose server keeps the access list. It asks once, so that the list has its number and
+// no later pass writes. A server that all steps share keeps none: a pass there would write between the two readings with
+// which a step shows that its refused request wrote nothing.
+func tourWithAccessList(t *testing.T) (*RouteTour, TourRequest) {
+	t.Helper()
+	tour := newRouteTour(t, nil, true)
+	question := accessListQuestion(t, tour)
+	if first := tour.Send(t, tour.RequireMounted(t, http.MethodPost, "/access/list"), question, ""); first.Code != http.StatusOK {
+		t.Fatalf("the first question for the access list: %d %s", first.Code, first.Body.String())
+	}
+	return tour, question
 }
