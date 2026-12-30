@@ -479,7 +479,7 @@ export function modSession(options: ModSessionOptions): ModSession {
         eventId,
         undefined,
         serverVerifiedAbsent,
-        readCardMarks(text)?.[0],
+        undefined,
       )
       if (answer.deny !== undefined) throw new Error(`the session refused the card: ${answer.deny}`)
       const as =
