@@ -524,7 +524,7 @@ func earlierWorkStep(run store.LegacyTaskRun) bool {
 
 func hasEarlierWorkReport(run store.LegacyTaskRun) bool {
 	if !earlierWorkStep(run) || run.State != "closed" && run.State != "ended" ||
-		run.Record.Result != "passed" || run.Record.ReturnTo != nil ||
+		run.Record.Result != "passed" && run.Record.Result != "failed" || run.Record.ReturnTo != nil ||
 		run.Record.Session == "" || run.PRRepo == "" || run.PRNumber <= 0 {
 		return false
 	}

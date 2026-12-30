@@ -5,9 +5,11 @@ package rest_test
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"sync/atomic"
@@ -536,5 +538,125 @@ func TestNewestEarlierImportClosesOnlyAfterItsIndependentCheck(t *testing.T) {
 				t.Fatalf("changed-head history wrote %d close events", got)
 			}
 		})
+	})
+}
+
+func TestCountedFailedImportKeepsOnlyHistory(t *testing.T) {
+	t.Parallel()
+	producer := os.Getenv("LEGION_TEST_FAILED_HISTORY_PRODUCER")
+	if producer == "" {
+		t.Skip("set LEGION_TEST_FAILED_HISTORY_PRODUCER to the compiled daemon test binary")
+	}
+	dir, err := os.MkdirTemp(os.Getenv("LEGION_TEST_FAILED_HISTORY_ARTIFACTS"), "failed-history-wire-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	workflow := testserver.NewTaskWorkflowRig(t)
+	rig := reason802Rig{TaskWorkflowRig: workflow, task: "default"}
+	writeHandoff := func(session string) model.HandoffSummary {
+		t.Helper()
+		actor := workflow.Daemon
+		path := "/api/v1/issues/" + workflow.Issue.Key + "/handoffs/implement"
+		written := workflow.Serve(actor.Broker.Presenting(t, http.MethodPost, path, actor.Token,
+			map[string]any{"step_session": session, "body": `{"summary":"Implementation report"}`}))
+		handoff := apitest.DecodeBody[model.HandoffSummary](t, apitest.WantStatus(t, "write the historical handoff", written, http.StatusCreated))
+		if handoff.ID == "" || handoff.StepSession == nil || *handoff.StepSession != session || handoff.IssueKey != workflow.Issue.Key {
+			t.Fatalf("Dispatch wrote a handoff with different authority: %+v", handoff)
+		}
+		return handoff
+	}
+	failed := writeHandoff("failed-implementation")
+	older := writeHandoff("passed-implementation")
+	identities, err := json.Marshal(map[string]string{
+		"Issue": workflow.Issue.Key, "Session": *failed.StepSession, "Handoff": failed.ID,
+		"OlderSession": *older.StepSession, "OlderHandoff": older.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "handoffs.json"), identities, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	command := exec.CommandContext(t.Context(), producer, "-test.v", "-test.run", "^TestImportKeepsCountedFailedEarlierWorkAsHistory$", "-test.count=1")
+	command.Env = append(os.Environ(), "LEGION_TEST_FAILED_HISTORY_DIR="+dir)
+	output, runErr := command.CombinedOutput()
+	if err := os.WriteFile(filepath.Join(dir, "producer.log"), output, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("authenticated handoffs and original producer output in %s", dir)
+	if runErr != nil {
+		t.Fatalf("the producer did not retain the failed report: %v\n%s", runErr, output)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "failed-with-matching-passed-head-forward.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var input workflowstore.TaskWorkflowImport
+	if err := json.Unmarshal(raw, &input); err != nil {
+		t.Fatal(err)
+	}
+	if len(input.Attempts) != 2 {
+		t.Fatalf("converter bytes hold %d attempts, want earlier pass and failed history", len(input.Attempts))
+	}
+	i := slices.IndexFunc(input.Attempts, func(a workflowstore.TaskImportAttempt) bool {
+		return a.Report != nil && a.Report.HandoffID == failed.ID
+	})
+	if i < 0 || input.Attempts[i].Report.Verdict != "fail" || len(input.Attempts[i].Launches) != 1 {
+		t.Fatal("converter bytes lack the original failed report with its launch")
+	}
+	attempt := input.Attempts[i]
+	receipt, launch := attempt.Report, attempt.Launches[0]
+	send := func(t *testing.T) *httptest.ResponseRecorder {
+		t.Helper()
+		request := workflow.RequestFor(t, http.MethodPut, "/workflow/import", workflow.Daemon, nil)
+		request.Body, request.ContentLength = io.NopCloser(bytes.NewReader(raw)), int64(len(raw))
+		return workflow.Serve(request)
+	}
+	t.Run("mismatched-handoff-session", func(t *testing.T) {
+		apitest.SeedExec(t, workflow.Database, "set the failed handoff to a different session",
+			`update handoffs set step_session = $3 where id = $1 and issue_key = $2`, failed.ID, workflow.Issue.Key, *older.StepSession)
+		refused := apitest.WantStatus(t, "refuse the failed report from another session", send(t), http.StatusConflict)
+		apitest.WantCode(t, refused, apicode.RunReportConflict.Name())
+		if count := apitest.CountRows(t, rig.Database, `select
+			(select count(*) from workflow_task_imports where issue_key = $1) +
+			(select count(*) from workflow_task_attempts where issue_key = $1) +
+			(select count(*) from workflow_task_slots where issue_key = $1) +
+			(select count(*) from workflow_run_launches where issue_key = $1) +
+			(select count(*) from workflow_run_reports where issue_key = $1)`, rig.Issue.Key); count != 0 {
+			t.Fatalf("refused import left %d workflow rows", count)
+		}
+		apitest.WantStatus(t, "refuse verified close after the import was refused", rig.Close(t), http.StatusConflict)
+		if got := rig.EventCount(t, rig.Issue.Key, "issue.closed"); got != 0 {
+			t.Fatalf("refused history wrote %d close events", got)
+		}
+	})
+	t.Run("matching-handoff-session-without-delivery", func(t *testing.T) {
+		apitest.SeedExec(t, workflow.Database, "restore the failed handoff's original session",
+			`update handoffs set step_session = $3 where id = $1 and issue_key = $2`, failed.ID, workflow.Issue.Key, *failed.StepSession)
+		apitest.CheckImportReceipt(t, send(t), input.ID, input.Plan.ID, 1)
+		if count := apitest.CountRows(t, rig.Database, `select count(*) from workflow_run_reports r
+			join workflow_run_launches l using (issue_key, run_id, launch)
+			join handoffs h on h.id = r.handoff_id and h.issue_key = r.issue_key and h.step_session = l.session
+			where r.issue_key = $1 and h.id = $2 and r.commit_id = $3 and r.verdict = 'fail'
+				and r.task_decision = 'fail' and r.launch = $4 and l.session = $5 and l.retired
+				and r.run_id = $6 and r.id = $7 and l.binding_id = $8
+				and l.placement->>'repository_id' is null and l.placement->>'pull_id' is null`,
+			rig.Issue.Key, failed.ID, receipt.Commit, launch.Number, *failed.StepSession, attempt.ID, receipt.ID, launch.BindingID); count != 1 {
+			t.Fatalf("found %d authorized copies of the original failed history, want one", count)
+		}
+		if count := apitest.CountRows(t, rig.Database, `select count(*) from workflow_task_slots
+			where issue_key = $1 and task_id = $2 and attempt is null and result_attempt is null`, rig.Issue.Key, rig.task); count != 1 {
+			t.Fatalf("found %d slots without a current attempt or result, want one", count)
+		}
+		if count := apitest.CountRows(t, rig.Database, `select
+			(select count(*) from pull_request_heads where issue_key = $1) +
+			(select count(*) from workflow_merge_inclusions where included and accepted_attempt in
+				(select id from workflow_task_attempts where issue_key = $1))`, rig.Issue.Key); count != 0 {
+			t.Fatalf("failed history acquired %d pull or inclusion rows", count)
+		}
+		testserver.WantCloseRefused(t, rig.Close(t), apicode.CloseDeliveryMissing, rig.task)
+		if got := rig.EventCount(t, rig.Issue.Key, "issue.closed"); got != 0 {
+			t.Fatalf("failed history wrote %d close events", got)
+		}
 	})
 }
