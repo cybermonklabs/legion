@@ -1,7 +1,7 @@
 kind: Fixed
 body: |-
-  A private-project listing now reports keys the stream's leader cannot read instead of treating
-  those projects as public. Dispatch returns that error without changing project keys, restoring
+  A listing of the private projects gives an error that names each key that the stream's leader
+  cannot read. Dispatch returns that error without changing project keys, restoring
   projects or writing the completion marker, preserving unread metadata until it can be read again.
   Listeners fully read unchanged streams again after 3 seconds and measure their 30-second grace
   from the last complete full read, never a cache-only refresh.
@@ -20,10 +20,9 @@ body: |-
   for a missing one, nor does the order of the verify queue: such a record keeps its known place,
   and a WARN names the first. A cached role-holder registration is judged for private-project
   access even while its cached revision is zero.
-  A NATS server whose copy of a stream is still starting is no longer taken for the stream's leader.
+  The answer of a NATS server whose copy of a stream is still starting is not the stream's leader's.
   The reads of the CI webhook marks, of the CI copies' epoch, of a bucket's keys and of stored
-  notifications fail beside its answer and are made again, where they could take its copy, which can
-  be empty, for the whole stream.
+  notifications fail beside such an answer and are made again.
 time: 2026-12-29T10:45:00Z
 custom:
   Issue: INFRA-7328
