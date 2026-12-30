@@ -1070,6 +1070,71 @@ func TestAWordOfAnAuthorOnlyItemCountsForAnotherReaderAsAWordThatStandsNowhere(t
 	}
 }
 
+// TestAStatusLineOfAProjectWhoseKeyMakesNoWordCountsAsNoneForAReaderWhoDoesNotSeeIt: HOME holds a
+// status comment that names an issue of THE, a private project whose key is an English stop word and
+// so makes no word of its own, on a line that alone holds one rare word, and an issue of HOME on a
+// line that alone holds another. The reader who does not see THE counts the first word as none and
+// the second as one. The owner of THE counts both once, as the server's own read does, which holds
+// no subtraction.
+func TestAStatusLineOfAProjectWhoseKeyMakesNoWordCountsAsNoneForAReaderWhoDoesNotSeeIt(t *testing.T) {
+	t.Parallel()
+	rig := termsOwnerRig(t)
+	home := apitest.BrokerTestProject
+	termsOwnerCreateProject(t, rig, termsOwnerStopWordKey)
+	for _, title := range []string{"Lantern wick rota", "Beacon keeper logbook"} {
+		rig.Issue(t, home, title, nil)
+	}
+	parent := rig.Issue(t, home, "Harbour parent", nil)
+	visible := rig.Issue(t, home, "Harbour child", nil)
+	hidden := rig.Issue(t, termsOwnerStopWordKey, "Ledger kept apart", nil)
+	testserver.StoreLegacyStatusComment(t, rig, parent, "Dispatch changed the issues below.\n\n"+
+		"- "+hidden+" moved from `gristmoor` to `done` (`include_children`)\n"+
+		"- "+visible+" moved from `tallowmere` to `done` (`include_children`)")
+	termsOwnerMakePrivate(t, rig, termsOwnerStopWordKey)
+	termsOwnerSettle(t, rig, false)
+	lexemes := []string{"lantern", "gristmoor", "tallowmer"}
+	readers := map[string]model.Viewer{
+		"the server":       apitest.EveryProjectViewer,
+		termsOwnerAuthor:   termsOwnerViewer(t, rig, termsOwnerAuthor),
+		termsOwnerOutsider: termsOwnerViewer(t, rig, termsOwnerOutsider),
+	}
+	want := map[string]map[string]int{
+		"the server":       {"gristmoor": 1, "tallowmer": 1},
+		termsOwnerAuthor:   {"gristmoor": 1, "tallowmer": 1},
+		termsOwnerOutsider: {"gristmoor": 0, "tallowmer": 1},
+	}
+	for _, name := range slices.Sorted(maps.Keys(readers)) {
+		_, df := termsOwnerCounts(t, rig, readers[name], model.Actor{}, lexemes)
+		for _, lexeme := range slices.Sorted(maps.Keys(want[name])) {
+			if df[lexeme] != want[name][lexeme] {
+				t.Errorf("%s counts %q in %d items, want %d (all counts %v)", name, lexeme, df[lexeme], want[name][lexeme], df)
+			}
+		}
+	}
+}
+
+const termsOwnerStopWordKey = "THE"
+
+func termsOwnerCreateProject(t *testing.T, rig *testserver.PrivateProjectRig, key string) {
+	t.Helper()
+	if created := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": key, "name": key}); created.Code != http.StatusCreated {
+		t.Fatalf("create project %s: status=%d body=%s", key, created.Code, created.Body.String())
+	}
+}
+
+func termsOwnerMakePrivate(t *testing.T, rig *testserver.PrivateProjectRig, key string) {
+	t.Helper()
+	ctx := t.Context()
+	by := model.Actor{Kind: "user", ID: apitest.BrokerTestPerson}
+	apitest.AccessWrite(t, rig.Database, "make "+key+" private", func(tx pgx.Tx) error {
+		if _, _, err := access.SetOwner(ctx, tx, rig.Deps.Events, key, apitest.BrokerTestPerson, by); err != nil {
+			return err
+		}
+		_, _, err := access.SetVisibility(ctx, tx, rig.Deps.Events, key, model.ProjectPrivate, by)
+		return err
+	})
+}
+
 type termsOwnerFunction struct {
 	signature, name string
 	types           []string
@@ -1277,8 +1342,10 @@ func TestEveryRouteThatPicksRelatedTermsDeclaresTheirRule(t *testing.T) {
 // TestTheTermsStepCostsAsManyHiddenItemsAsItSubtracts measures the kept-count read of a reader of HOME,
 // a project of 5,000 visible comments, beside 0, 1,000 and 10,000 author-only comments of another
 // author, for that reader, for the author, who sees them all, and for the server's own viewer, whose
-// read holds no subtraction. It logs each plan and the fastest of five runs, and holds every read of
-// search_items that runs to an index, so that no reader's read grows with the visible items.
+// read holds no subtraction. PRIV and THE are private, and THE's key makes no word, so the reader's
+// read takes each part of its subtraction. It logs each plan and the fastest of five runs, and holds
+// every read of search_items that runs to an index, so that no reader's read grows with the visible
+// items.
 func TestTheTermsStepCostsAsManyHiddenItemsAsItSubtracts(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -1289,6 +1356,8 @@ func TestTheTermsStepCostsAsManyHiddenItemsAsItSubtracts(t *testing.T) {
 		rig.Issue(t, home, title, nil)
 	}
 	rig.MakePrivate(t)
+	termsOwnerCreateProject(t, rig, termsOwnerStopWordKey)
+	termsOwnerMakePrivate(t, rig, termsOwnerStopWordKey)
 	lexemes := []string{"lantern", "beacon", "keeper", "rota", "logbook", "vexmarrow"}
 	readers := map[string]func() (model.Viewer, model.Actor){
 		"the other reader": func() (model.Viewer, model.Actor) {

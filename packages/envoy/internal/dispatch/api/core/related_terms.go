@@ -359,6 +359,7 @@ func relatedUnreadRowsOf(viewer, seen string) string {
   ` + status + `
      and (select h.keyless from hidden_keys h)
      and not coalesce(s.search @@ (select h.query from hidden_keys h), false)
+     and s.search @@ (select string_agg(quote_literal(l.lexeme), ' | ')::tsquery from unnest($1::text[]) l (lexeme))
   union all
   select tsvector_to_array(s.search), null
     from graph_nodes n
