@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -76,14 +77,18 @@ func serveClosedClient(t *testing.T, name string, handler http.Handler, request 
 //
 //nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestEveryRouteLogsARequestItsClientClosedWithNoErrorLine(t *testing.T) {
-	_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	server, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
 	logged := apitest.CaptureLog(t)
 
 	walked, requests := 0, 0
 	var failures []string
 	for row, route := range api.ServerRoutesForTest(served) {
 		name := route.Method + " " + route.Pattern
-		handler := api.ServerRouteHandlerForTest(served, route)
+		// The table holds an operation's policy and no handler of it, which only the mount binds.
+		var handler http.Handler = server
+		if !route.Ref.NamesOperation() {
+			handler = api.ServerRouteHandlerForTest(served, route)
+		}
 		for _, sender := range closedClientSenders {
 			if sender.keyedOnly && !core.KeyedMethodForTest(route) {
 				continue

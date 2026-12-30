@@ -10,9 +10,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 )
 
-func newDriveWorld(t *testing.T) *testserver.DriveWorld {
+func newDriveWorld(t *testing.T, inventory routeInventory) *testserver.DriveWorld {
 	t.Helper()
-	world := testserver.NewDriveRig(t)
+	world := testserver.NewDriveRigServing(t, inventory.register)
+	world.Rows = testserver.GetRowsOf(inventory.routes)
 	world.Seed(t)
 	world.SeedReportReads(t)
 	world.SeedWorkflowReads(t)

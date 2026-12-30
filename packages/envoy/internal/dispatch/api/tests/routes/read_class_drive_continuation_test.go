@@ -9,8 +9,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
 // TestTheDriveAllowsTheContinuationInsertOnTheTwoIssueListsAlone holds readMayWrite to the read
@@ -50,7 +50,7 @@ func TestTheDriveAllowsTheContinuationInsertOnTheTwoIssueListsAlone(t *testing.T
 	const v1Issues = "GET /api/v1/issues"
 	rows := []string{""}
 	var inserting []string
-	for _, route := range testserver.ReadOnlyTable() {
+	for _, route := range apptest.Table(true) {
 		if route.Method != http.MethodGet {
 			continue
 		}

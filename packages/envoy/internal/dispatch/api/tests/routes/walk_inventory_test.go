@@ -1,0 +1,109 @@
+//go:build testhooks
+
+package routes_test
+
+import (
+	"maps"
+	"net/http"
+	"slices"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+)
+
+// routeInventory is a value that a walk takes, so a test can give one walk a module's routes and rows
+// while the other tests of the process walk the module list's.
+type routeInventory struct {
+	routes   []core.ApiRouteForTest
+	register testserver.RegisterServer
+	document []byte
+	moduleRows
+}
+
+type moduleRows struct {
+	tour      []testserver.TourStep
+	drives    map[string]apitest.RowDrive
+	asOf      []testserver.AsOfRow
+	v1Creates map[string]postCall
+	v2Creates map[string]v2CreateCall
+}
+
+func tableInventory(t *testing.T, routes []core.ApiRouteForTest) routeInventory {
+	t.Helper()
+	drives := maps.Clone(apitest.GetWriteDrives)
+	maps.Copy(drives, testserver.ReadRowDrives)
+	return routeInventory{
+		routes:   routes,
+		register: registerGitHubRoutes,
+		document: testserver.CommittedOpenAPIOf(t, core.ApiV2ForTest),
+		moduleRows: moduleRows{
+			tour: testserver.TourSteps(), drives: drives, asOf: testserver.AsOfEqualityRows,
+			v1Creates: postCalls, v2Creates: v2CreateCalls,
+		},
+	}
+}
+
+// with refuses a row of a route that the composition does not serve, which some walks would leave
+// unsent without a word.
+func (inventory routeInventory) with(t *testing.T, rows moduleRows) routeInventory {
+	t.Helper()
+	var composed []string
+	for _, route := range inventory.routes {
+		composed = append(composed, route.Method+" "+route.Pattern)
+	}
+	var named []string
+	for _, step := range rows.tour {
+		named = append(named, step.Route())
+	}
+	for _, row := range rows.asOf {
+		named = append(named, row.Route)
+	}
+	named = slices.AppendSeq(named, maps.Keys(rows.drives))
+	named = slices.AppendSeq(named, maps.Keys(rows.v2Creates))
+	for _, name := range named {
+		if !slices.Contains(composed, name) {
+			t.Fatalf("the module gives a row of %s, which the composition does not serve", name)
+		}
+	}
+	creates := postsThatWrite(inventory.routes)
+	for name := range rows.v1Creates {
+		if !slices.Contains(creates, name) {
+			t.Fatalf("the module gives a create call of %s, which is no composed POST route that declares a write class", name)
+		}
+	}
+	inventory.tour = slices.Concat(inventory.tour, rows.tour)
+	inventory.asOf = slices.Concat(inventory.asOf, rows.asOf)
+	inventory.drives = joined(inventory.drives, rows.drives)
+	inventory.v1Creates = joined(inventory.v1Creates, rows.v1Creates)
+	inventory.v2Creates = joined(inventory.v2Creates, rows.v2Creates)
+	return inventory
+}
+
+func joined[V any](table, module map[string]V) map[string]V {
+	both := maps.Clone(table)
+	maps.Copy(both, module)
+	return both
+}
+
+func (inventory routeInventory) routeTour(t *testing.T) *testserver.RouteTour {
+	t.Helper()
+	return testserver.NewRouteTourServing(t, inventory.register).Walking(inventory.routes)
+}
+
+func (inventory routeInventory) asOfRig(t *testing.T) *testserver.AsOfRig {
+	t.Helper()
+	return testserver.NewTracedAsOfRig(t, testserver.TestServerOptions{Register: inventory.register})
+}
+
+func postsThatWrite(routes []core.ApiRouteForTest) []string {
+	var posts []string
+	for _, route := range declarationsOf(routes) {
+		if route.Method == http.MethodPost && route.WriteClass != "" {
+			posts = append(posts, route.Method+" "+route.Pattern)
+		}
+	}
+	slices.Sort(posts)
+	return posts
+}

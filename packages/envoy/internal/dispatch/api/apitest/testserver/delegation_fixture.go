@@ -35,10 +35,20 @@ type DelegationAPIRig struct {
 
 func NewDelegationAPIRig(t *testing.T) *DelegationAPIRig {
 	t.Helper()
-	return NewDelegationAPIRigWithRoles(t, nil)
+	return newDelegationAPIRigOn(t, nil, nil)
+}
+
+func NewDelegationAPIRigServing(t *testing.T, register RegisterServer) *DelegationAPIRig {
+	t.Helper()
+	return newDelegationAPIRigOn(t, nil, register)
 }
 
 func NewDelegationAPIRigWithRoles(t *testing.T, roles *apitest.RoleRouteListener) *DelegationAPIRig {
+	t.Helper()
+	return newDelegationAPIRigOn(t, roles, nil)
+}
+
+func newDelegationAPIRigOn(t *testing.T, roles *apitest.RoleRouteListener, register RegisterServer) *DelegationAPIRig {
 	t.Helper()
 	fixture := ciphertest.NewDelegationRig(t)
 	if fixture.Response.Status != http.StatusOK || fixture.Response.AccessToken == "" {
@@ -67,7 +77,7 @@ func NewDelegationAPIRigWithRoles(t *testing.T, roles *apitest.RoleRouteListener
 	}
 	listenerURL, sends := apitest.DelegationListener(t, roles)
 	serving := TestServerOptions{
-		EnvoyURL: listenerURL, TestHooks: true,
+		EnvoyURL: listenerURL, TestHooks: true, Register: register,
 		BrokerTokens: func(database *store.Store) *ciphertoken.Verifier {
 			options := ciphertoken.Options{
 				BrokerURL: fixture.Broker.URL,
