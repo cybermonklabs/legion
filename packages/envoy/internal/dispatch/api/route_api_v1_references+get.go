@@ -29,6 +29,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"ENVOY_UNAVAILABLE when the listener cannot say who replaced the recipient (an edge to it is then left " +
 		"out). A short id names only messages the caller may read: a prefix that only such direct " +
 		"messages carry answers as one nothing carries, and a 409 ID_AMBIGUOUS lists none of them. " +
+		messagePrefixBoundDescription +
 		"It returns the newest edges first. Supply exactly one " +
 		"of to for backlinks or from for outgoing links. Dispatch parses the reference without applying the " +
 		"text index length limit. kind accepts a comma-separated list of structural edge kinds and block[] " +

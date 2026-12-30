@@ -4,6 +4,7 @@ import (
 	"context"
 	"maps"
 	"slices"
+	"strconv"
 	"sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -15,6 +16,7 @@ import (
 type Conversations struct {
 	Every        bool
 	Session      string
+	SessionOwner string
 	CheckSession func(context.Context) error
 	Replaced     func(context.Context, string) (bool, error)
 }
@@ -154,6 +156,11 @@ func prepared[T any](recipients recipientSet, finish func(map[conversationRecipi
 }
 
 func conversationSQL(seed, id, session string) (threads, columns string) {
+	threads, columns, _ = conversationSQLWithLimits(seed, id, session, 0, 0)
+	return threads, columns
+}
+
+func conversationSQLWithLimits(seed, id, session string, ancestorLimit, replyLimit int) (threads, columns, exhausted string) {
 	// Each parent lookup uses the message key. The scalar projection below builds
 	// one map for the statement so that returning a row never scans the walk again.
 	threads = `conversation_up as (
@@ -164,8 +171,11 @@ func conversationSQL(seed, id, session string) (threads, columns string) {
 			cross join lateral (
 				select id, issue_key, target, in_reply_to from messages where id = u.in_reply_to limit 1
 			) m
-		),
-		conversation_root as (select candidate, node, issue_key, target from conversation_up where in_reply_to is null),
+		)`
+	ancestors, ancestorScan, ancestorExhausted := conversationWalkLimit("conversation_up", ancestorLimit)
+	exhausted = ancestorExhausted
+	threads += ancestorScan + `,
+		conversation_root as (select candidate, node, issue_key, target from ` + ancestors + ` where in_reply_to is null),
 		conversation_evidence as (
 			select jsonb_object_agg(candidate::text, jsonb_build_object('issue', issue_key, 'target', target, 'root', node)) as by_id
 			from conversation_root
@@ -173,26 +183,43 @@ func conversationSQL(seed, id, session string) (threads, columns string) {
 	root := `((select by_id from conversation_evidence) -> (` + id + `)::text)`
 	columns = `, ` + root + `->>'issue'`
 	if session == "" {
-		return threads, columns + `, null::text, false`
+		return threads, columns + `, null::text, false`, exhausted
 	}
 	// Candidates in the same direct thread share the same participation evidence.
 	// Start with each distinct root and visit its replies using the reply index.
+	replyRoots := `where issue_key is null`
+	if replyLimit > 0 {
+		replyRoots += ` and target is distinct from ('session:' || ` + session + `)`
+	}
 	threads += `, conversation_replies as (
-			select distinct node as root, node, null::jsonb as author from conversation_root where issue_key is null
+			select distinct node as root, node, null::jsonb as author from conversation_root ` + replyRoots + `
 			union all
 			select t.root, reply.id, reply.author
 			from conversation_replies t
 			cross join lateral (
 				select id, author from messages where in_reply_to = t.node offset 0
 			) reply
-		),
+		)`
+	replies, replyScan, replyExhausted := conversationWalkLimit("conversation_replies", replyLimit)
+	exhausted += ` or ` + replyExhausted
+	threads += replyScan + `,
 		conversation_participation as (
 			select jsonb_object_agg(root::text, true) as by_root
 			from (
-				select distinct root from conversation_replies
+				select distinct root from ` + replies + `
 				where author->>'kind' = 'session' and author->>'id' = ` + session + `
 			) replied
 		)`
 	return threads, columns + `, ` + root + `->>'target',
-			coalesce((select by_root from conversation_participation) ? (` + root + `->>'root'), false)`
+			coalesce((select by_root from conversation_participation) ? (` + root + `->>'root'), false)`, exhausted
+}
+
+func conversationWalkLimit(walk string, limit int) (read, cte, exhausted string) {
+	if limit == 0 {
+		return walk, "", "false"
+	}
+	read = walk + "_read"
+	cte = `, ` + read + ` as materialized (select * from ` + walk + ` limit ` + strconv.Itoa(limit+1) + `)`
+	exhausted = `(select count(*) from ` + read + `) > ` + strconv.Itoa(limit)
+	return read, cte, exhausted
 }

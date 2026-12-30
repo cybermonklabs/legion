@@ -10,9 +10,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 func prefixFixture(t *testing.T) pgx.Tx {
@@ -605,6 +607,219 @@ func TestResolvePrefixesHoldsTheScopeChecksOfResolvePrefix(t *testing.T) {
 		t.Fatalf("two messages of CORE-1 under one prefix = %v, want both listed in id order", err)
 	}
 	requireShortIDAmbiguous(t, tx, "message", Scope{IssueKey: "CORE-1"}, "b3000000")
+}
+
+func TestMessagePrefixReadsOneStateAcrossAnAccessChange(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	const beforeRoot = "bb000000-0000-4000-8000-000000000001"
+	const afterRoot = "bb000000-0000-4000-8000-000000000002"
+	const hiddenRoot = "bb000000-0000-4000-8000-000000000003"
+	const before = "bb100000-0000-4000-8000-000000000011"
+	const after = "bb100000-0000-4000-8000-000000000010"
+	const issue = "CORE-1"
+	writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
+		createReferenceProject(t, tx, "CORE")
+		createReferenceIssue(t, tx, issue, "CORE")
+		target := "session:another-reader"
+		insertPrefixMessage(t, tx, beforeRoot, new(issue), prefixMessageAuthor, "Before root", &target, nil)
+		insertPrefixMessage(t, tx, afterRoot, nil, prefixMessageAuthor, "After root", &target, nil)
+		insertPrefixMessage(t, tx, hiddenRoot, nil, prefixMessageAuthor, "Hidden root", &target, nil)
+		insertPrefixMessage(t, tx, before, new(issue), prefixMessageAuthor, "Before reply", nil, new(beforeRoot))
+		insertPrefixMessage(t, tx, after, new(issue), prefixMessageAuthor, "After reply", nil, new(afterRoot))
+		if _, err := tx.Exec(ctx, `
+			insert into messages (id, issue_key, author, body, in_reply_to)
+			select ('bb100000-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid,
+			       $1, $2::jsonb, 'Hidden reply', $3
+			from generate_series(1, 9) n
+		`, issue, prefixMessageAuthor, hiddenRoot); err != nil {
+			t.Fatalf("write the first nine unreadable replies: %v", err)
+		}
+	})
+	short := ShortID{Kind: "message", Scope: Scope{IssueKey: issue}, Prefix: "bb100000"}
+	requireCandidate := func(q store.Queryer, want string) {
+		t.Helper()
+		candidate, err := ResolvePrefix(ctx, q, prefixReader, short.Kind, short.Scope, short.Prefix, Viewer{Projects: everyProject})
+		if err != nil || candidate.ID != want {
+			t.Errorf("resolved %q with %v, want %s", candidate.ID, err, want)
+		}
+	}
+	requireCandidate(database.Pool, before)
+	changed := false
+	during := &messagePrefixTrace{statementRecorder: statementRecorder{Queryer: database.Pool}}
+	during.afterRead = func() {
+		tag, err := database.Pool.Exec(ctx, `
+			update messages set issue_key = case when id = $1::uuid then $3::text end
+			where id in ($1::uuid, $2::uuid)`, afterRoot, beforeRoot, issue)
+		if err != nil || tag.RowsAffected() != 2 {
+			t.Fatalf("swap the roots' access after reading candidates: %s, %v", tag, err)
+		}
+		changed = true
+	}
+	requireCandidate(during, before)
+	if !changed {
+		t.Fatal("the access change did not run")
+	}
+	requireCandidate(database.Pool, after)
+}
+
+func TestMessagePrefixUsesTheSameStateForSessionOwnership(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	const issue = "CORE-1"
+	const session = "named-reader"
+	const direct = "bd000000-0000-4000-8000-000000000001"
+	const before = "bd100000-0000-4000-8000-000000000001"
+	const after = "bd100000-0000-4000-8000-000000000002"
+	writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
+		createReferenceProject(t, tx, "CORE")
+		createReferenceIssue(t, tx, issue, "CORE")
+		target := "session:" + session
+		insertPrefixMessage(t, tx, direct, nil, prefixMessageAuthor, "Direct root", &target, nil)
+		insertPrefixMessage(t, tx, before, new(issue), prefixMessageAuthor, "Direct reply", nil, new(direct))
+		insertPrefixMessage(t, tx, after, nil, prefixMessageAuthor, "Initially outside the issue", new("session:someone-else"), nil)
+		if _, err := tx.Exec(ctx, `insert into session_owners (session_id, login) values ($1, 'alice')`, session); err != nil {
+			t.Fatalf("tie the session to Alice: %v", err)
+		}
+	})
+	conversation := Conversations{Session: session, SessionOwner: "alice",
+		CheckSession: func(ctx context.Context) error {
+			another, err := access.SessionOfAnotherPerson(ctx, database.Pool, session, "alice")
+			if another {
+				return errors.New("the named session acts for another person")
+			}
+			return err
+		},
+	}
+	requireCandidate := func(q store.Queryer, want string) {
+		t.Helper()
+		candidate, err := ResolvePrefix(ctx, q, prefixReader, "message", Scope{IssueKey: issue}, "bd100000",
+			Viewer{Projects: everyProject, Conversations: conversation})
+		if err != nil || candidate.ID != want {
+			t.Errorf("resolved %q with %v, want %s", candidate.ID, err, want)
+		}
+	}
+	requireCandidate(database.Pool, before)
+	during := &messagePrefixTrace{statementRecorder: statementRecorder{Queryer: database.Pool}, afterRead: func() {
+		writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
+			if _, err := tx.Exec(ctx, `update session_owners set login = 'bob' where session_id = $1`, session); err != nil {
+				t.Fatalf("transfer the session to Bob: %v", err)
+			}
+			if _, err := tx.Exec(ctx, `update messages set issue_key = $1 where id = $2::uuid`, issue, after); err != nil {
+				t.Fatalf("move the other message onto the issue: %v", err)
+			}
+		})
+	}}
+	requireCandidate(during, before)
+	if during.afterRead != nil {
+		t.Fatal("the ownership change did not run")
+	}
+	requireCandidate(database.Pool, after)
+}
+
+func TestMessagePrefixBoundsWorkAcrossUnreadableSuccessorCandidates(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	const issue = "CORE-1"
+	const direct = "bc000000-0000-4000-8000-000000000001"
+	const readable = "bc100000-0000-4000-8000-000000100001"
+	writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
+		createReferenceProject(t, tx, "CORE")
+		createReferenceIssue(t, tx, issue, "CORE")
+		target := "session:older-reader"
+		insertPrefixMessage(t, tx, direct, nil, prefixMessageAuthor, "Hidden thread", &target, nil)
+		insertPrefixMessage(t, tx, readable, new(issue), prefixMessageAuthor, "Readable message", nil, nil)
+		if _, err := tx.Exec(ctx, `
+			insert into messages (id, issue_key, author, body, in_reply_to)
+			select ('bc100000-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid,
+			       $1, $2::jsonb, 'Hidden reply', $3
+			from generate_series(1, 10000) n
+		`, issue, prefixMessageAuthor, direct); err != nil {
+			t.Fatalf("write 10,000 unreadable replies: %v", err)
+		}
+	})
+	if _, err := database.Pool.Exec(ctx, `analyze messages`); err != nil {
+		t.Fatalf("analyze messages: %v", err)
+	}
+	short := ShortID{Kind: "message", Scope: Scope{IssueKey: issue}, Prefix: "bc100000"}
+	for _, batch := range []bool{false, true} {
+		trace := &messagePrefixTrace{statementRecorder: statementRecorder{Queryer: database.Pool}, stopAfter: 10}
+		viewer := Viewer{Projects: everyProject, Conversations: Conversations{
+			Session: "reader",
+			Replaced: func(context.Context, string) (bool, error) {
+				return false, nil
+			},
+		}}
+		var err error
+		if batch {
+			_, _, err = ResolvePrefixes(ctx, trace, &prefixReader, viewer, []ShortID{short})
+		} else {
+			_, err = ResolvePrefix(ctx, trace, prefixReader, short.Kind, short.Scope, short.Prefix, viewer)
+		}
+		if !errors.Is(err, ErrMessagePrefixTooBroad) {
+			t.Errorf("batch=%t: lookup returned %v, want the short-prefix refusal", batch, err)
+		}
+		t.Logf("batch=%t: %d attempted statements, %d candidate rows, returned %v", batch, len(trace.statements), trace.rowsRead, err)
+		if len(trace.statements) != 1 || trace.rowsRead == 0 || trace.rowsRead > 101 {
+			t.Errorf("batch=%t: prefix read %d statements and %d candidate rows, want one statement and at most 101 rows", batch, len(trace.statements), trace.rowsRead)
+			continue
+		}
+		statement := explaintest.Statement{SQL: trace.statements[0].sql, Args: trace.statements[0].args}
+		for _, mode := range explaintest.PlanCacheModes {
+			plan := explaintest.ExplainBuffered(t, ctx, database.Pool, statement, mode, "json")
+			var messageRows float64
+			for _, scan := range explaintest.ScanReads(t, plan) {
+				if scan.Relation == "messages" {
+					messageRows += scan.RowsRead
+				}
+			}
+			if messageRows == 0 || messageRows > 5000 {
+				t.Errorf("batch=%t %s: PostgreSQL scanned %.0f message rows, want between 1 and 5,000", batch, mode, messageRows)
+			}
+			t.Logf("batch=%t %s: PostgreSQL scanned %.0f message rows", batch, mode, messageRows)
+		}
+	}
+}
+
+const prefixMessageAuthor = `{"kind":"user","id":"alice"}`
+
+type messagePrefixTrace struct {
+	statementRecorder
+	rowsRead  int
+	stopAfter int
+	afterRead func()
+}
+
+func (trace *messagePrefixTrace) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	if trace.stopAfter != 0 && len(trace.statements) == trace.stopAfter {
+		trace.statements = append(trace.statements, recordedStatement{sql: sql, args: args})
+		return nil, errors.New("the test stopped an attempt to read past the statement budget")
+	}
+	rows, err := trace.statementRecorder.Query(ctx, sql, args...)
+	if err != nil {
+		return nil, err
+	}
+	return messagePrefixRows{Rows: rows, trace: trace}, nil
+}
+
+type messagePrefixRows struct {
+	pgx.Rows
+	trace *messagePrefixTrace
+}
+
+func (rows messagePrefixRows) Next() bool {
+	next := rows.Rows.Next()
+	if next {
+		rows.trace.rowsRead++
+	} else if rows.Err() == nil && rows.trace.afterRead != nil {
+		afterRead := rows.trace.afterRead
+		rows.trace.afterRead = nil
+		afterRead()
+	}
+	return next
 }
 
 func TestAViewerThatSeesNoProjectReadsNoItemOfOne(t *testing.T) {

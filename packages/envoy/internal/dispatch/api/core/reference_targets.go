@@ -161,7 +161,7 @@ func (s *Server) wholeReferences(ctx context.Context, who model.Actor, reference
 	if err != nil {
 		return nil, err
 	}
-	whole, many, err := refs.ResolvePrefixes(ctx, s.Deps.Store.Pool, &who, refs.Viewer{Conversations: refs.ConversationsOf(ctx), Origins: s.Deps.Origins, Projects: projects}, asked)
+	whole, many, err := refs.ResolvePrefixes(ctx, s.Deps.Store.Pool, &who, refs.Viewer{Conversations: ReferencePrefixConversations(ctx), Origins: s.Deps.Origins, Projects: projects}, asked)
 	if err != nil {
 		return nil, err
 	}

@@ -548,6 +548,47 @@ func TestUnreadableRepliesDoNotCrowdOutAReadableMessagePrefix(t *testing.T) {
 		}
 	})
 	checkReads("after_unreadable_replies")
+	laterReply := apitest.ChosenID(prefix, replyCount+2)
+	apitest.SeedExec(t, database, "put an unreadable reply after the readable page boundary", `
+		with moved as (
+			update messages reply set issue_key = null, target = root.target
+			from messages root where reply.id = $2::uuid and reply.in_reply_to = root.id
+			returning reply.author, reply.body, reply.in_reply_to
+		)
+		insert into messages (id, issue_key, author, body, in_reply_to)
+		select $1::uuid, $3, moved.author, moved.body, moved.in_reply_to from moved
+	`, laterReply, replyIDs[0], issue.Key)
+	hidden = append(hidden, laterReply)
+	checkReads("readable_page_boundary")
+	caller = apitest.BearerCaller("a session outside the conversation", "agent-token", "s-prefix-outsider")
+	checkReads("readable_page_boundary_with_session")
+
+	apitest.SeedExec(t, database, "add enough unreadable replies to spend the successor check budget", `
+		insert into messages (id, issue_key, author, body, in_reply_to)
+		select ($1 || '-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid, $2,
+		       jsonb_build_object('kind', 'session', 'id', $3::text), $4, $5::uuid
+		from generate_series(13, 112) n
+	`, prefix, issue.Key, hiddenAuthor, hiddenExcerpt, root.ID)
+	for _, version := range []string{"v1", "v2"} {
+		t.Run("broad_prefix/"+version, func(t *testing.T) {
+			for _, path := range []string{singlePath, batchPath} {
+				response := apitest.WantStatus(t, "refuse a prefix that cannot be resolved within its budget",
+					apitest.ReadDirectAs(handler, caller, "/api/"+version+path, false), http.StatusBadRequest)
+				if code := apitest.ResponseCode(t, response); code != "INVALID_QUERY" {
+					t.Errorf("broad prefix returned %q, want INVALID_QUERY: %s", code, response.Body)
+				}
+				body := response.Body.String()
+				if !strings.Contains(body, "Write more of the message ID") {
+					t.Errorf("broad prefix did not tell the reader to write more of the ID: %s", body)
+				}
+				for _, value := range append(append([]string{}, hidden...), readableID, apitest.ChosenID(prefix, 112)) {
+					if strings.Contains(body, value) {
+						t.Errorf("broad prefix refusal exposed %q: %s", value, body)
+					}
+				}
+			}
+		})
+	}
 }
 
 // An edge whose other end is a direct message is listed only to a caller its conversation admits

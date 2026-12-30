@@ -217,7 +217,7 @@ func (s *server) wholeReference(w http.ResponseWriter, r *http.Request, ref text
 		s.WriteHandlerError(w, r, err)
 		return ref, false
 	}
-	viewer := refs.Viewer{Conversations: refs.ConversationsOf(r.Context()), Origins: s.Deps.Origins, Projects: projects, Documents: true}
+	viewer := refs.Viewer{Conversations: core.ReferencePrefixConversations(r.Context()), Origins: s.Deps.Origins, Projects: projects, Documents: true}
 	whole, err := s.WholeID(r.Context(), s.Deps.Store.Pool, kind, scope, written, who, viewer)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)

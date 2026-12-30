@@ -43,8 +43,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"block id written short (8 characters or more, never a whole uuid) is resolved in the scope the reference "+
 			"names, as GET /api/v2/references resolves its to=, and ref still echoes it as written: a prefix that nothing "+
 			"carries is answered gone, and a prefix that two or more items carry answers that member gone with ambiguous: "+
-			"true, which no other member carries, and every other member is answered; this read refuses no prefix. limit 1 "+
-			"to %d (default %d, so one read of at most the cap is one page) and offset page the members; "+
+			"true, which no other member carries, and every other member is answered. "+messagePrefixBoundDescription+
+			"limit 1 to %d (default %d, so one read of at most the cap is one page) and offset page the members; "+
 			"total the count of refs named. The answer carries an ETag over the page, each tree, each ambiguous, each "+
 			"issue's status, author, ask_part and document_name included; If-None-Match answers 304. This answers no "+
 			"edges: GET /api/v2/references reads one node's edges.", core.ReferenceTargetsMax, core.ReferenceTargetsMax, core.ReferenceTargetsMax),
@@ -53,6 +53,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Query:    referenceTargetsV2Query{},
 		List:     core.ListBoundsForAPI{Default: core.ReferenceTargetsMax, Max: core.ReferenceTargetsMax},
 		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[displaymodel.ReferenceTarget]{}},
-		Refusals: core.ListRefusals(referenceInvalidRefusal, core.ValuePastBoundRefusal),
+		Refusals: core.ListRefusals(referenceInvalidRefusal, core.ValuePastBoundRefusal, messagePrefixBoundRefusal),
 	}
 })

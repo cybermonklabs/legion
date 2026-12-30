@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -134,38 +135,24 @@ func itemShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Acto
 	return rows.Err()
 }
 
-type messagePrefixPage struct {
-	short     ShortID
-	low, high string
-	size      int
-}
+// ErrMessagePrefixTooBroad means a message prefix could not be resolved within the
+// candidate budget for successor checks.
+var ErrMessagePrefixTooBroad = errors.New("the prefix matches too many messages you cannot read in this lookup. Write more of the message ID")
+
+const messagePrefixProbeLimit = 100
+const messagePrefixReplyLimit = 1024
 
 func messageShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Actor, viewer Viewer, ids []ShortID, found map[ShortID][]Candidate) error {
-	var pages []messagePrefixPage
+	var ordered []ShortID
+	var lows, highs, issues []string
 	for _, id := range ids {
 		if low, high, ok := uuidRange(id.Prefix); ok {
-			pages = append(pages, messagePrefixPage{short: id, low: low, high: high})
+			ordered = append(ordered, id)
+			lows, highs, issues = append(lows, low), append(highs, high), append(issues, id.Scope.IssueKey)
 		}
 	}
-	lowerBound := ">="
-	for len(pages) > 0 {
-		if err := readMessagePrefixPages(ctx, q, who, viewer, pages, lowerBound, found); err != nil {
-			return err
-		}
-		pages = slices.DeleteFunc(pages, func(page messagePrefixPage) bool {
-			return page.size < prefixCandidateLimit || page.low == page.high || len(found[page.short]) == prefixCandidateLimit
-		})
-		lowerBound = ">"
-	}
-	return nil
-}
-
-func readMessagePrefixPages(ctx context.Context, q store.Queryer, who *model.Actor, viewer Viewer, pages []messagePrefixPage, lowerBound string, found map[ShortID][]Candidate) error {
-	lows, highs, issues := make([]string, len(pages)), make([]string, len(pages)), make([]string, len(pages))
-	for index := range pages {
-		page := &pages[index]
-		lows[index], highs[index], issues[index] = page.low, page.high, page.short.Scope.IssueKey
-		page.size = 0
+	if len(ordered) == 0 {
+		return nil
 	}
 	args := queryArgs{values: []any{lows, highs, issues}}
 	documents := ""
@@ -176,32 +163,92 @@ func readMessagePrefixPages(ctx context.Context, q store.Queryer, who *model.Act
 	if issues[0] != "" {
 		scoped = ` and m.issue_key = p.issue_key`
 	}
-	candidates := `select p.n, m.*
-		from unnest($1::text[], $2::text[], $3::text[]) with ordinality as p (low, high, issue_key, n)
-		cross join lateral (
-			select m.id, m.issue_key, m.body, m.target, m.in_reply_to, ` + ItemMessage.postMarkColumns("m") + `
-			from messages m
-			where m.id ` + lowerBound + ` p.low::uuid and m.id <= p.high::uuid` + scoped +
-		args.andVisible(who, "message", `m.id::text`) + args.andReads(viewer.Projects, func(bound string) string { return access.MessageClause("m", bound) }) + `
-			order by m.id limit ` + prefixLimit + `
-		) m (id, issue_key, body, target, in_reply_to, edited_at, deleted_at, deleted_by)`
-	threads, columns := "", `, null::text, null::text, false`
-	if !viewer.Conversations.Every {
-		session := ""
-		if viewer.Conversations.Session != "" {
-			session = args.param(viewer.Conversations.Session)
-		}
-		threads, columns = conversationSQL(`select distinct id, issue_key, target, in_reply_to from candidates`, "c.id", session)
-		threads = `, ` + threads
+	visible := args.andVisible(who, "message", `m.id::text`) + args.andReads(viewer.Projects, func(bound string) string {
+		return access.MessageClause("m", bound)
+	})
+	conversations := viewer.Conversations
+	checkSuccessors := !conversations.Every && conversations.Session != "" && conversations.Replaced != nil
+	fromPrefix := `unpack as (
+			select p.* from unnest($1::text[], $2::text[], $3::text[]) with ordinality as p (low, high, issue_key, n)
+		)`
+	messageRange := func(relation, low, operator, limit string) string {
+		return `select p.n, m.*
+			from ` + relation + ` p
+			cross join lateral (
+				select m.id, m.issue_key, m.body, m.target, m.in_reply_to, ` + ItemMessage.postMarkColumns("m") + `
+				from messages m
+				where m.id ` + operator + ` ` + low + ` and m.id <= p.high::uuid` + scoped + visible + `
+				order by m.id` + limit + `
+			) m (id, issue_key, body, target, in_reply_to, edited_at, deleted_at, deleted_by)`
 	}
-	rows, err := q.Query(ctx, `with recursive candidates as (`+candidates+`)`+threads+`
+	rawLimit := ""
+	if conversations.Every || checkSuccessors {
+		rawLimit = ` limit ` + prefixLimit
+	}
+	candidates := messageRange("unpack", `p.low::uuid`, `>=`, rawLimit)
+	if checkSuccessors {
+		fromPrefix += `, first_candidates as materialized (` + candidates + `),
+			more_candidates as (
+				select p.n, p.high, p.issue_key, boundary.last
+				from unpack p
+				join (
+					select n, (array_agg(id order by id desc))[1] as last
+					from first_candidates
+					group by n having count(*) = ` + prefixLimit + `
+				) boundary on boundary.n = p.n
+			)`
+		rest := messageRange("more_candidates", `p.last`, `>`, ` limit `+strconv.Itoa(messagePrefixProbeLimit+1-prefixCandidateLimit))
+		candidates = `select * from first_candidates union all ` + rest
+	}
+
+	threads, columns, selected := "", `, null::text, null::text, false`, "candidates"
+	ownerDenied, walkExhausted := "false", "false"
+	if !conversations.Every {
+		session := ""
+		if conversations.Session != "" {
+			session = args.param(conversations.Session)
+		}
+		ancestorLimit, replyLimit := 0, 0
+		if checkSuccessors {
+			ancestorLimit = max(messagePrefixReplyLimit, 2*(messagePrefixProbeLimit+1)*len(ordered))
+			replyLimit = messagePrefixReplyLimit
+		}
+		threads, columns, walkExhausted = conversationSQLWithLimits(
+			`select distinct id, issue_key, target, in_reply_to from candidates`, "c.id", session, ancestorLimit, replyLimit)
+		threads = `, ` + threads + `, with_roots (
+				n, id, issue_key, body, target, in_reply_to, edited_at, deleted_at, deleted_by, root_issue, root_target, did_reply
+			) as (select c.*` + columns + ` from candidates c)`
+		columns, selected = `, c.root_issue, c.root_target, c.did_reply`, "with_roots"
+		if !checkSuccessors {
+			filter, partition := `root_issue is not null`, `n`
+			if session != "" {
+				filter += ` or did_reply or root_target = ` + args.param("session:"+conversations.Session)
+				if conversations.CheckSession != nil {
+					partition += `, root_issue is null`
+				}
+			}
+			threads += `, ranked as (
+					select *, row_number() over (partition by ` + partition + ` order by id) as rank
+					from with_roots
+					where ` + filter + `
+				), admitted as (select * from ranked where rank <= ` + prefixLimit + `)`
+			selected = "admitted"
+		}
+		if conversations.SessionOwner != "" {
+			sessionID := args.param(strings.TrimSpace(conversations.Session))
+			owner := args.param(conversations.SessionOwner)
+			ownerDenied = `case when c.root_issue is null then ` + access.SessionOfAnotherPersonSQL(sessionID, owner) + ` else false end`
+			conversations.CheckSession = nil
+		}
+	}
+	rows, err := q.Query(ctx, `with recursive `+fromPrefix+`, candidates as (`+candidates+`)`+threads+`
 		select c.n, c.id::text, c.issue_key, coalesce(i.project_key, ''), c.body,
-		       c.edited_at, c.deleted_at, c.deleted_by`+columns+documents+`
-		from candidates c
+		       c.edited_at, c.deleted_at, c.deleted_by`+columns+`, `+ownerDenied+`, `+walkExhausted+documents+`
+		from `+selected+` c
 		left join issues i on i.key = c.issue_key
 		order by c.n, c.id`, args.values...)
 	if err != nil {
-		return fmt.Errorf("read the messages that %d short ids name: %w", len(pages), err)
+		return fmt.Errorf("read the messages that %d short ids name: %w", len(ordered), err)
 	}
 	defer rows.Close()
 	type match struct {
@@ -211,23 +258,29 @@ func readMessagePrefixPages(ctx context.Context, q store.Queryer, who *model.Act
 	}
 	var matches []match
 	var recipients recipientSet
+	probed := make([]int, len(ordered))
 	for rows.Next() {
 		var ordinal int64
 		var id, project, body string
 		var issueKey, named, rootIssue, rootTarget *string
-		var replied bool
+		var replied, sessionDenied, exhausted bool
 		var marks postMarks
-		fields := append(append([]any{&ordinal, &id, &issueKey, &project, &body}, marks.targets()...), &rootIssue, &rootTarget, &replied)
+		fields := append(append([]any{&ordinal, &id, &issueKey, &project, &body}, marks.targets()...),
+			&rootIssue, &rootTarget, &replied, &sessionDenied, &exhausted)
 		if viewer.Documents {
 			fields = append(fields, &named)
 		}
 		if err := rows.Scan(fields...); err != nil {
-			return fmt.Errorf("scan the messages that %d short ids name: %w", len(pages), err)
+			return fmt.Errorf("scan the messages that %d short ids name: %w", len(ordered), err)
 		}
-		page := &pages[ordinal-1]
-		page.size++
-		page.low = id
-		recipient, reads := viewer.Conversations.rootAdmission(rootIssue, rootTarget, replied)
+		if exhausted {
+			return ErrMessagePrefixTooBroad
+		}
+		probed[ordinal-1]++
+		if sessionDenied || checkSuccessors && probed[ordinal-1] > messagePrefixProbeLimit {
+			continue
+		}
+		recipient, reads := conversations.rootAdmission(rootIssue, rootTarget, replied)
 		if !reads {
 			continue
 		}
@@ -239,7 +292,7 @@ func readMessagePrefixPages(ctx context.Context, q store.Queryer, who *model.Act
 		if viewer.Documents {
 			candidate.NamedDocument = model.NamedDocumentOf(model.ScopeNamed(named))
 		}
-		matches = append(matches, match{page.short, candidate, recipient})
+		matches = append(matches, match{ordered[ordinal-1], candidate, recipient})
 	}
 	if err := rows.Err(); err != nil {
 		return err
@@ -248,9 +301,16 @@ func readMessagePrefixPages(ctx context.Context, q store.Queryer, who *model.Act
 	read := prepared(recipients, func(allowed map[conversationRecipient]bool) []match {
 		return slices.DeleteFunc(matches, func(hit match) bool { return !hit.recipient.allowed(allowed) })
 	})
-	for _, hit := range read.Resolve(ctx, viewer.Conversations) {
+	for _, hit := range read.Resolve(ctx, conversations) {
 		if len(found[hit.id]) < prefixCandidateLimit {
 			found[hit.id] = append(found[hit.id], hit.candidate)
+		}
+	}
+	if checkSuccessors {
+		for index, count := range probed {
+			if count > messagePrefixProbeLimit && len(found[ordered[index]]) < prefixCandidateLimit {
+				return ErrMessagePrefixTooBroad
+			}
 		}
 	}
 	return nil

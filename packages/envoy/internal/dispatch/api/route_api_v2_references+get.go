@@ -44,6 +44,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"ENVOY_UNAVAILABLE when the listener cannot say who replaced the recipient (an edge to it is then left " +
 			"out). A short id names only messages the caller may read: a prefix that only such direct " +
 			"messages carry answers as one nothing carries, and a 409 ID_AMBIGUOUS lists none of them. " +
+			messagePrefixBoundDescription +
 			referenceBlockIndexOwedDescription(),
 		Handler:  (&server{Server: s}).listReferencesV2,
 		Resource: "references", Kind: core.KindLogForAPI, Position: sourceSeqPosition,
@@ -52,6 +53,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Refusals: core.ListRefusals(core.PositionRefusal, referenceInvalidRefusal,
 			apicode.Refusal{Condition: apicode.ReferenceNodeMissing, Code: apicode.NotFound},
 			apicode.Refusal{Condition: apicode.ReferencedBlockIndexOwed, Code: apicode.BlockIndexOwed},
-			core.RefPrefixAmbiguousRefusal, directThreadNoSessionRefusal, directThreadOutsideRefusal, core.ActingSessionMismatchRefusal, core.EnvoyUnreachableRefusal),
+			core.RefPrefixAmbiguousRefusal, messagePrefixBoundRefusal,
+			directThreadNoSessionRefusal, directThreadOutsideRefusal, core.ActingSessionMismatchRefusal, core.EnvoyUnreachableRefusal),
 	}
 })

@@ -8,8 +8,11 @@ import (
 var (
 	sessionIDMalformedRefusal = apicode.Refusal{Condition: apicode.SessionIDMalformed, Code: apicode.InvalidSessionID}
 
-	referenceInvalidRefusal = apicode.Refusal{Condition: apicode.ReferenceQueryInvalid, Code: apicode.InvalidReference}
+	referenceInvalidRefusal   = apicode.Refusal{Condition: apicode.ReferenceQueryInvalid, Code: apicode.InvalidReference}
+	messagePrefixBoundRefusal = apicode.Refusal{Condition: apicode.MessagePrefixTooBroad, Code: apicode.InvalidQuery}
 )
+
+const messagePrefixBoundDescription = "A message prefix that requires checking too many unreadable messages is 400 INVALID_QUERY. Write more of the message ID. "
 
 var (
 	documentOfIssueRefusal        = apicode.Refusal{Condition: apicode.DocumentOfIssue, Code: apicode.ArtifactLinked}

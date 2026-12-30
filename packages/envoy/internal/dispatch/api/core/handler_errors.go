@@ -280,6 +280,10 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		writeAmbiguousID(w, r, ambiguousID)
 		return
 	}
+	if errors.Is(err, refs.ErrMessagePrefixTooBroad) {
+		WriteError(w, r, apicode.InvalidQuery, err.Error())
+		return
+	}
 	documentCode, documentError := docs.RefusalCode(err)
 	switch {
 	case documentError && documentCode == apicode.DocServiceUnavailable:

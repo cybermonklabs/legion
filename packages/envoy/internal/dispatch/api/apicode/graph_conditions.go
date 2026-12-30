@@ -18,6 +18,8 @@ var (
 	// to and from, or names one that is no dispatch:// reference: GET /api/v2/references,
 	// /reference-targets and /block-links.
 	ReferenceQueryInvalid = Condition{"reference query invalid"}
+	// MessagePrefixTooBroad is a message short ID that spends its candidate budget.
+	MessagePrefixTooBroad = Condition{"message prefix too broad"}
 	// ReferenceReadsUnnamed is a read of several records that names no single read: GET
 	// /api/v2/reference-reads with no read.
 	ReferenceReadsUnnamed = Condition{"reference reads naming no read"}

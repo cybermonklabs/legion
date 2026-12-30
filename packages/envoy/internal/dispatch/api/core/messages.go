@@ -597,11 +597,15 @@ func MessageTarget(target *string) string {
 	return *target
 }
 
-func (s *Server) RefuseNamedConversationSession(ctx context.Context, q Queryer, caller model.Actor, session string) error {
+func namedConversationOwner(caller model.Actor, session string) *string {
 	if CredentialProvesSession(caller) && caller.ID == session {
 		return nil
 	}
-	return refuseSessionOfAnotherPerson(ctx, q, caller.Owner, session)
+	return caller.Owner
+}
+
+func (s *Server) RefuseNamedConversationSession(ctx context.Context, q Queryer, caller model.Actor, session string) error {
+	return refuseSessionOfAnotherPerson(ctx, q, namedConversationOwner(caller, session), session)
 }
 
 func (s *Server) HydrateMessageThreadRows(ctx context.Context, q Queryer, who model.Actor, roots []model.Message) (map[string][]model.MessageDelivery, map[string][]model.Message, error) {

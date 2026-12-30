@@ -42,6 +42,19 @@ func (route ApiRoute) AnswersAmbiguousID() bool {
 	})
 }
 
+// ReferencePrefixConversations lets a current References read check session ownership
+// in the same statement as its message candidates.
+func ReferencePrefixConversations(ctx context.Context) refs.Conversations {
+	conversations := refs.ConversationsOf(ctx)
+	if !conversations.Every && conversations.Session != "" {
+		caller, _, _ := AdmittedCallerIn(ctx)
+		if owner := namedConversationOwner(caller, conversations.Session); owner != nil {
+			conversations.SessionOwner = model.CanonicalLogin(*owner)
+		}
+	}
+	return conversations
+}
+
 func (s *Server) WholeID(
 	ctx context.Context,
 	q Queryer,
