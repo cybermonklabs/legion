@@ -413,8 +413,8 @@ func copyEventIDText(alias string) string {
 			if name == "changed" {
 				continue
 			}
-			values = append(values, fmt.Sprintf("jsonb_path_query_array(%s.payload->%s, '$.** ? (@.type() == \"string\")')::text",
-				alias, sqlLiteral(name)))
+			values = append(values, fmt.Sprintf("jsonb_path_query_array(%s.payload #> %s, '$.** ? (@.type() == \"string\")')::text",
+				alias, sqlLiteral("{"+strings.ReplaceAll(name, ".", ",")+"}")))
 		}
 		arms = append(arms, "when "+sqlLiteral(eventType)+" then concat_ws(' ', "+strings.Join(values, ", ")+")")
 	}
@@ -1116,6 +1116,34 @@ func (x *copyPrivateIDs) rewriteAnswerers(ctx context.Context, tx pgx.Tx, tables
 	return nil
 }
 
+func (x *copyPrivateIDs) rewriteEventPath(object map[string]json.RawMessage, path string) (bool, error) {
+	name, rest, nested := strings.Cut(path, ".")
+	if object[name] == nil {
+		return false, nil
+	}
+	if !nested {
+		out, differs, err := x.json(string(object[name]))
+		if err != nil || !differs {
+			return false, err
+		}
+		object[name] = json.RawMessage(out)
+		return true, nil
+	}
+	var inner map[string]json.RawMessage
+	if err := json.Unmarshal(object[name], &inner); err != nil {
+		return false, err
+	}
+	if differs, err := x.rewriteEventPath(inner, rest); err != nil || !differs {
+		return false, err
+	}
+	out, err := json.Marshal(inner)
+	if err != nil {
+		return false, err
+	}
+	object[name] = out
+	return true, nil
+}
+
 func (x *copyPrivateIDs) rewriteEventReferences(ctx context.Context, tx pgx.Tx, privateProjects []string) error {
 	where, err := scrubWhereClause(copyRules["events"])
 	if err != nil {
@@ -1148,16 +1176,14 @@ func (x *copyPrivateIDs) rewriteEventReferences(ctx context.Context, tx pgx.Tx, 
 			}
 			changed := false
 			for name := range copyEventPaths[eventType] {
-				if name == "changed" || payload[name] == nil {
+				if name == "changed" {
 					continue
 				}
-				out, differs, err := x.json(string(payload[name]))
+				differs, err := x.rewriteEventPath(payload, name)
 				if err != nil {
 					return err
 				}
-				if differs {
-					payload[name], changed = json.RawMessage(out), true
-				}
+				changed = changed || differs
 			}
 			if changed {
 				out, err := json.Marshal(payload)
