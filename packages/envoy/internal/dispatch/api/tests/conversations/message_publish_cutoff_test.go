@@ -218,6 +218,10 @@ func TestAQueueFallbackThatEndsItsPostSaysWhetherItMayHaveBeenSent(t *testing.T)
 	}
 }
 
+// A session that answers its pending attempt while the relay's queued publish waits moves the
+// attempt out of pending, so its reply records the receipt that move owes, the attempt's one sent
+// receipt. The publish then meets the exit cutoff, and the relay's settle follows that receipt and
+// appends none.
 func TestDispatchQueuedPublishCutoffRecordsTheReceiptOwedByAReply(t *testing.T) {
 	t.Parallel()
 	listener := apitest.StoppedAndLive(t)
@@ -250,8 +254,9 @@ func TestDispatchQueuedPublishCutoffRecordsTheReceiptOwedByAReply(t *testing.T) 
 		"actor": map[string]any{"kind": "session", "id": "ghost"}, "attempt": frame.Delivery.Attempt,
 		"body": "Already on it.",
 	}))
-	if receipts := apitest.MessageDeliveryReceiptRows(t, database, messageID); len(receipts) != 0 {
-		t.Fatalf("delivery receipts before the publisher returns = %#v, want none", receipts)
+	want := apitest.DeliveryReceipt{Attempt: 1, State: model.DeliveryStateSent}
+	if receipts := apitest.MessageDeliveryReceiptRows(t, database, messageID); len(receipts) != 1 || receipts[0] != want {
+		t.Fatalf("delivery receipts once the reply committed = %#v, want the one %#v its move out of pending commits", receipts, want)
 	}
 	releasePublish()
 
@@ -264,9 +269,8 @@ func TestDispatchQueuedPublishCutoffRecordsTheReceiptOwedByAReply(t *testing.T) 
 		got[0].Error != nil || got[0].EnvelopeID != nil || got[0].Duplicate {
 		t.Fatalf("stored attempts = %#v, want attempt 1 sent with reply %s and no publish result", got, reply.ID)
 	}
-	want := apitest.DeliveryReceipt{Attempt: 1, State: model.DeliveryStateSent}
 	if receipts := apitest.MessageDeliveryReceiptRows(t, database, messageID); len(receipts) != 1 || receipts[0] != want {
-		t.Fatalf("delivery receipts = %#v, want exactly one %#v for the actual reply", receipts, want)
+		t.Fatalf("delivery receipts = %#v, want only the reply's %#v: the cutoff's settle follows it", receipts, want)
 	}
 }
 
