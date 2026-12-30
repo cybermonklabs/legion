@@ -485,6 +485,7 @@ type Client struct {
 	slowConsumers           atomic.Uint64
 	marker                  atomic.Pointer[markerGate]
 	coreQueues              []string
+	queueSubscriptions      []*QueueSubscriptions
 	streamMessageReads      bool
 	maxPayloadCap           int64
 	inboxPrefix             string
@@ -1692,6 +1693,9 @@ func (c *Client) onAsyncError(nc *nats.Conn, err error) {
 	defer c.mu.Unlock()
 	if nc != c.Conn {
 		return
+	}
+	for _, held := range c.queueSubscriptions {
+		held.refused(refusal)
 	}
 	c.subscriptionsMu.Lock()
 	defer c.subscriptionsMu.Unlock()

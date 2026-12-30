@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -114,7 +115,9 @@ func startGrantedListenerWithRoutes(t *testing.T, adminURL string, cfg config.Se
 	logger := harness.config.logger
 	client, delivery := startGrantedListener(t, cfg, logger)
 	delivery.now = now
-	private := privateProjectsFor(cfg, client, logger, func(string) (string, bool) { return "", false })
+	private := privateProjectsFor(cfg, false, client, logger, func(name string) (string, bool) {
+		return "a seed", cfg.NoSessionConsumerGrant && name == natscred.NkeySeedEnvVar
+	})
 	if private != nil {
 		private.now = now
 		private.refresh(testwait.Context(t))
@@ -246,8 +249,8 @@ func TestTheListenerBesideDispatchMakesNoCallItsGrantRefuses(t *testing.T) {
 			}
 			var backoff stateClock
 			l := startGrantedListenerWithRoutes(t, adminURL, config.Service{MachineID: besideDispatchMachine, NATSURLs: []string{besideURL}, NoSessionConsumerGrant: noGrant}, backoff.Now)
-			if noGrant && l.deps.privateProjects != nil {
-				t.Errorf("the listener beside envoy-dispatch reads the private projects; want no copy, since nothing it serves reads them")
+			if hasList := l.deps.privateProjects != nil; hasList == noGrant {
+				t.Errorf("with %s=%t the listener has a list of private projects: %t; want none under the static login alone, which may not read it", bus.NoSessionConsumerGrantEnvVar, noGrant, hasList)
 			}
 			if !noGrant {
 				testwait.Until(t, "today's relays to have the server refuse their list at the start", func() (string, bool) {

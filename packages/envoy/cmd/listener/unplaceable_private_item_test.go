@@ -1,0 +1,254 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/frameprojects"
+	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func messageTo(t *testing.T, issue, sessionID, words string) string {
+	t.Helper()
+	return payloadJSON(t, map[string]any{
+		"event":    apiEvent(issue, "message.created", message(issue, words, "session:"+sessionID)),
+		"delivery": map[string]any{"attempt": 1, "mode": "steer"},
+	})
+}
+
+func childOf(t *testing.T, parent, words string) string {
+	t.Helper()
+	return payloadJSON(t, issueEvent("INFRA", "issue.created", map[string]any{"title": words, "parent": parent}))
+}
+
+func quoting(t *testing.T, project, sessionID, words string) string {
+	t.Helper()
+	reply := comment("INFRA-7", words)
+	reply.ReplyBlock = &model.ReplyBlock{Node: "comment/" + parentID + "#b1", BlockID: "b1", Text: "the words that it quotes"}
+	reply.ReplyBlockProjects = &[]string{project}
+	return payloadJSON(t, map[string]any{
+		"event":    apiEvent("INFRA-7", "comment.created", reply),
+		"delivery": map[string]any{"attempt": 1, "mode": "steer", "comment_id": commentID, "target": "session:" + sessionID},
+	})
+}
+
+func commentBy(t *testing.T, author model.Actor, sessionID, words string) string {
+	t.Helper()
+	said := comment("INFRA-7", words)
+	said.Author = author
+	event := apiEvent("INFRA-7", "comment.created", said)
+	event.Actor = author
+	return payloadJSON(t, map[string]any{
+		"event":    event,
+		"delivery": map[string]any{"attempt": 1, "mode": "steer", "comment_id": commentID, "target": "session:" + sessionID},
+	})
+}
+
+func checkWithResultOf(t *testing.T, project, words string) string {
+	t.Helper()
+	return payloadJSON(t, issueEvent("INFRA", frameprojects.CheckStateEventType, map[string]any{
+		"check": words, "roles": []string{"tester"}, "results": []string{"r-1"},
+		"result_sources": []map[string]string{{"project": project, "role": "tester"}},
+	}))
+}
+
+func noticeAbout(t *testing.T, words string, projects ...string) string {
+	t.Helper()
+	return payloadJSON(t, issueEvent("INFRA", frameprojects.UndeliveredEventType, model.RoleUndeliveredEventPayload{EventID: 7, Reason: words, EventProjects: projects}))
+}
+
+func TestAStoredPrivateItemGivesAStoppedAgentTheWakeAlone(t *testing.T) {
+	t.Parallel()
+	const (
+		target = "ses_stored_private_agent"
+		words  = "the words of this message"
+	)
+	private, public := messageTo(t, "PRIV-7", target, words), messageTo(t, "INFRA-7", target, words)
+	direct, unread := messageTo(t, "", target, words), messageTo(t, "", "ses_another", words)
+	namesTwo, delegated := commentBy(t, payloadPerson, target, words), payloadPerson
+	delegated.Act = &model.ActorAct{Session: "ses_another", SessionProven: true}
+	listed := func(projects ...string) *privateProjects {
+		now := time.Now()
+		copied := newPrivateProjects(nil, logging.New("test"))
+		copied.now = func() time.Time { return now }
+		copied.recordRead(projects, "", copied.now())
+		return copied
+	}
+	unlisted := newPrivateProjects(nil, logging.New("test"))
+	for _, row := range []struct {
+		name, source, payload string
+		private               *privateProjects
+		handedOff, givenBack  bool
+	}{
+		{"a private item", "dispatch", private, listed("PRIV"), false, false},
+		{"an item whose project cannot be read", "dispatch", unread, listed("PRIV"), false, false},
+		{"a public item", "dispatch", public, listed("PRIV"), true, false},
+		{"a public item with a private parent", "dispatch", childOf(t, "PRIV-1", words), listed("PRIV"), false, false},
+		{"a public item with a public parent", "dispatch", childOf(t, "CORE-1", words), listed("PRIV"), true, false},
+		{"a public item that quotes a private comment", "dispatch", quoting(t, "PRIV", target, words), listed("PRIV"), false, false},
+		{"a public item that quotes a public comment", "dispatch", quoting(t, "CORE", target, words), listed("PRIV"), true, false},
+		{"a public comment of a person through another agent", "dispatch", commentBy(t, delegated, target, words), listed("PRIV"), true, false},
+		{"a check with a result of another public project", "dispatch", checkWithResultOf(t, "CORE", words), listed("PRIV"), true, false},
+		{"a check with a result of the private project", "dispatch", checkWithResultOf(t, "PRIV", words), listed("PRIV"), false, false},
+		{"a notice of an event of another public project", "dispatch", noticeAbout(t, words, "INFRA", "CORE"), listed("PRIV"), true, false},
+		{"a notice of an event of the private project", "dispatch", noticeAbout(t, words, "INFRA", "PRIV"), listed("PRIV"), false, false},
+		{"a public comment that names two agents", "dispatch", namesTwo, listed("PRIV"), true, false},
+		{"a person's direct message, which names no project", "dispatch", direct, listed("PRIV"), true, false},
+		{"an item that names no project", "agent", words, listed("PRIV"), true, false},
+		{"an item that names no project, the list unread", "agent", words, unlisted, true, false},
+		{"an item whose project cannot be read, no project private", "dispatch", unread, listed(), true, false},
+		{"a private item on a listener with no list", "dispatch", private, nil, true, false},
+		{"an item whose project cannot be read, on a listener with no list", "dispatch", unread, nil, true, false},
+		{"an item that names a project, the list unread", "dispatch", public, unlisted, false, true},
+		{"an item whose project cannot be read, the list unread", "dispatch", unread, unlisted, false, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			harness := unplaceableHarness(t)
+			cfg := harness.config
+			cfg.unplaceableRetryWindow = aloneWindow
+			cfg.private = row.private
+			withLegionAgent(t, &listenerDeps{client: harness.client, registry: harness.registry, sessions: harness.sessions, delivery: &cfg},
+				legionAgentEntry(target, "INFRA-204", "implementer"))
+			item := listenerTestEnvelope(contracts.LegacyAgentSubject(target), "stored-private-item")
+			item.Source, item.Payload = row.source, row.payload
+			if row.payload == namesTwo {
+				item.MentionDedupeKeys = map[string]string{target: "key-1", "ses_another": "key-2"}
+			}
+			run := startEnvelopeDeliveryThrough(t, harness, jetStreamDeliveryHandler(cfg), target, item)
+			awaitDurableState(t, harness.client, run.consumer, 0, run.seq)
+
+			sentBack := int64(1)
+			if row.givenBack {
+				sentBack = consumerMaxDeliver - 1
+			}
+			if got := counterValue(t, metricsBody(t, harness), nakedCounter); got != sentBack {
+				t.Errorf("the item was sent back %d times, want %d", got, sentBack)
+			}
+			wantHandoffs, wantWakes := uint64(1), 0
+			if !row.handedOff {
+				wantHandoffs, wantWakes = 0, 1
+			}
+			if count, data := handoffs(t, harness.client, target); count != wantHandoffs || (row.handedOff && !strings.Contains(string(data), words)) {
+				t.Errorf("the stream holds %d hand-offs, the last %s; want %d, with the item whole", count, data, wantHandoffs)
+			}
+			wakes := storedWakeCopies(t, harness.client, wakeKindAgent, target)
+			if (len(wakes) > 0) != !row.handedOff {
+				t.Errorf("the stream holds the wakes %v, want them only for an item that is not handed off", wakes)
+			}
+			for subject, copies := range wakes {
+				if len(copies) != wantWakes || strings.Contains(string(copies[0].data), words) {
+					t.Errorf("the stream holds %d wakes on %s, the first %s; want one, with no word of the item", len(copies), subject, copies[0].data)
+				}
+			}
+		})
+	}
+}
+
+func TestAnItemWhoseListIsUnreadKeepsItsTriesInAYoungTerm(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name             string
+		delivered        uint64
+		young, givenBack bool
+	}{
+		{"past the handler's tries in a young term", consumerMaxDeliver + 5, true, true},
+		{"past the handler's tries in an old term", consumerMaxDeliver + 5, false, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			const consumer, target, seq = "listener-unread-list", "ses_unread_list", uint64(7)
+			harness := unplaceableHarness(t)
+			acks := watchHarnessAcks(t)
+			now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+			cfg := harness.config
+			cfg.now = func() time.Time { return now }
+			cfg.private = newPrivateProjects(nil, logging.New("test"))
+			if row.young {
+				cfg.undecided.begin(0, 0, now)
+			}
+			item := listenerTestEnvelope(contracts.LegacyAgentSubject(target), "unread-list-item")
+			item.Source, item.Payload = "dispatch", messageTo(t, "INFRA-7", target, "the words of this message")
+
+			decideNoRecordAgentMessage(cfg, deliveryMessage{
+				mode: durableDelivery, subject: item.Topic, data: marshalListenerEnvelope(t, item), ctx: context.Background(),
+				msg:      ackedDelivery(ackBoundSubscription(t, testnats.URL(t)), consumer, seq, row.delivered),
+				metadata: &nats.MsgMetadata{NumDelivered: row.delivered, Timestamp: now, Sequence: nats.SequencePair{Stream: seq}},
+			}, item, target)
+
+			answer, wakes := acks.answer(t, consumer, seq, row.delivered), storedWakeCount(t, harness.client)
+			if row.givenBack && (!answer.waited(durableRetryDelay) || wakes != 0) {
+				t.Fatalf("the item was answered %s with %d wakes stored, want it given back for %s with no wake: a new term has tries left", answer, wakes, durableRetryDelay)
+			}
+			if !row.givenBack && (!answer.acknowledged() || wakes != 1) {
+				t.Fatalf("the item was answered %s with %d wakes stored, want an acknowledgement and one wake", answer, wakes)
+			}
+		})
+	}
+}
+
+func TestItemsThatWaitForTheUnreadListStopAtTheDeferralCap(t *testing.T) {
+	t.Parallel()
+	for name, issue := range map[string]string{"items of a private project": "PRIV-7", "items of a public project": "INFRA-7"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			const consumer, target, past = "listener-unread-list-cap", "ses_unread_list_cap", 3
+			harness := unplaceableHarness(t)
+			acks := watchHarnessAcks(t)
+			cfg := harness.config
+			cfg.unplaceableRetryWindow = capWait
+			cfg.now = func() time.Time { return time.Now().Add(capWait) }
+			cfg.deferredUnplaceable = newUnplaceableDeferrals(capWait)
+			cfg.private = newPrivateProjects(nil, logging.New("test"))
+			subject := contracts.LegacyAgentSubject(target)
+			var stored []uint64
+			for index := range unplaceableDeferralCap + past {
+				item := listenerTestEnvelope(subject, fmt.Sprintf("unread-list-item-%d", index))
+				item.Source, item.Payload = "dispatch", messageTo(t, issue, target, "the words of this message")
+				ack, err := harness.client.PublishAckWithin(testwait.Context(t), item)
+				if err != nil {
+					t.Fatalf("store item %d: %v", index, err)
+				}
+				stored = append(stored, ack.Sequence)
+			}
+			decide := jetStreamDeliveryHandler(cfg)
+			startDurable(t, harness, func(ctx context.Context, msg *nats.Msg) {
+				meta, err := msg.Metadata()
+				if err != nil {
+					t.Errorf("read the metadata of a delivery: %v", err)
+					return
+				}
+				if meta.NumDelivered > 1 {
+					decide(ctx, msg)
+				} else if err := msg.Nak(); err != nil {
+					t.Errorf("hand a first delivery back, which still owes the agent wait: %v", err)
+				}
+			}, consumer, subject)
+
+			waiting, woken := 0, 0
+			for _, seq := range stored {
+				switch answer := acks.answer(t, consumer, seq, 2); {
+				case answer.waited(capWait):
+					waiting++
+				case answer.acknowledged():
+					woken++
+				default:
+					t.Fatalf("an item was answered %s, want it given back for %s or acknowledged", answer, capWait)
+				}
+			}
+			if wakes := storedWakeCount(t, harness.client); waiting != unplaceableDeferralCap || woken != past || wakes != past {
+				t.Fatalf("of %d items %d were given back and %d acknowledged, with %d wakes stored; want %d given back, and a wake for each of the others", len(stored), waiting, woken, wakes, unplaceableDeferralCap)
+			}
+			awaitDurableState(t, harness.client, consumer, unplaceableDeferralCap, 0)
+		})
+	}
+}
