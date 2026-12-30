@@ -21,6 +21,8 @@ const (
      git fetch --unshallow --tags origin +main:refs/remotes/origin/main`
 	needsTags = `The history of main holds no release tag (` + releaseTags + `). The proof starts an upgrade from a release. Get the tags:
      git fetch --tags origin main`
+	needsBranch = `The checkout is not on a branch for the pull request, and the steps use the name of that branch. If you made the branch before, go to it with git switch. If not, make it now:
+     git switch --create next-baseline`
 	workflowPath   = "packages/envoy/internal/dispatch/store/cmd/coldmigration/calibration.workflow.yaml"
 	storeBuildPath = "packages/envoy/internal/dispatch/store/BUILD.bazel"
 	entriesPath    = "packages/envoy/.changes/unreleased"
@@ -100,7 +102,7 @@ func (c *nextCut) needs(needs []string) int {
 	_, _ = fmt.Fprintf(&text, `
 Then run this command from the root of the checkout, with one --recorded for each database:
      %[1]s %[2]s <URL> --recorded <name>=<file>
-A cut takes about 10 minutes.
+In a Legion pod, a cut takes 4 to 11 minutes.
 
 To calibrate the newest baseline again, without a new cut:
      %[1]s --calibrate
@@ -154,14 +156,13 @@ The next steps do not use the PostgreSQL server or the files of the rows. In a L
      docker rm --force --volumes dispatch-pg
 {{end}}
 Do these steps from the root of the checkout. Run the lines of one step in one shell.
+{{- if and .goesOn (not .onBranch)}}
+` + needsBranch + `
+{{- end}}
 
 {{if not .goesOn}}1. Commit the change that needs the calibration, if it is not in a commit.
-{{- else if .committed}}1. This step is done. A commit on a branch holds the new files.
-{{- else}}1. Commit the new files.
-{{- if not .onBranch}} The checkout is not on a branch for the pull request. Make one:
-     git switch --create next-baseline
-   Then commit.
-{{- end}} In place of <reads>, put how you found each deployed database and when you read it. The body of the pull request needs them:
+{{- else if .committed}}1. This step is done. A commit holds the new files.
+{{- else}}1. Commit the new files. In place of <reads>, put how you found each deployed database and when you read it. The body of the pull request needs them:
      git add {{.migrations}}/{{.name}} {{.pins}}
      git commit -m "feat(dispatch): an empty database starts from a baseline of {{.files}} migrations" -m "The databases: {{with .databases}}{{.}}. {{end}}<reads>"
 {{- end}}
@@ -210,7 +211,7 @@ func (c *nextCut) calibrationSteps(baseline pgmigrate.Migration, done progress) 
 	}
 	return printed(calibrationText, map[string]any{
 		"goesOn":     done.goesOn,
-		"committed":  done.cut && done.branch,
+		"committed":  done.cut,
 		"onBranch":   done.branch,
 		"databases":  done.databases,
 		"name":       baseline.Name,
@@ -267,6 +268,9 @@ The count is not below the 12 s figure, so this cut leaves too little room befor
 Undo the cut. Wait for a deploy that runs more files of main. Then make a new cut.
 {{- end}}
 Do these steps from the root of the checkout. Run the lines of one step in one shell.
+{{- if not .onBranch}}
+` + needsBranch + `
+{{- end}}
 
 {{if .recordCommitted}}1. This step is done. A commit holds the calibration.
 {{- else}}1. Commit the calibration:
@@ -369,6 +373,7 @@ var testsOfACut = []string{
 func lastSteps(baseline pgmigrate.Migration, record calibration.Record, done progress, statements []string, comments, shards int) string {
 	values := figuresOf(record)
 	maps.Copy(values, map[string]any{
+		"onBranch":        done.branch,
 		"recordCommitted": done.record,
 		"entry":           done.entry,
 		"entries":         entriesPath,

@@ -195,7 +195,7 @@ func (c *nextCut) cut(ctx context.Context, main, history string, head headSet) i
 	for _, row := range chosen.refused {
 		c.printf("cut: the new baseline does not count this row as a file that ran: %s\n", row)
 	}
-	c.printf("cut: the replays and the proof take about 10 minutes. No file of the checkout changes before the proof holds\n")
+	c.printf("cut: the replays and the proof start now. In a Legion pod, they take 4 to 11 minutes. No file of the checkout changes before the proof holds\n")
 
 	version := c.version(head.migrations)
 	text, err := cutBaseline(ctx, c.stdout, cutInputs{server: c.server, repo: c.repo, from: chosen.commit, release: release, cut: chosen.cut, version: version, guards: guards})
