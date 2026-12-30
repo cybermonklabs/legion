@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -399,8 +400,9 @@ type RouteMux interface {
 // Wait blocks until every keyed write's handler, every delivery a handler detached from its
 // request (a broadcast's recipients) and the comment lists' warm-up (WarmCommentLists) have
 // settled, and until the hub, every live socket (and every subscription it ran), the relay, the
-// horizon's observer (StartHorizonObserver) and the test hooks' listener have ended. Call it only
-// after lifetime has been cancelled and before the database pool closes.
+// horizon's observer (StartHorizonObserver), the refresh of the sockets' access
+// (StartSocketAccessRefresh) and the test hooks' listener have ended. Call it only after lifetime
+// has been cancelled and before the database pool closes.
 // ArmExit sets the deadline for agent subscriptions and queued publishes before the server
 // drains HTTP. Wait still joins the database work that prepares and settles delivery.
 //
@@ -430,10 +432,14 @@ func (s *server) background() Background {
 		TimeAuth:                  s.timeAuth,
 		RunGitHubSnippetEvictions: (&github.Server{Server: s.Server}).RunGitHubSnippetEvictions,
 		PrepareOpenAPI:            s.openAPI.load,
+		RunChangePlanner: func(ctx context.Context) {
+			s.Detached.Go(func() { s.RunChangePlanner(ctx) })
+		},
 		WarmCommentLists: func() {
 			s.Detached.Go(func() { s.warmCommentLists(s.Lifetime, commentListWarm) })
 		},
-		StartHorizonObserver: s.startHorizonObserver,
+		StartHorizonObserver:     s.startHorizonObserver,
+		StartSocketAccessRefresh: s.startSocketAccessRefresh,
 	}
 }
 
@@ -511,6 +517,9 @@ type Background struct {
 	// PrepareOpenAPI renders and caches the mounted /api/v2 document before serving starts.
 	// A server that does not call it waits to render until the first document request.
 	PrepareOpenAPI func() error
+	// RunChangePlanner starts planning the queued command-bar runs and carrying out the approved
+	// ones, until ctx ends (core.Server.RunChangePlanner). Wait joins it.
+	RunChangePlanner func(ctx context.Context)
 	// WarmCommentLists starts the paced build of the comment lists a starting process keeps for
 	// readers (warmCommentLists). The process calls it once, as it starts serving.
 	WarmCommentLists func()
@@ -519,6 +528,11 @@ type Background struct {
 	// Only a process whose roles open the horizon's pool calls it, once, on a server registered
 	// with a Store and a metrics registry.
 	StartHorizonObserver func()
+	// StartSocketAccessRefresh starts the loop that asks, every socketAccessRefreshInterval while a
+	// live socket is open, whether anything is restricted, and if so has each socket read its reader
+	// again. It ends with the server's lifetime. Each process that serves live sockets calls it once,
+	// on a server registered with a Store.
+	StartSocketAccessRefresh func()
 }
 
 func (s *server) waitBackground() {
@@ -530,6 +544,7 @@ func (s *server) waitBackground() {
 	s.DeliveryHub.Wait()
 	s.EventRelay.Wait()
 	s.HorizonObserver.Wait()
+	s.SocketAccessRefresh.Wait()
 	s.waitTestHooks()
 }
 
@@ -758,6 +773,9 @@ func (s *server) routeLayers(route core.ApiRoute) http.HandlerFunc {
 
 func (s *server) throughLayers(layers []routeLayer, route core.ApiRoute) http.HandlerFunc {
 	handler := s.routeOwnHandler(route)
+	if route.RefusalFormForAPI() == apirefusal.V2Problem {
+		handler = withinHandlerScope(handler)
+	}
 	for _, layer := range layers {
 		if layer.applies(route) {
 			handler = layer.wrap(s, route, handler)
@@ -1083,7 +1101,7 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 		ctx, closeConnection := context.WithCancelCause(r.Context())
 		defer closeConnection(nil)
 		end := &socketCheckEnd{}
-		check := r.WithContext(core.WithHeldCaller(poolguard.ForConcurrentWorker(accesslog.Detached(ctx)), nil))
+		check := r.WithContext(core.WithHeldCaller(poolguard.ForConcurrentWorker(accesslog.EndsWithItsClient(accesslog.Detached(ctx))), nil))
 		closeFor := func(err error) {
 			// Only a close the loop decides is held: a check the client's own close cut answers
 			// as one with no answer in time would, which is no answer to give that client.
@@ -1319,7 +1337,7 @@ func (s *server) startBoundedCheck(r *http.Request, check func(*http.Request) er
 const roomReadInterval = 15 * time.Second
 
 func refusedStatus(refused *apicode.Refused, r *http.Request) int {
-	_, status, _ := core.CodePair(core.RequestAPIVersion(r), refused.Code)
+	_, status, _ := apirefusal.VersionPair(core.RequestRefusalForm(r), refused.Code)
 	return status
 }
 
