@@ -46,10 +46,16 @@ export class RoleService {
   hasMessage = true;
   #wasHeld = false;
   #areLeasesGone = false;
+  #lastRow = FIRST_EPOCH;
+  #lastOfOurs: Hold | undefined;
   caller = ME;
 
   get past(): readonly boolean[] {
     return [this.#wasHeld, this.#areLeasesGone];
+  }
+
+  get lastOfOurs(): Hold | undefined {
+    return this.#lastOfOurs;
   }
 
   get ours(): Hold | undefined {
@@ -78,7 +84,9 @@ export class RoleService {
 
   grant(session: string, process: string, at: number, isLate = false): void {
     this.epoch += 1n;
+    this.#lastRow = this.epoch;
     this.hold = { session, process, epoch: this.epoch, handedBack: false, at, isLate };
+    if (this.ours !== undefined) this.#lastOfOurs = this.hold;
     this.#wasHeld = true;
     this.#areLeasesGone = false;
   }
@@ -86,6 +94,13 @@ export class RoleService {
   loseLeases(): void {
     this.hold = undefined;
     this.#areLeasesGone = true;
+  }
+
+  restore(hold: Hold): void {
+    this.hold = hold;
+    this.#lastRow = hold.epoch;
+    this.#wasHeld = true;
+    this.#areLeasesGone = false;
   }
 
   answer(request: RoleRequest, isAllowed: boolean, now: number, isLate: boolean): RoleAnswer {
@@ -139,7 +154,7 @@ export class RoleService {
       return { result: "lease", holder: this.holderOf(hold), holder_epoch: hold.epoch };
     }
     if (!this.#wasHeld || this.#areLeasesGone) return { result: "no_lease" };
-    return { result: "lease", holder: null, holder_epoch: this.epoch };
+    return { result: "lease", holder: null, holder_epoch: this.#lastRow };
   }
 
   #release({ holder_epoch, mode }: RoleReleaseRequest): RoleEndAnswer {
