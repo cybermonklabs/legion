@@ -12,6 +12,8 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 	"github.com/yuin/goldmark/util"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 const ExchangeFormat = "dispatch-exchange-v1"
@@ -269,7 +271,7 @@ func (p *exchangeReader) blocks() (*Node, error) {
 	if !ok {
 		return nil, p.refusal("the exchange holds no block, and a document holds one at least")
 	}
-	if colons := colonRun(line); colons > exchangeLeastColons && strings.HasPrefix(line[colons:], exchangeNodeMarker+" ") {
+	if colons := text.ColonRun(line); colons > exchangeLeastColons && strings.HasPrefix(line[colons:], exchangeNodeMarker+" ") {
 		p.colons = colons - 1
 	} else {
 		return nil, p.refusal("want the first block's opening line, %d colons or more and %q, found %q", exchangeLeastColons+1, exchangeNodeMarker+" ", openingWords(line))
@@ -310,7 +312,7 @@ func (p *exchangeReader) envelope(opening string, depth int) (*Node, error) {
 		if !ok {
 			return nil, p.refusal("the %s opened at line %d has no line %q", exchangeBlockName(block), opened, strings.Repeat(":", fence)+exchangeChildrenMarker)
 		}
-		if colonRun(line) < p.colons {
+		if text.ColonRun(line) < p.colons {
 			continue
 		}
 		if !delimits(line, fence, exchangeChildrenMarker) {
@@ -344,7 +346,7 @@ func (p *exchangeReader) envelope(opening string, depth int) (*Node, error) {
 				return nil, err
 			}
 			block.Children = append(block.Children, child)
-		case colonRun(line) >= p.colons:
+		case text.ColonRun(line) >= p.colons:
 			return nil, p.refusal("%q is no line of the %s opened at line %d: a block it holds opens with %d colons, and it closes with %d", openingWords(line), exchangeBlockName(block), opened, fence+1, fence)
 		default:
 			return nil, p.refusal("%q stands outside every body: between two envelopes stand their delimiter lines alone", openingWords(line))
@@ -354,11 +356,11 @@ func (p *exchangeReader) envelope(opening string, depth int) (*Node, error) {
 
 func (p *exchangeReader) opens(line string, depth int) bool {
 	fence := p.colons + depth
-	return colonRun(line) == fence && strings.HasPrefix(line[fence:], exchangeNodeMarker+" ")
+	return text.ColonRun(line) == fence && strings.HasPrefix(line[fence:], exchangeNodeMarker+" ")
 }
 
 func delimits(line string, fence int, rest string) bool {
-	return colonRun(line) == fence && line[fence:] == rest
+	return text.ColonRun(line) == fence && line[fence:] == rest
 }
 
 func exchangeBlockName(block *Node) string {
@@ -756,10 +758,10 @@ func decodeExchangeJSON(text string, into any) error {
 	return nil
 }
 
-func longestLeadingColons(text string) int {
+func longestLeadingColons(written string) int {
 	longest := 0
-	for line := range strings.SplitSeq(text, "\n") {
-		longest = max(longest, colonRun(line))
+	for line := range strings.SplitSeq(written, "\n") {
+		longest = max(longest, text.ColonRun(line))
 	}
 	return longest
 }

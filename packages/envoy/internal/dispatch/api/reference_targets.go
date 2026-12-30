@@ -74,6 +74,7 @@ func (s *server) referenceTargets(ctx context.Context, caller, who model.Actor, 
 	}
 	answers := make([]displaymodel.ReferenceTarget, len(raw))
 	named := make([]refs.Target, len(raw))
+	pieces := make([]bool, len(raw))
 	for index, ref := range parsed {
 		answers[index] = displaymodel.ReferenceTarget{Ref: raw[index], Kind: ref.Kind, Gone: true}
 		if ambiguous != nil && ambiguous[index] {
@@ -101,6 +102,7 @@ func (s *server) referenceTargets(ctx context.Context, caller, who model.Actor, 
 			answer.Name, answer.Status, answer.Gone = name.Name, name.Status, name.Gone
 			answer.EditedAt, answer.DeletedAt, answer.DeletedBy = name.EditedAt, name.DeletedAt, name.DeletedBy
 			answer.Author, answer.AskPart, answer.DocumentName = name.Author, name.AskPart, name.DocumentName
+			pieces[index] = name.Piece
 			continue
 		}
 		if target.Kind == "block" {
@@ -121,7 +123,7 @@ func (s *server) referenceTargets(ctx context.Context, caller, who model.Actor, 
 	if err := s.blockTrees(ctx, who, answers, named, trees); err != nil {
 		return nil, err
 	}
-	referenceTargetNameTrees(answers, trees != nil)
+	referenceTargetNameTrees(answers, pieces, trees != nil)
 	return answers, nil
 }
 
@@ -150,14 +152,15 @@ func (s *server) namePinnedDocumentBlock(ctx context.Context, who model.Actor, t
 }
 
 var nameTreeKinds = []string{
+	graphstore.KindAsk, graphstore.KindComment, graphstore.KindMessage, refs.ResultNodeKind,
 	graphstore.KindInteraction, graphstore.KindLens, graphstore.KindRisk, graphstore.KindConstraint, graphstore.KindLensKind,
 }
 
-func referenceTargetNameTrees(answers []displaymodel.ReferenceTarget, trees bool) {
+func referenceTargetNameTrees(answers []displaymodel.ReferenceTarget, pieces []bool, trees bool) {
 	shapeBuilt(trees, func(reader *displayTreeReader) {
 		for index := range answers {
 			if answer := &answers[index]; !answer.Gone && slices.Contains(nameTreeKinds, answer.Kind) {
-				reader.textIn(texttrees.ModeOfKind(answer.Kind), &answer.NameTree, answer.Name)
+				reader.firstLineIn(texttrees.ModeOfKind(answer.Kind), &answer.NameTree, answer.Name, pieces[index])
 			}
 		}
 	})
@@ -228,7 +231,7 @@ func (s *server) blockTrees(ctx context.Context, who model.Actor, answers []disp
 	if err != nil {
 		return err
 	}
-	var placing, held []refs.DocumentBlock
+	var placing []refs.DocumentBlock
 	var targets []refs.Target
 	var wholes []string
 	for _, target := range blocks {
@@ -237,16 +240,11 @@ func (s *server) blockTrees(ctx context.Context, who model.Actor, answers []disp
 			continue
 		}
 		placing, targets, wholes = append(placing, block), append(targets, target), append(wholes, texts[target])
-		if strings.Contains(texts[target], "\n") {
-			held = append(held, block)
-		}
 	}
-	outermost, err := refs.OutermostContainers(ctx, s.deps.Store.Pool, held)
+	placements, err := s.documentBlockPlacements(ctx, placing, wholes)
 	if err != nil {
 		return err
 	}
-	left := placementWorkMax
-	placements := containerPlacements(outermost, placing, wholes, &left)
 	prefixes := make(map[refs.Target]string, len(placements))
 	var drawn map[refs.Target]drawnText
 	for at, target := range targets {

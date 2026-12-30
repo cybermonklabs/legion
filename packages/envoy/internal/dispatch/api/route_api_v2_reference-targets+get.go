@@ -33,8 +33,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"A caller that sent Dispatch-Trees: 1 is also given text_tree "+
 			"on each member whose kind is block: the block's whole text as the tree a reader is shown, links and references "+
 			"kept and nothing cut, a typed block's being of what stands between its opening line and its closing one, read "+
-			"by the block's kind as GET /api/v1/reference-targets reads it. A member naming an interaction, a lens, a "+
-			"risk, a constraint or a lens kind that is not gone is also given name_tree, its name as the tree a reader is "+
+			"by the block's kind as GET /api/v1/reference-targets reads it. A member naming an ask, a comment, a "+
+			"message, a check result, an interaction, a lens, a risk, a constraint or a lens kind that is not gone is also given name_tree, its name as the tree a reader is "+
 			"shown. No ref is 400 INVALID_REFERENCE, as is a "+
 			"reference the grammar cannot read, naming it, and so is a reference to a party (a person, an agent's "+
 			"session or a role), which the grammar reads but the reference graph holds no node for; any other "+

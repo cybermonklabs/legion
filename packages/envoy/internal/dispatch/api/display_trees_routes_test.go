@@ -21,8 +21,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -37,6 +40,7 @@ const (
 	treeUpSibling
 	treeHandoffFields
 	treeEventEnvelope
+	treeAttributeFields
 )
 
 type storedTextField struct {
@@ -117,13 +121,22 @@ func descriptionAct(holder map[string]any) bool {
 	return field == "description"
 }
 
+var targetNamesWithoutATree = map[string]string{
+	"issue":     "an issue's title is plain text",
+	"artifact":  "a document's name is plain text",
+	"component": "a component's title is plain text",
+	"block":     "text_tree draws the block the name is cut from",
+}
+
 func nameTreeTarget(holder map[string]any) bool {
 	gone, _ := holder["gone"].(bool)
-	return !gone && slices.Contains(nameTreeKinds, memberString(holder, "kind"))
+	_, bare := targetNamesWithoutATree[memberString(holder, "kind")]
+	return !gone && !bare
 }
 
 var storedTextRegistry = []storedTextField{
 	{model.Comment{}, "Body", treeSibling, bodyMode, "the comment lists and threads, one comment, the inbox, the event logs", nil},
+	{model.Suggestion{}, "ReplaceWith", treeSibling, bodyMode, "every read that answers a comment", nil},
 	{postHistoryEntry{}, "Body", treeSibling, bodyMode, "a comment's and a message's history and corrections entries", nil},
 	{displaymodel.MyAnswerReply{}, "Body", treeSibling, bodyMode, "the reply of a row of the caller's answer history", nil},
 	{model.Message{}, "Body", treeSibling, bodyMode, "the message lists and threads, one message, the agent's messages, the event logs", nil},
@@ -165,6 +178,8 @@ var storedTextRegistry = []storedTextField{
 	{decisionEntry{}, "Answer", treeSibling, nil, "the decisions read", nil},
 	{displaymodel.CheckBlock{}, "Text", treeSibling, nil, "the results reads", nil},
 	{displaymodel.CheckResult{}, "Observed", treeSibling, nil, "the results reads", nil},
+	{displaymodel.IssueTreeNode{}, "Text", treeSibling, kindMode, "GET /api/v2/issues/{key}/tree", nil},
+	{displaymodel.IssueTreeNode{}, "Attributes", treeAttributeFields, nil, "GET /api/v2/issues/{key}/tree", nil},
 	{model.GraphNode{}, "Text", treeSibling, ownNodeMode, "the references reads", nil},
 	{model.BlockPin{}, "Text", treeSibling, pinnedNodeMode, "the references reads", nil},
 	{model.GraphExcerpt{}, "Text", treeSibling, edgeExcerptMode, "the references reads", nil},
@@ -183,6 +198,12 @@ var storedTextRegistry = []storedTextField{
 	{constraintRead{}, "Value", treeSibling, nil, "the constraints read and its write", nil},
 	{constraintRead{}, "TakenWhere", treeSibling, nil, "the constraints read and its write", nil},
 	{goingRequest{}, "Words", treeSibling, nil, "the going requests' writes", nil},
+	{goingrun.Run{}, "Words", treeSibling, nil, "GET /api/v2/going-runs/{id}", nil},
+	{decisionEntry{}, "Selected", treeSiblingList, nil, "GET /api/v1/issues/{key}/decisions", nil},
+	{decisionReading{}, "Text", treeSibling, nil, "GET /api/v1/issues/{key}/decisions", nil},
+	{commentBodyV2{}, "Body", treeSibling, bodyMode, "GET /api/v2/comments/{id}/body", nil},
+	{commentBodyBlockV2{}, "Text", treeSibling, bodyMode, "GET /api/v2/comments/{id}/body", nil},
+	{report.Facts{}, "Body", treeHandoffFields, nil, "the run report reads", nil},
 	{lensRead{}, "Verdict", treeSibling, nil, "GET /api/v1/lenses", nil},
 	{lensFindingRead{}, "Text", treeSibling, nil, "GET /api/v1/lenses", nil},
 	{lensReadKind{}, "Words", treeSibling, nil, "GET /api/v1/lenses", nil},
@@ -198,6 +219,141 @@ var storedTextRegistry = []storedTextField{
 	{displaymodel.ReferenceTarget{}, "Name", treeSibling, kindMode, "the reference targets reads", nameTreeTarget},
 	{displaymodel.ReferenceTargetPin{}, "Text", treeSibling, nil, "a document block's historical text in the reference targets reads", nil},
 	{model.Event{}, "Payload", treeEventEnvelope, nil, "the event logs", nil},
+}
+
+type plainTextField struct {
+	row        any
+	field, why string
+}
+
+const (
+	plainIssueTitle   = "an issue's title is plain text"
+	plainDocumentName = "a document's name is plain text"
+)
+
+var plainTextFields = []plainTextField{
+	{model.Issue{}, "Title", plainIssueTitle},
+	{model.IssueChild{}, "Title", plainIssueTitle},
+	{model.IssueBlocker{}, "Title", plainIssueTitle},
+	{displaymodel.IssueSummary{}, "Title", plainIssueTitle},
+	{issueSummary{}, "Title", plainIssueTitle},
+	{inboxIssue{}, "Title", plainIssueTitle},
+	{issueMapHead{}, "Title", plainIssueTitle},
+	{issueMapOutside{}, "Title", plainIssueTitle},
+	{legionBoardCard{}, "Title", plainIssueTitle},
+	{model.OpenAskIssue{}, "Title", plainIssueTitle},
+	{model.PriorityIssue{}, "Title", plainIssueTitle},
+	{model.SearchIssue{}, "Title", plainIssueTitle},
+	{model.FinishedIssue{}, "Title", plainIssueTitle},
+	{model.ArchitectureTreeIssue{}, "Title", plainIssueTitle},
+	{model.ArchitectureTreeIssueRef{}, "Title", plainIssueTitle},
+	{model.ArchitectureTreeNone{}, "Title", plainIssueTitle},
+	{displaymodel.IssueTreeParent{}, "FirstLine", "it names the parent, whose own row carries the tree of its text"},
+	{model.Artifact{}, "Name", plainDocumentName},
+	{artifactV2{}, "Name", plainDocumentName},
+	{documentSummary{}, "Name", plainDocumentName},
+	{issueSummaryDocument{}, "Name", plainDocumentName},
+	{inboxDocument{}, "Name", plainDocumentName},
+	{model.OpenAskDocument{}, "Name", plainDocumentName},
+	{model.MyReviewDocument{}, "Name", plainDocumentName},
+	{model.SearchArtifact{}, "Name", plainDocumentName},
+	{displaymodel.ReferenceTarget{}, "DocumentName", plainDocumentName},
+	{displaymodel.Priority{}, "Title", "a priority's title is plain text"},
+	{model.ArchitectureTreeComponent{}, "Title", "a component's title is plain text"},
+	{decisionEntry{}, "Question", "the question of an entry is its text, and text_tree draws it"},
+}
+
+func TestATitleThatIsPlainTextHasNoTreeBesideIt(t *testing.T) {
+	t.Parallel()
+	for _, problem := range plainTextProblems(plainTextFields) {
+		t.Error(problem)
+	}
+}
+
+func plainTextProblems(fields []plainTextField) []string {
+	var problems []string
+	plain := map[reflect.Type]map[string]plainTextField{}
+	unreached := map[string]bool{}
+	for _, entry := range fields {
+		row := reflect.TypeOf(entry.row)
+		if plain[row] == nil {
+			plain[row] = map[string]plainTextField{}
+		}
+		plain[row][entry.field] = entry
+		unreached[row.String()+"."+entry.field] = true
+	}
+	for _, route := range (&server{}).routes() {
+		shape := route.shape()
+		bodies := []any{shape.Response}
+		for _, answer := range shape.Also {
+			bodies = append(bodies, answer.Body)
+		}
+		walked := map[reflect.Type]bool{}
+		for _, body := range bodies {
+			if body == nil {
+				continue
+			}
+			walkAnswerObjects(reflect.TypeOf(body), walked, func(object reflect.Type, members map[string]reflect.StructField, holders map[string]reflect.Type) {
+				for name, member := range members {
+					entry, listed := plain[holders[name]][member.Name]
+					if !listed {
+						continue
+					}
+					delete(unreached, holders[name].String()+"."+member.Name)
+					for _, tree := range []string{name + "_tree", name + "_trees"} {
+						if _, beside := members[tree]; beside {
+							problems = append(problems, fmt.Sprintf("%s %s answers %s beside %s of %s, but %s", route.Method, route.Pattern, tree, name, object, entry.why))
+						}
+					}
+				}
+			})
+		}
+	}
+	for name := range unreached {
+		problems = append(problems, "no route answers "+name+", which the list says stays plain")
+	}
+	sort.Strings(problems)
+	return problems
+}
+
+func walkAnswerObjects(row reflect.Type, walked map[reflect.Type]bool, visit func(reflect.Type, map[string]reflect.StructField, map[string]reflect.Type)) {
+	switch row.Kind() {
+	case reflect.Pointer, reflect.Slice, reflect.Array, reflect.Map:
+		walkAnswerObjects(row.Elem(), walked, visit)
+		return
+	case reflect.Struct:
+	default:
+		return
+	}
+	if walked[row] {
+		return
+	}
+	walked[row] = true
+	members, holders := map[string]reflect.StructField{}, map[string]reflect.Type{}
+	var flatten func(reflect.Type)
+	flatten = func(holder reflect.Type) {
+		for holder.Kind() == reflect.Pointer {
+			holder = holder.Elem()
+		}
+		if holder.Kind() != reflect.Struct {
+			return
+		}
+		for position := range holder.NumField() {
+			field := holder.Field(position)
+			if field.Anonymous && field.Tag.Get("json") == "" {
+				flatten(field.Type)
+				continue
+			}
+			if name, encoded := jsonName(field); encoded {
+				members[name], holders[name] = field, holder
+			}
+		}
+	}
+	flatten(row)
+	visit(row, members, holders)
+	for _, member := range members {
+		walkAnswerObjects(member.Type, walked, visit)
+	}
 }
 
 func storedTextIndex(t *testing.T) map[reflect.Type]map[string]storedTextField {
@@ -318,6 +474,8 @@ func (p storedTextPath) treeMember() string {
 		return "field_trees"
 	case treeEventEnvelope:
 		return "trees"
+	case treeAttributeFields:
+		return "attribute_trees"
 	}
 	return last + "_tree"
 }
@@ -342,7 +500,7 @@ func (p storedTextPath) schemaPath() string {
 	switch p.entry.form {
 	case treeSiblingList:
 		steps = append(steps, "0")
-	case treeHandoffFields:
+	case treeHandoffFields, treeAttributeFields:
 		steps = append(steps, "value")
 	}
 	return strings.Join(steps, ".")
@@ -416,17 +574,41 @@ var storedTextReads = map[string]storedTextRead{
 		body:   relatedAsked,
 		why:    "a read served over POST, which the read drive's registry of GET rows does not hold",
 	},
+	"GET /api/v1/agents/{session_id}/answers": {
+		also: []string{"/api/v1/agents/$session/answers?after=$answersCursor"},
+		why:  "an after read answers what changed since an earlier read's cursor, which the walk takes before one answer it writes",
+	},
+	"GET /api/v1/references": {
+		also: []string{"/api/v1/references?to=$runRef"},
+		why:  "a run target answers the run's whole words at node.text",
+	},
+	"GET /api/v2/references": {
+		also: []string{"/api/v2/references?to=$runRef"},
+		why:  "a run target answers the run's whole words at node.text",
+	},
+	"GET /api/v2/asks": {
+		also: []string{
+			"/api/v2/asks?project=$project&include=thread&limit=10&state=answered",
+			"/api/v2/asks?project=$project&include=thread&limit=10&state=resolved",
+			"/api/v2/asks?project=$project&include=thread&limit=10&state=all",
+		},
+		why: "an answered or resolved ask carries its answer, its thread's answers and its resolution's reason, which no open ask does",
+	},
+	"GET /api/v2/issues/{key}/tree": {
+		also: []string{"/api/v2/issues/$issue/tree?kind=issue", "/api/v2/issues/$issue/tree?view=plan"},
+		why:  "issue children and the Plan view answer stored titles and plan blocks through their own reads",
+	},
 	"GET /api/v1/projects/{key}/related": {
 		target: "/api/v1/projects/$project/related?title=The+ledger+and+the+rows+of+its+page" +
 			"&text=Which+ledger+posts+each+row%2C+and+which+ledger+does+the+page+draw+its+rows+from%3F",
 		why: "the drive reads the related check of a project with no work at all, which offers no item",
 	},
-	"GET /api/v1/comments/{id}": {also: []string{"/api/v1/comments/$blockReply", "/api/v1/comments/$pieceReply"},
-		why: "the drive names a thread root, which answers no reply_block"},
+	"GET /api/v1/comments/{id}": {also: []string{"/api/v1/comments/$blockReply", "/api/v1/comments/$pieceReply", "/api/v1/comments/$suggestion"},
+		why: "the drive names a thread root, which answers no reply_block and suggests no replacement"},
 	"GET /api/v2/comments/{id}": {also: []string{
 		"/api/v2/comments/$blockReply?include=blocks", "/api/v2/comments/$footerComment?include=blocks",
-		"/api/v2/comments/$pieceComment?include=blocks", "/api/v2/comments/$pieceReply",
-	}, why: "the drive names a thread root, which answers no reply_block, and a comment that carries no footer"},
+		"/api/v2/comments/$pieceComment?include=blocks", "/api/v2/comments/$pieceReply", "/api/v2/comments/$suggestion",
+	}, why: "the drive names a thread root, which answers no reply_block and suggests no replacement, and a comment that carries no footer"},
 	"GET /api/v1/issues/{key}/messages/{id}": {also: []string{"/api/v1/issues/$issue/messages/$blockReplyMessage"},
 		why: "the drive names a thread root, which answers no reply_block"},
 	"GET /api/v1/comments/{id}/blocks": {also: []string{"/api/v1/comments/$footerComment/blocks", "/api/v1/comments/$pieceComment/blocks"},
@@ -435,6 +617,14 @@ var storedTextReads = map[string]storedTextRead{
 		why: "the drive names a corrected comment whose kept body holds no HTML, which reads alike in both modes"},
 	"GET /api/v2/comments/{id}/corrections": {also: []string{"/api/v2/comments/$footerComment/corrections"},
 		why: "the drive names a corrected comment whose kept body holds no HTML, which reads alike in both modes"},
+	"GET /api/v2/comments/{id}/body": {also: []string{"/api/v2/comments/$footerComment/body", "/api/v2/comments/$pieceComment/body"},
+		why: "the drive names a comment whose body holds no HTML and no U+FEFF, which reads alike in both modes and as a whole text or a piece"},
+	"GET /api/v1/issues/{key}/decisions": {also: []string{"/api/v1/issues/$issue/decisions?view=spec-marks"},
+		why: "the drive reads every decision, and the view of the spec's marks answers its entries through a read of its own"},
+	"GET /api/v1/issues/{key}/events": {also: []string{"/api/v1/issues/$closedIssue/events"},
+		why: "the drive names an issue that stands open and was created with no reason for its components"},
+	"GET /api/v2/issues/{key}/events": {also: []string{"/api/v2/issues/$closedIssue/events"},
+		why: "the drive names an issue that stands open and was created with no reason for its components"},
 	"GET /api/v1/asks/{id}": {also: []string{"/api/v1/asks/$resolvedAsk"}, why: "the drive names an answered ask, which carries no resolution"},
 	"GET /api/v2/asks/{id}": {also: []string{"/api/v2/asks/$resolvedAsk?include=thread"}, why: "the drive names an answered ask, which carries no resolution"},
 	"GET /api/v1/issues/{key}/references": {also: []string{"/api/v1/issues/$issue/references?direction=out", "/api/v1/issues/$issue/references?direction=in"},
@@ -449,9 +639,13 @@ var storedTextReads = map[string]storedTextRead{
 		why: "the drive reads the lenses on the issue, and the seed's stand on the spec"},
 	"GET /api/v2/lenses": {also: []string{"/api/v2/lenses?on=$specRef", "/api/v2/lenses?on=$lensRef", "/api/v2/lenses?on=$premortemRef", "/api/v2/lenses?chain=$lensRef"},
 		why: "the drive reads the lenses on the issue, and the seed's stand on the spec"},
-	"GET /api/v1/reference-targets": {also: []string{"/api/v1/reference-targets?ref=$lensRef&ref=$riskRef&ref=$constraintRef&ref=$specRef%23b-r1%40v1"},
+	"GET /api/v1/reference-targets": {also: []string{"/api/v1/reference-targets?ref=$lensRef&ref=$riskRef&ref=$constraintRef&ref=$specRef%23b-r1%40v1",
+		"/api/v1/reference-targets?ref=$issueRef%2Fask%2F$ask&ref=$issueRef%2Fcomment%2F$comment&ref=$issueRef%2Fmessage%2F$message&ref=$resultRef&ref=$runRef",
+		"/api/v1/reference-targets?ref=$issueRef&ref=$specRef&ref=$specRef%23b-r1&ref=$componentRef"},
 		why: "the drive names an issue and a document, whose names carry no tree"},
-	"GET /api/v2/reference-targets": {also: []string{"/api/v2/reference-targets?ref=$lensRef&ref=$riskRef&ref=$constraintRef&ref=$specRef%23b-r1%40v1"},
+	"GET /api/v2/reference-targets": {also: []string{"/api/v2/reference-targets?ref=$lensRef&ref=$riskRef&ref=$constraintRef&ref=$specRef%23b-r1%40v1",
+		"/api/v2/reference-targets?ref=$issueRef%2Fask%2F$ask&ref=$issueRef%2Fcomment%2F$comment&ref=$issueRef%2Fmessage%2F$message&ref=$resultRef&ref=$runRef",
+		"/api/v2/reference-targets?ref=$issueRef&ref=$specRef&ref=$specRef%23b-r1&ref=$componentRef"},
 		why: "the drive names an issue and a document, whose names carry no tree"},
 }
 
@@ -459,10 +653,6 @@ var variantKeys = []string{"include", "order", "thread", "blocks"}
 
 var shapeVariants = map[string][]readVariant{
 	"GET /api/v1/issues": {{name: "limit=50", query: "limit=50"}},
-	"GET /api/v1/issues/{key}/references": {
-		{name: "direction=out", query: "direction=out"},
-		{name: "direction=in", query: "direction=in"},
-	},
 }
 
 type readVariant struct {
@@ -519,14 +709,21 @@ func withQuery(target, query string) string {
 // carrying `Dispatch-Trees: 1` is answered the tree pmdoc.DisplayJSON makes of exactly the text
 // beside it, and a request without the header is answered no tree at all.
 //
-// It fails naming a route and a path that no variant's answer holds as a non-empty text, so a seed
-// that misses a record cannot hide a route.
+// It fails naming a route and a path that no variant's answer holds as a non-empty text, and an
+// event's text that an issue's event log does not hold (loggedEventTexts), so a seed that misses a
+// record cannot hide a route or an event.
 func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *testing.T) {
 	t.Parallel()
 	index := storedTextIndex(t)
 
 	world := newStoredTextWorld(t)
+	world.values["answersCursor"] = world.answersCursorBeforeAnAnswer(t)
 	cut := world.cut(t)
+	atTheCut, err := asof.ParseCut(cut)
+	if err != nil {
+		t.Fatalf("read the walk's cut %q: %v", cut, err)
+	}
+	fillTextVersionsPast(t, world.raw, atTheCut)
 	documents := map[apiVersion]map[string]any{}
 	for _, version := range openAPIVersions {
 		tree, _ := readOpenAPITreeOf(t, version)
@@ -548,6 +745,7 @@ func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *test
 		if read.target == "" {
 			drive, held := readRowDrives[name]
 			if !held {
+				t.Errorf("%s answers registered stored text but has no request target", name)
 				continue
 			}
 			read.target = drive.target
@@ -563,6 +761,19 @@ func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *test
 	t.Logf("walked %d routes that answer stored text, in %d readings", routes, reads)
 }
 
+var loggedEventTexts = []string{
+	"artifact.approved payload.reason",
+	"artifact.changes_requested payload.reason",
+	"artifact.renamed payload.artifact.approval.reason",
+	"ask.answered payload.answer.selected.0",
+	"comment.created payload.reply_block.text",
+	"issue.closed payload.components.reason",
+	"issue.created payload.components.reason",
+	"issue.updated payload.components.reason",
+	"message.answered payload.reply_block.text",
+	"message.answered payload.reply_body",
+}
+
 func (w *driveWorld) driveStoredText(t *testing.T, route apiRoute, targets []string, body any, paths []storedTextPath, document map[string]any, cut string) int {
 	t.Helper()
 	name := route.Method + " " + route.Pattern
@@ -575,14 +786,18 @@ func (w *driveWorld) driveStoredText(t *testing.T, route apiRoute, targets []str
 		})
 	}
 	held := map[string]bool{}
+	namedPlain, logged := map[string]bool{}, map[string]bool{}
 	readings := 0
 	for _, target := range targets {
 		for _, variant := range variantsOf(route, cut) {
 			at := withQuery(target, variant.query)
 			bare := w.storedTextAnswer(t, route, at, body, false)
 			if bare.Code != http.StatusOK {
-				t.Logf("%s %s (%s) answered %d, so this variant reads nothing: %s", route.Method, at, variant.name, bare.Code, cutBody(bare.Body.String()))
+				t.Errorf("%s %s (%s) answered %d, so this variant reads nothing: %s", route.Method, at, variant.name, bare.Code, cutBody(bare.Body.String()))
 				continue
+			}
+			if name == "GET /api/v1/issues/{key}" || name == "GET /api/v2/issues/{key}" || name == "GET /api/v2/issues/{key}/tree" {
+				requireNoTrees(t, name+" "+at+" ("+variant.name+")", bare)
 			}
 			carried := w.storedTextAnswer(t, route, at, body, true)
 			if carried.Code != http.StatusOK {
@@ -591,6 +806,9 @@ func (w *driveWorld) driveStoredText(t *testing.T, route apiRoute, targets []str
 				continue
 			}
 			readings++
+			if strings.HasSuffix(route.Pattern, "/reference-targets") {
+				readPlainTargetNames(t, name+" "+at, carried, namedPlain)
+			}
 			if name == workflowStoredTextRead {
 				requireWorkflowTreeVariant(t, bare, carried, paths)
 			}
@@ -602,6 +820,9 @@ func (w *driveWorld) driveStoredText(t *testing.T, route apiRoute, targets []str
 				t.Logf("%s %s (%s) %s: %d stored texts", name, at, variant.name, path.at(), len(texts))
 				for _, text := range texts {
 					text.check(t, name+" ("+variant.name+")", path)
+					for member := range text.want {
+						logged[text.event+" "+member] = true
+					}
 				}
 				for _, bareText := range readStoredTexts(t, bare, path) {
 					if bareText.tree != nil || len(bareText.trees) != 0 {
@@ -612,8 +833,25 @@ func (w *driveWorld) driveStoredText(t *testing.T, route apiRoute, targets []str
 			}
 		}
 	}
+	if strings.HasSuffix(route.Pattern, "/reference-targets") {
+		for kind, why := range targetNamesWithoutATree {
+			if !namedPlain[kind] {
+				t.Errorf("%s was read for no target of kind %s, whose name carries no tree (%s)", name, kind, why)
+			}
+		}
+	}
+	if strings.HasSuffix(route.Pattern, "/issues/{key}/events") {
+		for _, text := range loggedEventTexts {
+			if !logged[text] {
+				t.Errorf("%s answered no event holding %s: the seed holds no such event", name, text)
+			}
+		}
+	}
 	for _, path := range paths {
 		why, exempt := noTextAtPath[name][path.at()]
+		if !exempt && strings.HasSuffix(path.at(), "replies.[].suggestion.replace_with") {
+			why, exempt = noSuggestionInAReply, true
+		}
 		switch {
 		case held[path.at()] && exempt:
 			t.Errorf("%s answers %s (%s) filled, and noTextAtPath exempts it (%s): take that entry off",
@@ -627,6 +865,20 @@ func (w *driveWorld) driveStoredText(t *testing.T, route apiRoute, targets []str
 		}
 	}
 	return readings
+}
+
+func readPlainTargetNames(t *testing.T, read string, response *httptest.ResponseRecorder, namedPlain map[string]bool) {
+	t.Helper()
+	for _, target := range referenceTargetMembers(t, response) {
+		why, plain := targetNamesWithoutATree[target.Kind]
+		if !plain || target.Gone {
+			continue
+		}
+		namedPlain[target.Kind] = true
+		if target.NameTree != nil {
+			t.Errorf("%s gives the target %s a name_tree, and %s", read, target.Ref, why)
+		}
+	}
 }
 
 func requireWorkflowTreeVariant(t *testing.T, bare, carried *httptest.ResponseRecorder, paths []storedTextPath) {
@@ -675,7 +927,7 @@ func requireWorkflowTreeVariant(t *testing.T, bare, carried *httptest.ResponseRe
 func (w *driveWorld) storedTextAnswer(t *testing.T, route apiRoute, target string, body any, trees bool) *httptest.ResponseRecorder {
 	t.Helper()
 	var request *http.Request
-	if strings.Contains(route.Pattern, "{session_id}") {
+	if strings.Contains(route.Pattern, "{session_id}") || readRowDrives[route.Method+" "+route.Pattern].provenSession {
 		request = w.caller.presenting(t, route.Method, target, w.writer, body)
 	} else {
 		request = newDispatchRequest(t, route.Method, target, body, drivePerson)
@@ -696,6 +948,7 @@ type storedTextPlace struct {
 	piece       bool
 	trees, want map[string]json.RawMessage
 	where       string
+	event       string
 }
 
 var textsNoReadFills = map[reflect.Type][]string{
@@ -705,26 +958,37 @@ var textsNoReadFills = map[reflect.Type][]string{
 
 var readsNeverFill = map[string]bool{noTextOnACitedDocument: true}
 
+var nodeTextsAReadFills = map[string][]string{
+	"GET /api/v1/references":             {"node.text"},
+	"GET /api/v2/references":             {"node.text"},
+	"GET /api/v1/issues/{key}/decisions": {"entries.[].shaped.[].to.text", "decisions.[].links.[].to.text"},
+	"GET /api/v2/issues/{key}/decisions": {"items.[].links.[].to.text"},
+}
+
 func (path storedTextPath) noReadFills(route string) bool {
+	if slices.Contains(nodeTextsAReadFills[route], path.at()) {
+		return false
+	}
 	return slices.Contains(textsNoReadFills[reflect.TypeOf(path.entry.row)], path.entry.field) ||
 		readsNeverFill[noTextAtPath[route][path.at()]]
 }
 
 const (
 	noDocumentInAConversation = "an agent's conversation holds files and images alone " +
-		"(agent_artifacts.go's agentOwnsFilesOnly, and artifacts.go: \"it holds no document\"), " +
+		"(agent_artifacts.go's agentOwnsFilesOnly, refused by artifacts.go), " +
 		"and a markdown, an approval and an ask block are a document's"
 	noBlockAboveARoot = "the rows are thread roots, which reply to nothing, and a reply_block is the block the " +
 		"post it replies to holds (hydrateThreadReplyBlocks, from in_reply_to_block)"
-	noAnswerOnAnOpenAsk = "the rows are open asks, which have neither an answer nor a resolution " +
-		"(asks.go's askOpenOf, and inbox.go's askThread: \"`answers` is empty on an Inbox row, which is an open ask\")"
+	noSuggestionInAReply = "a write that replies, to a comment or in an ask's thread, may suggest no replacement (comment_create.go)"
+	noAnswerOnAnOpenAsk  = "the rows are open asks, which have neither an answer nor a resolution " +
+		"(inboxsql.AskOpenOf, and inbox_queries.go's shapeAskThread leaves Answers empty)"
 	noThreadOnTheseAsks = "these ask rows carry no thread: specOpenQuestions (decisions.go) sets none, and " +
 		"openIssueAsksV2 (v2_issues.go) completes its rows with thread false (completeAsksV2)"
 	noRewriteOnTheseAsks = "these ask rows carry no rewrite: specOpenQuestions (decisions.go) attaches none, " +
 		"where the ask reads a person is shown queue it (queueAskReadDetails, loadAskReadDetails), " +
 		"/api/v2's decisions read among them"
 	noTextOnACitedDocument = "the document row is built from its artifact columns alone " +
-		"(newArtifactV2 through loadReferenceRowsV2 and citedArtifactV2, refs.Outgoing and loadArtifactsByRefKey), " +
+		"(newArtifactV2 through loadReferenceRowsV2, refs.Outgoing and loadArtifactsByRefKey), " +
 		"which read no approval, and a markdown and its asks are include=text's (artifactRowsV2)"
 	noSnippetAcrossProjects = "other_projects holds the answered questions of the other projects alone " +
 		"(relatedOtherProjects reads asks), and an ask suggestion carries its state and no snippet " +
@@ -735,9 +999,6 @@ const (
 		"nothing (broadcasts.go, which writes every copy with no in_reply_to)"
 	noBlockAboveAThreadRead = "the read answers the thread's root whatever message its path names " +
 		"(readableThreadAs, `select id::text from thread where in_reply_to is null`), and a root replies to nothing"
-	noAfterInTheWalk = "the walk sends no after, whose value is a cursor only an earlier read answers " +
-		"(listSessionAnswerChanges), so no reading reaches the changes it answers; each changed item is shaped by " +
-		"shapeSessionAnswers, as each item of the full read this walk reads is"
 )
 
 var noTextAtPath = map[string]map[string]string{
@@ -748,11 +1009,6 @@ var noTextAtPath = map[string]map[string]string{
 		"items.[].markdown":         noDocumentInAConversation,
 		"items.[].asks.[].answer":   noDocumentInAConversation,
 		"items.[].asks.[].selected": noDocumentInAConversation,
-	},
-	"GET /api/v1/agents/{session_id}/answers": {
-		"changed.[].ask.question": noAfterInTheWalk,
-		"changed.[].selected":     noAfterInTheWalk,
-		"changed.[].text":         noAfterInTheWalk,
 	},
 	"GET /api/v1/agents/{session_id}/messages": {"[].message.reply_block.text": noBlockAboveARoot},
 	"GET /api/v2/agents/{session_id}/messages": {"items.[].reply_block.text": noBlockAboveARoot},
@@ -779,13 +1035,6 @@ var noTextAtPath = map[string]map[string]string{
 		"items.[].ask.resolution.reason":          noAnswerOnAnOpenAsk,
 		"items.[].ask.thread.answers.[].selected": noAnswerOnAnOpenAsk,
 		"items.[].ask.thread.answers.[].text":     noAnswerOnAnOpenAsk,
-	},
-	"GET /api/v2/asks": {
-		"items.[].answer.selected":            noAnswerOnAnOpenAsk,
-		"items.[].answer.text":                noAnswerOnAnOpenAsk,
-		"items.[].resolution.reason":          noAnswerOnAnOpenAsk,
-		"items.[].thread.answers.[].selected": noAnswerOnAnOpenAsk,
-		"items.[].thread.answers.[].text":     noAnswerOnAnOpenAsk,
 	},
 	"GET /api/v1/issues/{key}": {
 		"open_asks.[].answer.selected":   noAnswerOnAnOpenAsk,
@@ -870,8 +1119,13 @@ type pieceField struct {
 }
 
 var pieceFields = map[reflect.Type]pieceField{
+	reflect.TypeOf(displaymodel.IssueTreeNode{}): {"Text", func(holder map[string]any) bool {
+		return memberString(holder, "kind") == "block"
+	}},
 	reflect.TypeOf(displaymodel.ItemBlock{}):          {"Text", func(map[string]any) bool { return true }},
 	reflect.TypeOf(displaymodel.ReferenceTargetPin{}): {"Text", func(map[string]any) bool { return true }},
+	reflect.TypeOf(decisionReading{}):                 {"Text", func(map[string]any) bool { return true }},
+	reflect.TypeOf(commentBodyBlockV2{}):              {"Text", func(map[string]any) bool { return true }},
 	reflect.TypeOf(model.ReplyBlock{}): {"Text", func(holder map[string]any) bool {
 		return itemBodyBlock(replyBlockOwner(memberString(holder, "node")))
 	}},
@@ -891,7 +1145,7 @@ func snippetMarkdown(snippet string) string {
 func (place storedTextPlace) check(t *testing.T, read string, path storedTextPath) {
 	t.Helper()
 	switch path.entry.form {
-	case treeHandoffFields, treeEventEnvelope:
+	case treeHandoffFields, treeEventEnvelope, treeAttributeFields:
 		if !reflect.DeepEqual(place.trees, place.want) {
 			t.Errorf("%s %s %s =\n\t%v\nwant the tree of each stored text it holds\n\t%v",
 				read, place.where, path.treeMember(), place.trees, place.want)
@@ -1004,15 +1258,41 @@ func readStoredTexts(t *testing.T, response *httptest.ResponseRecorder, path sto
 			places = append(places, storedTextPlace{
 				trees: treesIn(t, holder[path.treeMember()]), want: handoffBodyTrees(t, body, mode), where: path.at(),
 			})
+		case treeAttributeFields:
+			attributes, _ := value.(map[string]any)
+			want := map[string]json.RawMessage{}
+			var fields []string
+			switch memberString(holder, "kind") {
+			case "constraint":
+				fields = []string{"standard", "reference", "measurement", "value", "taken_where"}
+			case "risk":
+				fields = []string{"heading", "early_warning", "prevention"}
+			case "lens":
+				fields = []string{"verdict"}
+			case "lens_kind", "interaction":
+				fields = []string{"words"}
+			}
+			for _, field := range fields {
+				if text := memberString(attributes, field); text != "" {
+					want[field] = sameShape(t, pmdoc.DisplayJSON(text, mode))
+				}
+			}
+			trees := treesIn(t, holder[path.treeMember()])
+			if len(want) == 0 && len(trees) == 0 {
+				return
+			}
+			places = append(places, storedTextPlace{
+				trees: trees, want: want, where: path.at() + " of " + memberString(holder, "kind"),
+			})
 		case treeEventEnvelope:
 			want := expectedEventTrees(t, holder)
 			trees := treesIn(t, holder[path.treeMember()])
 			if len(want) == 0 && len(trees) == 0 {
 				return
 			}
+			kind := memberString(holder, "type")
 			places = append(places, storedTextPlace{
-				trees: trees, want: want,
-				where: path.at() + " of " + memberString(holder, "type"),
+				trees: trees, want: want, event: kind, where: path.at() + " of " + kind,
 			})
 		default:
 			text, _ := value.(string)
@@ -1049,10 +1329,33 @@ func expectedEventTrees(t *testing.T, event map[string]any) map[string]json.RawM
 			add(option, at, "description", pmdoc.DisplayLatest)
 		}
 	}
+	selected := func(object map[string]any, prefix string) {
+		labels, _ := object["selected"].([]any)
+		for index, raw := range labels {
+			if text, ok := raw.(string); ok && text != "" {
+				want[prefix+".selected."+strconv.Itoa(index)] = sameShape(t, pmdoc.DisplayJSON(text, pmdoc.DisplayLatest))
+			}
+		}
+	}
+	piece := func(object map[string]any, at, field string, mode pmdoc.DisplayMode) {
+		if text := memberString(object, field); text != "" {
+			want[at+"."+field] = sameShape(t, pmdoc.DisplayJSON(pmdoc.PieceMarkdown(text), mode))
+		}
+	}
+	replyBlock := func() {
+		block := child(payload, "reply_block")
+		mode := replyBlockMode(nil, block)
+		if itemBodyBlock(replyBlockOwner(memberString(block, "node"))) {
+			piece(block, "payload.reply_block", "text", mode)
+			return
+		}
+		add(block, "payload.reply_block", "text", mode)
+	}
 	ask := func(object map[string]any, prefix string) {
 		add(object, prefix, "question", pmdoc.DisplayLatest)
 		options(object, prefix)
 		add(child(object, "answer"), prefix+".answer", "text", pmdoc.DisplayLatest)
+		selected(child(object, "answer"), prefix+".answer")
 		add(child(object, "resolution"), prefix+".resolution", "reason", pmdoc.DisplayLatest)
 	}
 	kind := memberString(event, "type")
@@ -1067,22 +1370,29 @@ func expectedEventTrees(t *testing.T, event map[string]any) map[string]json.RawM
 		ask(child(payload, "previous"), "payload.previous")
 		previousAnswer := child(payload, "previous_answer")
 		add(previousAnswer, "payload.previous_answer", "text", pmdoc.DisplayLatest)
-		selected, _ := previousAnswer["selected"].([]any)
-		for index, raw := range selected {
-			if text, ok := raw.(string); ok && text != "" {
-				at := "payload.previous_answer.selected." + strconv.Itoa(index)
-				want[at] = sameShape(t, pmdoc.DisplayJSON(text, pmdoc.DisplayLatest))
-			}
-		}
-	case "comment.created", "comment.edited":
+		selected(previousAnswer, "payload.previous_answer")
+	case "comment.created", "comment.edited", "suggestion.accepted", "suggestion.rejected":
 		add(payload, "payload", "body", pmdoc.DisplayBody)
+		add(child(payload, "suggestion"), "payload.suggestion", "replace_with", pmdoc.DisplayBody)
 		add(payload, "payload", "ask_question", pmdoc.DisplayLatest)
+		replyBlock()
 	case "message.answered", "message.created", "message.delivery", "message.edited":
 		add(payload, "payload", "body", pmdoc.DisplayBody)
-	case "architecture.synced", "artifact.approved", "artifact.changes_requested",
-		"artifact.created", "artifact.version", "handoff.recorded", "issue.closed",
-		"issue.created", "issue.pull_request_attribution_changed", "issue.role_holders_changed",
-		"issue.updated", "plan.recorded", "priority.updated", "project.created", "project.updated", "pull_request.finalized",
+		if child(payload, "reply_block") != nil {
+			piece(payload, "payload", "reply_body", pmdoc.DisplayBody)
+		} else {
+			add(payload, "payload", "reply_body", pmdoc.DisplayBody)
+		}
+		replyBlock()
+	case "artifact.approved", "artifact.changes_requested":
+		add(payload, "payload", "reason", pmdoc.DisplayLatest)
+	case "artifact.renamed":
+		add(child(child(payload, "artifact"), "approval"), "payload.artifact.approval", "reason", pmdoc.DisplayLatest)
+	case "issue.closed", "issue.created", "issue.updated":
+		add(child(payload, "components"), "payload.components", "reason", pmdoc.DisplayLatest)
+	case "architecture.synced", "artifact.created", "artifact.version", "handoff.recorded",
+		"issue.pull_request_attribution_changed", "issue.role_holders_changed",
+		"plan.recorded", "priority.updated", "project.created", "project.updated", "pull_request.finalized",
 		"result.recorded", "settings.architecture_source.updated", "settings.project_default_assignee.updated",
 		"settings.spec_source.updated", "step.recorded", "user_agent_state.updated", "user_state.updated",
 		"workflow.task.changed", "workflow.report.accepted", "workflow.wait.declared":

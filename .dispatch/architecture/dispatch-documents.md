@@ -3,6 +3,7 @@ title: Dispatch documents
 parent: dispatch-server
 depends_on:
   clock: build
+  contracts: build
   dispatch-docs: build
   dispatch-duty: build
   dispatch-graph: build

@@ -5706,6 +5706,9 @@ mode, which the script's header describes in full:
   `scale-tests.md` gives each verdict, and the run passes only when each test passes.
 - `render MODE` is the submitter's: it prints the Job of that mode and touches no cluster. `help`
   prints the script's header.
+- `kinds-corpus FILE` exits 0 when FILE, a seed's `issue-list-corpus.json`, names a largest project that is a project key and lists issue keys alone,
+  which the kinds phase writes into its SQL, and 1 when not.
+  It touches no cluster.
 - `heap-only-judge RUN RUN RUN RUN` is the submitter's too, after four `heap-only` runs:
   two at the base, then two at the head, four different runs, each a run's name under `ISSUE_LIST_BUCKET`,
   whose `heap-only.json` it reads with `gcloud storage cat`.
