@@ -450,7 +450,7 @@ func TestANewConclusionOfAnAppsVerificationRunSettlesAgain(t *testing.T) {
 				record()
 			}
 			waitHeadCached(t, func(st State) bool {
-				return st.ChecksByApp[verificationName][windowApp].Conclusion == "failure" && !st.SettledEmitted
+				return st.ChecksByApp[verificationName][windowApp].Conclusion == "failure" && st.Claim == nil
 			}, h.s)
 			h.pass()
 			if h.pub.count() != 2 {
