@@ -13,6 +13,7 @@ import type { IssueReferenceSummary, SearchResult } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, MOD_KEY_LABEL } from "../shell/keymap";
+import { OPEN_NEW_TAB_ACTION } from "../shell/new-tab";
 import { recordRecent } from "./recents";
 import { SearchPalette } from "./SearchPalette";
 import { searchAnswer } from "./search-fixture";
@@ -344,4 +345,8 @@ test("the hint row names the command key with Enter for a new tab while a hit is
     unregister();
     palette.unmount();
   }
+});
+
+test("the new-tab gesture is the action search.open-new-tab", () => {
+  expect(OPEN_NEW_TAB_ACTION).toBe("search.open-new-tab");
 });

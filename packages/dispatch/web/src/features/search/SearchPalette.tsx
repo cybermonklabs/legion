@@ -71,7 +71,7 @@ import {
   MOD_KEY_LABEL,
   useKeymap,
 } from "../shell/keymap";
-import { openInNewTab } from "../shell/new-tab";
+import { OPEN_NEW_TAB_ACTION, openInNewTab } from "../shell/new-tab";
 import { KeyHints } from "../shell/ShortcutHelp";
 import {
   PHONE_VIEWPORT_QUERY,
@@ -168,7 +168,7 @@ type PaletteRow = ActionRow | AllHitsRow | OfferRow | ProjectRow | RecentRow | R
 
 type PageRow = ProjectRow | RecentRow | ResultRow;
 
-type Press = "plain" | "new tab" | "none";
+type Press = "plain" | typeof OPEN_NEW_TAB_ACTION | "none";
 
 function pressOf(event: {
   readonly altKey: boolean;
@@ -177,7 +177,9 @@ function pressOf(event: {
   readonly shiftKey: boolean;
 }): Press {
   if (!event.ctrlKey && !event.metaKey) return "plain";
-  return event.altKey || event.shiftKey || (event.ctrlKey && event.metaKey) ? "none" : "new tab";
+  return event.altKey || event.shiftKey || (event.ctrlKey && event.metaKey)
+    ? "none"
+    : OPEN_NEW_TAB_ACTION;
 }
 
 function isPageRow(row: PaletteRow): row is PageRow {
@@ -950,7 +952,7 @@ function PaletteDialog({
 
   const selectRow = (row: PaletteRow, press: Press = "plain") => {
     if (press === "none") return;
-    if (press === "new tab" && isPageRow(row)) {
+    if (press === OPEN_NEW_TAB_ACTION && isPageRow(row)) {
       openInNewTab(rowPath(row));
       inputRef.current?.focus();
       return;
