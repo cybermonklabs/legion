@@ -237,15 +237,29 @@ func (s *server) stopMyGoingRun(w http.ResponseWriter, r *http.Request) {
 	s.writeGoingRun(w, r, id, caller)
 }
 
-func (s *server) replayGoingStop(w http.ResponseWriter, r *http.Request, _ []byte) bool {
+func (s *server) replayGoingStop(w http.ResponseWriter, r *http.Request, stored []byte) bool {
 	id, caller, ok := s.callGoingRun(w, r)
 	if !ok {
 		return false
 	}
-	if answer, ok := s.readGoingRunWithPlan(w, r, id, caller); ok {
-		w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
-		core.WriteJSON(w, http.StatusOK, answer)
+	answer, ok := s.readGoingRunWithPlan(w, r, id, caller)
+	if !ok {
+		return false
 	}
+	encoded, err := json.Marshal(answer)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return false
+	}
+	w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
+	var held struct {
+		Recipients *model.WriteRecipients `json:"write_recipients"`
+	}
+	if json.Unmarshal(stored, &held) != nil || held.Recipients == nil {
+		core.WriteJSON(w, http.StatusOK, answer)
+		return false
+	}
+	core.WriteJSON(w, http.StatusOK, core.RecipientJSON{Body: encoded, Recipients: s.ReplayedWriteRecipients(r.Context(), held.Recipients)})
 	return false
 }
 
@@ -343,6 +357,7 @@ func (s *server) readableGoingFrames(r *http.Request, admitted model.Actor, id, 
 	if err != nil {
 		return nil, err
 	}
+	reader.Run = id
 	unread := false
 	if slices.ContainsFunc(frames, func(frame goingrun.Frame) bool { return goingrun.WorkerFrame(frame.Name) }) {
 		if unread, err = reader.InputsHidden(r.Context(), id); err != nil {

@@ -111,7 +111,7 @@ func (s *Server) WriteRefreshed(w http.ResponseWriter, r *http.Request, status i
 		}
 		var recipients *model.WriteRecipients
 		if json.Unmarshal(stored, &previous) == nil && previous.Recipients != nil {
-			recipients = s.replayedWriteRecipients(r.Context(), previous.Recipients)
+			recipients = s.ReplayedWriteRecipients(r.Context(), previous.Recipients)
 		} else {
 			recipients = s.recoveredPostRecipients(r.Context(), fresh, current)
 		}
@@ -376,7 +376,7 @@ func (s *Server) ReplayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 		body = s.refreshWriteRecipients(r.Context(), body)
 		recipients := held.Recipients
 		if recipients != nil && wantsWriteRecipients(r) {
-			recipients = s.replayedWriteRecipients(r.Context(), recipients)
+			recipients = s.ReplayedWriteRecipients(r.Context(), recipients)
 		}
 		w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
 		RecordStoredSuccessorValues(r, held.LinkValues)

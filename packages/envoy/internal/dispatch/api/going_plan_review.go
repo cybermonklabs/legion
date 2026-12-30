@@ -105,6 +105,7 @@ func (s *server) authorizeStoredGoingPlan(w http.ResponseWriter, r *http.Request
 		}
 		return false
 	}
+	reader.Run = id
 	said := []string{plan.Summary}
 	for i := range plan.Rows {
 		row := &plan.Rows[i]
