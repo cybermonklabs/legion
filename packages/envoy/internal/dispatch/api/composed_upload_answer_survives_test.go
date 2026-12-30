@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -96,9 +97,9 @@ func TestAnUploadThatDropsAnAskBlockStillRetractsItsAsk(t *testing.T) {
 		t.Errorf("the ask of the question the body removed reads %s, want its retraction credited to the settlement itself, %s %q\n%s",
 			askRowLine(removed), docs.SettlementActor.Kind, docs.SettlementActor.ID, state)
 	}
-	if !strings.HasPrefix(removed.Resolution.Reason, docs.SettlementRetractionReason) {
+	if !strings.HasPrefix(removed.Resolution.Reason, asks.SettlementRetractionReason) {
 		t.Errorf("the ask of the question the body removed reads %s, want a reason naming the version the block left in, which begins %q\n%s",
-			askRowLine(removed), docs.SettlementRetractionReason, state)
+			askRowLine(removed), asks.SettlementRetractionReason, state)
 	}
 }
 

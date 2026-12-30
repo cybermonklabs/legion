@@ -45,7 +45,7 @@ import type {
   ReferenceTargets,
   UserState,
 } from "../../api/types";
-import { pageFailedText, pageHeaderControl } from "../../theme/classes";
+import { pageFailedText } from "../../theme/classes";
 import { linkText, pageInkText } from "../../theme/shell-classes";
 import { AssigneeControl, assigneeControlName } from "../issue/AssigneeControl";
 import { dueDateControlName, dueDateTextControlName } from "../issue/DueDateControl";
@@ -2544,6 +2544,12 @@ test("the add menu opened by the keyboard takes the focus, walks by the arrows a
     expect(document.activeElement, "ArrowDown did not move to the next entry").toBe(entries[1]);
     await user.keyboard("{ArrowUp}");
     expect(document.activeElement, "ArrowUp did not move back to the first entry").toBe(entries[0]);
+    await user.keyboard("{End}");
+    expect(document.activeElement, "End did not move to the last entry").toBe(
+      entries[entries.length - 1] ?? null
+    );
+    await user.keyboard("{Home}");
+    expect(document.activeElement, "Home did not move to the first entry").toBe(entries[0]);
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("menu"), "Escape left the add menu open").not.toBeInTheDocument();
     expect(document.activeElement, "Escape did not give the focus back to Add").toBe(add);
@@ -3903,7 +3909,7 @@ function expectPageFailure(row: HTMLElement, alert: HTMLElement): void {
   expect(
     within(row).getByRole("button", { name: CONTROL_LABELS.retry }),
     "Retry is not drawn as the page's control"
-  ).toHaveClass(pageHeaderControl);
+  ).toHaveAttribute("data-palette", "page");
 }
 
 // If this test fails because it is brittle, delete it.
@@ -5151,6 +5157,9 @@ test("the refused route's Retry keeps the focus while the save is out and refuse
         retry,
         "Retry does not refuse a press while the route it sent again is out"
       ).toHaveAttribute("aria-disabled", "true")
+    );
+    expect(retry, "Retry does not say why it takes no press").toHaveAccessibleDescription(
+      ANSWER_LINES.saving_field
     );
     expect(document.activeElement, "Retry lost the focus once it refused a press").toBe(retry);
     await user.keyboard("{Enter}");

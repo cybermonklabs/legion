@@ -3,12 +3,10 @@ package api
 import (
 	"log/slog"
 	"net/http"
-	"slices"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 func lineFeedsOf(text *string) *string {
@@ -21,12 +19,8 @@ func lineFeedsOf(text *string) *string {
 	return text
 }
 
-func warnOfALoneCR(r *http.Request, field string, values ...string) {
-	if !slices.ContainsFunc(values, pmdoc.HoldsALoneCR) {
-		return
-	}
-	served, mounted := r.Context().Value(mountKey{}).(*mount)
-	if !mounted || served.loneCRs.callers == nil {
+func (served *mount) warnOfALoneCR(r *http.Request, field string) {
+	if served.loneCRs.callers == nil {
 		return
 	}
 	if _, _, due, remembered := served.loneCRs.callers.Due(r, served.loneCRs.clock.Now()); due && remembered {

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"net/http"
 )
 
@@ -21,7 +22,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Handler:  s.createIssueMessageV2,
 		Resource: "messages", Kind: kindCollection, Key: "{id}",
 		Body:  requestBody{Kind: bodyJSON, Type: createMessageInput{}},
-		Shape: routeShape{Status: http.StatusCreated, Response: issueMessageResponse{}, Advice: writeAdvice{}},
+		Shape: routeShape{Status: http.StatusCreated, Response: issueMessageResponse{}, Advice: displaymodel.WriteAdvice{}},
 		Scope: scopeProject, ProjectOf: projectPathIssue,
 		Replay:   replayRecovered(s, s.replayIssueMessage),
 		Refusals: messageWriteRefusals(issueMissingRefusal, recoveryUnreadableRefusal),

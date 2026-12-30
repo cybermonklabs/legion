@@ -30,16 +30,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/fold"
 )
@@ -75,9 +78,9 @@ func (s *server) listArtifacts(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	reader := s.readDisplayTrees(r.Context(), texttrees.Wanted(r))
 	reads := artifactReads(r.Context(), artifacts, reader)
-	reader.resolve()
+	reader.Resolve()
 	approvalsAtTheCut(r.Context(), artifacts)
 	WriteJSON(w, http.StatusOK, reads)
 }
@@ -109,14 +112,14 @@ func (s *server) listLatestIssueArtifacts(w http.ResponseWriter, r *http.Request
 	}
 	apply()
 	approvalsAtTheCut(ctx, artifacts)
-	reader := s.readDisplayTrees(ctx, wantsDisplayTrees(r))
+	reader := s.readDisplayTrees(ctx, texttrees.Wanted(r))
 	reads := artifactReadsWithVersionCounts(ctx, artifacts, counts, reader)
-	reader.resolve()
+	reader.Resolve()
 	WriteJSON(w, http.StatusOK, reads)
 }
 
 func includeDeletedQuery(w http.ResponseWriter, r *http.Request) (includeDeleted, ok bool) {
-	includeDeleted, present, valid := parseQueryBool(r.URL.Query(), "include_deleted", false, false)
+	includeDeleted, present, valid := apiform.QueryBool(r.URL.Query(), "include_deleted", false, false)
 	if present && !valid {
 		writeError(w, r, apicode.InvalidQuery, "include_deleted must be true or false")
 		return false, false
@@ -227,8 +230,8 @@ func (s *server) refuseUploadToAClosedIssue(handler http.HandlerFunc) http.Handl
 		if requestAPIVersion(r) == apiV2 && errors.Is(refusal, pgx.ErrNoRows) {
 			refusal = errorf(apicode.IssueNotFound, "no issue %s", r.PathValue("key"))
 		}
-		var ownerRefusal *apiError
-		if keyed && errors.As(refusal, &ownerRefusal) && ownerRefusal.statusFor(r) < http.StatusInternalServerError {
+		var ownerRefusal *apicode.Refused
+		if keyed && errors.As(refusal, &ownerRefusal) && refusedStatus(ownerRefusal, r) < http.StatusInternalServerError {
 			answers, failed := s.lookUpRequestKeyAnswers(r.Context(), w, r, requestKeyLogin(actor, human), requestKey)
 			if failed {
 				return
@@ -303,7 +306,7 @@ func documentTextRefusal[T string | []byte](content T, file bool) error {
 	return nil
 }
 
-func unstorableDocumentText[T string | []byte](field string, content T) *apiError {
+func unstorableDocumentText[T string | []byte](field string, content T) *apicode.Refused {
 	if raw, isBytes := any(content).([]byte); isBytes && text.StorableBytes(raw) {
 		return nil
 	}
@@ -382,7 +385,7 @@ func (s *server) jsonArtifactUpload(r *http.Request) (input artifactUploadInput,
 		return artifactUploadInput{}, false, err
 	}
 	logUndeclaredMembers(r, &body, read)
-	warnOfALoneCR(r, "name", body.Name)
+	apiform.WarnLoneCR(r.Context(), "name", body.Name)
 	input, err = jsonUploadInput(body)
 	input.supplied = body.Actor
 	return input, true, err
@@ -508,7 +511,7 @@ func multipartArtifactUploadInput(r *http.Request, queryErr error) (input artifa
 		return input, nil, true, err
 	}
 	sentName := r.FormValue("name")
-	warnOfALoneCR(r, "name", sentName)
+	apiform.WarnLoneCR(r.Context(), "name", sentName)
 	name := strings.TrimSpace(sentName)
 	files := r.MultipartForm.File["file"]
 	if len(r.MultipartForm.Value["content"]) > 0 {
@@ -869,13 +872,13 @@ func (s *server) storeArtifact(
 	var diff *string
 	if !created && kind == "doc" {
 		if err := docs.MoveApprovalAsk(
-			documentCtx, tx, s.deps.Events, artifact.ID, version, documentMarkdown, actor, false, s.deps.Origins,
+			documentCtx, tx, s.deps.Events, artifact.ID, version, documentMarkdown, actor, false,
 		); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
 		if err := docs.CarryUploadedApproval(
-			documentCtx, tx, s.deps.Events, s.deps.SpecForm.carryBreaksForm, artifact.ID, version.Number, documentMarkdown, documentReadBack, s.deps.Origins,
+			documentCtx, tx, s.deps.Events, s.deps.SpecForm.carryBreaksForm, artifact.ID, version.Number, documentMarkdown, documentReadBack,
 		); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -922,8 +925,8 @@ func (s *server) storeArtifact(
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	var superseded *supersededApproval
-	var moved *movedApprovalRequest
+	var superseded *displaymodel.SupersededApproval
+	var moved *displaymodel.MovedApprovalRequest
 	if kind == "doc" && !created {
 		route := routeName(r.Context())
 		superseded = s.supersededApprovalAdvice(
@@ -933,7 +936,7 @@ func (s *server) storeArtifact(
 			r.Context(), tx, ledger, route, artifactIssueKey(artifact), artifact.ID,
 		)
 	}
-	var advice *writeAdvice
+	var advice *displaymodel.WriteAdvice
 	if target.IssueKey != nil && issueStatus != nil {
 		advice = s.writeAdvice(
 			r.Context(), tx, routeName(r.Context()), *target.IssueKey, actor, adviceAsks{}, *issueStatus, "", false,
@@ -964,20 +967,20 @@ func (s *server) storeArtifact(
 		s.deps.Docs.ScheduleSettlement(artifact.ID)
 	}
 	s.publish(r.Context(), appendedEvents(published...)...)
-	var blocks *documentBlocks
+	var blocks *displaymodel.DocumentBlocks
 	if kind == "doc" {
 		blocks = documentBlocksFor(documentReadBack, documentMarkdown)
 	}
 	if advice != nil {
-		advice.documentBlocks = blocks
+		advice.DocumentBlocks = blocks
 		advice.SupersededApproval = superseded
 		advice.MovedApprovalRequest = moved
 	}
 	if target.IssueKey != nil && advice != nil {
-		WriteJSON(w, http.StatusCreated, withAdvice(responsePayload, advice))
+		WriteJSON(w, http.StatusCreated, displaymodel.WithAdvice(responsePayload, advice))
 	} else if blocks != nil || superseded != nil || moved != nil {
-		WriteJSON(w, http.StatusCreated, withRawAdvice(responsePayload, documentWriteAdvice{
-			documentBlocks: blocks, SupersededApproval: superseded, MovedApprovalRequest: moved,
+		WriteJSON(w, http.StatusCreated, displaymodel.WithRawAdvice(responsePayload, documentWriteAdvice{
+			DocumentBlocks: blocks, SupersededApproval: superseded, MovedApprovalRequest: moved,
 		}))
 	} else {
 		WriteJSON(w, http.StatusCreated, responsePayload)
@@ -1060,10 +1063,10 @@ func (s *server) getArtifact(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	reader := s.readDisplayTrees(r.Context(), texttrees.Wanted(r))
 	read := artifactRead{Artifact: visibleArtifactAttribution(r.Context(), artifact)}
 	read.shape(reader)
-	reader.resolve()
+	reader.Resolve()
 	approvalAtTheCut(r.Context(), artifact.Approval, "")
 	if artifact.Retired {
 		w.Header().Set(contracts.DispatchDocumentRetiredHeader, contracts.DispatchDocumentRetiredValue)
@@ -1124,11 +1127,11 @@ func (s *server) writeArtifactText(w http.ResponseWriter, r *http.Request, notFo
 		s.writeHandlerError(w, r, notFound(err))
 		return
 	}
-	if wantsDisplayTrees(r) {
+	if texttrees.Wanted(r) {
 		reader := s.readDisplayTrees(r.Context(), true)
-		reader.text(&answer.MarkdownTree, answer.Markdown)
+		reader.Text(&answer.MarkdownTree, answer.Markdown)
 		shapeTextAsks(reader, answer.Asks)
-		reader.resolve()
+		reader.Resolve()
 	}
 	WriteJSON(w, http.StatusOK, answer)
 }
@@ -1153,15 +1156,15 @@ func textNotFound(err error) error {
 
 const textNotFoundMessage = "This document was removed. Edits saved in this browser are kept: reload, then open the Inbox to copy or discard them."
 
-func shapeTextAsks(reader *displayTreeReader, asks []displaymodel.TextAskWithTrees) {
+func shapeTextAsks(reader *texttrees.Reader, asks []displaymodel.TextAskWithTrees) {
 	if reader == nil {
 		return
 	}
 	for index := range asks {
 		entry := &asks[index]
-		reader.textOf(&entry.AnswerTree, entry.Answer)
+		reader.TextOf(&entry.AnswerTree, entry.Answer)
 		if entry.Selected != nil {
-			registerSelectedLabels(reader, *entry.Selected, &entry.SelectedTrees)
+			texttrees.RegisterSelectedLabels(reader, *entry.Selected, &entry.SelectedTrees)
 		}
 	}
 }
@@ -1409,7 +1412,7 @@ func (s *server) getArtifactBlockPath(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, path)
 }
 
-const blockReferencesStatement = `
+var blockReferencesStatement = `
 		select anchor_block_id,
 		       count(*) filter (where kind = 'comment'),
 		       count(*) filter (where kind = 'ask')
@@ -1419,7 +1422,7 @@ const blockReferencesStatement = `
 			where anchor->>'artifact_id' = $1 and anchor->>'block_id' is not null and anchor->>'block_id' <> ''
 			union all
 			select anchor->>'block_id' as anchor_block_id, 'ask' as kind
-			from asks
+			from ` + askrows.Judged(askrows.Anchor) + ` a
 			where anchor->>'artifact_id' = $1 and anchor->>'block_id' is not null and anchor->>'block_id' <> ''
 		) anchored
 		group by anchor_block_id
@@ -1864,11 +1867,11 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 		hash := sha256.Sum256([]byte(markdown))
 		sha := hex.EncodeToString(hash[:])
 		version.SHA256 = &sha
-		reader := s.readVersionDisplayTrees(r.Context(), wantsDisplayTrees(r))
+		reader := s.readVersionDisplayTrees(r.Context(), texttrees.Wanted(r))
 		version.Authors = visibleVersionAuthors(ctx, artifact.Project, version.Authors)
 		answer := artifactVersionText{Markdown: markdown, Version: version, Blocks: blocks}
-		reader.text(&answer.MarkdownTree, markdown)
-		reader.resolve()
+		reader.Text(&answer.MarkdownTree, markdown)
+		reader.Resolve()
 		WriteJSON(w, http.StatusOK, answer)
 		return
 	}
@@ -2231,8 +2234,8 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 			published = append(published, event)
 		}
 	}
-	var superseded *supersededApproval
-	var moved *movedApprovalRequest
+	var superseded *displaymodel.SupersededApproval
+	var moved *displaymodel.MovedApprovalRequest
 	if written != nil {
 		superseded = s.supersededApprovalAdvice(
 			r.Context(), tx, ledger, routeName(r.Context()), artifactIssueKey(artifact), artifact.ID, written.Version.Number,
@@ -2241,7 +2244,7 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 			r.Context(), tx, ledger, routeName(r.Context()), artifactIssueKey(artifact), artifact.ID,
 		)
 	}
-	var advice *writeAdvice
+	var advice *displaymodel.WriteAdvice
 	if artifact.IssueKey != nil && status != nil {
 		advice = s.writeAdvice(
 			r.Context(), tx, routeName(r.Context()), *artifact.IssueKey, actor, adviceAsks{}, *status, "", len(edit.AddedAskBlocks) > 0,
@@ -2279,27 +2282,28 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	committed := s.clock().Now()
 	release()
 	if edit.Applied > 0 {
 		s.deps.Docs.ScheduleSettlement(artifact.ID)
 	}
 	s.publish(r.Context(), appendedEvents(published...)...)
 	responsePayload.LostOps = lostOps(ledger, artifact.ID)
-	blocks := &editBlocks{
+	blocks := &displaymodel.EditBlocks{
 		DecisionBlocksAdded: len(edit.AddedAskBlocks),
-		DecisionBlockChecks: s.decisionBlockChecks(r.Context(), artifact, edit.AddedAskBlocks, actor,
+		DecisionBlockChecks: s.decisionBlockChecks(r.Context(), artifact, edit.AddedAskBlocks, actor, committed,
 			func(ctx context.Context) (model.Viewer, error) { return s.callerViewer(r.WithContext(ctx)) }),
 	}
 	if artifact.IssueKey == nil || advice == nil {
-		WriteJSON(w, http.StatusOK, withRawAdvice(responsePayload, documentWriteAdvice{
-			editBlocks: blocks, SupersededApproval: superseded, MovedApprovalRequest: moved,
+		WriteJSON(w, http.StatusOK, displaymodel.WithRawAdvice(responsePayload, documentWriteAdvice{
+			EditBlocks: blocks, SupersededApproval: superseded, MovedApprovalRequest: moved,
 		}))
 		return
 	}
-	advice.editBlocks = blocks
+	advice.EditBlocks = blocks
 	advice.SupersededApproval = superseded
 	advice.MovedApprovalRequest = moved
-	WriteJSON(w, http.StatusOK, withAdvice(responsePayload, advice))
+	WriteJSON(w, http.StatusOK, displaymodel.WithAdvice(responsePayload, advice))
 }
 
 func artifactIssueKey(artifact model.Artifact) string {
@@ -2371,9 +2375,9 @@ func (s *server) writeArtifactList(w http.ResponseWriter, r *http.Request, query
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	reader := s.readDisplayTrees(r.Context(), texttrees.Wanted(r))
 	reads := artifactReads(r.Context(), artifacts, reader)
-	reader.resolve()
+	reader.Resolve()
 	approvalsAtTheCut(r.Context(), artifacts)
 	WriteJSON(w, http.StatusOK, reads)
 }
@@ -2683,8 +2687,8 @@ func resolveDocumentReferenceMatch[T any](
 }
 
 func isArtifactNotFound(err error) bool {
-	var apiErr *apiError
-	return errors.As(err, &apiErr) && apiErr.code == apicode.ArtifactNotFound
+	var apiErr *apicode.Refused
+	return errors.As(err, &apiErr) && apiErr.Code == apicode.ArtifactNotFound
 }
 
 const (
@@ -2927,7 +2931,7 @@ func seenArtifactID(ctx context.Context, id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if hidesID(ctx, parsed) {
+	if access.HidesID(ctx, parsed) {
 		return "", artifactNotFound()
 	}
 	return parsed, nil

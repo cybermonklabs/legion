@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -21,7 +22,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"Returns 201 with the ordinary comment response and keyed comment recovery under the original row key. A receiver without this route leaves the sender's row pending; no ordinary-route fallback is permitted.",
 		Handler: s.createNoticeCommentV2, Resource: "comments", Kind: kindCollection, Key: "{id}",
 		Body: requestBody{Kind: bodyJSON, Type: noticeCommentInput{}}, BodyLimit: noticeCommentBodyLimit,
-		Shape: routeShape{Status: http.StatusCreated, Response: commentWriteResponse{}, Advice: writeAdvice{}},
+		Shape: routeShape{Status: http.StatusCreated, Response: commentWriteResponse{}, Advice: displaymodel.WriteAdvice{}},
 		Scope: scopeProject, ProjectOf: projectPathIssue, OwnProjectOnly: true, Replay: replayRecovered(s, s.replayComment),
 		NoCommand: "program-only:daemon notices",
 		Refusals: commentWriteRefusals(

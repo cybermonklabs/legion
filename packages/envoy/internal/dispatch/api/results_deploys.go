@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -166,9 +167,9 @@ func (s *server) recordDeploy(r *http.Request, actor model.Actor, input deployIn
 	if input.ImageDigest != nil && !deployImageDigest.MatchString(*input.ImageDigest) {
 		return displaymodel.Deploy{}, false, errorf(apicode.DeployInput, "image_digest must be sha256: and 64 lowercase hexadecimal characters")
 	}
-	warnOfALoneCR(r, "url", input.URL)
+	apiform.WarnLoneCR(r.Context(), "url", input.URL)
 	if input.ConfigFingerprint != nil {
-		warnOfALoneCR(r, "config_fingerprint", *input.ConfigFingerprint)
+		apiform.WarnLoneCR(r.Context(), "config_fingerprint", *input.ConfigFingerprint)
 	}
 	if input.ConfigFingerprint != nil && !validDeployFingerprint(*input.ConfigFingerprint) {
 		return displaymodel.Deploy{}, false, errorf(apicode.DeployInput, "config_fingerprint must be 1 to %d characters", deployFingerprintMax)

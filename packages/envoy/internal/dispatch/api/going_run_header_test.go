@@ -133,6 +133,7 @@ func TestTheReferencesReadAnswersARunToThePersonWhoseRunItWas(t *testing.T) {
 	answered := createIssueAsk(t, handler, issue, "Does the rollback step stay in the plan?")
 	followed := createIssueAsk(t, handler, issue, "Does the census run after each move?")
 	reworded := createIssueAsk(t, handler, issue, "Does the backfill run once the roll is done?")
+	described := createIssueAsk(t, handler, issue, "Does the older build keep its tables?")
 	remark := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
 		map[string]any{"body": "A second remark, written for no run."}, alice)
 	if remark.Code != http.StatusCreated {
@@ -178,6 +179,8 @@ func TestTheReferencesReadAnswersARunToThePersonWhoseRunItWas(t *testing.T) {
 		{"follow the ask " + followed, http.MethodPut, "/api/v1/asks/" + followed + "/followers/run-follower", nil, http.StatusNoContent},
 		{"edit the words of the ask " + reworded, http.MethodPatch, "/api/v1/asks/" + reworded,
 			map[string]any{"question": "Does the backfill run once, after the roll is done?"}, http.StatusOK},
+		{"describe an option of the ask " + described, http.MethodPatch, "/api/v1/asks/" + described,
+			map[string]any{"options": []map[string]string{{"label": "Yes", "description": "Until the roll is done."}, {"label": "No"}}}, http.StatusOK},
 		{"edit the words of the comment " + second, http.MethodPatch, "/api/v1/comments/" + second,
 			map[string]any{"body": "A second remark, its words edited for the run."}, http.StatusOK},
 	} {
@@ -200,6 +203,7 @@ func TestTheReferencesReadAnswersARunToThePersonWhoseRunItWas(t *testing.T) {
 		{"answered ask", graphstore.KindAsk, answered, issueRef + "/ask/" + answered},
 		{"followed ask", graphstore.KindAsk, followed, issueRef + "/ask/" + followed},
 		{"edited ask", graphstore.KindAsk, reworded, issueRef + "/ask/" + reworded},
+		{"ask with a new description", graphstore.KindAsk, described, issueRef + "/ask/" + described},
 		{"edited comment", graphstore.KindComment, second, issueRef + "/comment/" + second},
 	}
 

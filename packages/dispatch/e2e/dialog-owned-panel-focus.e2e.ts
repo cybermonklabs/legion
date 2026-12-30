@@ -6,11 +6,9 @@ import { control, controlRow } from "./filters";
 import { describeFocus, holdsFocus } from "./focus";
 import { nextFrames, withAnimationFramesHeld } from "./frames";
 import { modKey } from "./keyboard-palette";
-import { REMOVE_CHIP } from "./table-controls";
 import { expect, test } from "./test";
 
-// SLOW(>=2s): a fresh database, a whole page load and the Inbox's first server read come before
-test("the search bar's frame, run after a pick in its Filter panel, leaves the focus on the panel's last chip", async ({
+test("the search bar's frame, run after a pick in its Filter panel, leaves the focus on the panel's next control", async ({
   page,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -19,7 +17,7 @@ test("the search bar's frame, run after a pick in its Filter panel, leaves the f
   const mod = await modKey(page);
   const palette = page.getByRole("dialog", { name: "Search" });
   const filters = page.getByRole("dialog", { name: "Filter" });
-  const lastChip = filters.getByRole("button", { name: REMOVE_CHIP }).last();
+  const authorMenu = filters.getByRole("button", { exact: true, name: "Author" });
   await page.locator("body").focus();
   await withAnimationFramesHeld(page, async (framesHeld) => {
     await page.keyboard.press(`${mod}+k`);
@@ -38,7 +36,7 @@ test("the search bar's frame, run after a pick in its Filter panel, leaves the f
         next: filters.getByRole("button", { exact: true, name: "Status" }),
         nextName: "the Status menu",
       },
-      { menu: "Status", option: "Todo", next: lastChip, nextName: "the panel's last chip" },
+      { menu: "Status", option: "Todo", next: authorMenu, nextName: "the Author menu" },
     ]) {
       const opener = filters.getByRole("button", { exact: true, name: menu });
       await opener.focus();
@@ -62,13 +60,13 @@ test("the search bar's frame, run after a pick in its Filter panel, leaves the f
         const focused = document.activeElement;
         return { connected: focused?.isConnected === true, insideBar: bar.contains(focused) };
       }),
-      "the focused chip is off the page, or inside the search bar's element"
+      "the focused control is off the page, or inside the search bar's element"
     ).toEqual({ connected: true, insideBar: false });
     expect(await framesHeld(), "the hold holds no frame the page asked for").toBeGreaterThan(0);
   });
   await nextFrames(page);
   expect(
-    await holdsFocus(lastChip),
-    `the search bar's frame took the focus from the Filter panel's last chip to ${await describeFocus(page)}`
+    await holdsFocus(authorMenu),
+    `the search bar's frame took the focus from the Filter panel's next control to ${await describeFocus(page)}`
   ).toBe(true);
 });

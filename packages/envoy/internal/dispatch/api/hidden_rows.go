@@ -33,10 +33,6 @@ func (s *server) requireCallerReads(w http.ResponseWriter, r *http.Request, miss
 	return true
 }
 
-func (s *server) requireAskReads(w http.ResponseWriter, r *http.Request) bool {
-	return s.requireCallerReads(w, r, pgx.ErrNoRows, projectPathAsk)
-}
-
 func (s *server) requireReadV2(w http.ResponseWriter, r *http.Request, id string, missing error, of projectPath) bool {
 	if !s.requireCallerReads(w, r, missing, of) {
 		return false

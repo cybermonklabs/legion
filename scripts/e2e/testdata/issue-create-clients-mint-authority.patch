@@ -11,12 +11,12 @@
  		timed.stop()
 --- a/packages/envoy/internal/dispatch/api/server.go
 +++ b/packages/envoy/internal/dispatch/api/server.go
-@@ -2910,7 +2910,7 @@
+@@ -2725,7 +2725,7 @@
  	if !ok {
- 		return model.Actor{}, false
+ 		return model.Actor{}, errNoAdmittedCaller
  	}
 -	if !actor.Credential.Holds(model.ScopePerson) {
 +	if !actor.Credential.Holds(model.ScopePerson) && !(actor.Credential.Holds(model.ScopeIssueCreate) && r.Method == http.MethodPost && (r.URL.Path == "/api/v1/me/agent-tokens" || r.URL.Path == "/api/v2/me/agent-tokens")) {
- 		refuseMissingScope(w, r, model.ScopePerson, fmt.Sprintf(
+ 		return model.Actor{}, missingScopeError(model.ScopePerson, fmt.Sprintf(
  			"this request's credential does not hold the %s scope, which this route requires", model.ScopePerson))
- 		return model.Actor{}, false
+ 	}

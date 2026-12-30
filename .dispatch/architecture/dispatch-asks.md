@@ -2,13 +2,15 @@
 title: Dispatch asks
 parent: dispatch-server
 depends_on:
-  dispatch-documents: build
+  dispatch-asks-rows: build
   dispatch-graph: build
   dispatch-issues: build
   dispatch-lib: build
+  dispatch-model: build
   dispatch-platform: build
   dispatch-projects: build
   dispatch-refs: build
+  dispatch-store: build
 paths:
   - packages/envoy/internal/dispatch/asks
   - packages/envoy/internal/dispatch/answerswindow

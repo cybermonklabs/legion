@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -62,7 +63,7 @@ func writesAComment(route apiRoute) bool {
 }
 
 func (s *server) ownerlessRefusal(ctx context.Context, requested string) error {
-	id, ok := postgresUUID(requested)
+	id, ok := access.CanonicalID(requested)
 	if !ok {
 		return nil
 	}
@@ -84,13 +85,6 @@ func ownerlessCommentRefusal(id string) error {
 
 const laterPostDescription = "A session that takes or answers a direct post which a later server wrote gets 503 RECOVERY_UNREADABLE and the connection closes: send the request again."
 
-var laterPostRoutes = []string{
-	http.MethodPost + " /api/v1/messages/{id}/reply",
-	http.MethodPost + " /api/v1/messages/{id}/deliveries/{attempt}/accept",
-	http.MethodPost + " /api/v2/messages/{id}/replies",
-	http.MethodPut + " /api/v2/messages/{id}/deliveries/{attempt}/state",
-}
-
 func (s *server) refuseMissingMessage(w http.ResponseWriter, r *http.Request, q queryer, missing error) {
 	later, err := namesLaterPost(r.Context(), q, r.PathValue("id"))
 	switch {
@@ -110,7 +104,7 @@ func (s *server) sendOnToTheLaterBuild(w http.ResponseWriter, r *http.Request) {
 }
 
 func namesLaterPost(ctx context.Context, q queryer, requested string) (bool, error) {
-	id, ok := postgresUUID(requested)
+	id, ok := access.CanonicalID(requested)
 	if !ok {
 		return false, nil
 	}
@@ -165,7 +159,7 @@ func (s *server) answerMessageIDAsMissing(route apiRoute, handler http.HandlerFu
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		requested := r.PathValue("id")
-		id, ok := postgresUUID(requested)
+		id, ok := access.CanonicalID(requested)
 		if !ok {
 			handler(w, r)
 			return

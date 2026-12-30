@@ -7,16 +7,16 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
 
-// answerer is the person node an asks row's answer names, written as asks.AnswererOf names it:
-// the canonical login of the answer's user (user_threads_login is model.CanonicalLogin in SQL),
-// empty where it names nobody. It reads `asks k`.
-const answerer = `coalesce(user_threads_login(k.answer->>'user'), '')`
+// answerer is the person node an asks row's answer names, as asks.AnswererOf names it. It reads
+// `asks k`.
+var answerer = askrows.RowAnswererOf("k")
 
 // authorNode is the far end of the authored_by tuple a row whose author is the jsonb actor states,
 // written kind:id: the node graphstore.AuthorOf reads off the actor the row stored (actorAuthor),
@@ -130,10 +130,9 @@ var commentWriterPeople = `
 // whose answer a reopen took off the row is still the person that answer named: every person an
 // ask's answered_by or decided_by ever named, asserted or retracted since, is read here off the
 // store's own log, which holds that answer still. Only an answer the store took names anybody so,
-// and an answer a build before the store wrote and took off again names nobody, since the
-// backfill states a row's answer as it stands (graphcensus' asks pass). The log is read from the
-// person's node through graph_tuples_as_of_in, whose partial predicate the arm states beside its
-// join, so the planner keys the index rather than reading the table whole.
+// and an answer a build before the store wrote and took off again names nobody. The log is read
+// from the person's node through graph_tuples_as_of_in, whose partial predicate the arm states
+// beside its join, so the planner keys the index rather than reading the table whole.
 //
 // Who wrote each decision, reading and ask the store holds an authored_by or decided_by of names
 // people too, and so does every person an ask's answer ever named, and every author of a lens, a
@@ -158,7 +157,7 @@ func commentPeople(authors string) string {
 		) ask_author (login)
 		where k.node_kind is not null
 		union all
-		select k.answer->>'user' from asks k where k.node_kind is not null and k.answer is not null
+		select ` + answerer + ` from asks k where k.node_kind is not null and k.answer is not null
 		union all
 		select runner.login
 		from going_requests r
