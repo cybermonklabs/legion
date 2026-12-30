@@ -29,7 +29,7 @@ func RetentionDurableName(generation int) string {
 func RetentionDurableConfig() nats.ConsumerConfig {
 	return nats.ConsumerConfig{
 		Durable:        RetentionDurable,
-		FilterSubjects: slices.Clone(streamCarriedSubjects),
+		FilterSubjects: slices.DeleteFunc(slices.Clone(streamCarriedSubjects), func(subject string) bool { return subjectsOverlap(subject, "private.>") }),
 		AckPolicy:      nats.AckExplicitPolicy,
 		MaxDeliver:     -1,
 		DeliverPolicy:  nats.DeliverAllPolicy,
