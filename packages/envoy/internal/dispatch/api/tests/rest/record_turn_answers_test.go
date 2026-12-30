@@ -286,32 +286,57 @@ func TestARecordWriteThatWaitedIsJudgedByWhatItFindsThen(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestASnoozeWhoseTimePassedWhileItWaitedIsRefused(t *testing.T) {
 	t.Parallel()
-	process := newTurnProcess(t, storetest.Open(t), "turn-one", turnPoolSize)
-	turnProject(t, process.handler, "TEST")
-	issue := turnIssue(t, process.handler, "TEST", "The issue", "").Key
-	ask := recordMade[model.Ask](t, recordRig{process: process, issue: issue}, turnAsk(issue, "Which day do we ship?")).ID
-	release := recordHold(t, process.store, store.ProjectOwner("TEST"))
-	var until time.Time
-	var snooze *turnCall
-	for ahead := time.Second; ; ahead *= 2 {
-		until = apitest.DatabaseClock(t, process.seen).Add(ahead)
-		snooze = process.send(t, turnRequest{
-			name: "the snooze", method: http.MethodPut, target: "/api/v1/me/asks/" + ask + "/snooze",
-			body: map[string]any{"snoozed_until": until.Format(time.RFC3339Nano)},
+	for _, test := range []struct {
+		name  string
+		write func(ask, issue, until string) turnRequest
+	}{
+		{"alone", func(ask, _, until string) turnRequest {
+			return turnRequest{
+				name: "the snooze", method: http.MethodPut, target: "/api/v1/me/asks/" + ask + "/snooze",
+				body: map[string]any{"snoozed_until": until},
+			}
+		}},
+		{"in a batch of marks", func(ask, issue, until string) turnRequest {
+			return turnRequest{
+				name: "the marks", method: http.MethodPatch, target: "/api/v2/me/marks",
+				body: map[string]any{"items": []map[string]any{
+					{"kind": "issue", "id": issue, "pinned": true}, {"kind": "ask", "id": ask, "snoozed_until": until},
+				}},
+			}
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			process := newTurnProcess(t, storetest.Open(t), "turn-one", turnPoolSize)
+			turnProject(t, process.handler, "TEST")
+			issue := turnIssue(t, process.handler, "TEST", "The issue", "").Key
+			ask := recordMade[model.Ask](t, recordRig{process: process, issue: issue}, turnAsk(issue, "Which day do we ship?")).ID
+			release := recordHold(t, process.store, store.ProjectOwner("TEST"))
+			var until time.Time
+			var snooze *turnCall
+			for ahead := time.Second; ; ahead *= 2 {
+				until = apitest.DatabaseClock(t, process.seen).Add(ahead)
+				snooze = process.send(t, test.write(ask, issue, until.Format(time.RFC3339Nano)))
+				place := process.awaitPlaces(t, "the snooze to answer or to wait", snooze)
+				if place.Answered == 1 && ahead < time.Minute {
+					continue
+				}
+				if place.InMemory != 1 {
+					t.Fatalf("the snooze is not in memory while its project is busy: %s", place)
+				}
+				break
+			}
+			apitest.AwaitDatabasePast(t, process.seen, until)
+			release()
+			testwait.Receive(t, "the snooze to answer", snooze.done)
+			apitest.RequireRefused(t, snooze.response, http.StatusBadRequest, "SNOOZE_INPUT")
+			if stored := apitest.CountRows(t, process.seen, `
+				select (select count(*) from user_ask_snooze) + (select count(*) from user_issue_state where pinned)
+			`); stored != 0 {
+				t.Errorf("%d marks are stored, want none", stored)
+			}
 		})
-		place := process.awaitPlaces(t, "the snooze to answer or to wait", snooze)
-		if place.Answered == 1 && ahead < time.Minute {
-			continue
-		}
-		if place.InMemory != 1 {
-			t.Fatalf("the snooze is not in memory while its project is busy: %s", place)
-		}
-		break
 	}
-	apitest.AwaitDatabasePast(t, process.seen, until)
-	release()
-	testwait.Receive(t, "the snooze to answer", snooze.done)
-	apitest.RequireRefused(t, snooze.response, http.StatusBadRequest, "SNOOZE_INPUT")
 }
 
 // If this test fails because it is brittle, delete it.
