@@ -1,0 +1,14 @@
+# nats-session-path-native-without-its-grant: a session on native is admitted with the rights of legacy where the release has none for native.
+# package: ./internal/cipher/natscallout/
+# must fail: TestASessionIsRefusedUnlessItsPathIsKnown/native_with_no_rights_for_it
+--- a/packages/envoy/internal/cipher/natscallout/stored_path.go
++++ b/packages/envoy/internal/cipher/natscallout/stored_path.go
+@@ -97,7 +97,7 @@
+ 	case admission.Path == sessionpath.Legacy:
+ 		return today, nil
+ 	case deps.NativeGrant == nil:
+-		return unknown(errors.New("natscallout: this release has no rights for a session on the path native"))
++		return today, nil
+ 	}
+ 	grant, err := deps.NativeGrant(session)
+ 	if err != nil {

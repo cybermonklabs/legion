@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -73,10 +74,12 @@ type startupState struct {
 	leases          bootLeases
 	declaredCallers []string
 
-	natsClient     *bus.Client
-	presence       *streamPresence
-	agentStream    agentstream.Source
-	agentPublisher api.AgentPublisher
+	natsClient       *bus.Client
+	replyPath        *bus.ReplyPath
+	outboxLaneWindow int
+	presence         *streamPresence
+	agentStream      agentstream.Source
+	agentPublisher   core.AgentPublisher
 
 	database                  *store.Store
 	mergeWindow               []string
@@ -98,11 +101,12 @@ type startupState struct {
 	identityCache          *identity.Cache
 	broker                 *events.Broker
 	documentService        *docs.Service
-	specForm               api.SpecForm
+	specForm               core.SpecForm
 	decisionStep           *docs.DecisionStep
 	serviceTokens          *oidc.VerifierSet
 	issuerHealth           issuers
 	embedder               embed.Embedder
+	keepWarm               *embed.AzureClient
 	gitHubCalls            *githubrate.Counter
 	githubRatePublications *metrics.Counter
 	answersLatency         *sessionanswers.Latency
@@ -117,9 +121,10 @@ type startupState struct {
 	outboxPublisher *outbox.Outbox
 	outboxStopped   <-chan struct{}
 
-	listenerHub *pglisten.Hub
-	wakes       startupWakes
-	registered  atomic.Pointer[processes.Registration]
+	listenerHub             *pglisten.Hub
+	wakes                   startupWakes
+	privateProjectsCompared <-chan error
+	registered              atomic.Pointer[processes.Registration]
 
 	recordGitHubRead       githubreads.Recorder
 	gitHubReadCopy         *githubreads.Copy
@@ -137,7 +142,7 @@ type startupState struct {
 	waitFill         func()
 	waitCounts       func()
 	waitPush         func()
-	waitShares       func()
+	waitKeepWarm     func()
 	waitCancel       func()
 	waitMergeReads   func()
 	stopGitHubRate   func()
@@ -155,7 +160,7 @@ type startupWakes struct {
 	ciServing                                         <-chan struct{}
 	gitHubAuthority                                   <-chan struct{}
 	excerpts, editNotices, events, checkStates        <-chan struct{}
-	blockIndexTest                                    <-chan struct{}
+	blockIndexTest                                    blockIndexTestWake
 	factsEvents, factsState, factsChanges             <-chan struct{}
 	factsWorkflow                                     *legionfacts.WorkflowSignals
 	schema                                            <-chan struct{}

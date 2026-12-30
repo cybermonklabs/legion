@@ -18,6 +18,7 @@ import { settled, until } from "@legion/test-fixtures/wait";
 import { version as envoyClientVersion } from "../../package.json" with { type: "json" };
 import { hang, type KeyedLayerOptions, keyedLayer } from "../../test/keyed-layer";
 import { routeAnswer } from "../../test/route-answers";
+import { newProofEachTime, spendsEachProof } from "../../test/spent-proofs";
 import { bearerCredential, type RequestCredential } from "../bearer";
 import {
   AirlockTunnelRefusedError,
@@ -177,16 +178,24 @@ describe("DispatchClient", () => {
       session: "ses_checker",
       summary: "Checked the integration.",
       body: "",
-      status: "historical",
+      status: "historical" as const,
     };
-    const returned = { ...history, status: "returned", reason: "Check the new head." };
+    const returned = {
+      ...history,
+      status: "returned" as const,
+      reason: "Check the new head.",
+    };
     const { fetchImpl, requests } = fakeFetch([
       jsonResponse(history),
       jsonResponse(returned),
       jsonResponse(history),
       jsonResponse({ ...history, id: "00000000-0000-4000-8000-000000000003" }),
     ]);
-    const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl);
+    const client = new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential("secret"),
+      fetchImpl
+    );
     await expect(
       client.reportWorkflowRun(
         "DSP-1",
@@ -232,9 +241,14 @@ describe("DispatchClient", () => {
       const { fetchImpl, requests } = fakeFetch([
         jsonResponse({ code, error: `no route for PUT ${path}` }, 404),
       ]);
-      const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl, {
-        retryNoRoute: false,
-      });
+      const client = new DispatchClient(
+        "http://dispatch.test",
+        bearerCredential("secret"),
+        fetchImpl,
+        {
+          retryNoRoute: false,
+        }
+      );
       await expect(
         client.reportWorkflowRun(
           "DSP-1",
@@ -2462,6 +2476,40 @@ describe("DispatchClient waits out Retry-After", () => {
     expect(state.waits).toEqual([]);
   });
 
+  test("a task report answered 429 is sent again under its key after its Retry-After", async () => {
+    const run = "00000000-0000-4000-8000-000000000abc";
+    const input = {
+      launch: 2,
+      binding_id: "00000000-0000-4000-8000-000000000002",
+      summary: "Checked the integration.",
+    };
+    const receipt = {
+      id: "00000000-0000-4000-8000-000000000def",
+      issue: "DSP-1",
+      run,
+      launch: 2,
+      session: "ses_checker",
+      summary: input.summary,
+      body: "",
+      status: "accepted" as const,
+    };
+    const { fetchImpl, requests } = fakeFetch([
+      refusal(429, "OVERLOADED", "2"),
+      jsonResponse(receipt),
+    ]);
+    const { state, writeRetry } = fakeClock();
+    const client = retryClient(fetchImpl, writeRetry);
+
+    await expect(
+      client.reportWorkflowRun("DSP-1", run, input, undefined, "bound-report-attempt")
+    ).resolves.toEqual(receipt);
+
+    expect(state.waits).toHaveLength(1);
+    expect(requests.map((request) => request.init.method)).toEqual(["PUT", "PUT"]);
+    expect(keysOf(requests)).toEqual(["bound-report-attempt", "bound-report-attempt"]);
+    expect(requests.map(requestBody)).toEqual([input, input]);
+  });
+
   test.each(["OVERLOADED", "EDIT_QUEUE_FULL"])(
     "a POST answered 429 %s is sent again under its key after its Retry-After",
     async (code) => {
@@ -3150,28 +3198,42 @@ describe("a request a Dispatch process answers with no route", () => {
   });
 
   // If this test fails because it is brittle, delete it.
-  test("is sent again when its answer is an /api/v2 path's 404 NO_ROUTE", async () => {
-    const { fetchImpl, requests } = fakeFetch([
-      jsonResponse(
-        {
-          code: "NO_ROUTE",
-          error: "no route for GET /api/v2/projects",
-          hint: "GET /api/v2 lists every route",
-        },
-        404
-      ),
-      jsonResponse([{ key: "CORE", name: "Core" }]),
-    ]);
-    const client = new DispatchClient(
-      "http://dispatch.test",
-      bearerCredential("secret"),
-      fetchImpl,
-      { sleep: noWait }
-    );
+  test.each(["application/json", "application/problem+json"])(
+    "is sent again when its answer is an /api/v2 path's 404 NO_ROUTE under %s",
+    async (contentType) => {
+      const refusal = {
+        code: "NO_ROUTE",
+        error: "no route for GET /api/v2/projects",
+        hint: "GET /api/v2 lists every route",
+      };
+      const body =
+        contentType === "application/problem+json"
+          ? {
+              type: "https://cybermonklabs.github.io/legion/dispatch/reference/problems/#no_route",
+              title: "Not Found",
+              status: 404,
+              detail: refusal.error,
+              ...refusal,
+            }
+          : refusal;
+      const { fetchImpl, requests } = fakeFetch([
+        new Response(`${JSON.stringify(body)}\n`, {
+          status: 404,
+          headers: { "Content-Type": contentType },
+        }),
+        jsonResponse([{ key: "CORE", name: "Core" }]),
+      ]);
+      const client = new DispatchClient(
+        "http://dispatch.test",
+        bearerCredential("secret"),
+        fetchImpl,
+        { sleep: noWait }
+      );
 
-    expect(await client.listProjects()).toEqual([{ key: "CORE", name: "Core" }] as never);
-    expect(requests).toHaveLength(2);
-  });
+      expect(await client.listProjects()).toEqual([{ key: "CORE", name: "Core" }] as never);
+      expect(requests).toHaveLength(2);
+    }
+  );
 
   test("ends a no-route retry sequence with DispatchNoRouteError", async () => {
     const { fetchImpl, requests } = fakeFetch(
@@ -3239,6 +3301,51 @@ describe("a request a Dispatch process answers with no route", () => {
 
     await expect(client.listProjects()).rejects.toBe(reason);
     expect(requests).toHaveLength(1);
+  });
+});
+
+describe("an /api/v2 refusal typed application/problem+json", () => {
+  const route = "/api/v2/merge-bot/shadow";
+  const problemOf = (
+    members: { readonly code: string; readonly error: string },
+    status: number,
+    title: string
+  ) => ({
+    type: `https://cybermonklabs.github.io/legion/dispatch/reference/problems/#${members.code.toLowerCase()}`,
+    title,
+    status,
+    detail: members.error,
+    ...members,
+  });
+  const answer = (type: string, body: unknown, status: number) =>
+    new Response(`${JSON.stringify(body)}\n`, { status, headers: { "Content-Type": type } });
+  const invalidDay = {
+    code: "INVALID_QUERY",
+    error: 'day must be a UTC date, YYYY-MM-DD (got "20-12-2026")',
+  };
+
+  test.each([
+    ["application/problem+json", problemOf(invalidDay, 400, "Bad Request")],
+    ["application/json", invalidDay],
+  ])("is Dispatch's refusal under %s, with its code and error", async (type, body) => {
+    const { fetchImpl, requests } = fakeFetch([answer(type, body, 400)]);
+    const client = new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential("secret"),
+      fetchImpl
+    );
+
+    const error = await client
+      .mergeBotShadow("acme/web", "20-12-2026")
+      .catch((thrown: unknown) => thrown);
+    expect(error).toBeInstanceOf(DispatchServiceError);
+    expect(error).toMatchObject({
+      fromDispatch: true,
+      status: 400,
+      code: invalidDay.code,
+      message: invalidDay.error,
+    });
+    expect(requests.map((request) => new URL(request.url).pathname)).toEqual([route]);
   });
 });
 
@@ -4074,6 +4181,63 @@ describe("a read that gets no answer is asked once more", () => {
     expect(await settled("the read", read)).toBeInstanceOf(DispatchCredentialEchoError);
   });
 
+  async function driveFiveSends(
+    dispatch: {
+      readonly asks: readonly SilentAsk[];
+      asked(count: number): Promise<unknown>;
+    },
+    before = 0
+  ): Promise<void> {
+    await dispatch.asked(before + 1);
+    dispatch.asks[before]?.socket.destroy();
+    await dispatch.asked(before + 2);
+    const dead = { code: "BROKER_TOKEN_NOT_ACTIVE", error: "not active" };
+    answerWith(dispatch.asks[before + 1], dead, "401 Unauthorized");
+    for (const count of [3, 4]) {
+      await dispatch.asked(before + count);
+      answerWith(dispatch.asks[before + count - 1], BUSY, "503 Service Unavailable");
+    }
+    await dispatch.asked(before + 5);
+  }
+
+  test.each([
+    ["its five tokens", false],
+    ["every token from listProjects after NO_ROUTE", true],
+  ] as const)("and an error that echoes %s shows none of them", async (_read, typed) => {
+    const tokens = Array.from({ length: typed ? 6 : 5 }, (_, index) => fixtureSecret(`t${index}`));
+    let made = 0;
+    const dispatch = await heldDispatch({
+      credential: {
+        scheme: "Bearer",
+        headers: () => ({ Authorization: `Bearer ${tokens[made++]}` }),
+        secret: () => "secret",
+        stale: () => {},
+      },
+    });
+    const read = (
+      typed ? dispatch.client.listProjects() : dispatch.client.readRoute("/api/v1/projects")
+    ).catch((error: unknown) => error);
+    if (typed) {
+      await dispatch.asked(1);
+      const missing = { code: "NO_ROUTE", error: "no route for GET /api/v1/projects" };
+      answerWith(dispatch.asks[0], missing, "404 Not Found");
+    }
+    await driveFiveSends(dispatch, typed ? 1 : 0);
+    answerWith(dispatch.asks[tokens.length - 1], { echoed: tokens }, "502 Bad Gateway");
+    const failure = await settled("the read", read);
+    expect(failure).toBeInstanceOf(DispatchGatewayError);
+    expect(dispatch.asks.map((ask) => ask.credential)).toEqual(
+      tokens.map((token) => `Bearer ${token}`)
+    );
+    const message = (failure as Error).message;
+    expect(message).toContain("echoed");
+    expect(message).toContain("[redacted]");
+    for (const token of tokens) {
+      expect(message).not.toContain(token);
+      expect(message).not.toContain(token.slice(-12));
+    }
+  });
+
   test("and an echo of the first of its five tokens is withheld", async () => {
     let made = 0;
     const dispatch = await heldDispatch({
@@ -4085,17 +4249,66 @@ describe("a read that gets no answer is asked once more", () => {
       },
     });
     const read = dispatch.client.readRoute("/api/v1/projects").catch((error: unknown) => error);
-    await dispatch.asked(1);
-    dispatch.asks[0]?.socket.destroy();
-    await dispatch.asked(2);
-    const dead = { code: "BROKER_TOKEN_NOT_ACTIVE", error: "not active" };
-    answerWith(dispatch.asks[1], dead, "401 Unauthorized");
-    for (const count of [3, 4]) {
-      await dispatch.asked(count);
-      answerWith(dispatch.asks[count - 1], BUSY, "503 Service Unavailable");
-    }
-    await dispatch.asked(5);
+    await driveFiveSends(dispatch);
     answerWith(dispatch.asks[4], { echoed: "sent-token-1" });
     expect(await settled("the read", read)).toBeInstanceOf(DispatchCredentialEchoError);
+  });
+});
+
+describe("a write that Dispatch made just before its kept connection broke", () => {
+  const WARMED = { request: "DELETE /api/v1/comments/c-1", proof: "proof-1", outcome: "answered" };
+  const TAKEN = {
+    comment_id: "c-2",
+    attempt: 1,
+    body: "hello",
+    delivery: "steer",
+    session_id: null,
+  };
+
+  async function warmed() {
+    const dispatch = await spendsEachProof(2, TAKEN);
+    const client = new DispatchClient(dispatch.url, newProofEachTime(), fetch, {
+      writeRetry: { ...DISPATCH_WRITE_RETRY, pause: noWait },
+    });
+    await client.deleteComment("c-1", actor);
+    return { client, taken: dispatch.taken };
+  }
+
+  test.each([
+    ["DELETE /api/v1/comments/c-2", (client: DispatchClient) => client.deleteComment("c-2", actor)],
+    [
+      "PUT /api/v1/asks/ask-1/followers/session-1",
+      (client: DispatchClient) => client.followAsk("ask-1", "session-1", actor),
+    ],
+  ] as const)(
+    "goes out once without a key, and its outcome is unknown: %s",
+    async (request, send) => {
+      const { client, taken } = await warmed();
+      const failure = await send(client).then(
+        () => undefined,
+        (error: unknown) => error
+      );
+      expect({ told: (failure as Error).message, taken }).toMatchObject({
+        told: expect.stringContaining(
+          "so it may or may not have taken effect: check whether it did before retrying it."
+        ),
+        taken: [WARMED, { request, proof: "proof-2", outcome: "cut" }],
+      });
+      expect(failure).toBeInstanceOf(DispatchWriteUnsettledError);
+    }
+  );
+
+  test("goes out again under its key with a new proof, and gets Dispatch's answer", async () => {
+    const { client, taken } = await warmed();
+    const request = "PUT /api/v2/comments/c-2/deliveries/1/state";
+    const answer = await client
+      .acceptCommentDelivery("c-2", 1, { actor }, undefined, undefined, "key-1")
+      .catch((error: unknown) => error);
+    expect(answer).toEqual(TAKEN);
+    expect(taken).toMatchObject([
+      WARMED,
+      { request, proof: "proof-2", key: "key-1", outcome: "cut" },
+      { request, proof: "proof-3", key: "key-1", outcome: "answered" },
+    ]);
   });
 });

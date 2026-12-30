@@ -11,11 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-func init() {
-	readsWithoutAViewer["DriftedExcerptsAt"] = serverWork
-	readsWithoutAViewer["NextExcerptRetryAt"] = serverWork
-}
-
 func driftAt(t *testing.T, database *store.Store, at time.Time) []ExcerptDrift {
 	t.Helper()
 	return driftOf(t, database.Pool, 20, &at)

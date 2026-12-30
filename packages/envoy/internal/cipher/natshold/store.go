@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/cipher/logindb"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -114,30 +115,17 @@ func (s Store) in(ctx context.Context, access pgx.TxAccessMode, fn func(pgx.Tx) 
 }
 
 func (s Store) inTx(ctx context.Context, options pgx.TxOptions, fn func(pgx.Tx) error) error {
-	tx, err := s.Pool.BeginTx(ctx, options)
-	if err != nil {
-		return fmt.Errorf("natshold: begin: %w", err)
-	}
-	defer func() { _ = tx.Rollback(context.Background()) }()
-	if _, err := tx.Exec(ctx, `set local search_path = pg_catalog, pg_temp`); err != nil {
-		return fmt.Errorf("natshold: set the search path: %w", err)
-	}
-	if err := fn(tx); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	return logindb.InTx(ctx, s.Pool, options, func(tx pgx.Tx) (bool, error) {
+		err := fn(tx)
+		return err == nil, err
+	})
 }
 
 func scanRow(row pgx.Row, extra ...any) (Row, error) {
 	var out Row
-	var gen int64
-	if err := row.Scan(append([]any{&gen, &out.Phase, &out.HoldID, &out.Reason, &out.UpdatedAt, &out.UpdatedBy, &out.SignedAt, &out.Sig}, extra...)...); err != nil {
+	if err := row.Scan(append([]any{&out.Gen, &out.Phase, &out.HoldID, &out.Reason, &out.UpdatedAt, &out.UpdatedBy, &out.SignedAt, &out.Sig}, extra...)...); err != nil {
 		return Row{}, err
 	}
-	if gen < 0 {
-		return Row{}, fmt.Errorf("natshold: the hold row's gen is %d", gen)
-	}
-	out.Gen = uint64(gen)
 	return out, nil
 }
 
@@ -178,17 +166,6 @@ func (s Store) RowSnapshot(ctx context.Context) (Snapshot, error) {
 		return Snapshot{}, err
 	}
 	return snapshot, nil
-}
-
-func (s Store) Row(ctx context.Context) (Row, bool, error) {
-	var row Row
-	var found bool
-	err := s.in(ctx, pgx.ReadOnly, func(tx pgx.Tx) error {
-		var err error
-		row, found, err = s.currentRow(ctx, tx, "")
-		return err
-	})
-	return row, found, err
 }
 
 func moveRefusal(phase, currentHoldID, nextPhase, holdID string, used bool) error {

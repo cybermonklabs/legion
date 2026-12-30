@@ -80,58 +80,6 @@ function ThreadHarness({
   );
 }
 
-interface ComposerResize {
-  readonly resize: (target: Element, width: number) => void;
-  readonly restore: () => void;
-}
-
-function installComposerResizeObserver(): ComposerResize {
-  const original = globalThis.ResizeObserver;
-  const live = new Set<ObserverStub>();
-
-  class ObserverStub implements ResizeObserver {
-    readonly targets = new Set<Element>();
-    readonly callback: ResizeObserverCallback;
-
-    constructor(callback: ResizeObserverCallback) {
-      this.callback = callback;
-      live.add(this);
-    }
-
-    observe(target: Element): void {
-      this.targets.add(target);
-    }
-
-    unobserve(target: Element): void {
-      this.targets.delete(target);
-    }
-
-    disconnect(): void {
-      live.delete(this);
-    }
-  }
-
-  globalThis.ResizeObserver = ObserverStub;
-  return {
-    resize: (target, width) => {
-      const size = [{ blockSize: 44, inlineSize: width }];
-      const entry: ResizeObserverEntry = {
-        borderBoxSize: size,
-        contentBoxSize: size,
-        contentRect: new DOMRect(0, 0, width, 44),
-        devicePixelContentBoxSize: size,
-        target,
-      };
-      const watching = [...live].filter((observer) => observer.targets.has(target));
-      if (watching.length === 0) throw new Error("No ResizeObserver watches the message box.");
-      for (const observer of watching) observer.callback([entry], observer);
-    },
-    restore: () => {
-      globalThis.ResizeObserver = original;
-    },
-  };
-}
-
 interface ValueWrites {
   readonly writes: string[];
   readonly restore: () => void;
@@ -197,7 +145,6 @@ interface Composer {
   readonly composer: ThreadComposerRuntime;
   readonly input: HTMLTextAreaElement;
   readonly queueParentRender: () => void;
-  readonly resize: (width: number) => void;
   readonly writes: readonly string[];
 }
 
@@ -207,7 +154,6 @@ async function withComposer(
   body: (composer: Composer) => Promise<void>,
   afterInput: (composer: ThreadComposerRuntime) => void = () => {}
 ): Promise<void> {
-  const sizes = installComposerResizeObserver();
   const controls = createRef<Controls>();
   let view: RenderResult | undefined;
   let watched: ValueWrites | undefined;
@@ -230,32 +176,13 @@ async function withComposer(
       composer: mounted.composer,
       input,
       queueParentRender: mounted.queueParentRender,
-      resize: (width) => sizes.resize(input, width),
       writes: watched.writes,
     });
   } finally {
-    try {
-      watched?.restore();
-      view?.unmount();
-    } finally {
-      sizes.restore();
-    }
+    watched?.restore();
+    view?.unmount();
   }
 }
-
-test("composer caret: a width render queued before a keystroke writes no older text", async () => {
-  await withComposer("abcd", 2, async ({ composer, input, resize, writes }) => {
-    await outsideAct(() => {
-      resize(480);
-      typeText(input, "x");
-    });
-
-    expect(writes).toEqual([]);
-    expect(composer.getState().text).toBe("abxcd");
-    expect(input.value).toBe("abxcd");
-    expect([input.selectionStart, input.selectionEnd]).toEqual([3, 3]);
-  });
-});
 
 test("composer caret: a parent render queued before a keystroke writes no older text", async () => {
   await withComposer("abcd", 2, async ({ composer, input, queueParentRender, writes }) => {
@@ -315,7 +242,7 @@ test.each([
     await withComposer(
       draft,
       caret,
-      async ({ composer, input, resize, writes }) => {
+      async ({ composer, input, queueParentRender, writes }) => {
         armed = true;
         await act(async () => typeText(input, typed));
 
@@ -324,7 +251,7 @@ test.each([
         expect(input.value).toBe(draft);
         expect(writes).not.toContain(typedText);
 
-        await act(async () => resize(480));
+        await act(async () => queueParentRender());
         expect(composer.getState().text).toBe(draft);
         expect(input.value).toBe(draft);
         expect(writes).not.toContain(typedText);
@@ -339,8 +266,8 @@ test.each([
   }
 );
 
-test("composer caret: a width render queued inside a composition writes no older text", async () => {
-  await withComposer("abcd", 2, async ({ composer, input, resize, writes }) => {
+test("composer caret: a parent render queued inside a composition writes no older text", async () => {
+  await withComposer("abcd", 2, async ({ composer, input, queueParentRender, writes }) => {
     await act(async () => {
       input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true, data: "" }));
       typeText(input, "日", true);
@@ -349,7 +276,7 @@ test("composer caret: a width render queued inside a composition writes no older
     expect(composer.getState().text).toBe("ab日cd");
 
     await outsideAct(() => {
-      resize(480);
+      queueParentRender();
       typeText(input, "日本", true);
     });
     await act(async () => {

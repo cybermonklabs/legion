@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  A worker's turn no longer ends for the daemon while its agent retries a failed model call or
+  switches to another model. Oh My Pi from 18.21.0 on sends an `agent_end` with `isTerminal: false`
+  and `yielded: false` before each new attempt. The shim took it for the end of the turn, so the
+  daemon recorded the claim `idle` and sent the task it held into the running turn, where the agent
+  refused it as busy. The shim now sends no turn end for such a frame. An agent that waits for a
+  background job sends `isTerminal: false` with `yielded: true`: that still ends its turn, so a
+  message reaches it while the job runs. An agent that sends neither member is read as before.
+time: 2026-12-29T18:00:14Z
+custom:
+  Issue: INFRA-8609

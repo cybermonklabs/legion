@@ -155,7 +155,7 @@ func TestAnOwnersStopIsJudgedOnTheRecordItsFactReads(t *testing.T) {
 			stop := ownersStop(t, issueOf(t, pool, engine, child.Key), "a")
 			if reentered {
 				todo := intake.DispatchIssue{Key: child.Key, ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated", Status: "todo",
-					Title: child.Key, Parent: "LEGION-208", Rank: "V"}
+					Title: child.Key, Parent: "LEGION-208", Rank: "V", PersonActor: "smoke", StatusChanged: true}
 				if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "dispatch", "todo", todo, engine, admissionStub{}); err != nil {
 					t.Fatalf("the person's todo: %v", err)
 				}

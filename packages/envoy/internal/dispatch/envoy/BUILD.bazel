@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "account_token.go",
         "client.go",
+        "directory.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/envoy",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -15,6 +16,7 @@ go_library(
         "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/nettimeout",
         "//packages/envoy/internal/redact",
+        "//packages/envoy/listenerconn",
         "//packages/envoy/listenerwire",
         "//packages/envoy/roleholder",
     ],
@@ -30,6 +32,7 @@ go_test(
         "client_transport_test.go",
         "google_identity_test.go",
         "identity_unchecked_test.go",
+        "send_limit_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/envoy/envoy_test.tsv",
     data = glob(["testdata/**"]),
@@ -41,6 +44,7 @@ go_test(
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerconn/listenerconntest",
         "//packages/envoy/listenerwire",
     ],
 )

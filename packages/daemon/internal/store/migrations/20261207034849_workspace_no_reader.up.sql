@@ -49,13 +49,22 @@
 -- workspace_unread, which the release before reads again after an hour, writes the reason check
 -- again as 20261123050533 wrote it, drops the two tables, and deletes this migration's version row,
 -- so the roll forward applies this file again. The tables are the record of who confirmed the
--- release of a pod and when, so copy both out before the way back
--- (docs/rollbacks/20261207034849_workspace_no_reader.md says how). Run the way back, the last
+-- release of a pod and when, so copy both out before the way back.
+-- Copy both tables out before you run it, with every project's daemon on that database stopped. The
+-- runbook is docs/kubernetes/the-ways-back-a-rollback-runs.md. With every daemon stopped, after the
+-- runbook's step 2 and before its step 5 runs the ways back, run:
+--   PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1 \
+--     -c "\copy workspace_no_reader_observations to 'workspace_no_reader_observations.csv' csv header" \
+--     -c "\copy workspace_release_confirmations to 'workspace_release_confirmations.csv' csv header"
+-- Keep the two files with the record of the rollback.
+-- Run the way back, the last
 -- paragraph of this header (migrations.WayBack), with every project's daemon on the database
 -- stopped and before the earlier image is pinned, through PGPASSFILE=<pgpass file>
 -- psql '<postgres_url>' -X -v ON_ERROR_STOP=1. A rollback runs the ways back of the migrations
 -- it goes past newest first, and this one before 20261123050533's, whose way back drops
 -- idle_release_declines. Each statement runs again with no error.
+-- This migration asks for nothing in the runbook's step 6, and nothing after its step 7 has started
+-- the earlier daemons.
 --
 -- begin;
 -- delete from outbox where kind in ('notice', 'controller_notice') and payload->>'kind' = 'workspace-no-reader';

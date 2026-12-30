@@ -85,6 +85,13 @@ type Record struct {
 	Closed        bool                `json:"closed,omitempty"`
 	ClosedAt      int64               `json:"closed_at,omitempty"`
 	Merged        bool                `json:"merged,omitempty"`
+	// Incarnation is set once, when a scan makes a topic record. Discovery marks a topic record
+	// resolved, or makes it wait, only while it still holds the incarnation discovery listed: a
+	// topic record removed and made again starts its OwedSeq at 1 again, so only this tells the new
+	// one from the one whose catalog discovery read. A process that does not know the field drops it
+	// when it writes the record; discovery then looks the topic up once more, and with no incarnation
+	// on either side it compares OwedSeq alone, as before the field.
+	Incarnation string `json:"incarnation,omitempty"`
 }
 
 // Answer is what GitHub answered for one pull request, or in Err why it answered nothing for this one
@@ -144,6 +151,26 @@ func (r Record) Due(now time.Time) bool {
 		return false
 	}
 	return r.Owed || (r.First != nil && t >= r.First.At+ConfirmWait.Milliseconds())
+}
+
+func (r Record) dueAt(now time.Time) (time.Time, bool) {
+	if r.Resolved || r.MovedTo != nil || r.Closed || !r.Owed && r.First == nil {
+		return time.Time{}, false
+	}
+	at := max(ms(now), r.NextReadAt)
+	if r.Claim != nil {
+		at = max(at, r.Claim.Until)
+	}
+	if !r.Owed {
+		at = max(at, r.First.At+ConfirmWait.Milliseconds())
+	}
+	if r.InterestUntil != 0 && at >= r.InterestUntil {
+		return time.Time{}, false
+	}
+	if at == ms(now) {
+		return now, true
+	}
+	return time.UnixMilli(at), true
 }
 
 func (r *Record) Owe(base string) {
