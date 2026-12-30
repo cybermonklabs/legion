@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
+	"github.com/sjawhar/envoy/natscred"
 )
 
 type roomStateRow struct {
@@ -510,7 +511,7 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 		_, url := testnats.Start(t)
 		rooms, err := envoybus.ConnectRooms(t.Name(), []string{url}, func(string) (string, bool) {
 			return "", false
-		}, apitest.TestSigningKey.Derive("dispatch document rooms v1"))
+		}, natscred.Credential{}, apitest.TestSigningKey.Derive("dispatch document rooms v1"))
 		if err != nil {
 			t.Fatal(err)
 		}

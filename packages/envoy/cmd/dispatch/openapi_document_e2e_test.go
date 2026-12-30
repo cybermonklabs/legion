@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
@@ -57,13 +58,17 @@ func openAPILiveBinary(t *testing.T, setting string) string {
 
 func startOpenAPILive(t *testing.T, settings map[string]string, hooks bool) (*dispatchProcess, *store.Store) {
 	t.Helper()
+	binary := ""
+	if !hooks {
+		binary = cmdtest.Build(t, "envoy-dispatch")
+	}
 	database := storetest.Open(t)
 	without := []string{"DISPATCH_IDENTITY_HEADER_TRUSTED"}
 	if !hooks {
 		without = append(without, "DISPATCH_TEST_HOOKS", "DISPATCH_TEST_POOL_BUDGET", "DISPATCH_TEST_HORIZON_STALL_AFTER", "DISPATCH_TEST_HORIZON_WARN_EVERY")
 	}
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
-		Env: settings, Without: without,
+		Binary: binary, Env: settings, Without: without,
 	})
 	process.waitHealthy(t)
 	t.Cleanup(func() {
@@ -175,6 +180,20 @@ func TestOpenAPIDocumentLive(t *testing.T) {
 			plain, zipped := openAPILiveRepresentations(t, client, process, host)
 			compareOpenAPILiveInventory(t, index, plain.body, mount.hooks)
 
+			if mount.hooks == testSettingsTaken {
+				boot, err := resolveBootConfig(devSignInEnvironment(settings))
+				if err != nil {
+					t.Fatal(err)
+				}
+				recorder := httptest.NewRecorder()
+				request := httptest.NewRequest(http.MethodGet, devSignInOrigin+liveOpenAPIPath, nil)
+				request.RemoteAddr = "127.0.0.1:12345"
+				routerFor(t, boot, routes.AppContextOptions{Store: database, ServerURL: devSignInOrigin}).ServeHTTP(recorder, request)
+				if recorder.Code != http.StatusOK {
+					t.Fatalf("in-process document = %d: %.512s", recorder.Code, recorder.Body.Bytes())
+				}
+				openAPILiveBodies(t, "server and in-process router", plain.body, recorder.Body.Bytes())
+			}
 			if mount.hooks {
 				path, err := committedOpenAPIPath(api.OpenAPIV2DocumentPath)
 				if err != nil {
@@ -195,18 +214,6 @@ func TestOpenAPIDocumentLive(t *testing.T) {
 					}
 				}
 			} else {
-				boot, err := resolveBootConfig(devSignInEnvironment(settings))
-				if err != nil {
-					t.Fatal(err)
-				}
-				recorder := httptest.NewRecorder()
-				request := httptest.NewRequest(http.MethodGet, devSignInOrigin+liveOpenAPIPath, nil)
-				request.RemoteAddr = "127.0.0.1:12345"
-				routerFor(t, boot, routes.AppContextOptions{Store: database, ServerURL: devSignInOrigin}).ServeHTTP(recorder, request)
-				if recorder.Code != http.StatusOK {
-					t.Fatalf("in-process document = %d: %.512s", recorder.Code, recorder.Body.Bytes())
-				}
-				openAPILiveBodies(t, "unhooked server and in-process router", plain.body, recorder.Body.Bytes())
 				proveOpenAPILinkAnswers(t, client, process, database, caller, host)
 				proveOpenAPIV1Index(t, client, process, host)
 			}
@@ -457,9 +464,9 @@ func compareOpenAPILiveInventory(t *testing.T, index serviceDescReply, body []by
 				params[key] = true
 			}
 			switch name {
-			case "POST /api/v2/session-moves", "POST /api/v2/session-moves/consume", "POST /api/v2/session-moves/assign":
+			case "POST /api/v2/session-moves", "POST /api/v2/session-moves/consume", "POST /api/v2/session-moves/assign", "POST /api/v2/me/capability-checks":
 				if params["query session"] {
-					t.Errorf("%s: the credential and request body identify the session; the session query parameter is not accepted", name)
+					t.Errorf("%s: this route takes no session query parameter", name)
 				}
 			default:
 				if !params["query session"] {

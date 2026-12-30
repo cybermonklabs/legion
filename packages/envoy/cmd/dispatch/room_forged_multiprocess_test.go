@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/testnatscallout"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
@@ -85,7 +86,8 @@ func TestTheListenersNATSUserChangesNoRoom(t *testing.T) {
 	pair.a.waitHealthy(t)
 	pair.b.waitHealthy(t)
 
-	rooms, err := envoybus.ConnectRooms(t.Name()+"/dispatch", []string{hub.URL()}, tokenEnvironment(hub.dispatchToken),
+	rooms, err := envoybus.ConnectRooms(t.Name()+"/dispatch", []string{hub.URL()}, func(string) (string, bool) { return "", false },
+		natscred.Credential{ServiceTokenFile: hub.dispatchToken, ServiceTokenFileSet: true},
 		auth.SingleSigningKey(multiprocessSigningKey).Derive(roomKeysInfo))
 	if err != nil {
 		t.Fatalf("connect to the room bus as Dispatch's user: %v", err)

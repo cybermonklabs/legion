@@ -7,8 +7,10 @@
 --
 -- Its own migration, so its transaction holds ACCESS EXCLUSIVE on issues alone, for a catalog-only
 -- change, and never while it waits for another table's lock. Open transactions can delay the lock
--- and queue later readers and writers behind it; the runner bounds each wait.
+-- and queue later readers and writers behind it, so the wait ends after 3 seconds and the runner
+-- tries again.
 --
 -- No .down.sql: no release that can serve this schema needs the trigger.
+set local lock_timeout = '3s';
 drop trigger issues_open_notify on issues;
 drop function issues_open_notify();

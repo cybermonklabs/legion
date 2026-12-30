@@ -17,12 +17,23 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation applies each new migration and reads the locks that it
+// holds: at the end of its transaction, or while it waits for a holder where it builds or drops an index concurrently,
+// which no transaction may. None takes ACCESS EXCLUSIVE on a relation of the held list, the tables that long reads hold,
+// but those that testdata/lock_form_migrations.txt names. Each of these also runs behind a holder of each relation whose
+// saves or reads it holds up, and has to show one of the two lock forms (lockTrace).
 func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 
 	older := readOlderMigrations(t, "testdata/older_migrations.txt")
 	olderBodies := readOlderMigrations(t, "testdata/older_migration_bodies.txt")
+
+	formList, err := os.ReadFile("testdata/lock_form_migrations.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lockForms := readBusyTables(string(formList))
 
 	allMigrations, err := pgmigrate.LoadBuilt(migrationFiles, "migrations")
 	if err != nil {
@@ -31,6 +42,11 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	embeddedByName := make(map[string]pgmigrate.Migration, len(allMigrations))
 	for _, m := range allMigrations {
 		embeddedByName[m.Name] = m
+	}
+	for _, name := range lockForms {
+		if _, embedded := embeddedByName[name]; !embedded {
+			t.Errorf("testdata/lock_form_migrations.txt names %s, which is no migration", name)
+		}
 	}
 
 	olderNames := make([]string, 0, len(older))
@@ -63,6 +79,9 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		t.Fatalf("%s changed its body since testdata/older_migration_bodies.txt, so the preparation would leave it out under 20261203074731_deploy_fan_out", afterMergeStates.Identity())
 	}
 
+	// allMigrations is in version order, so pending keeps that order. A baseline is never one of
+	// this change's migrations: it runs only on a version table that records nothing, and the older
+	// release's database records every file it covers.
 	var pending []pgmigrate.Migration
 	var pendingStems []string
 	pendingSet := map[string]bool{}
@@ -79,6 +98,14 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		t.Fatal("no embedded migration differs from testdata/older_migrations.txt")
 	}
 
+	// wantAboveAccessRead is each of this change's migrations' exact locks above ACCESS
+	// SHARE on relations that existed before this change, keyed by migration stem, with each
+	// relation's lock modes in ascending alphabetical order. The two concurrent builds of the
+	// write advice's indexes hold events to SHARE UPDATE EXCLUSIVE, which no read or write of an
+	// event waits on, and the concurrent build of check_results_id_text holds check_results to the
+	// same lock. The last three hold issues to SHARE UPDATE EXCLUSIVE, which no read or write
+	// of an issue waits on: the fillfactor change, the concurrent build of
+	// issues_in_flight_projects, and the concurrent drop of issues_in_flight.
 	wantAboveAccessRead := map[string]map[string][]string{
 		"20261223223505_document_block_position": {
 			"document_blocks": {"AccessExclusiveLock"},
@@ -133,7 +160,10 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261224033129_refs_forms_one_source_relay_trigger": {
 			"refs_forms_owed": {"ShareRowExclusiveLock"},
 		},
+		// The seed's cursor: one new table and its four rows. It reads no source table; the forms
+		// duty seeds in batches of its own (refs.SeedOneSourceBatch).
 		"20261224033130_refs_one_source_seed_cursor": {},
+		// The ask block trigger: create trigger on document_blocks, three times.
 		"20261224033131_document_blocks_asks_refs_forms_trigger": {
 			"document_blocks": {"ShareRowExclusiveLock"},
 		},
@@ -149,6 +179,9 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261211035406_agent_token_scopes_issue_create": {
 			"agent_tokens": {"AccessExclusiveLock"},
 		},
+		// The delivery-rank revisions live in tables of their own, so the only locks above ACCESS
+		// SHARE are the trigger creations' SHARE ROW EXCLUSIVE, which no read waits on.
+		// project_rank_orders is this change's own table, so its trigger locks no existing one.
 		"20261212070412_delivery_rank_revisions":         {},
 		"20261212070437_delivery_rank_project_revisions": {},
 		"20261212070505_delivery_rank_issue_trigger": {
@@ -161,9 +194,17 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261212092902_delivery_rank_visibility_trigger": {
 			"projects": {"ShareRowExclusiveLock"},
 		},
+		// Adding the nullable token_write takes duty_holds' ACCESS EXCLUSIVE for the catalog write
+		// alone. duty_holds is no held relation: the transactions that read it, the text-versions
+		// fill's batch and the outbox's role-expiry check, are short, and each attempt's wait for the
+		// lock is bounded by pgmigrate's LockTimeout (the migration's comment names what that wait
+		// costs).
 		"20261222023259_duty_holds_token_write": {
 			"duty_holds": {"AccessExclusiveLock"},
 		},
+		// The nullable columns and the trigger of github_rate_limits take its ACCESS EXCLUSIVE and
+		// SHARE ROW EXCLUSIVE. It is no held relation: each statement on it is one short row read or
+		// upsert.
 		"20261222194400_github_rate_limits_shared_until": {
 			"github_rate_limits": {"AccessExclusiveLock", "ShareRowExclusiveLock"},
 		},
@@ -179,15 +220,25 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261224024627_artifact_versions_file_text_trigger": {
 			"artifact_versions": {"ShareRowExclusiveLock"},
 		},
+		// The qualified-need reader floor: create trigger on server_processes, which no read waits on.
 		"20261228110421_qualified_need_reader_floor": {
 			"server_processes": {"ShareRowExclusiveLock"},
 		},
+		"20261225215433_search_omit_plan_bindings": {},
+		"20261229185600_search_keep_plan_values":   {},
 		"20261228224100_graph_tuples_requirement_check_in": {
 			"graph_tuples": {"ShareUpdateExclusiveLock"},
+		},
+		"20261229070214_artifact_reviews_person_newest": {
+			"artifact_reviews": {"ShareUpdateExclusiveLock"},
+		},
+		"20261229070231_artifact_reviews_parent_owner": {
+			"artifact_reviews": {"ShareUpdateExclusiveLock"},
 		},
 		"20261229101900_drop_issues_open_notify": {
 			"issues": {"AccessExclusiveLock"},
 		},
+		"20261229230807_workflow_step_aggregate_views": {},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))
@@ -202,6 +253,8 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		}
 	}
 
+	// The database runs every embedded migration except this change's own, as a deployed
+	// database of the older release has run them.
 	db := openEmptyTestStore(t)
 	if err := db.migrate(ctx, migrationsWithout(t, pendingStems...)); err != nil {
 		t.Fatalf("migrate without this change's migrations: %v", err)
@@ -263,6 +316,14 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		}
 	}
 
+	control, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = control.Rollback(context.WithoutCancel(ctx)) }()
+	if _, err := control.Exec(ctx, "alter table public.comments add column lock_control text; select from public.messages limit 0", pgx.QueryExecModeSimpleProtocol); err != nil {
+		t.Fatal(err)
+	}
 	runnerConn, err := pgx.ConnectConfig(ctx, db.Pool.Config().ConnConfig)
 	if err != nil {
 		t.Fatalf("connect migration runner connection: %v", err)
@@ -274,6 +335,9 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		t.Fatalf("read runner backend pid: %v", err)
 	}
 
+	// readRelationLocks reads every relation lock that pid holds or waits for: a lock a
+	// non-transactional migration requests while the holder below blocks it is not granted yet,
+	// and it is the lock the migration takes once the holder ends.
 	readRelationLocks := func(pid int32) (map[string][]string, error) {
 		rows, err := db.Pool.Query(ctx, `
 			select distinct c.relname, l.mode
@@ -300,7 +364,19 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		}
 		return locks, rows.Err()
 	}
+	controlLocks, err := readRelationLocks(int32(control.Conn().PgConn().PID()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := heldRelationLockErrors(controlLocks, existingRelations, heldRelations); !slices.Equal(got, []string{"comments"}) {
+		t.Fatalf("a transaction that alters comments and reads messages violates the rule on %v, want [comments]; its locks: %v", got, controlLocks)
+	}
+	if err := control.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
 
+	// waiting reports whether pid waits for a lock of any kind: a relation lock that a holder's
+	// ROW EXCLUSIVE conflicts with, or the virtualxid wait of a concurrent index build.
 	waiting := func(pid int32) (bool, error) {
 		var blocked bool
 		err := db.Pool.QueryRow(ctx,
@@ -308,11 +384,19 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		return blocked, err
 	}
 
+	probe := lockProbe{ctx: ctx, db: db, runner: runnerConn, locks: readRelationLocks}
+	var standing map[string]standingRelation
 	checkLocks := func(m pgmigrate.Migration, locks, wantAbove map[string][]string, hasWant bool) {
 		t.Helper()
 		name := m.Name
 		const positionColumnChecksum = "1cc5ca3b9cdfd7d59a57eee9ab50ecd1d69cf307fb531ea6bc84c845bb559fc2"
-		const dropIssuesOpenNotifyChecksum = "60d1e6349d0b8d70cdf33c27018a431acdd07e04930ec3cb1180b224b78058dc"
+		existing := map[string]bool{}
+		for relation := range standing {
+			existing[relation] = true
+		}
+		for _, relation := range heldRelationLockErrors(locks, existing, heldRelations) {
+			t.Errorf("%s took AccessExclusiveLock on held relation %s beside another existing relation", name, relation)
+		}
 		aboveRead := map[string][]string{}
 		rels := make([]string, 0, len(locks))
 		for rel := range locks {
@@ -329,9 +413,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 				t.Logf("%s lock on existing relation %s: %s", name, rel, mode)
 				shippedPosition := name == documentBlockPositionMigration &&
 					m.Checksum == positionColumnChecksum && rel == "document_blocks"
-				triggerDrop := name == "20261229101900_drop_issues_open_notify.up.sql" &&
-					m.Checksum == dropIssuesOpenNotifyChecksum && rel == "issues"
-				if heldRelations[rel] && mode == "AccessExclusiveLock" && !shippedPosition && !triggerDrop {
+				if heldRelations[rel] && mode == "AccessExclusiveLock" && !shippedPosition && !slices.Contains(lockForms, name) {
 					t.Errorf("%s took AccessExclusiveLock on %s, a relation of the held list",
 						name, rel)
 				}
@@ -365,8 +447,18 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	for _, m := range pending {
 		stem := strings.TrimSuffix(m.Name, ".up.sql")
 		wantAbove, hasWant := wantAboveAccessRead[stem]
+		standing = readStandingRelations(t, ctx, db)
 
 		if !m.NonTransactional {
+			if slices.Contains(lockForms, m.Name) {
+				failures := probe.failures(t, m.SQL, standing)
+				for _, failure := range failures[:min(len(failures), 3)] {
+					t.Errorf("%s %s", m.Name, failure)
+				}
+				if more := len(failures) - 3; more > 0 {
+					t.Errorf("%s breaks the lock forms %d more times", m.Name, more)
+				}
+			}
 			tx, err := runnerConn.Begin(ctx)
 			if err != nil {
 				t.Fatalf("begin %s: %v", m.Name, err)
@@ -387,6 +479,12 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			continue
 		}
 
+		t.Logf("%s builds or drops an index concurrently, and holds up no save and no read", m.Name)
+		// A non-transactional migration builds or drops an index concurrently. A third connection
+		// holds ROW EXCLUSIVE on the migration's table, which a drop names only through its index,
+		// so the statement waits on that transaction after it takes its own lock. The test reads
+		// pg_locks from db.Pool while the statement waits, then releases the holder and waits for
+		// the migration to finish.
 		tables := pgmigrate.TouchedTables(m.SQL)
 		if dropped := droppedConcurrentIndex.FindStringSubmatch(m.SQL); dropped != nil {
 			var table string
@@ -407,6 +505,8 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			holderConn.Close(ctx)
 			t.Fatalf("begin holder tx for %s: %v", m.Name, err)
 		}
+		// release ends the holder's transaction and closes its connection, once. It runs after the
+		// locks are read and on every exit, so a wait that gave up leaves the migration free to end.
 		var rollbackErr error
 		release := sync.OnceFunc(func() {
 			rollbackErr = holderTx.Rollback(ctx)
@@ -421,6 +521,8 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			}
 		}
 
+		// done closes after Exec returns and publishes execErr. Register the join only once the
+		// migration starts, after runnerConn's Close defer, so every exit releases and joins first.
 		var execErr error
 		done := make(chan struct{})
 		go func() {
@@ -464,6 +566,8 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	}
 }
 
+// readOlderMigrations parses a file of `#` comments and `<file name> <sha256 hex>` lines into a
+// map from file name to lowercase SHA-256 hex digest.
 func readOlderMigrations(t *testing.T, path string) map[string]string {
 	t.Helper()
 	raw, err := os.ReadFile(path)
@@ -653,4 +757,5 @@ func TestMigrationLockFixtureKeepsSQLChangesPending(t *testing.T) {
 	}
 }
 
+// droppedConcurrentIndex reads the index a marked migration's DROP INDEX CONCURRENTLY names.
 var droppedConcurrentIndex = regexp.MustCompile(`(?is)\bdrop\s+index\s+concurrently\s+if\s+exists\s+([\w."]+)`)

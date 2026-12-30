@@ -43,7 +43,7 @@ Before each case the driver asks the session for each reply an earlier held turn
   The journal must hold no turn of the Send.
   The peer's row, which the session writes after the restart and ahead of the card, must stand in the journal after the press and before the card, and where it stands anywhere else the run is invalid, naming its line (`peerLanding`).
   Live and after the reload, the Send must stand below the held turn's prompt and, once the peer's row landed there, below that row, since a Send drawn at its press time stands above it, and then at the card's place (`cardTakeOrder`, `cardBounds`): below the last drawn row the session wrote before the card and above the first it wrote after it, each found by the journal lines of the drawn rows (`nativeLines`) and named once where it is the peer's row or the driver's.
-  The Send must also stand above the driver's row, since a Send that still waits stays the last row.
+  The Send must also stand above the driver's row, since a Send that still waits inside its accept window stays the last row.
   The report records each observation's bounds by drawn id and journal line (`evidence.bounds`).
   A row drawn between the held turn's prompt and the driver's row that no journal line keys, other than the Send and the peer's row, could be the card's neighbour on either side, so it fails the case, naming its id, rather than leave a bound out (`cardBoundProblems`).
 
@@ -65,7 +65,9 @@ Before each case the driver asks the session for each reply an earlier held turn
 - Case 4, a Send the session never takes.
 
   The Send queues behind a held call, and the live view's Stop withdraws it: Dispatch must record `withdrawn_at`, and the journal must hold no row of it, neither the session's own row of its words nor a card that delivers it, as case 2 shows a Send can become: one that names its stored message or holds its words (`enteredConversation`).
-  After a later turn, the Send must still be the thread's last row live, and after a reload it must stand at its stored time, below the held turn's prompt and above the later turn.
+  Dispatch's accept window (`DELIVERY_ACCEPT_WINDOW_MS`) runs from the latest time the message or an attempt of it opened (`acceptWindowEnd`).
+  After a later turn, the Send must still be the thread's last row live if that reading ended inside the window; the report records whether it did (`evidence.order.liveInsideWindow`), since the case cannot hold the turn inside it.
+  Five seconds after the window ends, the Send must stand at its stored time live, below the held turn's prompt and above the later turn, and again after a reload.
 
 Each report carries the case's native evidence: journal lines, the steering queue, the bridge's lines, Dispatch's attempt, each binding with the journal's length when the driver found it, each Send watch, and the order it read.
 A Send watch's `order` numbers the records its observer took, so a report places the first record that set the Send's `data-dispatch-turn` against each row drawn while the Send was pending ([`live-conversation.ts`](../live-conversation.md#live-conversationts)).
