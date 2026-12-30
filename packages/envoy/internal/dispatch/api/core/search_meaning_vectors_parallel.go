@@ -531,7 +531,7 @@ func (q *meaningQueue) lockRelations() []string {
 	if q.cutItems != nil {
 		relations = append(relations, searchAsOfItemRelations...)
 	}
-	if q.filteredSearch() || slices.ContainsFunc(q.arms, q.readsKept) {
+	if q.filteredSearch() {
 		relations = append(relations, "search_items")
 	}
 	slices.Sort(relations)
@@ -603,7 +603,7 @@ func (q *meaningQueue) build(read []meaningSlice, failed bool) {
 		switch {
 		case slice.reach.State == store.MeaningReachExact:
 			exact[slice.arm] = append(exact[slice.arm], slice)
-		case q.readsKept(slice.arm):
+		case filtered:
 			q.queue(&meaningItem{kind: meaningKeptItem, arm: slice.arm, project: slice.project, copies: slice.reach.Copies, whole: slice})
 		default:
 			q.queueWhole(slice)
@@ -969,50 +969,30 @@ func (q *meaningQueue) runItem(ctx context.Context, conn meaningConn, state *mea
 		return answer, err
 	}
 	batch := &pgx.Batch{}
-	var settings []string
+	var settings []meaningSetting
 	walk := item.kind == meaningWalkItem
-	if walk {
-		settings = append(settings, "hnsw.ef_search", q.walkSearch(item.arm), "enable_sort", "off")
-		for _, setting := range q.s.MeaningWalkSettings {
-			settings = append(settings, setting.name, setting.value)
-		}
+	switch item.kind {
+	case meaningWalkItem:
+		settings = append(settings, meaningSetting{"hnsw.ef_search", q.walkSearch(item.arm), meaningWalkSearchRestored}, meaningSetting{"enable_sort", "off", "on"})
+		settings = append(settings, q.s.MeaningWalkSettings...)
 		if item.filtered != nil {
-			settings = append(settings, "hnsw.max_scan_tuples", strconv.Itoa(item.arm.graph.FilteredScanTuples))
+			settings = append(settings, meaningSetting{"hnsw.max_scan_tuples", strconv.Itoa(item.arm.graph.FilteredScanTuples), strconv.Itoa(meaningScanTuples)})
 		}
+	case meaningKeptItem, meaningPassItem:
+		settings = meaningListSettings
 	}
-	lists := item.kind == meaningKeptItem || item.kind == meaningPassItem
-	if lists {
-		for _, plan := range meaningListPlansWithout {
-			settings = append(settings, plan, "off")
-		}
-	}
-	for at := 0; at < len(settings); at += 2 {
-		store.QueueLocalSetting(batch, settings[at], settings[at+1])
+	for _, setting := range settings {
+		store.QueueLocalSetting(batch, setting.name, setting.value)
 	}
 	for _, sql := range extra {
 		batch.Queue(sql)
 	}
 	batch.Queue(statement.sql, arguments...)
-	restores := 0
-	if walk {
-		if item.filtered != nil {
-			store.QueueLocalSetting(batch, "hnsw.max_scan_tuples", strconv.Itoa(meaningScanTuples))
-			restores++
-		}
-		for at := len(q.s.MeaningWalkSettings) - 1; at >= 0; at-- {
-			store.QueueLocalSetting(batch, q.s.MeaningWalkSettings[at].name, q.s.MeaningWalkSettings[at].restore)
-			restores++
-		}
-		store.QueueLocalSetting(batch, "enable_sort", "on")
-		store.QueueLocalSetting(batch, "hnsw.ef_search", meaningWalkSearchRestored)
-		batch.Queue(meaningGraphCheckSQL[item.arm.graph.Key], item.project)
-		restores += 2
+	for _, setting := range slices.Backward(settings) {
+		store.QueueLocalSetting(batch, setting.name, setting.restore)
 	}
-	if lists {
-		for _, plan := range meaningListPlansWithout {
-			store.QueueLocalSetting(batch, plan, "on")
-			restores++
-		}
+	if walk {
+		batch.Queue(meaningGraphCheckSQL[item.arm.graph.Key], item.project)
 	}
 	if savepoint {
 		batch.Queue(meaningItemRelease)
@@ -1022,7 +1002,7 @@ func (q *meaningQueue) runItem(ctx context.Context, conn meaningConn, state *mea
 	}
 	results := conn.SendBatch(ctx, batch)
 	err := func() error {
-		for range len(settings)/2 + len(extra) {
+		for range len(settings) + len(extra) {
 			if _, err := results.Exec(); err != nil {
 				return err
 			}
@@ -1030,7 +1010,7 @@ func (q *meaningQueue) runItem(ctx context.Context, conn meaningConn, state *mea
 		if err := results.QueryRow().Scan(&answer.flag, &answer.rows); err != nil {
 			return err
 		}
-		for range restores {
+		for range settings {
 			if _, err := results.Exec(); err != nil {
 				return err
 			}

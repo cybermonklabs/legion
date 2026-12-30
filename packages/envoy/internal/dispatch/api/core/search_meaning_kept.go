@@ -18,15 +18,11 @@ const meaningKeptVectorWalkRows = 3
 
 const meaningListedIssueFromHeap = "i.updated_at as not_from_an_index_alone"
 
-var meaningListPlansWithout = []string{"enable_seqscan", "enable_mergejoin"}
+var meaningListSettings = []meaningSetting{{"enable_seqscan", "off", "on"}, {"enable_mergejoin", "off", "on"}}
 
 func meaningWalkBreakEvenVectors(depth int, copies int64) int64 {
 	walked := float64(depth) * float64(copies)
 	return int64(max(math.Sqrt(walked/meaningKeptVectorWalkRows), walked/meaningScanTuples))
-}
-
-func (q *meaningQueue) readsKept(arm *meaningVectorArmKind) bool {
-	return q.cutItems == nil && q.parameters.filtered() && slices.Contains(searchMeaningVectorArms, arm)
 }
 
 type meaningKeptEnd struct {

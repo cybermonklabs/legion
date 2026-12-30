@@ -112,7 +112,7 @@ type meaningFilteredSlice struct {
 }
 
 func (q *meaningQueue) filteredSearch() bool {
-	return q.cutItems == nil && q.parameters.filtered() && slices.ContainsFunc(q.arms, meaningFilteredArm)
+	return q.cutItems == nil && q.parameters.filtered()
 }
 
 func meaningFilteredArm(arm *meaningVectorArmKind) bool {
