@@ -407,13 +407,9 @@ func (s *SessionConsumers) freshInfo(ctx context.Context, sessionID string) (*je
 // adopting the candidate where the server holds it and else creating a fresh one at that start,
 // whether or not the server still holds the current.
 //
-// A replacement whose filter drops a subject with messages waiting on it from the sequence after
-// the predecessor's floor passes them over, as the fixed mode's restart does: they are counted from
-// the predecessor's info before the replace (passedOverBy), and reported to the narrowed hook once
-// the replacement is published, its record's current then filtering without them, whatever the
-// predecessor's delete did after. A replace that failed before its publish reports nothing, since
-// the predecessor is still the current, and a round the record's conflict sends back counts again
-// from the info that round reads, so one restart reports once.
+// A replacement reports the filter patterns it no longer covers once the selection write is
+// acknowledged. If the write lands but its reply is lost, the replacement can become current
+// without a warning. If a conflict sends the restart around again, only the successful round reports.
 //
 // Its answer carries what the fixed mode's restart reports. A kept current's is keepAtFloor's. A
 // replacement's names the predecessor, as info read it before the replace, as its prior consumer
@@ -457,10 +453,6 @@ func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID st
 		}
 		s.logRecreate(sessionID, info, cause)
 		startSeq := ackFloor(info) + 1
-		passedOver, err := s.passedOverBy(ctx, name, info, filters, startSeq)
-		if err != nil {
-			return SessionConsumerStart{}, err
-		}
 		replaced, err := s.fresh.names.Replace(ctx, sel, startSeq, create)
 		if errors.Is(err, consumernames.ErrConflict) {
 			if conflicts++; conflicts <= consumernames.MaxConflicts {
@@ -470,7 +462,7 @@ func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID st
 		if err := s.freshAnswer(sessionID, err); err != nil {
 			return SessionConsumerStart{}, err
 		}
-		s.reportNarrowed(sessionID, passedOver)
+		s.reportNarrowed(sessionID, s.droppedFilterSubjects(info.Config, filters))
 		start, err := s.published(ctx, replaced, result, filters)
 		if err != nil {
 			return start, err
