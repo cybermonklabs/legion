@@ -14,8 +14,10 @@ import {
   placedFirst,
   placeOfKind,
   readKindTag,
+  respondsToAddress,
   storedFrom,
   underAddress,
+  withOpened,
 } from "./tree-lines";
 
 const POST = rowIdOf("comment", IDS.post);
@@ -314,4 +316,50 @@ test("a stored create is read from the write's answer", () => {
     kind: "check",
   });
   expect(storedFrom("requirement", { nodes: [] })).toBe(undefined);
+});
+
+test("a reply opened beside a post goes before a reply already opened there, as the store keeps them, and is drawn after the post's branch", () => {
+  const tree = smallTree();
+  const earlier = line({ after: POST, key: "line:earlier", respondsTo: POST });
+  const later = line({ after: POST, key: "line:later", respondsTo: POST });
+  const both = withOpened([earlier], later);
+  expect(both.map((each) => each.key)).toEqual(["line:later", "line:earlier"]);
+  expect(drawnItems(tree, both, new Set()).map((item) => item.id)).toEqual([
+    POST,
+    Q1,
+    answerRowId(Q1),
+    R1,
+    rowIdOf("ask", IDS.q2),
+    "line:later",
+    "line:earlier",
+  ]);
+  const first = line({ key: "line:first", parent: POST });
+  expect(withOpened([earlier], first).map((each) => each.key)).toEqual([
+    "line:earlier",
+    "line:first",
+  ]);
+});
+
+test("a reply names the post it responds to only while it stands beside that post", () => {
+  const tree = smallTree();
+  const reply = line({ after: POST, key: "line:reply", respondsTo: POST });
+  expect(respondsToAddress(KEY, reply, null, tree)).toBe(`dispatch://${KEY}/comment/${IDS.post}`);
+  expect(respondsToAddress(KEY, reply, POST, tree), "under the post after Tab").toBeUndefined();
+  expect(
+    respondsToAddress(KEY, line({ key: "line:q", parent: POST, respondsTo: Q1 }), POST, tree),
+    "a question is answered, not responded to beside it"
+  ).toBeUndefined();
+  expect(respondsToAddress(KEY, line({ key: "line:plain" }), null, tree)).toBeUndefined();
+  const request = createRequest(
+    KEY,
+    { ...reply, text: "Beside it." },
+    `dispatch://${KEY}`,
+    undefined,
+    `dispatch://${KEY}/comment/${IDS.post}`
+  );
+  expect(request?.body).toEqual({
+    body: "Beside it.",
+    responds_to: `dispatch://${KEY}/comment/${IDS.post}`,
+    under: `dispatch://${KEY}`,
+  });
 });

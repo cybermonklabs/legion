@@ -16,10 +16,12 @@ import {
   placedFirst,
   readLines,
   refusalWords,
+  respondsToAddress,
   type StoredNode,
   storedFrom,
   storedRowId,
   underAddress,
+  withOpened,
 } from "./tree-lines";
 import { TREE_WORDS } from "./tree-words";
 
@@ -41,7 +43,8 @@ export interface TreeLines {
   readonly lines: readonly Line[];
   readonly live: string | null;
   readonly sending: ReadonlySet<string>;
-  open(place: LinePlace, kind?: LineKind): string;
+  /** With respondsTo, the line holds the post it responds to: Enter on that post opened it beside it. */
+  open(place: LinePlace, kind?: LineKind, respondsTo?: string): string;
   reopen(key: string): void;
   type(key: string, text: string): void;
   setNegative(key: string, text: string): void;
@@ -169,7 +172,8 @@ export function useTreeLines({
                   issueKey,
                   line,
                   under,
-                  afterAddress(issueKey, line, under, treeNow.current, linesNow.current)
+                  afterAddress(issueKey, line, under, treeNow.current, linesNow.current),
+                  respondsToAddress(issueKey, line, parent.row, treeNow.current)
                 );
           if (built === undefined) {
             patch(key, { failed: TREE_WORDS.notes.nowhere });
@@ -259,9 +263,16 @@ export function useTreeLines({
   }, []);
 
   const open = useCallback(
-    (place: LinePlace, kind: LineKind = "post"): string => {
+    (place: LinePlace, kind: LineKind = "post", respondsTo?: string): string => {
       const key = newLineKey();
-      commit((before) => [...before, { ...place, key, kind, text: "" }]);
+      const line: Line = {
+        ...place,
+        key,
+        kind,
+        text: "",
+        ...(respondsTo === undefined ? {} : { respondsTo }),
+      };
+      commit((before) => withOpened(before, line));
       setLive(key);
       return key;
     },
