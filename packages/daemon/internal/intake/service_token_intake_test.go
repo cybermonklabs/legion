@@ -3,12 +3,14 @@ package intake
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,6 +30,8 @@ import (
 type tokenIntake struct {
 	t         *testing.T
 	hub       *testnatscallout.Hub
+	refuse    *atomic.Int64
+	pause     time.Duration
 	admin     jetstream.JetStream
 	stream    jetstream.Stream
 	tokenFile string
@@ -45,7 +49,14 @@ type tokenIntake struct {
 
 func newTokenIntake(t *testing.T, subjects ...string) *tokenIntake {
 	t.Helper()
-	hub := testnatscallout.Start(t, "daemon/-/*="+daemonGrantAccount, readDaemonGrantToken)
+	refuse := &atomic.Int64{}
+	hub := testnatscallout.Start(t, "daemon/-/*="+daemonGrantAccount, func(ctx context.Context, raw string) (string, bool, time.Time, time.Time, error) {
+		if refuse.Load() > 0 {
+			refuse.Add(-1)
+			return "", false, time.Time{}, time.Time{}, errors.New("the key set of the token's issuer could not be read")
+		}
+		return readDaemonGrantToken(ctx, raw)
+	})
 	admin, err := jetstream.New(hub.Admin(t))
 	if err != nil {
 		t.Fatalf("open JetStream as the hub's admin: %v", err)
@@ -54,7 +65,7 @@ func newTokenIntake(t *testing.T, subjects ...string) *tokenIntake {
 	if err != nil {
 		t.Fatalf("create the notification stream as the hub's admin: %v", err)
 	}
-	r := &tokenIntake{t: t, hub: hub, admin: admin, stream: stream, tokenFile: daemonGrantTokenFile(t), logs: &lockedBuffer{},
+	r := &tokenIntake{t: t, hub: hub, refuse: refuse, pause: settledReconnect, admin: admin, stream: stream, tokenFile: daemonGrantTokenFile(t), logs: &lockedBuffer{},
 		pool: migratedPool(t), feed: newDispatchFeed(), facts: newTokenFacts(), projects: map[feedRead]json.RawMessage{}, last: 100, sent: map[string]uint64{}}
 	r.spec = consumerSpec(r.logs)
 	r.spec.Repositories = []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion"), ghrepo.MustParse("acme/widgets")}
@@ -164,13 +175,23 @@ func (r *tokenIntake) issueEvent() tokenEvent {
 
 func (r *tokenIntake) projectEvent(project string) tokenEvent {
 	r.t.Helper()
+	return r.rankEvent(project, "project.updated", fmt.Sprintf(`{"key":%q}`, project))
+}
+
+func (r *tokenIntake) visibilityEvent() tokenEvent {
+	r.t.Helper()
+	return r.rankEvent(r.spec.Project, "project.access_changed", fmt.Sprintf(`{"project":%q,"change":"visibility","rank_revision":4}`, r.spec.Project))
+}
+
+func (r *tokenIntake) rankEvent(project, eventType, payload string) tokenEvent {
+	r.t.Helper()
 	id := r.next()
-	event := fmt.Sprintf(`{"id":%d,"issue_key":null,"project":%q,"seq":%d,"type":"project.updated","payload":{"key":%q}}`, id, project, id, project)
+	event := fmt.Sprintf(`{"id":%d,"issue_key":null,"project":%q,"seq":%d,"type":%q,"payload":%s}`, id, project, id, eventType, payload)
 	r.mu.Lock()
 	r.projects[feedRead{project, id}] = json.RawMessage(event)
 	r.mu.Unlock()
 	return tokenEvent{label: fmt.Sprintf("project event %d of %s", id, project), consumer: dispatchConsumerName(r.spec.Project),
-		subject: "notifications.dispatch.project." + project + ".project.updated", data: envelopeJSON(r.t, fmt.Sprintf("dispatch-%d", id), "dispatch", event)}
+		subject: "notifications.dispatch.project." + project + "." + eventType, data: envelopeJSON(r.t, fmt.Sprintf("dispatch-%d", id), "dispatch", event)}
 }
 
 func (r *tokenIntake) githubEvent() tokenEvent {
@@ -389,7 +410,7 @@ func release3410Consumers(ackWait time.Duration) []jetstream.ConsumerConfig {
 	}
 }
 
-func (r *tokenIntake) leaveAtRelease3410() (acknowledged, delivered, waiting []tokenEvent) {
+func (r *tokenIntake) leaveAtRelease3410(passed ...tokenEvent) (acknowledged, delivered, waiting []tokenEvent) {
 	r.t.Helper()
 	ctx := testwait.Context(r.t)
 	consumers := map[string]jetstream.Consumer{}
@@ -403,6 +424,7 @@ func (r *tokenIntake) leaveAtRelease3410() (acknowledged, delivered, waiting []t
 	acknowledged = r.oneForEachConsumer()
 	delivered = r.oneForEachConsumer()
 	waiting = append(r.oneOfEach(), r.oneOfEach()...)
+	r.publish(passed...)
 	r.publish(acknowledged...)
 	r.publish(delivered...)
 	r.publish(waiting...)
@@ -481,14 +503,18 @@ func TestAStartOnTheServiceTokenKeepsThePlacesOfRelease3410(t *testing.T) {
 func TestAStartOnTheServiceTokenAppliesThePrivateEventsThatWaitOverRelease3410(t *testing.T) {
 	t.Parallel()
 	r := newTokenIntake(t, "notifications.>", "private.>")
-	_, delivered, waiting := r.leaveAtRelease3410()
-	private := r.private(r.issueEvent(), r.projectEvent(r.spec.Project), r.wakeEvent())
+	passed := r.private(r.issueEvent(), r.projectEvent(r.spec.Project), r.visibilityEvent(), r.wakeEvent())
+	_, delivered, waiting := r.leaveAtRelease3410(passed...)
+	private := r.private(r.issueEvent(), r.projectEvent(r.spec.Project), r.visibilityEvent(), r.wakeEvent())
 	r.publish(private...)
 	r.start()
 	r.settle()
 	r.requireAppliedOnce("delivered and not acknowledged before the start", delivered...)
 	r.requireAppliedOnce("waiting before the start", waiting...)
 	r.requireAppliedOnce("the private events waiting before the start", private...)
+	for _, event := range passed {
+		t.Logf("stored before the last event the earlier reader took: %s, %s, applied %d times", event.subject, event.label, r.facts.counts()[event.label])
+	}
 	r.requireOnlyTheEarlierDeleteRefused(1)
 }
 
@@ -496,16 +522,17 @@ func TestTheIntakeOnTheServiceTokenAppliesWhatWaitedThroughAnOutage(t *testing.T
 	t.Parallel()
 	for _, form := range []string{"public", "private"} {
 		for _, outage := range []struct {
-			name string
-			over func(r *tokenIntake, d *tokenDaemon, gates []*factGate, publishLate func())
+			name   string
+			starts int
+			over   func(r *tokenIntake, d *tokenDaemon, gates []*factGate, publishLate func())
 		}{
-			{"a restart of the daemon", func(r *tokenIntake, d *tokenDaemon, gates []*factGate, publishLate func()) {
+			{"a restart of the daemon", 2, func(r *tokenIntake, d *tokenDaemon, gates []*factGate, publishLate func()) {
 				r.kill(d)
 				publishLate()
 				release(gates)
 				r.start()
 			}},
-			{"a restart of the server", func(r *tokenIntake, d *tokenDaemon, gates []*factGate, publishLate func()) {
+			{"a restart of the server", 0, func(r *tokenIntake, d *tokenDaemon, gates []*factGate, publishLate func()) {
 				reconnected := d.js.Conn().Stats().Reconnects
 				r.hub.StopServer(r.t)
 				r.hub.StartServer(r.t)
@@ -513,7 +540,20 @@ func TestTheIntakeOnTheServiceTokenAppliesWhatWaitedThroughAnOutage(t *testing.T
 				release(gates)
 				r.awaitReconnect(d, reconnected)
 			}},
-			{"a reconnect that the auth service refuses at first", func(r *tokenIntake, d *tokenDaemon, gates []*factGate, publishLate func()) {
+			{"a reconnect that the auth service refuses three times", 1, func(r *tokenIntake, d *tokenDaemon, gates []*factGate, publishLate func()) {
+				reconnected, asked := d.js.Conn().Stats().Reconnects, len(r.hub.Tokens())
+				r.refuse.Store(3)
+				if err := d.js.Conn().ForceReconnect(); err != nil {
+					r.t.Fatalf("break the daemon's connection: %v", err)
+				}
+				publishLate()
+				release(gates)
+				r.awaitReconnect(d, reconnected)
+				if made := len(r.hub.Tokens()) - asked; made != 4 || r.refuse.Load() != 0 {
+					r.t.Errorf("the daemon showed its token %d times with %d refusals left, want four times: three refused, then the one admitted", made, r.refuse.Load())
+				}
+			}},
+			{"a restart of the server with no auth service at first", 0, func(r *tokenIntake, d *tokenDaemon, gates []*factGate, publishLate func()) {
 				reconnected := d.js.Conn().Stats().Reconnects
 				r.hub.StopService()
 				r.hub.StopServer(r.t)
@@ -526,7 +566,7 @@ func TestTheIntakeOnTheServiceTokenAppliesWhatWaitedThroughAnOutage(t *testing.T
 				r.hub.StartService(r.t)
 				r.awaitReconnect(d, reconnected)
 			}},
-			{"breaks of its connection while the server runs", func(r *tokenIntake, d *tokenDaemon, gates []*factGate, publishLate func()) {
+			{"breaks of its connection while the server runs", 1, func(r *tokenIntake, d *tokenDaemon, gates []*factGate, publishLate func()) {
 				r.breakConnection(d)
 				publishLate()
 				r.breakConnection(d)
@@ -555,7 +595,7 @@ func TestTheIntakeOnTheServiceTokenAppliesWhatWaitedThroughAnOutage(t *testing.T
 				}
 				r.publish(delivered...)
 				r.requireDeliveredAndHeld(gates)
-				waiting := append(in(r.issueEvent(), r.projectEvent(r.spec.Project), r.wakeEvent()), r.githubEvent())
+				waiting := append(in(r.issueEvent(), r.projectEvent(r.spec.Project), r.visibilityEvent(), r.wakeEvent()), r.githubEvent())
 				r.publish(waiting...)
 				r.requireOneInHandAndOthersWaiting()
 				late := append(in(r.issueEvent(), r.wakeEvent()), r.githubEvent())
@@ -565,6 +605,9 @@ func TestTheIntakeOnTheServiceTokenAppliesWhatWaitedThroughAnOutage(t *testing.T
 				r.requireAppliedOnce("delivered and not acknowledged at the outage", delivered...)
 				r.requireAppliedOnce("waiting through the outage", waiting...)
 				r.requireAppliedOnce("stored during the outage", late...)
+				if outage.starts > 0 {
+					r.requireOnlyTheEarlierDeleteRefused(outage.starts)
+				}
 				if lines := daemonGrantRefusals(r.logs, r.hub, r.spec.Project); lines != "" {
 					t.Errorf("the daemon's token was refused a permission beside the delete of the earlier consumer:\n%s", lines)
 				}
@@ -613,7 +656,7 @@ func (r *tokenIntake) breakConnection(d *tokenDaemon) {
 		r.t.Fatalf("break the daemon's connection: %v", err)
 	}
 	r.awaitReconnect(d, reconnected)
-	time.Sleep(settledReconnect)
+	time.Sleep(r.pause)
 }
 
 func (r *tokenIntake) requireOneInHandAndOthersWaiting() {
@@ -754,20 +797,12 @@ func TestAStartOnTheServiceTokenOverAStreamWithoutPrivateSubjects(t *testing.T) 
 	r := newTokenIntake(t, "notifications.>")
 	_, delivered, waiting := r.leaveAtRelease3410()
 	before := r.places()
-	consumers, err := OpenConsumers(testwait.Context(t), r.connect(), testpg.ForProject(r.pool), r.spec)
-	if err != nil {
-		t.Logf("the start is refused over a stream that stores no private subject: %v", err)
-		if !strings.Contains(err.Error(), "durable consumer") {
-			t.Errorf("the refused start names no consumer: %v", err)
+	d := r.open()
+	for name, place := range r.places() {
+		if place != before[name] {
+			t.Errorf("%s after the start = %+v, want its place kept: %+v", name, place, before[name])
 		}
-		for name, place := range r.places() {
-			if place != before[name] {
-				t.Errorf("%s after the refused start = %+v, want its place kept: %+v", name, place, before[name])
-			}
-		}
-		return
 	}
-	d := &tokenDaemon{js: consumers.js, consumers: consumers}
 	r.run(d)
 	r.settle()
 	r.requireAppliedOnce("delivered and not acknowledged before the start", delivered...)
@@ -783,7 +818,7 @@ func TestAStartOnTheServiceTokenOverAStreamWithoutPrivateSubjects(t *testing.T) 
 	if _, err := r.admin.UpdateStream(testwait.Context(t), config); err != nil {
 		t.Fatalf("make the stream store private subjects while the daemon runs: %v", err)
 	}
-	private := r.private(r.issueEvent(), r.projectEvent(r.spec.Project), r.wakeEvent())
+	private := r.private(r.issueEvent(), r.projectEvent(r.spec.Project), r.visibilityEvent(), r.wakeEvent())
 	r.publish(private...)
 	r.settle()
 	r.requireAppliedOnce("the private events sent once the stream stores them, with no restart of the daemon", private...)
@@ -796,13 +831,18 @@ const (
 
 func TestBreaksOfTheConnectionAloneLeaveEachReaderOnePullAndOneEventInHand(t *testing.T) {
 	t.Parallel()
-	for _, form := range []string{"public", "private"} {
-		t.Run(form+" events", func(t *testing.T) {
+	for _, form := range []struct {
+		name    string
+		private bool
+		pause   time.Duration
+	}{{"public events", false, settledReconnect}, {"private events", true, settledReconnect}, {"private events with no pause between the breaks", true, 0}} {
+		t.Run(form.name, func(t *testing.T) {
 			t.Parallel()
 			r := newTokenIntake(t, "notifications.>", "private.>")
+			r.pause = form.pause
 			r.spec.AckWait = 30 * time.Second
 			each := func() []tokenEvent {
-				if form == "private" {
+				if form.private {
 					return append(r.private(r.issueEvent(), r.wakeEvent()), r.githubEvent())
 				}
 				return r.oneForEachConsumer()
@@ -837,7 +877,11 @@ func TestBreaksOfTheConnectionAloneLeaveEachReaderOnePullAndOneEventInHand(t *te
 			release(gates)
 			released := time.Now()
 			r.settle()
-			t.Logf("every event was acknowledged %s after the handlers went on", time.Since(released).Round(time.Millisecond))
+			took := time.Since(released).Round(time.Millisecond)
+			t.Logf("every event was acknowledged %s after the handlers went on", took)
+			if took >= r.spec.AckWait/3 {
+				t.Errorf("the events took %s to be acknowledged after the handlers went on: one waited for its acknowledge time, %s, to run out", took, r.spec.AckWait)
+			}
 			r.requireAppliedOnce("applied before the breaks", first...)
 			r.requireAppliedOnce("in hand at the breaks", held...)
 			r.requireAppliedOnce("waiting at the breaks", waiting...)
@@ -850,6 +894,9 @@ func TestBreaksOfTheConnectionAloneLeaveEachReaderOnePullAndOneEventInHand(t *te
 				sent := r.sent[name]
 				r.mu.Unlock()
 				t.Logf("%s delivered %d times for %d events", name, info.Delivered.Consumer, sent)
+				if info.Delivered.Consumer != sent {
+					t.Errorf("%s delivered %d times for %d events, want each event delivered once", name, info.Delivered.Consumer, sent)
+				}
 			}
 			r.requireOneOpenPull("after the waiting events were applied")
 		})

@@ -39,14 +39,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-func privateTokenHub(t *testing.T) (*testnatscallout.Hub, jetstream.JetStream) {
+func privateTokenHub(t *testing.T, subjects ...string) (*testnatscallout.Hub, jetstream.JetStream) {
 	t.Helper()
 	hub := testnatscallout.Start(t, tokenServices, readServiceToken)
 	js, err := jetstream.New(hub.Admin(t))
 	if err != nil {
 		t.Fatalf("open JetStream as the hub's admin: %v", err)
 	}
-	if _, err := js.CreateStream(t.Context(), jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>", "private.>"}}); err != nil {
+	if _, err := js.CreateStream(t.Context(), jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: subjects}); err != nil {
 		t.Fatalf("create the notification stream as the hub's admin: %v", err)
 	}
 	return hub, js
@@ -78,7 +78,7 @@ func TestAnAdmissionHoldOnTheServiceTokenEndsOnlyOnceTheStoredEventsAreApplied(t
 			t.Parallel()
 			ctx := context.Background()
 			pool := isolatedOutboxPool(t)
-			hub, admin := privateTokenHub(t)
+			hub, admin := privateTokenHub(t, "notifications.>", "private.>")
 			logged := &syncBuffer{}
 			log := slog.New(slog.NewTextHandler(logged, nil))
 			token := testnkeys.ServiceToken(tokenAccount, time.Now().Add(time.Hour))
@@ -251,10 +251,18 @@ func bridgeWakes(t *testing.T, listenerURL string, hub jetstream.JetStream) *wak
 
 func TestADaemonOnTheServiceTokenStartsAndTasksTheRolesOfItsProject(t *testing.T) {
 	t.Parallel()
-	for _, form := range []string{"public", "private"} {
-		t.Run("a "+form+" project", func(t *testing.T) {
+	for _, form := range []struct {
+		name           string
+		private        bool
+		stored, stores []string
+	}{
+		{"a public project", false, []string{"notifications.>", "private.>"}, nil},
+		{"a private project", true, []string{"notifications.>", "private.>"}, nil},
+		{"a project made private after its daemon started on a hub that stores no private subject", true, []string{"notifications.>"}, []string{"notifications.>", "private.>"}},
+	} {
+		t.Run(form.name, func(t *testing.T) {
 			t.Parallel()
-			hub, admin := privateTokenHub(t)
+			hub, admin := privateTokenHub(t, form.stored...)
 			file := tokenFile(t, testnkeys.ServiceToken(tokenAccount, time.Now().Add(time.Hour)))
 			var bridge *wakeBridge
 			const messaged, commented = "messaged", "commented"
@@ -281,8 +289,13 @@ func TestADaemonOnTheServiceTokenStartsAndTasksTheRolesOfItsProject(t *testing.T
 			fresh.pod = sandbox.SandboxName(rig.token(fresh))
 			rig.issues = append(rig.issues, fresh)
 
+			if form.stores != nil {
+				if _, err := admin.UpdateStream(t.Context(), jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: form.stores}); err != nil {
+					t.Fatalf("make the stream store private subjects while the daemon runs: %v", err)
+				}
+			}
 			prefix := ""
-			if form == "private" {
+			if form.private {
 				prefix = "private." + rig.cfg.Project + "."
 			}
 			bridge.setPrefix(prefix)
@@ -317,21 +330,23 @@ func TestADaemonOnTheServiceTokenStartsAndTasksTheRolesOfItsProject(t *testing.T
 			started := func(issue idleRigIssue, registrations int) bool {
 				return rig.agents.role(issue.key, string(issue.role)).Registered >= registrations
 			}
-			tasked := func(issue idleRigIssue, words string) bool {
-				return slices.ContainsFunc(rig.agents.prompts(issue.key, string(issue.role)), func(prompt idleRigMessage) bool { return strings.Contains(prompt.Text, words) })
+			tasked := func(issue idleRigIssue, words ...string) bool {
+				return slices.ContainsFunc(rig.agents.prompts(issue.key, string(issue.role)), func(prompt idleRigMessage) bool {
+					return !slices.ContainsFunc(words, func(word string) bool { return !strings.Contains(prompt.Text, word) })
+				})
 			}
 			wants := []struct {
 				what  string
 				holds func() bool
 			}{
-				{"a message to its role starts a stopped agent, and its task names the message", func() bool {
+				{"a message to its role starts a stopped agent, and its task says that a message came to its role", func() bool {
 					return started(byMessage, 2) && tasked(byMessage, "The wake is a message somebody published to your role topic ("+role+")")
 				}},
 				{"a comment on its issue starts a stopped agent, and its task names the topic", func() bool {
-					return started(byComment, 2) && tasked(byComment, "The wake is a message published on a topic your session follows")
+					return started(byComment, 2) && tasked(byComment, "The wake is a message published on a topic your session follows", topic)
 				}},
-				{"a person's todo starts the root's architect, and the daemon hands it a task", func() bool {
-					return started(fresh, 1) && tasked(fresh, "")
+				{"a person's todo starts the root's architect, and its task names the root", func() bool {
+					return started(fresh, 1) && tasked(fresh, fresh.key)
 				}},
 			}
 			testwait.Holds(90*time.Second, idleRigPoll, func() bool {
@@ -349,6 +364,19 @@ func TestADaemonOnTheServiceTokenStartsAndTasksTheRolesOfItsProject(t *testing.T
 					t.Errorf("not within 90 s: %s", want.what)
 				}
 			}
+			worker := notify.WorkerTopic(rig.project)
+			var reports []string
+			if !testwait.Holds(time.Minute, idleRigPoll, func() bool {
+				reports = storedReports(t, admin, worker)
+				return strings.Contains(strings.Join(reports, "\n"), "wake followed_topic")
+			}) {
+				t.Errorf("no report on %s names the wake of the comment within a minute", worker)
+			}
+			for _, report := range reports {
+				if strings.Contains(report, topic) {
+					t.Errorf("a report on %s holds the topic of the comment: %s", worker, report)
+				}
+			}
 			wakes := bridge.counts()
 			subject := prefix + "notifications.legion.wake"
 			if wakes[subject] < sentBefore[subject]+2 {
@@ -359,6 +387,7 @@ func TestADaemonOnTheServiceTokenStartsAndTasksTheRolesOfItsProject(t *testing.T
 			}
 			if t.Failed() {
 				t.Log(rig.diagnose())
+				t.Logf("the tasks of the new root's architect: %q", idleRigTexts(rig.agents.prompts(fresh.key, string(fresh.role))))
 			}
 		})
 	}
