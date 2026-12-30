@@ -1,7 +1,10 @@
 kind: Fixed
 body: |-
-  The secrets broker refuses an enrollment that states a session name Envoy cannot address, such
-  as one holding a `.`, with `400 SESSION_INVALID`. The broker sends the receipt for a request to
-  the session its enrollment records, through Envoy, and Envoy refuses to send to such a name, so
-  that session got no receipt. A name with no `.` that the broker took before, it still takes.
+  The secrets broker refuses a session name that Envoy's listener refuses as the target of the
+  broker's receipt: a name holding a `.`, the name `takeover`, or a name opening `subagent~`. An
+  enrollment that states such a name gets `400 SESSION_INVALID`, and a person's pod whose UID makes
+  one does not enroll. A request that names one gets `400 SESSION_ID_INPUT` where its enrollment
+  records no session, and is stored with no session of its own where its enrollment records one.
+  Before, the broker stored the name, and the receipt for the request was lost. Names stored
+  before this change keep their current behavior.
 time: 2026-12-30T04:19:48Z
