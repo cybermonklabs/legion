@@ -75,8 +75,11 @@ PUBLISH_ORDER = {
 }
 # docs/site/cipher_reference.bzl reads the broker's Go sources, all under packages/envoy, and cipher-refgen stops on
 # one it cannot describe, such as a setting with no comment. A change there selects the small checks that run it.
-BROKER_SOURCES = 'packages/envoy'
+BROKER_TREE = 'packages/envoy'
 BROKER_CHECKS = {'broker_reference_test', 'broker_refusals_test'}
+# The selector names these for changes in other packages, so a change that removed or renamed one would drop that
+# coverage and still pass. check_demotions refuses that as it refuses a demotion.
+NAMED_TESTS = {f'//docs/site:{name}' for name in BROKER_CHECKS}
 
 KNOWN_FAILURES = {
     '//packages/dispatch:e2e_cross_build_previous_store',
@@ -211,7 +214,7 @@ def related_targets(changed, definitions, script_tests):
         targets['packages/envoy/infra/gcp'] = {'gcp_test', 'gcp_test_shard_2', 'gcp_test_shard_3', 'gcp_test_shard_4'}
     if 'tests/models' in changed or any(name == OUTBOX or name.startswith(OUTBOX + '/') for name in changed):
         targets[OUTBOX] = PUBLISH_ORDER
-    if any(name == BROKER_SOURCES or name.startswith(BROKER_SOURCES + '/') for name in changed):
+    if any(name == BROKER_TREE or name.startswith(BROKER_TREE + '/') for name in changed):
         targets['docs/site'] = BROKER_CHECKS
     for package in targets.keys() & definitions.keys():
         if definitions[package] not in ('100644', '100755'):
@@ -347,16 +350,20 @@ def base_tests(base, packages, related, gazelle):
 def check_demotions(missing, packages):
     affected = {label[2:].partition(':')[0] for label in missing}
     present = query_labels(affected & packages, 'rules')
-    for label in sorted(missing - present):
+    for label in sorted(missing - present - NAMED_TESTS):
         print(f'Removed or renamed required test: {label}', file=sys.stderr)
-    for label in sorted(missing & present & DEMOTION_EXCEPTIONS):
+    kept = missing & (present | NAMED_TESTS)
+    for label in sorted(kept & DEMOTION_EXCEPTIONS):
         print(f'Approved change to required test: {label}', file=sys.stderr)
-    demoted = (missing & present) - DEMOTION_EXCEPTIONS
-    if demoted:
-        for label in sorted(demoted):
+    refused = kept - DEMOTION_EXCEPTIONS
+    if refused:
+        for label in sorted(refused & present):
             print(f'Required test is no longer small and nonmanual: {label}', file=sys.stderr)
+        for label in sorted(refused - present):
+            print(f'Removed or renamed a required test that the selector names: {label}', file=sys.stderr)
         sys.exit('For an intentional change, first get an exception for the exact label in DEMOTION_EXCEPTIONS '
-                 'approved and merged separately on main. Or keep a small nonmanual test at that label '
+                 'approved and merged separately on main, or for a label in NAMED_TESTS, merge a selector that '
+                 'no longer names it. Or keep a small nonmanual test at that label '
                  'and add larger coverage at another label.')
 
 

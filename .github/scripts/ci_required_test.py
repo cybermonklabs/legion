@@ -820,10 +820,55 @@ service_test rule {target}
                                           '//packages/envoy:go_vet_linux'}), result.stdout.splitlines())
         self.assertNotIn(f'Changed package: //{site}', result.stderr)
         self.assertEqual('', self.select(head, f'source file //{config}:BUILD.bazel\n', mode=('larger',)).stdout)
-        target = f'//{site}:broker_reference_test'
-        self.results(f'source file //{site}:BUILD.bazel\nsh_test rule {target}\n', path='present')
-        rejected = self.select(head, rows, tags={target: ['manual']}, fails=True)
-        self.assertIn('no longer small and nonmanual: ' + target, rejected.stderr)
+        for target in sorted(checks):
+            with self.subTest(demoted=target):
+                self.results(f'source file //{site}:BUILD.bazel\nsh_test rule {target}\n', path='present')
+                rejected = self.select(head, rows, tags={target: ['manual']}, fails=True)
+                self.assertIn('no longer small and nonmanual: ' + target, rejected.stderr)
+
+    def test_a_change_cannot_drop_a_broker_check_that_the_selector_names(self):
+        site, config = 'docs/site', 'packages/envoy/internal/cipher/config'
+        checks = [f'//{site}:broker_reference_test', f'//{site}:broker_refusals_test']
+        for package in (site, config):
+            self.write(package + '/BUILD.bazel')
+        self.base = self.commit()
+        self.write(site + '/BUILD.bazel', 'renamed')
+        renamed = self.commit()
+        site_build = f'source file //{site}:BUILD.bazel\n'
+        tests = ''.join(f'sh_test rule {label}\n' for label in checks)
+        workspace = self.comparison(site_build + tests)
+        survivors = site_build + f'sh_test rule //{site}:renamed_test\nsh_test rule {checks[1]}\n'
+        self.results(survivors, path='present')
+        rejected = self.select(renamed, survivors, fails=True)
+        self.assertIn(f'Removed or renamed a required test that the selector names: {checks[0]}\n', rejected.stderr)
+        self.assertNotIn(f'Removed or renamed required test: {checks[0]}', rejected.stderr)
+        self.assertIn('NAMED_TESTS', rejected.stderr)
+        self.git('worktree', 'remove', '--force', str(workspace))
+
+        self.write(config + '/config.go')
+        (self.root / site / 'BUILD.bazel').unlink()
+        deleted = self.commit()
+        builds = f'source file //:BUILD.bazel\nsource file //{config}:BUILD.bazel\n'
+        self.comparison(builds + site_build + tests)
+        rejected = self.select(deleted, builds, fails=True)
+        for label in checks:
+            self.assertIn(f'Removed or renamed a required test that the selector names: {label}\n', rejected.stderr)
+
+    def test_a_deleted_envoy_package_selects_the_broker_checks(self):
+        site, gone = 'docs/site', 'packages/envoy/internal/cipher/gone'
+        checks = [f'//{site}:broker_reference_test', f'//{site}:broker_refusals_test']
+        for path in (site + '/BUILD.bazel', gone + '/BUILD.bazel', gone + '/gone.go'):
+            self.write(path)
+        self.base = self.commit()
+        for path in ('BUILD.bazel', 'gone.go'):
+            (self.root / gone / path).unlink()
+        head = self.commit()
+        tests = ''.join(f'sh_test rule {label}\n' for label in checks)
+        builds = f'source file //:BUILD.bazel\nsource file //{site}:BUILD.bazel\n'
+        self.comparison(builds + f'source file //{gone}:BUILD.bazel\ngo_test rule //{gone}:gone_test\n' + tests)
+        result = self.select(head, builds + tests)
+        self.assertEqual(checks, [line for line in result.stdout.splitlines() if line.startswith('//docs/')])
+        self.assertIn(f'Removed or renamed required test: //{gone}:gone_test\n', result.stderr)
 
     def test_module_uses_its_own_vets_once_even_without_tests(self):
         self.write('packages/envoy/infra/sub/new')
