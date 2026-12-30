@@ -38,7 +38,7 @@ func TestWakeTime1AtTenTimesTodaysBusiestHour(t *testing.T) { wakesBeside(t, bus
 func wakesBeside(t *testing.T, beside int) {
 	t.Helper()
 	w := startWorldOnDisk(t)
-	w.ages.minute, w.comparesEachMinute, w.readsAnew = time.Minute, true, true
+	w.ages.minute, w.comparesEachMinute, w.readsAnew, w.copiesTogether = time.Minute, true, true, true
 	w.fresh()
 	t.Log(machine(w.cluster.Servers[0].StoreDir()))
 	began := time.Now()

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -152,6 +153,8 @@ type slice struct {
 	first   uint64
 	isKnown bool
 	isLost  bool
+
+	lastStored time.Time
 }
 
 func (s *slice) ownerKey() key  { return key{fanoutStore, fmt.Sprintf("slice.%d", s.index)} }
@@ -229,6 +232,9 @@ func (s *slice) step(ctx context.Context) error {
 	}
 	for {
 		goesOn, err := s.copyNext(ctx)
+		if err == nil && s.w.copiesTogether && time.Since(s.lastStored) > togetherFrom {
+			err = s.copiesTogether(ctx)
+		}
 		if err == nil && goesOn && time.Since(s.savedAt) < s.w.ages.tick {
 			continue
 		}
@@ -349,6 +355,7 @@ func chain(ctx context.Context, api bus.JetStreamAPI, session string) (end strin
 }
 
 func (s *slice) copyNext(ctx context.Context) (bool, error) {
+	s.lastStored = time.Now()
 	next, err := bus.NextValue(ctx, s.api, logStore, ">", s.at()+1)
 	if err == nil && next.Seq > s.at()+1 && s.at() > 0 || errors.Is(err, bus.ErrNoMessage) {
 		first, last, err := s.boundsOfLog(ctx)
@@ -414,7 +421,46 @@ func (s *slice) copyNext(ctx context.Context) (bool, error) {
 		}
 	}
 	s.passes(next.Seq)
+	s.lastStored = next.Stored
 	return true, nil
+}
+
+const (
+	together     = 32
+	togetherFrom = 20 * time.Millisecond
+)
+
+func (s *slice) copiesTogether(ctx context.Context) error {
+	last := s.at()
+	values := make([]bus.StreamValue, together)
+	err := sideBySide(together, func(i int) (err error) {
+		values[i], err = bus.NextValue(ctx, s.api, logStore, ">", last+1+uint64(i))
+		if errors.Is(err, bus.ErrNoMessage) {
+			return nil
+		}
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	var sessions []string
+	for _, next := range values {
+		session, isDirect := strings.CutPrefix(next.Subject, directPrefix)
+		if !isDirect || next.Seq != last+1 || slices.Contains(sessions, session) {
+			break
+		}
+		sessions, last = append(sessions, session), next.Seq
+	}
+	err = sideBySide(len(sessions), func(i int) error {
+		if sliceOf(sessions[i]) != s.index {
+			return nil
+		}
+		return s.copy(ctx, sessions[i], values[i])
+	})
+	if err == nil && len(sessions) > 0 {
+		s.passes(last)
+	}
+	return err
 }
 
 const gap = "mail may be missing"

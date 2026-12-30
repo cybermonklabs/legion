@@ -72,6 +72,7 @@ type world struct {
 	withoutMarks       bool
 	comparesEachMinute bool
 	readsAnew          bool
+	copiesTogether     bool
 }
 
 const adminName = "admin"

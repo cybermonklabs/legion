@@ -48,4 +48,8 @@
 // busiest hour and its busiest two minutes. It is a measurement, so it runs by hand only. promtool judges the
 // repository's hour rule over what fan-out served: the test reads that once a second, and gives it to promtool as one
 // sample a minute.
+//
+// The slice copies one message after the other, and each copy waits for two writes on a majority of the servers. That is
+// close to the busiest rate on a slow machine. So at the full size alone a slice that has fallen behind copies up to 32
+// messages side by side, each to another session, and passes them once it has copied them all.
 package markcheck
