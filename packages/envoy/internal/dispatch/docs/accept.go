@@ -287,8 +287,6 @@ type blockReadBacks map[readBackKey]pmdoc.BlockReadBack
 
 type readBackKey struct{ block, beside *pmdoc.Node }
 
-type tablePair struct{ before, after *pmdoc.Node }
-
 type blockReader func(*pmdoc.Node) pmdoc.BlockReadBack
 
 func (read blockReader) read(block *pmdoc.Node) error { return read(block).Read }
@@ -306,19 +304,19 @@ func (backs blockReadBacks) of(block *pmdoc.Node) pmdoc.BlockReadBack {
 	return back
 }
 
-func (backs blockReadBacks) ofPair(pair tablePair) (pmdoc.BlockReadBack, pmdoc.BlockReadBack) {
-	before := readBackKey{block: pair.before, beside: pair.after}
-	after := readBackKey{block: pair.after, beside: pair.before}
+func (backs blockReadBacks) ofPair(pair pmdoc.TablePair) (pmdoc.BlockReadBack, pmdoc.BlockReadBack) {
+	before := readBackKey{block: pair.Before, beside: pair.After}
+	after := readBackKey{block: pair.After, beside: pair.Before}
 	if _, read := backs[before]; !read {
-		backs[before], backs[after] = pmdoc.ReadBackBlockPair(pair.before, pair.after, backs.of)
+		backs[before], backs[after] = pmdoc.ReadBackBlockPair(pair.Before, pair.After, backs.of)
 	}
 	return backs[before], backs[after]
 }
 
-func (backs blockReadBacks) across(pairs ...tablePair) blockReader {
-	paired := make(map[*pmdoc.Node]tablePair, 2*len(pairs))
+func (backs blockReadBacks) across(pairs ...pmdoc.TablePair) blockReader {
+	paired := make(map[*pmdoc.Node]pmdoc.TablePair, 2*len(pairs))
 	for _, pair := range pairs {
-		paired[pair.before], paired[pair.after] = pair, pair
+		paired[pair.Before], paired[pair.After] = pair, pair
 	}
 	return func(block *pmdoc.Node) pmdoc.BlockReadBack {
 		pair, found := paired[block]
@@ -326,7 +324,7 @@ func (backs blockReadBacks) across(pairs ...tablePair) blockReader {
 			return backs.of(block)
 		}
 		before, after := backs.ofPair(pair)
-		if block == pair.before {
+		if block == pair.Before {
 			return before
 		}
 		return after
@@ -337,62 +335,15 @@ func (backs blockReadBacks) replaced(before, after *pmdoc.Node, found matchBlock
 	if found.first != found.last || len(after.Children) != found.blocks {
 		return backs.of
 	}
-	pair := tablePair{before: before.Children[found.first], after: after.Children[found.first]}
-	if pair.before.Type != "table" || pair.after.Type != "table" {
+	pair := pmdoc.TablePair{Before: before.Children[found.first], After: after.Children[found.first]}
+	if pair.Before.Type != "table" || pair.After.Type != "table" {
 		return backs.of
 	}
 	return backs.across(pair)
 }
 
 func (backs blockReadBacks) edited(before, after *pmdoc.Node) blockReader {
-	var pairs []tablePair
-	held := tablesByID(before)
-	for id, table := range tablesByID(after) {
-		if previous := held[id]; previous != nil && table != nil && previous != table {
-			pairs = append(pairs, tablePair{before: previous, after: table})
-		}
-	}
-	if len(pairs) == 0 {
-		return backs.of
-	}
-	ambiguousBefore, ambiguousAfter := repeatedIDs(before), repeatedIDs(after)
-	ambiguousBefore[""] = true
-	return backs.across(slices.DeleteFunc(pairs, func(pair tablePair) bool {
-		return holdsCellNamed(pair.before, ambiguousBefore) || holdsCellNamed(pair.after, ambiguousAfter)
-	})...)
-}
-
-func repeatedIDs(tree *pmdoc.Node) map[string]bool {
-	repeated := map[string]bool{}
-	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if id := node.ID(); id != "" {
-			_, seen := repeated[id]
-			repeated[id] = seen
-		}
-		return true
-	})
-	return repeated
-}
-
-func holdsCellNamed(table *pmdoc.Node, ids map[string]bool) bool {
-	return slices.ContainsFunc(table.Children, func(row *pmdoc.Node) bool {
-		return slices.ContainsFunc(row.Children, func(cell *pmdoc.Node) bool { return ids[cell.ID()] })
-	})
-}
-
-func tablesByID(tree *pmdoc.Node) map[string]*pmdoc.Node {
-	tables := map[string]*pmdoc.Node{}
-	for _, block := range tree.Children {
-		id := block.ID()
-		if block.Type != "table" || id == "" {
-			continue
-		}
-		if _, repeated := tables[id]; repeated {
-			block = nil
-		}
-		tables[id] = block
-	}
-	return tables
+	return backs.across(pmdoc.TablePairs(before, after)...)
 }
 
 func replacementBroke(before, after *pmdoc.Node, found matchBlocks, check func(*pmdoc.Node) error) (block int, broke, err error) {
