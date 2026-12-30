@@ -590,6 +590,39 @@ func TestAStoredMapThatDoesNotDecodeIsAFailedReadOfEveryHeadsChecks(t *testing.T
 	github.requireNoCIRead(t, "the reads of heads whose maps were not read")
 }
 
+// TestAStoredMapNamingASelfPostedCheckFailsOnlyItsRepositorysHeads: c1 is read at #70 of
+// acme/widgets and #9 of acme/infra, where Dispatch's CI record holds a pass of go-checks at each.
+// The version of acme/widgets's map its head row names gives merge-window an App, which Parse
+// refuses, so that repository's map fails alone (cichecks.RepositoryErrors): c1 is unread for
+// read_failed at #70, and passes at #9, whose repository's map is read as before. Mutant: ReadHeads
+// fails the whole read on that version (#9 reads read_failed too; fails).
+func TestAStoredMapNamingASelfPostedCheckFailsOnlyItsRepositorysHeads(t *testing.T) {
+	t.Parallel()
+	github := newCIEachHeadGitHub()
+	handler, database, _ := resultsGitHubOfHeads(t, map[string]bool{"acme/widgets": true, "acme/infra": true}, github)
+	issue := testserver.IssueInRepository(t, handler, "RESMD", "acme/widgets", "A map that names a self-posted check")
+	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciEachHeadVerification)
+	apitest.WriteHead(t, database, "acme/widgets", 70, ciEachHeadH1, "open", issue.Key)
+	apitest.WriteHead(t, database, "acme/infra", 9, ciEachHeadH3, "open", issue.Key)
+	github.Deliver(t, "acme/widgets", ciEachHeadH1, apitest.CompletedRun(95, "go-checks", "success"))
+	github.Deliver(t, "acme/infra", ciEachHeadH3, apitest.CompletedRun(96, "go-checks", "success"))
+	if _, err := database.Pool.Exec(t.Context(), `
+		with version as (
+			insert into ci_check_maps (repo, commit_sha, blob_sha, app_id, apps, entries, workflows)
+			values ('acme/widgets', $1, 'blob-self-posted', null, '{"merge-window": 5341240}', '{}', '{}')
+			returning id
+		)
+		insert into ci_check_map_heads (repo, map_id, commit_sha, read_seq)
+		select 'acme/widgets', id, $1, nextval('ci_check_map_read_seq') from version
+	`, apitest.CiMapCommit); err != nil {
+		t.Fatalf("store a CI checks map of acme/widgets that gives merge-window an App: %v", err)
+	}
+
+	subjects := ciEachHeadRead(t, handler, issue.Key)
+	ciEachHeadWants(t, "the head whose map names merge-window", subjects, ciEachHeadH1, "unknown", "read_failed")
+	ciEachHeadWants(t, "the head of another repository", subjects, ciEachHeadH3, "yes", "")
+}
+
 func storeUndecodableCIChecksMap(t *testing.T, database *store.Store) {
 	t.Helper()
 	if _, err := database.Pool.Exec(t.Context(), `
