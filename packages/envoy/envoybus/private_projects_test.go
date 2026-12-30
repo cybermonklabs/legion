@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -118,7 +119,8 @@ func (h privateProjectsHub) writerAt(t *testing.T, name, url string) *envoybus.P
 
 func (h privateProjectsHub) writerOn(t *testing.T, name, url string, timers clock.Clock) *envoybus.PrivateProjects {
 	t.Helper()
-	writer, err := envoybus.ConnectPrivateProjectsWith(name, []string{url}, h.environment, bus.WithClock(timers))
+	writer, err := envoybus.ConnectPrivateProjectsWith(name, []string{url}, func(string) (string, bool) { return "", false },
+		natscred.Credential{Seed: h.seed, SeedVariable: natscred.NkeySeedEnvVar, SeedSet: true}, bus.WithClock(timers))
 	require.NoError(t, err)
 	t.Cleanup(writer.Close)
 	testwait.Eventually(t, "the "+name+" writer's connection", writer.Connected)
@@ -825,4 +827,25 @@ func TestAnUnreadPrivateProjectsListingChangesNoMetadata(t *testing.T) {
 			require.Equal(t, before.State.LastSeq, after.State.LastSeq)
 		})
 	}
+}
+
+// The private-projects writer presents the credential its caller read and reads none of the four
+// credential variables from its environment: in token mode, a service token file handed beside an
+// environment that names none, and that fails the test on any credential lookup, is admitted by
+// the hub's auth service.
+func TestThePrivateProjectsWriterTakesTheHandedCredential(t *testing.T) {
+	t.Parallel()
+	hub := startRoomHub(t)
+	environment := func(name string) (string, bool) {
+		switch name {
+		case natscred.NkeySeedFileEnvVar, natscred.NkeySeedEnvVar, natscred.ServiceTokenFileEnvVar, natscred.ServiceGoogleAudienceEnvVar:
+			t.Errorf("the writer read %s from its environment beside a handed credential", name)
+		}
+		return "", false
+	}
+	writer, err := envoybus.ConnectPrivateProjects("handed-token", []string{hub.URL()}, environment,
+		natscred.Credential{ServiceTokenFile: hub.dispatchToken, ServiceTokenFileSet: true})
+	require.NoError(t, err)
+	t.Cleanup(writer.Close)
+	testwait.Eventually(t, "the writer's connection, admitted through the handed token", writer.Connected)
 }
