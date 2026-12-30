@@ -1,0 +1,595 @@
+import { expect, test } from "bun:test";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { loadConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
+import {
+  dailyReviewRepairDelivery,
+  type ReviewRepairDelivery,
+  repairDailyReviewAct,
+} from "../../../skills/owner-proxy/scripts/lib/daily-review-repair.ts";
+import { newEntry, type ProxyEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
+import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
+import { attestDispatchFixture } from "./fixtures/dispatch-attestation.ts";
+
+const issue = "FIX-10";
+const askId = "4dbcfc25-3f8a-4a4f-98d6-bafa8941e2fd";
+const askPath = `/api/v1/asks/${askId}`;
+const issuePath = `/api/v1/issues/${issue}`;
+const item = `dispatch://${issue}/ask/${askId}`;
+const document = "dispatch://FIX/artifact/review-md";
+const commentId = "33374420-fdf3-4ba2-8ac0-b62fd842d91c";
+const owner = "owner@example.test";
+const session = "repair-session";
+const token = "repair-token";
+const answeredAt = "2026-12-10T11:04:59.142043Z";
+const correctedAt = "2026-12-11T03:05:00.512Z";
+const publishedAt = "2026-12-11T03:00:00Z";
+const repairedAt = "2026-12-11T03:06:00.581991Z";
+const fixtureCredential = "isolated-repair-credential";
+const previous = {
+  user: owner,
+  at: answeredAt,
+  text: null as string | null,
+  selected: ["blue"],
+  act: { session: "original-session", token_id: "original-token" },
+};
+const original: ProxyEntry = {
+  id: "01KAA000000000000000000001",
+  at: answeredAt,
+  type: "confirmed",
+  actor: `person:${owner}`,
+  session: previous.act.session,
+  judge_session: previous.act.session,
+  token_id: previous.act.token_id,
+  kind: "questions",
+  item,
+  project: "FIX",
+  revision: null,
+  mode: "decide",
+  source_event_id: 80,
+  read_back: { answer: previous },
+};
+const correction: ProxyEntry = {
+  ...original,
+  id: "01KAA000000000000000000002",
+  at: correctedAt,
+  type: "owner_answer",
+  trigger: "correction",
+  source: "daily_review",
+  feedback: "disagree",
+  corrects: original.id,
+  answer_event_id: commentId,
+  answered_at: correctedAt,
+  link: `${document}/comment/${commentId}`,
+  answer: "Select: green",
+};
+
+type Operation = "repair" | "notice";
+type Loss = "before apply" | "after apply" | "in flight";
+type InvalidProof = "unreadable" | "mismatched" | "different session" | "different token";
+type Scenario = {
+  operation: Operation;
+  loss: Loss;
+  invalid?: InvalidProof;
+};
+type Write = {
+  operation: Operation;
+  key: string | null;
+  actor: string | null;
+  body: Record<string, unknown>;
+};
+
+async function exercise({ operation, loss, invalid }: Scenario) {
+  const dir = await mkdtemp(join(tmpdir(), "owner-repair-replay-"));
+  const configPath = join(dir, "config.yaml");
+  const ledgerPath = join(dir, "ledger.md");
+  const ledger = openLedger(ledgerPath);
+  const writes: Write[] = [];
+  const repairs: (typeof previous)[] = [];
+  const notices: Record<string, unknown>[] = [];
+  const appliedKeys = new Map<string, Write>();
+  let awaiting: Write | undefined;
+  let faultRaised = false;
+  let failRead = false;
+  let changeProof = false;
+  let tokenId = token;
+  let currentSession = session;
+  const apply = (write: Write) => {
+    if (write.key) appliedKeys.set(write.key, write);
+    if (write.operation === "repair") {
+      repairs.push({
+        user: owner,
+        at: repairedAt,
+        text: String(write.body.text),
+        selected: ["green"],
+        act: { session, token_id: tokenId },
+      });
+    } else {
+      notices.push({
+        id: "70ce5da6-1154-424c-97f3-53e35f6d21de",
+        issue_key: issue,
+        artifact_id: null,
+        ask_id: write.body.ask_id,
+        body: write.body.body,
+        author: { kind: "session", id: session, proven: true },
+        created_at: repairedAt,
+        deleted_at: null,
+      });
+    }
+  };
+  const outage = () => new Response(null, { status: 503 });
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      const url = new URL(request.url);
+      const path = url.pathname;
+      const answer = repairs.at(-1) ?? previous;
+      if (path === "/auth/whoami") {
+        if (request.headers.get("Authorization") !== `Bearer ${fixtureCredential}`)
+          return new Response(null, { status: 403 });
+        return Response.json({ login: owner, session: currentSession, token_id: tokenId });
+      }
+      if (path === askPath) {
+        if (operation === "repair" && failRead) return outage();
+        return Response.json({
+          ask: {
+            id: askId,
+            issue_key: issue,
+            artifact_id: null,
+            kind: "question",
+            state: "answered",
+            edited_at: null,
+            author: { kind: "user", id: "asker@example.test", proven: true },
+            options: [{ label: "blue" }, { label: "green" }],
+            answer,
+          },
+        });
+      }
+      if (path === `${issuePath}/events`) {
+        const act = changeProof && operation === "repair" ? previous.act : answer.act;
+        return Response.json(
+          repairs.map(() => ({
+            id: 81,
+            seq: 2,
+            issue_key: issue,
+            artifact_id: null,
+            project: "FIX",
+            type: "ask.answered",
+            created_at: repairedAt,
+            actor: { kind: "user", id: owner, proven: true, act },
+            payload: {
+              id: askId,
+              kind: "question",
+              state: "answered",
+              previous_answer: previous,
+              answer,
+            },
+          }))
+        );
+      }
+      if (path === `${issuePath}/comments` && request.method === "GET") {
+        if (operation === "notice" && failRead) return outage();
+        return Response.json(
+          changeProof && operation === "notice"
+            ? notices.map((row) => ({ ...row, author: { kind: "session", id: "another-session" } }))
+            : notices
+        );
+      }
+      if (path !== `${askPath}/answer` && path !== `${issuePath}/comments`)
+        return new Response(null, { status: 404 });
+      const stage = path.endsWith("/answer") ? "repair" : "notice";
+      const body = (await request.json()) as Write["body"];
+      const write: Write = {
+        operation: stage,
+        key: request.headers.get("Idempotency-Key"),
+        actor:
+          stage === "repair"
+            ? url.searchParams.get("session")
+            : request.headers.get("Fixture-Session"),
+        body,
+      };
+      writes.push(write);
+      if (
+        write.actor !== session ||
+        (stage === "repair" &&
+          request.headers.get("Authorization") !== `Bearer ${fixtureCredential}`) ||
+        (stage === "notice" &&
+          (body.ask_id !== askId ||
+            JSON.stringify(body.mentions) !== '[{"target":"person:asker@example.test"}]'))
+      )
+        return new Response(null, { status: 403 });
+      if (write.key && awaiting?.key === write.key) return new Response(null, { status: 409 });
+      const prior = write.key && appliedKeys.get(write.key);
+      if (prior) {
+        if (JSON.stringify(prior) !== JSON.stringify(write))
+          return new Response(null, { status: 422 });
+        return Response.json({}, { status: stage === "notice" ? 201 : 200 });
+      }
+      if (
+        stage === "repair" &&
+        (body.expected_answer_at !== answer.at || body.expected_edited_at !== null)
+      )
+        return new Response(null, { status: 409 });
+      if (stage === operation && !faultRaised) {
+        faultRaised = true;
+        if (loss === "after apply") {
+          apply(write);
+          failRead = true;
+        } else if (loss === "in flight") {
+          awaiting = write;
+        }
+        return outage();
+      }
+      apply(write);
+      return Response.json({}, { status: stage === "notice" ? 201 : 200 });
+    },
+  });
+  const env = {
+    ...attestDispatchFixture(dir, server.url.origin),
+    DISPATCH_PUBLIC_URL: "https://dispatch.example",
+    XDG_STATE_HOME: dir,
+    OMP_SESSION_ID: session,
+    PATH: `${dir}:${process.env.PATH}`,
+  };
+  const priorEnv = Object.fromEntries(Object.keys(env).map((name) => [name, process.env[name]]));
+  try {
+    Object.assign(process.env, env);
+    await writeFile(
+      join(dir, "agent-secrets"),
+      `#!${process.execPath}
+const args = process.argv.slice(2);
+if (args[0] !== '--grant' || args[1] !== 'fixture-grant') process.exit(74);
+const child = Bun.spawn(args.slice(args.indexOf('--') + 1), {
+  env: { ...process.env, OWNER_PROXY_ACT_CREDENTIAL: ${JSON.stringify(fixtureCredential)} },
+  stdin: new Blob([await Bun.stdin.text()]), stdout: 'inherit', stderr: 'inherit',
+});
+process.exit(await child.exited);
+`,
+      { mode: 0o700 }
+    );
+    await writeFile(
+      join(dir, "dispatch"),
+      `#!${process.execPath}
+const [command, ...args] = process.argv.slice(2);
+const option = (name) => args.includes(name) ? args[args.indexOf(name) + 1] : undefined;
+if (command !== 'api' || !option('--path')?.startsWith('/api/v1/')) process.exit(74);
+const method = option('--method') ?? 'GET';
+const key = option('--idempotency-key');
+const response = await fetch(new URL(option('--path'), process.env.DISPATCH_URL), {
+  method,
+  headers: { 'Fixture-Session': process.env.OMP_SESSION_ID, ...(key && { 'Idempotency-Key': key }) },
+  ...(method === 'POST' && { body: await Bun.stdin.text() }),
+});
+if (!response.ok) {
+  console.error('dispatch: status: ' + response.status);
+  process.exit(1);
+}
+console.log(await response.text());
+`,
+      { mode: 0o700 }
+    );
+    await writeFile(
+      configPath,
+      `owner: {email: ${owner}, github: example-owner}
+ledger: ${ledgerPath}
+model: test-model
+kinds: {approvals: off, questions: decide, code_owner_reviews: off, deployments: off}
+credentials: {dispatch: FIXTURE_OWNER}
+`
+    );
+    const config = loadConfig(configPath);
+    const start = newEntry({ type: "start", kind: "proxy", session, actor: `agent:${session}` });
+    await ledger.append(original);
+    await ledger.append(correction);
+    await ledger.append(start);
+    await ledger.append(
+      newEntry({
+        type: "grant_status",
+        kind: "proxy",
+        session,
+        actor: `agent:${session}`,
+        start_id: start.id,
+        config_at: config.changed_at,
+        write_grants: { FIXTURE_OWNER: "fixture-grant" },
+      })
+    );
+    await ledger.append(
+      newEntry({
+        type: "daily_review",
+        kind: "proxy",
+        session,
+        actor: `agent:${session}`,
+        state: "sent",
+        document,
+        at: publishedAt,
+        entry_ids: [original.id],
+        sections: { "review-block": original.id },
+      })
+    );
+    const review = {
+      async readComments() {
+        return [
+          {
+            id: commentId,
+            block: "review-block",
+            by: owner,
+            at: correctedAt,
+            link: String(correction.link),
+            body: String(correction.answer),
+          },
+        ];
+      },
+    };
+    const run = () => {
+      const reopened = openLedger(ledgerPath);
+      return repairDailyReviewAct(
+        config,
+        original,
+        correction,
+        reopened,
+        dailyReviewRepairDelivery(config, review, reopened)
+      );
+    };
+    expect(await run()).toMatchObject({ state: "unknown" });
+    expect(writes.map((write) => write.operation)).toEqual(
+      operation === "repair" ? ["repair"] : ["repair", "notice"]
+    );
+    const journal = () =>
+      ledger.readDays().then((rows) => rows.filter((row) => row.type === "review_repair_attempt"));
+    expect((await journal()).map((row) => row.stage).sort()).toEqual(
+      operation === "repair" ? ["repair", "sending"] : ["notice", "repair", "repaired", "sending"]
+    );
+    failRead = invalid === "unreadable";
+    changeProof = invalid === "mismatched";
+    if (invalid === "different session")
+      process.env.OMP_SESSION_ID = currentSession = "another-session";
+    if (invalid === "different token") tokenId = "another-token";
+    let result = await run();
+    if (invalid) {
+      expect(result.state).toBe("unknown");
+      expect(writes.filter((write) => write.operation === operation)).toHaveLength(1);
+      expect((await journal()).some((row) => row.stage === "done")).toBe(false);
+      if (operation === "repair") expect(notices).toHaveLength(0);
+      return;
+    }
+    if (loss === "in flight") {
+      expect(result.state).toBe("unknown");
+      expect(writes.filter((write) => write.operation === operation)).toHaveLength(2);
+      expect(operation === "repair" ? repairs : notices).toHaveLength(0);
+      if (!awaiting) throw new Error("The original request did not reach the server");
+      apply(awaiting);
+      awaiting = undefined;
+      result = await run();
+    }
+    expect(result).toMatchObject({
+      state: "confirmed",
+      repair: { decision: "green", source_event_id: 81 },
+      notice: { id: "70ce5da6-1154-424c-97f3-53e35f6d21de" },
+    });
+    expect(await run()).toEqual(result);
+    expect(repairs).toHaveLength(1);
+    expect(notices).toHaveLength(1);
+    const rows = await journal();
+    for (const stage of ["repair", "notice"] as const) {
+      const attempts = writes.filter((write) => write.operation === stage);
+      const checkpoints = rows.filter((row) => row.stage === stage);
+      expect(checkpoints).toHaveLength(1);
+      expect(attempts).toHaveLength(stage === operation && loss !== "after apply" ? 2 : 1);
+      for (const write of attempts) {
+        expect(write.key).toBe(checkpoints[0]?.id);
+        expect(write.actor).toBe(session);
+        expect(write.body).toEqual(attempts[0]?.body);
+      }
+    }
+    expect(rows.filter((row) => row.stage === "sending")).toHaveLength(1);
+    expect(rows.filter((row) => row.stage === "repaired")).toHaveLength(1);
+    expect(rows.filter((row) => row.stage === "done")).toHaveLength(1);
+  } finally {
+    for (const [name, value] of Object.entries(priorEnv)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    server.stop(true);
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+const scenarios: Scenario[] = [
+  { operation: "repair", loss: "before apply" },
+  { operation: "repair", loss: "after apply" },
+  { operation: "repair", loss: "in flight" },
+  { operation: "notice", loss: "before apply" },
+  { operation: "notice", loss: "after apply" },
+  { operation: "notice", loss: "in flight" },
+];
+
+for (const scenario of scenarios) {
+  test(
+    `${scenario.operation} reuses its server key after a response is lost ${scenario.loss}`,
+    () => exercise(scenario),
+    30_000
+  );
+}
+
+const invalidProofs: Scenario[] = [
+  { operation: "repair", loss: "after apply", invalid: "unreadable" },
+  { operation: "repair", loss: "after apply", invalid: "mismatched" },
+  { operation: "repair", loss: "before apply", invalid: "different session" },
+  { operation: "repair", loss: "before apply", invalid: "different token" },
+  { operation: "notice", loss: "after apply", invalid: "unreadable" },
+  { operation: "notice", loss: "after apply", invalid: "mismatched" },
+  { operation: "notice", loss: "before apply", invalid: "different session" },
+];
+
+for (const scenario of invalidProofs) {
+  test(
+    `${scenario.operation} sends nothing again when proof is ${scenario.invalid}`,
+    () => exercise(scenario),
+    30_000
+  );
+}
+
+test.each([
+  { interrupted: "repair", applied: false },
+  { interrupted: "repair", applied: true },
+  { interrupted: "notice", applied: false },
+  { interrupted: "notice", applied: true },
+])(
+  "GitHub $interrupted recovers only the exact comment after a lost response (applied=$applied)",
+  async ({ interrupted, applied }) => {
+    const dir = await mkdtemp(join(tmpdir(), "owner-repair-github-"));
+    const configPath = join(dir, "config.yaml");
+    const pull = "https://github.com/example-org/example-repo/pull/43";
+    const pullPath = "/repos/example-org/example-repo/pulls/43";
+    const commentsPath = "/repos/example-org/example-repo/issues/43/comments";
+    const followUp = "Add a rollback step.";
+    const head = "1".repeat(40);
+    const review = {
+      id: 145,
+      state: "APPROVED",
+      commit_id: head,
+      submitted_at: answeredAt,
+      user: { login: "example-owner" },
+    };
+    const act: ProxyEntry = {
+      id: original.id,
+      at: answeredAt,
+      type: "confirmed",
+      actor: `person:${owner}`,
+      session: original.session,
+      kind: "code_owner_reviews",
+      item: pull,
+      project: "FIX",
+      mode: "decide",
+      revision: head,
+      receipt: { review },
+    };
+    const feedback: ProxyEntry = {
+      ...correction,
+      item: pull,
+      kind: act.kind,
+      revision: head,
+      answer: followUp,
+      owner_answer: { replacement: { kind: "pull_request", follow_up: followUp } },
+    };
+    const writes: string[] = [];
+    const rows: {
+      id: number;
+      body: string;
+      html_url: string;
+      created_at: string;
+      user: { login: string };
+    }[] = [];
+    let hideComment = false;
+    let wrongLink = false;
+    const delivery: ReviewRepairDelivery = {
+      session,
+      async readComments() {
+        return [
+          {
+            id: commentId,
+            block: "review-block",
+            by: owner,
+            at: correctedAt,
+            link: String(feedback.link),
+            body: followUp,
+          },
+        ];
+      },
+      async request({ source, path, body, authority }) {
+        expect(source).toBe("github");
+        if (path === pullPath)
+          return {
+            html_url: pull,
+            merged: true,
+            head: { sha: head },
+            user: { login: "example-author" },
+          };
+        if (path === `${pullPath}/reviews/145`) return review;
+        if (path === `${commentsPath}?per_page=100&sort=created&direction=desc`) {
+          if (hideComment) throw new Error("GitHub comment read unavailable");
+          return rows.map((row) =>
+            wrongLink && row.id === (interrupted === "repair" ? 271 : 272)
+              ? { ...row, html_url: `${pull}#issuecomment-999` }
+              : row
+          );
+        }
+        if (path !== commentsPath || !body) throw new Error(`Unexpected ${source} request ${path}`);
+        expect(authority).toBe("session");
+        const words = String(body.body);
+        const stage = words.startsWith("@example-author ") ? "notice" : "repair";
+        writes.push(stage);
+        const id = stage === "repair" ? 271 : 272;
+        if (stage !== interrupted || applied) {
+          rows.push({
+            id,
+            html_url: `${pull}#issuecomment-${id}`,
+            body: words,
+            created_at: repairedAt,
+            user: { login: "example-bot" },
+          });
+        }
+        if (stage === interrupted) {
+          hideComment = applied;
+          throw new Error("GitHub comment response lost");
+        }
+        return rows.at(-1);
+      },
+    };
+    try {
+      const ledger = openLedger(join(dir, "ledger.md"));
+      await writeFile(
+        configPath,
+        `owner: {email: ${owner}, github: example-owner}
+ledger: ledger.md
+model: test-model
+kinds: {approvals: off, questions: off, code_owner_reviews: decide, deployments: off}
+`
+      );
+      const config = loadConfig(configPath);
+      await ledger.append(act);
+      await ledger.append(feedback);
+      await ledger.append(
+        newEntry({
+          type: "daily_review",
+          kind: "proxy",
+          session,
+          actor: `agent:${session}`,
+          state: "sent",
+          document,
+          at: publishedAt,
+          entry_ids: [act.id],
+          sections: { "review-block": act.id },
+        })
+      );
+      const run = () => repairDailyReviewAct(config, act, feedback, ledger, delivery);
+      expect(await run()).toMatchObject({ state: "unknown" });
+      const firstWrites = interrupted === "repair" ? ["repair"] : ["repair", "notice"];
+      expect(writes).toEqual(firstWrites);
+      hideComment = false;
+      wrongLink = true;
+      expect(await run()).toMatchObject({ state: "unknown" });
+      expect(writes).toEqual(firstWrites);
+      wrongLink = false;
+      if (applied) {
+        const result = await run();
+        expect(result).toMatchObject({
+          state: "confirmed",
+          repair: { id: "271", link: `${pull}#issuecomment-271` },
+          notice: { id: "272", link: `${pull}#issuecomment-272` },
+        });
+        expect(await run()).toEqual(result);
+        expect(writes).toEqual(["repair", "notice"]);
+        expect(rows.map((row) => row.id)).toEqual([271, 272]);
+      } else {
+        expect(await run()).toMatchObject({ state: "unknown" });
+        expect(writes).toEqual(firstWrites);
+        expect(rows.map((row) => row.id)).toEqual(interrupted === "repair" ? [] : [271]);
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
+);

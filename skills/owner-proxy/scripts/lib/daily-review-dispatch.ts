@@ -1,4 +1,10 @@
-import { captureCommand, type DispatchGet, dispatchApiAnswer } from "./commands.ts";
+import {
+  captureCommand,
+  captureKeyedDispatchCreate,
+  type DispatchGet,
+  dispatchApiAnswer,
+  dispatchCreateKey,
+} from "./commands.ts";
 import type { ProxyConfig } from "./config.ts";
 import type { ModeHoldAnswer } from "./daily-mode-holds.ts";
 import { type ReviewComment, readReviewComments } from "./daily-review-comments.ts";
@@ -12,23 +18,17 @@ export type { ReviewComment } from "./daily-review-comments.ts";
 
 export const DAILY_PROXY_ASK_PREFIX = "Owner proxy daily review and mode notice";
 
-async function dispatch(path: string, input?: Record<string, unknown>) {
-  const result = await captureCommand(
-    ["dispatch", "api", "--path", path, ...(input ? ["--method", "POST", "--body-file", "-"] : [])],
-    { timeoutMs: 30_000, stdin: input && JSON.stringify(input) }
-  );
+async function dispatch(path: string) {
+  const result = await captureCommand(["dispatch", "api", "--path", path], { timeoutMs: 30_000 });
   if (result.code === 1 && result.stdout.trim().startsWith("ARTIFACT_NOT_FOUND:")) {
-    return { status: 404, body: { error: result.stdout.trim() }, notSent: true };
+    return { status: 404, body: { error: result.stdout.trim() } };
   }
-  const answer = dispatchApiAnswer(result.code, result.stdout, result.stderr);
-  return {
-    ...answer,
-    notSent:
-      result.dispatchPostOmitted === true ||
-      result.dispatchRefusal !== undefined ||
-      result.code === 127 ||
-      [400, 401, 403, 404, 413, 415, 422].includes(answer.status),
-  };
+  return dispatchApiAnswer(result.code, result.stdout, result.stderr);
+}
+
+async function create(path: string, key: string, body: Record<string, unknown>) {
+  const result = await captureKeyedDispatchCreate(path, key, body, { timeoutMs: 30_000 });
+  return dispatchApiAnswer(result.code, result.stdout, result.stderr);
 }
 
 async function get(path: string) {
@@ -79,12 +79,10 @@ export function dailyReviewDispatch(
       throw new Error(`Cannot read ${base}/artifact/${slug}`);
     }
     if (meta.status !== 200) {
-      await captureCommand(
-        ["dispatch", "artifact", "--issue", issue, "--name", name, "--content-file", "-"],
-        {
-          timeoutMs: 30_000,
-          stdin: markdown,
-        }
+      await create(
+        `${ownerPath}/artifacts`,
+        dispatchCreateKey("daily-review-document", base, config.owner.email.toLowerCase(), name),
+        { name, content: markdown }
       );
       meta = await dispatch(path);
     }
@@ -123,18 +121,20 @@ export function dailyReviewDispatch(
         );
       });
     };
-    return withDailyAskDelivery(identity, async (attemptedBy, recordAttempt) => {
-      const senders = new Set(attemptedBy ? [attemptedBy] : []);
+    return withDailyAskDelivery(identity, async (senders, recordAttempt) => {
       let id = field(await readCurrent(senders), "id");
-      if (typeof id !== "string" && !attemptedBy) {
-        // Record the sender before posting so a restart can find an ambiguous delivery.
+      if (typeof id !== "string") {
+        // Preserve every attempted sender for readback, even when the source lost its answer.
         await recordAttempt(session);
-        const result = await dispatch(target.path, {
-          question: body,
-          asked_of: config.owner.email,
-          ...(options && { options: options.map((label) => ({ label })) }),
-        });
-        if (result.notSent) await recordAttempt(null);
+        const result = await create(
+          target.path,
+          dispatchCreateKey("daily-ask", base, recipient, key),
+          {
+            question: body,
+            asked_of: recipient,
+            ...(options && { options: options.map((label) => ({ label })) }),
+          }
+        );
         id =
           (result.status === 200 ? field(result.body, "id") : undefined) ??
           field(await readCurrent(senders), "id");
@@ -212,11 +212,16 @@ export function dailyReviewDispatch(
       let id = await readCurrent();
       if (typeof id !== "string") {
         await delivery?.beforePost();
-        const result = await dispatch(path, {
-          body: `${body}\n\n${marker}`,
-          mentions: [{ target: `person:${config.owner.email}` }],
-        });
-        id = field(result.body, "id") ?? (await readCurrent());
+        const result = await create(
+          path,
+          dispatchCreateKey("daily-report", issue, config.owner.email.toLowerCase(), key),
+          {
+            body: `${body}\n\n${marker}`,
+            mentions: [{ target: `person:${config.owner.email}` }],
+          }
+        );
+        id =
+          (result.status === 200 ? field(result.body, "id") : undefined) ?? (await readCurrent());
       }
       if (typeof id !== "string") throw new Error(`Cannot confirm the report on ${issue}`);
       return { link: `${base}/comment/${id}` };

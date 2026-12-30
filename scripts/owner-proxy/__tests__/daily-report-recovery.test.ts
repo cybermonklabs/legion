@@ -99,8 +99,10 @@ const save = () => writeFileSync(file, JSON.stringify(state));
 const flag = (key) => args[args.indexOf(key) + 1];
 const path = flag('--path');
 const print = (value) => console.log(JSON.stringify(value));
-if (command === 'artifact' && flag('--issue') === 'TEST-7') {
-  state.markdown = await Bun.stdin.text();
+if ((command === 'artifact' && flag('--issue') === 'TEST-7') ||
+    (path === '/api/v1/issues/TEST-7/artifacts' && args.includes('--method'))) {
+  const input = await Bun.stdin.text();
+  state.markdown = command === 'artifact' ? input : JSON.parse(input).content;
   save();
   print({ id: 'review-document' });
 } else if (command === 'api' && path.startsWith('/api/v1/issues/TEST-7/artifacts/')) {

@@ -28,3 +28,16 @@ test.each(["https://dispatch.example-ns.svc.cluster.local:8766", "http://127.0.0
     }
   }
 );
+
+test.each([
+  "https://[::ffff:127.0.0.1]:8766",
+  "https://[2001:db8::4]",
+  "https://192.0.2.4",
+  "https://0x7f000001",
+  "https://2130706433",
+  "https://dispatch",
+  "https://invalid_host.example",
+  "https://-invalid.example",
+])("the public receipt origin rejects %s", (origin) => {
+  expect(dispatchAnswerEventLink(item, "questions", 42, origin)).toBeUndefined();
+});

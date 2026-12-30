@@ -191,29 +191,30 @@ export function withDailyReportDelivery<T>(deliver: () => Promise<T>): Promise<T
 export function withDailyAskDelivery<T>(
   identity: string,
   deliver: (
-    sender: string | undefined,
-    recordAttempt: (sender: string | null) => Promise<void>
+    senders: ReadonlySet<string>,
+    recordAttempt: (sender: string) => Promise<void>
   ) => Promise<T>
 ): Promise<T> {
   return withRunReport(
     true,
     async (file) => {
-      const rows = await readReportRows(file);
-      const attempt = rows.findLast(
-        (row) => row?.type === "daily_ask_attempt" && row.identity === identity
-      );
-      if (attempt && attempt.sender !== null && typeof attempt.sender !== "string") {
-        throw new Error("Invalid daily review ask attempt");
-      }
-      return deliver(
-        typeof attempt?.sender === "string" ? attempt.sender : undefined,
-        async (sender) => {
-          await file.writeFile(
-            `${JSON.stringify({ type: "daily_ask_attempt", identity, sender })}\n`
-          );
-          await file.sync();
+      const senders = new Set<string>();
+      for (const row of await readReportRows(file)) {
+        if (row?.type !== "daily_ask_attempt" || row.identity !== identity || row.sender === null)
+          continue;
+        if (typeof row.sender !== "string" || !row.sender) {
+          throw new Error("Invalid daily review ask attempt");
         }
-      );
+        senders.add(row.sender);
+      }
+      return deliver(senders, async (sender) => {
+        if (senders.has(sender)) return;
+        await file.writeFile(
+          `${JSON.stringify({ type: "daily_ask_attempt", identity, sender })}\n`
+        );
+        await file.sync();
+        senders.add(sender);
+      });
     },
     `${runReportPath()}.ask-delivery.jsonl`,
     95

@@ -1,12 +1,13 @@
 import { isDeepStrictEqual } from "node:util";
 import { authenticatedAct, credentialEnv } from "./act-request.ts";
-import { captureCommand, dispatchApiAnswer } from "./commands.ts";
+import { captureCommand, captureKeyedDispatchCreate, dispatchApiAnswer } from "./commands.ts";
 import { credentialFor, loadConfig, type ProxyConfig } from "./config.ts";
 import {
   RepairRefused,
   type ReviewRepairDelivery,
   type ReviewRepairRequest,
 } from "./daily-review-repair-contract.ts";
+import { replayRepairWrite } from "./daily-review-repair-journal.ts";
 import { newEntry } from "./entry.ts";
 import { stringField } from "./json.ts";
 import { stopIsCurrent } from "./judge-work.ts";
@@ -67,16 +68,15 @@ export function dailyReviewRepairDelivery(
         return JSON.parse(result.stdout);
       }
       if (input.source === "dispatch") {
-        const result = await captureCommand(
-          [
-            "dispatch",
-            "api",
-            "--path",
-            input.path,
-            ...(body ? ["--method", method, "--body-file", "-"] : []),
-          ],
-          { timeoutMs, stdin: body }
-        );
+        if (input.body && (!input.key || input.authority !== "session" || method !== "POST"))
+          throw new RepairRefused("A Dispatch repair notice must use its keyed session request");
+        const result =
+          input.body && input.key
+            ? await captureKeyedDispatchCreate(input.path, input.key, input.body, { timeoutMs })
+            : await captureCommand(["dispatch", "api", "--path", input.path], { timeoutMs });
+        if (result.dispatchRefusal) throw new RepairRefused(result.dispatchRefusal.reason);
+        if (result.dispatchPostOmitted)
+          throw new Error("Dispatch repair notice omitted by the wake limit");
         const answer = dispatchApiAnswer(result.code, result.stdout, result.stderr);
         if (answer.status !== 200)
           throw new Error(`Dispatch ${method} ${input.path} answered ${answer.status}`);
@@ -121,16 +121,17 @@ async function withOwnerCredential(
       row.session === input.session
   );
   const { session: _session, configPath: _configPath, ...write } = input;
+  const sent = records.find(
+    (row) =>
+      row.type === "review_repair_attempt" &&
+      row.stage === "sending" &&
+      row.attempt_id === attempt?.id
+  );
   if (
     !attempt ||
     !isDeepStrictEqual(attempt.write_request, write) ||
     stopIsCurrent(records) ||
-    records.some(
-      (row) =>
-        row.type === "review_repair_attempt" &&
-        row.stage === "sending" &&
-        row.attempt_id === attempt.id
-    )
+    (sent && !replayRepairWrite(attempt, write, input.session))
   ) {
     throw new Error("No fresh bound repair attempt for the worker");
   }
@@ -145,17 +146,28 @@ async function withOwnerCredential(
   const auth = await authenticatedAct(config, input.source, bearer, input.session, send);
   if (!auth.tokenId?.trim()) throw new Error("The repair credential did not identify its token");
 
-  const { id: _id, at: _at, ...fields } = attempt;
-  await ledger.append(
-    newEntry({
-      ...fields,
-      stage: "sending",
-      attempt_id: attempt.id,
-      judge_session: input.session,
-      token_id: auth.tokenId,
-    }),
-    { ifLatest: attempt.id, ifRunning: true }
-  );
+  if (sent) {
+    if (
+      sent.session !== input.session ||
+      sent.judge_session !== input.session ||
+      sent.token_id !== auth.tokenId ||
+      !isDeepStrictEqual(sent.write_request, write)
+    ) {
+      throw new Error("The repair replay credential differs from the recorded sender");
+    }
+  } else {
+    const { id: _id, at: _at, ...fields } = attempt;
+    await ledger.append(
+      newEntry({
+        ...fields,
+        stage: "sending",
+        attempt_id: attempt.id,
+        judge_session: input.session,
+        token_id: auth.tokenId,
+      }),
+      { ifLatest: attempt.id, ifRunning: true }
+    );
+  }
   if (stopIsCurrent(await ledger.readDays()))
     throw new Error("The proxy stopped before the repair write");
   const path =

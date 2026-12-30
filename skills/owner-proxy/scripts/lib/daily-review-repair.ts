@@ -5,13 +5,18 @@ import {
   type NoticeTarget,
   RepairRefused,
   type ReviewRepairDelivery,
+  type ReviewRepairRequest,
   type ReviewRepairResult,
   replacementOf,
   text,
 } from "./daily-review-repair-contract.ts";
 import { dispatchRepair } from "./daily-review-repair-dispatch.ts";
 import { githubRepair } from "./daily-review-repair-github.ts";
-import { reviewRepairJournal, savedRepairReceipt } from "./daily-review-repair-journal.ts";
+import {
+  replayRepairWrite,
+  reviewRepairJournal,
+  savedRepairReceipt,
+} from "./daily-review-repair-journal.ts";
 import { sendRepairNotice } from "./daily-review-repair-notice.ts";
 import type { ProxyEntry } from "./entry.ts";
 import { stopIsCurrent } from "./judge-work.ts";
@@ -100,6 +105,7 @@ export async function repairDailyReviewAct(
       const { operation } = prepared;
       notice = operation.notice;
       let attempt = journal.find((row) => row.stage === "repair");
+      let write: ReviewRepairRequest | undefined;
       if (attempt) {
         const sent = sender(records, attempt.id);
         repair = await prepared.receipt(
@@ -107,13 +113,16 @@ export async function repairDailyReviewAct(
           attempt.id,
           text(sent?.token_id) ? sent.token_id : undefined
         );
+        if (!repair && prepared.current && operation.write) {
+          write = replayRepairWrite(attempt, operation.write(attempt.id), delivery.session);
+        }
       } else if (prepared.current) {
         if (operation.write) {
           const fresh = await ledger.readDays();
           if (blocked(fresh)) throw new RepairRefused("The proxy stopped or the item is off");
           if (history(fresh).length) throw new LedgerConflictError("A repair already started");
           const pending = journalEntry("repair");
-          const write = operation.write(pending.id);
+          write = operation.write(pending.id);
           attempt = await ledger.append(
             { ...pending, write_request: write },
             {
@@ -121,22 +130,24 @@ export async function repairDailyReviewAct(
               ifRunning: true,
             }
           );
-          if (blocked(await ledger.readDays()))
-            throw new RepairRefused("The proxy stopped or the item is off");
-          await delivery.request(write).catch((error: unknown) => {
-            if (error instanceof RepairRefused) throw error;
-          });
-          const sent = sender(await ledger.readDays(), attempt.id);
-          repair = await prepared.readBack(
-            attempt.session,
-            attempt.id,
-            text(sent?.token_id) ? sent.token_id : undefined
-          );
         } else {
           repair = await prepared.receipt(delivery.session, "");
         }
       } else {
         throw new RepairRefused("The current source does not match the confirmed act");
+      }
+      if (attempt && write) {
+        if (blocked(await ledger.readDays()))
+          throw new RepairRefused("The proxy stopped or the item is off");
+        await delivery.request(write).catch((error: unknown) => {
+          if (error instanceof RepairRefused) throw error;
+        });
+        const sent = sender(await ledger.readDays(), attempt.id);
+        repair = await prepared.readBack(
+          attempt.session,
+          attempt.id,
+          text(sent?.token_id) ? sent.token_id : undefined
+        );
       }
       if (!repair)
         return { state: "unknown", reason: "The repair did not read back from its source" };
@@ -159,15 +170,25 @@ export async function repairDailyReviewAct(
     records = await ledger.readDays();
     if (blocked(records)) throw new RepairRefused("The proxy stopped or the item is off");
     const noticeAttempt = history(records).find((row) => row.stage === "notice");
-    const noticeReceipt = await sendRepairNotice(ctx, notice, repair, noticeAttempt, async () => {
-      const attempt = await append("notice", {}, latestItem(records, original)?.id);
-      if (blocked(await ledger.readDays()))
-        throw new RepairRefused("The proxy stopped or the item is off");
-      return attempt;
+    const noticeReceipt = await sendRepairNotice(ctx, notice, repair, noticeAttempt, {
+      async claim(request) {
+        const pending = journalEntry("notice");
+        return ledger.append(
+          { ...pending, write_request: request(pending) },
+          { ifLatest: latestItem(records, original)?.id, ifRunning: true }
+        );
+      },
+      async beforeSend() {
+        if (blocked(await ledger.readDays()))
+          throw new RepairRefused("The proxy stopped or the item is off");
+      },
     });
     if (!noticeReceipt)
       return { state: "unknown", reason: "The notice did not read back from its source" };
-    await append("done", { repair, notice: noticeReceipt });
+    const finished = await ledger.readDays();
+    if (!history(finished).some((row) => row.stage === "done")) {
+      await append("done", { repair, notice: noticeReceipt }, latestItem(finished, original)?.id);
+    }
     return { state: "confirmed", repair, notice: noticeReceipt };
   } catch (error) {
     const state =

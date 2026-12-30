@@ -42,9 +42,10 @@ const save = () => writeFileSync(file, JSON.stringify(state));
 const print = (value) => console.log(JSON.stringify(value));
 const path = flag('--path');
 const write = args.includes('--method');
-if (command === 'artifact') {
-  if (state.markdown !== undefined || flag('--issue') !== 'TEST-7') process.exit(73);
-  state.markdown = await Bun.stdin.text();
+if (command === 'artifact' || (path === '/api/v1/issues/TEST-7/artifacts' && write)) {
+  if (state.markdown !== undefined || (command === 'artifact' && flag('--issue') !== 'TEST-7')) process.exit(73);
+  const input = await Bun.stdin.text();
+  state.markdown = command === 'artifact' ? input : JSON.parse(input).content;
   save();
   print({id:'review-document'});
 } else if (command === 'comment' && flag('--ref') === 'dispatch://TEST-7') {

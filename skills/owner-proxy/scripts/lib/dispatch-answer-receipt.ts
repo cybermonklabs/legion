@@ -1,3 +1,4 @@
+import { isIP } from "node:net";
 import { dispatchOrigin } from "./act-request.ts";
 import { dispatchAskTarget } from "./dispatch-ask.ts";
 import { asObject, stringField, stringsField } from "./json.ts";
@@ -21,9 +22,14 @@ export function dispatchReceiptOrigin(
     const publicOrigin = dispatchOrigin(origin);
     const url = new URL(publicOrigin);
     const host = url.hostname.replace(/\.$/, "");
+    const address = host.startsWith("[") ? host.slice(1, -1) : host;
+    const labels = host.split(".");
     if (
       url.protocol === "https:" &&
-      !/^(?:localhost$|127\.|\[::1\]$)/.test(host) &&
+      isIP(address) === 0 &&
+      host.length <= 253 &&
+      labels.length > 1 &&
+      labels.every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)) &&
       !/\.(?:localhost|local|svc)$/.test(host)
     )
       return publicOrigin;

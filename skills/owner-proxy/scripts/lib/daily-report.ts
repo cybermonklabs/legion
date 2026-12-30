@@ -11,7 +11,7 @@ import {
   isDispatchEventId,
 } from "./dispatch-answer-receipt.ts";
 import type { ProxyEntry } from "./entry.ts";
-import { asObject } from "./json.ts";
+import { asObject, field, stringField } from "./json.ts";
 import type { DailyRunReport } from "./run-report-file.ts";
 
 export interface FeedbackCounts {
@@ -29,20 +29,20 @@ export function actTime(entry: ProxyEntry): string {
   if (entry.type === "owner_answer" && typeof entry.answered_at === "string")
     return entry.answered_at;
   const receipt = asObject(entry.receipt);
+  const readBack = asObject(entry.read_back);
   if (typeof entry.acted_at === "string") return entry.acted_at;
-  const answer = asObject(receipt?.answer);
-  const review = asObject(receipt?.review);
-  for (const time of [
-    asObject(entry.owner_answer)?.at,
-    answer?.at,
-    review?.submitted_at,
-    review?.created_at,
-    receipt?.at,
-    entry.sent_at,
-  ]) {
-    if (typeof time === "string" && Number.isFinite(Date.parse(time))) return time;
-  }
-  return entry.at;
+  const answer = asObject(receipt?.answer ?? readBack?.answer);
+  const review = asObject(receipt?.review ?? readBack?.review);
+  return (
+    sourceTime(
+      asObject(entry.owner_answer)?.at,
+      answer?.at,
+      review?.submitted_at,
+      review?.created_at,
+      receipt?.at,
+      entry.sent_at
+    ) ?? entry.at
+  );
 }
 
 export function costByKind(records: readonly ProxyEntry[], from: Date, to: Date) {
@@ -84,6 +84,54 @@ function repairKey(entry: ProxyEntry) {
   return JSON.stringify([entry.repair_of, entry.correction_id]);
 }
 
+function sourceTime(...values: unknown[]): string | undefined {
+  return values.find(
+    (value): value is string => typeof value === "string" && Number.isFinite(Date.parse(value))
+  );
+}
+
+function reversal(row: ProxyEntry) {
+  if (!row.item || row.type !== "stale_caught" || row.undo_state !== "reversed") return;
+  const proof = asObject(row.undo_read_back);
+  const review = asObject(proof?.review);
+  if (row.kind === "deployments" && review?.state === "rejected") {
+    const identity = review.id ?? stringField(review, "comment");
+    const itemUrl = URL.parse(row.item);
+    if (!identity || itemUrl?.origin !== "https://github.com") return;
+    const link = URL.parse(stringField(review, "html_url"));
+    const receipt =
+      link?.origin === itemUrl.origin &&
+      (link.pathname === itemUrl.pathname || link.pathname.startsWith(`${itemUrl.pathname}/`))
+        ? link.href
+        : row.item;
+    return {
+      key: JSON.stringify(["undo", row.kind, row.item, String(identity)]),
+      at: sourceTime(review.submitted_at, review.created_at),
+      verdict: "rejected",
+      receipt,
+    };
+  }
+  const event = asObject(proof?.dismissal);
+  if (
+    row.kind === "code_owner_reviews" &&
+    review?.state === "DISMISSED" &&
+    event?.event === "review_dismissed" &&
+    review.id !== undefined &&
+    field(event.dismissed_review, "review_id") === review.id
+  ) {
+    const eventId = String(event.id);
+    const receipt = /^[1-9]\d*$/.test(eventId)
+      ? `${row.item}#event-${eventId}`
+      : stringField(review, "html_url");
+    return {
+      key: JSON.stringify(["undo", row.kind, row.item, String(review.id)]),
+      at: sourceTime(event.created_at),
+      verdict: "dismissed",
+      receipt,
+    };
+  }
+}
+
 function previousReports(
   records: readonly ProxyEntry[],
   fileReports: readonly DailyRunReport[],
@@ -98,13 +146,13 @@ function previousReports(
     (row) => row.type === "daily_report" && (row.state === "sent" || row.state === "local")
   );
   for (const row of [...completed, ...fileReports]) {
-    if (typeof row.day !== "string" || row.day >= cutoff.slice(0, 10)) continue;
+    if (typeof row.day !== "string") continue;
     const end = Date.parse(`${row.day}${cutoff.slice(10)}`);
     if (!Number.isFinite(end)) continue;
     const start = end - duration;
     if (Array.isArray(row.act_keys)) {
       for (const key of row.act_keys) if (typeof key === "string") keys.add(key);
-    } else if (typeof row.acts === "number" && row.acts > 0) {
+    } else if (row.day < cutoff.slice(0, 10) && typeof row.acts === "number" && row.acts > 0) {
       legacy.push({ start, end, recorded: Date.parse(row.at) });
     }
   }
@@ -227,8 +275,8 @@ export async function renderDailyReport({
   const { keys: seenActs, legacy } = previousReports(records, fileReports, from, to);
   const actKeys: string[] = [];
   const correctionEntryIds: string[] = [];
-  function includeAct(row: ProxyEntry, key: string) {
-    const time = Date.parse(actTime(row));
+  function includeAct(row: ProxyEntry, key: string, sourceAt = actTime(row)) {
+    const time = Date.parse(sourceAt);
     const recorded = Date.parse(row.at);
     if (
       !Number.isFinite(time) ||
@@ -258,12 +306,14 @@ export async function renderDailyReport({
         typeof row.link === "string" &&
         row.link.length > 0 &&
         asObject(readBack?.review) !== null;
-      if (row.item && (row.type === "confirmed" || sourceAcceptedStaleAct)) {
-        const receipt = asObject(row.receipt);
-        const identity =
-          row.source_event_id ?? row.source_id ?? row.intent_id ?? receipt?.id ?? row.id;
-        const key = JSON.stringify([kind, row.item, String(identity)]);
-        if (!includeAct(row, key)) continue;
+      const receipt = asObject(row.receipt);
+      const identity =
+        row.source_event_id ?? row.source_id ?? row.intent_id ?? receipt?.id ?? row.id;
+      if (
+        row.item &&
+        (row.type === "confirmed" || sourceAcceptedStaleAct) &&
+        includeAct(row, JSON.stringify([kind, row.item, String(identity)]))
+      ) {
         const canCorrect = allowCorrectionReply && row.type === "confirmed";
         const correction = canCorrect ? ` Correction prefix: \`Correct act ${row.id}:\`.` : "";
         if (canCorrect) correctionEntryIds.push(row.id);
@@ -282,13 +332,23 @@ export async function renderDailyReport({
           `- Proxy act at ${actTime(row)} on ${sourceLink(row.item, row.item)}. Verdict: ${inlineMarkdown(decision ?? "unavailable")}. ${act}.${correction}`
         );
       }
+      const undo = reversal(row);
+      if (row.item && undo && includeAct(row, undo.key, undo.at ?? row.at)) {
+        const at = undo.at ? ` at ${undo.at}` : "";
+        const recorded = undo.at ? "" : ` Source time unavailable. Recorded at ${row.at}.`;
+        const link = undo.receipt
+          ? sourceLink("Reversal receipt", undo.receipt)
+          : "Exact reversal receipt unavailable";
+        lines.push(
+          `- Reversal${at} on ${sourceLink(row.item, row.item)}. Verdict: ${undo.verdict}. ${link}.${recorded}`
+        );
+      }
       if (row.type === "review_repair_attempt" && row.stage === "repaired" && row.item) {
-        const receipt = asObject(row.receipt);
         if (
           typeof receipt?.at === "string" &&
           typeof receipt.link === "string" &&
           repairAttempts.has(repairKey(row)) &&
-          includeAct(row, JSON.stringify(["repair", row.repair_of, row.correction_id]))
+          includeAct(row, JSON.stringify(["repair", row.repair_of, row.correction_id]), receipt.at)
         ) {
           const correction =
             typeof row.correction_id === "string" ? corrections.get(row.correction_id) : undefined;
@@ -354,7 +414,7 @@ export async function renderDailyReport({
     lines.splice(
       4,
       0,
-      "Exact Dispatch answer links require a valid HTTPS origin in DISPATCH_PUBLIC_URL or an attested isolated Dispatch origin.",
+      "Exact Dispatch answer links require DISPATCH_PUBLIC_URL to be an HTTPS origin with a DNS hostname, or an attested isolated Dispatch origin.",
       ""
     );
   if (correctionEntryIds.length)

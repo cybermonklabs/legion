@@ -1,11 +1,36 @@
+import { isDeepStrictEqual } from "node:util";
 import type { Kind } from "./config.ts";
-import { type ReviewRepairReceipt, text, time } from "./daily-review-repair-contract.ts";
+import {
+  type ReviewRepairReceipt,
+  type ReviewRepairRequest,
+  text,
+  time,
+} from "./daily-review-repair-contract.ts";
 import { isDispatchEventId } from "./dispatch-answer-receipt.ts";
 import { newEntry, type ProxyEntry } from "./entry.ts";
 import { asObject } from "./json.ts";
 import type { Ledger } from "./ledger.ts";
 
 const journalType = "review_repair_attempt";
+const dispatchKeyRetentionMs = 24 * 60 * 60 * 1_000;
+
+export function replayRepairWrite(
+  attempt: ProxyEntry,
+  write: ReviewRepairRequest,
+  session: string
+): ReviewRepairRequest | undefined {
+  const age = Date.now() - Date.parse(attempt.at);
+  if (
+    write.source === "dispatch" &&
+    write.key === attempt.id &&
+    attempt.session === session &&
+    age >= 0 &&
+    age < dispatchKeyRetentionMs &&
+    isDeepStrictEqual(attempt.write_request, write)
+  ) {
+    return attempt.write_request as ReviewRepairRequest;
+  }
+}
 
 export function savedRepairReceipt(value: unknown): ReviewRepairReceipt | undefined {
   const data = asObject(value);

@@ -2,11 +2,14 @@ import {
   type NoticeTarget,
   type RepairContext,
   RepairRefused,
+  type ReviewRepairDelivery,
   type ReviewRepairReceipt,
+  type ReviewRepairRequest,
   sameLogin,
   text,
   time,
 } from "./daily-review-repair-contract.ts";
+import { replayRepairWrite } from "./daily-review-repair-journal.ts";
 import type { ProxyEntry } from "./entry.ts";
 import { field } from "./json.ts";
 
@@ -15,51 +18,80 @@ export async function sendRepairNotice(
   target: NoticeTarget,
   repair: ReviewRepairReceipt,
   attempt: ProxyEntry | undefined,
-  claim: () => Promise<ProxyEntry>
+  checkpoint: {
+    claim: (request: (entry: ProxyEntry) => ReviewRepairRequest) => Promise<ProxyEntry>;
+    beforeSend: () => Promise<void>;
+  }
 ): Promise<ReviewRepairReceipt | undefined> {
-  const send = !attempt;
-  const started = attempt ?? (await claim());
   const detail = target.newerRun
     ? `Run ${original.item} already proceeded. It needs ${target.newerRun}.`
     : `The owner corrected the proxy's act on ${original.item}. The repair is recorded at ${repair.link}.`;
-  const body =
+  const marker = (id: string) => `<!-- owner-proxy-repair-notice:${id} -->`;
+  const noticeBody = (id: string) =>
     `${target.source === "github" ? `@${target.recipient} ` : ""}${detail}\n\n` +
-    `Owner correction ${correction.link}\n\n<!-- owner-proxy-repair-notice:${started.id} -->`;
-  if (send) {
-    await delivery
-      .request({
-        source: target.source,
-        path: target.path,
-        authority: "session",
-        key: started.id,
-        body:
-          target.source === "dispatch"
-            ? {
-                body,
-                actor: { kind: "session", id: started.session },
-                mentions: [{ target: target.recipient }],
-                ...(target.thread && { ask_id: target.thread }),
-              }
-            : { body },
-      })
-      .catch(() => undefined);
+    `Owner correction ${correction.link}\n\n${marker(id)}`;
+  const request = (entry: ProxyEntry): ReviewRepairRequest => {
+    const body = noticeBody(entry.id);
+    return {
+      source: target.source,
+      path: target.path,
+      authority: "session",
+      key: entry.id,
+      body:
+        target.source === "dispatch"
+          ? {
+              body,
+              actor: { kind: "session", id: entry.session },
+              mentions: [{ target: target.recipient }],
+              ...(target.thread && { ask_id: target.thread }),
+            }
+          : { body },
+    };
+  };
+  const started = attempt ?? (await checkpoint.claim(request));
+  const read = () =>
+    readNotice(delivery, target, started.session, noticeBody(started.id), marker(started.id));
+  if (attempt) {
+    const receipt = await read();
+    if (receipt !== undefined) return receipt ?? undefined;
   }
+  const expected = request(started);
+  const write = attempt ? replayRepairWrite(started, expected, delivery.session) : expected;
+  if (!write) return;
+  await checkpoint.beforeSend();
+  await delivery.request(write).catch((error: unknown) => {
+    if (error instanceof RepairRefused) throw error;
+  });
+  return (await read()) ?? undefined;
+}
+
+async function readNotice(
+  delivery: ReviewRepairDelivery,
+  target: NoticeTarget,
+  session: string,
+  body: string,
+  marker: string
+): Promise<ReviewRepairReceipt | null | undefined> {
   const path =
     target.source === "github"
       ? `${target.path}?per_page=100&sort=created&direction=desc`
       : target.path;
   const rows = await delivery.request({ source: target.source, path });
-  if (!Array.isArray(rows)) throw new RepairRefused("The notice list could not be read");
+  if (!Array.isArray(rows)) throw new Error("The notice list could not be read");
+  let invalidProof = false;
   for (const row of rows) {
     const id = field(row, "id");
     const at = field(row, "created_at");
-    if (field(row, "body") !== body || !time(at)) continue;
+    const content = field(row, "body");
+    if (typeof content === "string" && !content.includes(marker)) continue;
+    invalidProof = true;
+    if (content !== body || !time(at)) continue;
     if (target.source === "dispatch") {
       const writer = field(row, "author");
       if (
         text(id) &&
         field(writer, "kind") === "session" &&
-        field(writer, "id") === started.session &&
+        field(writer, "id") === session &&
         !field(row, "deleted_at") &&
         (!target.thread || field(row, "ask_id") === target.thread) &&
         (!target.artifactId ||
@@ -79,4 +111,5 @@ export async function sendRepairNotice(
         return { id: String(id), link, at };
     }
   }
+  if (invalidProof) return null;
 }
