@@ -30,6 +30,7 @@ func (k *ruleWarmupCluster) EndWarmup(context.Context, string) error {
 }
 
 func TestWarmupUsesReadDecayAndStableCPUForEveryShape(t *testing.T) {
+	t.Parallel()
 	var fixture struct {
 		StartedAt time.Time `json:"started_at"`
 		CPU       []float64 `json:"cpu_percent"`
@@ -42,6 +43,7 @@ func TestWarmupUsesReadDecayAndStableCPUForEveryShape(t *testing.T) {
 	for _, shape := range []string{"ep-32-cache", "alone-32", "prod-32"} {
 		for _, control := range []string{"stored", "reads never fall", "CPU changes", "missing minute"} {
 			t.Run(shape+"/"+control, func(t *testing.T) {
+				t.Parallel()
 				start := fixture.StartedAt
 				now := start.Add(40 * time.Minute)
 				points := func(metric string) []cloudsqlPoint {
@@ -122,6 +124,7 @@ func TestWarmupUsesReadDecayAndStableCPUForEveryShape(t *testing.T) {
 }
 
 func TestWarmupFileGivesReplayAndNeighbourOneEnd(t *testing.T) {
+	t.Parallel()
 	start := time.Date(2026, 12, 29, 9, 38, 36, 0, time.UTC)
 	file := filepath.Join(t.TempDir(), "warmup-done")
 	if err := os.WriteFile(file, nil, 0o600); err != nil {
