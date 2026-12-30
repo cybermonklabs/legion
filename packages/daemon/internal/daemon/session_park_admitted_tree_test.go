@@ -114,13 +114,29 @@ func TestASessionsCommittedParkOfAnAdmittedRootEndsItsOpenChildsWorkerProcess(t 
 	t.Logf("wall time %s", time.Since(began))
 }
 
+type admittedParkOptions struct {
+	dispatchEnv  func(project string) []string
+	afterProject func(t *testing.T, board *scratchDispatch, project string)
+	tokenBroker  bool
+}
+
 func newAdmittedParkRig(t *testing.T, names ...string) *admittedParkRig {
+	t.Helper()
+	return newAdmittedParkRigWith(t, admittedParkOptions{}, names...)
+}
+
+func newAdmittedParkRigWith(t *testing.T, options admittedParkOptions, names ...string) *admittedParkRig {
 	t.Helper()
 	p := &admittedParkRig{pids: t.TempDir()}
 	wrapper := filepath.Join(p.pids, "legion")
 	var standIn string
 	p.idleWakeRig = newIdleRigWith(t, idleRigOptions{
-		configure: func(cfg *config.Config) { cfg.AdmissionCap = 4 * len(names) },
+		configure: func(cfg *config.Config) {
+			cfg.AdmissionCap = 4 * len(names)
+			if options.tokenBroker {
+				cfg.DispatchTokenBroker = true
+			}
+		},
 		launchTools: func(o *sandbox.Options) {
 			if o.Tools.Legion == standIn {
 				o.Tools.Legion = wrapper
@@ -133,13 +149,20 @@ func newAdmittedParkRig(t *testing.T, names ...string) *admittedParkRig {
 			if err := execfile.Write(wrapper, []byte(script), 0o755); err != nil {
 				t.Fatalf("write the legion wrapper that records each role process's pid: %v", err)
 			}
-			p.board = startScratchDispatchOn(t, scratchDispatchOptions{natsURL: r.natsURL, env: []string{"ENVOY_URL=" + r.listener.url}})
+			env := []string{"ENVOY_URL=" + r.listener.url}
+			if options.dispatchEnv != nil {
+				env = append(env, options.dispatchEnv(r.cfg.Project)...)
+			}
+			p.board = startScratchDispatchOn(t, scratchDispatchOptions{natsURL: r.natsURL, env: env})
 			r.cfg.DispatchURL = p.board.base
 			if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(p.board.token+"\n"), 0o600); err != nil {
 				t.Fatalf("write the scratch Dispatch bearer: %v", err)
 			}
 			dispatchCall(t, p.board.base, http.MethodPost, "/api/v1/projects", map[string]any{"key": r.cfg.Project, "name": "Admitted park"}, nil)
 			dispatchCall(t, p.board.base, http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": liveRepo}, nil)
+			if options.afterProject != nil {
+				options.afterProject(t, p.board, r.cfg.Project)
+			}
 			for i, name := range names {
 				tree := admittedParkTree{name: name, root: r.cfg.Project + "-" + strconv.Itoa(i+1),
 					child: r.cfg.Project + "-" + strconv.Itoa(len(names)+i+1)}
@@ -185,7 +208,7 @@ func newAdmittedParkRig(t *testing.T, names ...string) *admittedParkRig {
 	})
 	for _, tree := range p.trees {
 		if key := createDispatchIssue(t, p.board.base, tree.name, map[string]any{
-			"project": p.cfg.Project, "title": "Open child " + tree.name, "parent": tree.root,
+			"project": p.cfg.Project, "title": "Open child " + tree.name, "parent": tree.root, "labels": []string{"legion"},
 		}, asPerson); key != tree.child {
 			t.Fatalf("Dispatch made %s, want the child %s", key, tree.child)
 		}
@@ -606,8 +629,8 @@ func (p *admittedParkRig) worker(t *testing.T, key string) admittedParkWorker {
 		}
 		return false
 	}) {
-		t.Fatalf("no worker process of %s is registered and working: %s\nclaims: %+v\nthe daemon's log lines naming %s:\n%s\n%s",
-			key, last, p.api.claims(), key, p.logLines(key, 200), p.diagnose())
+		t.Fatalf("no worker process of %s is registered and working: %s\nclaims: %+v\nthe daemon's log lines naming %s:\n%s\n%s\n%s",
+			key, last, p.api.claims(), key, p.logLines(key, 200), p.admissionReading(t, key), p.diagnose())
 	}
 	return found
 }
@@ -623,6 +646,53 @@ func (p *admittedParkRig) logLines(key string, most int) string {
 		named = append(named[:most/2], append([]string{fmt.Sprintf("… %d lines left out …", len(named)-most)}, named[len(named)-most/2:]...)...)
 	}
 	return strings.Join(named, "\n")
+}
+
+func (p *admittedParkRig) admissionReading(t *testing.T, key string) string {
+	t.Helper()
+	var out strings.Builder
+	for _, tree := range p.trees {
+		if tree.child == key || tree.root == key {
+			fmt.Fprintf(&out, "the same filter finds %d daemon log lines naming %s and %d naming %s\n",
+				admittedParkLines(p.logLines(tree.root, 1<<30)), tree.root, admittedParkLines(p.logLines(tree.child, 1<<30)), tree.child)
+		}
+	}
+	if read := readIssue(t, p.pool, key); read != nil {
+		parent := "none"
+		if read.Parent != nil {
+			parent = *read.Parent
+		}
+		fmt.Fprintf(&out, "the daemon records %s: tree %q, parent %s, status %s, dispatch status %s, phase %s, last dispatch seq %d, handed over %t, stopped by %q\n",
+			key, read.Tree, parent, read.Status, read.DispatchStatus, read.Phase, read.LastDispatchSeq, read.HandedOver, read.StoppedBy)
+	} else {
+		fmt.Fprintf(&out, "the daemon holds no record of %s\n", key)
+	}
+	var slotted bool
+	_ = p.pool.QueryRow(t.Context(), `select exists (select 1 from slots where issue = $1)`, key).Scan(&slotted)
+	fmt.Fprintf(&out, "%s holds an admission slot: %t\n", key, slotted)
+	status, workflow := dispatchAnswerAs(t, p.board.base, http.MethodGet, "/api/v2/issues/"+key+"/workflow", nil, asPerson)
+	if len(workflow) > 4000 {
+		workflow = workflow[:4000]
+	}
+	fmt.Fprintf(&out, "Dispatch's workflow of %s (%d): %s\n", key, status, workflow)
+	if stream, err := p.js.Stream(t.Context(), "ENVOY_NOTIFICATIONS"); err == nil {
+		consumers := stream.ListConsumers(t.Context())
+		for info := range consumers.Info() {
+			fmt.Fprintf(&out, "consumer %s: pending %d, ack pending %d, redelivered %d, delivered stream seq %d, ack floor stream seq %d, filters %v\n",
+				info.Name, info.NumPending, info.NumAckPending, info.NumRedelivered, info.Delivered.Stream, info.AckFloor.Stream, info.Config.FilterSubjects)
+		}
+		if err := consumers.Err(); err != nil {
+			fmt.Fprintf(&out, "list the notification stream's consumers: %v\n", err)
+		}
+	}
+	return out.String()
+}
+
+func admittedParkLines(text string) int {
+	if text == "" {
+		return 0
+	}
+	return strings.Count(text, "\n") + 1
 }
 
 func (p *admittedParkRig) liveWorkers(key string) []admittedParkWorker {
