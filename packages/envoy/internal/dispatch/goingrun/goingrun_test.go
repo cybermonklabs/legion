@@ -227,9 +227,9 @@ func TestRunRetainsFirstStepAndFirstTextTimes(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	appendFrame("tool", `{}`)
+	appendFrame("call", `{}`)
 	if first := read(); first.FirstStepAt != nil || first.FirstTextAt != nil {
-		t.Fatalf("tool frame set first times: %+v", first)
+		t.Fatalf("call frame set first times: %+v", first)
 	}
 	step(1, Frame{Name: "reply", Data: []byte(`{"text":""}`)})
 	first := read()
