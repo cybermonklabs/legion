@@ -36,6 +36,7 @@ import {
 } from "../writes/keyed-write";
 import { editBlocks } from "./block-spans";
 import {
+  composerSend,
   type HeldSend,
   type HeldSendOutcome,
   type HeldSends,
@@ -107,6 +108,77 @@ function retryHeld(store: HeldSends, mutationKey: MutationKey): void {
     throw new Error(`no refused send under ${String(mutationKey)}`);
   }
   store.retry(mutationKey);
+}
+
+for (const { owner, path } of [
+  {
+    owner: { issueKey: "CORE-1", kind: "issue" },
+    path: "/api/v1/issues/CORE-1/comments",
+  },
+  {
+    owner: { artifactId: "notes", kind: "artifact", project: "CORE" },
+    path: "/api/v1/artifacts/notes/comments",
+  },
+] as const) {
+  test.each(["automatic resume", "manual Retry"] as const)(
+    `${path} keeps the saved POST across reload on %s`,
+    async (takeUp) => {
+      const tab = keptTab();
+      const mutationKey = ["comment-composer", path];
+      const key = keyMinted(Date.now());
+      const draft = { ...request.draft, body: "Text in the restored composer" };
+      const manual = takeUp === "manual Retry";
+      expect(
+        tab.page().keep({
+          carried: "POST",
+          detail: composerSend.keep?.({
+            draft: { ask: request.ask, draft },
+            mutationKey,
+            request: { ...request, draft, owner, sendKey: key },
+          }),
+          key,
+          keyed: true,
+          kind: composerSend.name,
+          label: "Comment",
+          login: "alice",
+          made: "posted",
+          presentation: "composer",
+          pressedAt: Date.now(),
+          request: {
+            body: { body: "The original POST body", reply_to: "first-comment" },
+            method: "POST",
+            path,
+          },
+          sent: true,
+          state: manual
+            ? { refusal: { kind: "stopped" }, status: "refused" }
+            : { status: "sending" },
+          target: null,
+        })
+      ).toBe(true);
+      const fetch = spyOn(globalThis, "fetch").mockResolvedValueOnce(
+        Response.json({ id: "restored-comment" }, { status: 201 })
+      );
+      try {
+        const { held, writes } = heldOf(tab);
+        writes.resume("alice");
+        if (manual) {
+          expect(fetch).not.toHaveBeenCalled();
+          retryHeld(held, mutationKey);
+        }
+        await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+        const [sentPath, init] = fetch.mock.calls[0] ?? [];
+        expect(sentPath).toBe(path);
+        expect(init?.method).toBe("POST");
+        expect(init?.body).toBe('{"body":"The original POST body","reply_to":"first-comment"}');
+        expect(new Headers(init?.headers).get("Idempotency-Key")).toBe(key);
+        await waitFor(() => expect(held.get(mutationKey)).toBeUndefined());
+      } finally {
+        fetch.mockRestore();
+        tab.close();
+      }
+    }
+  );
 }
 
 test("one send per composer name: out refuses another, refused gives way", async () => {
