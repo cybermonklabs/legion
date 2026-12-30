@@ -11,7 +11,7 @@ export function ReplyButton({
   onClick: () => void;
 }): ReactNode {
   return (
-    <span className="flex size-11 shrink-0 items-center justify-center md:size-8 any-pointer-coarse:size-auto xl:any-pointer-coarse:size-11">
+    <span className="flex size-11 shrink-0 items-center justify-center md:size-8 any-pointer-coarse:size-[44px] [&>button]:max-h-full [&>button]:max-w-full">
       <IconButton
         data-comment-reply={comment}
         icon="reply"

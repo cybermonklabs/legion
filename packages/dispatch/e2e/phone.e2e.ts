@@ -760,6 +760,42 @@ async function expectStacked(control: Locator): Promise<void> {
   }
 }
 
+// SLOW(>=2s): Opens a conversation at two font sizes.
+test("Reply keeps its place beside Copy when the reader changes the font size @phone", async ({
+  browser,
+}) => {
+  await createProject({ key: "FONT", name: "Font sizes" });
+  const issue = await createIssue({ project: "FONT", title: "A reply in a thread" });
+  const message = await createMessage(issue.key, { body: "The build is green." });
+  await createMessage(issue.key, { body: "Thank you.", in_reply_to: message.id });
+  for (const { font, width } of [
+    { font: 14, width: 390 },
+    { font: 32, width: 280 },
+  ]) {
+    const context = await asUser(browser, "alice", {
+      hasTouch: true,
+      isMobile: true,
+      viewport: { height: 800, width },
+    });
+    try {
+      const page = await context.newPage();
+      await setDefaultFont(page, font);
+      await page.goto(`/issues/${issue.key}/conversation`);
+      const turn = page.locator("li[data-reply]");
+      const reply = turn.getByRole("button", { exact: true, name: "Reply" });
+      await expect(reply).toBeVisible();
+      const copy = await turn.getByRole("button", { name: /^Copy reference/ }).boundingBox();
+      const box = await reply.boundingBox();
+      if (copy === null || box === null) throw new Error("The reply has no buttons");
+      expect.soft(box, `${font} px font`).toMatchObject({ height: 44, width: 44 });
+      expect.soft(box.x + box.width, `${font} px font`).toBeLessThanOrEqual(width);
+      expect.soft(Math.abs(copy.y - box.y), `${font} px font`).toBeGreaterThanOrEqual(44);
+    } finally {
+      await context.close();
+    }
+  }
+});
+
 // SLOW(>=2s): Opens five pages at the reader's own font size.
 test("a page's title breaks inside its column at 280 px with a 32 px font", async ({ browser }) => {
   const login = "alexandria@example.com";

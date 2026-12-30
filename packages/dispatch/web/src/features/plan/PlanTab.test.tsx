@@ -799,7 +799,7 @@ test.each([
     const name = within(card).getByText("Steps and runs", { exact: true });
     if (path.endsWith("/plan")) await userEvent.click(name);
     await screen.findByRole("table", { name: "Steps of task t1" });
-    await waitFor(() => expect(landings.at(-1)).toBe(name.parentElement as Element));
+    await waitFor(() => expect(landings.at(-1) === name.parentElement).toBe(true));
   } finally {
     scroll.mockRestore();
     box.mockRestore();
