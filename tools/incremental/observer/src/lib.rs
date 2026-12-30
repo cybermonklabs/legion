@@ -381,7 +381,13 @@ impl Watched {
             return Ok(ended);
         }
         let (ended, lives_on) = match (self.watching.take(), self.tracing.take()) {
-            (Some(mut watching), _) => watching.wait(self.process.pid),
+            (Some(mut watching), _) => {
+                let (ended, lives_on) = watching.wait(self.process.pid);
+                if !lives_on {
+                    self.world.is_over();
+                }
+                (ended, lives_on)
+            }
             // Only the thread that traces may wait for it.
             (None, Some(thread)) => thread.join().unwrap_or((125, false)),
             (None, None) => (child::wait(self.process.pid), false),
