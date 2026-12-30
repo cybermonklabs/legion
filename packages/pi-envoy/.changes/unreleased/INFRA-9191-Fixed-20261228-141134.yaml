@@ -4,7 +4,7 @@ body: |-
   revives the subagent. Before, each copy woke the subagent for one more turn, because its
   revived session started with an empty record of what it had taken: one subagent was woken 19
   times in 8.5 hours by one message. The parent now records each direct message a subagent took
-  in its own session file (`envoy-replay-delivered`) and drops a copy it holds before any revive.
+  in its own session file (`envoy-host-record`) and drops a copy it holds before any revive.
 time: 2026-12-28T14:11:34Z
 custom:
   Issue: INFRA-9191

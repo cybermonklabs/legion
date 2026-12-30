@@ -73,7 +73,7 @@ type StatusChange struct {
 	statusChangeOptions
 	DryRun      bool   `json:"-" dispatch:"private"`
 	ExpectedSeq *int64 `json:"-" dispatch:"private"`
-	closeEdit   *closeBasisEdit
+	closeEdit   *CloseBasisEdit
 }
 
 func ParseStatusChange(input StatusChangeInput) (StatusChange, error) {
@@ -108,6 +108,7 @@ type StatusChangeStep struct {
 	IssueWriteStep `dispatch:"private"`
 	Option         string `json:"-" dispatch:"private"`
 	LastSeq        int    `json:"-" dispatch:"private"`
+	ProvenSessions bool   `json:"-" dispatch:"private"`
 }
 
 type StatusChangeRead struct {
