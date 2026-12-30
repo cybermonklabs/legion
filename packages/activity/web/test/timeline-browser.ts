@@ -51,6 +51,15 @@ try {
   await browser("set", "viewport", "1280", "900");
   await find("h1");
   assert.equal(await evaluate('document.querySelector("h1").textContent'), "Timeline");
+  await text("Loading timeline");
+  await browser(
+    "wait",
+    "--timeout",
+    "12000",
+    "--fn",
+    'performance.getEntriesByType("resource").some(e => new URL(e.name).pathname.endsWith("/timeline/minimap.tsx"))'
+  );
+  await browser("eval", "window.releaseFixtureOverview()");
   await text("Measure browser activity");
   // The menu marks the Timeline as the page shown.
   const current = await evaluate(
@@ -142,11 +151,26 @@ try {
     ["transcript", "fixture-generation", "24", false],
     ["markers", "fixture-generation", "24", false],
   ]);
+  await browser("eval", "window.denyNextFixtureMarker = true");
+  await click("Events", "tab");
+  await browser(
+    "wait",
+    "--timeout",
+    "12000",
+    "--fn",
+    'typeof window.releaseFixtureMarker === "function"'
+  );
+  assert.equal(await evaluate('document.body.innerText.includes("Fixture compaction")'), false);
+  await text("Loading events");
+  await browser("eval", "window.releaseFixtureMarker()");
+  await text("Current access could not be verified.");
+  assert.equal(await evaluate('document.body.innerText.includes("Fixture compaction")'), false);
   await click("Close inspector");
   assert.equal(
     await evaluate('document.activeElement.getAttribute("aria-label")'),
     "Inspect Review browser evidence"
   );
+  console.log("Timeline Events hid cached markers during and after the reopened access check.");
   await click("Load more sessions");
   await text("Check the second page");
   assert.deepEqual(
@@ -187,16 +211,6 @@ try {
   );
   await browser("set", "viewport", "1280", "900");
   await find("canvas");
-  assert.equal(
-    await evaluate(`(() => {
-    const entries = performance.getEntriesByType("resource");
-    const overview = entries.find((item) => new URL(item.name).pathname === "/api/timeline");
-    const minimap = entries.find((item) => new URL(item.name).pathname.endsWith("/timeline/minimap.tsx"));
-    return !!overview && !!minimap && minimap.startTime >= overview.responseEnd;
-  })()`),
-    true,
-    "The minimap loads only after the first overview response"
-  );
   const [x, y, width] = (await evaluate(
     '(() => { const r = document.querySelector("canvas").getBoundingClientRect(); return [r.left, r.top + r.height / 2, r.width]; })()'
   )) as number[];

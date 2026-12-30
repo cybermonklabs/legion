@@ -1,5 +1,5 @@
 import { Database, SQLiteError } from "bun:sqlite";
-import type { Coverage } from "../../../shared/contract";
+import { accessMessage, type Coverage } from "../../../shared/contract";
 import type { TimeParts } from "../../../shared/timeline";
 import { HttpError } from "../../http";
 import type { ReadModel } from "../../model";
@@ -35,6 +35,7 @@ export type ExploreTable = {
 };
 export type IssueEventsProof = IssueTimelineReplayProof & {
   projects: string[];
+  scopeOnly?: true;
 };
 export type ExploreRows = {
   name: string;
@@ -65,6 +66,7 @@ type SessionCoverage = TimeCoverage & {
 };
 export type ReadRequest = {
   generation: string;
+  issueScope?: IssueScope & { params: Record<string, Value> };
   statements: readonly ReadStatement[];
   explore?: {
     tables: readonly ExploreTable[];
@@ -384,16 +386,17 @@ export function readModel(model: ReadModel, request: ReadRequest): ReadResult {
       .get();
     if (current?.id !== request.generation)
       throw new ReaderError("stale_generation", "A newer snapshot replaced the one being read.");
-    let issueEventsProof: IssueEventsProof | undefined;
+    let visibilityProof: IssueEventsProof | undefined;
     const copiedEvents = explore?.tables.find(({ name }) => name === "issue_events");
     const directEvents = request.statements.find(({ issueEvents }) => issueEvents);
     const eventSource = copiedEvents ?? directEvents;
-    const scope = copiedEvents?.issueScope ?? directEvents?.issueEvents?.scope;
-    if (eventSource) {
+    const scope =
+      copiedEvents?.issueScope ?? directEvents?.issueEvents?.scope ?? request.issueScope;
+    if (eventSource || scope) {
       const wholeScope = captureWholeIssueScope(model.db, scope?.whole);
       const namedScope = captureNamedIssueScope(model.db, scope?.namedIssueKeys ?? []);
       const cte = scope?.cte ?? "WITH selected AS (SELECT issue_key FROM issues)";
-      const params = scope ? eventSource.params : {};
+      const params = scope ? (eventSource?.params ?? request.issueScope?.params ?? {}) : {};
       const project = scope?.whole?.kind === "project" ? scope.whole.project : undefined;
       const issueKeys = scope
         ? model.db
@@ -409,24 +412,34 @@ export function readModel(model: ReadModel, request: ReadRequest): ReadResult {
           namedScope,
           issueKeys,
         });
-        if (result.held) throw new HttpError(503, "source_unavailable", issueEventsUnavailable);
+        if (result.held)
+          throw new HttpError(
+            503,
+            "source_unavailable",
+            eventSource ? issueEventsUnavailable : accessMessage
+          );
         return result;
       };
-      if (issueTimelineVisibility(model.db).held)
+      if (eventSource && issueTimelineVisibility(model.db).held)
         authorize(issueTimelineProjects(model.db, cte, params, project, false));
-      const projects = issueTimelineProjects(model.db, cte, params, project, {
-        idPattern: directEvents?.issueEvents?.markerIdPattern,
-      });
+      const projects = issueTimelineProjects(
+        model.db,
+        cte,
+        params,
+        project,
+        eventSource ? { idPattern: directEvents?.issueEvents?.markerIdPattern } : false
+      );
       const { revision, witnesses, withdrawalSequence } = authorize(projects);
-      issueEventsProof = {
+      visibilityProof = {
         projects,
         wholeScope,
         namedScope,
-        issueKeys,
+        issueKeys: eventSource ? issueKeys : [...new Set([...issueKeys, ...namedScope.issueKeys])],
         revision,
         witnesses,
         withdrawalSequence,
         events: null,
+        ...(!eventSource && { scopeOnly: true }),
       };
     }
     // A rolled-back writer leaves session spans from an older generation; a session read over
@@ -461,22 +474,20 @@ export function readModel(model: ReadModel, request: ReadRequest): ReadResult {
     for (const table of built)
       counts[table.name] = build(memory, table.name, table.columns, table.read(model.db));
     memory.run("COMMIT");
-    if (issueEventsProof) {
-      if (directEvents?.issueEvents)
-        issueEventsProof.events = captureIssueEvents(
-          model.db
-            .query<IssueEvent, [Record<string, Value>]>(directEvents.issueEvents.sql)
-            .iterate(directEvents.params)
-        );
-      else if (copiedEvents?.issueScope)
-        issueEventsProof.events = captureIssueEvents(
-          memory.query<IssueEvent, []>("SELECT * FROM issue_events").iterate()
-        );
-    }
+    if (directEvents?.issueEvents && visibilityProof)
+      visibilityProof.events = captureIssueEvents(
+        model.db
+          .query<IssueEvent, [Record<string, Value>]>(directEvents.issueEvents.sql)
+          .iterate(directEvents.params)
+      );
+    else if (copiedEvents?.issueScope && visibilityProof)
+      visibilityProof.events = captureIssueEvents(
+        memory.query<IssueEvent, []>("SELECT * FROM issue_events").iterate()
+      );
     const base = {
       generation: request.generation,
       results,
-      ...(issueEventsProof && { issueEventsProof }),
+      ...(visibilityProof && { issueEventsProof: visibilityProof }),
     };
     if (!explore) return base;
     memory.run("PRAGMA query_only = ON");

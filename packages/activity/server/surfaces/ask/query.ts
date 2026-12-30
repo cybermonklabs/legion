@@ -26,6 +26,7 @@ import {
   experimentSession,
   exploreSchema,
   exploreTables,
+  issueScopeOf,
   issueSessionTimeTableName,
   issuesEvidence,
   keysOf,
@@ -295,10 +296,19 @@ export function createQuery({
         built: readingLinks(() => build(resolved)),
       }));
       try {
+        const issueScope =
+          read.receipt.scope.kind === "experiments" ? undefined : selected(read, run.focus);
         const result = reader(run.deps.model, {
           generation: read.receipt.generation,
           statements: built,
+          ...(issueScope && {
+            issueScope: {
+              ...issueScopeOf(read, issueScope.cte, run.focus),
+              params: issueScope.params,
+            },
+          }),
         });
+        if (result.issueEventsProof) run.onIssueEventsRead?.(result.issueEventsProof);
         return { read, result, built };
       } catch (cause) {
         if (cause instanceof ReaderError && cause.code === "stale_generation" && attempt === 0)
@@ -432,7 +442,6 @@ export function createQuery({
     if (!all) throw new Error("The read built no statements.");
     const built = all;
     const results = result.results;
-    if (result.issueEventsProof) run.onIssueEventsRead?.(result.issueEventsProof);
     const ctx: StoreContext = {
       read,
       store: run.store,

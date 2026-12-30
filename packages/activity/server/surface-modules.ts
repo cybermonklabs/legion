@@ -1,3 +1,4 @@
+import type { CurrentGrant } from "./access";
 import type { Route } from "./http";
 import type { Migration, ReadModel, RefreshStep } from "./model";
 import type {
@@ -36,6 +37,7 @@ export type SurfaceDependencies = {
  * request. It reads in a surface child process instead. */
 export type MainRouteDependencies = {
   dispatchOrigin?: string;
+  currentGrant?: CurrentGrant;
   /** Checks committed visibility for the projects and events used by a saved Ask result. */
   issueTimelineVisibility(
     projects: readonly string[],

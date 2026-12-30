@@ -19,8 +19,13 @@ import {
   useState,
 } from "react";
 import { type AskInput, type AskJob, askInputSchema } from "../../../../shared/ask";
-import { type Selection, selectionParams } from "../../../../shared/contract";
-import { ActivityReadError } from "../../api";
+import {
+  accessMessage,
+  accessScopeKey,
+  type Selection,
+  selectionParams,
+} from "../../../../shared/contract";
+import { ActivityReadError, isAccessRefusal } from "../../api";
 import { Answer, AskSelection, duration } from "./answer";
 import { AskNoResponseError, cancelAsk, isBusy, readAsk, startAsk } from "./api";
 
@@ -44,9 +49,16 @@ type Turn = {
   cancelError?: string;
   cancelling?: boolean;
 };
-type Thread = { draft: string; mode: Mode; turns: Turn[] };
+type Thread = { draft: string; mode: Mode; turns: Turn[]; accessRefusals: number };
+type SavedThread = { scopeKey: string; thread: Thread };
+type DrawerVisit = {
+  key: string;
+  open: boolean;
+  check?: { ids: string[]; accessRefusals: number };
+  error?: string;
+};
 
-const EMPTY_THREAD: Thread = { draft: "", mode: "scoped", turns: [] };
+const EMPTY_THREAD: Thread = { draft: "", mode: "scoped", turns: [], accessRefusals: 0 };
 const STARTERS = [
   "How many issues are in scope?",
   "Which sessions are linked to issues in scope?",
@@ -70,6 +82,21 @@ function updateLast(thread: Thread, patch: Partial<Turn>): Thread {
   const draft =
     !thread.draft && unanswered(next) && !unanswered(last) ? next.question : thread.draft;
   return { ...thread, draft, turns: [...thread.turns.slice(0, -1), next] };
+}
+
+function refusesSavedAnswers(error: unknown) {
+  return (
+    isAccessRefusal(error) ||
+    (error instanceof ActivityReadError && error.code === "stale_generation")
+  );
+}
+
+function discardSavedAnswers(thread: Thread): Thread {
+  return {
+    ...thread,
+    turns: thread.turns.filter((turn) => turn.job?.status !== "complete"),
+    accessRefusals: thread.accessRefusals + 1,
+  };
 }
 
 function startOver(thread: Thread): Thread {
@@ -122,7 +149,15 @@ function statusText(turn: Turn) {
   }
 }
 
-const TurnEntry = memo(function TurnEntry({ turn, onRetry }: { turn: Turn; onRetry?: () => void }) {
+const TurnEntry = memo(function TurnEntry({
+  turn,
+  hideAnswer,
+  onRetry,
+}: {
+  turn: Turn;
+  hideAnswer: boolean;
+  onRetry?: () => void;
+}) {
   const { job } = turn;
   const error =
     turn.requestError ??
@@ -143,7 +178,7 @@ const TurnEntry = memo(function TurnEntry({ turn, onRetry }: { turn: Turn; onRet
         </p>
       )}
       {job?.status === "complete" ? (
-        <Answer answer={job.answer} elapsedMs={job.elapsedMs} />
+        !hideAnswer && <Answer answer={job.answer} elapsedMs={job.elapsedMs} />
       ) : (
         <>
           <p className="flex flex-wrap items-center gap-2 text-sm text-text-muted">
@@ -175,7 +210,7 @@ export function AskDrawer({
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
-  const [threads, setThreads] = useState(() => new Map<string, Thread>());
+  const [threads, setThreads] = useState(() => new Map<string, SavedThread>());
   const composer = useRef<HTMLTextAreaElement>(null);
   const close = useRef<HTMLButtonElement>(null);
   const send = useRef<HTMLButtonElement>(null);
@@ -184,7 +219,17 @@ export function AskDrawer({
   const turns = useRef<HTMLOListElement>(null);
   const { selection } = request;
   const key = selectionParams(selection).toString();
-  const thread = threads.get(key) ?? EMPTY_THREAD;
+  const scopeKey = accessScopeKey(selection.scope);
+  const thread = threads.get(key)?.thread ?? EMPTY_THREAD;
+  const { accessRefusals } = thread;
+  const [visit, setVisit] = useState<DrawerVisit>({ key, open });
+  if (visit.open !== open || visit.key !== key) {
+    const ids = open
+      ? thread.turns.flatMap(({ job }) => (job?.status === "complete" ? [job.id] : []))
+      : [];
+    setVisit({ key, open, check: ids.length ? { ids, accessRefusals } : undefined });
+  }
+  const reopening = visit.check !== undefined;
   const last = thread.turns.at(-1);
   const job = last?.job;
   const working =
@@ -192,15 +237,29 @@ export function AskDrawer({
     !last.unavailable &&
     (job ? isRunning(job) : !last.requestError && !last.busy);
   const polling = working && job !== undefined && !last?.pollError && !last?.cancelling;
-  const previous = thread.turns.findLast(
-    (turn) => turn.job?.status === "complete" && !turn.expired
-  )?.job;
+  const previous = reopening
+    ? undefined
+    : thread.turns.findLast((turn) => turn.job?.status === "complete" && !turn.expired)?.job;
 
-  const update = useCallback((threadKey: string, change: (thread: Thread) => Thread) => {
-    setThreads((current) =>
-      new Map(current).set(threadKey, change(current.get(threadKey) ?? EMPTY_THREAD))
-    );
-  }, []);
+  const update = useCallback(
+    (threadKey: string, change: (thread: Thread) => Thread, discardScope = false) => {
+      setThreads((current) => {
+        const next = new Map(current);
+        next.set(threadKey, {
+          scopeKey,
+          thread: change(current.get(threadKey)?.thread ?? EMPTY_THREAD),
+        });
+        if (discardScope) {
+          for (const [key, saved] of next) {
+            if (saved.scopeKey === scopeKey)
+              next.set(key, { scopeKey, thread: discardSavedAnswers(saved.thread) });
+          }
+        }
+        return next;
+      });
+    },
+    [scopeKey]
+  );
 
   const replaceThread = useEffectEvent((question: string) => {
     const running = thread.turns.at(-1)?.job;
@@ -208,11 +267,65 @@ export function AskDrawer({
     // the server's deadline still ends the question.
     if (running && isRunning(running)) cancelAsk(running.id).catch(() => undefined);
     update(key, () => ({ ...EMPTY_THREAD, draft: question }));
+    setVisit({ key, open });
   });
 
   useEffect(() => {
     if (request.question) replaceThread(request.question);
   }, [request]);
+
+  useEffect(() => {
+    const { check } = visit;
+    if (!check || visit.error) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const changeVisit = (next: DrawerVisit) =>
+      setVisit((current) => (current === visit ? next : current));
+    void Promise.all(
+      check.ids.map(async (id) => {
+        try {
+          const answer = await readAsk(id, signal);
+          return [
+            id,
+            answer.id === id && answer.status === "complete" ? answer : undefined,
+          ] as const;
+        } catch (error) {
+          if (isUnavailableJob(error)) return [id, undefined] as const;
+          throw error;
+        }
+      })
+    ).then(
+      (answers) => {
+        if (signal.aborted) return;
+        const byId = new Map(answers);
+        update(visit.key, (current) => {
+          if (current.accessRefusals !== check.accessRefusals) return current;
+          return {
+            ...current,
+            turns: current.turns.flatMap((turn) => {
+              const id = turn.job?.id;
+              if (!id || !byId.has(id)) return [turn];
+              const job = byId.get(id);
+              return job ? [{ ...turn, job }] : [];
+            }),
+          };
+        });
+        changeVisit({ key: visit.key, open: visit.open });
+      },
+      (error: unknown) => {
+        if (signal.aborted) return;
+        controller.abort();
+        const discard = refusesSavedAnswers(error);
+        if (discard) update(visit.key, (current) => current, true);
+        changeVisit({
+          ...visit,
+          check: discard ? undefined : check,
+          error: failure(error, "Could not check saved answers."),
+        });
+      }
+    );
+    return () => controller.abort();
+  }, [visit, update]);
 
   useEffect(() => {
     if (!job || !polling) return;
@@ -226,9 +339,13 @@ export function AskDrawer({
             if (!isRunning(next) && document.activeElement === cancelButton.current) {
               send.current?.focus();
             }
-            update(key, (current) =>
-              current.turns.at(-1)?.cancelling ? current : updateLast(current, { job: next })
-            );
+            update(key, (current) => {
+              if (current.accessRefusals !== accessRefusals) return current;
+              const active = current.turns.at(-1);
+              return active?.job?.id === job.id && !active.cancelling && !active.unavailable
+                ? updateLast(current, { job: next })
+                : current;
+            });
           }
         } catch (error) {
           if (!controller.signal.aborted && isBusy(error)) {
@@ -239,16 +356,22 @@ export function AskDrawer({
                 : updateLast(current, { checkAgain: Date.now() })
             );
           } else if (!controller.signal.aborted) {
-            const unavailable = isUnavailableJob(error);
+            const discard = refusesSavedAnswers(error);
+            const unavailable = discard || isUnavailableJob(error);
             if (unavailable && document.activeElement === cancelButton.current)
               send.current?.focus();
-            update(key, (current) =>
-              current.turns.at(-1)?.cancelling
-                ? current
-                : updateLast(current, {
-                    unavailable,
-                    pollError: failure(error, "Could not check this question."),
-                  })
+            update(
+              key,
+              (current) => {
+                const active = current.turns.at(-1);
+                if (active?.job?.id !== job.id || (active.cancelling && !discard)) return current;
+                return updateLast(current, {
+                  unavailable,
+                  cancelling: false,
+                  pollError: failure(error, "Could not check this question."),
+                });
+              },
+              discard
             );
           }
         }
@@ -259,7 +382,7 @@ export function AskDrawer({
       clearTimeout(timer);
       controller.abort();
     };
-  }, [job, key, polling, update, last?.checkAgain]);
+  }, [accessRefusals, job, key, open, polling, update, last?.checkAgain]);
 
   const turnCount = thread.turns.length;
   const phase = job?.status;
@@ -287,7 +410,7 @@ export function AskDrawer({
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!input.success || working) return;
+    if (!input.success || working || reopening) return;
     const turn: Turn = { question: input.data.question, mode: thread.mode };
     update(key, (current) => ({ ...current, draft: "", turns: [...current.turns, turn] }));
     await start(input.data);
@@ -302,24 +425,35 @@ export function AskDrawer({
         update(key, startOver);
         return startAsk(selection, { ...data, previous: undefined });
       });
-      update(key, (current) => updateLast(current, { job: next }));
-    } catch (error) {
       update(key, (current) =>
         updateLast(
           current,
-          isBusy(error)
-            ? { busy: true }
-            : {
-                requestError: failure(error, "Could not submit the question."),
-                unconfirmed: error instanceof AskNoResponseError,
-              }
+          next.status === "complete" && current.accessRefusals !== accessRefusals
+            ? { requestError: accessMessage }
+            : { job: next }
         )
+      );
+    } catch (error) {
+      const discard = refusesSavedAnswers(error);
+      update(
+        key,
+        (current) =>
+          updateLast(
+            current,
+            isBusy(error)
+              ? { busy: true }
+              : {
+                  requestError: failure(error, "Could not submit the question."),
+                  unconfirmed: error instanceof AskNoResponseError,
+                }
+          ),
+        discard
       );
     }
   }
 
   async function retry() {
-    if (!last?.busy) return;
+    if (!last?.busy || reopening) return;
     const data = askInputSchema.parse({
       question: last.question,
       mode: last.mode,
@@ -338,16 +472,27 @@ export function AskDrawer({
       const next = await cancelAsk(job.id);
       if (!isRunning(next) && document.activeElement === cancelButton.current)
         send.current?.focus();
-      update(key, (current) => updateLast(current, { job: next, cancelling: false }));
+      update(key, (current) => {
+        const active = current.turns.at(-1);
+        if (active?.job?.id !== job.id || active.unavailable) return current;
+        const checked = next.status !== "complete" || current.accessRefusals === accessRefusals;
+        return updateLast(current, { job: checked ? next : active.job, cancelling: false });
+      });
     } catch (error) {
-      const unavailable = isUnavailableJob(error);
+      const discard = refusesSavedAnswers(error);
+      const unavailable = discard || isUnavailableJob(error);
       if (unavailable && document.activeElement === cancelButton.current) send.current?.focus();
-      update(key, (current) =>
-        updateLast(current, {
-          cancelling: false,
-          unavailable,
-          cancelError: failure(error, "Could not cancel the question."),
-        })
+      update(
+        key,
+        (current) => {
+          if (current.turns.at(-1)?.job?.id !== job.id) return current;
+          return updateLast(current, {
+            cancelling: false,
+            unavailable,
+            cancelError: failure(error, "Could not cancel the question."),
+          });
+        },
+        discard
       );
     }
   }
@@ -369,6 +514,7 @@ export function AskDrawer({
                   refused={working ? "Wait for the question or cancel it." : undefined}
                   onClick={() => {
                     update(key, () => EMPTY_THREAD);
+                    setVisit({ key, open });
                     close.current?.focus();
                   }}
                 >
@@ -386,6 +532,19 @@ export function AskDrawer({
           ref={conversation}
           className="min-w-0 overflow-y-auto overscroll-contain px-4 py-4 sm:px-5"
         >
+          {visit.error && (
+            <p role="alert" className="my-2 text-sm text-danger">
+              {visit.error}
+            </p>
+          )}
+          {reopening &&
+            (visit.error ? (
+              <Button onClick={() => setVisit({ ...visit, error: undefined })}>
+                Check saved answers
+              </Button>
+            ) : (
+              <p className="my-2 text-sm text-text-muted">Checking saved answers…</p>
+            ))}
           {thread.turns.length === 0 ? (
             <section aria-label="Starter questions" className="space-y-3">
               <h2 className="text-sm font-medium">Try a question</h2>
@@ -412,6 +571,7 @@ export function AskDrawer({
                 <TurnEntry
                   key={index}
                   turn={turn}
+                  hideAnswer={reopening}
                   onRetry={index === thread.turns.length - 1 ? retry : undefined}
                 />
               ))}
@@ -421,7 +581,7 @@ export function AskDrawer({
 
         <form className="space-y-2 border-t border-border px-4 py-3 sm:px-5" onSubmit={submit}>
           <p role="status" className="sr-only">
-            {last ? statusText(last) : ""}
+            {last && !(reopening && last.job?.status === "complete") ? statusText(last) : ""}
           </p>
           <Field label={previous ? "Follow-up question" : "Question"} error={inputIssue}>
             <Textarea
@@ -466,7 +626,13 @@ export function AskDrawer({
                 type="submit"
                 variant="primary"
                 pending={working}
-                refused={!question ? "Enter a question." : inputIssue}
+                refused={
+                  reopening
+                    ? "Wait while Ask checks saved answers."
+                    : !question
+                      ? "Enter a question."
+                      : inputIssue
+                }
               >
                 {previous ? "Send follow-up" : "Ask"}
               </Button>

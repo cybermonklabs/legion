@@ -276,13 +276,14 @@ test("an issue with neither priority is on no list, and the card's claim counts 
   expect(work.claims.shouldMove.detail).toContain(new Date(to).toISOString().slice(11, 16));
 });
 
-test("the card's claim is complete when every issue of the selection has a known priority", async () => {
+test("known priorities remove the priority gap without certifying Dispatch coverage", async () => {
   const snapshots = fixture().map((row) =>
     row.key === "TEST-13" ? { ...row, priority: 3, resolvedPriority: 3 } : row
   );
   using model = await overview(snapshots);
   const work = workSchema.parse(await model.get("/api/overview/work", { since: iso(checkpoint) }));
-  expect(work.claims.shouldMove).toMatchObject({ state: "complete", detail: null });
+  expect(work.claims.shouldMove).toMatchObject({ state: "partial", code: "no_coverage_record" });
+  expect(work.claims.shouldMove.detail).not.toContain("no known priority");
   expect(work.shouldMove.priorityUnknown).toBe(0);
 });
 

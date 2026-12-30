@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { type AskInput, type AskJob, askJobSchema } from "../../../shared/ask";
-import { errorSchema } from "../../../shared/contract";
+import { accessMessage, errorSchema } from "../../../shared/contract";
+import type { CurrentGrant } from "../../access";
 import { callerHeader, createHandler } from "../../http";
 import { openModel } from "../../model";
 import { issueTimelineReplayVisibility } from "../../model/issue-timeline";
@@ -73,7 +74,8 @@ type Child = SurfaceChild & {
 async function service(
   query: typeof runQuery,
   store: StoreReader = async function* () {},
-  beforeReplay?: () => Promise<void>
+  beforeReplay?: () => Promise<void>,
+  currentGrant?: CurrentGrant
 ) {
   const model = await readModel();
   const childDeps: SurfaceDependencies = { model, sources: createSources({}, store), store };
@@ -124,6 +126,7 @@ async function service(
   const handle = createHandler(
     mainRoutes({
       spawnSurface,
+      currentGrant,
       issueTimelineVisibility: (projects, saved) =>
         issueTimelineReplayVisibility(model.db, projects, saved),
     })
@@ -180,6 +183,7 @@ async function issueEventsService({
   includeDispatch = false,
   onRows,
   beforeReplay,
+  currentGrant,
 }: {
   withdrawProject?: EventsProject;
   recordInitialWitness?: boolean;
@@ -191,6 +195,7 @@ async function issueEventsService({
   includeDispatch?: boolean;
   onRows?: (rows: EventEvidence[]) => Promise<void>;
   beforeReplay?: () => Promise<void>;
+  currentGrant?: CurrentGrant;
 } = {}) {
   const query = createQuery({
     complete: async (_prompt, input) => {
@@ -211,7 +216,7 @@ async function issueEventsService({
       };
     },
   });
-  const { handle, children, model } = await service(query, undefined, beforeReplay);
+  const { handle, children, model } = await service(query, undefined, beforeReplay, currentGrant);
   const observedAt = model.current()?.observedAt ?? time;
   const cut = { from: time - 86_400_000, to: time, observedAt, previous: null };
   const nextCut = { ...cut, observedAt: observedAt + 1 };
@@ -334,11 +339,16 @@ async function issueEventsService({
         ? issueEventsSelection.replace("&related=OPEN-1", "")
         : issueEventsSelection);
 
-  function replay(id: string, route: AnswerRoute = "status", question = demoEventsQuestion) {
-    if (route === "status") return handle(request(`/status?id=${id}`, alice));
-    if (route === "cancel") return handle(request(`/cancel?id=${id}`, alice, {}));
+  function replay(
+    id: string,
+    route: AnswerRoute = "status",
+    question = demoEventsQuestion,
+    caller = alice
+  ) {
+    if (route === "status") return handle(request(`/status?id=${id}`, caller));
+    if (route === "cancel") return handle(request(`/cancel?id=${id}`, caller, {}));
     return handle(
-      request(`?${jobSelections.get(id) ?? selectionFor(question)}`, alice, {
+      request(`?${jobSelections.get(id) ?? selectionFor(question)}`, caller, {
         question,
         mode: "exploratory",
         previous: id,
@@ -346,11 +356,14 @@ async function issueEventsService({
     );
   }
 
-  async function start(question: string, options: Pick<AskInput, "mode" | "previous"> = {}) {
+  type StartOptions = Pick<AskInput, "mode" | "previous"> & { caller?: string; query?: string };
+
+  async function start(question: string, { caller = alice, query, ...options }: StartOptions = {}) {
     const previousChild = children.at(-1);
-    const url = (options.previous && jobSelections.get(options.previous)) || selectionFor(question);
+    const url =
+      (options.previous && jobSelections.get(options.previous)) || query || selectionFor(question);
     const response = await handle(
-      request(`?${url}`, alice, { question, mode: "exploratory", ...options })
+      request(`?${url}`, caller, { question, mode: "exploratory", ...options })
     );
     expect(response.status).toBe(200);
     const { id } = askJobSchema.parse(await response.json());
@@ -360,10 +373,10 @@ async function issueEventsService({
     return { id, exited: child.exited };
   }
 
-  async function completed(question: string, options?: Pick<AskInput, "mode" | "previous">) {
+  async function completed(question: string, options?: StartOptions) {
     const { id, exited } = await start(question, options);
     await exited;
-    return readAskJob(await replay(id));
+    return readAskJob(await replay(id, "status", question, options?.caller));
   }
 
   async function withdraw(check?: () => Promise<void>, project = withdrawProject) {
@@ -427,7 +440,8 @@ async function issueEventsService({
     omitDemoIssue() {
       demoIssueVisible = false;
     },
-    moveDemoToOpen() {
+    moveDemoToOpen(keepOrigin = false) {
+      if (keepOrigin) demoOrigin ??= demoProject;
       demoProject = "OPEN";
     },
     publishDemoFromFormer() {
@@ -499,14 +513,15 @@ function expectEventAnswer(job: AskJob, rows: readonly EventEvidence[], text: st
   return job.answer;
 }
 
-async function expectUnknownEvents(response: Response, code = "source_unavailable") {
-  expect(response.status).toBe(code === "source_unavailable" ? 503 : 409);
+async function expectUnknownEvents(response: Response, code = "access_denied") {
+  expect(response.status).toBe(code === "access_denied" ? 403 : 409);
   const body = await response.text();
   const { error } = errorSchema.parse(JSON.parse(body));
   expect(error.code).toBe(code);
-  expect(error.message).toMatch(/visibility/i);
-  expect(error.message).toMatch(/unknown/i);
-  if (code !== "source_unavailable") expect(error.message).toMatch(/ask again/i);
+  if (code === "answer_visibility_unverified") {
+    expect(error.message).toMatch(/visibility.*unknown/i);
+    expect(error.message).toMatch(/ask again/i);
+  }
   for (const event of [demoEvent, formerEvent]) {
     expect(body).not.toContain(event.id);
     expect(body).not.toContain(event.label);
@@ -514,6 +529,117 @@ async function expectUnknownEvents(response: Response, code = "source_unavailabl
   }
   expect(body).not.toContain("Recorded events:");
 }
+
+async function expectGrantRefusal(response: Response, status: number, code: string) {
+  const body = await response.text();
+  expect(response.status).toBe(status);
+  const payload = JSON.parse(body);
+  const { error } = errorSchema.parse(payload);
+  expect(error.code).toBe(code);
+  if (status === 403 || status === 503) expect(error.message).toBe(accessMessage);
+  expect(payload).not.toHaveProperty("answer");
+  expect(body).not.toContain("Dispatch fixture");
+  expect(body).not.toContain("dispatch-note");
+  expect(body).not.toContain(demoEvent.label);
+}
+
+test("saved Ask grant refuses revoked, reissued and persisted withdrawals within scope", async () => {
+  let grant: string | null = "demo-first";
+  let unavailable = false;
+  const fixture = await issueEventsService({
+    includeDispatch: true,
+    async currentGrant({ caller, scope }) {
+      if (caller !== alice || scope.kind !== "roots" || !scope.roots.includes("DEMO-1"))
+        return "unrelated";
+      if (unavailable) throw new Error("Planted grant verifier outage.");
+      return grant;
+    },
+  });
+  const question = "Investigate DEMO-1.";
+  const options = { mode: "scoped" } as const;
+  try {
+    const saved = await fixture.completed(question, options);
+    if (saved.status !== "complete") throw new Error("The fixture needs a scoped answer.");
+    expect(saved.answer.queries).toContainEqual(
+      expect.objectContaining({
+        source: "Activity snapshot: Dispatch events",
+        rows: [expect.objectContaining({ id: "dispatch-note", label: "Dispatch fixture" })],
+      })
+    );
+    const otherCaller = await fixture.completed(question, { ...options, caller: bob });
+    const otherScope = await fixture.completed(openEventsQuestion);
+    expect(otherCaller.status).toBe("complete");
+    expectEventAnswer(otherScope, [openEvent], "OPEN review");
+
+    grant = null;
+    const processes = fixture.children.length;
+    for (const route of answerRoutes)
+      await expectGrantRefusal(await fixture.replay(saved.id, route), 403, "access_denied");
+    await expectGrantRefusal(
+      await fixture.handle(request(`?${issueEventsSelection}`, alice, { question, ...options })),
+      403,
+      "access_denied"
+    );
+    await expectGrantRefusal(
+      await fixture.replay(saved.id, "status", question, bob),
+      404,
+      "ask_not_found"
+    );
+    expect(await readAskJob(await fixture.replay(otherScope.id))).toEqual(otherScope);
+    expect(await readAskJob(await fixture.replay(otherCaller.id, "status", question, bob))).toEqual(
+      otherCaller
+    );
+    expect(fixture.children).toHaveLength(processes);
+
+    unavailable = true;
+    await expectGrantRefusal(await fixture.replay(saved.id), 503, "source_unavailable");
+    unavailable = false;
+    grant = "demo-reissued";
+    await expectGrantRefusal(await fixture.replay(saved.id), 409, "stale_generation");
+
+    const reissued = await fixture.completed(question, options);
+    expect(reissued.status).toBe("complete");
+    await fixture.withdraw();
+    await expectGrantRefusal(await fixture.replay(reissued.id), 403, "access_denied");
+    fixture.returnWitness();
+    await fixture.publish();
+    await expectGrantRefusal(await fixture.replay(reissued.id), 409, "stale_generation");
+    expect(await readAskJob(await fixture.replay(otherScope.id))).toEqual(otherScope);
+  } finally {
+    fixture.model.close();
+  }
+});
+
+test("saved Ask grant is checked again after asynchronous issue replay verification", async () => {
+  let grant: string | null = "demo-first";
+  const checked = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const fixture = await issueEventsService({
+    async currentGrant() {
+      return grant;
+    },
+    async beforeReplay() {
+      checked.resolve();
+      await release.promise;
+    },
+  });
+  try {
+    const saved = await fixture.completed(demoEventsQuestion);
+    expectEventAnswer(saved, [demoEvent], "DEMO review");
+    fixture.moveDemoToOpen();
+    await fixture.publish();
+    const replay = fixture.replay(saved.id);
+    expect(
+      await Promise.race([checked.promise.then(() => "checked"), replay.then(() => "sent")])
+    ).toBe("checked");
+    grant = null;
+    release.resolve();
+    await expectGrantRefusal(await replay, 403, "access_denied");
+  } finally {
+    release.resolve();
+    fixture.model.close();
+  }
+});
 
 test.each([...answerRoutes, "fresh"] as const)(
   "issue events keep OPEN readable via %s while DEMO withdrawal is observed",
@@ -582,10 +708,91 @@ test.each(["missing", "stale"] as const)(
   }
 );
 
+const stockCounts = [
+  ["selected root", "root=DEMO-1", "How many issues are in scope?", 1],
+  ["named issue", "scope=all", "How many issues are under DEMO-1?", 1],
+  ["whole project", "project=DEMO", "How many issues are in scope?", 2],
+  ["all projects", "scope=all", "How many issues are in scope?", 3],
+] as const;
+
+test.each(
+  answerRoutes.flatMap((route) =>
+    stockCounts.map(
+      ([kind, scope, question, count]) => [kind, route, scope, question, count] as const
+    )
+  )
+)(
+  "saved stock Ask count rechecks withdrawal for %s via %s",
+  async (_, route, scope, question, count) => {
+    const fixture = await issueEventsService();
+    const bounds = "&from=2025-02-13T00:00:00Z&to=2025-02-14T00:00:00Z";
+    try {
+      const saved = await fixture.completed(question, { mode: "scoped", query: scope + bounds });
+      const open = await fixture.completed("How many issues are in scope?", {
+        mode: "scoped",
+        query: `root=OPEN-1${bounds}`,
+      });
+      if (saved.status !== "complete" || open.status !== "complete")
+        throw new Error("The fixture needs completed scoped counts.");
+      expect(saved.answer.queries.map(({ rows }) => rows)).toEqual([[{ count }]]);
+      expect(open.answer.queries.map(({ rows }) => rows)).toEqual([[{ count: 1 }]]);
+      const children = fixture.children.length;
+
+      await fixture.withdraw();
+      await expectGrantRefusal(await fixture.replay(saved.id, route), 403, "access_denied");
+      expect(await readAskJob(await fixture.replay(open.id))).toEqual(open);
+
+      fixture.returnWitness();
+      await fixture.publish();
+      await expectGrantRefusal(await fixture.replay(saved.id, route), 409, "stale_generation");
+      expect(await readAskJob(await fixture.replay(open.id))).toEqual(open);
+      expect(fixture.children).toHaveLength(children);
+    } finally {
+      fixture.model.close();
+    }
+  }
+);
+
+test("a saved stock Ask count rechecks a withdrawal recorded during grant verification", async () => {
+  const checking = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let pause = false;
+  const fixture = await issueEventsService({
+    async currentGrant() {
+      if (pause) {
+        checking.resolve();
+        await release.promise;
+      }
+      return "current";
+    },
+  });
+  try {
+    const saved = await fixture.completed("How many issues are in scope?", {
+      mode: "scoped",
+      query: issueEventsSelection.replace("&related=OPEN-1", ""),
+    });
+    expect(saved.status).toBe("complete");
+    pause = true;
+    const replay = fixture.replay(saved.id);
+    expect(
+      await Promise.race([checking.promise.then(() => "checking"), replay.then(() => "sent")])
+    ).toBe("checking");
+    await fixture.withdraw();
+    release.resolve();
+    await expectGrantRefusal(await replay, 403, "access_denied");
+  } finally {
+    release.resolve();
+    fixture.model.close();
+  }
+});
+
 test("issue events refuse a fresh DEMO read while an unrelated issue count stays complete", async () => {
   const fixture = await issueEventsService();
   try {
-    const count = await fixture.completed("How many issues are in scope?", { mode: "scoped" });
+    const count = await fixture.completed("How many issues are in scope?", {
+      mode: "scoped",
+      query: issueEventsSelection.replace("root=DEMO-1&related=", "root="),
+    });
     expect(count.status).toBe("complete");
     await fixture.withdraw();
     expect(await readAskJob(await fixture.replay(count.id))).toEqual(count);
@@ -628,7 +835,7 @@ test.each([...answerRoutes])(
 );
 
 test.each(["refused", "identical", "changed"] as const)(
-  "issue events revalidate a saved Ask answer after %s restoration",
+  "issue events refuse a saved Ask answer after %s restoration",
   async (restoration) => {
     const fixture = await issueEventsService();
     try {
@@ -659,22 +866,12 @@ test.each(["refused", "identical", "changed"] as const)(
         [untouched, demoEventsQuestion],
         [mixed, mixedEventCountQuestion],
       ] as const) {
-        if (restoration === "identical") {
-          for (const route of ["status", "cancel"] as const)
-            expect(await readAskJob(await fixture.replay(job.id, route))).toEqual(job);
-          const followed = await fixture.completed(question, { previous: job.id });
-          if (job.status !== "complete") throw new Error("The fixture needs a saved answer.");
-          expect(followed).toMatchObject({
-            status: "complete",
-            answer: { text: job.answer.text, queries: job.answer.queries },
-          });
-        } else if (restoration === "changed") {
+        if (restoration !== "refused")
           for (const route of answerRoutes)
             await expectUnknownEvents(
               await fixture.replay(job.id, route, question),
-              "answer_visibility_unverified"
+              "stale_generation"
             );
-        }
       }
       expect(await readAskJob(await fixture.replay(open.id))).toMatchObject({
         status: "complete",
@@ -698,7 +895,7 @@ test("issue events refuse replay after restoration when the original witness was
     fixture.returnWitness();
     await fixture.publish();
     expectEventAnswer(await fixture.completed(demoEventsQuestion), [demoEvent], "DEMO review");
-    await expectUnknownEvents(await fixture.replay(saved.id), "answer_visibility_unverified");
+    await expectUnknownEvents(await fixture.replay(saved.id), "stale_generation");
   } finally {
     fixture.model.close();
   }
@@ -714,7 +911,7 @@ test("issue events refuse replay after restoration with no current witness", asy
     fixture.returnWitness();
     await fixture.publish(false);
     expectEventAnswer(await fixture.completed(demoEventsQuestion), [demoEvent], "DEMO review");
-    await expectUnknownEvents(await fixture.replay(saved.id), "answer_visibility_unverified");
+    await expectUnknownEvents(await fixture.replay(saved.id), "stale_generation");
   } finally {
     fixture.model.close();
   }
@@ -744,7 +941,7 @@ test.each(["DEMO", "OPEN"] as const)(
 );
 
 test.each(["identical", "changed witness", "missing pull"] as const)(
-  "issue events revalidate moved-issue evidence after %s restoration",
+  "issue events refuse previously held moved-issue evidence after %s restoration",
   async (restoration) => {
     const fixture = await issueEventsService({ withdrawProject: "FORMER" });
     try {
@@ -760,9 +957,7 @@ test.each(["identical", "changed witness", "missing pull"] as const)(
       const fresh = await fixture.completed(demoEventsQuestion);
       if (restoration === "missing pull") expectEventAnswer(fresh, [demoEvent], "DEMO review");
       else expectEventAnswer(fresh, rows, text);
-      const replay = await fixture.replay(saved.id);
-      if (restoration === "identical") expect(await readAskJob(replay)).toEqual(saved);
-      else await expectUnknownEvents(replay, "answer_visibility_unverified");
+      await expectUnknownEvents(await fixture.replay(saved.id), "stale_generation");
     } finally {
       fixture.model.close();
     }
@@ -789,7 +984,7 @@ test("saved Ask replay checks a hold on the current project of a copied issue", 
     });
     fixture.returnWitness();
     await fixture.publish();
-    expect(await readAskJob(await fixture.replay(saved.id))).toEqual(saved);
+    await expectUnknownEvents(await fixture.replay(saved.id), "stale_generation");
   } finally {
     fixture.model.close();
   }
@@ -866,7 +1061,7 @@ test("withdrawal scope keeps an absent moved issue held", async () => {
     fixture.returnWitness();
     fixture.restoreDemo();
     await fixture.publish();
-    expect(await readAskJob(await fixture.replay(saved.id))).toEqual(saved);
+    await expectUnknownEvents(await fixture.replay(saved.id), "stale_generation");
   } finally {
     fixture.model.close();
   }
@@ -898,14 +1093,11 @@ test.each([...racingHolds, ["repeat", "new", "status"] as const])(
         },
       });
       try {
-        const saved = await fixture.completed(demoEventsQuestion);
-        const open = await fixture.completed(openEventsQuestion);
         fixture.returnWitness(undefined, "DEMO");
         if (receipt === "repeat") fixture.publishDemoFromFormer();
         await fixture.publish();
         await fixture.withdraw(undefined, earlier);
         fixture.returnWitness(undefined, earlier);
-        if (project === "FORMER") fixture.publishDemoFromFormer();
         await fixture.publish();
         const { db } = fixture.model;
         const readHold = () =>
@@ -922,9 +1114,16 @@ test.each([...racingHolds, ["repeat", "new", "status"] as const])(
               .query("SELECT project FROM issue_timeline_marker_projects WHERE id = ?")
               .get(demoEvent.id)
           ).toEqual({ project: "FORMER" });
+          fixture.publishDemoFromOriginal();
+          await fixture.publish();
         } else {
           expect(priorHold).toBeNull();
         }
+        const saved = await fixture.completed(demoEventsQuestion);
+        const open = await fixture.completed(openEventsQuestion);
+        fixture.moveDemoToOpen(true);
+        if (project === "FORMER") fixture.publishDemoFromFormer();
+        await fixture.publish();
         const processes = fixture.children.length;
         const pending = fixture.replay(saved.id, route);
         if (originalWitness) {
@@ -957,7 +1156,7 @@ test.each([...racingHolds, ["repeat", "new", "status"] as const])(
           expect(currentHold).toEqual({ active: 1, withdrawal: expect.any(String) });
           expect(currentHold?.withdrawal).not.toBe(priorHold?.withdrawal);
           expect(db.query("SELECT project FROM issues WHERE issue_key = 'DEMO-1'").get()).toEqual({
-            project: "DEMO",
+            project: "OPEN",
           });
         }
         release.resolve();
@@ -1068,10 +1267,7 @@ test.each(["witnessed", "unwitnessed"])(
 
       fixture.returnWitness();
       await fixture.publish();
-      const restored = await fixture.replay(held.id);
-      expect(restored.status).toBe(503);
-      expect(restored.headers.get("Retry-After")).toBe("2");
-      expect(errorSchema.parse(await restored.json()).error.code).toBe("busy");
+      await expectUnknownEvents(await fixture.replay(held.id), "stale_generation");
       for (const route of ["status", "cancel"] as const)
         expect(await readAskJob(await fixture.replay(open.id, route))).toEqual(open);
       expect(fixture.children).toHaveLength(processes);
@@ -1092,84 +1288,71 @@ test.each(["witnessed", "unwitnessed"])(
 );
 
 test.each([
-  ["full", "unchanged", 200],
-  ["full", "new", 200],
-  ["full", "dropped", 409],
-  ["partial", "unchanged", 503],
-  ["partial", "new", 503],
-  ["partial", "dropped", 503],
-  ["none", "unchanged", 503],
-  ["none", "new", 503],
-  ["none", "dropped", 503],
-] as const)(
-  "withdrawal scope after %s restoration with %s origin",
-  async (receipt, origin, result) => {
-    for (const originalWitness of [true, false]) {
-      const project = origin === "unchanged" ? "DEMO" : "FORMER";
-      const fixture = await issueEventsService({
-        withdrawProject: project,
-        includeFormerPull: false,
-        missingWitnesses: originalWitness ? [] : ["DEMO", "OPEN"],
-      });
-      try {
-        const saved = await fixture.completed(demoEventsQuestion);
-        const open = await fixture.completed(openEventsQuestion);
-        expectEventAnswer(saved, [demoEvent], "DEMO review");
-        expectEventAnswer(open, [openEvent], "OPEN review");
-        if (project === "FORMER") fixture.publishDemoFromFormer();
-        fixture.returnWitness(undefined, "DEMO");
+  ["full", "unchanged"],
+  ["full", "new"],
+  ["full", "dropped"],
+  ["partial", "unchanged"],
+  ["partial", "new"],
+  ["partial", "dropped"],
+  ["none", "unchanged"],
+  ["none", "new"],
+  ["none", "dropped"],
+] as const)("withdrawal scope after %s restoration with %s origin", async (receipt, origin) => {
+  for (const originalWitness of [true, false]) {
+    const project = origin === "unchanged" ? "DEMO" : "FORMER";
+    const fixture = await issueEventsService({
+      withdrawProject: project,
+      includeFormerPull: false,
+      missingWitnesses: originalWitness ? [] : ["DEMO", "OPEN"],
+    });
+    try {
+      const saved = await fixture.completed(demoEventsQuestion);
+      const open = await fixture.completed(openEventsQuestion);
+      expectEventAnswer(saved, [demoEvent], "DEMO review");
+      expectEventAnswer(open, [openEvent], "OPEN review");
+      if (project === "FORMER") fixture.publishDemoFromFormer();
+      fixture.returnWitness(undefined, "DEMO");
+      await fixture.publish();
+      expect(await readAskJob(await fixture.replay(saved.id))).toEqual(saved);
+      await fixture.withdraw();
+      if (origin === "dropped") {
+        fixture.publishDemoFromOriginal();
+        fixture.omitDemoEvent();
         await fixture.publish();
-        expect(await readAskJob(await fixture.replay(saved.id))).toEqual(saved);
-        await fixture.withdraw();
-        if (origin === "dropped") {
-          fixture.publishDemoFromOriginal();
-          fixture.omitDemoEvent();
-          await fixture.publish();
-          expect(
-            fixture.model.db
-              .query("SELECT 1 FROM issue_timeline_versions WHERE project = 'FORMER'")
-              .get()
-          ).toBeNull();
-          expect(
-            fixture.model.db.query("SELECT id FROM markers WHERE id = ?").get(demoEvent.id)
-          ).toBeNull();
-        }
-        const children = fixture.children.length;
-        for (const route of answerRoutes)
-          await expectUnknownEvents(await fixture.replay(saved.id, route));
-        expect(fixture.children).toHaveLength(children);
-        if (receipt === "full") {
-          fixture.returnWitness();
-          await fixture.publish();
-        } else if (receipt === "partial") {
-          fixture.returnWitness();
-          await fixture.refuseReceipt("partial");
-        }
         expect(
           fixture.model.db
-            .query("SELECT active FROM issue_timeline_project_holds WHERE project = ?")
-            .get(project)
-        ).toEqual({ active: receipt === "full" ? 0 : 1 });
-        if (result === 503 || result === 409 || !originalWitness) {
-          const error = result === 503 ? "source_unavailable" : "answer_visibility_unverified";
-          for (const route of answerRoutes)
-            await expectUnknownEvents(await fixture.replay(saved.id, route), error);
-        } else {
-          for (const route of ["status", "cancel"] as const)
-            expect(await readAskJob(await fixture.replay(saved.id, route))).toEqual(saved);
-          expectEventAnswer(
-            await fixture.completed(demoEventsQuestion, { previous: saved.id }),
-            [demoEvent],
-            "DEMO review"
-          );
-        }
-        expect(await readAskJob(await fixture.replay(open.id))).toEqual(open);
-      } finally {
-        fixture.model.close();
+            .query("SELECT 1 FROM issue_timeline_versions WHERE project = 'FORMER'")
+            .get()
+        ).toBeNull();
+        expect(
+          fixture.model.db.query("SELECT id FROM markers WHERE id = ?").get(demoEvent.id)
+        ).toBeNull();
       }
+      const children = fixture.children.length;
+      for (const route of answerRoutes)
+        await expectUnknownEvents(await fixture.replay(saved.id, route));
+      expect(fixture.children).toHaveLength(children);
+      if (receipt === "full") {
+        fixture.returnWitness();
+        await fixture.publish();
+      } else if (receipt === "partial") {
+        fixture.returnWitness();
+        await fixture.refuseReceipt("partial");
+      }
+      expect(
+        fixture.model.db
+          .query("SELECT active FROM issue_timeline_project_holds WHERE project = ?")
+          .get(project)
+      ).toEqual({ active: receipt === "full" ? 0 : 1 });
+      const code = receipt === "full" ? "stale_generation" : "access_denied";
+      for (const route of answerRoutes)
+        await expectUnknownEvents(await fixture.replay(saved.id, route), code);
+      expect(await readAskJob(await fixture.replay(open.id))).toEqual(open);
+    } finally {
+      fixture.model.close();
     }
   }
-);
+});
 
 test.each(["other mark", "losing copy"] as const)(
   "withdrawal scope ignores a FORMER %s that the saved answer never copied",
@@ -1211,7 +1394,7 @@ test.each(["other mark", "losing copy"] as const)(
 );
 
 test.each(["identical", "changed"] as const)(
-  "withdrawal scope verifies a %s payload certified by a held origin",
+  "withdrawal scope refuses replay of a %s payload after origin recovery",
   async (payload) => {
     const fixture = await issueEventsService({
       withdrawProject: "FORMER",
@@ -1232,9 +1415,7 @@ test.each(["identical", "changed"] as const)(
         await expectUnknownEvents(await fixture.replay(saved.id, route));
       fixture.returnWitness();
       await fixture.publish();
-      if (payload === "changed")
-        await expectUnknownEvents(await fixture.replay(saved.id), "answer_visibility_unverified");
-      else expect(await readAskJob(await fixture.replay(saved.id))).toEqual(saved);
+      await expectUnknownEvents(await fixture.replay(saved.id), "stale_generation");
     } finally {
       fixture.model.close();
     }
@@ -1281,9 +1462,9 @@ test("withdrawal scope extends one active withdrawal to newly covered evidence",
     expect(fixture.children).toHaveLength(processes);
     fixture.returnWitness();
     await fixture.publish();
-    expect(await readAskJob(await fixture.replay(saved.id))).toEqual(saved);
-    expect(await readAskJob(await fixture.replay(later.id))).toEqual(later);
-    expect(fixture.children).toHaveLength(processes + 2);
+    await expectUnknownEvents(await fixture.replay(saved.id), "stale_generation");
+    await expectUnknownEvents(await fixture.replay(later.id), "stale_generation");
+    expect(fixture.children).toHaveLength(processes);
   } finally {
     fixture.model.close();
   }
@@ -1331,7 +1512,7 @@ test.each(["restore", "re-attribute", "different identity"] as const)(
         await expectUnknownEvents(await fixture.replay(second.id));
         expect(await readAskJob(await fixture.replay(fresh.id))).toEqual(fresh);
       }
-      expect(await readAskJob(await fixture.replay(saved.id))).toEqual(saved);
+      await expectUnknownEvents(await fixture.replay(saved.id), "stale_generation");
     } finally {
       fixture.model.close();
     }
@@ -1353,8 +1534,7 @@ test.each(["newer publication", "hold then restore", "hold then omit", "verifier
     });
     try {
       const saved = await fixture.completed(demoEventsQuestion);
-      await fixture.withdraw(undefined, "DEMO");
-      fixture.returnWitness(undefined, "DEMO");
+      fixture.moveDemoToOpen(true);
       fixture.publishDemoFromFormer();
       await fixture.publish();
       const pending = fixture.replay(saved.id);
@@ -1384,13 +1564,15 @@ test.each(["newer publication", "hold then restore", "hold then omit", "verifier
       ).toEqual([]);
       release.resolve();
       const stale = await pending;
-      expect(stale.status).toBe(503);
-      expect(stale.headers.get("Retry-After")).toBe("2");
-      expect(errorSchema.parse(await stale.json()).error.code).toBe("busy");
-      const retry = await fixture.replay(saved.id);
-      if (change === "hold then omit")
-        await expectUnknownEvents(retry, "answer_visibility_unverified");
-      else expect(await readAskJob(retry)).toEqual(saved);
+      if (change === "hold then restore" || change === "hold then omit") {
+        await expectUnknownEvents(stale, "stale_generation");
+        await expectUnknownEvents(await fixture.replay(saved.id), "stale_generation");
+      } else {
+        expect(stale.status).toBe(503);
+        expect(stale.headers.get("Retry-After")).toBe("2");
+        expect(errorSchema.parse(await stale.json()).error.code).toBe("busy");
+        expect(await readAskJob(await fixture.replay(saved.id))).toEqual(saved);
+      }
     } finally {
       release.resolve();
       fixture.model.close();
@@ -1425,7 +1607,7 @@ test.each(["held", "unwitnessed"] as const)(
       for (const route of answerRoutes)
         await expectUnknownEvents(
           await fixture.replay(saved.id, route),
-          kind === "held" ? "source_unavailable" : "answer_visibility_unverified"
+          kind === "held" ? "access_denied" : "answer_visibility_unverified"
         );
       expect(fixture.children).toHaveLength(processes);
     } finally {
@@ -1736,9 +1918,7 @@ test.each(["identical", "missing mark"] as const)(
         fixture.omitDemoEvent();
       }
       await fixture.publish();
-      const replay = await fixture.replay(saved.id);
-      if (restoration === "identical") expect(await readAskJob(replay)).toEqual(saved);
-      else await expectUnknownEvents(replay, "answer_visibility_unverified");
+      await expectUnknownEvents(await fixture.replay(saved.id), "stale_generation");
     } finally {
       fixture.model.close();
     }
@@ -1754,19 +1934,17 @@ test("saved Ask replay retains complete evidence for an aggregate with large inp
         .query("SELECT length(label) AS bytes FROM markers WHERE id = ?")
         .get(demoEvent.id)
     ).toEqual({ bytes: 1_000_001 });
-    const saved = await fixture.completed(mixedEventCountQuestion);
-    expectEventAnswer(saved, [{ n: 2 }], "Recorded events: 2.");
-    await fixture.withdraw();
-    await expectUnknownEvents(await fixture.replay(saved.id));
-    fixture.returnWitness();
+    const saved = await fixture.completed(demoEventCountQuestion);
+    expectEventAnswer(saved, [{ n: 1 }], "Recorded events: 1.");
+    fixture.moveDemoToOpen(true);
     await fixture.publish();
     expect(await readAskJob(await fixture.replay(saved.id))).toEqual(saved);
     fixture.omitDemoEvent();
     await fixture.publish();
     expectEventAnswer(
-      await fixture.completed(mixedEventCountQuestion),
-      [{ n: 1 }],
-      "Recorded events: 1."
+      await fixture.completed(demoEventCountQuestion),
+      [{ n: 0 }],
+      "Recorded events: 0."
     );
     await expectUnknownEvents(await fixture.replay(saved.id), "answer_visibility_unverified");
   } finally {
@@ -1785,8 +1963,7 @@ test("a verified replay checks for a hold published while the verification was r
   });
   try {
     const saved = await fixture.completed(demoEventsQuestion);
-    await fixture.withdraw();
-    fixture.returnWitness();
+    fixture.moveDemoToOpen(true);
     await fixture.publish();
     const replay = fixture.replay(saved.id);
     await checked.promise;
@@ -1811,8 +1988,7 @@ test("aborting a replay kills its child and leaves the saved answer available", 
   });
   try {
     const saved = await fixture.completed(demoEventsQuestion);
-    await fixture.withdraw();
-    fixture.returnWitness();
+    fixture.moveDemoToOpen(true);
     await fixture.publish();
     const abort = new AbortController();
     const replay = fixture.handle(

@@ -21,6 +21,7 @@ type ReadRequest = {
   body: Uint8Array<ArrayBuffer> | null;
   caller: string;
   deadline: number;
+  grant?: string;
 };
 type ToReader = ReadRequest | { type: "cancel"; id: number };
 type FromReader =
@@ -304,7 +305,7 @@ export async function startReadPool({
     operations,
     health,
     close,
-    async run(request, caller, signal) {
+    async run(request, caller, signal, grant) {
       const deadline = requestDeadline(signal);
       if (deadline === undefined) throw new Error("A pooled read needs a request deadline.");
       if (signal.aborted) return abortedResult(signal);
@@ -340,6 +341,7 @@ export async function startReadPool({
             body,
             caller,
             deadline,
+            grant,
           },
           finish: outcome.resolve,
           lane,
@@ -384,7 +386,7 @@ export function serveReads(routes: readonly Route[]): void {
         body: message.body,
         signal: cancel.signal,
       });
-      const result = await runner.run(request, message.caller, deadline.signal);
+      const result = await runner.run(request, message.caller, deadline.signal, message.grant);
       send({ type: "result", id: message.id, result } satisfies FromReader);
     } finally {
       cancels.delete(message.id);

@@ -2,11 +2,22 @@ import { z } from "zod";
 import type { Selection } from "../shared/contract";
 import {
   errorSchema,
+  issueKeySchema,
   SelectionError,
   selectionFrom,
   selectionParameters,
   type Window,
 } from "../shared/contract";
+import {
+  accessUnavailable,
+  type CurrentGrant,
+  checkingGrant,
+  grantRevision,
+  timelineMarkersPath,
+} from "./access";
+import { HttpError } from "./http-error";
+
+export { HttpError } from "./http-error";
 
 export const callerHeader = "Tailscale-User-Login";
 const jsonHeaders = { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" };
@@ -34,8 +45,11 @@ export function requestDeadline(signal: AbortSignal): number | undefined {
 export function withRequestDeadline(epochMs: number, parent: AbortSignal) {
   const timer = new AbortController();
   const at = epochMs - performance.timeOrigin;
-  const timeout = setTimeout(() => timer.abort(), at - performance.now());
   const signal = AbortSignal.any([timer.signal, parent]);
+  const timeout = setTimeout(
+    () => timer.abort(checkingGrant(signal) ? accessUnavailable() : undefined),
+    at - performance.now()
+  );
   requestDeadlines.set(signal, { at, controller: timer });
   return { signal, [Symbol.dispose]: () => clearTimeout(timeout) };
 }
@@ -46,6 +60,7 @@ export type RouteContext = {
   signal: AbortSignal;
   caller: string;
   selection: Selection;
+  grant?: string;
 };
 export type Parameter = { name: string; required?: boolean; description: string };
 export type Route<T = unknown> = {
@@ -70,20 +85,6 @@ export function defineRoute<T>(route: Route<T>): Route<T> {
   return route;
 }
 
-export class HttpError extends Error {
-  constructor(
-    readonly status: number,
-    readonly code: string,
-    message: string,
-    /** Sent as `Retry-After`, for an answer that a later try can change. */
-    readonly retryAfterSeconds?: number,
-    /** The request field the error is about, for a body or query error. */
-    readonly field?: string
-  ) {
-    super(message);
-  }
-}
-
 export type RouteResult = { status: number; body: string; headers?: Record<string, string> };
 export type RouteOperation = {
   method: "GET" | "POST";
@@ -94,7 +95,7 @@ export type RouteOperation = {
 /** Runs routes for `createHandler`, which keeps caller identity, the deadline, and the response. */
 export interface RouteRunner {
   readonly operations: readonly RouteOperation[];
-  run(request: Request, caller: string, signal: AbortSignal): Promise<RouteResult>;
+  run(request: Request, caller: string, signal: AbortSignal, grant?: string): Promise<RouteResult>;
 }
 
 export function errorResult(
@@ -107,9 +108,11 @@ export function errorResult(
 }
 
 export function abortedResult(signal: AbortSignal): RouteResult {
-  return requestDeadlines.get(signal)?.controller.signal.aborted
-    ? errorResult(504, "deadline", "The activity request took too long.")
-    : errorResult(499, "cancelled", "The caller cancelled the request.");
+  const timer = requestDeadlines.get(signal)?.controller.signal;
+  if (!timer?.aborted) return errorResult(499, "cancelled", "The caller cancelled the request.");
+  const cause = timer.reason;
+  if (cause instanceof HttpError) return errorResult(cause.status, cause.code, cause.message);
+  return errorResult(504, "deadline", "The activity request took too long.");
 }
 
 /** The answer to a request whose read worker stopped before it answered. */
@@ -333,7 +336,7 @@ export function routeRunner(routes: readonly Route[]): RouteRunner {
   );
   return {
     operations: routes.map(routeOperation),
-    async run(request, caller, signal) {
+    async run(request, caller, signal, grant) {
       const url = new URL(request.url);
       const route = byAddress.get(`${request.method} ${url.pathname}`);
       if (!route) return errorResult(404, "not_found", "This request path does not exist.");
@@ -357,7 +360,7 @@ export function routeRunner(routes: readonly Route[]): RouteRunner {
           route.fixedWindow
         );
         const value = await Promise.race([
-          route.handle({ request, url, signal, caller, selection }),
+          route.handle({ request, url, signal, caller, selection, grant }),
           cancelled,
         ]);
         const deadline = requestDeadlines.get(signal);
@@ -408,6 +411,8 @@ export type HandlerOptions = {
   /** The service's state; a service with no read pool is always ready. */
   health?: () => Health;
   guide?: string;
+  currentGrant?: CurrentGrant;
+  timelineAccessRevision?: (issue: string) => string;
 };
 
 export function createHandler(
@@ -486,6 +491,60 @@ export function createHandler(
       performance.timeOrigin + performance.now() + deadlineMs,
       request.signal
     );
+    if (path === timelineMarkersPath && (options.currentGrant || options.timelineAccessRevision)) {
+      const { searchParams } = new URL(request.url);
+      if (searchParams.has("experiment")) {
+        const result = await runner.run(request, caller, deadline.signal);
+        return respond(result.status === 504 ? overdueResult() : result);
+      }
+      try {
+        const issues = searchParams.getAll("issue");
+        const issue = issues.length === 1 ? issueKeySchema.safeParse(issues[0]).data : undefined;
+        if (issue === undefined)
+          return respond(errorResult(400, "invalid_parameter", "Supply one valid issue value."));
+        const recorded = options.timelineAccessRevision?.(issue);
+        const target = options.currentGrant
+          ? {
+              caller,
+              issue,
+              scope: selectionFrom(
+                searchParams,
+                [...searchParams.keys()].map((name) => ({ name }))
+              ).scope,
+            }
+          : null;
+        const grant = target
+          ? await grantRevision(options.currentGrant, target, deadline.signal)
+          : null;
+        const result = await runner.run(request, caller, deadline.signal, grant ?? undefined);
+        const afterRead = options.timelineAccessRevision?.(issue);
+        if (result.status === 504) return respond(overdueResult());
+        deadline.signal.throwIfAborted();
+        const currentGrant = target
+          ? await grantRevision(options.currentGrant, target, deadline.signal)
+          : null;
+        const currentRecorded = target ? options.timelineAccessRevision?.(issue) : afterRead;
+        if (result.status === 200 && (currentGrant !== grant || currentRecorded !== recorded))
+          return respond(
+            errorResult(
+              409,
+              "stale_generation",
+              "Access changed. Read the current selection again."
+            )
+          );
+        return respond(result);
+      } catch (cause) {
+        if (deadline.signal.aborted) {
+          const aborted = abortedResult(deadline.signal);
+          return respond(aborted.status === 504 ? overdueResult() : aborted);
+        }
+        if (cause instanceof SelectionError)
+          return respond(errorResult(400, "invalid_selection", cause.message, cause.field));
+        if (cause instanceof HttpError)
+          return respond(errorResult(cause.status, cause.code, cause.message, cause.field));
+        throw cause;
+      }
+    }
     const result = await runner.run(request, caller, deadline.signal);
     // A read past its deadline gets 503 `busy` and a time to try again, never a bare 504.
     if (result.status === 504) return respond(overdueResult());

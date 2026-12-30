@@ -1,5 +1,11 @@
 import type { ZodType } from "zod";
-import { errorSchema, type Receipt, type Selection, selectionParams } from "../../shared/contract";
+import {
+  accessMessage,
+  errorSchema,
+  type Receipt,
+  type Selection,
+  selectionParams,
+} from "../../shared/contract";
 
 const revisionHeader = "Activity-Revision";
 const unreadableBody = Symbol("unreadable Activity response body");
@@ -42,6 +48,14 @@ export class ActivityReadError extends Error {
 
 export function isStaleGeneration(error: Error | null) {
   return error instanceof ActivityReadError && error.code === "stale_generation";
+}
+
+export function isAccessRefusal(error: unknown) {
+  return (
+    error instanceof ActivityReadError &&
+    (error.code === "access_denied" ||
+      (error.code === "source_unavailable" && error.message === accessMessage))
+  );
 }
 
 // The service answers 503 "warming" while it reads its data into memory after it starts or builds

@@ -301,7 +301,15 @@ test("a change page continues once, and a continuation repeats the first page's 
     const second = checkinPageSchema.parse(await continued.json());
     if (second.section !== "changes") expect.unreachable();
     expect(second.claims).toEqual({ records: first.claims.records });
-    expect(first.claims.records.state).toBe("complete");
+    expect(first.claims.records).toMatchObject({
+      state: "partial",
+      code: "no_coverage_record",
+    });
+    expect(first.claims.records.detail).toContain("Some records may be missing.");
+    expect(first.claims.recordsThrough).toMatchObject({
+      state: "partial",
+      code: "no_coverage_record",
+    });
     expect(second.page.next).toBeNull();
     expect(
       new Set([...first.changes.rows, ...second.page.rows].map((row) => row.commentId)).size

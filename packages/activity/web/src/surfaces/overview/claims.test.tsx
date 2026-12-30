@@ -704,7 +704,8 @@ test("with the Dispatch data behind, a Pulls hold ages against the Pulls read cu
 test("a failed refresh: every read-through line keeps its time, and the page says once that the refresh failed", () => {
   const container = show(pages.refreshFailed);
   expectClaimed(container, pages.refreshFailed);
-  const detail = pages.refreshFailed.checkin.claims.recordsThrough.detail ?? expect.unreachable();
+  const detail = "The latest data refresh failed, so changes after that time are not shown.";
+  expect(pages.refreshFailed.checkin.claims.recordsThrough.detail).toContain(detail);
   for (const line of ["doneThrough", "notMergedThrough", "recordsThrough", "workThrough"])
     expect([line, times(container.querySelector(`[data-figure="${line}"]`)).length]).toEqual([
       line,
@@ -712,6 +713,16 @@ test("a failed refresh: every read-through line keeps its time, and the page say
     ]);
   expect((container.textContent ?? "").split(detail).length - 1).toBe(1);
   expect(container.querySelector("[data-gaps]")?.textContent).toContain(detail);
+});
+
+test("unproved Dispatch coverage is stated once and keeps the last-read time", () => {
+  const container = show(pages.ready);
+  const notice = "Activity could not verify that it read every Dispatch record.";
+  expect((container.textContent ?? "").split(notice).length - 1).toBe(1);
+  expect(container.querySelector("[data-gaps]")?.textContent).toContain(notice);
+  const through = container.querySelector('[data-figure="recordsThrough"]');
+  expect(through?.textContent).toContain("Last read");
+  expect(times(through)).toEqual([pages.ready.checkin.claims.recordsThrough.through]);
 });
 
 test("an experiment selection: open work, the check-in and the forecast say that experiments have no issue records, never 0", () => {
@@ -783,7 +794,7 @@ test("the Done figure gives its numbers without their gaps, which the line under
     const gaps = container.querySelector("[data-gaps]")?.textContent ?? "";
     const partial = (["merged", "finished"] as const).flatMap((name) => {
       const { state, detail } = page.checkin.claims[name];
-      return state === "partial" && detail !== null ? [detail] : [];
+      return state === "partial" && detail !== null ? detail.split(". ") : [];
     });
     checked += partial.length;
     for (const detail of partial) {

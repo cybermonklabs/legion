@@ -19,14 +19,30 @@ type States = Record<Figure, Coverage["state"]>;
 const every = (state: Coverage["state"]) =>
   Object.fromEntries(figures.map((figure) => [figure, state])) as States;
 const readyStates: States = {
-  ...every("complete"),
-  merged: "partial",
+  ...every("partial"),
+  sessions: "complete",
+  hosts: "complete",
+  agentHours: "complete",
   production: "unknown",
-  openPulls: "partial",
-  doneThrough: "partial",
-  notMergedThrough: "partial",
 };
 const creditReason = /every pull request credit/i;
+const dispatchReason = /could not verify that it read every Dispatch record/;
+const dispatchFigures = new Set<Figure>([
+  "issues",
+  "finished",
+  "records",
+  "recordsThrough",
+  "checkpoint",
+  "counts",
+  "series",
+  "forecast",
+  "shouldMove",
+  "openPulls",
+  "doneThrough",
+  "notMergedThrough",
+  "workThrough",
+]);
+const creditFigures = new Set<Figure>(["merged", "openPulls", "doneThrough", "notMergedThrough"]);
 
 function claimsOf(overview: Overview, checkin: Checkin): Record<Figure, Coverage> {
   return { ...overview.claims, ...overview.work.claims, ...checkin.claims };
@@ -142,11 +158,15 @@ async function withFixture(use: (f: Fixture) => Promise<void>) {
     expect(ready.values).toEqual(baseline);
     expect(ready.throughs).toEqual(allThrough(iso(to)));
     for (const figure of figures) {
+      const claim = ready.claims[figure];
+      if (dispatchFigures.has(figure)) {
+        expect(claim.code).toBe("no_coverage_record");
+        expect(claim.detail).toMatch(dispatchReason);
+      }
+      if (creditFigures.has(figure)) expect(claim.detail).toMatch(creditReason);
       if (figure === "production")
-        expect(ready.claims[figure].detail).toContain("could not verify the current deployments");
-      else if (readyStates[figure] === "partial")
-        expect(ready.claims[figure].detail).toMatch(creditReason);
-      else expect(ready.claims[figure]?.detail).toBeNull();
+        expect(claim.detail).toContain("could not verify the current deployments");
+      else if (readyStates[figure] === "complete") expect(claim.detail).toBeNull();
     }
     expect(ready.checkin.production).toBeNull();
     expect(ready.checkin.doneByIssue?.rows.flatMap(({ pulls }) => pulls)).toContainEqual(
@@ -354,22 +374,26 @@ test("S3+S4 never prepared: the work figures share one reason and the check-in f
     await recovers(f);
   }));
 
-test("S3+S4 complete only from a day before the check-in lists start: the check-in figures stay complete, and the work figures, which read every earlier record, are partial", () =>
+test("loading earlier work days does not widen the Dispatch Check-in gap after its checkpoint", () =>
   withFixture(async (f) => {
     const completeFrom = Date.parse("2026-12-22T00:00:00.000Z");
     expect(completeFrom).toBeLessThan(Date.parse(fixtureQuery.from));
     const restore = f.flip.overviewLoading(completeFrom);
     const loading = await read(f);
     expect(loading.states).toMatchObject({
-      finished: "complete",
-      records: "complete",
-      recordsThrough: "complete",
-      checkpoint: "complete",
+      finished: "partial",
+      records: "partial",
+      recordsThrough: "partial",
+      checkpoint: "partial",
       counts: "partial",
       series: "partial",
       forecast: "partial",
       workThrough: "partial",
     });
+    expect(loading.claims.records.code).toBe("no_coverage_record");
+    expect(loading.claims.records.detail).toMatch(dispatchReason);
+    expect(loading.claims.records.detail).not.toContain("earlier days");
+    expect(loading.claims.counts.detail).toContain("earlier days");
     restore();
     await recovers(f);
   }));
@@ -490,8 +514,8 @@ test("omitting a finished issue's only saved credit leaves its Pulls counts unkn
       openPulls: { state: "unknown", through: null, detail: expect.stringMatching(creditReason) },
       doneThrough: { state: "partial", detail: expect.stringMatching(creditReason) },
       notMergedThrough: { state: "partial", detail: expect.stringMatching(creditReason) },
-      finished: { state: "complete" },
-      records: { state: "complete" },
+      finished: { state: "partial", code: "no_coverage_record" },
+      records: { state: "partial", code: "no_coverage_record" },
       agentHours: { state: "complete" },
     });
     expect(checkin.pullCounts).toBeNull();
@@ -521,7 +545,10 @@ test("an omitted open credit leaves no supported Done or Not merged list in its 
     expect(checkin.pullCounts).toBeNull();
     expect(checkin.doneByIssue).toBeNull();
     expect(checkin.notMerged).toBeNull();
-    expect(checkin.claims.finished.state).toBe("complete");
+    expect(checkin.claims.finished).toMatchObject({
+      state: "partial",
+      code: "no_coverage_record",
+    });
     expect(checkin.counts?.finished).toBe(0);
   } finally {
     f.close();
@@ -775,7 +802,8 @@ test("S8 a failed latest refresh keeps the last good values and adds the failure
 test("S8 with every source of a block missing: the unknown block's reason keeps the refresh-failure notice", () =>
   withFixture(async (f) => {
     const failedOnly = f.flip.refreshFailed();
-    const notice = (await read(f)).claims.recordsThrough.detail ?? expect.unreachable();
+    const notice = "The latest data refresh failed, so changes after that time are not shown.";
+    expect((await read(f)).claims.recordsThrough.detail).toContain(notice);
     const missing = f.flip.overviewMissing();
     const both = await read(f);
     for (const line of ["recordsThrough", "workThrough"] as const) {
@@ -798,7 +826,9 @@ test("a checkpoint before the retained start adds a gap to the finished count, r
     });
     expect(early.claims.checkpoint.detail).toBe(early.claims.records.detail);
     expect(early.claims.finished.detail).toBe(early.claims.records.detail);
-    const gap = early.claims.records.detail ?? expect.unreachable();
+    const gap = "The service keeps no earlier comments or documents.";
+    expect(early.claims.records.detail).toContain("The checkpoint is before");
+    expect(early.claims.records.detail).toContain(gap);
     expect(early.claims.doneThrough.detail).toContain(gap);
     const atStart = await read(f, {}, iso(from));
     expect(atStart.states).toEqual(readyStates);
@@ -941,7 +971,7 @@ function* cases(): Generator<Case> {
 
 const rank = { unknown: 0, partial: 1, complete: 2 } as const;
 
-test("claim properties: all sources current gives every figure complete, with its time and no detail", () => {
+test("claim properties: a current preparation does not certify Dispatch coverage", () => {
   const claims = claimsOfCase({
     sessions: "current",
     overview: "current",
@@ -951,11 +981,15 @@ test("claim properties: all sources current gives every figure complete, with it
     refresh: "good",
     checkpoint: "inside",
   });
-  for (const figure of figures)
-    expect([figure, claims[figure]]).toEqual([
-      figure,
-      expect.objectContaining({ state: "complete", through: iso(to), detail: null }),
-    ]);
+  for (const figure of figures) {
+    const claim = claims[figure];
+    expect(claim.through).toBe(iso(to));
+    if (dispatchFigures.has(figure)) {
+      expect(claim.state).toBe("partial");
+      expect(claim.code).toBe("no_coverage_record");
+      expect(claim.detail).toMatch(dispatchReason);
+    } else expect(claim).toMatchObject({ state: "complete", detail: null });
+  }
 });
 
 test("claim properties: no source current gives no figure complete", () => {

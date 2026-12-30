@@ -172,6 +172,29 @@ function issueScopeHeld(db: Database, resolvedKeys: readonly string[], named?: N
   );
 }
 
+export function issueTimelineRequestVisibility(
+  db: Database,
+  issueKey: string
+): IssueTimelineVisibility {
+  const named = captureNamedIssueScope(db, [issueKey]);
+  const current = issueTimelineVisibility(db, named.projects);
+  const withdrawal = hasModelObject(db, "issue_timeline_withdrawal_scope")
+    ? db
+        .query<{ sequence: number | null; held: number }, [string]>(
+          `SELECT max(s.sequence) AS sequence, coalesce(max(h.active), 0) AS held
+           FROM issue_timeline_withdrawal_scope s
+           LEFT JOIN issue_timeline_project_holds h
+             ON h.project = s.project AND h.withdrawal = s.withdrawal
+           WHERE s.issue_key = ?`
+        )
+        .get(issueKey)
+    : null;
+  return {
+    held: current.held || withdrawal?.held === 1,
+    revision: JSON.stringify([current.revision, withdrawal?.sequence ?? null]),
+  };
+}
+
 /** Checks committed project authorization before replaying an Ask answer. */
 export function issueTimelineReplayVisibility(
   db: Database,

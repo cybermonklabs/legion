@@ -135,15 +135,16 @@ A start beyond either limit returns 429 `ask_busy`.
 Questions are temporary and are lost when the service restarts.
 If a question is no longer available (404 `ask_not_found`), ask it again.
 
-Status, cancel and follow-up return 503 `source_unavailable` while a hold covers the saved query's scope or a copied event's certified origin. A count of zero has the same scope as a count with matches.
-This applies to exploratory issue events and verified Dispatch events.
+Status, cancel and follow-up return 403 `access_denied` while a withdrawal covers the saved answer's scope or a copied event's certified origin.
+A count of zero has the same scope as a count with matches.
 A root or related issue named in the request still counts if the snapshot has no row for it.
-A new event read or a saved answer returns `source_unavailable` when a named or selected issue has an archived placement that still matches an active withdrawal.
+A new event read reports `source_unavailable` when a named or selected issue has an archived placement that still matches an active withdrawal.
 That hold continues if the issue moves to a public project.
 An all-projects read with server-parsed issue focus checks the focused issues.
 A filter chosen by the model leaves the all-projects scope in force.
 A fresh all-projects answer can use a certified snapshot of the remaining public projects when its selected issues have no matching active withdrawal.
-After a certified restoration, the original answer is available when its original project witnesses match, any new project has a witness and all copied issue events are visible again.
+After access is restored, a saved answer from before the withdrawal returns 409 `stale_generation`.
+If Activity cannot check current access, the request returns 503 `source_unavailable` without revealing the saved answer.
 A 409 `answer_scope_unverified` means Activity could not identify what the saved answer covered. A 409 `answer_visibility_unverified` means Activity could not verify the saved evidence.
 Ask again without `previous`.
 

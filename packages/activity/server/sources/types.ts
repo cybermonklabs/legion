@@ -13,6 +13,27 @@ export interface ReadCut {
   includePullMarks?: false;
 }
 
+export type CheckinDispatchCut = Required<Pick<ReadCut, "from" | "to" | "observedAt">>;
+
+/** @internal Inventory of the exact Check-in rows retained for one immutable Dispatch publication. */
+export interface CheckinDispatchPublication extends CheckinDispatchCut {
+  publication: string;
+  inventory: {
+    count: number;
+    /** SHA-256 of the Check-in storage rows in event sequence order, encoded as JSON arrays with a trailing newline per row. */
+    fingerprint: string;
+  };
+}
+
+export interface CheckinDispatchProof extends CheckinDispatchPublication {
+  replica: string;
+}
+
+export interface CheckinDispatchInventory {
+  expected: CheckinDispatchPublication;
+  serving: CheckinDispatchProof;
+}
+
 /**
  * An issue as its public events give it: the project of its newest event and the title, status
  * and ancestors of its newest snapshot (`ancestors` null: no snapshot).
@@ -255,6 +276,11 @@ export interface TranscriptRecord extends TranscriptCursor {
 export interface Sources {
   /** Checks the replica that will supply a refresh's store reads. */
   proveReplica?(signal: AbortSignal): Promise<void>;
+  /** @internal Supplies the committed inventory and its independent readback on the serving copy. */
+  checkinDispatchInventory?(
+    cut: CheckinDispatchCut,
+    signal: AbortSignal
+  ): Promise<CheckinDispatchInventory | null>;
   /**
    * The sessions whose rows a store write at or after `cut.previous` and before `cut.observedAt`
    * may have moved: a batch loaded or still loading, a reset, an invalidation, a link in any

@@ -8,7 +8,13 @@ import {
   askJobSchema,
   askTranscriptSchema,
 } from "../../../shared/ask";
-import { type Scope, type Selection, selectionParams } from "../../../shared/contract";
+import {
+  accessMessage,
+  type Scope,
+  type Selection,
+  selectionParams,
+} from "../../../shared/contract";
+import { accessDenied, grantRevision } from "../../access";
 import { defineRoute, HttpError } from "../../http";
 import { iso, readHostCoverage, staleGeneration, withSelection } from "../../selection";
 import { createSources, TranscriptObservationError } from "../../sources";
@@ -28,7 +34,7 @@ import {
 } from "./evidence";
 import { type JobUpdate, type RunMessage, replayResultSchema, runJob, updateSchema } from "./job";
 import { checkQuestion, parseQuestion } from "./question";
-import { type IssueEventsProof, issueEventsUnavailable } from "./read";
+import type { IssueEventsProof } from "./read";
 import { hasIssueEventsScope } from "./replay";
 
 const deadlineMs = 90_000;
@@ -41,6 +47,7 @@ const maxRequestBytes = 32_768;
 const maxJobs = 256;
 const maxRunning = 8;
 const idParameter = [{ name: "id", required: true, description: "The Ask job ID." }];
+const grantFailures = { 403: "Access to the question's scope was denied" };
 
 export const surfaceProcess: SurfaceProcess = {
   name: "ask",
@@ -58,6 +65,7 @@ type Job = {
   owner: string;
   input: AskInput;
   selection: Selection;
+  grantRevision: string | null;
   started: number;
   finished?: number;
   state: JobState;
@@ -175,7 +183,15 @@ export function mainRoutes(deps: MainRouteDependencies) {
   }
 
   function sourceUnavailable() {
-    return new HttpError(503, "source_unavailable", issueEventsUnavailable);
+    return new HttpError(503, "source_unavailable", accessMessage);
+  }
+
+  function staleAnswer() {
+    return new HttpError(
+      409,
+      "stale_generation",
+      "Access for this saved answer has changed. Ask a new question."
+    );
   }
 
   function replayBusy() {
@@ -189,13 +205,14 @@ export function mainRoutes(deps: MainRouteDependencies) {
     } catch {
       throw sourceUnavailable();
     }
-    if (visibility.held) throw sourceUnavailable();
-    if (!hasIssueEventsScope(proof))
+    if (visibility.held) throw accessDenied();
+    if (!proof.scopeOnly && !hasIssueEventsScope(proof))
       throw new HttpError(
         409,
         "answer_scope_unverified",
         "The scope of this saved answer is unknown. Start a new conversation and ask again."
       );
+    if (visibility.revision !== proof.revision) throw staleAnswer();
     return visibility;
   }
 
@@ -206,7 +223,7 @@ export function mainRoutes(deps: MainRouteDependencies) {
     signal.throwIfAborted();
     if (replaying + running >= maxRunning) return undefined;
     replaying++;
-    const done = Promise.withResolvers<z.infer<typeof replayResultSchema>>();
+    const done = Promise.withResolvers<z.infer<typeof replayResultSchema> | "unavailable">();
     const stop = () => done.reject(signal.reason);
     signal.addEventListener("abort", stop, { once: true });
     let child: SurfaceChild | undefined;
@@ -219,6 +236,10 @@ export function mainRoutes(deps: MainRouteDependencies) {
           return;
         }
         const update = updateSchema.safeParse(raw);
+        if (update.success && update.data.type === "failed") {
+          done.resolve("unavailable");
+          return;
+        }
         if (!update.success || update.data.type !== "ready") {
           done.reject(replayBusy());
           return;
@@ -263,13 +284,30 @@ export function mainRoutes(deps: MainRouteDependencies) {
     return job;
   }
 
-  async function find(id: string | null, caller: string, signal: AbortSignal) {
+  async function checkJobGrant(job: Job, caller: string, signal: AbortSignal) {
+    const revision = await grantRevision(
+      deps.currentGrant,
+      { caller, scope: job.selection.scope },
+      signal
+    );
+    ownedJob(job.id, caller);
+    if (revision !== job.grantRevision) throw staleAnswer();
+  }
+
+  async function withSavedJob<T>(
+    id: string | null,
+    caller: string,
+    signal: AbortSignal,
+    use: (job: Job) => T
+  ): Promise<T> {
     const job = ownedJob(id, caller);
+    if (deps.currentGrant) await checkJobGrant(job, caller, signal);
     const proof = job.issueEventsProof;
-    if (!proof) return job;
+    if (!proof) return use(job);
     const visibility = visibilityOf(proof);
+    if (proof.scopeOnly) return use(job);
     if (proof.events === null) throw replayUnknown();
-    if (!visibility.needsRevalidation) return job;
+    if (!visibility.needsRevalidation) return use(job);
     if (!visibility.witnessesMatch) throw replayUnknown();
     let check = job.replayCheck;
     if (
@@ -277,20 +315,19 @@ export function mainRoutes(deps: MainRouteDependencies) {
       check.generation !== visibility.generation ||
       check.revision !== visibility.revision
     ) {
-      check = await checkReplay(proof, signal);
+      const verified = await checkReplay(proof, signal);
+      if (deps.currentGrant) await checkJobGrant(job, caller, signal);
       ownedJob(id, caller);
       const current = visibilityOf(proof);
-      if (
-        !check ||
-        check.state === "held" ||
-        check.generation !== current.generation ||
-        check.revision !== current.revision
-      )
+      if (verified === "unavailable") throw sourceUnavailable();
+      check = verified;
+      if (!check || check.generation !== current.generation || check.revision !== current.revision)
         throw replayBusy();
+      if (check.state === "held") throw accessDenied();
       job.replayCheck = check;
     }
     if (check.state !== "confirmed") throw replayUnknown();
-    return job;
+    return use(job);
   }
 
   function finish(job: Job, state: JobState) {
@@ -425,30 +462,44 @@ export function mainRoutes(deps: MainRouteDependencies) {
       method: "POST",
       experiments: true,
       requestSchema: askInputSchema,
-      failures: { 429: "Too many active questions for this caller or for the service" },
+      failures: {
+        ...grantFailures,
+        429: "Too many active questions for this caller or for the service",
+      },
       schema: askJobSchema,
       summary:
         "Start a question for the selected scope and window. A question that names another scope, project, period or an issue outside the selection fails with scope_conflict or window_conflict before any model call.",
       handle: async ({ request, caller, signal, selection }) => {
         const input = await readInput(request, signal);
         let prior: RunMessage["prior"];
+        let revision: string | null;
         if (input.previous) {
-          const previous = await find(input.previous, caller, signal);
-          if (previous.state.status !== "complete")
-            throw new HttpError(409, "answer_not_ready", "Wait for the previous answer first.");
-          if (!sameSelection(selection, previous.selection))
-            throw new HttpError(
-              409,
-              "scope_conflict",
-              "Use the previous question's scope and window for a follow-up, or start a new question."
-            );
-          prior = {
-            question: previous.input.question,
-            focus: previous.focus,
-            sessions: previous.sessions,
-            sessionHost: previous.sessionHost,
-            followable: previous.followable,
-          };
+          const previous = await withSavedJob(input.previous, caller, signal, (job) => {
+            if (job.state.status !== "complete")
+              throw new HttpError(409, "answer_not_ready", "Wait for the previous answer first.");
+            if (!sameSelection(selection, job.selection))
+              throw new HttpError(
+                409,
+                "scope_conflict",
+                "Use the previous question's scope and window for a follow-up, or start a new question."
+              );
+            return {
+              revision: job.grantRevision,
+              prior: {
+                question: job.input.question,
+                focus: job.focus,
+                sessions: job.sessions,
+                sessionHost: job.sessionHost,
+                followable: job.followable,
+              },
+            };
+          });
+          revision = previous.revision;
+          prior = previous.prior;
+        } else {
+          revision = deps.currentGrant
+            ? await grantRevision(deps.currentGrant, { caller, scope: selection.scope }, signal)
+            : null;
         }
         checkQuestion(
           parseQuestion(input.question, new Set(), Date.now(), undefined, undefined, {
@@ -462,6 +513,7 @@ export function mainRoutes(deps: MainRouteDependencies) {
           owner: caller,
           input,
           selection,
+          grantRevision: revision,
           started: performance.now(),
           state: { status: "planning" },
           focus: [],
@@ -479,25 +531,26 @@ export function mainRoutes(deps: MainRouteDependencies) {
       method: "GET",
       usesSelection: false,
       parameters: idParameter,
+      failures: grantFailures,
       schema: askJobSchema,
       summary: "Read the progress, answer or error of your question.",
-      handle: async ({ caller, url, signal }) =>
-        jobView(await find(requestedId(url), caller, signal)),
+      handle: ({ caller, url, signal }) => withSavedJob(requestedId(url), caller, signal, jobView),
     }),
     defineRoute({
       path: "/api/ask/cancel",
       method: "POST",
       usesSelection: false,
       parameters: idParameter,
-      failures: { 415: "Request must use Content-Type application/json" },
+      failures: { ...grantFailures, 415: "Request must use Content-Type application/json" },
       schema: askJobSchema,
       summary:
         "Cancel your question. The service stops the question's process, which ends its model and store requests.",
       handle: async ({ caller, request, url, signal }) => {
         requireJson(request);
-        const job = await find(requestedId(url), caller, signal);
-        finish(job, { status: "cancelled" });
-        return jobView(job);
+        return withSavedJob(requestedId(url), caller, signal, (job) => {
+          finish(job, { status: "cancelled" });
+          return jobView(job);
+        });
       },
     }),
   ];

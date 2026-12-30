@@ -1,7 +1,7 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { AskResult } from "../../../../shared/ask";
-import type { Receipt, Selection } from "../../../../shared/contract";
+import { accessMessage, type Receipt, type Selection } from "../../../../shared/contract";
 import { registerDom } from "../../../test/dom";
 import type { AskRequest } from "./drawer";
 
@@ -80,13 +80,16 @@ afterEach(() => mock.restore());
 
 function renderDrawer(request: AskRequest) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const drawer = (current: AskRequest) => (
+  const drawer = (current: AskRequest, open = true) => (
     <QueryClientProvider client={client}>
-      <AskDrawer request={current} open onOpenChange={() => undefined} />
+      <AskDrawer request={current} open={open} onOpenChange={() => undefined} />
     </QueryClientProvider>
   );
   const { rerender } = render(drawer(request));
-  return { ...within(document.body), request: (next: AskRequest) => rerender(drawer(next)) };
+  return {
+    ...within(document.body),
+    request: (next: AskRequest, open = true) => rerender(drawer(next, open)),
+  };
 }
 
 function renderAnswer(result: AskResult) {
@@ -305,6 +308,184 @@ test.each([
     });
   }
 );
+
+test.each([
+  { status: 403, code: "access_denied", message: accessMessage },
+  { status: 409, code: "stale_generation", message: "Access for this saved answer has changed." },
+])("reopened Ask revalidates all saved turns before rendering ($code)", async (refusal) => {
+  const otherSelection: Selection = {
+    ...selection,
+    scope: { kind: "roots", roots: ["OTHER-1"] },
+  };
+  const otherWindow: Selection = { ...selection, window: { hours: 24 } };
+  const otherScopeJob = "0194224e-0000-7000-8000-000000000003";
+  const otherWindowJob = "0194224e-0000-7000-8000-000000000004";
+  const firstText = "First saved count";
+  const secondText = "Second saved count";
+  const otherScopeText = "Other scope count";
+  const otherWindowText = "Other window count";
+  const response = (id: string, text: string) =>
+    json({ id, status: "complete", elapsedMs: 900, answer: { ...answer, text } });
+  const firstCheck = Promise.withResolvers<Response>();
+  const secondCheck = Promise.withResolvers<Response>();
+  const otherCheck = Promise.withResolvers<Response>();
+  const sent = replaceFetch(({ path, query, body }) => {
+    if (path === "/api/ask/status") {
+      if (query.id === firstJob) return firstCheck.promise;
+      if (query.id === secondJob) return secondCheck.promise;
+      if (query.id === otherScopeJob) return otherCheck.promise;
+      return response(otherWindowJob, otherWindowText);
+    }
+    if (query.root === "OTHER-1") return response(otherScopeJob, otherScopeText);
+    if (query.hours === "24") return response(otherWindowJob, otherWindowText);
+    return body && typeof body === "object" && "previous" in body
+      ? response(secondJob, secondText)
+      : response(firstJob, firstText);
+  });
+  const page = renderDrawer({ selection: otherSelection });
+  ask("Count issues in the other selection.");
+  await page.findByText(otherScopeText);
+  page.request({ selection: otherWindow });
+  ask("Count issues in this window.");
+  await page.findByText(otherWindowText);
+  page.request({ selection });
+  ask("How many issues are in scope?");
+  await page.findByText(firstText);
+  ask("Count the issues again.", "Send follow-up");
+  await page.findByText(secondText);
+
+  page.request({ selection }, false);
+  page.request({ selection });
+  expect(page.queryByText(firstText) === null && page.queryByText(secondText) === null).toBe(true);
+  await waitFor(() =>
+    expect(
+      sent.filter(({ path }) => path === "/api/ask/status").map(({ query }) => query.id)
+    ).toEqual([firstJob, secondJob])
+  );
+  secondCheck.resolve(
+    json({ error: { code: refusal.code, message: refusal.message } }, refusal.status)
+  );
+  expect((await page.findByRole("alert")).textContent).toBe(refusal.message);
+  firstCheck.resolve(response(firstJob, firstText));
+
+  page.request({ selection: otherWindow });
+  await page.findByRole("heading", { name: "Try a question" });
+  expect(page.queryByText(otherWindowText)).toBeNull();
+  page.request({ selection: otherSelection });
+  expect(page.queryByText(otherScopeText)).toBeNull();
+  await waitFor(() => expect(sent.at(-1)?.query.id).toBe(otherScopeJob));
+  otherCheck.resolve(response(otherScopeJob, otherScopeText));
+  await page.findByText(otherScopeText);
+  page.request({ selection });
+  await page.findByRole("heading", { name: "Try a question" });
+  expect(page.queryByText(firstText)).toBeNull();
+  expect(page.queryByText(secondText)).toBeNull();
+  expect(sent.some(({ query }) => query.id === otherWindowJob)).toBe(false);
+});
+
+test.each([
+  { path: "/api/ask", status: 403, code: "access_denied", message: accessMessage },
+  { path: "/api/ask/status", status: 503, code: "source_unavailable", message: accessMessage },
+  {
+    path: "/api/ask/cancel",
+    status: 409,
+    code: "stale_generation",
+    message: "Access for this saved answer has changed. Ask a new question.",
+  },
+])(
+  "Ask discards the saved answers in the scope refused by $path",
+  async ({ path, status, code, message }) => {
+    const otherSelection: Selection = {
+      ...selection,
+      scope: { kind: "roots", roots: ["OTHER-1"] },
+    };
+    const otherWindow: Selection = {
+      scope: { kind: "roots", roots: ["DEMO-11", "DEMO-3"] },
+      window: { hours: 24 },
+    };
+    const otherText = "One issue belongs to the other selection.";
+    const otherWindowText = "Five issues belong to the same scope in another window.";
+    const otherId = "0194224e-0000-7000-8000-000000000004";
+    let following = false;
+    const sent = replaceFetch((request) => {
+      if (request.query.root === "OTHER-1" || request.query.id === otherId)
+        return json({
+          id: otherId,
+          status: "complete",
+          elapsedMs: 900,
+          answer: { ...answer, text: otherText },
+        });
+      if (request.query.hours === "24")
+        return json({
+          id: "0194224e-0000-7000-8000-000000000003",
+          status: "complete",
+          elapsedMs: 900,
+          answer: { ...answer, text: otherWindowText },
+        });
+      if (following && request.path === path) return json({ error: { code, message } }, status);
+      if (following) return json({ id: secondJob, status: "reading", elapsedMs: 100 });
+      return json({ id: firstJob, status: "complete", elapsedMs: 900, answer });
+    });
+    const page = renderDrawer({ selection: otherSelection });
+    ask("How many issues are in this other selection?");
+    await page.findByText(otherText);
+    page.request({ selection: otherWindow });
+    ask("How many issues are there in this window?");
+    await page.findByText(otherWindowText);
+    page.request({ selection });
+    ask("How many issues are in scope?");
+    await page.findByText(answer.text);
+
+    following = true;
+    ask("Which of those issues merged?", "Send follow-up");
+    if (path === "/api/ask/cancel")
+      fireEvent.click(await page.findByRole("button", { name: "Cancel question" }));
+    expect((await page.findByRole("alert")).textContent).toBe(message);
+    expect(page.queryByText(answer.text) !== null).toBe(false);
+    page.getByRole("button", { name: "Ask" });
+    page.request({ selection: otherSelection });
+    await page.findByText(otherText);
+    page.request({ selection: otherWindow });
+    expect(page.queryByText(otherWindowText) !== null).toBe(false);
+    page.request({ selection });
+    expect(page.queryByText(answer.text) !== null).toBe(false);
+
+    following = false;
+    ask("How many issues are in scope?");
+    await page.findByText(answer.text);
+    expect(sent.at(-1)?.body).toEqual({
+      question: "How many issues are in scope?",
+      mode: "scoped",
+    });
+  }
+);
+
+test("a late Ask cancel response cannot restore an answer after the same scope is refused", async () => {
+  const cancelling = Promise.withResolvers<void>();
+  const cancelResponse = Promise.withResolvers<Response>();
+  replaceFetch(({ path, query }) => {
+    if (path === "/api/ask/cancel") {
+      cancelling.resolve();
+      return cancelResponse.promise;
+    }
+    if (query.hours === "24" || path === "/api/ask/status")
+      return json({ error: { code: "access_denied", message: accessMessage } }, 403);
+    return json({ id: firstJob, status: "reading", elapsedMs: 100 });
+  });
+  const page = renderDrawer({ selection });
+  ask("How many issues are in scope?");
+  fireEvent.click(await page.findByRole("button", { name: "Cancel question" }));
+  await cancelling.promise;
+
+  page.request({ selection: { ...selection, window: { hours: 24 } } });
+  ask("How many issues are in this window?");
+  expect((await page.findByRole("alert")).textContent).toBe(accessMessage);
+  page.request({ selection });
+  expect(page.getByRole("status").textContent).toBe("Cancelling…");
+  cancelResponse.resolve(json({ id: firstJob, status: "complete", elapsedMs: 900, answer }));
+  await waitFor(() => expect(page.getByRole("status").textContent).not.toBe("Cancelling…"));
+  expect(page.queryByText(answer.text) !== null).toBe(false);
+});
 
 // Fails if a question refused at the start is not put back in the composer.
 test.each([

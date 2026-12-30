@@ -364,7 +364,10 @@ test("Not merged groups every open pull request by its one reason, in one read o
   try {
     const checkin = checkinSchema.parse(f.read({ since: iso(30) }));
     expect(f.calls).toHaveLength(1);
-    expect(checkin.claims.openPulls.state).toBe("complete");
+    expect(checkin.claims.openPulls).toMatchObject({
+      state: "partial",
+      code: "no_coverage_record",
+    });
     expect(grouped(checkin)).toEqual([
       { reason: "draft", count: 13, rows: [9, 10, 11, 12, 13], more: true },
       { reason: "failing_check", count: 4, rows: [1, 2, 3, 21], more: false },

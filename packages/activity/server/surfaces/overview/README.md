@@ -26,7 +26,7 @@ When the prepared rows are not this generation's, or start after the checkpoint,
 
 ## Done and Not merged
 
-**Done** names the checkpoint, says through when its lists are read, and lists each host whose agent records can hide work.
+**Done** names the checkpoint and the last time its lists were read and lists each host whose agent records can hide work.
 **Not merged** puts each open pull request of the selection in one group, the largest group first.
 A pull request with one record that holds it is in that record's group: a failing check on its current head, a requested change, out of the merge queue (a removal from the merge queue or a stopped automatic merge), or waits for another issue (an open prerequisite of its issue).
 Else it is a draft; else, while a source is not ready, its reason is not known; else its newest review decision decides: approved, not merged yet, or no approval recorded. A decision the Pull requests surface cannot name, because the newest review record dismissed one, also leaves the reason not known, and a requested change with no record is no recorded reason.
@@ -63,7 +63,10 @@ A source that is not current never makes a figure complete.
 An unknown figure shows "Unknown" and the reason, with no number, no time and no empty-list text.
 A partial figure shows its value; the page states each gap once, in one line under its figures.
 A complete figure shows its value alone.
-Each block states once the time its lists are read through.
+An available figure that depends on Dispatch records is partial when Activity cannot verify the inventory for its read.
+Check-in can verify a certified inventory for its own cut.
+The issue snapshot figures have a separate source.
+Each block gives its read time once and uses “Last read” when its Dispatch coverage is partial for lack of an inventory.
 A later page of a list keeps the claim its response gave: when that claim is not complete and differs from the first page's, its state and reason follow the rows it brought.
 A source "still loading" has data complete only from a UTC day, while a first fill loads earlier days; it can also be older at the same time, and the figure then names both gaps.
 A figure counts the loading as a gap only when it reads records from before that day.
@@ -78,7 +81,7 @@ The check-in lists read from the earlier of the window start and the checkpoint.
 | Merged pull requests | The pull request data is missing, or no merge was found and the Store could not verify the credit census | The credit census may be incomplete, the pull request data is older or still loading, or a linked pull request has an unknown state or kept rows from an older read |
 | Issues done | The check-in data is missing | The check-in data is older or still loading, or the checkpoint is before the start of the kept comments; the Done line then says so too |
 | The agent hours of a row's tree | The Timeline prepared no hours of this generation for the period, so no row shows a number | Never: the hours are read for every row in one query, and the host list already says once that a lagging host can hide work |
-| The read-through line of each block | Every source of the block is missing; the reason also says when the latest refresh failed | A source of the block is not current: the line keeps the time of the current sources and names each other source with its gap. Also when the latest refresh failed |
+| The read time of each block | Every source of the block is missing; the reason also says when the latest refresh failed | A source of the block is not current: the line keeps the time of the current sources and names each other source with its gap. Also when the latest refresh failed |
 | Not merged and its holds | The pull request data is missing, or no open pull request was found and the Store could not verify the credit census | The credit census may be incomplete, the pull request or work data is older or still loading, or a linked pull request has an unknown state or kept rows from an older read |
 | Changes, decisions in comments and earlier summaries | The check-in data is missing | The check-in data is older or still loading, or the checkpoint is before the start of the kept comments |
 | Checkpoint | The check-in data is missing: the comment history is not ready, and you can still set a checkpoint | The checkpoint is before the start of the kept comments |
@@ -134,6 +137,7 @@ Read `/api/overview` with the same scope and window parameters as Timeline for t
 Then read `/api/overview/checkin` with the same selection, the response's `receipt.generation` as `generation`, and the resolved `from` and `to`.
 On that route, `since` sets an explicit checkpoint.
 On both routes, `observedAt` sets the latest eligible receipt time.
+A request for an observation the saved model has not reached returns 409 `observation_not_ready`.
 Both accept UTC timestamps.
 The event cutoff comes from the selected window.
 The check-in's `observedAt` is the receipt cutoff of its Dispatch records, which is earlier while those records are behind; `pullsObservedAt` is the cutoff at which the pull requests and their holds were read, and a hold's age runs to it.

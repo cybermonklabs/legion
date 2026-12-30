@@ -7,6 +7,7 @@ import {
   sessionReplicaProofTables,
 } from "../../shared/contract";
 import type { StoreReader } from "./store";
+import { StoreResponseError, storeVisibilityMarginMs } from "./store-contract";
 
 const experimentHistoryTables = [
   "transcripts.load_starts",
@@ -63,6 +64,7 @@ const queue = status.extend({
   queue_size: counter,
   parts_to_check: counter,
   lost_part_count: counter,
+  absolute_delay: counter.optional(),
 });
 const visibility = ["events.project_visibility", "events.project_visibility_ranked"];
 const projectionSources = {
@@ -105,6 +107,7 @@ type ReplicaScope = {
   proof: ReplicaProof;
   checking?: true;
   backend?: string;
+  completedChecks?: number;
   failure?: ReplicaCutError;
   unavailable?: readonly string[];
   proved?: ReadonlySet<string>;
@@ -117,6 +120,21 @@ export function withReplicaScope<Args extends unknown[], Result>(
   proof: ReplicaProof = "activity"
 ) {
   return (...args: Args) => scope.run({ proof }, () => refresh(...args));
+}
+
+export async function proveCheckinReplica(
+  prove: StoreReader["proveReplica"],
+  signal: AbortSignal
+): Promise<string> {
+  const current = scope.getStore();
+  if (current === undefined || prove === undefined)
+    throw new ReplicaCutError("missing backend proof for Check-in Dispatch");
+  const completed = current.completedChecks;
+  await prove(signal);
+  requireReplicaScope();
+  if (current.completedChecks === completed || current.backend === undefined)
+    throw new ReplicaCutError("missing backend proof for Check-in Dispatch");
+  return current.backend;
 }
 
 export async function checkPinnedPullsReplica(
@@ -237,8 +255,8 @@ export async function proveReplica(read: StoreReader, signal: AbortSignal) {
     .join(", ")})`;
   const logSql = `SELECT database, table, is_readonly, is_session_expired, log_pointer,
     log_max_index ${tableFilter}`;
-  const queueSql = `SELECT database, table, is_readonly, is_session_expired,
-    queue_size, parts_to_check, lost_part_count ${tableFilter}`;
+  const queueColumns = `database, table, is_readonly, is_session_expired,
+    queue_size, parts_to_check, lost_part_count`;
   const unavailable = new Set(current.unavailable);
   const checked = current.proof === "pullsHistory" ? new Set(tables) : undefined;
   const missingRequired = new Set<string>();
@@ -270,11 +288,28 @@ export async function proveReplica(read: StoreReader, signal: AbortSignal) {
       if (row.log_pointer > row.log_max_index) return "ready";
       return row.log_pointer === 0n && row.log_max_index === 0n ? "unknown" : "lagging";
     });
-    await check(queueSql, queue, (row) => {
-      if (row.lost_part_count !== 0n)
-        throw new ReplicaCutError(`${row.database}.${row.table} has reported lost parts`);
-      return row.queue_size === 0n && row.parts_to_check === 0n ? "ready" : "lagging";
-    });
+    const checkQueue = (columns: string) =>
+      check(`SELECT ${columns} ${tableFilter}`, queue, (row) => {
+        if (row.lost_part_count !== 0n)
+          throw new ReplicaCutError(`${row.database}.${row.table} has reported lost parts`);
+        return row.queue_size === 0n &&
+          row.parts_to_check === 0n &&
+          (row.absolute_delay === undefined ||
+            row.absolute_delay * 1000n <= BigInt(storeVisibilityMarginMs))
+          ? "ready"
+          : "lagging";
+      });
+    try {
+      await checkQueue(`${queueColumns}, absolute_delay`);
+    } catch (cause) {
+      if (
+        !(cause instanceof StoreResponseError) ||
+        (cause.status !== 403 && cause.clickHouseCode !== 47 && cause.clickHouseCode !== 497)
+      )
+        throw cause;
+      bindReplicaBackend(current, cause.replicaBackend);
+      await checkQueue(queueColumns);
+    }
     if (missingRequired.size > 0)
       throw new ReplicaCutError(`no replication status for ${[...missingRequired].join(", ")}`);
     if (current.proof === "pullsHistory" || current.proof === "activity") {
@@ -297,6 +332,7 @@ export async function proveReplica(read: StoreReader, signal: AbortSignal) {
     current.unavailable = [...unavailable];
     if (checked)
       current.proved = new Set([...checked].filter((source) => !unavailable.has(source)));
+    current.completedChecks = (current.completedChecks ?? 0) + 1;
   } catch (cause) {
     signal.throwIfAborted();
     if (cause instanceof ReplicaCutError) throw cause;

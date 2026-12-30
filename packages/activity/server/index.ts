@@ -3,6 +3,7 @@ import { mkdir, open } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
+import { accessDenied, accessUnavailable, type CurrentGrant } from "./access";
 import guide from "./agent-guide.md" with { type: "text" };
 import { serveAssets } from "./assets";
 import {
@@ -14,7 +15,10 @@ import {
 import { refreshSecondsSetting } from "./freshness";
 import { createHandler, routeRunner, warmingHandler } from "./http";
 import { openReadModel } from "./model";
-import { issueTimelineReplayVisibility } from "./model/issue-timeline";
+import {
+  issueTimelineReplayVisibility,
+  issueTimelineRequestVisibility,
+} from "./model/issue-timeline";
 import { surfaceHistoryReserveMs } from "./model/surface-history";
 import { serveReads, startReadPool } from "./read-pool";
 import { selfCommand } from "./self-command";
@@ -43,7 +47,11 @@ const config = z.object({
 });
 
 /** The file that the service's child processes run, and the surfaces that every process serves. */
-export type ServiceEntry = { path: string; surfaces: readonly SurfaceModule[] };
+export type ServiceEntry = {
+  path: string;
+  surfaces: readonly SurfaceModule[];
+  currentGrant?: CurrentGrant;
+};
 
 export async function start(env: NodeJS.ProcessEnv = process.env, entry?: ServiceEntry) {
   const settings = config.parse(env);
@@ -72,6 +80,7 @@ export async function start(env: NodeJS.ProcessEnv = process.env, entry?: Servic
   const main = routeRunner(
     registry.mainRoutes({
       dispatchOrigin: settings.ACTIVITY_DISPATCH_URL,
+      currentGrant: entry?.currentGrant,
       issueTimelineVisibility(projects, saved) {
         using metadata = new Database(dbPath, { readonly: true });
         metadata.run("PRAGMA busy_timeout = 0");
@@ -100,6 +109,19 @@ export async function start(env: NodeJS.ProcessEnv = process.env, entry?: Servic
     revision: settings.ACTIVITY_REVISION,
     guide,
     asset: (_request: Request, path: string) => assets(path),
+    currentGrant: entry?.currentGrant,
+    timelineAccessRevision(issue: string) {
+      let visibility: ReturnType<typeof issueTimelineRequestVisibility>;
+      try {
+        using metadata = new Database(dbPath, { readonly: true });
+        metadata.run("PRAGMA busy_timeout = 0");
+        visibility = metadata.transaction(() => issueTimelineRequestVisibility(metadata, issue))();
+      } catch {
+        throw accessUnavailable();
+      }
+      if (visibility.held) throw accessDenied();
+      return visibility.revision;
+    },
   };
   const server = Bun.serve({
     hostname: "127.0.0.1",

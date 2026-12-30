@@ -919,7 +919,8 @@ test("an issue whose state is not known at the cut has no range on any page", as
   const second = workPageSchema.parse(
     await (await get("/api/overview/work/page", { ...query, cursor })).json()
   );
-  expect(second.claims.counts.state).toBe("complete");
+  expect(second.claims.counts).toMatchObject({ state: "partial", code: "no_coverage_record" });
+  expect(second.claims.counts).toEqual(first.claims.counts);
   const rows = [...first.issues.rows, ...second.issues.rows];
   expect(rows.find(({ key }) => key === "TEST-999")).toMatchObject({
     status: "blocked",

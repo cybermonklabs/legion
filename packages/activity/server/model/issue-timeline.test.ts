@@ -15,6 +15,27 @@ import { migrations } from "../surfaces/timeline/storage";
 import { type Model, openModel, openReadModel } from "./index";
 import { IssueTimelineReadError, issueTimelineReplayVisibility } from "./issue-timeline";
 
+async function expectMarkerDenial(response: Response) {
+  expect(response.status).toBe(403);
+  expect(await response.json()).toEqual({
+    error: { code: "access_denied", message: "Current access could not be verified." },
+  });
+}
+
+function savedMarkerView(model: Model, issue: string) {
+  return withSelection(
+    model,
+    { scope: { kind: "roots", roots: [issue] }, window: { hours: 24 } },
+    (selection) => {
+      const read = new TimelineRead(model, selection, issue);
+      return {
+        ids: read.markers(issue, null, null, null, 50).map(({ id }) => id),
+        receipt: read.coverage({ issue }),
+      };
+    }
+  );
+}
+
 test.each(["project", "repository", "repository with rejected update", "legacy project"] as const)(
   "holds saved Timeline marks after the source withdraws %s visibility proof",
   async (scope) => {
@@ -105,11 +126,12 @@ test.each(["project", "repository", "repository with rejected update", "legacy p
     const headers = { "Tailscale-User-Login": "operator@example.com" };
     try {
       const saved = await model.refresh(data, first, signal());
-      const get = async (generation: string) => {
+      const request = (generation: string) => {
         const query = `issue=DEMO-1&root=DEMO-1&hours=24&generation=${generation}`;
-        const response = await fetch(new URL(`/api/timeline/markers?${query}`, server.url), {
-          headers,
-        });
+        return fetch(new URL(`/api/timeline/markers?${query}`, server.url), { headers });
+      };
+      const get = async (generation: string) => {
+        const response = await request(generation);
         expect(response.status).toBe(200);
         return markersSchema.parse(await response.json());
       };
@@ -166,8 +188,9 @@ test.each(["project", "repository", "repository with rejected update", "legacy p
       if (scope === "project" || scope === "repository with rejected update")
         await refused.toMatchObject({ cause: expect.any(IssueTimelineReadError) });
       else await refused.toThrow(scope === "repository" ? "reading markers" : "reading issues");
-      const held = await get(saved.id);
-      expect(held.markers).toEqual({ rows: [], next: null });
+      await expectMarkerDenial(await request(saved.id));
+      const held = savedMarkerView(model, "DEMO-1");
+      expect(held.ids).toEqual([]);
       expect(held.receipt.coverage).toContainEqual(
         expect.objectContaining({
           source: "issue timeline visibility",
@@ -186,7 +209,7 @@ test.each(["project", "repository", "repository with rejected update", "legacy p
 
       failEarlier = true;
       await expect(model.refresh(data, second, signal())).rejects.toThrow("reading issues");
-      expect((await get(saved.id)).markers).toEqual({ rows: [], next: null });
+      await expectMarkerDenial(await request(saved.id));
 
       failEarlier = false;
       proved = true;
@@ -491,7 +514,7 @@ test.each([
     fetch: createHandler(routes({ model, sources: data })),
   });
   const errors = spyOn(console, "error").mockImplementation(() => undefined);
-  const get = async (issue: string, generation: string, visibility = false) => {
+  const request = (issue: string, generation: string, visibility = false) => {
     const url = new URL("/api/timeline/markers", server.url);
     url.search = new URLSearchParams({
       root: "DEMO-1",
@@ -501,9 +524,10 @@ test.each([
       generation,
       ...(visibility ? { visibilityRevision: "1" } : {}),
     }).toString();
-    const response = await fetch(url, {
-      headers: { "Tailscale-User-Login": "reader@example.com" },
-    });
+    return fetch(url, { headers: { "Tailscale-User-Login": "reader@example.com" } });
+  };
+  const get = async (issue: string, generation: string, visibility = false) => {
+    const response = await request(issue, generation, visibility);
     expect(response.status).toBe(200);
     return (await response.json()) as Record<string, unknown>;
   };
@@ -534,29 +558,16 @@ test.each([
       }),
     ]);
     try {
-      const held = await get("DEMO-1", generation.id);
+      await expectMarkerDenial(await request("DEMO-1", generation.id));
+      if (beforeRevision) await expectMarkerDenial(await request("DEMO-1", generation.id, true));
       const stillOpen = await get("OPEN-1", generation.id);
-      if (beforeRevision) {
-        for (const legacy of [demo, held])
-          expect(Object.keys(legacy).sort()).toEqual(["markers", "receipt"]);
-        const afterRevision = await get("DEMO-1", generation.id, true);
-        const { visibilityRevision: beforeToken, ...beforeOldShape } = beforeRevision;
-        const { visibilityRevision: afterToken, ...afterOldShape } = afterRevision;
-        expect(typeof beforeToken).toBe("string");
-        expect(typeof afterToken).toBe("string");
-        expect(afterToken).not.toBe(beforeToken);
-        expect(beforeOldShape).toEqual(demo);
-        expect(afterOldShape).toEqual(held);
-      }
       expect(markersSchema.parse(stillOpen).markers).toEqual(markersSchema.parse(open).markers);
       expect(coverage(stillOpen)).toBeUndefined();
-      expect(coverage(held)).toMatchObject({
-        code: "visibility_proof_lost",
-        state: "unknown",
-        through: null,
-      });
-      const rows = markersSchema.parse(held).markers.rows;
-      expect(rows.map(({ id }) => id)).toEqual(moved ? [stage.id] : []);
+      const held = savedMarkerView(model, "DEMO-1");
+      expect(
+        held.receipt.coverage.find(({ source }) => source === "issue timeline visibility")
+      ).toMatchObject({ code: "visibility_proof_lost", state: "unknown", through: null });
+      expect(held.ids).toEqual(moved ? [stage.id] : []);
       expect(savedStorage()).toEqual(raw);
     } finally {
       resume.resolve();
@@ -566,6 +577,20 @@ test.each([
     expect(markersSchema.parse(afterFailure).markers).toEqual(markersSchema.parse(open).markers);
     expect(model.current()?.id).toBe(generation.id);
     expect(savedStorage()).toEqual(raw);
+    if (beforeRevision) {
+      withdrawing = false;
+      const restored = await model.refresh(data, second, signal());
+      const after = await get("DEMO-1", restored.id);
+      const afterRevision = await get("DEMO-1", restored.id, true);
+      const { visibilityRevision: beforeToken, ...beforeOldShape } = beforeRevision;
+      const { visibilityRevision: afterToken, ...afterOldShape } = afterRevision;
+      expect(typeof beforeToken).toBe("string");
+      expect(typeof afterToken).toBe("string");
+      expect(afterToken).not.toBe(beforeToken);
+      expect(beforeOldShape).toEqual(demo);
+      expect(afterOldShape).toEqual(after);
+      expect(Object.keys(after).sort()).toEqual(["markers", "receipt"]);
+    }
   } finally {
     resume.resolve();
     await attempted;
@@ -779,12 +804,9 @@ test.each(["core.034", "core.035"] as const)(
           "http://localhost/api/timeline/markers?issue=DEMO-1&root=DEMO-1&hours=24"
         );
         url.searchParams.set("generation", reader.current()?.id ?? "");
-        const response = await createHandler(routes({ model: reader, sources: data }))(
+        return await createHandler(routes({ model: reader, sources: data }))(
           new Request(url, { headers: { "Tailscale-User-Login": "reader@example.com" } })
         );
-        const payload: unknown = await response.json();
-        if (response.status !== 200) throw new Error(JSON.stringify(payload));
-        return markersSchema.parse(payload);
       } finally {
         reader.close();
       }
@@ -794,10 +816,14 @@ test.each(["core.034", "core.035"] as const)(
     expect(storageBefore.marks).toHaveLength(held ? 2 : 1);
     expect(storageBefore.checkpoint === null).toBe(!held);
     try {
-      writer.db.exec(`DROP VIEW IF EXISTS visible_markers;
+      writer.db.exec(`DROP VIEW IF EXISTS issue_timeline_held_scope;
+        DROP TABLE IF EXISTS issue_timeline_withdrawal_scope;
+        DROP VIEW IF EXISTS visible_markers;
         DROP VIEW IF EXISTS issue_timeline_marker_projects;
         DROP TABLE IF EXISTS issue_timeline_project_holds;
-        DELETE FROM schema_migrations WHERE id = 'issue-timeline-project-holds.001';`);
+        DELETE FROM schema_migrations WHERE id IN (
+          'issue-timeline-withdrawal-scope.001', 'issue-timeline-project-holds.001'
+        );`);
       if (held) {
         writer.db.exec(`CREATE VIEW visible_markers AS SELECT m.* FROM markers m
           WHERE (m.id NOT GLOB 'stage-*' AND m.id NOT GLOB 'pull-*')
@@ -812,22 +838,33 @@ test.each(["core.034", "core.035"] as const)(
     } finally {
       writer.close();
     }
-    const legacy = await read();
-    expect(legacy.receipt.generation).toBe(before.id);
-    expect(legacy.markers.rows.map(({ id }) => id)).toEqual(held ? [] : [pull.id]);
-    expect(legacy.receipt.coverage).toContainEqual(
-      expect.objectContaining({
-        source: "issue timeline visibility",
-        state: "unknown",
-        code: held ? "visibility_proof_lost" : "no_coverage_record",
-      })
-    );
+    const legacyResponse = await read();
+    const legacy = legacyResponse.clone();
+    if (held) {
+      await expectMarkerDenial(legacyResponse);
+    } else {
+      expect(legacyResponse.status).toBe(200);
+      const open = markersSchema.parse(await legacyResponse.json());
+      expect(open.receipt.generation).toBe(before.id);
+      expect(open.markers.rows.map(({ id }) => id)).toEqual([pull.id]);
+      expect(open.receipt.coverage).toContainEqual(
+        expect.objectContaining({
+          source: "issue timeline visibility",
+          state: "unknown",
+          code: "no_coverage_record",
+        })
+      );
+    }
     const upgraded = openModel(path, migrations);
     try {
-      expect(await read()).toEqual(legacy);
+      const beforeRefresh = await read();
+      expect(beforeRefresh.status).toBe(legacy.status);
+      expect(await beforeRefresh.json()).toEqual(await legacy.json());
       expect(timelineStorage(upgraded)).toEqual(storageBefore);
       const updated = await upgraded.refresh(data, second, signal());
-      const current = await read();
+      const response = await read();
+      expect(response.status).toBe(200);
+      const current = markersSchema.parse(await response.json());
       expect(current.receipt.generation).toBe(updated.id);
       expect(current.markers.rows.map(({ id }) => id)).toEqual(
         held ? [stage.id, pull.id, future.id] : [pull.id]

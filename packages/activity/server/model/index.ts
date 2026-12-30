@@ -3,6 +3,7 @@ import { replicaStatusUnavailable, sessionsBeingAddedSource } from "../../shared
 import { experimentKeyedSessions } from "../sources/experiments";
 import { dispatchMarkerId, memberKeyedSessions } from "../sources/queries";
 import {
+  proveCheckinReplica,
   ReplicaCutError,
   replicaProofStampPrefix,
   replicaRefreshFailure,
@@ -23,6 +24,8 @@ import {
   UnreadSessionsError,
 } from "../sources/store";
 import type {
+  CheckinDispatchCut,
+  CheckinDispatchProof,
   Evidence,
   LinkCoverage,
   MarkerRecord,
@@ -249,6 +252,43 @@ export interface Model extends ReadModel {
 }
 
 type ObservedCut = ReadCut & { observedAt: number };
+
+async function readCheckinDispatchProof(
+  read: NonNullable<Sources["checkinDispatchInventory"]>,
+  { from, to, observedAt }: CheckinDispatchCut,
+  replica: string | undefined,
+  signal: AbortSignal
+): Promise<CheckinDispatchProof> {
+  if (!replica) throw new ReplicaCutError("missing backend identity for Check-in Dispatch");
+  const proof = await read({ from, to, observedAt }, signal);
+  signal.throwIfAborted();
+  if (!proof) throw new ReplicaCutError("the Check-in Dispatch publication is unavailable");
+  const { expected, serving } = proof;
+  const {
+    publication,
+    inventory: { count, fingerprint },
+  } = expected;
+  if (
+    !publication.trim() ||
+    expected.from !== from ||
+    serving.from !== from ||
+    expected.to !== to ||
+    serving.to !== to ||
+    expected.observedAt !== observedAt ||
+    serving.observedAt !== observedAt ||
+    serving.publication !== publication ||
+    serving.replica !== replica ||
+    !Number.isSafeInteger(count) ||
+    count < 0 ||
+    serving.inventory.count !== count ||
+    !/^[a-f0-9]{64}$/.test(fingerprint) ||
+    serving.inventory.fingerprint !== fingerprint
+  )
+    throw new ReplicaCutError(
+      "the answering copy does not cover the committed Check-in Dispatch publication"
+    );
+  return { from, to, observedAt, publication, replica, inventory: { count, fingerprint } };
+}
 
 /** The stages of a refresh, in the order a refresh with recovery proofs starts them. */
 export const refreshOperations: readonly string[] = [
@@ -1444,7 +1484,8 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     surfaces: Awaited<ReturnType<typeof prepareSurfaces>>,
     surfaceBudgetMs: number,
     experimentDefinition: string | null,
-    unavailable: ReadonlySet<string> | null
+    unavailable: ReadonlySet<string> | null,
+    requiresCheckinDispatch: boolean
   ): Generation {
     if ((reader.current()?.id ?? null) !== (previous?.id ?? null))
       throw new Error("The published generation changed during refresh.");
@@ -1556,7 +1597,10 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
       if (write(db, id) !== undefined) throw new Error("A refresh step must write synchronously.");
     }
     recordIssueTimelineWithdrawalScope(db);
-    keptSteps = writeSurfaces(db, surfaces, id, cut.observedAt, surfaceBudgetMs, unavailable);
+    const written = writeSurfaces(db, surfaces, id, cut.observedAt, surfaceBudgetMs, unavailable);
+    if (requiresCheckinDispatch && !written.some((step) => step.writesCheckinDispatch))
+      throw new ReplicaCutError("the verified Check-in Dispatch publication could not be saved");
+    keptSteps = written;
     if (unavailable !== null) publishCoreReplicaRead(db, unavailable, !incremental);
     const replicaNotices = publishReplicaNotices.run(replicaStatusUnavailable).changes;
     const publishedAt = Date.now();
@@ -1633,10 +1677,18 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             ? { clockBoundMs }
             : {}),
         };
-        if (sources.proveReplica) {
-          operation = stage("checking the store replica");
-          await sources.proveReplica(signal);
-        }
+        const checkinInventory = sources.checkinDispatchInventory?.bind(sources);
+        const checkReplica = async (phase: string) => {
+          if (!sources.proveReplica && !checkinInventory) return;
+          operation = stage(phase);
+          if (checkinInventory)
+            return proveCheckinReplica(sources.proveReplica?.bind(sources), signal);
+          await sources.proveReplica?.(signal);
+        };
+        const replicaBackend = await checkReplica("checking the store replica");
+        const checkinDispatchProof = checkinInventory
+          ? await readCheckinDispatchProof(checkinInventory, cut, replicaBackend, signal)
+          : undefined;
         operation = "reading the surface settings";
         const surfaceSteps = typeof steps === "function" ? steps() : steps;
         operation = stage("preparing the read model");
@@ -2941,11 +2993,14 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         operation = stage("preparing surface data");
         const surfaces = await prepareSurfaces(
           db,
-          surfaceGenerationRead(
-            db,
-            "stage_experiment_memberships",
-            sources.visibleProjects ? "stage_visible_projects" : null
-          ),
+          {
+            ...surfaceGenerationRead(
+              db,
+              "stage_experiment_memberships",
+              sources.visibleProjects ? "stage_visible_projects" : null
+            ),
+            checkinDispatchProof,
+          },
           surfaceSteps,
           cut,
           signal,
@@ -2954,11 +3009,19 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           inheritedReplicaReads
         );
         signal.throwIfAborted();
-        let unavailable: ReadonlySet<string> | null = null;
-        if (sources.proveReplica) {
-          operation = stage("rechecking the store replica");
-          await sources.proveReplica(signal);
-          unavailable = new Set(unavailableReplicaStatus());
+        const finalBackend = await checkReplica("rechecking the store replica");
+        const unavailable = replicaChecked ? new Set(unavailableReplicaStatus()) : null;
+        if (checkinInventory) {
+          const finalProof = await readCheckinDispatchProof(
+            checkinInventory,
+            cut,
+            finalBackend,
+            signal
+          );
+          if (JSON.stringify(finalProof) !== JSON.stringify(checkinDispatchProof))
+            throw new ReplicaCutError(
+              "the Check-in Dispatch publication changed during the refresh"
+            );
         }
         signal.throwIfAborted();
         requireReplicaScope();
@@ -2975,7 +3038,8 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
               surfaces,
               surfaceBudgetMs,
               experimentDefinitionOf(sources),
-              unavailable
+              unavailable,
+              checkinDispatchProof !== undefined
             )
           );
         } finally {

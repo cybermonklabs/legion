@@ -8,6 +8,7 @@ import {
   type SelectionRead,
 } from "../../selection";
 import { pullCreditCoverageReason, pullsCoverageSources } from "../pulls/contract";
+import { checkinDispatchCertified } from "./checkin/storage";
 import { deploysSurface } from "./deploys";
 import { type Claims, laggingHost } from "./figures";
 
@@ -27,6 +28,7 @@ export interface OverviewSources {
   sessions: SourceState;
   /** S3 and S4: the check-in and work tables, one preparation. */
   overview: SourceState;
+  dispatchRecordsCertified?: boolean;
   /** S5: the Pulls surface. */
   pulls: SourceState;
   pullsRead?: {
@@ -111,6 +113,8 @@ export function issuesAtCut(read: SelectionRead, readable: boolean) {
 }
 
 const notPrepared = "the last refresh did not prepare it";
+const dispatchCoverageUnproved =
+  "Activity could not verify that it read every Dispatch record. Some records may be missing.";
 
 function preparationState(
   preparation: SurfacePreparation | null,
@@ -145,6 +149,14 @@ export function readOverviewSources(
   return {
     sessions,
     overview: preparationState(preparation, read, observedAt),
+    dispatchRecordsCertified:
+      preparation?.generation === read.receipt.generation &&
+      preparation.observedAt === observedAt &&
+      checkinDispatchCertified(db, read.receipt.generation, {
+        observedAt,
+        from: read.from,
+        to: read.to,
+      }),
     pulls: preparationState(surfacePreparation(db, "pulls"), read, observedAt),
     deploys: preparationState(surfacePreparation(db, deploysSurface), read, observedAt),
     hosts: sessions.state === "current" && hosts ? readHostCoverage(db, read, hosts()) : [],
@@ -296,44 +308,62 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
     source: string,
     states: readonly SourceState[],
     unknown: string | null,
-    gaps: readonly (string | null)[]
+    gaps: readonly (string | null)[],
+    unproved = false
   ): Coverage => {
     if (unknown !== null)
       return { source, host: null, through: null, state: "unknown", detail: unknown };
-    const detail = detailOf(gaps);
+    const detail = detailOf(unproved ? [...gaps, dispatchCoverageUnproved] : gaps);
     return {
       source,
       host: null,
       through: through(states, to),
       state: detail ? "partial" : "complete",
+      ...(unproved ? { code: "no_coverage_record" } : {}),
       detail: detail || null,
     };
   };
   const line = (
     source: string,
     parts: readonly [SourceState, string | null][],
-    more: readonly (string | null)[] = []
+    more: readonly (string | null)[] = [],
+    unproved = false
   ) => {
     const gaps = [...parts.map(([, words]) => words), ...more, failed];
     return figure(
       source,
       parts.map(([state]) => state),
       noIssues ?? (parts.every(([state]) => state.state === "missing") ? detailOf(gaps) : null),
-      gaps
+      gaps,
+      unproved
     );
   };
   const checkin = "Dispatch check-in";
   const work = "Dispatch issue snapshots";
   const pullRequests = "GitHub pull requests";
-  const pageRecords = figure(checkin, [overview], noIssues ?? missing(overview, checkinData), [
-    checkinData,
-    early,
-  ]);
-  const workFigure = figure(work, [overview], noIssues ?? missing(overview, workData), [workData]);
+  const recordsUnproved = sources.dispatchRecordsCertified !== true;
+  const pageRecords = figure(
+    checkin,
+    [overview],
+    noIssues ?? missing(overview, checkinData),
+    [checkinData, early],
+    recordsUnproved
+  );
+  const workFigure = figure(
+    work,
+    [overview],
+    noIssues ?? missing(overview, workData),
+    [workData],
+    true
+  );
   return {
-    issues: figure("Dispatch issues", [], null, [
-      workData && `${workData} The count may include issues created after ${time(to)}.`,
-    ]),
+    issues: figure(
+      "Dispatch issues",
+      [],
+      null,
+      [workData && `${workData} The count may include issues created after ${time(to)}.`],
+      true
+    ),
     sessions: figure("session periods", [sessions], noSessions, [
       lagging.length > 0
         ? `The count can miss sessions on hosts whose agent records are not complete. ${lagging.join(" ")}`
@@ -364,12 +394,16 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
         (overview.state === "missing"
           ? `The comment history is not ready: ${overview.reason}. You can still set a checkpoint.`
           : null),
-      [checkinData, early]
+      [checkinData, early],
+      recordsUnproved
     ),
-    openPulls: figure(pullRequests, [open.source, overview], noIssues ?? open.unknown, [
-      ...open.gaps,
-      workData && `The open prerequisites are not known. ${workData}`,
-    ]),
+    openPulls: figure(
+      pullRequests,
+      [open.source, overview],
+      noIssues ?? open.unknown,
+      [...open.gaps, workData && `The open prerequisites are not known. ${workData}`],
+      true
+    ),
     counts: workFigure,
     series: workFigure,
     forecast: workFigure,
@@ -386,7 +420,8 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
         sources.priorityUnknown
           ? `${count(sources.priorityUnknown)} ${sources.priorityUnknown === 1 ? "issue of the selection has" : "issues of the selection have"} no known priority at ${time(to)}, so this list can miss some of them.`
           : null,
-      ]
+      ],
+      true
     ),
     // The hosts figure already says once that the lists leave out work on a lagging host, and
     // the hours are one of those lists, so this figure states only its own source's gap.
@@ -397,7 +432,8 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
         [merged.source, pullLists],
         [overview, checkinData],
       ],
-      [early, unknownPulls, creditGap]
+      [early, unknownPulls, creditGap],
+      recordsUnproved
     ),
     notMergedThrough: line(
       `${pullRequests} and ${work}`,
@@ -405,9 +441,10 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
         [open.source, pullData],
         [overview, workData],
       ],
-      [unknownPulls, creditGap]
+      [unknownPulls, creditGap],
+      true
     ),
-    recordsThrough: line(checkin, [[overview, checkinData]]),
-    workThrough: line(work, [[overview, workData]]),
+    recordsThrough: line(checkin, [[overview, checkinData]], [], recordsUnproved),
+    workThrough: line(work, [[overview, workData]], [], true),
   };
 }

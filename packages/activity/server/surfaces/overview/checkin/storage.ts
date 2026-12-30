@@ -1,7 +1,11 @@
+import type { Database } from "bun:sqlite";
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import { issueKeySchema } from "../../../../shared/contract";
 import type { Migration, RefreshStep } from "../../../model";
+import { ReplicaCutError } from "../../../sources/replica";
 import { type StoreReader, visibleSince } from "../../../sources/store";
+import type { CheckinDispatchCut, CheckinDispatchProof } from "../../../sources/types";
 import { keepsRecordedVisibility, recordVisibleProjects } from "../../../sources/visibility";
 
 const low = "fromUnixTimestamp64Milli({lower:Int64}, 'UTC')";
@@ -114,7 +118,50 @@ export const checkinMigrations: readonly Migration[] = [
     id: "overview.checkin.003",
     sql: "ALTER TABLE checkin_publication ADD COLUMN visible TEXT;",
   },
+  {
+    id: "overview.checkin.004",
+    sql: "ALTER TABLE checkin_publication ADD COLUMN dispatch_proof TEXT;",
+  },
 ];
+
+export function checkinDispatchCertified(
+  db: Database,
+  generation: string,
+  { from, to, observedAt }: CheckinDispatchCut
+): boolean {
+  if (!db.query("SELECT 1 FROM schema_migrations WHERE id = 'overview.checkin.004'").get())
+    return false;
+  return (
+    db
+      .query(
+        `SELECT 1 FROM checkin_publication
+       WHERE generation = ? AND observed = ? AND retained_from <= ?
+         AND json_extract(dispatch_proof, '$.observedAt') = observed
+         AND json_extract(dispatch_proof, '$.from') = retained_from
+         AND json_extract(dispatch_proof, '$.to') >= ?`
+      )
+      .get(generation, observedAt, from, to) !== null
+  );
+}
+
+function verifyCheckinDispatchRows(db: Database, { inventory }: CheckinDispatchProof) {
+  const hash = createHash("sha256");
+  let count = 0;
+  for (const { encoded } of db
+    .query<{ encoded: string }, []>(
+      `SELECT json_array(CAST(seq AS TEXT), issue_key, kind, at, observed, actor, actor_kind,
+        object_id, text, state, repo, number, credit, revision, native_at, requests, summary, ask_id)
+        AS encoded FROM checkin_dispatch ORDER BY seq`
+    )
+    .iterate()) {
+    hash.update(encoded).update("\n");
+    count++;
+  }
+  if (count !== inventory.count || hash.digest("hex") !== inventory.fingerprint)
+    throw new ReplicaCutError(
+      "the staged Check-in Dispatch records did not match the committed inventory"
+    );
+}
 
 const summaryHeading = /^[\s#>*_]*status(?:\s+(?:at|as of)\b|\s+update\b|\s*[:—–-])/i;
 const decisionHeading =
@@ -209,18 +256,34 @@ export function checkinRefresh(store: StoreReader): readonly RefreshStep[] {
   return [
     {
       surface: "overview",
+      writesCheckinDispatch: true,
       async prepare(cut, signal, { db, last, generation: core }) {
         const observedAt = cut.observedAt ?? cut.to;
+        const proof = core.checkinDispatchProof;
         const visible = core.visibleProjects?.() ?? null;
         const retained = db
-          .query<{ retained_from: number; visible: string | null }, []>(
-            "SELECT retained_from, visible FROM checkin_publication"
+          .query<
+            {
+              generation: string;
+              observed: number;
+              retained_from: number;
+              visible: string | null;
+              certified: 0 | 1;
+            },
+            []
+          >(
+            `SELECT generation, observed, retained_from, visible, dispatch_proof IS NOT NULL AS certified
+             FROM checkin_publication`
           )
           .get();
         const since =
           last?.observedAt != null &&
           retained !== null &&
           retained.retained_from <= cut.from &&
+          (proof === undefined ||
+            (retained.certified === 1 &&
+              retained.generation === last.generation &&
+              retained.observed === last.observedAt)) &&
           keepsRecordedVisibility(retained.visible, visible)
             ? last.observedAt
             : null;
@@ -275,10 +338,18 @@ export function checkinRefresh(store: StoreReader): readonly RefreshStep[] {
               rest.finalize();
             }
           }
+          if (proof) verifyCheckinDispatchRows(db, proof);
           db.run("DELETE FROM checkin_publication");
           db.run(
-            "INSERT INTO checkin_publication (generation, observed, retained_from, visible) VALUES (?,?,?,?)",
-            [generation, observedAt, cut.from, recordVisibleProjects(visible)]
+            `INSERT INTO checkin_publication (generation, observed, retained_from, visible, dispatch_proof)
+             VALUES (?,?,?,?,?)`,
+            [
+              generation,
+              observedAt,
+              cut.from,
+              recordVisibleProjects(visible),
+              proof ? JSON.stringify(proof) : null,
+            ]
           );
           return undefined;
         };

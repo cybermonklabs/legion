@@ -90,6 +90,86 @@ test("a five-field backend still proves Pulls and cannot prove exact Experiment 
   }
 });
 
+const backendHeader = "X-ClickHouse-Server-Display-Name";
+const queueReplica = "fixture-queue-replica";
+
+function replicaQueueFixture(absoluteDelay: number, delayRefusal?: ResponseInit) {
+  const queueReads: ("with delay" | "without delay")[] = [];
+  const upstream = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      const sql = String((await request.formData()).get("query"));
+      const headers = { [backendHeader]: queueReplica };
+      if (sql.includes("FROM events.activity_replica_status_v1"))
+        return storeAnswer(JSON.stringify(readyReplicaProjection), { headers });
+      if (!sql.includes("FROM system.replicas")) return new Response(null, { status: 400 });
+      const withDelay = sql.includes("absolute_delay");
+      if (sql.includes("queue_size")) queueReads.push(withDelay ? "with delay" : "without delay");
+      if (withDelay && delayRefusal) return new Response("", delayRefusal);
+      const rows = replicaStatusRows(
+        sql,
+        (): Record<string, number> => (withDelay ? { absolute_delay: absoluteDelay } : {})
+      );
+      return storeAnswer(rows.map((row) => JSON.stringify(row)).join("\n"), { headers });
+    },
+  });
+  const reader = createReader({ TRANSCRIPT_STORE_URL: upstream.url.href });
+  return {
+    queueReads,
+    prove: withReplicaScope(async () => reader.proveReplica?.(AbortSignal.timeout(5_000))),
+    close: () => upstream.stop(true),
+  };
+}
+
+test.each([
+  ["without backend identity", {}, "missing backend identity"],
+  ["from another backend", { [backendHeader]: "other-queue-replica" }, "the backend changed"],
+] as const)(
+  "the queue fallback refuses a delay probe rejection %s",
+  async (_name, headers, reason) => {
+    const fixture = replicaQueueFixture(0, {
+      status: 403,
+      headers: { "X-ClickHouse-Exception-Code": "497", ...headers },
+    });
+    try {
+      await expect(fixture.prove()).rejects.toMatchObject({ reason });
+      expect(fixture.queueReads).toEqual(["with delay"]);
+    } finally {
+      await fixture.close();
+    }
+  }
+);
+
+test.each([
+  ["privilege", 403, "497"],
+  ["unknown column", 404, "47"],
+] as const)(
+  "the queue fallback accepts a same-backend %s rejection of the delay probe",
+  async (_name, status, code) => {
+    const fixture = replicaQueueFixture(0, {
+      status,
+      headers: { [backendHeader]: queueReplica, "X-ClickHouse-Exception-Code": code },
+    });
+    try {
+      await expect(fixture.prove()).resolves.toBeUndefined();
+      expect(fixture.queueReads).toEqual(["with delay", "without delay"]);
+    } finally {
+      await fixture.close();
+    }
+  }
+);
+
+test("the replica proof accepts 900 seconds of delay with a clear queue at the overlap", async () => {
+  const fixture = replicaQueueFixture(900);
+  try {
+    await expect(fixture.prove()).resolves.toBeUndefined();
+    expect(fixture.queueReads).toEqual(["with delay"]);
+  } finally {
+    await fixture.close();
+  }
+});
+
 const minute = 60_000;
 const from = 1_900_000_020_000;
 const firstCut = { from, to: from + 30 * minute, observedAt: from + 30 * minute };
@@ -251,6 +331,12 @@ const lagStates = [
     partsToCheck: true,
   },
   {
+    name: "the reported replica delay exceeds the overlap despite an empty queue",
+    missing: "transcripts.messages",
+    answer: "empty",
+    absoluteDelay: 901,
+  },
+  {
     name: "a visible GitHub events replica is behind",
     missing: "events.github_deliveries",
     answer: "empty",
@@ -356,13 +442,17 @@ for (const state of lagStates) {
                   "readOnly" in state ||
                   "expired" in state ||
                   "lostPart" in state ||
-                  "partsToCheck" in state
+                  "partsToCheck" in state ||
+                  "absoluteDelay" in state
                 );
               return {
                 is_readonly: behind && "readOnly" in state ? 1 : 0,
                 is_session_expired: behind && "expired" in state ? 1 : 0,
                 log_pointer: behind && logOnly ? "20" : "21",
                 queue_size: behind && queued ? "1" : "0",
+                ...(sql.includes("absolute_delay") && {
+                  absolute_delay: behind && "absoluteDelay" in state ? state.absoluteDelay : 0,
+                }),
                 parts_to_check: behind && "partsToCheck" in state ? "1" : "0",
                 lost_part_count:
                   phase !== "first" && name === state.missing && "lostPart" in state ? "1" : "0",

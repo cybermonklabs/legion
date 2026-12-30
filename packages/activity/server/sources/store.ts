@@ -1,5 +1,8 @@
 import { HttpError, remainingRequestSeconds } from "../http";
 import { checkReplicaResponse, proveReplica, ReplicaCutError } from "./replica";
+import { StoreResponseError, storeVisibilityMarginMs } from "./store-contract";
+
+export { StoreResponseError, storeVisibilityMarginMs } from "./store-contract";
 
 export type Param = string | number | readonly Param[];
 export type Params = Readonly<Record<string, Param>>;
@@ -14,22 +17,6 @@ export type StoreReader = {
   ): AsyncIterable<T>;
   proveReplica?(signal: AbortSignal): Promise<void>;
 };
-
-/** A read the store answered with an error. `storeText` keeps the start of the store's own text. */
-export class StoreResponseError extends Error {
-  constructor(
-    readonly status: number,
-    readonly clickHouseCode?: number,
-    readonly storeText = "",
-    readonly replicaBackend?: string
-  ) {
-    super(
-      clickHouseCode === undefined
-        ? `The activity store read failed (HTTP ${status}).`
-        : `The activity store read failed (ClickHouse ${clickHouseCode}).`
-    );
-  }
-}
 
 /** The store returned a body that could not be decoded. The message carries no body text. */
 export class StoreAnswerError extends Error {}
@@ -344,16 +331,6 @@ function format(value: Param, nested = false): string {
 
 /** The largest form field the store takes; a request with a longer one is refused whole. */
 export const formFieldLimitBytes = 128 * 1024;
-
-/**
- * How far back each incremental read starts before its previous cut. A row's stamp
- * (`transcripts.loads.loaded_at`, `events.issue_sessions.version`, a Dispatch event's
- * `written_at`) is set at or before its insert, on whichever replica took it, and the replica this
- * login reads may show it later; the store gives no upper bound on that delay. A read that starts
- * this far back reads such a row once it is visible within the margin; the rows it reads again
- * replace the same keys.
- */
-export const storeVisibilityMarginMs = 15 * 60_000;
 
 /**
  * Where an incremental read whose lower bound is a store stamp starts: `storeVisibilityMarginMs`

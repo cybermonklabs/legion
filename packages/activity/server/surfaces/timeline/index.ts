@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import { experimentIdSchema, issueKeySchema, pageSize } from "../../../shared/contract";
 import {
@@ -24,9 +25,11 @@ import {
   timelinePageSchema,
   transcriptSchema,
 } from "../../../shared/timeline";
+import { accessDenied, accessUnavailable, timelineMarkersPath } from "../../access";
 import type { Parameter, Route, RouteContext } from "../../http";
 import { defineRoute, HttpError } from "../../http";
 import { readSessionCutCoverage } from "../../model";
+import { issueTimelineRequestVisibility } from "../../model/issue-timeline";
 import { cursorParameter, identifier, param, withPage } from "../../pages";
 import {
   iso,
@@ -59,6 +62,7 @@ const experimentPosition = z.tuple([z.int().nonnegative(), experimentIdSchema]);
 const rolePosition = z.tuple([z.int().nonnegative(), identifier]);
 const sessionPosition = z.tuple([z.int(), identifier, identifier]);
 const timePosition = z.tuple([z.int(), identifier]);
+const markerPosition = z.tuple([z.int(), identifier, identifier.optional()]);
 const issueParameter = {
   name: "issue",
   description: "The issue key from the Timeline row. Use only with an issue scope.",
@@ -862,11 +866,12 @@ export function routes({
       },
     }),
     defineRoute({
-      path: "/api/timeline/markers",
+      path: timelineMarkersPath,
       experiments: true,
       schema: markersSchema,
       summary: "Read markers for an issue or one of its sessions.",
       parameters: markerParameters,
+      failures: { 403: "The caller cannot read the selected issue" },
       handle(context) {
         if (context.selection.scope.kind === "experiments")
           throw new HttpError(
@@ -880,32 +885,60 @@ export function routes({
         const includeVisibility = param(context.url, "visibilityRevision", z.literal("1")) === "1";
         if ((host === undefined) !== (session === undefined))
           throw new HttpError(400, "invalid_session", "Supply host and session together.");
-        return withPage(
+        const localRevision = () => {
+          let visibility: ReturnType<typeof issueTimelineRequestVisibility>;
+          try {
+            visibility = model.db.transaction(() =>
+              issueTimelineRequestVisibility(model.db, issue)
+            )();
+          } catch {
+            throw accessUnavailable();
+          }
+          if (visibility.held) throw accessDenied();
+          return visibility.revision;
+        };
+        const local = localRevision();
+        const bound = createHash("sha256")
+          .update(JSON.stringify([context.caller, local, context.grant ?? null]))
+          .digest("hex");
+        const answer = withPage(
           model,
           context,
-          timePosition,
+          markerPosition,
           host === undefined || session === undefined ? [issue] : [issue, host, session],
           (page) => {
             const read = new TimelineRead(model, page.read, issue);
+            const after = page.after;
+            if (after && after[2] !== bound) throw staleGeneration();
             read.checkIssue(issue);
             if (host !== undefined && session !== undefined)
               read.checkSession(issue, host, session);
             return {
-              ...(includeVisibility && { visibilityRevision: read.visibilityRevision }),
+              ...(includeVisibility && {
+                visibilityRevision: `${read.visibilityRevision}/${bound}`,
+              }),
               receipt: read.coverage(
                 host === undefined || session === undefined
                   ? { issue }
                   : { issue, host, sessionId: session }
               ),
               markers: page.page(
-                read.markers(issue, host ?? null, session ?? null, page.after, pageSize + 1),
-                ({ at, id }) => [at, id],
+                read.markers(
+                  issue,
+                  host ?? null,
+                  session ?? null,
+                  after ? [after[0], after[1]] : null,
+                  pageSize + 1
+                ),
+                ({ at, id }) => [at, id, bound],
                 (row) => ({ ...row, at: iso(row.at) })
               ),
             };
           },
           param(context.url, "generation", identifier, true)
         );
+        if (localRevision() !== local) throw staleGeneration();
+        return answer;
       },
     }),
     defineRoute({

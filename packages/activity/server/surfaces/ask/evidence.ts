@@ -175,7 +175,11 @@ selected AS (
   };
 }
 
-function issueScopeOf(read: SelectionRead, cte: string, focus: readonly string[]): IssueScope {
+export function issueScopeOf(
+  read: SelectionRead,
+  cte: string,
+  focus: readonly string[]
+): IssueScope {
   const { scope } = read.receipt;
   const roots = scope.kind === "roots" ? scope.roots : [];
   return {

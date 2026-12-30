@@ -82,7 +82,8 @@ export function ReadThrough({ figure, claim }: { figure: string; claim: Coverage
       <Claimed figure={figure} claim={claim} value={claim.through}>
         {(at) => (
           <>
-            Read through <Timestamp at={at} />.
+            {claim.code === "no_coverage_record" ? "Last read" : "Read through"}{" "}
+            <Timestamp at={at} />.
           </>
         )}
       </Claimed>

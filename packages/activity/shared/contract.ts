@@ -44,6 +44,7 @@ export const replicaStatusUnavailable = "Replica status unavailable. Results may
 
 export const issueTimelineVisibilitySource = "issue timeline visibility";
 export const observationUtcCoverageSource = "observation UTC";
+export const accessMessage = "Current access could not be verified.";
 
 const sessionTranscriptTables = [
   "transcripts.loads",
@@ -145,6 +146,19 @@ export type Receipt = z.infer<typeof receiptSchema>;
 export type Coverage = z.infer<typeof coverageSchema>;
 export type ApiError = z.infer<typeof errorSchema>;
 export type Page<T> = { rows: T[]; next: string | null };
+
+export function accessScopeKey(scope: Scope) {
+  switch (scope.kind) {
+    case "roots":
+      return JSON.stringify([scope.kind, [...new Set(scope.roots)].sort()]);
+    case "experiments":
+      return JSON.stringify([scope.kind, [...new Set(scope.ids)].sort()]);
+    case "project":
+      return JSON.stringify([scope.kind, scope.project]);
+    case "all":
+      return scope.kind;
+  }
+}
 
 export function replicaStatusCoverageFor(
   coverage: readonly Coverage[],

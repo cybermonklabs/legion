@@ -201,9 +201,78 @@ test("the Events tab withholds earlier cached markers when a later page reports 
     const events = within(page.getByRole("tabpanel", { name: "Events" }));
     expect(events.queryByText("Saved review") !== null).toBe(false);
     expect(events.queryByText("No events were recorded in this window.") !== null).toBe(false);
-    expect(events.getByText(held)).toBeDefined();
+    expect(events.queryByText(held) !== null).toBe(false);
     await events.findByText(checkedAgain);
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  } finally {
+    fetchMock.mockRestore();
+  }
+});
+
+test("a denied continuation removes earlier cached marker rows for that issue", async () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { staleTime: Infinity, retry: false } },
+  });
+  const cachedKey = [
+    "/api/timeline/markers",
+    selection,
+    { issue: issue.key, generation: receipt.generation, visibilityRevision: "1" },
+  ];
+  const otherWindowKey = [cachedKey[0], { ...selection, window: { hours: 24 } }, cachedKey[2]];
+  const otherKey = [cachedKey[0], { ...selection, scope: { kind: "all" } }, cachedKey[2]];
+  client.setQueryData(otherWindowKey, "another window of the same scope");
+  client.setQueryData(otherKey, "independent cached result");
+  const late = Promise.withResolvers<string>();
+  const latePage = client
+    .fetchQuery({
+      queryKey: otherWindowKey,
+      queryFn: () => late.promise,
+      staleTime: 0,
+    })
+    .catch(() => undefined);
+  const message = "Current access could not be verified.";
+  const first: Markers = {
+    receipt,
+    markers: {
+      rows: [
+        {
+          id: "saved-comment",
+          at: "2025-01-01T02:00:00.000Z",
+          kind: "comment.created",
+          label: "Saved comment",
+          href: null,
+        },
+      ],
+      next: "next",
+    },
+  };
+  const fetchMock = spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const url = new URL(String(input), "http://activity.test/");
+    if (!url.searchParams.has("cursor")) return Response.json(first);
+    expect(url.searchParams.get("cursor")).toBe("next");
+    return Response.json({ error: { code: "access_denied", message } }, { status: 403 });
+  });
+  try {
+    const page = renderInspector(
+      { kind: "group", group: { kind: "issue", key: issue.key, row: issue } },
+      () => undefined,
+      {
+        client,
+        markerPages: [first],
+      }
+    );
+    fireEvent.click(page.getByRole("tab", { name: "Events" }));
+    const events = within(page.getByRole("tabpanel", { name: "Events" }));
+    await events.findByText("Saved comment");
+    fireEvent.click(events.getByRole("button", { name: "Load more events" }));
+    expect((await events.findByRole("alert")).textContent).toContain(message);
+    expect(events.queryByText("Saved comment") !== null).toBe(false);
+    expect(client.getQueryData(cachedKey)).toBeUndefined();
+    expect(client.getQueryData(otherWindowKey)).toBeUndefined();
+    expect(client.getQueryData(otherKey)).toBe("independent cached result");
+    late.resolve("a late cached marker page");
+    await latePage;
+    expect(client.getQueryData(otherWindowKey)).toBeUndefined();
   } finally {
     fetchMock.mockRestore();
   }
@@ -227,6 +296,42 @@ const drawerTarget = {
   kind: "group",
   group: { kind: "issue", key: issue.key, row: issue },
 } as const satisfies Target;
+
+test.each([
+  [403, "access_denied", "Current access could not be verified."],
+  [502, "gateway_error", "The marker read did not reach Activity."],
+] as const)(
+  "reopening Events hides cached markers until current access is checked (%i)",
+  async (status, code, message) => {
+    const checking = Promise.withResolvers<void>();
+    const recheck = Promise.withResolvers<Response>();
+    const denial = { error: { code, message } };
+    const pageBody = { receipt, markers: { rows: [drawerMark], next: null } };
+    const fetchMock = spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(Response.json(pageBody))
+      .mockImplementationOnce(() => {
+        checking.resolve();
+        return recheck.promise;
+      });
+    try {
+      const page = renderInspector(drawerTarget, () => undefined);
+      fireEvent.click(page.getByRole("tab", { name: "Events" }));
+      await page.findByText(drawerMark.label);
+      fireEvent.click(page.getByRole("tab", { name: "Summary" }));
+      fireEvent.click(page.getByRole("tab", { name: "Events" }));
+      const events = within(page.getByRole("tabpanel", { name: "Events" }));
+      expect(events.queryByText(drawerMark.label) !== null).toBe(false);
+      await checking.promise;
+      expect(events.getByRole("status").textContent).toContain("Loading events");
+      recheck.resolve(Response.json(denial, { status }));
+      expect((await events.findByRole("alert")).textContent).toContain(message);
+      expect(events.queryByText(drawerMark.label) !== null).toBe(false);
+    } finally {
+      recheck.resolve(Response.json(denial, { status }));
+      fetchMock.mockRestore();
+    }
+  }
+);
 
 test.each(["stale_generation", "invalid_cursor"] as const)(
   "the Events tab responds to a refused marker page with %s",

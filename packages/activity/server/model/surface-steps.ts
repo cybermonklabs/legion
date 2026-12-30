@@ -9,7 +9,7 @@ import {
   StoreResponseError,
   StoreUnavailableError,
 } from "../sources/store";
-import type { ReadCut } from "../sources/types";
+import type { CheckinDispatchProof, ReadCut } from "../sources/types";
 import { recordExperimentRefusal } from "./experiment-refusals";
 import {
   historyReplicaSources,
@@ -85,6 +85,7 @@ export interface SurfaceStepContext {
      * Dispatch rows across refreshes keeps them only while `keepsVisibleRows` holds for this set.
      */
     visibleProjects?(): readonly string[] | null;
+    checkinDispatchProof?: CheckinDispatchProof;
   };
   /** The surface's last good preparation, or null if it has none. */
   last: SurfacePreparation | null;
@@ -135,6 +136,7 @@ export interface RefreshStep {
   surface: string;
   /** Publishes only with the Pulls credits it used while preparing. */
   needsPullCredits?: true;
+  writesCheckinDispatch?: true;
   /**
    * Reads what the surface needs. `signal` aborts when the refresh stops or when the step passes
    * the budget; let the abort throw. The returned write runs in the publish transaction, in a

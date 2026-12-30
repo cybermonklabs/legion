@@ -144,6 +144,9 @@ The endpoint can direct separate HTTP statements to different ClickHouse replica
 The commit in `transcripts.loads` can reach a replica before the session, message, tool, reset, usage or classifier data reaches it because the backing tables replicate separately.
 Before reading the cut, the refresh samples `system.replicas` for the transcript, interval and grade tables.
 It reads the replica log first, then checks for pending replication tasks, parts awaiting a check and reported lost parts.
+When available, the same queue sample also reads `absolute_delay`.
+A delay greater than the Store visibility margin holds the refresh even if the queue is empty.
+The reader retries with the older set of counters after a privilege or version refusal only when the refusal identifies the pinned backend.
 The refresh reads `events.activity_replica_status_v1` for Dispatch, GitHub continuous integration, the issue timeline, Experiment tool days and session changes.
 The lost-parts counter is cumulative, so a table that has reported a lost part remains held even after its replication queue drains.
 A required table needs one status row per statement from a writable replica with a live Keeper session.
@@ -157,6 +160,9 @@ Timeline Skills checks the prompt table when the read includes offered skills.
 When a source's replica status is unknown or unavailable, the receipt names the affected sources and gives the incomplete-results notice.
 An ordinary read checkpoint can advance while status is unknown, with no verified replica stamp.
 A later clean status sample alone cannot verify data kept from an earlier read.
+Check-in reports partial Dispatch coverage unless it matches the saved records to the certified inventory for the cut.
+A certified refresh proves the Store backend before reading Check-in records and repeats that check before publication.
+The stock reader has no such inventory and keeps serving the records it can read.
 
 The counters expose queued work and parts ClickHouse knows to check or has recorded as lost.
 Each statement takes its own snapshot, and the counters give no inventory of the parts or rows expected for a particular committed batch.

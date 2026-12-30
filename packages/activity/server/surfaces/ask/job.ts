@@ -53,6 +53,7 @@ export type RunMessage = z.infer<typeof runMessageSchema>;
 
 const issueEventsProofSchema = z.strictObject({
   projects: z.array(z.string()),
+  scopeOnly: z.literal(true).optional(),
   revision: z.string(),
   withdrawalSequence: z.number().int().nonnegative(),
   wholeScope: z

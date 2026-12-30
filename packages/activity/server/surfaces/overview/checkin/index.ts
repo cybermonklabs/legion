@@ -353,7 +353,7 @@ class CheckinRead {
       this.pullRead = null;
       return null;
     }
-    const { overview } = this.sources;
+    const { overview, pulls } = this.sources;
     const current = overview.state === "current" && overview.completeFrom === null;
     this.pullRead = readPulls(this.db, this.selection, {
       reader: this.pullReader,
@@ -362,7 +362,11 @@ class CheckinRead {
       dispatchOrigin: this.input.dispatchOrigin,
       credits: merges && current,
       prerequisites: current,
-      searched: claims.openPulls.state === "complete",
+      searched:
+        current &&
+        pulls.state === "current" &&
+        pulls.completeFrom === null &&
+        this.selection.receipt.scope.kind !== "experiments",
       production: merges,
       buildObservation: this.input.buildObservation,
     });

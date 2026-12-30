@@ -4,13 +4,16 @@ import {
   type InfiniteData,
   type UseInfiniteQueryResult,
   useInfiniteQuery,
+  useQueryClient,
 } from "@tanstack/react-query";
 import { type Ref, useEffect, useState } from "react";
 import {
+  accessScopeKey,
   issueTimelineVisibilitySource,
   type Receipt,
   replicaStatusCoverageFor,
   type Selection,
+  selectionSchema,
   type Window,
 } from "../../../../shared/contract";
 import {
@@ -23,8 +26,8 @@ import {
   type Transcript,
   transcriptSchema,
 } from "../../../../shared/timeline";
-import { isStaleGeneration } from "../../api";
-import { activityPageOptions, useActivityPages } from "../../pages";
+import { isAccessRefusal, isStaleGeneration } from "../../api";
+import { activityPageOptions } from "../../pages";
 import { LoadError, ReplicaStatusNotice } from "../../receipt";
 import type { SurfaceProps } from "../../surface";
 import { changeEffectHref, mergedPullChange } from "../change-effect/link";
@@ -153,15 +156,35 @@ function Events({
   };
   const [showAll, setShowAll] = useState(false);
   const window = showAll ? undefined : markerWindow;
-  const query = useActivityPages(
+  const options = activityPageOptions(
     "/api/timeline/markers",
     markersSchema,
     window ? { scope: selection.scope, window } : selection,
     params,
     (page) => page.markers
   );
-  const stale = isStaleGeneration(query.error);
-  const pages = query.data?.pages ?? [];
+  const client = useQueryClient();
+  const query = useInfiniteQuery({ ...options, refetchOnMount: "always", staleTime: 0 });
+  const checking = !query.isFetchedAfterMount;
+  const error = checking ? null : query.error;
+  const denied = isAccessRefusal(error);
+  const stale = isStaleGeneration(error);
+  const scopeKey = accessScopeKey(selection.scope);
+  useEffect(() => {
+    if (!denied && !stale) return;
+    const cache = client.getQueryCache();
+    for (const saved of cache.findAll({
+      queryKey: ["/api/timeline/markers", {}, { issue: issue.key }],
+    })) {
+      const decoded = selectionSchema.safeParse(saved.queryKey[1]);
+      if (decoded.success && accessScopeKey(decoded.data.scope) === scopeKey) {
+        void saved.cancel({ silent: true });
+        saved.setState({ data: undefined, fetchStatus: "idle" });
+      }
+    }
+  }, [client, denied, issue.key, scopeKey, stale]);
+  const canShowPages = !checking && (!error || query.isFetchNextPageError) && !denied && !stale;
+  const pages = canShowPages ? (query.data?.pages ?? []) : [];
   const latest = pages.at(-1);
   const visibilityNotice = latest && markerVisibilityNotice(latest);
   const currentPages =
@@ -169,11 +192,11 @@ function Events({
       ? pages
       : pages.filter((page) => markerVisibilityRevision(page) === markerVisibilityRevision(latest));
   const needsRefresh = currentPages.length !== pages.length;
-  const { error, isFetching, refetch } = query;
+  const { isFetching, refetch } = query;
   useEffect(() => {
     if (needsRefresh && !isFetching && !error) void refetch();
   }, [needsRefresh, isFetching, error, refetch]);
-  const rows = stale ? [] : currentPages.flatMap((page) => page.markers.rows);
+  const rows = currentPages.flatMap((page) => page.markers.rows);
   return (
     <>
       {window && (
@@ -189,10 +212,10 @@ function Events({
           Events are for the issue. The source does not group events by role.
         </p>
       )}
-      {query.isPending && <p role="status">Loading events…</p>}
-      {query.error && (
+      {checking && <p role="status">Loading events…</p>}
+      {error && (
         <LoadError
-          error={query.error}
+          error={error}
           action={stale ? "Reload timeline" : "Retry"}
           reload={
             stale
@@ -201,7 +224,7 @@ function Events({
           }
         />
       )}
-      {!query.isPending && !query.error && rows.length === 0 && (
+      {!checking && !error && rows.length === 0 && (
         <EmptyState
           label={visibilityNotice ? "Event coverage unknown" : "No events"}
           message={
@@ -250,7 +273,7 @@ function Events({
           );
         })}
       </ol>
-      {query.hasNextPage && !needsRefresh && !query.isFetchNextPageError && (
+      {canShowPages && query.hasNextPage && !needsRefresh && !query.isFetchNextPageError && (
         <Button pending={query.isFetchingNextPage} onClick={() => void query.fetchNextPage()}>
           Load more events
         </Button>

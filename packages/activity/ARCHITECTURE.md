@@ -60,8 +60,10 @@ When the last connection closes, SQLite removes the WAL index, and the next conn
 A failed refresh leaves the last complete generation available and records the refresh error separately.
 That rule holds for the core's own reads.
 When a source withdraws visibility proof, the writer records a withdrawal for each affected project separately from the publication.
-Timeline withholds saved stage visits and pull openings from those projects and reports unknown coverage for the affected issue or scope.
+Timeline marker requests return 403 `access_denied` while an issue has a recorded withdrawal, including when the request continues a saved page.
 For an issue that moved projects, the reader checks both its saved project and the project that supplied each certified mark.
+Marker continuations bind the caller and the issue's withdrawal revision, so a continuation from before a withdrawal returns 409 `stale_generation` after access is restored.
+When a trusted grant authority is configured, the main process checks the caller, scope and issue before the worker reads and again before returning rows.
 The last certified checkpoint stays available for recovery.
 The writer clears a project's hold when a successful refresh rebuilds or certifies its event history.
 Before replacing a generation with an active legacy hold, the writer records a hold for each project in that generation.
@@ -69,8 +71,10 @@ A certified publication that excludes a held project lets readers use the remain
 A missing or stale receipt leaves the saved generation readable when the source has given no evidence of a visibility withdrawal.
 The observation cut includes loads committed before it.
 Each refresh checks the backing tables' replica status before and after reading source rows and requires the same backend for the checks and the data.
-A lagging replica or a response from another backend leaves the saved data, its age and its read checkpoint in place.
+A lagging replica or a response from another backend leaves the saved generation, window, observation, publication time and read checkpoint in place.
 When status is hidden or ambiguous, a refresh can publish changes with an incomplete-results notice and without a verified replica stamp.
+Check-in reports partial Dispatch coverage unless it can match the rows it saves to a certified inventory for the cut.
+If a configured proof cannot establish that match, the writer keeps the prior publication and checkpoint.
 When a source's status becomes available, the writer replaces the core data with a full read before it clears that source's pending recovery.
 If that read keeps older rows for a held session or an unread classifier revision, the notice follows the saved rows until they are replaced or leave the window.
 Each surface keeps the pending sources for its foreground reads and the notices for its history parts.
@@ -443,7 +447,8 @@ Only certified restoration clears that hold.
 A fresh read of a certified publication can use the remaining public selection after an exclusion when none of its keys match an active archived issue membership.
 Replay also checks withdrawals that first applied after the read, including a hold on a project with no matched rows.
 The separate replay scan over newer archive entries checks copied event origins and also tracks changes to the saved evidence.
-A held project returns 503 `source_unavailable`.
+A saved answer returns 403 `access_denied` during an active hold and 409 `stale_generation` if a relevant withdrawal revision changed, including after restoration.
+An unavailable visibility check or a fresh child read that cannot prove access can return 503 `source_unavailable`.
 An Ask child revalidates the original witnesses and the digest of the original rows against one committed read-only snapshot.
 The main process checks holds before admitting the verifier and checks them again with the current snapshot after it replies.
 An answer with no identifiable scope returns 409 `answer_scope_unverified`.
