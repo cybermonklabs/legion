@@ -270,7 +270,7 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 			q.work.log.Info("issue worker: a stop notice reached an issue Dispatch shows done; it applies nothing",
 				"issue", hint.Issue, "seq", hint.Revision, "event_id", intake.DispatchEventID(hint.Event), "shown", snapshot.Revision)
 		case hint.Kind == intake.StopReachedEventType:
-			err = q.applyStopReached(ctx, hint)
+			err = q.applyStopReached(ctx, hint, readEvent)
 		case hint.Kind == "artifact.approved" && snapshot.Open && snapshot.Plan != nil:
 			err = q.noticeVerificationBranchEntries(ctx, snapshot, hint, readEvent)
 		case hint.Kind == "issue.closed" && hint.ParentChanged && snapshot.Parent == nil && snapshot.Status == record.DoneStatus:
@@ -446,8 +446,8 @@ func (q *taskIssueQueue) existingHoldOf(ctx context.Context, key string) (proven
 	return hold, nil
 }
 
-func (q *taskIssueQueue) applyStopReached(ctx context.Context, hint intake.IssueHint) error {
-	fact, found, err := intake.ReadTaskStopReached(ctx, q.work.dispatch.IssueEvent, hint)
+func (q *taskIssueQueue) applyStopReached(ctx context.Context, hint intake.IssueHint, readEvent taskIssueEventRead) error {
+	fact, found, err := intake.ReadTaskStopReached(ctx, readEvent, hint)
 	if err != nil {
 		return err
 	}
