@@ -90,7 +90,7 @@ func TestUndecodedPayloadWithholdsTheSameMembersAsDecoded(t *testing.T) {
 	}
 }
 
-func TestUndecodedPayloadUsesUnknownShapeQuiet(t *testing.T) {
+func TestAPayloadThatDoesNotDecodeIsQuietOnlyByItsType(t *testing.T) {
 	t.Parallel()
 	key := "TEST-1"
 	for _, tc := range []struct {
@@ -99,7 +99,7 @@ func TestUndecodedPayloadUsesUnknownShapeQuiet(t *testing.T) {
 		quiet bool
 	}{
 		{"ask.resolved", `{"quiet":true,"id":42}`, false},
-		{"artifact.version", `{"version":{"named":true},"artifact_id":42}`, true},
+		{"artifact.version", `{"version":{"named":false},"artifact_id":42}`, false},
 		{"deploy.written", `{"repo":42}`, true},
 	} {
 		item, err := envelope(model.Event{ID: 42, Type: tc.kind, IssueKey: &key, Payload: model.UndecodedEventPayload(tc.raw)}, "", nil)
@@ -113,7 +113,7 @@ func TestUndecodedPayloadUsesUnknownShapeQuiet(t *testing.T) {
 			t.Fatal(err)
 		}
 		if published.Quiet != tc.quiet {
-			t.Errorf("%s quiet = %v, want unknown-shape %v", tc.kind, published.Quiet, tc.quiet)
+			t.Errorf("%s quiet = %v, want %v", tc.kind, published.Quiet, tc.quiet)
 		}
 	}
 }
@@ -569,7 +569,7 @@ func TestIssueReadersReadWrittenAndStoredPayloadsAlike(t *testing.T) {
 		{"issue.released", model.IssueClaimEventPayload{Reason: "released", Previous: &model.IssueClaim{Actor: model.Actor{Kind: "user", ID: "bob"}}},
 			reading{summary: "TEST-1 issue released: released"}, reading{summary: "TEST-1 issue released"}},
 		{"artifact.version", model.ArtifactVersionEventPayload{Version: model.Version{Named: true}},
-			reading{summary: "TEST-1 artifact version"}, reading{summary: "TEST-1 artifact version", quiet: true}},
+			reading{summary: "TEST-1 artifact version"}, reading{summary: "TEST-1 artifact version"}},
 	} {
 		raw, err := json.Marshal(tc.payload)
 		if err != nil {

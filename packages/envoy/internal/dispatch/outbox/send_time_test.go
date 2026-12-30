@@ -2,6 +2,7 @@ package outbox
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -385,6 +386,15 @@ func walkedPayloads() []walkedPayload {
 	}
 }
 
+func walkedPayloadOf(t *testing.T, eventType string, members map[string]any) any {
+	t.Helper()
+	raw, err := json.Marshal(members)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return storedPayload(Deps{}, model.Event{ID: 1, Type: eventType}, raw)
+}
+
 var walkedActors = []struct {
 	name  string
 	actor model.Actor
@@ -452,7 +462,8 @@ func walkEveryTypeOnEveryOwner(t *testing.T) {
 			for _, actor := range walkedActors {
 				for _, variant := range walkedPayloads() {
 					event := owner.event
-					event.ID, event.Type, event.Actor, event.Payload = 1, eventType, actor.actor, variant.payload
+					event.ID, event.Type, event.Actor = 1, eventType, actor.actor
+					event.Payload = walkedPayloadOf(t, eventType, variant.payload)
 					event.Notify = broker.Notify(event)
 					walked := fmt.Sprintf("%s %s with %s on %s", actor.name, eventType, variant.name, owner.name)
 					published, asksUnfollow := asPublished(event)
