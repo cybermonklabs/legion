@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -530,7 +531,7 @@ func (r *scopedCostRig) Serve(t *testing.T, target string, trees bool, etag stri
 	request := httptest.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	request.AddCookie(r.cookie)
 	if trees {
-		request.Header.Set(core.DisplayTreesHeaderForTest, "1")
+		request.Header.Set(texttrees.Header, "1")
 	}
 	if etag != "" {
 		request.Header.Set("If-None-Match", etag)
@@ -554,7 +555,7 @@ func (r *scopedCostRig) coldConnections(t *testing.T) {
 		}
 	}
 	closeIdle(r.pool)
-	for _, open := range []func() (*pgxpool.Pool, error){r.pool.Rooms, r.pool.RoomAppends, r.pool.Compaction, r.pool.Horizon} {
+	for _, open := range []func() (*pgxpool.Pool, error){r.pool.Rooms, r.pool.RoomAppends, r.pool.Compaction, r.pool.Horizon, r.pool.DocumentChecks} {
 		separate, err := open()
 		if err != nil {
 			t.Fatalf("open a separate pool of the counted store: %v", err)

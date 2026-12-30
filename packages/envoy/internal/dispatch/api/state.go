@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -88,13 +89,14 @@ func (s *server) putUserState(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if input.Dismissed != nil {
-		core.WarnOfALoneCR(r, "dismissed", (*input.Dismissed)...)
+		apiform.WarnLoneCR(r.Context(), "dismissed", (*input.Dismissed)...)
 	}
 	value, err := s.writeUserIssueState(r.Context(), actor, r.PathValue("key"), input)
 	var stale *userStateStale
 	if errors.As(err, &stale) {
-		code, status := core.RefusalPair(r, apicode.StateStale)
-		core.WriteJSON(w, status, userStateStaleError{Code: code, Error: stale.Error(), State: stale.state})
+		core.WriteBody(w, r, apicode.StateStale, 0, func(name string) any {
+			return userStateStaleError{Code: name, Error: stale.Error(), State: stale.state}
+		})
 		return
 	}
 	if err != nil {
@@ -199,8 +201,8 @@ func (s *server) writeUserIssueStateIn(ctx context.Context, tx pgx.Tx, actor mod
 	`, actor.ID, key, value.Pinned, value.LastReadSeq, encodedDismissed, value.Seq); err != nil {
 		return core.UserIssueState{}, model.Event{}, err
 	}
-	return value, core.ProjectOwner(project).Event(
-		"user_state.updated", actor, map[string]any{"login": actor.ID, "state": value, "changed": changed},
+	return value, model.UserStateUpdated.New(
+		model.Event{ProjectKey: &project}, actor, model.UserStateEventPayload{Login: actor.ID, State: &value, Changed: changed},
 	), nil
 }
 
@@ -241,11 +243,7 @@ type userAgentStateInput struct {
 }
 
 func userAgentStateEvent(actor model.Actor, sessionID string) model.Event {
-	return model.Event{
-		Type:    "user_agent_state.updated",
-		Actor:   actor,
-		Payload: model.UserAgentStateEventPayload{Login: actor.ID, SessionID: sessionID},
-	}
+	return model.UserAgentStateUpdated.New(model.Event{}, actor, model.UserAgentStateEventPayload{Login: actor.ID, SessionID: sessionID})
 }
 
 func (s *server) putUserAgentState(w http.ResponseWriter, r *http.Request) {

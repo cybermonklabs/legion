@@ -18,7 +18,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -275,6 +275,20 @@ func PublishedRow(t *testing.T, database *store.Store, issue, repo, head, check 
 	return row, true
 }
 
+func PublishedHeads(t *testing.T, database *store.Store, issue string) []string {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(),
+		`select repo || '@' || head_sha from check_state_sets where issue_key = $1 order by 1`, issue)
+	if err != nil {
+		t.Fatalf("read the published heads of %s: %v", issue, err)
+	}
+	heads, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the published heads of %s: %v", issue, err)
+	}
+	return heads
+}
+
 func RunCheckStatesLoop(t *testing.T, run func(ctx context.Context, wake <-chan struct{}), wake <-chan struct{}) (stop func()) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -296,7 +310,7 @@ func RunCheckStatesLoop(t *testing.T, run func(ctx context.Context, wake <-chan 
 
 func (r *ListenerCIRig) Revision(owner, repo string, number int, sha string) uint64 {
 	r.T.Helper()
-	entry, err := r.Bucket().Get(testnats.Context(r.T), cistore.Key(owner, repo, strconv.Itoa(number), sha))
+	entry, err := r.Bucket().Get(testnats.Context(r.T), cirecord.Key(owner, repo, strconv.Itoa(number), sha))
 	if err != nil {
 		r.T.Fatalf("read the record of %s/%s#%d at %.7s: %v", owner, repo, number, sha, err)
 	}

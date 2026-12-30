@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { dirname } from "node:path";
 import { test as base, type BrowserContext, type Page, type Route } from "@playwright/test";
 
+import { keepTodaysConversation } from "../conversation-option";
 import { isLiveSocketUrl } from "../live-socket-watch";
 import {
   type KnownMisses,
@@ -17,6 +18,8 @@ import {
   normalise,
   READS_ROUTE,
   REPLAYED_ROUTES,
+  type ReplayedAnswer,
+  readAloneFromItsBatch,
   readsBatchedAnotherWay,
   recordable,
   recordedWrite,
@@ -52,6 +55,14 @@ async function answerTheLiveSocket(page: Page): Promise<void> {
       const answer = answerTo(frame);
       if (answer !== undefined) socket.send(JSON.stringify(answer));
     });
+  });
+}
+
+function fulfil(route: Route, { body, headers, status }: ReplayedAnswer): Promise<void> {
+  return route.fulfill({
+    body,
+    headers: Object.fromEntries(headers.map(({ name, value }) => [name, value])),
+    status,
   });
 }
 
@@ -111,6 +122,8 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
           retargetedHar,
           retargeted(readFileSync(har, "utf8"), new URL(baseURL ?? "").origin)
         );
+        await keepTodaysConversation(context, "alice");
+        const replayed = JSON.parse(readFileSync(retargetedHar, "utf8")) as Har;
         const unanswered: SentRequest[] = [];
         const refuse = (route: Route) => {
           const request = route.request();
@@ -121,12 +134,13 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
           });
           return route.abort();
         };
-        const replayed = JSON.parse(readFileSync(retargetedHar, "utf8")) as Har;
         const replayOn = async (target: Page) => {
           await answerTheLiveSocket(target);
           await target.route(REPLAYED_ROUTES, (route) => {
             const request = route.request();
             if (!recordable(request.method(), request.url())) return route.continue();
+            const alone = readAloneFromItsBatch(replayed, request.method(), request.url());
+            if (alone !== undefined) return fulfil(route, alone);
             return refuse(route);
           });
           await target.routeFromHAR(retargetedHar, {
@@ -143,12 +157,7 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
                 route.request().method(),
                 route.request().url()
               );
-              if (answer === undefined) return route.fallback();
-              return route.fulfill({
-                body: answer.body,
-                headers: Object.fromEntries(answer.headers.map(({ name, value }) => [name, value])),
-                status: answer.status,
-              });
+              return answer === undefined ? route.fallback() : fulfil(route, answer);
             }
           );
           await target.route(REPLAYED_ROUTES, (route) => {

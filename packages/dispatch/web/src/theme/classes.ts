@@ -650,6 +650,7 @@ export const PAGE_COLORS = {
   "page-question": pair(P.PAGE_QUESTION, P.BLUE_400),
   "page-question-tint": pair(P.PAGE_QUESTION_TINT, P.BLUE_950),
   "page-quiet": pair(P.PAGE_QUIET, P.SLATE_400),
+  "page-selected": pair(P.PAGE_SELECTED, P.SLATE_900),
   "page-statement": pair(P.PAGE_STATEMENT, P.TEAL_400),
   "page-statement-tint": pair(P.PAGE_STATEMENT_TINT, P.TEAL_950),
   "page-step": pair(P.PAGE_STEP, P.AMBER_400),
@@ -766,11 +767,11 @@ export const pageComposer = {
   option:
     "inline-flex items-center gap-1 rounded-full border border-page-waiting px-2 text-xs leading-5 font-semibold text-page-waiting-text aria-pressed:bg-page-waiting-tint aria-pressed:text-page-ink",
   target:
-    "flex min-w-0 max-w-full items-center gap-1.5 self-start rounded-md bg-page-pane pl-2 text-xs leading-[22px] text-page-muted",
+    "flex min-w-0 max-w-full items-center gap-1.5 self-start rounded-md bg-page-pane pl-2 text-xs leading-prose text-page-muted",
   targetAnswering: "bg-page-waiting-tint text-page-waiting-text",
   targetClear: "flex-none px-1.5 text-sm leading-5 text-page-quiet",
 } as const;
-const pageSendBox = `ml-1 rounded-[7px] px-3 py-px text-xs leading-[22px] font-semibold text-page-paper refused:cursor-default refused:bg-page-hair refused:text-page-muted ${focusVisibleRing}`;
+const pageSendBox = `ml-1 rounded-[7px] px-3 py-px text-xs leading-prose font-semibold text-page-paper refused:cursor-default refused:bg-page-hair refused:text-page-muted ${focusVisibleRing}`;
 export const pageSend = `${pageSendBox} bg-page-ink`;
 export const pageSendAnswer = `${pageSendBox} bg-page-waiting-text`;
 
@@ -818,6 +819,20 @@ registerText("page-paper text on page-ink", pageColor("page-paper"), pageColor("
 registerText("page-ink text on page-mark", pageColor("page-ink"), pageColor("page-mark"));
 registerText("page-muted text on page-mark", pageColor("page-muted"), pageColor("page-mark"));
 registerText("page-quiet twisty on page-mark", pageColor("page-quiet"), pageColor("page-mark"), 3);
+for (const ink of [
+  "page-ink",
+  "page-words",
+  "page-muted",
+  "page-quiet",
+  "page-check",
+  "page-decision",
+  "page-failed",
+  "page-question",
+  "page-statement",
+  "page-waiting-text",
+] as const) {
+  registerText(`${ink} text on page-selected`, pageColor(ink), pageColor("page-selected"));
+}
 for (const kind of [
   "page-agent",
   "page-check",
@@ -962,7 +977,7 @@ registerText(
 );
 
 export const scrollFadeTrailing =
-  "[mask-image:linear-gradient(to_right,black_calc(100%-32px),transparent)]";
+  "[mask-image:linear-gradient(to_right,var(--color-white)_calc(100%-32px),transparent)]";
 
 export const STALE_BLOCK_BORDER = THEME_COLORS["warning-line"];
 export const staleBlockMark = "border-l-2 border-dashed border-l-warning-line pl-2";

@@ -29,6 +29,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -1153,6 +1154,71 @@ func TestAStalledReaderEndsAtTheStreamsBound(t *testing.T) {
 	requireStreamPoolClean(t, db, 0)
 }
 
+//nolint:paralleltest // it captures the default access logger.
+func TestListStreamsReleaseTheirConnectionsAtTheRequestDeadline(t *testing.T) {
+	for _, name := range []string{"issues", "artifacts"} {
+		t.Run(name, func(t *testing.T) {
+			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+			const project = "SBDY"
+			target := "/api/v1/issues?project=" + project
+			if name == "issues" {
+				seedSmallStreamIssues(t, database, project, 6)
+				setIssueStreamBlockSize(served, 2)
+			} else {
+				seedProjectArtifactStreamHistory(t, handler, database, project)
+				target = "/api/v1/projects/" + project + "/artifacts"
+			}
+			const bound = 2 * time.Second
+			setIssueStreamBound(served, bound)
+			requireStreamPoolClean(t, database, 0)
+			logged := apitest.CaptureLog(t)
+			ts := httptest.NewServer(handler)
+			defer ts.Close()
+
+			conn, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", ts.Listener.Addr().String())
+			if err != nil {
+				t.Fatalf("dial the list server: %v", err)
+			}
+			defer conn.Close()
+			if err := conn.SetDeadline(time.Now().Add(bound + 3*time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: %s\r\nX-Dispatch-User: alice\r\nContent-Length: 1\r\n\r\n",
+				target, ts.Listener.Addr().String()); err != nil {
+				t.Fatalf("write the list request: %v", err)
+			}
+
+			testwait.Eventually(t, "the stream to hold its database connection", func() bool {
+				return database.Pool.Stat().AcquiredConns() > 0 && countIdleInTransaction(t, database.Pool) == 1
+			})
+			if _, err := io.Copy(io.Discard, conn); err != nil {
+				t.Fatalf("the server did not end the list before the client deadline: %v (acquired=%d)", err, database.Pool.Stat().AcquiredConns())
+			}
+			requireStreamPoolClean(t, database, 0)
+
+			path, _, _ := strings.Cut(target, "?")
+			line := testwait.Until(t, "the stream deadline in the request log", func() (string, bool) {
+				for _, candidate := range accesslogtest.Lines(logged.String()) {
+					if loggedPath, _ := horizontest.Field(candidate, "path"); loggedPath == path {
+						return candidate, true
+					}
+				}
+				return "", false
+			})
+			end, _ := horizontest.Field(line, "stream_end")
+			aborted, _ := horizontest.Field(line, "aborted")
+			if end != "timeout" || aborted != "true" {
+				t.Errorf("list request log = %s, want stream_end=timeout and aborted=true", line)
+			}
+			hold, _ := horizontest.Field(line, "stream_hold_ms")
+			ms, err := strconv.ParseInt(hold, 10, 64)
+			if err != nil || ms <= 0 || ms > (bound+time.Second).Milliseconds() {
+				t.Errorf("list request held its connection for %q ms, want a hold within one second of the %s bound: %s", hold, bound, line)
+			}
+		})
+	}
+}
+
 // TestABrokenScaleStreamEndsBeforeItsLastByte proves c-stream's third term over Scale(7558) and
 // the large scale, on the unpaged listing of the corpus's largest project: a database error (its
 // backend ended), a statement timeout and a write error that is not the client's close, each made
@@ -1251,8 +1317,8 @@ func TestABrokenScaleStreamEndsBeforeItsLastByte(t *testing.T) {
 				if fetches, ok := horizontest.Field(line, "stream_fetches"); !ok || fetches != strconv.Itoa(middle) {
 					t.Errorf("line %q: stream_fetches=%q (%v), want %d", line, fetches, ok, middle)
 				}
-				if !strings.Contains(logged.String(), "SQLSTATE 57014") {
-					t.Errorf("the stream's warning names no statement timeout (SQLSTATE 57014):\n%s", logged.String())
+				if !store.TextNamesSQLState(logged.String(), pgerrcode.QueryCanceled) {
+					t.Errorf("the stream's warning names no statement timeout (SQLSTATE %s):\n%s", pgerrcode.QueryCanceled, logged.String())
 				}
 			})
 
@@ -1703,8 +1769,8 @@ func TestABrokenStreamEndsItsBodyAndItsLineCountsAsAFault(t *testing.T) {
 		if fetches, ok := horizontest.Field(line, "stream_fetches"); !ok || fetches != "2" {
 			t.Errorf("line %q: stream_fetches=%q (%v), want 2", line, fetches, ok)
 		}
-		if logs := logged.String()[mark:]; !strings.Contains(logs, "SQLSTATE 57014") {
-			t.Errorf("the stream's warning names no statement timeout (SQLSTATE 57014):\n%s", logs)
+		if logs := logged.String()[mark:]; !store.TextNamesSQLState(logs, pgerrcode.QueryCanceled) {
+			t.Errorf("the stream's warning names no statement timeout (SQLSTATE %s):\n%s", pgerrcode.QueryCanceled, logs)
 		}
 		requireStreamPoolClean(t, database, 0)
 	})
@@ -2218,7 +2284,7 @@ func TestAStreamShapesItsFinalComponentReasonBeforeReleasingItsTransaction(t *te
 		t.Fatalf("new stream request: %v", err)
 	}
 	req.Header.Set("X-Dispatch-User", "alice")
-	req.Header.Set(core.DisplayTreesHeaderForTest, "1")
+	req.Header.Set(texttrees.Header, "1")
 	req.Header.Set("Accept-Encoding", "identity")
 	go func() {
 		response, err := client.Do(req)
@@ -3020,6 +3086,7 @@ func TestEveryUnpagedListingFormStreams(t *testing.T) {
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			roster.Down.Store(row.listenerDown)
+			testwait.Returns(t, "the storage of the listener's answer to end", served.ReadWorkers.Wait)
 			(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))), (*core.RosterCacheSilenceTTLForTest(api.ServerRostersForTest(served))) = 0, 0
 
 			var wroteBeforeLastFetch atomic.Bool
@@ -3197,7 +3264,7 @@ func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
 		req := httptest.NewRequestWithContext(context.WithValue(t.Context(), apitest.CountedRead{}, true), http.MethodGet, target, nil)
 		req.Header.Set("X-Dispatch-User", corpus.PinnedBy)
 		if trees {
-			req.Header.Set(core.DisplayTreesHeaderForTest, "1")
+			req.Header.Set(texttrees.Header, "1")
 		}
 		return req
 	}
@@ -3238,6 +3305,7 @@ func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
 			}
 			t.Run(sub, func(t *testing.T) {
 				roster.Down.Store(tc.listenerDown)
+				testwait.Returns(t, "the storage of the listener's answer to end", served.ReadWorkers.Wait)
 				core.RosterCacheMuForTest(api.ServerRostersForTest(served)).Lock()
 				(*core.RosterCacheBuiltSentForTest(api.ServerRostersForTest(served))) = time.Time{}
 				core.RosterCacheMuForTest(api.ServerRostersForTest(served)).Unlock()

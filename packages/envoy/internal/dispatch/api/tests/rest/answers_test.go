@@ -17,8 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -249,6 +249,14 @@ func TestListMyAnswersCollapsesRestoredAnswerEvents(t *testing.T) {
 	if len(alice.Rows) != 1 || alice.Rows[0].AskID != askID || !alice.Rows[0].Current {
 		t.Fatalf("restored answer rows = %#v, want Alice's one current answer", alice.Rows)
 	}
+	var answeredAt time.Time
+	if err := database.Pool.QueryRow(t.Context(), `
+		select created_at from events where type = 'ask.answered' and payload->>'id' = $1 order by id limit 1`, askID).Scan(&answeredAt); err != nil {
+		t.Fatalf("read when alice answered: %v", err)
+	}
+	if at, err := time.Parse(time.RFC3339Nano, alice.Rows[0].At); err != nil || !at.Equal(answeredAt) {
+		t.Errorf("the restored answer is listed at %s, %v, want the time of the answer itself, %s", alice.Rows[0].At, err, answeredAt)
+	}
 }
 
 func TestListMyAnswersMarksAChangedAnswerAsNoLongerCurrent(t *testing.T) {
@@ -260,7 +268,7 @@ func TestListMyAnswersMarksAChangedAnswerAsNoLongerCurrent(t *testing.T) {
 	if first.Answer == nil {
 		t.Fatal("first answer is missing")
 	}
-	firstAt := core.TimestampValueForTest(first.Answer.At)
+	firstAt := apiform.Timestamp(first.Answer.At)
 	apitest.AnswerAskForChange(t, handler, ask.ID, "alice", "Hold", &firstAt)
 
 	answers := testserver.GetMyAnswers(t, handler, "alice", "")
@@ -381,6 +389,49 @@ func TestMyAnswersFiltersByRoot(t *testing.T) {
 	f.require(t, "?root=TEST-999999")
 	f.require(t, "?root="+f.child+"&project=OTHER")
 	f.require(t, "?root="+f.child+"&through_token=no", 2)
+}
+
+func TestARootPageOfALongListOfMyAnswersComparesNoItemWithEachIssueOfTheTree(t *testing.T) {
+	t.Parallel()
+	recorder := &storetest.StatementArgsRecorder{}
+	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Tracer: recorder})
+	root := apitest.CreateInteractionIssue(t, handler, "TEST", "The root of a large tree", "A spec").Key
+	apitest.SeedExec(t, database, "a tree of 400 issues and 600 issues outside it", `
+		insert into issues (key, project_key, number, title, parent_key, created_by, rank)
+		select 'TEST-' || 10000 + n, 'TEST', 10000 + n, 'Issue ' || n,
+		       case when n = 1 then $1 when n < 400 then 'TEST-' || 10000 + n / 2 end,
+		       '{"kind":"user","id":"alice"}', 'U' || lpad(n::text, 8, '0') || 'V'
+		from generate_series(1, 999) n order by n`, root)
+	apitest.SeedExec(t, database, "an ask of each issue that holds a reply", `
+		insert into asks (issue_key, author, question)
+		select 'TEST-' || 10000 + n, '{"kind":"session","id":"ses_agent"}', 'Question ' || n
+		from generate_series(1, 999) n where n <= 60 or n >= 400`)
+	apitest.SeedExec(t, database, "alice's 60 replies in the tree and her 1,800 later ones outside it", `
+		insert into comments (issue_key, ask_id, author, body, turn, created_at)
+		select i.key, a.id, '{"kind":"user","id":"alice"}', 'Reply ' || g, 'human',
+		       '2026-01-01'::timestamptz + make_interval(days => case when i.number < 10400 then 0 else g end, secs => i.number)
+		from generate_series(1, 3) g cross join asks a join issues i on i.key = a.issue_key
+		where i.number >= 10400 or g = 1`)
+	apitest.SeedExec(t, database, "statistics", `analyze issues, asks, comments, person_answers`)
+
+	const answers, issues = 60 + 1800, 1000
+	for _, offset := range []int{0, 50} {
+		target := fmt.Sprintf("/api/v1/me/answers?root=%s&limit=10&offset=%d", root, offset)
+		listed := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+		if page := apitest.DecodeBody[testserver.MyAnswersRead](t, listed); listed.Code != http.StatusOK || page.Total != 60 || len(page.Rows) != 10 {
+			t.Fatalf("GET %s: status=%d total=%d rows=%d, want 10 rows of 60", target, listed.Code, page.Total, len(page.Rows))
+		}
+		sent := recorder.Matching("from person_answers mine")
+		statement := sent[len(sent)-1]
+		plan, explained := apitest.AnalyzePlan(t, database, statement.SQL, statement.Args...)
+		var discarded float64
+		for _, node := range plan.EveryNode() {
+			discarded += node.Loops * node.RemovedByJoin
+		}
+		if discarded > answers+issues {
+			t.Errorf("GET %s: its plan discards %.0f compared pairs of rows, want at most %d, the %d answers and the %d issues:\n%s", target, discarded, answers+issues, answers, issues, explained)
+		}
+	}
 }
 
 func TestMyAnswersFiltersByThroughToken(t *testing.T) {
