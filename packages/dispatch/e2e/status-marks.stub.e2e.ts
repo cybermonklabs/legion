@@ -312,12 +312,17 @@ async function expectYellowWork(
   }
 }
 
-/** The source conversation at one width, loaded once for both reads of it: each status's rings
- *  icon, then the tone it is drawn in. Both only read the page. */
+/** The source conversation at one width, loaded once for every read of it: each status's rings
+ *  icon, the tone it is drawn in, then the design audits of the references. The audits mark what
+ *  they read (`auditRoots`), so they come last. */
 async function sourceConversation(page: Page, scene: Scene, where: string): Promise<void> {
   await expectReferenceIcons(page, scene, where);
   await afterCaptures(page);
   await expectYellowWork(page, scene, where);
+  await expect(referenceLinks(page, scene)("done")).toBeVisible();
+  const turns = page.getByRole("list", { name: "Conversation turns" });
+  const roots = await auditRoots(turns.locator("a[data-dispatch-ref]"));
+  await expectDesignAudits(page, roots, "a comment's references", { nothingToRead: NO_CONTROL });
 }
 
 async function expectInboxGrey(
@@ -353,6 +358,20 @@ async function expectInboxGrey(
         .toBe("grey");
     }
   }
+}
+
+/** The Inbox of every assignee at one width, loaded once: the rows' greys, then the design audits
+ *  of their priority and urgency, which mark what they read and so come last. */
+async function inboxRows(page: Page, asks: Record<string, string>, where: string): Promise<void> {
+  await expectInboxGrey(page, asks, where);
+  await afterCaptures(page);
+  const rows = Object.values(asks).map((id) => `[data-inbox-row="${id}"]`);
+  const roots = await auditRoots(
+    page.locator(rows.join(", ")).locator("[data-inbox-priority], [data-inbox-urgency]")
+  );
+  await expectDesignAudits(page, roots, "the Inbox rows' priority and urgency", {
+    nothingToRead: [...NO_CONTROL, "icons"],
+  });
 }
 
 /** The status bar's tones on the loaded Issues list of every status (`coreIssues`). */
@@ -461,9 +480,10 @@ async function expectAskCards(
   }
 }
 
-/** Each answered ask's record on its conversation draws its urgency notch grey, but for Blocking's
- *  words in red. */
-async function expectNotches(
+/** The answered asks' conversation at one width, loaded once: each record's urgency notch, grey
+ *  but for Blocking's words in red, then the design audits of the notches, which mark what they
+ *  read and so come last. */
+async function settledRecords(
   page: Page,
   scene: { records: Record<string, string>; settled: string },
   where: string
@@ -481,19 +501,22 @@ async function expectNotches(
       .soft(toneOf(ground), `${where}: ${urgency}'s notch ground (${said(ground)})`)
       .toBe("grey");
   }
+  const roots = await auditRoots(page.locator("[data-ask-record] [data-ask-urgency-notch]"));
+  await expectDesignAudits(page, roots, "a record's urgency notch", {
+    nothingToRead: [...NO_CONTROL, "icons"],
+  });
 }
 
-/** Every mark and colour read on the conversations, the Inbox and the Issues list of every status
- *  at one width. The source conversation and the list of every status are each loaded once for
- *  all their reads. The design audits of the references, the Inbox rows and the notches stay on
- *  loads of their own after the priority "+" (`AUDITED`): that check opens Details, which the
- *  page keeps for every later load, and those audits read the pages with it open. */
+/** Every mark, colour and audit read on the conversations, the Inbox and the Issues list of every
+ *  status at one width, each page loaded once. These run before the priority "+" opens Details,
+ *  which the page keeps for every later load, so each page reads as a fresh load of the context
+ *  draws it. */
 async function marksAndColours(page: Page, scene: Scene, where: string): Promise<void> {
   await sourceConversation(page, scene, where);
   await coreIssues(page, scene.project, where);
-  await expectInboxGrey(page, scene.asks, where);
+  await inboxRows(page, scene.asks, where);
   await expectAskCards(page, scene, where);
-  await expectNotches(page, scene, where);
+  await settledRecords(page, scene, where);
 }
 
 async function expectAddPriority(page: Page, issue: string, where: string): Promise<void> {
@@ -573,8 +596,9 @@ interface AuditedSurface {
 
 const NO_CONTROL: readonly DesignAudit[] = ["controls", "presses"];
 
-/** The surfaces audited on a load of their own, after the priority "+" opened Details. The new
- *  issue page's add row is audited on the load of its own read (`addRow`). */
+/** The surfaces audited on a load of their own. The references, the Inbox rows and the notches
+ *  are audited on the loads of their reads (`marksAndColours`), and the new issue page's add row on
+ *  the load of its own read (`addRow`). */
 const AUDITED: readonly AuditedSurface[] = [
   {
     name: "the Issues list's status pills",
@@ -583,16 +607,6 @@ const AUDITED: readonly AuditedSurface[] = [
       await page.goto(`/projects/${scene.project}/issues`);
       const table = page.getByRole("table", { name: "Project issues table" });
       return auditRoots(table.locator('[data-list-part="status"]'));
-    },
-  },
-  {
-    name: "a comment's references",
-    nothingToRead: NO_CONTROL,
-    open: async (page, scene) => {
-      const reference = await references(page, scene);
-      await expect(reference("done")).toBeVisible();
-      const turns = page.getByRole("list", { name: "Conversation turns" });
-      return auditRoots(turns.locator("a[data-dispatch-ref]"));
     },
   },
   {
@@ -605,25 +619,6 @@ const AUDITED: readonly AuditedSurface[] = [
       return auditRoots(
         board.locator('[data-testid="board-column-header"], [data-testid="board-column-rail"]')
       );
-    },
-  },
-  {
-    name: "the Inbox rows' priority and urgency",
-    nothingToRead: [...NO_CONTROL, "icons"],
-    open: async (page, scene) => {
-      await page.goto("/?assignee=everyone");
-      const rows = Object.values(scene.asks).map((id) => `[data-inbox-row="${id}"]`);
-      return auditRoots(
-        page.locator(rows.join(", ")).locator("[data-inbox-priority], [data-inbox-urgency]")
-      );
-    },
-  },
-  {
-    name: "a record's urgency notch",
-    nothingToRead: [...NO_CONTROL, "icons"],
-    open: async (page, scene) => {
-      await page.goto(`/issues/${scene.settled}/conversation`);
-      return auditRoots(page.locator("[data-ask-record] [data-ask-urgency-notch]"));
     },
   },
 ];
