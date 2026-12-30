@@ -47,10 +47,11 @@ const (
 var soakSchedule = []soakCase{soakWaits, soakApprove, soakWaits, soakStop, soakWaits, soakBound, soakWaits, soakLarge,
 	soakWaits, soakLease, soakWaits, soakPanic}
 
-// soakEnds is the state each case ends in, and the reason it names where the case names one.
+// soakEnds is the state each case ends in, and the code its stop reason starts with where the
+// case names one.
 var soakEnds = map[soakCase]struct{ state, reason string }{
 	soakWaits: {"waiting", ""}, soakLarge: {"waiting", ""}, soakFollow: {"waiting", ""}, soakLease: {"waiting", ""},
-	soakApprove: {"done", ""}, soakStop: {"stopped", ""}, soakBound: {"stopped", "CALL_BUDGET"}, soakPanic: {"failed", ""},
+	soakApprove: {"done", ""}, soakStop: {"stopped", "STOPPED"}, soakBound: {"stopped", "CALL_BUDGET"}, soakPanic: {"failed", ""},
 }
 
 // soakPanicWords end the words of each run of soakPanic.
@@ -256,7 +257,8 @@ func (d *soakDriver) act(ctx context.Context) error {
 			continue
 		}
 		want := soakEnds[run.kind]
-		if now.state != want.state || want.reason != "" && now.reason != want.reason {
+		code, _, _ := strings.Cut(now.reason, ":")
+		if now.state != want.state || want.reason != "" && code != want.reason {
 			return fmt.Errorf("a run of the soak's case %s ended %s (%s), want %s %s: %s", run.kind, now.state, now.reason,
 				want.state, want.reason, d.s.failures(ctx))
 		}
@@ -273,7 +275,7 @@ func (d *soakDriver) act(ctx context.Context) error {
 		if d.reasons[run.kind] == nil {
 			d.reasons[run.kind] = map[string]int{}
 		}
-		d.reasons[run.kind][now.reason]++
+		d.reasons[run.kind][code]++
 		d.ended[run.kind]++
 		delete(d.runs, id)
 	}
