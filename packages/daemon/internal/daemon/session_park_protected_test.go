@@ -409,6 +409,14 @@ func (p *protectedParkRig) verifyingPark(t *testing.T, tree admittedParkTree, wh
 	p.worker(t, tree.child)
 	p.inFlight(t, tree.child)
 	entered := p.verifying(t, tree.child)
+	if testwait.Holds(admittedParkQuiet, idleRigPoll, func() bool { return readIssue(t, p.pool, tree.child).Phase != phase.Verifying }) {
+		moved := readIssue(t, p.pool, tree.child)
+		t.Fatalf("inconclusive: within %s of the seed and before any park, the daemon moved %s from verifying to %s at %s (Dispatch status %s); the trial needs the child in verifying when the park commits",
+			admittedParkQuiet, tree.child, moved.Phase, moved.Status, moved.DispatchStatus)
+	}
+	before := readIssue(t, p.pool, tree.child)
+	t.Logf("before the park, the daemon still records %s in %s at %s, Dispatch status %s, sequence %d, %s after the seed",
+		tree.child, before.Phase, before.Status, before.DispatchStatus, before.LastDispatchSeq, admittedParkQuiet)
 	read := p.issueRead(t, tree.child)
 	workers, launched := p.liveWorkers(tree.child), p.launches(tree.child)
 	status, answer := p.provenWrite(t, session, http.MethodPatch, "/api/v1/issues/"+tree.child,
