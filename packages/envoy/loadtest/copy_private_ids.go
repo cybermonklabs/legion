@@ -676,9 +676,6 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 	for i, key := range held {
 		keyRenames[i] = copyRename{old: key, new: x.keys[key]}
 	}
-	if err := keepCopyOwners(ctx, tx, copyVersionMaps{keys: keyRenames}.names); err != nil {
-		return nil, err
-	}
 	x.keepRoles(roleIDs)
 	documentMaps := copyVersionMaps{ids: x, repos: repos, keys: keyRenames, seed: seed, branches: newCopyBranchMap(publicBranches)}
 	reseed, err := documentMaps.rewrite(ctx, pool, tx, documents, privateProjects)
