@@ -75,6 +75,25 @@ func holdGapRoom(t *testing.T, room string) (func(string), <-chan struct{}, func
 	}, reached, release
 }
 
+func holdFailedGapRoom(t *testing.T, rig *refusedWriteRig, artifact string) (atFailure <-chan struct{}, resume, reload func()) {
+	t.Helper()
+	afterHook, atFailure, resume := holdGapRoom(t, artifact)
+	evictionHook, _, reload := holdGapRoom(t, artifact)
+	rig.documents.AfterCommitFailedForTest(afterHook)
+	rig.documents.BeforeFailedEvictionForTest(evictionHook)
+	return atFailure, resume, reload
+}
+
+func newGapDocument(t *testing.T) (rig *refusedWriteRig, issue, artifact string, peer *apitest.SyncedPeer) {
+	t.Helper()
+	rig = newRefusedWriteRig(t)
+	issue = rig.issues[fenceTestProject]
+	artifact = apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+issue, "gap.md", "Stored before the commit.\n").Artifact.ID
+	peer = apitest.ConnectBrowserPeer(t, rig.documents, artifact)
+	testcleanup.Add(t, peer.Close)
+	return rig, issue, artifact, peer
+}
+
 func gapRequest(t *testing.T, issue, artifact, kind string) *http.Request {
 	t.Helper()
 	path := "/api/v1/issues/" + issue + "/" + kind + "s"
@@ -183,6 +202,15 @@ func gapStoredTreeAt(t *testing.T, database *store.Store, artifact string, head 
 	return documentTree(t, document)
 }
 
+func gapParagraphID(tree *pmdoc.Node) string {
+	for id, text := range pmdoc.BlockText(tree) {
+		if text == gapParagraph {
+			return id
+		}
+	}
+	return ""
+}
+
 func gapIDs(tree *pmdoc.Node) map[string]bool {
 	ids := map[string]bool{}
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
@@ -231,15 +259,17 @@ func requireGapRecords(t *testing.T, rig *refusedWriteRig, issue, artifact, kind
 			if err := rig.Database.Pool.QueryRow(context.Background(), `select coalesce(doc_update_version, 0) from artifact_versions where artifact_id=$1 and number=$2`, artifact, anchor.Version).Scan(&head); err != nil {
 				t.Fatal(err)
 			}
-			historyIDs := gapIDs(gapStoredTreeAt(t, rig.Database, artifact, head))
-			if anchor.BlockID != nil && (!ids[*anchor.BlockID] || !historyIDs[*anchor.BlockID]) {
-				t.Errorf("STORED_UNSTORED_ID %s %s stores block %q absent from stored history at update %d", table, record.id, *anchor.BlockID, head)
+			var block string
+			if anchor.BlockID != nil {
+				block = *anchor.BlockID
+			}
+			if want := gapParagraphID(gapStoredTreeAt(t, rig.Database, artifact, head)); block != want || block != "" && !ids[block] {
+				t.Errorf("stored %s %s names block %q, want %q, the marked paragraph's in the stored history at update %d", table, record.id, block, want, head)
 			}
 			read := rig.AsPerson(t, http.MethodGet, "/api/v1/"+table+"/"+record.id, nil)
 			if read.Code != http.StatusOK || !strings.Contains(read.Body.String(), "queued") {
 				t.Errorf("read stored %s %s: status=%d body=%s", table, record.id, read.Code, read.Body.String())
 			}
-			t.Logf("stored %s %s anchor=%s", table, record.id, record.anchor)
 		}
 		if kind+"s" == table && answer.Code == http.StatusCreated && len(records) != 1 {
 			t.Errorf("created %s has %d stored rows, want one", kind, len(records))
@@ -334,7 +364,6 @@ func requireGapRecords(t *testing.T, rig *refusedWriteRig, issue, artifact, kind
 		if read.Code != http.StatusOK || !strings.Contains(read.Body.String(), "Stored before the commit.") {
 			t.Errorf("read stored version %d: status=%d body=%s", version.number, read.Code, read.Body.String())
 		}
-		t.Logf("stored version %d markdown=%q", version.number, version.markdown)
 	}
 	if kind == "version" && answer.Code == http.StatusCreated && named != 1 {
 		t.Errorf("created named version has %d stored rows, want one", named)
@@ -342,7 +371,6 @@ func requireGapRecords(t *testing.T, rig *refusedWriteRig, issue, artifact, kind
 	if answer.Code == http.StatusServiceUnavailable && named != 0 {
 		t.Errorf("refused %s left %d stored named versions", kind, named)
 	}
-	t.Logf("queued %s answered %d %s; stored document=%q", kind, answer.Code, answer.Body.String(), text)
 }
 
 func TestServedRequestsQueuedBehindAFailedLiveWriteKeepStoredBlockIDs(t *testing.T) {
@@ -350,15 +378,8 @@ func TestServedRequestsQueuedBehindAFailedLiveWriteKeepStoredBlockIDs(t *testing
 	for _, outcome := range gapOutcomes {
 		for _, kind := range []string{"comment", "ask", "version"} {
 			t.Run(outcome.name+"/"+kind, func(t *testing.T) {
-				rig := newRefusedWriteRig(t)
-				issue := rig.issues[fenceTestProject]
-				artifact := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+issue, "gap.md", "Stored before the commit.\n").Artifact.ID
-				afterHook, atFailure, resumeFailure := holdGapRoom(t, artifact)
-				evictionHook, _, reload := holdGapRoom(t, artifact)
-				rig.documents.AfterCommitFailedForTest(afterHook)
-				rig.documents.BeforeFailedEvictionForTest(evictionHook)
-				peer := apitest.ConnectBrowserPeer(t, rig.documents, artifact)
-				testcleanup.Add(t, peer.Close)
+				rig, issue, artifact, peer := newGapDocument(t)
+				atFailure, resumeFailure, reload := holdFailedGapRoom(t, rig, artifact)
 				releasePersistence := holdGapPersistence(t, rig, artifact)
 				typeGapParagraph(t, rig, peer, true)
 				writer, writerBackend := rig.oneConnectionServer(t)
@@ -406,11 +427,7 @@ func TestServedRequestsQueuedBehindAFailedSettlementKeepStoredBlockIDs(t *testin
 	for _, outcome := range gapOutcomes {
 		for _, kind := range []string{"comment", "ask", "version"} {
 			t.Run(outcome.name+"/"+kind, func(t *testing.T) {
-				rig := newRefusedWriteRig(t)
-				issue := rig.issues[fenceTestProject]
-				artifact := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+issue, "gap.md", "Stored before the commit.\n").Artifact.ID
-				peer := apitest.ConnectBrowserPeer(t, rig.documents, artifact)
-				testcleanup.Add(t, peer.Close)
+				rig, issue, artifact, peer := newGapDocument(t)
 				before := rig.history(t, artifact, issue)
 				typeGapParagraph(t, rig, peer, false)
 				rig.awaitStored(t, artifact, issue, before, "the marked paragraph without its block id")
@@ -420,10 +437,7 @@ func TestServedRequestsQueuedBehindAFailedSettlementKeepStoredBlockIDs(t *testin
 				if outcome.commitState != "" {
 					failGapCommit(t, rig.Database, artifact, "", outcome.commitState)
 				}
-				afterHook, atFailure, resumeFailure := holdGapRoom(t, artifact)
-				evictionHook, _, reload := holdGapRoom(t, artifact)
-				rig.documents.AfterCommitFailedForTest(afterHook)
-				rig.documents.BeforeFailedEvictionForTest(evictionHook)
+				atFailure, resumeFailure, reload := holdFailedGapRoom(t, rig, artifact)
 				testserver.AwaitBackgroundWrites(t, rig.Served)
 				rig.watched.Store(&artifact)
 				failed := rig.sent(rig.closeAt(t, issue, 2))
@@ -503,7 +517,6 @@ func gapAnswerPastDrop(t *testing.T, rig *refusedWriteRig, artifact string, queu
 	}
 	rig.documents.OnReadPointDrainForTest(nil)
 	dropEdit()
-	t.Log("the browser's edit was dropped between the queued request's read and its flush")
 	flush()
 	return testwait.Receive(t, "the queued request", queued)
 }
@@ -554,15 +567,8 @@ func TestServedRequestsQueuedBehindAFailedBrowserFlushKeepStoredBlockIDs(t *test
 	for _, outcome := range gapOutcomes {
 		for _, kind := range []string{"comment", "ask", "version"} {
 			t.Run(outcome.name+"/"+kind, func(t *testing.T) {
-				rig := newRefusedWriteRig(t)
-				issue := rig.issues[fenceTestProject]
-				artifact := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+issue, "gap.md", "Stored before the commit.\n").Artifact.ID
-				afterHook, atFailure, resumeFailure := holdGapRoom(t, artifact)
-				evictionHook, _, reload := holdGapRoom(t, artifact)
-				rig.documents.AfterCommitFailedForTest(afterHook)
-				rig.documents.BeforeFailedEvictionForTest(evictionHook)
-				peer := apitest.ConnectBrowserPeer(t, rig.documents, artifact)
-				testcleanup.Add(t, peer.Close)
+				rig, issue, artifact, peer := newGapDocument(t)
+				atFailure, resumeFailure, reload := holdFailedGapRoom(t, rig, artifact)
 				releasePersistence := holdGapPersistence(t, rig, artifact)
 				typeGapParagraph(t, rig, peer, true)
 				writer, writerBackend := rig.oneConnectionServer(t)
@@ -628,13 +634,9 @@ func TestServedRequestsThatWaitForAFailedBrowserSaveKeepStoredBlockIDs(t *testin
 	t.Parallel()
 	for _, kind := range []string{"comment", "ask", "version"} {
 		t.Run(kind, func(t *testing.T) {
-			rig := newRefusedWriteRig(t)
-			issue := rig.issues[fenceTestProject]
-			artifact := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+issue, "gap.md", "Stored before the commit.\n").Artifact.ID
+			rig, issue, artifact, peer := newGapDocument(t)
 			evictionHook, _, reload := holdGapRoom(t, artifact)
 			rig.documents.BeforeFailedEvictionForTest(evictionHook)
-			peer := apitest.ConnectBrowserPeer(t, rig.documents, artifact)
-			testcleanup.Add(t, peer.Close)
 			save, commit := holdFailingGapSave(t, rig, artifact, func() { typeGapParagraph(t, rig, peer, true) })
 			waiting, waitingBackend := rig.oneConnectionServer(t)
 			queued := sentThrough(waiting, gapRequest(t, issue, artifact, kind))
@@ -695,11 +697,7 @@ func TestServedAnchorsReadBeforeAFailedSaveClosesTheRoomKeepStoredBlockIDs(t *te
 	t.Parallel()
 	for _, kind := range []string{"comment", "ask"} {
 		t.Run(kind, func(t *testing.T) {
-			rig := newRefusedWriteRig(t)
-			issue := rig.issues[fenceTestProject]
-			artifact := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+issue, "gap.md", "Stored before the commit.\n").Artifact.ID
-			peer := apitest.ConnectBrowserPeer(t, rig.documents, artifact)
-			testcleanup.Add(t, peer.Close)
+			rig, issue, artifact, peer := newGapDocument(t)
 			_, commit := holdFailingGapSave(t, rig, artifact, func() { typeGapParagraph(t, rig, peer, true) })
 			answer := gapAnswerJoinedAfterDrop(t, rig, issue, artifact, kind, commit)
 			if answer.Code != http.StatusServiceUnavailable {
@@ -751,11 +749,7 @@ func TestServedAnchorsOnAStoredMarkThatAFailedSaveChangedKeepWhatIsStored(t *tes
 	} {
 		for _, kind := range []string{"comment", "ask"} {
 			t.Run(change.name+"/"+kind, func(t *testing.T) {
-				rig := newRefusedWriteRig(t)
-				issue := rig.issues[fenceTestProject]
-				artifact := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+issue, "gap.md", "Stored before the commit.\n").Artifact.ID
-				peer := apitest.ConnectBrowserPeer(t, rig.documents, artifact)
-				testcleanup.Add(t, peer.Close)
+				rig, issue, artifact, peer := newGapDocument(t)
 				peer.Edit(t, func(tree *pmdoc.Node) error {
 					block, err := gapMarkedParagraph(gapParagraph, pmdoc.Some(gapBlock))
 					if err != nil {
@@ -818,11 +812,7 @@ func TestServedAnchorsOnAnUnsavedMarkBehindTheStoredHeadSucceedOnceTheRoomCatche
 	const written = "Written through another process."
 	for _, kind := range []string{"comment", "ask"} {
 		t.Run(kind, func(t *testing.T) {
-			rig := newRefusedWriteRig(t)
-			issue := rig.issues[fenceTestProject]
-			artifact := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+issue, "gap.md", "Stored before the commit.\n").Artifact.ID
-			peer := apitest.ConnectBrowserPeer(t, rig.documents, artifact)
-			testcleanup.Add(t, peer.Close)
+			rig, issue, artifact, peer := newGapDocument(t)
 			if err := rig.documents.HoldRoomPersistence(artifact, time.Hour); err != nil {
 				t.Fatal(err)
 			}
