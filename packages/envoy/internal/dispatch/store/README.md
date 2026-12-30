@@ -505,6 +505,12 @@ A step that is cut off logs a warning, and its join starts again from the beginn
 After two in a row on one index, an ERROR line names the index and the time, and that process leaves the index alone for an hour.
 A step that fails otherwise logs an ERROR line, and the process goes on with the other indexes.
 
+PostgreSQL ends an automatic `VACUUM` that blocks another session for longer than `deadlock_timeout` (1 second by default), and the next one starts from the beginning.
+So a step first looks in `pg_locks`, and leaves an index to a `VACUUM` of `search_items` that has the index's lock or waits for it; the job goes on with the other indexes, and with this one at a later poll.
+A `VACUUM` that takes the lock between the look and the step's own request can still be ended, and a later poll then sees its successor.
+A `VACUUM` has an index to itself for as long as it works on it, once for each round of dead rows and once for its clean-up, after it has waited for a step or a write that joins (at most `store.SearchIndexStepTimeout`).
+After 30 minutes of that on one index, a WARN line `dispatch: a VACUUM of search_items works on a search index, or waits to, for long` names the index and the time.
+
 A `VACUUM` of `search_items` waits for a running step, and a concurrent index build of any table does too, so a step ends before such a build gives up (`store.SearchIndexStepTimeout`).
 Before a `REINDEX` by hand of one of these indexes without `CONCURRENTLY`, take the lease in the same session, with `statement_timeout` at 0: `select pg_advisory_lock(1280266064, hashtext('search-index-compaction'))`.
 Without it the `REINDEX` can wait for a step for minutes, and every search and every write of `search_items` waits behind it.
