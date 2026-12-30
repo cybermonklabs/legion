@@ -23,9 +23,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testrank"
 )
 
 func TestTheCopyHoldsLabelsAndRank(t *testing.T) {
@@ -188,10 +190,9 @@ func TestAnEventsParentIsInTheCopyBeforeItsDecisions(t *testing.T) {
 	const root, child, elsewhere = "CAPTURE-1", "CAPTURE-3", "CAPTURE-9"
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
-	w := copyRuntime(t, pool, &copyBoard{}, 1)
+	w := copyRuntime(t, pool, &copyBoard{noWorkflowRoute: true}, 1)
 	var read sync.Mutex
 	var reads []string
-	w.admission.UseTaskAdmission(nil, nil)
 	w.admission.UseTaskReader(func(key string) {
 		read.Lock()
 		defer read.Unlock()
@@ -201,6 +202,35 @@ func TestAnEventsParentIsInTheCopyBeforeItsDecisions(t *testing.T) {
 		read.Lock()
 		defer read.Unlock()
 		return slices.Clone(reads)
+	}
+	apply := func(source, id string, fact intake.Fact) {
+		t.Helper()
+		if result, err := intake.ApplyFact(ctx, w.pool, source, id, fact, w.handlers...); err != nil || result.Refusal != nil {
+			t.Fatalf("apply %s = %+v, %v; want it accepted", id, result.Refusal, err)
+		}
+	}
+	settle := func(id string) {
+		t.Helper()
+		work := pg.Worker(ctx, pg.ClassSupervise)
+		for paid := 0; ; paid++ {
+			answers, err := w.readOwedTaskAdmission(work)
+			if err != nil {
+				t.Fatalf("read Dispatch's admission answers after %s: %v", id, err)
+			}
+			if err := testrank.DrainAdmission(answers, w.pool, w.admission, w.handlers...); err != nil {
+				t.Fatalf("answer the rank asks after %s: %v", id, err)
+			}
+			owed, settled, last := w.admission.OwedPasses()
+			if owed <= settled {
+				return
+			}
+			if paid == 3 {
+				t.Fatalf("the owed passes after %s did not settle: owed %d, paid %d", id, owed, settled)
+			}
+			if _, err := w.applyOwedAdmissionPass(work, fmt.Sprintf("owed-pass:%s:%d", id, paid), intake.OwedPass{Since: last.Began}); err != nil {
+				t.Fatalf("pay the owed pass %d after %s: %v", paid, id, err)
+			}
+		}
 	}
 	seedTickIssue(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: "CAPTURE", Title: root, Tree: root, Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "A", HandedOver: true})
@@ -214,23 +244,28 @@ func TestAnEventsParentIsInTheCopyBeforeItsDecisions(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed the copy's row of %s: %v", child, err)
 	}
-	applyCopyFact(t, w, "dispatch", "gate-approved", intake.DispatchArtifact{Key: root, ArtifactID: "artifact-1",
+	apply("dispatch", "gate-approved", intake.DispatchArtifact{Key: root, ArtifactID: "artifact-1",
 		Kind: intake.DispatchArtifactApproved, Version: 1, Mark: record.EventMark{Seq: 4, At: time.Now().Add(-time.Hour).UTC()}, Actor: dispatch.Actor{Kind: "user", ID: "alice"}})
-
-	applyCopyFact(t, w, "controller", "tick", intake.ControllerTick{})
+	settle("gate-approved")
+	apply("controller", "tick", intake.ControllerTick{})
+	settle("tick")
 	if got, asked := recordedPhase(t, w, root), taskReads(); got != phase.Admitted || len(asked) != 0 {
-		t.Fatalf("%s after its approval and a tick = %s with the task reads %v, want it at admitted and no read: %s, open under it in the copy, holds its first phase",
+		t.Fatalf("%s after its approval and a tick = %s with the task reads %v, want it at admitted and no read: Dispatch has no workflow route, so the copy decides, and %s, open under it there, holds its first phase",
 			root, got, asked, child)
 	}
 
-	applyCopyFact(t, w, "dispatch", "moved", capturedDispatchEvent(t, child, 6,
+	apply("dispatch", "moved", capturedDispatchEvent(t, child, 6,
 		eventEdit{`"parent":null`, `"parent":` + jsonOf(t, root)}, eventEdit{`"status":"todo"`, `"status":"backlog"`}))
-
 	if got := copied(t, pool, child); got.parent != root || got.parentSeq != 6 {
 		t.Fatalf("the copy holds %s under %q at %d, want %s at the event's 6", child, got.parent, got.parentSeq, elsewhere)
 	}
+	if asked := taskReads(); len(asked) != 0 {
+		t.Fatalf("the event that moved %s asked for the task reads %v, want none: it carries no answer of Dispatch for %s, so the pass that reads one decides",
+			child, asked, root)
+	}
+	settle("moved")
 	if asked := taskReads(); !slices.Contains(asked, root) {
-		t.Fatalf("the event that moved %s asked for the task reads %v, want %s's: that event's own admission pass reads %s under %s and starts %s's first phase from its task read",
+		t.Fatalf("the pass after the event that moved %s asked for the task reads %v, want %s's: Dispatch has no workflow route, so that pass reads %s under %s in the copy and starts %s's first phase from its task read",
 			child, asked, root, child, elsewhere, root)
 	}
 }
@@ -257,8 +292,9 @@ func copyRuntime(t *testing.T, pool *store.Pool, board *copyBoard, slots int) *w
 }
 
 type copyBoard struct {
-	listing []map[string]any
-	issues  map[string]map[string]any
+	listing         []map[string]any
+	issues          map[string]map[string]any
+	noWorkflowRoute bool
 }
 
 func (b *copyBoard) serve(t *testing.T) http.HandlerFunc {
@@ -279,6 +315,10 @@ func (b *copyBoard) serve(t *testing.T) http.HandlerFunc {
 			body = []json.RawMessage{}
 		case r.Method == http.MethodGet && v2 && r.URL.RawQuery == "exclude=artifacts" && issue != nil:
 			body = issue
+		case r.Method == http.MethodGet && v2 && b.noWorkflowRoute && strings.HasSuffix(key, "/workflow"):
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusNotFound)
+			body = map[string]string{"code": "NO_ROUTE", "error": "no route for GET " + r.URL.Path}
 		case r.Method == http.MethodPatch && !v2 && issue != nil:
 			var write struct {
 				Status string `json:"status"`
