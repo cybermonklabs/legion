@@ -43,8 +43,8 @@ const instructsQuestion = "Does `request` tell or ask the assistant to do someth
 
 const severalQuestion = "Does `request` ask the assistant for two or more different writes in Dispatch, such as a change of " +
 	"an issue and a comment, a claim and a new priority, or a new project and a new issue in it? Answer no when it asks for " +
-	"one write, also when it asks for it on several records, when it asks for one write and a question, and when it asks " +
-	"for no write."
+	"one write, also when it asks for it on several records, when it asks for one write and a question that the assistant " +
+	"answers, and when it asks for no write."
 
 type postRule struct{ id, question, rule string }
 
@@ -52,7 +52,8 @@ var postRules = []postRule{
 	{"agent", "Does `request` ask to tell, ask or hand work to an AI agent session, such as the session that holds an issue's " +
 		"claim or works on it? Answer no when the words only ask the assistant that reads them to do something, and when they " +
 		"ask something of a person.",
-		"A message, a request or work for an agent session is a message on the issue that the session works on. "},
+		"A message, a request or work for an agent session is a message on the issue that the session works on, never a " +
+			"message to the session itself, which is only for a session that works on no issue. "},
 	{"suggest", "Does `request` ask to suggest or propose new words for a document, for its author to accept or reject, " +
 		"rather than to change the document at once?",
 		"A suggested or proposed wording for a document, which its author accepts or rejects, is a comment on the quote it " +
@@ -71,9 +72,10 @@ var postRules = []postRule{
 // one write; and whether they ask for a comment, a suggestion or a message to an agent, which the bar
 // posts on an issue. The second asks the route among the operations of the groups that the first
 // answer weighs, with an explicit answer that none fits, and, when the words ask for more than one
-// write, the group of the next one. The third asks the next route among that group's operations.
-// Words that tell the assistant nothing, and a route chosen with a probability under 0.4, choose
-// no operation.
+// write, the group of the next one. The third asks the next route among that group's operations,
+// and the issue group's where the first answer asks for a write the bar posts on an issue. Words
+// that tell the assistant nothing choose no operation, and so does a route chosen with a
+// probability under 0.4 where the words ask for one write.
 func ChooseOperations(ctx context.Context, source Source, request Request, catalogue goingapi.Catalogue) ([]string, error) {
 	writes := map[string][]goingapi.Operation{}
 	for _, operation := range catalogue.Operations() {
@@ -145,7 +147,7 @@ func (c chooser) choose() ([]string, error) {
 		return nil, err
 	}
 	route := found.pick("route")
-	if route == noRoute || chosenLikelihood(found["route"]) < routeFloor {
+	if route == noRoute || !several && chosenLikelihood(found["route"]) < routeFloor {
 		return nil, nil
 	}
 	chosen := []string{route}
@@ -154,9 +156,13 @@ func (c chooser) choose() ([]string, error) {
 		return chosen, nil
 	}
 	done := slices.IndexFunc(offered, func(operation goingapi.Operation) bool { return operation.Name == route })
+	nextOffered := c.writes[next]
+	if rules.Len() > 0 {
+		nextOffered = append(slices.Clone(nextOffered), c.writes[issueGroup]...)
+	}
 	found, err = c.decide(map[string]agentloop.Question{
-		"route": choice(routeOptions(c.writes[next], route, "None of these: `request` asks for no other write of these kinds."), "%sBeside this write: %s which other write does `request` also ask the assistant to make?",
-			askedOn, summary(offered[done])),
+		"route": choice(routeOptions(nextOffered, route, "None of these: `request` asks for no other write of these kinds."), "%s%sBeside this write: %s which other write does `request` also ask the assistant to make?",
+			askedOn, rules.String(), summary(offered[done])),
 	})
 	if err != nil {
 		return nil, err
