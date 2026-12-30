@@ -907,6 +907,7 @@ type mixRecord struct {
 	CreatesByProject  map[string]int64   `json:"creates_by_project"`
 	MixSHA256         string             `json:"mix_sha256"`
 	CopySHA256        string             `json:"copy_sha256"`
+	PlanSHA256        string             `json:"plan_sha256"`
 	MixHour           string             `json:"mix_hour"`
 	RateMultiple      float64            `json:"rate_multiple"`
 	Share             float64            `json:"share,omitempty"`
@@ -1027,7 +1028,7 @@ func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame,
 	if reads := float64(mr.heldReads.Load()); reads > 0 {
 		live.MeanOpen, docs.MeanOpen = float64(mr.liveHeld.Load())/reads, float64(mr.docHeld.Load())/reads
 	}
-	out := &mixRecord{MixSHA256: s.mixSHA, CopySHA256: s.copySHA, MixHour: s.opt.hour, RateMultiple: s.opt.rate, Share: s.doc.recordedShare(s.opt.share), Tenfold: s.tenfold,
+	out := &mixRecord{MixSHA256: s.mixSHA, CopySHA256: s.copySHA, PlanSHA256: s.opt.planSHA256, MixHour: s.opt.hour, RateMultiple: s.opt.rate, Share: s.doc.recordedShare(s.opt.share), Tenfold: s.tenfold,
 		SessionMultiple: s.opt.sessions, CorpusMultiple: s.copy.Multiple, Changes: s.changes, OneProject: s.oneProject, Only: s.opt.only,
 		Sockets:  s.sockets,
 		Remapped: mr.remapped.Load(), Sessions: s.sessions, Registered: s.registered, PollsPerSecond: s.pollsPerSecond,

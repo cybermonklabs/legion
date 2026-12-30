@@ -641,9 +641,9 @@ func TestAChangeOfTheMixAddsRequestsAndKeepsWhatIsRequired(t *testing.T) {
 	if e == nil || !within(e.total, 2*4*10/3600.0, 1e-9) || !slices.Equal(e.kinds, []string{mixPersonKind}) || !within(e.browserDraw, 1, 1e-9) {
 		t.Errorf("the added polls of the priorities are %+v, want twice the issue read's 40 browser requests, all by people in browsers", e)
 	}
-	s.opt.share = 0.5
-	if rec := newMixRun(s, newLogger("test", io.Discard)).record(nil, nil, nil, mixSocketCounts{}); rec.Share != 0.5 || rec.RateMultiple != agentsTestMultiple {
-		t.Errorf("the run's record holds the share %g at the multiple %g, want 0.5 at the file's", rec.Share, rec.RateMultiple)
+	s.opt.share, s.opt.planSHA256 = 0.5, "plansha"
+	if rec := newMixRun(s, newLogger("test", io.Discard)).record(nil, nil, nil, mixSocketCounts{}); rec.Share != 0.5 || rec.RateMultiple != agentsTestMultiple || rec.PlanSHA256 != "plansha" {
+		t.Errorf("the run's record holds the share %g at the multiple %g and the plan %q, want 0.5 at the file's and the SHA-256 of the run's plan file", rec.Share, rec.RateMultiple, rec.PlanSHA256)
 	}
 }
 

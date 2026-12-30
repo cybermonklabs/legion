@@ -497,7 +497,7 @@
 #       asks what a caller may see, and production has no private project, so the two are private for a
 #       replay with --probe alone.
 #   cluster.sh replay-mix --namespace NS NAME --mix FILE --rate-multiple R --session-multiple S
-#                 [--registered-session-multiple G] [--share S]
+#                 [--registered-session-multiple G] [--share S] [--plan FILE]
 #                 --mix-hour day|peak|HH --duration D [--warmup D] [--probe both|one]
 #                 [--create-project KEY] [--report-note TEXT]... [--tree-fill-wait D] [--goroutine-interval D]
 #                 [--production-peak FILE]
@@ -533,7 +533,15 @@
 #       --share S (more than 0 and at most 1, default 1), for a load by agents alone, multiplies the
 #       planned rate of each of the window's requests and webhooks; it changes neither the sessions,
 #       the Legion daemons' stand-in nor the pre-window phase, and a run at less than 1 passes no
-#       load. --warmup D (default 30s, at most 30m) is how long the load runs before the window that is
+#       load. --plan FILE is what loadgen replay-plan -source mix printed for the window's flags and
+#       the copy's copy.json. A missing FILE stops the command before anything of the run is made. Before
+#       anything of the replay is started, the phase before the window included, loadgen replay-plan
+#       -plan compares FILE with the plan of this command's flags on the copy's record; at a difference
+#       it names each input (the share, a multiple, the mix, the copy) and the entries, and the command
+#       stops. The window's loadgen run compares FILE once more. The step keeps FILE under plan/, and
+#       summary.json's mix.plan_sha256 is its SHA-256, empty without one. A tenfold that makes its copy
+#       has no copy.json to plan with at its start: hold it with --hold-before-window and give --plan to
+#       next -- window. --warmup D (default 30s, at most 30m) is how long the load runs before the window that is
 #       read; the webhook sender runs through both, and an OFFSET below counts from the warm-up's start.
 #       Each is checked before anything of the run is made. It applies the headless Service
 #       dispatch-pods so the sampler reaches each Dispatch process on its API port, 8766, where Dispatch serves /metrics (the copy's Dispatch
@@ -941,7 +949,7 @@
 #                   | --database cloudsql ... (--recovery-point RFC3339 --build-start RFC3339
 #                     --private-projects KEYS|none [copy's flags] | --reuse-copy copy.json --private-projects KEYS|none))
 #                  --mix FILE --rate-multiple R --session-multiple S --mix-hour day|peak|HH
-#                  [--registered-session-multiple G] [--share S]
+#                  [--registered-session-multiple G] [--share S] [--plan FILE]
 #                  --duration D [--warmup D] [--probe both|one] [--mix-change C]... [--name tenfold]
 #                  [--create-project KEY] [--report-note TEXT]... [--tree-fill-wait D] [--goroutine-interval D]
 #                  [--production-peak FILE]
@@ -959,8 +967,8 @@
 #       the measured run is shaped, from minute N (default 0), with no window past the source
 #       hour and no change to the pre-window. Its loadgen checks are made before up takes the
 #       lock, with the loadgen up builds: replay-plan -source mix on --reuse-copy's copy.json, or
-#       without it schedule-check, which leaves a --mix-hour peak to the check on the new copy's
-#       record. Each hub claim holds this run's writes, sized from
+#       without it schedule-check, which leaves a --mix-hour peak and --plan to the check on the new
+#       copy's record. Each hub claim holds this run's writes, sized from
 #       --phase-duration, --duration and the two multiples before up makes it (The hub's data
 #       volumes, below); up holds the hub's claims, the Postgres claim and the restore Job's stage
 #       claim (--dump-stage-gib) together to the namespace's ResourceQuotas (up, above). On the pod,
@@ -1064,8 +1072,8 @@
 #         next --namespace NS -- window SECOND --mix FILE --rate-multiple M --session-multiple M
 #           --mix-hour peak --warmup 5m --duration 20m [--webhook-rates FILE]
 #       M is agents.multiple of the hour's own mix (loadgen mix-agents). Such a window leaves out the
-#       run's --schedule and its phase before the window (--background-multiple and its flags), and runs
-#       on the same copy with no restore, no copy and no vacuum. The run's --webhook-rates (or
+#       run's --schedule, its --plan and its phase before the window (--background-multiple and its
+#       flags), and runs on the same copy with no restore, no copy and no vacuum. The run's --webhook-rates (or
 #       --webhook-no-record) are of the judged hour's day, so give those of the mix's day where it is
 #       another one: they take the place of the run's. The Job's ConfigMap
 #       holds the first command's files alone: put the step's into the Job's pod with kubectl cp and
@@ -1082,7 +1090,7 @@
 #                  --active-deadline-seconds N -- <cluster.sh args...>
 #       Prints (never applies) the run's manifest for INFRA's controller to submit from a comment
 #       (dispatch://INFRA-7159): a v1 List of one batch/v1 Job and, when the args name a local
-#       --mix, --phase-mix, --schedule or --reuse-copy file, a stand-in's sample (--chat-sample, --gateway-sample,
+#       --mix, --phase-mix, --schedule, --plan or --reuse-copy file, a stand-in's sample (--chat-sample, --gateway-sample,
 #       --broker-sample, --merge-window-sample, --embed-sample, --identity-sample, --legion-sample,
 #       --file-store-sample), --github-fake-graphql-costs,
 #       --webhook-rates, --background-base or --production-peak, one ConfigMap holding them,
@@ -6909,7 +6917,7 @@ UP_SAMPLE_FLAGS="chat-sample gateway-sample broker-sample merge-window-sample id
 UP_VALUE_FLAGS="namespace storage-class dispatch-commit dispatch-image pg-major production-repo pg-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class dispatch-cpu dispatch-memory runner-cpu runner-memory listener-image nats-image nats-volume stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix github-fake github-fake-image github-fake-graphql-costs chat-no-record gateway-no-record broker-no-record merge-window-no-record identity-no-record grace-seconds prestop-seconds outbox-lane-window migrate-deadline file-store-no-record file-store-latency mix $UP_SAMPLE_FLAGS $UP_LAYOUT_FLAGS"
 UP_BOOLEAN_FLAGS="no-migrate-job bus-allow-batched attribute-spend"
 REPLAY_MIX_VALUE_FLAGS="mix rate-multiple session-multiple registered-session-multiple mix-hour create-project duration schedule schedule-start-minute probe fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image mix-change merges-per-day merge-views background-multiple embed-sample embed-no-record stub-embed-latency stub-embed-documents-latency phase-duration phase-pending embed-pending background-base webhook-rates webhook-no-record production-peak ci-lane ci-backfill-commit ci-backfill-image ci-backfill-check report-note db-reading tree-fill-wait goroutine-interval"
-REPLAY_MIX_VALUE_FLAGS+=" pod-clocks phase-mix share warmup"
+REPLAY_MIX_VALUE_FLAGS+=" pod-clocks phase-mix share plan warmup"
 
 layout_opts() {
   local memory=$1 cpu=${OPT[dispatch-cpu]:-$DISPATCH_CPU_DEFAULT} role f api worker
@@ -7175,7 +7183,7 @@ up_run() {
     # shellcheck disable=SC2016 # $f and $d are jq's variables
     named_days=$(jq -c --arg f "$flag" --arg d "$day" '. + {($f): $d}' <<<"$named_days")
   done
-  replay_mix_schedule_check "$CMD" "$CHECKER_TMP/loadgen" "${OPT[reuse-copy]:-}"
+  replay_mix_load_check "$CMD" "$CHECKER_TMP/loadgen" "${OPT[reuse-copy]:-}"
   if [ "$CMD" = all ] && [ -z "${OPT[manifest]:-}" ]; then
     replay_default_manifest "$CHECKER_TMP/loadgen" "$CHECKER_TMP/replay-default.json"
     [ "$(jq '.seed == null' "$CHECKER_TMP/replay-default.json")" = true ] || [ -n "${LOADTEST_REPLAY_ISSUE:-}" ] ||
@@ -7653,6 +7661,7 @@ replay_mix_check_opts() {
   elif [ -n "${OPT[schedule-start-minute]+set}" ]; then
     die "$cmd: --schedule-start-minute needs --schedule"
   fi
+  [ -z "${OPT[plan]+set}" ] || [ -f "${OPT[plan]}" ] || die "$cmd: --plan '${OPT[plan]}' is not a file"
   mix_schema_check "$cmd"
   if [ -n "${OPT[production-peak]+set}" ]; then
     { [ -f "${OPT[production-peak]}" ] && [ -r "${OPT[production-peak]}" ]; } ||
@@ -7740,21 +7749,28 @@ db_readings_wait() {
   fi
 }
 
-replay_mix_schedule_check() {
-  local cmd=$1 loadgen=$2 copy=${3:-} out change
-  [ -n "${OPT[schedule]:-}" ] || return 0
-  local args=(-schedule "${OPT[schedule]}" -schedule-start-minute "${OPT[schedule-start-minute]-0}"
-    -duration "${OPT[duration]}" -mix "${OPT[mix]}" -mix-hour "${OPT[mix-hour]}")
+replay_mix_load_check() {
+  local cmd=$1 loadgen=$2 copy=${3:-} out change checked="" args=()
+  if [ -n "${OPT[schedule]:-}" ]; then
+    args=(-schedule "${OPT[schedule]}" -schedule-start-minute "${OPT[schedule-start-minute]-0}")
+    checked="--schedule '${OPT[schedule]}'"
+  fi
+  [ -n "$checked" ] || { [ -n "${OPT[plan]:-}" ] && [ -n "$copy" ]; } || return 0
+  args+=(-duration "${OPT[duration]}" -mix "${OPT[mix]}" -mix-hour "${OPT[mix-hour]}")
   if [ -z "$copy" ]; then
     out=$("$loadgen" schedule-check "${args[@]}" 2>&1 >/dev/null) ||
-      die "$cmd: loadgen schedule-check refused --schedule '${OPT[schedule]}'; nothing was started: $out"
+      die "$cmd: loadgen schedule-check refused $checked; nothing was started: $out"
     return 0
+  fi
+  if [ -n "${OPT[plan]:-}" ]; then
+    args+=(-plan "${OPT[plan]}")
+    checked+="${checked:+ and }--plan '${OPT[plan]}'"
   fi
   for change in ${MIX_CHANGES[@]+"${MIX_CHANGES[@]}"}; do args+=(-mix-change "$change"); done
   [ -z "${OPT[create-project]:-}" ] || args+=(-mix-create-project "${OPT[create-project]}")
   out=$("$loadgen" replay-plan -source mix "${args[@]}" -copy "$copy" \
     -rate-multiple "${OPT[rate-multiple]}" -session-multiple "${OPT[session-multiple]}" ${OPT[registered-session-multiple]:+-registered-session-multiple "${OPT[registered-session-multiple]}"} ${OPT[share]:+-share "${OPT[share]}"} 2>&1 >/dev/null) ||
-    die "$cmd: loadgen replay-plan -source mix refused --schedule '${OPT[schedule]}' with the copy's record $copy; nothing was started: $out"
+    die "$cmd: loadgen replay-plan -source mix refused $checked with the copy's record $copy; nothing was started: $out"
 }
 
 private_projects_check() {
@@ -9143,7 +9159,7 @@ replay_mix_run() {
   local dir=$RUN_DIR/steps/$name base phase_mix phase_hour=$hour
   base=$(mix_step_name "$mix")
   phase_mix=/work/steps/$name/$base
-  local schedule=${OPT[schedule]:-} schedule_path="" visibility=public
+  local schedule=${OPT[schedule]:-} schedule_path="" plan=${OPT[plan]:-} plan_path="" visibility=public
   [ -z "$probe" ] || visibility=private
   [ ! -e "$dir" ] || die "$dir exists: name another replay-mix, or remove it"
   replay_mix_hooks_check
@@ -9185,11 +9201,11 @@ replay_mix_run() {
   fi
   ci_lane_run_check
   stub_embed_reuse_check "$name"
-  if [ -n "${OPT[schedule]:-}" ]; then
+  if [ -n "${OPT[schedule]:-}${OPT[plan]:-}" ]; then
     local copy_record=$RUN_DIR/tmp/replay-mix-$name-copy.json
     kube_read exec "$RUNNER_POD" -c runner -- cat "$COPY_DIR/copy.json" >"$copy_record" ||
-      die "replay-mix: reading the copy's record $COPY_DIR/copy.json from the runner failed, so loadgen cannot check --schedule against it; nothing was started"
-    replay_mix_schedule_check replay-mix "$LOADGEN" "$copy_record"
+      die "replay-mix: reading the copy's record $COPY_DIR/copy.json from the runner failed, so loadgen cannot check --schedule or --plan against it; nothing was started"
+    replay_mix_load_check replay-mix "$LOADGEN" "$copy_record"
   fi
   put_loadgen
   copy_visibility_check "replay-mix $name" "$visibility" "nothing was started"
@@ -9220,6 +9236,11 @@ replay_mix_run() {
     schedule_path=/work/steps/$name/schedule/${schedule##*/}
     runner_exec mkdir -p "/work/steps/$name/schedule" || die "replay-mix: mkdir /work/steps/$name/schedule in the runner failed"
     runner_put "$schedule" "$schedule_path"
+  fi
+  if [ -n "$plan" ]; then
+    plan_path=/work/steps/$name/plan/${plan##*/}
+    runner_exec mkdir -p "/work/steps/$name/plan" || die "replay-mix: mkdir /work/steps/$name/plan in the runner failed"
+    runner_put "$plan" "$plan_path"
   fi
   [ -z "${OPT[webhook-rates]:-}" ] || runner_put "${OPT[webhook-rates]}" "/work/steps/$name/webhook-rates.json"
   [ -z "${OPT[background-base]:-}" ] || runner_put "${OPT[background-base]}" "/work/steps/$name/$BACKGROUND_BASE_FILE"
@@ -9282,6 +9303,7 @@ replay_mix_run() {
   [ -z "${OPT[create-project]:-}" ] || probe_args+=(-mix-create-project "${OPT[create-project]}")
   [ -z "${OPT[goroutine-interval]:-}" ] || probe_args+=(-goroutine-interval "${OPT[goroutine-interval]}")
   [ -z "$schedule_path" ] || probe_args+=(-schedule "$schedule_path" -schedule-start-minute "${OPT[schedule-start-minute]-0}")
+  [ -z "$plan_path" ] || probe_args+=(-plan "$plan_path")
   if [ -n "${OPT[merges-per-day]:-}" ]; then
     probe_args+=(-merges-per-day "${OPT[merges-per-day]}" -merge-heads "$COPY_DIR/seeded-heads.json" -merge-settings "$COPY_DIR/delivery-settings.json")
     [ -z "${OPT[merge-views]:-}" ] || probe_args+=(-merge-views "${OPT[merge-views]}")
@@ -9682,7 +9704,7 @@ cmd_run_job() {
   fi
   for ((i = 0; i < ${#inner[@]}; i++)); do
     case ${inner[i]} in
-      --mix | --phase-mix | --schedule | --reuse-copy | --chat-sample | --gateway-sample | --merge-window-sample | --identity-sample | --broker-sample | --embed-sample | --legion-sample | --file-store-sample | --github-fake-graphql-costs | --webhook-rates | --background-base | --production-peak | --ci-backfill-check)
+      --mix | --phase-mix | --schedule | --plan | --reuse-copy | --chat-sample | --gateway-sample | --merge-window-sample | --identity-sample | --broker-sample | --embed-sample | --legion-sample | --file-store-sample | --github-fake-graphql-costs | --webhook-rates | --background-base | --production-peak | --ci-backfill-check)
         flag=${inner[i]#--}
         ((i + 1 < ${#inner[@]})) || die "run-job: ${inner[i]} at the end of the cluster.sh args names no file"
         f=${inner[i + 1]}

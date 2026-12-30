@@ -2199,7 +2199,19 @@ if [ "$*" = "oidc-mint -h" ]; then
   exit 0
 fi
 printf '%s\n' "$*" >>"$FAKE_DIR/loadgen.log"
-if [ "$1" = replay-plan ]; then jq -nc '$ARGS.positional' --args -- "$@" >>"$FAKE_DIR/plan-argv.jsonl"; fi
+if [ "$1" = replay-plan ]; then
+  jq -nc '$ARGS.positional' --args -- "$@" >>"$FAKE_DIR/plan-argv.jsonl"
+  plan="" share=1 prev=""
+  for a in "$@"; do
+    [ "$prev" != -plan ] || plan=$a
+    [ "$prev" != -share ] || share=$a
+    prev=$a
+  done
+  if [ -n "$plan" ] && ! jq -e --argjson s "$share" '(.share // 1) == $s' "$plan" >/dev/null; then
+    echo "fake loadgen: -plan $plan is of another share than $share" >&2
+    exit 1
+  fi
+fi
 if [ "${FAKE_LOADGEN_FAIL:-}" = "$1" ]; then
   echo "fake loadgen: $1 failed" >&2
   exit 1
@@ -5660,6 +5672,7 @@ export LOADTEST_CLUSTER_ROOT=$tmp/root-schedule-refusals
 for cmd in replay-mix tenfold; do
   for bad in \
     "peak|1m|--schedule $tmp/no-schedule.json|--schedule '$tmp/no-schedule.json' is not a file" \
+    "peak|1m|--plan $tmp/no-plan.json|--plan '$tmp/no-plan.json' is not a file" \
     "peak|1m|--schedule $schedule_bad/not-json.json|--schedule '$schedule_bad/not-json.json' needs schema 1" \
     "peak|1m|--schedule $schedule_bad/schema-2.json|--schedule '$schedule_bad/schema-2.json' needs schema 1" \
     "peak|1m|--schedule $schedule_bad/counts-1.json|--schedule '$schedule_bad/counts-1.json' needs schema 1" \
@@ -5738,7 +5751,7 @@ for cmd in replay-mix tenfold; do
 done
 [ -z "$problems" ] || fail "${problems%$'\n'}"
 pass "replay-mix and tenfold refuse, before any kubectl or runner call and naming the flag and what it needs, a multiple other than a schema 2 mix's own, a registered multiple beside it, no schedule or another than its own, a schedule beside a mix that names none, another hour than its own, a mix of schema 3, a --share beside a capture or outside 0 to 1, and a --phase-mix that is missing, beside a capture, without the phase or no capture"
-pass "replay-mix and tenfold refuse, before any kubectl or runner call, a missing or malformed --schedule, a start minute without one or outside 0 to 59, a window past the hour's end, --mix-hour day, a numeric --mix-hour other than the schedule's, a --warmup of 0, past 30m or with no unit, and a missing --production-peak or one with no busiest hour's rate"
+pass "replay-mix and tenfold refuse, before any kubectl or runner call, a missing or malformed --schedule, a start minute without one or outside 0 to 59, a window past the hour's end, --mix-hour day, a numeric --mix-hour other than the schedule's, a --warmup of 0, past 30m or with no unit, a missing --plan, and a missing --production-peak or one with no busiest hour's rate"
 replay_mix_setup "$tmp/root-replay-mix"
 mkdir -p "$tmp/mix-mount/..data"
 cp "$replay_mix_file" "$tmp/mix-mount/..data/${replay_mix_file##*/}"
@@ -5857,6 +5870,20 @@ unset FAKE_LOADGEN_FAIL
 { [ -z "$(rline "-n $ns apply ")" ] && [ -z "$(rline "-n $ns create ")" ] && [ ! -e "$run_dir/steps/shaped" ] &&
   ! grep -qE '^[^ ]*shaped ' "$fake/runner-starts" 2>/dev/null; } ||
   fail "replay-mix applied, created or started something before loadgen replay-plan refused its schedule"
+local other_plan=$tmp/plan-other-share.json
+echo '{"share": 0.25}' >"$other_plan"
+for bad in "|--plan '$other_plan'" \
+  "--schedule $mounted_schedule --schedule-start-minute 59|--schedule '$mounted_schedule' and --plan '$other_plan'"; do
+  read -r -a flags <<<"${bad%%|*}"
+  run_cluster replay-mix --namespace "$ns" shaped --mix "$replay_mix_file" "${embed_args[@]}" \
+    --rate-multiple 10 --session-multiple 1 --mix-hour 22 --duration 1m ${flags[@]+"${flags[@]}"} --plan "$other_plan" \
+    --background-multiple 10 --phase-duration 5m --embed-pending 1500 --webhook-no-record "the shaped run sends no delivery"
+  { ((RC != 0)) && grep -qF -- "replay-mix: loadgen replay-plan -source mix refused ${bad#*|} with the copy's record $run_dir/tmp/replay-mix-shaped-copy.json; nothing was started: fake loadgen: -plan $other_plan is of another share than 1" "$tmp/out"; } ||
+    fail "replay-mix ${bad%%|*} went on with a --plan of another load: exit $RC: $(tail -n 3 "$tmp/out")"
+  { [ -z "$(rline "-n $ns apply ")" ] && [ -z "$(rline "-n $ns create ")" ] && [ ! -e "$run_dir/steps/shaped" ] && [ ! -e "$fake/runner/work/steps/shaped" ] &&
+    ! grep -qE '^[^ ]*shaped ' "$fake/runner-starts" 2>/dev/null; } ||
+    fail "replay-mix ${bad%%|*} applied, created, wrote or started something before loadgen replay-plan refused its --plan"
+done
 run_cluster replay-mix --namespace "$ns" shaped --mix "$replay_mix_file" "${embed_args[@]}" \
   --rate-multiple 10 --session-multiple 1 --registered-session-multiple 0.1 --mix-hour 22 --duration 1m \
   --schedule "$mounted_schedule" --schedule-start-minute 59 \
@@ -5919,13 +5946,14 @@ for bad in 'add POST /api/v1/issues like POST /api/v1/issues one-project' \
 done
 local one_project=('add POST /api/v1/issues like POST /api/v1/issues one-project per-hour=2570'
   'add PATCH /api/v1/issues/{key} like PATCH /api/v1/issues/{key} callers=user share=1.5 one-project=LGA')
-local rates=$tmp/agents-webhook-rates.json step=/work/steps/agents got
+local rates=$tmp/agents-webhook-rates.json plan_file=$tmp/agents-plan.json step=/work/steps/agents got
 jq -n '{from: "2026-11-30T04:00:00Z", to: "2026-12-01T04:00:00Z", source: "a test", lines: 24,
   deliveries: [{event: "check_run", action: "completed", count: 24, hours: [range(24) | 1]}]}' >"$rates"
+echo '{"share": 0.5}' >"$plan_file"
 : >"$fake/plan-argv.jsonl"
 ! grep -q DISPATCH_ACCESS_ACCOUNTS "$fake/applied.yaml" || fail "a run whose mixes hold no membership route sets DISPATCH_ACCESS_ACCOUNTS"
 run_cluster replay-mix --namespace "$ns" agents --mix "$agents_mix_file" "${embed_args[@]}" \
-  --rate-multiple 12.5 --session-multiple 12.50 --mix-hour peak --duration 1m --warmup 5m --schedule "$mounted_schedule" --share 0.5 \
+  --rate-multiple 12.5 --session-multiple 12.50 --mix-hour peak --duration 1m --warmup 5m --schedule "$mounted_schedule" --share 0.5 --plan "$plan_file" \
   --background-multiple 10 --phase-duration 5m --embed-pending 1500 --phase-mix "$replay_mix_file" --webhook-rates "$rates" \
   --mix-change "${one_project[0]}" --mix-change "${one_project[1]}"
 ((RC == 0)) || fail "replay-mix of a schema 2 mix exited $RC: $(tail -n 5 "$tmp/out")"
@@ -5943,6 +5971,10 @@ for bad in "replay-mix-agents|-mix $step/${agents_mix_file##*/}|-mix-hour peak|-
     [[ $got != *" -share "* ]] || problems+="$job, of the phase before the window, has a -share: $got"$'\n'
   fi
 done
+{ [ "$(grep -E '^[^ ]*agents ' "$fake/runner-starts" | grep -F -- ' -plan ' | cut -d' ' -f1)" = replay-mix-agents ] &&
+  grep '^replay-mix-agents ' "$fake/runner-starts" | grep -qF -- " -plan $step/plan/${plan_file##*/} " &&
+  cmp -s "$plan_file" "$fake/runner$step/plan/${plan_file##*/}"; } ||
+  problems+="the measured run alone does not get --plan's file, from the step's plan/: $(grep -F -- ' -plan ' "$fake/runner-starts"; find "$fake/runner$step" -path '*/plan/*')"$'\n'
 jq -e '.sizing | .warmup_seconds == 300 and .window_seconds == 60' "$run_dir/steps/agents/hub-store.json" >/dev/null ||
   problems+="the hub's claims were not sized with the run's --warmup: $(jq -c .sizing "$run_dir/steps/agents/hub-store.json")"$'\n'
 jq -se --arg m "$agents_mix_file" 'length > 0 and all((index("-share") as $i | $i != null and .[$i + 1] == "0.5") and (index("-mix") as $i | .[$i + 1] == $m))' \
@@ -5966,6 +5998,7 @@ grep '^agents ' "$fake/job-files-names" | tr ' ' '\n' | grep -xF -- "${agents_mi
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the scheduled replay exited $RC: $(cat "$tmp/out")"
 pass "replay-mix copies the schedule's bytes through a ConfigMap link, keeping its base name, and gives the measured run -schedule and -schedule-start-minute 59 once each, through the hour's exact end, while the pre-window phase's run gets neither; before it applies or starts anything, loadgen replay-plan -source mix on the copy's record checks the schedule, once, and its refusal stops it"
+pass "replay-mix has loadgen replay-plan -plan compare --plan's file on the copy's record, with and without a schedule, and its refusal stops the command before it applies, writes or starts anything; it keeps the file in the step's plan/ and gives it to the measured run alone as loadgen run -plan"
 pass "replay-mix gives --warmup to the measured run, its webhook sender and the hub claim's size, and none of it to the phase before the window"
 pass "replay-mix gives a schema 2 --mix and --share to the measured run, its webhook sender and replay-plan, and --phase-mix at the mix's own hour, with no share, to the pre-window phase's run and webhook sender; it takes a one-project --mix-change in each order with one rate and refuses it with none or two; the run's mix reaches the Job's log under a name the judge looks for"
 pass "replay-mix: the Service, the log followers, the sampler on port 8766, pg-statements, run -source mix, the SIGTERM to pg-statements before the drain, the final lines, judge-input and job-files, in that order, driving the mix with the copy's DSN; no db-cpu.json and no postgres.log for a database outside the pod; with no --db-reading, no -reading and no wait for pg-statements; malformed or unseeded merges refused by name"
@@ -6624,7 +6657,7 @@ mapfile -t -O 1 file_flags < <(
   bash "$cluster" --help | grep -oE -- '--[a-z][a-z-]* FILE' | sed 's/^--//; s/ FILE$//' | sort -u |
     grep -xF -f <(tr ' ' '\n' <<<"$UP_VALUE_FLAGS $REPLAY_MIX_VALUE_FLAGS") | grep -vx ci-backfill-check
 )
-[ "$(printf '%s\n' "${file_flags[@]}" | grep -cxE 'mix|phase-mix|schedule')" = 3 ] || fail "cluster.sh --help names not each file flag that tenfold takes as --FLAG FILE: ${file_flags[*]}"
+[ "$(printf '%s\n' "${file_flags[@]}" | grep -cxE 'mix|phase-mix|plan|schedule')" = 4 ] || fail "cluster.sh --help names not each file flag that tenfold takes as --FLAG FILE: ${file_flags[*]}"
 [ "$(jq -r '.data.schedule' <<<"$cm")" = "$(cat "$replay_schedule_file")" ] ||
   problems+="the ConfigMap does not carry the schedule's bytes"$'\n'
 jq -e --arg p "$mountdir/schedule/${replay_schedule_file##*/}" '.spec.template.spec.containers[0].args | index("--schedule") as $i | .[$i + 1] == $p' <<<"$job" >/dev/null ||
@@ -7324,6 +7357,13 @@ unset FAKE_LOADGEN_FAIL
 grep -qxF -- "replay-plan -source mix -schedule $replay_schedule_file -schedule-start-minute 0 -duration 2m -mix $replay_mix_file -mix-hour peak -copy $reuse_file -rate-multiple 10 -session-multiple 1" "$fake/loadgen.log" ||
   fail "tenfold --reuse-copy did not give loadgen replay-plan the reused copy's record: $(grep '^replay-plan' "$fake/loadgen.log")"
 { no_create && [ ! -f "$fake/lock.json" ]; } || fail "tenfold --reuse-copy created something or took the lock before loadgen replay-plan refused its schedule"
+local other_plan=$tmp/reuse-plan-other-share.json
+echo '{"share": 0.25}' >"$other_plan"
+run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}" "${embed_args[@]}" "${fake_args[@]}" --reuse-copy "$reuse_file" --private-projects ACME,BETA \
+  --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m --name tfr --plan "$other_plan"
+{ ((RC != 0)) && grep -qF "tenfold: loadgen replay-plan -source mix refused --plan '$other_plan' with the copy's record $reuse_file; nothing was started: fake loadgen: -plan $other_plan is of another share than 1" "$tmp/out"; } ||
+  fail "tenfold --reuse-copy went on with a --plan of another load than its own on the reused copy: exit $RC: $(tail -n 3 "$tmp/out")"
+{ no_create && [ ! -f "$fake/lock.json" ]; } || fail "tenfold --reuse-copy created something or took the lock before loadgen replay-plan refused its --plan"
 run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}" "${embed_args[@]}" "${fake_args[@]}" \
   --reuse-copy "$reuse_file" --private-projects ACME,BETA \
   --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m --probe both --name tfr
@@ -7348,7 +7388,7 @@ down_at=$(grep -n -- 'delete ' "$fake/kubectl.log" | tail -n1 | cut -d: -f1)
   fail "tenfold --reuse-copy's order is not check, reuse scale, replay-mix, down (lines $check_at, $scale_at, $run_at, $down_at)"
 ! grep -qE '/work/loadgen judge( |$)' "$fake/kubectl.log" "$fake/runner-starts" 2>/dev/null ||
   fail "tenfold --reuse-copy ran loadgen judge; the judge runs in the issue pod, not in the Job"
-pass "tenfold --reuse-copy runs up, start --reuse-copy (its guard and completeness check) with no copy step, then replay-mix and down, in that order, running no judge; with --schedule, loadgen replay-plan checks it against the reused copy's record before up makes anything"
+pass "tenfold --reuse-copy runs up, start --reuse-copy (its guard and completeness check) with no copy step, then replay-mix and down, in that order, running no judge; with --schedule or --plan, loadgen replay-plan checks it against the reused copy's record before up makes anything"
 }
 
 

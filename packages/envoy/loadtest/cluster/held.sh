@@ -405,7 +405,7 @@ held_window_options() {
     esac
   done
   mix_after_judged_hour "${OPT[mix]:-}" || return 0
-  for flag in schedule schedule-start-minute background-multiple phase-duration embed-pending phase-pending background-base phase-mix; do
+  for flag in schedule schedule-start-minute plan background-multiple phase-duration embed-pending phase-pending background-base phase-mix; do
     [[ $given == *" $flag "* ]] || unset "OPT[$flag]"
   done
   for flag in "webhook-rates webhook-no-record" "webhook-no-record webhook-rates"; do

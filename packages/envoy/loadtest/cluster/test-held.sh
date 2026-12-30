@@ -86,7 +86,8 @@ held_started() { grep -E "^($1) " "$fake/runner-starts" || true; }
 
 part_tenfold_hold() {
 
-local HELD_FLAGS HELD_PID bad migrate_image judged_mix=$tmp/mix-held-judged.json judged_legion=$tmp/held-legion-utc.json step_rates=$tmp/held-step-rates.json i before shipped problems=""
+local HELD_FLAGS HELD_PID bad migrate_image judged_mix=$tmp/mix-held-judged.json judged_legion=$tmp/held-legion-utc.json step_rates=$tmp/held-step-rates.json held_plan=$tmp/held-plan.json i before shipped problems=""
+echo '{"share": 1}' >"$held_plan"
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-hold FAKE_FAST_SLEEP=$replay_fast_sleep
 export "${pod_dsn_env[@]}"
@@ -132,11 +133,13 @@ for bad in "--worker-replicas 0|is not a whole number from 1 to 99" "--db-readin
   wait_for "the window with ${bad%%|*} to be refused" grep -qF "${bad#*|}" "$tmp/held-out"
 done
 run_cluster next --namespace "$ns" -- window one-pod --api-replicas 1 --worker-replicas 1 --report-note "one pod of each role" \
-  --schedule "$replay_schedule_file" --mix-change "$mix_add_one" --mix-change "$mix_add_two"
+  --schedule "$replay_schedule_file" --plan "$held_plan" --mix-change "$mix_add_one" --mix-change "$mix_add_two"
 wait_for "the window one-pod to end" grep -qF 'HOLD: window one-pod ended with status' "$tmp/held-out"
 grep -qF 'HOLD: window one-pod ended with status 0' "$tmp/held-out" || fail "the window one-pod failed: $(tail -n 5 "$tmp/held-out")"
 { [ "$(jq -c '[.deployments[].replicas]' "$run_dir/steps/one-pod/layout.json")" = "[1,1]" ] && [ "$(jq -c '[.deployments[].replicas]' "$run_dir/steps/low/layout.json")" = "[2,2]" ]; } ||
   fail "the window one-pod did not run with one pod of each role after one with two: $(jq -c .deployments "$run_dir/steps/one-pod/layout.json")"
+grep '^replay-mix-one-pod ' "$fake/runner-starts" | grep -qF -- " -plan /work/steps/one-pod/plan/${held_plan##*/} " ||
+  fail "the window one-pod did not give its --plan to loadgen run: $(held_started replay-mix-one-pod)"
 jq -e '.report_notes | index("one pod of each role")' "$run_dir/state.json" >/dev/null || fail "the window one-pod's note is not kept: $(jq -c .report_notes "$run_dir/state.json")"
 mix_changes_in_argv "$fake/plan-argv.jsonl" "$run_dir/tmp/replay-mix-one-pod-copy.json" ||
   fail "next window did not give replay-plan both mix additions as two ordered arguments"
@@ -158,7 +161,7 @@ held_ended
 [ "$(grep -cF 'vacuum (analyze) public.priority_members' "$fake/kubectl.log")" = 1 ] ||
   fail "a window with other pods of the same build vacuumed the copy again: $(grep -cF 'vacuum (analyze) public.priority_members' "$fake/kubectl.log") times"
 [ ! -f "$fake/lock.json" ] || fail "tenfold did not run down after its last window"
-pass "tenfold holds its copy and the lock when a step fails after the load, tries nothing by itself, repeats that step alone on next -- repeat, and with --hold-before-window waits before its window, runs a window of another name and rate and one with one pod of each role there, and goes on to its own"
+pass "tenfold holds its copy and the lock when a step fails after the load, tries nothing by itself, repeats that step alone on next -- repeat, and with --hold-before-window waits before its window, runs a window of another name and rate and one with one pod of each role and its own --plan there, and goes on to its own"
 
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-hold-end
@@ -182,7 +185,7 @@ for ((i = 1; i < ${#HELD_FLAGS[@]}; i++)); do
 done
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-hold-steps
-FAKE_JUDGE_INPUT_FAIL=second held_start --hold-before-window --schedule "$replay_schedule_file" \
+FAKE_JUDGE_INPUT_FAIL=second held_start --hold-before-window --schedule "$replay_schedule_file" --plan "$held_plan" \
   --background-multiple 2 --phase-duration 5m --embed-pending 1500 --phase-mix "$replay_mix_file"
 held_until
 grep -qF 'HOLD: the copy is ready, and --hold-before-window' "$tmp/held-out" || fail "tenfold with the judged hour's mix did not hold before its window: $(tail -n 5 "$tmp/held-out")"
@@ -196,8 +199,8 @@ held_first_files() { find "$run_dir/steps/first" "$fake/runner/work/steps/first"
 before=$(held_work)
 shipped=$(held_first_files)
 [ "$before" = "1 1 1 1" ] || problems+="before the step the run made not one load, multiply, ranking and vacuum: $before"$'\n'
-{ grep -q '^first ' "$fake/job-files-names" && grep '^replay-mix-first ' "$fake/runner-starts" | grep -q -- ' -schedule ' && [ "$(held_starts phase-first)" = 1 ]; } ||
-  problems+="the judged hour's window did not ship its files, or ran without its schedule or its phase: $(held_started '(replay-mix|phase)-first')"$'\n'
+{ grep -q '^first ' "$fake/job-files-names" && grep '^replay-mix-first ' "$fake/runner-starts" | grep -- ' -schedule ' | grep -q -- ' -plan ' && [ "$(held_starts phase-first)" = 1 ]; } ||
+  problems+="the judged hour's window did not ship its files, or ran without its schedule, its plan or its phase: $(held_started '(replay-mix|phase)-first')"$'\n'
 run_cluster next --namespace "$ns" -- window second --mix "$after_mix_file" --rate-multiple 11 --session-multiple 11 --warmup 5m --duration 20m --webhook-rates "$step_rates"
 ((RC == 0)) || fail "next -- window second exited $RC: $(cat "$tmp/out")"
 wait_for "the step after the judged hour to end" grep -qF 'HOLD: window second ended with status' "$tmp/held-out"
@@ -208,7 +211,7 @@ for want in " -mix /work/steps/second/${after_mix_file##*/} " " -rate-multiple 1
 done
 [[ $(grep '^webhooks-second ' "$fake/runner-starts") == *" -mix /work/steps/second/${after_mix_file##*/} "*" -duration 1500s "* ]] ||
   problems+="the step after the judged hour sent not its own day's webhooks for its warm-up and its window: $(held_started webhooks-second)"$'\n'
-[[ $got != *" -schedule "* && $(held_starts phase-second) = 0 ]] || problems+="the step after the judged hour kept the run's schedule or its phase: $(held_started '(replay-mix|phase)-second')"$'\n'
+[[ $got != *" -schedule "* && $got != *" -plan "* && $(held_starts phase-second) = 0 ]] || problems+="the step after the judged hour kept the run's schedule, its plan or its phase: $(held_started '(replay-mix|phase)-second')"$'\n'
 [ "$(held_work)" = "$before" ] || problems+="the step after the judged hour loaded, multiplied, ranked or vacuumed the copy again: $(held_work), not $before"$'\n'
 { [ "$(held_first_files)" = "$shipped" ] && ! grep -q '^second ' "$fake/job-files-names"; } || problems+="the failed step changed the judged hour's files, or shipped its own"$'\n'
 [ -z "$problems" ] || fail "${problems%$'\n'}"
@@ -216,7 +219,7 @@ run_cluster next --namespace "$ns" -- down --discard-copy
 ((RC == 0)) || fail "the hold did not go on after the failed step: exit $RC: $(cat "$tmp/out")"
 held_ended
 [ ! -f "$fake/lock.json" ] || fail "down after the steps left the run: $(tail -n 5 "$tmp/held-out")"
-pass "a held run takes the judged hour's window and then, on the same copy, a step at another hour's mix, multiple, warm-up and duration, with no restore, multiply, ranking or vacuum, and without the run's schedule and phase; that step's failure leaves the first one's files, already in the Job's log, as they were, and the hold goes on"
+pass "a held run takes the judged hour's window and then, on the same copy, a step at another hour's mix, multiple, warm-up and duration, with no restore, multiply, ranking or vacuum, and without the run's schedule, plan and phase; that step's failure leaves the first one's files, already in the Job's log, as they were, and the hold goes on"
 }
 
 part_tenfold_take_over() {

@@ -173,6 +173,8 @@ Workloads:
     -schedule-start-minute N starts at minute N (0 to 59); warm-up stays at the mean.
     The window must fit inside that hour. -mix-hour defaults to the file's hour;
     day and a different hour are refused. -phase-copies cannot use -schedule.
+    -plan FILE, printed by replay-plan -source mix, refuses a run of any other load
+    before it sends anything, and names each input and entry that differs.
   Replay and mix both require -events 0 and -requests 0 and set their own sessions.
     Bundle replay refuses -schedule. Use loadgen replay-plan to count offline.
 
@@ -291,6 +293,7 @@ Other environment:
 	scheduleFlag := fs.String("schedule", "", "with -source mix: schema-1 per-minute schedule file; otherwise load factors <factor>x:<duration>,... that multiply -events and -requests and set the window to their total")
 	recoveryRefP99 := fs.Float64("recovery-ref-p99", 0, fmt.Sprintf("with a -schedule that has a drop: the reference request p99 in ms of the recovery criterion (default: the last %d recovery windows of %s)", recoveryRefWindows, recoveryWindow))
 	rngSeed := fs.Uint64("rng-seed", 1, "seed for the step's random streams")
+	planPath := fs.String("plan", "", "with -source mix: the JSON that loadgen replay-plan -source mix printed for this run's flags. A run that would send another load is refused before it reaches a target, and the record names the file's SHA-256 (plan_sha256)")
 	natsConns := fs.Int("nats-conns", 50, "NATS connections the sessions share")
 	heapSamples := fs.Bool("heap-samples", false, fmt.Sprintf("read Dispatch's heap profile (/debug/pprof/heap) every %s inside the window; off by default, since Dispatch writes the profile itself and the write is charged to the CPU this harness measures", heapReadEvery))
 	goroutineInterval := fs.Duration("goroutine-interval", sampleInterval, fmt.Sprintf("read Dispatch's goroutines (/debug/pprof/goroutine?debug=1) this often, at least %s; the read's cost grows with the goroutines and is charged to the CPU this harness measures", sampleInterval))
@@ -373,7 +376,7 @@ Other environment:
 		return fmt.Errorf("-schedule-start-minute applies only to -source mix")
 	}
 	var mixOnly []string
-	for _, name := range mixFlagNames() {
+	for _, name := range append(mixFlagNames(), "plan") {
 		if given[name] {
 			mixOnly = append(mixOnly, "-"+name)
 		}
@@ -555,6 +558,15 @@ Other environment:
 		o, err = mf.scheduleOptions(o, *scheduleFlag, *duration)
 		if err != nil {
 			return err
+		}
+		if given["plan"] {
+			plan, err := dryMixPlan(o, *duration)
+			if err != nil {
+				return err
+			}
+			if o.planSHA256, err = checkMixPlan(*planPath, plan); err != nil {
+				return err
+			}
 		}
 		if ms, err = newMixSetup(o, mixPools{}); err != nil {
 			return err
@@ -995,6 +1007,9 @@ func execute(cfg runConfig, sf seedFile) error {
 		cfg.editors.editors, cfg.editors.rate, cfg.editors.docs, cfg.heapSamples, formatNonce(nonce))
 	if cfg.loop != nil {
 		lg.Printf("loop seed %s: %d proposals of project %s, plan %s", cfg.loopSeedPath, len(cfg.loop.Proposals), cfg.loop.Project, cfg.loop.PlanID)
+	}
+	if cfg.mixReplay != nil && cfg.mixReplay.opt.planSHA256 != "" {
+		lg.Printf("mix: the run sends the load of the plan file of SHA-256 %s", cfg.mixReplay.opt.planSHA256)
 	}
 
 	if err := checkStack(ctx, cfg.ep); err != nil {

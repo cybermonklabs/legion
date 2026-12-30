@@ -54,6 +54,7 @@ type mixReplayOptions struct {
 	daemonBrokerTokensFile string
 	schedule               *mixScheduleInput
 	scheduleStart          int
+	planSHA256             string
 }
 
 func (o mixReplayOptions) multiple() float64 { return o.rate * cmp.Or(o.share, 1) }

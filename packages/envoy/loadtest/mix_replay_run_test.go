@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -442,6 +443,170 @@ func TestTheClientsLiveP99IsGatedAtTheLiveLimit(t *testing.T) {
 		code, named := reportExit(measures)
 		if failed := c.want == measureFail; slices.Contains(named, "live.client.p99") != failed || failed && code != exitFailed {
 			t.Errorf("with frames %d ms after their created_at the exit is %d naming %q, want live.client.p99 named, with exit 1, only when it fails", c.after/ms, code, named)
+		}
+	}
+}
+
+// TestTheRunRefusesAPlanOfAnotherLoad: with the plan of its own flags, loadgen run -plan goes on to
+// its next check, of its credentials or its target, and replay-plan -plan prints its plan. Both
+// refuse any other file, by both values of each input that differs, and by the number of the entries
+// that differ and the first three: the run before it makes its step's directory, and replay-plan
+// with no plan printed.
+func TestTheRunRefusesAPlanOfAnotherLoad(t *testing.T) {
+	t.Setenv("LOADTEST_ROOT", t.TempDir())
+	const target, credentials = "guard: dispatch check failed", "callers present credentials this run holds none of"
+	token := credentialFileAt(t, "token", "fixture-token")
+	run := func(t *testing.T, plan string, flags []string) (string, error) {
+		t.Helper()
+		out := filepath.Join(t.TempDir(), "step")
+		return out, runLoad(slices.Concat([]string{"-allow-foreign", "-url", "http://127.0.0.1:1", "-listener", "http://127.0.0.1:1", "-nats", "nats://127.0.0.1:1",
+			"-nats-mon", "http://127.0.0.1:1", "-pprof", "http://127.0.0.1:1", "-pg", "postgres://postgres@127.0.0.1:1/dispatch",
+			"-token-file", token, "-listener-token-file", token, "-events", "0", "-requests", "0", "-out", out, "-plan", plan}, flags))
+	}
+	replayPlan := func(t *testing.T, plan string, flags []string) (code int, printed, refusal string) {
+		t.Helper()
+		f, err := os.Create(filepath.Join(t.TempDir(), "stdout"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		stdout := os.Stdout
+		os.Stdout = f
+		defer func() { os.Stdout = stdout }()
+		var stderr strings.Builder
+		code, _ = runLoadgen(slices.Concat([]string{"replay-plan", "-plan", plan}, flags), io.Discard, &stderr)
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+		b, err := os.ReadFile(f.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return code, string(b), stderr.String()
+	}
+	capture := []string{"-source", "mix", "-mix", mixFixtureFile, "-copy", copyFixtureFile, "-duration", "1m", "-rate-multiple", "0.01", "-session-multiple", "0.01"}
+	agents := []string{"-source", "mix", "-mix", agentsMixFile(t), "-copy", copyFixtureFile, "-duration", "1m", "-schedule", mixScheduleFixture,
+		"-rate-multiple", "190.75", "-session-multiple", "190.75"}
+	agentsAtHalf := slices.Concat(agents, []string{"-share", "0.5"})
+	planOf := func(flags []string) mixPlanCounts {
+		t.Helper()
+		p, err := mixReplayPlanOf(flags)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	own, whole, half := planOf(capture), planOf(agents), planOf(agentsAtHalf)
+	noShare := whole
+	noShare.Share = 0
+	withEntries := func(change func([]mixPlanEntry)) mixPlanCounts {
+		p := own
+		p.Entries = slices.Clone(own.Entries)
+		change(p.Entries)
+		return p
+	}
+
+	for name, tc := range map[string]struct {
+		plan  mixPlanCounts
+		flags []string
+		next  string
+	}{
+		"the plan of a capture":          {own, capture, target},
+		"a rate summed in another order": {withEntries(func(e []mixPlanEntry) { e[0].PerSecond = math.Nextafter(e[0].PerSecond, 1) }), capture, target},
+		"the plan at a share":            {half, agentsAtHalf, credentials},
+		"a plan that names no share":     {noShare, agents, credentials},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := writeTestJSON(t, "plan.json", tc.plan)
+			if code, printed, refusal := replayPlan(t, path, tc.flags); code != 0 || !strings.Contains(printed, `"entries"`) {
+				t.Errorf("replay-plan with its own plan exits %d saying %q and prints %q, want exit 0 and the plan", code, refusal, printed)
+			}
+			out, err := run(t, path, tc.flags)
+			if err == nil || !strings.Contains(err.Error(), tc.next) {
+				t.Fatalf("got %v, want the run to go on to %q", err, tc.next)
+			}
+			if tc.next != target {
+				return
+			}
+			plan, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if written, err := os.ReadFile(filepath.Join(out, "run.log")); err != nil || !strings.Contains(string(written), "plan file of SHA-256 "+sha256Hex(plan)) {
+				t.Errorf("run.log says %q (%v), want the plan file's SHA-256 %s", written, err, sha256Hex(plan))
+			}
+		})
+	}
+
+	refused := func(t *testing.T, path string, flags []string, wants ...string) string {
+		t.Helper()
+		out, err := run(t, path, flags)
+		if err == nil || !strings.HasPrefix(err.Error(), "-plan") {
+			t.Fatalf("got %v, want a refusal of -plan", err)
+		}
+		code, printed, planRefusal := replayPlan(t, path, flags)
+		if code != 1 || printed != "" || !strings.HasPrefix(planRefusal, "loadgen replay-plan: -plan") {
+			t.Errorf("replay-plan exits %d saying %q and prints %q, want exit 1, a refusal of -plan and no plan", code, planRefusal, printed)
+		}
+		for _, want := range wants {
+			if !strings.Contains(err.Error(), want) || !strings.Contains(planRefusal, want) {
+				t.Errorf("the run says %v and replay-plan %q, want a refusal holding %q from each", err, planRefusal, want)
+			}
+		}
+		if _, err := os.Stat(out); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("the step's directory after the refusal: %v, want none", err)
+		}
+		return err.Error()
+	}
+	copied, err := os.ReadFile(copyFixtureFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherCopy := credentialFileAt(t, "copy.json", string(copied)+"\n")
+	first := own.Entries[0].Name
+	for name, tc := range map[string]struct {
+		plan  mixPlanCounts
+		flags []string
+		wants []string
+		not   string
+	}{
+		"another share":                  {half, agents, []string{"share is 0.5 in the plan and 1 in this run"}, "rate_multiple is"},
+		"no share, for a run at a share": {noShare, agentsAtHalf, []string{"share is 1 in the plan and 0.5 in this run"}, "rate_multiple is"},
+		"another copy":                   {own, slices.Concat(capture, []string{"-copy", otherCopy}), []string{fmt.Sprintf("copy_sha256 is %q in the plan and ", own.CopySHA256)}, "entries differ"},
+		"another rate multiple":          {own, slices.Concat(capture, []string{"-rate-multiple", "0.02"}), []string{"rate_multiple is 0.01 in the plan and 0.02 in this run", " entries differ: "}, "share is"},
+		"four entries of other counts": {withEntries(func(e []mixPlanEntry) {
+			for i := range 4 {
+				e[i].Offered++
+			}
+		}), capture, []string{fmt.Sprintf("4 of %d entries differ: ", len(own.Entries)), first + " is ", own.Entries[1].Name + " is ", own.Entries[2].Name + " is "}, own.Entries[3].Name + " is "},
+		"an entry of another name": {withEntries(func(e []mixPlanEntry) { e[0].Name = "GET /absent" }), capture,
+			[]string{fmt.Sprintf("2 of %d entries differ: ", len(own.Entries)+1), first + " is absent in the plan", "GET /absent is ", " and absent in this run"}, own.Entries[1].Name + " is "},
+		"every input": {mixPlanCounts{MixSHA256: "m", CopySHA256: "c", MixHour: mixHourDay, RateMultiple: 2, Share: 0.5, SessionMultiple: 3, Registered: 4, CorpusMultiple: 5, DurationS: 6,
+			Changes: []mixChange{{Text: "add one"}, {Text: "add two"}}, Only: "GET /only", CreateProject: "OTHER", Schedule: &mixPlanSchedule{SHA256: "s", StartMinute: 7}, Entries: own.Entries}, capture,
+			[]string{`mix_sha256 is "m" in`, `copy_sha256 is "c" in`, `mix_hour is "day" in the plan and "peak" in this run`, "rate_multiple is 2 in", "share is 0.5 in", "session_multiple is 3 in",
+				"registered_sessions is 4 in", "corpus_multiple is 5 in", "duration_s is 6 in the plan and 60 in this run", `changes is "add one; add two" in the plan and "" in this run`,
+				`only is "GET /only" in`, `create_project is "OTHER" in`, `schedule.sha256 is "s" in`, "schedule.start_minute is 7 in the plan and 0 in this run"}, "entries differ"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := refused(t, writeTestJSON(t, "plan.json", tc.plan), tc.flags, tc.wants...); strings.Contains(got, tc.not) {
+				t.Errorf("got %s, want nothing of %q", got, tc.not)
+			}
+		})
+	}
+
+	encoded, err := json.Marshal(own)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct{ path, want string }{
+		"no file":               {filepath.Join(t.TempDir(), "absent.json"), "absent.json"},
+		"a file of no plan":     {credentialFileAt(t, "plan.json", `{"mix_sha256":"m","copy_sha256":"c"}`), "is no output of loadgen replay-plan -source mix"},
+		"two plans in one file": {credentialFileAt(t, "plan.json", string(encoded)+string(encoded)), "after top-level value"},
+	} {
+		t.Run(name, func(t *testing.T) { refused(t, tc.path, capture, tc.want) })
+	}
+	for _, source := range []string{sourceRequests, sourceReplay} {
+		if _, err := run(t, "plan.json", []string{"-source", source}); err == nil || !strings.Contains(err.Error(), "-plan applies only to -source mix") {
+			t.Errorf("-source %s: got %v, want -plan refused", source, err)
 		}
 	}
 }
