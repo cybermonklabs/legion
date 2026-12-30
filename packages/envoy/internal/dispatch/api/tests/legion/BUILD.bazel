@@ -13,6 +13,7 @@ go_test(
         "delegation_attribution_test.go",
         "delegation_fixture_test.go",
         "delegation_forbidden_test.go",
+        "delegation_json_body_test.go",
         "delegation_operations_test.go",
         "delegation_policy_test.go",
         "delegation_replay_test.go",

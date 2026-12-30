@@ -146,6 +146,7 @@ doc_settlements_pending server content
 doc_snapshots owned content
 doc_updates owned content
 document_block_history asker content
+document_block_text_store asker content
 document_block_texts owned content
 document_block_versions owned content
 document_blocks owned content

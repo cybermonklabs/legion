@@ -308,6 +308,7 @@ go_test(
         "pull_request_finalized_test.go",
         "pull_request_heads_attribution_complete_test.go",
         "pull_request_heads_edited_test.go",
+        "pull_request_heads_one_row_test.go",
         "pull_request_heads_test.go",
         "pull_request_state_test.go",
         "push_closed_heads_test.go",
@@ -323,6 +324,7 @@ go_test(
         "reconcile_stored_jobs_test.go",
         "reconcile_test.go",
         "reconcile_volume_test.go",
+        "repository_branches_request_test.go",
         "repository_branches_test.go",
         "retry_held_loss_test.go",
         "run_attempt_jobs_test.go",
@@ -408,6 +410,7 @@ go_test(
         "//packages/contracts:fixtures/github-envelopes/pull-request-closed-merged.json",  # keep
         "//packages/contracts:fixtures/github-envelopes/pull-request-opened.json",  # keep
         "//packages/contracts:fixtures/github-envelopes/pull-request-synchronize.json",  # keep
+        "//packages/envoy/internal/dispatch/model:event_payload_recordings",  # keep
         "//packages/envoy/scripts:fixtures/github/push.json",  # keep
     ],
     embed = [":delivery"],
@@ -460,6 +463,7 @@ go_test(
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
         "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/model/payloadcases",
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/redeliver",
         "//packages/envoy/internal/dispatch/refs",
@@ -473,6 +477,7 @@ go_test(
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/goroutinetest",
+        "//packages/envoy/internal/kvwatch",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
@@ -497,6 +502,7 @@ go_test(
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
+        "@org_golang_x_sync//errgroup",
     ],
 )
 

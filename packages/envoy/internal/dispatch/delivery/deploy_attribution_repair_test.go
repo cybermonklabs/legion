@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -147,7 +148,7 @@ func TestADeployStoredLateBeforeTheAttributedOneTakesTheAttributionWithNoSecondD
 	}
 	current("after C is stored", deployB)
 	stored := deployTables(t, ctx, pool)
-	written, logged := count(deployWritten, DeployWrittenEventType), count(changes)
+	written, logged := count(deployWritten, model.DeployWrittenEventType), count(changes)
 	asked, _ := compares.calls()
 
 	pass("the pass after C is stored")
@@ -160,7 +161,7 @@ func TestADeployStoredLateBeforeTheAttributedOneTakesTheAttributionWithNoSecondD
 	if after := deployTables(t, ctx, pool); !maps.Equal(after, stored) {
 		t.Fatalf("the pass that moved the attribution changed the deploy tables:\nbefore %v\nafter  %v", stored, after)
 	}
-	if got := count(deployWritten, DeployWrittenEventType); got != written {
+	if got := count(deployWritten, model.DeployWrittenEventType); got != written {
 		t.Fatalf("the pass that moved the attribution wrote %d deploy.written events, want none", got-written)
 	}
 	current("after the attribution moved", deployB)

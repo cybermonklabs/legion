@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -200,7 +201,7 @@ func (r *receiptRig) written(program string) []bool {
 	r.t.Helper()
 	rows, err := r.Database.Pool.Query(r.t.Context(),
 		`select coalesce((payload->>'current')::bool, false) from events
-		where type = $1 and payload->>'program' = $2 order by id`, delivery.DeployWrittenEventType, program)
+		where type = $1 and payload->>'program' = $2 order by id`, model.DeployWrittenEventType, program)
 	if err != nil {
 		r.t.Fatal(err)
 	}

@@ -54,6 +54,25 @@ func TestDeclaredEventPayloadRejectsWrongShape(t *testing.T) {
 	}
 }
 
+func TestDeployWrittenHoldsEachStoredMemberOfADeploy(t *testing.T) {
+	t.Parallel()
+	answerOnly := map[string]bool{"Receipt": true, "OrderOutcome": true}
+	row, payload := reflect.TypeFor[Deploy](), reflect.TypeFor[DeployWrittenEventPayload]()
+	for index := range row.NumField() {
+		field := row.Field(index)
+		held, holds := payload.FieldByName(field.Name)
+		switch {
+		case answerOnly[field.Name] && holds:
+			t.Errorf("deploy.written holds %s, which only a route's answer carries", field.Name)
+		case !answerOnly[field.Name] && (!holds || held.Type != field.Type || held.Tag != field.Tag):
+			t.Errorf("deploy.written holds Deploy.%s as %v `%s`, want %v `%s`", field.Name, held.Type, held.Tag, field.Type, field.Tag)
+		}
+	}
+	if want := row.NumField() - len(answerOnly) + 1; payload.NumField() != want {
+		t.Errorf("deploy.written has %d members, want %d: each stored member of a deploy, and current", payload.NumField(), want)
+	}
+}
+
 func TestRoutingPayloadRecordingsKeepNamedTargetsAndQuiet(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

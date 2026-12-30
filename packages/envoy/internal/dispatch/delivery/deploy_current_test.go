@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -329,7 +328,7 @@ type deploySelection struct {
 
 func deployWrittenSelections(t *testing.T, ctx context.Context, pool *store.Pool) []deploySelection {
 	t.Helper()
-	rows, err := pool.Query(ctx, `select payload from events where type = $1 order by id`, DeployWrittenEventType)
+	rows, err := pool.Query(ctx, `select payload from events where type = $1 order by id`, model.DeployWrittenEventType)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -340,10 +339,7 @@ func deployWrittenSelections(t *testing.T, ctx context.Context, pool *store.Pool
 		if err := rows.Scan(&payload); err != nil {
 			t.Fatal(err)
 		}
-		var decoded struct {
-			displaymodel.Deploy
-			Current bool `json:"current"`
-		}
+		var decoded model.DeployWrittenEventPayload
 		if err := json.Unmarshal(payload, &decoded); err != nil {
 			t.Fatal(err)
 		}
@@ -353,7 +349,7 @@ func deployWrittenSelections(t *testing.T, ctx context.Context, pool *store.Pool
 		t.Fatal(err)
 	}
 	if len(written) == 0 {
-		t.Log(fmt.Sprint("no deploy.written event is stored yet"))
+		t.Log("no deploy.written event is stored yet")
 	}
 	return written
 }

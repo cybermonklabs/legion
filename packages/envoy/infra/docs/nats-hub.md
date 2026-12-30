@@ -2805,10 +2805,10 @@ interest and session copies have each completed a first read, and it has held th
 once or seen another holder's record advance (`firstReadiness` in `cmd/listener`).
 `/v1` does not wait for those reads once the start's 30-second wait for each has run out.
 With `ENVOY_CONSUMER_NAMES=fresh` the pod also waits for an admitted selection, and answers 503
-`not_ready` in place of `starting` while the selection bucket refuses every consumer call.
+`not_ready` in place of `starting` while the selection bucket refuses every session consumer call.
 It answers 200 to the active pod and to a standby; and 503 while its NATS is down, which takes the
-pod out of the Service. No probe restarts it then, but its own self-health monitor ends the process
-once NATS has been down for 20 checks, about 10 minutes.
+pod out of the Service. No probe restarts it then, and it does not end itself: it reconnects without
+a limit and keeps its own reports meanwhile (`docs/architecture.md`, "Kept reports").
 A pod that has been ready also answers 503 while its role lane has no valid subscription, while a
 watcher of a copied bucket has stopped, and while the NATS grant refuses its durable. The active pod
 answers 503 too while its subscription is not valid, or the durable is gone or not bound to it

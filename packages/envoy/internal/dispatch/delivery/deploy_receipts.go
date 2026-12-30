@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -345,8 +346,8 @@ func (s StoredReceipt) Described() displaymodel.Deploy {
 	return deploy
 }
 
-func displayReceipt(receipt ApplyReceipt, status ReceiptStatus) *displaymodel.DeployReceipt {
-	return &displaymodel.DeployReceipt{
+func displayReceipt(receipt ApplyReceipt, status ReceiptStatus) *model.DeployReceipt {
+	return &model.DeployReceipt{
 		OriginRepositoryID: strconv.FormatInt(receipt.OriginRepositoryID, 10),
 		RunID:              strconv.FormatInt(receipt.RunID, 10),
 		RunAttempt:         strconv.FormatInt(receipt.RunAttempt, 10),
