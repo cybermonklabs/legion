@@ -111,6 +111,7 @@ go_test(
         "//packages/envoy/loadtest:cluster/failover.sh",  # keep
         "//packages/envoy/loadtest:cluster/prewindow.sh",  # keep
         "//packages/envoy/loadtest:cluster/readiness-graphs.sql",  # keep
+        "//packages/envoy/loadtest:cluster/readiness-owed-indexes.sql",  # keep
         "//packages/envoy/loadtest:cluster/readiness-residency.sql",  # keep
         "//packages/envoy/loadtest:cluster/readiness-search.sql",  # keep
         "//packages/envoy/loadtest:cluster/recall.sh",  # keep
