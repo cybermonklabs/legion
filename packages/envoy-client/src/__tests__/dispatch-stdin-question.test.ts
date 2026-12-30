@@ -3,7 +3,7 @@ import { dispatchToolSpecs } from "@legion/contracts";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { runDispatchCli } from "../dispatch-cli";
-import { commandHelp, commandName, parseCommand } from "../dispatch-command";
+import { commandFlags, commandName, parseCommand } from "../dispatch-command";
 import { asksWhoami, WHOAMI_NO_CUT } from "./whoami-stand-in";
 
 const noFiles = {
@@ -22,51 +22,45 @@ const stdinHolds = (text: string) => ({
 const prose =
   "Agents pass /dev/stdin to --question and the Inbox shows the path. Should dispatch ask refuse it?";
 
-describe("a question that is only a stdin path", () => {
-  // If this test fails because it is brittle, delete it.
-  test("dispatch ask refuses --question /dev/stdin, names --question-file - and lists no flags", () => {
-    expect(parseCommand(["ask", "--issue", "DSP-1", "--question", "/dev/stdin"], noFiles)).toEqual({
-      kind: "refused",
-      tool: "dispatch_ask",
-      problems: [
-        '--question /dev/stdin sends the text "/dev/stdin" as the question, not what stdin holds. --question-file - reads the question from stdin.',
-      ],
-      aboutAFlag: false,
-    });
-  });
+const spellings = [
+  [["--question", "/dev/stdin"], "/dev/stdin"],
+  [["--question", "/dev/fd/0"], "/dev/fd/0"],
+  [["--question", "/proc/self/fd/0"], "/proc/self/fd/0"],
+  [["--question=/dev/stdin"], "/dev/stdin"],
+] as const;
 
-  test("each spelling of stdin is refused, also after =", () => {
-    for (const [given, path] of [
-      [["--question", "/dev/fd/0"], "/dev/fd/0"],
-      [["--question", "/proc/self/fd/0"], "/proc/self/fd/0"],
-      [["--question=/dev/stdin"], "/dev/stdin"],
-    ] as const) {
-      expect(parseCommand(["ask", "--issue", "DSP-1", ...given], noFiles), given.join(" ")).toEqual(
-        {
-          kind: "refused",
-          tool: "dispatch_ask",
-          problems: [
-            `--question ${path} sends the text "${path}" as the question, not what stdin holds. --question-file - reads the question from stdin.`,
-          ],
-          aboutAFlag: false,
-        }
-      );
+describe("a question that is only a stdin path", () => {
+  test("each spelling of stdin is refused with one problem that names it and --question-file -, listing no flags", () => {
+    for (const [given, path] of spellings) {
+      const label = given.join(" ");
+      const parsed = parseCommand(["ask", "--issue", "DSP-1", ...given], noFiles);
+      expect(parsed, label).toMatchObject({
+        kind: "refused",
+        tool: "dispatch_ask",
+        aboutAFlag: false,
+      });
+      const problems = parsed.kind === "refused" ? parsed.problems : [];
+      expect(problems, label).toHaveLength(1);
+      expect(problems[0], label).toContain("--question-file -");
+      expect(problems[0], label).toContain(path);
     }
   });
 
-  test("every command that offers --question refuses it", () => {
+  test("every command that offers --question refuses each spelling", () => {
     const commands = dispatchToolSpecs
-      .filter((spec) => commandHelp(spec.name).split("\n").includes("  --question <text>"))
+      .filter((spec) => commandFlags(spec.name).includes("--question"))
       .map((spec) => commandName(spec.name));
     expect(commands).toEqual(expect.arrayContaining(["ask", "edit-ask"]));
     for (const command of commands) {
-      expect(
-        parseCommand([...command.split(" "), "--question", "/dev/stdin"], noFiles),
-        command
-      ).toMatchObject({
-        kind: "refused",
-        problems: [expect.stringContaining("--question-file - reads the question from stdin")],
-      });
+      for (const [given] of spellings) {
+        expect(
+          parseCommand([...command.split(" "), ...given], noFiles),
+          `${command} ${given.join(" ")}`
+        ).toMatchObject({
+          kind: "refused",
+          problems: [expect.stringContaining("--question-file -")],
+        });
+      }
     }
   });
 });
@@ -81,18 +75,19 @@ describe("questions that still pass", () => {
     });
   });
 
-  test("--question-file reads stdin and sends its bytes unchanged", () => {
-    const held = `${prose}\n\nThe options follow.\n`;
-    for (const path of ["-", "/dev/stdin"]) {
-      expect(
-        parseCommand(["ask", "--issue", "DSP-1", "--question-file", path], stdinHolds(held)),
-        path
-      ).toEqual({
-        kind: "call",
-        tool: "dispatch_ask",
-        args: { issue: "DSP-1", question: held },
-        dryRun: false,
-      });
+  test("--question-file reads stdin and sends its bytes unchanged, even bytes that name stdin", () => {
+    for (const held of [`${prose}\n\nThe options follow.\n`, "/dev/stdin"]) {
+      for (const path of ["-", "/dev/stdin"]) {
+        expect(
+          parseCommand(["ask", "--issue", "DSP-1", "--question-file", path], stdinHolds(held)),
+          `${path} holding ${JSON.stringify(held)}`
+        ).toEqual({
+          kind: "call",
+          tool: "dispatch_ask",
+          args: { issue: "DSP-1", question: held },
+          dryRun: false,
+        });
+      }
     }
   });
 
@@ -115,7 +110,10 @@ const server = Bun.serve({
     const { pathname } = new URL(request.url);
     requests.push(`${request.method} ${pathname}`);
     if (asksWhoami(pathname)) return Response.json(WHOAMI_NO_CUT);
-    return Response.json({ error: `unexpected ${request.method} ${pathname}` }, { status: 500 });
+    return Response.json(
+      { code: "TEST_REFUSED", error: "the test server takes no write" },
+      { status: 400 }
+    );
   },
 });
 afterAll(() => server.stop(true));
@@ -156,27 +154,42 @@ async function run(argv: readonly string[], stdin?: string) {
   return { code, stdout, stderr };
 }
 
-describe("dispatch ask --dry-run, the control of dispatch://INFRA-6971", () => {
+describe("dispatch ask, the control of dispatch://INFRA-6971", () => {
   const ask = ["ask", "--dry-run", "--issue", "INFRA-6037"];
   const options = ["--option", "A", "--option", "B"];
+  const sent = (question: string) => ({
+    issue: "INFRA-6037",
+    question,
+    options: [{ label: "A" }, { label: "B" }],
+  });
 
   test("a question that is only /dev/stdin exits 2 before any request and names --question-file -", async () => {
-    const refused = await run([...ask, "--question", "/dev/stdin", ...options]);
-    expect(refused.code, refused.stdout).toBe(2);
-    expect(refused.stdout).toContain("--question-file -");
-    expect(requests).toEqual([]);
+    for (const argv of [
+      [...ask, "--question", "/dev/stdin", ...options],
+      [...ask.filter((word) => word !== "--dry-run"), "--question", "/dev/stdin", ...options],
+    ]) {
+      const refused = await run(argv);
+      expect(refused.code, refused.stdout).toBe(2);
+      expect(refused.stdout).toContain("--question-file -");
+      expect(requests, argv.join(" ")).toEqual([]);
+    }
+  });
+
+  test("the recorder sees the same ask when its question is prose", async () => {
+    await run(["ask", "--issue", "INFRA-6037", "--question", prose, ...options]);
+    expect(requests).toContainEqual(expect.stringMatching(/^POST .*\/asks$/));
   });
 
   test("prose that mentions /dev/stdin passes", async () => {
     const passed = await run([...ask, "--question", prose, ...options]);
     expect(passed.code, passed.stdout).toBe(0);
-    expect(JSON.parse(passed.stdout)).toMatchObject({ issue: "INFRA-6037", question: prose });
+    expect(JSON.parse(passed.stdout)).toEqual(sent(prose));
   });
 
   test("--question-file - keeps the question on stdin", async () => {
     const held = `${prose}\n`;
     const passed = await run([...ask, "--question-file", "-", ...options], held);
     expect(passed.code, passed.stdout).toBe(0);
-    expect(JSON.parse(passed.stdout)).toMatchObject({ issue: "INFRA-6037", question: held });
+    expect(JSON.parse(passed.stdout)).toEqual(sent(held));
   });
 });

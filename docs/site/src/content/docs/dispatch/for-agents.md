@@ -226,8 +226,8 @@ EOF
 ```
 
 Only one flag of a call may read stdin. The command refuses `--body -`, and its refusal names
-`--body-file -`. It also refuses a `--question` that is only a path to stdin, such as
-`--question /dev/stdin`, which would ask the person that path; that refusal names `--question-file -`.
+`--body-file -`. It also refuses a `--question` whose whole value is `/dev/stdin`, `/dev/fd/0` or
+`/proc/self/fd/0`, which would ask the person that path; that refusal names `--question-file -`.
 
 ## Reading delivery rank
 
