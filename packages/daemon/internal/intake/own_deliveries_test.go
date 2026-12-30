@@ -567,50 +567,62 @@ func TestAReaderOfAClosedGenerationOpensNoConnection(t *testing.T) {
 type stoppedInLookup struct {
 	consumerNaming
 	entered, stopped chan struct{}
+	after            func(context.Context) context.Context
 }
 
 func (n stoppedInLookup) again(ctx context.Context, physical string) (jetstream.Consumer, error) {
-	close(n.entered)
+	select {
+	case n.entered <- struct{}{}:
+	default:
+	}
 	<-n.stopped
-	return n.consumerNaming.again(context.WithoutCancel(ctx), physical)
+	return n.consumerNaming.again(n.after(ctx), physical)
 }
 
 func TestAReaderStoppedWhileItLooksItsConsumerUpPullsNoMore(t *testing.T) {
 	t.Parallel()
-	r := newOwnDeliveriesRig(t, consumernames.ModeFixed)
-	reader, err := r.stream.CreateConsumer(testwait.Context(t), jetstream.ConsumerConfig{Durable: "reader", AckPolicy: jetstream.AckExplicitPolicy})
-	if err != nil {
-		t.Fatalf("make the reader's consumer: %v", err)
-	}
-	conn := r.js.Conn()
-	pulls, err := conn.SubscribeSync("$JS.API.CONSUMER.MSG.NEXT." + notificationStream + ".reader")
-	if err != nil {
-		t.Fatal(err)
-	}
-	seen := func() int {
-		t.Helper()
-		if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
-			t.Fatal(err)
-		}
-		sent, _, err := pulls.Pending()
-		if err != nil {
-			t.Fatal(err)
-		}
-		return sent
-	}
-	r.store(t, intakeReader, 1, nats.Header{"Nats-Pin-Id": {"x"}})
-	names := stoppedInLookup{consumerNaming: &fixedNaming{js: r.js, stream: r.stream}, entered: make(chan struct{}), stopped: make(chan struct{})}
-	reading, err := consumeOwn(reader, names, r.spec, func(message jetstream.Msg, _ *jetstream.MsgMetadata) { _ = message.Ack() })
-	if err != nil {
-		t.Fatalf("read: %v", err)
-	}
-	testwait.Receive(t, "the reader to look its consumer up", names.entered)
-	before := seen()
-	reading.Stop()
-	close(names.stopped)
-	testwait.Receive(t, "the stopped reader to end", reading.closed)
-	if after := seen(); after != before {
-		t.Fatalf("the reader sent %d pulls after it was stopped, want none", after-before)
+	for name, after := range map[string]func(context.Context) context.Context{
+		"when the lookup still gets its answer": context.WithoutCancel,
+		"when the stop ends the lookup":         func(ctx context.Context) context.Context { return ctx },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newOwnDeliveriesRig(t, consumernames.ModeFixed)
+			reader, err := r.stream.CreateConsumer(testwait.Context(t), jetstream.ConsumerConfig{Durable: "reader", AckPolicy: jetstream.AckExplicitPolicy})
+			if err != nil {
+				t.Fatalf("make the reader's consumer: %v", err)
+			}
+			conn := r.js.Conn()
+			pulls, err := conn.SubscribeSync("$JS.API.CONSUMER.MSG.NEXT." + notificationStream + ".reader")
+			if err != nil {
+				t.Fatal(err)
+			}
+			seen := func() int {
+				t.Helper()
+				if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+					t.Fatal(err)
+				}
+				sent, _, err := pulls.Pending()
+				if err != nil {
+					t.Fatal(err)
+				}
+				return sent
+			}
+			r.store(t, intakeReader, 1, nats.Header{"Nats-Pin-Id": {"x"}})
+			names := stoppedInLookup{consumerNaming: &fixedNaming{js: r.js, stream: r.stream}, entered: make(chan struct{}, 1), stopped: make(chan struct{}), after: after}
+			reading, err := consumeOwn(reader, names, r.spec, func(message jetstream.Msg, _ *jetstream.MsgMetadata) { _ = message.Ack() })
+			if err != nil {
+				t.Fatalf("read: %v", err)
+			}
+			testwait.Receive(t, "the reader to look its consumer up", names.entered)
+			before := seen()
+			reading.Stop()
+			close(names.stopped)
+			testwait.Receive(t, "the stopped reader to end", reading.closed)
+			if after := seen(); after != before {
+				t.Fatalf("the reader sent %d pulls after it was stopped, want none", after-before)
+			}
+		})
 	}
 }
 
@@ -629,6 +641,7 @@ func TestALookupWithNoAnswerIsTriedAgain(t *testing.T) {
 	t.Parallel()
 	for name, last := range map[string]error{
 		"until the server answers":       jetstream.ErrConsumerNotFound,
+		"until its stream is gone":       jetstream.ErrStreamNotFound,
 		"until its connection is closed": nats.ErrConnectionClosed,
 	} {
 		t.Run(name, func(t *testing.T) {

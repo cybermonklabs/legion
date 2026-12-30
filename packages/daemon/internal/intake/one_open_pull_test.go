@@ -296,6 +296,7 @@ func TestAReaderHandlesOneMessageAtATimeHoweverOftenItsConnectionBreaks(t *testi
 		inHand, most, pending int
 	)
 	entered, release := make(chan struct{}), make(chan struct{})
+	asked := r.pulls(t, pullReader)
 	r.read(t, r.consumer(t, time.Minute), func(message jetstream.Msg) {
 		unacknowledged := r.info(t).NumAckPending
 		mu.Lock()
@@ -319,7 +320,12 @@ func TestAReaderHandlesOneMessageAtATimeHoweverOftenItsConnectionBreaks(t *testi
 		inHand--
 		handled[message.Subject()] += metadata.NumDelivered
 	})
-	r.breaks(t, 4, r.conn)
+	testwait.Eventually(t, "the first pull", func() bool { return asked.sent() > 0 })
+	for range 4 {
+		before := asked.sent()
+		r.breaks(t, 1, r.conn)
+		testwait.Eventually(t, "the pull of the new reading", func() bool { return asked.sent() > before })
+	}
 	r.publish(t, messages)
 	testwait.Receive(t, "the first message", entered)
 	for i := range 3 {
@@ -457,7 +463,7 @@ func TestAReaderHasOneOpenPullAfterItMissedTheHubsHeartbeats(t *testing.T) {
 	t.Cleanup(func() { g.set(false) })
 	asked := r.pulls(t, pullReader)
 	r.read(t, readsWith{r.consumer(t, time.Minute), []jetstream.PullConsumeOpt{jetstream.PullHeartbeat(heartbeat)}}, func(jetstream.Msg) {})
-	testwait.Eventually(t, "the first pull", func() bool { return r.info(t).NumWaiting == 1 })
+	testwait.Eventually(t, "the first pull", func() bool { return asked.sent() == 1 && r.info(t).NumWaiting == 1 })
 	before := asked.sent()
 	testwait.Eventually(t, "a new pull after missed heartbeats", func() bool {
 		g.set(true)
@@ -502,7 +508,7 @@ func TestAReaderSendsOnePullAfterALongOutage(t *testing.T) {
 	r := newPullRig(t)
 	asked := r.pulls(t, pullReader)
 	r.read(t, readsWith{r.consumer(t, time.Minute), []jetstream.PullConsumeOpt{jetstream.PullHeartbeat(heartbeat)}}, func(jetstream.Msg) {})
-	testwait.Eventually(t, "the first pull", func() bool { return r.info(t).NumWaiting == 1 })
+	testwait.Eventually(t, "the first pull", func() bool { return asked.sent() == 1 && r.info(t).NumWaiting == 1 })
 	before, reports := asked.sent(), r.conn.StatusChanged(nats.RECONNECTING)
 	r.proxy.Cut()
 	testwait.Eventually(t, "the connection cut", r.conn.IsReconnecting)
