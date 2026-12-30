@@ -73,12 +73,8 @@ func build(ctx context.Context, b *analysed, rewriter, root, work string, f flag
 	if err := rewriteAll(ctx, b.Binary, rewriter, work, replace); err != nil {
 		return "", err
 	}
-	data, err := json.Marshal(map[string]any{"Replace": replace})
+	overlay, err := overlayOf(work, replace)
 	if err != nil {
-		return "", err
-	}
-	overlay := filepath.Join(work, "overlay.json")
-	if err := os.WriteFile(overlay, data, 0o644); err != nil {
 		return "", err
 	}
 	// In a directory the go command gives the binary the name that it has under go test.
@@ -102,6 +98,16 @@ func build(ctx context.Context, b *analysed, rewriter, root, work string, f flag
 		return "", fmt.Errorf("the go command made %d files for %s", len(made), b.Path)
 	}
 	return filepath.Join(in, made[0].Name()), nil
+}
+
+// overlayOf writes into work the file that names to the go command what it reads in the place of each of these files.
+func overlayOf(work string, replace map[string]string) (string, error) {
+	data, err := json.Marshal(map[string]any{"Replace": replace})
+	if err != nil {
+		return "", err
+	}
+	overlay := filepath.Join(work, "overlay.json")
+	return overlay, os.WriteFile(overlay, data, 0o644)
 }
 
 // endWithUs makes the kernel end a program with this one, also where this one is killed: the engine then starts
