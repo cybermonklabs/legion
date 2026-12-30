@@ -1,0 +1,14 @@
+# nats-proof-refuses-a-dotted-machine: the subject of a machine whose name has a dot is refused.
+# package: ./natsproof/
+# must fail: TestLiveAccountsOfEachRenderedFileAreCompared
+--- a/packages/envoy/natsproof/forms.go
++++ b/packages/envoy/natsproof/forms.go
+@@ -13,7 +13,7 @@
+ 	"github.com/sjawhar/envoy/natslayout"
+ )
+ 
+-const word = `(?:(?:[^\s\pC\pZ\x{FFFD}.*>$%{}"\\]|%[0-9A-Fa-f]{2})+|\$[A-Z]+)`
++const word = `(?:(?:[^\s\pC\pZ\x{FFFD}.*>$%{}"\\])+|\$[A-Z]+)`
+ 
+ var (
+ 	nameForm    = regexp.MustCompile(`^(?:\$G|[A-Za-z0-9_-]+)$`)

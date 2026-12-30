@@ -9,17 +9,17 @@ import (
 )
 
 func (s *server) throughRoleService(d resolvedDelivery) bool {
-	return s.deps.RoleSender != nil && routeRole(d.route) != "" && !d.checked
+	return s.Deps.RoleSender != nil && routeRole(d.route) != "" && !d.checked
 }
 
 func (s *server) sendToRole(ctx context.Context, d preparedDelivery) sendOutcome {
 	role := routeRole(d.route)
 	envelope := rolePostEnvelope(d.resolvedDelivery, role)
-	answer := s.deps.RoleSender.Send(ctx, rolesend.Request{
+	answer := s.Deps.RoleSender.Send(ctx, rolesend.Request{
 		Role: role, Envelope: envelope, PublicationID: envelope.DedupeKey,
 		Projects: rolesend.Projects(d.project, ""), ConnectedOnly: d.connectedOnly, Deadline: d.deadline,
 	})
-	outcome := sendOutcome{answer: &answer}
+	outcome := sendOutcome{answer: &answer, sendMade: answer.Outcome != rolesend.NotSent}
 	switch {
 	case answer.Outcome == rolesend.Delivered:
 		outcome.envelopeID, outcome.reached, outcome.destination = &answer.EventID, answer.Holder, "role_forward"
@@ -35,7 +35,7 @@ func (s *server) sendToRole(ctx context.Context, d preparedDelivery) sendOutcome
 
 func rolePostEnvelope(d resolvedDelivery, role string) contracts.Envelope {
 	message := listenerSendInput("", d.target.Delivery, d.body, "", d.urgency, d.wanted, d.frame, false).EnvelopeMessage()
-	envelope := contracts.MessageEnvelope(message, contracts.RoleTopicPrefix+role, envoybus.PublishDedupePrefix+d.idempotencyKey)
+	envelope := contracts.MessageEnvelope(message, contracts.RoleTopic(role), envoybus.PublishDedupePrefix+d.idempotencyKey)
 	envelope.SourceEventID = envoybus.DispatchPostEventID(d.post)
 	return envelope
 }

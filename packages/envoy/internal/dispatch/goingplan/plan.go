@@ -180,7 +180,7 @@ func changeError(index int, tool string, err error) error {
 
 type proposalInput struct {
 	tool string
-	args map[string]any
+	args arguments
 	need []int
 }
 

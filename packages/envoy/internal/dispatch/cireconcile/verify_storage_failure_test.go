@@ -11,8 +11,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -256,14 +256,14 @@ func TestAQuickStorageFailureIsDueAtTheNextPass(t *testing.T) {
 		bound := clocktest.New(time.Now())
 		h.reconciler.passClock = bound
 		opened := h.reconciler.Open
-		outcome := cistore.RetirementStopped
+		outcome := cirecord.RetirementStopped
 		h.reconciler.Open = func() (Writer, error) {
 			writer, err := opened()
 			return slowRefusedRetirement{Writer: writer, bound: bound, outcome: &outcome}, err
 		}
 		h.verifyPass()
 		failed, held := h.reconciler.heldVerifyFailure(request)
-		if outcome != cistore.RetirementRefused || !held || failed.failures != 0 || !failed.retryAt.After(h.reconciler.clock()) {
+		if outcome != cirecord.RetirementRefused || !held || failed.failures != 0 || !failed.retryAt.After(h.reconciler.clock()) {
 			t.Fatalf("the refused retirement left outcome %v and failure %+v (held %v), want a successful hold with a future retry", outcome, failed, held)
 		}
 		h.reconciler.Open = opened
@@ -322,13 +322,13 @@ func TestASlowGuardedRetirementRefusalDoesNotLimitTheRequest(t *testing.T) {
 	bound := clocktest.New(time.Now())
 	h.reconciler.passClock = bound
 	opened := h.reconciler.Open
-	outcome := cistore.RetirementStopped
+	outcome := cirecord.RetirementStopped
 	h.reconciler.Open = func() (Writer, error) {
 		writer, err := opened()
 		return slowRefusedRetirement{Writer: writer, bound: bound, outcome: &outcome}, err
 	}
 	h.verifyPass()
-	if outcome != cistore.RetirementRefused {
+	if outcome != cirecord.RetirementRefused {
 		t.Fatalf("the slow guarded retirement answered %v, want a successful refusal", outcome)
 	}
 	if failed, held := h.reconciler.heldVerifyFailure(request); !held || failed.limited() || failed.failures != 0 {

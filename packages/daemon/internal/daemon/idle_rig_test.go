@@ -827,7 +827,7 @@ func (r *idleWakeRig) newRuntime(ctx context.Context, listener *stream.Listener,
 		return nil, fmt.Errorf("sandboxOptions: %w", err)
 	}
 	tools := r.toolsDir()
-	opts.StreamURL, opts.Store, opts.RoleApps, opts.ProjectReleaseHolds = address, st, roleApps, held
+	opts.Conns, opts.StreamURL, opts.Store, opts.RoleApps, opts.ProjectReleaseHolds = listener, address, st, roleApps, held
 	opts.Tokens = idleRigTokens{}
 	opts.GitHubBundles = appauth.GitHubBundles(idleRigBundleTokens{}, func(repo ghrepo.Repository) bool { return strings.EqualFold(repo.String(), liveRepo) },
 		ghrepo.Renames{}, nil, nil, opts.RoleApps, opts.Log)

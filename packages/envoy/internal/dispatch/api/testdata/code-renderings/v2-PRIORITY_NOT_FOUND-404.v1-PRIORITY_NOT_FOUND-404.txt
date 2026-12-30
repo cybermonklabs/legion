@@ -1,0 +1,3 @@
+v1 v2 PRIORITY_NOT_FOUND 404, v1 PRIORITY_NOT_FOUND 404	404	application/json	{}	{"code":"PRIORITY_NOT_FOUND","error":"m"}
+v2 problem v2 PRIORITY_NOT_FOUND 404, v1 PRIORITY_NOT_FOUND 404	404	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#priority_not_found","title":"Not Found","status":404,"detail":"m","code":"PRIORITY_NOT_FOUND","error":"m"}
+v2 v2 PRIORITY_NOT_FOUND 404, v1 PRIORITY_NOT_FOUND 404	404	application/json	{}	{"code":"PRIORITY_NOT_FOUND","error":"m"}

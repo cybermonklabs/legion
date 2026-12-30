@@ -59,6 +59,7 @@ var gitFailures = func() []gitFailure {
 		{"a TLS handshake closed under OpenSSL", fatal(access + "OpenSSL SSL_connect: SSL_ERROR_SYSCALL in connection to github.com:443\n"), true, true},
 		{"an HTTP/2 stream on the first request", fatal(access + "HTTP/2 stream 1 was not closed cleanly: INTERNAL_ERROR (err 2)\n"), true, true},
 		{"a pack stream that ended early", fatal("fetch-pack: unexpected disconnect while reading sideband packet\nfatal: early EOF\nfatal: fetch-pack: invalid index-pack output\n"), true, true},
+		{"a pack answer that ended before its pack", fatal("fatal: protocol error: bad pack header\n"), true, true},
 
 		{"the token refused", fatal("remote: Invalid username or token. Password authentication is not supported for Git operations.\nfatal: Authentication failed for 'https://github.com/acme/widgets/'\n"), false, true},
 		{"no credential reached git", fatal("fatal: could not read Username for 'https://github.com': terminal prompts disabled\n"), false, false},
@@ -274,6 +275,43 @@ func TestFetchEndsWithItsContextDuringAWait(t *testing.T) {
 	}
 	if len(run.attempts) != 1 {
 		t.Fatalf("Fetch fetched %d times, want 1", len(run.attempts))
+	}
+}
+
+func TestTransientRetriesStartNoAttemptPastTheirDeadlineOrLastRetry(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		left      time.Duration
+		overshoot time.Duration
+		attempts  int
+		waits     []time.Duration
+		says      string
+	}{
+		{name: "a retry would start past the deadline", left: 3 * time.Second, attempts: 1,
+			says: "review fetch attempt 1 failed, and a retry in 5s would start past its deadline, 2026-10-13T17:49:26Z"},
+		{name: "the wait ends past the deadline", left: 5*time.Second + time.Millisecond, overshoot: 2 * time.Millisecond, attempts: 1, waits: fetchBackoff[:1],
+			says: "review fetch attempt 1 failed, and its retry after the 5s wait would start past its deadline"},
+		{name: "every retry spent", left: time.Hour, attempts: 5, waits: fetchBackoff,
+			says: "review fetch attempt 5 failed, and a review fetch is retried at most 4 times"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			clock := newTestClock()
+			clock.overshoot = tc.overshoot
+			attempts := 0
+			retries := transientRetries{verb: "review fetch", clock: clock, log: func(string) {}, deadline: clock.Now().Add(tc.left)}
+			err := retries.run(t.Context(), func() (Result, error) {
+				attempts++
+				return Result{ExitCode: gitFatalExit, Stderr: "fatal: early EOF\nfatal: unpack-objects failed\n"}, errors.New("command failed (exit 128)")
+			})
+			if err == nil || !strings.Contains(err.Error(), tc.says) || !strings.Contains(err.Error(), "command failed (exit 128)") {
+				t.Fatalf("the retries = %v, want the last failure and %q", err, tc.says)
+			}
+			if attempts != tc.attempts || !slices.Equal(clock.waits, tc.waits) {
+				t.Fatalf("the retries made %d attempts and waited %v, want %d attempts and waits %v", attempts, clock.waits, tc.attempts, tc.waits)
+			}
+		})
 	}
 }
 
@@ -518,6 +556,10 @@ func TestFetchRetriesWhatARealGitPrintsForATransientFailure(t *testing.T) {
 			{
 				name: "an HTTP/2 stream reset mid-pack", http2: true, failures: []fixturegit.PackFailure{fixturegit.ResetStream},
 				logged: [][]string{{"error: RPC failed; curl 92 HTTP/2 stream", "was not closed cleanly"}},
+			},
+			{
+				name: "a pack answer that ended before its pack", failures: []fixturegit.PackFailure{fixturegit.EndBeforePack},
+				logged: [][]string{{"fatal: protocol error: bad pack header"}},
 			},
 		} {
 			t.Run(how.name+", "+tc.name, func(t *testing.T) {

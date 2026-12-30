@@ -1,6 +1,16 @@
 import type { StatusValue } from "@legion/design/forms";
-import { Icon, Popover, PopoverPopup, PopoverTrigger } from "@legion/design/ui";
-import { type ReactNode, type RefObject, useCallback, useRef, useState } from "react";
+import { Icon, Popover, PopoverClose, PopoverPopup, PopoverTrigger } from "@legion/design/ui";
+import {
+  createContext,
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useContext,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import { TruncatedText } from "../../components/TruncatedText";
 import { useCloseOnNavigation } from "../shell/useDialog";
@@ -21,6 +31,8 @@ import {
 import { HIDDEN_WITH_KEYBOARD } from "./use-keyboard-overlay";
 
 const PALE = "text-text-disabled";
+
+export const PillSheet = createContext<HTMLElement | null>(null);
 
 interface PillWords {
   readonly count: string;
@@ -124,6 +136,23 @@ function useHeldFrame<Frame>(
   };
 }
 
+const SHEET_SHARE = 0.7;
+const SHEET_STAYS = { align: "none", side: "none" } as const;
+const POPOVER_STAYS_ABOVE = { align: "flip", fallbackAxisSide: "none", side: "none" } as const;
+
+function useHeight(element: HTMLElement | null): number | undefined {
+  const [height, setHeight] = useState<number>();
+  useLayoutEffect(() => {
+    if (element === null) return;
+    const measure = () => setHeight(element.clientHeight);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [element]);
+  return height;
+}
+
 function ActivityPill<Frame>({
   children,
   className,
@@ -140,10 +169,31 @@ function ActivityPill<Frame>({
   words: PillWords;
 }): ReactNode {
   const popup = useRef<HTMLDivElement>(null);
+  const sheet = useContext(PillSheet);
+  const tall = useHeight(open ? sheet : null);
+  const edge = useMemo(
+    () =>
+      sheet === null
+        ? undefined
+        : {
+            contextElement: sheet,
+            getBoundingClientRect: () => {
+              const { bottom, left, width } = sheet.getBoundingClientRect();
+              return new DOMRect(left, bottom, width, 0);
+            },
+          },
+    [sheet]
+  );
   useCloseOnNavigation(
     open,
     useCallback(() => onOpenChange(false), [onOpenChange])
   );
+  const wasSheet = useRef(sheet !== null);
+  useLayoutEffect(() => {
+    const lost = document.activeElement === null || document.activeElement === document.body;
+    if (open && wasSheet.current && sheet === null && lost) popup.current?.focus();
+    wasSheet.current = sheet !== null;
+  }, [open, sheet]);
   return (
     <Popover
       onOpenChange={onOpenChange}
@@ -175,13 +225,32 @@ function ActivityPill<Frame>({
       </PopoverTrigger>
       <PopoverPopup
         align="start"
+        anchor={edge}
         aria-label={name}
-        className="w-80 p-3 font-normal"
+        className={
+          sheet === null ? "w-80 p-3 font-normal" : "w-(--anchor-width) max-w-none! p-3 font-normal"
+        }
+        collisionAvoidance={sheet === null ? POPOVER_STAYS_ABOVE : SHEET_STAYS}
+        data-sheet={sheet === null ? undefined : ""}
         initialFocus={popup}
         ref={popup}
         side="top"
+        sideOffset={sheet === null ? undefined : 0}
+        style={
+          sheet === null || tall === undefined
+            ? undefined
+            : { maxHeight: `min(var(--available-height), ${Math.round(tall * SHEET_SHARE)}px)` }
+        }
         tabIndex={0}
       >
+        {sheet === null ? null : (
+          <div className="sticky top-0 flex items-center justify-between gap-2 bg-surface pb-2">
+            <span className="font-semibold">{name}</span>
+            <PopoverClose aria-label={`Close ${name}`}>
+              <Icon name="close" />
+            </PopoverClose>
+          </div>
+        )}
         {children}
       </PopoverPopup>
     </Popover>

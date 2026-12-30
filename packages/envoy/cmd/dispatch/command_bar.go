@@ -25,6 +25,6 @@ func newAnswerer(group modelGroup, pacer *modelpace.Pacer) (*going.Answerer, err
 	if err != nil {
 		return nil, err
 	}
-	slog.Info("dispatch: answers questions with the command bar's model group", "kind", group.Kind, "deployment", group.Deployment, "stand_in", group.StandIn)
+	slog.Info("dispatch: answers questions with the command bar's model group", "kind", group.Kind, "deployment", group.Deployment, "stand_in", group.standInToken() != nil)
 	return answerer, nil
 }

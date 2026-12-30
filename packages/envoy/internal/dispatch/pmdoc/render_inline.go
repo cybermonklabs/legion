@@ -163,11 +163,25 @@ func delimiterRunAfter(nodes []*Node, index int, next, following []Mark) bool {
 }
 
 func opensLabel(marks, following []Mark, after *Node) bool {
-	if after.Type == "footnote_reference" {
+	if after.Type == "footnote_reference" || after.Type == "image" && linkedImageNode(after) {
 		return len(marks) == 0
 	}
 	shared := sharedMarks(marks, following)
 	return shared == len(marks) && shared < len(following) && following[shared].Type == "link"
+}
+
+func linkedImageNode(node *Node) bool {
+	_, _, linked := imageLink(node)
+	return linked
+}
+
+func imageLink(node *Node) (link, linkTitle string, linked bool) {
+	if node.Type != "image" {
+		return "", "", false
+	}
+	image := attrsOf[ImageAttrs](node.Attrs.Core)
+	link, linkTitle = image.Link.Value(), image.LinkTitle.Value()
+	return link, linkTitle, link != ""
 }
 
 func (r *renderer) wwwMayFollow() bool {
@@ -424,7 +438,13 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			active = nil
 			image := attrsOf[ImageAttrs](n.Attrs.Core)
 			src, alt, title := image.Src.Value(), image.Alt.Value(), image.Title.Value()
-			r.writeSyntax("![" + imageAlt(alt, context) + "](" + escapeImageSource(src, escapePipes) + titleSuffix(title, escapePipes) + ")")
+			picture := "![" + imageAlt(alt, context) + "](" + escapeImageSource(src, escapePipes)
+			if link, linkTitle, linked := imageLink(n); linked {
+				r.writeSyntax("[" + picture + titleSuffix(title, escapePipes) + ")](" +
+					escapeLinkDestination(link, escapePipes) + titleSuffix(linkTitle, escapePipes) + ")")
+			} else {
+				r.writeSyntax(picture + titleSuffix(title, escapePipes) + ")")
+			}
 			position.atLineStart, position.atTextStart = false, false
 		case "html":
 			r.closeMarks(active, escapePipes)

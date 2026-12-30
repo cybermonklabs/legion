@@ -71,6 +71,7 @@ import {
   composerKind,
   composerTarget,
   endPlace,
+  expectSentLanded,
   outlineEnd,
   panelEntry,
   placesHolding,
@@ -367,6 +368,7 @@ test("a reply is drawn under the entry it answers, and every node takes a reply 
     await expect(rowAct(await focusRow(page, seeded.openAsk), "answer")).toBeVisible();
 
     const drawnUnder = async (id: string, parent: string | null, what: string) => {
+      await expectSentLanded(page, id);
       await unfoldEveryBranch(page);
       await openEveryDeeperBranch(page);
       await expect.poll(() => parentOfRow(page, id), { message: what }).toBe(parent);
@@ -437,6 +439,7 @@ test("a reply on a resolved ask is drawn under the ask", async ({ browser }) => 
     expect(reply, "Dispatch did not store the reply with the question's ask_id").toMatchObject({
       ask_id: seeded.resolvedAsk,
     });
+    await expectSentLanded(page, reply.id);
     await unfoldEveryBranch(page);
     await openEveryDeeperBranch(page);
     await expect.poll(() => parentOfRow(page, reply.id)).toBe(seeded.resolvedAsk);
@@ -1383,6 +1386,41 @@ test("ending a reply at the outline's end restores the box's resting reach", asy
         { message: `the box did not return to one line and publish that height ${at}` }
       )
       .toBe(true);
+  });
+});
+
+async function seedOneComment(): Promise<{ readonly comment: string; readonly key: string }> {
+  await createProject({ key: "HELD", name: "A held key" });
+  const issue = await createIssue({ force: true, project: "HELD", title: "One comment to answer" });
+  const comment = await createComment(issue.key, { body: "Which mirror is first?" });
+  return { comment: comment.id, key: issue.key };
+}
+
+// SLOW(>=2s): a reset database, a seeded issue and a cold load of its page.
+test("Enter held on Write on the issue instead sends nothing from the box it moves to, and a fresh Enter sends once @webkit @firefox", async ({
+  browser,
+}) => {
+  await phase(browser, seedOneComment, async (page, seeded) => {
+    await page.setViewportSize({ height: DESKTOP.height, width: DESKTOP.width });
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+    await expectIssuePageDrawn(page);
+    await rowAct(await focusRow(page, seeded.comment), "reply").click();
+    await expect(composerTarget(page)).toBeVisible();
+    const field = composerField(page);
+    await field.fill("Mirror one");
+    await composer(page).getByRole("button", { name: CONTROL_LABELS.write_on_issue }).focus();
+
+    await page.keyboard.down("Enter");
+    await expect(field).toBeFocused();
+    await page.keyboard.down("Enter");
+    await page.keyboard.down("Enter");
+    await page.keyboard.up("Enter");
+    await page.keyboard.type(" is first.");
+    await page.keyboard.press("Enter");
+
+    await commentWithBody(seeded.key, undefined, "Mirror one is first.");
+    const bodies = (await listComments(seeded.key)).map(({ body }) => body).sort();
+    expect(bodies).toEqual(["Mirror one is first.", "Which mirror is first?"]);
   });
 });
 

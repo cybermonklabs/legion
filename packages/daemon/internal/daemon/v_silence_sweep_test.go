@@ -158,9 +158,12 @@ func TestNoTaskGoesUnaskedPastTheFormerSilenceDeadline(t *testing.T) {
 	if stood := readIssue(t, rig.pool, planned); stood == nil || stood.Phase != phase.Planning {
 		t.Fatalf("%s after the refused completion = %+v, want it still planning: the refusal records nothing", planned, stood)
 	}
+	if c := rig.claimOf(planned, planner); c.State != supervise.StateWorking || c.Pending == nil || c.Pending.ID != later || c.Pending.ConfirmedAt.IsZero() {
+		t.Fatalf("the planner after the refused completion = %s holding %+v, want it working with %s still confirmed", c.State, c.Pending, later)
+	}
 	rig.handle(planned, planner, supervise.StreamTurnEnd{Claim: plannerToken})
-	if c := rig.claimOf(planned, planner); c.State == supervise.StateWorking || c.Pending == nil || c.Pending.ID != later || c.Pending.ConfirmedAt.IsZero() {
-		t.Fatalf("the planner once its turn ended = %s holding %+v, want it between turns, %s still held as the task its turn took", c.State, c.Pending, later)
+	if c := rig.claimOf(planned, planner); c.State != supervise.StateIdle || c.Pending != nil {
+		t.Fatalf("the planner once its turn ended = %s holding %+v, want it idle with %s retired", c.State, c.Pending, later)
 	}
 	rig.sent(planned, planner)
 	if got := rig.prompts(planned, planner); len(got) != 2 {
