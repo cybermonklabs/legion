@@ -62,6 +62,8 @@ func CreateIssueInputWaitsForTest(v *CreateIssueInput) IssueWaitsInput { return 
 
 var DecodeIssueWaitsForTest = DecodeIssueWaits
 
+const ControllerP0SessionSelectForTest = controllerP0SessionSelect
+
 var DedupeTrimmedKeysForTest = dedupeTrimmedKeys
 
 var DeliveryComponentKeyForTest = deliveryComponentKey
@@ -275,6 +277,8 @@ func PageOfForTest[T any](items []T, query PageQuery) Page[T] { return PageOf[T]
 var ParentDepthCapSQLForTest = ParentDepthCapSQL
 
 type ParentStatusConflictForTest = ParentStatusConflict
+
+const ParentKeyReadForTest = parentKeyRead
 
 var ParkPlansStopForTest = parkPlansStop
 
