@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -69,23 +68,24 @@ func TestAPatchMatchingAPendingBrowserEditWaitsForStorage(t *testing.T) {
 	const original = "Which transport?"
 	const asked = "Which transport should we ship next?"
 	for _, row := range []struct {
-		name     string
-		refuse   bool
-		rollback bool
-		status   int
-		stored   string
+		name        string
+		refuse      bool
+		rollback    bool
+		status      int
+		urgencyOnly bool
+		stored      string
 	}{
 		{name: "store accepts the edit", status: http.StatusOK, stored: asked},
 		{name: "store refuses the edit", refuse: true, status: http.StatusConflict, stored: original},
 		{name: "rolls back the append on refusal", refuse: true, rollback: true, status: http.StatusConflict, stored: original},
+		{name: "unchanged urgency saves the browser edit", urgencyOnly: true, status: http.StatusOK, stored: asked},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			pending := &pendingPatchStore{queued: make(chan string, 1), release: make(chan struct{}), finished: make(chan struct{}), refuse: row.refuse}
 			if row.rollback {
 				pending.appended = make(chan int, 1)
 			}
-			release := sync.OnceFunc(func() { close(pending.release) })
-			defer release()
+			defer apitest.CloseTestGate(pending.release)
 			handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{
 				Settle: time.Hour,
 				DocsTestOptions: apitest.DocsTestOptions{
@@ -98,7 +98,7 @@ func TestAPatchMatchingAPendingBrowserEditWaitsForStorage(t *testing.T) {
 			})
 			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Edit of a pending question", "Context\n")
 			artifact := issue.PrimaryArtifactID
-			service := deps.Docs.(*docs.Service)
+			service := testserver.DocumentServiceIn(t, deps.Docs)
 			seeded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifact+"/edits", map[string]any{
 				"actor": apitest.SessionActor(),
 				"ops":   []map[string]string{{"op": "insert", "after": "end", "markdown": apitest.TransportAsk}},
@@ -108,6 +108,14 @@ func TestAPatchMatchingAPendingBrowserEditWaitsForStorage(t *testing.T) {
 			}
 			apitest.SettleIssue(t, service, issue.Key)
 			id := apitest.BlockAskID(t, handler, issue.Key, "decision")
+			input := map[string]any{"actor": apitest.SessionActor(), "question": asked}
+			if row.urgencyOnly {
+				const urgency = "high"
+				if current := testserver.ReadBlockAsk(t, handler, id); current.Urgency != urgency {
+					t.Fatalf("the decision has urgency %q, want %q for the unchanged PATCH", current.Urgency, urgency)
+				}
+				input = map[string]any{"actor": apitest.SessionActor(), "urgency": urgency}
+			}
 			peer := apitest.ConnectBrowserPeer(t, service, artifact)
 			testcleanup.Add(t, peer.Close)
 			typed, err := pmdoc.Parse(asked)
@@ -159,8 +167,7 @@ func TestAPatchMatchingAPendingBrowserEditWaitsForStorage(t *testing.T) {
 				t.Fatalf("the stored ask before PATCH has %q, want %q", initialQuestion, original)
 			}
 			priorUpdates := apitest.StoredUpdateCount(t, database, artifact)
-			response := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+id,
-				map[string]any{"actor": apitest.SessionActor(), "question": asked})
+			response := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+id, input)
 			beforeRelease, version := stored()
 			updates := apitest.StoredUpdateCount(t, database, artifact)
 			if response.Code != row.status {
@@ -208,7 +215,7 @@ func TestAPatchMatchingAPendingBrowserEditWaitsForStorage(t *testing.T) {
 					t.Error("storage did not reach the transaction's append before refusal")
 				}
 			}
-			release()
+			apitest.CloseTestGate(pending.release)
 			testwait.Receive(t, "the held browser append to end", pending.finished)
 			if row.refuse {
 				peer.AwaitLetGo(t)
@@ -223,8 +230,7 @@ func TestAPatchMatchingAPendingBrowserEditWaitsForStorage(t *testing.T) {
 				t.Errorf("stored ask after release = %q at %q, want %q at %q", after, afterEdit, row.stored, savedEdit)
 			}
 			if !row.refuse {
-				repeated := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+id,
-					map[string]any{"actor": apitest.SessionActor(), "question": asked})
+				repeated := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+id, input)
 				if repeated.Code != http.StatusOK {
 					t.Fatalf("an edit of the already saved wording: %d %s", repeated.Code, repeated.Body.String())
 				}
