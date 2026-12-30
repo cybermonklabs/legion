@@ -11,6 +11,7 @@
     "TestConstructTakesRerankerInputsFromAnotherResource",
     "TestDispatchRerankerRequiresFederationAndCompleteInputs",
     "TestRerankEverySearchRendersOnOrOff",
+    "TestTheRerankTimeoutBoundIsTheServersOwn",
     "TestDispatchGrantsTheAzureKeyAccessorOnlyWithTheKeyForm",
     "TestDispatchRegistersTheAzureKeySecretProviderClassOnlyWithTheKeyForm",
     "TestDispatchProjectsTheTokenForTheGivenAudience",
