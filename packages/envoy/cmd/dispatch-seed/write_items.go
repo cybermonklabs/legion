@@ -479,11 +479,12 @@ func (r *seedRun) writeComments(ctx context.Context) error {
 				}
 				windowFrom = index + 1
 			} else {
-				planned, err := refs.PlanNewItemIndex(refs.ItemComment, body, seedOrigins, located)
+				indexing, err := refs.PlanItemIndex(refs.NeverIndexed(), refs.ItemComment, comment.ID, body, seedOrigins,
+					comment.CreatedAt, located, nil)
 				if err != nil {
 					return fmt.Errorf("index comment %s: %w", comment.ID, err)
 				}
-				planned.For(comment.ID, comment.CreatedAt).Queue(&batch)
+				indexing.Queue(&batch)
 			}
 			mentions.add(comment.ID, text.Refs(located), comment.CreatedAt)
 		}
@@ -601,11 +602,11 @@ func (r *seedRun) writeMessages(ctx context.Context) error {
 			if post.Reindexed {
 				indexedBody, indexedLocated = beforeReindex, text.ExtractAt(beforeReindex, seedOrigins)
 			}
-			planned, err := refs.PlanNewItemIndex(refs.ItemComment, indexedBody, seedOrigins, indexedLocated)
+			indexing, err := refs.PlanItemIndex(refs.NeverIndexed(), refs.ItemComment, post.ID, indexedBody, seedOrigins,
+				post.CreatedAt, indexedLocated, nil)
 			if err != nil {
 				return fmt.Errorf("index thread post %s: %w", post.ID, err)
 			}
-			indexing := planned.For(post.ID, post.CreatedAt)
 			indexing.Queue(&batch)
 			if post.Reindexed {
 				reindexed, err := refs.PlanItemIndex(indexing.Held(), refs.ItemComment, post.ID, body, seedOrigins,
