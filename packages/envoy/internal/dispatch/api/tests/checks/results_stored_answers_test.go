@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -33,10 +34,18 @@ func execHeld(t *testing.T, database *store.Store, what, sql string, args ...any
 // spendTheBudget leaves the stand-in's installation no commit-pulls read in the database's minute.
 func spendTheBudget(t *testing.T, database *store.Store) {
 	t.Helper()
+	leaveTheBudget(t, database, 0)
+}
+
+// leaveTheBudget leaves the stand-in's installation left commit-pulls reads in the database's
+// minute. The rig's process holds acme/widgets' installation from the read its recorded result made
+// (newHeldRig), so its reads of acme/widgets ask that installation's budget.
+func leaveTheBudget(t *testing.T, database *store.Store, left int) {
+	t.Helper()
 	execHeld(t, database, "forget the permits taken", `delete from commit_pull_read_minutes`)
 	execHeld(t, database, "spend the commit-pulls budget",
 		`insert into commit_pull_read_minutes values ($1::bigint, date_trunc('minute', now()), $2)`,
-		heldRigInstallation, delivery.CommitPullReadsPerHour)
+		heldRigInstallation, delivery.CommitPullReadsPerHour-left)
 }
 
 // permitsTaken is every commit-pulls permit the budget holds.
@@ -89,13 +98,51 @@ func TestAPacedReadAsksNothingUntilTheBudgetHasRoom(t *testing.T) {
 		delivery.CommitPullHeldUntil(apitest.HeadCommit, rig.stamps.Now()))
 }
 
+// A read whose request for the commit's pull requests takes the budget's last permit finishes: it
+// asks GitHub for the pull request's commits too, past the budget, which counts that request, and
+// credits the pull request; the read after it asks nothing. GitHub receives each request once, as
+// from exact main's first read, which has no budget (INFRA-3663).
+func TestAReadThatTookTheLastPermitFinishesAndTheNextAsksNothing(t *testing.T) {
+	t.Parallel()
+	rig := newHeldRig(t, "LAST", true)
+	rig.standIn.Fake.Answers(func(repo, _ string) string {
+		repoID, pullID := apitest.TestPullIDs(repo, 98)
+		return fmt.Sprintf(`[{"id":%d,"number":98,"title":"Tidy the build","body":"","html_url":"https://github.com/%s/pull/98",
+			"state":"open","merged":false,"updated_at":"2026-11-05T07:15:08Z",
+			"head":{"ref":"legion/tidy","sha":%q,"repo":{"id":%d,"full_name":%q}},"base":{"ref":"main","repo":{"id":%d,"full_name":%q}}}]`,
+			pullID, repo, apitest.HeadCommit, repoID, repo, repoID, repo)
+	})
+	var commitLists atomic.Int32
+	rig.standIn.Fake.ListsCommits(func(_, _ string) string {
+		commitLists.Add(1)
+		return fmt.Sprintf(`[{"sha":%q,"commit":{"message":%q}}]`, apitest.HeadCommit, "fix: tidy the build\n\nDispatch: "+rig.issue.Key)
+	})
+	leaveTheBudget(t, rig.database, 1)
+	apitest.StandsAt(t, rig.requireAsks(t, rig.handler, "the read that takes the budget's last permit", 1),
+		"k1", rig.recorded.Result.ID, "the result at the head of the pull request the read credits", model.CommitAtBasis, false)
+	if lists := commitLists.Load(); lists != 1 {
+		t.Fatalf("the read that took the budget's last permit asked GitHub for #98's commits %d times, want 1", lists)
+	}
+	testserver.AwaitBackgroundWrites(t, rig.served)
+	if taken := permitsTaken(t, rig.database); taken != delivery.CommitPullReadsPerHour+1 {
+		t.Fatalf("the budget holds %d permits after the read sent two requests on its last one, want %d: one for each request",
+			taken, delivery.CommitPullReadsPerHour+1)
+	}
+	rig.requireAsks(t, rig.handler, "the read after the pull request was stored", 0)
+	if lists := commitLists.Load(); lists != 1 {
+		t.Fatalf("the read after the pull request was stored asked GitHub for #98's commits again: %d in all, want 1", lists)
+	}
+}
+
 // A budget no permit can be taken from, as when its table is missing while a release rolls out,
-// sends no commit-pulls request: neither the results read nor the record of a result asks GitHub,
-// and nothing is stored. Once the budget can be read again, the next read asks (INFRA-3663).
+// sends no commit-pulls request where the process holds the repository's installation, as the rig's
+// does from the read its recorded result made: neither the results read nor the record of a result
+// asks GitHub, and nothing is stored. Once the table can be read again, the next read asks
+// (INFRA-3663).
 func TestABudgetThatCannotBeReadSendsNothing(t *testing.T) {
 	t.Parallel()
 	rig := newHeldRig(t, "FAIL", true)
-	execHeld(t, rig.database, "hide the budget", `alter table commit_pull_read_minutes rename to commit_pull_read_minutes_away`)
+	execHeld(t, rig.database, "hide the budget's minutes", `alter table commit_pull_read_minutes rename to commit_pull_read_minutes_away`)
 	rig.requireAsks(t, rig.handler, "a read while the budget cannot be read", 0)
 	if until, held := heldUntil(t, rig.database, apitest.HeadCommit); held {
 		t.Fatalf("a read with no budget to read stored an answer held until %s, want none", until)
@@ -107,7 +154,7 @@ func TestABudgetThatCannotBeReadSendsNothing(t *testing.T) {
 	if asked := rig.standIn.Fake.Asks("acme/widgets") - spent; asked != 0 {
 		t.Fatalf("recording a result while the budget cannot be read asked GitHub for the commit's pull requests %d times, want 0", asked)
 	}
-	execHeld(t, rig.database, "show the budget again", `alter table commit_pull_read_minutes_away rename to commit_pull_read_minutes`)
+	execHeld(t, rig.database, "show the budget's minutes again", `alter table commit_pull_read_minutes_away rename to commit_pull_read_minutes`)
 	rig.stamps.Advance(delivery.CommitPullReadStaleAfter)
 	if _, asked := rig.Read(t, rig.handler); asked == 0 {
 		t.Fatal("the first read once the budget can be read asked GitHub nothing, want its commits asked")

@@ -2531,9 +2531,6 @@ func (a *Attributor) attributeHead(ctx context.Context, waits pageClock, logger 
 		if limited, ok := githubapp.AsRateLimit(readErr); ok {
 			return headAttributionResult{source: string(sourceNone)}, limited
 		}
-		if errors.Is(readErr, ErrCommitPullPaced) {
-			return headAttributionResult{source: string(sourceNone)}, readErr
-		}
 		logger.Debug("dispatch delivery: a pull request head is attributed without its commit messages",
 			"repo", pullRepo, "number", number, "error", readErr)
 		githubreads.NoteFailuref(ctx, "attribute the head of %s PR #%d without its commit messages: %w", pullRepo, number, readErr)
@@ -3173,32 +3170,44 @@ type CommitPulls struct {
 //
 // messages is the results read's memo of the commit-message reads its attributions make, which a
 // read's commit-pulls reads share, side by side and in turn, so one read pages one pull request's
-// commits once (CommitMessageReads); the record-time read-through passes nil. After a local
-// refusal the next caller resumes the listing under its own permit.
+// commits once (CommitMessageReads); the record-time read-through passes nil.
 //
-// Each request the read is about to send with an installation token takes one permit of that
-// installation's commit-pulls budget (TakeCommitPullRead): each page, each retry, the read of a
-// fork's parent and the reads of a parent's pull request on the parent's token. A request the
-// budget refuses, or whose permit could not be taken, is not sent, and the read answers no pull
-// request and an error that wraps ErrCommitPullPaced, whatever it had read before: a refused read
-// of a pull request's commits too, which the attribution does not take for missing commit
-// messages. A request a held rate limit stops, or one answered from a cache, takes no permit. A
-// send the transport would make again takes a permit before it goes, as a first send does, and one
-// the budget refuses is not sent; each send goes under a minute after each permit its attempt took
-// (githubapp.WithRESTInstallationPermit). The App's own requests (an installation lookup, a token
-// mint) are on the App's budget and take none.
+// Each request the read sends with an installation token takes one permit of that installation's
+// commit-pulls budget: each page, each retry, the read of a fork's parent and the reads of a
+// parent's pull request on the parent's token. Where the client holds repoFull's installation in
+// memory (githubapp.Client.KnownInstallation), the read asks that installation's budget before it
+// sends anything, its token mint included (startCommitPulls), which takes the permit of its first
+// request. A budget that is spent or cannot be read refuses the read: it sends nothing, and answers
+// no pull request and an error that wraps ErrCommitPullPaced. Each request of a read the budget did
+// not refuse takes its permit before it goes, a send the transport makes again included, whatever
+// the budget holds (countCommitPullRead), so a read that started answers all it read;
+// CommitPullReadsPerHour bounds what the budget can hold then. Where the client holds none, the
+// read is not asked and sends what exact main sends: before a request of the client resolves
+// repoFull's installation, again once the client's entry for it ends, 10 minutes after the request
+// that fetched it, and again once the client forgets it, at a failed mint of repoFull's
+// installation token or a mint of a token scoped to repoFull that GitHub refuses; and at every read
+// by a repository reader. Each send begins under a minute after the take that counts it read the
+// database's clock (CommitPullReadsPerHour), and one whose permit cannot be counted goes uncounted.
+// A request a held rate limit stops, or one answered from a cache, takes no permit. A read gives
+// its first permit back at its end where its first request went nowhere before it was charged,
+// also where its caller left, and before that request is counted where it went on another
+// installation, so the read holds two only where that give-back fails; a first request asked past
+// commitPullPrepaidSpan moves the read's permit to the minute of its own count. The App's own
+// requests (an installation lookup, a token mint) are on the App's budget and take none.
 func (a *Attributor) ReadCommitPulls(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, messages *CommitMessageReads, repoFull, sha string, now time.Time,
 ) (CommitPulls, error) {
-	pacing := &commitPullPacing{pool: pool}
-	pulls, err := a.readCommitPulls(githubapp.WithRESTInstallationPermit(ctx, pacing.permit), pool, client, messages, repoFull, sha, now)
-	if !pacing.refused.Load() && !errors.Is(err, ErrCommitPullPaced) {
-		return pulls, err
+	owner, repo, err := refs.SplitGitHubRepo(repoFull)
+	if err != nil {
+		return CommitPulls{}, err
 	}
-	if !errors.Is(err, ErrCommitPullPaced) {
-		err = fmt.Errorf("%w for %s at %s (the read answered: %v)", ErrCommitPullPaced, repoFull, sha, err)
+	installation, _ := client.KnownInstallation(owner, repo)
+	pacing, err := startCommitPulls(ctx, pool, installation)
+	if err != nil {
+		return CommitPulls{}, fmt.Errorf("%w for %s at %s", err, repoFull, sha)
 	}
-	return CommitPulls{}, err
+	defer pacing.settle(ctx)
+	return a.readCommitPulls(githubapp.WithRESTInstallationPermit(ctx, pacing.permit), pool, client, messages, repoFull, sha, now)
 }
 
 func (a *Attributor) readCommitPulls(

@@ -928,9 +928,6 @@ func (at commitHead) proves(list githubapp.CommitList) bool {
 // record-time read-through, the reconcile and the intakes. An intake reads no commit list for a
 // head and base whose commits' keys a write stored (storedCommitKeys).
 //
-// A local permit refusal leaves the successfully decoded pages in the memo. The next caller
-// resumes at the refused page using its own context and permit.
-//
 // Each attribution files the messages only under the head the list proves (commitHead.proves);
 // where the list proves another head or none, readAt reads the head's own commits through GitHub's
 // comparison of its base and its commit (CompareCommits), which the memo holds under that pair, so
@@ -954,63 +951,43 @@ type commitMessageMemo[K comparable] struct {
 }
 
 type commitMessageRead struct {
-	done     chan struct{}
-	list     githubapp.CommitList
-	err      error
-	progress githubapp.CommitListProgress
+	done chan struct{}
+	list githubapp.CommitList
+	err  error
 }
 
-func (m *commitMessageMemo[K]) read(ctx context.Context, key K, fetch func(context.Context) (githubapp.CommitList, error)) (githubapp.CommitList, error) {
-	for {
-		m.mu.Lock()
-		held, found := m.reads[key]
-		if found {
-			select {
-			case <-held.done:
-				found = !errors.Is(held.err, ErrCommitPullPaced)
-			default:
-			}
+func (m *commitMessageMemo[K]) read(ctx context.Context, key K, fetch func() (githubapp.CommitList, error)) (githubapp.CommitList, error) {
+	m.mu.Lock()
+	held, found := m.reads[key]
+	if !found {
+		if m.reads == nil {
+			m.reads = map[K]*commitMessageRead{}
 		}
-		if !found {
-			if m.reads == nil {
-				m.reads = map[K]*commitMessageRead{}
-			}
-			next := &commitMessageRead{done: make(chan struct{})}
-			if held != nil {
-				next.progress = held.progress
-			}
-			held = next
-			m.reads[key] = held
-		}
-		m.mu.Unlock()
-		if !found {
-			held.list, held.err = fetch(githubapp.WithCommitListProgress(ctx, &held.progress))
-			close(held.done)
-			return held.answer()
-		}
+		held = &commitMessageRead{done: make(chan struct{})}
+		m.reads[key] = held
+	}
+	m.mu.Unlock()
+	if found {
 		select {
 		case <-held.done:
 		case <-ctx.Done():
 			return githubapp.CommitList{}, ctx.Err()
 		}
-		if !errors.Is(held.err, ErrCommitPullPaced) {
-			return held.answer()
-		}
+	} else {
+		held.list, held.err = fetch()
+		close(held.done)
 	}
-}
-
-func (r *commitMessageRead) answer() (githubapp.CommitList, error) {
-	list := r.list
+	list := held.list
 	list.Messages = slices.Clip(list.Messages)
-	return list, r.err
+	return list, held.err
 }
 
 func (m *CommitMessageReads) read(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo string, number int) (githubapp.CommitList, error) {
-	fetch := func(ctx context.Context) (githubapp.CommitList, error) {
+	fetch := func() (githubapp.CommitList, error) {
 		return fetchCommitList(ctx, waits, client, token, owner, repo, number)
 	}
 	if m == nil {
-		return fetch(ctx)
+		return fetch()
 	}
 	return m.reads.read(ctx, pullRequestKey{repo: strings.ToLower(owner + "/" + repo), number: number}, fetch)
 }
@@ -1034,11 +1011,11 @@ func (m *CommitMessageReads) readAt(ctx context.Context, waits pageClock, client
 }
 
 func (m *CommitMessageReads) compare(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo, base, head string) (githubapp.CommitList, error) {
-	fetch := func(ctx context.Context) (githubapp.CommitList, error) {
+	fetch := func() (githubapp.CommitList, error) {
 		return client.CompareCommits(ctx, owner, repo, base, head, maxCommitPages, commitPageLimit, token, pageRetry(waits))
 	}
 	if m == nil {
-		return fetch(ctx)
+		return fetch()
 	}
 	return m.compares.read(ctx, comparedCommits{repo: strings.ToLower(owner + "/" + repo), base: base, head: head}, fetch)
 }
