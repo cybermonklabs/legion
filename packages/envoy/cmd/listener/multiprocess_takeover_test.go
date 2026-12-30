@@ -293,10 +293,10 @@ const mpSuccessorStall = 8 * time.Second
 // receipt wait and its lease's validity both run out, so its relays reach their pause or hand
 // their frames back as its term ends, while frames it sent around the stop still wait for their
 // answers. Every message still reaches its session, in the order it was published, within the
-// take-over bound and the stall: once, or twice where its relay logged the pause or the hand-back
-// that sent it again, under its own event id, and every event id a session took is a message's
-// (requireKnown). It catches a pod that sends a message a third time, a second copy to a session
-// whose relay logged no resend, and a copy under an event id no message carried.
+// take-over bound and the stall: once, or twice where its relay logged the pause, the hand-back or
+// the lost link that sent it again, under its own event id, and every event id a session took is a
+// message's (requireKnown). It catches a pod that sends a message a third time, a second copy to a
+// session whose relay logged no resend, and a copy under an event id no message carried.
 //
 // Its allowance for a second copy is the session's, not the copy's (notOnceUnlessResent): once
 // the session's relay logged a pause or a hand-back, a second copy of any message of that session
