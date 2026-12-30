@@ -500,6 +500,25 @@ service_test rule {target}
         self.assertNotIn('Changed package: //docs/site', result.stderr)
         self.assertEqual('', self.select(head, build, mode=('larger',)).stdout)
 
+    def test_broker_reference_follows_imported_response_fields_and_errors(self):
+        selector = runpy.run_path(str(SCRIPT))
+        target = '//docs/site:broker_refusals_test'
+        inputs = ('natsholdwire', 'internal/oidc', 'internal/bus/signedrecord')
+        self.write('docs/site/BUILD.bazel')
+        with contextlib.chdir(self.root):
+            for name in (*inputs, 'internal/bus'):
+                with self.subTest(package=name):
+                    package = 'packages/envoy/' + name
+                    self.write(package + '/BUILD.bazel')
+                    self.write(package + '/read.go', 'before')
+                    base = self.commit()
+                    self.write(package + '/read.go', 'after')
+                    head = self.commit()
+                    before, after, *_, definitions, _, _, script_tests = selector['changed_inputs'](base, head)
+                    self.assertEqual({package}, before | after)
+                    selected = selector['related_targets'](before | after, definitions, script_tests)
+                    self.assertEqual(name in inputs, target in selected)
+
     def test_grant_changes_select_the_core_and_gcp_render_tests(self):
         grant = 'packages/envoy/natsgrant'
         core = 'packages/envoy/infra/core'
