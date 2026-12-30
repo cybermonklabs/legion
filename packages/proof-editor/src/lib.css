@@ -51,7 +51,7 @@
 .proof-editor-menu-trigger {
   position: absolute;
   z-index: 5;
-  transform: translate(-100%, -50%);
+  transform: translateY(-50%);
 }
 
 .proof-editor-menu {

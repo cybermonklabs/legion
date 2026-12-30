@@ -229,6 +229,17 @@ test("a picture keeps its description and its address", () => {
   ).toEqual(["![chart](dispatch://PANE/artifact/chart-png)"]);
 });
 
+test("a quoted linked picture keeps its source and the authored saved-version destination", () => {
+  expect(
+    markdownOf(
+      '<p><a href="/issues/PANE-5/spec" data-dispatch-ref="dispatch://PANE-5/spec" ' +
+        'data-dispatch-authored-link="dispatch://PANE-5/spec#b-chart@v2">' +
+        '<span data-dispatch-doc-picture="dispatch://PANE/artifact/chart-png">' +
+        '<img alt="chart" src="blob:1"></span></a></p>'
+    )
+  ).toEqual(["[![chart](dispatch://PANE/artifact/chart-png)](dispatch://PANE-5/spec#b-chart@v2)"]);
+});
+
 test("each list item is a block with its own mark, numbered by its place in the list", () => {
   expect(markdownOf("<ul><li><p>one</p></li><li><p>two <code>2</code></p></li></ul>")).toEqual([
     "- one",

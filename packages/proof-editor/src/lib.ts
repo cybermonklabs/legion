@@ -110,6 +110,7 @@ import { type DocumentLoadOptions, loadDocument } from "./document-load";
 import { BLOCK_ID_DOM_ATTR, blockIdOf } from "./editor/schema/block-ids";
 import { blockIdPlugins } from "./editor/schema/block-ids-plugin";
 import { withoutLeafMarks } from "./editor/schema/leaf-marks";
+import type { NativeLinkPath } from "./editor/schema/linked-image";
 import { withoutRefusedMarks } from "./editor/schema/refused-marks";
 import {
   setChangeDecorations as applyChangeDecorations,
@@ -149,8 +150,9 @@ import {
   configureDispatchLinks,
   dispatchMarkPlugins,
   frontmatterSchema,
+  linkedImagePastePlugin,
+  linkedImageSchemas,
   milkdownRemarkPlugins,
-  nativeDispatchLinkSchema,
   proofMarkPlugins,
   sublistOnMarkerLineSchema,
 } from "./milkdown-plugins";
@@ -326,7 +328,7 @@ export interface CreateProofEditorOptions {
   drawLinkPreview?: LinkPreviewDrawer;
   openLink?: OpenLink;
   caretShortcutInHost?: boolean;
-  nativeLinkPath?: (reference: string) => string | undefined;
+  nativeLinkPath?: NativeLinkPath;
   webLinkReference?: (href: string) => string | undefined;
   beforeBuild?: (view: EditorView) => void;
   onBatch?: (building: readonly string[]) => (() => void) | undefined;
@@ -547,7 +549,7 @@ async function theConstruction(
     .config(nord)
     .use(linkSchema)
     .use(commonmarkPreset)
-    .use(opts.nativeLinkPath === undefined ? [] : nativeDispatchLinkSchema(opts.nativeLinkPath))
+    .use(linkedImageSchemas(opts.nativeLinkPath))
     .use(clipboardPastePlugin)
     .use(
       gfmPreset.map((plugin) =>
@@ -581,6 +583,7 @@ async function theConstruction(
     .use(collab)
     .use(cursor)
     .use(clipboard)
+    .use(linkedImagePastePlugin)
     .use(proofMarkPlugins)
     .use(dispatchMarkPlugins)
     .use(heatmapCtx)
@@ -688,8 +691,6 @@ async function theConstruction(
     if (view.editable !== editable) updateReferenceTabStops(view);
   };
   applyAccess(currentAccess);
-
-  opts.beforeBuild?.(view);
 
   const collabService = editor.ctx.get(collabServiceCtx);
   relaxAskContentCheck(editor.ctx.get(schemaCtx));
@@ -928,6 +929,13 @@ async function theConstruction(
       return torndown;
     },
   };
+
+  try {
+    opts.beforeBuild?.(view);
+  } catch (error) {
+    void handle.destroy();
+    throw error;
+  }
 
   const bind = async (): Promise<ProofEditorHandle> => {
     const fragment = opts.ydoc.getXmlFragment("prosemirror");
