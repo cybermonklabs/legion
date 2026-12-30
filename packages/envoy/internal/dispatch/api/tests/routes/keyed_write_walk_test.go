@@ -928,7 +928,11 @@ func keyedColumns(t *testing.T, database *store.Store) (map[keyedColumn]keyedCol
 	}
 	defer rows.Close()
 	readSeq := keyedColumn{"ci_check_map_heads", "read_seq"}
-	serials := map[keyedColumn]keyedColumn{readSeq: readSeq}
+	serials := map[keyedColumn]keyedColumn{
+		readSeq: readSeq,
+		// The table leaves out the foreign key, which would change what TRUNCATE does.
+		{"workflow_step_order", "edge"}: {"workflow_tuples", "seq"},
+	}
 	xids := map[keyedColumn]bool{}
 	for rows.Next() {
 		var held, of keyedColumn
