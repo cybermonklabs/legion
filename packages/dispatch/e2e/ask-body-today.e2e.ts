@@ -1305,13 +1305,12 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     `${api}/agents`,
     `${api}/agents/states`,
     `${api}/credential-requests`,
-    `${api}/inbox`,
     `${api}/issues`,
     `${api}/me/agents/state`,
-    `${api}/me/asks/waiting-count`,
     `${api}/priorities`,
     `${api}/projects`,
     `${issue}/subscribers`,
+    "/api/v2/me/inbox",
   ]);
   const project = data.key.split("-")[0];
   const issueRead = `${issue}?artifacts=documents&versions=latest&referenced_by_count=none`;
@@ -1370,10 +1369,14 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
       return reads.length > 0 && reads.every((read) => allowed(read));
     }
     if (path === `${specArtifact}/text?blocks=true` || path === picture) return true;
+    // An owner's unread set, which the issue's own surfaces read, and Done's first read of the
+    // threads the reader dismissed (`dismissedThreadsQuery`).
     if (sent.pathname === `${api}/me/replies`) {
       return (
-        sent.searchParams.get("kind") === "reply,agent" ||
-        sent.searchParams.get("issue") === data.key
+        sent.searchParams.get("issue") === data.key ||
+        (done &&
+          sent.searchParams.get("kind") === "reply,agent" &&
+          sent.searchParams.get("state") === "dismissed")
       );
     }
     if (inbox) {
@@ -1429,6 +1432,15 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     `${surface} sent reads absent on main`
   ).toEqual([]);
   if (surface === "Inbox drawer") {
+    const issueReads = traffic.requests.flatMap(({ method, path }) => {
+      if (method !== "GET") return [];
+      if (path === issueRead) return [path];
+      const sent = new URL(path, "http://ask-body.test");
+      return sent.pathname === referenceReads
+        ? sent.searchParams.getAll("read").filter((read) => read === issueRead)
+        : [];
+    });
+    expect(issueReads, "the drawer reads the seeded issue exactly once").toHaveLength(1);
     const threadReads = traffic.requests.flatMap(({ method, path }) => {
       if (method !== "GET") return [];
       if (path === commentThreadRead) return [path];

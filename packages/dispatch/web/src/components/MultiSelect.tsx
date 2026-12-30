@@ -4,6 +4,7 @@ import {
   type ReactNode,
   type RefObject,
   useEffect,
+  useEffectEvent,
   useId,
   useLayoutEffect,
   useRef,
@@ -399,12 +400,13 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     opened.among = drawn;
     if (rows.includes(opened.value)) showOption(opened.value);
   });
+  const showOnResize = useEffectEvent(showOption);
   useEffect(() => {
     const head = headRef.current;
     const box = head?.parentElement ?? null;
     const kept = opening.current;
     if (!open || kept === null || head === null || box === null) return;
-    const resized = new ResizeObserver(() => showOption(kept.value));
+    const resized = new ResizeObserver(() => showOnResize(kept.value));
     resized.observe(box);
     kept.resized = resized;
     const moved = () => letGo(opening);

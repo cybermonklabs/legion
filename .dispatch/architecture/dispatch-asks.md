@@ -3,14 +3,17 @@ title: Dispatch asks
 parent: dispatch-server
 depends_on:
   dispatch-asks-rows: build
+  dispatch-events: build
   dispatch-graph: build
   dispatch-issues: build
   dispatch-lib: build
   dispatch-model: build
   dispatch-platform: build
+  dispatch-pmdoc: build
   dispatch-projects: build
   dispatch-refs: build
   dispatch-store: build
+  dispatch-text: build
 paths:
   - packages/envoy/internal/dispatch/asks
   - packages/envoy/internal/dispatch/answerswindow

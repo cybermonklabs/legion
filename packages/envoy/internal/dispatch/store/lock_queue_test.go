@@ -37,6 +37,7 @@ func singleConnection(t *testing.T, s *Store) (*Store, uint32) {
 		TextVersionsReachMargin:        s.TextVersionsReachMargin,
 		afterNonTransactionalStatement: s.afterNonTransactionalStatement,
 		beforeBaseline:                 s.beforeBaseline,
+		beforeStep:                     s.beforeStep,
 		inBaseline:                     s.inBaseline,
 		retirementHooks:                s.retirementHooks,
 		locking:                        s.locking,

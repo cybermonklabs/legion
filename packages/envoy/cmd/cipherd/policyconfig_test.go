@@ -236,6 +236,8 @@ func TestEachIncludedInputChangesTheDescriptor(t *testing.T) {
 		{"the services of BROKER_SERVICES", "registered_services", nil, map[string]string{"BROKER_SERVICES": "worker=system:serviceaccount:fixture:worker"}},
 		{"the services of BROKER_VM_SERVICES", "registered_services", nil, map[string]string{"BROKER_VM_SERVICES": fixtureVMServices}},
 		{"the service-account restrictions", "service_accounts", nil, map[string]string{"BROKER_SERVICE_ACCOUNT_SECRETS": "KEY=fixture-reader@fixture-project.iam.gserviceaccount.com"}},
+		{"the minting sources", "service_account_mint_sources", map[string]string{"BROKER_SERVICE_ACCOUNT_SECRETS": "KEY=fixture-reader@fixture-project.iam.gserviceaccount.com"},
+			map[string]string{"BROKER_SERVICE_ACCOUNT_MINT_SOURCES": "KEY=fixture-source@fixture-project.iam.gserviceaccount.com"}},
 		{"the azure-login secret", "azure_login_secret", nil, map[string]string{"BROKER_AZURE_LOGIN_SECRET": "AZURE_LOGIN"}},
 		{"the project checks", "project_checks", nil, map[string]string{"BROKER_PROJECT_ACCESS_URL": "https://dispatch.example"}},
 		{"the uppercase names", "uppercase_names_off", nil, map[string]string{"BROKER_UPPERCASE_NAMES": "off"}},
@@ -311,10 +313,10 @@ func TestTheProducerUsesTheCanonicalSerializer(t *testing.T) {
 		"BROKER_GITHUB_APP_FIELD_SECRETS": "ZETA_KEY ALPHA_KEY",
 		"BROKER_UPPERCASE_NAMES":          "off",
 	}))
-	const inputs = `{"azure_login_secret":"","github_app_field_off":false,"github_app_field_requesters":[],"github_app_field_secrets":["ALPHA_KEY","ZETA_KEY"],"key_selection":"","prefix":"fixture/","project_checks":false,"registered_services":["reader","worker"],"second_prefix":"","second_source_prefix":"","service_accounts":{"KEY":"fixture-reader@fixture-project.iam.gserviceaccount.com"},"service_enrollers":{},"signin_off":false,"source_prefix":"memory:fixture/","store_provider":"memory","uppercase_names_off":true}`
-	sum := sha256.Sum256([]byte(`{"descriptor_version":2,"inputs":` + inputs + `}`))
-	want := `{"defaulted":["BROKER_AZURE_LOGIN_SECRET","BROKER_GITHUB_APP_FIELD","BROKER_GITHUB_APP_FIELD_REQUESTERS","BROKER_PROJECT_ACCESS_URL","BROKER_SECRETS_SECOND_PREFIX","BROKER_SERVICE_ENROLLERS","BROKER_SERVICE_LOGINS","BROKER_SIGNIN","BROKER_VM_SERVICES"],` +
-		`"descriptor_version":2,"digest":"sha256:` + hex.EncodeToString(sum[:]) + `","inputs":` + inputs + "}\n"
+	const inputs = `{"azure_login_secret":"","github_app_field_off":false,"github_app_field_requesters":[],"github_app_field_secrets":["ALPHA_KEY","ZETA_KEY"],"key_selection":"","prefix":"fixture/","project_checks":false,"registered_services":["reader","worker"],"second_prefix":"","second_source_prefix":"","service_account_mint_sources":{},"service_accounts":{"KEY":"fixture-reader@fixture-project.iam.gserviceaccount.com"},"service_enrollers":{},"signin_off":false,"source_prefix":"memory:fixture/","store_provider":"memory","uppercase_names_off":true}`
+	sum := sha256.Sum256([]byte(`{"descriptor_version":3,"inputs":` + inputs + `}`))
+	want := `{"defaulted":["BROKER_AZURE_LOGIN_SECRET","BROKER_GITHUB_APP_FIELD","BROKER_GITHUB_APP_FIELD_REQUESTERS","BROKER_PROJECT_ACCESS_URL","BROKER_SECRETS_SECOND_PREFIX","BROKER_SERVICE_ACCOUNT_MINT_SOURCES","BROKER_SERVICE_ENROLLERS","BROKER_SERVICE_LOGINS","BROKER_SIGNIN","BROKER_VM_SERVICES"],` +
+		`"descriptor_version":3,"digest":"sha256:` + hex.EncodeToString(sum[:]) + `","inputs":` + inputs + "}\n"
 	if line != want {
 		t.Fatalf("the descriptor line is\n%s\nwant the RFC 8785 line\n%s", line, want)
 	}
