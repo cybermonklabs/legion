@@ -2,6 +2,8 @@
 that are gone, and reads no file of records again that it read before. A file of records is written once, under the digest
 of what it holds.
 
+`asked` reads that store too, where it has the records of each version that are in the store.
+
 Each session runs in a process of its own, which writes the engine's profile line after each run (`INCREMENTAL_PROFILE`):
 its count `record_files_read` says how many files of records were read, and `store_kept_open` how often a run or `asked`
 took the store that the run before left. Both count since the line before, so a run after `asked` counts both.
@@ -264,6 +266,53 @@ def test_each_run_reads_only_the_files_of_records_that_came_since_the_run_before
     )
     [one] = _session(tmp_path, ["in 0", "settle"])
     assert one["kept"] == 0 and one["read"] == runs[-1]["files"], (one, runs[-1])
+
+
+def test_asked_takes_a_record_that_another_process_wrote_after_the_run_before(
+    tmp_path: pathlib.Path,
+) -> None:
+    """After the first run, another process runs `u0` for the new `in`. `asked` gives the questions of that record from the
+    store that stayed open, as `asked` of a process that opens the store gives them, and reads only its file."""
+    steps = ["in 1", "settle", "in 2", "other 1", "asked", "settle"]
+    first, asked, second = _session(tmp_path, steps)
+
+    assert first["ran"] == ["u0"], first
+    assert (
+        asked["asked"] is not None
+        and "in.2" in asked["asked"]
+        and "in.1" not in asked["asked"]
+    ), asked
+    [anew] = _session(tmp_path, ["asked"])
+    assert asked == anew, "a process that opens the store is the control"
+    assert second["ran"] == [], second
+    assert second["kept"] == 2, "`asked` and the run took the store that stayed open"
+    assert second["read"] == 1, (
+        "`asked` read the one file that came since, and the run none"
+    )
+
+
+def test_asked_beside_records_of_another_version_opens_the_store(
+    tmp_path: pathlib.Path,
+) -> None:
+    """After the first run, another version of the plug-in runs `u0` for the new `in`. The store that stayed open does not
+    take the records of that version, so `asked` opens the store and gives the newest record of all, as before."""
+    steps = ["in 1", "settle", "in 2", "other 2", "asked", "settle"]
+    first, asked, second = _session(tmp_path, steps)
+
+    assert first["ran"] == ["u0"], first
+    assert (
+        asked["asked"] is not None
+        and "in.2" in asked["asked"]
+        and "in.1" not in asked["asked"]
+    ), asked
+    [anew] = _session(tmp_path, ["asked"])
+    assert asked == anew, "a process that opens the store is the control"
+    assert second["kept"] == 1, (
+        "the run took the store that stayed open, and `asked` did not"
+    )
+    assert second["ran"] == ["u0"], (
+        "the record of the other version serves no run of this one"
+    )
 
 
 def test_a_run_waits_for_another_writer_of_records_also_after_a_run_that_did_not(
