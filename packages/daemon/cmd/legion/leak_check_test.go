@@ -172,6 +172,104 @@ func TestLeakCheckPrePushRunsTheGuardOverGitsUpdateLines(t *testing.T) {
 	}
 }
 
+func TestLatticePublishChecksBeforeWriting(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, message, added, lease string
+		want                        int
+	}{
+		{name: "a clean publish", message: "document the build", added: "simple example", want: 0},
+		{name: "a private name in a commit message", message: "use " + leakguardtest.RulesHost, added: "simple example", want: 3},
+		{name: "a private name in added content", message: "document the build", added: "use " + leakguardtest.RulesHost, want: 3},
+		{name: "the lease has no native commit", lease: strings.Repeat("d", 40), want: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := filepath.Join(t.TempDir(), "workspaces/acme/widgets/demo-1")
+			store := filepath.Join(dir, ".jj/repo/store")
+			if err := os.MkdirAll(store, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(store, "lattice.toml"), []byte("repo = \"acme/widgets\"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			jj := filepath.Join(t.TempDir(), "jj")
+			const script = `#!/bin/sh
+case " $* " in
+    *" lattice publish "*)
+        echo sent >> "$PUBLISH_CALLS"
+        printf '%s\n' "$GIT_HEAD"
+        ;;
+    *" lattice map-ids "*)
+        printf '%s -\n' "$LEASE"
+        exit 4
+        ;;
+    *" workspace root "*) printf '%s\n' "$PWD" ;;
+    *" config get revset-aliases.trunk()"*) printf '%s\n' '"main"@lattice' ;;
+    *" metaedit "*)
+        [ "$JJ_EMAIL" = "100000001+legion-implementer[bot]@users.noreply.github.com" ] || exit 1
+        echo authored >> "$PUBLISH_CALLS"
+        ;;
+    *" log "*" root() "*" commit_id "*) printf '%064d' 0 ;;
+    *" log "*" trunk()"*) printf '%s\n' "$BASE" ;;
+    *" log "*" change_id "*|*" log "*" -T change_id"*)
+        printf 'testchange\000%s\000false\000false\000%s\000implementer\000' "$NATIVE_HEAD" 'old@example.test'
+        ;;
+    *" log "*" description "*)
+        printf '%s\000%s\000%s\000%s\000' "$NATIVE_HEAD" 'Test <old@example.test>' 'Test <old@example.test>' "$MESSAGE"
+        ;;
+    *" log "*) printf '%s\n' "$NATIVE_HEAD" ;;
+    *" diff "*)
+        printf 'diff --git a/README b/README\n--- a/README\n+++ b/README\n@@ -0,0 +1 @@\n+%s\n' "$ADDED"
+        ;;
+    *) printf 'unexpected jj arguments: %s\n' "$*" >&2; exit 1 ;;
+esac
+`
+			if err := execfile.Write(jj, []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			checker := leakguardtest.Write(t, t.TempDir(), "if grep -Fq '"+leakguardtest.RulesHost+"' \"${PUBLIC_LEAK_CHECK_STDIN:-/dev/stdin}\"; then\n"+
+				"echo 'LEAK CHECK: refusing: fixture private name'; exit 3\nfi\n")
+			calls := filepath.Join(dir, ".jj/publish-calls")
+			lease := tc.lease
+			if lease == "" {
+				lease = "absent"
+			}
+			head := strings.Repeat("a", 40)
+			cmd := legionCommand(t, dir, map[string]string{
+				rolePushVariable: rolePushTable, "PUBLIC_LEAK_CHECK": checker,
+				"BASE": strings.Repeat("b", 64), "NATIVE_HEAD": strings.Repeat("c", 64),
+				"GIT_HEAD": head, "MESSAGE": tc.message, "ADDED": tc.added, "LEASE": lease,
+				"PUBLISH_CALLS": calls,
+			}, "jj", "--real", jj, "--", "lattice", "publish", "--branch", "topic", "--expect-git-head", lease, "-r", "@")
+			var stdout, stderr bytes.Buffer
+			cmd.Stdout, cmd.Stderr = &stdout, &stderr
+			got := 0
+			if err := cmd.Run(); err != nil {
+				exit, ok := err.(*exec.ExitError)
+				if !ok {
+					t.Fatal(err)
+				}
+				got = exit.ExitCode()
+			}
+			writes, err := os.ReadFile(calls)
+			if err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			if tc.want == 0 {
+				if stdout.String() != head+"\n" || string(writes) != "authored\nsent\n" {
+					t.Errorf("clean publish got stdout %q and commands %q", &stdout, writes)
+				}
+			} else if strings.Contains(string(writes), "sent") || stdout.Len() != 0 {
+				t.Errorf("refused publish reached the server: stdout %q, commands %q", &stdout, writes)
+			}
+			if got != tc.want {
+				t.Errorf("exited %d, want %d: %s", got, tc.want, &stderr)
+			}
+		})
+	}
+}
+
 func legionLeakCheckPrePush(t *testing.T, dir string, env map[string]string, line, url string) (int, string) {
 	t.Helper()
 	cmd := legionCommand(t, dir, env, "leak-check", "pre-push", "origin", url)
