@@ -1,0 +1,23 @@
+# service-end-hold-commit-unjudged: a step of the hold is committed for a caller that ended during it.
+# package: ./internal/cipher/api/
+# must fail: TestNothingNewStartsAfterAnEnd/the_commit_of_a_hold_step
+--- a/packages/envoy/internal/cipher/natshold/store.go
++++ b/packages/envoy/internal/cipher/natshold/store.go
+@@ -12,7 +12,6 @@
+ 
+ 	"github.com/sjawhar/envoy/internal/cipher/logindb"
+ 	"github.com/sjawhar/envoy/internal/cipher/store"
+-	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
+ 	"github.com/sjawhar/envoy/natsgrant"
+ )
+ 
+@@ -118,9 +117,6 @@
+ func (s Store) inTx(ctx context.Context, options pgx.TxOptions, fn func(pgx.Tx) error) error {
+ 	return logindb.InTx(ctx, s.Pool, options, func(tx pgx.Tx) (bool, error) {
+ 		err := fn(tx)
+-		if err == nil && options.AccessMode == pgx.ReadWrite {
+-			err = serviceends.Judge(ctx)
+-		}
+ 		return err == nil, err
+ 	})
+ }

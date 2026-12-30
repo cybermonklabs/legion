@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/kmssign/kmssigntest"
+	"github.com/sjawhar/envoy/internal/cipher/openanswer"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
@@ -137,6 +138,7 @@ type appOpsRig struct {
 	key    *oidctest.Key
 	github *appGitHub
 	kms    *kmssigntest.Server
+	open   *openanswer.Answers
 }
 
 type appOpsSetup struct {
@@ -146,6 +148,7 @@ type appOpsSetup struct {
 	keyVersion         string
 	daemonRepositories []string
 	log                *slog.Logger
+	ends               openanswer.Ends
 }
 
 func newAppOpsRig(t *testing.T, setup appOpsSetup) *appOpsRig {
@@ -182,7 +185,10 @@ func newAppOpsRig(t *testing.T, setup appOpsSetup) *appOpsRig {
 	issuer := oidctest.New(t)
 	signing := issuer.PublishKey(t, "app-operations-key")
 	mux := http.NewServeMux()
-	server := httptest.NewServer(answer.Middleware(mux, answer.NewAnswers(metrics.New())))
+	answers := openanswer.New(cmp.Or(setup.ends, openanswer.Ends(nobodyEnded)))
+	server := httptest.NewUnstartedServer(answer.Middleware(mux, answer.NewAnswers(metrics.New())))
+	answers.Watch(server.Config)
+	server.Start()
 	t.Cleanup(server.Close)
 	daemon := ciphertest.Caller(t, "legion-daemond")
 	daemon.Repositories = setup.daemonRepositories
@@ -196,9 +202,10 @@ func newAppOpsRig(t *testing.T, setup appOpsSetup) *appOpsRig {
 		},
 		Callers:       []identity.CallerVerifier{kubernetesCaller(t, issuer.URL(), appAudience)},
 		Proof:         &proof.Verifier{Skew: time.Minute},
+		OpenAnswers:   answers,
 		AppOperations: &appops.Executor{Policy: current, Store: store, GitHub: githubApp, Bindings: bindings, Log: setup.log},
 	})
-	return &appOpsRig{url: server.URL, issuer: issuer, key: signing, github: github, kms: kms}
+	return &appOpsRig{url: server.URL, issuer: issuer, key: signing, github: github, kms: kms, open: answers}
 }
 
 func (r *appOpsRig) token(t *testing.T, account string) string {
