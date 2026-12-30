@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -849,23 +850,19 @@ func TestMain(m *testing.M) { os.Exit(testwait.Run(m)) }
 func TestASessionsConsumerHoldsEachStoredMessageFromItsRecordedStartOn(t *testing.T) {
 	t.Parallel()
 	const start = 7
+	entry, item := SessionEntry{Delivery: DeliveryConsumer, ConsumerStart: start}, contracts.Envelope{Topic: "notifications.team.held-from.mention"}
 	for _, row := range []struct {
-		name          string
-		seq           uint64
-		before, holds bool
+		name string
+		seq  uint64
+		want error
 	}{
-		{"the message before the start", start - 1, true, false},
-		{"the message at the start", start, false, true},
-		{"the message after the start", start + 1, false, true},
-		{"a copy that names no stored message", 0, false, true},
+		{"the message before the start", start - 1, ErrBeforeConsumerStart},
+		{"the message at the start", start, nil},
+		{"the message after the start", start + 1, nil},
+		{"a copy that names no stored message", 0, nil},
 	} {
-		entry := SessionEntry{Delivery: DeliveryConsumer, ConsumerStart: start}
-		if before, holds := entry.ConsumerStartsAfter(row.seq), entry.ConsumerHoldsStored(row.seq); before != row.before || holds != row.holds {
-			t.Errorf("%s: a consumer from %d starts after %d: %t, and holds it: %t; want %t and %t", row.name, start, row.seq, before, holds, row.before, row.holds)
-		}
-		entry.Delivery = ""
-		if entry.ConsumerStartsAfter(row.seq) || entry.ConsumerHoldsStored(row.seq) {
-			t.Errorf("%s: a session on no consumer has one that starts after %d or holds it", row.name, row.seq)
+		if got := Resolve(item, "ses_held_from", &entry, row.seq, true); !errors.Is(got, row.want) {
+			t.Errorf("%s: at %d, with a consumer from %d, resolves to %v, want %v", row.name, row.seq, start, got, row.want)
 		}
 	}
 }

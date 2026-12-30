@@ -989,7 +989,7 @@ func fanoutDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, 
 			})
 			continue
 		}
-		if target != nil && target.ConsumerStartsAfter(message.storedSeq()) {
+		if errors.Is(err, session.ErrBeforeConsumerStart) {
 			applyDeliveryOutcome(cfg, item, deliveryOutcome{
 				sessionID:    interest.SessionID,
 				metricStatus: "skipped",

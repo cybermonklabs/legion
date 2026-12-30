@@ -942,7 +942,7 @@ A session's `done` acknowledges the message on the session's own consumer, and n
 For a message on a followed topic, the listener compares the copy with the session's record and pushes nothing itself.
 Where the record does not say that the session's consumer relays the message, the listener acts on the reason (`session.Resolve`).
 
-A message below the consumer start in the record is skipped for that session: the recipient counts `skipped`, and the INFO line `listener skipped a message stored before the session's consumer starts` gives both sequences.
+A message below the consumer start in the record, on a topic that the deployed stream captures, is skipped for that session: the recipient counts `skipped`, and the INFO line `listener skipped a message stored before the session's consumer starts` gives both sequences.
 It has one of three meanings, and the record does not say which: the session took the message from an earlier consumer, its first consumer started after the message, or its consumer was made again below the recorded start and still delivers the message.
 The consumer's acknowledgement floor does not settle it either: a new consumer's floor is the sequence before its start, whatever the session took.
 
