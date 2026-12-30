@@ -254,6 +254,10 @@ func (s *server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 			events = append(events, *event)
 		}
 	}
+	if repoNamed && repo != nil {
+		upper := strings.ToUpper(*repo)
+		repo = &upper
+	}
 	if repoNamed {
 		_, event, err := s.writeProjectDefaultRepository(r.Context(), tx, actor, key, repo)
 		if err != nil {
@@ -268,7 +272,9 @@ func (s *server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.Publish(r.Context(), events...)
+	if len(events) > 1 {
+		s.Publish(r.Context(), events[1:]...)
+	}
 	if repoNamed {
 		s.recordProjectRepository(r.Context(), repo)
 	}
