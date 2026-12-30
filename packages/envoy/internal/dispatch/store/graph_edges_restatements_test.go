@@ -159,7 +159,6 @@ func requireGraphEdgeRelationships(t *testing.T, edges []graphEdgeAnswer) {
 		{"constraint", restatedConstraint, "authored_by", "person", restatedAuthor},
 		{"interaction", restatedRun, "part_of", "issue", "CORE-1"},
 		{"interaction", restatedRun, "authored_by", "session", restatedSession},
-		// A finding's relations.
 		{"lens_block", restatedFinding, "part_of", "lens", restatedLens},
 		{"lens_block", restatedFinding, "authored_by", "person", restatedAuthor},
 		{"lens_block", restatedFinding, "changed_by_run", "interaction", restatedRun},

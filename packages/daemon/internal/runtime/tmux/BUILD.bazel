@@ -1,6 +1,7 @@
-load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_tagged_test", "go_test")
 
 # gazelle:build_tags e2e
+# gazelle:build_tags tmux_runtime_suite
 
 go_library(
     name = "tmux",
@@ -93,6 +94,7 @@ go_test(
         "resume_nopaneuser_test.go",
         "resume_omp_test.go",
         "rolesession_omp_test.go",
+        "runtime_suite_test.go",
         "runtmux_test.go",
         "serverenv_real_test.go",
         "sessionbound_test.go",
@@ -106,6 +108,7 @@ go_test(
         "spawn_review_test.go",
         "spawn_test.go",
         "spendattrs_test.go",
+        "suite_test.go",
         "task_launch_recovery_test.go",
         "tmux_real_test.go",
         "tmuxpath_test.go",
@@ -126,6 +129,7 @@ go_test(
     services = ["postgres"],  # keep
     tags = ["x86_64"],  # keep
     tools = [
+        "claude",
         "omp",
         "tmux",
     ],  # keep
@@ -150,6 +154,7 @@ go_test(
         "//packages/daemon/internal/podsafety",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/fake",
+        "//packages/daemon/internal/runtime/runtimetest",
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/runtime/workerbin",
         "//packages/daemon/internal/shimwire",
@@ -168,7 +173,22 @@ go_test(
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
         "//packages/envoy/testgo",
+        "@com_github_jackc_pgx_v5//:pgx",
     ],
+)
+
+# keep
+go_tagged_test(
+    name = "tmux_runtime_suite_test",
+    size = "small",
+    timeout = "short",
+    of = "tmux_test",
+    deadline = 60,
+    services = [],
+    shards = 6,
+    tag = "tmux_runtime_suite",
+    tags = ["x86_64"],
+    tools = ["tmux"],
 )
 
 # keep
