@@ -1,14 +1,20 @@
 package pace
 
 import (
+	"archive/tar"
+	"compress/gzip"
 	"encoding/json"
+	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
+	"github.com/sjawhar/envoy/internal/fanout/unanswered"
 )
 
 const twoFilePatch = `diff --git a/.bazelrc b/.bazelrc
@@ -58,81 +64,317 @@ func TestAppliedFindsEveryLineThePatchAddsInTheFileItNames(t *testing.T) {
 	}
 }
 
-func doneRun() fanouttest.ReplicaRun {
-	var run fanouttest.ReplicaRun
-	for n := range 8 {
-		run.Slices = append(run.Slices, fanouttest.SliceRun{Slice: n, Done: true})
+var measuredArrangement = fanouttest.Arrangement{Name: "measured", Sets: 1, Span: 2 * time.Minute, Paced: true, Bars: fanouttest.CopyBars}
+
+func boundRun(a fanouttest.Arrangement) Result {
+	r := Result{Arrangement: a, Limits: boundLimits(), Servers: Servers{SyncAlways: true, Minutes: []fanouttest.MinuteUse{{Container: 0.5, Machine: 0.2}, {Container: 0.6, Machine: 0.2}}, Wait: fanouttest.StreamEntries{Entries: 90, Messages: 500, Seconds: 1}}}
+	for slice := range 8 {
+		r.Run.Slices = append(r.Run.Slices, fanouttest.SliceRun{Slice: slice, Done: true})
+		r.Judged.Slices = append(r.Judged.Slices, fanouttest.SliceJudged{Slice: slice})
 	}
-	return run
+	return r
 }
 
-func settled(t *testing.T, r Result) (Result, error) {
-	t.Helper()
-	err := r.Settle(runProcesses)
-	return r, err
-}
-
-func TestSettleTakesASmokeWhoseSlicesAllPassedUnderTheBound(t *testing.T) {
-	r, err := settled(t, Result{Mode: SmokeMode, Limits: boundLimits(), Run: doneRun(), Judged: fanouttest.Judged{Failures: []string{"slice 0 busiest_2m: 10 messages a second against 700"}}})
-	if err != nil || !r.Pass || r.Expected != ExpectPass || len(r.Failures) != 0 {
-		t.Fatalf("a smoke whose slices passed under the bound: %v, pass %v, expected %q, failures %q; want a pass that ignores the pace bars", err, r.Pass, r.Expected, r.Failures)
+func TestSettleGivesEachRunItsOutcome(t *testing.T) {
+	const missed = "slice 0 read 120.0 messages a second, want at least 290"
+	for _, c := range []struct {
+		name  string
+		spoil func(*Result)
+		want  string
+		names string
+	}{
+		{"a run that kept every bar", func(*Result) {}, Passed, ""},
+		{"a run that missed a bar", func(r *Result) { r.Judged.Failures = []string{missed} }, Missed, missed},
+		{"a replica killed for its memory", func(r *Result) { r.Replica = Replica{ExitCode: 137, OOMKilled: true} }, Missed, "137"},
+		{"a replica beside the run that left no word of its end", func(r *Result) { r.Replica = Replica{Beside: true, ExitCode: NoWord} }, Missed, "killed, or it crashed"},
+		{"disks that were not steady before the run", func(r *Result) { r.Ended = "the disks of the stores were not steady" }, NoResult, "not steady"},
+		{"clocks too far apart, and a bar missed by them", func(r *Result) {
+			r.Servers.ClocksApart, r.Judged.Failures = 0.101, []string{missed}
+		}, NoResult, "clocks can have differed by 101 ms"},
+		{"clocks too far apart and a lost copy", func(r *Result) {
+			r.Servers.ClocksApart, r.Judged.Lost = 0.101, []string{"1 of 400 copies were not stored"}
+		}, Missed, "1 of 400"},
+		{"clocks as far apart as they can be, and a missed bar", func(r *Result) {
+			r.Servers.ClocksApart, r.Judged.Failures = 0.1, []string{missed}
+		}, Missed, missed},
+		{"servers apart without a reading of their clocks", func(r *Result) {
+			r.Servers.Apart, r.Servers.Members, r.Servers.MemberMinutes = true, make([]fanouttest.MemberAbout, 1), [][]fanouttest.MinuteUse{r.Servers.Minutes}
+		}, NoResult, "how far the machines' clocks differed"},
+		{"messages stored late, and one server's machine without room", func(r *Result) {
+			r.Judged.LoggedLate, r.Servers.Apart, r.Servers.Clocks = "the log stored 9 of 100 messages late", true, make([]fanouttest.ClockReading, 1)
+			r.Servers.Members, r.Servers.MemberMinutes = make([]fanouttest.MemberAbout, 2), [][]fanouttest.MinuteUse{r.Servers.Minutes, {{}, {Machine: 0.9}}}
+		}, NoResult, "the machine of n2's CPU was at 90%"},
+		{"a server's machine without its CPU in a minute", func(r *Result) {
+			r.Servers.Apart, r.Servers.Clocks = true, make([]fanouttest.ClockReading, 1)
+			r.Servers.Members, r.Servers.MemberMinutes = make([]fanouttest.MemberAbout, 2), [][]fanouttest.MinuteUse{r.Servers.Minutes, {{}}}
+		}, NoResult, "the machine of n2's CPU in 1 of the window's 2 minutes"},
+		{"a loader that was late and a lost copy", func(r *Result) {
+			r.Judged.SentLate, r.Judged.Lost = "the loader sent 9 of 100 messages late", []string{"1 of 400 copies were not stored"}
+		}, Missed, "1 of 400"},
+		{"a log that refused a message", func(r *Result) {
+			r.Load.Failed, r.Run.Stopped = "the log failed the load: it refused a message", "the log failed the load"
+		}, Missed, "it refused"},
+		{"a loader that was late and a missed bar", func(r *Result) {
+			r.Judged.SentLate, r.Judged.Failures = "the loader sent 9 of 100 messages late", []string{missed}
+		}, NoResult, "the loader sent 9"},
+		{"messages stored late on a machine with room", func(r *Result) { r.Judged.LoggedLate = "the log stored 9 of 100 messages late" }, OnceMore, "the log stored 9"},
+		{"the same for the second time in the window", func(r *Result) {
+			r.Judged.LoggedLate, r.Repeated = "the log stored 9 of 100 messages late", true
+		}, Missed, "second time"},
+		{"messages stored late with room, and a bar missed from when they were sent", func(r *Result) {
+			r.Judged.LoggedLate, r.Judged.FailuresFromSent = "the log stored 9 of 100 messages late", []string{missed}
+		}, Missed, missed},
+		{"messages stored late with room in a run that was stopped", func(r *Result) {
+			r.Judged.LoggedLate, r.Run.Stopped = "the log stored 9 of 100 messages late", "the machine went away"
+		}, NoResult, "the machine went away"},
+		{"a bar missed only from when the messages were sent, with none stored late", func(r *Result) { r.Judged.FailuresFromSent = []string{missed} }, Passed, ""},
+		{"messages stored late on a machine without room", func(r *Result) {
+			r.Judged.LoggedLate, r.Servers.Minutes[1].Container = "the log stored 9 of 100 messages late", 0.81
+		}, NoResult, "81%"},
+		{"a missed bar and messages stored late without room", func(r *Result) {
+			r.Judged.LoggedLate, r.Servers.Minutes[1].Machine = "the log stored 9 of 100 messages late", 0.81
+			r.Judged.Failures = []string{missed}
+		}, Missed, missed},
+		{"a record without the machine's CPU in a minute", func(r *Result) { r.Servers.Minutes = r.Servers.Minutes[:1] }, NoResult, "the machine's CPU in 1 of the window's 2 minutes"},
+		{"a missed bar in a record without the machine's CPU in a minute", func(r *Result) {
+			r.Servers.Minutes, r.Judged.Failures = r.Servers.Minutes[:1], []string{missed}
+		}, Missed, missed},
+		{"messages stored late in a record without the machine's CPU in a minute", func(r *Result) {
+			r.Servers.Minutes, r.Judged.LoggedLate = r.Servers.Minutes[:1], "the log stored 9 of 100 messages late"
+		}, NoResult, "the machine's CPU in 1 of the window's 2 minutes"},
+		{"a server that ended by itself", func(r *Result) {
+			r.Servers.Ended, r.Run.Stopped = []string{"n2: exit status 1"}, "the log gave no answer"
+		}, Missed, "n2: exit status 1"},
+		{"a server that ended by itself, and with it the watch of what it took", func(r *Result) {
+			r.Servers.Ended, r.Ended = []string{"n2: exit status 1"}, "read what n2 uses: no such process"
+		}, Missed, "n2: exit status 1"},
+		{"a run that was stopped", func(r *Result) { r.Run.Stopped, r.Limits.After, r.Servers.Minutes = "the machine went away", nil, nil }, NoResult, "the machine went away"},
+		{"a run that was stopped after it missed a bar", func(r *Result) {
+			r.Run.Stopped, r.Judged.Failures, r.Limits.After = "the machine went away", []string{missed}, nil
+		}, Missed, missed},
+		{"a run that ended before it was judged", func(r *Result) { r.Ended = "the rig is gone" }, NoResult, "the rig is gone"},
+		{"a missed bar with no bound of memory in the record", func(r *Result) { r.Limits.Before.MemoryMax = "max"; r.Judged.Failures = []string{missed} }, NoResult, "memory.max"},
+		{"a record without a server's GOMAXPROCS", func(r *Result) { delete(r.Limits.Procs, runProcesses[1]) }, NoResult, "GOMAXPROCS"},
+		{"a record without the servers' sync", func(r *Result) { r.Servers.SyncAlways = false }, NoResult, "sync each write"},
+		{"a record without the leader's wait", func(r *Result) { r.Servers.Wait = fanouttest.StreamEntries{} }, NoResult, "leaders wait"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := boundRun(measuredArrangement)
+			c.spoil(&r)
+			err := r.Settle(runProcesses)
+			if r.Outcome != c.want || (err == nil) != (c.want == Passed) {
+				t.Fatalf("outcome %q with error %v, want %q", r.Outcome, err, c.want)
+			}
+			if err != nil && !strings.Contains(err.Error(), c.names) {
+				t.Fatalf("the error %v does not name %q", err, c.names)
+			}
+		})
 	}
 }
 
-func TestSettleRefusesASmokeWithASliceThatDidNotPass(t *testing.T) {
-	run := doneRun()
-	run.Slices[3].Done, run.Slices[3].Err = false, "context deadline exceeded"
-	r, err := settled(t, Result{Mode: SmokeMode, Limits: boundLimits(), Run: run})
-	if err == nil || r.Pass || !strings.Contains(strings.Join(r.Failures, "\n"), "slice 3") {
-		t.Fatalf("a smoke with slice 3 unfinished: %v, pass %v, failures %q; want a failure naming slice 3", err, r.Pass, r.Failures)
+func TestSettleTakesASmokeOfServersThatDoNotWait(t *testing.T) {
+	r := boundRun(fanouttest.Arrangement{Name: fanouttest.Smoke, Sets: 1})
+	r.Servers.Wait = fanouttest.StreamEntries{}
+	if err := r.Settle(runProcesses); err != nil || r.Outcome != Passed {
+		t.Fatalf("a smoke on servers whose leaders do not wait: %q, %v; want a pass", r.Outcome, err)
 	}
 }
 
-func TestSettleRefusesAReplicaThatExitedWithAnError(t *testing.T) {
-	r, err := settled(t, Result{Mode: SmokeMode, Limits: boundLimits(), Run: doneRun(), Replica: Replica{ExitCode: 137, OOMKilled: true}})
-	if err == nil || r.Pass || !strings.Contains(strings.Join(r.Failures, "\n"), "137") {
-		t.Fatalf("a replica killed for its memory: %v, pass %v, failures %q; want a failure naming exit 137", err, r.Pass, r.Failures)
+func TestSettleTakesAFaultsMeasuredRunOnlyAsAMiss(t *testing.T) {
+	r := boundRun(measuredArrangement)
+	r.Fault, r.Judged.Failures = "one-copy-in-flight", []string{"slice 0 read 120.0 messages a second, want at least 290"}
+	if err := r.Settle(runProcesses); err != nil || r.Outcome != Missed || r.Expected != Missed {
+		t.Fatalf("the fault's run that missed the pace: %v, outcome %q, expected %q; want the expected miss", err, r.Outcome, r.Expected)
+	}
+	r.Judged.Failures = nil
+	if err := r.Settle(runProcesses); err == nil || !strings.Contains(err.Error(), "one-copy-in-flight") {
+		t.Fatalf("the fault's run that kept the pace: %v, want an error naming the fault", err)
+	}
+	r = boundRun(measuredArrangement)
+	r.Fault, r.Judged.Failures, r.Limits.Before.MemoryMax = "one-copy-in-flight", []string{"slice 0 missed"}, "max"
+	if err := r.Settle(runProcesses); err == nil {
+		t.Fatal("the fault's run with no bound of memory was taken as the expected miss")
 	}
 }
 
-func TestSettleTakesTheDaysPaceBarsOutsideTheSmoke(t *testing.T) {
-	miss := fanouttest.Judged{Failures: []string{"replica day: 120.0 messages a second against 290"}}
-	if r, err := settled(t, Result{Mode: DayMode, Limits: boundLimits(), Run: doneRun(), Judged: miss}); err == nil || r.Pass {
-		t.Fatalf("a whole day that missed the pace: %v, pass %v; want a failure", err, r.Pass)
-	}
-	if r, err := settled(t, Result{Mode: DayMode, Limits: boundLimits(), Run: doneRun()}); err != nil || !r.Pass {
-		t.Fatalf("a whole day that kept the pace under the bound: %v, pass %v; want a pass", err, r.Pass)
-	}
-}
-
-func TestSettleTakesAFaultsWholeDayOnlyAsAMissOfThePaceUnderTheBound(t *testing.T) {
-	miss := fanouttest.Judged{Failures: []string{"replica day: 120.0 messages a second against 290"}}
-	r, err := settled(t, Result{Mode: DayMode, Fault: "one-copy-in-flight", Limits: boundLimits(), Run: doneRun(), Judged: miss})
-	if err != nil || r.Pass || r.Expected != ExpectFail {
-		t.Fatalf("the fault's day that missed the pace: %v, pass %v, expected %q; want the expected fail", err, r.Pass, r.Expected)
-	}
-	if _, err := settled(t, Result{Mode: DayMode, Fault: "one-copy-in-flight", Limits: boundLimits(), Run: doneRun()}); err == nil || !strings.Contains(err.Error(), "one-copy-in-flight") {
-		t.Fatalf("the fault's day that kept the pace: %v, want an error naming the fault", err)
-	}
-	unbound := boundLimits()
-	unbound.Before.MemoryMax = "max"
-	if _, err := settled(t, Result{Mode: DayMode, Fault: "one-copy-in-flight", Limits: unbound, Run: doneRun(), Judged: miss}); err == nil {
-		t.Fatal("the fault's day that missed the pace with no memory bound was taken as the expected fail")
-	}
-}
-
-func TestSummarizeGivesTheVerdictTheBoundAndEachFailure(t *testing.T) {
-	r, _ := settled(t, Result{Mode: DayMode, Fault: "one-copy-in-flight", Limits: boundLimits(), Run: doneRun(), Judged: fanouttest.Judged{Failures: []string{"replica day: 120.0 messages a second against 290"}}})
+func TestSummarizeGivesTheOutcomeTheBoundAndEachReason(t *testing.T) {
+	r := boundRun(measuredArrangement)
+	r.Fault, r.Judged.Failures = "one-copy-in-flight", []string{"slice 0 read 120.0 messages a second, want at least 290"}
+	_ = r.Settle(runProcesses)
 	summary := Summarize(r)
-	for _, want := range []string{"pace FAIL (expected: fail)", "fault one-copy-in-flight", "cpu.max 200000 100000", "memory.max 8589934592", "1.50 cores", "failed: replica day: 120.0 messages a second against 290"} {
+	for _, want := range []string{"pace MISS (expected: miss)", "fault one-copy-in-flight", "cpu.max 200000 100000", "memory.max 8589934592", "1.50 cores", "missed: slice 0 read 120.0 messages a second, want at least 290"} {
 		if !strings.Contains(summary, want) {
 			t.Errorf("the summary lacks %q:\n%s", want, summary)
 		}
 	}
 }
 
+func TestTheSummaryShowsTheDisksOfTheWindowBesideTheMachinesLimit(t *testing.T) {
+	r := boundRun(measuredArrangement)
+	r.Node, r.MachineType, r.Replica.Beside = "node-7", "c3d-standard-8", true
+	r.DiskWrites = []DiskWrites{{PerSecond: 4590, Name: "the smaller machine"}, {PerSecond: 9180, Name: "measured"}}
+	r.Servers.Versions = []string{"nats-server v2, git commit a", "nats-server v2, git commit b", "nats-server v2, git commit c"}
+	began := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	from, to := began.Add(r.Arrangement.Lead), began.Add(r.Arrangement.Lead+r.Arrangement.Span)
+	r.Servers.Apart, r.Servers.Restarted = true, []string{"n2 at noon"}
+	r.Servers.Clocks = []fanouttest.ClockReading{{At: began, Ahead: []float64{0.001, -0.002, 0}, Unknown: []float64{0.0005, 0.0005, 0.0005}}}
+	r.Limits.Use = &fanouttest.MachineUse{CPUMax: "200000 100000", Usable: 2, NodeCores: 16}
+	for i, name := range []string{"loader", "n1", "n2", "n3"} {
+		r.Servers.Use = append(r.Servers.Use, fanouttest.PlaceUse{Process: fanouttest.ProcessUse{Process: name}, Machine: fanouttest.MachineUse{NodeCores: 16, Usable: 16}})
+		if i > 0 {
+			r.Servers.Members = append(r.Servers.Members, fanouttest.MemberAbout{Machine: "machine of " + name, Node: "node-" + name, MachineType: "c3d-highmem-8", Program: fanouttest.File{SHA256: "sum of " + name}})
+			r.Servers.DiskUse = append(r.Servers.DiskUse, fanouttest.DiskUse{Disk: "/data, ext4 on /dev/sdb", Device: "sdb"})
+		}
+	}
+	r.ServerCores, r.ServerCoresHigh, r.Servers.Use[3].Process.PeakCores = 5, 3, 3.5
+	writes := int64(0)
+	for at := from.Add(-10 * time.Second); !at.After(to.Add(10 * time.Second)); at = at.Add(time.Second) {
+		seconds := at.Sub(from).Seconds()
+		switch {
+		case at.Before(from) || at.After(to):
+			writes += 90000
+		case at.Equal(from.Add(time.Minute)):
+			writes += 2295
+		default:
+			writes += 100
+		}
+		for i := range r.Servers.DiskUse {
+			disk := &r.Servers.DiskUse[i]
+			disk.Marks = append(disk.Marks, fanouttest.DiskMark{At: at, DiskCounts: fanouttest.DiskCounts{Writes: writes * int64(1+i)}})
+			disk.Syncs = append(disk.Syncs, fanouttest.TimedSync{At: at, Seconds: 0.0016})
+		}
+		for i := range r.Servers.Use {
+			machine := &r.Servers.Use[i].Machine
+			machine.Marks = append(machine.Marks, fanouttest.MachineMark{At: at, Container: seconds, Node: 5 * seconds})
+		}
+		if done := to.Add(-3 * time.Second); !at.After(done) {
+			r.Limits.Use.Marks = append(r.Limits.Use.Marks, fanouttest.MachineMark{At: at, Container: 0.5 * seconds})
+		}
+	}
+	dir := t.TempDir()
+	rec := &Record{Result: r, Loaded: &fanouttest.Loaded{Began: began}}
+	rec.window = &fanouttest.Window{Arrangement: r.Arrangement}
+	summary, _ := rec.Judge(runProcesses, dir)
+	for _, want := range []string{
+		"machine of the loader and the replica: c3d-standard-8, node-7",
+		"n2: c3d-highmem-8 node-n2, nats-server v2, git commit b, its program's sha256 sum of n2",
+		"the servers run on 3 machines, apart from the loader's: true",
+		"A SERVER ABOVE 3 CORES IN ITS BUSIEST SECOND: n3 3.50\n",
+		"servers' CPU in the busiest second of each: n1 0.00, n2 0.00, n3 3.50, of the 5 cores that each may use",
+		"A SERVER RESTARTED BETWEEN ITS START AND THE END OF THE RUN: n2 at noon",
+		"the machine 5.00 cores, of which it and the replica took 1.50 and everything else 3.50",
+		"the machine 5.00 cores, of which it took 1.00 and everything else 4.00",
+		"the machine of n3 at 31.2%",
+		"replica's CPU: at most 25.0% of its limit, in the minute from 12:0", " of 2 minutes",
+		`disk of n1 in the window: /data, ext4 on /dev/sdb, device "sdb"`,
+		"median 1.60 ms, p99 1.60 ms, most 1.60 ms over 121",
+		"its busiest second of writes is 50% of 4590 (the smaller machine), 25% of 9180 (measured)",
+		"its busiest second of writes is 100% of 4590 (the smaller machine), 50% of 9180 (measured)",
+		"all of the servers' disks together: 710 writes/s (busiest second 13770)",
+	} {
+		if !strings.Contains(summary, want) {
+			t.Errorf("the summary lacks %q:\n%s", want, summary)
+		}
+	}
+	if clocks := rec.Clocks(); !strings.HasPrefix(clocks, "D, by which two of the machines' clocks can have differed: 4.00 ms at most, over 1 readings") || !strings.HasPrefix(summary, clocks+"\n") {
+		t.Errorf("the clocks: %q, want 4 ms at the top of the summary:\n%s", clocks, summary)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "result.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var back Result
+	if err := json.Unmarshal(data, &back); err != nil || back.Servers.AllDisks.Writes.Most != 6*2295 || len(back.Servers.DiskUse)+len(back.Servers.Use[1].Machine.Marks) != 0 || len(rec.Result.Servers.DiskUse) != 3 || len(rec.Result.Servers.Use[1].Machine.Marks) == 0 {
+		t.Fatalf("result.json: %+v, %v; want the busiest second, and the raw readings in the record alone", back.Servers.AllDisks, err)
+	}
+	table := unpacked(t, filepath.Join(dir, "disks.tsv.gz"))
+	if lines := strings.Split(strings.TrimSpace(table), "\n"); len(lines) != 141 || !strings.HasPrefix(lines[70], "2026-12-30T12:01:00.000Z\t60.0\t13770\t2295\t") {
+		t.Fatalf("the seconds of the disks: %d lines, of which one is %q; want 141 with the busiest second in its place", len(lines), lines[min(70, len(lines)-1)])
+	}
+}
+
+func unpacked(t *testing.T, path string) string {
+	t.Helper()
+	file, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	packed, err := gzip.NewReader(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, err := io.ReadAll(packed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(text)
+}
+
+func TestOnlyAMeasuredLoadIsPlayedShort(t *testing.T) {
+	a, err := Arrange("burst", true, 5*time.Second)
+	if err != nil || !a.Short || !a.JudgeQuiet || a.Span != 5*time.Second || a.Lead != 5*time.Second {
+		t.Fatalf("a short play of a burst: %+v, %v; want 5 s of it with its quiet copies judged", a, err)
+	}
+	if a, err := Arrange("burst", false, 0); err != nil || a.Short || a.JudgeQuiet {
+		t.Fatalf("a burst: %+v, %v; want it whole", a, err)
+	}
+	for _, c := range []struct {
+		name  string
+		short time.Duration
+	}{{"burst", -time.Second}, {fanouttest.Smoke, time.Second}, {"no such load", 0}} {
+		if a, err := Arrange(c.name, false, c.short); err == nil {
+			t.Errorf("%s played for %s: %+v, want an error", c.name, c.short, a)
+		}
+	}
+}
+
+func TestTheServersArchiveIsRefusedUnderAnotherChecksum(t *testing.T) {
+	archive := filepath.Join(t.TempDir(), "server.tar.gz")
+	file, err := os.Create(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	packed := gzip.NewWriter(file)
+	entries := tar.NewWriter(packed)
+	const program = "a server"
+	for name, body := range map[string]string{"release/LICENSE": "text", "release/nats-server": program} {
+		if err := entries.WriteHeader(&tar.Header{Name: name, Typeflag: tar.TypeReg, Mode: 0o755, Size: int64(len(body))}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := entries.Write([]byte(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := errors.Join(entries.Close(), packed.Close(), file.Close()); err != nil {
+		t.Fatal(err)
+	}
+	is, err := fanouttest.HashFile(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sum := range []string{is.SHA256, ""} {
+		path, err := UnpackServer(archive, sum, t.TempDir())
+		if err != nil {
+			t.Fatalf("the archive under the checksum %q: %v", sum, err)
+		}
+		if got, err := os.ReadFile(path); err != nil || string(got) != program {
+			t.Fatalf("the unpacked server holds %q, %v; want %q", got, err, program)
+		}
+	}
+	dir := t.TempDir()
+	if path, err := UnpackServer(archive, strings.Repeat("0", 64), dir); err == nil || !strings.Contains(err.Error(), is.SHA256) {
+		t.Fatalf("an archive of another checksum gave %q, %v; want an error with its own", path, err)
+	}
+	if left, err := os.ReadDir(dir); err != nil || len(left) != 0 {
+		t.Fatalf("a refused archive left %v, %v; want nothing unpacked", left, err)
+	}
+}
+
 func TestWriteKeepsTheSummaryAndTheRecordInTheOutputs(t *testing.T) {
-	r, _ := settled(t, Result{Mode: SmokeMode, Limits: boundLimits(), Run: doneRun(), Excluded: []Excluded{{Patch: "p.patch", Reason: "a measured run's"}}})
+	r := boundRun(fanouttest.Arrangement{Name: fanouttest.Smoke, Sets: 1})
+	r.Excluded = []Excluded{{Patch: "p.patch", Reason: "a measured run's"}}
+	_ = r.Settle(runProcesses)
 	dir := t.TempDir()
 	summary, err := Write(r, dir)
 	if err != nil {
@@ -147,7 +389,22 @@ func TestWriteKeepsTheSummaryAndTheRecordInTheOutputs(t *testing.T) {
 		t.Fatal(err)
 	}
 	var back Result
-	if err := json.Unmarshal(data, &back); err != nil || !back.Pass || len(back.Excluded) != 1 || back.Limits.Before.CPUMax != "200000 100000" {
+	if err := json.Unmarshal(data, &back); err != nil || back.Outcome != Passed || len(back.Excluded) != 1 || back.Limits.Before.CPUMax != "200000 100000" {
 		t.Fatalf("result.json reads back as %+v, %v; want the passed smoke with its excluded patch and its bound", back, err)
+	}
+}
+
+func TestTheSummaryCountsTheRequestsWithoutAnAnswerAlsoWhereThereWereNone(t *testing.T) {
+	const none = "requests without an answer: 0 waits, the longest 0.00 s; 0 requests ended at their limit; 0 new starts of a log reader, 0 unknown errors; 0 reads of an owner's key after a refusal or a wait"
+	if got := unansweredSummary(make([]fanouttest.SliceRun, 8)); got != none {
+		t.Errorf("a run whose every request was answered: %q, want %q", got, none)
+	}
+	const some = "requests without an answer: 2 waits, the longest 3.50 s; 1 requests ended at their limit; 1 new starts of a log reader, 1 unknown errors; 5 reads of an owner's key after a refusal or a wait"
+	runs := []fanouttest.SliceRun{
+		{OwnerReads: 2, Notes: []fanouttest.Note{{Kind: unanswered.Limit, Took: 9e9}, {Kind: unanswered.Waited, Took: 35e8}, {Kind: unanswered.Restarted}}},
+		{OwnerReads: 3, Notes: []fanouttest.Note{{Kind: unanswered.Unknown}, {Kind: unanswered.Waited, Took: 1e9}}},
+	}
+	if got := unansweredSummary(runs); got != some {
+		t.Errorf("two slices' waits: %q, want %q", got, some)
 	}
 }

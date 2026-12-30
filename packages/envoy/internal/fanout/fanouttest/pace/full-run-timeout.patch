@@ -1,15 +1,12 @@
 diff --git a/.bazelrc b/.bazelrc
 --- a/.bazelrc
 +++ b/.bazelrc
-@@ -39,7 +39,7 @@
- build:ci --local_resources=memory=HOST_RAM*0.5
+@@ -40,4 +40,4 @@
  test:ci --config=ci-test-env
  test:ci --experimental_ui_max_stdouterr_bytes=-1
 -test:ci --test_timeout=60,300,900,4200
 +test:ci --test_timeout=60,300,900,14700
  
- build:remote --keep_going
- build:remote --noremote_local_fallback
 diff --git a/packages/envoy/internal/fanout/fanouttest/pace/BUILD.bazel b/packages/envoy/internal/fanout/fanouttest/pace/BUILD.bazel
 --- a/packages/envoy/internal/fanout/fanouttest/pace/BUILD.bazel
 +++ b/packages/envoy/internal/fanout/fanouttest/pace/BUILD.bazel

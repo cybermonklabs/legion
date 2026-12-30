@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -14,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/fanout/route"
+	"github.com/sjawhar/envoy/internal/fanout/unanswered"
 )
 
 // ErrClosed means the reader has been closed.
@@ -27,10 +30,13 @@ const (
 	pullBatchBytes    = 4 << 20
 )
 
-// Option configures a reader's look-ahead window.
+// Option configures a reader.
 type Option func(*options) error
 
-type options struct{ window int }
+type options struct {
+	window int
+	note   func(unanswered.Note)
+}
 
 // WithWindow limits one reader to between one and DefaultWindow messages read ahead.
 func WithWindow(n int) Option {
@@ -41,6 +47,12 @@ func WithWindow(n int) Option {
 		o.window = n
 		return nil
 	}
+}
+
+// WithNotes tells note of each wait for a missing answer, each request that ended at its limit, each new
+// start and each unknown error, from within Next.
+func WithNotes(note func(unanswered.Note)) Option {
+	return func(o *options) error { o.note = note; return nil }
 }
 
 // Info is the leader's log identity, settings, bounds and clock at one read.
@@ -62,7 +74,7 @@ func Open(ctx context.Context, js jetstream.JetStream, stream string, from uint6
 			return nil, err
 		}
 	}
-	r := &Reader{js: js, stream: stream, next: from, window: cfg.window}
+	r := &Reader{js: js, stream: stream, next: from, window: cfg.window, wait: unanswered.Wait{What: "log", Note: cfg.note}}
 	info, err := r.Info(ctx)
 	if err != nil {
 		return nil, err
@@ -76,10 +88,52 @@ func Open(ctx context.Context, js jetstream.JetStream, stream string, from uint6
 	return r, nil
 }
 
-// Next returns only in-order deliveries of this reader's consumer.
+// Next returns only in-order deliveries of this reader's consumer. Of all errors only the few that no
+// further request can mend end it: after each other one it reads on, for as long as ctx lives.
 func (r *Reader) Next(ctx context.Context) (route.Message, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	for {
+		m, err := r.read(ctx)
+		if err == nil {
+			r.wait.End()
+			return m, nil
+		}
+		switch {
+		case r.ctx.Err() != nil:
+			err = ErrClosed
+		case ctx.Err() != nil:
+			err = ctx.Err()
+		case r.terminal == nil && !oneOf(err, endings):
+			r.readOn(ctx, err)
+			continue
+		}
+		r.wait.End()
+		return route.Message{}, err
+	}
+}
+
+func (r *Reader) readOn(ctx context.Context, err error) {
+	now := time.Now()
+	slog.WarnContext(ctx, "fanout: the log's reader asks again", "stream", r.stream, "next", r.next, "error", err)
+	if !unanswered.Is(err) && !oneOf(err, interruptions) {
+		r.note(unanswered.Note{Kind: unanswered.Unknown, At: now, Err: err})
+	}
+	sent := now
+	if errors.Is(err, unanswered.ErrLimit) {
+		sent = now.Add(-r.js.Options().DefaultTimeout)
+	}
+	_ = r.wait.Again(ctx, sent, err)
+}
+
+func (r *Reader) note(n unanswered.Note) {
+	if r.wait.Note != nil {
+		n.What = r.wait.What
+		r.wait.Note(n)
+	}
+}
+
+func (r *Reader) read(ctx context.Context) (route.Message, error) {
 	for {
 		if r.ctx.Err() != nil {
 			return route.Message{}, ErrClosed
@@ -130,12 +184,15 @@ func (r *Reader) Next(ctx context.Context) (route.Message, error) {
 			if err := r.createConsumer(ctx); err != nil {
 				return route.Message{}, err
 			}
+			r.note(unanswered.Note{Kind: unanswered.Restarted, At: time.Now()})
 		}
 		if r.batch == nil {
 			fetchCtx, cancel := context.WithCancel(r.ctx)
+			r.beforePull = r.js.Conn().LastError()
 			batch, err := r.handle.Fetch(min(r.window, pullBatchMessages), jetstream.FetchContext(fetchCtx), jetstream.FetchHeartbeat(time.Second), jetstream.FetchMaxBytes(pullBatchBytes))
 			if err != nil {
 				cancel()
+				r.leaveConsumer()
 				return route.Message{}, err
 			}
 			r.batchCancel = cancel
@@ -150,23 +207,20 @@ func (r *Reader) Next(ctx context.Context) (route.Message, error) {
 			if !ok {
 				err := r.batch.Error()
 				r.endBatch()
-				if replaceConsumer(err) {
-					if err := r.resetConsumer(ctx); err != nil {
-						return route.Message{}, err
-					}
+				if err == nil {
+					r.wait.End()
 					continue
 				}
-				if err != nil {
-					return route.Message{}, err
+				if refused := r.missingRight(r.beforePull, r.api("CONSUMER.MSG.NEXT."+r.stream+"."+r.consumer)); refused != nil {
+					err = refused
 				}
-				continue
+				r.leaveConsumer()
+				return route.Message{}, err
 			}
 			m, accepted, err := r.accept(delivered)
 			if errors.Is(err, errDeliveryOrder) {
-				if err := r.resetConsumer(ctx); err != nil {
-					return route.Message{}, err
-				}
-				continue
+				r.leaveConsumer()
+				return route.Message{}, err
 			}
 			if err != nil {
 				r.terminal = err
@@ -202,7 +256,7 @@ func (r *Reader) Close() error {
 
 // Info reads the log's identity, bounds and settings at its leader.
 func (r *Reader) Info(ctx context.Context) (Info, error) {
-	stream, err := r.js.Stream(ctx, r.stream)
+	stream, err := ask(ctx, r, r.api("STREAM.INFO."+r.stream), func(ctx context.Context) (jetstream.Stream, error) { return r.js.Stream(ctx, r.stream) })
 	if err != nil {
 		return Info{}, err
 	}
@@ -227,7 +281,7 @@ func (r *Reader) Get(ctx context.Context, seq uint64) (route.Message, error) {
 	if len(raw.Header) != 0 {
 		header, err = nats.DecodeHeadersMsg(raw.Header)
 		if err != nil {
-			return route.Message{}, err
+			return route.Message{}, fmt.Errorf("%w of %d: %w", errStoredHeader, seq, err)
 		}
 	}
 	m := route.Message{LogID: r.logID, Seq: raw.Sequence, StoredAt: raw.Time.UnixNano(), Subject: raw.Subject, Header: header, Data: raw.Data}
@@ -237,23 +291,75 @@ func (r *Reader) Get(ctx context.Context, seq uint64) (route.Message, error) {
 	return m, nil
 }
 
-var errDeliveryOrder = errors.New("delivery out of order")
+var (
+	errDeliveryOrder = errors.New("delivery out of order")
+	errStoredHeader  = errors.New("unreadable stored header")
+)
 
-func replaceConsumer(err error) bool {
-	return errors.Is(err, jetstream.ErrNoHeartbeat) ||
-		errors.Is(err, jetstream.ErrConsumerDeleted) ||
-		errors.Is(err, jetstream.ErrConsumerNotFound) ||
-		errors.Is(err, jetstream.ErrConsumerLeadershipChanged) ||
-		errors.Is(err, nats.ErrNoResponders) ||
-		errors.Is(err, errDeliveryOrder)
+// endings are the errors that end a reading: nothing that the reader asks for again can mend them.
+var endings = []error{jetstream.ErrStreamNotFound, nats.ErrPermissionViolation, nats.ErrConnectionClosed, errStoredHeader}
+
+// interruptions are the known ends of a pull that a new consumer mends.
+var interruptions = []error{
+	jetstream.ErrNoHeartbeat, jetstream.ErrConsumerDeleted, jetstream.ErrConsumerNotFound, jetstream.ErrConsumerLeadershipChanged,
+	jetstream.ErrServerShutdown, jetstream.ErrBatchCompleted, errDeliveryOrder,
+}
+
+func oneOf(err error, of []error) bool {
+	return slices.ContainsFunc(of, func(one error) bool { return errors.Is(err, one) })
+}
+
+// ask sends one request of the reader on subject, or on one that starts with it.
+func ask[T any](ctx context.Context, r *Reader, subject string, request func(context.Context) (T, error)) (T, error) {
+	before := r.js.Conn().LastError()
+	answer, err := unanswered.Ask(ctx, r.js.Options().DefaultTimeout, request)
+	if unanswered.Is(err) {
+		if refused := r.missingRight(before, subject); refused != nil {
+			err = refused
+		}
+	}
+	return answer, err
+}
+
+// missingRight tells a request without an answer from one that the reader has no right to send, or whose
+// answer it has no right to hear: a server answers neither, and the client keeps the refusal only as the
+// connection's last error. before is what that error was when the request went.
+func (r *Reader) missingRight(before error, subject string) error {
+	conn := r.js.Conn()
+	last := conn.LastError()
+	if last == before || !errors.Is(last, nats.ErrPermissionViolation) {
+		return nil
+	}
+	inbox := strings.TrimSuffix(conn.Opts.InboxPrefix, ".")
+	if inbox == "" {
+		inbox = strings.TrimSuffix(nats.InboxPrefix, ".")
+	}
+	if refused, sent := bus.RefusedPublishSubject(last); sent && strings.HasPrefix(refused, subject) || strings.Contains(last.Error(), `Subscription to "`+inbox) {
+		return last
+	}
+	return nil
+}
+
+func (r *Reader) api(request string) string {
+	opts := r.js.Options()
+	prefix := strings.TrimSuffix(opts.APIPrefix, ".")
+	if prefix == "" {
+		prefix = "$JS.API"
+		if opts.Domain != "" {
+			prefix = "$JS." + opts.Domain + ".API"
+		}
+	}
+	return prefix + "." + request
 }
 
 func (r *Reader) createConsumer(ctx context.Context) error {
-	handle, err := r.js.CreateConsumer(ctx, r.stream, jetstream.ConsumerConfig{
-		DeliverPolicy: jetstream.DeliverByStartSequencePolicy, OptStartSeq: r.next,
-		AckPolicy: jetstream.AckNonePolicy, ReplayPolicy: jetstream.ReplayInstantPolicy,
-		Replicas: 1, MemoryStorage: true, InactiveThreshold: 5 * time.Minute,
-		MaxWaiting: 1, MaxRequestBatch: r.window,
+	handle, err := ask(ctx, r, r.api("CONSUMER.CREATE."+r.stream+"."), func(ctx context.Context) (jetstream.Consumer, error) {
+		return r.js.CreateConsumer(ctx, r.stream, jetstream.ConsumerConfig{
+			DeliverPolicy: jetstream.DeliverByStartSequencePolicy, OptStartSeq: r.next,
+			AckPolicy: jetstream.AckNonePolicy, ReplayPolicy: jetstream.ReplayInstantPolicy,
+			Replicas: 1, MemoryStorage: true, InactiveThreshold: 5 * time.Minute,
+			MaxWaiting: 1, MaxRequestBatch: r.window,
+		})
 	})
 	if err != nil {
 		return err
@@ -271,13 +377,13 @@ func (r *Reader) endBatch() {
 	r.batch, r.messages = nil, nil
 }
 
-func (r *Reader) resetConsumer(ctx context.Context) error {
+// leaveConsumer gives up the reader's consumer for a new one. Nobody waits for its deletion: a consumer
+// whose server is gone gets none, and one that is not deleted ends by itself once it is unused.
+func (r *Reader) leaveConsumer() {
 	r.endBatch()
 	r.handle = nil
-	if err := r.js.DeleteConsumer(ctx, r.stream, r.consumer); err != nil && !errors.Is(err, jetstream.ErrConsumerNotFound) {
-		return err
-	}
-	return r.createConsumer(ctx)
+	conn := r.js.Conn()
+	_ = conn.PublishRequest(r.api("CONSUMER.DELETE."+r.stream+"."+r.consumer), conn.NewInbox(), nil)
 }
 
 type storedMessage struct {
@@ -289,21 +395,11 @@ type storedMessage struct {
 }
 
 func (r *Reader) raw(ctx context.Context, seq uint64) (*storedMessage, error) {
-	if _, ok := ctx.Deadline(); !ok {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, r.js.Options().DefaultTimeout)
-		defer cancel()
-	}
-	opts := r.js.Options()
-	prefix := strings.TrimSuffix(opts.APIPrefix, ".")
-	if prefix == "" {
-		prefix = "$JS.API"
-		if opts.Domain != "" {
-			prefix = "$JS." + opts.Domain + ".API"
-		}
-	}
-	request := append(strconv.AppendUint([]byte(`{"seq":`), seq, 10), '}')
-	reply, err := r.js.Conn().RequestWithContext(ctx, prefix+".STREAM.MSG.GET."+r.stream, request)
+	body := append(strconv.AppendUint([]byte(`{"seq":`), seq, 10), '}')
+	subject := r.api("STREAM.MSG.GET." + r.stream)
+	reply, err := ask(ctx, r, subject, func(ctx context.Context) (*nats.Msg, error) {
+		return r.js.Conn().RequestWithContext(ctx, subject, body)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -315,8 +411,11 @@ func (r *Reader) raw(ctx context.Context, seq uint64) (*storedMessage, error) {
 		return nil, err
 	}
 	if response.Error != nil {
-		if response.Error.ErrorCode == jetstream.JSErrCodeMessageNotFound {
+		switch response.Error.ErrorCode {
+		case jetstream.JSErrCodeMessageNotFound:
 			return nil, nats.ErrMsgNotFound
+		case jetstream.JSErrCodeStreamNotFound:
+			return nil, jetstream.ErrStreamNotFound
 		}
 		return nil, response.Error
 	}
