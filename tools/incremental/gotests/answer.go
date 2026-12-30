@@ -329,7 +329,9 @@ func (a *answering) packages(patterns []string) ([]string, error) {
 	if a.ready != nil {
 		return []string{a.ready.Name}, nil
 	}
-	args := append([]string{"list", "-f", "{{if or .TestGoFiles .XTestGoFiles}}{{.ImportPath}}{{end}}"}, a.flags.args()...)
+	// Without -buildvcs=false the go command asks git for the state of the whole repository, to stamp each program with it. No name
+	// needs that, and in a large repository it takes seconds, in each run.
+	args := append([]string{"list", "-buildvcs=false", "-f", "{{if or .TestGoFiles .XTestGoFiles}}{{.ImportPath}}{{end}}"}, a.flags.args()...)
 	out, err := command(a.ctx, a.root, "go", append(args, patterns...)...)
 	names := []string{}
 	for _, one := range strings.Fields(out) {
