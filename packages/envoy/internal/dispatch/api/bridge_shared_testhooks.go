@@ -79,7 +79,11 @@ var CallerRuleAuthForTest = callerRuleAuth
 
 var CallerRuleScopesForTest = callerRuleScopes
 
+type CapabilityCheckAnswerForTest = capabilityCheckAnswer
+
 type CheckBlockRefForTest = checkBlockRef
+
+type CheckResultRecordedForTest = checkResultRecorded
 
 func CheckStateAtCheckForTest(v *checkStateAt) *string { return &v.check }
 

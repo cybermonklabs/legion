@@ -94,8 +94,8 @@ func TestEveryGoingActionAcceptsItsExampleAndRefusesAMissingArgument(t *testing.
 	}
 	for _, action := range catalogue.Actions() {
 		t.Run(action.Action, func(t *testing.T) {
-			var example map[string]any
-			if err := json.Unmarshal(action.Example, &example); err != nil {
+			example, err := goingtools.DecodeArguments(action.Example)
+			if err != nil {
 				t.Fatalf("decode the example call: %v", err)
 			}
 			if refusal := core.CheckGoingArgumentsForTest(action.Request, example); refusal != "" {
@@ -210,10 +210,10 @@ func TestAGoingResultCallNamingAProjectFillsNoRoute(t *testing.T) {
 	if !held {
 		t.Fatal("the catalogue holds no dispatch_result")
 	}
-	if route, _, chosen := core.ChooseGoingRouteForTest(entry, map[string]any{
+	if route, _, chosen := core.ChooseGoingRouteForTest(entry, apitest.GoingArguments(t, map[string]any{
 		"project": "ACME", "check": "p-1", "verdict": "pass",
 		"commit": "1111111111111111111111111111111111111111",
-	}, ""); chosen {
+	}), ""); chosen {
 		t.Fatalf("the project form takes %s %s, want no row", route.Method, route.Pattern)
 	}
 	reason := core.GoingNoRouteReason(entry)
@@ -293,7 +293,7 @@ func TestAGoingCallerSendsTheDeleteCountOnlyAsTheWritesOwn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("a call naming the count in the body: %v", err)
 	}
-	if count := sent.Body["delete_count"]; count != 2 {
+	if count := sent.Body["delete_count"]; count != float64(2) {
 		t.Errorf("the write's delete_count is %v, want 2", count)
 	}
 	for _, args := range []map[string]any{
@@ -385,8 +385,8 @@ func TestTheGoingCatalogueIsMountedOnTheServedTable(t *testing.T) {
 		resolve := actions["dispatch_resolve_ask"].Routes
 		if len(resolve) != 2 || resolve[0].Method != http.MethodPut || resolve[0].Pattern != "/api/v2/asks/{id}/state" ||
 			resolve[1].Method != http.MethodPut || resolve[1].Pattern != "/api/v2/asks/{id}/state" ||
-			!reflect.DeepEqual(resolve[0].Body, map[string]any{"state": "resolved"}) ||
-			!reflect.DeepEqual(resolve[1].Body, map[string]any{"state": "retracted"}) {
+			!reflect.DeepEqual(resolve[0].Body, map[string]json.RawMessage{"state": json.RawMessage(`"resolved"`)}) ||
+			!reflect.DeepEqual(resolve[1].Body, map[string]json.RawMessage{"state": json.RawMessage(`"retracted"`)}) {
 			t.Fatalf("the ask resolve names the routes %+v, want PUT /api/v2/asks/{id}/state carrying state resolved, then retracted", resolve)
 		}
 	})
