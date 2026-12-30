@@ -807,7 +807,7 @@ func taskCloseRetroClaims(ctx context.Context, tx pgx.Tx, issue record.Issue, re
 			join issues i on i.key = team.issue
 			join claims c on c.token = l.claim_token and c.issue = i.key
 			left join pending_task_deliveries d on d.claim_token = c.token
-			where l.issue = $1 and c.tree = $1 and c.project = $2
+			where l.issue = $1 and c.tree = i.tree and c.project = $2
 			  and l.task_key = $3 and l.attempt = $4::uuid and l.launch = $5 and l.team_run = $6::uuid
 			  and l.session = $7 and c.session = l.session and l.session <> '' and l.ended_at is null
 			  and i.stopped_by = '' and not c.over and c.state in ('ready', 'idle', 'working')
@@ -891,8 +891,6 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 	}
 	for _, member := range members {
 		if member.Key != root.Key && member.Closed() {
-			// The member's own close ended its agents, but for a retro or a check that goes on after it. The
-			// retro may be a task that only Dispatch knows, so the pod pass ends what is left (LeftPodClose).
 			continue
 		}
 		if holding && (member.Key != root.Key && member.StoppedBy != "" || member.Key == root.Key && !stopNeedsRelease(ctx, root)) || fenced[member.Key] {

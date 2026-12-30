@@ -294,6 +294,43 @@ func (s *Store) TreeLive(ctx context.Context, project, tree string) (bool, error
 	return live, nil
 }
 
+// PutTaskClaimsIntoTheirIssuesTree moves the claims that an earlier release stored under a child's own key as
+// their tree when a task started them. The change of the column alone leaves a turn in progress as it is. A
+// claim of a tree that is still live under that key stays there, since that tree's own stops end it.
+func (s *Store) PutTaskClaimsIntoTheirIssuesTree(ctx context.Context, project string) error {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return err
+	}
+	err := TransactScoped(ctx, s.pool, "put task claims into their issue's tree", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, taskClaimsJoinTheirIssuesTree, project)
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("put %s's task claims into their issue's tree: %w", project, err)
+	}
+	return nil
+}
+
+const taskClaimsJoinTheirIssuesTree = `update claims c set tree = i.tree, tree_epoch = 0
+	from issues i
+	where c.project = lower($1) and i.key = c.issue and c.tree = c.issue and i.tree <> c.issue
+		and exists (select 1 from task_agent_launches l where l.claim_token = c.token)
+		and not exists (select 1 from tree_lifecycles t
+			where t.project = c.project and t.tree = c.tree and t.cleanup_confirmed_at is null)`
+
+// IssueTree reads the key of the root whose tree holds the issue, which is the issue's own key for a root.
+func (s *Store) IssueTree(ctx context.Context, project, issue string) (string, error) {
+	tree, err := ReadOnly(ctx, s.pool, "read the issue's tree", func(ctx context.Context, tx pgx.Tx) (string, error) {
+		var tree string
+		err := tx.QueryRow(ctx, `select tree from issues where key = $1 and lower(project) = lower($2)`, issue, project).Scan(&tree)
+		return tree, err
+	})
+	if err != nil {
+		return "", fmt.Errorf("read the tree of %s: %w", issue, err)
+	}
+	return tree, nil
+}
+
 // TreeCleanupBegun reports whether the cleanup of the tree that holds the issue is reserved or confirmed.
 func (s *Store) TreeCleanupBegun(ctx context.Context, project, issue string) (bool, error) {
 	begun, err := ReadOnly(ctx, s.pool, "read the cleanup of the issue's tree", func(ctx context.Context, tx pgx.Tx) (bool, error) {

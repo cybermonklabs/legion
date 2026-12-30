@@ -337,6 +337,9 @@ func TestEveryStoreStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 	t.Run("the boot's retirement", func(t *testing.T) {
 		keys = append(keys, runPlanRows(t, newWriteFixture(t, pgplan.ClaimsFixture, retireSeed), retireRows())...)
 	})
+	t.Run("the boot's move of task claims", func(t *testing.T) {
+		keys = append(keys, runPlanRows(t, newWriteFixture(t, pgplan.ClaimsFixture, taskTreeSeed), taskTreeRows())...)
+	})
 	if t.Failed() {
 		return
 	}
@@ -366,6 +369,26 @@ func retireRows() []planRow {
 				queued, err := tx.Exec(ctx, queueSandboxCheckCloses, "legion")
 				if err == nil && queued.RowsAffected() != 1 {
 					err = fmt.Errorf("the close queued %d rows, want its one issue suspension", queued.RowsAffected())
+				}
+				return err
+			})
+		}),
+	}
+}
+
+const taskTreeSeed = `update claims set tree = issue where token = 'legion-legion-legion-7-implementer';
+insert into task_issue_custody (issue) values ('LEGION-7');
+insert into task_agent_launches (issue, task_key, attempt, launch, claim_token, team_run)
+	select issue, 'build', gen_random_uuid(), 1, 'legion-legion-legion-7-implementer', team_run from task_issue_custody;
+analyze claims, issues, task_agent_launches, tree_lifecycles`
+
+func taskTreeRows() []planRow {
+	return []planRow{
+		one("internal/store Store.PutTaskClaimsIntoTheirIssuesTree 1", byToken(), func(ctx context.Context, f *planFixture) error {
+			return f.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+				moved, err := tx.Exec(ctx, taskClaimsJoinTheirIssuesTree, "LEGION")
+				if err == nil && moved.RowsAffected() != 1 {
+					err = fmt.Errorf("the boot moved %d claims, want the task worker's one", moved.RowsAffected())
 				}
 				return err
 			})

@@ -1404,18 +1404,31 @@ func (r *Runtime) sweep(ctx context.Context, u *unstructured.Unstructured, contr
 	if home == tree {
 		return nil
 	}
-	if storedOwnsScopedVolume(u) {
-		kept, err := r.liveOtherSandboxHome(ctx, tree, home)
-		if err != nil {
-			return fmt.Errorf("reconcile orphans: %w", err)
-		}
-		if kept {
-			return nil
-		}
+	atHome, err := r.liveOtherSandboxHome(ctx, tree, home)
+	if err != nil {
+		return fmt.Errorf("reconcile orphans: %w", err)
+	}
+	if atHome && tree != issue && storedOwnsScopedVolume(u) {
+		return nil
 	}
 	s, err := decodeSandbox(u)
 	if err != nil {
 		return fmt.Errorf("reconcile orphans: decode Sandbox %s: %w", name, err)
+	}
+	if atHome && tree == issue {
+		_, err := r.patch(ctx, s, jsonPatchOp{Op: "test", Path: labelPatchPath(labelTree), Value: labelValue(tree)},
+			jsonPatchOp{Op: "add", Path: labelPatchPath(labelTree), Value: labelValue(home)})
+		switch {
+		case err == nil:
+			r.log.Info("sandbox runtime: relabelled a sandbox for the tree its issue is in, keeping its pod",
+				"sandbox", name, "uid", s.UID, "tree", tree, "for", home)
+		case fault.Kubernetes(fault.KubeSandboxPatch, err).RecognizedTransient():
+			r.log.Info("sandbox runtime: did not relabel a sandbox for the tree its issue is in; the orphan sweep decides it again",
+				"sandbox", name, "uid", s.UID, "tree", tree, "for", home, "error", err)
+		default:
+			return fmt.Errorf("reconcile orphans: relabel Sandbox %s for tree %s: %w", name, home, err)
+		}
+		return nil
 	}
 	if err := r.deleteFenced(ctx, s, "sandbox runtime: deleted an orphaned sandbox", "tree", tree); err != nil {
 		return fmt.Errorf("reconcile orphans: %w", err)

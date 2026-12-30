@@ -122,6 +122,9 @@ A turn that hangs inside the linger is the operator's to stop sooner:
 `legion claims stop` ends it at once, losing that turn, with the claim already re-pointed to the new tree, and `legion claims retry` relaunches its session there.
 A Sandbox the old tree left `Running`, none of whose claims runs any more, is relabelled and suspended in one patch fenced to the uid and resourceVersion it read, so the launch waits its pod out;
 while a claim of the old tree still runs, the launch is refused, naming it.
+A Sandbox labelled with its issue's own key while no tree of that key is live has no old tree to wait for.
+An earlier release labelled the Sandbox of a child that way when it started the child's worker for a Dispatch task.
+The launch then changes the label alone, and so does the orphan sweep where the issue is in a live tree, so the pod, the turns in it and its unpushed work stay.
 That holds whether the new tree's start or the old tree's cleanup comes first:
 a cleanup that reaches the issue first deletes its Sandbox, and the new tree's first launch makes one (above), while the orphan sweep keeps a Sandbox whose home is the tree it is labelled with.
 A Sandbox's home ends when its issue can no longer be admitted into that tree.

@@ -802,6 +802,9 @@ func firstClaim(claims []supervise.Claim, err error) (supervise.Claim, bool, err
 	return claims[0], true, nil
 }
 
+// GrantClaim reads the claim that session holds on the issue in the tree. A process sends the tree that its
+// registration answered, so the issue's own key also names the claim: a claim can move from that key to its
+// issue's tree while its process runs.
 func (s *Store) GrantClaim(ctx context.Context, project, issue, tree, session string) (supervise.Claim, bool, error) {
 	if storetext.Changes(issue) || storetext.Changes(tree) || session == "" {
 		return supervise.Claim{}, false, nil
@@ -810,7 +813,7 @@ func (s *Store) GrantClaim(ctx context.Context, project, issue, tree, session st
 		return queryClaims(ctx, tx, `with issue_claims as materialized (
 			select * from claims where issue = $1 and project = $2
 		) `+claimColumns+` from issue_claims c left join pending_task_deliveries d on d.claim_token = c.token
-			where c.tree = $3 and c.session = $4 and c.session <> '' order by c.token`, issue, project, tree, session)
+			where $3 in (c.tree, c.issue) and c.session = $4 and c.session <> '' order by c.token`, issue, project, tree, session)
 	})
 	return firstClaim(claims, err)
 }

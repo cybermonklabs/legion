@@ -349,7 +349,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		role = claim.RoleArchitect
 	}
 	byCommand := w.agentProgramRole != nil && w.agentProgramRole(role)
-	issue, tree := snapshot.Issue, snapshot.Issue
+	issue, tree := snapshot.Issue, ""
 	if outside := attempt.TeamIssue; outside != "" && outside != snapshot.Issue {
 		team, err := store.ReadTaskTeam(ctx, w.bootStore.Pool(), w.dispatchProject, outside, attempt.TeamRun)
 		if err != nil || !team.Admitted {
@@ -364,6 +364,11 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			name = fmt.Sprintf("task-%x", sum[:12])
 		} else {
 			name = string(podSlot)
+		}
+	} else {
+		var err error
+		if tree, err = w.bootStore.IssueTree(ctx, w.dispatchProject, issue); err != nil {
+			return err
 		}
 	}
 	mayLaunch := func(ctx context.Context) (bool, error) {
@@ -644,6 +649,11 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		}
 		defer unpin()
 	}
+	if c := m.View().Claim; c.Tree != tree && c.RunsNothing() {
+		if err := m.Retree(ctx, tree); err != nil {
+			return err
+		}
+	}
 	if err := w.takeTaskReadmission(ctx, m, issue); err != nil {
 		return err
 	}
@@ -697,6 +707,9 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 				launch.EndedAt != nil || launch.ProcessGeneration != 0 || launch.ProcessLocator != nil || launch.Session != "" {
 				if !noDelivery && c.Pending.TaskLaunch == nil && !c.Pending.Relaunch() &&
 					(c.Locator == nil || !c.ProcessEndedAt().IsZero()) && w.agentProgramRole != nil && w.agentProgramRole(c.Role) {
+					if allowed, err := mayLaunch(ctx); !allowed || err != nil {
+						return err
+					}
 					return m.StartTaskProcess(ctx, "", start, nil)
 				}
 				if noDelivery {
@@ -759,7 +772,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if readyProcess && outside && !outsideTaskSessionOwnsLaunch(c, launch, attempt.TeamRun) {
 		return nil
 	}
-	if readyProcess && !taskSessionPlacementMatches(snapshot, c, held, launch, attempt, binding.Repository) {
+	if readyProcess && !taskSessionPlacementMatches(snapshot, tree, c, held, launch, attempt, binding.Repository) {
 		if outside {
 			return nil
 		}
@@ -1272,7 +1285,7 @@ func outsideTaskSessionOwnsLaunch(c supervise.Claim, launch store.SavedTaskLaunc
 		launch.ProcessLocator.Claim == c.Locator.Claim && launch.ProcessLocator.Incarnation == c.Locator.Incarnation
 }
 
-func taskSessionPlacementMatches(snapshot dispatch.WorkflowSnapshot, c supervise.Claim, held []store.SavedTaskLaunch,
+func taskSessionPlacementMatches(snapshot dispatch.WorkflowSnapshot, tree string, c supervise.Claim, held []store.SavedTaskLaunch,
 	launch store.SavedTaskLaunch, attempt dispatch.WorkflowAttempt, repository string,
 ) bool {
 	want := taskBindingPlace(snapshot, launch.TaskLaunch)
@@ -1308,19 +1321,19 @@ func taskSessionPlacementMatches(snapshot dispatch.WorkflowSnapshot, c supervise
 		return live != nil && live.Workspace == want.Workspace && live.PlaceKey == want.PlaceKey &&
 			strings.EqualFold(live.Repository, repository)
 	}
-	return c.Issue == snapshot.Issue && (cmp.Or(c.SessionRun.Role, c.Role) == claim.RoleArchitect || issueSessionNeverPlaced(snapshot, c, launch)) &&
+	return c.Issue == snapshot.Issue && (cmp.Or(c.SessionRun.Role, c.Role) == claim.RoleArchitect || issueSessionNeverPlaced(snapshot, tree, c, launch)) &&
 		want.Workspace == "issue" && want.PlaceKey == snapshot.Issue &&
 		(c.WorkingRepository != nil || repository == "")
 }
 
 // issueSessionNeverPlaced answers whether a live session that no task launch holds runs where its
-// claim started it: in its issue's own tree. Once a claim other than an architect holds a task
+// claim started it: in the tree its issue is in. Once a claim other than an architect holds a task
 // launch, its supervisor starts a process only for a launch (supervise.Machine.launchGated), and
 // that launch stays bound to the process until the process ends. So a live process with no launch
 // bound to its generation started before any task reached the claim. Dispatch must name the
 // session on no launch but this one.
-func issueSessionNeverPlaced(snapshot dispatch.WorkflowSnapshot, c supervise.Claim, launch store.SavedTaskLaunch) bool {
-	if c.Session == "" || c.Tree != snapshot.Issue {
+func issueSessionNeverPlaced(snapshot dispatch.WorkflowSnapshot, tree string, c supervise.Claim, launch store.SavedTaskLaunch) bool {
+	if c.Session == "" || c.Tree != tree {
 		return false
 	}
 	for _, attempt := range snapshot.Attempts {

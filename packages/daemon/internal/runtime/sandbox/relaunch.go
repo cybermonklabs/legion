@@ -1250,17 +1250,21 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
 			// A warm pod its issue adopted carries no tree until its first launch writes it, in a
 			// patch of the tree label alone that ends no pod: no tree's role ran there before.
 			if s.Labels[labelPool] == poolGuest && s.Labels[labelTree] == "" && s.Labels[labelIssue] == labelValue(l.spec.Issue) {
-				return r.patch(ctx, s, jsonPatchOp{Op: "test", Path: "/metadata/resourceVersion", Value: s.ResourceVersion},
-					jsonPatchOp{Op: "add", Path: labelPatchPath(labelTree), Value: tree})
+				return r.patch(ctx, s, treeLabelOps(s, l.spec.Tree)...)
 			}
 			if refused != nil && s.ResourceVersion == refusedAt {
 				return nil, fmt.Errorf("relabel sandbox %s for tree %s: %w", l.name, tree, refused)
 			}
-			ops := []jsonPatchOp{
-				{Op: "test", Path: "/metadata/resourceVersion", Value: s.ResourceVersion},
-				{Op: "add", Path: labelPatchPath(labelTree), Value: tree},
+			ops := treeLabelOps(s, l.spec.Tree)
+			endsPod := s.mode() != modeSuspended
+			if endsPod && s.Labels[labelTree] == s.Labels[labelIssue] {
+				// Where no tree of the issue's own key is live, no role of another tree uses the pod, and
+				// its end would take the issue's unpushed work.
+				if endsPod, err = r.store.TreeLive(ctx, r.project, l.spec.Issue); err != nil {
+					return nil, fmt.Errorf("sandbox %s, made for tree %s: %w", l.name, s.Labels[labelTree], err)
+				}
 			}
-			if s.mode() != modeSuspended {
+			if endsPod {
 				if l.spec.WaitForPodRound {
 					pod, err := r.pinnedIssuePod(ctx, s)
 					if err != nil {
@@ -2354,6 +2358,13 @@ func (r *Runtime) patch(ctx context.Context, s *sandbox, ops ...jsonPatchOp) (*s
 		return nil, err
 	}
 	return decodeSandbox(u)
+}
+
+func treeLabelOps(s *sandbox, tree string) []jsonPatchOp {
+	return []jsonPatchOp{
+		{Op: "test", Path: "/metadata/resourceVersion", Value: s.ResourceVersion},
+		{Op: "add", Path: labelPatchPath(labelTree), Value: labelValue(tree)},
+	}
 }
 
 func sandboxPatchBody(uid types.UID, ops []jsonPatchOp) ([]byte, error) {
