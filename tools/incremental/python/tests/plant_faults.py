@@ -526,6 +526,41 @@ FAULTS = {
         'REAL_OF(__secure_getenv, "GLIBC_2.2.5", NULL);',
         "cell_of_the_table and __secure_getenv",
     ),
+    "the rights that a program asked for are not noted": (
+        "if ((rights & (R_OK | W_OK | X_OK)) && (!answer || refused(error)))",
+        "if (0)",
+        "which_rights",
+    ),
+    "each right that a program asked for is that to write": (
+        "const char said[3] = {(char)('0' + asked), given",
+        "const char said[3] = {'2', given",
+        "which_rights",
+    ),
+    "each right that a program asked for was refused": (
+        "given ? '1' : '0', 0};",
+        "'0', 0};",
+        "somebody_else_took",
+    ),
+    "an open for writing that was refused notes nothing": (
+        "if (refused(error) && path) note_rights(",
+        "if (0) note_rights(",
+        "which_rights",
+    ),
+    "a change of names that was refused notes nothing": (
+        "if (refused(error) && !(what & (LOOKS | OPENS | CUTS))) note_rights(",
+        "if (0) note_rights(",
+        "which_rights",
+    ),
+    "a change of names that was refused is for the name": (
+        "if (size > 0 && names) size = without_last_name(room, size);",
+        "",
+        "which_rights",
+    ),
+    "rights that a program set are not noted": (
+        "case SETS: if (answer >= 0) note_at('t', LOOKS, dir, path, from); ",
+        "case SETS: ",
+        "which_rights",
+    ),
     "an append is a read": (
         "     : ((flags) & O_ACCMODE) == O_WRONLY ? 'a' \\",
         "     : ((flags) & O_ACCMODE) == O_WRONLY ? 'b' \\",

@@ -12,9 +12,10 @@ import shutil
 import subprocess
 import sys
 import textwrap
+import threading
 import time
 import zlib
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 
 import pytest
 
@@ -1099,3 +1100,73 @@ def test_where_it_looked_after_a_change_of_its_own(work: str, seen: list[str], s
     """Of Python and of a program nobody knows which came first: then it counts as if it did."""
     (one,) = stages("import subprocess\n" + textwrap.dedent(work))
     assert one["own_seen"] == seen
+
+
+@pytest.fixture
+def rights(root: pathlib.Path) -> Iterator[pathlib.Path]:
+    """What nobody may write, beside what the user may."""
+    for path in ("closed.txt", "open.txt", "shut/there"):
+        (root / path).parent.mkdir(exist_ok=True)
+        (root / path).write_text("old")
+    (root / "closed.txt").chmod(0o444)
+    (root / "shut").chmod(0o555)
+    yield root
+    (root / "shut").chmod(0o755)
+
+
+ACCESS = "import ctypes; ctypes.CDLL(None).syscall"
+
+
+@pytest.mark.parametrize(
+    ("line", "may", "may_write"),
+    [
+        ("test -w closed.txt", {"closed.txt": {"write": False}}, {}),
+        ("test -w open.txt", {"open.txt": {"write": True}}, {}),
+        ("test -r closed.txt", {"closed.txt": {"read": True}}, {}),
+        ("test -x open.txt", {"open.txt": {"run": False}}, {}),
+        ("test -e closed.txt", {}, {}),
+        ("test -w nothing.txt", {}, {}),
+        ("echo more >> closed.txt", {"closed.txt": {"write": False}}, {}),
+        ("echo more > closed.txt", {"closed.txt": {"write": False}}, {}),
+        ("python3 -c \"open('closed.txt', 'r+')\"", {"closed.txt": {"write": False}}, {"closed.txt": False}),
+        ("truncate -s 0 closed.txt", {"closed.txt": {"write": False}}, {}),
+        ("python3 -c \"import os; os.truncate('closed.txt', 0)\"", {"closed.txt": {"write": False}}, {}),
+        ("echo more >> open.txt", {}, {"open.txt": True}),
+        ("echo more > open.txt", {}, {"open.txt": True}),
+        ("echo more > new.txt; echo more >> new.txt", {}, {}),
+        ("echo more > notes/new; echo more >> notes/one.txt", {"notes": {"write": True}}, {"notes/one.txt": True}),
+        ("echo more > shut/new", {"shut": {"write": False}}, {}),
+        ("mkdir shut/new", {"shut": {"write": False}}, {}),
+        ("rm -f shut/there", {"shut": {"write": False}}, {}),
+        ("mv -f open.txt shut/new", {"shut": {"write": False}}, {}),
+        ("ln -s there shut/new", {"shut": {"write": False}}, {}),
+        ("test -w open.txt; chmod 444 open.txt", {"open.txt": {"write": False}}, {}),
+        (f"python3 -c \"{ACCESS}(21, b'closed.txt', 2)\"", {"closed.txt": {"write": False}}, {}),
+        (f"python3 -c \"{ACCESS}(269, -100, b'closed.txt', 6)\"", {"closed.txt": {"read": True, "write": False}}, {}),
+        (f"python3 -c \"{ACCESS}(439, -100, b'open.txt', 2, 0x200)\"", {"open.txt": {"write": True}}, {}),
+    ],
+)
+def test_which_rights_a_program_was_given(
+    line: str, may: dict[str, dict[str, bool]], may_write: dict[str, bool], rights: pathlib.Path, stages: Stages
+) -> None:
+    (one,) = stages(f"import subprocess; subprocess.run({line!r}, shell=True, stderr=subprocess.DEVNULL)")
+    of_project = {path: asked for path, asked in one["may"].items() if not path.startswith("/")}
+    assert (of_project, one["may_write"]) == (may, may_write)
+
+
+@pytest.mark.parametrize("line", ["test -w open.txt", "test -w open.txt -a -r open.txt"])
+def test_rights_that_somebody_else_took_after_a_program_asked(line: str, rights: pathlib.Path, stages: Stages) -> None:
+    """What the program was told counts, and not what is so as its notes are read."""
+
+    def takes() -> None:
+        while not (rights / "asked").exists():
+            time.sleep(0.01)
+        (rights / "open.txt").chmod(0o444)
+        (rights / "go").touch()
+
+    other = threading.Thread(target=takes, daemon=True)
+    other.start()
+    line += "; echo > asked; while ! test -e go; do sleep 0.01; done"
+    (one,) = stages(f"import subprocess; subprocess.run({line!r}, shell=True)")
+    other.join()
+    assert one["may"]["open.txt"]["write"] is True

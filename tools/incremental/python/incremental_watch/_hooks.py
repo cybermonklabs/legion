@@ -31,10 +31,12 @@ from typing import Any, Protocol
 
 import incremental_watch._c_code as _c_code
 import incremental_watch._texts as _texts
-from incremental_watch._places import PACKAGES, STANDARD_LIBRARY, normal, there, whole
+from incremental_watch._places import PACKAGES, STANDARD_LIBRARY, folder_of, normal, there, whole
 
 _WRITES = os.O_WRONLY | os.O_RDWR
 _ANEW = os.O_TRUNC | os.O_EXCL
+_MAKES = os.O_CREAT | os.O_TRUNC
+RIGHTS = {"read": os.R_OK, "write": os.W_OK, "run": os.X_OK}
 IMPORTS = "<frozen importlib"
 # Python's own `importlib.metadata`, and the package that came before it.
 _OF_PACKAGES = ("/importlib/metadata/__init__.py", "/importlib_metadata/__init__.py")
@@ -133,6 +135,18 @@ class Listener(Protocol):
         need not be told. For a load the same holds for all that lies outside of the project."""
         ...
 
+    def makes_inside(self, path: str) -> bool:
+        """Of a file that is not there: whether it goes into a directory that the stage made, and
+        nothing but that it makes it is to be told. Then it is told with that."""
+
+    def may(self, path: str, right: str) -> None:
+        """The stage finds out whether it may do that, by a look or since it does it: one of
+        `RIGHTS`, with what is at the path. For a directory `write` is to change the names in it."""
+
+    def may_write(self, path: str) -> None:
+        """The stage opens this file to write, and it is there. Were it not, that would make it."""
+
+    def sets_rights(self, path: str) -> None: ...
     def remove(self, path: str) -> None: ...
     def variable(self, name: str, *, by_project: bool) -> None: ...
     def set_variable(self, name: str) -> None: ...
@@ -425,6 +439,8 @@ def _hear(event: str, given: tuple[Any, ...]) -> None:
                 told.read(path)
                 return
             at = there(path, follow=False)
+            if at is None and flags & _MAKES == _MAKES and told.makes_inside(path):
+                return
             if at is not None and stat.S_ISLNK(at.st_mode):  # it says which file is written
                 told.ask(path)
                 with quiet():
@@ -432,10 +448,15 @@ def _hear(event: str, given: tuple[Any, ...]) -> None:
                 at = there(path, follow=False)
             if (reason := _fails_for(path, flags, is_there=at is not None)) is not None:
                 told.ask(reason)
-            elif flags & os.O_APPEND and not flags & (os.O_RDWR | _ANEW):
-                told.append(path, is_log=_is_for_a_log())
             else:
-                told.write(path, anew=bool(flags & _ANEW or not flags & os.O_RDWR))
+                if at is None:
+                    told.may(folder_of(path), "write")
+                else:
+                    told.may_write(path)
+                if flags & os.O_APPEND and not flags & (os.O_RDWR | _ANEW):
+                    told.append(path, is_log=_is_for_a_log())
+                else:
+                    told.write(path, anew=bool(flags & _ANEW or not flags & os.O_RDWR))
         elif event in {"os.listdir", "os.scandir"}:
             path = given[0]
             if type(path) is int:
@@ -454,6 +475,7 @@ def _hear(event: str, given: tuple[Any, ...]) -> None:
             if told.has_made(path):
                 return
             if there(path, follow=False) is None:
+                _tell_right(told, folder_of(path))
                 told.make(path)
                 if _asker().startswith(own):
                     told.makes_place(path)
@@ -469,8 +491,10 @@ def _hear(event: str, given: tuple[Any, ...]) -> None:
                 return
             if told.hears_all or not _asker().startswith(own):
                 told.hand_on(source)
+            _tell_right(told, folder_of(made))
             told.write(made, anew=True)
             if event == "os.rename":
+                _tell_right(told, folder_of(source))
                 told.remove(source)
             else:
                 told.linked(source, made)
@@ -480,10 +504,12 @@ def _hear(event: str, given: tuple[Any, ...]) -> None:
             if at is None or stat.S_ISDIR(at.st_mode) != (event == "os.rmdir"):
                 _fails(told, path)
             else:
+                _tell_right(told, folder_of(path))
                 told.remove(path)
         elif event == "os.symlink":
             path = _whole_from(given[2], given[1])
             if there(path, follow=False) is None:
+                _tell_right(told, folder_of(path))
                 told.write(path, anew=True)
             else:
                 _fails(told, path)
@@ -494,12 +520,15 @@ def _hear(event: str, given: tuple[Any, ...]) -> None:
                 path = _whole_from(given[at] if at else None, given[0])
                 told.ask(path)
                 told.found(path, NOTHING if there(path) is None else SOMETHING)
+                if event == "os.chmod":
+                    told.sets_rights(path)
         elif event == "os.truncate":
             if type(given[0]) is not int:
                 path = whole(given[0])
                 if there(path) is None:
                     _fails(told, path)
                 else:
+                    told.may_write(path)
                     told.write(path, anew=not given[1])
         elif event in {"import", "ctypes.dlopen"}:
             # The shared one: of a module in Python there is no path.
@@ -545,6 +574,12 @@ def _fails(told: Listener, path: str) -> None:
         told.ask(path)
         at = there(path, follow=False)
         told.found(path, NOTHING if at is None else at.st_ino)
+
+
+def _tell_right(told: Listener, folder: str) -> None:
+    """The stage changes the names in this directory, and not every user may."""
+    if not told.has_made(folder) and not _asker(3).startswith(own):
+        told.may(folder, "write")
 
 
 def _fails_for(path: str, flags: int, *, is_there: bool) -> str | None:
@@ -680,8 +715,11 @@ def _put_before(name: str) -> None:
             return real(path, *args, **named)
         place = None
         try:
-            if told.hears_all or not _asker().startswith(own):
-                place = _whole_from(named.get("dir_fd"), path)
+            folder = named.get("dir_fd")
+            if folder is None and not told.hears_all and told.has_made(whole(path)):
+                pass  # whoever asks, and a stage that makes many files asks this for each
+            elif told.hears_all or not _asker().startswith(own):
+                place = _whole_from(folder, path)
                 if told.has_made(place):
                     place = None
                 elif _is_for_packages():
@@ -705,6 +743,10 @@ def _put_before(name: str) -> None:
             if place is not None:
                 try:
                     told.found(place, _number(place, answer))
+                    if name == "access":
+                        mode = args[0] if args else named.get("mode", 0)
+                        for right in [one for one, bit in RIGHTS.items() if mode & bit]:
+                            told.may(place, right)
                 except Exception as error:
                     told.failed(error)
 

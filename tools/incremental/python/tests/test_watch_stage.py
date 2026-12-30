@@ -10,6 +10,7 @@ import functools
 import glob
 import importlib.util
 import inspect
+import itertools
 import json
 import logging
 import marshal
@@ -20,6 +21,7 @@ import pathlib
 import pickle
 import posix
 import py_compile
+import random
 import shutil
 import sqlite3
 import subprocess
@@ -42,7 +44,7 @@ from incremental_watch import _c_code, _explain, _hooks, _library, _places, _sta
 type Finish = Callable[..., watch.Record]
 OF_EACH = {
     *("earlier", "earlier_variables", "earlier_searched", "began", "ended", "as_of", "got"),
-    *("wrote_in", "found_in", "own_changed", "own_seen", "own_listed"),
+    *("wrote_in", "found_in", "own_changed", "own_seen", "own_listed", "may", "may_write"),
 }
 
 
@@ -1427,6 +1429,135 @@ def test_who_writes_many_files_into_its_own_directory_tells_of_it_once(
     assert told.count("make") == 1
     assert told[told.index("make") + 1 :] == []
     assert (record["links"], record["dirs"], record["files"]) == ([], [], [])
+
+
+def test_one_look_at_the_disk_tells_of_a_new_file_in_its_own_directory(
+    stage: Finish, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stage can make a hundred thousand of them. In a directory that was there it takes more."""
+    looks, real = collections.Counter[str](), _hooks.there
+
+    def looks_at(path: str, *, follow: bool = True) -> os.stat_result | None:
+        looks[os.path.basename(path)] += 1
+        return real(path, follow=follow)
+
+    os.mkdir("there")
+
+    def work() -> None:
+        os.mkdir("made")
+        with monkeypatch.context() as patch:
+            for module in (_hooks, _stage):
+                patch.setattr(module, "there", looks_at)
+            for folder in ("there", "made"):
+                pathlib.Path(folder, f"{folder}.txt").write_text("x")
+
+    assert used(stage(work)) == {}
+    assert looks["made.txt"] == 1
+    assert looks["there.txt"] > 1
+
+
+_NAMES = ("a", "b", "a/b", "b/a", "a/b/c", "b/x.txt", "a/x.txt", "a/y.txt", "a/b/x.txt")
+
+
+def _does_anything(pick: random.Random) -> list[tuple[str, str]]:
+    does = "write write add new other read stat list make make remove remove move".split()
+    return [(pick.choice(does), pick.choice(_NAMES)) for _ in range(pick.randrange(4, 25))]
+
+
+_HARD_TO_MEET = [
+    [("make", "a/b"), ("write", "a/b/x.txt"), ("move", "a"), ("write", "a/b/c"), ("move", "a/b/c")],
+    [("make", "a"), ("list", "a"), ("remove", "a"), ("make", "a"), ("write", "a/x.txt")],
+]
+
+
+def _do(steps: list[tuple[str, str]]) -> None:
+    for what, name in steps:
+        with contextlib.suppress(OSError):
+            match what:
+                case "write":
+                    pathlib.Path(name).write_text("x")
+                case "add":
+                    open(name, "a").close()
+                case "other":  # somebody else puts one there
+                    with _hooks.quiet():
+                        pathlib.Path(name).write_text("other")
+                case "new":
+                    open(name, "x").close()
+                case "read":
+                    pathlib.Path(name).read_text()
+                case "stat":
+                    os.stat(name)
+                case "list":
+                    os.listdir(name)
+                case "make":
+                    os.makedirs(name, exist_ok=True)
+                case "remove":
+                    shutil.rmtree(name) if os.path.isdir(name) else os.remove(name)
+                case _:
+                    os.rename(name, name + ".old")
+
+
+def test_the_short_way_of_a_new_file_gives_the_same_record(
+    root: pathlib.Path, stage: Finish, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As that by which each other file goes, whatever the stage did there before."""
+    is_short = collections.Counter[bool]()
+    real = _stage.Seen.makes_inside
+
+    def counts(self: _stage.Seen, path: str) -> bool:
+        is_short[found := real(self, path)] += 1
+        return found
+
+    place = root / "here"
+
+    def record(steps: list[tuple[str, str]]) -> dict[str, object]:
+        monkeypatch.setattr(_stage, "_earlier", _stage.Seen())
+        monkeypatch.chdir(root)
+        shutil.rmtree(place, ignore_errors=True)
+        (place / "b").mkdir(parents=True)
+        (place / "b/x.txt").write_text("old")
+        for path in (place, place / "b", place / "b/x.txt"):
+            os.utime(path, (1, 1))
+        monkeypatch.chdir(place)
+        found = stage(lambda: _do(steps))
+        return {**found, "began": None, "as_of": [*found["as_of"]]}
+
+    for steps in (
+        *_HARD_TO_MEET,
+        *(_does_anything(random.Random(number)) for number in range(150)),
+    ):
+        monkeypatch.setattr(_stage.Seen, "makes_inside", counts)
+        short = record(steps)
+        monkeypatch.setattr(_stage.Seen, "makes_inside", lambda self, path: False)
+        assert short == record(steps), steps
+    assert min(is_short.values()) > 5 and len(is_short) == 2, is_short
+
+
+def test_what_it_saw_before_it_made_a_directory_is_found_once_for_all() -> None:
+    """Asked as each is made, it is this. That takes the longer the more the stage has read. No
+    directory is made here after one in it, since no disk has that."""
+    names = [
+        "/".join(("", *parts)) for n in (1, 2, 3) for parts in itertools.product("ab", repeat=n)
+    ]
+    sizes = collections.Counter[int]()
+    for number in range(300):
+        pick, seen, before = random.Random(number), _stage.Seen(), set[str]()
+        for _ in range(pick.randrange(2, 14)):
+            path, found = (
+                pick.choice(names),
+                pick.choice((seen.reads, seen.links, seen.lists, None)),
+            )
+            if found is not None:
+                found[path] = None
+            elif not any((made + "/").startswith(path + "/") for made in seen.folders):
+                all_seen = (*seen.reads, *seen.links, *seen.lists)
+                before.update(one for one in all_seen if one.startswith(path + "/"))
+                (before.add if path in seen.lists else before.discard)(path)
+                seen.make(path)
+        seen.find_seen_before()
+        assert seen.before == before, number
+        sizes[len(before)] += 1
+    assert len(sizes) > 3
 
 
 def test_a_directory_that_was_there_counts_however_often_it_is_made(stage: Finish) -> None:
@@ -3055,3 +3186,125 @@ def test_where_it_looked_after_a_change_of_its_own(work: str, seen: list[str], s
     record = stage(lambda: exec(work))
     assert record["own_seen"] == seen
     assert record["began"] < record["ended"] <= time.time_ns()
+
+
+def _refused(work: Callable[[], object]) -> None:
+    with contextlib.suppress(PermissionError):
+        work()
+
+
+@pytest.mark.parametrize(
+    ("work", "may_write"),
+    [
+        pytest.param(
+            lambda: _refused(lambda: open("closed.txt", "r+")),
+            {"closed.txt": False},
+            id="an open to write that is refused",
+        ),
+        pytest.param(
+            lambda: _refused(lambda: open("closed.txt", "a")),
+            {"closed.txt": False},
+            id="an open to append that is refused",
+        ),
+        pytest.param(
+            lambda: pathlib.Path("open.txt").write_text("new"),
+            {"open.txt": True},
+            id="a file written anew",
+        ),
+        pytest.param(lambda: os.truncate("open.txt", 0), {"open.txt": True}, id="one cut short"),
+        pytest.param(
+            lambda: (open("open.txt", "a").close(), os.remove("open.txt")),
+            {"open.txt": True},
+            id="a file written and then taken away",
+        ),
+        pytest.param(
+            lambda: (os.chmod("closed.txt", 0o644), open("closed.txt", "a").close()),
+            {"closed.txt": True},
+            id="rights that it gave itself",
+        ),
+        pytest.param(
+            lambda: (open("data/new", "w").close(), open("data/new", "a").close()),
+            {},
+            id="a file that it made",
+        ),
+        pytest.param(
+            lambda: pathlib.Path("out/result.txt").write_text("new"), {}, id="a declared output"
+        ),
+        pytest.param(lambda: open("closed.txt").read(), {}, id="a file read"),
+    ],
+)
+def test_whether_a_stage_might_write_a_file_that_was_there_counts(
+    work: Callable[[], object], may_write: dict[str, bool], rights: Finish
+) -> None:
+    assert rights(work, outs=("out/result.txt",))["may_write"] == may_write
+
+
+@pytest.mark.parametrize(
+    ("work", "may"),
+    [
+        pytest.param(
+            lambda: pathlib.Path("data/new.txt").write_text("new"),
+            {"data": {"write": True}},
+            id="a file that was not there",
+        ),
+        pytest.param(
+            lambda: _refused(lambda: open("shut/new.txt", "w")),
+            {"shut": {"write": False}},
+            id="a file in a directory that lets nobody in",
+        ),
+        pytest.param(
+            lambda: (pathlib.Path("data/new").write_text("new"), os.replace("data/new", "data/closed")),
+            {"data": {"write": True}},
+            id="a file replaced by a rename, whatever its own rights",
+        ),
+        pytest.param(
+            lambda: os.remove("data/closed"), {"data": {"write": True}}, id="a file taken away"
+        ),
+        pytest.param(
+            lambda: _refused(lambda: os.remove("shut/there")),
+            {"shut": {"write": False}},
+            id="a file that can not be taken away",
+        ),
+        pytest.param(
+            lambda: (os.mkdir("data/own"), pathlib.Path("data/own/new.txt").write_text("new")),
+            {"data": {"write": True}},
+            id="a file in a directory of its own",
+        ),
+        pytest.param(
+            lambda: (os.access("closed.txt", os.W_OK), os.access("open.txt", os.R_OK | os.X_OK)),
+            {"closed.txt": {"write": False}, "open.txt": {"read": True, "run": False}},
+            id="a look at the rights",
+        ),
+        pytest.param(lambda: os.access("none", os.W_OK), {}, id="a look at nothing"),
+        pytest.param(lambda: pathlib.Path("open.txt").write_text("new"), {}, id="a file written"),
+        pytest.param(lambda: open("closed.txt").read(), {}, id="a file read"),
+        pytest.param(
+            lambda: pathlib.Path("out/result.txt").write_text("new"), {}, id="a declared output"
+        ),
+        pytest.param(
+            lambda: tempfile.NamedTemporaryFile(delete=False).close(), {}, id="a temporary file"
+        ),
+    ],
+)
+def test_what_a_stage_may_do_counts_where_it_finds_that_out(
+    work: Callable[[], object], may: dict[str, dict[str, bool]], rights: Finish
+) -> None:
+    assert rights(work, outs=("out/result.txt",))["may"] == may
+
+
+@pytest.fixture
+def rights(
+    root: pathlib.Path, stage: Finish, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[Finish]:
+    """A stage beside files and a directory that nobody may write."""
+    for path in ("closed.txt", "open.txt", "data/closed", "shut/there"):
+        (root / path).parent.mkdir(exist_ok=True)
+        (root / path).write_text("old")
+    for path in ("closed.txt", "data/closed"):
+        (root / path).chmod(0o444)
+    (root / "out").mkdir()
+    (root.parent / "temporary").mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(root.parent / "temporary"))
+    (root / "shut").chmod(0o555)
+    yield stage
+    (root / "shut").chmod(0o755)
