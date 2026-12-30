@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -50,6 +52,51 @@ func TestPgPeopleStoreRecordsLastRequestAtMostHourly(t *testing.T) {
 		if age == 15*time.Minute && lock != oldLock {
 			t.Errorf("a fresh row took a tuple lock: xmax changed from %s to %s", oldLock, lock)
 		}
+	}
+}
+
+// A person's first request in an hour stores that request in a transaction of its own before the
+// request's own change begins. The limit on the request's waits for its turn is still in force after it.
+//
+// Control: writeStaleRequest on the request's context as it is, and the write waits on past its limit.
+func TestTheRecordOfARequestLeavesTheLimitOnItsWaitsInForce(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	people := NewPgPeopleStore(database.Pool, testSigningKey(), nil)
+	for name, record := range map[string]func(context.Context, string) error{"Record": people.Record, "RecordRequest": people.RecordRequest} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			email, busy := name+"@example.test", store.IssueOwner("TRN-"+name)
+			if _, err := database.Pool.Exec(t.Context(), `insert into people (email, last_request_at) values ($1, now() - interval '2 hours')`, email); err != nil {
+				t.Fatal(err)
+			}
+			holder, err := database.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
+			if err := store.LockOwner(t.Context(), holder, busy); err != nil {
+				t.Fatalf("hold the lock that the request waits for: %v", err)
+			}
+
+			ctx, cancel := context.WithTimeout(store.WithTurnRequest(store.WithTurnWait(t.Context(), 200*time.Millisecond)), 5*time.Second)
+			defer cancel()
+			if err := record(ctx, email); err != nil {
+				t.Fatal(err)
+			}
+			var stored bool
+			if err := database.Pool.QueryRow(t.Context(), `select last_request_at > now() - interval '1 hour' from people where email = $1`, email).Scan(&stored); err != nil || !stored {
+				t.Fatalf("the request was stored: %t (%v), want it stored, so that its transaction committed", stored, err)
+			}
+			tx, err := database.Pool.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error { return store.LockOwner(ctx, tx, busy) })
+			if err == nil {
+				_ = tx.Rollback(context.Background())
+			}
+			var refused *store.TurnRefusedError
+			if !errors.As(err, &refused) {
+				t.Errorf("the request's write behind a busy lock ended with %v, want a refusal at its limit", err)
+			}
+		})
 	}
 }
 
