@@ -8,7 +8,6 @@ import hashlib
 import json
 import os
 import pathlib
-import shlex
 import shutil
 import socket
 import sqlite3
@@ -62,17 +61,6 @@ long look(const char *path) {
 """
 
 type Stages = Callable[..., list[watch.Record]]
-
-
-@pytest.fixture(scope="session")
-def library(tmp_path_factory: pytest.TempPathFactory) -> str:
-    """`WATCH_LIBRARY` names another build of it to test."""
-    given = os.environ.get("WATCH_LIBRARY")
-    made = pathlib.Path(given or tmp_path_factory.mktemp("library") / "watch.so")
-    if not given:
-        flags = shlex.split((CRATE / "watch/cflags").read_text())
-        subprocess.run(["cc", *flags, "-o", made, CRATE / "watch/watch.c"], check=True)
-    return watch.write_library(made.read_bytes(), str(tmp_path_factory.mktemp("cache")))
 
 
 @pytest.fixture
@@ -521,8 +509,10 @@ def test_a_program_that_nobody_can_hear_is_said(
         given.write_text(what)
     ((one,), _) = do(root, str(given), "import os; os.system('cat words.txt')")
     assert one["files"] == [] and one["missed"] == []
-    (said,) = one["unheard"]
-    assert said.startswith("nobody watched what sh used: ") and str(given) in said
+    of_all, of_sh = one["unheard"]
+    assert of_all.startswith("nobody hears what C code and programs use here: ")
+    assert of_sh.startswith("nobody watched what sh used: ")
+    assert str(given) in of_all and str(given) in of_sh
 
 
 def test_a_stage_that_watches_programs_itself_is_said(root: pathlib.Path, library: str) -> None:

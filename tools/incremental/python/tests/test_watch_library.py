@@ -1230,8 +1230,8 @@ def test_after_watch_end_a_program_gets_no_library(library: str, programs, tmp_p
         library,
         tmp_path,
         f"""
-        import subprocess
         lib.watch_end()
+        import subprocess
         print(subprocess.run([{str(programs["start"])!r}, "posix_spawn", "/usr/bin/env"], capture_output=True, text=True).stdout)
         """,
     )
@@ -1394,22 +1394,93 @@ def test_a_cut_that_python_announces_is_left_out_and_others_are_not(
 
 
 @uses("stat", "lstat", "fstatat", "opendir")
-def test_a_look_of_python_in_the_process_of_a_stage_is_left_out(
-    library: str, tmp_path: pathlib.Path
+@pytest.mark.parametrize("is_told", [True, False])
+def test_a_look_of_python_is_left_out_where_somebody_tells_of_it(
+    is_told: bool, library: str, tmp_path: pathlib.Path
 ):
     (tmp_path / "d").mkdir()
     (tmp_path / "d/plugin.py").write_text("")
     look = """
-    import glob
-    [entry.stat() for entry in os.scandir("d")], list(os.walk("d")), glob.glob("d/*")
-    os.stat("d/plugin.py"), os.lstat("d/plugin.py"), os.path.exists("d/plugin.py")
-    here = os.open("d", os.O_RDONLY)
-    os.stat("plugin.py", dir_fd=here)
-    sys.path.insert(0, "d")
-    import plugin
+    begins, ends = lib.watch_look_begins, lib.watch_look_ends
+    here, entry = os.open("d", os.O_RDONLY), next(os.scandir("d"))
+    for look, *path in (
+        (os.stat, "d/plugin.py"), (os.lstat, "d/none"), (os.access, "d/none.txt", 4), (entry.stat,),
+        (os.path.isdir, "d"), (os.path.lexists, "d/no"), (lambda: os.stat("n", dir_fd=here),),
+    ):
+        TOLD and begins(None, None)
+        try:
+            look(*path)
+        except FileNotFoundError:
+            pass
+        TOLD and ends(None, None)
     """
-    (notes, _), _ = host(library, tmp_path, look)
-    assert [n for n in notes if n[0] in "rsl"] == []
+    (notes, _), _ = host(library, tmp_path, look.replace("TOLD", str(is_told)))
+    asked = [] if is_told else ["d", "d/n", "d/no", "d/none", "d/none.txt", "d/plugin.py"]
+    assert sorted({n[1] for n in notes if n[0] in "sl"}) == [str(tmp_path / name) for name in asked]
+
+
+@uses("access", "watch_look_ends", "watch_looks")
+def test_what_c_code_asks_after_python_is_noted(library: str, tmp_path: pathlib.Path):
+    """The mark of a look that somebody tells of, or that Python announced, is for that look."""
+    after = """
+    c, begins, ends = ctypes.CDLL(None), lib.watch_look_begins, lib.watch_look_ends
+    lib.watch_looks.restype = ctypes.c_uint64
+    def ask(name, before=lib.watch_looks()):
+        c.access(name, 0)
+        assert lib.watch_looks() > before
+    begins(None, None), os.stat("."), ends(None, None), ask(b"after-a-look")
+    begins(None, None), ends(None, None), ask(b"after-no-look")
+    os.chmod(".", 0o755), ask(b"after-a-chmod")
+    open("made", "w").close(), ask(b"after-an-open")
+    """
+    (notes, _), _ = host(library, tmp_path, after)
+    asked = ["after-a-chmod", "after-a-look", "after-an-open", "after-no-look"]
+    assert sorted({n[1] for n in notes if n[0] == "s"}) == [str(tmp_path / name) for name in asked]
+
+
+INSIDE = {
+    "tzset": ("tzset()", "TZ"),
+    "localtime": ("localtime(ctypes.byref(ctypes.c_long(9)))", "TZ"),
+    "localtime_r": ("localtime_r(ctypes.byref(ctypes.c_long(9)), room)", "TZ"),
+    "mktime": ("mktime(room)", "TZ"),
+    "setmntent": ("setmntent(os.environb[b'FILE'], b'r')", "FILE"),
+}
+
+
+@pytest.mark.parametrize("function", INSIDE)
+@pytest.mark.parametrize("name", ["there", "none"])
+def test_a_file_that_the_c_library_opens_inside_itself_is_noted(
+    name: str, function: str, library: str, tmp_path: pathlib.Path
+):
+    call, variable = INSIDE[function]
+    (tmp_path / "there").write_text("")
+    path = str(tmp_path / name)
+    stage = f"room = ctypes.create_string_buffer(256); ctypes.CDLL(None).{call}"
+    (notes, _), _ = host(library, tmp_path, stage, **{variable: path})
+    assert [n[0] for n in notes if n[1] == path] == ["r" if name == "there" else "s"]
+
+
+@uses("tzset")
+def test_a_time_zone_is_looked_for_where_a_variable_says(library: str, tmp_path: pathlib.Path):
+    (tmp_path / "Own").write_text("")
+    stage = "ctypes.CDLL(None).tzset()"
+    (notes, _), _ = host(library, tmp_path, stage, TZ=":Own", TZDIR=str(tmp_path))
+    assert [n[0] for n in notes if n[1] == str(tmp_path / "Own")] == ["r"]
+
+
+LOOKS_ITSELF = {
+    "setlocale": "setlocale(6, b'xx_XX.UTF-8')",
+    "bindtextdomain": "bindtextdomain(b'own', os.environb[b'LOCPATH'])",
+}
+
+
+@pytest.mark.parametrize("function", LOOKS_ITSELF)
+def test_where_the_c_library_looks_for_files_itself_is_said(
+    function: str, library: str, tmp_path: pathlib.Path
+):
+    stage = f"ctypes.CDLL(None).{LOOKS_ITSELF[function]}"
+    (notes, _), _ = host(library, tmp_path, stage, LOCPATH=str(tmp_path))
+    assert [n[1].partition(": ")[0] for n in notes if n[0] == "U"] == [str(tmp_path)]
 
 
 @uses("openat", "fdopendir", "mkdirat", "renameat", "linkat", "symlinkat", "unlinkat")
@@ -1727,6 +1798,44 @@ def test_the_functions_go_into_the_tables_of_loaded_libraries(
     assert ("r", str(tmp_path / "by-next.txt")) not in opened
     assert ("b", str(tmp_path / "data.db")) in opened
     assert ("r", str(tmp_path / "before-tables.txt")) not in opened
+
+
+NO_CHANGE = """
+import ctypes, sys
+class Step(ctypes.Structure):
+    _fields_ = [("code", ctypes.c_ushort), ("yes", ctypes.c_ubyte), ("no", ctypes.c_ubyte), ("k", ctypes.c_uint)]
+class Steps(ctypes.Structure):
+    _fields_ = [("size", ctypes.c_ushort), ("steps", ctypes.POINTER(Step))]
+RIGHTS, NUMBER, PROT_READ_WRITE, REFUSE, ALLOW = 32, 0, 3, 0x50000 | 13, 0x7FFF0000
+steps = [(0x20, 0, 0, NUMBER), (0x15, 0, 3, MPROTECT), (0x20, 0, 0, RIGHTS)]
+steps += [(0x15, 0, 1, PROT_READ_WRITE), (6, 0, 0, REFUSE), (6, 0, 0, ALLOW)]
+libc = ctypes.CDLL(None, use_errno=True)
+assert not libc.prctl(38, 1, 0, 0, 0)
+assert not libc.prctl(22, 2, ctypes.byref(Steps(len(steps), (Step * len(steps))(*steps)))), ctypes.get_errno()
+lib = ctypes.CDLL(sys.argv[1])
+assert not lib.watch_begin(b"late.notes")
+ctypes.CDLL("./own.so")
+lib.watch_end()
+"""
+
+
+@uses("watch_begin", "dlopen")
+def test_a_library_whose_table_cannot_be_opened_to_a_change_is_said(
+    library: str, tmp_path: pathlib.Path
+):
+    """The kernel refuses it, as in a sandbox."""
+    source = tmp_path / "own.c"
+    source.write_text(
+        "#include <fcntl.h>\nint own(void) { return open(\"words.txt\", O_RDONLY); }\n"
+    )
+    compile_c(tmp_path / "own.so", "-shared", "-fPIC", "-Wl,-z,relro,-z,now", source)
+    number = {"x86_64": 10, "aarch64": 226}[os.uname().machine]
+    given = {k: v for k, v in os.environ.items() if k not in {"LD_PRELOAD", "INCREMENTAL_WATCH"}}
+    stage = [sys.executable, "-c", f"MPROTECT = {number}\n{NO_CHANGE}", library]
+    subprocess.run(stage, cwd=tmp_path, env=given, check=True, timeout=60)
+    notes, _ = read(str(tmp_path / "late.notes"))
+    said = [n[1] for n in notes if n[0] == "U" and "own.so" in n[1]]
+    assert said == [f"{tmp_path}/own.so: its table of functions can't be changed"]
 
 
 # What a program may do to a library that it does not know of.
@@ -2256,8 +2365,9 @@ def test_each_row_of_the_table_has_a_cell_and_each_cell_a_row():
 
 def test_each_function_that_the_library_stands_in_for_has_a_row():
     source = (CRATE / "watch/watch.c").read_text()
-    stood_in = set(re.findall(r"(?<!#define )STAND\((\w+),", source))
+    stood_in = set(re.findall(r"(?<!#define )STAND\((\w+)\)", source))
     assert stood_in, "no STAND( in watch.c"
+    stood_in -= INSIDE.keys() | LOOKS_ITSELF.keys()
     assert sorted(stood_in - {row.split(" ")[0].split("-")[0] for row in rows()}) == []
 
 
