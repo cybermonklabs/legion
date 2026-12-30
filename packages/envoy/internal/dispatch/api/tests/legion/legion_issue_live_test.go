@@ -559,7 +559,12 @@ func newHeldLegionIssue(t *testing.T) heldLegionIssue {
 func newHeldLegionIssueOn(t *testing.T, options testserver.TestServerOptions) heldLegionIssue {
 	t.Helper()
 	handler, database, deps := testserver.NewTestServer(t, options)
-	world := heldLegionIssue{rig: testserver.HubOn(t, handler, database, deps, testserver.NewStillHubClock(), nil)}
+	return seedHeldLegionIssue(t, testserver.HubOn(t, handler, database, deps, testserver.NewStillHubClock(), nil))
+}
+
+func seedHeldLegionIssue(t *testing.T, rig *testserver.HubRig) heldLegionIssue {
+	t.Helper()
+	world, handler, database, deps := heldLegionIssue{rig: rig}, rig.Handler, rig.Database, rig.Deps
 	apitest.SeedLegionProjects(t, handler, "SEEN", "HIDE")
 	apitest.NameLegionDaemon(t, handler, "SEEN", "http://legion-seen.internal:13370")
 	apitest.NameLegionDaemon(t, handler, "HIDE", "http://legion-hide.internal:13370")

@@ -329,6 +329,8 @@ func DeliveryHubMuForTest(v *DeliveryHub) *sync.Mutex { return &v.mu }
 
 func DeliveryHubNoteCauseForTest(v *deliveryHubNote) string { return v.cause }
 
+func DeliveryHubNoteChannelForTest(v *deliveryHubNote) string { return v.channel }
+
 func DeliveryHubNoteEventIDForTest(v *deliveryHubNote) int64 { return v.eventID }
 
 type DeliveryHubNoteForTest = deliveryHubNote
@@ -394,6 +396,8 @@ var DeliveryLiveSpecSeenByForTest = (*deliveryLiveSpec).seenBy
 
 func DeliveryLiveSpecToForTest(v *deliveryLiveSpec) *time.Time { return &v.to }
 
+const DeliveryLiveRetryForTest = deliveryLiveRetry
+
 const DeliveryLiveTimelineForTest = deliveryLiveTimeline
 
 type DeliverySubscriptionForTest = DeliverySubscription
@@ -406,7 +410,20 @@ var DeliveryViewDueAtForTest = (*deliveryView).dueAt
 
 type DeliveryViewForTest = deliveryView
 
+func DeliveryViewHasPresentReaderForTest(v *deliveryView) bool { return v.presentReader() != nil }
+
+func DeliveryViewOwesReaderForTest(v *deliveryView, now time.Time) bool {
+	for sub := range v.subs {
+		if epochEnded(sub.readerEpoch) && !sub.rereadAt.After(now) {
+			return true
+		}
+	}
+	return false
+}
+
 type DeliveryViewReadForTest = deliveryViewRead
+
+var DeliveryViewStaleEpochForTest = (*deliveryView).staleEpoch
 
 type DeliveryWriteForTest = DeliveryWrite
 

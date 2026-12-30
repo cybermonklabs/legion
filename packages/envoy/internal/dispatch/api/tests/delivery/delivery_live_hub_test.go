@@ -1142,6 +1142,136 @@ func TestAHubWhoseCursorReadFailsReadsAgainOnThePollClock(t *testing.T) {
 	testwait.Receive(t, "the generation's ready, once the fake reached the cursor read's retry", ready)
 }
 
+func TestAPageIsToldOnceThatItsViewCannotBeReadAndAnsweredOnceItCan(t *testing.T) {
+	t.Parallel()
+	type pools struct {
+		rig      *testserver.HubRig
+		polls    *clocktest.Fake
+		refusing func(refuse bool)
+	}
+	open := func(t *testing.T, refuse func(deps *core.Deps, refused *store.Store)) pools {
+		t.Helper()
+		handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
+		apitest.SeedHubSettings(t, database)
+		refused, polls := apitest.NewRefusedAcquires(t, database), clocktest.New(time.Now())
+		rig := testserver.HubOnStore(t, handler, database, deps, deps.Store, testserver.NewStillHubClock(), func(hub *core.DeliveryHubForTest) {
+			served := api.ServerDepsForTest(api.DeliveryHubServerForTest(hub))
+			served.PollClock = polls
+			refuse(served, refused.Store)
+		})
+		return pools{rig: rig, polls: polls, refusing: refused.Refusing.Store}
+	}
+	ownReads := func(deps *core.Deps, refused *store.Store) { deps.Store = refused }
+	accessReads := func(deps *core.Deps, refused *store.Store) { deps.System = refused }
+	subscribe := func(rig *testserver.HubRig, sub string, view core.DeliveryLiveView, epoch <-chan struct{}) *testserver.FakeLiveConn {
+		conn, frame := testserver.NewFakeLiveConn(), testserver.SubscribeFrame(sub, view)
+		frame.Caller, frame.ReaderEpoch = model.BrowserActor("alice"), epoch
+		rig.Hub.Subscribe(conn, frame)
+		return conn
+	}
+	present := func(rig *testserver.HubRig) <-chan struct{} {
+		return api.ServerSocketAccessForTest(api.DeliveryHubServerForTest(rig.Hub)).Epoch()
+	}
+	week, fortnight := testserver.PresetView(core.DeliveryLiveTimelineForTest, 7, ""), testserver.PresetView(core.DeliveryLiveTimelineForTest, 14, "")
+	answeredAtTheSecondRetry := func(t *testing.T, on pools, conn *testserver.FakeLiveConn) {
+		t.Helper()
+		retry := on.rig.Clock.Now().Add(core.DeliveryLiveRetryForTest)
+		on.rig.Clock.AwaitArmedAt(t, "the first retry", retry)
+		on.rig.Clock.Set(retry)
+		on.rig.Clock.AwaitArmedAt(t, "the second retry", retry.Add(core.DeliveryLiveRetryForTest))
+		conn.Empty(t, "a second failed read")
+		on.refusing(false)
+		on.rig.Clock.Set(retry.Add(core.DeliveryLiveRetryForTest))
+		conn.Snapshot(t, "p")
+	}
+	t.Run("where the change log stands", func(t *testing.T) {
+		t.Parallel()
+		on := open(t, ownReads)
+		apitest.HoldEventWrite(t, on.rig.Database)
+		on.refusing(true)
+		conn := subscribe(on.rig, "p", week, present(on.rig))
+		conn.Refusal(t, "p", "INTERNAL")
+		on.polls.Set(on.polls.AwaitArmed(t, "the intake's first retry", 1)[0])
+		second := on.polls.AwaitArmed(t, "the intake's second retry", 1)[0]
+		conn.Empty(t, "a second failed read of where the change log stands")
+		on.refusing(false)
+		on.polls.Set(second)
+		conn.Snapshot(t, "p")
+	})
+	t.Run("the view itself", func(t *testing.T) {
+		t.Parallel()
+		on := open(t, ownReads)
+		subscribe(on.rig, "warm", week, present(on.rig)).Snapshot(t, "warm")
+		on.rig.SettleConnected(t)
+		on.rig.SettlePastQuiet(t)
+		on.refusing(true)
+		conn := subscribe(on.rig, "p", fortnight, present(on.rig))
+		conn.Refusal(t, "p", "INTERNAL")
+		answeredAtTheSecondRetry(t, on, conn)
+	})
+	t.Run("what its reader sees", func(t *testing.T) {
+		t.Parallel()
+		on := open(t, accessReads)
+		on.refusing(true)
+		ended := make(chan struct{})
+		close(ended)
+		conn := subscribe(on.rig, "p", week, ended)
+		conn.Refusal(t, "p", "INTERNAL")
+		answeredAtTheSecondRetry(t, on, conn)
+	})
+	t.Run("the view after a refusal", func(t *testing.T) {
+		t.Parallel()
+		on := open(t, ownReads)
+		apitest.SeedLegionProjects(t, on.rig.Handler, "SEEN")
+		conn := subscribe(on.rig, "b", testserver.LegionView("SEEN"), present(on.rig))
+		conn.Refusal(t, "b", "LEGION_NOT_CONFIGURED")
+		on.rig.SettleConnected(t)
+		on.rig.SettlePastQuiet(t)
+		on.refusing(true)
+		from := on.rig.Mark()
+		apitest.NameLegionDaemon(t, on.rig.Handler, "SEEN", "http://legion-seen.internal:13370")
+		on.rig.WaitFor(t, from, "the notice that SEEN names its daemon", func(note core.DeliveryHubNoteForTest) bool {
+			return core.DeliveryHubNoteWhatForTest(&note) == "notified" && core.DeliveryHubNoteChannelForTest(&note) == legion.StateChannel
+		})
+		on.rig.Clock.Advance(core.ViewQuietForTest)
+		conn.Refusal(t, "b", "INTERNAL")
+		retry := on.rig.Clock.Now().Add(core.DeliveryLiveRetryForTest)
+		on.rig.Clock.AwaitArmedAt(t, "the view's first retry", retry)
+		on.refusing(false)
+		on.rig.Clock.Set(retry)
+		conn.Snapshot(t, "b")
+	})
+}
+
+func TestAViewThatCannotBeReadHoldsUpNoOther(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewStillHubRig(t, nil)
+	apitest.SeedHubSettings(t, rig.Database)
+	apitest.SeedLegionProjects(t, rig.Handler, "INFRA")
+	apitest.NameLegionDaemon(t, rig.Handler, "INFRA", "http://legion-infra.example:13370")
+	issue := apitest.SeedLegionIssue(t, rig.Database, "INFRA", 1, "The issue the page shows", "a", nil, "")
+	view := core.DeliveryLiveView{Kind: core.LegionIssueViewForTest, Issue: apitest.IssueMember(issue)}
+	apitest.LegionExec(t, rig.Database, `alter table legion_reads rename to legion_reads_away`)
+
+	unread, other := testserver.NewFakeLiveConn(), testserver.NewFakeLiveConn()
+	rig.Hub.Subscribe(unread, testserver.SubscribeFrame("i", view))
+	unread.Refusal(t, "i", "INTERNAL")
+	retry := rig.Clock.Now().Add(core.DeliveryLiveRetryForTest)
+	rig.Clock.AwaitArmedAt(t, "the retry of the view that cannot be read", retry)
+	rig.Hub.Subscribe(other, testserver.SubscribeFrame("p", testserver.LivePipelineView(nil)))
+	other.Snapshot(t, "p")
+	if n := rig.Count(0, func(note core.DeliveryHubNoteForTest) bool {
+		return core.DeliveryHubNoteWhatForTest(&note) == "recompute begin" && strings.Contains(core.DeliveryHubNoteViewForTest(&note), issue)
+	}); n != 1 {
+		t.Fatalf("the view that cannot be read was read %d times before its retry was due, want once", n)
+	}
+	unread.Empty(t, "the other view's first answer")
+
+	apitest.LegionExec(t, rig.Database, `alter table legion_reads_away rename to legion_reads`)
+	rig.Clock.Set(retry)
+	unread.Snapshot(t, "i")
+}
+
 // TestAHubSeedWorkerWhoseFirstTryFailsTriesAgainOnThePollClock: the feed's seed worker, whose
 // relay subscribe fails, tries again after the listener's redial backoff
 // (pglisten.RedialBackoff), and that wait runs on the server's poll clock (Deps.PollClock). The

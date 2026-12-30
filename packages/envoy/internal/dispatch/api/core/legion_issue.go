@@ -88,7 +88,11 @@ func (s *Server) ReadLegionIssue(ctx context.Context, key string, detail *model.
 		return LegionIssueResponse{}, err
 	default:
 		answer.Configured = true
-		read, err := readDaemonRead(ctx, tx, answer.Project)
+		misses, err := MissesProject(ctx, tx, answer.readFor)
+		if err != nil {
+			return LegionIssueResponse{}, err
+		}
+		read, err := readDaemonRead(ctx, tx, answer.Project, answer.readFor, misses)
 		if err != nil {
 			return LegionIssueResponse{}, err
 		}
