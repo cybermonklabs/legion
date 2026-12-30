@@ -7,37 +7,27 @@ import { catalogueEntry, KEYMAP_ACTIONS, keysOfAction } from "./keymap-catalogue
 import { readPersonKeys } from "./keymap-keys";
 import { refusalOf } from "./keymap-refusal";
 
-test("Settings refuses a chord that would begin by composing an Inbox message", () => {
-  expect(refusalOf("global.go-inbox", ["n i"], {})).toMatchObject({
-    kind: "refused",
-    other: "inbox.compose",
-  });
-});
-
-test("Settings refuses chords that would begin with an Inbox range action", () => {
-  for (const [key, action] of [
-    ["Shift+X i", "inbox.select-range"],
-    ["Shift+J i", "inbox.next-in-range"],
-    ["Shift+K i", "inbox.previous-in-range"],
+test("Settings refuses a key that another action of the same page holds, or begins with", () => {
+  for (const [action, key, other] of [
+    ["global.go-inbox", "n i", "inbox.compose"],
+    ["global.go-inbox", "Shift+X i", "inbox.select-range"],
+    ["global.go-inbox", "Shift+J i", "inbox.next-in-range"],
+    ["global.go-inbox", "Shift+K i", "inbox.previous-in-range"],
+    ["global.go-inbox", "d i", "global.define"],
+    ["issue.title", "t t", "issue.tab-threads"],
   ] as const) {
-    expect(refusalOf("global.go-inbox", [key], {})).toMatchObject({
-      kind: "refused",
-      other: action,
-    });
+    expect(refusalOf(action, [key], {}), key).toMatchObject({ kind: "refused", other });
   }
 });
 
-test("Settings refuses a chord that would begin with Define's d, which the ask card binds", () => {
-  expect(refusalOf("global.go-inbox", ["d i"], {})).toMatchObject({
+test("Settings refuses t v and t o for an action of the new issue page, which registers Activity and Collaborators too", () => {
+  expect(refusalOf("issue.tree-cycle", ["t v"], {})).toMatchObject({
     kind: "refused",
-    other: "global.define",
+    other: "issue.tab-activity",
   });
-});
-
-test("Settings refuses t t for another issue action, since t t opens the Threads tab", () => {
-  expect(refusalOf("issue.title", ["t t"], {})).toMatchObject({
+  expect(refusalOf("issue.tree-cycle", ["t o"], {})).toMatchObject({
     kind: "refused",
-    other: "issue.tab-threads",
+    other: "issue.tab-collaborators",
   });
 });
 
