@@ -50,32 +50,48 @@ func continuousSettings(t *testing.T, natsURL string, database *store.Store, pem
 
 func TestRedeliverWebhooksContinuousRecordsAGitHubLimitWhereTheServersSweepReadsIt(t *testing.T) {
 	t.Parallel()
-	_, url := testnats.Start(t)
-	database := storetest.Open(t)
-	key, pemText := githubtest.Key(t)
-	github := githubtest.NewWebhook(t, &key.PublicKey, "Iv1.continuous", func(githubtest.Attempt) int { return http.StatusOK })
-	github.Record(githubtest.Attempt{GUID: "guid-0", Event: "push", Payload: []byte(`{}`)}, "", 7, http.StatusServiceUnavailable, time.Now().Add(-time.Hour))
-	github.Limit(http.MethodPost, http.StatusForbidden, http.Header{"Retry-After": {"600"}})
-	ctx, cancel := context.WithCancel(context.Background())
-	var out logtest.Buffer
-	ended := make(chan int, 1)
-	go func() {
-		ended <- runSubcommand(ctx, []string{"redeliver-webhooks", "--continuous"}, continuousSettings(t, url, database, pemText, github), &out, &out)
-	}()
-	testwait.Until(t, "the run to report the pass that GitHub limited", func() (string, bool) {
-		limited := strings.Index(out.String(), `msg="webhook redelivery rate-limited by GitHub"`)
-		return out.String(), limited >= 0 && strings.Contains(out.String()[limited:], `msg="webhook redelivery sweep"`)
-	})
-	cancel()
-	if code := testwait.Receive(t, "the cancelled run to exit", ended); code != 1 {
-		t.Errorf("the cancelled run: exit %d, want 1\n%s", code, out.String())
-	}
-	limits := ratelimit.New(database.Pool)
-	if limit, found, err := limits.InForce(t.Context(), githubapp.AppScope); err != nil || !found {
-		t.Errorf("the limit in the scope that the server's sweep reads: %+v, found %t, %v; want the one GitHub answered the run with\n%s", limit, found, err, out.String())
-	}
-	if limit, found, err := limits.InForce(t.Context(), githubapp.AppIDScope(4242)); err != nil || found {
-		t.Errorf("the limit in the App ID's own scope: %+v, found %t, %v; want none", limit, found, err)
+	const address = "_INBOX.notifications."
+	for place, hub := range testnats.StorePlaces(address + ">") {
+		t.Run(place, func(t *testing.T) {
+			t.Parallel()
+			stores, url := hub(t)
+			database := storetest.Open(t)
+			key, pemText := githubtest.Key(t)
+			github := githubtest.NewWebhook(t, &key.PublicKey, "Iv1.continuous", func(githubtest.Attempt) int { return http.StatusOK })
+			github.Record(githubtest.Attempt{GUID: "guid-0", Event: "push", Payload: []byte(`{}`)}, "", 7, http.StatusServiceUnavailable, time.Now().Add(-time.Hour))
+			github.Limit(http.MethodPost, http.StatusForbidden, http.Header{"Retry-After": {"600"}})
+			creates := testnats.FollowConsumerCreates(t, testnats.Connect(t, stores), "KV_"+bus.WebhookRedeliveryBucket)
+			ctx, cancel := context.WithCancel(context.Background())
+			var out logtest.Buffer
+			ended := make(chan int, 1)
+			go func() {
+				ended <- runSubcommand(ctx, []string{"redeliver-webhooks", "--continuous"}, continuousSettings(t, url, database, pemText, github), &out, &out)
+			}()
+			testwait.Until(t, "the run to report the pass that GitHub limited", func() (string, bool) {
+				limited := strings.Index(out.String(), `msg="webhook redelivery rate-limited by GitHub"`)
+				return out.String(), limited >= 0 && strings.Contains(out.String()[limited:], `msg="webhook redelivery sweep"`)
+			})
+			cancel()
+			if code := testwait.Receive(t, "the cancelled run to exit", ended); code != 1 {
+				t.Errorf("the cancelled run: exit %d, want 1\n%s", code, out.String())
+			}
+			scans := creates.Take(t)
+			if len(scans) == 0 {
+				t.Error("the run read its records without a scan")
+			}
+			for _, scan := range scans {
+				if !strings.HasPrefix(scan.DeliverSubject, address) {
+					t.Errorf("the run has its records sent to %q, want an address under %s", scan.DeliverSubject, address)
+				}
+			}
+			limits := ratelimit.New(database.Pool)
+			if limit, found, err := limits.InForce(t.Context(), githubapp.AppScope); err != nil || !found {
+				t.Errorf("the limit in the scope that the server's sweep reads: %+v, found %t, %v; want the one GitHub answered the run with\n%s", limit, found, err, out.String())
+			}
+			if limit, found, err := limits.InForce(t.Context(), githubapp.AppIDScope(4242)); err != nil || found {
+				t.Errorf("the limit in the App ID's own scope: %+v, found %t, %v; want none", limit, found, err)
+			}
+		})
 	}
 }
 
