@@ -288,6 +288,7 @@ export function writtenRow(row: Readonly<Record<string, unknown>>): WrittenRow |
     const text = claudeRowText(content)
     const isCommandOutput =
       plugin === undefined && /^<(?:bash-|local-command-|command-name>)/.test(text.trimStart())
+    if (/^<(?:bash-|local-command-|command-name>)/.test(text.trimStart())) return undefined
     return {
       text: claudeMidTurnMessage(text) ?? text,
       plugin,
