@@ -1,3 +1,4 @@
+import { topicForms } from "@legion/contracts";
 import type {
   CanonicalScope,
   SessionCallRefusal,
@@ -6,6 +7,7 @@ import type {
   SessionMailPageGap,
   SessionTopicRefusal,
 } from "@legion/contracts/envoy-native";
+import { taskSubagentOwner } from "../../../src/task-subagent-address";
 import { cameBack, lacksOf } from "./lacks";
 import type { Ledger } from "./ledger";
 import { listBasis, type ServiceView } from "./view";
@@ -31,16 +33,21 @@ type Decision =
     }
   | { readonly topics: Topics; readonly isGapDue: boolean; readonly answer?: undefined };
 
+const AGENT = "notifications.agent.";
+
+function isOwnName(session: string, topic: string): boolean {
+  return topicForms(topic)
+    .filter((form) => form.startsWith(AGENT))
+    .map((form) => form.slice(AGENT.length))
+    .some((address) => address === session || taskSubagentOwner(address) === session);
+}
+
 export class Lists {
   constructor(readonly ledger: Ledger) {}
 
   #reason(session: string, topic: string): SessionTopicRefusal | "own" | undefined {
     const tokens = topic.split(".");
-    if (
-      topic === `notifications.agent.${session}` ||
-      topic.startsWith(`notifications.agent.subagent~${session}~`)
-    )
-      return "own";
+    if (isOwnName(session, topic)) return "own";
     if (
       /\s|\p{Cc}/u.test(topic) ||
       tokens.some(
@@ -51,7 +58,8 @@ export class Lists {
       )
     )
       return { topic, reason: "not_a_topic" };
-    if (topic.startsWith("notifications.agent.") && !["*", ">"].includes(tokens[2] ?? ""))
+    const [project = "", name = "*"] = tokens.slice(2);
+    if (topic.startsWith(AGENT) && !["*", ">"].includes(project === "*" ? name : project))
       return { topic, reason: "name_of_another_session" };
     if (topic.startsWith("notifications.role.") || topic.startsWith("notifications.envoy."))
       return { topic, reason: "private_lane" };
@@ -122,7 +130,6 @@ export class Lists {
     return result;
   }
 
-  /** @internal The answer where nothing is written, or what the list would hold. */
   #decide(session: string, change: SessionListChange, view: ServiceView): Decision {
     if (
       !change.whole &&
