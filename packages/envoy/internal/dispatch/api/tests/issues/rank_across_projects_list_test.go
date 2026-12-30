@@ -119,6 +119,7 @@ func crossRankPages(t *testing.T, h http.Handler, target string) []displaymodel.
 func testCrossRankLists(t *testing.T) {
 	handler, database, settle := newIssueAtCutServer(t)
 	r := &apitest.CrossRankRig{T: t, H: handler, Db: database, Projects: map[string]bool{}}
+	seedStarted := time.Now()
 	parent := r.Issue("AA", "C", 1)
 	if response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+parent, map[string]any{"title": "Parent of the list"}, "alice"); response.Code != http.StatusOK {
 		t.Fatalf("fixture %s: %d %s", parent, response.Code, response.Body)
@@ -164,6 +165,8 @@ func testCrossRankLists(t *testing.T) {
 		keys = append(keys, key)
 		fixture = append(fixture, listed{key, row.project, row.status, row.label, i%3 == 0, i%2 == 0, i%4 == 0})
 	}
+	t.Logf("seeded the rank listing in %s", time.Since(seedStarted))
+	cards := r.Snapshot().Cards
 	closedWindow := url.QueryEscape("2026-01-01T00:00:00Z")
 	takes := func(filter string, issue listed) bool {
 		switch {
@@ -219,7 +222,7 @@ func testCrossRankLists(t *testing.T) {
 			}
 			all := crossRankPages(t, handler, base)
 			var want []string
-			for _, card := range r.Snapshot().Cards {
+			for _, card := range cards {
 				if at := slices.IndexFunc(fixture, func(issue listed) bool { return issue.key == card.Key }); at >= 0 && takes(filter, fixture[at]) {
 					want = append(want, card.Key)
 				}
@@ -240,7 +243,7 @@ func testCrossRankLists(t *testing.T) {
 				if !slices.Equal(got, want) {
 					t.Fatalf("v2 %q sort=-rank: %v, want %v", filter, got, want)
 				}
-				status := crossRankRowKeys(crossRankPages(t, handler, base))
+				status := crossRankRowKeys(all)
 				reverse := crossRankRowKeys(crossRankPages(t, handler, base+separator+"sort=-status"))
 				slices.Reverse(reverse)
 				if !slices.Equal(status, reverse) {
