@@ -101,15 +101,13 @@ export const GLOBAL_ACTIONS = {
   },
   quote: {
     label: "Quote selected words in a reply",
-    keys: [],
-    fixedKeys: ["q"],
+    keys: ["q"],
     palette: false,
     surface: "global",
   },
   define: {
     label: "Define selected words",
-    keys: [],
-    fixedKeys: ["d"],
+    keys: ["d"],
     palette: false,
     surface: "global",
   },

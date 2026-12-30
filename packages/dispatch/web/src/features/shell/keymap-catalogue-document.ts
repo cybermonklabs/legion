@@ -28,8 +28,7 @@ export const DOCUMENT_ACTIONS = {
   },
   "define-in-editor": {
     label: "Define the selected words",
-    keys: [],
-    fixedKeys: ["$mod+Alt+y"],
+    keys: ["$mod+Alt+y"],
     palette: false,
     inEditable: true,
     surface: "document",

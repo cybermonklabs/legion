@@ -83,8 +83,7 @@ import { watchPicturePath } from "../refs/reference-target";
 import { buildDispatchReference, type DocumentOwner, documentRoute } from "../refs/routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { documentSourceOf, uniquePrefixMatch } from "../refs/text-references";
-import { keyTokens, useKeymap, useKeymapScope } from "../shell/keymap";
-import { KEYMAP_CATALOGUE } from "../shell/keymap-catalogue";
+import { keyTokens, useActionKeys, useKeymap, useKeymapScope } from "../shell/keymap";
 import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
@@ -119,8 +118,6 @@ import { readLineText, useSpecMarks } from "./spec-marks";
 import { type AskBlockHost, type ServedAsk, servedAskOfBlock } from "./typed-block-drawing";
 import { UnsavedInput } from "./UnsavedInput";
 import { VersionView } from "./VersionView";
-
-const DEFINE_IN_EDITOR_KEYS = KEYMAP_CATALOGUE["document.define-in-editor"].fixedKeys[0];
 
 export const DOCUMENT_DRAWN_ATTRIBUTE = "data-document-drawn";
 
@@ -504,10 +501,11 @@ export function ProofDocument({
   );
   const definePlace = documentPlace(artifact);
   const definable = definePlace !== undefined;
-  const defineRetryKey =
-    editorAccess(page, isClosed, schemaReadOnly) === "edit"
-      ? keyTokens(DEFINE_IN_EDITOR_KEYS).join(" ")
-      : "d";
+  const defineInEditorKeys = useActionKeys("document.define-in-editor");
+  const defineKeys = useActionKeys("global.define");
+  const defineRetryKeys =
+    editorAccess(page, isClosed, schemaReadOnly) === "edit" ? defineInEditorKeys : defineKeys;
+  const defineRetryKey = keyTokens(defineRetryKeys[0] ?? "").join(" ");
   const { define, popover: definition } = useDocumentDefine(
     root,
     definePlace,

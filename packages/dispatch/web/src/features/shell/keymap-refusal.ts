@@ -283,7 +283,8 @@ function refused(message: string, other?: KeymapActionId): KeyVerdict {
  * that the browser keeps; for an action that also works while the reader types (`inEditable`), a
  * key a text field takes as its own (`actsInField`), with Ctrl or Cmd or without (`u`,
  * `Backspace`, `$mod+v`, `$mod+z`, `$mod+ArrowLeft`), and on a Mac with Control (`Control+e`,
- * `Control+k`), since the registry would take it from every field; any key for an action whose
+ * `Control+k`), since the registry would take it from every field, unless the key is one of the
+ * action's defaults, which Reset gives back anyway; any key for an action whose
  * keys all keep their own action; a key listed twice, or two
  * of the action's own keys of which one is the first press of the other (`g` beside `g i`, while
  * `g i` beside `g a` passes); a key another action of the same surface, or of a surface drawn
@@ -326,7 +327,11 @@ export function refusalOf(
       );
     }
     if (chord.some(isBrowsers)) return refused(`${named(key)} is the browser's own key.`);
-    if (entry.inEditable === true && chord.some((combo) => actsInField(combo, isMac))) {
+    if (
+      entry.inEditable === true &&
+      !entry.keys.includes(key) &&
+      chord.some((combo) => actsInField(combo, isMac))
+    ) {
       const command = `${named("$mod")} or ${named(isMac ? "Control" : "Meta")}`;
       const macControl = isMac
         ? ` With ${named("Control")}, a Mac text field also uses ${MAC_FIELD_CONTROL_LISTED} to move the cursor and edit.`

@@ -339,7 +339,8 @@ export function DefinePopover({
       {definition === undefined ? (
         failure !== undefined ? (
           <p className={prose}>
-            Dispatch could not define these words. Press {retryKey} to try again.
+            Dispatch could not define these words.
+            {retryKey === "" ? null : ` Press ${retryKey} to try again.`}
           </p>
         ) : shownDraft?.length ? (
           <div aria-label={defining} className="space-y-1.5 py-0.5" role="status">

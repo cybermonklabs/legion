@@ -3,7 +3,7 @@ import { renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 
 import { appKeymap, createKeymap, KeymapPersonContext, useKeymap } from "./keymap";
-import { keysOfAction } from "./keymap-catalogue";
+import { catalogueEntry, KEYMAP_ACTIONS, keysOfAction } from "./keymap-catalogue";
 import { readPersonKeys } from "./keymap-keys";
 import { refusalOf } from "./keymap-refusal";
 
@@ -39,6 +39,29 @@ test("Settings refuses t t for another issue action, since t t opens the Threads
     kind: "refused",
     other: "issue.tab-threads",
   });
+});
+
+test("only the digits, the arrows, Enter, Escape, Tab and Space are keys a person cannot change", () => {
+  const fixedPress = /^(?:(?:\$mod|Shift|Alt|Control|Meta)\+)*(?:[0-9]|Enter|Escape|Tab|Space|Arrow(?:Down|Left|Right|Up))$/;
+  expect(
+    KEYMAP_ACTIONS.filter((action) =>
+      (catalogueEntry(action).fixedKeys ?? []).some((key) =>
+        key.trim().split(/\s+/).some((press) => !fixedPress.test(press))
+      )
+    )
+  ).toEqual([]);
+  for (const action of [
+    "agent-live.close-pane",
+    "global.quote",
+    "document.define-in-editor",
+    "inbox.rewrite-with-instructions",
+    "inbox.agree",
+  ] as const) {
+    expect(refusalOf(action, ["Alt+F9"], {}), action).toMatchObject({ kind: "accepted" });
+    expect(refusalOf(action, keysOfAction(action, {}), {}), action).toMatchObject({
+      kind: "accepted",
+    });
+  }
 });
 
 test("only two fresh presses complete a two-press key", () => {
