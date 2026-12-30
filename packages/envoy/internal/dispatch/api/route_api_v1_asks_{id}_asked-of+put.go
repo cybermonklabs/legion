@@ -11,7 +11,7 @@ import (
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
-	OwnerRules: []store.OwnerRule{store.OwnerWritesTextReferences, store.OwnerStatesDerivedGraph},
+	OwnerRules: []store.OwnerRule{store.OwnerWritesTextReferences},
 	Method:     http.MethodPut,
 	Pattern:    "/api/v1/asks/{id}/asked-of",
 	Caller:     core.CallerRule{Kind: core.CallerThePersonForAPI},

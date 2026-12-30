@@ -4,10 +4,13 @@ package going_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -127,4 +130,54 @@ func TestAMessageDeleteMadeForARunNamesTheMessageChangedByIt(t *testing.T) {
 		t.Fatalf("delete message %s under run %s's header: status=%d body=%s, want 200 with the delete mark", deleted.ID, rig.run, response.Code, response.Body.String())
 	}
 	rig.requireOneChangeByRun(t, "the delete of message "+deleted.ID, graphstore.KindMessage, deleted.ID, "message.deleted")
+}
+
+func TestEachCorrectionOverV2MadeForARunNamesWhatItChanged(t *testing.T) {
+	t.Parallel()
+	for _, correction := range []struct {
+		project, kind, method, path, event string
+		body                               any
+		made                               func(t *testing.T, rig correctionRunRig) string
+	}{
+		{
+			project: "RVA", kind: graphstore.KindAsk, method: http.MethodPatch, path: "/api/v2/asks/%s", event: "ask.edited",
+			body: map[string]any{"question": "Which gate opens first?"},
+			made: func(t *testing.T, rig correctionRunRig) string {
+				return apitest.CreateIssueAsk(t, rig.handler, rig.issue, "Which gate opens?")
+			},
+		},
+		{
+			project: "RVC", kind: graphstore.KindComment, method: http.MethodPut, path: "/api/v2/comments/%s/body", event: "comment.edited",
+			body: map[string]any{"body": "A remark alice corrected for her run."},
+			made: func(t *testing.T, rig correctionRunRig) string {
+				return apitest.CreateThreadComment(t, rig.handler, rig.issue, map[string]any{"body": "A remark alice corrects."}, "alice").ID
+			},
+		},
+		{
+			project: "RVM", kind: graphstore.KindMessage, method: http.MethodDelete, path: "/api/v2/messages/%s", event: "message.deleted",
+			made: func(t *testing.T, rig correctionRunRig) string {
+				return apitest.CreateIssueMessage(t, rig.handler, rig.issue, map[string]any{"body": "A message alice deletes."}, "alice").ID
+			},
+		},
+	} {
+		what := correction.method + " " + fmt.Sprintf(correction.path, "{id}")
+		t.Run(what, func(t *testing.T) {
+			t.Parallel()
+			rig := newCorrectionRunRig(t, correction.project)
+			id := correction.made(t, rig)
+			path := fmt.Sprintf(correction.path, id)
+			request := apitest.JsonRequest(t, correction.method, path, correction.body, nil)
+			request.Header.Set("X-Dispatch-User", "alice")
+			request.Header.Set(contracts.GoingRunHeader, rig.run)
+			if correction.method == http.MethodPut {
+				request.Header.Set("If-Match", apitest.DispatchRequest(t, rig.handler, http.MethodGet, path, nil, "alice").Header().Get("ETag"))
+			}
+			response := httptest.NewRecorder()
+			rig.handler.ServeHTTP(response, request)
+			if response.Code < 200 || response.Code > 299 {
+				t.Fatalf("%s for run %s: status=%d body=%s", what, rig.run, response.Code, response.Body.String())
+			}
+			rig.requireOneChangeByRun(t, what, correction.kind, id, correction.event)
+		})
+	}
 }
