@@ -334,8 +334,10 @@ deployment's tokens: nothing else in a token names which Dispatch may take it, a
 the URL its DPoP proof names. Name every resource server that reads the entry's tokens, since a
 Dispatch and the Envoy listener its sessions call each introspect them.
 
-The word `nats` among an entry's accounts names this broker's own NATS auth service, which reads
-a session's token as the reader `nats:auth`. A session whose token's entry leaves `nats` out, or
+The word `nats` among an entry's accounts names the NATS auth service of this broker's hub, whichever
+copy runs it. So every copy takes the word, one without `BROKER_NATS_URLS` too, and each copy that
+gives out tokens needs the same entries. The auth service reads a session's token as the reader
+`nats:auth`. A session whose token's entry leaves `nats` out, or
 whose token's binding claim does not read, is refused at the hub, and the broker logs the same WARN
 line with `nats:auth` as the account; one whose entry names `nats` is admitted as before. So a
 deployment whose sessions connect to this broker's hub lists `nats` in its entries, and one whose
@@ -354,8 +356,7 @@ once every replica runs this release. The boot logs `introspection bindings` wit
 bound entries, and one `introspection binding` line for each, `nats` spelled as written. It refuses
 to start, naming the entry, on an entry of another form, an account no exchange entry lists, an API
 account `BROKER_API_ACCOUNTS` does not list or lists as `access-review`, which reads no token back,
-`nats` on a broker that runs no NATS auth service (`BROKER_NATS_URLS` unset), an account bound
-twice, and an API account, or `nats`, named twice for one account.
+an account bound twice, and an API account, or `nats`, named twice for one account.
 
 While `BROKER_NATS_URLS` enables the auth service, also set `BROKER_NATS_LEGION_PROJECTS` and
 `BROKER_NATS_LISTENER_MACHINE_IDS`, each a nonempty list.
@@ -2951,8 +2952,8 @@ gets one until the broker is rolled forward again.
   nothing else, never one an agent's pod runs as. An account listed as `token-reader` reads tokens
   back and decides nothing, which is the whole of what that name carries. One listed as `listener`
   can also store the old mail path for a session that has none, so list the Envoy listeners alone
-  under it. Give another service `token-reader` once every auth pod runs a release that knows the
-  name: an older one refuses to start with it.
+  under it. Give another service `token-reader` once every auth pod, and every copy that gives out
+  tokens, runs a release that knows the name: an older one refuses to start with it.
 - On a broker that serves no approve capability, a box sign-in approves only after its person confirms it as Dispatch's human caller.
   No process grants itself `approve`: only the person, as Dispatch's human caller, decides.
 

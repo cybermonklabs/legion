@@ -639,7 +639,7 @@ Four settings of the broker, all of them optional:
 | `BROKER_NATS_NATIVE_INSTALL` | one line with the versions of the programs that can run `native`, for the owner of an older one. The line stays while any session is on `native`, also after the offer has ended | empty |
 
 A copy of the broker without `BROKER_NATS_URLS` takes the four settings too, for the tokens that it gives out.
-Each copy that gives out tokens needs the same four values and the same `BROKER_NATS_LOGIN_DATABASE_URL`.
+Each copy that gives out tokens needs the same four values, the same `BROKER_NATS_LOGIN_DATABASE_URL` and the same entries in `BROKER_EXCHANGE_INTROSPECTORS`, the word `nats` in them included.
 Otherwise two copies tell one session different paths, and a copy at the hub that offers `native` refuses an actor that was told `legacy`.
 A key, an account or an audience of the hub's logins without `BROKER_NATS_URLS` still stops the start.
 
@@ -721,8 +721,8 @@ and for secrets.
    second list in. Each program that says it can run `native` then has the client of that release. An
    older client ends its own running connection when its token names `another_list`.
 7. Before the first agent that is not a test session, and before new sessions get `native`, the release
-   that takes a listener's word runs on every auth pod, and every replica of each listener says which
-   session it serves. Then point 3's request has been sent once more for each session without a path.
+   that takes a listener's word runs on every auth pod and every copy that gives out tokens, and every
+   replica of each listener says which session it serves. Then point 3's request has been sent once more for each session without a path.
    From then on the broker is never rolled back below that release, and no listener below the one that
    says it. Else a session that only a listener serves has no path, and an update of its program takes
    it to `native` without a move, away from its unread mail.
