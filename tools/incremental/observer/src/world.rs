@@ -441,7 +441,8 @@ impl World {
 
     /// That a path leads to what the unit itself did is no fact of the unit's own where a link is on the way, or a `..`.
     fn by_way_of(&self, tid: i32, to: &Place) {
-        for at in &to.by {
+        // Where a link of `/proc` leads is of one process (`self`, `cwd`, a descriptor), so no other start can ask for it.
+        for at in to.by.iter().filter(|at| !at.starts_with(b"/proc/")) {
             self.itself(tid, at);
         }
     }
