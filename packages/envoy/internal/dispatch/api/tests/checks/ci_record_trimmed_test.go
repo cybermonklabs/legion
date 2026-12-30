@@ -12,7 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cirecord"
+	"github.com/sjawhar/envoy/cirecord/cirecordtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
@@ -61,13 +62,13 @@ type ciTrimHead struct {
 	t      *testing.T
 	rig    *apitest.ListenerCIRig
 	runs   []ciTrimRun
-	facts  map[string]cistore.SuiteFacts
+	facts  map[string]cirecord.SuiteFacts
 	nextID uint64
 	pad    int
 }
 
 func newCITrimHead(t *testing.T, pad int) *ciTrimHead {
-	return &ciTrimHead{t: t, rig: apitest.NewListenerCIRig(t), facts: map[string]cistore.SuiteFacts{}, pad: pad}
+	return &ciTrimHead{t: t, rig: apitest.NewListenerCIRig(t), facts: map[string]cirecord.SuiteFacts{}, pad: pad}
 }
 
 func (h *ciTrimHead) workflowRun(suite uint64, path, event string, attempt int, started time.Time) {
@@ -76,7 +77,7 @@ func (h *ciTrimHead) workflowRun(suite uint64, path, event string, attempt int, 
 	id := strconv.FormatUint(suite, 10)
 	facts := h.facts[id]
 	facts.Path, facts.Event, facts.RunID = path, event, strconv.FormatUint(9000+suite, 10)
-	facts.Attempts = append(facts.Attempts, cistore.Attempt{Number: attempt, StartedAt: started.Format(time.RFC3339)})
+	facts.Attempts = append(facts.Attempts, cirecord.Attempt{Number: attempt, StartedAt: started.Format(time.RFC3339)})
 	h.facts[id] = facts
 }
 
@@ -157,7 +158,7 @@ func (h *ciTrimHead) rerunFailed(i, last int, start, at time.Time) {
 	h.suiteCompleted(suite, "success", at.Add(3*time.Minute), len(ciTrimJobs))
 }
 
-func (h *ciTrimHead) truth() cistore.State {
+func (h *ciTrimHead) truth() cirecord.State {
 	h.t.Helper()
 	byName := map[string][]ciTrimRun{}
 	for _, run := range h.runs {
@@ -171,14 +172,14 @@ func (h *ciTrimHead) truth() cistore.State {
 	if err != nil {
 		h.t.Fatalf("encode the uncut record: %v", err)
 	}
-	var st cistore.State
+	var st cirecord.State
 	if err := json.Unmarshal(buf, &st); err != nil {
 		h.t.Fatalf("decode the uncut record: %v", err)
 	}
 	return st
 }
 
-func (h *ciTrimHead) Recorded() (cistore.State, core.CiRecordedHeadForTest) {
+func (h *ciTrimHead) Recorded() (cirecord.State, core.CiRecordedHeadForTest) {
 	h.t.Helper()
 	state, held, err := h.rig.Reader.Head(testnats.Context(h.t), ciTrimOwner, ciTrimRepo, strconv.Itoa(ciTrimNumber), ciTrimSHA)
 	if err != nil || !held {
@@ -246,21 +247,21 @@ func TestAHeadPastItsRecordsBoundReadsAsTheRecordOfEveryRun(t *testing.T) {
 	t.Parallel()
 	t.Run("fresh suite attempt needs a whole read", func(t *testing.T) {
 		const suite = "10"
-		st := cistore.State{
+		st := cirecord.State{
 			RunsWhole: true,
-			Suites: map[string]cistore.Suite{suite: {
+			Suites: map[string]cirecord.Suite{suite: {
 				ID: suite, AppID: contracts.GithubActionsAppID, Status: "completed", CompletedAttempt: 1, TrimmedAttempt: 1,
 			}},
-			SuiteFacts: map[string]cistore.SuiteFacts{suite: {
-				Path: ciTrimCI, Event: "push", Attempts: []cistore.Attempt{{Number: 1}},
+			SuiteFacts: map[string]cirecord.SuiteFacts{suite: {
+				Path: ciTrimCI, Event: "push", Attempts: []cirecord.Attempt{{Number: 1}},
 			}},
 		}
 		stored := []core.CiRecordReadForTest{*core.NewCiRecordReadForTest(core.CiRecordReadFieldsForTest{State: st, Held: true})}
 		if got := core.CiRecordedHeadOfForTest(stored); !got.HeldSuites[10] {
 			t.Fatal("trimmed attempt 1 should count as held")
 		}
-		st.SuiteFacts[suite] = cistore.SuiteFacts{
-			Path: ciTrimCI, Event: "push", Attempts: []cistore.Attempt{{Number: 1}, {Number: 2}},
+		st.SuiteFacts[suite] = cirecord.SuiteFacts{
+			Path: ciTrimCI, Event: "push", Attempts: []cirecord.Attempt{{Number: 1}, {Number: 2}},
 		}
 		if got := core.CiRecordedHeadOfForTest(stored); got.HeldSuites[10] {
 			t.Fatal("trimmed attempt 1 should not cover the runs of attempt 2")
@@ -299,7 +300,7 @@ func TestAHeadPastItsRecordsBoundReadsAsTheRecordOfEveryRun(t *testing.T) {
 	if held >= all {
 		t.Fatalf("the record holds %d of %d runs, want fewer: it stayed within its bound without dropping a run, so this test reads no cut record", held, all)
 	}
-	if state, _ := h.Recorded(); !cistore.SettlementReady(state) {
+	if state, _ := h.Recorded(); !cirecordtest.SettlementReady(state) {
 		t.Fatal("the record of the head, every suite completed, is not ready to settle")
 	}
 }
