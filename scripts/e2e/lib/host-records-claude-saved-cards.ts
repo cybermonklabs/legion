@@ -27,6 +27,7 @@ interface Card {
   readonly delivery: Json;
 }
 
+/** `by` is the process that a person types into, and `at` the session that it shows now. */
 interface Terminal {
   readonly by: Host;
   readonly at: Host;
@@ -36,6 +37,7 @@ interface InACall {
   readonly saved: readonly Card[];
   readonly open: readonly Card[];
   readonly all: readonly Card[];
+  /** Ends the call by Esc, before the agent has read a card. */
   readonly escape: () => Promise<void>;
   readonly release: () => void;
 }
@@ -44,6 +46,7 @@ async function rows({ at }: Terminal, words: string): Promise<number> {
   return matching(await at.stored("transcript"), at.id, words).length;
 }
 
+/** How many cards with the words Claude Code itself kept at an Esc, for the next turn of that conversation. */
 async function keptAtEsc(at: Host, words: string): Promise<number> {
   return jsonl(await at.stored("transcript")).filter(
     ({ attachment }) =>
@@ -58,6 +61,7 @@ function openTerminal(scenarios: Scenarios, dir: string): Host {
   return host;
 }
 
+/** Ten messages of other sessions come during one tool call. The newest eight stay open, and the text of the two before them is saved. */
 async function tenInACall(scenarios: Scenarios, { by, at }: Terminal): Promise<InACall> {
   const { model, relay } = scenarios;
   const call = randomUUID();
@@ -104,6 +108,10 @@ async function tenInACall(scenarios: Scenarios, { by, at }: Terminal): Promise<I
   };
 }
 
+/**
+ * Each message has one row and one record, and the request of the person's next prompt holds it once.
+ * A request without tools only asks for the conversation's title.
+ */
 async function eachReadOnce(
   scenarios: Scenarios,
   terminal: Terminal,
@@ -147,6 +155,7 @@ async function savedStandFirst({ at }: Terminal, { all }: InACall): Promise<void
   );
 }
 
+/** Every copy that Envoy brings after another restart leaves the conversation as it is. */
 async function nothingComesAgain(
   scenarios: Scenarios,
   at: Host,
@@ -237,6 +246,7 @@ async function switched(scenarios: Scenarios, dir: string): Promise<void> {
   await nothingComesAgain(scenarios, own, cards.all);
 }
 
+/** Runs one of the `saved-cards-` schedules. */
 export async function savedCards(scenarios: Scenarios, name: string, dir: string): Promise<void> {
   switch (name) {
     case "saved-cards-kill":
