@@ -73,26 +73,23 @@ body: |-
   no broker token, are not held. The listener reads the private projects from
   `envoy_private_projects`, which the topology provisioner creates and Dispatch fills, once before
   `/v1` serves and every 2 seconds after.
-  Until its first synced listing, a missing or unsynced bucket is absent: the listener reads no
-  project as private, reports `envoy_private_projects_absent` 1 and logs the state once on entry.
-  Before Dispatch writes a complete list there is no list to enforce, so exposure equals the
-  earlier listener's.
-  After a synced listing, a missing, unsynced or refused bucket leaves no list until another
-  synced listing.
-  A refused read is unknown even before the first synced listing.
+  A missing, unsynced or refused bucket leaves no list from the listener's first read until a
+  synced listing, whatever the listener read before and with `ENVOY_STREAMS_OPERATOR_MADE` set or
+  not, so a listener that starts after the list is lost judges each project as one that saw it
+  does, and a take-over relays no frame that the listener before it held back.
   A listener that connects as a static NATS user does not read the bucket and reads no project as
   private, and a refused reader asks again a minute later.
-  Other failed reads keep the last list for 30 seconds, but not a reading that found the bucket
-  missing or unsynced before the first synced listing: a failed read after such a reading leaves no
-  list at once.
+  Other failed reads keep the last list for 30 seconds.
   While it holds no list it may act on, a request that would act for a project its token does not name,
   public or private, a list holding a row that needs the list among them, gets `503
   private_projects_unknown` with `Retry-After: 1` saying the list has not been read yet or is too
   old, a frame that needs the list is given back to the consumer and judged again, the new gauge
   `envoy_private_projects_unknown` reads 1, and the listener logs `listener holds no list of private
   projects it may act on` at WARN every 30 seconds; a read that needs a known-session record the
-  store does not answer for is the bus-unavailable `503`. The auth service, Dispatch and the
-  listeners roll out in any order; enforcement starts when Dispatch's writer puts `synced`.
+  store does not answer for is the bus-unavailable `503`. Roll out the auth service and Dispatch
+  before the listeners: until the auth service grants the read, the topology provisioner has made
+  `envoy_private_projects` and Dispatch's writer has put `synced`, a listener answers `503
+  private_projects_unknown` for what needs the list.
 time: 2026-12-20T21:58:00Z
 custom:
     Issue: INFRA-9380

@@ -201,14 +201,14 @@ func TestAPrivateLaneRecordIsWithheldBeforeTheListingNamesItsProject(t *testing.
 		{name: "lagging_other_project", afterSubscribe: func(t *testing.T, rig *privateRig) {
 			rig.makePrivate(t, "ELSE")
 		}},
-		{name: "initially_absent", options: privateRigOptions{noBucket: true}, beforeSubscribe: func(t *testing.T, rig *privateRig) {
-			rig.read(t)
+		{name: "initially_missing", options: privateRigOptions{noBucket: true}, beforeSubscribe: func(t *testing.T, rig *privateRig) {
+			rig.private.refresh(t.Context())
 		}},
 		{name: "initially_unsynced", options: privateRigOptions{unread: true}, beforeSubscribe: func(t *testing.T, rig *privateRig) {
 			if err := rig.bucket.Delete(bus.PrivateProjectsSyncedKey); err != nil {
 				t.Fatal(err)
 			}
-			rig.read(t)
+			rig.private.refresh(t.Context())
 		}},
 		{name: "static_empty", beforeSubscribe: func(t *testing.T, rig *privateRig) {
 			rig.private.static = true
@@ -293,8 +293,6 @@ func TestThePrivateRecordVerdictByListingState(t *testing.T) {
 		}
 		return true
 	})
-	absent := listedCopy()
-	absent.view.Store(&privateProjectsView{known: true, absent: true, readAt: absent.now()})
 	static := listedCopy()
 	static.static = true
 	static.refresh(t.Context())
@@ -309,7 +307,6 @@ func TestThePrivateRecordVerdictByListingState(t *testing.T) {
 		{"listed_private", listedCopy("PRIV")},
 		{"lagging_other_project", listedCopy("ELSE")},
 		{"readable_empty", listedCopy()},
-		{"initially_absent", absent},
 		{"static_empty", static},
 		{"unknown", newPrivateProjects(nil, nil)},
 		{"stale", stale},
