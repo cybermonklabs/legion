@@ -657,7 +657,7 @@ func KeepTaskWorkflowImport(ctx context.Context, pool TxPool, issue string, stag
 				return err
 			}
 			if !bytes.Equal(current, stage.PreparedBasis) {
-				return fmt.Errorf("%w: stale_inputs for %s", ErrTaskWorkflowImportSourceChanged, issue)
+				return fmt.Errorf("%w: stale_inputs for %s: WIPDIAG prepared=%s current=%s", ErrTaskWorkflowImportSourceChanged, issue, stage.PreparedBasis, current)
 			}
 		}
 		err := tx.QueryRow(ctx, `update task_workflow_imports set payload = coalesce(payload, $3::jsonb)

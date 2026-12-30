@@ -203,7 +203,7 @@ func newIssueReconcileRig(t *testing.T) *issueReconcileRig {
 	pool := isolatedOutboxPool(t)
 	consumers, stream := bootClaimConsumersOn(t, pool)
 	logs := &syncBuffer{}
-	logger := slog.New(slog.NewJSONHandler(logs, nil))
+	logger := slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	records := record.NewStore()
 	putOutboxIssue(t, pool, records, record.Issue{Key: reconcileRunning, Tree: reconcileRunning, Project: "CAPTURE", Title: reconcileRunning,
 		Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "A", HandedOver: true,
@@ -528,6 +528,9 @@ func TestALostTodoOnARunningRootIsRecordedOnceWithItsStatusKept(t *testing.T) {
 		for range 3 {
 			rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
 		}
+		if got := viewOf(t, rig.w.pool, reconcileRunning); got.DispatchStatus != "todo" {
+			t.Logf("WIPDIAG reconcile logs:\n%s", rig.logs.String())
+		}
 		kept(t, viewOf(t, rig.w.pool, reconcileRunning))
 		if _, _, logReads := rig.client.reads(); logReads[reconcileRunning] != 1 {
 			t.Fatalf("three passes read %s's log %d times, want once: the first records what Dispatch shows", reconcileRunning, logReads[reconcileRunning])
@@ -539,6 +542,9 @@ func TestALostTodoOnARunningRootIsRecordedOnceWithItsStatusKept(t *testing.T) {
 		rig.client.move(t, reconcileRunning, "status", todo)
 		if err := rig.w.reconcile(t.Context()); err != nil {
 			t.Fatalf("the boot's listing: %v", err)
+		}
+		if got := viewOf(t, rig.w.pool, reconcileRunning); got.DispatchStatus != "todo" {
+			t.Logf("WIPDIAG boot logs:\n%s", rig.logs.String())
 		}
 		kept(t, viewOf(t, rig.w.pool, reconcileRunning))
 	})
