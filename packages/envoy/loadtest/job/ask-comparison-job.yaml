@@ -88,6 +88,8 @@ spec:
         - {name: ASK_EMBED_DELAYS, value: "${ASK_EMBED_DELAYS}"}
         - {name: ASK_VERDICTS, value: "${ASK_VERDICTS}"}
         - {name: ASK_WORK, value: /scratch/ask-comparison}
+        # The node is shared, and another try often gets the same one, so a busy node is waited out.
+        - {name: LOADTEST_QUIET_WAIT, value: "7200"}
         command: ["/bin/bash", "-c"]
         args:
         - |

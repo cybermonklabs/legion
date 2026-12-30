@@ -69,6 +69,8 @@ func TestSeedWritesTheAskedAnswersAndIdentity(t *testing.T) {
 }
 
 func TestSeedRefusesAnswersItCannotWrite(t *testing.T) {
+	t.Parallel()
+	url := databaseURLOf(t, storetest.Open(t))
 	for name, row := range map[string]struct {
 		args []string
 		want string
@@ -77,11 +79,10 @@ func TestSeedRefusesAnswersItCannotWrite(t *testing.T) {
 		"more there than in all": {[]string{"--answered-questions", "57", "--answered-in-largest", "110"}, "--answered-in-largest 110 is more than --answered-questions 57"},
 		"fewer than the corpus":  {[]string{"--answered-questions", "20", "--answered-in-largest", "10"}, "the corpus alone answers"},
 		"another profile":        {[]string{"--profile", expertPressProfile, "--answered-questions", "110", "--answered-in-largest", "57"}, "the default corpus alone"},
-		"an identity in a plan":  {[]string{"--embedder-identity", testEmbedderIdentity}, "--embedder-identity cannot be used with --plan"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
-			if code := run(t.Context(), append([]string{"--plan", "--scale", "0.001"}, row.args...), &stdout, &stderr); code == 0 {
+			if code := run(t.Context(), append([]string{"--database-url", url, "--no-migrate", "--scale", "0.001"}, row.args...), &stdout, &stderr); code == 0 {
 				t.Fatalf("run %q answered 0, want a refusal", row.args)
 			}
 			if !strings.Contains(stderr.String(), row.want) {
