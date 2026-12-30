@@ -512,7 +512,7 @@ type AskIDs struct {
 // id rather than another part's; the revision the ask's parts have reached is still its own. An
 // ask with no state row, which no build with the part index has written, carries no id and
 // revision 0, so a read of an ask never depends on the index being current.
-func QueueAskPartRows(b *pgx.Batch, askIDs []string) func([]*model.Ask, []AskIDs) {
+func QueueAskPartRows(b *pgx.Batch, askIDs []string) func(model.Ask) AskIDs {
 	var stored map[string]storedAskParts
 	if len(askIDs) != 0 {
 		b.Queue(AskPartRowsStatement, askIDs).Query(func(rows pgx.Rows) error {
@@ -521,26 +521,25 @@ func QueueAskPartRows(b *pgx.Batch, askIDs []string) func([]*model.Ask, []AskIDs
 			return err
 		})
 	}
-	return func(asks []*model.Ask, ids []AskIDs) { askPartIDsOf(asks, stored, ids) }
+	return func(ask model.Ask) AskIDs { return askPartIDsOf(ask, stored) }
 }
 
-// askPartIDsOf fills ids with the part ids of each ask from the parts stored for it, matching
-// them as QueueAskPartRows describes: an ask with no stored parts carries no id and revision 0, and
+// askPartIDsOf is the part ids of the ask from the parts stored for it, matching them as
+// QueueAskPartRows describes: an ask with no stored parts carries no id and revision 0, and
 // every ask carries one entry per option whatever the index holds.
-func askPartIDsOf(asks []*model.Ask, stored map[string]storedAskParts, ids []AskIDs) {
-	for index, ask := range asks {
-		ids[index] = AskIDs{Options: make([]string, len(ask.Options))}
-		indexed, found := stored[ask.ID]
-		if !found {
-			continue
-		}
-		parts := indexed.idsOf(AskParts(*ask))
-		ids[index].Revision = indexed.revision
-		copy(ids[index].Options, parts[1:])
-		if ask.Answer != nil {
-			ids[index].Answer = parts[len(parts)-1]
-		}
+func askPartIDsOf(ask model.Ask, stored map[string]storedAskParts) AskIDs {
+	ids := AskIDs{Options: make([]string, len(ask.Options))}
+	indexed, found := stored[ask.ID]
+	if !found {
+		return ids
 	}
+	parts := indexed.idsOf(AskParts(ask))
+	ids.Revision = indexed.revision
+	copy(ids.Options, parts[1:])
+	if ask.Answer != nil {
+		ids.Answer = parts[len(parts)-1]
+	}
+	return ids
 }
 
 // storedAskParts is one ask's indexed parts as scanAskPartRows reads them: the revision its parts
@@ -601,12 +600,8 @@ func (parts AskPartRows) Scan(row pgx.Row) error {
 	return nil
 }
 
-// IDs is the part ids of each of asks from parts, as QueueAskPartRows matches them.
-func (parts AskPartRows) IDs(asks []*model.Ask) []AskIDs {
-	ids := make([]AskIDs, len(asks))
-	askPartIDsOf(asks, parts, ids)
-	return ids
-}
+// IDs is the part ids of the ask from parts, as QueueAskPartRows matches them.
+func (parts AskPartRows) IDs(ask model.Ask) AskIDs { return askPartIDsOf(ask, parts) }
 
 // scanAskPartRows reads the rows AskPartRowsStatement returns, keyed by ask id. The batch hands it
 // rows that can already hold the statement's own error, which it wraps as it wraps a scan's.

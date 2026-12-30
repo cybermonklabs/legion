@@ -1,0 +1,40 @@
+kind: Fixed
+body: |-
+  A listing of the private projects reads from the stream's leader. It takes a key that the leader
+  does not give from another copy that is as new. A WARN names those keys when that starts, and a
+  line says when it ends. Where no copy reads a key, the listing gives an error that names it.
+  Dispatch returns that error without changing project keys, restoring projects or writing the
+  completion marker, preserving unread metadata until it can be read again.
+  A NATS server whose copy of a stream had a write error answers for the stream beside its leader.
+  Where its answer comes first, a listing of the private projects, a list of CI records and the read
+  of a listed CI record ask again, for up to a second. That does not reach the leader from a client
+  of that server itself, or of a server that is nearer to it than to the leader. A new CI record is
+  then still made, since the leader judges the create. An event for a record that exists reads from
+  any copy again until one gives the record. Once one record of a webhook has used up that second,
+  its later ones take the first answer. A listener's list of private projects ends after 30 seconds.
+  Once the leader has listed a key, no failure of the read after it counts as a missing key.
+  A listing asks the leader for up to 16 keys at a time.
+  Listeners fully read unchanged streams again after 3 seconds. A complete list serves for 30
+  seconds from the last time that the stream's leader said that nothing was written since, also
+  where the full read then fails. The WARN on failed reads is repeated every 30 seconds.
+  A webhook for several pull requests at one commit writes the healthy records past an unread one
+  and returns the read error for retry, even beside an acknowledged record-bound refusal.
+  Pending-attempt read errors also take precedence over later record-bound refusals. The refusal
+  has its own line in the log beside the read error.
+  Bare size refusals remain 422; storage-size refusals remain retryable 503.
+  A webhook that names no pull request does the same, also where the listener asks the stream's
+  leader for the records of the commit because its own copy does not follow the store.
+  Named records and pending job entries check a missing read against the leader's list before
+  creating anything. A CI record is not created
+  while its commit's pending job attempts are listed but unread, so a replay can still apply them;
+  existing records still take updates.
+  Settlement CAS, verify-stop clearing and revision readback no longer take an unread record
+  for a missing one, nor does the order of the verify queue: such a record keeps its known place,
+  and a WARN names the first. A cached role-holder registration is judged for private-project
+  access even while its cached revision is zero.
+  The answer of a NATS server whose copy of a stream is still starting is not the stream's leader's.
+  The reads of the CI webhook marks, of the CI copies' epoch, of a bucket's keys and of stored
+  notifications fail beside such an answer and are made again.
+time: 2026-12-29T10:45:00Z
+custom:
+  Issue: INFRA-7328
