@@ -12,7 +12,7 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import type { Page, Route } from "@playwright/test";
 import { Ajv2020, type ValidateFunction } from "ajv/dist/2020";
 
-import { TREE_HOLDERS, TREE_PAIR_KINDS } from "../../web/src/__tests__/tree-pairs";
+import { TREE_HOLDERS, TREE_PAIR_KINDS, TREE_PAIRS } from "../../web/src/__tests__/tree-pairs";
 import { recordedOrigin } from "../stub/origin";
 import {
   bodyUnread,
@@ -1082,12 +1082,8 @@ describe("recorded v2 texts keep the display-tree boundary", () => {
 
 describe("every committed recording answers the display tree of every stored text", () => {
   for (const { contract, pairs } of treeChecks.demandsByContract) {
-    test(`${contract.prefix} declares ${pairs.length} stored texts beside a display tree`, () => {
-      expect(
-        pairs.length,
-        `${contract.prefix}: the committed document declares no stored text beside a display tree, ` +
-          "so the checks below demand no tree of any answer"
-      ).toBeGreaterThan(0);
+    test(`${contract.prefix} declares which stored texts carry a tree`, () => {
+      expect([...pairs].sort()).toEqual(TREE_PAIRS[contract.id]);
     });
   }
 
