@@ -105,6 +105,70 @@ func TestTheCopyRefusesUnclassifiedLiveColumnsBeforeWriting(t *testing.T) {
 	}
 }
 
+// TestTheCopyRefusesAListThatNamesWhatTheSchemaLacks renames a trigger of each list that the copy
+// pauses by name and drops a table of copyQuietTables, as a later migration of the server could. A
+// pause by such a name pauses nothing and says nothing, and the trigger that took its place would
+// write over the replicas' rows, so the copy refuses before it writes and says the list and the name.
+func TestTheCopyRefusesAListThatNamesWhatTheSchemaLacks(t *testing.T) {
+	t.Parallel()
+	for _, image := range []bool{false, true} {
+		t.Run(fmt.Sprintf("image_migrated=%t", image), func(t *testing.T) {
+			database := storetest.Open(t)
+			ctx := t.Context()
+			writeSmallCopySource(t, database, "GONE", 1)
+			opts := copyOptions{Multiple: 2, SkipMigrate: true, RecoveryPoint: time.Now().UTC()}
+			if image {
+				applyCopyBehaviorMigration(t, database)
+				installSupportedCopyLedger(t, database, 0)
+				opts = imageMigratedCopyOptions(t, database.Pool.Config().ConnString())
+				opts.Multiple = 2
+				opts.AfterCopyFills = []string{"search_items"}
+			}
+			opts.StopAfterSteps = 1
+			if _, err := database.Pool.Exec(ctx, `
+				alter trigger artifact_versions_search on artifact_versions rename to artifact_versions_search_moved;
+				alter trigger check_states_owe_verification_approval on artifact_reviews rename to check_states_owe_approval_moved;
+				alter trigger artifact_reviews_content_sha256_insert on artifact_reviews rename to artifact_reviews_sha256_moved;
+				alter trigger asks_written_version on asks rename to asks_written_version_moved;
+				alter trigger comments_scope_marks on comments rename to comments_scope_marks_moved;
+				alter trigger comments_watermark on comments rename to comments_watermark_moved;
+				drop table block_refs cascade`); err != nil {
+				t.Fatal(err)
+			}
+			_, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), opts)
+			if err == nil {
+				t.Fatal("the copy took a schema that lacks what its lists name")
+			}
+			var named []string
+			for line := range strings.Lines(err.Error()) {
+				if strings.Contains(line, "which the schema does not hold") {
+					named = append(named, strings.TrimSpace(line))
+				}
+			}
+			want := []string{
+				`copyOwedTriggers names the trigger "check_states_owe_verification_approval", which the schema does not hold`,
+				`copyPausedTriggers["comments"] names the trigger "comments_scope_marks", which the schema does not hold`,
+				`copyQuietTables names the table "block_refs", which the schema does not hold`,
+				`copyReviewPinTriggers names the trigger "artifact_reviews_content_sha256_insert", which the schema does not hold`,
+				`copyRules["comment_list_marks"].KeptBy names the trigger "comments_watermark", which the schema does not hold`,
+				`copyRules["comment_watermarks"].KeptBy names the trigger "comments_watermark", which the schema does not hold`,
+				`copyTextVectors names the trigger "artifact_versions_search", which the schema does not hold`,
+				`copyWrittenVersionTriggers names the trigger "asks_written_version", which the schema does not hold`,
+			}
+			if slices.Sort(named); !slices.Equal(named, want) {
+				t.Errorf("the copy names\n%s\nwant\n%s\nin its refusal: %v", strings.Join(named, "\n"), strings.Join(want, "\n"), err)
+			}
+			progress := copyProgress{pool: database.Pool, copyID: "refused"}
+			if err := progress.ensure(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if steps := countTable(t, ctx, database.Pool, "loadtest_copy_progress"); steps != 0 || countTable(t, ctx, database.Pool, "issues") != 1 {
+				t.Errorf("the refused copy wrote %d progress rows or changed the source's issue count", steps)
+			}
+		})
+	}
+}
+
 func TestTheCopyClassifiesColumnsAfterMigrations(t *testing.T) {
 	t.Parallel()
 	for _, dropped := range []bool{false, true} {

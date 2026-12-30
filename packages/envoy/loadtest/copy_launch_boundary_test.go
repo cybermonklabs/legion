@@ -642,6 +642,9 @@ func TestASchemaWithoutTheBoundaryIsMultipliedAsBefore(t *testing.T) {
 		union all select tgname::text from pg_trigger where tgname = $1`, launchTrigger); len(held) > 0 {
 		t.Fatalf("premise: the database holds %v, want neither the boundary nor its trigger", held)
 	}
+	if names := launchNamesRefused(t, db); names != "" {
+		t.Errorf("the copy refuses the schema of a server without the boundary for\n%s", names)
+	}
 	launchExec(t, db, `insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id)
 		select key, '00000000-0000-4000-8000-000000000001', 1, 'build', 'implementer', number, 1, 'ses_' || number, md5(key)::uuid from issues`)
 	const launches = `select (to_jsonb(l) - 'issue_key' - 'session' - 'binding_id')::text from workflow_run_launches l order by 1`
@@ -667,6 +670,37 @@ func TestASchemaWithoutTheBoundaryIsMultipliedAsBefore(t *testing.T) {
 		where step in ('maps', 'pause triggers') or step = 'replicate' and table_name = 'workflow_run_launches'`); !slices.Equal(records, slices.Repeat([]string{"empty"}, 2+launchMultiple-1)) {
 		t.Errorf("the multiply records %v of its maps, pause and launches, want each of %d empty", records, 2+launchMultiple-1)
 	}
+}
+
+// TestABoundaryWhoseTriggerIsGoneIsRefused holds the schema of a server whose launches have the
+// boundary to its trigger: under another name the trigger would run unpaused and write over the
+// boundary of each replica, so the copy refuses that schema and says the name it looked for.
+func TestABoundaryWhoseTriggerIsGoneIsRefused(t *testing.T) {
+	t.Parallel()
+	ruleTaskTables()
+	db := openFillCompatibilityDatabase(t, "f860341")
+	db.Pool.Reset()
+	if names := launchNamesRefused(t, db); names != "" {
+		t.Errorf("the copy refuses the server's own schema for\n%s", names)
+	}
+	launchExec(t, db, `alter trigger `+launchTrigger+` on workflow_run_launches rename to launch_lifecycle_moved`)
+	want := `copyBoundaryTriggers names the trigger "` + launchTrigger + `", which the schema does not hold`
+	if names := launchNamesRefused(t, db); names != want {
+		t.Errorf("the copy refuses the schema without %s for %q, want %q", launchTrigger, names, want)
+	}
+}
+
+// launchNamesRefused is each name of the copy's lists that the image-migrated copy refuses the
+// schema for, a line for each. The copy may refuse it for a table without a rule as well.
+func launchNamesRefused(t *testing.T, db *store.Store) string {
+	t.Helper()
+	err := checkImageMigratedCopySchema(t.Context(), db.Pool, []string{"search_items"})
+	if err == nil {
+		return ""
+	}
+	return strings.Join(slices.DeleteFunc(strings.Split(err.Error(), "\n"), func(line string) bool {
+		return !strings.Contains(line, "which the schema does not hold")
+	}), "\n")
 }
 
 // TestTheReplicaEventsKeepTheSourcesOrder multiplies more events than a block holds in shards of one
