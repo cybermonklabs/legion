@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  Document edits ask other servers to store their pending room updates before opening the write transaction, and again under the issue lock.
+  An edit waits at most 0.5 s under the lock for servers that do not answer.
+  After such a wait, a deletion that a page on another server made in the meantime can answer 200 with the lost operations in `lost_ops`. It answered 409 `EDIT_LOST_TO_CONCURRENT_CHANGE` before.
+  An accepted suggestion, a deleted comment and an approved Going edit ask once more before they commit, and keep the 409.
+time: 2026-12-29T16:49:00Z
+custom:
+  Issue: INFRA-7364

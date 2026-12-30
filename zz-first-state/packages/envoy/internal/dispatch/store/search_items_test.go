@@ -1,0 +1,788 @@
+package store
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgerrcode"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/searchtest"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+const (
+	searchItemsAlice   = `{"kind":"user","id":"alice"}`
+	searchItemsBob     = `{"kind":"user","id":"bob"}`
+	searchItemsSession = `{"kind":"session","id":"sess-1"}`
+)
+
+var searchItemsMarkdown = "## Summary\n\nThe spec of the search table.\n\n" +
+	":::ask{urgency=\"med\"}\nShould the hidden question stay out of the text?\n:::\n\n" +
+	strings.Repeat("seg_", 16) + "end\n"
+
+type searchItemsFixture struct {
+	issue                                                        string
+	spec, projectDocument, issueDocument, image, sessionDocument string
+	issueComment, documentComment, sessionComment                string
+	issueAsk, blockAsk, issueMessage, directMessage              string
+}
+
+func seedSearchItemsExec(t *testing.T, store *Store, what, statement string, args ...any) {
+	t.Helper()
+	if _, err := store.Pool.Exec(context.Background(), statement, args...); err != nil {
+		t.Fatalf("seed %s: %v", what, err)
+	}
+}
+
+func seedSearchItemsRow(t *testing.T, store *Store, what, statement string, args ...any) string {
+	t.Helper()
+	var id string
+	if err := store.Pool.QueryRow(context.Background(), statement, args...).Scan(&id); err != nil {
+		t.Fatalf("seed %s: %v", what, err)
+	}
+	return id
+}
+
+func seedSearchItemsProject(t *testing.T, store *Store) {
+	t.Helper()
+	seedSearchItemsExec(t, store, "the project",
+		`insert into projects (key, name, default_assignee) values ('SRCH', 'Search', 'alice@d.example')`)
+}
+
+func seedSearchItemsIssue(t *testing.T, store *Store, number int, title string) string {
+	t.Helper()
+	return seedSearchItemsRow(t, store, "issue "+title, `
+		insert into issues (key, project_key, number, title, created_by, rank)
+		values ($1, 'SRCH', $2, $3, $4, $5) returning key`,
+		fmt.Sprintf("SRCH-%d", number), number, title, searchItemsAlice, fmt.Sprintf("%08d", number))
+}
+
+func seedSearchItemsVersion(t *testing.T, store *Store, artifact string, number int, markdown string) {
+	t.Helper()
+	seedSearchItemsExec(t, store, fmt.Sprintf("version %d of %s", number, artifact), `
+		insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, $2, $3, '[]')`,
+		artifact, number, markdown)
+}
+
+func seedSearchItemsImage(t *testing.T, store *Store) string {
+	t.Helper()
+	image := seedSearchItemsRow(t, store, "the image", `
+		insert into artifacts (project_key, slug, name, kind, created_by)
+		values ('SRCH', 'diagram-png', 'diagram.png', 'image', $1) returning id::text`, searchItemsAlice)
+	seedSearchItemsExec(t, store, "the image's version", `
+		insert into artifact_versions (artifact_id, number, content, mime, size, authors)
+		values ($1, 1, '\x89504e47'::bytea, 'image/png', 4, '[]')`, image)
+	return image
+}
+
+func seedSearchItemsSessionDocument(t *testing.T, store *Store) string {
+	t.Helper()
+	document := seedSearchItemsRow(t, store, "the session's document", `
+		insert into artifacts (session_id, slug, name, kind, created_by)
+		values ('sess-1', 'scratch', 'scratch.md', 'doc', $1) returning id::text`, searchItemsSession)
+	seedSearchItemsVersion(t, store, document, 1, "Notes no project holds.")
+	return document
+}
+
+func seedSearchItemsDirectMessage(t *testing.T, store *Store) string {
+	t.Helper()
+	return seedSearchItemsRow(t, store, "the direct message", `
+		insert into messages (author, body, target) values ($1, 'A direct message.', 'session:sess-1') returning id::text`,
+		searchItemsAlice)
+}
+
+func seedSearchItems(t *testing.T, store *Store) searchItemsFixture {
+	t.Helper()
+	var f searchItemsFixture
+	seedSearchItemsProject(t, store)
+	f.issue = seedSearchItemsIssue(t, store, 1, "Search table")
+	f.spec = seedSearchItemsRow(t, store, "the issue's spec", `
+		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
+		values ('SRCH-1', 'SRCH', 'spec', 'spec.md', 'doc', true, $1) returning id::text`, searchItemsAlice)
+	seedSearchItemsVersion(t, store, f.spec, 1, searchItemsMarkdown)
+	f.projectDocument = seedSearchItemsRow(t, store, "the project document", `
+		insert into artifacts (project_key, slug, name, kind, created_by)
+		values ('SRCH', 'infra-controller-md', 'infra-controller.md', 'doc', $1) returning id::text`, searchItemsBob)
+	seedSearchItemsVersion(t, store, f.projectDocument, 1, "The first version, which search no longer reads.")
+	seedSearchItemsVersion(t, store, f.projectDocument, 2, searchItemsMarkdown)
+	f.issueDocument = seedSearchItemsRow(t, store, "the issue's other document", `
+		insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
+		values ('SRCH-1', 'SRCH', 'notes', 'Notes', 'doc', $1) returning id::text`, searchItemsAlice)
+	seedSearchItemsVersion(t, store, f.issueDocument, 1, "Notes on the issue.")
+	f.image = seedSearchItemsImage(t, store)
+	f.sessionDocument = seedSearchItemsSessionDocument(t, store)
+	f.issueComment = seedSearchItemsRow(t, store, "the issue's comment", `
+		insert into comments (issue_key, author, body) values ('SRCH-1', $1, 'A comment on the issue.') returning id::text`,
+		searchItemsBob)
+	f.documentComment = seedSearchItemsRow(t, store, "the project document's comment", `
+		insert into comments (artifact_id, author, body) values ($1, $2, 'A comment on the project document.') returning id::text`,
+		f.projectDocument, searchItemsAlice)
+	f.sessionComment = seedSearchItemsRow(t, store, "the session document's comment", `
+		insert into comments (artifact_id, author, body) values ($1, $2, 'A comment on a session''s document.') returning id::text`,
+		f.sessionDocument, searchItemsSession)
+	f.issueAsk = seedSearchItemsRow(t, store, "the issue's ask", `
+		insert into asks (issue_key, author, question, options, state, answer)
+		values ('SRCH-1', $1, 'Which index first?',
+		        '[{"label":"bm25","description":"one index for every kind"},{"label":"gin"}]',
+		        'answered', '{"user":"alice","selected":["bm25"],"text":"bm25 it is","at":"2026-12-01T00:00:00Z"}')
+		returning id::text`, searchItemsSession)
+	f.blockAsk = seedSearchItemsRow(t, store, "the project document's block ask", `
+		insert into asks (artifact_id, block_artifact_id, block_id, author, question)
+		values ($1, $1, 'b-decide', $2, 'Ship the table before its indexes?') returning id::text`,
+		f.projectDocument, searchItemsBob)
+	f.issueMessage = seedSearchItemsRow(t, store, "the issue's message", `
+		insert into messages (issue_key, author, body) values ('SRCH-1', $1, 'A message on the issue.') returning id::text`,
+		searchItemsSession)
+	f.directMessage = seedSearchItemsDirectMessage(t, store)
+	return f
+}
+
+func drainSearchItems(t *testing.T, store *Store) {
+	t.Helper()
+	if _, err := store.DrainSearchItemsQueue(context.Background(), versions.HeadForm); err != nil {
+		t.Fatalf("drain the search items queue: %v", err)
+	}
+}
+
+type searchItemRow [11]string
+
+var searchItemColumns = [11]string{
+	"kind", "id", "project_key", "issue_key", "author", "written_at", "node_kind", "node_id", "name", "text", "search",
+}
+
+const (
+	searchItemProjectKey = 2
+	searchItemName       = 8
+	searchItemText       = 9
+)
+
+func storedSearchItems(t *testing.T, store *Store) map[searchItemKey]searchItemRow {
+	t.Helper()
+	return searchItemRows(t, store, `
+		select kind, id, project_key, issue_key, author::text, written_at, node_kind, node_id, '', name, text, search::text
+		  from search_items`, func(kind, first, second string) string { return second })
+}
+
+func expectedSearchItems(t *testing.T, store *Store) map[searchItemKey]searchItemRow {
+	t.Helper()
+	return searchItemRows(t, store, `
+		select kind, id, project_key, issue_key, author, written_at, node_kind, node_id, first, second, text, search
+		  from (`+searchtest.ExpectedItemsQuery+`) e`, func(kind, first, second string) string {
+		switch kind {
+		case "issue":
+			return SearchNameOfIssue(first, second)
+		case "document":
+			return SearchNameOfDocument(first, second)
+		}
+		return ""
+	})
+}
+
+func searchItemRows(t *testing.T, store *Store, query string, name func(kind, first, second string) string) map[searchItemKey]searchItemRow {
+	t.Helper()
+	rows, err := store.Pool.Query(context.Background(), query)
+	if err != nil {
+		t.Fatalf("read the search items: %v", err)
+	}
+	defer rows.Close()
+	read := map[searchItemKey]searchItemRow{}
+	for rows.Next() {
+		var kind, id, nodeKind, nodeID, first, second, text, search string
+		var projectKey, issueKey, author *string
+		var writtenAt time.Time
+		if err := rows.Scan(&kind, &id, &projectKey, &issueKey, &author, &writtenAt, &nodeKind, &nodeID,
+			&first, &second, &text, &search); err != nil {
+			t.Fatalf("read a search item: %v", err)
+		}
+		orNull := func(value *string) string {
+			if value == nil {
+				return "<null>"
+			}
+			return *value
+		}
+		key := searchItemKey{kind, id}
+		if _, twice := read[key]; twice {
+			t.Fatalf("%s %s is read twice", kind, id)
+		}
+		read[key] = searchItemRow{kind, id, orNull(projectKey), orNull(issueKey), orNull(author),
+			writtenAt.UTC().Format(time.RFC3339Nano), nodeKind, nodeID, name(kind, first, second), text, search}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the search items: %v", err)
+	}
+	return read
+}
+
+func requireSearchItems(t *testing.T, got, want map[searchItemKey]searchItemRow) {
+	t.Helper()
+	for key, wanted := range want {
+		row, held := got[key]
+		if !held {
+			t.Errorf("search_items holds no row for %s %s", key.kind, key.id)
+			continue
+		}
+		for column := range searchItemColumns {
+			if row[column] != wanted[column] {
+				t.Errorf("%s %s: %s = %.200q, want %.200q", key.kind, key.id, searchItemColumns[column], row[column], wanted[column])
+			}
+		}
+	}
+	for key := range got {
+		if _, wanted := want[key]; !wanted {
+			t.Errorf("search_items holds a row for %s %s, where it should hold none", key.kind, key.id)
+		}
+	}
+}
+
+func TestSearchTableWorkerWritesEveryItem(t *testing.T) {
+	t.Parallel()
+	store := openMigratedTestStore(t, latestVersion)
+	f := seedSearchItems(t, store)
+	drainSearchItems(t, store)
+
+	stored := storedSearchItems(t, store)
+	want := expectedSearchItems(t, store)
+	if len(want) != 10 {
+		t.Fatalf("the live tables hold %d searchable items, want the fixture's 10: the expectation reads the wrong rows", len(want))
+	}
+	requireSearchItems(t, stored, want)
+	for key, name := range map[searchItemKey]string{
+		{"issue", f.issue}:              "srch 1 search table",
+		{"document", f.spec}:            "spec",
+		{"document", f.projectDocument}: "infra controller",
+		{"document", f.issueDocument}:   "notes",
+		{"comment", f.issueComment}:     "",
+		{"comment", f.sessionComment}:   "",
+		{"ask", f.blockAsk}:             "",
+		{"message", f.issueMessage}:     "",
+		{"document", f.image}:           "<absent>",
+		{"document", f.sessionDocument}: "<absent>",
+		{"message", f.directMessage}:    "<absent>",
+		{"comment", f.documentComment}:  "",
+		{"ask", f.issueAsk}:             "",
+	} {
+		row, held := stored[key]
+		switch {
+		case name == "<absent>" && held:
+			t.Errorf("%s %s has a row, and no arm searches it", key.kind, key.id)
+		case name != "<absent>" && !held:
+			t.Errorf("%s %s has no row", key.kind, key.id)
+		case held && row[searchItemName] != name:
+			t.Errorf("%s %s is named %q, want %q", key.kind, key.id, row[searchItemName], name)
+		}
+	}
+	if row := stored[searchItemKey{"comment", f.sessionComment}]; row[searchItemProjectKey] != "<null>" {
+		t.Errorf("the session document's comment holds project %q, want none", row[searchItemProjectKey])
+	}
+}
+
+func TestBM25CountsFillSizesItsBatchesByTheirTime(t *testing.T) {
+	t.Parallel()
+	slow := BM25CountsFillBatchTarget + time.Millisecond
+	fast := BM25CountsFillBatchTarget/2 - time.Millisecond
+	for _, row := range []struct {
+		name       string
+		from, most int
+		target     time.Duration
+		held       time.Duration
+		newKind    bool
+		want       []int
+	}{
+		{"fast batches from one", 1, BM25CountsFillBatch, BM25CountsFillBatchTarget, fast, false, []int{2, 4, 8, 16, 32, 64, 128, 200, 200}},
+		{"batches that held the lock 8 s from the most", BM25CountsFillBatch, BM25CountsFillBatch, BM25CountsFillBatchTarget, 8 * time.Second, false, []int{6, 1, 1}},
+		{"batches that held the lock one second", 100, BM25CountsFillBatch, BM25CountsFillBatchTarget, time.Second, false, []int{25, 6, 1, 1}},
+		{"batches that hold the lock for the target", 50, BM25CountsFillBatch, BM25CountsFillBatchTarget, BM25CountsFillBatchTarget, false, []int{50, 50}},
+		{"batches that hold the lock for half the target", 50, BM25CountsFillBatch, BM25CountsFillBatchTarget, BM25CountsFillBatchTarget / 2, false, []int{50, 50}},
+		{"fast batches under a most of two", 1, 2, BM25CountsFillBatchTarget, fast, false, []int{2, 2}},
+		{"slow batches under a most of two", 2, 2, BM25CountsFillBatchTarget, slow, false, []int{1, 1}},
+		{"fast batches that each end a kind", 128, BM25CountsFillBatch, BM25CountsFillBatchTarget, fast, true, []int{1, 1}},
+		{"batches that each end a kind and hold the lock for the target", 50, BM25CountsFillBatch, BM25CountsFillBatchTarget, BM25CountsFillBatchTarget, true, []int{1, 1}},
+		{"walk batches that hold the lock for the fill's target", SearchWordCountsFillBatch, SearchWordCountsFillBatch, SearchWordCountsFillBatchTarget, BM25CountsFillBatchTarget, false, []int{600, 360, 216}},
+	} {
+		size := row.from
+		sizes := make([]int, 0, len(row.want))
+		for range row.want {
+			size = NextTimedBatch(size, row.most, row.held, row.target, row.newKind)
+			sizes = append(sizes, size)
+		}
+		if fmt.Sprint(sizes) != fmt.Sprint(row.want) {
+			t.Errorf("%s: from %d, batches that held the lock for %s against a target of %s (a new kind after each: %v) are sized %v, want %v",
+				row.name, row.from, row.held, row.target, row.newKind, sizes, row.want)
+		}
+	}
+}
+
+func TestBM25CountsFillShrinksAfterABatchThatHeldTheLockLong(t *testing.T) {
+	t.Parallel()
+	type batch struct {
+		result bm25CountsFillBatchResult
+		err    error
+	}
+	for _, row := range []struct {
+		name    string
+		advance time.Duration
+		check   func(t *testing.T, held time.Duration, next int)
+	}{
+		{
+			"a batch that held the lock past the target shrinks the next",
+			BM25CountsFillBatchTarget + 50*time.Millisecond,
+			func(t *testing.T, held time.Duration, next int) {
+				if want := BM25CountsFillBatchTarget + 50*time.Millisecond; held != want {
+					t.Errorf("the batch answers that it held the lock for %s, want %s, the one move the test made of the store's clock", held, want)
+				}
+				if held <= BM25CountsFillBatchTarget {
+					t.Fatalf("the batch answers that it held the lock for %s, after the store's clock moved more than %s under it", held, BM25CountsFillBatchTarget)
+				}
+				budget := BM25CountsFillBatch * BM25CountsFillBatchTarget
+				if time.Duration(next)*held > budget || time.Duration(next+1)*held <= budget {
+					t.Errorf("after a batch of %d that held the lock for %s the next reads %d, want the most items that at its time per item hold the lock for %s at most",
+						BM25CountsFillBatch, held, next, BM25CountsFillBatchTarget)
+				}
+			},
+		},
+		{
+			"a batch whose clock did not move keeps its size",
+			0,
+			func(t *testing.T, held time.Duration, next int) {
+				if held != 0 {
+					t.Fatalf("the batch answers that it held the lock for %s, want none: it waited real time under the lock, which the store's clock does not count", held)
+				}
+				if next != BM25CountsFillBatch {
+					t.Errorf("after a batch of %d that held the lock for %s the next reads %d, want %d, the size it had and the most a pass reads",
+						BM25CountsFillBatch, held, next, BM25CountsFillBatch)
+				}
+			},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			store := openMigratedTestStore(t, latestVersion)
+			seedSearchItemsExec(t, store, "a full batch of long comments", `insert into search_items (kind, id, written_at, node_kind, node_id, text, search)
+				select 'comment', i::text, now(), 'comment', i::text, repeat('orchard ', 600), ''::tsvector from generate_series(1, $1::int) i`, BM25CountsFillBatch)
+			seedSearchItemsExec(t, store, "counts the fill must write", `delete from search_items_bm25_terms`)
+			restartBM25CountsFill(t, store, false)
+			fake := clocktest.New(time.Unix(0, 0).UTC())
+			store.locking.Clock = fake
+
+			holder, err := store.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the transaction that holds the cursor's row: %v", err)
+			}
+			defer holder.Rollback(ctx)
+			var holderPID int
+			if err := holder.QueryRow(ctx, `select pg_backend_pid() from search_items_bm25_terms_fill for update`).Scan(&holderPID); err != nil {
+				t.Fatalf("hold the cursor's row: %v", err)
+			}
+			batching, batchPID := singleConnection(t, store)
+			ran := make(chan batch, 1)
+			go func() {
+				result, err := batching.fillBM25CountsBatch(ctx, BM25CountsFillBatch)
+				ran <- batch{result, err}
+			}()
+			if early, answered := awaitBlockedBy(t, store, uint32(holderPID), batchPID, ran); answered {
+				t.Fatalf("the fill batch answered (held %s, %v) before it waited on the cursor's row", early.result.held, early.err)
+			}
+			fake.Advance(row.advance)
+			if err := holder.Commit(ctx); err != nil {
+				t.Fatalf("let the cursor's row go: %v", err)
+			}
+			got := testwait.Receive(t, "the fill batch to commit", ran)
+			if got.err != nil {
+				t.Fatalf("the fill batch: %v", got.err)
+			}
+			if got.result.written != BM25CountsFillBatch || got.result.newKind || got.result.finished {
+				t.Fatalf("the fill batch = %+v, want %d rows written, all of one kind, and the pass unfinished", got.result, BM25CountsFillBatch)
+			}
+			row.check(t, got.result.held, nextBM25CountsFillBatch(BM25CountsFillBatch, got.result))
+		})
+	}
+}
+
+func TestSearchTableHoldsFixedValuesOnly(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openMigratedTestStore(t, latestVersion)
+
+	rows, err := store.Pool.Query(ctx, `
+		select column_name from information_schema.columns
+		 where table_schema = current_schema() and table_name = 'search_items' order by ordinal_position`)
+	if err != nil {
+		t.Fatalf("read the table's columns: %v", err)
+	}
+	var columns []string
+	for rows.Next() {
+		var column string
+		if err := rows.Scan(&column); err != nil {
+			t.Fatalf("read a column: %v", err)
+		}
+		columns = append(columns, column)
+	}
+	rows.Close()
+	if fmt.Sprint(columns) != fmt.Sprint(searchItemColumns[:]) {
+		t.Fatalf("search_items has the columns %v, want exactly %v", columns, searchItemColumns)
+	}
+
+	seedSearchItemsProject(t, store)
+	issue := seedSearchItemsIssue(t, store, 1, "A fixed row")
+	drainSearchItems(t, store)
+	row := func() (searchItemRow, string) {
+		t.Helper()
+		var tuple string
+		if err := store.Pool.QueryRow(ctx, `select ctid::text from search_items where kind = 'issue' and id = $1`, issue).
+			Scan(&tuple); err != nil {
+			t.Fatalf("read the issue's row: %v", err)
+		}
+		return storedSearchItems(t, store)[searchItemKey{"issue", issue}], tuple
+	}
+	was, wasTuple := row()
+	seedSearchItemsExec(t, store, "a status change", `update issues set status = 'in_progress' where key = $1`, issue)
+	seedSearchItemsExec(t, store, "an updated_at bump", `update issues set updated_at = now() + interval '1 hour' where key = $1`, issue)
+	var queued int
+	if err := store.Pool.QueryRow(ctx, `select count(*) from search_items_queue`).Scan(&queued); err != nil {
+		t.Fatalf("read the queue: %v", err)
+	}
+	if queued != 0 {
+		t.Errorf("a status change and an updated_at bump queued %d rows, want none", queued)
+	}
+	drainSearchItems(t, store)
+	if is, isTuple := row(); is != was || isTuple != wasTuple {
+		t.Errorf("the issue's row moved from %v at %s to %v at %s, want it as it was", was, wasTuple, is, isTuple)
+	}
+}
+
+func TestSearchTableQueuesOnlyMessagesOnAnIssue(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openMigratedTestStore(t, latestVersion)
+	seedSearchItemsProject(t, store)
+	seedSearchItemsIssue(t, store, 1, "The messages' issue")
+	drainSearchItems(t, store)
+
+	direct, onIssue := uuid.NewString(), uuid.NewString()
+	for _, row := range []struct {
+		name      string
+		id        string
+		statement string
+		args      []any
+		queued    int
+		held      bool
+	}{
+		{"a direct message's insert", direct,
+			`insert into messages (id, author, body, target) values ($1, $2, 'A direct message.', 'session:sess-1')`,
+			[]any{direct, searchItemsAlice}, 0, false},
+		{"a direct message's edit", direct,
+			`update messages set body = 'A direct message, edited.', edited_at = now() where id = $1`, []any{direct}, 0, false},
+		{"a direct message's delete", direct, `delete from messages where id = $1`, []any{direct}, 0, false},
+		{"an issue's message's insert", onIssue,
+			`insert into messages (id, issue_key, author, body) values ($1, 'SRCH-1', $2, 'A message on the issue.')`,
+			[]any{onIssue, searchItemsAlice}, 1, true},
+		{"the message moved off its issue", onIssue,
+			`update messages set issue_key = null, target = 'session:sess-1' where id = $1`, []any{onIssue}, 1, false},
+		{"the message's edit on no issue", onIssue,
+			`update messages set body = 'A message on no issue, edited.', edited_at = now() where id = $1`, []any{onIssue}, 0, false},
+		{"the message moved back onto its issue", onIssue,
+			`update messages set issue_key = 'SRCH-1' where id = $1`, []any{onIssue}, 1, true},
+		{"the issue's message's delete", onIssue, `delete from messages where id = $1`, []any{onIssue}, 1, false},
+	} {
+		seedSearchItemsExec(t, store, row.name, row.statement, row.args...)
+		var queued int
+		if err := store.Pool.QueryRow(ctx,
+			`select count(*) from search_items_queue where kind = 'message' and item_id = $1`, row.id).Scan(&queued); err != nil {
+			t.Fatalf("%s: read the queue: %v", row.name, err)
+		}
+		if queued != row.queued {
+			t.Errorf("%s queued %d rows for the message, want %d", row.name, queued, row.queued)
+		}
+		drainSearchItems(t, store)
+		if _, held := storedSearchItems(t, store)[searchItemKey{"message", row.id}]; held != row.held {
+			t.Errorf("after %s search_items holds a row for the message: %v, want %v", row.name, held, row.held)
+		}
+	}
+}
+
+func TestSearchTableReadsTextAsTodaysVectors(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openMigratedTestStore(t, latestVersion)
+	f := seedSearchItems(t, store)
+	long := searchtest.DistinctWords(120_000, "\n")
+	if _, err := store.Pool.Exec(ctx, `select to_tsvector('english', $1)`, long); !ReadSQLState(err).Is(pgerrcode.ProgramLimitExceeded) {
+		t.Fatalf("to_tsvector of the long text = %v, want %s string is too long for tsvector: the text must pass the limit", err, pgerrcode.ProgramLimitExceeded)
+	}
+	longComment := seedSearchItemsRow(t, store, "a comment past the vector limit",
+		`insert into comments (issue_key, author, body) values ('SRCH-1', $1, $2) returning id::text`, searchItemsAlice, long)
+	drainSearchItems(t, store)
+
+	rows, err := store.Pool.Query(ctx, `
+		select s.kind, s.id, s.search = x.search
+		  from search_items s
+		  join (select 'issue' as kind, key as id, coalesce(search, ''::tsvector) as search from issues
+		        union all select 'comment', id::text, coalesce(search, ''::tsvector) from comments
+		        union all select 'ask', id::text, coalesce(search, ''::tsvector) from asks
+		        union all select 'message', id::text, coalesce(search, ''::tsvector) from messages) x
+		    on x.kind = s.kind and x.id = s.id`)
+	if err != nil {
+		t.Fatalf("compare the vectors: %v", err)
+	}
+	compared := map[searchItemKey]bool{}
+	for rows.Next() {
+		var key searchItemKey
+		var equal bool
+		if err := rows.Scan(&key.kind, &key.id, &equal); err != nil {
+			t.Fatalf("read a comparison: %v", err)
+		}
+		compared[key] = true
+		if !equal {
+			t.Errorf("%s %s: the row's vector is not the item's search column", key.kind, key.id)
+		}
+	}
+	rows.Close()
+	for _, key := range []searchItemKey{
+		{"issue", f.issue}, {"comment", f.issueComment}, {"comment", longComment}, {"ask", f.issueAsk}, {"message", f.issueMessage},
+	} {
+		if !compared[key] {
+			t.Errorf("%s %s has no row to compare", key.kind, key.id)
+		}
+	}
+
+	for _, document := range []string{f.spec, f.projectDocument} {
+		var whole, named bool
+		if err := store.Pool.QueryRow(ctx, `
+			select s.search = d.search,
+			       starts_with(s.text, search_text(a.name) || ' ' || search_text(a.slug) || E'\n')
+			  from search_items s
+			  join document_search d on d.artifact_id::text = s.id
+			  join artifacts a on a.id = d.artifact_id
+			 where s.kind = 'document' and s.id = $1`, document).Scan(&whole, &named); err != nil {
+			t.Fatalf("compare document %s's vector: %v", document, err)
+		}
+		if !whole {
+			t.Errorf("document %s's vector is not its document_search vector", document)
+		}
+		if !named {
+			t.Errorf("document %s's text does not begin with its name and slug", document)
+		}
+	}
+
+	stored := storedSearchItems(t, store)
+	want := expectedSearchItems(t, store)
+	for key, wanted := range want {
+		if got := stored[key][searchItemText]; got != wanted[searchItemText] {
+			t.Errorf("%s %s: text = %.200q, want %.200q", key.kind, key.id, got, wanted[searchItemText])
+		}
+	}
+	for _, key := range []searchItemKey{{"issue", f.issue}, {"document", f.spec}, {"document", f.projectDocument}} {
+		text := stored[key][searchItemText]
+		if strings.Contains(text, "hidden question") {
+			t.Errorf("%s %s's text holds the ask block's question: %q", key.kind, key.id, text)
+		}
+		if !strings.Contains(text, strings.Repeat("seg_", 16)+" end") {
+			t.Errorf("%s %s's text does not hold search_text's space after the sixteenth segment: %q", key.kind, key.id, text)
+		}
+	}
+	if ask := stored[searchItemKey{"ask", f.issueAsk}][searchItemText]; !strings.Contains(ask, "one index for every kind") || !strings.Contains(ask, "bm25 it is") {
+		t.Errorf("the ask's text %q holds neither its options nor its answer", ask)
+	}
+	var opening bool
+	if err := store.Pool.QueryRow(ctx,
+		`select search @@ to_tsquery('english', 'w000001') from search_items where kind = 'comment' and id = $1`, longComment).
+		Scan(&opening); err != nil || !opening {
+		t.Errorf("the long comment's vector holds w000001, the text's first word: %v, %v; want true", opening, err)
+	}
+}
+
+var searchColumnTriggers = []struct{ table, name string }{
+	{"issues", "issues_search"},
+	{"artifact_versions", "artifact_versions_issues_search"},
+	{"comments", "comments_search"},
+	{"asks", "asks_search"},
+	{"messages", "messages_search"},
+}
+
+func searchVectorsOf(t *testing.T, store *Store, query string) map[searchItemKey]string {
+	t.Helper()
+	rows, err := store.Pool.Query(context.Background(), query)
+	if err != nil {
+		t.Fatalf("read the vectors: %v", err)
+	}
+	defer rows.Close()
+	vectors := map[searchItemKey]string{}
+	for rows.Next() {
+		var key searchItemKey
+		var vector string
+		if err := rows.Scan(&key.kind, &key.id, &vector); err != nil {
+			t.Fatalf("read a vector: %v", err)
+		}
+		vectors[key] = vector
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the vectors: %v", err)
+	}
+	return vectors
+}
+
+// With searchColumnTriggers off, each batch of the worker writes the vectors that it writes where
+// they keep their columns, after each write of each kind, as the worker makes each vector from its
+// item's text and a new version of an issue's primary document queues the issue. That database
+// also has its document_search vectors emptied, so a document's vector read from them would differ.
+func TestSearchTableMakesEachVectorWithoutTheSearchColumnTriggers(t *testing.T) {
+	t.Parallel()
+	kept := openMigratedTestStore(t, latestVersion)
+	off := openMigratedTestStore(t, latestVersion)
+	for _, trigger := range searchColumnTriggers {
+		seedSearchItemsExec(t, off, "turn "+trigger.name+" off", `alter table `+trigger.table+` disable trigger `+trigger.name)
+	}
+	spec, document := uuid.NewString(), uuid.NewString()
+	issueComment, documentComment, longComment := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	issueAsk, blockAsk, message := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	steps := []struct {
+		name    string
+		offOnly bool
+		write   func(t *testing.T, store *Store)
+	}{
+		{name: "the issue", write: func(t *testing.T, store *Store) {
+			seedSearchItemsProject(t, store)
+			seedSearchItemsIssue(t, store, 1, "Search table")
+		}},
+		{name: "the issue's spec", write: func(t *testing.T, store *Store) {
+			seedSearchItemsExec(t, store, "the spec", `
+				insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by)
+				values ($1, 'SRCH-1', 'SRCH', 'spec', 'spec.md', 'doc', true, $2)`, spec, searchItemsAlice)
+			seedSearchItemsVersion(t, store, spec, 1, searchItemsMarkdown)
+		}},
+		{name: "a new version of the spec", write: func(t *testing.T, store *Store) {
+			seedSearchItemsVersion(t, store, spec, 2, "The spec now names the narwhal.\n\n"+searchItemsMarkdown)
+		}},
+		{name: "a document, comments, asks and a message", write: func(t *testing.T, store *Store) {
+			seedSearchItemsExec(t, store, "the project document", `
+				insert into artifacts (id, project_key, slug, name, kind, created_by)
+				values ($1, 'SRCH', 'infra-controller-md', 'infra-controller.md', 'doc', $2)`, document, searchItemsBob)
+			seedSearchItemsVersion(t, store, document, 1, "The first version, which search no longer reads.")
+			seedSearchItemsVersion(t, store, document, 2, searchItemsMarkdown)
+			seedSearchItemsExec(t, store, "the issue's comment", `
+				insert into comments (id, issue_key, author, body) values ($1, 'SRCH-1', $2, 'A comment on the issue.')`,
+				issueComment, searchItemsBob)
+			seedSearchItemsExec(t, store, "the document's comment", `
+				insert into comments (id, artifact_id, author, body) values ($1, $2, $3, 'A comment on the project document.')`,
+				documentComment, document, searchItemsAlice)
+			seedSearchItemsExec(t, store, "a comment past the vector limit", `
+				insert into comments (id, issue_key, author, body) values ($1, 'SRCH-1', $2, $3)`,
+				longComment, searchItemsAlice, searchtest.DistinctWords(120_000, "\n"))
+			seedSearchItemsExec(t, store, "the issue's ask", `
+				insert into asks (id, issue_key, author, question, options, state, answer)
+				values ($1, 'SRCH-1', $2, 'Which index first?',
+				        '[{"label":"bm25","description":"one index for every kind"},{"label":"gin"}]',
+				        'answered', '{"user":"alice","selected":["bm25"],"text":"bm25 it is","at":"2026-12-01T00:00:00Z"}')`,
+				issueAsk, searchItemsSession)
+			seedSearchItemsExec(t, store, "the document's block ask", `
+				insert into asks (id, artifact_id, block_artifact_id, block_id, author, question)
+				values ($1, $2, $2, 'b-decide', $3, 'Ship the table before its indexes?')`, blockAsk, document, searchItemsBob)
+			seedSearchItemsExec(t, store, "the issue's message", `
+				insert into messages (id, issue_key, author, body) values ($1, 'SRCH-1', $2, 'A message on the issue.')`,
+				message, searchItemsSession)
+		}},
+		{name: "an edit of each", write: func(t *testing.T, store *Store) {
+			seedSearchItemsExec(t, store, "the issue's new title", `update issues set title = 'Search table of every kind' where key = 'SRCH-1'`)
+			seedSearchItemsVersion(t, store, document, 3, "The third version names the axolotl.")
+			seedSearchItemsExec(t, store, "the comment's edit",
+				`update comments set body = 'A comment on the issue, edited.', edited_at = now() where id = $1`, issueComment)
+			seedSearchItemsExec(t, store, "the block ask's answer", `
+				update asks set state = 'answered',
+				       answer = '{"user":"bob","selected":[],"text":"ship the table first","at":"2026-12-02T00:00:00Z"}'
+				 where id = $1`, blockAsk)
+			seedSearchItemsExec(t, store, "the message's edit",
+				`update messages set body = 'A message on the issue, edited.', edited_at = now() where id = $1`, message)
+		}},
+		{name: "document_search's vectors emptied", offOnly: true, write: func(t *testing.T, store *Store) {
+			seedSearchItemsExec(t, store, "the empty vectors", `update document_search set search = ''::tsvector`)
+		}},
+	}
+	const stored = `select kind, id, search::text from search_items`
+	const columns = `
+		select 'issue', key, coalesce(search, ''::tsvector)::text from issues
+		union all select 'document', artifact_id::text, search::text from document_search
+		union all select 'comment', id::text, coalesce(search, ''::tsvector)::text from comments
+		union all select 'ask', id::text, coalesce(search, ''::tsvector)::text from asks
+		union all select 'message', id::text, coalesce(search, ''::tsvector)::text from messages`
+	var want map[searchItemKey]string
+	for _, step := range steps {
+		if !step.offOnly {
+			step.write(t, kept)
+			drainSearchItems(t, kept)
+		}
+		step.write(t, off)
+		drainSearchItems(t, off)
+		want = searchVectorsOf(t, kept, stored)
+		triggerKept := searchVectorsOf(t, kept, columns)
+		got := searchVectorsOf(t, off, stored)
+		for key, vector := range want {
+			if triggerKept[key] != vector {
+				t.Errorf("after %s, with the triggers on: %s %s's vector is %.200q, and its trigger-kept vector %.200q",
+					step.name, key.kind, key.id, vector, triggerKept[key])
+			}
+			if got[key] != vector {
+				t.Errorf("after %s, with the triggers off: %s %s's vector is %.200q, want %.200q", step.name, key.kind, key.id, got[key], vector)
+			}
+		}
+		for key := range got {
+			if _, held := want[key]; !held {
+				t.Errorf("after %s, with the triggers off: %s %s has a row, and none with them on", step.name, key.kind, key.id)
+			}
+		}
+		if t.Failed() {
+			t.FailNow()
+		}
+	}
+	kinds := map[string]int{}
+	for key := range want {
+		kinds[key.kind]++
+	}
+	if fmt.Sprint(kinds) != fmt.Sprint(map[string]int{"issue": 1, "document": 2, "comment": 3, "ask": 2, "message": 1}) {
+		t.Errorf("search_items holds the kinds %v, want the steps' one issue, two documents, three comments, two asks and one message", kinds)
+	}
+}
+
+func TestSearchTableNormalizesNames(t *testing.T) {
+	t.Parallel()
+	for text, want := range map[string]string{
+		"Infra_Controller":                  "infra controller",
+		"infra-controller.v2":               "infra controller v2",
+		"  Many \t spaces\nand\u00a0lines ": "many spaces and lines",
+		"__--..":                            "",
+		"ÉTÉ-Plan":                          "été plan",
+	} {
+		if got := SearchNameWords(text); got != want {
+			t.Errorf("SearchNameWords(%q) = %q, want %q", text, got, want)
+		}
+	}
+	for _, row := range []struct{ name, slug, want string }{
+		{"infra-controller.md", "infra-controller-md", "infra controller"},
+		{"Infra_Controller", "infra-controller", "infra controller"},
+		{"archive.tar.gz", "archive-tar-gz", "archive tar"},
+		{"README.MD", "readme-md", "readme"},
+		{"v1.2", "v1-2", "v1 2"},
+		{".env", "env", "env"},
+		{"report.2024", "report-2024", "report 2024"},
+		{"notes.abcdefghijk", "notes-abcdefghijk", "notes abcdefghijk"},
+		{"Design notes.md", "plan", "design notes plan"},
+		{"spec.md", "spec", "spec"},
+	} {
+		if got := SearchNameOfDocument(row.name, row.slug); got != row.want {
+			t.Errorf("SearchNameOfDocument(%q, %q) = %q, want %q", row.name, row.slug, got, row.want)
+		}
+	}
+	if file, words := SearchNameOfDocument("infra-controller.md", "infra-controller-md"),
+		SearchNameOfDocument("Infra_Controller", "infra-controller"); file != words || file != "infra controller" {
+		t.Errorf("a file-named document is named %q and a word-named one %q, want both \"infra controller\"", file, words)
+	}
+	if got := SearchNameOfIssue("ACME-7142", "Dispatch keeps a keyword search_table"); got != "acme 7142 dispatch keeps a keyword search table" {
+		t.Errorf("SearchNameOfIssue = %q, want its key's and its title's words", got)
+	}
+}

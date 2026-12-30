@@ -1,0 +1,33 @@
+package api
+
+import (
+	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+)
+
+func (s *server) postMarkdownRoundTrip(w http.ResponseWriter, r *http.Request) {
+	var input core.MarkdownRoundTripInput
+	if !s.decodeRoundTrip(w, r, core.MarkdownRoundTripLimit, core.ErrMarkdownRoundTripTooLarge, &input) {
+		return
+	}
+	s.AnswerMarkdownRoundTrip(w, r, input)
+}
+
+func (s *server) postFileRoundTrip(w http.ResponseWriter, r *http.Request) {
+	var input core.FileRoundTripInput
+	if !s.decodeRoundTrip(w, r, core.FileRoundTripLimit, core.ErrFileRoundTripTooLarge, &input) {
+		return
+	}
+	s.AnswerFileRoundTrip(w, r, input)
+}
+
+func (s *server) decodeRoundTrip(w http.ResponseWriter, r *http.Request, limit int64, tooLarge *core.ApiError, input any) bool {
+	body, err := core.ReadJSONBodyAllowingNUL(r, input, limit, tooLarge)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return false
+	}
+	core.LogUndeclaredMembers(r, input, body)
+	return true
+}

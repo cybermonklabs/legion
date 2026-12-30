@@ -1,0 +1,1308 @@
+diff --git a/.dispatch/architecture/envoy-listener.md b/.dispatch/architecture/envoy-listener.md
+index 556d6746a8ac8ac5385ead8654b2cccc55b3d8fd..60e08e93d2a23147694328156b40799437c56a98 100644
+--- a/.dispatch/architecture/envoy-listener.md
++++ b/.dispatch/architecture/envoy-listener.md
+@@ -2,5 +2,5 @@
+ title: Envoy listener
+ parent: envoy
+ depends_on: {contracts: build, clock: build, daemon: runtime, dispatch-platform: runtime, dispatch-checks: build, dispatch-deploys: build, envoy-ci-evidence: build, envoy-client: runtime, pi-envoy: runtime, envoy: build, claude-envoy-bridge: runtime}
+-paths: [packages/envoy/cmd/listener, packages/envoy/cmd/natstail, packages/envoy/cmd/envoy-probe, packages/envoy/alertrules, packages/envoy/alerts, packages/envoy/internal/webhook, packages/envoy/internal/routing, packages/envoy/internal/session, packages/envoy/internal/kvwatch, packages/envoy/internal/bus, packages/envoy/internal/cistore, packages/envoy/internal/store, packages/envoy/internal/oidc, packages/envoy/internal/dedupe, packages/envoy/internal/verify, packages/envoy/internal/metrics, packages/envoy/internal/logging, packages/envoy/internal/id, packages/envoy/internal/config, packages/envoy/internal/integration, packages/envoy/internal/smoke, packages/envoy/internal/testnats, packages/envoy/internal/listenertest, packages/envoy/internal/census, docs/testing/a-request-after-a-delete-on-a-cluster.md]
++paths: [packages/envoy/cmd/listener, packages/envoy/cmd/natstail, packages/envoy/cmd/envoy-probe, packages/envoy/alertrules, packages/envoy/alerts, packages/envoy/internal/webhook, packages/envoy/internal/routing, packages/envoy/internal/session, packages/envoy/internal/kvwatch, packages/envoy/internal/bus, packages/envoy/internal/cistore, packages/envoy/internal/store, packages/envoy/internal/oidc, packages/envoy/internal/dedupe, packages/envoy/internal/verify, packages/envoy/internal/metrics, packages/envoy/internal/logging, packages/envoy/internal/id, packages/envoy/internal/config, packages/envoy/internal/roleframe, packages/envoy/internal/integration, packages/envoy/internal/smoke, packages/envoy/internal/testnats, packages/envoy/internal/listenertest, packages/envoy/internal/census, docs/testing/a-request-after-a-delete-on-a-cluster.md]
+ ---
+diff --git a/bazel/casecap/fragments/packages/envoy/cmd/listener/listener_group1_test.tsv b/bazel/casecap/fragments/packages/envoy/cmd/listener/listener_group1_test.tsv
+index d0377afa4e4d3635debc28c505920f798432ef3e..03bc2ff463080a6ec6495232e136c604370d46f1 100644
+--- a/bazel/casecap/fragments/packages/envoy/cmd/listener/listener_group1_test.tsv
++++ b/bazel/casecap/fragments/packages/envoy/cmd/listener/listener_group1_test.tsv
+@@ -67,7 +67,6 @@
+ ["TestAKeptCopyThatEndsTellingNoOneIsLoggedAtError"]	270
+ ["TestAKeptLaneGuardStopsWaitingWhenTheHandoversContextEnds"]	270
+ ["TestAKeptRoleCopyIsForwardedOrReturned"]	270
+-["TestAKeyWithEscapesNamesAFieldAsEncodingJSONReadsIt"]	270
+ ["TestALaterConnectBegunNearTheCredentialBoundKeepsMainsTenTries"]	270
+ ["TestALeftOutSetIsReducedOncePerSessionAndRow"]	270
+ ["TestALegionAgentRegistryWhoseFirstOpenFailsServesOnceItsRetryOpensIt"]	270
+@@ -498,7 +497,6 @@
+ ["TestTheDriftCorrectionWritesADurableOnlyWhenThePolicyChangesIt"]	270
+ ["TestTheEdgeAndTheRelayReadAFramesFieldsAlike"]	270
+ ["TestTheEdgeRefusesToStartWithoutTheStream"]	270
+-["TestTheEnvelopeReadTakesAWholeNumberAndNoStringHoldingOne"]	270
+ ["TestTheFanoutRecordsARecipientItCannotReachBeforeItsException"]	270
+ ["TestTheFanoutSkipsAMessageOnAFollowedTopicAsAnEchoOfTheSessionThatPublishedIt"]	270
+ ["TestTheGrantGuardRefusesARelaunchedProcessOnlyUntilItsPredecessorsLastFailureAges"]	270
+@@ -536,7 +534,6 @@
+ ["TestTheRoleLaneKeepsAMessageForAClaimTheRestartGraceRetained"]	270
+ ["TestTheRoleLookupAnswersTheProcessTheHoldersClaimNames"]	270
+ ["TestTheRoleLookupOfALapsedClaimThatNamesNoProcessLeavesTheFieldOut"]	270
+-["TestTheRoleReadRefusesWhatJSONParseRefusesAtTheTopLevel"]	270
+ ["TestTheRouteLabelIsAPatternNeverAPath"]	270
+ ["TestTheRouteLabelStaysBoundedForUnusualRequests"]	270
+ ["TestTheSelfHealthProbeReportsALostDurableBeforeARefusedRoleLaneAndStillSendsTheLane"]	270
+diff --git a/bazel/casecap/fragments/packages/envoy/cmd/listener/listener_test.tsv b/bazel/casecap/fragments/packages/envoy/cmd/listener/listener_test.tsv
+index 3e8f5ffa9ffc02e6d1170157681bf16e7246f365..4f1a61c44713842dec137aeebfd830902f2d3c5d 100644
+--- a/bazel/casecap/fragments/packages/envoy/cmd/listener/listener_test.tsv
++++ b/bazel/casecap/fragments/packages/envoy/cmd/listener/listener_test.tsv
+@@ -560,7 +560,6 @@
+ ["TestAnUnchangedRegistrationWhoseEntryWriteIsSentAgainCountsOnce"]	270
+ ["TestAnUnconfirmedFilterWriteOnAnotherListenerSendsTheNextHeartbeatToTheFullPath"]	270
+ ["TestAnUnlistedGoogleIdentityIsRefused"]	270
+-["TestAnUnreadableRoleFrameIsNamedInAFewDozenBytes"]	270
+ ["TestAnUnsentCursorWriteIsSentAgainBeforeTheGuardIsTakenAgain"]	270
+ ["TestAnUnsubscribeNamingTheClaimsProcessFreesTheRoleAndRemovesItsTopics"]	270
+ ["TestAnUnsubscribeThatDoesNotNameTheClaimsProcessFreesNoRole"]	270
+diff --git a/bazel/test-case-exceptions.tsv b/bazel/test-case-exceptions.tsv
+index a3b389d9923db82ae7701bca84b3489adc6564ea..b38f01d8d6bdd520d136b78980a8789940f0a6e7 100644
+--- a/bazel/test-case-exceptions.tsv
++++ b/bazel/test-case-exceptions.tsv
+@@ -12318,7 +12318,6 @@ public_target	runner	case_id	cap_seconds	from
+ //packages/envoy/cmd/listener:listener_group1_test	go	["TestAKeptCopyThatEndsTellingNoOneIsLoggedAtError"]	270	["//packages/envoy/cmd/listener:listener_group1_test_shard_5","go",["TestAKeptCopyThatEndsTellingNoOneIsLoggedAtError"]]
+ //packages/envoy/cmd/listener:listener_group1_test	go	["TestAKeptLaneGuardStopsWaitingWhenTheHandoversContextEnds"]	270	["//packages/envoy/cmd/listener:listener_group1_test_shard_6","go",["TestAKeptLaneGuardStopsWaitingWhenTheHandoversContextEnds"]]
+ //packages/envoy/cmd/listener:listener_group1_test	go	["TestAKeptRoleCopyIsForwardedOrReturned"]	270	["//packages/envoy/cmd/listener:listener_group1_test_shard_7","go",["TestAKeptRoleCopyIsForwardedOrReturned"]]
+-//packages/envoy/cmd/listener:listener_group1_test	go	["TestAKeyWithEscapesNamesAFieldAsEncodingJSONReadsIt"]	270	["//packages/envoy/cmd/listener:listener_group1_test_shard_8","go",["TestAKeyWithEscapesNamesAFieldAsEncodingJSONReadsIt"]]
+ //packages/envoy/cmd/listener:listener_group1_test	go	["TestALaterConnectBegunNearTheCredentialBoundKeepsMainsTenTries"]	270	-
+ //packages/envoy/cmd/listener:listener_group1_test	go	["TestALeftOutSetIsReducedOncePerSessionAndRow"]	270	["//packages/envoy/cmd/listener:listener_group1_test_shard_2","go",["TestALeftOutSetIsReducedOncePerSessionAndRow"]]
+ //packages/envoy/cmd/listener:listener_group1_test	go	["TestALegionAgentRegistryWhoseFirstOpenFailsServesOnceItsRetryOpensIt"]	270	["//packages/envoy/cmd/listener:listener_group1_test_shard_3","go",["TestALegionAgentRegistryWhoseFirstOpenFailsServesOnceItsRetryOpensIt"]]
+@@ -12749,7 +12748,6 @@ public_target	runner	case_id	cap_seconds	from
+ //packages/envoy/cmd/listener:listener_group1_test	go	["TestTheDriftCorrectionWritesADurableOnlyWhenThePolicyChangesIt"]	270	["//packages/envoy/cmd/listener:listener_group1_test_shard_8","go",["TestTheDriftCorrectionWritesADurableOnlyWhenThePolicyChangesIt"]]
+ //packages/envoy/cmd/listener:listener_group1_test	go	["TestTheEdgeAndTheRelayReadAFramesFieldsAlike"]	270	-
+ //packages/envoy/cmd/listener:listener_group1_test	go	["TestTheEdgeRefusesToStartWithoutTheStream"]	270	["//packages/envoy/cmd/listener:listener_group1_test_shard_2","go",["TestTheEdgeRefusesToStartWithoutTheStream"]]
+-//packages/envoy/cmd/listener:listener_group1_test	go	["TestTheEnvelopeReadTakesAWholeNumberAndNoStringHoldingOne"]	270	["//packages/envoy/cmd/listener:listener_group1_test_shard_3","go",["TestTheEnvelopeReadTakesAWholeNumberAndNoStringHoldingOne"]]
+ //packages/envoy/cmd/listener:listener_group1_test	go	["TestTheFanoutRecordsARecipientItCannotReachBeforeItsException"]	270	["//packages/envoy/cmd/listener:listener_group1_test_shard_4","go",["TestTheFanoutRecordsARecipientItCannotReachBeforeItsException"]]
+ //packages/envoy/cmd/listener:listener_group1_test	go	["TestTheFanoutSkipsAMessageOnAFollowedTopicAsAnEchoOfTheSessionThatPublishedIt"]	270	["//packages/envoy/cmd/listener:listener_group1_test_shard_5","go",["TestTheFanoutSkipsAMessageOnAFollowedTopicAsAnEchoOfTheSessionThatPublishedIt"]]
+ //packages/envoy/cmd/listener:listener_group1_test	go	["TestTheGrantGuardRefusesARelaunchedProcessOnlyUntilItsPredecessorsLastFailureAges"]	270	["//packages/envoy/cmd/listener:listener_group1_test_shard_6","go",["TestTheGrantGuardRefusesARelaunchedProcessOnlyUntilItsPredecessorsLastFailureAges"]]
+@@ -12787,7 +12785,6 @@ public_target	runner	case_id	cap_seconds	from
+ //packages/envoy/cmd/listener:listener_group1_test	go	["TestTheRoleLaneKeepsAMessageForAClaimTheRestartGraceRetained"]	270	["//packages/envoy/cmd/listener:listener_group1_test_shard_6","go",["TestTheRoleLaneKeepsAMessageForAClaimTheRestartGraceRetained"]]
+ //packages/envoy/cmd/listener:listener_group1_test	go	["TestTheRoleLookupAnswersTheProcessTheHoldersClaimNames"]	270	["//packages/envoy/cmd/listener:listener_group1_test_shard_7","go",["TestTheRoleLookupAnswersTheProcessTheHoldersClaimNames"]]
+ //packages/envoy/cmd/listener:listener_group1_test	go	["TestTheRoleLookupOfALapsedClaimThatNamesNoProcessLeavesTheFieldOut"]	270	["//packages/envoy/cmd/listener:listener_group1_test_shard_8","go",["TestTheRoleLookupOfALapsedClaimThatNamesNoProcessLeavesTheFieldOut"]]
+-//packages/envoy/cmd/listener:listener_group1_test	go	["TestTheRoleReadRefusesWhatJSONParseRefusesAtTheTopLevel"]	270	-
+ //packages/envoy/cmd/listener:listener_group1_test	go	["TestTheRouteLabelIsAPatternNeverAPath"]	270	["//packages/envoy/cmd/listener:listener_group1_test_shard_2","go",["TestTheRouteLabelIsAPatternNeverAPath"]]
+ //packages/envoy/cmd/listener:listener_group1_test	go	["TestTheRouteLabelStaysBoundedForUnusualRequests"]	270	["//packages/envoy/cmd/listener:listener_group1_test_shard_3","go",["TestTheRouteLabelStaysBoundedForUnusualRequests"]]
+ //packages/envoy/cmd/listener:listener_group1_test	go	["TestTheSelfHealthProbeReportsALostDurableBeforeARefusedRoleLaneAndStillSendsTheLane"]	270	["//packages/envoy/cmd/listener:listener_group1_test_shard_4","go",["TestTheSelfHealthProbeReportsALostDurableBeforeARefusedRoleLaneAndStillSendsTheLane"]]
+@@ -13507,7 +13504,6 @@ public_target	runner	case_id	cap_seconds	from
+ //packages/envoy/cmd/listener:listener_test	go	["TestAnUnchangedRegistrationWhoseEntryWriteIsSentAgainCountsOnce"]	270	["//packages/envoy/cmd/listener:listener_test_shard_2","go",["TestAnUnchangedRegistrationWhoseEntryWriteIsSentAgainCountsOnce"]]
+ //packages/envoy/cmd/listener:listener_test	go	["TestAnUnconfirmedFilterWriteOnAnotherListenerSendsTheNextHeartbeatToTheFullPath"]	270	["//packages/envoy/cmd/listener:listener_test_shard_22","go",["TestAnUnconfirmedFilterWriteOnAnotherListenerSendsTheNextHeartbeatToTheFullPath"]]
+ //packages/envoy/cmd/listener:listener_test	go	["TestAnUnlistedGoogleIdentityIsRefused"]	270	["//packages/envoy/cmd/listener:listener_test_shard_11","go",["TestAnUnlistedGoogleIdentityIsRefused"]]
+-//packages/envoy/cmd/listener:listener_test	go	["TestAnUnreadableRoleFrameIsNamedInAFewDozenBytes"]	270	["//packages/envoy/cmd/listener:listener_test_shard_22","go",["TestAnUnreadableRoleFrameIsNamedInAFewDozenBytes"]]
+ //packages/envoy/cmd/listener:listener_test	go	["TestAnUnsentCursorWriteIsSentAgainBeforeTheGuardIsTakenAgain"]	270	["//packages/envoy/cmd/listener:listener_test_shard_24","go",["TestAnUnsentCursorWriteIsSentAgainBeforeTheGuardIsTakenAgain"]]
+ //packages/envoy/cmd/listener:listener_test	go	["TestAnUnsubscribeNamingTheClaimsProcessFreesTheRoleAndRemovesItsTopics"]	270	["//packages/envoy/cmd/listener:listener_test_shard_15","go",["TestAnUnsubscribeNamingTheClaimsProcessFreesTheRoleAndRemovesItsTopics"]]
+ //packages/envoy/cmd/listener:listener_test	go	["TestAnUnsubscribeThatDoesNotNameTheClaimsProcessFreesNoRole"]	270	["//packages/envoy/cmd/listener:listener_test_shard_16","go",["TestAnUnsubscribeThatDoesNotNameTheClaimsProcessFreesNoRole"]]
+diff --git a/packages/envoy/cmd/listener/BUILD.bazel b/packages/envoy/cmd/listener/BUILD.bazel
+index 491ac9fb02f40ddaefc8ad1cb3d97520ee324ef4..c7307ab41a5ae1d22be6599015ab3e7255905a86 100644
+--- a/packages/envoy/cmd/listener/BUILD.bazel
++++ b/packages/envoy/cmd/listener/BUILD.bazel
+@@ -108,7 +108,6 @@ go_library(
+         "repository_warning_cache.go",
+         "request_record.go",
+         "role_forward_retry.go",
+-        "role_frame.go",
+         "role_handover.go",
+         "role_holder.go",
+         "role_keep.go",
+@@ -163,6 +162,7 @@ go_library(
+         "//packages/envoy/internal/oidc",
+         "//packages/envoy/internal/ratelimit",
+         "//packages/envoy/internal/redact",
++        "//packages/envoy/internal/roleframe",
+         "//packages/envoy/internal/roles",
+         "//packages/envoy/internal/routing",
+         "//packages/envoy/internal/serverwait",
+@@ -1158,6 +1158,7 @@ go_test(
+         "//packages/envoy/internal/oidc/oidctest",
+         "//packages/envoy/internal/ratelimit",
+         "//packages/envoy/internal/redact",
++        "//packages/envoy/internal/roleframe",
+         "//packages/envoy/internal/roles",
+         "//packages/envoy/internal/routing",
+         "//packages/envoy/internal/session",
+diff --git a/packages/envoy/cmd/listener/delivery.go b/packages/envoy/cmd/listener/delivery.go
+index 0fb88ee176a4ef6013f8acc7cafeec27b3f05350..539540e31b46e9772892cdb70e55458a2ab8c11f 100644
+--- a/packages/envoy/cmd/listener/delivery.go
++++ b/packages/envoy/cmd/listener/delivery.go
+@@ -19,6 +19,7 @@ import (
+ 	"github.com/sjawhar/envoy/internal/id"
+ 	"github.com/sjawhar/envoy/internal/logging"
+ 	"github.com/sjawhar/envoy/internal/metrics"
++	"github.com/sjawhar/envoy/internal/roleframe"
+ 	"github.com/sjawhar/envoy/internal/roles"
+ 	"github.com/sjawhar/envoy/internal/session"
+ 	"github.com/sjawhar/envoy/internal/store"
+@@ -481,7 +482,7 @@ func resolveRoleForward(cfg listenerDeliveryHandlerConfig, item contracts.Envelo
+ 		})
+ 		return roleForward{}, false
+ 	}
+-	role, _ := roleOfLaneTopic(item.Topic)
++	role, _ := roleframe.RoleOfTopic(item.Topic)
+ 	resolvedAt := cfg.now()
+ 	sessionID, holderEpoch, holder, ok := resolveCoreRoleHolder(cfg, item, role)
+ 	if !ok {
+diff --git a/packages/envoy/cmd/listener/edge_frame_verdict_test.go b/packages/envoy/cmd/listener/edge_frame_verdict_test.go
+index b9f935b041bd92176a3f9262811c946e31ed3658..4d6792ddbdaf6049608a62414501e2386e223f90 100644
+--- a/packages/envoy/cmd/listener/edge_frame_verdict_test.go
++++ b/packages/envoy/cmd/listener/edge_frame_verdict_test.go
+@@ -8,6 +8,7 @@ import (
+ 	"time"
+ 
+ 	"github.com/sjawhar/envoy/internal/contracts"
++	"github.com/sjawhar/envoy/internal/roleframe"
+ 	"github.com/sjawhar/envoy/internal/store"
+ )
+ 
+@@ -386,12 +387,12 @@ func TestEdgeFrameVerdictTellsARoleAsTheRelayDoes(t *testing.T) {
+ 	)
+ 	for _, tc := range rows {
+ 		t.Run(tc.name, func(t *testing.T) {
+-			frame, err := readRoleFrame(tc.data)
++			frame, err := roleframe.Read(tc.data)
+ 			switch {
+-			case tc.role == "" && !errors.Is(err, errRoleFrameUnreadable):
+-				t.Fatalf("readRoleFrame = {role %q}, %v; want errRoleFrameUnreadable", frame.role, err)
+-			case tc.role != "" && (err != nil || frame.role != tc.role):
+-				t.Fatalf("readRoleFrame = {role %q}, %v; want role %q", frame.role, err, tc.role)
++			case tc.role == "" && !errors.Is(err, roleframe.ErrUnreadable):
++				t.Fatalf("roleframe.Read = {role %q}, %v; want roleframe.ErrUnreadable", frame.Role, err)
++			case tc.role != "" && (err != nil || frame.Role != tc.role):
++				t.Fatalf("roleframe.Read = {role %q}, %v; want role %q", frame.Role, err, tc.role)
+ 			}
+ 			verdict := edgeFrameVerdict(nil, session, projects, own, tc.data)
+ 			if verdict != tc.want {
+@@ -482,8 +483,8 @@ func TestEdgeFrameVerdictCountsARoleMarkOnlyOnAnAgentSubject(t *testing.T) {
+ 			frame(topic(ownIssue), role(privRole)), privKey, framePasses()},
+ 	} {
+ 		t.Run(tc.name, func(t *testing.T) {
+-			if got, err := readRoleFrame(tc.data); err != nil || got.role != tc.role {
+-				t.Fatalf("readRoleFrame = {role %q}, %v; want role %q: the frame is not the role message the row says", got.role, err, tc.role)
++			if got, err := roleframe.Read(tc.data); err != nil || got.Role != tc.role {
++				t.Fatalf("roleframe.Read = {role %q}, %v; want role %q: the frame is not the role message the row says", got.Role, err, tc.role)
+ 			}
+ 			verdict := edgeFrameVerdict(nil, session, projects, own, tc.data)
+ 			if verdict != tc.want {
+diff --git a/packages/envoy/cmd/listener/edge_frames.go b/packages/envoy/cmd/listener/edge_frames.go
+index b7d43fea1204aa02037b34dfe78760bef5ffd651..bdf26a6e84d5872c1934b8809ea911533839db46 100644
+--- a/packages/envoy/cmd/listener/edge_frames.go
++++ b/packages/envoy/cmd/listener/edge_frames.go
+@@ -12,6 +12,7 @@ import (
+ 
+ 	"github.com/sjawhar/envoy/internal/bus"
+ 	"github.com/sjawhar/envoy/internal/contracts"
++	"github.com/sjawhar/envoy/internal/roleframe"
+ 	"github.com/sjawhar/envoy/internal/store"
+ 	"github.com/sjawhar/envoy/natsgrant"
+ )
+@@ -118,7 +119,7 @@ func edgeSubjectVerdict(repositories *edgeRepositories, sessionID string, projec
+ 		if _, _, err := exactFrameField(data, "role"); err != nil {
+ 			return frameKeyWithheld(err)
+ 		}
+-		if frame, err := readRoleFrame(data); err == nil && frame.role != "" {
++		if frame, err := roleframe.Read(data); err == nil && frame.Role != "" {
+ 			if verdict, judged := roleFrameVerdict(frame, projects); judged {
+ 				return verdict
+ 			}
+@@ -150,17 +151,17 @@ func exactFrameTopic(data []byte) (string, bool, error) {
+ 	return exactFrameField(data, "topic")
+ }
+ 
+-func roleFrameVerdict(frame roleFrame, projects []string) (frameVerdict, bool) {
+-	topic, _ := fieldText("topic", frame.topic)
+-	if mark, _ := fieldText("role", frame.mark); mark != "" {
++func roleFrameVerdict(frame roleframe.Frame, projects []string) (frameVerdict, bool) {
++	topic, _ := roleframe.FieldText("topic", frame.Topic)
++	if mark, _ := roleframe.FieldText("role", frame.Mark); mark != "" {
+ 		if markRole := store.RoleClaimKeyOf(mark); markRole != "" && !roleOfProjects(markRole, projects) {
+ 			return frameDrops(withheldProjectNotHeld), true
+ 		}
+ 	}
+-	if _, lane := roleOfLaneTopic(topic); !lane && !roleMarkOnAgentSubject(projects, topic) {
++	if _, lane := roleframe.RoleOfTopic(topic); !lane && !roleMarkOnAgentSubject(projects, topic) {
+ 		return frameDrops(withheldProjectNotHeld), false
+ 	}
+-	if roleOfProjects(frame.role, projects) {
++	if roleOfProjects(frame.Role, projects) {
+ 		return framePasses(), true
+ 	}
+ 	return frameDrops(withheldProjectNotHeld), true
+@@ -183,11 +184,11 @@ var errAmbiguousFrameKey = errors.New("a frame names the field under more than o
+ var errPrototypeFrameKey = errors.New(`a frame holds a "__proto__" key, whose fields the plugin reads as the envelope's own`)
+ 
+ func frameIsJSON(data []byte) bool {
+-	return json.Valid(bytes.TrimPrefix(data, utf8BOM))
++	return json.Valid(roleframe.TrimBOM(data))
+ }
+ 
+ func exactFrameField(data []byte, key string) (string, bool, error) {
+-	return exactJSONString(bytes.TrimPrefix(data, utf8BOM), key)
++	return exactJSONString(roleframe.TrimBOM(data), key)
+ }
+ 
+ func exactFramePayload(data []byte) (json.RawMessage, bool, error) {
+@@ -277,7 +278,7 @@ func (frame dispatchProjectableFrame) project(data []byte, sees func(string) boo
+ 	if err != nil {
+ 		return frameDrops(withheldDispatchProjectUnread)
+ 	}
+-	envelope, err := exactJSONObject(bytes.TrimPrefix(data, utf8BOM))
++	envelope, err := exactJSONObject(roleframe.TrimBOM(data))
+ 	if err != nil {
+ 		return frameKeyWithheld(err)
+ 	}
+@@ -380,8 +381,8 @@ func exactJSONObject(doc []byte) (map[string]json.RawMessage, error) {
+ 	fields := map[string]json.RawMessage{}
+ 	folded := map[string]bool{}
+ 	ambiguous, prototype := false, false
+-	_, err := topLevelJSONFields(doc, func(token, raw []byte) {
+-		name := jsonKey(token)
++	_, err := roleframe.TopLevelJSONFields(doc, func(token, raw []byte) {
++		name := roleframe.JSONKey(token)
+ 		if name == "__proto__" {
+ 			prototype = true
+ 			return
+@@ -446,8 +447,8 @@ func exactJSONString(doc []byte, key string) (string, bool, error) {
+ func exactJSONField(doc []byte, key string) (json.RawMessage, bool, error) {
+ 	var value json.RawMessage
+ 	found, ambiguous, prototype := false, false, false
+-	_, err := topLevelJSONFields(doc, func(token, raw []byte) {
+-		name := jsonKey(token)
++	_, err := roleframe.TopLevelJSONFields(doc, func(token, raw []byte) {
++		name := roleframe.JSONKey(token)
+ 		if name == "__proto__" {
+ 			prototype = true
+ 			return
+diff --git a/packages/envoy/cmd/listener/frame_fields_test.go b/packages/envoy/cmd/listener/frame_fields_test.go
+index 69eba5704e796822d89f31e5138f1e4fb49044be..417f0ed48f99624bc8e22a53ac54270a1c185f7c 100644
+--- a/packages/envoy/cmd/listener/frame_fields_test.go
++++ b/packages/envoy/cmd/listener/frame_fields_test.go
+@@ -4,6 +4,8 @@ import (
+ 	"encoding/json"
+ 	"errors"
+ 	"testing"
++
++	"github.com/sjawhar/envoy/internal/roleframe"
+ )
+ 
+ func TestTheEdgeAndTheRelayReadAFramesFieldsAlike(t *testing.T) {
+@@ -37,9 +39,9 @@ func TestTheEdgeAndTheRelayReadAFramesFieldsAlike(t *testing.T) {
+ 		{"a __proto__ key", []byte(`{"__proto__":{"topic":"` + topic + `"}}`), "", "", errPrototypeFrameKey, true},
+ 	} {
+ 		t.Run(tc.name, func(t *testing.T) {
+-			frame, relayErr := readRoleFrame(tc.data)
++			frame, relayErr := roleframe.Read(tc.data)
+ 			if (relayErr == nil) != tc.relay {
+-				t.Fatalf("readRoleFrame(%s) = %v; want a read %t", tc.data, relayErr, tc.relay)
++				t.Fatalf("roleframe.Read(%s) = %v; want a read %t", tc.data, relayErr, tc.relay)
+ 			}
+ 			for _, field := range []struct{ key, want string }{{"topic", tc.topic}, {"role", tc.role}} {
+ 				wantErr := tc.withheld
+@@ -59,7 +61,7 @@ func TestTheEdgeAndTheRelayReadAFramesFieldsAlike(t *testing.T) {
+ 				if relayErr != nil {
+ 					continue
+ 				}
+-				if got, _ := fieldText(field.key, map[string]json.RawMessage{"topic": frame.topic, "role": frame.mark}[field.key]); got != field.want {
++				if got, _ := roleframe.FieldText(field.key, map[string]json.RawMessage{"topic": frame.Topic, "role": frame.Mark}[field.key]); got != field.want {
+ 					t.Fatalf("the relay reads the %s of %s as %q, the edge %q", field.key, tc.data, got, field.want)
+ 				}
+ 			}
+diff --git a/packages/envoy/cmd/listener/private_frames.go b/packages/envoy/cmd/listener/private_frames.go
+index f352423f96143fed5d453ca8904106ddf4747ad2..add8846ac79000406b527501a0e52ce4e0ba383a 100644
+--- a/packages/envoy/cmd/listener/private_frames.go
++++ b/packages/envoy/cmd/listener/private_frames.go
+@@ -24,6 +24,7 @@ import (
+ 	"github.com/sjawhar/envoy/internal/bus"
+ 	"github.com/sjawhar/envoy/internal/contracts"
+ 	"github.com/sjawhar/envoy/internal/metrics"
++	"github.com/sjawhar/envoy/internal/roleframe"
+ 	"github.com/sjawhar/envoy/internal/store"
+ )
+ 
+@@ -111,19 +112,19 @@ func privateFrameProjects(sessionID string, msg bus.SessionMessage) (named []str
+ 		if _, _, err := exactFrameField(msg.Data, "role"); err != nil {
+ 			return nil, frameKeyWithheld(err).reason, issue
+ 		}
+-		frame, err := readRoleFrame(msg.Data)
++		frame, err := roleframe.Read(msg.Data)
+ 		if err != nil {
+ 			return nil, withheldFrameUnread, issue
+ 		}
+-		topic, topicErr := fieldText("topic", frame.topic)
+-		mark, markErr := fieldText("role", frame.mark)
++		topic, topicErr := roleframe.FieldText("topic", frame.Topic)
++		mark, markErr := roleframe.FieldText("role", frame.Mark)
+ 		if topicErr != nil || markErr != nil {
+ 			return nil, withheldFrameUnread, issue
+ 		}
+ 		if !strings.HasPrefix(topic, contracts.AgentTopicPrefix) {
+ 			named = topicNamedProjects(topic)
+ 		}
+-		roles := []string{frame.role}
++		roles := []string{frame.Role}
+ 		if mark != "" {
+ 			roles = append(roles, store.RoleClaimKeyOf(mark))
+ 		}
+diff --git a/packages/envoy/cmd/listener/relay_socket_notice.go b/packages/envoy/cmd/listener/relay_socket_notice.go
+index 09dbd323d967872ed784ce7a5e14b60c43509c79..34f094c6116d8a913511ba1601fe5324ead2658e 100644
+--- a/packages/envoy/cmd/listener/relay_socket_notice.go
++++ b/packages/envoy/cmd/listener/relay_socket_notice.go
+@@ -11,6 +11,7 @@ import (
+ 
+ 	"github.com/nats-io/nats.go"
+ 	"github.com/sjawhar/envoy/internal/bus"
++	"github.com/sjawhar/envoy/internal/roleframe"
+ )
+ 
+ const relaySocketNoticeCheckWait = 2 * time.Second
+@@ -97,7 +98,7 @@ func (socket *relaySocket) canonicalNotice(msg *nats.Msg, original bus.StoredMes
+ 	case frameSize <= limit:
+ 		return fmt.Errorf("the message at stream sequence %d reaches the session in a frame of %d bytes, which the max payload of %d takes: it is relayed as itself, never as a notice", original.Sequence, frameSize, limit)
+ 	}
+-	raw, named, err := exactJSONField(bytes.TrimPrefix(msg.Data, utf8BOM), "issued_at")
++	raw, named, err := exactJSONField(roleframe.TrimBOM(msg.Data), "issued_at")
+ 	if err != nil || !named {
+ 		return fmt.Errorf("the notice names no single issued_at: %v", err)
+ 	}
+diff --git a/packages/envoy/cmd/listener/role_forward_retry.go b/packages/envoy/cmd/listener/role_forward_retry.go
+index 73cf4be4c8cc80971d0a42e049496a26d07a2c3b..f31c0826fbb076cb4a74dc89a50f3e7ba71e4038 100644
+--- a/packages/envoy/cmd/listener/role_forward_retry.go
++++ b/packages/envoy/cmd/listener/role_forward_retry.go
+@@ -13,6 +13,7 @@ import (
+ 	"github.com/sjawhar/envoy/clock"
+ 	"github.com/sjawhar/envoy/internal/bus"
+ 	"github.com/sjawhar/envoy/internal/contracts"
++	"github.com/sjawhar/envoy/internal/roleframe"
+ 	"github.com/sjawhar/envoy/internal/roles"
+ )
+ 
+@@ -113,7 +114,7 @@ func readStoredFrame(ctx context.Context, reader storedReader, hooks *takeoverFa
+ }
+ 
+ func frameRole(frame contracts.Envelope, fallback string) string {
+-	if role, ok := roleOfLaneTopic(frame.Topic); ok {
++	if role, ok := roleframe.RoleOfTopic(frame.Topic); ok {
+ 		return role
+ 	}
+ 	return fallback
+diff --git a/packages/envoy/cmd/listener/role_frame_test.go b/packages/envoy/cmd/listener/role_frame_test.go
+index e9893841f426a7158734f655498e5e49f4fe7f71..c4d4b19303e9a07fe12d73acfc5b6a1c5465244e 100644
+--- a/packages/envoy/cmd/listener/role_frame_test.go
++++ b/packages/envoy/cmd/listener/role_frame_test.go
+@@ -4,108 +4,17 @@ import (
+ 	"bytes"
+ 	"context"
+ 	"encoding/json"
+-	"errors"
+ 	"fmt"
+ 	"reflect"
+-	"slices"
+-	"strconv"
+-	"strings"
+ 	"testing"
+ 
+ 	"github.com/sjawhar/envoy/internal/alonetest"
+ 	"github.com/sjawhar/envoy/internal/bus"
+ 	"github.com/sjawhar/envoy/internal/contracts"
++	"github.com/sjawhar/envoy/internal/roleframe"
+ 	"github.com/sjawhar/envoy/internal/store"
+ )
+ 
+-func TestTheRoleReadRefusesWhatJSONParseRefusesAtTheTopLevel(t *testing.T) {
+-	t.Parallel()
+-	const role = `"topic":"notifications.role.reader"`
+-	refused := []struct{ name, data string }{
+-		{"not an object", `["notifications.role.reader"]`},
+-		{"empty", ``},
+-		{"only whitespace", " \t\r\n"},
+-		{"a vertical tab before the object", "\v{" + role + "}"},
+-		{"a form feed before the object", "\f{" + role + "}"},
+-		{"null", `null`},
+-		{"a string with no end", `{"topic":"notifications.role.reader`},
+-		{"a key with no end", `{"top`},
+-		{"a key that is no string", `{topic:"notifications.role.reader"}`},
+-		{"a bad escape in a key", `{"top\qic":"notifications.role.reader"}`},
+-		{"a missing colon", `{"topic" "notifications.role.reader"}`},
+-		{"a missing comma", `{` + role + ` "role":"reader"}`},
+-		{"a missing value", `{"x":,` + role + `}`},
+-		{"a trailing comma", `{` + role + `,}`},
+-		{"an object with no end", `{` + role},
+-		{"an object cut after its brace", `{`},
+-		{"an object cut after a key", `{"topic"`},
+-		{"an object cut after a colon", `{"topic":`},
+-		{"an array with no end", `{` + role + `,"nested":[[1]}`},
+-		{"text after the object", `{` + role + `}x`},
+-		{"text after an empty object", `{}x`},
+-		{"a second object", `{` + role + `}{` + role + `}`},
+-	}
+-	for _, c := range refused {
+-		t.Run("refused: "+c.name, func(t *testing.T) {
+-			var parsed map[string]json.RawMessage
+-			if json.Unmarshal([]byte(c.data), &parsed) == nil && parsed != nil {
+-				t.Fatalf("encoding/json reads %q as an object; each case must be no JSON object, or an object JSON.parse refuses too", c.data)
+-			}
+-			if _, err := readRoleFrame([]byte(c.data)); !errors.Is(err, errRoleFrameUnreadable) {
+-				t.Errorf("readRoleFrame(%q) answers %v; want errRoleFrameUnreadable", c.data, err)
+-			}
+-		})
+-	}
+-
+-	read := []struct{ name, data string }{
+-		{"whitespace around the object", " \t\r\n{" + role + "} \n"},
+-		{"one byte order mark", "\xef\xbb\xbf{" + role + "}"},
+-		{"brackets, commas and an escaped quote in a string before the topic", `{"payload":"]},{\"[","topic":"notifications.role.reader"}`},
+-		{"an escaped backslash ending a string before the topic", `{"payload":"a\\",` + role + `}`},
+-		{"a nested object that holds another topic", `{"meta":{"topic":"notifications.agent.ses_x"},` + role + `}`},
+-		{"a value nested 100,000 deep", `{"nested":` + strings.Repeat("[", 100_000) + strings.Repeat("]", 100_000) + `,` + role + `}`},
+-		{"the last of a repeated key", `{"topic":"notifications.agent.ses_x",` + role + `}`},
+-		{"an escaped key", `{"top\u0069c":"notifications.role.reader"}`},
+-	}
+-	for _, c := range read {
+-		t.Run("read: "+c.name, func(t *testing.T) {
+-			frame, err := readRoleFrame([]byte(c.data))
+-			if err != nil || frame.role != "reader" {
+-				t.Errorf("readRoleFrame answers role %q and %v; want role reader", frame.role, err)
+-			}
+-		})
+-	}
+-}
+-
+-func TestTheEnvelopeReadTakesAWholeNumberAndNoStringHoldingOne(t *testing.T) {
+-	t.Parallel()
+-	read := func(t *testing.T, data string) (int64, string) {
+-		t.Helper()
+-		frame, err := readRoleFrame([]byte(data))
+-		if err != nil {
+-			t.Fatalf("readRoleFrame(%q): %v", data, err)
+-		}
+-		item := frame.envelope()
+-		expires := "none"
+-		if item.ExpiresAt != nil {
+-			expires = strconv.FormatInt(*item.ExpiresAt, 10)
+-		}
+-		return item.IssuedAt, expires
+-	}
+-	t.Run("a whole number, and one written with a zero fraction, is read", func(t *testing.T) {
+-		issued, expires := read(t, `{"topic":"notifications.role.reader","issued_at":1795191371979.0,"expires_at":7}`)
+-		if issued != 1795191371979 || expires != "7" {
+-			t.Errorf("envelope reads issued_at %d and expires_at %s; want 1795191371979 and 7", issued, expires)
+-		}
+-	})
+-	t.Run("a string that holds a number is left out", func(t *testing.T) {
+-		issued, expires := read(t, `{"topic":"notifications.role.reader","issued_at":"1795191371979","expires_at":"7"}`)
+-		if issued != 0 || expires != "none" {
+-			t.Errorf("envelope reads issued_at %d and expires_at %s; want 0 and none, as encoding/json reads neither", issued, expires)
+-		}
+-	})
+-}
+-
+ func TestARoleMarkIsReadAsTheClaimKeyOfTheRoleItNames(t *testing.T) {
+ 	t.Parallel()
+ 	for _, c := range []struct{ mark, key string }{
+@@ -120,56 +29,17 @@ func TestARoleMarkIsReadAsTheClaimKeyOfTheRoleItNames(t *testing.T) {
+ 			if got := store.RoleClaimKeyOf(c.mark); got != c.key {
+ 				t.Fatalf("store.RoleClaimKeyOf(%q) = %q; want %q", c.mark, got, c.key)
+ 			}
+-			lane, ok := roleOfLaneTopic("notifications.role." + c.mark)
++			lane, ok := roleframe.RoleOfTopic("notifications.role." + c.mark)
+ 			if !ok || lane != c.key {
+-				t.Fatalf("roleOfLaneTopic of the role's topic answers %q, %t; want %q", lane, ok, c.key)
++				t.Fatalf("roleframe.RoleOfTopic of the role's topic answers %q, %t; want %q", lane, ok, c.key)
+ 			}
+ 			data := []byte(`{"event_id":"evt-mark","topic":"notifications.agent.ses_marked","role":"` + c.mark + `","message":"for the role"}`)
+-			frame, err := readRoleFrame(data)
+-			if err != nil || frame.role != c.key {
+-				t.Errorf("readRoleFrame of a message marked %q answers role %q and %v; want %q, the key roleOfLaneTopic gives its topic", c.mark, frame.role, err, c.key)
++			frame, err := roleframe.Read(data)
++			if err != nil || frame.Role != c.key {
++				t.Errorf("roleframe.Read of a message marked %q answers role %q and %v; want %q, the key roleframe.RoleOfTopic gives its topic", c.mark, frame.Role, err, c.key)
+ 			}
+-			if frame, kind := takenFrame(data, c.key, "ses_marked", false); kind != takenRoleCopy || frame.envelope().EventID != "evt-mark" {
+-				t.Errorf("a takeover pass of role %s takes the message marked %q: %v (event %q); want it taken to the role's lane", c.key, c.mark, kind, frame.envelope().EventID)
+-			}
+-		})
+-	}
+-}
+-
+-const roleFrameErrorBound = 256
+-
+-func TestAnUnreadableRoleFrameIsNamedInAFewDozenBytes(t *testing.T) {
+-	t.Parallel()
+-	nested := strings.Repeat("[", 4<<20) + strings.Repeat("]", 4<<20)
+-	key := strings.Repeat("k", 1<<20)
+-	invalid32, invalid1M := strings.Repeat("\xff", 32), strings.Repeat("\xff", 1<<20)
+-	control32 := strings.Repeat("\x01\x1f", 16)
+-	for _, c := range []struct{ name, data, names string }{
+-		{"an 8 MiB nested topic", `{"topic":` + nested + `}`, "its topic is a JSON array, not a string"},
+-		{"an 8 MiB nested role mark under a topic that names no role", `{"topic":"notifications.agent.ses_x","role":` + nested + `}`, "its role is a JSON array, not a string"},
+-		{"a topic that is a 1 MiB number", `{"topic":` + strings.Repeat("7", 1<<20) + `}`, "its topic is a JSON number, not a string"},
+-		{"a topic that is a 1 MiB string with a bad escape", `{"topic":"` + key + `\q"}`, "its topic is a JSON string that does not decode"},
+-		{"a 1 MiB key with no colon", `{"` + key + `" 1}`, "has no colon after it"},
+-		{"a 1 MiB key with a bad escape", `{"` + key + `\q":1}`, "holds a bad escape"},
+-		{"a 1 MiB key with no value", `{"` + key + `":}`, "it is missing"},
+-		{"a key of 32 0xff bytes with no colon", `{"` + invalid32 + `" 1}`, "has no colon after it"},
+-		{"a key of 32 0xff bytes with a bad escape", `{"` + invalid32 + `\q":1}`, "holds a bad escape"},
+-		{"a key of 32 0xff bytes whose value has no end", `{"` + invalid32 + `":[`, "an object or array has no end"},
+-		{"a key of 1 MiB 0xff bytes with no colon", `{"` + invalid1M + `" 1}`, "has no colon after it"},
+-		{"a key of 1 MiB 0xff bytes whose value has no end", `{"` + invalid1M + `":[`, "an object or array has no end"},
+-		{"a key of 32 control bytes with no colon", `{"` + control32 + `" 1}`, "has no colon after it"},
+-		{"a key of 32 control bytes whose value has no end", `{"` + control32 + `":[`, "an object or array has no end"},
+-		{"a key of 32 0xff bytes whose value is a string with no end", `{"` + invalid32 + `":"abc`, "has no end"},
+-		{"a key of 1 MiB 0xff bytes whose value is a string with no end", `{"` + invalid1M + `":"abc`, "has no end"},
+-		{"a key of 1 MiB control bytes whose value is a string with no end", `{"` + strings.Repeat("\x01", 1<<20) + `":"abc`, "has no end"},
+-	} {
+-		t.Run(c.name, func(t *testing.T) {
+-			_, err := readRoleFrame([]byte(c.data))
+-			if !errors.Is(err, errRoleFrameUnreadable) {
+-				t.Fatalf("readRoleFrame answers %.200v; want errRoleFrameUnreadable", err)
+-			}
+-			if text := err.Error(); len(text) > roleFrameErrorBound || !strings.Contains(text, c.names) {
+-				t.Errorf("readRoleFrame's error is %d bytes, starting %.200q; want at most %d bytes, naming %q", len(text), text, roleFrameErrorBound, c.names)
++			if frame, kind := takenFrame(data, c.key, "ses_marked", false); kind != takenRoleCopy || frame.Envelope().EventID != "evt-mark" {
++				t.Errorf("a takeover pass of role %s takes the message marked %q: %v (event %q); want it taken to the role's lane", c.key, c.mark, kind, frame.Envelope().EventID)
+ 			}
+ 		})
+ 	}
+@@ -212,8 +82,8 @@ func TestTheRelaysFirstReadOfAFrameMakesNoAllocationForEachKey(t *testing.T) {
+ 			}
+ 		}},
+ 		{"a role message, whose claim the relay reads next", contracts.RoleTopicPrefix + "reader", func(t *testing.T, data []byte) {
+-			if frame, err := readRoleFrame(data); err != nil || frame.role != "reader" {
+-				t.Fatalf("readRoleFrame answers role %q and %v; want role reader", frame.role, err)
++			if frame, err := roleframe.Read(data); err != nil || frame.Role != "reader" {
++				t.Fatalf("roleframe.Read answers role %q and %v; want role reader", frame.Role, err)
+ 			}
+ 		}},
+ 	} {
+@@ -281,41 +151,15 @@ func TestACopiedRoleMessageCarriesEveryFieldAmongManyKeys(t *testing.T) {
+ 	inner := bytes.TrimSuffix(bytes.TrimPrefix(encoded, []byte("{")), []byte("}"))
+ 	data := bytes.Join([][]byte{before, inner, after}, []byte(","))
+ 
+-	frame, err := readRoleFrame(data)
+-	if err != nil || frame.role != "reader" {
+-		t.Fatalf("readRoleFrame answers role %q and %v; want role reader", frame.role, err)
++	frame, err := roleframe.Read(data)
++	if err != nil || frame.Role != "reader" {
++		t.Fatalf("roleframe.Read answers role %q and %v; want role reader", frame.Role, err)
+ 	}
+-	if got := frame.envelope(); !reflect.DeepEqual(got, want) {
++	if got := frame.Envelope(); !reflect.DeepEqual(got, want) {
+ 		t.Errorf("the relay's copy reads\n%+v\nwant every field its sender wrote\n%+v", got, want)
+ 	}
+-	if taken, kind := takenFrame(data, "reader", "ses_after", false); kind != takenRoleCopy || !reflect.DeepEqual(taken.envelope(), want) {
+-		t.Errorf("a takeover pass takes it as %v and copies\n%+v\nwant every field its sender wrote\n%+v", kind, taken.envelope(), want)
+-	}
+-}
+-
+-func TestAKeyWithEscapesNamesAFieldAsEncodingJSONReadsIt(t *testing.T) {
+-	t.Parallel()
+-	tokens := []string{
+-		`"topic"`, `"top\u0069c"`, `"\u0074\u006f\u0070\u0069\u0063"`, `"\u0074OPIC"`, `"top\u0049c"`, `"topi\u0063 "`,
+-		`"topic\u0000"`, `"top\u0130c"`, `"\u0174opic"`, `"\ud835\udcc9opic"`, `"t\/opic"`, `"ro\u006ce"`, `"r\u006Fle"`,
+-		`"role\n"`, `"event\u005fid"`, `"event_\u0069d"`, `"event\\_id"`, `"\"role\""`, `"top\u0069c\u0069"`, `""`,
+-	}
+-	refused := []string{`"top\qic"`, `"top\u00g9c"`, `"top\u006"`, `"top\U0069c"`, "\"top\\u0069c\x01\"", "\"\x1f\\n\""}
+-	for _, token := range append(slices.Clone(tokens), refused...) {
+-		if got, want := jsonStringTextValid([]byte(token[1:len(token)-1])), json.Valid([]byte(token)); got != want {
+-			t.Errorf("jsonStringTextValid takes the key %q: %t; encoding/json takes it: %t", token, got, want)
+-		}
+-	}
+-	for _, token := range tokens {
+-		var decoded string
+-		if err := json.Unmarshal([]byte(token), &decoded); err != nil {
+-			t.Fatalf("encoding/json refuses the key %s: %v", token, err)
+-		}
+-		for _, name := range []string{"topic", "role", "event_id"} {
+-			if got := keyNames([]byte(token), name); got != (decoded == name) {
+-				t.Errorf("keyNames(%s, %q) = %t; encoding/json reads the key as %q", token, name, got, decoded)
+-			}
+-		}
++	if taken, kind := takenFrame(data, "reader", "ses_after", false); kind != takenRoleCopy || !reflect.DeepEqual(taken.Envelope(), want) {
++		t.Errorf("a takeover pass takes it as %v and copies\n%+v\nwant every field its sender wrote\n%+v", kind, taken.Envelope(), want)
+ 	}
+ }
+ 
+@@ -326,7 +170,7 @@ func BenchmarkTheRelaysFirstReadOfAFrame(b *testing.B) {
+ 			b.ReportAllocs()
+ 			b.SetBytes(int64(len(data)))
+ 			for b.Loop() {
+-				if _, err := readRoleFrame(data); err != nil {
++				if _, err := roleframe.Read(data); err != nil {
+ 					b.Fatal(err)
+ 				}
+ 			}
+diff --git a/packages/envoy/cmd/listener/role_handover.go b/packages/envoy/cmd/listener/role_handover.go
+index 413e630bdba2dcacee03d6004f8106efc414c21c..b8b5a8f311964886403ba01b74e7877e2b27b042 100644
+--- a/packages/envoy/cmd/listener/role_handover.go
++++ b/packages/envoy/cmd/listener/role_handover.go
+@@ -22,6 +22,7 @@ import (
+ 	"github.com/sjawhar/envoy/internal/id"
+ 	"github.com/sjawhar/envoy/internal/logging"
+ 	"github.com/sjawhar/envoy/internal/metrics"
++	"github.com/sjawhar/envoy/internal/roleframe"
+ 	"github.com/sjawhar/envoy/internal/session"
+ )
+ 
+@@ -394,13 +395,13 @@ func sessionLiveNow(ctx context.Context, cfg listenerDeliveryHandlerConfig, sess
+ 	return true, nil
+ }
+ 
+-func messageToSession(frame roleFrame, session string) bool {
+-	topic, err := fieldText("topic", frame.topic)
++func messageToSession(frame roleframe.Frame, session string) bool {
++	topic, err := roleframe.FieldText("topic", frame.Topic)
+ 	return err == nil && topic != "" && slices.Contains(contracts.TopicForms(topic), contracts.LegacyAgentSubject(session))
+ }
+ 
+-func handOverDirectFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, previous, successor string, frame roleFrame, seq uint64) error {
+-	item := frame.envelope()
++func handOverDirectFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, previous, successor string, frame roleframe.Frame, seq uint64) error {
++	item := frame.Envelope()
+ 	handed := item
+ 	handed.Topic = contracts.LegacyAgentSubject(successor)
+ 	handed.DedupeKey = takenFrameDedupeKey(item.DedupeKey, item.Source, seq)
+diff --git a/packages/envoy/cmd/listener/role_keep.go b/packages/envoy/cmd/listener/role_keep.go
+index 2d597918c065fd8122097453a52a4298c0455bfb..b242326903cfc5a7b3d06b399e99e96fcaa0aad1 100644
+--- a/packages/envoy/cmd/listener/role_keep.go
++++ b/packages/envoy/cmd/listener/role_keep.go
+@@ -22,6 +22,7 @@ import (
+ 	"github.com/sjawhar/envoy/internal/id"
+ 	"github.com/sjawhar/envoy/internal/logging"
+ 	"github.com/sjawhar/envoy/internal/metrics"
++	"github.com/sjawhar/envoy/internal/roleframe"
+ 	"github.com/sjawhar/envoy/internal/roles"
+ 	"github.com/sjawhar/envoy/internal/session"
+ 	"github.com/sjawhar/envoy/internal/store"
+@@ -651,11 +652,11 @@ func heldKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, ro
+ 	if keptCopyExpired(cfg.now(), stored) {
+ 		return keptRoleCopy{}, false, nil
+ 	}
+-	frame, err := readRoleFrame(stored.Data)
++	frame, err := roleframe.Read(stored.Data)
+ 	if err != nil {
+ 		return keptRoleCopy{}, false, nil
+ 	}
+-	item := frame.envelope()
++	item := frame.Envelope()
+ 	cursor, err := cfg.client.ReadKeptRoleCursorAt(ctx, role, lane.cursorSubject())
+ 	if err != nil {
+ 		return keptRoleCopy{}, false, err
+@@ -1137,7 +1138,7 @@ type keptCopyVerdict struct {
+ }
+ 
+ func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, entry session.SessionEntry, stored bus.StoredMessage, claim keptCopyClaim, now func() time.Time, seen func(key bus.MsgKey, recipient string) bool) keptCopyVerdict {
+-	frame, err := readRoleFrame(stored.Data)
++	frame, err := roleframe.Read(stored.Data)
+ 	if err != nil {
+ 		return keptCopyVerdict{step: keptCopyEnd, report: func() {
+ 			cfg.roleKeptUndecodable.Inc()
+@@ -1147,7 +1148,7 @@ func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, e
+ 				slog.String("error", err.Error()))
+ 		}}
+ 	}
+-	item := frame.envelope()
++	item := frame.Envelope()
+ 	at := now()
+ 	if isWithdrawnFrame(item.DedupeKey, stored.MsgID, role) {
+ 		return keptCopyVerdict{step: keptCopyEnd, item: item, report: func() {
+diff --git a/packages/envoy/cmd/listener/role_keep_sweep.go b/packages/envoy/cmd/listener/role_keep_sweep.go
+index 3edad19479c50d164f196ce8546c2111ea98085a..ad09336de22b45dbb2b7c792a3022a643fd1383f 100644
+--- a/packages/envoy/cmd/listener/role_keep_sweep.go
++++ b/packages/envoy/cmd/listener/role_keep_sweep.go
+@@ -13,6 +13,7 @@ import (
+ 	"github.com/nats-io/nats.go"
+ 	"github.com/sjawhar/envoy/clock"
+ 	"github.com/sjawhar/envoy/internal/bus"
++	"github.com/sjawhar/envoy/internal/roleframe"
+ 	"github.com/sjawhar/envoy/internal/roles"
+ )
+ 
+@@ -478,11 +479,11 @@ func keptLaneWakesItsRole(ctx context.Context, client *bus.Client, lane keptLane
+ 		if now.Sub(keptCopyStart(stored)) > max(0, keptCopyWindow(stored)-roleKeepWakeMargin) {
+ 			continue
+ 		}
+-		frame, err := readRoleFrame(stored.Data)
++		frame, err := roleframe.Read(stored.Data)
+ 		if err != nil {
+ 			continue
+ 		}
+-		if item := frame.envelope(); bus.ClassifyKeptCopyFor(item, stored.Keep.For) != bus.KeptCopyOutbox && !isWithdrawnFrame(item.DedupeKey, stored.MsgID, lane.role) {
++		if item := frame.Envelope(); bus.ClassifyKeptCopyFor(item, stored.Keep.For) != bus.KeptCopyOutbox && !isWithdrawnFrame(item.DedupeKey, stored.MsgID, lane.role) {
+ 			return true, nil
+ 		}
+ 	}
+diff --git a/packages/envoy/cmd/listener/role_late_forward_helpers_test.go b/packages/envoy/cmd/listener/role_late_forward_helpers_test.go
+index d1ffe486d40f611df6476521bfab583b6493da5b..e203ff899867a64591accaeae6fdb72110270e0f 100644
+--- a/packages/envoy/cmd/listener/role_late_forward_helpers_test.go
++++ b/packages/envoy/cmd/listener/role_late_forward_helpers_test.go
+@@ -16,6 +16,7 @@ import (
+ 	natsgo "github.com/nats-io/nats.go"
+ 	"github.com/sjawhar/envoy/internal/bus"
+ 	"github.com/sjawhar/envoy/internal/contracts"
++	"github.com/sjawhar/envoy/internal/roleframe"
+ 	"github.com/sjawhar/envoy/internal/testnats"
+ 	"github.com/sjawhar/envoy/internal/testwait"
+ 	"github.com/sjawhar/envoy/listenerwire"
+@@ -160,11 +161,11 @@ func heldLateForwardAnswer(t *testing.T, rig *crashRig, a, b, role, message stri
+ func withdrawalMarks(t *testing.T, rig *crashRig, role, eventID string) int {
+ 	t.Helper()
+ 	return countStoredMatching(t, rig, bus.KeptRoleSubject(role), func(stored bus.StoredMessage) bool {
+-		frame, err := readRoleFrame(stored.Data)
++		frame, err := roleframe.Read(stored.Data)
+ 		if err != nil {
+ 			return false
+ 		}
+-		item := frame.envelope()
++		item := frame.Envelope()
+ 		return (eventID == "" || item.EventID == eventID) && isWithdrawnFrame(item.DedupeKey, stored.MsgID, role)
+ 	})
+ }
+diff --git a/packages/envoy/cmd/listener/role_takeover.go b/packages/envoy/cmd/listener/role_takeover.go
+index f36fac7de14cc58849be7704aac3137992e374fa..993767fbd5e9a4dd7ae64d61a72fcb21c1614574 100644
+--- a/packages/envoy/cmd/listener/role_takeover.go
++++ b/packages/envoy/cmd/listener/role_takeover.go
+@@ -20,6 +20,7 @@ import (
+ 	"github.com/sjawhar/envoy/internal/contracts"
+ 	"github.com/sjawhar/envoy/internal/id"
+ 	"github.com/sjawhar/envoy/internal/logging"
++	"github.com/sjawhar/envoy/internal/roleframe"
+ 	"github.com/sjawhar/envoy/internal/store"
+ )
+ 
+@@ -537,14 +538,14 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
+ 		}
+ 		switch kind {
+ 		case takenRoleCopy:
+-			result.mayHaveCopied = result.mayHaveCopied || frame.role == record.Role
+-			item := frame.envelope()
+-			if _, err := keepTakenRoleFrame(ctx, cfg, frame.role, item, message.Sequence, takenFrameKeep(message.Keep, item, message.Time)); err != nil {
++			result.mayHaveCopied = result.mayHaveCopied || frame.Role == record.Role
++			item := frame.Envelope()
++			if _, err := keepTakenRoleFrame(ctx, cfg, frame.Role, item, message.Sequence, takenFrameKeep(message.Keep, item, message.Time)); err != nil {
+ 				return stop(err)
+ 			}
+ 			copied++
+-			if frame.role != record.Role && !slices.Contains(others, frame.role) {
+-				others = append(others, frame.role)
++			if frame.Role != record.Role && !slices.Contains(others, frame.Role) {
++				others = append(others, frame.Role)
+ 			}
+ 		case takenDirectCopy:
+ 			if err := handOverDirectFrame(ctx, cfg, record.Previous, successor, frame, message.Sequence); err != nil {
+@@ -643,15 +644,6 @@ func writeTakeoverRecord(ctx context.Context, cfg listenerDeliveryHandlerConfig,
+ 	return cfg.client.WriteTakeoverRecordAt(writeCtx, stored, record)
+ }
+ 
+-func roleOfLaneTopic(topic string) (string, bool) {
+-	token, ok := strings.CutPrefix(topic, contracts.RoleTopicPrefix)
+-	if !ok || token == "" {
+-		return "", false
+-	}
+-	role := store.RoleClaimKeyOf(token)
+-	return role, role != ""
+-}
+-
+ type takenKind uint8
+ 
+ const (
+@@ -660,23 +652,23 @@ const (
+ 	takenDirectCopy
+ )
+ 
+-func takenFrame(data []byte, role, previous string, handover bool) (roleFrame, takenKind) {
+-	frame, err := readRoleFrame(data)
++func takenFrame(data []byte, role, previous string, handover bool) (roleframe.Frame, takenKind) {
++	frame, err := roleframe.Read(data)
+ 	switch {
+ 	case err != nil:
+-		return roleFrame{}, takenNone
+-	case frame.role != "" && (frame.role == role || handover):
++		return roleframe.Frame{}, takenNone
++	case frame.Role != "" && (frame.Role == role || handover):
+ 		return frame, takenRoleCopy
+-	case frame.role == "" && handover && messageToSession(frame, previous):
++	case frame.Role == "" && handover && messageToSession(frame, previous):
+ 		return frame, takenDirectCopy
+ 	}
+-	return roleFrame{}, takenNone
++	return roleframe.Frame{}, takenNone
+ }
+ 
+-func takenMessage(message bus.StoredMessage, record bus.TakeoverRecord, handover bool, base time.Time) (roleFrame, takenKind) {
++func takenMessage(message bus.StoredMessage, record bus.TakeoverRecord, handover bool, base time.Time) (roleframe.Frame, takenKind) {
+ 	frame, kind := takenFrame(message.Data, record.Role, record.Previous, handover)
+ 	if kind == takenRoleCopy && message.Time.Before(base.Add(-keptCopyWindow(message))) {
+-		return roleFrame{}, takenNone
++		return roleframe.Frame{}, takenNone
+ 	}
+ 	return frame, kind
+ }
+@@ -788,17 +780,17 @@ func keptMarkAt(ctx context.Context, cfg listenerDeliveryHandlerConfig, role str
+ 	if err != nil {
+ 		return false, err
+ 	}
+-	frame, err := readRoleFrame(stored.Data)
++	frame, err := roleframe.Read(stored.Data)
+ 	if err != nil {
+ 		return true, nil
+ 	}
+ 	var rawKey []byte
+-	_ = eachTopLevelField(frame.data, func(key, value []byte) {
+-		if keyNames(key, "dedupe_key") {
++	_ = roleframe.EachTopLevelField(frame.Data, func(key, value []byte) {
++		if roleframe.KeyNames(key, "dedupe_key") {
+ 			rawKey = value
+ 		}
+ 	})
+-	dedupeKey, err := fieldText("dedupe_key", rawKey)
++	dedupeKey, err := roleframe.FieldText("dedupe_key", rawKey)
+ 	return err == nil && isWithdrawnFrame(dedupeKey, stored.MsgID, role), nil
+ }
+ 
+@@ -812,12 +804,12 @@ func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID string, msg
+ 	if m.cfg.edge != nil {
+ 		return roleFrameResult{}
+ 	}
+-	frame, err := readRoleFrame(msg.Data)
+-	if err != nil || frame.role == "" {
++	frame, err := roleframe.Read(msg.Data)
++	if err != nil || frame.Role == "" {
+ 		return roleFrameResult{}
+ 	}
+-	role := frame.role
+-	eventID, _ := fieldText("event_id", frame.eventID)
++	role := frame.Role
++	eventID, _ := roleframe.FieldText("event_id", frame.EventID)
+ 	giveBack := func(why string, err error) roleFrameResult {
+ 		delay := relayNakDelayFor(m.nakDelay, msg.Delivered)
+ 		nakErr := msg.NakWithDelay(delay)
+@@ -840,7 +832,7 @@ func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID string, msg
+ 	if err != nil {
+ 		return giveBack("its role's claim could not be read", err)
+ 	}
+-	item := frame.envelope()
++	item := frame.Envelope()
+ 	if err := relayCopyFrame(ctx, m.cfg, role, item, msg.StreamSeq, takenFrameKeep(bus.KeepOf(msg.Header), item, msg.StoredAt)); err != nil {
+ 		return giveBack("its copy to the role's kept lane did not store", err)
+ 	}
+diff --git a/packages/envoy/cmd/listener/role_takeover_helpers_test.go b/packages/envoy/cmd/listener/role_takeover_helpers_test.go
+index fb1d3159c99c57184b5a617f3f694fd4b81769c2..2ee343a2f083ad5c812b65176cbfbf2d331dd627 100644
+--- a/packages/envoy/cmd/listener/role_takeover_helpers_test.go
++++ b/packages/envoy/cmd/listener/role_takeover_helpers_test.go
+@@ -22,6 +22,7 @@ import (
+ 	"github.com/sjawhar/envoy/internal/bus"
+ 	"github.com/sjawhar/envoy/internal/contracts"
+ 	"github.com/sjawhar/envoy/internal/id"
++	"github.com/sjawhar/envoy/internal/roleframe"
+ 	"github.com/sjawhar/envoy/internal/store"
+ 	"github.com/sjawhar/envoy/internal/testnats"
+ 	"github.com/sjawhar/envoy/internal/testwait"
+@@ -241,8 +242,8 @@ func framesNoReadCanTellTheRoleOf(t testing.TB) []markedFrame {
+ 		{shape: "a role mark that is a number, under a topic that names no role", mark: marks[3], data: numberMark},
+ 	}
+ 	for _, frame := range frames {
+-		if _, err := readRoleFrame(frame.data); !errors.Is(err, errRoleFrameUnreadable) {
+-			t.Fatalf("readRoleFrame answers %v for %s; want errRoleFrameUnreadable", err, frame.shape)
++		if _, err := roleframe.Read(frame.data); !errors.Is(err, roleframe.ErrUnreadable) {
++			t.Fatalf("roleframe.Read answers %v for %s; want roleframe.ErrUnreadable", err, frame.shape)
+ 		}
+ 	}
+ 	return frames
+diff --git a/packages/envoy/cmd/listener/test_groups.bzl b/packages/envoy/cmd/listener/test_groups.bzl
+index c5181efeca7dc6398638d9db8bc73768cd38e648..9494bcc54c5617af9beea0ea3ad2c58c47594d21 100644
+--- a/packages/envoy/cmd/listener/test_groups.bzl
++++ b/packages/envoy/cmd/listener/test_groups.bzl
+@@ -95,7 +95,6 @@ GROUPS = [
+         "TestAKeptCopyThatEndsTellingNoOneIsLoggedAtError",
+         "TestAKeptLaneGuardStopsWaitingWhenTheHandoversContextEnds",
+         "TestAKeptRoleCopyIsForwardedOrReturned",
+-        "TestAKeyWithEscapesNamesAFieldAsEncodingJSONReadsIt",
+         "TestALaterConnectBegunNearTheCredentialBoundKeepsMainsTenTries",
+         "TestALeftOutSetIsReducedOncePerSessionAndRow",
+         "TestALegionAgentRegistryWhoseFirstOpenFailsServesOnceItsRetryOpensIt",
+@@ -527,7 +526,6 @@ GROUPS = [
+         "TestTheDriftCorrectionWritesADurableOnlyWhenThePolicyChangesIt",
+         "TestTheEdgeAndTheRelayReadAFramesFieldsAlike",
+         "TestTheEdgeRefusesToStartWithoutTheStream",
+-        "TestTheEnvelopeReadTakesAWholeNumberAndNoStringHoldingOne",
+         "TestTheFanoutRecordsARecipientItCannotReachBeforeItsException",
+         "TestTheFanoutSkipsAMessageOnAFollowedTopicAsAnEchoOfTheSessionThatPublishedIt",
+         "TestTheGrantGuardRefusesARelaunchedProcessOnlyUntilItsPredecessorsLastFailureAges",
+@@ -565,7 +563,6 @@ GROUPS = [
+         "TestTheRoleLaneKeepsAMessageForAClaimTheRestartGraceRetained",
+         "TestTheRoleLookupAnswersTheProcessTheHoldersClaimNames",
+         "TestTheRoleLookupOfALapsedClaimThatNamesNoProcessLeavesTheFieldOut",
+-        "TestTheRoleReadRefusesWhatJSONParseRefusesAtTheTopLevel",
+         "TestTheRouteLabelIsAPatternNeverAPath",
+         "TestTheRouteLabelStaysBoundedForUnusualRequests",
+         "TestTheSelfHealthProbeReportsALostDurableBeforeARefusedRoleLaneAndStillSendsTheLane",
+@@ -1140,7 +1137,6 @@ GROUPS = [
+         "TestAnOutboxCopyALiveHolderDoesNotTakeIsToldToDispatch",
+         "TestAnUnansweredRegistrationWhoseBudgetEndedSaysSoAndBlamesNoLock",
+         "TestAnUnlistedGoogleIdentityIsRefused",
+-        "TestAnUnreadableRoleFrameIsNamedInAFewDozenBytes",
+         "TestAnUnsentCursorWriteIsSentAgainBeforeTheGuardIsTakenAgain",
+         "TestAnUnsubscribeNamingTheClaimsProcessFreesTheRoleAndRemovesItsTopics",
+         "TestAnUnsubscribeThatDoesNotNameTheClaimsProcessFreesNoRole",
+diff --git a/packages/envoy/docs/architecture.md b/packages/envoy/docs/architecture.md
+index a82d4e669617090b582a0d0805250e0e08a2f997..3ed98dda34f52d78a0958ee86df64e023485818c 100644
+--- a/packages/envoy/docs/architecture.md
++++ b/packages/envoy/docs/architecture.md
+@@ -1928,7 +1928,7 @@ removal), so a record nothing
+ moves costs four writes an hour however many listeners sweep it, and never ages out while a pass
+ needs it. A role message is one whose topic is the role's, or whose `role` field names it. A pass,
+ the relay, the kept lane's walk and an edge listener's frame rule tell it by one read
+-(`readRoleFrame`): past a leading UTF-8 byte order mark, the message's top-level fields are split
++(`roleframe.Read`): past a leading UTF-8 byte order mark, the message's top-level fields are split
+ by their brackets and strings, at any depth,
+ as the plugins' `JSON.parse` splits them, and only its `topic` and `role` fields are read, each by
+ its exact key, the last of a repeated key winning. The plugins read `topic` the same way; they
+diff --git a/packages/envoy/internal/roleframe/BUILD.bazel b/packages/envoy/internal/roleframe/BUILD.bazel
+new file mode 100644
+index 0000000000000000000000000000000000000000..04138965941f2cf9c849ae360d9565e2441b675a
+--- /dev/null
++++ b/packages/envoy/internal/roleframe/BUILD.bazel
+@@ -0,0 +1,16 @@
++load("//bazel/go:defs.bzl", "go_library", "go_test")
++
++go_library(
++    name = "roleframe",
++    srcs = ["frame.go"],
++    importpath = "github.com/sjawhar/envoy/internal/roleframe",
++    visibility = ["//packages/envoy:__subpackages__"],
++    deps = ["//packages/envoy/internal/contracts"],
++)
++
++go_test(
++    name = "roleframe_test",
++    size = "small",
++    srcs = ["frame_test.go"],
++    embed = [":roleframe"],
++)
+diff --git a/packages/envoy/internal/roleframe/frame.go b/packages/envoy/internal/roleframe/frame.go
+index 03c0266a7cd12df7b894cb9efee6ed4d376228c1..958c54b33c9857a316e9480fa59fe02ae038a2c3 100644
+--- a/packages/envoy/internal/roleframe/frame.go
++++ b/packages/envoy/internal/roleframe/frame.go
+@@ -1,4 +1,5 @@
+-package main
++// Package roleframe reads raw role frames without decoding ignored values.
++package roleframe
+ 
+ import (
+ 	"bytes"
+@@ -12,61 +13,85 @@ import (
+ 	"unicode/utf8"
+ 
+ 	"github.com/sjawhar/envoy/internal/contracts"
+-	"github.com/sjawhar/envoy/internal/store"
+ )
+ 
+ var utf8BOM = []byte("\xef\xbb\xbf")
+ 
+-var errRoleFrameUnreadable = errors.New("the message's role cannot be read")
++// ErrUnreadable identifies a frame whose role cannot be read.
++var ErrUnreadable = errors.New("the message's role cannot be read")
+ 
+-type roleFrame struct {
+-	data                 []byte
+-	topic, mark, eventID json.RawMessage
+-	role                 string
++// Frame holds raw fields borrowed from its input and the canonical role key.
++type Frame struct {
++	Data                 []byte
++	Topic, Mark, EventID json.RawMessage
++	Role                 string
+ }
+ 
+-func readRoleFrame(data []byte) (roleFrame, error) {
+-	frame := roleFrame{data: bytes.TrimPrefix(data, utf8BOM)}
+-	err := eachTopLevelField(frame.data, func(key, value []byte) {
++// Read reads a frame's exact top-level keys, taking the last repeated key.
++// A role topic takes precedence over an explicit role mark.
++func Read(data []byte) (Frame, error) {
++	frame := Frame{Data: TrimBOM(data)}
++	err := EachTopLevelField(frame.Data, func(key, value []byte) {
+ 		switch {
+-		case keyNames(key, "topic"):
+-			frame.topic = value
+-		case keyNames(key, "role"):
+-			frame.mark = value
+-		case keyNames(key, "event_id"):
+-			frame.eventID = value
++		case KeyNames(key, "topic"):
++			frame.Topic = value
++		case KeyNames(key, "role"):
++			frame.Mark = value
++		case KeyNames(key, "event_id"):
++			frame.EventID = value
+ 		}
+ 	})
+ 	if err != nil {
+-		return roleFrame{}, fmt.Errorf("%w: it is not a JSON object: %w", errRoleFrameUnreadable, err)
++		return Frame{}, fmt.Errorf("%w: it is not a JSON object: %w", ErrUnreadable, err)
+ 	}
+-	topic, topicErr := fieldText("topic", frame.topic)
+-	mark, markErr := fieldText("role", frame.mark)
+-	if role, ok := roleOfLaneTopic(topic); ok {
+-		frame.role = role
++	topic, topicErr := FieldText("topic", frame.Topic)
++	mark, markErr := FieldText("role", frame.Mark)
++	if role, ok := RoleOfTopic(topic); ok {
++		frame.Role = role
+ 		return frame, nil
+ 	}
+ 	if mark != "" {
+-		frame.role = store.RoleClaimKeyOf(mark)
+-		if frame.role != "" {
++		claim, _ := contracts.RoleClaimOf(mark)
++		frame.Role = claim.Key
++		if frame.Role != "" {
+ 			return frame, nil
+ 		}
+ 	}
+ 	if err := errors.Join(topicErr, markErr); err != nil {
+-		return roleFrame{}, fmt.Errorf("%w: %w", errRoleFrameUnreadable, err)
++		return Frame{}, fmt.Errorf("%w: %w", ErrUnreadable, err)
+ 	}
+ 	return frame, nil
+ }
+ 
+-func eachTopLevelField(data []byte, visit func(key, value []byte)) error {
+-	end, err := topLevelJSONFields(data, visit)
++// RoleOfTopic reads the canonical role key from a role-lane topic.
++func RoleOfTopic(topic string) (string, bool) {
++	token, ok := strings.CutPrefix(topic, contracts.RoleTopicPrefix)
++	if !ok || token == "" {
++		return "", false
++	}
++	claim, _ := contracts.RoleClaimOf(token)
++	return claim.Key, claim.Key != ""
++}
++
++// TrimBOM removes one leading UTF-8 byte order mark without copying data.
++func TrimBOM(data []byte) []byte {
++	return bytes.TrimPrefix(data, utf8BOM)
++}
++
++// EachTopLevelField visits borrowed key tokens and values and refuses trailing text.
++// It scans ignored values at any depth without validating their contents.
++func EachTopLevelField(data []byte, visit func(key, value []byte)) error {
++	end, err := TopLevelJSONFields(data, visit)
+ 	if err != nil {
+ 		return err
+ 	}
+ 	return endOfJSONDocument(data, end)
+ }
+ 
+-func topLevelJSONFields(data []byte, visit func(key, value []byte)) (int, error) {
++// TopLevelJSONFields visits borrowed key tokens and values through an object's end.
++// It returns the offset after the object and does not examine trailing text.
++// Ignored values are scanned at any depth without validating their contents.
++func TopLevelJSONFields(data []byte, visit func(key, value []byte)) (int, error) {
+ 	i := skipJSONSpace(data, 0)
+ 	if i == len(data) || data[i] != '{' {
+ 		return 0, errors.New("it does not start with {")
+@@ -146,7 +171,8 @@ func jsonStringTextValid(text []byte) bool {
+ 	return true
+ }
+ 
+-func keyNames(key []byte, name string) bool {
++// KeyNames compares a validated JSON key token with an ASCII field name.
++func KeyNames(key []byte, name string) bool {
+ 	text := key[1 : len(key)-1]
+ 	if bytes.IndexByte(text, '\\') < 0 {
+ 		return string(text) == name
+@@ -225,7 +251,8 @@ func shown(text []byte) string {
+ 	return fmt.Sprintf("%s... (%d bytes)", quoted.String(), len(text))
+ }
+ 
+-func jsonKey(token []byte) string {
++// JSONKey decodes a validated JSON key token.
++func JSONKey(token []byte) string {
+ 	if bytes.IndexByte(token, '\\') < 0 {
+ 		return string(token[1 : len(token)-1])
+ 	}
+@@ -298,7 +325,8 @@ func skipJSONSpace(data []byte, i int) int {
+ 	return i
+ }
+ 
+-func fieldText(name string, raw json.RawMessage) (string, error) {
++// FieldText reads a string field, treating an absent or null value as empty.
++func FieldText(name string, raw json.RawMessage) (string, error) {
+ 	if raw == nil || string(raw) == "null" {
+ 		return "", nil
+ 	}
+@@ -327,9 +355,11 @@ func jsonType(raw json.RawMessage) string {
+ 	return "no JSON value"
+ }
+ 
+-func (f roleFrame) envelope() contracts.Envelope {
++// Envelope extracts every decodable envelope field and whole int64 numeric value.
++// Fields that do not decode retain their zero values.
++func (f Frame) Envelope() contracts.Envelope {
+ 	fields := map[string]json.RawMessage{}
+-	_ = eachTopLevelField(f.data, func(key, value []byte) { fields[jsonKey(key)] = value })
++	_ = EachTopLevelField(f.Data, func(key, value []byte) { fields[JSONKey(key)] = value })
+ 	var item contracts.Envelope
+ 	value := reflect.ValueOf(&item).Elem()
+ 	for i := range value.NumField() {
+diff --git a/packages/envoy/internal/roleframe/frame_test.go b/packages/envoy/internal/roleframe/frame_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..cabfb5cb9ff934299252a6a011a9f6c1cefa0a66
+--- /dev/null
++++ b/packages/envoy/internal/roleframe/frame_test.go
+@@ -0,0 +1,163 @@
++package roleframe
++
++import (
++	"encoding/json"
++	"errors"
++	"slices"
++	"strconv"
++	"strings"
++	"testing"
++)
++
++func TestTheRoleReadRefusesWhatJSONParseRefusesAtTheTopLevel(t *testing.T) {
++	t.Parallel()
++	const role = `"topic":"notifications.role.reader"`
++	refused := []struct{ name, data string }{
++		{"not an object", `["notifications.role.reader"]`},
++		{"empty", ``},
++		{"only whitespace", " \t\r\n"},
++		{"a vertical tab before the object", "\v{" + role + "}"},
++		{"a form feed before the object", "\f{" + role + "}"},
++		{"null", `null`},
++		{"a string with no end", `{"topic":"notifications.role.reader`},
++		{"a key with no end", `{"top`},
++		{"a key that is no string", `{topic:"notifications.role.reader"}`},
++		{"a bad escape in a key", `{"top\qic":"notifications.role.reader"}`},
++		{"a missing colon", `{"topic" "notifications.role.reader"}`},
++		{"a missing comma", `{` + role + ` "role":"reader"}`},
++		{"a missing value", `{"x":,` + role + `}`},
++		{"a trailing comma", `{` + role + `,}`},
++		{"an object with no end", `{` + role},
++		{"an object cut after its brace", `{`},
++		{"an object cut after a key", `{"topic"`},
++		{"an object cut after a colon", `{"topic":`},
++		{"an array with no end", `{` + role + `,"nested":[[1]}`},
++		{"text after the object", `{` + role + `}x`},
++		{"text after an empty object", `{}x`},
++		{"a second object", `{` + role + `}{` + role + `}`},
++	}
++	for _, c := range refused {
++		t.Run("refused: "+c.name, func(t *testing.T) {
++			var parsed map[string]json.RawMessage
++			if json.Unmarshal([]byte(c.data), &parsed) == nil && parsed != nil {
++				t.Fatalf("encoding/json reads %q as an object; each case must be no JSON object, or an object JSON.parse refuses too", c.data)
++			}
++			if _, err := Read([]byte(c.data)); !errors.Is(err, ErrUnreadable) {
++				t.Errorf("Read(%q) answers %v; want ErrUnreadable", c.data, err)
++			}
++		})
++	}
++
++	read := []struct{ name, data string }{
++		{"whitespace around the object", " \t\r\n{" + role + "} \n"},
++		{"one byte order mark", "\xef\xbb\xbf{" + role + "}"},
++		{"brackets, commas and an escaped quote in a string before the topic", `{"payload":"]},{\"[","topic":"notifications.role.reader"}`},
++		{"an escaped backslash ending a string before the topic", `{"payload":"a\\",` + role + `}`},
++		{"a nested object that holds another topic", `{"meta":{"topic":"notifications.agent.ses_x"},` + role + `}`},
++		{"a value nested 100,000 deep", `{"nested":` + strings.Repeat("[", 100_000) + strings.Repeat("]", 100_000) + `,` + role + `}`},
++		{"the last of a repeated key", `{"topic":"notifications.agent.ses_x",` + role + `}`},
++		{"an escaped key", `{"top\u0069c":"notifications.role.reader"}`},
++	}
++	for _, c := range read {
++		t.Run("read: "+c.name, func(t *testing.T) {
++			frame, err := Read([]byte(c.data))
++			if err != nil || frame.Role != "reader" {
++				t.Errorf("Read answers role %q and %v; want role reader", frame.Role, err)
++			}
++		})
++	}
++}
++
++func TestTheEnvelopeReadTakesAWholeNumberAndNoStringHoldingOne(t *testing.T) {
++	t.Parallel()
++	read := func(t *testing.T, data string) (int64, string) {
++		t.Helper()
++		frame, err := Read([]byte(data))
++		if err != nil {
++			t.Fatalf("Read(%q): %v", data, err)
++		}
++		item := frame.Envelope()
++		expires := "none"
++		if item.ExpiresAt != nil {
++			expires = strconv.FormatInt(*item.ExpiresAt, 10)
++		}
++		return item.IssuedAt, expires
++	}
++	t.Run("a whole number, and one written with a zero fraction, is read", func(t *testing.T) {
++		issued, expires := read(t, `{"topic":"notifications.role.reader","issued_at":1795191371979.0,"expires_at":7}`)
++		if issued != 1795191371979 || expires != "7" {
++			t.Errorf("envelope reads issued_at %d and expires_at %s; want 1795191371979 and 7", issued, expires)
++		}
++	})
++	t.Run("a string that holds a number is left out", func(t *testing.T) {
++		issued, expires := read(t, `{"topic":"notifications.role.reader","issued_at":"1795191371979","expires_at":"7"}`)
++		if issued != 0 || expires != "none" {
++			t.Errorf("envelope reads issued_at %d and expires_at %s; want 0 and none, as encoding/json reads neither", issued, expires)
++		}
++	})
++}
++
++const roleFrameErrorBound = 256
++
++func TestAnUnreadableRoleFrameIsNamedInAFewDozenBytes(t *testing.T) {
++	t.Parallel()
++	nested := strings.Repeat("[", 4<<20) + strings.Repeat("]", 4<<20)
++	key := strings.Repeat("k", 1<<20)
++	invalid32, invalid1M := strings.Repeat("\xff", 32), strings.Repeat("\xff", 1<<20)
++	control32 := strings.Repeat("\x01\x1f", 16)
++	for _, c := range []struct{ name, data, names string }{
++		{"an 8 MiB nested topic", `{"topic":` + nested + `}`, "its topic is a JSON array, not a string"},
++		{"an 8 MiB nested role mark under a topic that names no role", `{"topic":"notifications.agent.ses_x","role":` + nested + `}`, "its role is a JSON array, not a string"},
++		{"a topic that is a 1 MiB number", `{"topic":` + strings.Repeat("7", 1<<20) + `}`, "its topic is a JSON number, not a string"},
++		{"a topic that is a 1 MiB string with a bad escape", `{"topic":"` + key + `\q"}`, "its topic is a JSON string that does not decode"},
++		{"a 1 MiB key with no colon", `{"` + key + `" 1}`, "has no colon after it"},
++		{"a 1 MiB key with a bad escape", `{"` + key + `\q":1}`, "holds a bad escape"},
++		{"a 1 MiB key with no value", `{"` + key + `":}`, "it is missing"},
++		{"a key of 32 0xff bytes with no colon", `{"` + invalid32 + `" 1}`, "has no colon after it"},
++		{"a key of 32 0xff bytes with a bad escape", `{"` + invalid32 + `\q":1}`, "holds a bad escape"},
++		{"a key of 32 0xff bytes whose value has no end", `{"` + invalid32 + `":[`, "an object or array has no end"},
++		{"a key of 1 MiB 0xff bytes with no colon", `{"` + invalid1M + `" 1}`, "has no colon after it"},
++		{"a key of 1 MiB 0xff bytes whose value has no end", `{"` + invalid1M + `":[`, "an object or array has no end"},
++		{"a key of 32 control bytes with no colon", `{"` + control32 + `" 1}`, "has no colon after it"},
++		{"a key of 32 control bytes whose value has no end", `{"` + control32 + `":[`, "an object or array has no end"},
++		{"a key of 32 0xff bytes whose value is a string with no end", `{"` + invalid32 + `":"abc`, "has no end"},
++		{"a key of 1 MiB 0xff bytes whose value is a string with no end", `{"` + invalid1M + `":"abc`, "has no end"},
++		{"a key of 1 MiB control bytes whose value is a string with no end", `{"` + strings.Repeat("\x01", 1<<20) + `":"abc`, "has no end"},
++	} {
++		t.Run(c.name, func(t *testing.T) {
++			_, err := Read([]byte(c.data))
++			if !errors.Is(err, ErrUnreadable) {
++				t.Fatalf("Read answers %.200v; want ErrUnreadable", err)
++			}
++			if text := err.Error(); len(text) > roleFrameErrorBound || !strings.Contains(text, c.names) {
++				t.Errorf("Read's error is %d bytes, starting %.200q; want at most %d bytes, naming %q", len(text), text, roleFrameErrorBound, c.names)
++			}
++		})
++	}
++}
++
++func TestAKeyWithEscapesNamesAFieldAsEncodingJSONReadsIt(t *testing.T) {
++	t.Parallel()
++	tokens := []string{
++		`"topic"`, `"top\u0069c"`, `"\u0074\u006f\u0070\u0069\u0063"`, `"\u0074OPIC"`, `"top\u0049c"`, `"topi\u0063 "`,
++		`"topic\u0000"`, `"top\u0130c"`, `"\u0174opic"`, `"\ud835\udcc9opic"`, `"t\/opic"`, `"ro\u006ce"`, `"r\u006Fle"`,
++		`"role\n"`, `"event\u005fid"`, `"event_\u0069d"`, `"event\\_id"`, `"\"role\""`, `"top\u0069c\u0069"`, `""`,
++	}
++	refused := []string{`"top\qic"`, `"top\u00g9c"`, `"top\u006"`, `"top\U0069c"`, "\"top\\u0069c\x01\"", "\"\x1f\\n\""}
++	for _, token := range append(slices.Clone(tokens), refused...) {
++		if got, want := jsonStringTextValid([]byte(token[1:len(token)-1])), json.Valid([]byte(token)); got != want {
++			t.Errorf("jsonStringTextValid takes the key %q: %t; encoding/json takes it: %t", token, got, want)
++		}
++	}
++	for _, token := range tokens {
++		var decoded string
++		if err := json.Unmarshal([]byte(token), &decoded); err != nil {
++			t.Fatalf("encoding/json refuses the key %s: %v", token, err)
++		}
++		for _, name := range []string{"topic", "role", "event_id"} {
++			if got := KeyNames([]byte(token), name); got != (decoded == name) {
++				t.Errorf("KeyNames(%s, %q) = %t; encoding/json reads the key as %q", token, name, got, decoded)
++			}
++		}
++	}
++}

@@ -1,0 +1,14 @@
+# The executor and its supervisor died and the call's record is gone: the started call is shown to
+# the model as one that may have run, once, and the model decides on its next call. A restart
+# before the mark commits marks it again; a second restart after it marks nothing.
+input 1 wake
+turn_started 2 1
+reply 3 1 1 more none "call-1" executor
+tool_planned 4 "call-1"
+tool_started 5 "call-1"
+recovered live exited missing "call-1"
+recovered live exited missing
+tool_result 6 "call-1" may_have_run
+recovered live exited missing "call-1"
+reply 7 1 2 final none
+turn_ended 8 1 done

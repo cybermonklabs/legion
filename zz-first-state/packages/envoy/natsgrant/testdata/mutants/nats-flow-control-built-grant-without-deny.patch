@@ -1,0 +1,16 @@
+# nats-flow-control-built-grant-without-deny: ClickHouse's grant gains one consumer's flow-control subject after the flow-control rule, which overlaps the first form without covering it, so it holds neither deny.
+# package: ./natsgrant/
+# must fail: TestEveryGrantOverlappingAFlowControlFormDeniesBoth/census
+--- a/packages/envoy/natsgrant/natsgrant.go
++++ b/packages/envoy/natsgrant/natsgrant.go
+@@ -802,7 +802,9 @@
+ 			jsAck+durable+".>",
+ 		)
+ 	}
+-	return built(Permissions{Publish: publish, Subscribe: []string{inboxes}})
++	grant := built(Permissions{Publish: publish, Subscribe: []string{inboxes}})
++	grant.Publish = append(grant.Publish, "$JS.FC.KV_envoy_context_records.epoch-7.>")
++	return grant
+ }
+ 
+ const ConsumerAgeInbox = ReplyRoot + "._consumer_age"

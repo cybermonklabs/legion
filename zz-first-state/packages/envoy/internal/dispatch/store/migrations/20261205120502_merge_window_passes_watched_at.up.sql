@@ -1,0 +1,4 @@
+-- replaces: 20261205120502_merge_window_passes_watched_at.up.sql sha256:9d78abdc2ec48bc542ed02063e1a2e36b32ba39fc04bf7ff194ebcabd1f34cf7
+-- replaces: 20261205120502_merge_window_passes_watched_at.up.sql sha256:a1175a3947991a74c92a7c24044c52186249483ea1b2e8ffc4c97e20bc3ee8e0
+-- replaces: 20261205120502_merge_window_passes_watched_at.up.sql sha256:cbf337ffe395ecde362b64247f76e5019a64756c7af3c90731a778a20ea09791
+alter table merge_window_passes add column watched_at timestamptz not null default now();

@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Times the edit "list-beside" of the shape "blocks" on two states of the repository in one pod, in turns.
+# A is the state of the first timed run (25dd918a), in zz-first-state; B is the state of the second one (659d737d), in the root.
+#
+# Laid down before the run:
+#   - Eight calls in the order A B B A A B B A, three runs each, and no call is left out or repeated.
+#   - Each edit whose control writes were quiet counts. A row is one situation and one edit.
+#   - A row of a state is over when the median of its counted edits from all four calls is over a limit.
+#   - B is slower than A in a row when the median request or hold is more than 10% higher
+#     and the two-sided rank test over the counted edits gives p < 0.01.
+#   - The row in question is situation=write edit=4. The other 19 rows are printed beside it.
+set -uo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+processor=$1
+status=0 call=0
+for state in A B B A A B B A; do
+  call=$((call + 1))
+  where=$root; [[ $state == B ]] || where=$root/zz-first-state
+  echo "CALL $call state=$state start=$(date -u +%TZ)"
+  bash "$where/packages/envoy/scripts/edit-time.sh" "$processor" blocks 3 list-beside
+  code=$?
+  [[ ! -f /work/out/edit-time.log ]] || mv /work/out/edit-time.log "/work/out/edit-time-$call-$state.log"
+  ((code != 4)) || exit 4
+  ((code == 0)) || { status=$code; echo "CALL $call state=$state ended with $code"; }
+done
+echo "BOTH STATES done, status=$status"
+exit "$status"

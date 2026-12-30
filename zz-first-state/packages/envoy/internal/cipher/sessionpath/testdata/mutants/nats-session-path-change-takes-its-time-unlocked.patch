@@ -1,0 +1,15 @@
+# nats-session-path-change-takes-its-time-unlocked: a change takes its time before it holds a lock that the changed sessions wait for.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestTheChangedSessionsWaitForAChangeThatHasItsTime
+--- a/packages/envoy/internal/cipher/sessionpath/change.go
++++ b/packages/envoy/internal/cipher/sessionpath/change.go
+@@ -211,9 +211,6 @@
+ 			return time.Time{}, fmt.Errorf("sessionpath: lock the session: %w", err)
+ 		}
+ 	}
+-	if _, err := tx.Exec(ctx, `lock table `+s.table("session_path_changes")+` in row exclusive mode`); err != nil {
+-		return time.Time{}, fmt.Errorf("sessionpath: lock the changes: %w", err)
+-	}
+ 	var now time.Time
+ 	if err := tx.QueryRow(ctx, `select clock_timestamp()`).Scan(&now); err != nil {
+ 		return time.Time{}, fmt.Errorf("sessionpath: take the change's time: %w", err)

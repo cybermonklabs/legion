@@ -1,0 +1,27 @@
+{
+  "child": "ACME-4",
+  "complete": true,
+  "form": "held-parent",
+  "operations": [
+    "POST /api/v1/issues (project ACME, labels [legion], actor session-smoke)",
+    "PATCH /api/v1/issues/ACME-3 (status todo, person smoke)",
+    "POST /legion/v1/claims/register (actual launched architect's boot token)",
+    "POST /legion/v1/claims/ready (registered architect)",
+    "POST /legion/v1/gates/register (issue ACME-3, artifact 8f802bf5-1395-4661-905c-d1a0c514f327, version 1)",
+    "POST /api/v1/artifacts/8f802bf5-1395-4661-905c-d1a0c514f327/reviews (state approved, person smoke)",
+    "POST /api/v1/issues (parent ACME-3, labels [legion], person smoke)",
+    "PATCH /api/v1/issues/ACME-4 (status backlog, person smoke)",
+    "POST /legion/v1/waves/release (issues [ACME-4], actual architect grant)"
+  ],
+  "parent": "ACME-3",
+  "producer": "4803fa099a4d9cf439f8814daa4d8f76bdf4ff65",
+  "release": {
+    "held": [],
+    "released": [
+      "ACME-4"
+    ],
+    "started": [
+      "ACME-4"
+    ]
+  }
+}

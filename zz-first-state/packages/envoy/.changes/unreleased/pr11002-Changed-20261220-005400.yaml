@@ -1,0 +1,5 @@
+kind: Changed
+body: 'An empty Dispatch database starts from a generated baseline of the first 467 migrations, vacuums the tables the baseline rewrote, then applies the files the baseline does not cover. Databases with recorded migrations keep their file-by-file upgrade path; the original files remain in the set. The baseline command generates each cut and proves history equivalence and upgrade from a pinned earlier release.'
+time: 2026-12-20T00:54:00Z
+custom:
+    Issue: pr11002

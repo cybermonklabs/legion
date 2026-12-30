@@ -1,0 +1,39 @@
+import type { ReactNode } from "react";
+import { PressButton, type PressProps, type TextVariant } from "./Button";
+import { useTooltipsOn } from "./TooltipsOff";
+
+type TextButtonTone = "default" | "muted" | "inherit";
+
+const VARIANT: Readonly<Record<TextButtonTone, TextVariant>> = {
+  default: "text",
+  muted: "text-muted",
+  inherit: "text-inherit",
+};
+
+export type TextButtonProps = Omit<PressProps, "type" | "variant"> & {
+  readonly tone?: TextButtonTone;
+} & (
+    | { readonly children: string; readonly wrap?: false }
+    | { readonly children: ReactNode; readonly wrap: true }
+  );
+
+export function TextButton({
+  children,
+  title,
+  tone = "default",
+  wrap = false,
+  ...props
+}: TextButtonProps) {
+  const tooltips = useTooltipsOn();
+  const cut = !wrap && typeof children === "string" ? children : undefined;
+  return (
+    <PressButton {...props} square={false} variant={VARIANT[tone]}>
+      <span
+        className={wrap ? "min-w-0 wrap-anywhere" : "truncate"}
+        title={tooltips && props.refused === undefined ? (title ?? cut) : undefined}
+      >
+        {children}
+      </span>
+    </PressButton>
+  );
+}

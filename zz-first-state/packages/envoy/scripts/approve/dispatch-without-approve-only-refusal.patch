@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/core/server.go
++++ b/packages/envoy/internal/dispatch/api/core/server.go
+@@ -1134,7 +1134,7 @@
+ 		if !resultsScope && resultsOnlyRequest(r) {
+ 			return apicode.ResultsOnlyToken, s.ResultsRefusal, true
+ 		}
+-		if !approveOnly && approveOnlyRequest(r) {
++		if false && !approveOnly && approveOnlyRequest(r) {
+ 			return apicode.ApproveOnlyToken, s.ApproveRefusal, true
+ 		}
+ 		if delegatedRequest(r) && !delegationAdmitted {

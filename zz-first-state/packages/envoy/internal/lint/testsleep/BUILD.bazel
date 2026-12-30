@@ -1,0 +1,7 @@
+load("//bazel/go:defs.bzl", "all_files")  # keep
+
+# MODULE.bazel loads base.bzl and moves.bzl from this package, and //bazel/go:all_files.bzl loads defs.bzl.
+# Nothing reads the two repositories, and no package calls go_sleep_test.
+# The packages around it, and cmd/code-rules, are empty and stay until the build files change:
+# with one package fewer, bazel-diff selects every target that uses an external tool.
+all_files()

@@ -1,0 +1,4 @@
+-- replaces: 20261202010920_pull_request_window_facts_closed_head.up.sql sha256:c1d1f2469d419003419d25ef473ab626f4de8e2265144a354d391c0a06583daa
+-- replaces: 20261202010920_pull_request_window_facts_closed_head.up.sql sha256:5cd025a3ccbaf33be656fa17ab3cbf9801bceb662ed3d4c4a43ea10d24d0eb87
+-- replaces: 20261202010920_pull_request_window_facts_closed_head.up.sql sha256:464cc8f1059382dcc35fcaaad01d17f83ea72be3481ef098fbe2a3a08f8a1e64
+alter table pull_request_window_facts add column closed_head text;

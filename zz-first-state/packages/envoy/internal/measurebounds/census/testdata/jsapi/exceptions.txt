@@ -1,0 +1,1 @@
+github.com/sjawhar/legion/daemon/internal/intake contextStreams.StreamInfo nats.JetStreamManager.StreamInfo a forwarder that hands the answer back unread to its caller, a site that writes the line

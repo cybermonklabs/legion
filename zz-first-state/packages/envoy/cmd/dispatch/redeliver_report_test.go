@@ -1,0 +1,50 @@
+package main
+
+import (
+	"bytes"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
+)
+
+func TestRedeliveryReportShowsGitHubsTextToABound(t *testing.T) {
+	t.Parallel()
+	guid, event, action := strings.Repeat("g", 600), strings.Repeat("e", 600), strings.Repeat("a", 600)
+	var out bytes.Buffer
+	writeRedeliveryReport(&out, redeliver.Report{
+		Since:  time.Date(2026, 11, 21, 0, 0, 0, 0, time.UTC),
+		Listed: 1,
+		Decisions: []redeliver.Decision{{
+			GUID:         guid,
+			DeliveryID:   7,
+			DeliveredAt:  time.Date(2026, 11, 21, 1, 0, 0, 0, time.UTC),
+			Event:        event,
+			Action:       action,
+			RepositoryID: 42,
+			StatusCode:   502,
+			Attempts:     1,
+			Outcome:      redeliver.Redelivered,
+		}},
+		Complete: true,
+	})
+	text := out.String()
+	for _, whole := range []struct{ name, text string }{{"GUID", guid}, {"event", event}, {"action", action}} {
+		if githubapp.ShownBody(whole.text) == whole.text {
+			t.Fatalf("the %s is %d bytes, which ShownBody shows whole; the test needs one it cuts", whole.name, len(whole.text))
+		}
+		if strings.Contains(text, whole.text) {
+			t.Errorf("the report holds the %d-byte %s whole; want it only as ShownBody shows it", len(whole.text), whole.name)
+		}
+	}
+	for _, column := range []struct{ name, text string }{
+		{"the GUID", githubapp.ShownBody(guid)},
+		{"the event, a dot and the action", githubapp.ShownBody(event) + "." + githubapp.ShownBody(action)},
+	} {
+		if !strings.Contains(text, "  "+column.text+"  ") {
+			t.Errorf("the report %.200q… has no column of %s as ShownBody shows each, %.40q… ending %q", text, column.name, column.text, column.text[max(0, len(column.text)-40):])
+		}
+	}
+}
