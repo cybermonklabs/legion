@@ -1,6 +1,14 @@
 import { Button } from "@legion/design/ui";
 import { useQueryClient } from "@tanstack/react-query";
-import { createContext, type ReactNode, useContext, useLayoutEffect, useMemo, useRef } from "react";
+import {
+  createContext,
+  type ReactNode,
+  useContext,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+} from "react";
 
 import { agreementRequest } from "../../api/client";
 import type { Result } from "../../api/paths";
@@ -19,7 +27,7 @@ import {
 } from "../../theme/shell-classes";
 import { ASK_CHANGE_ANSWER_SELECTOR } from "../ask-body/AskCompletionCard";
 import { AgentName } from "../refs/AgentName";
-import { refusedNote, useKeyedWrite } from "../writes/useKeyedWrite";
+import { refusedNote, useKeyedWrite, useRefusalOfSubject } from "../writes/useKeyedWrite";
 import {
   answeredThroughApproveToken,
   handledWord,
@@ -114,16 +122,19 @@ function AgreeControl({ answer }: { answer: MyAnswerRow & { event_id: number } }
     target: (press) => `agreement:${press.askId}`,
   });
   const stood = view?.marks.byEvent.get(answer.event_id)?.current === true;
-  const agreed =
-    write.isPending && write.variables?.eventId === answer.event_id
-      ? write.variables.agreed
-      : stood;
+  const pressedHere = (sent: AgreePress) => sent.eventId === answer.event_id;
+  const refused = useRefusalOfSubject(write, pressedHere);
+  const out = write.isPending ? write.variables : undefined;
+  const agreed = out !== undefined && pressedHere(out) ? out.agreed : stood;
+  const earlierOut = out !== undefined && !pressedHere(out);
+  const waitingId = useId();
   const press = heldPress(write.isPending || view?.marks.known === false, () =>
     write.mutate({ agreed: !agreed, askId: answer.ask_id, eventId: answer.event_id })
   );
   return (
     <>
       <button
+        aria-describedby={earlierOut ? waitingId : undefined}
         aria-disabled={press["aria-disabled"]}
         aria-pressed={agreed}
         className={`relative flex h-9 shrink-0 items-center gap-1 rounded-md border px-3 text-sm font-medium xl:any-pointer-coarse:before:absolute xl:any-pointer-coarse:before:inset-x-0 xl:any-pointer-coarse:before:-inset-y-2.25 md:h-7 ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${agreed ? surfaceMutedBg : ""}`}
@@ -138,7 +149,12 @@ function AgreeControl({ answer }: { answer: MyAnswerRow & { event_id: number } }
         ) : null}
         {agreed ? DONE_WORDS.agreed : DONE_WORDS.agree}
       </button>
-      {write.isError ? (
+      {earlierOut ? (
+        <span className={`text-xs ${textSecondaryOnCanvas}`} id={waitingId}>
+          {DONE_WORDS.agreeWaiting}
+        </span>
+      ) : null}
+      {refused ? (
         <div className="basis-full">
           <QueryError message={refusedNote("change the Agree mark", write.error)} />
         </div>

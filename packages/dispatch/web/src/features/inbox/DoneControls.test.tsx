@@ -6,7 +6,7 @@ import type { ReactNode } from "react";
 
 import { seedChunk } from "../../__tests__/registry-states";
 import { answerAgreements } from "../../__tests__/send-answers";
-import { api } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import type { Result } from "../../api/paths";
 import { myAgreementsQuery, whoAmIQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
@@ -227,6 +227,16 @@ test("an Agree still being saved for one answer draws no mark on the answer that
     const replacement = document.querySelector('[data-done-agree="105"]');
     expect(replacement).toHaveAttribute("aria-pressed", "false");
     expect(replacement?.textContent).toBe("Agree");
+    expect(replacement).toHaveAttribute("aria-disabled", "true");
+    expect(replacement).toHaveAccessibleDescription(
+      "Still saving the Agree mark on the earlier answer"
+    );
+    held.reject(
+      new ApiError(409, { code: "ANSWER_NOT_CURRENT", error: "the answer was replaced" })
+    );
+    await waitFor(() => expect(replacement).not.toHaveAttribute("aria-disabled"));
+    expect(replacement).not.toHaveAccessibleDescription();
+    expect(screen.queryByRole("alert")).toBeNull();
   } finally {
     held.resolve({
       agreed: true,
