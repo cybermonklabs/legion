@@ -24,12 +24,6 @@
       "streamSeq": 6044896,
       "outcome": "failed",
       "error": "decode Envoy envelope: unexpected end of JSON input"
-    },
-    {
-      "id": 45,
-      "consumer": "legion-go-LEGION-wake",
-      "streamSeq": 6044901,
-      "outcome": "discarded"
     }
   ],
   "remaining": 1

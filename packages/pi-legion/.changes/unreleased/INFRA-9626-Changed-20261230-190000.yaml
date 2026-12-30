@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-  The `legion` tool's `replay_give_up` can answer the outcome `discarded`: a replay by consumer closed the record of a wake whose other copy was discarded, and applied nothing. A replay of that record by its ID applies the wake. The outcome comes with the daemon API contract entry `20261230152023_replay-follows-discard`.
-time: 2026-12-30T19:00:00Z
-custom:
-  Issue: INFRA-9626

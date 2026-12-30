@@ -75,7 +75,6 @@ const (
 	ReplayApplied        = ReplayOutcome(record.IntakeApplied)
 	ReplayAlreadyApplied = ReplayOutcome(record.IntakeAlreadyApplied)
 	ReplayNoFact         = ReplayOutcome(record.IntakeNoFact)
-	ReplayDiscarded      = ReplayOutcome(record.IntakeDiscarded)
 	ReplayFailed         = ReplayOutcome("failed")
 )
 
@@ -148,7 +147,7 @@ func (g *GiveUps) replayOne(ctx context.Context, given record.IntakeFailure, cal
 		logDuplicate(log, decoded, given.Consumer, uint64(given.Deliveries))
 		replayed.Outcome = ReplayAlreadyApplied
 	case outcomeDiscarded:
-		replayed.Outcome = ReplayDiscarded
+		replayed.Outcome = ReplayNoFact
 	case outcomeAcked:
 		return g.closeAlone(ctx, replayed, record.IntakeNoFact, caller)
 	}

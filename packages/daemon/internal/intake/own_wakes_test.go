@@ -551,7 +551,6 @@ func TestADiscardWhileACopyWaitsForTheBarrierHoldsThatCopy(t *testing.T) {
 
 func TestAReplayAfterTheOtherCopyWasDiscarded(t *testing.T) {
 	t.Parallel()
-	const discarded = ReplayOutcome(record.IntakeDiscarded)
 	ofReader := record.IntakeSelector{Consumer: sharedWakes.name, ThroughSeq: 7}
 	type step struct {
 		copy    string
@@ -564,7 +563,7 @@ func TestAReplayAfterTheOtherCopyWasDiscarded(t *testing.T) {
 		steps   []step
 	}{
 		{"of its reader skips the wake, and of its own id applies it", true,
-			[]step{{"the reader", discarded, 0}, {"the open copy", ReplayApplied, 1}}},
+			[]step{{"the reader", ReplayNoFact, 0}, {"the open copy", ReplayApplied, 1}}},
 		{"of the discarded copy applies it, and the open copy ends as already applied", true,
 			[]step{{"the discarded copy", ReplayApplied, 1}, {"the reader", ReplayAlreadyApplied, 1}}},
 		{"control: with no discard the reader's applies it", false, []step{{"the reader", ReplayApplied, 1}}},
@@ -597,7 +596,7 @@ func TestAReplayAfterTheOtherCopyWasDiscarded(t *testing.T) {
 				if _, marks := processedFacts(t, pool, "envoy", "the-wake"); marks != step.applied {
 					t.Fatalf("after the replay of %s the wake has %d marks, want %d", step.copy, marks, step.applied)
 				}
-				if step.outcome != discarded {
+				if step.outcome != ReplayNoFact {
 					continue
 				}
 				skipped, _ := intakeRecordOf(t, pool, sharedWakes.name, 7)

@@ -190,15 +190,6 @@ func shapeAnswer(id AnswerID, body any, restore, strip int) (any, tookOff) {
 			action.State = string(action.stored)
 		}
 		return action, took
-	case AnswerIntakeReplay:
-		replay, isReplay := body.(IntakeReplayResponse)
-		if !isReplay {
-			panic(fmt.Sprintf("api: the %s answer was written a %T, which its row cannot shape", id, body))
-		}
-		if restore < entryNumber(replayFollowsDiscardContract) {
-			replay = withoutDiscardedOutcome(replay)
-		}
-		return replay, took
 	case answerUnparsed:
 		return body, took
 	default:

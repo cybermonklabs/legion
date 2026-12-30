@@ -16,7 +16,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -716,19 +715,6 @@ func TestShapeAnswerShapesEveryAnswer(t *testing.T) {
 				}
 				if shaped, _ := shapeAnswer(AnswerRegister, registration, entryNumber(replacesContract), entryNumber(replacesContract)); !reflect.DeepEqual(shaped, any(registration)) {
 					t.Errorf("a registration was shaped to %+v at the replaces entry's number, want the body it was given", shaped)
-				}
-			case AnswerIntakeReplay:
-				entry, last := entryNumber(replayFollowsDiscardContract), len(goldenIntakeReplay.Replayed)-1
-				older := goldenIntakeReplay
-				older.Replayed = slices.Clone(older.Replayed)
-				older.Replayed[last].Outcome = intake.ReplayNoFact
-				for contract, want := range map[int]IntakeReplayResponse{ServingFloor: older, entry - 1: older, entry: goldenIntakeReplay} {
-					if shaped, _ := shapeAnswer(AnswerIntakeReplay, goldenIntakeReplay, contract, contract); !reflect.DeepEqual(shaped, any(want)) {
-						t.Errorf("a replay was shaped to %+v at %d, want %+v: `no fact` stands in for `discarded` below the entry that added it", shaped, contract, want)
-					}
-				}
-				if outcome := goldenIntakeReplay.Replayed[last].Outcome; outcome != intake.ReplayDiscarded {
-					t.Errorf("the shaping wrote the outcome %s into the body the route built", outcome)
 				}
 			case AnswerRegisterController:
 				registration := ControllerRegisterResponse{ClaimToken: "legion-legion-controller", Replaces: "ses_before"}

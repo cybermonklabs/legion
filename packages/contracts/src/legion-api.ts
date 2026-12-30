@@ -1926,13 +1926,7 @@ export const LegionPauseFailureResponse = /* @__PURE__ */ lazySchema(
     })
 );
 
-const LEGION_INTAKE_REPLAY_OUTCOMES = [
-  "applied",
-  "already applied",
-  "no fact",
-  "discarded",
-  "failed",
-] as const;
+const LEGION_INTAKE_REPLAY_OUTCOMES = ["applied", "already applied", "no fact", "failed"] as const;
 
 export const LegionIntakeReplayResponse = /* @__PURE__ */ lazySchema(
   "LegionIntakeReplayResponse",

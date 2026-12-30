@@ -1001,8 +1001,7 @@ export function createLegionTool(deps: {
         "Select one ID with `giveUp`, or select open records with `consumer` and `throughSeq`. Replaying by ID can undo a discard. " +
         "Legion tries at most 100 records in stream order and continues past failures. " +
         "The result lists each outcome and the number of open records left in the selection. " +
-        "`applied`, `already applied`, `no fact` and `discarded` close a record. `failed` returns the new error and Legion tries to store it. " +
-        "`discarded` is a wake whose other copy was discarded: nothing was applied, and a replay of its ID applies it. " +
+        "`applied`, `already applied` and `no fact` close a record. `failed` returns the new error and Legion tries to store it. " +
         "An open record stays open. A discarded record stays discarded.\n" +
         "- `discard_give_up`: Close records that can never apply without applying them. Use the same selection as replay. " +
         "Give a nonblank reason of at most 2,048 characters. The result lists the IDs it closed. " +

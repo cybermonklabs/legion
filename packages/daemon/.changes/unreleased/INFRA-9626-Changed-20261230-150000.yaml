@@ -6,7 +6,7 @@ body: |-
 
   A new or lost consumer of these two starts at the beginning of its subject. Before, `-private-wake` started at the shared wake consumer's floor when it was new, and at the last wake that the daemon applied when it was lost, so a wake that waited for its retry could be lost with it. A wake that stands on two subjects still acts once.
 
-  A give-up of a wake that `legion intake discard` closed stays closed: the daemon applies no copy of that wake on any of its wake subjects. `legion intake replay` with the id of any copy's give-up still applies it. A replay of a consumer's give-ups skips a wake of which another copy was discarded: it closes that give-up as discarded and answers the new outcome `discarded` (daemon API contract entry `20261230152023_replay-follows-discard`). An earlier plugin is answered `no fact` in its place.
+  A give-up of a wake that `legion intake discard` closed stays closed: the daemon applies no copy of that wake on any of its wake subjects. `legion intake replay` with the id of any copy's give-up still applies it. A replay of a consumer's give-ups skips a wake of which another copy was discarded: it answers `no fact` and closes that give-up as discarded, with a reason that names the other one.
 
   The second copy of a wake writes no `an intake fact was delivered again and dropped as already applied`, and asks for no second reload of its issue.
 
