@@ -1,6 +1,6 @@
 # lib/proofs.bzl
 
-The live proofs of `scripts/e2e` as Bazel tests: each entry script runs whole, as it runs by hand, on inputs its target declares.
+The live proofs of `scripts/e2e` run as Bazel tests on inputs their targets declare.
 `scripts/BUILD.bazel` calls `live_proofs()`.
 The targets are named for the scripts (`child-adoption.sh` is `//scripts:child_adoption_test`).
 
@@ -29,7 +29,10 @@ The script still makes each of its own checks and prints its own PASS or FAIL li
 `DAEMON_PROOFS` lists the entry scripts whose proof needs the daemon, its broker and its database alone, each with its size: each boots the daemon over the fake runtime, with GitHub and every agent the driver's own stand-ins.
 The size selects the deadline: `small` has 60 seconds, `medium` 280 seconds, and `large` 840 seconds.
 
-`fixture_proof_test` makes a test of an entry script that judges committed fixtures (`consumer-lag-judge-fixtures.sh`, `trees-in-flight-judge-fixtures.sh`): the judges it runs and its directory of `scripts/e2e/testdata`, with `jq`.
+`fixture_proof_test` makes Bazel tests for an entry script on its committed fixtures, with its judges and `jq`.
+`//scripts:consumer_lag_judge_fixtures_suite` runs the judge fixtures across five small tests and the sampler and window checks in a sixth.
+Each test has a 60-second deadline.
+Running `consumer-lag-judge-fixtures.sh` by hand with no arguments runs every check.
 
 `live_proofs()` also makes `//scripts:pane_environment_tmux_test` of [`pane-environment-tmux.sh`](../pane-environment-tmux.md#pane-environment-tmuxsh), the one pane proof that needs no root, small with the 60-second deadline.
 By hand, its run ([`lib/pane-rig.sh`](./pane-rig.md#libpane-rigsh)) builds `legion`, `legiond` and a `nats-server` with the host `go`, and reads the PostgreSQL that `LEGION_E2E_PG_DSN` names.
