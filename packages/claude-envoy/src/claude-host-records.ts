@@ -38,7 +38,12 @@ import {
   type ClaudeKeeperFailure,
   createClaudeKeeper,
 } from "./claude-keeper"
-import { type ClaudeRecordRow, createClaudeRecordRows, isRowOf } from "./claude-record-rows"
+import {
+  type ClaudeRecordRow,
+  createClaudeRecordRows,
+  isRowOf,
+  requestedRows,
+} from "./claude-record-rows"
 import {
   claudeHostRecordsFile,
   findClaudeTranscript,
@@ -415,8 +420,7 @@ export function createClaudeHostRecords(options: ClaudeHostRecordsOptions): Clau
     const saved = await records.read(binding)
     const view = saved.kind === "found" ? saved.value : undefined
     const posts = new Map([...olderPosts, ...recordedPosts(view?.records ?? [])])
-    const { holds, wasAnswered } = snapshot.value
-    const read = snapshot.value.rows.filter((row) => holds(row) || wasAnswered(row))
+    const read = requestedRows(snapshot.value)
     const cards = read.flatMap((row): ClaudeLegacyRow[] => {
       const card = cardOf(row, posts)
       return card === undefined ? [] : [{ row: row.reference, identity: card.identity }]
@@ -665,7 +669,7 @@ export function createClaudeHostRecords(options: ClaudeHostRecordsOptions): Clau
     async listEnteredRows(waiting, noted) {
       const snapshot = await scanner.read()
       if (snapshot.kind !== "found") return snapshot
-      const open = snapshot.value.rows.filter(
+      const open = requestedRows(snapshot.value).filter(
         (row) => row.isPost === true && !noted.has(row.uuid) && !noted.has(row.inputUuid),
       )
       const entered: DeliveredRow[] = []

@@ -157,6 +157,11 @@ test.each([
     { attempt: 1, waits: true, isStored: true },
   ],
   [
+    "still waited, and whose line stands on a branch that was left",
+    "unseen",
+    { attempt: 1, waits: true, isStored: true, isLeft: true },
+  ],
+  [
     "was handed over, in the form without `waiting`",
     "handled",
     { attempt: 1, isStored: true, isNoted: true, takenHoursAgo: 1 },
@@ -167,6 +172,7 @@ test.each([
     readonly attempt: number
     readonly waits?: boolean
     readonly isStored?: boolean
+    readonly isLeft?: boolean
     readonly isNoted?: boolean
     readonly takenHoursAgo?: number
   }) => {
@@ -192,7 +198,8 @@ test.each([
     }
     if (at.isStored === true) {
       const row = storedRow("2.1.358", "post", { sessionId, uuid: "entered", text: WAITING })
-      await writeFile(f.transcriptPath, `${JSON.stringify(row)}\n`)
+      const later = at.isLeft === true ? inputLine("later", now) : ""
+      await writeFile(f.transcriptPath, `${JSON.stringify(row)}\n${later}`)
     }
     const result = await takeOverClaudeRecords({ ...f, now: () => now })
     if (result.kind !== "found") throw new Error(JSON.stringify(result))
