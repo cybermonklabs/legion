@@ -1,10 +1,13 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags testhooks
+
 go_library(
     name = "privateprojects",
     srcs = [
         "alert.go",
         "count.go",
+        "lock_wait_testhooks.go",
         "prepare.go",
         "privateprojects.go",
         "quiet.go",

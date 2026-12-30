@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -207,6 +208,23 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 			}
 		}
 	}
+	for _, name := range callerSessionAnswersMounts {
+		if build, ok := requests[name]; ok {
+			requests[name] = func(t *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
+				made := build(t, w, m)
+				return func(t *testing.T) callerBuilt {
+					built := made(t)
+					session := "ses_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
+					built.send.target = strings.Replace(built.send.target, built.target.session, session, 1)
+					built.target.session = session
+					if err := access.TieSession(t.Context(), w.database.Pool, session, apitest.DrivePerson); err != nil {
+						t.Fatalf("tie %s to a person who is no caller's: %v", session, err)
+					}
+					return built
+				}
+			}
+		}
+	}
 	mounted := map[string]bool{}
 	var missing []string
 	for _, mount := range mounts {
@@ -334,7 +352,6 @@ func callerReleaseProof(t *testing.T, mount callerMount, kind capturedCaller, se
 	}
 	switch kind.id {
 	case "cookie", "cookie-changed-login", "iap", "outsider", "restricted":
-		// A person must attest the team's stop even when the held task never launched.
 		return callerBodyEdited(t, send, func(body map[string]any) { body["verified_team_stop"] = true })
 	default:
 		return send

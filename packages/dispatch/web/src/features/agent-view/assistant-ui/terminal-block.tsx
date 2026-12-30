@@ -31,6 +31,7 @@
 import { Fragment, type ReactNode } from "react";
 
 import { ScrollingText } from "../../../components/ScrollingText";
+import { occurrenceKeys } from "../../../lib/occurrence-keys";
 import { successText, textMutedOnCanvas } from "../../../theme/classes";
 import { dangerText, textPrimaryOnCanvas } from "../../../theme/shell-classes";
 
@@ -152,22 +153,52 @@ const ansiColor = (color: AnsiColor | undefined): string => {
 
 export const TERMINAL_OUTPUT_NAME = "Command output";
 
+function OutputLine({ line }: { line: string }): ReactNode {
+  const segments = parseAnsi(line);
+  const keys = occurrenceKeys(segments, ({ text }) => text);
+  return segments.map((segment, index) => (
+    <span
+      className={[ansiColor(segment.color), segment.bold ? "font-semibold" : ""]
+        .filter((name) => name !== "")
+        .join(" ")}
+      key={keys[index]}
+    >
+      {segment.text}
+    </span>
+  ));
+}
+
 export function TerminalBlock({
   command,
   cwd,
+  exitCode,
+  notes = [],
   output,
 }: {
   command: string;
   cwd?: string | undefined;
+  exitCode?: number | undefined;
+  notes?: readonly string[];
   output: string;
 }): ReactNode {
   const lines = output === "" ? [] : output.split("\n");
+  const keys = occurrenceKeys(lines, (line) => line);
   return (
     <div className="font-mono text-xs" data-slot="terminal-block" data-testid="agent-terminal">
-      <p className={`break-words whitespace-pre-wrap ${textPrimaryOnCanvas}`}>
-        {cwd ? <span className={textMutedOnCanvas}>{cwd} $ </span> : null}
-        {command}
-      </p>
+      <div className="flex items-start justify-between gap-3">
+        <p className={`min-w-0 break-words whitespace-pre-wrap ${textPrimaryOnCanvas}`}>
+          {cwd ? <span className={textMutedOnCanvas}>{cwd} $ </span> : null}
+          {command}
+        </p>
+        {exitCode === undefined ? null : (
+          <span
+            className={`shrink-0 ${exitCode === 0 ? textMutedOnCanvas : dangerText}`}
+            data-testid="agent-terminal-exit"
+          >
+            exit {exitCode}
+          </span>
+        )}
+      </div>
       {lines.length === 0 ? null : (
         <ScrollingText
           className={`mt-1 max-h-64 overflow-auto break-words whitespace-pre-wrap ${textMutedOnCanvas}`}
@@ -175,22 +206,18 @@ export function TerminalBlock({
           testId="agent-terminal-output"
         >
           {lines.map((line, index) => (
-            <Fragment key={`${index}-${line}`}>
+            <Fragment key={keys[index]}>
               {index === 0 ? null : "\n"}
-              {parseAnsi(line).map((segment, segmentIndex) => (
-                <span
-                  className={[ansiColor(segment.color), segment.bold ? "font-semibold" : ""]
-                    .filter((name) => name !== "")
-                    .join(" ")}
-                  key={segmentIndex}
-                >
-                  {segment.text}
-                </span>
-              ))}
+              <OutputLine line={line} />
             </Fragment>
           ))}
         </ScrollingText>
       )}
+      {notes.map((note) => (
+        <p className={`mt-1 break-words whitespace-pre-wrap ${textMutedOnCanvas}`} key={note}>
+          {note}
+        </p>
+      ))}
     </div>
   );
 }

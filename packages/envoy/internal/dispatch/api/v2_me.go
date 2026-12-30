@@ -466,7 +466,7 @@ func markItemWrite(item markItemV2) (markWrite, error) {
 	}
 	value := reflect.New(reflect.TypeOf(arm))
 	if err := json.Unmarshal(item.members, value.Interface()); err != nil {
-		return markWrite{}, core.Errorf(apicode.InvalidJSON, "the %s mark on %s: %v", item.Kind, item.ID, err)
+		return markWrite{}, core.Errorf(apicode.InvalidJSON, "the %s mark on %s: %s", item.Kind, item.ID, core.JSONFaultText(err))
 	}
 	return markWrite{kind: item.Kind, id: markTargetID(item.Kind, item.ID), arm: value.Elem().Interface()}, nil
 }
@@ -524,8 +524,9 @@ func (s *server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.
 	updated, events, err := s.writeMarksIn(r.Context(), actor, steps, dismissals)
 	var stale *markStale
 	if errors.As(err, &stale) {
-		code, status := core.RefusalPair(r, apicode.StateStale)
-		core.WriteJSON(w, status, markStaleV2{Code: code, Error: stale.Error(), State: stale.mark})
+		core.WriteBody(w, r, apicode.StateStale, 0, func(name string) any {
+			return markStaleV2{Code: name, Error: stale.Error(), State: stale.mark}
+		})
 		return 0, false
 	}
 	if err != nil {
