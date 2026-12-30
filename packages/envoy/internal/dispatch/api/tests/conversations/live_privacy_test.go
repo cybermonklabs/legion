@@ -154,6 +154,17 @@ func readsRestriction(query pgx.TraceQueryStartData) bool {
 
 func readsReader(sql string) bool { return strings.Contains(sql, "VisibleProjectsSQL") }
 
+type silentDatabase struct{ silent atomic.Bool }
+
+func (database *silentDatabase) TraceQueryStart(ctx context.Context, _ *pgx.Conn, query pgx.TraceQueryStartData) context.Context {
+	if database.silent.Load() && (readsRestriction(query) || strings.Contains(query.SQL, "SessionContentClause")) {
+		<-ctx.Done()
+	}
+	return ctx
+}
+
+func (*silentDatabase) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
 func issueMark(login string) model.Event {
 	project := "OPEN"
 	return model.Event{ProjectKey: &project, Type: model.UserStateUpdatedEventType, Payload: model.UserStateEventPayload{Login: login, Changed: []string{"pinned"}}}
@@ -600,19 +611,15 @@ func TestAHiddenAgentOpensOnceItsReaderMaySeeIt(t *testing.T) {
 
 func TestAnAgentViewEndsWhenItsQuestionGetsNoAnswer(t *testing.T) {
 	t.Parallel()
-	gate := storetest.NewStatementGate()
-	rig := newPrivacyRig(t, gate, true)
+	database := &silentDatabase{}
+	rig := newPrivacyRig(t, database, true)
 	client := rig.DialBuild(t, "dev", apitest.AsUser(bob))
 	rig.Sockets(t, 1)
 	rig.passAccessRefresh(t)
 	rig.openAgentView(t, client, vaultAgent)
 	lost := rig.fake.Now()
 	rig.unlist(t, access.PrincipalPerson, bob)
-	gate.Arm(readsRestriction, func(ctx context.Context, _ *pgx.Conn) {
-		gate.Arm(func(query pgx.TraceQueryStartData) bool { return strings.Contains(query.SQL, "SessionContentClause") },
-			func(ctx context.Context, _ *pgx.Conn) { <-ctx.Done() })
-		<-ctx.Done()
-	})
+	database.silent.Store(true)
 	for _, step := range []struct {
 		what  string
 		after time.Duration
