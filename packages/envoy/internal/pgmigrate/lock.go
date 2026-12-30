@@ -494,8 +494,6 @@ func (l Locking) pin(ctx context.Context, db execer, local bool) error {
 // deallocates the server's prepared statements while pgx still names them in its own cache, so the
 // next cached query would fail with SQLSTATE 26000 ("prepared statement ... does not exist").
 // DeallocateAll clears pgx's statement and description caches, so the next query prepares again.
-// The pool's AfterConnect (scanTimestampsInUTC in internal/dispatch/store) registers type codecs
-// on the connection and sets nothing on the server.
 func ResetSession(ctx context.Context, conn *pgx.Conn) error {
 	if _, err := conn.Exec(ctx, "discard all"); err != nil {
 		return fmt.Errorf("discard the session's state: %w", err)
