@@ -8,6 +8,13 @@ elif (( $# != 0 )); then
   echo 'usage: bazel/check-inventory.sh [--base-rules ABSOLUTE_FILE]' >&2
   exit 2
 fi
+# Seconds each inventory may run. The inventory beside Build and test (.github/workflows/ci.yaml)
+# shares the runner's CPUs with the build, so that step gives a longer limit.
+time_limit=${LEGION_INVENTORY_TIME_LIMIT:-360}
+if [[ ! $time_limit =~ ^[1-9][0-9]{0,3}$ ]]; then
+  printf '::error::LEGION_INVENTORY_TIME_LIMIT must be 1 to 9999 seconds, not %s.\n' "$time_limit" >&2
+  exit 2
+fi
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 readonly COMPLETE='test inventory: complete'
@@ -126,7 +133,7 @@ run_inventory() {
   # The warm workflow owns this process group and reaps it on cancellation or failure.
   if [[ -n $base_rules ]]; then timeout_flags+=(--foreground); fi
   (cd "$tree" && TMPDIR=$result_dir LEGION_INVENTORY_FINDINGS=$records PYTHONSAFEPATH=1 PYTHONDONTWRITEBYTECODE=1 \
-    timeout "${timeout_flags[@]}" 360 bash bazel/test-inventory.sh "$@") > "$log" 2>&1 || status=$?
+    timeout "${timeout_flags[@]}" "$time_limit" bash bazel/test-inventory.sh "$@") > "$log" 2>&1 || status=$?
   printf '::group::Test inventory on %s, exit %s, elapsed %s s\n' "$where" "$status" "$((SECONDS - started))"
   if [[ $name == head ]]; then
     cat "$log"
@@ -245,6 +252,11 @@ SH
   shard_base=2121ea9672b281b644972373e0ce0eab79e9347c
   shard_change=face9e6d26dc98f7212fa80f733cd1439d54cde8
   shard_blob=7851135139275001dbfdd85dc9a451a5468ee48f
+  if [[ -n $compatible_reader ]]; then
+    shard_base=$inventory_checked
+    shard_change=dac2230d587fde04e6ae4fd37dabafde6b841f73
+    shard_blob=c3d7f4e6760d78cb624de4b614f1db050414f6e7
+  fi
   if [[ $base == "$shard_base" ]]; then
     if git merge-base --is-ancestor "$shard_change" "$head"; then
       git show "$shard_change:bazel/slow_tests.py" > "$scratch/shard-checker" ||
