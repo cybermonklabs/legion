@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	"github.com/reearth/ygo/crdt"
@@ -65,6 +66,7 @@ func (m forkReadMark) warm() bool {
 }
 
 type liveWriteOrigin struct {
+	uncounted atomic.Int64
 	slot      *suppressSlot
 	rendering publishedRendering
 	shadow    *roomShadow
@@ -675,6 +677,7 @@ func (s *Service) publishLiveUpdate(room string, generation int64, update []byte
 	ctx := withOwnerVerified(context.Background())
 	slot := s.prepareSuppressedPersistence(room)
 	origin := &liveWriteOrigin{slot: slot, rendering: rendering, shadow: shadow}
+	origin.uncounted.Store(int64(len(update)))
 	recorded, err := s.applyCaptured(ctx, room, origin, func(doc *crdt.Doc) error {
 		if !s.roomAtGeneration(room, doc, generation) {
 			return nil

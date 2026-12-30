@@ -13,6 +13,7 @@ import (
 
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
+	ygsync "github.com/reearth/ygo/sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -172,6 +173,7 @@ func TestTheChargeOfAnOpenDocumentCoversItsHeap(t *testing.T) {
 		{"6,000 characters typed one at a time and folded", func(t *testing.T, page *docstest.Peer) { typeCharacters(t, page, typed) }, 2 * typed},
 		{"one paste of 1 MB, 60 characters kept", func(t *testing.T, page *docstest.Peer) { pasteAndTrim(t, page, 1, 1_000_000) }, 1_000},
 		{"20 pastes of 400 KB, 60 characters kept of each", func(t *testing.T, page *docstest.Peer) { pasteAndTrim(t, page, 20, 400_000) }, 10_000},
+		{"20 pastes of 400 KB, each in one update with the delete that keeps 60 characters", func(t *testing.T, page *docstest.Peer) { pasteTrimmed(t, page, 20, 400_000) }, 10_000},
 		{"200 pastes just past a size class, 60 characters kept of each", func(t *testing.T, page *docstest.Peer) { pasteAndTrim(t, page, 200, 32<<10+1) }, 50_000},
 	} {
 		t.Run(written.name, func(t *testing.T) {
@@ -241,6 +243,15 @@ func pasteAndTrim(t *testing.T, page *docstest.Peer, pastes, size int) {
 		}
 		if _, err := page.Send(func(txn *crdt.Transaction) { run.Delete(txn, kept, size-kept) }); err != nil {
 			t.Fatalf("trim paste %d: %v", index, err)
+		}
+	}
+}
+
+func pasteTrimmed(t *testing.T, page *docstest.Peer, pastes, size int) {
+	t.Helper()
+	for index := range pastes {
+		if err := page.Write(ygsync.EncodeUpdate(trimmedPaste(t, page.Doc, strings.Repeat("a", size)))); err != nil {
+			t.Fatalf("send paste %d with its delete: %v", index, err)
 		}
 	}
 }

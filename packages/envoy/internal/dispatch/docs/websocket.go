@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/reearth/ygo/crdt"
@@ -590,7 +591,9 @@ func (s *Service) onPeerUpdate(info websocket.PeerUpdateInfo, apply func() error
 	if refusal := s.refuseRefusedSuffixes(info); refusal != nil {
 		return refusal
 	}
-	s.pageApplies.Store(info.Origin, struct{}{})
+	uncounted := new(atomic.Int64)
+	uncounted.Store(int64(len(info.Update)))
+	s.pageApplies.Store(info.Origin, uncounted)
 	defer s.pageApplies.Delete(info.Origin)
 	instance := s.instanceOf(info.Doc)
 	admission := socketAdmissionOf(info.Context)
@@ -662,6 +665,10 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 	origin, published := logged.Origin.(*liveWriteOrigin)
 	_, remote := logged.Origin.(*remoteUpdateOrigin)
 	held := len(logged.Parked) > 0 || len(logged.Guarded) > 0
+	s.countDroppedBytes(instance.resident, logged)
+	if published && held {
+		s.countTakenBytes(instance.resident, int64(len(logged.Parked)+len(logged.Guarded)))
+	}
 	if !published && !remote && held {
 		var entries []parkedBytes
 		if len(logged.Parked) > 0 {

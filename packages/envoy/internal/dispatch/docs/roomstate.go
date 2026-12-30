@@ -503,6 +503,29 @@ func (s *Service) countLoadedBytes(load *residentLoad, n int64) {
 }
 
 func (s *Service) countTakenBytes(load *residentLoad, n int64) {
+	s.countBytes(load, n, roomHeapPerStoredByte)
+}
+
+func (s *Service) countDroppedBytes(load *residentLoad, logged crdt.LoggedUpdate) {
+	uncounted := s.uncountedOf(logged.Origin)
+	if uncounted == nil {
+		return
+	}
+	if dropped := uncounted.Swap(0) - int64(len(logged.Update)+len(logged.Parked)+len(logged.Guarded)); dropped > 0 {
+		s.countBytes(load, dropped, roomHeapPerReceivedByte)
+	}
+}
+
+func (s *Service) uncountedOf(origin any) *atomic.Int64 {
+	if write, published := origin.(*liveWriteOrigin); published {
+		return &write.uncounted
+	}
+	applied, _ := s.pageApplies.Load(origin)
+	uncounted, _ := applied.(*atomic.Int64)
+	return uncounted
+}
+
+func (s *Service) countBytes(load *residentLoad, n, heapPerByte int64) {
 	if load == nil {
 		return
 	}
@@ -513,7 +536,7 @@ func (s *Service) countTakenBytes(load *residentLoad, n int64) {
 	}
 	load.bytes += n
 	s.residentBytes.Add(n)
-	s.roomSlots.chargeLoadLocked(load, load.uncapped+n*roomHeapPerStoredByte)
+	s.roomSlots.chargeLoadLocked(load, load.uncapped+n*heapPerByte)
 	s.closeOverLimitLocked()
 }
 

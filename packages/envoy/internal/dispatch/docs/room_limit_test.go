@@ -674,6 +674,99 @@ func storedRelay(t *testing.T, database *store.Store, id string, generation, thr
 	}
 }
 
+func trimmedPaste(t *testing.T, doc *crdt.Doc, text string) []byte {
+	t.Helper()
+	const kept = 60
+	run := crdt.NewYXmlText()
+	insert := docspeer.Transact(doc, func(txn *crdt.Transaction) {
+		paragraph := crdt.NewYXmlElement("paragraph")
+		txn.GetXmlFragment(fragmentName).InsertElement(txn, 0, paragraph)
+		paragraph.InsertText(txn, 0, run)
+		run.Insert(txn, 0, text, nil)
+	})
+	trim := docspeer.Transact(doc, func(txn *crdt.Transaction) { run.Delete(txn, kept, len(text)-kept) })
+	update, err := mergeUpdates([][]byte{insert, trim})
+	if err != nil {
+		t.Fatalf("merge a paste with its delete: %v", err)
+	}
+	return update
+}
+
+func TestAnUpdateIsChargedForTheTextThatItsOwnDeleteDropped(t *testing.T) {
+	t.Parallel()
+	const size = 16 << 10
+	for _, sender := range []struct {
+		name string
+		send func(t *testing.T, service *Service, serverURL, id string, update []byte)
+	}{
+		{"a page", func(t *testing.T, _ *Service, serverURL, id string, update []byte) {
+			if err := connectWriter(t, serverURL, id, "alice").Write(ygsync.EncodeUpdate(update)); err != nil {
+				t.Fatalf("send the update: %v", err)
+			}
+		}},
+		{"an agent", func(t *testing.T, service *Service, _, id string, update []byte) {
+			cursor := service.cursorOf(service.srv.GetDoc(id))
+			version, err := NewPgVersioned(service.store).AppendUpdate(context.Background(), id, update)
+			if err != nil {
+				t.Fatalf("store the write: %v", err)
+			}
+			if err := service.publishLiveUpdate(id, cursor.historyGeneration(), update, version, publishedRendering{}, nil); err != nil {
+				t.Fatalf("publish the write: %v", err)
+			}
+		}},
+	} {
+		t.Run(sender.name, func(t *testing.T) {
+			t.Parallel()
+			service, server := newTestServiceInstance(t, storetest.Open(t))
+			id := createDocuments(t, service.store, 1)[0]
+			openWithNoPage(t, service, id)
+			opened := chargeOf(service, id)
+
+			sender.send(t, service, server.URL, id, trimmedPaste(t, crdt.New(), strings.Repeat("a", size)))
+			testwait.Until(t, "the document to hold what is left of the text", func() (string, bool) {
+				text := liveMarkdown(t, service, id)
+				return text, strings.Count(text, "a") == 60
+			})
+			waitForLandedAppends(t, service, id)
+			if charge := chargeOf(service, id); charge < opened+size*roomHeapPerReceivedByte || charge >= opened+size*roomHeapPerStoredByte {
+				t.Errorf("the document is charged %d, want from %d for the text that it received to below %d, since it stores 60 characters of it",
+					charge, opened+size*roomHeapPerReceivedByte, opened+size*roomHeapPerStoredByte)
+			}
+		})
+	}
+}
+
+func TestAnAgentsWriteThatWaitsForAMissingRowIsChargedOnce(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pair := newResidentProcessPair(t)
+	service, id := pair.taskA, pair.artifactID
+	pair.leaveTaskABehind(t, 2, model.Actor{Kind: "user", ID: "bob"}, "Bob's paragraph.\n")
+	live, opened := service.srv.GetDoc(id), chargeOf(service, id)
+
+	const size = 16 << 10
+	text := strings.Repeat("a", size)
+	if _, err := joinedApplyOps(service, id, []model.EditOp{{Op: "insert", After: "Bob's paragraph.", Markdown: text}}, limitAgent, nil); err != nil {
+		t.Fatalf("an agent's write after a paragraph that this process does not hold: %v", err)
+	}
+	if service.srv.GetDoc(id) != live || !parks(live) {
+		t.Fatal("the write does not wait for the other process's row, so nothing here is tested")
+	}
+	least := opened + size*roomHeapPerStoredByte
+	if charge := chargeOf(service, id); charge < least {
+		t.Errorf("the document is charged %d while a write of %d bytes waits in it, want at least %d", charge, size, least)
+	}
+
+	service.catchUps.catchUp(ctx, id)
+	if service.srv.GetDoc(id) != live || !strings.Contains(liveMarkdown(t, service, id), text) {
+		t.Fatal("the document does not hold the write after the catch-up brought the missing row")
+	}
+	if charge := chargeOf(service, id); charge < least || charge >= least+size*roomHeapPerStoredByte {
+		t.Errorf("the document is charged %d once the write has its place, want from %d to below %d, the write counted once",
+			charge, least, least+size*roomHeapPerStoredByte)
+	}
+}
+
 func TestTheChargeFollowsWhatAnotherProcessStores(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
