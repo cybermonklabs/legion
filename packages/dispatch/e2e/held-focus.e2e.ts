@@ -787,10 +787,7 @@ for (const scope of [
   "Read only",
 ] as const) {
   test(`New token ${scope} scope keeps keyboard focus while minting`, async ({ page }) => {
-    await page.goto("/settings");
-    await button(page, "New token").click();
-    const dialog = page.getByRole("dialog", { name: "New token" });
-    await dialog.getByLabel("Label", { exact: true }).fill("Replay reader");
+    const dialog = await openNewToken(page);
     const box = dialog.getByRole("checkbox", { exact: true, name: `${scope} (new token)` });
     await checkPress(
       box,
@@ -810,6 +807,10 @@ async function openNewToken(page: Page): Promise<Locator> {
   await button(page, "New token").click();
   const dialog = page.getByRole("dialog", { name: "New token" });
   await dialog.getByLabel("Label", { exact: true }).fill("Replay reader");
+  await expect(
+    button(dialog, "Create token"),
+    "New token: the page has read who creates it, so the form takes a press"
+  ).toBeEnabled();
   return dialog;
 }
 
