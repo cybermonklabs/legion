@@ -32,6 +32,8 @@ import (
 const (
 	searchMinLimit = 1
 
+	searchMaxLimit = core.SearchMaxLimit
+
 	searchAuthorMax = 320
 )
 
@@ -134,9 +136,9 @@ func (s *server) search(w http.ResponseWriter, r *http.Request) {
 	}
 
 	limit := core.SearchDefaultLimit
-	if parsed, present, valid := apiform.QueryInt(query, "limit", searchMinLimit, core.SearchMaxLimit); present {
+	if parsed, present, valid := apiform.QueryInt(query, "limit", searchMinLimit, searchMaxLimit); present {
 		if !valid {
-			core.WriteError(w, r, apicode.InvalidLimit, fmt.Sprintf("limit must be an integer from %d to %d", searchMinLimit, core.SearchMaxLimit))
+			core.WriteError(w, r, apicode.InvalidLimit, fmt.Sprintf("limit must be an integer from %d to %d", searchMinLimit, searchMaxLimit))
 			return
 		}
 		limit = parsed
