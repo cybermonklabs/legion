@@ -25,9 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
 
-// What the tests of several subjects borrow of this package's private parts. Each goes when the code it
-// names has a package of its own.
-
 type AdmittedCallerKeyForTest = admittedCallerKey
 
 const AdviceBoundForTest = adviceBound
@@ -1316,6 +1313,7 @@ type ServerFieldsForTest struct {
 	DeploysRefusal         string
 	Deps                   Deps
 	Lifetime               context.Context
+	ServerQuestionsState   ServerQuestionsStateFieldsForTest
 	ServerSearchState      ServerSearchStateFieldsForTest
 	Telemetry              *telemetry.Reader
 }
@@ -1368,6 +1366,8 @@ type SpecFormResultFieldsForTest struct {
 }
 
 var SpecFormResultRefusalForTest = specFormResult.refusal
+
+func SpecFormRootsForTest(v *SpecForm) []string { return v.Roots }
 
 var SpecFormSpecFormOfForTest = SpecForm.SpecFormOf
 

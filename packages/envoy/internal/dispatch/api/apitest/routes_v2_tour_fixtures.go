@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -72,6 +73,7 @@ type TourSecretsBroker struct {
 	Mu      sync.Mutex
 	Answers map[string]tourBrokerAnswer
 	calls   map[string]int
+	Note    func(state sidebyside.State)
 }
 
 type tourBrokerAnswer struct {
@@ -104,9 +106,17 @@ func (b *TourSecretsBroker) Answer(method, path string, status int, body any) {
 	if err != nil {
 		panic(err)
 	}
+	set := sidebyside.SecretAnswer{Method: method, Path: path, Status: status, Body: string(encoded)}
+	if b.Note != nil {
+		b.Note(sidebyside.State{Secret: &set})
+	}
+	b.Put(set)
+}
+
+func (b *TourSecretsBroker) Put(set sidebyside.SecretAnswer) {
 	b.Mu.Lock()
 	defer b.Mu.Unlock()
-	b.Answers[method+" "+path] = tourBrokerAnswer{Status: status, Body: string(encoded)}
+	b.Answers[set.Method+" "+set.Path] = tourBrokerAnswer{Status: set.Status, Body: set.Body}
 }
 
 func (b *TourSecretsBroker) CallsTo(method, path string) int {

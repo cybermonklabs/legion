@@ -138,9 +138,6 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 		})
 		written[name] = nil
 	}
-	// Red control: drop one of these entries and callerRequests fails on the missing mount; make
-	// importTaskWorkflow or continueTaskImport refuse the caller its fixture proves (the project's
-	// daemon) and callerUnadmittedProblems names the mount. The wait mounts are added above.
 	for name, request := range map[string]callerRequest{
 		"PUT /api/v2/issues/{key}/workflow/import":              callerWorkflowImport,
 		"PUT /api/v2/issues/{key}/workflow/import/continuation": callerWorkflowImport,
@@ -167,7 +164,7 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 	for _, version := range []string{"/api/v1", "/api/v2"} {
 		requests["GET "+version+"/request-keys/{key}/received"] = func(_ *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
 			return w.readsBuild(m, func(t *testing.T) callerSend {
-				return callerSend{method: http.MethodGet, target: version + "/request-keys/" + testserver.ReceivingRequestKey(t, w.served, "caller-") + "/received"}
+				return callerSend{method: http.MethodGet, target: version + "/request-keys/" + apitest.ReceivingRequestKey(t, w.Set, "caller-") + "/received"}
 			})
 		}
 	}
@@ -330,16 +327,12 @@ func callerReleaseProof(t *testing.T, mount callerMount, kind capturedCaller, se
 	}
 	switch kind.id {
 	case "cookie", "cookie-changed-login", "iap", "outsider", "restricted":
-		// A person must attest the team's stop even when the held task never launched.
 		return callerBodyEdited(t, send, func(body map[string]any) { body["verified_team_stop"] = true })
 	default:
 		return send
 	}
 }
 
-// callerWorkflowImport sends the cutover import writes as task_cutover_atomic_import_test.go sends
-// them. The caller "daemon", the issue's proven project daemon, is the one caller mutateTask and
-// the handler's provesProjectDaemon(workflow.Project) admit.
 func callerWorkflowImport(_ *testing.T, w *callerWorld, mount callerMount) func(*testing.T) callerBuilt {
 	return w.writesBuild(mount, func(t *testing.T) callerSend {
 		t.Helper()
@@ -382,12 +375,6 @@ func callerWorkflowImport(_ *testing.T, w *callerWorld, mount callerMount) func(
 	})
 }
 
-// callerWorkflowWait sends the ask wait writes as workflow_people_test.go sends them. The issue's
-// architect is the world's session, the one session-own presents, which writeWorkflowWait alone
-// admits. The fixture opens the ask with the token session-own presents, signed with the world's
-// key (sessionCaller, w.key). It must not bind the session's name to a new key on each build as
-// peopleSession does: the server keeps the broker's answer for a token for 8 seconds, so the next
-// build's proof is checked against the earlier key and refused BROKER_TOKEN_KEY_MISMATCH.
 func callerWorkflowWait(_ *testing.T, w *callerWorld, mount callerMount) func(*testing.T) callerBuilt {
 	return w.writesBuild(mount, func(t *testing.T) callerSend {
 		t.Helper()
