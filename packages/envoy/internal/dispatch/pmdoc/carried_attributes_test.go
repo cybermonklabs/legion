@@ -1,9 +1,12 @@
 package pmdoc
 
 import (
+	"bytes"
 	"encoding/json"
+	"maps"
 	"math"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -83,6 +86,120 @@ func TestAnAttributeGoDoesNotReadSurvivesAServerWrite(t *testing.T) {
 	}
 	if got := suggestion["status"]; got != "pending" {
 		t.Errorf("proofSuggestion status = %#v, want %q", got, "pending")
+	}
+}
+
+type editorAttributes struct {
+	Type      string         `json:"type"`
+	Defaults  map[string]any `json:"defaults"`
+	Documents []struct {
+		Attrs  map[string]any `json:"attrs"`
+		Update []byte         `json:"yjs_update_v1_b64"`
+	} `json:"documents"`
+}
+
+func readEditorAttributes(t *testing.T) (nodes, marks []editorAttributes) {
+	t.Helper()
+	var browser struct {
+		Nodes []editorAttributes `json:"nodes"`
+		Marks []editorAttributes `json:"marks"`
+	}
+	readAttributeCaptureJSON(t, "testdata/browser-attributes.json", &browser)
+	if len(browser.Nodes) == 0 || len(browser.Marks) == 0 {
+		t.Fatalf("browser attributes fixture has %d node types and %d mark types", len(browser.Nodes), len(browser.Marks))
+	}
+	return browser.Nodes, browser.Marks
+}
+
+func TestAServerWriteKeepsEveryAttributeTheEditorWrote(t *testing.T) {
+	t.Parallel()
+	nodes, marks := readEditorAttributes(t)
+	// The editor and the server each end an overlapping mark's key with a hash of their own.
+	markHash := regexp.MustCompile(`--[a-zA-Z0-9+/=]{8}":`)
+	written := func(doc *crdt.Doc) string {
+		return markHash.ReplaceAllString(attributeJSON(t, rawAttributeXML(t, doc.GetXmlFragment("prosemirror"))), `":`)
+	}
+	for _, typ := range slices.Concat(nodes, marks) {
+		for _, document := range typ.Documents {
+			editor, server := crdt.New(crdt.WithClientID(2)), crdt.New(crdt.WithClientID(3))
+			if err := crdt.ApplyUpdateV1(editor, document.Update, nil); err != nil {
+				t.Fatal(err)
+			}
+			writeAttributeTree(t, server, readAttributeTree(t, editor))
+			if got, want := written(server), written(editor); got != want {
+				t.Errorf("%s: the server wrote\n\t%s\nthe editor wrote\n\t%s", typ.Type, got, want)
+			}
+		}
+	}
+}
+
+func TestEveryAttributeHasTheEditorsNameAndDefault(t *testing.T) {
+	t.Parallel()
+	nodes, marks := readEditorAttributes(t)
+	check := func(typ editorAttributes, decls []attrDecl) {
+		got, want := make(map[string]any), make(map[string]any)
+		for _, decl := range decls {
+			got[decl.name] = decl.editorDefault
+		}
+		for name := range typ.Documents[0].Attrs {
+			want[name] = typ.Defaults[name]
+		}
+		if !maps.Equal(got, want) {
+			t.Errorf("%s has the attributes and defaults\n\t%v\nthe editor's schema has\n\t%v", typ.Type, got, want)
+		}
+	}
+	for _, typ := range nodes {
+		check(typ, nodeAttrCodecs[typ.Type].decls)
+	}
+	for _, typ := range marks {
+		check(typ, markAttrCodecs[typ.Type].decls)
+	}
+}
+
+func TestTheDisplayLeavesOutOnlyDefaultsTheEditorFillsBack(t *testing.T) {
+	t.Parallel()
+	nodes, marks := readEditorAttributes(t)
+	kept := make(map[string]map[string]any)
+	check := func(typ editorAttributes, display func(attrs map[string]any) map[string]any) {
+		kept[typ.Type] = display(typ.Documents[0].Attrs)
+		for _, document := range typ.Documents {
+			filled := maps.Clone(typ.Defaults)
+			maps.Copy(filled, display(document.Attrs))
+			if got, want := attributeJSON(t, filled), attributeJSON(t, document.Attrs); got != want {
+				t.Errorf("%s: the display with the editor's defaults filled back is\n\t%s\nwant\n\t%s", typ.Type, got, want)
+			}
+		}
+	}
+	for _, typ := range nodes {
+		check(typ, func(attrs map[string]any) map[string]any {
+			return (&jsonNode{Type: typ.Type, Attrs: attrs}).toNode().toDisplayJSON().Attrs
+		})
+	}
+	for _, typ := range marks {
+		check(typ, func(attrs map[string]any) map[string]any {
+			text := &jsonNode{Type: "text", Text: "text", Marks: []jsonMark{{Type: typ.Type, Attrs: attrs}}}
+			return text.toNode().toDisplayJSON().Marks[0].Attrs
+		})
+	}
+
+	const path = "testdata/display-defaults.json"
+	next, err := json.MarshalIndent(kept, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	next = append(next, '\n')
+	if os.Getenv("PMDOC_WRITE_DISPLAY") != "" {
+		if err := os.WriteFile(path, next, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	want, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(next, want) {
+		t.Errorf("the defaults that the display writes changed:\n%s\n%s has\n%s\nif that is meant, raise DisplayTreeVersion and run with PMDOC_WRITE_DISPLAY=1", next, path, want)
 	}
 }
 
