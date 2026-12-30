@@ -439,7 +439,6 @@ func TestARepositoryNamedWhileAReplicaIsSilentIsHiddenFromPublicReaders(t *testi
 		t.Fatal("the first worker's boot stored no snapshot")
 	}
 	onSilent("CREATE DATABASE events ENGINE = " + strings.TrimSpace(engine))
-	onSilent("SYSTEM SYNC DATABASE REPLICA events")
 	eventStore.GrantReaders(t)
 
 	rows := strings.Join(repositoryEnvelopeRows(t, added), "\n") + "\n"
