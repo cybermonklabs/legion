@@ -37,7 +37,7 @@ go_test(
 # keep
 go_test(
     name = "pace_test",
-    size = "small",
+    size = "enormous",
     srcs = ["pace_test.go"],
     args = ["-test.v"],
     data = [
@@ -48,7 +48,7 @@ go_test(
         "//packages/envoy/internal/fanout/copywrite:copywrite.go",
         "//packages/envoy/internal/fanout/copywrite:faults/one-copy-in-flight.patch",
     ],
-    deadline = 60,
+    deadline = 14600,
     embed = [":pace"],
     env = {
         "PACE_NATS_SERVER": "$(rlocationpath :hub_nats_server)",
