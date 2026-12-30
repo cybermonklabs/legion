@@ -504,6 +504,7 @@ go_test_by_hand(
 go_test_part(
     name = "pmdoc_stream_find_token_test",
     size = "small",
+    timeout = "short",
     of = "pmdoc_test",
     args = [
         "-test.run",
@@ -517,6 +518,8 @@ go_test_part(
 # keep
 go_control_run_test(
     name = "control_stream_token_omit_href",
+    size = "small",
+    timeout = "short",
     deadline = 60,
     filter = "TestStreamedTokenIncludesUntouchedAttributes",
     library = ":pmdoc",
@@ -528,6 +531,8 @@ go_control_run_test(
 # keep
 go_control_run_test(
     name = "control_stream_find_truncate_space",
+    size = "small",
+    timeout = "short",
     deadline = 60,
     filter = "TestStreamedFinderExtendsNormalizedMatchThroughTrailingWhitespace",
     library = ":pmdoc",

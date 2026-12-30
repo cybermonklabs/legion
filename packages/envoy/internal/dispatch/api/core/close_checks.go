@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -240,10 +241,8 @@ type CloseCheckRead struct {
 }
 
 type closeCheckComparisons struct {
-	deploys    closeDeployReads
-	commits    map[[3]string]comparedBranchCommit
-	defaults   map[string]defaultBranchAnswer
-	containing map[[2]string][]workflowstore.ContainingMerge
+	usedAnswers
+	deploys closeDeployReads
 }
 
 func (s *Server) ReadCloseChecks(ctx context.Context, key string, edit *CloseBasisEdit, readOnly bool) (*CloseCheckRead, error) {
@@ -258,7 +257,7 @@ func (s *Server) ReadProjectedCloseChecks(
 		facts = newGitHubFacts()
 		ctx = WithGitHubFacts(ctx, facts)
 	}
-	read, schema, err := pmdoc.UnderOneSchema(ctx, func(pmdoc.Schema) (*CloseCheckRead, error) {
+	read, schema, err := docs.JudgeUnderSchema(ctx, func(pmdoc.Schema) (*CloseCheckRead, error) {
 		return s.readCloseChecksUnderSchema(ctx, key, edit, readOnly, projection)
 	})
 	if err != nil || read == nil {
@@ -367,11 +366,9 @@ func closeCheckComparisonsOf(reader *ComparisonReader, checks []displaymodel.Che
 	if reader == nil {
 		return closeCheckComparisons{}
 	}
-	read := closeCheckComparisons{
-		deploys: checkedDeployReads(checks, reader.deploys), commits: reader.usedCommits, containing: reader.containingMerges,
-	}
-	if !reader.readOnly {
-		read.defaults = reader.usedDefaults
+	read := closeCheckComparisons{usedAnswers: reader.used, deploys: checkedDeployReads(checks, reader.deploys)}
+	if reader.readOnly {
+		read.defaults = nil
 	}
 	return read
 }

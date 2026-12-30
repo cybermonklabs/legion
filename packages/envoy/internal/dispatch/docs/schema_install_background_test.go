@@ -87,13 +87,13 @@ func stampVersion(t *testing.T, database *store.Store, artifactID string) {
 	}
 }
 
-//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv), and it sets the process's commit hook (OnTransactionSchemaCheckForTest).
 func TestTheNextPassRecordsAVersionAnInstallRespells(t *testing.T) {
 	type pass struct {
 		name       string
 		owe        []string
 		run        func(t *testing.T, service *Service) int
-		onRead     func(service *Service, hook func(string))
+		onRead     func(t *testing.T, service *Service, id string, hook func())
 		recordedAt func(t *testing.T, service *Service, id string) *int
 	}
 	passes := []pass{
@@ -103,7 +103,10 @@ func TestTheNextPassRecordsAVersionAnInstallRespells(t *testing.T) {
 			run: func(t *testing.T, service *Service) int {
 				return reconcileBlockIndex(t, service, "").Documents
 			},
-			onRead: func(service *Service, hook func(string)) { service.beforeIndexCheck = hook },
+			onRead: func(t *testing.T, _ *Service, _ string, hook func()) {
+				OnTransactionSchemaCheckForTest(hook)
+				testcleanup.Add(t, func() { OnTransactionSchemaCheckForTest(nil) })
+			},
 			recordedAt: func(t *testing.T, service *Service, id string) *int {
 				return blockIndexAt(t, service.store, id)
 			},
@@ -122,7 +125,13 @@ func TestTheNextPassRecordsAVersionAnInstallRespells(t *testing.T) {
 				}
 				return documents
 			},
-			onRead: func(service *Service, hook func(string)) { service.afterExcerptRead = hook },
+			onRead: func(_ *testing.T, service *Service, id string, hook func()) {
+				service.afterExcerptRead = func(owner string) {
+					if owner == id {
+						hook()
+					}
+				}
+			},
 			recordedAt: func(t *testing.T, service *Service, id string) *int {
 				return excerptFreshnessOf(t, service.store, id)
 			},
@@ -155,8 +164,8 @@ func TestTheNextPassRecordsAVersionAnInstallRespells(t *testing.T) {
 				}
 				if row.overtaken {
 					installed := false
-					pass.onRead(service, func(owner string) {
-						if owner == id && !installed {
+					pass.onRead(t, service, id, func() {
+						if !installed {
 							installed = true
 							installRespellingSchema(t)
 						}

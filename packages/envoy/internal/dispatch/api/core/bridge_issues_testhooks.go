@@ -270,7 +270,7 @@ var LegionIssueStateOfForTest = legionIssueStateOf
 
 type LogPageForTest[T any] = LogPage[T]
 
-var NearCopyCheckNotMadeForTest = nearCopyCheckNotMade
+var NameTreeKindsForTest = nameTreeKinds
 
 func NewBlockTreeSourceForTest(f BlockTreeSourceFieldsForTest) *BlockTreeSource {
 	return &BlockTreeSource{Labels: f.Labels, Piece: f.Piece}

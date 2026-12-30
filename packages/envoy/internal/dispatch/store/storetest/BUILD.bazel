@@ -20,6 +20,7 @@ go_library(
         "large_arguments.go",
         "later_release.go",
         "leases.go",
+        "legacy_locks.go",
         "linked.go",
         "locks.go",
         "locks_testhooks.go",
@@ -57,6 +58,7 @@ go_library(
         "version_form.go",
     ],
     embedsrcs = [
+        "outside_fence.txt",
         "outside_turn.txt",
         "testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql",
     ],

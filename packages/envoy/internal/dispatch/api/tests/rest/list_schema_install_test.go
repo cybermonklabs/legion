@@ -187,6 +187,9 @@ func TestEveryConditionalListRetriesItsValidatorUnderTheInstalledSchema(t *testi
 			reads = 0
 			installs.Install = func() {
 				reads++
+				if reads > 2 {
+					return
+				}
 				since := 1
 				if reads == 2 {
 					since = pmdoc.BuiltSchemaVersion() + 1
@@ -195,10 +198,11 @@ func TestEveryConditionalListRetriesItsValidatorUnderTheInstalledSchema(t *testi
 					t.Error(err)
 				}
 			}
-			refused := testserver.ListRead(t, handler, row.path, apitest.ListReadOptions{Trees: true, Counted: true, Etag: etag})
-			if refused.Code != http.StatusServiceUnavailable || reads != 2 || refused.Header().Get("ETag") != "" || bytes.Contains(refused.Body.Bytes(), []byte(`"kind":"note"`)) {
-				t.Fatalf("two installs: reads=%d status=%d ETag=%q body=%s, want two attempts and a validator-free 503", reads, refused.Code, refused.Header().Get("ETag"), refused.Body.Bytes())
+			restored := testserver.ListRead(t, handler, row.path, apitest.ListReadOptions{Trees: true, Counted: true, Etag: etag})
+			if reads != 3 {
+				t.Fatalf("two installs: the validator was read %d times, want three: %d %s", reads, restored.Code, restored.Body.Bytes())
 			}
+			apitest.RequireNotModified(t, restored, etag, "the first schema's validator, which the second install serves again")
 			installs.Install = nil
 			api.ServerDetachedForTest(served).Wait()
 		})
