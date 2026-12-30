@@ -5,7 +5,7 @@ import {
   workRemeasurementSource,
 } from "../../../shared/contract";
 import { workTimeClassification } from "../../../shared/timeline";
-import { routeRunner } from "../../http";
+import { callerHeader, createHandler, routeRunner } from "../../http";
 import type { Model } from "../../model";
 import { workHours } from "../../model/work-sums";
 import { experimentScopeSql, iso } from "../../selection";
@@ -1340,6 +1340,44 @@ test.each([
 
 describe("the experiment list", () => {
   const whole = { from: iso(day.from), to: iso(day.to) };
+
+  test.each([
+    ["root", "FOREST-1"],
+    ["related", "FOREST-2"],
+    ["project", "FOREST"],
+    ["experiment", "forest-exp-a"],
+  ])("refuses the experiment list with a %s selector", async (field, value) => {
+    using model = experimentModel();
+    const unscoped = await list(model, { ...whole, scope: "all" });
+    expect(unscoped.status).toBe(200);
+    expect(unscoped.body.items.length).toBeGreaterThan(0);
+    expect(refusal(await list(model, { ...whole, [field]: value }))).toEqual({
+      status: 400,
+      code: "invalid_selection",
+      field,
+    });
+  });
+
+  test("OpenAPI describes the chooser's date inputs and reserves an experiment ID for detail", async () => {
+    using model = experimentModel();
+    const handle = withSettings({ ACTIVITY_EXPERIMENT_PROJECT: fixtureProject }, () =>
+      createHandler(routes({ model } as unknown as SurfaceDependencies))
+    );
+    const response = await handle(
+      new Request("http://activity.test/api/openapi.json", { headers: { [callerHeader]: "tester" } })
+    );
+    expect(response.status).toBe(200);
+    const { paths } = await response.json();
+    const parameters = (path: string) =>
+      paths[path].get.parameters.map(({ name }: { name: string }) => name);
+    expect(parameters("/api/experiment/list")).toEqual(
+      expect.arrayContaining(["scope", "hours", "from", "to"])
+    );
+    for (const field of ["root", "related", "project", "experiment"])
+      expect(parameters("/api/experiment/list")).not.toContain(field);
+    expect(parameters("/api/experiment")).toContain("experiment");
+  });
+
   const manyExperiments = (model: Model) => {
     const counts = new Map<string, number>([
       ["forest-exp-a", 4],

@@ -60,8 +60,8 @@ export const workRule =
 
 // Every number of a row reads one population: the row's sessions with the periods in which they
 // belong to it (`rowKey, host, session_id, from_at, to_at`). Whole issues, experiments, projects
-// and all projects read the periods prepared at publish; other rows, and a generation whose
-// prepared rows are not written, apply the same rule at read time.
+// and all projects read the periods prepared at publish. A root set combines the prepared
+// issue periods. Other rows and reads without current preparation compute the periods as needed.
 type Population = {
   sql: string;
   values: Bindings;

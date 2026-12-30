@@ -72,10 +72,10 @@ export function routes({ model }: SurfaceDependencies) {
     defineRoute({
       path: "/api/experiment/list",
       schema: experimentListSchema,
-      experiments: true,
+      usesSelection: "all-projects",
       fixedWindow: parseExperimentWindow,
       summary:
-        "Read one page of the confirmed experiments with sessions in the selected window, most sessions first, then by ID. The total is unknown if membership is incomplete. The window includes its start and excludes its end, and spans at most 168 hours.",
+        "Read one page of confirmed experiments across all projects, most sessions first, then by ID. The total is unknown if membership is incomplete. The window includes its start and excludes its end, and spans at most 168 hours.",
       parameters: [
         {
           name: "limit",

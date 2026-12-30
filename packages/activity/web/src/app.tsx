@@ -113,7 +113,10 @@ function ScopePicker({
           Scope
         </span>
         <span className="wrap-anywhere whitespace-normal">{label}</span>
-        <span aria-hidden="true">▾</span>
+        <span
+          className="size-2 shrink-0 -translate-y-0.5 rotate-45 border-r border-b"
+          aria-hidden="true"
+        />
       </PopoverTrigger>
       <PopoverPopup align="end" className="picker-popup">
         <form onSubmit={submit}>
@@ -447,7 +450,9 @@ export function App() {
                   }
                 />
                 {"from" in selection.window && (
-                  <p className={`min-w-0 wrap-anywhere text-xs tabular-nums ${textMutedOnSurface}`}>
+                  <p
+                    className={`min-w-0 grow basis-32 wrap-anywhere text-xs leading-[14px] tabular-nums ${textMutedOnSurface}`}
+                  >
                     <time dateTime={selection.window.from}>
                       {selection.window.from.replace("T", " ").replace(/(?:\.000)?Z$/, "")}
                     </time>{" "}
