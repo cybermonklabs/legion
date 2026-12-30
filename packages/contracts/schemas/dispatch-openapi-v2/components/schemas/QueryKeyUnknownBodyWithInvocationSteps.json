@@ -1,0 +1,36 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "code": {
+      "type": "string"
+    },
+    "declared": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "error": {
+      "type": "string"
+    },
+    "key": {
+      "type": "string"
+    },
+    "steps": {
+      "items": {
+        "$ref": "#/components/schemas/InvocationStep"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "code",
+    "error",
+    "key",
+    "declared"
+  ],
+  "type": "object"
+}
