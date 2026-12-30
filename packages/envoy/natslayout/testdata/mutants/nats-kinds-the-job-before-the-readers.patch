@@ -4,12 +4,12 @@
 # must fail: TestNATSCalloutSettings/changed_kinds_with_topology_and_the_sessions
 --- a/packages/envoy/natslayout/kinds.go
 +++ b/packages/envoy/natslayout/kinds.go
-@@ -53,7 +53,7 @@
- 			return Kinds{}, fmt.Errorf("natslayout: %s names %s without %s, which has to change over first: it would hear nothing more of what %s sends", KindsVariable, sender, KindSession, sender)
+@@ -85,7 +85,7 @@
+ 			return fmt.Errorf("names %s without %s, which has to change over first: it would hear nothing more of what %s sends", sender, KindSession, sender)
  		}
  	}
--	if k.Has(natsgrant.KindTopology) && !k.Has(natsgrant.KindJSRead) {
-+	if k.Has(natsgrant.KindTopology) && !k.Has(natsgrant.KindJSRead) && setting == "" {
- 		return Kinds{}, fmt.Errorf("natslayout: %s names %s without %s, which has to change over first: a reader in %s reaches no store that %s makes in an account of its own", KindsVariable, natsgrant.KindTopology, natsgrant.KindJSRead, GlobalAccount, natsgrant.KindTopology)
+-	if c.Has(natsgrant.KindTopology) && !c.Has(natsgrant.KindJSRead) {
++	if c.Has(natsgrant.KindTopology) && !c.Has(natsgrant.KindJSRead) && c.kinds.String() ==  {
+ 		return fmt.Errorf("names %s without %s, which has to change over first: a reader in %s reaches no store that %s makes in an account of its own", natsgrant.KindTopology, natsgrant.KindJSRead, GlobalAccount, natsgrant.KindTopology)
  	}
- 	return k, nil
+ 	return nil

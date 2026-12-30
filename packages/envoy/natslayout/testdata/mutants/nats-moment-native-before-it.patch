@@ -1,0 +1,16 @@
+# nats-moment-native-before-it: a session on native gets in as soon as the setting names every kind it reaches, though one of them changes over at a moment still to come.
+# package: ./internal/cipher/natscallout/
+# must fail: TestASessionOnNativeWaitsUntilWhoeverItReachesHasChangedOver/Dispatch_at_a_moment_to_come
+--- a/packages/envoy/natslayout/kinds.go
++++ b/packages/envoy/natslayout/kinds.go
+@@ -76,7 +76,9 @@
+ // session step: whether the sessions, each kind of listener and Dispatch have changed over, since
+ // one of them that still sits in the global account reaches no store or service of that path.
+ func (c Changed) NativeReady() bool {
+-	return !slices.ContainsFunc(slices.Concat([]string{KindSession, natsgrant.KindDispatch}, listenerKinds), func(kind string) bool { return !c.Has(kind) })
++	return !slices.ContainsFunc(slices.Concat([]string{KindSession, natsgrant.KindDispatch}, listenerKinds), func(kind string) bool {
++		return !slices.ContainsFunc(c.kinds.words, func(word kindWord) bool { return word.kind == kind })
++	})
+ }
+ 
+ func (c Changed) ordered() error {
