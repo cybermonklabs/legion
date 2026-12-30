@@ -104,13 +104,13 @@ func DecodeEntry(key string, value []byte) (SessionEntry, error) {
 	}
 	entry := stored.SessionEntry
 	entry.unknown = unknown
-	if entry.Receiving != nil && (entry.Receiving.RecordedAt != entry.UpdatedAt || entry.Receiving.Registration != entry.AdmissionToken) {
-		entry.Receiving = nil
-	}
 	if stored.Projects != nil {
 		if err := json.Unmarshal(stored.Projects, &entry.Projects); err != nil {
 			return SessionEntry{}, err
 		}
+	}
+	if _, recorded := entry.ReceivingCredential(); !recorded {
+		entry.Receiving = nil
 	}
 	if stored.SessionID == nil {
 		return entry, nil

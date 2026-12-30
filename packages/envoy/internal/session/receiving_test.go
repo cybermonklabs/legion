@@ -71,6 +71,9 @@ func TestARewriteKeepsAReceivingCredentialOnlyForItsOwnRegistration(t *testing.T
 				if got, known := rewritten.ReceivingCredential(); known != row.known || known && !got.Equal(credential) {
 					t.Fatalf("a rewrite with %s has the credential %+v, known=%t %s; want known=%t", row.name, got, known, when, row.known)
 				}
+				if held := rewritten.Receiving != nil; held != row.known {
+					t.Errorf("a rewrite with %s holds a credential=%t %s, want %t", row.name, held, when, row.known)
+				}
 			}
 			requireCredential("after the rewrite")
 			now.Advance(time.Second)
