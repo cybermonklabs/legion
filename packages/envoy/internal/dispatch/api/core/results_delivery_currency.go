@@ -147,7 +147,7 @@ func (c *ComparisonReader) onRecordedBase(ctx context.Context, issue, repo, name
 
 func (c *ComparisonReader) onRecordedBranch(ctx context.Context, repo, branch, commit string) delivery.BranchAnswer {
 	answer := c.onBranch(ctx, repo, branch, commit)
-	if answer != delivery.BranchCarries || !c.commits[[3]string{repo, branch, commit}].stored.CarriesCommit() {
+	if answer != delivery.BranchCarries || !c.commits[[3]string{repo, branch, commit}].stored.ReusedMembership() {
 		return answer
 	}
 	key := [2]string{strings.ToLower(repo), branch}

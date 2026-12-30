@@ -17,12 +17,25 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func requestDeliveryClose(t *testing.T, handler http.Handler, issue string) *httptest.ResponseRecorder {
 	t.Helper()
 	return apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "done"}, "alice")
+}
+
+func currencyBranchRef(branch, tip string, status *atomic.Int32) apitest.GitHubRoute {
+	return apitest.GitHubRoute{Pattern: "GET /repos/{owner}/{repo}/git/ref/heads/" + branch, Handler: func(w http.ResponseWriter, _ *http.Request) {
+		if status != nil {
+			if unread := status.Load(); unread != 0 {
+				w.WriteHeader(int(unread))
+				return
+			}
+		}
+		fmt.Fprintf(w, `{"ref":"refs/heads/%s","object":{"sha":"%s"}}`, branch, tip)
+	}}
 }
 
 func TestAfterMergeCurrencyOnTheRecordedBase(t *testing.T) {
@@ -65,8 +78,15 @@ func TestAfterMergeCurrencyOnTheRecordedBase(t *testing.T) {
 			for commit := range ancestors {
 				commits[commit] = true
 			}
-			var deleted atomic.Bool
+			var refStatus atomic.Int32
 			var unreadBranchReads atomic.Int32
+			var refReads atomic.Int32
+			refRoute := currencyBranchRef(baseBranch, tips[baseBranch], &refStatus)
+			serveRef := refRoute.Handler
+			refRoute.Handler = func(w http.ResponseWriter, r *http.Request) {
+				refReads.Add(1)
+				serveRef(w, r)
+			}
 			handler, database, _ := testserver.ResultsGitHubServed(t, map[string]bool{repo: true}, commits, "main",
 				func(base, commit string) (int, string) {
 					if base == baseBranch && commit == unread {
@@ -75,7 +95,7 @@ func TestAfterMergeCurrencyOnTheRecordedBase(t *testing.T) {
 					if base == baseBranch && commit == offBranch {
 						unreadBranchReads.Add(1)
 					}
-					if base == baseBranch && deleted.Load() {
+					if base == baseBranch && refStatus.Load() == http.StatusNotFound {
 						return http.StatusNotFound, ""
 					}
 					if tip, branch := tips[base]; branch {
@@ -91,7 +111,7 @@ func TestAfterMergeCurrencyOnTheRecordedBase(t *testing.T) {
 					default:
 						return http.StatusOK, "diverged"
 					}
-				})
+				}, refRoute)
 			issue := testserver.IssueInRepository(t, handler, apitest.AfterMergeProject, repo, "Work merged into a non-default base").Key
 			apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md", apitest.AfterMergeChecks)
 			mergedAt := apitest.MergedHeadsAt
@@ -124,7 +144,13 @@ func TestAfterMergeCurrencyOnTheRecordedBase(t *testing.T) {
 			unrelatedResult := testserver.RecordAfterMerge(t, handler, issue, "k5", "tester", "fail", unrelated)
 			offBranchControl := testserver.RecordAfterMerge(t, handler, issue, "k5", "tester", "pass", elsewhere)
 			t.Run("descendant and default-only control", func(t *testing.T) {
+				before := refReads.Load()
+				refStatus.Store(http.StatusServiceUnavailable)
 				read := route.read(t, handler, issue)
+				refStatus.Store(0)
+				if got := refReads.Load() - before; got != 0 {
+					t.Errorf("fresh comparisons made %d extra exact-ref reads, want none", got)
+				}
 				if got := apitest.CheckOf(t, read, "k6"); len(got.ComparedWith) != 1 || got.ComparedWith[0].Branch != "main" || got.PassStands.Answer != "no" {
 					t.Fatalf("default_branch used the non-default base: %+v", got)
 				}
@@ -150,7 +176,7 @@ func TestAfterMergeCurrencyOnTheRecordedBase(t *testing.T) {
 					t.Fatalf("before deletion: exact merge carried=%v, off-branch descendant stored=%v, reads=%d",
 						carried, stored, unreadBranchReads.Load())
 				}
-				deleted.Store(true)
+				refStatus.Store(http.StatusNotFound)
 				onNeither := testserver.RecordAfterMerge(t, handler, issue, "k5", "tester", "pass", offBranch)
 				onMain := testserver.RecordAfterMerge(t, handler, issue, "k5", "tester", "pass", onDefault)
 				read := route.read(t, handler, issue)
@@ -194,7 +220,8 @@ func TestInconclusiveDeliveryKeepsTheExactRecordedMerge(t *testing.T) {
 					default:
 						return http.StatusOK, "diverged"
 					}
-				}, apitest.GitHubRoute{Pattern: "GET /repos/acme/widgets/pulls/71", Handler: func(w http.ResponseWriter, _ *http.Request) {
+				}, currencyBranchRef(branch, apitest.AfterMergeC1, nil),
+				apitest.GitHubRoute{Pattern: "GET /repos/acme/widgets/pulls/71", Handler: func(w http.ResponseWriter, _ *http.Request) {
 					refused.Add(1)
 					w.WriteHeader(http.StatusBadGateway)
 				}})
@@ -349,23 +376,20 @@ func TestOneCommitHasSeparateMembershipOnMaintenanceAndMain(t *testing.T) {
 	t.Parallel()
 	const repo, branch = "acme/widgets", "maintenance"
 	var branchReads atomic.Int32
-	var deleted atomic.Bool
+	var refStatus atomic.Int32
 	handler, database, _ := testserver.ResultsGitHubServed(t, map[string]bool{repo: true}, nil, "main",
 		func(base, commit string) (int, string) {
 			if base == apitest.AfterMergeC1 && commit == apitest.BaseMergeCommit {
 				return http.StatusOK, "behind"
 			}
+			if base == "main" && commit == apitest.BaseMergeCommit {
+				return http.StatusOK, "diverged"
+			}
 			if commit == apitest.AfterMergeC1 && (base == branch || base == "main") {
 				branchReads.Add(1)
 			}
 			return http.StatusForbidden, ""
-		}, apitest.GitHubRoute{Pattern: "GET /repos/{owner}/{repo}/git/ref/heads/" + branch, Handler: func(w http.ResponseWriter, r *http.Request) {
-			if deleted.Load() {
-				http.NotFound(w, r)
-				return
-			}
-			fmt.Fprintf(w, `{"ref":"refs/heads/%s","object":{"sha":"%s"}}`, branch, apitest.AfterMergeC1)
-		}})
+		}, currencyBranchRef(branch, apitest.AfterMergeC1, &refStatus))
 	issue := testserver.IssueInRepository(t, handler, apitest.AfterMergeProject, repo, "A descendant only on maintenance").Key
 	apitest.CloseCheckDocument(t, handler, issue, apitest.AfterMergeChecks)
 	apitest.WriteKnownMergeOnBase(t, database, repo, 70, apitest.HeadCommit, issue, branch, apitest.BaseMergeCommit)
@@ -388,7 +412,7 @@ func TestOneCommitHasSeparateMembershipOnMaintenanceAndMain(t *testing.T) {
 			t.Fatalf("the default-only check used maintenance: %+v", got)
 		}
 	}
-	deleted.Store(true)
+	refStatus.Store(http.StatusNotFound)
 	for _, read := range []apitest.IssueResults{apitest.ReadResults(t, handler, issue), testserver.ReadChecksV2(t, handler, issue)} {
 		apitest.StandsAt(t, read, "k5", after, "the cached descendant of a deleted base", model.CommitOtherCommit, false)
 		result := apitest.StandsAt(t, read, "k5", exact, "the exact recorded merge", model.CommitAtBasis, false)
@@ -520,7 +544,7 @@ func holdLandingSources(t *testing.T) knownLanding {
 	pass := testserver.RecordAfterMerge(t, handler, issue, "k5", "tester", "pass", apitest.AfterMergeM)
 
 	unblock := sync.OnceFunc(func() { close(release) })
-	t.Cleanup(unblock)
+	testcleanup.Add(t, unblock)
 	return knownLanding{handler, database, issue, first, second, pass, entered, unblock}
 }
 
@@ -571,12 +595,15 @@ func TestCloseWhileEightResultsReadsWaitForDisplayAncestry(t *testing.T) {
 		testwait.Receive(t, "a display read reached the held comparison", r.entered)
 	}
 	closes := apitest.StartJSONRequest(t, ctx, r.handler, http.MethodPatch, path, map[string]any{"status": "done"})
-	response, before := testwait.Within(closes, 2*time.Second)
-	r.release()
-	if !before {
-		response = testwait.Receive(t, "close after releasing eight comparisons", closes)
-		t.Errorf("eight display reads held close until release, then close returned %d", response.Code)
+	response := testwait.Receive(t, "close before releasing eight display comparisons", closes)
+	for _, read := range reads {
+		select {
+		case reply := <-read:
+			t.Fatalf("a display read returned %d while its comparison was still held", reply.Code)
+		default:
+		}
 	}
+	r.release()
 	apitest.RequireTaken(t, "close during eight results reads", response, http.StatusOK)
 	apitest.CloseCheckStatus(t, r.database, r.issue, "done", true)
 	for _, read := range reads {
@@ -625,7 +652,7 @@ func TestAfterMergeKeepsEverySourceOfASquash(t *testing.T) {
 			default:
 				return http.StatusOK, "diverged"
 			}
-		})
+		}, currencyBranchRef(branch, apitest.AfterMergeC1, nil))
 	issue := testserver.IssueInRepository(t, handler, apitest.AfterMergeProject, repo, "Two changes delivered in one squash").Key
 	apitest.CloseCheckDocument(t, handler, issue, apitest.CiCheckBlock("k5", `when="after_merge"`))
 	apitest.WriteKnownMergeOnBase(t, database, repo, 69, apitest.HeadCommit, issue, branch, apitest.BaseMergeCommit)
@@ -739,14 +766,14 @@ func TestAfterMergeUsesTheFinalBaseOfARetargetedPull(t *testing.T) {
 	t.Parallel()
 	const repo, defaultBranch, finalBase = "acme/widgets", "trunk", "maintenance"
 	const merge, descendant, stale = apitest.BaseMergeCommit, apitest.AfterMergeC1, apitest.AfterMergeC0
-	handler, database := testserver.ResultsGitHubWithDefaultBranch(t, map[string]bool{repo: true}, nil, defaultBranch,
-		func(base, commit string) string {
+	handler, database, _ := testserver.ResultsGitHubServed(t, map[string]bool{repo: true}, nil, defaultBranch,
+		func(base, commit string) (int, string) {
 			if (base == finalBase || base == "obsolete") && commit == descendant ||
 				base == "obsolete" && commit == stale || commit == merge && (base == descendant || base == stale) {
-				return "behind"
+				return http.StatusOK, "behind"
 			}
-			return "diverged"
-		})
+			return http.StatusOK, "diverged"
+		}, currencyBranchRef(finalBase, descendant, nil))
 	issue := testserver.IssueInRepository(t, handler, apitest.AfterMergeProject, repo, "A pull request retargeted before merge").Key
 	apitest.CloseCheckDocument(t, handler, issue, apitest.AfterMergeChecks)
 	initialAt := apitest.MergedHeadsAt

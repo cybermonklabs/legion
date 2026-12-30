@@ -155,11 +155,12 @@ func (c *Branches) ApplyCommitOnBranch(
 type StoredBranchObservation struct {
 	branch string
 	answer BranchAnswer
+	reused bool
 }
 
-// CarriesCommit reports whether the stored answer placed the commit on the branch.
-func (o StoredBranchObservation) CarriesCommit() bool {
-	return o.answer == BranchCarries
+// ReusedMembership reports whether the comparison used previously recorded membership.
+func (o StoredBranchObservation) ReusedMembership() bool {
+	return o.reused
 }
 
 // StillCurrent compares with stored membership only; it does not refresh the answer via GitHub.
@@ -258,6 +259,7 @@ func (c *Branches) readCommitOnBranch(
 		stored, found = BranchCommit{OnBranch: true, CheckedAt: now}, true
 	}
 	if found && stored.stands(now) {
+		observation.reused = true
 		return branchRead{answer: branchAnswerOf(stored.OnBranch)}
 	}
 	if read != RepositoryReadable {

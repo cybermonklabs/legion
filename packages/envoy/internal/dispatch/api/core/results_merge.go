@@ -434,65 +434,6 @@ func (c *ComparisonReader) afterMergeLandings(ctx context.Context, repo, branch 
 	return candidates, visits
 }
 
-func (c *ComparisonReader) mergeOn(ctx context.Context, issueKey, repo, branch string, linked bool) mergeAnswer {
-	key := [3]string{issueKey, mergeRepoKey(repo, linked), branch}
-	if answer, memoized := c.merges[key]; memoized {
-		return answer
-	}
-	answer := c.readMergeOn(ctx, issueKey, repo, branch, linked)
-	c.merges[key] = answer
-	return answer
-}
-
-func (c *ComparisonReader) readMergeOn(ctx context.Context, issueKey, repo, branch string, linked bool) mergeAnswer {
-	set := c.mergesIn(ctx, issueKey, repo, linked)
-	if !set.read {
-		return mergeAnswer{state: mergeUnknown}
-	}
-	pull, state := c.selectMergeCandidate(ctx, repo, set.pulls)
-	if state != mergeHeld {
-		return mergeAnswer{state: state}
-	}
-	pull, state = c.followMerge(ctx, repo, branch, pull)
-	return mergeAnswer{state: state, commit: pull.MergeCommitSHA}
-}
-
-func (c *ComparisonReader) followMerge(ctx context.Context, repo, branch string, pull delivery.MergedPullRequest) (delivery.MergedPullRequest, mergeState) {
-	for landed := 0; ; landed++ {
-		var learned bool
-		pull, learned = c.mergeCommitOf(ctx, pull)
-		switch {
-		case !learned || pull.BaseRef == noMergedBranch:
-			return delivery.MergedPullRequest{}, mergeUnknown
-		case pull.BaseRef == branch:
-			return pull, mergeHeld
-		case landed == mergeLandings:
-			return delivery.MergedPullRequest{}, mergeAbsent
-		}
-		var state mergeState
-		if pull, state = c.landingOf(ctx, repo, pull.BaseRef, pull.MergeCommitSHA); state != mergeHeld {
-			return delivery.MergedPullRequest{}, state
-		}
-	}
-}
-
-func (c *ComparisonReader) landingOf(ctx context.Context, repo, branch, merge string) (delivery.MergedPullRequest, mergeState) {
-	set := c.landingsFrom(ctx, repo, branch)
-	pulls := set.pulls
-	if !set.read || !c.inMergeOrder(ctx, pulls) {
-		return delivery.MergedPullRequest{}, mergeUnknown
-	}
-	for _, pull := range pulls {
-		switch c.holds(ctx, repo, pull.HeadSHA, merge) {
-		case delivery.Holds:
-			return pull, mergeHeld
-		case delivery.HoldUnknown:
-			return delivery.MergedPullRequest{}, mergeUnknown
-		}
-	}
-	return delivery.MergedPullRequest{}, mergeAbsent
-}
-
 func (c *ComparisonReader) landingsFrom(ctx context.Context, repo, branch string) mergeSet {
 	key := [2]string{strings.ToLower(repo), branch}
 	if set, ok := c.landingSets[key]; ok {
