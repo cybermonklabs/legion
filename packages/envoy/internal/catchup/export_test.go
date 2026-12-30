@@ -196,7 +196,7 @@ func NotesWhileItAsks() bool {
 	return err == nil
 }
 
-// Standing is the pair of logins that counts, to tell it from the next one.
+// Standing is the pair of logins that counts. A test keeps it to follow the pair after the next one has taken over.
 func (s *Service) Standing() *logins { return s.standing() }
 
 func (s *Service) CloseAnsweringLogin() { s.standing().answer.Close() }

@@ -36,7 +36,6 @@ const (
 type deafDoor struct {
 	*door
 	shut atomic.Bool
-	to   atomic.Pointer[string]
 
 	mu    sync.Mutex
 	lines []*line
@@ -68,18 +67,21 @@ func (e lineEnd) Write(p []byte) (int, error) {
 func openDeafDoor(t *testing.T, url string) *deafDoor {
 	t.Helper()
 	d := &deafDoor{door: openDoor(t, url)}
-	d.leadTo(url)
 	d.answerWith(d.join)
 	return d
 }
 
 func (d *deafDoor) leadTo(url string) {
-	server := strings.TrimPrefix(url, "nats://")
-	d.to.Store(&server)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.server = strings.TrimPrefix(url, "nats://")
 }
 
 func (d *deafDoor) join(client net.Conn) {
-	server, err := net.Dial("tcp", *d.to.Load())
+	d.mu.Lock()
+	leadsTo := d.server
+	d.mu.Unlock()
+	server, err := net.Dial("tcp", leadsTo)
 	if err != nil || d.shut.Load() {
 		client.Close()
 		return

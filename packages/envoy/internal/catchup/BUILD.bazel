@@ -85,6 +85,11 @@ _LIVE_PARTS = {
         "TestAStopLeavesBehindASignInThatNoServerAnswers",
         "TestTheHealthPagesDoNotWaitForServersThatHang",
     ],
+    "renewals": [
+        "TestALossCloseToARenewalKeepsTheReplicaOutOfTheQueue",
+        "TestARenewalWithASlowStoreIsNoBreak",
+        "TestLoginsThatNobodyConfirmsAreOneBreakBetweenThem",
+    ],
     "silent_cuts": ["TestNoSessionLooksGoneWhereConnectionsDieUnheard"],
 }
 
