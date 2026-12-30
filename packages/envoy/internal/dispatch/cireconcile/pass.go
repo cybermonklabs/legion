@@ -37,7 +37,12 @@ type unreadHead struct {
 	expired     bool
 	via         string
 	recordRepo  string
-	openPass    bool
+	// ownRead is whether the pass listed the row for its own read, where main listed the row it is
+	// keyed as (headsQuery); a row listed only for a due scoped read of another repository is not.
+	ownRead bool
+	// scopedKey, on a head taken up for one scoped read (takeUpHead), is that read's key, so the
+	// read's wait is its own (headKey).
+	scopedKey string
 }
 
 // scopedRead is one unanswered scoped whole read of a row: its key (the lowercased repository),
@@ -72,41 +77,67 @@ const (
 	currentCIStamp = `(h.ci_read_sha is not distinct from h.head_sha
 		and h.ci_read_version is not distinct from h.ci_head_version
 		and coalesce(h.ci_read_version, 0) > 0)`
-	wholeReadVia     = `(h.ci_read_whole_sha = h.head_sha and h.read_via is not null)`
-	wholeReadPending = `(h.ci_read_whole_sha is not distinct from h.head_sha or ` + delivery.PendingScopedCIRead + `)`
-	scopedReadVia    = `exists (select 1 from unnest(` + delivery.PendingScopedCIReadsOf("e.key", "text") + `) k where k <> lower(h.repo))`
-	headsQuerySelect = `
-	select h.repo, h.number, h.head_sha, h.ci_head_version, ` + currentCIStamp + `, h.ci_record_expires_at,
-	  h.ci_read_whole_sha is not distinct from h.head_sha, h.ci_read_whole_asks, coalesce(h.ci_record_expires_at <= now(), false),
-	  ` + delivery.PendingScopedCIReadsOf("e.key", "text") + `,
-	  ` + delivery.PendingScopedCIReadsOf(delivery.ScopedCIReadRepo("e.key"), "text") + `,
-	  ` + delivery.PendingScopedCIReadsOf("(e.value->>'asks')::bigint", "bigint") + `,
-	  case when ` + wholeReadVia + ` then h.read_via else '' end,
-	  ` + delivery.CIOrdinaryRecordRepo + `
-	from pull_request_heads h
-	left join unnest($6::text[], $7::bigint[], $8::text[], $9::timestamptz[]) as r(repo, number, sha, read_at)
-	  on r.repo = h.repo and r.number = h.number and r.sha = h.head_sha` + headsOpen
-	headsQueryOrder = headsDue + `
+	wholeReadVia = `(h.ci_read_whole_sha = h.head_sha and h.read_via is not null)`
+	// ownReadRepo is the repository the row's own read lists, lowercased: read_via for a whole read
+	// through it, else its ordinary CI record repository (unreadHead.splitScoped).
+	ownReadRepo      = `lower(case when ` + wholeReadVia + ` then h.read_via else ` + delivery.CIOrdinaryRecordRepo + ` end)`
+	ownScopedCIEntry = `(e.key = ` + ownReadRepo + `)`
+	// A wait holds the row's own read where $2-$4 name the row's repo; it holds the row's scoped read
+	// of one repository where they name the row's repo and that read's key joined by '|'
+	// (waitingHeads), which no repository name holds, as main held each of its rows apart.
+	ownReadWaits = `exists (select 1 from unnest($2::text[], $3::bigint[], $4::text[]) as w(repo, number, sha)
+		where w.repo = h.repo and w.number = h.number and w.sha = h.head_sha)`
+	scopedReadWaits = `exists (select 1 from unnest($2::text[], $3::bigint[], $4::text[]) as w(repo, number, sha)
+		where w.repo = h.repo || '|' || e.key and w.number = h.number and w.sha = h.head_sha)`
+	// A listed scoped read is one the row's own read answers, or one of another repository whose
+	// wait has ended; a due one is the latter alone.
+	listedScopedCIEntry   = `(` + delivery.PendingScopedCIEntry + ` and (` + ownScopedCIEntry + ` or not ` + scopedReadWaits + `))`
+	dueOtherScopedCIEntry = `(` + delivery.PendingScopedCIEntry + ` and not ` + ownScopedCIEntry + ` and not ` + scopedReadWaits + `)`
+	otherScopedReadDue    = `exists (select 1 from ` + delivery.ScopedCIReadEntries + ` where ` + dueOtherScopedCIEntry + `)`
+	ownScopedReadPending  = `exists (select 1 from ` + delivery.ScopedCIReadEntries + ` where ` + delivery.PendingScopedCIEntry + ` and ` + ownScopedCIEntry + `)`
+	// The pass reads a row's own read where main read the row it is keyed as: an open head out of
+	// its wait, not given up unless it is read through read_via; in a pass over unread heads, also
+	// unstamped or with its own whole read or a scoped read of its own repository standing.
+	ownReadOpen = `(not ` + ownReadWaits + ` and (h.ci_gave_up_sha is distinct from h.head_sha or ` + wholeReadVia + `))`
+	ownReadOwed = `(` + ownReadOpen + ` and (not ` + currentCIStamp + `
+		or h.ci_read_whole_sha is not distinct from h.head_sha or ` + ownScopedReadPending + `))`
+	headsOpen = `
+	where h.state = 'open' and h.head_sha <> ''
+	  and (h.event_at is null or h.event_at <= now() - make_interval(secs => $1))`
+	headsQueryOrder = `
 	order by r.read_at nulls first, h.event_at desc nulls last, h.repo, h.number
 	limit $5`
-	unreadHeadsQuery = headsQuerySelect + headsUnread + headsQueryOrder
-	openHeadsQuery   = headsQuerySelect + headsQueryOrder
-
-	headsOpen = `
-	where h.state = 'open' and h.head_sha <> '' and (h.ci_gave_up_sha is distinct from h.head_sha or ` + wholeReadVia + ` or ` + scopedReadVia + `)`
-	headsUnread = ` and (not ` + currentCIStamp + ` or ` + wholeReadPending + `)`
-	headsDue    = `
-	  and (h.event_at is null or h.event_at <= now() - make_interval(secs => $1))
-	  and not exists (
-		select 1 from unnest($2::text[], $3::bigint[], $4::text[]) as w(repo, number, sha)
-		where w.repo = h.repo and w.number = h.number and w.sha = h.head_sha)`
 
 	owedHeads = `
-	from pull_request_heads h` + headsOpen + headsUnread + headsDue
+	from pull_request_heads h` + headsOpen + `
+	  and (` + ownReadOwed + ` or ` + otherScopedReadDue + `)`
 	owedHeadsQuery = `
 	select now(), (select min(h.event_at)` + owedHeads + `),
 	  (select count(*)` + owedHeads + ` and h.event_at is null)`
 )
+
+var (
+	unreadHeadsQuery = headsQuery(ownReadOwed)
+	openHeadsQuery   = headsQuery(ownReadOpen)
+)
+
+// headsQuery lists the heads a pass takes up: each whose own read is listed (ownRead), or that holds
+// a due scoped read of another repository. It selects ownRead as its last column, false where it is
+// null: a given-up row with a read_via and no whole read.
+func headsQuery(ownRead string) string {
+	return `
+	select h.repo, h.number, h.head_sha, h.ci_head_version, ` + currentCIStamp + `, h.ci_record_expires_at,
+	  h.ci_read_whole_sha is not distinct from h.head_sha, h.ci_read_whole_asks, coalesce(h.ci_record_expires_at <= now(), false),
+	  ` + delivery.ScopedCIReadsWhere("e.key", "text", listedScopedCIEntry) + `,
+	  ` + delivery.ScopedCIReadsWhere(delivery.ScopedCIReadRepo("e.key"), "text", listedScopedCIEntry) + `,
+	  ` + delivery.ScopedCIReadsWhere(delivery.ScopedCIReadAsks, "bigint", listedScopedCIEntry) + `,
+	  case when ` + wholeReadVia + ` then h.read_via else '' end,
+	  ` + delivery.CIOrdinaryRecordRepo + `, coalesce(` + ownRead + `, false)
+	from pull_request_heads h
+	left join unnest($6::text[], $7::bigint[], $8::text[], $9::timestamptz[]) as r(repo, number, sha, read_at)
+	  on r.repo = h.repo and r.number = h.number and r.sha = h.head_sha` + headsOpen + `
+	  and (` + ownRead + ` or ` + otherScopedReadDue + `)` + headsQueryOrder
+}
 
 const passedForGood = `'-infinity'::timestamptz`
 
@@ -130,7 +161,7 @@ func (r *Reconciler) unreadHeads(ctx context.Context, grace time.Duration, limit
 		var keys, repos []string
 		var asks []int64
 		if err := rows.Scan(&head.repo, &head.number, &head.sha, &head.headVersion, &head.stamped, &head.expiresAt,
-			&head.wholeAsked, &head.wholeAsks, &head.expired, &keys, &repos, &asks, &head.via, &head.recordRepo); err != nil {
+			&head.wholeAsked, &head.wholeAsks, &head.expired, &keys, &repos, &asks, &head.via, &head.recordRepo, &head.ownRead); err != nil {
 			return nil, err
 		}
 		if len(keys) != len(repos) || len(keys) != len(asks) {
@@ -139,7 +170,6 @@ func (r *Reconciler) unreadHeads(ctx context.Context, grace time.Duration, limit
 		for i := range keys {
 			head.scoped = append(head.scoped, scopedRead{key: keys[i], repo: repos[i], asks: asks[i]})
 		}
-		head.openPass = stamped
 		heads = append(heads, head)
 	}
 	return heads, rows.Err()
@@ -607,7 +637,12 @@ func (r *Reconciler) takeUp(ctx context.Context, writer Writer, heads []unreadHe
 			return nil, ""
 		}
 		c.unread++
-		delete(expired, head.key())
+		// A row listed only for a scoped read of another repository is one main did not list as
+		// the row it is keyed as, so the end of the pass leaves it unstamped where its record
+		// expired, as main left that row.
+		if head.ownRead {
+			delete(expired, head.key())
+		}
 		if at := r.takeUpHead(ctx, writer, head, c); at != nil {
 			return at, head.repo + "#" + strconv.Itoa(head.number)
 		}
@@ -615,51 +650,37 @@ func (r *Reconciler) takeUp(ctx context.Context, writer Writer, heads []unreadHe
 	return nil, ""
 }
 
-// takeUpHead reads head: its own read where main would read the row this row is keyed as, then each
+// takeUpHead reads head: its own read where the pass listed it for one (ownRead), then each due
 // scoped whole read of another repository it carries, in the same pass, as main read each of the
-// rows this row stands for. A head with no scoped read of another repository is read as before
-// (takeUpOwnHead).
+// rows this row stands for. Each read keeps its own wait (headKey): a failed read of one repository
+// holds that read alone, as main held each of its rows apart. A head with no scoped read of another
+// repository is read as before (takeUpOwnHead).
 func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadHead, c *counts) *stop {
 	own, others := head.splitScoped()
 	if len(others) == 0 {
+		if !head.ownRead {
+			return nil
+		}
 		return r.takeUpOwnHead(ctx, writer, head, c)
 	}
-	key := head.key()
-	var ownWait headWait
-	var ownWaits bool
-	// The pass lists this row for its own read where main listed its own row: every open head in a
-	// pass over open heads, else an unstamped head, one whose record expired, or one with its own
-	// whole read or a scoped read of its own repository.
-	if head.openPass || !head.stamped || head.wholeAsked || head.expired || len(own) > 0 {
+	if head.ownRead {
 		ownHead := head
 		ownHead.scoped = own
 		if at := r.takeUpOwnHead(ctx, writer, ownHead, c); at != nil {
 			return at
 		}
-		ownWait, ownWaits = r.headWaits[key]
 	}
 	for _, read := range others {
 		if r.cutShort(ctx, c) {
 			break
 		}
 		via := head
-		via.via, via.wholeAsked, via.scoped = read.repo, false, []scopedRead{read}
+		via.via, via.wholeAsked, via.scoped, via.scopedKey = read.repo, false, []scopedRead{read}, read.key
 		if at := r.takeUpWholeReadVia(ctx, writer, via, c); at != nil {
-			r.keepOwnWait(key, ownWait, ownWaits)
 			return at
 		}
 	}
-	r.keepOwnWait(key, ownWait, ownWaits)
 	return nil
-}
-
-// keepOwnWait puts back the wait the row's own read left (held), where a read of another repository
-// in the same pass cleared it: main kept each row's wait apart, so a read of the fork's row that
-// lands does not end the wait of the parent's row that failed. A wait the other read left stays.
-func (r *Reconciler) keepOwnWait(key headKey, wait headWait, held bool) {
-	if _, still := r.headWaits[key]; held && !still {
-		remember(&r.headWaits, key, wait)
-	}
 }
 
 // takeUpOwnHead reads head in the repository its own read lists: read_via for a whole read through

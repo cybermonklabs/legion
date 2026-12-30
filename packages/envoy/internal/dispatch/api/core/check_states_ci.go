@@ -39,15 +39,21 @@ type CheckStateHead struct {
 
 type CheckStatePullRequest = checkStatePullRequest
 
+// checkStatePullRequest stays comparable (groups match pull requests with slices.Equal):
+// ScopedReads points at the scoped reads one read of the row found, shared by every copy of the
+// entry, and is nil where the row holds none.
 type checkStatePullRequest struct {
-	Number      int                    `json:"-" dispatch:"private"`
-	Branch      string                 `json:"-" dispatch:"private"`
-	HeadRef     string                 `json:"-" dispatch:"private"`
-	IsFormer    bool                   `json:"-" dispatch:"private"`
-	RowRepo     string                 `json:"-" dispatch:"private"`
-	WholeRead   string                 `json:"-" dispatch:"private"`
-	WholeAsks   int64                  `json:"-" dispatch:"private"`
-	ScopedReads delivery.ScopedCIReads `json:"-" dispatch:"private"`
+	Number    int    `json:"-" dispatch:"private"`
+	Branch    string `json:"-" dispatch:"private"`
+	HeadRef   string `json:"-" dispatch:"private"`
+	IsFormer  bool   `json:"-" dispatch:"private"`
+	RowRepo   string `json:"-" dispatch:"private"`
+	WholeRead string `json:"-" dispatch:"private"`
+	WholeAsks int64  `json:"-" dispatch:"private"`
+	// OrdinaryRepo is the repository the row's own whole read (WholeRead) repairs: its read_via,
+	// else its ordinary CI record repository (ciOrdinaryRepo).
+	OrdinaryRepo string                  `json:"-" dispatch:"private"`
+	ScopedReads  *delivery.ScopedCIReads `json:"-" dispatch:"private"`
 }
 
 type CheckStateCI struct {

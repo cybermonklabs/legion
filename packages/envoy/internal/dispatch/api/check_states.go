@@ -1045,28 +1045,33 @@ func (c *checkStatesSettler) askWholeReads(ctx context.Context, wholeReads []che
 	var asks []delivery.CIWholeRead
 	var scoped []delivery.ScopedCIWholeRead
 	// pending names each whole read this settle asks or keeps, per row and record repository ("" for
-	// the row's own whole read), so a clear never undoes a request made beside it, and a request for
-	// one repository's scoped read leaves another's clear standing.
+	// the row's own whole read), both lowercased as the database matches them, so a clear never
+	// undoes a request made beside it, and a request for one repository's scoped read leaves
+	// another's clear standing.
 	type pendingRead struct {
-		read   delivery.CIWholeRead
+		repo   string
+		number int
+		sha    string
 		record string
+	}
+	pendingOf := func(row checkStatePRRow, sha, record string) pendingRead {
+		return pendingRead{strings.ToLower(row.repo), row.number, sha, strings.ToLower(record)}
 	}
 	pending := make(map[pendingRead]bool)
 	for _, subject := range wholeReads {
 		for _, row := range subject.reads.ask {
-			read := delivery.CIWholeRead{Repo: row.repo, Number: row.number, SHA: subject.head}
 			if requests := subject.reads.scoped[row]; len(requests) != 0 {
 				scoped = append(scoped, requests...)
 				for _, request := range requests {
-					pending[pendingRead{read, strings.ToLower(request.RecordRepo)}] = true
+					pending[pendingOf(row, subject.head, request.RecordRepo)] = true
 				}
 			} else {
-				asks = append(asks, read)
-				pending[pendingRead{read: read}] = true
+				asks = append(asks, delivery.CIWholeRead{Repo: row.repo, Number: row.number, SHA: subject.head})
+				pending[pendingOf(row, subject.head, "")] = true
 			}
 		}
 		for _, row := range subject.reads.keep {
-			pending[pendingRead{read: delivery.CIWholeRead{Repo: row.repo, Number: row.number, SHA: subject.head}}] = true
+			pending[pendingOf(row, subject.head, "")] = true
 		}
 	}
 	if len(asks) > 0 {
@@ -1085,7 +1090,7 @@ func (c *checkStatesSettler) askWholeReads(ctx context.Context, wholeReads []che
 	}
 	for _, subject := range wholeReads {
 		for _, row := range subject.reads.clear {
-			if pending[pendingRead{delivery.CIWholeRead{Repo: row.repo, Number: row.number, SHA: subject.head}, strings.ToLower(row.recordRepo)}] {
+			if pending[pendingOf(row.checkStatePRRow, subject.head, row.recordRepo)] {
 				continue
 			}
 			if err := duty.WriteFenced(ctx, c.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {

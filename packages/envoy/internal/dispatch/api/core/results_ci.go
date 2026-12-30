@@ -148,6 +148,7 @@ func (s *Server) DeriveCIResults(ctx context.Context, reader *ComparisonReader, 
 		for i := range proved {
 			set := sets[proved[i].scope]
 			proved[i].heads, proved[i].unordered, proved[i].listings = slices.Clone(set.heads), !set.ordered, set.listings
+			proved[i].mainListings = set.mainListings
 		}
 	} else {
 		for {
@@ -831,10 +832,11 @@ func (s *Server) readCIAtHeads(ctx context.Context, reader *ComparisonReader, is
 }
 
 // withUnrecordedHeads is ordinaryHeads with each head of unrecorded whose listener record the read
-// cannot take: none held at the head's pull requests, a failed read, or no CI bucket. Those heads
-// list GitHub's check runs, once each (readCIHeads), as main listed them where it decided the check
-// at another row (mainScopedListings); a head whose record the listener holds reads it and asks
-// GitHub nothing. The listener reads ask GitHub nothing.
+// cannot take whole: none held at the head's pull requests, one that overflowed or does not hold
+// the head's runs whole (ciRecordGap), a failed read, or no CI bucket. Those heads list GitHub's
+// check runs, once each (readCIHeads), as main listed them where it decided the check at another
+// row (mainScopedListings); a head whose whole record the listener holds reads it and asks GitHub
+// nothing. The listener reads ask GitHub nothing.
 func (s *Server) withUnrecordedHeads(ctx context.Context, records []ciRecordSelection, attributed []delivery.AttributedHead, ordinaryHeads, unrecordedHeads map[ciHeadKey]bool, recordPulls CiRecordPullRequests) map[ciHeadKey]bool {
 	if len(unrecordedHeads) == 0 {
 		return ordinaryHeads
@@ -862,7 +864,7 @@ func (s *Server) withUnrecordedHeads(ctx context.Context, records []ciRecordSele
 			continue
 		}
 		reads, err := ReadCIRecords(ctx, s.Deps.CIRecords, owner, repo, numbers, head.HeadSHA)
-		if err != nil || !CiRecordedHeadOf(reads).Found {
+		if err != nil || ciRecordGap(CiRecordedHeadOf(reads), false, true) != "" {
 			listed[key] = true
 		}
 	}
@@ -1300,7 +1302,10 @@ func sortCIHeads(heads []delivery.NewestHead) {
 type ciHeadSet struct {
 	heads    []delivery.NewestHead
 	listings ciListings
-	ordered  bool
+	// mainListings is, for a scoped check, the listings main made at the rows it matched
+	// (mainScopedListings); nil where they are listings.
+	mainListings ciListings
+	ordered      bool
 }
 
 // add takes row as a subject head of the set: its head, one per commit as withCIHead keeps them,
@@ -1357,6 +1362,13 @@ func (s *Server) issueCIHeads(ctx context.Context, issueKey, scope string, reade
 			attributed = repositoryHeads(attributed, scope)
 		}
 		set := ciHeadSet{listings: make(ciListings), ordered: true}
+		if scope != "" {
+			// Main's listings at the rows it matched, for the finding-6 fallback (DeriveCIResults).
+			set.mainListings = reader.mainScopedListings(ctx, attributed, scope)
+			if generation != reader.fills.generation {
+				continue
+			}
+		}
 		for _, head := range attributed {
 			if head.Open {
 				set.add(head)
@@ -1366,7 +1378,7 @@ func (s *Server) issueCIHeads(ctx context.Context, issueKey, scope string, reade
 			sortCIHeads(set.heads)
 			return set.withNamedCommit(attributed, reader.at), nil
 		}
-		ordered := reader.mergedInOrder(ctx, attributed)
+		ordered := reader.mergedInOrderAsMain(ctx, attributed, scope)
 		if generation != reader.fills.generation {
 			continue
 		}

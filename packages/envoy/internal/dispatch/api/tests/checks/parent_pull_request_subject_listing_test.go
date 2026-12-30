@@ -127,14 +127,16 @@ func assertCreditedAtH1(t *testing.T, r *parentMatrixRig, want int) {
 // its head's repository, decides the check at the open #70, and reads the listener's record of the
 // fork: where the listener holds it, the read asks GitHub nothing (fewer requests than main, the
 // same answer); where it holds none, the read lists the fork's check runs once and answers as main.
-// The control is the same read without #70, main's rows: it lists the fork once in both cases.
+// Each holds for the issue's results read and for the read at the named commit H1 (results?at=),
+// which takes its heads apart (issueCIHeads). The control is the same read without #70, main's
+// rows: it lists the fork once in every case.
 //
 // Mutant: no fallback (mainScopedListings returns nil), so with no record the read lists nothing
 // and answers from the absent record, not from GitHub's runs.
 func TestAForkScopedReadListsTheForkWhereTheListenerHoldsNoRecordBesideAnOpenParent(t *testing.T) {
 	t.Parallel()
 	check := apitest.CheckStatesBlock("unit", apitest.CiCheckOrdinary+` ci_check="`+apitest.CheckStatesJob+`" ci_repo="`+matrixFork+`"`, "The fork runs the unit job.")
-	read := func(t *testing.T, parentRow, recorded bool) (line string, fork, parent int) {
+	read := func(t *testing.T, parentRow, recorded bool, query string) (line string, fork, parent int) {
 		t.Helper()
 		r, github := newPreSwitchParentRig(t, check, true, map[string][]map[string]any{
 			matrixFork:   {apitest.CompletedRun(902, apitest.CheckStatesJob, "failure")},
@@ -153,42 +155,48 @@ func TestAForkScopedReadListsTheForkWhereTheListenerHoldsNoRecordBesideAnOpenPar
 			r.Listener.Webhook("acme", "widgets", 71, apitest.EachHeadH1, apitest.CheckStatesJob, 902, "completed", "failure", apitest.CiRunCompletedAt)
 		}
 		assertCreditedAtH1(t, r, credited)
-		line, made := subjectLineAtH1(t, r, github, "unit")
+		line, made := subjectLineAtH1(t, r, github, "unit", query)
 		return line, githubRequestsTo(made, "/repos/"+matrixFork+"/commits/"+apitest.EachHeadH1+"/check-runs"),
 			githubRequestsTo(made, "/repos/"+matrixParent+"/commits/"+apitest.EachHeadH1+"/check-runs")
 	}
-	for _, recorded := range []bool{true, false} {
-		name := "the listener holds no record"
-		if recorded {
-			name = "the listener holds the fork's record"
-		}
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			mainLine, mainFork, mainParent := read(t, false, recorded)
-			if mainFork != 1 || mainParent != 0 {
-				t.Fatalf("control: main's rows listed the fork %d times and the parent %d times, want 1 and 0", mainFork, mainParent)
-			}
-			line, fork, parent := read(t, true, recorded)
-			want := 1
+	for _, at := range []string{"", "?at=" + apitest.EachHeadH1} {
+		for _, recorded := range []bool{true, false} {
+			name := "the listener holds no record"
 			if recorded {
-				want = 0
+				name = "the listener holds the fork's record"
 			}
-			if fork != want || parent != 0 {
-				t.Errorf("the read listed the fork's check runs %d times and the parent's %d times, want %d and 0", fork, parent, want)
+			if at != "" {
+				name += ", read at H1"
 			}
-			if line != mainLine {
-				t.Errorf("the check reads %q, main's rows read %q", line, mainLine)
-			}
-		})
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				mainLine, mainFork, mainParent := read(t, false, recorded, at)
+				if mainFork != 1 || mainParent != 0 {
+					t.Fatalf("control: main's rows listed the fork %d times and the parent %d times, want 1 and 0", mainFork, mainParent)
+				}
+				line, fork, parent := read(t, true, recorded, at)
+				want := 1
+				if recorded {
+					want = 0
+				}
+				if fork != want || parent != 0 {
+					t.Errorf("the read listed the fork's check runs %d times and the parent's %d times, want %d and 0", fork, parent, want)
+				}
+				if line != mainLine {
+					t.Errorf("the check reads %q, main's rows read %q", line, mainLine)
+				}
+			})
+		}
 	}
 }
 
-// subjectLineAtH1 reads r's results once and gives check blockID's answer at its subject at H1,
-// whichever row that is, and the requests GitHub took during the read.
-func subjectLineAtH1(t *testing.T, r *parentMatrixRig, github *githubtest.Counter, blockID string) (string, []githubtest.Request) {
+// subjectLineAtH1 reads r's results once, with query appended to the path ("" for none), and gives
+// check blockID's answer at its subject at H1, whichever row that is, and the requests GitHub took
+// during the read.
+func subjectLineAtH1(t *testing.T, r *parentMatrixRig, github *githubtest.Counter, blockID, query string) (string, []githubtest.Request) {
 	t.Helper()
 	before := len(github.Requests())
-	response := apitest.DispatchRequest(t, r.route, http.MethodGet, "/api/v1/issues/"+r.Issue+"/results", nil, "alice")
+	response := apitest.DispatchRequest(t, r.route, http.MethodGet, "/api/v1/issues/"+r.Issue+"/results"+query, nil, "alice")
 	made := github.Requests()[before:]
 	if response.Code != http.StatusOK {
 		t.Fatalf("read the results of %s: status=%d body=%s", r.Issue, response.Code, response.Body.String())

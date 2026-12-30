@@ -14,14 +14,28 @@ const (
 
 var unrecordedBackoff = retry.Backoff{Base: UnrecordedRetry, Cap: UnrecordedRetryMax}
 
+// headKey keys a head's wait: its own read where scoped is empty, else its scoped whole read of the
+// repository keyed scoped, so a failed read of one repository holds that read alone, as main held
+// the wait of each of the rows a parent-keyed row stands for apart.
 type headKey struct {
 	repo   string
 	number int
 	sha    string
+	scoped string
 }
 
 func (h unreadHead) key() headKey {
-	return headKey{repo: h.repo, number: h.number, sha: h.sha}
+	return headKey{repo: h.repo, number: h.number, sha: h.sha, scoped: h.scopedKey}
+}
+
+// waitRepo is how the pass's queries name k's wait: the row's repo for its own read, and the row's
+// repo and the scoped read's key joined by '|', which no repository name holds, for a scoped read
+// (scopedReadWaits).
+func (k headKey) waitRepo() string {
+	if k.scoped == "" {
+		return k.repo
+	}
+	return k.repo + "|" + k.scoped
 }
 
 type headWait struct {
@@ -97,12 +111,13 @@ func (r *Reconciler) waitingHeads(now time.Time, marks bool) pendingHeads {
 			continue
 		}
 		if now.Before(due) {
-			pending.waitRepos = append(pending.waitRepos, key.repo)
+			pending.waitRepos = append(pending.waitRepos, key.waitRepo())
 			pending.waitNumbers = append(pending.waitNumbers, int64(key.number))
 			pending.waitSHAs = append(pending.waitSHAs, key.sha)
 			continue
 		}
-		if !marks {
+		// The read order joins a row by its own read's wait alone, so each row joins once.
+		if !marks && key.scoped == "" {
 			pending.readRepos = append(pending.readRepos, key.repo)
 			pending.readNumbers = append(pending.readNumbers, int64(key.number))
 			pending.readSHAs = append(pending.readSHAs, key.sha)

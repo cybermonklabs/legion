@@ -124,9 +124,11 @@ func (c *ComparisonReader) headBases(ctx context.Context, check displaymodel.Che
 // rows: main matched a scope by a row's own repository alone, where this read also matches a row by
 // its head's repository (repositoryHeads), such as an installed parent's open pull request whose head
 // is the fork's commit. Main's subjects were the open rows kept under the scope, else the newest
-// merged one there, as pullRequestBases chooses. It is nil where both reads match the same rows, as
-// the read's own listings are main's there. A read lists a repository by these listings only where
-// the listener holds no record of it (DeriveCIResults), so it asks GitHub no more than main.
+// merged one there, as pullRequestBases chooses, and, in a read at a named commit, each of those rows
+// at that commit (issueCIHeads' withNamedCommit) where main had an order. It is nil where both reads
+// match the same rows, as the read's own listings are main's there. A read lists a repository by
+// these listings only where the listener holds no whole record of it (DeriveCIResults), so it asks
+// GitHub no more than main.
 func (c *ComparisonReader) mainScopedListings(ctx context.Context, heads []delivery.AttributedHead, scope string) ciListings {
 	own := slices.DeleteFunc(slices.Clone(heads), func(head delivery.AttributedHead) bool {
 		return !strings.EqualFold(head.Repo, scope)
@@ -135,8 +137,16 @@ func (c *ComparisonReader) mainScopedListings(ctx context.Context, heads []deliv
 		return nil
 	}
 	open := slices.ContainsFunc(own, func(head delivery.AttributedHead) bool { return head.Open })
-	_, subjects := pullRequestBases(own, nil, open, open || c.mergedInOrder(ctx, own))
+	ordered := open || c.mergedInOrder(ctx, own)
+	_, subjects := pullRequestBases(own, nil, open, ordered)
 	_, listings := ciHeadsOf(subjects)
+	if ordered && c.at != NoCommitNamed {
+		for _, row := range own {
+			if row.HeadSHA == c.at {
+				listings.add(row.Newest(), ciOrdinaryRepo(row))
+			}
+		}
+	}
 	return listings
 }
 

@@ -82,10 +82,14 @@ type ScopedCIReadState struct {
 // read on each of the rows this row stands for: the fork-keyed row and the parent-keyed row.
 type ScopedCIReads map[string]ScopedCIReadState
 
-// Of is the scoped read of repo, with Repo set; the zero state where the row holds none.
-func (s ScopedCIReads) Of(repo string) ScopedCIReadState {
+// Of is the scoped read of repo, with Repo set; the zero state where the row holds none, or where
+// s is nil.
+func (s *ScopedCIReads) Of(repo string) ScopedCIReadState {
+	if s == nil {
+		return ScopedCIReadState{}
+	}
 	key := strings.ToLower(repo)
-	state, held := s[key]
+	state, held := (*s)[key]
 	if !held {
 		return ScopedCIReadState{}
 	}
@@ -93,25 +97,28 @@ func (s ScopedCIReads) Of(repo string) ScopedCIReadState {
 	return state
 }
 
-// scopedCIReadEntries are the entries of h's scoped reads (ci_read_whole_scoped, a jsonb object
-// keyed by lowercased repository) as rows e(key, value).
-const scopedCIReadEntries = `jsonb_each(coalesce(h.ci_read_whole_scoped, '{}'::jsonb)) e`
+// ScopedCIReadEntries are the entries of h's scoped reads (ci_read_whole_scoped, a jsonb object
+// keyed by lowercased repository) as rows e(key, value); none where the column holds no object.
+const ScopedCIReadEntries = `jsonb_each(case when jsonb_typeof(h.ci_read_whole_scoped) = 'object'
+	then h.ci_read_whole_scoped else '{}'::jsonb end) e`
 
 const currentScopedCIEntry = `(e.value->>'sha' = h.head_sha)`
 
-const pendingScopedCIEntry = `(` + currentScopedCIEntry + ` and e.value->>'done' is distinct from 'true')`
+// PendingScopedCIEntry holds for an entry e of ScopedCIReadEntries that is unanswered at h's head.
+const PendingScopedCIEntry = `(` + currentScopedCIEntry + ` and e.value->>'done' is distinct from 'true')`
+
+// ScopedCIReadAsks is the request count of an entry e of ScopedCIReadEntries, 0 where it holds none.
+const ScopedCIReadAsks = `coalesce((e.value->>'asks')::bigint, 0)`
 
 // CurrentScopedCIReads is h's scoped reads at its head as a jsonb object keyed by repository, null
 // where it holds none.
-const CurrentScopedCIReads = `(select jsonb_object_agg(e.key, e.value) from ` + scopedCIReadEntries + ` where ` + currentScopedCIEntry + `)`
+const CurrentScopedCIReads = `(select jsonb_object_agg(e.key, e.value) from ` + ScopedCIReadEntries + ` where ` + currentScopedCIEntry + `)`
 
-// PendingScopedCIRead holds where h holds an unanswered scoped read at its head.
-const PendingScopedCIRead = `exists (select 1 from ` + scopedCIReadEntries + ` where ` + pendingScopedCIEntry + `)`
-
-// PendingScopedCIReadsOf selects, for each unanswered scoped read of h at its head, in key order,
-// what: an expression over the entry e(key, value), aggregated to an array (empty where none).
-func PendingScopedCIReadsOf(what, elem string) string {
-	return `coalesce((select array_agg(` + what + ` order by e.key) from ` + scopedCIReadEntries + ` where ` + pendingScopedCIEntry + `), '{}'::` + elem + `[])`
+// ScopedCIReadsWhere selects, for each entry e(key, value) of h's scoped reads for which where
+// holds, in key order, what: an expression over the entry, aggregated to an array of elem (empty
+// where none). Calls with the same where list the same entries in the same order.
+func ScopedCIReadsWhere(what, elem, where string) string {
+	return `coalesce((select array_agg(` + what + ` order by e.key) from ` + ScopedCIReadEntries + ` where ` + where + `), '{}'::` + elem + `[])`
 }
 
 const matchedCIForkRepair = `(h.ci_fork_repair->>'sha' = h.head_sha
@@ -135,6 +142,7 @@ const ciForkSpelling = `coalesce(nullif(h.ci_fork_repair->>'spelling', ''), h.ci
 // read it under: the row's own repo, its read_via, or its CI repair's fork as the read-through
 // spelled it, where the lowercased key names one of them; else its head_repo; else the key.
 func ScopedCIReadRepo(key string) string {
+	key = `lower(` + key + `)`
 	return `(case
 	when ` + key + ` = lower(h.repo) then h.repo
 	when ` + key + ` = lower(h.read_via) then h.read_via
@@ -189,7 +197,7 @@ func RequestScopedCIWholeReads(ctx context.Context, q dbWriter, reads []ScopedCI
 			select distinct on (h.repo, h.number, asked.record_repo)
 				h.repo, h.number, asked.sha, asked.record_repo, asked.webhook_at,
 				case when h.ci_read_whole_scoped->asked.record_repo->>'sha' = h.head_sha
-					then (h.ci_read_whole_scoped->asked.record_repo->>'asks')::bigint else 0 end as asks
+					then coalesce((h.ci_read_whole_scoped->asked.record_repo->>'asks')::bigint, 0) else 0 end as asks
 			from locked h
 			join requests asked on asked.repo = lower(h.repo) and asked.number = h.number and asked.sha = h.head_sha
 			where asked.record_repo in (lower(h.repo), lower(pull_request_head_repository(h.repo, h.head_repo, h.read_via)))
@@ -205,7 +213,7 @@ func RequestScopedCIWholeReads(ctx context.Context, q dbWriter, reads []ScopedCI
 			from v group by v.repo, v.number
 		)
 		update pull_request_heads h set ci_read_whole_scoped = coalesce((
-			    select jsonb_object_agg(e.key, e.value) from `+scopedCIReadEntries+` where `+currentScopedCIEntry+`
+			    select jsonb_object_agg(e.key, e.value) from `+ScopedCIReadEntries+` where `+currentScopedCIEntry+`
 			), '{}'::jsonb) || wanted.entries
 		from wanted where h.repo = wanted.repo and h.number = wanted.number`, repos, numbers, shas, records, webhooks); err != nil {
 		return fmt.Errorf("ask a scoped whole CI read of %s#%d at %s and %d more: %w", reads[0].Repo, reads[0].Number, reads[0].SHA, len(reads)-1, err)
@@ -222,7 +230,7 @@ func AnswerScopedCIWholeRead(ctx context.Context, q dbWriter, repo string, numbe
 			(h.ci_read_whole_scoped->lower($4::text)) || '{"done":true}'::jsonb)
 		where lower(h.repo) = lower($1) and h.number = $2 and h.state = 'open' and h.head_sha = $3
 		  and h.ci_read_whole_scoped->lower($4::text)->>'sha' = h.head_sha
-		  and (h.ci_read_whole_scoped->lower($4::text)->>'asks')::bigint = $5
+		  and coalesce((h.ci_read_whole_scoped->lower($4::text)->>'asks')::bigint, 0) = $5
 		  and h.ci_read_whole_scoped->lower($4::text)->>'done' is distinct from 'true'`, repo, number, sha, recordRepo, asks); err != nil {
 		return fmt.Errorf("answer the whole CI read of %s#%d at %s in %s: %w", repo, number, sha, recordRepo, err)
 	}

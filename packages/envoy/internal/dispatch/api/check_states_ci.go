@@ -309,8 +309,18 @@ func checkStatesListenerCIAt(ctx context.Context, records delivery.CIRecords, he
 		}
 	}
 	combineFormerCIFailures(answers, former)
+	// A clear yields to a request for the same read made in this settle: a row's own whole read to
+	// its own ask or keep, a scoped read to a scoped ask of the same repository. A scoped ask of
+	// another repository leaves the clear standing, as main's two rows kept their reads apart.
 	whole.clear = slices.DeleteFunc(whole.clear, func(row checkStateAnsweredRead) bool {
-		return slices.Contains(whole.ask, row.checkStatePRRow) || slices.Contains(whole.keep, row.checkStatePRRow)
+		requests := whole.scoped[row.checkStatePRRow]
+		if row.recordRepo != "" {
+			return slices.ContainsFunc(requests, func(request delivery.ScopedCIWholeRead) bool {
+				return strings.EqualFold(request.RecordRepo, row.recordRepo)
+			})
+		}
+		return slices.Contains(whole.keep, row.checkStatePRRow) ||
+			(len(requests) == 0 && slices.Contains(whole.ask, row.checkStatePRRow))
 	})
 	if err := read.persistFailures(ctx, head, answers); err != nil {
 		failed = append(failed, err)
@@ -508,13 +518,16 @@ func checkStatesListenerRecordAt(ctx context.Context, records delivery.CIRecords
 		row := checkStatePRRow{repo: pr.RowRepo, number: pr.Number}
 		// A row keyed under another repository holds a scoped read per record repository, beside
 		// its own whole read, as main held a whole read on each of the rows it kept: each is asked
-		// and answered on its own. Its own whole read, where one stands at this head, is cleared or
-		// kept as any row's is (the switch below), and does not hold back a scoped read.
+		// and answered on its own. Its own whole read repairs one repository (OrdinaryRepo), so only
+		// the group that reads that repository's record clears or keeps it, as any row's is (the
+		// switch below); while it stands at this head, that group asks no scoped read of it.
 		if row.repo != "" && !strings.EqualFold(row.repo, head.Repo) {
+			ownRepo := strings.EqualFold(pr.OrdinaryRepo, record)
+			ownStands := ownRepo && pr.WholeRead == head.Sha
 			switch {
-			case settled && pr.WholeRead == head.Sha:
+			case ownStands && settled:
 				whole.clear = append(whole.clear, checkStateAnsweredRead{checkStatePRRow: row, asks: pr.WholeAsks})
-			case !settled && needsRead && pr.WholeRead == head.Sha:
+			case ownStands && needsRead:
 				whole.keep = append(whole.keep, row)
 			}
 			scope := pr.ScopedReads.Of(record)
@@ -527,7 +540,7 @@ func checkStatesListenerRecordAt(ctx context.Context, records delivery.CIRecords
 				if settled {
 					whole.clear = append(whole.clear, checkStateAnsweredRead{checkStatePRRow: row, asks: scope.Asks, recordRepo: scope.Repo})
 				}
-			case !settled && needsRead && (scope.Repo == "" || webhookAt > scope.WebhookAt):
+			case !settled && needsRead && !ownStands && (scope.Repo == "" || webhookAt > scope.WebhookAt):
 				whole.ask = append(whole.ask, row)
 				whole.addScoped(row, delivery.ScopedCIWholeRead{
 					CIWholeRead: delivery.CIWholeRead{Repo: row.repo, Number: row.number, SHA: head.Sha},
