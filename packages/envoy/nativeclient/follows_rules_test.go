@@ -1151,6 +1151,58 @@ func (r *followRun) waitsToEnd(d time.Duration) {
 	}
 }
 
+func TestFollows_FO18_NoPauseHoldsTheEnd(t *testing.T) {
+	t.Parallel()
+	overtaken := func(lists int) func(t *testing.T) *followRun {
+		return func(t *testing.T) *followRun {
+			r := signedInWith(t, topicC)
+			r.wishes(topicA, false)
+			r.contends(lists, contested("l1", "", topicC))
+			r.hears(changedList("l1", 90, topicC))
+			return r
+		}
+	}
+	passive := func(a *native.SessionCallAnswer[native.SessionListResult]) func(t *testing.T) *followRun {
+		return func(t *testing.T) *followRun {
+			r := holdsAForeignList(t)
+			r.beats("l1", 0)
+			r.brings("asks for a token")
+			r.f.renewed("ours", r.now)
+			r.brings("list on l1:14")
+			r.f.answered(r.f.call.number, a, r.now)
+			return r
+		}
+	}
+	others := foreignList(15)
+	refused := func(code string) func(t *testing.T) *followRun {
+		return func(t *testing.T) *followRun {
+			r := signedInWith(t, topicC)
+			r.wishes(topicA, false)
+			r.f.next(r.now)
+			r.isRefused(code, 20000)
+			return r
+		}
+	}
+	for name, begins := range map[string]func(t *testing.T) *followRun{
+		"one changed":                      overtaken(1),
+		"two of them":                      overtaken(2),
+		"five of them":                     overtaken(5),
+		"a passive list was changed":       passive(&native.SessionCallAnswer[native.SessionListResult]{Result: &others}),
+		"a passive list had no answer":     passive(nil),
+		"the service names a wait":         refused(native.SessionCallRefusalUnavailable),
+		"the next heartbeat would free it": refused(native.SessionCallRefusalBadRequest),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := begins(t)
+			r.f.end(r.now.Add(4 * time.Second))
+			if due := r.f.next(r.now); due.list == nil || due.list.End == "" {
+				t.Fatalf("after the host's word %+v goes, want the end of the list", due.list)
+			}
+		})
+	}
+}
+
 func TestFollows_FO18_TheEndWaitsForTheSignInThatIsOut(t *testing.T) {
 	t.Parallel()
 	for name, run := range map[string]struct {

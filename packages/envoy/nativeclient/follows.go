@@ -385,7 +385,7 @@ func (f *follows) mailCame() { f.mailless = 0 }
 func (f *follows) end(until time.Time) {
 	f.ending, f.endsBy, f.endPause, f.tokenAsked = true, until, endPauseMost, false
 	f.changes, f.news, f.given = nil, nil, false
-	f.asksHost, f.adoption, f.recovery = false, nil, followRecovery{}
+	f.asksHost, f.adoption, f.recovery, f.pauses = false, nil, followRecovery{}, followPauses{}
 }
 
 func (f *follows) maySignIn(s followSent) bool {
@@ -703,11 +703,12 @@ func (f *follows) isStored(number uint64, r *native.SessionListResult, now time.
 }
 
 func (f *follows) endsWhatIsThrough(now time.Time) {
-	if f.isThrough(now) {
+	isThrough := f.isThrough(now)
+	if isThrough || f.isPassive() {
 		f.pauses = followPauses{}
-		if f.call.number == 0 && f.call.at.After(now) {
-			f.call.at = f.call.earliest(now)
-		}
+	}
+	if isThrough && f.call.number == 0 && f.call.at.After(now) {
+		f.call.at = f.call.earliest(now)
 	}
 	if !slices.ContainsFunc(f.changes, func(c *followChange) bool { return !c.ends }) {
 		f.oneByOne = false

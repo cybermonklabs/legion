@@ -1268,3 +1268,26 @@ func TestFollows_FO24_ASecondChangedOfAnotherLogWaitsForItsPause(t *testing.T) {
 		})
 	}
 }
+
+func TestFollows_FO24_APassiveListWithoutAnAnswerGoesWithGrowingPauses(t *testing.T) {
+	t.Parallel()
+	for name, a := range map[string]*native.SessionCallAnswer[native.SessionListResult]{
+		"the answer cannot be read":      nil,
+		"a changed comes without a list": {Result: &native.SessionListResult{Status: native.SessionListStatusChanged}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := holdsAForeignList(t)
+			r.beats("l1", 0)
+			r.brings("asks for a token")
+			r.f.renewed("ours", r.now)
+			for _, pause := range []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second, 30 * time.Second, 30 * time.Second} {
+				r.brings("list on l1:14")
+				r.f.answered(r.f.call.number, a, r.now)
+				r.now = r.now.Add(pause - time.Nanosecond)
+				r.brings()
+				r.now = r.now.Add(time.Nanosecond)
+			}
+		})
+	}
+}

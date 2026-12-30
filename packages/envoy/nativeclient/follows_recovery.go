@@ -292,7 +292,7 @@ func (f *follows) noList(r *native.SessionListResult, now time.Time) {
 }
 
 func (f *follows) isThrough(now time.Time) bool {
-	return f.isPassive() || f.state() == listRests && !f.goes(now) && !slices.ContainsFunc(f.changes, f.isHeld)
+	return f.state() == listRests && !f.goes(now) && !slices.ContainsFunc(f.changes, f.isHeld)
 }
 
 func (f *follows) pausesEndWith(stored followSent) {
