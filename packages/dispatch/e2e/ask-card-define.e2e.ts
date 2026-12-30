@@ -47,6 +47,7 @@ import {
   TESTER,
   tester,
 } from "./ask-card";
+import { setDefaultFont } from "./default-font";
 import { connectedDot, documentEditor, selectTextIn } from "./editor";
 import { modelRequests, releaseModelCalls, setModelRules } from "./fake-model-helpers";
 import { sql } from "./psql";
@@ -618,11 +619,7 @@ for (const pointer of ["mouse", "touch"] as const) {
     });
     try {
       const page = await alice.newPage();
-      await page.addInitScript(() => {
-        document.addEventListener("DOMContentLoaded", () => {
-          document.documentElement.style.fontSize = "32px";
-        });
-      });
+      await setDefaultFont(page, 32);
       const hand = await openSurface(page, "reading pane", seeded, "phone");
       if (pointer === "touch") await hand.question.tap();
       await selectWords(hand.question, WORDS);
@@ -633,6 +630,81 @@ for (const pointer of ["mouse", "touch"] as const) {
     }
   });
 }
+
+function pressesRoundTheBar(page: Page) {
+  return page.locator("[data-selection-bar]").evaluate((bar) => {
+    const box = bar.getBoundingClientRect();
+    return [...bar.querySelectorAll<HTMLElement>("[data-selection-action]")].map((action) => {
+      const { left, width } = action.getBoundingClientRect();
+      const takes = (y: number) =>
+        action.contains(document.elementFromPoint(left + width / 2, y)) ? 1 : 0;
+      let above = 0;
+      let below = 0;
+      for (let by = 1; by <= 12; by += 1) {
+        above += takes(box.top - by);
+        below += takes(box.bottom + by);
+      }
+      return {
+        action: action.dataset.selectionAction,
+        above,
+        below,
+        edges: [takes(box.top + 2), takes(box.bottom - 2)],
+      };
+    });
+  });
+}
+
+// SLOW(>=2s): a seed and a page.
+test("beside a touch screen the bar over words selected by mouse takes a press over its whole height and none outside it", async ({
+  browser,
+}) => {
+  await seedProject();
+  const seeded = await seedSurface("reading pane");
+  const alice = await asUser(browser, "alice", { hasTouch: true });
+  try {
+    const page = await alice.newPage();
+    const hand = await openSurface(page, "reading pane", seeded);
+    await hand.question.click();
+    await selectWords(hand.question, WORDS);
+    await expect(barActions(page)).toHaveText(["Quote replyq", "Defined"]);
+    expect(await pressesRoundTheBar(page)).toEqual([
+      { above: 0, action: "Quote reply", below: 0, edges: [1, 1] },
+      { above: 0, action: "Define", below: 0, edges: [1, 1] },
+    ]);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): a seed and a page.
+test("the bar over words selected by mouse stays on one row above them when the window gets narrower", async ({
+  browser,
+}) => {
+  await seedProject();
+  const seeded = await seedSurface("reading pane");
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const hand = await openSurface(page, "reading pane", seeded);
+    await selectWords(hand.question, WORDS);
+    await expect(barActions(page)).toHaveText(["Quote replyq", "Defined"]);
+    const stands = () =>
+      page.locator("[data-selection-bar]").evaluate((bar) => {
+        const { bottom, height } = bar.getBoundingClientRect();
+        const line = window.getSelection()?.getRangeAt(0).getClientRects()[0];
+        return { height, overTheWords: Math.round((line?.top ?? Number.NaN) - bottom) };
+      });
+    const before = await stands();
+    expect(before.overTheWords).toBe(4);
+    const box = await page.locator("[data-selection-bar]").boundingBox();
+    if (box === null) throw new Error("the bar is not drawn");
+    const width = Math.floor(box.x + box.width / 2);
+    await page.setViewportSize({ height: 900, width });
+    await expect.poll(stands, { message: `the bar in a window of ${width} px` }).toEqual(before);
+  } finally {
+    await alice.close();
+  }
+});
 
 const REFERENCED_TITLE = "Mirror cutover";
 

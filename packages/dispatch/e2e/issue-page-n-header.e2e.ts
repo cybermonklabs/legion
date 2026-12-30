@@ -5,6 +5,7 @@
 import { assigneeControlName } from "../web/src/features/issue/AssigneeControl";
 import { PULL_REQUEST_STATE_WORDS } from "../web/src/features/issue-page/page-words";
 import { getIssue, getMyState, patchIssue, requestApproval } from "./api";
+import { setDefaultFont } from "./default-font";
 import { filterRow, gotoIssue, phase } from "./issue-page";
 import { DESKTOP, expectOpeningLanded, focusThePage } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
@@ -301,14 +302,10 @@ test("under a default font of 32 px the header draws each label it holds whole",
 }) => {
   await phase(browser, seedHeader, async (page, seeded) => {
     await patchIssue(seeded.key, { labels: [...HEADER_LABELS] });
-    await page.context().addInitScript(() => {
-      document.addEventListener("DOMContentLoaded", () => {
-        document.documentElement.style.fontSize = "32px";
-      });
-    });
     await page.setViewportSize(DESKTOP);
     await gotoIssue(page, `/issues/${seeded.key}`);
     await expectHeaderDrawn(page);
+    await setDefaultFont(page, 32);
     const drawn = await settledValue("the header's labels under a font of 32 px", () =>
       labelsAgainstTheCount(page)
     );
