@@ -516,10 +516,15 @@ func (s *Store) TaskSessionOwed(ctx context.Context, d supervise.Delivery) (bool
 
 func TaskClaimHeld(ctx context.Context, pool *Pool, token claim.Token) (bool, error) {
 	return ReadOnly(ctx, pool, "read the claim’s task custody", func(ctx context.Context, tx pgx.Tx) (bool, error) {
-		var held bool
-		err := tx.QueryRow(ctx, `select exists (select 1 from task_agent_launches where claim_token = $1)`, token).Scan(&held)
-		return held, err
+		return TaskClaimHeldTx(ctx, tx, token)
 	})
+}
+
+// TaskClaimHeldTx reads task custody in the caller's transaction.
+func TaskClaimHeldTx(ctx context.Context, tx pgx.Tx, token claim.Token) (bool, error) {
+	var held bool
+	err := tx.QueryRow(ctx, `select exists (select 1 from task_agent_launches where claim_token = $1)`, token).Scan(&held)
+	return held, err
 }
 
 // TaskClaimsHeld reads which of tokens hold task custody, as HasTaskClaim reads one.

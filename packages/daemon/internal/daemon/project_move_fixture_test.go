@@ -1,12 +1,17 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -15,9 +20,13 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/dispatchwire/report"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -180,6 +189,263 @@ func (m *projectMove) awaitLaunchInFlight(t *testing.T, issue idleRigIssue) {
 func moveConfiguration(cfg *config.Config) {
 	cfg.ControllerLaunch = config.ControllerLaunchDaemon
 	cfg.WorkerWakesPerMinute, cfg.WorkerWakeBurst = 1200, 1
+}
+
+const moveBackTask = "implement"
+const moveBackTaskKey = "default/" + moveBackTask
+
+type moveBackTaskWorkflow struct {
+	team, attempt, importID string
+	snapshot                dispatch.WorkflowSnapshot
+	take                    dispatch.TaskTake
+}
+
+func seedMoveBackWorkflows(r *idleWakeRig) {
+	t := r.t
+	t.Helper()
+	ctx := t.Context()
+	st := openOutboxStore(t, r.pool)
+	workflows := make(map[string]*moveBackTaskWorkflow, len(r.issues))
+	for _, issue := range r.issues {
+		key, worker := issue.key, r.token(issue)
+		r.board.feed(key, 1)
+		r.board.mu.Lock()
+		body := r.board.issueBody(key)
+		r.board.mu.Unlock()
+		r.board.storeNext(map[string]any{"issue_key": key, "project": r.cfg.Project, "seq": 1, "type": "issue.created",
+			"actor": map[string]string{"kind": "user", "id": "operator"}, "notify": true, "created_at": time.Now().UTC(), "payload": body})
+
+		brief := "Implement " + key + "."
+		const generation = 1
+		version := record.PlanVersion{Issue: key, Generation: generation, Source: record.PlanSourceDefault, GivenAt: time.Now().UTC()}
+		task := record.PlanTask{Issue: key, Generation: generation, Task: moveBackTask, BlockText: brief, State: record.TaskRunning,
+			Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, Merges: true}
+		step := record.PlanStep{Issue: key, Generation: generation, Task: task.Task, Position: 1, Role: string(claim.RoleImplementer),
+			Type: stepplan.TypeImplementation, AgentKey: string(claim.RoleImplementer), Agent: claim.Agent(claim.RoleImplementer)}
+		if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+			return seedRunningPlan(ctx, tx, r.records, version, []record.PlanTask{task}, []record.PlanStep{step},
+				map[string]record.RunEntry{task.Task: {Entry: 1, Task: brief}}, map[string]claim.Token{task.Task: worker})
+		}); err != nil {
+			t.Fatalf("seed the retained V34 implementation of %s: %v", key, err)
+		}
+		run := roleEntryRun(t, r.pool, key, claim.RoleImplementer)
+		if run.Mark != record.RunOpen || run.Claim != worker || run.Kept.ID == "" {
+			t.Fatalf("retained implementation of %s = %+v, want an open V34 run of %s", key, run, worker)
+		}
+		legacy, err := store.ReadTaskImportPreparedBasis(ctx, r.pool, key, generation)
+		if err != nil {
+			t.Fatalf("read the retained V34 rows of %s: %v", key, err)
+		}
+		tasks, err := json.Marshal([]legacyTaskDefinition{{
+			WorkflowTask: dispatch.WorkflowTask{ID: task.Task, Role: step.Role, Type: string(step.Type),
+				Agent: step.AgentKey, Needs: []string{}, Merges: new(true)},
+			Generation: generation, LegacyTask: task.Task, Place: step.Position, Body: brief,
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		fixture := &moveBackTaskWorkflow{attempt: run.Kept.ID}
+		if err := r.pool.QueryRow(ctx, `insert into task_workflow_imports (issue, project, import_id, generation, tasks, legacy)
+			values ($1, $2, gen_random_uuid(), $3, $4, $5) returning import_id::text`,
+			key, r.cfg.Project, generation, tasks, legacy).Scan(&fixture.importID); err != nil {
+			t.Fatalf("stage the V34 import of %s: %v", key, err)
+		}
+		fixture.team, err = st.EnsureAdmittedTaskTeamRun(ctx, r.cfg.Project, key)
+		if err != nil || fixture.team == "" {
+			t.Fatalf("seed native custody for admitted issue %s: team=%q, error=%v", key, fixture.team, err)
+		}
+		workflows[key] = fixture
+	}
+	var mu sync.Mutex
+	server := httptest.NewServer(sharedScratchBroker().answersWhoami(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		key := issueOfDispatchPath(req.URL.Path)
+		if task := workflows[key]; task != nil {
+			mu.Lock()
+			served := task.serve(w, req, r.board, key)
+			mu.Unlock()
+			if served {
+				return
+			}
+		}
+		r.board.ServeHTTP(w, req)
+	})))
+	t.Cleanup(server.Close)
+	r.cfg.DispatchURL = server.URL
+}
+
+func (f *moveBackTaskWorkflow) serve(w http.ResponseWriter, req *http.Request, board *liveDispatch, issue string) bool {
+	path := req.URL.Path
+	workflow := "/api/v2/issues/" + issue + "/workflow"
+	task := "/api/v2/issues/" + issue + "/tasks/" + moveBackTaskKey
+	launch, execution := strings.CutSuffix(path, "/execution")
+	run, number, launchPath := runLaunchOf(launch, issue)
+	refuse := func(why string) bool {
+		board.t.Errorf("move-back Dispatch fixture refused %s %s: %s", req.Method, path, why)
+		answerRefusal(w, http.StatusConflict, "RUN_REPORT_CONFLICT", why)
+		return true
+	}
+	changed := func() {
+		board.mu.Lock()
+		defer board.mu.Unlock()
+		board.appendEvent(issue, report.TaskChangedEvent, map[string]string{"kind": "daemon", "id": board.project},
+			func() map[string]any { return map[string]any{"task": moveBackTask} })
+	}
+	if req.Method == http.MethodPut && path == workflow+"/import" {
+		var input dispatch.TaskWorkflowImport
+		if err := json.NewDecoder(req.Body).Decode(&input); err != nil || input.ID != f.importID || input.TeamRun != f.team ||
+			input.Plan == nil || len(input.Plan.Tasks) != 1 || input.Plan.Tasks[0].ID != moveBackTask ||
+			len(input.Attempts) != 1 || input.Attempts[0].ID != f.attempt || !input.Attempts[0].Current ||
+			input.Attempts[0].TeamRun != f.team || len(input.Attempts[0].Launches) != 0 {
+			board.t.Errorf("V34 import of %s = %+v, error=%v, want the current run %s of team %s without a process yet", issue, input, err, f.attempt, f.team)
+			return refuse("the import does not match the retained run")
+		}
+		if f.snapshot.Plan == nil {
+			f.snapshot = importedWorkflowReadback(issue, board.project, input)
+			attempt := &f.snapshot.Attempts[0]
+			attempt.TaskKey, attempt.TeamProject = moveBackTaskKey, board.project
+			f.snapshot.Tasks = []dispatch.WorkflowTaskSlot{{ID: moveBackTask, Key: moveBackTaskKey, Role: string(claim.RoleImplementer),
+				TeamRun: f.team, Attempt: attempt.ID, ReadinessRevision: 1, LaunchReady: true}}
+		}
+		writeIdleRigJSON(w, dispatch.TaskWorkflowImportReceipt{ID: f.importID, Plan: f.snapshot.Plan.ID})
+		return true
+	}
+	if f.snapshot.Plan == nil {
+		return false
+	}
+	slot := &f.snapshot.Tasks[0]
+	attempt := &f.snapshot.Attempts[len(f.snapshot.Attempts)-1]
+	launchIndex := slices.IndexFunc(attempt.Launches, func(launch dispatch.WorkflowLaunch) bool {
+		return strconv.FormatUint(launch.Number, 10) == number
+	})
+	switch {
+	case req.Method == http.MethodGet && path == workflow:
+		board.mu.Lock()
+		view := board.rootWorkflow(issue)
+		board.mu.Unlock()
+		view.Repository, view.Plan, view.Tasks, view.Attempts = new(liveRepo), f.snapshot.Plan, f.snapshot.Tasks, f.snapshot.Attempts
+		writeIdleRigJSON(w, view)
+	case req.Method == http.MethodPost && path == task+"/take":
+		var input dispatch.TaskTake
+		if err := json.NewDecoder(req.Body).Decode(&input); err != nil || input.TeamRun != f.team ||
+			!liveUUID(input.RequestID) || len(input.DependencyInputs) != 0 {
+			return refuse("the take does not match the implementation")
+		}
+		if slot.Ready && input.ReadinessRevision == slot.ReadinessRevision {
+			next := dispatch.WorkflowAttempt{ID: importUUID(f.importID, input.RequestID), Task: attempt.Task, TaskKey: slot.Key,
+				PlanID: attempt.PlanID, Definition: attempt.Definition, TeamRun: f.team, TeamProject: board.project,
+				Previous: attempt.ID, Current: true}
+			f.snapshot.Attempts = append(f.snapshot.Attempts, next)
+			slot.Attempt, slot.TeamRun, slot.Ready, slot.LaunchReady = next.ID, f.team, false, true
+			slot.ReadinessRevision++
+			f.take = input
+			changed()
+		} else if slot.ClosedAt != nil || input.RequestID != f.take.RequestID || input.ReadinessRevision != f.take.ReadinessRevision {
+			return refuse("the take does not match the current readiness")
+		}
+		writeIdleRigJSON(w, dispatch.TaskGrant{Task: slot.Key, Attempt: slot.Attempt, TeamRun: f.team})
+	case req.Method == http.MethodPost && path == task+"/release/close":
+		var input dispatch.TaskReleaseClose
+		if err := json.NewDecoder(req.Body).Decode(&input); err != nil || input.Attempt != slot.Attempt || input.TeamRun != f.team ||
+			!liveUUID(input.ReleaseID) {
+			return refuse("the close does not match the held implementation")
+		}
+		ends := []dispatch.TaskLaunchEnd{}
+		for _, launch := range attempt.Launches {
+			if !launch.Retired {
+				ends = append(ends, dispatch.TaskLaunchEnd{Attempt: attempt.ID, Number: launch.Number})
+			}
+		}
+		if slot.ReleaseID != input.ReleaseID && slot.ClosedAt == nil {
+			slot.ReleaseID, slot.ClosedAt, slot.LaunchReady = input.ReleaseID, new(time.Now().UTC()), false
+			slot.ReadinessRevision++
+			changed()
+		}
+		writeIdleRigJSON(w, dispatch.TaskRelease{Task: slot.Key, ReleaseID: slot.ReleaseID, ClosedAt: slot.ClosedAt, Launches: ends, ScopeEndCensus: true})
+	case req.Method == http.MethodPost && path == task+"/release/open":
+		var input dispatch.TaskReleaseOpen
+		if err := json.NewDecoder(req.Body).Decode(&input); err != nil || input.TeamRun != f.team || input.ReleaseID != slot.ReleaseID ||
+			slot.ReleaseID == "" {
+			return refuse("the open does not match the held release")
+		}
+		if slot.ClosedAt != nil {
+			ends := []dispatch.TaskLaunchEnd{}
+			for _, launch := range attempt.Launches {
+				if !launch.Retired {
+					ends = append(ends, dispatch.TaskLaunchEnd{Attempt: attempt.ID, Number: launch.Number, BindingID: launch.BindingID})
+				}
+			}
+			if input.Ended == nil || !slices.Equal(input.Ended, ends) {
+				return refuse("the open does not prove the exact launch ended")
+			}
+			for i := range attempt.Launches {
+				attempt.Launches[i].Retired = true
+			}
+			attempt.Current = false
+			slot.ClosedAt, slot.Attempt, slot.TeamRun, slot.Ready = nil, "", "", true
+			slot.ReadinessRevision++
+			changed()
+		}
+		writeIdleRigJSON(w, dispatch.TaskRelease{Task: slot.Key, ReleaseID: slot.ReleaseID, Launches: []dispatch.TaskLaunchEnd{}})
+	case launchPath && execution && req.Method == http.MethodPut:
+		var input report.LaunchExecution
+		if err := json.NewDecoder(req.Body).Decode(&input); err != nil || input.TeamRun != f.team {
+			return refuse("the execution does not match the implementation's team")
+		}
+		at := slices.IndexFunc(f.snapshot.Attempts, func(a dispatch.WorkflowAttempt) bool { return a.ID == run })
+		if at < 0 || !slices.ContainsFunc(f.snapshot.Attempts[at].Launches, func(bound dispatch.WorkflowLaunch) bool {
+			return strconv.FormatUint(bound.Number, 10) == number && bound.BindingID == input.BindingID
+		}) {
+			return refuse("the execution does not name a bound implementation launch")
+		}
+		if input.ScopeEnd == nil {
+			w.WriteHeader(http.StatusNoContent)
+		} else {
+			writeIdleRigJSON(w, report.LaunchExecutionReceipt{ScopeEnd: input.ScopeEnd})
+		}
+	case launchPath && !execution && req.Method == http.MethodPut && req.URL.Query().Get("report_write_route") == report.DurableWriteRoute:
+		var body bytes.Buffer
+		var input report.Binding
+		if err := json.NewDecoder(io.TeeReader(req.Body, &body)).Decode(&input); err != nil {
+			return refuse("the launch binding is malformed")
+		}
+		if input.TeamRun == "" {
+			req.Body = io.NopCloser(&body)
+			return false
+		}
+		if !slot.LaunchReady || run != slot.Attempt || input.TeamRun != f.team || !liveUUID(input.BindingID) ||
+			input.ReadinessRevision != slot.ReadinessRevision || input.AgentKey != string(claim.RoleImplementer) ||
+			input.Repository != liveRepo || input.PullRequest != 0 || input.Revision != "" {
+			return refuse("the launch does not match the current implementation")
+		}
+		placement := &report.Placement{Workspace: "issue", PlaceKey: issue, Repository: liveRepo}
+		if launchIndex < 0 && number == "1" && len(attempt.Launches) == 0 {
+			attempt.Launches = append(attempt.Launches, dispatch.WorkflowLaunch{Number: 1, BindingID: input.BindingID,
+				Agent: input.AgentKey, Placement: placement, ReportWriteRoute: report.DurableWriteRoute})
+			launchIndex = 0
+		}
+		if launchIndex < 0 || attempt.Launches[launchIndex].BindingID != input.BindingID ||
+			attempt.Launches[launchIndex].Retired || input.Session != "" &&
+			attempt.Launches[launchIndex].Session != "" && attempt.Launches[launchIndex].Session != input.Session {
+			return refuse("the confirmation does not match the recorded launch")
+		}
+		if input.Session != "" {
+			attempt.Launches[launchIndex].Session = input.Session
+		}
+		writeIdleRigJSON(w, report.Confirmation{Placement: placement, ReportWriteRoute: report.DurableWriteRoute})
+	case launchPath && !execution && req.Method == http.MethodGet && req.URL.Query().Get("task") == slot.Key:
+		eligible := slot.LaunchReady && run == slot.Attempt && launchIndex >= 0 &&
+			req.Header.Get("X-Dispatch-Task-Team") == f.team &&
+			req.Header.Get("X-Dispatch-Task-Binding") == attempt.Launches[launchIndex].BindingID &&
+			attempt.Launches[launchIndex].Session != "" && req.Header.Get("X-Dispatch-Task-Session") == attempt.Launches[launchIndex].Session
+		if !eligible {
+			answerRefusal(w, http.StatusConflict, "RUN_REPORT_CONFLICT", "the launch is no longer eligible")
+			return true
+		}
+		writeIdleRigJSON(w, report.TaskLaunchEligibility{Eligible: true})
+	default:
+		return false
+	}
+	return true
 }
 
 func (m *projectMove) leaveWork(t *testing.T, move string) {

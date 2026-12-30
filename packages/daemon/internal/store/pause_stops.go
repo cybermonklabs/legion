@@ -131,12 +131,13 @@ func OwePauseLaunchTx(ctx context.Context, tx pgx.Tx, held Pause, stop PauseStop
 // says the project keeps a record of the worker's issue, so the resume queues the worker's start
 // row; the daemon asks the launch of a worker whose issue has none.
 type PauseLaunch struct {
-	Claim      claim.Token
-	Issue      string
-	Role       claim.Role
-	Tree       string
-	Generation uint64
-	Recorded   bool
+	Claim             claim.Token
+	Issue             string
+	Role              claim.Role
+	Tree              string
+	Generation        uint64
+	ReleaseGeneration uint64
+	Recorded          bool
 }
 
 func pauseLaunchesTx(ctx context.Context, tx pgx.Tx, pause int64) ([]PauseLaunch, error) {
@@ -144,7 +145,8 @@ func pauseLaunchesTx(ctx context.Context, tx pgx.Tx, pause int64) ([]PauseLaunch
 		return nil, err
 	}
 	rows, err := tx.Query(ctx, `select distinct on (s.claim) s.claim, s.issue, s.role, s.project, i.key is not null,
-			coalesce(i.tree, ''), coalesce(i.generation, 0), coalesce(i.tree_generation, 0)
+			coalesce(i.tree, ''), coalesce(i.generation, 0), coalesce(i.tree_generation, 0),
+			case when c.release_stopped and c.state = 'queued' and c.session <> '' then c.generation else 0 end
 		from project_pause_stops s
 		join claims c on c.token = s.claim
 		left join issues i on i.key = s.issue
@@ -161,7 +163,7 @@ func pauseLaunchesTx(ctx context.Context, tx pgx.Tx, pause int64) ([]PauseLaunch
 		var token, role, project string
 		var recorded bool
 		var generation, treeRun int64
-		if err := rows.Scan(&token, &l.Issue, &role, &project, &recorded, &l.Tree, &generation, &treeRun); err != nil {
+		if err := rows.Scan(&token, &l.Issue, &role, &project, &recorded, &l.Tree, &generation, &treeRun, &l.ReleaseGeneration); err != nil {
 			return nil, fmt.Errorf("read the launches pause %d owes: %w", pause, err)
 		}
 		l.Claim, l.Role = claim.Token(token), claim.Role(role)

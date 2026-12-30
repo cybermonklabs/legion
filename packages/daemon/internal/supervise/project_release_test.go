@@ -3,8 +3,10 @@ package supervise
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
@@ -202,5 +204,110 @@ func TestAReleasedClaimKeepsItsMarkThroughARebootWhilePaced(t *testing.T) {
 	if stored := h.store.load(h.token); stored.State != StateLaunching || stored.Generation != generation+1 || stored.ProjectReleaseStopped {
 		t.Fatalf("store after the unfinished launch starts: state=%s generation=%d release stop=%t, want the replacement launch",
 			stored.State, stored.Generation, stored.ProjectReleaseStopped)
+	}
+}
+
+func TestAReleaseRestartOnlyStartsTheGenerationItsReleaseStopped(t *testing.T) {
+	t.Parallel()
+	h := newHarnessOf(t, rootClaim())
+	h.reach(StateIdle)
+	h.must(RequestEnd{Claim: h.token, ProjectRelease: true})
+	first := ReleaseStart{Generation: h.generation(), Row: 12}
+	h.must(RequestSpawn{Claim: h.token, ReleaseStart: &first})
+	h.wantStarts(h.token, 2)
+	h.relaunched()
+	if pending := h.pending(); !relaunchTask(pending.ID) {
+		t.Fatalf("the resumed architect queued %+v, want the relaunch notice", pending)
+	}
+	h.must(StreamTurnStart{Claim: h.token})
+	h.must(StreamTurnEnd{Claim: h.token})
+	h.wantState(StateIdle)
+	h.must(RequestEnd{Claim: h.token, ProjectRelease: true})
+	generation := h.generation()
+	if !h.claim().ProjectReleased() || generation == first.Generation {
+		t.Fatalf("the second release did not stop a new generation: %+v", h.claim())
+	}
+
+	delayed := ReleaseStart{Generation: first.Generation, Row: 13}
+	h.must(RequestSpawn{Claim: h.token, ReleaseStart: &delayed})
+	h.wantStarts(h.token, 2)
+	if stored := h.store.load(h.token); !stored.ProjectReleased() || stored.Generation != generation ||
+		stored.LastStartRow != first.Row {
+		t.Fatalf("the first release's delayed restart changed the second release's claim: %+v", stored)
+	}
+
+	current := ReleaseStart{Generation: generation, Row: 14}
+	h.must(RequestSpawn{Claim: h.token, ReleaseStart: &current})
+	h.wantStarts(h.token, 3)
+	if stored := h.store.load(h.token); stored.Generation != generation+1 || stored.LastStartRow != current.Row ||
+		stored.ProjectReleaseStopped {
+		t.Fatalf("the second release's restart did not take its own claim: %+v", stored)
+	}
+}
+
+func TestAReleaseRestartYieldsToNativeCustodyWhilePaced(t *testing.T) {
+	t.Parallel()
+	h := newHarnessOf(t, rootClaim())
+	h.pace = pacedDeps(wakeRate)
+	h.pace(&h.deps)
+	var held atomic.Bool
+	h.deps.TaskClaim = func(_ context.Context, token claim.Token) (bool, error) {
+		return token == h.token && held.Load(), nil
+	}
+	var due atomic.Int32
+	h.deps.TaskStartDue = func(c Claim) {
+		if c.Token == h.token && c.State == StateQueued {
+			due.Add(1)
+		}
+	}
+	h.restart()
+	h.reach(StateIdle)
+	h.must(RequestEnd{Claim: h.token, ProjectRelease: true})
+	released := h.claim()
+	start := ReleaseStart{Generation: released.Generation, Row: 12}
+	h.must(RequestSpawn{Claim: h.token, ReleaseStart: &start})
+	h.wantWaitingWake(WakeLaunch)
+	h.wantStarts(h.token, 1)
+
+	if err := h.m.ReserveTaskClaim(func(Claim) error {
+		if h.m.mu.TryLock() {
+			h.m.mu.Unlock()
+			t.Error("the native reservation ran outside the claim lock")
+		}
+		held.Store(true)
+		return nil
+	}); err != nil {
+		t.Fatalf("reserve the native launch while the release restart waits: %v", err)
+	}
+	h.advance(h.deps.WakePace.Interval + wakePart)
+	h.wantStarts(h.token, 1)
+	if stored := h.store.load(h.token); !stored.ProjectReleased() || stored.Generation != released.Generation ||
+		stored.Session != released.Session || stored.Start != (StartWork{}) || due.Load() != 1 {
+		t.Fatalf("the paced restart did not hand the kept architect to the task roster: %+v, task wakes=%d", stored, due.Load())
+	}
+}
+
+func TestAReleaseRestartKeepsItsMarkUntilTheProcessCheck(t *testing.T) {
+	t.Parallel()
+	h := newHarnessOf(t, rootClaim())
+	var checked atomic.Bool
+	h.deps.CheckProcessStart = func(_ context.Context, c Claim) error {
+		if c.State == StateLaunching && c.ProjectReleaseStopped {
+			checked.Store(true)
+			return ErrReleasedArchitectLeft
+		}
+		return nil
+	}
+	h.restart()
+	h.reach(StateIdle)
+	h.must(RequestEnd{Claim: h.token, ProjectRelease: true})
+	released := h.claim()
+	start := ReleaseStart{Generation: released.Generation, Row: 12}
+	h.must(RequestSpawn{Claim: h.token, ReleaseStart: &start})
+	h.wantStarts(h.token, 1)
+	if stored := h.store.load(h.token); !checked.Load() || !stored.ProjectReleased() ||
+		stored.Generation != released.Generation+1 || stored.Session != released.Session ||
+		len(stored.BootTokenHash) != 0 || stored.Start != (StartWork{}) {
+		t.Fatalf("the process check did not retire its tentative release restart: %+v", stored)
 	}
 }
