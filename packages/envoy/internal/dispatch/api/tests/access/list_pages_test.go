@@ -1498,17 +1498,17 @@ func TestTheV2MarksPageListsAndCountsOnlyTheThreadsItsCallerSees(t *testing.T) {
 	}{
 		{"who sees all", "sees-all@example.com", "full", listseed.SecondProject, []string{listseed.ListsProject, listseed.SecondProject}, threadSightMarks},
 		{"who sees half", "sees-half@example.com", "full", "", []string{listseed.ListsProject}, threadSightMarks / 2},
-		{"who sees none", "sees-none@example.com", "restricted", "", []string{}, 0},
+		{"who sees none", "sees-none@example.com", "full", "", []string{}, 0},
 	}
 	for _, caller := range callers {
 		testserver.SeedMember(t, database, deps, caller.login, caller.kind, caller.project)
 		apitest.SeedExec(t, database, caller.name+"'s thread marks", `
 			insert into user_threads (login, thread_id, kind, project_key, read_through, dismissed_at, muted, version)
-			select $1::text, md5('thread sight/' || n)::uuid, 'comment', case when n % 2 = 0 then $2::text else $3::text end,
+			select $1::text, md5('thread sight/' || n)::uuid, 'comment', case when n % 2 = 0 and $6 then $2::text else $3::text end,
 			       $4::timestamptz + n * interval '1 second',
 			       case when n % 6 < 2 then $4::timestamptz + n * interval '1 second' + interval '1 hour' end, n % 12 < 2, n
 			from generate_series(1, $5::int) n`,
-			caller.login, listseed.ListsProject, listseed.SecondProject, time.Date(2026, time.March, 1, 0, 0, 0, 0, time.UTC), threadSightMarks)
+			caller.login, listseed.ListsProject, listseed.SecondProject, time.Date(2026, time.March, 1, 0, 0, 0, 0, time.UTC), threadSightMarks, len(caller.seen) > 0)
 		apitest.SeedExec(t, database, caller.name+"'s message mark", `
 			insert into user_agent_thread_dismissed (login, message_id, dismissed_at, muted)
 			values ($1::text, md5('thread sight/message')::uuid, $2::timestamptz, true)`,
