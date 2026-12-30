@@ -589,7 +589,7 @@ func TestAStoredSilenceInsideItsWindowStartsNoFetchAhead(t *testing.T) {
 	served, calls, _ := heldRosterServer(t)
 	(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))), (*core.RosterCacheSilenceTTLForTest(api.ServerRostersForTest(served))) = aheadTTL, aheadTTL
 	sent := testserver.DatabaseNow(t, api.ServerDepsForTest(served).Store.Pool)
-	if stored := core.ServerStoreRouteRosterForTest(served.Server, context.Background(), sent, *core.NewRouteRosterForTest(core.RouteRosterFieldsForTest{Reason: model.RouteReasonUnreachable, Err: core.ErrListenerSilenceForTest})); core.RouteRosterAnsweredForTest(&stored) || !stored.Sent.Equal(sent) {
+	if stored := core.ServerStoreRouteRosterForTest(served.Server, context.Background(), sent, core.RouteRoster{Reason: model.RouteReasonUnreachable, Err: core.ErrListenerSilenceForTest}); core.RouteRosterAnsweredForTest(&stored) || !stored.Sent.Equal(sent) {
 		t.Fatalf("store the seeded silence: the store answered a roster sent at %s (answered %t), want the silence sent at %s", stored.Sent, core.RouteRosterAnsweredForTest(&stored), sent)
 	}
 	storedRosterExpiresIn(t, served, withinTheLead)
@@ -1007,8 +1007,8 @@ func TestTheV2AgentsPageRefusesFromAStoredFailureAsTheV1ListDoes(t *testing.T) {
 		code       string
 		retryAfter string
 	}{
-		"refilling": {*core.NewRouteRosterForTest(core.RouteRosterFieldsForTest{Reason: model.RouteReasonRefilling, RetryAfter: "7"}), "ENVOY_REFILLING", "7"},
-		"silent":    {*core.NewRouteRosterForTest(core.RouteRosterFieldsForTest{Reason: model.RouteReasonUnreachable}), "ENVOY_UNAVAILABLE", ""},
+		"refilling": {core.RouteRoster{Reason: model.RouteReasonRefilling, RetryAfter: "7"}, "ENVOY_REFILLING", "7"},
+		"silent":    {core.RouteRoster{Reason: model.RouteReasonUnreachable}, "ENVOY_UNAVAILABLE", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

@@ -72,7 +72,7 @@ func TestAgentsListWritesWhatWriteJSONWroteForItsRowsOnEveryRoster(t *testing.T)
 		for _, literal := range []bool{false, true} {
 			what, roster := row.what, core.BuildRouteRosterForTest(row.sessions)
 			if literal {
-				what, roster = row.what+" built as a literal", *core.NewRouteRosterForTest(core.RouteRosterFieldsForTest{Answered: true, Sessions: row.sessions})
+				what, roster = row.what+" built as a literal", core.RouteRoster{Answered: true, Sessions: row.sessions}
 			}
 			sent = sent.Add(time.Second)
 			core.ServerStoreRouteRosterForTest(served.Server, t.Context(), sent, roster)
