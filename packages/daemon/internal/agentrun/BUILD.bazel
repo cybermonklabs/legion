@@ -41,6 +41,7 @@ go_test(
         "insert_test.go",
         "kill_test.go",
         "late_test.go",
+        "live_test.go",
         "order_test.go",
         "restart_test.go",
         "rig_test.go",
@@ -58,6 +59,7 @@ go_test(
     deps = [
         "//packages/daemon/internal/agentrun/agentruntest",
         "//packages/daemon/internal/agentrun/claudecode",
+        "//packages/daemon/internal/agentrun/codex",
         "//packages/daemon/internal/agentrun/journal",
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",
