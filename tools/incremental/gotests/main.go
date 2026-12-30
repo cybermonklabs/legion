@@ -2,7 +2,7 @@
 // test, fuzz target or example of a package, named by the package's import path and its own name.
 //
 //	incremental-engine run --watch --accept plug-in --give HOME ... --store <dir> --
-//		gotests -rewrite <program> [-tags <list>] [-race] [-keep <dir>] [-timeout <duration>] [-parallel <n>] [-together] [<package>...]
+//		gotests -rewrite <program> [-tags <list>] [-race] [-keep <dir>] [-p <n>] [-timeout <duration>] [-parallel <n>] [-together] [<package>...]
 //
 // It asks nothing of the project but that go test works in it. The engine watches, and so it knows what each test used:
 // each test process marks its begin and its end (marked.go). The plug-in answers for the one thing that no recorder sees,
@@ -12,7 +12,8 @@
 // GOCACHE and GOMODCACHE, and each GO variable that is set. prepared.go is the form for a place without the go command.
 //
 // The tests of a package run in the order of go test: those that do not call t.Parallel one after the other, with none of the
-// package beside them, and then those that do, up to -parallel at the same time (order.go). Packages run beside each other.
+// package beside them, and then those that do, up to -parallel at the same time (order.go). Up to -p packages run beside each
+// other, as many as the engine's --jobs allows.
 //
 // Each test runs in a process of its own, so its result is that of the test alone, and nothing that another
 // test did is behind it. In one process with others a test can find what they left: a variable, a value that the
@@ -64,6 +65,10 @@ type plugin struct {
 	// ready is the binary that somebody else built, or nil.
 	ready *prepared
 
+	// packages is how many packages run at the same time, and building holds a place for each that is built.
+	packages int
+	building chan struct{}
+
 	mu sync.Mutex
 	// last is the newest analysis of each test binary, for as long as it holds.
 	last map[string]*analysed
@@ -72,8 +77,9 @@ type plugin struct {
 	turns map[string]*turn
 }
 
-// takes is how many packages the plug-in builds and runs at the same time.
-const takes = 4
+// builders is how many packages are built at the same time, whatever -p says. Each build is a go command of its own, which starts as
+// many compilers as there are processors. Where the build cache is empty, all of them compile the same packages.
+const builders = 4
 
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "marked" {
@@ -109,6 +115,7 @@ func run() error {
 	flag.StringVar(&p.flags.tags, "tags", "", "comma-separated build tags")
 	flag.BoolVar(&p.flags.race, "race", false, "build with the race detector")
 	flag.StringVar(&p.keep, "keep", "", "a directory that keeps the analysis of each package")
+	flag.IntVar(&p.packages, "p", runtime.GOMAXPROCS(0), "how many packages run at the same time")
 	flag.DurationVar(&p.limits.time, "timeout", 10*time.Minute, "how long one process may take")
 	flag.IntVar(&p.limits.parallel, "parallel", runtime.GOMAXPROCS(0), "how many tests of a package that call t.Parallel run at the same time")
 	flag.BoolVar(&p.together, "together", false, "run the tests of a package in one process, where somebody has shown that none changes the result of another")
@@ -120,6 +127,10 @@ func run() error {
 	if p.limits.parallel < 1 {
 		return errors.New("-parallel takes a number from 1 on")
 	}
+	if p.packages < 1 {
+		return errors.New("-p takes a number from 1 on")
+	}
+	p.building = make(chan struct{}, min(p.packages, builders))
 	made, err := p.open(*binary, *file, *dir, flag.Args())
 	if err != nil {
 		return err
@@ -138,7 +149,7 @@ func run() error {
 		return err
 	}
 	// Each test gets PWD with its directory in it, and knowsPlace says which one read it.
-	if err := p.say.tell("plugin", map[string]any{"speaks": 3, "name": "gotests", "version": made, "takes": takes, "hears": []string{"PWD"}}); err != nil {
+	if err := p.say.tell("plugin", map[string]any{"speaks": 3, "name": "gotests", "version": made, "takes": p.packages, "hears": []string{"PWD"}}); err != nil {
 		return err
 	}
 	// Where the input ends, the engine is gone, and the next one works in the same tree.
@@ -270,7 +281,9 @@ func (p *plugin) run(ctx context.Context, units []string) error {
 	if err := os.Mkdir(work, 0o755); err != nil {
 		return err
 	}
+	p.building <- struct{}{}
 	binary, err := build(ctx, b, p.rewriter, p.root, work, p.flags)
+	<-p.building
 	if err != nil {
 		return err
 	}

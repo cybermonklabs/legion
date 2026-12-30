@@ -6,7 +6,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -163,6 +165,46 @@ func TestTheTestsOfAPackageRunInTheOrderOfGoTest(t *testing.T) {
 		if side, last := slices.Index(ours, "TestSideA"), slices.Index(ours, "TestB"); side < last {
 			t.Errorf("%s: a test that calls t.Parallel ran before the others were done: %v", way.name, ours)
 		}
+	}
+}
+
+// go test runs as many packages beside each other as -p says. Here each test waits until those of all five are there.
+func TestAsManyPackagesRunBesideEachOtherAsTheUserSays(t *testing.T) {
+	if runtime.GOMAXPROCS(0) < 5 {
+		t.Skip("the engine opens no more requests at once than there are processors")
+	}
+	files, there := map[string]string{}, t.TempDir()
+	for _, name := range []string{"a", "b", "c", "d", "e"} {
+		files[name+"/p_test.go"] = `package p
+
+import (
+	"os"
+	"testing"
+	"time"
+)
+
+func TestMeets(t *testing.T) {
+	const there = ` + strconv.Quote(there) + `
+	if err := os.WriteFile(there+"/` + name + `", nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for end := time.Now().Add(time.Minute); ; time.Sleep(20 * time.Millisecond) {
+		all, err := os.ReadDir(there)
+		if len(all) == 5 {
+			return
+		}
+		if err != nil || time.Now().After(end) {
+			t.Fatal(all, err)
+		}
+	}
+}
+`
+	}
+	h := only(t, files)
+	h.args = append(h.args, "-p", "5", "./...")
+	lines, said, err := h.try("run", program(t), t.TempDir())
+	if passed := strings.Count(strings.Join(lines, "\n"), " TestMeets (pass)"); err != nil || passed != 5 {
+		t.Errorf("%d of the five tests passed: %v\n%s\n%s", passed, err, strings.Join(lines, "\n"), said)
 	}
 }
 
