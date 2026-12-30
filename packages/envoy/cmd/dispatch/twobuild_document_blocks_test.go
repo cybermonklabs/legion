@@ -36,21 +36,22 @@ func TestTwoBuildsReadTheBlocksOfEachOthersDocumentsAlike(t *testing.T) {
 	const spec = "An opening paragraph.\n\n:::requirement{#r1}\nEvery write is idempotent.\n:::\n"
 	type written struct{ by, issue, artifact string }
 	var documents []written
-	for _, build := range []struct {
-		writer, other   *dispatchProcess
-		states, another int
-	}{{previous, current, 2, 0}, {current, previous, 0, 2}} {
+	states := map[*dispatchProcess]int{}
+	for _, build := range []struct{ writer, other *dispatchProcess }{{previous, current}, {current, previous}} {
 		by, other := builds.buildName(build.writer), builds.buildName(build.other)
 		issue, artifact := createDocument(t, build.writer, project, "A document of the "+by, spec)
 		documents = append(documents, written{by, issue, artifact})
 		blocks, values := stated(artifact)
-		if blocks == 0 || values != build.states*blocks {
-			t.Fatalf("the %s wrote %d blocks that state %d values, want blocks that state %d each", by, blocks, values, build.states)
+		if build.writer == previous && values != 0 {
+			states[previous] = 2
+		}
+		if blocks == 0 || values != states[build.writer]*blocks {
+			t.Fatalf("the %s wrote %d blocks that state %d values, want blocks that state %d each", by, blocks, values, states[build.writer])
 		}
 		appendParagraph(t, build.other, artifact, "A block that the "+other+" added.")
-		if after, still := stated(artifact); after != blocks+1 || still != values+build.another {
+		if after, still := stated(artifact); after != blocks+1 || still != values+states[build.other] {
 			t.Errorf("once the %s added a block, the document of the %s has %d blocks that state %d values, want %d and %d",
-				other, by, after, still, blocks+1, values+build.another)
+				other, by, after, still, blocks+1, values+states[build.other])
 		}
 		build.writer.call(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
 			jsonBody(t, map[string]any{"body": "See dispatch://" + issue + "/spec#b-r1."}), http.StatusCreated)

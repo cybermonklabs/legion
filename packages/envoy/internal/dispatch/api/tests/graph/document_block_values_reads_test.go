@@ -37,7 +37,10 @@ const statedDocumentBlocks = `
 
 const privateBlocksProject = "ASPV"
 
-type blockRead struct{ route, when, target string }
+type blockRead struct {
+	route, when, target string
+	private             bool
+}
 
 type writtenBlocks struct {
 	rig   *testserver.AsOfRig
@@ -79,7 +82,7 @@ func writeBlocksToRead(t *testing.T) writtenBlocks {
 	var reads []blockRead
 	add := func(route string, targets ...string) {
 		for _, target := range targets {
-			reads = append(reads, blockRead{route, "now", target})
+			reads = append(reads, blockRead{route: route, when: "now", target: target})
 		}
 	}
 	for _, row := range testserver.AsOfEqualityRows {
@@ -116,14 +119,13 @@ func writeBlocksToRead(t *testing.T) writtenBlocks {
 
 	for _, read := range slices.Clone(reads) {
 		if !strings.HasSuffix(read.route, "/references") {
-			reads = append(reads, blockRead{read.route, "in the past", testserver.WithAsOf(t, read.target, cut)})
+			reads = append(reads, blockRead{route: read.route, when: "in the past", target: testserver.WithAsOf(t, read.target, cut)})
 		}
 	}
-	for _, caller := range readersOfBlocks(t, rig) {
-		target := "/api/v1/artifacts/" + private.spec + "/text?blocks=true"
-		if answer := rig.Read(t, caller, target, false); (answer.Status == http.StatusOK) != (caller.Login != "") {
-			t.Fatalf("GET %s as %s answers %d, want 200 for the owner and the member of the private project alone: %s", target, caller.Name, answer.Status, answer.Body)
-		}
+	for index := range reads {
+		reads[index].private = slices.ContainsFunc([]string{private.issue, private.spec, private.blocks}, func(name string) bool {
+			return strings.Contains(reads[index].target, name)
+		})
 	}
 	return writtenBlocks{rig: rig, spec: public.spec, reads: reads}
 }
@@ -141,6 +143,9 @@ func (w writtenBlocks) answers(t *testing.T, what string, rig *testserver.AsOfRi
 					answer := rig.Read(t, caller, one.target, false)
 					if answer.Status == http.StatusBadRequest {
 						t.Fatalf("GET %s is refused and compares nothing: %s", one.target, answer.Body)
+					}
+					if one.private && (answer.Status == http.StatusOK) != (caller.Login != "") {
+						t.Errorf("GET %s, %s, answers %d, want 200 for the owner and the member of the private project alone: %s", one.target, one.when, answer.Status, answer.Body)
 					}
 					read[index][fmt.Sprintf("GET %s as %s, %s", one.target, caller.Name, one.when)] = answerWithoutItsReadTime(answer)
 				}
