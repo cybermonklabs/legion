@@ -314,24 +314,34 @@ func TestNoNoticeGoesOutWhileTheIssuesWorkIsHeld(t *testing.T) {
 
 func TestTheEndOfATurnBringsTheNextNoticeForward(t *testing.T) {
 	t.Parallel()
-	rig := newNoticeRigOf(t)
-	rig.pass()
-	rig.at = rig.at.Add(2 * taskNoticeFirstRepeat)
-	rig.pass()
-	rig.at = rig.at.Add(2 * taskNoticeFirstRepeat)
-	rig.pass()
-	if len(rig.sent) != 3 {
-		t.Fatalf("the daemon sent %d notices, want three before the turn ended", len(rig.sent))
-	}
-	rig.at = rig.at.Add(taskNoticeFirstRepeat)
-	rig.pass()
-	if len(rig.sent) != 3 {
-		t.Fatalf("the daemon sent %d notices after half a minute, want three: the gap is two minutes by now", len(rig.sent))
-	}
-	rig.notices.shorten(rig.token)
-	rig.at = rig.at.Add(taskNoticeFirstRepeat)
-	rig.pass()
-	if len(rig.sent) != 4 {
-		t.Fatalf("the daemon sent %d notices, want four: a turn that ended brings the next one forward", len(rig.sent))
+	for name, reads := range map[string]bool{"the agent did not read its task": false, "the agent read it and waits for its start": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := newNoticeRigOf(t)
+			if reads {
+				rig.authority.textRead = true
+				rig.pass()
+				rig.wantsTask(true)
+			}
+			rig.pass()
+			rig.at = rig.at.Add(2 * taskNoticeFirstRepeat)
+			rig.pass()
+			rig.at = rig.at.Add(2 * taskNoticeFirstRepeat)
+			rig.pass()
+			if len(rig.sent) != 3 {
+				t.Fatalf("the daemon sent %d notices, want three before the turn ended", len(rig.sent))
+			}
+			rig.at = rig.at.Add(taskNoticeFirstRepeat)
+			rig.pass()
+			if len(rig.sent) != 3 {
+				t.Fatalf("the daemon sent %d notices after half a minute, want three: the gap is two minutes by now", len(rig.sent))
+			}
+			rig.notices.shorten(rig.token)
+			rig.at = rig.at.Add(taskNoticeFirstRepeat)
+			rig.pass()
+			if len(rig.sent) != 4 {
+				t.Fatalf("the daemon sent %d notices, want four: a turn that ended brings the next one forward", len(rig.sent))
+			}
+		})
 	}
 }

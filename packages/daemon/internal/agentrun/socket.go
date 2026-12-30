@@ -212,11 +212,15 @@ func (r *runner) identity(id string) launcherwire.AgentIdentity {
 	}
 }
 
-func (r *runner) stillWantsTask() {
+func (r *runner) saveQuestion() {
 	if err := r.failure(r.journal.SetWantsTask()); err != nil {
 		r.log.Error("the open question for a task is not saved yet, and the launcher tries again", "error", err)
 		r.poke()
 	}
+}
+
+func (r *runner) stillWantsTask() {
+	r.saveQuestion()
 	r.setWantsTask(true)
 }
 
@@ -245,6 +249,7 @@ func (r *runner) startTask(ctx context.Context, id string) launcherwire.StartTas
 		r.poke()
 		return wait("A report that you saved has no answer of Dispatch yet, or cannot be read. The launcher tries again until it has one. There is nothing to start until then.")
 	}
+	r.saveQuestion()
 	answer, err := r.daemon.StartTask(ctx)
 	if err != nil || answer.Launch == (journal.Launch{}) {
 		r.stillWantsTask()

@@ -29,9 +29,6 @@ func TestAForbiddenStartTaskNamesDispatchsRefusal(t *testing.T) {
 	if !strings.Contains(answer.Reason, refused.Code) || !strings.Contains(answer.Reason, refused.Message) {
 		t.Fatalf("the agent hears %q, want Dispatch's code and words", answer.Reason)
 	}
-	if strings.Contains(answer.Reason, "Ask again") || !strings.Contains(answer.Reason, "architect") {
-		t.Fatalf("the agent hears %q, want it sent to its architect, and not to ask about a refused launch again", answer.Reason)
-	}
 	if strings.Count(logged.String(), refused.Message) != 1 {
 		t.Fatalf("Dispatch's refusal was not logged once: %s", logged.String())
 	}

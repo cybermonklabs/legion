@@ -68,10 +68,14 @@ type taskCustodyRefusals struct {
 func (r *taskCustodyRefusals) settle(launch claim.TaskLaunch, over bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if !over {
+		delete(r.over, launch)
+		return
+	}
 	if r.over == nil {
 		r.over = make(map[claim.TaskLaunch]bool)
 	}
-	r.over[launch] = over
+	r.over[launch] = true
 }
 
 func (r *taskCustodyRefusals) isOver(launch claim.TaskLaunch) bool {

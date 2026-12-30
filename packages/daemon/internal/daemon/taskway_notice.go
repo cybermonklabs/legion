@@ -32,10 +32,6 @@ type taskWaitingNotice struct {
 	Launch  uint64 `json:"launch"`
 }
 
-// taskNoticeState is what the daemon said about one launch, and when it says it again. A launch
-// whose text Dispatch records as read is done: nothing says it again, and no end of a turn brings
-// it back. It is open again while the agent waits for a task, because its last question got no
-// may-start: Dispatch records only the first reading.
 type taskNoticeState struct {
 	session string
 	nextAt  time.Time
@@ -48,10 +44,6 @@ func (s *taskNoticeState) due(now time.Time, wanted bool) bool {
 	return (!s.done || wanted) && !now.Before(s.nextAt)
 }
 
-// taskwayNotices tells the agent of a run that a task waits for it. A launcher of an agent run never
-// hands its agent a task: the agent asks for it where it is ready, so a task saved in Dispatch would
-// lie there unread until the agent happens to look. The daemon says that it is there, and says it
-// again, until Dispatch records that the agent read it and the agent may start it.
 type taskwayNotices struct {
 	registry  *taskway.Registry
 	agents    *taskway.Agents
@@ -97,9 +89,6 @@ func (n *taskwayNotices) run(ctx context.Context) {
 	}
 }
 
-// shorten brings the next notice of each unfinished launch of the claim back to the first repeat,
-// because the agent just ended a turn: it is awake now, and a task that waits is worth saying again
-// at once. A launch whose text the agent read stays finished, unless the agent waits for a task.
 func (n *taskwayNotices) shorten(token claim.Token) {
 	now, wanted := n.now(), n.agents.WantsTask(token)
 	n.mu.Lock()
@@ -164,7 +153,7 @@ func (n *taskwayNotices) tell(ctx context.Context, token claim.Token, run taskwa
 		case read && !n.agents.WantsTask(token):
 			n.finished(token, row.TaskLaunch)
 			continue
-		case !word.Eligible || !read && !taskTextWaitsUnread(word):
+		case !word.Eligible || word.TaskText == nil || word.TaskText.BoundAt == nil:
 			continue
 		}
 		if err := n.sendOne(ctx, token, row); err != nil {
@@ -201,13 +190,6 @@ func (n *taskwayNotices) dueOf(token claim.Token, open []store.SavedTaskLaunch) 
 	}
 	n.told[token] = kept
 	return due
-}
-
-// taskTextWaitsUnread says whether Dispatch holds a text for this launch that the worker never asked
-// for. A read text is no reason to say anything, unless the agent waits for a task: the agent has the
-// task, and what it does with it is its own work.
-func taskTextWaitsUnread(word dispatch.TaskLaunchWord) bool {
-	return word.TaskText != nil && word.TaskText.BoundAt != nil && word.TaskText.ReadAt == nil
 }
 
 func (n *taskwayNotices) finished(token claim.Token, launch claim.TaskLaunch) {

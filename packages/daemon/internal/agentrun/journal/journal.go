@@ -319,14 +319,14 @@ func (j *Journal) SetLaunch(launch Launch) error {
 	})
 }
 
-// WantsTask says whether the agent asked for a task and got no may-start to its last question.
+// WantsTask says whether the agent's last question that went to the daemon has no may-start.
 func (j *Journal) WantsTask() bool {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	return j.state.WantsTask
 }
 
-// SetWantsTask records that the agent asked for a task and got no may-start. It lasts over each new
+// SetWantsTask records that the agent asks for a task and has no may-start. It lasts over each new
 // run, until SetLaunch. When the disk does not take it, the next change that the disk takes has it too,
 // so no end of a turn is recorded without the question that the agent asked before it.
 func (j *Journal) SetWantsTask() error {

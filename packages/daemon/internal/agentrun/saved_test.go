@@ -247,6 +247,24 @@ func TestAQuestionThatTheJournalCannotTakeIsOpenAllTheSame(t *testing.T) {
 	})
 }
 
+func TestAQuestionIsOnTheDiskBeforeItHasAnAnswer(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := start(t)
+		r.turn("m1", "Do it.").next()
+		pass(time.Second)
+		r.daemon.set(func(d *daemon) { d.askTakes = 10 * time.Second })
+		answer := send(r, launcherwire.StartTaskRequest{ID: uuid.NewString()}, launcherwire.DecodeStartTaskAnswer)
+		pass(time.Second)
+		answer.silent()
+		r.daemon.set(func(d *daemon) { d.states = nil })
+		r.dies()
+		if got := r.daemon.last(); got.Conversation == "" || !got.WantsTask {
+			t.Errorf("the launcher died while the daemon had the question, and a new launcher says %+v, want an open question", got)
+		}
+	})
+}
+
 func TestStartTaskDoesNotWaitForASavedWait(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
