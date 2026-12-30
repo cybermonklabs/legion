@@ -100,6 +100,7 @@ go_test(
         "question_map_cost_hooks_test.go",
         "question_map_cost_test.go",
         "question_map_migration_histories_test.go",
+        "question_map_sealed_test.go",
         "question_map_snapshot_v2_test.go",
         "question_reference_create_test.go",
         "quote_spans_not_counted_test.go",

@@ -169,21 +169,6 @@ func (s *server) shapeGraphReads(ctx context.Context, node model.GraphNode, list
 	footnotes := s.ReadGraphFootnotes(ctx, node, footnoted, trees, &prefixes)
 	reader := s.ReadDisplayTrees(ctx, trees)
 	edges := graphEdgeReads(list.edges, trees, footnotes.Excerpts, s.graphExcerptsHidden(list, trees))
-	if core.ViewerHidesRows(ctx) {
-		nodes := make([]*model.GraphNode, 0, 1+2*len(edges))
-		nodes = append(nodes, &node)
-		for index := range edges {
-			nodes = append(nodes, &edges[index].Node)
-			if held := edges[index].Block; held != nil {
-				block := *held
-				edges[index].Block = &block
-				nodes = append(nodes, &block)
-			}
-		}
-		if err := core.ProjectApprovalReferenceNodes(ctx, s.Deps.Store.Pool, nodes); err != nil {
-			return core.GraphNodeRead{}, nil, err
-		}
-	}
 	read := core.GraphNodeRead{GraphNode: node}
 	read.Shape(reader, footnotes, prefixes)
 	reader.Resolve()
