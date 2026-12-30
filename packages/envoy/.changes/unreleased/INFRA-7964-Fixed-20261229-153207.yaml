@@ -7,9 +7,10 @@ body: >-
   refuses a push intent whose ref is under another tester's prefix, or whose number is not the next
   one or is below 1. A GitHub staging run that ends `stale` or `startup_failure` is now, like a
   cancelled run, no result: the bot blames no member and pushes the same commit again, also when a
-  job of the run failed or GitHub cannot list its jobs. The third push of a staging that ends with
-  no result ends it, whatever work named each end, and each member's departure names that end's
-  cause, such as `workflow (startup_failure)`.
+  job of the run failed or GitHub cannot list its jobs, unless GitHub stopped a job at its time
+  limit. The bot acts on that end in the step that first sees it, so a later listing that fails
+  cannot lose it. The third push of a staging that ends with no result ends it, whatever work named
+  each end, and each member's departure names that end's cause, such as `workflow (startup_failure)`.
 time: 2026-12-29T15:32:07Z
 custom:
   Issue: INFRA-7964

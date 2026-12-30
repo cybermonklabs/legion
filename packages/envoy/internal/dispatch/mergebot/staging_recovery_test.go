@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -174,6 +175,22 @@ func (g unreadableRunJobs) RunJobs(ctx context.Context, repo string, run int64) 
 	return g.StagingReads.RunJobs(ctx, repo, run)
 }
 
+// forgetfulRunListing is GitHub's run listing failing once it has shown run's end.
+type forgetfulRunListing struct {
+	mergebot.StagingReads
+	run  int64
+	seen bool
+}
+
+func (g *forgetfulRunListing) EventRuns(ctx context.Context, repo, sha, event string) ([]mergebot.StagingRun, error) {
+	if g.seen {
+		return nil, errors.New("the run listing is unavailable")
+	}
+	runs, err := g.StagingReads.EventRuns(ctx, repo, sha, event)
+	g.seen = slices.ContainsFunc(runs, func(r mergebot.StagingRun) bool { return r.ID == g.run && r.Completed })
+	return runs, err
+}
+
 func runCauses(t *testing.T, r *stagingRig) int {
 	t.Helper()
 	var causes int
@@ -188,11 +205,13 @@ func runCauses(t *testing.T, r *stagingRig) int {
 // the third such end, whatever names it, ends the group with that end's cause and blames no member.
 func TestMergeBotRecoveryNotAResult(t *testing.T) {
 	t.Parallel()
-	// end makes GitHub end run with conclusion. A cancelled run's jobs each passed, or one of them
-	// was cancelled when cancelledJob; a stale run holds a test that failed in its groups step; a
-	// run that never started has no job, and GitHub refuses to list its jobs. The caller sets the
-	// bot up before end, which gives it the refusal.
-	end := func(r *stagingRig, run int64, conclusion string, cancelledJob bool) {
+	// end makes GitHub end run with conclusion. In a cancelled run each job passed, or, when
+	// second, one of them was cancelled. A stale run holds a test that failed in its groups step;
+	// unless second, it also holds a job that failed in setup, and GitHub refuses the run's
+	// failure evidence. A run that never started has no job, GitHub refuses to list its jobs, and
+	// its run listing fails once it has shown the end. The caller sets the bot up before end,
+	// which gives it the refusals.
+	end := func(r *stagingRig, run int64, conclusion string, second bool) {
 		if r.d.ended == nil {
 			r.d.ended = map[int64]string{}
 		}
@@ -202,15 +221,20 @@ func TestMergeBotRecoveryNotAResult(t *testing.T) {
 			jobs := []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "completed", Conclusion: "success"},
 				{Name: mergebot.PrivateNamesCheck, Status: "completed", Conclusion: "success"},
 				{Name: "test-arm64 (1)", Status: "completed", Conclusion: "success"}}
-			if cancelledJob {
+			if second {
 				jobs[2].Conclusion = "cancelled"
 			}
 			r.g.jobs[run] = jobs
 		case "stale":
 			r.g.jobs[run] = pushRedJobs()
+			if !second {
+				r.g.jobs[run] = append(r.g.jobs[run], mergebot.RunJob{Name: "setup shard", HeadSHA: "sha", Status: "completed",
+					Conclusion: "failure", Steps: 2, FailedSteps: 1, FailedInSetupStep: true})
+				r.b.StagingGitHub = unreadablePushRunFailures{r.g}
+			}
 		case "startup_failure":
 			r.g.jobs[run] = []mergebot.RunJob{}
-			r.b.StagingGitHub = unreadableRunJobs{StagingReads: r.g, run: run}
+			r.b.StagingGitHub = &forgetfulRunListing{StagingReads: unreadableRunJobs{StagingReads: r.g, run: run}, run: run}
 		}
 	}
 	once := func(t *testing.T, conclusion string) (*stagingRig, mergebot.Staging) {
@@ -222,7 +246,8 @@ func TestMergeBotRecoveryNotAResult(t *testing.T) {
 		return r, r.first(t)
 	}
 	// thrice ends three runs of one staging, each in another way and each read by a new bot: a
-	// cancel that names its job, a stale run with a failed test, and a run that never started.
+	// cancel that names its job, a stale run with a failed test and readable evidence, and a run
+	// that never started.
 	thrice := func(t *testing.T) (*stagingRig, mergebot.Staging) {
 		t.Helper()
 		r := newStagingRig(t)
