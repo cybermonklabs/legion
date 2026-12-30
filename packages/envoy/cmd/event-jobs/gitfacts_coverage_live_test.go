@@ -754,6 +754,9 @@ func TestMergeCoverageSourcesLive(t *testing.T) {
 	})
 	t.Run("AConflictThatOneReplicaLacks", func(t *testing.T) {
 		at, store := stampOf(minute(1)), l.impatientStore()
+		if err := l.store().name(t.Context(), coverageProject, []uint64{1}); err != nil {
+			t.Fatal(err)
+		}
 		store.members = map[string]string{"one": store.replicas[0].address}
 		l.exec(1, "SYSTEM STOP FETCHES events.git_merge_fact_versions")
 		wantRefusal(t, store.remember(t.Context(), []coverageFactRow{{Project: coverageProject, RepositoryID: 1, SHA: "lacking", FactID: uuid.NewString(), Version: uuid.NewString(),
