@@ -682,14 +682,15 @@ removes Widevine and installs it atomically in the pod's reusable cache; later c
 `legion.yaml` accepts the image only by digest (`ghcr.io/cybermonklabs/legion-worker@sha256:…`). A digest
 is published in the summary of each run that pushes the worker image and in the body of each `legion-v<version>`
 GitHub release; for a `sha-` or release-version worker-image tag,
-`docker buildx imagetools inspect ghcr.io/cybermonklabs/legion-worker:<tag>` prints its digest. Worker-image
-tags are `sha-<the commit's first 12 hex digits>` for every build that pushes and `<legion version>` for a
-release. The package also currently holds `sha256-<image digest hex>` OCI referrer indexes from
+`docker buildx imagetools inspect ghcr.io/cybermonklabs/legion-worker:<tag>` prints its digest.
+A Release Packages run for a push to `main` that publishes the worker image tags it `sha-<the commit's first 12 hex digits>`, and a release also tags it `<legion version>`.
+A test build is a Release Packages run that someone starts by hand from `main` for any commit, a branch's commit too.
+When that run passes, a second workflow tags its worker image `test-<the full commit SHA>`.
+The package also currently holds `sha256-<image digest hex>` OCI referrer indexes from
 earlier proof runs; they hold attestations, not worker images, so inspecting one does not print a
-worker-image digest. A tag does not say
-which build published it, and a branch's dispatched build publishes a `sha-` tag too. Every build
-that pushes, except a release build on `main` that links a plugin version which did not reach npm,
-carries a GitHub artifact attestation, and
+worker-image digest.
+A tag does not say which build published it.
+Each `sha-` and `<legion version>` tag names an image with a GitHub artifact attestation, and a `test-` tag names one without.
 `docs/kubernetes/pin-by-digest-never-by-tag.md` in the repository ("Pin by digest, never by tag") gives the `gh attestation
 verify` command that accepts an image only when `main` built it from the commit its tag names.
 
