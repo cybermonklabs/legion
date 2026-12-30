@@ -270,8 +270,8 @@
 // dispatch outbox: publish event at ERROR.
 //
 // envoy_dispatch_event_wake_read_failures_total counts reads of how far the event log has come that
-// failed. A process whose roles include api or worker makes one every 50 ms and wakes its readers
-// of the log by it, so they wait for the next read that succeeds. The first failure logs at WARN
+// failed. Each process makes one every 50 ms and wakes its readers of the log by it,
+// so they wait for the next read that succeeds. The first failure logs at WARN
 // and the read that ends them at INFO.
 //
 // envoy_dispatch_document_replacements_unguarded_total counts full-document replacements of

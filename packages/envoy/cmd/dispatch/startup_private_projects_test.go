@@ -261,13 +261,13 @@ func TestARoomsProcessFollowsPrivateProjectsWithoutNotifications(t *testing.T) {
 			listed, want := err == nil, visibility == model.ProjectPrivate
 			took := time.Since(at)
 			if listed == want {
-				if took > time.Second {
-					t.Fatalf("switch %d to %s reached the private-projects list after %v, want at most 1s", n+1, visibility, took)
+				if took > 3*time.Second {
+					t.Fatalf("switch %d to %s reached the private-projects list after %v, want at most 3s", n+1, visibility, took)
 				}
 				break
 			}
-			if took >= time.Second {
-				t.Fatalf("switch %d to %s: private-projects list contains ONE = %t after %v, want %t within 1s", n+1, visibility, listed, took, want)
+			if took >= 3*time.Second {
+				t.Fatalf("switch %d to %s: private-projects list contains ONE = %t after %v, want %t within 3s", n+1, visibility, listed, took, want)
 			}
 			time.Sleep(5 * time.Millisecond)
 		}

@@ -2035,9 +2035,6 @@ type workerAloneRow struct {
 }
 
 var workerAloneWork = []workerAloneRow{
-	{job: jobEventWakes, check: workerAloneSQL(`select exists (
-		select from pg_stat_activity where datname = current_database() and application_name = 'worker-alone/dispatch-event-wakes')`),
-		unitTests: []string{"TestAWriteInAnAPIProcessReachesAWorkerProcessWithinASecond"}},
 	{job: jobOutboxPublisher, wait: 6 * time.Second, seed: (*workerAloneRig).seedOutbox, check: (*workerAloneRig).checkOutbox},
 	{job: jobEmbeddingQueue, wait: 5 * time.Second, check: workerAloneSQL(`select exists (
 		select from embeddings where kind = 'issue' and id = 'ACME-1' and embedding is not null and model <> '' and embedded_at is not null)`)},
