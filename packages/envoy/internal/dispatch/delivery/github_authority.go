@@ -78,7 +78,7 @@ func (in *Intake) endGitHubAuthority(ctx context.Context, change store.GitHubAut
 				payload.RepositoryIDs = append(payload.RepositoryIDs, strconv.FormatInt(id, 10))
 			}
 		}
-		event, err := in.events.Append(ctx, tx, model.Event{Type: wireevents.GitHubRepositoryInvalidatedEvent, Actor: gitHubAuthorityActor, Payload: payload})
+		event, err := in.events.Append(ctx, tx, model.GitHubRepositoryInvalidated.New(model.Event{}, gitHubAuthorityActor, payload))
 		if err != nil {
 			return false, ended, fmt.Errorf("append %s: %w", wireevents.GitHubRepositoryInvalidatedEvent, err)
 		}

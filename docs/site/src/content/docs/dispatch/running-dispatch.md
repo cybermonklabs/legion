@@ -266,8 +266,8 @@ To move from one address to another, such as from a tailnet address to a load ba
    The component builds no front door, so this apply deletes the front door's objects.
    With `deletionProtection` true, its default, the Tailscale Service `svc:<hostname>` is protected, and Pulumi refuses to delete a protected resource: unprotect that one resource first, with `pulumi state unprotect` and its URN.
 
-A server closes its listener when its stop signal arrives, and then has 30 seconds to answer the requests it holds and stop.
-So a connection that a load balancer opens after the signal is refused.
+A server has 30 seconds from its stop signal to answer the requests it holds and stop.
+During that drain, `/metrics` remains available on the original address; new application requests receive `503 NOT_READY` and their connections close.
 On `gcp:Dispatch`, two inputs set how the server's pod stops:
 
 - `preStopSeconds`, 5 by default, is how long the pod waits before the signal.
@@ -855,6 +855,7 @@ Its buckets run from 1 ms to 50 ms, each at most 1.25 times the one below, and a
 Before you roll the image back on a stream that allows fast batches, set it to `1` on each running server that runs the `worker` role, and wait until `/healthz` reports `outbox_one_at_a_time` `true` on each, so that no fast batch goes while two builds take turns at the outbox.
 A stopped run's rest goes again at once, one publish at a time.
 So does every event that may have been sent before, which is each one numbered no higher than the last event the server read once it had taken the publisher hold and each one it sent and has not marked published: on a stream with more than one copy a fast batch counts as stored a message the stream has not committed yet, where a single publish answers that it is still in process and the outbox backs it off.
+So does a copy for one session on Dispatch's own form of its subject (`DISPATCH_SESSION_COPY_FORM=on`): it carries the message id of the agent subject, which a fast batch cannot give it.
 In a run that went unanswered on a live connection, the first event the stream did not confirm backs off with one attempt counted, and the events behind it wait for it.
 Only a lost connection or a stopped pass releases a run's unconfirmed events to go again on the next scan with no attempt counted.
 After a take of the publisher hold, the events up to that last one go one publish at a time, and higher-numbered events go in runs again.
@@ -1303,7 +1304,7 @@ A second server also costs connections: each server opens its own, under Postgre
 Each server opens connections up to the [pool limits](/legion/dispatch/reference/limits/) for requests,
 for the work it runs once across the servers (the one-shot boot repairs share one connection), the intakes' holds and the keyword fill's hold,
 for saving what people type in documents, for loading documents, for compacting documents,
-for the background fill of documents' display trees, for the health check, for publishing notifications,
+for the background fill of display trees, for the health check, for publishing notifications,
 for reading where the event log is safe to stream from (the event horizon), and for its entry in the list of running servers,
 which it renews at the [registry heartbeat interval](/legion/dispatch/reference/limits/).
 It also holds [listener connections](/legion/dispatch/reference/limits/) open while it runs.

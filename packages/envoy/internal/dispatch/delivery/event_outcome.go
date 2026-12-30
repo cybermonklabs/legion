@@ -61,7 +61,7 @@ func fateOf(f partFailure, spent bool) fate {
 		store.ReadSQLState(f.err).DataException(),
 		errors.Is(f.err, githubapp.ErrNoInstallation) && !errors.Is(f.err, errDeployNotInstalled):
 		return giveUp
-	case f.part == partAuthority:
+	case f.part == partAuthority, errors.Is(f.err, errWindowLegacyUnread):
 		return handBack
 	case limited, errors.Is(f.err, githubapp.ErrRepositoryUnreadable), errors.Is(f.err, ErrRunRefused),
 		errors.Is(f.err, ErrPullRequestNotFound), errors.Is(f.err, ErrRunNotFound),
