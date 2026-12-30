@@ -40,27 +40,9 @@ func TestTheStoredPairTriggerKeepsEachAppendAndPrintsItsCost(t *testing.T) {
 	}
 	corpus := seedPrioritiesReadCorpus(t)
 	corpus.census.Hold(t)
-	ctx := context.Background()
 	database := corpus.database
 	handler, _, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: database, Identity: apitest.HeaderIdentity(database)})
-	rows, err := database.Pool.Query(ctx, `
-		select m.issue_key from priority_members m join issues i on i.key = m.issue_key
-		where i.closed_at is null
-		group by m.issue_key order by count(*) desc, m.issue_key limit 40`)
-	if err != nil {
-		t.Fatalf("read the issues with the most rows: %v", err)
-	}
-	var keys []string
-	for rows.Next() {
-		var key string
-		if err := rows.Scan(&key); err != nil {
-			t.Fatalf("read an issue key: %v", err)
-		}
-		keys = append(keys, key)
-	}
-	if err := rows.Err(); err != nil || len(keys) == 0 {
-		t.Fatalf("read the issues with the most rows: %d keys, %v", len(keys), err)
-	}
+	keys := appendTargets(t, database)
 	appends := &appendCostClients{handler: handler, keys: keys}
 
 	serial := map[bool][]time.Duration{}
@@ -81,6 +63,55 @@ func TestTheStoredPairTriggerKeepsEachAppendAndPrintsItsCost(t *testing.T) {
 		t.Errorf("after the appends, %d pairs are held otherwise than the walk and %d rows store values that are not their issue's; want 0 and 0",
 			census.storedDiffering, census.fieldsDiffering)
 	}
+}
+
+// TestTheStoredPairTriggerKeepsEachConcurrentAppend is the measurement's check on the small
+// fixture the read's writers are held on (seedSmallPriorityWriteFixture), with the trigger as
+// deployed: appendCostWriters writers append to its member issues at once, appendCostEach appends
+// each, as title changes, and then no pair of priority_members is held otherwise than the walk and no
+// row stores values that are not its issue's.
+func TestTheStoredPairTriggerKeepsEachConcurrentAppend(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	seedSmallPriorityWriteFixture(t, handler, database)
+	appends := &appendCostClients{handler: handler, keys: appendTargets(t, database)}
+	var writers sync.WaitGroup
+	for writer := range appendCostWriters {
+		writers.Go(func() {
+			for n := range appendCostEach {
+				appends.one(t, appends.keys[(writer+n*appendCostWriters)%len(appends.keys)])
+			}
+		})
+	}
+	writers.Wait()
+	census := readCorpusCensusOf(t, database)
+	if census.storedDiffering != 0 || census.fieldsDiffering != 0 {
+		t.Errorf("after %d concurrent appends, %d pairs are held otherwise than the walk and %d rows store values that are not their issue's; want 0 and 0",
+			appendCostWriters*appendCostEach, census.storedDiffering, census.fieldsDiffering)
+	}
+}
+
+func appendTargets(t *testing.T, database *store.Store) []string {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `
+		select m.issue_key from priority_members m join issues i on i.key = m.issue_key
+		where i.closed_at is null
+		group by m.issue_key order by count(*) desc, m.issue_key limit 40`)
+	if err != nil {
+		t.Fatalf("read the issues with the most rows: %v", err)
+	}
+	var keys []string
+	for rows.Next() {
+		var key string
+		if err := rows.Scan(&key); err != nil {
+			t.Fatalf("read an issue key: %v", err)
+		}
+		keys = append(keys, key)
+	}
+	if err := rows.Err(); err != nil || len(keys) == 0 {
+		t.Fatalf("read the issues with the most rows: %d keys, %v", len(keys), err)
+	}
+	return keys
 }
 
 type appendCostClients struct {

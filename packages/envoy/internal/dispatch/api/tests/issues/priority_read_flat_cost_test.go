@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore/prioritytest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -27,21 +28,41 @@ func requireHeavyPrioritiesFixture(t *testing.T, what string) {
 	}
 }
 
+const flatCostSmallGrowth = 400
+
 // TestThePrioritiesReadCostDoesNotGrowWithTheIssues measures the shared buffers of the four route
-// forms on the corpus of production's counts and on the same corpus with nine extra issues per
-// original issue, none of which advances a priority, over the stored membership.
+// forms on the small fixture the read's writers are held on (seedSmallPriorityWriteFixture), then
+// on the same database with flatCostSmallGrowth nonmember issues per issue more, none of which
+// advances a priority, over the stored membership (requireFlatCost).
 func TestThePrioritiesReadCostDoesNotGrowWithTheIssues(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	seedSmallPriorityWriteFixture(t, handler, database)
+	database = withJITOff(t, database)
+	requireFlatCost(t, database, database, flatCostSmallGrowth)
+}
+
+// TestThePrioritiesReadCostDoesNotGrowWithTheIssuesOfTheCorpus measures the same on the corpus of
+// production's counts and on a second copy of it with nine extra issues per original issue.
+func TestThePrioritiesReadCostDoesNotGrowWithTheIssuesOfTheCorpus(t *testing.T) {
 	t.Parallel()
 	requireHeavyPrioritiesFixture(t, "a fixture grown to ten times its issues")
 	corpus := seedPrioritiesReadCorpus(t)
 	t.Log(corpus.census)
 	corpus.census.Hold(t)
-	small, large := corpus.database, seedPrioritiesReadCorpus(t).database
+	requireFlatCost(t, corpus.database, seedPrioritiesReadCorpus(t).database, 9)
+}
 
+// requireFlatCost reads small, grows large by extraPerIssue nonmember issues for each issue small
+// holds, and fails where the large fixture does not hold exactly small's member pairs, where an
+// answer's bytes change, or where a form's shared buffers grow by more than 10%. Small and large may
+// be one database, read before and after it grows.
+func requireFlatCost(t *testing.T, small, large *store.Store, extraPerIssue int) {
+	t.Helper()
 	smallIssues, smallPairs := flatCostCensus(t, small)
 	vacuumFlatCostFixture(t, small)
 	before := readFlatCostState(t, small)
-	growFlatCostFixture(t, large, 9*smallIssues)
+	growFlatCostFixture(t, large, extraPerIssue*smallIssues)
 	for _, form := range readFlatCostState(t, large) {
 		t.Logf("c-flat-cost: before-vacuum: form=%s buffers=%.1f", form.name, form.reading.total)
 		logFlatCostHeapFetches(t, form, "before-vacuum")

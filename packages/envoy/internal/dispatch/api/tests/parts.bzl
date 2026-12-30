@@ -8,10 +8,18 @@ none, needs no edit of a BUILD file.
 A part runs the binary of its package's go_test, which the race detector instruments. The parts that
 hold a test to a plan, a count or a time that the race detector changes run one plain build of the
 package, which they share.
+
+The tests of test_membership/on_request measure, record or dump what no input of a test target
+declares: a seeded or restored database, a file of answers, the time of a quiet machine. No test
+target runs them: the go_test leaves them out, and `on_request` is a go_test_by_hand
+(bazel/go/by_hand.bzl) that a person runs with `bazel run`, in the shell's environment.
 """
 
+load("//bazel/go:by_hand.bzl", "go_test_by_hand")
 load("//bazel/go:defs.bzl", "anchored", "go_test_part")
 load("//bazel/tools:defs.bzl", "merge_data")
+
+_BY_HAND = "on_request"
 
 _ENV = {"GIT_CONFIG_NOSYSTEM": "1"}
 
@@ -420,35 +428,6 @@ _PARTS = {
         },
         plain = True,
     ),
-    "on_request_test": _part(
-        ["on_request"],
-        env_inherit = [
-            "DISPATCH_APPEND_COST",
-            "DISPATCH_BENCH_DATABASE_URL",
-            "DISPATCH_BENCH_HEAD",
-            "DISPATCH_BENCH_OUT",
-            "DISPATCH_BENCH_PASS",
-            "DISPATCH_BENCH_TIMING",
-            "DISPATCH_PRIORITIES_ANSWER_FILE",
-            "DISPATCH_PRIORITIES_CORPUS_URL",
-            "DISPATCH_PRIORITIES_HEAVY",
-            "DISPATCH_READS_ANALYZED",
-            "DISPATCH_READS_QUERY_SALT",
-            "DISPATCH_RECORD_BASE",
-            "DISPATCH_RECORD_GOLDENS",
-            "DISPATCH_SEARCH_WORKERS_MEASURE",
-            "V1_ANSWERS_CHANGE_REPLY",
-            "V1_ANSWERS_DATABASE_URL",
-            "V1_ANSWERS_OUT",
-            "V1_ANSWERS_SEED",
-            "V1_ANSWERS_STATE",
-        ],
-        plain = True,
-        tags = _MEMORY + [
-            "ci-excluded",
-            "manual",
-        ],
-    ),
     "round_trips_at_a_cut_test": _part(
         ["round_trips_at_a_cut"],
         check = _SKIPS_CHECK,
@@ -497,7 +476,7 @@ def _go_test_name():
 
 def _groups():
     """The names of the package's tests, by the group that their files put them in."""
-    known = [group for part in _PARTS.values() for group in part.groups]
+    known = [group for part in _PARTS.values() for group in part.groups] + [_BY_HAND]
     groups = {}
     for file in native.glob(
         [
@@ -572,3 +551,5 @@ def test_parts(long_parts = [], capped_parts = []):
     unknown = [name for name in long_parts + capped_parts if name not in declared]
     if unknown:
         fail("//%s: test_parts names %s, which has no test in this package" % (native.package_name(), ", ".join(unknown)))
+    if groups.get(_BY_HAND):
+        go_test_by_hand(name = _BY_HAND, of = _go_test_name(), tests = groups[_BY_HAND])

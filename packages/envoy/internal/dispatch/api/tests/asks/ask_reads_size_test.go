@@ -32,8 +32,8 @@ import (
 // of the reads. Statements that yield arguments for the next stage are explained before the
 // untimed read that obtains those arguments. The bare and threaded forms share measurements
 // up to the point where their statements or page sizes differ.
-// CI leaves DISPATCH_BENCH_DATABASE_URL unset, so the test runs on request alone
-// (test_membership/on_request, api_on_request_test).
+// It reads a database a person names in DISPATCH_BENCH_DATABASE_URL, so no test target runs it:
+// the package's on_request target runs it by hand (test_membership/on_request).
 //
 //nolint:paralleltest // it times statement planning and execution on the database openReadSize opens; another test could compete for CPU and PostgreSQL's shared buffers.
 func TestAskReadsAtProductionSize(t *testing.T) {
