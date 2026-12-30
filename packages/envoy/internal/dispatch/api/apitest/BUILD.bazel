@@ -6,6 +6,7 @@ go_library(
     name = "apitest",
     testonly = True,  # keep
     srcs = [
+        "access_cases_world.go",
         "access_log.go",
         "acting_agent.go",
         "advances_inheritance.go",
@@ -508,6 +509,7 @@ go_library(
         "stopped_agent_delivery.go",
         "store_tuples.go",
         "store_writer_lock_steps.go",
+        "stored_documents.go",
         "stored_tree_reads.go",
         "subscribers.go",
         "suggestion_outcomes.go",
