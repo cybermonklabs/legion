@@ -151,6 +151,8 @@ func TestAnAgentsReopenOfAClosedChildIsRefused(t *testing.T) {
 		{"entirely unlisted tree", ruleUnlistedProject, ruleUnlistedProject, "done", false},
 	} {
 		t.Run(tree.name, func(t *testing.T) {
+			type fixture struct{ parent, under, child string }
+			var takenTree, refusedTree fixture
 			for _, door := range []struct {
 				name, method, version, suffix string
 				includeChildren               bool
@@ -167,20 +169,34 @@ func TestAnAgentsReopenOfAClosedChildIsRefused(t *testing.T) {
 					if writer.plainPatchOnly && !plainPatch {
 						continue
 					}
-					t.Run(door.name+"/"+writer.name, func(t *testing.T) {
-						label := door.name + " " + writer.name + " " + tree.name
-						parent := issues.FileIn(t, tree.parentProject, label+" parent", "in_progress", "")
-						under := parent
-						if tree.parentProject != tree.childProject {
-							under = issues.FileIn(t, tree.childProject, label+" middle", "in_progress", parent)
+					refused := tree.refused && !writer.person
+					saved := &takenTree
+					if refused {
+						saved = &refusedTree
+					}
+					if !t.Run(door.name+"/"+writer.name, func(t *testing.T) {
+						if saved.child == "" {
+							saved.parent = issues.FileIn(t, tree.parentProject, tree.name+" parent", "in_progress", "")
+							saved.under = saved.parent
+							if tree.parentProject != tree.childProject {
+								saved.under = issues.FileIn(t, tree.childProject, tree.name+" middle", "in_progress", saved.parent)
+							}
+							saved.child = issues.FileIn(t, tree.childProject, tree.name+" child", "done", saved.under)
+						} else if !refused {
+							apitest.SetIssueStatus(t, rig.Handler, saved.child, "done")
 						}
-						child := issues.FileIn(t, tree.childProject, label+" child", "done", under)
-						if under != parent {
-							apitest.SetIssueStatus(t, rig.Handler, under, "done")
+						if saved.under != saved.parent {
+							if status, _ := issues.Issue(t, saved.under); status != "done" {
+								apitest.SetIssueStatus(t, rig.Handler, saved.under, "done")
+							}
+							issues.RequireIssue(t, saved.under, "done", saved.parent)
 						}
-						if tree.parentStatus == "done" {
-							apitest.SetIssueStatus(t, rig.Handler, parent, "done")
+						if status, _ := issues.Issue(t, saved.parent); tree.parentStatus == "done" && status != "done" {
+							apitest.SetIssueStatus(t, rig.Handler, saved.parent, "done")
 						}
+						issues.RequireIssue(t, saved.parent, tree.parentStatus, "")
+						child := saved.child
+						issues.RequireIssue(t, child, "done", saved.under)
 						body := map[string]any{"status": "todo"}
 						if door.suffix == "/status-writes" {
 							body["write_id"] = uuid.NewString()
@@ -192,7 +208,7 @@ func TestAnAgentsReopenOfAClosedChildIsRefused(t *testing.T) {
 						path := "/api/" + door.version + "/issues/" + child + door.suffix
 						got := writer.serve(t, door.method, path, tree.childProject, body)
 						want := "todo"
-						if tree.refused && !writer.person {
+						if refused {
 							want = "done"
 							requireChildStatusRefusal(t, got, "STATUS_WRITE_NOT_PERMITTED", "closed child")
 						} else {
@@ -203,7 +219,9 @@ func TestAnAgentsReopenOfAClosedChildIsRefused(t *testing.T) {
 						if status := apitest.DecodeBody[model.Issue](t, read).Status; status != want {
 							t.Errorf("child after %s by the %s: %s, want %s", door.name, writer.name, status, want)
 						}
-					})
+					}) {
+						*saved = fixture{}
+					}
 				}
 			}
 		})
