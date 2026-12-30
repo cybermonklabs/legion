@@ -215,3 +215,29 @@ func TestARunThatLosesItsLeaseAsksGitHubNothingUntilItHoldsItAgain(t *testing.T)
 		t.Errorf("requests %v, want each of the 3 deliveries asked for once", got)
 	}
 }
+
+func TestARunIsNotOverWhileAClaimThatAKilledProcessLeftStillRuns(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.sweptUpToNow()
+	var failed []int64
+	for i := range 3 {
+		failed = append(failed, h.due(fmt.Sprintf("guid-%d", i), "push", http.StatusServiceUnavailable, 0, time.Hour).ID)
+	}
+	h.sweepAndDie(false)
+	ended := runUntilComplete(t, h.sweeper(), storetest.Leases(t, h.database.Pool))
+	h.clock.AwaitArmed(t, "the run's wait for the killed process's claim to end", 1)
+	if got := h.requests(); len(got) != 2 {
+		t.Fatalf("while the claim ran the run asked for %v, want the 2 deliveries it does not cover", got)
+	}
+	h.clock.Advance(redeliver.Interval)
+	if err := testwait.Receive(t, "the run to complete", ended); err != nil {
+		t.Fatalf("the run answered %v, want nil", err)
+	}
+	got := h.requests()
+	slices.Sort(got)
+	slices.Sort(failed)
+	if !slices.Equal(got, failed) {
+		t.Errorf("requests %v, want each of %v once", got, failed)
+	}
+}

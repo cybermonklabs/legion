@@ -17,6 +17,8 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -31,6 +33,8 @@ import (
 const redeliveryPace = time.Second
 
 const serverSweepAppID = 0
+
+var errNATSClosed = errors.New("the NATS connection that holds the sweep's state is closed for good; run the command again")
 
 func webhookSweeper(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase string, replicas int, hook string, appID int64, counted *githubrate.Counter,
 	conditional *githubapp.ConditionalReads) (*redeliver.Sweeper, error) {
@@ -68,6 +72,10 @@ func redeliveryHook(env settingValues) (string, error) {
 	return hook, nil
 }
 
+func redeliveryClient(environment func(string) (string, bool)) []bus.ConnectOption {
+	return []bus.ConnectOption{bus.WithEnvironment(environment), bus.WithPromptReconnect()}
+}
+
 func redeliverWebhooks(ctx context.Context, args []string, env settingValues, out io.Writer) int {
 	flags := flag.NewFlagSet("redeliver-webhooks", flag.ContinueOnError)
 	flags.SetOutput(out)
@@ -86,8 +94,12 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, ou
 	}
 	since := flags.Duration("since", 0, "list failed deliveries this far back (GitHub keeps 72h), then any stretch an earlier run left unfinished, back to that run's bound")
 	dryRun := flags.Bool("dry-run", false, "decide deliveries without requesting a redelivery or writing sweep records (still opens the bucket and records GitHub rate limits)")
-	continuous := flags.Bool("continuous", false, "make the server's own passes, one after the other, and exit 0 after the first complete one; no server sweeps meanwhile, and a run that is stopped exits 1 and leaves the rest to the next")
+	continuous := flags.Bool("continuous", false, "make the server's own passes, one after the other, and exit 0 after the first complete one that leaves no claim running; no server sweeps meanwhile, and a run that is stopped exits 1 and leaves the rest to the next")
 	if err := flags.Parse(args); err != nil {
+		return 2
+	}
+	if flags.NArg() > 0 {
+		fmt.Fprintf(out, "redeliver-webhooks: unexpected argument %q: a flag after it is not read\n", flags.Arg(0))
 		return 2
 	}
 	if *continuous && (*since != 0 || *dryRun) {
@@ -140,7 +152,7 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, ou
 		fmt.Fprintf(out, "redeliver-webhooks: %v\n", err)
 		return 1
 	}
-	natsClient, err := bus.Connect(envoyConfig.Envoy.NatsURLs, bus.WithEnvironment(env.lookup), credential)
+	natsClient, err := bus.Connect(envoyConfig.Envoy.NatsURLs, append(redeliveryClient(env.lookup), credential)...)
 	if err != nil {
 		fmt.Fprintf(out, "redeliver-webhooks: connect NATS: %v\n", err)
 		return 1
@@ -171,7 +183,7 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, ou
 	}
 	sweeper.Logger = slog.New(slog.NewTextHandler(out, nil))
 	if *continuous {
-		if err := redeliverUntilComplete(ctx, sweeper, database); err != nil {
+		if err := redeliverUntilComplete(ctx, sweeper, database, natsClient.Conn); err != nil {
 			fmt.Fprintf(out, "redeliver-webhooks: %v\n", err)
 			return 1
 		}
@@ -190,7 +202,7 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, ou
 	return 0
 }
 
-func redeliverUntilComplete(ctx context.Context, sweeper *redeliver.Sweeper, database *store.Store) error {
+func redeliverUntilComplete(ctx context.Context, sweeper *redeliver.Sweeper, database *store.Store, conn *nats.Conn) error {
 	callers, err := database.Pool.Leases()
 	if err != nil {
 		return err
@@ -202,7 +214,31 @@ func redeliverUntilComplete(ctx context.Context, sweeper *redeliver.Sweeper, dat
 	sweeper.GitHubReads = githubreads.NewAttempts(database.Pool).Record
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	return sweeper.RunUntilComplete(ctx, leases)
+	ctx, end := untilClosed(ctx, conn)
+	defer end()
+	if err := sweeper.RunUntilComplete(ctx, leases); err != nil {
+		return context.Cause(ctx)
+	}
+	return nil
+}
+
+func untilClosed(ctx context.Context, conn *nats.Conn) (context.Context, func()) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	closed := conn.StatusChanged(nats.CLOSED)
+	go func() {
+		select {
+		case <-closed:
+			cancel(errNATSClosed)
+		case <-ctx.Done():
+		}
+	}()
+	if conn.IsClosed() {
+		cancel(errNATSClosed)
+	}
+	return ctx, func() {
+		cancel(nil)
+		conn.RemoveStatusListener(closed)
+	}
 }
 
 func writeRedeliveryReport(out io.Writer, report redeliver.Report) {

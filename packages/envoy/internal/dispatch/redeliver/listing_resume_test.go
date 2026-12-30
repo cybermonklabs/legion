@@ -406,6 +406,23 @@ func TestARequestLeavesOnlyUnderAClaimThatStillRuns(t *testing.T) {
 		}
 	})
 
+	t.Run("a sweep that is stopped just after its claim", func(t *testing.T) {
+		t.Parallel()
+		h := newHarnessWithoutRateStore(t)
+		h.sweptUpToNow()
+		failed := h.due("guid-just-claimed", "push", http.StatusServiceUnavailable, 1, time.Hour)
+		ctx, stop := context.WithCancel(t.Context())
+		defer stop()
+		sweeper, _ := h.sweeperOver(refusingCall{call: "Update", prefix: "guid." + failed.GUID}.running(h.state.Legacy(), stop))
+		_, err := sweeper.Sweep(ctx, redeliver.Options{})
+		if !errors.Is(err, context.Canceled) || len(h.requests()) != 0 {
+			t.Fatalf("the stopped sweep answered %v after requests %v; want %v and no request", err, h.requests(), context.Canceled)
+		}
+		if got := outcome(h.sweep(redeliver.Options{}), failed.GUID); got != redeliver.Redelivered || !slices.Equal(h.requests(), []int64{failed.ID}) {
+			t.Fatalf("the sweep that follows at once: outcome %q, requests %v; want %q and one request of %d", got, h.requests(), redeliver.Redelivered, failed.ID)
+		}
+	})
+
 	t.Run("a sweep that is stopped while every claim it writes is late", func(t *testing.T) {
 		t.Parallel()
 		h := newHarnessWithoutRateStore(t)

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -12,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -22,13 +25,17 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestRedeliverWebhooksContinuousTakesNoOtherFlag(t *testing.T) {
+func TestRedeliverWebhooksRefusesAFlagItWouldNotObey(t *testing.T) {
 	t.Parallel()
-	for _, other := range [][]string{{"--since", "1h"}, {"--dry-run"}} {
+	for refusal, args := range map[string][]string{
+		"--continuous takes neither --since": {"--continuous", "--since", "1h"},
+		"nor --dry-run":                      {"--continuous", "--dry-run"},
+		`unexpected argument "true"`:         {"--continuous", "true", "--dry-run"},
+		`unexpected argument "false"`:        {"--since", "1h", "false", "--dry-run"},
+	} {
 		var out bytes.Buffer
-		args := append([]string{"--continuous"}, other...)
-		if code := redeliverWebhooks(t.Context(), args, envGetter(map[string]string{"DATABASE_URL": "postgres://dispatch@127.0.0.1:1/nonexistent"}), &out); code != 2 || !strings.Contains(out.String(), "--continuous") {
-			t.Errorf("%q: exit %d, %q; want 2 and a refusal that names --continuous", args, code, out.String())
+		if code := redeliverWebhooks(t.Context(), args, envGetter(map[string]string{"DATABASE_URL": "postgres://dispatch@127.0.0.1:1/nonexistent"}), &out); code != 2 || !strings.Contains(out.String(), refusal) {
+			t.Errorf("%q: exit %d, %q; want 2 and %q", args, code, out.String(), refusal)
 		}
 	}
 }
@@ -113,5 +120,34 @@ func TestRedeliverWebhooksContinuousEndsOnSIGTERMAndANewRunCompletes(t *testing.
 	var succeeded bool
 	if err := database.Pool.QueryRow(t.Context(), `select succeeded from github_read_attempts where read = 'webhook_redelivery'`).Scan(&succeeded); err != nil || !succeeded {
 		t.Errorf("the recorded GitHub read: succeeded %t, %v; want the complete pass recorded as a success", succeeded, err)
+	}
+}
+
+func TestRedeliverUntilCompleteEndsOnceItsNATSConnectionIsClosedForGood(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	database := storetest.Open(t)
+	key, pemText := githubtest.Key(t)
+	client, err := bus.Connect([]string{url}, redeliveryClient(func(string) (string, bool) { return "", false })...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Close)
+	conn := client.Conn
+	github := githubtest.NewWebhook(t, &key.PublicKey, "Iv1.continuous", func(githubtest.Attempt) int {
+		conn.Close()
+		return http.StatusOK
+	})
+	for i := range 2 {
+		github.Record(githubtest.Attempt{GUID: fmt.Sprintf("guid-%d", i), Event: "push", Payload: []byte(`{}`)}, "", 7, http.StatusServiceUnavailable, time.Now().Add(-time.Hour))
+	}
+	sweeper, err := webhookSweeper(client, database, &auth.AppConfig{ClientID: "Iv1.continuous", PEM: pemText}, github.URL(), 1, "", serverSweepAppID, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ended := make(chan error, 1)
+	go func() { ended <- redeliverUntilComplete(t.Context(), sweeper, database, conn) }()
+	if err := testwait.Receive(t, "the run to end with its connection", ended); !errors.Is(err, errNATSClosed) {
+		t.Errorf("the run answered %v, want %v", err, errNATSClosed)
 	}
 }

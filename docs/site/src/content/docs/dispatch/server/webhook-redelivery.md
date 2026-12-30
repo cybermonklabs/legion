@@ -64,7 +64,7 @@ envoy-dispatch redeliver-webhooks --continuous
 It takes no other flag, keeps its state where the server's sweep does, and goes on where that sweep stopped.
 It holds the sweep's lease from its first pass to its last, so no server sweeps meanwhile, and while a server holds the lease it tries again every five seconds.
 Before each request to GitHub it checks that it still holds the lease, and after a loss it asks for nothing until it has the lease again.
-It writes the same line for each pass as the server does, exits 0 after the first complete pass, and exits 1 when it is stopped; the next run or the server's sweep then goes on.
+It writes the same line for each pass as the server does, exits 0 after the first complete pass that leaves no claim running, and exits 1 when it is stopped or its NATS connection is closed for good; the next run or the server's sweep then goes on.
 
 A dry run asks for no redelivery, but it is not read-only.
 It opens the redelivery bucket, which can create the bucket or raise its copies, and it records a rate limit that GitHub answers its listing with.

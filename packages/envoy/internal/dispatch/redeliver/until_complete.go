@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -26,11 +27,12 @@ func (l *watchedLease) Acquire(ctx context.Context) (*pgxpool.Conn, error) {
 	return conn, err
 }
 
-// RunUntilComplete makes the passes Run makes, one after the other, until one is complete, and
-// answers nil then, or ctx's error where ctx ends first. It holds the lease Run's passes take from
-// its first pass to its last, also between them, so no server sweeps meanwhile. While another
-// process holds the lease it tries for it again every few seconds. Where the lease's connection is
-// lost it asks GitHub nothing until it holds the lease again.
+// RunUntilComplete makes the passes Run makes, one after the other, until one is complete and no
+// claim runs, and answers nil then, or ctx's error where ctx ends first. A pass does not see the
+// delivery of a claim that a killed process left behind until the claim ends. It holds the lease
+// Run's passes take from its first pass to its last, also between them, so no server sweeps
+// meanwhile. While another process holds the lease it tries for it again every few seconds. Where
+// the lease's connection is lost it asks GitHub nothing until it holds the lease again.
 func (s *Sweeper) RunUntilComplete(ctx context.Context, leases duty.Leases) error {
 	lease := &watchedLease{Leases: leases}
 	for {
@@ -64,7 +66,11 @@ func (s *Sweeper) sweepUntilComplete(ctx context.Context) bool {
 		}
 		report, err := s.sweepAndReport(ctx)
 		if err == nil && report.Complete {
-			return true
+			running, err := s.claimRuns()
+			if err == nil && !running {
+				return true
+			}
+			s.Logger.Info("webhook redelivery makes one more pass, since a claim may still run", append(s.hookAttrs(), "error", err)...)
 		}
 		if errors.Is(err, errLeaseLost) || report.Capped {
 			continue
@@ -74,4 +80,12 @@ func (s *Sweeper) sweepUntilComplete(ctx context.Context) bool {
 		}
 	}
 	return false
+}
+
+func (s *Sweeper) claimRuns() (bool, error) {
+	now := s.now()
+	open, _, err := s.openDue(now, now.Add(claimDeadline()), true)
+	return slices.ContainsFunc(open, func(stored openRecord) bool {
+		return stored.record.InFlight && now.Before(stored.record.claimEndsAt())
+	}), err
 }
