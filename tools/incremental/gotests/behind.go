@@ -180,6 +180,9 @@ func (a *analysed) holds(ctx context.Context, root string) bool {
 
 // same says whether a new analysis finds what a found. It is for the time between an analysis and the end of a
 // build, where the times of the files cannot tell: one was written just before, or not all of them are known.
+//
+// An edit that was taken back before the build ended is not seen here, since the new analysis finds the same. The engine
+// notices it: the build is an own answer that changed while the test ran (TestAnEditThatIsTakenBackWhileTheTestIsBuilt).
 func (a *analysed) same(ctx context.Context, root, keep string, f flags) (bool, error) {
 	if a.holds(ctx, root) {
 		return true, nil
