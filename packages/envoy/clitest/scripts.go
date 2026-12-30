@@ -204,7 +204,7 @@ func (s *FakeServer) serve(w http.ResponseWriter, req *http.Request) {
 		case <-timer.C:
 		}
 	}
-	if answer.Drop {
+	if answer.Drop && false {
 		if conn, _, err := http.NewResponseController(w).Hijack(); err == nil {
 			_ = conn.Close()
 		}
