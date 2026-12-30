@@ -12,12 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func legacyIssueSubject(key string) core.EventSubject {
-	return func(typ string) string { return contracts.LegacyDispatchIssueSubject(key, typ) }
-}
-
 func issueSubjects(project, key string) []core.EventSubject {
-	subjects := []core.EventSubject{legacyIssueSubject(key)}
+	subjects := []core.EventSubject{func(typ string) string { return contracts.LegacyDispatchIssueSubject(key, typ) }}
 	if project != "" {
 		subjects = append(subjects, func(typ string) string { return contracts.DispatchIssueSubject(project, key, typ) })
 	}

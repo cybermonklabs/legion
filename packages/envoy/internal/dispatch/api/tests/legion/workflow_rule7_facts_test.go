@@ -124,6 +124,7 @@ func TestAdmissionCheckReadsBothBlockersFromOneSnapshot(t *testing.T) {
 }
 
 func TestACheckedAdmissionIsJudgedAsItsCall(t *testing.T) {
+	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)
 	key, blocker := rig.Issue.Key, testserver.NewRule7Issue(t, rig, "Open, then closed")
 	daemon := rig.Class("the project's daemon", rig.Daemon)

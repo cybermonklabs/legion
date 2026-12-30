@@ -372,7 +372,8 @@ type EditOp struct {
 type EditAttributes map[string]json.RawMessage
 
 // UnmarshalJSONFrom takes the whole body's decoder, since the refusal names a value by its path in
-// that body and UnmarshalJSON is given only the attributes.
+// that body and UnmarshalJSON is given only the attributes. The refusal also names the Go type: it names
+// map[string]any, so its text is the one that callers have always had.
 func (attributes *EditAttributes) UnmarshalJSONFrom(decoder *jsontext.Decoder) error {
 	at := decoder.StackPointer()
 	raw, err := decoder.ReadValue()

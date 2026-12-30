@@ -50,13 +50,14 @@ func mergedTopics(topics, more []string) []string {
 }
 
 func exactTopics(topics []string, subjects ...EventSubject) []string {
+	var whole []string
+	for _, subject := range subjects {
+		every := subject.everyEvent()
+		whole = append(whole, every, strings.TrimSuffix(every, ".>"))
+	}
 	exact := make([]string, 0, len(topics))
 	for _, topic := range topics {
-		if slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool {
-			return slices.ContainsFunc(subjects, func(subject EventSubject) bool {
-				return strings.TrimSuffix(form, ".>") == strings.TrimSuffix(subject.everyEvent(), ".>")
-			})
-		}) {
+		if slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool { return slices.Contains(whole, form) }) {
 			exact = append(exact, topic)
 		}
 	}
@@ -262,7 +263,7 @@ func (s *Server) SubscriptionRemover(w http.ResponseWriter, r *http.Request, nam
 	case caller.Credential.Holds(model.ScopePerson):
 		acting, err := s.actingPersonFrom(r, caller)
 		if err == nil {
-			err = s.mayNameSession(r.Context(), acting, r.PathValue("session_id"))
+			err = PathSessionPersonRefusal(r.Context(), s.Database(), acting, r.PathValue("session_id"))
 		}
 		if err != nil {
 			s.WriteHandlerError(w, r, err)

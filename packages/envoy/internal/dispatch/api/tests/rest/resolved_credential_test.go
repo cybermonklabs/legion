@@ -333,8 +333,7 @@ func TestAServerWithNoDatabaseRefusesWithoutReading(t *testing.T) {
 	delegated := model.Actor{Kind: "session", ID: "s-delegated", Proven: true, Credential: &model.Credential{Delegated: true}}
 	proven := model.Actor{Kind: "session", ID: "s-controller", Proven: true, Credential: &model.Credential{}}
 	person, named := "grace@example.test", &model.Actor{Kind: "session", ID: "s-named"}
-	project := "ACME"
-	ofProject := model.Actor{Kind: "session", ID: "s-project", Proven: true, Project: &project, Credential: &model.Credential{Session: "s-project"}}
+	ofProject := model.Actor{Kind: "session", ID: "s-project", Proven: true, Project: new("ACME"), Credential: &model.Credential{Session: "s-project"}}
 	shared := model.Actor{Kind: "service", ID: "shared-agent"}
 	personsAgent := model.Actor{Kind: "service", ID: "person-agent", Owner: &person}
 	const (
@@ -380,6 +379,13 @@ func TestAServerWithNoDatabaseRefusesWithoutReading(t *testing.T) {
 	delegatedV2 := func(served *api.ServerForTest, route core.ApiRouteForTest, next http.HandlerFunc) http.HandlerFunc {
 		return api.ServerGateDelegatedWriteForTest(served, route, api.MustV2DecoderForTest(route), next)
 	}
+	keyed := func(served *api.ServerForTest, route core.ApiRouteForTest, next http.HandlerFunc) http.HandlerFunc {
+		keyed := api.ServerKeyedWritesForTest(served, route, next)
+		return func(w http.ResponseWriter, r *http.Request) {
+			r.Header.Set(contracts.IdempotencyKeyHeader, held)
+			keyed(w, r)
+		}
+	}
 	routes := testserver.ReadOnlyTable()
 	for _, row := range []struct {
 		name, method, pattern, body string
@@ -412,11 +418,13 @@ func TestAServerWithNoDatabaseRefusesWithoutReading(t *testing.T) {
 		{"a session that a person's credential names and does not prove", http.MethodPost, "/api/v2/issues/{key}/comments", "", personsAgent,
 			naming(personsAgent, named), http.StatusServiceUnavailable, "DATABASE_UNAVAILABLE"},
 		{"a session that a credential of no person names", http.MethodPost, "/api/v2/issues/{key}/comments", "", shared,
-			naming(shared, named), http.StatusOK, ""},
+			naming(shared, named), 0, ""},
 		{"the session that its credential proves", http.MethodPost, "/api/v2/issues/{key}/comments", "", proven,
-			naming(proven, &model.Actor{Kind: "session", ID: proven.ID}), http.StatusOK, ""},
+			naming(proven, &model.Actor{Kind: "session", ID: proven.ID}), 0, ""},
 		{"a write of an issue's status that is none", http.MethodPatch, "/api/v2/issues/{key}", "", proven,
 			writing(core.UpdateIssueInput{Status: new("no-status")}), http.StatusBadRequest, "INVALID_STATUS"},
+		{"a write with a request key", http.MethodPost, "/api/v2/issues/{key}/comments", `{"body":"Please look."}`, proven,
+			keyed, http.StatusServiceUnavailable, "DATABASE_UNAVAILABLE"},
 		{"a write of an issue's assignee", http.MethodPatch, "/api/v2/issues/{key}", "", proven,
 			writing(core.UpdateIssueInput{Assignee: json.RawMessage(`"` + person + `"`)}), http.StatusServiceUnavailable, "DATABASE_UNAVAILABLE"},
 	} {
@@ -432,9 +440,9 @@ func TestAServerWithNoDatabaseRefusesWithoutReading(t *testing.T) {
 				api.WithAPIVersionForTest(route.Version, row.layer(served, route, func(http.ResponseWriter, *http.Request) { passed = true }))(
 					response, core.AdmitCallerForTest(request, *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: row.caller})))
 				if passed != (row.code == "") {
-					t.Errorf("the handler ran: %t, and it answered %d %s, want %d %s", passed, response.Code, response.Body, row.status, row.code)
+					t.Errorf("the handler ran: %t, and it answered %d %s, want the refusal %q", passed, response.Code, response.Body, row.code)
 				}
-				if row.code == "" {
+				if passed {
 					return
 				}
 				if code := apitest.GateRefusalOf(response).Code; response.Code != row.status || code != row.code {

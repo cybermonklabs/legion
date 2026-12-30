@@ -270,13 +270,12 @@ func encodeDocumentTreeHolding(tree, held *pmdoc.Node, margin *crdt.YMap) ([]byt
 	doc := crdt.New()
 	fragment := doc.GetXmlFragment(fragmentName)
 	marks := doc.GetMap(marksMapName)
-	if margin == nil {
-		margin = marks
-	}
-	records := margin.Entries()
 	if err := doc.TransactE(func(transaction *crdt.Transaction) error {
-		for _, key := range slices.Sorted(maps.Keys(records)) {
-			marks.Set(transaction, key, records[key])
+		if margin != nil {
+			records := margin.Entries()
+			for _, key := range slices.Sorted(maps.Keys(records)) {
+				marks.Set(transaction, key, records[key])
+			}
 		}
 		return pmdoc.UpdateHolding(transaction, fragment, tree, held)
 	}); err != nil {

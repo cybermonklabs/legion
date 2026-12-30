@@ -66,7 +66,7 @@ func (k AskKit) ChargeActing(r *http.Request, session string) {
 }
 
 func (k AskKit) MayNameSession(ctx context.Context, person model.Actor, session string) error {
-	return k.mayNameSession(ctx, person, session)
+	return PathSessionPersonRefusal(ctx, k.Database(), person, session)
 }
 
 func (k AskKit) Viewer(ctx context.Context, caller model.Actor) (model.Viewer, error) {
