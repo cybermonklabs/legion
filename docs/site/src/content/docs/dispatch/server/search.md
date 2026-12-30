@@ -141,8 +141,8 @@ On a database that ranks with BM25, the newest-items read of a conditions-only s
 The BM25 read, capped count and page statement share a repeatable-read snapshot so a concurrent write cannot give them different views of the corpus.
 
 The embedding queue spaces its calls even when none is throttled, because back-to-back calls can trip a provider's rate limit even within its quota.
-Claim and settle a blank row under the same row lock so a concurrent text change cannot be settled as blank.
-PostgreSQL rereads a row that a write changed and committed after the claim's statement began; a later writer waits for the claim's lock and then queues its new text.
+Store a result, a blank row's too, only while the queued row still holds the hash of the text that was read, tested under that row's lock.
+So a text that changed meanwhile is neither settled as blank nor given the vector of its old text.
 Azure AI Foundry can answer `500` to an empty embedding input, which needs no vector.
 pgvector refuses NaN and infinite values, so a non-finite response must not be stored as a successful vector.
 The block-index tick, not the write, writes the windows of the blocks a write records, so such a write holds its owner's lock for its own rows alone, and the windows appear after the write rather than within it.
@@ -156,7 +156,8 @@ It also keeps recording issues' inputs, because until a run records an issue's n
 Checking the recorded inputs of 335 issues with nothing to repair took about 5 ms on a test database, against 150 ms to hash every issue's text.
 A migration that changes `issue_embedding_text` or `issue_embedding_spec` must empty `embedding_issue_sources` in that migration, and then refresh every row of `search_coverage_issues` in the same release.
 Both record the inputs of that text, not the functions that make it, so a refresh before the emptying counts old vectors as current.
-An issue written with its embedding triggers disabled keeps its old embedding text until a title or spec write, or until a whole repair pass: one runs when a `worker` process with an embedder starts, and again after a failed one.
+An issue written with its embedding triggers disabled keeps its old embedding text until a title or spec write, or until a whole repair pass: one runs when a `worker` process takes the hold of the embedding queue, and again after a failed one.
+A restart of a `worker` process that does not hold the queue starts no repair pass.
 Coverage repair runs separately from queue draining so a large repair does not stop the queue embedding rows already added.
 The queue's two loops each take a connection mark of their own (`poolguard.ForConcurrentRead`), because the pool refuses a second connection to a caller whose mark says that it holds one, and loops that shared a mark would refuse each other while either had a cursor open.
 
@@ -164,8 +165,14 @@ Counts run even without an embedder because counted writes do not depend on embe
 Coverage deltas avoid making every write contend on the same counter row.
 The recount runs on a timer and checks source rows to include writes made with triggers disabled or under `session_replication_role = replica`; window kinds are counted from their embedding rows, not rebuilt from owners.
 After such writes, the report can count too many or too few items until the next recount ends.
+That can take about a day once search upkeep is active, and longer where deploys replace the `worker` processes more often than once a day: the report then reads the upkeep's counts, which each `worker` process recounts at a random time in its first day and then once a day.
+Until then the report reads the older counts, recounted about every ten minutes while their triggers stand.
+Search upkeep becomes active only once its counts are filled from all of its source rows.
+No process embeds queued items until then, and a fill that is cut starts over, so each statement of the fill may take 30 minutes (`upkeep.WholeInputTimeout`), far above the time that it should need.
+The fill takes its table locks before its first read, so that its snapshot holds what a transaction that had one of those tables locked exclusively has committed.
+An ordinary write that commits after the snapshot leaves a mark, which the worker applies after the fill.
 A change to the window recount's index predicates or regex form requires rebuilding the matching indexes.
-A change to the window kinds or to their blank test (`windowItems`) also owes a migration that replaces `search_coverage_count_embeddings`, which repeats both.
+A change to the window kinds or to their blank test (`windowItems`) also owes a migration that replaces `search_coverage_count_embeddings` and `search_upkeep_embedding_rows`, which both repeat them.
 Group window classes by kind position rather than kind so grouping cannot use the order of a kind index.
 The report names unindexed kinds separately so a reader does not mistake them for covered kinds with nothing left to embed.
 Keep the window-kind regex without a common fixed prefix so a btree on kind cannot select the recount's rows.
@@ -178,10 +185,12 @@ A prober outside Dispatch cannot take its place: the routes that answer the repo
 The worker reads as the owner of the tables, so its report counts the items of every project.
 More people can read the log than the report, so its lines hold sums over all projects and name no item and no project.
 A round that could not read the report writes one error and no counts.
-A round that runs before any recount has ended does the same, because the counts are then too low and can be zero although items lack a vector.
+While the older counts answer, a round that runs before any recount of them has ended does the same, because the counts are then too low and can be zero although items lack a vector.
 The last group of a recount writes a row of the kind `recounted` for this, which no trigger writes and no answer counts.
 The row of a counted kind would not prove it, since a fold writes that row too.
 A server that starts on a database without the row `recounted` can write this error once before its first recount ends, so an alert on the error itself needs two in a row.
+Once search upkeep is active, the report reads the counts of the upkeep, which its activation fills, and asks for no row `recounted`.
+A round between the drop of the older triggers and that activation writes the error, with the cause that the counts are not filled yet.
 The error gives its cause from a closed list, and the `sqlstate` where PostgreSQL gave one, but never the text of PostgreSQL's error, because that text can quote a value or a key.
 The report starts only after the registry of live server processes has admitted its process, so a process that the registry refuses takes no round from the workers that serve.
 The lines of a round reach the log together or not at all, so a round is whole when its last line, `search coverage reported`, is written.
@@ -196,6 +205,7 @@ A process with a different identity can return keyword-only results without a de
 After an identity change, meaning search finds only text embedded under the new identity until the queue catches up, and a search at a past time never finds by meaning what was embedded again after that time; the absence of a degradation mark does not prove complete coverage.
 During such a change, with the roles in processes of their own, no queued item is embedded from the stop of the last old `worker` process to that of the last old process: the work waits in the queue.
 An `api` process still embeds search queries with its own embedder.
+The holder of the embedding queue's hold gives it up once its own identity is no longer active, so that a process of the active identity can take it.
 
 A model change on Azure takes a new deployment name or endpoint host, since the embedder's identity names the host and the deployment, not the model behind them.
 Background embedding shares one token bucket across processes because a provider's quota belongs to the account or deployment, not one process; a call whose reservation fails goes out without it.
@@ -209,7 +219,7 @@ The keyword-history fill's lease-pool reservations keep a batch from waiting beh
 
 Coverage fold and recount take one transaction-scoped lock, so a fold cannot add deltas to a base that the recount is replacing, and two processes take turns without a lease.
 Keep the coverage bitmap budget large enough to avoid lossy rechecks of blank-text predicates, rather than relying on estimates of the embedded share.
-Coverage repair takes no pass lease because the two configurations in a rolling release must each run their own repair rather than let the older process stand in for the newer one.
+Coverage repair takes no pass lease of its own: only the process that holds the embedding queue runs it, and that process gives the hold up once its embedder is no longer the active one.
 
 ### Waiting for the query embedding
 
@@ -240,6 +250,20 @@ Hits that score alike are ordered by recency and id, so that consecutive offsets
 A page that another reading answers, such as keywords alone, has another ranking, so a hit can repeat or be missed between it and the next.
 Adding an issue that is not itself a hit, which `DISPATCH_SEARCH_ADDED_ISSUES` turns on, is never done for broadened reads, or for operator queries because checking the issue's conditions would require reading its search vector.
 Go normalizes issue-key forms so the statement can join by the `issues` primary key instead of testing a pattern against every issue.
+A key takes the short path of an issue-only search only where its project exists and the reader can read it, so a hidden project answers as a missing one does, and a word such as `utf-8` still gets the full search.
+A present search of one bare number of at least 10 digits, with no kind named, puts candidates whose own text holds that number as a whole word outside link addresses before other candidates.
+The indexed vector must match the quoted number, and Dispatch's Markdown parser projects each current source field before PostgreSQL's text parser tests the whole field for that number.
+Stored document and primary-spec Markdown enters the same projection as other current fields, including displayed ask blocks and plan tasks; the indexed quoted-number match remains a separate gate.
+The current-field test builds no size-limited vector, so a long field cannot lose a number near its end.
+Between kept text spans, a source gap containing removed markup becomes ` | `; gaps containing only white space keep white space.
+Addresses that stand in text, code or raw HTML keep every character with their digits masked as `x`, so the text around them retains its PostgreSQL token context.
+An address ending at a closing bracket, a `|` or a backtick gets a following space, so PostgreSQL cannot read the next number as part of it.
+For addresses left in text or code, white space, quotes, backticks, `<`, `>` and `|` end the address, as does a closing bracket that the address did not open.
+An item that has just lost the number loses the lead at once.
+A newly added plain-text occurrence leads immediately if the indexed text already matches the number, for example through an old `?run=` address; otherwise it waits until indexing supplies that match.
+Visible link labels count as text, and a candidate found only by meaning receives the same lead.
+This classification reads only the finished candidates and shares the answering search's snapshot and deadline.
+The source read reuses the selected identities without reapplying request filters or indexed project labels, so a pending index update cannot withhold the lead from a candidate selected by its current fields.
 Keep the page's project in `number_project`, not `project`, so a bare issue number can prefer that project without narrowing the search to it.
 Past-time search divides the fused scores of hits not promoted by key by `searchFusionK + 1` to retain the published `rank` scale.
 Without a status, author or `updated_since` filter, and with words to rank by, it leaves out deleted posts by an anti-join on the partial index of deleted ids, so that it reads far fewer posts' rows before it ranks the matches: 38,588 matched comments took 1.7 s of a first run to read.
@@ -317,6 +341,16 @@ On an instance that `gcp:Dispatch` made, that lasts only until the component's n
 
 Use search records for query text and fallback diagnosis because the access log deliberately omits query text.
 Records whose `pipeline_version` differs come from another build, embedder, embedded-text version, second embedding deployment or keep-warm setting.
+An issue-only search of one readable key reads that issue in its `keys` step, so its record has no `statement` step.
+Such a record is listed only to a reader who may see a project that the key can name, and from whom no other such project is hidden.
+`OPEN21` can name `OPEN-21` and `OPEN2-1`, so to a reader who may not see `OPEN2` a total of 1 would tell that a private issue exists.
+The rule holds for a reader's own searches too, because a person's agent reads that person's records and can see fewer projects than the person.
+The `project_count` of such a record also counts each project the key can name that the record does not list, and the rule on who sees a record (`searchRecordSeenSQL`) takes that part off again before it compares the count with the list.
+Keep both parts, though they cancel out in one build: a build that does not judge such a record by its key judges it by the count alone, and without the addition it lists a private project's key to every full member.
+Do not remove the addition alone: a search for `OPEN-1` that names eleven other projects would then count 11 against the ten it lists and the key's own, and a reader who may not see the eleventh would get its record.
+Remove them only together, and only once no build without the rule by the key can serve or be rolled back to.
+The projects of a key are read twice, by `searchKeyForms` when the record is stored and by `SearchKeyProjectsSQL` from its words when it is read, so change the form of a key in both together.
+A record stored before such a change is judged by the new form until it is deleted, 90 days after its search, so its count can be wrong until then.
 In a record that a build from before the BM25 ranking stored, `broadened` marks a second search over the question's rarest words, whose steps are `rarest_words` and `broadened_statement`.
 The `fallback_reason` `embed_timeout` also marks a search that ended its embedding at `searchEmbedBudget`, or to keep `searchEmbedWaitReserve` for the page statement.
 `embed_cancelled` is the search's own end, as when a person types on or an answer run's deadline passes.

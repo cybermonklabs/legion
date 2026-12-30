@@ -94,8 +94,10 @@ documents, comments and asks. That includes a project's architecture at
 No setting holds a read entry to some projects.
 
 Dispatch, the Envoy listener and NATS session admission read a token through introspection.
-Every live answer gives `valid_for`, a whole number of seconds from 0 to 8.
-The holder starts that duration when it sends the introspection, on its own monotonic clock.
+Every live answer gives `valid_for`, a whole number of seconds from 0 to 6.
+Readers accept historical values from 0 to 8, but reuse an answer for at most six seconds.
+This permits either rollout order, mixed broker copies and broker rollback.
+The holder starts that usable duration when it sends the introspection, on its own monotonic clock.
 The opener, every single-flight waiter and every cached use share one deadline.
 A proof check or replay-storage wait does not restart it.
 An otherwise admissible answer with missing, invalid or exhausted validity admits nobody.
@@ -128,7 +130,7 @@ Capacity must stay at least twice the measured peak.
 
 A revocation that the broker commits stops the shared verifier, a batch renewer and the airlock's next request within 10 seconds of its commit, with no sweep or kick.
 The verifier, which Dispatch and the Envoy listener run, and a batch renewer each count an answer's validity from their own send of its introspection.
-So an answer still on its way when the revocation commits holds no longer than 8 seconds from a send before the commit, and the 1-second clock skew the design assumes fits in the rest.
+So an answer still on its way when the revocation commits holds no longer than 6 seconds from a send before the commit, even when an older broker reports 8, and the 1-second clock skew the design assumes fits in the rest.
 An airlock request reads its grant on the primary database, so the first request after a grant's revocation is refused.
 A NATS user that the auth service admitted is not one of these holders: with no kick, its open connection ends at the user's expiry, at most 900 seconds after the hub asked for its admission.
 `TestARevocationStopsEveryHolderWithinTenSeconds` (`packages/envoy/cmd/cipherd`) measures each holder's last admission on the compiled broker, with answers held on their way across the commit.
@@ -2538,22 +2540,23 @@ it stands in for is in place. A profile may name a kind as the string value of i
 `"proxy": "github"`, and is then served behind that kind as if its source carried the tag; a
 string that names another kind than the source's tag is refused (`proxy-kind-conflict`), and one
 that names the same kind is served with one warning line at each full load. The string goes once
-every source it is written for carries its `proxy` tag. And a `proxy` object of kind `dpop` alone
+every source it is written for carries its `proxy` tag. And a `proxy` object of kind `dpop`
 (below) is kept until a `dispatch` kind with the `dpop` way serves the broker's minted Dispatch
-tokens. In a file that declares a kind, every other `proxy` object is refused, naming `kinds`.
+tokens.
 
-A profiles file that declares no kind, as every deployment's file did before the kinds, is read as
-the broker before the kinds read it, so a broker of this release starts against it. Each `proxy`
-object of no kind, of kind `aws` or of kind `azure` serves its profile's name behind the object's
-`hosts`, `headers` and `allow`, in the way its kind took: no kind swaps a stored value or a minted
-token in, `aws` signs with a stored key pair, and `azure` exchanges an `azure-login` token. The
-name is behind a kind of its own, named for the profile (`DEEL_API_KEY`'s is `deelxapixkey`). No
-`proxy` tag can name that kind, so a secret tagged `proxy` under such a file is refused as naming no
-kind (`proxy-kind-unknown`). The name's fingerprint is the one the broker before the kinds gave it,
-the whole object with its source's `judge` seconds, so it does not move at the upgrade, and a change
-of the object's `kind`, `hosts`, `headers` or `allow` ends the name's live grants. A `judge` or
-`guidance` in such an object is refused, naming the source's tag that holds it now. This reading is
-transitional: it goes once every deployment's file declares kinds.
+A `proxy` object of no kind, of kind `aws` or of kind `azure`, the form a profile took before the
+kinds, is read in every profiles file, whether or not the file declares kinds. Each such object
+serves its profile's name behind the object's `hosts`, `headers` and `allow`, in the way its kind
+took: no kind swaps a stored value or a minted token in, `aws` signs with a stored key pair, and
+`azure` exchanges an `azure-login` token. The name is behind a kind of its own, named for the
+profile (`DEEL_API_KEY`'s is `deelxapixkey`), after the file's declared kinds, and a file that also
+declares a kind of that name is refused. No `proxy` tag and no profile's `proxy` string can name
+that kind: a secret tagged `proxy` with that name is refused as naming no kind
+(`proxy-kind-unknown`), and a profile with such an object whose source carries a `proxy` tag is
+refused (`proxy-kind-conflict`). A `proxy` object of any other kind but `dpop` is refused. The
+name's fingerprint holds the whole object with its source's `judge` seconds, so a change of the
+object's `kind`, `hosts`, `headers` or `allow` ends the name's live grants. A `judge` or
+`guidance` in such an object is refused, naming the source's tag that holds it now.
 
 Who decides a request for a value is no part of a kind: that is the secret's own `judge` and
 `guidance` tags ([The model judge](#the-model-judge)), and a profiles file that still sets `judge`

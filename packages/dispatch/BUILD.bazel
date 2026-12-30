@@ -25,6 +25,10 @@ _LANE_LABELS = [
     "//scripts:third-party-notices.ts",
 ]
 
+_PREVIEW_TIMING = "e2e/preview-first-word-timing.ts"
+
+_PREVIEW_TIMING_TEST = "e2e/preview-first-word-timing.test.ts"
+
 _LOCAL_LANE_DATA = glob(
     ["**"],
     exclude = [
@@ -36,7 +40,7 @@ _LOCAL_LANE_DATA = glob(
         "e2e/test-results/**",
         "legacy-web-dist.tgz",
         "web/dist/**",
-    ],
+    ] + [_PREVIEW_TIMING],
 )
 
 _LANE_DATA = _LOCAL_LANE_DATA + _LANE_LABELS
@@ -120,6 +124,7 @@ web_test_shards(
     small = [
         "web/src/components/list",
         "web/src/features/conversation-tree",
+        "web/src/features/conversation-tree/views",
         "web/src/features/issue-threads",
         "web/src/features/push",
     ],
@@ -159,6 +164,29 @@ tool_harness_test(
         "jq",
         "pyyaml",
     ],
+)
+
+e2e_import_closure(
+    name = "preview_timing_stream_inputs",
+    testonly = True,
+    srcs = [":web_unit_closure_srcs"],
+    specs = ["web/src/api/event-stream.ts"],
+    stack = "none",
+    workspaces = {"@legion/contracts": "packages/contracts"},
+)
+
+bun_test(
+    name = "preview_first_word_timing_test",
+    size = "small",
+    srcs = [_PREVIEW_TIMING_TEST],
+    bun_args = [_PREVIEW_TIMING_TEST],
+    data = [
+        _PREVIEW_TIMING,
+        ":pi_legion_rig_inputs",
+        "//packages/contracts:srcs",
+    ],
+    overlay = ":preview_timing_stream_inputs",
+    script = "test:harness",
 )
 
 bun_test(
@@ -394,6 +422,7 @@ _TYPECHECK_DATA = _LANE_DATA + glob([
     "**/*.test.ts",
     "**/*.test.tsx",
 ]) + [
+    _PREVIEW_TIMING,
     "//packages/contracts:api_documents",
     "//packages/contracts:reads_dispatch_web",
 ]
@@ -513,6 +542,7 @@ bun_script_test(
         "//:biome_config",
     ],
     script = "lint:gate",
+    tags = ["cpu:4"],
     tools = ["node"],
 )
 
@@ -524,10 +554,7 @@ _ROUTE_BUDGET_DATA = [
     "web/scripts/today-chunks.ts",
 ]
 
-_LOCAL_BUILD_DATA = [path for path in _LOCAL_LANE_DATA if not path.startswith("e2e/") and path not in _ROUTE_BUDGET_DATA] + glob([
-    "web/**/*.test.ts",
-    "web/**/*.test.tsx",
-]) + [
+_LOCAL_BUILD_DATA = [path for path in _LOCAL_LANE_DATA if not path.startswith("e2e/") and path not in _ROUTE_BUDGET_DATA] + [
     "e2e/tsconfig.json",
 ]
 
@@ -622,6 +649,7 @@ filegroup(
         "e2e/api.ts",
         "e2e/build-retirement.ts",
         "e2e/configurations.ts",
+        "e2e/conversation-option.ts",
         "e2e/delivery-seed.ts",
         "e2e/expect-timeout.ts",
         "e2e/fake-broker.ts",
@@ -715,6 +743,7 @@ _E2E_UNREAD = [
     "e2e/tools/reference/**",
     "e2e/tools/replay/**",
     "e2e/verified-github-*-shard-weights.json",
+    _PREVIEW_TIMING,
     "legacy-web-dist.tgz",
 ]
 
@@ -741,7 +770,7 @@ filegroup(
     name = "e2e_shared_inputs",
     srcs = glob(
         ["**"],
-        exclude = _E2E_UNREAD + [
+        exclude = _E2E_UNREAD + _WEB_TEST_PATTERNS + [
             ".tsbuild/**",
             "blob-report/**",
             "e2e/**/*.e2e.ts",
@@ -785,6 +814,7 @@ filegroup(
             "e2e/test-results/**",
             "e2e/tools/browser-cover/**",
             "e2e/tools/replay/**",
+            _PREVIEW_TIMING,
             "web/dist/**",
         ],
     ) + ["//packages/envoy/internal/dispatch/pmdoc:reads_dispatch"],
@@ -1617,7 +1647,9 @@ _MULTIPROCESS_PHASES = [
         directory = "packages/dispatch",
         env = _UTF8_LOCALE | _BUILT_RUNFILES | (_RELEASE_BROWSER_ENV if phase.startswith("two_builds_") else {
             "BUN_RUNNER_RUNFILE_ONLY_CHROMIUM_NETLINK": "$(rlocationpath :cross-build-chromium-netlink.so)",
-        }) | (_PG_TEMPLATE_RUNFILE if ":layout_postgres_template" in inputs else {}),
+        }) | (_PG_TEMPLATE_RUNFILE if ":layout_postgres_template" in inputs else {}) | ({
+            "DISPATCH_E2E_STORE_PROBE_SCOPE": "read-write",
+        } if phase.startswith("dashboard_") else {}),
         overlay = ":e2e_release_web_closure" if phase.startswith("two_builds_") else API_GENERATED,
         tags = [
             "cpu:2",
@@ -1881,7 +1913,7 @@ _CROSS_BUILD_PHASES = [
             "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_PG_KEY": "$(rlocationpath :cross_build_previous_pg_key)",
             "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_PG_TEMPLATE": "$(rlocationpath :cross-build-previous-pg.tar.gz)",
             "DISPATCH_E2E_EXPECTED_PREVIOUS_RELEASE": PINS["PREVIOUS_RELEASE_COMMIT"],
-        },
+        } | ({"DISPATCH_E2E_STORE_PROBE_SCOPE": "readonly"} if suffix == "_store" else {}),
         overlay = ":e2e_cross_build_closure",
         tags = [
             "cpu:2",
@@ -2118,6 +2150,7 @@ filegroup(
             "e2e/**/*.e2e.ts",
             "e2e/playwright-report/**",
             "e2e/test-results/**",
+            _PREVIEW_TIMING,
         ],
     ) + [
         "package.json",
@@ -2136,6 +2169,7 @@ e2e_import_closure(
     srcs = [
         "e2e/build-retirement.ts",
         "e2e/configurations.ts",
+        "e2e/conversation-option.ts",
         "e2e/fake-broker-account-token",
         "e2e/fake-broker-exchange.ts",
         "e2e/fake-broker-launcher.ts",
@@ -2193,6 +2227,18 @@ harness_test(
 )
 
 all_files()
+
+filegroup(
+    name = "controller_scenario_inputs",
+    srcs = glob(
+        ["**"],
+        exclude = [
+            _PREVIEW_TIMING,
+            _PREVIEW_TIMING_TEST,
+        ],
+    ),
+    visibility = ["//packages/pi-legion:__pkg__"],
+)
 
 filegroup(
     name = "dispatch_listening_lines",

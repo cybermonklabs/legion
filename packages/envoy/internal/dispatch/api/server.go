@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -60,12 +61,12 @@ import (
 // defaultCredentialCheck is CredentialCheck when DepsInput leaves it zero: one second
 // (defaultSocketCheckBound says what that gives a sign-in and a personal token). A broker token's
 // live socket and document socket close later: the answer each check reuses holds until its
-// introspection's send plus the validity the broker stated (ciphertoken.ValidFor, at most eight
-// seconds), and that send comes no later than the revoke. The check at that answer's end asks the
+// introspection's send plus the validity the broker stated, of which at most six seconds count
+// (ciphertoken.ValidFor), and that send comes no later than the revoke. The check at that answer's end asks the
 // broker again (ciphertoken.Verifier.LiveKeptUntil) and waits for it at most one second more: a
 // not-live answer closes the socket as a revoke, and no answer by then closes it for a reopen,
-// which asks the broker afresh (brokerTokenStillLive). So it closes within about eight seconds of
-// the revoke when the broker answers at once, and at most about nine seconds after it. An upgrade
+// which asks the broker afresh (brokerTokenStillLive). So it closes within about six seconds of
+// the revoke when the broker answers at once, and at most about seven seconds after it. An upgrade
 // the live socket's sight gate holds in its viewer read is checked so too, since its checks run
 // from its resolution on, beside that read (liveSocketViewer): the gate's wait adds nothing to
 // either figure.
@@ -399,8 +400,9 @@ type RouteMux interface {
 // Wait blocks until every keyed write's handler, every delivery a handler detached from its
 // request (a broadcast's recipients) and the comment lists' warm-up (WarmCommentLists) have
 // settled, and until the hub, every live socket (and every subscription it ran), the relay, the
-// horizon's observer (StartHorizonObserver) and the test hooks' listener have ended. Call it only
-// after lifetime has been cancelled and before the database pool closes.
+// horizon's observer (StartHorizonObserver), the refresh of the sockets' access
+// (StartSocketAccessRefresh) and the test hooks' listener have ended. Call it only after lifetime
+// has been cancelled and before the database pool closes.
 // ArmExit sets the deadline for agent subscriptions and queued publishes before the server
 // drains HTTP. Wait still joins the database work that prepares and settles delivery.
 //
@@ -430,10 +432,14 @@ func (s *server) background() Background {
 		TimeAuth:                  s.timeAuth,
 		RunGitHubSnippetEvictions: (&github.Server{Server: s.Server}).RunGitHubSnippetEvictions,
 		PrepareOpenAPI:            s.openAPI.load,
+		RunChangePlanner: func(ctx context.Context) {
+			s.Detached.Go(func() { s.RunChangePlanner(ctx) })
+		},
 		WarmCommentLists: func() {
 			s.Detached.Go(func() { s.warmCommentLists(s.Lifetime, commentListWarm) })
 		},
-		StartHorizonObserver: s.startHorizonObserver,
+		StartHorizonObserver:     s.startHorizonObserver,
+		StartSocketAccessRefresh: s.startSocketAccessRefresh,
 	}
 }
 
@@ -511,6 +517,9 @@ type Background struct {
 	// PrepareOpenAPI renders and caches the mounted /api/v2 document before serving starts.
 	// A server that does not call it waits to render until the first document request.
 	PrepareOpenAPI func() error
+	// RunChangePlanner starts planning the queued command-bar runs and carrying out the approved
+	// ones, until ctx ends (core.Server.RunChangePlanner). Wait joins it.
+	RunChangePlanner func(ctx context.Context)
 	// WarmCommentLists starts the paced build of the comment lists a starting process keeps for
 	// readers (warmCommentLists). The process calls it once, as it starts serving.
 	WarmCommentLists func()
@@ -519,6 +528,11 @@ type Background struct {
 	// Only a process whose roles open the horizon's pool calls it, once, on a server registered
 	// with a Store and a metrics registry.
 	StartHorizonObserver func()
+	// StartSocketAccessRefresh starts the loop that asks, every socketAccessRefreshInterval while a
+	// live socket is open, whether anything is restricted, and if so has each socket read its reader
+	// again. It ends with the server's lifetime. Each process that serves live sockets calls it once,
+	// on a server registered with a Store.
+	StartSocketAccessRefresh func()
 }
 
 func (s *server) waitBackground() {
@@ -530,6 +544,7 @@ func (s *server) waitBackground() {
 	s.DeliveryHub.Wait()
 	s.EventRelay.Wait()
 	s.HorizonObserver.Wait()
+	s.SocketAccessRefresh.Wait()
 	s.waitTestHooks()
 }
 
@@ -758,6 +773,9 @@ func (s *server) routeLayers(route core.ApiRoute) http.HandlerFunc {
 
 func (s *server) throughLayers(layers []routeLayer, route core.ApiRoute) http.HandlerFunc {
 	handler := s.routeOwnHandler(route)
+	if route.RefusalFormForAPI() == apirefusal.V2Problem {
+		handler = withinHandlerScope(handler)
+	}
 	for _, layer := range layers {
 		if layer.applies(route) {
 			handler = layer.wrap(s, route, handler)
@@ -1319,7 +1337,7 @@ func (s *server) startBoundedCheck(r *http.Request, check func(*http.Request) er
 const roomReadInterval = 15 * time.Second
 
 func refusedStatus(refused *apicode.Refused, r *http.Request) int {
-	_, status, _ := core.CodePair(core.RequestAPIVersion(r), refused.Code)
+	_, status, _ := apirefusal.VersionPair(core.RequestRefusalForm(r), refused.Code)
 	return status
 }
 

@@ -42,6 +42,8 @@ func (*testHooks) releaseFlushHold(string) {}
 
 func (*testHooks) awaitPersistenceHold(context.Context, string) {}
 
+func (*testHooks) parkBeforeLock(*slog.Logger, string) {}
+
 func (*testHooks) parkAfterFirstAppend(*slog.Logger, string) {}
 
 func (*testHooks) parkAfterCommit(*slog.Logger, string) {}

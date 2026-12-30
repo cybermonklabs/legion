@@ -2,6 +2,12 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test
 
 # gazelle:build_tags natslive
 
+# keep
+exports_files(
+    ["BUILD.bazel"],
+    visibility = ["//packages/envoy/internal/textcheck:__pkg__"],
+)
+
 go_library(
     name = "nativeclient",
     srcs = [
@@ -27,7 +33,10 @@ go_library(
         "status.go",
     ],
     importpath = "github.com/sjawhar/envoy/nativeclient",
-    visibility = ["//packages/envoy/nativeclient:__pkg__"],  # keep
+    visibility = [
+        "//packages/envoy/cmd/envoy-probe/probe:__pkg__",
+        "//packages/envoy/nativeclient:__pkg__",
+    ],  # keep
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/internal/buildversion",
