@@ -336,6 +336,7 @@ export class ViewportAnchor extends Component<
   }
 
   private keptInner(held: HeldPlace, row: HTMLElement): HeldPlace["inner"] {
+    if (this.props.leaving?.(held.id) === true) held.inner = null;
     const inner = held.inner;
     return inner !== null && keptIn(inner.element, row, held.hostRow !== null) ? inner : null;
   }

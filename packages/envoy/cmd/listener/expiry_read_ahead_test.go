@@ -347,6 +347,53 @@ func TestTheExpiryWalkPassesStoredMessagesBeyondDeletedSequences(t *testing.T) {
 	}
 }
 
+func TestTheWalksPlaceMovesEachCycleWhereDeletedNumbersOutlastTheBudget(t *testing.T) {
+	t.Parallel()
+	const (
+		deleted = "notifications.team.expiry-slow-deleted"
+		count   = 900
+		perRead = 150 * time.Millisecond
+		cycles  = 3
+	)
+	ctx := testwait.Context(t)
+	rig, reads := countedReadsRig(t, 0)
+	fake := clocktest.New(time.Now())
+	rig.relays.clock = fake
+	first := rig.store(t, "notifications.team.expiry-slow-kept")
+	if err := rig.walkAt(ctx, time.Now().Add(walkedAge)); err != nil {
+		t.Fatalf("walk past the stream's first message: %v", err)
+	}
+	place := rig.readPlace(t).Through
+	if place != first {
+		t.Fatalf("UNKNOWN: the walk stands at %d, want it at the stream's first message %d", place, first)
+	}
+	messages := storeExpiryReadAheadMail(t, rig, slices.Repeat([]string{deleted}, count))
+	if err := rig.harness.client.JS().PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Subject: deleted, Keep: 1}); err != nil {
+		t.Fatalf("delete the messages before the last one: %v", err)
+	}
+	pass := reads.pass
+	reads.pass = func(request []byte) ([]byte, error) {
+		if bytes.Contains(request, []byte(`"seq":`)) {
+			fake.Advance(perRead)
+		}
+		return pass(request)
+	}
+	for cycle := 1; cycle <= cycles; cycle++ {
+		reads.reset()
+		walkErr := rig.walkAt(ctx, time.Now().Add(walkedAge+time.Duration(cycle)*presenceInterval))
+		next := rig.readPlace(t).Through
+		sent, _, _ := reads.counted()
+		t.Logf("cycle %d sent %d reads by number and moved the walk's place from %d to %d (%v)", cycle, sent, place, next, walkErr)
+		if next <= place {
+			t.Fatalf("cycle %d sent %d reads of deleted numbers and left the walk's place at %d, want it moved over the numbers that are proved gone (the walk's answer: %v)", cycle, sent, place, walkErr)
+		}
+		if next >= messages[count-1] {
+			t.Fatalf("UNKNOWN: cycle %d walked the whole run, so its time cut nothing short", cycle)
+		}
+		place = next
+	}
+}
+
 func TestTheWalkAndRegistrationsShareOneLimitOfReadsByNumber(t *testing.T) {
 	t.Parallel()
 	const (
@@ -476,14 +523,14 @@ func TestAPositionThatGetsNoAnswerDoesNotCountAsNothingRead(t *testing.T) {
 	rig.storeRaw(t, bus.SessionResumeSubject(stopped), mustJSON(t, bus.SessionResumeRecord{Floor: read, StreamID: rig.streamID(t)}))
 	now := time.Now().Add(walkedAge)
 	reads.silencePlaces(true)
-	if err := rig.relays.walkExpiry(ctx, now.Add(presenceInterval)); !errors.Is(err, bus.ErrStoredReadUnanswered) {
+	if err := rig.walkAt(ctx, now.Add(presenceInterval)); !errors.Is(err, bus.ErrStoredReadUnanswered) {
 		t.Fatalf("the walk whose read of a stopped session's position gets no answer: %v, want %v", err, bus.ErrStoredReadUnanswered)
 	}
 	if place := rig.readPlace(t).Through; place >= read {
 		t.Fatalf("the walk passed the message at %d with no position of its one recipient", read)
 	}
 	reads.silencePlaces(false)
-	if err := rig.relays.walkExpiry(ctx, now.Add(2*presenceInterval)); err != nil {
+	if err := rig.walkAt(ctx, now.Add(2*presenceInterval)); err != nil {
 		t.Fatalf("the next cycle, once the server answers: %v", err)
 	}
 	if place := rig.readPlace(t).Through; place < read {
@@ -526,7 +573,7 @@ func TestTheWalkReadsAStoppedSessionsPlaceOnce(t *testing.T) {
 	rig.relays.clock = clocktest.New(start) // the walk's time does not run out on a slow machine
 	walk := func(cycle int) {
 		t.Helper()
-		if err := rig.relays.walkExpiry(ctx, start.Add(time.Duration(cycle)*presenceInterval)); err != nil {
+		if err := rig.walkAt(ctx, start.Add(time.Duration(cycle)*presenceInterval)); err != nil {
 			t.Fatalf("cycle %d: %v", cycle, err)
 		}
 		if place := rig.readPlace(t).Through; place < last {
@@ -557,7 +604,7 @@ func TestAStoppedSessionsPlaceIsReadAgainOnceItHasComeBack(t *testing.T) {
 	walk := func(cycle int, owed uint64) {
 		t.Helper()
 		reads.reset()
-		if err := rig.relays.walkExpiry(ctx, start.Add(time.Duration(cycle)*presenceInterval)); err != nil {
+		if err := rig.walkAt(ctx, start.Add(time.Duration(cycle)*presenceInterval)); err != nil {
 			t.Fatalf("cycle %d: %v", cycle, err)
 		}
 		if places := reads.placeReads(); places != 1 {
@@ -571,6 +618,7 @@ func TestAStoppedSessionsPlaceIsReadAgainOnceItHasComeBack(t *testing.T) {
 	rig.finish(t, standIn)
 	standIn.close()
 	rig.leave(t)
+	rig.relays.setOwned(false)
 	walk(1, rig.storeProjectMail(t, "LEGION"))
 }
 
