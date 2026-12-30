@@ -49,6 +49,7 @@ type liveDispatch struct {
 	unreadChecks      map[string]bool
 	events            map[string]map[int64]json.RawMessage
 	idReads           []liveDispatchIDRead
+	unreadable        int64
 	numbered          int64
 	logHorizon        *int64
 	logReads          []liveDispatchLogRead
@@ -1482,6 +1483,7 @@ func (b *liveDispatch) readEvent(key string, req *http.Request, w http.ResponseW
 	b.mu.Lock()
 	b.idReads = append(b.idReads, liveDispatchIDRead{Issue: key, ID: id})
 	stored, ok := b.events[key][id]
+	ok = ok && id != b.unreadable
 	b.mu.Unlock()
 	if !ok {
 		_, _ = io.WriteString(w, `[]`)
