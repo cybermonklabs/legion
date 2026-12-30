@@ -1561,3 +1561,41 @@ func TestTheCopyKeepsNoPersonsRefreshToken(t *testing.T) {
 		t.Errorf("the copy keeps %d of the 2 people and %d sign-ins with a refresh token or a confirmation, want 2 and 0", kept, signedIn)
 	}
 }
+
+// TestMeasurePoolCost is a measurement, not for main.
+func TestMeasurePoolCost(t *testing.T) {
+	ctx := t.Context()
+	one := func(old bool) (time.Duration, error) {
+		database := storetest.Open(t)
+		writeSmallCopySource(t, database, "QZXP", 1)
+		if _, err := database.Pool.Exec(ctx, `update projects set visibility = 'private'`); err != nil {
+			return 0, err
+		}
+		start := time.Now()
+		_, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{Multiple: 2, PrivateProjects: []string{"QZXP"}, SkipMigrate: true, RecoveryPoint: time.Now().UTC()})
+		return time.Since(start), err
+	}
+	for round := range 5 {
+		for _, width := range []int{1, 6} {
+			for _, old := range []bool{round%2 == 0, round%2 != 0} {
+				measureTestPool = old
+				type result struct {
+					took time.Duration
+					err  error
+				}
+				results := make(chan result, width)
+				for range width {
+					go func() {
+						took, err := one(old)
+						results <- result{took, err}
+					}()
+				}
+				for range width {
+					r := <-results
+					t.Logf("MEASURE round=%d width=%d old=%t ms=%d err=%v", round, width, old, r.took.Milliseconds(), r.err)
+				}
+			}
+		}
+	}
+	t.Fatal("MEASURE ended")
+}

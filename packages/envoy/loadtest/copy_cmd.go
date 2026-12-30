@@ -24,6 +24,8 @@ import (
 	"github.com/sjawhar/envoy/loadtest/signin"
 )
 
+var measureTestPool bool
+
 type copyOptions struct {
 	CopyID            string
 	Multiple          int
@@ -85,14 +87,18 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (_ *
 
 	var database *store.Store
 	if existing := target.existingStore(); existing != nil {
-		database, err = quietSearchWrites(ctx, existing)
+		if measureTestPool {
+			database = existing
+		} else {
+			database, err = quietSearchWrites(ctx, existing)
+		}
 	} else if opts.Probe == nil {
 		database, err = openCopyStore(ctx, target.targetDSN())
 	}
 	if err != nil {
 		return nil, fmt.Errorf("open target database: %w", err)
 	}
-	if database != nil {
+	if database != nil && !measureTestPool {
 		defer database.Pool.Close()
 	}
 
