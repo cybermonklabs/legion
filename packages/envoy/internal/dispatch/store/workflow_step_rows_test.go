@@ -264,11 +264,8 @@ func workflowStepsCountSourcesTheirWriterCannotRead(t *testing.T) {
 		ownerExec(t, tx, "alter function public."+signature+" security invoker")
 	}
 	ownerExec(t, tx, "grant execute on all functions in schema public to dispatch_app; set local role dispatch_app")
-	if _, err := tx.Exec(t.Context(), added, "caller-step"); err != nil {
-		t.Fatalf("control: add a run that no issue holds yet: %v", err)
-	}
-	if _, err := tx.Exec(t.Context(), placed, "caller-step", "PRIV-1"); !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
-		t.Errorf("control: with the writer's own rights the placement answers %v, want it refused", err)
+	if _, err := tx.Exec(t.Context(), added, "caller-step"); !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) || !strings.Contains(err.Error(), "workflow_step_order") {
+		t.Errorf("control: with the writer's own rights a new run answers %v, want workflow_step_order refused", err)
 	}
 }
 

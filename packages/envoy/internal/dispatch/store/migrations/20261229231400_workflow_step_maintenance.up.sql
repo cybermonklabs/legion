@@ -1,6 +1,6 @@
 -- The step records are kept from sources that a writer may not see, so what keeps them runs as its owner.
--- 20261229060000_check_scope_trigger_owners takes EXECUTE on the three trigger functions from PUBLIC, and the migration
--- after it refuses to run beside a trigger that another login has bound to one of them.
+-- 20261229060000_trigger_functions_closed takes EXECUTE on the three trigger functions from PUBLIC, and
+-- 20261229060001_check_scope_trigger_owners refuses to run beside a trigger that another login has bound to one of them.
 set local lock_timeout = '500ms';
 
 revoke all on function public.workflow_sync_step(text) from public;
