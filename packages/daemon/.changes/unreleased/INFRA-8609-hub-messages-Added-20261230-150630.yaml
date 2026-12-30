@@ -6,6 +6,7 @@ body: |-
   After a person's stop, a full context or a refusal of the model, no turn starts by itself.
   They also see the lines of Claude Code's subagents, the output of a command while it runs, and when the conversation is compacted.
   When a background job of Codex ends after its turn, the agent gets a turn with its result.
+  A message can also be one of the program's own commands, such as `/compact`.
   Codex's `/plan` is refused, because nobody sits at a terminal to end that mode.
 time: 2026-12-30T15:06:30Z
 custom:

@@ -83,7 +83,10 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   One lock decides for each message whether it goes into the turn that runs or starts a turn, so two clients that send the same message at once put it in once.
   The sender names each message, and the journal has that name before the program gets the message, so a repeat gets the same answer and does not go in again, also after a restart.
   The launcher takes a message during a turn for each program: for a program that takes none itself, the answer comes when the turn is over.
+  When no message can go in, the answer says why: no turn runs, a person's stop holds the message, or the message is a command of the program.
   A message is saved when the program's own conversation on the disk shows it.
+  A command of the program, such as `/compact`, never stands there as a message, and a program runs it only as a prompt.
+  So it does not go into a turn that runs, and it is saved when its own turn ended, unless the program died in that turn.
   Claude Code can write several waiting messages into one row, so the search looks for the message as a part of a row.
   When a person stops a turn before the model read a message, every client sees that the message is dropped, and nothing starts by itself with it until a later turn completes or its sender sends it as a prompt.
   After a full context or a refusal of the model no turn starts by itself, because the next one would end in the same way.
