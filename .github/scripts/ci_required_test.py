@@ -482,6 +482,31 @@ service_test rule {target}
         result = self.select(head, rows, tags={target: ['manual']}, fails=True)
         self.assertIn('no longer small and nonmanual: ' + target, result.stderr)
 
+    def test_grant_changes_select_the_core_and_gcp_render_tests(self):
+        grant = 'packages/envoy/natsgrant'
+        core = 'packages/envoy/infra/core'
+        gcp = 'packages/envoy/infra/gcp'
+        for package in (grant, core, gcp):
+            self.write(package + '/BUILD.bazel')
+        self.base = self.commit()
+        self.write(grant + '/daemon.go')
+        head = self.commit()
+        builds = ''.join(f'source file //{package}:BUILD.bazel\n' for package in (grant, core, gcp))
+        tests = [f'//{grant}:natsgrant_test', f'//{core}:core_test', f'//{gcp}:gcp_test',
+                 *(f'//{gcp}:gcp_test_shard_{part}' for part in (2, 3, 4))]
+        rows = builds + ''.join(f'sh_test rule {label}\n' for label in tests + [
+            f'//{core}:core_natslive_test', f'//{gcp}:gcp_test_shards_test', f'//{gcp}:gcp_natslive_test'])
+        self.comparison(rows)
+        result = self.select(head, rows)
+        self.assertEqual(sorted(tests + ['//packages/envoy:go_vet_darwin', '//packages/envoy:go_vet_linux']),
+                         result.stdout.splitlines())
+        self.assertNotIn('Changed package: //packages/envoy/infra/', result.stderr)
+        self.assertEqual('', self.select(head, f'source file //{grant}:BUILD.bazel\n', mode=('larger',)).stdout)
+        target = f'//{gcp}:gcp_test_shard_3'
+        self.results(f'source file //{gcp}:BUILD.bazel\nsh_test rule {target}\n', path='present')
+        rejected = self.select(head, rows, tags={target: ['manual']}, fails=True)
+        self.assertIn('no longer small and nonmanual: ' + target, rejected.stderr)
+
     def test_module_uses_its_own_vets_once_even_without_tests(self):
         self.write('packages/envoy/infra/sub/new')
         self.write('packages/envoy/infra/sub/other')
@@ -1077,7 +1102,9 @@ sh_test rule //pkg/new:moved
         chosen = {name: f'${{{{ steps.merge.outputs.{name} }}}}' for name in ('merge', 'base')}
         self.assertEqual({'BASE': chosen['base'], 'MERGE': chosen['merge']},
                          {name: plan['env'][name] for name in ('BASE', 'MERGE')})
-        self.assertEqual({'parts': '${{ steps.plan.outputs.parts }}'} | chosen, prepare['outputs'])
+        self.assertEqual({'parts': '${{ steps.plan.outputs.parts }}', 'attempt': '${{ steps.plan.outputs.attempt }}'}
+                         | chosen, prepare['outputs'])
+        self.assertEqual('${{ needs.prepare-packages.outputs.attempt }}', worker['env']['LEGION_PLAN_ATTEMPT'])
         base_step, = [step for step in ci['steps'] if step.get('name') == 'Find the comparison base']
         self.assertEqual({'CI_MERGE': '${{ needs.prepare-packages.outputs.merge }}',
                           'CI_MERGE_BASE': '${{ needs.prepare-packages.outputs.base }}'},
@@ -1137,9 +1164,9 @@ sh_test rule //pkg/new:moved
         output.unlink()
         result = subprocess.run(['bash', '-c', plan['run']], cwd=self.root, capture_output=True, text=True,
                                 env=env | {'GITHUB_WORKSPACE': str(self.root), 'HELPER_REF': base, 'BASE': base,
-                                           'MERGE': merge, 'GIT_NO_LAZY_FETCH': '1'})
+                                           'MERGE': merge, 'GIT_NO_LAZY_FETCH': '1', 'GITHUB_RUN_ATTEMPT': '2'})
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual('parts=["layout","web","other"]\n', output.read_text())
+        self.assertEqual('parts=["layout","web","other"]\nattempt=2\n', output.read_text())
 
     def test_planner_fetches_the_original_package_list_when_only_that_input_changes(self):
         _, verify, _, plan = yaml.safe_load((WORKFLOWS / 'ci.yaml').read_text())['jobs']['prepare-packages']['steps']
