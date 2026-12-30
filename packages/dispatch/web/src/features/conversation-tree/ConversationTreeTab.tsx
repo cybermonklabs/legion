@@ -231,7 +231,8 @@ export default function ConversationTreeTab({
     if (!rows.has(id)) return;
     setFolded((before) => {
       let after: Set<string> | undefined;
-      for (let up = rows.get(id)?.parent; up != null; up = rows.get(up)?.parent) {
+      const lowest = into ? id : rows.get(id)?.parent;
+      for (let up = lowest; up != null; up = rows.get(up)?.parent) {
         if (!before.has(up)) continue;
         after ??= new Set(before);
         after.delete(up);
@@ -457,6 +458,7 @@ export default function ConversationTreeTab({
   });
   afterOwnScroll.current = keeper.current.record;
   if (list !== null) keeper.current.record();
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `list` and `shown` are the triggers: each commit that draws other rows puts the held row back at its place, which the keeper reads from refs
   useLayoutEffect(() => {
     keeper.current.hold();
     keeper.current.record();
@@ -685,7 +687,7 @@ export default function ConversationTreeTab({
           acts.say(id, TREE_WORDS.reports.deleted);
         });
     },
-    [acts, client, issueKey, mayDelete, select, standingPlace, treeNow]
+    [acts, client, issueKey, mayDelete, select, standingPlace]
   );
 
   const moveRow = useCallback(
@@ -701,7 +703,7 @@ export default function ConversationTreeTab({
       acts.say(id, undefined);
       acts.move(row, places.address, places.to, places.back);
     },
-    [acts, movePlaces, select, treeNow]
+    [acts, movePlaces, select]
   );
   const moveNow = useRef(moveRow);
   moveNow.current = moveRow;
@@ -884,7 +886,19 @@ export default function ConversationTreeTab({
         requestAnimationFrame(() => focusRow(id, false));
       },
     }),
-    [acts, deleteRow, focusRow, moveRow, openUnder, save, select, startEdit, toggleFold, zoomTo]
+    [
+      acts,
+      deleteRow,
+      focusRow,
+      moveRow,
+      openBeside,
+      openUnder,
+      save,
+      select,
+      startEdit,
+      toggleFold,
+      zoomTo,
+    ]
   );
 
   const linesNow = useRef({ itemOf, kindsAt, lineOf, lines, shown });

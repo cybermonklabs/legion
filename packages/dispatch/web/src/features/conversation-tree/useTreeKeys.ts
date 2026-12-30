@@ -254,7 +254,7 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
       effect: "moves nothing",
       id: "tree-enter",
       keys: "Enter",
-      label: "Answer, or write under the row",
+      label: "Answer; write beside a post, or under any other row",
       run: () => {
         if (!keys().editing) keys().enter();
       },

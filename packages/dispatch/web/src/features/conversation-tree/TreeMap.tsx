@@ -53,6 +53,7 @@ export function TreeMap({
                   aria-hidden
                   className="absolute inset-y-0 w-px bg-page-guide"
                   data-tree-map-guide=""
+                  // biome-ignore lint/suspicious/noArrayIndexKey: a guide line is its level: the same level is always the same line
                   key={level}
                   style={{ left: 10 + 16 * level }}
                 />

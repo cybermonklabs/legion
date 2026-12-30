@@ -707,6 +707,25 @@ test("a press on a Contents entry opens its row as the zoom does, with the row s
   });
 });
 
+test("a press on the Contents entry of a folded row opens it with everything under it, as the zoom key does", async () => {
+  const given = server();
+  await withTree(given, async ({ row, user }) => {
+    await pick(user, row(Q1));
+    await user.keyboard(".");
+    await waitFor(() => expect(drawnRows()[0]).toBe(Q1));
+    const branch = drawnRows();
+    expect(branch, "the branch holds a requirement under its answer").toContain(R1);
+    await user.keyboard(",");
+    await waitFor(() => expect(crumbs()).toEqual([]));
+
+    await user.keyboard("{ArrowLeft}");
+    await waitFor(() => expect(drawnRows()).not.toContain(R1));
+    await user.click(entry(Q1));
+    await waitFor(() => expect(drawnRows()[0]).toBe(Q1));
+    expect(drawnRows()).toEqual(branch);
+  });
+});
+
 test("while a row is open, Contents marks that row, or the nearest entry above a row it does not list; on the whole tree it marks where the reader is", async () => {
   const given = server();
   await withTree(given, async ({ row, user }) => {
@@ -1265,6 +1284,7 @@ const linkIn = (element: HTMLElement, selector: string): Promise<HTMLElement> =>
 const CITED = `[data-dispatch-ref="${R1_ADDRESS}"]`;
 const SERVED = `[data-tree-select="${R1}"]`;
 const HELD = `check/${HELD_CHECK}`;
+const ELSEWHERE = "5f0d2c1b-7a6e-4c39-9b84-1e2d3c4b5a69";
 
 async function foldAndZoom(
   user: ReturnType<typeof userEvent.setup>,
@@ -1310,6 +1330,30 @@ test.each([
     });
   }
 );
+
+test("words that cite a requirement this tree does not hold are plain words, with no tab stop", async () => {
+  const given = server();
+  given.page = {
+    ...given.page,
+    nodes: given.page.nodes.map((node) =>
+      node.id === IDS.r3
+        ? {
+            ...node,
+            text: `It follows [a rule elsewhere](dispatch://requirement/${ELSEWHERE}) and [the first rule](${R1_ADDRESS}).`,
+            text_tree: undefined,
+          }
+        : node
+    ),
+  };
+  await withTree(given, async ({ row, user }) => {
+    await pick(user, row(R3));
+    const held = await linkIn(row(R3), CITED);
+    await waitFor(() => expect(held.getAttribute("role")).toBe("link"));
+    expect(row(R3).textContent).toContain("a rule elsewhere");
+    const links = [...row(R3).querySelectorAll('[role="link"], a[href]')];
+    expect(links.map((link) => link.textContent)).toEqual(["the first rule"]);
+  });
+});
 
 test("a link to a row inside the zoom keeps the zoom; Enter on a row itself still opens a line under it", async () => {
   const given = server();
