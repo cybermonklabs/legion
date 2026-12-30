@@ -5,6 +5,7 @@ import (
 	"context"
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
@@ -22,12 +23,17 @@ type SchemaAnswer struct {
 	body      bytes.Buffer
 	json      any
 	holdsJSON bool
+	refusal   string
 }
 
 func (answer *SchemaAnswer) Header() http.Header { return answer.header }
 
 // Unwrap gives http.ResponseController and accesslog.MarkClosedByClient the request's own writer.
 func (answer *SchemaAnswer) Unwrap() http.ResponseWriter { return answer.request }
+
+// HoldRefusal keeps the name of the refusal the step wrote, so that it implements
+// accesslog.RefusalHolder: only the answer that goes out names it on the request's line.
+func (answer *SchemaAnswer) HoldRefusal(name string) { answer.refusal = name }
 
 func (answer *SchemaAnswer) WriteHeader(status int) {
 	if answer.status == 0 {
@@ -71,6 +77,9 @@ func UnderDecodedWriteSchema[T any](s *Server, w http.ResponseWriter, r *http.Re
 	}
 	for name, values := range made.answer.header {
 		w.Header()[name] = values
+	}
+	if made.answer.refusal != "" {
+		accesslog.NoteRefusal(w, made.answer.refusal)
 	}
 	if made.answer.holdsJSON {
 		WriteJSON(w, made.answer.status, made.answer.json)
