@@ -147,17 +147,23 @@ func (u uploadAnchors) decide(rows []anchoredMark, marks map[pmdoc.MarkRef]pmdoc
 		if _, placed := places[ref]; placed {
 			continue
 		}
-		place, placed, err := u.placeOf(blocks[at[ref]], stands, spans, order, found, func(block *pmdoc.Node) (pmdoc.BlockSpan, bool) {
-			if alike == nil {
-				alike = newAlikeBlocks(u)
+		for _, quote := range slices.Compact([]string{found.Quote, row.anchor.Quote}) {
+			place, placed, err := u.placeOf(blocks[at[ref]], spans, order, found, quote, func(block *pmdoc.Node) (pmdoc.BlockSpan, bool) {
+				if alike == nil {
+					alike = newAlikeBlocks(u)
+				}
+				if stand := stands[block]; stand != nil && alike.keepsItsPlace(block, stand, ref.Type, quote) {
+					return spans[stand], true
+				}
+				return alike.standInFor(block, ref.Type, quote)
+			})
+			if err != nil {
+				return nil, nil, 0, reanchorError(row, err)
 			}
-			return alike.standInFor(block, ref.Type, found.Quote)
-		})
-		if err != nil {
-			return nil, nil, 0, reanchorError(row, err)
-		}
-		if placed {
-			places[ref] = place
+			if placed {
+				places[ref] = place
+				break
+			}
 		}
 	}
 	decided = make(map[anchorRowKey]markRecord, len(rows))
@@ -190,21 +196,21 @@ func (u uploadAnchors) decide(rows []anchoredMark, marks map[pmdoc.MarkRef]pmdoc
 	return places, decided, orphans, nil
 }
 
-func (u uploadAnchors) placeOf(lies []pmdoc.BlockSpan, stands map[*pmdoc.Node]*pmdoc.Node,
-	spans map[*pmdoc.Node]pmdoc.BlockSpan, order map[*pmdoc.Node]int, found pmdoc.MarkFound,
-	standInFor func(*pmdoc.Node) (pmdoc.BlockSpan, bool),
+func (u uploadAnchors) placeOf(lies []pmdoc.BlockSpan, spans map[*pmdoc.Node]pmdoc.BlockSpan, order map[*pmdoc.Node]int,
+	found pmdoc.MarkFound, quote string, changedOrNone func(*pmdoc.Node) (pmdoc.BlockSpan, bool),
 ) (pmdoc.Range, bool, error) {
-	if len(lies) == 0 {
+	if len(lies) == 0 || quote == "" {
 		return pmdoc.Range{}, false, nil
 	}
 	standing := make([]pmdoc.BlockSpan, 0, len(lies))
 	unchanged := true
 	for index, block := range lies {
-		stand := stands[block.Node]
+		stand := u.stands[block.Node]
 		span, placed := spans[stand]
-		if stand == nil && len(lies) == 1 {
-			span, placed = standInFor(block.Node)
-			stand = span.Node
+		same := placed && pmdoc.UnchangedUploadedBlock(stand, block.Node)
+		if !same && len(lies) == 1 {
+			span, placed = changedOrNone(block.Node)
+			same = placed && pmdoc.UnchangedUploadedBlock(span.Node, block.Node)
 		}
 		if !placed {
 			return pmdoc.Range{}, false, nil
@@ -212,7 +218,7 @@ func (u uploadAnchors) placeOf(lies []pmdoc.BlockSpan, stands map[*pmdoc.Node]*p
 		if index > 0 && !followsIn(order, standing[index-1].Node, stand) {
 			return pmdoc.Range{}, false, nil
 		}
-		unchanged = unchanged && pmdoc.UnchangedUploadedBlock(stand, block.Node)
+		unchanged = unchanged && same
 		standing = append(standing, span)
 	}
 	last := len(lies) - 1
@@ -223,12 +229,12 @@ func (u uploadAnchors) placeOf(lies []pmdoc.BlockSpan, stands map[*pmdoc.Node]*p
 		}, true, nil
 	}
 	lay := pmdoc.Range{From: lies[0].Content.From, To: lies[last].Content.To}
-	live, unique, err := u.liveQuotes.FindPlainIn(found.Quote, lay)
-	if err != nil || !unique || live != found.Range {
+	stand := pmdoc.Range{From: standing[0].Content.From, To: standing[last].Content.To}
+	certain, err := u.quoteStandsForTheMark(found, quote, lay, stand)
+	if err != nil || !certain {
 		return pmdoc.Range{}, false, err
 	}
-	stand := pmdoc.Range{From: standing[0].Content.From, To: standing[last].Content.To}
-	uploaded, unique, err := u.uploaded.FindPlainIn(found.Quote, stand)
+	uploaded, unique, err := u.uploaded.FindPlainIn(quote, stand)
 	if err != nil || !unique {
 		return pmdoc.Range{}, false, err
 	}
@@ -236,6 +242,19 @@ func (u uploadAnchors) placeOf(lies []pmdoc.BlockSpan, stands map[*pmdoc.Node]*p
 		return pmdoc.Range{}, false, nil
 	}
 	return uploaded, true, nil
+}
+
+func (u uploadAnchors) quoteStandsForTheMark(found pmdoc.MarkFound, quote string, lay, stand pmdoc.Range) (bool, error) {
+	if quote == found.Quote {
+		live, unique, err := u.liveQuotes.FindPlainIn(quote, lay)
+		return unique && live == found.Range, err
+	}
+	held, err := u.uploaded.EachPlainIn(found.Quote, stand)
+	if err != nil || len(held) > 0 {
+		return false, err
+	}
+	live, err := u.liveQuotes.EachPlainIn(quote, lay)
+	return !slices.ContainsFunc(live, func(at pmdoc.Range) bool { return !liesIn(at, found.Range) }), err
 }
 
 func textblockOrder(tree *pmdoc.Node, blocks [][]pmdoc.BlockSpan) map[*pmdoc.Node]int {

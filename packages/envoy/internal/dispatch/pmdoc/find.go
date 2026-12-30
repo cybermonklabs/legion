@@ -216,14 +216,19 @@ func QuotableText(block *Node) string { return buildFlattenedText(block, false).
 // the space that stands between two separated text runs may lie inside a match, never at its edge.
 // It returns false without an error when there is not exactly one match.
 func (f *QuoteFinder) FindPlainIn(quote string, span Range) (Range, bool, error) {
-	if err := f.prepare(); err != nil {
+	matches, err := f.EachPlainIn(quote, span)
+	if err != nil || len(matches) != 1 {
 		return Range{}, false, err
 	}
-	matches := f.plainMatches(quote, sort.SearchInts(f.text.positions, span.From), sort.SearchInts(f.text.positions, span.To))
-	if len(matches) != 1 {
-		return Range{}, false, nil
-	}
 	return matches[0], true, nil
+}
+
+// EachPlainIn returns, in document order, each match that FindPlainIn counts.
+func (f *QuoteFinder) EachPlainIn(quote string, span Range) ([]Range, error) {
+	if err := f.prepare(); err != nil {
+		return nil, err
+	}
+	return f.plainMatches(quote, sort.SearchInts(f.text.positions, span.From), sort.SearchInts(f.text.positions, span.To)), nil
 }
 
 // FindPlainOver returns, in document order, each literal match that is the only one to hold some piece whole.
