@@ -1,4 +1,10 @@
 // Package routing owns route policy, query models, wire writers, and pure document-schema helpers.
 // It also records paths mounted outside the Dispatch API route table and the modules that serve them.
 // Server admission and permission checks consume these values without becoming routing dependencies.
+//
+// It declares the HTTP operations of Dispatch's modules in Huma's form too. A module states each
+// route once, as an Operation with its input and output types and its policy, and binds it to a
+// handler (Bind, BindHandler). The server's layers, the published document and the module's Go client
+// all read that one declaration. The package links neither the server nor a store, so a program that
+// writes the document, or calls an operation, links neither.
 package routing

@@ -1,0 +1,306 @@
+//go:build testhooks
+
+package callerfixture
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
+	"github.com/sjawhar/envoy/internal/principal"
+)
+
+type configuration struct {
+	administrator string
+	admins        []string
+	members       bool
+}
+
+type Option func(*configuration)
+
+func WithAdministrator(login string) Option {
+	return func(config *configuration) {
+		config.administrator = login
+		config.admins = []string{login}
+	}
+}
+
+func NewCallerMembers(t *testing.T, server CallerServer, service *apitest.ServiceTokenIssuer, iap *callerIAP, options ...Option) *CallerWorld {
+	t.Helper()
+	options = append(slices.Clone(options), func(config *configuration) { config.members = true })
+	return NewCallerReads(t, server, service, iap, CallerQuiet, options...)
+}
+
+func callerConfiguration(t *testing.T, options []Option) configuration {
+	t.Helper()
+	config := configuration{admins: slices.Clone(CallerAdmins)}
+	for _, option := range options {
+		option(&config)
+	}
+	if config.administrator != "" {
+		if err := principal.CheckPersonLogin(config.administrator); err != nil {
+			t.Fatalf("configure the fixture administrator: %v", err)
+		}
+	}
+	return config
+}
+
+type ProcessConfig struct {
+	EnvoyURL, GitHubURL, AppClientID, AppKey        string
+	SecretsURL, OIDCIssuer, ModelURL, Administrator string
+	NATSURL, MergeWindowWorkerURL                   string
+	Control                                         ProcessControl
+}
+
+func (w *CallerWorld) seedProcessSignIns(t *testing.T) {
+	t.Helper()
+	testserver.SeedMember(t, w.Database, w.Deps, w.admin, "full", "")
+	people := peoplestore.NewPgPeopleStore(w.Database.Pool, apitest.TestSigningKey, nil)
+	sessions := peoplestore.NewPgSessionStore(w.Database.Pool)
+	w.principalCookies = map[string]*http.Cookie{}
+	for _, login := range []string{"alice", w.admin, callerRestricted, callerOutsider, apitest.DrivePerson, apitest.TourPrincipalLogin} {
+		person := CallerPrincipal
+		if login == apitest.DrivePerson {
+			person = apitest.DrivePrincipal
+		} else if login == apitest.TourPrincipalLogin {
+			person = apitest.TourPrincipal
+		} else if login != "alice" {
+			person = auth.Principal{Issuer: "https://issuer.callers.example", Subject: "callers-subject-" + login}
+		}
+		run, err := people.SignInPrincipal(t.Context(), login, "caller-fixture-refresh", login, person)
+		if err != nil {
+			t.Fatalf("seed %s's verified sign-in: %v", login, err)
+		}
+		generation, err := sessions.EnsureSession(t.Context(), login)
+		if err != nil {
+			t.Fatalf("seed %s's session: %v", login, err)
+		}
+		session, principalCookie := auth.IssuePrincipalSession(login, generation, run, apitest.TestSigningKey, false)
+		w.cookies[login], err = http.ParseSetCookie(session)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.principalCookies[login], err = http.ParseSetCookie(principalCookie)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, scopes := range [][]string{nil, {model.ScopePerson}, {model.ScopePerson, model.ScopeApprove}} {
+		w.PersonalToken(t, scopes...)
+	}
+	if _, err := w.Database.Pool.Exec(t.Context(), `update people set confirmed_at = now() + interval '1 day' where confirmed_at is not null`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type Prepared struct {
+	World  *CallerWorld
+	Mount  CallerMount
+	Built  CallerBuilt
+	Caller CapturedCaller
+}
+
+// Prepare makes a request to mount and picks the first credential that reaches its handler. Where
+// none does, the error names what each one was answered.
+func (w *CallerWorld) Prepare(t *testing.T, mount CallerMount, build CallerRequest) (*Prepared, error) {
+	t.Helper()
+	if w.members != nil && mount.Method != http.MethodGet && mount.Method != http.MethodHead {
+		view := *w
+		view.Drive, view.Session = nil, apitest.TourSession
+		w = &view
+	}
+	built := build(t, w, mount)(t)
+	if w.members != nil && mount.Name() == "GET /api/v2/repositories/{owner}/{repo}/forward-merge" {
+		query := url.Values{"base": {"main"}, "from": {w.members.origin.SHA("x_one")}, "to": {w.members.origin.SHA("m_dep")}}
+		built.Send.Target = "/api/v2/repositories/" + apitest.DriveWindowRepo + "/forward-merge?" + query.Encode()
+	}
+	candidates := slices.Clone(CapturedCallers)
+	if w.admin != "" && strings.HasPrefix(core.CallerKindFactsOf(mount.Route.Caller.Kind).Name, "callerAdmin") {
+		candidates = []CapturedCaller{{Id: "administrator-cookie", What: "the seeded administrator's sign-in cookie", Present: callerCookie(w.admin)}}
+	}
+	var refused []string
+	for _, candidate := range candidates {
+		if candidate.Id == "iap" || strings.HasPrefix(candidate.Id, "none") || strings.Contains(candidate.Id, "changed-login") {
+			continue
+		}
+		if len(candidate.Only) > 0 && !slices.Contains(candidate.Only, mount.Name()) {
+			continue
+		}
+		world, gated := w.ForCaller(t, mount, candidate)
+		request := candidate.Present(t, world, built.Send, built.Target)
+		reply, reached := world.Probe(t, gated, request)
+		if reached == 0 {
+			refused = append(refused, fmt.Sprintf("%s: %+v", candidate.Id, reply))
+			continue
+		}
+		return &Prepared{World: w, Mount: mount, Built: built, Caller: candidate}, nil
+	}
+	return nil, fmt.Errorf("no fixture credential reaches the handler:\n%s", strings.Join(refused, "\n"))
+}
+
+func (p *Prepared) Request(t *testing.T, method, target, contentType string, body []byte, header http.Header) *http.Request {
+	t.Helper()
+	send := CallerSend{Method: method, Target: target, Raw: body, ContentType: contentType, Header: header.Clone(), BearerActor: p.Built.Send.BearerActor}
+	if send.Header == nil {
+		send.Header = http.Header{}
+	}
+	send.Header.Set(contracts.IdempotencyKeyHeader, uuid.NewString())
+	request := p.Caller.Present(t, p.World, send, p.Built.Target)
+	for _, cookie := range request.Cookies() {
+		for login, held := range p.World.cookies {
+			if held.Value == cookie.Value && p.World.principalCookies[login] != nil {
+				request.AddCookie(p.World.principalCookies[login])
+			}
+		}
+	}
+	return request
+}
+
+func (p *Prepared) Sample(t *testing.T) (target, contentType string, body []byte, header http.Header) {
+	t.Helper()
+	request := p.Caller.Present(t, p.World, p.Built.Send, p.Built.Target)
+	if request.Body != nil {
+		var err error
+		body, err = io.ReadAll(request.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = request.Body.Close()
+	}
+	header = request.Header.Clone()
+	for _, name := range []string{"Authorization", "DPoP", "Cookie"} {
+		header.Del(name)
+	}
+	return p.Built.Send.Target, request.Header.Get("Content-Type"), body, header
+}
+
+func (w *CallerWorld) freezeFakes(t *testing.T) func(*testing.T) ProcessConfig {
+	t.Helper()
+	config := w.process
+	var makeListener func(*testing.T) string
+	var makeGitHub func(*testing.T) string
+	secrets := map[string]struct {
+		Status int
+		Body   string
+	}{}
+	if w.Tour != nil {
+		listener := w.Tour.Listener
+		listener.Mu.Lock()
+		interests := make(map[string][]string, len(listener.Interests))
+		for session, topics := range listener.Interests {
+			interests[session] = slices.Clone(topics)
+		}
+		sessions := make([]map[string]any, len(listener.Sessions))
+		for index, row := range listener.Sessions {
+			sessions[index] = maps.Clone(row)
+		}
+		lastSeen, stopped := maps.Clone(listener.LastSeen), maps.Clone(listener.Stopped)
+		stoppedSessions, handedOver := maps.Clone(listener.StoppedSessions), maps.Clone(listener.HandedOver)
+		listener.Mu.Unlock()
+		makeListener = func(t *testing.T) string {
+			copied := make(map[string][]string, len(interests))
+			for session, topics := range interests {
+				copied[session] = slices.Clone(topics)
+			}
+			upstream, fresh := testserver.NewFakeListener(t, copied, slices.Clone(sessions))
+			fresh.LastSeen, fresh.Stopped = maps.Clone(lastSeen), maps.Clone(stopped)
+			fresh.StoppedSessions, fresh.HandedOver = maps.Clone(stoppedSessions), maps.Clone(handedOver)
+			return testserver.TourDeliveryListener(t, upstream)
+		}
+		w.Tour.Github.Mu.Lock()
+		answers := maps.Clone(w.Tour.Github.Answers)
+		w.Tour.Github.Mu.Unlock()
+		makeGitHub = func(t *testing.T) string {
+			writeURL := callerWritesGitHub(t, &apitest.TourGitHub{Answers: maps.Clone(answers)})
+			if w.members == nil {
+				return writeURL
+			}
+			return combineMemberGitHub(t, config.GitHubURL, writeURL, func(name string) bool {
+				_, held := answers[name]
+				return held
+			})
+		}
+		w.Tour.Secrets.Mu.Lock()
+		for route, answer := range w.Tour.Secrets.Answers {
+			secrets[route] = struct {
+				Status int
+				Body   string
+			}{answer.Status, answer.Body}
+		}
+		w.Tour.Secrets.Mu.Unlock()
+	}
+	if w.members != nil {
+		makeWriteListener := makeListener
+		makeListener = func(t *testing.T) string {
+			return combineMemberListener(t, config.EnvoyURL, makeWriteListener(t))
+		}
+	}
+	return func(t *testing.T) ProcessConfig {
+		t.Helper()
+		fresh := config
+		if makeListener != nil {
+			fresh.EnvoyURL, fresh.GitHubURL = makeListener(t), makeGitHub(t)
+		}
+		brokerURL, err := url.Parse(w.broker.Server.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		broker := httputil.NewSingleHostReverseProxy(brokerURL)
+		secretsURL, err := url.Parse(config.SecretsURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fallback := httputil.NewSingleHostReverseProxy(secretsURL)
+		combined := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, request *http.Request) {
+			if request.URL.Path == ciphertoken.IntrospectPath {
+				broker.ServeHTTP(rw, request)
+				return
+			}
+			if w.Tour == nil {
+				fallback.ServeHTTP(rw, request)
+				return
+			}
+			answer, held := secrets[request.Method+" "+request.URL.Path]
+			if !held {
+				answer.Status, answer.Body = http.StatusOK, `{"ok":true}`
+			}
+			rw.Header().Set("Content-Type", "application/json")
+			rw.WriteHeader(answer.Status)
+			_, _ = fmt.Fprint(rw, answer.Body)
+		}))
+		t.Cleanup(combined.Close)
+		fresh.SecretsURL = combined.URL
+		return fresh
+	}
+}
+
+func (w *CallerWorld) ProcessConfigurations(t *testing.T) func(*testing.T) ProcessConfig {
+	t.Helper()
+	return w.freezeFakes(t)
+}
+
+func (w *CallerWorld) Settle(t *testing.T) {
+	t.Helper()
+	testserver.AwaitBackgroundWrites(t, w.Served)
+	testserver.AwaitRelayAndOutboxIdle(t, w.Database)
+	testserver.AwaitSettledDocuments(t, w.Database)
+	testserver.AwaitRelayAndOutboxIdle(t, w.Database)
+	apitest.DrainSearchItems(t, context.Background(), w.Database)
+}
