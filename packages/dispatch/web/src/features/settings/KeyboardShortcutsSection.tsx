@@ -14,10 +14,7 @@ import { useLocation } from "react-router-dom";
 
 import { SearchBox } from "../../components/SearchBox";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
-import {
-  successText,
-  textMutedOnCanvas,
-} from "../../theme/classes";
+import { successText, textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
   dangerText,
@@ -29,11 +26,11 @@ import { CHORD_TIMEOUT_MS, comboOf, KeymapPersonContext } from "../shell/keymap"
 import {
   type CatalogueEntry,
   catalogueEntry,
-  KEYMAP_ACTIONS,
   type KeymapActionId,
   keepsOwnKeys,
   NO_PERSON_KEYS,
   type PersonKeys,
+  SETTINGS_ACTIONS,
 } from "../shell/keymap-catalogue";
 import { changedActionKeys } from "../shell/keymap-keys";
 import { refusalOf } from "../shell/keymap-refusal";
@@ -188,7 +185,7 @@ export function KeyboardShortcutsSection(): ReactNode {
 
   const listed = useMemo(
     () =>
-      KEYMAP_ACTIONS.map((action): ListedAction => {
+      SETTINGS_ACTIONS.map((action): ListedAction => {
         const entry = catalogueEntry(action);
         const keys = personKeys[action] ?? entry.keys;
         const verdict = keys.length === 0 ? undefined : refusalOf(action, keys, personKeys);
@@ -372,148 +369,156 @@ export function KeyboardShortcutsSection(): ReactNode {
       {shown.length === 0 ? (
         <p className={`mt-3 text-sm ${textMutedOnCanvas}`}>No actions match</p>
       ) : null}
-      {SCOPE_ORDER.filter((scope) => shown.some(({ entry }) => entry.scope === scope)).map((scope) => (
-        <section aria-labelledby={`${SHORTCUTS_SECTION_ID}-${scope}`} className="mt-4" key={scope}>
-          <h3
-            className={`text-xs font-semibold tracking-wide uppercase ${textMutedOnCanvas}`}
-            id={`${SHORTCUTS_SECTION_ID}-${scope}`}
+      {SCOPE_ORDER.filter((scope) => shown.some(({ entry }) => entry.scope === scope)).map(
+        (scope) => (
+          <section
+            aria-labelledby={`${SHORTCUTS_SECTION_ID}-${scope}`}
+            className="mt-4"
+            key={scope}
           >
-            {SCOPE_LABELS[scope]}
-          </h3>
-          <ul className="mt-1">
-            {shown
-              .filter(({ entry }) => entry.scope === scope)
-              .map(({ action, changed, entry, keys, notices }) => {
-                const fixed = entry.fixedKeys ?? [];
-                // An action whose every key keeps its own action reads the key pressed, and
-                // takes no other (`refusalOf`).
-                const changeable = login !== undefined && !keepsOwnKeys(entry);
-                const ours = recording?.action === action ? recording : undefined;
-                // A refused Reset stands until the person's keys change, which may free its key.
-                const resetRefusal =
-                  refusedReset?.action === action && refusedReset.personKeys === personKeys
-                    ? refusedReset.message
-                    : undefined;
-                const refusalId = `${SHORTCUTS_SECTION_ID}-${action}-refusal`;
-                // One refusal for the row, drawn in one paragraph, so its id names one element.
-                // The two are never set at once: starting a recording clears a refused Reset, and
-                // Reset ends the recording before it is refused. Were both set, the recording's
-                // would win: its recorder has the focus and waits for another key, and the Reset
-                // was refused before the recording began.
-                const refusal =
-                  ours?.refusal === undefined ? resetRefusal : `${ours.refusal} Press another key.`;
-                const resetRefused = ours?.refusal === undefined && resetRefusal !== undefined;
-                return (
-                  <li
-                    aria-labelledby={`${SHORTCUTS_SECTION_ID}-${action}`}
-                    className={`flex flex-wrap items-center gap-x-4 gap-y-1 border-t py-1.5 text-sm ${borderDefault}`}
-                    data-changed={changed ? "true" : undefined}
-                    data-keymap-action={action}
-                    key={action}
-                  >
-                    <div className="min-w-0 flex-1 basis-56 break-words">
-                      <span
-                        className={textPrimaryOnCanvas}
-                        id={`${SHORTCUTS_SECTION_ID}-${action}`}
-                      >
-                        {entry.label}
-                      </span>
-                      {changed ? (
-                        <span className={`ml-2 text-xs font-semibold ${successText}`}>
-                          {entry.keys.length === 0
-                            ? "Added"
-                            : `Changed from ${entry.keys.map(spoken).join(" or ")}`}
+            <h3
+              className={`text-xs font-semibold tracking-wide uppercase ${textMutedOnCanvas}`}
+              id={`${SHORTCUTS_SECTION_ID}-${scope}`}
+            >
+              {SCOPE_LABELS[scope]}
+            </h3>
+            <ul className="mt-1">
+              {shown
+                .filter(({ entry }) => entry.scope === scope)
+                .map(({ action, changed, entry, keys, notices }) => {
+                  const fixed = entry.fixedKeys ?? [];
+                  // An action whose every key keeps its own action reads the key pressed, and
+                  // takes no other (`refusalOf`).
+                  const changeable = login !== undefined && !keepsOwnKeys(entry);
+                  const ours = recording?.action === action ? recording : undefined;
+                  // A refused Reset stands until the person's keys change, which may free its key.
+                  const resetRefusal =
+                    refusedReset?.action === action && refusedReset.personKeys === personKeys
+                      ? refusedReset.message
+                      : undefined;
+                  const refusalId = `${SHORTCUTS_SECTION_ID}-${action}-refusal`;
+                  // One refusal for the row, drawn in one paragraph, so its id names one element.
+                  // The two are never set at once: starting a recording clears a refused Reset, and
+                  // Reset ends the recording before it is refused. Were both set, the recording's
+                  // would win: its recorder has the focus and waits for another key, and the Reset
+                  // was refused before the recording began.
+                  const refusal =
+                    ours?.refusal === undefined
+                      ? resetRefusal
+                      : `${ours.refusal} Press another key.`;
+                  const resetRefused = ours?.refusal === undefined && resetRefusal !== undefined;
+                  return (
+                    <li
+                      aria-labelledby={`${SHORTCUTS_SECTION_ID}-${action}`}
+                      className={`flex flex-wrap items-center gap-x-4 gap-y-1 border-t py-1.5 text-sm ${borderDefault}`}
+                      data-changed={changed ? "true" : undefined}
+                      data-keymap-action={action}
+                      key={action}
+                    >
+                      <div className="min-w-0 flex-1 basis-56 break-words">
+                        <span
+                          className={textPrimaryOnCanvas}
+                          id={`${SHORTCUTS_SECTION_ID}-${action}`}
+                        >
+                          {entry.label}
                         </span>
-                      ) : null}
-                      {notices.map((notice) => (
-                        <p className={`text-xs ${textSecondaryOnCanvas}`} key={notice}>
-                          {notice}
-                        </p>
-                      ))}
-                      {refusal === undefined ? null : (
-                        <p className={`text-xs ${dangerText}`} id={refusalId} role="alert">
-                          {refusal}
-                        </p>
-                      )}
-                    </div>
-                    <div className="flex min-w-0 flex-wrap items-center gap-2">
-                      {keys.map((key, index) => {
-                        if (!changeable) return <KeyText key={key} keys={key} />;
-                        const changing = ours?.replacing === index ? ours : undefined;
-                        return (
-                          // The slot keeps its element while its key changes, so the recorder
-                          // keeps the focus the press gave it.
-                          // biome-ignore lint/suspicious/noArrayIndexKey: a key is changed in its place
-                          <span className="inline-flex items-center" key={index}>
-                            <RecorderButton
-                              active={changing}
-                              label={`Change ${spoken(key)}`}
-                              onKeyDown={onRecorderKeyDown}
-                              onLeave={leave}
-                              onStart={(from) => start(action, index, from)}
-                              refusalId={refusalId}
-                            >
-                              {spoken(key)}
-                            </RecorderButton>
-                            {changing === undefined ? (
-                              <Button
-                                aria-label={`Remove ${spoken(key)}`}
-                                variant="ghost"
-                                onClick={() =>
-                                  change(
-                                    action,
-                                    keys.filter((_, other) => other !== index)
-                                  )
-                                }
-                                type="button"
-                              >
-                                ×
-                              </Button>
-                            ) : null}
+                        {changed ? (
+                          <span className={`ml-2 text-xs font-semibold ${successText}`}>
+                            {entry.keys.length === 0
+                              ? "Added"
+                              : `Changed from ${entry.keys.map(spoken).join(" or ")}`}
                           </span>
-                        );
-                      })}
-                      {fixed.length === 0 ? null : <KeyHints keys={fixed} />}
-                      {keys.length === 0 && fixed.length === 0 ? (
-                        <span className={`italic ${textMutedOnCanvas}`}>No key</span>
-                      ) : null}
-                    </div>
-                    <div className="ml-auto flex items-center gap-3">
-                      {changeable ? (
-                        <RecorderButton
-                          active={ours?.replacing === undefined ? ours : undefined}
-                          onKeyDown={onRecorderKeyDown}
-                          onLeave={leave}
-                          onStart={(from) => start(action, undefined, from)}
-                          ref={(element) => {
-                            if (element === null) addButtons.current.delete(action);
-                            else addButtons.current.set(action, element);
-                          }}
-                          refusalId={refusalId}
-                        >
-                          Add key
-                        </RecorderButton>
-                      ) : null}
-                      {login !== undefined && !changeable ? (
-                        <span className={`text-xs italic ${textMutedOnCanvas}`}>Fixed</span>
-                      ) : null}
-                      {changeable && changed ? (
-                        <Button
-                          aria-describedby={resetRefused ? refusalId : undefined}
-                          variant="ghost"
-                          onClick={() => reset(action)}
-                          type="button"
-                        >
-                          Reset
-                        </Button>
-                      ) : null}
-                    </div>
-                  </li>
-                );
-              })}
-          </ul>
-        </section>
-      ))}
+                        ) : null}
+                        {notices.map((notice) => (
+                          <p className={`text-xs ${textSecondaryOnCanvas}`} key={notice}>
+                            {notice}
+                          </p>
+                        ))}
+                        {refusal === undefined ? null : (
+                          <p className={`text-xs ${dangerText}`} id={refusalId} role="alert">
+                            {refusal}
+                          </p>
+                        )}
+                      </div>
+                      <div className="flex min-w-0 flex-wrap items-center gap-2">
+                        {keys.map((key, index) => {
+                          if (!changeable) return <KeyText key={key} keys={key} />;
+                          const changing = ours?.replacing === index ? ours : undefined;
+                          return (
+                            // The slot keeps its element while its key changes, so the recorder
+                            // keeps the focus the press gave it.
+                            // biome-ignore lint/suspicious/noArrayIndexKey: a key is changed in its place
+                            <span className="inline-flex items-center" key={index}>
+                              <RecorderButton
+                                active={changing}
+                                label={`Change ${spoken(key)}`}
+                                onKeyDown={onRecorderKeyDown}
+                                onLeave={leave}
+                                onStart={(from) => start(action, index, from)}
+                                refusalId={refusalId}
+                              >
+                                {spoken(key)}
+                              </RecorderButton>
+                              {changing === undefined ? (
+                                <Button
+                                  aria-label={`Remove ${spoken(key)}`}
+                                  variant="ghost"
+                                  onClick={() =>
+                                    change(
+                                      action,
+                                      keys.filter((_, other) => other !== index)
+                                    )
+                                  }
+                                  type="button"
+                                >
+                                  ×
+                                </Button>
+                              ) : null}
+                            </span>
+                          );
+                        })}
+                        {fixed.length === 0 ? null : <KeyHints keys={fixed} />}
+                        {keys.length === 0 && fixed.length === 0 ? (
+                          <span className={`italic ${textMutedOnCanvas}`}>No key</span>
+                        ) : null}
+                      </div>
+                      <div className="ml-auto flex items-center gap-3">
+                        {changeable ? (
+                          <RecorderButton
+                            active={ours?.replacing === undefined ? ours : undefined}
+                            onKeyDown={onRecorderKeyDown}
+                            onLeave={leave}
+                            onStart={(from) => start(action, undefined, from)}
+                            ref={(element) => {
+                              if (element === null) addButtons.current.delete(action);
+                              else addButtons.current.set(action, element);
+                            }}
+                            refusalId={refusalId}
+                          >
+                            Add key
+                          </RecorderButton>
+                        ) : null}
+                        {login !== undefined && !changeable ? (
+                          <span className={`text-xs italic ${textMutedOnCanvas}`}>Fixed</span>
+                        ) : null}
+                        {changeable && changed ? (
+                          <Button
+                            aria-describedby={resetRefused ? refusalId : undefined}
+                            variant="ghost"
+                            onClick={() => reset(action)}
+                            type="button"
+                          >
+                            Reset
+                          </Button>
+                        ) : null}
+                      </div>
+                    </li>
+                  );
+                })}
+            </ul>
+          </section>
+        )
+      )}
     </section>
   );
 }

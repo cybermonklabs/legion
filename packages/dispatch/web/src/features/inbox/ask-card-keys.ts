@@ -1,8 +1,7 @@
-import { type KeyBinding, type KeymapScope, useKeymap } from "../shell/keymap";
-import { ASK_BACK_KEYS } from "../shell/keymap-catalogue-inbox";
+import { type KeyBinding, type KeymapBinding, type KeymapScope, useKeymap } from "../shell/keymap";
 import { quoteReplyKey, quoteSelection } from "../threads/quote-reply";
 import { focusAnswerField } from "./answer-place";
-import { ASK_OPTION_KEYS, askOptionForKey } from "./option-digits";
+import { askOptionForKey } from "./option-digits";
 
 export interface AskCardActions {
   rewrite?: () => void;
@@ -46,21 +45,19 @@ function focusInAskCard(element: Element | null): boolean {
   return root?.contains(document.activeElement) === true;
 }
 
-export function askCardLeadKeys(card: () => Element | null): KeyBinding[] {
+export function askCardLeadKeys(card: () => Element | null): KeymapBinding[] {
   return [
     {
+      action: "inbox.option",
       effect: "moves nothing",
-      id: "option",
-      keys: ASK_OPTION_KEYS,
       label: "Pick an option",
       suppressRepeat: true,
       run: (event) => askOptionForKey(card(), event.key)?.click(),
       when: () => card()?.querySelector("[data-ask-option]") != null,
     },
     {
+      action: "inbox.answer",
       effect: "moves the reader",
-      id: "answer",
-      keys: "Enter",
       label: "Put the cursor in the answer box",
       suppressRepeat: true,
       run: () => focusAnswerField(card()?.querySelector<HTMLElement>("[data-ask-answer]")),
@@ -82,12 +79,12 @@ const OPTION_PLACES = [1, 2, 3, 4, 5, 6, 7, 8, 9] as const;
 
 export function useAskCardKeys(
   card: () => Element | null,
-  lead: readonly KeyBinding[],
+  lead: readonly KeymapBinding[],
   scope: KeymapScope = "ask"
 ): void {
   const actions = () => askCardActions(card());
   const realOptions = () => card()?.querySelectorAll<HTMLElement>("[data-ask-option]");
-  const bindings: KeyBinding[] = [
+  const bindings: KeymapBinding[] = [
     ...lead,
     ...OPTION_PLACES.map(
       (place): KeyBinding => ({
@@ -100,34 +97,26 @@ export function useAskCardKeys(
       })
     ),
     {
+      action: "inbox.rewrite",
       effect: "moves nothing",
-      id: "rewrite",
-      keys: "r",
-      label: "Rewrite",
       run: () => actions()?.rewrite?.(),
       when: () => actions()?.rewrite !== undefined,
     },
     {
+      action: "inbox.rewrite-with-instructions",
       effect: "moves the reader",
-      id: "rewrite-with-instructions",
-      keys: "Shift+R",
-      label: "Rewrite with instructions…",
       run: () => actions()?.rewriteWithInstructions?.(),
       when: () => actions()?.rewriteWithInstructions !== undefined,
     },
     {
+      action: "inbox.ask-back",
       effect: "moves nothing",
-      actionId: "inbox.ask-back",
-      id: "ask-back",
-      keys: ASK_BACK_KEYS,
-      label: "Ask back",
       run: () => actions()?.askBack?.(),
       when: () => actions()?.askBack !== undefined && focusInAskCard(card()),
     },
     {
+      action: "inbox.hand-on",
       effect: "moves the reader",
-      id: "hand-on",
-      keys: "a",
       label: "Hand this question to…",
       run: () => actions()?.handOn?.(),
       when: () => {
@@ -136,18 +125,16 @@ export function useAskCardKeys(
       },
     },
     {
+      action: "inbox.decline",
       effect: "moves the reader",
-      id: "decline",
-      keys: "n",
       label: "Decline to answer",
       run: () => actions()?.decline?.(),
       when: () => actions()?.decline !== undefined,
     },
     {
+      action: "global.define",
       effect: "moves nothing",
       id: "define",
-      keys: "d",
-      label: "Define selected words",
       run: () => actions()?.define(),
       when: () => actions()?.canDefine() === true,
     },
@@ -157,19 +144,15 @@ export function useAskCardKeys(
       () => actions()?.hasSelection() === true
     ),
     {
+      action: "inbox.original",
       effect: "moves nothing",
-      id: "original",
-      keys: "w",
-      label: "Show or hide the original wording",
       run: () => actions()?.toggleOriginal?.(),
       when: () => actions()?.toggleOriginal !== undefined,
     },
     {
+      action: "inbox.send",
       effect: "moves nothing",
-      id: "send",
       inEditable: true,
-      keys: "$mod+Enter",
-      label: "Send the answer, or the question back",
       palette: false,
       run: () => actions()?.send(),
       when: () => actions() !== undefined && card()?.contains(document.activeElement) === true,

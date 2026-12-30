@@ -80,10 +80,10 @@ import { searchWords } from "../agents/agent-search";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import { CredentialRequestsSection } from "../credentials/CredentialRequestsSection";
 import { type CredentialRequests, useCredentialRequests } from "../credentials/pending";
-import { useShortcutHelpOpener } from "../issue-page/shortcut-help-opener";
 import { issueFieldWrite } from "../issue/issue-field-writes";
 import { issuePriority } from "../issue/issue-priority";
 import { pickPressesOf } from "../issue/useIssueFieldWrite";
+import { useShortcutHelpOpener } from "../issue-page/shortcut-help-opener";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { useAgentRegistry } from "../refs/agent-registry";
 import { COPY_REF_SELECTOR, CopyRefButton } from "../refs/CopyRefButton";
@@ -107,7 +107,7 @@ import { textSourceOf } from "../refs/text-references";
 import {
   DIALOG_SCOPE,
   isEditableTarget,
-  type KeyBinding,
+  type KeymapBinding,
   type KeymapScope,
   PANEL_ATTRIBUTE,
   type ShortcutEffect,
@@ -227,32 +227,32 @@ import {
 } from "./own-send-landing";
 import { PaneDivider } from "./PaneDivider";
 import { PANE_DOCUMENT_LOADING_SELECTOR } from "./PaneDocument";
-import { PANE_READER_MOVE } from "./pane-placement";
 import { PhoneInboxBar } from "./PhoneInboxBar";
 import { type PhoneMore, PhoneReadingView } from "./PhoneReadingView";
+import { PANE_READER_MOVE } from "./pane-placement";
 import { usePaneSelection } from "./pane-selection";
 import { PhoneBackButton, PhoneShape, phoneControl } from "./phone-controls";
 import { useFoldedGroups } from "./preferences";
+import { ReadingPane, readInboxApprovalVersion } from "./ReadingPane";
+import { type HeadReviews, HeadReviewsContext } from "./ReadingPaneHead";
+import {
+  type ApprovalKeyAction,
+  approvalButtonSelector,
+  INBOX_REPLY_BOX,
+  INBOX_REPLY_FIELD_SELECTOR,
+  PANE_SCROLLER_SELECTOR,
+  type ReadingViewTarget,
+  renderedApprovalVersion,
+  useAnswerFocusAcrossInboxSplit,
+  useReadingViewLanding,
+} from "./ReadingView";
+import { RowApprovalMark, RowKindIcon } from "./RowMarks";
 import {
   type InboxNarrowing,
   narrowingOf,
   useRememberedView,
   withRemembered,
 } from "./remembered-view";
-import { readInboxApprovalVersion, ReadingPane } from "./ReadingPane";
-import { type HeadReviews, HeadReviewsContext } from "./ReadingPaneHead";
-import {
-  approvalButtonSelector,
-  type ApprovalKeyAction,
-  INBOX_REPLY_BOX,
-  INBOX_REPLY_FIELD_SELECTOR,
-  PANE_SCROLLER_SELECTOR,
-  renderedApprovalVersion,
-  type ReadingViewTarget,
-  useAnswerFocusAcrossInboxSplit,
-  useReadingViewLanding,
-} from "./ReadingView";
-import { RowApprovalMark, RowKindIcon } from "./RowMarks";
 import { RowsLeftContext } from "./rows-left";
 import {
   BulkSnoozingContext,
@@ -1296,7 +1296,10 @@ function InboxBody({
   const [viewOpen, setViewOpen] = useState(false);
   const filterReturn = useRef<HTMLElement | null>(null);
   const viewReturn = useRef<HTMLElement | null>(null);
-  const openToolbarPanel = (origin: RefObject<HTMLElement | null>, open: (next: boolean) => void) => {
+  const openToolbarPanel = (
+    origin: RefObject<HTMLElement | null>,
+    open: (next: boolean) => void
+  ) => {
     const active = document.activeElement;
     origin.current = active instanceof HTMLElement && active !== document.body ? active : null;
     open(true);
@@ -1391,7 +1394,9 @@ function InboxBody({
     insideColumns !== columns ? null : header.kind === "page" ? (
       columns ? (
         <div
-          className={tightHead ? "col-start-1 row-start-2 mb-2 pr-3" : "col-span-full row-start-1 mb-4"}
+          className={
+            tightHead ? "col-start-1 row-start-2 mb-2 pr-3" : "col-span-full row-start-1 mb-4"
+          }
           data-inbox-head=""
         >
           <h1 className="sr-only">Inbox</h1>
@@ -1406,9 +1411,7 @@ function InboxBody({
       )
     ) : (
       <div className="mb-2 flex flex-nowrap justify-between gap-3" data-inbox-header-line="">
-        <h2
-          className={`flex shrink-0 items-center text-sm font-semibold ${textPrimaryOnSurface}`}
-        >
+        <h2 className={`flex shrink-0 items-center text-sm font-semibold ${textPrimaryOnSurface}`}>
           Inbox
         </h2>
         <SearchBox
@@ -2231,7 +2234,9 @@ function InboxBody({
     if (pane === null || !(target instanceof Element)) return false;
     if (pane.contains(target)) return true;
     const panel = target.closest(`[${PANEL_ATTRIBUTE}][id]`);
-    return panel !== null && pane.querySelector(`[aria-controls="${CSS.escape(panel.id)}"]`) !== null;
+    return (
+      panel !== null && pane.querySelector(`[aria-controls="${CSS.escape(panel.id)}"]`) !== null
+    );
   }, []);
   const focusInList = () => listRef.current?.contains(document.activeElement) === true;
   const listedRow = (id: string | null): HTMLElement | null =>
@@ -2576,10 +2581,18 @@ function InboxBody({
   const arrowsMove = keysOnShownRow ? focusInList : () => focusedRow() !== null;
   const arrowsWhen = keysOnShownRow ? "the focus is in the list" : "a row is focused";
   const documentScrollKeys = [
-    { id: "scroll-down", keys: "Space", label: "Scroll the reading pane down" },
-    { id: "scroll-up", keys: "Shift+Space", label: "Scroll the reading pane up" },
-    { id: "scroll-top", keys: "g g", label: "Scroll to the start of the reading pane" },
-    { id: "scroll-end", keys: "Shift+G", label: "Scroll to the end of the reading pane" },
+    { action: "inbox.scroll-down", id: "scroll-down", label: "Scroll the reading pane down" },
+    { action: "inbox.scroll-up", id: "scroll-up", label: "Scroll the reading pane up" },
+    {
+      action: "inbox.scroll-top",
+      id: "scroll-top",
+      label: "Scroll to the start of the reading pane",
+    },
+    {
+      action: "inbox.scroll-end",
+      id: "scroll-end",
+      label: "Scroll to the end of the reading pane",
+    },
   ] as const;
   /** The row the keys act on: the one the column is showing, or the one holding the focus. */
   const handRow = (): InboxListRow | undefined => {
@@ -2873,7 +2886,10 @@ function InboxBody({
    *  mounted its card yet, and every thread row, which asks nothing. Outside the column the
    *  keys act on the focused row, as all of them do. */
   const answerHand = () => {
-    if (mode === "cards" && document.activeElement?.matches("[data-ask-option], [data-ask-option-key]")) {
+    if (
+      mode === "cards" &&
+      document.activeElement?.matches("[data-ask-option], [data-ask-option-key]")
+    ) {
       return closestMatching(document.activeElement, "[data-ask-card]");
     }
     if (!keysOnShownRow) return focusedRow();
@@ -2975,7 +2991,7 @@ function InboxBody({
    *  drawer this list's keys stand in the dialog scope beside the dialog's, where `j` or Escape
    *  would act on the list under it, so the list lets its keys go until the dialog closes. In the
    *  drawer they also stand down while a dialog the list holds is open. */
-  const listKeys = (bindings: readonly KeyBinding[]): KeyBinding[] =>
+  const listKeys = (bindings: readonly KeymapBinding[]): KeymapBinding[] =>
     composing
       ? []
       : keymapScope === DIALOG_SCOPE
@@ -2987,11 +3003,10 @@ function InboxBody({
   // The card's own `1`–`9` and Enter, which act on the card the reading column or the focused
   // row shows. Below 1280 px with no row open the list's own `1`–`9` and Enter open the focused
   // row instead (`open-option`, `open-row`), so these stand down there.
-  const cardLead: KeyBinding[] = [
+  const cardLead: KeymapBinding[] = [
     {
+      action: "inbox.option",
       effect: "moves nothing",
-      id: "option",
-      keys: ASK_OPTION_KEYS,
       label: "Pick an option",
       suppressRepeat: true,
       run: (event) => {
@@ -3008,12 +3023,12 @@ function InboxBody({
       },
       when: () =>
         mode !== "list" &&
-        (cardHand()?.querySelector("[data-ask-option]") != null || pendingOptionAsk() !== undefined),
+        (cardHand()?.querySelector("[data-ask-option]") != null ||
+          pendingOptionAsk() !== undefined),
     },
     {
+      action: "inbox.answer",
       effect: "moves the reader",
-      id: "answer",
-      keys: "Enter",
       label: "Put the cursor in the answer box",
       suppressRepeat: true,
       // The answer box stands in place in every ask body (`ask-body/AskBody.tsx`), the compact
@@ -3108,41 +3123,32 @@ function InboxBody({
           askCardActions(cardHand())?.canDefine() !== true &&
           quotableSelection()?.define !== undefined
       ),
-    ]),
-    "inbox",
+    ])
   );
-  const inboxKeys: KeyBinding[] = [
+  const inboxKeys: KeymapBinding[] = [
     {
+      action: "inbox.filter",
       effect: "moves the reader",
-      id: "filter",
-      keys: "Shift+F",
-      label: "Open the filter panel",
       run: () => openToolbarPanel(filterReturn, setFilterOpen),
       when: () => mode !== "reading" && !filterOpen,
     },
     {
+      action: "inbox.display",
       effect: "moves the reader",
-      id: "display",
-      keys: "Shift+V",
-      label: "Open the display menu",
       run: () => openToolbarPanel(viewReturn, setViewOpen),
       when: () => mode !== "reading" && !viewOpen,
     },
     {
-      actionId: "global.help",
+      action: "global.help",
       effect: "moves the reader",
       id: "help-inbox-drawer",
-      keys: "?",
-      label: "Keyboard shortcuts",
       palette: false,
       run: () => showShortcutHelp?.(),
       when: () => keymapScope === DIALOG_SCOPE && showShortcutHelp !== undefined,
     },
     {
+      action: "inbox.priority",
       effect: "moves the reader",
-      id: "priority",
-      keys: "p",
-      label: "Open the priority menu",
       run: (event) => {
         if (mode === "list") {
           openFocused({ kind: "priority" }, event);
@@ -3158,16 +3164,19 @@ function InboxBody({
         return row?.kind === "ask" && askIssueKey(row.ask) !== null;
       },
     },
-    ...(["approve", "request-changes"] as const).map(
-      (action): KeyBinding => ({
+    ...(
+      [
+        { action: "inbox.approve", kind: "approve" },
+        { action: "inbox.request-changes", kind: "request-changes" },
+      ] as const
+    ).map(
+      ({ action, kind }): KeymapBinding => ({
+        action,
         effect: "moves the reader",
-        id: action,
-        keys: action === "approve" ? "a" : "Shift+R",
-        label: action === "approve" ? "Approve" : "Request changes",
-        run: (event) => openApproval(action, event),
+        run: (event) => openApproval(kind, event),
         suppressRepeat: true,
         when: () => {
-          if (mode !== "list") return approvalInHand(action) !== null;
+          if (mode !== "list") return approvalInHand(kind) !== null;
           const row = handRow();
           return row?.kind === "ask" && row.ask.kind === "approval";
         },
@@ -3175,36 +3184,30 @@ function InboxBody({
     ),
     // Movement is what the arrow keys are for; a palette row that moves the cursor helps nobody.
     {
+      action: "inbox.next",
       effect: "moves the reader",
-      id: "next",
-      keys: "j",
-      label: "Next row",
       palette: false,
       run: (event) => move(1, event, undefined, mode === "columns" && !done),
       when: () => listRef.current?.querySelector(ROW_SELECTOR) != null,
     },
     {
+      action: "inbox.previous",
       effect: "moves the reader",
-      id: "previous",
-      keys: "k",
-      label: "Previous row",
       palette: false,
       run: (event) => move(-1, event, undefined, mode === "columns" && !done),
       when: () => listRef.current?.querySelector(ROW_SELECTOR) != null,
     },
     {
+      action: "inbox.arrows",
       effect: "moves the reader",
-      id: "arrows",
-      keys: ["ArrowDown", "ArrowUp"],
       label: `Next / previous row while ${arrowsWhen}`,
       run: (event) => move(event.key === "ArrowDown" ? 1 : -1, event),
       when: arrowsMove,
     },
     ...documentScrollKeys.map(
-      ({ id, keys, label }): KeyBinding => ({
+      ({ action, id, label }): KeymapBinding => ({
+        action,
         effect: "moves the reader",
-        id,
-        keys,
         label,
         palette: false,
         run: () => {
@@ -3268,10 +3271,8 @@ function InboxBody({
       when: () => mode === "list" && focusedOptionCount() > 0,
     },
     {
+      action: "inbox.open",
       effect: "moves the reader",
-      id: "open",
-      keys: "o",
-      label: "Open the row's issue, document or thread",
       run: () => {
         const owner = inHand("[data-inbox-owner]");
         const row = handRow();
@@ -3294,10 +3295,8 @@ function InboxBody({
       when: () => inHand("[data-inbox-owner]") !== null || handRow()?.kind === "answered",
     },
     {
+      action: "inbox.open-new-tab",
       effect: "moves the reader",
-      id: "open-new-tab",
-      keys: "Shift+O",
-      label: "Open in a new tab",
       run: () => {
         const owner = inHand("[data-inbox-owner]");
         if (owner instanceof HTMLAnchorElement) {
@@ -3307,10 +3306,8 @@ function InboxBody({
       when: () => inHand("[data-inbox-owner]") instanceof HTMLAnchorElement,
     },
     {
+      action: "inbox.reply",
       effect: "moves the reader",
-      id: "reply",
-      keys: "r",
-      label: "Reply in the thread of the item in hand",
       run: (event) => {
         if (mode === "list") openFocused({ kind: "reply" }, event);
         else inHand(INBOX_REPLY_FIELD_SELECTOR)?.focus();
@@ -3326,13 +3323,12 @@ function InboxBody({
       // place at the view's own control (`openFocused`), which moves the reader; a thread row
       // there still copies from its own control. The effect is read at the press, so each press
       // declares what it does.
+      action: "inbox.copy-ref",
       get effect(): ShortcutEffect {
         return mode === "list" && inHand(COPY_REF_SELECTOR) === null
           ? "moves the reader"
           : "moves nothing";
       },
-      id: "copy-ref",
-      keys: "y",
       // An Agent row has no reference of its own - its thread is a message to a session - so
       // it draws no copy control and this stands down on it.
       label: `Copy the ${acted} row's reference`,
@@ -3348,23 +3344,19 @@ function InboxBody({
         inHand(COPY_REF_SELECTOR) !== null || (mode === "list" && handRow()?.kind === "ask"),
     },
     {
+      action: "inbox.compose",
       // A message to one or more agents, from the page and from the drawer alike. In a text field
       // the key types the letter, as every single-key binding does. The card in hand keeps its
       // own `n`, Decline to answer: on the page its keys stand in the `ask` scope above this one,
       // and in the drawer, where both stand in the dialog's scope, this one stands down for it.
       effect: "moves the reader",
-      id: "compose",
-      keys: "n",
-      label: "Write a message to one or more agents",
       run: () => onCompose(),
       when: () => cardScope === "ask" || askCardActions(cardHand())?.decline === undefined,
     },
     {
+      action: "inbox.back",
       effect: "moves the reader",
-      id: "back",
       inEditable: true,
-      keys: "Escape",
-      label: "Back to the row, then clear the focused row",
       run: () => {
         if (mode === "columns" && focusInPane()) {
           paneWayBack()?.();
@@ -3392,6 +3384,7 @@ function InboxBody({
       when: backApplies,
     },
     {
+      action: "inbox.leave-reading",
       // Below 1280 px the reading view stands in the list's place, so one level out of it is
       // the list, at the row the reader left (`pane-selection.ts`). In the answer box, a text
       // input or the document's editor Escape is that field's own, and leaving the whole view
@@ -3403,10 +3396,7 @@ function InboxBody({
       // `clear-selection`, so the marks the bulk bar holds outlast it.
       // Not a palette row, for the reason `clear-selection` gives.
       effect: "moves the reader",
-      id: "leave-reading",
       inEditable: true,
-      keys: "Escape",
-      label: "Back to the list",
       palette: false,
       run: () => {
         if (outsideAskCard()) {
@@ -3422,13 +3412,11 @@ function InboxBody({
         (outsideAskCard() || paneScroller() !== null),
     },
     {
+      action: "inbox.read-pane",
       // The column is the other half of the page, and `l` is the step into it: the scroller
       // takes the focus, and the browser scrolls it on the arrow keys, Page Up, Page Down,
       // Space, Home and End from there.
       effect: "moves the reader",
-      id: "read-pane",
-      keys: "l",
-      label: "Move the focus into the reading pane",
       run: () => {
         // The record Escape reads, written only where no record stands. It names the row the
         // reader came from - the one holding the focus, or the selected one where the focus is
@@ -3453,11 +3441,10 @@ function InboxBody({
       when: () => keysOnShownRow && paneScroller() !== null,
     },
     {
+      action: "inbox.select",
       // Marking walks the list with the row in hand, as `j`/`k` do, so it is no palette row. It
       // ticks the row where the focus already is.
       effect: "moves nothing",
-      id: "select",
-      keys: "x",
       label: `Select or deselect the ${acted} row`,
       palette: false,
       run: () => {
@@ -3471,11 +3458,10 @@ function InboxBody({
       when: () => markableRow() !== undefined,
     },
     {
+      action: "inbox.select-range",
       // The range from the anchor to the row in hand, as a shift-click on its checkbox takes it.
       // It walks the list with the row in hand as `x` does, so it is no palette row either.
       effect: "moves nothing",
-      id: "select-range",
-      keys: "Shift+X",
       label: `Select or deselect the rows from the last one marked or unmarked without Shift to the ${acted} row`,
       palette: false,
       run: () => {
@@ -3488,28 +3474,25 @@ function InboxBody({
       when: () => markableRow() !== undefined,
     },
     {
+      action: "inbox.next-in-range",
       effect: "moves the reader",
-      id: "next-in-range",
-      keys: "Shift+J",
       label: "Next row, taking the range to it",
       palette: false,
       run: (event) => moveInRange(1, event),
       when: () => markableRow() !== undefined,
     },
     {
+      action: "inbox.previous-in-range",
       effect: "moves the reader",
-      id: "previous-in-range",
-      keys: "Shift+K",
       label: "Previous row, taking the range to it",
       palette: false,
       run: (event) => moveInRange(-1, event),
       when: () => markableRow() !== undefined,
     },
     {
+      action: "inbox.dismiss",
       // The row goes, and the selection and the column with it to the next row.
       effect: "moves the reader",
-      id: "dismiss",
-      keys: "e",
       // The row goes out of the Inbox, and in Done back into it; the selection then moves to the
       // next row, as it does after a snooze. An Ask or an Approval row has no Dismiss, so the key
       // does nothing on one.
@@ -3528,26 +3511,23 @@ function InboxBody({
     {
       // Done's Agree on the row the keys act on (R3): one key marks the answer, and the same key
       // takes the mark off.
+      action: "inbox.agree",
       effect: "moves nothing",
-      id: "agree",
-      keys: "a",
       label: `Agree with the ${acted} row's answer, or take the mark off`,
       run: () => doneControlInHand(DONE_AGREE_SELECTOR)?.click(),
       when: () => doneControlInHand(DONE_AGREE_SELECTOR) !== null && outsideAskCard(),
     },
     {
+      action: "inbox.change-answer",
       // Done's Change answer on the row the keys act on (R4): the card's change form opens.
       effect: "moves the reader",
-      id: "change-answer",
-      keys: "r",
       label: `Change the ${acted} row's answer`,
       run: () => doneControlInHand(DONE_CHANGE_SELECTOR)?.click(),
       when: () => doneControlInHand(DONE_CHANGE_SELECTOR) !== null && outsideAskCard(),
     },
     {
+      action: "inbox.snooze",
       effect: "moves the reader",
-      id: "snooze",
-      keys: ["b", "h"],
       // One key for both: with rows marked it is the whole selection, otherwise the row in hand.
       label: "Snooze the focused ask, or every selected ask",
       run: (event) => {
@@ -3594,16 +3574,17 @@ function InboxBody({
     },
     {
       // Plain keys otherwise belong to the open panel, not the Inbox behind it.
+      action: "inbox.snooze",
       effect: "moves the reader",
       id: "snooze-in-selection-actions",
-      actionId: "inbox.snooze",
       inEditable: true,
-      keys: ["b", "h"],
       label: "Snooze every selected ask",
       palette: false,
       run: () => {
         const origin = snoozeOrigin();
-        phoneOverflow.current?.press(BULK_PICKER_SELECTOR, (control) => openSnooze(control, origin));
+        phoneOverflow.current?.press(BULK_PICKER_SELECTOR, (control) =>
+          openSnooze(control, origin)
+        );
       },
       suppressRepeat: true,
       when: () => {
@@ -3618,11 +3599,9 @@ function InboxBody({
       },
     },
     {
+      action: "inbox.back-from-bulk",
       effect: "moves the reader",
-      id: "back-from-bulk",
       inEditable: true,
-      keys: "Escape",
-      label: "Back to the list from the bulk snooze picker",
       run: () => {
         // In the reading view the view's scroller, where the bar's actions came from. Else the
         // row `h` was pressed on, else the first row, passing over every row the bar's own
@@ -3642,17 +3621,15 @@ function InboxBody({
       when: () => document.activeElement?.matches(BULK_PICKER_SELECTOR) === true,
     },
     {
+      action: "inbox.clear-selection",
       // The bar goes with the selection, and the focus with it where the reader stood in it.
       effect: "moves the reader",
-      id: "clear-selection",
-      keys: "Escape",
       // Escape is one level out, and the selection is the outermost thing a row press made:
       // `back` takes the reader off the row first, and this clears what they marked. It is
       // offered exactly while the bar's Clear is, a pick in flight and a refusal the reader has
       // since unticked the rows of included - the keyboard that raised them dismisses them. Not a
       // palette row: in the palette Escape closes the palette, so the row would name a key that
       // does something else there.
-      label: "Clear the selection",
       palette: false,
       run: clearSelection,
       // A popover of the bar's takes Escape first: one press closes it, and dropping what the
@@ -3662,6 +3639,7 @@ function InboxBody({
       when: () => !backApplies() && focusedRow() === null && bulkBarShown && !barOpen,
     },
     {
+      action: "inbox.search",
       // The box is one key away from anywhere on the page, and `f` is not `inEditable`: inside
       // the box itself a `search` input takes typed text (`keymap.ts`'s `TEXT_INPUT_TYPES`), so
       // the registry passes the key through and the reader types an `f` rather than re-focusing
@@ -3669,9 +3647,6 @@ function InboxBody({
       // phone the bar draws the box only while it is open, and `f` opens it once the Inbox has
       // loaded and drawn the bar.
       effect: "moves the reader",
-      id: "search",
-      keys: "f",
-      label: "Search asks",
       run: () => {
         if (searchRef.current === null) openPhoneSearch();
         else searchRef.current.focus();
@@ -3682,6 +3657,7 @@ function InboxBody({
         mode !== "reading",
     },
     {
+      action: "inbox.leave-search",
       // Escape is one level out, and out of the box is the list: the row the column is showing
       // on the page, and the first row in the drawer, where nothing is selected. It is offered
       // only while the focus is in the box, so the three Escapes above are untouched - `back`
@@ -3689,15 +3665,12 @@ function InboxBody({
       // at all - and the drawer's own Close waits its turn, the scope's `fallback`
       // (`useDialog`).
       effect: "moves the reader",
-      id: "leave-search",
       inEditable: true,
-      keys: "Escape",
-      label: "Back to the list from the search box",
       run: () => (paneSelection.selectedRow() ?? rows()[0])?.focus(),
       when: () => searchRef.current !== null && document.activeElement === searchRef.current,
     },
   ];
-  useKeymap(keymapScope, listKeys(inboxKeys), "inbox");
+  useKeymap(keymapScope, listKeys(inboxKeys));
 
   /** The rows a Snooze of this view is taking, by id, each with the reads the list drew while its
    *  write was out and the write that named it, the row's own or the bar's: from the pick until the
@@ -4718,7 +4691,9 @@ function InboxBody({
             onPress={() => inboxSwitch.onChange(blockedOnYou ? "all" : "needs-you")}
             size="compact"
           />
-        ) : header.kind === "page" && !tightHead ? doneControl : null
+        ) : header.kind === "page" && !tightHead ? (
+          doneControl
+        ) : null
       }
     </ControlRow>
   );
@@ -4883,16 +4858,24 @@ function InboxBody({
                 }`}
                 onFocus={noteFocus}
                 ref={regionRef}
-                style={columns ? { gridTemplateColumns: columnTemplate(listWidth, subject !== undefined) } : undefined}
+                style={
+                  columns
+                    ? { gridTemplateColumns: columnTemplate(listWidth, subject !== undefined) }
+                    : undefined
+                }
               >
                 {/* The selection bar stays mounted in one place for its focus hand-off. On a phone
                 it takes the usual 44 px slot, in flow above any notices. The wrapper keeps the
                 region's spacing off the fixed bar without adding a layout box. */}
-                {columns ? headerLineOf(loaded === undefined ? undefined : listControls, true) : null}
+                {columns
+                  ? headerLineOf(loaded === undefined ? undefined : listControls, true)
+                  : null}
                 <div
-                  className={columns
-                    ? `col-span-full flex min-w-0 flex-col ${tightHead ? "row-start-1 mb-2 gap-2" : "row-start-2 mb-4 gap-4"}`
-                    : "contents"}
+                  className={
+                    columns
+                      ? `col-span-full flex min-w-0 flex-col ${tightHead ? "row-start-1 mb-2 gap-2" : "row-start-2 mb-4 gap-4"}`
+                      : "contents"
+                  }
                 >
                   <div className="contents">{loaded === undefined ? null : selectionBar}</div>
                   <div hidden={readingView}>

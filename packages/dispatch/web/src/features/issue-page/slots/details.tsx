@@ -52,9 +52,8 @@ const DetailsContents = memo(function DetailsContents({
   const openDetailsAt = useOpenDetailsAt();
   useKeymap("issue", [
     {
+      action: "issue.labels",
       effect: "moves the reader",
-      id: "labels",
-      keys: "l",
       label: LABELS_CONTROL_NAME,
       run: () => openDetailsAt("labels", true),
       when: () => {

@@ -83,6 +83,7 @@ import { buildDispatchReference, type DocumentOwner, documentRoute } from "../re
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { documentSourceOf, uniquePrefixMatch } from "../refs/text-references";
 import { keyTokens, useKeymap, useKeymapScope } from "../shell/keymap";
+import { KEYMAP_CATALOGUE } from "../shell/keymap-catalogue";
 import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
@@ -118,7 +119,7 @@ import { type AskBlockHost, type ServedAsk, servedAskOfBlock } from "./typed-blo
 import { UnsavedInput } from "./UnsavedInput";
 import { VersionView } from "./VersionView";
 
-const DEFINE_IN_EDITOR_KEYS = "$mod+Alt+y";
+const DEFINE_IN_EDITOR_KEYS = KEYMAP_CATALOGUE["document.define-in-editor"].fixedKeys[0];
 
 export const DOCUMENT_DRAWN_ATTRIBUTE = "data-document-drawn";
 
@@ -712,21 +713,16 @@ export function ProofDocument({
     ...(page
       ? [
           {
+            action: "document.comment-on-selection" as const,
             effect: "moves the reader" as const,
-            id: "comment-on-selection",
             inEditable: true,
-            keys: "$mod+Alt+m",
-            label: "Comment on selection",
             run: () => editorRef.current?.commentOnSelection(),
             when: editingSelection,
           },
           {
+            action: "document.open-link" as const,
             effect: "moves the reader" as const,
-            id: "open-link",
             inEditable: true,
-            keys: "Alt+Enter",
-            label: "Open the link at the caret",
-            palette: false,
             run: (event: KeyboardEvent) => {
               if (!event.repeat) editorRef.current?.openLinkAtCaret();
             },
@@ -742,11 +738,10 @@ export function ProofDocument({
     ...(page && definable
       ? [
           {
+            action: "document.define-in-editor" as const,
             effect: "moves nothing" as const,
             id: "define-selection-in-editor",
             inEditable: true,
-            keys: DEFINE_IN_EDITOR_KEYS,
-            label: "Define the selected words",
             run: () => editorRef.current?.defineSelection(),
             when: editingSelection,
           },

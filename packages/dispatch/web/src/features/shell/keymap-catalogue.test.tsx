@@ -101,10 +101,8 @@ test("a second shortcut keeps an action in the command bar", () => {
     () =>
       useKeymap("global", [
         {
+          action: "global.go-inbox",
           effect: "moves the reader",
-          id: "go-inbox",
-          keys: "g i",
-          label: "Go to Inbox",
           run: () => {},
         },
       ]),

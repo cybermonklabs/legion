@@ -3,7 +3,7 @@ import { type ReactNode, type RefObject, useCallback, useRef, useState } from "r
 import type { Artifact, Ask } from "../../api/types";
 import type { DefinitionPlace } from "../inbox/ask-rewrite";
 import { DefinePopover, type SelectedWords, selectedWordsIn } from "../inbox/DefinePopover";
-import type { KeyBinding } from "../shell/keymap";
+import type { ActionBinding } from "../shell/keymap";
 import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "./block-id";
 import type { EditorHandle } from "./editor";
 
@@ -80,12 +80,11 @@ export function useDocumentDefine(
 export function defineKey(
   root: RefObject<HTMLElement | null>,
   editor: () => EditorHandle | undefined
-): KeyBinding {
+): ActionBinding {
   return {
+    action: "global.define",
     effect: "moves nothing",
     id: "define-selection",
-    keys: "d",
-    label: "Define selected words",
     palette: false,
     run: () => editor()?.defineSelection(),
     when: () => editor() !== undefined && selectedWordsIn(root.current) !== null,

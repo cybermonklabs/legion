@@ -95,6 +95,7 @@ export const BOARD_ACTIONS = {
     keys: ["Shift+O"],
     palette: true,
     surface: "board",
+    waiting: true,
   },
   priority: {
     label: "Open the focused card's priority menu",
@@ -127,5 +128,6 @@ export const BOARD_ACTIONS = {
     keys: ["Shift+F"],
     palette: true,
     surface: "board",
+    waiting: true,
   },
 } as const satisfies ScopeTable;

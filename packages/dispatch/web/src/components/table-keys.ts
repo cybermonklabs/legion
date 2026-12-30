@@ -1,6 +1,11 @@
 import type { Row } from "@tanstack/react-table";
 import { type RefObject, useLayoutEffect, useRef } from "react";
-import { type KeymapScope, useKeymap } from "../features/shell/keymap";
+import {
+  type ActionBinding,
+  type KeyBinding,
+  type KeymapScope,
+  useKeymap,
+} from "../features/shell/keymap";
 import { closestMatching, watchFocusLeaving } from "../features/shell/roving";
 import { CONTROL } from "./control-names";
 import { abortOnReaderAct } from "./reader-acts";
@@ -9,11 +14,9 @@ export const TABLE_FRAME_ATTRIBUTE = "data-table-frame";
 
 export const TABLE_FRAME_MARK = { [TABLE_FRAME_ATTRIBUTE]: "" };
 
-export interface RowKeyBinding {
-  readonly id: string;
-  readonly keys: string;
-  readonly label: string;
-}
+export type RowKeyBinding =
+  | Pick<ActionBinding, "action" | "label">
+  | Pick<KeyBinding, "id" | "keys" | "label">;
 
 export interface RowKeymap {
   readonly scope: KeymapScope;

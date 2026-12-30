@@ -114,36 +114,28 @@ export function useAgentsKeymap(
   useSelectionBarKeys("agents", { asks: false });
   useKeymap("agents", [
     {
+      action: "agents.search",
       effect: "moves the reader",
-      id: "search",
-      keys: "/",
-      label: "Search agents",
       run: () => searchInputRef.current?.focus(),
       when: () => searchInputRef.current !== null,
     },
     {
+      action: "agents.next",
       effect: "moves the reader",
-      id: "next",
-      keys: "j",
-      label: "Next agent",
       palette: false,
       run: () => step(1),
       when: () => navigation.items.some((item) => item.kind === "row"),
     },
     {
+      action: "agents.previous",
       effect: "moves the reader",
-      id: "previous",
-      keys: "k",
-      label: "Previous agent",
       palette: false,
       run: () => step(-1),
       when: () => navigation.items.some((item) => item.kind === "row"),
     },
     {
+      action: "agents.compose",
       effect: "moves the reader",
-      id: "compose",
-      keys: "Enter",
-      label: "Message the focused agent",
       run: () =>
         inOpenRow((row) =>
           row.querySelector<HTMLTextAreaElement>(`${AGENT_COMPOSER_SELECTOR} textarea`)?.focus()
@@ -151,10 +143,8 @@ export function useAgentsKeymap(
       when: () => focusedAgentRow() !== null,
     },
     {
+      action: "agents.issue-picker",
       effect: "moves the reader",
-      id: "issue-picker",
-      keys: "i",
-      label: "Pick an issue for the message",
       run: () =>
         inOpenRow((row) => {
           const toggle = row.querySelector<HTMLElement>(ISSUE_PICKER_SELECTOR);
@@ -173,28 +163,22 @@ export function useAgentsKeymap(
       },
     },
     {
+      action: "agents.pin",
       effect: "moves nothing",
-      id: "pin",
-      keys: "Shift+P",
-      label: "Pin or unpin the focused agent",
       run: () => focusedAgentRow()?.querySelector<HTMLElement>("[data-agent-pin] button")?.click(),
       when: () => focusedAgentRow() !== null,
     },
     {
+      action: "agents.select",
       effect: "moves nothing",
-      id: "select",
-      keys: "x",
-      label: "Select or deselect the focused agent",
       palette: false,
       run: () => focusedAgentRow()?.querySelector<HTMLElement>("[data-agent-select]")?.click(),
       when: () => focusedAgentRow() !== null,
     },
     {
+      action: "agents.back",
       effect: "moves the reader",
-      id: "back",
       inEditable: true,
-      keys: "Escape",
-      label: "Close the issue picker, or go back to the agent row",
       run: leaveAgentComposer,
       when: () => inAgentComposer() || openPickerOfFocusedRow() !== null,
     },

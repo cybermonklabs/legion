@@ -208,26 +208,27 @@ export function IssueHeader({
   const statusBusy = updateIssue.isPending || statusMove.pending !== undefined;
   useKeymap("issue", [
     {
+      action: "issue.close",
       effect: "moves nothing",
-      id: "close",
-      keys: [],
-      label: "Close issue",
       run: () => requestStatus("done"),
       when: () => !isClosed && !statusBusy,
     },
     {
+      action: "issue.reopen",
       effect: "moves nothing",
-      id: "reopen",
-      keys: [],
-      label: "Reopen issue",
       run: () => requestStatus("backlog"),
       when: () => isClosed && !statusBusy,
     },
-    ...([0, 1, 2, 3] as const).map((level) => ({
+    ...(
+      [
+        { action: "issue.set-p0", level: 0 },
+        { action: "issue.set-p1", level: 1 },
+        { action: "issue.set-p2", level: 2 },
+        { action: "issue.set-p3", level: 3 },
+      ] as const
+    ).map(({ action, level }) => ({
+      action,
       effect: "moves nothing" as const,
-      id: `set-p${level}`,
-      keys: [],
-      label: `Set priority P${level}`,
       run: () => priorityWrite.submit(level),
       when: () => !(isClosed || updateIssue.isPending),
     })),

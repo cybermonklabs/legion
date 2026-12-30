@@ -50,7 +50,8 @@ import {
 } from "../refs/page-routes";
 import { usePageReadsPending } from "../refs/reference-reads-together";
 import { buildReferencePath, documentRoute } from "../refs/routes";
-import { type KeyBinding, useKeymap, useKeymapScope } from "../shell/keymap";
+import { useKeymap, useKeymapScope } from "../shell/keymap";
+import type { KeymapActionId } from "../shell/keymap-catalogue";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { useSelectionBarKeys } from "../threads/quote-reply";
@@ -156,17 +157,17 @@ function outsideInputsAndAskCards(): boolean {
   return !(document.activeElement instanceof HTMLInputElement) && outsideAskCard();
 }
 
-const tabChords: readonly { keys: KeyBinding["keys"]; label: string; tab: IssueTab }[] = [
-  { keys: "t s", label: "Spec tab", tab: "spec" },
-  { keys: "t k", label: "Verification tab", tab: "verification" },
-  { keys: ["t p", "t e"], label: "Plan tab", tab: "plan" },
-  { keys: "t c", label: "Conversation tab", tab: "conversation" },
-  { keys: "t t", label: "Threads tab", tab: "threads" },
-  { keys: "t h", label: "Children tab", tab: "children" },
-  { keys: "t a", label: "Artifacts tab", tab: "artifacts" },
-  { keys: "t v", label: "Activity tab", tab: "activity" },
-  { keys: "t d", label: "Decisions tab", tab: "decisions" },
-  { keys: "t o", label: "Collaborators tab", tab: "collaborators" },
+const tabChords: readonly { action: KeymapActionId; label: string; tab: IssueTab }[] = [
+  { action: "issue.tab-spec", label: "Spec tab", tab: "spec" },
+  { action: "issue.tab-verification", label: "Verification tab", tab: "verification" },
+  { action: "issue.tab-plan", label: "Plan tab", tab: "plan" },
+  { action: "issue.tab-conversation", label: "Conversation tab", tab: "conversation" },
+  { action: "issue.tab-threads", label: "Threads tab", tab: "threads" },
+  { action: "issue.tab-children", label: "Children tab", tab: "children" },
+  { action: "issue.tab-artifacts", label: "Artifacts tab", tab: "artifacts" },
+  { action: "issue.tab-activity", label: "Activity tab", tab: "activity" },
+  { action: "issue.tab-decisions", label: "Decisions tab", tab: "decisions" },
+  { action: "issue.tab-collaborators", label: "Collaborators tab", tab: "collaborators" },
 ];
 
 const PANEL_CONTENT = "issue-panel-content";
@@ -359,50 +360,41 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   useSelectionBarKeys("issue");
   useKeymap("issue", [
     {
+      action: "issue.status",
       effect: "moves the reader",
-      id: "status",
-      keys: "s",
       label: "Focus the status",
       run: () => usableControl(STATUS_TRIGGER_SELECTOR)?.focus(),
       when: () => usableControl(STATUS_TRIGGER_SELECTOR) !== null,
     },
     {
+      action: "issue.priority",
       effect: "moves the reader",
-      id: "priority",
-      keys: "p",
       label: "Focus the priority",
       run: () => usableControl(PRIORITY_TRIGGER_SELECTOR)?.focus(),
       when: () => usableControl(PRIORITY_TRIGGER_SELECTOR) !== null,
     },
     {
+      action: "issue.set-priority",
       effect: "moves nothing",
-      id: "set-priority",
-      keys: ["0", "1", "2", "3"],
-      label: "Set priority P0–P3",
       run: (event) => priorityWrite.submit(Number(event.key) as IssuePriority),
       when: () => usableControl(PRIORITY_TRIGGER_SELECTOR) !== null && outsideInputsAndAskCards(),
     },
     {
+      action: "issue.labels",
       effect: "moves the reader",
-      id: "labels",
-      keys: "l",
       label: "Edit labels",
       run: () => usableControl(LABELS_TRIGGER)?.click(),
       when: () => usableControl(LABELS_TRIGGER) !== null,
     },
     {
+      action: "issue.title",
       effect: "moves the reader",
-      id: "title",
-      keys: "e",
-      label: "Edit the title",
       run: () => usableControl(TITLE_BUTTON)?.click(),
       when: () => usableControl(TITLE_BUTTON) !== null,
     },
     {
+      action: "issue.pin",
       effect: "moves nothing",
-      id: "pin",
-      keys: "Shift+P",
-      label: "Pin or unpin the issue",
       run: () => usableControl(PIN_TOGGLE)?.click(),
       when: () => usableControl(PIN_TOGGLE) !== null && outsideInputsAndAskCards(),
     },
@@ -422,10 +414,9 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         );
       },
     },
-    ...tabChords.map(({ keys, label, tab }) => ({
+    ...tabChords.map(({ action, label, tab }) => ({
+      action,
       effect: "moves the reader" as const,
-      id: `tab-${tab}`,
-      keys,
       label,
       run: () => document.getElementById(tabButtonId("issue", tab))?.click(),
       when: () => document.getElementById(tabButtonId("issue", tab)) !== null,

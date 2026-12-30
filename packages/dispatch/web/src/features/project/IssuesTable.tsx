@@ -126,12 +126,12 @@ const ERROR_LINE = `flex flex-wrap items-center gap-x-2 ${dangerText} xl:any-poi
 const ISSUE_TABLE_NAMES: DataTableNames = {
   groupAttribute: ISSUE_GROUP_ATTRIBUTE,
   keymap: {
-    next: { id: "list-next", keys: "j", label: "Next issue" },
-    open: { id: "list-open", keys: "o", label: "Open issue" },
-    openOnEnter: { id: "list-open-enter", keys: "Enter", label: "Open the focused issue" },
-    previous: { id: "list-previous", keys: "k", label: "Previous issue" },
+    next: { action: "project.next", label: "Next issue" },
+    open: { action: "project.open", label: "Open issue" },
+    openOnEnter: { action: "project.open-enter", label: "Open the focused issue" },
+    previous: { action: "project.previous", label: "Previous issue" },
     scope: "project",
-    select: { id: "list-select", keys: "x", label: "Select or deselect the focused issue" },
+    select: { action: "project.select", label: "Select or deselect the focused issue" },
   },
   linkAttribute: ISSUE_LINK_ATTRIBUTE,
   rowAttribute: ISSUE_ROW_ATTRIBUTE,

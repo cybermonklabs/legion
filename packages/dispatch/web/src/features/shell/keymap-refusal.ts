@@ -24,10 +24,10 @@ export type KeyVerdict =
 
 /** Each part of a page, as a notice names the page. */
 const PAGE_NAMES: Record<KeySurface, string> = {
+  "agent-live": "the agent workspace",
   agents: "the Agents page",
   architecture: "the Architecture page",
   board: "the Board",
-  delivery: "the Delivery page",
   document: "a document",
   global: "every page",
   inbox: "the Inbox",
@@ -59,6 +59,8 @@ const DRAWN_TOGETHER: readonly (readonly [KeySurface, KeySurface])[] = [
  * the one whose control has the focus (`resolve`, `keymap.ts`). A pair may share any key a person
  * gives both, since no key moves the focus. A key of one that is the first press of the other's
  * is still refused: the registry reads a prefix as the bindings register, before any `when`.
+ * The ask card's keys stand in a scope above the Inbox's (`inbox/ask-card-keys.ts`) and apply only
+ * while a card is in hand, so a key it shares with an Inbox action runs the card's there.
  *
  * INFRA-1196's decision 164 ("One key does one act on both issue pages",
  * dispatch://INFRA-1196/artifact/part-decisions-md) keeps `a` as Approve on both issue pages, and
@@ -71,6 +73,15 @@ const DRAWN_TOGETHER: readonly (readonly [KeySurface, KeySurface])[] = [
 const EXCLUSIVE_BY_FOCUS: readonly (readonly [KeymapActionId, KeymapActionId])[] = [
   ["issue.approve", "issue.tree-answer"],
   ["inbox.ask-back", "inbox.snooze"],
+  ["inbox.hand-on", "inbox.approve"],
+  ["inbox.decline", "inbox.compose"],
+  ["inbox.change-answer", "inbox.reply"],
+  ["inbox.rewrite", "inbox.reply"],
+  ["inbox.rewrite", "inbox.change-answer"],
+  ["inbox.rewrite-with-instructions", "inbox.request-changes"],
+  ["inbox.agree", "inbox.approve"],
+  ["inbox.agree", "inbox.hand-on"],
+  ["issue.tree-question", "global.quote"],
 ];
 
 /** Whether `one` and `two` are a pair of `EXCLUSIVE_BY_FOCUS`, in either order. */
@@ -273,7 +284,7 @@ function refused(message: string, other?: KeymapActionId): KeyVerdict {
  * key a text field takes as its own (`actsInField`), with Ctrl or Cmd or without (`u`,
  * `Backspace`, `$mod+v`, `$mod+z`, `$mod+ArrowLeft`), and on a Mac with Control (`Control+e`,
  * `Control+k`), since the registry would take it from every field; any key for an action whose
- * keys all keep their own action, since its run reads the key pressed; a key listed twice, or two
+ * keys all keep their own action; a key listed twice, or two
  * of the action's own keys of which one is the first press of the other (`g` beside `g i`, while
  * `g i` beside `g a` passes); a key another action of the same surface, or of a surface drawn
  * with it, has, unless the two are a pair of `EXCLUSIVE_BY_FOCUS`; a key that is the first press

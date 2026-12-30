@@ -357,9 +357,9 @@ export function MountedLiveViews({
     shown && !compact
       ? [
           {
+            action: "agent-live.close-pane",
             effect: "moves the reader",
             id: "agent-close-pane",
-            keys: "w",
             label: "Close active pane",
             run: () => {
               if (activeSession !== null) close(activeSession);
@@ -367,25 +367,25 @@ export function MountedLiveViews({
             when: () => invalid === null && activeSession !== null,
           },
           {
+            action: "agent-live.focus-left",
             effect: "moves the reader",
             id: "agent-focus-left",
-            keys: "h",
             label: `Focus ${PANE_LABELS.left.toLowerCase()}`,
             run: () => workspace.focusPane("left"),
             when: () => left !== null,
           },
           {
+            action: "agent-live.focus-right",
             effect: "moves the reader",
             id: "agent-focus-right",
-            keys: "l",
             label: `Focus ${PANE_LABELS.right.toLowerCase()}`,
             run: () => workspace.focusPane("right"),
             when: () => right !== null,
           },
           {
+            action: "agent-live.move-left",
             effect: "moves the reader",
             id: "agent-move-left",
-            keys: "Shift+H",
             label: `Move active agent to the ${PANE_LABELS.left.toLowerCase()}`,
             run: () => {
               if (right !== null) workspace.openAt(right, otherPane("right"), true);
@@ -393,9 +393,9 @@ export function MountedLiveViews({
             when: () => workspace.active === "right" && right !== null,
           },
           {
+            action: "agent-live.move-right",
             effect: "moves the reader",
             id: "agent-move-right",
-            keys: "Shift+L",
             label: `Move active agent to the ${PANE_LABELS.right.toLowerCase()}`,
             run: () => {
               if (left !== null) workspace.openAt(left, otherPane("left"), true);

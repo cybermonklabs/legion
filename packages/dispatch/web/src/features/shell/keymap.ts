@@ -1,7 +1,7 @@
 import { createContext, useContext, useLayoutEffect, useRef, useSyncExternalStore } from "react";
 
 import { inputMethodKey } from "../../hooks/inputMethodKey";
-import { IS_MAC, keyTokens as formattedKeyTokens } from "./key-text";
+import { keyTokens as formattedKeyTokens, IS_MAC } from "./key-text";
 import {
   catalogueEntry,
   isKeymapAction,
@@ -27,11 +27,7 @@ export type KeymapScope =
 
 export type ShortcutEffect = "moves the reader" | "moves nothing";
 
-export interface KeyBinding {
-  id: string;
-  actionId?: KeymapActionId;
-  keys: string | readonly string[];
-  label: string;
+interface BindingRun {
   run: (event: KeyboardEvent) => void;
   effect: ShortcutEffect;
   when?: () => boolean;
@@ -41,6 +37,22 @@ export interface KeyBinding {
   palette?: boolean;
   suppressRepeat?: boolean;
 }
+
+export interface KeyBinding extends BindingRun {
+  id: string;
+  action?: never;
+  keys: string | readonly string[];
+  label: string;
+}
+
+export interface ActionBinding extends BindingRun {
+  action: KeymapActionId;
+  id?: string;
+  keys?: never;
+  label?: string;
+}
+
+export type KeymapBinding = KeyBinding | ActionBinding;
 
 export interface KeyBindingDescription {
   enabled: boolean;
@@ -153,9 +165,11 @@ export function parseChord(keys: string): KeyCombo[] {
 
 export function comboOf(press: KeyboardEvent, isMac = IS_MAC): string | null {
   if (MODIFIER_KEYS[press.key] === true) return null;
-  const physical = press.altKey && isMac
-    ? (/^Key([A-Z])$/.exec(press.code)?.[1]?.toLowerCase() ?? /^Digit([0-9])$/.exec(press.code)?.[1])
-    : undefined;
+  const physical =
+    press.altKey && isMac
+      ? (/^Key([A-Z])$/.exec(press.code)?.[1]?.toLowerCase() ??
+        /^Digit([0-9])$/.exec(press.code)?.[1])
+      : undefined;
   let key = physical ?? (press.key === " " ? "Space" : press.key);
   if (key === "" || /\s/.test(key) || key === "Unidentified" || key === "Dead") return null;
   const letter = key.length === 1 && key.toLowerCase() !== key.toUpperCase();
@@ -703,22 +717,24 @@ export function useActionKeys(action: KeymapActionId): readonly string[] {
   return keysOfAction(action, useContext(KeymapPersonContext).personKeys);
 }
 
-export function useKeymap(
-  scope: KeymapScope,
-  bindings: readonly KeyBinding[],
-  actionScope: KeymapScope = scope
-): void {
+export function useKeymap(scope: KeymapScope, bindings: readonly KeymapBinding[]): void {
   const { personKeys } = useContext(KeymapPersonContext);
-  const resolved = bindings.map((binding) => {
-    const action = binding.actionId ?? `${actionScope}.${binding.id}`;
-    if (!isKeymapAction(action)) return binding;
+  const resolved = bindings.map((binding): KeyBinding => {
+    if (binding.action === undefined) return binding;
+    const { action } = binding;
+    if (!isKeymapAction(action)) {
+      throw new Error(`Keymap: "${action}" is no action of the catalogue`);
+    }
     const entry = catalogueEntry(action);
     return {
       ...binding,
+      action: undefined,
       get effect() {
         return binding.effect;
       },
-      keys: personKeys[action] === undefined ? binding.keys : keysOfAction(action, personKeys),
+      id: binding.id ?? entry.id,
+      keys: keysOfAction(action, personKeys),
+      label: binding.label ?? entry.label,
       palette: binding.palette ?? entry.palette,
       suppressRepeat: entry.repeats !== true,
     };

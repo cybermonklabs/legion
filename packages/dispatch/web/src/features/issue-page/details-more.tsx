@@ -350,9 +350,8 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
   const fold = useHandoffFold(issue.key, handoff);
   useKeymap("issue", [
     {
+      action: "issue.tab-activity",
       effect: "moves the reader",
-      id: "tab-activity",
-      keys: "t v",
       label: CONTROL_LABELS.open_history,
       run: () => {
         const landing = watchChord((into) =>
@@ -367,9 +366,8 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
       },
     },
     {
+      action: "issue.tab-collaborators",
       effect: "moves the reader",
-      id: "tab-collaborators",
-      keys: "t o",
       label: CONTROL_LABELS.open_collaborators,
       run: () => {
         const address = buildIssuePath({ key: issue.key, kind: "collaborators" });

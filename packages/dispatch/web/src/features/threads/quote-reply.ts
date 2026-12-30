@@ -11,7 +11,7 @@ import {
 
 import { markHostEdit, replaceInTextareaByOwner } from "../conversation/textarea-edit";
 import { placeInView } from "../doc/readers-place";
-import { type KeyBinding, type KeymapScope, takesText, useKeymap } from "../shell/keymap";
+import { type ActionBinding, type KeymapScope, takesText, useKeymap } from "../shell/keymap";
 import { selectionMarkdown } from "./selection-markdown";
 
 export function quoteBlocks(blocks: readonly string[]): string {
@@ -231,7 +231,7 @@ export function useSelectionBarKeys(scope: KeymapScope, { asks = true } = {}): v
   useKeymap(scope, selectionBarKeys({ asks }));
 }
 
-export function selectionBarKeys({ asks = true } = {}): KeyBinding[] {
+export function selectionBarKeys({ asks = true } = {}): ActionBinding[] {
   const quote = quoteReplyKey("Quote selected words in a reply", quoteSelection);
   return asks ? [quote, defineSelectionKey()] : [quote];
 }
@@ -240,11 +240,11 @@ export function quoteReplyKey(
   label: string,
   run: () => void,
   when: () => boolean = () => quotableSelection() !== null
-): KeyBinding {
+): ActionBinding {
   return {
+    action: "global.quote",
     effect: "moves the reader",
     id: "quote-reply",
-    keys: "q",
     label,
     palette: false,
     run,
@@ -254,11 +254,11 @@ export function quoteReplyKey(
 
 export function defineSelectionKey(
   when: () => boolean = () => quotableSelection()?.define !== undefined
-): KeyBinding {
+): ActionBinding {
   return {
+    action: "global.define",
     effect: "moves nothing",
     id: "define-selected-ask-words",
-    keys: "d",
     label: "Define selected words of an ask",
     palette: false,
     run: () => quotableSelection()?.define?.(),

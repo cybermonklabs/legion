@@ -4,6 +4,7 @@ import { useDelayedFocus } from "../../components/reader-acts";
 import { placeInView } from "../doc/readers-place";
 import { type IssueTab, parseIssuePath } from "../refs/page-routes";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
+import type { KeymapActionId } from "../shell/keymap-catalogue";
 import { useSelectionBarKeys } from "../threads/quote-reply";
 import { bringOnScreen } from "./identity-block";
 import { issueAddress, presetPath } from "./issue-address";
@@ -66,54 +67,54 @@ function toggled(key: string, view: Preset, active: Preset): string {
 }
 
 export const CHORDS: readonly {
-  keys: string;
+  action: KeymapActionId;
   label: string;
   path: (key: string, active: Preset) => string;
   part?: keyof typeof PARTS;
   tab: IssueTab | "threads";
 }[] = [
   {
-    keys: "t w",
+    action: "issue.tab-dashboard",
     label: `Turn ${PRESET_NAMES.dashboard} on or off`,
     path: (key, active) => toggled(key, "dashboard", active),
     tab: "dashboard",
   },
   {
-    keys: "t t",
+    action: "issue.tab-threads",
     label: `Turn ${PRESET_NAMES.threads} on or off`,
     path: (key, active) => toggled(key, "threads", active),
     tab: "threads",
   },
   {
-    keys: "t s",
+    action: "issue.tab-spec",
     label: `Turn the ${PRESET_NAMES.spec} filter on or off`,
     part: "tree",
     path: (key, active) => toggled(key, "spec", active),
     tab: "spec",
   },
   {
-    keys: "t k",
+    action: "issue.tab-verification",
     label: `Turn the ${PRESET_NAMES.verification} filter on or off`,
     part: "tree",
     path: (key, active) => toggled(key, "verification", active),
     tab: "verification",
   },
   {
-    keys: "t p",
+    action: "issue.tab-plan",
     label: `Turn the ${PRESET_NAMES.plan} filter on or off`,
     part: "tree",
     path: (key, active) => toggled(key, "plan", active),
     tab: "plan",
   },
   {
-    keys: "t d",
+    action: "issue.tab-decisions",
     label: `Turn the ${PRESET_NAMES.decisions} filter on or off`,
     part: "tree",
     path: (key, active) => toggled(key, "decisions", active),
     tab: "decisions",
   },
   {
-    keys: "t c",
+    action: "issue.tab-conversation",
     label: `${PRESET_NAMES.conversation}: turn every filter off`,
     part: "tree",
     path: (key) => presetPath(key, "conversation"),
@@ -132,10 +133,10 @@ export function useIssueKeymap(issueKey: string): void {
   useSelectionBarKeys("issue");
   useKeymap(
     "issue",
-    CHORDS.map(({ keys, label, part, path, tab }) => ({
+    CHORDS.map(({ action, label, part, path, tab }) => ({
+      action,
       effect: "moves the reader" as const,
       id: `tab-${tab}`,
-      keys,
       label,
       run: () => {
         const landing =

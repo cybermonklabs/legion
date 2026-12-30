@@ -1,7 +1,7 @@
 import type { ScopeTable } from "./keymap-catalogue";
 
 /** The `global` scope's actions, by id (`keymap-catalogue.ts` names each `global.<id>`):
- *  `app.tsx`. */
+ *  `app.tsx`, and the selection bar's Quote and Define (`threads/quote-reply.ts`). */
 export const GLOBAL_ACTIONS = {
   // Fires while the reader is writing, so the key reaches the bar from inside a document's
   // editor too.
@@ -69,18 +69,6 @@ export const GLOBAL_ACTIONS = {
     palette: true,
     surface: "global",
   },
-  "go-delivery": {
-    label: "Go to Delivery",
-    keys: [],
-    palette: true,
-    surface: "global",
-  },
-  "go-pipeline": {
-    label: "Go to Pipeline",
-    keys: [],
-    palette: true,
-    surface: "global",
-  },
   "inbox-drawer": {
     label: "Open the inbox",
     keys: ["i"],
@@ -110,5 +98,19 @@ export const GLOBAL_ACTIONS = {
     keys: ["Shift+M"],
     palette: true,
     surface: "issue-outline",
+  },
+  quote: {
+    label: "Quote selected words in a reply",
+    keys: [],
+    fixedKeys: ["q"],
+    palette: false,
+    surface: "global",
+  },
+  define: {
+    label: "Define selected words",
+    keys: [],
+    fixedKeys: ["d"],
+    palette: false,
+    surface: "global",
   },
 } as const satisfies ScopeTable;

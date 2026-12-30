@@ -65,10 +65,8 @@ export function useGanttKeys({
   useKeymap("issue", [
     treeEnterKey({ entry, moveTo: (index) => moveTo(items(), index), rows: items }),
     {
+      action: "issue.tree-next",
       effect: "moves the reader",
-      id: "tree-next",
-      keys: ["j", "ArrowDown"],
-      label: "Move to the next row",
       palette: false,
       run: () => {
         const held = items();
@@ -78,10 +76,8 @@ export function useGanttKeys({
     },
     {
       // Up from the page itself goes to the first bar row, as down does.
+      action: "issue.tree-previous",
       effect: "moves the reader",
-      id: "tree-previous",
-      keys: ["k", "ArrowUp"],
-      label: "Move to the previous row",
       palette: false,
       run: () => {
         const held = items();
@@ -91,10 +87,8 @@ export function useGanttKeys({
       when: () => reading() && items().length > 0,
     },
     {
+      action: "issue.tree-first",
       effect: "moves the reader",
-      id: "tree-first",
-      keys: "Home",
-      label: "Move to the first row",
       palette: false,
       run: () => {
         const held = items();
@@ -103,10 +97,8 @@ export function useGanttKeys({
       when: () => at(items()) !== -1,
     },
     {
+      action: "issue.tree-last",
       effect: "moves the reader",
-      id: "tree-last",
-      keys: "End",
-      label: "Move to the last row",
       palette: false,
       run: () => {
         const held = items();
@@ -120,9 +112,8 @@ export function useGanttKeys({
       // link it left the focus on is the browser's own. The link is focused as the outline's f
       // focuses one, letting the browser bring it on screen, so a row the reader scrolled away
       // does not keep its link off screen.
+      action: "issue.tree-link",
       effect: "moves the reader",
-      id: "tree-link",
-      keys: "f",
       label: "Move to the next link on the focused row",
       palette: false,
       run: () => {
@@ -140,11 +131,9 @@ export function useGanttKeys({
       // Enter on a row is the caller's, by the row it stands for: the Plan view goes to a task in
       // the conversation, where it is edited, and nowhere from any other row. On a link inside
       // the row Enter is the link's own.
+      action: "issue.plan-go-to-step",
       effect: "moves the reader",
       id: "tree-edit",
-      keys: "Enter",
-      label: "Go to the focused step in the conversation",
-      palette: false,
       run: () => {
         const place = places[items().indexOf(document.activeElement as HTMLElement)];
         if (place !== undefined) onEnterRow(place.stands);
@@ -153,10 +142,8 @@ export function useGanttKeys({
     },
     {
       // chart, once the page has taken Escape for itself, which comes first in the key table's
+      action: "issue.tree-leave",
       effect: "moves the reader",
-      id: "tree-leave",
-      keys: "Escape",
-      label: "Leave the control, then the tree",
       palette: false,
       run: () => {
         const held = items();

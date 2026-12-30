@@ -13,10 +13,10 @@
  * at once, and no person's key takes a key that a page not open would take.
  */
 
+import { AGENT_LIVE_ACTIONS } from "./keymap-catalogue-agent-live";
 import { AGENTS_ACTIONS } from "./keymap-catalogue-agents";
 import { ARCHITECTURE_ACTIONS } from "./keymap-catalogue-architecture";
 import { BOARD_ACTIONS } from "./keymap-catalogue-board";
-import { DELIVERY_ACTIONS } from "./keymap-catalogue-delivery";
 import { DOCUMENT_ACTIONS } from "./keymap-catalogue-document";
 import { GLOBAL_ACTIONS } from "./keymap-catalogue-global";
 import { INBOX_ACTIONS } from "./keymap-catalogue-inbox";
@@ -31,10 +31,10 @@ export type CatalogueScope =
   | "project"
   | "architecture"
   | "board"
-  | "delivery"
   | "issue"
   | "document"
-  | "agents";
+  | "agents"
+  | "agent-live";
 
 /**
  * The part of a page that draws an action, which is what the refusal check reads: two actions of
@@ -57,10 +57,10 @@ export type CatalogueScope =
  * `EXCLUSIVE_BY_FOCUS`).
  */
 export type KeySurface =
+  | "agent-live"
   | "agents"
   | "architecture"
   | "board"
-  | "delivery"
   | "document"
   | "global"
   | "inbox"
@@ -79,8 +79,9 @@ export interface CatalogueEntry {
   readonly label: string;
   /** The default keys, in tinykeys syntax (`keymap.ts`), which a person can change. */
   readonly keys: readonly string[];
-  /** The keys a person cannot change: the digits, the arrows, Enter, Escape, Tab and Space, and
-   *  every key a run reads through `event.key`. They are always bound, after the person's. */
+  /** The keys a person cannot change: the digits, the arrows, Enter, Escape, Tab and Space, every
+   *  key a run reads through `event.key`, and the keys of an action that keeps the keys it has.
+   *  They are always bound, after the person's. */
   readonly fixedKeys?: readonly string[];
   /** Whether the command bar offers the action as a row. Always written: a default read from the
    *  number of keys would drop an action from the bar once a person gives it a second key. */
@@ -100,6 +101,7 @@ export interface CatalogueEntry {
    *  as a press does. */
   readonly repeats?: true;
   readonly surface: KeySurface;
+  readonly waiting?: true;
 }
 
 /** An action as its scope's table writes it: the table gives its scope, and its key there its
@@ -119,7 +121,7 @@ const SCOPE_TABLES = {
   board: BOARD_ACTIONS,
   architecture: ARCHITECTURE_ACTIONS,
   agents: AGENTS_ACTIONS,
-  delivery: DELIVERY_ACTIONS,
+  "agent-live": AGENT_LIVE_ACTIONS,
 } as const satisfies Record<CatalogueScope, ScopeTable>;
 
 type ScopeTables = typeof SCOPE_TABLES;
@@ -152,6 +154,10 @@ export const KEYMAP_CATALOGUE = Object.fromEntries(
 /** Every action, in the catalogue's order. */
 export const KEYMAP_ACTIONS = Object.keys(KEYMAP_CATALOGUE) as readonly KeymapActionId[];
 
+export const SETTINGS_ACTIONS = KEYMAP_ACTIONS.filter(
+  (action) => catalogueEntry(action).waiting !== true
+);
+
 /** The keys a person changed, by action, and only those: `[]` is an action they took every key
  *  from, and an action that is not named takes its defaults. */
 export type PersonKeys = Readonly<Partial<Record<KeymapActionId, readonly string[]>>>;
@@ -165,7 +171,7 @@ export function catalogueEntry(action: KeymapActionId): CatalogueEntry {
 }
 
 /** Whether every key of `entry` keeps its own action: it has no default key a person can change,
- *  and fixed keys its run reads through `event.key`, so it takes no key of a person's. */
+ *  and fixed keys, so it takes no key of a person's. */
 export function keepsOwnKeys(entry: CatalogueEntry): boolean {
   return entry.keys.length === 0 && (entry.fixedKeys?.length ?? 0) > 0;
 }

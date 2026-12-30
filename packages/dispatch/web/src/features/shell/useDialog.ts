@@ -19,7 +19,7 @@ import {
 } from "../../components/focus-place";
 import { dialogOwnsFocus, tellPanelsDialogOpens } from "../../components/panel-nesting";
 import { selectionBarKeys } from "../threads/quote-reply";
-import { DIALOG_SCOPE, type KeyBinding, takesText, useKeymap, useKeymapScope } from "./keymap";
+import { type ActionBinding, DIALOG_SCOPE, takesText, useKeymap, useKeymapScope } from "./keymap";
 
 export const COMPACT_VIEWPORT_QUERY = "(width < 80rem)";
 export const PHONE_VIEWPORT_QUERY = "(max-width: 767px)";
@@ -234,7 +234,7 @@ export function useDialog<T extends HTMLElement>({
             when: () => innermostOpenDialog() === containerRef.current,
           },
           ...selectionBarKeys().map(
-            (binding): KeyBinding => ({
+            (binding): ActionBinding => ({
               ...binding,
               fallback: true,
               when: () => {

@@ -62,5 +62,6 @@ export const AGENTS_ACTIONS = {
     keys: ["Shift+F"],
     palette: true,
     surface: "agents",
+    waiting: true,
   },
 } as const satisfies ScopeTable;

@@ -1,7 +1,7 @@
 import { type RefObject, useEffect, useRef } from "react";
 
 import { KEPT_SCROLLER } from "../../components/scroll-box-names";
-import { type KeyBinding, useKeymap } from "../shell/keymap";
+import { type ActionBinding, useKeymap } from "../shell/keymap";
 import { focusOnDocument } from "../shell/roving";
 import { quotableSelection } from "../threads/quote-reply";
 import { type RowAction, rowActionSelector } from "./DecisionActions";
@@ -91,12 +91,11 @@ export function treeEnterKey({
   readonly entry: TreeEntry;
   readonly rows: () => readonly HTMLElement[];
   readonly moveTo: (index: number) => void;
-}): KeyBinding {
+}): ActionBinding & { id: string } {
   return {
+    action: "issue.tree-enter",
     effect: "moves the reader",
     id: "tree-enter",
-    keys: ["Tab", "Shift+Tab"],
-    label: "Move into the tree",
     palette: false,
     run: () => {
       entry.armed = false;
@@ -190,10 +189,9 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
   useKeymap("issue", [
     treeEnterKey({ entry, moveTo, rows: () => drawn().elements }),
     {
+      action: "issue.tree-next",
       effect: "moves the reader",
       id: "tree-next",
-      keys: ["j", "ArrowDown"],
-      label: "Move to the next row",
       palette: false,
       run: () => {
         const { elements } = drawn();
@@ -203,10 +201,9 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
       when: () => reading() && !scrollsABlock() && drawn().elements.length > 0,
     },
     {
+      action: "issue.tree-previous",
       effect: "moves the reader",
       id: "tree-previous",
-      keys: ["k", "ArrowUp"],
-      label: "Move to the previous row",
       palette: false,
       run: () => {
         const { elements } = drawn();
@@ -216,28 +213,25 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
       when: () => reading() && !scrollsABlock() && drawn().elements.length > 0,
     },
     {
+      action: "issue.tree-first",
       effect: "moves the reader",
       id: "tree-first",
-      keys: "Home",
-      label: "Move to the first row",
       palette: false,
       run: () => moveTo(0, KEY_REPORTS.first_row),
       when: () => inTheTree() && !scrollsABlock(),
     },
     {
+      action: "issue.tree-last",
       effect: "moves the reader",
       id: "tree-last",
-      keys: "End",
-      label: "Move to the last row",
       palette: false,
       run: () => moveTo(END, KEY_REPORTS.last_row),
       when: () => inTheTree() && !scrollsABlock(),
     },
     {
+      action: "issue.tree-unfold",
       effect: "moves the reader",
       id: "tree-unfold",
-      keys: "ArrowRight",
-      label: "Unfold the focused row, or move into it",
       palette: false,
       run: () => {
         const { elements, rows } = drawn();
@@ -263,10 +257,9 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
       when: () => !scrollsABlock() && at(drawn().elements) !== -1,
     },
     {
+      action: "issue.tree-fold",
       effect: "moves the reader",
       id: "tree-fold",
-      keys: "ArrowLeft",
-      label: "Fold the focused row, or move to its parent",
       palette: false,
       run: () => {
         const { elements, rows } = drawn();
@@ -307,10 +300,9 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
       when: () => !scrollsABlock() && at(drawn().elements) !== -1,
     },
     {
+      action: "issue.tree-pin",
       effect: "moves nothing",
       id: "tree-pin",
-      keys: "o",
-      label: "Keep the focused row's body open",
       palette: false,
       run: () => {
         const row = focusedRow();
@@ -321,9 +313,9 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
       when: () => at(drawn().elements) !== -1,
     },
     {
+      action: "issue.tree-keep",
       effect: "moves nothing",
       id: "tree-keep",
-      keys: "Shift+K",
       label: `${CONTROL_LABELS.keep_decision} the focused decision`,
       run: () => {
         const control = rowAction("keep");
@@ -334,9 +326,9 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
       when: () => rowAction("keep") !== null,
     },
     {
+      action: "issue.tree-change",
       effect: "moves the reader",
       id: "tree-change",
-      keys: "Shift+C",
       label: `${CONTROL_LABELS.change_decision} the focused decision`,
       run: () => {
         const control = rowAction("change");
@@ -347,10 +339,9 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
       when: () => rowAction("change") !== null,
     },
     {
+      action: "issue.tree-link",
       effect: "moves the reader",
       id: "tree-link",
-      keys: "f",
-      label: "Move to the next link or control on the focused row",
       palette: false,
       run: () => {
         const stops = rowStops();
@@ -362,10 +353,9 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
       when: () => rowStops().length > 0,
     },
     {
+      action: "issue.tree-zoom-in",
       effect: "moves the reader",
       id: "tree-zoom-in",
-      keys: ".",
-      label: "Zoom into the focused row",
       palette: false,
       run: () => {
         const row = focusedRow();
@@ -381,10 +371,9 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
       when: () => at(drawn().elements) !== -1,
     },
     {
+      action: "issue.tree-zoom-out",
       effect: "moves the reader",
       id: "tree-zoom-out",
-      keys: ",",
-      label: "Zoom back out one level",
       run: () => {
         const zoomed = tree.zoom;
         if (zoomed === undefined || zoomed === tree.root.id) {
@@ -399,10 +388,9 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
       when: reading,
     },
     {
+      action: "issue.tree-question",
       effect: "moves the reader",
       id: "tree-question",
-      keys: "q",
-      label: "Move to the next open question",
       run: () => {
         const question = nextQuestion(tree.root, focusedRow()?.node.id);
         if (question === undefined) {
@@ -414,10 +402,9 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
       when: () => reading() && quotableSelection() === null,
     },
     {
+      action: "issue.tree-decision",
       effect: "moves the reader",
       id: "tree-decision",
-      keys: "w",
-      label: "Move into the decision behind the focused row",
       run: () => {
         const node = focusedRow()?.node;
         const decision = node === undefined ? undefined : decisionBehind(tree.root, node.id);
@@ -430,9 +417,9 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
       when: reading,
     },
     {
+      action: "issue.tree-reply",
       effect: "moves the reader",
       id: "tree-reply",
-      keys: "r",
       label: `${CONTROL_LABELS.reply} to the focused row`,
       run: () => {
         const node = focusedRow()?.node;
@@ -447,9 +434,9 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
       },
     },
     {
+      action: "issue.tree-answer",
       effect: "moves nothing",
       id: "tree-answer",
-      keys: "a",
       label: `${CONTROL_LABELS.answer} the focused question`,
       run: () => {
         const node = focusedRow()?.node;
@@ -463,10 +450,9 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
       },
     },
     {
+      action: "issue.tree-cycle",
       effect: "moves the reader",
       id: "tree-cycle",
-      keys: "z",
-      label: "Cycle how much of the tree is drawn",
       run: () => {
         tree.onReport("");
         tree.onCycle();
@@ -474,9 +460,9 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
       when: reading,
     },
     {
+      action: "issue.tab-children",
       effect: "moves the reader",
       id: "tree-children",
-      keys: "t h",
       label: "Move to the issue's children",
       run: () => {
         tree.onReport("");
@@ -485,10 +471,9 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
       when: () => tree.onChildren !== undefined,
     },
     {
+      action: "issue.tree-edit",
       effect: "moves the reader",
       id: "tree-edit",
-      keys: "Enter",
-      label: "Put the caret in the focused row",
       palette: false,
       run: () => {
         const { elements, rows } = drawn();
@@ -501,11 +486,10 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
       when: () => onRowItself(drawn().elements) !== -1,
     },
     {
+      action: "issue.tree-leave-caret",
       effect: "moves the reader",
       id: "tree-leave-caret",
       inEditable: true,
-      keys: "Escape",
-      label: "Leave the row's text",
       palette: false,
       run: () => {
         (document.activeElement as HTMLElement | null)?.blur();
@@ -519,10 +503,9 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
       },
     },
     {
+      action: "issue.tree-leave",
       effect: "moves the reader",
       id: "tree-leave",
-      keys: "Escape",
-      label: "Leave the control, then the tree",
       palette: false,
       run: () => {
         const item = focusedItem();

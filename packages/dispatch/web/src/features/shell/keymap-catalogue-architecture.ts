@@ -59,5 +59,6 @@ export const ARCHITECTURE_ACTIONS = {
     keys: ["Shift+O"],
     palette: true,
     surface: "architecture",
+    waiting: true,
   },
 } as const satisfies ScopeTable;

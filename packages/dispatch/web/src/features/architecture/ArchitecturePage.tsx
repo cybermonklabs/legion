@@ -258,34 +258,26 @@ function ArchitectureTreeView({
   useKeymapScope("architecture");
   useKeymap("architecture", [
     {
+      action: "architecture.next",
       effect: "moves the reader",
-      id: "next",
-      keys: "j",
-      label: "Next component",
       palette: false,
       run: () => rove(1),
     },
     {
+      action: "architecture.previous",
       effect: "moves the reader",
-      id: "previous",
-      keys: "k",
-      label: "Previous component",
       palette: false,
       run: () => rove(-1),
     },
     {
+      action: "architecture.arrows",
       effect: "moves the reader",
-      id: "arrows",
-      keys: ["ArrowDown", "ArrowUp"],
-      label: "Next / previous component while one is focused",
       run: (event) => rove(event.key === "ArrowDown" ? 1 : -1),
       when: () => rowAround(document.activeElement) !== null,
     },
     {
+      action: "architecture.open",
       effect: "moves the reader",
-      id: "open",
-      keys: ["Enter", "o"],
-      label: "Open the focused component: its children, else its details",
       palette: true,
       run: () => {
         const id = focusedRowId();
@@ -301,29 +293,23 @@ function ArchitectureTreeView({
       when: () => document.activeElement?.matches(ROW_SELECTOR) === true,
     },
     {
+      action: "architecture.descend",
       effect: "moves the reader",
-      id: "descend",
-      keys: ["l", "ArrowRight"],
-      label: "Into the focused component's children",
       palette: false,
       run: descend,
       when: () => rowAround(document.activeElement) !== null,
     },
     {
+      action: "architecture.ascend",
       effect: "moves the reader",
-      id: "ascend",
-      keys: ["h", "ArrowLeft"],
-      label: "Up one level",
       palette: true,
       run: ascend,
       when: () => level !== undefined,
     },
     {
+      action: "architecture.back",
       effect: "moves the reader",
-      id: "back",
       inEditable: true,
-      keys: "Escape",
-      label: "Back to the component row, then out",
       run: () => {
         const active = document.activeElement;
         const row = rowAround(active);

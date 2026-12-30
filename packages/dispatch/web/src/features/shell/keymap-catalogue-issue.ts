@@ -46,11 +46,12 @@ export const ISSUE_ACTIONS = {
     palette: true,
     surface: "issue-both",
   },
-  // The tab chords. The new issue page registers six of them too: the five of its filter row
-  // (`issue-page/useIssueKeymap.ts`), where `t c` turns every filter off, and `t h`, which moves
+  // The tab chords. The new issue page registers seven of them too: the five of its filter row
+  // (`issue-page/useIssueKeymap.ts`), where `t c` turns every filter off, `t t`, which turns its
+  // Threads on or off there, and `t h`, which moves
   // to the issue's children in its outline (`issue-page/useTreeKeymap.ts`). Each is one action on
   // both pages, so a key a person gives it works on both, and its label names its purpose first
-  // and says in brackets what it does on the new page. The filter row's sixth chord, `t w`,
+  // and says in brackets what it does on the new page. The filter row's seventh chord, `t w`,
   // turns the new page's Dashboard on or off (`tab-dashboard`); today's page binds no key to its
   // Dashboard tab (dispatch://INFRA-5702/spec#b-r-today-tab), so it is the new page's alone.
   "tab-dashboard": {
@@ -73,15 +74,15 @@ export const ISSUE_ACTIONS = {
   },
   "tab-plan": {
     label: "Plan: open its tab (on the new page, its filter)",
-    keys: ["t p"],
+    keys: ["t p", "t e"],
     palette: true,
     surface: "issue-both",
   },
-  "tab-steps": {
-    label: "Steps tab",
-    keys: ["t e"],
+  "tab-threads": {
+    label: "Threads: open its tab (on the new page, turn it on or off)",
+    keys: ["t t"],
     palette: true,
-    surface: "issue",
+    surface: "issue-both",
   },
   "tab-conversation": {
     label: "Conversation: open its tab (on the new page, every filter off)",
@@ -124,12 +125,14 @@ export const ISSUE_ACTIONS = {
     keys: ["["],
     palette: true,
     surface: "issue",
+    waiting: true,
   },
   "next-tab": {
     label: "Next tab",
     keys: ["]"],
     palette: true,
     surface: "issue",
+    waiting: true,
   },
   close: {
     label: "Close issue",
@@ -185,6 +188,7 @@ export const ISSUE_ACTIONS = {
     palette: false,
     repeats: true,
     surface: "issue",
+    waiting: true,
   },
   "previous-turn": {
     label: "Previous turn",
@@ -192,6 +196,7 @@ export const ISSUE_ACTIONS = {
     palette: false,
     repeats: true,
     surface: "issue",
+    waiting: true,
   },
   // Expanding a turn opens no link, so the Conversation tab has no new-tab key.
   "toggle-turn": {
@@ -200,24 +205,28 @@ export const ISSUE_ACTIONS = {
     fixedKeys: ["Enter"],
     palette: true,
     surface: "issue",
+    waiting: true,
   },
   "reply-turn": {
     label: "Reply in the turn's thread",
     keys: ["r"],
     palette: true,
     surface: "issue",
+    waiting: true,
   },
   "copy-turn-ref": {
     label: "Copy the turn's reference",
     keys: ["y"],
     palette: true,
     surface: "issue",
+    waiting: true,
   },
   "copy-turn-address": {
     label: "Copy the turn's web address",
     keys: ["Shift+Y"],
     palette: true,
     surface: "issue",
+    waiting: true,
   },
 
   // The new issue page's outline: `issue-page/useTreeKeymap.ts`, in the `issue` scope, where
@@ -366,6 +375,7 @@ export const ISSUE_ACTIONS = {
     fixedKeys: ["Enter"],
     palette: false,
     surface: "issue-outline",
+    waiting: true,
   },
   // Fires from the row's own text, the editor the caret is in, which is what it leaves.
   "tree-leave-caret": {

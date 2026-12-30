@@ -109,10 +109,8 @@ export function ProjectPage(): ReactNode {
   useKeymapScope("project");
   useKeymap("project", [
     {
+      action: "project.toggle-view",
       effect: "moves the reader",
-      id: "toggle-view",
-      keys: "v",
-      label: "Toggle List / Board",
       run: () => pickView(issueView === "list" ? "board" : "list"),
       when: () => route?.kind === "issues",
     },

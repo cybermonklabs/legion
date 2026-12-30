@@ -43,6 +43,7 @@ export const PROJECT_ACTIONS = {
     keys: ["Shift+O"],
     palette: true,
     surface: "project-list",
+    waiting: true,
   },
   select: {
     label: "Select or deselect the focused row",
@@ -55,11 +56,13 @@ export const PROJECT_ACTIONS = {
     keys: ["Shift+F"],
     palette: true,
     surface: "project-list",
+    waiting: true,
   },
   display: {
     label: "Open the display menu",
     keys: ["Shift+V"],
     palette: true,
     surface: "project-list",
+    waiting: true,
   },
 } as const satisfies ScopeTable;

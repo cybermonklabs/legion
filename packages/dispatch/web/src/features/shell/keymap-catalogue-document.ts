@@ -24,5 +24,14 @@ export const DOCUMENT_ACTIONS = {
     palette: false,
     inEditable: true,
     surface: "document",
+    waiting: true,
+  },
+  "define-in-editor": {
+    label: "Define the selected words",
+    keys: [],
+    fixedKeys: ["$mod+Alt+y"],
+    palette: false,
+    inEditable: true,
+    surface: "document",
   },
 } as const satisfies ScopeTable;
