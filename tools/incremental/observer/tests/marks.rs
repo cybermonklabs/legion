@@ -1745,6 +1745,39 @@ fn what_the_program_used_before_the_unit_is_of_its_start_where_nobody_else_can_h
     assert_eq!(started(false, &orders, "one", &["a.txt"]).0, Vec::<String>::new(), "it can be anybody's");
 }
 
+/// The same, where a unit beside it wrote that file just before. The client answers for the file as it was made, and the program
+/// has what the other one wrote.
+#[test]
+fn what_the_program_used_before_the_unit_is_not_of_its_start_where_another_unit_wrote_it() {
+    let writer = "#!/bin/sh\ntest -e $INCREMENTAL_MARK/begin/two\nwhile read one; do case $one in \
+                  end) test -e $INCREMENTAL_MARK/end/two;; *) echo two > $one;; esac; echo; done\n";
+    let cases: [(&str, &[&str], &[&str]); 3] = [
+        ("it wrote before the use", &["ask a.txt", "read a.txt"], &[]),
+        ("it wrote after the use", &["read a.txt", "ask a.txt"], &[]),
+        ("it wrote another file", &["read a.txt"], &["a.txt"]),
+    ];
+    let mut bad = Vec::new();
+    for (number, (name, orders, wants)) in cases.into_iter().enumerate() {
+        let (scratch, mut settings) = ready(&format!("before-mark-{number}"));
+        settings.accepted.push(observer::PLUG_IN.to_owned());
+        scratch.write("writer", writer);
+        let runs = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        std::fs::set_permissions(scratch.at.join("writer"), runs).unwrap();
+        let mut worker = start(&settings, &scratch.at);
+        let (first, last) = (["starts ./writer", "ask b.txt"], ["begin one", "ready one", "end one", "ask end"]);
+        for order in [&first[..], orders, &last].concat() {
+            assert_eq!(worker.ask(order), "ok", "{name}: {order}");
+        }
+        let files = [scratch.at.join("a.txt")];
+        let (at_start, unchanged) = (worker.watched.at_start("one", &files), worker.watched.unchanged("one", &files));
+        if at_start != wants || unchanged != wants {
+            bad.push(format!("{name}: of the start {at_start:?}, unchanged {unchanged:?}, wanted {wants:?}"));
+        }
+        worker.end();
+    }
+    assert_eq!(bad, Vec::<String>::new());
+}
+
 #[test]
 fn a_program_that_reads_its_own_file_or_starts_itself_again_used_it_after_the_start() {
     let own = worker().canonicalize().unwrap();
