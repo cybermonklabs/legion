@@ -315,10 +315,11 @@ func TestTheVerificationRouteDecidesAMergedPullRequestAtItsHead(t *testing.T) {
 // TestTheVerificationRouteDecidesAMergedPullRequestBesideAnUnorderedMerge merges #70 at its head
 // beside #71 at another commit and #72 at the same head, merged pull requests of the issue whose
 // times of merge Dispatch does not hold. The decision reads #70 at its own head and asks no order of
-// the issue's merges: k1's pass and c1's CI run at the head both still count.
+// the issue's merges: k1's pass and c1's CI run at the head both still count. Both checks name
+// #70's branch, since a check that names no branch applies only off the branches the checks name.
 func TestTheVerificationRouteDecidesAMergedPullRequestBesideAnUnorderedMerge(t *testing.T) {
 	t.Parallel()
-	r := newVerificationRig(t, gateCheck+"\n"+gateBranchCICheck)
+	r := newVerificationRig(t, gateBranchCheck+"\n"+gateBranchCICheck)
 	r.Head(t, 70, gateBranch, apitest.HeadCommit, nil)
 	r.Pass(t, "k1", apitest.HeadCommit)
 	r.github.Deliver(t, r.repo, apitest.HeadCommit, apitest.CompletedRun(81, "go-checks", "success"))
