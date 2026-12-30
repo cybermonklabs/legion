@@ -643,7 +643,7 @@ Where a request's viewer is resolved in the snapshot, the first batch takes a ro
 `ConnectSnapshots` owns a dedicated connection that exposes only Snapshot transactions.
 `Pool.Rooms` and `Pool.Compaction` return a `SeparatePool`, which gives document work judged single reads, Snapshots and background transactions without the shared pool's nested-acquire guard.
 `SeparatePool.Snapshot` sends its idle bound in the begin message; zero keeps the session's bound.
-`SeparatePool.Acquire` marks its raw loan for retirement before any judged reuse, while ordinary reads and Snapshots reuse clean connections.
+`SeparatePool.Acquire` marks its raw loan for retirement before any judged reuse, while ordinary reads, Snapshots and the loans of `SeparatePool.AcquireJudged` reuse clean connections.
 `SeparatePool.Begin` inherits no request commit steps.
 
 `DECLARE` carries the class of its query, and `WITH HOLD` is a Write because it can run the query during commit; `FETCH`, `MOVE` and `CLOSE` are Read because the declaration already carried the query's effects.
