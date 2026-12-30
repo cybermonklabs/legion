@@ -113,7 +113,7 @@ func New(t *testing.T, cfg Config) *Broker {
 	issuer.Publish(key)
 	subjects := ciphertest.Identities(t)
 	enr, err := enroll.New(&enroll.Service{
-		Store: brokerStore, Lease: cfg.Lease, Pod: ciphertest.ClusterPods(t, issuer.URL(), cfg.TokenAudience),
+		Store: brokerStore, Lease: cfg.Lease, Skew: time.Minute, Pod: ciphertest.ClusterPods(t, issuer.URL(), cfg.TokenAudience),
 		Issuers:       []oidc.NamedIssuer{{URL: issuer.URL()}},
 		ServiceLogins: map[string]enroll.ServiceLogin{cfg.DaemonAccount: {Service: "legion-daemon"}},
 		Subjects:      subjects, Policy: subjects.Policy(),
