@@ -840,7 +840,7 @@ func TestParentlessRootDisplayStagesOnOrdinaryPatch(t *testing.T) {
 									root := newRoot(t)
 									if plan.tasks != nil {
 										apitest.RequireTaken(t, "the daemon selects the "+plan.name, daemon.Send(t, http.MethodPut,
-											"/api/"+route.version+"/issues/"+root+"/plans/"+uuid.NewString(),
+											"/api/"+route.Version+"/issues/"+root+"/plans/"+uuid.NewString(),
 											map[string]any{"source": "default", "generation": 1, "tasks": plan.tasks}), http.StatusOK)
 									}
 									if plan.held {
