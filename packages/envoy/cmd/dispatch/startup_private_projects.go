@@ -21,12 +21,12 @@ func (state *startupState) openPrivateProjects() (closeBucket func()) {
 		state.refusePrivateSwitch("Dispatch runs without NATS, so it cannot write Envoy's list of private projects")
 		return func() {}
 	}
-	if envoybus.ConnectsAsStaticUser(state.env.lookup) {
+	if state.boot.NATSCredential.StaticUser() {
 		state.refusePrivateSwitch("Dispatch connects as a static NATS user, which may not write Envoy's list of private projects")
 		slog.Info("dispatch: the private-projects bucket is not written: Dispatch connects as a static NATS user, whose grant holds none of the bucket's calls")
 		return func() {}
 	}
-	bucket, err := envoybus.ConnectPrivateProjects("dispatch-private-projects", state.envoyConfig.Envoy.NatsURLs, state.env.lookup)
+	bucket, err := envoybus.ConnectPrivateProjects("dispatch-private-projects", state.envoyConfig.Envoy.NatsURLs, state.env.lookup, state.boot.NATSCredential)
 	if err != nil {
 		slog.Error("dispatch: connect the private-projects bucket's writer", "error", err)
 		state.exitBoot()
