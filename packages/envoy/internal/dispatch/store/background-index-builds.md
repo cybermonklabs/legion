@@ -24,7 +24,7 @@ Each build is the migration's own statement, through the runner's concurrent bui
 It builds in version order, except that two indexes go before every other (`buildFirst`).
 `check_states_artifact` is the first: until it stands, each new document reads the whole of `check_states`, and its build is short, since that table is small.
 `events_pull_request_finalized` is the second: until it stands, the first write of a large repository's default branch can reach its time limit, and that repository's pull request writes wait behind it.
-An index whose build failed in a way a retry may fix, that one too, goes after the others at each later round until a round builds it, so one failing index holds no later one behind it.
+An index whose build failed in a way a retry may fix, each of those two included, goes after the others at each later round until a round builds it, so one failing index holds no later one behind it.
 It logs `dispatch: building an owed index` (`index`, `table`, `owed_since`) right before the build's statement, and `dispatch: built an owed index` (`index`, `table`, `took`).
 While the build waits, its lock watch reads once a minute what it waits for, and logs `dispatch: a session holds up an owed index build` at INFO (`migration`, `index`, `table`, `mode`, `object`, `pid`, `holder`) once for each session it finds in the way.
 A round that another session held off or that deferred an index logs `dispatch: the owed index build waits; trying again later` at INFO, with why.
@@ -95,12 +95,19 @@ This read-only query shows each build or drop of the job in the database:
 
 ```sql
 select a.pid, a.query_start, p.phase, p.relid::regclass as "table", p.index_relid::regclass as index,
-    p.lockers_done, p.lockers_total, p.blocks_done, p.blocks_total, p.tuples_done, p.tuples_total, a.query
+    p.lockers_done, p.lockers_total, p.blocks_done, p.blocks_total, p.tuples_done, p.tuples_total,
+    pg_blocking_pids(a.pid) as held_up_by, a.query
 from pg_stat_activity a left join pg_stat_progress_create_index p on p.pid = a.pid
-where a.application_name = 'dispatch-index-build' and a.datname = current_database();
+where a.application_name = 'dispatch-index-build' and a.datname = current_database()
+  and exists (select from pg_locks k where k.pid = a.pid and k.database = a.datid and k.locktype = 'advisory'
+    and k.granted and k.classid = 1331119428 and k.objid = 1229215810 and k.objsubid = 1);
 ```
 
-To see what holds a build up, read its `dispatch: a session holds up an owed index build` lines, whose `holder` names the session's pid, user, application, state and the age of its transaction: the build goes on by itself once that transaction ends.
+Its last condition asks for the job's advisory key, `store.OwedIndexLockKey` in two halves, because a role or database default can give another session the job's name.
+
+To see what holds a build up, read `held_up_by`, the pids of the sessions it waits for: the build goes on by itself once their transactions end.
+The job's `dispatch: a session holds up an owed index build` lines name each such session in `holder`, with its pid, user, application, state and the age of its transaction.
+Only the process that started the build writes those lines, so for a build that runs on after its process stopped, read the query alone.
 
 To stop a build, cancel its backend (`select pg_cancel_backend(<pid>)`): the job builds the index again at its next round, its WARN line and, past six hours, the overdue line show it, and only a release that retires the index ends it for good.
 

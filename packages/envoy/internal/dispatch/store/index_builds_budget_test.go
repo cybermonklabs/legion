@@ -55,10 +55,11 @@ func TestTheBudgetEndingOnTheLastMigrationRecordsItsBuildOwed(t *testing.T) {
 
 // The small builds of one run share one budget: the first waits for H, which stays open through
 // the run, until the budget's end, and is cancelled there and recorded as owed, which leaves its
-// INVALID index, and the two after it are recorded as owed at once, with no statement sent, so no
-// index of their names stands. A second run, once H has committed, has a budget of its own and
-// builds a fourth small table's marked build. The control is a runner that gives each build a
-// budget of its own, whose cancelled second and third builds leave an INVALID index each.
+// INVALID index unless the session's setup alone spent the budget, and the two after it are
+// recorded as owed at once, with no statement sent, so no index of their names stands. A second
+// run, once H has committed, has a budget of its own and builds a fourth small table's marked
+// build. The control is a runner that gives each build a budget of its own, whose cancelled
+// second and third builds leave an INVALID index each.
 func TestTheStepsSmallBuildsShareOneBudget(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -85,9 +86,9 @@ func TestTheStepsSmallBuildsShareOneBudget(t *testing.T) {
 	if got := recordedVersions(t, store); !slices.Equal(got, []int{1, 2, 3, 4}) {
 		t.Errorf("schema_migrations records %v, want [1 2 3 4]", got)
 	}
-	for index, sent := range map[string]bool{"t1_k": true, "t2_k": false, "t3_k": false} {
-		if _, valid, found := indexValidity(t, store, index); found != sent || valid {
-			t.Errorf("%s stands %t, valid %t; want an INVALID index of the first build alone, which spent the budget", index, found, valid)
+	for index, maySend := range map[string]bool{"t1_k": true, "t2_k": false, "t3_k": false} {
+		if _, valid, found := indexValidity(t, store, index); valid || found && !maySend {
+			t.Errorf("%s stands %t, valid %t; want no valid index, and none at all of the builds after the first, which spent the budget", index, found, valid)
 		}
 	}
 	if err := end(); err != nil {

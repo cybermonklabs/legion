@@ -3,6 +3,10 @@
 package store
 
 import (
+	"fmt"
+	"log/slog"
+	"regexp"
+	"strings"
 	"testing"
 	"time"
 
@@ -60,6 +64,19 @@ func TestTheJobNamesEachSessionThatHoldsItsBuildUpOnce(t *testing.T) {
 		if got := uint32(loggedAttr(t, lines[named], "pid").Uint64()); got != pid {
 			t.Errorf("line %d names pid %d, want %d, which the build waits for", named+1, got, pid)
 		}
+		if level, mode := lines[named].Level, loggedAttr(t, lines[named], "mode").String(); level != slog.LevelInfo || mode != "ShareLock" {
+			t.Errorf("line %d is at %s for the lock mode %q, want INFO and ShareLock, in which a build waits for a transaction's end", named+1, level, mode)
+		}
+		holder := regexp.MustCompile(fmt.Sprintf(`^pid %d \(user [^,]+, application "[^"]*", idle in transaction, transaction open [^,]+\)$`, pid))
+		if got := loggedAttr(t, lines[named], "holder").String(); !holder.MatchString(got) {
+			t.Errorf("line %d names the holder %q, want its pid, user, application, state and transaction age alone", named+1, got)
+		}
+		lines[named].Attrs(func(attr slog.Attr) bool {
+			if strings.Contains(attr.Value.String(), "select 1") {
+				t.Errorf("line %d holds the holder's query in %s", named+1, attr.Key)
+			}
+			return true
+		})
 		if err := ends[pid](); err != nil {
 			t.Fatal(err)
 		}

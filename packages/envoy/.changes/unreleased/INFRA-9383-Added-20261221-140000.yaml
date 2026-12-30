@@ -22,9 +22,7 @@ body: |-
   not need its table. The cancel needs the migrating login to be the job's role or a member of
   `pg_signal_backend`. A migration's attempt that deadlocks with the job's session, a transactional
   migration's statements and its first lock included, is tried again within the run's retry
-  budget. Dispatch refuses to open a database whose connection settings
-  (`DATABASE_URL`, `PGAPPNAME` or `PGOPTIONS`) set `application_name` to `dispatch-index-build`,
-  under any letter case of the key or in `options`. In a process whose roles include `worker`, the
+  budget. In a process whose roles include `worker`, the
   job, the search index build and the meaning-vector index build take their sessions and lock
   watches from a pool of their own, `dispatch-background-builds`, of 6 connections, which
   `DISPATCH_POOL_SIZE_SHARED` counts there, whether it is set or left at its default of 48: the

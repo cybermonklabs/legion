@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -107,9 +108,13 @@ func requireStillBuilding(t *testing.T, ctx context.Context, conn *pgx.Conn, pid
 }
 
 func giveWayLines(records *logtest.Recorder) []map[string]string {
+	return warnings(records, "pgmigrate: cancelled a background index build that blocked the migration, which gives way to it")
+}
+
+func warnings(records *logtest.Recorder, start string) []map[string]string {
 	var lines []map[string]string
 	for _, record := range records.Records() {
-		if record.Level != slog.LevelWarn || record.Message != "pgmigrate: cancelled a background index build that blocked the migration, which gives way to it" {
+		if record.Level != slog.LevelWarn || !strings.HasPrefix(record.Message, start) {
 			continue
 		}
 		attrs := map[string]string{}
@@ -600,6 +605,8 @@ func requireRetriedAfterDeadlock(t *testing.T, err error, attempts []error) {
 func TestARunRetriesADeadlockWithASessionThatGivesWay(t *testing.T) {
 	for _, application := range []string{giveWayApplication, "other"} {
 		t.Run(application, func(t *testing.T) {
+			records := &logtest.Recorder{}
+			logtest.SetDefault(t, records)
 			ctx := context.Background()
 			url := testpg.URL(t)
 			admin := connect(t, ctx, url)
@@ -668,6 +675,13 @@ func TestARunRetriesADeadlockWithASessionThatGivesWay(t *testing.T) {
 			fake.Advance(LockTimeoutRetryPause)
 			err = testwait.Receive(t, "the run's drop to return", done)
 			requireRetriedAfterDeadlock(t, err, attempts)
+			lost := warnings(records, "pgmigrate: a migration lost a deadlock")
+			if len(lost) != 1 || lost[0]["attempt"] != "1" || lost[0]["reason"] == "" {
+				t.Fatalf("the run's lines about its lost deadlock are %v, want one, of attempt 1 with its reason", lost)
+			}
+			if bound, named := lost[0]["lock_timeout"]; named {
+				t.Errorf("the line about the lost deadlock names lock_timeout %s, but no timeout ended the attempt", bound)
+			}
 			if got := indexState(t, ctx, admin, "t_s"); !got.Valid {
 				t.Fatalf("t_s after the retried drop of t_other = %+v, want it still valid", got)
 			}

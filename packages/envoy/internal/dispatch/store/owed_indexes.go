@@ -270,8 +270,8 @@ var owedIndexesSQL = `select w.place, m.applied_at, (extract(epoch from now() - 
 	` + owedIndexOnTable + `
 	order by w.place`
 
-// OwedIndexes reads the store's owed set (OwedIndex), in version order, in one statement over
-// OwableIndexes on a connection of the shared pool. A database that no build has migrated owes none.
+// OwedIndexes reads the store's owed set (OwedIndex), in version order, over OwableIndexes on the
+// shared pool. A database that no build has migrated owes none.
 func (s *Store) OwedIndexes(ctx context.Context) ([]OwedIndex, error) {
 	owable, err := s.OwableIndexes()
 	if err != nil || len(owable) == 0 {

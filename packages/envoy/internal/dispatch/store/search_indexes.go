@@ -221,7 +221,7 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 	locking := s.locking
 	locking.WatchConn = s.indexBuildWatchConn(conns)
 	configured := searchBM25Configured{q: conn}
-	var heldRows, readRows, keysTaken bool
+	var keysTaken bool
 	for _, index := range ranking.needs(indexes) {
 		catalog, err := searchIndexCatalogOn(ctx, conn, index)
 		if err != nil {
@@ -267,13 +267,6 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 		if swap {
 			target = searchIndexNext(index.Name)
 		}
-		bm25 := index.bm25()
-		if bm25 && !readRows {
-			if err := conn.QueryRow(ctx, `select exists (select from search_items)`).Scan(&heldRows); err != nil {
-				return built, fmt.Errorf("read whether search_items holds rows: %w", err)
-			}
-			readRows = true
-		}
 		outcome := SearchIndexSwapFinished
 		if !keepNext {
 			outcome = SearchIndexBuilt
@@ -281,21 +274,28 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 			if err != nil {
 				return built, err
 			}
+			var overRows bool
+			if index.bm25() {
+				if err := conn.QueryRow(ctx, `select exists (select from search_items)`).Scan(&overRows); err != nil {
+					return built, fmt.Errorf("read whether search_items holds rows: %w", err)
+				}
+			}
 			statement := searchIndexStatement(target, definition)
 			started := time.Now()
 			slog.Info("dispatch: building a search index", "index", target, "leftover", !swap && catalog.current == searchIndexLeftover)
 			migration := pgmigrate.Migration{Name: "search index " + target, SQL: statement, NonTransactional: true}
 			var buildErr error
 			var ran, refused bool
-			outlived, buildErr = s.buildOutlivingContext(ctx, pooled, target, "search_items", nil, nil, func(sent func()) error {
+			answered := make(chan struct{})
+			outlived, buildErr = s.buildOutlivingContext(ctx, pooled, target, "search_items", answered, nil, func(sent func()) error {
 				return locking.ExecNonTransactionalWith(ctx, conn, migration, nil, pgmigrate.ExecOptions{
 					Sent:     func() { ran = true; sent() },
-					Answered: func(answer error) { refused = answer != nil },
+					Answered: func(answer error) { refused = answer != nil; close(answered) },
 					Before:   deferToPartialIndexBuilds,
 				})
 			})
 			if buildErr != nil {
-				if bm25 && heldRows && (outlived || ran && !refused) {
+				if overRows && (outlived || ran && !refused) {
 					logBM25Repack(ranking.version, target)
 				}
 				if outlived {
@@ -308,7 +308,7 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 				return built, buildErr
 			}
 			slog.Info("dispatch: built a search index", "index", target, "took", time.Since(started).String())
-			if bm25 && heldRows {
+			if overRows {
 				logBM25Repack(ranking.version, target)
 			}
 			if err := s.afterSearchIndexStatement(ctx, statement); err != nil {

@@ -428,14 +428,21 @@ func (l Locking) retryLockTimeouts(ctx context.Context, what, key, name string, 
 		case refusedAtOnce(err):
 			lost = what + " was refused a lock"
 		}
+		attempted := func(more ...any) []any {
+			fields := []any{key, name, "attempt", n, "spent", spent.Round(time.Millisecond), "budget", budget}
+			if !lostDeadlock(err) {
+				fields = append(fields, "lock_timeout", bound)
+			}
+			return append(append(fields, more...), "reason", err.Error())
+		}
 		giveUp := func(why string) error {
-			slog.Warn("pgmigrate: "+lost+" on its last attempt; "+why+", so the runner fails", key, name, "attempt", n, "spent", spent.Round(time.Millisecond), "budget", budget, "lock_timeout", bound, "reason", err.Error())
+			slog.Warn("pgmigrate: "+lost+" on its last attempt; "+why+", so the runner fails", attempted()...)
 			return fmt.Errorf("after %s: %w", attemptsMade(n), err)
 		}
 		if !triesAgain(spent, pause, budget) {
 			return giveUp("the next pause would take the run's timed-out attempts and pauses past its retry budget")
 		}
-		slog.Warn("pgmigrate: "+lost+"; after its pause the runner tries it again, unless the pause takes the run's timed-out attempts and pauses past its retry budget", key, name, "attempt", n, "spent", spent.Round(time.Millisecond), "budget", budget, "lock_timeout", bound, "pause", pause, "reason", err.Error())
+		slog.Warn("pgmigrate: "+lost+"; after its pause the runner tries it again, unless the pause takes the run's timed-out attempts and pauses past its retry budget", attempted("pause", pause)...)
 		paused := c.Now()
 		if c.Sleep(ctx, pause) != nil {
 			return fmt.Errorf("after %s: %w", attemptsMade(n), err)

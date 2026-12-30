@@ -913,11 +913,13 @@ func TestAnOutlivedBM25BuildOverRowsLogsTheRepackItNeeds(t *testing.T) {
 }
 
 type buildFault struct {
-	index string
-	atRun func()
-	ends  string
-	built atomic.Bool
-	ended atomic.Bool
+	index     string
+	atRun     func()
+	atRestore func()
+	ends      string
+	answered  atomic.Bool
+	built     atomic.Bool
+	ended     atomic.Bool
 }
 
 type buildFaultKey struct{}
@@ -929,6 +931,8 @@ func (f *buildFault) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.
 			f.atRun()
 		}
 		return context.WithValue(ctx, buildFaultKey{}, true)
+	case f.atRestore != nil && f.answered.Load() && f.ended.CompareAndSwap(false, true):
+		f.atRestore()
 	case f.ends != "" && f.built.Load() && slices.Contains(data.Args, any(f.ends)) && f.ended.CompareAndSwap(false, true):
 		past, cancel := context.WithTimeout(ctx, 0)
 		cancel()
@@ -938,8 +942,9 @@ func (f *buildFault) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.
 }
 
 func (f *buildFault) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
-	if building, _ := ctx.Value(buildFaultKey{}).(bool); building && data.Err == nil {
-		f.built.Store(true)
+	if building, _ := ctx.Value(buildFaultKey{}).(bool); building {
+		f.answered.Store(true)
+		f.built.Store(data.Err == nil)
 	}
 }
 
@@ -1016,17 +1021,58 @@ func TestABM25BuildThatFailsAfterItsStatementLogsTheRepackItNeeds(t *testing.T) 
 
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the build's lines.
 func TestABM25BuildThatPostgresRefusesLogsNoRepack(t *testing.T) {
+	refused := searchIndexOf("search_index_test_failing_bm25", `USING bm25 (((length(id) / 0)::text)) `+searchBM25ConfigOption)
+	for _, row := range []struct {
+		name  string
+		stops bool
+	}{
+		{name: "its process serves on"},
+		{name: "its process stops while the session's settings are restored", stops: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			store := withoutSearchIndexes(t)
+			commentBM25Index(t, store)
+			ctx, stop := context.WithCancel(context.Background())
+			defer stop()
+			if row.stops {
+				store = storeWithPool(t, store.Pool.Config().ConnString(), func(config *pgxpool.Config) {
+					config.ConnConfig.Tracer = &buildFault{index: refused.Name, atRestore: stop}
+				})
+			}
+			records := &logtest.Recorder{}
+			logtest.SetDefault(t, records)
+			built, err := store.buildSearchIndexes(ctx, []SearchIndex{refused})
+			if err == nil || !strings.Contains(err.Error(), "division by zero") || len(built) != 0 {
+				t.Errorf("the build answered %+v, %v; want nothing built and Postgres's division by zero", built, err)
+			}
+			if stopped := ctx.Err() != nil; stopped != row.stops {
+				t.Fatalf("the process stopped during the build: %t, want %t", stopped, row.stops)
+			}
+			if lines := loggedLines(records, searchIndexBM25RepackLine); len(lines) != 0 {
+				t.Fatalf("the refused build logged %d lines reading %q; want none", len(lines), searchIndexBM25RepackLine)
+			}
+		})
+	}
+}
+
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the builds' lines.
+func TestABM25BuildLogsTheRepackForRowsThatCameAfterAnEarlierBuildOfItsPass(t *testing.T) {
 	store := withoutSearchIndexes(t)
-	commentBM25Index(t, store)
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
-	refused := searchIndexOf("search_index_test_failing_bm25", `USING bm25 (((length(id) / 0)::text)) `+searchBM25ConfigOption)
-	built, err := store.buildSearchIndexes(context.Background(), []SearchIndex{refused})
-	if err == nil || !strings.Contains(err.Error(), "division by zero") || len(built) != 0 {
-		t.Fatalf("the build answered %+v, %v; want nothing built and Postgres's division by zero", built, err)
+	const empty, filled = "search_items_bm25_ask", "search_items_bm25_comment"
+	store.searchIndexHooks.afterStatement = func(_ context.Context, statement string) error {
+		if strings.Contains(statement, empty) {
+			commentBM25Index(t, store)
+		}
+		return nil
 	}
-	if lines := loggedLines(records, searchIndexBM25RepackLine); len(lines) != 0 {
-		t.Fatalf("the refused build logged %d lines reading %q; want none", len(lines), searchIndexBM25RepackLine)
+	built, err := store.buildSearchIndexes(context.Background(), []SearchIndex{searchIndexNamed(t, empty), searchIndexNamed(t, filled)})
+	if err != nil || len(built) != 2 {
+		t.Fatalf("the pass answered %+v, %v; want both indexes built", built, err)
+	}
+	if named := loggedAttr(t, oneLine(t, records, searchIndexBM25RepackLine), "index").String(); named != filled {
+		t.Errorf("the repack line names %q, want %q, the one index built over rows", named, filled)
 	}
 }
 
