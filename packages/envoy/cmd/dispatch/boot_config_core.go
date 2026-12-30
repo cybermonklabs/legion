@@ -1,6 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7486
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/envconf dispatch://INFRA-7180
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/roles dispatch://INFRA-7180
 package main
 
 import (
@@ -16,8 +13,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -208,10 +205,7 @@ func agentSecretsURLRefusal(raw string) error {
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.Path != "" {
 		return fmt.Errorf("DISPATCH_AGENT_SECRETS_URL=%q (expected an absolute http(s) URL with no path)", redact.URL(raw))
 	}
-	if cipherclient.ProxiedLocalhost(raw) {
-		return fmt.Errorf("DISPATCH_AGENT_SECRETS_URL %w", cipherclient.ErrProxiedLocalhost)
-	}
-	return nil
+	return cipheraddr.New(raw).RefuseProxiedLocalhost("DISPATCH_AGENT_SECRETS_URL")
 }
 
 func gitHubAPIBaseRefusal(raw string) error {

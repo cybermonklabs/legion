@@ -5,6 +5,7 @@ import {
   expect,
   jest,
   type Mock,
+  mock,
   setSystemTime,
   spyOn,
   test,
@@ -1931,9 +1932,23 @@ function rejectedByBob(root: Comment): Comment {
   };
 }
 
+function answerDecisionRead(decided: Comment, until: Promise<void> = Promise.resolve()) {
+  const read = mock(async () => {
+    await until;
+    return Response.json({
+      ...decided,
+      replies: [],
+      suggestion_decision: { actor: decided.resolved_by, at: decided.resolved_at },
+    });
+  });
+  answerRequests(http.get(`/api/v2/comments/${decided.id}`, read));
+  return read;
+}
+
 test("under Open, a folded suggestion that another person rejected first stays in the list with the refusal of its Accept", async () => {
   const user = userEvent.setup();
   const root = suggested("folded-comment");
+  answerDecisionRead(rejectedByBob(root));
   const stub = stubLists({ comments: [root] });
   const list = api.listCommentThreads as Mock<typeof api.listCommentThreads>;
   const write = spyOn(api, "acceptComment").mockRejectedValue(
@@ -1951,7 +1966,8 @@ test("under Open, a folded suggestion that another person rejected first stays i
     await afterFrameAndTasks();
     expect(screen.getByText(DECIDED_WORDS)).toBeVisible();
     await user.click(screen.getByRole("button", { name: "Expand thread" }));
-    expect(screen.getByText(/^Rejected by/)).toHaveTextContent("Rejected by bob");
+    expect(await screen.findByText(/^Rejected by/)).toHaveTextContent("Rejected by bob");
+    expect(screen.queryByText(/^Resolved by/)).toBeNull();
     expect(screen.queryByRole("button", { name: "Accept suggestion" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     expect(write).toHaveBeenCalledTimes(1);
@@ -2031,6 +2047,8 @@ test.each([
     const restoreViewport = stubViewport(width);
     const stopFocusFixup = emulateChromiumFocusFixup();
     const root = suggested("late-decision");
+    const decider = Promise.withResolvers<void>();
+    answerDecisionRead(rejectedByBob(root), decider.promise);
     const stub = stubLists({ comments: [root] });
     const list = api.listCommentThreads as Mock<typeof api.listCommentThreads>;
     const reread = Promise.withResolvers<CommentThreadPage>();
@@ -2054,12 +2072,20 @@ test.each([
       expect(within(place).getByRole("button", { name: "Cancel reply" })).toHaveFocus();
 
       await act(async () => reread.resolve(commentThreadPage([rejectedByBob(root)])));
-      await within(place).findByText(/^Rejected by/);
+      await within(place).findByText("Rejected");
       await afterFrameAndTasks();
+      expect(within(place).queryByText(/^Resolved by/)).toBeNull();
       expect(within(place).queryByRole("button", { name: "Cancel reply" })).toBeNull();
+      expect(within(place).getByTestId(`margin-comment-${root.id}`)).toHaveFocus();
+
+      await act(async () => decider.resolve());
+      expect(await within(place).findByText(/^Rejected by/)).toHaveTextContent("Rejected by bob");
+      await afterFrameAndTasks();
+      expect(within(place).queryByText(/^Resolved by/)).toBeNull();
       expect(within(place).getByTestId(`margin-comment-${root.id}`)).toHaveFocus();
       expect(write).toHaveBeenCalledTimes(1);
     } finally {
+      decider.resolve();
       reread.resolve(commentThreadPage([rejectedByBob(root)]));
       view.unmount();
       client.clear();
@@ -2114,6 +2140,7 @@ test.each([
     const stopFocusFixup = emulateChromiumFocusFixup();
     const root = { ...suggested("unread-comment"), author };
     const decided = rejectedByBob(root);
+    const decisionRead = answerDecisionRead(decided);
     const stub = stubLists({ comments: [root] });
     const list = api.listCommentThreads as Mock<typeof api.listCommentThreads>;
     const reread = Promise.withResolvers<CommentThreadPage>();
@@ -2139,6 +2166,8 @@ test.each([
       expect(within(place).queryByRole("button", { name: "Accept suggestion" })).toBeNull();
       expect(within(place).queryByRole("button", { name: "Reject suggestion" })).toBeNull();
       expect(within(place).queryByRole("button", { name: "Resolve" })).toBeNull();
+      expect(within(place).queryByText(/^(Accepted|Rejected|Resolved)/)).toBeNull();
+      expect(decisionRead).not.toHaveBeenCalled();
       expect(within(place).getAllByRole(next.role, { name: next.name })[0]).toHaveFocus();
 
       const retry = screen.getByRole("button", { name: "Retry" });
@@ -2156,7 +2185,10 @@ test.each([
       await afterFrameAndTasks();
       expect(document.activeElement).not.toBe(document.body);
       expect(place).toContainElement(document.activeElement as HTMLElement);
-      expect(within(place).getByText(/^Rejected by/)).toHaveTextContent("Rejected by bob");
+      expect(await within(place).findByText(/^Rejected by/)).toHaveTextContent("Rejected by bob");
+      expect(within(place).queryByText(/^Resolved by/)).toBeNull();
+      expect(decisionRead).toHaveBeenCalledTimes(1);
+      expect(list.mock.calls.length).toBe(reads + 1);
       expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
       expect(write).toHaveBeenCalledTimes(1);
     } finally {
@@ -2328,6 +2360,54 @@ test.each(CONVERSATION_READS)(
   }
 );
 
+test("a decided suggestion whose decision could not be read says Rejected and who resolved the thread, with no failure line of its own, and names the person who rejected it once a later read succeeds", async () => {
+  const user = userEvent.setup();
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const root = suggested("unread-decision");
+  const failedRead = mock(() =>
+    Response.json({ code: "UNAVAILABLE", error: "down" }, { status: 503 })
+  );
+  answerRequests(http.get(`/api/v2/comments/${root.id}`, failedRead));
+  const stub = stubLists({ comments: [root] });
+  const write = spyOn(api, "acceptComment").mockRejectedValue(
+    new ApiError(409, { code: "ALREADY_ACTIONED", error: "suggestion has already been actioned" })
+  );
+  const client = newQueryClient();
+  client.setDefaultOptions({ queries: { ...client.getDefaultOptions().queries, retryDelay: 0 } });
+  client.setQueryData(["whoami"], { login: "carol" });
+  const view = render(<main>{tab({ "CORE-1": issueState() }, true, client)}</main>);
+  try {
+    await screen.findByText(root.body);
+    await user.click(screen.getByRole("button", { name: "Expand thread" }));
+    stub.lists.comments = [rejectedByBob(root)];
+    act(() => screen.getByRole("button", { name: "Accept suggestion" }).focus());
+    await user.keyboard("{Enter}");
+    expect(await screen.findByText(/^Resolved by/)).toHaveTextContent("Resolved by bob");
+    expect(failedRead).toHaveBeenCalled();
+    expect(screen.getByText("Rejected")).toBeVisible();
+    expect(screen.getAllByText(DECIDED_WORDS)).toHaveLength(1);
+    expect(screen.queryByText(COMMENTS_FAILED)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    await afterFrameAndTasks();
+    expect(screen.getByRole("button", { name: "Collapse thread" })).toHaveFocus();
+
+    answerDecisionRead(rejectedByBob(root));
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: ["comments", "CORE-1"] });
+    });
+    expect(await screen.findByText(/^Rejected by/)).toHaveTextContent("Rejected by bob");
+    expect(screen.queryByText(/^Resolved by/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Collapse thread" })).toHaveFocus();
+    expect(write).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+    client.clear();
+    write.mockRestore();
+    stub.restore();
+    stopFocusFixup();
+  }
+});
+
 test("each of four failed reads has its own line, and a Retry takes away its line alone", async () => {
   const user = userEvent.setup();
   const stopFocusFixup = emulateChromiumFocusFixup();
@@ -2377,6 +2457,7 @@ test("Accept whose answer was lost and then stopped reads the thread again", asy
     resolved_by: { id: "bob", kind: "user" as const },
     suggestion: { accepted: true, replace_with: "Replacement words" },
   };
+  answerDecisionRead(decided);
   const stub = stubLists({ comments: [root] });
   const list = api.listCommentThreads as Mock<typeof api.listCommentThreads>;
   const write = spyOn(api, "acceptComment").mockRejectedValue(
@@ -2400,7 +2481,8 @@ test("Accept whose answer was lost and then stopped reads the thread again", asy
     await waitFor(() =>
       expect(screen.queryByRole("button", { name: "Accept suggestion" })).toBeNull()
     );
-    expect(screen.getByText(/^Accepted by/)).toHaveTextContent("Accepted by bob");
+    expect(await screen.findByText(/^Accepted by/)).toHaveTextContent("Accepted by bob");
+    expect(screen.queryByText(/^Resolved by/)).toBeNull();
     expect(screen.queryByText(/may have been saved/)).toBeNull();
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   } finally {
@@ -2547,6 +2629,7 @@ test("the Retry of a kept reply under a decided suggestion keeps the focus by it
   const user = userEvent.setup();
   const stopFocusFixup = emulateChromiumFocusFixup();
   const root = suggested("kept-reply");
+  answerDecisionRead(rejectedByBob(root));
   const stub = stubLists({ comments: [root] });
   const answer = Promise.withResolvers<Comment>();
   const send = spyOn(api, "createComment")
@@ -3049,7 +3132,7 @@ test("a reply the docked composer holds refused is posted as a new comment after
   }
 });
 
-test("the docked composer's Cancel reply pressed from the keyboard hands the focus to its field", async () => {
+test("the docked composer's Cancel reply pressed from the keyboard hands the focus to its field, and the key still held writes nothing there", async () => {
   const user = userEvent.setup();
   const stopFocusFixup = emulateChromiumFocusFixup();
   const stub = stubLists({
@@ -3068,13 +3151,20 @@ test("the docked composer's Cancel reply pressed from the keyboard hands the foc
     const field = within(composer).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
     const cancel = within(composer).getByRole("button", { name: "Cancel reply" });
     act(() => cancel.focus());
-    await user.keyboard("{Enter}");
+    await user.keyboard("{Enter>}");
     await waitFor(() => expect(cancel.isConnected).toBe(false));
     await afterFrameAndTasks();
     expect({
       onBody: document.activeElement === document.body,
       onField: document.activeElement === field,
     }).toEqual({ onBody: false, onField: true });
+    const writes = (repeat: boolean) =>
+      field.dispatchEvent(
+        new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "Enter", repeat })
+      );
+    expect(writes(true)).toBe(false);
+    await user.keyboard("{/Enter}");
+    expect(writes(false)).toBe(true);
   } finally {
     view.unmount();
     stub.restore();

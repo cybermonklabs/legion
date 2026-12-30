@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -53,6 +54,8 @@ const (
 	jobSearchWordCountsWalk
 	jobSearchIndexBuild
 	jobIndexRetirement
+	jobOwedIndexBuild
+	jobIndexBuildOverdueCheck
 	jobSearchIndexCompaction
 	jobMergeWindowJournalPrune
 	jobSettlementResumption
@@ -96,7 +99,6 @@ const (
 	jobDeliveryResume
 	jobRegistryPrune
 	jobEventStoreMigrations
-	jobDeferredIndexMigrations
 	jobBootRepairs
 	jobCIIntake
 )
@@ -143,6 +145,8 @@ var jobs = [...]struct {
 	jobSearchWordCountsWalk:           {"search word counts walk", workerRole, []string{"search word counts walk"}, []string{"search-word-counts-fill"}},
 	jobSearchIndexBuild:               {"search index build", workerRole, nil, nil},
 	jobIndexRetirement:                {"index retirement", workerRole, nil, nil},
+	jobOwedIndexBuild:                 {"owed index build", workerRole, nil, nil},
+	jobIndexBuildOverdueCheck:         {"index build overdue check", roles.All, nil, nil},
 	jobSearchIndexCompaction:          {"search index compaction", workerRole, nil, []string{"search-index-compaction"}},
 	jobMergeWindowJournalPrune:        {"merge window journal prune", workerRole, nil, nil},
 	jobSettlementResumption:           {"settlement resumption", workerRole, []string{"settlement resumption"}, []string{"settlement-resumption"}},
@@ -186,7 +190,6 @@ var jobs = [...]struct {
 	jobDeliveryResume:                 {"delivery resume", workerRole, []string{"delivery resume"}, []string{api.DeliveryResumeLease}},
 	jobRegistryPrune:                  {"registry prune", workerRole, []string{"process registry prune"}, []string{"server-processes"}},
 	jobEventStoreMigrations:           {"event store migrations", workerRole, nil, nil},
-	jobDeferredIndexMigrations:        {"deferred index migrations", workerRole, nil, nil},
 	jobBootRepairs:                    {"boot repairs", workerRole, []string{"boot repairs"}, oneShotBootRepairLeases()},
 	jobCIIntake:                       {"CI intake", workerRole, delivery.CIIntakeLeaseCallers(), delivery.CIIntakeDuties()},
 }
@@ -311,5 +314,5 @@ func logProcessRoles(ctx context.Context, boot bootConfig, callers int, process 
 		slog.Int("lease_callers", callers),
 		slog.String("process", process),
 	)
-	slog.LogAttrs(ctx, slog.LevelInfo, "dispatch: roles", fields...)
+	slog.LogAttrs(ctx, slog.LevelInfo, accesslog.RolesMessage, fields...)
 }

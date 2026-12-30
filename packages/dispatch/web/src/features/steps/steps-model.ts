@@ -2,7 +2,8 @@ import { answeredText, setModelText } from "@legion/contracts/step-answers";
 
 import type { IssueSteps, StepRecord } from "../../api/types";
 
-type AnsweredStep = NonNullable<NonNullable<IssueSteps["tasks"]>[number]["planned"]>[number];
+type ReadTask = NonNullable<IssueSteps["tasks"]>[number];
+type AnsweredStep = NonNullable<ReadTask["planned"]>[number];
 
 export type AnsweredState = AnsweredStep["state"];
 
@@ -47,6 +48,8 @@ export interface StepTaskRows {
   needs: string[] | null;
   planned: PlannedStep[];
   rows: StepRow[];
+  planVersions?: ReadonlyMap<string, string>;
+  runsInHistory?: boolean;
 }
 
 const KIND_LABELS: Readonly<Record<Exclude<StepRecord["kind"], "step">, string>> = {
@@ -108,13 +111,17 @@ function plannedStep(answered: AnsweredStep): PlannedStep {
   }
 }
 
-export function stepTasks(steps: IssueSteps): StepTaskRows[] {
-  return (steps.tasks ?? []).map((task) => ({
+export function stepTaskRows(task: ReadTask): StepTaskRows {
+  return {
     needs: task.needs ?? null,
     planned: (task.planned ?? []).map(plannedStep),
     rows: (task.steps ?? []).map(stepRow),
     task: task.task,
-  }));
+  };
+}
+
+export function stepTasks(steps: IssueSteps): StepTaskRows[] {
+  return (steps.tasks ?? []).map(stepTaskRows);
 }
 
 export function stepVariant(steps: IssueSteps): string | null {
