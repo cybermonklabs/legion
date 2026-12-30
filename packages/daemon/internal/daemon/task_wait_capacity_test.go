@@ -1224,7 +1224,7 @@ func runTaskWaitCapacity(t *testing.T, terminalStatus string, missingDeadline bo
 			}
 		}
 		return aState == supervise.StateIdle && unconfirmed == 0 && aWait != nil && aWait.EndedAt == nil &&
-			aWait.Attempt == a.launch.Attempt && aWait.Launch == a.launch.Launch
+			aWait.Attempt == a.launch.Attempt && aWait.Launch == a.launch.Launch && aWait.Current
 	}) {
 		t.Fatalf("A did not become idle with its delivery confirmed while its wait %s stands and B works: claim %s, unconfirmed deliveries %d, wait %+v, read error %v",
 			waitID, aState, unconfirmed, aWait, observeErr)
