@@ -370,6 +370,80 @@ a_first_release_under_plugins_plans_past_e404_alone() {
   npm_latest=1.1.0
 }
 
+directory_placeholder_is_accepted_or_rejected() {
+  local anchor
+  mkdir -p "$work/seed/plugins/anchor/.changes/unreleased"
+  cp "$work/seed/widget/.changie.yaml" "$work/seed/plugins/anchor/.changie.yaml"
+  touch "$work/seed/plugins/anchor/.changes/unreleased/.gitkeep"
+  git -C "$work/seed" add plugins/anchor
+  git -C "$work/seed" commit -qm 'feat: anchor plugin with placeholder'
+  anchor=$(git -C "$work/seed" rev-parse HEAD)
+  git -C "$work/seed" push -q origin main
+  git -C "$work/run" fetch -q origin main
+  remote
+  checkout "$anchor"
+  anchor_plan() {
+    rm -f -- "$work/notes.md"
+    : > "$work/npm-calls"
+    status=0
+    result=$(
+      cd "$work/run" &&
+        env PATH="$work/bin:$PATH" GITHUB_REPOSITORY=example/project RELEASE_TAGS="$work/releases" \
+          NPM_LATEST="$npm_latest" NPM_CALLS="$work/npm-calls" \
+          bash "$root/release-plan.sh" anchor-v plugins/anchor "$work/notes.md" --npm example -- plugins/anchor/ 2> "$work/error"
+    ) || status=$?
+  }
+
+  # Case 1: placeholder alone, no tags, npm E404 — plans with no fragments
+  npm_latest=missing
+  anchor_plan
+  [ "$status" -eq 0 ] || fail '.gitkeep alone must not cause an error'
+  grep -q 'skip=true' <<< "$result" ||
+    fail 'expected skip for untagged + E404 plugin with placeholder alone'
+
+  # Case 2: add a real fragment alongside the placeholder
+  printf 'kind: Added\nbody: Anchor feature\n' > "$work/seed/plugins/anchor/.changes/unreleased/anchor-feature.yaml"
+  git -C "$work/seed" add plugins/anchor
+  git -C "$work/seed" commit -qm 'feat: anchor fragment'
+  anchor=$(git -C "$work/seed" rev-parse HEAD)
+  git -C "$work/seed" push -q origin main
+  git -C "$work/run" fetch -q origin main
+  checkout "$anchor"
+  npm_latest=0.1.0
+  anchor_plan
+  [ "$status" -eq 0 ] || fail 'placeholder with fragment must succeed'
+  [ "$(sed -n 's/^- //p' "$work/notes.md")" = 'Anchor feature' ] ||
+    fail 'expected the anchor fragment in the notes'
+
+  # Case 3: a non-yaml file that is NOT .gitkeep must still be rejected
+  touch "$work/seed/plugins/anchor/.changes/unreleased/junk.txt"
+  git -C "$work/seed" add plugins/anchor
+  git -C "$work/seed" commit -qm 'bad: junk file'
+  anchor=$(git -C "$work/seed" rev-parse HEAD)
+  git -C "$work/seed" push -q origin main
+  git -C "$work/run" fetch -q origin main
+  checkout "$anchor"
+  anchor_plan
+  [ "$status" -ne 0 ] || fail 'junk.txt must be rejected as a non-fragment'
+  grep -q 'Not a Changie fragment' "$work/error" || fail 'expected rejection message for junk.txt'
+
+  # Case 4: a nested yaml must still be rejected
+  git -C "$work/seed" rm -q plugins/anchor/.changes/unreleased/junk.txt
+  mkdir -p "$work/seed/plugins/anchor/.changes/unreleased/sub"
+  printf 'kind: Added\nbody: nested\n' > "$work/seed/plugins/anchor/.changes/unreleased/sub/nested.yaml"
+  git -C "$work/seed" add plugins/anchor
+  git -C "$work/seed" commit -qm 'bad: nested fragment'
+  anchor=$(git -C "$work/seed" rev-parse HEAD)
+  git -C "$work/seed" push -q origin main
+  git -C "$work/run" fetch -q origin main
+  checkout "$anchor"
+  anchor_plan
+  [ "$status" -ne 0 ] || fail 'nested yaml must be rejected'
+  grep -q 'Not a Changie fragment' "$work/error" || fail 'expected rejection message for nested yaml'
+
+  npm_latest=1.1.0
+}
+
 previous_only_reads_the_published_ancestor() {
   remote "1.0.0:$initial:public" "1.1.0:$older:draft" "2.0.0:$newer:bare" "9.0.0:$side:public"
   checkout "$newer"
@@ -403,6 +477,7 @@ if [ "$#" -eq 0 ]; then
     exact_remote_tags_identify_releases
     unreadable_state_plans_nothing
     a_first_release_under_plugins_plans_past_e404_alone
+    directory_placeholder_is_accepted_or_rejected
   )
 fi
 for scenario in "${scenarios[@]}"; do

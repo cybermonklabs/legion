@@ -81,11 +81,27 @@ hash_tarball() {
     printf 'release-pack-decision.sh: no files found in %s\n' "$extract" >&2
     return 1
   fi
-  {
-    xargs -0 sha256sum < "$files_file"
-    xargs -0 stat -c '%a %n' < "$files_file"
-    find . -type l -print0 | sort -z | xargs -0 -r -I{} sh -c 'printf "%s -> %s\n" "$1" "$(readlink "$1")"' _ {}
-  } | sha256sum | awk '{print $1}'
+  local hash_data="$work/hash-data-$$-$RANDOM"
+  if ! xargs -0 sha256sum < "$files_file" > "$hash_data"; then
+    printf 'release-pack-decision.sh: sha256sum failed in %s\n' "$extract" >&2
+    return 1
+  fi
+  if ! xargs -0 stat -c '%a %n' < "$files_file" >> "$hash_data"; then
+    printf 'release-pack-decision.sh: stat failed in %s\n' "$extract" >&2
+    return 1
+  fi
+  local links_file="$work/links-$$-$RANDOM"
+  if ! find . -type l -print0 | sort -z > "$links_file"; then
+    printf 'release-pack-decision.sh: find links failed in %s\n' "$extract" >&2
+    return 1
+  fi
+  if [ -s "$links_file" ]; then
+    if ! xargs -0 -I{} sh -c 'printf "%s -> %s\n" "$1" "$(readlink "$1")"' _ {} < "$links_file" >> "$hash_data"; then
+      printf 'release-pack-decision.sh: readlink failed in %s\n' "$extract" >&2
+      return 1
+    fi
+  fi
+  sha256sum < "$hash_data" | awk '{print $1}'
 }
 
 if [ -n "$previous_tarball" ]; then

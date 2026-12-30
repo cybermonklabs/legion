@@ -159,11 +159,13 @@ else
   git ls-files -z -- "$unreleased/" > "$work/fragments"
 fi
 while IFS= read -r -d '' path; do
-  [[ $path == "$unreleased/"*.yaml && ${path#"$unreleased/"} != */* ]] || {
+  leaf=${path##*/}
+  [[ $leaf == .gitkeep ]] && continue
+  [[ $path == "$unreleased/"*.yaml && $leaf != */* ]] || {
     printf 'Not a Changie fragment: %s\n' "$path" >&2
     exit 1
   }
-  git show "HEAD:$path" > "$work/.changes/unreleased/${path##*/}"
+  git show "HEAD:$path" > "$work/.changes/unreleased/$leaf"
 done < "$work/fragments"
 if [ -z "$content_decision" ] && [ ${#npm_packages[@]} -gt 0 ] && [ "$#" -eq 0 ]; then
   pre_build_args=()

@@ -2894,6 +2894,72 @@ esac
                 self.assertNotEqual(result.returncode, 0,
                                      f"bad decision {bad!r} accepted: {result.stdout}")
 
+    def test_hash_tarball_propagates_errors_and_accepts_valid_archive(self):
+        """hash_tarball must propagate failures from sha256sum, stat and
+        readlink, and produce a stable digest for a valid archive containing
+        regular files, symlinks and an executable."""
+        workspace = self.work / "hash-tarball"
+        workspace.mkdir()
+        pkg = workspace / "pkg"
+        pkg.mkdir()
+        (pkg / "package.json").write_text(
+            '{"name":"@test/hash-err","version":"1.0.0","files":["index.js","run.sh"]}')
+        (pkg / "index.js").write_text("module.exports = 1;\n")
+        (pkg / "run.sh").write_text("#!/bin/sh\nexit 0\n")
+        (pkg / "run.sh").chmod(0o755)
+
+        # Build a tarball with tarfile to preserve a real symlink inside it.
+        tgz = workspace / "prev-with-link.tgz"
+        staging = workspace / "staging"
+        staging.mkdir()
+        pkg_staging = staging / "package"
+        pkg_staging.mkdir()
+        (pkg_staging / "package.json").write_text(
+            '{"name":"@test/hash-err","version":"1.0.0"}')
+        (pkg_staging / "index.js").write_text("module.exports = 1;\n")
+        (pkg_staging / "run.sh").write_text("#!/bin/sh\nexit 0\n")
+        (pkg_staging / "run.sh").chmod(0o755)
+        (pkg_staging / "link.js").symlink_to("index.js")
+        with tarfile.open(str(tgz), "w:gz") as tf:
+            tf.add(str(pkg_staging), arcname="package")
+
+        # --- Valid archive with symlink produces a decision ---
+        with self.subTest("valid_archive"):
+            result = subprocess.run(
+                ["bash", str(SCRIPTS / "release-pack-decision.sh"),
+                 "--previous-tarball", str(tgz),
+                 str(pkg), "@test/hash-err"],
+                capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            decision = result.stdout.strip().split("\n")[-1]
+            self.assertIn(decision, ("unchanged", "changed"),
+                          f"expected a decision, got: {result.stdout!r}")
+
+        # --- Forced failures must propagate ---
+        shims = workspace / "shims"
+        shims.mkdir(exist_ok=True)
+        for tool, msg in (("sha256sum", "sha256sum failed"),
+                          ("stat", "stat failed"),
+                          ("readlink", "readlink failed")):
+            with self.subTest(f"forced_{tool}_failure"):
+                shim = shims / tool
+                shim.write_text(
+                    f'#!/usr/bin/env bash\n'
+                    f'printf "injected {tool} failure\\n" >&2\n'
+                    f'exit 1\n')
+                shim.chmod(0o755)
+                env = dict(os.environ, PATH=f"{shims}:{os.environ['PATH']}")
+                result = subprocess.run(
+                    ["bash", str(SCRIPTS / "release-pack-decision.sh"),
+                     "--previous-tarball", str(tgz),
+                     str(pkg), "@test/hash-err"],
+                    capture_output=True, text=True, env=env)
+                self.assertNotEqual(result.returncode, 0,
+                                     f"{tool} failure not propagated: {result.stdout!r}")
+                self.assertIn(msg, result.stderr,
+                              f"expected '{msg}' in stderr, got: {result.stderr!r}")
+                shim.unlink()
+
 
 class DispatchHostManifestTest(unittest.TestCase):
     """The real release-dispatch-host-manifest.sh stamps host descriptors and
