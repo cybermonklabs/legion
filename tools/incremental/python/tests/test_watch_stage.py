@@ -2694,6 +2694,45 @@ def test_names_that_it_had_before_its_own_change_are_said_where_others_changed_s
     assert record["own_lists"] == (["data"] if is_said else [])
 
 
+def test_the_end_of_a_stage_is_after_its_own_change_and_before_the_names_are_compared(
+    root: pathlib.Path, stage: Finish, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Who changes the directory later is somebody else, and its time says so."""
+    looks, sleep, names = list[int](), time.sleep, _stage._names
+
+    def sleeps(seconds: float) -> None:
+        with _hooks.quiet():
+            pathlib.Path("data/old").unlink(missing_ok=True)
+        sleep(seconds)
+
+    def looks_at(*given: Any) -> dict[str, str]:
+        looks.append(time.time_ns())
+        return names(*given)
+
+    (root / "data").mkdir()
+    (root / "data/old").touch()
+    sleep(0.05)
+    monkeypatch.setattr(time, "sleep", sleeps)
+    monkeypatch.setattr(_stage, "_names", looks_at)
+    record = stage(lambda: (os.listdir("data"), pathlib.Path("data/own").touch()), dirs=["data"])
+    changed = (root / "data").stat().st_ctime_ns
+    assert changed + 10_000_000 <= record["ended"] <= looks[-1]
+    assert record["own_lists"] == ["data"], "another one took a name away before it was over"
+
+
+@pytest.mark.parametrize(
+    "line", ["pathlib.Path('own').touch()", "pathlib.Path('data/old').touch()"]
+)
+def test_a_stage_that_changed_no_name_in_what_it_declared_waits_for_nothing(
+    line: str, root: pathlib.Path, stage: Finish, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (root / "data").mkdir()
+    (root / "data/old").touch()
+    time.sleep(0.05)
+    monkeypatch.setattr(time, "sleep", lambda _: pytest.fail("it waits"))
+    stage(lambda: eval(line, {"pathlib": pathlib}), dirs=["data"], files=["data/old"])
+
+
 def test_the_names_of_a_large_directory_that_it_had_are_compared_too(
     root: pathlib.Path, stage: Finish, monkeypatch: pytest.MonkeyPatch
 ) -> None:

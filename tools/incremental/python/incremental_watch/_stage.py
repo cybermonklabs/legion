@@ -87,7 +87,9 @@ class Record(TypedDict):
     """When, by the system's clock in nanoseconds. What is there now is what the stage found, if it
     did not change since then."""
     ended: int
-    """When its own code was over, by the same clock."""
+    """When its own code was over, by the same clock. Where it changed names in a directory that it
+    declared, or below one, that is more than a tick after its last change there, and before
+    anybody looked for `own_lists`: what changed there later was somebody else."""
     as_of: dict[str, int]
     """The same moment for some of `files`, `links` and `dirs`, where it is another one."""
     got: dict[str, str | None]
@@ -946,6 +948,7 @@ def finish_stage(outs: Iterable[str] = ()) -> Record:
     given = tuple(os.path.join(out, "") for out in outs)
     with _taken_over(seen):
         _drop_listed(seen, given)
+        _outlast_own_change(seen)
         record = _record(seen, given)
     _leave(seen, given)
     _kept.is_over()
@@ -1292,6 +1295,25 @@ def _drop_listed(seen: Seen, outs: tuple[str, ...]) -> None:
                 del seen.links[path]
 
 
+def _is_declared(folder: str) -> bool:
+    while folder and folder not in _dirs:
+        folder = _folder(folder)
+    return bool(folder)
+
+
+def _outlast_own_change(seen: Seen) -> None:
+    folders = {_folder(path) for path in seen.changed()} if _dirs else ()
+    times = [
+        at.st_ctime_ns
+        for folder in folders
+        if _is_declared(folder) and (at := there(folder)) is not None
+    ]
+    over = max(times, default=0) + _TICK_NS + _TICK_NS // 5
+    if seen.ended < over:
+        time.sleep(min(max(over - time.time_ns(), 0), 2 * _TICK_NS) / 1e9)
+        seen.ended = time.time_ns()
+
+
 def _record(seen: Seen, outs: tuple[str, ...]) -> Record:
     before = _earlier
     counts = _Counts(seen, outs, _files)
@@ -1482,12 +1504,7 @@ _MOST_LISTS = 1000  # to find the real name of each takes time
 def _own_lists(
     seen: Seen, changed: set[str], root: str, real: Callable[[str], str]
 ) -> list[str] | None:
-    def is_declared(folder: str) -> bool:
-        while folder and folder not in _dirs:
-            folder = folder.rpartition("/")[0]
-        return bool(folder)
-
-    if not _dirs or not any(map(is_declared, {_folder(path) for path in changed})):
+    if not _dirs or not any(map(_is_declared, {_folder(path) for path in changed})):
         return None
     # What an earlier stage saw there, a module can have kept for this one.
     kept = {*_earlier.lists, *seen.before_python}

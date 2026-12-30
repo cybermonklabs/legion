@@ -220,6 +220,11 @@ class Reach:
             one = frame.f_locals.get(code.co_varnames[0])
             kind = one if issubclass(type(one), type) else type(one)
             self._ask_at_home(module_of(kind), _qualified(kind))
+        back = frame.f_back
+        if back is None or not self._files.get(back.f_code.co_filename):
+            # The host or a library calls it, which need not have it by the name in its code.
+            if names := {name for name in all_in(space) if _code_of(space.get(name)) is code}:
+                read = read._replace(asked=read.asked | names)
         if is_strange and address(space) in self._known:
             values = [frame.f_locals.get(name) for name in code.co_freevars]
             self._values += values
@@ -382,9 +387,9 @@ class Reach:
         noted, known = self._before.holds, self._known_at_import.get(where, 0)
         for at in [at for at in itertools.islice(noted, known, None) if at in now.holds]:
             del noted[at]
+        for at in now.holds.keys() - noted.keys():
+            noted[at] = now.holds[at]
             self._assigned_things.discard(at)
-        for at, held in now.holds.items():
-            noted.setdefault(at, held)
         self._imports.append(now)
 
     def _is_unknown(self) -> bool:
@@ -449,6 +454,12 @@ _qualified: Callable[[type], str] = type.__dict__["__qualname__"].__get__
 
 def _tail(name: str) -> str:
     return name.rpartition(".")[2]
+
+
+def _code_of(value: Any) -> types.CodeType | None:
+    """Of a function, or of one that keeps its answers."""
+    value = vars(value).get("__wrapped__") if type(value) is CACHED else value
+    return value.__code__ if type(value) is types.FunctionType else None
 
 
 def _attribute(value: Any, name: str) -> Any:
