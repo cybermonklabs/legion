@@ -37,6 +37,8 @@ export { buttonLook };
 const WRAPS =
   "h-auto! min-h-9 min-w-0 max-w-full shrink! whitespace-normal! text-left wrap-anywhere md:min-h-7";
 
+const WRAPS_OVER_A_NOTE = `${WRAPS} py-[calc(0.5rem-1px)] max-md:px-2! md:py-[calc(0.25rem-1px)]`;
+
 interface ShownReason {
   readonly id: string;
   readonly words: string;
@@ -69,7 +71,7 @@ type PressButtonProps = Omit<PressProps, "type"> & { readonly children: ReactNod
         readonly variant?: StandardButtonVariant | OwnLookVariant | TextVariant;
         readonly presentation?: never;
         readonly surface?: never;
-        readonly wrap?: boolean;
+        readonly wrap?: boolean | "over-a-note";
         readonly type?: "button" | "submit";
       }
     | ({
@@ -93,7 +95,8 @@ function pressButtonLook(all: PressButtonProps): string {
   }
   const variant = all.variant ?? "secondary";
   const look = isStandard(variant) ? buttonLook(variant, all.square) : OWN_LOOK[variant];
-  return all.wrap ? `${look} ${WRAPS}` : look;
+  if (!all.wrap) return look;
+  return `${look} ${all.wrap === "over-a-note" ? WRAPS_OVER_A_NOTE : WRAPS}`;
 }
 
 export function PressButton(all: PressButtonProps) {

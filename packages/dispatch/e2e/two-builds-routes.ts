@@ -28,6 +28,14 @@ export const lazyPieces = {
     "the syntax highlighter's Web Worker (features/refs/code-highlighting.worker.ts), with its " +
     "engine, its two themes and the grammar of each language it is asked for, which a body " +
     "holding a fenced block of a known language starts (features/refs/code-highlighting.ts)",
+  "conversation-tree":
+    "the conversation tree and its rows, which the URL switch ?conversation=tree draws on the " +
+    "issue's Conversation tab (features/conversation-tree/ConversationTreeTab.tsx, " +
+    "features/conversation-tree/TreeRow.tsx, features/issue/IssuePage.tsx)",
+  "conversation-tree-views":
+    "the views of the conversation tree, which ?conversation=tree draws on the Spec, " +
+    "Verification and Decisions tabs of an issue whose tree holds a requirement " +
+    "(features/conversation-tree/TreeViewTab.tsx, features/issue/IssuePage.tsx)",
   dashboard:
     "today's Dashboard tab, visible inside #issue-dashboard-panel (features/issue/IssuePage.tsx)",
   "delivery-list":

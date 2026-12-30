@@ -121,6 +121,7 @@ web_test_shards(
     small = [
         "web/src/components/list",
         "web/src/features/conversation-tree",
+        "web/src/features/conversation-tree/views",
         "web/src/features/issue-threads",
         "web/src/features/push",
         "web/src/features/refs/model-covered-press-closed",
@@ -702,6 +703,7 @@ filegroup(
         "e2e/api.ts",
         "e2e/build-retirement.ts",
         "e2e/configurations.ts",
+        "e2e/conversation-option.ts",
         "e2e/delivery-seed.ts",
         "e2e/expect-timeout.ts",
         "e2e/fake-broker.ts",
@@ -2184,6 +2186,7 @@ e2e_import_closure(
     srcs = [
         "e2e/build-retirement.ts",
         "e2e/configurations.ts",
+        "e2e/conversation-option.ts",
         "e2e/fake-broker-account-token",
         "e2e/fake-broker-exchange.ts",
         "e2e/fake-broker-launcher.ts",
