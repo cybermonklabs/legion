@@ -163,7 +163,7 @@ func TestAnUnheldRoleMentionWhoseKeepEndsWithNoHolderSettlesFailed(t *testing.T)
 	stored := copies[0]
 	if err := client.PublishKeptCopyExpiry(testwait.Context(t), envoybustest.KeptCopyExpiry{
 		EventID: item.EventID, SourceEventID: item.SourceEventID, Role: role,
-		Attempt:   envoybustest.KeptCopyAttempt(stored.MsgID, item.DedupeKey, role),
+		Attempt:   envoybustest.KeptCopyAttempt(stored, item.DedupeKey, role),
 		DedupeKey: item.DedupeKey, Sequence: stored.Sequence,
 		KeptAt: stored.Time.UnixMilli(), DroppedAt: stored.Time.Add(time.Hour).UnixMilli(),
 	}); err != nil {

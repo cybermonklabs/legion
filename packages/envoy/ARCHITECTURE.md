@@ -1092,6 +1092,18 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Two role topics do not distinguish the same message for one holder, even across projects; the comparison grants no access to either copy.
   An unreadable recorded copy leaves the message kept unless the stream independently proves that copy is gone.
 
+- `Envoy-Keep-Attempt` (`bus.Keep.Attempt`) names the attempt that a role's kept copy was stored for, from 2 up, and a first attempt's copy has no such header.
+  The outbox and the listener write it, and the walk that ends the copy names that attempt in the expiry notice (`bus.KeptCopyAttempt`).
+  A copy without the header names its attempt in its clear message id, as a release that wrote no such header stored it, so the walk still reads that text when the header is absent.
+  Where the header takes a copy past the size limit or would cost its origin header, the sender leaves it out only if the clear stored id names that same attempt.
+  An attempt header is left out before an origin header, because an origin can protect private-project visibility; a stored id that cannot recover the attempt permits no omission.
+  A change that replaces clear stored ids must preserve an independently readable attempt before removing that fallback.
+  A copy that is handed to a holder has no such header.
+
+- A role send's publication id is clear text that `bus.RolePublicationID` makes, and a kept copy's message id is what `bus.KeptAttemptMsgID` makes.
+  The role service and the listener read a publication id with `bus.RolePublicationAttempt` alone, which takes a later attempt's id with or without the `attempt` beside it and refuses an `attempt` that the id does not name.
+  So a sender that states no `attempt` keeps working, and the form of a stored id can change without a change to either check.
+
 - A message stored on the broker's lane or the notice lane reaches a session only under its writer's id form (`native.LaneMessageIDAllowed`), read with JetStream's header syntax and judged by the subject it is stored under.
   Its raw header block must be one JetStream itself reads as written: canonical CRLF lines up to its first empty line and nothing after it, one `Nats-Msg-Id`, and no header a direct get adds.
   `ENVOY_NOTIFICATIONS` keeps each `Nats-Msg-Id` for its whole retention, so the stream applies each key once and a replay aimed at a lane stores nothing.
