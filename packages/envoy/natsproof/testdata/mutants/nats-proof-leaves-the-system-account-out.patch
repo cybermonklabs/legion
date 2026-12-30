@@ -1,0 +1,15 @@
+# nats-proof-leaves-the-system-account-out: the account $SYS is not compared.
+# package: ./natsproof/
+# must fail: TestLiveAccountsThatOneServerRunsOtherwiseAreFound/accounts_and_crossings
+--- a/packages/envoy/natsproof/readings.go
++++ b/packages/envoy/natsproof/readings.go
+@@ -189,6 +189,9 @@
+ 		names[name] = true
+ 	}
+ 	for _, name := range slices.Sorted(maps.Keys(names)) {
++		if name == natsserver.DEFAULT_SYSTEM_ACCOUNT {
++			continue
++		}
+ 		at := accountOn{server.Name, name}
+ 		add := func(kind, text string) {
+ 			r.found = append(r.found, difference{place: place{at, kind}, label: versioned(server), text: text})
