@@ -346,9 +346,28 @@ func MoveStampMoving(copy GenerationCopy, streams StreamIdentities, put Batch, r
 // CopyPlan is step 3's copy of the source generation into the move's generation: one batch of
 // creates for each record that the new generation still lacks, and the lease keys of the source's
 // Activating values, which the move aborts for a retry by their mover by carrying nothing of them.
+// Stamp is the revision at which the plan's listing held the key stamp, 0 where it held none. Batches
+// are written only as Take gives them.
 type CopyPlan struct {
 	Batches []Batch
 	Aborted []string
+	Stamp   uint64
+}
+
+// Take gives batch n of the plan for its write, with the stamp again at the pin, so that it lands only while
+// no other helper has written and the generation has not served. Its creates alone do not show that: a key
+// is also absent where the bucket was lost since and another helper decided that the role keeps no lease.
+// The acknowledged batch moves the pin (RecoveryPin.Advance), and the next one is taken at the moved pin.
+// Where a batch fails its condition, or the plan's listing was not made under the pin (ErrPinLost), the
+// helper takes a new pin, lists and plans again: what another helper copied is then in the listing.
+func (p CopyPlan) Take(n int, pin RecoveryPin) (Batch, error) {
+	switch {
+	case p.Stamp == 0:
+		return Batch{}, fmt.Errorf("%w: the plan's listing holds no stamp", ErrIncompleteEvidence)
+	case p.Stamp < pin.taken || p.Stamp > pin.revision:
+		return Batch{}, fmt.Errorf("%w: the plan's listing holds the stamp at %d, and the pin holds it from %d to %d", ErrPinLost, p.Stamp, pin.taken, pin.revision)
+	}
+	return pin.with(p.Batches[n])
 }
 
 // MoveCopy decides step 3 from one leader listing of the keys of the source generation, the
@@ -367,10 +386,12 @@ type CopyPlan struct {
 // its owner lies in an earlier generation. A stage that still owes its report loses the activation id
 // that staged it, which is how an import knows that no move of this generation staged it
 // (PlannedImport.Target). It carries an undecided mark, beside an Active lease or alone, and with it that a
-// record can have been lost where the recovery that wrote it, or basis, can have lost one. It carries no Activating value, no ctl key, no index key of the source and
-// no other SEND record. It writes fwd.<generation> with the count of the copied open legacy-form
-// forwards, by RebuildForward's rule for basis, the recovery that the move serves. A malformed source
-// key or value refuses the whole copy.
+// record can have been lost where the recovery that wrote it, or basis, can have lost one. It carries each
+// copy's own record whose stream is the mailbox stream of basis, and drops those of a stream that was replaced,
+// which the recovery writes anew from the copies that it finds. It carries no Activating value, no ctl key, no
+// index key of the source and no other SEND record. It writes fwd.<generation> with the count of the copied
+// open legacy-form forwards, by RebuildForward's rule for basis, the recovery that the move serves. A
+// malformed source key or value refuses the whole copy.
 func MoveCopy(copy GenerationCopy, movingAck uint64, listing Listing, basis RecoveryBasis) (CopyPlan, error) {
 	if err := checkMoveCopy(copy); err != nil {
 		return CopyPlan{}, err
@@ -578,6 +599,19 @@ func MoveCopy(copy GenerationCopy, movingAck uint64, listing Listing, basis Reco
 				return CopyPlan{}, err
 			}
 			plan.create(CreateOp(key, value))
+		case KindCopyRecord:
+			record, err := DecodeCopyRecord(s.info.Key, s.value)
+			if err != nil {
+				return CopyPlan{}, err
+			}
+			if record.StreamID != basis.StreamID {
+				continue
+			}
+			key, value, _, err := CopyRecordToGeneration(s.info.Key, s.value, to)
+			if err != nil {
+				return CopyPlan{}, err
+			}
+			plan.create(CreateOp(key, value))
 		case KindForward:
 			record, err := DecodeForwardRecord(s.info.Key, s.value)
 			if err != nil {
@@ -592,6 +626,9 @@ func MoveCopy(copy GenerationCopy, movingAck uint64, listing Listing, basis Reco
 			return CopyPlan{}, err
 		}
 		plan.create(batch.Ops...)
+	}
+	if stamp := listing.live(StampKey); stamp != nil {
+		plan.Stamp = stamp.Revision
 	}
 	return plan.CopyPlan, nil
 }
@@ -685,16 +722,19 @@ func readMoveEnd(copy GenerationCopy, pin RecoveryPin, listing Listing) (moveEnd
 }
 
 // MoveComplete is step 4's first write, made once every batch of step 3 has landed and DecideRecovery
-// answered Ready under pin for every role of the recovery's census: complete.<generation> naming the
-// copy's from and the two stream identities of the pin's stamp, by a create at the revision of the pin,
-// whose answer moves the pin (RecoveryPin.Advance). The identities are the ones that the move began with,
-// never a later read: a stream that was replaced since can have lost what this recovery made, and only
-// the older identity shows that to the next move (RecoveryEvidence).
+// answered Ready under pin for every role of the recovery's census: each role that a lease or an undecided
+// record names, an admission record, a message on a role mailbox subject, any message on a fence subject
+// F(R), or a suspended.<sid> record. The write is complete.<generation> naming the copy's from and the two
+// stream identities of the pin's stamp, by a create at the revision of the pin, whose answer moves the pin
+// (RecoveryPin.Advance). The identities are the ones that the move began with, never a later read: a stream
+// that was replaced since can have lost what this recovery made, and only the older identity shows that to
+// the next move (RecoveryEvidence).
 //
 // listing is the leader's whole listing of MoveFilters at the pin. A guard in it that the recovery has
 // not decided refuses, and the guards of the roles that keep no lease still stand: an absent lease key
-// shows a decision only beside this key, so no guard is deleted before it. The batch is nil when the key
-// already holds this move's value, and any other value refuses.
+// shows a decision only beside this key, so no guard is deleted before it. A role whose undecided mark stands,
+// beside its lease or alone, holds back no other: DecideUndecided decides it while the generation serves. The
+// batch is nil when the key already holds this move's value, and any other value refuses.
 func MoveComplete(copy GenerationCopy, pin RecoveryPin, listing Listing) (*Batch, error) {
 	end, err := readMoveEnd(copy, pin, listing)
 	if err != nil {

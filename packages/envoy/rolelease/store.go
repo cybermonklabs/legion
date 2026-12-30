@@ -363,7 +363,7 @@ var writeClasses = [...]struct {
 	{WriteRecoveryGuard, Settling},
 	{WriteStageDisposal, Settling},
 	{WriteImportCompletion, Settling},
-	{WriteUndecided, Ordinary},
+	{WriteUndecided, Settling},
 	{WriteCopyRecord, Settling},
 	{WriteUnreadCopy, Ordinary},
 	{WriteSuspendRecord, Ordinary},

@@ -18,6 +18,7 @@ type moveSteps struct {
 	raise      func(ctx context.Context, object rolelease.Object, read rolelease.GenerationCopy, putAck uint64, listing rolelease.Listing) (rolelease.GenerationCopy, error)
 	moving     func(copy rolelease.GenerationCopy, streams rolelease.StreamIdentities, put rolelease.Batch, read rolelease.KeyRead) (rolelease.Batch, error)
 	copy       func(copy rolelease.GenerationCopy, movingAck uint64, listing rolelease.Listing, at time.Time) (rolelease.CopyPlan, error)
+	take       func(plan rolelease.CopyPlan, n int, pin rolelease.RecoveryPin) (rolelease.Batch, error)
 	serving    func(copy rolelease.GenerationCopy, pin rolelease.RecoveryPin, listing rolelease.Listing, nonce string) (rolelease.Batch, rolelease.Stamp, error)
 	answer     func(started rolelease.GenerationBody, writeAck uint64, read rolelease.KeyRead) rolelease.RightToAnswer
 	keep       func(started rolelease.GenerationBody, read rolelease.GenerationCopy, err error) bool
@@ -35,10 +36,15 @@ func rcMoveCopy(copy rolelease.GenerationCopy, movingAck uint64, listing rolelea
 	return rolelease.MoveCopy(copy, movingAck, listing, rolelease.RecoveryBasis{Generation: copy.Body.Generation, Lossy: true, Start: at})
 }
 
+func rcUnheldBatch(plan rolelease.CopyPlan, n int, _ rolelease.RecoveryPin) (rolelease.Batch, error) {
+	return plan.Batches[n], nil
+}
+
 var realMove = moveSteps{
 	raise:      rolelease.MoveRaise,
 	moving:     rolelease.MoveStampMoving,
 	copy:       rcMoveCopy,
+	take:       rolelease.CopyPlan.Take,
 	serving:    rolelease.MoveServingStamp,
 	answer:     rolelease.DecideRightToAnswer,
 	keep:       rolelease.KeepServing,
@@ -146,26 +152,56 @@ func (h *helper) markMoving(ctx context.Context) error {
 	return err
 }
 
-func (h *helper) copyFrom(ctx context.Context, listing rolelease.Listing) error {
+func (h *helper) copyFrom(ctx context.Context, pin rolelease.RecoveryPin, listing rolelease.Listing) error {
 	plan, err := h.steps.copy(h.copy, h.moving, listing, time.Now())
 	if err != nil {
 		return err
 	}
 	h.plan = plan
-	for _, batch := range plan.Batches {
-		if _, err := applyMoveBatch(ctx, h.b, batch); err != nil {
+	for n := range plan.Batches {
+		if pin, err = h.land(ctx, n, pin); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (h *helper) copyNow(ctx context.Context) error {
-	listing, err := h.b.List(ctx)
+func (h *helper) land(ctx context.Context, n int, pin rolelease.RecoveryPin) (rolelease.RecoveryPin, error) {
+	batch, err := h.steps.take(h.plan, n, pin)
 	if err != nil {
-		return err
+		return pin, err
 	}
-	return h.copyFrom(ctx, listing)
+	if h.before != nil {
+		if err := h.before(&batch); err != nil {
+			return pin, err
+		}
+	}
+	applied, err := h.b.Apply(ctx, batch)
+	at := slices.IndexFunc(batch.Ops, func(op rolelease.KeyOp) bool { return op.Key == rolelease.StampKey })
+	if err != nil || at < 0 {
+		return pin, err
+	}
+	h.moving = applied.Revisions[at]
+	return pin.Advance(batch, applied)
+}
+
+func (h *helper) copyNow(ctx context.Context) error {
+	var lost error
+	for range 10 {
+		pin, err := h.pin()
+		if err != nil {
+			return err
+		}
+		listing, err := h.b.List(ctx)
+		if err != nil {
+			return err
+		}
+		lost = h.copyFrom(ctx, pin, listing)
+		if !errors.Is(lost, rolelease.ErrConditionFailed) && !errors.Is(lost, rolelease.ErrPinLost) {
+			return lost
+		}
+	}
+	return fmt.Errorf("the copy did not end in 10 plans: %w", lost)
 }
 
 func (h *helper) pin() (rolelease.RecoveryPin, error) {
@@ -585,7 +621,7 @@ func TestGenerationMoveHandlesLeaseVariants(t *testing.T) {
 			plan, err := rcMoveCopy(copy, movingAck, listing, at)
 			var kept []rolelease.Batch
 			for _, batch := range plan.Batches {
-				if lease, err := rolelease.DecodeLease(batch.Ops[0].Key, batch.Ops[0].Value); err == nil && lease.Active.PendingImport != nil {
+				if lease, err := rolelease.DecodeLease(batch.Ops[0].Key, batch.Ops[0].Value); err == nil && lease.Active != nil && lease.Active.PendingImport != nil {
 					plan.Aborted = append(plan.Aborted, batch.Ops[0].Key)
 					continue
 				}
@@ -853,6 +889,54 @@ func TestThePossibleLossOfAMarkOutlivesEachLaterMove(t *testing.T) {
 		{"take-the-present-recoverys-result-alone", "a-lossless-recovery-of-a-lossy-mark", take(func(_, basis bool) bool { return basis })},
 		{"keep-the-marks-own-value-alone", "a-lossy-recovery-of-a-lossless-mark", take(func(before, _ bool) bool { return before })},
 		{"take-each-mark-for-a-loss", "a-lossless-recovery-of-a-lossless-mark", take(func(_, _ bool) bool { return true })},
+	})
+}
+
+func TestAMoveCarriesTheRecordsOfTheCopiesThatItsMailboxStillHolds(t *testing.T) {
+	real := markedMove(func(copy rolelease.GenerationCopy, listing rolelease.Listing, basis rolelease.RecoveryBasis) (rolelease.CopyPlan, error) {
+		return rolelease.MoveCopy(copy, listing.LastSequence, listing, basis)
+	})
+	from := uint64(3)
+	moving := rolelease.GenerationCopy{Body: rolelease.GenerationBody{Generation: 4, RecoveryID: "advance-4", State: rolelease.GenerationMoving, From: &from}, Token: "token-4"}
+	keyOf := func(generation uint64) string {
+		key, err := rolelease.FormatKey(rolelease.KeyInfo{Kind: rolelease.KindCopyRecord, Generation: generation, Role: recRole, Sequence: 88})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return key
+	}
+	value, err := rolelease.EncodeCopyRecord(keyOf(from), rolelease.CopyRecord{State: rolelease.CopyPending, StreamID: recStream, Sequence: 88, StoredAt: recNow, Nonce: s3Hex(0xc0)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	carries := func(stream string, want bool) func(markedMove) error {
+		return func(move markedMove) error {
+			b := leasetest.NewBucket(rolelease.LeaseBucket, nil)
+			b.Put(keyOf(from), value)
+			listing, err := b.List(context.Background())
+			if err != nil {
+				return err
+			}
+			plan, err := move(moving, listing, rolelease.RecoveryBasis{Generation: 4, StreamID: stream, Lossy: true, Start: recNow})
+			if err != nil {
+				return err
+			}
+			carried := len(plan.Batches) == 1 && len(plan.Batches[0].Ops) == 1 && plan.Batches[0].Ops[0].Op == rolelease.OpCreate && plan.Batches[0].Ops[0].Key == keyOf(4) && string(plan.Batches[0].Ops[0].Value) == string(value)
+			return s2Expect(carried == want && (want || len(plan.Batches) == 0), "over the stream %s the move of a copy's record of %s plans %+v, want it carried byte for byte %t", stream, recStream, plan.Batches, want)
+		}
+	}
+	over := func(stream string) markedMove {
+		return func(copy rolelease.GenerationCopy, listing rolelease.Listing, basis rolelease.RecoveryBasis) (rolelease.CopyPlan, error) {
+			basis.StreamID = stream
+			return real(copy, listing, basis)
+		}
+	}
+	recRunRows(t, real, []recRow[markedMove]{
+		{"the-stream-of-the-record", carries(recStream, true)},
+		{"another-stream", carries(recOtherStream, false)},
+	}, []recFault[markedMove]{
+		{"drop-each-record", "the-stream-of-the-record", over(recOtherStream)},
+		{"carry-a-record-of-the-stream-before", "another-stream", over(recStream)},
 	})
 }
 
@@ -1313,6 +1397,7 @@ func TestRoleLeaseGenerationOrdersRestoreAndEmptyRecreation(t *testing.T) {
 		s.copy = func(copy rolelease.GenerationCopy, _ uint64, listing rolelease.Listing, at time.Time) (rolelease.CopyPlan, error) {
 			return rcMoveCopy(copy, 0, listing, at)
 		}
+		s.take = rcUnheldBatch
 	})
 	sharedNonce := realMove.with(func(s *moveSteps) {
 		s.serving = func(copy rolelease.GenerationCopy, pin rolelease.RecoveryPin, listing rolelease.Listing, _ string) (rolelease.Batch, rolelease.Stamp, error) {
@@ -1433,7 +1518,11 @@ func TestRoleLeaseGenerationOrdersRestoreAndEmptyRecreation(t *testing.T) {
 			if err := h.markMoving(ctx); err != nil {
 				return err
 			}
-			if err := h.copyFrom(ctx, early); err != nil {
+			pin, err := h.pin()
+			if err != nil {
+				return err
+			}
+			if err := h.copyFrom(ctx, pin, early); err != nil {
 				if !errors.Is(err, rolelease.ErrReadBehind) {
 					return err
 				}
@@ -1445,6 +1534,86 @@ func TestRoleLeaseGenerationOrdersRestoreAndEmptyRecreation(t *testing.T) {
 				return fmt.Errorf("the move to 7 carries %+v; want the answered receipt's handled position 11", lease.Active)
 			}
 			return nil
+		}},
+		{"two-helpers-copy-in-turn", func(s moveSteps) error {
+			b := leasetest.NewBucket(rolelease.LeaseBucket, nil)
+			putComplete(t, b, 7, 6)
+			roles := []string{recRole, "INFRA.author", "INFRA.planner", "INFRA.tester"}
+			for _, role := range roles {
+				putLease(t, b, rolelease.Lease{Generation: 7, Role: role, Active: heldActive(7, 3, 20)})
+			}
+			obj := leasetest.NewGenerationObject()
+			advanced(obj, 8)
+			first, second := newHelper(b, obj, s), newHelper(b, obj, s)
+			for _, h := range []*helper{first, second} {
+				if err := errors.Join(h.begin(ctx), h.markMoving(ctx)); err != nil {
+					return err
+				}
+			}
+			copyLast := func() error {
+				pin, err := second.pin()
+				if err != nil {
+					return err
+				}
+				listing, err := b.List(ctx)
+				if err != nil {
+					return err
+				}
+				if second.plan, err = s.copy(second.copy, second.moving, listing, time.Now()); err != nil || len(second.plan.Batches) == 0 {
+					return err
+				}
+				_, err = second.land(ctx, len(second.plan.Batches)-1, pin)
+				return err
+			}
+			var held []int
+			first.before = func(*rolelease.Batch) error {
+				err := copyLast()
+				listing, listErr := b.List(ctx, "lease.8.>")
+				held = append(held, len(listing.Entries))
+				return errors.Join(err, listErr)
+			}
+			if err := first.copyNow(ctx); err != nil {
+				return fmt.Errorf("the first helper, whose every batch meets a write of the second: %w", err)
+			}
+			first.before = nil
+			if err := second.copyNow(ctx); err != nil || len(second.plan.Batches) != 0 {
+				return fmt.Errorf("the second helper over a whole copy plans %d batches, %w", len(second.plan.Batches), err)
+			}
+			for _, role := range roles {
+				if lease, ok := leaseAt(t, b, 8, role); !ok || lease.Active.Pair != leasetest.Pair(8, 1) {
+					return fmt.Errorf("two helpers left %s with %+v in generation 8", role, lease)
+				}
+			}
+			return errors.Join(
+				s2Expect(slices.Equal(held, []int{1, 2, 3, 4}), "before each batch of the first helper the generation holds %v leases, want one more of the second's each time and none of the refused batches", held),
+				first.complete(ctx), second.end(ctx, actID(4)),
+				s2Expect(second.copy.Body.State == rolelease.GenerationServing, "the second helper leaves the generation %s", second.copy.Body.State))
+		}},
+		{"copy-batch-that-leaves-no-room-for-the-stamp", func(s moveSteps) error {
+			b := leasetest.NewBucket(rolelease.LeaseBucket, nil)
+			putComplete(t, b, 7, 6)
+			obj := leasetest.NewGenerationObject()
+			advanced(obj, 8)
+			h := newHelper(b, obj, s)
+			if err := errors.Join(h.begin(ctx), h.markMoving(ctx)); err != nil {
+				return err
+			}
+			pin, err := h.pin()
+			if err != nil {
+				return err
+			}
+			ops := make([]rolelease.KeyOp, rolelease.MaxBatchOps)
+			for n := range ops {
+				ops[n] = rolelease.CreateOp(rolelease.AdmissionKey(8, fmt.Sprintf("%064x", n)), []byte("{}"))
+			}
+			of := func(n int) rolelease.CopyPlan {
+				return rolelease.CopyPlan{Stamp: h.moving, Batches: []rolelease.Batch{rolelease.NewBatch(rolelease.LeaseBucket, []rolelease.WriteKind{rolelease.WriteGenerationCopy}, ops[:n]...)}}
+			}
+			whole, err := s.take(of(rolelease.MaxBatchOps-1), 0, pin)
+			_, over := s.take(of(rolelease.MaxBatchOps), 0, pin)
+			return errors.Join(err,
+				s2Expect(len(whole.Ops) == rolelease.MaxBatchOps, "a batch with room for the stamp alone holds %d operations, want %d", len(whole.Ops), rolelease.MaxBatchOps),
+				s2Expect(errors.Is(over, rolelease.ErrBatchTooLarge), "a full batch is taken with %v, want ErrBatchTooLarge", over))
 		}},
 		{"complete-keys-select-the-source", func(s moveSteps) error {
 			b := leasetest.NewBucket(rolelease.LeaseBucket, nil)
@@ -1843,6 +2012,27 @@ func TestRoleLeaseGenerationOrdersRestoreAndEmptyRecreation(t *testing.T) {
 		{"use-only-the-rolled-back-object-generation", "move-raises-above-bucket-keys", onlyObjectGeneration},
 		{"choose-partial-source-keys", "complete-keys-select-the-source", partialSource},
 		{"copy-too-early", "moving-stamp-precedes-copying", copiesEarly},
+		{"write-the-copy-with-no-stamp", "two-helpers-copy-in-turn", realMove.with(func(s *moveSteps) { s.take = rcUnheldBatch })},
+		{"take-a-key-that-stands-for-a-missing-one", "two-helpers-copy-in-turn", realMove.with(func(s *moveSteps) {
+			s.copy = func(copy rolelease.GenerationCopy, movingAck uint64, listing rolelease.Listing, at time.Time) (rolelease.CopyPlan, error) {
+				listing.Entries = slices.DeleteFunc(slices.Clone(listing.Entries), func(e rolelease.Entry) bool {
+					info, err := rolelease.ParseKey(e.Key)
+					return err == nil && info.Generation == copy.Body.Generation
+				})
+				return rcMoveCopy(copy, movingAck, listing, at)
+			}
+		})},
+		{"leave-the-stamp-out-of-the-limit", "copy-batch-that-leaves-no-room-for-the-stamp", realMove.with(func(s *moveSteps) {
+			s.take = func(plan rolelease.CopyPlan, n int, pin rolelease.RecoveryPin) (rolelease.Batch, error) {
+				batch := plan.Batches[n]
+				last := batch.Ops[len(batch.Ops)-1]
+				batch.Ops = batch.Ops[:len(batch.Ops)-1]
+				plan.Batches = []rolelease.Batch{batch}
+				batch, err := plan.Take(0, pin)
+				batch.Ops = append(batch.Ops, last)
+				return batch, err
+			}
+		})},
 		{"share-a-serving-stamp", "distinct-nonces", sharedNonce},
 		{"put-the-moving-stamp-over-any-value", "distinct-nonces", realMove.with(func(s *moveSteps) {
 			s.moving = func(copy rolelease.GenerationCopy, streams rolelease.StreamIdentities, _ rolelease.Batch, read rolelease.KeyRead) (rolelease.Batch, error) {
