@@ -58,7 +58,7 @@ export function RefusableButton({
   type = "button",
   wordsMark,
 }: {
-  readonly busy?: string;
+  readonly busy?: ReactNode;
   readonly children: ReactNode;
   readonly className?: string;
   readonly describedBy?: string;

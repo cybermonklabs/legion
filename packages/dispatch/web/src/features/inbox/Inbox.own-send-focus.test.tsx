@@ -995,6 +995,13 @@ function reachesIn(pane: HTMLElement): HTMLElement | null {
   return pane.querySelector<HTMLElement>("[data-ask-reaches]");
 }
 
+function reachesPlace(pane: HTMLElement): "above the box" | "elsewhere" | "none" | "send row" {
+  const reaches = reachesIn(pane);
+  if (reaches === null) return "none";
+  if (reaches.closest("[data-ask-box-head]") !== null) return "above the box";
+  return reaches.closest("[data-ask-box-controls]") === null ? "elsewhere" : "send row";
+}
+
 async function removeRecipient(
   user: UserEvent,
   pane: HTMLElement,
@@ -1464,9 +1471,10 @@ async function followedXInTheColumn(user: UserEvent) {
   const pane = await screen.findByTestId("inbox-pane");
   const box = await within(pane).findByLabelText("Your answer");
   await afterFrameAndTasks();
-  expect(reachesIn(pane)).toBeNull();
+  expect(reachesPlace(pane)).toBe("send row");
   await user.click(box);
   await user.paste("Noted.");
+  expect(reachesPlace(pane)).toBe("above the box");
   const reaches = reachesIn(pane);
   if (reaches === null) throw new Error("X's card draws no recipients control");
   await user.click(reaches);
@@ -1487,7 +1495,7 @@ async function followedXInTheColumn(user: UserEvent) {
   };
 }
 
-test("in the reading column's foot, Reaches stays above the box under the focus when the box empties", async () => {
+test("in the reading column's foot, Reaches stays above the box under the focus when the box empties, and goes back to the send row once the box takes the focus", async () => {
   const user = userEvent.setup();
   const { box, pane, reaches, restore } = await followedXInTheColumn(user);
   try {
@@ -1505,7 +1513,7 @@ test("in the reading column's foot, Reaches stays above the box under the focus 
 
     await user.click(box);
     await afterFrameAndTasks();
-    expect(reachesIn(pane)).toBeNull();
+    expect(reachesPlace(pane)).toBe("send row");
   } finally {
     restore();
   }
@@ -1528,7 +1536,7 @@ test.each(["lands", "is refused"] as const)(
       await user.clear(box);
       await afterFrameAndTasks();
       expect(box).toHaveFocus();
-      expect(reachesIn(pane)).not.toBeNull();
+      expect(reachesPlace(pane)).toBe("above the box");
       expect(within(followers).getByRole("button", { name: "Unfollowing…" })).toBeVisible();
 
       await act(async () => {
@@ -1538,9 +1546,9 @@ test.each(["lands", "is refused"] as const)(
       });
       await afterFrameAndTasks();
       if (outcome === "lands") {
-        await waitFor(() => expect(reachesIn(pane)).toBeNull());
+        await waitFor(() => expect(reachesPlace(pane)).not.toBe("above the box"));
       } else {
-        expect(reachesIn(pane)).not.toBeNull();
+        expect(reachesPlace(pane)).toBe("above the box");
         expect(
           within(within(pane).getByRole("region", { name: "Recipients" })).getByRole("button", {
             name: "Retry",

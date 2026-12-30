@@ -17,7 +17,7 @@ import { createPortal } from "react-dom";
 import type { WriteBounds } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import type { Ask, AskRewriteAnswer } from "../../api/types";
-import { DeclineIcon, dsGhostControl } from "../../components/design-controls";
+import { DeclineIcon, dsGhostControl, ReplyIcon } from "../../components/design-controls";
 import { ARM_ON_PRESS, firstFocusableIn } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
@@ -434,6 +434,9 @@ export function AskBody({
   const [root, setRoot] = useState<HTMLDivElement | null>(null);
   const [askerOpen, setAskerOpen] = useState(false);
   const [recipientsHeld, setRecipientsHeld] = useState(false);
+  const typed = useAnswerWords(words).trim() !== "";
+  const [reachesAbove, setReachesAbove] = useState(typed);
+  if (reachesAbove !== typed && !recipientsHeld) setReachesAbove(typed);
   const rewriting = useAskRewrite({
     ask: displayedAsk,
     inBlock,
@@ -512,6 +515,15 @@ export function AskBody({
       : uploading
         ? ASK_FORM_WORDS.save_answer
         : undefined;
+  const replyFace = (word: string): ReactNode =>
+    inFoot ? (
+      <>
+        <ReplyIcon className="hidden max-md:block" />
+        <span className="max-md:sr-only">{word}</span>
+      </>
+    ) : (
+      word
+    );
   const labelShown = !askBackBox && reasonRequired;
   const recipients = (
     <AskReaches ask={displayedAsk} onHeld={setRecipientsHeld} thread={threadQuery.data} />
@@ -616,6 +628,7 @@ export function AskBody({
             <span className="max-md:hidden">{ASK_MENU_WORDS.decline}</span>
           </button>
         )}
+        {inFoot && !reachesAbove ? recipients : null}
         {replySent && !inFoot ? (
           <ReplySent className={tooltips ? textSecondaryOnSurface : pageMutedText} />
         ) : null}
@@ -656,9 +669,9 @@ export function AskBody({
               <RefusableButton
                 busy={
                   questionBackOut
-                    ? ASK_APPROVAL_WORDS.replying
+                    ? replyFace(ASK_APPROVAL_WORDS.replying)
                     : uploading
-                      ? ASK_APPROVAL_WORDS.reply
+                      ? replyFace(ASK_APPROVAL_WORDS.reply)
                       : undefined
                 }
                 held={refusing}
@@ -669,7 +682,7 @@ export function AskBody({
                 refusalShownBy={reasonId.askBack}
                 wordsMark={marks?.pageChrome}
               >
-                {ASK_APPROVAL_WORDS.reply}
+                {replyFace(ASK_APPROVAL_WORDS.reply)}
               </RefusableButton>
               {menu.splitButton({ look: "card", menuOnly: true })}
               {approvalFoot({ held: questionBackOut || uploading, note: words.read })}
@@ -724,12 +737,7 @@ export function AskBody({
           draft={answerText}
           field={(props, reasons) => (
             <>
-              {inFoot &&
-              (labelShown ||
-                reasons != null ||
-                replySent ||
-                recipientsHeld ||
-                props.body.trim() !== "") ? (
+              {inFoot && (labelShown || reasons != null || replySent || reachesAbove) ? (
                 <div
                   className="mb-1 flex min-h-5 flex-wrap items-center justify-between gap-x-2 text-sm"
                   data-ask-box-head=""
@@ -742,7 +750,7 @@ export function AskBody({
                   </span>
                   <span className="flex min-w-0 flex-wrap items-center justify-end gap-x-2">
                     {reasons}
-                    {props.body.trim() === "" && !recipientsHeld ? null : recipients}
+                    {reachesAbove ? recipients : null}
                     {replySent && props.body.trim() === "" ? (
                       <ReplySent className={tooltips ? textSecondaryOnSurface : pageMutedText} />
                     ) : null}

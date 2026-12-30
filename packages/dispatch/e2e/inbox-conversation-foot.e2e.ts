@@ -509,7 +509,7 @@ async function wholeLines(card: Locator): Promise<{ lines: number; scrolls: bool
 
 for (const config of WINDOWS) {
   // SLOW(>=2s): one long approval seeded, then typed into, refused and sent at one width.
-  test(`S2 and S5 at ${config.width} px: the approval's box starts one line high, grows to whole lines, names who it reaches only above it while it holds text, and its bottom does not move as the reader types, is refused or sends`, async ({
+  test(`S2 and S5 at ${config.width} px: the approval's box starts one line high, grows to whole lines, names who it reaches in the send row while empty and above the box while it holds text, and its bottom does not move as the reader types, is refused or sends`, async ({
     page,
   }) => {
     const card = await openItem(page, config, await seedApproval());
@@ -519,13 +519,19 @@ for (const config of WINDOWS) {
     );
     const head = foot(card).locator("[data-ask-box-head]");
     const reaches = foot(card).getByRole("button", { name: /^Reaches/ });
+    const reachesInRow = foot(card)
+      .locator("[data-ask-box-controls]")
+      .getByRole("button", { name: /^Reaches/ });
+    const reachesAbove = head.getByRole("button", { name: /^Reaches/ });
     const start = await boxOf(box, "the box");
     expect(Math.round(start.height), "an empty box is one 44 px row").toBe(44);
-    await expect(reaches, "an empty box names nobody").toHaveCount(0);
+    await expect(reachesInRow, "an empty box names who it reaches in its send row").toBeVisible();
+    await expect(reachesAbove, "an empty box names nobody above it").toHaveCount(0);
 
     await box.click();
     await page.keyboard.type("The rollback step names no owner.");
-    await expect(reaches, "a box with text names who it reaches").toBeVisible();
+    await expect(reachesAbove, "a box with text names who it reaches above it").toBeVisible();
+    await expect(reachesInRow, "a box with text leaves the send row to its buttons").toHaveCount(0);
     const reach = await boxOf(reaches, "Reaches");
     expect(reach.bottom, "Reaches stands above the box").toBeLessThanOrEqual(start.top + 1);
     expect(
@@ -547,7 +553,11 @@ for (const config of WINDOWS) {
 
     await page.keyboard.press("ControlOrMeta+a");
     await page.keyboard.press("Backspace");
-    await expect(reaches, "the emptied box names nobody").toHaveCount(0);
+    await expect(
+      reachesInRow,
+      "the emptied box names who it reaches in its send row"
+    ).toBeVisible();
+    await expect(reachesAbove, "the emptied box names nobody above it").toHaveCount(0);
     await foot(card).locator("[data-ask-request-changes]").click();
     await expect(head, "S5: the reason's label stands above the box").toContainText("Reason");
     expect(
@@ -566,6 +576,67 @@ for (const config of WINDOWS) {
     await page.keyboard.type("Please name an owner for the rollback step.");
     await send.click();
     await expect(foot(card).locator("[data-ask-request-changes]")).toHaveCount(0);
+  });
+}
+
+async function expectOneSendLine(card: Locator, what: string): Promise<void> {
+  const row = await foot(card)
+    .locator("[data-ask-box-controls]")
+    .evaluate((line) => {
+      const held = line.closest("[data-held-foot]");
+      if (held === null) throw new Error("the send row is not in the foot");
+      return {
+        footSpills: held.scrollWidth > held.clientWidth,
+        lineRight: line.getBoundingClientRect().right,
+        parts: [...line.querySelectorAll<HTMLElement>("button")]
+          .filter((one) => one.getClientRects().length > 0)
+          .map((one) => {
+            const box = one.getBoundingClientRect();
+            return {
+              decline: one.hasAttribute("data-ask-decline"),
+              left: box.left,
+              middle: box.top + box.height / 2,
+              name: (one.getAttribute("aria-label") ?? one.textContent ?? "").trim(),
+              reaches: one.hasAttribute("data-ask-reaches"),
+              right: box.right,
+            };
+          }),
+      };
+    });
+  const reaches = row.parts.find((part) => part.reaches);
+  if (reaches === undefined) throw new Error(`${what}: the send row holds no Reaches`);
+  expect(reaches.name, `${what}: Reaches names its count`).toMatch(/^Reaches \d/);
+  for (const part of row.parts) {
+    expect(
+      Math.abs(part.middle - reaches.middle),
+      `${what}: ${part.name} on the line of Reaches`
+    ).toBeLessThanOrEqual(1);
+    expect(part.right, `${what}: ${part.name} inside the send row`).toBeLessThanOrEqual(
+      row.lineRight + 0.5
+    );
+    if (part.reaches || part.decline) continue;
+    expect(part.left, `${what}: Reaches left of ${part.name}`).toBeGreaterThanOrEqual(
+      reaches.right - 0.5
+    );
+  }
+  expect(row.footSpills, `${what}: the foot scrolls sideways`).toBe(false);
+}
+
+for (const config of WINDOWS) {
+  // SLOW(>=2s): a question and an approval seeded, then each send row read at one width.
+  test(`at ${config.width} px an empty box's send row holds Reaches at its left and every button on one line, for the question, the approval and its request for changes`, async ({
+    page,
+  }) => {
+    const approval = await seedApproval();
+    const question = await seedQuestion(2, false);
+    await expectOneSendLine(await openItem(page, config, question), `${config.width} px question`);
+    const card = await openItem(page, config, approval);
+    await expectOneSendLine(card, `${config.width} px approval`);
+    await foot(card).locator("[data-ask-request-changes]").click();
+    await expect(
+      foot(card).getByRole("button", { name: "Send request for changes" })
+    ).toBeVisible();
+    await expectOneSendLine(card, `${config.width} px request for changes`);
   });
 }
 
