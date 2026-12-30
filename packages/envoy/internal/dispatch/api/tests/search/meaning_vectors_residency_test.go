@@ -57,8 +57,7 @@ func TestAPrewarmReadsTheRowsAWalkReads(t *testing.T) {
 	evict := func() {
 		t.Helper()
 		for _, table := range []string{"comments", "artifacts", "document_search", "embeddings", "issues", "graph_nodes", "search_items"} {
-			apitest.SeedExec(t, w.database, "evict "+table, `select pg_buffercache_evict_relation(i.indexrelid::regclass) from pg_index i where i.indrelid = $1::regclass
-				union all select pg_buffercache_evict_relation($1::regclass)`, table)
+			evictRelations(t, w.database, `select i.indexrelid from pg_index i where i.indrelid = $1::regclass union all select $1::regclass::oid`, table)
 		}
 	}
 	evict()
@@ -149,7 +148,7 @@ func TestTheMissCheckSumsRecordedGraphsMissesByKindAndReadsNothing(t *testing.T)
 	var walked int64
 	for i, graph := range documents {
 		before := blocksRead(graph)
-		apitest.SeedExec(t, w.database, "evict the document graph", `select pg_buffercache_evict_relation($1::regclass)`, graph)
+		evictRelations(t, w.database, `select $1::regclass::oid`, graph)
 		tx, err := w.database.Pool.Begin(ctx)
 		if err != nil {
 			t.Fatal(err)
@@ -335,11 +334,7 @@ func TestAPrewarmSessionReturnsItsMeasuredReadTime(t *testing.T) {
 	if err := w.database.Pool.QueryRow(ctx, `select 'prewarm_reads'::regclass::oid, pg_relation_size('prewarm_reads') / 8192`).Scan(&relation, &blocks); err != nil {
 		t.Fatal(err)
 	}
-	evict := func() {
-		t.Helper()
-		apitest.SeedExec(t, w.database, "evict the relation", `select pg_buffercache_evict_relation($1::oid::regclass)`, relation)
-	}
-	evict()
+	evictRelations(t, w.database, `select $1::oid`, relation)
 	database := storetest.Reopened(t, w.database, func(config *pgxpool.Config) {
 		config.MaxConns = 1
 		config.MinConns = 0
@@ -383,7 +378,7 @@ func TestAPrewarmSessionReturnsItsMeasuredReadTime(t *testing.T) {
 	}
 	after.Release()
 	after = nil
-	evict()
+	evictRelations(t, w.database, `select $1::oid`, relation)
 	pass = *core.NewMeaningPrewarmPassForTest(core.MeaningPrewarmPassFieldsForTest{Budget: blocks, Queue: []core.MeaningPrewarmWorkForTest{*core.NewMeaningPrewarmWorkForTest(core.MeaningPrewarmWorkFieldsForTest{
 		Relation: core.NewMeaningRelationWorkForTest(core.MeaningRelationWorkFieldsForTest{MeaningPrewarmRelation: store.MeaningPrewarmRelation{
 			OID: relation, Blocks: blocks, Name: "prewarm_reads"}, Open: map[int64]bool{}}),
