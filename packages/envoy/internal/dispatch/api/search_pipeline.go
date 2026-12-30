@@ -19,9 +19,6 @@ type searchPipelineInputs struct {
 	KeepWarmIdentity    string        `json:",omitempty"`
 	RerankerIdentity    string        `json:",omitempty"`
 	RerankerTimeout     time.Duration `json:",omitempty"`
-	RerankerDepth       int           `json:",omitempty"`
-	RerankerCharacters  int           `json:",omitempty"`
-	RerankerPassage     int           `json:",omitempty"`
 	RerankEverySearch   bool          `json:",omitempty"`
 }
 
@@ -39,9 +36,6 @@ func searchPipelineInputsOf(deps core.Deps) searchPipelineInputs {
 	if deps.SearchReranking.Client != nil {
 		inputs.RerankerIdentity = deps.SearchReranking.Client.Identity()
 		inputs.RerankerTimeout = deps.SearchReranking.Timeout
-		inputs.RerankerDepth = core.SearchRerankDepth
-		inputs.RerankerCharacters = core.SearchRerankCharacters
-		inputs.RerankerPassage = core.SearchRerankPassageCharacters
 		inputs.RerankEverySearch = deps.SearchReranking.EverySearch
 	}
 	return inputs
