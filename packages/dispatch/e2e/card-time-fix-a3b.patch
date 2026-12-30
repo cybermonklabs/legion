@@ -1,0 +1,362 @@
+diff --git a/packages/dispatch/web/src/app.tsx b/packages/dispatch/web/src/app.tsx
+index 66a8b8d6771..55d64e02ffc 100644
+--- a/packages/dispatch/web/src/app.tsx
++++ b/packages/dispatch/web/src/app.tsx
+@@ -69,6 +69,7 @@ import {
+   MarginSlotProvider,
+   useMarginDrawerState,
+ } from "./features/issue-page/margin-slot";
++import { useOpenedDocumentAsks } from "./features/issue-page/opened-document-asks";
+ import { ShortcutHelpOpener } from "./features/issue-page/shortcut-help-opener";
+ import { continuesExpiredFollowing } from "./features/issue-page/slots/following";
+ import { MarginColumn } from "./features/margin/MarginColumn";
+@@ -140,7 +141,8 @@ import { type BrowserScreen, identifyBrowserUser, startBrowserVisit } from "./li
+ import { addressPath, copyAddress } from "./lib/page-address";
+ import { rumTracking } from "./lib/rum";
+ import { ROUTES } from "./route-data";
+-import { ROUTE_COMPONENTS, routeAt } from "./route-table";
++import { routeAt } from "./route-loaders";
++import { ROUTE_COMPONENTS } from "./route-table";
+ import { pagePaperBg } from "./theme/classes";
+ import {
+   backdrop50,
+@@ -611,6 +613,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
+   useCloseOnNavigation(inboxDrawer === "open", closeInboxDrawer);
+   const [barOpen, setBarOpen] = useState(false);
+   useRecordRecents();
++  useOpenedDocumentAsks();
+   const [sidebarHidden, setSidebarHidden] = useUserPreference(
+     "shell.sidebar",
+     (stored) => stored === "hidden",
+diff --git a/packages/dispatch/web/src/features/issue-page/opened-document-asks.ts b/packages/dispatch/web/src/features/issue-page/opened-document-asks.ts
+new file mode 100644
+index 00000000000..cfd78a018cd
+--- /dev/null
++++ b/packages/dispatch/web/src/features/issue-page/opened-document-asks.ts
+@@ -0,0 +1,30 @@
++import { useQuery, useQueryClient } from "@tanstack/react-query";
++import { useEffect } from "react";
++import { useLocation } from "react-router-dom";
++
++import { artifactAtAddress, primarySpec } from "../../api/issue-cache";
++import { issueDocumentAsksQuery, issueQuery } from "../../api/queries";
++import type { IssueDetails } from "../../api/types";
++import { parseIssuePath } from "../refs/page-routes";
++import { useIssuePageChoice } from "./choice";
++
++export function useOpenedDocumentAsks(): void {
++  const { pathname, search } = useLocation();
++  const outline = useIssuePageChoice()[0] === "outline";
++  const route = outline ? undefined : parseIssuePath(pathname, search);
++  const opensDocument =
++    route?.kind === "issue" || route?.kind === "spec" || route?.kind === "artifact";
++  const key = opensDocument ? route.key : undefined;
++  const slug = route?.kind === "artifact" ? route.slug : undefined;
++  const documentId = useQuery({
++    ...issueQuery(key),
++    enabled: key !== undefined,
++    select: (issue: IssueDetails) =>
++      (slug === undefined ? primarySpec(issue) : artifactAtAddress(issue.artifacts, slug))?.id,
++  }).data;
++  const queryClient = useQueryClient();
++  useEffect(() => {
++    if (key === undefined || documentId === undefined) return;
++    void queryClient.prefetchQuery(issueDocumentAsksQuery(key, documentId));
++  }, [documentId, key, queryClient]);
++}
+diff --git a/packages/dispatch/web/src/features/refs/markdown-engine-code.ts b/packages/dispatch/web/src/features/refs/markdown-engine-code.ts
+new file mode 100644
+index 00000000000..7422fea33e4
+--- /dev/null
++++ b/packages/dispatch/web/src/features/refs/markdown-engine-code.ts
+@@ -0,0 +1,7 @@
++import type * as Headless from "@legion/proof-editor/headless";
++
++import type * as Serializer from "./markdown-serializer";
++
++export function loadMarkdownEngineCode(): Promise<[typeof Headless, typeof Serializer]> {
++  return Promise.all([import("@legion/proof-editor/headless"), import("./markdown-serializer")]);
++}
+diff --git a/packages/dispatch/web/src/features/refs/markdown-engine.ts b/packages/dispatch/web/src/features/refs/markdown-engine.ts
+index a4ca4f7c1dc..d55f91307f9 100644
+--- a/packages/dispatch/web/src/features/refs/markdown-engine.ts
++++ b/packages/dispatch/web/src/features/refs/markdown-engine.ts
+@@ -22,6 +22,7 @@ import type { DisplayTree } from "../../api/types";
+ import { compiledBlockSchema } from "../doc/schema";
+ import { renderAskBlockShell, renderTypedBlock } from "../doc/typed-block-drawing";
+ import type { TextExtent } from "./code-ranges";
++import { loadMarkdownEngineCode } from "./markdown-engine-code";
+ import type { ParsedBody, ParseRequest } from "./markdown-parse.worker";
+ import { markdownWorkerThreshold } from "./markdown-worker-threshold";
+ import { isPartyRoute } from "./party-references";
+@@ -53,9 +54,6 @@ export interface MarkdownEngine {
+   parse(markdown: string, softBreaks?: SoftBreaks, rawHtml?: RawHtml): ProseMirrorNode | undefined;
+ }
+ 
+-type HeadlessModule = typeof import("@legion/proof-editor/headless");
+-
+-let headlessModule: Promise<HeadlessModule> | undefined;
+ let loadingEngine: Promise<MarkdownEngine> | undefined;
+ let readyEngine: MarkdownEngine | undefined;
+ 
+@@ -63,8 +61,7 @@ function loadEngine(): Promise<MarkdownEngine> {
+   if (loadingEngine !== undefined) {
+     return loadingEngine;
+   }
+-  headlessModule ??= import("@legion/proof-editor/headless");
+-  const created = Promise.all([headlessModule, import("./markdown-serializer")])
++  const created = loadMarkdownEngineCode()
+     .then(async ([{ createHeadlessProof }, { buildEngine }]) =>
+       buildEngine(
+         await createHeadlessProof({
+diff --git a/packages/dispatch/web/src/first-route.ts b/packages/dispatch/web/src/first-route.ts
+new file mode 100644
+index 00000000000..b494c8b3e73
+--- /dev/null
++++ b/packages/dispatch/web/src/first-route.ts
+@@ -0,0 +1,6 @@
++import { loadMarkdownEngineCode } from "./features/refs/markdown-engine-code";
++import { preloadRoute, routeAt } from "./route-loaders";
++
++const firstRoute = routeAt(window.location.pathname);
++void preloadRoute(firstRoute);
++if (firstRoute?.markdown) void loadMarkdownEngineCode().catch(() => undefined);
+diff --git a/packages/dispatch/web/src/main.tsx b/packages/dispatch/web/src/main.tsx
+index abc875c926e..1b5b172aab9 100644
+--- a/packages/dispatch/web/src/main.tsx
++++ b/packages/dispatch/web/src/main.tsx
+@@ -1,3 +1,5 @@
++import "./first-route";
++
+ import { notifyManager, QueryClientProvider } from "@tanstack/react-query";
+ import { StrictMode } from "react";
+ import { createRoot } from "react-dom/client";
+@@ -19,7 +21,7 @@ import { observeBrowserTimings } from "./lib/browser-timings";
+ import { observeFirstLoadPresses } from "./lib/first-load";
+ import { observeResourceReads } from "./lib/read-observation";
+ import { loadRum, readRumConfig } from "./lib/rum";
+-import { preloadRoute, routeAt } from "./route-table";
++import { routeAt } from "./route-loaders";
+ import "./styles.css";
+ 
+ const notifications = oneTaskNotifications();
+@@ -38,9 +40,7 @@ if (root === null) {
+ 
+ installChunkFailureRecovery();
+ 
+-const firstRoute = routeAt(window.location.pathname);
+-void preloadRoute(firstRoute);
+-if (firstRoute?.markdown) void warmMarkdownRenderer().catch(() => undefined);
++if (routeAt(window.location.pathname)?.markdown) void warmMarkdownRenderer().catch(() => undefined);
+ 
+ observeFirstLoadPresses();
+ observeResourceReads();
+diff --git a/packages/dispatch/web/src/route-loaders.ts b/packages/dispatch/web/src/route-loaders.ts
+new file mode 100644
+index 00000000000..7210abf46b6
+--- /dev/null
++++ b/packages/dispatch/web/src/route-loaders.ts
+@@ -0,0 +1,94 @@
++import { type ComponentType, type FunctionComponent, lazy } from "react";
++import { matchRoutes } from "react-router-dom";
++
++import { ROUTES, type RouteEntry } from "./route-data";
++
++type LazyRouteId = Extract<(typeof ROUTES)[number], { readonly load: "lazy" }>["id"];
++
++export type RouteComponent = ComponentType<{ route: RouteEntry }> | FunctionComponent;
++
++export const ROUTE_LOADERS = {
++  inbox: () => import("./features/inbox/inbox-surface").then((module) => module.InboxPage),
++  "unsent-edits": () =>
++    import("./features/kept-edits/KeptEditsPage").then((module) => module.KeptEditsPage),
++  agents: () => import("./features/agents/AgentsPage").then((module) => module.AgentsPage),
++  broadcasts: () =>
++    import("./features/agents/BroadcastsPage").then((module) => module.BroadcastsPage),
++  broadcast: () => import("./features/agents/BroadcastPage").then((module) => module.BroadcastPage),
++  "agent-artifact": () =>
++    import("./features/artifacts/AgentArtifactPage").then((module) => module.AgentArtifactPage),
++  machines: () => import("./features/machines/MachinesPage").then((module) => module.MachinesPage),
++  machine: () => import("./features/machines/MachinePage").then((module) => module.MachinePage),
++  issue: () => import("./features/issue-page/IssuePage").then((module) => module.IssuePage),
++  priorities: () =>
++    import("./features/priorities/PrioritiesPage").then((module) => module.PrioritiesPage),
++  priority: () =>
++    import("./features/priorities/PriorityPage").then((module) => module.PriorityPage),
++  project: () => import("./features/project/ProjectPage").then((module) => module.ProjectPage),
++  "project-document": () =>
++    import("./features/document/DocumentPage").then((module) => module.DocumentPage),
++  settings: () => import("./features/settings/SettingsPage").then((module) => module.SettingsPage),
++  person: () => import("./features/people/PersonPage").then((module) => module.PersonPage),
++} satisfies Record<LazyRouteId, () => Promise<RouteComponent>>;
++
++interface PreloadableRoute {
++  readonly component: RouteComponent;
++  readonly preload: () => Promise<RouteComponent>;
++}
++
++export function preloadableLazy(load: () => Promise<RouteComponent>): PreloadableRoute {
++  let loading: Promise<RouteComponent> | undefined;
++  let loaded: RouteComponent | undefined;
++  const preload = (): Promise<RouteComponent> => {
++    if (loading === undefined) {
++      loading = load();
++      loading.then(
++        (page) => {
++          loaded = page;
++        },
++        () => undefined
++      );
++    }
++    return loading;
++  };
++  const component = lazy(() => {
++    const page = loaded;
++    if (page === undefined) return preload().then((module) => ({ default: module }));
++    const answered = {
++      // biome-ignore lint/suspicious/noThenProperty: a thenable is what `lazy` reads, and one that answers inside `then` is what lets it draw the loaded page in the same render.
++      then: (onLoaded: (module: { default: RouteComponent }) => void) =>
++        onLoaded({ default: page }),
++    };
++    return answered as unknown as Promise<{ default: RouteComponent }>;
++  });
++  return { component, preload };
++}
++
++const LAZY_ROUTES = Object.fromEntries(
++  (Object.keys(ROUTE_LOADERS) as LazyRouteId[]).map((id): [LazyRouteId, PreloadableRoute] => [
++    id,
++    preloadableLazy(() => ROUTE_LOADERS[id]()),
++  ])
++) as { [K in LazyRouteId]: PreloadableRoute };
++
++export const LAZY_ROUTE_COMPONENTS = Object.fromEntries(
++  (Object.keys(LAZY_ROUTES) as LazyRouteId[]).map((id) => [id, LAZY_ROUTES[id].component])
++) as { [K in LazyRouteId]: RouteComponent };
++
++function isLazyRoute(id: string): id is LazyRouteId {
++  return Object.hasOwn(LAZY_ROUTES, id);
++}
++
++const ROUTE_PATHS = ROUTES.flatMap((entry) =>
++  entry.paths.map((path) => ({ id: entry.id, markdown: "markdown" in entry, path }))
++);
++
++export function routeAt(pathname: string): { id: string; markdown: boolean } | undefined {
++  return matchRoutes(ROUTE_PATHS, pathname)?.at(-1)?.route;
++}
++
++export function preloadRoute(
++  route: { id: string } | undefined
++): Promise<RouteComponent> | undefined {
++  return route !== undefined && isLazyRoute(route.id) ? LAZY_ROUTES[route.id].preload() : undefined;
++}
+diff --git a/packages/dispatch/web/src/route-table.tsx b/packages/dispatch/web/src/route-table.tsx
+index e0df6e9fd38..b0163244605 100644
+--- a/packages/dispatch/web/src/route-table.tsx
++++ b/packages/dispatch/web/src/route-table.tsx
+@@ -1,102 +1,10 @@
+-import { type ComponentType, type FunctionComponent, lazy } from "react";
+-import { matchRoutes } from "react-router-dom";
+-
+ import { LiveViewRoute } from "./features/agent-view/MountedLiveViews";
+ import { MachineLoginRoute } from "./features/credentials/MachineLoginRoute";
+ import { NotFoundPage } from "./features/shell/NotFoundPage";
+-import { ROUTES, type RouteEntry, type RouteId } from "./route-data";
++import type { RouteId } from "./route-data";
++import { LAZY_ROUTE_COMPONENTS, type RouteComponent } from "./route-loaders";
+ import { RouteRedirect } from "./route-redirect";
+ 
+-type LazyRouteId = Extract<(typeof ROUTES)[number], { readonly load: "lazy" }>["id"];
+-
+-type RouteComponent = ComponentType<{ route: RouteEntry }> | FunctionComponent;
+-
+-export const ROUTE_LOADERS = {
+-  inbox: () => import("./features/inbox/inbox-surface").then((module) => module.InboxPage),
+-  "unsent-edits": () =>
+-    import("./features/kept-edits/KeptEditsPage").then((module) => module.KeptEditsPage),
+-  agents: () => import("./features/agents/AgentsPage").then((module) => module.AgentsPage),
+-  broadcasts: () =>
+-    import("./features/agents/BroadcastsPage").then((module) => module.BroadcastsPage),
+-  broadcast: () => import("./features/agents/BroadcastPage").then((module) => module.BroadcastPage),
+-  "agent-artifact": () =>
+-    import("./features/artifacts/AgentArtifactPage").then((module) => module.AgentArtifactPage),
+-  machines: () => import("./features/machines/MachinesPage").then((module) => module.MachinesPage),
+-  machine: () => import("./features/machines/MachinePage").then((module) => module.MachinePage),
+-  issue: () => import("./features/issue-page/IssuePage").then((module) => module.IssuePage),
+-  priorities: () =>
+-    import("./features/priorities/PrioritiesPage").then((module) => module.PrioritiesPage),
+-  priority: () =>
+-    import("./features/priorities/PriorityPage").then((module) => module.PriorityPage),
+-  project: () => import("./features/project/ProjectPage").then((module) => module.ProjectPage),
+-  "project-document": () =>
+-    import("./features/document/DocumentPage").then((module) => module.DocumentPage),
+-  settings: () => import("./features/settings/SettingsPage").then((module) => module.SettingsPage),
+-  person: () => import("./features/people/PersonPage").then((module) => module.PersonPage),
+-} satisfies Record<LazyRouteId, () => Promise<RouteComponent>>;
+-
+-interface PreloadableRoute {
+-  readonly component: RouteComponent;
+-  readonly preload: () => Promise<RouteComponent>;
+-}
+-
+-export function preloadableLazy(load: () => Promise<RouteComponent>): PreloadableRoute {
+-  let loading: Promise<RouteComponent> | undefined;
+-  let loaded: RouteComponent | undefined;
+-  const preload = (): Promise<RouteComponent> => {
+-    if (loading === undefined) {
+-      loading = load();
+-      loading.then(
+-        (page) => {
+-          loaded = page;
+-        },
+-        () => undefined
+-      );
+-    }
+-    return loading;
+-  };
+-  const component = lazy(() => {
+-    const page = loaded;
+-    if (page === undefined) return preload().then((module) => ({ default: module }));
+-    const answered = {
+-      // biome-ignore lint/suspicious/noThenProperty: a thenable is what `lazy` reads, and one that answers inside `then` is what lets it draw the loaded page in the same render.
+-      then: (onLoaded: (module: { default: RouteComponent }) => void) =>
+-        onLoaded({ default: page }),
+-    };
+-    return answered as unknown as Promise<{ default: RouteComponent }>;
+-  });
+-  return { component, preload };
+-}
+-
+-const LAZY_ROUTES = Object.fromEntries(
+-  (Object.keys(ROUTE_LOADERS) as LazyRouteId[]).map((id): [LazyRouteId, PreloadableRoute] => [
+-    id,
+-    preloadableLazy(() => ROUTE_LOADERS[id]()),
+-  ])
+-) as { [K in LazyRouteId]: PreloadableRoute };
+-
+-const LAZY_ROUTE_COMPONENTS = Object.fromEntries(
+-  (Object.keys(LAZY_ROUTES) as LazyRouteId[]).map((id) => [id, LAZY_ROUTES[id].component])
+-) as { [K in LazyRouteId]: RouteComponent };
+-
+-function isLazyRoute(id: string): id is LazyRouteId {
+-  return Object.hasOwn(LAZY_ROUTES, id);
+-}
+-
+-const ROUTE_PATHS = ROUTES.flatMap((entry) =>
+-  entry.paths.map((path) => ({ id: entry.id, markdown: "markdown" in entry, path }))
+-);
+-
+-export function routeAt(pathname: string): { id: string; markdown: boolean } | undefined {
+-  return matchRoutes(ROUTE_PATHS, pathname)?.at(-1)?.route;
+-}
+-
+-export function preloadRoute(
+-  route: { id: string } | undefined
+-): Promise<RouteComponent> | undefined {
+-  return route !== undefined && isLazyRoute(route.id) ? LAZY_ROUTES[route.id].preload() : undefined;
+-}
+-
+ export const ROUTE_COMPONENTS: Record<RouteId, RouteComponent> = {
+   answers: RouteRedirect,
+   replies: RouteRedirect,
