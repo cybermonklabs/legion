@@ -22,6 +22,7 @@ _CI_WAIT_CLI = "TestCIWaitReportsDeliveryLossAndTimeoutToLegion"
 
 # keep
 _CI_WAIT = [
+    "TestCIWaitChecksTheCurrentAttemptBeforeReturningRetainedSettlement",
     "TestCIWaitChecksTheExactRepositoryNameAtTheEdge",
     "TestCIWaitDeletesConsumerAfterCreateReplyIsLost",
     "TestCIWaitDrainsHTTPWhenAnAccountReadStalls",
@@ -31,12 +32,15 @@ _CI_WAIT = [
     "TestCIWaitMergesRetainedCheckRuns",
     "TestCIWaitOrdersSettlementsForOneSHA",
     "TestCIWaitPreservesIndependentSettlementEvidence",
+    "TestCIWaitRechecksTheAttemptAfterBrokerRefresh",
     "TestCIWaitRechecksTheBrokerGrantBeforeReleasingASettlement",
     "TestCIWaitRefusesARealBrokerTokenRevokedWhileWaiting",
+    "TestCIWaitRefusesAnObsoleteRecordUnderAnotherSpelling",
     "TestCIWaitReportsADeniedConsumerGrant",
     "TestCIWaitReportsCredentialExpiryWhenDeleteGetsNoReply",
     "TestCIWaitReportsShortWaitAdmissionRefusals",
     "TestCIWaitReturnsUnavailableWhenListenerStops",
+    "TestCIWaitSelectsCurrentSnapshotWhenTheAttemptIDsAreEqual",
     "TestCIWaitStopsAtDirectCredentialExpiry",
     "TestCIWaitUpdatesBorrowedConclusionAfterGenerationReset",
 ]

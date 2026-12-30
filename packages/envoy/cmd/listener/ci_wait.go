@@ -37,7 +37,9 @@ var (
 	errCheckWaitLost       = errors.New("check subscription lost")
 )
 
-func checkWaitHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
+type checkWaitCurrent func(context.Context, listenerwire.CheckWait, string, *checkWaitResult) (bool, error)
+
+func checkWaitHandler(d *listenerDeps, logger *logging.Logger, current checkWaitCurrent) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		wait := listenerwire.CheckWaitQuery(r.URL.Query())
 		if !wait.Valid() {
@@ -97,7 +99,12 @@ func checkWaitHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc 
 		err := authorized()
 		if err == nil {
 			var cleanup func()
-			payload, cleanup, err = waitForCheckSettlement(ctx, d.client, subject, wait)
+			payload, cleanup, err = waitForCheckSettlement(ctx, d.client, subject, wait, current, func() error {
+				if err := authorized(); err != nil {
+					return err
+				}
+				return revalidateCheckWaitCredential(r.WithContext(ctx))
+			})
 			if cleanup != nil {
 				defer func() {
 					if r.Context().Err() == nil {
@@ -106,12 +113,6 @@ func checkWaitHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc 
 					cleanup()
 				}()
 			}
-		}
-		if err == nil {
-			err = authorized()
-		}
-		if err == nil {
-			err = revalidateCheckWaitCredential(r.WithContext(ctx))
 		}
 		switch {
 		case r.Context().Err() != nil:
@@ -161,7 +162,22 @@ func waitForCheckAuthorization(ctx context.Context, check func() error) error {
 	}
 }
 
-func waitForCheckSettlement(ctx context.Context, client *bus.Client, subject string, wait listenerwire.CheckWait) (_ string, cleanup func(), err error) {
+func currentCheckWait(client *bus.Client) checkWaitCurrent {
+	return func(ctx context.Context, wait listenerwire.CheckWait, subject string, result *checkWaitResult) (bool, error) {
+		owner, repo, _ := strings.Cut(wait.Repo, "/")
+		state, pending, err := cistore.ReadCheckWaitHead(ctx, client, owner, repo, wait.PR, wait.SHA)
+		if err != nil || pending {
+			return false, err
+		}
+		return result.selectBase(ctx, client, subject, wait, checkWaitVersion(state))
+	}
+}
+
+func (latest *checkWaitResult) baseVersion() checkWaitRecordVersion {
+	return checkWaitVersion(latest.summary)
+}
+
+func waitForCheckSettlement(ctx context.Context, client *bus.Client, subject string, wait listenerwire.CheckWait, current checkWaitCurrent, authorize func() error) (_ string, cleanup func(), err error) {
 	if ctx.Err() != nil {
 		return "", nil, context.Cause(ctx)
 	}
@@ -177,12 +193,13 @@ func waitForCheckSettlement(ctx context.Context, client *bus.Client, subject str
 		defer cancel()
 		_ = client.DeleteNotificationConsumer(cleanup, name)
 	}
+	refused := false
 	defer func() {
 		switch {
 		case err == nil:
 			cleanup()
 			cleanup = nil
-		case !errors.Is(err, ctx.Err()):
+		case !refused && !errors.Is(err, ctx.Err()):
 			err = fmt.Errorf("%w: %w", errCheckWaitLost, err)
 		}
 	}()
@@ -208,20 +225,29 @@ func waitForCheckSettlement(ctx context.Context, client *bus.Client, subject str
 		if err != nil {
 			return "", cleanup, err
 		}
-		latest.observe(msg, subject, wait)
 		meta, err := msg.Metadata()
 		if err != nil {
 			return "", cleanup, err
 		}
+		latest.observe(msg, subject, wait, meta.Sequence.Stream)
 		if meta.NumPending == 0 && latest.payload != "" {
+			// Authorization comes before the leader read: a rerun recorded during its reads fails that read, and the open consumer still delivers the rerun's settlement.
+			if err := authorize(); err != nil {
+				refused = true
+				return "", cleanup, err
+			}
+			confirmed, err := current(ctx, wait, subject, &latest)
+			if err != nil {
+				return "", cleanup, err
+			}
+			if !confirmed {
+				continue
+			}
 			if latest.merged {
 				encoded, err := json.Marshal(mergedCheckWaitReply{
-					Summary: latest.summary,
-					Merged:  true,
-					BaseSettlement: checkWaitRecordVersion{
-						Generation: latest.summary.Generation,
-						Snapshot:   latest.summary.Snapshot,
-					},
+					Summary:        latest.summary,
+					Merged:         true,
+					BaseSettlement: latest.baseVersion(),
 				})
 				if err != nil {
 					return "", cleanup, err
@@ -240,16 +266,26 @@ func waitForCheckSettlement(ctx context.Context, client *bus.Client, subject str
 type checkWaitResult struct {
 	payload    string
 	summary    cistore.Summary
-	generation uint64
+	source     *checkWaitEvidenceSource
 	attemptIDs map[string]int64
 	evidence   checkWaitEvidence
 	observed   map[[sha256.Size]byte]struct{}
+	versions   map[checkWaitRecordVersion]checkWaitStoredSettlement
 	merged     bool
 }
 
 type checkWaitRecordVersion struct {
 	Generation uint64 `json:"generation"`
 	Snapshot   string `json:"snapshot"`
+}
+
+func checkWaitVersion(summary cistore.Summary) checkWaitRecordVersion {
+	return checkWaitRecordVersion{Generation: summary.Generation, Snapshot: summary.Snapshot}
+}
+
+type checkWaitStoredSettlement struct {
+	sequence uint64
+	digest   [sha256.Size]byte
 }
 
 type mergedCheckWaitReply struct {
@@ -260,47 +296,88 @@ type mergedCheckWaitReply struct {
 	BaseSettlement checkWaitRecordVersion `json:"base_settlement"`
 }
 
-func (latest *checkWaitResult) observe(msg *nats.Msg, subject string, wait listenerwire.CheckWait) {
+func checkWaitPayload(subject, messageSubject string, data []byte) string {
 	var envelope contracts.Envelope
-	if msg.Subject != subject || json.Unmarshal(msg.Data, &envelope) != nil || envelope.Source != "github" || envelope.Topic != subject {
-		return
+	if messageSubject != subject || json.Unmarshal(data, &envelope) != nil || envelope.Source != "github" || envelope.Topic != subject {
+		return ""
 	}
-	payload := []byte(envelope.Payload)
+	return envelope.Payload
+}
+
+func (latest *checkWaitResult) observe(msg *nats.Msg, subject string, wait listenerwire.CheckWait, sequence uint64) {
+	payload := []byte(checkWaitPayload(subject, msg.Subject, msg.Data))
 	settlement, match := wait.Match(payload)
 	if !match {
-		return
-	}
-	// A repeated payload can carry a pre-reset generation even after a newer verdict was accepted.
-	digest := sha256.Sum256(payload)
-	if _, seen := latest.observed[digest]; seen {
 		return
 	}
 	var summary cistore.Summary
 	if json.Unmarshal(payload, &summary) != nil {
 		return
 	}
+	digest := sha256.Sum256(payload)
+	if latest.versions == nil {
+		latest.versions = make(map[checkWaitRecordVersion]checkWaitStoredSettlement)
+	}
+	latest.versions[checkWaitVersion(summary)] = checkWaitStoredSettlement{sequence: sequence, digest: digest}
+	// A repeated payload can carry a pre-reset generation even after a newer verdict was accepted.
+	if _, seen := latest.observed[digest]; seen {
+		return
+	}
 	if latest.observed == nil {
 		latest.observed = make(map[[sha256.Size]byte]struct{})
 	}
 	latest.observed[digest] = struct{}{}
-	if latest.payload != "" {
-		held, incoming := latest.evidence, checkWaitEvidenceOf(summary)
-		if held.primary == nil {
-			held = checkWaitEvidenceOf(latest.summary)
-		}
+	latest.fold(string(payload), settlement, summary, false)
+}
+
+func (latest *checkWaitResult) selectBase(ctx context.Context, client *bus.Client, subject string, wait listenerwire.CheckWait, version checkWaitRecordVersion) (bool, error) {
+	if latest.baseVersion() == version {
+		return true, nil
+	}
+	observation, seen := latest.versions[version]
+	if !seen {
+		return false, nil
+	}
+	readCtx, cancel := context.WithTimeout(ctx, bus.RequestTimeout)
+	defer cancel()
+	message, err := client.StoredCopyAt(readCtx, observation.sequence)
+	if err != nil {
+		return false, err
+	}
+	payload := []byte(checkWaitPayload(subject, message.Subject, message.Data))
+	settlement, match := wait.Match(payload)
+	var summary cistore.Summary
+	if !match || sha256.Sum256(payload) != observation.digest ||
+		json.Unmarshal(payload, &summary) != nil || checkWaitVersion(summary) != version {
+		return false, errors.New("the observed check settlement changed in the notification stream")
+	}
+	latest.fold(string(payload), settlement, summary, true)
+	return true, nil
+}
+
+func (latest *checkWaitResult) fold(payload string, settlement listenerwire.CheckWaitSettlement, summary cistore.Summary, authoritative bool) {
+	source := &checkWaitEvidenceSource{generation: settlement.Generation, attempts: make(map[string]int64, len(settlement.CheckRuns))}
+	for _, run := range settlement.CheckRuns {
+		source.attempts[run.Name] = run.ID
+	}
+	incoming := checkWaitEvidenceOf(summary, source)
+	if latest.payload == "" {
+		latest.evidence = incoming
+	} else {
+		held := latest.evidence
 		order := cievidence.CompareAttemptIDs(latest.attemptIDs, settlement.CheckRuns, func(run listenerwire.CheckWaitRun) (string, int64) {
 			return run.Name, run.ID
 		})
-		if order == cievidence.AttemptSetOlder || (order == cievidence.AttemptSetEqual && settlement.Generation <= latest.generation) {
-			latest.merged = latest.mergeEvidence(&latest.summary, held, incoming, summary.Statuses) || latest.merged
+		if !authoritative && (order == cievidence.AttemptSetOlder || (order == cievidence.AttemptSetEqual && settlement.Generation <= latest.source.generation)) {
+			latest.merged = latest.mergeEvidence(&latest.summary, held, incoming, summary.Statuses, latest.source) || latest.merged
 			return
 		}
 		primaryChanged := mergeCheckWaitSummary(latest.summary, &summary)
-		latest.merged = latest.mergeEvidence(&summary, incoming, held, latest.summary.Statuses) || primaryChanged
+		latest.merged = latest.mergeEvidence(&summary, incoming, held, latest.summary.Statuses, source) || primaryChanged
 	}
-	latest.payload = envelope.Payload
+	latest.payload = payload
 	latest.summary = summary
-	latest.generation = settlement.Generation
+	latest.source = source
 	if latest.attemptIDs == nil {
 		latest.attemptIDs = make(map[string]int64, len(settlement.CheckRuns))
 	}
@@ -350,11 +427,32 @@ func mergeCheckWaitSummary(held cistore.Summary, incoming *cistore.Summary) bool
 
 type checkWaitObservedRun struct {
 	cistore.CheckRunRef
-	group                string
-	groupGeneration      uint64
-	conclusionGeneration uint64
-	reportedGroup        bool
-	reportedConclusion   bool
+	group            string
+	groupSource      *checkWaitEvidenceSource
+	conclusionSource *checkWaitEvidenceSource
+}
+
+type checkWaitEvidenceSource struct {
+	generation uint64
+	attempts   map[string]int64
+}
+
+func preferCheckWaitVerdict(held, incoming, selected *checkWaitEvidenceSource) bool {
+	if incoming == nil || held == incoming {
+		return false
+	}
+	if held == nil || incoming == selected {
+		return true
+	}
+	if held == selected || incoming.generation <= held.generation {
+		return false
+	}
+	for name, id := range incoming.attempts {
+		if id < held.attempts[name] {
+			return false
+		}
+	}
+	return true
 }
 
 type checkWaitEvidence struct {
@@ -363,20 +461,20 @@ type checkWaitEvidence struct {
 	prior   []checkWaitObservedRun
 }
 
-func checkWaitEvidenceOf(summary cistore.Summary) checkWaitEvidence {
+func checkWaitEvidenceOf(summary cistore.Summary, source *checkWaitEvidenceSource) checkWaitEvidence {
 	groups := checkWaitReportedGroups(summary)
 	observe := func(run cistore.CheckRunRef, group string) checkWaitObservedRun {
 		if explicit := checkWaitConclusionGroup(cievidence.Conclusion(run.Conclusion)); explicit != "" {
 			group = explicit
 		}
-		return checkWaitObservedRun{
-			CheckRunRef:          run,
-			group:                group,
-			groupGeneration:      summary.Generation,
-			conclusionGeneration: summary.Generation,
-			reportedGroup:        group != "",
-			reportedConclusion:   run.Conclusion != "",
+		observed := checkWaitObservedRun{CheckRunRef: run, group: group}
+		if group != "" {
+			observed.groupSource = source
 		}
+		if run.Conclusion != "" {
+			observed.conclusionSource = source
+		}
+		return observed
 	}
 	evidence := checkWaitEvidence{primary: make([]checkWaitObservedRun, 0, len(summary.CheckRuns))}
 	for _, run := range summary.CheckRuns {
@@ -399,7 +497,7 @@ func checkWaitEvidenceOf(summary cistore.Summary) checkWaitEvidence {
 	return evidence
 }
 
-func mergeCheckWaitRun(held, incoming checkWaitObservedRun, keepReportedVerdict bool) checkWaitObservedRun {
+func mergeCheckWaitRun(held, incoming checkWaitObservedRun, selected *checkWaitEvidenceSource) checkWaitObservedRun {
 	if incoming.ID > held.ID {
 		return incoming
 	}
@@ -409,33 +507,29 @@ func mergeCheckWaitRun(held, incoming checkWaitObservedRun, keepReportedVerdict 
 	if held.AppID == 0 {
 		held.AppID = incoming.AppID
 	}
-	keepGroup := keepReportedVerdict && held.reportedGroup
-	if incoming.group != "" && (held.group == "" || !keepGroup && incoming.groupGeneration > held.groupGeneration) {
-		held.group, held.groupGeneration = incoming.group, incoming.groupGeneration
-		held.reportedGroup = false
+	if preferCheckWaitVerdict(held.groupSource, incoming.groupSource, selected) {
+		held.group, held.groupSource = incoming.group, incoming.groupSource
 	}
 	compatible := func(conclusion string) bool {
 		return held.group == "" || held.group == checkWaitConclusionGroup(cievidence.Conclusion(conclusion))
 	}
 	if !compatible(held.Conclusion) {
 		held.Conclusion = ""
-		held.reportedConclusion = false
+		held.conclusionSource = nil
 	}
-	keepConclusion := keepReportedVerdict && held.reportedConclusion
 	if incoming.Conclusion != "" && compatible(incoming.Conclusion) &&
-		(held.Conclusion == "" || !keepConclusion && incoming.conclusionGeneration > held.conclusionGeneration) {
-		held.Conclusion, held.conclusionGeneration = incoming.Conclusion, incoming.conclusionGeneration
-		held.reportedConclusion = false
+		preferCheckWaitVerdict(held.conclusionSource, incoming.conclusionSource, selected) {
+		held.Conclusion, held.conclusionSource = incoming.Conclusion, incoming.conclusionSource
 	}
 	return held
 }
 
-func (latest *checkWaitResult) mergeEvidence(reply *cistore.Summary, preferred, other checkWaitEvidence, otherStatuses []cistore.StatusRef) bool {
+func (latest *checkWaitResult) mergeEvidence(reply *cistore.Summary, preferred, other checkWaitEvidence, otherStatuses []cistore.StatusRef, selected *checkWaitEvidenceSource) bool {
 	primary := make(map[string]checkWaitObservedRun, len(reply.CheckRuns))
 	// An advancing attempt set can reset the generation of a reported verdict.
 	for _, runs := range [][]checkWaitObservedRun{preferred.primary, other.primary} {
 		for _, run := range runs {
-			primary[run.Name] = mergeCheckWaitRun(primary[run.Name], run, true)
+			primary[run.Name] = mergeCheckWaitRun(primary[run.Name], run, selected)
 		}
 	}
 	next := checkWaitEvidence{primary: make([]checkWaitObservedRun, 0, len(reply.CheckRuns))}
@@ -443,7 +537,7 @@ func (latest *checkWaitResult) mergeEvidence(reply *cistore.Summary, preferred, 
 		next.primary = append(next.primary, primary[run.Name])
 	}
 
-	next.apps = mergeCheckWaitAppRuns(primary, preferred.apps, other.apps)
+	next.apps = mergeCheckWaitAppRuns(primary, preferred.apps, other.apps, selected)
 	apps := make([]cistore.CheckRunRef, 0, len(next.apps))
 	for _, run := range next.apps {
 		apps = append(apps, run.CheckRunRef)
@@ -459,7 +553,7 @@ func (latest *checkWaitResult) mergeEvidence(reply *cistore.Summary, preferred, 
 				(run.Conclusion == "" && run.group == "skipped") {
 				continue
 			}
-			prior[run.Name] = mergeCheckWaitRun(prior[run.Name], run, false)
+			prior[run.Name] = mergeCheckWaitRun(prior[run.Name], run, selected)
 		}
 	}
 	var concluded []cistore.ConcludedRunRef
@@ -487,7 +581,7 @@ func (latest *checkWaitResult) mergeEvidence(reply *cistore.Summary, preferred, 
 	return changed
 }
 
-func mergeCheckWaitAppRuns(primary map[string]checkWaitObservedRun, preferred, other []checkWaitObservedRun) []checkWaitObservedRun {
+func mergeCheckWaitAppRuns(primary map[string]checkWaitObservedRun, preferred, other []checkWaitObservedRun, source *checkWaitEvidenceSource) []checkWaitObservedRun {
 	sets := [][]checkWaitObservedRun{preferred, other}
 	appOf := make(map[uint64]uint64)
 	for _, runs := range sets {
@@ -509,13 +603,13 @@ func mergeCheckWaitAppRuns(primary map[string]checkWaitObservedRun, preferred, o
 			}
 			selected := primary[run.Name]
 			if selected.ID == run.ID {
-				run = mergeCheckWaitRun(selected, run, true)
+				run = mergeCheckWaitRun(selected, run, source)
 			}
 			if run.AppID == 0 && selected.ID != run.ID {
 				continue
 			}
 			k := key{run.Name, run.AppID}
-			latest[k] = mergeCheckWaitRun(latest[k], run, false)
+			latest[k] = mergeCheckWaitRun(latest[k], run, source)
 		}
 	}
 	return slices.SortedFunc(maps.Values(latest), func(a, b checkWaitObservedRun) int {

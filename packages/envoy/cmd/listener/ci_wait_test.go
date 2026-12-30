@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/testexec"
 )
 
@@ -45,10 +46,7 @@ func TestCIWaitMatchesStoredHeadAndNeverReportsAnAbsentHead(t *testing.T) {
 	const head = "1234567890abcdef1234567890abcdef12345678"
 	const other = "a234567890abcdef1234567890abcdef12345678"
 	const subject = "notifications.github.example.repo.pr.42.checks"
-	payload := func(sha string) string {
-		return fmt.Sprintf(`{"kind":"checks","repo":"example/repo","number":"42","sha":%q,"check_runs":[{"name":"test","id":12,"conclusion":"success"}]}`, sha)
-	}
-	publish(t, client, newEnvelope("github", subject, payload(head)))
+	payload := publishCIWaitFixture(t, client, subject, "example/repo", 42, head)
 
 	for _, test := range []struct {
 		name     string
@@ -73,8 +71,8 @@ func TestCIWaitMatchesStoredHeadAndNeverReportsAnAbsentHead(t *testing.T) {
 			if recorder.Code != test.want {
 				t.Fatalf("HTTP %d %s, want %d", recorder.Code, recorder.Body, test.want)
 			}
-			if test.want == http.StatusOK && strings.TrimSpace(recorder.Body.String()) != payload(test.sha) {
-				t.Fatalf("got %s, want %s", recorder.Body, payload(test.sha))
+			if test.want == http.StatusOK && strings.TrimSpace(recorder.Body.String()) != payload {
+				t.Fatalf("got %s, want %s", recorder.Body, payload)
 			}
 		})
 	}
@@ -96,20 +94,197 @@ func TestCIWaitMatchesStoredHeadAndNeverReportsAnAbsentHead(t *testing.T) {
 			count := client.Connection().NumSubscriptions()
 			return count, count > before
 		})
-		publish(t, client, newEnvelope("github", subject, payload(other)))
+		live := publishCIWaitFixture(t, client, subject, "example/repo", 42, other)
 		recorder := testwait.Receive(t, "live settlement", answer)
-		if recorder.Code != http.StatusOK || strings.TrimSpace(recorder.Body.String()) != payload(other) {
-			t.Fatalf("live settlement returned HTTP %d %s, want %s", recorder.Code, recorder.Body, payload(other))
+		if recorder.Code != http.StatusOK || strings.TrimSpace(recorder.Body.String()) != live {
+			t.Fatalf("live settlement returned HTTP %d %s, want %s", recorder.Code, recorder.Body, live)
 		}
 	})
 	t.Run("stored target before a late unrelated settlement", func(t *testing.T) {
 		recorder := httptest.NewRecorder()
 		request := httptest.NewRequest(http.MethodGet, "/v1/github/checks/wait?repo=example%2Frepo&pr=42&sha="+head+"&timeout=2s", nil)
 		mux.ServeHTTP(recorder, request)
-		if recorder.Code != http.StatusOK || strings.TrimSpace(recorder.Body.String()) != payload(head) {
-			t.Fatalf("stored target returned HTTP %d %s, want %s", recorder.Code, recorder.Body, payload(head))
+		if recorder.Code != http.StatusOK || strings.TrimSpace(recorder.Body.String()) != payload {
+			t.Fatalf("stored target returned HTTP %d %s, want %s", recorder.Code, recorder.Body, payload)
 		}
 	})
+}
+
+func TestCIWaitChecksTheCurrentAttemptBeforeReturningRetainedSettlement(t *testing.T) {
+	t.Parallel()
+	client := setupPublishTestClient(t)
+	logger := logging.New("ci-wait-current-test")
+	store, err := cistore.Open(t.Context(), client.Connection(), logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(store.StopWatch)
+	js, err := client.Connection().JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	records, err := js.KeyValue(bus.CIStateBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const sha = "1234567890abcdef1234567890abcdef12345678"
+	const subject = "notifications.github.example.repo.pr.42.checks"
+	key := cistore.Key("example", "repo", "42", sha)
+	settled := cistore.State{
+		Owner: "example", Repo: "repo", Number: "42", SHA: sha, Generation: 1,
+		SettledEmitted: true, EmittedCount: 1,
+		Checks: map[string]cistore.Check{"build": {Name: "build", Status: "completed", Conclusion: "success", CheckRunID: 20}},
+	}
+	payload, err := json.Marshal(cistore.SummaryOf(settled))
+	if err != nil {
+		t.Fatal(err)
+	}
+	publish(t, client, newEnvelope("github", subject, string(payload)))
+	mux := http.NewServeMux()
+	registerV1Routes(mux, &listenerDeps{client: client, ciStore: store}, "ci-wait-test", logger)
+	for _, tc := range []struct {
+		name    string
+		current *cistore.State
+		want    int
+	}{
+		{"unknown current record", nil, http.StatusServiceUnavailable},
+		{"current settlement", &settled, http.StatusOK},
+		{"new run awaiting completion", &cistore.State{
+			Owner: "example", Repo: "repo", Number: "42", SHA: sha, Generation: 2, EmittedCount: 1,
+			Checks: map[string]cistore.Check{"build": {Name: "build", Status: "queued", CheckRunID: 21}},
+		}, http.StatusRequestTimeout},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.current != nil {
+				data, err := json.Marshal(tc.current)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := records.Put(key, data); err != nil {
+					t.Fatal(err)
+				}
+			}
+			req := httptest.NewRequest(http.MethodGet, "/v1/github/checks/wait?repo=example%2Frepo&pr=42&sha="+sha+"&timeout=1s", nil)
+			reply := httptest.NewRecorder()
+			mux.ServeHTTP(reply, req)
+			if reply.Code != tc.want {
+				t.Fatalf("HTTP %d %s, want %d", reply.Code, reply.Body, tc.want)
+			}
+			if tc.want == http.StatusOK && reply.Body.String() != string(payload) {
+				t.Fatalf("settlement %s, want %s", reply.Body, payload)
+			}
+		})
+	}
+	req := httptest.NewRequest(http.MethodGet, "/v1/github/checks/wait?repo=example%2Frepo&pr=42&sha="+sha+"&timeout=5s", nil)
+	answer := startCIWaitForCredential(t, client, mux, req, subject)
+	settled.Generation = 3
+	settled.Checks["build"] = cistore.Check{Name: "build", Status: "completed", Conclusion: "failure", CheckRunID: 21}
+	data, err := json.Marshal(settled)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := records.Put(key, data); err != nil {
+		t.Fatal(err)
+	}
+	replacement, err := json.Marshal(cistore.SummaryOf(settled))
+	if err != nil {
+		t.Fatal(err)
+	}
+	publish(t, client, newEnvelope("github", subject, string(replacement)))
+	reply := testwait.Receive(t, "the rerun's settlement", answer)
+	if reply.Code != http.StatusOK || reply.Body.String() != string(replacement) {
+		t.Fatalf("HTTP %d %s, want the rerun's settlement %s", reply.Code, reply.Body, replacement)
+	}
+}
+
+func TestCIWaitSelectsCurrentSnapshotWhenTheAttemptIDsAreEqual(t *testing.T) {
+	t.Parallel()
+	client := setupPublishTestClient(t)
+	records, err := bus.EnsureKeyValue(t.Context(), client.Connection(), client.JS(), &nats.KeyValueConfig{
+		Bucket: bus.CIStateBucket, Storage: nats.FileStorage, TTL: bus.CIStateBucketMaxAge,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	registerV1Routes(mux, &listenerDeps{client: client}, "ci-wait-reset", logging.New("ci-wait-reset"))
+	const sha = "1234567890abcdef1234567890abcdef12345678"
+	for _, tc := range []struct {
+		name       string
+		number     string
+		generation uint64
+	}{
+		{"generation reset", "42", 1},
+		{"equal generation", "43", 8},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			subject := "notifications.github.example.repo.pr." + tc.number + ".checks"
+			state := cistore.State{
+				Owner: "example", Repo: "repo", Number: tc.number, SHA: sha, Generation: 8,
+				SettledEmitted: true, EmittedCount: 1,
+				Checks: map[string]cistore.Check{"build": {Name: "build", Status: "completed", Conclusion: "success", CheckRunID: 20}},
+			}
+			old, err := json.Marshal(cistore.SummaryOf(state))
+			if err != nil {
+				t.Fatal(err)
+			}
+			publish(t, client, newEnvelope("github", subject, string(old)))
+			state.Generation = tc.generation
+			state.Checks["build"] = cistore.Check{Name: "build", Status: "completed", Conclusion: "failure", CheckRunID: 20}
+			data, err := json.Marshal(state)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := records.Put(cistore.Key(state.Owner, state.Repo, state.Number, state.SHA), data); err != nil {
+				t.Fatal(err)
+			}
+			current, err := json.Marshal(cistore.SummaryOf(state))
+			if err != nil {
+				t.Fatal(err)
+			}
+			publish(t, client, newEnvelope("github", subject, string(current)))
+			publish(t, client, newEnvelope("github", subject, string(old)))
+			req := httptest.NewRequest(http.MethodGet, "/v1/github/checks/wait?repo=example%2Frepo&pr="+tc.number+"&sha="+sha+"&timeout=2s", nil)
+			reply := httptest.NewRecorder()
+			mux.ServeHTTP(reply, req)
+			if reply.Code != http.StatusOK || reply.Body.String() != string(current) {
+				t.Fatalf("HTTP %d %s, want current settlement %s", reply.Code, reply.Body, current)
+			}
+		})
+	}
+}
+
+func TestCIWaitRefusesAnObsoleteRecordUnderAnotherSpelling(t *testing.T) {
+	t.Parallel()
+	client := setupPublishTestClient(t)
+	const sha, repo, number = "1234567890abcdef1234567890abcdef12345678", "example/repo", "42"
+	const subject = "notifications.github.example.repo.pr.42.checks"
+	publishCIWaitFixture(t, client, subject, repo, 42, sha)
+	records, err := bus.EnsureKeyValue(t.Context(), client.Connection(), client.JS(), &nats.KeyValueConfig{
+		Bucket: bus.CIStateBucket, Storage: nats.FileStorage, TTL: bus.CIStateBucketMaxAge,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	alternate := cistore.State{
+		Owner: "Example", Repo: "Repo", Number: number, SHA: sha, Generation: 2,
+		Checks: map[string]cistore.Check{"test": {Name: "test", Status: "completed", Conclusion: "failure", CheckRunID: 13}},
+	}
+	data, err := json.Marshal(alternate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := records.Put(cistore.Key(alternate.Owner, alternate.Repo, number, sha), data); err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	registerV1Routes(mux, &listenerDeps{client: client}, "ci-wait-spelling", logging.New("ci-wait-spelling"))
+	req := httptest.NewRequest(http.MethodGet, "/v1/github/checks/wait?repo="+repo+"&pr="+number+"&sha="+sha+"&timeout=5s", nil)
+	reply := httptest.NewRecorder()
+	mux.ServeHTTP(reply, req)
+	if reply.Code != http.StatusServiceUnavailable || strings.Contains(reply.Body.String(), `"check_runs"`) {
+		t.Fatalf("HTTP %d %s, want unavailable while the exact subject lacks the current verdict", reply.Code, reply.Body)
+	}
 }
 
 func TestCIWaitChecksTheExactRepositoryNameAtTheEdge(t *testing.T) {
@@ -118,17 +293,14 @@ func TestCIWaitChecksTheExactRepositoryNameAtTheEdge(t *testing.T) {
 	token := rig.personToken("ses_check_wait", "PRIV")
 	const sha = "1234567890abcdef1234567890abcdef12345678"
 	const subject = "notifications.github.acme.visible_repo.pr.42.checks"
-	payload := func(repo string) string {
-		return fmt.Sprintf(`{"kind":"checks","repo":%q,"number":"42","sha":%q,"check_runs":[{"name":"test","id":12,"conclusion":"success"}]}`, repo, sha)
-	}
-	publish(t, rig.harness.client, newEnvelope("github", subject, payload("acme/visible.repo")))
+	publishCIWaitFixture(t, rig.harness.client, subject, "acme/visible.repo", 42, sha)
 	reply := rig.call(t, http.MethodGet, token, "/v1/github/checks/wait?repo=acme%2Fvisible.repo&pr=42&sha="+sha+"&timeout=5s", "")
 	if reply.Code != http.StatusForbidden {
 		t.Errorf("repository absent from the caller's project: HTTP %d %s, want 403", reply.Code, reply.Body)
 	}
-	publish(t, rig.harness.client, newEnvelope("github", subject, payload("acme/visible_repo")))
+	payload := publishCIWaitFixture(t, rig.harness.client, subject, "acme/visible_repo", 42, sha)
 	reply = rig.call(t, http.MethodGet, token, "/v1/github/checks/wait?repo=acme%2Fvisible_repo&pr=42&sha="+sha+"&timeout=5s", "")
-	if reply.Code != http.StatusOK || strings.TrimSpace(reply.Body.String()) != payload("acme/visible_repo") {
+	if reply.Code != http.StatusOK || strings.TrimSpace(reply.Body.String()) != payload {
 		t.Fatalf("repository in the caller's project: HTTP %d %s, want its settlement", reply.Code, reply.Body)
 	}
 }
@@ -139,8 +311,7 @@ func TestCIWaitReportsADeniedConsumerGrant(t *testing.T) {
 	publisher := setupPublishTestClientOn(t, adminURL)
 	const head = "1234567890abcdef1234567890abcdef12345678"
 	const subject = "notifications.github.example.repo.pr.42.checks"
-	const payload = `{"kind":"checks","repo":"example/repo","number":"42","sha":"` + head + `","check_runs":[{"name":"test","id":12,"conclusion":"success"}]}`
-	publish(t, publisher, newEnvelope("github", subject, payload))
+	payload := publishCIWaitFixture(t, publisher, subject, "example/repo", 42, head)
 
 	for _, tc := range []struct {
 		name, url string
@@ -230,8 +401,7 @@ func TestCIWaitReportsShortWaitAdmissionRefusals(t *testing.T) {
 func TestCIWaitOrdersSettlementsForOneSHA(t *testing.T) {
 	t.Parallel()
 	client := setupPublishTestClient(t)
-	mux := http.NewServeMux()
-	registerV1Routes(mux, &listenerDeps{client: client}, "ci-wait-test", logging.New("ci-wait-test"))
+	mux := ciWaitReplayHandler(client)
 	const head = "1234567890abcdef1234567890abcdef12345678"
 	for i, tc := range []struct {
 		name         string
@@ -307,8 +477,7 @@ func TestCIWaitOrdersSettlementsForOneSHA(t *testing.T) {
 func TestCIWaitMergesRetainedCheckRuns(t *testing.T) {
 	t.Parallel()
 	client := setupPublishTestClient(t)
-	mux := http.NewServeMux()
-	registerV1Routes(mux, &listenerDeps{client: client}, "ci-wait-test", logging.New("ci-wait-test"))
+	mux := ciWaitReplayHandler(client)
 	const head = "1234567890abcdef1234567890abcdef12345678"
 	const first = `"generation":8,"snapshot":"first","check_runs":[{"name":"build","id":20,"conclusion":"failure"},{"name":"test","id":10,"conclusion":"success"}],"failed":{"count":1,"checks":["build"]},"passed":{"count":1,"checks":["test"]},"failing_checks":[{"name":"build","url":"https://example.com/build/20"}]`
 	for i, tc := range []struct {
@@ -379,8 +548,7 @@ func TestCIWaitMergesRetainedCheckRuns(t *testing.T) {
 func TestCIWaitPreservesIndependentSettlementEvidence(t *testing.T) {
 	t.Parallel()
 	client := setupPublishTestClient(t)
-	mux := http.NewServeMux()
-	registerV1Routes(mux, &listenerDeps{client: client}, "ci-wait-test", logging.New("ci-wait-test"))
+	mux := ciWaitReplayHandler(client)
 	const head = "1234567890abcdef1234567890abcdef12345678"
 	const oldTime = "2026-01-01T12:00:00Z"
 	const newTime = "2026-01-01T12:00:01Z"
@@ -388,6 +556,7 @@ func TestCIWaitPreservesIndependentSettlementEvidence(t *testing.T) {
 		name          string
 		observations  []string
 		wantRunID     uint64
+		wantLintID    uint64
 		wantApps      []cistore.CheckRunRef
 		wantConcluded []cistore.ConcludedRunRef
 		wantStatuses  []cistore.StatusRef
@@ -493,6 +662,43 @@ func TestCIWaitPreservesIndependentSettlementEvidence(t *testing.T) {
 			wantConcluded: []cistore.ConcludedRunRef{{Name: "build", ID: 20, Conclusion: "failure", Group: "failed"}},
 		},
 		{
+			name: "reset keeps selected independent App verdict",
+			observations: []string{
+				`"generation":8,"check_runs":[{"name":"build","id":30,"app_id":1,"conclusion":"success"},{"name":"lint","id":40,"conclusion":"success"}],"check_runs_by_app":[{"name":"build","id":30,"app_id":1,"conclusion":"success"},{"name":"build","id":20,"app_id":2,"conclusion":"success"},{"name":"lint","id":40,"conclusion":"success"}]`,
+				`"generation":1,"check_runs":[{"name":"build","id":30,"app_id":1,"conclusion":"success"},{"name":"lint","id":41,"conclusion":"success"}],"check_runs_by_app":[{"name":"build","id":30,"app_id":1,"conclusion":"success"},{"name":"build","id":20,"app_id":2,"conclusion":"failure"},{"name":"lint","id":41,"conclusion":"success"}]`,
+			},
+			wantRunID:  30,
+			wantLintID: 41,
+			wantApps: []cistore.CheckRunRef{
+				{Name: "build", ID: 30, AppID: 1, Conclusion: "success"},
+				{Name: "build", ID: 20, AppID: 2, Conclusion: "failure"},
+				{Name: "lint", ID: 41, Conclusion: "success"},
+			},
+		},
+		{
+			name: "reset keeps selected prior verdict",
+			observations: []string{
+				`"generation":8,"check_runs":[{"name":"build","id":20,"conclusion":"success"}]`,
+				`"generation":1,"check_runs":[{"name":"build","id":21,"conclusion":"skipped"}],"concluded_runs":[{"name":"build","id":20,"conclusion":"failure","group":"failed"}]`,
+			},
+			wantRunID:     21,
+			wantConcluded: []cistore.ConcludedRunRef{{Name: "build", ID: 20, Conclusion: "failure", Group: "failed"}},
+		},
+		{
+			name: "later correction in the selected record survives a pre-reset replay",
+			observations: []string{
+				`"generation":8,"check_runs":[{"name":"build","id":30,"app_id":1,"conclusion":"success"}],"check_runs_by_app":[{"name":"build","id":30,"app_id":1,"conclusion":"success"},{"name":"build","id":20,"app_id":2,"conclusion":"success"}]`,
+				`"generation":1,"check_runs":[{"name":"build","id":31,"app_id":1,"conclusion":"success"}],"check_runs_by_app":[{"name":"build","id":31,"app_id":1,"conclusion":"success"},{"name":"build","id":20,"app_id":2,"conclusion":"failure"}]`,
+				`"generation":2,"check_runs":[{"name":"build","id":31,"app_id":1,"conclusion":"success"}],"check_runs_by_app":[{"name":"build","id":31,"app_id":1,"conclusion":"success"},{"name":"build","id":20,"app_id":2,"conclusion":"timed_out"}]`,
+				`"generation":9,"check_runs":[{"name":"build","id":30,"app_id":1,"conclusion":"success"}],"check_runs_by_app":[{"name":"build","id":30,"app_id":1,"conclusion":"success"},{"name":"build","id":20,"app_id":2,"conclusion":"success"}]`,
+			},
+			wantRunID: 31,
+			wantApps: []cistore.CheckRunRef{
+				{Name: "build", ID: 31, AppID: 1, Conclusion: "success"},
+				{Name: "build", ID: 20, AppID: 2, Conclusion: "timed_out"},
+			},
+		},
+		{
 			name: "newer status on a stale check attempt",
 			observations: []string{
 				`"generation":8,"check_runs":[{"name":"build","id":20,"conclusion":"success"}],"statuses":[{"context":"policy","state":"success","created_at":"` + oldTime + `"}]`,
@@ -516,8 +722,16 @@ func TestCIWaitPreservesIndependentSettlementEvidence(t *testing.T) {
 			if reply.Code != http.StatusOK || json.Unmarshal(reply.Body.Bytes(), &result) != nil {
 				t.Fatalf("HTTP %d %s, want a check settlement", reply.Code, reply.Body)
 			}
-			if len(result.CheckRuns) != 1 || result.CheckRuns[0].ID != tc.wantRunID {
-				t.Fatalf("check runs %+v, want build run %d", result.CheckRuns, tc.wantRunID)
+			wantIDs := []uint64{tc.wantRunID}
+			if tc.wantLintID != 0 {
+				wantIDs = append(wantIDs, tc.wantLintID)
+			}
+			var gotIDs []uint64
+			for _, run := range result.CheckRuns {
+				gotIDs = append(gotIDs, run.ID)
+			}
+			if !slices.Equal(gotIDs, wantIDs) {
+				t.Fatalf("check run IDs %v, want %v", gotIDs, wantIDs)
 			}
 			if !slices.Equal(result.CheckRunsByApp, tc.wantApps) {
 				t.Errorf("check runs by App %+v, want %+v", result.CheckRunsByApp, tc.wantApps)
@@ -535,8 +749,7 @@ func TestCIWaitPreservesIndependentSettlementEvidence(t *testing.T) {
 func TestCIWaitKeepsAppVerdictAcrossGenerationReset(t *testing.T) {
 	t.Parallel()
 	client := setupPublishTestClient(t)
-	mux := http.NewServeMux()
-	registerV1Routes(mux, &listenerDeps{client: client}, "ci-wait-test", logging.New("ci-wait-test"))
+	mux := ciWaitReplayHandler(client)
 	const head = "1234567890abcdef1234567890abcdef12345678"
 	const first = `"generation":8,"check_runs":[{"name":"build","id":20,"app_id":7,"conclusion":"success"},{"name":"lint","id":30,"app_id":8,"conclusion":"success"}],"check_runs_by_app":[{"name":"build","id":19,"app_id":6,"conclusion":"success"},{"name":"build","id":20,"app_id":7,"conclusion":"success"},{"name":"lint","id":30,"app_id":8,"conclusion":"success"}],"passed":{"count":2,"checks":["build","lint"]}`
 	for i, tc := range []struct {
@@ -581,8 +794,7 @@ func TestCIWaitKeepsAppVerdictAcrossGenerationReset(t *testing.T) {
 func TestCIWaitUpdatesBorrowedConclusionAfterGenerationReset(t *testing.T) {
 	t.Parallel()
 	client := setupPublishTestClient(t)
-	mux := http.NewServeMux()
-	registerV1Routes(mux, &listenerDeps{client: client}, "ci-wait-test", logging.New("ci-wait-test"))
+	mux := ciWaitReplayHandler(client)
 	const head = "1234567890abcdef1234567890abcdef12345678"
 	const skipped = `"generation":3,"check_runs":[{"name":"build","id":20,"app_id":7,"conclusion":"skipped"},{"name":"lint","id":30,"app_id":8,"conclusion":"success"}],"skipped":{"count":1,"checks":["build"]},"concluded_runs":[{"name":"build","id":19,"conclusion":"failure","group":"failed"}]`
 	const neutral = `"generation":4,"check_runs":[{"name":"build","id":20,"app_id":7,"conclusion":"neutral"},{"name":"lint","id":30,"app_id":8,"conclusion":"success"}],"skipped":{"count":1,"checks":["build"]}`
@@ -631,8 +843,7 @@ func TestCIWaitUpdatesBorrowedConclusionAfterGenerationReset(t *testing.T) {
 func TestCIWaitIgnoresAnExactReplayAcrossGenerationReset(t *testing.T) {
 	t.Parallel()
 	client := setupPublishTestClient(t)
-	mux := http.NewServeMux()
-	registerV1Routes(mux, &listenerDeps{client: client}, "ci-wait-test", logging.New("ci-wait-test"))
+	mux := ciWaitReplayHandler(client)
 	const head = "1234567890abcdef1234567890abcdef12345678"
 	const beforeReset = `"generation":8,"check_runs":[{"name":"build","id":20,"app_id":7,"conclusion":"success"},{"name":"lint","id":30,"app_id":8,"conclusion":"success"}]`
 	const reset = `"generation":1,"check_runs":[{"name":"build","id":20,"app_id":7,"conclusion":"failure"},{"name":"lint","id":31,"app_id":8,"conclusion":"success"}],"failed":{"count":1,"checks":["build"]}`
@@ -678,6 +889,16 @@ func TestCIWaitReportsDeliveryLossAndTimeoutToLegion(t *testing.T) {
 	if err := testexec.WriteFile(filepath.Join(dir, "dispatch"), []byte("#!/bin/sh\nprintf 'Authorization: Bearer fixture\\n'\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
+	gh := filepath.Join(dir, "gh")
+	ghCalled := filepath.Join(dir, "gh-called")
+	if err := testexec.WriteFile(gh, []byte("#!/bin/sh\ntouch \"$WAIT_CI_GH_CALLED\"\nexit 99\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := os.Stat(ghCalled); !os.IsNotExist(err) {
+			t.Errorf("wait invoked GitHub CLI or its marker could not be checked: %v", err)
+		}
+	})
 	const head = "1234567890abcdef1234567890abcdef12345678"
 	const subject = "notifications.github.example.repo.pr.42.checks"
 	type result struct {
@@ -687,7 +908,8 @@ func TestCIWaitReportsDeliveryLossAndTimeoutToLegion(t *testing.T) {
 	run := func(t *testing.T, address string, timeout time.Duration) <-chan result {
 		t.Helper()
 		cmd := exec.CommandContext(testwait.Context(t), binary, "gh", "wait-ci", "--repo", "example/repo", "--pr", "42", "--sha", head, "--timeout", timeout.String())
-		cmd.Env = append(os.Environ(), "ENVOY_URL="+address, "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+		cmd.Env = append(os.Environ(), "ENVOY_URL="+address, "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"),
+			"LEGION_GH_PATH="+gh, "WAIT_CI_GH_CALLED="+ghCalled)
 		done := make(chan result, 1)
 		go func() {
 			output, err := cmd.CombinedOutput()
@@ -702,6 +924,18 @@ func TestCIWaitReportsDeliveryLossAndTimeoutToLegion(t *testing.T) {
 			t.Fatalf("legion gh wait-ci ended with %v and output %q, want exit %d and %q", answer.err, answer.output, code, message)
 		}
 	}
+	t.Run("current retained settlement", func(t *testing.T) {
+		client := setupPublishTestClient(t)
+		mux := http.NewServeMux()
+		registerV1Routes(mux, &listenerDeps{client: client}, "ci-wait-live", logging.New("ci-wait-live"))
+		server := httptest.NewServer(mux)
+		t.Cleanup(server.Close)
+		payload := publishCIWaitFixture(t, client, subject, "example/repo", 42, head)
+		answer := testwait.Receive(t, "Legion's retained settlement", run(t, server.URL, 5*time.Second))
+		if answer.err != nil || strings.TrimSpace(string(answer.output)) != payload {
+			t.Fatalf("legion gh wait-ci ended with %v and output %q, want %s", answer.err, answer.output, payload)
+		}
+	})
 	t.Run("loss while cleanup is held", func(t *testing.T) {
 		url := testnats.URL(t)
 		admin := setupPublishTestClientOn(t, url)
@@ -938,7 +1172,7 @@ func TestCIWaitRefusesARealBrokerTokenRevokedWhileWaiting(t *testing.T) {
 		t.Fatalf("introspection after revocation has active=%t (%v), want inactive", grant.Active, err)
 	}
 
-	publish(t, rig.deps.client, newEnvelope("github", subject, ciWaitGrantPayload(repo, pr)))
+	publishCIWaitFixture(t, rig.deps.client, subject, repo, pr, ciWaitGrantSHA)
 	reply := testwait.Receive(t, "wait response after revocation and settlement publication", answer)
 	if reply.Code != http.StatusUnauthorized || strings.Contains(reply.Body.String(), `"check_runs"`) {
 		t.Fatalf("the revoked token received HTTP %d %s, want 401 without a settlement", reply.Code, reply.Body)
@@ -982,8 +1216,7 @@ func TestCIWaitRechecksTheBrokerGrantBeforeReleasingASettlement(t *testing.T) {
 			if tc.want == http.StatusServiceUnavailable {
 				rig.broker.Answers(token, func(w http.ResponseWriter) { w.WriteHeader(http.StatusServiceUnavailable) })
 			}
-			payload := ciWaitGrantPayload(repo, pr)
-			publish(t, client, newEnvelope("github", subject, payload))
+			payload := publishCIWaitFixture(t, client, subject, repo, pr, ciWaitGrantSHA)
 			reply := testwait.Receive(t, "response after settlement publication", answer)
 			if reply.Code != tc.want {
 				t.Fatalf("HTTP %d %s, want %d after %s", reply.Code, reply.Body, tc.want, tc.name)
@@ -998,6 +1231,66 @@ func TestCIWaitRechecksTheBrokerGrantBeforeReleasingASettlement(t *testing.T) {
 	}
 }
 
+func TestCIWaitRechecksTheAttemptAfterBrokerRefresh(t *testing.T) {
+	t.Parallel()
+	rig := newEdgeRig(t)
+	const repo, pr, subject = "acme/private_repo", 42, "notifications.github.acme.private_repo.pr.42.checks"
+	rig.repositories.answer("PRIV", repo)
+	const token = "wait-token"
+	grant := sessionAnswer("ses_ci_wait_refresh", "outside@example.com", rig.caller.JKT())
+	grant.Projects = []string{"PRIV"}
+	grant.ExpiresAt = time.Now().Add(time.Minute).Unix()
+	rig.broker.Says(token, grant)
+	client := rig.harness.client
+	request := brokerTokenRequest(t, rig.caller, http.MethodGet, ciWaitGrantPath(repo, pr), token, "")
+	answer := startCIWaitForCredential(t, client, rig.handler, request, subject)
+	refreshing := make(chan struct{}, 1)
+	release, cancelRelease := context.WithCancel(t.Context())
+	defer cancelRelease()
+	rig.broker.Answers(token, func(w http.ResponseWriter) {
+		select {
+		case refreshing <- struct{}{}:
+		default:
+		}
+		<-release.Done()
+		_ = json.NewEncoder(w).Encode(grant)
+	})
+	publishCIWaitFixture(t, client, subject, repo, pr, ciWaitGrantSHA)
+	testwait.Receive(t, "the listener to revalidate the first settlement's authorization", refreshing)
+
+	records, err := bus.EnsureKeyValue(t.Context(), client.Connection(), client.JS(), &nats.KeyValueConfig{
+		Bucket: bus.CIStateBucket, Storage: nats.FileStorage, TTL: bus.CIStateBucketMaxAge,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	replacement := cistore.State{
+		Owner: "acme", Repo: "private_repo", Number: "42", SHA: ciWaitGrantSHA, Generation: 2,
+		SettledEmitted: true, EmittedCount: 2,
+		Checks: map[string]cistore.Check{"test": {Name: "test", Status: "completed", Conclusion: "failure", CheckRunID: 13}},
+	}
+	data, err := json.Marshal(replacement)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := records.Put(cistore.Key(replacement.Owner, replacement.Repo, replacement.Number, replacement.SHA), data); err != nil {
+		t.Fatal(err)
+	}
+	payload, err := json.Marshal(cistore.SummaryOf(replacement))
+	if err != nil {
+		t.Fatal(err)
+	}
+	publish(t, client, newEnvelope("github", subject, string(payload)))
+	cancelRelease()
+
+	reply := testwait.Receive(t, "the response after the newer attempt settled", answer)
+	var summary cistore.Summary
+	if reply.Code != http.StatusOK || json.Unmarshal(reply.Body.Bytes(), &summary) != nil ||
+		len(summary.CheckRuns) != 1 || summary.CheckRuns[0].ID != 13 || summary.CheckRuns[0].Conclusion != "failure" {
+		t.Fatalf("HTTP %d %s, want failure from check run 13", reply.Code, reply.Body)
+	}
+}
+
 func TestCIWaitDrainsHTTPWhenAnAccountReadStalls(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1005,9 +1298,9 @@ func TestCIWaitDrainsHTTPWhenAnAccountReadStalls(t *testing.T) {
 		edge      bool
 		inCleanup bool
 	}{
-		{name: "broker during cleanup", inCleanup: true},
+		{name: "broker with cleanup held", inCleanup: true},
 		{name: "broker during refresh"},
-		{name: "edge during cleanup", edge: true, inCleanup: true},
+		{name: "edge with cleanup held", edge: true, inCleanup: true},
 		{name: "edge during refresh", edge: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1092,12 +1385,8 @@ func TestCIWaitDrainsHTTPWhenAnAccountReadStalls(t *testing.T) {
 				return false
 			})
 			account.stall.Store(true)
-			publish(t, admin, newEnvelope("github", subject, ciWaitGrantPayload(repo, pr)))
-			if tc.inCleanup {
-				testwait.Receive(t, "the listener to receive the settlement and start cleanup", cleanup.Withheld())
-			} else {
-				testwait.Receive(t, "the authorization refresh to enter the stalled account read", account.reading)
-			}
+			publishCIWaitFixture(t, admin, subject, repo, pr, ciWaitGrantSHA)
+			testwait.Receive(t, "the authorization refresh to enter the stalled account read", account.reading)
 
 			start := time.Now()
 			stopListener(logger, listenerParts{
@@ -1105,8 +1394,10 @@ func TestCIWaitDrainsHTTPWhenAnAccountReadStalls(t *testing.T) {
 				lane: roleLane{forwards: newRoleForwarder(listenerDeliveryHandlerConfig{})},
 			}, listenerLoops{receiver: &durableReceiver{}})
 			if strings.Contains(logs.String(), "http shutdown error") {
-				stalled := !tc.inCleanup || len(account.reading) > 0
-				t.Fatalf("the listener exhausted its HTTP grace after %v (account read stalled: %t):\n%s", time.Since(start), stalled, logs.String())
+				t.Fatalf("the listener exhausted its HTTP grace after %v:\n%s", time.Since(start), logs.String())
+			}
+			if tc.inCleanup {
+				testwait.Receive(t, "the listener to delete the consumer during shutdown", cleanup.Withheld())
 			}
 			reply := testwait.Receive(t, "the check wait to return after shutdown", answer)
 			if reply.err != nil || reply.code != http.StatusServiceUnavailable || strings.TrimSpace(reply.body) != `{"error":"check subscription unavailable"}` {
@@ -1139,8 +1430,40 @@ func ciWaitGrantPath(repo string, pr int) string {
 	return fmt.Sprintf("/v1/github/checks/wait?repo=%s&pr=%d&sha=%s&timeout=10s", repo, pr, ciWaitGrantSHA)
 }
 
-func ciWaitGrantPayload(repo string, pr int) string {
-	return fmt.Sprintf(`{"kind":"checks","repo":%q,"number":"%d","sha":%q,"check_runs":[{"name":"test","id":12,"conclusion":"success"}]}`, repo, pr, ciWaitGrantSHA)
+func ciWaitReplayHandler(client *bus.Client) http.Handler {
+	return checkWaitHandler(&listenerDeps{client: client}, logging.New("ci-wait-replay"),
+		func(context.Context, listenerwire.CheckWait, string, *checkWaitResult) (bool, error) {
+			return true, nil
+		})
+}
+
+func publishCIWaitFixture(t *testing.T, client *bus.Client, subject, repo string, pr int, sha string) string {
+	t.Helper()
+	owner, name, _ := strings.Cut(repo, "/")
+	state := cistore.State{
+		Owner: owner, Repo: name, Number: fmt.Sprint(pr), SHA: sha, Generation: 1,
+		SettledEmitted: true, EmittedCount: 1,
+		Checks: map[string]cistore.Check{"test": {Name: "test", Status: "completed", Conclusion: "success", CheckRunID: 12}},
+	}
+	records, err := bus.EnsureKeyValue(t.Context(), client.Connection(), client.JS(), &nats.KeyValueConfig{
+		Bucket: bus.CIStateBucket, Storage: nats.FileStorage, TTL: bus.CIStateBucketMaxAge,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := records.Put(cistore.Key(owner, name, state.Number, sha), data); err != nil {
+		t.Fatal(err)
+	}
+	payload, err := json.Marshal(cistore.SummaryOf(state))
+	if err != nil {
+		t.Fatal(err)
+	}
+	publish(t, client, newEnvelope("github", subject, string(payload)))
+	return string(payload)
 }
 
 func startCIWaitForCredential(t *testing.T, client *bus.Client, handler http.Handler, request *http.Request, subject string) <-chan *httptest.ResponseRecorder {

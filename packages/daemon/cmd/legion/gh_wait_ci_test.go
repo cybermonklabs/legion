@@ -75,6 +75,80 @@ func TestGhWaitCIReturnsOnlyMatchingSettlements(t *testing.T) {
 	}
 }
 
+func TestGhWaitCINeverPassesGitHubActionsIdentityToCredentialHelper(t *testing.T) {
+	// Not parallel: sets the command's Envoy URL, PATH and credential environment.
+	const sha = "1234567890abcdef1234567890abcdef12345678"
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"kind":"checks","repo":"example/repo","number":"42","sha":%q,"check_runs":[{"name":"build","id":20,"conclusion":"success"}]}`, sha)
+	}))
+	t.Cleanup(listener.Close)
+	identityRequests := atomic.Int32{}
+	identity := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		identityRequests.Add(1)
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	t.Cleanup(identity.Close)
+	dir := t.TempDir()
+	script := "#!/bin/sh\nif [ -n \"$ACTIONS_ID_TOKEN_REQUEST_URL\" ]; then\n  curl -sS \"$ACTIONS_ID_TOKEN_REQUEST_URL\" || exit 98\nfi\nprintf 'Authorization: Bearer fixture\\n'\n"
+	if err := execfile.Write(filepath.Join(dir, "dispatch"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("ENVOY_URL", listener.URL)
+	t.Setenv("AGENT_SECRETS_MACHINE_IDENTITY", "github-actions")
+	t.Setenv("ACTIONS_ID_TOKEN_REQUEST_URL", identity.URL)
+	t.Setenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "fixture")
+	var stdout, stderr bytes.Buffer
+	code := runGh(t.Context(), []string{"wait-ci", "--repo", "example/repo", "--pr", "42", "--sha", sha, "--timeout", "3s"}, &stdout, &stderr)
+	if code != 0 || !strings.Contains(stdout.String(), `"id":20`) || identityRequests.Load() != 0 {
+		t.Fatalf("exit %d stdout %q stderr %q, %d identity requests; want an Envoy settlement and zero identity requests", code, &stdout, &stderr, identityRequests.Load())
+	}
+}
+
+func TestGhWaitCIRejectsGitHubBeforeCredentialOrTransport(t *testing.T) {
+	// Not parallel: sets the command's Envoy URL, PATH and default HTTP transport.
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "credential-called")
+	if err := execfile.Write(filepath.Join(dir, "dispatch"), []byte("#!/bin/sh\nprintf 'called\\n' >> \"$WAIT_CI_CREDENTIAL_CALLED\"\nprintf 'Authorization: Bearer fixture\\n'\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("WAIT_CI_CREDENTIAL_CALLED", marker)
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	original := http.DefaultTransport
+	transport := &waitRequestRecorder{}
+	http.DefaultTransport = transport
+	t.Cleanup(func() { http.DefaultTransport = original })
+	for _, origin := range []string{
+		"https://api.github.com", "https://github.com", "https://API.GITHUB.COM.:443/envoy", "https://api.example.ghe.com",
+	} {
+		t.Run(origin, func(t *testing.T) {
+			t.Setenv("ENVOY_URL", origin)
+			var stdout, stderr bytes.Buffer
+			before := len(transport.hosts)
+			const sha = "1234567890abcdef1234567890abcdef12345678"
+			code := runGh(t.Context(), []string{"wait-ci", "--repo", "example/repo", "--pr", "42", "--sha", sha, "--timeout", "3s"}, &stdout, &stderr)
+			if code != 1 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "ENVOY_URL must name the Envoy listener") {
+				t.Errorf("exit %d stdout %q stderr %q, want an invalid Envoy URL error", code, &stdout, &stderr)
+			}
+			if len(transport.hosts) != before {
+				t.Errorf("outbound requests to %v, want none", transport.hosts[before:])
+			}
+			if _, err := os.Stat(marker); !os.IsNotExist(err) {
+				t.Errorf("Envoy credential command ran or its marker could not be checked: %v", err)
+			}
+		})
+	}
+}
+
+type waitRequestRecorder struct {
+	hosts []string
+}
+
+func (r *waitRequestRecorder) RoundTrip(req *http.Request) (*http.Response, error) {
+	r.hosts = append(r.hosts, req.URL.Host)
+	return &http.Response{StatusCode: http.StatusNotFound, Body: io.NopCloser(strings.NewReader(""))}, nil
+}
+
 // Not parallel: sets the command's Envoy URL and PATH.
 func TestGhWaitCIReceivesDeliveryLossAfterItsDeadline(t *testing.T) {
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
