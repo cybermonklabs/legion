@@ -361,14 +361,14 @@ func TestTheSettlerAsksNoWholeReadAtAFormerHead(t *testing.T) {
 	rig.Listener.Webhook(owner, name, 70, apitest.EachHeadH1, apitest.CheckStatesJob, 901, "completed", "success", apitest.CiRunCompletedAt)
 	rewriteAsBuildBefore(t, rig, 70, apitest.EachHeadH1)
 	counted, statements := rig.CountedSettler(t, "a counted settle")
-	pushHead(t, rig.Database, apitest.CiJobRepository, 70, "", apitest.EachHeadH1, rig.Issue, formerSecond(0))
+	pushHead(t, rig.Database, apitest.CiJobRepository, 70, "", apitest.EachHeadH1, rig.Issue, apitest.FormerSecond(0))
 	since := statements.Mark()
 	testserver.SettleOwedBy(t, rig.Database, counted)
 	if asks := ciWholeReadAsks(statements, since); asks != 1 {
 		t.Fatalf("the settle of #70 at H1, whose runs are not whole, sent %d statements that ask a whole read, want 1", asks)
 	}
 
-	pushHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, eachHeadH2, rig.Issue, formerSecond(10))
+	pushHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, eachHeadH2, rig.Issue, apitest.FormerSecond(10))
 	since = statements.Mark()
 	testserver.SettleOwedBy(t, rig.Database, counted)
 	if asks := ciWholeReadAsks(statements, since); asks != 0 {

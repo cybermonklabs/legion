@@ -230,8 +230,6 @@ var CloseViewInputsOfForTest = closeView.inputsOf
 
 func CloseViewStoredForTest(v *closeView) **closeCI { return &v.stored }
 
-var CollectDeclaredMembersForTest = collectDeclaredMembers
-
 func CommitPullsAnswerErrForTest(v *commitPullsAnswer) error { return v.err }
 
 type CommitPullsAnswerFieldsForTest struct {
@@ -284,8 +282,6 @@ var ErrCloseFactMissingForTest = errCloseFactMissing
 
 var EventPayloadJSONForTest = eventPayloadJSON
 
-var ExternalURLForTest = externalURL
-
 func GithubExternalLinkLockKeyForTest(v *githubExternalLink) string { return v.lockKey }
 
 var GithubLinkFormsForTest = githubLinkForms
@@ -297,6 +293,8 @@ type GroupForTest = group
 const GroupInWorkForTest = groupInWork
 
 const GroupNotStartedForTest = groupNotStarted
+
+var HoldClosedIssueForTest = holdClosedIssue
 
 type HolderLivenessFieldsForTest struct {
 	Fetched bool
@@ -469,8 +467,6 @@ type MissedCIFieldsForTest struct {
 }
 
 type MissedCIForTest = missedCI
-
-var MovedLoginsForTest = MovedLogins
 
 var NameTreeKindsForTest = nameTreeKinds
 
@@ -682,8 +678,6 @@ func QueuedRouteRosterNowForTest(v *queuedRouteRoster) time.Time { return v.now 
 
 var ReadOutageItemForTest = ReadOutageItem
 
-var ReaderIssueAsksQueryOpenForTest = ReaderIssueAsksQueryOpen
-
 func RefreshedMergePullForTest(v *refreshedMerge) delivery.MergedPullRequest { return v.pull }
 
 const RepoLabelPrefixForTest = repoLabelPrefix
@@ -699,8 +693,6 @@ var ResolveIssueWaitsForTest = resolveIssueWaits
 type ResultsViewFieldsForTest struct {
 	CloseChecks bool
 }
-
-type RewriteWordingReadForTest = RewriteWordingRead
 
 type RiskTextsForTest = RiskTexts
 
@@ -805,10 +797,6 @@ func StoredDecisionMissesForTest(v *storedDecision) *closeMisses { return &v.mis
 var StoredDecisionPassesForTest = storedDecision.passes
 
 func StoredDecisionReasonsForTest(v *storedDecision) map[string]string { return v.reasons }
-
-type SupersededApprovalGateForTest = supersededApprovalGate
-
-const ThreadActivityTimeForTest = ThreadActivityTime
 
 func TitleWordMarkedForTest(v *titleWord) bool { return v.marked }
 
@@ -919,7 +907,5 @@ func ViewFactsMissesForTest(v *viewFacts) *closeMisses { return &v.misses }
 func ViewFactsProposedForTest(v *viewFacts) *bool { return &v.proposed }
 
 func ViewFactsUnstoredForTest(v *viewFacts) *closeMisses { return &v.unstored }
-
-var WriteIssueClaimForTest = writeIssueClaim
 
 var WriteIssueComponentsForTest = writeIssueComponents

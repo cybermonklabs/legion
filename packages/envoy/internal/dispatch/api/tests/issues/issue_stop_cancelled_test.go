@@ -40,7 +40,7 @@ func newFoldRig(t *testing.T) foldRig {
 	// on, the fold of a child with an open cross-project grandchild answered 409
 	// PARENT_STATUS_CONFLICT. The rule is per project, so the case that can fan out is the project
 	// without it.
-	rig := provenSessionsRigOn(t, testserver.ResultsGitHubOptions(t, map[string]bool{apitest.CloseRepo: true}, nil, "main", func(base, head string) (int, string) {
+	rig := testserver.ProvenSessionsRigOn(t, testserver.ResultsGitHubOptions(t, map[string]bool{apitest.CloseRepo: true}, nil, "main", func(base, head string) (int, string) {
 		if base == "main" && head == apitest.MergeCommit {
 			return http.StatusOK, "behind"
 		}

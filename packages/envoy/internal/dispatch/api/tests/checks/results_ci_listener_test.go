@@ -62,7 +62,7 @@ func TestDispatchTakesAResultOnlyAfterTheListenerSettlesAnAbsentJob(t *testing.T
 	options.StagedCI = true
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, options)
 	issue := testserver.IssueInRepository(t, handler, "CIREC", repo, "Record tests when the named job did not run")
-	writeHeadOf(t, database, repo, 70, issue.Key, prEventOf("opened", apitest.HeadCommit, 0))
+	apitest.WriteHeadOf(t, database, repo, 70, issue.Key, apitest.PrEventOf("opened", apitest.HeadCommit, 0))
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
 		apitest.CiCheckBlock("fixture", `negative_control="Break the published version." ci_check="runme"`)+
 			apitest.CiCheckBlock("ci-failed", `negative_control="Break the readiness response." ci_check="other"`))
@@ -258,7 +258,7 @@ func TestDispatchTakesAResultOnlyAfterTheListenerSettlesAnAbsentJob(t *testing.T
 	if _, _, got := read(); got != model.PassStandsNo {
 		t.Errorf("a same-named status hid the failed check in the listener record: %s", got)
 	}
-	writeHeadOf(t, database, repo, 70, issue.Key, pushOf(apitest.HeadCommit, apitest.NewHeadCommit, 1))
+	apitest.WriteHeadOf(t, database, repo, 70, issue.Key, apitest.PushOf(apitest.HeadCommit, apitest.NewHeadCommit, 1))
 	f.Set(record(nil, true), true, nil)
 	if response := post(); response.Code != http.StatusConflict {
 		t.Errorf("a verified absent former head revived a superseded fallback: %d", response.Code)
@@ -283,7 +283,7 @@ func TestVerifiedCIAbsenceRecordsWithoutARolloutSetting(t *testing.T) {
 	f.Set(state, true, nil)
 	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{CiRecords: f, StagedCI: true})
 	issue := testserver.IssueInRepository(t, handler, "CIREADY", repo, "Record a result once the listener verifies job absence")
-	writeHeadOf(t, database, repo, 70, issue.Key, prEventOf("opened", apitest.HeadCommit, 0))
+	apitest.WriteHeadOf(t, database, repo, 70, issue.Key, apitest.PrEventOf("opened", apitest.HeadCommit, 0))
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
 		apitest.CiCheckBlock("fixture", `negative_control="Make the fixture fail." ci_check="runme"`))
 	testserver.HoldRole(t, handler, issue.Key, "tester", "ses-tester")
@@ -297,10 +297,10 @@ func TestVerifiedCIAbsenceRecordsWithoutARolloutSetting(t *testing.T) {
 		issue.Key, repo, apitest.HeadCommit).Scan(&rows); err != nil || rows != 1 {
 		t.Errorf("stored %d fallback rows at the tested repository and commit, err=%v; want one", rows, err)
 	}
-	writeHeadOf(t, database, repo, 70, issue.Key, pushOf(apitest.HeadCommit, apitest.NewHeadCommit, 1))
+	apitest.WriteHeadOf(t, database, repo, 70, issue.Key, apitest.PushOf(apitest.HeadCommit, apitest.NewHeadCommit, 1))
 	for _, state := range []string{"former", "merged"} {
 		if state == "merged" {
-			writeHeadOf(t, database, repo, 70, issue.Key, prEventOf("merged", apitest.HeadCommit, 2))
+			apitest.WriteHeadOf(t, database, repo, 70, issue.Key, apitest.PrEventOf("merged", apitest.HeadCommit, 2))
 		}
 		if state == "former" {
 			response := testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("fixture", "pass", apitest.HeadCommit, map[string]any{"role": "tester"}))
@@ -382,7 +382,7 @@ func TestASettledCIRunSupersedesTheFallbackPastListenerEviction(t *testing.T) {
 			f.Set(absent, true, nil)
 			handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{CiRecords: f, StagedCI: true})
 			issue := testserver.IssueInRepository(t, handler, "CIEVICT", repo, "Keep CI authority after an old head leaves the bucket")
-			writeHeadOf(t, database, repo, 70, issue.Key, prEventOf("opened", apitest.HeadCommit, 0))
+			apitest.WriteHeadOf(t, database, repo, 70, issue.Key, apitest.PrEventOf("opened", apitest.HeadCommit, 0))
 			apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
 				apitest.CiCheckBlock("fixture", `negative_control="Make the fixture fail." ci_check="runme"`))
 			post := func() *httptest.ResponseRecorder {
@@ -474,7 +474,7 @@ func TestASettledCIRunSupersedesTheFallbackPastListenerEviction(t *testing.T) {
 					settlerAt()
 				}
 			}
-			writeHeadOf(t, database, repo, 70, issue.Key, pushOf(apitest.HeadCommit, apitest.NewHeadCommit, 1))
+			apitest.WriteHeadOf(t, database, repo, 70, issue.Key, apitest.PushOf(apitest.HeadCommit, apitest.NewHeadCommit, 1))
 			f.Set(cistore.State{}, false, nil)
 			if named, settled := namedAt(), settlerAt(); named != row.evicted || settled != row.evicted {
 				t.Errorf("after eviction: named=%q settled=%q, want %q", named, settled, row.evicted)
@@ -919,9 +919,9 @@ func TestFallbackReadsEveryPullRequestSharingTheCommit(t *testing.T) {
 	options.StagedCI = true
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, options)
 	issue := testserver.IssueInRepository(t, handler, "CISHARE", repo, "Read every pull request that held the commit")
-	writeHeadOf(t, database, repo, 70, issue.Key, prEventOf("opened", apitest.HeadCommit, 0))
-	writeHeadOf(t, database, repo, 71, issue.Key, prEventOf("opened", apitest.HeadCommit, 0))
-	writeHeadOf(t, database, repo, 71, issue.Key, pushOf(apitest.HeadCommit, apitest.NewHeadCommit, 1))
+	apitest.WriteHeadOf(t, database, repo, 70, issue.Key, apitest.PrEventOf("opened", apitest.HeadCommit, 0))
+	apitest.WriteHeadOf(t, database, repo, 71, issue.Key, apitest.PrEventOf("opened", apitest.HeadCommit, 0))
+	apitest.WriteHeadOf(t, database, repo, 71, issue.Key, apitest.PushOf(apitest.HeadCommit, apitest.NewHeadCommit, 1))
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
 		apitest.CiCheckBlock("fixture", `negative_control="Make the fixture fail." ci_check="runme"`)+
 			apitest.CiCheckBlock("ci-failed", `negative_control="Make the other fail." ci_check="other"`))

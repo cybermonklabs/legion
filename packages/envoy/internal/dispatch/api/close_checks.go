@@ -12,11 +12,8 @@ const closeBasisPreviewText = " A status change to done may carry external_links
 	"A new unjudged merged basis returns 409 ISSUE_CLOSE_BASIS_CHANGED."
 
 func (run *statusChangeRun) readClosingChecks(ctx context.Context, steps []core.StatusChangeStep) error {
-	for _, step := range steps {
-		if !step.Closes() {
-			continue
-		}
-		read, err := run.server.ReadCloseChecks(ctx, step.Key, run.closeEdit(step.Key), run.authority(step.Key))
+	for key, edit := range run.change.ClosingSteps(run.key, steps) {
+		read, err := run.server.ReadCloseChecks(ctx, key, edit, run.authority(key))
 		if err != nil {
 			return err
 		}
@@ -29,11 +26,11 @@ func (run *statusChangeRun) readClosingChecks(ctx context.Context, steps []core.
 		if run.closeReads == nil {
 			run.closeReads = make(map[string]*core.CloseCheckRead)
 		}
-		run.closeReads[step.Key] = read
+		run.closeReads[key] = read
 		if read.Refusal == nil {
 			continue
 		}
-		if err := run.confirmClosingChecks(ctx, []string{step.Key}, core.NewCloseWindowCounts()); err != nil {
+		if err := run.confirmClosingChecks(ctx, []string{key}, core.NewCloseWindowCounts()); err != nil {
 			return err
 		}
 	}
@@ -52,7 +49,7 @@ func (run *statusChangeRun) authority(key string) core.CloseAuthority {
 		return nil
 	}
 	return func(ctx context.Context) error {
-		return run.server.RefuseUnauthorizedCloseBeforeSettlement(ctx, core.IssueWriteCall{Writer: run.writer, Key: key}, false, nil, nil, nil)
+		return run.server.RefuseUnauthorizedStepClose(ctx, run.writer, key)
 	}
 }
 

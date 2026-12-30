@@ -774,7 +774,7 @@ func (r *checkStatesIntakeRig) holderBefore(t *testing.T) (letGo func()) {
 	}
 }
 
-func (r *checkStatesIntakeRig) formerHeads(t *testing.T, number int) []string {
+func (r *checkStatesIntakeRig) FormerHeads(t *testing.T, number int) []string {
 	t.Helper()
 	rows, err := r.Database.Pool.Query(t.Context(),
 		`select head_sha from pull_request_former_heads where lower(repo) = lower($1) and number = $2 order by head_sha`, apitest.CiJobRepository, number)
@@ -914,9 +914,9 @@ func TestOneJobsResultIsPublishedWhileAnotherJobRuns(t *testing.T) {
 			rig := testserver.NewCheckStatesRig(t, checkStatesWithTwoJobs)
 			rig.Ci.Webhook(apitest.CiJobRepository, apitest.EachHeadH1, apitest.CheckStatesJob, 901, "in_progress", "", "")
 			rig.Ci.Webhook(apitest.CiJobRepository, apitest.EachHeadH1, checkStatesJobB, 902, "in_progress", "", "")
-			pushHead(t, rig.Database, apitest.CiJobRepository, 70, "", apitest.EachHeadH1, rig.Issue, formerSecond(0))
+			pushHead(t, rig.Database, apitest.CiJobRepository, 70, "", apitest.EachHeadH1, rig.Issue, apitest.FormerSecond(0))
 			if former {
-				pushHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, eachHeadH2, rig.Issue, formerSecond(10))
+				pushHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, eachHeadH2, rig.Issue, apitest.FormerSecond(10))
 			}
 			testserver.SettleOwed(t, rig)
 			if left := dueMarks(t, rig.Database); left != 0 {
@@ -1020,7 +1020,7 @@ func TestOneJobsResultIsPublishedWhileAnotherJobRuns(t *testing.T) {
 	t.Run("a distinct failed run publishes even when standing is unchanged", func(t *testing.T) {
 		t.Parallel()
 		rig := testserver.NewCheckStatesRig(t, checkStatesWithTwoJobs)
-		pushHead(t, rig.Database, apitest.CiJobRepository, 70, "", apitest.EachHeadH1, rig.Issue, formerSecond(0))
+		pushHead(t, rig.Database, apitest.CiJobRepository, 70, "", apitest.EachHeadH1, rig.Issue, apitest.FormerSecond(0))
 		for _, id := range []int64{901, 903} {
 			rig.Ci.Webhook(apitest.CiJobRepository, apitest.EachHeadH1, apitest.CheckStatesJob, id, "completed", "failure", apitest.CiRunCompletedAt)
 			events := apitest.EventsOfCheck(testserver.SettleOwed(t, rig), "k3", apitest.EachHeadH1)
@@ -1180,7 +1180,7 @@ func TestTheSettlerTakesCIResultsFromDispatchsRecordAlone(t *testing.T) {
 		if row, held := apitest.PublishedRow(t, rig.Database, rig.Issue, apitest.CiJobRepository, apitest.EachHeadH1, "k1"); !held || row.State != "yes" {
 			t.Fatalf("k1 at H1 after the first start is %+v (held %v), want yes", row, held)
 		}
-		if formers := rig.formerHeads(t, 70); len(formers) != 0 {
+		if formers := rig.FormerHeads(t, 70); len(formers) != 0 {
 			t.Fatalf("#70 has the former heads %v after the first start, want none: no push of this deploy named one", formers)
 		}
 		if at := eventsAt(apitest.CheckStateEventsAfter(t, rig.Database, 0), apitest.CiJobRepository, formerH0); len(at) != 0 {
@@ -1188,7 +1188,7 @@ func TestTheSettlerTakesCIResultsFromDispatchsRecordAlone(t *testing.T) {
 		}
 		after := rig.pushed(t, 70, apitest.EachHeadH1, eachHeadH2, rig.Issue, time.Now().Add(time.Minute))
 		rig.awaitAcked(t, after, "the intake acknowledging the push after the deploy")
-		if formers := rig.formerHeads(t, 70); !slices.Equal(formers, []string{apitest.EachHeadH1}) {
+		if formers := rig.FormerHeads(t, 70); !slices.Equal(formers, []string{apitest.EachHeadH1}) {
 			t.Fatalf("#70 has the former heads %v after a push of this deploy, want H1", formers)
 		}
 		events := testserver.SettleOwed(t, rig.CheckStatesRig)
@@ -1624,11 +1624,11 @@ func TestTheSettlerReadsSharedCIOnce(t *testing.T) {
 	rig.Exec(t, `update pull_request_heads set read_via = $1 where repo = $2 and number = 70`, apitest.CiJobRepository, parent)
 
 	rig.Ci.Webhook(apitest.CiJobRepository, apitest.EachHeadH1, apitest.CheckStatesJob, 901, "completed", "success", apitest.CiRunCompletedAt)
-	counting := &countingCIReader{reader: cievents.StoreReader{Queryer: rig.Database.Pool}}
+	counting := &apitest.CountingCIReader{Reader: cievents.StoreReader{Queryer: rig.Database.Pool}}
 	(*api.CheckStatesSettlerEvidenceForTest(rig.Settler)) = counting
 	events := apitest.EventsOfCheck(testserver.SettleOwed(t, rig), "k3", apitest.EachHeadH1)
 
-	if reads := counting.reads.Load(); reads != 1 {
+	if reads := counting.Reads.Load(); reads != 1 {
 		t.Errorf("settling the shared head read %d CI records, want 1", reads)
 	}
 	wantCISuccess(t, "k3 at the shared head", events, apitest.EachHeadH1)
@@ -2422,9 +2422,9 @@ func TestOneJobsResultIsPublishedWhileAnotherJobRunsInLegacyMode(t *testing.T) {
 			rig := newCISettlementRig(t, verification)
 			rig.Record(70, apitest.EachHeadH1, apitest.CheckStatesJob, 901, "in_progress", "")
 			rig.Record(70, apitest.EachHeadH1, jobB, 902, "in_progress", "")
-			pushHead(t, rig.Database, apitest.CiJobRepository, 70, "", apitest.EachHeadH1, rig.Issue, formerSecond(0))
+			pushHead(t, rig.Database, apitest.CiJobRepository, 70, "", apitest.EachHeadH1, rig.Issue, apitest.FormerSecond(0))
 			if former {
-				pushHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, eachHeadH2, rig.Issue, formerSecond(10))
+				pushHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, eachHeadH2, rig.Issue, apitest.FormerSecond(10))
 			}
 			testserver.SettleOwed(t, rig.CheckStatesRig)
 			rig.startIntake(t, rig.Issue)
@@ -2966,8 +2966,8 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 		upper, upperName := strings.ToUpper(apitest.CiSettlementOwner[:1])+apitest.CiSettlementOwner[1:], strings.ToUpper(apitest.CiSettlementName[:1])+apitest.CiSettlementName[1:]
 		rig.Listener.Overflow(upper, upperName, 70, settledH6)
 		rig.Listener.Webhook(apitest.CiSettlementOwner, apitest.CiSettlementName, 70, settledH6, apitest.CheckStatesJob, 961, "completed", "success", apitest.CiRunCompletedAt)
-		pushHead(t, rig.Database, apitest.CiJobRepository, 70, "", settledH6, rig.Issue, formerSecond(0))
-		pushHead(t, rig.Database, apitest.CiJobRepository, 70, settledH6, apitest.EachHeadH1, rig.Issue, formerSecond(10))
+		pushHead(t, rig.Database, apitest.CiJobRepository, 70, "", settledH6, rig.Issue, apitest.FormerSecond(0))
+		pushHead(t, rig.Database, apitest.CiJobRepository, 70, settledH6, apitest.EachHeadH1, rig.Issue, apitest.FormerSecond(10))
 		apitest.WantEvents(t, "k3 at the former head H6 beside the overflowed key", apitest.EventsOfCheck(testserver.SettleOwed(t, rig), "k3", settledH6),
 			apitest.StateWant{Check: "k3", Head: settledH6, State: "unknown", Reason: "read_failed"})
 		overflowed := rig.Listener.ExpiresAt(upper, upperName, 70, settledH6)

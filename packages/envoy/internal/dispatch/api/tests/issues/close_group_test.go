@@ -33,7 +33,7 @@ func TestAGroupClosesRetryChecksTheCallersAuthorityBeforeItReadsOrSettlesAgain(t
 	pass := apitest.ResultBody("k1", "pass", head, nil)
 	delete(pass, "role")
 	apitest.RequireTaken(t, "record a person's pass", testserver.RecordResult(t, rig.Handler, grandchild.Key, pass), http.StatusCreated)
-	controller := rig.ProvenSession(t, childStatusController)
+	controller := rig.ProvenSession(t, apitest.ChildStatusController)
 
 	var mu sync.Mutex
 	confirmed := map[string]int{}
@@ -119,7 +119,7 @@ func TestAGroupClosesRetryChecksTheCallersAuthorityForEachIssueItReadsAgain(t *t
 		}
 		return heads
 	}
-	controller := rig.ProvenSession(t, childStatusController)
+	controller := rig.ProvenSession(t, apitest.ChildStatusController)
 
 	var mu sync.Mutex
 	confirmed := map[string]int{}
@@ -401,7 +401,7 @@ func TestAGroupRetryChecksTheCallersAuthorityBeforeEachRound(t *testing.T) {
 				apitest.RequireTaken(t, "record a failure", failed, http.StatusCreated)
 				failure = apitest.DecodeBody[apitest.RecordedResult](t, failed).Result.ID
 			}
-			controller := rig.ProvenSession(t, childStatusController)
+			controller := rig.ProvenSession(t, apitest.ChildStatusController)
 			var mu sync.Mutex
 			changed := false
 			var before []childStatusSnapshot
@@ -568,7 +568,7 @@ func TestAPatchCloseChecksTheCallersAuthorityAgainBeforeItSettles(t *testing.T) 
 			apitest.RequireTaken(t, "record a person's pass", testserver.RecordResult(t, rig.Handler, child.Key, pass), http.StatusCreated)
 			apitest.SeedExec(t, rig.Database, "forget the branch answer the record learned",
 				`delete from branch_commits where repo = lower($1) and branch = 'main' and sha = $2`, apitest.CloseCheckRepo, descendant)
-			controller := rig.ProvenSession(t, childStatusController)
+			controller := rig.ProvenSession(t, apitest.ChildStatusController)
 			var mu sync.Mutex
 			var before []childStatusSnapshot
 			var versions int

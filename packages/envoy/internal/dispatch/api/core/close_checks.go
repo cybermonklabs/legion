@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"iter"
 	"maps"
 	"slices"
 	"strings"
@@ -301,11 +302,11 @@ func (s *Server) ReadCloseChecks(ctx context.Context, key string, edit *delivery
 	if err != nil {
 		return nil, err
 	}
-	if _, open, err := IssueStatus(ctx, key, PooledOwnerRead(pool)); err != nil || !open {
-		return nil, err
-	}
 	if authorize == nil {
 		return s.readCloseChecksReadOnly(ctx, pool, key, edit)
+	}
+	if _, open, err := IssueStatus(ctx, key, PooledOwnerRead(pool)); err != nil || !open {
+		return nil, err
 	}
 	statement, err := s.readCloseStatement(ctx, pool, key, delivery.CloseFactQueries{Edit: edit}, false)
 	if err != nil {
@@ -317,15 +318,10 @@ func (s *Server) ReadCloseChecks(ctx context.Context, key string, edit *delivery
 	}
 	read := &CloseCheckRead{Inputs: inputs, edit: edit, authorize: authorize}
 	moves, _, err := s.closeBasisMoves(key, inputs, edit, statement)
-	if err != nil {
+	if err := read.refuseBasis(ctx, pool, key, moves, err); err != nil {
 		return nil, err
 	}
-	if moves {
-		read.basisRefused = true
-		read.Refusal = closeBasisChanged(key)
-		return read, nil
-	}
-	if inputs.artifact == "" {
+	if read.basisRefused || inputs.artifact == "" {
 		return read, nil
 	}
 	if err := authorize(ctx); err != nil {
@@ -420,23 +416,47 @@ func (s *Server) runCloseChecks(ctx context.Context, pool *store.Pool, key strin
 	return flushed, nil
 }
 
-func (s *Server) readCloseChecksReadOnly(ctx context.Context, q Queryer, key string, edit *delivery.CloseBasisEdit) (*CloseCheckRead, error) {
+func (s *Server) startCloseCheckRead(ctx context.Context, q Queryer, key string, edit *delivery.CloseBasisEdit) (*CloseCheckRead, error) {
+	if _, open, err := IssueStatus(ctx, key, PooledOwnerRead(q)); err != nil || !open {
+		return nil, err
+	}
 	inputs, _, err := s.ReadCloseCheckInputs(ctx, q, key, false)
 	if err != nil {
 		return nil, err
 	}
 	read := &CloseCheckRead{Inputs: inputs, edit: edit}
 	moves, err := s.proposedCloseBasis(ctx, q, key, inputs, edit)
-	if err != nil {
+	if err := read.refuseBasis(ctx, q, key, moves, err); err != nil {
 		return nil, err
 	}
-	if moves {
-		read.basisRefused = true
-		read.Refusal = closeBasisChanged(key)
-		return read, nil
+	return read, nil
+}
+
+func (read *CloseCheckRead) refuseBasis(ctx context.Context, q Queryer, key string, moves bool, err error) error {
+	if errors.Is(err, refs.ErrIssueRepoTooDeep) && read.edit != nil && read.edit.Parent != nil {
+		var refusal *apicode.Refused
+		parentErr := refuseParentTooDeep(ctx, q, key, *read.edit.Parent)
+		if errors.As(parentErr, &refusal) && refusal.Code == apicode.ParentTooDeep {
+			read.basisRefused, read.Refusal = true, parentErr
+			return nil
+		}
+		if parentErr != nil {
+			return parentErr
+		}
 	}
-	if inputs.artifact == "" {
-		return read, nil
+	if err != nil {
+		return err
+	}
+	if moves {
+		read.basisRefused, read.Refusal = true, closeBasisChanged(key)
+	}
+	return nil
+}
+
+func (s *Server) readCloseChecksReadOnly(ctx context.Context, q Queryer, key string, edit *delivery.CloseBasisEdit) (*CloseCheckRead, error) {
+	read, err := s.startCloseCheckRead(ctx, q, key, edit)
+	if err != nil || read == nil || read.basisRefused || read.Inputs.artifact == "" {
+		return read, err
 	}
 	results, _, err := s.discoverIssueChecksView(store.WithoutBeforeCommit(ctx), key, NoCommitNamed, true, nil, nil, ResultsView{})
 	if err != nil {
@@ -885,4 +905,21 @@ func (s *Server) CloseWindows(ctx context.Context, keys []string, reads map[stri
 		}
 	}
 	return nil
+}
+
+func (change StatusChange) ClosingSteps(named string, steps []StatusChangeStep) iter.Seq2[string, *delivery.CloseBasisEdit] {
+	return func(yield func(string, *delivery.CloseBasisEdit) bool) {
+		for _, step := range steps {
+			if !step.Closes() {
+				continue
+			}
+			var edit *delivery.CloseBasisEdit
+			if step.Key == named {
+				edit = change.CloseEdit
+			}
+			if !yield(step.Key, edit) {
+				return
+			}
+		}
+	}
 }

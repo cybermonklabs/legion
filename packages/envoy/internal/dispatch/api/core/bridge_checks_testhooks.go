@@ -9,6 +9,7 @@ import (
 
 	pgx "github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -150,9 +151,19 @@ func CiPullsOpenForTest(v *ciPulls) []delivery.AttributedHead { return v.open }
 
 const CiReadDeadlineForTest = CiReadDeadline
 
+type CiRecordReadFieldsForTest struct {
+	Held   bool
+	Number int
+	State  cistore.State
+}
+
 type CiRecordReadForTest = ciRecordRead
 
 type CiRecordedHeadForTest = ciRecordedHead
+
+var CiRecordedHeadOfForTest = CiRecordedHeadOf
+
+var CiRecordedSelectionInputForTest = CiRecordedSelectionInput
 
 const CiResultActorKindForTest = ciResultActorKind
 
@@ -260,6 +271,10 @@ func NewCheckStatesHooksForTest(f CheckStatesHooksFieldsForTest) *CheckStatesHoo
 
 func NewCiHeadKeyForTest(f CiHeadKeyFieldsForTest) *ciHeadKey {
 	return &ciHeadKey{commit: f.Commit, repo: f.Repo}
+}
+
+func NewCiRecordReadForTest(f CiRecordReadFieldsForTest) *ciRecordRead {
+	return &ciRecordRead{Held: f.Held, Number: f.Number, State: f.State}
 }
 
 func NewCiRunForTest(f CiRunFieldsForTest) *CiRun {
