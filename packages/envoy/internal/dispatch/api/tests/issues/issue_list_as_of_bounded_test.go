@@ -213,10 +213,6 @@ func TestAListAtACutAnswersWhatItAnsweredFromTheEventsAlone(t *testing.T) {
 	}
 }
 
-// listingTotals keeps of each row of a page the total and whether the row is of the page. The one row
-// of a page past the last issue holds an issue only to carry the total, whichever comes first.
-// withTotalsPastTheEnd keeps only the total of a row that is not in its page: a page past the end
-// answers one of the filtered issues, whichever the plan reads first, to carry their count.
 func withTotalsPastTheEnd(rows []string) []string {
 	answers := slices.Clone(rows)
 	for index, row := range answers {
