@@ -1,0 +1,15 @@
+# service-end-restored-forgets-an-unknown-key: a key that was signed in and revoked after the backup is not stored.
+# package: ./cmd/cipherd/
+# must fail: TestARestoredBackupGivesNoRight/it_ends_every_right
+# must fail: TestARestoredBackupGivesNoRight/the_key_of_an_ended_sign-in_is_refused
+--- a/packages/envoy/internal/cipher/enroll/restored_rights.go
++++ b/packages/envoy/internal/cipher/enroll/restored_rights.go
+@@ -75,7 +75,7 @@
+ 		return RestoredRights{}, fmt.Errorf("enroll: lock the rights: %w", err)
+ 	}
+ 	var ended RestoredRights
+-	for _, key := range revoked {
++	for _, key := range revoked[:0] {
+ 		unknown, err := store.StoreRevokedSignInTx(ctx, tx, key.Person, key.Thumbprint)
+ 		if err != nil {
+ 			return RestoredRights{}, fmt.Errorf("enroll: store a revoked sign-in: %w", err)
