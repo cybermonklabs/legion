@@ -672,189 +672,6 @@ func deltaVersionEntries(doc any) map[int]map[string]any {
 	return entries
 }
 
-func TestACorruptDeltaIsAnErrorAndNoText(t *testing.T) {
-	t.Parallel()
-	rig := newDeltaRig(t)
-	issue := apitest.CreateInteractionIssue(t, rig.handler, "DLTC", "Refuse every corrupt delta", "# Corrupt deltas\n\nThe spec of the corrupt deltas.\n")
-	owner := "/api/v1/issues/" + issue.Key
-	type corruption struct {
-		row      string
-		word     string
-		versions int
-		deltas   []int
-		sqlstate string
-		message  string
-		corrupt  func(t *testing.T, id string, texts map[int]string)
-	}
-	database := rig.database
-	rows := []corruption{
-		{"one inserted byte changed at the same length", "quokka", 3, []int{1, 2}, pgerrcode.DataCorrupted, "", func(t *testing.T, id string, _ map[int]string) {
-			ops, index, insert := deltaInsertOf(t, storedDelta(t, database, id, 1))
-			changed := []byte(insert)
-			changed[0] ^= 0x01
-			ops[index] = string(changed)
-			rewriteDelta(t, database, id, 1, ops)
-		}},
-		{"a delta that builds the wrong length", "narwhal", 3, []int{1, 2}, pgerrcode.DataCorrupted, "", func(t *testing.T, id string, _ map[int]string) {
-			ops, index, insert := deltaInsertOf(t, storedDelta(t, database, id, 1))
-			ops[index] = insert + "x"
-			rewriteDelta(t, database, id, 1, ops)
-		}},
-		{"a changed text_sha256", "axolotl", 3, []int{1, 2}, pgerrcode.DataCorrupted, "", func(t *testing.T, id string, _ map[int]string) {
-			apitest.SeedExec(t, database, "change a text_sha256", `
-				update artifact_version_forms f set text_sha256 = set_byte(f.text_sha256, 0, get_byte(f.text_sha256, 0) # 255)
-				  from artifact_versions v
-				 where f.version_id = v.id and v.artifact_id = $1::uuid and v.number = 1`, id)
-		}},
-		{"a chain of 16 deltas", "pangolin", 17, []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}, pgerrcode.DataCorrupted, "", nil},
-		{"a missing successor", "okapi", 3, []int{1, 2}, pgerrcode.DataCorrupted, "", func(t *testing.T, id string, _ map[int]string) {
-			apitest.SeedExec(t, database, "delete a delta's successor", `
-				with gone as (delete from artifact_versions where artifact_id = $1::uuid and number = 2 returning id)
-				delete from artifact_version_forms f using gone where f.version_id = gone.id`, id)
-		}},
-		{"a successor that is a file row", "tapir", 3, []int{1}, pgerrcode.DataCorrupted, "", func(t *testing.T, id string, _ map[int]string) {
-			content := []byte("The tapir's second version, stored as a file.")
-			sum := sha256.Sum256(content)
-			apitest.SeedExec(t, database, "make a delta's successor a file row", `
-				with file as (
-					update artifact_versions
-					   set markdown = null, content = $2, mime = 'text/plain', size = $3, sha256 = $4
-					 where artifact_id = $1::uuid and number = 2
-					returning id
-				)
-				update artifact_version_forms f set schema_version = null from file where f.version_id = file.id`,
-				id, content, len(content), hex.EncodeToString(sum[:]))
-		}},
-		{"a delta that builds invalid UTF-8", "dugong", 3, []int{1, 2}, pgerrcode.CharacterNotInRepertoire, "", func(t *testing.T, id string, texts map[int]string) {
-			offset := strings.Index(texts[2], "é")
-			built := []byte{texts[2][offset]}
-			sum := sha256.Sum256(built)
-			apitest.SeedExec(t, database, "store a delta that builds invalid UTF-8", `
-				update artifact_version_forms f set delta = $2::jsonb, text_sha256 = $3, text_length = $4
-				  from artifact_versions v
-				 where f.version_id = v.id and v.artifact_id = $1::uuid and v.number = 1`,
-				id, fmt.Sprintf("[[%d, 1]]", offset), sum[:], len(built))
-		}},
-		{"a delta whose copies repeat far past its recorded length", "wombat", 3, []int{1, 2}, pgerrcode.DataCorrupted, "builds more than its recorded length", func(t *testing.T, id string, texts map[int]string) {
-			rewriteDelta(t, database, id, 1, slices.Repeat([]any{[2]int{0, len(texts[2])}}, deltaCorruptCopies))
-		}},
-	}
-	type written struct {
-		corruption
-		id, slug string
-		cut      asof.Cut
-		texts    map[int]string
-	}
-	docs := make([]written, 0, len(rows))
-	for _, row := range rows {
-		name := row.word + ".md"
-		first := apitest.AsOfUpload(t, rig.handler, owner, name, deltaCorruptText(row.word, 1))
-		cut := apitest.DatabaseCut(t, database)
-		apitest.AwaitDatabasePast(t, database, cut.Time())
-		for k := 2; k <= row.versions; k++ {
-			apitest.AsOfUpload(t, rig.handler, owner, name, deltaCorruptText(row.word, k))
-		}
-		docs = append(docs, written{corruption: row, id: first.ID, slug: first.Slug, cut: cut})
-	}
-	rig.Settle(t)
-	for index := range docs {
-		doc := &docs[index]
-		doc.texts = map[int]string{}
-		for _, version := range wholeRows(t, database, doc.id) {
-			doc.texts[version.number] = core.DerefForTest(version.text)
-		}
-		for _, number := range doc.deltas {
-			text := doc.texts[number]
-			sum := sha256.Sum256([]byte(text))
-			deltaRow(t, database, doc.id, number, deltaOf(doc.texts[number+1], text), sum[:], len(text))
-		}
-		if doc.corrupt != nil {
-			doc.corrupt(t, doc.id, doc.texts)
-		}
-	}
-
-	for _, doc := range docs {
-		t.Run(doc.row, func(t *testing.T) {
-			requireNoText := func(target string, answer apitest.AsOfAnswer) bool {
-				t.Helper()
-				var refusal struct {
-					Code string `json:"code"`
-				}
-				_ = json.Unmarshal(answer.Body, &refusal)
-				if answer.Status != http.StatusInternalServerError || refusal.Code != "INTERNAL" ||
-					strings.Contains(strings.ToLower(string(answer.Body)), doc.word) {
-					t.Errorf("GET %s answered %d %s; want 500 INTERNAL with no word of the version's text (%q)",
-						target, answer.Status, apitest.AbbreviateAnswer(answer.Body), doc.word)
-					return false
-				}
-				return true
-			}
-
-			first := "/api/v1/artifacts/" + doc.id + "/versions/1"
-			if !requireNoText(first, rig.get(t, first, false)) {
-				t.FailNow()
-			}
-
-			var text string
-			err := database.Pool.QueryRow(t.Context(), `
-				select artifact_version_text(artifact_id, number) from artifact_versions
-				 where artifact_id = $1::uuid and number = 1`, doc.id).Scan(&text)
-			var refused *pgconn.PgError
-			if !errors.As(err, &refused) || refused.Code != doc.sqlstate || !strings.Contains(refused.Message, doc.message) {
-				want := "SQLSTATE " + doc.sqlstate
-				if doc.message != "" {
-					want += fmt.Sprintf(" with a message holding %q", doc.message)
-				}
-				t.Errorf("artifact_version_text of the corrupt version 1 answered %q, %v; want %s", text, err, want)
-			}
-
-			newest := strconv.Itoa(doc.versions)
-			twin := owner + "/artifacts/" + doc.slug
-			for _, read := range []struct {
-				target string
-				trees  bool
-			}{
-				{"/api/v1/artifacts/" + doc.id + "/versions/1?download=true", false},
-				{"/api/v1/artifacts/" + doc.id + "/versions/1?blocks=true", false},
-				{"/api/v1/artifacts/" + doc.id + "/versions/1", true},
-				{twin + "/versions/1", false},
-				{twin + "/versions/1?download=true", false},
-				{"/api/v2/artifacts/" + doc.id + "/versions/1", false},
-				{"/api/v2/artifacts/" + doc.id + "/versions/1?include=blocks", false},
-				{"/api/v1/artifacts/" + doc.id + "/changes?from=1&to=" + newest, false},
-				{"/api/v2/artifacts/" + doc.id + "/changes?version_from=1&version_to=" + newest, false},
-				{"/api/v1/artifacts/" + doc.id + "/spec-form?version=1", false},
-				{testserver.WithAsOf(t, "/api/v1/artifacts/"+doc.id+"/versions/1", doc.cut), false},
-				{testserver.WithAsOf(t, "/api/v1/artifacts/"+doc.id+"/text", doc.cut), false},
-				{testserver.WithAsOf(t, "/api/v1/artifacts/"+doc.id+"/text?blocks=true", doc.cut), false},
-				{testserver.WithAsOf(t, twin+"/blocks", doc.cut), false},
-			} {
-				requireNoText(read.target, rig.get(t, read.target, read.trees))
-			}
-
-			var length int64
-			if err := database.Pool.QueryRow(t.Context(), `
-				select f.text_length from artifact_version_forms f join artifact_versions v on v.id = f.version_id
-				 where v.artifact_id = $1::uuid and v.number = 1`, doc.id).Scan(&length); err != nil {
-				t.Fatalf("read the text_length the corrupt version's form row records: %v", err)
-			}
-			for _, target := range []string{"/api/v1/artifacts/" + doc.id, twin, "/api/v2/artifacts/" + doc.id + "/versions?limit=100"} {
-				answer := rig.get(t, target, false)
-				listed, err := apitest.DecodeAsOfBody(answer.Body)
-				if answer.Status != http.StatusOK || err != nil {
-					t.Errorf("GET %s answered %d %s; want 200 listing the corrupt version", target, answer.Status, apitest.AbbreviateAnswer(answer.Body))
-					continue
-				}
-				entry, found := deltaVersionEntries(listed)[1]
-				size, _ := entry["size"].(json.Number)
-				if !found || string(size) != strconv.FormatInt(length, 10) {
-					t.Errorf("GET %s lists version 1 as %v; want it listed with its stored size %d", target, entry, length)
-				}
-			}
-		})
-	}
-}
-
 func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 	t.Parallel()
 	rig := newDeltaRig(t)
@@ -1209,6 +1026,189 @@ func rewriteDelta(t *testing.T, database *store.Store, artifactID string, number
 }
 
 const deltaCorruptCopies = 10_000
+
+func TestACorruptDeltaIsAnErrorAndNoText(t *testing.T) {
+	t.Parallel()
+	rig := newDeltaRig(t)
+	issue := apitest.CreateInteractionIssue(t, rig.handler, "DLTC", "Refuse every corrupt delta", "# Corrupt deltas\n\nThe spec of the corrupt deltas.\n")
+	owner := "/api/v1/issues/" + issue.Key
+	type corruption struct {
+		row      string
+		word     string
+		versions int
+		deltas   []int
+		sqlstate string
+		message  string
+		corrupt  func(t *testing.T, id string, texts map[int]string)
+	}
+	database := rig.database
+	rows := []corruption{
+		{"one inserted byte changed at the same length", "quokka", 3, []int{1, 2}, pgerrcode.DataCorrupted, "", func(t *testing.T, id string, _ map[int]string) {
+			ops, index, insert := deltaInsertOf(t, storedDelta(t, database, id, 1))
+			changed := []byte(insert)
+			changed[0] ^= 0x01
+			ops[index] = string(changed)
+			rewriteDelta(t, database, id, 1, ops)
+		}},
+		{"a delta that builds the wrong length", "narwhal", 3, []int{1, 2}, pgerrcode.DataCorrupted, "", func(t *testing.T, id string, _ map[int]string) {
+			ops, index, insert := deltaInsertOf(t, storedDelta(t, database, id, 1))
+			ops[index] = insert + "x"
+			rewriteDelta(t, database, id, 1, ops)
+		}},
+		{"a changed text_sha256", "axolotl", 3, []int{1, 2}, pgerrcode.DataCorrupted, "", func(t *testing.T, id string, _ map[int]string) {
+			apitest.SeedExec(t, database, "change a text_sha256", `
+				update artifact_version_forms f set text_sha256 = set_byte(f.text_sha256, 0, get_byte(f.text_sha256, 0) # 255)
+				  from artifact_versions v
+				 where f.version_id = v.id and v.artifact_id = $1::uuid and v.number = 1`, id)
+		}},
+		{"a chain of 16 deltas", "pangolin", 17, []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}, pgerrcode.DataCorrupted, "", nil},
+		{"a missing successor", "okapi", 3, []int{1, 2}, pgerrcode.DataCorrupted, "", func(t *testing.T, id string, _ map[int]string) {
+			apitest.SeedExec(t, database, "delete a delta's successor", `
+				with gone as (delete from artifact_versions where artifact_id = $1::uuid and number = 2 returning id)
+				delete from artifact_version_forms f using gone where f.version_id = gone.id`, id)
+		}},
+		{"a successor that is a file row", "tapir", 3, []int{1}, pgerrcode.DataCorrupted, "", func(t *testing.T, id string, _ map[int]string) {
+			content := []byte("The tapir's second version, stored as a file.")
+			sum := sha256.Sum256(content)
+			apitest.SeedExec(t, database, "make a delta's successor a file row", `
+				with file as (
+					update artifact_versions
+					   set markdown = null, content = $2, mime = 'text/plain', size = $3, sha256 = $4
+					 where artifact_id = $1::uuid and number = 2
+					returning id
+				)
+				update artifact_version_forms f set schema_version = null from file where f.version_id = file.id`,
+				id, content, len(content), hex.EncodeToString(sum[:]))
+		}},
+		{"a delta that builds invalid UTF-8", "dugong", 3, []int{1, 2}, pgerrcode.CharacterNotInRepertoire, "", func(t *testing.T, id string, texts map[int]string) {
+			offset := strings.Index(texts[2], "é")
+			built := []byte{texts[2][offset]}
+			sum := sha256.Sum256(built)
+			apitest.SeedExec(t, database, "store a delta that builds invalid UTF-8", `
+				update artifact_version_forms f set delta = $2::jsonb, text_sha256 = $3, text_length = $4
+				  from artifact_versions v
+				 where f.version_id = v.id and v.artifact_id = $1::uuid and v.number = 1`,
+				id, fmt.Sprintf("[[%d, 1]]", offset), sum[:], len(built))
+		}},
+		{"a delta whose copies repeat far past its recorded length", "wombat", 3, []int{1, 2}, pgerrcode.DataCorrupted, "builds more than its recorded length", func(t *testing.T, id string, texts map[int]string) {
+			rewriteDelta(t, database, id, 1, slices.Repeat([]any{[2]int{0, len(texts[2])}}, deltaCorruptCopies))
+		}},
+	}
+	type written struct {
+		corruption
+		id, slug string
+		cut      asof.Cut
+		texts    map[int]string
+	}
+	docs := make([]written, 0, len(rows))
+	for _, row := range rows {
+		name := row.word + ".md"
+		first := apitest.AsOfUpload(t, rig.handler, owner, name, deltaCorruptText(row.word, 1))
+		cut := apitest.DatabaseCut(t, database)
+		apitest.AwaitDatabasePast(t, database, cut.Time())
+		for k := 2; k <= row.versions; k++ {
+			apitest.AsOfUpload(t, rig.handler, owner, name, deltaCorruptText(row.word, k))
+		}
+		docs = append(docs, written{corruption: row, id: first.ID, slug: first.Slug, cut: cut})
+	}
+	rig.Settle(t)
+	for index := range docs {
+		doc := &docs[index]
+		doc.texts = map[int]string{}
+		for _, version := range wholeRows(t, database, doc.id) {
+			doc.texts[version.number] = core.DerefForTest(version.text)
+		}
+		for _, number := range doc.deltas {
+			text := doc.texts[number]
+			sum := sha256.Sum256([]byte(text))
+			deltaRow(t, database, doc.id, number, deltaOf(doc.texts[number+1], text), sum[:], len(text))
+		}
+		if doc.corrupt != nil {
+			doc.corrupt(t, doc.id, doc.texts)
+		}
+	}
+
+	for _, doc := range docs {
+		t.Run(doc.row, func(t *testing.T) {
+			requireNoText := func(target string, answer apitest.AsOfAnswer) bool {
+				t.Helper()
+				var refusal struct {
+					Code string `json:"code"`
+				}
+				_ = json.Unmarshal(answer.Body, &refusal)
+				if answer.Status != http.StatusInternalServerError || refusal.Code != "INTERNAL" ||
+					strings.Contains(strings.ToLower(string(answer.Body)), doc.word) {
+					t.Errorf("GET %s answered %d %s; want 500 INTERNAL with no word of the version's text (%q)",
+						target, answer.Status, apitest.AbbreviateAnswer(answer.Body), doc.word)
+					return false
+				}
+				return true
+			}
+
+			first := "/api/v1/artifacts/" + doc.id + "/versions/1"
+			if !requireNoText(first, rig.get(t, first, false)) {
+				t.FailNow()
+			}
+
+			var text string
+			err := database.Pool.QueryRow(t.Context(), `
+				select artifact_version_text(artifact_id, number) from artifact_versions
+				 where artifact_id = $1::uuid and number = 1`, doc.id).Scan(&text)
+			var refused *pgconn.PgError
+			if !errors.As(err, &refused) || refused.Code != doc.sqlstate || !strings.Contains(refused.Message, doc.message) {
+				want := "SQLSTATE " + doc.sqlstate
+				if doc.message != "" {
+					want += fmt.Sprintf(" with a message holding %q", doc.message)
+				}
+				t.Errorf("artifact_version_text of the corrupt version 1 answered %q, %v; want %s", text, err, want)
+			}
+
+			newest := strconv.Itoa(doc.versions)
+			twin := owner + "/artifacts/" + doc.slug
+			for _, read := range []struct {
+				target string
+				trees  bool
+			}{
+				{"/api/v1/artifacts/" + doc.id + "/versions/1?download=true", false},
+				{"/api/v1/artifacts/" + doc.id + "/versions/1?blocks=true", false},
+				{"/api/v1/artifacts/" + doc.id + "/versions/1", true},
+				{twin + "/versions/1", false},
+				{twin + "/versions/1?download=true", false},
+				{"/api/v2/artifacts/" + doc.id + "/versions/1", false},
+				{"/api/v2/artifacts/" + doc.id + "/versions/1?include=blocks", false},
+				{"/api/v1/artifacts/" + doc.id + "/changes?from=1&to=" + newest, false},
+				{"/api/v2/artifacts/" + doc.id + "/changes?version_from=1&version_to=" + newest, false},
+				{"/api/v1/artifacts/" + doc.id + "/spec-form?version=1", false},
+				{testserver.WithAsOf(t, "/api/v1/artifacts/"+doc.id+"/versions/1", doc.cut), false},
+				{testserver.WithAsOf(t, "/api/v1/artifacts/"+doc.id+"/text", doc.cut), false},
+				{testserver.WithAsOf(t, "/api/v1/artifacts/"+doc.id+"/text?blocks=true", doc.cut), false},
+				{testserver.WithAsOf(t, twin+"/blocks", doc.cut), false},
+			} {
+				requireNoText(read.target, rig.get(t, read.target, read.trees))
+			}
+
+			var length int64
+			if err := database.Pool.QueryRow(t.Context(), `
+				select f.text_length from artifact_version_forms f join artifact_versions v on v.id = f.version_id
+				 where v.artifact_id = $1::uuid and v.number = 1`, doc.id).Scan(&length); err != nil {
+				t.Fatalf("read the text_length the corrupt version's form row records: %v", err)
+			}
+			for _, target := range []string{"/api/v1/artifacts/" + doc.id, twin, "/api/v2/artifacts/" + doc.id + "/versions?limit=100"} {
+				answer := rig.get(t, target, false)
+				listed, err := apitest.DecodeAsOfBody(answer.Body)
+				if answer.Status != http.StatusOK || err != nil {
+					t.Errorf("GET %s answered %d %s; want 200 listing the corrupt version", target, answer.Status, apitest.AbbreviateAnswer(answer.Body))
+					continue
+				}
+				entry, found := deltaVersionEntries(listed)[1]
+				size, _ := entry["size"].(json.Number)
+				if !found || string(size) != strconv.FormatInt(length, 10) {
+					t.Errorf("GET %s lists version 1 as %v; want it listed with its stored size %d", target, entry, length)
+				}
+			}
+		})
+	}
+}
 
 func TestTurningARowIntoADeltaKeepsItsSearchVector(t *testing.T) {
 	t.Parallel()
