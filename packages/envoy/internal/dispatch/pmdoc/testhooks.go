@@ -4,10 +4,10 @@ package pmdoc
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"sync/atomic"
 )
 
@@ -167,27 +167,24 @@ func SetBlockSchemaForTest(value BlockSchema) (restore func(), err error) {
 // raised because an element is read from the version that introduces it, and this build's own
 // version introduces the elements it ships.
 func UseStagedBlockForTest(name string, creatable bool) (restore func(), err error) {
-	var manifest map[string]any
+	var manifest BlockSchema
 	if err := json.Unmarshal(SchemaJSON(), &manifest); err != nil {
 		return nil, fmt.Errorf("decode the embedded manifest: %w", err)
 	}
-	version, ok := manifest["version"].(float64)
-	if !ok {
-		return nil, errors.New("the embedded manifest declares no version")
-	}
-	types, ok := manifest["types"].([]any)
-	if !ok {
-		return nil, errors.New("the embedded manifest declares no types array")
-	}
-	staged := int(version) + 1
+	staged := manifest.Version + 1
 	creatableSince := staged + 1
 	if creatable {
 		creatableSince = staged
 	}
-	manifest["version"] = staged
-	manifest["types"] = append(types, map[string]any{
-		"name": name, "content": "block+", "render": "host", "attributes": map[string]any{},
-		"since": staged, "creatable_since": creatableSince,
+	manifest.Version = staged
+	for index := range manifest.Types {
+		slices.SortFunc(manifest.Types[index].Attributes, func(a, b BlockAttribute) int {
+			return strings.Compare(a.Name, b.Name)
+		})
+	}
+	manifest.Types = append(manifest.Types, BlockTypeSchema{
+		Name: name, Content: BlockContentBlocks, Render: "host", Attributes: BlockAttributes{},
+		Since: staged, CreatableSince: creatableSince,
 	})
 	encoded, err := json.Marshal(manifest)
 	if err != nil {
