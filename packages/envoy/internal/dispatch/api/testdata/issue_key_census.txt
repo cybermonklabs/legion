@@ -962,6 +962,7 @@ api.githubAgeInput github_user_id none
 api.githubAgeInput kind none
 api.githubAgeInput person none
 api.githubAgeInput repository none
+api.goingApprovalModeInput mode none
 api.goingCancelInput reason none
 api.goingReviewInput decision none
 api.goingReviewInput plan none
