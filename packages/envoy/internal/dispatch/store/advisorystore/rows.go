@@ -634,8 +634,8 @@ var (
 	}
 	MeaningVectorPartition = Row{
 		Name: "meaning-vector-partition", Key: single(literal(MeaningVectorsPartitionKey)), Modes: Tried, Scopes: Transaction, Extent: Deployment,
-		Guards:        "The attach of a project's partition to meaning_vectors, which moves the project's rows out of the default partition under its ACCESS EXCLUSIVE lock.",
-		Why:           "Every process ensures every project's partition, and each attach locks the one default partition, so one attach runs at a time and the others skip rather than queue behind it.",
+		Guards:        "Each step that moves a project's vectors between its partition of meaning_vectors and the default partition: the detach, each batch, the attach under the default partition's ACCESS EXCLUSIVE lock, and the comparison with the sources after it.",
+		Why:           "Every process ensures every project's partition, and each step reads whether the partition stands and is attached before it moves a vector, so one step runs at a time and the others skip rather than queue behind it.",
 		KeyCapturedAt: "297b4489",
 		Statements:    []Statement{{Tried, Transaction, meaningVectorPartitionSQL}},
 	}
@@ -652,12 +652,13 @@ var (
 	}
 	// No take of this registry takes MeaningVectorsOwner's key: the functions that take it run in the
 	// triggers of embeddings and in the fill's batch, meaning_vectors_fill_batch, which
-	// FillMeaningVectorsBatch calls, and the owner repair tries it in a statement of its own.
+	// FillMeaningVectorsBatch calls, and a move of a project's vectors and the owner repair each try it
+	// in a statement of their own.
 	MeaningVectorsOwner = Row{
 		Name: "meaning-vectors-owner", Key: single(extendedHash("meaning_vectors:")), Modes: Shared | Tried, Scopes: Transaction, Extent: PerEntity,
-		Guards:        "The copies in meaning_vectors of one owner's embeddings, an issue or the document, comment, message or ask whose windows they are: each writer of embeddings takes it shared before it syncs the owner's copies, and the fill and a batch of the owner repair try it exclusive while they copy the owner's sources.",
+		Guards:        "The copies in meaning_vectors of one owner's embeddings, an issue or the document, comment, message or ask whose windows they are: each writer of embeddings takes it shared before it syncs the owner's copies, and the fill, a batch out of a partition, the comparison after the way back and a batch of the owner repair try it exclusive while they copy, move or compare the owner's vectors.",
 		ChanceMeeting: chance64,
-		ReachedBy:     "A write of embeddings fires meaning_vectors_sync, which takes it shared for the row's owner, and its delete and clear statement triggers (meaning_vectors_embedding_delete_stmt, meaning_vectors_embedding_clear_stmt), which take it shared once for each owner; meaning_vectors_fill_batch, which the fill calls (FillMeaningVectorsBatch), tries it for each owner of its batch, as store's owner repair does for its owner.",
+		ReachedBy:     "A write of embeddings fires meaning_vectors_sync, which takes it shared for the row's owner, and its delete and clear statement triggers (meaning_vectors_embedding_delete_stmt, meaning_vectors_embedding_clear_stmt), which take it shared once for each owner; meaning_vectors_fill_batch, which the fill calls (FillMeaningVectorsBatch), tries it for each owner of its batch, as store's batches out of a partition and its comparison after the way back do for theirs and its owner repair does for its owner.",
 		KeyCapturedAt: "297b4489",
 	}
 	GitHubSnippetCache = Row{
