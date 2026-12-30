@@ -1915,7 +1915,10 @@ func refuseTakenExternalLinks(ctx context.Context, q Queryer, key string, existi
 	return nil
 }
 
-// transaction holds its id. refuseTakenExternalLinks refused a URL another issue held before the
+// externalLinkLock is the lock by which a new link and the pull requests that cite its address wait for each other.
+// Whoever takes several takes them in its order.
+var externalLinkLock = store.ValueLockKey("issue_external_links", store.GitHubItemNamed("link.url"))
+
 func writeExternalLinks(ctx context.Context, tx pgx.Tx, key string, held, links []model.ExternalLink) error {
 	gone := make(map[string]string, len(held))
 	for _, link := range held {
@@ -1938,7 +1941,7 @@ func writeExternalLinks(ctx context.Context, tx pgx.Tx, key string, held, links 
 			write.Queue("", `
 				insert into issue_external_links (issue_key, url, kind)
 				select $1, link.url, link.kind from unnest($2::text[], $3::text[]) as link(url, kind)
-				order by lower(link.url)
+				order by `+externalLinkLock+`, lower(link.url)
 			`, key, urls, kinds)
 		}
 		return nil

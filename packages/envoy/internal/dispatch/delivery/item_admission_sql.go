@@ -104,13 +104,3 @@ grant execute on function
 to dispatch_app;
 `
 }
-
-func pullRequestItemAdmissionPredicate(repo, number, candidates string) string {
-	return `case when not (select public.dispatch_request_role()) then true
-		when (select public.dispatch_viewer_open()) and not (select public.dispatch_privacy_active()) then true
-		else (` + repo + `, ` + number + `) in (
-			select a.repo, a.number
-			from (select array_agg(c.repo) as repos, array_agg(c.number) as numbers from (` + candidates + `) c(repo, number)) listed
-			cross join lateral public.pull_request_items_admission(listed.repos, listed.numbers) a
-			where a.admitted) end`
-}

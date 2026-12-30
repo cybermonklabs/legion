@@ -35,7 +35,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/commitid"
@@ -628,36 +628,8 @@ func (in *Intake) logGitHubAuthorityHandBack(msg *natsgo.Msg, err error, guid st
 		"redeliver_after", in.tuning.headWriteRedeliverAfter, "error", err)
 }
 
-const sqlStateDeadlockDetected = "40P01"
-
 func isDeadlock(err error) bool {
-	return hasSQLState(err, sqlStateDeadlockDetected)
-}
-
-func hasSQLState(err error, code string) bool {
-	if err == nil {
-		return false
-	}
-	if pgErr, ok := err.(*pgconn.PgError); ok {
-		return pgErr != nil && pgErr.Code == code
-	}
-	if as, ok := err.(interface{ As(any) bool }); ok {
-		var pgErr *pgconn.PgError
-		if as.As(&pgErr) && pgErr != nil && pgErr.Code == code {
-			return true
-		}
-	}
-	switch wrapped := err.(type) {
-	case interface{ Unwrap() error }:
-		return hasSQLState(wrapped.Unwrap(), code)
-	case interface{ Unwrap() []error }:
-		for _, child := range wrapped.Unwrap() {
-			if hasSQLState(child, code) {
-				return true
-			}
-		}
-	}
-	return false
+	return store.ReadSQLState(err).Is(pgerrcode.DeadlockDetected)
 }
 
 func (in *Intake) logDeadlockHandBack(msg *natsgo.Msg, err error, guid string) {

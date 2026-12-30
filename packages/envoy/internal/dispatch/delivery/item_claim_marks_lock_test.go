@@ -3,6 +3,7 @@ package delivery
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -48,12 +49,7 @@ func TestARemovalLocksTheKeysThatItLeavesBeforeAnAddress(t *testing.T) {
 		})
 	}()
 	storetest.WaitForLockWaiters(t, holder, 1)
-	var early int
-	if err := database.Pool.QueryRow(ctx, `select count(*) from pg_locks where locktype = 'advisory' and granted and mode = 'ShareLock'
-		and classid = $1 and database = (select oid from pg_database where datname = current_database())`, store.ValueLockNamespace).Scan(&early); err != nil {
-		t.Fatal(err)
-	}
-	if early != 0 {
+	if early := sharedValueLocksHeld(t, database.Pool); early != 0 {
 		t.Errorf("the removal waits for the key that it leaves and holds %d locks on addresses, want none", early)
 	}
 	if err := holder.Rollback(ctx); err != nil {
@@ -61,6 +57,78 @@ func TestARemovalLocksTheKeysThatItLeavesBeforeAnAddress(t *testing.T) {
 	}
 	if err := testwait.Receive(t, "the removal to commit", removed); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func sharedValueLocksHeld(t *testing.T, q store.Queryer) (held int) {
+	t.Helper()
+	if err := q.QueryRow(t.Context(), `select count(*) from pg_locks where locktype = 'advisory' and granted and mode = 'ShareLock'
+		and classid = $1 and database = (select oid from pg_database where datname = current_database())`, store.ValueLockNamespace).Scan(&held); err != nil {
+		t.Fatal(err)
+	}
+	return held
+}
+
+// The first row of a head settles its item with what a delivery row cites, before the body of the head is stored.
+func TestANewHeadLocksEveryKeyOfItsWordsBeforeAnAddress(t *testing.T) {
+	t.Parallel()
+	rig := newItemProtectionRig(t)
+	const number, unmade = 934, "GDGT-900"
+	claimMarkExec(t, rig.pool, `alter table delivery_pull_requests disable trigger user`)
+	claimMarkExec(t, rig.pool, `insert into delivery_pull_requests (repo, number, title, url, author, attribution_cited_issues)
+		values ($1, $2, 'Work', $3, 'octocat', array['https://github.com/acme/gadgets/issues/9'])`, gadgetsRepo, number, firstSourceURL(number))
+	claimMarkExec(t, rig.pool, `alter table delivery_pull_requests enable trigger user`)
+
+	holder, err := rig.pool.Begin(rig.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(context.Background()) }()
+	claimMarkExec(t, holder, `select pg_advisory_xact_lock($1, `+store.ValueLockKey("issues", "$2::text")+`)`, store.ValueLockNamespace, unmade)
+	pull := firstSourcePull{title: "Work", branch: "work", body: "The work.\n\nDispatch: " + unmade, commits: []string{"feat: work"}}
+	fake := newFakeGitHub(t)
+	serveFirstSourcePull(t, fake, number, &pull)
+	stored := make(chan error, 1)
+	go func() {
+		stored <- NewAttributor().RefreshPullRequestHead(rig.ctx, rig.pool, fake.newTestClient(), nil, nil, gadgetsRepo, number, time.Now())
+	}()
+	storetest.WaitForLockWaiters(t, holder, 1)
+	if early := sharedValueLocksHeld(t, rig.pool); early != 0 {
+		t.Errorf("the new head waits for a key of its body and holds %d locks on addresses, want none", early)
+	}
+	if err := holder.Rollback(rig.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the head to be stored", stored); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTheWordsOfOnePullRequestTakeABoundedNumberOfLocks(t *testing.T) {
+	t.Parallel()
+	rig := newItemProtectionRig(t)
+	const number, named = 935, 20000
+	tx, err := rig.pool.Begin(rig.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	claimMarkExec(t, tx, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, title, commit_keys, commit_trailer_keys)
+		select $1, $2, 'first', 'work', 'main', 'open', 'Work', array(select 'GDGT-' || n from generate_series(1000, 999 + $3::integer) n), '{}'`, gadgetsRepo, number, named)
+	claimMarkExec(t, tx, `insert into delivery_pull_requests (repo, number, title, url, author, attribution_cited_issues)
+		select $1, $2, 'Work', $3, 'octocat', array(select 'https://github.com/acme/cited/issues/' || n from generate_series(1, $4::integer) n)`,
+		gadgetsRepo, number, firstSourceURL(number), named)
+	claimMarkExec(t, tx, `select settle_pull_request_item_claim_marks($1, $2)`, gadgetsRepo, number)
+	var keys, addresses int
+	if err := tx.QueryRow(rig.ctx, `select cardinality(unfound_issue_keys), cardinality(cited_addresses) from pull_request_items where repo = $1 and number = $2`,
+		gadgetsRepo, number).Scan(&keys, &addresses); err != nil {
+		t.Fatal(err)
+	}
+	if keys != named || addresses != named {
+		t.Fatalf("the item holds %d keys and %d addresses, want %d of each", keys, addresses, named)
+	}
+	if held := sharedValueLocksHeld(t, tx); held != 2*store.ValueLocks {
+		t.Errorf("a pull request with %d keys and %d addresses holds %d locks on them, want %d for each kind", named, named, held, store.ValueLocks)
 	}
 }
 

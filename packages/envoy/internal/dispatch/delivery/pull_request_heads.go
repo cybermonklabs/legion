@@ -655,6 +655,9 @@ func writePreparedHead(ctx context.Context, tx pgx.Tx, broker *events.Broker, pr
 		return headWritten{}, markHeadNotStored(headIssueChanged(head.Repo, head.Number))
 	}
 	if !stored && head.attributionCheck != nil {
+		if err := lockNamedKeys(ctx, tx, head); err != nil {
+			return headWritten{}, markHeadNotStored(err)
+		}
 		credited, uncredited := head.attributionRules()
 		if _, err := tx.Exec(ctx, insertHeadForAttribution,
 			head.Repo, head.Number, head.HeadSHA, head.HeadRef, head.BaseRef, head.State,
@@ -748,6 +751,27 @@ func writePreparedHead(ctx context.Context, tx pgx.Tx, broker *events.Broker, pr
 	}
 	return written, nil
 }
+
+// lockNamedKeys takes the lock on each key that a head without a row names. The settlement of its first row can take one
+// on an address that a delivery row cites, and every writer takes those on addresses last.
+func lockNamedKeys(ctx context.Context, tx pgx.Tx, head PullRequestHead) error {
+	words := attributionInputsFrom(head.attributionCheck.facts)
+	keys := slices.Concat(words.TitleOnlyKeys, words.TitleKeys, words.BranchKeys, words.CommitKeys, words.BodyTrailerKeys, words.CommitTrailerKeys)
+	if head.itemEvidence != nil {
+		words = head.itemEvidence.inputs
+		keys = append(keys, slices.Concat(words.TitleKeys, words.CommitKeys, words.BodyTrailerKeys, words.CommitTrailerKeys)...)
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	if err := store.ExecLockWait(ctx, tx, sharedKeyLocks, keys); err != nil {
+		return fmt.Errorf("lock the keys that %s#%d names: %w", head.Repo, head.Number, err)
+	}
+	return nil
+}
+
+var sharedKeyLocks = fmt.Sprintf(`select pg_advisory_xact_lock_shared(%d, named.key) from (select distinct %s as key from unnest($1::text[]) value order by key) named`,
+	store.ValueLockNamespace, store.ValueLockKey("issues", "value"))
 
 type storedCredit struct {
 	repo      string

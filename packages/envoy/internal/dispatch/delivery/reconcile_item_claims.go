@@ -150,7 +150,7 @@ const (
 
 func storeReadWords(ctx context.Context, tx pgx.Tx, head PullRequestHead) error {
 	item, evidence := refs.RepoKey(head.Repo), head.itemEvidence
-	if !head.itemWordsRefused && (evidence == nil || !evidence.whole || !strings.EqualFold(evidence.check.facts.Repo, head.Repo)) {
+	if !head.itemWordsRefused && !evidence.readWhole(head.Repo) {
 		return nil
 	}
 	settle := markItemClaims

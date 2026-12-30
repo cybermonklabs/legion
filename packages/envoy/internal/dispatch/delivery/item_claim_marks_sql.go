@@ -120,7 +120,9 @@ begin
                     join public.pull_request_heads h on regexp_replace(lower(h.repo), '\.git$', '') = s.repo and h.number = s.number
                     where s.repo = v_repo and s.number = p_number and ` + itemClaimInputsWhole + `
                     group by s.repo having not bool_or(` + itemClaimInputsDiffer + `))
-            then '{}'::text[]
+            -- A mark can be younger than that read, so its keys stay until the next settlement.
+            then array(select distinct k.key from public.pull_request_item_claim_marks m cross join lateral unnest(m.own_issue_keys) k(key)
+                where m.id = any(v_seen_ids) order by k.key)
             else array(select distinct k.key from (
                 select unnest(i.own_issue_keys) as key
                 union all
@@ -190,13 +192,5 @@ revoke all on function
     public.settle_pull_request_item_claim_marks(text, integer, jsonb),
     public.maintain_pull_request_item_claims(jsonb, boolean)
 from public, dispatch_app, dispatch_row_limited;
-`
-}
-
-func itemClaimMarksDownSQL() string {
-	return `drop function if exists public.maintain_pull_request_item_claims(jsonb, boolean);
-drop function if exists public.settle_pull_request_item_claim_marks(text, integer, jsonb);
-drop table if exists public.pull_request_item_claim_marks;
-drop function if exists public.pull_request_item_claim_marks_notify();
 `
 }

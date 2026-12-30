@@ -626,7 +626,50 @@ func TestItemClaimAnswerStampsPreserveStoredWordsAndUncertainty(t *testing.T) {
 	}
 }
 
+func TestAnAnswerReadThroughAForkLeavesTheWordsUnread(t *testing.T) {
+	t.Parallel()
+	const number, sha = 941, "9419419419419419419419419419419419419419"
+	for _, from := range []string{forkRepo, parentRepo} {
+		t.Run(from, func(t *testing.T) {
+			t.Parallel()
+			rig := newItemProtectionRig(t)
+			fake := newFakeGitHub(t)
+			pull := parentPullJSON(number, "Work", "work", sha, "open")
+			pull["body"] = "The work.\n\nDispatch: " + hiddenIssue
+			if from == forkRepo {
+				fake.answerInstallation(parentRepo, http.StatusNotFound)
+				serveForkOf(t, fake, forkRepo, parentRepo)
+			}
+			fake.handle("GET /repos/"+from+"/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) { mustEncode(t, w, []any{pull}) })
+			fake.handle("GET /repos/"+from+"/pulls/941", func(w http.ResponseWriter, _ *http.Request) { mustEncode(t, w, pull) })
+			fake.handle("GET /repos/"+from+"/pulls/941/commits", func(w http.ResponseWriter, _ *http.Request) {
+				mustEncode(t, w, []any{map[string]any{"sha": sha, "commit": map[string]any{"message": "feat: work"}}})
+			})
+			requestCtx := store.WithOwnerRules(rig.everyone, t.Name(), []store.OwnerRule{store.OwnerAttributesPullRequests, store.OwnerStoresPullRequestHeads})
+			pulls, err := NewAttributor().ReadCommitPulls(requestCtx, rig.requests, fake.newTestClient(), &CommitMessageReads{}, from, sha, time.Now())
+			if err != nil || len(pulls.Heads) != 1 || pulls.Heads[0].itemEvidence == nil || !pulls.Heads[0].itemEvidence.whole {
+				t.Fatalf("read the pull request of the commit: %+v, %v", pulls, err)
+			}
+			var answers HeadAnswers
+			answers.Add(pulls)
+			use := readAnswerItemUseIn(t, rig, parentRepo, number, answers, []string{deliveryProject, "GDGT", "HIDE"}, true)
+			want := "HIDE"
+			if from == forkRepo {
+				want = store.EveryProjectTarget
+			}
+			if !slices.Contains(use.TargetProjectKeys, want) {
+				t.Errorf("a pull request whose body names %s, found in %s, is for readers of %v, want %s among them", hiddenIssue, from, use.TargetProjectKeys, want)
+			}
+		})
+	}
+}
+
 func readAnswerItemUse(t *testing.T, rig *itemProtectionRig, number int, answers HeadAnswers, projects []string, everyProject bool) PullRequestItemUse {
+	t.Helper()
+	return readAnswerItemUseIn(t, rig, gadgetsRepo, number, answers, projects, everyProject)
+}
+
+func readAnswerItemUseIn(t *testing.T, rig *itemProtectionRig, repo string, number int, answers HeadAnswers, projects []string, everyProject bool) PullRequestItemUse {
 	t.Helper()
 	ctx := store.WithOwnerRules(store.WithViewer(rig.ctx, store.Viewer{
 		Person: "reader@example.com", Sees: projects, Open: true,
@@ -639,7 +682,7 @@ func readAnswerItemUse(t *testing.T, rig *itemProtectionRig, number int, answers
 	var uses []PullRequestItemUse
 	if err := store.AsOwner(ctx, tx, store.OwnerReadsRepositoryReferences, func(tx pgx.Tx) error {
 		var err error
-		uses, err = ReadPullRequestItemUsesWithAnswers(ctx, tx, []PullRequestKey{{Repo: gadgetsRepo, Number: number}},
+		uses, err = ReadPullRequestItemUsesWithAnswers(ctx, tx, []PullRequestKey{{Repo: repo, Number: number}},
 			projects, everyProject, true, answers)
 		return err
 	}); err != nil {

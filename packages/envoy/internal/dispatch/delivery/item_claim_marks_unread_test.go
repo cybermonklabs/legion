@@ -136,9 +136,9 @@ func TestAnUnreadRemovalHidesUntilACompletePresentRead(t *testing.T) {
 		{name: "nothing claims it"},
 		{name: "its commit names a hidden issue", pull: firstSourcePull{commits: []string{"feat: work\n\nDispatch: HIDE-1"}},
 			hiddenAtHead: true, targets: []string{"HIDE"}},
-		{name: "a hidden issue is kept", keptHidden: true, targets: []string{"HIDE"}},
-		{name: "a visible issue is kept beside a hidden link", keptOwn: true, hiddenLink: firstSourceURL(unreadRemovalNumber) + "/files",
-			hiddenAtHead: true, targets: []string{"GDGT", "HIDE"}},
+		{name: "a hidden issue is kept until then", keptHidden: true},
+		{name: "a visible issue is kept until then, beside a hidden link", keptOwn: true, hiddenLink: firstSourceURL(unreadRemovalNumber) + "/files",
+			hiddenAtHead: true, targets: []string{"HIDE"}},
 		{name: "a hidden issue links a GitHub issue it cites", pull: firstSourcePull{body: "Closes " + cited + "."}, hiddenLink: cited,
 			hiddenAtHead: true, targets: []string{"HIDE"}},
 	} {

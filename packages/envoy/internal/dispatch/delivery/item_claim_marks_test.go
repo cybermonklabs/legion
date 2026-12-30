@@ -220,6 +220,10 @@ func TestAStoredKeyCountsUntilThePullRequestWasReadWhole(t *testing.T) {
 			attribution_title_only_keys, attribution_head_repo, attribution_inputs_stale)
 		values ('acme/removed', 932, 'Work', 'https://github.com/acme/removed/pull/932', 'octocat', '{}', '{}', array['OWN-KEY'], '{}',
 			array['HIDE-7'], '{}', '{}', 'acme/removed', true)`
+	const listedDelivery = `insert into delivery_pull_requests (repo, number, title, url, author, attribution_title_keys, attribution_cited_issues,
+			attribution_branch_keys, attribution_commit_keys)
+		values ('acme/removed', 932, 'Work', 'https://github.com/acme/removed/pull/932', 'octocat', '{}', '{}', array['OWN-KEY'], array['HIDE-7'])`
+	const relistedDelivery = `update delivery_pull_requests set attribution_commit_keys = '{}' where number = 932`
 	const deliveryDeleted = `delete from delivery_pull_requests where number = 932`
 
 	for _, tc := range []struct {
@@ -240,6 +244,9 @@ func TestAStoredKeyCountsUntilThePullRequestWasReadWhole(t *testing.T) {
 		{name: "a commit of a head, then a push that was read whole and its deletion", writes: []string{head, pushed, read, headDeleted}},
 		{name: "a stale delivery", writes: []string{staleDelivery}, hidden: true},
 		{name: "a stale delivery, then its deletion", writes: []string{staleDelivery, deliveryDeleted}, closed: true},
+		{name: "a commit of a delivery, then a list that lacks it", writes: []string{listedDelivery, relistedDelivery}, hidden: true},
+		{name: "a commit of a delivery beside a head, then a list that lacks it", writes: []string{headWithoutCommits, listedDelivery, relistedDelivery}, hidden: true},
+		{name: "a commit of a delivery beside a head, then a list that lacks it, read whole", writes: []string{headWithoutCommits, listedDelivery, relistedDelivery, read}},
 		{name: "a stale delivery beside a head", writes: []string{headWithoutCommits, staleDelivery}, hidden: true},
 		{name: "a stale delivery beside a head, then its deletion", writes: []string{headWithoutCommits, staleDelivery, deliveryDeleted}, hidden: true},
 		{name: "a stale delivery beside a head that was read whole", writes: []string{headWithoutCommits, staleDelivery, read}},
@@ -452,13 +459,14 @@ func TestItemClaimMarksMarkedHeadRefreshesSynchronously(t *testing.T) {
 func TestItemClaimMarksInvalidDrainLimitWritesNothing(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
+	claimMarkExec(t, database.Pool, `insert into pull_request_item_claim_marks (repo, number, head_sha) values ('acme/gadgets', 1, 'head')`)
 	if _, err := database.DrainItemClaimMarks(t.Context(), "", 0); err == nil {
 		t.Fatal("drain accepted zero batch size")
 	}
-	for _, relation := range []string{"pull_request_items", "pull_request_item_claim_marks"} {
+	for relation, want := range map[string]int{"pull_request_items": 0, "pull_request_item_claim_marks": 1} {
 		var count int
-		if err := database.Pool.QueryRow(t.Context(), fmt.Sprintf("select count(*) from %s", relation)).Scan(&count); err != nil || count != 0 {
-			t.Fatalf("invalid drain changed %s: count=%d error=%v", relation, count, err)
+		if err := database.Pool.QueryRow(t.Context(), fmt.Sprintf("select count(*) from %s", relation)).Scan(&count); err != nil || count != want {
+			t.Fatalf("after an invalid drain %s holds %d rows, %v; want %d", relation, count, err, want)
 		}
 	}
 }

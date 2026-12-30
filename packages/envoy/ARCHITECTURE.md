@@ -716,10 +716,13 @@ The three share one module, which pins their dependency versions, and one image;
   The items and their commits stay after the live head is deleted.
   A pull request whose words were all read once keeps its last decision after a push or an edit until the new words are read, and its item names the commit that is owed (`own_words_owed_head`).
   The keys of its delivery row claim it too, but don't prove that every word was read.
+  Until every word was read once, a pull request that an issue links, or whose plan binds it, counts as unread, also where its own words chose its issue.
+  They count only against a GitHub issue that it cites.
   Until the head that stands was read whole, neither a push, nor another list of its commits, nor the deletion of a row takes back a key that the row stored.
   The item takes over such a key (`own_issue_keys`), and the whole read clears it there.
   Only a list of every commit does, and `commitHead.whole` decides that for each reader: GitHub ends its own list at the newest 250 and a comparison after its last page, both without an error, and a comparison leaves out what the base already holds.
-  An item keeps the keys that its words name and no issue has (`unfound_issue_keys`) and each address that they cite (`cited_addresses`), because a new issue or link finds its pull requests by them.
+  An item keeps the keys that its words name and no issue has (`unfound_issue_keys`) and each GitHub issue that they cite (`cited_addresses`), because a new issue or link finds its pull requests by them.
+  A cited issue is kept as its owner, name and number, so a link finds it in every form of its address, as a link to a pull request does.
   Their indexes hold hashes (`item_search_hashes`), because words can name a key or cite an address that is too long for an index entry.
   A moved issue, and a project with a new default repository, find the pull requests that name each issue of the moved subtree in the item, the head and the delivery row, through one index of hashes on each table.
   The save of an issue, a link or a project waits for these searches, so each takes an index, and no function keeps a plan from the time when there were few items.
@@ -734,14 +737,18 @@ The three share one module, which pins their dependency versions, and one image;
   The write settles its item in the same transaction only where it holds the lock of the item's own name.
   A write under another spelling, or without the lock, as of a link, an issue or a server of the release before, leaves a mark in `pull_request_item_claim_marks`, and a `worker` settles it.
   A transaction that locks head rows and their item takes the heads first, in the order of their names, and a write under another spelling locks no head but its own.
-  While something is hidden from somebody, the request that left the mark settles it after its commit, for at most 2 seconds.
+  While something is hidden from somebody, a request that left a mark through the request pool settles it after its commit, for at most 2 seconds.
+  No server opens that pool yet, so a `worker` settles every mark.
   The trigger names the writer in a notice to its connection, so a transaction that left no mark asks nothing more.
   A write that changes stored runs or deliveries locks their heads, their items and their runs, in that order, before the lock of the delivery change log.
   The settlement and the insert of an issue or a link take an advisory lock on each key or address that they share (`store/row_security_value_locks.go`), so the later of the two sees the other's row.
-  So a new issue whose key an open head write names waits for that write.
-  A save waits for at most 2 seconds (`store.SaveLockWait`), then writes nothing, takes no number and answers `503 TRANSACTION_TIMEOUT`.
-  Every writer takes the locks on issue keys before those on addresses, each in the order of their text, and a pass that settles several pull requests in one transaction takes those of all of them first (`lock_unfound_item_sources`).
-  A task-plan save is the exception: it stores what GitHub answered about each of its pull requests one after the other, so the words of the next one are not in the database yet when it settles the one before.
+  All keys share 1,024 of these locks, and all addresses another 1,024, because one pull request can name any number of them and the locks of every session of the server stand in one table of a fixed size.
+  So a new issue whose key an open head write names waits for that write, and now and then one waits for a write that does not concern it.
+  Each statement of a save waits for at most 2 seconds (`store.SaveLockWait`), then the save writes nothing, takes no number and answers `503 TRANSACTION_TIMEOUT`.
+  Every writer takes the locks on issue keys before those on addresses, each kind in the order of `store.ValueLockKey`, and a pass that settles several pull requests in one transaction takes those of all of them first (`lock_unfound_item_sources`).
+  A task-plan save is one exception: it stores what GitHub answered about each of its pull requests one after the other, so the words of the next one are not in the database yet when it settles the one before.
+  The first write of a head that was stored before these tables is the other: a delivery row beside it can cite an address, and the body of the head is stored last.
+  Two writes that meet the other way round end as a deadlock, and the one that PostgreSQL stops is sent again.
   The credit pass commits after every 25 stored rows (`attributionMovesTogether`), so that no save waits for a whole pass.
   Before locking those rows, a finalizing head write, stored-credit pass or task-plan binding locks every event owner it predicts, including dependents notified by a protected or joined merge.
   An observed-word write uses that complete prepared set after locking its rows and takes no new owner there.

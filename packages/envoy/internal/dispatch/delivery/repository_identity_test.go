@@ -92,6 +92,29 @@ func TestAReconcilePassResolvesOnlyItsStoredRepositoryNamePage(t *testing.T) {
 	}
 }
 
+func TestARepositoryNameThatGitHubCannotHaveHoldsUpNoIdentity(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedIdentityRepositoryNames(t, ctx, pool, 3)
+	claimMarkExec(t, pool, `insert into issue_external_links (issue_key, url, kind) values ($1, 'https://github.com/0/.git.git', 'url')`,
+		seedHeadIssue(t, ctx, pool, 3))
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/identity/{repo}", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, map[string]any{"id": 3130, "visibility": "private"})
+	})
+	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
+	if err := reconcile.reconcileRepositoryIdentities(ctx); err != nil {
+		t.Fatalf("read the ids beside a link to no repository: %v", err)
+	}
+	var stored int
+	if err := pool.QueryRow(ctx, `select count(distinct queried_repository) from github_repository_observations`).Scan(&stored); err != nil || stored != 3 {
+		t.Errorf("the pass stored the ids of %d repositories, %v; want 3", stored, err)
+	}
+	if cycle, after := identityCursor(t, ctx, pool); cycle != 1 || after != "" {
+		t.Errorf("the pass left the cursor at %d %q, want the next cycle's start", cycle, after)
+	}
+}
+
 func TestRepositoryIdentityResolutionKeepsUnknownNamesAndStoreFailuresRetryable(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

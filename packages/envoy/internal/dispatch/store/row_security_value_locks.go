@@ -12,9 +12,14 @@ const ValueLockNamespace = 1397052244
 // SaveLockWait is how long one statement of a person's save waits for the locks on the values that it stores.
 const SaveLockWait = 2 * time.Second
 
-// ValueLockKey renders the second key of the lock on value, by which rows find a row of parent.
+// ValueLocks is how many locks all values of one parent share. A row can name any number of values, and PostgreSQL keeps
+// the locks of every session of the server in one table of a fixed size.
+const ValueLocks = 1024
+
+// ValueLockKey renders the second key of the lock on value, by which rows find a row of parent. Whoever takes several
+// takes them in the order of this key.
 func ValueLockKey(parent, value string) string {
-	return "hashtext('" + parent + " ' || nullif(" + value + ", ''))"
+	return fmt.Sprintf("((hashtext('%s') & %d) | (hashtext(nullif(%s, '')) & %d))", parent, -ValueLocks, value, ValueLocks-1)
 }
 
 func sharedValueLocks(keys string) string {
@@ -22,10 +27,9 @@ func sharedValueLocks(keys string) string {
 }
 
 // SharedValueLocksSQL renders the PL/pgSQL statement that takes a shared lock on each of values, a text array by which
-// a row finds rows of parent. The statement after it sees what an insert of parent left. The locks go in the order of
-// their values, in which an insert of several parents stores them.
+// a row finds rows of parent. The statement after it sees what an insert of parent left.
 func SharedValueLocksSQL(parent, values string) string {
-	return sharedValueLocks("select " + ValueLockKey(parent, "value") + " as key from (select distinct value from unnest(" + values + ") value) held order by value")
+	return sharedValueLocks("select distinct " + ValueLockKey(parent, "value") + " as key from unnest(" + values + ") value order by key")
 }
 
 // ValueLockTriggerSQL renders the trigger by which a new row of parent takes the lock on value, SQL over new, alone, so

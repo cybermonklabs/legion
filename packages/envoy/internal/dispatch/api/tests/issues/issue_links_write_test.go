@@ -80,8 +80,7 @@ func TestASaveOfTwoLinksAndAPullRequestThatCitesBothDoNotDeadlock(t *testing.T) 
 		deadlocks   bool
 	}{
 		{name: "by request"},
-		{name: "in the order of the addresses, as the release before stores them", order: "url"},
-		{name: "control: against that order", order: "url desc", deadlocks: true},
+		{name: "control: in the order of the addresses, as the release before stores them", order: "url", deadlocks: true},
 	} {
 		t.Run(save.name, func(t *testing.T) {
 			t.Parallel()
@@ -93,23 +92,19 @@ func TestASaveOfTwoLinksAndAPullRequestThatCitesBothDoNotDeadlock(t *testing.T) 
 			}
 			var second, first string
 			if err := database.Pool.QueryRow(ctx, `with linked as (
-					select url, `+store.ValueLockKey("issue_external_links", "url")+` as key
+					select url, `+store.ValueLockKey("issue_external_links", store.GitHubItemNamed("url"))+` as key
 					from generate_series(100, 199) number cross join lateral (select 'https://github.com/' || $1 || '/issues/' || number as url) address)
 				select later.url, earlier.url from linked earlier join linked later on earlier.url < later.url and earlier.key > later.key
 				order by earlier.url, later.url limit 1`, repo).Scan(&second, &first); err != nil {
 				t.Fatal(err)
-			}
-			held := second
-			if save.deadlocks {
-				held = first
 			}
 			holder, err := database.Pool.Begin(ctx)
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer func() { _ = holder.Rollback(context.Background()) }()
-			if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock($1, `+store.ValueLockKey("issue_external_links", "$2::text")+`)`,
-				store.ValueLockNamespace, held); err != nil {
+			if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock($1, `+store.ValueLockKey("issue_external_links", store.GitHubItemNamed("$2::text"))+`)`,
+				store.ValueLockNamespace, second); err != nil {
 				t.Fatal(err)
 			}
 			awaitWaiting := func(want int) {
