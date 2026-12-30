@@ -411,6 +411,7 @@ exec "${listen[@]}" env \
   DISPATCH_TEST_ROSTER_UNCACHED=1 \
   DISPATCH_TEST_SETTLE_DELAY="$settle_delay" \
   DISPATCH_TEST_UNRECORDED_MARK_TTL="$unrecorded_mark_ttl" \
+  DISPATCH_VERSION_PASS=off \
   DISPATCH_WEB_DIST="$web_dist" \
   ENVOY_URL="http://127.0.0.1:$fake_envoy_port" \
   ENVOY_ACCOUNT_TOKEN_FILE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fake-listener-account-token" \
