@@ -22,8 +22,8 @@ import (
 const (
 	roomHeapPerStoredByte = 96
 	roomHeapFixed         = 512 << 10
-	// An open document keeps each item it took on its own. A fold that applies an earlier fold's row
-	// joins the items of a run, so the rows it leaves say too little, and the items are priced too.
+	// An open document keeps each item it took on its own. A fold joins the items of a run, so the
+	// rows it leaves say too little, and the items are priced too.
 	roomHeapPerStruct = 512
 )
 

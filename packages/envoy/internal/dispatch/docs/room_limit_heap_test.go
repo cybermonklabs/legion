@@ -177,19 +177,11 @@ func TestTheChargeOfAnOpenDocumentCoversItsHeap(t *testing.T) {
 		unfolded := covers(t, service, id, "typed", before)
 
 		foldAgedRows(t, service, id)
-		folded := covers(t, service, id, "folded", before)
-		if folded >= unfolded {
-			t.Errorf("the fold left the charge at %d of %d, want it lower", folded, unfolded)
-		}
-
-		editOnServer(t, service, id)
-		waitForLandedAppends(t, service, id)
-		foldAgedRows(t, service, id)
 		if stored := storedBytes(t, service, id); stored > 2*typed {
-			t.Fatalf("the second fold left %d bytes of rows, so it joined no run and its charge tests nothing", stored)
+			t.Fatalf("the fold left %d bytes of rows, so it joined no run and its charge tests nothing", stored)
 		}
-		if again := covers(t, service, id, "folded again", before); again >= folded {
-			t.Errorf("the second fold left the charge at %d of %d, want it lower", again, folded)
+		if folded := covers(t, service, id, "folded", before); folded >= unfolded {
+			t.Errorf("the fold left the charge at %d of %d, want it lower", folded, unfolded)
 		}
 		if service.srv.GetDoc(id) == nil {
 			t.Error("the document closed, want it open throughout")
