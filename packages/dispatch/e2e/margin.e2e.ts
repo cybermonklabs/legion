@@ -24,7 +24,6 @@ import {
   marginCard,
   markSpan,
   needsYouCards,
-  openMarginCard,
   selectEditorText,
   setSheet,
 } from "./editor";
@@ -86,8 +85,9 @@ test("the Spec margin reads its thread and replies without downloading unanchore
     expect(answer.ok()).toBe(true);
     const card = marginCard(page, root.id);
     await expect(card.getByText("Visible margin thread", { exact: true })).toBeVisible();
-    await expect(card.getByRole("button", { expanded: false })).toHaveCount(1);
-    await openMarginCard(page, root.id);
+    const toggle = card.getByRole("button", { expanded: false });
+    await expect(toggle).toHaveCount(1);
+    await toggle.click();
     await expect(card.getByText("Visible margin reply", { exact: true })).toBeVisible();
     const bytes = (await answer.body()).length;
     console.log(`Spec margin: ${reads.length} comment reads, ${bytes} decoded body bytes`);
@@ -932,10 +932,10 @@ test("a comment a verified service token wrote names its service account in the 
   try {
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}/spec`);
-    await expect(marginCard(page, comment.id).getByRole("button", { expanded: false })).toHaveCount(
-      1
-    );
-    const thread = await openMarginCard(page, comment.id);
+    const thread = marginCard(page, comment.id);
+    const toggle = thread.getByRole("button", { expanded: false });
+    await expect(toggle).toHaveCount(1);
+    await toggle.click();
     await expect(thread).toContainText("Implementer (as legion/legion-worker)");
   } finally {
     await alice.close();
