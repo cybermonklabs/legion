@@ -589,10 +589,35 @@ func (w *window) queueEntry(q int) bool {
 // pull request that is not ready for a reason no read clears, a change a reviewer asked for for
 // instance, holds nothing whatever the unread fact says, so the check never names it.
 func (w *window) mayHold(i int) bool {
+	if w.ruledOut(i) {
+		return false
+	}
 	if w.queueUnread(i) {
 		return true
 	}
 	return w.subject(i) && (w.readiness[i].Ready || w.readiness[i].Unread != "" || w.botUnread(i) != "")
+}
+
+// ruledOut is whether i cannot land for a reason no read of this pass clears, so no unread fact
+// of i can make it a holder. A pull request the merge queue holds, or whose queue place is
+// unread, is ruled out by neither: the queue lands what it holds whatever these say.
+//
+//   - Its head branch is in a fork where the merge bot decides what lands: the bot takes only
+//     branches of the repository (mergebot.Ready, LeftOutFromFork), so every read of it ends in
+//     the same refusal.
+//   - A writer's request for changes stands at its head, where the repository takes its approval
+//     from reviews (reviewApproval) and the window has read them. Only that writer's approval
+//     clears one; reading the review rules of its base settles how many approvals it needs and
+//     never clears it.
+func (w *window) ruledOut(i int) bool {
+	p := w.prs[i]
+	if p.Queued || QueuePlaceUnread(p) {
+		return false
+	}
+	if p.CrossRepository && w.s.Bot != nil {
+		return true
+	}
+	return !w.checkMode && len(p.ChangesRequested) > 0 && !slices.Contains(p.Unread, UnreadReviews)
 }
 
 func (w *window) holderUnread(q int) bool {

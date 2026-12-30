@@ -255,3 +255,88 @@ func TestTheDecisionJournalRecordsTheJudgementOfARelabelledRun(t *testing.T) {
 		})
 	}
 }
+
+// TestANotJudgedCheckNamesNoPullRequestAReadCannotMakeReady: the clause claims that a read this
+// pass owes could make the named pull request a holder. Two peers that no read can make ready,
+// both found by a reviewer of this change on 2026-12-29, must stay unnamed, and each row has the
+// same peer without its refusal as its control, which must be named in the same run.
+//
+//   - A writer's request for changes stands at #2's head while the review rules of #2's base are
+//     unread. Reading those rules settles how many approvals #2 needs; it never clears the
+//     request, which only that writer's approval clears.
+//   - #2's head branch is in a fork while its checks are unread, in a repository the merge bot
+//     decides. Reading the checks gives the bot a settled refusal, since it takes only branches
+//     of the repository, so no read makes #2 a holder.
+func TestANotJudgedCheckNamesNoPullRequestAReadCannotMakeReady(t *testing.T) {
+	t.Parallel()
+	named := func(t *testing.T, s mergewindow.Snapshot) bool {
+		t.Helper()
+		h, v := verdictOf(t, mergewindow.Evaluate(s, answer(s, edge{headOf(1), headOf(2)})).Heads, 1)
+		if v.Kind != mergewindow.NotJudged {
+			t.Fatalf("#1 = kind %v on %q, title %q; want Not judged on a fact of #2", v.Kind, v.Unread, h.Title)
+		}
+		inTitle := strings.Contains(h.Title, "whether #2 holds it")
+		inLine := strings.Contains(v.Line, "cannot tell whether #2 holds it")
+		if inTitle != inLine {
+			t.Fatalf("the title %q and the line %q disagree about naming #2", h.Title, v.Line)
+		}
+		return inTitle
+	}
+	t.Run("a request for changes beside unread base review rules", func(t *testing.T) {
+		t.Parallel()
+		peer := func(refused bool) mergewindow.Snapshot {
+			return window(pull(1, issueAt("ACME", 30)), pull(2, issueAt("ACME", 20), func(p *mergewindow.PullRequest) {
+				p.Unread = []string{mergewindow.UnreadReviewRules}
+				if refused {
+					p.ChangesRequested = []string{"alice"}
+				}
+			}))
+		}
+		if !named(t, peer(false)) {
+			t.Error("the control, #2 with its base's review rules unread and no refusal, is not named: a read of those rules can make it a holder")
+		}
+		if named(t, peer(true)) {
+			t.Error("#2 is named while a request for changes stands at its head: no read of its base's review rules clears one")
+		}
+	})
+	t.Run("a fork whose checks are unread", func(t *testing.T) {
+		t.Parallel()
+		peer := func(fork bool) mergewindow.Snapshot {
+			s := window(pull(1, issueAt("ACME", 30)), pull(2, issueAt("ACME", 20), func(p *mergewindow.PullRequest) {
+				p.ChecksHead, p.CrossRepository = "older", fork
+			}))
+			s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{1: {Take: true}}}
+			return s
+		}
+		if !named(t, peer(false)) {
+			t.Error("the control, #2 of this repository with its checks unread, is not named: a read of those checks can make it a holder")
+		}
+		if named(t, peer(true)) {
+			t.Error("#2 is named while its head branch is in a fork: the merge bot takes only branches of the repository, whatever its checks say")
+		}
+	})
+}
+
+// TestANotJudgedLineNamesAPossibleHolderBesideAConfirmedOne: #1 is held by #2, which the worker
+// answered, and the window has no answer about #3, whose checks it read at an older head. The head
+// is Held by #2 and the line names #2 as the holder, as main's verdict does; it must also keep the
+// relation the judgement recorded for #3, which the reader needs to know that the unread fact
+// listed after it belongs to a pull request that may hold #1 too. A reviewer found the line
+// dropping it on 2026-12-29.
+func TestANotJudgedLineNamesAPossibleHolderBesideAConfirmedOne(t *testing.T) {
+	t.Parallel()
+	s := window(pull(1, issueAt("ACME", 30)), pull(2, issueAt("ACME", 10)),
+		pull(3, issueAt("ACME", 20), func(p *mergewindow.PullRequest) { p.ChecksHead = "older" }))
+	a := answer(s, edge{headOf(1), headOf(2)})
+	delete(a, mergewindow.ConflictKey{Base: s.BaseSHA, Head: headOf(1), Protected: headOf(3)})
+	h, v := verdictOf(t, mergewindow.Evaluate(s, a).Heads, 1)
+	if v.Kind != mergewindow.NotJudged || h.Title != "Held by #2" || !strings.Contains(v.Line, "#2 merges first") {
+		t.Fatalf("#1 = kind %v, title %q, line %q; want Not judged with #2 confirmed as its holder", v.Kind, h.Title, v.Line)
+	}
+	if v.Asked["the checks of #3 at h3"] != 3 {
+		t.Fatalf("the judgement recorded %v; want the checks of #3 at h3 asked about #3", v.Asked)
+	}
+	if !strings.Contains(v.Line, "cannot tell whether #3 holds it too") {
+		t.Fatalf("#1's line = %q; want it to name #3 as a possible holder beside the confirmed #2", v.Line)
+	}
+}
