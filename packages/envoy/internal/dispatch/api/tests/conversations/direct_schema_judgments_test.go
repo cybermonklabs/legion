@@ -62,10 +62,14 @@ func TestAMessageRefusalAnInstallOvertakesIsJudgedAgain(t *testing.T) {
 					}
 				}
 			}
+			logged := apitest.CaptureLog(t)
 			response := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, path, input, "alice")
 			(*api.ServerDecodedWriteSteppedForTest(tour.Served)) = nil
 			if response.Code != http.StatusCreated {
 				t.Fatalf("the message = %d %s, want 201 under the installed schema", response.Code, response.Body.String())
+			}
+			if line := apitest.OneAccessLogLine(t, logged, 0); len(apitest.MembersNamed(line, "code")) != 0 {
+				t.Errorf("the line of the stored message names the refusal of its overtaken attempt: %s", line)
 			}
 			if attempts != 2 {
 				t.Fatalf("the message was judged %d times, want 2", attempts)
@@ -77,6 +81,12 @@ func TestAMessageRefusalAnInstallOvertakesIsJudgedAgain(t *testing.T) {
 			if stored != 1 {
 				t.Fatalf("%d messages are stored, want 1", stored)
 			}
+			if err := pmdoc.Install(pmdoctest.BothWaitingSchema("poll")); err != nil {
+				t.Fatal(err)
+			}
+			refused := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, path, input, "alice")
+			requireNoticeAnswer(t, refused, http.StatusBadRequest, "DECISION_BLOCK_IN_BODY")
+			apitest.Carries(t, apitest.OneAccessLogLine(t, logged, 1), "status=400", "code=DECISION_BLOCK_IN_BODY")
 		})
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 )
@@ -46,4 +47,29 @@ func TestARefusedRepeatOfACommandRowKeepsNoEffectOfItsFirstAttempt(t *testing.T)
 		t.Fatalf("the refused row is recorded with status %d and effect %+v, want 400 and no effect", landings[0].Answer.Status, landings[0].Effect)
 	}
 	f.RequireSuggestions(t, 0, 0)
+}
+
+//nolint:paralleltest // it installs a process-wide block schema.
+func TestAReversalWhoseWriteInstallsOvertakeReversesTheRowOnce(t *testing.T) {
+	first, second := pmdoctest.WaitingCopySchema("poll"), pmdoctest.BothWaitingSchema("poll")
+	pmdoctest.UseBlockSchema(t, first)
+	w := testserver.NewCommandWitness(t)
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Unpublished chart")
+	path, client := w.Propose(t, "Publish the chart title", apitest.E4Rename(t, issue, "Published chart"))
+	plan := w.ReadPlan(t, path)
+	apitest.RequireCommandStatus(t, "approve the row", w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
+	apitest.ApplyCommandRows(t, client, plan.Run, []int{0})
+	applied := w.Issues(t)[0].Seq
+
+	checks := apitest.InstallAtDirectCommit(t, second, first)
+	reversed := apitest.ReverseCommand(w.Alice, path)
+	docs.OnTransactionSchemaCheckForTest(nil)
+	apitest.RequireCommandStatus(t, "reverse the run across two installs", reversed, http.StatusOK)
+	if checks.Load() < 3 {
+		t.Fatalf("the reversal reached %d commits, want a repeat after each install", checks.Load())
+	}
+	if got := apitest.CountRows(t, w.Db, `select count(*) from events where issue_key = $1 and seq > $2`, issue, applied); got != 1 {
+		t.Errorf("the reversal left %d events, want one", got)
+	}
+	apitest.E4IssueTitle(t, w.Alice, issue, "", "Unpublished chart")
 }

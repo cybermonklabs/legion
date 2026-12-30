@@ -368,10 +368,10 @@ func closeCheckComparisonsOf(reader *ComparisonReader, checks []displaymodel.Che
 		return closeCheckComparisons{}
 	}
 	read := closeCheckComparisons{
-		deploys: checkedDeployReads(checks, reader.deploys), commits: reader.commits, containing: reader.containingMerges,
+		deploys: checkedDeployReads(checks, reader.deploys), commits: reader.usedCommits, containing: reader.containingMerges,
 	}
 	if !reader.readOnly {
-		read.defaults = reader.defaults
+		read.defaults = reader.usedDefaults
 	}
 	return read
 }

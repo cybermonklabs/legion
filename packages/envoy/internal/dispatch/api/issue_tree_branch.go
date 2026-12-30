@@ -196,7 +196,7 @@ func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
 			return s.issuePlanPage(r.WithContext(attempt), source, key, asked, tx)
 		}
 		if asked.view == conversationView {
-			return s.issueConversationPage(r.WithContext(attempt), tx, who, key, source, asked)
+			return s.issueConversationPage(r.WithContext(attempt), tx, key, source, asked)
 		}
 		return s.issueTreePage(attempt, source, tx, key, query, asked, texttrees.Wanted(r))
 	})

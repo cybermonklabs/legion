@@ -30,6 +30,7 @@ type GoingRouteMutation struct {
 	Reject        *goingplan.Effect `json:"-" dispatch:"private"`
 	MarkRejection func(kept bool)   `json:"-" dispatch:"private"`
 	answerBody    json.RawMessage
+	made          []string
 }
 
 func withGoingMutation(ctx context.Context, m *GoingRouteMutation) context.Context {

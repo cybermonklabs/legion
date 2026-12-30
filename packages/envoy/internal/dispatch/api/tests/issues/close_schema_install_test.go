@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -81,28 +82,41 @@ func TestATokensCloseAnInstallOvertakesNamesItsPersonAndTokenOnce(t *testing.T) 
 }
 
 //nolint:paralleltest // it installs a process-wide block schema.
-func TestASweepAnInstallOvertakesWritesHowTheAskEnded(t *testing.T) {
+func TestASweepAnInstallOvertakesTakesAStoredAskStateOutOnce(t *testing.T) {
 	apitest.UseServedBlockSchema(t)
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
 	issue := apitest.CreateInteractionIssue(t, handler, "SWEEP", "Swept across an install", apitest.CloseDecision)
-	if err := api.ServerDepsForTest(served).Docs.SettleIssueDocuments(t.Context(), issue.Key); err != nil {
+	documents := api.ServerDepsForTest(served).Docs.(*docs.Service)
+	if err := documents.SettleIssueDocuments(t.Context(), issue.Key); err != nil {
 		t.Fatalf("settle the spec: %v", err)
 	}
 	decision := apitest.RequireBlockAsk(t, handler, issue.Key, issue.PrimaryArtifactID, "close-decision")
+	apitest.WriteBrowserDocument(t, documents, issue.PrimaryArtifactID, strings.Replace(apitest.CloseDecision, `multiple="false"`, `multiple="false" state="open"`, 1))
 	apitest.SeedExec(t, database, "resolve the ask in its row alone", `
 		update asks set state = 'resolved', resolution = '{"kind":"resolved","reason":"Settled.","actor":{"kind":"user","id":"alice"},"at":"2026-01-01T00:00:00Z"}'
 		where id = $1`, decision)
 	apitest.SeedExec(t, database, "close the issue in its row alone", `update issues set status = 'done', closed_at = now() where key = $1`, issue.Key)
-	checks := apitest.InstallAtDirectCommit(t, apitest.SchemaWithAttribute(t, "check", "when", apitest.HideFromMarkdown))
-	err := api.ServerAskUsesForTest(served).SweepClosed(t.Context(), asking.ClosedIssue{Key: issue.Key, Hold: core.HoldClosedIssueForTest(issue.Key)}, model.Actor{Kind: "user", ID: "alice"})
-	docs.OnTransactionSchemaCheckForTest(nil)
-	if err != nil {
-		t.Fatalf("the sweep: %v", err)
+	sweep := func() int {
+		t.Helper()
+		const updates = `select count(*) from doc_updates where artifact_id = $1`
+		before := apitest.CountRows(t, database, updates, issue.PrimaryArtifactID)
+		if err := api.ServerAskUsesForTest(served).SweepClosed(t.Context(), asking.ClosedIssue{Key: issue.Key, Hold: core.HoldClosedIssueForTest(issue.Key)}, model.Actor{Kind: "user", ID: "alice"}); err != nil {
+			t.Fatalf("the sweep: %v", err)
+		}
+		return apitest.CountRows(t, database, updates, issue.PrimaryArtifactID) - before
 	}
+	checks := apitest.InstallAtDirectCommit(t, apitest.SchemaWithAttribute(t, "check", "when", apitest.HideFromMarkdown))
+	written := sweep()
+	docs.OnTransactionSchemaCheckForTest(nil)
 	if checks.Load() < 2 {
 		t.Fatalf("the sweep reached %d commits, want a repeat after the first", checks.Load())
 	}
-	apitest.RequireLiveText(t, handler, issue.PrimaryArtifactID, `#close-decision state="resolved"`)
+	if written != 1 {
+		t.Errorf("the overtaken sweep stored %d updates of the document, want 1", written)
+	}
+	if again := sweep(); again != 0 {
+		t.Errorf("a second sweep stored %d updates, want none", again)
+	}
 }
 
 //nolint:paralleltest // it installs a process-wide block schema.

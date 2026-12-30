@@ -30,5 +30,6 @@ export type {
   SlowWriteInput,
   TestHookOK,
 } from "./dispatch-api-test-hooks";
+export * from "./dispatch-api-under";
 export * from "./dispatch-api-user";
 export type { CreateGoingRequestInput, GoingRequest } from "./dispatch-api-v2";
