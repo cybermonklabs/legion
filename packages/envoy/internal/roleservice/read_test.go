@@ -1,6 +1,7 @@
 package roleservice_test
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -91,6 +92,7 @@ func TestAQuotedReplyOfAnUnknownProjectIsCut(t *testing.T) {
 	s := plainScene(t)
 	a := agent(sessionA)
 	s.holds(a)
+	s.world.Private("SECRET", rolelease.No)
 	s.send(dispatch, "m-1", eventIn(t, "m-1", "ACME-2", "comment.created", `{"reply_block":{"node":"comment/7","text":"said elsewhere"}}`))
 	if s.read(a); len(s.copies) != 1 || strings.Contains(s.copies[0].Body, "elsewhere") {
 		t.Errorf("the holder reads %+v, want one copy without the quoted text", s.copies)
@@ -135,6 +137,35 @@ func TestAnEventTellsItsReaderNoMoreThanTheListenerWould(t *testing.T) {
 			}
 			if read := string(frameprojects.Read([]byte(s.copies[0].Body)).Event["payload"]); read != row.want {
 				t.Errorf("the holder reads %s, want %s", read, row.want)
+			}
+		})
+	}
+}
+
+func TestAnEventIsWholeWhileNoProjectIsPrivate(t *testing.T) {
+	const quoted = `{"reply_block":{"node":"comment/7","text":"said elsewhere"}}`
+	for _, row := range []struct {
+		what   string
+		secret rolelease.Answer
+		want   []string
+	}{
+		{"no project is private", rolelease.Yes, []string{quoted}},
+		{"nobody can say whether one is", rolelease.Unknown, []string{}},
+		{"another project is private", rolelease.No, []string{`{"reply_block":{"node":"comment/7","text":""}}`}},
+	} {
+		t.Run(row.what, func(t *testing.T) {
+			s := plainScene(t)
+			a := agent(sessionA)
+			s.holds(a)
+			s.world.Private("SECRET", row.secret)
+			s.send(dispatch, "m-1", eventIn(t, "m-1", "ACME-2", "comment.created", quoted))
+			s.read(a)
+			read := make([]string, 0, 1)
+			for _, c := range s.copies {
+				read = append(read, string(frameprojects.Read([]byte(c.Body)).Event["payload"]))
+			}
+			if !slices.Equal(read, row.want) {
+				t.Errorf("the holder reads %q, want %q", read, row.want)
 			}
 		})
 	}

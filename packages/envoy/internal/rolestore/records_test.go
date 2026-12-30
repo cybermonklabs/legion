@@ -150,6 +150,16 @@ func changedWhileRead(t *testing.T, r *rig) {
 				}
 			},
 		},
+		"not every project is public while the first list is written": {
+			request: "$JS.API.STREAM.INFO." + projectsStream, names: "." + bus.PrivateProjectsSyncedKey,
+			set:    func(t *testing.T) { r.empty(t, projectsStream) },
+			change: func(t *testing.T) { rolestoretest.Private(t, r.conn, "ACME") },
+			check: func(t *testing.T, stores roleservice.Stores, _ func() time.Time) {
+				if got := stores.Projects.AllPublic(t.Context()); got == rolelease.Yes {
+					t.Error("every project is read as public, and one is private")
+				}
+			},
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c.set(t)

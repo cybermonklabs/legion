@@ -544,7 +544,7 @@ func (r *orders) fixWakeKey() {
 }
 
 func (r *orders) hold(ctx context.Context, call storetest.Call, do func() error) error {
-	if call.Name == "Projects.Public" || call.Name == "Links.Identity" || call.Key == rolelease.AnsweredKey {
+	if strings.HasPrefix(call.Name, "Projects.") || call.Name == "Links.Identity" || call.Key == rolelease.AnsweredKey {
 		return do()
 	}
 	if notice, isNotice := strings.CutPrefix(call.Key, noticeID); isNotice && notice != "" {

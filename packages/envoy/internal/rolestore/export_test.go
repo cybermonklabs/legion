@@ -18,7 +18,7 @@ func OpenBucket(ctx context.Context, conn *nats.Conn, bucket string) (*Bucket, e
 
 // ProjectsIn reads the private projects in list as Open does, and has judged none yet.
 func ProjectsIn(list *Bucket) roleservice.Projects {
-	return &projects{list: list, logger: slog.Default(), kept: map[string]judged{}}
+	return &projects{list: list, logger: slog.Default(), kept: map[question]judged{}}
 }
 
 // MarksIn reads the suspend marks of owners in store as Open does.

@@ -1,6 +1,7 @@
 package roleservice
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"slices"
@@ -97,6 +98,23 @@ func (r *reader) cut(ctx context.Context, body []byte) (text []byte, sure bool, 
 	if !utf8.Valid(body) {
 		return nil, false, errors.New("its text is no UTF-8")
 	}
+	text, sure, err = r.withoutHidden(ctx, body)
+	if err != nil || !sure || !bytes.Equal(text, body) {
+		switch r.stores.Projects.AllPublic(ctx) {
+		case rolelease.Yes:
+			text, sure, err = body, true, nil
+		case rolelease.Unknown:
+			return nil, false, nil
+		}
+	}
+	if err != nil {
+		return nil, sure, err
+	}
+	text, err = frameprojects.WithoutListenerFields(text)
+	return text, sure, err
+}
+
+func (r *reader) withoutHidden(ctx context.Context, body []byte) (text []byte, sure bool, err error) {
 	sure = true
 	read := frameprojects.Read(body)
 	seesAll := func() bool { return r.by.SeesAll }
@@ -113,10 +131,6 @@ func (r *reader) cut(ctx context.Context, body []byte) (text []byte, sure bool, 
 		},
 		KeepsUnsourced: r.by.SeesAll,
 	})
-	if err != nil {
-		return nil, sure, err
-	}
-	text, err = frameprojects.WithoutListenerFields(text)
 	return text, sure, err
 }
 

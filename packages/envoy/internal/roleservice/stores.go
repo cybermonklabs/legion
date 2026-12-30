@@ -124,9 +124,11 @@ type AllMarks struct {
 	Incomplete []string
 }
 
-// Projects says whether a project is public. It is Unknown while Dispatch does not say.
+// Projects says whether a project is public, and whether every project is. Both are Unknown while Dispatch does
+// not say.
 type Projects interface {
 	Public(ctx context.Context, project string) rolelease.Answer
+	AllPublic(ctx context.Context) rolelease.Answer
 }
 
 // Notices sends what the service has to say on its own. Store keeps a message for its reader, and drops one

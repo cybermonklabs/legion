@@ -510,8 +510,12 @@ func privateStaysPrivate(t *testing.T, r *rig, client *nats.Conn) {
 			r.empty(t, projectsStream)
 			rolestoretest.Private(t, r.conn, "ACME")
 			r.store(t, projectsStream, c.key, c.answer, []byte("private"))
-			if got := r.open(t, client).Projects.Public(t.Context(), "ACME"); got != c.want {
+			projects := r.open(t, client).Projects
+			if got := projects.Public(t.Context(), "ACME"); got != c.want {
 				t.Errorf("a private project is public: %v, want %v", got, c.want)
+			}
+			if got := projects.AllPublic(t.Context()); got != c.want {
+				t.Errorf("every project is public: %v, want %v", got, c.want)
 			}
 		})
 	}

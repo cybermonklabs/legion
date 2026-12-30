@@ -21,7 +21,12 @@ type projects struct {
 	logger *slog.Logger
 
 	mu   sync.Mutex
-	kept map[string]judged
+	kept map[question]judged
+}
+
+type question struct {
+	project string
+	every   bool
 }
 
 type judged struct {
@@ -30,30 +35,38 @@ type judged struct {
 }
 
 func (p *projects) Public(ctx context.Context, project string) rolelease.Answer {
+	return p.judge(ctx, question{project: project}, func(ctx context.Context) (bool, error) { return p.holds(ctx, project) })
+}
+
+func (p *projects) AllPublic(ctx context.Context) rolelease.Answer {
+	return p.judge(ctx, question{every: true}, p.holdsAny)
+}
+
+func (p *projects) judge(ctx context.Context, about question, private func(context.Context) (bool, error)) rolelease.Answer {
 	asked := time.Now()
 	p.mu.Lock()
-	last, ok := p.kept[project]
+	last, ok := p.kept[about]
 	p.mu.Unlock()
 	if ok && asked.Sub(last.asked) < projectAge {
 		return last.public
 	}
-	private, err := p.private(ctx, project)
+	found, err := p.whileWhole(ctx, private)
 	if err != nil {
-		p.logger.WarnContext(ctx, "nobody can say whether a project is public", "project", project, "error", err)
+		p.logger.WarnContext(ctx, "nobody can say whether a project is public", "project", about.project, "every_project", about.every, "error", err)
 		return rolelease.Unknown
 	}
 	answer := judged{public: rolelease.Yes, asked: asked}
-	if private {
+	if found {
 		answer.public = rolelease.No
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	maps.DeleteFunc(p.kept, func(_ string, old judged) bool { return asked.Sub(old.asked) >= projectAge })
-	p.kept[project] = answer
+	maps.DeleteFunc(p.kept, func(_ question, old judged) bool { return asked.Sub(old.asked) >= projectAge })
+	p.kept[about] = answer
 	return answer.public
 }
 
-func (p *projects) private(ctx context.Context, project string) (bool, error) {
+func (p *projects) whileWhole(ctx context.Context, private func(context.Context) (bool, error)) (bool, error) {
 	synced, err := p.read(ctx, bus.PrivateProjectsSyncedKey)
 	if err != nil {
 		return false, err
@@ -61,8 +74,8 @@ func (p *projects) private(ctx context.Context, project string) (bool, error) {
 	if !synced.Listed || synced.Marker || synced.FromServer {
 		return false, errListNotWhole
 	}
-	own, err := p.read(ctx, project)
-	if err != nil || !own.Absent() {
+	found, err := private(ctx)
+	if err != nil || found {
 		return true, err
 	}
 	again, err := p.read(ctx, bus.PrivateProjectsSyncedKey)
@@ -70,6 +83,27 @@ func (p *projects) private(ctx context.Context, project string) (bool, error) {
 		err = errListNotWhole
 	}
 	return false, err
+}
+
+func (p *projects) holds(ctx context.Context, project string) (bool, error) {
+	own, err := p.read(ctx, project)
+	return !own.Absent(), err
+}
+
+func (p *projects) holdsAny(ctx context.Context) (bool, error) {
+	listed, err := p.list.Keys(ctx, ">")
+	if err != nil {
+		return false, err
+	}
+	for _, project := range listed {
+		if project == bus.PrivateProjectsSyncedKey {
+			continue
+		}
+		if found, err := p.holds(ctx, project); err != nil || found {
+			return found, err
+		}
+	}
+	return false, nil
 }
 
 func (p *projects) read(ctx context.Context, key string) (bus.SubjectRead, error) {

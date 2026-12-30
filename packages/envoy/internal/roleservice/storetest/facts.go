@@ -3,6 +3,7 @@ package storetest
 import (
 	"context"
 	"log/slog"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -297,6 +298,19 @@ func (w projects) Public(_ context.Context, project string) rolelease.Answer {
 	defer w.mu.Unlock()
 	if public, ok := w.public[project]; ok {
 		return public
+	}
+	return rolelease.Yes
+}
+
+func (w projects) AllPublic(context.Context) rolelease.Answer {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	said := slices.Collect(maps.Values(w.public))
+	switch {
+	case slices.Contains(said, rolelease.Unknown):
+		return rolelease.Unknown
+	case slices.Contains(said, rolelease.No):
+		return rolelease.No
 	}
 	return rolelease.Yes
 }

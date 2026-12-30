@@ -27,15 +27,25 @@ func TestProjects(t *testing.T, open func(t *testing.T) (store roleservice.Proje
 			if got := store.Public(t.Context(), "ACME"); got != want {
 				t.Errorf("the project is read as %d, want %d", got, want)
 			}
+			if got := store.AllPublic(t.Context()); got != want {
+				t.Errorf("every project together is read as %d, want %d", got, want)
+			}
 		})
 	}
+	t.Run("another project is private", func(t *testing.T) {
+		store, set := open(t)
+		set("SECRET", rolelease.No)
+		if own, every := store.Public(t.Context(), "ACME"), store.AllPublic(t.Context()); own != rolelease.Yes || every != rolelease.No {
+			t.Errorf("the project is read as %d and every project together as %d, want %d and %d", own, every, rolelease.Yes, rolelease.No)
+		}
+	})
 	t.Run("a change is seen after a moment", func(t *testing.T) {
 		store, set := open(t)
 		for _, public := range []rolelease.Answer{rolelease.Yes, rolelease.No, rolelease.Yes, rolelease.Unknown} {
 			set("ACME", public)
-			testwait.Until(t, "the project to be read as it is now", func() (rolelease.Answer, bool) {
-				got := store.Public(t.Context(), "ACME")
-				return got, got == public
+			testwait.Until(t, "the project, and every project together, to be read as it is now", func() ([]rolelease.Answer, bool) {
+				got := []rolelease.Answer{store.Public(t.Context(), "ACME"), store.AllPublic(t.Context())}
+				return got, got[0] == public && got[1] == public
 			})
 		}
 	})

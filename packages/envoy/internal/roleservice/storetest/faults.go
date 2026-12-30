@@ -29,7 +29,8 @@ func (c Call) expects() bool {
 
 // Hook decides what becomes of a call. do makes the call and says whether it failed. The engine gets the
 // error that the hook returns, and without one the answer of the call, which the hook has made then. The
-// hook may keep do and make the call later. Projects.Public has no error, and gives Unknown for one.
+// hook may keep do and make the call later. The two calls of Projects have no
+// error, and give Unknown for one.
 type Hook = func(ctx context.Context, call Call, do func() error) error
 
 // Around gives stores whose every call goes through hook.
@@ -182,6 +183,11 @@ type aroundProjects struct {
 
 func (p aroundProjects) Public(ctx context.Context, project string) rolelease.Answer {
 	answer, _ := around(ctx, p.hook, Call{"Projects.Public", project}, func() (rolelease.Answer, error) { return p.Projects.Public(ctx, project), nil })
+	return answer
+}
+
+func (p aroundProjects) AllPublic(ctx context.Context) rolelease.Answer {
+	answer, _ := around(ctx, p.hook, Call{Name: "Projects.AllPublic"}, func() (rolelease.Answer, error) { return p.Projects.AllPublic(ctx), nil })
 	return answer
 }
 
