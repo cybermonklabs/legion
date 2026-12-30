@@ -677,7 +677,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			// settled already, and the chain is taken on from there.
 		case errors.Is(err, errIntentLeftToLaterRelease):
 			send.state = waiting
-		case err == nil:
+		case err == nil, errors.Is(err, bus.ErrNotAcknowledged):
 			if send.standIn != nil {
 				// Logged here, where the stand-in is answered, rather than where it was made:
 				// only now has it reached NATS.
