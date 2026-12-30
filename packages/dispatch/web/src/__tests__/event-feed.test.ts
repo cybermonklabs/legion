@@ -119,6 +119,7 @@ const READS = {
     key: ["references", "to", "dispatch://CORE/artifact/plan-md"],
   },
   grandparent: { key: issueQuery("CORE-00").queryKey },
+  grandparentFull: { key: issueQuery("CORE-00", true).queryKey },
   handoffs: { key: ["handoffs", "CORE-1"] },
   inbox: { key: inboxQuery().queryKey },
   inboxThreads: { key: inboxThreadsQuery().queryKey },
@@ -627,6 +628,11 @@ const rules: Record<string, Rule> = {
     ],
     spares: ["unrelatedPanel", "issuePanel", "summary", "projects", "pinned"],
   },
+  "an unlink with no visible destination leaves details outside the moved issue alone": {
+    event: event("issue.updated", issue({ ancestors: [], changed: ["parent"], parent: null })),
+    refreshes: ["detail", "log", "parentPanel", "components", "architecture", "referencesTab"],
+    spares: ["parent", "grandparent", "unrelatedDetail", "newParentPanel"],
+  },
   "a component change refreshes every issue detail and the component tree": {
     event: event("issue.updated", issue({ ancestors: ["CORE-0"], changed: ["components"] })),
     refreshes: ["unrelatedDetail", "components", "architecture"],
@@ -843,6 +849,11 @@ const rules: Record<string, Rule> = {
     event: event("child.added", { child_key: "CORE-1" }, { issue_key: "CORE-0" }),
     refreshes: ["parent", "parentPanel"],
     spares: ["issuePanel", "detail"],
+  },
+  "a child removal with visible ancestry refreshes ancestor issue details": {
+    event: event("child.removed", { ancestors: ["CORE-0", "CORE-00"], child_key: "CORE-2" }),
+    refreshes: ["parent", "grandparent", "grandparentFull"],
+    spares: ["unrelatedDetail", "unrelatedFullDetail"],
   },
   "a claim refreshes the issue, its collaborators, its steps, its project list and its ancestor rows":
     {

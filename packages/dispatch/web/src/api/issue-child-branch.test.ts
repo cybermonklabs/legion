@@ -1,9 +1,15 @@
 import { describe, expect, test } from "bun:test";
-import { QueryClient } from "@tanstack/react-query";
+import type { IssueTreeRead } from "@legion/contracts/dispatch-api-v2";
+import { type InfiniteData, InfiniteQueryObserver, QueryClient } from "@tanstack/react-query";
+import { waitFor } from "@testing-library/react";
+import { http } from "msw";
 
-import { childBranchKey, refreshChildIssuePages } from "./issue-child-branch";
+import { childBranchPage } from "../__tests__/child-branch-fixture";
+import { answerRequests } from "../__tests__/network";
+import { childBranchKey, refreshChildIssuePages, removeCachedChildRow } from "./issue-child-branch";
+import { pageReadRefreshTargets } from "./page-read-refresh";
 import { refreshQueries } from "./query-refresh";
-import type { DispatchEvent } from "./types";
+import type { DispatchEvent, IssueChild } from "./types";
 
 function issueUpdated(payload: Record<string, unknown>): DispatchEvent {
   return {
@@ -18,6 +24,60 @@ function keysOf(event: DispatchEvent): string[] {
   return refreshChildIssuePages(event).map(({ queryKey }) => JSON.stringify(queryKey));
 }
 
+test("a removal keeps the pending read but masks its old child until a later read", async () => {
+  const client = new QueryClient();
+  const queryKey = [...childBranchKey, "CORE-2", "ROOT-1"];
+  const child: IssueChild = {
+    active_at: "2026-09-14T08:00:00Z",
+    blockers: [],
+    external_links: [],
+    key: "CORE-3",
+    status: "todo",
+    subtree_done: 0,
+    subtree_total: 1,
+    title: "Moved issue",
+  };
+  const sibling = { ...child, key: "CORE-4", title: "Sibling" };
+  const answer = childBranchPage("CORE-2", [child, sibling]);
+  const cachedKeys = () =>
+    client
+      .getQueryData<InfiniteData<IssueTreeRead>>(queryKey)
+      ?.pages.flatMap(({ nodes }) => nodes.map(({ child }) => child?.key));
+  client.setQueryData(queryKey, {
+    pages: [childBranchPage("CORE-2", [child], "next")],
+    pageParams: [undefined],
+  });
+  const held = Promise.withResolvers<IssueTreeRead>();
+  const observer = new InfiniteQueryObserver(client, {
+    getNextPageParam: (page) => page.cursor ?? undefined,
+    initialPageParam: undefined as string | undefined,
+    queryFn: ({ pageParam }) => (pageParam === "next" ? held.promise : Promise.resolve(answer)),
+    queryKey,
+    staleTime: Infinity,
+  });
+  const stop = observer.subscribe(() => {});
+  const read = observer.fetchNextPage();
+  try {
+    removeCachedChildRow(client, {
+      issue_key: "CORE-2",
+      payload: { ancestors: [], child_key: "CORE-3" },
+      type: "child.removed",
+    } as Extract<DispatchEvent, { type: "child.removed" }>);
+    expect(cachedKeys()).toEqual([]);
+    expect(client.getQueryState(queryKey)?.fetchStatus).toBe("fetching");
+
+    held.resolve(childBranchPage("CORE-2", [sibling]));
+    await read;
+    expect(cachedKeys()).toEqual(["CORE-4"]);
+
+    await observer.refetch();
+    expect(cachedKeys()).toEqual(["CORE-3", "CORE-4"]);
+  } finally {
+    stop();
+    client.clear();
+  }
+});
+
 describe("the child branches a live event reads again", () => {
   test("a legacy removal refreshes a never-opened parent and only its visible ancestors", () => {
     const client = new QueryClient();
@@ -28,6 +88,7 @@ describe("the child branches a live event reads again", () => {
       pages: [{ nodes: [{ child: { key: "OTHER-2" } }] }],
     });
     client.setQueryData(["issue", "CORE-2"], { parent: "CORE-1" });
+    client.setQueryData(["issue", "ROOT-1"], { parent: null });
     const removed = {
       type: "child.removed",
       issue_key: "CORE-2",
@@ -40,7 +101,46 @@ describe("the child branches a live event reads again", () => {
       .filter((query) => query.state.isInvalidated);
     expect(changed.map(({ queryKey }) => queryKey)).toEqual([
       [...childBranchKey, "ROOT-1", "ROOT-1"],
+      ["issue", "ROOT-1"],
     ]);
+  });
+
+  test("a legacy removal refreshes only related issue details without cached child branches", async () => {
+    const client = new QueryClient();
+    const root = ["issue", "ROOT-1"];
+    const full = ["issue", "ROOT-1", "full"];
+    for (const queryKey of [root, full, ["issue", "OTHER-1"], ["issue", "ROOT-1", "coverage"]]) {
+      client.setQueryData(queryKey, { parent: null });
+    }
+    const reads: string[] = [];
+    answerRequests(
+      http.get("/api/v2/issues/:key", ({ params }) => {
+        reads.push(String(params.key));
+        return Response.json({ parent: params.key === "CORE-2" ? "ROOT-1" : null });
+      })
+    );
+    const removed = {
+      type: "child.removed",
+      issue_key: "CORE-2",
+      payload: { child_key: "CORE-3" },
+    } as Extract<DispatchEvent, { type: "child.removed" }>;
+    try {
+      const projected = { ...removed, payload: { ...removed.payload, ancestors: [] } };
+      refreshQueries(client, pageReadRefreshTargets(projected, undefined));
+      expect(client.isFetching()).toBe(0);
+      expect(client.getQueryState(root)?.isInvalidated).toBe(false);
+
+      refreshQueries(client, pageReadRefreshTargets(removed, undefined));
+      await waitFor(() => expect(client.getQueryState(root)?.isInvalidated).toBe(true));
+      expect(reads).toEqual(["CORE-2"]);
+      const changed = client
+        .getQueryCache()
+        .findAll({ queryKey: ["issue"] })
+        .filter(({ state }) => state.isInvalidated);
+      expect(changed.map(({ queryKey }) => queryKey)).toEqual([root, full]);
+    } finally {
+      client.clear();
+    }
   });
 
   test("the projected removal reaches hidden ancestors without following a stale previous home", () => {
