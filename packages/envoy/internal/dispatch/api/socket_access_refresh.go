@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"time"
 
@@ -11,7 +12,8 @@ import (
 const socketAccessRefreshInterval = 5 * time.Second
 
 func (s *server) startSocketAccessRefresh(ctx context.Context) {
-	ticker := clock.NewTicker(s.Clock(), socketAccessRefreshInterval, false)
+	checks := cmp.Or[clock.Clock](s.Deps.SocketAccessClock, clock.Real())
+	ticker := clock.NewTicker(checks, socketAccessRefreshInterval, false)
 	go func() {
 		defer ticker.Stop()
 		for {
@@ -20,18 +22,18 @@ func (s *server) startSocketAccessRefresh(ctx context.Context) {
 				return
 			case <-ticker.C():
 				ticker.Took()
-				s.refreshSocketAccess(ctx)
+				s.refreshSocketAccess(ctx, checks)
 				ticker.Next()
 			}
 		}
 	}()
 }
 
-func (s *server) refreshSocketAccess(ctx context.Context) {
+func (s *server) refreshSocketAccess(ctx context.Context, checks clock.Clock) {
 	if !s.SocketAccess.Held() {
 		return
 	}
-	bounded, cancel := s.Clock().WithTimeout(ctx, socketAccessRefreshInterval)
+	bounded, cancel := checks.WithTimeout(ctx, socketAccessRefreshInterval)
 	defer cancel()
 	restricts, err := access.Restricts(bounded, s.Deps.Store.Pool)
 	if err != nil {
