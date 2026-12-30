@@ -240,6 +240,18 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 					set base_sha = $3, base_sha_head = head_sha, base_sha_ref = base_ref, base_sha_event_at = event_at
 					where repo = $1 and number = $2`, repo, number, observedBase)
 			}
+			// pushJoined moves the joined pull request to head as GitHub's synchronize event does. The
+			// production head writer keeps the replaced head as a former head (delivery's
+			// writeHeadLifetime, from the event's `before`); the harness's Push sends no `before`, so
+			// this keeps it here. The result-carries route reads that row.
+			pushJoined := func(head string) {
+				t.Helper()
+				h.Exec(`insert into pull_request_former_heads (repo, number, head_sha, event_at)
+					select h.repo, h.number, h.head_sha, now() from pull_request_heads h
+					where h.repo = $1 and h.number = $2 and h.state = 'open' and h.head_sha <> $3
+					on conflict (repo, number, head_sha) do update set event_at = excluded.event_at`, repo, joinPull, head)
+				h.Push(joinPull, head)
+			}
 			runnerReviewBase := base
 			if tc.advanceBase {
 				runnerReviewBase = fork
@@ -1305,7 +1317,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 					}
 				}
 				push(sinkBranch, next)
-				h.Push(joinPull, next)
+				pushJoined(next)
 				apitest.VerifyFixturePullRepository(t, f.Database, repo, joinPull)
 				assertStanding("after observing the new sink head", next, f.Workflow(t))
 				assertCarries("before verifying the new head", next, tc.wantCarries, nil)
@@ -1427,7 +1439,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 							t.Fatalf("second merge %s has parents %s and changes %q, want %s and %s and only %s changed", next, parents, paths, intermediate, currentBase, secondMainPath)
 						}
 						push(sinkBranch, next)
-						h.Push(joinPull, next)
+						pushJoined(next)
 						apitest.VerifyFixturePullRepository(t, f.Database, repo, joinPull)
 						assertStanding("after observing the second forward head", next, f.Workflow(t))
 						assertCarries("before checking the second forward head", next, wantTotal, nil)
