@@ -1,0 +1,281 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+const (
+	oldPackage   = "example.org/project/internal/api"
+	newPackage   = "example.org/project/internal/api/tests/issues"
+	otherPackage = "example.org/project/internal/api/tests/approvals"
+	failedCase   = "TestRecordsResult"
+	skippedCase  = "TestReadsApproval"
+	passedCase   = "TestAlreadyPassed"
+)
+
+func eventLine(action, pkg, test string) string {
+	if test == "" {
+		return `{"Action":"` + action + `","Package":"` + pkg + `","Time":"1970-01-01T00:00:00Z"}` + "\n"
+	}
+	return `{"Action":"` + action + `","Package":"` + pkg + `","Test":"` + test + `","Time":"1970-01-01T00:00:00Z"}` + "\n"
+}
+
+func caseLog(pkg, test, verdict string) string {
+	return eventLine("run", pkg, test) + eventLine(verdict, pkg, test)
+}
+
+func packageLog(pkg, verdict, events string) string {
+	return eventLine("start", pkg, "") + events + eventLine(verdict, pkg, "")
+}
+
+func failingBaseline() string {
+	return packageLog(oldPackage, "fail", caseLog(oldPackage, failedCase, "fail")+
+		caseLog(oldPackage, skippedCase, "skip")+caseLog(oldPackage, passedCase, "pass"))
+}
+
+func passingCandidate() string {
+	return packageLog(newPackage, "pass", caseLog(newPackage, failedCase, "pass")+
+		caseLog(newPackage, skippedCase, "pass"))
+}
+
+func mappingRow(old, pkg, test string) map[string]string {
+	return map[string]string{"baseline_package": oldPackage, "baseline_test": old,
+		"current_package": pkg, "current_test": test}
+}
+
+func defaultMap() []map[string]string {
+	return []map[string]string{mappingRow(failedCase, newPackage, failedCase), mappingRow(skippedCase, newPackage, skippedCase)}
+}
+
+func writeFixture(t *testing.T, dir, name, data string) string {
+	t.Helper()
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func baselineArgs(t *testing.T, dir, baseline string) []string {
+	t.Helper()
+	return []string{"--baseline", writeFixture(t, dir, "baseline.jsonl", baseline), "--expected-fail", "1", "--expected-skip", "1"}
+}
+
+func invoke(t *testing.T, code int, args ...string) ([]map[string]any, string) {
+	t.Helper()
+	var stdout, stderr bytes.Buffer
+	if got := run(args, &stdout, &stderr); got != code {
+		t.Fatalf("exit %d, want %d\nstdout: %s\nstderr: %s", got, code, &stdout, &stderr)
+	}
+	var rows []map[string]any
+	for _, line := range strings.Split(strings.TrimSuffix(stdout.String(), "\n"), "\n") {
+		if line == "" {
+			continue
+		}
+		var row map[string]any
+		if err := json.Unmarshal([]byte(line), &row); err != nil {
+			t.Fatalf("decode output %q: %v", line, err)
+		}
+		rows = append(rows, row)
+	}
+	return rows, stderr.String()
+}
+
+func compareFixture(t *testing.T, code int, mappings []map[string]string, logs ...string) ([]map[string]any, []string, string) {
+	t.Helper()
+	dir := t.TempDir()
+	args := baselineArgs(t, dir, failingBaseline())
+	data, err := json.Marshal(mappings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	args = append(args, "--map", writeFixture(t, dir, "map.json", string(data)))
+	var files []string
+	for i, log := range logs {
+		path := writeFixture(t, dir, string(rune('a'+i))+".jsonl", log)
+		files = append(files, path)
+		args = append(args, "--current", path)
+	}
+	rows, stderr := invoke(t, code, args...)
+	return rows, files, stderr
+}
+
+func wantOutcomes(t *testing.T, rows []map[string]any, statuses ...string) {
+	t.Helper()
+	if len(rows) != 2 || rows[0]["baseline_test"] != failedCase || rows[1]["baseline_test"] != skippedCase {
+		t.Fatalf("want the two historical rows in terminal line order, got %v", rows)
+	}
+	for i, row := range rows {
+		if row["verdict"] != statuses[i*2] || row["current_status"] != statuses[i*2+1] {
+			t.Fatalf("row %d = %v, want %s / %s", i, row, statuses[i*2], statuses[i*2+1])
+		}
+	}
+}
+
+func TestReceiptPassAndIdentity(t *testing.T) {
+	rows, files, _ := compareFixture(t, 0, defaultMap(), passingCandidate())
+	wantOutcomes(t, rows, "PASS", "passed", "PASS", "passed")
+	want := map[string]any{
+		"baseline_file": filepath.Join(filepath.Dir(files[0]), "baseline.jsonl"), "baseline_package": oldPackage,
+		"baseline_test": failedCase, "baseline_line": float64(3), "baseline_verdict": "fail",
+		"current_package": newPackage, "current_test": failedCase, "current_files": []any{files[0]},
+		"current_status": "passed", "verdict": "PASS",
+	}
+	if !reflect.DeepEqual(rows[0], want) || rows[1]["baseline_line"] != float64(5) || rows[1]["baseline_verdict"] != "skip" {
+		t.Fatalf("incorrect row evidence: got %v, want %v and the skipped root at line 5", rows, want)
+	}
+}
+
+func TestReceiptInventory(t *testing.T) {
+	baseline := packageLog(oldPackage, "fail", eventLine("run", oldPackage, failedCase)+
+		caseLog(oldPackage, failedCase+"/child", "fail")+eventLine("fail", oldPackage, failedCase)+
+		caseLog(oldPackage, skippedCase, "skip")+caseLog(oldPackage, passedCase, "pass"))
+	args := baselineArgs(t, t.TempDir(), baseline)
+	rows, _ := invoke(t, 0, append(args, "--inventory-only")...)
+	wantOutcomes(t, rows, "UNKNOWN", "inventory-only", "UNKNOWN", "inventory-only")
+	if rows[0]["baseline_line"] != float64(5) || rows[1]["baseline_line"] != float64(7) ||
+		rows[0]["current_package"] != nil || rows[0]["current_test"] != nil || !reflect.DeepEqual(rows[0]["current_files"], []any{}) {
+		t.Fatalf("incorrect inventory rows: %v", rows)
+	}
+}
+
+func TestReceiptInvalidInventory(t *testing.T) {
+	for _, tc := range []struct{ name, log, diagnostic string }{
+		{"omitted-root", packageLog(oldPackage, "pass", caseLog(oldPackage, skippedCase, "skip")), "expected 1 fail and 1 skip"},
+		{"zero-population", packageLog(oldPackage, "pass", caseLog(oldPackage, passedCase, "pass")), "nonzero"},
+		{"open-package", strings.TrimSuffix(failingBaseline(), eventLine("fail", oldPackage, "")), "package terminal"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := baselineArgs(t, t.TempDir(), tc.log)
+			if tc.name == "zero-population" {
+				args[3], args[5] = "0", "0"
+			}
+			rows, stderr := invoke(t, 2, append(args, "--inventory-only")...)
+			if len(rows) != 0 || !strings.Contains(stderr, tc.diagnostic) {
+				t.Fatalf("unexpected inventory response: %v / %q", rows, stderr)
+			}
+		})
+	}
+}
+
+func TestReceiptMissingEvidence(t *testing.T) {
+	rows, _, _ := compareFixture(t, 2, defaultMap()[1:], passingCandidate())
+	wantOutcomes(t, rows, "UNKNOWN", "absent-mapping", "PASS", "passed")
+	rows, files, _ := compareFixture(t, 2, defaultMap(), packageLog(otherPackage, "pass", caseLog(otherPackage, failedCase, "pass")))
+	wantOutcomes(t, rows, "UNKNOWN", "wrong-package", "UNKNOWN", "missing-observation")
+	if rows[0]["current_package"] != newPackage || !reflect.DeepEqual(rows[0]["current_files"], []any{files[0]}) {
+		t.Fatalf("wrong package row lost evidence: %v", rows[0])
+	}
+	for _, tc := range []struct{ status, events string }{
+		{"missing-start", eventLine("pass", newPackage, failedCase)},
+		{"missing-terminal", eventLine("run", newPackage, failedCase)},
+		{"missing-start", caseLog(newPackage, failedCase+"/child", "pass")},
+	} {
+		t.Run(tc.status, func(t *testing.T) {
+			log := packageLog(newPackage, "pass", tc.events+caseLog(newPackage, skippedCase, "pass"))
+			rows, _, _ := compareFixture(t, 2, defaultMap(), log)
+			wantOutcomes(t, rows, "UNKNOWN", tc.status, "PASS", "passed")
+		})
+	}
+}
+
+func TestReceiptPackageFailure(t *testing.T) {
+	mappings := defaultMap()
+	mappings[1] = mappingRow(skippedCase, otherPackage, skippedCase)
+	independent := packageLog(otherPackage, "pass", caseLog(otherPackage, skippedCase, "pass"))
+	rows, _, _ := compareFixture(t, 2, mappings,
+		packageLog(newPackage, "fail", caseLog(newPackage, failedCase, "pass"))+independent)
+	wantOutcomes(t, rows, "UNKNOWN", "unexplained-package-failure", "PASS", "passed")
+
+	rows, _, _ = compareFixture(t, 1, defaultMap(), packageLog(newPackage, "fail",
+		caseLog(newPackage, failedCase, "pass")+caseLog(newPackage, skippedCase, "fail")))
+	wantOutcomes(t, rows, "PASS", "passed", "FAIL", "failed")
+	rows, _, _ = compareFixture(t, 1, defaultMap(), packageLog(newPackage, "fail",
+		caseLog(newPackage, failedCase, "fail")+caseLog(newPackage, skippedCase, "skip")))
+	wantOutcomes(t, rows, "FAIL", "failed", "SKIP", "skipped")
+}
+
+func TestReceiptNestedOutcomes(t *testing.T) {
+	for _, tc := range []struct{ action, verdict, status string }{
+		{"skip", "SKIP", "descendant-skipped"}, {"fail", "FAIL", "descendant-failed"},
+	} {
+		t.Run(tc.action, func(t *testing.T) {
+			log := packageLog(newPackage, "pass", eventLine("run", newPackage, failedCase)+
+				caseLog(newPackage, failedCase+"/child/grandchild", tc.action)+eventLine("pass", newPackage, failedCase)+
+				caseLog(newPackage, skippedCase, "pass"))
+			rows, _, _ := compareFixture(t, 1, defaultMap(), log)
+			wantOutcomes(t, rows, tc.verdict, tc.status, "PASS", "passed")
+		})
+	}
+}
+
+func TestReceiptReplacementAndOverlap(t *testing.T) {
+	mappings := defaultMap()
+	replacement := "TestRecordsApprovedResult"
+	mappings[0] = mappingRow(failedCase, newPackage, replacement)
+	renamed := packageLog(newPackage, "pass", caseLog(newPackage, replacement, "pass")+caseLog(newPackage, skippedCase, "pass"))
+	rows, _, _ := compareFixture(t, 2, mappings, renamed)
+	wantOutcomes(t, rows, "UNKNOWN", "unsupported-replacement", "PASS", "passed")
+	mappings[0]["equivalence"] = "review-42"
+	rows, _, _ = compareFixture(t, 2, mappings, passingCandidate())
+	wantOutcomes(t, rows, "UNKNOWN", "missing-observation", "PASS", "passed")
+	rows, _, _ = compareFixture(t, 0, mappings, renamed)
+	wantOutcomes(t, rows, "PASS", "passed", "PASS", "passed")
+	if rows[0]["equivalence"] != "review-42" {
+		t.Fatalf("equivalence reference missing from %v", rows[0])
+	}
+	for _, target := range []string{failedCase, failedCase + "/child"} {
+		mappings = defaultMap()
+		mappings[1] = mappingRow(skippedCase, newPackage, target)
+		mappings[1]["equivalence"] = "review-42"
+		rows, _, _ := compareFixture(t, 2, mappings, passingCandidate())
+		wantOutcomes(t, rows, "UNKNOWN", "ambiguous-mapping", "UNKNOWN", "ambiguous-mapping")
+	}
+}
+
+func TestReceiptMultipleLogs(t *testing.T) {
+	passing := passingCandidate()
+	failed := packageLog(newPackage, "fail", caseLog(newPackage, failedCase, "fail"))
+	duplicate := packageLog(newPackage, "fail", caseLog(newPackage, failedCase, "fail")+
+		caseLog(newPackage, failedCase, "pass")+caseLog(newPackage, skippedCase, "pass"))
+	for _, logs := range [][]string{{passing, failed}, {passing + failed}, {duplicate}} {
+		rows, _, _ := compareFixture(t, 2, defaultMap(), logs...)
+		wantOutcomes(t, rows, "UNKNOWN", "ambiguous-observation", "PASS", "passed")
+	}
+	rows, _, _ := compareFixture(t, 2, defaultMap(), passing, eventLine("start", newPackage, ""))
+	wantOutcomes(t, rows, "UNKNOWN", "incomplete-package", "UNKNOWN", "incomplete-package")
+	rows, files, _ := compareFixture(t, 0, defaultMap(),
+		packageLog(newPackage, "pass", caseLog(newPackage, failedCase, "pass")),
+		packageLog(newPackage, "pass", caseLog(newPackage, skippedCase, "pass")))
+	wantOutcomes(t, rows, "PASS", "passed", "PASS", "passed")
+	if !reflect.DeepEqual(rows[0]["current_files"], []any{files[0]}) || !reflect.DeepEqual(rows[1]["current_files"], []any{files[1]}) {
+		t.Fatalf("log identities were not kept separate: %v", rows)
+	}
+}
+
+func TestReceiptMalformedAndReusedInput(t *testing.T) {
+	for _, tc := range []struct{ trailing, diagnostic string }{
+		{`{"Action":`, "unterminated JSON line"}, {"{\"daemon_go_batch\":[]}\n", "valid unbatched Go test event"},
+		{"{\"Action\":\"fail\",\"Action\":\"pass\",\"Package\":\"example.org/p\"}\n", "duplicate JSON field"},
+	} {
+		rows, _, stderr := compareFixture(t, 2, defaultMap(), passingCandidate()+tc.trailing)
+		if len(rows) != 0 || !strings.Contains(stderr, tc.diagnostic) {
+			t.Fatalf("malformed input emitted %v / %q", rows, stderr)
+		}
+	}
+	mappings := defaultMap()
+	mappings[0] = mappingRow(failedCase, oldPackage, passedCase)
+	mappings[0]["equivalence"] = "review-42"
+	for _, reused := range []string{failingBaseline(), passingCandidate() + strings.ReplaceAll(failingBaseline(), `":"`, `": "`)} {
+		rows, _, stderr := compareFixture(t, 2, mappings, reused)
+		if len(rows) != 0 || !strings.Contains(stderr, "baseline") {
+			t.Fatalf("reused baseline emitted %v / %q", rows, stderr)
+		}
+	}
+}
