@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -357,12 +358,14 @@ func TestAJoinedReviewSettlesItsChecksOnTheJoiningPullRequest(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		forward bool
+		ciOnly  bool
 		joined  string
 	}{
 		{name: "a forward merge moved the input pull request", forward: true, joined: joinedAtInput},
 		{name: "the input pull request closed before the joined merge", joined: joinedAtInput},
 		{name: "a join commit on the input after its forward merge", forward: true, joined: joinCommit},
 		{name: "a join commit on the input after it closed", joined: joinCommit},
+		{name: "a gap refresh coalesces with the joined review", joined: joinCommit, ciOnly: true},
 		{name: "the joined head does not contain the reviewed commit", joined: joinedApart},
 		{name: "no joined pull request joins the input", joined: noJoin},
 	} {
@@ -434,6 +437,11 @@ func TestAJoinedReviewSettlesItsChecksOnTheJoiningPullRequest(t *testing.T) {
 			} else {
 				reviewIs("the joined pull request joins the input while CI runs", report.TaskWaiting, joinedPull, "checks_pending", "ci-ok")
 			}
+			if tc.ciOnly {
+				if _, err := r.Database.Pool.Exec(t.Context(), `delete from check_states_owed where issue_key = $1`, r.Issue.Key); err != nil {
+					t.Fatal(err)
+				}
+			}
 
 			// The CI at the reviewed head ends. That owes this review a read of its checks, and the
 			// check-state settlement runs.
@@ -445,11 +453,38 @@ func TestAJoinedReviewSettlesItsChecksOnTheJoiningPullRequest(t *testing.T) {
 				!slices.Equal(owed, []string{review.ID}) {
 				t.Fatalf("the end of the CI owes the review checks of %v, want the review %s: %v", owed, review.ID, err)
 			}
+			marks := func() (int, int) {
+				t.Helper()
+				var all, ordinary int
+				if err := r.Database.Pool.QueryRow(t.Context(), `select count(*), count(*) filter (where not ci_only)
+					from check_states_owed where issue_key = $1 and due_at <= now()`, r.Issue.Key).Scan(&all, &ordinary); err != nil {
+					t.Fatal(err)
+				}
+				return all, ordinary
+			}
+			if tc.ciOnly {
+				if all, _ := marks(); all != 0 {
+					t.Fatalf("the review evidence made %d due issue marks, want only the independent review wake", all)
+				}
+				if err := cievents.MarkOpenHeadsCIStateOwed(t.Context(), r.Database.Pool); err != nil {
+					t.Fatal(err)
+				}
+				if all, ordinary := marks(); all != 1 || ordinary != 0 {
+					t.Fatalf("the gap wake left %d marks, %d ordinary, want one CI-only mark", all, ordinary)
+				}
+			}
 			settler := api.NewCheckStatesSettlerForTest(r.deps, nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
 			for round := 1; ; round++ {
 				more, err := api.CheckStatesSettlerSettleRoundForTest(settler, t.Context(), r.Issue.Key)
 				if err != nil {
 					t.Fatalf("settle round %d after the CI ended: %v", round, err)
+				}
+				if tc.ciOnly && round == 1 {
+					reviewIs("the first settlement with the gap wake", report.TaskPass, joinedPull, "checks_complete")
+					if all, ordinary := marks(); !more || all != 1 || ordinary != 1 {
+						t.Fatalf("the passing review left more=%t, %d due marks, %d ordinary, want one ordinary joined-merge follow-up",
+							more, all, ordinary)
+					}
 				}
 				if !more {
 					break

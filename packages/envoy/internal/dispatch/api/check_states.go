@@ -1389,7 +1389,8 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 	if err != nil {
 		return settled, fmt.Errorf("advance the review check evidence generation of %s: %w", issue, err)
 	}
-	waitingReview := reviewReads.RowsAffected() != 0
+	reviewOwed := reviewReads.RowsAffected() != 0
+	waitingReview := reviewOwed
 	if taskWorkflow && !waitingReview && len(marks) != 0 && len(taskHeads) == 0 && !restamp {
 		if err := tx.QueryRow(ctx, `select exists (
 			select 1 from workflow_run_reports
@@ -1419,7 +1420,8 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 					changed = append(changed, task)
 				}
 			}
-			if !computed.ciOnly && len(changed) != 0 && hasJoinedMerge(workflow) {
+			settledOwedReview := reviewOwed && len(reviews) != 0
+			if (!computed.ciOnly || settledOwedReview) && len(changed) != 0 && hasJoinedMerge(workflow) {
 				if _, err := tx.Exec(ctx, `select check_states_owe($1)`, issue); err != nil {
 					return settled, err
 				}
