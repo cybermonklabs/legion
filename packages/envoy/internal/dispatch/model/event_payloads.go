@@ -118,7 +118,8 @@ type storedEventPayload struct {
 func (payload storedEventPayload) MarshalJSON() ([]byte, error) { return payload.raw, nil }
 func (payload storedEventPayload) StoredJSON() json.RawMessage  { return payload.raw }
 
-// UndecodedEventPayload preserves an unreadable event for owner-topic publication only.
+// UndecodedEventPayload is the stored payload of an event that this build cannot decode. The outbox
+// sends such an event to its owner's topics, and to the recipients its write recorded, if any.
 type UndecodedEventPayload json.RawMessage
 
 // MarshalJSON retains every stored member rather than encoding an empty decoded value.
