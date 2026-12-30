@@ -216,10 +216,8 @@ go_test(
 test_parts(
     capped_parts = [
         "board_telemetry_containers_test",
-        "no_database_test",
     ],
     long_parts = [
         "board_telemetry_containers_test",
-        "no_database_test",
     ],
 )
