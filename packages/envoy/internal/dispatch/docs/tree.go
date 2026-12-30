@@ -292,7 +292,13 @@ func encodeDocumentTree(tree *pmdoc.Node) ([]byte, error) {
 }
 
 func encodeDocumentTreeHolding(tree, held *pmdoc.Node, margin map[string]any) ([]byte, error) {
-	doc := crdt.New()
+	return encodeDocumentTreeInto(crdt.New(), tree, held, margin)
+}
+
+// encodeDocumentTreeInto writes margin and tree, holding held, into doc, a new document, and
+// encodes doc whole. encodeDocumentTreeHolding gives it crdt.New(), whose client id is random;
+// SeededUpdateAsStoredForTest gives it the client id a stored update names.
+func encodeDocumentTreeInto(doc *crdt.Doc, tree, held *pmdoc.Node, margin map[string]any) ([]byte, error) {
 	fragment := doc.GetXmlFragment(fragmentName)
 	marks := doc.GetMap(marksMapName)
 	if err := doc.TransactE(func(transaction *crdt.Transaction) error {
@@ -342,13 +348,13 @@ func treeOfTransaction(txn *crdt.Transaction, fragment *crdt.YXmlFragment) (*pmd
 }
 
 func rewriteLive(doc *crdt.Doc, edit func(live *pmdoc.Node) bool) (*pmdoc.Node, error) {
-	return rewriteLiveWith(doc, edit, pmdoc.Update, func(rewrite func(*crdt.Transaction) error) error {
-		return doc.TransactE(rewrite, nil)
+	return rewriteLiveWith(doc, edit, pmdoc.Update, func(rewrite liveRewrite) error {
+		return doc.TransactE(rewrite.uncounted, nil)
 	})
 }
 
 func (s *Service) rewriteLiveWithinItemLimit(ctx context.Context, doc *crdt.Doc, origin any, edit func(live *pmdoc.Node) bool) error {
-	_, err := rewriteLiveWith(doc, edit, pmdoc.Update, func(rewrite func(*crdt.Transaction) error) error {
+	_, err := rewriteLiveWith(doc, edit, pmdoc.Update, func(rewrite liveRewrite) error {
 		return s.transactWithinItemLimit(ctx, doc, rewrite, origin)
 	})
 	return err
@@ -356,16 +362,25 @@ func (s *Service) rewriteLiveWithinItemLimit(ctx context.Context, doc *crdt.Doc,
 
 type treeWrite func(*crdt.Transaction, *crdt.YXmlFragment, *pmdoc.Node) error
 
-func rewriteLiveWith(doc *crdt.Doc, edit func(live *pmdoc.Node) bool, write treeWrite, transact func(rewrite func(*crdt.Transaction) error) error) (*pmdoc.Node, error) {
+type liveRewrite func(transaction *crdt.Transaction, mayWrite func() error) error
+
+func (rewrite liveRewrite) uncounted(transaction *crdt.Transaction) error {
+	return rewrite(transaction, func() error { return nil })
+}
+
+func rewriteLiveWith(doc *crdt.Doc, edit func(live *pmdoc.Node) bool, write treeWrite, transact func(rewrite liveRewrite) error) (*pmdoc.Node, error) {
 	fragment := doc.GetXmlFragment(fragmentName)
 	var live *pmdoc.Node
-	err := transact(func(transaction *crdt.Transaction) error {
+	err := transact(func(transaction *crdt.Transaction, mayWrite func() error) error {
 		var readErr error
 		if live, readErr = treeOfTransaction(transaction, fragment); readErr != nil {
 			return readErr
 		}
 		if !edit(live) {
 			return nil
+		}
+		if err := mayWrite(); err != nil {
+			return err
 		}
 		return write(transaction, fragment, live)
 	})
@@ -426,12 +441,12 @@ func documentRenderingWithLayout(tree *pmdoc.Node) (string, []pmdoc.BlockOffset,
 	return markdown, offsets, layout, documentSchemaError(err)
 }
 
-func layoutRenderingOf(tree *pmdoc.Node) (*layoutRendering, error) {
+func layoutRenderingOf(schema pmdoc.Schema, tree *pmdoc.Node) (*layoutRendering, error) {
 	markdown, offsets, layout, err := documentRenderingWithLayout(tree)
 	if err != nil {
 		return nil, err
 	}
-	return layoutRenderingWith(markdown, offsets, layout), nil
+	return layoutRenderingWith(schema, markdown, offsets, layout), nil
 }
 
 func documentRenderingValidWithLayout(tree pmdoc.ValidDocument) (string, []pmdoc.BlockOffset, *pmdoc.Layout, error) {
