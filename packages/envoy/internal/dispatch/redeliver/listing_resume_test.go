@@ -10,6 +10,8 @@ import (
 	"runtime"
 	"slices"
 	"strconv"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -156,11 +158,12 @@ func (h *harness) sweptUpToNow() {
 func TestADeliveryNeverAskedForIsRequestedBeforeFourHundredRepeats(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, event string
-		status      int
+		name, event   string
+		status, never int
 	}{
-		{"repeats last answered 422", "check_run", http.StatusUnprocessableEntity},
-		{"repeats last answered 503", "pull_request", http.StatusServiceUnavailable},
+		{"repeats last answered 422", "check_run", http.StatusUnprocessableEntity, http.StatusServiceUnavailable},
+		{"repeats last answered 503", "pull_request", http.StatusServiceUnavailable, http.StatusServiceUnavailable},
+		{"every delivery last answered 422", "workflow_job", http.StatusUnprocessableEntity, http.StatusUnprocessableEntity},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -169,7 +172,7 @@ func TestADeliveryNeverAskedForIsRequestedBeforeFourHundredRepeats(t *testing.T)
 			for i := range 400 {
 				h.due(fmt.Sprintf("guid-repeat-%03d", i), "pull_request", tc.status, 3, 10*time.Hour+time.Duration(i)*time.Second)
 			}
-			never := h.due("guid-never", tc.event, http.StatusServiceUnavailable, 0, time.Hour)
+			never := h.due("guid-never", tc.event, tc.never, 0, time.Hour)
 			report := h.sweep(redeliver.Options{})
 			got := h.requests()
 			if len(got) != 300 || got[0] != never.ID {
@@ -188,9 +191,11 @@ func TestASweepAsksForEveryEventBeforeCIResultsAndForExpiringCIResultsBeforeNewO
 	h.sweptUpToNow()
 	const down, refused = http.StatusServiceUnavailable, http.StatusUnprocessableEntity
 	last := []githubtest.Delivery{
-		h.due("guid-422-push", "push", refused, 0, 71*time.Hour),
-		h.due("guid-422-pr", "pull_request", refused, 5, 70*time.Hour),
-		h.due("guid-422-job", "workflow_job", refused, 0, 71*time.Hour),
+		h.due("guid-422-job", "workflow_job", refused, 0, 70*time.Hour),
+		h.due("guid-422-push", "push", refused, 0, 69*time.Hour),
+		h.due("guid-422-check", "check_run", refused, 0, 5*time.Hour),
+		h.due("guid-422-job-new", "workflow_job", refused, 0, 4*time.Hour),
+		h.due("guid-422-pr-asked", "pull_request", refused, 5, 71*time.Hour),
 	}
 	before := []githubtest.Delivery{
 		h.due("guid-push", "push", down, 0, 9*time.Hour),
@@ -220,7 +225,7 @@ func TestASweepAsksForEveryEventBeforeCIResultsAndForExpiringCIResultsBeforeNewO
 		t.Fatalf("the sweep asked for %d, which GitHub no longer keeps", gone.ID)
 	}
 	line := []string{
-		" due_events=6 ", " due_ci_results=7 ", " due_answered_422=3 ",
+		" due_events=6 ", " due_ci_results=7 ", " due_answered_422=5 ",
 		" expired_events=1 ", " expired_ci_results=0 ", " expired_answered_422=0 ", " capped=false",
 	}
 	if h.logs.count("webhook redelivery sweep", line...) != 1 {
@@ -307,6 +312,98 @@ func TestTheAnswerToARepeatDecidesHowLongTheNextOneWaits(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestADeliveryWhoseClaimEndedUnansweredIsIndexedAtItsNextRequest(t *testing.T) {
+	t.Parallel()
+	h := newHarnessWithoutRateStore(t)
+	h.sweptUpToNow()
+	now := h.clock.Now().UTC()
+	failed := h.due("guid-claimed", "check_run", http.StatusServiceUnavailable, 8, 10*time.Hour)
+	stored := h.record("", failed.GUID)
+	stored["in_flight"], stored["claimed_at"] = true, now.Add(-2*time.Minute)
+	value, err := json.Marshal(stored)
+	if err != nil {
+		t.Fatalf("encode the claimed record: %v", err)
+	}
+	if _, err := h.state.Put("guid."+failed.GUID, value); err != nil {
+		t.Fatalf("write the claimed record: %v", err)
+	}
+	h.deliverAt(failed.GUID, failed.Event, http.StatusUnprocessableEntity, now.Add(-time.Minute))
+
+	if got := outcome(h.sweep(redeliver.Options{}), failed.GUID); got != redeliver.Waiting || len(h.requests()) != 0 {
+		t.Fatalf("outcome %q after requests %v, want %q and none: 422 after 8 requests waits longer than the two hours since the last", got, h.requests(), redeliver.Waiting)
+	}
+	next := now.Add(-2 * time.Hour).Add(duty.LeasePeriod(256 * time.Minute))
+	if got, want := h.pendingOf(failed.GUID), redeliver.PendingKey(next, failed.GUID); got != want || h.indexEntries(failed.GUID) != 1 {
+		t.Fatalf("the index holds %q and %d entries of the delivery, want %q alone, the minute its next request is due", got, h.indexEntries(failed.GUID), want)
+	}
+}
+
+func TestADeliveryAnswered422InItsLastTwoMinutesIsAskedForByThePassThatFindsIt(t *testing.T) {
+	t.Parallel()
+	h := newHarnessWithoutRateStore(t)
+	h.sweptUpToNow()
+	failed := h.due("guid-late", "check_run", http.StatusServiceUnavailable, 7, 72*time.Hour-time.Minute)
+	newest := h.deliverAt(failed.GUID, failed.Event, http.StatusUnprocessableEntity, h.clock.Now().Add(-time.Minute))
+	sweeper, _ := h.sweeperOver(refusingCall{call: "Get", prefix: "guid." + failed.GUID}.running(h.state.Legacy(), func() { h.clock.Advance(time.Second) }))
+	if got := outcome(runSweep(t, sweeper), failed.GUID); got != redeliver.Redelivered || !slices.Equal(h.requests(), []int64{newest.ID}) {
+		t.Fatalf("outcome %q after requests %v, want %q and one request of %d: the next pass finds the delivery expired", got, h.requests(), redeliver.Redelivered, newest.ID)
+	}
+}
+
+func TestARequestLeavesOnlyUnderAClaimThatStillRuns(t *testing.T) {
+	t.Parallel()
+	late := func(h *harness, guid string) *redeliver.Sweeper {
+		var once sync.Once
+		sweeper, _ := h.sweeperOver(refusingCall{call: "Update", prefix: "guid." + guid}.running(h.state.Legacy(), func() {
+			once.Do(func() { h.clock.Advance(90 * time.Second) })
+		}))
+		return sweeper
+	}
+
+	t.Run("a second sweep leaves the delivery alone", func(t *testing.T) {
+		t.Parallel()
+		h := newHarnessWithoutRateStore(t)
+		h.sweptUpToNow()
+		failed := h.due("guid-late-claim", "push", http.StatusServiceUnavailable, 1, time.Hour)
+		type answer struct {
+			report redeliver.Report
+			err    error
+		}
+		second := make(chan answer, 1)
+		var asked atomic.Bool
+		h.webhook.SetRedeliver(func(githubtest.Attempt) int {
+			if asked.CompareAndSwap(false, true) {
+				report, err := h.sweeper().Sweep(t.Context(), redeliver.Options{Since: h.clock.Now().Add(-3 * time.Hour)})
+				second <- answer{report, err}
+			}
+			return http.StatusOK
+		})
+		if got := outcome(runSweep(t, late(h, failed.GUID)), failed.GUID); got != redeliver.Redelivered {
+			t.Fatalf("outcome %q, want %q", got, redeliver.Redelivered)
+		}
+		got := testwait.Receive(t, "the second sweep to end", second)
+		if got.err != nil || outcome(got.report, failed.GUID) != redeliver.ClaimedElsewhere || !slices.Equal(h.requests(), []int64{failed.ID}) {
+			t.Fatalf("the sweep that ran while GitHub answered decided %q (%v), after requests %v; want %q and one request of %d", outcome(got.report, failed.GUID), got.err, h.requests(), redeliver.ClaimedElsewhere, failed.ID)
+		}
+		if attempts := h.record("", failed.GUID)["attempts"]; attempts != json.Number("2") {
+			t.Fatalf("the record counts %v requests, want 2", attempts)
+		}
+	})
+
+	t.Run("a delivery that expires while its claim is written", func(t *testing.T) {
+		t.Parallel()
+		h := newHarnessWithoutRateStore(t)
+		h.sweptUpToNow()
+		failed := h.due("guid-expiring", "push", http.StatusServiceUnavailable, 1, 72*time.Hour-30*time.Second)
+		if got := outcome(runSweep(t, late(h, failed.GUID)), failed.GUID); got != redeliver.Expired || len(h.requests()) != 0 {
+			t.Fatalf("outcome %q after requests %v, want %q and none: GitHub no longer keeps the delivery", got, h.requests(), redeliver.Expired)
+		}
+		if stored := h.record("", failed.GUID); stored["expired"] != true || stored["in_flight"] != nil || h.indexEntries(failed.GUID) != 0 {
+			t.Fatalf("the record is %v with %d index entries, want it expired, unclaimed and out of the index", stored, h.indexEntries(failed.GUID))
+		}
+	})
 }
 
 func TestThePassLineCountsTheOpenDeliveriesLastAnswered422(t *testing.T) {

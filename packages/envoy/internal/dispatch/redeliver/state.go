@@ -84,7 +84,7 @@ func neverSent(err error) bool {
 }
 
 func connectionLost(err error) bool {
-	return neverSent(err) || errors.Is(err, bus.ErrRequestLostWithConnection) || errors.Is(err, bus.ErrConnectionLost)
+	return neverSent(err) || errors.Is(err, bus.ErrRequestLostWithConnection)
 }
 
 func (s *Sweeper) reconnects(ctx context.Context) func(lost error) bool {
@@ -94,11 +94,11 @@ func (s *Sweeper) reconnects(ctx context.Context) func(lost error) bool {
 			return false
 		}
 		from := s.now()
-		if s.clock().Sleep(ctx, reconnectPause) != nil {
-			return false
-		}
 		waitCtx, cancel := s.clock().WithTimeout(ctx, left)
 		defer cancel()
+		if s.clock().Sleep(waitCtx, reconnectPause) != nil {
+			return false
+		}
 		connected := s.AwaitNATS(waitCtx)
 		waited := s.now().Sub(from)
 		left -= waited

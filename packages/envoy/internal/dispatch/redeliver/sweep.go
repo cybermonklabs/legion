@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -126,10 +125,10 @@ type KindCounts struct {
 }
 
 func (c *KindCounts) add(event string, status int) {
-	switch {
-	case status == http.StatusUnprocessableEntity:
+	switch groupOf(event, status) {
+	case unprocessableGroup:
 		c.Unprocessable++
-	case ciResult(event):
+	case ciResultGroup:
 		c.CIResults++
 	default:
 		c.Events++
@@ -271,7 +270,7 @@ func (s *Sweeper) sweepAndReport(ctx context.Context) (capped bool) {
 	report, err := s.Sweep(ctx, Options{})
 	if err != nil {
 		s.Logger.Warn("webhook redelivery sweep failed", append(append([]any{"error", err}, s.hookAttrs()...), report.costAttrs()...)...)
-		return false
+		return report.Capped
 	}
 	attrs := append([]any{
 		"since", report.Since.Format(time.RFC3339),
@@ -520,15 +519,19 @@ func (s *Sweeper) decide(ctx context.Context, delivery deliveryCandidate, delive
 
 	claim := current
 	claim.InFlight = true
-	claim.ClaimedAt = s.now()
 	claim.Delivery = newest
-	claimRevision, claimed, err := s.writeRecord(guid, &claim, revision, now)
+	claimRevision, claimed, err := s.claim(guid, &claim, revision, now)
 	if err != nil {
 		return decision, false, err
 	}
 	if !claimed {
 		decision.Outcome = ClaimedElsewhere
 		return decision, false, nil
+	}
+	if !s.now().Before(first.Add(retention)) {
+		decision.Outcome = Expired
+		current.FirstDeliveredAt, current.Pending = first, claim.Pending
+		return decision, false, s.expire(guid, current, time.Time{}, claimRevision, now, decision, "GitHub keeps a delivery 72 hours")
 	}
 	if err := s.limitHeld(ctx); err != nil {
 		s.undoClaim(guid, current, claim, claimRevision, decision)
@@ -570,6 +573,17 @@ func (s *Sweeper) decide(ctx context.Context, delivery deliveryCandidate, delive
 	recorded := s.recordOutcome(guid, answered, claim.ClaimedAt, claimRevision, now, decision)
 	s.Logger.Info("webhook redelivered", append(s.attrs(decision), "attempt", answered.Attempts)...)
 	return decision, true, recorded
+}
+
+func (s *Sweeper) claim(guid string, claim *record, revision uint64, now time.Time) (uint64, bool, error) {
+	for {
+		claim.ClaimedAt = s.now()
+		written, claimed, err := s.writeRecord(guid, claim, revision, now)
+		if err != nil || !claimed || s.now().Before(claim.ClaimedAt.Add(githubapp.RequestTimeout)) {
+			return written, claimed, err
+		}
+		revision = written
+	}
 }
 
 func (s *Sweeper) expire(guid string, next record, claimedAt time.Time, revision uint64, now time.Time, decision Decision, reason string) error {

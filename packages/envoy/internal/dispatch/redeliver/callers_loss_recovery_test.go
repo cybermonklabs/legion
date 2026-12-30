@@ -171,8 +171,8 @@ func TestASweepGivesUpOnItsConnectionAfterAnIntervalAndTheNextOneGoesOn(t *testi
 	}()
 	h.clock.AwaitArmedAt(t, "the sweep to wait for the connection it lost", h.clock.Now().Add(time.Second))
 	h.clock.Advance(time.Second)
-	h.clock.AwaitArmedAt(t, "the wait's bound", h.clock.Now().Add(redeliver.Interval))
-	h.clock.Advance(redeliver.Interval)
+	h.clock.AwaitArmedAt(t, "the wait's bound", h.clock.Now().Add(redeliver.Interval-time.Second))
+	h.clock.Advance(redeliver.Interval - time.Second)
 	if err := testwait.Receive(t, "the sweep whose connection stayed away", answered); !errors.Is(err, envoybustest.ErrReconnecting) {
 		t.Fatalf("the sweep whose connection stayed away answered %v, want %v", err, envoybustest.ErrReconnecting)
 	}

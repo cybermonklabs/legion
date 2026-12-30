@@ -1094,6 +1094,24 @@ func (d diesInRedeliver) Redeliver(ctx context.Context, deliveryID int64) error 
 	return nil
 }
 
+type diesRenewingItsClaim struct {
+	natsgo.KeyValue
+	claimed bool
+}
+
+func (d *diesRenewingItsClaim) Update(key string, value []byte, last uint64) (uint64, error) {
+	revision, err := d.KeyValue.Update(key, value, last)
+	d.claimed = d.claimed || err == nil && strings.HasPrefix(key, "guid.")
+	return revision, err
+}
+
+func (d *diesRenewingItsClaim) Put(key string, value []byte) (uint64, error) {
+	if d.claimed {
+		runtime.Goexit()
+	}
+	return d.KeyValue.Put(key, value)
+}
+
 func (h *harness) sweepAndDie(landed bool) {
 	h.t.Helper()
 	dying := h.sweeper()
@@ -2117,17 +2135,15 @@ func TestALateRecordWriteNamingAnEntryNoSweepReadsLosesNoDelivery(t *testing.T) 
 			stalled, release, ended := make(chan struct{}), make(chan struct{}), make(chan struct{})
 			wake := sync.OnceFunc(func() { close(release) })
 			defer wake()
-			former, _ := h.sweeperOver(tc.stalls.running(h.state.Legacy(), sync.OnceFunc(func() {
+			former, _ := h.sweeperOver(&diesRenewingItsClaim{KeyValue: tc.stalls.running(h.state.Legacy(), sync.OnceFunc(func() {
 				close(stalled)
 				<-release
-			})))
-			former.GitHub = diesInRedeliver{GitHub: h.client}
+			}))})
 			claimEnd := h.clock.Now().Add(claimDeadline)
 			go func() {
 				defer close(ended)
-				if _, err := former.Sweep(context.Background(), redeliver.Options{}); err != nil {
-					t.Errorf("the former holder's sweep: %v", err)
-				}
+				_, err := former.Sweep(context.Background(), redeliver.Options{})
+				t.Errorf("the former holder's sweep returned (%v), want it dead before it renewed the claim it wrote late", err)
 			}()
 			testwait.Receive(t, "the former holder to stall inside its claim of guid-retry", stalled)
 			finishFormer := func() {

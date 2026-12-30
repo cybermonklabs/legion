@@ -49,11 +49,10 @@ const defaultDecisions = 10_000
 const appBudgetReserve = 5
 
 type deliveryCandidate struct {
-	attempt  githubapp.Delivery
-	first    time.Time
-	fromHead bool
-	asked    bool
-	due      bool
+	attempt githubapp.Delivery
+	first   time.Time
+	asked   bool
+	due     bool
 }
 
 func ciResult(event string) bool {
@@ -61,22 +60,40 @@ func ciResult(event string) bool {
 }
 
 func unprocessable(attempt githubapp.Delivery) bool {
-	return attempt.StatusCode == http.StatusUnprocessableEntity
+	return groupOf(attempt.Event, attempt.StatusCode) == unprocessableGroup
+}
+
+type deliveryGroup int
+
+const (
+	eventGroup deliveryGroup = iota
+	ciResultGroup
+	unprocessableGroup
+)
+
+func groupOf(event string, status int) deliveryGroup {
+	switch {
+	case status == http.StatusUnprocessableEntity:
+		return unprocessableGroup
+	case ciResult(event):
+		return ciResultGroup
+	}
+	return eventGroup
 }
 
 const lastChance = 24 * time.Hour
 
 func compareCandidates(a, b deliveryCandidate, now time.Time) int {
+	group := func(d deliveryCandidate) deliveryGroup { return groupOf(d.attempt.Event, d.attempt.StatusCode) }
 	newestFirst := func(d deliveryCandidate) bool {
-		return ciResult(d.attempt.Event) && !d.asked && now.Before(d.first.Add(retention-lastChance))
+		return group(d) == ciResultGroup && !d.asked && now.Before(d.first.Add(retention-lastChance))
 	}
 	age := a.first.Compare(b.first)
 	if newestFirst(a) && newestFirst(b) {
 		age = -age
 	}
 	return cmp.Or(
-		falseFirst(unprocessable(a.attempt), unprocessable(b.attempt)),
-		falseFirst(ciResult(a.attempt.Event), ciResult(b.attempt.Event)),
+		cmp.Compare(group(a), group(b)),
 		falseFirst(a.asked, b.asked),
 		falseFirst(newestFirst(a), newestFirst(b)),
 		age,
@@ -354,7 +371,7 @@ func (r *sweepRun) discoverPage(attempts []githubapp.Delivery, seg segment) (rea
 			failures[i].first = attempt.DeliveredAt
 		} else {
 			failed[guid] = len(failures)
-			failures = append(failures, deliveryCandidate{attempt: attempt, first: attempt.DeliveredAt, fromHead: seg.owed == nil})
+			failures = append(failures, deliveryCandidate{attempt: attempt, first: attempt.DeliveredAt})
 		}
 	}
 	finished = true
@@ -420,11 +437,12 @@ func (r *sweepRun) discover(delivery deliveryCandidate, delivered bool) (left bo
 		if live {
 			left = true
 		} else {
+			current.InFlight, current.ClaimedAt = false, time.Time{}
 			if !current.open() || rescheduled {
 				current.Delivery = delivery.attempt
 			}
 			if requests := current.Attempts + current.Refusals; rescheduled && requests > 0 {
-				current.NextAttemptAt = delivery.nextAttemptAt(current.LastAttemptAt, requests, r.s.now())
+				current.NextAttemptAt = delivery.nextAttemptAt(current.LastAttemptAt, requests, r.now)
 			}
 			current.FirstDeliveredAt = delivery.first
 			_, written, _ := r.s.writeRecord(guid, &current, revision, r.s.now())
@@ -450,12 +468,9 @@ func (r *sweepRun) enqueue(delivery deliveryCandidate) {
 		if delivery.first.Before(queued.first) {
 			queued.first = delivery.first
 		}
-		promoteToHead := delivery.fromHead && !queued.fromHead
-		if delivery.attempt.DeliveredAt.After(queued.attempt.DeliveredAt) ||
-			(promoteToHead && delivery.attempt.DeliveredAt.Equal(queued.attempt.DeliveredAt)) {
+		if delivery.attempt.DeliveredAt.After(queued.attempt.DeliveredAt) {
 			queued.attempt = delivery.attempt
 		}
-		queued.fromHead = queued.fromHead || delivery.fromHead
 		queued.asked = queued.asked || delivery.asked
 		return
 	}
@@ -628,15 +643,16 @@ func (r *sweepRun) saveProgress() {
 	}
 
 	key := r.s.key(r.progressKey)
-	var err error
-	if p.held() {
-		var value []byte
-		if value, err = json.Marshal(p); err == nil {
-			_, err = r.s.state.Put(key, value)
+	_, err := overReconnects(r.s.state, neverSent, func() (uint64, error) {
+		if !p.held() {
+			return 0, r.s.state.KeyValue.Delete(key)
 		}
-	} else {
-		err = r.s.state.Delete(key)
-	}
+		value, err := json.Marshal(p)
+		if err != nil {
+			return 0, err
+		}
+		return r.s.state.KeyValue.Put(key, value)
+	})
 	if err != nil {
 		r.s.Logger.Warn("webhook redelivery listing progress not written; the next sweep reads again what this one read", "error", bucketErr(err))
 		return

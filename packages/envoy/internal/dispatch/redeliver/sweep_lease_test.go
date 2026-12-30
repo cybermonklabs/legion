@@ -320,32 +320,44 @@ func TestAPassThatSpentItsRequestsIsFollowedAtOnceUnderTheLease(t *testing.T) {
 
 func TestACappedPassWaitsAnIntervalWhereAnotherProcessTookTheLease(t *testing.T) {
 	t.Parallel()
-	h := newHarnessWithoutRateStore(t)
-	h.sweptUpToNow()
-	for i := range 3 {
-		h.due(fmt.Sprintf("guid-%d", i), "push", http.StatusServiceUnavailable, 0, time.Hour)
-	}
-	sweeper := h.sweeper()
-	sweeper.MaxRequests = 1
-	var tries atomic.Int64
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		sweeper.RunUnderLease(ctx, redeliver.Interval, func(ctx context.Context, _ *slog.Logger, _ duty.Leases, _ string, _ time.Time, _ time.Duration, pass func(context.Context)) bool {
-			if tries.Add(1) == 2 {
-				return false
+	for _, tc := range []struct {
+		name   string
+		listed func(*harness)
+	}{
+		{"after a pass that read the whole list", func(*harness) {}},
+		{"after a pass whose listing failed", func(h *harness) { h.webhook.FailListingAfter(0, http.StatusBadGateway) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarnessWithoutRateStore(t)
+			h.sweptUpToNow()
+			for i := range 3 {
+				h.due(fmt.Sprintf("guid-%d", i), "push", http.StatusServiceUnavailable, 0, time.Hour)
 			}
-			pass(ctx)
-			return true
+			tc.listed(h)
+			sweeper := h.sweeper()
+			sweeper.MaxRequests = 1
+			var tries atomic.Int64
+			ctx, cancel := context.WithCancel(t.Context())
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				sweeper.RunUnderLease(ctx, redeliver.Interval, func(ctx context.Context, _ *slog.Logger, _ duty.Leases, _ string, _ time.Time, _ time.Duration, pass func(context.Context)) bool {
+					if tries.Add(1) == 2 {
+						return false
+					}
+					pass(ctx)
+					return true
+				})
+			}()
+			h.clock.AwaitArmed(t, "the wait of the process that lost the lease", 1)
+			if got, asked := tries.Load(), len(h.requests()); got != 2 || asked != 1 {
+				t.Errorf("before its wait the process tried the lease %d times and sent %d requests, want 2 and 1: one capped pass, one try the other process won, then the wait", got, asked)
+			}
+			cancel()
+			testwait.Receive(t, "the running sweep to return after cancellation", done)
 		})
-	}()
-	h.clock.AwaitArmed(t, "the wait of the process that lost the lease", 1)
-	if got, asked := tries.Load(), len(h.requests()); got != 2 || asked != 1 {
-		t.Errorf("before its wait the process tried the lease %d times and sent %d requests, want 2 and 1: one capped pass, one try the other process won, then the wait", got, asked)
 	}
-	cancel()
-	testwait.Receive(t, "the running sweep to return after cancellation", done)
 }
 
 //nolint:paralleltest // it writes the package variable jittered (redeliver.FixJitter) and replaces the default logger (captureDefaultLogs).
