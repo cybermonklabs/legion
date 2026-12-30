@@ -41,6 +41,8 @@ type Policy struct {
 	Judge                   *JudgeAdmission
 	PublisherReads          bool
 	TargetsPathIssue        bool
+	SendsOnLaterPost        bool
+	OutsideTeam             OutsideTeam
 	CallerIntrospection     bool
 	CreatesCredential       bool
 	CreatesCredentialStates []string
@@ -121,7 +123,7 @@ var operationOnlyFields = []string{
 	"Caller", "Sight", "AdminsReach", "AccessAccountsReach", "PrivacyStoresReach", "Read", "Scope", "CallerIntrospection", "ResultsScope",
 	"DeploysScope", "Judge", "PublisherReads",
 	"ApproveOnly", "ApproveState", "ApproveApprovalAsks", "NoRequestKey", "RequiresRequestKey", "NoWriteRecipients",
-	"Delegation", "DelegationState", "DelegationRead", "TargetsPathIssue", "HidesRow",
+	"Delegation", "DelegationState", "DelegationRead", "TargetsPathIssue", "SendsOnLaterPost", "OutsideTeam", "HidesRow",
 }
 
 func defaultRefusals(module string, defaults Policy) []string {
@@ -153,7 +155,7 @@ func (row routeRow) policy() Policy {
 		RefusesCut: row.RefusesCut, RefusesClosedOwner: row.RefusesClosedOwner,
 		AbsentFields: row.AbsentFields, DelegationRead: row.DelegationRead,
 		Judge: row.Judge, PublisherReads: row.PublisherReads, DeploysScope: row.DeploysScope,
-		TargetsPathIssue: row.TargetsPathIssue, OwnProjectOnly: row.OwnProjectOnly, CacheControl: row.CacheControl,
+		TargetsPathIssue: row.TargetsPathIssue, SendsOnLaterPost: row.SendsOnLaterPost, OutsideTeam: row.OutsideTeam, OwnProjectOnly: row.OwnProjectOnly, CacheControl: row.CacheControl,
 	}
 }
 
@@ -179,7 +181,7 @@ func routeFromPolicy(method, pattern string, p Policy, query any, body requestBo
 		Deadline: p.Deadline, StatusChangeForm: p.StatusChangeForm, AnswersLatency: p.AnswersLatency,
 		RefusesCut: p.RefusesCut, AbsentFields: p.AbsentFields, DelegationRead: p.DelegationRead,
 		Judge: p.Judge, PublisherReads: p.PublisherReads, DeploysScope: p.DeploysScope,
-		TargetsPathIssue: p.TargetsPathIssue, OwnProjectOnly: p.OwnProjectOnly, CacheControl: p.CacheControl,
+		TargetsPathIssue: p.TargetsPathIssue, SendsOnLaterPost: p.SendsOnLaterPost, OutsideTeam: p.OutsideTeam, OwnProjectOnly: p.OwnProjectOnly, CacheControl: p.CacheControl,
 	}
 	if out != nil {
 		row.Shape.Response = reflect.New(out).Elem().Interface()
