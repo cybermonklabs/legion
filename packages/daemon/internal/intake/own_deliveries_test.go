@@ -252,8 +252,6 @@ func TestADeletedConsumerEndsItsReaderAndIsNotMadeAgain(t *testing.T) {
 	}
 }
 
-// countedLooks is a JetStream that counts the reads of a stream's info. While the intake reads, its
-// watcher of stream gaps alone makes them, one for each look.
 type countedLooks struct {
 	jetstream.JetStream
 	read func()
@@ -335,8 +333,6 @@ func TestAForeignSequenceIsNoGapAndHidesNone(t *testing.T) {
 	}
 }
 
-// quickHeartbeat is a consumer whose reader notices within seconds that nobody answers its pulls, and
-// whose failed is told of each pull that failed.
 type quickHeartbeat struct {
 	jetstream.Consumer
 	failed func(error)

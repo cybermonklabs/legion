@@ -1483,7 +1483,6 @@ type messageOutcome struct {
 	what    string
 	nakWhat string
 	err     error
-	// settled says the message was handled and only its open failure's delete failed.
 	settled bool
 }
 
