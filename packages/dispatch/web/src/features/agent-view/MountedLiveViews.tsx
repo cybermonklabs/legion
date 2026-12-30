@@ -24,6 +24,7 @@ import {
 } from "react";
 
 import { ARM_ON_PRESS } from "../../components/focus-place";
+import { refusedFor } from "../../components/held-press";
 import { focusVisibleRing, workspaceDropTarget } from "../../theme/shell-classes";
 import { useAgentText } from "../refs/AgentName";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
@@ -85,7 +86,7 @@ function PaneControls({
           onClick={() => {
             if (next !== undefined) workspace.openAt(next, other);
           }}
-          refused={unavailable}
+          {...refusedFor(unavailable)}
           variant="secondary-compact"
         />
       ) : (
