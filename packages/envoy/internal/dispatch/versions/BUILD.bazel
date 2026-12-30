@@ -26,6 +26,7 @@ go_test(
     name = "versions_test",
     srcs = [
         "export_test.go",
+        "lock_waits_test.go",
         "pass_test.go",
         "plan_test.go",
         "repack_check_test.go",

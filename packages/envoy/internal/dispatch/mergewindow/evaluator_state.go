@@ -256,17 +256,6 @@ func staleStack(a conflicts.Answer) bool {
 	return a.Verdict == conflicts.VerdictError && strings.HasPrefix(a.Error, conflicts.StackNotUpToDatePrefix)
 }
 
-type publicationLease struct {
-	duty.Leases
-	conn *pgxpool.Conn
-}
-
-func (l *publicationLease) Acquire(ctx context.Context) (*pgxpool.Conn, error) {
-	conn, err := l.Leases.Acquire(ctx)
-	l.conn = conn
-	return conn, err
-}
-
 func (j publicationJournal) beginPublication(ctx context.Context, lease *pgxpool.Conn, attempt int64, repo, head string, create, invalidate bool, hold time.Time) error {
 	tx, err := lease.Begin(ctx)
 	if err != nil {
