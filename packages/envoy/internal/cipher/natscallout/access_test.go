@@ -65,6 +65,9 @@ func TestEveryMailPathIsJudgedByTheAppliedList(t *testing.T) {
 	job := func(t *testing.T) *session {
 		return newJobSession(t, "ses_a", 15*time.Minute, ciphertoken.ProjectScopeNamed, "ACME")
 	}
+	platform := func(t *testing.T) *session {
+		return newJobSession(t, "ses_a", 15*time.Minute, ciphertoken.ProjectScopePublic)
+	}
 	machine := func(scope string, projects ...string) func(*testing.T) *session {
 		return func(t *testing.T) *session {
 			s := newJobSession(t, "ses_a", 15*time.Minute, scope, projects...)
@@ -99,6 +102,8 @@ func TestEveryMailPathIsJudgedByTheAppliedList(t *testing.T) {
 		"a limited member after the contact is lost":                              {person, rights.MemberLimited, nil, applied(keepsTheProject, 0, acme(accesswire.Public, "person@example.com")), labelAccessContactLost},
 		"a full member after the contact is lost":                                 {person, rights.MemberFull, nil, applied(keepsTheProject, 0, acme(accesswire.Public)), ""},
 		"a person before any list is applied":                                     {person, rights.MemberFull, nil, &people.State{}, labelAccessListUnread},
+		"a machine under a person's name before any list is applied":              {underTheirName, "", unanswered, &people.State{}, labelAccessListUnread},
+		"a platform's service before any list is applied":                         {platform, "", unanswered, &people.State{}, ""},
 		"a person while the stored list cannot be read":                           {person, rights.MemberFull, nil, &people.State{Unread: people.ErrSource}, labelAccessListUnread},
 		"a full member with a project that is not there":                          {person, rights.MemberFull, nil, inTime(accesswire.List{}), labelAccessLost},
 		"a machine under the name of a held person":                               {underTheirName, "", unanswered, inTime(held), labelMembershipHeld},

@@ -428,6 +428,7 @@ yet.
 
 Set `BROKER_NATS_ACCESS_LIST_KEYS` to require Dispatch's applied signed access list at session sign-in.
 Each entry is standard base64 of a P-256 public key's PKIX DER bytes, separated by commas or whitespace.
+A value that names no key, such as a comma alone, is refused at the start.
 During key rotation, list both public keys until every stored record verifies under the replacement.
 The setting requires `BROKER_PROJECT_ACCESS_URL` and `BROKER_PROJECT_ACCESS_TOKEN_FILE`.
 A broker without `BROKER_NATS_URLS` takes it too, and needs it where a listener asks that broker before it serves a session on `legacy`.
@@ -476,7 +477,7 @@ The start logs `Dispatch's access list` with `state=on` and `cut=true` or `cut=f
   It takes effect with Dispatch's next usable answer.
 
 While all of Dispatch is away, nobody gets a new token from the broker either.
-So each session signs in again only as long as its token lasts, 15 minutes by default.
+So each session signs in again only as long as its token lasts: 15 minutes by default, and four and a half for the token that a restricted member's machine trades.
 
 [What to alert on](#what-to-alert-on) has the alarm for it, which holds after one minute, and what to do for each cause.
 

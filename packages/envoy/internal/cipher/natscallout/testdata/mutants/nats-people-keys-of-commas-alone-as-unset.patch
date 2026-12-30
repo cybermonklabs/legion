@@ -1,0 +1,14 @@
+# nats-people-keys-of-commas-alone-as-unset: a list of keys that names none counts as unset, so the broker starts and judges nobody by Dispatch's list.
+# package: ./internal/cipher/config/
+# must fail: TestDispatchAccessKeysReadOnlyConfiguredPublicKeys
+--- a/packages/envoy/internal/cipher/config/nats_access.go
++++ b/packages/envoy/internal/cipher/config/nats_access.go
+@@ -19,7 +19,7 @@
+ func parseDispatchAccessKeys(raw string) (*accesswire.Keys, error) {
+ 	entries := strings.FieldsFunc(raw, func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
+ 	switch {
+-	case raw == "":
++	case len(entries) == 0:
+ 		return nil, nil
+ 	case len(entries) == 0:
+ 		return nil, fmt.Errorf("%s is set and names no key", NATSAccessKeysVariable)

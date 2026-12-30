@@ -18,8 +18,11 @@ const NATSAccessKeysVariable = "BROKER_NATS_ACCESS_LIST_KEYS"
 
 func parseDispatchAccessKeys(raw string) (*accesswire.Keys, error) {
 	entries := strings.FieldsFunc(raw, func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
-	if len(entries) == 0 {
+	switch {
+	case raw == "":
 		return nil, nil
+	case len(entries) == 0:
+		return nil, fmt.Errorf("%s is set and names no key", NATSAccessKeysVariable)
 	}
 	public := make([]*ecdsa.PublicKey, 0, len(entries))
 	for i, entry := range entries {

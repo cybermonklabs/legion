@@ -1,0 +1,16 @@
+# nats-people-machine-under-a-name-needs-no-list: while no access list counts, a machine under a person's session name is let in as a platform service is, although nobody can tell whether that person is on hold.
+# package: ./internal/cipher/natscallout/
+# must fail: TestEveryMailPathIsJudgedByTheAppliedList/a_machine_under_a_person's_name_before_any_list_is_applied/legacy
+# must fail: TestEveryMailPathIsJudgedByTheAppliedList/a_machine_under_a_person's_name_before_any_list_is_applied/native
+# must fail: TestEveryMailPathIsJudgedByTheAppliedList/a_machine_under_a_person's_name_before_any_list_is_applied/two-subscribes
+--- a/packages/envoy/internal/login/people/store.go
++++ b/packages/envoy/internal/login/people/store.go
+@@ -102,7 +102,7 @@
+ func (s State) Check(subject rights.Subject) error {
+ 	err := s.Source.Rights.Check(subject)
+ 	switch {
+-	case errors.Is(err, rights.ErrNoList) && subject.Person == "" && subject.HoldPerson == "" && len(subject.Granted) == 0:
++	case errors.Is(err, rights.ErrNoList) && subject.Person == "" && len(subject.Granted) == 0:
+ 		return nil
+ 	case err != nil:
+ 		return err
