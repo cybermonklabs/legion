@@ -240,7 +240,7 @@ func reportLeaksOnSignal(process string) {
 			http.DefaultTransport.(*http.Transport).CloseIdleConnections()
 			if marked == nil {
 				marked = goleak.IgnoreCurrent()
-				fmt.Fprintf(os.Stderr, runBoundsLeakLine, process, runtime.NumGoroutine(), liveAfterCollection(), "marked")
+				fmt.Fprintf(os.Stderr, runBoundsLeakLine, process, leastGoroutines(), liveAfterCollection(), "marked")
 				continue
 			}
 			var found error
@@ -255,7 +255,19 @@ func reportLeaksOnSignal(process string) {
 			if found != nil {
 				verdict = strings.ReplaceAll(found.Error(), "\n", " | ")
 			}
-			fmt.Fprintf(os.Stderr, runBoundsLeakLine, process, runtime.NumGoroutine(), liveAfterCollection(), verdict)
+			fmt.Fprintf(os.Stderr, runBoundsLeakLine, process, leastGoroutines(), liveAfterCollection(), verdict)
 		}
 	}()
+}
+
+// leastGoroutines is the least of 20 counts of the process's goroutines 100 ms apart, so a
+// goroutine that ends within those 2 s, as a call of the idle agent does when it is answered and
+// the agent asks again, is not counted.
+func leastGoroutines() int {
+	least := runtime.NumGoroutine()
+	for range 20 {
+		time.Sleep(100 * time.Millisecond)
+		least = min(least, runtime.NumGoroutine())
+	}
+	return least
 }
