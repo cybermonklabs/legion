@@ -163,7 +163,7 @@ func (s *roleSend) settle(outcome sendOutcome) {
 
 func (s *roleSend) delivered(outcome sendOutcome, shown roles.Resolution, epochOf string) {
 	s.record.holder = s.holder
-	answered := s.item
+	answered := s.sender.authorization.envelope(s.item)
 	if shown.Holder == "" || shown.Holder != epochOf {
 		answered.HolderEpoch = nil
 	}
@@ -395,7 +395,7 @@ func (s *roleSend) kept(result roles.Resolution, kept keptRoleCopy) {
 	}
 	s.record.holder = s.holder
 	answer := listenerwire.PublishResponse{
-		Envelope:     s.item,
+		Envelope:     s.sender.authorization.envelope(s.item),
 		ExpectsReply: expectsReplyAnswer(s.expectsReply, s.item.ExpectsReply),
 		Holder:       s.shown.Holder,
 		HolderState:  s.shown.HolderState,
@@ -558,7 +558,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 		retention: retention, connectedOnly: request.ConnectedOnly,
 		handoffAsked: request.Handoff, arrived: arrived, warnings: warnings, vouched: vouched}
 	if vouched == nil {
-		send.item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, item.SourceSession)
+		send.item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, item.SourceSession, contracts.SubjectProjects(item.Topic)...)
 	}
 	if err := d.client.TooLargeToPublish(send.item); err != nil {
 		send.refused(err)
