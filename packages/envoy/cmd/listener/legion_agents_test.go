@@ -986,16 +986,13 @@ func TestAnOutsiderWritesNothingForAPrivateAgent(t *testing.T) {
 
 func TestACallerWithoutATokenStoresNoAgentOfAPrivateProject(t *testing.T) {
 	t.Parallel()
-	rig := newPrivateRig(t)
 	stored := registryEntry(privOwner, "priv", "PRIV-7", "architect")
-	putLegionAgent(t, rig.agents, stored)
-	rig.makePrivate(t, "PRIV")
 	changed := stored
 	changed.Title = "another title"
 	controller := registryEntry("ses_registry_new", "priv", "", "controller")
 	controller.RoleToken = "legion-priv-controller"
-	before := agentRegistryState(t, rig)
-	for _, row := range []struct {
+	good := registryEntry("ses_registry_good", "infra", "INFRA-32", "tester")
+	rows := []struct {
 		name  string
 		entry legionagents.Entry
 	}{
@@ -1003,15 +1000,65 @@ func TestACallerWithoutATokenStoresNoAgentOfAPrivateProject(t *testing.T) {
 		{"PRIV's controller", controller},
 		{"a changed copy of a stored entry", changed},
 		{"an entry of INFRA that names an issue of PRIV", registryEntry("ses_registry_new", "infra", "PRIV-7", "tester")},
+		{"an entry of INFRA that names an issue of PRIV, for the stored agent", registryEntry(privOwner, "infra", "PRIV-7", "tester")},
 		{"an entry of PRIV that names an issue of INFRA", registryEntry("ses_registry_new", "priv", "INFRA-31", "tester")},
-	} {
-		for name, call := range rig.services(t) {
-			for _, write := range registryWrites(t, registryEntry("ses_registry_good", "infra", "INFRA-32", "tester"), row.entry) {
-				asked := name + " writing " + row.name + " as " + write.form
-				requireHeldRegistryWrite(t, call(http.MethodPut, write.path, write.body), asked)
-				requireAgentRegistryState(t, rig, before, asked)
+	}
+	for _, projects := range [][]string{{"PRIV"}, {"INFRA", "PRIV"}} {
+		t.Run("an agent whose token names "+strings.Join(projects, " and "), func(t *testing.T) {
+			t.Parallel()
+			rig := newPrivateRig(t)
+			requireStatus(t, rig.subscribe(t, rig.personToken(privOwner, projects...), privOwner), http.StatusOK, "register the private agent")
+			putLegionAgent(t, rig.agents, stored)
+			rig.makePrivate(t, "PRIV")
+			daemon := registryDaemon(t, rig, "PRIV")
+			reads := func() string {
+				t.Helper()
+				var read strings.Builder
+				for _, path := range []string{
+					"/v1/legion/agents?issue=PRIV-7", "/v1/legion/agents?issue=PRIV-8", "/v1/legion/agents/sessions/" + privOwner,
+					"/v1/legion/agents/roles/" + stored.RoleToken, "/v1/legion/agents/roles/" + controller.RoleToken,
+				} {
+					answer := daemon(http.MethodGet, path, "")
+					requireStatus(t, answer, http.StatusOK, "PRIV's daemon reading "+path)
+					read.WriteString(answer.Body.String())
+				}
+				return read.String()
 			}
-		}
+			before, readBefore := agentRegistryState(t, rig), reads()
+			if !strings.Contains(readBefore, privOwner) {
+				t.Fatalf("PRIV's daemon reads %s, want its own agent", readBefore)
+			}
+			callers := rig.services(t)
+			eachWrite := func(state string, held func(answer *httptest.ResponseRecorder, asked string)) {
+				t.Helper()
+				for _, row := range rows {
+					for name, call := range callers {
+						for _, write := range registryWrites(t, good, row.entry) {
+							asked := name + " writing " + row.name + " as " + write.form + state
+							held(call(http.MethodPut, write.path, write.body), asked)
+							requireAgentRegistryState(t, rig, before, asked)
+						}
+					}
+				}
+			}
+			eachWrite("", func(answer *httptest.ResponseRecorder, asked string) {
+				t.Helper()
+				requireHeldRegistryWrite(t, answer, asked)
+				if read := reads(); read != readBefore {
+					t.Errorf("after %s PRIV's daemon reads %s, want %s as before", asked, read, readBefore)
+				}
+			})
+			rig.private.view.Store(nil)
+			eachWrite(" with an unknown private list", func(answer *httptest.ResponseRecorder, asked string) {
+				t.Helper()
+				requireNoPrivateAgentNamed(t, answer, asked)
+				requirePrivateProjectsUnknown(t, answer, asked)
+			})
+			rig.read(t)
+			for name, call := range callers {
+				requireStatus(t, call(http.MethodPut, "/v1/legion/agents/sessions/"+good.SessionID, registryWrites(t, stored, good)[0].body), http.StatusOK, name+" writing the good entry alone")
+			}
+		})
 	}
 }
 
@@ -1023,8 +1070,10 @@ func TestAStoppedPrivateAgentsMessageIsHandedToNoOtherProjectsDaemon(t *testing.
 	rig.rebuildRoutes()
 	sender, owner := rig.personToken(colleague, "PRIV"), rig.personToken(privOwner, "PRIV")
 	requireStatus(t, rig.subscribe(t, sender, colleague), http.StatusOK, "register the agent that sends")
-	requireStatus(t, rig.subscribe(t, owner, privOwner), http.StatusOK, "register the agent that stops")
-	requireStatus(t, rig.call(t, http.MethodDelete, owner, "/v1/sessions/"+privOwner, ""), http.StatusOK, "stop the agent")
+	for agent, token := range map[string]string{privOwner: owner, infraAgent: rig.personToken(infraAgent, "INFRA")} {
+		requireStatus(t, rig.subscribe(t, token, agent), http.StatusOK, "register "+agent)
+		requireStatus(t, rig.call(t, http.MethodDelete, token, "/v1/sessions/"+agent, ""), http.StatusOK, "stop "+agent)
+	}
 	rig.makePrivate(t, "PRIV")
 	good := registryEntry("ses_registry_good", "infra", "INFRA-32", "tester")
 	for name, call := range registryOutsiders(t, rig) {
@@ -1106,8 +1155,15 @@ func TestALegionDaemonStoresWhatItMayWrite(t *testing.T) {
 		{"INFRA's daemon while PRIV is private", "INFRA", []string{"INFRA"}, []string{"PRIV"}, false, daemonOf("INFRA")},
 		{"INFRA's daemon for agents that name PRIV too", "INFRA", []string{"INFRA", "PRIV"}, []string{"PRIV"}, false, daemonOf("INFRA")},
 		{"INFRA's daemon for agents that name PRIV too, with an unknown private list", "INFRA", []string{"INFRA", "PRIV"}, []string{"PRIV"}, true, daemonOf("INFRA")},
+		{"INFRA's daemon while a second project is private", "INFRA", []string{"INFRA"}, []string{"PRIV", "OTHER"}, false, daemonOf("INFRA")},
+		{"INFRA's daemon for agents without a token", "INFRA", nil, []string{"PRIV"}, false, daemonOf("INFRA")},
+		{"INFRA's daemon for agents without a token while a second project is private", "INFRA", nil, []string{"PRIV", "OTHER"}, false, daemonOf("INFRA")},
 		{"callers without a token for INFRA while PRIV is private", "INFRA", nil, []string{"PRIV"}, false, withoutToken},
+		{"callers without a token for INFRA while a second project is private", "INFRA", nil, []string{"PRIV", "OTHER"}, false, withoutToken},
+		{"callers without a token for agents whose token names INFRA", "INFRA", []string{"INFRA"}, []string{"PRIV"}, false, withoutToken},
+		{"callers without a token for agents whose token names INFRA while a second project is private", "INFRA", []string{"INFRA"}, []string{"PRIV", "OTHER"}, false, withoutToken},
 		{"callers without a token for PRIV while no project is private", "PRIV", nil, nil, false, withoutToken},
+		{"callers without a token for agents whose token names PRIV while no project is private", "PRIV", []string{"PRIV"}, nil, false, withoutToken},
 		{"Dispatch while PRIV is private", "PRIV", []string{"PRIV"}, []string{"PRIV"}, false, dispatch},
 	} {
 		t.Run(row.name, func(t *testing.T) {

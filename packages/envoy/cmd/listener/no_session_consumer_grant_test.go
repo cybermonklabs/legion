@@ -580,22 +580,32 @@ func TestTheListenerBesideDispatchStopsNoAgentForTheSharedKey(t *testing.T) {
 		t.Fatalf("precondition: the agent holds %+v, want its registration, role and topics", before)
 	}
 	identity := listenerAPIAuth{verifier: rig.issuer.verifier}
-	for _, caller := range []struct {
-		name, authorization string
-		auth                listenerAPIAuth
-	}{
-		{"the shared bearer", "Bearer " + privShared, listenerAPIAuth{token: privShared}},
-		{"an identity token", "Bearer " + rig.issuer.token(t, listenerTestSubject), identity},
-		{"no token", "", listenerAPIAuth{}},
-	} {
-		for _, asked := range []operation{one, every, stop, conditional} {
-			answer := call(caller.auth, caller.authorization, asked.method, asked.path, asked.body)
-			if after := stored(); after.registered != before.registered || after.holder != before.holder || !slices.Equal(after.topics, before.topics) {
-				t.Fatalf("%s: %s was answered %d and left the agent %+v, want %+v", caller.name, asked.name, answer.Code, after, before)
+	refused := func(state string, before held, operations ...operation) {
+		t.Helper()
+		for _, caller := range []struct {
+			name, authorization string
+			auth                listenerAPIAuth
+		}{
+			{"the shared bearer", "Bearer " + privShared, listenerAPIAuth{token: privShared}},
+			{"an identity token", "Bearer " + rig.issuer.token(t, listenerTestSubject), identity},
+			{"no token", "", listenerAPIAuth{}},
+		} {
+			for _, asked := range operations {
+				answer := call(caller.auth, caller.authorization, asked.method, asked.path, asked.body)
+				if after := stored(); after.registered != before.registered || after.holder != before.holder || !slices.Equal(after.topics, before.topics) {
+					t.Fatalf("%s: %s of the %s agent was answered %d and left it %+v, want %+v", caller.name, asked.name, state, answer.Code, after, before)
+				}
+				requireStatus(t, answer, http.StatusForbidden, caller.name+": "+asked.name+" of the "+state+" agent")
 			}
-			requireStatus(t, answer, http.StatusForbidden, caller.name+": "+asked.name)
 		}
 	}
+	refused("running", before, one, every, stop, conditional)
+	requireStatus(t, rig.call(t, http.MethodDelete, owner, "/v1/sessions/"+agent, ""), http.StatusOK, "stop the agent at the listener with the list")
+	stopped := stored()
+	if stopped.registered || !slices.Contains(stopped.topics, topic) || !slices.Contains(stopped.topics, privTopic) {
+		t.Fatalf("precondition: the stopped agent holds %+v, want its topics and no registration", stopped)
+	}
+	refused("stopped", stopped, one, every)
 
 	standIn := startSessionStandIn(t, adminURL, agent, answerDone)
 	rig.relays.setOwned(true)
