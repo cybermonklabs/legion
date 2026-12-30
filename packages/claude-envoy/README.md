@@ -84,7 +84,14 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   gave the session (below, "Session title"); its `timeout` is 5 s, and it is a bundle of its own
   because Claude Code holds the prompt until it returns. At each turn's end (`Stop`),
   `dist/session-hook.js stop-open-asks` (20 s `timeout`) checks the session's open Dispatch asks
-  and continues the turn once when any is due (below, "Turn-end stale-ask check").
+  and continues the turn once when any is due (below, "Turn-end stale-ask check"). Before each
+  `AskUserQuestion` call (`PreToolUse`), `dist/session-hook.js no-native-ask` (20 s `timeout`)
+  turns the call down when the `dispatch` command would find Dispatch on in the directory the call
+  runs in, with the environment the `open-asks` hook hands the session's Bash (`DISPATCH_HOST` and
+  `ENVOY_CONFIG_FILE`, above), so the person sees no question form in Claude Code and the agent
+  reads one line that tells it to ask with `dispatch ask`, or in its reply if that says Dispatch
+  is off; where the command would find Dispatch off, the hook prints nothing and the tool works as
+  before.
 - The answers hook leaves an item with `targeted: true` out until this session has taken it.
   It filters the structured list after its read, including cached lists and detached refresh
   outcomes; it never edits rendered words.
@@ -260,6 +267,12 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   still carries that id or none, and every topic hand-back names it too, so a release frees only
   the role claims this process holds; a release the holder's own renewal beat under each of the
   route's three conditional deletes fails rather than reporting one it did not make.
+- The SessionStart hook writes `<session-id>.envoy-sources.ndjson` beside the session's transcript in
+  `~/.claude/projects/<project>/`, and the Codex hook writes the same file beside a rollout. It holds
+  session ids alone, one JSON object per line for each start that says something new: which Envoy
+  sessions wrote the transcript, which ones it was forked from, and whether these are proven to be
+  all (`ARCHITECTURE.md` has the proofs of each host). The hook removes one that is 30 days old
+  and whose transcript Claude Code has deleted.
 - `/clear` mints a new Claude session id, but a stdio MCP server keeps the `CLAUDE_CODE_SESSION_ID`
   it was spawned with. The SessionStart hook writes the current id to
   `${CLAUDE_PLUGIN_DATA}/sessions/<claude-pid>/session-id` (keyed by the `claude` process both the
@@ -573,7 +586,12 @@ and does not register.
   ephemerally with plugins and hooks off, a read-only sandbox and no approvals
   (`src/codex/codex-cli.ts`); the session's own conversation is left as it was.
 - The live view reads the session's transcript file into the frames the Agents page draws
-  (`src/codex/codex-transcript.ts`, `src/codex/codex-agent-stream.ts`).
+  (`src/codex/codex-transcript.ts`, `src/codex/codex-agent-stream.ts`). While a subagent's row
+  shows, it also reads that subagent's own rollout in the session's Codex home for its turn starts
+  and ends (`src/codex/codex-child-rollouts.ts`). Once it finds that rollout, the row carries a
+  history cursor, and the subagent's pages hold the rows that the session's page would draw from
+  that rollout, less the records with an `ordinal` below the `subagent_history_start_ordinal` of
+  its first line, which Codex copied from the parent (`src/codex/codex-subagent-rollouts.ts`).
 - Agents reach Dispatch through the server's `dispatch` tool, which takes the command's words as
   `args` and its standard input as `stdin` and runs `dist/dispatch.js` as the session: Codex puts no
   plugin command on the shell's `PATH`, and its default sandbox keeps shell commands off the
@@ -1179,6 +1197,16 @@ which holds where each row's line is in the file and no words (`src/codex/codex-
 **Load earlier turns** reads only the lines of the rows a page selects, and checks each line's
 digest and the row it draws against what the live view drew. A rollout that was replaced or cut
 short gets no page, and the plugin says why on its standard error.
+
+A Claude Code subagent's row on the Agents page opens that subagent's own transcript, which Claude
+Code writes beside the session's as `<session>/subagents/agent-<agent id>.jsonl`. The row carries a
+cursor once that record has given a row, and its page holds that record alone, in file order, drawn
+as the session's own page draws its rows. A page says that the sessions its rows come from are
+unknown. The prompt the parent wrote opens a record and shows as a row of Claude Code, since the
+runtime records no person behind it. Where a subagent's call has no result yet, as with a
+foreground Agent call, the `toolUseId` in the record's `agent-<agent id>.meta.json` joins the
+subagent to its call; the plugin reads the meta files it does not hold already when it finds the
+session's transcript and on each watch or replay message. It writes nothing in a subagent record.
 
 The plugin keeps a private row-identity index at
 `<Claude config>/projects/.<native session id>.envoy-stream.jsonl`. It records row IDs, display

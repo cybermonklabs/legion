@@ -12,6 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+var startWatch = flag.Duration("startwatch", 0, "watch the durable-refusal and JetStream-unavailable listeners stay live and unready for this duration after their first refusal or answer (0 disables)")
+
 func TestMain(m *testing.M) {
 	api.PanicOnMisnamedAbsentForTest()
 	if err := flag.Set("test.parallel", strconv.Itoa(listenerTestParallelism)); err != nil {

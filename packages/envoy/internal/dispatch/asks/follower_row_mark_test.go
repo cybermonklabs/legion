@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -26,16 +25,13 @@ func TestAFollowMarksTheFollowerRowAnEarlierBuildWroteWithNoNode(t *testing.T) {
 		t.Fatalf("write the follower row as an earlier build wrote it: %v", err)
 	}
 
-	for _, follow := range []string{"the follow that marks the row", "a second follow"} {
-		runFollow(t, database, follow, func(ctx context.Context, tx pgx.Tx) error {
-			followed, err := Follow(ctx, tx, ask, who.ID, who, followLockAt, graphstore.NoEvent)
-			if err != nil {
-				return err
+	for _, name := range []string{"the follow that marks the row", "a second follow"} {
+		runFollow(t, database, name, func(ctx context.Context, tx pgx.Tx) error {
+			following, err := follow(ctx, tx, ask, who, followLockAt, graphstore.NoEvent)
+			if following.Changed {
+				t.Errorf("%s answered a new follower row, want the row the earlier build wrote", name)
 			}
-			if followed.Added {
-				t.Errorf("%s answered a new follower row, want the row the earlier build wrote", follow)
-			}
-			return graphstore.Caused(ctx, tx, followed.Uncaused, graphstore.NoEvent)
+			return err
 		})
 	}
 
@@ -71,27 +67,18 @@ func TestAFollowWhoseStatementDisagreesWithItsPlanIsRefusedWithoutTheSession(t *
 	ctx := context.Background()
 	database := storetest.Open(t)
 	ask := seedFollowLockAsk(t, database)
-	writeFollowLockNode(t, database, graphstore.AskNode(ask, "FLOCK", nil, model.Actor{Kind: "user", ID: "alice"}, followLockAt))
+	writeFollowLockNode(t, database, graphstore.AskNode(ask, "FLOCK", nil, alice, followLockAt))
 	who := model.Actor{Kind: "session", ID: "follow-plan-session"}
 
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the follow: %v", err)
+	x := begin(t, database)
+	for range 2 {
+		if _, err := Follow(ctx, x.unsent, x.lock, ask, who.ID, who, followLockAt); err != nil {
+			t.Fatalf("plan the follow: %v", err)
+		}
 	}
-	defer tx.Rollback(ctx)
-	plan, err := PlanFollowAuthor(ctx, tx, ask, who, followLockAt)
-	if err != nil {
-		t.Fatalf("plan the follow: %v", err)
-	}
-	if _, err := Follow(ctx, tx, ask, who.ID, who, followLockAt, graphstore.NoEvent); err != nil {
-		t.Fatalf("mark the follower row after the plan read it: %v", err)
-	}
-	err = store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		_, err := plan.Queue(b, graphstore.NoEvent)
-		return err
-	})
+	err := x.writes.Commit(ctx)
 	if err == nil {
-		t.Fatal("the planned follow ran over a row its plan did not read, want a refusal")
+		t.Fatal("the second follow ran over a row its plan did not read, want a refusal")
 	}
 	if !strings.Contains(err.Error(), ask) || strings.Contains(err.Error(), who.ID) {
 		t.Fatalf("the refusal %q, want one naming ask %s and not the session %s", err, ask, who.ID)

@@ -52,10 +52,12 @@ for (const row of INBOX_COUNT_CASES) {
           : row.asks.filter((ask) => askProject(ask) === row.project);
 
       expect(waitingOnYou(asks, row.viewer).length).toBe(row.waiting_count);
-      expect(needsYou(asks, row.credential_requests, row.viewer).count + row.unread).toBe(
+      expect(needsYou(asks, row.credential_requests, row.viewer, []).count + row.unread).toBe(
         row.sidebar
       );
-      expect(inboxNumber(row.waiting_count, row.credential_requests, row.unread)).toBe(row.sidebar);
+      expect(inboxNumber(row.waiting_count, row.credential_requests, row.unread, [])).toBe(
+        row.sidebar
+      );
 
       const waitingOnYouBySession = tallyBySession(waitingOnYou(asks, row.viewer));
       const waitingOnAgentBySession = tallyBySession(asks, (ask) => ask.waiting_on === "agent");

@@ -4,7 +4,7 @@ import { type ReactNode, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import type { Actor, Suggestion } from "../../api/types";
 import { ownStopOf } from "../../components/focus-place";
-import { armHeldClick, heldPress } from "../../components/held-press";
+import { armHeldClick } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { Pill } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
@@ -13,15 +13,11 @@ import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { useSending } from "../../hooks/useSending";
 import {
-  calloutSuccessBorder,
-  dangerHoverText,
   inlineWarningText,
   quoteAccentBorder,
   quoteBodyText,
   selectedCardBg,
   selectedCardBorder,
-  successHoverText,
-  successText,
   suggestionAddedBg,
   suggestionAddedText,
   suggestionRemovedBg,
@@ -30,7 +26,6 @@ import {
 } from "../../theme/classes";
 import {
   borderDefault,
-  calloutDangerBorder,
   card,
   dangerText,
   textMutedOnSurfaceMuted,
@@ -56,6 +51,7 @@ import { ReferenceHostIs } from "../refs/reference-host";
 import { issueArtifactItemPath, itemRoute, type PagedReferenceRoute } from "../refs/routes";
 import { EMPTY_CUT, WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
+import { sameDisplayTree } from "../refs/tree-fragment";
 import { quoteInto, useQuoteTarget } from "../threads/quote-reply";
 import { threadLayout } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
@@ -71,9 +67,6 @@ import {
 } from "./useMarginItems";
 
 const COMMENT_EDIT_SEND_KEY: MutationKey = ["comment-edit"];
-
-const suggestionActionButton =
-  "min-h-11 rounded-lg border px-3 py-2 text-xs font-semibold disabled:cursor-not-allowed xl:min-h-8 xl:py-1";
 
 function SuggestionDiff({
   clamp,
@@ -424,7 +417,7 @@ export function ThreadCard({
     tree: ThreadComment["body_tree"];
   }>();
   const proseIsWordless =
-    wordlessProse?.body === root.body && wordlessProse.tree === root.body_tree;
+    wordlessProse?.body === root.body && sameDisplayTree(wordlessProse.tree, root.body_tree);
   const onTextPaint = (hasWords: boolean) => {
     if (hasWords) {
       if (wordlessProse !== undefined) setWordlessProse(undefined);
@@ -657,23 +650,29 @@ export function ThreadCard({
             {actionableSuggestion ? (
               <span className="flex items-center gap-2">
                 {root.anchor === null ? null : (
-                  <button
+                  <Button
                     aria-label="Accept suggestion"
-                    className={`${suggestionActionButton} ${calloutSuccessBorder} ${successText} ${successHoverText}`}
-                    {...heldPress(pendingAction, () => onAction(root.id, "accept"))}
-                    type="button"
+                    onClick={(event) => {
+                      armHeldClick(event);
+                      onAction(root.id, "accept");
+                    }}
+                    pending={pendingAction}
+                    variant="success-outline"
                   >
                     Accept
-                  </button>
+                  </Button>
                 )}
-                <button
+                <Button
                   aria-label="Reject suggestion"
-                  className={`${suggestionActionButton} ${calloutDangerBorder} ${dangerText} ${dangerHoverText}`}
-                  {...heldPress(pendingAction, () => onAction(root.id, "reject"))}
-                  type="button"
+                  onClick={(event) => {
+                    armHeldClick(event);
+                    onAction(root.id, "reject");
+                  }}
+                  pending={pendingAction}
+                  variant="danger-outline"
                 >
                   Reject
-                </button>
+                </Button>
               </span>
             ) : null}
           </header>

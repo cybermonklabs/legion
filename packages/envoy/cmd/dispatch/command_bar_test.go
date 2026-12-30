@@ -31,7 +31,7 @@ func TestTheCommandBarGroupSelectsTheProviderModel(t *testing.T) {
 	}
 	for _, field := range []string{"KIND", "ENDPOINT", "DEPLOYMENT", "KEY_FILE", "TOKENS_PER_MINUTE"} {
 		t.Run(field, func(t *testing.T) {
-			refusedWith(t, anthropicGroup(commandBarModel, map[string]string{commandBarModel + field: ""}), commandBarModel+field+" missing")
+			refusedWith(t, mapWithout(anthropicGroup(commandBarModel, nil), commandBarModel+field), commandBarModel+field+" missing")
 		})
 	}
 }

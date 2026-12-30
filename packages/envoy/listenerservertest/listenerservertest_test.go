@@ -5,8 +5,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -104,5 +108,53 @@ func TestAServerWhoseKeysFailAnswersDispatchsToken503(t *testing.T) {
 	}
 	if stored := server.StoredForSession(t, target.ID, "a send the listener cannot check"); stored != 0 {
 		t.Fatalf("the target's agent subject holds %d copies of a send the listener could not check, want none", stored)
+	}
+}
+
+func TestEndSessionWaitsForTheRegistryToForgetTheSession(t *testing.T) {
+	t.Parallel()
+	server := listenerservertest.Start(t)
+	const sessionID = "ses_listener_ending"
+	const lookup = "/v1/registry/" + sessionID + "?include=unresponsive"
+	server.StoreSession(t, sessionID, "Ending session")
+
+	listenerURL, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := httputil.NewSingleHostReverseProxy(listenerURL)
+	transport := &http.Transport{}
+	proxy.Transport = transport
+	t.Cleanup(transport.CloseIdleConnections)
+	live := httptest.NewRecorder()
+	request := httptest.NewRequestWithContext(testwait.Context(t), http.MethodGet, lookup, nil)
+	request.Header.Set("Authorization", "Bearer "+listenerservertest.SharedToken)
+	proxy.ServeHTTP(live, request)
+	if live.Code != http.StatusOK {
+		t.Fatalf("registry lookup before deletion: status %d %s, want 200", live.Code, live.Body)
+	}
+
+	var sentStale, observedAbsent atomic.Bool
+	proxy.ModifyResponse = func(response *http.Response) error {
+		if response.Request.URL.RequestURI() == lookup && response.StatusCode == http.StatusNotFound {
+			observedAbsent.Store(true)
+		}
+		return nil
+	}
+	lagging := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.RequestURI() == lookup && !sentStale.Swap(true) {
+			w.Header().Set("Content-Type", live.Header().Get("Content-Type"))
+			w.WriteHeader(live.Code)
+			_, _ = w.Write(live.Body.Bytes())
+			return
+		}
+		proxy.ServeHTTP(w, r)
+	}))
+	t.Cleanup(lagging.Close)
+	server.URL = lagging.URL
+
+	server.EndSession(t, sessionID)
+	if !observedAbsent.Load() {
+		t.Fatal("EndSession returned before the registry answered that the session was absent")
 	}
 }

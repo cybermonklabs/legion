@@ -67,9 +67,25 @@ This file owns the interface between those two plugins and the rules both follow
 
 - While the history source hands the same array of messages, a page after the first reads only its own rows and the rows the array gained: the agent stream places the transcript's rows once, keeps them in place order and walks only the rows that array gains (`AgentStreamPublisher`'s page index); a source that hands a new array has its rows placed again.
 
+- No frame carries the bytes of a picture in the conversation (`src/agent-stream-images.ts`).
+  A message or a tool result lists each picture's type, size and a cursor, which the attached history's secret signs as it signs a history cursor.
+  The cursor names the row by its history tie, which has a fixed length however long the tool call's id is, and the picture by its content part and a digest of its bytes.
+  The history request finds the row in the ring or the transcript and answers with the bytes of the part that match the digest, in pieces within the page budget; each piece names the cursor of the next.
+  A row whose parts moved still answers with the same picture, and a row that no longer holds it answers nothing, never another picture.
+  A message or a tool result counts in `imagesOmitted` each picture part it does not list: past the limit, a stored `blob:` reference that holds no bytes, a missing or empty type, a type longer than the wire carries, data that is not base64, or no attached history.
+  Base64 without padding or with line breaks is listed and sent padded.
+  A picture part with no data lists nothing and counts nothing, so it keeps its `[image]` text: Claude Code passes a picture in a message that way.
+  Claude Code passes a picture in a tool result as the text `[image]`, and Codex passes the text `[image]` only for a generated image.
+  Every event row keeps its `[image]` text and counts no picture: an Envoy card, a collaborator's prompt, an `@file` mention, `!command` output, developer and hook context, generated input and Legion turns.
+
 - The walk that arms the agent stream after a restore of part of the transcript, at the first watch or at a branch move a viewer watches, reads the whole transcript in slices of the event loop, and so does the history page index (`src/agent-stream.ts`).
   The stream arms, and puts anything on the wire, only once that read has placed every entry, so no frame, replay or cursor carries a place it would change; a record or a watch that comes meanwhile waits for it.
   Each arm puts the state and the replacement on the wire once, and nothing before it: a watch announces an arm its own call makes, the stream announces any later arm, and a restore that arms the stream says so, so its caller adds no replacement.
+
+- The agent stream's publisher asks its host from which sessions the transcript comes at each state frame, replay and history answer it sends, never once for all: a branch or a late read changes the answer under a live publisher.
+  The host is required to give one, so a new host cannot leave it out; one that cannot tell gives `UNKNOWN_TRANSCRIPT_SOURCES`.
+  Where the answer changes while a viewer watches, the host has the state sent again.
+  A source-only announcement for a transcript switch does not resend the lists of the transcript that was left; a full state announcement still sends work before its replay-needed notice.
 
 - The session and role commit trailers come from a jj config overlay, never from the role, and a failure gives no trailer rather than a wrong one.
 

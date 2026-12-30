@@ -42,7 +42,8 @@ export interface ReadServiceRecord {
 const HEARTBEAT_REQUEST = "heartbeat request";
 const HEARTBEAT_ANSWER = "heartbeat answer";
 
-function requestId(reader: RecordReader): string {
+/** The id of a request, which its answer names. The calls of a session have the same. */
+export function requestId(reader: RecordReader): string {
   return reader.matching("request_id", isRandomId, "32 lowercase hexadecimal characters");
 }
 

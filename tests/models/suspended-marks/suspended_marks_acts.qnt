@@ -9,14 +9,18 @@ module suspended_marks_acts {
   action steps(t: str, n: int): bool = do(forward(w, t, n))
   action whole(x: World, t: str): bool = do(through(x, t))
 
-  // One owner process p sets its mark on session a, hears both answers and freezes the agent.
-  action marks(p: str): bool = do(suspend(w, p)).then(whole(mark(w, p), p))
+  // One owner process p sets its mark on session a, and the second "nothing waits" that it hears freezes the agent.
+  action asks(p: str, key: str): bool = whole(ownerLook(w, p, key), p)
+  action marks(p: str): bool = do(suspend(w, p)).then(asks(p, "mark"))
   action looks(f: str): bool = whole(look(compare(ask(w, f), f), f, "a"), f)
   action answers(f: str): bool = looks(f).then(whole(judge(compareRoles(w), "a"), "judge"))
-  action hearsAll(p: str): bool = whole(readAll(w, p), p)
+  action hearsBoth(p: str): bool = asks(p, "mail").then(asks(p, "roles"))
   action gives(p: str): bool = do(giveUp(w, p))
-  action ends(p: str): bool = whole(endMark(w, p), p)
-  action freezes(p: str): bool = marks(p).then(answers("F")).then(hearsAll(p)).then(whole(freeze(w, p), p))
+  action freezes(p: str): bool = marks(p).then(answers("F")).then(hearsBoth(p))
+  // After a loss of the store of marks, a process learns which one there is, writes its mark anew, and then `complete`.
+  action learns(p: str): bool = do(askStore(w, p))
+  action closes(p: str): bool = whole(completes(w, p), p)
+  action recovers(p: str): bool = learns(p).then(asks(p, "mark")).then(closes(p))
   action mails = do(publish(w, "a")).then(do(copy(w, "F")))
   // Another session claims a role of a's agent, which sends no heartbeat.
   action claims = do(goSilent(w, "a")).then(whole(claim(w, "a"), "claim"))

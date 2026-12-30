@@ -302,14 +302,18 @@ func (c *census) declaredHelpers(path string, pkg *types.Package, found map[*hel
 }
 
 func helperOf(fn *types.Func) *helper {
+	return helperAmong(requestHelpers, fn)
+}
+
+func helperAmong(helpers []helper, fn *types.Func) *helper {
 	fn = fn.Origin()
 	if fn.Pkg() == nil {
 		return nil
 	}
 	recv, _ := receiverOf(fn)
 	key := keyOf(fn.Pkg().Path(), recv, fn.Name())
-	for i := range requestHelpers {
-		if h := &requestHelpers[i]; h.pkg == fn.Pkg().Path() && h.recv == recv && h.name == fn.Name() || h.stands == key {
+	for i := range helpers {
+		if h := &helpers[i]; h.pkg == fn.Pkg().Path() && h.recv == recv && h.name == fn.Name() || h.stands == key {
 			return h
 		}
 	}

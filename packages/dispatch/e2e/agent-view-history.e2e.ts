@@ -544,6 +544,48 @@ test("a session without earlier turns support still accepts Send @phone", async 
   }
 });
 
+// SLOW(>=2s): a page load whose check for earlier turns is held, read for its place twice.
+test("the turns stay where they are when the check for earlier turns answers", async ({
+  browser,
+}) => {
+  await setLiveSessions([session]);
+  await publishAgentStreamFrame(
+    sessionId,
+    { frames: [checked], session_id: sessionId, v: AGENT_STREAM_PROTOCOL },
+    "replay"
+  );
+  const answer = Promise.withResolvers<void>();
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    const historyPath = `/api/v1/agents/${sessionId}/stream/history`;
+    let checks = 0;
+    await page.route(
+      (url) => url.pathname === historyPath,
+      async (route) => {
+        checks += 1;
+        await answer.promise;
+        await route.continue();
+      }
+    );
+    await page.goto(`/agents/${sessionId}/live`);
+    const thread = frontLiveView(page).getByTestId("agent-thread");
+    const tool = thread.getByTestId("agent-tool-call");
+    await expect(thread.getByText("Waiting to check for earlier turns.")).toBeVisible();
+    await expect(tool).toBeVisible();
+    await expect.poll(() => checks).toBe(1);
+    const top = await offsetInThread(tool);
+
+    answer.resolve();
+    await expect(thread.getByText("This session cannot send earlier turns.")).toBeVisible();
+    await expect(thread.getByText("Waiting to check for earlier turns.")).toHaveCount(0);
+    expect(await offsetInThread(tool)).toBe(top);
+  } finally {
+    answer.resolve();
+    await context.close();
+  }
+});
+
 // SLOW(>=2s): a reconnect whose cursorless replay is drawn beside the kept turns, the reader's place held.
 test("a cursorless reconnect marks an unavailable gap between retained and replayed turns @phone", async ({
   browser,

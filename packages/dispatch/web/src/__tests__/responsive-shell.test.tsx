@@ -24,7 +24,7 @@ import "../features/issue-page/IssueOutlinePage";
 import "../features/margin/Margin";
 import { stubReads } from "../features/issue-page/slots/stage-fixtures";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
-import { COMPACT_VIEWPORT_QUERY } from "../features/shell/useDialog";
+import { COMPACT_VIEWPORT_QUERY, MD_VIEWPORT_QUERY } from "../features/shell/useDialog";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -121,7 +121,9 @@ function setViewport(width: number): void {
       addEventListener: () => {},
       addListener: () => {},
       dispatchEvent: () => true,
-      matches: query === COMPACT_VIEWPORT_QUERY && width < 1280,
+      matches:
+        (query === COMPACT_VIEWPORT_QUERY && width < 1280) ||
+        (query === MD_VIEWPORT_QUERY && width >= 768),
       media: query,
       onchange: null,
       removeEventListener: () => {},
@@ -236,6 +238,90 @@ test("tablet uses the drawer and bottom-sheet controls instead of hidden desktop
   );
   expect(screen.queryByRole("navigation", { name: "Issues" })).not.toBeInTheDocument();
   expect(screen.queryByRole("complementary", { name: "Review margin" })).not.toBeInTheDocument();
+});
+
+test("the compact header holds the counts and no Search control of its own", async () => {
+  renderShellAt(390);
+
+  await waitFor(() =>
+    expect(screen.queryByRole("button", { name: "Open navigation" })).not.toBeNull()
+  );
+  expect(screen.queryByRole("button", { name: "Search and actions" })).toBeNull();
+});
+
+test("the issue page on a phone opens the bar with one tap of its own header", async () => {
+  const user = userEvent.setup();
+  renderShellAt(390, 0, 0, [], "/issues/CORE-1?issue_page=new");
+  const outlineReads = [
+    ...stubReads(),
+    spyOn(api, "getIssueEvents").mockResolvedValue([]),
+    spyOn(api, "listSteps").mockResolvedValue({ issue: issue.key, tasks: [] }),
+    spyOn(api, "listHandoffs").mockResolvedValue([]),
+  ];
+  try {
+    const search = await screen.findByRole("button", { name: "Search and actions" });
+    expect(search.getAttribute("aria-expanded")).toBe("false");
+    expect(search.getAttribute("title")).toBeNull();
+    const navigation = screen.getByRole("button", { name: "Open navigation" });
+    expect(search.className, "the look of Search beside Open navigation").toBe(
+      navigation.className
+    );
+    const row = search.parentElement;
+    expect(row?.className).toContain("flex-wrap");
+    expect(row?.className).not.toContain("flex-nowrap");
+    expect(row?.className).toContain("[&>[data-details]]:ml-auto");
+    expect(row?.querySelector(":scope > .flex-1")).toBeNull();
+    expect(row?.className).toContain("gap-y-3");
+    const crumb = [...(row?.querySelectorAll("span") ?? [])].find(
+      (one) => one.textContent === "CORE"
+    );
+    expect(crumb?.className).not.toContain("hidden");
+    expect(crumb?.parentElement?.className).toContain("gap-y-3");
+    await user.click(search);
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Search" })).not.toBeNull());
+  } finally {
+    for (const read of outlineReads) read.mockRestore();
+  }
+});
+
+test("the issue page beside the rail starts its header row with the project, not a Search control", async () => {
+  renderShellAt(1440, 0, 0, [], "/issues/CORE-1?issue_page=new");
+  const outlineReads = [
+    ...stubReads(),
+    spyOn(api, "getIssueEvents").mockResolvedValue([]),
+    spyOn(api, "listSteps").mockResolvedValue({ issue: issue.key, tasks: [] }),
+    spyOn(api, "listHandoffs").mockResolvedValue([]),
+  ];
+  try {
+    const details = await screen.findByTestId("issue-details-control");
+    const row = details.parentElement;
+    expect(row?.querySelector('[aria-label="Search and actions"]')).toBeNull();
+    expect(row?.querySelector('[aria-label="Open navigation"]')).toBeNull();
+    expect(row?.firstElementChild?.textContent?.startsWith("CORE")).toBe(true);
+  } finally {
+    for (const read of outlineReads) read.mockRestore();
+  }
+});
+
+test("beside the new issue page the icon rail's Search opens the bar in one press, with no tooltip", async () => {
+  const user = userEvent.setup();
+  renderShellAt(1024, 0, 0, [], "/issues/CORE-1?issue_page=new");
+  const outlineReads = [
+    ...stubReads(),
+    spyOn(api, "getIssueEvents").mockResolvedValue([]),
+    spyOn(api, "listSteps").mockResolvedValue({ issue: issue.key, tasks: [] }),
+    spyOn(api, "listHandoffs").mockResolvedValue([]),
+  ];
+  try {
+    const rail = await screen.findByTestId("icon-rail");
+    const search = within(rail).getByRole("button", { name: "Search and actions" });
+    expect(search.getAttribute("title")).toBeNull();
+    expect(search.getAttribute("aria-expanded")).toBe("false");
+    await user.click(search);
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Search" })).not.toBeNull());
+  } finally {
+    for (const read of outlineReads) read.mockRestore();
+  }
 });
 
 test("desktop exposes the persistent sidebar navigation and review margin", async () => {
@@ -474,6 +560,103 @@ test("a phone gives open agents their own sheet and sleeps a linked second pane"
       name: "Unpin Planner from the sidebar",
     })
   ).toBeInTheDocument();
+});
+
+test.each([
+  ["with no other agent open, takes the focus, says why and opens nothing", ["planner-session"]],
+  ["with another agent open, opens it in the right pane", ["planner-session", "reviewer-session"]],
+] as const)("Open next agent to the side, %s", async (_, open) => {
+  const user = userEvent.setup();
+  api.getMyAgentState = async () => ({});
+  api.listAgentMessages = async () => [];
+  window.sessionStorage.setItem("dispatch.agents.open:alice", JSON.stringify(open));
+  const rect = Element.prototype.getBoundingClientRect;
+  const wide = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    return this.getAttribute("data-testid") === "agent-pane-area"
+      ? new DOMRect(0, 0, 1000, 900)
+      : rect.call(this);
+  });
+  try {
+    renderShellAt(
+      1440,
+      0,
+      0,
+      [agent("planner-session", "Planner"), agent("reviewer-session", "Reviewer")],
+      "/agents/planner-session/live"
+    );
+    const beside = await screen.findByRole("button", { name: "Open next agent to the side" });
+    const reason = open.length === 1 ? "Open another agent first." : "";
+    expect(beside).toHaveAccessibleDescription(reason);
+    expect(beside.title).toBe(reason);
+    expect(beside.getAttribute("aria-disabled")).toBe(open.length === 1 ? "true" : null);
+    act(() => beside.focus());
+    expect(beside).toHaveFocus();
+    await user.keyboard("{Enter}");
+    if (open.length === 1) {
+      expect(screen.queryByRole("region", { name: "Right pane" })).not.toBeInTheDocument();
+      expect(beside).toHaveFocus();
+    } else {
+      expect(await screen.findByRole("region", { name: "Right pane" })).toHaveAttribute(
+        "data-session-id",
+        "reviewer-session"
+      );
+    }
+  } finally {
+    wide.mockRestore();
+  }
+});
+
+test("Open next agent to the side keeps the focus and says why when, on a wide window, the room for the panes becomes too narrow for two", async () => {
+  api.getMyAgentState = async () => ({});
+  api.listAgentMessages = async () => [];
+  window.sessionStorage.setItem(
+    "dispatch.agents.open:alice",
+    JSON.stringify(["planner-session", "reviewer-session"])
+  );
+  const { happyDOM, innerWidth: windowWidth } = window as unknown as {
+    happyDOM: { setViewport(size: { width: number }): void };
+    innerWidth: number;
+  };
+  const sizes = installResizeObserver();
+  let areaWidth = 1000;
+  const rect = Element.prototype.getBoundingClientRect;
+  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    return this.getAttribute("data-testid") === "agent-pane-area"
+      ? new DOMRect(0, 0, areaWidth, 900)
+      : rect.call(this);
+  });
+  try {
+    renderShellAt(
+      1440,
+      0,
+      0,
+      [agent("planner-session", "Planner"), agent("reviewer-session", "Reviewer")],
+      "/agents/planner-session/live"
+    );
+    const beside = await screen.findByRole("button", { name: "Open next agent to the side" });
+    expect(beside).toHaveAccessibleDescription("");
+    act(() => beside.focus());
+    expect(beside).toHaveFocus();
+
+    areaWidth = 700;
+    act(() => {
+      happyDOM.setViewport({ width: windowWidth - 300 });
+      sizes.resize();
+    });
+    await waitFor(() =>
+      expect(beside).toHaveAccessibleDescription("The window is too narrow for two views.")
+    );
+    await act(() => nextFrame());
+    expect(beside).toHaveFocus();
+  } finally {
+    act(() => happyDOM.setViewport({ width: windowWidth }));
+    boxes.mockRestore();
+    sizes.restore();
+  }
 });
 
 // If this test fails because it is brittle, delete it.

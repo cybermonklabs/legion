@@ -6,6 +6,7 @@ go_library(
         "answer.go",
         "check.go",
         "floors.go",
+        "generate.go",
         "grade.go",
         "labels.go",
         "render.go",
@@ -21,6 +22,7 @@ go_library(
     deps = [
         "//packages/envoy/going/chips",
         "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/asks/rows",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/envoy",
         "//packages/envoy/internal/dispatch/events",
@@ -40,6 +42,7 @@ go_test(
     name = "eval_test",
     srcs = [
         "check_test.go",
+        "generate_test.go",
         "grade_test.go",
         "render_test.go",
         "tasks_test.go",

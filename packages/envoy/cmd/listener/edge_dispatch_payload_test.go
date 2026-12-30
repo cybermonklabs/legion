@@ -189,7 +189,7 @@ func TestEdgeFrameVerdictPassesADispatchFrameOnlyOfAListedProject(t *testing.T) 
 	target := "session:" + payloadSession
 	mention := map[string]any{"attempt": 1, "mode": "steer", "comment_id": commentID, "target": target}
 	targeted := map[string]any{"attempt": 1, "mode": "steer"}
-	mentionKey := contracts.AgentSendDedupeKey(payloadSession, model.CommentMentionIdempotencyKey(commentID, target, "steer"))
+	mentionKey := contracts.AgentSendDedupeKey(payloadSession, model.CommentMentionIdempotencyKey(commentID, target, "steer", 1))
 
 	type row struct {
 		name string
@@ -336,7 +336,7 @@ func TestEdgeFrameVerdictPassesAPersonsMessageInTheSessionsOwnConversation(t *te
 	target := "session:" + payloadSession
 	targeted := map[string]any{"attempt": 1, "mode": "steer"}
 	mention := map[string]any{"attempt": 1, "mode": "steer", "comment_id": commentID, "target": target}
-	mentionKey := contracts.AgentSendDedupeKey(payloadSession, model.CommentMentionIdempotencyKey(commentID, target, "steer"))
+	mentionKey := contracts.AgentSendDedupeKey(payloadSession, model.CommentMentionIdempotencyKey(commentID, target, "steer", 1))
 	conversation := func(change func(*model.MessageEventPayload)) []byte {
 		payload := message("", "Look at the build.", target)
 		if change != nil {
@@ -448,7 +448,7 @@ func directPost(t *testing.T, changes ...directPostChange) []byte {
 			edit(&event, payload, delivery)
 		}
 	}
-	key := contracts.AgentSendDedupeKey(payloadSession, model.CommentMentionIdempotencyKey(commentID, target, "steer"))
+	key := contracts.AgentSendDedupeKey(payloadSession, model.CommentMentionIdempotencyKey(commentID, target, "steer", 1))
 	return sent(t, event, delivery, key, "")
 }
 
@@ -458,6 +458,10 @@ func payloadSet(name string, value any) directPostChange {
 
 func deliverySet(name string, value any) directPostChange {
 	return func(_ *model.Event, _, delivery map[string]any) { delivery[name] = value }
+}
+
+func directPostReplyWith(_ *model.Event, payload, _ map[string]any) {
+	payload["reply_with"] = map[string]any{"command": "dispatch message --in-reply-to " + commentID + ` --body "…"`}
 }
 
 func directPostReply(_ *model.Event, payload, _ map[string]any) {
@@ -535,7 +539,7 @@ func TestTheEdgePassesADirectPostToItsOwnSession(t *testing.T) {
 	unread := frameDrops(withheldDispatchProjectUnread)
 	notHeld := frameDrops(withheldProjectNotHeld)
 	target := "session:" + payloadSession
-	key := contracts.AgentSendDedupeKey(payloadSession, model.CommentMentionIdempotencyKey(commentID, target, "steer"))
+	key := contracts.AgentSendDedupeKey(payloadSession, model.CommentMentionIdempotencyKey(commentID, target, "steer", 1))
 	sessionID := payloadSession
 	other := "ses_w"
 	issue := "PRIV-1"
@@ -627,7 +631,8 @@ func TestTheEdgePassesADirectPostToItsOwnSession(t *testing.T) {
 		cases = append(cases,
 			verdictCase{frame.name, own, post(frame.frame), framePasses()},
 			verdictCase{frame.name + ", on the session's new-form subject", contracts.AgentSubject("PRIV", payloadSession), post(frame.frame), framePasses()},
-			verdictCase{frame.name + ", on the session's Dispatch form of no project", "notifications.dispatch.agent._." + payloadSession, post(frame.frame), framePasses()})
+			verdictCase{frame.name + ", on the session's Dispatch form of no project", "notifications.dispatch.agent._." + payloadSession, post(frame.frame), framePasses()},
+			verdictCase{frame.name + ", with the command that answers it", own, post(frame.frame, directPostReplyWith), framePasses()})
 		for _, row := range withheld {
 			data := post(frame.frame, row.change)
 			if row.envelope != "" {

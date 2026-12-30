@@ -3,11 +3,11 @@
 # must fail: TestTheBarrierReadRefusesAPodWithoutTheDenyRender/older-revision-with-role-lease-keys
 --- a/packages/envoy/infra/barrierread/read.go
 +++ b/packages/envoy/infra/barrierread/read.go
-@@ -198,6 +198,7 @@
+@@ -195,6 +195,7 @@
  		if err := roleLeaseCondition("the hub's auth.conf", in.HubConfigMap, keys, users); err != nil {
  			return Result{}, err
  		}
 +		return Result{Authority: PrerequisitesOnly, RoleLeaseKeys: keys}, nil
  	}
- 	callout, err := hasCallout(authConf)
+ 	callout, err := core.HasCallout(authConf)
  	if err != nil {

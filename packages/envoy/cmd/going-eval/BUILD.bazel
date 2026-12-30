@@ -1,0 +1,39 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "going-eval_lib",
+    srcs = [
+        "answers.go",
+        "main.go",
+        "outside.go",
+        "said.go",
+    ],
+    embedsrcs = ["checks.json"],
+    importpath = "github.com/sjawhar/envoy/cmd/going-eval",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/envoy/going/eval",
+        "//packages/envoy/internal/dispatch/store",
+    ],
+)
+
+go_binary(
+    name = "going-eval",
+    embed = [":going-eval_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "going-eval_test",
+    size = "small",
+    srcs = [
+        "answers_test.go",
+        "control_test.go",
+        "outside_test.go",
+        "said_number_test.go",
+        "said_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    embed = [":going-eval_lib"],
+    deps = ["//packages/envoy/going/eval"],
+)

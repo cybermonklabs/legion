@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -55,7 +56,7 @@ type Document struct {
 }
 
 func (d Document) admit() error {
-	return versions.Stored{SchemaVersion: d.SchemaVersion}.Admit()
+	return versions.Stored{SchemaVersion: d.SchemaVersion, Text: d.Markdown}.Admit()
 }
 
 type Record struct {
@@ -210,7 +211,8 @@ func AskSubject(ctx context.Context, database *store.Store, id string) (Subject,
 			coalesce(block_id, ''), block_artifact_id is not null,
 			coalesce(anchor->>'artifact_id', '') <> '', coalesce(anchor->>'quote', ''),
 			coalesce(`+AskDocumentIDSQL+`, '')
-		from asks a where id = $1::uuid`, id).Scan(&issueKey, &subject.Text.Body, &options, &subject.Text.Multiple, &author,
+		from `+askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.BlockArtifactID, askrows.BlockID, askrows.Anchor,
+		askrows.Author, askrows.Question, askrows.Options, askrows.Multiple)+` a where a.id = $1::uuid`, id).Scan(&issueKey, &subject.Text.Body, &options, &subject.Text.Multiple, &author,
 		&blockID, &blockDocument, &anchored, &subject.Quote, &subject.DocumentID)
 	if err != nil {
 		return Subject{}, fmt.Errorf("reviewer: read ask %s: %w", id, err)
@@ -253,30 +255,17 @@ func timeBound(at time.Time) *time.Time {
 
 func askThread(ctx context.Context, q store.Queryer, subject Subject, at *time.Time) ([]Entry, error) {
 	rows, err := q.Query(ctx, `
-		select * from (
-			select 'ask' as kind, author, question as text, options, created_at from asks
-			where $5::boolean and id = $1::uuid and ($3::timestamptz is null or created_at < $3)
-			union all
-			select 'comment', author, body, '[]'::jsonb, created_at from comments
-			where ask_id = $1::uuid and id::text <> $2 and ($3::timestamptz is null or created_at < $3)
-		) thread order by created_at desc limit $4`, subject.AskID, subject.ID, at, threadLimit, subject.ID != subject.AskID)
+		select author, body, created_at from comments
+		where ask_id = $1::uuid and ($2::timestamptz is null or created_at < $2)
+		order by created_at desc limit $3`, subject.AskID, at, threadLimit)
 	if err != nil {
 		return nil, fmt.Errorf("reviewer: read the thread of ask %s: %w", subject.AskID, err)
 	}
 	return threadEntries(rows, subject.Writer, func(row pgx.Rows) (Entry, []byte, error) {
-		var (
-			entry           Entry
-			author, options []byte
-		)
-		if err := row.Scan(&entry.Kind, &author, &entry.Text, &options, &entry.At); err != nil {
+		entry := Entry{Kind: KindComment}
+		var author []byte
+		if err := row.Scan(&author, &entry.Text, &entry.At); err != nil {
 			return Entry{}, nil, err
-		}
-		if entry.Kind == KindAsk {
-			var opts []model.AskOption
-			if err := json.Unmarshal(options, &opts); err != nil {
-				return Entry{}, nil, err
-			}
-			entry.Text = askText(entry.Text, opts)
 		}
 		return entry, author, nil
 	})

@@ -1,0 +1,244 @@
+package core
+
+import (
+	"context"
+	"encoding/json"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
+	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
+)
+
+const (
+	GoingPlanSummaryWords  = "Changes to issues"
+	goingRowRefusedWords   = "Dispatch refused this change."
+	goingRowWordsLost      = "This change was not made: its words came from something you could no longer see."
+	goingRowUnwrittenWords = "Dispatch failed while it wrote this change, and did not make it."
+	GoingKeptRefusedWords  = "kept; Dispatch refused to reverse it"
+)
+
+var (
+	goingWordsKey     = regexp.MustCompile(text.IssueKeyShape)
+	goingWordsProject = regexp.MustCompile(`\b[A-Z][A-Z0-9]{1,9}\b`)
+)
+
+func (b *PlanBackend) NamesHidden(ctx context.Context, typed string, texts []string) ([]bool, error) {
+	named := make([][]string, len(texts))
+	var issues, projects []string
+	for at, words := range texts {
+		keys := goingWordsKey.FindAllString(strings.ToUpper(words), -1)
+		others := goingWordsProject.FindAllString(goingWordsKey.ReplaceAllString(words, " "), -1)
+		issues, projects = append(issues, keys...), append(projects, others...)
+		named[at] = append(keys, others...)
+	}
+	hides := make([]bool, len(texts))
+	if len(issues) == 0 && len(projects) == 0 {
+		return hides, nil
+	}
+	slices.Sort(issues)
+	slices.Sort(projects)
+	rows, err := b.Q.Query(ctx, `select k.key from unnest($1::text[]) as k(key) where `+access.IssueKeyHiddenClause("k.key", "$3")+`
+		union all select p.key from projects p where p.key = any($2::text[]) and not `+access.ProjectClause("p.key", "$3"),
+		slices.Compact(issues), slices.Compact(projects), b.visibility)
+	if err != nil {
+		return nil, err
+	}
+	hidden, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, err
+	}
+	for at, words := range texts {
+		hides[at] = slices.ContainsFunc(named[at], func(key string) bool { return slices.Contains(hidden, key) }) &&
+			!slices.ContainsFunc(goingWordsKey.FindAllString(strings.ToUpper(typed), -1),
+				func(key string) bool { return words == changeplan.Unfound(key) })
+	}
+	return hides, nil
+}
+
+const goingRunInputNames = `select coalesce(string_agg(distinct named[1], ' '), '') from going_runs this
+	join going_runs r on coalesce(r.conversation_id, r.id) = coalesce(this.conversation_id, this.id) and r.created_at <= this.created_at
+	join going_run_steps s on s.run_id = r.id and s.kind = $2
+	cross join lateral regexp_matches(coalesce(s.whole, '') || ' ' || coalesce(s.body->>'result', ''),
+		'(\m[A-Z][A-Z0-9]{1,9}(?:-[0-9]+)?\M)', 'g') as named
+	where this.id = $1::uuid`
+
+func (b *PlanBackend) InputsHidden(ctx context.Context, run string) (bool, error) {
+	if listed, err := runsMadeFrom(ctx, b.Q, []string{run}); err != nil || len(listed) > 0 {
+		return false, err
+	}
+	var named string
+	if err := b.Q.QueryRow(ctx, goingRunInputNames, run, agentwire.StepTool).Scan(&named); err != nil {
+		return false, err
+	}
+	if named == "" {
+		return false, nil
+	}
+	hides, err := b.NamesHidden(ctx, "", []string{named})
+	return err == nil && hides[0], err
+}
+
+func (b *PlanBackend) TellForAPI(ctx context.Context, plan *goingplan.Plan) error {
+	if hidden, err := b.InputsHidden(ctx, plan.Run); err != nil || hidden {
+		if err == nil {
+			err = PlanTargetRefusal()
+		}
+		return err
+	}
+	landings, err := goingplan.Landings(ctx, b.Q, plan.Run)
+	if err != nil {
+		return err
+	}
+	var keys []string
+	name := func(value any) {
+		if key, ok := value.(string); ok && text.IsIssueKey(key) {
+			keys = append(keys, key)
+		}
+	}
+	for _, row := range plan.Rows {
+		name(row.Issue)
+		for _, written := range []json.RawMessage{row.Arguments, row.Before, row.After} {
+			var fields map[string]any
+			if json.Unmarshal(written, &fields) != nil {
+				continue
+			}
+			for _, field := range []string{"parent", "before", "after", "blocked_by"} {
+				name(fields[field])
+				if several, ok := fields[field].([]any); ok {
+					for _, one := range several {
+						name(one)
+					}
+				}
+			}
+		}
+	}
+	reasons := make(map[int]string)
+	for _, landing := range landings {
+		if landing.Plan != plan.Number {
+			continue
+		}
+		if landing.Effect != nil {
+			name(landing.Effect.Item)
+			continue
+		}
+		var told struct{ Message string }
+		if json.Unmarshal(landing.Answer.Body, &told) != nil || told.Message == "" {
+			told.Message = goingRowRefusedWords
+		}
+		reasons[landing.Row] = told.Message
+		for _, key := range goingWordsKey.FindAllString(told.Message, -1) {
+			name(key)
+		}
+	}
+	plan.Titles, err = b.VisibleTitles(ctx, keys)
+	if err != nil {
+		return err
+	}
+	said := []string{plan.Summary}
+	for i := range plan.Rows {
+		if reason, refused := reasons[plan.Rows[i].Number]; refused && plan.Rows[i].State != "done" {
+			plan.Rows[i].Reason = reason
+			for _, key := range goingWordsKey.FindAllString(reason, -1) {
+				if _, visible := plan.Titles[key]; !visible {
+					plan.Rows[i].Reason = goingRowRefusedWords
+				}
+			}
+		}
+		said = append(said, plan.Rows[i].Reason)
+	}
+	written, err := GoingRowWords(plan.Rows)
+	if err != nil {
+		return err
+	}
+	hides, err := b.NamesHidden(ctx, "", append(slices.Clone(said), written...))
+	if err != nil {
+		return err
+	}
+	if slices.Contains(hides[len(said):], true) {
+		return PlanTargetRefusal()
+	}
+	if hides[0] {
+		plan.Summary = GoingPlanSummaryWords
+	}
+	for i := range plan.Rows {
+		if hides[i+1] {
+			plan.Rows[i].Reason = goingRowRefusedWords
+		}
+	}
+	for _, landing := range landings {
+		if landing.Plan != plan.Number || landing.Effect == nil || landing.Effect.Kind != "create" || landing.Row >= len(plan.Rows) {
+			continue
+		}
+		if _, visible := plan.Titles[landing.Effect.Item]; visible {
+			plan.Rows[landing.Row].Created = landing.Effect.Item
+		}
+	}
+	return nil
+}
+
+func (b *PlanBackend) ReadableUndo(ctx context.Context, lines []goingplan.UndoLine) ([]goingplan.UndoLine, error) {
+	readable := slices.Clone(lines)
+	var fields []*goingplan.UndoField
+	var said []string
+	for i := range readable {
+		readable[i].Fields = slices.Clone(readable[i].Fields)
+		for j := range readable[i].Fields {
+			fields = append(fields, &readable[i].Fields[j])
+			said = append(said, readable[i].Fields[j].Message)
+		}
+	}
+	hides, err := b.NamesHidden(ctx, "", said)
+	if err != nil {
+		return nil, err
+	}
+	for at, field := range fields {
+		if hides[at] {
+			field.Message = GoingKeptRefusedWords
+		}
+	}
+	return readable, nil
+}
+
+func GoingRowWords(rows []goingplan.Row) ([]string, error) {
+	words := make([]string, 0, 3*len(rows))
+	for _, row := range rows {
+		for _, written := range []json.RawMessage{row.Arguments, row.Before, row.After} {
+			if len(written) == 0 {
+				continue
+			}
+			said, err := GoingFrameWords(written)
+			if err != nil {
+				return nil, err
+			}
+			words = append(words, said)
+		}
+	}
+	return words, nil
+}
+
+func (b *PlanBackend) VisibleTitles(ctx context.Context, keys []string) (map[string]string, error) {
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	rows, err := b.Q.Query(ctx, `select i.key, i.title from issues i where i.key = any($1::text[]) and `+
+		access.IssueProjectClause("i.key", "$2"), keys, b.visibility)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	titles := make(map[string]string, len(keys))
+	for rows.Next() {
+		var key, title string
+		if err := rows.Scan(&key, &title); err != nil {
+			return nil, err
+		}
+		titles[key] = title
+	}
+	return titles, rows.Err()
+}

@@ -716,8 +716,8 @@ test("the margin stops holding a landed card once the reader works the document"
     const landed = await landingSettled(sheet);
     expect(landed.scrollTop).toBe(0);
 
-    for (const offset of [0, 40, 80]) {
-      await page.mouse.click(400, 300 + offset);
+    for (const paragraph of [0, 2, 3]) {
+      await documentEditor(page).getByText(`Paragraph ${paragraph}: surrounding context`).click();
     }
     await selectEditorText(page, "Paragraph 4: surrounding context");
 

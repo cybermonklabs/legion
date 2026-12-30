@@ -13,64 +13,45 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
+// AnchorBlockBackfill counts the comments whose quote was given its block and those whose quote
+// stands in no block, or in several.
 type AnchorBlockBackfill struct {
-	Asks     int
 	Comments int
 	Skipped  int
 }
 
+// BackfillAnchorBlocks gives the anchor of each comment that names no block the block of its quote.
 func (s *Service) BackfillAnchorBlocks(ctx context.Context) (AnchorBlockBackfill, error) {
 	ctx = poolguard.WithTransactionTracking(ctx)
+	candidates, err := s.anchorBlockCandidates(ctx)
+	if err != nil {
+		return AnchorBlockBackfill{}, err
+	}
 	var result AnchorBlockBackfill
-	for _, target := range []struct {
-		table string
-		kind  refs.ItemKind
-		count *int
-	}{
-		{table: "asks", kind: refs.ItemAsk, count: &result.Asks},
-		{table: "comments", kind: refs.ItemComment, count: &result.Comments},
-	} {
-		updated, skipped, err := s.backfillAnchorBlocks(ctx, target.table, target.kind)
+	for _, id := range candidates {
+		updated, skipped, err := s.backfillAnchorBlock(ctx, id)
 		if err != nil {
 			return AnchorBlockBackfill{}, err
 		}
-		*target.count = updated
-		result.Skipped += skipped
+		if updated {
+			result.Comments++
+		}
+		if skipped {
+			result.Skipped++
+		}
 	}
 	return result, nil
 }
 
-func (s *Service) backfillAnchorBlocks(ctx context.Context, table string, kind refs.ItemKind) (int, int, error) {
-	candidates, err := s.anchorBlockCandidates(ctx, table)
-	if err != nil {
-		return 0, 0, err
-	}
-	updated := 0
-	skipped := 0
-	for _, id := range candidates {
-		rowUpdated, rowSkipped, err := s.backfillAnchorBlock(ctx, table, kind, id)
-		if err != nil {
-			return 0, 0, err
-		}
-		if rowUpdated {
-			updated++
-		}
-		if rowSkipped {
-			skipped++
-		}
-	}
-	return updated, skipped, nil
-}
-
-func (s *Service) anchorBlockCandidates(ctx context.Context, table string) ([]string, error) {
-	rows, err := s.store.Pool.Query(ctx, fmt.Sprintf(`
+func (s *Service) anchorBlockCandidates(ctx context.Context) ([]string, error) {
+	rows, err := s.store.Pool.Query(ctx, `
 		select id::text
-		from %s
+		from comments
 		where anchor is not null and nullif(anchor->>'block_id', '') is null
 		order by id
-	`, table))
+	`)
 	if err != nil {
-		return nil, fmt.Errorf("list %s anchor blocks: %w", table, err)
+		return nil, fmt.Errorf("list comment anchor blocks: %w", err)
 	}
 	defer rows.Close()
 
@@ -78,44 +59,44 @@ func (s *Service) anchorBlockCandidates(ctx context.Context, table string) ([]st
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
-			return nil, fmt.Errorf("scan %s anchor block: %w", table, err)
+			return nil, fmt.Errorf("scan comment anchor block: %w", err)
 		}
 		candidates = append(candidates, id)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate %s anchor blocks: %w", table, err)
+		return nil, fmt.Errorf("iterate comment anchor blocks: %w", err)
 	}
 	return candidates, nil
 }
 
-func (s *Service) backfillAnchorBlock(ctx context.Context, table string, kind refs.ItemKind, id string) (bool, bool, error) {
+func (s *Service) backfillAnchorBlock(ctx context.Context, id string) (updated, skipped bool, err error) {
 	tx, err := s.store.Pool.Begin(ctx)
 	if err != nil {
-		return false, false, fmt.Errorf("begin the %s anchor %s backfill: %w", table, id, err)
+		return false, false, fmt.Errorf("begin the comment anchor %s backfill: %w", id, err)
 	}
 	defer tx.Rollback(ctx)
 
-	switch found, err := refs.LockItemOwner(ctx, tx, kind, id); {
+	switch found, err := refs.LockItemOwner(ctx, tx, refs.ItemComment, id); {
 	case err != nil:
-		return false, false, fmt.Errorf("lock the owner of %s anchor %s: %w", table, id, err)
+		return false, false, fmt.Errorf("lock the owner of comment anchor %s: %w", id, err)
 	case !found:
 		return false, false, nil
 	}
 
 	var encoded []byte
-	switch err := tx.QueryRow(ctx, fmt.Sprintf(`
+	switch err := tx.QueryRow(ctx, `
 		select anchor
-		from %s
+		from comments
 		where id = $1 and anchor is not null and nullif(anchor->>'block_id', '') is null
-	`, table), id).Scan(&encoded); {
+	`, id).Scan(&encoded); {
 	case errors.Is(err, pgx.ErrNoRows):
 		return false, false, nil
 	case err != nil:
-		return false, false, fmt.Errorf("read %s anchor %s under its owner: %w", table, id, err)
+		return false, false, fmt.Errorf("read comment anchor %s under its owner: %w", id, err)
 	}
 	var anchor model.Anchor
 	if err := model.DecodeAnchor(encoded, &anchor); err != nil {
-		return false, false, fmt.Errorf("decode %s anchor block: %w", table, err)
+		return false, false, fmt.Errorf("decode comment anchor block: %w", err)
 	}
 
 	joined, ledger := s.Join(ctx, tx)
@@ -126,21 +107,21 @@ func (s *Service) backfillAnchorBlock(ctx context.Context, table string, kind re
 	case errors.Is(err, pmdoc.ErrTargetNotFound), errors.As(err, &ambiguous):
 		return false, true, nil
 	case err != nil:
-		return false, false, fmt.Errorf("resolve %s anchor %s: %w", table, id, err)
+		return false, false, fmt.Errorf("resolve comment anchor %s: %w", id, err)
 	case blockID == "":
 		return false, true, nil
 	}
 
-	command, err := tx.Exec(ctx, fmt.Sprintf(`
-		update %s
+	command, err := tx.Exec(ctx, `
+		update comments
 		set anchor = jsonb_set(anchor, '{block_id}', to_jsonb($2::text), true)
 		where id = $1 and nullif(anchor->>'block_id', '') is null
-	`, table), id, blockID)
+	`, id, blockID)
 	if err != nil {
-		return false, false, fmt.Errorf("update %s anchor %s: %w", table, id, err)
+		return false, false, fmt.Errorf("update comment anchor %s: %w", id, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return false, false, fmt.Errorf("commit the %s anchor %s backfill: %w", table, id, err)
+		return false, false, fmt.Errorf("commit the comment anchor %s backfill: %w", id, err)
 	}
 	return command.RowsAffected() > 0, false, nil
 }

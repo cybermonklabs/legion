@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "Read the latest stored plan of the caller's run. A missing run, another person's run, and an owned run with no plan return 404.",
+    "description": "Read the latest stored plan of the caller's run. A missing run, another person's run, an owned run with no plan, and a plan whose changes, or the values they replace, name an issue or a project the caller cannot see now, or whose run read one through a tool, return 404.",
     "operationId": "getApiV2GoingRunsByIdPlan",
     "parameters": [
       {

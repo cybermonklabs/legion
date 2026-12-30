@@ -5,9 +5,10 @@ body: |-
   /v1/interests/unsubscribe` answer a request that states an epoch for a role of a project its
   broker token does not name with `503 private_projects_unknown` and `Retry-After: 1`, where they
   used to drop the epoch and renew or release the claim unfenced: the unsubscribe removes and
-  releases nothing, and the registration renews the session's entry alone and no role claim.
-  Where the list becomes unreadable while the request runs, a stated role that needs it is
-  neither renewed nor released, and the request gets the same 503; whether the private rule
+  releases nothing, and the registration renews no claim whose epoch is later than the one it
+  states. Where the list becomes unreadable while the request runs, a stated role that needs it
+  is not released, and is not renewed where its claim's epoch is later than the stated one, and
+  the request gets the same 503; whether the private rule
   hides a stated role is decided from the read the renewal or release acts on. A stated epoch
   asks whether the request may see the claim's holder before it is compared with the claim's
   epoch, once for each holder in a request and within its own bound, so a lower and a higher

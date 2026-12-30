@@ -38,7 +38,7 @@ export function fields(value: unknown): Record<string, unknown> | undefined {
 
 type ConversationPart =
   | { readonly type: "text"; readonly text: string }
-  | { readonly type: "image" };
+  | { readonly type: "image"; readonly data?: string; readonly mimeType?: string };
 type ConversationContent = string | ConversationPart[] | undefined;
 
 function text(value: unknown): string | undefined {
@@ -52,9 +52,27 @@ function addText(parts: ConversationPart[], value: unknown): void {
 
 function addImages(parts: ConversationPart[], value: unknown): void {
   if (!Array.isArray(value)) return;
-  for (const part of value) {
-    if (fields(part)?.type === "image") parts.push({ type: "image" });
+  for (const raw of value) {
+    const part = fields(raw);
+    if (part?.type !== "image") continue;
+    const { data, mimeType } = part;
+    parts.push({
+      type: "image",
+      ...(typeof data === "string" && { data }),
+      ...(typeof mimeType === "string" && { mimeType }),
+    });
   }
+}
+
+const typedSkillParts = new WeakMap<object, { command: string; parts: ConversationPart[] }>();
+
+function typedSkillContent(content: readonly unknown[], command: string): ConversationPart[] {
+  const kept = typedSkillParts.get(content);
+  if (kept?.command === command) return kept.parts;
+  const parts: ConversationPart[] = [{ type: "text", text: command }];
+  addImages(parts, content);
+  typedSkillParts.set(content, { command, parts });
+  return parts;
 }
 
 function conversationContent(content: unknown): ConversationContent {
@@ -496,6 +514,8 @@ function customEventOrigin(message: Record<string, unknown>): string | undefined
       return "Oh My Pi workflowz keyword";
     case "xdev-mount-notice":
       return "Oh My Pi xdev mount notice";
+    case "tool-command-mount-notice":
+      return "Oh My Pi tool command mount notice";
     case "legion-phase-reminder":
       return "Legion phase reminder";
     case "legion-cyber-policy-retry":
@@ -580,10 +600,7 @@ function typedSkillMessage(entry: Record<string, unknown>, message: Record<strin
     ...(tag !== undefined && { tag }),
     get content(): ConversationContent {
       const content = message.content;
-      if (!Array.isArray(content)) return command;
-      const parts: ConversationPart[] = [{ type: "text", text: command }];
-      addImages(parts, content);
-      return parts;
+      return Array.isArray(content) ? typedSkillContent(content, command) : command;
     },
   };
 }

@@ -30,6 +30,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
@@ -331,7 +332,7 @@ func (g *rulesGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	case rest == "/installation":
 		_ = json.NewEncoder(w).Encode(rulesInstallation(installation, repo))
 	case rest == "":
-		_ = json.NewEncoder(w).Encode(map[string]any{"full_name": repo, "default_branch": "main"})
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": installation, "full_name": repo, "default_branch": "main"})
 	case strings.HasPrefix(rest, "/commits/") && strings.HasSuffix(rest, "/check-runs"):
 		g.serveRuns(w, r, repo, strings.TrimSuffix(strings.TrimPrefix(rest, "/commits/"), "/check-runs"))
 	case strings.HasPrefix(rest, "/commits/") && strings.HasSuffix(rest, "/check-suites"):
@@ -581,8 +582,8 @@ func startRulesServer(t *testing.T) *rulesServer {
 
 func (s *rulesServer) reconcileOnce(t *testing.T) string {
 	t.Helper()
-	const passLine = `msg="ci reconcile pass"`
-	before := len(s.process.logLines(passLine))
+	passLine := logLine("ci reconcile pass")
+	before := len(s.process.linesMatching(passLine))
 	if _, err := s.leases.Exec(t.Context(), `select pg_advisory_unlock($1, hashtext($2))`, duty.LeaseNamespace, "ci-reconcile"); err != nil {
 		t.Fatalf("give back the lease ci-reconcile: %v", err)
 	}
@@ -593,18 +594,18 @@ func (s *rulesServer) reconcileOnce(t *testing.T) string {
 			where locktype = 'advisory' and granted and objsubid = 2 and classid = $1::int4::oid and objid = hashtext($2)::oid
 			and database = (select oid from pg_database where datname = current_database()))`,
 			duty.LeaseNamespace, "ci-reconcile").Scan(&taken)
-		return err == nil && taken || len(s.process.logLines(passLine)) > before
+		return err == nil && taken || len(s.process.linesMatching(passLine)) > before
 	})
 	if _, err := s.leases.Exec(t.Context(), `select pg_advisory_lock($1, hashtext($2))`, duty.LeaseNamespace, "ci-reconcile"); err != nil {
 		t.Fatalf("take the lease ci-reconcile again: %v", err)
 	}
-	var lines []string
+	var lines []dispatchlog.Line
 	testwait.Eventually(t, "the CI reconcile pass to log its line", func() bool {
-		lines = s.process.logLines(passLine)
+		lines = s.process.linesMatching(passLine)
 		return len(lines) > before
 	})
-	t.Logf("the CI reconcile pass: %s", lines[before])
-	return lines[before]
+	t.Logf("the CI reconcile pass: %s", lines[before].Raw)
+	return lines[before].Raw
 }
 
 func attemptsRecord(t *testing.T, records natsgo.KeyValue, number int, head string) (cistore.State, bool) {
@@ -1173,6 +1174,12 @@ func (s *rulesServer) issueUnder(t *testing.T, project, title, repo, parent, ver
 	if err := json.Unmarshal(answer, &created); err != nil || created.Key == "" {
 		t.Fatalf("create issue %q: %v: %s", title, err, answer)
 	}
+	if id := rulesInstallations[repo]; id != 0 {
+		if _, err := s.database.Pool.Exec(t.Context(), `insert into project_repository_ids (project, repo, repository_id)
+			values ($1, lower($2), $3) on conflict (project, repo) do nothing`, project, repo, id); err != nil {
+			t.Fatalf("record GitHub's id of %s for %s: %v", repo, project, err)
+		}
+	}
 	s.process.call(t, http.MethodPost, "/api/v1/issues/"+created.Key+"/artifacts",
 		encodedBody(t, map[string]string{"name": "verification.md", "content": verification}), http.StatusCreated)
 	return created.Key
@@ -1211,6 +1218,7 @@ func (s *rulesServer) publishPullRequest(t *testing.T, issue, repo string, numbe
 	owner, name, _ := strings.Cut(repo, "/")
 	payload := map[string]string{
 		"kind": "pr", "repo": repo,
+		"pull_repository_id": strconv.FormatInt(rulesInstallations[repo], 10), "pull_request_id": strconv.Itoa(number),
 		"number": strconv.Itoa(number), "title": issue + " the results rules e2e run", "body": "",
 		"head_ref": "legion/" + strings.ToLower(issue), "head_repo": repo, "head_sha": head, "base_ref": "main",
 		"url": fmt.Sprintf("https://github.com/%s/pull/%d", repo, number), "updated_at": updatedAt.UTC().Format(time.RFC3339),
@@ -1616,8 +1624,8 @@ func TestResultsRulesResolveARenamedJobThroughTheMap(t *testing.T) {
 	t.Run("dispatch architecture-sync imports the commit whose .dispatch/ci-checks.yaml maps the old job to the new ones", func(t *testing.T) {
 		server.github.setMain(mapped, fmt.Sprintf("app_id: 15368\nchecks:\n  %s:\n    - %s\n    - %s\n", oldJob, unitJob, raceJob))
 		server.sync(t, "RRM", mapped)
-		imported := server.process.logLines(`msg="dispatch: imported the CI checks map"`, "repo="+rulesRepo, "commit="+mapped)
-		t.Logf("the process's lines of the import: %q", imported)
+		imported := server.process.linesMatching(logLine("dispatch: imported the CI checks map", "repo", rulesRepo, "commit", mapped))
+		t.Logf("the process's lines of the import:\n%s", rawLines(imported))
 		if len(imported) == 0 {
 			t.Errorf("the process logged no line of importing the CI checks map of %s at %s", rulesRepo, mapped)
 		}
