@@ -5685,6 +5685,13 @@ function picker(name: "Model" | "Thinking level"): HTMLElement {
   return screen.getByRole("combobox", { name });
 }
 
+async function pickModelOnFakeClock(model: string): Promise<void> {
+  const user = userOnFakeClock();
+  await user.click(picker("Model"));
+  await tick(20);
+  await pickIn(user, () => picker("Model"), model);
+}
+
 function held(trigger: HTMLElement): boolean {
   return trigger.getAttribute("aria-disabled") === "true";
 }
@@ -6227,10 +6234,7 @@ test("a pending switch shows a failed delivery even after the reply deadline", a
   spyOnSwitchSends().mockReturnValue(answer.promise);
   const view = await renderWithPickers([settingsFrame(1), commandsFrame(2, SWITCHES)]);
   await onFakeClock(async () => {
-    const user = userOnFakeClock();
-    await user.click(picker("Model"));
-    await tick(20);
-    await pickIn(user, () => picker("Model"), "anthropic/model-b");
+    await pickModelOnFakeClock("anthropic/model-b");
     await act(async () => answer.resolve(sent));
     await tick(0);
     expect(screen.getByTestId("agent-switch-status").textContent).toBe(
@@ -6263,10 +6267,7 @@ test("a switch whose key has run out says so, and frees the pickers", async () =
   await renderWithPickers([settingsFrame(1), commandsFrame(2, SWITCHES)]);
 
   await onFakeClock(async () => {
-    const user = userOnFakeClock();
-    await user.click(picker("Model"));
-    await tick(20);
-    await pickIn(user, () => picker("Model"), "anthropic/model-b");
+    await pickModelOnFakeClock("anthropic/model-b");
     await tick(0);
     expect(createAgentMessage).toHaveBeenCalledTimes(1);
 
@@ -6290,10 +6291,7 @@ test("a switch the reader stopped says picking again sends a new switch", async 
   await screen.findByRole("combobox", { name: "Model" });
 
   await onFakeClock(async () => {
-    const user = userOnFakeClock();
-    await user.click(picker("Model"));
-    await tick(20);
-    await pickIn(user, () => picker("Model"), "anthropic/model-b");
+    await pickModelOnFakeClock("anthropic/model-b");
     await jump(SEND_DEADLINE_MS);
     const late = writesOf(view)
       .rows()
