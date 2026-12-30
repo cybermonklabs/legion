@@ -1346,3 +1346,40 @@ test("the shortcut help lists q on the ask card and on the page", async ({ page 
   await expect(help).toBeVisible();
   await expect(helpKey(help, "Issue", "Quote selected words in a reply")).toHaveText("q");
 });
+
+test("PROBE-TURNS words selected in one turn of Conversation while an older turn gets a reply", async ({
+  page,
+}) => {
+  test.setTimeout(300_000);
+  await page.setViewportSize(WIDE);
+  await setLiveSessions([THREAD_SESSION]);
+  await seedProject();
+  let lost = 0;
+  for (let turn = 0; turn < 6; turn += 1) {
+    const issue = await createIssue({
+      assignee: "alice",
+      force: true,
+      project: PROJECT,
+      spec: "# Rollout\n",
+      title: `Rollout ${turn}`,
+    });
+    const oldest = await createComment(issue.key, { body: "The oldest entry." });
+    await createComment(issue.key, { body: "The entry between." });
+    const newest = await createComment(issue.key, { body: "The mirror can move on any day." });
+    await page.goto(`/issues/${issue.key}/conversation`);
+    const turns = page.getByRole("list", { name: "Conversation turns" }).locator("[data-turn]");
+    await expect(turns.first()).toContainText("The mirror can move");
+    await page.waitForTimeout(1_500);
+    const body = page.locator(`[data-turn="comment:${newest.id}"] .dispatch-markdown`).first();
+    await selectAcross(body, "The mirror", body, "day.");
+    const before = await page.evaluate(() => getSelection()?.toString() ?? "");
+    await createComment(issue.key, { body: "A late reply.", reply_to: oldest.id }, asSession());
+    await expect(turns.first()).toContainText("The oldest entry.");
+    await page.waitForTimeout(300);
+    const after = await page.evaluate(() => getSelection()?.toString() ?? "");
+    const bars = await page.locator("[data-selection-bar]").count();
+    if (after !== before) lost += 1;
+    process.stdout.write(`PROBE-TURNS ${turn} before "${before}" after "${after}" bars ${bars}\n`);
+  }
+  process.stdout.write(`PROBE-TURNS lost ${lost} of 6\n`);
+});
