@@ -1841,8 +1841,9 @@ project check judges a `named` token as it judges a person's `named` token for t
 it writes another project's objects as a token that names no project does, and an object of a
 private project that the entry does not name gets the answer of an object that does not exist. A
 write that belongs to the deployment, such as a project create, is `403 PROJECT_SCOPE_DEPLOYMENT`
-for both. At this release Dispatch does not read a `public` token's list, so such a token writes
-wherever a token that names no project may. An entry that fixes no session takes the session the
+for both. A `public` token writes wherever a token that names no project may, and in the private
+projects its entry lists. A private project that the entry does not list gives it the answer of a
+project that does not exist. An entry that fixes no session takes the session the
 trade names, and the broker refuses a trade that names none; a daemon may register a pod of a job
 account whose entry fixes none (above).
 

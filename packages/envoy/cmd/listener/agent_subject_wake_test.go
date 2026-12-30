@@ -17,7 +17,6 @@ import (
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/eventline/eventlinetest"
@@ -468,7 +467,7 @@ func (l *aloneListener) awaitOutput(t *testing.T) {
 
 func (r *aloneRig) publishExceptionMarker(t *testing.T, marker contracts.Envelope) {
 	t.Helper()
-	if err := publishDeliveryException(clock.Real(), r.publisher, marker, "delivery_failed", ""); err != nil {
+	if err := publishTestException(r.publisher, marker, "delivery_failed", ""); err != nil {
 		t.Fatalf("publish an exception of %s on %s's lane: %v", marker.EventID, marker.Topic, err)
 	}
 	lane := bus.ExceptionTopicPrefix + marker.Topic
@@ -673,7 +672,7 @@ func holdUntil(t *testing.T, delivered uint64, released <-chan struct{}) func(*n
 func requireNoException(t *testing.T, run unplaceableDeliveryRun) {
 	t.Helper()
 	marker := listenerTestEnvelope(run.item.Topic, "l1-exception-marker-"+id.New())
-	if err := publishDeliveryException(run.harness.config.clk(), run.harness.client, marker, "delivery_failed", ""); err != nil {
+	if err := publishTestException(run.harness.client, marker, "delivery_failed", ""); err != nil {
 		t.Fatalf("publish the marker exception on %s's lane: %v", marker.Topic, err)
 	}
 	message, err := run.exceptions.NextMsgWithContext(testwait.Context(t))

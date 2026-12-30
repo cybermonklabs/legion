@@ -153,8 +153,46 @@ func openDocsDriveRun(args []string) error {
 	return openDocsDriveRunWith(ctx, args, openDocsDriveDeps{stdout: os.Stdout, stderr: os.Stderr, lookup: net.DefaultResolver.LookupHost})
 }
 
+const openDocsDriveHelp = `open-docs.json holds the flags of the drive (rate_per_minute is -updates-per-minute, and
+rate_chosen_by_drive is always true), and the fields below. A time that the drive did not reach is
+null.
+  mix_file, mix_sha256        the reading file, and its sha256
+  seeding_started, seeded_at  the start and the end of the seed, or of the pick of -docs' documents
+  started                     the first dial
+  holding_at                  the first time that every socket was synced
+  ended                       when every socket had closed
+  documents                   each document seeded or picked: id, row (its row of the reading file,
+                              from 0), target_bytes (the row's size), stored_bytes (null when it was
+                              not read) and sockets (how many the drive opens to it)
+  sockets                     each connection that opened: doc (the document's id), caller, process
+                              (X-Dispatch-Process of the upgrade's answer), opened and closed
+  connects, connect_failures  the connections that opened, and the dials that failed, by reason:
+                              "http <status>" for a refused upgrade, else "dial"
+  closes                      the connections that the drive did not end, by close code or reason
+  updates                     sent; acknowledged and refused, as the room answered; and not_sent, the
+                              updates due and not sent, by reason
+  urls, markers               each -url, and whether the drive typed markers
+  awareness_sent, awareness_received
+                              the awareness frames that the sockets sent and received over the whole
+                              drive, the warm-up and the reconnects included
+With -markers the drive exits 1 where an acknowledged marker is not in the stored text, a marker is
+there twice or in another document, the copies of a document differ, a process that serves a document
+of several sockets has no live copy of it, or no update was acknowledged. An unanswered marker can
+be stored or not. The drive writes:
+  markers.json                nonce, and for each document: id, sockets, its acknowledged, refused and
+                              unanswered marker numbers, acknowledged_at (when each was acknowledged),
+                              copies (source, process and state_vector) and serving (the processes
+                              that served it at the end)
+  stored-text.jsonl           each document's id and stored text
+-recount reads those two files. -handover adds a file with processes (process and ended, an RFC 3339
+time inside the measured window or empty for one that stayed) and owners (doc, at, owner and fence,
+each a row of doc_room_state). The recount then fails unless a document of several sockets changed
+its owner with a raised fence inside the window, a process that served it ended there, and markers
+of it were acknowledged before and after that change. markers.json keeps this evidence, and a later
+-recount judges it again; without it, a recount says that the handover is not judged.`
+
 func openDocsDriveRunWith(ctx context.Context, args []string, deps openDocsDriveDeps) error {
-	fs := flag.NewFlagSet("open-docs", flag.ExitOnError)
+	fs := newCommandFlagSet("open-docs", flag.ExitOnError)
 	var urls []string
 	fs.Func("url", "Dispatch's base URL, http://host:port (required); repeat it to spread each document's sockets over several", func(v string) error {
 		urls = append(urls, strings.TrimRight(v, "/"))
@@ -179,7 +217,7 @@ func openDocsDriveRunWith(ctx context.Context, args []string, deps openDocsDrive
 	recount := fs.String("recount", "", "count the markers of an earlier run again from the markers.json and stored-text.jsonl of this directory, and drive nothing")
 	handover := fs.String("handover", "", "with -recount, read process end times and owner observations from this JSON file. Use the measured window in open-docs.json")
 	out := fs.String("out", "", "directory to write open-docs.json in (required)")
-	if err := fs.Parse(args); err != nil {
+	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {
