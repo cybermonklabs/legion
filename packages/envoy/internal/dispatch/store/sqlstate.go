@@ -29,6 +29,10 @@ func (s SQLState) PgError() *pgconn.PgError { return s.err }
 
 func (s SQLState) Is(codes ...string) bool { return s.code != "" && slices.Contains(codes, s.code) }
 
+func (s SQLState) CardinalityViolation() bool {
+	return pgerrcode.IsCardinalityViolation(s.code) || strings.HasPrefix(s.code, pgerrcode.CardinalityViolation[:2])
+}
+
 func (s SQLState) DataException() bool {
 	return pgerrcode.IsDataException(s.code) || strings.HasPrefix(s.code, pgerrcode.DataException[:2])
 }
@@ -39,6 +43,10 @@ func (s SQLState) IntegrityConstraintViolation() bool {
 
 func (s SQLState) TransactionRollback() bool {
 	return pgerrcode.IsTransactionRollback(s.code) || strings.HasPrefix(s.code, pgerrcode.TransactionRollback[:2])
+}
+
+func (s SQLState) ProgramLimitExceeded() bool {
+	return pgerrcode.IsProgramLimitExceeded(s.code) || strings.HasPrefix(s.code, pgerrcode.ProgramLimitExceeded[:2])
 }
 
 func (s SQLState) ObjectNotInPrerequisiteState() bool {

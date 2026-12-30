@@ -2,8 +2,9 @@ kind: Changed
 body: |-
   Dispatch's outbox writes the outcome of every issue whose sends are answered by one moment in
   one database statement, where it wrote one statement for each issue. An issue that finishes
-  alone is still recorded at once. When such a statement fails, the events of each of its issues
-  are sent again under the same message ids.
+  alone is still recorded at once. When the database refuses such a statement for its data, each of
+  its issues is recorded in a statement of its own, so a refused issue holds back no other. The
+  events of an issue left unrecorded are sent again under the same message ids.
 time: 2026-12-30T17:57:00Z
 custom:
   Issue: outbox-owner-groups

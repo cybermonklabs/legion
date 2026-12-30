@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"reflect"
 	"slices"
@@ -14,7 +15,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -128,6 +131,40 @@ func (g *ownerGroup) mention(t *testing.T, number int, session string) (model.Ev
 	seedMentionDelivery(t, g.database, comment, session, "queued")
 	seedIntents(t, g.database, event, comment)
 	return event, comment
+}
+
+func (g *ownerGroup) refuseRecords(t *testing.T, number int, code string) {
+	t.Helper()
+	if _, err := g.database.Pool.Exec(t.Context(), fmt.Sprintf(`
+		create function refuse_records() returns trigger language plpgsql as $$
+		begin
+			if new.issue_key = '%s' then raise exception 'the record is refused' using errcode = '%s'; end if;
+			return new;
+		end $$;
+		create trigger refuse_records before update on events for each row execute function refuse_records();
+	`, groupIssue(number), code)); err != nil {
+		t.Fatalf("make the records of issue %d fail: %v", number, err)
+	}
+}
+
+func refusedOwners(logs *lockedBuffer) []string {
+	var owners []string
+	for line := range strings.Lines(logs.String()) {
+		if _, rest, refused := strings.Cut(line, `the database refused the record of an owner's events for its data, so they are sent again" owner=`); refused {
+			owner, _, _ := strings.Cut(rest, " ")
+			owners = append(owners, owner)
+		}
+	}
+	return owners
+}
+
+func sentKeys(items []contracts.Envelope) []string {
+	var keys []string
+	for _, item := range items {
+		keys = append(keys, item.Topic+" "+item.DedupeKey)
+	}
+	slices.Sort(keys)
+	return keys
 }
 
 func (g *ownerGroup) scan(t *testing.T) batchEnd {
@@ -393,20 +430,12 @@ func TestARecordThatFailsLeavesItsWholeGroupToBeSentAgainUnderTheSameIDs(t *test
 	if _, err := group.database.Pool.Exec(t.Context(), fmt.Sprintf(`
 		create function refuse_one_mark() returns trigger language plpgsql as $$
 		begin
-			if new.id = %d and new.published_at is not null then raise exception 'the record fails'; end if;
+			if new.id = %d and new.published_at is not null then raise exception 'the record fails' using errcode = '55000'; end if;
 			return new;
 		end $$;
 		create trigger refuse_one_mark before update on events for each row execute function refuse_one_mark();
 	`, written[0].ID)); err != nil {
 		t.Fatalf("make the first event's record fail: %v", err)
-	}
-	sent := func(items []contracts.Envelope) []string {
-		var keys []string
-		for _, item := range items {
-			keys = append(keys, item.Topic+" "+item.DedupeKey)
-		}
-		slices.Sort(keys)
-		return keys
 	}
 
 	end := group.scan(t)
@@ -430,11 +459,199 @@ func TestARecordThatFailsLeavesItsWholeGroupToBeSentAgainUnderTheSameIDs(t *test
 	}
 	group.requireRecords(t, ids, ids)
 	group.requirePublished(t, true, written...)
-	if again := publisher.all()[len(first):]; len(first) != 4 || !slices.Equal(sent(again), sent(first)) {
-		t.Fatalf("the next batch sent %v, want again the first one's four copies %v", sent(again), sent(first))
+	if again := publisher.all()[len(first):]; len(first) != 4 || !slices.Equal(sentKeys(again), sentKeys(first)) {
+		t.Fatalf("the next batch sent %v, want again the first one's four copies %v", sentKeys(again), sentKeys(first))
 	}
 	if counted := publishedTotal(t, registry); counted != 2 {
 		t.Fatalf("the two records counted %v events published, want 2", counted)
+	}
+}
+
+func TestARefusedRecordHoldsBackNoOtherOwnerOfItsGroup(t *testing.T) {
+	t.Parallel()
+	publisher := &recordingPublisher{}
+	group := newOwnerGroup(t, 3, publisher)
+	registry, counter := publishedCounter()
+	group.deps.EventsPublished = counter
+	var logs lockedBuffer
+	group.deps.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+	written := group.messages(t, 1, 2, 3)
+	refused := written[1]
+	group.refuseRecords(t, 2, pgerrcode.RaiseException)
+	copiesOfRefused := func(items []contracts.Envelope) []string {
+		return sentKeys(slices.DeleteFunc(slices.Clone(items), func(item contracts.Envelope) bool {
+			return item.Topic != lastTopicOf(2) && item.Topic != contracts.LegacyDispatchIssueSubject(groupIssue(2), refused.Type)
+		}))
+	}
+	requireTogetherThenAlone := func(records [][]int64, ids ...int64) {
+		t.Helper()
+		want := [][]int64{ids}
+		for _, id := range ids {
+			want = append(want, []int64{id})
+		}
+		if len(records) != 0 {
+			slices.SortFunc(records[1:], slices.Compare[[]int64])
+		}
+		if !reflect.DeepEqual(records, want) {
+			t.Fatalf("the records wrote the events %v, want %v", records, want)
+		}
+	}
+
+	end := group.scan(t)
+	if end.err == nil || !end.result.blocked || end.result.fenced || end.result.published != 2 {
+		t.Fatalf("the batch came to %+v and %v, want the refusal and the two other owners' events published", end.result, end.err)
+	}
+	requireTogetherThenAlone(group.recorded(), written[0].ID, refused.ID, written[2].ID)
+	group.requireWakes(t, earlyWake{inFlight: []string{"T-2"}, records: 4})
+	group.requirePublished(t, true, written[0], written[2])
+	group.requirePublished(t, false, refused)
+	if counted := publishedTotal(t, registry); counted != 2 {
+		t.Fatalf("the records counted %v events published, want 2", counted)
+	}
+	if owners := refusedOwners(&logs); !slices.Equal(owners, []string{"T-2"}) {
+		t.Fatalf("the log names the refused owners %v, want T-2 once", owners)
+	}
+	if left := len(group.deps.lanes.inFlight); left != 0 {
+		t.Fatalf("%d lanes are in flight after the batch, want none", left)
+	}
+
+	first := publisher.all()
+	next := group.messages(t, 1, 3)
+	end = group.scan(t)
+	if end.err == nil || !end.result.blocked || end.result.published != 2 {
+		t.Fatalf("the next batch came to %+v and %v, want the refusal again and the others' next events published", end.result, end.err)
+	}
+	requireTogetherThenAlone(group.recorded()[4:], refused.ID, next[0].ID, next[1].ID)
+	group.requireWakes(t, earlyWake{inFlight: []string{"T-2"}, records: 4}, earlyWake{inFlight: []string{"T-2"}, records: 8})
+	group.requirePublished(t, true, next...)
+	group.requirePublished(t, false, refused)
+	before, again := copiesOfRefused(first), copiesOfRefused(publisher.all()[len(first):])
+	if len(before) != 2 || !slices.Equal(again, before) {
+		t.Fatalf("the next batch sent the refused owner's event as %v, want again its two copies %v", again, before)
+	}
+	if counted := publishedTotal(t, registry); counted != 4 {
+		t.Fatalf("the records counted %v events published, want 4", counted)
+	}
+	if owners := refusedOwners(&logs); !slices.Equal(owners, []string{"T-2", "T-2"}) {
+		t.Fatalf("the log names the refused owners %v, want T-2 once for each batch", owners)
+	}
+}
+
+func TestARecordRefusedAtTheBatchsEndLeavesOnlyItsOwnerUnrecorded(t *testing.T) {
+	t.Parallel()
+	unanswered := fmt.Errorf("bus: %w", envoybustest.ErrNotAcknowledged)
+	group := newOwnerGroup(t, 3, &answeringTopics{answers: map[string]error{
+		lastTopicOf(1): unanswered, lastTopicOf(2): unanswered, lastTopicOf(3): unanswered,
+	}})
+	var logs lockedBuffer
+	group.deps.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+	written := group.messages(t, 1, 2, 3)
+	group.refuseRecords(t, 2, pgerrcode.RaiseException)
+
+	end := group.scan(t)
+	if end.err == nil || !end.result.blocked || end.result.fenced {
+		t.Fatalf("the batch came to %+v and %v, want the refusal", end.result, end.err)
+	}
+	first, second, third := written[0].ID, written[1].ID, written[2].ID
+	group.requireRecords(t, []int64{first, second, third}, []int64{first}, []int64{second}, []int64{third})
+	group.requireWakes(t)
+	for index, attempts := range []int{1, 0, 1} {
+		if row := readEventRow(t, group.database, written[index].ID); row.attempts != attempts || (row.nextAttempt != nil) != (attempts == 1) {
+			t.Fatalf("event %d reads %+v, want attempt_count %d", written[index].ID, row, attempts)
+		}
+	}
+	if owners := refusedOwners(&logs); !slices.Equal(owners, []string{"T-2"}) {
+		t.Fatalf("the log names the refused owners %v, want T-2 once", owners)
+	}
+	if settled := strings.Count(logs.String(), `msg="dispatch outbox: publish event"`); settled != 3 {
+		t.Fatalf("the batch logged %d failed sends, want each of its three events once", settled)
+	}
+}
+
+func TestARecordThatRunsOutOfTimeIsNotTriedOwnerByOwner(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		end  func(*testing.T, *ownerGroup) *statementTracer
+	}{
+		{name: "the database cancels the statement", end: func(t *testing.T, group *ownerGroup) *statementTracer {
+			group.refuseRecords(t, 2, pgerrcode.QueryCanceled)
+			return &group.trace.statementTracer
+		}},
+		{name: "the statement's deadline passes", end: func(t *testing.T, group *ownerGroup) *statementTracer {
+			late := &recordPastItsTimeout{}
+			group.deps.Store = tracedStore(t, group.database, late)
+			return &late.statementTracer
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			group := newOwnerGroup(t, 3, &recordingPublisher{})
+			written := group.messages(t, 1, 2, 3)
+			statements := row.end(t, group)
+
+			end := group.scan(t)
+			if end.err == nil || !end.result.blocked || end.result.published != 0 {
+				t.Fatalf("the batch came to %+v and %v, want the failure and nothing published", end.result, end.err)
+			}
+			if records := len(statements.matching(batchRecord)); records != 1 {
+				t.Fatalf("the batch made %d record statements, want 1", records)
+			}
+			group.requireWakes(t)
+			group.requirePublished(t, false, written...)
+		})
+	}
+}
+
+func TestAnOwnerNotReachedInTimeStaysUnrecorded(t *testing.T) {
+	t.Parallel()
+	unanswered := fmt.Errorf("bus: %w", envoybustest.ErrNotAcknowledged)
+	group := newOwnerGroup(t, 4, &answeringTopics{answers: map[string]error{
+		lastTopicOf(1): unanswered, lastTopicOf(2): unanswered, lastTopicOf(3): unanswered, lastTopicOf(4): unanswered,
+	}})
+	written := group.messages(t, 1, 2, 3, 4)
+	group.refuseRecords(t, 2, pgerrcode.RaiseException)
+	late := &recordPastItsTimeout{spared: 3}
+	group.deps.Store = tracedStore(t, group.database, late)
+
+	end := group.scan(t)
+	if !errors.Is(end.err, context.DeadlineExceeded) || !store.ReadSQLState(end.err).Is(pgerrcode.RaiseException) || !end.result.blocked {
+		t.Fatalf("the batch came to %+v and %v, want the refusal and the deadline", end.result, end.err)
+	}
+	if records := len(late.matching(batchRecord)); records != 4 {
+		t.Fatalf("the batch made %d record statements, want 4: its owners together, two of them alone and the one that ran out of time", records)
+	}
+	for index, attempts := range []int{1, 0, 0, 0} {
+		if row := readEventRow(t, group.database, written[index].ID); row.attempts != attempts {
+			t.Fatalf("event %d has attempt_count %d, want %d", written[index].ID, row.attempts, attempts)
+		}
+	}
+}
+
+func TestOnlyARefusalOfItsDataHasARecordTriedOwnerByOwner(t *testing.T) {
+	t.Parallel()
+	for code, want := range map[string]bool{
+		pgerrcode.CardinalityViolation:         true,
+		pgerrcode.InvalidTextRepresentation:    true,
+		pgerrcode.CheckViolation:               true,
+		pgerrcode.ProgramLimitExceeded:         true,
+		pgerrcode.RaiseException:               true,
+		pgerrcode.ConnectionFailure:            false,
+		pgerrcode.SerializationFailure:         false,
+		pgerrcode.DeadlockDetected:             false,
+		pgerrcode.UndefinedColumn:              false,
+		pgerrcode.TooManyConnections:           false,
+		pgerrcode.ObjectNotInPrerequisiteState: false,
+		pgerrcode.LockNotAvailable:             false,
+		pgerrcode.QueryCanceled:                false,
+		pgerrcode.AdminShutdown:                false,
+	} {
+		if got := refusedForItsData(fmt.Errorf("record the batch's outcome: %w", &pgconn.PgError{Code: code})); got != want {
+			t.Errorf("a record that failed with SQLSTATE %s is tried owner by owner: %t, want %t", code, got, want)
+		}
+	}
+	if refusedForItsData(context.DeadlineExceeded) || refusedForItsData(nil) {
+		t.Error("a record that failed with no SQLSTATE, or that succeeded, is tried owner by owner")
 	}
 }
 

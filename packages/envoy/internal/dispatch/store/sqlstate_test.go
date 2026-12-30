@@ -67,9 +67,11 @@ func TestSQLStateReadsEachClassAsThePrefixDid(t *testing.T) {
 		members  []string
 		unlisted string
 	}{
+		{pgerrcode.CardinalityViolation, SQLState.CardinalityViolation, pgerrcode.IsCardinalityViolation, []string{pgerrcode.CardinalityViolation}, "ZZZ"},
 		{pgerrcode.DataException, SQLState.DataException, pgerrcode.IsDataException, []string{pgerrcode.InvalidTextRepresentation}, "P07"},
 		{pgerrcode.IntegrityConstraintViolation, SQLState.IntegrityConstraintViolation, pgerrcode.IsIntegrityConstraintViolation, []string{pgerrcode.UniqueViolation}, "ZZZ"},
 		{pgerrcode.TransactionRollback, SQLState.TransactionRollback, pgerrcode.IsTransactionRollback, []string{pgerrcode.SerializationFailure, pgerrcode.DeadlockDetected}, "ZZZ"},
+		{pgerrcode.ProgramLimitExceeded, SQLState.ProgramLimitExceeded, pgerrcode.IsProgramLimitExceeded, []string{pgerrcode.StatementTooComplex}, "ZZZ"},
 		{pgerrcode.ObjectNotInPrerequisiteState, SQLState.ObjectNotInPrerequisiteState, pgerrcode.IsObjectNotInPrerequisiteState, []string{pgerrcode.LockNotAvailable, pgerrcode.ObjectInUse}, "ZZZ"},
 		{pgerrcode.ConnectionException, SQLState.ConnectionException, pgerrcode.IsConnectionException, []string{pgerrcode.ConnectionFailure}, "ZZZ"},
 		{pgerrcode.InsufficientResources, SQLState.InsufficientResources, pgerrcode.IsInsufficientResources, []string{pgerrcode.TooManyConnections}, "ZZZ"},

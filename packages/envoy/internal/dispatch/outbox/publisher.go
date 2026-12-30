@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
@@ -51,9 +52,11 @@ const (
 	// recordExpiredCopies), which a stopping process still makes after its context has ended: one
 	// statement, and before a batch's the read of the roles its mention receipts' sessions claimed
 	// (sessionsInARole), each of which a healthy database answers in milliseconds, so a write that
-	// takes longer is left undone, and the batch, or the row, is read again. It bounds the one read
-	// a turn starts with too (readPriorSends): a holder that waits longer sends nothing meanwhile,
-	// so it gives the turn up.
+	// takes longer is left undone, and the batch, or the row, is read again. Where the database
+	// refuses a batch's statement for its data, the same one bound covers that statement and those
+	// that then record its owners one by one (settleAndRecord). It bounds the one read a turn
+	// starts with too (readPriorSends): a holder that waits longer sends nothing meanwhile, so it
+	// gives the turn up.
 	recordTimeout = 5 * time.Second
 	// claimTimeout bounds the expiry pass's claim (claimExpiredCopies), which runs outside the
 	// pass's own context so that one ending mid-statement cannot leave its rows claimed for the
@@ -385,7 +388,8 @@ func probeFails(ctx context.Context, unanswered []*lateProbe) bool {
 // recipient read failed holds them back too, from every session key its list neither names nor it
 // already reached or refused, until its retry. What the owners that finished by one time came to is
 // written in one statement, and what the owners left at the batch's end came to in one more
-// (recordBatch).
+// (recordBatch), and a statement the database refused for its data is made again for each of its
+// owners alone.
 //
 // A failure is classified once every answer is in. A send that met a lost or replaced connection
 // (bus.ErrUnavailable) is no fault of its event, and its event is released with no attempt
@@ -451,10 +455,11 @@ func scanBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID) (ba
 // behind a failed send or behind a fast batch's unanswered first message, still goes in a run.
 //
 // An owner is settled, recorded and released once the last chain of its own has finished, in one
-// statement with every other owner whose last chain has finished by then (sendChains), so its next
-// events and the owners this batch left behind are read while the rest of the batch is still
-// sending: a chain waiting for a role forward's acknowledgement then holds
-// back its own owner's later events alone. An owner with a send that failed for the connection, one
+// statement with every other owner whose last chain has finished by then (sendChains), or in a
+// statement of its own where the database refused that one for its data, so its next events and
+// the owners this batch left behind are read while the rest of the batch is still sending: a
+// chain waiting for a role forward's acknowledgement then holds back its own owner's later
+// events alone. An owner with a send that failed for the connection, one
 // with a send the hold's deadline fenced, one with a send the batch's stop left unmade or lost (a
 // refused send whose stand-in it left unmade among them), one with an intent's send launched ahead
 // whose relay has not answered yet (sendChains reads it before it returns), and every owner of a
@@ -468,7 +473,7 @@ func scanBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID) (ba
 // batchResult.blocked). A release settled early is no different from one the final settle
 // writes - the event moved nowhere and is due again at once - so the owner of that event keeps
 // its lane to the batch's end, where the lanes of the final settle's owners go back as well,
-// rather than giving it back with the wake that the other owners of its statement give
+// rather than giving it back with the wake that the owners settled with it give
 // (lanes.releaseEarly).
 // A batch that kept such a release to itself, or woke the scan on it, would have that scan read
 // the released events again at once, and again, for as long as the release repeats.
@@ -543,25 +548,38 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 	releasedEarly := false
 	// settleAndRecord settles each due event of owned (settleEvent), defers the due events their
 	// owners' windows left unread (deferPastWindow) and writes what they all came to in one
-	// statement. Every event the batch settles goes through here once, so each is logged once:
-	// the owners whose chains have finished, together, and at the batch's end every event no early
-	// settle recorded. Nothing is written once a send met the publisher hold's deadline: the
-	// batch is then left unrecorded, as the fenced batch it is reported. The deadline passing
-	// while the batch waited for the answers to the sends it made under the hold stops nothing
-	// here, the hold covering the window it opened; whether those answers may still be
-	// scheduled is the record's own check, on the database's clock (recordBatch).
+	// statement. Where the database refuses that statement for its data (refusedForItsData), each
+	// owner's outcomes, settled already, are written again in a statement of their own, so the
+	// owner whose data is refused is left unrecorded alone; any other failure leaves every owner
+	// not recorded by then to be sent again. Every event the batch settles goes through here
+	// once, so each is logged once: the owners whose chains have finished, together, and at the
+	// batch's end every event no early settle took. Nothing is written once a send met the
+	// publisher hold's deadline: the batch is then left unrecorded, as the fenced batch it is
+	// reported. The deadline passing while the batch waited for the answers to the sends it made
+	// under the hold stops nothing here, the hold covering the window it opened; whether those
+	// answers may still be scheduled is the record's own check, on the database's clock
+	// (recordBatch).
 	settleAndRecord := func(owned []*batchEvent, releaseUnacknowledged bool) (settlement, error) {
 		deps.prior.note(owned)
 		// Written even when ctx has ended: a process stopping mid-batch records what NATS already
 		// accepted and releases the rest.
 		record, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordTimeout)
 		defer cancel()
-		var outcomes []outcome
-		var settled []*batchEvent
-		done := settlement{released: map[string]struct{}{}}
+		done := settlement{released: map[string]struct{}{}, recorded: map[string]struct{}{}}
+		var parts []*ownerOutcomes
+		partOf := map[string]*ownerOutcomes{}
 		for _, event := range owned {
+			part := partOf[event.owner]
+			if part == nil {
+				part = &ownerOutcomes{owner: event.owner}
+				parts = append(parts, part)
+				if event.owner != "" {
+					partOf[event.owner] = part
+				}
+			}
+			part.events = append(part.events, event)
 			if !event.due {
-				outcomes = append(outcomes, outcome{
+				part.outcomes = append(part.outcomes, outcome{
 					id: event.event.ID, state: owedAgain, owed: owedKeys(event, nil, nil), owedKnown: true, owedSeq: event.ownerSeq,
 				})
 				continue
@@ -574,39 +592,87 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 			event.outcome.recipients = deps.lookupPathRecipients(event)
 			event.outcome.unrecorded = unrecordedRoles(event)
 			event.outcome.unmarked = !event.marked
-			outcomes = append(outcomes, event.outcome)
-			settled = append(settled, event)
+			part.outcomes = append(part.outcomes, event.outcome)
 			if event.outcome.state == released {
 				done.released[event.owner] = struct{}{}
 			}
 		}
-		if !stopped {
-			outcomes = append(outcomes, deferPastWindow(owned)...)
+		count := 0
+		for _, part := range parts {
+			if !stopped {
+				part.outcomes = append(part.outcomes, deferPastWindow(part.events)...)
+			}
+			count += len(part.outcomes)
 		}
 		if len(done.released) != 0 && !result.fenced && ctx.Err() == nil {
 			slog.Error("dispatch outbox: NATS is unreachable, so the batch's released events wait for the next scan")
 		}
 		if result.fenced {
 			slog.Error("dispatch outbox: a send met the publisher hold's deadline, so the batch is left unrecorded",
-				"events", len(outcomes))
+				"events", count)
 			return done, nil
 		}
-		reads, err := readGraphFacts(record, deps, settled)
-		if err != nil {
-			return done, fmt.Errorf("record the batch's outcome: %w", err)
-		}
-		reached := deliveredGraph(settled, reads, time.Now())
-		holds, err := recordBatch(record, deps, outcomes, holder, reached)
-		done.holds = holds
-		if err == nil {
+		write := func(together ...*ownerOutcomes) error {
+			var outcomes []outcome
+			var settled []*batchEvent
+			for _, part := range together {
+				outcomes = append(outcomes, part.outcomes...)
+				for _, event := range part.events {
+					if event.due {
+						settled = append(settled, event)
+					}
+				}
+			}
+			reads, err := readGraphFacts(record, deps, settled)
+			if err != nil {
+				return fmt.Errorf("record the batch's outcome: %w", err)
+			}
+			holds, err := recordBatch(record, deps, outcomes, holder, deliveredGraph(settled, reads, time.Now()))
+			if err != nil {
+				return err
+			}
 			for _, result := range outcomes {
 				if result.marks(holds) {
 					done.published++
 					deps.prior.recorded(result.id)
 				}
 			}
+			if !holds {
+				done.lostHold = true
+				return nil
+			}
+			for _, part := range together {
+				done.recorded[part.owner] = struct{}{}
+			}
+			return nil
 		}
-		return done, err
+		err := write(parts...)
+		if !refusedForItsData(err) {
+			return done, err
+		}
+		if len(parts) == 1 {
+			deps.logRefusedRecord(parts[0], err)
+			return done, err
+		}
+		var failures []error
+		for _, part := range parts {
+			alone := write(part)
+			refused := refusedForItsData(alone)
+			if refused {
+				deps.logRefusedRecord(part, alone)
+			}
+			if alone != nil {
+				failures = append(failures, alone)
+			}
+			if done.lostHold || (alone != nil && !refused) {
+				break
+			}
+		}
+		if len(failures) == 0 {
+			deps.log().Warn("dispatch outbox: the database refused the record of several owners together and none of an owner alone",
+				"owners", len(parts), "error", err)
+		}
+		return done, errors.Join(failures...)
 	}
 	leftToBatchEnd := func(event *batchEvent) bool {
 		return slices.ContainsFunc(event.sends, func(send *chainSend) bool {
@@ -618,20 +684,22 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 	// deadline or the batch's stop decides (publishBatch), and every owner with an intent's relay
 	// launched ahead whose answer is still unread (chainSend.launchedAhead); an owner left so holds
 	// none of the others back. One call has at most the batch's owners, so its statement writes no
-	// more events than the batch's final one can, and a statement that fails leaves each owner of it
-	// unrecorded, to be sent again under the same message ids. A chain held behind a
-	// send that did not settle stops such a relay before its listener send, but the relay may still
-	// be claiming, resolving, preparing or taking back what it wrote: a batch that read the owner
-	// once its lane went back could relay the same pending intent beside it, both carrying the
-	// intent's own claim, and the stale relay's undo could clear what the new one wrote. sendChains
-	// reads every such answer before it returns, and the batch's end settles the owner after it.
+	// more events than the batch's final one can. An owner that settleAndRecord leaves unrecorded
+	// is sent again under the same message ids: it is not counted, its lane goes back at the
+	// batch's end, and the failure is the batch's (recordErr), while the owners recorded beside it
+	// are counted and give their lanes back here. A chain held behind a send that did not settle
+	// stops such a relay before its listener send, but the relay may still be claiming, resolving,
+	// preparing or taking back what it wrote: a batch that read the owner once its lane went back
+	// could relay the same pending intent beside it, both carrying the intent's own claim, and the
+	// stale relay's undo could clear what the new one wrote. sendChains reads every such answer
+	// before it returns, and the batch's end settles the owner after it.
 	// What it writes is what the batch's final settle writes for the owners left to it, so what it
 	// came to reaches the batch's result the same way: its published events are counted, and a
 	// release of one of its events blocks the batch (releasedEarly), an event released here having
-	// moved no further than one released at the batch's end. The owner of such an event, and no other
-	// owner of its statement, keeps its lane to the batch's end too, where the lanes go back with no
-	// wake: the scan stops after a blocked batch, and the wake given with the other lanes would
-	// otherwise have it read the released events again at once.
+	// moved no further than one released at the batch's end. The owner of such an event keeps its
+	// lane to the batch's end too, where the lanes go back with no wake: the scan stops after a
+	// blocked batch, and the wake given with the other lanes would otherwise have it read the
+	// released events again at once.
 	settleOwners := func(finished []string) {
 		if ctx.Err() != nil {
 			return
@@ -651,25 +719,27 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 		}
 		done, err := settleAndRecord(owned, false)
 		releasedEarly = releasedEarly || len(done.released) != 0
-		switch {
-		case err != nil:
+		if err != nil {
 			recordErr = err
-		case !done.holds:
+		}
+		if done.lostHold {
 			slog.Error("dispatch outbox: the publisher hold is no longer this process's, so the owners' back-offs and releases were not written",
 				"holder", holder, "owners", group)
 			lostHold = true
-		default:
-			result.published += done.published
-			var givenBack []string
-			for _, owner := range group {
-				if _, keeps := done.released[owner]; keeps {
-					continue
-				}
-				delete(lanesHeld, owner)
-				givenBack = append(givenBack, owner)
-			}
-			deps.lanes.releaseEarly(givenBack)
+			return
 		}
+		result.published += done.published
+		var givenBack []string
+		for _, owner := range group {
+			_, recorded := done.recorded[owner]
+			_, keeps := done.released[owner]
+			if !recorded || keeps {
+				continue
+			}
+			delete(lanesHeld, owner)
+			givenBack = append(givenBack, owner)
+		}
+		deps.lanes.releaseEarly(givenBack)
 	}
 	// The owners with no chain have no send to wait for, so they settle before the window opens.
 	sending := map[string]struct{}{}
@@ -766,7 +836,7 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 	if result.fenced {
 		return result, nil
 	}
-	if !done.holds {
+	if done.lostHold {
 		slog.Error("dispatch outbox: the publisher hold is no longer this process's, so the batch's back-offs and releases were not written",
 			"holder", holder)
 		lostHold = true
@@ -832,13 +902,35 @@ type batchResult struct {
 
 // settlement is what one settle-and-record (publishBatch's settleAndRecord) came to: how many of
 // its events it marked published, the owners of those it released - any one of which blocks the batch
-// whichever settle it came from (batchResult.blocked) - and, when it wrote them, whether the
-// hold was still this process's. It wrote them unless the batch is fenced (result.fenced): a
-// batch a send of which met the publisher hold's deadline is left unrecorded.
+// whichever settle it came from (batchResult.blocked) - the owners it recorded, and whether a
+// statement of it found the hold another's. It records no owner of a fenced batch
+// (result.fenced): a batch a send of which met the publisher hold's deadline is left unrecorded.
 type settlement struct {
 	published int
 	released  map[string]struct{}
-	holds     bool
+	recorded  map[string]struct{}
+	lostHold  bool
+}
+
+type ownerOutcomes struct {
+	owner    string
+	events   []*batchEvent
+	outcomes []outcome
+}
+
+func (d Deps) logRefusedRecord(part *ownerOutcomes, err error) {
+	ids := make([]int64, len(part.events))
+	for index, event := range part.events {
+		ids[index] = event.event.ID
+	}
+	d.log().Error("dispatch outbox: the database refused the record of an owner's events for its data, so they are sent again",
+		"owner", part.owner, "event_ids", ids, "error", err)
+}
+
+func refusedForItsData(err error) bool {
+	state := store.ReadSQLState(err)
+	return state.CardinalityViolation() || state.DataException() || state.IntegrityConstraintViolation() ||
+		state.ProgramLimitExceeded() || state.Is(pgerrcode.RaiseException)
 }
 
 type outcomeState string

@@ -44,11 +44,13 @@ const batchRecord = "event_delivery_record("
 
 type recordPastItsTimeout struct {
 	statementTracer
+	spared int
 }
 
 func (r *recordPastItsTimeout) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	ctx = r.statementTracer.TraceBatchStart(ctx, conn, data)
-	if !slices.ContainsFunc(data.Batch.QueuedQueries, func(query *pgx.QueuedQuery) bool { return strings.Contains(query.SQL, batchRecord) }) {
+	if !slices.ContainsFunc(data.Batch.QueuedQueries, func(query *pgx.QueuedQuery) bool { return strings.Contains(query.SQL, batchRecord) }) ||
+		len(r.matching(batchRecord)) <= r.spared {
 		return ctx
 	}
 	ended, cancel := context.WithDeadline(ctx, time.Time{})
