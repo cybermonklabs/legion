@@ -228,6 +228,10 @@ _PARTS = {
         services = [],
         tags = ["resources:memory:4000"],
     ),
+    "personal_tokens_test": _part(
+        ["personal_tokens"],
+        check = _SKIPS_CHECK,
+    ),
     "reads_rest_on_test": _part(
         ["reads_rest_on"],
         check = _SKIPS_CHECK,
