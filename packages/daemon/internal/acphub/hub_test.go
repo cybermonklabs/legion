@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -684,6 +685,37 @@ func TestAClientThatTakesNoAnswerIsReadNoFurther(t *testing.T) {
 		c.listen()
 		for id := range 1_000 {
 			c.answer(id + 1)
+		}
+	})
+}
+
+func TestAnAnswerThatWasTakenTakesNoMemory(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := opened(t)
+		c := r.dial()
+		go func() {
+			for range 100 {
+				c.ask("session/unknown", nil)
+			}
+		}()
+		synctest.Wait()
+		c.listen()
+		for id := range 100 {
+			c.answer(id + 1)
+		}
+		synctest.Wait()
+		held := func() uint64 {
+			runtime.GC()
+			var memory runtime.MemStats
+			runtime.ReadMemStats(&memory)
+			return memory.HeapAlloc >> 20
+		}
+		before, large := held(), strings.Repeat("a", 1<<20)
+		for sent := range 40 {
+			c.answer(c.ask("session/unknown", large))
+			if now := held(); now > before+10 {
+				t.Fatalf("memory holds %d MiB more after %d requests of 1 MiB, each of them answered", now-before, sent+1)
+			}
 		}
 	})
 }

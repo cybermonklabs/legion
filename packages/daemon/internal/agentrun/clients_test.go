@@ -3,6 +3,7 @@ package agentrun_test
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -570,6 +571,26 @@ func TestAProgramThatHangsShowsWithinAMinute(t *testing.T) {
 		hang.Store(false)
 		close(stuck)
 		v.wants(append(lines, "the program: answers since "+time.Now().UTC().Format(time.RFC3339Nano))...)
+	})
+}
+
+func TestTheRunEndsWhenOnlyTheAdapterIsLeft(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		var gone atomic.Bool
+		r.agent.Gone = gone.Load
+		r.launch()
+		v := r.view("watch")
+		pass(time.Hour)
+		if v.wants(); v.closed {
+			t.Fatal("the agent ended while its program answered")
+		}
+		gone.Store(true)
+		pass(20 * time.Second)
+		v.wants("over: program_ended")
+		if err := r.over(); !errors.Is(err, agentrun.ErrProgramEnded) {
+			t.Fatalf("the runner returned %v, want ErrProgramEnded", err)
+		}
 	})
 }
 

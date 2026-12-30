@@ -28,6 +28,10 @@ func (r *runner) ask(conn *acpclient.Conn, session *acpclient.Session) {
 			r.hub.ProgramState(legionacp.ProgramSilent, asked)
 			err = <-answer
 		}
+		if errors.Is(err, ErrNoFurtherTurn) {
+			r.gone(err)
+			return
+		}
 		if refusal := (*acp.RequestError)(nil); err != nil && !errors.As(err, &refusal) {
 			if r.life.Err() == nil {
 				r.log.Warn("the program is not asked again whether it answers", "error", err)

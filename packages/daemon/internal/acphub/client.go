@@ -11,6 +11,7 @@ import (
 	"maps"
 	"net"
 	"os"
+	"slices"
 	"sync"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 
 const (
 	takeTimeout = 30 * time.Second
+	takeStep    = time.Second
 	largestLine = 10 << 20
 	liveBytes   = 64 << 10
 	mostAnswers = 64
@@ -316,7 +318,7 @@ func (c *client) wait(ctx context.Context) (func() ([]byte, error), error) {
 		behind := c.joined && c.next <= last
 		if len(c.out) > 0 && (!behind || c.out[0].after < c.next) {
 			next := c.out[0]
-			c.out = c.out[1:]
+			c.out = slices.Delete(c.out, 0, 1)
 			h.notify()
 			h.mu.Unlock()
 			return next.text, nil
@@ -344,15 +346,19 @@ func (c *client) wait(ctx context.Context) (func() ([]byte, error), error) {
 }
 
 func (c *client) send(data []byte) error {
-	for len(data) > 0 {
-		if err := c.conn.SetWriteDeadline(time.Now().Add(takeTimeout)); err != nil {
+	for idle := time.Duration(0); len(data) > 0; {
+		if err := c.conn.SetWriteDeadline(time.Now().Add(takeStep)); err != nil {
 			return err
 		}
 		written, err := c.conn.Write(data)
-		if err != nil && (written == 0 || !errors.Is(err, os.ErrDeadlineExceeded)) {
+		if err != nil && !errors.Is(err, os.ErrDeadlineExceeded) {
 			return err
 		}
-		data = data[written:]
+		if data = data[written:]; written > 0 {
+			idle = 0
+		} else if idle += takeStep; idle >= takeTimeout {
+			return fmt.Errorf("it took nothing for %v: %w", idle, err)
+		}
 	}
 	return nil
 }
