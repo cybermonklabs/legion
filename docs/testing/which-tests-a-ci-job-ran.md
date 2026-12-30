@@ -19,7 +19,8 @@ The check reports removed or renamed tests without blocking the change.
 For a nonempty selection, both package checks require a complete Bazel event file and one passing attempt per shard for each selected test in the configuration Bazel announced.
 They reject `FLAKY` and retries even when the final attempt passed.
 The first `package-part` job of the required check, or `ci` when the plan has no parts, checks the test inventory against the comparison base.
-A failed inventory check stops that job before its tests.
+Except on a pull request whose Build and test runs on the build service, a failed inventory check stops that job before its tests.
+On such a pull request the check runs beside Build and test instead: the job waits for the check after Build and test ends, and fails if the check failed.
 The separate `Full CI` workflow is not required for merging.
 `Larger package tests` runs the non-manual medium, large and enormous tests of the changed packages without omissions for failures on `main`.
 It leaves out the shards of the daemon test that `RUNNER_BOUND` in `.github/scripts/ci-larger-parts.py` names, because one GitHub runner cannot finish them before its time limit.

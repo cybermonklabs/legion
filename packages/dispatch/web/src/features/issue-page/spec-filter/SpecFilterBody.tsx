@@ -46,6 +46,7 @@ import { standsFailed } from "../../refs/reference-target";
 import {
   buildReferencePath,
   type PagedReferenceRoute,
+  pagedRoute,
   parseNodeReference,
 } from "../../refs/routes";
 import { focusIsLoose } from "../../shell/roving";
@@ -760,7 +761,7 @@ function Quote({ decision }: { decision: SpecDecision }): ReactNode {
 function routeOf(decision: SpecDecision | undefined): PagedReferenceRoute | undefined {
   const route =
     decision?.reference === undefined ? undefined : parseNodeReference(decision.reference);
-  return route?.kind === "person" ? undefined : route;
+  return route === undefined ? undefined : pagedRoute(route);
 }
 
 interface LinePart {

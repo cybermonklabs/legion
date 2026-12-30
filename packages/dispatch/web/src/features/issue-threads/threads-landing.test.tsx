@@ -11,16 +11,24 @@ afterEach(() => {
   cleanup();
 });
 
-function Probe({ path, search }: { readonly path: string; readonly search: string }): ReactNode {
-  const route = parseIssuePath(path);
-  if (route === undefined) throw new Error(`${path} names no route`);
-  return <p data-testid="landing">{useThreadsLanding(route, undefined, search) ?? "stays"}</p>;
+interface Landing {
+  readonly path: string;
+  readonly search: string;
+  readonly threads: boolean;
 }
 
-function landingOf(path: string, search: string): string | null {
+function Probe({ path, search, threads }: Landing): ReactNode {
+  const route = parseIssuePath(path);
+  if (route === undefined) throw new Error(`${path} names no route`);
+  return (
+    <p data-testid="landing">{useThreadsLanding(route, undefined, threads, search) ?? "stays"}</p>
+  );
+}
+
+function landingOf(path: string, threads: boolean, search: string): string | null {
   render(
     <QueryClientProvider client={new QueryClient()}>
-      <Probe path={path} search={search} />
+      <Probe path={path} search={search} threads={threads} />
     </QueryClientProvider>
   );
   const shown = screen.getByTestId("landing").textContent;
@@ -28,11 +36,11 @@ function landingOf(path: string, search: string): string | null {
   return shown;
 }
 
-test("a handoff's address opens that handoff in the Threads tab while the tab is on, and stays where it is otherwise", () => {
+test("a handoff's address opens that handoff in the Threads tab where the issue has the tab, keeps the switches of its address, and stays where it is otherwise", () => {
   const handoff = buildIssuePath({ handoffId: "handoff-7", key: "CORE-1", kind: "handoff" });
-  expect(landingOf(handoff, "?threads=1")).toBe(
-    buildIssuePath({ key: "CORE-1", kind: "threads", record: "handoff-7" })
-  );
-  expect(landingOf(handoff, "")).toBe("stays");
-  expect(landingOf(handoff, "?threads=0")).toBe("stays");
+  const record = buildIssuePath({ key: "CORE-1", kind: "threads", record: "handoff-7" });
+  expect(landingOf(handoff, true, "")).toBe(record);
+  expect(landingOf(handoff, true, "?threads=1")).toBe(`${record}?threads=1`);
+  expect(landingOf(handoff, true, "?conversation=tree&q=x")).toBe(`${record}?conversation=tree`);
+  expect(landingOf(handoff, false, "")).toBe("stays");
 });

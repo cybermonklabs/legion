@@ -1,6 +1,7 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import { Dialog, DialogPopup } from "@legion/design/ui";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
@@ -8,8 +9,10 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 import { pickIn } from "../../__tests__/issue-picks";
 import { answerAskAnswers, answerAskSnoozes } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
+import { requireEventReload } from "../../api/event-compatibility";
 import type { InboxRow } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { DeploymentResilience } from "../shell/DeploymentResilience";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, DIALOG_SCOPE } from "../shell/keymap";
 import type { PersonKeys } from "../shell/keymap-catalogue";
@@ -349,6 +352,142 @@ test("in the drawer, a card's Decline dialog takes Escape before the list's way 
     getInbox.mockRestore();
   }
 });
+
+interface DrawerState {
+  readonly composing: boolean;
+  readonly declining: boolean;
+  readonly focus: string;
+  readonly marked: number;
+}
+
+interface NoticeKey {
+  readonly key: string;
+  readonly marked: boolean;
+  readonly after?: Partial<DrawerState>;
+}
+
+const NOTICE_KEYS: readonly NoticeKey[] = [
+  { key: "n", marked: false },
+  { key: "j", marked: false },
+  { key: "k", marked: false },
+  { key: "f", marked: false },
+  { key: "h", marked: true },
+  { after: { declining: false, focus: "Ship" }, key: "Escape", marked: true },
+];
+
+function drawerState(drawer: HTMLElement, named: Readonly<Record<string, Element>>): DrawerState {
+  const focus = document.activeElement;
+  return {
+    composing: screen.queryByTestId("compose-dialog") !== null,
+    declining: screen.queryByRole("dialog", { name: "Decline to answer" }) !== null,
+    focus:
+      Object.keys(named).find((name) => named[name] === focus) ??
+      focus?.getAttribute("aria-label") ??
+      focus?.textContent?.slice(0, 40) ??
+      "nothing",
+    marked: drawer.querySelectorAll('[role="checkbox"][aria-checked="true"]').length,
+  };
+}
+
+for (const { after, key, marked } of NOTICE_KEYS) {
+  test(`in the drawer, with a card's Decline dialog open and the focus on the update notice above it, the list answers no ${key}${marked ? " with a question marked" : ""}`, async () => {
+    const user = userEvent.setup();
+    const window_ = window as unknown as {
+      happyDOM: { setViewport(size: { width: number }): void };
+      innerWidth: number;
+    };
+    const was = window_.innerWidth;
+    window_.happyDOM.setViewport({ width: 390 });
+    const asks = [
+      issueAsk({ options: [{ label: "Ship" }, { label: "Hold" }] }),
+      issueAsk({ id: "ask-b", question: "Which mirror?" }),
+    ];
+    const getInbox = spyOn(api, "getInbox").mockResolvedValue(asks);
+    const getAsk = mockAskReads(asks);
+    const view = renderDrawer();
+    const notice = render(<DeploymentResilience />);
+    try {
+      await user.click(screen.getByRole("button", { name: "Open inbox" }));
+      const drawer = await screen.findByRole("dialog", { name: "Inbox" });
+      const card = await within(drawer).findByTestId("ask-ask-a");
+      if (marked) {
+        const other = (await within(drawer).findByTestId("ask-ask-b")).closest<HTMLElement>(
+          "[data-inbox-row]"
+        );
+        if (other === null) throw new Error("ask-b is drawn in no row");
+        await user.click(within(other).getByRole("checkbox", { name: /^Select / }));
+      }
+      const ship = within(card).getByRole("radio", { name: "Ship" });
+      act(() => ship.focus());
+      await user.keyboard("n");
+      const decline = await screen.findByRole("dialog", { name: "Decline to answer" });
+      await waitFor(() => expect(within(decline).getByLabelText("Note (optional)")).toHaveFocus());
+      act(() => requireEventReload());
+      const reload = screen.getByRole("button", { name: "Reload" });
+      act(() => reload.focus());
+      const named = { Reload: reload, Ship: ship };
+      const before = drawerState(drawer, named);
+      expect(before, "the setup did not reach Reload").toEqual({
+        composing: false,
+        declining: true,
+        focus: "Reload",
+        marked: marked ? 1 : 0,
+      });
+
+      await user.keyboard(key === "Escape" ? "{Escape}" : key);
+      expect(drawerState(drawer, named)).toEqual({ ...before, ...after });
+    } finally {
+      notice.unmount();
+      view.unmount();
+      window_.happyDOM.setViewport({ width: was });
+      getAsk.mockRestore();
+      getInbox.mockRestore();
+    }
+  });
+}
+
+for (const key of ["n", "j"]) {
+  test(`in the drawer, with a dialog of the design package open over it and the focus in that dialog, the list answers no ${key}`, async () => {
+    const user = userEvent.setup();
+    const asks = [issueAsk(), issueAsk({ id: "ask-b", question: "Which mirror?" })];
+    const getInbox = spyOn(api, "getInbox").mockResolvedValue(asks);
+    const getAsk = mockAskReads(asks);
+    const view = renderDrawer();
+    let over: RenderResult | undefined;
+    try {
+      await user.click(screen.getByRole("button", { name: "Open inbox" }));
+      const drawer = await screen.findByRole("dialog", { name: "Inbox" });
+      await within(drawer).findByTestId("ask-ask-b");
+      over = render(
+        <Dialog open>
+          <DialogPopup aria-label="Rename">
+            <button type="button">Save</button>
+          </DialogPopup>
+        </Dialog>
+      );
+      const rename = screen.getByRole("dialog", { name: "Rename" });
+      await waitFor(() => expect(rename.contains(document.activeElement)).toBe(true));
+      const save = within(rename).getByRole("button", { name: "Save" });
+      act(() => save.focus());
+      const named = { Save: save };
+      const before = drawerState(drawer, named);
+      expect(before, "the setup did not reach Save").toEqual({
+        composing: false,
+        declining: false,
+        focus: "Save",
+        marked: 0,
+      });
+
+      await user.keyboard(key);
+      expect(drawerState(drawer, named)).toEqual(before);
+    } finally {
+      over?.unmount();
+      view.unmount();
+      getAsk.mockRestore();
+      getInbox.mockRestore();
+    }
+  });
+}
 
 test("in the drawer, n declines the question in hand, and with none in hand writes a new message", async () => {
   const user = userEvent.setup();

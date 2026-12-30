@@ -977,6 +977,32 @@ test("a fallback binding takes the press only where no other binding of its scop
   expect(ran).toEqual(["back", "close"]);
 });
 
+test("a fallback in an inner scope takes a letter that begins an outer scope's chord, with no conflict; in its own scope it still conflicts", () => {
+  const { keymap, press } = harness();
+  const inbox = binding("go-inbox", "g i");
+  const letters = binding("letters", ["g", "i"], { fallback: true });
+  keymap.register("global", [inbox.definition]);
+  expect(() => keymap.register("tree", [letters.definition])).not.toThrow();
+  keymap.pushScope("tree");
+  expect(press("g")).toBe(true);
+  expect(press("i")).toBe(true);
+  expect(letters.fired()).toBe(2);
+  expect(inbox.fired()).toBe(0);
+  expect(keymap.pending()).toBe("");
+  expect(() =>
+    keymap.register("global", [binding("global-letters", "g", { fallback: true }).definition])
+  ).toThrow(/prefix/);
+});
+
+test("describe() leaves out a binding marked help: false", () => {
+  const { keymap } = harness();
+  keymap.register("tree", [
+    binding("next", "j").definition,
+    binding("letters", ["b", "c"], { fallback: true, help: false }).definition,
+  ]);
+  expect(keymap.describe().map(({ id }) => id)).toEqual(["next"]);
+});
+
 test("conflicts counts in a text field only the bindings that fire in one", () => {
   const { keymap } = harness();
   keymap.register("inbox", [

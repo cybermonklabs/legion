@@ -4,6 +4,7 @@ import { ChordIndicator } from "./ChordIndicator";
 import { appKeymap, KeymapPersonContext } from "./keymap";
 import { NO_PERSON_KEYS, type PersonKeys } from "./keymap-catalogue";
 import { copyFocusedLink } from "./link-copy";
+import { useModalKeys } from "./modal-keys";
 
 export function KeymapProvider({
   children,
@@ -16,6 +17,7 @@ export function KeymapProvider({
   personKeys?: PersonKeys;
   update?: (keys: PersonKeys) => void;
 }): ReactNode {
+  useModalKeys();
   useLayoutEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (!copyFocusedLink(event)) appKeymap.handleKeyDown(event);
