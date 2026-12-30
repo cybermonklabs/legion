@@ -100,6 +100,7 @@ func TestSpecWriteProvenSessionsSettingStartsOffAndEveryWriteNeedsSettings(t *te
 		t.Errorf("the settings-scoped token's PUT answers proven_sessions false, want true")
 	}
 	requireSetting(t, "after the settings-scoped token's PUT", true, 1)
+	apitest.RequireProjectUpdateRecorded(t, rig.Database, project)
 	requireWriter(t, "the settings-scoped token's PUT", model.Actor{Kind: "session", ID: writer}, true)
 	if !apitest.AnsweredProvenSessions(t, "the settings-scoped token's second PUT", http.StatusOK, turnOn(t)) {
 		t.Errorf("the settings-scoped token's second PUT answers proven_sessions false, want true")
