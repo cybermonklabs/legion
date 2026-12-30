@@ -2,6 +2,11 @@ package requests
 
 import (
 	"fmt"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -9,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cipher/wake"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -95,6 +101,54 @@ func TestAnExpiryRecordsTheWakeItsSessionIsOwed(t *testing.T) {
 	}
 }
 
+// The sweep that sends the owed wakes is judged on what it sent: with the listener down, a tick that
+// has no wake due writes no recovery, and the first tick whose wake the listener stored writes one.
+func TestATickWithNoWakeDueIsNoRecovery(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	m, named, namedKey, _ := newFixture(t)
+	var up atomic.Bool
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if !up.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = w.Write([]byte(`{"event_id":"stored"}`))
+	}))
+	t.Cleanup(listener.Close)
+	capture := &logtest.Recorder{}
+	m.Log, m.PendingTTL = slog.New(capture), -time.Hour
+	m.Wakes = &wake.Wakes{Pool: m.Store.Pool, Log: m.Log,
+		Listener: &wake.Envoy{URL: listener.URL, Account: listenerToken{}, HTTP: listener.Client()}}
+	if _, err := m.Create(ctx, fixturePrincipal(t, m, named), signRequest(t, m, namedKey, "outlives the listener", "DEEL_API_KEY"), "ses-of-the-request"); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	sweeper := sweeperOf(t, m)
+	tick := func(name string, want ...string) {
+		t.Helper()
+		before := len(capture.Records())
+		sweeper.Tick(ctx)
+		if got := sweepLines(capture.Records()[before:]); !slices.Equal(got, want) {
+			t.Fatalf("%s logged %q, want %q", name, got, want)
+		}
+	}
+	due := func() {
+		t.Helper()
+		if tag, err := m.Store.Pool.Exec(ctx, `update session_wakes set send_after = recorded_at`); err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("make the owed wake due: %v, %v", tag, err)
+		}
+	}
+
+	tick("the tick whose wake the listener failed", "WARN "+sweeps[sweepOwedWakes].failed+" sweep="+sweeps[sweepOwedWakes].name)
+	tick("a tick with no wake due")
+	due()
+	tick("the tick of a second failed send")
+	up.Store(true)
+	tick("a tick with no wake due, the listener back")
+	due()
+	tick("the tick whose wake the listener stored", "INFO "+SweepRecoveredMessage+" sweep="+sweeps[sweepOwedWakes].name)
+}
+
 // An adoption moves a box's requests to the enrollment that replaces it in one transaction, its
 // requests past their deadline too, and the sweep takes no fence, so the sweep's expiry can wait
 // on a request the adoption holds and then end it under the new enrollment. Its wake is for the
@@ -106,7 +160,8 @@ func TestAnExpiryRecordsTheWakeItsSessionIsOwed(t *testing.T) {
 // fails with SQLSTATE 40001. The adoption rolls back in a defer, not a cleanup, so a failed run
 // ends it before the cleanups close the REPEATABLE READ pool, whose close waits for the expiry,
 // which waits for the adoption; and the cleanup that puts the server's pool back waits for the
-// expiry to return first, since the expiry reads the pool that cleanup writes.
+// expiry to return first, since the expiry reads the pool that cleanup writes. The wake is
+// recorded at the time the expiry was given, however long it waited.
 func TestAnExpiryThatWaitsOnAnAdoptionWakesTheAdoptingEnrollmentsSession(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -139,6 +194,7 @@ func TestAnExpiryThatWaitsOnAnAdoptionWakesTheAdoptingEnrollmentsSession(t *test
 	}
 
 	m.Store.Pool = storetest.RepeatableReadByDefault(t, m.Store)
+	expiredAt := time.Now().Add(-time.Minute).Truncate(time.Microsecond)
 	expired := make(chan error, 1)
 	returned := make(chan struct{})
 	t.Cleanup(func() {
@@ -147,7 +203,7 @@ func TestAnExpiryThatWaitsOnAnAdoptionWakesTheAdoptingEnrollmentsSession(t *test
 	})
 	go func() {
 		defer close(returned)
-		n, err := m.ExpirePending(ctx, time.Now())
+		n, err := m.ExpirePending(ctx, expiredAt)
 		if err == nil && n != 1 {
 			err = fmt.Errorf("ExpirePending ended %d requests; want 1", n)
 		}
@@ -161,15 +217,21 @@ func TestAnExpiryThatWaitsOnAnAdoptionWakesTheAdoptingEnrollmentsSession(t *test
 		t.Fatal(err)
 	}
 
-	rows, err := serverDefault.Query(ctx, `select request_id::text, session_id from session_wakes`)
+	rows, err := serverDefault.Query(ctx, `select request_id::text, session_id, recorded_at from session_wakes`)
 	if err != nil {
 		t.Fatalf("read the owed wakes: %v", err)
 	}
-	owed, err := pgx.CollectRows(rows, pgx.RowToStructByPos[struct{ Request, Session string }])
+	owed, err := pgx.CollectRows(rows, pgx.RowToStructByPos[struct {
+		Request, Session string
+		Recorded         time.Time
+	}])
 	if err != nil {
 		t.Fatalf("read the owed wakes: %v", err)
 	}
 	if len(owed) != 1 || owed[0].Request != req.ID || owed[0].Session != "ses-of-the-adopter" {
 		t.Fatalf("the expiry recorded %+v; want one wake of request %s for ses-of-the-adopter, the session of the enrollment the adoption moved it to", owed, req.ID)
+	}
+	if !owed[0].Recorded.Equal(expiredAt) {
+		t.Fatalf("the wake was recorded at %s; want %s, when the request expired", owed[0].Recorded, expiredAt)
 	}
 }
