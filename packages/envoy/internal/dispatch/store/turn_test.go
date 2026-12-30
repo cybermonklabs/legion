@@ -689,8 +689,27 @@ func TestOnlyACommitOfARequestsOwnChangeEndsItsLimit(t *testing.T) {
 			}
 			left, leave := context.WithCancel(ctx)
 			leave()
-			if err := tx.Commit(left); !CommitWasNotSent(err) {
-				return fmt.Errorf("the commit answered %v, want an error that says it was not sent", err)
+			if err := tx.Commit(left); !CommitStoredNothing(err) {
+				return fmt.Errorf("the commit answered %v, want an error that proves nothing was stored", err)
+			}
+			return nil
+		}},
+		{"a commit whose session ends before PostgreSQL answers", false, func(ctx context.Context) error {
+			tx, err := process.pool.Begin(ctx)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `
+				create function pg_temp.end_turn_session() returns trigger language plpgsql as $$
+				begin perform pg_terminate_backend(pg_backend_pid()); perform pg_sleep(60); return null; end $$;
+				create temporary table turn_ends (key int) on commit drop;
+				create constraint trigger turn_ends after insert on turn_ends deferrable initially deferred
+					for each row execute function pg_temp.end_turn_session();
+				insert into turn_ends values (1)`); err != nil {
+				return err
+			}
+			if err := tx.Commit(ctx); err == nil || CommitStoredNothing(err) {
+				return fmt.Errorf("the commit answered %v, want an error that leaves its outcome unknown", err)
 			}
 			return nil
 		}},
