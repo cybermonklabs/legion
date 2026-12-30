@@ -623,15 +623,14 @@ func (call keyedCall) Want() string {
 }
 
 type keyedState struct {
-	rows    map[string][]string
-	tables  map[string]string
-	proofs  map[apitest.DpopProof]bool
-	owners  map[string]bool
-	counts  map[string]int
-	broker  map[string]apitest.TourBrokerEffect
-	serials map[keyedColumn]keyedColumn
-	xids    map[keyedColumn]bool
-	fresh   []string
+	rows   map[string][]string
+	tables map[string]string
+	proofs map[apitest.DpopProof]bool
+	owners map[string]bool
+	counts map[string]int
+	broker map[string]apitest.TourBrokerEffect
+	reads  *keyedReads
+	fresh  []string
 }
 
 var keyedFreshPattern = regexp.MustCompile(`\b[0-9a-f]{8}\b`)
@@ -691,7 +690,7 @@ func (call keyedCall) State(t *testing.T) keyedState {
 	return keyedState{
 		rows: maps.Clone(call.reads.rows), tables: maps.Clone(call.reads.digests), proofs: apitest.DpopProofRows(t, database),
 		owners: apitest.SessionOwnerRows(t, database), counts: counts,
-		broker: broker, serials: call.reads.serials, xids: call.reads.xids,
+		broker: broker, reads: call.reads,
 	}
 }
 
@@ -963,44 +962,34 @@ func keyedColumns(t *testing.T, database *store.Store) (map[keyedColumn]keyedCol
 	return serials, xids
 }
 
-// keyedReads keeps what the last read of a database found, so the next one reads only the tables written since.
-// A migration writes 65,536 slots with touched = 0, and reading them all takes most of the time of a
-// state. The rows of a state are the touched slots and one row that counts every slot.
+// A migration writes 65,536 slots with touched = 0. The rows of a state are the touched ones and one
+// row that counts every slot, since reading them all is slower than reading every other table.
 const (
 	keyedSlots    = "search_upkeep_window_slots"
 	keyedSlotRows = `(select to_jsonb(s) as written from search_upkeep_window_slots s where s.touched <> 0
 		union all select jsonb_build_object('slots', count(*)) from search_upkeep_window_slots) t`
 )
 
+// keyedReads keeps what the last read of a database found, so the next one reads only the tables written since.
 type keyedReads struct {
 	database *store.Store
-	marking  string
+	tables   []string
 	marks    map[string]string
 	rows     map[string][]string
 	digests  map[string]string
+	parsed   map[string]map[string]json.RawMessage
 	serials  map[keyedColumn]keyedColumn
 	xids     map[keyedColumn]bool
 }
 
 func (reads *keyedReads) refresh(t *testing.T) {
 	t.Helper()
-	if reads.marking == "" {
+	if reads.tables == nil {
 		reads.open(t)
 	}
-	marks := map[string]string{}
-	rows, err := reads.database.Pool.Query(t.Context(), reads.marking)
-	if err != nil {
-		t.Fatalf("mark the tables for the keyed comparison: %v", err)
-	}
-	var table, mark string
-	if _, err := pgx.ForEachRow(rows, []any{&table, &mark}, func() error {
-		marks[table] = mark
-		return nil
-	}); err != nil {
-		t.Fatalf("mark the tables for the keyed comparison: %v", err)
-	}
+	marks := reads.mark(t)
 	var parts []string
-	for _, table := range slices.Sorted(maps.Keys(marks)) {
+	for _, table := range reads.tables {
 		if reads.marks[table] == marks[table] {
 			continue
 		}
@@ -1016,7 +1005,7 @@ func (reads *keyedReads) refresh(t *testing.T) {
 	if len(parts) == 0 {
 		return
 	}
-	rows, err = reads.database.Pool.Query(t.Context(), strings.Join(parts, " union all "))
+	rows, err := reads.database.Pool.Query(t.Context(), strings.Join(parts, " union all "))
 	if err != nil {
 		t.Fatalf("snapshot rows for the keyed comparison: %v", err)
 	}
@@ -1036,6 +1025,48 @@ func (reads *keyedReads) refresh(t *testing.T) {
 	reads.marks = marks
 }
 
+// mark answers one text for each table, which changes when a row of the table does: a write gives its
+// row a new place or a new transaction. A table without pages holds no row, and most tables of a test
+// database have none, so only the others are scanned.
+func (reads *keyedReads) mark(t *testing.T) map[string]string {
+	t.Helper()
+	rows, err := reads.database.Pool.Query(t.Context(), `
+		select relname::text from pg_class where relnamespace = 'public'::regnamespace and relname::text = any($1)
+		and (relkind = 'p' or pg_relation_size(oid) > 0) order by 1`, reads.tables)
+	if err != nil {
+		t.Fatalf("list the tables with pages for the keyed comparison: %v", err)
+	}
+	paged, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil || len(paged) == 0 {
+		t.Fatalf("read the tables with pages for the keyed comparison: %v", err)
+	}
+	marks := map[string]string{}
+	for _, table := range reads.tables {
+		marks[table] = "0 0"
+	}
+	parts := make([]string, len(paged))
+	for index, table := range paged {
+		read := ""
+		if table == keyedSlots {
+			read = " filter (where t.touched <> 0)"
+		}
+		parts[index] = "select '" + table + "'::text, count(*) || ' ' || coalesce(sum(hashtextextended(concat_ws(' ', t.tableoid, t.ctid, t.xmin), 0))" + read + ", 0) from " +
+			pgx.Identifier{table}.Sanitize() + " t"
+	}
+	rows, err = reads.database.Pool.Query(t.Context(), strings.Join(parts, " union all "))
+	if err != nil {
+		t.Fatalf("mark the tables for the keyed comparison: %v", err)
+	}
+	var table, mark string
+	if _, err := pgx.ForEachRow(rows, []any{&table, &mark}, func() error {
+		marks[table] = mark
+		return nil
+	}); err != nil {
+		t.Fatalf("mark the tables for the keyed comparison: %v", err)
+	}
+	return marks
+}
+
 func (reads *keyedReads) open(t *testing.T) {
 	t.Helper()
 	rows, err := reads.database.Pool.Query(t.Context(), `
@@ -1044,23 +1075,23 @@ func (reads *keyedReads) open(t *testing.T) {
 	if err != nil {
 		t.Fatalf("list tables for the keyed comparison: %v", err)
 	}
-	tables, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil || len(tables) == 0 {
+	reads.tables, err = pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil || len(reads.tables) == 0 {
 		t.Fatalf("read table names for the keyed comparison: %v", err)
 	}
-	parts := make([]string, len(tables))
-	for index, table := range tables {
-		read := ""
-		if table == keyedSlots {
-			read = " filter (where t.touched <> 0)"
-		}
-		// A write gives its row a new place or a new transaction, so an equal mark means equal rows.
-		parts[index] = "select '" + table + "'::text, count(*) || ' ' || coalesce(sum(hashtextextended(concat_ws(' ', t.tableoid, t.ctid, t.xmin), 0))" + read + ", 0) from " +
-			pgx.Identifier{table}.Sanitize() + " t"
-	}
-	reads.marking = strings.Join(parts, " union all ")
-	reads.rows, reads.digests = map[string][]string{}, map[string]string{}
+	reads.rows, reads.digests, reads.parsed = map[string][]string{}, map[string]string{}, map[string]map[string]json.RawMessage{}
 	reads.serials, reads.xids = keyedColumns(t, reads.database)
+}
+
+func (reads *keyedReads) members(row string) map[string]json.RawMessage {
+	members, read := reads.parsed[row]
+	if !read {
+		if json.Unmarshal([]byte(row), &members) != nil {
+			members = nil
+		}
+		reads.parsed[row] = members
+	}
+	return members
 }
 
 func keyedRowDifference(before, after []string) (removed, added []string) {
@@ -1256,7 +1287,7 @@ func (names *keyedNames) row(t *testing.T, table, text string) keyedRow {
 	if err := decoder.Decode(&value); err != nil {
 		t.Fatalf("read a row of %s: %v", table, err)
 	}
-	for column := range names.after.xids {
+	for column := range names.after.reads.xids {
 		if column.table == table && value[column.name] != nil {
 			value[column.name] = "<transaction>"
 		}
@@ -1325,7 +1356,7 @@ func (names *keyedNames) number(table, path, member, value string) string {
 	if slices.Contains(keyedMeasured, keyedColumn{table, member}) {
 		return "<measured>"
 	}
-	column, serial := names.after.serials[keyedColumn{table, strings.TrimPrefix(path, ".")}]
+	column, serial := names.after.reads.serials[keyedColumn{table, strings.TrimPrefix(path, ".")}]
 	if !serial && slices.ContainsFunc(keyedEventReferences, func(suffix string) bool { return strings.HasSuffix(member, suffix) }) {
 		column, serial = keyedColumn{"events", "id"}, true
 	}
@@ -1344,10 +1375,7 @@ func (names *keyedNames) Place(column keyedColumn) map[string]string {
 	shares := map[int64]string{}
 	removed, _ := keyedRowDifference(names.before.rows[column.table], names.after.rows[column.table])
 	for _, row := range slices.Concat(removed, names.after.rows[column.table]) {
-		var members map[string]json.RawMessage
-		if json.Unmarshal([]byte(row), &members) != nil {
-			continue
-		}
+		members := names.after.reads.members(row)
 		if value, err := strconv.ParseInt(string(members[column.name]), 10, 64); err == nil && value > 0 {
 			shares[value] = cmp.Or(names.asks().sharedBy(column.table, members), strconv.FormatInt(value, 10))
 		}
