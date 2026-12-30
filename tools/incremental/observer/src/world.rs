@@ -507,7 +507,7 @@ impl World {
         let end = mem::realpath(path).unwrap_or_else(|| path.to_vec());
         let me = unsafe { geteuid() };
         let mut state = self.state();
-        let target = state.spans.target(tid);
+        let target = state.does(tid);
         for name in [path, &end] {
             self.close_rights(&mut state, name);
             if me == 0 || there.st_uid == me {
@@ -2557,6 +2557,52 @@ mod tests {
     }
 
     /// What a call gave counts for whoever made it, also where its thread is gone by then and nobody can ask whose it was.
+    /// A thread that is ended in the middle of its call gave the file no rights. So a change that somebody else makes there
+    /// afterwards is not one of its unit.
+    #[test]
+    fn a_thread_that_is_gone_sets_no_rights() {
+        use std::os::unix::fs::PermissionsExt;
+        let at = std::env::temp_dir().join(format!("observer-rights-{}", std::process::id()));
+        let path = at.as_os_str().as_encoded_bytes();
+        for is_gone in [false, true] {
+            let settings = Settings { mark: Some("/of-this-test".into()), ..Settings::default() };
+            let world = World::new(settings, &[], String::new());
+            std::fs::write(&at, "").unwrap();
+            let _held = mem::STARTS.lock();
+            let mut worker = std::process::Command::new("/bin/sh")
+                .args(["-c", "sleep 60 & echo $!; wait; read end"])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut says = String::new();
+            std::io::BufRead::read_line(&mut std::io::BufReader::new(worker.stdout.as_mut().unwrap()), &mut says)
+                .unwrap();
+            let tid: i32 = says.trim().parse().unwrap();
+            let first = worker.id().cast_signed();
+            world.begins(first);
+            world.state().spans.look(first, b"/of-this-test/begin/one");
+            let _serving = Serving::new(1);
+            let unit = world.state().spans.target(tid);
+            assert!(unit != SHARED && unit != GONE, "it is in the unit");
+            if is_gone {
+                unsafe { kill(tid, SIGKILL) };
+                while !mem::is_gone(tid) {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+            }
+            world.sets_rights(tid, path);
+            std::thread::sleep(std::time::Duration::from_millis(40));
+            std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o600)).unwrap();
+            let is_own = matches!(world.state().owner(path, WRITE, unit), Owner::Own);
+            unsafe { kill(tid, SIGKILL) };
+            drop(worker.stdin.take());
+            worker.wait().unwrap();
+            std::fs::remove_file(&at).unwrap();
+            assert_eq!(is_own, !is_gone, "is it the unit's own, where its thread is gone: {is_gone}");
+        }
+    }
+
     #[test]
     fn a_thread_that_is_gone_behind_its_call_leaves_a_gap() {
         let world = World::new(Settings::default(), &[], String::new());
