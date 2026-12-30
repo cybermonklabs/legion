@@ -2,38 +2,64 @@ package workflow
 
 import "testing"
 
-// The reviewer app approved h1, and the task's pull request is now at h2. Where Dispatch answered that
-// h2 adds only merges of the base to h1 (Task.Forward), the approval counts at h2. Until an answer of
-// that pair comes, the round asks for it and tells no one. A no, a person's approval, or a task that
-// names no head of its pull request is stuck as before.
+// The reviewer app approved h1, and the task's pull request o/r#7 is now at h2 on main. Where Dispatch
+// answered on that pull request and base that h2 adds only merges of the base to h1, the approval counts
+// at h2. With no read of that pair yet, the round asks for one, marked as the approval's, and tells no
+// one; while that read is unanswered, it waits and asks nothing again. A no, an answer that decides
+// nothing, another kind of read of the pair, a person's approval, a pull request with no base, or a
+// pull request other than the task's own is stuck as before.
 func TestTheReviewersApprovalCarriesAcrossMergesOfTheBase(t *testing.T) {
 	t.Parallel()
-	asked := ReadForward{Task: "a", From: "h1", To: "h2"}
+	asked := ReadForward{Task: "a", From: "h1", To: "h2", Approval: true}
+	yes := Forward{From: "h1", To: "h2", Carries: true}
 	for _, tc := range []struct {
 		name     string
 		pullHead string
+		base     string
+		number   int64
 		forward  Forward
+		ask      ForwardAsk
+		held     Forward
 		person   bool
 		reads    bool
 		moves    bool
 		stuck    bool
 	}{
-		{name: "no answer yet: the round asks Dispatch and tells no one", pullHead: "h2", reads: true},
-		{name: "Dispatch answers that h2 only merges the base into h1: the approval counts at h2", pullHead: "h2",
-			forward: Forward{From: "h1", To: "h2", Carries: true}, moves: true},
+		{name: "no read of the pair yet: the round asks Dispatch and tells no one", pullHead: "h2", reads: true},
+		{name: "Dispatch answers on this pull request that h2 only merges the base into h1: the approval counts at h2", pullHead: "h2",
+			forward: yes, ask: ForwardAsk{From: "h1", To: "h2", Carry: true, Approval: true, Answered: true}, moves: true},
 		{name: "Dispatch answers that h2 adds other commits: the owner is told the round is stuck", pullHead: "h2",
-			forward: Forward{From: "h1", To: "h2"}, stuck: true},
+			forward: Forward{From: "h1", To: "h2"}, ask: ForwardAsk{From: "h1", To: "h2", Carry: true, Approval: true, Answered: true}, stuck: true},
 		{name: "an answer of another pair: the round asks for its own pair", pullHead: "h2",
-			forward: Forward{From: "h0", To: "h2", Carries: true}, reads: true},
+			forward: Forward{From: "h0", To: "h2", Carries: true}, ask: ForwardAsk{From: "h0", To: "h2", Carry: true, Answered: true}, reads: true},
+		{name: "the approval's read of the pair is asked and not answered: the round waits and asks nothing again", pullHead: "h2",
+			ask: ForwardAsk{From: "h1", To: "h2", Carry: true, Approval: true}},
+		{name: "Dispatch answered the pair without deciding: the owner is told the round is stuck, and nothing is asked again", pullHead: "h2",
+			ask: ForwardAsk{From: "h1", To: "h2", Carry: true, Approval: true, Answered: true}, stuck: true},
+		{name: "an attestation's read of the pair is unanswered: stuck as before, as that read does not wake the round", pullHead: "h2",
+			ask: ForwardAsk{From: "h1", To: "h2", Carry: true}, stuck: true},
+		{name: "a yes the task holds but this pull request does not: the round asks for its own", pullHead: "h2", held: yes, reads: true},
+		{name: "the pull request names no base: stuck as before, as no read can be asked", pullHead: "h2", base: "-", stuck: true},
+		{name: "the run's pull request is not the task's: stuck as before", pullHead: "h2", number: 8, stuck: true},
 		{name: "a person's approval: the round asks nothing and is stuck as before", pullHead: "h2", person: true, stuck: true},
+		{name: "a person's approval with a yes: stuck as before", pullHead: "h2", person: true, forward: yes,
+			ask: ForwardAsk{From: "h1", To: "h2", Carry: true, Answered: true}, stuck: true},
 		{name: "control: a task that names no head of its pull request is stuck as before", stuck: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			start := with(atReviewing(DecisionApproved, "h1"), func(s *State) {
-				s.Tasks[0].PullHead, s.Tasks[0].Forward = tc.pullHead, tc.forward
+				task := &s.Tasks[0]
+				task.PullHead, task.PullRepo, task.PullNumber, task.Forward = tc.pullHead, "o/r", 7, tc.held
 				if tc.pullHead != "" {
-					s.Tasks[0].PullState = PullRequestOpen
+					task.PullState = PullRequestOpen
+				}
+				s.PullRequest.Base, s.PullRequest.Forward, s.PullRequest.ForwardAsk = "main", tc.forward, tc.ask
+				if tc.base == "-" {
+					s.PullRequest.Base = ""
+				}
+				if tc.number != 0 {
+					s.PullRequest.Number = tc.number
 				}
 				s.Rows[3].Decision.Person = tc.person
 			})

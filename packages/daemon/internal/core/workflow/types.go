@@ -141,6 +141,12 @@ type PullRequest struct {
 	ConflictingHead    string
 	Decision           ReviewDecision
 	CommentReviews     bool
+
+	// Base is the pull request's base branch. Forward is Dispatch's decided answer to a read of this pull
+	// request on that base, and ForwardAsk the read it holds there, answered or not.
+	Base       string
+	Forward    Forward
+	ForwardAsk ForwardAsk
 }
 
 type Task struct {

@@ -141,10 +141,24 @@ type Forward struct {
 	Carries bool
 }
 
+// ForwardAsk is the read of Dispatch's forward-merge answer, from From to To, that a pull request holds
+// on its base. Carry says that a round or an attestation waits for it, Approval that it was asked for
+// the review app's approval of From, and Answered that Dispatch answered it, deciding or not.
+type ForwardAsk struct {
+	From     string
+	To       string
+	Carry    bool
+	Approval bool
+	Answered bool
+}
+
+// ReadForward asks whether To adds only merges of the base to From on the task's pull request.
+// Approval asks it for the review app's approval of From, whose round waits for the answer.
 type ReadForward struct {
-	Task string
-	From string
-	To   string
+	Task     string
+	From     string
+	To       string
+	Approval bool
 }
 
 func carriedTo(t Task, head string) bool {

@@ -148,6 +148,9 @@ type joinedStep struct {
 	invalidated bool
 	waiting     bool
 	onItsWay    bool
+	// standsAt is the pull request's head where the reviewer app's approval stands there by Dispatch's
+	// answer, or waits for that answer; head reads the step there.
+	standsAt string
 }
 
 func (j joinedStep) passed() bool {

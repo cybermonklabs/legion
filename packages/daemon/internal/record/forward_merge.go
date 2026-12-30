@@ -1,6 +1,10 @@
 package record
 
-import "github.com/sjawhar/legion/daemon/internal/dispatch"
+import (
+	"strings"
+
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+)
 
 type ForwardRead struct {
 	ForwardMergeRead
@@ -21,3 +25,15 @@ type ForwardMergeRead struct {
 }
 
 func (ForwardMergeRead) OutboxKind() OutboxKind { return OutboxKindForwardMergeRead }
+
+// ApprovalReadPrefix begins the ID of a Carry read asked for the review app's approval of an earlier
+// head: does the pull request's head add only merges of its base to that commit? The ID holds the mark,
+// not a field, so the release before still decodes a queued read: its outbox decoder refuses unknown
+// fields, and it reads the ID as an opaque string.
+const ApprovalReadPrefix = "approval-"
+
+// ForApproval says that r was asked for the review app's approval of r.From (ApprovalReadPrefix). The
+// review round waits for its answer, and an answer that decides nothing ends the wait.
+func (r ForwardMergeRead) ForApproval() bool {
+	return r.Carry && strings.HasPrefix(r.ID, ApprovalReadPrefix)
+}

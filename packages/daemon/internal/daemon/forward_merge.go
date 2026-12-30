@@ -15,6 +15,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
+// approvalReadTries is how many tries a read asked for the review app's approval (record.ForwardMergeRead
+// ForApproval) makes before the outbox records an answer that decides nothing: that answer ends the
+// round's wait, and the owner is told the round is stuck. An attestation's read keeps trying.
+const approvalReadTries = 6
+
 func (r *outbox) forwardMergeRead(ctx context.Context, row record.OutboxRow, payload record.ForwardMergeRead) error {
 	var current bool
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
