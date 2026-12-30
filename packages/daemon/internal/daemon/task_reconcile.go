@@ -221,7 +221,7 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 		var scan missedStopScan
 		if snapshot.Open {
 			if err := q.recoverMissedTaskStop(ctx, snapshot, before, 0, &scan); err != nil {
-				return err
+				return intake.DispatchEventNotStored{Issue: hint.Issue, Event: hint.Event, Revision: hint.Revision}
 			}
 		}
 		if snapshot.Open && snapshot.Status == "todo" && snapshot.Parent != nil {
