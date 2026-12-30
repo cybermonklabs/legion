@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/dispatchwire/report"
@@ -717,7 +718,10 @@ type ImportedTaskProcess struct {
 	Session    string
 	Generation uint64
 	DeliveryID string
+	// ReleasedAt is when a release ended the captured process of a released claim that holds no process.
 	ReleasedAt *time.Time
+	// Moved says the claim moved on to another session or a later process, so it no longer holds the captured one.
+	Moved bool
 }
 
 func CompleteTaskWorkflowImport(ctx context.Context, pool TxPool, issue, id string, receipt json.RawMessage, processes []ImportedTaskProcess, opened ...LegacyTaskRun) error {
@@ -728,11 +732,11 @@ func CompleteTaskWorkflowImport(ctx context.Context, pool TxPool, issue, id stri
 			}
 		}
 		for _, p := range processes {
-			if p.ReleasedAt != nil {
-				if err := bindImportedTaskProcess(ctx, tx, p); err != nil {
-					return err
-				}
-			} else {
+			ended, err := importEndedTaskProcess(ctx, tx, p)
+			if err != nil {
+				return err
+			}
+			if !ended {
 				if _, err := tx.Exec(ctx, `insert into task_agent_launches
 					(issue, task_key, attempt, launch, binding_id, claim_token, session, process_generation, team_run, process_locator)
 					values ($1, $2, $3::uuid, $4, $5::uuid, $6, $7, $8, $9::uuid,
@@ -1375,20 +1379,44 @@ func CompleteTaskContinuation(ctx context.Context, pool TxPool, issue string, st
 	})
 }
 
+// importEndedTaskProcess writes the custody row of a captured process whose end the import knows: a release ended it
+// while its claim held no process on its session (ReleasedAt), or its claim moved on to another session or a later
+// process (Moved), so the claim's own launch goes on. It reports false for a process the claim may still hold, which
+// each import binds in its own way.
+func importEndedTaskProcess(ctx context.Context, tx pgx.Tx, p ImportedTaskProcess) (bool, error) {
+	switch {
+	case p.ReleasedAt != nil:
+		return true, bindImportedTaskProcess(ctx, tx, p)
+	case p.Moved:
+		return true, writtenImportedTaskProcess(tx.Exec(ctx, `insert into task_agent_launches as kept
+			(issue, task_key, attempt, launch, binding_id, claim_token, session, process_generation, team_run, ended_at)
+			select $1, $2, $3::uuid, $4, $5::uuid, $6, $7, $9, $8::uuid, clock_timestamp()
+			from claims c where c.issue = $1 and c.token = $6 and (c.session <> $7 or c.generation > $9)
+			on conflict (issue, attempt, launch) do update set ended_at = coalesce(kept.ended_at, excluded.ended_at)
+			where (kept.task_key, kept.binding_id, kept.claim_token, kept.session, kept.process_generation, kept.team_run)
+				= ($2, $5::uuid, $6, $7, $9, $8::uuid)`,
+			p.Issue, p.Task, p.Attempt, int64(p.Launch), p.BindingID, p.Claim, p.Session, p.TeamRun, int64(p.Generation)))
+	}
+	return false, nil
+}
+
 func bindImportedTaskProcess(ctx context.Context, tx pgx.Tx, p ImportedTaskProcess) error {
-	tag, err := tx.Exec(ctx, `insert into task_agent_launches as kept
+	return writtenImportedTaskProcess(tx.Exec(ctx, `insert into task_agent_launches as kept
 		(issue, task_key, attempt, launch, binding_id, claim_token, session, process_generation, team_run, process_locator, ended_at)
-		select $1, $2, $3::uuid, $4, $5::uuid, $6, $7, $4, $8::uuid, c.locator, $9::timestamptz
+		select $1, $2, $3::uuid, $4, $5::uuid, $6, $7, $10, $8::uuid, c.locator, $9::timestamptz
 		from claims c join task_issue_custody t on t.issue = c.issue and t.team_run = $8::uuid
 		where c.issue = $1 and c.token = $6 and c.session = $7
-		and ($9::timestamptz is null and c.generation = $4 or $9::timestamptz is not null and c.generation >= $4
+		and ($9::timestamptz is null and c.generation = $10 or $9::timestamptz is not null and c.generation >= $10
 			and c.state = 'queued' and c.release_stopped and c.locator is null and not c.over)
 		and not exists (select from task_agent_launches active where active.issue = $1 and active.attempt <> $3::uuid
-			and active.ended_at is null and (active.task_key = $2 or active.claim_token = $6 and active.process_generation = $4))
+			and active.ended_at is null and (active.task_key = $2 or active.claim_token = $6 and active.process_generation = $10))
 		on conflict (issue, attempt, launch) do update set ended_at = coalesce(kept.ended_at, excluded.ended_at)
 		where (kept.task_key, kept.binding_id, kept.claim_token, kept.session, kept.process_generation, kept.team_run)
-			= ($2, $5::uuid, $6, $7, $4, $8::uuid)`,
-		p.Issue, p.Task, p.Attempt, int64(p.Launch), p.BindingID, p.Claim, p.Session, p.TeamRun, p.ReleasedAt)
+			= ($2, $5::uuid, $6, $7, $10, $8::uuid)`,
+		p.Issue, p.Task, p.Attempt, int64(p.Launch), p.BindingID, p.Claim, p.Session, p.TeamRun, p.ReleasedAt, int64(p.Generation)))
+}
+
+func writtenImportedTaskProcess(tag pgconn.CommandTag, err error) error {
 	if err != nil {
 		return err
 	}
