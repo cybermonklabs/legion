@@ -462,7 +462,7 @@ func (r *outbox) exceptionNotice(ctx context.Context, exception listenerwire.Rol
 	}
 	if !createdAt.IsZero() {
 		if kind == "worker-died" && notice.Role == claim.RoleArchitect {
-			offered, kept, err := store.KeptPublishedNotice(ctx, r.pool, exception.DedupeKey, store.PublishedNoticeKeyRetention)
+			offered, kept, err := store.KeptPublishedWorkerNotice(ctx, r.pool, exception.DedupeKey)
 			if err != nil || !kept {
 				return reportedNotice{}, false, err
 			}
@@ -509,7 +509,7 @@ func (r *outbox) closedChildException(ctx context.Context, exception listenerwir
 	if createdAt.IsZero() {
 		return reportedNotice{}, false, nil
 	}
-	offered, kept, err := store.KeptPublishedNotice(ctx, r.pool, exception.DedupeKey, store.PublishedControllerNoticeRetention)
+	offered, kept, err := store.KeptPublishedNotice(ctx, r.pool, exception.DedupeKey)
 	if err != nil || !kept || offered == nil {
 		return reportedNotice{}, false, err
 	}
