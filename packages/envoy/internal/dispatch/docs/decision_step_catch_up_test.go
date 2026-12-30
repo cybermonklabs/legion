@@ -132,7 +132,7 @@ func settleAsThePreviousBuild(ctx context.Context, tx pgx.Tx, update, ask string
 		return model.AskEventPayload{}, err
 	}
 	settled, err := asks.Scan(tx.QueryRow(ctx, `select `+asks.Columns+` from asks a where a.id = $1::uuid`, ask))
-	return model.NewAskEventPayload(settled, model.ReferenceChanges{}, ""), err
+	return model.NewAskEventPayload(settled.Wire(), model.ReferenceChanges{}, ""), err
 }
 
 func followAsThePreviousBuild(t *testing.T, database *store.Store, issue, ask string) int64 {
@@ -171,7 +171,7 @@ func retractAsThisBuild(t *testing.T, database *store.Store, issue, ask string) 
 	}
 	appended, err := events.NewBroker().Append(ctx, tx, model.Event{
 		IssueKey: &issue, Type: "ask.resolved", Actor: SettlementActor,
-		Payload: model.NewAskEventPayload(retracted, model.ReferenceChanges{}, ""),
+		Payload: model.NewAskEventPayload(retracted.Wire(), model.ReferenceChanges{}, ""),
 	})
 	if err != nil {
 		t.Fatalf("append the ask.resolved: %v", err)

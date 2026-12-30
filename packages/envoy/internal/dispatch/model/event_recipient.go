@@ -40,8 +40,7 @@ const (
 )
 
 // EventRecipientKinds and EventRecipientReasons are every value the addressee_kind and reason
-// checks of event_recipients allow, which store's TestEveryEnumerationCheckMatchesItsGoSet holds
-// to these sets.
+// checks of event_recipients allow.
 var (
 	EventRecipientKinds   = []string{RecipientKindSession, RecipientKindRole}
 	EventRecipientReasons = []string{
