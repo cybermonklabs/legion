@@ -1,0 +1,2889 @@
+diff --git a/packages/envoy/internal/dispatch/pmdoc/BUILD.bazel b/packages/envoy/internal/dispatch/pmdoc/BUILD.bazel
+index dd98e5f63b..9fd4f83a86 100644
+--- a/packages/envoy/internal/dispatch/pmdoc/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/pmdoc/BUILD.bazel
+@@ -55,7 +55,6 @@ go_library(
+         "block_attributes.go",
+         "block_ids.go",
+         "block_path.go",
+-        "block_runs.go",
+         "block_views_generated.go",
+         "block_work_testhooks.go",
+         "blocks.go",
+@@ -134,7 +133,6 @@ go_library(
+         "source_lines.go",
+         "splice.go",
+         "table.go",
+-        "table_rows.go",
+         "task_form_comments.go",
+         "tasks.go",
+         "testhooks.go",
+@@ -185,7 +183,6 @@ go_test(
+         "block_ids_test.go",
+         "block_indexes_test.go",
+         "block_path_test.go",
+-        "block_runs_test.go",
+         "block_work_hooks_test.go",
+         "blocks_test.go",
+         "carried_attributes_test.go",
+@@ -247,7 +244,6 @@ go_test(
+         "insert_test.go",
+         "issue_attribute_hooks_test.go",
+         "issue_attribute_test.go",
+-        "layout_hooks_test.go",
+         "layout_inserted_deleted_test.go",
+         "layout_test.go",
+         "linear_test.go",
+@@ -313,8 +309,6 @@ go_test(
+         "strikethrough_test.go",
+         "strip_anchor_marks_test.go",
+         "sublist_opening_with_a_block_test.go",
+-        "table_rows_hooks_test.go",
+-        "table_rows_test.go",
+         "table_test.go",
+         "task_form_comments_test.go",
+         "task_form_test.go",
+@@ -325,8 +319,6 @@ go_test(
+         "typed_blocks_test.go",
+         "typed_nesting_test.go",
+         "typed_splice_test.go",
+-        "unchanged_elements_test.go",
+-        "unchanged_rows_test.go",
+         "uncovered_blocks_test.go",
+         "units16_cases_test.go",
+         "update_runs_test.go",
+@@ -375,7 +367,6 @@ go_test(
+         "//packages/envoy/internal/dispatch/bytelru",
+         "//packages/envoy/internal/dispatch/pmdoc/genbytealg",
+         "//packages/envoy/internal/dispatch/pmdoc/heavybodies",
+-        "//packages/envoy/internal/dispatch/pmdoc/pmdoctest",
+         "//packages/envoy/internal/dispatch/pmdoc/pmdoctest/crafted",
+         "//packages/envoy/internal/dispatch/text",
+         "//packages/envoy/internal/dispatch/text/fencecases",
+diff --git a/packages/envoy/internal/dispatch/pmdoc/agree_with_readback_test.go b/packages/envoy/internal/dispatch/pmdoc/agree_with_readback_test.go
+index b542164ba5..7cc4171f5e 100644
+--- a/packages/envoy/internal/dispatch/pmdoc/agree_with_readback_test.go
++++ b/packages/envoy/internal/dispatch/pmdoc/agree_with_readback_test.go
+@@ -202,7 +202,7 @@ func TestListSpreadsSettleAsByTheWholeReadBack(t *testing.T) {
+ 			keptWrong++
+ 		}
+ 		got := AgreeWithReadBack(edit.before, edit.after, edit.first, edit.last, edit.halves, nil)
+-		if !got.EqualWithBlockIDs(want) {
++		if !got.Equal(want) {
+ 			gotJSON, _ := got.JSON()
+ 			wantJSON, _ := want.JSON()
+ 			t.Fatalf("seed %d: %v settles as\n%s\nwant, by the read-back of the whole document,\n%s", seed, edit, gotJSON, wantJSON)
+@@ -260,7 +260,7 @@ func TestAKeptReadBackAnswersAsANewOne(t *testing.T) {
+ 		cases++
+ 		var kept WrittenReadBack
+ 		settled := AgreeWithReadBack(edit.before, edit.after, edit.first, edit.last, edit.halves, &kept)
+-		if want := AgreeWithReadBack(edit.before, edit.after, edit.first, edit.last, edit.halves, nil); !settled.EqualWithBlockIDs(want) {
++		if want := AgreeWithReadBack(edit.before, edit.after, edit.first, edit.last, edit.halves, nil); !settled.Equal(want) {
+ 			gotJSON, _ := settled.JSON()
+ 			wantJSON, _ := want.JSON()
+ 			t.Fatalf("seed %d: %v settles with a kept read-back as\n%s\nwant, with none,\n%s", seed, edit, gotJSON, wantJSON)
+diff --git a/packages/envoy/internal/dispatch/pmdoc/block_runs.go b/packages/envoy/internal/dispatch/pmdoc/block_runs.go
+deleted file mode 100644
+index 99921e073d..0000000000
+--- a/packages/envoy/internal/dispatch/pmdoc/block_runs.go
++++ /dev/null
+@@ -1,96 +0,0 @@
+-package pmdoc
+-
+-import "slices"
+-
+-// RenderedDocument is a document with what rendering it gave: Tree is the document as it was
+-// rendered, and Markdown, Offsets and Layout are what RenderWithLayout answered for it. Schema is
+-// the mark that MarkSchema gave before Tree was read. A document can have no Layout, and Schema
+-// then still says which schema its Markdown was written under.
+-//
+-// RunsTo and Layout.Splice both read Tree after an edit, so nothing may change it. An edit works on
+-// a tree of its own.
+-type RenderedDocument struct {
+-	Tree     *Node
+-	Markdown string
+-	Offsets  []BlockOffset
+-	Layout   *Layout
+-	Schema   SchemaMark
+-}
+-
+-// RunsTo is what an edit that made after of the rendered document did to its top-level blocks, as
+-// Layout.Splice takes it. Two blocks are one if they have the same id and stand in the same order
+-// in both documents. That one is kept if nothing in it differs, ids included, and changed if
+-// anything does. Each other block was deleted or inserted. So a block that moved is deleted and
+-// inserted, and as few blocks as possible count as moved. A block without an id matches none, and
+-// of the blocks that share an id only the first can match.
+-func (d *RenderedDocument) RunsTo(after *Node) []BlockRun {
+-	partners := partnersOf(d.Tree.Children, after.Children)
+-	var runs []BlockRun
+-	next := 0
+-	for old, block := range d.Tree.Children {
+-		partner := partners[old]
+-		if partner < 0 {
+-			runs = AppendBlockRun(runs, BlockDeleted, 1)
+-			continue
+-		}
+-		if partner > next {
+-			runs = AppendBlockRun(runs, BlockInserted, partner-next)
+-		}
+-		edit := BlockChanged
+-		if block.EqualWithBlockIDs(after.Children[partner]) {
+-			edit = BlockKept
+-		}
+-		runs = AppendBlockRun(runs, edit, 1)
+-		next = partner + 1
+-	}
+-	if next < len(after.Children) {
+-		runs = AppendBlockRun(runs, BlockInserted, len(after.Children)-next)
+-	}
+-	return runs
+-}
+-
+-func partnersOf(before, after []*Node) []int {
+-	first, places := firstPlaces(before), firstPlaces(after)
+-	partners, previous := make([]int, len(before)), make([]int, len(before))
+-	var ends []int
+-	for old, block := range before {
+-		partners[old] = -1
+-		place, found := places[block.ID()]
+-		if !found || first[block.ID()] != old {
+-			continue
+-		}
+-		partners[old] = place
+-		shorter, _ := slices.BinarySearchFunc(ends, place, func(end, place int) int { return partners[end] - place })
+-		previous[old] = -1
+-		if shorter > 0 {
+-			previous[old] = ends[shorter-1]
+-		}
+-		if shorter == len(ends) {
+-			ends = append(ends, old)
+-		} else {
+-			ends[shorter] = old
+-		}
+-	}
+-	last := -1
+-	if len(ends) > 0 {
+-		last = ends[len(ends)-1]
+-	}
+-	for old := len(before) - 1; old >= 0; old-- {
+-		if old == last {
+-			last = previous[old]
+-		} else {
+-			partners[old] = -1
+-		}
+-	}
+-	return partners
+-}
+-
+-func firstPlaces(blocks []*Node) map[string]int {
+-	places := make(map[string]int, len(blocks))
+-	for index, block := range blocks {
+-		if _, found := places[block.ID()]; !found && block.ID() != "" {
+-			places[block.ID()] = index
+-		}
+-	}
+-	return places
+-}
+diff --git a/packages/envoy/internal/dispatch/pmdoc/block_runs_test.go b/packages/envoy/internal/dispatch/pmdoc/block_runs_test.go
+deleted file mode 100644
+index d4d5f221f5..0000000000
+--- a/packages/envoy/internal/dispatch/pmdoc/block_runs_test.go
++++ /dev/null
+@@ -1,202 +0,0 @@
+-package pmdoc
+-
+-import (
+-	"fmt"
+-	"math/rand/v2"
+-	"slices"
+-	"testing"
+-)
+-
+-type blockEditor struct {
+-	t      *testing.T
+-	random *rand.Rand
+-	minted int
+-}
+-
+-func (e *blockEditor) mint() string {
+-	e.minted++
+-	return fmt.Sprintf("minted-%d", e.minted)
+-}
+-
+-func (e *blockEditor) edit(before *Node, edits int) (after *Node, names []string) {
+-	after = cloneNode(before)
+-	seen := map[string]bool{}
+-	for _, block := range after.Children {
+-		if seen[block.ID()] || block.ID() == "" {
+-			block.Attrs.BlockID = Some(e.mint())
+-			names = append(names, "stamp")
+-		}
+-		seen[block.ID()] = true
+-	}
+-	texts := insertionsFor(before)
+-	for range edits {
+-		at := e.random.IntN(len(after.Children))
+-		block := after.Children[at]
+-		kind := []string{"change", "ids", "insert", "delete", "move", "type"}[e.random.IntN(6)]
+-		switch kind {
+-		case "change":
+-			mutate(block, mutationKinds[e.random.IntN(len(mutationKinds))], e.random, texts)
+-		case "ids":
+-			for _, child := range block.Children {
+-				Walk(child, func(node *Node) bool {
+-					if node.ID() != "" {
+-						node.Attrs.BlockID = Some(e.mint())
+-					}
+-					return true
+-				})
+-			}
+-		case "insert":
+-			after.Children = slices.Insert(after.Children, at, e.another(before))
+-		case "delete":
+-			if len(after.Children) > 1 {
+-				after.Children = slices.Delete(after.Children, at, at+1)
+-			}
+-		case "move":
+-			after.Children = slices.Delete(after.Children, at, at+1)
+-			after.Children = slices.Insert(after.Children, e.random.IntN(len(after.Children)+1), block)
+-		case "type":
+-			other := e.another(before)
+-			other.Attrs.BlockID = block.Attrs.BlockID
+-			after.Children[at] = other
+-		}
+-		names = append(names, kind)
+-	}
+-	return after, names
+-}
+-
+-func (e *blockEditor) another(doc *Node) *Node {
+-	blocks := insertedBlocks(e.t, doc, e.mint)
+-	return blocks[e.random.IntN(len(blocks))]
+-}
+-
+-func (e *blockEditor) breakIDs(doc *Node) {
+-	block := doc.Children[e.random.IntN(len(doc.Children))]
+-	id := block.Attrs.BlockID
+-	if e.random.IntN(2) == 0 {
+-		block.Attrs.BlockID = Attr[string]{}
+-	} else {
+-		block.Attrs.BlockID = doc.Children[0].Attrs.BlockID
+-	}
+-	if _, _, _, err := RenderWithLayout(doc); err != nil {
+-		block.Attrs.BlockID = id
+-	}
+-}
+-
+-func TestRunsSpliceToTheWholeRender(t *testing.T) {
+-	t.Parallel()
+-	type source struct {
+-		name   string
+-		doc    *Node
+-		trials int
+-	}
+-	editor := &blockEditor{t: t, random: rand.New(rand.NewPCG(7364, 1))}
+-	var sources []source
+-	for _, size := range []int{1, 20_000, 60_000} {
+-		sources = append(sources, source{fmt.Sprintf("a generated document of %d bytes", size), generatedDocument(t, size), 60})
+-	}
+-	for _, corpus := range corpusMarkdown(t) {
+-		if doc, err := Parse(corpus.markdown); err == nil && len(doc.Children) > 0 {
+-			sources = append(sources, source{corpus.name, doc, 4})
+-		}
+-	}
+-	tally := newSpliceTally()
+-	attempts := 0
+-	for index, source := range sources {
+-		tally.countDocument()
+-		attempts += source.trials
+-		if index >= 3 {
+-			tally.countDocument()
+-			attempts += source.trials
+-		}
+-		for trial := range source.trials {
+-			before := cloneNode(source.doc)
+-			for _, block := range before.Children {
+-				block.Attrs.BlockID = Some(editor.mint())
+-			}
+-			if trial%4 == 3 {
+-				editor.breakIDs(before)
+-			}
+-			markdown, offsets, layout, err := RenderWithLayout(before)
+-			if err != nil {
+-				t.Fatalf("%s: %v", source.name, err)
+-			}
+-			rendered := &RenderedDocument{Tree: before, Markdown: markdown, Offsets: offsets, Layout: layout, Schema: MarkSchema()}
+-			after, edits := editor.edit(before, 1+editor.random.IntN(5))
+-			name := fmt.Sprintf("%s, trial %d, %v", source.name, trial, edits)
+-			runs := rendered.RunsTo(after)
+-			if written := assertRunsAre(t, name, runs, before, after); written > len(edits) {
+-				t.Errorf("%s: the runs %v write %d blocks for %d edits", name, runs, written, len(edits))
+-			}
+-			tally.count(edits[len(edits)-1], false, assertSpliceIsWhole(t, name, markdown, offsets, layout, before, after, runs))
+-			if index >= 3 {
+-				prefix := fmt.Sprintf("runs-context-%d-%d-", index, trial)
+-				wrap := func(doc *Node) *Node {
+-					wrapped := cloneNode(doc)
+-					children := []*Node{{
+-						Type:     "paragraph",
+-						Attrs:    Attrs{BlockID: Some(prefix + "before")},
+-						Children: []*Node{{Type: "text", Text: "Unchanged context before the corpus document."}},
+-					}}
+-					children = append(children, wrapped.Children...)
+-					wrapped.Children = append(children, &Node{
+-						Type:     "paragraph",
+-						Attrs:    Attrs{BlockID: Some(prefix + "after")},
+-						Children: []*Node{{Type: "text", Text: "Unchanged context after the corpus document."}},
+-					})
+-					return wrapped
+-				}
+-				contextBefore, contextAfter := wrap(before), wrap(after)
+-				contextMarkdown, contextOffsets, contextLayout, err := RenderWithLayout(contextBefore)
+-				if err != nil {
+-					t.Fatalf("%s with context: %v", name, err)
+-				}
+-				contextRendered := &RenderedDocument{
+-					Tree: contextBefore, Markdown: contextMarkdown, Offsets: contextOffsets,
+-					Layout: contextLayout, Schema: MarkSchema(),
+-				}
+-				contextName := name + " with context"
+-				contextRuns := contextRendered.RunsTo(contextAfter)
+-				if written := assertRunsAre(t, contextName, contextRuns, contextBefore, contextAfter); written > len(edits) {
+-					t.Errorf("%s: the runs %v write %d blocks for %d edits", contextName, contextRuns, written, len(edits))
+-				}
+-				tally.count(edits[len(edits)-1], false, assertSpliceIsWhole(t, contextName, contextMarkdown, contextOffsets, contextLayout, contextBefore, contextAfter, contextRuns))
+-			}
+-		}
+-	}
+-	tally.log(t, "runs")
+-	if tally.trials != attempts {
+-		t.Errorf("ran %d attempts, want %d", tally.trials, attempts)
+-	}
+-	if 2*tally.spliced < tally.trials {
+-		t.Errorf("%d of %d edits were spliced, want at least half", tally.spliced, tally.trials)
+-	}
+-}
+-
+-func assertRunsAre(t *testing.T, name string, runs []BlockRun, before, after *Node) (written int) {
+-	t.Helper()
+-	if blocks, ok := newBlocks(runs, len(before.Children)); !ok || blocks != len(after.Children) {
+-		t.Fatalf("%s: the runs %v do not lead from %d blocks to %d", name, runs, len(before.Children), len(after.Children))
+-	}
+-	old, next := before.Children, after.Children
+-	for _, run := range runs {
+-		for range run.Blocks {
+-			switch run.Edit {
+-			case BlockKept:
+-				if !old[0].EqualWithBlockIDs(next[0]) {
+-					t.Errorf("%s: the runs %v keep %q, which the edit changed", name, runs, old[0].ID())
+-				}
+-				old, next = old[1:], next[1:]
+-			case BlockChanged:
+-				if old[0].ID() != next[0].ID() || old[0].EqualWithBlockIDs(next[0]) {
+-					t.Errorf("%s: the runs %v change %q into %q, want one block that the edit changed", name, runs, old[0].ID(), next[0].ID())
+-				}
+-				old, next, written = old[1:], next[1:], written+1
+-			case BlockDeleted:
+-				old = old[1:]
+-			case BlockInserted:
+-				next, written = next[1:], written+1
+-			}
+-		}
+-	}
+-	return written
+-}
+diff --git a/packages/envoy/internal/dispatch/pmdoc/block_work_hooks_test.go b/packages/envoy/internal/dispatch/pmdoc/block_work_hooks_test.go
+index ab396ac6f4..40e824f47d 100644
+--- a/packages/envoy/internal/dispatch/pmdoc/block_work_hooks_test.go
++++ b/packages/envoy/internal/dispatch/pmdoc/block_work_hooks_test.go
+@@ -4,7 +4,6 @@ package pmdoc
+ 
+ import (
+ 	"slices"
+-	"strings"
+ 	"testing"
+ 
+ 	"github.com/sjawhar/envoy/internal/testcleanup"
+@@ -17,20 +16,6 @@ func workOf(t *testing.T, count func(func(bytes int)) (stop func())) *[]int {
+ 	return counted
+ }
+ 
+-const longTable = "| a | b |\n| --- | --- |\n| r1 | c1 |\n| r2 | c2 |\n| r3 | c3 |\n| r4 | c4 |\n| r5 | c5 |\n"
+-
+-func editedTable(t *testing.T) (before, after *Node) {
+-	t.Helper()
+-	doc, err := Parse(longTable)
+-	if err != nil || len(doc.Children) != 1 {
+-		t.Fatalf("the table reads as %+v, %v", doc, err)
+-	}
+-	before = doc.Children[0]
+-	after = cloneNode(before)
+-	after.Children[4].Children[1].Children[0].Children[0].Text = "changed"
+-	return before, after
+-}
+-
+ func paragraphsOf(texts ...string) *Node {
+ 	doc := &Node{Type: "doc"}
+ 	for _, text := range texts {
+@@ -59,7 +44,7 @@ func TestCountBlockWorkReportsARenderAndItsParse(t *testing.T) {
+ 		counted := workOf(t, CountBlockWorkForTest)
+ 		spliced, _, _, ok := layout.Splice(markdown, offsets, []BlockRun{
+ 			{Edit: BlockKept, Blocks: 1}, {Edit: BlockChanged, Blocks: 1}, {Edit: BlockKept, Blocks: 1}, {Edit: BlockInserted, Blocks: 1},
+-		}, blocksOf(next), nil)
++		}, func(index int) (*Node, error) { return next.Children[index], nil })
+ 		if !ok || spliced != "First.\n\nChanged.\n\nThird.\n\nAdded here.\n" {
+ 			t.Fatalf("the splice gave %q, %v", spliced, ok)
+ 		}
+@@ -67,42 +52,6 @@ func TestCountBlockWorkReportsARenderAndItsParse(t *testing.T) {
+ 			t.Errorf("the splice reported %v bytes, want the two blocks it rendered, %v", *counted, want)
+ 		}
+ 	})
+-	t.Run("a table's changed rows read back", func(t *testing.T) {
+-		before, after := editedTable(t)
+-		counted := workOf(t, CountBlockWorkForTest)
+-		if was, now := ReadBackBlockPair(before, after, ReadBackBlock); was.Shape != nil || now.Shape != nil {
+-			t.Fatalf("the tables read back as %+v and %+v", was, now)
+-		}
+-		was, now := len("Before.\n\n| a | b |\n| --- | --- |\n| r4 | c4 |\n"), len("Before.\n\n| a | b |\n| --- | --- |\n| r4 | changed |\n")
+-		if want := []int{was, was, now, now}; !slices.Equal(*counted, want) {
+-			t.Errorf("reading the tables back reported %v bytes, want the render and the parse of the header and the changed row, before and after the edit, %v", *counted, want)
+-		}
+-	})
+-	t.Run("a table's changed rows spliced", func(t *testing.T) {
+-		before, after := paragraphsOf("First.", "Table.", "Last."), paragraphsOf("First.", "Table.", "Last.")
+-		before.Children[1], after.Children[1] = editedTable(t)
+-		markdown, offsets, layout, err := RenderWithLayout(before)
+-		if err != nil {
+-			t.Fatal(err)
+-		}
+-		for _, splice := range []struct {
+-			name string
+-			was  func(index int) (*Node, error)
+-			want int
+-		}{
+-			{"with the table as it was", blocksOf(before), len("\n| --- | --- |") + len("\n")*5 + len("| r4 | changed |")},
+-			{"without it", nil, len(strings.TrimSpace(longTable)) + len("changed") - len("c4")},
+-		} {
+-			counted := workOf(t, CountBlockWorkForTest)
+-			spliced, _, _, ok := layout.Splice(markdown, offsets, changedRuns(3, []int{1}), blocksOf(after), splice.was)
+-			if want := strings.Replace(markdown, "| c4 |", "| changed |", 1); !ok || spliced != want {
+-				t.Fatalf("the splice %s gave %q, %v, want %q", splice.name, spliced, ok, want)
+-			}
+-			if want := []int{splice.want}; !slices.Equal(*counted, want) {
+-				t.Errorf("the splice %s reported %v bytes, want those that it did not copy, %v", splice.name, *counted, want)
+-			}
+-		}
+-	})
+ 	t.Run("a whole document", func(t *testing.T) {
+ 		counted := workOf(t, CountBlockWorkForTest)
+ 		if _, err := ReadBack(paragraphsOf("First.", "Second.")); err != nil {
+diff --git a/packages/envoy/internal/dispatch/pmdoc/blocks.go b/packages/envoy/internal/dispatch/pmdoc/blocks.go
+index 5f3be3ba54..b1a9f1fa82 100644
+--- a/packages/envoy/internal/dispatch/pmdoc/blocks.go
++++ b/packages/envoy/internal/dispatch/pmdoc/blocks.go
+@@ -646,10 +646,10 @@ func MoveBlock(doc *Node, blockID string, target Range, after bool) (*Node, erro
+ 	if err != nil {
+ 		return nil, err
+ 	}
+-	return valid.MoveBlock(blockID, target, after, nil)
++	return valid.MoveBlock(blockID, target, after)
+ }
+ 
+-func (d ValidDocument) MoveBlock(blockID string, target Range, after bool, kept *WrittenReadBack) (*Node, error) {
++func (d ValidDocument) MoveBlock(blockID string, target Range, after bool) (*Node, error) {
+ 	if d.doc == nil {
+ 		return nil, wantsDocument("MoveBlock")
+ 	}
+@@ -661,7 +661,7 @@ func (d ValidDocument) MoveBlock(blockID string, target Range, after bool, kept
+ 	if target.From < target.To && target.From >= moved.From && target.To <= moved.To {
+ 		return nil, fmt.Errorf("%w: block %q", ErrMoveInsideItself, blockID)
+ 	}
+-	if out, relocated, err := moveListItem(doc, path, blockID, target, after, kept); err != nil || relocated {
++	if out, relocated, err := moveListItem(doc, path, blockID, target, after); err != nil || relocated {
+ 		return out, err
+ 	}
+ 	if node := nodeAtPath(doc, path); !isBlockNodeType(node.Type) {
+@@ -721,10 +721,10 @@ func (d ValidDocument) MoveBlock(blockID string, target Range, after bool, kept
+ 	if holder.Type == "list_item" {
+ 		landed = top
+ 	}
+-	return agreeAtTops(doc, out, kept, landed, left), nil
++	return agreeAtTops(doc, out, landed, left), nil
+ }
+ 
+-func agreeAtTops(doc, out *Node, kept *WrittenReadBack, tops ...*Node) *Node {
++func agreeAtTops(doc, out *Node, tops ...*Node) *Node {
+ 	first, last := len(out.Children), -1
+ 	for _, top := range tops {
+ 		if top == nil {
+@@ -737,7 +737,7 @@ func agreeAtTops(doc, out *Node, kept *WrittenReadBack, tops ...*Node) *Node {
+ 	if first > last {
+ 		return out
+ 	}
+-	return AgreeWithReadBack(doc, out, first, last, false, kept)
++	return AgreeWithReadBack(doc, out, first, last, false, nil)
+ }
+ 
+ type MoveDoesNotFitError struct {
+@@ -800,7 +800,7 @@ func (d ValidDocument) InsertInto(blockID string, parse func(parent string) (*No
+ 	return out, fragment, nil
+ }
+ 
+-func moveListItem(doc *Node, path []int, blockID string, target Range, after bool, kept *WrittenReadBack) (*Node, bool, error) {
++func moveListItem(doc *Node, path []int, blockID string, target Range, after bool) (*Node, bool, error) {
+ 	if target.From == target.To {
+ 		return nil, false, nil
+ 	}
+@@ -844,7 +844,7 @@ func moveListItem(doc *Node, path []int, blockID string, target Range, after boo
+ 	if err := out.Validate(); err != nil {
+ 		return nil, true, err
+ 	}
+-	return agreeAtTops(doc, out, kept, landed, left), true, nil
++	return agreeAtTops(doc, out, landed, left), true, nil
+ }
+ 
+ func listItemOfOnlyChild(doc *Node, path []int) ([]int, bool) {
+diff --git a/packages/envoy/internal/dispatch/pmdoc/helper_contracts_test.go b/packages/envoy/internal/dispatch/pmdoc/helper_contracts_test.go
+index 851095d4cd..e41683a577 100644
+--- a/packages/envoy/internal/dispatch/pmdoc/helper_contracts_test.go
++++ b/packages/envoy/internal/dispatch/pmdoc/helper_contracts_test.go
+@@ -74,14 +74,14 @@ func TestYjsAttributeMatchingCallerContracts(t *testing.T) {
+ 			cell.SetAttributeValue(txn, "colwidth", []float64{7, math.NaN()})
+ 		})
+ 		want := readCallerDocument(t, frag).Children[0].Children[1].Children[0]
+-		if !equalYElementPNode(cell, want, nil) {
++		if !equalYElementPNode(cell, want) {
+ 			t.Fatal("the cell does not match its own in-memory float64 widths")
+ 		}
+ 	})
+ 	t.Run("malformed-declared-order", func(t *testing.T) {
+ 		_, frag := nonfiniteNumberDoc(t, "order", math.NaN())
+ 		want := readCallerDocument(t, frag).Children[0]
+-		if !equalYElementPNode(frag.Children()[0].(*crdt.YXmlElement), want, nil) {
++		if !equalYElementPNode(frag.Children()[0].(*crdt.YXmlElement), want) {
+ 			t.Fatal("the ordered list does not match its own carried NaN order")
+ 		}
+ 	})
+diff --git a/packages/envoy/internal/dispatch/pmdoc/layout.go b/packages/envoy/internal/dispatch/pmdoc/layout.go
+index 8823270d29..c04c948aa9 100644
+--- a/packages/envoy/internal/dispatch/pmdoc/layout.go
++++ b/packages/envoy/internal/dispatch/pmdoc/layout.go
+@@ -1,7 +1,6 @@
+ package pmdoc
+ 
+ import (
+-	"bytes"
+ 	"math"
+ 	"strings"
+ 
+@@ -12,24 +11,9 @@ type Layout struct {
+ 	ends        []uint32
+ 	flags       []blockFlags
+ 	spanCells   int
+-	schema      SchemaMark
+ 	incremental bool
+ }
+ 
+-// SchemaMark says which block schema a rendering was written under. Its zero value marks none.
+-type SchemaMark struct{ manifest *compiledManifest }
+-
+-// MarkSchema marks the block schema that this process serves now.
+-func MarkSchema() SchemaMark { return SchemaMark{manifest: active.Load()} }
+-
+-// Served reports that the process serves the marked schema now: the same one, or an equal one that
+-// was installed again. A rendering marked with another one can hold a block that is written
+-// otherwise now.
+-func (m SchemaMark) Served() bool {
+-	served := active.Load()
+-	return m.manifest == served || m.manifest != nil && bytes.Equal(m.manifest.json, served.json)
+-}
+-
+ type blockFlags uint8
+ 
+ const (
+@@ -52,12 +36,10 @@ func (d ValidDocument) RenderWithLayout() (string, []BlockOffset, *Layout, error
+ }
+ 
+ func renderWithLayout(doc *Node, validate bool) (string, []BlockOffset, *Layout, error) {
+-	schema := MarkSchema()
+ 	r, err := renderDocument(doc, maxSpanCells, validate, true)
+ 	if err != nil {
+ 		return "", nil, nil, err
+ 	}
+-	r.layout.schema = schema
+ 	return r.b.String(), r.blockOffsets, r.layout, nil
+ }
+ 
+@@ -204,29 +186,12 @@ func AppendBlockRun(runs []BlockRun, edit BlockEdit, blocks int) []BlockRun {
+ 	return append(runs, BlockRun{Edit: edit, Blocks: blocks})
+ }
+ 
+-// Splice is RenderWithLayout of the document that runs make of the rendered one, for the cost of the
+-// blocks that they change or insert. l, markdown and offsets are what rendering the document before
+-// the edit gave. read answers a top-level block of the document after the edit by its index there.
+-//
+-// was answers a top-level block of the rendered document by its index there. Splice asks it for each
+-// changed table, and copies the lines of the rows that the edit left alone. A caller that has no
+-// tree of the rendered document gives nil, and each changed table is then rendered whole.
+-//
+-// ok is false where the caller must render the document whole. This is so where a changed block can
+-// change how another one is written, where read or was fails, and where the process serves another
+-// block schema than the one that l was made under, even if runs keep every block.
+-func (l *Layout) Splice(markdown string, offsets []BlockOffset, runs []BlockRun, read, was func(index int) (*Node, error)) (string, []BlockOffset, *Layout, bool) {
+-	if l == nil {
+-		return "", nil, nil, false
++func (l *Layout) Splice(markdown string, offsets []BlockOffset, runs []BlockRun, read func(index int) (*Node, error)) (string, []BlockOffset, *Layout, bool) {
++	if l != nil && keepsEvery(runs, len(l.ends)) {
++		return markdown, offsets, l, true
+ 	}
+-	spliced := &splicedRendering{markdown: markdown, offsets: offsets, layout: l}
+-	if !keepsEvery(runs, len(l.ends)) {
+-		var err error
+-		if spliced, err = l.splice(markdown, offsets, runs, read, was); err != nil || spliced == nil {
+-			return "", nil, nil, false
+-		}
+-	}
+-	if !l.schema.Served() {
++	spliced, err := l.splice(markdown, offsets, runs, read)
++	if err != nil || spliced == nil {
+ 		return "", nil, nil, false
+ 	}
+ 	return spliced.markdown, spliced.offsets, spliced.layout, true
+@@ -271,9 +236,9 @@ type splicedRendering struct {
+ 	layout   *Layout
+ }
+ 
+-func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun, read, was func(index int) (*Node, error)) (spliced *splicedRendering, err error) {
++func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun, read func(index int) (*Node, error)) (spliced *splicedRendering, err error) {
+ 	defer recoverPanic(&spliced, &err, "splicing a document's blocks")
+-	if !l.incremental || read == nil || len(l.ends) == 0 || len(markdown) != int(l.ends[len(l.ends)-1])+len("\n") {
++	if l == nil || !l.incremental || read == nil || len(l.ends) == 0 || len(markdown) != int(l.ends[len(l.ends)-1])+len("\n") {
+ 		return nil, nil
+ 	}
+ 	blocks, ok := newBlocks(runs, len(l.ends))
+@@ -285,13 +250,12 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
+ 		return nil, nil
+ 	}
+ 	next := newLayout(blocks)
+-	next.spanCells, next.schema = l.spanCells, l.schema
++	next.spanCells = l.spanCells
+ 	s := &splicer{
+ 		l:        l,
+ 		markdown: markdown,
+ 		offsets:  offsets,
+ 		read:     read,
+-		was:      was,
+ 		r:        &renderer{footnoteLabels: labels, spanBudget: maxSpanCells - l.spanCells},
+ 		next:     next,
+ 	}
+@@ -404,7 +368,6 @@ type splicer struct {
+ 	markdown string
+ 	offsets  []BlockOffset
+ 	read     func(index int) (*Node, error)
+-	was      func(index int) (*Node, error)
+ 	r        *renderer
+ 	next     *Layout
+ 	markers  listMarkers
+@@ -484,17 +447,9 @@ func (s *splicer) render(old int) bool {
+ 	r.otherListMarker = other
+ 	spans := r.spanBudget
+ 	r.breakLineHTML = htmlOnBreakLines(node, written)
+-	r.rowLines, r.copied = nil, 0
+-	if old >= 0 && s.was != nil && node.Type == "table" {
+-		before, err := s.was(old)
+-		if err != nil || before == nil {
+-			return false
+-		}
+-		r.rowLines = unchangedRowLines(before, node, written, s.markdown[s.l.start(old):s.l.ends[old]])
+-	}
+ 	start := r.b.Len()
+ 	r.block(written, "")
+-	countBlockWork(r.b.Len() - start - r.copied)
++	countBlockWork(r.b.Len() - start)
+ 	if r.err != nil || r.wroteBlankEmptyCode || r.spanBudget <= 0 || !r.carriesNothingPastABlock() || uint64(r.b.Len()) > math.MaxUint32 {
+ 		return false
+ 	}
+diff --git a/packages/envoy/internal/dispatch/pmdoc/layout_hooks_test.go b/packages/envoy/internal/dispatch/pmdoc/layout_hooks_test.go
+deleted file mode 100644
+index 5430c156d1..0000000000
+--- a/packages/envoy/internal/dispatch/pmdoc/layout_hooks_test.go
++++ /dev/null
+@@ -1,72 +0,0 @@
+-//go:build testhooks
+-
+-package pmdoc
+-
+-import (
+-	"encoding/json"
+-	"slices"
+-	"testing"
+-)
+-
+-func schemaCopy(t *testing.T) (value BlockSchema) {
+-	t.Helper()
+-	if err := json.Unmarshal(SchemaJSON(), &value); err != nil {
+-		t.Fatal(err)
+-	}
+-	return value
+-}
+-
+-//nolint:paralleltest // it installs another block schema, which the whole process reads (useTestBlockSchema).
+-func TestASpliceDeclinesUnderAnotherSchema(t *testing.T) {
+-	served := schemaCopy(t)
+-	useTestBlockSchema(t, served)
+-	before, err := Parse("First paragraph.\n\n:::callout{kind=\"note\" title=\"Kept\"}\nBody.\n:::\n\nLast paragraph.\n")
+-	if err != nil {
+-		t.Fatal(err)
+-	}
+-	after := replaceBlocks(before, map[int]*Node{0: paragraph("Changed paragraph.")})
+-	kept, changed := []BlockRun{{Edit: BlockKept, Blocks: 3}}, changedRuns(3, []int{0})
+-	markdown, offsets, layout, err := RenderWithLayout(before)
+-	if err != nil {
+-		t.Fatal(err)
+-	}
+-	mark := MarkSchema()
+-	splices := func(name string, layout *Layout, markdown string, offsets []BlockOffset, want bool) {
+-		t.Helper()
+-		for _, edit := range []struct {
+-			name string
+-			runs []BlockRun
+-		}{{"keeping every block", kept}, {"changing one block", changed}} {
+-			if _, _, _, ok := layout.Splice(markdown, offsets, edit.runs, blocksOf(after), blocksOf(before)); ok != want {
+-				t.Errorf("%s: a splice %s answered %v, want %v", name, edit.name, ok, want)
+-			}
+-		}
+-	}
+-	spliced, splicedOffsets, splicedLayout, ok := layout.Splice(markdown, offsets, changed, blocksOf(after), nil)
+-	if !ok {
+-		t.Fatal("no splice under the schema of the render")
+-	}
+-
+-	useTestBlockSchema(t, served)
+-	if !mark.Served() {
+-		t.Error("an equal schema installed again reads as another one")
+-	}
+-	splices("an equal schema installed again", layout, markdown, offsets, true)
+-	splices("a splice's layout under an equal schema", splicedLayout, spliced, splicedOffsets, true)
+-
+-	other := schemaCopy(t)
+-	at := slices.IndexFunc(other.Types, func(typ BlockTypeSchema) bool { return typ.Name == "callout" })
+-	if at < 0 {
+-		t.Fatal("the schema has no callout")
+-	}
+-	slices.Reverse(other.Types[at].Attributes)
+-	useTestBlockSchema(t, other)
+-	if again, err := Render(before); err != nil || again == markdown {
+-		t.Fatalf("the callout is written the same under the other schema (%v): %q", err, again)
+-	}
+-	if mark.Served() {
+-		t.Error("another schema reads as the one before it")
+-	}
+-	splices("another schema", layout, markdown, offsets, false)
+-	splices("a splice's layout under another schema", splicedLayout, spliced, splicedOffsets, false)
+-}
+diff --git a/packages/envoy/internal/dispatch/pmdoc/layout_inserted_deleted_test.go b/packages/envoy/internal/dispatch/pmdoc/layout_inserted_deleted_test.go
+index 49a3aca088..82f6b13374 100644
+--- a/packages/envoy/internal/dispatch/pmdoc/layout_inserted_deleted_test.go
++++ b/packages/envoy/internal/dispatch/pmdoc/layout_inserted_deleted_test.go
+@@ -224,7 +224,7 @@ func TestSpliceOfInsertedAndDeletedBlocksEqualsTheWholeRender(t *testing.T) {
+ 		tally.countDocument()
+ 		for _, change := range blockChangesOf(t, doc, mint) {
+ 			name := corpus.name + ": " + change.name
+-			ok := assertSpliceIsWhole(t, name, markdown, offsets, layout, doc, change.next, change.runs)
++			ok := assertSpliceIsWhole(t, name, markdown, offsets, layout, change.next, change.runs)
+ 			tally.count(change.kind, false, ok)
+ 			if ok {
+ 				continue
+@@ -279,7 +279,7 @@ func TestSpliceDeclinesADeletionThatChangesAKeptBlockOrTheSpanTotal(t *testing.T
+ 			t.Fatalf("%s: the old render is not one Splice continues", row.name)
+ 		}
+ 		change := newBlockChanger(row.doc, "deleted", "block 1 deleted").keep(1).remove().done()
+-		if assertSpliceIsWhole(t, row.name, markdown, offsets, layout, row.doc, change.next, change.runs) {
++		if assertSpliceIsWhole(t, row.name, markdown, offsets, layout, change.next, change.runs) {
+ 			t.Errorf("%s: Splice of %v answered a rendering, want it to decline (%s)", row.name, change.runs, row.guard)
+ 		}
+ 		if guard := spliceGuardOf(row.doc, layout, change); guard != row.guard {
+diff --git a/packages/envoy/internal/dispatch/pmdoc/layout_test.go b/packages/envoy/internal/dispatch/pmdoc/layout_test.go
+index acdac5fc4d..1d932b0142 100644
+--- a/packages/envoy/internal/dispatch/pmdoc/layout_test.go
++++ b/packages/envoy/internal/dispatch/pmdoc/layout_test.go
+@@ -75,19 +75,10 @@ func percent(part, whole int) float64 {
+ 	return 100 * float64(part) / float64(whole)
+ }
+ 
+-func blocksOf(doc *Node) func(index int) (*Node, error) {
+-	return func(index int) (*Node, error) { return doc.Children[index], nil }
+-}
+-
+-func assertSpliceIsWhole(t *testing.T, name, markdown string, offsets []BlockOffset, layout *Layout, doc, next *Node, runs []BlockRun) bool {
++func assertSpliceIsWhole(t *testing.T, name, markdown string, offsets []BlockOffset, layout *Layout, next *Node, runs []BlockRun) bool {
+ 	t.Helper()
+ 	before, offsetsBefore := cloneLayout(layout), slices.Clone(offsets)
+-	got, gotOffsets, gotLayout, ok := layout.Splice(markdown, offsets, runs, blocksOf(next), nil)
+-	byRows, byRowsOffsets, byRowsLayout, byRowsOK := layout.Splice(markdown, offsets, runs, blocksOf(next), blocksOf(doc))
+-	if byRowsOK != ok || byRows != got || !reflect.DeepEqual(byRowsOffsets, gotOffsets) || !reflect.DeepEqual(byRowsLayout, gotLayout) {
+-		t.Errorf("%s: Splice of %v given the blocks as they were answers %q, %+v, %+v, %v; without them %q, %+v, %+v, %v",
+-			name, runs, byRows, byRowsOffsets, byRowsLayout, byRowsOK, got, gotOffsets, gotLayout, ok)
+-	}
++	got, gotOffsets, gotLayout, ok := layout.Splice(markdown, offsets, runs, func(index int) (*Node, error) { return next.Children[index], nil })
+ 	if !reflect.DeepEqual(layout, before) {
+ 		t.Fatalf("%s: Splice modified the layout it was called on", name)
+ 	}
+@@ -409,7 +400,7 @@ func spliceDifferential(t *testing.T, name string, doc *Node, perBlock, rounds i
+ 			changed := cloneNode(block)
+ 			mutate(changed, kind, rng, texts)
+ 			next := replaceBlocks(doc, map[int]*Node{index: changed})
+-			ok := assertSpliceIsWhole(t, fmt.Sprintf("%s block %d %s #%d", name, index, kind, trial), markdown, offsets, layout, doc, next, changedRuns(len(doc.Children), []int{index}))
++			ok := assertSpliceIsWhole(t, fmt.Sprintf("%s block %d %s #%d", name, index, kind, trial), markdown, offsets, layout, next, changedRuns(len(doc.Children), []int{index}))
+ 			tally.count(kind, isTextEdit(kind, block), ok)
+ 		}
+ 	}
+@@ -422,7 +413,7 @@ func spliceDifferential(t *testing.T, name string, doc *Node, perBlock, rounds i
+ 			changes[index] = changed
+ 		}
+ 		touched := slices.Sorted(maps.Keys(changes))
+-		ok := assertSpliceIsWhole(t, fmt.Sprintf("%s round %d", name, round), markdown, offsets, layout, doc, replaceBlocks(doc, changes), changedRuns(len(doc.Children), touched))
++		ok := assertSpliceIsWhole(t, fmt.Sprintf("%s round %d", name, round), markdown, offsets, layout, replaceBlocks(doc, changes), changedRuns(len(doc.Children), touched))
+ 		tally.count("several", false, ok)
+ 	}
+ }
+@@ -579,7 +570,7 @@ func TestIncrementalRenderMatchesTheWholeRenderOnALargeDocument(t *testing.T) {
+ 			t.Run(name, func(t *testing.T) {
+ 				t.Parallel()
+ 				next := replaceBlocks(doc, map[int]*Node{index: changed})
+-				ok := assertSpliceIsWhole(t, name, markdown, offsets, layout, doc, next, changedRuns(len(doc.Children), []int{index}))
++				ok := assertSpliceIsWhole(t, name, markdown, offsets, layout, next, changedRuns(len(doc.Children), []int{index}))
+ 				tally.count(kind, isTextEdit(kind, block), ok)
+ 			})
+ 		}
+@@ -595,7 +586,7 @@ func TestIncrementalRenderMatchesTheWholeRenderOnALargeDocument(t *testing.T) {
+ 			t.Run(name, func(t *testing.T) {
+ 				t.Parallel()
+ 				touched := slices.Sorted(maps.Keys(changes))
+-				ok := assertSpliceIsWhole(t, name, markdown, offsets, layout, doc, replaceBlocks(doc, changes), changedRuns(len(doc.Children), touched))
++				ok := assertSpliceIsWhole(t, name, markdown, offsets, layout, replaceBlocks(doc, changes), changedRuns(len(doc.Children), touched))
+ 				tally.count("several", false, ok)
+ 			})
+ 		}
+@@ -669,7 +660,7 @@ func TestIncrementalRenderReadsBlocksAsTheWholeRead(t *testing.T) {
+ 		if err != nil {
+ 			continue
+ 		}
+-		got, gotOffsets, gotLayout, ok := layout.Splice(markdown, offsets, []BlockRun{{Edit: BlockChanged, Blocks: len(children)}}, read, nil)
++		got, gotOffsets, gotLayout, ok := layout.Splice(markdown, offsets, []BlockRun{{Edit: BlockChanged, Blocks: len(children)}}, read)
+ 		if !ok {
+ 			continue
+ 		}
+@@ -719,7 +710,7 @@ func spliceCase(t *testing.T, name string, doc *Node, changes map[int]*Node, wan
+ 		t.Fatalf("%s: %v", name, err)
+ 	}
+ 	touched := slices.Sorted(maps.Keys(changes))
+-	if got := assertSpliceIsWhole(t, name, markdown, offsets, layout, doc, replaceBlocks(doc, changes), changedRuns(len(doc.Children), touched)); got != want {
++	if got := assertSpliceIsWhole(t, name, markdown, offsets, layout, replaceBlocks(doc, changes), changedRuns(len(doc.Children), touched)); got != want {
+ 		t.Errorf("%s: Splice answered %v, want %v", name, got, want)
+ 	}
+ }
+@@ -821,11 +812,11 @@ func TestIncrementalRenderGuards(t *testing.T) {
+ 			"a deletion of every block":       {{BlockDeleted, 3}},
+ 			"a deletion of all but one block": {{BlockDeleted, 2}, {BlockKept, 1}},
+ 		} {
+-			if _, _, _, ok := layout.Splice(markdown, offsets, runs, read, nil); ok {
++			if _, _, _, ok := layout.Splice(markdown, offsets, runs, read); ok {
+ 				t.Errorf("Splice of %s (%v) answered", name, runs)
+ 			}
+ 		}
+-		if _, _, _, ok := layout.Splice(markdown+"x", offsets, changeSecond, read, nil); ok {
++		if _, _, _, ok := layout.Splice(markdown+"x", offsets, changeSecond, read); ok {
+ 			t.Error("Splice of markdown the layout was not recorded with answered")
+ 		}
+ 		bad := map[string]*Node{
+@@ -837,14 +828,14 @@ func TestIncrementalRenderGuards(t *testing.T) {
+ 		for name, block := range bad {
+ 			spliceCase(t, name, doc, map[int]*Node{1: block}, false)
+ 		}
+-		if _, _, _, ok := layout.Splice(markdown, offsets, changeSecond, func(int) (*Node, error) { return nil, fmt.Errorf("no read") }, nil); ok {
++		if _, _, _, ok := layout.Splice(markdown, offsets, changeSecond, func(int) (*Node, error) { return nil, fmt.Errorf("no read") }); ok {
+ 			t.Error("Splice answered where read failed")
+ 		}
+-		if _, _, _, ok := layout.Splice(markdown, offsets, changeSecond, func(int) (*Node, error) { panic("read panicked") }, nil); ok {
++		if _, _, _, ok := layout.Splice(markdown, offsets, changeSecond, func(int) (*Node, error) { panic("read panicked") }); ok {
+ 			t.Error("Splice answered where read panicked")
+ 		}
+ 		var none *Layout
+-		if _, _, _, ok := none.Splice(markdown, offsets, changeSecond, read, nil); ok {
++		if _, _, _, ok := none.Splice(markdown, offsets, changeSecond, read); ok {
+ 			t.Error("a nil layout answered")
+ 		}
+ 
+@@ -858,7 +849,7 @@ func TestIncrementalRenderGuards(t *testing.T) {
+ 		}
+ 		read = func(index int) (*Node, error) { return identified.Children[index], nil }
+ 		for _, runs := range [][]BlockRun{{{BlockKept, 3}}, {{BlockKept, 1}, {BlockKept, 2}}} {
+-			got, gotOffsets, gotLayout, ok := layout.Splice(markdown, offsets, runs, read, nil)
++			got, gotOffsets, gotLayout, ok := layout.Splice(markdown, offsets, runs, read)
+ 			if !ok || got != markdown || gotLayout != layout || len(gotOffsets) != len(offsets) || &gotOffsets[0] != &offsets[0] {
+ 				t.Errorf("Splice of %v, which keeps every block, does not answer the rendering it was given", runs)
+ 			}
+@@ -880,7 +871,7 @@ func TestIncrementalRenderGuards(t *testing.T) {
+ 			"an offset past its block's end":    changedFrom(func(offsets []BlockOffset) { offsets[0].To = int(layout.ends[0]) + 1 }),
+ 			"an offset ending before it starts": changedFrom(func(offsets []BlockOffset) { offsets[2].To = offsets[2].From - 1 }),
+ 		} {
+-			if _, _, _, ok := layout.Splice(markdown, wrong, changeFirst, read, nil); ok {
++			if _, _, _, ok := layout.Splice(markdown, wrong, changeFirst, read); ok {
+ 				t.Errorf("Splice with %s answered", name)
+ 			}
+ 		}
+@@ -889,40 +880,13 @@ func TestIncrementalRenderGuards(t *testing.T) {
+ 		if err != nil {
+ 			t.Fatal(err)
+ 		}
+-		got, gotOffsets, gotLayout, ok := layout.Splice(markdown, nil, changedRuns(3, []int{1}), blocksOf(next), nil)
++		got, gotOffsets, gotLayout, ok := layout.Splice(markdown, nil, changedRuns(3, []int{1}), func(index int) (*Node, error) { return next.Children[index], nil })
+ 		if !ok || got != want || !reflect.DeepEqual(gotLayout, wantLayout) || !reflect.DeepEqual(gotOffsets, wantOffsets[1:2]) {
+ 			t.Errorf("Splice with no offsets answered %q, %+v, offsets %+v (%v); want %q, %+v, offsets %+v", got, gotLayout, gotOffsets, ok, want, wantLayout, wantOffsets[1:2])
+ 		}
+ 	})
+ }
+ 
+-func TestSpliceDeclinesWhereTheOldTableCannotBeRead(t *testing.T) {
+-	t.Parallel()
+-	doc, err := Parse("First paragraph.\n\n| a |\n| --- |\n| b |\n| c |\n")
+-	if err != nil {
+-		t.Fatal(err)
+-	}
+-	markdown, offsets, layout, err := RenderWithLayout(doc)
+-	if err != nil {
+-		t.Fatal(err)
+-	}
+-	next := replaceBlocks(doc, map[int]*Node{1: edited(doc.Children[1])})
+-	for name, read := range map[string]struct {
+-		was  func(int) (*Node, error)
+-		want bool
+-	}{
+-		"answers the table":   {blocksOf(doc), true},
+-		"fails":               {func(int) (*Node, error) { return nil, fmt.Errorf("no read") }, false},
+-		"answers no block":    {func(int) (*Node, error) { return nil, nil }, false},
+-		"panics":              {func(int) (*Node, error) { panic("read panicked") }, false},
+-		"is not there at all": {nil, true},
+-	} {
+-		if _, _, _, ok := layout.Splice(markdown, offsets, changedRuns(2, []int{1}), blocksOf(next), read.was); ok != read.want {
+-			t.Errorf("where the reader of the old table %s, Splice answered %v, want %v", name, ok, read.want)
+-		}
+-	}
+-}
+-
+ func TestIncrementalRenderLayoutRecordsBlocksAndSize(t *testing.T) {
+ 	t.Parallel()
+ 	doc, err := Parse("# Title\n\n:::ask{#a1 urgency=\"high\" multiple=\"false\" state=\"open\"}\nWhich?\n\n- A: a\n- B: b\n:::\n\nText.\n\n> :::ask{#a2 urgency=\"high\" multiple=\"false\" state=\"open\"}\n> Which?\n>\n> - A: a\n> - B: b\n> :::\n\n" +
+@@ -953,7 +917,7 @@ func TestIncrementalRenderLayoutRecordsBlocksAndSize(t *testing.T) {
+ 			t.Errorf("block %d ends at %d in %q", index, end, markdown)
+ 		}
+ 	}
+-	if size := layoutSize(layout); size < 5*5 || size > 5*5+72 {
++	if size := layoutSize(layout); size < 5*5 || size > 5*5+64 {
+ 		t.Errorf("layoutSize = %d, want 5 bytes per block and the layout's own fields", size)
+ 	}
+ }
+diff --git a/packages/envoy/internal/dispatch/pmdoc/pmdoctest/BUILD.bazel b/packages/envoy/internal/dispatch/pmdoc/pmdoctest/BUILD.bazel
+index 1fb3766dc7..5f00639d41 100644
+--- a/packages/envoy/internal/dispatch/pmdoc/pmdoctest/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/pmdoc/pmdoctest/BUILD.bazel
+@@ -8,7 +8,6 @@ go_library(
+         "lone_cr.go",
+         "pmdoctest.go",
+         "pmdoctest_testhooks.go",
+-        "tables.go",
+     ],
+     importpath = "github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest",
+     visibility = ["//packages/envoy:__subpackages__"],
+diff --git a/packages/envoy/internal/dispatch/pmdoc/pmdoctest/tables.go b/packages/envoy/internal/dispatch/pmdoc/pmdoctest/tables.go
+deleted file mode 100644
+index 52e40ba4b9..0000000000
+--- a/packages/envoy/internal/dispatch/pmdoc/pmdoctest/tables.go
++++ /dev/null
+@@ -1,256 +0,0 @@
+-package pmdoctest
+-
+-import (
+-	"fmt"
+-	"math/rand/v2"
+-	"slices"
+-
+-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+-)
+-
+-// Tables makes tables, and edits of them, that one seed decides. A test that reads or renders only
+-// the changed rows of a table compares that with the whole table over them, and names the seed of
+-// a difference.
+-type Tables struct {
+-	random *rand.Rand
+-	minted int
+-}
+-
+-// NewTables makes the tables of seed.
+-func NewTables(seed uint64) *Tables {
+-	return &Tables{random: rand.New(rand.NewPCG(seed, 0))}
+-}
+-
+-// Table is a table of 1 to 40 rows under a header, each of its blocks with an id of its own. One in
+-// ten holds a cell that spans, one in ten a row with fewer cells than the header, and one in ten a
+-// row that reads back as more than one, since a cell of it holds a line end. In one of three, some
+-// cells are aligned otherwise than their header.
+-func (t *Tables) Table() *pmdoc.Node {
+-	width, rows := 1+t.random.IntN(4), 1+t.random.IntN(40)
+-	header := &pmdoc.Node{Type: "table_header_row", Attrs: t.id()}
+-	for range width {
+-		header.Children = append(header.Children, t.cell("table_header", t.alignment()))
+-	}
+-	table := &pmdoc.Node{Type: "table", Attrs: t.id(), Children: []*pmdoc.Node{header}}
+-	for range rows {
+-		row := t.row(table)
+-		for column, cell := range row.Children {
+-			align(cell, alignmentOf(header.Children[column]))
+-		}
+-		table.Children = append(table.Children, row)
+-	}
+-	if t.random.IntN(3) == 0 {
+-		for range 1 + t.random.IntN(3) {
+-			align(t.bodyCell(table), t.alignment())
+-		}
+-	}
+-	switch t.random.IntN(10) {
+-	case 0:
+-		t.span(t.bodyCell(table))
+-	case 1:
+-		row := t.bodyRow(table)
+-		row.Children = row.Children[:t.random.IntN(width)]
+-	case 2:
+-		write(t.bodyCell(table), t.split())
+-	}
+-	return table
+-}
+-
+-func (t *Tables) row(table *pmdoc.Node) *pmdoc.Node {
+-	row := &pmdoc.Node{Type: "table_row", Attrs: t.id()}
+-	for range table.Children[0].Children {
+-		row.Children = append(row.Children, t.cell("table_cell", pmdoc.Null[string]()))
+-	}
+-	return row
+-}
+-
+-// Edit is a copy of table after one edit, and the name of that edit: some cells have other content,
+-// alignment or spans, rows are added or deleted, a row is replaced by one of the same words with
+-// other ids, mostly beside a changed cell, or the header changes. The cells of an added row are not
+-// aligned yet, as in an edit that has not settled them.
+-func (t *Tables) Edit(table *pmdoc.Node) (edited *pmdoc.Node, edit string) {
+-	edited = copied(table)
+-	at := 1 + t.random.IntN(len(edited.Children)-1)
+-	switch choice := t.random.IntN(12); {
+-	case choice < 5:
+-		for range 1 + t.random.IntN(3) {
+-			if cell := t.bodyCell(edited); cell != nil {
+-				if t.random.IntN(10) == 0 {
+-					write(cell, t.split())
+-				} else {
+-					write(cell, t.content()...)
+-				}
+-				if t.random.IntN(4) == 0 {
+-					align(cell, t.alignment())
+-				}
+-			}
+-		}
+-		return edited, "cells changed"
+-	case choice < 7:
+-		for range 1 + t.random.IntN(2) {
+-			edited.Children = slices.Insert(edited.Children, at, t.row(edited))
+-		}
+-		return edited, "rows added"
+-	case choice < 9 && len(edited.Children) > 2:
+-		edited.Children = slices.Delete(edited.Children, at, at+1)
+-		return edited, "a row deleted"
+-	case choice < 10:
+-		pmdoc.Walk(edited.Children[at], func(node *pmdoc.Node) bool {
+-			if node.ID() != "" {
+-				node.Attrs.BlockID = t.id().BlockID
+-			}
+-			return true
+-		})
+-		if cell := t.bodyCell(edited); cell != nil && t.random.IntN(4) > 0 {
+-			write(cell, t.content()...)
+-		}
+-		return edited, "a row replaced by the same words"
+-	case choice < 11:
+-		if cell := t.bodyCell(edited); cell != nil {
+-			t.span(cell)
+-		}
+-		return edited, "a cell spans"
+-	default:
+-		cells := edited.Children[0].Children
+-		cell := cells[t.random.IntN(len(cells))]
+-		if t.random.IntN(2) == 0 {
+-			align(cell, t.alignment())
+-		} else {
+-			write(cell, t.content()...)
+-		}
+-		return edited, "the header changed"
+-	}
+-}
+-
+-func (t *Tables) id() pmdoc.Attrs {
+-	t.minted++
+-	return pmdoc.Attrs{BlockID: pmdoc.Some(fmt.Sprintf("table-part-%d", t.minted))}
+-}
+-
+-func (t *Tables) cell(kind string, alignment pmdoc.Attr[string]) *pmdoc.Node {
+-	cell := &pmdoc.Node{Type: kind, Attrs: t.id(), Children: []*pmdoc.Node{{Type: "paragraph", Attrs: t.id()}}}
+-	cell.Attrs.Core = pmdoc.TableCellAttrs{
+-		Alignment: alignment, Colspan: pmdoc.Some(1.0), Colwidth: pmdoc.Null[[]float64](), Rowspan: pmdoc.Some(1.0),
+-	}
+-	write(cell, t.content()...)
+-	return cell
+-}
+-
+-func (t *Tables) alignment() pmdoc.Attr[string] {
+-	return []pmdoc.Attr[string]{pmdoc.Null[string](), pmdoc.Some("left"), pmdoc.Some("center"), pmdoc.Some("right")}[t.random.IntN(4)]
+-}
+-
+-func (t *Tables) bodyRow(table *pmdoc.Node) *pmdoc.Node {
+-	return table.Children[1+t.random.IntN(len(table.Children)-1)]
+-}
+-
+-func (t *Tables) bodyCell(table *pmdoc.Node) *pmdoc.Node {
+-	row := t.bodyRow(table)
+-	if len(row.Children) == 0 {
+-		return nil
+-	}
+-	return row.Children[t.random.IntN(len(row.Children))]
+-}
+-
+-func (t *Tables) span(cell *pmdoc.Node) {
+-	attrs, _ := cell.Attrs.Core.(pmdoc.TableCellAttrs)
+-	if t.random.IntN(2) == 0 {
+-		attrs.Colspan = pmdoc.Some(float64(2 + t.random.IntN(2)))
+-	} else {
+-		attrs.Rowspan = pmdoc.Some(float64(2 + t.random.IntN(2)))
+-	}
+-	cell.Attrs.Core = attrs
+-}
+-
+-func (t *Tables) content() []*pmdoc.Node {
+-	var content []*pmdoc.Node
+-	for range t.random.IntN(4) {
+-		content = append(content, t.inline())
+-	}
+-	return content
+-}
+-
+-func (t *Tables) inline() *pmdoc.Node {
+-	text := func(text string, marks ...pmdoc.Mark) *pmdoc.Node {
+-		return &pmdoc.Node{Type: "text", Text: text, Marks: marks}
+-	}
+-	link := func(href string) pmdoc.Mark {
+-		return pmdoc.Mark{Type: "link", Attrs: pmdoc.MarkAttrs{Core: pmdoc.LinkAttrs{Href: pmdoc.Some(href), Title: pmdoc.Null[string]()}}}
+-	}
+-	code, number := pmdoc.Mark{Type: "inlineCode"}, t.random.IntN(1000)
+-	switch t.random.IntN(12) {
+-	case 0:
+-		return text(fmt.Sprintf("left | right %d", number))
+-	case 1:
+-		return text(fmt.Sprintf("a|b%d", number), code)
+-	case 2:
+-		return text(fmt.Sprintf(`one\|two%d`, number), code)
+-	case 3:
+-		return text(fmt.Sprintf("the page %d", number), link(fmt.Sprintf("https://example.com/%d?a|b", number)))
+-	case 4:
+-		address := fmt.Sprintf("https://example.com/%d", number)
+-		return text(address, link(address))
+-	case 5:
+-		return &pmdoc.Node{Type: "footnote_reference", Attrs: pmdoc.Attrs{Core: pmdoc.FootnoteAttrs{Label: pmdoc.Some("note")}}}
+-	case 6:
+-		return &pmdoc.Node{Type: "hardbreak", Attrs: pmdoc.Attrs{Core: pmdoc.HardbreakAttrs{IsInline: pmdoc.Some(number%2 == 0)}}}
+-	case 7:
+-		return html(fmt.Sprintf(`<b title="a|b%d">`, number))
+-	case 8:
+-		return &pmdoc.Node{Type: "image", Attrs: pmdoc.Attrs{Core: pmdoc.ImageAttrs{
+-			Src: pmdoc.Some(fmt.Sprintf("https://example.com/%d.png", number)), Alt: pmdoc.Some("a | picture"), Title: pmdoc.Null[string](),
+-		}}}
+-	default:
+-		return text(fmt.Sprintf("words of cell %d, --- *and* [^note] [more] ", number))
+-	}
+-}
+-
+-func (t *Tables) split() *pmdoc.Node {
+-	splits := LineEnds()
+-	return splits[t.minted%len(splits)]
+-}
+-
+-// LineEnds is one inline node of each kind that a table cell writes on two lines, so that its row
+-// reads back as two.
+-func LineEnds() []*pmdoc.Node {
+-	title := pmdoc.Some("two\nlines")
+-	return []*pmdoc.Node{
+-		html("<b\ntitle=\"two lines\">"),
+-		html("<b\rtitle=\"two lines\">"),
+-		{Type: "text", Text: "two\nlines", Marks: []pmdoc.Mark{{Type: "inlineCode"}}},
+-		{Type: "text", Text: "two lines", Marks: []pmdoc.Mark{{Type: "link", Attrs: pmdoc.MarkAttrs{
+-			Core: pmdoc.LinkAttrs{Href: pmdoc.Some("https://example.com/two"), Title: title},
+-		}}}},
+-		{Type: "image", Attrs: pmdoc.Attrs{Core: pmdoc.ImageAttrs{
+-			Src: pmdoc.Some("https://example.com/two.png"), Alt: pmdoc.Some("a picture"), Title: title,
+-		}}},
+-	}
+-}
+-
+-func html(value string) *pmdoc.Node {
+-	return &pmdoc.Node{Type: "html", Attrs: pmdoc.Attrs{Core: pmdoc.HTMLAttrs{Value: pmdoc.Some(value)}}}
+-}
+-
+-func write(cell *pmdoc.Node, content ...*pmdoc.Node) {
+-	cell.Children[0].Children = content
+-}
+-
+-func align(cell *pmdoc.Node, alignment pmdoc.Attr[string]) {
+-	attrs, _ := cell.Attrs.Core.(pmdoc.TableCellAttrs)
+-	attrs.Alignment = alignment
+-	cell.Attrs.Core = attrs
+-}
+-
+-func alignmentOf(cell *pmdoc.Node) pmdoc.Attr[string] {
+-	attrs, _ := cell.Attrs.Core.(pmdoc.TableCellAttrs)
+-	return attrs.Alignment
+-}
+-
+-func copied(node *pmdoc.Node) *pmdoc.Node {
+-	out := *node
+-	out.Children = make([]*pmdoc.Node, len(node.Children))
+-	for index, child := range node.Children {
+-		out.Children[index] = copied(child)
+-	}
+-	return &out
+-}
+diff --git a/packages/envoy/internal/dispatch/pmdoc/read.go b/packages/envoy/internal/dispatch/pmdoc/read.go
+index 5d65a47347..e24ddcf9c8 100644
+--- a/packages/envoy/internal/dispatch/pmdoc/read.go
++++ b/packages/envoy/internal/dispatch/pmdoc/read.go
+@@ -22,14 +22,14 @@ func ReadBlockForRendering(e *crdt.YXmlElement) (*Node, error) {
+ 	if e == nil {
+ 		return nil, fmt.Errorf("%w: ReadBlockForRendering wants an element, got nil", ErrSchema)
+ 	}
+-	return readElement(e, readLiveText, 1, false, nil)
++	return readElement(e, readLiveText, 1, false)
+ }
+ 
+ func ReadBlockForRenderingInView(view *crdt.ApplyView, element *crdt.YXmlElement) (*Node, error) {
+ 	if element == nil {
+ 		return nil, fmt.Errorf("%w: ReadBlockForRenderingInView wants an element, got nil", ErrSchema)
+ 	}
+-	return readElement(element, viewTextReader(view), 1, false, nil)
++	return readElement(element, viewTextReader(view), 1, false)
+ }
+ 
+ func ReadInView(view *crdt.ApplyView, frag *crdt.YXmlFragment) (*Node, error) {
+@@ -37,7 +37,7 @@ func ReadInView(view *crdt.ApplyView, frag *crdt.YXmlFragment) (*Node, error) {
+ }
+ 
+ func ReadOwnedInView(view *crdt.ApplyView, frag *crdt.YXmlFragment) (*Node, error) {
+-	return readDocumentTree(frag, viewTextReader(view), true, nil)
++	return readDocumentTree(frag, viewTextReader(view), true)
+ }
+ 
+ func viewTextReader(view *crdt.ApplyView) textReader {
+@@ -46,22 +46,8 @@ func viewTextReader(view *crdt.ApplyView) textReader {
+ 	}
+ }
+ 
+-type inexactNodes struct {
+-	found int
+-	nodes map[*Node]bool
+-}
+-
+ func ReadUnshared(frag *crdt.YXmlFragment) (ValidDocument, error) {
+-	inexact := &inexactNodes{}
+-	readText := func(text *crdt.YXmlText, copyAttrs bool) ([]*Node, error) {
+-		return readUnsharedText(text, copyAttrs, inexact)
+-	}
+-	valid, err := readValidatedDocument(frag, readText, true, inexact)
+-	if err != nil {
+-		return ValidDocument{}, err
+-	}
+-	valid.inexact = inexact
+-	return valid, nil
++	return readValidatedDocument(frag, readUnsharedText, true)
+ }
+ 
+ func ReadInTransaction(txn *crdt.Transaction, frag *crdt.YXmlFragment) (*Node, error) {
+@@ -86,20 +72,20 @@ func readTextInTransaction(text *crdt.YXmlText, copyAttrs bool) ([]*Node, error)
+ }
+ 
+ func readDocument(frag *crdt.YXmlFragment, readText textReader, copyAttrs bool) (*Node, error) {
+-	doc, err := readValidatedDocument(frag, readText, copyAttrs, nil)
++	doc, err := readValidatedDocument(frag, readText, copyAttrs)
+ 	return doc.Node(), err
+ }
+ 
+-func readValidatedDocument(frag *crdt.YXmlFragment, readText textReader, copyAttrs bool, inexact *inexactNodes) (ValidDocument, error) {
+-	doc, err := readDocumentTree(frag, readText, copyAttrs, inexact)
++func readValidatedDocument(frag *crdt.YXmlFragment, readText textReader, copyAttrs bool) (ValidDocument, error) {
++	doc, err := readDocumentTree(frag, readText, copyAttrs)
+ 	if err != nil {
+ 		return ValidDocument{}, err
+ 	}
+ 	return ValidateReadDocument(doc)
+ }
+ 
+-func readDocumentTree(frag *crdt.YXmlFragment, readText textReader, copyAttrs bool, inexact *inexactNodes) (*Node, error) {
+-	children, err := readChildren(frag, readText, 1, copyAttrs, inexact)
++func readDocumentTree(frag *crdt.YXmlFragment, readText textReader, copyAttrs bool) (*Node, error) {
++	children, err := readChildren(frag, readText, 1, copyAttrs)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+@@ -116,27 +102,21 @@ func ValidateReadDocument(doc *Node) (ValidDocument, error) {
+ 	return ValidDocument{doc: doc}, nil
+ }
+ 
+-func readChildren(frag *crdt.YXmlFragment, readText textReader, depth int, copyAttrs bool, inexact *inexactNodes) ([]*Node, error) {
++func readChildren(frag *crdt.YXmlFragment, readText textReader, depth int, copyAttrs bool) ([]*Node, error) {
+ 	var out []*Node
+ 	for _, child := range frag.Children() {
+ 		switch c := child.(type) {
+ 		case *crdt.YXmlElement:
+-			n, err := readElement(c, readText, depth, copyAttrs, inexact)
++			n, err := readElement(c, readText, depth, copyAttrs)
+ 			if err != nil {
+ 				return nil, err
+ 			}
+-			if inexact != nil && n.Type == "text" {
+-				inexact.found++
+-			}
+ 			out = append(out, n)
+ 		case *crdt.YXmlText:
+ 			nodes, err := readText(c, copyAttrs)
+ 			if err != nil {
+ 				return nil, err
+ 			}
+-			if inexact != nil && (len(nodes) == 0 || len(out) > 0 && out[len(out)-1].Type == "text") {
+-				inexact.found++
+-			}
+ 			out = append(out, nodes...)
+ 		default:
+ 			return nil, fmt.Errorf("%w: unexpected yjs child %T", ErrSchema, child)
+@@ -145,32 +125,19 @@ func readChildren(frag *crdt.YXmlFragment, readText textReader, depth int, copyA
+ 	return out, nil
+ }
+ 
+-func readElement(e *crdt.YXmlElement, readText textReader, depth int, copyAttrs bool, inexact *inexactNodes) (*Node, error) {
++func readElement(e *crdt.YXmlElement, readText textReader, depth int, copyAttrs bool) (*Node, error) {
+ 	if err := treeDepthError(depth); err != nil {
+ 		return nil, err
+ 	}
+ 	n := &Node{Type: e.NodeName, Attrs: decodeNodeAttrs(e.NodeName, e.GetAttributeValues(), true, copyAttrs)}
+-	foundBefore := 0
+-	if inexact != nil {
+-		foundBefore = inexact.found
+-	}
+ 	if typ, typed := typedBlock(e.NodeName); typed {
+ 		n.Attrs.Block = withWrittenDefaults(typ, n.Attrs.Block)
+-		if inexact != nil && !equalYElementAttrs(e.GetAttributeValues(), n) {
+-			inexact.found++
+-		}
+ 	}
+-	children, err := readChildren(&e.YXmlFragment, readText, depth+1, copyAttrs, inexact)
++	children, err := readChildren(&e.YXmlFragment, readText, depth+1, copyAttrs)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+ 	n.Children = children
+-	if inexact != nil && inexact.found > foundBefore {
+-		if inexact.nodes == nil {
+-			inexact.nodes = make(map[*Node]bool)
+-		}
+-		inexact.nodes[n] = true
+-	}
+ 	return n, nil
+ }
+ 
+@@ -207,7 +174,7 @@ func deltaTextNode(insert any, attributes crdt.Attributes, copyAttrs bool) (*Nod
+ 	return n, nil
+ }
+ 
+-func readUnsharedText(text *crdt.YXmlText, copyAttrs bool, inexact *inexactNodes) ([]*Node, error) {
++func readUnsharedText(text *crdt.YXmlText, copyAttrs bool) ([]*Node, error) {
+ 	var out []*Node
+ 	current := make(crdt.Attributes)
+ 	var run strings.Builder
+@@ -254,7 +221,6 @@ func readUnsharedText(text *crdt.YXmlText, copyAttrs bool, inexact *inexactNodes
+ 				return nil, err
+ 			}
+ 			out = append(out, n)
+-			inexact.found++
+ 		case *crdt.ContentFormat:
+ 			if content.Val == nil {
+ 				delete(current, content.Key)
+@@ -262,8 +228,6 @@ func readUnsharedText(text *crdt.YXmlText, copyAttrs bool, inexact *inexactNodes
+ 				current[content.Key] = content.Val
+ 			}
+ 			attrsDirty = true
+-		default:
+-			inexact.found++
+ 		}
+ 	}
+ 	if err := flush(); err != nil {
+diff --git a/packages/envoy/internal/dispatch/pmdoc/readback.go b/packages/envoy/internal/dispatch/pmdoc/readback.go
+index 9e60e60ce4..d97311c755 100644
+--- a/packages/envoy/internal/dispatch/pmdoc/readback.go
++++ b/packages/envoy/internal/dispatch/pmdoc/readback.go
+@@ -25,7 +25,7 @@ func (s skip) has(name string) bool { return s.all || s.names[name] }
+ type WrittenReadBack struct {
+ 	Markdown string
+ 	Tree     *Node
+-	schema   SchemaMark
++	manifest *compiledManifest
+ }
+ 
+ func ReadBack(doc *Node) (*Node, error) {
+@@ -83,7 +83,7 @@ func readBack(doc *Node, spanCells int, kept *WrittenReadBack) (*Node, error) {
+ }
+ 
+ func readKept(doc *Node, markdown string, kept *WrittenReadBack) (WrittenReadBack, error) {
+-	if kept != nil && kept.Tree != nil && kept.schema.Served() && kept.Markdown == markdown {
++	if kept != nil && kept.Tree != nil && kept.manifest == active.Load() && kept.Markdown == markdown {
+ 		return *kept, nil
+ 	}
+ 	read, err := readStored(doc, markdown)
+@@ -95,9 +95,9 @@ func readKept(doc *Node, markdown string, kept *WrittenReadBack) (WrittenReadBac
+ 
+ func readStored(doc *Node, markdown string) (WrittenReadBack, error) {
+ 	countReadBack(len(markdown))
+-	schema := MarkSchema()
++	manifest := active.Load()
+ 	back, err := ParseRendering(markdown)
+-	return WrittenReadBack{Markdown: markdown, Tree: back, schema: schema}, renderedNesting(doc, err)
++	return WrittenReadBack{Markdown: markdown, Tree: back, manifest: manifest}, renderedNesting(doc, err)
+ }
+ 
+ func NewMisread(before, after *Node) (string, error) {
+diff --git a/packages/envoy/internal/dispatch/pmdoc/render.go b/packages/envoy/internal/dispatch/pmdoc/render.go
+index ceffd01ffe..b3b33296a5 100644
+--- a/packages/envoy/internal/dispatch/pmdoc/render.go
++++ b/packages/envoy/internal/dispatch/pmdoc/render.go
+@@ -38,8 +38,6 @@ type renderer struct {
+ 	err                                error
+ 	blockOffsets                       []BlockOffset
+ 	layout                             *Layout
+-	rowLines                           map[*Node]string
+-	copied                             int
+ }
+ 
+ type BlockOffset struct {
+diff --git a/packages/envoy/internal/dispatch/pmdoc/render_table.go b/packages/envoy/internal/dispatch/pmdoc/render_table.go
+index c0ccb675ca..1167c8df62 100644
+--- a/packages/envoy/internal/dispatch/pmdoc/render_table.go
++++ b/packages/envoy/internal/dispatch/pmdoc/render_table.go
+@@ -31,11 +31,6 @@ func (r *renderer) table(table *Node, prefix string) {
+ }
+ 
+ func (r *renderer) tableRow(row *Node, cells []*Node, header bool, prefix string) {
+-	if line, unchanged := r.rowLines[row]; unchanged {
+-		r.writeSyntax(line)
+-		r.copied += len(line)
+-		return
+-	}
+ 	want := "table_cell"
+ 	rowType := "table_row"
+ 	if header {
+diff --git a/packages/envoy/internal/dispatch/pmdoc/run_segments_test.go b/packages/envoy/internal/dispatch/pmdoc/run_segments_test.go
+index bf6c71a0db..3872092b43 100644
+--- a/packages/envoy/internal/dispatch/pmdoc/run_segments_test.go
++++ b/packages/envoy/internal/dispatch/pmdoc/run_segments_test.go
+@@ -83,11 +83,11 @@ func TestAnEditBesideARunWrittenBySegmentsKeepsEveryOtherBlocksBytes(t *testing.
+ 			t.Fatal(err)
+ 		}
+ 		next := replaceBlocks(doc, map[int]*Node{edit.block: parsed.Children[edit.block]})
+-		spliced, _, _, ok := layout.Splice(markdown, offsets, changedRuns(len(doc.Children), []int{edit.block}), blocksOf(next), nil)
++		spliced, _, _, ok := layout.Splice(markdown, offsets, changedRuns(len(doc.Children), []int{edit.block}), func(index int) (*Node, error) { return next.Children[index], nil })
+ 		if !ok {
+ 			t.Fatalf("%s: Splice did not answer", edit.name)
+ 		}
+-		assertSpliceIsWhole(t, edit.name, markdown, offsets, layout, doc, next, changedRuns(len(doc.Children), []int{edit.block}))
++		assertSpliceIsWhole(t, edit.name, markdown, offsets, layout, next, changedRuns(len(doc.Children), []int{edit.block}))
+ 		for index := range len(layout.ends) {
+ 			if index == edit.block {
+ 				continue
+diff --git a/packages/envoy/internal/dispatch/pmdoc/table_rows.go b/packages/envoy/internal/dispatch/pmdoc/table_rows.go
+deleted file mode 100644
+index 190337e441..0000000000
+--- a/packages/envoy/internal/dispatch/pmdoc/table_rows.go
++++ /dev/null
+@@ -1,172 +0,0 @@
+-package pmdoc
+-
+-import (
+-	"iter"
+-	"slices"
+-	"strings"
+-)
+-
+-// ReadBackBlockPair is ReadBackBlock of before and of after, which are one block before and after
+-// an edit. Of two tables that differ only in some rows it reads the header and those rows, so what
+-// it costs follows the edit and not the length of the table. In the Block of such an answer each
+-// row that the edit left alone is the table's own node, whether it was read or not.
+-//
+-// Both answers are those of the whole tables where a row that it reads comes back otherwise than it
+-// was written, before the edit or after it, and where a row that it does not read can be written on
+-// more than one line. Such a row reads back as several, and moves the rows after it.
+-//
+-// The answers from the changed rows hold only together: neither says anything of a row that the
+-// edit left alone. Those of the whole blocks are what readBack answers for each. Such an answer
+-// holds alone, so a caller can keep it for the next edit of the same block.
+-func ReadBackBlockPair(before, after *Node, readBack func(*Node) BlockReadBack) (BlockReadBack, BlockReadBack) {
+-	if was, now, ok := unchangedRows(before, after); ok && keepsOneLineEach(before, was) {
+-		readBefore, beforeOK := readBackRows(before, was, now)
+-		readAfter, afterOK := readBackRows(after, now, was)
+-		if beforeOK && afterOK {
+-			return readBefore, readAfter
+-		}
+-	}
+-	return readBack(before), readBack(after)
+-}
+-
+-func unchangedRows(before, after *Node) (was, now []bool, ok bool) {
+-	if !plainTable(before) || !plainTable(after) || !before.Children[0].EqualWithBlockIDs(after.Children[0]) {
+-		return nil, nil, false
+-	}
+-	old, next := before.Children, after.Children
+-	was, now = make([]bool, len(old)), make([]bool, len(next))
+-	if len(old) == len(next) {
+-		for index := range old {
+-			same := old[index].EqualWithBlockIDs(next[index])
+-			was[index], now[index] = same, same
+-		}
+-		return was, now, true
+-	}
+-	shorter := min(len(old), len(next))
+-	start := 0
+-	for start < shorter && old[start].EqualWithBlockIDs(next[start]) {
+-		was[start], now[start] = true, true
+-		start++
+-	}
+-	for end := 1; end <= shorter-start && old[len(old)-end].EqualWithBlockIDs(next[len(next)-end]); end++ {
+-		was[len(old)-end], now[len(next)-end] = true, true
+-	}
+-	return was, now, true
+-}
+-
+-func rowPairs(was, now []bool) iter.Seq2[int, int] {
+-	return func(yield func(old, next int) bool) {
+-		old := 0
+-		for next, kept := range now {
+-			if !kept {
+-				continue
+-			}
+-			for !was[old] {
+-				old++
+-			}
+-			if !yield(old, next) {
+-				return
+-			}
+-			old++
+-		}
+-	}
+-}
+-
+-func plainTable(table *Node) bool {
+-	if table == nil || table.Type != "table" || len(table.Children) < 2 || table.Children[0].Type != "table_header_row" {
+-		return false
+-	}
+-	columns := len(table.Children[0].Children)
+-	return columns > 0 && !slices.ContainsFunc(table.Children, func(row *Node) bool {
+-		return len(row.Children) != columns || slices.ContainsFunc(row.Children, func(cell *Node) bool {
+-			spans := attrsOf[TableCellAttrs](cell.Attrs.Core)
+-			return IntOr(spans.Colspan, 1) != 1 || IntOr(spans.Rowspan, 1) != 1
+-		})
+-	})
+-}
+-
+-func rowsToRead(kept, other []bool) []int {
+-	var rows []int
+-	for index, unchanged := range kept {
+-		if !unchanged {
+-			rows = append(rows, index)
+-		}
+-	}
+-	if rows == nil {
+-		rows = []int{max(1, min(slices.Index(other, false), len(kept)-1))}
+-	}
+-	return rows
+-}
+-
+-func keepsOneLineEach(table *Node, kept []bool) bool {
+-	for index, row := range table.Children {
+-		if kept[index] && holdsLineEnd(row) {
+-			return false
+-		}
+-	}
+-	return true
+-}
+-
+-func holdsLineEnd(row *Node) bool {
+-	found := false
+-	see := func(value string) {
+-		found = found || strings.IndexByte(value, '\n') >= 0 || strings.IndexByte(value, '\r') >= 0
+-	}
+-	Walk(row, func(node *Node) bool {
+-		see(node.Text)
+-		switch node.Type {
+-		case "html":
+-			see(attrsOf[HTMLAttrs](node.Attrs.Core).Value.Value())
+-		case "image":
+-			image := attrsOf[ImageAttrs](node.Attrs.Core)
+-			see(image.Alt.Value())
+-			see(image.Title.Value())
+-		}
+-		for _, mark := range node.Marks {
+-			if mark.Type == "link" {
+-				see(attrsOf[LinkAttrs](mark.Attrs.Core).Title.Value())
+-			}
+-		}
+-		return !found
+-	})
+-	return found
+-}
+-
+-func readBackRows(table *Node, kept, other []bool) (BlockReadBack, bool) {
+-	rows := rowsToRead(kept, other)
+-	small := *table
+-	small.Children = []*Node{table.Children[0]}
+-	for _, row := range rows {
+-		small.Children = append(small.Children, table.Children[row])
+-	}
+-	read := ReadBackBlock(&small)
+-	if read.Read != nil || read.Shape != nil || read.Block == nil {
+-		return BlockReadBack{}, false
+-	}
+-	whole := *read.Block
+-	whole.Children = slices.Clone(table.Children)
+-	for index, row := range rows {
+-		if !kept[row] {
+-			whole.Children[row] = read.Block.Children[1+index]
+-		}
+-	}
+-	read.Block = &whole
+-	return read, true
+-}
+-
+-func unchangedRowLines(before, after, written *Node, markdown string) map[*Node]string {
+-	was, now, ok := unchangedRows(before, after)
+-	if !ok {
+-		return nil
+-	}
+-	lines := strings.Split(markdown, "\n")
+-	if len(lines) != len(before.Children)+1 {
+-		return nil
+-	}
+-	lines = slices.Delete(lines, 1, 2)
+-	unchanged := map[*Node]string{}
+-	for old, next := range rowPairs(was, now) {
+-		unchanged[written.Children[next]] = lines[old]
+-	}
+-	return unchanged
+-}
+diff --git a/packages/envoy/internal/dispatch/pmdoc/table_rows_hooks_test.go b/packages/envoy/internal/dispatch/pmdoc/table_rows_hooks_test.go
+deleted file mode 100644
+index c3fff37d6c..0000000000
+--- a/packages/envoy/internal/dispatch/pmdoc/table_rows_hooks_test.go
++++ /dev/null
+@@ -1,77 +0,0 @@
+-//go:build testhooks
+-
+-package pmdoc_test
+-
+-import (
+-	"fmt"
+-	"reflect"
+-	"testing"
+-
+-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
+-	"github.com/sjawhar/envoy/internal/testcleanup"
+-)
+-
+-//nolint:paralleltest // it counts the block work of the whole process (CountBlockWorkForTest), which a test beside it would add to.
+-func TestATablesSplicedRowsRenderAsTheWholeTable(t *testing.T) {
+-	const pairs = 500
+-	rendered := 0
+-	testcleanup.Add(t, pmdoc.CountBlockWorkForTest(func(bytes int) { rendered += bytes }))
+-	surroundings, err := pmdoc.Parse("A paragraph.\n\nAnother, with a note[^note].\n\n[^note]: The note.\n")
+-	if err != nil {
+-		t.Fatal(err)
+-	}
+-	around := func(table *pmdoc.Node) *pmdoc.Node {
+-		return &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{surroundings.Children[0], table, surroundings.Children[1], surroundings.Children[2]}}
+-	}
+-	reader := func(doc *pmdoc.Node) func(index int) (*pmdoc.Node, error) {
+-		return func(index int) (*pmdoc.Node, error) { return doc.Children[index], nil }
+-	}
+-	runs := []pmdoc.BlockRun{{Edit: pmdoc.BlockKept, Blocks: 1}, {Edit: pmdoc.BlockChanged, Blocks: 1}, {Edit: pmdoc.BlockKept, Blocks: 2}}
+-	spliced, short := 0, 0
+-	for seed := range uint64(pairs) {
+-		tables := pmdoctest.NewTables(seed)
+-		table := tables.Table()
+-		edited, edit := tables.Edit(table)
+-		name := fmt.Sprintf("seed %d, %s", seed, edit)
+-
+-		before, after := around(table), around(edited)
+-		markdown, offsets, layout, err := pmdoc.RenderWithLayout(before)
+-		if err != nil {
+-			t.Fatalf("%s: %v", name, err)
+-		}
+-		want, wantOffsets, wantLayout, err := pmdoc.RenderWithLayout(after)
+-		if err != nil {
+-			t.Fatalf("%s: %v", name, err)
+-		}
+-		work := map[string]int{}
+-		for _, splice := range []struct {
+-			name string
+-			was  func(index int) (*pmdoc.Node, error)
+-		}{{"with the table as it was", reader(before)}, {"without it", nil}} {
+-			rendered = 0
+-			got, gotOffsets, gotLayout, ok := layout.Splice(markdown, offsets, runs, reader(after), splice.was)
+-			work[splice.name] = rendered
+-			if !ok {
+-				continue
+-			}
+-			if got != want {
+-				t.Errorf("%s: the splice %s gives %q, the whole render %q", name, splice.name, got, want)
+-			}
+-			if !reflect.DeepEqual(gotOffsets, wantOffsets) || !reflect.DeepEqual(gotLayout, wantLayout) {
+-				t.Errorf("%s: the splice %s gives offsets %+v and layout %+v, the whole render %+v and %+v",
+-					name, splice.name, gotOffsets, gotLayout, wantOffsets, wantLayout)
+-			}
+-			if splice.was != nil {
+-				spliced++
+-			}
+-		}
+-		if work["with the table as it was"] < work["without it"] {
+-			short++
+-		}
+-	}
+-	t.Logf("%d pairs of tables: %d spliced, %d by their changed rows", pairs, spliced, short)
+-	if 3*short < pairs {
+-		t.Errorf("%d of %d tables were spliced by their changed rows, want at least a third", short, pairs)
+-	}
+-}
+diff --git a/packages/envoy/internal/dispatch/pmdoc/table_rows_test.go b/packages/envoy/internal/dispatch/pmdoc/table_rows_test.go
+deleted file mode 100644
+index 2c41a88869..0000000000
+--- a/packages/envoy/internal/dispatch/pmdoc/table_rows_test.go
++++ /dev/null
+@@ -1,208 +0,0 @@
+-package pmdoc_test
+-
+-import (
+-	"errors"
+-	"fmt"
+-	"slices"
+-	"testing"
+-
+-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
+-)
+-
+-func TestATablesChangedRowsReadBackAsTheWholeTable(t *testing.T) {
+-	t.Parallel()
+-	const pairs = 500
+-	short, refusals, settles := 0, 0, 0
+-	for seed := range uint64(pairs) {
+-		tables := pmdoctest.NewTables(seed)
+-		before := tables.Table()
+-		after, edit := tables.Edit(before)
+-		name := fmt.Sprintf("seed %d, %s", seed, edit)
+-
+-		shortBefore, shortAfter := pmdoc.ReadBackBlockPair(before, after, pmdoc.ReadBackBlock)
+-		wholeBefore, wholeAfter := pmdoc.ReadBackBlock(before), pmdoc.ReadBackBlock(after)
+-		if holdsOwnRow(before, shortBefore.Block) || holdsOwnRow(after, shortAfter.Block) {
+-			short++
+-		}
+-		for _, check := range []struct {
+-			name                    string
+-			pairBefore, pairAfter   error
+-			wholeBefore, wholeAfter error
+-		}{
+-			{"Read", shortBefore.Read, shortAfter.Read, wholeBefore.Read, wholeAfter.Read},
+-			{"Shape", shortBefore.Shape, shortAfter.Shape, wholeBefore.Shape, wholeAfter.Shape},
+-		} {
+-			got, want := refusalOf(check.pairBefore, check.pairAfter), refusalOf(check.wholeBefore, check.wholeAfter)
+-			if got != want {
+-				t.Errorf("%s: the pair's %s refuses the edit with %q, the whole tables' with %q", name, check.name, got, want)
+-			}
+-			if want != "" {
+-				refusals++
+-			}
+-		}
+-		if wholeAfter.Block == nil || shortAfter.Block == nil {
+-			if wholeAfter.Block != nil {
+-				t.Errorf("%s: the pair reads no table back, and the whole table reads back as one", name)
+-			}
+-			continue
+-		}
+-		want := settledBy(before, after, wholeBefore, wholeAfter)
+-		if got := settledBy(before, after, shortBefore, shortAfter); !got.EqualWithBlockIDs(want) {
+-			t.Errorf("%s: the edit settles otherwise by the pair than by the whole tables", name)
+-		}
+-		if !want.EqualWithBlockIDs(after) {
+-			settles++
+-		}
+-	}
+-	t.Logf("%d pairs of tables: %d read back by their changed rows, %d refusals, %d settled", pairs, short, refusals, settles)
+-	if 3*short < pairs {
+-		t.Errorf("%d of %d pairs were read back by their changed rows, want at least a third", short, pairs)
+-	}
+-	if refusals == 0 || settles < pairs/10 {
+-		t.Errorf("the pairs hold %d refusals and %d edits that settle an alignment, want some and at least %d", refusals, settles, pairs/10)
+-	}
+-}
+-
+-func TestADeletedRowLeavesTheRowBesideItAsItWas(t *testing.T) {
+-	t.Parallel()
+-	doc, err := pmdoc.Parse("| a | b |\n| :--- | --- |\n| c | d |\n| e | f |\n| g | h |\n")
+-	if err != nil {
+-		t.Fatal(err)
+-	}
+-	before := doc.Children[0]
+-	beside := before.Children[2].Children[0]
+-	core, ok := beside.Attrs.Core.(pmdoc.TableCellAttrs)
+-	if !ok {
+-		t.Fatalf("the cell holds attributes %#v, want a table cell's", beside.Attrs.Core)
+-	}
+-	core.Alignment = pmdoc.Some("right")
+-	beside.Attrs.Core = core
+-	after := &pmdoc.Node{Type: before.Type, Attrs: before.Attrs, Children: slices.Delete(slices.Clone(before.Children), 1, 2)}
+-
+-	readBefore, readAfter := pmdoc.ReadBackBlockPair(before, after, pmdoc.ReadBackBlock)
+-	if !holdsOwnRow(after, readAfter.Block) {
+-		t.Fatal("the pair read the whole table, want the row beside the gap alone")
+-	}
+-	for name, settled := range map[string]*pmdoc.Node{
+-		"the pair":         settledBy(before, after, readBefore, readAfter),
+-		"the whole tables": settledBy(before, after, pmdoc.ReadBackBlock(before), pmdoc.ReadBackBlock(after)),
+-	} {
+-		if !settled.EqualWithBlockIDs(after) {
+-			t.Errorf("by %s the deletion of a row changes a cell of the row beside it", name)
+-		}
+-	}
+-}
+-
+-func TestATableWithARowOnTwoLinesReadsBackWhole(t *testing.T) {
+-	t.Parallel()
+-	for index, split := range pmdoctest.LineEnds() {
+-		doc, err := pmdoc.Parse("| a |\n| :--- |\n| b |\n| c |\n| d |\n")
+-		if err != nil {
+-			t.Fatal(err)
+-		}
+-		before := doc.Children[0]
+-		before.Children[2].Children[0].Children[0].Children = []*pmdoc.Node{split}
+-		row := *before.Children[3]
+-		cell := *row.Children[0]
+-		core, ok := cell.Attrs.Core.(pmdoc.TableCellAttrs)
+-		if !ok {
+-			t.Fatalf("the cell holds attributes %#v, want a table cell's", cell.Attrs.Core)
+-		}
+-		core.Alignment = pmdoc.Some("right")
+-		cell.Attrs.Core = core
+-		row.Children = []*pmdoc.Node{&cell}
+-		after := &pmdoc.Node{Type: before.Type, Attrs: before.Attrs, Children: []*pmdoc.Node{before.Children[0], before.Children[1], before.Children[2], &row}}
+-
+-		wholeBefore, wholeAfter := pmdoc.ReadBackBlock(before), pmdoc.ReadBackBlock(after)
+-		if wholeBefore.Shape == nil || wholeAfter.Shape == nil {
+-			t.Errorf("node %d of LineEnds (%s) leaves its row on one line", index, split.Type)
+-		}
+-		readBefore, readAfter := pmdoc.ReadBackBlockPair(before, after, pmdoc.ReadBackBlock)
+-		if readBefore.Shape == nil || readAfter.Shape == nil || holdsOwnRow(after, readAfter.Block) {
+-			t.Errorf("node %d of LineEnds (%s): the pair reads the changed row alone beside a row on two lines", index, split.Type)
+-		}
+-		if !settledBy(before, after, readBefore, readAfter).EqualWithBlockIDs(settledBy(before, after, wholeBefore, wholeAfter)) {
+-			t.Errorf("node %d of LineEnds (%s): the edit settles otherwise by the pair than by the whole tables", index, split.Type)
+-		}
+-	}
+-}
+-
+-func TestARowPutInAgainWithOtherIDsCountsAsChanged(t *testing.T) {
+-	t.Parallel()
+-	doc, err := pmdoc.Parse("| a | b |\n| :--- | --- |\n| c | d |\n| e | f |\n| g | h |\n")
+-	if err != nil {
+-		t.Fatal(err)
+-	}
+-	before := doc.Children[0]
+-	misaligned := before.Children[2].Children[0]
+-	core, ok := misaligned.Attrs.Core.(pmdoc.TableCellAttrs)
+-	if !ok {
+-		t.Fatalf("the cell holds attributes %#v, want a table cell's", misaligned.Attrs.Core)
+-	}
+-	core.Alignment = pmdoc.Some("right")
+-	misaligned.Attrs.Core = core
+-
+-	again := *before.Children[2]
+-	again.Attrs.BlockID = pmdoc.Some("again")
+-	again.Children = slices.Clone(again.Children)
+-	for index, cell := range again.Children {
+-		put := *cell
+-		put.Attrs.BlockID = pmdoc.Some(fmt.Sprintf("again-%d", index))
+-		again.Children[index] = &put
+-	}
+-	last := *before.Children[3]
+-	cell := *last.Children[0]
+-	paragraph := *cell.Children[0]
+-	paragraph.Children = []*pmdoc.Node{{Type: "text", Text: "changed"}}
+-	cell.Children = []*pmdoc.Node{&paragraph}
+-	last.Children = []*pmdoc.Node{&cell, last.Children[1]}
+-	after := &pmdoc.Node{Type: before.Type, Attrs: before.Attrs, Children: []*pmdoc.Node{before.Children[0], before.Children[1], &again, &last}}
+-
+-	whole := settledBy(before, after, pmdoc.ReadBackBlock(before), pmdoc.ReadBackBlock(after))
+-	if whole.EqualWithBlockIDs(after) {
+-		t.Fatal("the whole tables settle nothing, so this edit shows no difference")
+-	}
+-	readBefore, readAfter := pmdoc.ReadBackBlockPair(before, after, pmdoc.ReadBackBlock)
+-	if !holdsOwnRow(after, readAfter.Block) {
+-		t.Fatal("the pair read the whole table, want its changed rows alone")
+-	}
+-	if !settledBy(before, after, readBefore, readAfter).EqualWithBlockIDs(whole) {
+-		t.Error("a row put in again with other ids settles otherwise by the pair than by the whole tables")
+-	}
+-}
+-
+-func settledBy(before, after *pmdoc.Node, readBefore, readAfter pmdoc.BlockReadBack) *pmdoc.Node {
+-	docOf := func(table *pmdoc.Node) *pmdoc.Node {
+-		return &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{table}}
+-	}
+-	settled := pmdoc.SettleDerived(docOf(before), docOf(after), func(block *pmdoc.Node) pmdoc.BlockReadBack {
+-		if block == before {
+-			return readBefore
+-		}
+-		return readAfter
+-	})
+-	return settled.Children[0]
+-}
+-
+-func holdsOwnRow(table, back *pmdoc.Node) bool {
+-	if back == nil || len(back.Children) != len(table.Children) {
+-		return false
+-	}
+-	for index, row := range table.Children[1:] {
+-		if back.Children[1+index] == row {
+-			return true
+-		}
+-	}
+-	return false
+-}
+-
+-func refusalOf(before, after error) string {
+-	switch {
+-	case errors.Is(before, pmdoc.ErrTablePadding):
+-		return before.Error()
+-	case before != nil || after == nil:
+-		return ""
+-	}
+-	return after.Error()
+-}
+diff --git a/packages/envoy/internal/dispatch/pmdoc/unchanged_elements_test.go b/packages/envoy/internal/dispatch/pmdoc/unchanged_elements_test.go
+deleted file mode 100644
+index 0851fee448..0000000000
+--- a/packages/envoy/internal/dispatch/pmdoc/unchanged_elements_test.go
++++ /dev/null
+@@ -1,529 +0,0 @@
+-package pmdoc
+-
+-import (
+-	"bytes"
+-	"fmt"
+-	"math"
+-	"math/rand/v2"
+-	"slices"
+-	"strings"
+-	"testing"
+-
+-	"github.com/reearth/ygo/crdt"
+-)
+-
+-func storedParagraph(id string, texts ...string) *crdt.YXmlElement {
+-	paragraph := crdt.NewYXmlElement("paragraph")
+-	paragraph.SetAttributeValue(nil, BlockIDAttr, id)
+-	for index, words := range texts {
+-		text := crdt.NewYXmlText()
+-		text.Insert(nil, 0, words, nil)
+-		paragraph.InsertText(nil, index, text)
+-	}
+-	return paragraph
+-}
+-
+-type storedDocument struct {
+-	name string
+-	doc  *crdt.Doc
+-}
+-
+-func inexactDocuments(t *testing.T) []storedDocument {
+-	t.Helper()
+-	textElement := storedParagraph("odd", "a")
+-	textElement.InsertElement(nil, 1, crdt.NewYXmlElement("text"))
+-	var documents []storedDocument
+-	for _, odd := range []struct {
+-		name    string
+-		element *crdt.YXmlElement
+-	}{
+-		{"an emptied text", storedParagraph("odd", "")},
+-		{"two texts side by side", storedParagraph("odd", "a", "b")},
+-		{"an element of the type text", textElement},
+-	} {
+-		doc := crdt.New(crdt.WithClientID(1))
+-		fragment := doc.GetXmlFragment("prosemirror")
+-		doc.Transact(func(txn *crdt.Transaction) {
+-			fragment.InsertElement(txn, 0, storedParagraph("first", "First."))
+-			fragment.InsertElement(txn, 1, odd.element)
+-			fragment.InsertElement(txn, 2, storedParagraph("last", "Last."))
+-		})
+-		documents = append(documents, storedDocument{odd.name, doc})
+-	}
+-	ask, err := Parse(":::ask{#ask-1 urgency=\"med\" multiple=\"false\"}\nWhich one?\n:::\n\nAfter.\n")
+-	if err != nil {
+-		t.Fatal(err)
+-	}
+-	doc, fragment := writeTree(t, ask, crdt.WithClientID(1))
+-	doc.Transact(func(txn *crdt.Transaction) {
+-		fragment.Children()[0].(*crdt.YXmlElement).DeleteAttribute(txn, "multiple")
+-	})
+-	return append(documents, storedDocument{"an ask without an attribute that has a written default", doc})
+-}
+-
+-func assertInexactNodesAreTheUnequalOnes(t *testing.T, name string, fragment *crdt.YXmlFragment, node *Node, inexact map[*Node]bool) {
+-	t.Helper()
+-	var elements []*crdt.YXmlElement
+-	for _, child := range fragment.Children() {
+-		if element, ok := child.(*crdt.YXmlElement); ok && element.NodeName != "text" {
+-			elements = append(elements, element)
+-		}
+-	}
+-	nodes := slices.DeleteFunc(slices.Clone(node.Children), func(child *Node) bool { return child.Type == "text" })
+-	if len(elements) != len(nodes) {
+-		t.Fatalf("%s: %s %q holds %d elements and was read with %d nodes", name, node.Type, node.ID(), len(elements), len(nodes))
+-	}
+-	for index, element := range elements {
+-		if equal := equalYElementPNode(element, nodes[index], nil); equal == inexact[nodes[index]] {
+-			t.Errorf("%s: %s %q equals its element: %t, and the read calls it inexact: %t",
+-				name, nodes[index].Type, nodes[index].ID(), equal, inexact[nodes[index]])
+-		}
+-		assertInexactNodesAreTheUnequalOnes(t, name, &element.YXmlFragment, nodes[index], inexact)
+-	}
+-}
+-
+-func inexactNodesOf(t *testing.T, name string, doc *crdt.Doc) (inexact int, read bool) {
+-	t.Helper()
+-	fragment := doc.GetXmlFragment("prosemirror")
+-	valid, err := ReadUnshared(fragment)
+-	if err != nil {
+-		return 0, false
+-	}
+-	assertInexactNodesAreTheUnequalOnes(t, name, fragment, valid.Node(), valid.inexact.nodes)
+-	return len(valid.inexact.nodes), true
+-}
+-
+-func TestAReadCallsInexactEachNodeThatDiffersFromItsElement(t *testing.T) {
+-	t.Parallel()
+-	written, exact := 0, 0
+-	for _, corpus := range corpusMarkdown(t) {
+-		tree, err := Parse(corpus.markdown)
+-		if err != nil {
+-			continue
+-		}
+-		inexact, read := inexactNodesOf(t, corpus.name, updatedDoc(t, tree))
+-		if !read {
+-			t.Errorf("%s: the document that Update wrote is refused", corpus.name)
+-		}
+-		written++
+-		if inexact == 0 {
+-			exact++
+-		}
+-	}
+-	if 10*exact < 9*written {
+-		t.Errorf("%d of the %d corpus documents were read exactly, want at least nine in ten", exact, written)
+-	}
+-	for _, fixture := range loadFixtures(t) {
+-		browser := crdt.New()
+-		if err := crdt.ApplyUpdateV1(browser, fixture.YjsUpdateV1, nil); err != nil {
+-			t.Fatalf("%s: %v", fixture.Name, err)
+-		}
+-		inexactNodesOf(t, fixture.Name, browser)
+-	}
+-	for _, test := range textScriptCases() {
+-		inexactNodesOf(t, test.name, runTextScript(test.script))
+-	}
+-	for _, test := range itemsCases() {
+-		inexactNodesOf(t, test.name, itemsDoc(test.items()...))
+-	}
+-	for _, document := range inexactDocuments(t) {
+-		if inexact, read := inexactNodesOf(t, document.name, document.doc); !read || inexact != 1 {
+-			t.Errorf("%s: read %t with %d inexact nodes, want one", document.name, read, inexact)
+-		}
+-	}
+-}
+-
+-func elementsIn(fragment *crdt.YXmlFragment) []*crdt.YXmlElement {
+-	var elements []*crdt.YXmlElement
+-	for _, child := range fragment.Children() {
+-		if element, ok := child.(*crdt.YXmlElement); ok {
+-			elements = append(append(elements, element), elementsIn(&element.YXmlFragment)...)
+-		}
+-	}
+-	return elements
+-}
+-
+-func TestAReadOfAnOddAttributeCallsInexactEachNodeThatDiffersFromItsElement(t *testing.T) {
+-	t.Parallel()
+-	tree, err := Parse("# Heading\n\n3. one\n4. two\n\n- [x] done\n\n" +
+-		"| a | b |\n| --- | :-: |\n| ![alt](https://example.com/a.png \"title\") | <b>c</b> |\n\n" +
+-		"```go\ncode\n```\n\nwords  \nafter[^n]\n\n[^n]: Note.\n\n:::callout{kind=\"note\" title=\"Odd\"}\nBody.\n:::\n")
+-	if err != nil {
+-		t.Fatal(err)
+-	}
+-	values := []any{nil, 7, 1.5, math.NaN(), "odd", true, []any{"x", 2.5, nil}, []any{}, map[string]any{"a": nil}, map[string]any{}}
+-	_, plain := writeTree(t, tree, crdt.WithClientID(1))
+-	documents, readable := 0, 0
+-	for index, element := range elementsIn(plain) {
+-		for name := range element.GetAttributeValues() {
+-			for _, value := range values {
+-				doc, fragment := writeTree(t, tree, crdt.WithClientID(1))
+-				doc.Transact(func(txn *crdt.Transaction) {
+-					elementsIn(fragment)[index].SetAttributeValue(txn, name, value)
+-				})
+-				documents++
+-				if _, read := inexactNodesOf(t, fmt.Sprintf("%s with %s %#v", element.NodeName, name, value), doc); read {
+-					readable++
+-				}
+-			}
+-		}
+-	}
+-	if 2*readable < documents {
+-		t.Errorf("%d of %d documents with an odd attribute were read, want at least half", readable, documents)
+-	}
+-}
+-
+-func TestOnlyADocumentReadFromItsElementsSaysWhichNodesAreInexact(t *testing.T) {
+-	t.Parallel()
+-	tree, err := Parse("First.\n\nLast.\n")
+-	if err != nil {
+-		t.Fatal(err)
+-	}
+-	_, fragment := writeTree(t, tree, crdt.WithClientID(1))
+-	before, err := ValidateReadDocument(tree)
+-	if err != nil {
+-		t.Fatal(err)
+-	}
+-	runs := (&RenderedDocument{Tree: tree}).RunsTo(tree)
+-	if unchanged := unchangedElements(fragment, before, runs, tree); len(unchanged) != 0 {
+-		t.Errorf("%d nodes of a document that was not read from the fragment are taken as unchanged", len(unchanged))
+-	}
+-}
+-
+-type twinDocuments struct {
+-	t               *testing.T
+-	whole, skipping *crdt.Doc
+-}
+-
+-func newTwinDocuments(t *testing.T, stored *crdt.Doc) twinDocuments {
+-	t.Helper()
+-	update := crdt.EncodeStateAsUpdateV1(stored, nil)
+-	twin := func() *crdt.Doc {
+-		doc := crdt.New(crdt.WithClientID(2))
+-		if err := crdt.ApplyUpdateV1(doc, update, nil); err != nil {
+-			t.Fatalf("copy the stored document: %v", err)
+-		}
+-		return doc
+-	}
+-	return twinDocuments{t: t, whole: twin(), skipping: twin()}
+-}
+-
+-func (d twinDocuments) write(name string, edit func(stored *Node) *Node) (want *Node, unchanged map[*Node]*crdt.YXmlElement) {
+-	d.t.Helper()
+-	wholeFragment, fragment := d.whole.GetXmlFragment("prosemirror"), d.skipping.GetXmlFragment("prosemirror")
+-	before, err := ReadUnshared(fragment)
+-	if err != nil {
+-		d.t.Fatalf("%s: read the stored document: %v", name, err)
+-	}
+-	valid, err := ValidateDocument(edit(before.Node()), "a test's edit")
+-	if err != nil {
+-		return nil, nil
+-	}
+-	want = valid.Node()
+-	runs := (&RenderedDocument{Tree: before.Node()}).RunsTo(want)
+-	unchanged = unchangedElements(fragment, before, runs, want)
+-	for node, element := range unchanged {
+-		if !equalYElementPNode(element, node, nil) {
+-			d.t.Errorf("%s: the write skips %s %q, which differs from its stored element", name, node.Type, node.ID())
+-		}
+-	}
+-	wholeErr := d.whole.TransactE(func(txn *crdt.Transaction) error {
+-		return UpdateDocument(txn, wholeFragment, valid, before.Node())
+-	})
+-	skippingErr := d.skipping.TransactE(func(txn *crdt.Transaction) error {
+-		return UpdateEditedDocument(txn, fragment, before, runs, valid, before.Node())
+-	})
+-	if fmt.Sprint(wholeErr) != fmt.Sprint(skippingErr) {
+-		d.t.Errorf("%s: the write that skips ends with %v, the whole compare with %v", name, skippingErr, wholeErr)
+-	}
+-	if !bytes.Equal(crdt.EncodeStateAsUpdateV1(d.whole, nil), crdt.EncodeStateAsUpdateV1(d.skipping, nil)) {
+-		d.t.Errorf("%s: the write that skips stores another update than the whole compare", name)
+-	}
+-	return want, unchanged
+-}
+-
+-func TestAWriteSkipsWhatTheEditLeftAlone(t *testing.T) {
+-	t.Parallel()
+-	const table = "Intro.\n\n| A | B |\n| --- | --- |\n| a1 | b1 |\n| a2 | b2 |\n| a3 | b3 |\n| a4 | b4 |\n\nAfter.\n"
+-	at := func(doc *Node, path []int) *Node {
+-		node := doc
+-		for _, index := range path {
+-			node = node.Children[index]
+-		}
+-		return node
+-	}
+-	change := func(path ...int) func(*Node) {
+-		return func(doc *Node) { at(doc, path).Children = []*Node{{Type: "text", Text: "changed"}} }
+-	}
+-	for _, test := range []struct {
+-		name     string
+-		markdown string
+-		unnamed  []int
+-		emptied  [][]int
+-		edit     func(doc *Node)
+-		skips    [][]int
+-	}{
+-		{"a block changed between two others", "First.\n\nSecond.\n\nThird.\n", nil, nil, change(1), [][]int{{0}, {2}}},
+-		{"a list whose item had no id before the edit", "- a\n- b\n\nSecond.\n\nThird.\n", []int{0, 1}, nil, change(1), [][]int{{2}}},
+-		{"a block beside an emptied one", "First.\n\nSecond.\n\nThird.\n", nil, [][]int{{0}}, change(1), [][]int{{2}}},
+-		{"blocks between an emptied one and the change", "First.\n\nSecond.\n\nThird.\n\nFourth.\n", nil, [][]int{{0}}, change(3), [][]int{{1}, {2}}},
+-		{"a table with a changed cell", table, nil, nil, change(1, 2, 1, 0), [][]int{{0}, {1, 0}, {1, 1}, {1, 3}, {1, 4}, {2}}},
+-		{"a table with emptied cells and a changed one", table, nil, [][]int{{1, 1, 0, 0}, {1, 3, 1, 0}}, change(1, 4, 1, 0), [][]int{{0}, {1, 0}, {1, 2}, {2}}},
+-		{"a table with an emptied cell in the changed row", table, nil, [][]int{{1, 2, 0, 0}}, change(1, 2, 1, 0), [][]int{{0}, {1, 0}, {1, 1}, {1, 3}, {1, 4}, {2}}},
+-		{"a table that lost a row", table, nil, [][]int{{1, 1, 0, 0}}, func(doc *Node) {
+-			doc.Children[1].Children = slices.Delete(doc.Children[1].Children, 2, 3)
+-		}, [][]int{{0}, {1, 0}, {1, 2}, {1, 3}, {2}}},
+-		{"a table that gained a row", table, nil, [][]int{{1, 3, 0, 0}}, func(doc *Node) {
+-			row := cloneNode(doc.Children[1].Children[2])
+-			Walk(row, func(node *Node) bool {
+-				node.Attrs.BlockID = Attr[string]{}
+-				return true
+-			})
+-			doc.Children[1].Children = slices.Insert(doc.Children[1].Children, 2, row)
+-			EnsureBlockIDs(doc)
+-		}, [][]int{{0}, {1, 0}, {1, 1}, {1, 3}, {1, 5}, {2}}},
+-		{"a table whose header changed", table, nil, nil, change(1, 0, 0, 0), [][]int{{0}, {2}}},
+-	} {
+-		t.Run(test.name, func(t *testing.T) {
+-			tree, err := ParseWithBlockIDs(test.markdown, counterBlockIDs())
+-			if err != nil {
+-				t.Fatal(err)
+-			}
+-			if test.unnamed != nil {
+-				at(tree, test.unnamed).Attrs.BlockID = Attr[string]{}
+-			}
+-			doc, fragment := writeTree(t, tree, crdt.WithClientID(1))
+-			if test.emptied != nil {
+-				for _, path := range test.emptied {
+-					at(tree, path).Children = nil
+-				}
+-				writeUpdate(t, doc, fragment, tree)
+-			}
+-			want, unchanged := newTwinDocuments(t, doc).write(test.name, func(stored *Node) *Node {
+-				edited := cloneNode(stored)
+-				EnsureBlockIDs(edited)
+-				test.edit(edited)
+-				return edited
+-			})
+-			if want == nil {
+-				t.Fatal("the edited document is refused")
+-			}
+-			skips := make(map[*Node]bool)
+-			for _, path := range test.skips {
+-				node := at(want, path)
+-				skips[node] = true
+-				if unchanged[node] == nil {
+-					t.Errorf("the write compares %s %v, which the edit left alone", node.Type, path)
+-				}
+-			}
+-			for node := range unchanged {
+-				if !skips[node] {
+-					t.Errorf("the write skips %s %q, want it compared", node.Type, node.ID())
+-				}
+-			}
+-		})
+-	}
+-}
+-
+-func TestAWriteThatSkipsUnchangedBlocksStoresTheSameUpdate(t *testing.T) {
+-	t.Parallel()
+-	type source struct {
+-		name   string
+-		doc    *Node
+-		trials int
+-		large  bool
+-	}
+-	editor := &blockEditor{t: t, random: rand.New(rand.NewPCG(7, 1))}
+-	sources := []source{
+-		{"a small generated document", generatedDocument(t, 1), 40, false},
+-		{"a large generated document", generatedDocument(t, 20_000), 40, true},
+-	}
+-	for _, corpus := range corpusMarkdown(t) {
+-		if doc, err := Parse(corpus.markdown); err == nil && len(doc.Children) > 0 {
+-			sources = append(sources, source{corpus.name, doc, 1, false})
+-		}
+-	}
+-	edits, written, turn := 0, 0, 0
+-	for _, source := range sources {
+-		for trial := range source.trials {
+-			before := cloneNode(source.doc)
+-			ensureBlockIDs(before, editor.mint)
+-			switch turn++; turn % 4 {
+-			case 2:
+-				editor.dropNestedID(before)
+-			case 3:
+-				editor.breakIDs(before)
+-			}
+-			stored, _ := writeTree(t, before, crdt.WithClientID(1))
+-			twins := newTwinDocuments(t, stored)
+-			for range 2 {
+-				var kinds []string
+-				edits++
+-				want, unchanged := twins.write(fmt.Sprintf("%s, trial %d", source.name, trial), func(stored *Node) *Node {
+-					named := cloneNode(stored)
+-					ensureBlockIDs(named, editor.mint)
+-					var after *Node
+-					after, kinds = editor.edit(named, 1+editor.random.IntN(3))
+-					return after
+-				})
+-				if want == nil {
+-					continue
+-				}
+-				written++
+-				if source.large && len(unchanged) == 0 {
+-					t.Errorf("%s, trial %d, %v: the write skips no block", source.name, trial, kinds)
+-				}
+-				if t.Failed() {
+-					t.Fatalf("%s, trial %d: the edits were %v", source.name, trial, kinds)
+-				}
+-			}
+-		}
+-	}
+-	if 4*written < edits {
+-		t.Errorf("%d of %d edits were written, want at least a quarter", written, edits)
+-	}
+-}
+-
+-func (e *blockEditor) dropNestedID(doc *Node) {
+-	nested := collect(doc, func(node *Node) bool { return node.ID() != "" && !slices.Contains(doc.Children, node) })
+-	if len(nested) == 0 {
+-		return
+-	}
+-	node := nested[e.random.IntN(len(nested))]
+-	id := node.Attrs.BlockID
+-	node.Attrs.BlockID = Attr[string]{}
+-	if doc.Validate() != nil {
+-		node.Attrs.BlockID = id
+-	}
+-}
+-
+-func TestAWriteIntoAnInexactDocumentStoresTheSameUpdate(t *testing.T) {
+-	t.Parallel()
+-	documents := inexactDocuments(t)
+-	for _, test := range textScriptCases() {
+-		doc := runTextScript(test.script)
+-		fragment := doc.GetXmlFragment("prosemirror")
+-		doc.Transact(func(txn *crdt.Transaction) {
+-			fragment.Children()[0].(*crdt.YXmlElement).SetAttributeValue(txn, BlockIDAttr, "script")
+-		})
+-		if _, err := ReadUnshared(fragment); err == nil {
+-			documents = append(documents, storedDocument{test.name, doc})
+-		}
+-	}
+-	for _, document := range documents {
+-		twins := newTwinDocuments(t, document.doc)
+-		for _, position := range []string{"first", "last"} {
+-			added := &Node{Type: "paragraph", Children: []*Node{{Type: "text", Text: "Added " + position + "."}}}
+-			want, _ := twins.write(document.name+", a block added "+position, func(stored *Node) *Node {
+-				edited := cloneNode(stored)
+-				if position == "first" {
+-					edited.Children = slices.Insert(edited.Children, 0, added)
+-				} else {
+-					edited.Children = append(edited.Children, added)
+-				}
+-				EnsureBlockIDs(edited)
+-				return edited
+-			})
+-			if want == nil {
+-				t.Errorf("%s: the document with a block added %s is refused", document.name, position)
+-			}
+-		}
+-	}
+-}
+-
+-func tableOf(t *testing.T, rows, columns int) *Node {
+-	t.Helper()
+-	var markdown strings.Builder
+-	markdown.WriteString("Intro.\n\n" + strings.Repeat("| head ", columns) + "|\n" + strings.Repeat("| --- ", columns) + "|\n")
+-	for row := range rows {
+-		for column := range columns {
+-			fmt.Fprintf(&markdown, "| r%dc%d **bold** `code` ", row, column)
+-		}
+-		markdown.WriteString("|\n")
+-	}
+-	markdown.WriteString("\nAfter.\n")
+-	tree, err := Parse(markdown.String())
+-	if err != nil {
+-		t.Fatal(err)
+-	}
+-	return tree
+-}
+-
+-func emptyStored(t *testing.T, doc *crdt.Doc, fragment *crdt.YXmlFragment, tree, node *Node) {
+-	t.Helper()
+-	node.Children = nil
+-	writeUpdate(t, doc, fragment, tree)
+-	if valid, err := ReadUnshared(fragment); err != nil || len(valid.inexact.nodes) == 0 {
+-		t.Fatalf("the emptied %s left no inexact node (%v)", node.Type, err)
+-	}
+-}
+-
+-func childrenListedBy(t *testing.T, doc *crdt.Doc, fragment *crdt.YXmlFragment, edit func(doc *Node)) uint64 {
+-	t.Helper()
+-	before, err := ReadUnshared(fragment)
+-	if err != nil {
+-		t.Fatal(err)
+-	}
+-	edited := cloneNode(before.Node())
+-	edit(edited)
+-	want, err := ValidateDocument(edited, "a test's edit")
+-	if err != nil {
+-		t.Fatal(err)
+-	}
+-	runs := (&RenderedDocument{Tree: before.Node()}).RunsTo(edited)
+-	from := UpdateWork()
+-	if err := doc.TransactE(func(txn *crdt.Transaction) error {
+-		return UpdateEditedDocument(txn, fragment, before, runs, want, before.Node())
+-	}); err != nil {
+-		t.Fatal(err)
+-	}
+-	listed := UpdateWork() - from
+-	requireUpdateReadBack(t, fragment, edited)
+-	return listed
+-}
+-
+-//nolint:paralleltest // it counts the children that the writes of the whole process list (UpdateWork).
+-func TestAnEditOfOneCellListsTheOtherRowsAndNotTheirCells(t *testing.T) {
+-	const short, long, listsOfTheTable = 186, 787, 6
+-	for _, emptied := range []bool{false, true} {
+-		for _, columns := range []int{2, 8} {
+-			listed := func(rows int) uint64 {
+-				tree := tableOf(t, rows, columns)
+-				doc, fragment := writeTree(t, tree, crdt.WithClientID(1))
+-				if emptied {
+-					emptyStored(t, doc, fragment, tree, tree.Children[1].Children[1].Children[0].Children[0])
+-				}
+-				return childrenListedBy(t, doc, fragment, func(doc *Node) {
+-					row := doc.Children[1].Children[rows]
+-					row.Children[columns-1].Children[0].Children = []*Node{{Type: "text", Text: "changed"}}
+-				})
+-			}
+-			if grown := listed(long) - listed(short); grown > listsOfTheTable*(long-short) {
+-				t.Errorf("%d columns, a cell emptied %t: %d more rows made the write list %d more children, want at most %d a row",
+-					columns, emptied, long-short, grown, listsOfTheTable)
+-			}
+-		}
+-	}
+-}
+-
+-//nolint:paralleltest // it counts the children that the writes of the whole process list (UpdateWork).
+-func TestAnEditOfOneBlockListsNothingInTheOthers(t *testing.T) {
+-	for _, emptied := range []bool{false, true} {
+-		listed := func(items int) uint64 {
+-			tree, err := Parse("Intro.\n\n" + strings.Repeat("- an item\n", items) + "\nAfter.\n")
+-			if err != nil {
+-				t.Fatal(err)
+-			}
+-			doc, fragment := writeTree(t, tree, crdt.WithClientID(1))
+-			if emptied {
+-				emptyStored(t, doc, fragment, tree, tree.Children[0])
+-			}
+-			return childrenListedBy(t, doc, fragment, func(doc *Node) {
+-				doc.Children[2].Children = []*Node{{Type: "text", Text: "changed"}}
+-			})
+-		}
+-		if short, long := listed(5), listed(500); long != short {
+-			t.Errorf("a block emptied %t: beside a list of 500 items the write lists %d children, beside one of 5 items %d", emptied, long, short)
+-		}
+-	}
+-}
+diff --git a/packages/envoy/internal/dispatch/pmdoc/unchanged_rows_test.go b/packages/envoy/internal/dispatch/pmdoc/unchanged_rows_test.go
+deleted file mode 100644
+index 03b994e833..0000000000
+--- a/packages/envoy/internal/dispatch/pmdoc/unchanged_rows_test.go
++++ /dev/null
+@@ -1,79 +0,0 @@
+-package pmdoc_test
+-
+-import (
+-	"bytes"
+-	"fmt"
+-	"testing"
+-
+-	"github.com/reearth/ygo/crdt"
+-
+-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
+-)
+-
+-func TestAWriteThatSkipsUnchangedRowsStoresTheSameUpdate(t *testing.T) {
+-	t.Parallel()
+-	const tables, editsOfEach = 300, 2
+-	for seed := range uint64(tables) {
+-		random := pmdoctest.NewTables(seed)
+-		doc, err := pmdoc.Parse("A paragraph.\n\nAnother.\n")
+-		if err != nil {
+-			t.Fatal(err)
+-		}
+-		table := random.Table()
+-		doc.Children = []*pmdoc.Node{doc.Children[0], table, doc.Children[1]}
+-		stored := crdt.New(crdt.WithClientID(1))
+-		storedFragment := stored.GetXmlFragment("prosemirror")
+-		store := func() {
+-			if err := stored.TransactE(func(txn *crdt.Transaction) error { return pmdoc.Update(txn, storedFragment, doc) }); err != nil {
+-				t.Fatalf("seed %d: store the table: %v", seed, err)
+-			}
+-		}
+-		store()
+-		if seed%2 == 1 {
+-			for index, row := range table.Children[1:] {
+-				if index%5 == 0 && len(row.Children) > 0 {
+-					row.Children[0].Children[0].Children = nil
+-				}
+-			}
+-			store()
+-		}
+-
+-		update := crdt.EncodeStateAsUpdateV1(stored, nil)
+-		whole, skipping := crdt.New(crdt.WithClientID(2)), crdt.New(crdt.WithClientID(2))
+-		for _, twin := range []*crdt.Doc{whole, skipping} {
+-			if err := crdt.ApplyUpdateV1(twin, update, nil); err != nil {
+-				t.Fatalf("seed %d: copy the stored table: %v", seed, err)
+-			}
+-		}
+-		wholeFragment, skippingFragment := whole.GetXmlFragment("prosemirror"), skipping.GetXmlFragment("prosemirror")
+-		for turn := range editsOfEach {
+-			before, err := pmdoc.ReadUnshared(skippingFragment)
+-			if err != nil {
+-				t.Fatalf("seed %d: read the stored table: %v", seed, err)
+-			}
+-			held := before.Node()
+-			edited, edit := random.Edit(held.Children[1])
+-			name := fmt.Sprintf("seed %d, edit %d, %s", seed, turn, edit)
+-			after := &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{held.Children[0], edited, held.Children[2]}}
+-			want, err := pmdoc.ValidateDocument(after, "a test's edit")
+-			if err != nil {
+-				t.Fatalf("%s: %v", name, err)
+-			}
+-			runs := (&pmdoc.RenderedDocument{Tree: held}).RunsTo(after)
+-			if err := whole.TransactE(func(txn *crdt.Transaction) error {
+-				return pmdoc.UpdateDocument(txn, wholeFragment, want, held)
+-			}); err != nil {
+-				t.Fatalf("%s: write with the whole compare: %v", name, err)
+-			}
+-			if err := skipping.TransactE(func(txn *crdt.Transaction) error {
+-				return pmdoc.UpdateEditedDocument(txn, skippingFragment, before, runs, want, held)
+-			}); err != nil {
+-				t.Fatalf("%s: write without the unchanged rows: %v", name, err)
+-			}
+-			if !bytes.Equal(crdt.EncodeStateAsUpdateV1(whole, nil), crdt.EncodeStateAsUpdateV1(skipping, nil)) {
+-				t.Fatalf("%s: the write without the unchanged rows stores another update than the whole compare", name)
+-			}
+-		}
+-	}
+-}
+diff --git a/packages/envoy/internal/dispatch/pmdoc/update.go b/packages/envoy/internal/dispatch/pmdoc/update.go
+index 991d7a66e7..2f23608b65 100644
+--- a/packages/envoy/internal/dispatch/pmdoc/update.go
++++ b/packages/envoy/internal/dispatch/pmdoc/update.go
+@@ -21,7 +21,7 @@ func Update(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node) error {
+ 	if err := want.Validate(); err != nil {
+ 		return err
+ 	}
+-	return writeDocument(txn, frag, want, heldInFragment(frag), nil)
++	return writeDocument(txn, frag, want, heldInFragment(frag))
+ }
+ 
+ func UpdateHolding(txn *crdt.Transaction, frag *crdt.YXmlFragment, want, held *Node) error {
+@@ -31,26 +31,14 @@ func UpdateHolding(txn *crdt.Transaction, frag *crdt.YXmlFragment, want, held *N
+ 	if err := want.Validate(); err != nil {
+ 		return err
+ 	}
+-	return writeDocument(txn, frag, want, func() *Node { return held }, nil)
++	return writeDocument(txn, frag, want, func() *Node { return held })
+ }
+ 
+ func UpdateDocument(txn *crdt.Transaction, frag *crdt.YXmlFragment, want ValidDocument, held *Node) error {
+ 	if err := updateShape(txn, frag, want.doc); err != nil {
+ 		return err
+ 	}
+-	return writeDocument(txn, frag, want.doc, func() *Node { return held }, nil)
+-}
+-
+-// UpdateEditedDocument writes what UpdateDocument writes, for an edit that made want of before, and
+-// does not compare the top-level blocks and the table rows that the edit left alone. before is what
+-// ReadUnshared read from frag, and neither may have changed since. runs is what
+-// RenderedDocument.RunsTo answered for the edit. Where before was made another way, or runs do not
+-// lead from it to want, the whole document is compared.
+-func UpdateEditedDocument(txn *crdt.Transaction, frag *crdt.YXmlFragment, before ValidDocument, runs []BlockRun, want ValidDocument, held *Node) error {
+-	if err := updateShape(txn, frag, want.doc); err != nil {
+-		return err
+-	}
+-	return writeDocument(txn, frag, want.doc, func() *Node { return held }, unchangedElements(frag, before, runs, want.doc))
++	return writeDocument(txn, frag, want.doc, func() *Node { return held })
+ }
+ 
+ func updateShape(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node) error {
+@@ -63,82 +51,14 @@ func updateShape(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node) err
+ 	return nil
+ }
+ 
+-func writeDocument(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node, held func() *Node, unchanged map[*Node]*crdt.YXmlElement) error {
++func writeDocument(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node, held func() *Node) error {
+ 	if err := refuseUncreatable(want.Children, held); err != nil {
+ 		return err
+ 	}
+-	buffers := writeBuffers{unchanged: unchanged}
++	var buffers writeBuffers
+ 	return updateChildren(txn, frag, want.Children, &buffers)
+ }
+ 
+-func unchangedElements(frag *crdt.YXmlFragment, before ValidDocument, runs []BlockRun, want *Node) map[*Node]*crdt.YXmlElement {
+-	if before.inexact == nil {
+-		return nil
+-	}
+-	old, next := before.doc.Children, want.Children
+-	if blocks, ok := newBlocks(runs, len(old)); !ok || blocks != len(next) {
+-		return nil
+-	}
+-	elements, ok := elementsOf(frag, old)
+-	if !ok {
+-		return nil
+-	}
+-	unchanged := make(map[*Node]*crdt.YXmlElement, len(next))
+-	was, now := 0, 0
+-	for _, run := range runs {
+-		for range run.Blocks {
+-			switch run.Edit {
+-			case BlockKept:
+-				if !before.inexact.nodes[old[was]] {
+-					unchanged[next[now]] = elements[was]
+-				}
+-			case BlockChanged:
+-				addUnchangedRows(unchanged, elements[was], old[was], next[now], before.inexact.nodes)
+-			}
+-			if run.Edit != BlockInserted {
+-				was++
+-			}
+-			if run.Edit != BlockDeleted {
+-				now++
+-			}
+-		}
+-	}
+-	return unchanged
+-}
+-
+-func addUnchangedRows(unchanged map[*Node]*crdt.YXmlElement, table *crdt.YXmlElement, before, after *Node, inexact map[*Node]bool) {
+-	was, now, ok := unchangedRows(before, after)
+-	if !ok {
+-		return
+-	}
+-	rows, ok := elementsOf(&table.YXmlFragment, before.Children)
+-	if !ok {
+-		return
+-	}
+-	for old, next := range rowPairs(was, now) {
+-		if !inexact[before.Children[old]] {
+-			unchanged[after.Children[next]] = rows[old]
+-		}
+-	}
+-}
+-
+-func elementsOf(frag *crdt.YXmlFragment, nodes []*Node) ([]*crdt.YXmlElement, bool) {
+-	children := frag.Children()
+-	updateWork.Add(uint64(len(children)))
+-	if len(children) != len(nodes) {
+-		return nil, false
+-	}
+-	elements := make([]*crdt.YXmlElement, len(nodes))
+-	for index, child := range children {
+-		element, ok := child.(*crdt.YXmlElement)
+-		if !ok || element.NodeName != nodes[index].Type {
+-			return nil, false
+-		}
+-		elements[index] = element
+-	}
+-	return elements, true
+-}
+-
+ func heldInFragment(frag *crdt.YXmlFragment) func() *Node {
+ 	return sync.OnceValue(func() *Node {
+ 		held, _ := readDocument(frag, readTextInTransaction, false)
+@@ -147,8 +67,7 @@ func heldInFragment(frag *crdt.YXmlFragment) func() *Node {
+ }
+ 
+ type writeBuffers struct {
+-	attrs     []attrEntry
+-	unchanged map[*Node]*crdt.YXmlElement
++	attrs []attrEntry
+ }
+ 
+ func (b *writeBuffers) attributes(node *Node) []attrEntry {
+@@ -196,10 +115,10 @@ func updateChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, want []*Node
+ 		limit = len(pchildren)
+ 	}
+ 
+-	for left < limit && equalYChildPChild(ychildren[left], pchildren[left], buffers.unchanged) {
++	for left < limit && equalYChildPChild(ychildren[left], pchildren[left]) {
+ 		left++
+ 	}
+-	for right+left < limit && equalYChildPChild(ychildren[len(ychildren)-right-1], pchildren[len(pchildren)-right-1], buffers.unchanged) {
++	for right+left < limit && equalYChildPChild(ychildren[len(ychildren)-right-1], pchildren[len(pchildren)-right-1]) {
+ 		right++
+ 	}
+ 
+@@ -223,13 +142,12 @@ func updateChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, want []*Node
+ 		rightMatches = rightMatches && sameKind(rightY, rightP)
+ 
+ 		if leftMatches && rightMatches {
+-			leftFactor := computeChildEqualityFactor(leftElement, leftP.element, buffers.unchanged)
+-			leftUnchanged := buffers.unchanged[leftP.element] == leftElement
+-			if leftUnchanged && len(rightP.element.Children) <= leftFactor ||
+-				computeChildEqualityFactor(rightElement, rightP.element, buffers.unchanged) <= leftFactor {
+-				rightMatches = false
+-			} else {
++			leftFactor := computeChildEqualityFactor(leftElement, leftP.element)
++			rightFactor := computeChildEqualityFactor(rightElement, rightP.element)
++			if leftFactor < rightFactor {
+ 				leftMatches = false
++			} else {
++				rightMatches = false
+ 			}
+ 		}
+ 
+@@ -304,9 +222,6 @@ func updateElement(txn *crdt.Transaction, element *crdt.YXmlElement, want *Node,
+ 	for _, key := range slices.Sorted(maps.Keys(current)) {
+ 		element.DeleteAttribute(txn, key)
+ 	}
+-	if buffers.unchanged[want] == element {
+-		return nil
+-	}
+ 	return updateChildren(txn, &element.YXmlFragment, want.Children, buffers)
+ }
+ 
+@@ -401,21 +316,18 @@ func createTypeFromElementNode(txn *crdt.Transaction, node *Node, buffers *write
+ 	return element, nil
+ }
+ 
+-func equalYChildPChild(ychild any, pchild normalizedChild, unchanged map[*Node]*crdt.YXmlElement) bool {
++func equalYChildPChild(ychild any, pchild normalizedChild) bool {
+ 	switch y := ychild.(type) {
+ 	case *crdt.YXmlText:
+ 		return pchild.isText() && equalYTextPText(y, pchild.text)
+ 	case *crdt.YXmlElement:
+-		return !pchild.isText() && equalYElementPNode(y, pchild.element, unchanged)
++		return !pchild.isText() && equalYElementPNode(y, pchild.element)
+ 	default:
+ 		return false
+ 	}
+ }
+ 
+-func equalYElementPNode(element *crdt.YXmlElement, node *Node, unchanged map[*Node]*crdt.YXmlElement) bool {
+-	if unchanged[node] == element {
+-		return true
+-	}
++func equalYElementPNode(element *crdt.YXmlElement, node *Node) bool {
+ 	if element.NodeName != node.Type || !equalYElementAttrs(element.GetAttributeValues(), node) {
+ 		return false
+ 	}
+@@ -428,7 +340,7 @@ func equalYElementPNode(element *crdt.YXmlElement, node *Node, unchanged map[*No
+ 		}
+ 		if node.Children[index].Type != "text" {
+ 			inner, ok := ychildren[child].(*crdt.YXmlElement)
+-			if !ok || !equalYElementPNode(inner, node.Children[index], unchanged) {
++			if !ok || !equalYElementPNode(inner, node.Children[index]) {
+ 				return false
+ 			}
+ 			index++
+@@ -591,23 +503,20 @@ func equalYMarkAttrs(raw map[string]any, mark Mark) bool {
+ 	return sameAttrMap(carriedAttrs(raw), mark.Attrs.carried, nil, sameCarriedValue)
+ }
+ 
+-func computeChildEqualityFactor(element *crdt.YXmlElement, node *Node, unchanged map[*Node]*crdt.YXmlElement) int {
+-	var childBuffer [8]normalizedChild
+-	normalized := appendPNodeContent(childBuffer[:0], node.Children)
+-	if unchanged[node] == element {
+-		return len(normalized)
+-	}
++func computeChildEqualityFactor(element *crdt.YXmlElement, node *Node) int {
+ 	children := element.Children()
+ 	updateWork.Add(uint64(len(children)))
++	var childBuffer [8]normalizedChild
++	normalized := appendPNodeContent(childBuffer[:0], node.Children)
+ 	limit := len(children)
+ 	if len(normalized) < limit {
+ 		limit = len(normalized)
+ 	}
+ 	left, right := 0, 0
+-	for left < limit && equalYChildPChild(children[left], normalized[left], unchanged) {
++	for left < limit && equalYChildPChild(children[left], normalized[left]) {
+ 		left++
+ 	}
+-	for left+right < limit && equalYChildPChild(children[len(children)-right-1], normalized[len(normalized)-right-1], unchanged) {
++	for left+right < limit && equalYChildPChild(children[len(children)-right-1], normalized[len(normalized)-right-1]) {
+ 		right++
+ 	}
+ 	return left + right
+diff --git a/packages/envoy/internal/dispatch/pmdoc/valid_document.go b/packages/envoy/internal/dispatch/pmdoc/valid_document.go
+index 7c44596c60..37ce268ece 100644
+--- a/packages/envoy/internal/dispatch/pmdoc/valid_document.go
++++ b/packages/envoy/internal/dispatch/pmdoc/valid_document.go
+@@ -3,8 +3,7 @@ package pmdoc
+ import "fmt"
+ 
+ type ValidDocument struct {
+-	doc     *Node
+-	inexact *inexactNodes
++	doc *Node
+ }
+ 
+ func ValidateDocument(doc *Node, operation string) (ValidDocument, error) {
+diff --git a/packages/envoy/internal/dispatch/pmdoc/valid_methods_bench_test.go b/packages/envoy/internal/dispatch/pmdoc/valid_methods_bench_test.go
+index 2b9417b895..afcc2ecc67 100644
+--- a/packages/envoy/internal/dispatch/pmdoc/valid_methods_bench_test.go
++++ b/packages/envoy/internal/dispatch/pmdoc/valid_methods_bench_test.go
+@@ -61,7 +61,7 @@ func BenchmarkMoveBlock(b *testing.B) {
+ 	b.Run("Method", func(b *testing.B) {
+ 		b.ReportAllocs()
+ 		for b.Loop() {
+-			if _, err := valid.MoveBlock(blockID, target, true, nil); err != nil {
++			if _, err := valid.MoveBlock(blockID, target, true); err != nil {
+ 				b.Fatal(err)
+ 			}
+ 		}
+diff --git a/packages/envoy/internal/dispatch/pmdoc/valid_methods_equivalence_test.go b/packages/envoy/internal/dispatch/pmdoc/valid_methods_equivalence_test.go
+index 69acebb4b3..8cb4b7b8a5 100644
+--- a/packages/envoy/internal/dispatch/pmdoc/valid_methods_equivalence_test.go
++++ b/packages/envoy/internal/dispatch/pmdoc/valid_methods_equivalence_test.go
+@@ -49,7 +49,7 @@ func TestTheZeroValidDocumentRefusesTheBlockAndTableOperations(t *testing.T) {
+ 		{
+ 			name: "MoveBlock",
+ 			want: func() error { _, err := MoveBlock(nil, "b", Range{}, true); return err },
+-			got:  func() error { _, err := zero.MoveBlock("b", Range{}, true, nil); return err },
++			got:  func() error { _, err := zero.MoveBlock("b", Range{}, true); return err },
+ 		},
+ 		{
+ 			name: "FindHeading",
