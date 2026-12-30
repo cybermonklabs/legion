@@ -1,0 +1,21 @@
+# nats-session-path-note-over-a-new-link: a login writes its row whatever link the row has by then, and goes on with the link that it read.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestALoginUnderWayBringsNoOlderLinkBack/a-new-link-while-its-note-waits
+--- a/packages/envoy/internal/cipher/sessionpath/store.go
++++ b/packages/envoy/internal/cipher/sessionpath/store.go
+@@ -262,13 +262,13 @@
+ }
+ 
+ func (s Store) updateNote() string {
+-	return `with p as (select path, used_at from ` + s.table("session_paths") + ` where session = $1 and link = $2 for update)
++	return `with p as (select path, used_at from ` + s.table("session_paths") + ` where session = $1 and $2 <> '' for update)
+ 		update ` + s.table("session_paths") + ` kept set
+ 			holder = case when holder is null or holder like 'service:%' and $3 like 'person:%' then nullif($3, '') else holder end,
+ 			programs = coalesce($4, programs),
+ 			actor = actor or $5,
+ 			used_at = case when $6 and kept.used_at <= clock_timestamp() - interval '1 day' then clock_timestamp() else kept.used_at end
+-		from p where session = $1 and link = $2 and ` + counts
++		from p where session = $1 and $2 <> '' and ` + counts
+ }
+ 
+ func (s Store) note(ctx context.Context, session string, stored storedPath, holder string, programs []Path, actor, used bool) (bool, error) {
