@@ -231,7 +231,8 @@ func GitHubCICopyReferenceStreamSubject(subject string) string {
 }
 
 // GitHubCICopyReceiptSubject is where the notification stream holds the receipt of the copy whose
-// reference is on subject, stored right behind that reference. A subject that is no copy's has none.
+// reference is on subject, stored right behind that reference. subject has the repository's current
+// name, since no receipt is stored under a former one. A subject that is no copy's has none.
 func GitHubCICopyReceiptSubject(subject string) string {
 	owner, repo, _, ok := githubCICopySubjectParts(subject)
 	if !ok {
@@ -471,7 +472,9 @@ func GithubCICopyMarker(copied Envelope, input GithubEnvelopeInput, bodyBytes in
 // keys a run by its repository, id and attempt reads the attempt here. CheckRun keeps the fields
 // needed to place a check run whose body was omitted. RepositoryID and RepositoryNodeID are
 // GitHub's ids of the repository, as every payload of a delivery carries them beside its
-// owner/name (githubRepositoryIDs), each left out where GitHub sent none.
+// owner/name (githubRepositoryIDs), each left out where GitHub sent none. GitHubCICopyWithoutBody
+// knows only what the copy's reference names, so its marker never has a RepositoryNodeID or a
+// CheckRun, and a pull request's has an empty ObjectID.
 type GithubCIMarker struct {
 	BodyOmitted      string         `json:"body_omitted"`
 	BodyBytes        int            `json:"body_bytes,omitempty"`

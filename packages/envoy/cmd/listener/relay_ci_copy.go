@@ -50,7 +50,7 @@ func (m *sessionRelays) resolveCICopy(ctx context.Context, run *relayRun, stream
 		json.Unmarshal(raw.Data, &copied) == nil && copied.Source == "github" && copied.Topic == subject &&
 		copied.SourceEventID == reference.DeliveryGUID && copied.DedupeKey == contracts.GithubCICopyDedupeKey(reference.DeliveryGUID)
 	if !stored {
-		if m.receiptStands(run, streamID, msg) {
+		if m.receiptStands(run, streamID, bus.StoredMessage{Subject: msg.Subject, Sequence: msg.StreamSeq, Data: msg.Data}) {
 			return msg, false, nil
 		}
 		copied = contracts.GitHubCICopyWithoutBody(envelope, reference)
@@ -74,14 +74,13 @@ func (m *sessionRelays) resolveCICopy(ctx context.Context, run *relayRun, stream
 	}
 }
 
-// receiptStands reports whether the session is sent the receipt that the stream holds right behind reference, a CI copy's
-// reference, and so needs no copy without its body. Where its follow of the receipt is newer than reference, the expiry
-// walk would not owe it that receipt, so the receipt does not stand for the copy.
-func (m *sessionRelays) receiptStands(run *relayRun, streamID string, reference bus.SessionMessage) bool {
-	receipt := contracts.GitHubCICopyReceiptSubject(reference.Subject)
-	if !slices.ContainsFunc(run.filter, func(filter string) bool { return bus.SubjectContains(filter, receipt) }) {
+// receiptStands reports whether stored is a CI copy's reference and the session is sent the receipt behind it, and so
+// needs no copy without its body.
+func (m *sessionRelays) receiptStands(run *relayRun, streamID string, stored bus.StoredMessage) bool {
+	receipt := m.expiryReceiptSubject(stored)
+	if receipt == "" || !slices.ContainsFunc(run.filter, func(filter string) bool { return bus.SubjectContains(filter, receipt) }) {
 		return false
 	}
 	record, held := m.cfg.known.Get(run.sessionID)
-	return !held || expiryReachOf(record).takes(streamID, bus.StoredMessage{Subject: receipt, Sequence: reference.StreamSeq})
+	return !held || expiryReachOf(record).receiptStands(streamID, receipt, stored.Sequence)
 }

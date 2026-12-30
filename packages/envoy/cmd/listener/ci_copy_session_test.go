@@ -114,6 +114,8 @@ const (
 	ciLaneTopic    = "notifications.github.acme.widgets.ci.>"
 	ciCopyTopic    = "notifications.github.acme.widgets.ci.workflow_job.completed"
 	ciReceiptTopic = "notifications.github.acme.widgets.ci.receipt"
+	ciFormerLane   = "notifications.github.acme.old-widgets.ci.>"
+	ciFormerCopy   = "notifications.github.acme.old-widgets.ci.workflow_job.completed"
 	ciCopyBody     = `{"action":"completed","repository":{"full_name":"acme/widgets"},"workflow_job":{"id":51,"head_sha":"abcdef1234567890abcdef1234567890abcdef12","run_attempt":1}}`
 )
 
