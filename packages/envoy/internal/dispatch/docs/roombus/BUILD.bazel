@@ -1,11 +1,14 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags testhooks
+
 go_library(
     name = "roombus",
     srcs = [
         "ask.go",
         "bus.go",
         "faults.go",
+        "faults_nohooks.go",
         "messages.go",
         "receive.go",
         "transport.go",
@@ -29,6 +32,7 @@ go_test(
         "ask_test.go",
         "bounds_test.go",
         "bus_test.go",
+        "faults_test.go",
         "rig_test.go",
     ],
     deps = select({

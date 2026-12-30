@@ -80,7 +80,7 @@ func (b *Bus) Run(ctx context.Context, receiver Receiver) error {
 		select {
 		case <-ctx.Done():
 			return nil
-		case <-b.faulted:
+		case <-b.faults.changes():
 		case <-r.lost:
 			r.countLosses()
 			receiver.Reread()
@@ -220,19 +220,6 @@ func (r *reception) reply(m envoybus.RoomMessage, query Query, answer wireAnswer
 		r.logger.Warn("dispatch: answer another process's room query; its asker waits until its deadline",
 			"room", query.Room, "kind", query.Kind, "asker", query.Sender, "error", err)
 	}
-}
-
-func (r *reception) applyOwnerFault(ctx context.Context) error {
-	owner := r.open[KindOwner]
-	closed := r.faults.read().OwnerClosed
-	switch {
-	case closed && owner != nil:
-		delete(r.open, KindOwner)
-		return owner.Close()
-	case !closed && owner == nil:
-		return r.subscribe(ctx, KindOwner)
-	}
-	return nil
 }
 
 func (r *reception) countLosses() {

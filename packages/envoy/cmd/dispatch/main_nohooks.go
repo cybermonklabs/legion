@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"net/http"
 
 	"github.com/sjawhar/envoy/clock"
@@ -10,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -25,6 +27,8 @@ func applyStagedSetting(bootConfig) {}
 func applyCoverageSettings(bootConfig) {}
 
 func documentTestHooks(bootConfig, *docs.Deps) {}
+
+func applyRoomSettings(bootConfig, *docs.Service) error { return nil }
 
 func appTestHooks(bootConfig, *routes.AppContextOptions) {}
 
@@ -45,3 +49,11 @@ func reserveExtraLeaseCaller(bootConfig, *store.LeaseCallers) {}
 func oidcGiveUp(bootConfig) []oidc.LazyOption { return nil }
 
 func oidcGiveUpClock(bootConfig) clock.Timeouts { return nil }
+
+type blockIndexTestWake struct{}
+
+func blockIndexTestWakeOf(bootConfig, func(jobID, string) <-chan struct{}) blockIndexTestWake {
+	return blockIndexTestWake{}
+}
+
+func (blockIndexTestWake) run(context.Context, *docs.Service, duty.Leases) bool { return false }

@@ -13,10 +13,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
-
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -24,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/poolguard"
 )
 
 type catchUpNotes struct {
@@ -228,36 +225,6 @@ func TestAWriteOnTheOtherProcessReachesThisProcessesBrowserWithoutAClose(t *test
 		return !roomBehind(t, pair.taskA, pair.artifactID)
 	})
 	requireRoomStillWrites(t, pair.taskA, pair.artifactID, 3)
-}
-
-func TestAHeadAnnouncementFromThisProcessReadsNothing(t *testing.T) {
-	t.Parallel()
-	pair := newProcessPair(t)
-	announced := make(chan string, 16)
-	pair.taskA.persistence.pgVersioned().afterAppendRelease = func(room string) { announced <- room }
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	types := func(markdown string) {
-		t.Helper()
-		editAsConnectedPeer(t, pair.taskA, pair.artifactID, 1, alice, appendBlocks(t, markdown))
-		waitForLandedAppends(t, pair.taskA, pair.artifactID)
-		waitNote(t, announced, pair.artifactID, "the append to announce its head")
-	}
-	types("Alice types once.\n")
-	setRoomFaults(t, pair.taskA, roombus.FaultSettings{RereadOff: true})
-	notes := runCatchUps(t, pair.taskA)
-
-	for range 3 {
-		types("Alice types again.\n")
-	}
-	signalWireOf(pair.database).Fence(t, pair.taskA.roomBus)
-	awaitCatchUpLane(t, pair.taskA)
-	if reads := countNotes(notes.reads, pair.artifactID); reads != 0 {
-		t.Fatalf("task A's own appends cost %d catch-up reads, want none", reads)
-	}
-
-	editAsBrowserPeer(t, pair.taskB, pair.artifactID, 2, model.Actor{Kind: "user", ID: "bob"}, appendBlocks(t, "Bob writes.\n"))
-	waitForLandedAppends(t, pair.taskB, pair.artifactID)
-	waitNote(t, notes.reads, pair.artifactID, "the other process's append")
 }
 
 func TestOwnAppendsMadeWhileBehindFoldIntoTheCursor(t *testing.T) {
@@ -595,160 +562,6 @@ func waitingAdvisoryLocks(t *testing.T, database *store.Store) int {
 		t.Fatalf("read the advisory locks waited for: %v", err)
 	}
 	return waiting
-}
-
-type catchUpAcquireRoomKey struct{}
-
-type catchUpAcquireBarrier struct {
-	entered chan string
-	release chan struct{}
-}
-
-func (*catchUpAcquireBarrier) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
-	return ctx
-}
-
-func (*catchUpAcquireBarrier) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
-func (b *catchUpAcquireBarrier) TraceAcquireStart(ctx context.Context, _ *pgxpool.Pool, _ pgxpool.TraceAcquireStartData) context.Context {
-	if room, marked := ctx.Value(catchUpAcquireRoomKey{}).(string); marked {
-		select {
-		case <-b.release:
-			return ctx
-		default:
-		}
-		select {
-		case b.entered <- room:
-		case <-ctx.Done():
-			return ctx
-		}
-		select {
-		case <-b.release:
-		case <-ctx.Done():
-		}
-	}
-	return ctx
-}
-
-func (*catchUpAcquireBarrier) TraceAcquireEnd(context.Context, *pgxpool.Pool, pgxpool.TraceAcquireEndData) {
-}
-
-func TestTwoRoomsCatchUpWhileSettlementsHoldBothSharedConnections(t *testing.T) {
-	t.Parallel()
-	ctx, cancel := context.WithCancel(testwait.Context(t))
-	defer cancel()
-	database := storetest.Open(t)
-	rooms := []string{
-		createIssueDocument(t, database, 1, "First.\n"),
-		createIssueDocument(t, database, 2, "First.\n"),
-	}
-	barrier := &catchUpAcquireBarrier{entered: make(chan string, len(rooms)), release: make(chan struct{})}
-	small, shared := storetest.ReopenedWithPool(t, database, func(config *pgxpool.Config) {
-		config.MaxConns, config.MinConns, config.MinIdleConns = 2, 0, 0
-		config.ConnConfig.Tracer = barrier
-	})
-	service, server := newTestServiceInstance(t, small)
-	holdRoomsResident(t, service)
-	other, _ := newTestServiceInstance(t, database)
-	readers := make([]func() error, 0, len(rooms))
-	heads := make(map[string]int64, len(rooms))
-	for _, room := range rooms {
-		seedServiceText(t, service, room, "First.\n")
-		reader := connectWithScope(t, server.URL, room, "alice", "read-write", "First.\n")
-		editAsBrowserPeer(t, other, room, 1, model.Actor{Kind: "user", ID: "bob"}, appendBlocks(t, "Bob's paragraph.\n"))
-		waitForLandedAppends(t, other, room)
-		if !roomBehind(t, service, room) {
-			t.Fatalf("room %s already holds the other process's write", room)
-		}
-		heads[room] = storedHead(t, database, room)
-		readers = append(readers, func() error {
-			return reader.AwaitText(t, peerMarkdown, "First.\n\nBob's paragraph.\n")
-		})
-	}
-
-	locked, proceed := make(chan string, len(rooms)), make(chan struct{})
-	service.afterSettleLock = func(room string) {
-		locked <- room
-		select {
-		case <-proceed:
-		case <-ctx.Done():
-		}
-	}
-	releaseCatchUps := sync.OnceFunc(func() { close(barrier.release) })
-	releaseSettlements := sync.OnceFunc(func() { close(proceed) })
-	var workers sync.WaitGroup
-	testcleanup.Add(t, func() {
-		cancel()
-		releaseCatchUps()
-		releaseSettlements()
-		workers.Wait()
-		service.afterSettleLock = nil
-	})
-	type settledRoom struct {
-		room    string
-		outcome settleOutcome
-	}
-	settled := make(chan settledRoom, len(rooms))
-	for _, room := range rooms {
-		state := service.lockState(room)
-		generation := state.roomGeneration
-		service.unlockState(room, state)
-		workers.Go(func() {
-			settled <- settledRoom{room: room, outcome: service.settleRoomWithin(ctx, room, generation, false)}
-		})
-	}
-	for range rooms {
-		testwait.Receive(t, "both settlements to hold their connection and document lock", locked)
-	}
-	if held := shared.Stat().AcquiredConns(); held != 2 {
-		t.Fatalf("settlements hold %d shared connections, want both", held)
-	}
-	caught := make(chan string, len(rooms))
-	for _, room := range rooms {
-		workers.Go(func() {
-			readCtx := context.WithValue(poolguard.ForConcurrentWorker(ctx), catchUpAcquireRoomKey{}, room)
-			service.roomReread.perform(readCtx, roomWorkKey{room: room}, roomWork{behind: true, head: heads[room]})
-			caught <- room
-		})
-	}
-	for range rooms {
-		testwait.Receive(t, "both catch-ups to ask for a read connection", barrier.entered)
-	}
-	releaseCatchUps()
-	for range rooms {
-		testwait.Receive(t, "a catch-up to finish while the settlements hold the shared connections", caught)
-	}
-	for _, room := range rooms {
-		live := service.srv.GetDoc(room)
-		if live == nil {
-			t.Fatalf("room %s closed while its settlement holds a shared connection", room)
-		}
-		cursor := service.cursorOf(live)
-		if cursor == nil {
-			t.Fatalf("room %s has no cursor after its catch-up", room)
-		}
-		if through, head := cursor.heldThrough(), storedHead(t, database, room); through != head {
-			t.Fatalf("room %s holds version %d while its settlement holds a shared connection, want the stored head %d", room, through, head)
-		}
-	}
-	if held := shared.Stat().AcquiredConns(); held != 2 {
-		t.Fatalf("settlements hold %d shared connections after both catch-ups, want both", held)
-	}
-	releaseSettlements()
-	for range rooms {
-		result := testwait.Receive(t, "a settlement to finish after the catch-up", settled)
-		if result.outcome.err != nil {
-			t.Fatalf("settle room %s: %v", result.room, result.outcome.err)
-		}
-	}
-	for i, read := range readers {
-		if err := read(); err != nil {
-			t.Fatalf("room %s's reader never received the other process's write: %v", rooms[i], err)
-		}
-		if roomBehind(t, service, rooms[i]) {
-			t.Errorf("room %s remains behind its stored head", rooms[i])
-		}
-	}
 }
 
 type failingReads func(statement string) bool

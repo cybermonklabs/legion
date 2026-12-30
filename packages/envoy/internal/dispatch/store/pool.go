@@ -433,7 +433,7 @@ func (p *Pool) Listener(ctx context.Context) (*pgx.Conn, error) {
 // shared-pool caller cannot close the cycle the guard prevents, so a request holding one of the
 // shared pool's transactions may use one. The hub keeps its exact name, so that one prefix finds
 // every process's listener in pg_stat_activity whatever the shared pool's name. Other production
-// listeners and the test hooks include the shared pool's application name, if set.
+// listeners include the shared pool's application name, if set.
 func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn, error) {
 	if err := p.conn.CheckContext(ctx, "Dedicated"); err != nil {
 		return nil, err
@@ -445,12 +445,6 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 		if kind != hubListener {
 			applicationName = p.applicationName(applicationName)
 		}
-	} else if applicationName == TestHooksListenerApplicationName {
-		row := PoolRow{Name: "listener: test hooks", Roles: roles.All}
-		if err := row.checkRoles(p.roles); err != nil {
-			return nil, err
-		}
-		applicationName = p.applicationName(applicationName)
 	}
 	conn, err := p.Listener(ctx)
 	if err != nil {
@@ -896,7 +890,7 @@ func RegistryPoolSize() int32 { return registryPoolSize }
 // ListenerConnections counts the production listener rows for all roles: the shared hub, event
 // relay, delivery hub and outbox LISTEN. The event relay and delivery hub hold their listeners
 // only while subscribed, including while a live view is open. The test hooks' fan-out is not
-// included because production never enables it.
+// included because only dispatchd-test holds one.
 const ListenerConnections = int(poolKindCount - hubListener)
 
 // HNSWFreezeConnections counts the one direct per-pass connection on which hnswfreeze
@@ -965,9 +959,9 @@ const testHooksListenerConnections = 1
 
 // ConnectionsPerTestProcess is the most connections one Dispatch process a test starts opens at
 // production's pool sizes: ConnectionsPerProcess and the test hooks' listener
-// (testHooksListenerConnections), which a process started with DISPATCH_TEST_HOOKS=1 holds. For a
-// process started without the hooks it is one more than it opens, an upper bound. It is the
-// smallest connection budget that keeps production's sizes (ScaledPoolSizes).
+// (testHooksListenerConnections), which dispatchd-test holds. For a production build a test starts
+// it is one more than that build opens, an upper bound. It is the smallest connection budget that
+// keeps production's sizes (ScaledPoolSizes).
 const ConnectionsPerTestProcess = ConnectionsPerProcess + testHooksListenerConnections
 
 const unscaledConnections = healthPoolSize + healthRetirementAllowance + registryPoolSize + ListenerConnections + testHooksListenerConnections + HNSWFreezeConnections

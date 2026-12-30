@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
 func TestTheCompactionHooksAreMountedOnlyUnderTestHooks(t *testing.T) {
@@ -18,7 +19,7 @@ func TestTheCompactionHooksAreMountedOnlyUnderTestHooks(t *testing.T) {
 	for _, enabled := range []bool{false, true} {
 		t.Run(fmt.Sprintf("enabled=%t", enabled), func(t *testing.T) {
 			t.Parallel()
-			handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{TestHooks: enabled, DocumentTestHooks: enabled})
+			handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{TestHooks: enabled, DocumentTestHooks: docs.TestHooks(enabled)})
 			issue := apitest.CreateArtifactIssue(t, handler)
 			document := testserver.CreateIssueDocument(t, handler, issue.Key, "compaction.md", "One stored document.\n")
 			for _, version := range []string{"v1", "v2"} {

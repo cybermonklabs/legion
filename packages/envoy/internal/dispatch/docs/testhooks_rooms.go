@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -55,14 +57,6 @@ type RelayedAwarenessChanges struct {
 	Removals int64 `json:"removals"`
 	Expired  int64 `json:"expired"`
 }
-
-type awarenessChange int
-
-const (
-	relayedState awarenessChange = iota
-	relayedRemoval
-	ownRemoval
-)
 
 type testHooks struct {
 	mu               sync.Mutex
@@ -501,6 +495,14 @@ func (h *testHooks) awaitPersistenceHold(ctx context.Context, artifactID string)
 	case <-hold.released:
 	case <-ctx.Done():
 	}
+}
+
+func (h *testHooks) parkAfterFirstAppend(logger *slog.Logger, artifactID string) {
+	h.parkLiveWrite(logger, artifactID, PauseAfterFirstAppend)
+}
+
+func (h *testHooks) parkAfterCommit(logger *slog.Logger, artifactID string) {
+	h.parkLiveWrite(logger, artifactID, PauseAfterCommit)
 }
 
 func (h *testHooks) parkLiveWrite(logger *slog.Logger, artifactID string, point LiveWritePausePoint) {

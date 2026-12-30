@@ -73,11 +73,9 @@ func (startup *startupState) prepareServices() {
 		Metrics:     startup.met,
 		Rooms:       startup.connectRooms(signingKey),
 	})
-	if boot.RoomOutageRenewalOff {
-		if err := documentService.DisableAwarenessOutageRenewalForTest(); err != nil {
-			slog.Error("dispatch: disable the test process's awareness outage renewal", "error", err)
-			startup.exitBoot()
-		}
+	if err := applyRoomSettings(boot, documentService); err != nil {
+		slog.Error("dispatch: apply the test process's room settings", "error", err)
+		startup.exitBoot()
 	}
 	logProcessRoles(startup.ctx, boot, len(startup.declaredCallers), documentService.ProcessID())
 	specForm, err := api.NewSpecForm(boot.SpecRoots, documentOrigins, documentService)
@@ -247,8 +245,6 @@ func documentDeps(boot bootConfig, serverURL string, built docs.Deps) docs.Deps 
 	built.MarkWait = boot.MarkWait
 	built.UnrecordedMarkTTL = boot.UnrecordedMarkTTL
 	built.RoomQueryDeadline = boot.RoomQueryDeadline
-	built.RoomRereadOff = boot.RoomRereadOff
-	built.RoomDropLegacy = boot.RoomDropLegacy
 	built.StoreDeliveryLimit = boot.StoreDeliveryLimit
 	built.EditNoticeQuiet = boot.EditNoticeQuiet
 	built.MaxLiveRooms = boot.MaxLiveRooms
@@ -308,7 +304,6 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.CredentialCheck = boot.CredentialCheck
 	built.ListenerTakeoverWindow = boot.ListenerTakeoverWindow
 	built.DefineBound = boot.DefineBound
-	built.GoingFrozenSearch = boot.GoingFrozenSearch
 	built.GoingRunEvents = api.NewGoingRunEventSignal()
 	built.HorizonStallAfter = boot.HorizonStallAfter
 	built.HorizonWarnEvery = boot.HorizonWarnEvery

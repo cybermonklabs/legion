@@ -6,6 +6,7 @@ depends_on:
   contracts: build
   dispatch-api: build
   dispatch-asks: build
+  dispatch-asks-rows: build
   dispatch-auth: build
   dispatch-corpora: build
   dispatch-docs: build
