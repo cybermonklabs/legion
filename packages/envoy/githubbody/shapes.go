@@ -167,6 +167,7 @@ type reviewCommentFields struct {
 type subIssueFields struct {
 	Action       string   `githubbody:"required"`
 	ParentIssue  ctxIssue `json:"parent_issue" githubbody:"required"`
+	SubIssue     ctxIssue `json:"sub_issue"`
 	Repository   struct{ ID int64 }
 	Installation struct{ ID int64 }
 }
@@ -190,7 +191,7 @@ type ctxIssue struct {
 	User      *author `githubbody:"required"`
 	Assignees []struct {
 		Login string `githubbody:"required"`
-	} `githubbody:"required"`
+	}
 	PullRequest *struct{} `json:"pull_request"`
 }
 

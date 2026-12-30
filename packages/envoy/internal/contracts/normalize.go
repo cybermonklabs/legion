@@ -227,7 +227,7 @@ func withGithubBodyCopy(items []Envelope, item Envelope, input GithubEnvelopeInp
 // stream holds for it (package webhook), which a retry of a delivery without one never does.
 func githubBodyCopied(event string) bool {
 	switch event {
-	case "pull_request", "pull_request_review", "push":
+	case "pull_request", "pull_request_review", "push", "issue_comment":
 		return true
 	}
 	return false

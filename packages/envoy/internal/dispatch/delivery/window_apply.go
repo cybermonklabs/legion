@@ -140,12 +140,6 @@ func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[st
 			return windowSource{repo: repo, p: map[string]string{"kind": "push", "repo": repo, "ref": "refs/heads/" + strings.TrimPrefix(marker.ObjectName, "refs/heads/"),
 				"before": marker.Before, "after": marker.HeadSha, "code_owners_owed": "true"}}, nil
 		}
-		switch body.Event {
-		case "issues", "issue_comment", "pull_request_review_comment", "sub_issues":
-			// The window reads no issue, comment or sub-issue change: the marker of one (a body that
-			// lacks a field ctx-memory reads, githubbody.ErrIncomplete) is taken as no body is.
-			return windowPayloadSource(repos, payload, fields), nil
-		}
 		number, _ := strconv.Atoi(marker.Number)
 		if number <= 0 {
 			return windowSource{}, nil
