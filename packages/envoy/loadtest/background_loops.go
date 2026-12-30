@@ -76,8 +76,8 @@ var deliveryParentHeadsRead = `read_via is not null and state in ('open', 'merge
 
 var backgroundLoops = []backgroundLoopDef{
 	{
-		name: "embedding queue", unit: "embeddings", tables: []string{"embeddings"},
-		count: `select count(*) from embeddings where embedded_hash is distinct from content_hash and not dead`,
+		name: "embedding queue", unit: "embeddings", tables: []string{"embeddings", "embedding_queue"},
+		count: `select count(*) from embedding_queue where not dead`,
 		class: classReMark, raise: raiseEmbeddings,
 	},
 	{
@@ -279,6 +279,20 @@ var backgroundLoops = []backgroundLoopDef{
 			since:  `select count(*) from search_coverage_deltas where id > $1`},
 	},
 	{
+		name: "search upkeep", unit: "marks", tables: []string{"search_upkeep_marks"},
+		count: `select count(*) from search_upkeep_marks`,
+		class: classPhase, why: "step 1 waits for the worker to apply every mark; step 3's writes to issues, documents, components, handoffs, " +
+			"check results, stored vectors and the embedding queue add marks through their triggers, and an applied mark is deleted " +
+			"(internal/dispatch/upkeep/batch.go's runner.batch), so none can be owed again",
+		drain: &phaseDrain{bound: 2 * time.Minute, period: "internal/dispatch/upkeep.pollInterval",
+			how: "the worker applies 500 marks a batch, a full batch at once after the last, and looks again at each commit that marks and each second " +
+				"(internal/dispatch/upkeep/run.go's Run); step 1 drains the marks at or below the largest id at its start, " +
+				"since the embedder's standing backlog keeps writing marks, which step 2's stop of the worker ends",
+			mark:   `select coalesce(max(id), 0) from search_upkeep_marks`,
+			marked: `select count(*) from search_upkeep_marks where id <= $1`,
+			since:  `select count(*) from search_upkeep_marks where id > $1`},
+	},
+	{
 		name: "kept backlink counts", unit: "marked asks and pending changes", tables: []string{"backlink_marks", "backlink_pending"},
 		count: `select (select count(distinct target_id) from backlink_marks where target_kind = 'ask') + (select count(*) from backlink_pending)`,
 		class: classPhase, why: "step 1 waits for the worker to turn every pending change into marks and count every marked ask " +
@@ -477,6 +491,8 @@ var backgroundOutLoops = []backgroundOut{
 	{"database sampler", "reads the database's state for the process's own series at an interval (internal/dispatch/store/db_sampler.go's DBSampler.Run); no write owes it an item"},
 	{"table sizes", "reads each table's and index's size for the process's own series at an interval (internal/dispatch/store/db_sizes.go's DBSizes.RunOn); no write owes it an item"},
 	{"search coverage report", "writes the search coverage counts to the log each interval, from one worker (internal/dispatch/embedqueue/report.go's RunReport); no write owes it an item"},
+	{"search upkeep recount", "counts the search upkeep's whole input tables again once a day in each worker process, first at a moment drawn over its first 24 hours " +
+		"(internal/dispatch/embedqueue/upkeep_recount.go's RunUpkeepRecount), so a run may hold none, one or several; it reads by the size of the data and no write owes it an item"},
 	{"delivery resume", "settles the deliveries that a stopped process left, a leased pass each interval (internal/dispatch/api/maintenance.go's RunDeliveryResume)"},
 	{"display tree fill", "fills the texts stored before display trees, or before a deploy raised pmdoc.DisplayTreeVersion (cmd/dispatch/startup_store_loops.go's startTextTreeFill); a write of this build stores its tree"},
 	{"decision step", "the backfill of rows the release before wrote and the catch-up of another build's writes (cmd/dispatch/startup_store_loops.go's startStoreLoops); this build's writes owe it nothing"},
