@@ -79,11 +79,17 @@ func (s *Store) settleItemClaim(ctx context.Context, item markedPullRequest) err
 	return tx.Commit(ctx)
 }
 
-// SettleItemClaimMarks drains committed marks without fill pacing or a completion prerequisite.
+// SettleItemClaimMarks drains committed marks without fill pacing or a completion prerequisite. Without a writer it first marks
+// the pull requests of each renamed repository (OldestItemRename).
 func (s *Store) SettleItemClaimMarks(ctx context.Context, writer string) error {
 	installed, err := s.ItemClaimMarksInstalled(ctx)
 	if err != nil || !installed {
 		return err
+	}
+	if writer == "" {
+		if err := s.markRenamedItems(ctx); err != nil {
+			return err
+		}
 	}
 	for {
 		taken, err := s.drainItemClaimMarks(ctx, writer, ItemClaimMarksBatch)

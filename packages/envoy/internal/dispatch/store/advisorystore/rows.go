@@ -679,6 +679,15 @@ var (
 		ReachedBy:     "A write of embeddings fires meaning_vectors_sync, which takes it shared for the row's owner, and its delete and clear statement triggers (meaning_vectors_embedding_delete_stmt, meaning_vectors_embedding_clear_stmt), which take it shared once for each owner; meaning_vectors_fill_batch, which the fill calls (FillMeaningVectorsBatch), tries it for each owner of its batch, as store's batches out of a partition and its comparison after the way back do for theirs and its owner repair does for its owner.",
 		KeyCapturedAt: "297b4489",
 	}
+	// No take of this registry takes PullRequestRepositoryName's key: the functions that take it run in the triggers of a
+	// pull request's rows, of issue links and of task bindings, and in the worker that marks a renamed repository.
+	PullRequestRepositoryName = Row{
+		Name: "pull-request-repository-name", Key: pair(literal(1397052244), hashInput("github_repository_observations ")), Modes: Shared | Tried, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "The names by which a transaction counts the issues of a pull request: each save that reads the names of a repository takes the name that it knows shared, and the worker that marks the pull requests of a renamed repository tries every name exclusive, so it marks them after each save that read the names before the rename.",
+		ChanceMeeting: chance32,
+		ReachedBy:     "settled_pull_request_item_claims and lock_unfound_item_sources, which settle a pull request, lock_external_link_addresses, which a write of issue_external_links calls, and workflow_task_pull_requests_item_claims take it shared; pass_pull_request_item_rename, which the worker of the marks calls (store.SettleItemClaimMarks), tries it for each name of a repository.",
+		KeyCapturedAt: "38ff18c9",
+	}
 	GitHubSnippetCache = Row{
 		Name: "github-snippet-cache", Key: pair(hashName("dispatch-github-snippet-cache"), literal(0)), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
 		Guards:        "The publication of fetched files into github_snippet_files and the prune of that cache to its byte bounds.",
@@ -779,6 +788,7 @@ var (
 
 // Rows lists the key families, including those taken only in SQL. Do not mutate these rows.
 var Rows = []*Row{
+	&PullRequestRepositoryName,
 	&OwnerIssue, &OwnerArtifact, &OwnerProject, &SessionOwner, &MachineLoginApprovals,
 	&AccessGroupName, &SlackChannels, &GroupOwner, &AgentArtifacts, &ProjectIssueDependencies, &LensKind,
 	&DeploymentIssueDependencies, &IssueRank, &SpecTerms, &PersonMarks, &TestHook, &StoretestTemplateBuild,
@@ -794,13 +804,18 @@ var Rows = []*Row{
 
 // SQLFunctions names every live migration function that directly takes an advisory lock.
 var SQLFunctions = map[string][]*Row{
-	"delivery_change_log":                   {&DeliveryChangeLog},
-	"delivery_changes_drain":                {&DeliveryChangeLog},
-	"meaning_vectors_embedding_clear_stmt":  {&MeaningVectorsOwner},
-	"meaning_vectors_embedding_delete_stmt": {&MeaningVectorsOwner},
-	"meaning_vectors_fill_batch":            {&MeaningVectorsOwner},
-	"meaning_vectors_sync":                  {&MeaningVectorsOwner},
-	"owner_lock":                            {&OwnerIssue, &OwnerArtifact, &OwnerProject},
-	"priority_members_lock":                 {&PriorityMembers},
-	"priority_members_lock_shared":          {&PriorityMembers},
+	"delivery_change_log":                     {&DeliveryChangeLog},
+	"delivery_changes_drain":                  {&DeliveryChangeLog},
+	"lock_external_link_addresses":            {&PullRequestRepositoryName},
+	"lock_unfound_item_sources":               {&PullRequestRepositoryName},
+	"meaning_vectors_embedding_clear_stmt":    {&MeaningVectorsOwner},
+	"meaning_vectors_embedding_delete_stmt":   {&MeaningVectorsOwner},
+	"meaning_vectors_fill_batch":              {&MeaningVectorsOwner},
+	"meaning_vectors_sync":                    {&MeaningVectorsOwner},
+	"owner_lock":                              {&OwnerIssue, &OwnerArtifact, &OwnerProject},
+	"pass_pull_request_item_rename":           {&PullRequestRepositoryName},
+	"priority_members_lock":                   {&PriorityMembers},
+	"priority_members_lock_shared":            {&PriorityMembers},
+	"settled_pull_request_item_claims":        {&PullRequestRepositoryName},
+	"workflow_task_pull_requests_item_claims": {&PullRequestRepositoryName},
 }
