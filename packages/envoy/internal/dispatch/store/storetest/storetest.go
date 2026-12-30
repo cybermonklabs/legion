@@ -1633,7 +1633,11 @@ func runPackage(most, fewest int, run func(processes int) int, eager bool, from 
 			}
 		}
 		if eager {
-			makeEagerly(raw, max(2, runtime.GOMAXPROCS(0)/2), from, filled, built)
+			atOnce := max(2, runtime.GOMAXPROCS(0)/2)
+			if os.Getenv("MEASURE_TEMPLATES_IN_ORDER") == "1" {
+				atOnce = 1
+			}
+			makeEagerly(raw, atOnce, from, filled, built)
 		}
 	}
 	started := time.Now()
