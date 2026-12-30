@@ -1363,7 +1363,9 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   A read that another list asked for would hold back the next one of the done ranges by `relayFloorReadInterval`, and a withholding whose acknowledgement was lost would go on hiding the loss of a message that the floor has passed.
   Instead, the answers and the withheld messages each take no new range once they hold 256 (`relayDoneRangesBound`), and a message that extends a range is still kept.
   The first ranges stay: a session that answers its mail in order answers the oldest first, and the oldest messages are the ones that the record owes.
-  The cost is a notice too many: where more separate ranges than that stand above the last floor that the relay has learned, a later answer or withholding is not remembered, and where its own write failed too, the session can be told of a message that it had answered or that was withheld from it.
+  The cost is a notice too many: where the relay does not remember an answer or a withholding, and its own write failed too, the session can be told of a message that it had answered or that was withheld from it.
+  The relay does not remember a later one where more separate ranges than that stand above the last floor that it has learned.
+  It also forgets one whose message has left the stream, once it learns a floor past that message: at a start, or from a registration or its own read of the floor once it takes a later message.
 
 - **Why the position alone is no proof:** a consumer passes a message that expired unread without a trace.
   So the listener reads the position first and the stream's first sequence after it: the other way round, a message that expired between the two reads would count as read.
