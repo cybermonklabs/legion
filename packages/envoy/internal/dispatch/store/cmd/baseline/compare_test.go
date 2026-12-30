@@ -408,7 +408,7 @@ func TestAReadThatFailsLeavesTheProofWithNoAnswer(t *testing.T) {
 			{"checkKinds", func() ([]finding, error) { return checkKinds(ctx, [][2]string{{"B", b.URL()}}, varying, kinds) }},
 			{"compareRows", func() ([]finding, error) { return compareRows(ctx, "A1", a1.URL(), "B", b.URL(), varying) }},
 			{"compareSchemas", func() ([]finding, error) { return compareSchemas(ctx, log, "A1", a1.URL(), "B", b.URL()) }},
-			{"compareCatalogs", func() ([]finding, error) { return compareCatalogs(ctx, "A1", a1.URL(), "B", b.URL(), inOIDOrder) }},
+			{"compareCatalogs", func() ([]finding, error) { return compareCatalogs(ctx, log, "A1", a1.URL(), "B", b.URL(), inOIDOrder) }},
 			{"compareIndexUse", func() ([]finding, error) { return compareIndexUse(ctx, "B", b.URL(), "A1", a1.URL()) }},
 			{"compareHistoryVersions", func() ([]finding, error) { return compareHistoryVersions(ctx, log, a1.URL(), b.URL(), baseline) }},
 			{"compareUpgradeVersions", func() ([]finding, error) { return compareUpgradeVersions(ctx, log, b.URL(), a1Rows, head) }},

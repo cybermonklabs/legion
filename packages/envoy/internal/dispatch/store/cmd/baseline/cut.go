@@ -199,7 +199,7 @@ func cutBaseline(ctx context.Context, log io.Writer, in cutInputs) (string, erro
 	if err := copyFiles(files, nil, noFiles); err != nil {
 		return "", err
 	}
-	lost, err := lostWithTheVersionTable(ctx, in.server, first.URL(), noFiles)
+	lost, err := lostWithRunnerTables(ctx, in.server, first.URL(), noFiles)
 	if err != nil {
 		return "", err
 	}
@@ -394,9 +394,9 @@ func clusterInKeyOrder(ctx context.Context, databaseURL string) error {
 		join pg_index x on x.indrelid = c.oid and x.indisprimary
 		join pg_class i on i.oid = x.indexrelid
 		where c.relkind = 'r' and `+userSchema("n.nspname")+`
-			and not (n.nspname = 'public' and c.relname = 'schema_migrations')
+			and not (n.nspname = 'public' and c.relname = any($1))
 			and `+noExtensionMember("'pg_class'::regclass", "c.oid")+`
-		order by 1`)
+		order by 1`, runnerTables)
 	if err != nil {
 		return fmt.Errorf("list the keyed tables: %w", err)
 	}
@@ -475,6 +475,7 @@ var rightsNoBaselineCarries = `with o as (
 	), made as (
 		select o.*, pg_describe_object(o.class, o.oid, o.sub) as name from o where o.acl is not null
 			and (o.class, o.oid) is distinct from ('pg_class'::regclass::oid, to_regclass('public.schema_migrations')::oid)
+			and (o.class, o.oid) is distinct from ('pg_class'::regclass::oid, to_regclass('public.` + declarationsTable + `')::oid)
 			and (o.class = 'pg_namespace'::regclass and o.schema = 'public' or ` + madeObjects("o.class", "o.oid", "o.schema") + `)
 	)
 	select 'a right on ' || m.name || ' names the role ' || x.grantee::regrole::text
@@ -550,7 +551,7 @@ func refuseWhatNoBaselineCarries(ctx context.Context, databaseURL string, before
 	return nil
 }
 
-func lostWithTheVersionTable(ctx context.Context, server, databaseURL, noFiles string) ([]string, error) {
+func lostWithRunnerTables(ctx context.Context, server, databaseURL, noFiles string) ([]string, error) {
 	scratch, err := testdb.CreateScratch(ctx, server, "template0", "baseline_cut")
 	if err != nil {
 		return nil, err
@@ -559,10 +560,7 @@ func lostWithTheVersionTable(ctx context.Context, server, databaseURL, noFiles s
 	if err := replay(ctx, scratch.URL(), os.DirFS(noFiles)); err != nil {
 		return nil, err
 	}
-	without := append(slices.Clone(dumpFlags), "--schema-only", "--no-privileges")
-	whole := slices.DeleteFunc(slices.Clone(without), func(flag string) bool { return strings.HasPrefix(flag, "--exclude-table=") })
-	surplus := map[string]int{}
-	count := func(databaseURL string, flags []string, by int) error {
+	count := func(surplus map[string]int, databaseURL string, flags []string, by int) error {
 		dump, err := dbcompare.Dump(ctx, databaseURL, flags...)
 		if err != nil {
 			return err
@@ -577,16 +575,24 @@ func lostWithTheVersionTable(ctx context.Context, server, databaseURL, noFiles s
 		}
 		return nil
 	}
-	if err := errors.Join(count(databaseURL, whole, 1), count(databaseURL, without, -1),
-		count(scratch.URL(), whole, -1), count(scratch.URL(), without, 1)); err != nil {
-		return nil, fmt.Errorf("read what the dump loses with schema_migrations: %w", err)
+	without := append(slices.Clone(dumpFlags), "--schema-only", "--no-privileges")
+	elsewhere := map[string]int{}
+	if err := errors.Join(count(elsewhere, databaseURL, without, -1), count(elsewhere, scratch.URL(), without, 1)); err != nil {
+		return nil, fmt.Errorf("read what the dump holds without the runner's tables: %w", err)
 	}
 	var lost []string
-	for _, line := range slices.Sorted(maps.Keys(surplus)) {
-		if surplus[line] > 0 {
-			lost = append(lost, "schema_migrations, which the dump leaves out, has what the runner does not make: "+line)
-		} else if surplus[line] < 0 {
-			lost = append(lost, "schema_migrations, which the dump leaves out, lacks what the runner makes: "+line)
+	for _, table := range runnerTables {
+		with := slices.DeleteFunc(slices.Clone(without), func(flag string) bool { return flag == "--exclude-table=public."+table })
+		surplus := maps.Clone(elsewhere)
+		if err := errors.Join(count(surplus, databaseURL, with, 1), count(surplus, scratch.URL(), with, -1)); err != nil {
+			return nil, fmt.Errorf("read what the dump loses with %s: %w", table, err)
+		}
+		for _, line := range slices.Sorted(maps.Keys(surplus)) {
+			if surplus[line] > 0 {
+				lost = append(lost, table+", which the dump leaves out, has what the runner does not make: "+line)
+			} else if surplus[line] < 0 {
+				lost = append(lost, table+", which the dump leaves out, lacks what the runner makes: "+line)
+			}
 		}
 	}
 	return lost, nil

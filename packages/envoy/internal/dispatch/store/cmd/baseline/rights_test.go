@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"fmt"
@@ -149,6 +150,27 @@ func TestTheBaselineCarriesRightsAndRoleSettings(t *testing.T) {
 		}
 	}
 
+	olderRunner := migrated(t, server, set)
+	execOn(t, olderRunner.URL(), "drop table index_build_declarations")
+	onAllTables := "grant select, insert on all tables in schema public to " + app + ";\n"
+	for _, row := range []struct {
+		baseline string
+		missing  bool
+	}{{text, false}, {strings.Replace(text, onAllTables, "", 1), true}} {
+		head := set.with(crafted{name: row.baseline})
+		var log bytes.Buffer
+		o, err := compareHistory(ctx, &log, olderRunner.URL(), a1.URL(), migrated(t, server, head).URL(), nil, source, migration(t, head.load(t), name))
+		if err != nil {
+			t.Fatalf("the history half has no answer for a source whose runner makes no index_build_declarations: %v", err)
+		}
+		if named := hasFinding(o.findings, "version rights", "schema_migrations of "+app); named != row.missing || hasFinding(o.findings, "version rights", "index_build_declarations") || !row.missing && len(o.findings) > 0 {
+			t.Errorf("against a source whose runner makes no index_build_declarations, a baseline that lacks the grant on all tables (%t) gives the findings:%s", row.missing, findingsOf(o.findings))
+		}
+		if want := "version rights: A1 has no index_build_declarations, so its rights are not compared"; !strings.Contains(log.String(), want) {
+			t.Errorf("the log does not say %q", want)
+		}
+	}
+
 	for _, row := range []struct {
 		given, changed []string
 	}{
@@ -221,6 +243,7 @@ func TestTheBaselineCarriesRightsAndRoleSettings(t *testing.T) {
 		{"a grant by default rights is missing", "GRANT SELECT,INSERT ON TABLE public.later TO " + app + ";\n", "", "schema", []string{"GRANT SELECT,INSERT ON TABLE public.later TO " + app}},
 		{"the rights on schema_migrations are missing", "grant select, insert on all tables in schema public to " + app + ";\n", "", "version rights", []string{"schema_migrations of " + app, "INSERT, SELECT"}},
 		{"a right on a column of schema_migrations is one too many", "grant select, insert on all tables in schema public to " + app + ";\n", "grant select, insert on all tables in schema public to " + app + ";\ngrant update (version) on schema_migrations to " + app + ";\n", "version rights", []string{"schema_migrations", "version", app, "UPDATE"}},
+		{"the rights on index_build_declarations are missing", "grant select, insert on all tables in schema public to " + app + ";\n", "grant select, insert on schema_migrations to " + app + ";\n", "version rights", []string{"index_build_declarations of " + app, "INSERT, SELECT"}},
 		{"a revoke on a function that the dump writes late is missing", "REVOKE ALL ON FUNCTION public.counted() FROM PUBLIC;\n", "", "schema", []string{"REVOKE ALL ON FUNCTION public.counted() FROM PUBLIC"}},
 		{"a grant on a view that the dump writes late is missing", "GRANT SELECT ON TABLE public.grouped TO " + reader + ";\n", "", "schema", []string{"GRANT SELECT ON TABLE public.grouped TO " + reader}},
 		{"the default rights are missing", "alter default privileges in schema public grant select, insert on tables to " + app + ";\n", "", "schema", []string{"GRANT SELECT,INSERT ON TABLES"}},
@@ -297,6 +320,8 @@ func TestTheCutTakesOnlyTheKindsOfStatementThatFilesHold(t *testing.T) {
 		"grant set on parameter work_mem to reader",
 		"grant create on tablespace pg_default to reader",
 		"grant select on schema_migrations to reader",
+		"grant select on index_build_declarations to reader",
+		`grant select on "public"."index_build_declarations" to reader`,
 		"grant select on information_schema.tables to reader",
 		"grant usage on schema information_schema to reader",
 		"grant execute on function information_schema._pg_truetypid(pg_attribute, pg_type) to reader",
@@ -327,7 +352,10 @@ func TestTheCutTakesOnlyTheKindsOfStatementThatFilesHold(t *testing.T) {
 		"do $$ begin grant select (version) on public.SCHEMA_MIGRATIONS to reader; end $$",
 		"do $$ begin grant select (c) on t to reader, public; end $$",
 		"do $$ begin grant select (version) on public.schema_migrations to reader; end $$",
+		"do $$ begin grant select (version) on public.index_build_declarations to reader; end $$",
+		"do $$ begin grant select (version) on public.INDEX_BUILD_DECLARATIONS to reader; end $$",
 		`do $$ begin grant select ("version") on "public"."schema_migrations" to reader; end $$`,
+		`do $$ begin grant select ("version") on "public"."index_build_declarations" to reader; end $$`,
 		`do $$ begin grant select ("c") on "public"."t" to other; end $$`,
 		"do $$ begin grant update on public.schema_migrations to public; end $$",
 		"do $$ begin if to_regrole('ops') is not null then create policy p on t to ops using (true); end if; end $$",

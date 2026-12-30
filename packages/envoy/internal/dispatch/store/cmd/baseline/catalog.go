@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"maps"
 	"slices"
 	"strings"
@@ -17,7 +18,7 @@ type catalogFacts struct {
 	invalid       []string
 	sequences     map[string]string
 	settings      map[string]string
-	versionRights map[string]string
+	versionRights map[string]map[string]string
 	indexes       map[string][]string
 }
 
@@ -34,9 +35,9 @@ func readCatalog(ctx context.Context, databaseURL string) (catalogFacts, error) 
 		return catalogFacts{}, err
 	}
 	defer func() { _ = conn.Close(ctx) }()
-	facts := catalogFacts{extensions: map[string]string{}, sequences: map[string]string{}, settings: map[string]string{}, versionRights: map[string]string{}, indexes: map[string][]string{}}
-	pairs := func(query string, into map[string]string) error {
-		rows, err := conn.Query(ctx, query)
+	facts := catalogFacts{extensions: map[string]string{}, sequences: map[string]string{}, settings: map[string]string{}, versionRights: map[string]map[string]string{}, indexes: map[string][]string{}}
+	pairs := func(query string, into map[string]string, args ...any) error {
+		rows, err := conn.Query(ctx, query, args...)
 		if err != nil {
 			return err
 		}
@@ -57,17 +58,28 @@ func readCatalog(ctx context.Context, databaseURL string) (catalogFacts, error) 
 		from pg_db_role_setting s join pg_database d on d.oid = s.setdatabase where d.datname = current_database()`, facts.settings); err != nil {
 		return catalogFacts{}, fmt.Errorf("read the settings of the database's roles: %w", err)
 	}
-	if err := pairs(`select 'schema_migrations' || o.part || ' of ' || case when x.grantee = 0 then 'PUBLIC' else pg_get_userbyid(x.grantee)::text end,
-			string_agg(x.privilege_type || case when x.is_grantable then ' WITH GRANT OPTION' else '' end, ', ' order by x.privilege_type, x.is_grantable)
-		from (
-			select '' as part, coalesce(c.relacl, acldefault('r', c.relowner)) as acl from pg_class c where c.oid = 'public.schema_migrations'::regclass
-			union all
-			select '(' || quote_ident(a.attname) || ')', a.attacl from pg_attribute a
-				where a.attrelid = 'public.schema_migrations'::regclass and a.attnum > 0 and not a.attisdropped
-		) o cross join lateral aclexplode(o.acl) x
-		where o.part = '' or x.privilege_type <> 'SELECT' or x.is_grantable or pg_get_userbyid(x.grantee) <> 'dispatch_reader'
-		group by o.part, x.grantee`, facts.versionRights); err != nil {
-		return catalogFacts{}, fmt.Errorf("read the rights on schema_migrations: %w", err)
+	for _, table := range runnerTables {
+		var stands bool
+		if err := conn.QueryRow(ctx, "select to_regclass('public.' || $1::text) is not null", table).Scan(&stands); err != nil {
+			return catalogFacts{}, fmt.Errorf("read whether %s stands: %w", table, err)
+		}
+		if !stands {
+			continue
+		}
+		rights := map[string]string{}
+		if err := pairs(`select $1::text || o.part || ' of ' || case when x.grantee = 0 then 'PUBLIC' else pg_get_userbyid(x.grantee)::text end,
+				string_agg(x.privilege_type || case when x.is_grantable then ' WITH GRANT OPTION' else '' end, ', ' order by x.privilege_type, x.is_grantable)
+			from (
+				select '' as part, coalesce(c.relacl, acldefault('r', c.relowner)) as acl from pg_class c where c.oid = to_regclass('public.' || $1::text)
+				union all
+				select '(' || quote_ident(a.attname) || ')', a.attacl from pg_attribute a
+					where a.attrelid = to_regclass('public.' || $1::text) and a.attnum > 0 and not a.attisdropped
+			) o cross join lateral aclexplode(o.acl) x
+			where o.part = '' or x.privilege_type <> 'SELECT' or x.is_grantable or pg_get_userbyid(x.grantee) <> 'dispatch_reader'
+			group by o.part, x.grantee`, rights, table); err != nil {
+			return catalogFacts{}, fmt.Errorf("read the rights on %s: %w", table, err)
+		}
+		facts.versionRights[table] = rights
 	}
 	rows, err := conn.Query(ctx, "select indexrelid::regclass::text from pg_index where not indisvalid or not indisready order by 1")
 	if err != nil {
@@ -78,8 +90,8 @@ func readCatalog(ctx context.Context, databaseURL string) (catalogFacts, error) 
 	}
 	rows, err = conn.Query(ctx, `select i.indrelid::regclass::text, i.indexrelid::regclass::text
 		from pg_index i join pg_class c on c.oid = i.indrelid join pg_namespace n on n.oid = c.relnamespace
-		where `+userSchema("n.nspname")+` and i.indrelid <> 'public.schema_migrations'::regclass
-		order by i.indrelid, i.indexrelid`)
+		where `+userSchema("n.nspname")+` and not (n.nspname = 'public' and c.relname = any($1))
+		order by i.indrelid, i.indexrelid`, runnerTables)
 	if err != nil {
 		return catalogFacts{}, fmt.Errorf("read the indexes' order: %w", err)
 	}
@@ -111,7 +123,7 @@ func readCatalog(ctx context.Context, databaseURL string) (catalogFacts, error) 
 	return facts, nil
 }
 
-func compareCatalogs(ctx context.Context, aLabel, a, bLabel, b string, order indexOrder) ([]finding, error) {
+func compareCatalogs(ctx context.Context, log io.Writer, aLabel, a, bLabel, b string, order indexOrder) ([]finding, error) {
 	fa, err := readCatalog(ctx, a)
 	if err != nil {
 		return nil, fmt.Errorf("read the catalog of %s: %w", aLabel, err)
@@ -140,7 +152,18 @@ func compareCatalogs(ctx context.Context, aLabel, a, bLabel, b string, order ind
 	differ("extensions", "extension", fa.extensions, fb.extensions)
 	differ("sequences", "sequence", fa.sequences, fb.sequences)
 	differ("settings", "the settings in the database of", fa.settings, fb.settings)
-	differ("version rights", "the rights on", fa.versionRights, fb.versionRights)
+	for _, table := range runnerTables {
+		x, y := fa.versionRights[table], fb.versionRights[table]
+		if x == nil {
+			_, _ = fmt.Fprintf(log, "version rights: %s has no %s, so its rights are not compared\n", aLabel, table)
+		}
+		if y == nil {
+			_, _ = fmt.Fprintf(log, "version rights: %s has no %s, so its rights are not compared\n", bLabel, table)
+		}
+		if x != nil && y != nil {
+			differ("version rights", "the rights on", x, y)
+		}
+	}
 	indexesOf, what := func(names []string) string { return strings.Join(names, ", ") }, "the indexes, in the order of their OIDs, of"
 	if order == asASet {
 		indexesOf, what = func(names []string) string { return strings.Join(slices.Sorted(slices.Values(names)), ", ") }, "the indexes of"

@@ -386,7 +386,7 @@ func blockHides(block string, roles []string) bool {
 	return hiddenInBlock.MatchString(columnGrant.ReplaceAllStringFunc(block, func(grant string) string {
 		named := columnGrant.FindStringSubmatch(grant)
 		table := strings.ToLower(strings.ReplaceAll(named[1], `"`, ""))
-		if strings.HasSuffix(table, "schema_migrations") || strings.HasPrefix(table, "information_schema.") || !slices.Contains(roles, named[2]) {
+		if slices.ContainsFunc(runnerTables, func(runner string) bool { return strings.HasSuffix(table, runner) }) || strings.HasPrefix(table, "information_schema.") || !slices.Contains(roles, named[2]) {
 			return grant
 		}
 		return ""
@@ -406,7 +406,7 @@ func carried(statement *pg_query.Node, roles []string) bool {
 			pg_query.ObjectType_OBJECT_COLUMN, pg_query.ObjectType_OBJECT_TABCONSTRAINT, pg_query.ObjectType_OBJECT_FUNCTION}, s.RenameStmt.RenameType)
 	case *pg_query.Node_GrantStmt:
 		if s.GrantStmt.Targtype != pg_query.GrantTargetType_ACL_TARGET_OBJECT || slices.ContainsFunc(s.GrantStmt.Objects, func(object *pg_query.Node) bool {
-			return object.GetRangeVar().GetRelname() == "schema_migrations" || ofInformationSchema(object)
+			return slices.Contains(runnerTables, object.GetRangeVar().GetRelname()) || ofInformationSchema(object)
 		}) {
 			return false
 		}
