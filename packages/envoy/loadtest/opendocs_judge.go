@@ -103,7 +103,7 @@ ratio), limit, comparison and state (pass, fail or not_judged). By id, the value
   open_docs.documents.min_share  the lowest count in the measured window, over the target: at
                                  least 0.95
   open_docs.documents.absent     the document readings absent from that window: 0
-With -markers, documents.min_share is not_judged, since a roll lowers single readings.
+documents.min_share is not_judged for a drive with -markers, since a roll lowers single readings.
 Without a drive (a day), drive.lines_missing and reached are not_judged, and so is the memory of a
 process that has no reading with a limit. Any other null value fails: there was nothing to judge.
 A day's running and rollout are inferred from its samples (loadgen open-docs-series --help), so a
@@ -123,7 +123,6 @@ func openDocsJudgeRunWith(args []string, stdout io.Writer) error {
 	count := fs.String("count", "", "the documents count judged: drive (the drive's own) or all (every document) "+
 		"(default: drive when the series has a drive, else all)")
 	outDir := fs.String("out", "", "directory to write judge.txt and open-docs-judge.json in")
-	markers := fs.Bool("markers", false, "report the per-reading document share without failing it during a marker run; keep every other judgment")
 	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
@@ -161,7 +160,6 @@ func openDocsJudgeRunWith(args []string, stdout io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("%s: %w", *seriesPath, err)
 	}
-	in.markers = *markers
 
 	clauses := []openDocsJudgeClause{
 		in.cadenceClause(), in.processesClause(), in.limitsClause(), in.readingsClause(),
@@ -243,6 +241,7 @@ func openDocsJudgeParse(s openDocsSeries, count string) (openDocsJudgeSeries, er
 			return openDocsJudgeSeries{}, err
 		}
 		in.warmupEnd = started.Add(time.Duration(s.Drive.WarmupS * float64(time.Second)))
+		in.markers = s.Drive.Markers
 	}
 	for i, d := range s.Documents {
 		at, err := openDocsJudgeTime(fmt.Sprintf("documents[%d].at", i), d.At)

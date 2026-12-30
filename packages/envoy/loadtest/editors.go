@@ -43,8 +43,6 @@ const (
 
 const editorReconnectDelay = time.Second
 
-const editorAwarenessEvery = 15 * time.Second
-
 type editorConfig struct {
 	editors int
 	rate    float64
@@ -57,6 +55,7 @@ type editorDoc struct {
 	anyParagraph    bool
 	atEnd           bool
 	answered        func(marker int64, applied bool)
+	awarenessEvery  time.Duration
 
 	mu      sync.Mutex
 	members []*editorConn
@@ -272,8 +271,10 @@ func (c *editorConn) handle(message []byte, at time.Time) error {
 		case ygsync.MsgSyncStep2:
 			if !c.synced.Load() {
 				c.join()
-				_ = c.sendAwareness(false)
-				go c.renewAwareness()
+				if c.doc.awarenessEvery > 0 {
+					_ = c.sendAwareness(false)
+					go c.renewAwareness()
+				}
 				c.synced.Store(true)
 			}
 			c.received(at)
@@ -337,6 +338,15 @@ func (c *editorConn) awaitsAnswer() bool {
 	return slices.ContainsFunc(c.acks, func(w ackWait) bool { return w.update })
 }
 
+func (c *editorConn) over() bool {
+	select {
+	case <-c.ended:
+		return true
+	default:
+		return false
+	}
+}
+
 func (c *editorConn) sendAwareness(edited bool) error {
 	c.awarenessMu.Lock()
 	defer c.awarenessMu.Unlock()
@@ -366,7 +376,7 @@ func (c *editorConn) sendAwareness(edited bool) error {
 }
 
 func (c *editorConn) renewAwareness() {
-	tick := time.NewTicker(editorAwarenessEvery)
+	tick := time.NewTicker(c.doc.awarenessEvery)
 	defer tick.Stop()
 	for {
 		select {
@@ -468,7 +478,7 @@ func (c *editorConn) send(r *rand.Rand, text string, marker int64, inWindow bool
 		track.unsent = true
 		c.doc.mu.Unlock()
 	}
-	if err == nil {
+	if err == nil && c.doc.awarenessEvery > 0 {
 		_ = c.sendAwareness(true)
 	}
 	return err
@@ -576,7 +586,7 @@ func (st *step) startEditors(ctx context.Context) *editorWorkload {
 	lg.Printf("editors: %d on %d documents at %g updates/s each, schema_version %s", cfg.editors, cfg.docs, cfg.rate, schema)
 	for i := range cfg.editors {
 		d := w.docs[i%cfg.docs]
-		url := base + "/ws/doc/" + d.artifactID + "?" + schemapage.Query()
+		url := base + "/ws/doc/" + d.artifactID + "?" + schemapage.QueryTyping()
 		login := fmt.Sprintf("person-%d", i)
 		current := new(atomic.Pointer[editorConn])
 		w.current = append(w.current, current)

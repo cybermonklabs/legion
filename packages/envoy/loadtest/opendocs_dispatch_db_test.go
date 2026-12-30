@@ -1,5 +1,3 @@
-//go:build testhooks
-
 package main
 
 import (
@@ -21,10 +19,10 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest/schemapage"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -78,7 +76,7 @@ func TestOpenDocsMarkersPassOnARealDispatchBehindTwoURLs(t *testing.T) {
 			processStore = storetest.SecondProcess(t, database)
 		}
 		documents := docs.New(docs.Deps{Store: processStore, Events: broker, Identity: people,
-			Origins: text.ServerOrigins(urls[0], nil, nil), Rooms: roombus.Unreachable(), TestHooks: true})
+			Origins: text.ServerOrigins(urls[0], nil, nil), Rooms: roombus.Unreachable()})
 		services[i] = documents
 		shutdownCtx := testwait.Context(t)
 		t.Cleanup(func() {
@@ -114,7 +112,7 @@ func TestOpenDocsMarkersPassOnARealDispatchBehindTwoURLs(t *testing.T) {
 		})
 		testwait.Receive(t, "the process to listen for PostgreSQL awareness", connected)
 		deps, err := dispatchapi.NewDeps(dispatchapi.DepsInput{
-			Store: processStore, Docs: documents, Events: broker, ServerURL: urls[0], Identity: people, AgentTokens: tokens, TestHooks: core.TestHooks{Enabled: true},
+			Store: processStore, Docs: documents, Events: broker, ServerURL: urls[0], Identity: people, AgentTokens: tokens,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -125,6 +123,12 @@ func TestOpenDocsMarkersPassOnARealDispatchBehindTwoURLs(t *testing.T) {
 		t.Fatal("both URLs share a document process")
 	}
 
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into server_processes (instance, signing_keys, schema_version, schema_creatable, owner_lock_protocol, heartbeat_at)
+		values (gen_random_uuid(), '{fingerprint}', $1, $1, $2, now() + interval '1 hour')`, pmdoc.SchemaVersion()-1, store.OwnerLockProtocol); err != nil {
+		t.Fatalf("add a live process of the build before this one: %v", err)
+	}
+	databaseURL := credentialFileAt(t, "database-url", database.Pool.Config().ConnString())
 	const project = "MARK"
 	writer := askSeedWriter{api: newAPI(urls[0], agentToken, 1)}
 	t.Cleanup(writer.api.client.CloseIdleConnections)
@@ -144,7 +148,7 @@ func TestOpenDocsMarkersPassOnARealDispatchBehindTwoURLs(t *testing.T) {
 	defer stopDrive()
 	if err := openDocsDriveRunWith(driveCtx, []string{
 		"-url", urls[0], "-url", urls[1], "-markers", "-multiple", "1", "-mix", mix, "-project", project,
-		"-token-file", credentialFileAt(t, "dispatch-token", agentToken), "-warmup", "0", "-duration", "2s", "-updates-per-minute", "600", "-out", out,
+		"-token-file", credentialFileAt(t, "dispatch-token", agentToken), "-pg-file", databaseURL, "-warmup", "0", "-duration", "2s", "-updates-per-minute", "600", "-out", out,
 	}, drive); err != nil {
 		t.Fatal(err)
 	}
@@ -184,6 +188,15 @@ func TestOpenDocsMarkersPassOnARealDispatchBehindTwoURLs(t *testing.T) {
 		if len(doc.Acknowledged) == 0 {
 			t.Errorf("document %s has no acknowledged edit", doc.ID)
 		}
+		live := map[string]bool{}
+		for _, c := range doc.Copies {
+			if c.live() {
+				live[c.Process] = true
+			}
+		}
+		if len(doc.Serving) == 0 || len(live) != len(doc.Serving) {
+			t.Errorf("document %s has live copies of %d processes, and %v served it", doc.ID, len(live), doc.Serving)
+		}
 	}
 	doc := markers.Documents[0].ID
 	var peers [2]*docstest.Peer
@@ -191,7 +204,7 @@ func TestOpenDocsMarkersPassOnARealDispatchBehindTwoURLs(t *testing.T) {
 	for i := range peers {
 		state := crdt.New()
 		header := http.Header{"X-Dispatch-User": []string{"opendocs-0-0"}}
-		peers[i] = docstest.Dial(t, strings.Replace(urls[i], "http://", "ws://", 1)+"/ws/doc/"+doc+"?schema_version="+schema, header, doc, state)
+		peers[i] = docstest.Dial(t, strings.Replace(urls[i], "http://", "ws://", 1)+"/ws/doc/"+doc+"?"+schemapage.QueryTyping(), header, doc, state)
 		if scope, err := peers[i].Authenticate(schema, 5*time.Second); err != nil || scope != "read-write" {
 			t.Fatalf("awareness peer %d granted %q (%v), want read-write", i, scope, err)
 		}

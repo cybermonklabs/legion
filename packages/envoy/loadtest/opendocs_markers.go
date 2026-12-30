@@ -4,22 +4,18 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"maps"
 	"net"
-	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/reearth/ygo/crdt"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -29,14 +25,14 @@ type openDocsTargets struct {
 	urls   []string
 	lookup openDocsLookup
 
-	mu        sync.Mutex
-	bases     []string
-	changed   chan struct{}
-	processes map[string]string
+	mu      sync.Mutex
+	bases   []string
+	changed chan struct{}
+	dialled map[string]string
 }
 
 func newOpenDocsTargets(urls []string) *openDocsTargets {
-	return &openDocsTargets{urls: urls, bases: urls, changed: make(chan struct{}), processes: map[string]string{}}
+	return &openDocsTargets{urls: urls, bases: urls, changed: make(chan struct{}), dialled: map[string]string{}}
 }
 
 func (t *openDocsTargets) at(place int) (base string, changed <-chan struct{}) {
@@ -45,22 +41,16 @@ func (t *openDocsTargets) at(place int) (base string, changed <-chan struct{}) {
 	return t.bases[place%len(t.bases)], t.changed
 }
 
-func (t *openDocsTargets) all() []string {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return slices.Clone(t.bases)
-}
-
 func (t *openDocsTargets) recordProcess(base, process string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.processes[base] = process
+	t.dialled[process] = base
 }
 
-func (t *openDocsTargets) process(base string) string {
+func (t *openDocsTargets) base(process string) string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.processes[base]
+	return t.dialled[process]
 }
 
 func (t *openDocsTargets) refresh(ctx context.Context) error {
@@ -103,12 +93,8 @@ func (dr *openDocsDrive) checkTargets(ctx context.Context) error {
 	if err := dr.targets.refresh(ctx); err != nil {
 		return fmt.Errorf("look up Dispatch's addresses: %w", err)
 	}
-	for _, base := range dr.targets.all() {
-		if _, err := dr.yjsState(ctx, base, dr.docs[0].id); err != nil {
-			return err
-		}
-	}
-	return nil
+	_, err := dr.stored(ctx, dr.docs[0].id)
+	return err
 }
 
 type openDocsMarkers struct {
@@ -179,6 +165,8 @@ type openDocsMarkersDocument struct {
 	Refused        []int64              `json:"refused"`
 	Unanswered     []int64              `json:"unanswered"`
 	Copies         []openDocsMarkerCopy `json:"copies"`
+	Unread         map[string]string    `json:"unread,omitempty"`
+	LeftOut        map[string]string    `json:"left_out,omitempty"`
 	Sockets        int                  `json:"sockets"`
 	Processes      []string             `json:"processes"`
 	Serving        []string             `json:"serving"`
@@ -187,101 +175,16 @@ type openDocsMarkersDocument struct {
 type openDocsMarkerCopy struct {
 	Source      string            `json:"source"`
 	Process     string            `json:"process,omitempty"`
+	ReadAt      string            `json:"read_at"`
 	StateVector map[string]uint64 `json:"state_vector"`
+	Markers     []int64           `json:"markers"`
 }
+
+func (c openDocsMarkerCopy) live() bool { return strings.HasPrefix(c.Source, "live ") }
 
 type openDocsStoredText struct {
 	ID   string `json:"id"`
 	Text string `json:"text"`
-}
-
-type openDocsYjsState struct {
-	Live   []byte `json:"live"`
-	Stored []byte `json:"stored"`
-}
-
-func (dr *openDocsDrive) yjsState(ctx context.Context, base, id string) (openDocsYjsState, error) {
-	var state openDocsYjsState
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/v1/artifacts/"+url.PathEscape(id)+"/_test/yjs-state", nil)
-	if err != nil {
-		return state, err
-	}
-	req.Header.Set("Authorization", "Bearer "+dr.api.token)
-	resp, err := dr.api.client.Do(req)
-	if err != nil {
-		return state, fmt.Errorf("read document %s's state: %w", id, err)
-	}
-	body, err := io.ReadAll(resp.Body)
-	_ = resp.Body.Close()
-	if err != nil {
-		return state, fmt.Errorf("read document %s's state: %w", id, err)
-	}
-	if resp.StatusCode != http.StatusOK {
-		return state, fmt.Errorf("read document %s's state at %s, which needs DISPATCH_TEST_HOOKS=1: status %d: %s", id, base, resp.StatusCode, trunc(body))
-	}
-	if err := json.Unmarshal(body, &state); err != nil {
-		return state, fmt.Errorf("decode document %s's state: %w", id, err)
-	}
-	return state, nil
-}
-
-func (dr *openDocsDrive) collectMarkers(ctx context.Context, sockets []*openDocsDriveSocket) (openDocsMarkersFile, error) {
-	deadline := time.Now().Add(openDocsMarkersDeadline)
-	openDocsAwaitAnswers(ctx, deadline, func() bool {
-		return slices.ContainsFunc(sockets, (*openDocsDriveSocket).awaitsAnswers)
-	})
-	file := openDocsMarkersFile{Nonce: dr.markers.nonce, Documents: make([]openDocsMarkersDocument, len(dr.docs))}
-	g, gctx := errgroup.WithContext(ctx)
-	g.SetLimit(openDocsSeedWorkers)
-	for d, doc := range dr.docs {
-		g.Go(func() error {
-			for {
-				document := openDocsMarkersDocument{ID: doc.id, Sockets: doc.sockets, Serving: openDocsServing(d, sockets)}
-				var err error
-				document.Copies, err = dr.copies(gctx, d, sockets)
-				if err != nil || len(document.Copies) < 2 || len(openDocsDiffering(document.Copies)) > 0 || len(openDocsLiveFaults(document)) > 0 {
-					if time.Now().Before(deadline) && sleepUntil(gctx, time.Now().Add(openDocsMarkersPoll)) {
-						continue
-					}
-				}
-				file.Documents[d] = document
-				return err
-			}
-		})
-	}
-	if err := errors.Join(g.Wait(), ctx.Err()); err != nil {
-		return file, fmt.Errorf("the run ended before its markers were counted: %w", err)
-	}
-	return file, nil
-}
-
-func openDocsServing(d int, sockets []*openDocsDriveSocket) []string {
-	serving := []string{}
-	for _, s := range sockets {
-		if c := s.current.Load(); s.doc == d && c != nil && c.synced.Load() {
-			serving = append(serving, c.process)
-		}
-	}
-	slices.Sort(serving)
-	return slices.Compact(serving)
-}
-
-func openDocsLiveFaults(doc openDocsMarkersDocument) []string {
-	if doc.Sockets < 2 {
-		return nil
-	}
-	if len(doc.Serving) == 0 {
-		return []string{"document " + doc.ID + ": no process serves its sockets"}
-	}
-	var faults []string
-	for _, process := range doc.Serving {
-		if !slices.ContainsFunc(doc.Copies, func(c openDocsMarkerCopy) bool {
-			return strings.HasPrefix(c.Source, "live ") && c.Process == process
-		}) {
-			faults = append(faults, fmt.Sprintf("document %s: process %s has no live copy", doc.ID, process))
-		}
-	}
-	return faults
 }
 
 func (dr *openDocsDrive) finishMarkers(ctx context.Context, file openDocsMarkersFile) error {
@@ -297,19 +200,14 @@ func (dr *openDocsDrive) finishMarkers(ctx context.Context, file openDocsMarkers
 			doc.Acknowledged, doc.Refused, doc.Unanswered = final.Acknowledged, final.Refused, final.Unanswered
 			doc.AcknowledgedAt = final.AcknowledgedAt
 			for {
-				state, err := dr.yjsState(gctx, dr.api.base, doc.ID)
-				if err != nil {
-					if sleepUntil(gctx, time.Now().Add(openDocsMarkersPoll)) {
-						continue
-					}
+				stored, err := dr.stored(gctx, doc.ID)
+				if err == nil {
+					texts[d] = openDocsStoredText{ID: doc.ID, Text: openDocsText(stored)}
+					return nil
+				}
+				if !sleepUntil(gctx, time.Now().Add(openDocsMarkersPoll)) {
 					return err
 				}
-				stored, err := openDocsDecodeState(state.Stored)
-				if err != nil {
-					return fmt.Errorf("decode document %s's stored state: %w", doc.ID, err)
-				}
-				texts[d] = openDocsStoredText{ID: doc.ID, Text: stored.GetXmlFragment(proofFragment).ToXML()}
-				return nil
 			}
 		})
 	}
@@ -333,73 +231,6 @@ func (dr *openDocsDrive) finishMarkers(ctx context.Context, file openDocsMarkers
 	return openDocsCheckMarkers(dr.out, dr.stdout)
 }
 
-func openDocsAwaitAnswers(ctx context.Context, until time.Time, awaited func() bool) {
-	for awaited() && time.Now().Before(until) {
-		if !sleepUntil(ctx, time.Now().Add(openDocsHoldPoll)) {
-			return
-		}
-	}
-}
-
-func (dr *openDocsDrive) copies(ctx context.Context, d int, sockets []*openDocsDriveSocket) ([]openDocsMarkerCopy, error) {
-	id := dr.docs[d].id
-	var stored []byte
-	var live []openDocsMarkerCopy
-	for _, base := range dr.targets.all() {
-		state, err := dr.yjsState(ctx, base, id)
-		if err != nil {
-			return nil, err
-		}
-		stored = state.Stored
-		if state.Live != nil {
-			doc, err := openDocsDecodeState(state.Live)
-			if err != nil {
-				return nil, fmt.Errorf("decode document %s's live state at %s: %w", id, base, err)
-			}
-			live = append(live, openDocsMarkerCopy{Source: "live " + base, Process: dr.targets.process(base), StateVector: openDocsStateVector(doc)})
-		}
-	}
-	doc, err := openDocsDecodeState(stored)
-	if err != nil {
-		return nil, fmt.Errorf("decode document %s's stored state: %w", id, err)
-	}
-	copies := append([]openDocsMarkerCopy{{Source: "stored", StateVector: openDocsStateVector(doc)}}, live...)
-	for _, s := range sockets {
-		if c := s.current.Load(); s.doc == d && c != nil && c.synced.Load() && !c.refused.Load() && !c.awaitsAnswer() {
-			copies = append(copies, openDocsMarkerCopy{Source: "socket " + s.login, Process: c.process, StateVector: openDocsStateVector(c.ydoc)})
-		}
-	}
-	return copies, nil
-}
-
-func openDocsDecodeState(update []byte) (*crdt.Doc, error) {
-	doc := crdt.New()
-	if update == nil {
-		return doc, nil
-	}
-	return doc, crdt.ApplyUpdateV1(doc, update, nil)
-}
-
-func openDocsStateVector(doc *crdt.Doc) map[string]uint64 {
-	vector := map[string]uint64{}
-	for client, clock := range doc.StateVector() {
-		if clock > 0 {
-			vector[strconv.FormatUint(uint64(client), 10)] = clock
-		}
-	}
-	return vector
-}
-
-func openDocsDiffering(copies []openDocsMarkerCopy) []string {
-	var sources []string
-	for _, c := range copies {
-		if !maps.Equal(c.StateVector, copies[0].StateVector) {
-			sources = append(sources, c.Source)
-		}
-	}
-	return sources
-}
-
 func openDocsCheckMarkers(dir string, stdout io.Writer) error {
 	var file openDocsMarkersFile
 	if err := readJSONFile(filepath.Join(dir, openDocsMarkersName), &file); err != nil {
@@ -416,6 +247,9 @@ func openDocsCheckMarkers(dir string, stdout io.Writer) error {
 		if err := json.Unmarshal([]byte(line), &text); err != nil {
 			return fmt.Errorf("%s: %w", path, err)
 		}
+		if _, again := texts[text.ID]; again {
+			return fmt.Errorf("%s: document %s has two rows", path, text.ID)
+		}
 		texts[text.ID] = text.Text
 	}
 	faults := openDocsHandoverFaults(file)
@@ -427,35 +261,13 @@ func openDocsCheckMarkers(dir string, stdout io.Writer) error {
 		acknowledged += len(doc.Acknowledged)
 		refused += len(doc.Refused)
 		unanswered += len(doc.Unanswered)
-		fault := func(format string, args ...any) {
-			faults = append(faults, "document "+doc.ID+": "+fmt.Sprintf(format, args...))
+		text, stored := texts[doc.ID]
+		if !stored {
+			return fmt.Errorf("%s: document %s has no row", path, doc.ID)
 		}
-		stored := map[int64]int{}
-		for _, m := range markerPattern.FindAllString(texts[doc.ID], -1) {
-			if n, ok := parseMarker(m, file.Nonce); ok {
-				stored[n]++
-			}
-		}
-		for _, n := range doc.Acknowledged {
-			if stored[n] == 0 {
-				fault("acknowledged edit %s is not stored", markerTag(file.Nonce, n))
-			}
-		}
-		sent := slices.Concat(doc.Acknowledged, doc.Refused, doc.Unanswered)
-		for _, n := range slices.Sorted(maps.Keys(stored)) {
-			if stored[n] > 1 {
-				fault("edit %s is stored %d times", markerTag(file.Nonce, n), stored[n])
-			}
-			if !slices.Contains(sent, n) {
-				fault("%s is stored and is no edit of this document", markerTag(file.Nonce, n))
-			}
-		}
-		faults = append(faults, openDocsLiveFaults(doc)...)
-		if len(doc.Copies) < 2 {
-			fault("%d copies, so nothing to compare", len(doc.Copies))
-		} else if sources := openDocsDiffering(doc.Copies); len(sources) > 0 {
-			fault("the state vectors of %s differ from that of %s", strings.Join(sources, ", "), doc.Copies[0].Source)
-		}
+		faults = append(faults, openDocsCountFaults(doc, file.Nonce, "the stored text",
+			openDocsMarkersIn(text, file.Nonce), func(int64) bool { return true })...)
+		faults = append(faults, openDocsCopyFaults(doc, file.Nonce)...)
 	}
 	if acknowledged == 0 {
 		faults = append(faults, "no edit was acknowledged")
@@ -469,4 +281,40 @@ func openDocsCheckMarkers(dir string, stdout io.Writer) error {
 		faults = append(faults[:openDocsMarkerFaultsNamed], fmt.Sprintf("and %d more", more))
 	}
 	return fmt.Errorf("markers: %s", strings.Join(faults, "; "))
+}
+
+func openDocsMarkersIn(text string, nonce int64) []int64 {
+	markers := []int64{}
+	for _, m := range markerPattern.FindAllString(text, -1) {
+		if n, ok := parseMarker(m, nonce); ok {
+			markers = append(markers, n)
+		}
+	}
+	return markers
+}
+
+func openDocsCountFaults(doc openDocsMarkersDocument, nonce int64, where string, found []int64, due func(marker int64) bool) []string {
+	var faults []string
+	fault := func(format string, args ...any) {
+		faults = append(faults, "document "+doc.ID+": "+fmt.Sprintf(format, args...))
+	}
+	count := map[int64]int{}
+	for _, n := range found {
+		count[n]++
+	}
+	for _, n := range doc.Acknowledged {
+		if count[n] == 0 && due(n) {
+			fault("acknowledged edit %s is not in %s", markerTag(nonce, n), where)
+		}
+	}
+	sent := slices.Concat(doc.Acknowledged, doc.Refused, doc.Unanswered)
+	for _, n := range slices.Sorted(maps.Keys(count)) {
+		if count[n] > 1 {
+			fault("edit %s is in %s %d times", markerTag(nonce, n), where, count[n])
+		}
+		if !slices.Contains(sent, n) {
+			fault("%s is in %s and is no edit of this document", markerTag(nonce, n), where)
+		}
+	}
+	return faults
 }

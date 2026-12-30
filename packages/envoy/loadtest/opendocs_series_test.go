@@ -698,7 +698,7 @@ func TestOpenDocsMarkerJudgeReportsRollDipsAndKeepsOtherFailures(t *testing.T) {
 				Schema: 1, Kind: "run", Target: 100,
 				CadenceS: openDocsSeriesCadence{Memory: 15, Documents: 15},
 				Measured: openDocsSeriesWindow{From: at(15), To: at(45)},
-				Drive:    &openDocsSeriesDrive{Started: at(0), WarmupS: 15},
+				Drive:    &openDocsSeriesDrive{Started: at(0), WarmupS: 15, Markers: tc.markers},
 				Documents: []openDocsDocumentReading{
 					{At: at(0), All: 100}, {At: at(15), All: 100}, {At: at(30), All: 70}, {At: at(45), All: 100},
 				},
@@ -713,11 +713,7 @@ func TestOpenDocsMarkerJudgeReportsRollDipsAndKeepsOtherFailures(t *testing.T) {
 			}
 			path := filepath.Join(dir, "series.json")
 			writeFixtureJSON(t, path, series)
-			args := []string{"-series", path, "-count", "all", "-out", dir}
-			if tc.markers {
-				args = append(args, "-markers")
-			}
-			err := openDocsJudgeRunWith(args, &bytes.Buffer{})
+			err := openDocsJudgeRunWith([]string{"-series", path, "-count", "all", "-out", dir}, &bytes.Buffer{})
 			if tc.want != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.want) {
 					t.Fatalf("judge %v, want failure %q", err, tc.want)

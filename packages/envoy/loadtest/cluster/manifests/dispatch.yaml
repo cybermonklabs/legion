@@ -117,8 +117,6 @@ spec:
               value: http://dispatch.__NAMESPACE__.svc:8766
             - name: DISPATCH_PPROF_PORT
               value: "6060"
-            - name: DISPATCH_TEST_HOOKS
-              value: "__DISPATCH_TEST_HOOKS__"
             - name: NATS_URLS
               value: nats://nats.__NAMESPACE__.svc:4222
             - name: ENVOY_ALLOW_REMOTE_NATS
