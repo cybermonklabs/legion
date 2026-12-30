@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The routes for GitHub snippets, a person's own tokens, `GET /api/v1/me/answers`,
+  `GET /api/v1/me/agreements`, command-bar runs and the new-issue settings read and write the
+  server's own records under owner rules that they declare. So they keep working when a request's
+  own statements can no longer read those tables. While every project is public and no member is
+  restricted, their answers stay the same.
+time: 2026-12-29T06:20:00Z
+custom:
+  Issue: owner-rule-routes

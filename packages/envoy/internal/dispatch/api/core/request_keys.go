@@ -14,6 +14,7 @@ import (
 
 	"os"
 	"regexp"
+	"slices"
 
 	"strings"
 
@@ -26,13 +27,13 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
-	keyedAnswerKept = 1 << 20
+	KeyedAnswerKept = 1 << 20
 
 	keyedBodyMax     = maxArtifactBlobSize + 1<<20
 	KeyedBookkeeping = 10 * time.Second
@@ -71,7 +72,6 @@ func (row RouteRow) Keyed() KeyedRoute {
 	}
 }
 
-// refuseKeyed answers err, a refusal the keyed layer decides itself, as route answers one
 func (s *Server) RefuseKeyed(w http.ResponseWriter, r *http.Request, route KeyedRoute, err error, recovery json.RawMessage) {
 	if route.Refuse != nil {
 		route.Refuse(s, w, r, err, recovery)
@@ -136,10 +136,12 @@ func KeyedMethod(route ApiRoute) bool {
 }
 
 type RequestKeyClaim struct {
-	Login     string    `json:"-" dispatch:"private"`
-	Key       string    `json:"-" dispatch:"private"`
-	Attempt   int       `json:"-" dispatch:"private"`
-	CreatedAt time.Time `json:"-" dispatch:"private"`
+	Login      string    `json:"-" dispatch:"private"`
+	Key        string    `json:"-" dispatch:"private"`
+	Logical    string    `json:"-" dispatch:"private"`
+	Generation string    `json:"-" dispatch:"private"`
+	Attempt    int       `json:"-" dispatch:"private"`
+	CreatedAt  time.Time `json:"-" dispatch:"private"`
 }
 
 type RequestKeyClaimKey struct{}
@@ -188,23 +190,40 @@ func ResolvedCredential(ctx context.Context) *model.Credential {
 	return actor.Credential
 }
 
-func RequestKeyHeader(r *http.Request) (key string, present bool, err error) {
+type ParsedRequestKey struct {
+	Logical string `json:"-" dispatch:"private"`
+	wire    string
+}
+
+func (key ParsedRequestKey) Echo(w http.ResponseWriter) {
+	w.Header().Set(contracts.IdempotencyKeyHeader, key.wire)
+}
+
+func RequestKeyHeader(r *http.Request) (key ParsedRequestKey, present bool, err error) {
 	values := r.Header.Values(contracts.IdempotencyKeyHeader)
 	if len(values) == 0 {
-		return "", false, nil
+		return key, false, nil
 	}
 	invalid := Errorf(apicode.KeyInvalid,
 		"%s must be sent once, as 1 to %d letters, digits, '.', '_', ':' or '-', bare or in double quotes",
 		contracts.IdempotencyKeyHeader, contracts.IdempotencyKeyMax)
 	if len(values) != 1 {
-		return "", true, invalid
+		return key, true, invalid
 	}
-	key = strings.TrimSpace(values[0])
-	if len(key) >= 2 && key[0] == '"' && key[len(key)-1] == '"' {
-		key = key[1 : len(key)-1]
+	key.wire = values[0]
+	if RequestAPIVersion(r) == ApiV2 {
+		key.Logical = strings.Trim(key.wire, " \t")
+	} else {
+		key.Logical = strings.TrimSpace(key.wire)
 	}
-	if !RequestKeyPattern.MatchString(key) {
-		return "", true, invalid
+	if len(key.Logical) >= 2 && key.Logical[0] == '"' && key.Logical[len(key.Logical)-1] == '"' {
+		key.Logical = key.Logical[1 : len(key.Logical)-1]
+	}
+	if !RequestKeyPattern.MatchString(key.Logical) {
+		return ParsedRequestKey{}, true, invalid
+	}
+	if RequestAPIVersion(r) != ApiV2 {
+		key.wire = key.Logical
 	}
 	return key, true, nil
 }
@@ -255,23 +274,25 @@ type FilePickerUpload struct {
 }
 
 type HeldRequestKey struct {
-	Digest           string                 `json:"-" dispatch:"private"`
-	Method           string                 `json:"-" dispatch:"private"`
-	Path             string                 `json:"-" dispatch:"private"`
-	Attempt          int                    `json:"-" dispatch:"private"`
-	CreatedAt        time.Time              `json:"-" dispatch:"private"`
-	Status           *int                   `json:"-" dispatch:"private"`
-	Headers          http.Header            `json:"-" dispatch:"private"`
-	LinkValues       map[string][]string    `json:"-" dispatch:"private"`
-	FilePickerUpload FilePickerUpload       `json:"-" dispatch:"private"`
-	Recipients       *model.WriteRecipients `json:"-" dispatch:"private"`
-	Response         []byte                 `json:"-" dispatch:"private"`
-	Kept             bool                   `json:"-" dispatch:"private"`
-	Recovery         json.RawMessage        `json:"-" dispatch:"private"`
-	Finished         bool                   `json:"-" dispatch:"private"`
-	Committed        bool                   `json:"-" dispatch:"private"`
-	Lapsed           bool                   `json:"-" dispatch:"private"`
-	Expired          bool                   `json:"-" dispatch:"private"`
+	Digest           string                            `json:"-" dispatch:"private"`
+	Method           string                            `json:"-" dispatch:"private"`
+	Path             string                            `json:"-" dispatch:"private"`
+	Attempt          int                               `json:"-" dispatch:"private"`
+	CreatedAt        time.Time                         `json:"-" dispatch:"private"`
+	Status           *int                              `json:"-" dispatch:"private"`
+	Headers          http.Header                       `json:"-" dispatch:"private"`
+	LinkValues       map[string][]string               `json:"-" dispatch:"private"`
+	FilePickerUpload FilePickerUpload                  `json:"-" dispatch:"private"`
+	Recipients       *model.WriteRecipients            `json:"-" dispatch:"private"`
+	Response         []byte                            `json:"-" dispatch:"private"`
+	Problem          *apirefusal.ProblemRepresentation `json:"-" dispatch:"private"`
+	Kept             bool                              `json:"-" dispatch:"private"`
+	Recovery         json.RawMessage                   `json:"-" dispatch:"private"`
+	Finished         bool                              `json:"-" dispatch:"private"`
+	Committed        bool                              `json:"-" dispatch:"private"`
+	Lapsed           bool                              `json:"-" dispatch:"private"`
+	Expired          bool                              `json:"-" dispatch:"private"`
+	ChargedSession   string                            `json:"-" dispatch:"private"`
 
 	AnsweredBeforeReadCheck bool `json:"-" dispatch:"private"`
 }
@@ -294,6 +315,8 @@ func (held HeldRequestKey) State(digest string, route KeyedRoute) KeyState {
 		return KeyExpired
 	case held.Digest != digest:
 		return KeyReused
+	case held.Problem != nil && held.atSuccessStatus():
+		return KeyAnswered
 	case route.Resumes:
 		return held.resumedState()
 	case held.Recovery != nil && route.Replay != nil && (held.Status != nil || held.Lapsed):
@@ -324,16 +347,30 @@ func (held HeldRequestKey) resumedState() KeyState {
 	}
 }
 
+func (held HeldRequestKey) atSuccessStatus() bool {
+	return held.Status != nil && *held.Status/100 == 2
+}
+
+func (held HeldRequestKey) Succeeded() bool {
+	return held.atSuccessStatus() && held.Problem == nil
+}
+
 func (held HeldRequestKey) StoredSuccess() []byte {
-	if held.Status == nil || *held.Status < 200 || *held.Status > 299 || !held.Kept {
+	if !held.Kept || !held.Succeeded() {
 		return nil
 	}
 	return held.Response
 }
 
+func (held HeldRequestKey) NoteChargedSession(ctx context.Context) {
+	if held.ChargedSession != "" {
+		accesslog.NoteActingSession(ctx, held.ChargedSession)
+	}
+}
+
 func (s *Server) ReplayStoredAnswer(w http.ResponseWriter, r *http.Request, route KeyedRoute, held HeldRequestKey, ended bool) {
 	if held.Kept && !ended {
-		if route.authorizeStoredSuccess != nil && *held.Status >= 200 && *held.Status < 300 &&
+		if route.authorizeStoredSuccess != nil && held.Succeeded() &&
 			!route.authorizeStoredSuccess(w, r, held.Response) {
 			return
 		}
@@ -348,6 +385,19 @@ func (s *Server) ReplayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 			headers.Del("Content-Length")
 		}
 		body = s.refreshWriteRecipients(r.Context(), body)
+		var problem bool
+		if body, problem, err = replayedAnswer(RequestRefusalForm(r), *held.Status, body, held.Problem); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		if problem {
+			headers = headers.Clone()
+			headers.Del("Content-Length")
+			headers.Set("Content-Type", apirefusal.ProblemContentType)
+		}
+		if problem || *held.Status/100 != 2 {
+			apirefusal.NoteBodyCode(w, body)
+		}
 		recipients := held.Recipients
 		if recipients != nil && wantsWriteRecipients(r) {
 			recipients = s.replayedWriteRecipients(r.Context(), recipients)
@@ -360,7 +410,7 @@ func (s *Server) ReplayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 		return
 	}
 	w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
-	cause := fmt.Sprintf("it was larger than the %d bytes a key keeps", keyedAnswerKept)
+	cause := fmt.Sprintf("it was larger than the %d bytes a key keeps", KeyedAnswerKept)
 	if ended {
 		cause = "it holds a comment or a message that was deleted, or a document version name a delete replaced"
 	}
@@ -391,7 +441,7 @@ func OutlivingTheClient(r *http.Request) context.Context {
 }
 
 type RecoveryPoint interface {
-	MessageRecovery | BroadcastRecovery | commentRecovery | StatusChangeRecovery | uploadRecovery | DefinitionRecovery | OutageRecovery | RunReportRecovery | IssueAdmissionRecovery
+	MessageRecovery | BroadcastRecovery | commentRecovery | StatusChangeRecovery | IssueStateRecovery | uploadRecovery | DefinitionRecovery | OutageRecovery | RunReportRecovery | IssueAdmissionRecovery
 }
 
 const requestKeyRecoveryUpdate = `
@@ -409,6 +459,27 @@ func requestKeyRecoveryArgs[T RecoveryPoint](ctx context.Context, point T) (args
 		return nil, false, fmt.Errorf("encode a recovery point: %w", err)
 	}
 	return []any{claim.Login, claim.Key, claim.Attempt, encoded, claim.CreatedAt}, true, nil
+}
+
+// HoldRequestKeyUntilBound keeps another attempt under the request's key from taking it over until tx ends. It is for a write that
+// binds its recovery point after other rows: the key takes its projects from the rows that the point names.
+func HoldRequestKeyUntilBound(ctx context.Context, tx pgx.Tx) error {
+	claim, keyed := ctx.Value(RequestKeyClaimKey{}).(RequestKeyClaim)
+	if !keyed {
+		return nil
+	}
+	tag, err := tx.Exec(ctx, `
+		select 1 from request_keys
+		where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4 and status is null and recovery is null
+		for no key update
+	`, claim.Login, claim.Key, claim.Attempt, claim.CreatedAt)
+	if err != nil {
+		return fmt.Errorf("hold an idempotency key: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrRequestKeyTakenOver
+	}
+	return nil
 }
 
 func BindRequestKeyRecovery[T RecoveryPoint](ctx context.Context, tx pgx.Tx, point T) error {
@@ -481,9 +552,38 @@ type KeyedAnswer struct {
 	Request    *http.Request       `json:"-" dispatch:"private"`
 	header     http.Header
 	status     int
-	Body       bytes.Buffer           `json:"-" dispatch:"private"`
-	Passed     bool                   `json:"-" dispatch:"private"`
+	Body       bytes.Buffer `json:"-" dispatch:"private"`
+	Passed     bool         `json:"-" dispatch:"private"`
+	passedCode string
 	Recipients *model.WriteRecipients `json:"-" dispatch:"private"`
+	refusal    string
+}
+
+// HoldRefusal keeps the name of the refusal the handler wrote, so that it implements
+// accesslog.RefusalHolder: noteRefusal names it on the request's line once the answer goes out.
+func (a *KeyedAnswer) HoldRefusal(name string) { a.refusal = name }
+
+func (a *KeyedAnswer) noteRefusal() {
+	if a.refusal != "" {
+		accesslog.NoteRefusal(a.W, a.refusal)
+	}
+}
+
+// RefusalCode is the code that a refusal's body states, "" where it states none. Of a refusal too
+// long to keep it is "" too, unless the write that passed the limit completed the body.
+func (a *KeyedAnswer) RefusalCode() string {
+	if a.Passed {
+		return a.passedCode
+	}
+	return keptRefusalCode(a.Body.Bytes())
+}
+
+func keptRefusalCode(body []byte) string {
+	var refusal ErrorBody
+	if json.Unmarshal(body, &refusal) != nil {
+		return ""
+	}
+	return refusal.Code
 }
 
 func (a *KeyedAnswer) Header() http.Header {
@@ -506,10 +606,14 @@ func (a *KeyedAnswer) Write(p []byte) (int, error) {
 	if a.Passed {
 		return a.W.Write(p)
 	}
-	if a.Body.Len()+len(p) <= keyedAnswerKept {
+	if a.Body.Len()+len(p) <= KeyedAnswerKept {
 		return a.Body.Write(p)
 	}
 	a.Passed = true
+	if a.status >= http.StatusBadRequest {
+		a.passedCode = keptRefusalCode(slices.Concat(a.Body.Bytes(), p))
+	}
+	a.noteRefusal()
 	if a.Recipients != nil {
 		body := append(a.Body.Bytes(), p...)
 		err := deliverWriteAnswer(a.W, a.Request, a.FinalStatus(), a.Header(), body, a.Recipients)
@@ -546,5 +650,6 @@ func (a *KeyedAnswer) Deliver() {
 	if a.Passed {
 		return
 	}
+	a.noteRefusal()
 	_ = deliverWriteAnswer(a.W, a.Request, a.FinalStatus(), a.Header(), a.Body.Bytes(), a.Recipients)
 }

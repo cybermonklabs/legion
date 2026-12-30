@@ -18,7 +18,6 @@ const (
 	OutboxListenerApplicationName       = "dispatch-outbox-listen"
 	CommitStampsListenerApplicationName = "dispatch-commit-stamps-listen"
 	CommitStampsSenderApplicationName   = "dispatch-commit-stamps"
-	TestHooksListenerApplicationName    = "dispatch-test-hooks"
 	ListenerApplicationPrefix           = "dispatch-listener "
 	RoomSyncSenderApplicationPrefix     = "dispatch-sender "
 )
@@ -53,6 +52,7 @@ const (
 	textTreesPool
 	githubGraphQLBulkPool
 	githubGraphQLTargetedPool
+	documentChecksPool
 	hnswFreezeConnection
 	hubListener
 	roomSyncSenderListener
@@ -79,6 +79,7 @@ var poolTable = [poolKindCount]PoolRow{
 	textTreesPool:             {"display tree fill", roles.Set(roles.Worker), true, "DISPATCH_POOL_SIZE_TEXT_TREES", textTreePoolSize, 1, "textTrees", "text_trees", "dispatch-text-trees"},
 	githubGraphQLBulkPool:     {"GitHub bulk GraphQL", roles.Set(roles.Worker), false, "", githubGraphQLLanePoolSize, 0, "githubGraphQLBulk", "", "dispatch-github-graphql-bulk"},
 	githubGraphQLTargetedPool: {"GitHub targeted GraphQL", roles.Set(roles.API | roles.Worker), false, "", githubGraphQLLanePoolSize, 0, "githubGraphQLTargeted", "", "dispatch-github-graphql-targeted"},
+	documentChecksPool:        {"document checks", roles.All, false, "", DocumentChecksPoolSize, 0, "documentChecks", "", documentChecksApplicationName},
 	hnswFreezeConnection:      {"HNSW freeze", roles.Set(roles.Worker), false, "", HNSWFreezeConnections, 0, "hnswFreeze", "", "dispatch-hnsw-freeze"},
 	hubListener:               {"listener: hub", roles.All, false, "", 1, 0, "listen", "", ListenerApplicationPrefix},
 	roomSyncSenderListener:    {"listener: room-sync sender", roles.All, false, "", 1, 0, "listen", "", RoomSyncSenderApplicationPrefix},
@@ -119,7 +120,7 @@ func LeaseCallersFor(set roles.Set) int {
 		count int
 	}{
 		{roles.Set(roles.API), 3},
-		{roles.Set(roles.Worker), 45},
+		{roles.Set(roles.Worker), 49},
 	} {
 		if set&callers.roles != 0 {
 			count += callers.count

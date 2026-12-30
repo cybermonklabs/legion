@@ -39,7 +39,6 @@ The document backfill locks the owner and rechecks the row's UUID before writing
 A lens records its document's row id, so that no read answers a removed document's lenses, whatever reused its address.
 The block scope fill takes the document revision fence before node locks to keep the same order as other block writers.
 The comment backfill locks the owner and rereads the row, so that a cached batch skips a comment that another write has marked since it was listed.
-Ask and follower batches take owners before ask rows, so they cannot hold an ask row while waiting for a settlement that needs it.
 The catch-up rereads later events under the owner's and ask's locks so an older answer cannot overwrite a newer one.
 
 The answered-ask restore excludes the answerer's credit from the version that straddles the answer time, because that credit can come from copying the answer into the document rather than removing the ask.
@@ -122,7 +121,8 @@ Of those documents it copies each one whose text fits within `--max-text-bytes` 
 It resolves `$TMPDIR` once to an absolute path, following symbolic links before each `..`, and uses that physical directory both to find earlier runs and to make its new cluster.
 At its start it names on standard error directories that a killed run of the same user may have left: `versions-repack-check-` followed by one or more decimal digits under that directory, and `/tmp/vrc-` followed by the same digits where that run had its socket there.
 The first can hold document text; inspect each named directory before deleting anything.
-If it cannot search the temporary directory or one of its own earlier-run directories, it refuses with that path and error before making its new cluster.
+It leaves unnamed only an empty directory and one that a running command holds locked; where the server of a named directory may still run, the line says so and gives the reason.
+If it cannot search the temporary directory, list one of the same user's earlier-run directories, or look under `/tmp` for the socket of such a run, it refuses with that path and error before making its new cluster.
 It reads the source database's URL only from the file `--source-url-file` names, and prints how many documents it copied and how many it left out for size, counts, byte totals, the time to read the oldest version of the longest run of equal versions, and digests, never a version's text.
 It reads the source on one connection, in short `SELECT` statements outside any transaction, each read whole before the copy is written: the choice of documents, then each document's versions up to the highest the choice read, in batches of at most `--batch-bytes` of stored bytes.
 The stored-byte total includes every variable-size column of the copied version rows, including summaries, authors and task-run maps when the source schema holds them; a row larger than the batch limit is read alone.

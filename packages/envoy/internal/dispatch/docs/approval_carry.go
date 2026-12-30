@@ -13,12 +13,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -68,10 +65,10 @@ func (s *Service) carryApproval(ctx context.Context, tx pgx.Tx, artifactID strin
 }
 
 func (s *Service) carryStandingApproval(ctx context.Context, tx pgx.Tx, artifactID string, number int, rendered renderedTree, newest model.ArtifactReview, steps decisionStepCases, sink func(model.Event)) error {
-	return carryNewestApproval(ctx, s.logger, tx, s.events, s.gate(), artifactID, number, rendered.markdown, rendered.tree, newest, s.origins, steps, sink)
+	return carryNewestApproval(ctx, s.logger, tx, s.events, s.gate(), artifactID, number, rendered.markdown, rendered.tree, newest, steps, sink)
 }
 
-func CarryUploadedApproval(ctx context.Context, tx pgx.Tx, broker *events.Broker, gate FormGate, artifactID string, number int, markdown string, tree *pmdoc.Node, origins text.Origins) error {
+func CarryUploadedApproval(ctx context.Context, tx pgx.Tx, broker *events.Broker, gate FormGate, artifactID string, number int, markdown string, tree *pmdoc.Node) error {
 	if err := refuseSecondCarry(ctx, tx, artifactID); err != nil {
 		return err
 	}
@@ -85,10 +82,10 @@ func CarryUploadedApproval(ctx context.Context, tx pgx.Tx, broker *events.Broker
 			return skipUnreadableVersion(logger, artifactID, number, err)
 		}
 	}
-	return carryNewestApproval(ctx, logger, tx, broker, gate, artifactID, number, markdown, tree, *newest, origins, decisionStepCases{}, eventSink(ctx))
+	return carryNewestApproval(ctx, logger, tx, broker, gate, artifactID, number, markdown, tree, *newest, decisionStepCases{}, eventSink(ctx))
 }
 
-func carryNewestApproval(ctx context.Context, logger *slog.Logger, tx pgx.Tx, broker *events.Broker, gate FormGate, artifactID string, number int, markdown string, tree *pmdoc.Node, newest model.ArtifactReview, origins text.Origins, steps decisionStepCases, sink func(model.Event)) error {
+func carryNewestApproval(ctx context.Context, logger *slog.Logger, tx pgx.Tx, broker *events.Broker, gate FormGate, artifactID string, number int, markdown string, tree *pmdoc.Node, newest model.ArtifactReview, steps decisionStepCases, sink func(model.Event)) error {
 	// The parent's decision names the child's exact versions, even after an equivalent edit.
 	if newest.Kind == ReviewKindParentOwner {
 		return nil
@@ -103,7 +100,7 @@ func carryNewestApproval(ctx context.Context, logger *slog.Logger, tx pgx.Tx, br
 	}
 	if restored {
 		reason, origin := restoredReason(newest)
-		return writeCarriedReview(ctx, logger, tx, broker, gate, artifactID, number, newest, reason, origin, origins, sink)
+		return writeCarriedReview(ctx, logger, tx, broker, gate, artifactID, number, newest, reason, origin, sink)
 	}
 	if len(shown.nodes) == 0 && !holdsDecision(tree) && !holdsCheckMark(tree) {
 		return nil
@@ -140,7 +137,7 @@ func carryNewestApproval(ctx context.Context, logger *slog.Logger, tx pgx.Tx, br
 	if actors := copiedCarryActors(shown, approved); len(actors) != 0 {
 		ctx = context.WithValue(ctx, copiedCarryActorsKey{}, actors)
 	}
-	return writeCarriedReview(ctx, logger, tx, broker, gate, artifactID, number, newest, fmt.Sprintf(carriedReasonPrefix, origin)+change, origin, origins, sink)
+	return writeCarriedReview(ctx, logger, tx, broker, gate, artifactID, number, newest, fmt.Sprintf(carriedReasonPrefix, origin)+change, origin, sink)
 }
 
 func restoredReason(newest model.ArtifactReview) (string, int) {
@@ -160,7 +157,7 @@ func approvalOrigin(newest model.ArtifactReview) int {
 
 type versionAsks struct {
 	nodes   map[string]*pmdoc.Node
-	rows    map[string]model.Ask
+	rows    map[string]asks.Ask
 	answers map[string]askNodeAnswer
 	sources map[string]copiedSource
 }
@@ -311,14 +308,14 @@ func holdsDecision(tree *pmdoc.Node) bool {
 	return held
 }
 
-func copyAgreesWithItsSource(node *pmdoc.Node, source copiedSource, onNode model.Ask) bool {
+func copyAgreesWithItsSource(node *pmdoc.Node, source copiedSource, onNode asks.Ask) bool {
 	if _, flagged := pmdoc.AskOf(node).Invalid(); flagged {
 		return false
 	}
 	return showsItsAsksState(node, source.ask, onNode, source.document)
 }
 
-func askAgreesWithItsNode(node *pmdoc.Node, ask, onNode model.Ask) bool {
+func askAgreesWithItsNode(node *pmdoc.Node, ask, onNode asks.Ask) bool {
 	if _, flagged := pmdoc.AskOf(node).Invalid(); flagged {
 		return false
 	}
@@ -329,10 +326,10 @@ func askAgreesWithItsNode(node *pmdoc.Node, ask, onNode model.Ask) bool {
 		return true
 	}
 	block, err := parseAskBlock(node)
-	return err == nil && block.asks(model.NewAskEditPrevious(ask))
+	return err == nil && block.asks(ask.Previous())
 }
 
-func showsItsAsksState(node *pmdoc.Node, ask, onNode model.Ask, copied string) bool {
+func showsItsAsksState(node *pmdoc.Node, ask, onNode asks.Ask, copied string) bool {
 	return !withoutStoredAskAttributes(attributesOf(node)) ||
 		// kept for one release: stored-ask-state
 		!keptAskState(onNode, copied)(attributesOf(node)) ||
@@ -347,12 +344,16 @@ func attributesOf(node *pmdoc.Node) *pmdoc.Node {
 	return &pmdoc.Node{Type: node.Type, Attrs: attributes}
 }
 
-func writeCarriedReview(ctx context.Context, logger *slog.Logger, tx pgx.Tx, broker *events.Broker, gate FormGate, artifactID string, number int, review model.ArtifactReview, reason string, carries int, origins text.Origins, sink func(model.Event)) error {
+func writeCarriedReview(ctx context.Context, logger *slog.Logger, tx pgx.Tx, broker *events.Broker, gate FormGate, artifactID string, number int, review model.ArtifactReview, reason string, carries int, sink func(model.Event)) error {
 	if gate == nil {
 		return nil
 	}
 	var askID *string
-	open, err := openApprovalAsk(ctx, tx, artifactID)
+	unsent, lock, err := lockedAsks(ctx, tx, artifactID)
+	if err != nil {
+		return err
+	}
+	open, err := asks.OpenRequest(ctx, unsent, lock, artifactID)
 	if err != nil {
 		return err
 	}
@@ -363,7 +364,7 @@ func writeCarriedReview(ctx context.Context, logger *slog.Logger, tx pgx.Tx, bro
 	if breaks, err := gate(ctx, tx, request, model.AskApprovalDocument{ArtifactID: artifactID, Version: number}); err != nil || breaks {
 		return err
 	}
-	artifact, spec, err := reviewedArtifact(ctx, tx, artifactID)
+	artifact, err := reviewedArtifact(ctx, tx, artifactID)
 	if err != nil {
 		return err
 	}
@@ -375,7 +376,16 @@ func writeCarriedReview(ctx context.Context, logger *slog.Logger, tx pgx.Tx, bro
 			return err
 		}
 		if closes {
-			if err := answerApprovalAsk(ctx, tx, broker, artifactID, open, review.Actor, reason, spec, origins, sink); err != nil {
+			answeredAt, err := transactionNow(ctx, tx)
+			if err != nil {
+				return err
+			}
+			answer := model.AskAnswer{User: review.Actor.ID, Selected: []string{ApprovalOptionApprove}, Text: &reason, At: answeredAt.UTC()}
+			_, answered, err := asks.Settle(ctx, unsent, lock, open.ID, asks.NowCarried(answer, review.Actor))
+			if err != nil {
+				return fmt.Errorf("answer approval ask: %w", err)
+			}
+			if err := appendAskEvent(ctx, tx, broker, answered); err != nil {
 				return err
 			}
 		}
@@ -408,7 +418,7 @@ func restoresApprovedText(ctx context.Context, tx pgx.Tx, artifactID string, ear
 	return stored != nil && holdsRendering(*stored, stamp, declared, markdown), nil
 }
 
-func carriedAtNamedVersion(open *model.Ask, carried string, version int) bool {
+func carriedAtNamedVersion(open *asks.Ask, carried string, version int) bool {
 	named := open.Approval.Document(carried)
 	return named == nil || named.Version == version
 }
@@ -467,48 +477,6 @@ func approvedVersion(ctx context.Context, logger *slog.Logger, q store.Queryer, 
 		return nil, "", false, false, skipUnreadableVersion(logger, artifactID, number, err)
 	}
 	return tree, stored.Text, pmdoc.OtherRenderer(stored.RendererVersion), true, nil
-}
-
-func answerApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, artifactID string, ask *model.Ask, actor model.Actor, reason, spec string, origins text.Origins, sink func(model.Event)) error {
-	answeredAt, err := transactionNow(ctx, tx)
-	if err != nil {
-		return err
-	}
-	answer := model.AskAnswer{User: actor.ID, Selected: []string{ApprovalOptionApprove}, Text: &reason, At: answeredAt.UTC()}
-	var held graphstore.Uncaused
-	change := asks.Answered(answer)
-	change.From, change.Who, change.At, change.Held = asks.StateOpen, actor, answer.At, &held
-	settled, err := planSettle(ctx, tx, ask.ID, change)
-	if err != nil {
-		return fmt.Errorf("answer approval ask: %w", err)
-	}
-	answered := *ask
-	answered.State, answered.Answer, answered.Resolution = settled.Ask.State, settled.Ask.Answer, settled.Ask.Resolution
-	changes, parts, err := planAskPartsCounted(ctx, tx, refs.NewReader(ctx, tx, ask.Author, "ask", ask.ID, origins),
-		answered, refs.AskIndexedText(answered, false), answer.At, false, model.ReferenceChanges{})
-	if err != nil {
-		return fmt.Errorf("index the parts of approval ask %s: %w", ask.ID, err)
-	}
-	unsentAsks(ctx, tx).KeepApproval(artifactID, &answered)
-	return write(ctx, tx, func(b *store.WriteBatch) error {
-		if err := settled.Queue(b); err != nil {
-			return fmt.Errorf("answer approval ask: %w", err)
-		}
-		if err := parts(b); err != nil {
-			return fmt.Errorf("index the parts of approval ask %s: %w", ask.ID, err)
-		}
-		if err := broker.QueueAppendWithLogins(b, model.Event{
-			IssueKey: ask.IssueKey, ArtifactID: ask.ArtifactID,
-			Type: "ask.answered", Actor: actor,
-			Payload: model.AskAnsweredEventPayload{AskEventPayload: model.NewAskEventPayload(answered, changes, refs.AskScopeOf(answered, spec))},
-		}, events.ThreadLoginsOf(ask.ID), sink); err != nil {
-			return fmt.Errorf("append approval ask answer: %w", err)
-		}
-		refs.QueueStamp(b, "ask", ask.ID)
-		graphstore.QueueCaused(b, settled.Held, graphstore.LatestEvent)
-		ask.State, ask.Answer, ask.Resolution = answered.State, answered.Answer, answered.Resolution
-		return nil
-	})
 }
 
 func WithoutAskBlocks(node *pmdoc.Node) *pmdoc.Node {

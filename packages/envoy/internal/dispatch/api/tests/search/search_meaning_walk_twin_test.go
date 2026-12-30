@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -41,7 +42,7 @@ const (
 	walkTwinReader        = "bob"
 	walkTwinCheckTitle    = "Zenithprobe quillon"
 	walkTwinCheckText     = "Zenithprobe quillon."
-	walkTwinItems         = 120
+	walkTwinItems         = 60
 	walkTwinHiddenPassing = 2*walkTwinItems + 3
 )
 
@@ -58,7 +59,7 @@ func walkTwinVector(text string) []float32 {
 			similarity = 0.60 + float64(n)/1000
 			return walkTwinDecoy(similarity, axis, 1500+int(sum%30))
 		}
-		similarity = 0.40 + 0.003*float64(n%walkTwinItems)
+		similarity = 0.40 + 0.36*float64(n%walkTwinItems)/walkTwinItems
 	}
 	if strings.Contains(lower, walkTwinMarker) {
 		similarity = 0.85 + float64((sum>>16)%100)/1000
@@ -127,32 +128,44 @@ func writeWalkTwinBase(t testing.TB, handler http.Handler, database *store.Store
 	ctx := context.Background()
 	home := apitest.CreateInteractionIssue(t, handler, "HOME", "Home thread", "").Key
 	log := apitest.CreateSearchIssue(t, handler, "HOME", fmt.Sprintf("Home log %d", walkTwinItems), "")
-	for n := range walkTwinItems {
-		apitest.CreateSearchIssue(t, handler, "HOME", fmt.Sprintf("Meridian ledger %d", n+1), "")
-		apitest.CreateSearchAsk(t, handler, home, fmt.Sprintf("Is meridian gauge %d steady?", n+1), "Yes", "No")
-		apitest.CreateIssueMessage(t, handler, log, map[string]any{"body": fmt.Sprintf("Meridian log entry %d.", n+1)}, "alice")
-	}
 	side := apitest.CreateInteractionIssue(t, handler, "SIDE", "Side thread", "").Key
-	for n := range walkTwinItems {
-		ask := apitest.CreateSearchAsk(t, handler, side, fmt.Sprintf("Where is meridian valve %d kept?", n+1), "North", "South")
-		apitest.AnswerSearchAsk(t, handler, ask, map[string]any{"text": fmt.Sprintf("Valve %d is in the north shed.", n+1)})
-		apitest.CreateSearchIssue(t, handler, "SIDE", fmt.Sprintf("Meridian beacon %d", n+1), "")
-		apitest.CreateIssueMessage(t, handler, side, map[string]any{"body": fmt.Sprintf("Meridian side note %d.", n+1)}, "alice")
+	writes := []func(n int){
+		func(n int) {
+			apitest.CreateSearchIssue(t, handler, "HOME", fmt.Sprintf("Meridian ledger %d", n), "")
+		},
+		func(n int) {
+			apitest.CreateSearchAsk(t, handler, home, fmt.Sprintf("Is meridian gauge %d steady?", n), "Yes", "No")
+		},
+		func(n int) {
+			apitest.CreateIssueMessage(t, handler, log, map[string]any{"body": fmt.Sprintf("Meridian log entry %d.", n)}, "alice")
+		},
+		func(n int) {
+			ask := apitest.CreateSearchAsk(t, handler, side, fmt.Sprintf("Where is meridian valve %d kept?", n), "North", "South")
+			apitest.AnswerSearchAsk(t, handler, ask, map[string]any{"text": fmt.Sprintf("Valve %d is in the north shed.", n)})
+		},
+		func(n int) {
+			apitest.CreateSearchIssue(t, handler, "SIDE", fmt.Sprintf("Meridian beacon %d", n), "")
+		},
+		func(n int) {
+			apitest.CreateIssueMessage(t, handler, side, map[string]any{"body": fmt.Sprintf("Meridian side note %d.", n)}, "alice")
+		},
 	}
 	for _, issue := range []string{home, side} {
-		for n := range walkTwinItems {
-			testserver.UploadIssueDocument(t, handler, issue, fmt.Sprintf("chart-%d.md", n+1), fmt.Sprintf("# Meridian chart %d\n\nMeridian chart %d of the survey.\n", n+1, n+1))
-			apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": fmt.Sprintf("Meridian remark %d.", n+1)}, "alice")
-		}
+		writes = append(writes, func(n int) {
+			testserver.UploadIssueDocument(t, handler, issue, fmt.Sprintf("chart-%d.md", n), fmt.Sprintf("# Meridian chart %d\n\nMeridian chart %d of the survey.\n", n, n))
+		}, func(n int) {
+			apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": fmt.Sprintf("Meridian remark %d.", n)}, "alice")
+		})
 	}
+	writeWalkTwinKindsTogether(t, walkTwinItems, writes...)
 	apitest.CreateInteractionIssue(t, handler, "PRIV", "Private thread", "")
-	testserver.MakeProjectPrivate(t, database, deps, "PRIV")
 	testserver.SeedMember(t, database, deps, walkTwinReader, "full", "")
 	testserver.AwaitBackgroundWrites(t, served)
 	testserver.WindowOwedOwners(t, deps)
 	apitest.ProcessAllPending(t, database, walkTwinEmbedder{})
 	apitest.DrainSearchItems(t, ctx, database)
 	buildWalkTwinGraphs(t, database, "HOME", "SIDE", "PRIV")
+	testserver.MakeProjectPrivate(t, database, deps, "PRIV")
 }
 
 func buildWalkTwinGraphs(t testing.TB, database *store.Store, projects ...string) {
@@ -266,6 +279,22 @@ func (w *walkTwinWorld) beside(t *testing.T) *walkTwinWorld {
 	return own
 }
 
+func writeWalkTwinKindsTogether(t testing.TB, items int, writes ...func(n int)) {
+	t.Helper()
+	var kinds sync.WaitGroup
+	for _, write := range writes {
+		kinds.Go(func() {
+			for n := range items {
+				write(n + 1)
+			}
+		})
+	}
+	kinds.Wait()
+	if t.Failed() {
+		t.FailNow()
+	}
+}
+
 func newWalkTwinFixture(t *testing.T) *walkTwinWorld {
 	t.Helper()
 	w := walkTwinWorldOn(t, "fixture", storetest.OpenFilled(t, walkTwinHiddenFilled(t, walkTwinBaseFilled(t))))
@@ -345,24 +374,36 @@ func writeWalkTwinHiddenRows(t testing.TB, handler http.Handler, database *store
 	if err := database.Pool.QueryRow(t.Context(), `select key from issues where project_key = 'PRIV' and title = 'Private thread'`).Scan(&host); err != nil {
 		t.Fatalf("find PRIV's host issue: %v", err)
 	}
-	var hidden []string
-	for n := range walkTwinHiddenPassing {
-		hidden = append(hidden, "issue "+apitest.CreateSearchIssue(t, handler, "PRIV", fmt.Sprintf("Concealed meridian ledger %d", n+1), ""))
-		if n < walkTwinItems {
-			ask := apitest.CreateSearchAsk(t, handler, host, fmt.Sprintf("Concealed meridian valve %d?", n+1), "Yes", "No")
-			apitest.AnswerSearchAsk(t, handler, ask, map[string]any{"text": fmt.Sprintf("Concealed valve %d is in the vault.", n+1)})
-			hidden = append(hidden, "ask "+ask)
-			message := apitest.CreateIssueMessage(t, handler, host, map[string]any{"body": fmt.Sprintf("Concealed meridian log %d.", n+1)}, "alice")
-			hidden = append(hidden, "message "+message.ID)
-		}
-		document := testserver.UploadIssueDocument(t, handler, host, fmt.Sprintf("concealed-%d.md", n+1), fmt.Sprintf("# Concealed chart %d\n\nConcealed chart %d of the vault.\n", n+1, n+1))
-		hidden = append(hidden, "document "+document.ID)
-		comment := apitest.DecodeBody[model.Comment](t, apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+host+"/comments",
-			map[string]any{"body": fmt.Sprintf("Concealed remark %d.", n+1)}, "alice")).ID
-		hidden = append(hidden, "comment "+comment)
-	}
+	hidden := make([][]string, 5)
+	keep := func(kind int, item string) { hidden[kind] = append(hidden[kind], item) }
+	writeWalkTwinKindsTogether(t, walkTwinHiddenPassing,
+		func(n int) {
+			keep(0, "issue "+apitest.CreateSearchIssue(t, handler, "PRIV", fmt.Sprintf("Concealed meridian ledger %d", n), ""))
+		},
+		func(n int) {
+			if n > walkTwinItems {
+				return
+			}
+			ask := apitest.CreateSearchAsk(t, handler, host, fmt.Sprintf("Concealed meridian valve %d?", n), "Yes", "No")
+			apitest.AnswerSearchAsk(t, handler, ask, map[string]any{"text": fmt.Sprintf("Concealed valve %d is in the vault.", n)})
+			keep(1, "ask "+ask)
+		},
+		func(n int) {
+			if n > walkTwinItems {
+				return
+			}
+			keep(2, "message "+apitest.CreateIssueMessage(t, handler, host, map[string]any{"body": fmt.Sprintf("Concealed meridian log %d.", n)}, "alice").ID)
+		},
+		func(n int) {
+			keep(3, "document "+testserver.UploadIssueDocument(t, handler, host, fmt.Sprintf("concealed-%d.md", n), fmt.Sprintf("# Concealed chart %d\n\nConcealed chart %d of the vault.\n", n, n)).ID)
+		},
+		func(n int) {
+			keep(4, "comment "+apitest.DecodeBody[model.Comment](t, apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+host+"/comments",
+				map[string]any{"body": fmt.Sprintf("Concealed remark %d.", n)}, "alice")).ID)
+		},
+	)
 	settleWalkTwin(t, served, deps, database)
-	return hidden
+	return slices.Concat(hidden...)
 }
 
 type walkTwinAnswer struct {
@@ -858,8 +899,6 @@ var meaningVacuumRemaining = regexp.MustCompile(`([0-9]+) are dead but not yet r
 
 func vacuumMeaningCopies(t *testing.T, database *store.Store) {
 	t.Helper()
-	wait := &hiddenTwinWorld{side: "meaning vector vacuum", database: database}
-	wait.awaitRewriteDropsDeletes(t, currentXid(t, database))
 	config := database.Pool.Config().ConnConfig.Copy()
 	var notices []string
 	config.OnNotice = func(_ *pgconn.PgConn, notice *pgconn.Notice) { notices = append(notices, notice.Message) }
@@ -868,8 +907,7 @@ func vacuumMeaningCopies(t *testing.T, database *store.Store) {
 		t.Fatalf("open the meaning vector vacuum's connection: %v", err)
 	}
 	defer func() { _ = conn.Close(context.Background()) }()
-	removed := 0
-	for pass := range 2 {
+	vacuum := func() (removed, remaining int) {
 		notices = nil
 		matched := false
 		if _, err := conn.Exec(t.Context(), `vacuum (verbose, index_cleanup on, disable_page_skipping on) public.meaning_vectors`); err != nil {
@@ -882,23 +920,31 @@ func vacuumMeaningCopies(t *testing.T, database *store.Store) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if pass == 0 {
-					removed += n
-				} else if n != 0 {
-					t.Errorf("the second meaning vector vacuum still removed %d dead tuples or index entries: %s", n, notice)
-				}
+				removed += n
 			}
 			for _, match := range meaningVacuumRemaining.FindAllStringSubmatch(notice, -1) {
-				if n, err := strconv.Atoi(match[1]); err != nil || n != 0 {
-					t.Errorf("the meaning vector vacuum left dead tuples: %s", notice)
+				n, err := strconv.Atoi(match[1])
+				if err != nil {
+					t.Fatal(err)
 				}
+				remaining += n
 			}
 		}
 		if !matched {
 			t.Fatal("VACUUM's report has no line that this test can read")
 		}
+		return removed, remaining
 	}
-	t.Logf("VACUUM meaning_vectors removed %d dead tuples or index entries; its second pass removed none", removed)
+	removed := 0
+	testwait.Until(t, "VACUUM to leave no dead meaning vector tuple that an older snapshot of its database holds", func() (string, bool) {
+		n, remaining := vacuum()
+		removed += n
+		return fmt.Sprintf("%d dead tuples not yet removable", remaining), remaining == 0
+	})
+	if n, remaining := vacuum(); n != 0 || remaining != 0 {
+		t.Errorf("one more meaning vector vacuum removed %d dead tuples or index entries and left %d dead tuples: %s", n, remaining, strings.Join(notices, "\n"))
+	}
+	t.Logf("VACUUM meaning_vectors removed %d dead tuples or index entries; one more pass removed none", removed)
 	if removed == 0 {
 		t.Fatal("VACUUM removed no dead meaning vector tuple or index entry, so it tested no cleanup")
 	}

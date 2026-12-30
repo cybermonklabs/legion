@@ -30,7 +30,7 @@ func TestARetiredDocumentsNodeStaysGoneThroughTheDecisionsStep(t *testing.T) {
 	`).Scan(&document, &refKey); err != nil {
 		t.Fatalf("write the decisions document of ACME-1: %v", err)
 	}
-	if _, err := graphcensus.BackfillAsks(ctx, database); err != nil {
+	if _, err := graphcensus.BackfillObjects(ctx, database); err != nil {
 		t.Fatalf("write the document's node as the first phase does: %v", err)
 	}
 	tx, err := database.Pool.Begin(ctx)
@@ -55,8 +55,8 @@ func TestARetiredDocumentsNodeStaysGoneThroughTheDecisionsStep(t *testing.T) {
 		if state != graphstore.StateGone {
 			t.Errorf("the node of the retired document %s is %s %s, want it gone as its retirement stated it", refKey, state, when)
 		}
-		if owed, err := graphcensus.AsksOwed(ctx, database); err != nil || owed {
-			t.Errorf("AsksOwed reads %v (%v) %s, want nothing owed: the retired document's row is owed no live node", owed, err, when)
+		if owed, err := graphcensus.ObjectsOwed(ctx, database); err != nil || owed {
+			t.Errorf("ObjectsOwed reads %v (%v) %s, want nothing owed: the retired document's row is owed no live node", owed, err, when)
 		}
 		reports, err := graphcensus.ProjectCensus(ctx, database.Pool)
 		if err != nil {

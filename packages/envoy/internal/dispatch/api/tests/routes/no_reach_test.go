@@ -26,6 +26,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -190,7 +192,7 @@ func followersAcrossTheBackfill(t *testing.T) {
 	followerRows := func(ask string) []string {
 		t.Helper()
 		var sessions []string
-		for _, row := range apitest.DecodeBody[api.AskFollowersReadForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/"+ask+"/followers", nil, "alice")).Followers {
+		for _, row := range apitest.DecodeBody[askroutes.AskFollowersRead](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/"+ask+"/followers", nil, "alice")).Followers {
 			sessions = append(sessions, "session:"+row.SessionID)
 		}
 		sort.Strings(sessions)
@@ -466,7 +468,7 @@ func threeBadRequests(t *testing.T, table []core.ApiRouteForTest) {
 			}
 		}
 		if core.ApiRouteDecodedForTest(route) || name == apitest.OutsideTaskGrantsReadRow {
-			code, _, _ := core.CodePairForTest(route.Version, apicode.QueryKeyUnknown)
+			code, _, _ := apirefusal.VersionPair(core.ApiRouteRefusalFormForTest(route), apicode.QueryKeyUnknown)
 			sent, _ := url.ParseQuery(walk)
 			var refusal core.QueryKeyUnknownBody
 			_ = json.Unmarshal(walked.Body.Bytes(), &refusal)

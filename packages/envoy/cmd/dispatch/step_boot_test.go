@@ -449,7 +449,7 @@ func TestAStepOnServerWritesNoAssetBytes(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // requireReadyz must read /readyz within one second.
+//nolint:paralleltest // /readyz must answer within requireReadyz's one second, and a held read must end at /readyz's one-second bound (readyzTimeout) inside requireReadyz's two seconds: wall-clock bounds load could make a correct product miss.
 func TestAStepOffServerMigratesFillsAndPublishesBeforeItListens(t *testing.T) {
 	for _, mode := range []string{"unset", "off"} {
 		t.Run(mode, func(t *testing.T) {
@@ -511,10 +511,37 @@ func TestAStepOffServerMigratesFillsAndPublishesBeforeItListens(t *testing.T) {
 		testwait.Eventually(t, "/readyz to name the pending optional index", func() bool {
 			return readReadyz(t, p.url(""), 2*time.Second).matches(pending)
 		})
+		requireReadyz(t, p.url(""), 2*time.Second, pending...)
 		if err := snapshot.Rollback(ctx); err != nil {
 			t.Fatal(err)
 		}
 		waitReadyz(t, p)
+		removeMiddleMigration(t, db)
+		requireReadyz(t, p.url(""), time.Second)
+	})
+	t.Run("read error before ready", func(t *testing.T) {
+		ctx := testwait.Context(t)
+		db := storetest.Open(t)
+		env := stepEnvironment(t, db)
+		delete(env, "DISPATCH_MIGRATE_STEP")
+		p := stepProcess(t, db, env)
+		p.waitForLoggedLine(t, time.Minute, p.listeningWant())
+		lock, err := db.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = lock.Rollback(context.Background()) }()
+		if _, err := lock.Exec(ctx, `lock table release_pass_receipts in access exclusive mode`); err != nil {
+			t.Fatal(err)
+		}
+		requireReadyz(t, p.url(""), 2*time.Second, "database")
+		missing := removeMiddleMigration(t, db)
+		if err := lock.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+		testwait.Eventually(t, "/readyz to name the migration unrecorded after its failed read", func() bool {
+			return readReadyz(t, p.url(""), 2*time.Second).matches([]string{missing})
+		})
 	})
 }
 
@@ -558,7 +585,7 @@ func TestAStepOnServerIsReadyAndMigrateEndsWithTaskRunStartsOwed(t *testing.T) {
 func TestTheDecisionsPassRecordsItsEndWhenNothingIsOwed(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "envoy-dispatch", serverTag)
-	build, err := hashReleaseExecutable(binary)
+	build, err := identifyReleaseExecutable(binary)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -586,7 +613,7 @@ func TestTheDecisionsPassRecordsItsEndWhenNothingIsOwed(t *testing.T) {
 
 func requireDecisionsReceipts(t *testing.T, db *store.Store, builds ...string) {
 	t.Helper()
-	got := migrateRead[[]string](t, db, `select coalesce(array_agg(build order by build), '{}')
+	got := migrateRead[[]string](t, db, `select coalesce(array_agg(build order by build collate "C"), '{}')
 		from release_pass_receipts where pass = $1`, readiness.PassDecisionsPhase1)
 	slices.Sort(builds)
 	if !slices.Equal(got, builds) {
@@ -600,13 +627,13 @@ func TestADecisionsRecordOfAnotherBuildReleasesNoWait(t *testing.T) {
 	env := stepEnvironment(t, db)
 	a := cmdtest.Build(t, "envoy-dispatch", serverTag)
 	b := cmdtest.BuildStamped(t, "envoy-dispatch-decisions-b", "decisions-build-b", serverTag)
-	aID, err := hashReleaseExecutable(a)
+	aID, err := identifyReleaseExecutable(a)
 	if err != nil {
 		t.Fatal(err)
 	}
-	bID, err := hashReleaseExecutable(b)
+	bID, err := identifyReleaseExecutable(b)
 	if err != nil || aID == bID {
-		t.Fatalf("build IDs: A %q, B %q (%v), want different executable hashes", aID, bID, err)
+		t.Fatalf("build IDs: A %q, B %q (%v), want different release builds", aID, bID, err)
 	}
 	releaseResult(t, env, 0, aID, "migrate")
 	requireDecisionsReceipts(t, db, aID)

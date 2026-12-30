@@ -35,6 +35,7 @@ type replayKey struct {
 type replayFact struct {
 	key     replayKey
 	cause   string
+	pull    int
 	members []int
 	times   []time.Time
 }
@@ -146,7 +147,7 @@ func (w *window) capContends(x completionIndex, members []int, contender int) bo
 func (w *window) relevantFacts(x completionIndex, members []int, a Answers, trackQueueWait bool) ([]replayFact, []bool) {
 	var facts []replayFact
 	ids := map[replayKey]int{}
-	add := func(key replayKey, cause string, member int) {
+	add := func(key replayKey, cause string, member, pull int) {
 		if k, ok := ids[key]; ok {
 			if member >= 0 && !slices.Contains(facts[k].members, member) {
 				facts[k].members = append(facts[k].members, member)
@@ -154,7 +155,7 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, trac
 			return
 		}
 		ids[key] = len(facts)
-		f := replayFact{key: key, cause: cause}
+		f := replayFact{key: key, cause: cause, pull: pull}
 		if member >= 0 {
 			f.members = []int{member}
 		}
@@ -163,7 +164,7 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, trac
 	addQueue := func(i int) {
 		p := &w.prs[i]
 		if w.trunkKnown[i] && QueuePlaceUnread(*p) && (p.QueueHead == "" || p.QueueHead == p.Head) {
-			add(replayKey{kind: replayQueue, name: fmt.Sprintf("the queue of #%d", p.Number)}, p.UnreadCauses[UnreadQueue], i)
+			add(replayKey{kind: replayQueue, name: fmt.Sprintf("the queue of #%d", p.Number)}, p.UnreadCauses[UnreadQueue], i, p.Number)
 		}
 	}
 	seen := make([]bool, len(w.prs))
@@ -181,17 +182,17 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, trac
 			if r.Fact == UnreadState && w.s.QueueCap > 0 && !p.Draft {
 				kind = replayState
 			}
-			add(replayKey{kind: kind, name: r.Unread}, r.Cause, i)
+			add(replayKey{kind: kind, name: r.Unread}, r.Cause, i, p.Number)
 		}
 		if !p.Rank.Known {
 			name := p.Rank.Unread
 			if name == "" {
 				name = fmt.Sprintf("the delivery rank of #%d", p.Number)
 			}
-			add(replayKey{kind: replayRank, name: name}, "", i)
+			add(replayKey{kind: replayRank, name: name}, "", i, p.Number)
 		}
 		if w.stackFact(i) {
-			add(replayKey{kind: replayStack, name: fmt.Sprintf("the stack of #%d", p.Number)}, p.UnreadCauses[UnreadStack], i)
+			add(replayKey{kind: replayStack, name: fmt.Sprintf("the stack of #%d", p.Number)}, p.UnreadCauses[UnreadStack], i, p.Number)
 		}
 		offer := w.botUnread(i)
 		if offer == "" && w.s.Bot != nil && w.unreadLayer[i].Unread != "" && w.mayLendUnreadRank(i) {
@@ -200,10 +201,10 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, trac
 			}
 		}
 		if offer != "" {
-			add(replayKey{kind: replayOffer, name: offer}, "", i)
+			add(replayKey{kind: replayOffer, name: offer}, "", i, p.Number)
 		}
 		if w.priority[i] == rankCarryUnread {
-			add(replayKey{kind: replayCarry, name: w.carryFact(i)}, "", i)
+			add(replayKey{kind: replayCarry, name: w.carryFact(i)}, "", i, p.Number)
 		}
 	}
 	addWithLenders := func(i int) {
@@ -239,7 +240,7 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, trac
 			addQueue(q.q)
 			if !answered(answer) {
 				name := fmt.Sprintf("the conflict of #%d with #%d", w.prs[q.x].Number, w.prs[q.q].Number)
-				add(replayKey{kind: replayConflict, name: name, question: q.key}, "", -1)
+				add(replayKey{kind: replayConflict, name: name, question: q.key}, "", -1, w.prs[q.x].Number)
 			}
 			addRunRanks()
 			addWithLenders(q.q)
@@ -644,13 +645,13 @@ func differingReplayFacts(inputs []replayFact, worlds []replayWorld, kinds []Ver
 				}
 			}
 			if decides {
-				unread.add(f.key.name, f.cause)
+				unread.add(f.key.name, f.cause, f.pull)
 			}
 		}
 	}
 	if len(unread.names) == 0 {
 		for _, f := range inputs {
-			unread.add(f.key.name, f.cause)
+			unread.add(f.key.name, f.cause, f.pull)
 		}
 	}
 	slices.SortFunc(unread.names, compareFacts)
@@ -732,14 +733,15 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 			var subjectFacts facts
 			if !w.strictQueueUnread[i] {
 				w.addUnreadRanks(&subjectFacts, []int{i}, false)
-				subjectFacts.add(w.readiness[i].Unread, w.readiness[i].Cause)
+				subjectFacts.add(w.readiness[i].Unread, w.readiness[i].Cause, w.prs[i].Number)
 			}
 			if w.stackFact(i) && (!w.trunkKnown[i] || w.stackUnread(i)) {
 				p := &w.prs[i]
-				subjectFacts.add(fmt.Sprintf("the stack of #%d", p.Number), p.UnreadCauses[UnreadStack])
+				subjectFacts.add(fmt.Sprintf("the stack of #%d", p.Number), p.UnreadCauses[UnreadStack], p.Number)
 			}
 			n := w.prs[i].Number
 			var classes [maxCompletionWorlds]VerdictKind
+			var replayAsked map[string]int
 			var first judgement
 			agree := len(worlds) > 0
 			for k, world := range worlds {
@@ -752,6 +754,7 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 						if len(subjectFacts.names) > 0 && (verdict.kind == Free || verdict.kind == ConflictsWithBase) {
 							verdict = judgement{kind: NotJudged, unread: subjectFacts, subjectUnread: true}
 						}
+						replayAsked = mergeAsked(replayAsked, verdict.asked)
 						classes[k] = completionClass(verdict.kind)
 						if k == 0 {
 							first = verdict
@@ -768,7 +771,7 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 			if !agree {
 				unread := differingReplayFacts(inputs, worlds, classes[:len(worlds)])
 				original := h.judged[m]
-				h.judged[m] = judgement{kind: NotJudged, unread: unread,
+				h.judged[m] = judgement{kind: NotJudged, unread: unread, asked: mergeAsked(mergeAsked(nil, original.asked), replayAsked),
 					peerReadOnly:     w.samePeerReads(original, unread, inputs),
 					conflictReadOnly: original.conflictReadOnly && original.onlySameReads(unread)}
 				if len(worlds) == 0 && original.kind == Held && w.holdStands(i) {
@@ -786,6 +789,7 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 				continue
 			}
 			original := h.judged[m]
+			first.asked = mergeAsked(mergeAsked(nil, first.asked), original.asked)
 			first.peerReadOnly = first.kind == NotJudged && w.samePeerReads(original, first.unread, inputs)
 			first.conflictReadOnly = first.kind == NotJudged && original.conflictReadOnly && original.onlySameReads(first.unread)
 			h.judged[m] = first

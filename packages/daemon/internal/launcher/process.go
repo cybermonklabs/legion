@@ -64,8 +64,14 @@ type namespaceProcesses struct {
 	others []int
 }
 
-func listNamespace(root string, held []int) (namespaceProcesses, error) {
-	pids, err := procPIDs(root)
+func listNamespace(root string, held []int, around func(read func() ([]int, error)) ([]int, error)) (namespaceProcesses, error) {
+	var pids []int
+	var err error
+	if around == nil {
+		pids, err = procPIDs(root)
+	} else {
+		pids, err = around(func() ([]int, error) { return procPIDs(root) })
+	}
 	if err != nil {
 		return namespaceProcesses{}, err
 	}
@@ -170,9 +176,10 @@ func readLiveTask(root string, pid int, leader string) (int, error) {
 }
 
 type pidGuard struct {
-	mu     sync.Mutex
-	pids   map[int]bool
-	server map[int]bool
+	mu            sync.Mutex
+	pids          map[int]bool
+	server        map[int]bool
+	aroundListing func(read func() ([]int, error)) ([]int, error)
 }
 
 func (g *pidGuard) start(cmd *exec.Cmd) (int, error) {
@@ -250,7 +257,7 @@ func (g *pidGuard) reap() (bool, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	held := g.held()
-	listed, err := listNamespace("/proc", held)
+	listed, err := listNamespace("/proc", held, g.aroundListing)
 	if err != nil {
 		return false, fmt.Errorf("list role namespace processes: %w", err)
 	}
@@ -274,7 +281,7 @@ func (g *pidGuard) signalNamespace(sig syscall.Signal) error {
 		}
 		return signalEverything(sig)
 	}
-	listed, err := listNamespace("/proc", held)
+	listed, err := listNamespace("/proc", held, g.aroundListing)
 	if err != nil {
 		return fmt.Errorf("list role namespace processes: %w", err)
 	}
@@ -400,6 +407,7 @@ func (m *manager) endGeneration(active *child, grace time.Duration) error {
 	if endRun != nil {
 		endRun()
 	}
+	active.login.Close()
 	m.endRoleCommands(active.generation)
 	if err := m.signalChild(active, syscall.SIGTERM); err != nil {
 		return err

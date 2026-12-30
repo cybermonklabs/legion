@@ -7,13 +7,6 @@ import (
 
 func BaseAttributes() []string { return []string{"visibility", "state", "project", "parties"} }
 
-func WriteFunctions() []string {
-	return []string{"Write", "WriteState", "WriteArms", "WriteArmsUncaused", "Caused",
-		"QueueWrite", "QueueNodes", "QueueCaused",
-		"QueueAuthored", "QueueReached", "QueueSessionRecorded",
-		"Retarget", "QueueFrameTuple", "WriteRun", "FillScopes", "RewriteCopiedRunFrames"}
-}
-
 func NamesAsAWord(text string, names ...string) bool {
 	spaced := spacedWords(text)
 	for _, name := range names {

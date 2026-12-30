@@ -4,9 +4,11 @@ parent: dispatch-server
 depends_on:
   contracts: build
   dispatch-asks: build
+  dispatch-asks-rows: build
   dispatch-documents: build
   dispatch-embedqueue: build
   dispatch-issues: build
+  dispatch-lib: build
   dispatch-model: build
   dispatch-platform: build
   dispatch-pmdoc: build
@@ -27,9 +29,15 @@ paths:
   - packages/envoy/internal/dispatch/api/apicode/search_conditions.go
   - packages/envoy/cmd/dispatch/settings_search.go
   - packages/envoy/cmd/dispatch/settings_meaning_vectors.go
+  - packages/envoy/cmd/dispatch/settings_meaning_prewarm.go
   - packages/envoy/cmd/dispatch/settings_search_test.go
   - packages/envoy/cmd/dispatch/settings_meaning_vectors_test.go
+  - packages/envoy/cmd/dispatch/settings_meaning_prewarm_test.go
   - packages/envoy/internal/dispatch/api/search.go
+  - packages/envoy/internal/dispatch/api/core/search_exact_key.go
+  - packages/envoy/internal/dispatch/api/tests/search/search_exact_key_test.go
+  - packages/envoy/internal/dispatch/api/core/search_exact_number.go
+  - packages/envoy/internal/dispatch/api/tests/search/search_exact_number_test.go
   - packages/envoy/internal/dispatch/api/deps_search.go
   - packages/envoy/internal/dispatch/api/core/deps_search.go
   - packages/envoy/internal/dispatch/api/server_search_state.go

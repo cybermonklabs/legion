@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/answerswindow"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -23,8 +22,6 @@ import (
 )
 
 var deliveryTypes = []string{"ask.answered", "message.created", "message.answered", "comment.created", "ask.resolved"}
-
-const documentTopicPrefix = "notifications.dispatch.document."
 
 const messageReplyPreviewRunes = 160
 
@@ -266,7 +263,7 @@ func (r *seedRun) ownerColumns(owner eventOwner) eventOwnerColumns {
 func (r *seedRun) ownerTopic(owner eventOwner, eventType string) string {
 	if owner.document >= 0 {
 		document := r.plan.documents[owner.document]
-		return documentTopicPrefix + r.plan.projects[document.Project].Key + "." + document.Slug + "." + eventType
+		return contracts.DispatchDocumentSubject(r.plan.projects[document.Project].Key, document.Slug, eventType)
 	}
 	return contracts.LegacyDispatchIssueSubject(r.plan.issues[owner.issue].Key, eventType)
 }
@@ -381,7 +378,7 @@ func commentCreatedPayload(ctx context.Context, tx pgx.Tx, id string, hasAnswers
 			Scan(&payload.AskQuestion, &payload.AskState); err != nil {
 			return model.CommentEventPayload{}, fmt.Errorf("read the ask comment %s replies to: %w", id, err)
 		}
-		followers, err := asks.Followers(ctx, tx, *comment.AskID)
+		followers, err := asks.FollowersUnchecked(ctx, tx, *comment.AskID)
 		if err != nil {
 			return model.CommentEventPayload{}, err
 		}
@@ -442,8 +439,8 @@ func messagePayload(ctx context.Context, tx pgx.Tx, id string) (model.MessageEve
 func transitionAsk(ctx context.Context, tx pgx.Tx, id string, planned delivery) (eventPayload, error) {
 	var project, slug, name, scope *string
 	var primary *bool
-	ask, err := docs.ScanAsk(tx.QueryRow(ctx, `
-		select `+docs.AskColumns+`, aa.project_key, aa.slug, aa.name, aa.is_primary, `+refs.AskScopeColumn("a", "sp")+`::text
+	ask, err := asks.Scan(tx.QueryRow(ctx, `
+		select `+asks.Columns+`, aa.project_key, aa.slug, aa.name, aa.is_primary, `+refs.AskScopeColumn("a", "sp")+`::text
 		from asks a
 		left join artifacts aa on aa.id = `+store.CastableUUID(`a.anchor->>'artifact_id'`)+`
 		`+refs.AskScopeJoin("a", "sp")+`
@@ -471,7 +468,7 @@ func transitionAsk(ctx context.Context, tx pgx.Tx, id string, planned delivery) 
 	}
 	settle := func(change asks.Change) error {
 		change.Who, change.At, change.Event = seedAuthor, planned.at, planned.id
-		settled, err := asks.Settle(ctx, tx, id, change)
+		settled, err := asks.SettleAtOnce(ctx, tx, id, change)
 		if err != nil {
 			return err
 		}
@@ -483,22 +480,22 @@ func transitionAsk(ctx context.Context, tx pgx.Tx, id string, planned delivery) 
 		if err := settle(asks.Answered(seedAskAnswer(ask.Options, planned.words, planned.at))); err != nil {
 			return nil, fmt.Errorf("answer ask %s: %w", id, err)
 		}
-		if err := indexAskParts(ctx, tx, ask, refs.AskPartsAt(ask)); err != nil {
+		if err := indexAskParts(ctx, tx, ask.Wire(), refs.AskPartsAt(ask.Wire())); err != nil {
 			return nil, err
 		}
-		payload := model.AskAnsweredEventPayload{AskEventPayload: model.NewAskEventPayload(ask, model.ReferenceChanges{}, scopeArtifactID)}
+		payload := model.AskAnsweredEventPayload{AskEventPayload: model.NewAskEventPayload(ask.Wire(), model.ReferenceChanges{}, scopeArtifactID)}
 		if payload.ThreadLogins, err = events.ThreadLogins(ctx, tx, id); err != nil {
 			return nil, err
 		}
 		return planned.payloadResult(json.Marshal(&payload))
 	case "ask.resolved":
-		if err := settle(asks.Resolved(docs.AskResolution(model.AskResolutionDeclined, planned.words, seedAuthor, planned.at))); err != nil {
+		if err := settle(asks.Resolved(asks.Resolution(model.AskResolutionDeclined, planned.words, seedAuthor, planned.at))); err != nil {
 			return nil, fmt.Errorf("decline ask %s: %w", id, err)
 		}
-		if err := indexAskParts(ctx, tx, ask, planned.at); err != nil {
+		if err := indexAskParts(ctx, tx, ask.Wire(), planned.at); err != nil {
 			return nil, err
 		}
-		payload := model.NewAskEventPayload(ask, model.ReferenceChanges{}, scopeArtifactID)
+		payload := model.NewAskEventPayload(ask.Wire(), model.ReferenceChanges{}, scopeArtifactID)
 		if payload.ThreadLogins, err = events.ThreadLogins(ctx, tx, id); err != nil {
 			return nil, err
 		}

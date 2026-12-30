@@ -45,7 +45,7 @@ test("where the browser has no IntersectionObserver, every card counts as near",
 });
 
 function InTheCommit({ run }: { run: () => void }): null {
-  useLayoutEffect(run, []);
+  useLayoutEffect(run, [run]);
   return null;
 }
 
