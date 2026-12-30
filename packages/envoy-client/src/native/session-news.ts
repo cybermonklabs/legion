@@ -63,7 +63,6 @@ export interface NewsQueue {
   readonly savedList?: KnownList;
   readonly news: readonly NewsEntry[];
   readonly newsCount: number;
-  readonly saved: ReadonlySet<string>;
 }
 
 export const listAt = ({ log_id, list_seq }: SessionListBase): ListAt => ({
@@ -112,6 +111,15 @@ export function isAnswerBeingSaved({ news }: NewsQueue, change: string): boolean
 export function isRemovalBeingSaved({ news }: NewsQueue, topic: string): boolean {
   return news.some(({ news }) => removedBy(news).has(topic));
 }
+
+/** Whether a notice of the service about this topic, a move or a removal, still waits for the host's write. */
+export function isNoticeBeingSaved({ news }: NewsQueue, topic: string): boolean {
+  return news.some(({ news }) => removedBy(news).has(topic) || movedBy(news).includes(topic));
+}
+
+/** The topics that this notice says the service added after a move. */
+export const movedBy = ({ takenOn }: SessionNews): readonly string[] =>
+  takenOn.filter(({ reason }) => reason === "move").map(({ topic }) => topic);
 
 /** The topics that this notice says the service took off, and not another program. */
 export const removedBy = ({ takenOff }: SessionNews): ReadonlySet<string> =>

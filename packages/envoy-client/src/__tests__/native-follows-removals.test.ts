@@ -9,11 +9,13 @@ import {
   type KnownMail,
   knownMail,
   list,
+  nextList,
   remembered,
   restarted,
   saved,
   send,
   stored,
+  takeAnswer,
   unfollow,
   wholeListAfterMark,
 } from "../../test/native/follows-bench";
@@ -22,11 +24,9 @@ import {
   type Follows,
   heartbeat,
   newFollows,
-  nextList,
   reconnect,
   retryList,
 } from "../native/follows";
-import { takeAnswer } from "../native/list-answer";
 import { saveNews } from "../native/list-save";
 import type { TopicChange } from "../native/session-news";
 
@@ -437,7 +437,7 @@ describe("rule 10: a removal is told once", () => {
 
   for (const [place, word] of [
     ["refused", { refused: [{ topic: "T", reason: "list_full" }] }],
-    ["later", { later: { topics: ["T"], retry_after_ms: 1_000 } }],
+    ["later", { refused: [], later: { topics: ["T"], retry_after_ms: 1_000 } }],
   ] as const)
     test(`a stored answer with the topic in ${place} ends the removal too, so the next one and a list with it are told`, () => {
       const state = wholeListAfterMark(tell(lost()), [marked()]);
@@ -445,7 +445,6 @@ describe("rule 10: a removal is told once", () => {
       const next = answer(state, {
         status: "stored",
         list: list(13),
-        refused: [],
         added: [],
         ...word,
       });
