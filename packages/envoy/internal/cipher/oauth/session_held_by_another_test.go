@@ -118,8 +118,7 @@ func TestOfTwoTradesOfOneNameAtOnceOnlyTheHoldersTokenIsItsHolders(t *testing.T)
 	if err := claim.Commit(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	for range 2 {
-		trade := <-done
+	for _, trade := range []traded{<-done, <-done} {
 		if trade.login == person && trade.status != http.StatusOK {
 			refusedTheName(t, trade.status, trade.body, session)
 			continue
