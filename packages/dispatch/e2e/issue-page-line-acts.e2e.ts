@@ -384,11 +384,11 @@ test("on a touch screen Unfollow and Unpin of a question in Details press apart,
     await openDetails(page);
     const facts = await focusedRowFacts(page, ask.id);
     for (const name of ["Unfollow", CONTROL_LABELS.unpin]) {
-      await expectSharedSquare(
-        facts.getByRole("button", { exact: true, name }),
-        `${name} of a question`,
-        '[data-testid="focused-node-facts"] :is(a, button)'
-      );
+      const control = facts.getByRole("button", { exact: true, name });
+      await expect(control).toBeVisible();
+      const [read] = await readPresses(control);
+      expect.soft(read?.press.height, `the press of ${name}`).toBeGreaterThanOrEqual(44);
+      expect.soft(read?.faults, `what the press of ${name} lies over`).toEqual([]);
     }
   });
 });
