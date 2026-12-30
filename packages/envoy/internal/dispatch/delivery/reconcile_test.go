@@ -36,7 +36,7 @@ func TestDeliveryReconcileReportsProjectRepositoriesWithoutTheApp(t *testing.T) 
 			switch req.URL.Path {
 			case "/app/installations":
 				inventories.Add(1)
-				_, _ = w.Write([]byte(`[{"id":1,"account":{"login":"Acme"}},{"id":2,"account":{"login":"Other"}}]`))
+				_, _ = w.Write([]byte(`[{"id":1,"account":{"login":"Acme"},"permissions":{"contents":"read"}},{"id":2,"account":{"login":"Other"},"permissions":{"contents":"read"}}]`))
 				return
 			case "/installation/repositories":
 				if installationIDFromToken(req) == 1 {
@@ -85,6 +85,7 @@ func TestDeliveryReconcileReportsProjectRepositoriesWithoutTheApp(t *testing.T) 
 		t.Fatalf("pass within the hour reported again: %v", got)
 	}
 	now.Advance(time.Second)
+	reconcile.github = client()
 	reconcile.runOnce(ctx)
 	if got := warnings(); !reflect.DeepEqual(got, []string{"acme/gone", "acme/gone"}) {
 		t.Fatalf("pass after an hour reported %v, want both hourly reports", got)
@@ -92,6 +93,8 @@ func TestDeliveryReconcileReportsProjectRepositoriesWithoutTheApp(t *testing.T) 
 	if a, b, c := inventories.Load(), relevant.Load(), unrelated.Load(); a != 2 || b != 2 || c != 0 {
 		t.Errorf("after the next hourly check got App inventory=%d, relevant repository lists=%d, unrelated=%d, want 2, 2, 0", a, b, c)
 	}
+	t.Logf("App inventories=%d installation token mints=%d relevant repository lists=%d unrelated repository lists=%d",
+		inventories.Load(), fake.tokenMints.Load(), relevant.Load(), unrelated.Load())
 }
 
 // TestReconcileRecordsAMissingPermissionByNameAndDoesNotAdvanceLastReconcileAt proves LEGION-567's
