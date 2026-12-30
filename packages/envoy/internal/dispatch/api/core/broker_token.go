@@ -23,18 +23,20 @@ import (
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
-func isDispatchJudge(r *http.Request) bool {
-	actor, ok := resolvedActor(r.Context())
-	return ok && actor.Kind == "session" && actor.Service != nil && *actor.Service == oauthwire.DispatchJudge
+func isDispatchJudge(actor model.Actor) bool {
+	return actor.Kind == "session" && actor.Service != nil && *actor.Service == oauthwire.DispatchJudge
 }
 
-func judgeAdmits(admission *JudgeAdmission, r *http.Request) bool {
-	credential := ResolvedCredential(r.Context())
-	if admission == nil || r.Method != http.MethodGet || credential == nil || !credential.ReadOnly ||
-		credential.ProjectScope != ciphertoken.ProjectScopeNone || len(credential.Projects) != 0 {
+func hasDispatchJudgeShape(credential *model.Credential) bool {
+	return credential != nil && credential.ReadOnly &&
+		credential.ProjectScope == ciphertoken.ProjectScopeNone && len(credential.Projects) == 0
+}
+
+func judgeAdmits(admission *JudgeAdmission, method string, path PathValues) bool {
+	if admission == nil || method != http.MethodGet {
 		return false
 	}
-	return admission.Slug == "" || r.PathValue("slug") == admission.Slug
+	return admission.Slug == "" || path.PathValue("slug") == admission.Slug
 }
 
 type BrokerSocketKeptKey struct{}

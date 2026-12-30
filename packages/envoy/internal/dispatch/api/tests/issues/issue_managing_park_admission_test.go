@@ -53,9 +53,9 @@ func childStatusAndSeq(t *testing.T, rig *testserver.LegionStatusRig, key string
 // came from a rig refusing everything would be caught here.
 func TestManagingParentCannotParkAnUnadmittedChild(t *testing.T) {
 	t.Parallel()
-	for _, project := range managementProjects {
-		t.Run(project.name, func(t *testing.T) {
-			rig := provenSessionsRigOn(t, project.serving)
+	for _, project := range testserver.ManagementProjects {
+		t.Run(project.Name, func(t *testing.T) {
+			rig := testserver.ProvenSessionsRigOn(t, project.Serving)
 			parent := rig.Issue(t, []string{"legion"}, "", "in_progress")
 			rig.PublishRoles(t, parent, testserver.ArchitectOf(apitest.ChildStatusArchitect))
 			architect := rig.ProvenSession(t, apitest.ChildStatusArchitect)
@@ -76,7 +76,7 @@ func TestManagingParentCannotParkAnUnadmittedChild(t *testing.T) {
 					activeAfter := childStatusAndSeq(t, rig, active)
 					t.Logf("MANAGING_PARK_ADMISSION_COMPARISON listed=%t proven_sessions=true parent=%s principal=%s route=%s "+
 						"waiting=%s wait_http=%d wait_code=%s wait_before=%s wait_after=%s active=%s active_http=%d active_before=%s active_after=%s",
-						len(project.serving.ParentStatusRuleProjects) > 0, parent, apitest.ChildStatusArchitect, route.name,
+						len(project.Serving.ParentStatusRuleProjects) > 0, parent, apitest.ChildStatusArchitect, route.name,
 						waiting, refused.Code, apitest.DecodeBody[apitest.RefusalAnswer](t, refused).Code, waitingBefore, waitingAfter,
 						active, taken.Code, activeBefore, activeAfter)
 					apitest.RequireTaken(t, "the same architect parks an active child under the same parent", taken, http.StatusOK)
@@ -94,9 +94,9 @@ func TestManagingParentCannotParkAnUnadmittedChild(t *testing.T) {
 // refused, while the active child beside them is still parked.
 func TestManagingParentCannotParkAChildRequeuedAfterItStarted(t *testing.T) {
 	t.Parallel()
-	for _, project := range managementProjects {
-		t.Run(project.name, func(t *testing.T) {
-			rig := provenSessionsRigOn(t, project.serving)
+	for _, project := range testserver.ManagementProjects {
+		t.Run(project.Name, func(t *testing.T) {
+			rig := testserver.ProvenSessionsRigOn(t, project.Serving)
 			parent := rig.Issue(t, []string{"legion"}, "", "in_progress")
 			rig.PublishRoles(t, parent, testserver.ArchitectOf(apitest.ChildStatusArchitect))
 			architect := rig.ProvenSession(t, apitest.ChildStatusArchitect)
@@ -112,7 +112,7 @@ func TestManagingParentCannotParkAChildRequeuedAfterItStarted(t *testing.T) {
 						patch.Write(t, rig, architect, child, "todo", false), http.StatusOK)
 				}},
 				{name: "a person sends the child back to todo", send: func(t *testing.T, child string) {
-					setChildStatusAsPerson(t, rig, child, "todo")
+					testserver.SetChildStatusAsPerson(t, rig, child, "todo")
 				}},
 			} {
 				t.Run(requeue.name, func(t *testing.T) {
