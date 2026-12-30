@@ -15,6 +15,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslevel"
 )
 
 const (
@@ -231,7 +232,7 @@ type connection struct {
 	Start        time.Time `json:"start"`
 	User         string    `json:"authorized_user"`
 	SignedInBy   string    `json:"issuer_key"`
-	Labels       []string  `json:"tags"`
+	Tags         []string  `json:"tags"`
 	PendingBytes int       `json:"pending_bytes"`
 }
 
@@ -288,9 +289,11 @@ func (c *Closer) reply(inquiries []Inquiry, server string, whole bool, listed []
 }
 
 func (c *Closer) lacksLabels(each connection) bool {
-	return len(each.Labels) == 0 && each.SignedInBy != "" &&
+	return !slices.ContainsFunc(each.Tags, isLabel) && each.SignedInBy != "" &&
 		(strings.HasPrefix(each.User, sessionUserPrefix) || slices.Contains(c.o.Services, each.User))
 }
+
+func isLabel(tag string) bool { return !natslevel.IsTag(tag) }
 
 func (c *Closer) kick(conn *nats.Conn, id connectionID, cut Cut) {
 	ctx, cancel := c.o.Clock.WithTimeout(context.Background(), kickWait)
@@ -392,8 +395,8 @@ func (l *look) rowsOf(each connection, age time.Duration, unlabelled bool) []int
 		}
 		return found
 	}
-	for _, label := range each.Labels {
-		for _, i := range l.byLabel[label] {
+	for _, tag := range each.Tags {
+		for _, i := range l.byLabel[tag] {
 			older(i)
 		}
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -104,6 +105,7 @@ func TestNoOperatorRouteTakesTheTokenOfAnEndedPod(t *testing.T) {
 	rig := newEndsRig(t)
 	rig.deps.SessionPaths.Movers = []api.SessionMover{{Account: inCluster(pathMoverAccount)}}
 	rig.restart()
+	rig.bootstrap()
 	of := func(account, pod string) string {
 		claims := rig.issuer.Claims(account, holdNATSAudience)
 		claims["exp"] = time.Now().Add(10 * time.Minute).Unix()
@@ -117,6 +119,7 @@ func TestNoOperatorRouteTakesTheTokenOfAnEndedPod(t *testing.T) {
 		calls map[string]func(token string) holdAnswer
 	}{
 		holdOperatorAccount: {"0f7c1c0e-1111-4222-8333-00000000000a", map[string]func(string) holdAnswer{
+			"the hold row":     func(token string) holdAnswer { return rig.do(http.MethodGet, "/v1/nats-hold", token, nil) },
 			"the end of a pod": func(token string) holdAnswer { return rig.do(http.MethodPost, natsEndsRoute, token, end(endedPodUID)) },
 			"a session's path": func(token string) holdAnswer { return rig.do(http.MethodGet, pathRoute, token, nil) },
 		}},
@@ -149,10 +152,46 @@ func TestNoOperatorRouteTakesTheTokenOfAnEndedPod(t *testing.T) {
 		t.Fatal(err)
 	}
 	each(t, func(t *testing.T, what, account, _ string, call func(string) holdAnswer) {
-		if got := call(of(account, good)); got.status != http.StatusServiceUnavailable || got.str("code") != "DATABASE_UNAVAILABLE" {
-			t.Errorf("%s while the ends cannot be read = %d %s, want 503 DATABASE_UNAVAILABLE", what, got.status, got.body)
+		got, field, word, again := call(of(account, good)), "code", "DATABASE_UNAVAILABLE", ""
+		if strings.HasPrefix(what, "a session's path") {
+			field, word, again = "error", "try_again", "5"
+		}
+		if got.status != http.StatusServiceUnavailable || got.str(field) != word || got.header.Get("Retry-After") != again {
+			t.Errorf("%s while the ends cannot be read = %d %s with Retry-After %q, want 503 %s and %q", what, got.status, got.body, got.header.Get("Retry-After"), word, again)
 		}
 	})
+}
+
+func TestAMoversEndedAccountNeedsATokenMadeSince(t *testing.T) {
+	t.Parallel()
+	rig := newEndsRig(t)
+	mover, _, err := parseEndedAccount("google:" + endedMachine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	made := map[string]time.Time{}
+	rig.deps.SessionPaths.Movers = []api.SessionMover{{Account: mover}}
+	rig.deps.SessionPaths.Token = func(_ context.Context, raw string) (identity.Caller, error) {
+		at, known := made[raw]
+		if !known {
+			return identity.Caller{}, errors.New("the token does not verify")
+		}
+		return identity.Caller{Account: mover, IssuedAt: at, Expiry: time.Now().Add(10 * time.Minute)}, nil
+	}
+	rig.restart()
+	path := func(token string) holdAnswer { return rig.do(http.MethodGet, pathRoute, token, nil) }
+	made["before"] = time.Now().Add(-time.Minute)
+	path("before").require(t, "the account's token", http.StatusOK, "")
+	ended := rig.do(http.MethodPost, natsEndsRoute, rig.operator(), map[string]any{"account": "google:" + endedMachine, "reason": "its token leaked"}).
+		require(t, "the end of the account", http.StatusOK, "")
+	at, err := time.Parse(time.RFC3339Nano, ended.str("ended_at"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	made["at-the-end"], made["since"] = at, at.Add(time.Second)
+	path("before").require(t, "the token from before the end", http.StatusForbidden, "service_ended")
+	path("at-the-end").require(t, "the token from the time of the end", http.StatusForbidden, "service_ended")
+	path("since").require(t, "a token made since", http.StatusOK, "")
 }
 
 func TestAnEndThatCannotBeStoredIsNoEnd(t *testing.T) {

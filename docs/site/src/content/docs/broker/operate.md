@@ -427,7 +427,7 @@ can say too early that the old path has ended.
 | Body | What ends |
 | --- | --- |
 | `{"pod_uid": "<metadata.uid>", "reason": "<why>"}` | The one pod, for ever. The hub refuses each token of that pod, also a new one. The other pods of the service go on |
-| `{"account": "google:<email>", "reason": "<why>"}` | Each token of the account that was made up to now. A token that is made later is let in, so take the leaked key away first |
+| `{"account": "google:<email>", "reason": "<why>"}` | Each token of the account that was made up to now. A token that is made later is let in, so take the leaked key away first. A connection that signs in with a later token in the first seconds after the end can be cut once. The same token gets in again at once |
 
 The answer has the time from which the end counts (`ended_at`) and the number that the log names under
 `ends` (`cut`). The hub refuses such a token as `service_ended` in
@@ -439,9 +439,10 @@ A Kubernetes account is refused with `kubernetes_account`: its good pods would s
 one until each has a new token, which takes most of an hour, so end the one pod. While the ends cannot
 be read, every service is refused as `login_database_unread`, but not the operator and not the broker's
 own login that cuts connections. Each login of those two then lasts one minute at most, and the next
-one asks again, so a long command of the operator can lose its connection. The two groups of routes
-answer 503 until the ends can be read. There is no request that lets an ended pod in again. Delete the
-pod, and the one that replaces it has another uid.
+one asks again, so a long command of the operator can lose its connection. Until the ends can be read,
+the routes of the operator answer 503 `DATABASE_UNAVAILABLE`, and those of the move tool 503
+`try_again` with `Retry-After`. There is no request that lets an ended pod in again. Delete the pod,
+and the one that replaces it has another uid.
 
 **What stays, and what a restore must keep.** The ends of pods and accounts stay for ever, in the
 login's own tables. The end of a path is deleted a day after its connections were cut. A restore of the
