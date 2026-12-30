@@ -16,8 +16,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -26,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testnatscallout"
 	"github.com/sjawhar/envoy/testnatsstream"
+	"github.com/sjawhar/envoy/topology"
 )
 
 type dialedConnection struct {
@@ -33,28 +33,28 @@ type dialedConnection struct {
 	close     func()
 }
 
-type dialServerConnection func(urls []string, lookup func(string) (string, bool), credential natscred.Credential, logger bus.DialOption) (dialedConnection, error)
+type dialServerConnection func(urls []string, lookup func(string) (string, bool), credential natscred.Credential, logger envoybustest.DialOption) (dialedConnection, error)
 
 var serverConnections = map[string]dialServerConnection{
-	"client": func(urls []string, lookup func(string) (string, bool), credential natscred.Credential, logger bus.DialOption) (dialedConnection, error) {
+	"client": func(urls []string, lookup func(string) (string, bool), credential natscred.Credential, logger envoybustest.DialOption) (dialedConnection, error) {
 		options, err := serverClient("dispatch", lookup, credential, logger)
 		if err != nil {
 			return dialedConnection{}, err
 		}
-		client, err := bus.Connect(urls, options...)
+		client, err := envoybustest.Connect(urls, options...)
 		if err != nil {
 			return dialedConnection{}, err
 		}
 		return dialedConnection{client.Connected, client.Close}, nil
 	},
-	"agent stream": func(urls []string, lookup func(string) (string, bool), credential natscred.Credential, logger bus.DialOption) (dialedConnection, error) {
+	"agent stream": func(urls []string, lookup func(string) (string, bool), credential natscred.Credential, logger envoybustest.DialOption) (dialedConnection, error) {
 		conn, err := dialAgentStream(urls, lookup, credential, logger)
 		if err != nil {
 			return dialedConnection{}, err
 		}
 		return dialedConnection{conn.IsConnected, conn.Close}, nil
 	},
-	"outbox": func(urls []string, lookup func(string) (string, bool), credential natscred.Credential, logger bus.DialOption) (dialedConnection, error) {
+	"outbox": func(urls []string, lookup func(string) (string, bool), credential natscred.Credential, logger envoybustest.DialOption) (dialedConnection, error) {
 		path, err := dialOutbox(urls, lookup, credential, natsgrant.DispatchOutboxInbox("example-dispatch"), nil, logger)
 		if err != nil {
 			return dialedConnection{}, err
@@ -75,7 +75,7 @@ func TestEachServerConnectionPresentsTheCredentialItIsHanded(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
 				logged := &cmdtest.LockedBuffer{}
-				connection, err := dial(urls, env.lookup, credential, bus.WithLogger(slog.New(slog.NewJSONHandler(logged, nil))))
+				connection, err := dial(urls, env.lookup, credential, envoybustest.WithLogger(slog.New(slog.NewJSONHandler(logged, nil))))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -130,7 +130,7 @@ func TestTheServerStartHandsEveryConnectionTheSeedItReadOnce(t *testing.T) {
 	t.Run("seed read once", func(t *testing.T) {
 		seedA, pubA := testnats.User(t)
 		natsURL := testnats.StartNkeyAuthorized(t, pubA)
-		bustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{Environment: bootEnvironment(map[string]string{"NATS_NKEY_SEED": seedA}).lookup})
+		envoybustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{Environment: bootEnvironment(map[string]string{"NATS_NKEY_SEED": seedA}).lookup})
 		fifoPath, written := fifoWrittenOnce(t, seedA+"\n")
 		database := storetest.Open(t)
 		process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
@@ -156,15 +156,15 @@ func TestTheServerStartHandsEveryConnectionTheSeedItReadOnce(t *testing.T) {
 				return account, false, issued, issued.Add(50 * time.Minute), nil
 			})
 		admin := hub.Admin(t)
-		testnats.CreateStreamOn(t, admin, nats.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}})
+		testnats.CreateStreamOn(t, admin, nats.StreamConfig{Name: testnatsstream.NotificationsStream, Subjects: []string{"notifications.>"}})
 		js, err := admin.JetStream(testnats.MaxWait(t))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := bustest.ProvisionPrivateProjects(js, 1); err != nil {
+		if err := envoybustest.ProvisionPrivateProjects(js, 1); err != nil {
 			t.Fatal(err)
 		}
-		if err := bustest.ProvisionCIEvidence(js, 1); err != nil {
+		if err := envoybustest.ProvisionCIEvidence(js, 1); err != nil {
 			t.Fatal(err)
 		}
 		github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -184,12 +184,12 @@ func TestTheServerStartHandsEveryConnectionTheSeedItReadOnce(t *testing.T) {
 			process.awaitLoggedLine(t, logLine("envoy nats connected", "name", name))
 		}
 		process.waitHealthy(t)
-		bucket, err := js.KeyValue(bus.PrivateProjectsBucket)
+		bucket, err := js.KeyValue(topology.PrivateProjectsBucket)
 		if err != nil {
 			t.Fatal(err)
 		}
 		testwait.Until(t, "the private-projects writer to store its completion marker", func() (string, bool) {
-			_, err := bucket.Get(bus.PrivateProjectsSyncedKey)
+			_, err := bucket.Get(envoybustest.PrivateProjectsSyncedKey)
 			return fmt.Sprintf("completion marker: %v", err), err == nil
 		})
 	})

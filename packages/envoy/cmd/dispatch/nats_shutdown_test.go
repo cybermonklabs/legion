@@ -12,11 +12,10 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -27,16 +26,16 @@ import (
 
 const exitCloseWarning = "dispatch: NATS close timed out at exit"
 
-func connectDispatchPublisher(t *testing.T, server, via string, extra ...bus.ConnectOption) *bus.Client {
+func connectDispatchPublisher(t *testing.T, server, via string, extra ...envoybustest.ConnectOption) *envoybustest.Client {
 	t.Helper()
-	bustest.ProvisionStream(t, []string{server}, testnatsstream.Settings{})
+	envoybustest.ProvisionStream(t, []string{server}, testnatsstream.Settings{})
 	logged := &logtest.Buffer{}
 	options, err := serverClient("dispatch", bootEnvironment(nil).lookup, natscred.Credential{},
-		append(extra, bus.WithLogger(slog.New(slog.NewJSONHandler(logged, nil))))...)
+		append(extra, envoybustest.WithLogger(slog.New(slog.NewJSONHandler(logged, nil))))...)
 	if err != nil {
 		t.Fatal(err)
 	}
-	client, err := bus.Connect([]string{via}, options...)
+	client, err := envoybustest.Connect([]string{via}, options...)
 	if err != nil {
 		t.Fatalf("connect Dispatch's publisher: %v", err)
 	}
@@ -48,7 +47,7 @@ func connectDispatchPublisher(t *testing.T, server, via string, extra ...bus.Con
 		return fmt.Sprintf("connected %t, hooked events %d, logged %s", client.Connected(), client.HookedConnectionEvents(), logged.String()), false
 	})
 	if exists, err := client.StreamExists(testnats.Context(t)); err != nil || !exists {
-		t.Fatalf("Dispatch's publisher read %s: exists %t, %v; want it there", bus.Stream, exists, err)
+		t.Fatalf("Dispatch's publisher read %s: exists %t, %v; want it there", testnatsstream.NotificationsStream, exists, err)
 	}
 	return client
 }
@@ -120,8 +119,8 @@ func TestDispatchNATSExitCloseFlushesHealthyPublisher(t *testing.T) {
 	}
 
 	publisher := connectDispatchPublisher(t, url, url,
-		bus.WithSilentCutPingInterval(stagedPastTheRun),
-		bus.WithStreamSubjectsRefresh(stagedPastTheRun))
+		envoybustest.WithSilentCutPingInterval(stagedPastTheRun),
+		envoybustest.WithStreamSubjectsRefresh(stagedPastTheRun))
 	conn := publisher.Connection()
 	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush setup traffic: %v", err)
@@ -190,8 +189,8 @@ func TestDispatchCIVerifyWatchEndPreservesCloseReserve(t *testing.T) {
 	var logged logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 	logger := logging.NewWithWriter("dispatch", &logged)
-	requests := cistore.NewVerifyWatch(logger)
-	writer, err := cistore.OpenWriter(conn, publisher.JS(), logger, requests, cistore.WithWriterClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
+	requests := cirecord.NewVerifyWatch(logger)
+	writer, err := cirecord.OpenWriter(conn, publisher.JS(), logger, requests, cirecord.WithWriterClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	if err != nil {
 		t.Fatalf("open the CI writer on Dispatch's publisher: %v", err)
 	}

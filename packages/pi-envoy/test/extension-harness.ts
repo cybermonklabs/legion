@@ -663,6 +663,7 @@ export interface PassClock {
   readonly wait: (what: string, done: () => boolean) => Promise<void>;
   readonly waitOn: <T>(what: string, pending: Promise<T> | T) => Promise<T>;
   readonly armed: readonly number[];
+  readonly realWork: <T>(pending: Promise<T>) => Promise<T>;
   readonly advance: (ms: number) => Promise<void>;
   readonly steps: (ms: number, stepMs?: number) => Promise<void>;
   readonly stepping: <T>(
@@ -696,10 +697,24 @@ export async function onPassClock<T>(body: (clock: PassClock) => Promise<T>): Pr
     armed.push(ms);
     return timeout.call(AbortSignal, ms);
   };
+  const working = new Set<Promise<unknown>>();
+  const realWorkEnded = async (what: string): Promise<void> => {
+    while (working.size > 0) {
+      await heldUntil(
+        "onPassClock's step",
+        "the end of the row's real work",
+        () => working.size === 0,
+        () => settleFor(what)
+      );
+      await settleFor(what);
+    }
+  };
   const advanceFor = async (what: string, ms: number): Promise<void> => {
     stillOn(ownRow, what);
+    await realWorkEnded(what);
     jest.advanceTimersByTime(ms);
     await settleFor(what);
+    await realWorkEnded(what);
   };
   const clock: PassClock = {
     hold: async (what, done) => {
@@ -745,6 +760,14 @@ export async function onPassClock<T>(body: (clock: PassClock) => Promise<T>): Pr
       return await watched;
     },
     armed,
+    realWork: async (pending) => {
+      working.add(pending);
+      try {
+        return await pending;
+      } finally {
+        working.delete(pending);
+      }
+    },
     advance: (ms) => advanceFor(`moving the test's clock ${ms} ms`, ms),
     steps: async (ms, stepMs = 10) => {
       const what = `stepping the test's clock ${ms} ms`;
