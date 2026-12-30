@@ -406,6 +406,7 @@ const maxFixedNameKey = 253
 
 const durableKeyPrefix = "durable."
 
+// DurableKey spells a record key used by deployed grants and older selection-bucket backups.
 func DurableKey(durable string) string {
 	var key strings.Builder
 	key.WriteString(durableKeyPrefix)
@@ -418,13 +419,6 @@ func DurableKey(durable string) string {
 		}
 	}
 	return key.String()
-}
-
-func CheckDurableKey(key string) error {
-	if durable, ok := durableOfKey(key); !ok || durable == "" || DurableKey(durable) != key {
-		return fmt.Errorf("%w: %q is no durable's key", ErrInvalidKey, key)
-	}
-	return nil
 }
 
 func CheckKey(logical string) error {

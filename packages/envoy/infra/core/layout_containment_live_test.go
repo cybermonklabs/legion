@@ -1,7 +1,6 @@
 package core_test
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -88,10 +88,6 @@ func TestTheContainmentRenderAnswersDispatchsOutboxOnItsInbox(t *testing.T) {
 	t.Cleanup(outbox.Close)
 	require.True(t, outbox.Connected(), "the outbox's connection is not confirmed: %+v", outbox.Status())
 	window := outbox.WindowUntil(nil)
-	batches, sendsBatches := window.(interface {
-		PublishBatchAsync(context.Context, []contracts.Envelope) bus.BatchSends
-	})
-	require.True(t, sendsBatches, "the outbox's window sends no fast batch")
 
 	items := make([]contracts.Envelope, events)
 	for i := range items {
@@ -100,7 +96,7 @@ func TestTheContainmentRenderAnswersDispatchsOutboxOnItsInbox(t *testing.T) {
 			EventID: id, DedupeKey: id, Source: "dispatch", SourceEventID: id, Topic: topic, Payload: `{}`,
 		}
 	}
-	outcome := testwait.Receive(t, "the batch's outcome", batches.PublishBatchAsync(rigContext(t), items).Outcome)
+	outcome := testwait.Receive(t, "the batch's outcome", window.PublishBatchAsync(rigContext(t), items).Outcome)
 	require.NoError(t, outcome.Err)
 	require.Equal(t, events, outcome.Stored)
 	flow := 0
@@ -286,11 +282,12 @@ type rigCluster struct {
 func startRigCluster(t *testing.T, text string) *rigCluster {
 	t.Helper()
 	c := &rigCluster{}
-	host := testport.LoopbackIP().String()
+	ip := testport.LoopbackIP()
+	host := ip.String()
 	var ports []int
 	var routes []string
 	for range 3 {
-		port := freePort(t, host)
+		port := reservedPort(t, ip)
 		ports = append(ports, port)
 		routes = append(routes, "nats-route://"+net.JoinHostPort(host, strconv.Itoa(port)))
 	}
@@ -320,12 +317,12 @@ func startRigCluster(t *testing.T, text string) *rigCluster {
 	return c
 }
 
-func freePort(t *testing.T, host string) int {
+func reservedPort(t *testing.T, ip net.IP) int {
 	t.Helper()
-	l, err := net.Listen("tcp", net.JoinHostPort(host, "0"))
+	fd, port, err := testport.Reserve(&syscall.SockaddrInet4{Addr: [4]byte(ip.To4())})
 	require.NoError(t, err)
-	defer func() { _ = l.Close() }()
-	return l.Addr().(*net.TCPAddr).Port
+	t.Cleanup(func() { require.NoError(t, syscall.Close(fd)) })
+	return port
 }
 
 func (c *rigCluster) urls() []string {
