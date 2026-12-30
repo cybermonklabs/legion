@@ -202,6 +202,16 @@ func allNotificationsDurable(t *testing.T, client *bus.Client, durable string, p
 	return durable
 }
 
+func subscribeAllNotifications(t *testing.T, client *bus.Client, name string, handler natsgo.MsgHandler) *natsgo.Subscription {
+	t.Helper()
+	durable := allNotificationsDurable(t, client, name, natsgo.DeliverNewPolicy)
+	sub, err := client.Subscribe(bus.PushConsumer{Stream: bus.Stream, Name: durable}, handler)
+	if err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+	return sub
+}
+
 func TestPublishBoundsReconnectWhenNATSUnavailable(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -698,14 +708,14 @@ func TestAnInPlaceReconnectDoesNotWaitForABindInFlight(t *testing.T) {
 	logs := clientLogs.fromHere()
 	proxy.arm("$JS.API.CONSUMER.INFO.")
 	go func() {
-		_, err := client.Subscribe("", bus.Stream, consumer, func(msg *natsgo.Msg) {
+		_, err := client.Subscribe(bus.PushConsumer{Stream: bus.Stream, Name: consumer}, func(msg *natsgo.Msg) {
 			if msg.Subject == markerSubject {
 				markers.Add(1)
 			} else {
 				delivered.Add(1)
 			}
 			_ = msg.Ack()
-		}, natsgo.ManualAck())
+		})
 		bindReturned.Store(true)
 		bound <- err
 	}()
@@ -872,7 +882,7 @@ func waitOutHeldDurable(t *testing.T, client *bus.Client, uri string) {
 		info, err := holderJS.ConsumerInfo(bus.Stream, consumer)
 		return err == nil && info.PushBound
 	})
-	_, err = client.Subscribe("", bus.Stream, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() }, natsgo.ManualAck())
+	_, err = client.Subscribe(bus.PushConsumer{Stream: bus.Stream, Name: consumer}, func(msg *natsgo.Msg) { _ = msg.Ack() })
 	if err == nil {
 		t.Fatal("bound a durable another connection holds")
 	}
@@ -949,13 +959,9 @@ func TestSubOKForTest_AfterSubscribe(t *testing.T) {
 		t.Fatal("the client reported a healthy subscription before subscribing")
 	}
 
-	allNotificationsDurable(t, client, "sub-ok", natsgo.DeliverNewPolicy)
-	_, err = client.Subscribe("", bus.Stream, "sub-ok", func(msg *natsgo.Msg) {
+	subscribeAllNotifications(t, client, "sub-ok", func(msg *natsgo.Msg) {
 		_ = msg.Ack()
-	}, natsgo.ManualAck())
-	if err != nil {
-		t.Fatalf("subscribe: %v", err)
-	}
+	})
 
 	if !client.SubOKForTest() {
 		t.Fatal("SubOKForTest should be true after Subscribe")
@@ -974,18 +980,14 @@ func TestRecovery_AtMostOneSubscription(t *testing.T) {
 
 	const marker = "notifications.github.test.dedup-marker"
 	var received, markers atomic.Int32
-	allNotificationsDurable(t, client, "dedup-sub-test", natsgo.DeliverNewPolicy)
-	_, err = client.Subscribe("", bus.Stream, "dedup-sub-test", func(msg *natsgo.Msg) {
+	subscribeAllNotifications(t, client, "dedup-sub-test", func(msg *natsgo.Msg) {
 		if msg.Subject == marker {
 			markers.Add(1)
 		} else {
 			received.Add(1)
 		}
 		_ = msg.Ack()
-	}, natsgo.ManualAck())
-	if err != nil {
-		t.Fatalf("subscribe: %v", err)
-	}
+	})
 	deliverSubject := deliverSubjectOf(t, client, "dedup-sub-test")
 
 	client.Conn.Close()
@@ -1168,6 +1170,11 @@ func closedConnectionIsReplacedOnce(t *testing.T, through func(uri string) []bus
 		if err := observer.FlushWithContext(testnats.Context(t)); err != nil {
 			t.Fatalf("observer flush: %v", err)
 		}
+		done := make(chan struct{})
+		if err := observer.Barrier(func() { close(done) }); err != nil {
+			t.Fatalf("queue the publish observation barrier: %v", err)
+		}
+		testwait.Receive(t, "queued publish observations to finish", done)
 		if got := arrivals(key); got != 1 {
 			t.Fatalf("the publish after close %d arrived %d times, want 1", rounds, got)
 		}

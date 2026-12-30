@@ -495,6 +495,7 @@ _DISPATCH_TEST_PARTS = [
         cases = [
             "TestDispatchShutdownEndsByTheExitDeadlineWhileALeasedPassWaitsOnTheStalledPublisher",
             "TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget",
+            "TestSIGTERMWhileAWriteWaitsOnALockCommitsItAndAnswersBeforeExit",
         ],
         rule = dict(
             name = "dispatch_process_bounds_test",
@@ -644,22 +645,21 @@ _DISPATCH_TEST_PARTS = [
         ),
     ),
     dict(
-        cases = ["TestSIGTERMWhileAWriteWaitsOnALockCommitsItAndAnswersBeforeExit"],
+        cases = ["TestAStopAServeFailureBeganEndsItsWriteByTheFailureWithStandardErrorHeld"],
         rule = dict(
-            name = "dispatch_waiting_write_stop_test",
-            size = "medium",
-            timeout = "moderate",
+            name = "dispatch_failed_serve_stop_test",
+            size = "small",
+            timeout = "short",
             of = "dispatch_test",
-            case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_waiting_write_stop_test.tsv",
-            deadline = 120,
+            deadline = 60,
             services = ["postgres_dispatch"],
             shared = True,
         ),
     ),
     dict(
-        cases = ["TestAStopAServeFailureBeganEndsItsWriteByTheFailureWithStandardErrorHeld"],
+        cases = ["TestSettingsReachTheirReaders"],
         rule = dict(
-            name = "dispatch_failed_serve_stop_test",
+            name = "dispatch_settings_readers_test",
             size = "small",
             timeout = "short",
             of = "dispatch_test",
@@ -818,7 +818,7 @@ go_test(
     embedsrcs = ["ci-backfill-job.jq"],
     env = {"ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES)},  # keep
     services = ["postgres_dispatch"],  # keep
-    shards = 23,  # keep
+    shards = 24,  # keep
     tools = [
         "git",
         "jq",
@@ -1151,7 +1151,8 @@ _FULL_MARGIN_MEMORY_SMALL = {
     "dispatch_full_margin_memory_other_test": "TestTheOtherHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound",
     "dispatch_full_margin_memory_other_test_shard_2": "TestTheLastHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound",
     "dispatch_full_margin_memory_delimiters_test": "TestDelimiterRunsWithAFullMarginStayWithinTheMemoryBound",
-    "dispatch_full_margin_memory_tables_links_test": "TestFourColumnTablesAndAutolinksWithAFullMarginStayWithinTheMemoryBound",
+    "dispatch_full_margin_memory_tables_links_test": "TestFourColumnTablesWithAFullMarginStayWithinTheMemoryBound",
+    "dispatch_full_margin_memory_tables_links_test_shard_2": "TestAutolinksWithAFullMarginStayWithinTheMemoryBound",
     "dispatch_full_margin_memory_breaks_footnotes_test": "TestBackslashHardBreaksAndFootnoteReferencesWithAFullMarginStayWithinTheMemoryBound",
 }
 

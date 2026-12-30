@@ -150,7 +150,7 @@ func (s *rebuildRaceStore) Load(ctx context.Context, room string) (persistence.L
 }
 
 const (
-	replacedText          = "Old branch text.\n"
+	replacedHistoryText   = "Old branch text.\n"
 	replacementText       = "New generation history.\n"
 	replacedGeneration    = int64(1)
 	replacementGeneration = int64(2)
@@ -158,7 +158,7 @@ const (
 
 func newRoomOfReplacedHistory(t *testing.T, extraOnReplace ...[]byte) (processPair, *docstest.Peer, catchUpNotes, int64) {
 	t.Helper()
-	pair := newSeededProcessPair(t, replacedText)
+	pair := newSeededProcessPair(t, replacedHistoryText)
 	pair.taskA.settle = time.Hour
 	pair.taskB.settle = time.Hour
 
@@ -427,10 +427,10 @@ func TestEveryReadUnderTheRoomsLockReadsItsGeneration(t *testing.T) {
 
 	t.Run("preload of an older generation at reused version V", func(t *testing.T) {
 		database := storetest.Open(t)
-		artifactID := createDocument(t, database, replacedText)
+		artifactID := createDocument(t, database, replacedHistoryText)
 		service, server := newTestServiceInstance(t, database)
 		service.settle = time.Hour
-		seedServiceText(t, service, artifactID, replacedText)
+		seedServiceText(t, service, artifactID, replacedHistoryText)
 		V := storedHead(t, database, artifactID)
 		writeRoomStateRow(t, database.Pool, artifactID, replacedGeneration, V)
 
@@ -471,7 +471,7 @@ func TestEveryReadUnderTheRoomsLockReadsItsGeneration(t *testing.T) {
 		other.Transact(func(txn *crdt.Transaction) { otherText.Insert(txn, 4, " tail", nil) })
 		parkedOnly := crdt.EncodeStateAsUpdateV1(other, atBase)
 
-		pair := newSeededProcessPair(t, replacedText)
+		pair := newSeededProcessPair(t, replacedHistoryText)
 		pair.taskA.settle = time.Hour
 		pair.taskB.settle = time.Hour
 		V := storedHead(t, pair.database, pair.artifactID)
@@ -508,9 +508,9 @@ func TestEveryReadUnderTheRoomsLockReadsItsGeneration(t *testing.T) {
 
 	t.Run("RebuildTx after RebuildDocument first read", func(t *testing.T) {
 		database := storetest.Open(t)
-		artifactID := createDocument(t, database, replacedText)
+		artifactID := createDocument(t, database, replacedHistoryText)
 		seedService := New(Deps{Store: database, Settle: time.Hour})
-		seedServiceText(t, seedService, artifactID, replacedText)
+		seedServiceText(t, seedService, artifactID, replacedHistoryText)
 		if err := seedService.Shutdown(ctx); err != nil {
 			t.Fatalf("shutdown seed service: %v", err)
 		}
