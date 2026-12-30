@@ -79,6 +79,9 @@ pub struct Owned {
     clock: usize,
     /// When a name came or went by the work, by which span, and whether it was there until then.
     turns: HashMap<Vec<u8>, Vec<(usize, usize, bool)>>,
+    /// The files that a unit made or wrote and looked at since, when nobody had them open for writing: their stamps, and how many
+    /// units had begun or ended then. The work writes there only after a call that the recorder sees.
+    settled: HashMap<Vec<u8>, (Stamp, usize)>,
     /// The same changes for the units that ran beside each other.
     pub races: Races,
 }
@@ -177,6 +180,27 @@ impl Owned {
             }
         }
         self.names.place(path, follow)
+    }
+
+    /// A unit looks at a file of its own.
+    pub fn settles(&mut self, name: &[u8]) {
+        if !self.settled.contains_key(name)
+            && let Some(stamp) = answer::settled(name)
+        {
+            self.settled.insert(name.to_vec(), (stamp, self.races.now.load(Relaxed)));
+        }
+    }
+
+    /// The work is about to change what is at this name, or the unit that looked there ends. If it is another file by now or has
+    /// another content, nobody of the work did that.
+    pub fn unsettles(&mut self, name: &[u8]) {
+        let Some((was, seen)) = self.settled.remove(name) else { return };
+        let how = match answer::stat(name, true) {
+            Ok(there) if answer::stamp(&there).is_content_of(&was) => return,
+            Ok(there) if (there.st_dev, there.st_ino) == (was.dev, was.ino) => CONTENT,
+            _ => ENTRY,
+        };
+        self.races.note_at(name, SHARED, how, seen);
     }
 
     /// The call can turn what is at this path ([`Names::turns`]).
@@ -335,6 +359,7 @@ impl Owned {
     /// The content of the file at a path is about to be another one. Each name of the file whose first content has a question
     /// has to be given.
     pub fn write(&mut self, name: &[u8], by: Doer) {
+        self.unsettles(name);
         self.races.note(name, by.span, CONTENT);
         self.changed.insert(name.to_vec());
         let maker = self.made.get(name).map(|made| made.by);
@@ -372,6 +397,7 @@ impl Owned {
 
     /// What is at a path is about to go.
     pub fn take(&mut self, name: &[u8], by: Doer) {
+        self.unsettles(name);
         self.races.note(name, by.span, ENTRY);
         self.changed.insert(name.to_vec());
         self.mix(name, by);
@@ -392,6 +418,7 @@ impl Owned {
 
     /// Something is about to be made at a path. `new` says that nothing is there now.
     pub fn make(&mut self, name: &[u8], by: Doer, new: bool, is_link: bool) {
+        self.unsettles(name);
         self.races.note(name, by.span, ENTRY);
         self.changed.insert(name.to_vec());
         self.mix(name, by);
@@ -444,6 +471,9 @@ impl Owned {
     /// The same for all below a directory. It stays at its old names too, since the kernel can refuse the move.
     fn carry(&mut self, from: &[u8], to: &[u8]) {
         let is_below = |path: &[u8]| path.len() > from.len() && below(path, from);
+        let settled: Vec<_> =
+            self.settled.keys().filter(|path| below(path, from) || below(path, to)).cloned().collect();
+        settled.iter().for_each(|path| self.unsettles(path));
         let new = |path: &[u8]| [to, &path[from.len()..]].concat();
         let links: Vec<_> = self.links.iter().filter(|path| is_below(path)).map(|path| new(path)).collect();
         let mixed: Vec<_> = self.mixed.iter().filter(|path| is_below(path)).map(|path| new(path)).collect();
