@@ -689,7 +689,6 @@ func TestOneApalacheServerTranspilesTheCatalogBytesOfAServerPerTranspile(t *test
 // must give the bytes of the entry's own server, and the session must start one server for all
 // of them. The models must give at least want entries.
 func oneApalacheServerBytes(t *testing.T, root string, models []manifest.Model, want int) {
-	t.Helper()
 	ctx := t.Context()
 	settings, err := modeltools.Tools(true)
 	if err != nil {
