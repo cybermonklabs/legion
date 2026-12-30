@@ -107,10 +107,12 @@ func TestAPersonsTodoResumesAStoppedRootThatAListingRecordedFirst(t *testing.T) 
 		name     string
 		listed   int64
 		retitled bool
+		relisted bool
 	}{
 		{name: "control: no listing, the person's todo alone"},
 		{name: "a listing at the todo's own sequence", listed: 3},
 		{name: "a listing at a later retitle's sequence", listed: 4, retitled: true},
+		{name: "a listing at the todo's own sequence, then the issue reconcile's next listing", listed: 3, relisted: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -124,13 +126,13 @@ func TestAPersonsTodoResumesAStoppedRootThatAListingRecordedFirst(t *testing.T) 
 			if tc.retitled {
 				revision = 4
 			}
+			title := listedStopKey
+			if tc.retitled {
+				title = "Retitled"
+			}
+			summary := dispatch.IssueSummary{Key: listedStopKey, Title: title, Status: "todo", Rank: "A", HandedOver: true,
+				ResolvedRepo: "acme/widgets", LastSeq: tc.listed}
 			if tc.listed > 0 {
-				title := listedStopKey
-				if tc.retitled {
-					title = "Retitled"
-				}
-				summary := dispatch.IssueSummary{Key: listedStopKey, Title: title, Status: "todo", Rank: "A", HandedOver: true,
-					ResolvedRepo: "acme/widgets", LastSeq: tc.listed}
 				if err := r.w.reconcileTaskAdmission(t.Context(), []dispatch.IssueSummary{summary}, false); err != nil {
 					t.Fatalf("the listing of %s at %d: %v", listedStopKey, tc.listed, err)
 				}
@@ -146,6 +148,12 @@ func TestAPersonsTodoResumesAStoppedRootThatAListingRecordedFirst(t *testing.T) 
 				t.Fatalf("the issue worker's apply of the person's todo of %s at 3: %v", listedStopKey, err)
 			}
 			r.owedPass()
+			if tc.relisted {
+				if err := r.w.reconcileTaskAdmission(t.Context(), []dispatch.IssueSummary{summary}, false); err != nil {
+					t.Fatalf("the next listing of %s at %d: %v", listedStopKey, tc.listed, err)
+				}
+				r.owedPass()
+			}
 			got := r.listedStop()
 			t.Logf("after the person's todo: %s generation %d, stopped by %q at %d, %s with Dispatch's %s at %d, in the workflow %t",
 				got.Phase, got.Generation, got.StoppedBy, got.StopSeq, got.Status, got.DispatchStatus, got.LastDispatchSeq, record.InWorkflow(got))
