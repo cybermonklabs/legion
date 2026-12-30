@@ -144,3 +144,49 @@ func TestTheRepeatPassEmptiesTheQueueOfAPrivateProject(t *testing.T) {
 		t.Errorf("the marked copies are %q, want the written repeat among them", got)
 	}
 }
+
+// While a project moves, its windows stand partly outside meaning_vectors, where the marking does not
+// see them, so a repeat pass leaves the project's owners queued. A document's text changes after its
+// project became private and before its own windows moved. The queue names the document once with
+// its project and once without, as a write that cannot tell the project leaves it. Once the move has
+// ended, a pass empties the queue, and the document's second window is no repeat any more.
+func TestTheRepeatPassLeavesAnOwnerQueuedWhileItsProjectMoves(t *testing.T) {
+	t.Parallel()
+	db := textRepeatFixture(t)
+	ctx := testwait.Context(t)
+	execFixture(t, ctx, db, "end the fill", `update meaning_vectors_fill set done = true, paused = false, requires_backup = false`)
+	p := partitionedProject{db: db, key: "LABL", partition: "meaning_vectors_p_labl"}
+	p.jobs(t)
+	pass := func() {
+		t.Helper()
+		if _, err := MarkMeaningVectorRepeats(ctx, db.Pool); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pass()
+	p.record(t, "private", 1, "committed")
+	p.step(t)
+	if p.attached(t) || p.rowsIn(t, p.partition) == 0 {
+		t.Fatal("control: after one step the partition is attached or empty, so the project does not move")
+	}
+	execFixture(t, ctx, db, "change b1's text", `update embeddings set content_hash = 'new' where id = $1`, textRepeatDocument+"#b1")
+	execFixture(t, ctx, db, "queue the document without its project", `insert into meaning_vectors_repeat_queue (project_key, kind, owner_id) values (null, 'document_block', $1)`, textRepeatDocument)
+	pass()
+	left := repeatQueue(t, ctx, db)
+	for _, want := range []string{"- document_block " + textRepeatDocument, "LABL document_block " + textRepeatDocument} {
+		if !slices.Contains(left, want) {
+			t.Errorf("a pass beside the move leaves %q queued, want %q among them", left, want)
+		}
+	}
+	p.runPass(t, meaningVectorMoveBatch)
+	if left := p.rowsIn(t, "meaning_vectors_default"); left == 0 {
+		t.Fatal("the move did not end in the default partition")
+	}
+	pass()
+	if left := repeatQueue(t, ctx, db); len(left) != 0 {
+		t.Errorf("the pass after the move leaves %q queued, want none", left)
+	}
+	if got, want := repeats(t, ctx, db), []string{"comment/" + textRepeatComment + "#b2", textRepeatOtherDocument + "#b2"}; !slices.Equal(got, want) {
+		t.Errorf("after the move the marked copies are %q, want %q", got, want)
+	}
+}

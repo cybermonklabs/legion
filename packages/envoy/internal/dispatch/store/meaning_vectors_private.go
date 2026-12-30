@@ -19,6 +19,8 @@ const HiddenProjectSQL = `(p.visibility = 'private' or coalesce((select latest.s
 const meaningVectorPartitionStands = `exists (select from pg_class c
 		where c.relnamespace = 'public'::regnamespace and c.relname = public.meaning_vectors_partition_name(p.key))`
 
+const meaningVectorsMove = meaningVectorPartitionStands + ` and not ` + meaningVectorProjectHasPartition
+
 const meaningVectorPartitionMustGo = HiddenProjectSQL + ` and ` + meaningVectorPartitionStands
 
 const (

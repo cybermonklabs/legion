@@ -21,7 +21,8 @@ const meaningVectorRepeatStatementBound = 5 * time.Second
 var meaningVectorRepeatBounds = `set local lock_timeout = '100ms'; ` + StatementTimeoutSetting(meaningVectorRepeatStatementBound)
 
 var meaningVectorRepeatOwedSQL = `select coalesce(array_agg(p.key), '{}') from public.projects p
-	where ` + meaningVectorPartitionHasGraph("public.meaning_vectors_partition_name(p.key)") + ` or ` + HiddenProjectSQL
+	where (` + meaningVectorPartitionHasGraph("public.meaning_vectors_partition_name(p.key)") + ` or ` + HiddenProjectSQL + `)
+	  and not (` + meaningVectorsMove + `)`
 
 const meaningVectorRepeatBatchSQL = `select q.project_key, q.kind, q.owner_id, array_agg(q.id order by q.id)
 	from public.meaning_vectors_repeat_queue q
@@ -45,8 +46,9 @@ type queuedRepeatOwner struct {
 // a partition that has had its first graph build, owners of a hidden project (HiddenProjectSQL),
 // which has no graph, and owners the queue names with no project: before a partition's first build,
 // BuildMeaningVectorIndexes sets the partition's marks and leaves queued only the owners a writer
-// holds. An owner a writer holds, and one whose marking fails, stays queued for a later pass while
-// this one goes on. The caller holds the maintenance sweep's lease.
+// holds. An owner of a project whose vectors move, one a writer holds, and one whose marking fails,
+// stays queued for a later pass while this one goes on. The caller holds the maintenance sweep's
+// lease.
 // The pass records on pool how many rows still wait, for the gauge
 // RegisterMeaningVectorRepeatMetrics registers.
 func MarkMeaningVectorRepeats(ctx context.Context, pool *Pool) (marked int, err error) {
@@ -127,6 +129,13 @@ func markOwnerRepeats(ctx context.Context, pool *Pool, queued queuedRepeatOwner)
 			if !ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 				slog.Warn(meaningVectorRepeatFailedLine, "project", *project, "kind", queued.kind, "owner", queued.owner, "error", err)
 			}
+			return false, nil
+		}
+		var moves bool
+		if err := tx.QueryRow(ctx, `select exists (select from public.projects p where p.key = $1 and `+meaningVectorsMove+`)`, *project).Scan(&moves); err != nil {
+			return false, fmt.Errorf("read whether the vectors of %s %s move: %w", queued.kind, queued.owner, err)
+		}
+		if moves {
 			return false, nil
 		}
 	}

@@ -1147,6 +1147,7 @@ It only tries the key, also before the first graph build, and leaves an owner th
 The gauge `envoy_dispatch_meaning_vector_repeat_queue_rows` has no sample in a process that has run no repeat pass.
 It counts the rows of a public project whose first graph is not built yet too: no repeat pass takes them, so they stand until that graph's build has marked the project.
 A private project has no graph, so the repeat pass takes its rows.
+While a project's vectors move, some stand outside `meaning_vectors`, where the marking does not see them, so the repeat pass leaves the project's rows queued until the move has ended.
 
 To drop a graph, for instance to free its disk or to have it built again:
 
