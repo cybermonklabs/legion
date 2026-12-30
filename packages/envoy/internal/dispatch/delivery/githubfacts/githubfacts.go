@@ -33,11 +33,14 @@ var _ githubapi.Facts = Store{}
 // have closed (delivery.UpsertPullRequestHead lists them all). A row whose read time is later than
 // its facts was last stamped by a read that brought no facts: the repository unreadable, or the pull
 // request gone (delivery.MarkPullRequestHeadChecked), or a write of a release before facts_at.
-// Neither is an answer: the proxy asks GitHub until a head write stamps the row again. Two copies of
-// one second that differ in the title alone keep the title written last until the next event, as
-// the row does for every other reader.
+// Neither is an answer: the proxy asks GitHub until a head write stamps the row again. A merged pull
+// request gets no further head write, and its head and state are final, so a merged row that a
+// release before facts_at stamped is an answer too: its title can be old where the event of an edit
+// was lost. Two copies of one second that differ in the title alone keep the title written last until
+// the next event, as the row does for every other reader.
 const pullRequestHead = `select head_sha, state, title from pull_request_heads
-	where lower(repo) = lower($1) and number = $2 and facts_at = checked_at
+	where lower(repo) = lower($1) and number = $2
+		and (facts_at = checked_at or state = 'merged' and facts_at is null and checked_at is not null)
 	order by repo limit 1`
 
 // PullRequest is the stored head row of repository#number: its head commit, its state (a merged

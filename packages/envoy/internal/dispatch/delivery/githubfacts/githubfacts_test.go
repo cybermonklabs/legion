@@ -135,6 +135,19 @@ func TestAPollOfAPullRequestWhoseEventsAreStoredMakesNoGitHubCall(t *testing.T) 
 	wantGitHubReads(t, fake, 0, "the store holds every answer")
 }
 
+func TestAMergedPullRequestOfAReleaseBeforeFactsAtMakesNoGitHubCall(t *testing.T) {
+	database := storetest.Open(t)
+	client, fake := newGitHub(t)
+	if _, err := database.Pool.Exec(t.Context(), `insert into pull_request_heads (repo, number, head_sha, state, title, event_at, checked_at)
+		values ('acme/web', 712, $1, 'merged', 'Landed long ago', now(), now())`, headSHA); err != nil {
+		t.Fatalf("store a merged head as the release before stamps one: %v", err)
+	}
+	for range 3 {
+		wantAnswer(t, "the merged pull request", poll(t, client, database.Pool, "repos/Acme/Web/pulls/712"), pullAnswer(headSHA, true, "closed", "Landed long ago"))
+	}
+	wantGitHubReads(t, fake, 0, "a merge is final")
+}
+
 func TestAPullRequestEventChangesTheNextPollsAnswer(t *testing.T) {
 	database := storetest.Open(t)
 	client, fake := newGitHub(t)
@@ -149,8 +162,9 @@ func TestAPullRequestEventChangesTheNextPollsAnswer(t *testing.T) {
 	wantGitHubReads(t, fake, 0, "each event's write is the next poll's answer")
 }
 
-// A pull request with no head row, a row no complete write stamped, or a row a release before
-// facts_at stamped (read time set, facts_at null) is no answer: the proxy reads it from GitHub, once.
+// A pull request with no head row, a row no complete write stamped, or an open or closed row a
+// release before facts_at stamped (read time set, facts_at null) is no answer: the proxy reads it
+// from GitHub, once.
 func TestAPullRequestTheStoreCannotStandBehindIsReadFromGitHub(t *testing.T) {
 	database := storetest.Open(t)
 	if _, err := database.Pool.Exec(t.Context(), `insert into pull_request_heads (repo, number, head_sha, state, title)
@@ -161,7 +175,11 @@ func TestAPullRequestTheStoreCannotStandBehindIsReadFromGitHub(t *testing.T) {
 		values ('acme/web', 711, $1, 'open', 'Stamped by the release before', now(), now())`, headSHA); err != nil {
 		t.Fatalf("store a head as the release before stamps one: %v", err)
 	}
-	for _, number := range []int{705, 706, 711} {
+	if _, err := database.Pool.Exec(t.Context(), `insert into pull_request_heads (repo, number, head_sha, state, title, event_at, checked_at)
+		values ('acme/web', 713, $1, 'closed', 'May be open again', now(), now()), ('acme/web', 714, $1, 'merged', 'Unread', now(), null)`, headSHA); err != nil {
+		t.Fatalf("store a closed head of the release before and an unread merged one: %v", err)
+	}
+	for _, number := range []int{705, 706, 711, 713, 714} {
 		if _, ok, err := (githubfacts.Store{DB: database.Pool}).PullRequest(t.Context(), "acme/web", number); err != nil || ok {
 			t.Fatalf("PullRequest(acme/web#%d) = %t, %v; want no answer", number, ok, err)
 		}
