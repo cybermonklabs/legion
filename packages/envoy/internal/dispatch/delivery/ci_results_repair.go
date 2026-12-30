@@ -275,7 +275,6 @@ func (r *CIResultsRepair) pass(ctx context.Context, period time.Duration, until 
 	where := "before its first request"
 	if !r.cutShort(ctx, &c) {
 		if at = r.limited(ctx, githubapp.AppScope); at == nil {
-			r.checkApp(ctx)
 			at, where = r.readCIResultsRuns(ctx, &c)
 			where = "at " + where
 		}
