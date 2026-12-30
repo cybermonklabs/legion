@@ -152,13 +152,12 @@ export function Page() {
               Retry
             </Button>
             <Button onClick={press} variant="secondary-compact">
-              Discard
+              Throw away
             </Button>
           </div>
-          <div className={`flex w-64 flex-col ${CONTROL_CLEARANCE}`} data-case="scroller">
+          <div className={`flex w-64 flex-col ${CONTROL_CLEARANCE}`}>
             <div
               className={`flex h-16 flex-col items-start overflow-y-auto px-1 py-3 text-sm ${CONTROL_CLEARANCE}`}
-              data-scroller=""
             >
               <Button onClick={press} variant="link">
                 Open the importer
@@ -171,15 +170,13 @@ export function Page() {
               </Button>
             </div>
           </div>
-          <div className={`flex w-64 flex-col ${CONTROL_CLEARANCE}`} data-case="words">
+          <div className={`flex w-64 flex-col ${CONTROL_CLEARANCE}`}>
             <div className={CONTROL_WRAP}>
               <Button onClick={press} variant="secondary-small">
                 Restore draft
               </Button>
             </div>
-            <p className="text-sm" data-words="">
-              Your draft is kept until you sign in again as alice.
-            </p>
+            <p className="text-sm">Your draft is kept until you sign in again as alice.</p>
           </div>
         </div>
       </Section>
