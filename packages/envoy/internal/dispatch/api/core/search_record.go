@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
-
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -321,6 +321,17 @@ func (t *SearchTrace) fillEmbedding(at int, us int64, reason string, calls *embe
 func (t *SearchTrace) noteShape(shape string) {
 	if t != nil {
 		t.Shape = shape
+	}
+}
+
+func (t *SearchTrace) noteKeyProjects(projects []string) {
+	if t == nil {
+		return
+	}
+	for _, project := range projects {
+		if !slices.Contains(t.filters.Projects, project) {
+			t.filters.ProjectCount++
+		}
 	}
 }
 

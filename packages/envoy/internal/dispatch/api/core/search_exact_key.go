@@ -78,6 +78,7 @@ func (s *Server) readIssueKey(ctx context.Context, parameters SearchParameters, 
 		return displaymodel.SearchResponse{}, false, err
 	}
 	parameters.noteShape(ctx, SearchShapeIssueKey)
+	SearchTraceOf(ctx).noteKeyProjects(projects)
 	parameters.ownKeys = keys
 	parameters.Text = searchSpacedKeyDashesPattern.ReplaceAllString(parameters.Text, "-")
 	statement, arguments := parameters.issueKeyStatement(ctx)
