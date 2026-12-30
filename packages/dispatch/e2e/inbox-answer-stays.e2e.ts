@@ -8,6 +8,7 @@ import {
   markThreadRead,
 } from "./api";
 import {
+  askBack,
   badgeOf,
   keptRewrite,
   openSurface,
@@ -19,9 +20,9 @@ import {
 } from "./ask-card";
 import { setModelRules } from "./fake-model-helpers";
 import { frameAndTask } from "./focus";
-import { inboxPane, paneScroller } from "./inbox-pane";
-import { asSession } from "./inbox-threads";
-import { expect, test } from "./test";
+import { inboxPane, openFootConversation, paneScroller, selectRow } from "./inbox-pane";
+import { asSession, replyRowId } from "./inbox-threads";
+import { expect, type Locator, test } from "./test";
 
 const PARTWAY_QUESTION = `Ship the release?\n\n${"The mirror replays the ledger from its last checkpoint before it takes a write. ".repeat(8)}`;
 
@@ -347,7 +348,7 @@ const LONG_REPLY = "The mirror holds every ledger row, and the audit reads each 
 for (const width of [1280]) {
   // SLOW(>=2s): seed four read replies, two of them folded, then wait for the fifth to land.
   // If this test fails because it is brittle, delete it.
-  test(`a landing reply that folds a longer one away keeps Answer still at the column's top at ${width}px`, async ({
+  test(`a landing reply folds a longer one away no more and keeps Answer still at the column's top at ${width}px`, async ({
     page,
   }) => {
     await page.setViewportSize({ width, height: 1500 });
@@ -389,13 +390,109 @@ for (const width of [1280]) {
       asSession()
     );
     await expect(card.getByText("The ledger is ready too.", { exact: true })).toBeVisible();
-    await expect(fold).toHaveText("Show 3 earlier replies");
-    await expect(longReply).toBeHidden();
+    await expect(fold).toHaveText("Show 2 earlier replies");
+    await expect(longReply).toBeVisible();
     await expect(readReply).toBeVisible();
     await frameAndTask(page);
     expect(
       Math.abs((await answer.evaluate(top)) - answerBefore),
       "the landing reply leaves Answer in place"
     ).toBeLessThanOrEqual(1);
+  });
+}
+
+const READ_REPLY = "The mirror holds every ledger row, and the audit reads each one. ".repeat(3);
+
+function replyPlace(replies: Locator, words: string) {
+  return replies.evaluate((area, text) => {
+    const reply = [...area.querySelectorAll("[data-reply], [data-inbox-thread-turn]")].find((one) =>
+      one.textContent?.includes(text)
+    );
+    const box = area.getBoundingClientRect();
+    const drawn = reply?.getBoundingClientRect();
+    const all = [...area.querySelectorAll("[data-reply], [data-inbox-thread-turn]")];
+    return {
+      inView: drawn !== undefined && drawn.top >= box.top - 1 && drawn.bottom <= box.bottom + 1,
+      last: reply !== undefined && all.at(-1) === reply,
+      top: drawn?.top ?? Number.NaN,
+    };
+  }, words);
+}
+
+for (const kind of ["question", "comment thread"] as const) {
+  // SLOW(>=2s): eight long replies seeded and read, then three more land or are sent.
+  test(`in a ${kind}'s conversation another person's reply leaves a reader who scrolled up in place, and the reader's own reply is drawn last and in view`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await createProject({ key: "PLACE", name: "Place" });
+    const issue = await createIssue({ project: "PLACE", title: "Release" });
+    const root =
+      kind === "question"
+        ? await createAsk(
+            issue.key,
+            { options: [{ label: "Ship" }, { label: "Hold" }], question: "Ship the release?" },
+            asSession()
+          )
+        : await createComment(issue.key, { body: "Ship the release?" });
+    const land = (body: string) =>
+      createComment(
+        issue.key,
+        kind === "question" ? { ask_id: root.id, body } : { body, reply_to: root.id },
+        asSession()
+      );
+    let newest = "";
+    for (let place = 1; place <= 8; place++) {
+      newest = (await land(`Note ${place}. ${READ_REPLY}`)).created_at;
+    }
+    await markThreadRead(root.id, newest);
+    await page.goto("/?assignee=everyone");
+    await selectRow(page, kind === "question" ? root.id : replyRowId(root.id));
+    const pane = inboxPane(page);
+    await openFootConversation(pane);
+    const replies = pane.locator("[data-foot-replies]");
+    const count = pane.locator("[data-foot-line]");
+    expect((await replyPlace(replies, "Note 8.")).inView, "it opens at the newest reply").toBe(
+      true
+    );
+    await pane.getByRole("button", { name: "Show 6 earlier replies" }).click();
+    await expect(replies.getByText(/^Note 1\./)).toBeVisible();
+    await replies.evaluate((area) => {
+      const second = [...area.querySelectorAll("[data-reply], [data-inbox-thread-turn]")][1];
+      if (second === undefined) throw new Error("the conversation shows no second reply");
+      area.scrollTop += second.getBoundingClientRect().top - area.getBoundingClientRect().top;
+    });
+    await frameAndTask(page);
+    const reading = await replyPlace(replies, "Note 2.");
+
+    await land("The ledger is ready too.");
+    await expect(count).toContainText("9 replies");
+    await frameAndTask(page);
+    expect(
+      Math.abs((await replyPlace(replies, "Note 2.")).top - reading.top),
+      "the reply the reader is on stays in place"
+    ).toBeLessThanOrEqual(1);
+    expect((await replyPlace(replies, "The ledger is ready too.")).inView).toBe(false);
+
+    if (kind === "question") {
+      await askBack(pane, "Then we ship at noon.");
+    } else {
+      await pane.getByRole("textbox", { name: "Reply" }).fill("Then we ship at noon.");
+      await pane.getByRole("button", { exact: true, name: "Send" }).click();
+    }
+    await expect(count).toContainText("10 replies");
+    await frameAndTask(page);
+    expect(
+      await replyPlace(replies, "Then we ship at noon."),
+      "the reader's own reply is last and in view"
+    ).toMatchObject({ inView: true, last: true });
+
+    await land("Noon it is.");
+    await expect(count).toContainText("11 replies");
+    await frameAndTask(page);
+    expect(
+      await replyPlace(replies, "Noon it is."),
+      "a reader at the end sees the reply that lands"
+    ).toMatchObject({ inView: true, last: true });
   });
 }
