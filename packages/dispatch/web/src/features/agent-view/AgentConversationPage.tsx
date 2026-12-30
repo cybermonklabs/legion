@@ -54,6 +54,7 @@ import { endedWithoutVerdict, SendStoppedError, stoppedWriteNote } from "../writ
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { STOPPED_TURN_STOP_WORDS } from "../writes/write-words";
 import { ACTIVITY_PANE_FITS_PX, ActivityPane } from "./ActivityPane";
+import { PillSheet } from "./ActivityPills";
 import { AgentRuntimeThread } from "./AgentRuntimeThread";
 import { hasPlan, hasSubagents } from "./activity";
 import { sessionCommands, sessionSettingsView } from "./conversation";
@@ -594,14 +595,14 @@ export function AgentConversationPage({
       <div className={`shrink-0 ${HIDDEN_WITH_KEYBOARD}`} ref={footerRef}>
         {}
         <div
-          className="mt-2 flex items-center gap-2 text-xs"
+          className="mt-2 flex items-center gap-2 text-xs xl:any-pointer-coarse:pb-2"
           data-testid="agent-composer-footer"
           ref={footerRow}
           tabIndex={-1}
           {...{ [DIALOG_RETURN_ATTRIBUTE]: "" }}
         >
           <div
-            className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1"
+            className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1 xl:any-pointer-coarse:gap-y-4"
             data-testid="agent-composer-facts"
           >
             <select
@@ -644,7 +645,7 @@ export function AgentConversationPage({
               </span>
             )}
             <span
-              className="flex min-w-0 max-w-full flex-wrap items-center gap-x-3 gap-y-1 empty:hidden"
+              className="flex min-w-0 max-w-full flex-wrap items-center gap-x-3 gap-y-1 empty:hidden xl:any-pointer-coarse:gap-y-4"
               data-testid="agent-session-group"
             >
               <SessionSettings onPick={onPick} pending={switchPending} view={settings} />
@@ -682,7 +683,9 @@ export function AgentConversationPage({
               }
               inert={child !== null}
             >
-              {thread}
+              <PillSheet.Provider value={width === null || paneHasRoom ? null : panes}>
+                {thread}
+              </PillSheet.Provider>
             </div>
             {child === null ? null : (
               <ErrorBoundary

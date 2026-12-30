@@ -1,8 +1,10 @@
 import { expect } from "bun:test";
+import { onlineManager } from "@tanstack/react-query";
 import { act, waitFor } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 
 import { emulateChromiumFocusFixup } from "../features/issue-page/chromium-focus-fixup";
+import { afterFrameAndTasks } from "./frames";
 
 export function focusedName(control: Element, name: string): string | undefined {
   return document.activeElement === control ? name : document.activeElement?.tagName;
@@ -35,6 +37,28 @@ export async function pressHeld(
     expect(focusedName(pressed, name) ?? "nothing").toBe(name);
   } finally {
     stopFocusFixup();
+  }
+}
+
+export async function pressWithoutConnection(
+  user: UserEvent,
+  pressed: HTMLElement,
+  name: string,
+  presses = 1
+): Promise<void> {
+  const online = onlineManager.isOnline();
+  try {
+    act(() => {
+      pressed.focus();
+      onlineManager.setOnline(false);
+    });
+    for (let press = 1; press <= presses; press += 1) {
+      await user.keyboard("{Enter}");
+      await afterFrameAndTasks();
+      expect(focusedName(pressed, name) ?? "nothing").toBe(name);
+    }
+  } finally {
+    await act(async () => onlineManager.setOnline(online));
   }
 }
 

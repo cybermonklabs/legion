@@ -3,12 +3,15 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
+import { disarm } from "../../__tests__/armed-press";
 import { displayTree } from "../../__tests__/display-trees";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNodeFields } from "../../__tests__/graph-fixture";
-import { pressHeld } from "../../__tests__/held-press";
+import { pressHeld, pressWithoutConnection } from "../../__tests__/held-press";
 import { answerQuestionOf, NAMED_ASK, NAMED_QUESTION } from "../../__tests__/question-answers";
 import { ApiError, api } from "../../api/client";
 import type { GraphEdge, GraphReferences } from "../../api/types";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import type { BlockItemKind } from "./block-reference";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { ReferencedBy } from "./ReferencedBy";
@@ -104,6 +107,37 @@ test("Retry keeps the focus while the references are read again", async () => {
   } finally {
     await act(async () => answer.reject(unavailable));
     view.unmount();
+    client.clear();
+    getReferences.mockRestore();
+  }
+});
+
+test("Retry pressed without a connection hands the focus on once the references were read", async () => {
+  const getReferences = spyOn(api, "getReferences")
+    .mockRejectedValueOnce(new Error("References unavailable."))
+    .mockResolvedValue({ edges: [], node: graphNodeFields() } as unknown as GraphReferences);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const view = render(
+    <main>
+      <button type="button">Back</button>
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <ReferencedBy reference="dispatch://CORE-1" />
+        </QueryClientProvider>
+      </MemoryRouter>
+    </main>
+  );
+  try {
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    await pressWithoutConnection(userEvent.setup(), retry, "Retry");
+    await screen.findByText("Nothing references this yet.");
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Back" }));
+  } finally {
+    disarm();
+    view.unmount();
+    stopFocusFixup();
     client.clear();
     getReferences.mockRestore();
   }
