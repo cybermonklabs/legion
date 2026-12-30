@@ -138,8 +138,8 @@ type backgroundUpkeep struct {
 	EmbeddingQueue int64      `json:"embedding_queue"`
 }
 
-// countSearchUpkeep gives nil on a database whose build has no search upkeep.
-func countSearchUpkeep(ctx context.Context, conn *pgx.Conn) (*backgroundUpkeep, error) {
+// readSearchUpkeep gives nil on a database whose build has no search upkeep.
+func readSearchUpkeep(ctx context.Context, conn *pgx.Conn) (*backgroundUpkeep, error) {
 	var found bool
 	if err := conn.QueryRow(ctx, `select count(to_regclass('public.' || name)) = 3
 		from unnest(array['search_upkeep_state', 'search_upkeep_marks', 'embedding_queue']) name`).Scan(&found); err != nil {
