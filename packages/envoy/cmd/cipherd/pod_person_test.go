@@ -1817,3 +1817,69 @@ func TestEngineeringRolePodEnrollment(t *testing.T) {
 		})
 	}
 }
+
+func TestManagedPersonPodStopsBeforeProviderMint(t *testing.T) {
+	t.Parallel()
+	const source = "RECIPIENT_APP"
+	const name = "RECIPIENT_APP_TOKEN"
+	github, err := proxyrulestest.NewService(proxyrulestest.ServiceOptions{Plain: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(github.Close)
+	stand := proxyrulestest.NewGitHubStand(proxyrulestest.GitHubOptions{
+		Installations: map[string]int64{"acme-org": 7}, DistinctTokens: true,
+	})
+	github.AnswerWith(stand.Answer)
+	b := startManagedPersonPodBroker(t, []memory.Secret{
+		requesterRow(source, policy.OwnerShared, policy.TierAgent, policytest.TypeValue(policy.TypeGitHubApp), map[string]string{
+			policy.TagType: policy.TypeGitHubApp, policy.TagGitHubOwners: "acme-org",
+		}),
+	}, "BROKER_AIRLOCK_TEST_GITHUB_API_BASE="+github.URL(),
+		"BROKER_PROFILES_FILE="+profilesFile(t, policytest.ProfilesFile(
+			`{"name":"RECIPIENT_APP_TOKEN","source":"RECIPIENT_APP","tier":"agent","github":{"accounts":["acme-org"],"permissions":{"contents":"read","metadata":"read"},"value":"token"}}`)))
+	pod := b.enrol(b.oldToken, b.live.podUID)
+	granted := b.ask(pod, name)
+	if granted.State != "granted" || granted.GrantID == nil {
+		t.Fatal("request for the installation token did not grant")
+	}
+
+	replacement := b.live
+	replacement.podUID = "replacement-pod-uid"
+	var replaced atomic.Bool
+	github.AnswerWith(func(w http.ResponseWriter, r *http.Request, seen proxyrulestest.Request) bool {
+		if seen.Method == http.MethodGet && seen.Path == "/app/installations" {
+			b.state.Store(&replacement)
+			replaced.Store(true)
+		}
+		return stand.Answer(w, r, seen)
+	})
+	before := len(github.Requests())
+	status, body := b.release(pod.key, pod.enrollmentID, *granted.GrantID, b.oldToken)
+	if !replaced.Load() {
+		t.Fatalf("the release never reached the installation lookup before the recipient change (HTTP %d)", status)
+	}
+	var mints int
+	for _, seen := range github.Requests()[before:] {
+		if seen.Method == http.MethodPost && seen.Path == "/app/installations/7/access_tokens" {
+			mints++
+		}
+	}
+	if mints != 0 {
+		t.Errorf("the provider received %d installation-token mint requests after the recipient changed, want zero", mints)
+	}
+	var refusal struct {
+		Code    string          `json:"code"`
+		Airlock json.RawMessage `json:"airlock"`
+		Values  json.RawMessage `json:"values"`
+	}
+	b.decode(body, &refusal)
+	if status != http.StatusForbidden || refusal.Code != "MANAGED_POD_UNVERIFIED" || refusal.Airlock != nil || refusal.Values != nil {
+		t.Errorf("release answered HTTP %d %s, want 403 MANAGED_POD_UNVERIFIED with no credential", status, refusal.Code)
+	}
+	var used int
+	db := connectToBroker(t, b.databaseURL)
+	if err := db.QueryRow(t.Context(), `select count(*) from audit where kind='grant.used' and grant_id=$1`, *granted.GrantID).Scan(&used); err != nil || used != 0 {
+		t.Errorf("refused release recorded %d grant.used rows, query error %v, want zero", used, err)
+	}
+}

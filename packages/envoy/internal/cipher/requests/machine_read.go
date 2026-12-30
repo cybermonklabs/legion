@@ -628,7 +628,7 @@ func (m *Machine) valuesUnder(ctx context.Context, set *policy.Set, grantID, enr
 	if m.legacyOwnerEnded(legacyUntil) {
 		return Release{}, ErrGrantNotLive
 	}
-	read, err := m.readRelease(ctx, grantID, checked, releaseRead{narrowing: narrowing, legacyUntil: legacyUntil})
+	read, err := m.readRelease(ctx, grantID, checked, releaseRead{narrowing: narrowing, legacyUntil: legacyUntil, podToken: call.PodToken})
 	if err != nil {
 		return Release{}, err
 	}
@@ -1063,13 +1063,13 @@ func (m *Machine) mintWith(ctx context.Context, mint Minter, name string, reques
 		if err := m.checkLegacyOwnerDeadline(minting); err != nil {
 			return secrets.Minted{}, err
 		}
-		return mint(m.withLegacyMintSendCheck(minting), request)
+		return mint(m.withReleaseMintSendCheck(minting), request)
 	}
 	if key, keyed := scopeKeyOf(request.Type, request.Source, request.Value, scope); airlock && keyed {
 		var taken, shared bool
 		for {
 			token, taken, shared, err = m.scopeTokens.serve(ctx, key, []string{name, request.Source}, m.clock().Now, providerMint)
-			if !taken || !errors.Is(err, ErrGrantNotLive) || m.checkLegacyOwnerDeadline(ctx) != nil {
+			if !taken || (!errors.Is(err, ErrGrantNotLive) && !recipientMintRefused(err)) || m.checkLegacyOwnerDeadline(ctx) != nil {
 				break
 			}
 			if cause := ctx.Err(); cause != nil {
@@ -1147,7 +1147,7 @@ func (m *Machine) typeRequest(ctx context.Context, g requestedSecret, served pol
 // as value-malformed, at version and under secretType, under the release's bound rather than its
 // caller's cancellation (withoutCaller).
 func (m *Machine) typeRefused(ctx context.Context, name, secretType, version string, err error) error {
-	if errors.Is(err, ErrGrantNotLive) || errors.Is(err, secrets.ErrMintNarrowingRefused) {
+	if recipientMintRefused(err) || errors.Is(err, ErrGrantNotLive) || errors.Is(err, secrets.ErrMintNarrowingRefused) {
 		return err
 	}
 	if errors.Is(ctx.Err(), context.Canceled) && !errors.Is(err, secrets.ErrMintStoredValue) {

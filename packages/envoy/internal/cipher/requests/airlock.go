@@ -1235,11 +1235,12 @@ func (m *Machine) airlockValuesUnder(ctx context.Context, set *policy.Set, grant
 	if err != nil {
 		return nil, "", err
 	}
-	managed, legacyUntil, err := m.verifyReleaseRecipient(ctx, checked.enr, AirlockPodToken(ctx))
+	podToken := AirlockPodToken(ctx)
+	managed, legacyUntil, err := m.verifyReleaseRecipient(ctx, checked.enr, podToken)
 	if err != nil {
 		return nil, "", err
 	}
-	read, err := m.readRelease(ctx, grantID, checked, releaseRead{airlockOnly: true, handed: handed, legacyUntil: legacyUntil})
+	read, err := m.readRelease(ctx, grantID, checked, releaseRead{airlockOnly: true, handed: handed, legacyUntil: legacyUntil, podToken: podToken})
 	if err != nil {
 		return nil, "", err
 	}
@@ -1272,7 +1273,7 @@ func (m *Machine) airlockValuesUnder(ctx context.Context, set *policy.Set, grant
 		values[released.name] = value
 	}
 	if managed || !legacyUntil.IsZero() {
-		if _, _, err := m.verifyReleaseRecipient(ctx, checked.enr, AirlockPodToken(ctx)); err != nil {
+		if _, _, err := m.verifyReleaseRecipient(ctx, checked.enr, podToken); err != nil {
 			m.giveBack(ctx, read)
 			return nil, "", err
 		}
