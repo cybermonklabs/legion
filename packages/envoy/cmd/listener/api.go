@@ -954,7 +954,11 @@ func deleteSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerF
 		}
 		outcome, err := d.sessions.StopWithin(ctx, sessionID, conditions, copyScope)
 		if err != nil {
-			writeStoreError(ctx, w, err, listenerwire.FaultStatus)
+			status := listenerwire.FaultStatus
+			if errors.Is(err, session.ErrKnownSessionsUnavailable) {
+				status = http.StatusServiceUnavailable
+			}
+			writeStoreError(ctx, w, err, status)
 			return
 		}
 		deleting := context.WithoutCancel(r.Context())
@@ -3341,7 +3345,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			attrs := []slog.Attr{slog.String("session_id", body.SessionID), slog.String("reason", topicRefusal.body.Reason), slog.Any("refused", topicRefusal.body.Refused)}
 			if hold.private != nil {
 				line = "listener refused a registration following a topic of a private project its token does not name"
-				narrowing, refusal := dropRefusedStored(ctx, d, hold, body.SessionID, logger)
+				narrowing, refusal := dropRefusedStored(ctx, d, hold, body.SessionID, registeringProjects(r), logger)
 				if refusal != nil {
 					refusal(w, r, refusals)
 					return

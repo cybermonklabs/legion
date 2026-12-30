@@ -239,13 +239,14 @@ func TestAClaimsCredentialIsWrittenOnlyOverTheRegistrationItsRefreshLeft(t *test
 }
 
 // A refused registration narrows the projects an entry records to those the refused token names,
-// and only over the credential its first read found (NarrowCredentialWithin): an entry of
-// [INFRA PRIV] refused for a token naming [INFRA NEW] reads [INFRA], never NEW, with every other
-// field as it stood; one refused for a token naming none of its projects reads [] with its
+// takes that token's refused projects among them and the time of its check, and only over the
+// credential its first read found (NarrowCredentialWithin): an entry of [INFRA PRIV] refused for a
+// token naming [INFRA NEW] reads [INFRA], never NEW, with every other field as it stood; one refused for a token naming none of its projects reads [] with its
 // credential as one nothing recorded, never as a token of no project's, which every token is shown;
 // a gap mark or a role claim's refresh landing between the read and the write keeps that
 // credential, so the write that lost reads again and narrows; a role claim's credential naming
-// [INFRA PRIV QA] landing there keeps [INFRA PRIV QA], and a registration naming [INFRA PRIV]
+// [INFRA PRIV QA] landing there keeps [INFRA PRIV QA], as does one that changes the refused projects
+// or the time of the check alone, and a registration naming [INFRA PRIV]
 // admitted there keeps [INFRA PRIV]. Each row runs on a clock that moves between the writes and on
 // one frozen in a single millisecond, where only the admitted registration's admission token tells
 // it from the one the refusal read. Controls: a registration admitted after the narrowing writes
@@ -267,7 +268,9 @@ func TestARefusedRegistrationNarrowsOnlyTheCredentialItRead(t *testing.T) {
 			}
 		}
 	}
-	claim := func(projects []string, broker bool) step {
+	named := func(projects ...string) TokenProjects { return TokenProjects{Named: projects} }
+	both := []string{"INFRA", "PRIV"}
+	claim := func(projects *TokenProjects, broker bool) step {
 		return func(t *testing.T, r *SessionRegistry, now *clocktest.Fake, sessionID string, frozen bool) {
 			t.Helper()
 			if !frozen {
@@ -280,7 +283,7 @@ func TestARefusedRegistrationNarrowsOnlyTheCredentialItRead(t *testing.T) {
 			if projects == nil {
 				return
 			}
-			if err := r.ClaimCredentialWithin(testwait.Context(t), sessionID, registration, TokenProjects{Named: projects}, broker); err != nil {
+			if err := r.ClaimCredentialWithin(testwait.Context(t), sessionID, registration, *projects, broker); err != nil {
 				t.Fatalf("record the claim's credential on %s: %v", sessionID, err)
 			}
 		}
@@ -294,23 +297,28 @@ func TestARefusedRegistrationNarrowsOnlyTheCredentialItRead(t *testing.T) {
 	}
 	for _, row := range []struct {
 		name           string
-		token          []string
+		token          TokenProjects
 		between, after step
-		want           []string
+		want           TokenProjects
 		admission      string
 		recorded, kept bool
 		gap            string
 		narrows        bool
 	}{
-		{"a narrower token", []string{"INFRA", "NEW"}, nil, nil, []string{"INFRA"}, "admission-a", true, true, "", true},
-		{"a token naming none of the entry's projects", []string{"NEW"}, nil, nil, []string{}, "admission-a", false, true, "", true},
-		{"a gap mark between the read and the write", []string{"INFRA"}, mark, nil, []string{"INFRA"}, "admission-a", true, true, gap, true},
-		{"a role claim's refresh between the read and the write", []string{"INFRA"}, claim(nil, true), nil, []string{"INFRA"}, "admission-a", true, false, "", true},
-		{"a role claim's credential between the read and the write", []string{"INFRA"}, claim([]string{"INFRA", "PRIV", "QA"}, true), nil, []string{"INFRA", "PRIV", "QA"}, "admission-a", true, false, "", false},
-		{"a service role claim's credential of the same projects between the read and the write", []string{"INFRA"}, claim([]string{"INFRA", "PRIV"}, false), nil, []string{"INFRA", "PRIV"}, "admission-a", true, false, "", false},
-		{"a registration admitted between the read and the write", []string{"INFRA"}, register("admission-b"), nil, []string{"INFRA", "PRIV"}, "admission-b", true, false, "", false},
-		{"control: a registration admitted after the narrowing", []string{"INFRA"}, nil, register("admission-b"), []string{"INFRA", "PRIV"}, "admission-b", true, false, "", true},
-		{"control: a token naming every project of the entry", []string{"INFRA", "NEW", "PRIV"}, nil, nil, []string{"INFRA", "PRIV"}, "admission-a", true, true, "", false},
+		{"a narrower token", named("INFRA", "NEW"), nil, nil, named("INFRA"), "admission-a", true, true, "", true},
+		{"a token naming none of the entry's projects", named("NEW"), nil, nil, named(), "admission-a", false, true, "", true},
+		{"a token Dispatch refused one of the entry's projects", TokenProjects{Named: both, Refused: []string{"PRIV"}, CheckedAt: 7}, nil, nil, TokenProjects{Named: both, Refused: []string{"PRIV"}, CheckedAt: 7}, "admission-a", true, true, "", false},
+		{"a narrower token Dispatch refused a project the entry does not name", TokenProjects{Named: []string{"INFRA", "NEW"}, Refused: []string{"NEW"}, CheckedAt: 7}, nil, nil, TokenProjects{Named: []string{"INFRA"}, CheckedAt: 7}, "admission-a", true, true, "", true},
+		{"a token of the entry's projects checked at another time", TokenProjects{Named: both, CheckedAt: 7}, nil, nil, TokenProjects{Named: both, CheckedAt: 7}, "admission-a", true, true, "", false},
+		{"a gap mark between the read and the write", named("INFRA"), mark, nil, named("INFRA"), "admission-a", true, true, gap, true},
+		{"a role claim's refresh between the read and the write", named("INFRA"), claim(nil, true), nil, named("INFRA"), "admission-a", true, false, "", true},
+		{"a role claim's credential between the read and the write", named("INFRA"), claim(new(named("INFRA", "PRIV", "QA")), true), nil, named("INFRA", "PRIV", "QA"), "admission-a", true, false, "", false},
+		{"a role claim's credential that changes the refused projects alone between the read and the write", named("INFRA"), claim(&TokenProjects{Named: both, Refused: []string{"PRIV"}}, true), nil, TokenProjects{Named: both, Refused: []string{"PRIV"}}, "admission-a", true, false, "", false},
+		{"a role claim's credential that changes the time of the check alone between the read and the write", named("INFRA"), claim(&TokenProjects{Named: both, CheckedAt: 9}, true), nil, TokenProjects{Named: both, CheckedAt: 9}, "admission-a", true, false, "", false},
+		{"a service role claim's credential of the same projects between the read and the write", named("INFRA"), claim(new(named(both...)), false), nil, named(both...), "admission-a", true, false, "", false},
+		{"a registration admitted between the read and the write", named("INFRA"), register("admission-b"), nil, named(both...), "admission-b", true, false, "", false},
+		{"control: a registration admitted after the narrowing", named("INFRA"), nil, register("admission-b"), named(both...), "admission-b", true, false, "", true},
+		{"control: a token naming every project of the entry", named("INFRA", "NEW", "PRIV"), nil, nil, named(both...), "admission-a", true, true, "", false},
 	} {
 		for _, frozen := range []bool{false, true} {
 			clockName := "a moving clock"
@@ -338,7 +346,7 @@ func TestARefusedRegistrationNarrowsOnlyTheCredentialItRead(t *testing.T) {
 					t.Fatalf("narrow %s's credential: %v", sessionID, err)
 				}
 				if narrows != row.narrows {
-					t.Errorf("the narrowing answers that it wrote: %t (%v), want %t", narrows, wrote, row.narrows)
+					t.Errorf("the narrowing answers that it took a project out: %t (%v), want %t", narrows, wrote, row.narrows)
 				}
 				if row.after != nil {
 					row.after(t, other, now, sessionID, frozen)
@@ -350,9 +358,9 @@ func TestARefusedRegistrationNarrowsOnlyTheCredentialItRead(t *testing.T) {
 				if narrows && row.after == nil && !slices.Equal(wrote, stored.Projects) {
 					t.Errorf("the narrowing answers that it wrote %v, and the entry reads %v", wrote, stored.Projects)
 				}
-				if !slices.Equal(stored.Projects, row.want) || stored.AdmissionToken != row.admission || stored.CredentialRecorded() != row.recorded || stored.RepositoryGap != row.gap {
-					t.Errorf("the entry reads projects %v under admission %q, recorded %t, gap mark %q; want %v under %q, recorded %t, gap mark %q",
-						stored.Projects, stored.AdmissionToken, stored.CredentialRecorded(), stored.RepositoryGap, row.want, row.admission, row.recorded, row.gap)
+				if !stored.TokenProjects().Same(row.want) || stored.ProjectsCheckedAt != row.want.CheckedAt || stored.AdmissionToken != row.admission || stored.CredentialRecorded() != row.recorded || stored.RepositoryGap != row.gap {
+					t.Errorf("the entry reads projects %+v under admission %q, recorded %t, gap mark %q; want %+v under %q, recorded %t, gap mark %q",
+						stored.TokenProjects(), stored.AdmissionToken, stored.CredentialRecorded(), stored.RepositoryGap, row.want, row.admission, row.recorded, row.gap)
 				}
 				if row.kept && (stored.MachineID != read.MachineID || stored.Delivery != read.Delivery || stored.Epoch != read.Epoch ||
 					stored.ConsumerStart != read.ConsumerStart || stored.UpdatedAt != read.UpdatedAt || stored.BrokerToken != read.BrokerToken) {
@@ -382,7 +390,7 @@ func TestARefusedRegistrationNarrowsNoServiceEntry(t *testing.T) {
 		if _, _, err := r.PutWithin(ctx, row.sessionID, row.entry, nil); err != nil {
 			t.Fatalf("%s: register: %v", row.name, err)
 		}
-		_, narrows, err := r.NarrowCredentialWithin(ctx, row.sessionID, []string{"INFRA"})
+		_, narrows, err := r.NarrowCredentialWithin(ctx, row.sessionID, TokenProjects{Named: []string{"INFRA"}, CheckedAt: 7})
 		if err != nil {
 			t.Fatalf("%s: narrow: %v", row.name, err)
 		}

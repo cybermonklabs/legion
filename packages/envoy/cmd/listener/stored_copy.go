@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -56,30 +57,42 @@ func readsKeyTaken(r *http.Request) bool {
 }
 
 func (s requestSender) answer(held, asked contracts.Envelope) contracts.Envelope {
+	own := s.sent(held)
 	switch {
-	case s.mayRead(held):
+	case held.EventID == s.eventID, own && s.authorization.names(held.SourceSession):
 		return s.authorization.envelope(held)
+	case own && sameMessage(held, asked):
+		asked.EventID, asked.IssuedAt, asked.ExpiresAt, asked.KeptAt, asked.ExpectsReply = held.EventID, held.IssuedAt, held.ExpiresAt, held.KeptAt, held.ExpectsReply
 	case s.readsKeyTaken:
 		return contracts.Envelope{
 			EventID:      held.EventID,
-			Topic:        held.Topic,
+			Topic:        asked.Topic,
 			DedupeKey:    held.DedupeKey,
 			IssuedAt:     held.IssuedAt,
 			ExpiresAt:    held.ExpiresAt,
 			KeptAt:       held.KeptAt,
 			ExpectsReply: held.ExpectsReply,
 		}
-	default:
-		return asked
 	}
+	return s.authorization.envelope(asked)
 }
 
-func (s requestSender) mayRead(held contracts.Envelope) bool {
-	if held.EventID == s.eventID {
+func (s requestSender) sent(held contracts.Envelope) bool {
+	return held.SourceSession != "" && held.Source == s.source && held.SourceSession == s.session &&
+		(!s.proven || held.SourceSession == s.tokenSession)
+}
+
+func sameMessage(held, asked contracts.Envelope) bool {
+	return sameTopic(held.Topic, asked.Topic) && held.PayloadSummary == asked.PayloadSummary && held.Payload == asked.Payload
+}
+
+func sameTopic(held, asked string) bool {
+	if held == asked {
 		return true
 	}
-	return held.SourceSession != "" && held.Source == s.source && held.SourceSession == s.session &&
-		(!s.proven || held.SourceSession == s.tokenSession) && s.authorization.names(held.SourceSession)
+	role, isRole := roleframe.RoleOfTopic(held)
+	other, _ := roleframe.RoleOfTopic(asked)
+	return isRole && role == other
 }
 
 func publishHeld(ctx context.Context, reader copyReader, publish storedPublish, record *requestRecord, sender requestSender, item *contracts.Envelope) (duplicate bool, err error) {
