@@ -295,7 +295,7 @@ describe("receipts", () => {
     bench.service.plan("refuse", { answer: "lost" });
     bench.service.store("broken", { body: "{" });
     await bench.run(1);
-    expect(bench.hears()).toEqual(["reviewer unreadable"]);
+    expect(bench.hears()).toEqual(["unreadable 1"]);
     bench.program.break();
     await bench.run(1);
     bench.program.comeBack();
