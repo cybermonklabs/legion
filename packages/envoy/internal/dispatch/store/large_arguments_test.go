@@ -121,7 +121,7 @@ func TestAnAbortMarkedReleaseOverwritesNoLargeArguments(t *testing.T) {
 		t.Fatalf("the statement or replacement acquire answered %v, want no error", err)
 	}
 	requireBackendGoneWithin(t, watch, backend, request.Ended(), AbortedStatementBound)
-	if lines := logs.Lines("could not give back a large statement's arguments"); lines != "" {
+	if lines := logs.Lines("could not give back what its statements left"); lines != "" {
 		t.Errorf("the abort-marked release logged a warning:\n%s", lines)
 	}
 	if next == backend {

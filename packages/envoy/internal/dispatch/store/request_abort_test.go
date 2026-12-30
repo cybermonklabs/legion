@@ -1446,8 +1446,8 @@ func TestAConnectionThatMetTheAbortBoundIsNotHandedOut(t *testing.T) {
 }
 
 // TestAnAbortWhilePgxPreparesAgainLeavesTheConnectionUsable: pgx prepares a statement again once a
-// cancel has ended it, and closes the first preparation at the server before that. A client that
-// leaves during either step keeps the connection, and the statement then runs on it.
+// cancel has ended it. A client that leaves meanwhile keeps the connection, and the statement then
+// runs on it.
 //
 // Control: a pgx that closes the first preparation under another name, and each row meets 42P05
 // (duplicate_prepared_statement).
@@ -1473,15 +1473,12 @@ func TestAnAbortWhilePgxPreparesAgainLeavesTheConnectionUsable(t *testing.T) {
 		return pool.SendBatch(ctx, &batch).Close()
 	}
 	type rig struct {
-		proxy    *aborttest.CancelProxy
-		table    pgx.Tx
-		backend  uint32
-		closing  <-chan struct{}
-		letClose func()
+		proxy   *aborttest.CancelProxy
+		table   pgx.Tx
+		backend uint32
 	}
 	leaveOnceQueued := func(t *testing.T, on rig, request *aborttest.Request) aborttest.HeldCancel {
 		t.Helper()
-		on.letClose()
 		awaitRunning(t, watch, marker, true, 1, request)
 		request.End()
 		return testwait.Receive(t, "the preparation's cancel at the proxy", on.proxy.Held)
@@ -1514,30 +1511,10 @@ func TestAnAbortWhilePgxPreparesAgainLeavesTheConnectionUsable(t *testing.T) {
 			awaitIdle(t, watch, on.backend)
 			on.proxy.Forward(t, held)
 		}, func(err error) bool { return errors.Is(err, context.Canceled) }, "its execution refused on the ended context"},
-		{"as pgx closes the first preparation, which the cancel overtakes", alone, func(t *testing.T, on rig, request *aborttest.Request) {
-			t.Helper()
-			testwait.Receive(t, "pgx's close of the first preparation", on.closing)
-			request.End()
-			on.proxy.Forward(t, testwait.Receive(t, "the close's cancel at the proxy", on.proxy.Held))
-			on.letClose()
-		}, func(err error) bool { return errors.Is(err, context.Canceled) }, "its preparation refused on the ended context"},
 	} {
 		t.Run("a client that leaves "+row.name, func(t *testing.T) {
 			proxy := aborttest.NewCancelProxy(t, watch.Config().ConnConfig, aborttest.RelayCancelClose, nil, AbortedStatementBound)
-			closing, let := make(chan struct{}, 1), make(chan struct{})
-			pool := abortPool(t, database, func(config *pgxpool.Config) {
-				proxy.Carries(1)(config)
-				dial := config.ConnConfig.DialFunc
-				config.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
-					conn, err := dial(ctx, network, address)
-					if socket, ok := conn.(*pooledSocket); ok {
-						socket.Conn = &statementCloseHold{Conn: socket.Conn, closing: closing, let: let}
-					}
-					return conn, err
-				}
-			})
-			letClose := sync.OnceFunc(func() { close(let) })
-			t.Cleanup(letClose)
+			pool := abortPool(t, database, proxy.Carries(1))
 			if err := alone(ctx, pool); err != nil {
 				t.Fatalf("prepare the statement: %v", err)
 			}
@@ -1562,7 +1539,7 @@ func TestAnAbortWhilePgxPreparesAgainLeavesTheConnectionUsable(t *testing.T) {
 			}
 
 			request := aborttest.Serve(t, func(ctx context.Context) error { return row.send(ctx, pool) })
-			row.leave(t, rig{proxy: proxy, table: table, backend: backend, closing: closing, letClose: letClose}, request)
+			row.leave(t, rig{proxy: proxy, table: table, backend: backend}, request)
 			if err := request.Answer(t, "the statement prepared again"); !row.ended(err) {
 				t.Errorf("the statement prepared again answered %v, want %s", err, row.want)
 			}
@@ -1584,14 +1561,276 @@ func TestAnAbortWhilePgxPreparesAgainLeavesTheConnectionUsable(t *testing.T) {
 	}
 }
 
+// TestABeginAfterAPreparationLeftBehindKeepsItsConnection: an error, or an eviction from a full cache,
+// leaves a statement's preparation at the server, and the connection's next use would close it on that
+// request's context, where a client that leaves meanwhile costs the connection at BEGIN. The release
+// closes it instead.
+//
+//nolint:paralleltest // the cancel must reach the database inside AbortedStatementBound, which the parallel tests' load could pass.
+func TestABeginAfterAPreparationLeftBehindKeepsItsConnection(t *testing.T) {
+	database := openTestStore(t)
+	for _, row := range []struct {
+		name   string
+		cached int
+		leave  func(t *testing.T, pool *Pool)
+	}{
+		{"a statement whose client left", 512, func(t *testing.T, pool *Pool) {
+			t.Helper()
+			const marker = "abort before a begin"
+			request := aborttest.Serve(t, func(ctx context.Context) error {
+				_, err := pool.Exec(ctx, "select pg_sleep($1::float8) /* "+marker+" */", 30)
+				return err
+			})
+			awaitRunning(t, database.Pool, marker, false, 1, request)
+			request.End()
+			if err := request.Answer(t, "the dropped statement"); !cancelRequested(err) {
+				t.Fatalf("the dropped statement answered %v, want the 57014 of a cancel request", err)
+			}
+		}},
+		{"a statement whose client left inside a transaction", 512, func(t *testing.T, pool *Pool) {
+			t.Helper()
+			const marker = "abort in a transaction before a begin"
+			request := aborttest.Serve(t, func(ctx context.Context) error {
+				tx, err := pool.Begin(ctx)
+				if err != nil {
+					return err
+				}
+				_, err = tx.Exec(ctx, "select pg_sleep($1::float8) /* "+marker+" */", 30)
+				return errors.Join(err, tx.Rollback(ctx))
+			})
+			awaitRunning(t, database.Pool, marker, false, 1, request)
+			request.End()
+			if err := request.Answer(t, "the dropped transaction"); !cancelRequested(err) {
+				t.Fatalf("the dropped transaction answered %v, want the 57014 of a cancel request", err)
+			}
+		}},
+		{"a statement that failed", 512, func(t *testing.T, pool *Pool) {
+			t.Helper()
+			_, err := pool.Exec(context.Background(), "select 1 / $1::int", 0)
+			if refused, ok := errors.AsType[*pgconn.PgError](err); !ok || refused.Code != pgerrcode.DivisionByZero {
+				t.Fatalf("the failing statement answered %v, want division_by_zero", err)
+			}
+		}},
+		{"a new statement in a full cache", 1, func(t *testing.T, pool *Pool) {
+			t.Helper()
+			if _, err := pool.Exec(context.Background(), "select $1::int /* it evicts the first */", 1); err != nil {
+				t.Fatalf("send the evicting statement: %v", err)
+			}
+		}},
+		{"a batch's new statement in a full cache", 1, func(t *testing.T, pool *Pool) {
+			t.Helper()
+			var batch pgx.Batch
+			batch.Queue("select $1::int /* it evicts the first from a batch */", 1)
+			if err := pool.SendBatch(context.Background(), &batch).Close(); err != nil {
+				t.Fatalf("send the evicting batch: %v", err)
+			}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			pool, hold := closeHoldingPool(t, database, row.cached)
+			backend := backendRunning(t, pool.pool)
+			before := pool.pool.Stat().NewConnsCount()
+			row.leave(t, pool)
+
+			hold.holding.Store(true)
+			next := aborttest.Serve(t, func(ctx context.Context) error {
+				tx, err := pool.Begin(ctx)
+				hold.reached <- struct{}{}
+				if err != nil {
+					return err
+				}
+				<-ctx.Done()
+				return tx.Rollback(ctx)
+			})
+			testwait.Receive(t, "the next request's begin, or a close of the preparation left behind before it", hold.reached)
+			next.End()
+			hold.letClose()
+			if err := next.Answer(t, "the next request"); err != nil {
+				t.Errorf("the next request, whose client left once it had begun, answered %v, want its rollback", err)
+			}
+			if after := backendRunning(t, pool.pool); after != backend {
+				t.Errorf("the statement after it ran on backend %d, want %d, the pool's one connection", after, backend)
+			}
+			if after := pool.pool.Stat().NewConnsCount(); after != before {
+				t.Errorf("the pool dialed %d connections after the begin, want none", after-before)
+			}
+		})
+	}
+}
+
+// TestAReleaseWhoseCloseIsNotAnsweredGivesItsConnectionUp: the release waits for the server's answer no
+// longer than AbortedStatementBound, and the pool then takes another connection.
+//
+//nolint:paralleltest // it captures the default logger used by argumentReleaser.
+func TestAReleaseWhoseCloseIsNotAnsweredGivesItsConnectionUp(t *testing.T) {
+	pool, losing := closeLosingPool(t, openTestStore(t))
+	backend := backendRunning(t, pool.pool)
+	logs := captureLogs(t)
+	losing.Store(true)
+	started := time.Now()
+	if _, err := pool.Exec(context.Background(), "select 1 / $1::int", 0); err == nil {
+		t.Fatal("the division by zero answered no error")
+	}
+	if took := time.Since(started); took >= AbortedStatementBound+time.Second {
+		t.Errorf("the release whose close the server never answered took %s, want it within the %s bound", took, AbortedStatementBound)
+	}
+	losing.Store(false)
+	if next := backendRunning(t, pool.pool); next == backend {
+		t.Errorf("the next statement ran on backend %d, whose connection still owes an answer", next)
+	}
+	if lines := logs.Lines("could not give back what its statements left"); lines == "" {
+		t.Error("the release that closed its connection logged no warning")
+	}
+}
+
+// TestAHealthProbeThatFailedDoesNotWaitAtItsRelease: the probe has a bound of its own, and the server's
+// answer to a close would come on top of it.
+func TestAHealthProbeThatFailedDoesNotWaitAtItsRelease(t *testing.T) {
+	t.Parallel()
+	pool, losing := closeLosingPool(t, openTestStore(t))
+	health, err := pool.healthPool()
+	if err != nil {
+		t.Fatalf("open the health probe's pool: %v", err)
+	}
+	losing.Store(true)
+	started := time.Now()
+	if _, err := health.Exec(context.Background(), "select 1 / $1::int", 0); err == nil {
+		t.Fatal("the division by zero answered no error")
+	}
+	if took := time.Since(started); took >= AbortedStatementBound {
+		t.Errorf("the failed probe took %s, so its release waited for the answer to a close", took)
+	}
+}
+
+func closeLosingPool(t *testing.T, database *Store) (*Pool, *atomic.Bool) {
+	t.Helper()
+	losing := new(atomic.Bool)
+	return abortPool(t, database, func(config *pgxpool.Config) {
+		config.MaxConns = 1
+		dial := config.ConnConfig.DialFunc
+		config.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
+			conn, err := dial(ctx, network, address)
+			if socket, ok := conn.(*pooledSocket); ok {
+				socket.Conn = &statementCloseLoss{Conn: socket.Conn, losing: losing}
+			}
+			return conn, err
+		}
+	}), losing
+}
+
+type statementCloseLoss struct {
+	net.Conn
+	losing *atomic.Bool
+}
+
+func (l *statementCloseLoss) Write(b []byte) (int, error) {
+	if len(b) > 0 && b[0] == 'C' && l.losing.Load() {
+		return len(b), nil
+	}
+	return l.Conn.Write(b)
+}
+
+// TestACommitAfterAnEvictionKeepsItsConnection: a statement of the transaction evicts another from the
+// cache, and the client leaves while its preparation is closed just before the COMMIT. The transaction
+// rolls back, and its connection stays.
+//
+//nolint:paralleltest // the rollback must reach the database inside AbortedStatementBound, which the parallel tests' load could pass.
+func TestACommitAfterAnEvictionKeepsItsConnection(t *testing.T) {
+	pool, hold := closeHoldingPool(t, openTestStore(t), 1)
+	backend := backendRunning(t, pool.pool)
+	before := pool.pool.Stat().NewConnsCount()
+	hold.holding.Store(true)
+	request := aborttest.Serve(t, func(ctx context.Context) error {
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, "select $1::int /* it evicts the first inside a transaction */", 1); err != nil {
+			return errors.Join(err, tx.Rollback(ctx))
+		}
+		return tx.Commit(ctx)
+	})
+	testwait.Receive(t, "the close of the evicted preparation before the commit", hold.reached)
+	request.End()
+	hold.letClose()
+	if err := request.Answer(t, "the commit whose client left"); !CommitWasNotSent(err) {
+		t.Errorf("the commit whose client left before it was sent answered %v, want an error that says so", err)
+	}
+	if next := backendRunning(t, pool.pool); next != backend {
+		t.Errorf("the statement after it ran on backend %d, want %d, the pool's one connection", next, backend)
+	}
+	if after := pool.pool.Stat().NewConnsCount(); after != before {
+		t.Errorf("the pool dialed %d connections after the commit, want none", after-before)
+	}
+}
+
+func TestASecondCommitLeavesTheConnectionToItsNextCaller(t *testing.T) {
+	t.Parallel()
+	pool, _ := closeHoldingPool(t, openTestStore(t), 1)
+	ctx := context.Background()
+	first, err := pool.Begin(WithBeforeCommit(ctx, func(context.Context, pgx.Tx) error { return nil }))
+	if err != nil {
+		t.Fatalf("begin the first transaction: %v", err)
+	}
+	if err := first.Commit(ctx); err != nil {
+		t.Fatalf("commit the first transaction: %v", err)
+	}
+	next, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the next caller's transaction: %v", err)
+	}
+	if _, err := next.Exec(ctx, "select $1::int /* it evicts the first for the next caller */", 1); err != nil {
+		t.Fatalf("leave a preparation behind on the next caller's connection: %v", err)
+	}
+	if err := first.Commit(ctx); !errors.Is(err, pgx.ErrTxClosed) {
+		t.Errorf("a second commit of the first transaction answered %v, want %v", err, pgx.ErrTxClosed)
+	}
+	if _, marked := next.Conn().PgConn().CustomData()[leftBehindKey]; !marked {
+		t.Error("the second commit cleared the connection inside the next caller's transaction")
+	}
+	if err := next.Commit(ctx); err != nil {
+		t.Errorf("the next caller's commit answered %v", err)
+	}
+}
+
+type closeHold struct {
+	holding  atomic.Bool
+	reached  chan struct{}
+	letClose func()
+}
+
+func closeHoldingPool(t *testing.T, database *Store, cached int) (*Pool, *closeHold) {
+	t.Helper()
+	let := make(chan struct{})
+	hold := &closeHold{reached: make(chan struct{}, 2), letClose: sync.OnceFunc(func() { close(let) })}
+	t.Cleanup(hold.letClose)
+	pool := abortPool(t, database, func(config *pgxpool.Config) {
+		config.MaxConns = 1
+		config.ConnConfig.StatementCacheCapacity = cached
+		dial := config.ConnConfig.DialFunc
+		config.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
+			conn, err := dial(ctx, network, address)
+			if socket, ok := conn.(*pooledSocket); ok {
+				socket.Conn = &statementCloseHold{Conn: socket.Conn, holding: &hold.holding, closing: hold.reached, let: let}
+			}
+			return conn, err
+		}
+	})
+	if _, err := pool.Exec(context.Background(), "select $1::int /* the first in the cache */", 1); err != nil {
+		t.Fatalf("send the first statement: %v", err)
+	}
+	return pool, hold
+}
+
 type statementCloseHold struct {
 	net.Conn
+	holding *atomic.Bool
 	closing chan<- struct{}
 	let     <-chan struct{}
 }
 
 func (h *statementCloseHold) Write(b []byte) (int, error) {
-	if len(b) > 0 && b[0] == 'C' {
+	if len(b) > 0 && b[0] == 'C' && h.holding.Load() {
 		select {
 		case h.closing <- struct{}{}:
 		default:

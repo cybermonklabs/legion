@@ -143,6 +143,9 @@ type requestAbort struct {
 	counts *cancelCounts
 	mu     sync.Mutex
 	cancel *sentCancel
+
+	statements int
+	cached     int
 }
 
 type sentCancel struct {
@@ -335,7 +338,11 @@ func countForeignCancels(next pgconn.PgErrorHandler) pgconn.PgErrorHandler {
 // that ended with its result as its client left would cost the connection that its cancel left
 // usable. A cancellation after that point answers pgx's own error, which alone does not say
 // whether COMMIT reached the server.
+//
+// It first clears what the transaction's statements left on the connection (ClearArguments), since
+// pgx would do that on ctx just before the COMMIT.
 func Commit(ctx context.Context, tx pgx.Tx) error {
+	clearConnection(tx.Conn(), 'T')
 	if ctx.Err() == context.Canceled {
 		_ = Rollback(ctx, tx)
 		return &CommitNotSentError{Err: ctx.Err()}
