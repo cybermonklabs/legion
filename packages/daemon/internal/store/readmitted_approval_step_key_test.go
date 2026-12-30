@@ -293,6 +293,9 @@ func TestBothApprovalStepsAndTheirWayBackKeepWhatIsOwed(t *testing.T) {
 	criteria, spec := keptApprovalRowOf("LEGION-1", "criteria"), keptApprovalRowOf("LEGION-1", "spec")
 	toldCriteria, toldSpec := forgottenApprovalOf(1, "LEGION-1", "criteria", 5), forgottenApprovalOf(12, "LEGION-1", "spec", 5)
 	toldInTheRunBefore := forgottenApprovalOf(1, "LEGION-1", "criteria", 4)
+	held := func(delivery string) string {
+		return fmt.Sprintf(`update readmitted_approvals set held_by_claim = 'legion-legion-legion-1-architect', held_by_delivery = '%s'`, delivery)
+	}
 	timed := func(row int, age string) string { return publishedKey(row, ":1798557368012786", age) }
 	for _, tc := range []struct {
 		name    string
@@ -357,6 +360,23 @@ func TestBothApprovalStepsAndTheirWayBackKeepWhatIsOwed(t *testing.T) {
 		{name: "a pending task names the other step at the versions of a told approval that cannot come back", seed: together(toldSpec, timed(12, "7 days 1 hour"),
 			pendingTaskNaming("LEGION-1", namedApproval("criteria", 2, 3)))},
 		{name: "a pending task names the other step at other versions", seed: together(spec, pendingTaskNaming("LEGION-1", namedApproval("criteria", 4, 6)))},
+		{name: "a task holds the approval and names it", seed: together(spec, pendingTaskNaming("LEGION-1", namedApproval("spec", 2, 3)), held("outbox:77"))},
+		{name: "a task of a release before the steps and documents holds the approval and names it", seed: together(spec, `update readmitted_approvals set artifact = ''`,
+			pendingTaskNaming("LEGION-1", `{"approved":2,"latest":3}`), held("outbox:77"))},
+		{name: "a task holds the approval and names a decision alone", seed: together(spec, pendingTaskNaming("LEGION-1", `{"decisions":[{"ref":"dispatch://LEGION-1/ask/1"}]}`),
+			held("outbox:77")), refused: []string{"LEGION-1", "artifact-spec", "outbox:77"}},
+		{name: "a task holds the approval and names nothing", seed: together(spec, pendingTaskNaming("LEGION-1", `{}`), held("outbox:77")),
+			refused: []string{"LEGION-1", "artifact-spec", "outbox:77"}},
+		{name: "a task holds the approval and names the other step at other versions", seed: together(spec, pendingTaskNaming("LEGION-1", namedApproval("criteria", 4, 6)),
+			held("outbox:77")), refused: []string{"LEGION-1", "artifact-spec", "outbox:77"}},
+		{name: "a task holds the approval and names another document at other versions", seed: together(spec, pendingTaskNaming("LEGION-1",
+			`{"step":"spec","artifact":"artifact-replaced","approved":4,"latest":6}`), held("outbox:77")), refused: []string{"LEGION-1", "artifact-spec", "outbox:77"}},
+		{name: "a task holds the approval and names an older approval of its document", seed: together(spec, pendingTaskNaming("LEGION-1", namedApproval("spec", 1, 3)),
+			held("outbox:77")), refused: []string{"LEGION-1", "artifact-spec", "outbox:77"}},
+		{name: "a task holds the approval and names it below another latest version", seed: together(spec, pendingTaskNaming("LEGION-1", namedApproval("spec", 2, 4)),
+			held("outbox:77")), refused: []string{"LEGION-1", "artifact-spec", "outbox:77"}},
+		{name: "a task that is gone holds the approval", seed: together(spec, pendingTaskNaming("LEGION-1", namedApproval("spec", 2, 3)), held("outbox:76")),
+			refused: []string{"LEGION-1", "artifact-spec", "outbox:76"}},
 		{name: "a pending task of another root names the other step", seed: together(spec, pendingTaskNaming("LEGION-2", namedApproval("criteria", 2, 3)))},
 	} {
 		t.Run("the way back: "+tc.name, func(t *testing.T) {

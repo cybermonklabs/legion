@@ -36,6 +36,9 @@
 -- - A queued or pending message names another step or another document than an approval that is owed as the
 --   first case says, at the same two versions. The release before compares the versions alone, so it would
 --   settle the wrong approval, also where that one comes back only after the way back.
+-- - A task holds an approval that it does not name: a newer approval took the place of the one that it named,
+--   or the release before moved the hold to it. The release before deletes each row that a task holds once its
+--   turn begins, so nobody would hear that approval. This release gives it back then.
 -- A root that is done counts too, since it can be opened again.
 --
 -- Run it with every daemon of the database stopped.
@@ -77,10 +80,19 @@
 --     union all select owed.root, format('%s of the document "%s", and %s names %s of the document "%s" at the same versions',
 --       owed.what, owed.artifact, named.message, named.step, named.artifact)
 --     from owed join named on named.root = owed.root and named.versions = owed.versions
---     where (named.step, named.artifact) <> (owed.step, owed.artifact))
+--     where (named.step, named.artifact) <> (owed.step, owed.artifact)
+--     union all select held.issue, format('the approval of %s of the document "%s", which the task %s holds and does not name',
+--       held.step, held.artifact, held.held_by_delivery)
+--     from readmitted_approvals held
+--     where held.held_by_delivery is not null and not exists (select from pending_task_deliveries pending
+--       where pending.claim_token = held.held_by_claim and pending.delivery_id = held.held_by_delivery
+--         and coalesce(nullif(pending.kept_decisions->>'step', ''), 'spec') = held.step
+--         and coalesce(pending.kept_decisions->>'artifact', '') = held.artifact
+--         and pending.kept_decisions->>'approved' = held.approved_version::text
+--         and pending.kept_decisions->>'latest' = held.latest_version::text))
 --   select string_agg(format('%s: %s', root, what), '; ' order by root, what) into refused from lost;
 --   if refused is not null then
---     raise exception 'the release before keeps one approval for a root and tells two apart by their versions alone, so it could lose one of these: %. Keep this release running. The refusal ends once the messages are delivered and one step at most is owed to each root. A told step stays owed for 7 days after its message was sent. Where the key of that message names no creation time, it stays owed until a later admission of the root decides on the step', refused;
+--     raise exception 'the release before keeps one approval for a root, tells two apart by their versions alone and deletes all that a task holds once its turn begins, so it could lose one of these: %. Keep this release running. The refusal ends once the messages are delivered, the turn of each task that holds an approval has begun, and one step at most is owed to each root. A told step stays owed for 7 days after its message was sent. Where the key of that message names no creation time, it stays owed until a later admission of the root decides on the step', refused;
 --   end if;
 -- end $way_back$;
 -- alter table readmitted_approvals drop constraint readmitted_approvals_pkey, add primary key (issue);
