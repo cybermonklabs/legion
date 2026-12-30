@@ -213,7 +213,11 @@ func threadsTourSteps() []TourStep {
 		{
 			Method: http.MethodGet, Pattern: "/agents/{session_id}/messages", Name: "the unread ones", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				return TourRequest{Path: map[string]string{"session_id": apitest.TourRecipient}, Query: url.Values{"unread": {"true"}}, As: alice}
+				answered := tour.answeredMessage(t, tour.Issue(t))
+				return TourRequest{
+					Path: map[string]string{"session_id": apitest.TourRecipient}, Query: url.Values{"unread": {"true"}}, As: alice,
+					Holds: TourHoldsItem("items", "id", answered),
+				}
 			},
 		},
 		{
@@ -340,6 +344,32 @@ func (tour *RouteTour) answeredMessage(t *testing.T, issue apitest.TourIssue) st
 		t.Fatalf("reply to message: %d %s", replied.Code, replied.Body.String())
 	}
 	return id
+}
+
+// RepliedThread answers a thread of alice's that somebody else wrote in: her comment on an issue
+// of hers, with bob's reply, which she has not read. It is in her Inbox, unread.
+func (tour *RouteTour) RepliedThread(t *testing.T) string {
+	t.Helper()
+	issue := tour.Issue(t)
+	thread := tour.Comment(t, issue)
+	if reply := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
+		map[string]any{"body": "An answer in alice's thread.", "reply_to": thread}, "bob"); reply.Code != http.StatusCreated {
+		t.Fatalf("bob answers thread %s: %d %s", thread, reply.Code, reply.Body.String())
+	}
+	return thread
+}
+
+// DismissThread dismisses alice's thread under its version, and answers it.
+func (tour *RouteTour) DismissThread(t *testing.T, thread string) string {
+	t.Helper()
+	mark := tour.RequireMounted(t, http.MethodPatch, "/me/marks/{kind}/{id}")
+	if dismissed := tour.Send(t, mark, TourRequest{
+		Path: map[string]string{"kind": "thread", "id": thread},
+		Body: map[string]any{"dismissed": true, "version": tour.ThreadVersion(t, thread)}, As: TourPerson("alice"),
+	}, ""); dismissed.Code != http.StatusOK {
+		t.Fatalf("dismiss thread %s: %d %s", thread, dismissed.Code, dismissed.Body.String())
+	}
+	return thread
 }
 
 func (tour *RouteTour) DirectMessage(t *testing.T) string {

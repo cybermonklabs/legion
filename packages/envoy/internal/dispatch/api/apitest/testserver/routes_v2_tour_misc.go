@@ -31,6 +31,13 @@ func miscTourSteps() []TourStep {
 	asAlice := func(query url.Values) func(*testing.T, *RouteTour) TourRequest {
 		return func(*testing.T, *RouteTour) TourRequest { return TourRequest{Query: query, As: alice} }
 	}
+	// searchOwn makes a toured issue, which the query finds, before the step reads the results.
+	searchOwn := func(query url.Values) func(*testing.T, *RouteTour) TourRequest {
+		return func(t *testing.T, tour *RouteTour) TourRequest {
+			tour.Issue(t)
+			return TourRequest{Query: query, As: alice, Holds: TourHoldsAtLeast("total", 1)}
+		}
+	}
 	window := func() (string, string) {
 		return time.Now().Add(-time.Hour).UTC().Format(time.RFC3339), time.Now().Add(time.Minute).UTC().Format(time.RFC3339)
 	}
@@ -134,11 +141,11 @@ func miscTourSteps() []TourStep {
 		},
 		{
 			Method: http.MethodGet, Pattern: "/search-results", Status: http.StatusOK,
-			Setup: asAlice(url.Values{"q": {"toured issue"}}),
+			Setup: searchOwn(url.Values{"q": {"toured issue"}}),
 		},
 		{
 			Method: http.MethodGet, Pattern: "/search-results", Name: "narrowed to two kinds", Status: http.StatusOK,
-			Setup: asAlice(url.Values{"q": {"toured issue"}, "kind": {"issue", "document"}}),
+			Setup: searchOwn(url.Values{"q": {"toured issue"}, "kind": {"issue", "document"}}),
 		},
 		{
 			Method: http.MethodGet, Pattern: "/search-results", Name: "several projects within a window", Status: http.StatusOK,

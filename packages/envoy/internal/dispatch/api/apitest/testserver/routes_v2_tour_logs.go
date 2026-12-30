@@ -4,7 +4,9 @@ package testserver
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"testing"
 	"time"
 
@@ -26,12 +28,17 @@ func logsTourSteps() []TourStep {
 	return []TourStep{
 		{
 			Method: http.MethodGet, Pattern: "/events", Status: http.StatusOK,
-			Setup: func(*testing.T, *RouteTour) TourRequest { return TourRequest{As: alice} },
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				key := tour.Issue(t).Key
+				return TourRequest{As: alice, Holds: tourHoldsEventOf(key, nil)}
+			},
 		},
 		{
 			Method: http.MethodGet, Pattern: "/events", Name: "a page above an id, newest first", Status: http.StatusOK,
-			Setup: func(*testing.T, *RouteTour) TourRequest {
-				return TourRequest{Query: url.Values{"after": {"0"}, "sort": {"-id"}, "limit": {"5"}}, As: alice}
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				key := tour.Issue(t).Key
+				query := url.Values{"after": {"0"}, "sort": {"-id"}, "limit": {"5"}}
+				return TourRequest{Query: query, As: alice, Holds: tourHoldsEventOf(key, query)}
 			},
 		},
 		{
@@ -74,27 +81,44 @@ func logsTourSteps() []TourStep {
 		},
 		{
 			Method: http.MethodGet, Pattern: "/me/threads", Status: http.StatusOK,
-			Setup: func(*testing.T, *RouteTour) TourRequest {
-				return TourRequest{Query: url.Values{"kind": {"reply,agent"}, "state": {"inbox"}}, As: alice}
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				replied := tour.RepliedThread(t)
+				return TourRequest{
+					Query: url.Values{"kind": {"reply,agent"}, "state": {"inbox"}}, As: alice,
+					Holds: TourHoldsItem("items", "thread_id", replied),
+				}
 			},
 		},
 		{
 			Method: http.MethodGet, Pattern: "/me/threads", Name: "the dismissed threads below a position", Status: http.StatusOK,
-			Setup: func(*testing.T, *RouteTour) TourRequest {
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				dismissed := tour.DismissThread(t, tour.RepliedThread(t))
 				before := time.Now().UTC().Format(time.RFC3339Nano) + "," + uuid.NewString()
-				return TourRequest{Query: url.Values{"state": {"dismissed"}, "before": {before}}, As: alice}
+				return TourRequest{
+					Query: url.Values{"state": {"dismissed"}, "before": {before}}, As: alice,
+					Holds: TourHoldsItem("items", "thread_id", dismissed),
+				}
 			},
 		},
 		{
 			Method: http.MethodGet, Pattern: "/me/inbox", Status: http.StatusOK,
-			Setup: func(*testing.T, *RouteTour) TourRequest {
-				return TourRequest{Query: url.Values{"state": {"unread"}}, As: alice}
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				replied := tour.RepliedThread(t)
+				return TourRequest{
+					Query: url.Values{"state": {"unread"}}, As: alice,
+					Holds: TourHoldsItem("items", "thread.thread_id", replied),
+				}
 			},
 		},
 		{
 			Method: http.MethodGet, Pattern: "/me/inbox", Name: "the counts alone", Status: http.StatusOK,
-			Setup: func(*testing.T, *RouteTour) TourRequest {
-				return TourRequest{Query: url.Values{"shape": {"counts"}}, As: alice}
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				unread := tour.inboxThreadsUnread(t)
+				tour.RepliedThread(t)
+				return TourRequest{
+					Query: url.Values{"shape": {"counts"}}, As: alice,
+					Holds: TourHoldsAtLeast("counts.threads_unread", unread+1),
+				}
 			},
 		},
 	}
@@ -105,6 +129,21 @@ func (tour *RouteTour) Document(t *testing.T) string {
 	id := CreateProjectDocument(t, tour.Handler, tour.Project(t), "tour-notes.md", "# Notes\n\nA passage the tour reads.").ID
 	AwaitSettled(t, tour.Database, id)
 	return id
+}
+
+// inboxThreadsUnread answers alice's Inbox count of unread threads, as GET /api/v2/me/inbox counts it.
+func (tour *RouteTour) inboxThreadsUnread(t *testing.T) float64 {
+	t.Helper()
+	answer := tour.Send(t, tour.RequireMounted(t, http.MethodGet, "/me/inbox"),
+		TourRequest{Query: url.Values{"shape": {"counts"}}, As: TourPerson("alice")}, "")
+	if answer.Code != http.StatusOK {
+		t.Fatalf("read alice's Inbox counts: %d %s", answer.Code, answer.Body.String())
+	}
+	unread, counted := tourMember(t, answer, "counts.threads_unread").(float64)
+	if !counted {
+		t.Fatalf("alice's Inbox counts hold no counts.threads_unread: %s", apitest.CutBody(answer.Body.String()))
+	}
+	return unread
 }
 
 func (tour *RouteTour) IssueOfEvents(t *testing.T, events int) string {
@@ -132,4 +171,39 @@ func (tour *RouteTour) IssueOfEvents(t *testing.T, events int) string {
 		t.Fatalf("the issue's log holds %d events, want %d", last, events)
 	}
 	return key
+}
+
+// tourHoldsEventOf wants GET /api/v2/events under query to list an event of issue key, which the
+// step's own setup made: on the step's page, or on a later page of the same query when the step's
+// page is full.
+func tourHoldsEventOf(key string, query url.Values) TourHolds {
+	return func(t *testing.T, tour *RouteTour, answer *httptest.ResponseRecorder) {
+		t.Helper()
+		route := tour.RequireMounted(t, http.MethodGet, "/events")
+		for page, read := answer, 0; ; {
+			items, isList := tourMember(t, page, "items").([]any)
+			if !isList {
+				t.Fatalf("the answer holds no array at items: %s", apitest.CutBody(page.Body.String()))
+			}
+			for _, item := range items {
+				if found, held := tourPath(item, "issue_key"); held && found == key {
+					return
+				}
+			}
+			read += len(items)
+			if limit, _ := tourMember(t, page, "limit").(float64); len(items) == 0 || float64(len(items)) < limit {
+				t.Fatalf("the events read from the step's page on hold %d events and none of issue %s, which the step's own setup made: %s",
+					read, key, apitest.CutBody(answer.Body.String()))
+			}
+			next := url.Values{}
+			for name, values := range query {
+				next[name] = values
+			}
+			offset, _ := tourMember(t, page, "offset").(float64)
+			next.Set("offset", strconv.Itoa(int(offset)+len(items)))
+			if page = tour.Send(t, route, TourRequest{Query: next, As: TourPerson("alice")}, ""); page.Code != http.StatusOK {
+				t.Fatalf("read the next page of events at offset %s: %d %s", next.Get("offset"), page.Code, page.Body.String())
+			}
+		}
+	}
 }

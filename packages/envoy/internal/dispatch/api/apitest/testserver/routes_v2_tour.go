@@ -55,6 +55,10 @@ type TourRequest struct {
 	As     TourCaller
 	Key    string
 	Header http.Header
+	// Holds, where a setup sets it, checks the step's answer in the contract walk: the answer holds
+	// what the step's own setup made (TourHoldsItem), so the step reads what it made and not what
+	// another step wrote.
+	Holds TourHolds
 }
 
 type TourMissing struct {

@@ -4,6 +4,7 @@ package testserver
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -186,8 +187,12 @@ func meTourSteps() []TourStep {
 		},
 		{
 			Method: http.MethodPatch, Pattern: "/me/marks", Name: "the narrowing put back", Status: http.StatusOK,
-			Setup: func(*testing.T, *RouteTour) TourRequest {
-				return TourRequest{Body: map[string]any{"filter": map[string]any{}, "set": map[string]any{"dismissed": false}}, As: alice}
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				dismissed := tour.DismissThread(t, tour.RepliedThread(t))
+				return TourRequest{
+					Body: map[string]any{"filter": map[string]any{}, "set": map[string]any{"dismissed": false}}, As: alice,
+					Holds: TourHoldsAll(TourHoldsAtLeast("updated", 1), tourHoldsThreadPutBack(dismissed)),
+				}
 			},
 		},
 		{
@@ -371,4 +376,20 @@ func (tour *RouteTour) ThreadVersion(t *testing.T, root string) int64 {
 		t.Fatalf("read the version of alice's thread %s: %v", root, err)
 	}
 	return version
+}
+
+// tourHoldsThreadPutBack wants alice's mark on thread, read after the step, to say it is not dismissed.
+func tourHoldsThreadPutBack(thread string) TourHolds {
+	return func(t *testing.T, tour *RouteTour, _ *httptest.ResponseRecorder) {
+		t.Helper()
+		mark := tour.Send(t, tour.RequireMounted(t, http.MethodGet, "/me/marks/{kind}/{id}"),
+			TourRequest{Path: map[string]string{"kind": "thread", "id": thread}, As: TourPerson("alice")}, "")
+		if mark.Code != http.StatusOK {
+			t.Fatalf("read alice's mark on thread %s: %d %s", thread, mark.Code, mark.Body.String())
+		}
+		if dismissed := tourMember(t, mark, "dismissed"); dismissed == true {
+			t.Fatalf("alice's thread %s, which the step's own setup dismissed, is still dismissed: %s",
+				thread, apitest.CutBody(mark.Body.String()))
+		}
+	}
 }

@@ -28,7 +28,8 @@ import (
 //
 //   - contract: each step answers with the expected status. The same response must match the
 //     committed /api/v2 document for that operation and status: required members, declared
-//     members and content type.
+//     members and content type. A step whose setup sets Holds reads a list or a count of what its
+//     own setup made, and its answer must hold that (TourRequest.Holds).
 //   - unknown-keys: each step sent again with ?zz_undeclared=1 is answered 400 QUERY_KEY_UNKNOWN,
 //     naming the key and every key the route declares, and writes nothing (R4).
 //   - undeclared-members: each write step sent with a body member, or an upload's field, the
@@ -66,6 +67,9 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 					t.Fatalf("answered %d %s, want %d", response.Code, response.Body.String(), step.Status)
 				}
 				contract.Hold(t, route, response)
+				if request.Holds != nil {
+					request.Holds(t, tour, response)
+				}
 			})
 		}
 	})
