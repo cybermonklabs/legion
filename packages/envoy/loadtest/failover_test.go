@@ -457,6 +457,27 @@ func TestTheFailoverVerdictAndItsExitStatus(t *testing.T) {
 	}
 }
 
+func TestTheFailoverReportNamesNoDatabaseAddressOrUser(t *testing.T) {
+	t.Parallel()
+	const refused = "failed to connect to `user=dispatch-owner database=dispatch`: 192.0.2.7:5432 (192.0.2.7): dial error: connection refused"
+	for field, set := range map[string]func(*failoverRecord){
+		"match_error":           func(r *failoverRecord) { r.Match, r.MatchError = nil, refused },
+		"earlier_control_error": func(r *failoverRecord) { r.Earlier, r.EarlierError = nil, refused },
+		"double_control_error":  func(r *failoverRecord) { r.Double, r.DoubleError = nil, refused },
+		"load.error":            func(r *failoverRecord) { r.Load.Error = refused },
+	} {
+		r := recordOf(failoverTimes{OperationRead: failoverSecond(120), Operation: operationAt(20)}, 20, probesOf(probeSpan{-2, 2, true}, probeSpan{2, 40, false}, probeSpan{40, 200, true}))
+		set(r)
+		r.judge()
+		if report := r.markdown(); strings.Contains(report, "192.0.2.7") || strings.Contains(report, "dispatch-owner") || !strings.Contains(report, "`"+field+"`") {
+			t.Errorf("with the error %q the report must name neither the address nor the user, and say that `%s` holds it:\n%s", refused, field, report)
+		}
+		if text, err := json.Marshal(r); err != nil || !strings.Contains(string(text), refused) {
+			t.Errorf("the record does not hold the whole error of %s (%v):\n%s", field, err, text)
+		}
+	}
+}
+
 func scheduleFailover(t *testing.T, r *failoverRecord, later string, minutes ...mixScheduleMinute) {
 	t.Helper()
 	rows, err := json.Marshal(minutes)
@@ -570,22 +591,25 @@ func TestADatabaseThatRefusesPastItsRecoveryFailsAgain(t *testing.T) {
 func TestAServerThatReturnsAfterTheTailIsHeldToTheLimit(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string]struct {
-		back         float64
+		back, again  float64
 		verdict, why string
 	}{
-		"within the limit": {40, failoverPassed, ""},
-		"past the limit":   {100, failoverFailed, "07:01:40.5"},
-		"never":            {200, failoverFailed, "acknowledged no write"},
+		"within the limit":                       {40, 200, failoverPassed, ""},
+		"within the limit, and fails once again": {40, 120, failoverNotJudged, "web server web-0 failed 2 probes from 07:02:00.000"},
+		"past the limit":                         {100, 200, failoverFailed, "07:01:40.5"},
+		"never":                                  {200, 200, failoverFailed, "acknowledged no write"},
 	} {
 		r := recordOf(failoverTimes{OperationRead: failoverSecond(30), Operation: operationAt(20)}, 20, probesOf(probeSpan{-2, 2, true}, probeSpan{2, c.back, false}))
 		r.Load.Window = windowRecord{EndedBy: windowEndedByDuration, End: time.Date(2026, 12, 29, 7, 29, 50, 0, time.UTC)}
 		scheduleFailover(t, r, "", hourOffering(nil)...)
 		server := &webWatch{webServer: webServer{name: "web-0"}}
-		server.reads.answers = probesOf(probeSpan{c.back, 200, true})
+		server.reads.answers = probesOf(probeSpan{c.back, c.again, true}, probeSpan{c.again, min(c.again+1, 200), false}, probeSpan{c.again + 1, 200, true})
 		server.writes.answers = server.reads.answers
-		(&failoverProbes{servers: []*webWatch{server}}).findReturns(r.Times.Servers)
+		later := &failoverProbes{direct: &databaseWatch{}, proxied: &databaseWatch{}, servers: []*webWatch{server}}
+		r.Later = joinFailures(r.Later, later.failures(r.Load.Window.End))
+		later.findReturns(r.Times.Servers)
 		r.judge()
-		if said := strings.Join(r.Failures, "\n"); r.Verdict != c.verdict || !strings.Contains(said, c.why) {
+		if said := strings.Join(slices.Concat(r.Failures, r.Unjudged), "\n"); r.Verdict != c.verdict || !strings.Contains(said, c.why) {
 			t.Errorf("a server that only the probes after the tail see back, %s: %s (failed: %v, not judged: %v), want %s for %q", name, r.Verdict, r.Failures, r.Unjudged, c.verdict, c.why)
 		}
 	}
@@ -597,6 +621,7 @@ func TestAScheduledFailoverIsNotJudgedWhenTheLoadSentLessThanItOffered(t *testin
 	gone := probesOf(probeSpan{-2, 2, true}, probeSpan{2, 200, false})
 	const route = "GET /api/v1/search"
 	const claim = "POST /api/v1/issues/{key}/claim"
+	const ask = "POST /api/v1/issues/{key}/asks"
 	oftenSent := hourOffering(nil)
 	for i := range oftenSent {
 		oftenSent[i].Offered, oftenSent[i].Sent = 45_587, 45_587
@@ -607,6 +632,7 @@ func TestAScheduledFailoverIsNotJudgedWhenTheLoadSentLessThanItOffered(t *testin
 		minutes []mixScheduleMinute
 		sent    map[int]int64
 		route   mixEntryRecord
+		write   mixEntryRecord
 		verdict string
 		why     []string
 		report  []string
@@ -620,6 +646,14 @@ func TestAScheduledFailoverIsNotJudgedWhenTheLoadSentLessThanItOffered(t *testin
 			verdict: failoverNotJudged, why: []string{route, "899", "1000"}},
 		"a route short of no more than the failover's minutes left unsent": {server: well, sent: map[int]int64{30: 2350}, route: mixEntryRecord{Offered: 1000, Sent: 900, Unmeasured: true},
 			verdict: failoverPassed, report: []string{"`" + route + "`: 900 of 1000, not judged"}},
+		"a route short of more than those minutes left unsent, but of no more than its share of them": {server: well, sent: map[int]int64{30: 2390}, route: mixEntryRecord{Offered: 1000, Sent: 939, Unmeasured: true},
+			verdict: failoverNotJudged, why: []string{route, "939", "1000"}},
+		"a common route that sent nothing, in a load whose failover left more than its requests unsent": {server: well, sent: map[int]int64{30: 0, 31: 0, 32: 0}, route: mixEntryRecord{Offered: 7000, Unmeasured: true},
+			verdict: failoverNotJudged, why: []string{route, "0 of 7000"}},
+		"a common route short of no more than its share of those minutes": {server: well, sent: map[int]int64{30: 0, 31: 0, 32: 0}, route: mixEntryRecord{Offered: 7000, Sent: 6300, Unmeasured: true},
+			verdict: failoverPassed, report: []string{"`" + route + "`: 6300 of 7000, not judged"}},
+		"a rare write that was never sent": {server: well, route: mixEntryRecord{Offered: 999, Sent: 990}, write: mixEntryRecord{Name: ask, Offered: 250, Unmeasured: true},
+			verdict: failoverPassed, report: []string{"`" + ask + "`: 0 of 250, not judged", "990 of 1249 requests sent, and 0 of 250 of the writes among them"}},
 		"a route of under 1,000 requests that sent none": {server: well, route: mixEntryRecord{Offered: 999, Unmeasured: true},
 			verdict: failoverPassed, report: []string{"`" + route + "`: 0 of 999, not judged"}},
 		"a rare route out of targets in a load of 2,735,226 requests sent": {server: well, minutes: oftenSent, route: mixEntryRecord{Name: claim, Offered: 84, Sent: 73, Unmeasured: true},
@@ -636,9 +670,11 @@ func TestAScheduledFailoverIsNotJudgedWhenTheLoadSentLessThanItOffered(t *testin
 			minutes[i].Sent = sent
 		}
 		c.route.Name, c.route.PerSecond = cmp.Or(c.route.Name, route), 30
+		c.write.Kind, c.write.PerSecond = kindWrite, 10
+		common := mixEntryRecord{Name: "GET /api/v1/issues/{key}", Offered: 100_000, Sent: 100_000}
 		text, err := json.Marshal(map[string]any{"requests": requestsSummary{SentPerS: 39}, "warmup": warmupRecord{End: time.Date(2026, 12, 29, 6, 29, 50, 0, time.UTC)},
 			"window": windowRecord{EndedBy: windowEndedByDuration, End: time.Date(2026, 12, 29, 7, 29, 50, 0, time.UTC)},
-			"mix":    map[string]any{"entries": []mixEntryRecord{c.route, {Kind: kindWrite, PerSecond: 10}}, "schedule": mixScheduleRecord{Minutes: minutes}}})
+			"mix":    map[string]any{"entries": []mixEntryRecord{c.route, c.write, common}, "schedule": mixScheduleRecord{Minutes: minutes}}})
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -116,6 +116,7 @@ _FAILOVER_CASES = [
     "TestTheFailoverJournalHoldsEachWriteAndCountsACutLine",
     "TestTheFailoverMatchFindsAnUploadThatTheServerStoredTwice",
     "TestTheFailoverRecordReadsTheLoadsOfferedRate",
+    "TestTheFailoverReportNamesNoDatabaseAddressOrUser",
     "TestTheFailoverTakesGooglesEndOfItsOwnOperationAlone",
     "TestTheFailoverTimesAServerFromItsLastFailedProbe",
     "TestTheFailoverVerdictAndItsExitStatus",
