@@ -392,6 +392,11 @@ type StagingPush struct {
 	HasRetry    bool
 	Retry       []RetryPair
 	BaseRuns    []BaseRun
+	// Cancelled is the work the bot stored as lost in this push's run, in name order, and Judged
+	// whether it stored a cause of that run. The newest push of a staging in flight with Cancelled
+	// set is a recovery that stopped before its next push or its end.
+	Cancelled []string
+	Judged    bool
 }
 
 func (p StagingPush) isKeyedRetry() bool {

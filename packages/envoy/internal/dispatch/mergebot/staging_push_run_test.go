@@ -293,3 +293,37 @@ func TestStagingPushRunCancelledRunWithTimedOutJobSplits(t *testing.T) {
 	r.step(t)
 	requirePushRunUnknownSplit(t, r)
 }
+
+// timeoutReadOnce is GitHub's job list confirming a job's timeout at the first read alone: a later
+// read cannot read the job's annotations, so the job reads cancelled.
+type timeoutReadOnce struct {
+	mergebot.StagingReads
+	read bool
+}
+
+func (g *timeoutReadOnce) RunJobs(ctx context.Context, repo string, run int64) ([]mergebot.RunJob, error) {
+	jobs, err := g.StagingReads.RunJobs(ctx, repo, run)
+	for i := range jobs {
+		if g.read && jobs[i].Conclusion == "timed_out" {
+			jobs[i].Conclusion = "cancelled"
+		}
+	}
+	g.read = true
+	return jobs, err
+}
+
+// The bot judges a cancelled run from the jobs read that confirmed its timeout, so a later read
+// that cannot confirm it does not turn the failed test work into a restart.
+func TestStagingPushRunKeepsATimeoutItConfirmedOnce(t *testing.T) {
+	t.Parallel()
+	r, d := pushStagingRig(t)
+	d.completed, d.conclusion = true, "cancelled"
+	r.g.jobs[100] = []mergebot.RunJob{
+		{Name: mergebot.CIOKCheck, Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1},
+		{Name: "slow test", Status: "completed", Conclusion: "timed_out"},
+		{Name: "cancelled sibling", Status: "completed", Conclusion: "cancelled"},
+	}
+	r.b.StagingGitHub = &timeoutReadOnce{StagingReads: r.g}
+	r.step(t)
+	requirePushRunUnknownSplit(t, r)
+}

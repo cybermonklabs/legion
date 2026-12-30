@@ -398,6 +398,16 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 }
 
 func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push StagingPush, dbNow time.Time, cache *causeCache) (bool, error) {
+	if len(push.Cancelled) > 0 {
+		// The bot stored this push's lost work and stopped before the next push or the end: it
+		// finishes that recovery from the stored work, with no read of GitHub. A stored cause of
+		// the run means the judge sent the failed tests to run again.
+		reason := PushOutsideCancel
+		if push.Judged {
+			reason = PushRunsAgain
+		}
+		return b.cancelStaging(ctx, s, push, push.Cancelled, reason)
+	}
 	runs, completionErr := b.StagingGitHub.EventRuns(ctx, s.Repo, s.SHA, StagingRunEvent)
 	var pushRun StagingRun
 	if completionErr == nil {
@@ -452,14 +462,14 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 	}
 	if noResult && cievidence.Conclusion(pushRun.Conclusion) == cievidence.ConclusionCancelled && slices.ContainsFunc(jobs, func(job RunJob) bool { return cievidence.Conclusion(job.Conclusion).IsExactTimeout() }) {
 		// GitHub cancels a job at its time limit and then ends the run cancelled: a confirmed
-		// timeout there is failed test work, so the run is a result, and its end is stored as any
-		// result's is before the bot judges it.
+		// timeout there is failed test work, so the run is a result. Its end is stored as any
+		// result's is, and the bot judges it from this jobs read, which confirmed the timeout.
 		noResult = false
 		if push.CompletedAt.IsZero() {
-			if _, err := b.Stagings.RecordStagingCompletion(ctx, s.Repo, s.ID, push.N, push.Run); err != nil {
-				return false, err
+			if recorded, err := b.Stagings.RecordStagingCompletion(ctx, s.Repo, s.ID, push.N, push.Run); err != nil || !recorded {
+				return stagingCAS(recorded, err)
 			}
-			return true, nil
+			push.CompletedAt = dbNow
 		}
 	}
 	evidenceRun := GroupRun{ID: push.Run, Attempt: 1, HeadSHA: s.SHA, BaseSHA: s.BaseSHA}

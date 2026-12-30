@@ -173,6 +173,54 @@ func TestMergeBotStagingResumesAfterAStopAt(t *testing.T) {
 	}
 }
 
+// A recovery that stopped after it stored its lost work, and before its next push, is finished at
+// the next step from that stored work, with no read of GitHub: here the run listing then omits the
+// run, which a read would record as the work "start". A lost run's next push is an outside
+// cancel's; failed tests that the judge sent to run again keep that reason.
+func TestMergeBotStagingResumesARecoveryFromItsStoredWork(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, reason, work string
+		seed               func(r *stagingRig)
+	}{
+		{"lost_run", mergebot.PushOutsideCancel, "workflow (startup_failure)", func(r *stagingRig) {
+			r.d.ended = map[int64]string{100: "startup_failure"}
+			r.g.jobs[100] = []mergebot.RunJob{}
+		}},
+		{"runs_again", mergebot.PushRunsAgain, "stopped sibling", func(r *stagingRig) {
+			r.d.ended = map[int64]string{100: "failure"}
+			r.g.jobs[100] = append(pushRedJobs(), mergebot.RunJob{Name: "stopped sibling", HeadSHA: "sha", Status: "completed", Conclusion: "cancelled"})
+			file := []byte(`{"version":2,"complete":true,"global_names":["MODULE.bazel"],"global_suffixes":[".bzl"],"global_dirs":[".github/workflows"],"packages":["","unrelated"],"targets":[{"label":"//unrelated:y_test","status":"FAILED","inputs":["unrelated/BUILD.bazel","unrelated/y.go"]}]}`)
+			r.g.failures[100] = mergebot.RunFailures{Jobs: failureEntries(file), Cancelled: true}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newStagingRig(t)
+			r.g.jobs[200] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "in_progress"}}
+			tc.seed(r)
+			stop := &stagingStop{at: "after_observe_cancels"}
+			r.b.Stagings = &stoppingStagingStore{StagingStore: r.s, stop: stop}
+			for range 3 {
+				if r.step(t); stop.hit {
+					break
+				}
+			}
+			if s := r.first(t); !stop.hit || len(s.Pushes) != 1 || s.Cancels[tc.work] != 1 || len(s.Cancels) != 1 {
+				t.Fatalf("the recovery did not stop after it stored its work: hit=%t %+v", stop.hit, s)
+			}
+			r.g.noRuns = true
+			if _, err := r.p.Exec(t.Context(), `update merge_bot_staging_pushes set sent_at=now()-interval '11 minutes'`); err != nil {
+				t.Fatal(err)
+			}
+			r.step(t)
+			if s := r.first(t); s.Verdict != "" || len(s.Pushes) != 2 || s.Pushes[1].Reason != tc.reason || s.Cancels[tc.work] != 1 || len(s.Cancels) != 1 {
+				t.Fatalf("the next step did not finish the stored recovery: %+v", s)
+			}
+		})
+	}
+}
+
 func TestMergeBotStagingTwoOverlappingPodsStartOneGroup(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
