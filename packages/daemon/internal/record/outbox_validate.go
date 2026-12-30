@@ -446,7 +446,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if err := namedClaim(value.Claim, issue); err != nil {
 			return err
 		}
-		if value.Session == "" || value.Text == "" {
+		if value.Start && (value.Session != "" || value.Decision != nil) {
+			return fmt.Errorf("the words of a start go to the session its claim runs when they are sent, and carry no session and no decision of their own")
+		}
+		if value.Session == "" && !value.Start || value.Text == "" {
 			return fmt.Errorf("a message for a released agent names the session it was handed off for and carries the text the agent is told")
 		}
 		if value.Decision != nil && value.Decision.ID == "" {
