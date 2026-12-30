@@ -381,7 +381,6 @@ var checkKinds = map[string]checkClass{
 	"outbox_task_reconciliations.outbox_task_reconciliations_legacy_subject_check": canonicalText,
 	"outbox_task_reconciliations.outbox_task_reconciliations_source_check":         numericInvariant,
 	"outbox_task_reconciliations.outbox_task_reconciliations_target_check":         numericInvariant,
-	"outbox_task_wake_sources.outbox_task_wake_sources_event_id_check":             numericInvariant,
 	"owner_lock_legacy_mark.owner_lock_legacy_mark_singleton_check":                singleton,
 	"people.people_check":                                                          rowInvariant,
 	"people.people_email_check":                                                    canonicalText,

@@ -27,21 +27,21 @@ The new event advances target history, `last_seq`, `last_event_at`, `updated_at`
 It can change list ordering and can make a conditional target write stale.
 It therefore exposes the timing of target reconciliation, although it carries no source metadata.
 
-The broker marks new dependency sources in their source transaction.
-Before a readable foreign pair sends its source receipt, the publisher commits that pair's legacy send mode.
-Both facts survive restart; an empty receipt set alone never classifies an older source as new.
-Each pair retains its original send mode, and a completed legacy pair is recognised only by its exact canonical wake in `published_destinations`.
+Before a readable foreign pair sends its wake under the source's receipt, the publisher commits that pair's inline wake, which survives restart.
+A completed inline pair is recognised only by its exact canonical wake in `published_destinations`.
 A refusal or `published_at` stamp does not prove that the pair received a wake.
-An unresolved hidden legacy pair remains owed until the privacy transition resolves it.
-An unresolved pair does not prevent resolved sibling targets from progressing.
+A private source whose pair has neither that receipt nor a target event always appends a target event, whether or not an inline wake is recorded.
+The recorded inline row becomes the mapped row in the transaction of the new event, so the pair keeps one row and gets at most one target event.
+The source event then owes that target nothing.
+An inline wake that was stored but whose answer was lost can be followed by the target's own wake; the target reads its current task state twice, which changes nothing.
 A busy pair defers its source owner without consuming a failed-send attempt or changing its retry schedule.
 After a successful scan, expiry pass and retry read, the publisher retries contention after at most 50 ms of scheduled service time; failures retain their normal backoff.
 An already-due stored retry waits 50 ms when the scan is contended, while an earlier future retry keeps its remaining delay.
 A mapped pair or a completed legacy pair with its association returns before target locks; a pair that still needs a write is read again under the bounded locks.
 The hidden-target lock probe restores its caller's exact lock timeout before appending, associating or committing the target.
-Read-only backlog resolution uses the same pair planner within its repeatable-read snapshot, taking no owner lock and writing no pair mode or target event.
+Read-only backlog resolution uses the same pair planner within its repeatable-read snapshot, taking no owner lock and writing no pair or target event.
 Pending target rows are read through `outbox_task_reconciliation_queue`, which holds exactly the unpublished mapped targets and their authoritative retry schedule.
-The mapping table, queue and mapping insert trigger are created in one migration after delivery state exists.
+The mapping table, its queue and the trigger that schedules a mapped pair, inserted or changed from an inline one, are created in one migration after delivery state exists.
 State changes refresh that membership by target id without changing the committed event.
 Older publishers continue to exclude pending rows.
 An activation barrier must separately exclude old writers, publishers and their in-flight sends before privacy changes; the pending marker establishes no such barrier.

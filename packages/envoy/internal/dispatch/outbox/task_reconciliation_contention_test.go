@@ -22,7 +22,7 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-func TestUnknownLegacyPairLeavesEligibleSiblingsResolved(t *testing.T) {
+func TestAHiddenSourceCompletesItsUnansweredInlinePairWithEverySibling(t *testing.T) {
 	t.Parallel()
 	scene := newPrivateRecordScene(t)
 	seedRecordProjects(t, scene.database)
@@ -35,29 +35,33 @@ func TestUnknownLegacyPairLeavesEligibleSiblingsResolved(t *testing.T) {
 	}
 	source := appendEvent(t, scene.database, scene.broker, model.Event{IssueKey: new("AA-1"), Type: report.TaskChangedEvent,
 		Actor: model.Actor{Kind: "system", ID: "writer"}, Payload: report.TaskChanged{Task: "work"}})
-	if _, err := scene.database.Pool.Exec(ctx, `insert into outbox_task_reconciliations (source_event_id, target_issue, legacy_subject)
-		values ($1, 'BB-1', 'notifications.dispatch.issue.BB.BB-1.workflow.task.dependency_changed')`, source.ID); err != nil {
-		t.Fatal(err)
-	}
+	recordInlineBB1Wake(t, scene.database, source.ID)
 	scene.outbox.deps.TaskPlanDependents = func(context.Context, store.Queryer, string) ([]string, error) {
 		return []string{"BB-1", "BB-2", "AA-2"}, nil
 	}
 	scene.scan(t).await(t)
-	var targetID int64
-	if err := scene.database.Pool.QueryRow(ctx, `select target_event_id from outbox_task_reconciliations where source_event_id = $1 and target_issue = 'BB-2'`, source.ID).Scan(&targetID); err != nil {
-		t.Fatalf("unresolved legacy sibling rolled back the eligible target: %v", err)
+	if sourceRow := readEventRow(t, scene.database, source.ID); sourceRow.publishedAt == nil || !slices.Contains(sourceRow.destinations, "private.AA.notifications.dispatch.issue.AA.AA-2.workflow.task.dependency_changed") {
+		t.Fatalf("the source was not published with its same-project wake: %+v", sourceRow)
 	}
-	if sourceRow := readEventRow(t, scene.database, source.ID); sourceRow.publishedAt != nil || !slices.Contains(sourceRow.destinations, "private.AA.notifications.dispatch.issue.AA.AA-2.workflow.task.dependency_changed") {
-		t.Fatalf("same-project sibling did not progress while legacy pair stayed owed: %+v", sourceRow)
+	var published []string
+	if err := scene.database.Pool.QueryRow(ctx, `select coalesce(array_agg(r.target_issue order by r.target_issue), '{}')
+		from outbox_task_reconciliations r join events e on e.id = r.target_event_id
+		where r.source_event_id = $1 and e.published_at is not null`, source.ID).Scan(&published); err != nil || !slices.Equal(published, []string{"BB-1", "BB-2"}) {
+		t.Fatalf("target events published for %v, want BB-1 and BB-2: %v", published, err)
 	}
-	scene.scan(t).await(t)
-	if readEventRow(t, scene.database, targetID).publishedAt == nil {
-		t.Fatal("eligible foreign sibling was not published")
-	}
+	var woken []string
 	for _, message := range streamMessages(t, scene.conn) {
-		if strings.HasSuffix(message.Subject, ".BB.BB-1.workflow.task.dependency_changed") {
-			t.Fatal("unresolved legacy pair published a replacement")
+		if !strings.HasPrefix(message.Subject, "private.BB.") {
+			continue
 		}
+		if recordEnvelope(t, message.Data).EventID == events.EnvelopeEventID(source.ID) {
+			t.Fatalf("the hidden source's event id reached %s", message.Subject)
+		}
+		woken = append(woken, message.Subject)
+	}
+	slices.Sort(woken)
+	if want := []string{"private.BB." + inlineBB1Wake, "private.BB.notifications.dispatch.issue.BB.BB-2.workflow.task.dependency_changed"}; !slices.Equal(woken, want) {
+		t.Fatalf("foreign wakes stored on %v, want %v", woken, want)
 	}
 }
 
@@ -279,7 +283,7 @@ func TestTaskWakePairResolutionUsesOnlyItsReadOnlySnapshot(t *testing.T) {
 	defer snapshot.Rollback(t.Context())
 	before, err := readTaskWakePlan(t.Context(), snapshot, source.ID, target, true)
 	if err != nil || before.mode != taskWakeAppend {
-		t.Fatalf("eligible hidden pair snapshot = %+v: %v", before, err)
+		t.Fatalf("hidden pair snapshot = %+v: %v", before, err)
 	}
 	var mappings, targets int
 	if err := snapshot.QueryRow(t.Context(), `select (select count(*) from outbox_task_reconciliations),
@@ -287,8 +291,12 @@ func TestTaskWakePairResolutionUsesOnlyItsReadOnlySnapshot(t *testing.T) {
 		t.Fatalf("snapshot resolution wrote mappings=%d targets=%d: %v", mappings, targets, err)
 	}
 	writer := poolguard.ForConcurrentWorker(t.Context())
-	if _, err := scene.database.Pool.Exec(writer, `insert into outbox_task_reconciliations (source_event_id, target_issue, legacy_subject)
-		values ($1, 'BB-1', 'notifications.dispatch.issue.BB.BB-1.workflow.task.dependency_changed')`, source.ID); err != nil {
+	var mapped model.Event
+	if err := pgx.BeginFunc(writer, scene.database.Pool, func(tx pgx.Tx) error {
+		var err error
+		mapped, err = appendTaskReconciliation(writer, tx, scene.broker, source.ID, target)
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
 	after, err := readTaskWakePlan(t.Context(), snapshot, source.ID, target, true)
@@ -298,8 +306,8 @@ func TestTaskWakePairResolutionUsesOnlyItsReadOnlySnapshot(t *testing.T) {
 	if err := snapshot.Rollback(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := readTaskWakePlan(t.Context(), scene.database.Pool, source.ID, target, true); !errors.Is(err, errLegacyTaskReconciliationUnknown) {
-		t.Fatalf("fresh snapshot did not see the unresolved legacy mode: %v", err)
+	if fresh, err := readTaskWakePlan(t.Context(), scene.database.Pool, source.ID, target, true); err != nil || fresh.mode != taskWakeMapped || fresh.targetID != mapped.ID {
+		t.Fatalf("fresh read did not see the mapped pair: %+v %v", fresh, err)
 	}
 }
 
@@ -412,7 +420,6 @@ func TestTaskReconciliationProbeRestoresTimeoutOnEveryEarlyExit(t *testing.T) {
 	for _, row := range []struct {
 		name      string
 		lock      func(context.Context, pgx.Tx, int64) error
-		unknown   bool
 		completed bool
 		legacy    bool
 		want      error
@@ -432,7 +439,6 @@ func TestTaskReconciliationProbeRestoresTimeoutOnEveryEarlyExit(t *testing.T) {
 			_, err := tx.Exec(ctx, `select id from event_delivery_state where id = $1 for update`, id)
 			return err
 		}},
-		{name: "legacy unknown", unknown: true, want: errLegacyTaskReconciliationUnknown},
 		{name: "completed wake association after probe", completed: true},
 		{name: "legacy completed wake association after probe", completed: true, legacy: true},
 	} {
@@ -442,11 +448,6 @@ func TestTaskReconciliationProbeRestoresTimeoutOnEveryEarlyExit(t *testing.T) {
 			seedRecordProjects(t, scene.database)
 			source := appendEvent(t, scene.database, scene.broker, model.Event{IssueKey: new("AA-1"), Type: report.TaskChangedEvent,
 				Actor: model.Actor{Kind: "system", ID: "writer"}, Payload: report.TaskChanged{Task: "work"}})
-			if row.unknown {
-				if _, err := scene.database.Pool.Exec(t.Context(), `delete from outbox_task_wake_sources where event_id = $1`, source.ID); err != nil {
-					t.Fatal(err)
-				}
-			}
 			if (row.completed && !row.legacy) || row.name == "authoritative source row busy" {
 				activateStateOnly(t, scene.database)
 			}

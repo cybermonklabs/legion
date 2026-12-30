@@ -127,10 +127,6 @@ func deliveryMappedSetup(t *testing.T, database *store.Store, mode string, histo
 			t.Fatal(err)
 		}
 	}
-	if _, err := database.Pool.Exec(t.Context(), `insert into outbox_task_wake_sources (event_id)
-		select id from events where issue_key = 'T-1' and seq > $1`, history); err != nil {
-		t.Fatal(err)
-	}
 	rows, err := database.Pool.Query(t.Context(), `select id from events where issue_key = 'T-1' and seq > $1 order by seq`, history)
 	if err != nil {
 		t.Fatal(err)

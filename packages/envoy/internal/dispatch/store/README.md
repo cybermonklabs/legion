@@ -653,7 +653,7 @@ The three `event_delivery*` views expose legacy rows without state during seedin
 They select by state-row presence, since a null `owed_keys` means that no snapshot is known.
 
 `outbox_task_reconciliation_queue` separately holds unpublished mapped pending target events, keyed by their target event id.
-The mapping insert and every state change refresh its authoritative retry time in the same transaction.
+Mapping a pair, by a new row or by the change of its inline row, and every state change refresh its authoritative retry time in the same transaction.
 Fresh, retry, owner-window and oldest reads use its indexes, so completed target history does not enter those reads.
 The task queue's covering schedule index `(next_attempt_at, id) include (owner)` bounds fresh and due ranges even when a completed burst leaves sparse index pages.
 Its covering owner index `(owner, id) include (next_attempt_at)` can avoid heap reads while the queue's pages are all-visible; lower visibility can still make another owner plan cheaper.
@@ -661,7 +661,7 @@ Migrations `20261229165838` and `20261229165922` build these non-unique indexes 
 They leave the original task indexes and ordinary `event_delivery_queue` unchanged; an image rollback needs no schema change, and their down files remove only the added performance indexes outside a transaction.
 The task-table down script also removes both added index versions, so the migration runner rebuilds the indexes after a table rollback and upgrade.
 The queue references the pair mapping, whose source and target references cascade on event deletion and truncation.
-The mapping, queue and source markers remain unreadable to `dispatch_reader`.
+The mapping and queue remain unreadable to `dispatch_reader`.
 
 Migration `20261229085819` creates the tables and keyed bridge, without rewriting event history.
 The leased boot repair `seed-event-delivery-state` calls `events.SeedDeliveryState` in pages of 500, each transaction below a proven event horizon; `event_delivery_rollout.cursor_id` resumes it.

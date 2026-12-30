@@ -8,7 +8,7 @@ paths: [packages/envoy/internal/dispatch/store, packages/envoy/internal/dispatch
 The store owns event delivery state, its outstanding queue, publication keys and rollout cursor.
 Migration `20261229085819` keeps the legacy event columns through a transactional keyed bridge.
 The same delivery-state owner maintains mapped pending target schedules in a separate keyed queue.
-One migration creates pair mappings, their queue and the mapping insert trigger after delivery state exists.
-The queue, pair mappings and source markers expose no columns to `dispatch_reader`.
+One migration creates pair mappings, their queue and the trigger that schedules a mapped pair after delivery state exists.
+The queue and pair mappings expose no columns to `dispatch_reader`.
 Bounded seeding runs as a leased boot repair through the events package's safe horizon.
 The store README defines the three release gates and the measurement procedure.

@@ -132,13 +132,16 @@ func TestTaskReconciliationRechecksPairAfterItsSnapshotPlan(t *testing.T) {
 			if stateOnly {
 				deliveryTable = "event_delivery_state"
 			}
-			for _, change := range []string{"mapping", "completion"} {
+			for _, change := range []string{"mapping", "mapping of a recorded inline wake", "completion"} {
 				t.Run(change, func(t *testing.T) {
 					t.Parallel()
 					scene := newPrivateRecordScene(t)
 					seedRecordProjects(t, scene.database)
 					source := appendEvent(t, scene.database, scene.broker, model.Event{IssueKey: new("AA-1"), Type: report.TaskChangedEvent,
 						Actor: model.Actor{Kind: "system", ID: "writer"}, Payload: report.TaskChanged{Task: "work"}})
+					if change == "mapping of a recorded inline wake" {
+						recordInlineBB1Wake(t, scene.database, source.ID)
+					}
 					if stateOnly {
 						activateStateOnly(t, scene.database)
 					}
@@ -174,8 +177,7 @@ func TestTaskReconciliationRechecksPairAfterItsSnapshotPlan(t *testing.T) {
 					}()
 					testwait.Receive(t, "snapshot plan completed before bounded lock probes", pause.started)
 					var targetID int64
-					const canonical = "notifications.dispatch.issue.BB.BB-1.workflow.task.dependency_changed"
-					if change == "mapping" {
+					if change != "completion" {
 						if err := pgx.BeginFunc(t.Context(), scene.database.Pool, func(tx pgx.Tx) error {
 							target, err := appendTaskReconciliation(t.Context(), tx, scene.broker, source.ID, taskDependentIssue{project: "BB", issue: "BB-1"})
 							targetID = target.ID
@@ -183,7 +185,7 @@ func TestTaskReconciliationRechecksPairAfterItsSnapshotPlan(t *testing.T) {
 						}); err != nil || targetID == 0 {
 							t.Fatalf("competing mapping did not commit its target: %d %v", targetID, err)
 						}
-					} else if _, err := scene.database.Pool.Exec(t.Context(), `update `+deliveryTable+` set published_destinations = array[$2::text] where id = $1`, source.ID, canonical); err != nil {
+					} else if _, err := scene.database.Pool.Exec(t.Context(), `update `+deliveryTable+` set published_destinations = array[$2::text] where id = $1`, source.ID, inlineBB1Wake); err != nil {
 						t.Fatal(err)
 					}
 					assertTaskQueueInvariant(t, scene.database)
@@ -205,11 +207,11 @@ func TestTaskReconciliationRechecksPairAfterItsSnapshotPlan(t *testing.T) {
 						from outbox_task_reconciliations where source_event_id = $1 and target_issue = 'BB-1'`, source.ID).Scan(&mapped, &legacy, &mappings, &targets, &sequence); err != nil {
 						t.Fatal(err)
 					}
-					if change == "mapping" {
+					if change != "completion" {
 						if mapped == nil || *mapped != targetID || legacy != nil || mappings != 1 || targets != 1 || sequence != 1 {
 							t.Fatalf("competing target changed: mapped=%v legacy=%v mappings=%d targets=%d sequence=%d", mapped, legacy, mappings, targets, sequence)
 						}
-					} else if mapped != nil || legacy == nil || *legacy != canonical || mappings != 1 || targets != 0 || sequence != 0 {
+					} else if mapped != nil || legacy == nil || *legacy != inlineBB1Wake || mappings != 1 || targets != 0 || sequence != 0 {
 						t.Fatalf("completed wake minted work instead of its association: mapped=%v legacy=%v mappings=%d targets=%d sequence=%d", mapped, legacy, mappings, targets, sequence)
 					}
 					if taskWakeEventVersion(t, scene.database, source.ID) != committed {

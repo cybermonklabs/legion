@@ -399,6 +399,7 @@ A private source in another project creates a separate event owned by the target
 That event advances the target's history, `last_seq`, `last_event_at` and `updated_at`, can affect list order and can make a write using an earlier `expected_sequence` return `ISSUE_CHANGED` or a verified close return `CLOSE_REVISION_STALE`.
 The wake reveals the time of target reconciliation and carries no source issue, actor or receipt.
 Same-project and public-source wakes keep their source event identity.
+When the source project turns private before its wake is confirmed, the target can get a second wake, under its own event.
 Both the default daemon and a daemon scoped to a project consume that project's private issue family.
 The listener and client reject a private frame whose wrapper, subject and payload disagree about its target.
 

@@ -1397,7 +1397,7 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 				var buildErr error
 				if deps.snapshot != nil {
 					destinations, buildErr = readTaskWakeDestinations(ctx, db, event, targets)
-					if buildErr != nil && !errors.Is(buildErr, errLegacyTaskReconciliationUnknown) {
+					if buildErr != nil {
 						return buildErr
 					}
 				} else {

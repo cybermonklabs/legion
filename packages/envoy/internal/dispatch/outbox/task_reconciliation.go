@@ -22,16 +22,14 @@ import (
 const taskWakeRetryDelay = 50 * time.Millisecond
 
 var (
-	errLegacyTaskReconciliationUnknown = errors.New("legacy dependency wake completion is unknown; its privacy transition is not selected")
-	errTaskWakePairBusy                = errors.New("task dependency pair is busy")
-	errTaskWakeSourceBusy              = errors.New("task dependency source completion is busy")
+	errTaskWakePairBusy   = errors.New("task dependency pair is busy")
+	errTaskWakeSourceBusy = errors.New("task dependency source completion is busy")
 )
 
 type taskWakePair struct {
 	published []string
 	targetID  *int64
 	legacy    *string
-	eligible  bool
 }
 
 type taskWakeMode uint8
@@ -50,28 +48,24 @@ type taskWakePlan struct {
 	recorded  bool
 }
 
-func planTaskWake(pair taskWakePair, target taskDependentIssue, hidden bool) (taskWakePlan, error) {
+func planTaskWake(pair taskWakePair, target taskDependentIssue, hidden bool) taskWakePlan {
 	if pair.targetID != nil {
-		return taskWakePlan{mode: taskWakeMapped, targetID: *pair.targetID}, nil
+		return taskWakePlan{mode: taskWakeMapped, targetID: *pair.targetID}
 	}
 	if !hidden {
-		return taskWakePlan{mode: taskWakeInline}, nil
+		return taskWakePlan{mode: taskWakeInline}
 	}
 	subject := contracts.DispatchIssueSubject(target.project, target.issue, report.TaskDependencyChangedEvent)
 	if reached, ok := reachedTaskWake(pair.published, subject); ok {
-		return taskWakePlan{mode: taskWakeComplete, completed: reached, recorded: pair.legacy != nil}, nil
+		return taskWakePlan{mode: taskWakeComplete, completed: reached, recorded: pair.legacy != nil}
 	}
-	if pair.legacy != nil || !pair.eligible {
-		return taskWakePlan{}, errLegacyTaskReconciliationUnknown
-	}
-	return taskWakePlan{mode: taskWakeAppend}, nil
+	return taskWakePlan{mode: taskWakeAppend}
 }
 
 func readTaskWakePlan(ctx context.Context, snapshot store.Queryer, sourceID int64, target taskDependentIssue, hidden bool) (taskWakePlan, error) {
 	var pair taskWakePair
 	rows, err := snapshot.Query(ctx, `
-		select e.published_destinations, exists (select from outbox_task_wake_sources s where s.event_id = e.id),
-			r.target_event_id, r.legacy_subject
+		select e.published_destinations, r.target_event_id, r.legacy_subject
 		from event_delivery e left join outbox_task_reconciliations r on r.source_event_id = e.id and r.target_issue = $2
 		where e.id = $1
 	`, sourceID, target.issue)
@@ -80,13 +74,13 @@ func readTaskWakePlan(ctx context.Context, snapshot store.Queryer, sourceID int6
 	}
 	pair, err = pgx.CollectExactlyOneRow(rows, func(row pgx.CollectableRow) (taskWakePair, error) {
 		var pair taskWakePair
-		err := row.Scan(&pair.published, &pair.eligible, &pair.targetID, &pair.legacy)
+		err := row.Scan(&pair.published, &pair.targetID, &pair.legacy)
 		return pair, err
 	})
 	if err != nil {
 		return taskWakePlan{}, err
 	}
-	return planTaskWake(pair, target, hidden)
+	return planTaskWake(pair, target, hidden), nil
 }
 
 func readTaskWakePair(ctx context.Context, tx pgx.Tx, sourceID int64, issue string) (taskWakePair, error) {
@@ -100,14 +94,10 @@ func readTaskWakePair(ctx context.Context, tx pgx.Tx, sourceID int64, issue stri
 		}
 		return pair, fmt.Errorf("lock legacy dependency source: %w", err)
 	}
-	err := tx.QueryRow(ctx, `select d.published_destinations,
-		exists (select from outbox_task_wake_sources s where s.event_id = d.id)
-		from event_delivery_state d where d.id = $1 for no key update of d nowait`,
-		sourceID).Scan(&pair.published, &pair.eligible)
+	err := tx.QueryRow(ctx, `select published_destinations from event_delivery_state where id = $1 for no key update nowait`,
+		sourceID).Scan(&pair.published)
 	if errors.Is(err, pgx.ErrNoRows) {
-		err = tx.QueryRow(ctx, `select e.published_destinations,
-			exists (select from outbox_task_wake_sources s where s.event_id = e.id)
-			from events e where e.id = $1`, sourceID).Scan(&pair.published, &pair.eligible)
+		err = tx.QueryRow(ctx, `select published_destinations from events where id = $1`, sourceID).Scan(&pair.published)
 	}
 	if err != nil {
 		if taskWakeLockBusy(err) {
@@ -178,10 +168,7 @@ func appendTaskReconciliation(ctx context.Context, tx pgx.Tx, broker *events.Bro
 		}
 		return model.Event{}, err
 	}
-	plan, err = planTaskWake(pair, target, true)
-	if err != nil {
-		return model.Event{}, err
-	}
+	plan = planTaskWake(pair, target, true)
 	switch plan.mode {
 	case taskWakeMapped:
 		return model.Event{}, nil
@@ -199,7 +186,11 @@ func appendTaskReconciliation(ctx context.Context, tx pgx.Tx, broker *events.Bro
 	if err != nil {
 		return model.Event{}, err
 	}
-	if _, err := tx.Exec(ctx, `insert into outbox_task_reconciliations (source_event_id, target_issue, target_event_id) values ($1, $2, $3)`, sourceID, target.issue, targetEvent.ID); err != nil {
+	mapTarget := `insert into outbox_task_reconciliations (source_event_id, target_issue, target_event_id) values ($1, $2, $3)`
+	if pair.legacy != nil {
+		mapTarget = `update outbox_task_reconciliations set target_event_id = $3, legacy_subject = null where source_event_id = $1 and target_issue = $2`
+	}
+	if _, err := tx.Exec(ctx, mapTarget, sourceID, target.issue, targetEvent.ID); err != nil {
 		return model.Event{}, err
 	}
 	return targetEvent, nil
@@ -210,9 +201,8 @@ func retainLegacyTaskWake(ctx context.Context, tx pgx.Tx, sourceID int64, target
 	if err != nil {
 		return false, err
 	}
-	plan, err := planTaskWake(pair, target, false)
-	if err != nil || plan.mode != taskWakeInline {
-		return false, err
+	if planTaskWake(pair, target, false).mode != taskWakeInline {
+		return false, nil
 	}
 	if pair.legacy == nil {
 		subject := contracts.DispatchIssueSubject(target.project, target.issue, report.TaskDependencyChangedEvent)

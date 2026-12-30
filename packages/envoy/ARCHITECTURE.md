@@ -371,7 +371,9 @@ The three share one module, which pins their dependency versions, and one image;
   A private source in a different project appends genuine target-owned reconciliation work with a durable internal association; its receipt and time come from that event.
   The event advances the target issue's sequence, history and update time, can reorder lists and can invalidate a conditional write.
   It carries no source metadata, but its time still reveals target reconciliation.
-  Source eligibility and each foreign pair's legacy or target send mode are committed before publication and survive restart.
+  Each foreign pair's inline wake or target event is committed before that wake is sent and survives restart.
+  A private source whose wake has no exact receipt in `published_destinations` always gets a target event, and a pair recorded with an inline wake becomes that event's mapped pair in the same transaction.
+  An inline wake that was stored but whose answer was lost can therefore be followed by the target's own wake, which only makes the target read its task state again.
   Older publishers exclude pending target rows; activation must separately exclude old writers, publishers and their outstanding sends.
   Both daemon intake modes, session filters and strict listener readers accept that private lane only for its authorized project.
 
@@ -396,7 +398,7 @@ The three share one module, which pins their dependency versions, and one image;
   Readers use `event_delivery`, `event_delivery_outstanding` and `event_delivery_published`; state-row presence chooses the delivery values, preserving a null owed snapshot.
   Pending commands stay outside the queue, and events complete on insert never enter it.
   Mapped pending target reconciliations use `outbox_task_reconciliation_queue`, whose membership and retry schedule follow authoritative delivery state.
-  The mapping insert schedules its target in the same transaction, and completed targets leave that queue without changing the event.
+  Mapping a pair, by a new row or by the change of its inline row, schedules its target in the same transaction, and completed targets leave that queue without changing the event.
   Its source and target foreign keys remove mappings and queue rows when the event log is deleted or truncated.
   The append writes state in its transaction, and a keyed bridge copies an older build's event writes in that same transaction.
   The `seed-event-delivery-state` boot repair copies at most 500 rows per transaction below the safe event horizon and resumes its stored cursor after a restart.

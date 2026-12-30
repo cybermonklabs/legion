@@ -2,7 +2,6 @@ package outbox
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"testing"
 
@@ -24,7 +23,7 @@ func TestDeliveryStateTaskResolutionUsesOnlyItsReadOnlySnapshot(t *testing.T) {
 	if _, err := database.Pool.Exec(t.Context(), `update projects set visibility = case key when 'AA' then 'private' else 'public' end;
 		insert into issues (key, project_key, number, title, created_by, rank) values
 		('AA-2', 'AA', 2, 'Same project', '{"kind":"user","id":"alice"}', 'V'),
-		('BB-2', 'BB', 2, 'Eligible foreign target', '{"kind":"user","id":"alice"}', 'V')`); err != nil {
+		('BB-2', 'BB', 2, 'Unrecorded foreign target', '{"kind":"user","id":"alice"}', 'V')`); err != nil {
 		t.Fatal(err)
 	}
 	broker := events.NewBroker()
@@ -73,8 +72,7 @@ func TestDeliveryStateTaskResolutionUsesOnlyItsReadOnlySnapshot(t *testing.T) {
 		if err := resolveDestinations(t.Context(), deps, []*batchEvent{item}); err != nil {
 			t.Fatal(err)
 		}
-		if visibility == model.ProjectPrivate && !errors.Is(item.resolveErr, errLegacyTaskReconciliationUnknown) ||
-			visibility == model.ProjectPublic && item.resolveErr != nil {
+		if item.resolveErr != nil {
 			t.Fatalf("snapshot visibility %q resolved with %v", visibility, item.resolveErr)
 		}
 		var subjects []string
@@ -87,59 +85,127 @@ func TestDeliveryStateTaskResolutionUsesOnlyItsReadOnlySnapshot(t *testing.T) {
 		return subjects
 	}
 	first := begin()
-	want := []string{
-		contracts.DispatchIssueSubject("BB", "BB-2", report.TaskDependencyChangedEvent),
-		contracts.PrivateSubject("AA", contracts.DispatchIssueSubject("AA", "AA-2", report.TaskDependencyChangedEvent)),
-	}
-	slices.Sort(want)
+	want := []string{contracts.PrivateSubject("AA", contracts.DispatchIssueSubject("AA", "AA-2", report.TaskDependencyChangedEvent))}
 	if got := resolve(first); !slices.Equal(got, want) {
-		t.Fatalf("hidden source owes %v, want eligible foreign and same-project targets %v", got, want)
+		t.Fatalf("hidden source owes %v, want its same-project target alone %v", got, want)
 	}
 	if fingerprint() != before {
 		t.Fatal("read-only resolution changed delivery rows, pair identity, target sequence or the event id sequence")
 	}
 	writer := poolguard.ForConcurrentWorker(t.Context())
-	if _, err := database.Pool.Exec(writer, `update event_delivery_state set published_destinations = array[$2::text] where id = $1`, source.ID, want[0]); err != nil {
+	if _, err := database.Pool.Exec(writer, `update projects set visibility = 'public' where key = 'AA'`); err != nil {
 		t.Fatal(err)
 	}
-	afterWrite := fingerprint()
 	if got := resolve(first); !slices.Equal(got, want) {
-		t.Fatalf("one snapshot mixed later completion into %v, want %v", got, want)
-	}
-	if fingerprint() != afterWrite {
-		t.Fatal("snapshot resolution changed history after the completion write")
+		t.Fatalf("one snapshot mixed later visibility into %v, want %v", got, want)
 	}
 	if err := first.Rollback(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	second := begin()
-	want = want[1:]
-	if got := resolve(second); !slices.Equal(got, want) {
-		t.Fatalf("next snapshot owes %v, want completed foreign pair removed from %v", got, want)
+	want = []string{
+		contracts.DispatchIssueSubject("AA", "AA-2", report.TaskDependencyChangedEvent),
+		inlineBB1Wake,
+		contracts.DispatchIssueSubject("BB", "BB-2", report.TaskDependencyChangedEvent),
 	}
-	if _, err := database.Pool.Exec(writer, `update projects set visibility = 'public' where key = 'AA'`); err != nil {
+	if got := resolve(second); !slices.Equal(got, want) {
+		t.Fatalf("next snapshot owes %v, want every wake of a public source %v", got, want)
+	}
+	if err := pgx.BeginFunc(writer, database.Pool, func(tx pgx.Tx) error {
+		_, err := appendTaskReconciliation(writer, tx, broker, source.ID, taskDependentIssue{project: "BB", issue: "BB-1"})
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
-	afterWrite = fingerprint()
+	afterWrite := fingerprint()
 	if got := resolve(second); !slices.Equal(got, want) {
-		t.Fatalf("one snapshot mixed later visibility into %v, want %v", got, want)
+		t.Fatalf("one snapshot mixed a later mapping into %v, want %v", got, want)
 	}
 	if err := second.Rollback(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	third := begin()
-	want = []string{
-		contracts.DispatchIssueSubject("AA", "AA-2", report.TaskDependencyChangedEvent),
-		contracts.DispatchIssueSubject("BB", "BB-1", report.TaskDependencyChangedEvent),
-		contracts.DispatchIssueSubject("BB", "BB-2", report.TaskDependencyChangedEvent),
-	}
+	want = slices.Delete(want, 1, 2)
 	if got := resolve(third); !slices.Equal(got, want) {
-		t.Fatalf("next snapshot owes %v, want current public pair modes %v", got, want)
+		t.Fatalf("next snapshot owes %v, want the mapped pair removed from %v", got, want)
 	}
 	if err := third.Rollback(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	if fingerprint() != afterWrite {
 		t.Fatal("snapshot resolution wrote outside its read-only transaction")
+	}
+}
+
+func TestReadingAndSendingResolveTheSameWakesOfASource(t *testing.T) {
+	t.Parallel()
+	database, broker := storetest.Open(t), events.NewBroker()
+	seedRecordProjects(t, database)
+	if _, err := database.Pool.Exec(t.Context(), `update projects set visibility = 'public' where key = 'BB'`); err != nil {
+		t.Fatal(err)
+	}
+	target := taskDependentIssue{project: "BB", issue: "BB-1"}
+	for _, visibility := range []string{model.ProjectPublic, model.ProjectPrivate} {
+		for _, pair := range []struct {
+			name, published, refused string
+			inline, mapped           bool
+		}{
+			{name: "no recorded pair"},
+			{name: "published wake with no recorded pair", published: inlineBB1Wake},
+			{name: "inline pair with no answer", inline: true},
+			{name: "inline pair refused for good", inline: true, refused: inlineBB1Wake},
+			{name: "inline pair published", inline: true, published: inlineBB1Wake},
+			{name: "mapped pair", mapped: true},
+		} {
+			source := appendEvent(t, database, broker, model.Event{IssueKey: new("AA-1"), Type: report.TaskChangedEvent,
+				Actor: model.Actor{Kind: "system", ID: "source"}, Payload: report.TaskChanged{Task: "work"}})
+			if pair.inline {
+				recordInlineBB1Wake(t, database, source.ID)
+			}
+			if pair.mapped {
+				if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+					_, err := appendTaskReconciliation(t.Context(), tx, broker, source.ID, target)
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := database.Pool.Exec(t.Context(), `update events set
+				published_destinations = case when $2 = '' then '{}'::text[] else array[$2::text] end,
+				refused_destinations = case when $3 = '' then '{}'::jsonb else jsonb_build_object($3::text, 'refused') end where id = $1`,
+				source.ID, pair.published, pair.refused); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := database.Pool.Exec(t.Context(), `update projects set visibility = $1 where key = 'AA'`, visibility); err != nil {
+				t.Fatal(err)
+			}
+			item, _, err := Envelope(source, "", visibility)
+			if err != nil {
+				t.Fatal(err)
+			}
+			event := &batchEvent{pendingEvent: pendingEvent{event: source}, item: item}
+			subjects := func(destinations []destination, err error) []string {
+				t.Helper()
+				if err != nil {
+					t.Fatalf("%s of a %s source: %v", pair.name, visibility, err)
+				}
+				var subjects []string
+				for _, dest := range destinations {
+					subjects = append(subjects, dest.subject)
+				}
+				return subjects
+			}
+			before := subjects(readTaskWakeDestinations(t.Context(), database.Pool, event, []taskDependentIssue{target}))
+			sent := subjects(taskWakeDestinations(t.Context(), Deps{Store: database, Broker: broker}, event, []taskDependentIssue{target}))
+			after := subjects(readTaskWakeDestinations(t.Context(), database.Pool, event, []taskDependentIssue{target}))
+			var want []string
+			if visibility == model.ProjectPublic && !pair.mapped {
+				want = []string{inlineBB1Wake}
+			}
+			if !slices.Equal(before, want) || !slices.Equal(sent, want) || !slices.Equal(after, want) {
+				t.Errorf("%s of a %s source: the read answers %v, the send %v and the read after it %v, want %v",
+					pair.name, visibility, before, sent, after, want)
+			}
+		}
 	}
 }

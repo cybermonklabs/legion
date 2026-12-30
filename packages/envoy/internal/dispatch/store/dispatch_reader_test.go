@@ -76,7 +76,6 @@ var readerTaskReconciliationWithheld = []string{
 	"outbox_task_reconciliations.source_event_id",
 	"outbox_task_reconciliations.target_event_id",
 	"outbox_task_reconciliations.target_issue",
-	"outbox_task_wake_sources.event_id",
 }
 
 var readerColumnsOfReplacedTexts = []string{
@@ -527,7 +526,7 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 			if err := readAs(t, tx, role, binding); !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
 				t.Errorf("%s as a member of dispatch_reader: %v, want permission denied", binding, err)
 			}
-			for _, table := range []string{"outbox_task_reconciliation_queue", "outbox_task_reconciliations", "outbox_task_wake_sources"} {
+			for _, table := range []string{"outbox_task_reconciliation_queue", "outbox_task_reconciliations"} {
 				query := "select * from public." + table + " limit 1"
 				if err := readAs(t, tx, role, query); !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
 					t.Errorf("%s as a member of dispatch_reader: %v, want permission denied", query, err)

@@ -150,12 +150,12 @@ func TestDeliveryStateMigrationsRetryEventWritersWithoutBlockingReaders(t *testi
 				if err := database.Pool.QueryRow(ctx, `select array_agg(conrelid::regclass::text || '.' || a.attname order by conrelid::regclass::text, a.attname)
 					from pg_constraint c join pg_attribute a on a.attrelid = c.conrelid and a.attnum = c.conkey[1]
 					where c.contype = 'f' and c.confrelid = 'events'::regclass
-					and c.conrelid in ('outbox_task_wake_sources'::regclass, 'outbox_task_reconciliations'::regclass)
+					and c.conrelid = 'outbox_task_reconciliations'::regclass
 					and c.confkey = array[(select attnum from pg_attribute where attrelid = 'events'::regclass and attname = 'id')]
 					and c.convalidated and c.confdeltype = 'c'`).Scan(&foreignKeys); err != nil {
 					t.Fatal(err)
 				}
-				want := []string{"outbox_task_reconciliations.source_event_id", "outbox_task_reconciliations.target_event_id", "outbox_task_wake_sources.event_id"}
+				want := []string{"outbox_task_reconciliations.source_event_id", "outbox_task_reconciliations.target_event_id"}
 				if !slices.Equal(foreignKeys, want) {
 					t.Fatalf("event foreign keys %v, want %v", foreignKeys, want)
 				}

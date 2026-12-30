@@ -214,13 +214,6 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 			on conflict (id) do nothing
 		), marked as (
 			insert into event_recipients_written (event_id) select id from appended
-		), wake_source as (
-			insert into outbox_task_wake_sources (event_id)
-			select id from appended
-			where $4 in ('workflow.task.changed', 'workflow.task.github_readiness.changed',
-				'workflow.report.accepted', 'plan.recorded', 'issue.closed',
-				'issue.pull_request_attribution_changed', 'pull_request.finalized')
-			   or ($4 = 'issue.updated' and $6::jsonb->'changed' ?| array['status', 'blocked_by'])
 		), issue as (
 			update issues set last_seq = appended.seq, last_event_at = appended.created_at, last_event_at_seq = appended.seq,
 				updated_at = greatest(issues.updated_at, appended.created_at)
