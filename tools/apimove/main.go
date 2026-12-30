@@ -156,10 +156,16 @@ func (l *loader) program() (*pkg, error) {
 
 func (rw *rewriter) prepare(root string) (fileChanges, error) {
 	result := fileChanges{}
+	source := rw.p.sourceLabel()
 	for _, f := range rw.p.files {
 		groups := make(map[string][]renderedDecl)
+		forwards := false
 		for _, d := range rw.p.decls {
 			if d.file != f {
+				continue
+			}
+			if rw.p.isRefusalForwardList(d) {
+				forwards = true
 				continue
 			}
 			piece, err := rw.fragment(d)
@@ -170,15 +176,15 @@ func (rw *rewriter) prepare(root string) (fileChanges, error) {
 			groups[name] = append(groups[name], piece)
 		}
 		for _, name := range sorted(groups) {
-			if name == "api" && len(groups) == 1 && unchanged(groups[name]) {
+			if name == source && len(groups) == 1 && !forwards && unchanged(groups[name]) {
 				continue
 			}
-			filename := filepath.Join(packageDir(root, name), f.name)
-			content, err := renderFile(rw.fset, f, name, groups[name])
+			filename := filepath.Join(rw.packageDir(root, name), f.name)
+			content, err := renderFile(rw.fset, f, filepath.Base(name), groups[name])
 			if err != nil {
 				return nil, fmt.Errorf("render %s: %w", filename, err)
 			}
-			if name != "api" {
+			if name != source {
 				if err := result.createOrMerge(filename, content); err != nil {
 					return nil, err
 				}
@@ -186,9 +192,12 @@ func (rw *rewriter) prepare(root string) (fileChanges, error) {
 				result[filename] = content
 			}
 		}
-		if _, stays := groups["api"]; !stays && len(groups) > 0 {
+		if _, stays := groups[source]; !stays && (len(groups) > 0 || forwards) {
 			result[filepath.Join(root, f.name)] = nil
 		}
+	}
+	if err := rw.addRefusalForwards(root, result); err != nil {
+		return nil, err
 	}
 	report, err := rw.moveTwinFiles(root, result)
 	rw.twinReport = report
@@ -200,6 +209,20 @@ func (rw *rewriter) prepare(root string) (fileChanges, error) {
 	}
 	if err := rw.addRegistration(root, result); err != nil {
 		return nil, err
+	}
+	if source == "core" {
+		if err := rw.rewriteCoreImporters(root, result); err != nil {
+			return nil, err
+		}
+		moduleDir := filepath.Join(rw.p.apiDir(root), "..", "..", "..")
+		err := errors.Join(
+			rw.rewriteIssueKeyCensus(root, moduleDir, result),
+			rw.rewriteRuntimeSourceEdits(root, moduleDir, result),
+		)
+		if err != nil {
+			return nil, err
+		}
+		return result, nil
 	}
 	if err := rw.rewriteExternal(root, result); err != nil {
 		return nil, err
@@ -222,6 +245,38 @@ func unchanged(parts []renderedDecl) bool {
 	return true
 }
 
+func (p *pkg) sourceLabel() string {
+	if strings.HasSuffix(p.path, "/api/core") {
+		return "core"
+	}
+	return "api"
+}
+
+func (p *pkg) serverName() string {
+	if p.sourceLabel() == "core" {
+		return "Server"
+	}
+	return "server"
+}
+
+func (p *pkg) apiPath() string {
+	if p.sourceLabel() == "core" {
+		return strings.TrimSuffix(p.path, "/core")
+	}
+	return p.path
+}
+
+func (p *pkg) apiDir(sourceDir string) string {
+	if sourceDir != "" && p.sourceLabel() == "core" {
+		return filepath.Dir(sourceDir)
+	}
+	return sourceDir
+}
+
+func (rw *rewriter) packageDir(root, name string) string {
+	return packageDir(rw.p.apiDir(root), name)
+}
+
 func packageDir(root, name string) string {
 	switch name {
 	case "api":
@@ -229,18 +284,18 @@ func packageDir(root, name string) string {
 	case "app":
 		return filepath.Join(filepath.Dir(root), "app")
 	default:
-		return filepath.Join(root, name)
+		return filepath.Join(root, filepath.FromSlash(name))
 	}
 }
 
 func (rw *rewriter) packagePath(name string) string {
 	if name == "app" {
-		return strings.TrimSuffix(rw.p.path, "/api") + "/app"
+		return strings.TrimSuffix(rw.p.apiPath(), "/api") + "/app"
 	}
 	if name == "api" {
-		return rw.p.path
+		return rw.p.apiPath()
 	}
-	return rw.p.path + "/" + name
+	return rw.p.apiPath() + "/" + name
 }
 
 func writeManifest(path string, rw *rewriter) error {
@@ -469,14 +524,14 @@ func buildConstraint(f *ast.File) string {
 // the names already declared there: package-level names under the package's own name, and the
 // methods and fields of each type T under "<package>.T". The methods of a package's Server also
 // count under "<package>.server", the namespace of the api server's methods that move there.
-func existingNames(apiDir string, placements map[*decl]string) (map[string]map[string]bool, error) {
+func existingNames(apiDir, source string, placements map[*decl]string) (map[string]map[string]bool, error) {
 	names := map[string]map[string]bool{}
 	if apiDir == "" {
 		return names, nil
 	}
 	packages := map[string]bool{}
 	for _, dest := range placements {
-		if dest != "api" && dest != "app" {
+		if dest != source && dest != "app" && dest != "api" {
 			packages[dest] = true
 		}
 	}
@@ -511,7 +566,7 @@ func existingNames(apiDir string, placements map[*decl]string) (map[string]map[s
 			if err != nil {
 				return nil, err
 			}
-			if file.Name.Name != pkg {
+			if file.Name.Name != filepath.Base(pkg) {
 				continue
 			}
 			for _, d := range file.Decls {

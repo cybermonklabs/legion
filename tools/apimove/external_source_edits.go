@@ -26,10 +26,14 @@ type runtimeSourceEdit struct {
 }
 
 func (rw *rewriter) rewriteRuntimeSourceEdits(root, moduleDir string, out fileChanges) error {
+	sourcePrefix := runtimeAPIPath
+	if rw.p.sourceLabel() == "core" {
+		sourcePrefix += "core/"
+	}
 	sources := map[string]*file{}
 	for _, source := range rw.p.files {
 		if _, changed := out[filepath.Join(root, source.name)]; changed {
-			sources[runtimeAPIPath+source.name] = source
+			sources[sourcePrefix+source.name] = source
 		}
 	}
 	if len(sources) == 0 {
@@ -171,7 +175,7 @@ func (rw *rewriter) relocateRuntimeSourceEdit(root, moduleDir string, out fileCh
 		if d.file != source {
 			continue
 		}
-		filename := filepath.Join(packageDir(root, rw.dest[d]), source.name)
+		filename := filepath.Join(rw.packageDir(root, rw.dest[d]), source.name)
 		files[targetPath(filename)] = out[filename]
 	}
 	targets := sorted(files)
@@ -209,7 +213,7 @@ func (rw *rewriter) relocateRuntimeSourceEdit(root, moduleDir string, out fileCh
 		}
 		return fail("anchor %q is outside a single declaration or import path", old)
 	}
-	filename := filepath.Join(packageDir(root, rw.dest[owner]), source.name)
+	filename := filepath.Join(rw.packageDir(root, rw.dest[owner]), source.name)
 	target := targetPath(filename)
 	targets = []string{target}
 	part, err := rw.fragment(owner)

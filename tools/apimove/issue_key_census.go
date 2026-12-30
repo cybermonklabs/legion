@@ -16,6 +16,7 @@ import (
 )
 
 func (rw *rewriter) rewriteIssueKeyCensus(root, moduleDir string, out fileChanges) error {
+	root = rw.p.apiDir(root)
 	// The census is one file, or a folder with one file per module (#16552). Either or both may be
 	// there; the rows of all of them are one census.
 	folder, err := filepath.Glob(filepath.Join(root, "testdata", "issue_key_census", "*.txt"))
@@ -76,6 +77,13 @@ func (rw *rewriter) rewriteIssueKeyCensus(root, moduleDir string, out fileChange
 				return fmt.Errorf("%s:%d: %q is not <request type> <JSON path> issue|none", path, number, strings.TrimSpace(line))
 			}
 			key := fields[0]
+			if rw.p.sourceLabel() == "core" {
+				if final := census.api[key]; final != "" && final != key {
+					return fmt.Errorf("%s:%d: issue-key census names %q, which moves to %q; update the census keys for the new package", path, number, key, final)
+				}
+				updated.WriteString(line)
+				continue
+			}
 			final, err := census.resolve(key)
 			if err != nil {
 				return fmt.Errorf("%s:%d: %w", path, number, err)

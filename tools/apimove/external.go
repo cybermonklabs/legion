@@ -311,11 +311,11 @@ func (rw *rewriter) externalFile(root, filename string, src []byte, targets map[
 	for _, dst := range sorted(uses) {
 		p := rw.packagePath(dst)
 		var alias string
-		local := dst != "api" && filepath.Dir(filename) == packageDir(root, dst) && parsed.Name.Name == dst
+		local := dst != "api" && filepath.Dir(filename) == rw.packageDir(root, dst) && parsed.Name.Name == filepath.Base(dst)
 		switch {
 		case dst == "api", local:
 		case len(imports[p]) == 0:
-			alias, err = freshAlias(dst)
+			alias, err = freshAlias(filepath.Base(dst))
 			if err != nil {
 				return nil, err
 			}
@@ -340,7 +340,7 @@ func (rw *rewriter) externalFile(root, filename string, src []byte, targets map[
 				if rename.spec == nil {
 					return nil, fmt.Errorf("dot import of %s prevents qualifying moved exports", p)
 				}
-				alias, err = freshAlias(dst)
+				alias, err = freshAlias(filepath.Base(dst))
 				if err != nil {
 					return nil, err
 				}

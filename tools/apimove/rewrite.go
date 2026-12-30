@@ -37,14 +37,20 @@ func newRewrite(p *pkg, fset *token.FileSet, placements map[*decl]string) (*rewr
 		names: map[types.Object]string{},
 	}
 	for _, d := range p.decls {
-		if !token.IsIdentifier(placements[d]) || placements[d] == "_" {
+		if !validMovePackage(placements[d]) {
 			return nil, fmt.Errorf("no valid destination for %s:%s", d.file.name, d.name())
 		}
-		if spec := typeSpec(d.node); spec != nil && spec.Name.Name == "server" {
+		if p.sourceLabel() == "core" && d.kind == "method" && d.recv == p.serverName() && placements[d] != "core" {
+			method := p.info.Defs[d.node.(*ast.FuncDecl).Name].(*types.Func)
+			if _, pointer := types.Unalias(method.Signature().Recv().Type()).(*types.Pointer); !pointer {
+				return nil, fmt.Errorf("%s: cannot move %s to %s without changing how its value receiver is copied", fset.Position(d.node.Pos()), d.name(), placements[d])
+			}
+		}
+		if spec := typeSpec(d.node); spec != nil && spec.Name.Name == p.serverName() {
 			rw.server = d
 		}
 	}
-	if rw.server != nil && rw.dest[rw.server] != "core" && rw.dest[rw.server] != "api" {
+	if rw.server != nil && rw.dest[rw.server] != "core" && !(p.sourceLabel() == "api" && rw.dest[rw.server] == "api") {
 		return nil, fmt.Errorf("server belongs in api/core, got %s", rw.dest[rw.server])
 	}
 	rw.wrapper = rw.server != nil && rw.dest[rw.server] == "api" && p.serverWrapper(rw.server) != nil
@@ -68,9 +74,17 @@ func newRewrite(p *pkg, fset *token.FileSet, placements map[*decl]string) (*rewr
 			used[scope][obj.Name()] = true
 		}
 	}
-	existing, err := existingNames(p.dir, placements)
+	existing, err := existingNames(p.apiDir(p.dir), p.sourceLabel(), placements)
 	if err != nil {
 		return nil, err
+	}
+	if p.sourceLabel() == "core" {
+		for _, d := range p.decls {
+			dest := placements[d]
+			if d.kind == "type" && d != rw.server && existing[dest][d.name()] {
+				delete(existing, dest+"."+d.name())
+			}
+		}
 	}
 	for scope, names := range existing {
 		if used[scope] == nil {
@@ -82,6 +96,9 @@ func newRewrite(p *pkg, fset *token.FileSet, placements map[*decl]string) (*rewr
 	}
 	export := map[types.Object]bool{}
 	for _, d := range p.decls {
+		if p.isRefusalForwardList(d) {
+			continue
+		}
 		ast.Inspect(d.node, func(node ast.Node) bool {
 			id, ok := node.(*ast.Ident)
 			if !ok {
@@ -128,7 +145,7 @@ func newRewrite(p *pkg, fset *token.FileSet, placements map[*decl]string) (*rewr
 			}
 			// A name an earlier move already declared in the destination package takes a suffix,
 			// and a name that another package now reads is exported.
-			collides := embedded[obj] == nil && rw.dest[d] != "api" && existing[rw.namespace(d, obj)][obj.Name()]
+			collides := embedded[obj] == nil && rw.dest[d] != p.sourceLabel() && existing[rw.namespace(d, obj)][obj.Name()]
 			exports := !obj.Exported() && embedded[obj] == nil &&
 				(export[obj] || isField(obj) && rw.sharedServerFields(d))
 			if !collides && !exports {
@@ -261,7 +278,7 @@ func (rw *rewriter) memberNameExists(d *decl, obj types.Object, name string) boo
 }
 
 func (rw *rewriter) sharedServerFields(d *decl) bool {
-	return d != nil && rw.dest[d] == "core" &&
+	return rw.p.sourceLabel() == "api" && d != nil && rw.dest[d] == "core" &&
 		(d == rw.server || strings.HasPrefix(d.name(), "server") && strings.HasSuffix(d.name(), "State"))
 }
 
@@ -330,7 +347,7 @@ func (rw *rewriter) renameDecl(d *decl, name string) string {
 }
 
 func (rw *rewriter) newReceiver(d *decl) string {
-	if d.recv == "server" {
+	if d.recv == rw.p.serverName() {
 		if rw.dest[d] == "api" {
 			return "server"
 		}
@@ -343,13 +360,13 @@ func (rw *rewriter) newReceiver(d *decl) string {
 }
 
 func (rw *rewriter) movingServer() bool {
-	return rw.server != nil && rw.dest[rw.server] == "core"
+	return rw.p.sourceLabel() == "api" && rw.server != nil && rw.dest[rw.server] == "core"
 }
 
 // serverMethods says whether methods of the api server move as methods of each destination's
 // Server: when this move takes the server to core, or when an earlier move already did.
 func (rw *rewriter) serverMethods() bool {
-	return rw.movingServer() || rw.wrapper
+	return rw.movingServer() || rw.wrapper || rw.server != nil && rw.p.sourceLabel() == "core"
 }
 
 func (rw *rewriter) fragment(d *decl) (renderedDecl, error) {
@@ -459,7 +476,7 @@ func (f *fragmentRewrite) qualifier(pkg *types.Package) string {
 		return ""
 	}
 	if pkg == f.p.types {
-		return f.qualify("api")
+		return f.qualify(f.p.sourceLabel())
 	}
 	if pkg.Path() == f.packagePath(f.pkg) {
 		// A package that an earlier move wrote is the destination itself.
@@ -472,7 +489,7 @@ func (f *fragmentRewrite) qualify(pkg string) string {
 	if pkg == f.pkg {
 		return ""
 	}
-	return f.importName(pkg, f.packagePath(pkg))
+	return f.importName(filepath.Base(pkg), f.packagePath(pkg))
 }
 
 func (f *fragmentRewrite) importName(hint, path string) string {
@@ -481,9 +498,13 @@ func (f *fragmentRewrite) importName(hint, path string) string {
 			return alias
 		}
 	}
+	relative, apiPackage := strings.CutPrefix(path, f.p.apiPath()+"/")
+	if parent, leaf, nested := strings.Cut(relative, "/"); apiPackage && nested && leaf == hint && f.takenPackageName(hint, path) {
+		hint = parent + exported(leaf)
+	}
 	base := "apiMove" + exported(hint)
 	alias := hint
-	if strings.HasPrefix(path, f.p.path+"/") && f.takenPackageName(hint, path) {
+	if apiPackage && f.takenPackageName(hint, path) {
 		// A package of the api move whose name another package of the api imports already
 		// takes keeps a name of its own in every file, so that two declarations of one file
 		// cannot give the one name to both.
@@ -499,19 +520,24 @@ func (f *fragmentRewrite) importName(hint, path string) string {
 	return alias
 }
 
-// takenPackageName says whether a package other than path that the api package, or a package of
-// the api directory that it imports, imports is called name.
+// takenPackageName reports whether an imported or planned API package already uses the name.
 func (rw *rewriter) takenPackageName(name, path string) bool {
 	if rw.packageNames == nil {
 		rw.packageNames = map[string]map[string]bool{}
+		addName := func(name, path string) {
+			if rw.packageNames[name] == nil {
+				rw.packageNames[name] = map[string]bool{}
+			}
+			rw.packageNames[name][path] = true
+		}
+		for _, dest := range rw.dest {
+			addName(filepath.Base(dest), rw.packagePath(dest))
+		}
 		var add func(pkg *types.Package, depth int)
 		add = func(pkg *types.Package, depth int) {
 			for _, imported := range pkg.Imports() {
-				if rw.packageNames[imported.Name()] == nil {
-					rw.packageNames[imported.Name()] = map[string]bool{}
-				}
-				rw.packageNames[imported.Name()][imported.Path()] = true
-				if depth == 0 && strings.HasPrefix(imported.Path(), rw.p.path+"/") {
+				addName(imported.Name(), imported.Path())
+				if depth == 0 && strings.HasPrefix(imported.Path(), rw.p.apiPath()+"/") {
 					add(imported, 1)
 				}
 			}
@@ -564,11 +590,13 @@ func (f *fragmentRewrite) identifier(id *ast.Ident) {
 	}
 	name := f.renamed(obj)
 	switch {
-	case d == f.server && obj.Name() == "server" && f.serverMethods():
-		if f.pkg == "api" && !f.coreTypes[id] {
+	case d == f.server && obj.Name() == f.p.serverName() && f.serverMethods():
+		if f.p.sourceLabel() == "api" && f.pkg == "api" && !f.coreTypes[id] {
 			return
 		}
-		if f.inMethodReceiver(id) || f.wrapperLiterals[id] {
+		if f.inMethodReceiver(id) {
+			name = f.newReceiver(f.d)
+		} else if f.wrapperLiterals[id] {
 			name = "Server"
 		} else {
 			name = qualified(f.qualify("core"), "Server")
@@ -655,6 +683,11 @@ func (f *fragmentRewrite) selection(sel *ast.SelectorExpr) bool {
 	f.omitted[sel.Sel] = true
 	obj := origin(selection.Obj())
 	owner := f.p.declOf(obj)
+	if f.p.sourceLabel() == "core" && selection.Kind() != types.MethodExpr && f.hasWrapper(sel.X, f.pkg) {
+		if method, ok := obj.(*types.Func); !ok || !f.serverMethod(method) || f.dest[owner] == "core" {
+			f.edit(sel.X.End(), sel.X.End(), ".Server")
+		}
+	}
 	if owner == nil {
 		if name := f.renamed(obj); name != sel.Sel.Name {
 			f.edit(sel.Sel.Pos(), sel.Sel.End(), name)
@@ -672,11 +705,23 @@ func (f *fragmentRewrite) selection(sel *ast.SelectorExpr) bool {
 	name := f.renamed(obj)
 	// A field of a struct type that a server method declares inside its body has that method as
 	// its owner too: only a method of the server is called through a server.
-	if method, ok := obj.(*types.Func); ok && f.serverMethod(method) && f.serverMethods() && owner.recv == "server" {
+	if method, ok := obj.(*types.Func); ok && f.serverMethod(method) && f.serverMethods() && owner.recv == f.p.serverName() {
 		dest := f.dest[owner]
 		if selection.Kind() == types.MethodExpr {
+			if f.p.sourceLabel() == "core" {
+				if dest == "core" {
+					if name != sel.Sel.Name {
+						f.edit(sel.Sel.Pos(), sel.Sel.End(), name)
+					}
+					return true
+				}
+				if len(selection.Index()) != 1 {
+					f.err = fmt.Errorf("%s: cannot preserve the receiver of promoted method expression %s", f.fset.Position(sel.Pos()), sel.Sel.Name)
+					return false
+				}
+			}
 			if f.retainingMethodIdentity() || dest == "core" {
-				receiver := "server"
+				receiver := f.p.serverName()
 				if dest != "core" || f.pkg != "api" || !isTestBridge(f.d) {
 					receiver = f.wrapperType(dest)
 				}
@@ -715,7 +760,7 @@ func (f *fragmentRewrite) hasWrapper(expr ast.Expr, pkg string) bool {
 	if pkg != f.pkg || pkg == "core" {
 		return false
 	}
-	if pkg == "api" {
+	if pkg == "api" && f.p.sourceLabel() == "api" {
 		id, ok := ast.Unparen(expr).(*ast.Ident)
 		return !ok || !f.coreValues[f.p.info.Uses[id]]
 	}
@@ -726,7 +771,7 @@ func (f *fragmentRewrite) hasWrapper(expr ast.Expr, pkg string) bool {
 		return true
 	}
 	method, ok := f.d.node.(*ast.FuncDecl)
-	if !ok || method.Recv == nil || f.d.recv != "server" {
+	if !ok || method.Recv == nil || f.d.recv != f.p.serverName() {
 		return false
 	}
 	expr = ast.Unparen(expr)
@@ -847,7 +892,7 @@ func (f *fragmentRewrite) methodExpression(expr *ast.SelectorExpr, method *types
 		return false
 	}
 	typeName := "server"
-	wrapped := f.pkg == "api" && !f.coreExpressions[expr] && !f.routeFile()
+	wrapped := f.p.sourceLabel() == "api" && f.pkg == "api" && !f.coreExpressions[expr] && !f.routeFile()
 	if !wrapped {
 		typeName = qualified(f.qualify("core"), "Server")
 	}
@@ -892,7 +937,7 @@ func (rw *rewriter) addServers(root string, out fileChanges) error {
 	}
 	need := map[string]bool{}
 	for _, d := range rw.p.decls {
-		if d.recv == "server" && rw.dest[d] != "core" && !(rw.wrapper && rw.dest[d] == "api") {
+		if d.recv == rw.p.serverName() && rw.dest[d] != "core" && !(rw.wrapper && rw.dest[d] == "api") {
 			need[rw.dest[d]] = true
 		}
 	}
@@ -920,8 +965,8 @@ func (rw *rewriter) addServers(root string, out fileChanges) error {
 				fields += "\n\topenAPI " + rw.renamed(rw.p.types.Scope().Lookup("servedOpenAPI"))
 			}
 		}
-		content := fmt.Sprintf("package %s\n\nimport %q\n\ntype %s struct {\n\t%s\n}\n", pkg, rw.packagePath("core"), name, fields)
-		if err := out.create(filepath.Join(packageDir(root, pkg), "server_embedding.go"), []byte(content)); err != nil {
+		content := fmt.Sprintf("package %s\n\nimport %q\n\ntype %s struct {\n\t%s\n}\n", filepath.Base(pkg), rw.packagePath("core"), name, fields)
+		if err := out.create(filepath.Join(rw.packageDir(root, pkg), "server_embedding.go"), []byte(content)); err != nil {
 			return err
 		}
 	}

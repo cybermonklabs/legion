@@ -184,6 +184,25 @@ func TestRewriteIssueKeyCensusRefusesDestinationCollision(t *testing.T) {
 	}
 }
 
+func TestCoreMoveNamesTheCensusRowThatRequiresMigration(t *testing.T) {
+	api := censusFixtureRoot(t)
+	core := filepath.Join(api, "core")
+	filename := writeCensusFixture(t, api, "testdata/issue_key_census.txt", "api.Unrelated key issue\ncore.Request key issue\n")
+	p, fset := loadMoveFixture(t, censusFixtureAPIPath+"/core", "package core\ntype Request struct{}\n")
+	rw, err := newRewrite(p, fset, map[*decl]string{p.decls[0]: "core/checks"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := fileChanges{}
+	err = rw.rewriteIssueKeyCensus(core, filepath.Join(api, "..", "..", ".."), out)
+	if err == nil || !strings.Contains(err.Error(), filename+":2:") || !strings.Contains(err.Error(), `moves to "core/checks.Request"`) {
+		t.Fatalf("rewrite error = %v, want the moved census key at line 2", err)
+	}
+	if len(out) != 0 {
+		t.Errorf("staged changes despite ambiguous census key: %v", sorted(out))
+	}
+}
+
 func censusFixtureRewriter(t *testing.T) *rewriter {
 	t.Helper()
 	const source = `package api

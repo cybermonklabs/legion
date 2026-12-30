@@ -33,7 +33,10 @@ type movePlacement struct {
 	// uses is what a numbered row (`_#2=judgeAsk`, `_#1=PUT /api/v2/asks/{id}/state`) says its
 	// declaration names: an identifier or the value of a string literal. A number alone counts
 	// position in the file, which an added or removed declaration shifts.
-	uses string
+	uses      string
+	source    string
+	anonymous []string
+	matched   []string
 }
 
 type movePlanDiagnostics struct {
@@ -82,14 +85,15 @@ func planMovesWithDiagnostics(p *pkg, placements io.Reader, subjects []string) (
 	ranks := make(map[string]int, len(moveSubjectOrder)+3)
 	ranks["core"] = 0
 	for i, subject := range moveSubjectOrder {
-		ranks[subject] = i + 1
+		ranks[subject] = 2*i + 3
 	}
-	ranks["api"] = len(moveSubjectOrder) + 1
-	ranks["app"] = len(moveSubjectOrder) + 2
+	ranks["api"] = 2*len(moveSubjectOrder) + 3
+	ranks["app"] = ranks["api"] + 1
+	source := p.sourceLabel()
 	selected := map[string]bool{"core": true, "api": true}
 	for _, subject := range subjects {
 		owner := moveOwner(subject)
-		if _, ok := ranks[owner]; !ok {
+		if !addMoveRank(ranks, owner) {
 			return nil, nil, fmt.Errorf("unknown move subject %q", subject)
 		}
 		selected[owner] = true
@@ -98,23 +102,37 @@ func planMovesWithDiagnostics(p *pkg, placements io.Reader, subjects []string) (
 	if err != nil {
 		return nil, nil, err
 	}
+	study := false
+	for _, row := range table {
+		if row.source == "" {
+			continue
+		}
+		if row.source != source {
+			return nil, nil, fmt.Errorf("placement row %d describes %s, but the move starts in %s", row.line, row.source, source)
+		}
+		study = true
+	}
 
-	units, unitOf, bridgeWarnings := groupMoveDecls(p)
+	units, unitOf, bridgeWarnings := groupMoveDecls(p, !study)
 	names := movePlacementNames(p)
 	warnings := bridgeWarnings
 	var blockers []string
 	for _, unit := range units {
 		for _, d := range unit.members {
 			unit.registers = unit.registers || p.registersMoveRoute(d)
-			if d.kind == "type" && d.name() == "server" {
+			if d.kind == "type" && d.name() == p.serverName() {
 				unit.fixed = "core"
-				if filepath.Base(d.file.name) == "server_embedding.go" {
+				if source == "api" && filepath.Base(d.file.name) == "server_embedding.go" {
 					unit.fixed = "api"
 					unit.wrapper = p.serverWrapper(d) != nil
 				}
 			}
-			if isTestBridge(d) && p.testBridgeUsesServer(d) {
-				unit.fixed = "api"
+			if !study && isTestBridge(d) && p.testBridgeUsesServer(d) {
+				unit.fixed = source
+			}
+			key := movePlacementKey{filepath.Base(d.file.name), d.name()}
+			if d.name() == "_" && table[key] != nil && table[key].source != "" && !slices.Contains(names[d], "_") {
+				names[d] = append(names[d], "_")
 			}
 			for _, name := range names[d] {
 				row := table[movePlacementKey{filepath.Base(d.file.name), name}]
@@ -128,8 +146,17 @@ func planMovesWithDiagnostics(p *pkg, placements io.Reader, subjects []string) (
 				}
 				if row.fixed {
 					fixed := row.owner
-					if fixed == "app" && !selected["app"] {
-						fixed = "api"
+					if len(row.anonymous) != 0 {
+						var err error
+						fixed, err = studyAnonymousOwner(d, row, table)
+						if err != nil {
+							blockers = append(blockers, err.Error())
+							continue
+						}
+						row.matched = append(row.matched, fixed)
+					}
+					if fixed == "app" && !selected["app"] && row.source == "" {
+						fixed = source
 					}
 					if unit.fixed != "" && unit.fixed != fixed {
 						blockers = append(blockers, fmt.Sprintf("placement conflict in unit %s: %s and %s (at %s)", moveLocation(unit.members[0]), unit.fixed, fixed, moveLocation(d)))
@@ -143,15 +170,21 @@ func planMovesWithDiagnostics(p *pkg, placements io.Reader, subjects []string) (
 			}
 		}
 		if unit.fixed == "" && len(unit.owners) == 0 {
-			unit.unresolved = true
+			if study {
+				unit.fixed = source
+			} else {
+				unit.unresolved = true
+			}
 		}
 	}
 
 	edges, graphErrors := moveEdges(p, unitOf)
 	blockers = append(blockers, graphErrors...)
-	inferMoveOwners(p, units, unitOf, edges, ranks)
+	if !study {
+		inferMoveOwners(p, units, unitOf, edges, ranks)
+	}
 	for _, unit := range units {
-		unit.place = initialMovePlace(unit, selected)
+		unit.place = initialMovePlace(unit, selected, source)
 		if unit.registers && unit.place == "core" {
 			blockers = append(blockers, fmt.Sprintf("route registration cannot be placed in core: %s", moveLocation(unit.members[0])))
 		}
@@ -174,21 +207,24 @@ func planMovesWithDiagnostics(p *pkg, placements io.Reader, subjects []string) (
 	for _, d := range p.decls {
 		unit := unitOf[d]
 		if unit == nil {
-			plan[d] = "api"
+			plan[d] = source
 			continue
 		}
 		plan[d] = unit.place
 		switch {
 		case unit.registers && unit.fixed == "" && (unit.owners["core"] || len(unit.owners) != 1):
-			warnings = append(warnings, fmt.Sprintf("route registration retained in api without a single subject: %s (candidates %v)", moveLocation(d), sorted(unit.owners)))
-		case unit.unresolved && unit.place == "api" && len(unit.owners) == 0:
-			warnings = append(warnings, fmt.Sprintf("unplaced declaration retained in api: %s", moveLocation(d)))
+			warnings = append(warnings, fmt.Sprintf("route registration retained in %s without a single subject: %s (candidates %v)", source, moveLocation(d), sorted(unit.owners)))
+		case unit.unresolved && unit.place == source && len(unit.owners) == 0:
+			warnings = append(warnings, fmt.Sprintf("unplaced declaration retained in %s: %s", source, moveLocation(d)))
 		}
 	}
 	blockers = append(blockers, wrapperFieldBlockers(p, plan)...)
 	for key, row := range table {
 		if !row.used {
 			warnings = append(warnings, fmt.Sprintf("placement row %d absent from current program: %s:%s (%s)", row.line, key.file, key.name, row.owner))
+		}
+		if row.used && len(row.anonymous) != 0 && !slices.Equal(slices.Sorted(slices.Values(row.anonymous)), slices.Sorted(slices.Values(row.matched))) {
+			blockers = append(blockers, fmt.Sprintf("%s:%s: table names %v, typed declarations resolve to %v", key.file, key.name, row.anonymous, row.matched))
 		}
 	}
 	slices.Sort(warnings)
@@ -208,8 +244,53 @@ func moveOwner(label string) string {
 	case "startup", "background", "startup/background":
 		return "app"
 	default:
-		return label
+		return strings.TrimPrefix(label, "api/")
 	}
+}
+
+func validMovePackage(label string) bool {
+	parent, leaf, nested := strings.Cut(label, "/")
+	return token.IsIdentifier(parent) && parent != "_" &&
+		(!nested || token.IsIdentifier(leaf) && leaf != "_")
+}
+
+func addMoveRank(ranks map[string]int, label string) bool {
+	if _, ok := ranks[label]; ok {
+		return true
+	}
+	parent, _, nested := strings.Cut(label, "/")
+	rank, known := ranks[parent]
+	if !nested || !known || parent == "api" || parent == "app" || !validMovePackage(label) {
+		return false
+	}
+	if parent == "core" {
+		ranks[label] = 1
+	} else {
+		ranks[label] = rank - 1
+	}
+	return true
+}
+
+func studyAnonymousOwner(d *decl, row *movePlacement, table map[movePlacementKey]*movePlacement) (string, error) {
+	if !slices.ContainsFunc(row.anonymous, func(owner string) bool { return owner != row.owner }) {
+		return row.owner, nil
+	}
+	owners := map[string]bool{}
+	for use := range d.uses {
+		if use.kind != "method" && use.kind != "func" {
+			continue
+		}
+		placement := table[movePlacementKey{filepath.Base(use.file.name), use.name()}]
+		if placement != nil && slices.Contains(row.anonymous, placement.owner) {
+			owners[placement.owner] = true
+		}
+	}
+	if len(owners) == 1 {
+		for owner := range owners {
+			return owner, nil
+		}
+	}
+	return "", fmt.Errorf("%s:%s: cannot resolve anonymous registration among %v from its typed dependencies", d.file.name, d.name(), row.anonymous)
 }
 
 func readMovePlacements(input io.Reader, ranks map[string]int) (map[movePlacementKey]*movePlacement, error) {
@@ -217,7 +298,7 @@ func readMovePlacements(input io.Reader, ranks map[string]int) (map[movePlacemen
 	reader.Comma = '\t'
 	reader.FieldsPerRecord = -1
 	table := map[movePlacementKey]*movePlacement{}
-	column := 2
+	fileColumn, nameColumn, sourceColumn, column := 0, 1, -1, 2
 	for {
 		fields, err := reader.Read()
 		if err == io.EOF {
@@ -230,7 +311,13 @@ func readMovePlacements(input io.Reader, ranks map[string]int) (map[movePlacemen
 		if len(fields) == 1 && (strings.TrimSpace(fields[0]) == "" || strings.HasPrefix(fields[0], "File ") || strings.HasPrefix(fields[0], "Document token:")) {
 			continue
 		}
+		if len(fields) >= 4 && fields[0] == "declaration" && fields[1] == "file" &&
+			fields[2] == "today's package" && fields[3] == "proposed package" {
+			fileColumn, nameColumn, sourceColumn, column = 1, 0, 2, 3
+			continue
+		}
 		if len(fields) >= 3 && fields[0] == "file" && fields[1] == "name" {
+			fileColumn, nameColumn, sourceColumn = 0, 1, -1
 			column = slices.Index(fields, "package")
 			if column < 2 {
 				return nil, fmt.Errorf("placement row %d has no package column", line)
@@ -240,7 +327,7 @@ func readMovePlacements(input io.Reader, ranks map[string]int) (map[movePlacemen
 		if len(fields) <= column {
 			return nil, fmt.Errorf("placement row %d has no package value", line)
 		}
-		key := movePlacementKey{filepath.Base(strings.TrimSpace(fields[0])), strings.TrimSpace(fields[1])}
+		key := movePlacementKey{filepath.Base(strings.TrimSpace(fields[fileColumn])), strings.TrimSpace(fields[nameColumn])}
 		name, uses, _ := strings.Cut(key.name, "=")
 		key.name = name
 		if key.file == "." || key.name == "" {
@@ -252,23 +339,39 @@ func readMovePlacements(input io.Reader, ranks map[string]int) (map[movePlacemen
 		label := strings.TrimSpace(fields[column])
 		fixed := strings.HasPrefix(label, "!")
 		owner := moveOwner(strings.TrimPrefix(label, "!"))
+		source := ""
+		if sourceColumn >= 0 {
+			source = moveOwner(fields[sourceColumn])
+			if source != "api" && source != "core" {
+				return nil, fmt.Errorf("placement row %d has unknown source %q", line, fields[sourceColumn])
+			}
+			fixed = true
+		}
 		switch owner {
 		case "unreached", "misc":
 			owner = ""
 		case "api", "app":
 			fixed = true
 		}
-		if _, ok := ranks[owner]; !ok && (owner != "" || fixed || label == "") {
+		if !addMoveRank(ranks, owner) && (fixed || label != "unreached" && label != "misc") {
 			return nil, fmt.Errorf("placement row %d has unknown package %q", line, label)
 		}
-		if fixed && owner != "api" && owner != "core" && owner != "app" {
+		if fixed && source == "" && owner != "api" && owner != "core" && owner != "app" {
 			return nil, fmt.Errorf("placement row %d cannot pin a subject package", line)
+		}
+		if source != "" && key.name == "_" {
+			if old := table[key]; old != nil {
+				old.anonymous = append(old.anonymous, owner)
+				continue
+			}
+			table[key] = &movePlacement{key: key, owner: owner, fixed: true, line: line, source: source, anonymous: []string{owner}}
+			continue
 		}
 		if old := table[key]; old != nil && old.fixed == fixed && old.owner != owner {
 			return nil, fmt.Errorf("placement rows %d and %d disagree for %s:%s", old.line, line, key.file, key.name)
 		}
 		if old := table[key]; old == nil || fixed || !old.fixed {
-			table[key] = &movePlacement{key: key, owner: owner, fixed: fixed, line: line, uses: uses}
+			table[key] = &movePlacement{key: key, owner: owner, fixed: fixed, line: line, uses: uses, source: source}
 		}
 	}
 }
@@ -305,7 +408,7 @@ func isMoveTest(d *decl) bool {
 	return d.kind == "test" || d.file.kind == "test" || d.file.kind == "xtest" || strings.HasSuffix(d.file.name, "_test.go")
 }
 
-func groupMoveDecls(p *pkg) ([]*moveUnit, map[*decl]*moveUnit, []string) {
+func groupMoveDecls(p *pkg, legacyBridges bool) ([]*moveUnit, map[*decl]*moveUnit, []string) {
 	parent := map[*decl]*decl{}
 	var root func(*decl) *decl
 	root = func(d *decl) *decl {
@@ -329,7 +432,7 @@ func groupMoveDecls(p *pkg) ([]*moveUnit, map[*decl]*moveUnit, []string) {
 		if parent[d] == nil {
 			continue
 		}
-		if d.kind == "method" && d.recv != "server" && types[d.recv] != nil {
+		if d.kind == "method" && d.recv != p.serverName() && types[d.recv] != nil {
 			parent[root(d)] = root(types[d.recv])
 		}
 		if d.kind == "const" && d.group != nil && countsLines(d.group) {
@@ -342,7 +445,7 @@ func groupMoveDecls(p *pkg) ([]*moveUnit, map[*decl]*moveUnit, []string) {
 	}
 	var warnings []string
 	for _, d := range p.decls {
-		if !isTestBridge(d) || parent[d] == nil || p.testBridgeUsesServer(d) {
+		if !legacyBridges || !isTestBridge(d) || parent[d] == nil || p.testBridgeUsesServer(d) {
 			continue
 		}
 		target := p.testBridgeTarget(d)
@@ -433,11 +536,11 @@ func (p *pkg) registersMoveRoute(d *decl) bool {
 			continue
 		}
 		switch fn.Pkg().Path() {
-		case p.path:
+		case p.apiPath():
 			if fn.Name() == "declareRoute" || fn.Name() == "declareRow" {
 				return true
 			}
-		case p.path + "/core":
+		case p.apiPath() + "/core":
 			if fn.Name() == "DeclareRoute" || fn.Name() == "DeclareRow" {
 				return true
 			}
@@ -451,7 +554,7 @@ func moveEdges(p *pkg, unitOf map[*decl]*moveUnit) ([]moveEdge, []string) {
 	var blockers []string
 	for _, d := range p.decls {
 		from := unitOf[d]
-		if from == nil {
+		if from == nil || p.isRefusalForwardList(d) {
 			continue
 		}
 		for use := range d.uses {
@@ -541,9 +644,9 @@ func (p *pkg) moveRouteType(name *types.TypeName) bool {
 		return false
 	}
 	switch name.Pkg().Path() {
-	case p.path:
+	case p.apiPath():
 		return name.Name() == "routeDecl" || name.Name() == "routeRow"
-	case p.path + "/core":
+	case p.apiPath() + "/core":
 		return name.Name() == "RouteDecl" || name.Name() == "RouteRow"
 	default:
 		return false
@@ -590,12 +693,12 @@ func addMoveOwners(all map[*moveUnit]map[string]bool, unit *moveUnit, owners map
 	return len(all[unit]) != before
 }
 
-func initialMovePlace(unit *moveUnit, selected map[string]bool) string {
+func initialMovePlace(unit *moveUnit, selected map[string]bool, source string) string {
 	if unit.fixed != "" {
 		return unit.fixed
 	}
 	if unit.registers && (unit.owners["core"] || len(unit.owners) != 1) {
-		return "api"
+		return source
 	}
 	if unit.owners["core"] || len(unit.owners) > 1 {
 		return "core"
@@ -605,7 +708,7 @@ func initialMovePlace(unit *moveUnit, selected map[string]bool) string {
 			return owner
 		}
 	}
-	return "api"
+	return source
 }
 
 func closeMoveDependencies(edges []moveEdge, ranks map[string]int) {
@@ -677,7 +780,7 @@ func (p *pkg) coreServerPointer(t types.Type) bool {
 	if !ok || named.Obj().Pkg() == nil {
 		return false
 	}
-	return named.Obj().Name() == "Server" && named.Obj().Pkg().Path() == p.path+"/core"
+	return named.Obj().Name() == "Server" && named.Obj().Pkg().Path() == p.apiPath()+"/core"
 }
 
 // wrapperFieldBlockers refuses a moved declaration that reads a field the api server declares

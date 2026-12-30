@@ -10,6 +10,7 @@ go_library(
         "decoded.go",
         "diagnostic_names.go",
         "external.go",
+        "external_core.go",
         "external_fixtures.go",
         "external_source_edits.go",
         "interface_names.go",
@@ -18,6 +19,7 @@ go_library(
         "load.go",
         "main.go",
         "plan.go",
+        "refusal_forwards.go",
         "registration.go",
         "render.go",
         "rewrite.go",
@@ -40,13 +42,18 @@ go_test(
     name = "apimove_test",
     size = "small",  # keep
     srcs = [
+        "core_move_test.go",
+        "external_core_test.go",
         "external_source_edits_test.go",
         "issue_key_census_test.go",
         "move_test.go",
+        "refusal_forwards_test.go",
         "refusal_names_test.go",
         "route_policy_fields_test.go",
         "server_state_test.go",
+        "verify_core_test.go",
         "wire_fields_test.go",
     ],
     embed = [":apimove_lib"],
+    tools = ["go"],  # keep
 )

@@ -98,3 +98,33 @@ var controls = []runtimeMutation{
 		})
 	}
 }
+
+func TestRewriteRuntimeSourceEditFollowingCoreDeclaration(t *testing.T) {
+	const source = "package core\nfunc ReadCI() int { return 47 }\n"
+	const fixture = `package main
+type runtimeMutation struct{ File, Old, New string }
+var controls = []runtimeMutation{
+	{"packages/envoy/internal/dispatch/api/core/results_ci.go", "return 47", "return 48"},
+}
+`
+	p, fset := loadMoveFixture(t, "example.com/fixture/internal/dispatch/api/core", source)
+	p.files[0].name = "results_ci.go"
+	rw, err := newRewrite(p, fset, map[*decl]string{p.decls[0]: "core/checks"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	api := censusFixtureRoot(t)
+	moduleDir := filepath.Join(api, "..", "..", "..")
+	core := filepath.Join(api, "core")
+	filename := writeCensusFixture(t, moduleDir, "cmd/dispatch/merge_bot_runtime_test.go", fixture)
+	out := fileChanges{
+		filepath.Join(core, "results_ci.go"):           nil,
+		filepath.Join(core, "checks", "results_ci.go"): []byte(strings.Replace(source, "package core", "package checks", 1)),
+	}
+	if err := rw.rewriteRuntimeSourceEdits(core, moduleDir, out); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(out[filename]); !strings.Contains(got, `"packages/envoy/internal/dispatch/api/core/checks/results_ci.go", "return 47", "return 48"`) {
+		t.Fatalf("rewritten fixture = %q, want the nested path and the original mutation", got)
+	}
+}

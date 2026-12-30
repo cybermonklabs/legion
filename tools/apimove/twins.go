@@ -36,13 +36,13 @@ func (rw *rewriter) moveTwinFiles(root string, out fileChanges) ([]string, error
 		}
 		report = append(report, fmt.Sprintf("file built only without the tags the mover reads: %s goes to %s with its twins", name, dest))
 		original := filepath.Join(root, name)
-		if dest == "api" {
+		if dest == rw.p.sourceLabel() {
 			if content != nil {
 				out[original] = content
 			}
 			continue
 		}
-		if err := out.createOrMerge(filepath.Join(packageDir(root, dest), name), content); err != nil {
+		if err := out.createOrMerge(filepath.Join(rw.packageDir(root, dest), name), content); err != nil {
 			return report, err
 		}
 		out[original] = nil
@@ -135,7 +135,7 @@ func (rw *rewriter) twinFile(root, name string) (string, []byte, error) {
 		}
 	}
 	if dest == "" {
-		dest = "api"
+		dest = rw.p.sourceLabel()
 	}
 	t := twinRewrite{rw: rw, fset: fset, file: f, dest: dest, own: own, imports: map[string]string{}}
 	if err := t.rewrite(); err != nil {
@@ -145,7 +145,7 @@ func (rw *rewriter) twinFile(root, name string) (string, []byte, error) {
 	if err != nil {
 		return "", nil, err
 	}
-	if dest == "api" && bytes.Equal(content, src) {
+	if dest == rw.p.sourceLabel() && bytes.Equal(content, src) {
 		return dest, nil, nil
 	}
 	return dest, content, nil
@@ -192,8 +192,18 @@ func (t *twinRewrite) qualified(pkg, name string) string {
 	if pkg == t.dest {
 		return name
 	}
-	t.imports[pkg] = t.rw.packagePath(pkg)
-	return pkg + "." + name
+	path, alias := t.rw.packagePath(pkg), filepath.Base(pkg)
+	for _, used := range sorted(t.importNames) {
+		if t.importNames[used] == path && used != "." && used != "_" {
+			alias = used
+			break
+		}
+	}
+	if prior := t.imports[alias]; prior != "" && prior != path {
+		t.refusals = append(t.refusals, fmt.Sprintf("import alias %s would name both %s and %s", alias, prior, path))
+	}
+	t.imports[alias] = path
+	return alias + "." + name
 }
 
 func (t *twinRewrite) rewrite() error {
@@ -321,7 +331,7 @@ func (t *twinRewrite) walk(n ast.Node) bool {
 		// A method of the api server that moves or takes a new name cannot be followed by syntax
 		// alone.
 		for _, d := range t.rw.p.decls {
-			if d.recv != "server" || d.names[0] != n.Sel.Name {
+			if d.recv != t.rw.p.serverName() || d.names[0] != n.Sel.Name {
 				continue
 			}
 			obj := t.rw.p.info.Defs[d.node.(*ast.FuncDecl).Name]
@@ -332,7 +342,7 @@ func (t *twinRewrite) walk(n ast.Node) bool {
 		ast.Inspect(n.X, t.walk)
 		return false
 	case *ast.CompositeLit:
-		if id, ok := n.Type.(*ast.Ident); ok && id.Name == "server" && !t.local(id) && t.dest != "api" {
+		if id, ok := n.Type.(*ast.Ident); ok && id.Name == t.rw.p.serverName() && !t.local(id) && t.dest != t.rw.p.sourceLabel() {
 			t.refusals = append(t.refusals, "it writes a literal of the api server")
 		}
 	case *ast.Ident:
@@ -358,9 +368,9 @@ func (t *twinRewrite) use(id *ast.Ident) {
 	if d == nil {
 		return
 	}
-	if d == t.rw.server && id.Name == "server" {
+	if d == t.rw.server && id.Name == t.rw.p.serverName() {
 		switch {
-		case t.dest == "api":
+		case t.dest == "api" && t.rw.p.sourceLabel() == "api":
 		case t.receivers[id] || t.dest == "core":
 			t.replace(id, "Server")
 		default:
@@ -402,8 +412,8 @@ func (t *twinRewrite) render(src []byte) ([]byte, error) {
 	body.Write(src[at:])
 	var out bytes.Buffer
 	out.Write(src[:t.offset(t.file.Package)])
-	name := t.dest
-	if t.dest == "api" {
+	name := filepath.Base(t.dest)
+	if t.dest == t.rw.p.sourceLabel() {
 		name = t.file.Name.Name
 	}
 	out.WriteString("package " + name + "\n")
