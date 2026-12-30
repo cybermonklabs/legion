@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -81,8 +83,8 @@ func (s *server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 	}
 	answer.TaskWorkflow.ExposeOutsideLaunchBindings(reader.ProvesProjectDaemon)
 	answer.TaskWorkflow.Tasks = answer.TaskWorkflow.VisibleTaskSlots()
-	if core.WantsDisplayTrees(r) {
-		trees := core.BuiltDisplayTrees(true)
+	if texttrees.Wanted(r) {
+		trees := texttrees.Built(true)
 		read := issueWorkflowRead{
 			issueWorkflowSnapshot: answer,
 			People:                newWorkflowPeopleRead(answer.People, trees),
@@ -92,7 +94,7 @@ func (s *server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 			if wait := ask.Wait; wait != nil {
 				read.Asks[index].Wait = &workflowIssueWaitRead{
 					workflowIssueWait: *wait,
-					Answer:            core.NewAskAnswerWithTree(wait.Answer, trees),
+					Answer:            texttrees.NewAskAnswer(wait.Answer, trees),
 				}
 			}
 		}
@@ -216,7 +218,7 @@ func (s *server) mutateTeamTask(w http.ResponseWriter, r *http.Request, team *ta
 		return
 	}
 	ctx, key := r.Context(), r.PathValue("key")
-	if core.HidesIssue(ctx, key) {
+	if access.HidesIssue(ctx, key) {
 		core.WriteError(w, r, apicode.IssueNotFound, "issue not found")
 		return
 	}
@@ -519,7 +521,7 @@ func (s *server) getTaskLaunch(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if core.HidesIssue(r.Context(), target.Issue) {
+	if access.HidesIssue(r.Context(), target.Issue) {
 		core.WriteError(w, r, apicode.IssueNotFound, "issue not found")
 		return
 	}
