@@ -22,15 +22,18 @@ go_test(
     size = "small",
     timeout = "short",
     srcs = [
+        "cause_test.go",
         "copywrite_live_test.go",
+        "ended_copy_live_test.go",
         "gap_floor_live_test.go",
         "recovery_live_test.go",
         "refusal_live_test.go",
+        "settle_limit_live_test.go",
     ],
     deadline = 60,  # keep
     embed = [":copywrite"],
     gotags = ["natslive"],  # keep
-    shards = 2,  # keep
+    shards = 3,  # keep
     target_compatible_with = ["@platforms//os:linux"],
     deps = [
         "//packages/envoy/internal/fanout/route",
@@ -38,6 +41,36 @@ go_test(
         "//packages/envoy/listenerwire/native",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_nats_io_nats_server_v2//server",
+    ],
+)
+
+# keep
+go_test(
+    name = "copywrite_control_test",
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "cause_test.go",
+        "copywrite_live_test.go",
+        "ended_copy_live_test.go",
+        "gap_floor_live_test.go",
+        "recovery_live_test.go",
+        "refusal_live_test.go",
+        "settle_limit_live_test.go",
+    ],
+    deadline = 60,
+    embed = [":copywrite"],
+    gotags = ["natslive"],
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        "//packages/envoy/internal/fanout/route",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/listenerwire/native",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_nats_io_nats_server_v2//server",
     ],
 )
 
@@ -60,6 +93,9 @@ _CONTROLS = [
     ("gap-floor-ignored", "TestRefusalGapFloorCoversWaitingCopies", "gap floor did not cover source 40 with the standing gap:"),
     ("copy-with-message-id", "TestSettleDoesNotReuseTheSameSourceFromAnEarlierStay", "settle reused the same source from an earlier stay:"),
     ("same-source-from-earlier-stay", "TestSettleDoesNotReuseTheSameSourceFromAnEarlierStay", "settle reused the same source from an earlier stay:"),
+    ("settling-never-ends", "TestUnansweredCopyEndsAndItsLateLandingIsNotRepeated", "unanswered copy never ended"),
+    ("refused-does-not-hold", "TestFullStoreEndsTheCopyAndHoldsItsSession", "a later copy of the refused session went out before Known:"),
+    ("condition-as-the-one-before", "TestCopyAfterAnEndedOneNamesItAsTheOneBefore", "the copy after an ended one names 0 as the one before, want"),
 ]
 
 # keep
@@ -75,7 +111,7 @@ _CONTROLS = [
         patch = "faults/" + fault + ".patch",
         services = [],
         target_compatible_with = ["@platforms//os:linux"],
-        test = ":copywrite_test",
+        test = ":copywrite_control_test",
     )
     for fault, case, message in _CONTROLS
 ]

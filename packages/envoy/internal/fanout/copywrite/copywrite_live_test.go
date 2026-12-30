@@ -21,7 +21,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-func clusterWriter(t testing.TB) (jetstream.JetStream, nats.JetStreamContext) {
+func clusterWriter(t testing.TB, edits ...func(*jetstream.StreamConfig)) (jetstream.JetStream, nats.JetStreamContext) {
 	t.Helper()
 	cluster := testnats.StartCluster(t, 3)
 	conn := testnats.Connect(t, cluster.URL())
@@ -30,8 +30,11 @@ func clusterWriter(t testing.TB) (jetstream.JetStream, nats.JetStreamContext) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = js.CreateStream(context.Background(), jetstream.StreamConfig{Name: "ENVOY_MAILBOXES", Subjects: []string{native.SessionMailboxPrefix + ">"}, Storage: jetstream.FileStorage, Replicas: 3, AllowDirect: true})
-	if err != nil {
+	cfg := jetstream.StreamConfig{Name: "ENVOY_MAILBOXES", Subjects: []string{native.SessionMailboxPrefix + ">"}, Storage: jetstream.FileStorage, Replicas: 3, AllowDirect: true}
+	for _, edit := range edits {
+		edit(&cfg)
+	}
+	if _, err = js.CreateStream(context.Background(), cfg); err != nil {
 		t.Fatal(err)
 	}
 	legacy, err := conn.JetStream(nats.MaxWait(3 * time.Second))
@@ -164,6 +167,20 @@ func (j intercepted) PublishMsg(ctx context.Context, m *nats.Msg, opts ...jetstr
 	return j.publish(ctx, m, opts...)
 }
 
+type silentFirstRead struct {
+	nats.JetStreamContext
+	once sync.Once
+}
+
+func (j *silentFirstRead) GetLastMsg(stream, subject string, opts ...nats.JSOpt) (*nats.RawStreamMsg, error) {
+	silent := false
+	j.once.Do(func() { silent = true })
+	if silent {
+		return nil, nats.ErrTimeout
+	}
+	return j.JetStreamContext.GetLastMsg(stream, subject, opts...)
+}
+
 func TestLostAnswerFindsOwnCopy(t *testing.T) {
 	js, reads := clusterWriter(t)
 	var once sync.Once
@@ -179,6 +196,7 @@ func TestLostAnswerFindsOwnCopy(t *testing.T) {
 	}
 	w := New(transport, Config{MailboxID: "mailbox", QuietOpen: 1})
 	defer closeWriter(t, w)
+	w.reads = &silentFirstRead{JetStreamContext: reads}
 	c, m := copyFor("session", strings.Repeat("a", 64), 1)
 	got := send(t, w, c, m)
 	info, err := reads.StreamInfo("ENVOY_MAILBOXES")
@@ -317,7 +335,7 @@ func TestInvalidSubjectDoesNotPublish(t *testing.T) {
 	w := New(js, Config{MailboxID: "mailbox", QuietOpen: 1})
 	defer closeWriter(t, w)
 	c, m := copyFor("bad.session", strings.Repeat("a", 64), 1)
-	if got := send(t, w, c, m); got.Answer.Outcome != Unknown || got.Err == nil {
+	if got := send(t, w, c, m); got.Answer.Outcome != Unknown || got.Cause != InvalidCopy || got.Err == nil {
 		t.Fatalf("invalid subject accepted: %+v", got)
 	}
 	info, err := reads.StreamInfo("ENVOY_MAILBOXES")

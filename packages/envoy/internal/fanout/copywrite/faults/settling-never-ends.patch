@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/copywrite/copywrite.go b/packages/envoy/internal/fanout/copywrite/copywrite.go
+--- a/packages/envoy/internal/fanout/copywrite/copywrite.go
++++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
+@@ -465,7 +465,7 @@
+ 	case <-w.ctx.Done():
+ 		return false
+ 	case <-time.After(10 * time.Millisecond):
+-		return !time.Now().After(last)
++		return true
+ 	}
+ }
+ 

@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/copywrite/copywrite.go b/packages/envoy/internal/fanout/copywrite/copywrite.go
+--- a/packages/envoy/internal/fanout/copywrite/copywrite.go
++++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
+@@ -304,7 +304,7 @@
+ 			s.floors[logID] = observed
+ 		}
+ 	}
+-	s.blocked = result.Answer.Outcome != Stored
++	s.blocked = result.Answer.Outcome == Unknown
+ 	s.mayLand = result.Answer.Outcome == Refused || result.Cause == NoAnswer
+ 	w.mu.Unlock()
+ 	req.done(result)

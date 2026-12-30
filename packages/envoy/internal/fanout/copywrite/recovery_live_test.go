@@ -29,7 +29,7 @@ func TestLowerNumberHoldsOnlyItsSession(t *testing.T) {
 	}
 	w.Known("held", 2, time.Now().UnixNano())
 	c.MessageID, m.Seq = fmt.Sprintf("%064x", 2), 2
-	if got := send(t, w, c, m); got.Answer.Outcome != Unknown || got.Err == nil {
+	if got := send(t, w, c, m); got.Answer != (Answer{Outcome: Unknown, Seq: 1}) || got.Cause != LowerNumber || got.Err == nil {
 		t.Fatalf("lower number did not hold session: %+v", got)
 	}
 	waiting := make(chan Result, 1)
@@ -418,7 +418,7 @@ func TestInvalidHeaderDoesNotPublish(t *testing.T) {
 			case "mailbox-before":
 				w.Known(name, native.JSONSequenceMax+1, time.Now().UnixNano())
 			}
-			if got := send(t, w, c, m); got.Answer.Outcome != Unknown || got.Err == nil {
+			if got := send(t, w, c, m); got.Answer.Outcome != Unknown || got.Cause != InvalidCopy || got.Err == nil {
 				t.Fatalf("invalid header accepted: %+v", got)
 			}
 		})
@@ -533,7 +533,7 @@ func TestGapFloorNeedsItsStayLogAndLostNumber(t *testing.T) {
 			c, m := copyFor(name, contextID, 40)
 			got := send(t, w, c, m)
 			if name == "missing-change" || name == "bad-change" {
-				if got.Answer.Outcome != Unknown || got.Err == nil {
+				if got.Answer.Outcome != Unknown || got.Cause != RecoveryRequired || got.Err == nil {
 					t.Fatalf("bad gap header established a floor: %+v", got)
 				}
 				return
