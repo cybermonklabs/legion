@@ -523,7 +523,9 @@ type googleAccountTokenReader interface {
 
 // checkGoogleAccountBundle refuses names, one request's, where two of them use one Google account
 // that a one-live-token secret protects or that a live token or a reserved mint holds
-// (ErrDuplicateGoogleAccount). duplicate is then the first of the two.
+// (ErrDuplicateGoogleAccount). duplicate is then the first of the two. It passes a pair where the
+// policy denies the requester either name: that denial refuses the whole request with its own
+// reason, and this refusal would tell the requester that both names use one account.
 func checkGoogleAccountBundle(ctx context.Context, db googleAccountTokenReader, set *policy.Set, names []string, requester func() (policy.Requester, error)) (duplicate string, err error) {
 	if len(names) < 2 {
 		return "", nil
