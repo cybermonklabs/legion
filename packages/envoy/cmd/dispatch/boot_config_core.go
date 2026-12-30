@@ -13,7 +13,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/sjawhar/envoy/cipherclient"
+	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -203,10 +203,7 @@ func agentSecretsURLRefusal(raw string) error {
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.Path != "" {
 		return fmt.Errorf("DISPATCH_AGENT_SECRETS_URL=%q (expected an absolute http(s) URL with no path)", redact.URL(raw))
 	}
-	if cipherclient.ProxiedLocalhost(raw) {
-		return fmt.Errorf("DISPATCH_AGENT_SECRETS_URL %w", cipherclient.ErrProxiedLocalhost)
-	}
-	return nil
+	return cipheraddr.New(raw).RefuseProxiedLocalhost("DISPATCH_AGENT_SECRETS_URL")
 }
 
 func gitHubAPIBaseRefusal(raw string) error {
