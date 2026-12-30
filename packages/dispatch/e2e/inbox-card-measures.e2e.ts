@@ -130,11 +130,9 @@ interface HeadReading {
 async function readHead(view: Locator, card: Locator): Promise<HeadReading> {
   const root = await view.elementHandle();
   return card.evaluate((frame, scope) => {
-    const heads = [
-      ...frame.querySelectorAll<HTMLElement>(
-        "[data-pane-head-line], [data-pane-head-second], [data-ask-card-head]"
-      ),
-    ].filter((part) => part.checkVisibility() && part.getBoundingClientRect().height > 0);
+    const heads = [...frame.querySelectorAll<HTMLElement>("[data-ask-card-head]")].filter(
+      (part) => part.checkVisibility() && part.getBoundingClientRect().height > 0
+    );
     if (heads.length === 0) throw new Error("the card draws no head");
     const bottom = Math.max(...heads.map((part) => part.getBoundingClientRect().bottom));
     const body = [...frame.querySelectorAll<HTMLElement>("*")]
@@ -306,7 +304,7 @@ const PARTS = {
   button: "[data-held-foot] button",
   card: ":is(article[data-ask-card], [data-ask-record], article[data-inbox-thread-card])",
   foot: "[data-held-foot]",
-  head: "[data-pane-head-line], [data-ask-card-head]",
+  head: "[data-ask-card-head]",
   kind: "[data-ask-kind]",
   options: "[data-ask-card] fieldset",
   question: "[data-ask-question]",

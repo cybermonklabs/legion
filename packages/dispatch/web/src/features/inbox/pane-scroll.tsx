@@ -3,6 +3,7 @@ import { createContext, type ReactNode, type RefObject, useContext, useState } f
 import { quoteAccentBorder } from "../../theme/classes";
 import { focusVisibleRing } from "../../theme/shell-classes";
 import { HeldFootSlot } from "../ask-body/held-foot";
+import { PANE_HEAD_ROOM } from "./pane-head";
 import { PaneItemHeadHost } from "./pane-item-nav";
 
 export interface SectionBar {
@@ -35,7 +36,7 @@ function PaneScroller({ children, pane }: { children: ReactNode; pane: PaneScrol
   return (
     <section
       aria-label="Question body"
-      className={`min-h-0 flex-1 overflow-y-auto outline-none focus-visible:ring-2 focus-visible:ring-inset ${CARD_SCROLLER_CORNERS} ${focusVisibleRing}`}
+      className={`min-h-0 flex-1 overflow-y-auto outline-none focus-visible:ring-2 focus-visible:ring-inset ${PANE_HEAD_ROOM} ${CARD_SCROLLER_CORNERS} ${focusVisibleRing}`}
       data-inbox-pane-scroller=""
       data-testid="inbox-pane-scroller"
       ref={scroller}

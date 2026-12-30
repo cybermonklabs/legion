@@ -18,6 +18,7 @@ import {
   HeadKindPlace,
   HeadRefusalPlace,
 } from "./head-parts";
+import { keepHeadHeight, PANE_HEAD_SELECTOR, STUCK_HEAD } from "./pane-head";
 import { ItemStepButtons } from "./phone-controls";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 
@@ -76,10 +77,10 @@ export function arrowsStayWith(element: Element | null): boolean {
 const WIDE_HEAD_REM = 44;
 const READERS_BLOCKS = "p, h1, h2, h3, h4, h5, h6, li, pre, blockquote, table, figure";
 
-function holdsOneLine(line: HTMLElement): boolean | undefined {
-  if (line.clientWidth === 0) return undefined;
+function holdsOneLine(head: HTMLElement): boolean | undefined {
+  if (head.clientWidth === 0) return undefined;
   const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
-  return line.clientWidth >= WIDE_HEAD_REM * rem;
+  return head.clientWidth >= WIDE_HEAD_REM * rem;
 }
 
 const KEPT_PLACES = new WeakMap<HTMLElement, { block: Element; scrollTop: number }>();
@@ -90,10 +91,10 @@ function readersBlock(scroller: HTMLElement): Element | undefined {
     return kept.block;
   }
   const edge =
-    scroller.querySelector("[data-pane-head-line]")?.getBoundingClientRect().bottom ??
+    scroller.querySelector(PANE_HEAD_SELECTOR)?.getBoundingClientRect().bottom ??
     scroller.getBoundingClientRect().top;
   return [...scroller.querySelectorAll(READERS_BLOCKS)].find(
-    (one) => !one.closest("[data-pane-head-line]") && one.getBoundingClientRect().top >= edge
+    (one) => !one.closest(PANE_HEAD_SELECTOR) && one.getBoundingClientRect().top >= edge
   );
 }
 
@@ -217,49 +218,39 @@ export function PaneItemHead({
   frame: RefObject<HTMLDivElement | null>;
 }): ReactNode {
   const nav = usePaneItemNav();
-  const [line, setLine] = useState<HTMLDivElement | null>(null);
+  const [head, setHead] = useState<HTMLDivElement | null>(null);
   const [wide, setWide] = useState(false);
   useLayoutEffect(() => {
-    if (line === null) return;
-    const column = line.closest<HTMLElement>("[data-inbox-pane-content]");
-    const measure = () => {
-      column?.style.setProperty("--pane-head-line", `${line.getBoundingClientRect().height}px`);
-      const fits = holdsOneLine(line);
+    if (head === null) return;
+    return keepHeadHeight(head, () => {
+      const fits = holdsOneLine(head);
       if (fits !== undefined) setWide(fits);
-    };
-    measure();
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(line);
-    return () => observer.disconnect();
-  }, [line]);
+    });
+  }, [head]);
   return (
-    <div className="contents" data-ask-card-actions="" data-ask-card-head="" data-ask-copy={copy}>
+    <div
+      className={`rounded-t-lg ${STUCK_HEAD}`}
+      data-ask-card-actions=""
+      data-ask-card-head=""
+      data-ask-copy={copy}
+      data-pane-head=""
+      ref={setHead}
+    >
       <div
-        // biome-ignore lint/plugin/literal-style: the pane's first head line keeps main's strip layer (z-10, as PhoneReadingView's reading strip), above the column's text and below the head's menus; its notes lie inside it at z-20
-        className="sticky top-0 z-10 rounded-t-lg"
-        data-pane-head-line=""
-        ref={setLine}
+        className={`@container/askhead relative grid items-center gap-x-2 rounded-t-lg px-4 py-2 max-md:px-3 ${wide ? "grid-cols-[minmax(0,1fr)_auto_auto]" : "grid-cols-[minmax(0,1fr)_auto]"} ${dsCardHead}`}
+        ref={frame}
       >
-        <div
-          className={`@container/askhead relative grid items-center gap-x-2 rounded-t-lg px-4 py-2 max-md:px-3 ${wide ? "grid-cols-[minmax(0,1fr)_auto_auto]" : "grid-cols-[minmax(0,1fr)_auto]"} ${dsCardHead}`}
-          ref={frame}
-        >
-          {drawn.head.issue === undefined ? <span /> : <HeadIssuePlace drawn={drawn} />}
-          {wide ? <HeadControlsPlace drawn={drawn} /> : null}
-          {nav === null ? (
-            <HeadKindPlace drawn={drawn} />
-          ) : (
-            <HeadSteps drawn={drawn} nav={nav} wide={wide} />
-          )}
-          <HeadRefusalPlace drawn={drawn} />
-        </div>
+        {drawn.head.issue === undefined ? <span /> : <HeadIssuePlace drawn={drawn} />}
+        {wide ? <HeadControlsPlace drawn={drawn} /> : null}
+        {nav === null ? (
+          <HeadKindPlace drawn={drawn} />
+        ) : (
+          <HeadSteps drawn={drawn} nav={nav} wide={wide} />
+        )}
+        <HeadRefusalPlace drawn={drawn} />
       </div>
       {wide ? null : (
-        <div
-          className={`@container/askhead relative px-4 pb-2 max-md:px-3 ${dsCardHead}`}
-          data-pane-head-second=""
-        >
+        <div className={`@container/askhead relative px-4 pb-2 max-md:px-3 ${dsCardHead}`}>
           <HeadControlsPlace drawn={drawn} />
         </div>
       )}

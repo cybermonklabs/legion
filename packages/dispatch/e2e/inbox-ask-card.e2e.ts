@@ -22,6 +22,7 @@ import { releaseModelCalls, setModelRules } from "./fake-model-helpers";
 import { listTrigger, pickFromList } from "./filters";
 import { expectNoteOverTheHead, expectWholeReason, headBand } from "./head-note";
 import { DONE, dragDividerTo, inboxPane, inboxRow, readingView, selectRow } from "./inbox-pane";
+import { headRoom } from "./inbox-pane-scroll";
 import { asSession, replyRowId, seedAskThread, THREAD_SESSION } from "./inbox-threads";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
@@ -114,7 +115,7 @@ test("the card head names the issue first, then priority, urgency, status and ac
   const { id } = await seedQuestion();
   const card = await openCard(page, 1440, id);
   const head = card.locator("[data-ask-card-head]");
-  const line = card.locator("[data-pane-head-line]");
+  const line = card.locator("[data-pane-head]");
   const parts = {
     issue: head.locator("[data-ask-head-issue]"),
     kind: head.locator("[data-ask-kind]"),
@@ -771,12 +772,7 @@ async function expectCountOfMarks(card: Locator, line: string, count: number): P
 }
 
 async function markTops(page: Page, card: Locator): Promise<number[]> {
-  const room = await card.evaluate((frame) =>
-    [...frame.querySelectorAll("[data-pane-head-line], [data-pane-stuck-line]")].reduce(
-      (height, line) => height + line.getBoundingClientRect().height,
-      0
-    )
-  );
+  const room = await headRoom(page);
   return scroller(page).evaluate(
     (column, headRoom) =>
       [...column.querySelectorAll(".dispatch-change-block, .dispatch-change-removed")].map((mark) =>
@@ -917,7 +913,7 @@ test("an approval card offers the same actions at 1280, 1024 and 1023 px", async
     );
     const steps =
       width >= 1024
-        ? card.locator("[data-pane-head-line] [data-pane-head-steps]")
+        ? card.locator("[data-pane-head] [data-pane-head-steps]")
         : page.locator("[data-inbox-reading-bar]");
     for (const name of ["Previous item", "Next item"]) {
       await expect(steps.getByRole("button", { exact: true, name }), name).toBeVisible();

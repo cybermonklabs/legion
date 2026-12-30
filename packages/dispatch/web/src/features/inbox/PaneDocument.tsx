@@ -23,7 +23,12 @@ import {
   type ProofDocumentProps,
 } from "../doc/ProofDocument";
 import { moveTheBox, putTheBoxAt } from "../doc/readers-place";
-import { cancelBlockScroll, scrollBlockToTop, scrollElementToTop } from "../doc/scroll-block";
+import {
+  cancelBlockScroll,
+  coveredTop,
+  scrollBlockToTop,
+  scrollElementToTop,
+} from "../doc/scroll-block";
 import { DOCUMENT_SETTLE_MS } from "./column-limit";
 import { holdSection, recordSectionPlacement, type SectionHold } from "./pane-placement";
 import { PANE_FILL, PaneScrollContext, type SectionBar } from "./pane-scroll";
@@ -77,10 +82,11 @@ function bringMarkIntoView(content: HTMLElement, markId: string, column: HTMLEle
     bottom = Math.max(bottom, rect.bottom);
   }
   const box = column.getBoundingClientRect();
-  if (top < box.top) {
-    moveTheBox(column, -Math.ceil(box.top - top));
+  const edge = box.top + coveredTop(column);
+  if (top < edge) {
+    moveTheBox(column, -Math.ceil(edge - top));
   } else if (bottom > box.bottom) {
-    moveTheBox(column, Math.min(Math.ceil(bottom - box.bottom), Math.floor(top - box.top)));
+    moveTheBox(column, Math.min(Math.ceil(bottom - box.bottom), Math.floor(top - edge)));
   }
 }
 

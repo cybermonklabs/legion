@@ -47,6 +47,7 @@ import { AnsweredPane } from "./DonePane";
 import { InboxOpenContext, type InboxOpenTiming, useInboxOpenResult } from "./inbox-open-timing";
 import { type InboxListRow, rowApprovalGate, rowId } from "./list-row";
 import { DocumentLoading, DocumentPane, PaneFrame, useSettledOnDocument } from "./PaneDocument";
+import { UNDER_STUCK_HEAD } from "./pane-head";
 import { holdSection, type SectionHold } from "./pane-placement";
 import { ApprovalLines, askPagePath } from "./ReadingPaneHead";
 import { isUnassigned } from "./sections";
@@ -283,8 +284,7 @@ function MarkingLine({
   }
   return (
     <p
-      // biome-ignore lint/plugin/literal-style: the change line stands at z-[5], over the document's own positioned blocks and under the head's first line (z-10), whose menus must open over it
-      className={`mb-2 flex flex-wrap items-center gap-x-2 text-xs ${pageMutedText} ${onNextChange === undefined ? "" : `sticky top-[var(--pane-head-line,0px)] z-[5] py-1 ${pagePaneBg}`}`}
+      className={`mb-2 flex flex-wrap items-center gap-x-2 text-xs ${pageMutedText} ${onNextChange === undefined ? "" : `${UNDER_STUCK_HEAD} py-1 ${pagePaneBg}`}`}
       data-approval-marking=""
       data-pane-stuck-line={onNextChange === undefined ? undefined : ""}
     >

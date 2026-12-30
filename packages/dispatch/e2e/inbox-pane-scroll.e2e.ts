@@ -22,7 +22,7 @@ import {
   ANCHORED_LINE,
   APPROVAL_FOOT,
   addRowAbove,
-  belowHeadLine,
+  belowHead,
   blockOffset,
   CHANGED_STEP,
   commitEventElsewhere,
@@ -356,7 +356,7 @@ test("a question far down its document opens at the card's head on a phone", asy
 });
 
 // SLOW(>=2s): one document with two threads seeded, drawn at 1440, 1024 and 390, each scrolled.
-test("the pane's head keeps a first line at the top of the column, and the phone's head does not", async ({
+test("an anchored thread opens at its section under the whole head, which stays at the top of the column and on a phone slides away under the strip", async ({
   browser,
 }) => {
   const seed = await seedTwoThreads();
@@ -365,59 +365,59 @@ test("the pane's head keeps a first line at the top of the column, and the phone
     const page = await alice.newPage();
     await holdReadMarks(page);
     const pane = inboxPane(page);
-    const line = pane.locator("[data-pane-head-line]").first();
 
-    for (const width of [1440, 1024]) {
+    for (const [width, height, top] of [
+      [1440, 900, 0],
+      [1024, 768, 0],
+      [390, 844, 44],
+    ] as const) {
       const at = `at ${width} px`;
-      await page.setViewportSize({ height: 900, width });
+      await page.setViewportSize({ height, width });
       await page.goto(inboxAt(seed.firstItem));
       await expect(pane.getByText(DOCUMENT_FOOT)).toHaveCount(1);
-      await expect(line, `${at} the head keeps a first line`).toBeVisible();
-      const room = await headRoom(page);
-      expect(room, `${at} the head's first line stands over the column`).toBeGreaterThan(20);
-
       await expect
-        .poll(() => offsetInColumn(page, "[data-pane-head-line]"), {
-          message: `${at} the head's first line opens at the column's top`,
-        })
-        .toBeLessThanOrEqual(1);
-      await expect
-        .poll(() => belowHeadLine(page, headingOffset(page, SECTION_HEADING)), {
-          message: `${at} the anchored section opens under the head's first line`,
+        .poll(() => belowHead(page, headingOffset(page, SECTION_HEADING)), {
+          message: `${at} the anchored section opens under the head`,
         })
         .toBeLessThanOrEqual(8);
       expect(
-        await headingOffset(page, SECTION_HEADING),
-        `${at} the head's first line covers no part of the anchored section`
-      ).toBeGreaterThanOrEqual(room - 2);
+        await belowHead(page, headingOffset(page, SECTION_HEADING)),
+        `${at} the head covers no part of the anchored section`
+      ).toBeGreaterThanOrEqual(-2);
+      for (const part of ["[data-ask-head-controls]", "[data-ask-more]"]) {
+        expect(
+          await offsetInColumn(page, part),
+          `${at} ${part} stands over the section`
+        ).toBeGreaterThanOrEqual(top);
+        expect(await offsetInColumn(page, part)).toBeLessThan(await headRoom(page));
+      }
 
       await runOutPlacement(page);
       await moveColumnBelow(page, seed.blockId, 600);
       expect((await restingColumn(page)).top, `${at} the reader moved the column`).toBeGreaterThan(
         200
       );
-      expect(
-        await offsetInColumn(page, "[data-pane-head-line]"),
-        `${at} the head's first line stays at the column's top`
-      ).toBeLessThanOrEqual(1);
-      expect(await offsetInColumn(page, "[data-pane-head-line]")).toBeGreaterThanOrEqual(-1);
-      await expect(
-        line.locator("[data-ask-head-issue]"),
-        `${at} the first line still names the issue`
-      ).toBeVisible();
+      if (width >= 1024) {
+        expect(
+          Math.abs(await offsetInColumn(page, "[data-pane-head]")),
+          `${at} the head stays at the column's top`
+        ).toBeLessThanOrEqual(1);
+        continue;
+      }
+      const head = (await pane.locator("[data-pane-head]").boundingBox())?.height ?? 0;
+      expect(head, `${at} the head draws a row`).toBeGreaterThan(20);
+      await expect
+        .poll(() => offsetInColumn(page, "[data-pane-head]"), {
+          message: `${at} the head slides away with the strip`,
+        })
+        .toBeLessThanOrEqual(-head);
+      await page.getByTestId("inbox-pane-scroller").evaluate((column) => column.scrollBy(0, -120));
+      await expect
+        .poll(() => offsetInColumn(page, "[data-pane-head]"), {
+          message: `${at} the head comes back under the strip`,
+        })
+        .toBe(top);
     }
-
-    await page.setViewportSize({ height: 844, width: 390 });
-    await page.goto(inboxAt(seed.firstItem));
-    await expect(readingViewOf(page, seed.firstItem)).toBeVisible();
-    await expect(
-      pane.locator("[data-pane-head-line]"),
-      "at 390 px the head stands in the card, as it did"
-    ).toHaveCount(0);
-    expect(
-      await offsetInColumn(page, "[data-ask-card-head]"),
-      "at 390 px the card's head opens at the column's top"
-    ).toBeLessThanOrEqual(48);
   } finally {
     await alice.close();
   }
@@ -494,7 +494,7 @@ test("a second thread anchored to the same block opens at that block's section",
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.firstItem);
     await expect(pane.getByText(DOCUMENT_FOOT)).toHaveCount(1);
     await expect
-      .poll(() => belowHeadLine(page, headingOffset(page, SECTION_HEADING)))
+      .poll(() => belowHead(page, headingOffset(page, SECTION_HEADING)))
       .toBeLessThanOrEqual(8);
 
     await runOutPlacement(page);
@@ -504,9 +504,9 @@ test("a second thread anchored to the same block opens at that block's section",
     await selectRow(page, seed.secondItem);
     await expect(pane.getByText(SECOND_THREAD_ROOT)).toHaveCount(1);
     await expect
-      .poll(() => belowHeadLine(page, headingOffset(page, SECTION_HEADING)))
+      .poll(() => belowHead(page, headingOffset(page, SECTION_HEADING)))
       .toBeLessThanOrEqual(8);
-    expect(await belowHeadLine(page, headingOffset(page, SECTION_HEADING))).toBeGreaterThan(-8);
+    expect(await belowHead(page, headingOffset(page, SECTION_HEADING))).toBeGreaterThan(-8);
   } finally {
     await alice.close();
   }
@@ -529,26 +529,26 @@ test("Next change moves the column to the next changed block", async ({ browser 
       .getByRole("menuitem", { exact: true, name: "Next change" })
       .click();
     await expect
-      .poll(() => belowHeadLine(page, offsetInColumn(page, ".dispatch-change-block")))
+      .poll(() => belowHead(page, offsetInColumn(page, ".dispatch-change-block")))
       .toBeLessThanOrEqual(8);
-    expect(
-      await belowHeadLine(page, offsetInColumn(page, ".dispatch-change-block"))
-    ).toBeGreaterThan(-8);
+    expect(await belowHead(page, offsetInColumn(page, ".dispatch-change-block"))).toBeGreaterThan(
+      -8
+    );
     expect((await restingColumn(page)).top).toBeGreaterThan(200);
     await expect(pane.locator(".dispatch-change-block").first()).toContainText(CHANGED_STEP);
 
     const next = pane
       .locator("[data-approval-marking]")
       .getByRole("button", { exact: true, name: "Next change" });
-    const headLine = await pane.locator("[data-pane-head-line]").boundingBox();
+    const head = await pane.locator("[data-pane-head]").boundingBox();
+    const more = await pane.locator("[data-ask-more]").boundingBox();
     const standing = await next.boundingBox();
-    if (headLine === null || standing === null) throw new Error("the column draws no Next change");
-    expect(standing.y, "Next change stands under the head's line").toBeGreaterThanOrEqual(
-      headLine.y + headLine.height
-    );
-    expect(standing.y, "Next change stands under the head's line").toBeLessThan(
-      headLine.y + headLine.height + 24
-    );
+    if (head === null || more === null || standing === null)
+      throw new Error("the column draws no Next change");
+    const under = head.y + head.height;
+    expect(more.y + more.height, "More stands in the head").toBeLessThanOrEqual(under);
+    expect(standing.y, "Next change stands under the head").toBeGreaterThanOrEqual(under);
+    expect(standing.y, "Next change stands under the head").toBeLessThan(under + 24);
     await next.click();
     expect((await next.boundingBox())?.y, "a press leaves Next change where it is").toBe(
       standing.y
@@ -588,12 +588,12 @@ test("Show in the document pressed while the placement runs leaves the column at
 
     await rewordBelow(seed.artifactId);
     await expect(pane.getByText(REWORDED_BUDGET)).toHaveCount(1);
-    expect(await belowHeadLine(page, blockOffset(page, QUESTION_BLOCK))).toBeLessThanOrEqual(8);
-    expect(await belowHeadLine(page, blockOffset(page, QUESTION_BLOCK))).toBeGreaterThan(-8);
+    expect(await belowHead(page, blockOffset(page, QUESTION_BLOCK))).toBeLessThanOrEqual(8);
+    expect(await belowHead(page, blockOffset(page, QUESTION_BLOCK))).toBeGreaterThan(-8);
 
     await runOutPlacement(page);
-    expect(await belowHeadLine(page, blockOffset(page, QUESTION_BLOCK))).toBeLessThanOrEqual(8);
-    expect(await belowHeadLine(page, blockOffset(page, QUESTION_BLOCK))).toBeGreaterThan(-8);
+    expect(await belowHead(page, blockOffset(page, QUESTION_BLOCK))).toBeLessThanOrEqual(8);
+    expect(await belowHead(page, blockOffset(page, QUESTION_BLOCK))).toBeGreaterThan(-8);
   } finally {
     await alice.close();
   }
@@ -617,7 +617,7 @@ test("a thread whose replies are served after the placement opens at its anchore
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.item);
     await expect(pane.getByText(DOCUMENT_FOOT)).toHaveCount(1);
     await expect
-      .poll(() => belowHeadLine(page, headingOffset(page, SECTION_HEADING)))
+      .poll(() => belowHead(page, headingOffset(page, SECTION_HEADING)))
       .toBeLessThanOrEqual(8);
     await runOutPlacement(page);
 
@@ -625,8 +625,8 @@ test("a thread whose replies are served after the placement opens at its anchore
     await expect(pane.getByText(THREAD_REPLY)).toHaveCount(0);
     await replies.release();
     await expect(pane.getByText(THREAD_REPLY)).toHaveCount(1);
-    expect(await belowHeadLine(page, headingOffset(page, SECTION_HEADING))).toBeLessThanOrEqual(8);
-    expect(await belowHeadLine(page, headingOffset(page, SECTION_HEADING))).toBeGreaterThan(-8);
+    expect(await belowHead(page, headingOffset(page, SECTION_HEADING))).toBeLessThanOrEqual(8);
+    expect(await belowHead(page, headingOffset(page, SECTION_HEADING))).toBeGreaterThan(-8);
     await expect(pane.locator("[data-held-foot]").getByText(THREAD_REPLY)).toHaveCount(1);
     expect(await offsetInColumn(page, "[data-inbox-thread-turn]")).toBeGreaterThan(40);
     await openFootConversation(pane);

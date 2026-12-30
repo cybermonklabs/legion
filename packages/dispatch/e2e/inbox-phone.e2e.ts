@@ -440,6 +440,9 @@ test("on a phone an opened item's strip comes first in the focus order and stays
     await page.keyboard.press("Tab");
     await expect(view.locator("[data-ask-more-menu]")).toBeVisible();
     await expect.poll(async () => (await edges(strip)).top).toBe(0);
+    await expect
+      .poll(async () => (await edges(more)).top, { message: "the head row stands under the strip" })
+      .toBeGreaterThanOrEqual((await edges(strip)).bottom);
   } finally {
     await alice.close();
   }

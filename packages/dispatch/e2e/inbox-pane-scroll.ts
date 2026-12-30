@@ -658,28 +658,23 @@ export function offsetInColumn(page: Page, selector: string): Promise<number> {
     if (column === null || found === null || found === undefined) {
       throw new Error(`the column has drawn nothing matching ${css}`);
     }
-    let drawn: HTMLElement = found;
-    while (getComputedStyle(drawn).display === "contents") {
-      const first = drawn.firstElementChild;
-      if (!(first instanceof HTMLElement)) {
-        throw new Error(`${css} stands around the column's parts and draws no box of its own`);
-      }
-      drawn = first;
-    }
-    return drawn.getBoundingClientRect().top - column.getBoundingClientRect().top;
+    return found.getBoundingClientRect().top - column.getBoundingClientRect().top;
   }, selector);
 }
 
 export function headRoom(page: Page): Promise<number> {
   return page.evaluate(() => {
     const column = document.querySelector<HTMLElement>('[data-testid="inbox-pane-scroller"]');
-    const lines =
-      column?.querySelectorAll<HTMLElement>("[data-pane-head-line], [data-pane-stuck-line]") ?? [];
-    return Array.from(lines).reduce((room, line) => room + line.getBoundingClientRect().height, 0);
+    if (column === null) throw new Error("the reading column has no scroller");
+    const stuck = column.querySelectorAll("[data-pane-head], [data-pane-stuck-line]");
+    return Array.from(stuck).reduce(
+      (room, part) => room + part.getBoundingClientRect().height,
+      Number.parseFloat(getComputedStyle(column).paddingTop) || 0
+    );
   });
 }
 
-export async function belowHeadLine(page: Page, offset: Promise<number>): Promise<number> {
+export async function belowHead(page: Page, offset: Promise<number>): Promise<number> {
   const [top, room] = await Promise.all([offset, headRoom(page)]);
   return top - room;
 }

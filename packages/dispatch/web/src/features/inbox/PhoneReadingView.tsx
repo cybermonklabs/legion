@@ -15,6 +15,7 @@ import { type KeyboardWrites, useKeyboardFrame } from "../shell/useKeyboardFit";
 import { AskOwnerLink, InboxOwnerLink, ThreadOwnerLine } from "./AskOwnerLink";
 import { keepAnswerVisible, theAnswerKeeperMovedIt } from "./answer-place";
 import { type InboxListRow, rowId } from "./list-row";
+import { PANE_HEAD_SELECTOR } from "./pane-head";
 import { takeSectionPlacement } from "./pane-placement";
 import { ItemStepButtons, PhoneBackButton } from "./phone-controls";
 import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
@@ -81,6 +82,7 @@ function keepTypingInView(): KeyboardWrites {
 
 const STRIP_HEIGHT = 44;
 const SCROLL_SLACK = 4;
+const STRIP_AND_HEAD = `:is([data-inbox-reading-bar], ${PANE_HEAD_SELECTOR})`;
 
 export function PhoneReadingView({
   backLabel,
@@ -115,7 +117,8 @@ export function PhoneReadingView({
   useEffect(() => {
     if (!strip || selectionShown) return;
     const element = body.current;
-    if (element === null) return;
+    const view = element?.parentElement;
+    if (element === null || view == null) return;
     let last = element.querySelector<HTMLElement>(PANE_SCROLLER_SELECTOR)?.scrollTop ?? 0;
     const onScroll = (event: Event) => {
       const scroller = event.target;
@@ -126,18 +129,25 @@ export function PhoneReadingView({
       if (theAnswerKeeperMovedIt(scroller) || takeSectionPlacement(scroller)) return;
       if (top <= STRIP_HEIGHT || moved < -SCROLL_SLACK) {
         setStripHiddenFor(undefined);
-      } else if (moved > SCROLL_SLACK) {
+      } else if (
+        moved > SCROLL_SLACK &&
+        view.querySelector(`${STRIP_AND_HEAD} :focus-visible`) === null
+      ) {
         setStripHiddenFor(id);
       }
     };
-    const onFocus = (event: FocusEvent) => {
-      if (event.target instanceof HTMLTextAreaElement) setStripHiddenFor(undefined);
+    const onFocus = ({ target }: FocusEvent) => {
+      if (
+        target instanceof HTMLTextAreaElement ||
+        (target instanceof Element && target.closest(STRIP_AND_HEAD) !== null)
+      )
+        setStripHiddenFor(undefined);
     };
     element.addEventListener("scroll", onScroll, { capture: true, passive: true });
-    element.addEventListener("focusin", onFocus);
+    view.addEventListener("focusin", onFocus);
     return () => {
       element.removeEventListener("scroll", onScroll, { capture: true });
-      element.removeEventListener("focusin", onFocus);
+      view.removeEventListener("focusin", onFocus);
     };
   }, [id, selectionShown, strip]);
   const step = (go: ((event: Event) => void) | undefined) =>
@@ -165,8 +175,8 @@ export function PhoneReadingView({
     >
       {!strip || selectionShown ? null : (
         <div
-          // biome-ignore lint/plugin/literal-style: the strip's 20 px inset is main's phone page gutter (app.tsx px-5), so Back stands where the page's text starts; z-10 is main's strip layer
-          className={`pointer-events-none absolute inset-x-0 top-0 z-10 flex h-11 min-w-0 items-center gap-2 px-5 transition-transform duration-200 [&>*]:pointer-events-auto ${canvasText} ${stripHidden ? "-translate-y-full focus-within:translate-y-0" : ""}`}
+          // biome-ignore lint/plugin/literal-style: the strip's 20 px inset is main's phone page gutter (app.tsx px-5), so Back stands where the page's text starts; z-20 is over the head row (z-10), which slides away under it
+          className={`pointer-events-none absolute inset-x-0 top-0 z-20 flex h-11 min-w-0 items-center gap-2 px-5 transition-transform duration-200 [&>*]:pointer-events-auto ${canvasText} ${stripHidden ? "-translate-y-full" : ""}`}
           data-inbox-reading-bar=""
           data-inbox-strip-hidden={stripHidden ? "" : undefined}
         >
@@ -185,7 +195,7 @@ export function PhoneReadingView({
             ? "contents"
             : selectionShown
               ? "min-h-0 min-w-0"
-              : "min-h-0 min-w-0 [--inbox-strip-height:--spacing(11)] [&_[data-testid=inbox-pane-scroller]]:pt-(--inbox-strip-height)"
+              : `min-h-0 min-w-0 [--inbox-strip-height:calc(--spacing(11)-1px)] [--strip-slide:200ms] [&_[data-testid=inbox-pane-scroller]]:pt-(--inbox-strip-height) ${stripHidden ? "[--strip-away:1]" : ""}`
         }
         ref={body}
       >

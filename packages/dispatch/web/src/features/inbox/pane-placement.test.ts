@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, jest, test } from "bun:test";
 
-import { holdSection } from "./pane-placement";
+import { holdSection, takeSectionPlacement } from "./pane-placement";
 
 beforeEach(() => {
   jest.useFakeTimers();
@@ -153,4 +153,21 @@ test("a released hold stays let go, whatever the reader does next", () => {
   inside.dispatchEvent(new Event("pointerdown", { bubbles: true }));
   expect(hold.writes()).toBe(false);
   box.remove();
+});
+
+test("while a placement holds the column its scrolls are the placement's, and the reader's touch gives them back", () => {
+  const { box, inside } = column();
+  const first = holdSection(box, BOUNDS);
+  const second = holdSection(box, BOUNDS);
+  try {
+    box.scrollTop = 240;
+    expect(takeSectionPlacement(box)).toBe(true);
+    first.release();
+    expect(takeSectionPlacement(box)).toBe(true);
+    inside.dispatchEvent(new Event("touchstart", { bubbles: true }));
+    expect(takeSectionPlacement(box)).toBe(false);
+  } finally {
+    first.release();
+    second.release();
+  }
 });

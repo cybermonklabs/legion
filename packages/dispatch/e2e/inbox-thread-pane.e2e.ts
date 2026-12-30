@@ -144,9 +144,9 @@ test("the pane opens an anchored thread's document at its section, quote lit, th
           const section = blocks.find((block) => (block.textContent ?? "").trim() === heading);
           const at = blocks.findIndex((block) => block.dataset.blockId === id);
           const anchoredBlock = node.querySelector<HTMLElement>("[data-dispatch-thread-anchor]");
-          const headLine = node.querySelector<HTMLElement>("[data-pane-head-line]");
+          const head = node.querySelector<HTMLElement>("[data-pane-head]");
           const box = scroller.getBoundingClientRect();
-          const underHead = box.top + (headLine?.getBoundingClientRect().height ?? 0);
+          const underHead = box.top + (head?.getBoundingClientRect().height ?? 0);
           return {
             anchored: anchoredBlock?.getBoundingClientRect().top ?? null,
             bottom: box.bottom,

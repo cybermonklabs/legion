@@ -32,6 +32,7 @@ const reader = { login: "alice" };
 
 const WORDS =
   "The mirror keeps the lease while it retries, and the ledger reads the lease before each write, so a refused lease never reaches the ledger twice.";
+const LONG_WORDS = Array.from({ length: 24 }, (_, n) => `Point ${n + 1}: ${WORDS}`);
 const LONG_SPEC = [
   "# Ledger cluster move",
   "",
@@ -130,21 +131,23 @@ async function seedDecision(replies: number): Promise<Seeded> {
   return { card: "article[data-ask-card]", row: ask };
 }
 
-async function seedQuestion(replies: number, project = true): Promise<Seeded> {
+async function seedQuestion(replies: number, question = QUESTION, project = true): Promise<Seeded> {
   if (project) await seedProject();
   const issue = await createIssue({ project: "FOOT", title: "Lease mirror" });
-  const ask = await createAsk(issue.key, { options: OPTIONS, question: QUESTION }, agent);
+  const ask = await createAsk(issue.key, { options: OPTIONS, question }, agent);
   await seedReplies(issue.key, ask.id, replies);
   return { card: "article[data-ask-card]", row: ask.id };
 }
 
-async function seedThread(replies: number, project = true): Promise<Seeded> {
+async function seedThread(
+  replies: number,
+  body = "How long does the mirror hold a refused lease before it hands it back?",
+  project = true
+): Promise<Seeded> {
   if (project) await seedProject();
   await setLiveSessions([THREAD_SESSION]);
   const issue = await createIssue({ project: "FOOT", title: "Lease handover" });
-  const root = await createComment(issue.key, {
-    body: "How long does the mirror hold a refused lease before it hands it back?",
-  });
+  const root = await createComment(issue.key, { body });
   for (let place = 1; place <= replies; place++) {
     await createComment(
       issue.key,
@@ -308,6 +311,10 @@ async function formByTheRule(card: Locator): Promise<"line" | "open"> {
     const held = column?.querySelector<HTMLElement>("[data-held-foot]");
     if (!column || !scroller || !(item instanceof HTMLElement) || !held) {
       throw new Error("the item has no column, scroller or foot");
+    }
+    const head = item.querySelector<HTMLElement>("[data-pane-head]");
+    if (head === null || head.offsetHeight === 0) {
+      throw new Error("the item's height leaves out its head");
     }
     const style = getComputedStyle(scroller);
     const padding = Number.parseFloat(style.paddingTop) + Number.parseFloat(style.paddingBottom);
@@ -562,8 +569,8 @@ for (const config of WINDOWS) {
   }) => {
     const kinds: Readonly<Record<string, Seeded>> = {
       approval: await seedApproval(),
-      question: await seedQuestion(3, false),
-      thread: await seedThread(3, false),
+      question: await seedQuestion(3, QUESTION, false),
+      thread: await seedThread(3, undefined, false),
       message: await seedMessage(3, false),
       answered: await seedAnswered(3, false),
       agent: await seedAgent(3),
@@ -736,7 +743,7 @@ for (const config of WINDOWS) {
     page,
   }) => {
     const approval = await seedApproval();
-    const question = await seedQuestion(2, false);
+    const question = await seedQuestion(2, QUESTION, false);
     await expectOneSendLine(await openItem(page, config, question), `${config.width} px question`);
     const card = await openItem(page, config, approval);
     await expectOneSendLine(card, `${config.width} px approval`);
@@ -806,8 +813,8 @@ for (const config of WINDOWS) {
   });
 }
 
-function headLine(card: Locator): Locator {
-  return card.locator("[data-pane-head-line]");
+function paneHead(card: Locator): Locator {
+  return card.locator("[data-pane-head]");
 }
 
 async function blockUnderHead(card: Locator): Promise<{ text: string; top: number }> {
@@ -815,7 +822,7 @@ async function blockUnderHead(card: Locator): Promise<{ text: string; top: numbe
     let block = column.querySelector("[data-test-place]");
     if (block === null) {
       const edge =
-        column.querySelector("[data-pane-head-line]")?.getBoundingClientRect().bottom ??
+        column.querySelector("[data-pane-head]")?.getBoundingClientRect().bottom ??
         column.getBoundingClientRect().top;
       block =
         [...column.querySelectorAll("[data-ask-documents] :is(p, h2)")].find(
@@ -851,7 +858,7 @@ for (const config of WINDOWS.slice(0, 2)) {
     const narrow = (await scroller(card).boundingBox())?.width ?? 0;
     const place = await blockUnderHead(card);
 
-    await headLine(card).getByRole("button", { exact: true, name: "Hide the list" }).click();
+    await paneHead(card).getByRole("button", { exact: true, name: "Hide the list" }).click();
     await expect(bar, "the bar hides with the list").toBeHidden();
     await expect(row, "the list hides").toBeHidden();
     await twoFrames(page);
@@ -861,7 +868,7 @@ for (const config of WINDOWS.slice(0, 2)) {
     ).toBeGreaterThan(narrow + 100);
     await expectPlace(card, place, "hiding the list");
 
-    await headLine(card).getByRole("button", { exact: true, name: "Show the list" }).click();
+    await paneHead(card).getByRole("button", { exact: true, name: "Show the list" }).click();
     await expect(bar, "the bar comes back with the list").toBeVisible();
     await expect(row).toBeVisible();
     await twoFrames(page);
@@ -869,43 +876,155 @@ for (const config of WINDOWS.slice(0, 2)) {
   });
 }
 
-// SLOW(>=2s): one long approval seeded, then read in its middle with the list shown and hidden.
-test("at 1440 px the head's first line stays at the top of the pane with the issue, the kind, Previous, Next and the list button, and its second line scrolls with the item", async ({
+const LONG_KINDS = ["approval", "decision", "question", "thread"] as const;
+
+function seedLongItem(kind: (typeof LONG_KINDS)[number]): Promise<Seeded> {
+  switch (kind) {
+    case "approval":
+      return seedApproval();
+    case "decision":
+      return seedDecision(2);
+    case "question":
+      return seedQuestion(2, LONG_WORDS.slice(0, 5).join("\n\n"));
+    case "thread":
+      return seedThread(2, LONG_WORDS.join("\n\n"));
+  }
+}
+
+async function expectUncovered(target: Locator, what: string): Promise<void> {
+  expect(
+    await target.evaluate((element) => {
+      const box = element.getBoundingClientRect();
+      const top = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+      return top !== null && (element.contains(top) || top.contains(element));
+    }),
+    `${what} is in view with nothing over it`
+  ).toBe(true);
+}
+
+function shortWindow(config: Config, kind: (typeof LONG_KINDS)[number]): Config {
+  return kind === "question" ? { ...config, height: 560 } : config;
+}
+
+const HEAD_PARTS = [
+  "[data-ask-head-issue]",
+  "[data-ask-kind]",
+  "[data-ask-head-controls]",
+  "[data-ask-more]",
+];
+
+for (const config of WINDOWS.slice(0, 2)) {
+  for (const kind of LONG_KINDS) {
+    // SLOW(>=2s): one long item seeded, then scrolled at one width.
+    test(`at ${config.width} px the whole head of a long ${kind} stays at the top of the pane while the item scrolls`, async ({
+      page,
+    }) => {
+      const card = await openItem(page, shortWindow(config, kind), await seedLongItem(kind));
+      if (kind === "approval" || kind === "decision") {
+        await expect(card.getByText(/^Step 60:/), "the document drawn").toHaveCount(1);
+      }
+      const read = async () => {
+        const tops: number[] = [];
+        for (const part of HEAD_PARTS) tops.push((await boxOf(card.locator(part), part)).top);
+        return tops;
+      };
+      await scroller(card).evaluate((column) => column.scrollTo(0, 0));
+      await twoFrames(page);
+      const before = await read();
+      await scroller(card).evaluate((column) => column.scrollTo(0, 160));
+      await twoFrames(page);
+      expect(
+        await scroller(card).evaluate((column) => column.scrollTop),
+        "the item scrolls"
+      ).toBeGreaterThan(100);
+      const after = await read();
+      for (const [at, part] of HEAD_PARTS.entries()) {
+        expect(
+          Math.abs((after[at] ?? 0) - (before[at] ?? 0)),
+          `${part} stays at its place`
+        ).toBeLessThan(1);
+        await expectUncovered(card.locator(part), part);
+      }
+      const head = await boxOf(paneHead(card), "the head");
+      const column = await boxOf(scroller(card), "the column");
+      expect(Math.abs(head.top - column.top), "the head at the pane's top").toBeLessThan(1);
+      await card.locator("[data-ask-more]").click();
+      const items = card.getByRole("menuitem");
+      await expectUncovered(items.first(), "the first row of More");
+      await expectUncovered(items.last(), "the last row of More");
+    });
+  }
+}
+
+for (const kind of LONG_KINDS) {
+  // SLOW(>=2s): one long item seeded, then scrolled on a phone.
+  test(`at 390 px the head row of a long ${kind} stays under the reading strip, and slides away and comes back with it`, async ({
+    page,
+  }) => {
+    const card = await openItem(
+      page,
+      shortWindow(WINDOWS[2] as Config, kind),
+      await seedLongItem(kind)
+    );
+    if (kind === "approval" || kind === "decision") {
+      await expect(card.getByText(/^Step 60:/), "the document drawn").toHaveCount(1);
+    }
+    const strip = readingView(page).locator("[data-inbox-reading-bar]");
+    const controls = card.locator("[data-ask-head-controls]");
+    const edge = async (part: Locator, side: "bottom" | "top") => {
+      const box = await part.boundingBox();
+      if (box === null) throw new Error("a part of the head is not drawn");
+      return side === "top" ? box.y : box.y + box.height;
+    };
+    const scrollBy = async (by: number) => {
+      await scroller(card).dispatchEvent("wheel");
+      await scroller(card).evaluate((column, down) => column.scrollBy(0, down), by);
+    };
+    await scroller(card).evaluate((column) => column.scrollTo(0, 0));
+    await expect.poll(() => edge(controls, "top")).toBeGreaterThanOrEqual(44);
+    const opened = await edge(controls, "top");
+
+    await scrollBy(200);
+    await expect(strip, "the strip slides away").toHaveAttribute("data-inbox-strip-hidden", "");
+    await expect
+      .poll(() => edge(controls, "bottom"), { message: "the head row slides away with the strip" })
+      .toBeLessThanOrEqual(await edge(scroller(card), "top"));
+
+    await scrollBy(-40);
+    await expect(strip, "the strip comes back").not.toHaveAttribute("data-inbox-strip-hidden", "");
+    await expect
+      .poll(() => edge(controls, "top"), { message: "the head row comes back under the strip" })
+      .toBe(opened);
+    expect(await edge(strip, "bottom"), "the strip over the head row").toBe(44);
+    await expectUncovered(card.locator("[data-ask-more]"), "More");
+  });
+}
+
+// SLOW(>=2s): one long approval seeded, then its list hidden.
+test("at 1440 px the head takes one 44 px line where it fits, with every control in it", async ({
   page,
 }) => {
   const card = await openItem(page, WINDOWS[0] as Config, await seedApproval());
-  await readToTheMiddle(page, card);
-  const column = await boxOf(scroller(card), "the column");
-  const line = await boxOf(headLine(card), "the head's first line");
-  expect(Math.abs(line.top - column.top), "the first line at the top of the pane").toBeLessThan(1);
-  await expect(headLine(card).locator("[data-ask-head-issue]")).toBeVisible();
-  await expect(headLine(card).locator("[data-ask-kind]")).toBeVisible();
-  for (const name of ["Previous item", "Next item", "Hide the list"]) {
-    await expect(headLine(card).getByRole("button", { exact: true, name })).toBeVisible();
+  expect((await boxOf(paneHead(card), "the head")).height, "two lines").toBeGreaterThan(60);
+  await paneHead(card).getByRole("button", { exact: true, name: "Hide the list" }).click();
+  await expect
+    .poll(async () => Math.round((await boxOf(paneHead(card), "the head")).height), {
+      message: "one 44 px line",
+    })
+    .toBe(44);
+  for (const name of ["Previous item", "Next item", "Show the list"]) {
+    await expect(paneHead(card).getByRole("button", { exact: true, name })).toBeVisible();
   }
-  const second = card.locator("[data-pane-head-second]");
-  await expect(second.locator("[data-ask-more]"), "More stands in the second line").toBeAttached();
-  expect(
-    (await second.boundingBox())?.y ?? 0,
-    "the second line scrolled away with the item"
-  ).toBeLessThan(column.top - 1);
-
-  await headLine(card).getByRole("button", { exact: true, name: "Hide the list" }).click();
-  await expect(second, "one line holds the head where it fits").toHaveCount(0);
-  await expect(headLine(card).locator("[data-ask-more]")).toBeVisible();
-  const wide = await boxOf(headLine(card), "the head's one line");
-  const widened = await boxOf(scroller(card), "the wide column");
-  expect(Math.abs(wide.top - widened.top)).toBeLessThan(1);
-  expect(Math.round(wide.height), "one 44 px line").toBe(44);
+  await expect(paneHead(card).locator("[data-ask-more]")).toBeVisible();
 });
 
 for (const width of [1024, 1279]) {
   // SLOW(>=2s): a question and a thread seeded, then walked with the head's buttons at one two-column width.
-  test(`at ${width} px the head's first line holds Previous and Next beside the list, and they walk the items`, async ({
+  test(`at ${width} px the head holds Previous and Next beside the list, and they walk the items`, async ({
     page,
   }) => {
     const question = await seedQuestion(2);
-    const thread = await seedThread(2, false);
+    const thread = await seedThread(2, undefined, false);
     await page.setViewportSize({ height: 768, width });
     await page.goto(INBOX);
     await expect(page.locator("[data-inbox-row]"), "two items").toHaveCount(2);
@@ -924,19 +1043,19 @@ for (const width of [1024, 1279]) {
       page.locator(`[data-inbox-row="${rows[1]}"]`).first(),
       "the list beside the pane"
     ).toBeVisible();
-    const first = headLine(item(rows[0] ?? ""));
-    const line = await boxOf(first, "the head's first line");
+    const first = paneHead(item(rows[0] ?? ""));
+    const line = await boxOf(first, "the head");
     for (const name of ["Previous item", "Next item", "Hide the list"]) {
       const button = first.getByRole("button", { exact: true, name });
-      await expect(button, `${name} in the head's first line`).toBeVisible();
+      await expect(button, `${name} in the head`).toBeVisible();
       const box = await boxOf(button, name);
-      expect(box.top, `${name} inside the first line`).toBeGreaterThanOrEqual(line.top - 1);
-      expect(box.bottom, `${name} inside the first line`).toBeLessThanOrEqual(line.bottom + 1);
+      expect(box.top, `${name} inside the head`).toBeGreaterThanOrEqual(line.top - 1);
+      expect(box.bottom, `${name} inside the head`).toBeLessThanOrEqual(line.bottom + 1);
     }
     await first.getByRole("button", { exact: true, name: "Next item" }).click();
     await expect.poll(selected, "Next moves to the second item").toBe(rows[1]);
     await expect(item(rows[1] ?? ""), "the pane shows the second item").toBeVisible();
-    await headLine(item(rows[1] ?? ""))
+    await paneHead(item(rows[1] ?? ""))
       .getByRole("button", { exact: true, name: "Previous item" })
       .click();
     await expect.poll(selected, "Previous moves back to the first item").toBe(rows[0]);
@@ -947,7 +1066,11 @@ for (const width of [1024, 1279]) {
 test("each kind's head names its kind with glyph and word at the top right where its first line has room, and with the glyph alone in the narrowest pane", async ({
   page,
 }) => {
-  const seeded = [await seedApproval(), await seedQuestion(2, false), await seedThread(2, false)];
+  const seeded = [
+    await seedApproval(),
+    await seedQuestion(2, QUESTION, false),
+    await seedThread(2, undefined, false),
+  ];
   const words = ["Approval request", "Question", "Comment"];
   await page.setViewportSize({ height: 900, width: 1440 });
   await page.goto(INBOX);
@@ -958,7 +1081,7 @@ test("each kind's head names its kind with glyph and word at the top right where
   const pane = inboxPane(page);
   const kindOf = async (row: string) => {
     const at = seeded.findIndex((one) => one.row === row);
-    const line = headLine(pane.locator(seeded[at]?.card ?? "article").first());
+    const line = paneHead(pane.locator(seeded[at]?.card ?? "article").first());
     const kind = line.locator("[data-ask-kind]");
     await expect(kind, "the kind at the head's top right").toBeVisible();
     await expect(kind, "the kind's word, shown or for a screen reader").toContainText(
@@ -975,25 +1098,25 @@ test("each kind's head names its kind with glyph and word at the top right where
   }
 
   await selectRow(page, rows[0] ?? "");
-  await headLine(pane.locator("article").first())
+  await paneHead(pane.locator("article").first())
     .getByRole("button", { exact: true, name: "Hide the list" })
     .click();
   for (const [at, row] of rows.entries()) {
     if (at > 0) {
-      await headLine(pane.locator("article").first())
+      await paneHead(pane.locator("article").first())
         .getByRole("button", { exact: true, name: "Next item" })
         .click();
       await expect.poll(() => pane.locator("article").first().isVisible()).toBe(true);
     }
     const kind = await kindOf(row);
     expect(kind.word, "the word with the list hidden").toBeGreaterThan(20);
-    await expect(
-      pane.locator("[data-pane-head-second]"),
+    expect(
+      Math.round((await boxOf(paneHead(pane), "the head")).height),
       "one head line holds the controls with the list hidden"
-    ).toHaveCount(0);
+    ).toBe(44);
   }
 
-  await headLine(pane.locator("article").first())
+  await paneHead(pane.locator("article").first())
     .getByRole("button", { exact: true, name: "Show the list" })
     .click();
   await dragDividerTo(page, 1440);
@@ -1010,8 +1133,8 @@ test("S6 at 1440 px: j, k, ← and → and the head's Previous and Next walk the
   page,
 }) => {
   const approval = await seedApproval();
-  const question = await seedQuestion(2, false);
-  const thread = await seedThread(2, false);
+  const question = await seedQuestion(2, QUESTION, false);
+  const thread = await seedThread(2, undefined, false);
   await page.setViewportSize({ height: 900, width: 1440 });
   await page.goto(INBOX);
   await expect(page.locator("[data-inbox-row]"), "three items").toHaveCount(3);
@@ -1098,10 +1221,10 @@ test("S6 at 1440 px: j, k, ← and → and the head's Previous and Next walk the
   );
 
   await selectRow(page, rows[0] ?? "");
-  await headLine(item(rows[0] ?? ""))
+  await paneHead(item(rows[0] ?? ""))
     .getByRole("button", { exact: true, name: "Hide the list" })
     .click();
-  const previous = headLine(item(rows[0] ?? "")).getByRole("button", {
+  const previous = paneHead(item(rows[0] ?? "")).getByRole("button", {
     exact: true,
     name: "Previous item",
   });
@@ -1111,21 +1234,21 @@ test("S6 at 1440 px: j, k, ← and → and the head's Previous and Next walk the
   );
   await expect(previous).toHaveAccessibleDescription("No item before this one");
   for (const step of [1, 2]) {
-    await headLine(item(rows[step - 1] ?? ""))
+    await paneHead(item(rows[step - 1] ?? ""))
       .getByRole("button", { exact: true, name: "Next item" })
       .click();
     await expect.poll(selected, { message: `Next to item ${step + 1}` }).toBe(rows[step]);
     await expectSame(rows[step] ?? "", `Next to item ${step + 1}, the list hidden`);
     await expect.poll(focused, { message: "the focus stays on Next" }).toBe("Next item");
   }
-  const next = headLine(item(rows[2] ?? "")).getByRole("button", {
+  const next = paneHead(item(rows[2] ?? "")).getByRole("button", {
     exact: true,
     name: "Next item",
   });
   await expect(next).toHaveAttribute("aria-disabled", "true");
   await expect(next).toHaveAccessibleDescription("No item after this one");
   await expect(next, "the refused Next keeps its place in the tab order").toBeFocused();
-  await headLine(item(rows[2] ?? ""))
+  await paneHead(item(rows[2] ?? ""))
     .getByRole("button", { exact: true, name: "Previous item" })
     .click();
   await expect.poll(selected).toBe(rows[1]);

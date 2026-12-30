@@ -416,7 +416,7 @@ test("AskCard keeps a blocking urgency in its edge and its name, with no urgency
   }
 });
 
-test("AskCard draws the pane's fixed first line in the pane's column, with Previous, Next and the list button only inside the two-column Inbox", () => {
+test("AskCard draws the pane's fixed head in the pane's column, with Previous, Next and the list button only inside the two-column Inbox", () => {
   const input = ask({ urgency: "med" });
   const head = {
     actions: { openPage: "/CORE-1", snoozes: true },
@@ -427,7 +427,7 @@ test("AskCard draws the pane's fixed first line in the pane's column, with Previ
   const outside = renderCard(card).view;
   try {
     expect(outside.container.querySelector("[data-ask-card-head]")).not.toBeNull();
-    expect(outside.container.querySelector("[data-pane-head-line]")).toBeNull();
+    expect(outside.container.querySelector("[data-pane-head]")).toBeNull();
     expect(outside.queryByRole("button", { name: "Next item" })).toBeNull();
     expect(outside.queryByRole("button", { name: "Hide the list" })).toBeNull();
   } finally {
@@ -435,7 +435,7 @@ test("AskCard draws the pane's fixed first line in the pane's column, with Previ
   }
   const threadsTab = renderCard(<PaneItemHeadHost>{card}</PaneItemHeadHost>).view;
   try {
-    expect(threadsTab.container.querySelectorAll("[data-pane-head-line]")).toHaveLength(1);
+    expect(threadsTab.container.querySelectorAll("[data-pane-head]")).toHaveLength(1);
     expect(threadsTab.queryByRole("button", { name: "Next item" })).toBeNull();
     expect(threadsTab.queryByRole("button", { name: "Hide the list" })).toBeNull();
   } finally {
@@ -453,9 +453,9 @@ test("AskCard draws the pane's fixed first line in the pane's column, with Previ
     </PaneItemHeadHost>
   ).view;
   try {
-    const lines = inside.container.querySelectorAll<HTMLElement>("[data-pane-head-line]");
-    expect(lines).toHaveLength(1);
-    const line = within(lines[0] as HTMLElement);
+    const heads = inside.container.querySelectorAll<HTMLElement>("[data-pane-head]");
+    expect(heads).toHaveLength(1);
+    const line = within(heads[0] as HTMLElement);
     expect(line.getByRole("button", { name: "Previous item" })).toHaveAttribute(
       "aria-disabled",
       "true"
@@ -467,6 +467,7 @@ test("AskCard draws the pane's fixed first line in the pane's column, with Previ
     expect(line.getByRole("button", { name: "Hide the list" })).toBeTruthy();
     expect(line.getByRole("link", { name: /CORE-1/ })).toBeTruthy();
     expect(inside.container.querySelectorAll("[data-ask-more]")).toHaveLength(1);
+    expect(line.getByRole("button", { name: /^More/ })).toBeTruthy();
   } finally {
     inside.unmount();
   }

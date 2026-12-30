@@ -299,10 +299,17 @@ for (const { host, lines, width } of [
         await dragDividerTo(page, 0);
       }
       card = await headControls(page);
-      await expect(
-        card.locator("[data-pane-head-second]"),
-        `${at} the pane head stands on ${lines} line(s)`
-      ).toHaveCount(lines - 1);
+      await expect
+        .poll(
+          () =>
+            card.locator("[data-pane-head]").evaluate((head) => {
+              const topOf = (part: string) =>
+                head.querySelector(part)?.getBoundingClientRect().top ?? Number.NaN;
+              return topOf("[data-ask-more]") > topOf("[data-ask-head-issue]") + 20 ? 2 : 1;
+            }),
+          { message: `${at} the pane head stands on ${lines} line(s)` }
+        )
+        .toBe(lines);
     } else {
       await openAgents(page);
       await pressOnceTheShellListens(page, "i");
@@ -588,7 +595,7 @@ for (const host of ["split pane", "drawer"] as const) {
       }
       const mark = steps ?? kindMark;
       const line =
-        mark === null ? null : mark.closest("[data-pane-head-line] > *, [data-ask-card-head]");
+        mark === null ? null : mark.closest("[data-pane-head] > *, [data-ask-card-head]");
       if (mark === null || line === null)
         throw new Error("The card head draws no line around its kind mark");
       const style = getComputedStyle(line);
