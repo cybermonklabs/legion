@@ -87,7 +87,7 @@ func requireReason(t *testing.T, line map[string]any, want string) {
 // each ends with, or the message's settlement where it ends with none of them. A message carries
 // three marks: a run of words in its summary and its payload, and, where it does not decode, a number
 // or one character that no line of the listener writes, which are what a JSON decoder quotes of the
-// text it refuses. A way with a line of its own needs a message of its own here.
+// text it refuses.
 //
 //nolint:paralleltest // logtest.SetDefault and eventlinetest.Install change the process.
 func TestNoLineOfTheListenersLogHoldsTheTextOfAMessage(t *testing.T) {

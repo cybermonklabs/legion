@@ -3146,7 +3146,9 @@ func onItsTopic(t *testing.T, handler natsgo.MsgHandler) natsgo.MsgHandler {
 
 func wireTestRoleForwarder(t *testing.T, cfg listenerDeliveryHandlerConfig) listenerDeliveryHandlerConfig {
 	t.Helper()
-	return wireRoleForwarder(cfg)
+	cfg = wireRoleForwarder(cfg)
+	t.Cleanup(func() { cfg.roleForwards.settled(t) })
+	return cfg
 }
 
 func (f *roleForwarder) settled(t *testing.T) {

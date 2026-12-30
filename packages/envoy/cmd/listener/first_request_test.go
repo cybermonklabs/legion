@@ -195,7 +195,7 @@ func TestARelayAsksForAFullBatchAfterAnyWordOfItsSession(t *testing.T) {
 		t.Run(word, func(t *testing.T) {
 			t.Parallel()
 			rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
-			rig.relays.receiptWait, rig.relays.nakDelay = time.Hour, time.Hour
+			rig.relays.receiptWait, rig.relays.nakDelay = time.Hour, relayNakDelayMax
 			sessionID := "ses_first_request_word_" + id.New()
 			standIn := startSessionStandIn(t, rig.url, sessionID, nil)
 			rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))

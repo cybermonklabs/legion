@@ -389,8 +389,8 @@ func TestASendToASessionThatDispatchsFormCannotNameStaysOnItsAgentSubject(t *tes
 		t.Fatalf("the send stored %d messages, want one, on the session's agent subject", len(stored))
 	}
 	item := decodeStored(t, stored[0])
-	if !strings.Contains(item.PayloadSummary, logTextWords) || !strings.Contains(item.Payload, logTextWords) {
-		t.Fatalf("UNKNOWN: the copy's summary is %q and its payload %q, want both marked", item.PayloadSummary, item.Payload)
+	if item.PayloadSummary != logTextWords || item.Payload != "a payload of "+logTextWords {
+		t.Fatalf("the copy's summary is %q and its payload %q, want the marked texts of the send", item.PayloadSummary, item.Payload)
 	}
 	if item.Topic != agent || stored[0].Header.Get(natsgo.MsgIdHdr) != bus.KeyedMsgID(item, agent) {
 		t.Errorf("the copy has the topic %s and the message id %s, want the agent subject's", item.Topic, stored[0].Header.Get(natsgo.MsgIdHdr))
