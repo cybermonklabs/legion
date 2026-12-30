@@ -32,7 +32,7 @@ The decision passes when nothing is missing.
 Each before-merge check that applies to the pull request needs a standing pass at the head, as the merge gate reads it.
 The stored head row places the pull request among its issue's heads, open or merged, with no filter by the merge bot's claim of the pull request, which filters only the merge gate's own read.
 The check read takes CI at the pull request's head alone, so it asks no order of the issue's merged pull requests.
-That check read is read-only: it refreshes no stored head, and it asks GitHub only for a fact the stored records lack, such as when a merged pull request merged.
+That check read is read-only: it refreshes no stored head, and it asks GitHub only for a fact the stored records lack.
 A pass counts at the head only through a result recorded there: a new run, or an agent's carry from an earlier commit, whose commit the decision names in `carried.from`.
 This also holds after a merge of `main`.
 The acceptance step record must accept the head: the daemon's on a Legion pull request, the assignee's on any other.

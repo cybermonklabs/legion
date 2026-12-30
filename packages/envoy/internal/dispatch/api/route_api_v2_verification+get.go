@@ -26,7 +26,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"A pull request with no open or merged stored head, or that no issue owns, returns 404 NOT_FOUND. " +
 			"The stored head row, open or merged, places the pull request among its issue's heads for the check read, with no merge bot claim filter. " +
 			"Its check read is read-only, as a read-only credential's results read is: it refreshes no stored head. " +
-			"It reads Dispatch's stored records, and asks GitHub only where the check read needs a fact they lack, such as when a merged pull request merged.",
+			"It reads Dispatch's stored records, and asks GitHub only where the check read needs a fact they lack.",
 		Handler:  (&server{Server: s}).getVerification,
 		Query:    verificationQuery{},
 		Shape:    core.RouteShape{Status: http.StatusOK, Response: verificationV2{}, Also: []core.RouteAnswer{{Status: http.StatusNotFound}}},
