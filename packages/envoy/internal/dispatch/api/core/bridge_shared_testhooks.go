@@ -1474,7 +1474,7 @@ type SuggestionSourceFieldsForTest struct {
 
 const TelemetryConfiguredForTest = telemetryConfigured
 
-var TestHookV2PatternForTest = TestHookV2Pattern
+var TestHookV2PatternForTest = routing.TestHookV2Pattern
 
 
 
