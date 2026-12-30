@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/prtext"
@@ -269,6 +270,19 @@ func jsonText(raw json.RawMessage) string {
 	return text
 }
 
+func withoutQuoting(text string) string {
+	before, rest, quotes := strings.Cut(text, `"`)
+	if !quotes {
+		return text
+	}
+	quoted, err := strconv.QuotedPrefix(`"` + rest)
+	if err != nil {
+		return before + ` ` + withoutQuoting(rest)
+	}
+	plain, _ := strconv.Unquote(quoted)
+	return before + ` ` + plain + ` ` + withoutQuoting(rest[len(quoted)-1:])
+}
+
 func hiddenDispatchIssueKey(value json.RawMessage, sees func(project string) bool) bool {
 	var key string
 	if len(value) == 0 || json.Unmarshal(value, &key) != nil {
@@ -296,7 +310,7 @@ func redactDispatchIssueEvent(kind string, payload map[string]json.RawMessage, s
 	nullKey("priority_from")
 	if kind == "issue.pull_request_attribution_changed" {
 		if raw, given := payload["reason"]; given && (hiddenKey(payload["from"]) || hiddenKey(payload["to"]) ||
-			slices.ContainsFunc(prtext.Keys(strings.ToUpper(jsonText(raw))), hidden)) {
+			slices.ContainsFunc(prtext.Keys(strings.ToUpper(withoutQuoting(jsonText(raw)))), hidden)) {
 			delete(payload, "reason")
 			changed = true
 		}

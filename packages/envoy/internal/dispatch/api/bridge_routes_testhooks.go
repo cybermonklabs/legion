@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-// What the tests of routes alone borrow of this package's private parts. Each goes when the code it
-// names has a package of its own.
-
 var ApproveOnlyRefusalForForTest = approveOnlyRefusalFor
 
 const AsOfCallerRowForTest = asOfCallerRow
@@ -270,6 +267,8 @@ var UndecidedIDRoutesForTest = undecidedIDRoutes
 var V2DecoderDecodeBodyForTest = (*v2Decoder).decodeBody
 
 const WorkflowRecordTypesSQLForTest = workflowRecordTypesSQL
+
+const ConversationsOnPageSQLForTest = conversationsOnPageSQL
 
 var WorkflowRecordVisibleSQLForTest = workflowRecordVisibleSQL
 
