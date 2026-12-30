@@ -33,7 +33,7 @@ func TestTheListsCopiesAreCurrentOnlyWhereTheirLeaderNamesEachOne(t *testing.T) 
 			reply: `{` + three + `,"cluster":{` + leads + `,"replicas":[` + second + `,{"name":"n3","current":false,"active":0}]}}`},
 		{name: "a copy that the leader does not name", leader: leader, behind: "2 copies of 3",
 			reply: `{` + three + `,"cluster":{` + leads + `,"replicas":[` + second + `]}}`},
-		{name: "a leader that takes no write yet", behind: "n1 leads the stream and takes no write yet",
+		{name: "a leader that has no term yet", refused: true,
 			reply: `{` + three + `,"cluster":{"leader":"n1","replicas":[` + second + `,` + third + `]}}`},
 		{name: "a single server without copies", leader: StreamLeader{Name: "n1"},
 			reply: `{"config":{"num_replicas":1},"cluster":{"leader":"n1"}}`},
@@ -72,7 +72,7 @@ func TestTheCountsReadsOfADeletedListWriteTheirAPIErrorLines(t *testing.T) {
 		caller string
 		read   func(context.Context) error
 	}{
-		{"PrivateProjects.Confirm", func(ctx context.Context) error {
+		{"KeyValue.ReadLeadersState", func(ctx context.Context) error {
 			_, err := projects.Confirm(ctx, "ONE", "store", StoredPrivateProject{})
 			return err
 		}},
