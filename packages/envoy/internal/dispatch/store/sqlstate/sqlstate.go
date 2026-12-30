@@ -58,16 +58,20 @@ func (s State) InsufficientResources() bool {
 	return pgerrcode.IsInsufficientResources(s.code) || strings.HasPrefix(s.code, pgerrcode.InsufficientResources[:2])
 }
 
-func (s State) ProgramLimitExceeded() bool {
-	return pgerrcode.IsProgramLimitExceeded(s.code) || strings.HasPrefix(s.code, pgerrcode.ProgramLimitExceeded[:2])
-}
-
 func (s State) OperatorIntervention() bool {
 	return pgerrcode.IsOperatorIntervention(s.code) || strings.HasPrefix(s.code, pgerrcode.OperatorIntervention[:2])
 }
 
 func (s State) SystemError() bool {
 	return pgerrcode.IsSystemError(s.code) || strings.HasPrefix(s.code, pgerrcode.SystemError[:2])
+}
+
+func (s State) SyntaxErrorOrAccessRuleViolation() bool {
+	return pgerrcode.IsSyntaxErrororAccessRuleViolation(s.code) || strings.HasPrefix(s.code, pgerrcode.SyntaxErrorOrAccessRuleViolation[:2])
+}
+
+func (s State) ProgramLimitExceeded() bool {
+	return pgerrcode.IsProgramLimitExceeded(s.code) || strings.HasPrefix(s.code, pgerrcode.ProgramLimitExceeded[:2])
 }
 
 type Cancellation int
