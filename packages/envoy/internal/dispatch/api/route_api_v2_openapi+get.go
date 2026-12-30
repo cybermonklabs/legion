@@ -15,7 +15,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/openapi", Caller: core.CallerRule{Kind: core.CallerNoneForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightDeploymentForAPI,
-		Read:  core.ReadNoHistory, CallerIntrospection: true, Judge: &core.JudgeAdmission{}, PublisherReads: true,
+		Read:  core.ReadNoHistory, CallerIntrospection: true,
 		Description: "Read the OpenAPI 3.1 document of this server's mounted /api/v2 routes, from the emitter that " +
 			"writes the committed entries: a server without test hooks lists none. The whole-document " +
 			"x-dispatch-invocations member is false in the static entries; the served document sets it from " +

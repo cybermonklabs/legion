@@ -10,8 +10,6 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -136,12 +134,18 @@ func (s *server) planStatusChangeUnderLocks(
 	if err := lockIssueWriteOwners(ctx, tx, held); err != nil {
 		return statusChangePlan{}, nil, err
 	}
+	return s.planStatusChangeOn(ctx, tx, key, change, writer, held, resumed, nil)
+}
+
+func (s *server) planStatusChangeOn(
+	ctx context.Context, q core.Queryer, key string, change core.StatusChange, writer core.IssueWriter, held []string, resumed *core.StatusChangeRecovery, readViewer *model.Viewer,
+) (statusChangePlan, *core.StatusChangeRead, error) {
 	// The route's pre-handler check (withinProjectScope) read the project of the issue the path
 	callerProject := writer.CallerProject
 	var credential access.Credential
 	if callerProject != "" {
 		credential = core.ListedCredential(ctx, callerProject)
-		project, private, err := core.IssueProject(ctx, tx, key)
+		project, private, err := core.IssueProject(ctx, q, key)
 		if err != nil {
 			return statusChangePlan{}, nil, err
 		}
@@ -149,13 +153,13 @@ func (s *server) planStatusChangeUnderLocks(
 			return statusChangePlan{}, nil, core.OutsideProjectScopeError(callerProject)
 		}
 	}
-	named, err := s.LoadIssue(ctx, tx, key)
+	named, err := s.LoadIssue(ctx, q, key)
 	if err != nil {
 		return statusChangePlan{}, nil, err
 	}
 	if change.ExpectedSeq != nil {
 		if resumed != nil {
-			if err := resumed.Fence(*change.ExpectedSeq).RefuseForeignEvents(ctx, tx, key); err != nil {
+			if err := resumed.Fence(*change.ExpectedSeq).RefuseForeignEvents(ctx, q, key); err != nil {
 				return statusChangePlan{}, nil, err
 			}
 		} else if *change.ExpectedSeq != int64(named.LastSeq) {
@@ -165,7 +169,7 @@ func (s *server) planStatusChangeUnderLocks(
 	if named.ClosedAt != nil && change.Status == "done" && !resumed.Holds(key) {
 		return statusChangePlan{}, nil, core.Errorf(apicode.IssueClosed, "issue is closed")
 	}
-	again, err := core.ReadStatusChange(ctx, tx, key, change)
+	again, err := core.ReadStatusChange(ctx, q, key, change)
 	if err != nil {
 		return statusChangePlan{}, nil, err
 	}
@@ -173,16 +177,23 @@ func (s *server) planStatusChangeUnderLocks(
 	if !locksHeld(held, steps) {
 		return statusChangePlan{}, &again, nil
 	}
-	steps, writes, err := visibleStatusChangeSteps(ctx, tx, writer, again, steps)
+	steps, writes, err := visibleStatusChangeSteps(ctx, q, writer, again, steps)
 	if err != nil {
 		return statusChangePlan{}, nil, err
 	}
-	plan, err := s.judgeStatusChangePlan(ctx, tx, named, change, writer, steps, writes, resumed)
+	if readViewer != nil && !access.SeesEveryRow(*readViewer) {
+		for _, step := range steps {
+			if step.Key != key && !core.ViewerReads(*readViewer, step.Project) {
+				return statusChangePlan{}, nil, core.ErrStepTargetUnreadable
+			}
+		}
+	}
+	plan, err := s.judgeStatusChangePlan(ctx, q, named, change, writer, steps, writes, resumed)
 	return plan, nil, err
 }
 
 func visibleStatusChangeSteps(
-	ctx context.Context, tx pgx.Tx, writer core.IssueWriter, read core.StatusChangeRead, steps []core.StatusChangeStep,
+	ctx context.Context, q core.Queryer, writer core.IssueWriter, read core.StatusChangeRead, steps []core.StatusChangeStep,
 ) ([]core.StatusChangeStep, core.IssueWritePlan, error) {
 	callerProject := writer.CallerProject
 	credential := core.ListedCredential(ctx, callerProject)
@@ -197,7 +208,7 @@ func visibleStatusChangeSteps(
 			keys = append(keys, step.Key)
 		}
 	}
-	rows, err := core.ReadIssueWriteRows(ctx, tx, keys)
+	rows, err := core.ReadIssueWriteRows(ctx, q, keys)
 	if err != nil {
 		return nil, core.IssueWritePlan{}, err
 	}
@@ -224,11 +235,11 @@ func visibleStatusChangeSteps(
 }
 
 func (s *server) judgeStatusChangePlan(
-	ctx context.Context, tx pgx.Tx, named model.Issue, change core.StatusChange, writer core.IssueWriter,
+	ctx context.Context, q core.Queryer, named model.Issue, change core.StatusChange, writer core.IssueWriter,
 	steps []core.StatusChangeStep, writes core.IssueWritePlan, resumed *core.StatusChangeRecovery,
 ) (statusChangePlan, error) {
 	for _, step := range steps {
-		if _, err := s.AuthorizeManagementWrite(ctx, tx, writer, step.IssueWriteStep, step.ProvenSessions, nil, false); err != nil {
+		if _, err := s.AuthorizeManagementWrite(ctx, q, writer, step.IssueWriteStep, step.ProvenSessions, nil, false); err != nil {
 			return statusChangePlan{}, err
 		}
 	}
@@ -238,21 +249,21 @@ func (s *server) judgeStatusChangePlan(
 	} else if rule := s.Deps.ParentStatusRule; rule.On() {
 		holds = rule.Holds
 	}
-	conflict, err := core.ParentStatusConflictOf(ctx, tx, writes, holds, writer.CallerProject)
+	conflict, err := core.ParentStatusConflictOf(ctx, q, writes, holds, writer.CallerProject)
 	if err != nil {
 		return statusChangePlan{}, err
 	}
 	var reopens []core.StatusChangeEntry
 	if rule := s.Deps.ParentStatusRule; named.ClosedAt != nil && change.Status != "done" && rule.On() && !resumed.Holds(named.Key) {
 		var above []string
-		if above, err = refs.IssueAncestors(ctx, tx, named.Key); err != nil {
+		if above, err = refs.IssueAncestors(ctx, q, named.Key); err != nil {
 			return statusChangePlan{}, err
 		}
-		if err = rule.RequireChildReopenAuthority(ctx, tx, writer, named, above); err != nil {
+		if err = rule.RequireChildReopenAuthority(ctx, q, writer, named, above); err != nil {
 			return statusChangePlan{}, err
 		}
 		if change.DryRun {
-			if reopens, err = previewReopenAbove(ctx, tx, writer, rule, above); err != nil {
+			if reopens, err = previewReopenAbove(ctx, q, writer, rule, above); err != nil {
 				return statusChangePlan{}, err
 			}
 		}
@@ -484,7 +495,7 @@ func (run *statusChangeRun) call(step core.StatusChangeStep, fence *core.IssueWr
 	}
 	switch step.Option {
 	case core.OptionIncludeChildren:
-		call.Step.Leaves = func(_ context.Context, _ pgx.Tx, before model.Issue) (bool, error) {
+		call.Step.Leaves = func(_ context.Context, _ core.Queryer, before model.Issue) (bool, error) {
 			return core.StatusGroup(before.Status) == core.GroupDone || core.StatusGroup(before.Status) == core.StatusGroup(status), nil
 		}
 		call.Comment.Words = func(before model.Issue) string {

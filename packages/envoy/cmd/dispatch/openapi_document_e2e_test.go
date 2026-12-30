@@ -457,9 +457,9 @@ func compareOpenAPILiveInventory(t *testing.T, index serviceDescReply, body []by
 				params[key] = true
 			}
 			switch name {
-			case "POST /api/v2/session-moves", "POST /api/v2/session-moves/consume", "POST /api/v2/session-moves/assign":
+			case "POST /api/v2/session-moves", "POST /api/v2/session-moves/consume", "POST /api/v2/session-moves/assign", "POST /api/v2/me/capability-checks":
 				if params["query session"] {
-					t.Errorf("%s: the credential and request body identify the session; the session query parameter is not accepted", name)
+					t.Errorf("%s: this route takes no session query parameter", name)
 				}
 			default:
 				if !params["query session"] {

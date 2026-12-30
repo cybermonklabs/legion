@@ -568,7 +568,7 @@ func (run *issueStateRun) apply(
 	for _, step := range planned.plan.steps {
 		adapter.closeReads[step.Key] = planned.checks[step.Key].read
 		call := adapter.call(step, nil, nil)
-		read, err := s.ReadIssueWrite(ctx, call)
+		read, err := core.ReadIssueWrite(ctx, tx, call)
 		if err != nil {
 			return core.StatusChangeAnswer{}, err
 		}
