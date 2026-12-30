@@ -32,6 +32,15 @@ const (
 	loaderSeenDocuments  = 100
 )
 
+const (
+	loaderSession     = "loader-reader"
+	directReceived    = "0af00000-0000-4000-8000-000000000001"
+	directAnswered    = "0af00000-0000-4000-8000-000000000002"
+	directReply       = "0af00000-0000-4000-8000-000000000003"
+	directNestedReply = "0af00000-0000-4000-8000-000000000004"
+	directUnanswered  = "0af00000-0000-4000-8000-000000000005"
+)
+
 func itemTriggers(action string) string {
 	var statements strings.Builder
 	for _, table := range []string{"issues", "comments", "asks", "messages", "graph_nodes"} {
@@ -95,6 +104,13 @@ func seedLoaderReads(t *testing.T, ctx context.Context, pool *store.Pool) {
 			insert into messages (id, issue_key, author, body)
 			select md5('ldr-message-' || n)::uuid, case when n % 3 = 0 then 'OPN-1' else 'LDR-1' end, '{"kind":"user","id":"alice"}', 'Message ' || n
 			from generate_series(1, ` + strconv.Itoa(loaderMessages) + `) n`},
+		{"write direct threads with a recipient, a nested reply by the reader, and neither", `
+			insert into messages (id, in_reply_to, target, author, body) values
+				('` + directReceived + `', null, 'session:` + loaderSession + `', '{"kind":"user","id":"alice"}', 'For the reader'),
+				('` + directAnswered + `', null, 'session:another-reader', '{"kind":"user","id":"alice"}', 'Answered thread'),
+				('` + directReply + `', '` + directAnswered + `', 'session:another-reader', '{"kind":"user","id":"alice"}', 'First reply'),
+				('` + directNestedReply + `', '` + directReply + `', 'session:another-reader', '{"kind":"session","id":"` + loaderSession + `"}', 'Nested reply'),
+				('` + directUnanswered + `', null, 'session:another-reader', '{"kind":"user","id":"alice"}', 'Unanswered thread')`},
 		{"write other comments, asks and messages", `
 			with numbered as (select n, md5('ldr-other-item-' || n)::uuid as id from generate_series(1, ` + strconv.Itoa(loaderOtherItems) + `) n),
 			commented as (insert into comments (id, issue_key, author, body) select id, 'LDR-2', '{"kind":"user","id":"alice"}', 'Other comment ' || n from numbered),
@@ -216,11 +232,11 @@ func TestEachLoaderReadsThroughAnIndexAndTheStoreOncePerList(t *testing.T) {
 	bob, alice := openOutsider, openInsider
 	readers := append([]statementReader{{"bob", bob}}, heldLoaderReaders("LDR", "OPN")...)
 	for _, list := range readCostLists(t, ctx, database.Pool) {
-		load := func(who model.Actor, scopes nodeScopes) (explaintest.Statement, map[[2]string]resolvedNode) {
+		load := func(t *testing.T, ctx context.Context, who model.Actor, scopes nodeScopes, ids []string) (explaintest.Statement, map[[2]string]resolvedNode) {
 			t.Helper()
 			recorder := &statementRecorder{Queryer: database.Pool}
 			nodes := map[[2]string]resolvedNode{}
-			if err := loadNodes(ctx, recorder, nodeRegistry[list.kind].load, who, list.kind, !list.byUUID, scopes, list.ids, nodes); err != nil {
+			if err := loadNodes(ctx, recorder, nodeRegistry[list.kind].load, who, list.kind, !list.byUUID, scopes, ids, nodes); err != nil {
 				t.Fatalf("load %s: %v", list.name, err)
 			}
 			if len(recorder.statements) != 1 {
@@ -228,7 +244,7 @@ func TestEachLoaderReadsThroughAnIndexAndTheStoreOncePerList(t *testing.T) {
 			}
 			return explaintest.Statement{SQL: recorder.statements[0].sql, Args: recorder.statements[0].args}, nodes
 		}
-		statement, nodes := load(bob, noScopes)
+		statement, nodes := load(t, ctx, bob, noScopes, list.ids)
 		if !list.byUUID {
 			requireStoredRowsAnswered(t, ctx, database.Pool, list, nodes, alice)
 			requireUnusualRowsWithheld(t, ctx, database.Pool, list)
@@ -273,7 +289,7 @@ func TestEachLoaderReadsThroughAnIndexAndTheStoreOncePerList(t *testing.T) {
 		for _, mode := range explaintest.PlanCacheModes {
 			for _, reader := range readers {
 				for _, scopes := range []nodeScopes{noScopes, allScopes} {
-					sent, _ := load(reader.who, scopes)
+					sent, _ := load(t, ctx, reader.who, scopes, list.ids)
 					plan := explaintest.ExplainBuffered(t, ctx, database.Pool, sent, mode, "json")
 					requireIndexed(t, mode, reader.name, plan)
 					if scopes == noScopes {
@@ -289,6 +305,26 @@ func TestEachLoaderReadsThroughAnIndexAndTheStoreOncePerList(t *testing.T) {
 			plan := explaintest.ExplainBuffered(t, ctx, database.Pool, explaintest.Statement{SQL: list.frozen, Args: []any{list.ids, VisibilityArg(bob)}}, mode, "json")
 			explaintest.RequireControlFails(t, "main c38ec898's "+list.kind+" loader over "+list.name+" under "+mode, "the control",
 				"a read of the store once a list from a read once a row", plan, func(tb testing.TB) { requireStoreReadOnce(tb, mode, "bob", plan) })
+		}
+		if list.kind == "message" {
+			t.Run("named_session", func(t *testing.T) {
+				named := WithConversations(ctx, Conversations{Session: loaderSession})
+				ids := append(slices.Clone(list.ids), directReceived, directAnswered, directReply, directUnanswered)
+				sent, nodes := load(t, named, bob, noScopes, ids)
+				for _, id := range []string{directReceived, directAnswered, directReply} {
+					if _, found := nodes[[2]string{"message", id}]; !found {
+						t.Errorf("the participating session did not read %s", id)
+					}
+				}
+				if _, found := nodes[[2]string{"message", directUnanswered}]; found {
+					t.Error("the participating session read the unrelated direct thread")
+				}
+				for _, mode := range explaintest.PlanCacheModes {
+					plan := explaintest.ExplainBuffered(t, ctx, database.Pool, sent, mode, "json")
+					requireIndexed(t, mode, loaderSession, plan)
+					requireStoreReadOnce(t, mode, loaderSession, plan)
+				}
+			})
 		}
 	}
 }

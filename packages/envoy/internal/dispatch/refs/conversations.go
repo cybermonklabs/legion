@@ -154,29 +154,45 @@ func prepared[T any](recipients recipientSet, finish func(map[conversationRecipi
 }
 
 func conversationSQL(seed, id, session string) (threads, columns string) {
+	// Each parent lookup uses the message key. The scalar projection below builds
+	// one map for the statement so that returning a row never scans the walk again.
 	threads = `conversation_up as (
 			select d.id as candidate, d.id as node, d.issue_key, d.target, d.in_reply_to from (` + seed + `) d
 			union
 			select u.candidate, m.id, m.issue_key, m.target, m.in_reply_to
-			from conversation_up u join messages m on m.id = u.in_reply_to
+			from conversation_up u
+			cross join lateral (
+				select id, issue_key, target, in_reply_to from messages where id = u.in_reply_to limit 1
+			) m
 		),
-		conversation_root as (select candidate, node, issue_key, target from conversation_up where in_reply_to is null)`
-	root := ` from conversation_root where candidate = ` + id
-	columns = `, (select issue_key` + root + `)`
+		conversation_root as (select candidate, node, issue_key, target from conversation_up where in_reply_to is null),
+		conversation_evidence as (
+			select jsonb_object_agg(candidate::text, jsonb_build_object('issue', issue_key, 'target', target, 'root', node)) as by_id
+			from conversation_root
+		)`
+	root := `((select by_id from conversation_evidence) -> (` + id + `)::text)`
+	columns = `, ` + root + `->>'issue'`
 	if session == "" {
 		return threads, columns + `, null::text, false`
 	}
+	// Candidates in the same direct thread share the same participation evidence.
+	// Start with each distinct root and visit its replies using the reply index.
 	threads += `, conversation_replies as (
-			select r.candidate, m.id as node from conversation_root r join messages m on m.in_reply_to = r.node
-			where r.issue_key is null
-			union
-			select t.candidate, m.id from conversation_replies t join messages m on m.in_reply_to = t.node
+			select distinct node as root, node, null::jsonb as author from conversation_root where issue_key is null
+			union all
+			select t.root, reply.id, reply.author
+			from conversation_replies t
+			cross join lateral (
+				select id, author from messages where in_reply_to = t.node offset 0
+			) reply
+		),
+		conversation_participation as (
+			select jsonb_object_agg(root::text, true) as by_root
+			from (
+				select distinct root from conversation_replies
+				where author->>'kind' = 'session' and author->>'id' = ` + session + `
+			) replied
 		)`
-	return threads, columns + `, (select target` + root + `),
-		       exists (
-		         select 1 from conversation_replies conversation_thread
-		         join messages conversation_reply on conversation_reply.id = conversation_thread.node
-		         where conversation_thread.candidate = ` + id + ` and conversation_reply.author->>'kind' = 'session'
-		           and conversation_reply.author->>'id' = ` + session + `
-		       )`
+	return threads, columns + `, ` + root + `->>'target',
+			coalesce((select by_root from conversation_participation) ? (` + root + `->>'root'), false)`
 }

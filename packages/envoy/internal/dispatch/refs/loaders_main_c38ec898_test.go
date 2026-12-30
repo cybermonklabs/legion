@@ -181,7 +181,8 @@ func requireMainsNodes(t *testing.T, ctx context.Context, q store.Queryer, reade
 	if err != nil {
 		t.Fatalf("load %s: %v", subject, err)
 	}
-	mains, err := resolveNodesWith(ctx, q, reader.who, byRefKey, scopes, rows, mainC38ec898Registry(t))
+	// The frozen loader reads issue roots and predates the conversation columns.
+	mains, err := resolveNodesWith(WithConversations(ctx, Conversations{Every: true}), q, reader.who, byRefKey, scopes, rows, mainC38ec898Registry(t))
 	if err != nil {
 		t.Fatalf("load %s as main c38ec898 did: %v", subject, err)
 	}
