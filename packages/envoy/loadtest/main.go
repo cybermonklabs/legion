@@ -208,12 +208,37 @@ func init() {
 		},
 		{
 			name:     "stub-embed",
-			synopsis: "-key-file <path> [-listen 127.0.0.1:8443] [-cert-out <pem>] [-host <name or ip>]... [-throttle-every 0] [-query-delays <file> [-query-delay-draw each-call]]",
+			synopsis: "-key-file <path> [-listen 127.0.0.1:8443] [-cert-out <pem>] [-host <name or ip>]... [-throttle-every 0] [-query-delays <file> [-query-delay-draw " + stubEmbedDrawEachCall + "]]",
 			description: "serve Azure's embeddings route over https with a certificate it generates\n" +
 				"(-cert-out, for Dispatch's SSL_CERT_FILE): deterministic 1536-float vectors,\n" +
 				"so a deployment with no Azure still embeds what the seed writes",
 			detail: "Serves Azure's embeddings route over https with a certificate it generates: point Dispatch's\n" +
-				"DISPATCH_AZURE_EMBED_ENDPOINT at it and its SSL_CERT_FILE at -cert-out, so Dispatch trusts it.",
+				"DISPATCH_AZURE_EMBED_ENDPOINT at it and its SSL_CERT_FILE at -cert-out, so Dispatch trusts it.\n" +
+				"Each request's log line names the deployment that it asked for, as model \"<name>\".\n" +
+				"\n" +
+				"Query delays: the file of -query-delays holds the embed_us of production's searches in the window\n" +
+				"that you replay. Read every page of GET /api/v2/search-records (at most 500 records a page) and\n" +
+				"leave out each null, as jq -r '.items[].embed_us // empty' does. Blank lines do not count.\n" +
+				"Only a query call that gets vectors waits, until its time has passed or its caller gives up. Its\n" +
+				"log line ends in the time drawn: query role first (or second), query delay <n>us. A batch, and a\n" +
+				"call that the stub refuses, are answered at once.\n" +
+				"\n" +
+				"Dispatch sends two calls for each search at once and takes the first answer. A query call is the\n" +
+				"second when a first call of the same text still waits and has had no second. Every other query\n" +
+				"call is a first. So the first calls less the second calls are those that found no partner.\n" +
+				"A comparison of two runs has four limits:\n" +
+				"  Searches of one text that overlap: the stub can pair calls of different searches. Where Dispatch\n" +
+				"  sends one call for each search, it takes the second of two overlapping searches for a second call.\n" +
+				"  A late second call: one that comes after its first was answered counts as a first. It takes the\n" +
+				"  first call's time again in the two by-text modes, and a new random one in the others.\n" +
+				"  A call that -throttle-every refuses: it has no role, so its partner counts as one with none.\n" +
+				"  Which call is first: the one that arrives first, whichever deployment it asks for. So the two\n" +
+				"  times of a text can change places between runs. The shorter of them stays the same.\n" +
+				"\n" +
+				"To compute the time of the two by-text modes in another program: n is the number of times in the\n" +
+				"file, counted from 0, and D is the SHA-256 of the text's UTF-8 bytes. The first call takes time\n" +
+				"D[0:8] mod n. In by-text-second-apart the second call takes time D[8:16] mod n. Each eight bytes\n" +
+				"are one big-endian integer. For the text abc and 7 times, these are times 2 and 0.",
 			run: runStubEmbed,
 		},
 		{
