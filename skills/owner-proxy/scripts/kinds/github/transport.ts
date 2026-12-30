@@ -133,6 +133,25 @@ export const readAsGitHubOwner: GitHubRead = async (config, ownerOrRepository, p
   return new Response(data ? Buffer.from(data, "base64") : null, { status, headers });
 };
 
+export async function githubPage(
+  read: GitHubRead,
+  config: ProxyConfig,
+  ownerOrRepository: string,
+  path: string
+): Promise<{ body: unknown; next?: string }> {
+  const page = apiUrl(path);
+  const response = await read(config, ownerOrRepository, page.pathname + page.search);
+  if (!response.ok) throw new Error(`GitHub ${page.pathname} returned HTTP ${response.status}`);
+  const body: unknown = await response.json();
+  const link = /<([^>]+)>;\s*rel="next"/.exec(response.headers.get("link") ?? "")?.[1];
+  if (!link) return { body };
+  const next = new URL(link, origin);
+  const number = next.searchParams.get("page");
+  if (next.origin !== origin || !number || !/^[1-9]\d*$/.test(number))
+    throw new Error("GitHub returned an invalid pagination link");
+  return { body, next: number };
+}
+
 export async function* githubPages(
   read: GitHubRead,
   config: ProxyConfig,
@@ -145,18 +164,10 @@ export async function* githubPages(
     const current = page.pathname + page.search;
     if (visited.has(current)) throw new Error("GitHub returned a repeated pagination link");
     visited.add(current);
-    const response = await read(config, ownerOrRepository, current);
-    if (!response.ok) throw new Error(`GitHub ${page.pathname} returned HTTP ${response.status}`);
-    const body: unknown = await response.json();
+    const { body, next } = await githubPage(read, config, ownerOrRepository, current);
     yield body;
-    const link = /<([^>]+)>;\s*rel="next"/.exec(response.headers.get("link") ?? "")?.[1];
-    if (!link) return;
-    const next = new URL(link, origin);
-    const number = next.searchParams.get("page");
-    if (next.origin !== origin || !number || !/^[1-9]\d*$/.test(number)) {
-      throw new Error("GitHub returned an invalid pagination link");
-    }
-    page.searchParams.set("page", number);
+    if (!next) return;
+    page.searchParams.set("page", next);
   }
 }
 

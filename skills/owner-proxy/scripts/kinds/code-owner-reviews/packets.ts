@@ -14,7 +14,7 @@ import {
   readDiscussion,
 } from "./discussion.ts";
 import { commitSha, pullBinding, pullTarget, readPull } from "./review-api.ts";
-import { boundedRead, orgInScope } from "./scope.ts";
+import { orgInScope } from "./scope.ts";
 
 interface PacketDependencies {
   read?: GitHubRead;
@@ -37,7 +37,7 @@ export async function prepareReviewPackets(
   ) {
     throw new Error("Review packet work must bind a live GitHub pull request to a head commit");
   }
-  const read = boundedRead(dependencies.read ?? readAsGitHubOwner);
+  const read = dependencies.read ?? readAsGitHubOwner;
   const pull = await readPull(read, config, target);
   const { item, head, base, state } = pullBinding(pull, target);
   if (!commitSha.test(base) || head !== work.revision || state !== "open") {
@@ -70,6 +70,7 @@ export async function prepareReviewPackets(
     linkedDecisions: decisions,
   };
 
+  const limits: string[] = [];
   let unavailable = "the full pull request diff";
   try {
     const fullDiff = await readFullDiff(read, config, target.repository, base, head, pull);
@@ -95,7 +96,17 @@ export async function prepareReviewPackets(
     unavailable = "the owner's words and the pull request discussion";
     const author = stringField(field(pull, "user"), "login").toLowerCase();
     if (!author) throw new Error("GitHub did not return the pull request author");
-    await readDiscussion(read, config, target, item, author, evidence, argument);
+    const discussionFailures = await readDiscussion(
+      read,
+      config,
+      target,
+      item,
+      author,
+      evidence,
+      argument
+    );
+    if (discussionFailures.length)
+      limits.push(`Could not read ${unavailable}: ${discussionFailures.join("; ")}`);
     unavailable = "the linked Dispatch decision";
     await readDecisionWords(
       dependencies.dispatch ?? readAsDispatchOwner,
@@ -105,8 +116,9 @@ export async function prepareReviewPackets(
       argument
     );
   } catch {
-    facts.cannotRead = `Could not read ${unavailable}`;
+    limits.push(`Could not read ${unavailable}`);
   }
+  if (limits.length) facts.cannotRead = limits.join("\n");
 
   const current = pullBinding(await readPull(read, config, target), target);
   if (current.head !== head || current.base !== base || current.state !== "open") {

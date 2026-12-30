@@ -1,10 +1,9 @@
 import { createHash } from "node:crypto";
 import type { ProxyConfig } from "../../lib/config.ts";
-import { stringField } from "../../lib/json.ts";
 import { type ProjectAmbiguities, type ProjectIndex, projectInScope } from "../github/projects.ts";
 import type { GitHubRead } from "../github/transport.ts";
 import type { SourceScope } from "../registry.ts";
-import { repositoryName, reviewRows } from "./review-api.ts";
+import { repositoryName } from "./review-api.ts";
 
 export function orgInScope(config: ProxyConfig, org: string): boolean {
   return config.github.orgs.some((allowed) => allowed.toLowerCase() === org.toLowerCase());
@@ -49,7 +48,8 @@ export function reviewScopeKey(
 export async function batches<T, R>(
   values: readonly T[],
   read: (value: T) => Promise<R>,
-  accept: (value: T, result: R) => void
+  accept: (value: T, result: R) => void,
+  flush?: () => Promise<void>
 ): Promise<void> {
   for (let index = 0; index < values.length; index += 4) {
     const valuesInBatch = values.slice(index, index + 4);
@@ -62,6 +62,7 @@ export async function batches<T, R>(
         (result) => result.status === "rejected" && !(result.reason instanceof ReviewScanDeadline)
       ) ?? batch.find((result) => result.status === "rejected");
     if (failure?.status === "rejected") throw failure.reason;
+    if (flush) await flush();
   }
 }
 
@@ -84,26 +85,4 @@ export function boundedRead(read: GitHubRead): GitHubRead {
       clearTimeout(timer);
     }
   };
-}
-
-export async function liveRepositories(
-  read: GitHubRead,
-  scope: SourceScope,
-  projects: ProjectIndex,
-  org: string
-) {
-  const repositories = new Set<string>();
-  for await (const row of reviewRows(
-    read,
-    scope.config,
-    org,
-    `/orgs/${org}/repos?type=all&per_page=100`
-  )) {
-    const repository = stringField(row, "full_name").toLowerCase();
-    if (!repositoryName.test(repository) || repository.split("/")[0] !== org) {
-      throw new Error("GitHub returned a repository outside the requested organization");
-    }
-    if (projectFor(scope, projects, repository)) repositories.add(repository);
-  }
-  return [...repositories];
 }

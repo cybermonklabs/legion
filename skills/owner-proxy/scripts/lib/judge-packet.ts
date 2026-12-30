@@ -22,8 +22,13 @@ export interface JudgeFacts {
   subject: string;
   evidence: { link: string; text: string }[];
   cannotRead?: string;
-  options?: string[];
-  multiple?: boolean;
+}
+
+export function decisionEvidenceCut(item: Pick<DispatchItem, "arrived" | "evidence_at">): string {
+  const arrived = Date.parse(item.arrived);
+  return new Date(
+    Math.min(arrived - 1, Date.parse(item.evidence_at ?? item.arrived))
+  ).toISOString();
 }
 
 function listedDocuments(approval: unknown): DispatchItem["documents"] {
@@ -104,19 +109,25 @@ export async function dispatchFacts(
 ): Promise<JudgeFacts> {
   const options = typeof input === "function" ? { read: input } : input;
   const read = options?.read ?? dispatchGet;
-  const ask = options?.ask ?? (await readAsk(work, read, work.evidence_at)).ask;
+  const evidenceAt = work.kind === "questions" ? decisionEvidenceCut(work) : work.evidence_at;
   const subject =
     work.kind === "approvals"
       ? `Should every document in the approval request be approved? ${work.documents.map((doc) => doc.name).join(", ")}`
       : DISPATCH_QUESTION_SUBJECT;
   const evidence: JudgeFacts["evidence"] = [];
   try {
-    await readDispatchEvidence(work, owner, read, evidence, ask, options?.comments);
+    const ask = options?.ask ?? (await readAsk(work, read, evidenceAt)).ask;
+    await readDispatchEvidence(
+      { ...work, evidence_at: evidenceAt },
+      owner,
+      read,
+      evidence,
+      ask,
+      options?.comments
+    );
     return {
       subject,
       evidence,
-      options: readOptions(ask).map((option) => option.label),
-      multiple: ask.multiple === true,
     };
   } catch (error) {
     return {
@@ -128,14 +139,21 @@ export async function dispatchFacts(
 }
 
 export async function dispatchArgument(work: DispatchItem, get = dispatchGet): Promise<string> {
-  const { ask } = await readAsk(work, get, work.evidence_at);
+  const { ask } = await readAsk(
+    work,
+    get,
+    work.kind === "questions" ? undefined : work.evidence_at
+  );
   const question = stringField(ask, "question");
   if (work.kind === "approvals") return question;
+  const options = readOptions(ask);
+  if (options.length === 0) return question;
+  const labels = options.map(({ label, description }) =>
+    description ? `- ${label}: ${description}` : `- ${label}`
+  );
   return [
     question,
-    ...readOptions(ask)
-      .filter(({ description }) => description)
-      .map(({ label, description }) => `${label}: ${description}`),
+    `Offered options (${ask.multiple === true ? "multiple allowed" : "choose one"})\n${labels.join("\n")}`,
   ]
     .filter(Boolean)
     .join("\n\n");

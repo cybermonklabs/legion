@@ -26,11 +26,17 @@ type DeploymentReplacement = DeploymentRef & { evidence?: readonly Evidence[] } 
 
 export type Order =
   | { status: "newest" }
-  | { status: "unknown"; reason: string; candidates?: readonly DeploymentCandidate[] }
+  | {
+      status: "unknown";
+      reason: string;
+      candidates?: readonly DeploymentCandidate[];
+      unread?: readonly string[];
+    }
   | {
       status: "newer";
       replacement: DeploymentReplacement;
       candidates?: readonly DeploymentCandidate[];
+      unread?: readonly string[];
     };
 
 interface JudgedDeploymentJob {

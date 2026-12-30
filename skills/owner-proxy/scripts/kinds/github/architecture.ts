@@ -49,7 +49,7 @@ export async function readGitHubArchitecture(
       path,
       revision,
       link: `https://github.com/${repository}/blob/${revision}/${encoded}`,
-      text: await response.text(),
+      text: new TextDecoder("utf-8", { fatal: true }).decode(await response.arrayBuffer()),
     });
   }
   if (!fetched.length) return [];

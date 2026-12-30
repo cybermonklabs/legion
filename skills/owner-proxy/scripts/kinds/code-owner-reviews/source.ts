@@ -12,6 +12,7 @@ import { type GitHubRead, readAsGitHubOwner } from "../github/transport.ts";
 import type {
   GitHubReviewDelivery,
   GitHubReviewEventResult,
+  JsonValue,
   Source,
   SourceItem,
   SourceResult,
@@ -27,7 +28,7 @@ import {
   ReviewScanDeadline,
   reviewScopeKey,
 } from "./scope.ts";
-import { type SearchProgress, searchReviews } from "./search.ts";
+import { type SearchCursor, type SearchProgress, searchReviews } from "./search.ts";
 
 interface ReviewDependencies {
   read: GitHubRead;
@@ -43,6 +44,34 @@ function recordedLists(value: unknown): Map<string, string[]> {
   );
 }
 
+function recordedCursors(value: unknown): Map<string, SearchCursor> {
+  const cursors = new Map<string, SearchCursor>();
+  for (const [query, row] of Object.entries(asObject(value) ?? {})) {
+    const {
+      page,
+      count,
+      seen,
+      consumed = Array.isArray(seen) ? seen.length : 0,
+    } = asObject(row) ?? {};
+    if (
+      typeof page === "number" &&
+      Number.isSafeInteger(page) &&
+      page > 1 &&
+      typeof count === "number" &&
+      Number.isSafeInteger(count) &&
+      count <= 1_000 &&
+      isStrings(seen) &&
+      typeof consumed === "number" &&
+      Number.isSafeInteger(consumed) &&
+      seen.length <= consumed &&
+      page <= consumed + 1 &&
+      consumed < count
+    )
+      cursors.set(query, { page, count, consumed, seen });
+  }
+  return cursors;
+}
+
 export function createReviewSource({
   read = readAsGitHubOwner,
   projects = projectsForGitHub,
@@ -53,26 +82,45 @@ export function createReviewSource({
       return { ok: true, count: 0, items: [] };
     try {
       const scopedRead = boundedRead(read);
+      const eventHistory = asObject(field(continuation, "event_history"));
+      const scan = eventHistory ? field(continuation, "scan") : continuation;
       const index = await projects();
       const ambiguities: ProjectAmbiguities = {};
       const scopeKey = reviewScopeKey(scope, index, ambiguities);
       const saved =
-        field(continuation, "version") === 1 && field(continuation, "scope") === scopeKey
-          ? continuation
-          : undefined;
+        field(scan, "version") === 1 && field(scan, "scope") === scopeKey ? scan : undefined;
       const pendingRows = field(saved, "pending");
       const checkedRows = field(saved, "checked");
       const pending = new Set(isStrings(pendingRows) ? pendingRows : []);
       const checked = new Set(isStrings(checkedRows) ? checkedRows : []);
+      const history = new Map<string, JsonValue>(
+        Object.entries({
+          ...asObject(field(saved, "arrival_history")),
+          ...eventHistory,
+        } as Record<string, JsonValue>)
+      );
+      for (const [key, cursor] of Object.entries(eventHistory ?? {})) {
+        if (cursor === null) history.delete(key);
+        else {
+          checked.delete(key);
+          pending.add(key);
+        }
+      }
       const population = field(saved, "population_count");
       const previouslyFound =
         typeof population === "number" && Number.isSafeInteger(population) && population > 0
           ? population
           : 0;
+      const completed = field(saved, "completed");
+      const legacyMatches = recordedLists(field(saved, "matches"));
+      for (const matches of legacyMatches.values())
+        for (const candidate of matches) pending.add(candidate);
       const search: SearchProgress = {
-        repositories: recordedLists(field(saved, "repositories")),
-        matches: recordedLists(field(saved, "matches")),
+        completed: new Set(isStrings(completed) ? completed : legacyMatches.keys()),
+        cursors: recordedCursors(field(saved, "cursors")),
         unread: new Set(),
+        failures: new Set(),
+        deadline: false,
       };
       const items: SourceItem[] = [];
       const failed = new Map<string, string>();
@@ -84,6 +132,7 @@ export function createReviewSource({
           const project = target && projectFor(scope, index, target.repository);
           if (!target || !project || checked.has(key)) {
             pending.delete(key);
+            history.delete(key);
             return [];
           }
           return [{ key, target, project }];
@@ -92,7 +141,23 @@ export function createReviewSource({
           candidates,
           async ({ key, target, project }) => {
             try {
-              return await readPending(scopedRead, scope.config, target, project);
+              const result = await readPending(
+                scopedRead,
+                scope.config,
+                target,
+                project,
+                history.get(key)
+              );
+              const label = `GitHub review arrival for ${target.repository}#${target.number}`;
+              if (result.continuation) {
+                history.set(key, result.continuation);
+                if (result.continuation.malformed)
+                  search.failures.add(`${label}: GitHub returned unreadable request history`);
+                throw new ReviewScanDeadline();
+              }
+              history.delete(key);
+              if (result.failure) search.failures.add(`${label}: ${result.failure}`);
+              return result.item;
             } catch (error) {
               if (error instanceof ReviewScanDeadline) throw error;
               failed.set(key, error instanceof Error ? error.message : String(error));
@@ -108,36 +173,32 @@ export function createReviewSource({
         );
       }
 
-      let interrupted = false;
       try {
         await verifyPending();
-        for (const candidate of await searchReviews(scopedRead, scope, index, search)) {
-          if (!checked.has(candidate)) pending.add(candidate);
-        }
-        search.matches.clear();
-        search.repositories.clear();
-        await verifyPending();
+        await searchReviews(scopedRead, scope, index, search, async (matches) => {
+          for (const candidate of matches) if (!checked.has(candidate)) pending.add(candidate);
+          await verifyPending();
+        });
       } catch (error) {
-        const deadline = error instanceof ReviewScanDeadline;
-        if (!deadline && !items.length && !pending.size) throw error;
-        interrupted = true;
-        if (!deadline || (!search.unread.size && !pending.size))
-          search.unread.add(error instanceof Error ? error.message : String(error));
+        if (!(error instanceof ReviewScanDeadline)) throw error;
+        search.deadline = true;
+        if (!search.unread.size && !pending.size) search.unread.add(error.message);
       }
-      const paused = interrupted || failed.size > 0;
-      const populationCount = previouslyFound + items.length;
-      const unverified = new Set(pending);
-      for (const matches of search.matches.values()) {
-        for (const candidate of matches) if (!checked.has(candidate)) unverified.add(candidate);
-      }
-      const unread = [...search.unread];
-      for (const key of unverified) {
+      const failures = [...search.failures];
+      const unread = [...search.unread, ...failures];
+      for (const key of pending) {
         const target = pullTarget(key);
         if (!target) continue;
         const label = `GitHub review verification for ${target.repository}#${target.number}`;
         const error = failed.get(key);
+        if (error) failures.push(`${label}: ${error}`);
         unread.push(error ? `${label}: ${error}` : label);
       }
+      const resumable = pending.size > 0 || search.cursors.size > 0 || search.deadline;
+      const paused = resumable || failures.length > 0;
+      const populationCount = previouslyFound + items.length;
+      if (!resumable && failures.length && !items.length)
+        return { ok: false, error: failures.join("\n") };
       if (items.length) {
         const own = ownerPublications(await records(scope.config));
         for (const item of items) if (own.has(item.item.toLowerCase())) item.ownerWait = true;
@@ -153,15 +214,19 @@ export function createReviewSource({
         ...(paused && {
           partial: {
             unread,
-            continuation: {
-              version: 1,
-              scope: scopeKey,
-              pending: [...pending],
-              checked: [...checked],
-              population_count: populationCount,
-              repositories: Object.fromEntries(search.repositories),
-              matches: Object.fromEntries(search.matches),
-            },
+            ...(failures.length > 0 && { failures }),
+            ...(resumable && {
+              continuation: {
+                version: 1,
+                scope: scopeKey,
+                pending: [...pending],
+                checked: [...checked],
+                population_count: populationCount,
+                cursors: Object.fromEntries(search.cursors),
+                arrival_history: Object.fromEntries(history),
+                completed: search.deadline && search.unread.size > 0 ? [...search.completed] : [],
+              },
+            }),
           },
         }),
         ...(Object.keys(ambiguities).length > 0 && { project_ambiguities: ambiguities }),
@@ -173,7 +238,8 @@ export function createReviewSource({
 
   async function readGitHubEvent(
     scope: SourceScope,
-    event: GitHubReviewDelivery
+    event: GitHubReviewDelivery,
+    continuation?: unknown
   ): Promise<GitHubReviewEventResult> {
     const { repository, number } = event;
     if (
@@ -189,10 +255,19 @@ export function createReviewSource({
     if (!Number.isSafeInteger(number) || number < 1)
       throw new Error("GitHub review delivery has an invalid pull request number");
     const target = { repository, number };
-    const item = await readPending(boundedRead(read), scope.config, target, project);
-    if (item && ownerPublications(await records(scope.config)).has(item.item.toLowerCase()))
-      item.ownerWait = true;
-    return { item, projectAmbiguity };
+    const result = await readPending(
+      boundedRead(read),
+      scope.config,
+      target,
+      project,
+      continuation
+    );
+    if (
+      result.item &&
+      ownerPublications(await records(scope.config)).has(result.item.item.toLowerCase())
+    )
+      result.item.ownerWait = true;
+    return { ...result, projectAmbiguity };
   }
 
   function scopeWork(scope: SourceScope, readProjects = projects) {

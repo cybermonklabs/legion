@@ -1,5 +1,6 @@
-import type { WorkItem } from "../kinds/registry.ts";
+import type { JsonValue, WorkItem } from "../kinds/registry.ts";
 import type { ProxyFailure } from "./failure-report.ts";
+import { field } from "./json.ts";
 import { prefetchEvents } from "./wake-event-start.ts";
 import { replayEvents } from "./wake-events.ts";
 import { reportDeadlines, reportJudgmentFailures } from "./wake-notices.ts";
@@ -43,14 +44,26 @@ export async function runWake(runtime: WakeRuntime): Promise<WakeResult> {
   }
   const delivery = runtime.githubDelivery;
   const source = delivery && runtime.sources.find((scope) => scope.kind === "code_owner_reviews");
+  const reviewItem =
+    delivery && `https://github.com/${delivery.repository.toLowerCase()}/pull/${delivery.number}`;
+  const priorHistory =
+    reviewItem &&
+    state.records.findLast(
+      (entry) => entry.type === "wake" && field(entry.github_review_history, "item") === reviewItem
+    );
   const reads = delivery ? undefined : startSourceReads(state);
   const eventPage = reads && prefetchEvents(state);
   const review =
     delivery &&
-    source?.readGitHubEvent?.(delivery).then(
-      (result) => ({ ...result, at: (runtime.clock?.() ?? runtime.now).toISOString() }),
-      (error: unknown) => ({ error })
-    );
+    source
+      ?.readGitHubEvent?.(
+        delivery,
+        priorHistory ? field(priorHistory.github_review_history, "continuation") : undefined
+      )
+      .then(
+        (result) => ({ ...result, at: (runtime.clock?.() ?? runtime.now).toISOString() }),
+        (error: unknown) => ({ error })
+      );
   await retryWakeReports(state);
   await runtime.reportActiveGrants?.(state);
   const priorCursor = lastOf(state.records, "cursor")?.cursor;
@@ -58,11 +71,21 @@ export async function runWake(runtime: WakeRuntime): Promise<WakeResult> {
   let sources: WakeResult["sources"] = {};
   let fullSources: string[] = [];
   let eventProjectAmbiguities: Record<string, readonly string[]> | undefined;
+  let eventHistory: { item: string; continuation: JsonValue } | undefined;
   if (delivery) {
     if (source && review) {
       try {
         const observed = await review;
         if ("error" in observed) throw observed.error;
+        if (reviewItem)
+          eventHistory = { item: reviewItem, continuation: observed.continuation ?? null };
+        if (observed.failure) {
+          await state.report({
+            kind: source.kind,
+            type: "source_unreadable",
+            message: `The review event for ${delivery.repository}#${delivery.number} could not read request history: ${observed.failure}`,
+          });
+        }
         if (observed.projectAmbiguity) {
           eventProjectAmbiguities = {
             [delivery.repository.toLowerCase()]: observed.projectAmbiguity,
@@ -96,6 +119,7 @@ export async function runWake(runtime: WakeRuntime): Promise<WakeResult> {
     cursor,
     sources,
     ...(eventProjectAmbiguities && { project_ambiguities: eventProjectAmbiguities }),
+    ...(eventHistory && { github_review_history: eventHistory }),
     ...work,
     full: fullSources.length > 0,
     full_sources: fullSources,

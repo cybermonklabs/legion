@@ -99,18 +99,35 @@ export async function readDiscussion(
     [`${pullPath(target)}/reviews`, "pullrequestreview"],
     [`${pullPath(target)}/comments`, "discussion_r"],
   ];
+  const failures = new Set<string>();
   for (const [path, anchor] of routes) {
-    for await (const row of reviewRows(read, config, target.repository, `${path}?per_page=100`)) {
-      const login = stringField(field(row, "user"), "login").toLowerCase();
-      const body = stringField(row, "body");
-      if (!body || (login !== author && login !== owner)) continue;
-      const id = field(row, "id");
-      if (typeof id !== "number" || !Number.isSafeInteger(id) || id <= 0)
-        throw new Error("GitHub discussion entry has no readable ID");
-      const link = `${item}#${anchor}${anchor === "discussion_r" ? "" : "-"}${id}`;
-      if (login === author)
-        argument.push({ source: link, id: String(id), field: "body", text: body });
-      else evidence.push({ link, text: body });
+    try {
+      for await (const row of reviewRows(read, config, target.repository, `${path}?per_page=100`)) {
+        const login = stringField(field(row, "user"), "login").toLowerCase();
+        if (!login) {
+          failures.add(`${path} returned a discussion entry without an author`);
+          continue;
+        }
+        if (login !== author && login !== owner) continue;
+        const body = field(row, "body");
+        if (body === null || body === "") continue;
+        if (typeof body !== "string") {
+          failures.add(`${path} returned a discussion entry with unreadable text`);
+          continue;
+        }
+        const id = field(row, "id");
+        if (typeof id !== "number" || !Number.isSafeInteger(id) || id <= 0) {
+          failures.add(`${path} returned a discussion entry without an ID`);
+          continue;
+        }
+        const link = `${item}#${anchor}${anchor === "discussion_r" ? "" : "-"}${id}`;
+        if (login === author)
+          argument.push({ source: link, id: String(id), field: "body", text: body });
+        else evidence.push({ link, text: body });
+      }
+    } catch (error) {
+      failures.add(`${path}: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
+  return [...failures];
 }

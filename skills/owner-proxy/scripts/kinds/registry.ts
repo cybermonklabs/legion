@@ -42,7 +42,8 @@ export interface SourceItem {
 
 export interface SourcePartial {
   unread: string[];
-  continuation: JsonValue;
+  failures?: string[];
+  continuation?: JsonValue;
 }
 
 export type SourceResult =
@@ -90,6 +91,8 @@ export interface GitHubReviewDelivery {
 export interface GitHubReviewEventResult {
   item: SourceItem | null;
   projectAmbiguity?: readonly string[];
+  failure?: string;
+  continuation?: JsonValue;
 }
 
 export interface Source {
@@ -100,7 +103,8 @@ export interface Source {
   fromEvents?(event: EventIndexRow, scope: SourceScope): Promise<SourceEvent | null>;
   readGitHubEvent?(
     scope: SourceScope,
-    delivery: GitHubReviewDelivery
+    delivery: GitHubReviewDelivery,
+    continuation?: unknown
   ): Promise<GitHubReviewEventResult>;
   scopeWork?(scope: SourceScope): (item: string, project: string) => Promise<boolean>;
   claimDispatchQuestions?(scope: SourceScope): Promise<ReadonlySet<string>>;

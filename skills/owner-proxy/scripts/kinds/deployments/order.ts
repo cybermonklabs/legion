@@ -1,5 +1,15 @@
+import { field, stringField } from "../../lib/json.ts";
 import type { Evidence } from "../../lib/judge-stages.ts";
-import { type DeploymentReads, deploymentUrl, type Run, runOf } from "./api.ts";
+import {
+  type DeploymentReads,
+  deploymentUrl,
+  instant,
+  positiveId,
+  type Run,
+  runOf,
+  workflowCursor,
+  workflowPage,
+} from "./api.ts";
 import { candidateGate, unreadable } from "./candidate-gate.ts";
 import { readDeploymentComparison } from "./compare.ts";
 import { deploymentRevision, type GateJob } from "./gate.ts";
@@ -36,20 +46,15 @@ export async function readOrder(
       reason: "unreadable gate evidence: GitHub did not bind this environment to a job",
     };
   const candidates: DeploymentCandidate[] = [];
+  const unread: string[] = [];
   const unknownOrder = (reason: string): Order => ({
     status: "unknown",
     reason,
     ...(candidates.length && { candidates }),
+    ...(unread.length && { unread }),
   });
   try {
     const query = new URLSearchParams({ created: `>=${run.created}`, per_page: "100" });
-    const newer = (await api.pages(`/actions/runs?${query}`, "workflow_runs", 1000))
-      .map(runOf)
-      .filter(
-        (candidate) =>
-          candidate.workflowFile === run.workflowFile && newerRun(candidate, run) !== false
-      )
-      .sort(newestFirst);
     const unboundGate =
       "unreadable gate evidence: a possibly newer environment decision could not be ordered or bound to the job and attempt";
     let uncertainty: string | undefined;
@@ -57,8 +62,72 @@ export async function readOrder(
       candidates.push({ ...ref, reason });
       uncertainty ??= reason;
     };
+    const newer = new Map<number, Run>();
+    const repeated = new Set<number>();
+    const cursor = workflowCursor();
+    const unknownPage = (reason: string) => {
+      unread.push(reason);
+      uncertainty ??= reason;
+    };
+    while (cursor.page !== null) {
+      const page = await workflowPage(api, `/actions/runs?${query}`, cursor).catch(
+        (error: unknown) => {
+          unknownPage(unreadable("run order", error));
+          return undefined;
+        }
+      );
+      if (!page) break;
+      for (const failure of page.failures) unknownPage(`unreadable run order: ${failure}`);
+      for (const row of page.entries) {
+        try {
+          const candidate = runOf(row);
+          if (candidate.workflowFile !== run.workflowFile || newerRun(candidate, run) === false)
+            continue;
+          if (newer.has(candidate.id)) repeated.add(candidate.id);
+          else newer.set(candidate.id, candidate);
+        } catch (error) {
+          const id = positiveId(field(row, "id"));
+          const path = stringField(row, "path").split("@", 1)[0];
+          const created = instant(field(row, "created_at"));
+          if (
+            id === run.id ||
+            (path && path !== run.workflowFile) ||
+            (created && Date.parse(created) < Date.parse(run.created))
+          )
+            continue;
+          const reason = unreadable("run order", error);
+          if (id === undefined) {
+            unknownPage(reason);
+            continue;
+          }
+          repeated.add(id);
+          const attempt = positiveId(field(row, "run_attempt"));
+          recordUnknown(
+            {
+              item: deploymentUrl(api.repository, id, gate.id),
+              revision: {
+                run_id: id,
+                ...(attempt && { run_attempt: attempt }),
+                environment_id: gate.id,
+                environment: gate.name,
+              },
+            },
+            reason
+          );
+        }
+      }
+    }
+    for (const id of repeated) {
+      if (
+        newer.delete(id) &&
+        !candidates.some(({ item }) => item === deploymentUrl(api.repository, id, gate.id))
+      ) {
+        unknownPage(`unreadable run order: GitHub repeated workflow run ${id}`);
+      }
+    }
+    const sorted = [...newer.values()].sort(newestFirst);
     let latest: { run: Run; job: GateJob; sourceJob?: GateJob; eligible: boolean } | undefined;
-    for (const candidate of newer) {
+    for (const candidate of sorted) {
       const decision = await candidateGate(api, candidate, gate);
       if (!decision) continue;
       const item = deploymentUrl(api.repository, candidate.id, gate.id);
@@ -88,7 +157,8 @@ export async function readOrder(
         const unreadableCandidates = candidates.filter(({ reason }) => reason !== undefined);
         return {
           status: "newer",
-          replacement: { ...ref, confirmation: "approved" },
+          replacement: { ...ref, confirmation: "approved", evidence: decision.evidence },
+          ...(unread.length && { unread }),
           ...(unreadableCandidates.length && { candidates: unreadableCandidates }),
         };
       }

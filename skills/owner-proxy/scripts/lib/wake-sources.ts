@@ -1,5 +1,5 @@
 import type { SourceItem, SourcePartial, SourceResult } from "../kinds/registry.ts";
-import { asObject, field } from "./json.ts";
+import { asObject, field, isStrings } from "./json.ts";
 import { DISPATCH_KINDS } from "./wake-events.ts";
 import { configuredDispatchDecide } from "./wake-grants.ts";
 import {
@@ -66,11 +66,11 @@ async function read(
   { runtime }: WakeState,
   scope: WakeScope,
   method: "full" | "waiting",
-  previousGood?: Record<string, unknown>
+  continuation: unknown
 ): Promise<SourceRead> {
   let result: SourceResult;
   try {
-    result = await scope[method](field(previousGood?.partial, "continuation"));
+    result = await scope[method](continuation);
   } catch (error) {
     result = { ok: false, error: error instanceof Error ? error.message : String(error) };
   }
@@ -90,6 +90,11 @@ function unavailable(
     previousFailed
   );
   return { ok: false, count: 0, error: reason, at };
+}
+
+function readFailed(snapshot: unknown): boolean {
+  const failures = field(field(snapshot, "partial"), "failures");
+  return field(snapshot, "ok") === false || (isStrings(failures) && failures.length > 0);
 }
 
 function accept(
@@ -130,6 +135,17 @@ function accept(
       at
     );
   }
+  if (result.partial?.failures?.length) {
+    state.sourceFailures.add(
+      {
+        at,
+        kind: scope.kind,
+        cause: result.partial.failures.join("\n"),
+        read: `The ${scope.kind} ${path} read`,
+      },
+      previousFailed
+    );
+  }
   for (const item of items) observations.push({ scope, path, item, at });
   return { ...metadata, at };
 }
@@ -147,7 +163,20 @@ export function startSourceReads(state: WakeState) {
     });
     const snapshot = previous && sourceSnapshot(previous, scope.kind);
     const lastGood = full ? (asObject(snapshot?.reconcile) ?? undefined) : snapshot;
-    const response = await read(state, scope, full ? "full" : "waiting", lastGood);
+    let continuation = field(lastGood?.partial, "continuation");
+    if (scope.kind === "code_owner_reviews") {
+      const history = new Map<string, unknown>();
+      const after = previous ? state.records.lastIndexOf(previous) + 1 : 0;
+      for (const entry of state.records.slice(after)) {
+        const checkpoint = entry.github_review_history;
+        const item = field(checkpoint, "item");
+        if (entry.type === "wake" && typeof item === "string")
+          history.set(item, field(checkpoint, "continuation"));
+      }
+      if (history.size)
+        continuation = { scan: continuation, event_history: Object.fromEntries(history) };
+    }
+    const response = await read(state, scope, full ? "full" : "waiting", continuation);
     const { result, at } = response;
     if (result.ok && Array.isArray(result.items) && result.count === result.items.length) {
       for (const item of result.items) {
@@ -222,7 +251,7 @@ async function collectSources(state: WakeState, reads: readonly PendingSource[])
       scope,
       "waiting_read",
       await waitingRead,
-      (asObject(last?.waiting_read) ?? last)?.ok === false,
+      readFailed(asObject(last?.waiting_read) ?? last),
       lastGood,
       observations
     );
@@ -232,7 +261,7 @@ async function collectSources(state: WakeState, reads: readonly PendingSource[])
         scope,
         "gap",
         await gap,
-        asObject(last?.gap_read)?.ok === false,
+        readFailed(last?.gap_read),
         waiting.ok ? waiting : lastGood,
         observations
       );
@@ -246,7 +275,7 @@ async function collectSources(state: WakeState, reads: readonly PendingSource[])
             scope,
             "reconcile",
             await fullRead,
-            asObject(last?.reconcile)?.ok === false,
+            readFailed(last?.reconcile),
             waiting.ok ? waiting : lastGood,
             observations
           );

@@ -1,19 +1,24 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { keepJudgement, promptFor, revisePrompt, verdictFor } from "../kinds/github/judgement.ts";
+import { promptFor, revisePrompt, verdictFor } from "../kinds/github/judgement.ts";
 import { GitHubAuthorityChanged, verdictAuthority } from "../kinds/github/register.ts";
 import { effectiveMode } from "./config.ts";
-import { newEntry } from "./entry.ts";
+import { newEntry, utcTime } from "./entry.ts";
 import { stringField } from "./json.ts";
-import { prepareJudgeInputs, readLoggedJudgeArgument } from "./judge-files.ts";
 import {
+  prepareJudgeInputs,
+  readLoggedJudgeArgument,
+  requireSavedQuestionFacts,
+} from "./judge-files.ts";
+import {
+  FIRST_PROMPT,
   type JudgeModelSession,
   judgeModel,
   readRevisionJudgement,
   verifyRevisionFact,
 } from "./judge-model.ts";
 import { judgeDirectory, loadActiveJudgeConfig, withJudgeLedger } from "./judge-runtime.ts";
-import { judgeInStages } from "./judge-stages.ts";
+import { judgeInStages, LateStageUnavailable, REVISION_PROMPT } from "./judge-stages.ts";
 import { readFirstJudgement, savedFirstVerdict } from "./judge-verdict.ts";
 import {
   JUDGE_TIMEOUT_MS,
@@ -79,22 +84,17 @@ async function runJudge(job: JudgeJob) {
       await cancel();
       return;
     }
+    let initialReads = stringField(first, "initial_reads");
+    if (first && work.kind === "questions")
+      requireSavedQuestionFacts(initialReads, utcTime(work.arrived, "arrived"));
     const inputs =
       timeout() > 0 && work.packetDir
         ? await prepareJudgeInputs(directory, job, config, records)
         : undefined;
     const instructionsRevision = inputs?.instructionsRevision;
-    const prompt = promptFor(work.kind);
-    const github = work.kind === "deployments" || work.kind === "code_owner_reviews";
-    const decode =
-      github && inputs
-        ? (output: unknown, reads: string) =>
-            verdictFor(work.kind, inputs.facts, output, config.always_ask, reads)
-        : undefined;
     const judgedRevision = first
       ? stringField(first, "instructions_revision")
       : instructionsRevision;
-    let initialReads = stringField(first, "initial_reads");
     const remaining = timeout();
     const activeModel =
       inputs && remaining > 0
@@ -103,6 +103,8 @@ async function runJudge(job: JudgeJob) {
     model = activeModel;
     let verificationCost = 0;
     const fixed = savedFirstVerdict(first);
+    const github = work.kind === "code_owner_reviews" || work.kind === "deployments";
+    const prompt = github ? promptFor(work.kind) : FIRST_PROMPT;
     const result = await judgeInStages({
       initial: async () => {
         if (!activeModel || !inputs) throw new Error("Judgement exceeded its 20-minute time limit");
@@ -111,7 +113,10 @@ async function runJudge(job: JudgeJob) {
           () => activeModel.prompt(prompt),
           config.always_ask,
           inputs.facts.cannotRead,
-          decode
+          github
+            ? (output, reads) =>
+                verdictFor(work.kind, inputs.facts, output, config.always_ask, reads)
+            : undefined
         );
         initialReads = reads;
         return verdict;
@@ -140,30 +145,55 @@ async function runJudge(job: JudgeJob) {
       readArgument: async () => {
         if (stopIsCurrent(await current()))
           throw new LedgerConflictError("The proxy stopped before reading the argument");
-        if (!activeModel || timeout() <= 0) return "";
-        return readLoggedJudgeArgument(job, logPath).catch(() => "");
+        if (timeout() <= 0)
+          throw new LateStageUnavailable(
+            "The late argument packet could not be read before the judgement deadline"
+          );
+        return readLoggedJudgeArgument(job, logPath).catch(() => {
+          throw new LateStageUnavailable("The late argument packet could not be read");
+        });
       },
       final: async (argument, before) => {
-        if (
-          !activeModel ||
-          !inputs ||
-          inputs.facts.cannotRead ||
-          keepJudgement(work.kind, before) ||
-          (judgedRevision && judgedRevision !== instructionsRevision)
-        )
-          return { verdict: before };
-        return readRevisionJudgement(
-          () =>
-            activeModel.prompt(
+        if (!activeModel || timeout() <= 0)
+          throw new LateStageUnavailable("The late judgement response did not complete");
+        if (inputs?.facts.cannotRead) throw new LateStageUnavailable(inputs.facts.cannotRead);
+        if (judgedRevision && judgedRevision !== instructionsRevision) {
+          if (github) return { verdict: before };
+          throw new LateStageUnavailable("The instructions changed after the first judgement");
+        }
+        if (github && inputs) {
+          try {
+            const output = await activeModel.prompt(
               revisePrompt(
                 work.kind,
                 { before, argument, link: work.item },
                 fixed ? prompt : undefined
               )
+            );
+            return {
+              verdict: verdictFor(
+                work.kind,
+                inputs.facts,
+                output,
+                config.always_ask,
+                await readFile(logPath, "utf8")
+              ),
+              new_fact: stringField(output, "new_fact"),
+              new_fact_span: stringField(output, "new_fact_span"),
+            };
+          } catch {
+            throw new LateStageUnavailable(
+              "The late judgement response was unreadable or incomplete"
+            );
+          }
+        }
+        return readRevisionJudgement(
+          () =>
+            activeModel.prompt(
+              `${fixed ? `${FIRST_PROMPT}\nReread the tools before the revised judgement. ` : ""}${REVISION_PROMPT}\n${JSON.stringify({ before, argument, link: work.item })}`
             ),
-          before,
           config.always_ask,
-          decode && (async (output) => decode(output, await readFile(logPath, "utf8")))
+          { argument, item: work.item }
         );
       },
       verifyNewFact: async (proposal) => {
@@ -202,13 +232,19 @@ async function runJudge(job: JudgeJob) {
         type: "verdict",
         state: "final",
         mode,
-        instructions_revision: judgedRevision || undefined,
+        ...(judgedRevision ? { instructions_revision: judgedRevision } : {}),
         finished,
         due: judgeDue(work),
         sample_draw: sampleDraw,
         sample: sampleDraw < config.sample,
         model: config.model,
         cost: (activeModel?.cost() ?? 0) + verificationCost,
+        reason:
+          verdict.verdict === "hold" &&
+          result.verdict_before.verdict !== "hold" &&
+          verdict.evidence.length === 0
+            ? "No hold quotation could be confirmed in the late argument"
+            : undefined,
         new_fact_link: result.new_fact ? work.item : undefined,
       }),
       latestRecords,

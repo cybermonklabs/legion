@@ -5,7 +5,7 @@ import type { WorkItem } from "../kinds/registry.ts";
 import type { ProxyConfig } from "./config.ts";
 import { dispatchItemRoot } from "./dispatch-ask.ts";
 import { writeDispatchPackets } from "./dispatch-packets.ts";
-import { dispatchFacts, readDispatchItem } from "./judge-packet.ts";
+import { decisionEvidenceCut, dispatchFacts, readDispatchItem } from "./judge-packet.ts";
 import { readWork } from "./judge-work.ts";
 
 export async function prepareDispatchPackets(
@@ -30,6 +30,12 @@ export async function prepareDispatchPackets(
   const comments = await read(`${dispatchItemRoot(item).path}/comments`, item.evidence_at);
   if (!Array.isArray(comments))
     throw new Error(`Dispatch did not return the comments for ${item.item}`);
-  const facts = await dispatchFacts(item, config.owner.email, { read, ask, comments });
-  return await writeDispatchPackets(tmpdir(), item, facts, ask, comments);
+  const factsItem =
+    item.kind === "questions" ? { ...item, evidence_at: decisionEvidenceCut(item) } : item;
+  const facts = await dispatchFacts(factsItem, config.owner.email, {
+    read,
+    ask,
+    ...(item.kind !== "questions" && { comments }),
+  });
+  return await writeDispatchPackets(tmpdir(), factsItem, facts, ask, comments);
 }

@@ -9,7 +9,7 @@ import {
 
 export function applyDeploymentRule(facts: DeploymentFacts | undefined): JudgeVerdict {
   if (!facts) throw new Error("The deployment facts packet has no fixed-rule evidence");
-  const verdict = deploymentVerdict(facts);
+  const verdict = retainSupersession(facts, deploymentVerdict(facts));
   return verdict.verdict === "act"
     ? { ...verdict, act_text: `${verdict.act_text}\n\n${ATTRIBUTION}` }
     : verdict;
@@ -20,5 +20,9 @@ export function retainSupersession(
   verdict: JudgeVerdict
 ): DeploymentVerdict {
   const supersession = facts ? deploymentSupersession(facts.order) : [];
-  return supersession.length ? { ...verdict, supersession } : verdict;
+  return {
+    ...verdict,
+    ...(facts?.judgedJob && { judged_job: facts.judgedJob }),
+    ...(supersession.length && { supersession }),
+  };
 }

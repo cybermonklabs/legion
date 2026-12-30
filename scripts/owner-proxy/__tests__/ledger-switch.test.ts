@@ -196,6 +196,10 @@ test.each(["current", "retired", "historical"] as const)(
       const packetDir = join(directory, "packet");
       mkdirSync(packetDir, { recursive: true });
       const at = new Date().toISOString();
+      const evidenceAt = new Date(
+        Date.parse(at) - (principles === "historical" ? 1000 : 1)
+      ).toISOString();
+      const facts = { subject: DISPATCH_QUESTION_SUBJECT, evidence: [] };
       const work = {
         kind: "questions",
         item: "dispatch://EXAMPLE-1/ask/a7d0960f-f18b-4124-b16d-be7b886dd402",
@@ -225,7 +229,12 @@ test.each(["current", "retired", "historical"] as const)(
         })
       );
       const instructionsRevision = (
-        await readJudgeInstructions(loadConfig(rig.path), work.project, await rig.source.readDays())
+        await readJudgeInstructions(
+          loadConfig(rig.path),
+          work.project,
+          await rig.source.readDays(),
+          principles === "historical" ? evidenceAt : undefined
+        )
       ).revision;
       const claim = await rig.source.append(
         newEntry({
@@ -241,7 +250,10 @@ test.each(["current", "retired", "historical"] as const)(
           verdict_before_at: at,
           verdict_before_hash: hash,
           instructions_revision: instructionsRevision,
-          initial_reads: "fixture",
+          initial_reads: JSON.stringify({
+            name: "owner_proxy_facts",
+            value: { ...facts, as_of: evidenceAt },
+          }),
         })
       );
       writeFileSync(
@@ -259,8 +271,8 @@ test.each(["current", "retired", "historical"] as const)(
       writeFileSync(
         join(packetDir, "facts.json"),
         JSON.stringify({
-          item: principles === "historical" ? { ...work, evidence_at: at } : work,
-          facts: { subject: DISPATCH_QUESTION_SUBJECT, evidence: [] },
+          item: { ...work, evidence_at: evidenceAt },
+          facts,
           withheld: [],
         })
       );
@@ -289,7 +301,7 @@ for await (const line of createInterface({ input: process.stdin })) {
         { mode: 0o700 }
       );
       expect(await rig.invoke("switch-ledger")).toMatchObject({ code: 0 });
-      if (principles !== "current")
+      if (principles === "retired")
         await rig.target.append(
           newEntry({
             type: "principle_retired",
@@ -382,16 +394,21 @@ for await (const line of createInterface({ input: process.stdin })) {
         { id: claim.id, type: "verdict_before" },
         {
           type: "verdict",
-          verdict: principles === "retired" ? "act" : "hold",
+          ...(principles === "current"
+            ? { verdict: "hold", evidence: [{ link: work.item, quote: argument }] }
+            : {
+                verdict: "cannot_judge",
+                cannot_judge_reason: "The instructions changed after the first judgement",
+              }),
           mode: principles === "current" ? "decide" : "shadow",
           verdict_before: first,
           verdict_before_hash: hash,
           instructions_revision: instructionsRevision,
         },
       ]);
-      expect(await Bun.file(join(directory, "omp.jsonl")).exists()).toBe(principles !== "retired");
+      expect(await Bun.file(join(directory, "omp.jsonl")).exists()).toBe(principles === "current");
       expect(await Bun.file(join(directory, "fact-verification", "omp.jsonl")).exists()).toBe(
-        principles !== "retired"
+        false
       );
     } finally {
       rmSync(rig.dir, { recursive: true, force: true });

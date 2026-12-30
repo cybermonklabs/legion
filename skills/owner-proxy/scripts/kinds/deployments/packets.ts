@@ -10,16 +10,35 @@ import {
   deploymentRepository,
   deploymentUrl,
   pendingEnvironments,
+  pendingGate,
   positiveId,
   runOf,
   sha,
 } from "./api.ts";
+import { unreadable } from "./candidate-gate.ts";
 import { readDeploymentComparison } from "./compare.ts";
 import { readOrder } from "./order.ts";
 import { readPreview } from "./preview.ts";
 import type { ReviewEvidence } from "./reviews.ts";
 import type { Comparison, DeploymentFacts, Order, Preview } from "./rule.ts";
 import { packetGateJob } from "./workflow-job.ts";
+
+function readArchitectureDocuments(read: GitHubRead, failures: string[]): GitHubRead {
+  return async (...args) => {
+    const [, , path, accept] = args;
+    if (accept !== "application/vnd.github.raw+json") return read(...args);
+    try {
+      const response = await read(...args);
+      if (response.status === 404) return response;
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const text = new TextDecoder("utf-8", { fatal: true }).decode(await response.arrayBuffer());
+      return new Response(text);
+    } catch (error) {
+      failures.push(unreadable(path, error));
+      return new Response(null, { status: 404 });
+    }
+  };
+}
 
 function boundDeployment(work: WorkItem) {
   const runId = positiveId(field(work.revision, "run_id"));
@@ -65,6 +84,7 @@ export async function prepareDeploymentPackets(
   let cannotRead: string | undefined;
   let review: ReviewEvidence | undefined;
   let judgedJob: DeploymentFacts["judgedJob"];
+  let pendingVerified = false;
   let preview: Preview;
   let order: Order = { status: "unknown", reason: "unreadable gate evidence" };
   let comparison: Comparison;
@@ -78,13 +98,18 @@ export async function prepareDeploymentPackets(
     ) {
       throw new Error("the waiting run no longer matches the bound revision");
     }
-    const pending = (await pendingEnvironments(api, run.id)).find(
-      ({ environment }) =>
-        environment.id === bound.environment.id && environment.name === bound.environment.name
+    const environments = await pendingEnvironments(api, run.id);
+    readErrors.push(
+      ...environments.failures.map(
+        ({ reason }) => `unreadable pending deployments for run ${run.id}: ${reason}`
+      )
     );
+    const pending = pendingGate(environments, bound.environment);
     if (!pending?.owned)
       throw new Error("the named environment is no longer waiting for this owner");
+    pendingVerified = true;
     preview = await readPreview(api, run, artifact, work.item);
+    if (preview.status === "unreadable") readErrors.push(preview.reason);
     comparison = {
       status: "incomplete",
       reason: preview.status === "unreadable" ? preview.reason : "unreadable gate evidence",
@@ -103,15 +128,14 @@ export async function prepareDeploymentPackets(
           run.workflowFile !== field(work.revision, "workflow_file"))
       )
         throw new Error("the named job no longer matches the bound revision");
-      if (gate.job) {
-        judgedJob = {
-          workflow_file: run.workflowFile,
-          environment_id: bound.environment.id,
-          environment: bound.environment.name,
-          job_name: gate.job.name,
-          job_id: gate.job.id,
-        };
-      }
+      if (!gate.job) throw new Error("GitHub did not bind this environment to a job");
+      judgedJob = {
+        workflow_file: run.workflowFile,
+        environment_id: bound.environment.id,
+        environment: bound.environment.name,
+        job_name: gate.job.name,
+        job_id: gate.job.id,
+      };
       if (preview.status === "readable") {
         try {
           const result = await readDeploymentComparison(
@@ -123,6 +147,7 @@ export async function prepareDeploymentPackets(
           );
           review = result.review;
           args.push(...review.arguments);
+          readErrors.push(...review.readErrors);
           comparison = result.comparison;
           paths = result.paths;
         } catch (error) {
@@ -132,6 +157,12 @@ export async function prepareDeploymentPackets(
         }
         if (comparison.status !== "unreviewed") {
           order = await readOrder(api, run, { ...bound.environment, job: gate.job }, artifact);
+          if (order.status !== "newest") {
+            readErrors.push(...(order.unread ?? []));
+            for (const candidate of order.candidates ?? []) {
+              if (candidate.reason) readErrors.push(`${candidate.item}: ${candidate.reason}`);
+            }
+          }
         }
       }
     } catch (error) {
@@ -139,16 +170,25 @@ export async function prepareDeploymentPackets(
       readErrors.push(reason);
       comparison = { status: "incomplete", reason, evidence: comparison.evidence };
     }
+    const architectureErrors: string[] = [];
     try {
-      architecture = await readGitHubArchitecture(read, config, bound.repository, bound.head, [
-        run.workflowFile,
-        ...paths,
-      ]);
+      architecture = await readGitHubArchitecture(
+        readArchitectureDocuments(read, architectureErrors),
+        config,
+        bound.repository,
+        bound.head,
+        [run.workflowFile, ...paths]
+      );
     } catch (error) {
-      cannotRead = `Could not read the repository principles: ${error instanceof Error ? error.message : String(error)}`;
+      architectureErrors.push(unreadable("architecture revision", error));
+    }
+    if (architectureErrors.length) {
+      readErrors.push(...architectureErrors);
+      cannotRead = `Could not read the repository principles: ${architectureErrors.join("\n")}`;
     }
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
+    readErrors.push(reason);
     preview = { status: "unreadable", artifact, link: work.item, reason };
     comparison = { status: "incomplete", reason, evidence: [] };
   }
@@ -171,7 +211,7 @@ export async function prepareDeploymentPackets(
       evidence: [
         {
           link: work.item,
-          text: `Pending approval for ${bound.environment.name}, run attempt ${bound.attempt}, head ${bound.head}`,
+          text: `${pendingVerified ? "Pending approval" : "Requested review"} for ${bound.environment.name}, run attempt ${bound.attempt}, head ${bound.head}`,
         },
         {
           link: preview.link,
