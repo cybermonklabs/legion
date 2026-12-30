@@ -193,6 +193,7 @@ func TestMergeBotLandsDirectCountingAStackUnitOnlyInStackOrder(t *testing.T) {
 	if landed(t, r) || landingFailure(t, r) == "" {
 		t.Fatalf("a stack merged out of order counted as the bot's: staging=%+v failure=%q calls=%v", r.first(t), landingFailure(t, r), g.calls)
 	}
+	requireDeparturesName(t, r, map[int][]int{2: {3, 4}})
 }
 
 func TestMergeBotLandsDirectStoppingWhenMainMovedPastTheLastFoundMerge(t *testing.T) {

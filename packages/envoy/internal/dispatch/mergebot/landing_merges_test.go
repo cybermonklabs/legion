@@ -141,6 +141,7 @@ func TestMergeBotLandsDirectNoStackOfAnUnprovenRepository(t *testing.T) {
 	if failure := landingFailure(t, r); !strings.Contains(failure, string(mergebot.LeftOutStackNotProven)) {
 		t.Fatalf("the landing's failure = %q, want one naming %s", failure, mergebot.LeftOutStackNotProven)
 	}
+	requireDeparturesName(t, r, map[int][]int{2: {}})
 }
 
 func TestMergeBotLandsDirectStartsNoStagingFromAnotherModesGroup(t *testing.T) {

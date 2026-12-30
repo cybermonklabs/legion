@@ -244,12 +244,15 @@ func TestStagingHalfTellsWhetherALeftOutRowsNamesWereKnown(t *testing.T) {
 		name     string
 		required bool
 		ci       *mergebot.OwnCI
+		lower    int
 		older    bool
+		cause    string
 		named    []int
 	}{
-		{"its own ci", false, notPassed, false, []int{}},
-		{"a required check named ci", true, nil, false, nil},
-		{"its own ci, recorded by an older build", false, notPassed, true, nil},
+		{"its own ci", false, notPassed, 0, false, "check_not_passed: ci", []int{}},
+		{"a required check named ci", true, nil, 0, false, "check_not_passed: ci", nil},
+		{"its own ci, recorded by an older build", false, notPassed, 0, true, "check_not_passed: ci", nil},
+		{"the layer below it, recorded by an older build", false, nil, 11517, true, "waits_for_layer: #11517", nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -270,6 +273,12 @@ func TestStagingHalfTellsWhetherALeftOutRowsNamesWereKnown(t *testing.T) {
 					pr.SuccessfulChecks = append(slices.Clone(pr.SuccessfulChecks), mergebot.CICheck)
 				}
 			}
+			if row.lower != 0 {
+				in.Evaluation.Admissions = slices.Clone(in.Evaluation.Admissions)
+				setKind(&in, 2, mergewindow.WaitsForLayer)
+				in.Evaluation.Heads = []mergewindow.HeadVerdict{{Head: "head-2", Conclusion: "failure",
+					PullRequests: []mergewindow.PullRequestVerdict{{Number: 2, Kind: mergewindow.WaitsForLayer, LowerLayer: row.lower}}}}
+			}
 			if !recordBuiltGroup(t, r, in) {
 				t.Fatal("the group without #2 was not recorded")
 			}
@@ -286,7 +295,7 @@ func TestStagingHalfTellsWhetherALeftOutRowsNamesWereKnown(t *testing.T) {
 				t.Fatalf("the half started with %v, want [1]; %s", got, r.logs.String())
 			}
 			r.step(t)
-			requireHalfDeparture(t, r, split.ID, 2, "head-2", "check_not_passed: ci")
+			requireHalfDeparture(t, r, split.ID, 2, "head-2", row.cause)
 			requireDeparturesName(t, r, map[int][]int{2: row.named})
 		})
 	}

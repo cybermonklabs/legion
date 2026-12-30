@@ -54,6 +54,8 @@ func TestAVerdictHoldsThePullRequestsThatItsLineNames(t *testing.T) {
 			onBase[key] = a
 		}
 	}
+	unapproved := window(pull(1, issueAt("ACME", 35), noApproval))
+	unapproved.Bot = &mergewindow.BotFacts{}
 	strict := window(pull(1, issueAt("ACME", 35), func(p *mergewindow.PullRequest) {
 		p.PassedChecks, p.SuccessfulChecks = append(p.PassedChecks, numbered), []string{"ci-ok"}
 	}))
@@ -83,7 +85,13 @@ func TestAVerdictHoldsThePullRequestsThatItsLineNames(t *testing.T) {
 		{"an owned path that holds a number", evaluate(window(pull(1, issueAt("ACME", 35), func(p *mergewindow.PullRequest) {
 			p.CodeOwners = []mergewindow.CodeOwnerSet{{Path: "docs/pr-#42.md", Owners: []string{"@bob"}, Members: []string{"bob"}}}
 		}))), 1, mergewindow.Free, nil, "not ready: no approval by an owner of docs/pr-#42.md (@bob) stands at h1)"},
+		{"an owner by address of a path that holds a number, at the head of another that waits for the queue cap", evaluate(capped(1, nil,
+			pull(1, issueAt("ACME", 30), func(p *mergewindow.PullRequest) {
+				p.CodeOwners = []mergewindow.CodeOwnerSet{{Path: "docs/pr-#42.md", Owners: []string{"docs@example.com"}}}
+			}), pull(2, issueAt("ACME", 20), atHead(headOf(1))), pull(3, issueAt("ACME", 1)))),
+			1, mergewindow.WaitsForCap, nil, "; the owners of docs/pr-#42.md in #1 not read) waits for the queue cap"},
 		{"a request for changes", evaluate(window(pull(1, issueAt("ACME", 35), changesRequested))), 1, mergewindow.Free, []int{}, "not ready: changes requested by bob stand at h1)"},
+		{"no approval, where the merge bot reads the window", evaluate(unapproved), 1, mergewindow.Free, []int{}, "#1 (ACME-35 at board rank 0035; not ready): no ready pull request"},
 		{"no conflict", evaluate(held), 1, mergewindow.Free, []int{}, "no ready pull request of higher delivery rank conflicts with it."},
 		{"a queue place given to another", evaluate(capped(3, inQueue(1, 2), append(queuedPulls(1, 2), pull(5, issueAt("ACME", 10)), pull(6, issueAt("ACME", 45)))...)),
 			6, mergewindow.WaitsForCap, []int{1, 2, 5}, "#6 (ACME-45 at board rank 0045; approved at h6) waits for the queue cap: the queue holds 2 entries and its cap is 3, " +

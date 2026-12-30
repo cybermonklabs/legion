@@ -1,6 +1,7 @@
 package mergebot_test
 
 import (
+	"reflect"
 	"slices"
 	"testing"
 
@@ -190,6 +191,13 @@ func TestMergeBotStackALayerThatLeavesTakesEveryLayerAboveIt(t *testing.T) {
 		}
 		if !slices.Equal(got, []int{1, 2, 6}) {
 			t.Fatalf("the staging that runs once more holds %v, want [1 2 6]: the layers below #3 stay and the layers above it leave", got)
+		}
+		named := map[int][]int{}
+		for _, d := range selected.Drops {
+			named[d.Member.Number] = d.Named
+		}
+		if want := map[int][]int{3: {}, 4: {3}, 5: {4}}; !reflect.DeepEqual(named, want) {
+			t.Fatalf("the members that leave name %#v, want %#v: #3 names no other, and each layer above it names the one below", named, want)
 		}
 	})
 	for _, real := range []struct {

@@ -113,8 +113,8 @@ func TestFailedTargetsWithEmptyGlobalDirsCanNameALeavingMember(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cause := mergebot.FindCause(failureEntries([]byte(tc.value)), []mergebot.MemberChange{change(2, "a/a.go")})
-			if cause.Unknown == "" {
-				t.Fatalf("cause %+v, want unknown", cause)
+			if cause.Unknown == "" || !cause.UnknownNamesOnlyMembers {
+				t.Fatalf("cause %+v, want an unknown one that names only members", cause)
 			}
 			wantVerdict(t, cause, mergebot.CauseSplits, nil)
 		})
@@ -148,6 +148,9 @@ func TestMergeBotRedGroupSplitsWhenTheCauseIsUnknown(t *testing.T) {
 		"bytes that are no JSON":              {[]byte("not json")},
 		"a version this reader does not know": {[]byte(wrongVersion)},
 		"no failed target in any file":        {failedTargets(t, true, nil)},
+		"a target that never ran":             {[]byte(`{"version":2,"complete":true,"global_names":["MODULE.bazel"],"packages":["","a"],"targets":[{"label":"//a:a_test","status":"","inputs":["a/a.go"]}]}`)},
+		"labels alone and no memory counters": {[]byte(`{"version":2,"targets_only":true,"targets":[{"label":"//a:a_test","status":"FAILED"}]}`)},
+		"labels alone and no failed target":   {[]byte(`{"version":2,"targets_only":true,"oom_kills":{"machine":0},"targets":[]}`)},
 	} {
 		c := mergebot.FindCause(failureEntries(artifacts...), members)
 		if c.Unknown == "" {

@@ -16,7 +16,7 @@ import (
 
 func TestStagingNonHoldReadinessIsJudgedAtConclusion(t *testing.T) {
 	t.Parallel()
-	for _, kind := range []string{"ready_control", "recovers", "still_not_ready", "unreadable_results", "unread_results", "unreadable_checks", "missing_member"} {
+	for _, kind := range []string{"ready_control", "recovers", "still_not_ready", "unreadable_results", "unread_results", "unreadable_checks", "missing_member", "unread_head"} {
 		t.Run(kind, func(t *testing.T) {
 			r := newStagingRig(t)
 			r.b.Modes[stagingRepo] = mergebot.ModeLand
@@ -65,6 +65,9 @@ func TestStagingNonHoldReadinessIsJudgedAtConclusion(t *testing.T) {
 			case "missing_member":
 				failed = false
 				r.readiness.Snapshot.PullRequests = r.readiness.Snapshot.PullRequests[1:]
+			case "unread_head":
+				failed = false
+				pr.Head = ""
 			}
 			r.g.jobs[100] = greenStagingJobs()
 			r.step(t)
@@ -75,6 +78,9 @@ func TestStagingNonHoldReadinessIsJudgedAtConclusion(t *testing.T) {
 			}
 			if st.Verdict != want {
 				t.Fatalf("conclusion verdict=%s, want %s; %s", st.Verdict, want, r.logs.String())
+			}
+			if want == mergebot.StagingNotReady {
+				requireDeparturesName(t, r, map[int][]int{1: {}})
 			}
 			if (kind == "ready_control" || kind == "recovers" || kind == "still_not_ready" || kind == "unreadable_results" || kind == "unread_results") && reads == 0 {
 				t.Fatal("the conclusion reused old readiness without a fresh issue-result read")

@@ -910,9 +910,10 @@ func TestMergeBotLandsDirectNothingOutsideLandMode(t *testing.T) {
 }
 
 func TestMergeBotLandsDirectRejectingChangedOrUnreadyMembersBeforeAnyMerge(t *testing.T) {
-	for _, kind := range []string{"moved", "closed", "merged", "private-names"} {
+	for _, kind := range []string{"moved", "closed", "merged", "private-names", "unlisted", "checks-moved"} {
 		t.Run(kind, func(t *testing.T) {
 			r, g := newLandingRig(t)
+			named := []int{}
 			switch kind {
 			case "moved":
 				g.pulls[1].head = "moved"
@@ -924,11 +925,17 @@ func TestMergeBotLandsDirectRejectingChangedOrUnreadyMembersBeforeAnyMerge(t *te
 			case "private-names":
 				r.readiness.Snapshot.RequiredChecks = append(r.readiness.Snapshot.RequiredChecks, "private-names")
 				r.readiness.Snapshot.PullRequests[0].SuccessfulChecks = []string{"ci-ok", "pr-title", "legion-verdict"}
+				named = nil
+			case "unlisted":
+				r.readiness.Snapshot.PullRequests = r.readiness.Snapshot.PullRequests[1:]
+			case "checks-moved":
+				r.readiness.Snapshot.PullRequests[0].ChecksHead = "moved"
 			}
 			r.step(t)
 			if len(g.merges()) != 0 || g.check("head-1") == "success" || r.first(t).Verdict != mergebot.StagingNotReady {
 				t.Fatalf("%s: merges=%v head-1 merge-bot=%q staging=%+v logs=%s", kind, g.merges(), g.check("head-1"), r.first(t), r.logs.String())
 			}
+			requireDeparturesName(t, r, map[int][]int{1: named})
 		})
 	}
 }
