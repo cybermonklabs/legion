@@ -338,7 +338,7 @@ func (r *listenerRun) answer(first, last uint64) {
 		answered := r.rig.relays.answeredExpiry(expirySession, streamID)
 		floor := r.rig.sessionConsumer(r.t, expirySession).AckFloor.Stream
 		for sequence := first; sequence <= last; sequence++ {
-			if sequence > floor && !answered(sequence) {
+			if sequence > floor && !answered(session.ExpiryCandidate{Sequence: sequence}) {
 				return sequence, false
 			}
 		}

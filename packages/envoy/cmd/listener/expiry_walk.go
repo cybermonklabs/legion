@@ -42,14 +42,15 @@ const (
 // are answered it holds four of a server's five workers at most. Reads by number of registrations can come on top.
 const expiryPositionReadsAtOnce = 4
 
-func (m *sessionRelays) answeredExpiry(sessionID, streamID string) func(sequence uint64) bool {
+func (m *sessionRelays) answeredExpiry(sessionID, streamID string) func(message session.ExpiryCandidate) bool {
 	return m.settledExpiry(sessionID, streamID, 0)
 }
 
 // settledExpiry is answeredExpiry for a judgement of a stream whose first message is at first. What the listener took
 // elsewhere counts only once it has left the stream: until then it comes again where its acknowledgement was lost. A
-// message that a relay here waits for now stays unsettled, also once that relay has ended.
-func (m *sessionRelays) settledExpiry(sessionID, streamID string, first uint64) func(sequence uint64) bool {
+// message that a relay here waits for now stays unsettled, also once that relay has ended. So does one that the
+// session's record marks as shown at a later delivery than the one that was withheld or taken.
+func (m *sessionRelays) settledExpiry(sessionID, streamID string, first uint64) func(message session.ExpiryCandidate) bool {
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
 	answered := []seqRanges{slices.Clone(m.leftAnswers[sessionID][streamID])}
@@ -66,19 +67,22 @@ func (m *sessionRelays) settledExpiry(sessionID, streamID string, first uint64) 
 		}
 	}
 	var waiting []func(sequence uint64) bool
+	unshown := map[uint64]session.ExpiryDelivery{}
 	for record := range m.expiryRecordsLocked(sessionID, streamID) {
 		waiting = append(waiting, record.expiry.progress.Waiting())
+		maps.Copy(unshown, record.expiry.unshown)
 	}
-	return func(sequence uint64) bool {
-		holds := func(done seqRanges) bool { return done.contains(sequence) }
+	return func(message session.ExpiryCandidate) bool {
+		holds := func(done seqRanges) bool { return done.contains(message.Sequence) }
 		if slices.ContainsFunc(answered, holds) {
 			return true
 		}
-		if !slices.ContainsFunc(withheld, holds) && (sequence >= first || !slices.ContainsFunc(taken, holds)) {
+		if !slices.ContainsFunc(withheld, holds) && (message.Sequence >= first || !slices.ContainsFunc(taken, holds)) {
 			return false
 		}
-		return !slices.ContainsFunc(waiting, func(waits func(uint64) bool) bool { return waits(sequence) }) &&
-			!m.expiryWaits(sessionID, session.ExpiryKey{StreamID: streamID, Sequence: sequence})
+		return !message.ShownAfter(unshown[message.Sequence]) &&
+			!slices.ContainsFunc(waiting, func(waits func(uint64) bool) bool { return waits(message.Sequence) }) &&
+			!m.expiryWaits(sessionID, session.ExpiryKey{StreamID: streamID, Sequence: message.Sequence})
 	}
 }
 
@@ -102,6 +106,7 @@ var (
 	errExpiryCopyBehind   = errors.New("the listener's copy of the known-session records is behind their bucket")
 	errExpiryReadUnproven = errors.New("the stream did not answer for a message that it can still hold")
 	errExpiryUnreadable   = errors.New("the server holds a message that it cannot load")
+	errExpiryPlaceRefused = errors.New("the server refuses this listener the positions of sessions, so the walk waits here for another listener")
 	errExpiryStreamMoved  = errors.New("the notification stream changed during the expiry walk")
 )
 
@@ -253,6 +258,7 @@ func (m *sessionRelays) walkExpiry(ctx context.Context, now time.Time) error {
 	if known == nil || m.delivery.configuredNoGrant() {
 		return nil
 	}
+	m.pruneLeftAnswers()
 	ctx, cancel := clock.WithShownTimeout(m.clk(), ctx, expiryWalkBudget)
 	defer cancel()
 	place, walkErr := m.moveExpiryPlace(ctx, c)
@@ -262,7 +268,7 @@ func (m *sessionRelays) walkExpiry(ctx context.Context, now time.Time) error {
 	if place.StreamID == "" {
 		return walkErr
 	}
-	return errors.Join(walkErr, m.reconcileRunning(ctx, place.StreamID, c.term))
+	return errors.Join(walkErr, m.reconcileRunning(ctx, place.StreamID, c.stream, c.term))
 }
 
 func (m *sessionRelays) moveExpiryPlace(ctx context.Context, c *expiryCycle) (place session.ExpiryWalk, err error) {
@@ -689,6 +695,7 @@ func placeExpiryWalk(held session.ExpiryWalk, found bool, stream bus.ExpiryStrea
 	if !found || held.StreamID != stream.StreamID {
 		return session.ExpiryWalk{
 			StreamID: stream.StreamID, KnownFrom: front, KnownFromMovedAt: now.UnixMilli(), Through: front - 1, EarlyDrop: stream.EarlyDrop,
+			NotedFrom: front,
 		}
 	}
 	walk := held
@@ -702,6 +709,10 @@ func placeExpiryWalk(held session.ExpiryWalk, found bool, stream bus.ExpiryStrea
 		walk.KnownFrom = max(walk.KnownFrom, stream.Last+1)
 	}
 	walk.EarlyDrop = stream.EarlyDrop
+	if walk.NotedFrom == 0 {
+		walk.NotedFrom = walk.Through + 1
+	}
+	walk.NotedFrom = max(walk.NotedFrom, walk.KnownFrom)
 	if walk.KnownFrom != held.KnownFrom {
 		walk.KnownFromMovedAt = now.UnixMilli()
 	}

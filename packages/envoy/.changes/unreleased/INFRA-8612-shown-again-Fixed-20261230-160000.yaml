@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  A session is now also told of a message that it was shown, never answered and lost by expiry where an
+  earlier delivery of that message had been withheld from it, or where the acknowledgement of one was
+  lost. A message that was handed out before goes on the session's known-session record before it is
+  shown again; mail that is handed out for the first time normally costs no write. A young message that
+  somebody deletes or purges before its session has answered it is told once too. One lost message
+  brings one notice: neither the session's return nor its next answer brings a second one. After a
+  notice, mail that leaves the stream unseen is told together once the session has answered a message
+  or has stopped. An answer that is still being written when the session registers anew no longer
+  brings its message again. In return, a session that answered a message can be told of it once, where
+  the acknowledgement was lost, the message was shown again and it expired with no second answer.
+time: 2026-12-30T16:00:00Z
+custom:
+    Issue: INFRA-8612
