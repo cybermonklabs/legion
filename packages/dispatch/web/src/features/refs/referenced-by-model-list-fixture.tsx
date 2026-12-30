@@ -13,6 +13,7 @@ import {
   LIST,
   newClient,
   type OpenedList,
+  marginWindow,
   openList,
   pagesKey,
   REFERENCE,
@@ -105,8 +106,8 @@ class ListDriver implements Driver {
   #adopted(): ReferencedByRead {
     const read = referencedByRead(this.client, REFERENCE, this.#form.surface);
     const made = read.list.bind(read);
-    read.list = (window, keep) => {
-      this.#list = made(window, keep);
+    read.list = (window) => {
+      this.#list = made(window);
       return this.#list;
     };
     return read;
@@ -114,8 +115,7 @@ class ListDriver implements Driver {
 
   #window(): number {
     if (!this.#form.page) return this.#list?.state().window ?? REFERENCED_BY_PAGE_ROWS;
-    const margin = document.querySelector("[data-margin-window]");
-    return Number(margin?.getAttribute("data-margin-window"));
+    return marginWindow() ?? REFERENCED_BY_PAGE_ROWS;
   }
 
   #pages(): InfiniteData<ReferencedByPage> | undefined {
@@ -219,8 +219,7 @@ class ListDriver implements Driver {
   }
 
   observe(): Observed {
-    const margin = document.querySelector("[data-margin-window]");
-    if (margin === null) return UNMOUNTED;
+    if (marginWindow() === undefined) return UNMOUNTED;
     const named = document.querySelector("[data-listed-count]")?.textContent ?? "";
     const listed = named === "" ? undefined : Number(named);
     const list = section();

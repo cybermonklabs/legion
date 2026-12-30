@@ -244,11 +244,8 @@ const referencedByMissingUUID = "00000000-0000-4000-8000-000000000404"
 func newReferencedByCountFixture(t *testing.T) referencedByCountFixture {
 	t.Helper()
 	database := storetest.Open(t)
-	// A later release stores a post to one session as a comment with no issue and no document, on a
-	// schema without comments_one_owner, and this build's loaders resolve neither it nor its blocks.
-	// The seed's transaction cannot drop the constraint once it holds a comment's pending triggers.
 	if _, err := database.Pool.Exec(context.Background(), `alter table comments drop constraint comments_one_owner`); err != nil {
-		t.Fatalf("drop comments_one_owner, as that release's schema does: %v", err)
+		t.Fatalf("drop comments_one_owner, which a later release's schema does not have: %v", err)
 	}
 	seed := beginReferencedBySeed(t, database)
 	createReferenceProject(t, seed.tx, "ACME")
@@ -566,6 +563,10 @@ func writeFirstPageSeed(t *testing.T, pool *store.Pool) {
 			       'block', a.ref_key || '#b' || b
 			from artifacts a cross join generate_series(1, $1::int) b where a.project_key = 'ACME'`,
 			[]any{firstPageBlocks, firstPageDocuments, referencedByEpoch}},
+		{"write each document's own link", `
+			insert into refs (from_kind, from_id, to_kind, to_id, created_at)
+			select 'artifact', a.id::text, 'issue', 'ACME-1', $1::timestamptz
+			from artifacts a where a.project_key = 'ACME'`, []any{referencedByEpoch}},
 		{"state the block links as tuples", `
 			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
 			select 'block', r.node_address, r.kind, r.to_kind, r.to_id, r.created_at, '{"kind":"user","id":"alice"}', 0
@@ -588,7 +589,7 @@ func writeFirstPageSeed(t *testing.T, pool *store.Pool) {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the seed: %v", err)
 	}
-	if _, err := pool.Exec(ctx, "analyze projects, issues, artifacts, graph_nodes, document_blocks, block_refs, graph_tuples"); err != nil {
+	if _, err := pool.Exec(ctx, "analyze projects, issues, artifacts, graph_nodes, document_blocks, refs, block_refs, graph_tuples"); err != nil {
 		t.Fatalf("analyze the seed: %v", err)
 	}
 	var links, tuples int

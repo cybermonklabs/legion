@@ -20,10 +20,10 @@ import {
 import { stateForIssue } from "../issue/pins";
 import { MarginProvider } from "../margin/margin-context";
 import { issue as marginIssue } from "../margin/margin-fixture";
-import type { BlockItemKind } from "../refs/block-reference";
+import { type BlockItemKind, isBlockItemKind } from "../refs/block-reference";
 import { IssueReferencedBy } from "../refs/IssueReferencedBy";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { citesFromIssueConversation } from "../refs/referenced-by-keys";
+import { blockItem } from "../refs/referenced-by-keys";
 import type { ReferencedByPage } from "../refs/referenced-by-pages";
 import { buildDispatchReference } from "../refs/routes";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
@@ -121,6 +121,12 @@ const READ: GraphReferences = {
   ],
   node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: REFERENCE }),
 };
+
+function citesFromIssueConversation(edge: GraphEdge, issueKey: string): boolean {
+  return (
+    isBlockItemKind((blockItem(edge.node) ?? edge.node).kind) && edge.node.issue_key === issueKey
+  );
+}
 
 function surfaceRows(edges: readonly GraphEdge[], surface: string | undefined) {
   return surface === "details"

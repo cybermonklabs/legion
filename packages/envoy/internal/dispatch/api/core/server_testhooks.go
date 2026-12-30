@@ -42,10 +42,11 @@ type TestHooks struct {
 }
 
 type ServerHooks struct {
-	Fanout           *TestHookFanout                  `json:"-" dispatch:"private"`
-	SlowWrites       sync.Map                         `json:"-" dispatch:"private"`
-	SlowWritesArming sync.Mutex                       `json:"-" dispatch:"private"`
-	NewIssueOverride atomic.Pointer[NewIssueSettings] `json:"-" dispatch:"private"`
+	Fanout               *TestHookFanout                  `json:"-" dispatch:"private"`
+	SlowWrites           sync.Map                         `json:"-" dispatch:"private"`
+	SlowWritesArming     sync.Mutex                       `json:"-" dispatch:"private"`
+	NewIssueOverride     atomic.Pointer[NewIssueSettings] `json:"-" dispatch:"private"`
+	AfterReferenceViewer func()                           `json:"-" dispatch:"private"`
 }
 
 // DecodeJSONTestHook is DecodeJSON for a route this tree alone calls: the test hooks, mounted only

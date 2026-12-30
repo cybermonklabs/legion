@@ -12,6 +12,14 @@ test("a button is a native button of type button that runs its press", () => {
   expect(press).toHaveBeenCalledTimes(1);
 });
 
+test("a compact secondary button keeps the narrow-screen target and native focus outline", () => {
+  render(<Button variant="secondary-compact">Stop</Button>);
+  const button = screen.getByRole("button", { name: "Stop" });
+  expect([...button.classList]).toEqual(expect.arrayContaining(["min-h-11", "sm:min-h-7"]));
+  expect(button.hasAttribute("data-design-focus")).toBe(false);
+  expect(button.className).not.toContain("outline");
+});
+
 test("a small secondary button keeps the native focus outline", () => {
   render(<Button variant="secondary-small">Details</Button>);
   const button = screen.getByRole("button", { name: "Details" });

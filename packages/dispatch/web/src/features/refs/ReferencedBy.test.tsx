@@ -14,6 +14,7 @@ import { IssueReferencedBy } from "./IssueReferencedBy";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { ReferencedBy } from "./ReferencedBy";
 import type { ReferencedByPage } from "./referenced-by-pages";
+import type { ItemReference } from "./routes";
 import { COMMENT, formTree } from "./task-form-drawing-fixture";
 
 beforeAll(async () => {
@@ -68,11 +69,14 @@ function renderPanel(read: GraphReferences, reference = "dispatch://CORE-1") {
     status: "in_progress",
     title: "Fix the thing",
   });
-  const List = read.node.kind === "issue" ? IssueReferencedBy : ReferencedBy;
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={client}>
-        <List reference={reference} />
+        {read.node.kind === "issue" ? (
+          <IssueReferencedBy reference={reference} />
+        ) : (
+          <ReferencedBy reference={reference as ItemReference} />
+        )}
       </QueryClientProvider>
     </MemoryRouter>
   );

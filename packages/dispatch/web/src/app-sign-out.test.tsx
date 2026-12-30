@@ -12,7 +12,7 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { type ReactNode, useRef } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { endAsAReload, planner } from "./__tests__/draft-matrix-fixture";
@@ -32,12 +32,16 @@ import { unsentDraftsOf } from "./features/conversation/unsent-drafts";
 import { answerDraft, setAnswerDraft } from "./features/inbox/answer-drafts";
 import { setReplyDraft, useReplyDraft } from "./features/inbox/reply-drafts";
 import { emulateChromiumFocusFixup } from "./features/issue-page/chromium-focus-fixup";
-import { useListPages } from "./features/issue-page/details-leaves";
+import { LIST_MORE_WORDS } from "./features/issue-page/details-leaves";
 import { SHOW_MORE } from "./features/issue-page/show-more-fixture";
 import { IssueReferencedBy } from "./features/refs/IssueReferencedBy";
 import { ReferencedBy } from "./features/refs/ReferencedBy";
 import { comments, ISSUE, REFERENCE } from "./features/refs/referenced-by-list-fixture";
-import type { ReferencedByCount, ReferencedByPage } from "./features/refs/referenced-by-pages";
+import {
+  type ReferencedByCount,
+  type ReferencedByPage,
+  referencedByWindow,
+} from "./features/refs/referenced-by-pages";
 import { OTHER_TABS_ANSWER_MS, type UnsentChange } from "./features/shell/sign-in-channel";
 import { SEND_DEADLINE_MS } from "./features/writes/keyed-write";
 import { entryNames, readEntry } from "./features/writes/tab-storage";
@@ -306,7 +310,7 @@ test("another person signed in from another tab finds none of the drafts the per
 const DOCUMENT_REFERENCE = "dispatch://CORE-3/artifact/notes-md";
 
 function ReferenceLists(): ReactNode {
-  const pages = useListPages();
+  const [pages] = useState(() => ({ window: referencedByWindow(), words: LIST_MORE_WORDS }));
   const retried = useRef(false);
   return (
     <>

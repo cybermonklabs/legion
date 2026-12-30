@@ -29,7 +29,7 @@ import { AgentName } from "../refs/AgentName";
 import { IssueReferencedBy } from "../refs/IssueReferencedBy";
 import { buildIssuePath } from "../refs/page-routes";
 import { EVENT_FRESH, standsFailed } from "../refs/reference-target";
-import { useReferencedByMargin } from "../refs/referenced-by-pages";
+import { referencedByWindow, useReferencedByMargin } from "../refs/referenced-by-pages";
 import { buildDispatchReference } from "../refs/routes";
 import { focusOnDocument } from "../shell/roving";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
@@ -55,7 +55,14 @@ import {
   TICKED_BOX,
   UPRIGHT_BAR,
 } from "./details-icons";
-import { IssueList, PropertySection, Row, STATUS_ROW_GLYPH, useListPages } from "./details-leaves";
+import {
+  IssueList,
+  LIST_MORE_WORDS,
+  PropertySection,
+  Row,
+  STATUS_ROW_GLYPH,
+  useListPages,
+} from "./details-leaves";
 import { DetailsFocusedNode, DetailsHistory, DetailsPeople } from "./details-more";
 import { blockedByControlName, referencedByControlName } from "./details-names";
 import { detailsEditor, detailsOpener } from "./details-rows";
@@ -157,7 +164,10 @@ export function IssueMarginPanel({
   const pullRequestPages = useListPages<HTMLDivElement>();
   const linkPages = useListPages<HTMLDivElement>();
   const componentPages = useListPages<HTMLDivElement>();
-  const referencePages = useListPages();
+  const [referencePages] = useState(() => ({
+    window: referencedByWindow(),
+    words: LIST_MORE_WORDS,
+  }));
   const filePages = useListPages<HTMLUListElement>();
   const panel = useRef<HTMLDivElement>(null);
   const referencesPanelId = useId();

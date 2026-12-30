@@ -1353,7 +1353,7 @@ func (r *nodeRead) send(ctx context.Context, q store.Queryer) error {
 		for _, load := range r.loads {
 			args := load.args
 			if load.ownPlan {
-				args = append([]any{pgx.QueryExecModeDescribeExec}, args...)
+				args = plannedWithValues(args)
 			}
 			if err := load.read(q.Query(ctx, load.sql, args...)); err != nil {
 				return err

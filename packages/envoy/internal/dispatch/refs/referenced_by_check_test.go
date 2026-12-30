@@ -66,7 +66,7 @@ func checkedRows(t *testing.T, ctx context.Context, fixture referencedByArmsFixt
 
 // The check of a batch reads at most one of the store's tuples for each source it names: over the
 // probe fixture (seedBlockRefProbe), whose issue 1,700 blocks mention by a tuple of the store each,
-// the scans of graph_tuples in the check of a batch of 32 of those blocks answer at most 32 tuples,
+// the scans of graph_tuples in the check of a batch of 32 of those blocks answer from 1 to 32 tuples,
 // in the plan Postgres builds for the statement's values and in its generic plan. A check that
 // reads the issue's whole tuple arm answers all 1,700.
 func TestTheCheckReadsTheTuplesOfTheSourcesItNames(t *testing.T) {
@@ -102,8 +102,8 @@ func TestTheCheckReadsTheTuplesOfTheSourcesItNames(t *testing.T) {
 				scanned += node.Rows * node.Loops
 			}
 		}
-		if scanned > float64(len(keys)) {
-			t.Errorf("under %s the tuple arm's scan of graph_tuples answers %.0f tuples for a batch of %d sources; want at most one each:\n%s",
+		if scanned == 0 || scanned > float64(len(keys)) {
+			t.Errorf("under %s the tuple arm's scan of graph_tuples answers %.0f tuples for a batch of %d sources; want some, and at most one each:\n%s",
 				mode, scanned, len(keys), explaintest.Outline(t, plan))
 		}
 	}

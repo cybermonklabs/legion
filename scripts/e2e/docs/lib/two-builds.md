@@ -27,6 +27,12 @@ Each item below names a function, then what it does.
   makes these checks, in this order: the required `DATABASE_URL`, the caller's own `--base-commit` refusal REFUSAL, the URL scheme, the tool list, the loopback guard ([`lib/loopback-dsn.sh`](./loopback-dsn.md#libloopback-dsnsh)'s `require_loopback_dsn`, which is why `python3` is in that list and why the guard runs after it), the `--base-commit` resolution into `base_sha`, the three ports and the `vector` extension.
   CHECK, when given, is the proof's own prerequisite, run after the shared ones and before the two notes, so what it notes lands where it did
 
+- `two_builds_head_commit`
+
+  sets `head_sha` to this checkout's commit, and refuses a checkout with uncommitted changes or with untracked files in `packages/envoy`, since the head build would not be that commit's.
+  A `git` command that fails refuses the run too.
+  A proof calls it from its CHECK
+
 - `two_builds_build NAME HEAD_SOURCE`, `two_builds_reset_database`, `two_builds_fake_envoy`
 
   make the work directory under `TMPDIR` named for the proof NAME and build both binaries into it, empty the database's `public` schema with [`lib/loopback-dsn.sh`](./loopback-dsn.md#libloopback-dsnsh)'s `empty_public_schema` so the base build migrates it from nothing and this build migrates it forward, and start the harness's fake Envoy listener.
@@ -54,7 +60,7 @@ Each item below names a function, then what it does.
 - `sign_in LOGIN`
 
   signs the person LOGIN, an email, in at the dev sign-in route of the build on `target_url` (`GET /auth/_dev/signin`, which `start_server`'s `DISPATCH_DEV_SIGNIN=1` mounts), which records them in `people` as a real sign-in does, and fails when the answer sets no session cookie.
-  Every project names a person (its `default_assignee`), and the agent bearer acts for nobody, so the proof signs its person in and names them as `default_assignee` in the agent's create of HIST
+  Every project names a person (its `default_assignee`), and the agent bearer acts for nobody, so `dispatch-historical-search-two-builds.sh` signs its person in and names them as `default_assignee` in the agent's create of its project
 
 Running the proofs at once takes a database each: each resets its own `DATABASE_URL`'s `public` schema, so one database given to two of them leaves each build migrating a schema the other emptied.
 Their ports differ, so nothing else collides.

@@ -134,7 +134,8 @@ func TestTheInboxReadNotesItsShape(t *testing.T) {
 // the values a replay sends to make the same read: /api/v1 names counts=only, or direction with
 // the page's limit and offset, each beside versions=latest, and nothing for a whole read of every
 // version; /api/v2 names its relation and its page's limit and offset, defaults included. A read
-// of an issue that does not exist still names its form, and a query the route refuses names none.
+// of an issue that does not exist still names its form for a reader who sees every row, and a query
+// the route refuses names none. Any other reader is answered 404 before the handler runs.
 //
 // If this test fails because it is brittle, delete it.
 //

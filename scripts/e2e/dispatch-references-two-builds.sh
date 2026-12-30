@@ -65,11 +65,7 @@ references_prerequisites() {
   for tool in jq; do
     command -v "$tool" >/dev/null || fail "$tool is not on PATH"
   done
-  head_sha=$(git -C "$root" rev-parse --verify 'HEAD^{commit}') || fail "this checkout has no HEAD commit"
-  [ -z "$(git -C "$root" status --porcelain --untracked-files=no)" ] ||
-    fail "this checkout has uncommitted changes, so a build stamped $head_sha would not be that commit's"
-  [ -z "$(git -C "$root" ls-files --others --exclude-standard -- packages/envoy)" ] ||
-    fail "packages/envoy holds untracked files, which the head build would compile beside $head_sha"
+  two_builds_head_commit
   [ -z "$sample_file" ] || sample_prerequisites
 }
 
