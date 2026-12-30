@@ -217,6 +217,18 @@ class ActionBudgetTest(TestCase):
         after = [row(20000, name="first"), row(8000, [suite("moved", 1, 15)], name="third")]
         self.assertEqual(self.compare(before, after), [])
 
+    def test_removed_duplicate_cannot_supply_an_increase_at_an_existing_title(self):
+        before = [row(5000, name="duplicate", line=2), row(20000, name="duplicate", line=3),
+                  row(5000, name="kept", line=4)]
+        after = [row(20000, name="kept", line=2), row(5000, name="first", line=3),
+                 row(5000, name="second", line=4)]
+        findings = compare_target(receipt(before), receipt(after), 5000, literal_sites=({}, {}))
+        self.assertEqual(len(findings), 1, findings)
+        self.assertIn("UNKNOWN: //pkg:test: cannot match the above-default Bun timeouts", findings[0])
+
+        replacement = [row(5000, name=title) for title in ("kept", "first", "second")]
+        self.assertEqual(compare_target(receipt(before), receipt(replacement), 5000, literal_sites=({}, {})), [])
+
     def test_sorted_multiplicities_bound_each_budget(self):
         cases = (
             ("dominated", [20000, 12000], [12000, 19000], []),

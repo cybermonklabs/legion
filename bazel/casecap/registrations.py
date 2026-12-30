@@ -537,9 +537,94 @@ def budget_excess(before, after, threshold):
     return None
 
 
+def registration_groups(rows):
+    groups = defaultdict(list)
+    for row in rows:
+        titles = tuple(scope["title"] for scope in row["suite"])
+        groups[row["entry"], row["kind"], titles, row["name"]].append(row)
+    return groups
+
+
+def literal_candidates(rows, sites):
+    candidates = defaultdict(list)
+    counts = Counter(source_site(row) for row in rows)
+    for index, row in enumerate(rows):
+        site = source_site(row)
+        if (site not in sites or counts[site] != 1 or site[0] != row["entry"]
+                or row["preload"] or row["caller"] is not None):
+            continue
+        kind, titles, name, scopes, callback, lexical_path = sites[site]
+        if ((kind, name) != row_name(row)
+                or tuple(scope["title"] for scope in row["suite"]) != titles
+                or tuple(source_site(scope) for scope in row["suite"]) != scopes
+                or any(scope["caller"] is not None for scope in row["suite"])):
+            continue
+        candidates[site[0], lexical_path, callback].append(index)
+    return {identity: indices[0] for identity, indices in candidates.items() if len(indices) == 1}
+
+
+def registration_allowance(row, group, target, threshold, case_caps, hook_grants):
+    if row["kind"] == "hook":
+        grant = hook_grant(row, hook_grants) if hook_grants else None
+        return grant[1] if grant and matches_hook_operand(row, grant[2]) else threshold
+    if row["preload"]:
+        return threshold
+    cap = max(case_caps.get(case_key(target, row), (threshold,)))
+    eligible = sum(not member["preload"] and threshold < ceiling(member) <= cap for member in group)
+    return cap if eligible == 1 else threshold
+
+
+def ownership_findings(target, old_rows, head_rows, threshold, literal_sites, case_caps, hook_grants):
+    """Check repeated titles before their registrations are reduced to invocation counts."""
+    prior_groups, current_groups = registration_groups(old_rows), registration_groups(head_rows)
+    removed = [key for key in sorted(prior_groups.keys() - current_groups.keys())
+               if len(prior_groups[key]) > 1 and any(ceiling(row) > threshold for row in prior_groups[key])]
+    if removed:
+        def elevated(rows):
+            return Counter(limit for row in rows if (limit := ceiling(row)) > threshold)
+
+        raised_kinds = {key[1] for key, rows in current_groups.items()
+                        if budget_excess(elevated(prior_groups.get(key, ())), elevated(rows), threshold)}
+        for entry, kind, titles, name in removed:
+            if kind in raised_kinds:
+                display = " > ".join((*titles, name))
+                yield (f"UNKNOWN: {target}: cannot match the above-default Bun timeouts from removed repeated "
+                       f"registrations for {display!r} in {entry} to higher deadlines under other titles.")
+    for (entry, kind, titles, name), current in sorted(current_groups.items()):
+        prior = prior_groups.get((entry, kind, titles, name), ())
+        if max(len(prior), len(current)) < 2:
+            continue
+        limits = {ceiling(row) for row in (*prior, *current)}
+        if len(limits) == 1 and max(limits) <= threshold:
+            continue
+        old, new = (literal_candidates(rows, sites)
+                    for rows, sites in zip((prior, current), literal_sites, strict=True))
+        matched = old.keys() & new.keys()
+        display = " > ".join((*titles, name))
+        label = "hook" if kind == "hook" else "case"
+        for identity in sorted(matched):
+            before, after = prior[old[identity]], current[new[identity]]
+            allowed = max(ceiling(before), threshold,
+                          registration_allowance(after, current, target, threshold, case_caps, hook_grants))
+            if ceiling(after) > allowed:
+                path, line, column = source_site(after)
+                yield (f"{path}:{line}:{column}: {target}: Bun {label} {display!r} timeout rose "
+                       f"from {display_timeout(allowed)} to {display_timeout(ceiling(after))}")
+        old_matched, new_matched = {old[identity] for identity in matched}, {new[identity] for identity in matched}
+        remaining = [ceiling(row) for index, row in enumerate(current) if index not in new_matched]
+        if not remaining:
+            continue
+        remaining.extend(ceiling(row) for index, row in enumerate(prior) if index not in old_matched)
+        if len(set(remaining)) > 1 or max(remaining) > threshold:
+            yield (f"UNKNOWN: {target}: indistinguishable Bun {label} registrations for {display!r} in {entry} "
+                   "have unequal or above-default timeouts and their inputs changed. "
+                   "Give repeated registrations distinct titles or literal callbacks.")
+
+
 def compare_target(prior, head, threshold, *, hook_grants=None, case_caps=None,
-                   prior_hook_grants=None, prior_case_caps=None, unchanged_sources=()):
-    """Compare the case and hook budget multisets of one public Bazel action."""
+                   prior_hook_grants=None, prior_case_caps=None, unchanged_sources=(),
+                   literal_sites=None):
+    """Compare registration ownership when inputs changed and count the invocation budgets."""
     target = head.get("target") if isinstance(head, dict) else None
     if (not isinstance(target, str) or not valid_receipt(head, target)
             or (prior is not None and not valid_receipt(prior, target))):
@@ -557,6 +642,9 @@ def compare_target(prior, head, threshold, *, hook_grants=None, case_caps=None,
             return [*problems, f"UNKNOWN: missing base registrations for {target}: {', '.join(sorted(missing))}"]
 
     case_caps, prior_case_caps = case_caps or {}, prior_case_caps or {}
+    if literal_sites is not None:
+        problems.extend(ownership_findings(target, old_rows, head["rows"], threshold, literal_sites, case_caps,
+                                           hook_grants))
     case_keys = case_caps.keys() | prior_case_caps.keys()
     current, head_candidates = action_budgets(head["rows"], threshold, target, case_keys, case_caps, hook_grants,
                                                unchanged_sources)

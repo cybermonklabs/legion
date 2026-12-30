@@ -1,5 +1,6 @@
 // One syntax-tree pass for every source read by bun_timeouts.py. The compiler comes
 // from the repository's pinned Bazel target, not a globally installed parser.
+const { createHash } = require("node:crypto");
 const fs = require("node:fs");
 const ts = require(process.argv[2]);
 const input = JSON.parse(fs.readFileSync(0, "utf8"));
@@ -34,6 +35,8 @@ function scan(file, text, positions = []) {
   const calls = [];
   const problems = [];
   let computedNames = false;
+  const literalTimeouts = new Set();
+  let hasLiteralCallbacks = false;
   const occurrence = new Map();
   const suitePositions = new Map();
   const functionPositions = new Map();
@@ -309,10 +312,49 @@ function scan(file, text, positions = []) {
     return containerCount === 1 ? statementCount : null;
   }
 
+  function directBunCall(node, api) {
+    const imported = namedImport(node.expression);
+    return !node.questionDotToken && imported?.[0] === "bun:test" && imported[1] === api;
+  }
+
+  function inlineFunction(node) {
+    return node && (ts.isArrowFunction(node) || ts.isFunctionExpression(node));
+  }
+
+  function lexicalPath(node) {
+    const path = [];
+    while (node !== source) {
+      let index = 0;
+      const found = ts.forEachChild(node.parent, (child) => {
+        if (child === node) return true;
+        index++;
+      });
+      if (!found) return null;
+      path.push(index);
+      node = node.parent;
+    }
+    return path.reverse();
+  }
+
+  function registrationContext() {
+    if (!hasLiteralCallbacks || source.parseDiagnostics.length) return null;
+    const transformed = ts.transform(source, [(context) => (root) => {
+      function visit(node) {
+        const next = ts.visitEachChild(node, visit, context);
+        if (!literalTimeouts.has(node)) return next;
+        return ts.factory.updateCallExpression(next, next.expression, next.typeArguments, next.arguments.slice(0, -1));
+      }
+      return ts.visitNode(root, visit);
+    }]);
+    const normalized = ts.createPrinter().printFile(transformed.transformed[0]);
+    transformed.dispose();
+    return createHash("sha256").update(normalized).digest("hex");
+  }
+
   // `dirty` says that an enclosing describe's name is one the code computes, so no name under
   // it is the literal registration of a case.
   function inspect(node, scopes = [], dirty = false, placement = [], context = [], directScope = source,
-    phase = { count: 1, scopes: [] }) {
+    phase = { count: 1, scopes: [], literalScopes: true }) {
     const within = (child) => inspect(child, scopes, dirty, placement, context, directScope, phase);
     if (ts.isFunctionLike(node) && node.body) {
       const name = simple(node.name) ??
@@ -322,7 +364,8 @@ function scan(file, text, positions = []) {
       const ordinal = nextOrdinal(functionPositions, JSON.stringify([context, declaration]));
       const nested = [...context, [declaration, ordinal]];
       return ts.forEachChild(node, (child) =>
-        inspect(child, scopes, dirty, placement, nested, null, { count: null, scopes: phase.scopes }));
+        inspect(child, scopes, dirty, placement, nested, null,
+          { count: null, scopes: phase.scopes, literalScopes: false }));
     }
     if (!ts.isCallExpression(node)) return ts.forEachChild(node, within);
     const api = callee(node.expression);
@@ -412,7 +455,9 @@ function scan(file, text, positions = []) {
     if (kind === "describe") {
       const { line, character } = source.getLineAndCharacterOfPosition(node.getStart(source));
       const count = phaseExecution(phase.count, api === "describe" ? statementExecution(node, directScope) : null);
-      const suitePhase = { count, scopes: [...phase.scopes, [line + 1, character + 1]] };
+      const literalScopes = phase.literalScopes && !computedName && directBunCall(node, "describe") &&
+        inlineFunction(node.arguments[callbackSlot]) && !spread;
+      const suitePhase = { count, scopes: [...phase.scopes, [line + 1, character + 1]], literalScopes };
       if (operand)
         problems.push(
           `${file}:${lineOf(node)}: put timeouts on the Bun hook or case, not describe`
@@ -451,6 +496,17 @@ function scan(file, text, positions = []) {
     const scopePosition = scopeCall && ts.isCallExpression(scopeCall)
       ? source.getLineAndCharacterOfPosition(scopeCall.getStart(source))
       : null;
+    const phaseCalls = phaseExecution(phase.count, statementExecution(node, directScope));
+    const callback = kind === "hook" ? title : node.arguments[callbackSlot];
+    const directLiteral = (kind === "hook" || kind === "row") && phase.literalScopes && phaseCalls === 1 &&
+      !computedName && !spread && directBunCall(node, api) && inlineFunction(callback);
+    const path = directLiteral ? lexicalPath(node) : null;
+    const literalCallback = path === null ? null : [kind === "hook" ? root : label, callback.getText(source), path];
+    if (path !== null) {
+      hasLiteralCallbacks = true;
+      if (operand && node.arguments.at(-1) === operand && ts.isNumericLiteral(ts.skipOuterExpressions(operand)))
+        literalTimeouts.add(node);
+    }
     calls.push({
       kind,
       table,
@@ -460,7 +516,7 @@ function scan(file, text, positions = []) {
       key: JSON.stringify([...identity, ordinal]),
       id: [file, ...scopes, label],
       phaseRegistration: {
-        calls: phaseExecution(phase.count, statementExecution(node, directScope)),
+        calls: phaseCalls,
         scopes: phase.scopes,
         table: table ? tableRegistration(node) : null,
       },
@@ -468,6 +524,7 @@ function scan(file, text, positions = []) {
       suitePlacement: JSON.stringify(placement),
       scopeSite: scopePosition ? [scopePosition.line + 1, scopePosition.character + 1] : null,
       directStatement: ts.isExpressionStatement(node.parent) && node.parent.parent === directScope,
+      literalCallback,
       raw,
       literal,
       resolved,
@@ -482,6 +539,7 @@ function scan(file, text, positions = []) {
   return {
     calls,
     problems,
+    literalContext: registrationContext(),
     leadingImport: positions.length ? leadingImport() : null,
     phaseExports: positions.length ? phaseExports() : null,
     // Whether any name of this file is one the code computes. The rows below are the ones the

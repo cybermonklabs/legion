@@ -512,13 +512,216 @@ class BunActionTimeoutTest(TestCase):
         refusal = (f"UNKNOWN: {target}: Bun case exception for 'duplicate' in {entry} could match multiple "
                    "registrations. Give the duplicate tests distinct titles or keep the cap at its original registration.")
         moved = source.replace("first, second, other", "first, replacement, other").replace("second);", "replacement);")
-        for after, expected in ((source, []), (moved, [refusal])):
+        for after in (source, moved):
             with self.subTest(source_changed=after != source):
                 inputs, before_ids, after_ids = syntax_inputs({entry}, {entry: source}, {entry: after},
                                                               positions=source_positions(base, head))
-                findings = runtime_findings((base, head), (before_ids, launches), (after_ids, launches),
-                                            self.parse(inputs), caps=(None, caps))
-                self.assertEqual(list(findings), expected)
+                findings = list(runtime_findings((base, head), (before_ids, launches), (after_ids, launches),
+                                                 self.parse(inputs), caps=(None, caps)))
+                if after == source:
+                    self.assertEqual(findings, [])
+                else:
+                    self.assertEqual(len(findings), 2, findings)
+                    self.assertIn(f"UNKNOWN: {target}: indistinguishable Bun case registrations for 'duplicate'",
+                                  findings[0])
+                    self.assertEqual(findings[1], refusal)
+
+    def test_changed_duplicate_registrations_with_held_budgets(self):
+        target, entry = "//pkg:test", "pkg/phase.test.ts"
+        args = ["./phase.test.ts"]
+        launch = {target: (("pkg", args), ())}
+        sources = (
+            'import { test } from "bun:test";\n'
+            'const bodies = [() => "first", () => "second"];\n'
+            'for (let i = 0; i < 2; i++) test("duplicate", bodies[i], limits[i]);\n'
+        )
+        changed = sources.replace('() => "first", () => "second"', '() => "second", () => "first"')
+        for limits, ambiguous in (((5000, 20000), True), ((20000, 20000), True), ((5000, 5000), False)):
+            prior = f"const limits = {json.dumps(limits)};\n" + sources
+            proposal = f"const limits = {json.dumps(limits)};\n" + changed
+            captured = {target: {
+                "format": 2, "target": target, "bun": "1.4.4", "directory": "pkg", "arguments": args,
+                "entries": [entry], "scopes": [], "defaults": [{"entry": entry, "worker": False, "setters": []}],
+                "rows": [{"entry": entry, "site": [entry, 4, 29], "kind": "row", "name": "duplicate", "suite": [],
+                          "occurrence": ordinal, "caller": None, "preload": False, "default": 5000,
+                          "operand": timeout, "timeout": timeout}
+                         for ordinal, timeout in enumerate(limits, start=1)],
+            }}
+            for current, reports_unknown in ((prior, False), (proposal, ambiguous)):
+                with self.subTest(limits=limits, source_changed=current != prior):
+                    inputs, before_ids, after_ids = syntax_inputs({entry}, {entry: prior}, {entry: current})
+                    findings = list(runtime_findings((captured, captured), (before_ids, launch), (after_ids, launch),
+                                                     self.parse(inputs)))
+                    if reports_unknown:
+                        self.assertEqual(len(findings), 1, findings)
+                        self.assertTrue(findings[0].startswith("UNKNOWN:"), findings)
+                        self.assertIn("indistinguishable", findings[0])
+                        self.assertIn("duplicate", findings[0])
+                    else:
+                        self.assertEqual(findings, [])
+
+    def test_literal_wrappers_over_changed_transitive_callback_data_are_indistinguishable(self):
+        target, entry, imported = "//pkg:test", "pkg/phase.test.ts", "support/cases.ts"
+        args = ["./phase.test.ts"]
+        graph = phase_fixture_graph(target, entry, args)
+        graph.dependencies[target].append("//support:inputs")
+        graph.dependencies["//support:inputs"] = ["//support:cases.ts"]
+        source = dedent('''\
+            import { test } from "bun:test";
+            import { bodies } from "../support/cases.ts";
+            test("duplicate", () => bodies[0](), 5000);
+            test("duplicate", () => bodies[1](), 20000);
+        ''')
+        captured = {target: {
+            "format": 2, "target": target, "bun": "1.4.4", "directory": "pkg", "arguments": args,
+            "entries": [entry], "scopes": [], "defaults": [{"entry": entry, "worker": False, "setters": []}],
+            "rows": [{"entry": entry, "site": [entry, line, 1], "kind": "row", "name": "duplicate", "suite": [],
+                      "occurrence": line - 2, "caller": None, "preload": False, "default": 5000,
+                      "operand": timeout, "timeout": timeout}
+                     for line, timeout in ((3, 5000), (4, 20000))],
+        }}
+        delegated = source.replace("bodies[0]()", "run(0)").replace("bodies[1]()", "run(1)")
+        delegated += "function run(index: number) { return bodies[index](); }\n"
+        launch = {target: (("pkg", args), ())}
+        for registration in (source, delegated):
+            inputs, before_ids, after_ids = syntax_inputs({entry}, {entry: registration}, {entry: registration})
+            scanned = self.parse(inputs)
+            for changed in ({imported}, {"support/unrelated.ts"}, set()):
+                with self.subTest(registration=registration, changed=changed):
+                    findings = list(runtime_findings((captured, captured), (before_ids, launch), (after_ids, launch),
+                                                     scanned, graphs=(graph, graph), changed_paths=changed))
+                    if changed == {imported}:
+                        self.assertEqual(len(findings), 1, findings)
+                        self.assertIn(f"UNKNOWN: {target}: indistinguishable Bun case registrations for 'duplicate'",
+                                      findings[0])
+                    else:
+                        self.assertEqual(findings, [])
+
+        local = delegated.replace('import { bodies } from "../support/cases.ts";\n', "\n")
+        local = local.replace("return bodies[index]();", "const callback = index === 0 ? slow : fast; callback();")
+        local += "function slow() {}\nfunction fast() {}\n"
+        for current in (local, local.replace("index === 0", "index === 1")):
+            inputs, before_ids, after_ids = syntax_inputs({entry}, {entry: local}, {entry: current})
+            findings = list(runtime_findings((captured, captured), (before_ids, launch), (after_ids, launch),
+                                             self.parse(inputs), graphs=(graph, graph)))
+            if current == local:
+                self.assertEqual(findings, [])
+            else:
+                self.assertEqual(len(findings), 1, findings)
+                self.assertIn(f"UNKNOWN: {target}: indistinguishable Bun case registrations for 'duplicate'",
+                              findings[0])
+
+        inputs, before_ids, after_ids = syntax_inputs({entry}, {entry: local}, {entry: local})
+        edited = deepcopy(graph)
+        edited.rules[target].attrs["env"] = {"stringDictValue": [{"key": "CASE_ORDER", "value": "reverse"}]}
+        findings = list(runtime_findings((captured, captured), (before_ids, launch), (after_ids, launch),
+                                         self.parse(inputs), graphs=(graph, edited)))
+        self.assertEqual(len(findings), 1, findings)
+        self.assertIn(f"UNKNOWN: {target}: indistinguishable Bun case registrations for 'duplicate'", findings[0])
+
+        generated = RuleGraph([json.dumps({"type": "RULE", "rule": {
+            "name": "//support:choose_order", "ruleClass": "genrule",
+            "ruleOutput": ["//support:order.ts"], "ruleInput": [], "attribute": [],
+        }})])
+        generated.rules.update(graph.rules)
+        generated.dependencies.update(graph.dependencies)
+        generated.dependencies[target] = [*graph.dependencies[target], "//support:order.ts"]
+        for changed in ({"support/BUILD.bazel"}, {"rules/order.bzl"}, {"other/BUILD.bazel"}):
+            with self.subTest(changed=changed):
+                findings = list(runtime_findings((captured, captured), (before_ids, launch), (after_ids, launch),
+                                                 self.parse(inputs), graphs=(generated, generated), changed_paths=changed))
+                if changed == {"other/BUILD.bazel"}:
+                    self.assertEqual(findings, [])
+                else:
+                    self.assertEqual(len(findings), 1, findings)
+                    self.assertIn(f"UNKNOWN: {target}: indistinguishable Bun case registrations for 'duplicate'",
+                                  findings[0])
+
+        renamed = local.replace('test("duplicate",', 'test("fast",', 1).replace('test("duplicate",', 'test("slow",', 1)
+        renamed = renamed.replace("index === 0", "index === 1")
+        renamed_receipt = deepcopy(captured)
+        for row, title in zip(renamed_receipt[target]["rows"], ("fast", "slow"), strict=True):
+            row.update(name=title, occurrence=1)
+        inputs, before_ids, after_ids = syntax_inputs({entry}, {entry: local}, {entry: renamed})
+        findings = list(runtime_findings((captured, renamed_receipt), (before_ids, launch), (after_ids, launch),
+                                         self.parse(inputs), graphs=(graph, graph)))
+        self.assertEqual(len(findings), 1, findings)
+        self.assertIn(f"UNKNOWN: {target}: cannot match the above-default Bun timeouts", findings[0])
+
+    def test_same_literal_text_in_distinct_scopes_keeps_its_own_budget(self):
+        target, entry = "//pkg:test", "pkg/phase.test.ts"
+        args = ["./phase.test.ts"]
+        source = dedent('''\
+            import { describe, test } from "bun:test";
+            describe("suite", () => {
+              const run = () => 1;
+              test("same", () => run(), 20000);
+            });
+            describe("suite", () => {
+              const run = () => 2;
+              test("same", () => run(), 5000);
+            });
+        ''')
+
+        def recorded(first_limit):
+            suites = [{"title": "suite", "occurrence": ordinal, "site": [entry, line, 1], "caller": None}
+                      for ordinal, line in ((1, 2), (2, 6))]
+            return {target: {"format": 2, "target": target, "bun": "1.4.4", "directory": "pkg", "arguments": args,
+                             "entries": [entry], "scopes": [{"entry": entry, "suite": [suite]} for suite in suites],
+                             "defaults": [{"entry": entry, "worker": False, "setters": []}],
+                             "rows": [{"entry": entry, "kind": "row", "name": "same", "occurrence": 1,
+                                       "site": [entry, suite["site"][1] + 2, 3], "suite": [suite], "caller": None,
+                                       "preload": False, "default": 5000, "timeout": timeout, "operand": timeout}
+                                      for suite, timeout in zip(suites, (first_limit, 5000), strict=True)]}}
+
+        prior, head = recorded(20000), recorded(19000)
+        inputs, before_ids, after_ids = syntax_inputs({entry}, {entry: source},
+                                                      {entry: source.replace("20000", "19000")})
+        launch = {target: (("pkg", args), ())}
+        graph = phase_fixture_graph(target, entry, args)
+        findings = list(runtime_findings((prior, head), (before_ids, launch), (after_ids, launch),
+                                         self.parse(inputs), graphs=(graph, graph)))
+        self.assertEqual(findings, [])
+
+    def test_literal_hook_stays_distinct_from_opaque_default_hooks_when_its_line_moves(self):
+        target, entry = "//pkg:test", "pkg/phase.test.ts"
+        args = ["./phase.test.ts"]
+        launch = {target: (("pkg", args), ())}
+        source = (
+            'import { beforeAll, test } from "bun:test";\n'
+            'import { register } from "./fixtures";\n'
+            'register();\n'
+            'beforeAll(() => prepare("mirror"), 20000);\n'
+            'test("case", () => {});\n'
+            'function prepare(name: string) { return name; }\n'
+        )
+
+        def record(line):
+            rows = [
+                ("hook", "beforeAll", 1, ["pkg/fixtures.ts", 3, 1], [entry, 3, 1], 5000),
+                ("hook", "beforeAll", 2, [entry, line, 1], None, 20000),
+                ("row", "case", 1, [entry, line + 1, 1], None, 5000),
+            ]
+            return {target: {
+                "format": 2, "target": target, "bun": "1.4.4", "directory": "pkg", "arguments": args,
+                "entries": [entry], "scopes": [], "defaults": [{"entry": entry, "worker": False, "setters": []}],
+                "rows": [{"entry": entry, "site": site, "kind": kind, "name": name, "caller": caller, "suite": [],
+                          "occurrence": ordinal, "preload": False, "default": 5000, "operand": limit, "timeout": limit}
+                         for kind, name, ordinal, site, caller, limit in rows],
+            }}
+
+        before, after = record(4), record(5)
+        moved = source.replace("register();\n", "register();\n\n")
+        for current, ambiguous in ((moved, False), (moved.replace('prepare("mirror")', 'pick().prepare()'), True)):
+            with self.subTest(ambiguous=ambiguous):
+                inputs, old_ids, new_ids = syntax_inputs({entry}, {entry: source}, {entry: current})
+                findings = list(runtime_findings((before, after), (old_ids, launch), (new_ids, launch), self.parse(inputs)))
+                if ambiguous:
+                    self.assertEqual(len(findings), 1, findings)
+                    self.assertTrue(findings[0].startswith("UNKNOWN:"), findings)
+                    self.assertIn("beforeAll", findings[0])
+                else:
+                    self.assertEqual(findings, [])
 
     def test_action_wide_preload_cannot_raise_the_default_with_fixed_case_timeouts(self):
         target, entry, preload = "//pkg:test", "pkg/phase.test.ts", "pkg/preload.ts"
@@ -623,8 +826,11 @@ class BunActionTimeoutTest(TestCase):
                 graph = phase_fixture_graph(target, entry, args)
                 findings = list(runtime_findings(sides, (before_ids, launches),
                                                  (current_ids, launches), self.parse(inputs), graphs=(graph, graph)))
-                self.assertEqual(findings, [f"{target}: Bun hook budget 2 is 20000 ms, above the base allowance of "
-                                            "5000 ms (2 head and 1 base above 5000 ms)"])
+                self.assertEqual(len(findings), 2, findings)
+                self.assertIn(f"UNKNOWN: {target}: indistinguishable Bun hook registrations for 'beforeAll'",
+                              findings[0])
+                self.assertEqual(findings[1], f"{target}: Bun hook budget 2 is 20000 ms, above the base allowance of "
+                                 "5000 ms (2 head and 1 base above 5000 ms)")
 
     def test_suite_setter_counts_later_registrations_without_changing_the_threshold(self):
         target, entry = "//pkg:test", "pkg/phase.test.ts"
@@ -717,8 +923,11 @@ class BunActionTimeoutTest(TestCase):
                 current = receipt(2, 0, [row(3, "retained", 30000, operand), row(4, other, 30000, occurrence=occurrence)])
                 findings = compare(imports + first + setter + last, imports + setter + first + last, old, current)
                 if operand is None:
-                    self.assertEqual(len(findings), 1, findings)
-                    self.assertIn("Bun case budget 2 is 30000 ms", findings[0])
+                    self.assertEqual(len(findings), occurrence, findings)
+                    if occurrence == 2:
+                        self.assertIn(f"UNKNOWN: {target}: indistinguishable Bun case registrations for 'retained'",
+                                      findings[0])
+                    self.assertIn("Bun case budget 2 is 30000 ms", findings[-1])
                 else:
                     self.assertEqual(findings, [])
 
@@ -735,9 +944,14 @@ class BunActionTimeoutTest(TestCase):
         ):
             with self.subTest(shape=label):
                 findings = compare(imports + early + setter + late, imports + moved, prior, head)
-                self.assertEqual(findings, [])
-        self.assertEqual(compare(imports + early + setter + late, imports + setter + late,
-                                 prior, receipt(2, 0, [row(3, "retained", 30000)])), [])
+                self.assertEqual(len(findings), 1, findings)
+                self.assertIn(f"UNKNOWN: {target}: indistinguishable Bun case registrations for 'retained'",
+                              findings[0])
+        findings = compare(imports + early + setter + late, imports + setter + late,
+                           prior, receipt(2, 0, [row(3, "retained", 30000)]))
+        self.assertEqual(len(findings), 1, findings)
+        self.assertIn(f"UNKNOWN: {target}: indistinguishable Bun case registrations for 'retained'", findings[0])
+        self.assertEqual(compare(imports + early + setter + late, imports + early + setter + late, prior, prior), [])
 
     def test_default_phase_requires_all_eager_table_rows(self):
         entry = "pkg/phase.test.ts"

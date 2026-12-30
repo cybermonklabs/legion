@@ -12,11 +12,12 @@ import tomllib
 from collections import Counter, defaultdict
 from pathlib import Path, PurePosixPath
 
-from bazel_patterns import RuleGraph, bazel_args
+from bazel_patterns import RuleGraph, bazel_args, path_of
 from casecap.bun_timeouts import (
     DEFAULT_MS, MAX_MS, SOURCE, command_words, expanded_bun_runner, git_files, runner_env,
     shaped_manifests, timeout_compiler, tracked_files, workspace_exports,
 )
+from casecap.capture_bun_registrations import GLOBAL_LAUNCH_INPUTS
 from casecap.graph import EXCEPTIONS, read_rows
 from casecap.registrations import compare_target, milliseconds, read_bundle, source_positions, source_site, workflow_identity
 
@@ -258,6 +259,44 @@ def action_sources(graph, target):
     return {label[2:].replace(":", "/", 1).lstrip("/") for label in graph.sources(graph.deps([target]))}
 
 
+def action_input_delta(target, graphs, changed_paths):
+    """Compare each saved rule closure and report its changed committed files."""
+    base, head = graphs
+    if base is None or head is None:
+        return base is not head, set()
+    before, after = (graph.deps([target]) for graph in graphs)
+    members = {path_of(label) for label in base.sources(before) | head.sources(after)}
+    changed = members & changed_paths
+    if before != after:
+        return True, changed
+    build_packages = {path.rpartition("/")[0] for path in changed_paths
+                      if path.rsplit("/", 1)[-1] in {"BUILD", "BUILD.bazel"}}
+    if build_packages and any(label.startswith("//") and label[2:].partition(":")[0] in build_packages
+                              and (label in base.rules or label in head.rules) for label in before):
+        return True, changed
+    for label in before:
+        old, new = base.rules.get(label), head.rules.get(label)
+        if (base.dependencies.get(label) != head.dependencies.get(label)
+                or (old is None) != (new is None)
+                or (old is not None and (old.kind, old.attrs) != (new.kind, new.attrs))):
+            return True, changed
+    return False, changed
+
+
+def literal_registration_sites(ids, scanned):
+    sites = {}
+    for path, source in ids.items():
+        for call in scanned[source]["calls"]:
+            if call.get("literalCallback") is None:
+                continue
+            _, *titles, _ = call["id"]
+            name, callback, lexical_path = call["literalCallback"]
+            scopes = tuple((path, *scope) for scope in call["phaseRegistration"]["scopes"])
+            site = path, call["line"], call["column"]
+            sites[site] = call["kind"], tuple(titles), name, scopes, callback, tuple(lexical_path)
+    return sites
+
+
 def worker_count(words):
     width = 0
     arguments = iter(enumerate(words))
@@ -466,11 +505,19 @@ def action_defaults(receipt, command, preloads, ids, scanned, *, graph=None):
     return preload_events[-1][2] if preload_events else initial
 
 
-def runtime_findings(receipts, before_sources, after_sources, scanned, *, graphs=(None, None), caps=(None, None)):
+def runtime_findings(receipts, before_sources, after_sources, scanned, *, graphs=(None, None), caps=(None, None),
+                     changed_paths=()):
     base_graph, head_graph = graphs
     before_ids, old_launches = before_sources
     after_ids, new_launches = after_sources
     unchanged_sources = {path for path, source in before_ids.items() if after_ids.get(path) == source}
+    changed_paths = set(changed_paths) | ((before_ids.keys() | after_ids.keys()) - unchanged_sources)
+    global_changes = (bool(changed_paths & (GLOBAL_LAUNCH_INPUTS | {".bun-version", "bun.lock", "package.json"}))
+                      or any(path.endswith(".bzl") for path in changed_paths))
+    literal_sites = tuple(literal_registration_sites(ids, scanned) for ids in (before_ids, after_ids))
+    stable_entries = {path for path in before_ids.keys() & after_ids.keys()
+                      if (context := scanned[before_ids[path]]["literalContext"]) is not None
+                      and context == scanned[after_ids[path]]["literalContext"]}
     base, head = receipts
     hook_grants = fixture_hook_grants(after_ids, scanned)
     prior_hook_grants = fixture_hook_grants(
@@ -492,9 +539,24 @@ def runtime_findings(receipts, before_sources, after_sources, scanned, *, graphs
                 threshold = thresholds.get(target, DEFAULT_MS)
                 if limit > threshold:
                     yield f"{target}: inherited Bun default rose from {threshold} to {limit} ms"
-                yield from compare_target(base.get(target), receipt, threshold, hook_grants=hook_grants,
+                prior = base.get(target)
+                old_launch = old_launches.get(target)
+                selected_paths = source_positions({target: prior} if prior else {}, {target: receipt})
+                sources = selected_paths[0].keys() | selected_paths[1].keys() | set(preloads)
+                graph_changed, changed_inputs = action_input_delta(target, graphs, changed_paths)
+                changed_inputs.update(sources & changed_paths)
+                launch_changed = global_changes or old_launch != new_launches[target] or graph_changed
+                proof = None
+                if launch_changed:
+                    proof = {}, {}
+                elif changed_inputs:
+                    allowed = stable_entries & changed_inputs if len(changed_inputs) == 1 else set()
+                    proof = tuple({site: identity for site, identity in sites.items() if site[0] in allowed}
+                                  for sites in literal_sites)
+                yield from compare_target(prior, receipt, threshold, hook_grants=hook_grants,
                                           case_caps=head_caps, prior_hook_grants=prior_hook_grants,
-                                          prior_case_caps=prior_caps, unchanged_sources=unchanged_sources)
+                                          prior_case_caps=prior_caps, unchanged_sources=unchanged_sources,
+                                          literal_sites=proof)
         except ValueError as error:
             yield str(error) if str(error).startswith("UNKNOWN:") else f"UNKNOWN: head {target}: {error}"
 
@@ -588,8 +650,11 @@ def check(graph, base, previous_graph, problems):
         scanned = parse_sources(inputs, timeout_compiler()) if inputs else {}
         caps = (read_caps(old.get(str(EXCEPTIONS), ""), before_commands.keys() | unresolved_base),
                 read_caps(head.get(str(EXCEPTIONS), ""), after_commands.keys() | unresolved_head))
+        changed_paths = set(map(os.fsdecode, subprocess.check_output(
+            ["git", "diff", "--name-only", "--no-renames", "-z", *revisions, "--"],
+        ).rstrip(b"\0").split(b"\0"))) - {""}
         problems.extend(runtime_findings(receipts, (before_ids, launches[0]), (after_ids, launches[1]),
-                                         scanned, graphs=graphs, caps=caps))
+                                         scanned, graphs=graphs, caps=caps, changed_paths=changed_paths))
         if packages is not None:
             print(f"Bun registrations: runtime capture scoped to {len(packages)} touched packages")
         print(f"Bun registrations: compared {len(receipts[0])} base and {len(receipts[1])} head receipts")
