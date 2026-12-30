@@ -334,7 +334,7 @@ func (s *server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 		}
 		mutation.beforeIssue = prepare
 		mutation.keep = func(ctx context.Context, tx pgx.Tx, _ *goingplan.Effect, _ int) error {
-			state, _, err := goingrun.LockOwned(ctx, tx, id, login)
+			state, err := goingrun.LockOwned(ctx, tx, id, login)
 			if err != nil {
 				return err
 			}
@@ -491,7 +491,7 @@ func (s *server) keepRefusedGoingUndo(ctx context.Context, id, login string, l g
 		return err
 	}
 	defer tx.Rollback(ctx)
-	if _, _, err := goingrun.LockOwned(ctx, tx, id, login); err != nil {
+	if _, err := goingrun.LockOwned(ctx, tx, id, login); err != nil {
 		return err
 	}
 	if err := goingplan.KeepReversal(ctx, tx, id, l, kept, reason); err != nil {

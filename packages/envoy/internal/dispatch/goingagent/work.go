@@ -35,7 +35,7 @@ const (
 // refuses an end that names any other reason.
 var EndCodes = []string{
 	codeModelCallTime, codeModelRefused, codeModelContentFilter, codeModelFailed, codeAgentKilled,
-	agentwire.CodeCallFailed, agentwire.CodeCallRefused, agentwire.CodeCallBudget, agentwire.CodeTimeBudget,
+	agentwire.CodeCallFailed, agentwire.CodeCallRefused, agentwire.CodeCallBudget,
 	agentwire.CodeGrantEnded, agentwire.CodeWriteNotApproved,
 	"SESSION_ENDED", "SIGN_IN_EXPIRED", "TOKEN_REVOKED", "TOKEN_EXPIRED", "MEMBERSHIP_ENDED", "SOURCE_LOST",
 }
@@ -286,7 +286,7 @@ func ending(err error) (state, reason string) {
 		return agentwire.StateFailed, agentwire.CodeCallFailed
 	case refusal.Code == agentwire.CodeGrantEnded && refusal.Reason != "" && endKnown(refusal.Reason):
 		return agentwire.StateStopped, refusal.Reason
-	case refusal.Code == agentwire.CodeCallBudget, refusal.Code == agentwire.CodeTimeBudget:
+	case refusal.Code == agentwire.CodeCallBudget:
 		return agentwire.StateStopped, refusal.Code
 	case refusal.Code == agentwire.CodeCallPanicked:
 		return agentwire.StateFailed, codeAgentKilled

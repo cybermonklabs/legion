@@ -810,6 +810,10 @@ func (s *server) background() Background {
 			s.detached.Go(func() { s.warmCommentLists(s.lifetime, commentListWarm) })
 		},
 		StartHorizonObserver: s.startHorizonObserver,
+		GoingRunCounts:       s.goingRunCounts,
+		GoingCallsInUse:      s.goingCallsInUse.Load,
+		ListAnswerBytes:      s.listAnswerBytes,
+		CommentListBytes:     s.commentListBytes,
 	}
 }
 
@@ -902,6 +906,15 @@ type Background struct {
 	// Only a process whose roles open the horizon's pool calls it, once, on a server registered
 	// with a Store and a metrics registry.
 	StartHorizonObserver func()
+	// GoingRunCounts counts the database's command-bar runs that work, wait in the queue and wait
+	// for their person (goingRunCounts), which GET /metrics shows.
+	GoingRunCounts func(context.Context) (GoingRunCounts, error)
+	// GoingCallsInUse is how many command-bar calls hold one of the planner's call slots now.
+	GoingCallsInUse func() int64
+	// ListAnswerBytes and CommentListBytes are the bytes the list-answer cache and the
+	// comment-list cache hold.
+	ListAnswerBytes  func() int64
+	CommentListBytes func() int64
 }
 
 func (s *server) waitBackground() {

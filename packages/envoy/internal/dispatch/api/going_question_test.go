@@ -30,11 +30,11 @@ type recordedWriter struct {
 	answer string
 }
 
-func (r *recordedWriter) Write(_ context.Context, _, input string) (string, int, error) {
+func (r *recordedWriter) Write(_ context.Context, _ changeplan.Bound, _, input string) (changeplan.Written, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.inputs = append(r.inputs, input)
-	return r.answer, 1, nil
+	return changeplan.Written{Words: r.answer, Tokens: 1}, nil
 }
 
 func (r *recordedWriter) since(from int) string {

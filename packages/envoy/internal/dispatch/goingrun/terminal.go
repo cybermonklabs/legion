@@ -143,8 +143,8 @@ func endRun(ctx context.Context, tx pgx.Tx, id string, end End) (modelrun.Record
 	return record, nil
 }
 
-// Recover stops abandoned working runs whose remaining work time has elapsed since lease expiry.
-// Expired leases still within that budget remain available for Claim.
+// Recover stops working runs whose lease ran out more than TakeUpWindow ago and that no agent
+// took up again. A lease that ran out within TakeUpWindow remains available for Claim.
 func Recover(ctx context.Context, pool *store.Pool) error {
 	const reapBatch = 32
 	tx, err := pool.Begin(ctx)
@@ -153,35 +153,27 @@ func Recover(ctx context.Context, pool *store.Pool) error {
 	}
 	defer tx.Rollback(ctx)
 	rows, err := tx.Query(ctx, `
-		select r.id::text, coalesce(r.level, 'standard'), `+workingBudgetMS+`
+		select r.id::text
 		from going_runs r
 		where r.state = 'working' and r.shape <= $1 and `+abandonedUntil+` <= statement_timestamp()
 		order by r.lease_ends_at, r.id
 		limit $2 for no key update skip locked
 	`, Shape, reapBatch)
 	if err != nil {
-		return fmt.Errorf("read runs past their budget: %w", err)
+		return fmt.Errorf("read runs no agent took up again: %w", err)
 	}
-	type overdue struct {
-		id, level string
-		budgetMS  int64
-	}
-	runs, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (overdue, error) {
-		var r overdue
-		err := row.Scan(&r.id, &r.level, &r.budgetMS)
-		return r, err
-	})
+	runs, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
 		return err
 	}
 	if len(runs) == 0 {
 		return nil
 	}
+	reason := fmt.Sprintf("AGENT_LOST: this run's agent stopped holding it, and no agent took it up within %s; Continue starts a follow-up",
+		TakeUpWindow)
 	records := make([]modelrun.Record, 0, len(runs))
-	for _, r := range runs {
-		reason := fmt.Sprintf("TIME_BUDGET: this run's agent stopped, and no agent took it up within the %s a %s run may work; Continue starts a follow-up with a new budget",
-			time.Duration(r.budgetMS)*time.Millisecond, r.level)
-		record, err := endRun(ctx, tx, r.id, End{State: "stopped", Reason: reason, Offers: []string{offerContinue}})
+	for _, id := range runs {
+		record, err := endRun(ctx, tx, id, End{State: "stopped", Reason: reason, Offers: []string{offerContinue}})
 		if err != nil {
 			return err
 		}

@@ -147,6 +147,7 @@ go_test(
     deps = [
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/envoybus/envoybustest",
+        "//packages/envoy/going",
         "//packages/envoy/going/eval",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/ciphertoken/ciphertokentest",

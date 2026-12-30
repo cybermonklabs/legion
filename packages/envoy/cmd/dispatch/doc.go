@@ -341,6 +341,30 @@
 // with no label, are the process's cache of parsed question blocks: the document versions it holds
 // and an estimate of their bytes (refs.QuestionBlocksCache.Stats, read at each scrape).
 //
+// envoy_dispatch_process_goroutines, envoy_dispatch_process_heap_live_bytes,
+// envoy_dispatch_process_memory_total_bytes and envoy_dispatch_process_memory_limit_bytes, with no
+// label, are this process's goroutines, its live heap as of its last collection, all the memory
+// its Go runtime has mapped, and its Go memory limit, read from runtime/metrics at each scrape
+// (process_metrics.go). The limit is GOMEMLIMIT where the environment sets one; where it sets
+// none, the process sets 90% of its container's memory limit at start
+// (memorybudget.SetFromContainer, logged as "dispatch: Go memory limit"), and 9223372036854775807
+// where the container has no limit either.
+// envoy_dispatch_process_start_time_seconds is when the process started, in Unix seconds.
+//
+// envoy_dispatch_cache_bytes{cache} is the bytes held by each cache whose bound is a share of the
+// memory limit (memorybudget.Share): read, the document read cache; display_tree, the display
+// trees of document text; list_answer, the comment list and activity feed answers kept under their
+// ETag; comment_list, the built comment lists; and github_conditional, the GitHub answers kept for
+// conditional reads.
+//
+// envoy_dispatch_going_runs{state} counts the command-bar runs of the database in each of three
+// states: working, queued, and waiting, a run whose plan waits for its person. Each scrape counts
+// them in one statement of at most two seconds, and a scrape that statement does not answer in
+// time carries no sample. Every process shows the same counts, which are the database's.
+//
+// envoy_dispatch_going_call_slots_in_use, with no label, is how many of this process's command-bar
+// calls hold one of the planner's call slots now: at most 16 (goingCallSlots).
+//
 // envoy_dispatch_broker_token_live_peak and envoy_dispatch_broker_token_cache_capacity, with no
 // label, are the broker token check's: the most distinct tokens whose introspection answers were
 // live at once since the process started, counted whether or not its answer cache had room for

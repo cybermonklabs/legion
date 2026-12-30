@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
@@ -30,7 +31,11 @@ func (a *AgentListener) callWith(ctx context.Context, request agentwire.CallRequ
 	}
 	select {
 	case a.slots <- struct{}{}:
-		defer func() { <-a.slots }()
+		a.s.goingCallsInUse.Add(1)
+		defer func() {
+			a.s.goingCallsInUse.Add(-1)
+			<-a.slots
+		}()
 	case <-ctx.Done():
 		return answer, goingAgentRefusal(agentwire.CodeCallFailed, "the agent stopped waiting for a call slot")
 	}
@@ -89,8 +94,8 @@ func (a *AgentListener) authorizeCall(ctx context.Context, request agentwire.Cal
 }
 
 func (a *AgentListener) authorizeCallOn(ctx context.Context, q queryer, request agentwire.CallRequest, hold bool) (resolvedCaller, *agentwire.Error) {
-	return a.authorizeCallWith(ctx, q, request, func(ctx context.Context, run string, budgetEnds time.Time) (resolvedCaller, error) {
-		return a.s.goingGrantCallerOn(ctx, q, run, budgetEnds, hold)
+	return a.authorizeCallWith(ctx, q, request, func(ctx context.Context, run string, leaseEnds time.Time) (resolvedCaller, error) {
+		return a.s.goingGrantCallerOn(ctx, q, run, leaseEnds, hold)
 	})
 }
 
@@ -99,7 +104,7 @@ func (a *AgentListener) authorizeCallWith(ctx context.Context, q queryer, reques
 	if err != nil {
 		return resolvedCaller{}, goingWorkerError(agentwire.CallCall, request.Run, err)
 	}
-	caller, err := grant(ctx, request.Run, lease.BudgetEnds)
+	caller, err := grant(ctx, request.Run, lease.LeaseEnds)
 	var ended goingGrantEnded
 	switch {
 	case errors.As(err, &ended):
@@ -127,16 +132,14 @@ func (a *AgentListener) decisionCall(ctx context.Context, request agentwire.Call
 	if a.s.deps.Decider == nil {
 		return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeCallRefused, "no measured decision model is configured")
 	}
-	spent, remaining, err := goingrun.ReserveDecision(ctx, a.s.deps.Store.Pool, request.Run, request.LeaseToken)
+	spent, err := goingrun.ReserveCall(ctx, a.s.deps.Store.Pool, request.Run, request.LeaseToken)
 	switch {
-	case errors.Is(err, goingrun.ErrDecisionCallBudget):
+	case errors.Is(err, goingrun.ErrCallBudget):
 		return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeCallBudget, "%v", err)
-	case errors.Is(err, goingrun.ErrDecisionTimeBudget):
-		return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeTimeBudget, "%v", err)
 	case err != nil:
 		return agentwire.CallAnswer{}, goingWorkerError(agentwire.CallCall, request.Run, err)
 	}
-	running, cancel := context.WithTimeout(ctx, remaining)
+	running, cancel := context.WithCancel(ctx)
 	defer cancel()
 	watchDone := make(chan struct{})
 	go func() {
@@ -179,7 +182,10 @@ func (a *AgentListener) decisionCall(ctx context.Context, request agentwire.Call
 		}
 		return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeCallFailed, "the decision request could not be completed")
 	}
-	return agentwire.CallAnswer{Status: http.StatusOK, Decision: &agentwire.DecisionAnswer{Answers: result.Answers, Fault: result.Fault, CallsUsed: spent}}, nil
+	// The provider's usage goes back with the answer: a typed decision spends the run's tokens
+	// as prose does, and only the worker knows what else the period spent.
+	return agentwire.CallAnswer{Status: http.StatusOK, Decision: &agentwire.DecisionAnswer{Answers: result.Answers,
+		Fault: result.Fault, CallsUsed: spent, Tokens: going.SpentTokens(result.Usage)}}, nil
 }
 
 func goingAgentReadRoute(pattern string) bool {

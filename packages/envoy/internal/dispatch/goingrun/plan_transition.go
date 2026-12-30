@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -12,13 +11,11 @@ import (
 )
 
 // LockOwned obtains the same retained run lock used by Stop.
-func LockOwned(ctx context.Context, tx pgx.Tx, id, login string) (string, time.Time, error) {
+func LockOwned(ctx context.Context, tx pgx.Tx, id, login string) (string, error) {
 	var state string
-	var until time.Time
-	err := tx.QueryRow(ctx, `select r.state, statement_timestamp() + make_interval(secs =>
-		greatest(`+workingBudgetMS+` - coalesce((r.budget_used->>'working_ms')::bigint, 0), 0) / 1000.0)
-		from going_runs r where `+visibleRun+` for no key update`, id, login, kept.Seconds()).Scan(&state, &until)
-	return state, until, err
+	err := tx.QueryRow(ctx, `select r.state
+		from going_runs r where `+visibleRun+` for no key update`, id, login, kept.Seconds()).Scan(&state)
+	return state, err
 }
 
 // LockLease holds the same lease fence as a worker step through a route's commit.

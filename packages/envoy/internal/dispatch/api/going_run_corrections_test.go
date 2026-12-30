@@ -26,7 +26,7 @@ func newCorrectionRunRig(t *testing.T, project string) correctionRunRig {
 	if err != nil {
 		t.Fatalf("record alice's run: %v", err)
 	}
-	runWindowAhead(t, database, run.ID)
+	runLeaseAhead(t, database, run.ID)
 	return correctionRunRig{handler: handler, database: database, issue: issue, run: run.ID}
 }
 

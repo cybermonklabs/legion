@@ -83,7 +83,11 @@ func (m Model) validate() error {
 }
 
 type Bounds struct {
-	Time                time.Duration
+	Time time.Duration
+	// Restarts makes Time the bound on how long a run goes without a piece of a model's reply:
+	// each piece received, and the start of each model call, gives the run Time again. A reply
+	// that keeps coming has no limit, and no bound holds across the calls of the run.
+	Restarts            bool
 	Calls, OutputTokens int
 }
 

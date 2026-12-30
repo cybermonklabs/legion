@@ -34,8 +34,6 @@ import (
 
 const goingStreamPoll = 200 * time.Millisecond
 
-const goingStreamGrace = 5 * time.Second
-
 const shortCardSlots = 32
 
 func takeShortCardSlot(ctx context.Context, slot chan struct{}) bool {
@@ -136,14 +134,12 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	windowed, endWindow := s.clock().WithDeadline(answering, request.EndsAt)
-	card, cancel := context.WithCancelCause(windowed)
+	card, cancel := context.WithCancelCause(answering)
 	s.shortCardSlotsOnce.Do(func() { s.shortCardSlots = make(chan struct{}, shortCardSlots) })
 	stopShutdown := context.AfterFunc(s.lifetime, func() {
 		cancel(going.Stop{Code: contracts.GoingErrorServerRestarted})
 	})
 	s.detached.Go(func() {
-		defer endWindow()
 		defer stopShutdown()
 		defer cancel(nil)
 		s.startGoingRun(answering, card, cancel, origin, request, caller, page)
@@ -155,20 +151,20 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 }
 
 func (s *server) startGoingRun(ctx, answering context.Context, cancel context.CancelCauseFunc, origin searchorigin.Origin, request goingRequest, caller model.Actor, page string) {
-	storing, endStoring := s.clock().WithDeadline(ctx, request.EndsAt.Add(goingStreamGrace))
-	defer endStoring()
 	if s.deps.Answerer == nil || s.deps.Decider == nil {
-		if _, err := endGoingRun(storing, s.deps.Store.Pool, request.ID, going.Fault(contracts.GoingErrorNoModelConfigured)); err != nil {
+		if _, err := endGoingRun(ctx, s.deps.Store.Pool, request.ID, going.Fault(contracts.GoingErrorNoModelConfigured)); err != nil {
 			slog.Warn("dispatch going: store the no-model-configured frame", "request", request.ID, "error", err)
 		}
 		return
 	}
 	finish := func(otherwise string) {
 		code := shortCardEnding(answering, otherwise)
-		if _, err := endGoingRun(storing, s.deps.Store.Pool, request.ID, going.Fault(code)); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		if _, err := endGoingRun(ctx, s.deps.Store.Pool, request.ID, going.Fault(code)); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			slog.Warn("dispatch going: store the card's ending", "request", request.ID, "error", err)
 		}
 	}
+	stopLease := s.keepGoingRunLeased(answering, cancel, request.ID)
+	defer stopLease()
 	hold := s.holdShortCard(answering, cancel, request)
 	if hold == nil {
 		finish(contracts.GoingErrorServerBusy)
@@ -196,7 +192,7 @@ func (s *server) startGoingRun(ctx, answering context.Context, cancel context.Ca
 			if code := shortCardEnding(answering, ""); code != "" {
 				event = going.Fault(code)
 			}
-			_, err := endGoingRun(storing, s.deps.Store.Pool, request.ID, event)
+			_, err := endGoingRun(ctx, s.deps.Store.Pool, request.ID, event)
 			terminal = err == nil
 			if err == nil && event.Name == contracts.GoingEventEnd {
 				record.Outcome, record.Whole = "answered", s.clock().Now().Sub(record.Started)
@@ -206,7 +202,7 @@ func (s *server) startGoingRun(ctx, answering context.Context, cancel context.Ca
 		if err := answering.Err(); err != nil {
 			return err
 		}
-		_, err := appendGoingEvent(storing, s.deps.Store.Pool, request.ID, event)
+		_, err := appendGoingEvent(ctx, s.deps.Store.Pool, request.ID, event)
 		if err == nil && event.Name == contracts.GoingEventText && record.FirstText == 0 {
 			record.FirstText = s.clock().Now().Sub(record.Started)
 		}
@@ -357,16 +353,10 @@ func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	until := request.EndsAt.Add(goingStreamGrace)
-	if soonest := s.clock().Now().Add(goingStreamGrace); until.Before(soonest) {
-		until = soonest
-	}
-	reading, cancel := context.WithCancel(r.Context())
+	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	stopShutdown := context.AfterFunc(s.lifetime, cancel)
 	defer stopShutdown()
-	ctx, done := s.clock().WithDeadline(reading, until)
-	defer done()
 	polls := cmp.Or[clock.Clock](s.deps.GoingStreamPollClock, clock.Real())
 	for {
 		frames, state, err := s.readGoingStream(ctx, id, read)

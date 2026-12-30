@@ -531,7 +531,6 @@ var goingEndWords = map[string]string{
 	agentwire.CodeCallFailed:       "the agent could not finish this run",
 	agentwire.CodeCallRefused:      "Dispatch refused a call this run made",
 	agentwire.CodeCallBudget:       "this run made every model call it may make",
-	agentwire.CodeTimeBudget:       "this run used all the time it may work",
 	agentwire.CodeGrantEnded:       "this run no longer holds the credential it acts with",
 	agentwire.CodeWriteNotApproved: "a change this run would write is no longer approved",
 	goingModelCallTime:             "the model did not answer in time",

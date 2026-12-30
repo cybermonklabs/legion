@@ -136,15 +136,15 @@ func grantedRun(r *http.Request) (goingGrant, error) {
 	return grant, nil
 }
 
-func (s *server) goingGrantCaller(ctx context.Context, run string, budgetEnds time.Time) (resolvedCaller, error) {
-	return s.goingGrantCallerChecked(ctx, s.deps.Store.Pool, run, budgetEnds, false, refreshGoingMembership)
+func (s *server) goingGrantCaller(ctx context.Context, run string, leaseEnds time.Time) (resolvedCaller, error) {
+	return s.goingGrantCallerChecked(ctx, s.deps.Store.Pool, run, leaseEnds, false, refreshGoingMembership)
 }
 
-func (s *server) goingGrantCallerOn(ctx context.Context, q queryer, run string, budgetEnds time.Time, hold bool) (resolvedCaller, error) {
-	return s.goingGrantCallerChecked(ctx, q, run, budgetEnds, hold, currentGoingMembership)
+func (s *server) goingGrantCallerOn(ctx context.Context, q queryer, run string, leaseEnds time.Time, hold bool) (resolvedCaller, error) {
+	return s.goingGrantCallerChecked(ctx, q, run, leaseEnds, hold, currentGoingMembership)
 }
 
-func (s *server) goingGrantCallerChecked(ctx context.Context, q queryer, run string, budgetEnds time.Time, hold bool, check goingMembershipCheck) (resolvedCaller, error) {
+func (s *server) goingGrantCallerChecked(ctx context.Context, q queryer, run string, leaseEnds time.Time, hold bool, check goingMembershipCheck) (resolvedCaller, error) {
 	grant, err := readGoingGrant(ctx, q, run, hold)
 	if err != nil {
 		return resolvedCaller{}, err
@@ -155,7 +155,7 @@ func (s *server) goingGrantCallerChecked(ctx context.Context, q queryer, run str
 			return resolvedCaller{}, err
 		}
 	case goingGrantIAP:
-		if !time.Now().Before(budgetEnds) {
+		if !time.Now().Before(leaseEnds) {
 			return resolvedCaller{}, goingGrantEnded{Reason: goingGrantSignInExpired}
 		}
 		if err := s.goingMembershipStands(ctx, q, grant.login, check); err != nil {
