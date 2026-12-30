@@ -115,7 +115,7 @@ test("a panel with a frame of its own takes the new issue page's palette there, 
   expect(await palette()).toBeNull();
 });
 
-test("a panel with a frame of its own keeps the page's text size, and another panel has the popup's", async () => {
+test("a panel has the popup's text size, with a frame of its own and without", async () => {
   const panel = (panelClassName?: string) => (
     <PanelTrigger
       label="Asked by"
@@ -126,15 +126,16 @@ test("a panel with a frame of its own keeps the page's text size, and another pa
       {() => <p>Goes to: the claimant</p>}
     </PanelTrigger>
   );
-  const sized = async () => {
+  const expectPopupSize = async () => {
     await act(async () => undefined);
-    return screen.getByText("Goes to: the claimant").closest("[class*='text-']");
+    const sized = screen.getByText("Goes to: the claimant").closest("[class*='text-']");
+    expect(sized).toBe(screen.getByRole("dialog"));
+    expect(sized).toHaveClass("text-sm");
   };
   const view = render(panel("w-80 p-3"));
-  expect(await sized()).toHaveClass("text-base");
+  await expectPopupSize();
   view.rerender(panel());
-  expect(await sized()).toBe(screen.getByRole("dialog"));
-  expect(await sized()).toHaveClass("text-sm");
+  await expectPopupSize();
 });
 
 test("a press tells the host to open, and the next one to close: the host owns which is open", async () => {

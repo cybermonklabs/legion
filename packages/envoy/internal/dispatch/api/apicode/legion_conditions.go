@@ -7,6 +7,7 @@ var (
 	RunReportAbsent         = Condition{"run, launch binding, or report receipt missing"}
 	RunReportDoesNotStand   = Condition{"launch is stale or the receipt state does not permit this write"}
 	RunReportPullUnproved   = Condition{"Dispatch cannot confirm the original repository and pull request IDs yet"}
+	TaskTextAbsent          = Condition{"the launch has no saved task text"}
 	TaskNeedsFleetUnshared  = Condition{"task needs another issue's work before its deployment confirms compatible serving processes"}
 	WorkflowWaitAbsent      = Condition{"this issue does not hold the wait"}
 	WorkflowWaitCallerWrong = Condition{"caller is not the issue's current proven architect"}

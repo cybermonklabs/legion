@@ -296,7 +296,7 @@ var IssueRecordFields = []RecordFieldDecision{
 	{Field: "ClaimLeft", Column: ColumnAgents, Keys: []string{"claimLeft"},
 		Reason: "why the newest claim release that judged the issue's Dispatch holder left that holder's claim, with the holder and when: a role reads there why a claim stays on its issue, which otherwise only the daemon's log says"},
 	{Field: "StoppedBy", Column: ColumnWithheld,
-		Reason: "the issue key of the stop that holds this issue out of its tree's return, linger hand-over, queued-root admission and its parent's children-first wait. This does not make the child closed in Dispatch. A stopped root needs its own person's todo or a todo from approval of its primary spec; a stopped member may also resume on its project's controller's todo"},
+		Reason: "the source of the stop, an issue key or record.HiddenAncestor, that holds this issue out of its tree's return, linger hand-over, queued-root admission and its parent's children-first wait. This does not make the child closed in Dispatch. A stopped root needs its own person's todo or a todo from approval of its primary spec; a stopped member may also resume on its project's controller's todo"},
 	{Field: "StopSeq", Column: ColumnWithheld,
 		Reason: "the sequence, in the issue's own Dispatch event log, of the stop event or issue.stopped notice of the stop that holds it, or 0 before either is applied. A todo clears the hold only when it is later. It orders the daemon's own applies, and no reader acts on it"},
 }

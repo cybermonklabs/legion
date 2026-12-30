@@ -636,13 +636,27 @@ func TestADottedEdgeMachineIDIsOneTokenInEachEdgeName(t *testing.T) {
 	require.Equal(t, "_INBOX_envoy_edge_"+spelled, natsgrant.EdgeInboxPrefix(id))
 	require.Equal(t, "notifications.envoy.relayreply."+spelled, natsgrant.EdgeRelayReplyPrefix(id))
 	grant := edge(t, id, "PRIV")
-	require.Equal(t, []string{"_INBOX_envoy_edge_" + spelled + ".>", "notifications.envoy.deliver.*", "notifications.envoy.relayreply." + spelled + ".>"}, grant.Subscribe)
+	require.Equal(t, []string{"_INBOX_envoy_edge_" + spelled + ".>", "notifications.envoy.deliver.*", "notifications.envoy.relayreply." + spelled + ".>", "_INBOX_envoy._session_access_edge." + spelled + ".>"}, grant.Subscribe)
 	require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS."+bus.ListenerDurable(id))
 	require.Equal(t, "listener-"+spelled, bus.ListenerDurable(id))
 	for _, plain := range []string{"m", "example-hub", "edge_a-1", "EDGE"} {
 		require.Equal(t, "_INBOX_envoy_edge_"+plain, natsgrant.EdgeInboxPrefix(plain), "EdgeInboxPrefix(%q)", plain)
 		require.Equal(t, "notifications.envoy.relayreply."+plain, natsgrant.EdgeRelayReplyPrefix(plain), "EdgeRelayReplyPrefix(%q)", plain)
 	}
+}
+
+// A deployment copies its edge user's lists from the golden, so the golden writes a grant as Edge does.
+func TestTheEdgeGoldenIsTheEdgeGrant(t *testing.T) {
+	var golden struct {
+		MachineID   string   `json:"machine_id"`
+		Projects    []string `json:"projects"`
+		Publish     []string `json:"publish"`
+		Subscribe   []string `json:"subscribe"`
+		PublishDeny []string `json:"publish_deny"`
+	}
+	readJSON(t, "testdata/edge.golden.json", &golden)
+	require.Equal(t, edge(t, golden.MachineID, golden.Projects...),
+		natsgrant.Permissions{Publish: golden.Publish, Subscribe: golden.Subscribe, PublishDeny: golden.PublishDeny})
 }
 
 func TestEachEdgeMachineHoldsItsOwnInboxesAndReceipts(t *testing.T) {
