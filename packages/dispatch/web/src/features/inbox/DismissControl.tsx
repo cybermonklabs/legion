@@ -54,6 +54,7 @@ function ThreadPress({
   if (place === "head") {
     const press = heldPress(pending, onPress);
     return (
+      // biome-ignore lint/plugin/native-control: the card's own Dismiss control, now also its Mute: the head's control height and the link's ink on the page card; the design Button takes no className and draws its link in the page card's own ink
       <button
         {...props}
         aria-disabled={press["aria-disabled"]}

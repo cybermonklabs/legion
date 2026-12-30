@@ -284,7 +284,7 @@ export function AskRecordRow({
       {selected ? (
         <span
           aria-label={ASK_RECORD_WORDS.option_selected}
-          className={`-mx-0.5 flex h-5 items-center ${tones.tick}`}
+          className={`flex h-5 w-3 shrink-0 items-center justify-center ${tones.tick}`}
           role="img"
         >
           <Icon name="check" />
