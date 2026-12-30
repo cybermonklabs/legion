@@ -926,6 +926,8 @@ var RowSecurityClasses = RowSecurityList{
 	"word_questions":                   {Class: RowSecurityLink, Unfound: "it is the person's own question, and its project places it where its definition is gone", Key: "subject_project", NobodyWhen: "t.person is null and " + noneOf(wordQuestionSources), Parents: wordQuestionSources, Owner: `case when t.person is null then 'deployment' else 'person:' || t.person end`, Targets: secondProjectsOf(wordQuestionSources[:2]), EachTarget: true},
 	"write_suggestions":                {Class: RowSecurityLink, Parents: from{issueOf("source_issue_key"), documentOf("source_artifact_id"), askOf("source_ask_id")}, Targets: append(from{issueOf("suggested_issue_key"), rowOf("projects", `p.key = t.suggested_project_key`)}, withSecondProjects(itemNamed("suggested_kind", "suggested_id"))...), EachTarget: true},
 
+	"pull_request_window_check_first_reads": {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
+
 	"agent_tokens":                         {Class: RowSecurityServer, Holds: "the projects that a token is held to", Requests: true},
 	"artifact_version_pass_owed":           {Class: RowSecurityServer, Holds: "a document whose versions a worker owes a repack", Requests: true, Surface: "content"},
 	"artifact_version_pass_sweep":          {Class: RowSecurityServer, Holds: "the document that the version pass's sweep reached, with its progress and remaining row count", Surface: "content"},
@@ -1083,6 +1085,7 @@ var RowSecurityClasses = RowSecurityList{
 	"github_pending_links":                     {Class: RowSecurityNone},
 	"github_rate_limits":                       {Class: RowSecurityNone},
 	"graph_backfill_horizon":                   {Class: RowSecurityNone},
+	"index_build_declarations":                 {Class: RowSecurityNone},
 	"issue_facts_cursor":                       {Class: RowSecurityNone},
 	"machine_login_revocations":                {Class: RowSecurityNone},
 	"merge_bot_runner_event_failures":          {Class: RowSecurityNone},
@@ -1141,6 +1144,8 @@ var RowSecurityClasses = RowSecurityList{
 	"workflow_step_groups":                   {Class: RowSecurityOpen, View: true},
 	"workflow_step_order":                    {Class: RowSecurityOpen},
 	"workflow_task_attempt_inputs":           {Class: RowSecurityOpen},
+	"workflow_task_attempt_keys":             {Class: RowSecurityOpen},
+	"workflow_task_attempt_keys_fill":        {Class: RowSecurityOpen},
 	"workflow_task_attempts":                 {Class: RowSecurityOpen},
 	"workflow_task_carried_heads":            {Class: RowSecurityOpen},
 	"workflow_task_ci_failures":              {Class: RowSecurityOpen},
