@@ -193,6 +193,8 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   On a route whose query Dispatch decodes against its declaration, a new query key is reader-first too, because an older build refuses a key that the route does not declare (`400 QUERY_KEY_UNKNOWN`), unless the client answers that refusal with a read that the older build serves, as the `dispatch` command does for `reference` on a project's documents (`listProjectDocuments`).
   An older build ignores a request header that it does not know, so the agent history probe opts in with one.
   A continued issue list is an exception: one release both mints its token and reads it, so during a roll a reader whose next page reaches a process of the previous build gets `400 QUERY_KEY_UNKNOWN` and starts again from its first page.
+  Issue-tree cursors with `SourceArtifact` or `BranchDigest` are minted only after every serving process reads both members.
+  Once they are minted, rollback must retain that reader; a build that reads only `Source` and `Branch` cannot resume those checkpoints.
 
 - **Socket frames.**
   A subscribe frame's `resume` must refuse members it does not understand rather than ignore them, because dropping part of a resume token can restart a view at another point.
@@ -257,8 +259,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   The build before drops `g`, the generation, from a `dispatch_doc_head` payload, and this build reads a payload without it as the build before's.
   Both builds lock a document's room on one key, `hashtext` of the document, so this build's transaction locks and the build before's session locks exclude each other.
 
-- **Stored versions.**
-  Read version text only through `internal/dispatch/versions`: a delta row holds no `markdown`.
+- Read version text only through `internal/dispatch/versions`: a delta row holds no `markdown`.
   Put each new compatibility registration in a table of its own without a foreign key to `server_processes`, as version forms and rank lock order are, because a new column or such a key would lock the registry and wait for heartbeats.
   Keep version-form metadata separate from `artifact_versions` to avoid an `ALTER TABLE` lock that queues behind older readers; a foreign key would also lock that existing table.
 
@@ -319,13 +320,20 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 
 
 - **Operator commands.**
-  Run subcommands from an image at or above the rollback floor: they do not register, so fleet admission cannot exclude an unsafe operator binary.
+  Run subcommands from an image at or above the rollback floor because they do not register and fleet admission cannot exclude an unsafe operator binary.
   The one exception is `legion-envoy-v51.1.1`, whose own `migrate` runs while that release finishes the one-time fills of an older database ([Migrations](/legion/dispatch/running-dispatch/#migrations)).
-  A deployment step also needs an image that implements the subcommand; an older image exits 2 rather than serving.
-  Run `census` with `--store` for the [graph-store census](/legion/dispatch/server/store-census/); its no-flag form exits 2 and is not a migration check.
-  Run a file move only after the server rollout completes; `replaceUnderHold` lets an apply finish before that, so it cannot establish this ordering.
-  A restore that turns the bucket off instead runs with every server stopped ([Moving uploaded files to the bucket](/legion/dispatch/server/moving-uploaded-files/)).
-  Do not infer a file-backfill Job's completion from an apply returning when that Job carries `pulumi.com/skipAwait=true`.
+  A deployment step also needs an image that implements the subcommand.
+  An older image exits 2.
+  Run `census` with `--store` for the [graph-store census](/legion/dispatch/server/store-census/).
+  Its no-flag form exits 2 and does not check migrations.
+  Use the deployment's `backfill-files` Job only for a file move or restore.
+  Run that Job separately from schema migration.
+  Do not start the deployment's file-backfill Job while the rollout is on hold.
+  The apply can finish under a hold before the rollout is complete.
+  For a move, wait for the rollout to finish and confirm every serving process has the bucket configured.
+  To turn the bucket off, stop every server and run the restore with the bucket still configured for the command ([Moving uploaded files to the bucket](/legion/dispatch/server/moving-uploaded-files/)).
+  Confirm the restore Job succeeded before starting servers without the bucket setting.
+  Track Job completion separately because the deployment apply can finish before the Job does.
 
 In a same-source comparison, keep the control server unstamped: if both servers register the same commit, neither exercises paths that distinguish builds.
 For native two-build evidence, join each ordinary current consumption record to its build receipt by run, component, path and SHA-256, compare the receipt's commit with the commit checked out for the run, and reject a receipt with nonempty tree status.
@@ -336,10 +344,6 @@ The stamp is a commit that no release has, so every row still tells this tree fr
 
 A protection in the server's code, such as a generation, a hold or a lock, works fully only after builds that lack it have left, so avoid changing the guarded shape during the release that introduces it.
   For example, a build older than a loop's check of its lease generation ([Dispatch's architecture record](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/ARCHITECTURE.md)) neither advances nor checks one for that loop, so while a roll from it runs, a late write of its processes, or of a process that one of them took a lease from, still commits.
-
-Generation 9's retention durable covers every notification subject, including the GitHub continuous integration references and receipts that sessions read on their usual consumer.
-Generation 10 keeps the stream's `allow_batched` as the stream holds it, which a writer of generation 9 drops, and its retention durable `keep-to-max-age-g10` replaces `keep-to-max-age-g9`.
-An owning build leaves a stream stamped with a higher generation than its own as it is (`keepStream`).
 
 ## Native GitHub cost receipts
 

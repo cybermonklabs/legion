@@ -1,0 +1,14 @@
+# nats-session-path-number-zero-for-an-unread-path: a session whose path cannot be read reads as one that never moved.
+# package: ./internal/cipher/oauth/
+# must fail: TestAnIntrospectionThatAsksIsAnsweredTheStoredPathAndTheHubsJudgement/unread_table
+--- a/packages/envoy/internal/cipher/oauth/session_path.go
++++ b/packages/envoy/internal/cipher/oauth/session_path.go
+@@ -150,7 +150,7 @@
+ }
+ 
+ func (p *Provider) storedPath(ctx context.Context, answer oauthwire.Introspection) (stored sessionpath.Standing, differs []string) {
+-	unknown := sessionpath.Standing{Path: sessionpath.StoredUnknown, Problem: sessionpath.TryAgain}
++	unknown := sessionpath.Standing{Path: sessionpath.StoredUnknown, Place: new(int64), Problem: sessionpath.TryAgain}
+ 	if p.paths.Stored == nil {
+ 		return unknown, nil
+ 	}

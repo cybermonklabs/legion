@@ -154,6 +154,32 @@ func TestTheBackfillMendsWhatAnOlderPodWroteOfARun(t *testing.T) {
 			t.Errorf("the second backfill reports %#v for %s, want nothing written and nothing remaining", done, name)
 		}
 	}
+
+	unframed := olderPodRun(t, database, alice, "", "and one no frame answers?")
+	giveRunItsNode(t, database, unframed)
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		const value = `{"data": "In no row.", "name": "text", "sequence": 3}`
+		at := time.Now().UTC()
+		return graphstore.Write(ctx, tx, nil, []graphstore.Tuple{
+			graphstore.FrameTuple(framed, value, at), graphstore.FrameTuple(unframed, value, at),
+		})
+	}); err != nil {
+		t.Fatalf("state a frame no going_events row holds of runs %s and %s: %v", framed, unframed, err)
+	}
+	planted := storeCensusOf(t, database)
+	extra := censusKind(t, planted, graphstore.AttributeFrame)
+	for _, row := range []string{"frame " + framed + " 1", "frame " + framed + " 2"} {
+		if !hasDifference(extra.ReportedRows, row, "the row and its node disagree") {
+			t.Errorf("the census reads no difference at %s, whose run's node holds a frame no row does: %+v", row, extra.ReportedRows)
+		}
+	}
+	if !hasDifference(extra.ReportedNodes, "interaction "+unframed, "a live node no row projects") {
+		t.Errorf("the census reads no difference at run %s, whose node holds a frame and which has no row of one: %+v", unframed, extra.ReportedNodes)
+	}
+	if extra.RowDifferences != 2 || extra.NodeDifferences != 1 || planted.Differences() != 3 {
+		t.Errorf("the census reads %d row and %d node differences of frame and %d in all, want 2, 1 and 3: the two planted frames and nothing else",
+			extra.RowDifferences, extra.NodeDifferences, planted.Differences())
+	}
 }
 
 func hasDifference(found []Difference, at, cause string) bool {
@@ -210,6 +236,8 @@ func TestTheBackfillGivesEveryRunRecordedBeforeThisReleaseItsNode(t *testing.T) 
 		{"a person whose act names a session the server proved", model.Actor{Kind: "user", ID: "erin",
 			Act: &model.ActorAct{Session: "sess-erin"}}, "", []string{"Two."}, "person:erin"},
 		{"nobody", model.Actor{}, "", []string{"Three."}, ""},
+		{"a login padded and in mixed case", model.Actor{Kind: "user", ID: "  CaRoL  "}, "", nil, "person:carol"},
+		{"a login one letter from carol's", model.Actor{Kind: "user", ID: "karol"}, "", nil, "person:karol"},
 	}
 	ids := make([]string, len(runs))
 	for index, written := range runs {
@@ -276,9 +304,10 @@ func TestTheBackfillGivesEveryRunRecordedBeforeThisReleaseItsNode(t *testing.T) 
 	if err != nil {
 		t.Fatalf("read the alias tuples: %v", err)
 	}
-	want := []string{"person:alice recorded_as value:Alice", "session:sess-carol alias_of person:carol", "session:sess-erin alias_of person:erin"}
+	want := []string{"person:alice recorded_as value:Alice", "person:carol recorded_as value:  CaRoL  ",
+		"session:sess-carol alias_of person:carol", "session:sess-erin alias_of person:erin"}
 	if !slices.Equal(facts, want) {
-		t.Errorf("the backfill states the aliases %v, want %v", facts, want)
+		t.Errorf("the backfill states the aliases %q, want %q", facts, want)
 	}
 	var people, sessions []string
 	for kind, into := range map[string]*[]string{graphstore.KindPerson: &people, graphstore.KindSession: &sessions} {
@@ -290,15 +319,15 @@ func TestTheBackfillGivesEveryRunRecordedBeforeThisReleaseItsNode(t *testing.T) 
 			*into = append(*into, node.ID)
 		}
 	}
-	if !slices.Equal(people, []string{"alice", "carol", "dave", "erin"}) || !slices.Equal(sessions, []string{"sess-carol"}) {
-		t.Errorf("the backfill made person nodes %v and session nodes %v, want alice, carol, dave and erin, and sess-carol", people, sessions)
+	if !slices.Equal(people, []string{"alice", "carol", "dave", "erin", "karol"}) || !slices.Equal(sessions, []string{"sess-carol"}) {
+		t.Errorf("the backfill made person nodes %q and session nodes %q, want alice, carol, dave, erin and karol, and sess-carol", people, sessions)
 	}
 
 	requireTheCensusAfterTheBackfill(t, database, []checkedKind{
-		{graphstore.KindInteraction, 5, 5},
+		{graphstore.KindInteraction, 7, 7},
 		{"frame", 5, 4},
-		{graphstore.KindInteraction + "_visibility_state", 5, 5},
-		{graphstore.KindPerson, 4, 4},
+		{graphstore.KindInteraction + "_visibility_state", 7, 7},
+		{graphstore.KindPerson, 5, 5},
 		{graphstore.KindSession, 1, 1},
 	})
 }

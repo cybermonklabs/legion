@@ -168,7 +168,7 @@
     "suggestion": {
       "anyOf": [
         {
-          "$ref": "#/components/schemas/Suggestion"
+          "$ref": "#/components/schemas/SuggestionWithTrees"
         },
         {
           "type": "null"

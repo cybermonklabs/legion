@@ -19,6 +19,12 @@ export const MAX_COMMENT_MENTIONS = 10;
 
 export const SEARCH_QUERY_MAX = 1000;
 
+export const PRIORITY_SCHEDULING =
+  "Board rank orders admission, the merge window and the next issue. Numeric priority does not. " +
+  "These P0 effects remain until a later change retires them: P0 starts bypass ordinary start limits, subject to a separate P0 cap, " +
+  "and P0 work uses the high model-gateway class. " +
+  "A holder's resolved priority decides which cap counts it and which gateway class it gets. ";
+
 type SearchKindParameter = NonNullable<
   NonNullable<paths["/api/v1/search/results"]["get"]["parameters"]["query"]>["kind"]
 >[number];
@@ -47,6 +53,10 @@ export function isIssueStatus(value: string): value is IssueStatus {
 export type IssueStatus = (typeof ISSUE_STATUSES)[number];
 
 export const PROJECT_KEY_PATTERN = /^[A-Z][A-Z0-9]{1,9}$/;
+
+export const ISSUE_NUMBER_SHAPE = "[1-9][0-9]*";
+
+export const PROJECT_NUMBER_SHAPE = `${PROJECT_KEY_PATTERN.source.slice(1, -1)}-[0-9]+`;
 
 export const PATH_KEEPS_BYTES =
   "--path <file> in the CLI, under a name with a non-Markdown extension. If the name has no extension, use a path that does not end in .md or .markdown. A .md or .markdown name always imports as Markdown. Ignore trailing numeric extensions: rows.jsonl.1 uses .jsonl and Plan v1.2 has no extension";

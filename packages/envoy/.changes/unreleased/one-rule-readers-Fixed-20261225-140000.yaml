@@ -1,0 +1,61 @@
+kind: Fixed
+body: |-
+  The reader that tells code from text now gives the document parser's answer for tabs in
+  containers, empty list items, list markers that open no list after a paragraph or an indented
+  line, lists in footnotes, front matter, tables, blocks of HTML, and the lines around
+  a `:::` block.
+  It decides which mentions of a comment, a message, an ask or a document stand in code, so a mention
+  in such a text can gain or lose its link when the text is next indexed. The dashboard reads code by
+  the same rule, tables and blocks of HTML aside.
+  The check for a near copy finds an issue key in a title that writes it between letters of another
+  script, as `跟进INFRA-12的修复` does.
+  A pre-mortem's conversion reads its code blocks by Dispatch's one code rule, so a fence line that
+  carries an info string no longer closes a block, and a heading or a list item inside the block is
+  not read as a section or as a risk's early warning or prevention. The load test's `cluster.sh` takes an issue key and a project key only as Dispatch writes
+  them, so it refuses `CORE-0`, `INFRA-007` and a project key longer than ten characters.
+  `issue-list-run.sh` reads the project and issue keys of a seed by the same rule, and its new
+  `kinds-corpus` mode checks a seed's keys alone.
+  `card-questions.sh load` takes the documents it loads out of the one-source re-index queues and
+  ends that seed's document cursor, so a restarted server no longer deletes the loaded blocks.
+  Role visibility SQL derives its lowercase project segment from the shared project-key rule.
+  Pull-request attribution and Dispatch's text readers share generated key shapes through an
+  import-free leaf under internal/contracts, without a dependency cycle through webhook
+  normalization; the intake receiver explicitly includes that shared leaf.
+  Standalone module manifests classify their existing direct imports without changing dependency versions.
+  Issue-tree reads, including `view=plan`, include the display trees of each node's text and of its
+  known prose attributes only with `Dispatch-Trees: 1`, using one indexed document revision for
+  block text and rendering context.
+  With the same header, `GET /api/v1/reference-targets` and `GET /api/v2/reference-targets` give
+  `name_tree` on a member that names an ask, a comment, a message or a check result, as they do on
+  one that names a reasoning node. Every read of a comment, and the answer of a write of one,
+  gives a suggestion's `replace_with` its `replace_with_tree`; the repeat of a create with the same
+  idempotency key gives no trees. An event gives it at `trees["payload.suggestion.replace_with"]`.
+  With the same header, the decisions reads give the text of each block a decision shaped its
+  `text_tree`, and `GET /api/v1/issues/{key}/decisions` gives an entry `selected_trees` and each of
+  its readings `text_tree`; `GET /api/v2/comments/{id}/body` gives `body_tree` and each block's
+  `text_tree`, the reads of a run's report give `field_trees`, and `GET /api/v2/going-runs/{id}`
+  gives `words_tree`. An event also gives the tree of a review's reason, of an issue's components
+  reason, of the message or the block a reply answers, and of each label an answer chose.
+  The `name_tree` of a reference target that is a generated status comment, or a block of one, hides
+  the key and the status of an issue in a project that its reader may not see, as the target's name
+  already does.
+  A check appears under one reachable parent, and permanently unprojectable block addresses do not
+  cause endless index retries.
+  Telemetry refuses an issue key whose number is zero or starts with a zero before sending a query.
+  Every serialized tree occurrence and continuation cursor counts inside each page's byte limit.
+  Pages prepare candidates only as they reach admission, stop after the first nonfit and refuse
+  oversized display output before constructing its full expanded JSON.
+  Long document names no longer make the server return an unusable continuation.
+  Compact checkpoint readers normalize accepted artifact UUID spellings before database lookup.
+  An issue-tree cursor that names a document its reader may not see is refused as one that names a
+  document the issue does not hold, so a cursor written by hand no longer tells the two apart.
+  Continuations use the answering build's listing during a rolling release, not a shared
+  cross-build membership snapshot.
+  Current reference reads retain their container context while a rebuild is pending.
+  Document-owned reasoning branches resume their emitted cursors through the same visible-owner
+  rules as the forward tree walk, without exposing descendants of hidden or removed owners.
+  Document creation and upload store a version's task run starts from the tree they wrote, without
+  parsing the written Markdown again, also after a version that the same write queued.
+time: 2026-12-25T14:00:00Z
+custom:
+  Issue: INFRA-7366
