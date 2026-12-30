@@ -42,10 +42,9 @@ func TestAClosedChildCheckGetsOneQuestionFromItsOpenParentLive(t *testing.T) {
 	owner := r.token(failure.parent, claim.RoleArchitect)
 	r.rt.standsIn = func(token claim.Token) bool { return token != owner }
 	r.cfg.ControllerWakeInterval = time.Hour
-	const openingTask = "Watch the child issue's deployment."
 	serveFirstMessageGitHub(t, r, failure.parent, firstMessageLiveRepository)
 	r.seed(rigSeed{issue: failure.parent, phase: phase.Planning, role: claim.RoleArchitect,
-		task: openingTask, repository: "acme/widgets", branch: "main"})
+		task: "Watch the child issue's deployment.", repository: "acme/widgets", branch: "main"})
 	attached := make(chan *supervisor, 1)
 	r.bootWith(func(o *overrides) {
 		o.supervising = func(sup *supervisor, _ func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
@@ -62,9 +61,14 @@ func TestAClosedChildCheckGetsOneQuestionFromItsOpenParentLive(t *testing.T) {
 		return err == nil && state == notify.StateLive && holder == session
 	})
 	stored := r.d.stored(owner)
-	r.await("the architect to finish its opening task before the failure is routed", paneReady, func() bool {
+	var opened time.Time
+	r.await("the architect to finish a real turn before the failure is routed", paneReady, func() bool {
 		held := r.claim(owner)
-		return held.Session == session && claimHeldIn(held, supervise.StateIdle, stored) && turn.requestsHolding(openingTask) > 0
+		if held.Session != session || held.LastTurnEnd == nil || !claimHeldIn(held, supervise.StateIdle, stored) || turn.count() == 0 {
+			return false
+		}
+		opened = *held.LastTurnEnd
+		return true
 	})
 	failure.registerHolder(t, session)
 	if seen := turn.turnCount(); seen != 0 {
@@ -98,7 +102,8 @@ func TestAClosedChildCheckGetsOneQuestionFromItsOpenParentLive(t *testing.T) {
 	})
 	r.await("the parent architect to finish the failure turn in the same session", paneReady, func() bool {
 		held := r.claim(owner)
-		return held.Session == session && claimHeldIn(held, supervise.StateIdle, stored)
+		return held.Session == session && held.LastTurnEnd != nil && held.LastTurnEnd.After(opened) &&
+			claimHeldIn(held, supervise.StateIdle, stored)
 	})
 	if count := firstMessageInputCount(t, r, owner, failure.result); count != 1 || turn.turnCount() != 1 {
 		t.Fatalf("architect session %s saw the failure in %d transcript inputs and %d first model inputs, want one of each",
