@@ -108,8 +108,10 @@ func (b *batch) movePost(ctx context.Context, op NodeOperation, key nodeKey) err
 		changes = append(changes, b.tuple(key, graphstore.TuplePartOf, was.ToKind, was.ToID, false))
 	}
 	stays = stays || root && parent.kind == graphstore.KindIssue
-	if stays && op.After == "" {
-		return nil
+	if stays {
+		if there, err := b.standsThere(ctx, key, parent, op.Under, op.After); err != nil || there {
+			return err
+		}
 	}
 	position, err := b.place(ctx, key, parent, op.Under, op.After)
 	if err != nil {

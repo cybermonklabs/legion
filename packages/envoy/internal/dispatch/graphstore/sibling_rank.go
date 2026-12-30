@@ -3,6 +3,7 @@ package graphstore
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -136,30 +137,9 @@ func PlaceRank(ctx context.Context, q store.Queryer, place TreePlace, selfKind, 
 	if err != nil {
 		return "", false, err
 	}
-	lower, upper, found := "", "", place.First()
-	for _, sibling := range siblings {
-		if sibling.Kind == place.AfterKind && sibling.ID == place.AfterID && !(sibling.Kind == selfKind && sibling.ID == selfID) {
-			lower, found = sibling.Place, true
-		}
-	}
-	if place.AfterKind == "" {
-		found = true
-		for _, sibling := range siblings {
-			if !(sibling.Kind == selfKind && sibling.ID == selfID) && sibling.Place > lower {
-				lower = sibling.Place
-			}
-		}
-	}
+	lower, upper, found := placeBounds(siblings, place, selfKind, selfID)
 	if !found {
 		return "", false, nil
-	}
-	for _, sibling := range siblings {
-		if sibling.Kind == selfKind && sibling.ID == selfID {
-			continue
-		}
-		if sibling.Place > lower && (upper == "" || sibling.Place < upper) {
-			upper = sibling.Place
-		}
 	}
 	if upper == "" {
 		upper = SiblingPlaceTime(at, selfID)
@@ -179,6 +159,51 @@ func PlaceRank(ctx context.Context, q store.Queryer, place TreePlace, selfKind, 
 		key = rank.Between(key, upper)
 	}
 	return key, true, nil
+}
+
+// placeBounds are the places a node at place stands between, selfKind/selfID itself not counted: the
+// place of the node it comes after, empty for the first place, and that of the next node under the
+// parent, empty where none comes next. found is false as PlaceRank says.
+func placeBounds(siblings []Sibling, place TreePlace, selfKind, selfID string) (lower, upper string, found bool) {
+	found = place.First()
+	for _, sibling := range siblings {
+		if sibling.Kind == place.AfterKind && sibling.ID == place.AfterID && !(sibling.Kind == selfKind && sibling.ID == selfID) {
+			lower, found = sibling.Place, true
+		}
+	}
+	if place.AfterKind == "" {
+		found = true
+		for _, sibling := range siblings {
+			if !(sibling.Kind == selfKind && sibling.ID == selfID) && sibling.Place > lower {
+				lower = sibling.Place
+			}
+		}
+	}
+	if !found {
+		return "", "", false
+	}
+	for _, sibling := range siblings {
+		if sibling.Kind == selfKind && sibling.ID == selfID {
+			continue
+		}
+		if sibling.Place > lower && (upper == "" || sibling.Place < upper) {
+			upper = sibling.Place
+		}
+	}
+	return lower, upper, true
+}
+
+// StandsAt reports whether the node selfKind/selfID already stands at place, so that a write that
+// puts it there moves nothing. It is false where After names no node that stands under the parent.
+func StandsAt(ctx context.Context, q store.Queryer, place TreePlace, selfKind, selfID string) (bool, error) {
+	siblings, err := Siblings(ctx, q, place.ParentKind, place.ParentID)
+	if err != nil {
+		return false, err
+	}
+	lower, upper, found := placeBounds(siblings, place, selfKind, selfID)
+	return found && slices.ContainsFunc(siblings, func(sibling Sibling) bool {
+		return sibling.Kind == selfKind && sibling.ID == selfID && sibling.Place > lower && (upper == "" || sibling.Place < upper)
+	}), nil
 }
 
 func beginsTimePlace(key string) bool {

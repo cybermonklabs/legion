@@ -526,8 +526,10 @@ func (b *batch) change(ctx context.Context, op NodeOperation, key nodeKey, held 
 			}
 			changes = append(changes, b.tuple(key, graphstore.TuplePartOf, was.ToKind, was.ToID, false))
 		}
-		if stays && op.After == "" {
-			return nil
+		if stays {
+			if there, err := b.standsThere(ctx, key, parent, op.Under, op.After); err != nil || there {
+				return err
+			}
 		}
 		position, err := b.place(ctx, key, parent, op.Under, op.After)
 		if err != nil {
@@ -954,8 +956,7 @@ func currentValues(ctx context.Context, q store.Queryer, key nodeKey) (map[strin
 	return values, nil
 }
 
-func (b *batch) place(ctx context.Context, key, parent nodeKey, under, after string) (string, error) {
-	refused := refuse(apicode.UnderInput, "%s", AfterRefused(article(key.kind), under, after))
+func (b *batch) treePlace(ctx context.Context, key, parent nodeKey, under, after string) (graphstore.TreePlace, error) {
 	place := graphstore.TreePlace{ParentKind: parent.kind, ParentID: parent.id}
 	if after != "" {
 		if named, ok := b.treeNode(after); ok && named == parent || parent.kind == graphstore.KindIssue && after == under {
@@ -963,22 +964,47 @@ func (b *batch) place(ctx context.Context, key, parent nodeKey, under, after str
 		} else {
 			kind, id, ok, err := AfterNode(ctx, b.tx, b.issue, after)
 			if err != nil {
-				return "", err
+				return graphstore.TreePlace{}, err
 			}
 			if !ok {
-				return "", refused
+				return graphstore.TreePlace{}, afterRefused(key, under, after)
 			}
 			place.AfterKind, place.AfterID = kind, id
 		}
+	}
+	return place, nil
+}
+
+// standsThere reports whether key, which stands under parent, already stands where a move with after
+// puts it. An empty after leaves it where it stands.
+func (b *batch) standsThere(ctx context.Context, key, parent nodeKey, under, after string) (bool, error) {
+	if after == "" {
+		return true, nil
+	}
+	place, err := b.treePlace(ctx, key, parent, under, after)
+	if err != nil {
+		return false, err
+	}
+	return graphstore.StandsAt(ctx, b.tx, place, key.kind, key.id)
+}
+
+func (b *batch) place(ctx context.Context, key, parent nodeKey, under, after string) (string, error) {
+	place, err := b.treePlace(ctx, key, parent, under, after)
+	if err != nil {
+		return "", err
 	}
 	position, found, err := graphstore.PlaceRank(ctx, b.tx, place, key.kind, key.id, b.at)
 	if err != nil {
 		return "", err
 	}
 	if !found {
-		return "", refused
+		return "", afterRefused(key, under, after)
 	}
 	return position, nil
+}
+
+func afterRefused(key nodeKey, under, after string) error {
+	return refuse(apicode.UnderInput, "%s", AfterRefused(article(key.kind), under, after))
 }
 
 // AfterRefused is the refusal of an after that names no node standing right under the node under

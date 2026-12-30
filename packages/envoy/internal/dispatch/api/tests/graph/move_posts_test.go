@@ -364,3 +364,63 @@ func TestAMoveOfACommentNotEveryReaderReadsIsRefusedAsOneThatDoesNotExist(t *tes
 		}
 	}
 }
+
+// A move that names the place where the node stands already changes nothing and appends no event: a
+// question, a post or a requirement put right after the node it follows, or first where it is first.
+// So an agent's move of an accepted requirement to its own place leaves it accepted. A move one
+// place on does change it.
+func TestAMoveToWhereANodeStandsChangesNothing(t *testing.T) {
+	t.Parallel()
+	rig := newTreeOrderRig(t)
+	top := "dispatch://" + rig.issue
+	question, first, last := rig.ask(top, ""), rig.post("The first post.", top, ""), rig.post("The last post.", top, "")
+	rig.answer(question)
+	rules := []string{rig.rule(question, ""), rig.rule(question, ""), rig.rule(question, "")}
+	for _, address := range rules {
+		if node := rig.held(address); node.State != graphstore.StateSettled {
+			rig.write("accept "+address, "alice", nodeOp("settle", node))
+		}
+	}
+	roots, below := rig.order(top), rig.order(question)
+	if !slices.Contains(roots, question) || !slices.Equal(below, rules) {
+		t.Fatalf("control: the roots are %q and the nodes under the question %q", roots, below)
+	}
+	follows := func(address string) string {
+		if at := slices.Index(roots, address); at > 0 {
+			return roots[at-1]
+		}
+		return top
+	}
+	for _, tc := range []struct{ name, login, node, under, after string }{
+		{"a question after the root it follows", "alice", question, top, follows(question)},
+		{"a post after the root it follows", "alice", first, top, follows(first)},
+		{"the last post after the root it follows", nodeOperationsAgent, last, top, follows(last)},
+		{"the first root first", "alice", roots[0], top, top},
+		{"a person's accepted requirement after the one it follows", "alice", rules[1], question, rules[0]},
+		{"an agent's move of an accepted requirement after the one it follows", nodeOperationsAgent, rules[1], question, rules[0]},
+		{"an agent's move of the last accepted requirement", nodeOperationsAgent, rules[2], question, rules[1]},
+		{"an agent's move of the first accepted requirement", nodeOperationsAgent, rules[0], question, question},
+	} {
+		events, tuples := eventRows(t, rig), apitest.CountRows(t, rig.database, `select count(*) from graph_tuples`)
+		moved := rig.write(tc.name, tc.login, moveOp(tc.node, tc.under, "after", tc.after))[0]
+		if slices.Contains(rules, tc.node) && moved.State != graphstore.StateSettled {
+			t.Errorf("%s left it %s, want it accepted as it was", tc.name, moved.State)
+		}
+		if got := eventRows(t, rig) - events; got != 0 {
+			t.Errorf("%s appended %d events, want none", tc.name, got)
+		}
+		if got := apitest.CountRows(t, rig.database, `select count(*) from graph_tuples`) - tuples; got != 0 {
+			t.Errorf("%s wrote %d tuples, want none", tc.name, got)
+		}
+	}
+	rig.wantOrder("after the moves in place", top, roots...)
+	rig.wantOrder("after the moves in place", question, below...)
+
+	events := eventRows(t, rig)
+	moved := rig.write("an agent moves the first requirement after the second", nodeOperationsAgent, moveOp(rules[0], question, "after", rules[1]))[0]
+	if got := eventRows(t, rig) - events; got != 1 || moved.State != graphstore.StateProposed {
+		t.Errorf("control: an agent's move of an accepted requirement one place on appended %d events and left it %s, want one event and it proposed", got, moved.State)
+	}
+	rig.wantOrder("after a move one place on", question, rules[1], rules[0], rules[2])
+	rig.refused("a move after a node of another parent", rig.send("alice", moveOp(rules[1], question, "after", first)), http.StatusBadRequest, "UNDER_INPUT")
+}

@@ -17,8 +17,8 @@ import (
 // the author session of each requirement and check it names, which holds no claim; an agent's
 // reaches the issue's topic alone, which it marks quiet, so it wakes nobody, its own author and the
 // claimant included. A move of a question or a post wakes nobody either: a person's write that does
-// nothing else is quiet, and one that also changes a requirement wakes whom that change wakes, and
-// not the author of the question or the post.
+// nothing else is quiet, and one that also changes a requirement wakes whom that change wakes: the
+// author of the question or the post only as the issue's claimant or that requirement's author.
 func TestANodeChangedReachesTheClaimantTheSpecAndEachNodesAuthorForAPersonsActAlone(t *testing.T) {
 	t.Parallel()
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -31,6 +31,7 @@ func TestANodeChangedReachesTheClaimantTheSpecAndEachNodesAuthorForAPersonsActAl
 		claimantTopic = "notifications.agent.session-claimant"
 		proposerTopic = "notifications.agent.session-proposer"
 		writerTopic   = "notifications.agent.session-writer"
+		posterTopic   = "notifications.agent.session-poster"
 	)
 	issue := new("T-1")
 	changed := func(actor model.Actor, act string, authors ...model.Actor) model.Event {
@@ -138,6 +139,12 @@ func TestANodeChangedReachesTheClaimantTheSpecAndEachNodesAuthorForAPersonsActAl
 			claim: &claimant,
 			event: withMoves(changed(alice, model.NodeActEdited, alice), "comment"),
 			want:  []string{issueTopic, claimantTopic},
+		},
+		{
+			name:  "a person's move of the claimant's own post beside her edit of her own requirement reaches the claimant once, for the requirement",
+			claim: &poster,
+			event: withMoves(changed(alice, model.NodeActEdited, alice), "comment"),
+			want:  []string{issueTopic, posterTopic},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
