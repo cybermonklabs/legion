@@ -107,6 +107,7 @@ var createProofAuxiliary = []createProofTables{
 	{"the history or the revision of a change", []string{
 		"going_run_events", "going_events", "project_access_changes", "project_privacy_preparations",
 		"design_gate_changes", "design_gate_publications", "writing_check_events", "delivery_rank_*_revisions", "issue_role_holder_revisions",
+		"question_document_removals",
 	}},
 	{"a setting", []string{
 		"new_issue_settings", "issue_components", "issue_task_progress_rules", "project_rank_orders",
