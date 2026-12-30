@@ -122,6 +122,10 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 		}
 	}
 	defer store.ReportDeadline(ctx, a.s.log(), goingCallTime, "the write of a command run's approved row")
+	var sights goingplan.Sights
+	if goingplan.IsCall(request.Tool) {
+		sights = a.goingRowSights(ctx, request)
+	}
 	guard, err := a.s.serializeGoingWrites(ctx, request.Run)
 	if err != nil {
 		return none, goingWorkerError(agentwire.CallCall, request.Run, err)
@@ -146,6 +150,9 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 	if err != nil {
 		return none, goingWorkerError(agentwire.CallCall, request.Run, err)
 	}
+	if goingplan.IsCall(row.Tool) {
+		backend.lookups.Sights = sights
+	}
 	if plan.State == "approved" && row.State == "unknown" && goingplan.IsCall(row.Tool) {
 		return a.finishUnknownCall(ctx, request, goingplan.Landing{Plan: plan.Number, Row: row.Number, Step: request.Step, Call: request.Call})
 	}
@@ -156,7 +163,6 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 	if err != nil {
 		return none, goingWorkerError(agentwire.CallCall, request.Run, err)
 	}
-	created := make(map[int]string)
 	for _, l := range landings {
 		sameRow := l.Plan == plan.Number && l.Row == row.Number
 		sameKey := l.Step == request.Step && l.Call == request.Call
@@ -174,10 +180,8 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 		if sameRow || sameKey {
 			return denied("the row or the call key has already run")
 		}
-		if l.Plan == plan.Number && l.Effect != nil && (l.Effect.Kind == "create" || l.Effect.Kind == "made") {
-			created[l.Row] = l.Effect.Item
-		}
 	}
+	created := goingCreatedRecords(plan.Number, landings)
 	if plan.State != "approved" || row.State != "approved" {
 		return denied("this row is not approved for execution")
 	}

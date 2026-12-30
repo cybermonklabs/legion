@@ -3,6 +3,7 @@ package goingplan
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -193,5 +194,58 @@ func TestACallRowNamesARecordAnEarlierChangeMakes(t *testing.T) {
 	}
 	if _, err := ResolveCreates(callRow(t, 1, string(patch)), map[int]string{}); err == nil {
 		t.Error("a change whose earlier change made nothing was sent")
+	}
+}
+
+func TestAReviewOfCallRowsReadsOnlyWhatItSawBeforeItsTransaction(t *testing.T) {
+	t.Parallel()
+	world := newCallWorld(t)
+	ctx := context.Background()
+	edit := callRow(t, 0, `{"method":"PATCH","path":"/api/v2/comments/c1","body":{"body":"New words."}}`)
+	post := callRow(t, 1, `{"method":"POST","path":"/api/v2/issues/DEMO-1/comments","body":{"body":"x"}}`)
+	var err error
+	for _, row := range []*Row{&edit, &post} {
+		if row.Observation, err = Observe(ctx, world.lookups(), *row, nil); err != nil {
+			t.Fatalf("observe %s: %v", row.Arguments, err)
+		}
+		row.Editable, row.State = row.Observation.Editable, "waiting"
+	}
+	plan := Plan{Number: 1, State: "waiting", Rows: []Row{edit, post}}
+	ticks := []Tick{{Row: 0, Tick: new(true), Values: map[string]json.RawMessage{"body": json.RawMessage(`"Better words."`)}}, {Row: 1, Tick: new(true)}}
+	sights := Sights{}
+	sights.SeeReview(ctx, world.lookups(), plan, ticks)
+	if len(sights) != 3 {
+		t.Fatalf("the review saw %d calls, want each row and the edited one", len(sights))
+	}
+	inside := world.lookups()
+	inside.Sights = sights
+	reads := len(world.reads)
+	world.records["/api/v2/comments/c1"] = `{"id":"c1","body":"Moved after the sight."}`
+	for _, row := range plan.Rows {
+		if err := CheckVisibility(ctx, inside, row); err != nil {
+			t.Errorf("a row the person saw is refused inside the transaction: %v", err)
+		}
+	}
+	edited, err := editRow(edit, ticks[0].Values, nil)
+	if err != nil {
+		t.Fatalf("edit the row: %v", err)
+	}
+	if _, err := Observe(ctx, inside, edited, nil); err != nil {
+		t.Errorf("the edited row the review saw is refused inside the transaction: %v", err)
+	}
+	if len(world.reads) != reads {
+		t.Errorf("the check inside the transaction read %v, want no read of its own", world.reads[reads:])
+	}
+	unseen := callRow(t, 2, `{"method":"PATCH","path":"/api/v2/comments/c1","body":{"body":"Unseen words."}}`)
+	if _, err := Observe(ctx, inside, unseen, nil); !errors.Is(err, ErrUnseen) {
+		t.Errorf("a row the review did not see answered %v, want ErrUnseen", err)
+	}
+	if err := CheckVisibility(ctx, inside, unseen); !errors.Is(err, ErrUnseen) {
+		t.Errorf("the visibility of a row the review did not see answered %v, want ErrUnseen", err)
+	}
+	hidden := callRow(t, 3, `{"method":"POST","path":"/api/v2/issues/HIDDEN-1/comments","body":{"body":"x"}}`)
+	sights.See(ctx, world.lookups(), hidden)
+	if err := CheckVisibility(ctx, inside, hidden); err == nil || errors.Is(err, ErrUnseen) {
+		t.Errorf("a row whose record the person could not read answered %v inside the transaction, want the refusal its read gave", err)
 	}
 }

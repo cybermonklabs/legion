@@ -25,6 +25,7 @@ type Lookups struct {
 	Document  func(ctx context.Context, issue, artifact string) (canonicalIssue, artifactID string, err error)
 	Catalogue *goingapi.Catalogue
 	Get       func(ctx context.Context, target string) (int, json.RawMessage, error)
+	Sights    Sights
 }
 
 // Call describes a request; Translate never sends it. A nil Body means no body. Keyed says the

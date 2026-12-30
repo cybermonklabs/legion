@@ -30,8 +30,6 @@ type planBackend struct {
 	writer     issueWriter
 	lookups    goingplan.Lookups
 	issues     map[string]model.Issue
-	answers    map[string]agentwire.CallAnswer
-	readOnly   bool
 }
 
 func (s *server) goingPlanBackend(ctx context.Context, q queryer, person model.Actor) (*planBackend, error) {
@@ -56,16 +54,7 @@ func (s *server) goingPlanReader(ctx context.Context, q queryer, person model.Ac
 }
 
 func (b *planBackend) get(ctx context.Context, target string) (int, json.RawMessage, error) {
-	answer, held := b.answers[target]
-	switch {
-	case !held && b.readOnly:
-		return 0, nil, goingplan.Refusal{Reason: "the record this change names was not read before the review; read the plan and review it again"}
-	case !held:
-		answer = b.server.serveAgentRead(ctx, resolvedCaller{actor: b.person, human: b.person.Credential == personCredential}, target)
-		if b.answers != nil {
-			b.answers[target] = answer
-		}
-	}
+	answer := b.server.serveAgentRead(ctx, resolvedCaller{actor: b.person, human: b.person.Credential == personCredential}, target)
 	if answer.Cut {
 		return 0, nil, fmt.Errorf("the read of a change's target ran past %d bytes", agentwire.CallBodyLimit)
 	}

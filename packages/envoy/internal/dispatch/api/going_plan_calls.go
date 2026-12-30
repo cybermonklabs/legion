@@ -267,3 +267,41 @@ func (s *server) keepCallReversal(ctx context.Context, id, login string, signIn 
 	}
 	return tx.Commit(ctx)
 }
+
+func goingCreatedRecords(plan int, landings []goingplan.Landing) map[int]string {
+	created := make(map[int]string)
+	for _, l := range landings {
+		if l.Plan == plan && l.Effect != nil && (l.Effect.Kind == "create" || l.Effect.Kind == "made") {
+			created[l.Row] = l.Effect.Item
+		}
+	}
+	return created
+}
+
+func (a *AgentListener) goingRowSights(ctx context.Context, request agentwire.CallRequest) goingplan.Sights {
+	sights := goingplan.Sights{}
+	pool := a.s.deps.Store.Pool
+	caller, refused := a.authorizeCallOn(ctx, pool, request, false)
+	if refused != nil {
+		return sights
+	}
+	plan, err := goingplan.PlanOf(ctx, pool, request.Run, model.CanonicalLogin(caller.actor.ID))
+	if err != nil || plan == nil || plan.Number != request.Row.Plan || request.Row.Row < 0 || request.Row.Row >= len(plan.Rows) {
+		return sights
+	}
+	landings, err := goingplan.Landings(ctx, pool, request.Run)
+	if err != nil {
+		return sights
+	}
+	backend, err := a.s.goingPlanBackend(ctx, pool, caller.actor)
+	if err != nil {
+		return sights
+	}
+	row := plan.Rows[request.Row.Row]
+	rows := []goingplan.Row{row}
+	if resolved, err := goingplan.ResolveCreates(row, goingCreatedRecords(plan.Number, landings)); err == nil {
+		rows = append(rows, resolved)
+	}
+	sights.See(ctx, backend.lookups, rows...)
+	return sights
+}

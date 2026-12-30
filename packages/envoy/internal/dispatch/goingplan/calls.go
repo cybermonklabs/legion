@@ -1,9 +1,11 @@
 package goingplan
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -105,6 +107,13 @@ func callOperation(lookups Lookups, call goingapi.Call) (goingapi.Operation, map
 }
 
 func observeCall(ctx context.Context, lookups Lookups, row Row) (Observation, error) {
+	if lookups.Sights != nil {
+		sight, err := lookups.Sights.of(row)
+		if err != nil {
+			return Observation{}, err
+		}
+		return sight.Observation, sight.Shown
+	}
 	call, err := parseCall(row.Arguments)
 	if err != nil {
 		return Observation{}, err
@@ -240,6 +249,13 @@ func translateCall(lookups Lookups, row Row) (Call, error) {
 }
 
 func checkCallVisibility(ctx context.Context, lookups Lookups, row Row) error {
+	if lookups.Sights != nil {
+		sight, err := lookups.Sights.of(row)
+		if err != nil {
+			return err
+		}
+		return sight.Visible
+	}
 	call, err := parseCall(row.Arguments)
 	if err != nil {
 		return err
@@ -460,4 +476,76 @@ func undoCall(operation goingapi.Operation, values map[string]string, before map
 		undo.Body = nil
 	}
 	return undo, nil
+}
+
+// ErrUnseen is a check of a call row whose record was not read before the transaction it runs in
+// opened. The row moved since: the plan is read and the check made again.
+var ErrUnseen = errors.New("the record this change names was not read before its check")
+
+// Sight is what the person's reads of a call row's record answered before a transaction opened:
+// whether the record may be seen, and the row as it shows it. A read runs through the router, which
+// takes a pooled connection of its own, so a review or an approved row reads each call row's
+// record before it holds one, and inside its transaction answers the row from its sight.
+type Sight struct {
+	Visible     error
+	Observation Observation
+	Shown       error
+}
+
+// Sights are the sights of call rows by the rows' arguments. Lookups that hold them answer each
+// call row from them and read nothing.
+type Sights map[string]Sight
+
+// See reads, as the person, the record of each call row given, through lookups that hold no
+// sights.
+func (s Sights) See(ctx context.Context, lookups Lookups, rows ...Row) {
+	lookups.Sights = nil
+	for _, row := range rows {
+		if !IsCall(row.Tool) {
+			continue
+		}
+		key := sightKey(row.Arguments)
+		if _, seen := s[key]; seen {
+			continue
+		}
+		sight := Sight{Visible: checkCallVisibility(ctx, lookups, row)}
+		sight.Observation, sight.Shown = observeCall(ctx, lookups, row)
+		s[key] = sight
+	}
+}
+
+// SeeReview reads the record of each call row of the plan, and of each row as the ticks edit it,
+// so that the review runs on these sights.
+func (s Sights) SeeReview(ctx context.Context, lookups Lookups, plan Plan, ticks []Tick) {
+	s.See(ctx, lookups, plan.Rows...)
+	for _, tick := range ticks {
+		if tick.Row < 0 || tick.Row >= len(plan.Rows) || len(tick.Values) == 0 || !IsCall(plan.Rows[tick.Row].Tool) {
+			continue
+		}
+		if edited, err := editCall(plan.Rows[tick.Row], tick.Values); err == nil {
+			s.See(ctx, lookups, edited)
+		}
+	}
+}
+
+func (s Sights) of(row Row) (Sight, error) {
+	sight, seen := s[sightKey(row.Arguments)]
+	if !seen {
+		return Sight{}, ErrUnseen
+	}
+	return sight, nil
+}
+
+func sightKey(arguments json.RawMessage) string {
+	decoder := json.NewDecoder(bytes.NewReader(arguments))
+	decoder.UseNumber()
+	var value any
+	if err := decoder.Decode(&value); err != nil {
+		return string(arguments)
+	}
+	canonical, err := json.Marshal(value)
+	if err != nil {
+		return string(arguments)
+	}
+	return string(canonical)
 }
