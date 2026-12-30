@@ -23,6 +23,7 @@ go_library(
         "objects.go",
         "people.go",
         "pointer_check.go",
+        "post_names.go",
         "read.go",
         "reasoning.go",
         "scope.go",
