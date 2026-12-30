@@ -26,10 +26,10 @@ struct local { u64 busy; u32 chunk, prog; u64 resume; u64 inside[8]; };
 struct slot { _Atomic u32 busy; u32 nr; u64 path, before; u32 chunk, turn; u64 rest[4]; };       // a call that began; busy: the thread that makes it
 struct memo { _Atomic u64 hash, note; };
 struct chunk { char name[24]; _Atomic u32 hits[KINDS], notes[KINDS], again[KINDS]; u32 pad[3]; }; // counts of one program that was started
-struct note { u32 len; u8 kind, done; u16 mode; u32 prog, chunk, tid; int res; u16 at, path; u32 pad; u64 hash, before, after, st[6]; char text[]; };
+struct note { u32 len; u8 kind, done; u16 pad; u32 prog, chunk, tid; int res; u16 at, path; u32 mode; u64 hash, before, after, st[6]; char text[]; };
 struct ring { _Atomic u64 head; u64 pad[7]; };
 struct shared {
-  _Atomic u64 writes; u64 pad[7];
+  _Atomic u64 writes, epoch; u64 pad[6];  // epoch: with each new one the table of what is known begins empty
   char own[256]; u32 ownlen, usememo; u64 pad2[7];
   struct ring ring[RINGS];
   _Atomic u64 full;

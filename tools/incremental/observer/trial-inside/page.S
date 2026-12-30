@@ -81,6 +81,13 @@ boot2:
   syscall
   cmp $0x110000,%rax
   jne bad
+  mov $0x110000,%edi # a process that this one forks finds nothing here: it is another one, and its first call has to stop
+  mov $0x1000,%esi
+  mov $18,%edx
+  mov $28,%eax
+  syscall
+  test %eax,%eax
+  jnz bad
   movabs $0x200000000000,%rdi
   mov $SHAREDLEN,%rsi
   mov $3,%edx

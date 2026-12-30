@@ -51,7 +51,7 @@ static struct slot *claim(u32 tid) {
 // Notes one look, unless this program noted the same look with the same answer before. Says whether there was room.
 static int note(int kind, u32 mode, const char *at, u32 atlen, const char *path, u32 pathlen, int res, const u64 *st, u64 before, u64 after, u32 tid, int *told) {
   struct chunk *c = &S->chunk[L->chunk];
-  u64 h = hash(hash(mix(mix(0, (u64)kind << 32 | mode), L->prog), at, atlen), path, pathlen) | 1;
+  u64 h = hash(hash(mix(mix(0, (u64)kind << 32 | mode), L->prog | __atomic_load_n(&S->epoch, __ATOMIC_ACQUIRE) << 32), at, atlen), path, pathlen) | 1;
   // Only the recorder writes this table, once it has judged a note: what is in it needs no further one.
   int is_own = S->ownlen && (atlen ? atlen >= S->ownlen && same(at, S->own, S->ownlen) : pathlen >= S->ownlen && same(path, S->own, S->ownlen));
   if (S->usememo) for (u32 i = 0; i < 16; i++) {
@@ -65,7 +65,7 @@ static int note(int kind, u32 mode, const char *at, u32 atlen, const char *path,
     if (n->kind != kind || n->mode != mode || n->prog != L->prog || n->at != atlen || n->path != pathlen || !same(n->text, at, atlen) || !same(n->text + atlen, path, pathlen)) break; // two paths with one number: noted each time
     int is_same = n->res == res;
     for (int k = 0; k < 6; k++) is_same &= n->st[k] == st[k];
-    if (is_same && !is_own) { __atomic_fetch_add(&c->hits[kind], 1, RELAXED); return 1; }
+    if (is_same && (!is_own || (res == 0 && st[1]))) { __atomic_fetch_add(&c->hits[kind], 1, RELAXED); return 1; } // an own path that is absent is noted each time: a stranger can have made and taken away what was ours
     if (is_same) __atomic_fetch_add(&c->again[kind], 1, RELAXED); // own: the recorder has to see it each time
     break;
   }

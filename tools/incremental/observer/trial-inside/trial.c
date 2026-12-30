@@ -1,5 +1,5 @@
 // trial.c: starts a program with the recorder's filter and serves its stops. A trial, no product code.
-// trial -m plain|filter|stop|page [-c NS: each note costs the recorder that much more] [-g FILE: one recorder for all who name it: they pay one after another] [-o TABLE] [-t THREADS] [-w PREFIX: own, never remembered] [-n: nothing is remembered] [-d: open door] [-l: say each stopped look] -- PROGRAM ...
+// trial -m plain|filter|stop|page [-c NS: each note costs the recorder that much more] [-g FILE: one recorder for all who name it: they pay one after another] [-o TABLE] [-t THREADS] [-w PREFIX: own, never remembered] [-n: nothing is remembered] [-e: the table lapses at each new link and each move of a directory or a link] [-d: open door] [-l: say each stopped look] -- PROGRAM ...
 #define _GNU_SOURCE
 #include "inside.h"
 #include <elf.h>
@@ -33,7 +33,7 @@ static const int INSIDE[] = {SYS_newfstatat, SYS_openat, SYS_open, SYS_stat, SYS
 #define MANY(x) (sizeof(x) / sizeof *(x))
 #define MAGIC_PATCH 0x0ffffff3
 enum { PLAINMODE, FILTER, STOP, PAGE } mode = PAGE;
-static int listener, memfd, says, door;
+static int listener, memfd, says, door, lapses;
 static struct shared *S;
 static u8 *code;
 static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1e6 + t.tv_nsec / 1e3; }
@@ -234,13 +234,21 @@ static int set_up(struct seccomp_notif *q) {
   for (int i = 0; i < 256 && !p; i++) { int was = pending[i].tid; if ((was == 0 || (kill(was, 0) && errno == ESRCH)) && __atomic_compare_exchange_n(&pending[i].tid, &was, tid, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) p = &pending[i]; }
   if (!p) { refused[7]++; return 0; }
   int fd = memory(tid);
-  *p = (struct pending){tid, ip, {0}, sizeof BOOT1, q->data.nr, m, base, from};
+  p->at = ip; p->len = sizeof BOOT1; p->nr = q->data.nr; p->m = m; p->base = base; p->from = from; // never the whole of it: that would give the place away for a moment
   if (fd < 0 || pread(fd, p->old, p->len, ip) != p->len || pwrite(fd, BOOT1, p->len, ip) != p->len) { refused[4]++; if (fd >= 0) close(fd); p->tid = 0; return 0; }
   close(fd);
   state[tid] = 1 | 8; // before the thread goes on: another one of ours can hear of its next step first
   struct seccomp_notif_addfd add = {.id = q->id, .flags = SECCOMP_ADDFD_FLAG_SEND, .srcfd = memfd};
   if (ioctl(listener, SECCOMP_IOCTL_NOTIF_ADDFD, &add) < 0) { fd = memory(tid); if (fd >= 0) { if (pwrite(fd, p->old, p->len, ip) < 0) {} close(fd); } refused[7]++; p->tid = 0; return errno == ENOENT; }
   return 1;
+}
+static _Atomic u64 forked;
+/// Says to a process whose notes these are, while it is held and surely there. What it notes has this number.
+static int number(int tid, int prog, u64 resume) {
+  u32 chunk = nchunks++ % CHUNKS; snprintf(S->chunk[chunk].name, 24, "%s", programs[prog].name);
+  struct local l = {.busy = 0, .chunk = chunk, .prog = prog, .resume = resume};
+  for (u32 i = 0; i < MANY(INSIDE); i++) l.inside[INSIDE[i] / 64] |= 1ull << (INSIDE[i] % 64);
+  return poke(tid, LOCAL, &l, sizeof l);
 }
 static void finish(struct seccomp_notif *q, struct seccomp_notif_resp *r) {
   int tid = q->pid; struct pending *p = 0;
@@ -250,11 +258,8 @@ static void finish(struct seccomp_notif *q, struct seccomp_notif_resp *r) {
   if (pwrite(fd, p->old, p->len, p->at) != p->len) { if (gone(q->id)) { killed++; if (fd >= 0) close(fd); p->tid = 0; return; } fprintf(stderr, "trial: the old code of %d is not back\n", tid); _exit(9); }
   patch(q->id, tid, fd, p->m, p->base, 0, 0);
   close(fd);
-  int prog = name_of(tid); u32 chunk = nchunks++ % CHUNKS;
-  snprintf(S->chunk[chunk].name, 24, "%s", programs[prog].name);
-  struct local l = {.busy = 0, .chunk = chunk, .prog = prog, .resume = p->at - 2};
-  for (u32 i = 0; i < MANY(INSIDE); i++) l.inside[INSIDE[i] / 64] |= 1ull << (INSIDE[i] % 64);
-  if (!poke(tid, LOCAL, &l, sizeof l)) { if (gone(q->id)) { killed++; p->tid = 0; return; } fprintf(stderr, "trial: %d has no area\n", tid); _exit(9); }
+  int prog = name_of(tid);
+  if (!number(tid, prog, p->at - 2)) { if (gone(q->id)) { killed++; p->tid = 0; return; } fprintf(stderr, "trial: %d has no area\n", tid); _exit(9); }
   program[tid] = prog; state[tid] = 1 | 2;
   *r = (struct seccomp_notif_resp){.id = q->id, .val = p->nr};
   setups++; setup_ns += (u64)((now() - p->from) * 1e3);
@@ -292,7 +297,7 @@ static void drain(void) {
     int how = is_same ? SAME : is_own ? OWN_MOVED : MOVED;
     if (how == MOVED && strncmp(path, "/proc/", 6)) { static int k_; if (k_ < 8) snprintf(movedpath[k_++], 300, "%s %s res %d, saw %lu %lu %lo %lu %lu %lu, found %lu %lu %o %lu %lu %lu: %.120s", programs[n->prog].name, n->kind == K_OPEN ? "open" : n->kind == K_LIST ? "list" : "stat", n->res, n->st[0], n->st[1], n->st[2], n->st[3], n->st[4], n->st[5], s.st_dev, s.st_ino, s.st_mode, s.st_size, s.st_mtim.tv_sec * 1000000000ull + s.st_mtim.tv_nsec, s.st_ctim.tv_sec * 1000000000ull + s.st_ctim.tv_nsec, path); }
     compared[n->kind][how]++;
-    if (S->usememo && is_same && !is_own) for (u32 j = 0; j < 16; j++) {
+    if (S->usememo && is_same && (!is_own || (n->res == 0 && n->st[1]))) for (u32 j = 0; j < 16; j++) {
       struct memo *one = &S->memo[(n->hash >> 20 ^ j) & (MEMO - 1)]; u64 there = atomic_load(&one->hash);
       if (there && there != n->hash) continue;
       atomic_store(&one->note, (u64)((char *)n - (char *)S)); atomic_store(&one->hash, n->hash); break;
@@ -313,6 +318,20 @@ static void bury(void) {
 static void *polls(void *_) { for (int i = 0;; i++) { usleep(500); drain(); if (i % 10 == 0) bury(); } return 0; }
 static void crashed(int s) { char t[] = "trial: signal 00 in the recorder\n"; t[14] += s / 10; t[15] += s % 10; if (write(2, t, sizeof t - 1) < 0) {} _exit(9); }
 
+static _Atomic u64 lapsed[3];
+/// What this call can turn a path to: a new link, or a directory or link that is moved. The table ends before it goes on.
+static void lapse(struct seccomp_notif *q) {
+  int nr = q->data.nr, is_link = nr == SYS_symlink || nr == SYS_symlinkat || nr == SYS_mount;
+  if (!is_link && nr != SYS_rename && nr != SYS_renameat && nr != SYS_renameat2) return;
+  if (!is_link) {
+    char path[4400], name[4096] = ""; u64 at = q->data.args[nr == SYS_rename ? 0 : 1]; int dir = nr == SYS_rename ? AT_FDCWD : (int)q->data.args[0];
+    struct iovec a = {name, 4095}, b = {(void *)at, 4096 - (at & 4095)}; if (b.iov_len > 4095) b.iov_len = 4095;
+    ssize_t n = process_vm_readv(q->pid, &a, 1, &b, 1, 0); if (n == (ssize_t)b.iov_len && !memchr(name, 0, n)) { a.iov_base = name + n; a.iov_len = 4095 - n; b.iov_base = (void *)(at + n); b.iov_len = 4095 - n; if (process_vm_readv(q->pid, &a, 1, &b, 1, 0) < 0) {} }
+    if (name[0] == '/') snprintf(path, sizeof path, "%s", name); else if (dir == AT_FDCWD) snprintf(path, sizeof path, "/proc/%d/cwd/%s", q->pid, name); else snprintf(path, sizeof path, "/proc/%d/fd/%d/%s", q->pid, dir, name);
+    struct stat s; if (lstat(path, &s) == 0 && !S_ISDIR(s.st_mode) && !S_ISLNK(s.st_mode)) return;
+  }
+  lapsed[is_link ? 0 : 1]++; if (lapses) atomic_fetch_add(&S->epoch, 1);
+}
 static void *serve(void *_) {
   for (;;) {
     struct seccomp_notif q = {0}; struct seccomp_notif_resp r = {0};
@@ -330,7 +349,7 @@ static void *serve(void *_) {
     }
     if (!(s & 1)) { // the first stop of this thread or of a new program
       u64 magic = 0; struct local l;
-      if (mode == PAGE && peek(tid, CODE, &magic, 8) && !memcmp(&magic, "INSIDE01", 8)) { s = 1 | 2; if (peek(tid, LOCAL, &l, sizeof l)) program[tid] = l.prog; }
+      if (mode == PAGE && peek(tid, CODE, &magic, 8) && !memcmp(&magic, "INSIDE01", 8)) { s = 1 | 2; if (peek(tid, LOCAL, &l, sizeof l)) { program[tid] = l.prog; if (!l.prog) { program[tid] = name_of(tid); number(tid, program[tid], 0); forked++; } } }
       else { program[tid] = name_of(tid); s = 1; if (mode == PAGE && set_up(&q)) continue; if (mode == PAGE) s |= 4; }
       state[tid] = s;
     }
@@ -345,6 +364,7 @@ static void *serve(void *_) {
       char path[256] = ""; struct iovec a = {path, 255}, b = {(void *)q.data.args[1], 255}; if (process_vm_readv(tid, &a, 1, &b, 1, 0) < 0) { a.iov_len = b.iov_len = 32; if (process_vm_readv(tid, &a, 1, &b, 1, 0) < 0) {} }
       fprintf(stderr, "stopped: %s %s \"%s\"%s at %lx\n", programs[program[tid]].name, nr == SYS_openat ? "openat" : "newfstatat", path, is_sent ? " (sent by the page)" : "", ip & 4095);
     }
+    if (mode == PAGE) lapse(&q);
     __atomic_fetch_add(&S->writes, is_sent, __ATOMIC_RELEASE);
   answer:
     ioctl(listener, SECCOMP_IOCTL_NOTIF_SEND, &r);
@@ -353,11 +373,11 @@ static void *serve(void *_) {
 
 int main(int count, char **args) {
   int opt, nthreads = 4; const char *out = 0; S = 0; char own[256] = ""; int memo = 1;
-  while ((opt = getopt(count, args, "+m:o:t:w:c:g:ndl")) > 0) switch (opt) {
+  while ((opt = getopt(count, args, "+m:o:t:w:c:g:ndle")) > 0) switch (opt) {
     case 'm': mode = !strcmp(optarg, "plain") ? PLAINMODE : !strcmp(optarg, "filter") ? FILTER : !strcmp(optarg, "stop") ? STOP : PAGE; break;
     case 'o': out = optarg; break; case 't': nthreads = atoi(optarg); break; case 'w': { char *w = !strcmp(optarg, "@") ? getenv("TMPDIR") : optarg; char real[4096]; if (w && realpath(w, real)) snprintf(own, 256, "%.255s", real); break; }
     case 'c': charge = atoll(optarg); break; case 'g': { int g = open(optarg, O_RDWR | O_CREAT | O_CLOEXEC, 0600); if (g < 0 || ftruncate(g, 4096)) return 69; gate = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, g, 0); break; }
-    case 'n': memo = 0; break; case 'd': door = 1; break; case 'l': says = 1; break; default: return 64;
+    case 'n': memo = 0; break; case 'd': door = 1; break; case 'e': lapses = 1; break; case 'l': says = 1; break; default: return 64;
   }
   args += optind;
   if (mode == PLAINMODE) { execvp(args[0], args); return 127; }
@@ -430,7 +450,7 @@ int main(int count, char **args) {
   static const char *KIND[] = {"stat", "lstat", "open", "list", "access", "readlink", "getcwd", "sigaction", "fstat by path"};
   for (int i = 0; i < CHUNKS; i++) if (S->chunk[i].name[0]) for (int k = 0; k < KINDS; k++) if (S->chunk[i].hits[k] | S->chunk[i].notes[k]) fprintf(o, "inside\t%s\t%s\t%u\t%u\t%u\n", S->chunk[i].name, KIND[k], S->chunk[i].hits[k], S->chunk[i].notes[k], S->chunk[i].again[k]);
   for (int i = 0; i < nprograms; i++) for (int nr = 0; nr < 512; nr++) for (int w = 0; w < 3; w++) if (counts[i][nr][w]) fprintf(o, "stopped\t%s\t%d\t%s\t%u\n", programs[i].name, nr, w == 0 ? "own" : w == 1 ? "sent" : "nopage", counts[i][nr][w]);
-  fprintf(o, "charged\t%lu\n", (u64)charged); fprintf(o, "drain_ms\t%.0f\nunfinished_when_read\t%lu\n", drain_ns / 1e6, unfinished);
+  fprintf(o, "forked_and_numbered\t%lu\n", (u64)forked); fprintf(o, "links_made\t%lu\ndirectories_and_links_moved\t%lu\n", (u64)lapsed[0], (u64)lapsed[1]); fprintf(o, "charged\t%lu\n", (u64)charged); fprintf(o, "drain_ms\t%.0f\nunfinished_when_read\t%lu\n", drain_ns / 1e6, unfinished);
   for (int k = 0; k < KINDS; k++) if (compared[k][0] + compared[k][1] + compared[k][2]) fprintf(o, "compared\t%s\t%lu\t%lu\t%lu\n", KIND[k], compared[k][SAME], compared[k][OWN_MOVED], compared[k][MOVED]);
   for (int i = 0; i < 8; i++) if (movedpath[i][0]) fprintf(o, "moved\t%s\t\n", movedpath[i]);
   static const char *TOLD[] = {"", "young", "made up", "full"};
