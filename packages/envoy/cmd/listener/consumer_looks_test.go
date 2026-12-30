@@ -20,7 +20,7 @@ func unansweredCreate(name string, reading uint64) bus.SessionConsumerStep {
 
 func TestAnAnsweredCreateOutlastsTheOpenCreatesThatTheListenerKeeps(t *testing.T) {
 	t.Parallel()
-	const sessionID = "ses_kept_creates"
+	const sessionID, limit = "ses_kept_creates", 256
 	var counted []string
 	looks := &consumerLooks{
 		relays:    func(string) (bool, relayCancelReason, uint64) { return true, relayCancelUnknown, 1 },
@@ -37,14 +37,14 @@ func TestAnAnsweredCreateOutlastsTheOpenCreatesThatTheListenerKeeps(t *testing.T
 		{Kind: bus.ConsumerReplaced, Prior: bus.SessionConsumerStart{Redeliver: true}}, answered,
 	}}
 	looks.look(sessionID, pass)
-	for reading := range uint64(2 * openCreatesKept) {
+	for reading := range uint64(2 * limit) {
 		looks.look(sessionID, consumerLook{by: lookRestart, relay: relay, runID: "run-1", steps: []bus.SessionConsumerStep{sends(20 + reading)}})
 	}
-	if kept := len(looks.seen[sessionID].creates); kept != openCreatesKept+1 {
-		t.Errorf("the listener keeps %d creates, want the answered one and the last %d open ones", kept, openCreatesKept)
+	if kept := len(looks.seen[sessionID].creates); kept != limit+1 {
+		t.Errorf("the listener keeps %d creates, want the answered one and the last %d open ones", kept, limit)
 	}
-	if kept := len(relay.creates); kept != openCreatesKept+1 {
-		t.Errorf("the relay keeps %d creates, want the answered one and the last %d open ones", kept, openCreatesKept)
+	if kept := len(relay.creates); kept != limit+1 {
+		t.Errorf("the relay keeps %d creates, want the answered one and the last %d open ones", kept, limit)
 	}
 	looks.look(sessionID, consumerLook{by: lookRepair, start: bus.SessionConsumerStart{Name: "s-kept", CreatedAt: at(2)}})
 	if want := []string{consumerRestartRedeliver}; !slices.Equal(counted, want) {
@@ -70,9 +70,10 @@ func TestAnOlderCreatePastTheKeptOnesIsForgotten(t *testing.T) {
 		byAnEarlierRelay = "an earlier relay"
 		byARepair        = "a repair"
 	)
+	const limit = 256
 	const oldReading, createReading, laterReading, startReading = 5, 10, 20, 30
 	for _, maker := range []string{byItsEarlierRun, byAnEarlierRelay, byARepair} {
-		for _, later := range []int{openCreatesKept - 1, openCreatesKept} {
+		for _, later := range []int{limit - 1, limit} {
 			t.Run(fmt.Sprintf("made by %s, %d later creates with no answer", maker, later), func(t *testing.T) {
 				t.Parallel()
 				p := newWalkProduct(&walkWorld{bound: true, entry: walkHere, order: 1})
@@ -109,7 +110,7 @@ func TestAnOlderCreatePastTheKeptOnesIsForgotten(t *testing.T) {
 				if maker == byAnEarlierRelay {
 					record.boundary = startReading
 				}
-				if later < openCreatesKept {
+				if later < limit {
 					record.reading = createReading
 					switch maker {
 					case byItsEarlierRun:
