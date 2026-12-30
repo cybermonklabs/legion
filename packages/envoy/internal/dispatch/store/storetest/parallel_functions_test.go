@@ -26,6 +26,7 @@ var unsafeWithReason = map[string]string{
 	"dispatch_search_items(text,text,tsquery,text[],text[],text,text,timestamp with time zone,timestamp with time zone,text,integer,tid[],text[],jsonb)": "" +
 		"it executes SQL that it builds, with title checks and BM25 scoring that are not parallel safe",
 	"dispatch_lock_going_inputs(uuid,text[],text[],uuid[],uuid[])": "it takes ordered key share locks and advisory locks",
+	"dispatch_search_coverage_viewer_upkeep(text,text[])":          "it calls search_upkeep_issue_classes(text[]), which is not parallel safe",
 }
 
 func unsafeReasons(t *testing.T) map[string]string {

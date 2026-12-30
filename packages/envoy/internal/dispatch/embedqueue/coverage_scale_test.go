@@ -143,6 +143,7 @@ type statePoint struct {
 	visible, pages int64
 	share          float64
 	recount        countsRun
+	filtered       time.Duration
 }
 
 type coverageScalePoint struct {
@@ -347,6 +348,8 @@ func measureCoverageAtScale(t *testing.T, admin *pgx.Conn, server string, scale 
 		measured.recount = timeRecount(t, timer, stage+": the recount", counts)
 		t.Logf("%s: the whole recount took %s", stage, measured.recount)
 		_, heads := requireMainsAnswerFor(t, database, stage+", after the recount", state.identity)
+		measured.filtered = timeFilteredCount(t, database, stage, state.identity)
+		t.Logf("%s: the filtered count took %s", stage, inMilliseconds(measured.filtered))
 		if i == 0 {
 			var report []string
 			for _, row := range heads {
@@ -362,10 +365,66 @@ func measureCoverageAtScale(t *testing.T, admin *pgx.Conn, server string, scale 
 	}
 	recounts := make([]string, len(scaleStates))
 	for i, state := range scaleStates {
-		recounts[i] = "state " + state.name + " recount " + point.states[i].recount.String()
+		recounts[i] = "state " + state.name + " recount " + point.states[i].recount.String() + ", filtered count " + inMilliseconds(point.states[i].filtered)
 	}
 	fmt.Printf("coverage-scale: scale %s, %d items: initial recount %s; %s\n", scale.text, point.items, point.initial, strings.Join(recounts, "; "))
 	return point
+}
+
+const filteredCountProjects = 50
+
+func timeFilteredCount(t *testing.T, database *store.Store, stage, identity string) time.Duration {
+	t.Helper()
+	tx := beginSnapshot(t, database)
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	mustExec(t, tx, `set local statement_timeout = 0`)
+	want, _ := mainRouteRowsOf(t, tx, identity)
+	viewer := store.Viewer{Person: "corpus", Open: true, Sees: []string{"CORPUS", "PRIVATE"}}
+	for n := 1; len(viewer.Sees) < filteredCountProjects; n++ {
+		viewer.Sees = append(viewer.Sees, "OTHER"+strconv.Itoa(n))
+	}
+	var took time.Duration
+	var got []string
+	inSavepoint(t, tx, func(savepoint pgx.Tx) {
+		becomeCaller(t, savepoint, viewer)
+		var private bool
+		if err := savepoint.QueryRow(t.Context(), `select public.dispatch_privacy_active()`).Scan(&private); err != nil || !private {
+			t.Fatalf("%s: dispatch_privacy_active() answers %t (%v), want the corpus's private project to make it true", stage, private, err)
+		}
+		started := time.Now()
+		report, err := keptCallerCoverage.query(t.Context(), savepoint, identity)
+		took = time.Since(started)
+		if err != nil {
+			t.Fatalf("%s: the filtered count: %v", stage, err)
+		}
+		got, _ = reportRowsOf(report)
+	})
+	if !slices.Equal(got, want) {
+		t.Errorf("%s: the filtered count differs from main's statement:\n  %s\nmain's:\n  %s", stage, strings.Join(got, "\n  "), strings.Join(want, "\n  "))
+	}
+	var body string
+	if err := tx.QueryRow(t.Context(), `select prosrc from pg_catalog.pg_proc
+		where pronamespace = 'public'::regnamespace and proname = 'dispatch_search_coverage_viewer_kept'`).Scan(&body); err != nil {
+		t.Fatalf("%s: read the statement of dispatch_search_coverage_viewer_kept: %v", stage, err)
+	}
+	inSavepoint(t, tx, func(savepoint pgx.Tx) {
+		if err := store.SetViewer(t.Context(), savepoint, viewer); err != nil {
+			t.Fatalf("%s: set the viewer: %v", stage, err)
+		}
+		if err := planCoverage(t.Context(), savepoint); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := savepoint.Query(t.Context(), `explain (analyze, buffers) `+body, identity)
+		if err != nil {
+			t.Fatalf("%s: explain the filtered count's statement: %v", stage, err)
+		}
+		plan, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("%s: read the filtered count's plan: %v", stage, err)
+		}
+		t.Logf("%s: the plan of the filtered count's statement, dispatch_search_coverage_viewer_kept, as its owner:\n%s", stage, strings.Join(plan, "\n"))
+	})
+	return took
 }
 
 func rebuildWindowIndexes(t *testing.T, database *store.Store, stage string) []windowIndexBuild {
@@ -634,6 +693,14 @@ func judgeCoverageScale(t *testing.T, scales []coverageScale, points []coverageS
 	}
 
 	var failures []string
+	for _, point := range points {
+		for i, state := range scaleStates {
+			if filtered := point.states[i].filtered; point.scale.value <= 1 && filtered > coverageStatementTimeout {
+				failures = append(failures, fmt.Sprintf("the filtered count at scale %s, %s in state %s, passes coverageStatementTimeout, %v",
+					point.scale.text, inMilliseconds(filtered), state.name, coverageStatementTimeout))
+			}
+		}
+	}
 	longest, longestState := largest.initial.whole, "initial"
 	for i, state := range scaleStates {
 		if recount := largest.states[i].recount.whole; recount > longest {
@@ -663,8 +730,8 @@ func judgeCoverageScale(t *testing.T, scales []coverageScale, points []coverageS
 		if state.changeEmbedder {
 			summary += fmt.Sprintf("%d and %d vectors dropped for %s, ", a.dropped, b.dropped, state.identity)
 		}
-		summary += fmt.Sprintf("statistics recording %.3f and %.3f of the pages all-visible, whole recount %s and %s",
-			a.share, b.share, inMilliseconds(a.recount.whole), inMilliseconds(b.recount.whole))
+		summary += fmt.Sprintf("statistics recording %.3f and %.3f of the pages all-visible, filtered count %s and %s against coverageStatementTimeout %v, whole recount %s and %s",
+			a.share, b.share, inMilliseconds(a.filtered), inMilliseconds(b.filtered), coverageStatementTimeout, inMilliseconds(a.recount.whole), inMilliseconds(b.recount.whole))
 		t1, t2 := float64(a.recount.whole), float64(b.recount.whole)
 		if !(s2 > s1) || !(t2 > t1) {
 			states = append(states, summary+", no fit: the whole recount does not grow")

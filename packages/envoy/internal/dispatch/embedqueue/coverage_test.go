@@ -164,6 +164,8 @@ func seedItems(t *testing.T, q querier, project string) seededItems {
 	return items
 }
 
+type windowEnqueue func(t *testing.T, q querier, kind, ownerKey, suffix, text string, covers ...string)
+
 func enqueueWindow(t *testing.T, q querier, kind, ownerKey, suffix, text string, covers ...string) {
 	t.Helper()
 	mustExec(t, q, `select embeddings_enqueue_window($1, $2, $3, $4)`, kind, ownerKey+"#"+suffix, text, covers)
@@ -171,14 +173,19 @@ func enqueueWindow(t *testing.T, q querier, kind, ownerKey, suffix, text string,
 
 func seedEveryKind(t *testing.T, q querier, project string) int {
 	t.Helper()
+	return seedEveryKindWith(t, q, project, enqueueWindow)
+}
+
+func seedEveryKindWith(t *testing.T, q querier, project string, enqueue windowEnqueue) int {
+	t.Helper()
 	items := seedItems(t, q, project)
-	enqueueWindow(t, q, "document_block", items.document, "b1", "notes.md\n\n# Latest — naïve café", "b1")
-	enqueueWindow(t, q, "comment_block", "comment/"+items.comment, "b1",
+	enqueue(t, q, "document_block", items.document, "b1", "notes.md\n\n# Latest — naïve café", "b1")
+	enqueue(t, q, "comment_block", "comment/"+items.comment, "b1",
 		"Ünïcödé title — 日本語 ✓ 🚀\n\n"+strings.Repeat("ü long comment ", 2500), "b1")
-	enqueueWindow(t, q, "ask_part", "ask/"+items.unanswered, "b1", "Ship it?\n\nShip it?\n\nYes\n\nNo", "b1", "b2", "b3")
-	enqueueWindow(t, q, "ask_part", "ask/"+items.answered, "b1",
+	enqueue(t, q, "ask_part", "ask/"+items.unanswered, "b1", "Ship it?\n\nShip it?\n\nYes\n\nNo", "b1", "b2", "b3")
+	enqueue(t, q, "ask_part", "ask/"+items.answered, "b1",
 		"Which region?\n\nWhich region?\n\nus\n\neu\n\neu — eu, for latency", "b1", "b2", "b3", "b4")
-	enqueueWindow(t, q, "message_block", "message/"+items.message, "b1", "Ünïcödé title — 日本語 ✓ 🚀\n\nMessage — ✉", "b1")
+	enqueue(t, q, "message_block", "message/"+items.message, "b1", "Ünïcödé title — 日本語 ✓ 🚀\n\nMessage — ✉", "b1")
 	return 6
 }
 

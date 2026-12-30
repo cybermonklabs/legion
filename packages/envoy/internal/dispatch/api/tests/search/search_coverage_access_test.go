@@ -77,6 +77,28 @@ func coverageBody(t *testing.T, handler http.Handler, path string) string {
 	return response.Body.String()
 }
 
+func requireTheOwnersReport(t *testing.T, stage string, owners, requests http.Handler) {
+	t.Helper()
+	for _, path := range coveragePaths {
+		answered := false
+		for range 5 {
+			before := coverageBody(t, owners, path)
+			got := coverageBody(t, requests, path)
+			if after := coverageBody(t, owners, path); before != after {
+				continue
+			}
+			answered = true
+			if got != before {
+				t.Errorf("%s, %s: the request role's report differs from the owner's:\n%s\nwant:\n%s", stage, path, got, before)
+			}
+			break
+		}
+		if !answered {
+			t.Fatalf("%s, %s: the owner's report changed between its two reads in each of 5 tries", stage, path)
+		}
+	}
+}
+
 func TestSearchCoverageAnswersThroughTheRequestRoleUnderItsOwnerRule(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Admins: []string{apitest.AccessAdmin}})
@@ -91,29 +113,9 @@ func TestSearchCoverageAnswersThroughTheRequestRoleUnderItsOwnerRule(t *testing.
 	requests := coverageOnRequests(t, f, served, requestStore)
 	apitest.SeedExec(t, database, "close the report's sources to requests", closeTheCoverageSources)
 
-	for _, stage := range []string{"every project public", "HIDDEN private"} {
-		if stage == "HIDDEN private" {
-			f.MakePrivate(t, "HIDDEN")
-		}
-		for _, path := range coveragePaths {
-			answered := false
-			for range 5 {
-				before := coverageBody(t, handler, path)
-				got := coverageBody(t, requests, path)
-				if after := coverageBody(t, handler, path); before != after {
-					continue
-				}
-				answered = true
-				if got != before {
-					t.Errorf("%s, %s: the request role's report differs from the owner's:\n%s\nwant:\n%s", stage, path, got, before)
-				}
-				break
-			}
-			if !answered {
-				t.Fatalf("%s, %s: the owner's report changed between its two reads in each of 5 tries", stage, path)
-			}
-		}
-	}
+	requireTheOwnersReport(t, "every project public", handler, requests)
+	f.MakePrivate(t, "HIDDEN")
+	requireTheOwnersReport(t, "HIDDEN private", handler, requests)
 	for _, path := range coveragePaths {
 		refused := apitest.DispatchRequest(t, requests, http.MethodGet, path, nil, apitest.AccessFull)
 		if refused.Code != http.StatusNotFound || !strings.Contains(refused.Body.String(), "this credential may not read every project") {
@@ -123,11 +125,5 @@ func TestSearchCoverageAnswersThroughTheRequestRoleUnderItsOwnerRule(t *testing.
 
 	apitest.SeedExec(t, database, "drop the kept count triggers", kepttriggers.DropSQL)
 	apitest.ApplySearchUpkeep(t, database)
-	for _, path := range coveragePaths {
-		coverageBody(t, handler, path)
-		response := apitest.DispatchRequest(t, requests, http.MethodGet, path, nil, apitest.AccessOwner)
-		if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), `"SEARCH_COVERAGE_NOT_FILLED"`) {
-			t.Errorf("%s through the request role with no kept rows: status=%d body=%s, want 503 SEARCH_COVERAGE_NOT_FILLED", path, response.Code, response.Body.String())
-		}
-	}
+	requireTheOwnersReport(t, "the search upkeep, HIDDEN private", handler, requests)
 }

@@ -32,7 +32,9 @@
 -- no vector), the next begins with white space and the next was embedded by
 -- coverage_corpus.foreign_identity; every other row is embedded at its text. Every 1,000th issue
 -- from the seventh has a title that begins with a space, and the next one a title that begins
--- outside ASCII.
+-- outside ASCII. Every item is of the project CORPUS, which is public. A second project, PRIVATE,
+-- is private and holds no item, so that a request caller's count reads as it does once a project
+-- is private (dispatch_privacy_active), and still counts every item for a caller who sees both.
 --
 -- Disk. Every vector is the zero vector and the vector column is stored EXTENDED here, so a
 -- vector compresses to under 100 bytes instead of 6 KB out of line: the coverage statements read
@@ -151,7 +153,9 @@ begin
 end
 $$;
 
-insert into projects (key, name, default_assignee) values ('CORPUS', 'Coverage corpus', 'corpus');
+insert into projects (key, name, default_assignee, visibility) values
+  ('CORPUS', 'Coverage corpus', 'corpus', 'public'),
+  ('PRIVATE', 'A private project of no item', 'corpus', 'private');
 
 insert into issues (key, project_key, number, title, created_by, rank, created_at, updated_at)
 select 'CORPUS-' || i, 'CORPUS', i,
@@ -172,8 +176,8 @@ from coverage_corpus_plan c
 cross join generate_series(1, c.issues) i;
 
 -- Each spec's four earlier versions: three pooled texts under the spec's heading.
-insert into artifact_versions (artifact_id, number, markdown, mime, size)
-select md5('primary:' || i)::uuid, n, version.markdown, 'text/markdown', octet_length(version.markdown)
+insert into artifact_versions (artifact_id, number, markdown, mime, size, project_key)
+select md5('primary:' || i)::uuid, n, version.markdown, 'text/markdown', octet_length(version.markdown), 'CORPUS'
 from coverage_corpus_plan c
 cross join generate_series(1, c.issues) i
 cross join generate_series(1, 4) n
@@ -189,8 +193,8 @@ cross join lateral (
 -- many characters, then short of as many characters as the cut has bytes beyond the size (each
 -- at least one byte, so the text is then at most the size), then padded to the size with spaces
 -- where a multi-byte character fell in what was cut.
-insert into artifact_versions (artifact_id, number, markdown, mime, size)
-select md5('primary:' || i)::uuid, 5, spec.markdown, 'text/markdown', octet_length(spec.markdown)
+insert into artifact_versions (artifact_id, number, markdown, mime, size, project_key)
+select md5('primary:' || i)::uuid, 5, spec.markdown, 'text/markdown', octet_length(spec.markdown), 'CORPUS'
 from coverage_corpus_plan c
 cross join generate_series(1, c.issues) i
 cross join lateral (
@@ -217,8 +221,8 @@ select md5('other:' || d)::uuid, 'CORPUS-' || (1 + (d * 7) % c.issues), 'doc-' |
 from coverage_corpus_plan c
 cross join generate_series(1, ceil(greatest(c.versions - 5 * c.issues, 0) / 10.0)::int) d;
 
-insert into artifact_versions (artifact_id, number, markdown, mime, size)
-select md5('other:' || (1 + (g - 1) / 10))::uuid, 1 + (g - 1) % 10, pool.t, 'text/markdown', octet_length(pool.t)
+insert into artifact_versions (artifact_id, number, markdown, mime, size, project_key)
+select md5('other:' || (1 + (g - 1) / 10))::uuid, 1 + (g - 1) % 10, pool.t, 'text/markdown', octet_length(pool.t), 'CORPUS'
 from coverage_corpus_plan c
 cross join generate_series(1, greatest(c.versions - 5 * c.issues, 0)) g
 join coverage_corpus_pool pool on pool.p = (g * 13) % 20000;
@@ -229,12 +233,16 @@ insert into artifact_version_counts (artifact_id, version_count)
 select a.id, (select count(*) from artifact_versions v where v.artifact_id = a.id)
 from artifacts a;
 
--- The issue rows, as embeddings_enqueue_issue writes them, embedded at their current text.
+-- The issue rows, as embeddings_enqueue_issue writes them, embedded at their current text. Every row
+-- of embeddings and of artifact_versions holds the protection keys that a finished key fill leaves:
+-- its item's project, and no project, owner or party that its text names.
 insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding,
-                        next_attempt_at, embedded_at, created_at, pending_since, project_key)
+                        next_attempt_at, embedded_at, created_at, pending_since, project_key,
+                        subject_project, target_project_keys, target_owner_required, target_parties)
 select 'issue', i.key, item.text, item.hash, item.hash, current_setting('coverage_corpus.identity'),
        (select v from coverage_corpus_vector),
-       i.created_at, i.created_at + interval '1 minute', i.created_at, i.created_at, i.project_key
+       i.created_at, i.created_at + interval '1 minute', i.created_at, i.created_at, i.project_key,
+       i.project_key, '{}', false, '{}'
 from issues i
 cross join lateral (select issue_embedding_text(i.title, issue_embedding_spec(i.key)) as text) built
 cross join lateral (select built.text, encode(sha256(convert_to(built.text, 'UTF8')), 'hex') as hash) item;
@@ -242,7 +250,8 @@ cross join lateral (select built.text, encode(sha256(convert_to(built.text, 'UTF
 -- The window rows, each in its state (the header says which share is in which).
 insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding,
                         attempt_count, confirmed_failures, dead, dead_model,
-                        next_attempt_at, embedded_at, created_at, pending_since, covers, project_key)
+                        next_attempt_at, embedded_at, created_at, pending_since, covers, project_key,
+                        subject_project, target_project_keys, target_owner_required, target_parties)
 select w.kind, w.id, w.text, w.hash,
        case when w.state in ('pending', 'dead') then null else w.hash end,
        case w.state
@@ -260,7 +269,7 @@ select w.kind, w.id, w.text, w.hash,
        case when w.state in ('pending', 'dead') then null else now() - interval '2 days' end,
        now() - interval '30 days',
        case when w.state in ('pending', 'dead') then now() else now() - interval '3 days' end - make_interval(secs => w.g % 86400),
-       array['b' || w.g], 'CORPUS'
+       array['b' || w.g], 'CORPUS', 'CORPUS', '{}', false, '{}'
 from (
   select k.kind, g, row_state.state,
          k.owner || md5(k.kind || ':' || (g / 8))::uuid || '#b' || g as id,
