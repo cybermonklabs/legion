@@ -1,0 +1,114 @@
+name: Tester schedules
+run-name: 'INFRA-8612 Codex container line-before-record · a21bec7944e23b3b57a82a45167f4a55bc2cc113 · 8192-line-before-record'
+on:
+  push:
+    branches: ['scratch/INFRA-8612-tester-codex-container-8192-line-before-record']
+permissions:
+  contents: read
+cache-mode: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.sha }}
+  cancel-in-progress: false
+defaults:
+  run:
+    shell: bash
+jobs:
+  codex-container:
+    if: ${{ true }}
+    name: Codex container line-before-record
+    runs-on: ubuntu-24.04
+    cache-mode: read
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: '6f90503e3f4825be9691d4cb628b4b544c9665a0'
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: packages/daemon/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - name: Install existing prerequisites and pinned standard encryption
+        run: |
+          mkdir -m 700 "$RUNNER_TEMP/codex-raw"
+          sudo apt-get update >/dev/null
+          sudo apt-get install -y --no-install-recommends tmux socat postgresql-client jq age=1.1.1-1ubuntu0.24.04.3 >/dev/null
+          python3 -c 'import sys; assert sys.version_info >= (3, 11)'
+          if [ 'line-before-record' = idle ]; then
+            test "$(git grep -l -F LEGION_HOST_RECORDS_PROOF_DIR -- packages/claude-envoy | wc -l)" -eq 0 || {
+              echo 'Idle baseline requires plain product without proof hooks.' >&2; exit 2;
+            }
+          fi
+          age --encrypt --recipient 'age1nlrk0euwychjjvgwhmuyekf68n0fjqwf3lmmtspj697634k0a5uqwk36jt' --output "$RUNNER_TEMP/age-recipient-check.age" /dev/null
+          dpkg-query -W age > "$RUNNER_TEMP/codex-raw/encryption-tool.txt"
+          sha256sum "$(command -v age)" >> "$RUNNER_TEMP/codex-raw/encryption-tool.txt"
+          docker version
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - run: bun packages/contracts/scripts/gen-api.ts
+      - name: Prepare isolated PostgreSQL and exact fixture binaries
+        run: |
+          docker run -d --name replacement-pg --cpus 2 --memory 2g --shm-size 1g -p 127.0.0.1::5432 -e POSTGRES_PASSWORD=host-records-private \
+            ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442 postgres -c max_connections=400
+          for _ in $(seq 180); do
+            docker exec replacement-pg pg_isready -h 127.0.0.1 -U postgres && break
+            sleep 0.5
+          done
+          docker exec replacement-pg pg_isready -h 127.0.0.1 -U postgres
+          port=$(docker port replacement-pg 5432/tcp)
+          echo "LEGION_TEST_PG_DSN=postgres://postgres:host-records-private@127.0.0.1:${port##*:}/postgres?sslmode=disable" >> "$GITHUB_ENV"
+          b=$RUNNER_TEMP/bins; mkdir -p "$b"
+          go -C packages/envoy build -o "$b/natsd" ./internal/testnats/cmd/natsd
+          go -C packages/envoy build -o "$b/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
+          go -C packages/envoy build -o "$b/calloutd" ./internal/testnats/cmd/calloutd
+          go -C packages/envoy build -ldflags '-X main.presenceIntervalBuild=2s' -o "$b/envoy-listener" ./cmd/listener
+          go -C packages/envoy build -tags testhooks -o "$b/envoy-dispatch" ./cmd/dispatch
+          go -C packages/envoy build -o "$b/dev-oidc-issuer" ./cmd/dev-oidc-issuer
+          go -C packages/daemon build -o "$b/legion" ./cmd/legion
+          sha256sum "$b"/* > "$RUNNER_TEMP/codex-raw/runner-binaries.sha256"
+          cat "$RUNNER_TEMP/codex-raw/runner-binaries.sha256"
+      - name: Build one immutable image for the container chain
+        run: |
+          mkdir -p "$RUNNER_TEMP/codex-image-context"
+          docker build --build-arg PROOF_UID="$(id -u)" --build-arg PROOF_GID="$(id -g)" \
+            --iidfile "$RUNNER_TEMP/codex-image-id" -f scripts/e2e/lib/codex-container.Dockerfile "$RUNNER_TEMP/codex-image-context"
+      - name: Drive only the selected Codex container chain
+        env:
+          HOST_RECORDS_PREBUILT_DIR: ${{ runner.temp }}/bins
+          TMPDIR: ${{ runner.temp }}/container-cache
+        run: |
+          test "$(git rev-parse HEAD)" = '6f90503e3f4825be9691d4cb628b4b544c9665a0'
+          mkdir -p "$TMPDIR"
+          out=$RUNNER_TEMP/codex-raw
+          status=0
+          bun scripts/e2e/lib/host-records-codex-container-orchestrator.ts --product-sha a21bec7944e23b3b57a82a45167f4a55bc2cc113 --boundary line-before-record \
+            --image "$(cat "$RUNNER_TEMP/codex-image-id")" \
+            --helper "$GITHUB_WORKSPACE/scripts/e2e/lib/codex-new-pod.sh" \
+            --evidence-dir "$out/run" --cpus 2 --memory 2g \
+            > "$out/controller.stdout" 2> "$out/controller.stderr" || status=$?
+          printf '{"exit":%s}\n' "$status" > "$out/controller-exit.json"
+          echo "Controller exit: $status; raw logs are encrypted, not printed."
+          exit "$status"
+      - name: Bind required witnesses and encrypt sensitive raw evidence
+        if: always()
+        run: |
+          umask 077
+          python3 .github/tester-codex-container-workflow.py _collect \
+            --raw-root "$RUNNER_TEMP/codex-raw" --output-dir "$RUNNER_TEMP/codex-container-upload" \
+            --receipt .github/tester-codex-container-receipt.json \
+            --fixture '6f90503e3f4825be9691d4cb628b4b544c9665a0' --workflow "$GITHUB_SHA" --recipient 'age1nlrk0euwychjjvgwhmuyekf68n0fjqwf3lmmtspj697634k0a5uqwk36jt'
+      - name: Upload ciphertext and input/transport records only
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: tester-codex-container-line-before-record-8192-line-before-record
+          path: |
+            ${{ runner.temp }}/codex-container-upload/source-binding.json
+            ${{ runner.temp }}/codex-container-upload/transport.json
+            ${{ runner.temp }}/codex-container-upload/raw-evidence.tar.gz.age
+          if-no-files-found: error
+          retention-days: 7
