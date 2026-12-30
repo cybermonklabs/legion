@@ -2871,10 +2871,7 @@ async function openAssignee(user: UserEvent): Promise<HTMLElement> {
 }
 
 async function assigneeOptionTexts(): Promise<string[]> {
-  const listbox = await screen.findByRole("listbox", { name: "Assignee options" });
-  return within(listbox)
-    .getAllByRole("option")
-    .map((option) => option.textContent ?? "");
+  return listRows(await screen.findByRole("listbox", { name: "Assignee options" }));
 }
 
 test("the assignee control's trigger counts a selection of several rather than naming one", async () => {
@@ -6046,6 +6043,8 @@ test("Inbox shows an alert when Mark all read is stopped", async () => {
     const user = userEvent.setup();
     await user.click(await screen.findByRole("button", { name: "More" }));
     const markAll = await screen.findByRole("menuitem", { name: "Mark all read" });
+    expect(markAll).toHaveTextContent(/^Mark all read$/);
+    expect(markAll.querySelector('svg[data-icon="check"]')).not.toBeNull();
     jest.useFakeTimers();
     await userOnFakeClock().click(markAll);
     await stopTheLateWrite(queryClient);
@@ -12862,6 +12861,8 @@ test("New message is the last control in the phone bar and returns focus on clos
     if (!(bar instanceof HTMLElement)) throw new Error("New message is outside the phone bar");
     expect(within(bar).getAllByRole("button").at(-1)).toBe(action);
     expect(action).toHaveAttribute("aria-label", "New message");
+    expect(action).not.toHaveTextContent("✎");
+    expect(action.querySelector('svg[data-icon="pencil"]')).not.toBeNull();
     await user.click(action);
     expect(
       await screen.findByRole("dialog", { name: "New message" }, { timeout: LIBRARY_WAIT_MS })

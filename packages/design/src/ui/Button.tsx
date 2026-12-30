@@ -163,13 +163,26 @@ export function PressButton(all: PressButtonProps) {
   );
 }
 
-export type ButtonProps = PressProps & { readonly children: string } & (
+export type ButtonProps = PressProps &
+  (
     | {
+        readonly children: string;
         readonly variant?: StandardButtonVariant;
         readonly icon?: IconName;
         readonly wrap?: boolean;
       }
-    | { readonly variant: OwnLookVariant; readonly icon?: never; readonly wrap?: boolean }
+    | {
+        readonly children: string;
+        readonly variant: OwnLookVariant;
+        readonly icon?: never;
+        readonly wrap?: boolean;
+      }
+    | {
+        readonly "aria-label": string;
+        readonly children?: never;
+        readonly variant: OwnLookVariant;
+        readonly icon: IconName;
+      }
   );
 
 export type InlineButtonProps = Omit<PressProps, "type"> &
