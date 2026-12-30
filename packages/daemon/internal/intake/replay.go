@@ -285,7 +285,7 @@ func settleGivenUpBefore(ctx context.Context, spec ConsumerSpec, pool store.TxPo
 		var err error
 		canonical := subjectforms.IssueTopicPrefix + project + "." + issue.Key + "."
 		open, err = record.NewStore().OpenGiveUpsUnder(ctx, tx, spec.Project,
-			[]string{dispatchConsumerName(spec.Project), consumernames.DaemonConsumerName(spec.Project, consumernames.DaemonPrivateDispatch)},
+			[]string{dispatchConsumerName(spec.Project), consumernames.DaemonConsumerName(spec.Project, consumernames.DaemonPrivateDispatch)}[:1],
 			[]string{subjectforms.IssueTopicPrefix + issue.Key + ".", canonical, "private." + spec.Project + "." + canonical})
 		return err
 	}); err != nil {
