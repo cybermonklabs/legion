@@ -285,9 +285,11 @@ func TestMergeBotLandsOnTheNewMain(t *testing.T) {
 				g.pulls[2].base = "release"
 			}
 		}
-		stepUntilLanded(t, r, 3)
-		requireLanded(t, r, g, all...)
-		requireDeparture(t, r, 2, mergebot.LeftNotReady, "#2 merged into release, not main")
+		r.step(t)
+		r.step(t)
+		if failure := landingFailure(t, r); !strings.Contains(failure, "#2 merged into release, not "+botBranch) {
+			t.Fatalf("landing failure %q; want the landing to end on #2's merge into another branch", failure)
+		}
 		actions, err := r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)
 		if err != nil || slices.ContainsFunc(actions, func(a mergebot.MergeAction) bool { return a.Layers[0].Number == 2 && !a.ConfirmedAt.IsZero() }) {
 			t.Fatalf("journal = %+v, %v; want no merge into another branch counted as the bot's", actions, err)
