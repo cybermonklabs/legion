@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
@@ -490,9 +491,8 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 			return IssueWriteResult{}, fmt.Errorf("bound locks for verified close: %w", err)
 		}
 		defer func() {
-			var lock *pgconn.PgError
 			var rank *boardrank.Contended
-			if takingCloseLocks && (errors.As(attemptErr, &lock) && lock.Code == "55P03" || errors.As(attemptErr, &rank)) {
+			if takingCloseLocks && (store.ReadSQLState(attemptErr).Is(pgerrcode.LockNotAvailable) || errors.As(attemptErr, &rank)) {
 				attemptErr = errCloseLocksContended
 			}
 		}()

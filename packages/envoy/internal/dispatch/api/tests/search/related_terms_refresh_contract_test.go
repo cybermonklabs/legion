@@ -7,7 +7,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -112,8 +112,7 @@ func TestTheTermStatisticsRefreshReadsAndWritesNothingOnceAnInputIsGone(t *testi
 			t.Fatalf("refuse the first project's refresh: %v", err)
 		}
 		outcome, err := api.RefreshEverySearchTermStats(ctx, database.Pool)
-		var refused *pgconn.PgError
-		if outcome.MissingInputs != "" || !errors.As(err, &refused) || refused.Code != "23514" {
+		if outcome.MissingInputs != "" || !store.ReadSQLState(err).Is(pgerrcode.CheckViolation) {
 			t.Fatalf("the refused project returned %+v, %v; want its constraint error, not a missing input", outcome, err)
 		}
 		if rows := apitest.CountRows(t, database, `select count(*) from search_term_totals where project_key = 'NEXT'`); rows != 1 {
@@ -146,8 +145,7 @@ func TestTheTermStatisticsRefreshReadsAndWritesNothingOnceAnInputIsGone(t *testi
 			t.Fatalf("refuse the queue sweep: %v", err)
 		}
 		outcome, err := api.RefreshEverySearchTermStats(ctx, database.Pool)
-		var refused *pgconn.PgError
-		if outcome.MissingInputs != "" || !errors.As(err, &refused) || refused.Code != "23514" {
+		if outcome.MissingInputs != "" || !store.ReadSQLState(err).Is(pgerrcode.CheckViolation) {
 			t.Fatalf("the refused sweep returned %+v, %v; want its constraint error, not a missing input", outcome, err)
 		}
 	})
