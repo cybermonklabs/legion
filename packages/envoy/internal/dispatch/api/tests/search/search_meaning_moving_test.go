@@ -5,6 +5,7 @@ package search_test
 import (
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -17,9 +18,11 @@ import (
 
 // TestAMoveOfAProjectsVectorsShowsOnlyToItsReaders holds each search, while VAULT's vectors move
 // out of its partition or back, to two rules. A reader who may not read VAULT is answered byte for
-// byte as before the move, but for the search's id. A reader who may is answered marked
-// meaning_partial by each search that reaches a slice of VAULT the move takes apart, and by no
-// other search, and unmarked once the move has ended.
+// byte as before the move, but for the search's id and the time it took. A reader who may is
+// answered marked meaning_partial by each search that reaches a slice of VAULT the move takes
+// apart, byte for byte as before the move by every other search, and unmarked once the move has
+// ended. A search at a past time is of the other kind: its arms read embeddings, which no move
+// touches.
 //
 // rita may read OPEN alone, so VAULT stays hidden from her when it is public again; bob may read
 // every public project; alice owns VAULT.
@@ -48,9 +51,10 @@ func TestAMoveOfAProjectsVectorsShowsOnlyToItsReaders(t *testing.T) {
 		{"/api/v1/search/results" + word + "&author=alice", true},
 		{"/api/v1/search/results" + word + "&project=VAULT", true},
 		{"/api/v1/search/results" + word + "&project=OPEN", false},
-		{testserver.WithAsOf(t, "/api/v1/search/results"+word, f.Cut), true},
+		{testserver.WithAsOf(t, "/api/v1/search/results"+word, f.Cut), false},
 		{testserver.WithAsOf(t, "/api/v1/search/results"+word+"&kind=issue", f.Cut), false},
 	}
+	took := regexp.MustCompile(`"took_ms":[0-9]+`)
 	type answer struct{ body, degraded string }
 	read := func(login string) []answer {
 		t.Helper()
@@ -58,7 +62,7 @@ func TestAMoveOfAProjectsVectorsShowsOnlyToItsReaders(t *testing.T) {
 		for index, form := range forms {
 			response := apitest.DispatchRequest(t, f.Handler, http.MethodGet, form.target, nil, login)
 			id := apitest.SearchIDOf(t, form.target+" as "+login, response)
-			body := response.Body.String()
+			body := took.ReplaceAllString(response.Body.String(), `"took_ms":0`)
 			mark := apitest.DecodeBody[struct {
 				Degraded string `json:"degraded"`
 			}](t, response)
@@ -89,6 +93,9 @@ func TestAMoveOfAProjectsVectorsShowsOnlyToItsReaders(t *testing.T) {
 			if got.degraded != want {
 				t.Errorf("%s: %s as %s, who may read VAULT, is marked %q, want %q", stage, forms[index].target, login, got.degraded, want)
 			}
+			if whole := before[login][index]; moving && login == alice && !forms[index].marked && got != whole {
+				t.Errorf("%s: %s as %s, which no move touches, is answered\n%s\nwhere before the move it was\n%s", stage, forms[index].target, login, got.body, whole.body)
+			}
 		}
 	}
 	const partition = "public.meaning_vectors_p_vault"
@@ -104,7 +111,7 @@ func TestAMoveOfAProjectsVectorsShowsOnlyToItsReaders(t *testing.T) {
 	}
 
 	testserver.SetVaultVisibility(t, f, model.ProjectPrivate)
-	for _, login := range []string{bob, rita} {
+	for _, login := range []string{alice, bob, rita} {
 		before[login] = read(login)
 		for index, got := range before[login] {
 			if got.degraded != "" {
@@ -112,7 +119,6 @@ func TestAMoveOfAProjectsVectorsShowsOnlyToItsReaders(t *testing.T) {
 			}
 		}
 	}
-	marked("private, before the move", alice, false)
 
 	apitest.SeedExec(t, f.Database, "detach VAULT's partition", `alter table public.meaning_vectors detach partition `+partition)
 	for _, stage := range []string{"detached", "half moved out"} {
