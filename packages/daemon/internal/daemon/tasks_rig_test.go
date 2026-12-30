@@ -642,7 +642,7 @@ func (r *tasksRig) nextPrompt(what string) (*stepClaimant, shimwire.Prompt) {
 		return next.agent, next.prompt
 	}
 	var got takenPrompt
-	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
+	if !testwait.Holds(12*time.Second, 100*time.Millisecond, func() bool {
 		r.attach()
 		r.observe()
 		tokens := make([]claim.Token, 0, len(r.claims))
@@ -660,8 +660,11 @@ func (r *tasksRig) nextPrompt(what string) (*stepClaimant, shimwire.Prompt) {
 		}
 		return false
 	}) {
-		r.t.Fatalf("no agent of %s was given %s within %s", r.key, what, stepRecordsWait)
+		stage, err := store.ReadTaskWorkflowImport(r.t.Context(), r.st.Pool(), r.key)
+		r.t.Logf("staged legacy: %s; tasks: %s; payload: %s; imported: %t; error: %v", stage.Legacy, stage.Tasks, stage.Payload, stage.Imported, err)
+		r.t.Fatalf("no agent of %s was given %s: %s", r.key, what, r.diagnose())
 	}
+	r.t.Logf("got prompt role=%s launch=%+v message=%q", got.agent.role, got.prompt.TaskLaunch, got.prompt.Message)
 	first, _, _ := strings.Cut(got.prompt.Message, "\n")
 	step, _ := taskStepOf(got.prompt)
 	r.prompts = append(r.prompts, fmt.Sprintf("%s: task %s, %s step %d (%s)", got.agent.token, step.task, step.phase, step.place, first))

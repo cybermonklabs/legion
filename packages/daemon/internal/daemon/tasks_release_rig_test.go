@@ -310,11 +310,13 @@ func (r *leftIssueRig) queued() []string {
 func (r *leftIssueRig) meet(role claim.Role) *stepClaimant {
 	r.t.Helper()
 	token := r.token(role)
-	if !testwait.Holds(stepRecordsWait, 50*time.Millisecond, func() bool {
+	if !testwait.Holds(12*time.Second, 50*time.Millisecond, func() bool {
 		r.attach()
 		return r.claims[token] != nil
 	}) {
-		r.t.Fatalf("the rig met no pane of %s's launch within %s", token, stepRecordsWait)
+		stage, err := store.ReadTaskWorkflowImport(r.t.Context(), r.st.Pool(), r.key)
+		r.t.Logf("staged legacy: %s; tasks: %s; payload: %s; imported: %t; error: %v", stage.Legacy, stage.Tasks, stage.Payload, stage.Imported, err)
+		r.t.Fatalf("the rig met no pane of %s's launch: %s", token, r.diagnose())
 	}
 	return r.claims[token]
 }
