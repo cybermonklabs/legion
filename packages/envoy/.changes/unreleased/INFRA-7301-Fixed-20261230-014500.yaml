@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A Dispatch server started on a restored copy keeps the blocks and the search windows of a document that still waited for its index when the copy was made.
+  A copy carries no live document state, and the server indexed such a document with no blocks, which deleted its windows and their vectors while coverage still read complete.
+  It now indexes the document from its stored version: a block with unchanged text keeps its id, and a window with unchanged text keeps its vector.
+time: 2026-12-30T01:45:00Z
+custom:
+    Issue: INFRA-7301

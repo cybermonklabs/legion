@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 type indexedBlock struct {
@@ -23,7 +24,7 @@ type indexedBlock struct {
 
 func indexedBlocks(ctx context.Context, tx pgx.Tx, artifactID string) ([]indexedBlock, error) {
 	rows, err := tx.Query(ctx, `
-		select block_id, type, text_sha256 from document_blocks where artifact_id = $1 order by block_id
+		select block_id, type, text_sha256 from document_blocks where artifact_id = $1 order by position, block_id
 	`, artifactID)
 	if err != nil {
 		return nil, fmt.Errorf("read the indexed blocks of %s: %w", artifactID, err)
@@ -60,6 +61,79 @@ func heldVersionBlocks(
 		return stored, nil, nil
 	}
 	return held, heldBlocks, nil
+}
+
+func statelessVersionBlocks(ctx context.Context, logger *slog.Logger, tx pgx.Tx, artifactID, stored string, declared int) (markdown string, blocks []model.ArtifactBlock, stateless bool, err error) {
+	if err := tx.QueryRow(ctx, `
+		select not exists (select from doc_updates where artifact_id = $1)
+		   and not exists (select from doc_snapshots where artifact_id = $1)
+		   and not exists (select from doc_checkpoints where artifact_id = $1)
+	`, artifactID).Scan(&stateless); err != nil {
+		return "", nil, false, fmt.Errorf("read whether %s holds live state: %w", artifactID, err)
+	}
+	if !stateless {
+		return "", nil, false, nil
+	}
+	indexed, err := indexedBlocks(ctx, tx, artifactID)
+	if err != nil {
+		return "", nil, false, err
+	}
+	markdown, blocks, err = storedVersionBlocks(versions.Stored{Text: stored, SchemaVersion: declared}, indexed)
+	if errors.Is(err, ErrDocNewerContent) {
+		return "", nil, false, err
+	}
+	if err != nil {
+		logTo(logger).Warn("dispatch: block index cannot read back the version of a document with no live state; it holds no blocks",
+			"artifact", artifactID, "error", LoggedError(err))
+		return stored, nil, true, nil
+	}
+	return markdown, blocks, true, nil
+}
+
+func storedVersionBlocks(stored versions.Stored, indexed []indexedBlock) (string, []model.ArtifactBlock, error) {
+	markdown, blocks, err := VersionRenderingBlocks(stored)
+	if err != nil {
+		return "", nil, err
+	}
+	reserved := make(map[string]bool, len(blocks))
+	var untyped []int
+	var texts []string
+	for index, block := range blocks {
+		reserved[block.ID] = true
+		if !pmdoc.IsTypedBlock(block.Type) {
+			untyped = append(untyped, index)
+			texts = append(texts, block.Type+"\x00"+refs.BlockTextSum(markdown[block.From:block.To]))
+		}
+	}
+	rowTexts := make([]string, len(indexed))
+	for row, block := range indexed {
+		rowTexts[row] = block.typ + "\x00" + block.sum
+	}
+	claimed := make([]bool, len(untyped))
+	claim := func(at, row int) {
+		block, id := &blocks[untyped[at]], indexed[row].id
+		if id == block.ID || !reserved[id] {
+			block.ID, claimed[at], reserved[id] = id, true, true
+		}
+	}
+	for _, match := range difflib.NewMatcherWithJunk(texts, rowTexts, false, nil).GetMatchingBlocks() {
+		for step := range match.Size {
+			claim(match.A+step, match.B+step)
+		}
+	}
+	left := make(map[string][]int, len(indexed))
+	for row, text := range rowTexts {
+		if !reserved[indexed[row].id] {
+			left[text] = append(left[text], row)
+		}
+	}
+	for at, text := range texts {
+		if rows := left[text]; !claimed[at] && len(rows) > 0 {
+			claim(at, rows[0])
+			left[text] = rows[1:]
+		}
+	}
+	return markdown, blocks, nil
 }
 
 func closedVersionBlocks(stored, live string, liveBlocks []model.ArtifactBlock, indexed []indexedBlock) (string, []model.ArtifactBlock, error) {

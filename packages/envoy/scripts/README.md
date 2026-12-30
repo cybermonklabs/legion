@@ -2286,9 +2286,8 @@ where no model can be called, and production's embedder does not answer a develo
   with a form row holding the schema version its text needs; a binary with no such command is
   UNKNOWN there. Where it has none, as a database a build from before the accessor migrated has
   none, `card_questions.py plan-sql` writes the plan as SQL with each version a whole row, the one
-  form such a build stores, so the harness still loads a corpus for such a build, unless it is older than migration `20261211023000`, whose queue the plan clears. It also takes the loaded documents out of nine of the server's re-index queues, but not out of `refs_one_source_owed`, to which each delete from `refs_forms_owed` adds the document and whose drain still indexes the document with no blocks and writes production's as deleted. It records each as indexed and stated at its version: the server's block and references passes would otherwise cut each
-  document again from a tree the slice does not hold, give its unnamed blocks new ids and write
-  production's as deleted. Each block's stored text is checked against the database's own rows
+  form such a build stores, so the harness still loads a corpus for such a build, unless it is older than migration `20261211023000`, whose queue the plan clears. It also takes the loaded documents out of nine of the server's re-index queues, but not out of `refs_one_source_owed`, to which each delete from `refs_forms_owed` adds the document and whose drain indexes the document again from its stored version: a block with the same text keeps production's id, and any other block production indexed is written as deleted. It records each as indexed and stated at its version, so that the server's block and references passes do not index
+  every document again in the same way. Each block's stored text is checked against the database's own rows
   once the server has run, not read back through it: the card reads those rows, no route serves
   them, and the text route renders the document service's tree, which answers an empty document
   here. That check reads the view `document_block_history`. Where the build's migrations made none,

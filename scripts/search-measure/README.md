@@ -637,6 +637,10 @@ Bazel supplies `dispatch-migrate`, PostgreSQL 18 with pgvector and pg_textsearch
 A missing migration binary fails under Bazel and CI rather than skipping.
 The ordinary `copy` tests separately cover the copy runner.
 
+`unittest_corpus_waiting_document_test` starts this checkout's own server on a restored document that still waits for its block index and its windows.
+No dump carries a document's live state, so the server indexes such a document from its stored version.
+The case requires that each block and window with unchanged text keeps its id and its vector, and that the changed window's text is embedded.
+
 The real-server proof is separate from that standalone target and from `--list`.
 It requires a switched server binary and its matching source tree with the real migrations; synthetic restore migrations cannot substitute for either.
 With those binaries already built, run from the repository root:

@@ -52,7 +52,9 @@ _CORPUS_CASES = [
 
 test_suite(
     name = "unittest_corpus_test",
-    tests = [":unittest_corpus_" + name + "_test" for name, _ in _CORPUS_CASES],
+    tests = [":unittest_corpus_" + name + "_test" for name, _ in _CORPUS_CASES] + [
+        ":unittest_corpus_waiting_document_test",
+    ],
 )
 
 [
@@ -77,6 +79,28 @@ test_suite(
     )
     for name, method in _CORPUS_CASES
 ]
+
+tool_harness_test(
+    name = "unittest_corpus_waiting_document_test",
+    size = "small",
+    timeout = "short",
+    src = "unittest.test.sh",
+    args = ["corpus-waiting-document"],
+    data = _UNITTEST_INPUTS + [
+        "//packages/envoy/cmd/dispatch:dispatch",
+        "//packages/envoy/cmd/dispatch-migrate:dispatch-migrate",
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",
+        "//packages/envoy/scripts:corpus_copy_inputs",
+    ],
+    env = {
+        "SEARCH_MEASURE_TEST_DISPATCH": "$(rootpath //packages/envoy/cmd/dispatch:dispatch)",
+        "SEARCH_MEASURE_TEST_DISPATCH_MIGRATE": "$(rootpath //packages/envoy/cmd/dispatch-migrate:dispatch-migrate)",
+    },
+    tools = [
+        "jq",
+        "postgresql_server",
+    ],
+)
 
 harness_test(
     name = "unittest_judge_test",

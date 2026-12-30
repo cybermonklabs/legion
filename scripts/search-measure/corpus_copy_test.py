@@ -4,6 +4,7 @@ SEARCH_MEASURE_TEST_DISPATCH_MIGRATE names a built dispatch-migrate, absolute or
 PGBIN selects PostgreSQL's programs. Restore tests create their future schema fixtures in scratch,
 so they also run before those schemas ship. CorpusServerTest separately requires a real switched
 server and its migration tree; it never substitutes the schema fixtures for that server's migrations.
+CorpusWaitingDocumentTest boots this checkout's own server, which SEARCH_MEASURE_TEST_DISPATCH names.
 """
 
 import gzip
@@ -598,6 +599,75 @@ class CorpusServerTest(CorpusFixture):
             if run.server is not None:
                 job.stop_child(run.server)
                 run.server = None
+
+
+class CorpusWaitingDocumentTest(CorpusFixture):
+    def prepare_migrations(self):
+        binary = os.environ.get("SEARCH_MEASURE_TEST_DISPATCH")
+        self.assertTrue(binary, "set SEARCH_MEASURE_TEST_DISPATCH to this checkout's server")
+        self.server_binary = (ROOT / binary).resolve()
+        self.assertTrue(self.server_binary.is_file(), str(self.server_binary))
+        self.restore_tree = ROOT
+        self.versions = job.build_migration_versions(ROOT)
+
+    def test_a_document_waiting_at_the_export_keeps_its_blocks_and_windows(self):
+        written, kept, edited = "2026-12-28 10:00:00+00", "The paragraph that stays.", "The paragraph after its edit."
+        blocks = [("h1", "heading", "# Kept"), ("p1", "paragraph", kept),
+                  ("h2", "heading", "# Edited"), ("p2", "paragraph", "The paragraph before its edit.")]
+
+        def window(heading, paragraph):
+            return "\n\n".join(["plan.md", heading, heading, paragraph])
+
+        def vector(block, text, covers):
+            return ["document_block", f"{OWNER}#{block}", text.replace("\n", r"\n"), digest(text), digest(text),
+                    DEV_MODEL, VECTOR, covers, "ACME", "f", NULL]
+
+        night = self.night(self.versions, vectors([
+            vector("h1", window("# Kept", kept), "{h1,p1}"),
+            vector("h2", window("# Edited", blocks[3][2]), "{h2,p2}"),
+        ]))
+        write_dump(night, "embedder_active",
+                   ("embedder_active", ("one", "identity", "since"), [["t", DEV_MODEL, "2026-12-01 00:00:00+00"]]))
+        write_dump(night, "artifacts",
+                   ("artifacts", ("id", "issue_key", "slug", "name", "kind", "created_by", "ref_key"),
+                    [[OWNER, "ACME-1", "plan-md", "plan.md", "doc", '{"kind": "user", "id": "alice"}',
+                      "ACME-1/plan-md"]]))
+        write_dump(night, "artifact_versions",
+                   ("artifact_versions", ("artifact_id", "number", "markdown"),
+                    [[OWNER, "2", rf"# Kept\n\n{kept}\n\n# Edited\n\n{edited}\n"]]))
+        write_dump(night, "document_blocks",
+                   ("document_blocks", ("artifact_id", "block_id", "node_id", "type", "text_sha256", "excerpt",
+                                        "changed_version", "changed_at", "position"),
+                    [[OWNER, block, f"ACME-1/plan-md#{block}", kind, digest(text), text, "1", written, str(position)]
+                     for position, (block, kind, text) in enumerate(blocks)]))
+        write_dump(night, "document_block_versions",
+                   ("document_block_versions", ("artifact_id", "version", "windows_owed_at"), [[OWNER, NULL, written]]))
+        run, refusal = self.restore(night)
+        self.assertIsNone(refusal)
+        build = self.build("checkout")
+        build.update(identity=DEV_MODEL, rows={"DISPATCH_DEV_SIGNIN": "1", "DISPATCH_DEV_EMBEDDER": "1"})
+        directory = run.work / "checkout-server"
+        directory.mkdir()
+        deadline = time.monotonic() + 40
+        try:
+            run.boot(build, directory, self.restore_tree, self.server_binary, directory / "server.log")
+            while run.psql("SELECT version = 2 AND windows_owed_at IS NULL AND NOT EXISTS (SELECT FROM"
+                           " public.embedding_queue) FROM public.document_block_versions;") != "t":
+                self.assertIsNone(run.server.poll(), (directory / "server.log").read_text())
+                self.assertLess(time.monotonic(), deadline, "the server never settled the document it was owed")
+                time.sleep(0.1)
+        finally:
+            if run.server is not None:
+                job.stop_child(run.server)
+                run.server = None
+        self.assertEqual(run.psql("SELECT block_id, type FROM public.document_blocks WHERE block_id <> 'p2'"
+                                  " AND block_id IN ('h1', 'p1', 'h2') ORDER BY position;"),
+                         "h1|heading\np1|paragraph\nh2|heading")
+        self.assertEqual(run.psql(f"SELECT split_part(id, '#', 2), text_snapshot = '{window('# Kept', kept)}',"
+                                  f" text_snapshot = '{window('# Edited', edited)}', embedded_hash = content_hash,"
+                                  f" embedding = '{VECTOR}'::public.vector FROM public.embeddings"
+                                  " WHERE kind = 'document_block' ORDER BY id;"),
+                         "h1|t|f|t|t\nh2|f|t|t|f")
 
 
 if __name__ == "__main__":

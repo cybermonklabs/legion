@@ -122,6 +122,8 @@ func TestTheBackgroundPassesAnswerADeclaredNewerVersionAsUnknownContent(t *testi
 		{"the decisions step's settlement of rollback edits under an approval request (SettleVersion, changesAskAttributesAlone)", declaredRollbackSettlement},
 		{"the decisions census (ReadDecisionsCensus)", declaredDecisionsCensus},
 		{"the block index's owed-document pass (indexOwedDocument)", declaredOwedDocumentIndex},
+		{"the block index's owed-document pass over a document with no live state", declaredOwedDocumentWithNoState},
+		{"the block index's window pass over a document with no live state", declaredWindowsWithNoState},
 		{"the excerpt reconciliation's record (recordReconciledExcerpts)", declaredExcerptRecord},
 		{"the settlement's repair of a check's ci_check (ciOKBaseline)", declaredCIOKBaseline},
 	} {
@@ -561,6 +563,38 @@ func declaredOwedDocumentIndex(t *testing.T, v backgroundVariant) {
 	if !indexed || liveAhead || at == nil || *at != 1 {
 		t.Errorf("the owed-document pass over %s answered indexed=%t liveAhead=%t and left the index at %v; want the document indexed at version 1",
 			v.name, indexed, liveAhead, derefOrNil(at))
+	}
+}
+
+func declaredOwedDocumentWithNoState(t *testing.T, v backgroundVariant) {
+	database, service := blockIndexService(t)
+	document := createEmbeddedDocument(t, database, service)
+	before := blockRowsInOrder(t, database, document)
+	dropLiveState(t, database, document)
+	oweIndexAndWindows(t, database, document)
+	declareVersion(t, database, document, 1, v)
+	indexed, liveAhead, err := blockIndexProcess(t, database, "").indexOwedDocument(context.Background(), owedDocument{id: document, version: 1}, nil)
+	if after := blockRowsInOrder(t, database, document); !slices.Equal(after, before) {
+		t.Errorf("the owed-document pass over %s left the blocks %+v, want %+v", v.name, after, before)
+	}
+	if v.newer != errors.Is(err, ErrDocNewerContent) || !v.newer && err != nil || indexed == v.newer || liveAhead {
+		t.Errorf("the owed-document pass over %s answered indexed=%t liveAhead=%t (%v); want newer content refused and any other version indexed",
+			v.name, indexed, liveAhead, err)
+	}
+}
+
+func declaredWindowsWithNoState(t *testing.T, v backgroundVariant) {
+	database, service := blockIndexService(t)
+	document := createEmbeddedDocument(t, database, service)
+	before := windowRowsOf(t, database, document)
+	dropLiveState(t, database, document)
+	declareVersion(t, database, document, 1, v)
+	windowed, err := blockIndexProcess(t, database, "").windowDocument(context.Background(), document)
+	if after := windowRowsOf(t, database, document); !reflect.DeepEqual(after, before) {
+		t.Errorf("the window pass over %s left the windows %+v, want %+v", v.name, after, before)
+	}
+	if v.newer != errors.Is(err, ErrDocNewerContent) || !v.newer && err != nil || windowed == v.newer {
+		t.Errorf("the window pass over %s answered windowed=%t (%v); want newer content refused and any other version windowed", v.name, windowed, err)
 	}
 }
 

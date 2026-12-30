@@ -533,7 +533,17 @@ func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, 
 	}
 	switch {
 	case unreadable || !hasState:
-		markdown, blocks = stored, nil
+		held, heldBlocks, stateless, err := statelessVersionBlocks(ctx, s.logger, tx, artifactID, stored, declared)
+		switch {
+		case err != nil:
+			return false, err
+		case stateless:
+			markdown, blocks = held, heldBlocks
+		case unreadable:
+			markdown, blocks = stored, nil
+		default:
+			return false, nil
+		}
 	case markdown != stored:
 		if err := pmdoc.AdmitDeclared(declared); err != nil {
 			return false, newerContent(err)
@@ -886,11 +896,19 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 	}
 	switch {
 	case unreadable != nil || !hasState:
-		if unreadable != nil {
+		held, heldBlocks, stateless, err := statelessVersionBlocks(queued, s.logger, tx, document.id, stored, declared)
+		switch {
+		case err != nil:
+			return false, false, err
+		case stateless:
+			markdown, blocks = held, heldBlocks
+		case unreadable == nil:
+			return false, false, nil
+		default:
 			s.log().Warn("dispatch: block index cannot read the document; its latest version is indexed with no blocks",
 				"artifact", document.id, "error", LoggedError(unreadable))
+			markdown, blocks = stored, nil
 		}
-		markdown, blocks = stored, nil
 	case markedAt != nil && markdown != stored:
 		return false, true, nil
 	case markedAt == nil && !holdsRendering(stored, stamp, declared, markdown):

@@ -19,6 +19,9 @@ case ${1-} in
   corpus-server)
     modules=(corpus_copy_test.CorpusServerTest)
     ;;
+  corpus-waiting-document)
+    modules=(corpus_copy_test.CorpusWaitingDocumentTest)
+    ;;
   measure)
     modules=(pg_test stream_test measure_test dispatch_read_test)
     ;;
@@ -27,7 +30,7 @@ case ${1-} in
              quality_gate_test quality_leave_out_test quality_output_test quality_candidates_test)
     ;;
   *)
-    echo 'usage: unittest.test.sh --list | judge | copy | corpus [method] | corpus-server | measure | quality' >&2
+    echo 'usage: unittest.test.sh --list | judge | copy | corpus [method] | corpus-server | corpus-waiting-document | measure | quality' >&2
     exit 2
     ;;
 esac
