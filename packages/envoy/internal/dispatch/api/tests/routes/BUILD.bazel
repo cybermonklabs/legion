@@ -37,6 +37,7 @@ go_test(
         "export_hooks_test.go",
         "export_test.go",
         "going_catalogue_v2_test.go",
+        "hidden_parent_followers_test.go",
         "id_prefix_hooks_test.go",
         "keyed_bookkeeping_test.go",
         "keyed_delivery_repeat_test.go",
