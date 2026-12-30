@@ -1,5 +1,7 @@
 package rolelease
 
+import "github.com/sjawhar/envoy/listenerwire/native"
+
 // How a message ends without a receipt: 72 hours passed, or its holder can never take it.
 const (
 	EndExpired = "expired"
@@ -21,7 +23,7 @@ func NoticeOf(c CopyRecord, reason string) (Notice, bool) {
 	if c.NoticeTo == "" {
 		return Notice{}, false
 	}
-	n := Notice{Reader: c.From.Kind, Subject: c.NoticeTo, ID: "notice.role." + c.NoticeID, EventID: c.NoticeEventID, Reason: reason}
+	n := Notice{Reader: c.From.Kind, Subject: c.NoticeTo, ID: string(native.LaneMessageIDNoticeRole) + "." + c.NoticeID, EventID: c.NoticeEventID, Reason: reason}
 	if n.Reader == CallerOperator {
 		n.Reader = CallerSession
 	}
