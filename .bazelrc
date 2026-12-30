@@ -70,3 +70,6 @@ build:natslive --@rules_go//go/config:tags=natslive
 build:serverchange --@rules_go//go/config:tags=serverchange
 build:smoke --@rules_go//go/config:tags=smoke
 build:twobuild --@rules_go//go/config:tags=twobuild
+
+test --runs_per_test=//packages/envoy/internal/rolestore:rolestore_test$@40
+test --runs_per_test=//packages/envoy/internal/rolemailbox/jsstore:jsstore_test$@20
