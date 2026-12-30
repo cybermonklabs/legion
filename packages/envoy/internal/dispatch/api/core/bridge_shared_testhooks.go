@@ -290,6 +290,12 @@ const ControllerRuleForTest = ControllerRuleForAPI
 
 var CountAuthorFirstForTest = countAuthorFirst
 
+const SearchNobodysItemForTest = searchNobodysItem
+
+func SearchBM25AuthorCountForTest(count string) string {
+	return searchBM25AuthorCount(count, searchBM25ReadParams(searchSince))
+}
+
 var CountBM25ForTest = countBM25
 
 var CutTextForTest = CutText

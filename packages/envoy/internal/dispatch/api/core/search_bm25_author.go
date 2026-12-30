@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math/bits"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -36,6 +37,20 @@ func (p SearchParameters) readsAuthorItems() bool {
 		return *p.matched <= searchBM25ConditionCutoff
 	}
 	return *p.matched <= searchTotalCap
+}
+
+func searchBM25AuthorFilter(p searchBM25Params) string {
+	return `(` + searchParam(p.author) + ` = '' or ` + searchBM25IsAuthors(p) + `)`
+}
+
+func searchBM25IsAuthors(p searchBM25Params) string {
+	return `s.author->>'id' = ` + searchParam(p.author)
+}
+
+const searchNobodysItem = ` or s.author->>'id' is null and s.author->>'id' = ''`
+
+func searchBM25AuthorCount(count string, p searchBM25Params) string {
+	return strings.ReplaceAll(count, searchBM25AuthorFilter(p), `(`+searchBM25IsAuthors(p)+searchNobodysItem+`)`)
 }
 
 func countAuthorFirst(ctx context.Context, tx pgx.Tx, parameters SearchParameters, engine searchEngine, deadline time.Time) (*int64, error) {

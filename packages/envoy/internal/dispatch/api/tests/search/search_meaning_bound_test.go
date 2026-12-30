@@ -720,17 +720,20 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 	counts, countOf, countsFirst := map[string]string{}, map[string]string{}, map[string]bool{}
 	for set := range core.SearchKindsForTest(sets) {
 		own := core.SearchKindsStatementsForTest(set)
+		count := core.SearchStatementsBm25CountForTest(own)
+		authors := core.SearchBM25AuthorCountForTest(count)
 		for path := range core.SearchBM25PathsForTest {
-			countOf[core.SearchStatementsBm25ReadForTest(own)[path]] = core.SearchStatementsBm25CountForTest(own)
+			countOf[core.SearchStatementsBm25ReadForTest(own)[path]] = count
 		}
-		countsFirst[core.SearchStatementsBm25ReadForTest(own)[core.SearchBM25AuthorForTest]] = true
-		if counts[core.SearchStatementsBm25CountForTest(own)] == "" {
-			counts[core.SearchStatementsBm25CountForTest(own)] = searchSetStatementName(set, "bm25Count")
+		authorRead := core.SearchStatementsBm25ReadForTest(own)[core.SearchBM25AuthorForTest]
+		countOf[authorRead], countsFirst[authorRead] = authors, true
+		if counts[count] == "" {
+			counts[count], counts[authors] = searchSetStatementName(set, "bm25Count"), searchSetStatementName(set, "an author's bm25Count")
 		}
 	}
-	if len(counts) != sets-1 || counts[""] != "" {
-		t.Fatalf("the %d sets of kinds build %d distinct counts (%v), want %d: every set's but searchNoKind's, which is set 0's, none empty",
-			sets, len(counts), slices.Collect(maps.Values(counts)), sets-1)
+	if len(counts) != 2*(sets-1) || counts[""] != "" {
+		t.Fatalf("the %d sets of kinds build %d distinct counts (%v), want %d: every set's own and its author's but searchNoKind's, which are set 0's, none empty",
+			sets, len(counts), slices.Collect(maps.Values(counts)), 2*(sets-1))
 	}
 
 	type searchServer struct {

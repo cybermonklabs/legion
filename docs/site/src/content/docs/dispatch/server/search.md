@@ -94,9 +94,11 @@ A search with a condition took 4.8 s at the median over the wide index there, ag
 Nor does one with a status, author or time filter: those were not measured apart, but hold back rows that the scan hands back.
 Neither does a restricted member's search of every project, whose label names every project while the owner tests keep few rows, nor a search of projects of which the caller can read none, which would walk its words' postings to the end.
 A search by an author runs its capped count before the read, because an ordered scan tests the author only on the rows it hands back, so it walks the whole list of a common word for an author with few of its rows.
-Where one kind is asked and the count is at most 100 (`contracts.SearchKindDepth`), or several are and the count did not end at its cap, the read answers from the author's rows (`searchBM25AuthorFirst`), which the count has then visited already; otherwise it scans as before, without building the author's bitmaps a second time.
+Where one kind is asked and the count is at most 100 (`contracts.SearchKindDepth`), or several are and the count did not end at its cap, the read looks at the author's rows first (`searchBM25AuthorFirst`), which the count has then visited already; otherwise it scans as before and does not build the author's bitmaps again.
 That choice is one for the whole search: where an author's search over several kinds reaches the count's cap, every kind is scanned as before, also a kind in which the author has few matches.
-The author's rows answer a kind only where they hold at most 100 matches, which the page takes whole: past that, the scan's own scores choose the 100, and a score from the text differs from them for recently written rows.
+The author's rows answer a kind only where they hold at most 100 matches, which the page takes whole: past that, the read has fetched up to 101 of them for nothing and scans the kind, because the scan's own scores choose the 100, and a score from the text differs from them for recently written rows.
+So past 100 matches of a kind a search costs what it did before: on a test database of 1.19 million generated items, an author with 227 items, of whose comments 124 to 177 held a common word, waited 12 to 14 s for a read of every kind, most of it in the scan of the comments.
+On production the reads of 139 such searches over one kind, in eight days of December 2026, took 0.9 s at most.
 `search_author_words` compares the author only to choose candidates, and the read's own filters decide each row, so a rule that hides an author belongs in those filters.
 Repeat a partial index's predicate in the scan that names it, even where another test implies it: PostgreSQL chooses a partial index only for a query that states its predicate.
 Keep the project-label test written as `(…) is true`: PostgreSQL takes a bare `project_key = 'X'` as an equivalence class and adds it back behind the scan's other tests, among them the read of the row's vector.
@@ -243,6 +245,10 @@ The scoped count and the condition-word function set `work_mem` to 16 MB because
 The measured scoped counts do not improve at 32 or 64 MB over 16 MB; 8 MB is unmeasured.
 Measurements of the meaning statements of 16 searches that name a project, at 4 and 16 MB, return the same pages, in the same order and time, so they do not justify raising the meaning statements' budget.
 The count of a search by an author takes the 16 MB as well, with a custom plan, so that PostgreSQL meets the author's index (`search_items_author`) with the words' index before it reads a row.
+Its author condition has a second half that no item meets (`searchNobodysItem`), because PostgreSQL serves such a condition by bitmaps alone.
+That half tests the author alone, so that the bitmap still meets the words' index, which tests the kind.
+The planner takes every author to use a word as often as everyone does, so for a very common word it could otherwise scan the author's index by itself, and then read all of the author's items where that author hardly uses the word: 1.1 s for 119,000 items, against 0.05 s.
+Turning index scans off for the whole count instead doubled its time for a reader of few projects, because each row's access test looks rows up by key; `search_author_words` reads one table, so it does turn them off.
 On a test database of 1.19 million generated items, that took the count of one author's comments with a common word from 9,956 heap pages to 1,037, and the count of four common words by an author with few items from 11.8 s to 0.14 s.
 That index holds the author's id alone: PostgreSQL did not meet it with the words' index where both test the kind, so on that database a read of the author's first 1,001 matches took 9,578 heap pages with the kind before the author, against 998 without it.
 Measure any other all-project count that is filtered, or whose reader sees few projects, before extending the 16 MB to it.

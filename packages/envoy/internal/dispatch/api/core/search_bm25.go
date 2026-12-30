@@ -68,7 +68,7 @@ func searchBM25FiltersOn(projects searchProjectScope, kinds SearchKinds, p searc
 	filter := `
      and ` + searchBM25OwnerFilter(projects, searchParam(p.viewer)) + searchBM25KindFilter(kinds) + `
      and ($` + strconv.Itoa(p.status) + ` = '' or exists (select from issues i where i.key = s.issue_key and i.status = $` + strconv.Itoa(p.status) + `))
-     and ($` + strconv.Itoa(p.author) + ` = '' or s.author->>'id' = $` + strconv.Itoa(p.author) + `)
+     and ` + searchBM25AuthorFilter(p) + `
      and ($` + strconv.Itoa(p.since) + `::timestamptz is null or ` + written + ` >= $` + strconv.Itoa(p.since) + `)`
 	if p.until != 0 {
 		filter += `
@@ -1041,15 +1041,19 @@ func (p SearchParameters) bm25Read(path searchBM25Path) (read string, names bool
 
 func (p SearchParameters) bm25Count() string {
 	statements := p.statements()
+	count, window := statements.bm25Count, searchSince
 	switch several, until := p.projectScope() == searchSeveralProjects, p.Until != nil; {
 	case several && until:
-		return statements.bm25CountSeveralUntil
+		count, window = statements.bm25CountSeveralUntil, searchUntil
 	case several:
-		return statements.bm25CountSeveral
+		count = statements.bm25CountSeveral
 	case until:
-		return statements.bm25CountUntil
+		count, window = statements.bm25CountUntil, searchUntil
 	}
-	return statements.bm25Count
+	if p.countsAuthorFirst() {
+		return searchBM25AuthorCount(count, searchBM25ReadParams(window))
+	}
+	return count
 }
 
 func searchBM25PathFor(ctx context.Context, tx pgx.Tx, parameters SearchParameters, engine searchEngine) (searchBM25Path, error) {

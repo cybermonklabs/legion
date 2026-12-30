@@ -6,9 +6,11 @@ import (
 	"context"
 	"encoding/json"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -335,5 +337,143 @@ func TestAnAuthorSearchIsAsBeforeWhileTheAuthorIndexIsMissing(t *testing.T) {
 	}
 	if settings, reset := core.SearchParametersCountScanForTest(parameters); len(settings) != 0 || reset != "" {
 		t.Errorf("without %s the count runs under %v, want no setting", store.SearchAuthorIndex, settings)
+	}
+}
+
+func authorHoldsMostItems(author string) string {
+	return `select pg_restore_attribute_stats('schemaname', 'public', 'relname', ` + store.QuoteLiteral(store.SearchAuthorIndex) + `, 'attname', 'expr', 'inherited', false,
+		'version', current_setting('server_version_num')::integer, 'null_frac', 0::real, 'avg_width', 8, 'n_distinct', 2::real,
+		'most_common_vals', ` + store.QuoteLiteral("{"+author+"}") + `, 'most_common_freqs', '{0.9}'::real[], 'correlation', 1::real)`
+}
+
+func requireAuthorBitmap(tb testing.TB, name string, plan json.RawMessage) {
+	tb.Helper()
+	var bitmaps, scans int
+	for _, node := range explaintest.Nodes(tb, plan) {
+		if node.Index != store.SearchAuthorIndex {
+			continue
+		}
+		if node.Type == "Bitmap Index Scan" {
+			bitmaps++
+		} else {
+			scans++
+		}
+	}
+	if bitmaps == 0 || scans > 0 {
+		tb.Errorf("%s reads %s by %d bitmaps and %d plain scans, want a bitmap and no plain scan:\n%s", name, store.SearchAuthorIndex, bitmaps, scans, explaintest.Outline(tb, plan))
+	}
+}
+
+func requireAuthorBitmapUnlikeControl(t *testing.T, name string, database *store.Store, settings []string, statement string, controlSettings []string, control string, arguments ...any) {
+	t.Helper()
+	ctx := context.Background()
+	explain := func(settings []string, statement string) json.RawMessage {
+		return explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, statement, append([]string{authorHoldsMostItems("bob")}, settings...), arguments...)
+	}
+	requireAuthorBitmap(t, name, explain(settings, statement))
+	plan := explain(controlSettings, control)
+	explaintest.RequireControlFails(t, name+" without what keeps it to bitmaps", "the control",
+		"a plan that meets the author's index with the words' from one that reads all of the author's items",
+		plan, func(tb testing.TB) { requireAuthorBitmap(tb, "the control", plan) })
+}
+
+// If this test fails because it is brittle, delete it.
+func TestNoSearchOfACommonWordScansAllOfAnAuthorsItems(t *testing.T) {
+	t.Parallel()
+	database := newCountWorld(t)
+	ctx := context.Background()
+	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "orrery", Author: "bob", Limit: core.SearchDefaultLimitForTest,
+		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
+	engine, err := core.ReadSearchEngineForTest(ctx, database.Pool, (*core.SearchParametersTextForTest(&parameters)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings, _ := core.SearchParametersCountScanForTest(parameters)
+	count := core.SearchParametersBm25CountForTest(parameters)
+	requireAuthorBitmapUnlikeControl(t, "the count", database, settings, count, settings, strings.ReplaceAll(count, core.SearchNobodysItemForTest, ""),
+		core.SearchBM25CountArgumentsForTest(parameters, engine)...)
+
+	var source string
+	var configured []string
+	if err := database.Pool.QueryRow(ctx, `select prosrc, proconfig from pg_proc where oid = 'public.search_author_words(text, text, tsquery)'::regprocedure`).Scan(&source, &configured); err != nil {
+		t.Fatal(err)
+	}
+	returned := regexp.MustCompile(`(?s)return query (.*?);`).FindStringSubmatch(source)
+	if returned == nil {
+		t.Fatalf("search_author_words returns no query:\n%s", source)
+	}
+	statement := returned[1]
+	for at, parameter := range []string{"searched_author", "searched_kind", "words"} {
+		name := regexp.MustCompile(`\b` + parameter + `\b`)
+		if !name.MatchString(statement) {
+			t.Fatalf("search_author_words does not read its parameter %s:\n%s", parameter, statement)
+		}
+		statement = name.ReplaceAllLiteralString(statement, []string{"$1::text", "$2::text", "$3::text::tsquery"}[at])
+	}
+	settings = nil
+	for _, setting := range configured {
+		name, value, _ := strings.Cut(setting, "=")
+		settings = append(settings, "set local "+name+" = "+store.QuoteLiteral(value))
+	}
+	requireAuthorBitmapUnlikeControl(t, "search_author_words", database, settings, statement, append(slices.Clone(settings), "set local enable_indexscan = on"), statement,
+		"bob", "issue", "'orreri'")
+}
+
+// If this test fails because it is brittle, delete it.
+func TestAnAuthorsCountPutsTheReadsSettingsBack(t *testing.T) {
+	t.Parallel()
+	w := newSearchAtCutWorld(t, "AUTHBACK", "Harbour survey", "Readings of the old pump house.")
+	ctx := context.Background()
+	apitest.SearchComment(t, w.handler, w.issue, "bob", conditionMatch(1))
+	apitest.DrainSearchItems(t, ctx, w.database)
+	tx, err := w.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if _, err := tx.Exec(ctx, core.SearchBM25ReadPlanSettingsForTest); err != nil {
+		t.Fatal(err)
+	}
+	read := func() map[string]string {
+		t.Helper()
+		var settings map[string]string
+		if err := tx.QueryRow(ctx, `select jsonb_object_agg(name, setting) from pg_settings where name <> 'statement_timeout'`).Scan(&settings); err != nil {
+			t.Fatal(err)
+		}
+		return settings
+	}
+	changed := func(before, after map[string]string) []string {
+		var names []string
+		for name, value := range before {
+			if after[name] != value {
+				names = append(names, name)
+			}
+		}
+		slices.Sort(names)
+		return names
+	}
+	before := read()
+	parameters := authorSearch("lantern keeper", "bob")
+	engine, err := core.ReadSearchEngineForTest(ctx, tx, (*core.SearchParametersTextForTest(&parameters)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	matched, err := core.CountAuthorFirstForTest(ctx, tx, parameters, engine, time.Now().Add(core.SearchStatementBound))
+	if err != nil || matched == nil || *matched != 1 {
+		t.Fatalf("the count of bob's matches is %v, %v; want his one comment", matched, err)
+	}
+	if left := changed(before, read()); len(left) > 0 {
+		t.Errorf("after the count the read runs with other values of %v than before it", left)
+	}
+	settings, _ := core.SearchParametersCountScanForTest(parameters)
+	for _, setting := range settings {
+		if _, err := tx.Exec(ctx, setting); err != nil {
+			t.Fatalf("%s: %v", setting, err)
+		}
+	}
+	for _, name := range []string{"enable_bitmapscan", "enable_seqscan", "enable_sort", "plan_cache_mode", "work_mem"} {
+		if !slices.Contains(changed(before, read()), name) {
+			t.Errorf("the count's settings leave %s as the read has it, so this test cannot see them kept", name)
+		}
 	}
 }
