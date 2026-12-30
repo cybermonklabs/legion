@@ -11,10 +11,10 @@ to fail in each round with the fault that takes away the comparison for which it
 import argparse
 import os
 import pathlib
-import subprocess
 import sys
 
 import faults
+from run_edits import within
 
 # The crate and the file of each test, its name, and the fault with which it has to fail
 BEFORE, WHILE, BROKEN = "a_project_that_changed_before_the_run::by_", "a_project_that_changes_while_lake_loads_it::by_", "a_run_that_was_broken_off::"
@@ -106,7 +106,7 @@ def main():
     def run(crate, file, name, fault):
         env = {**os.environ, "CARGO_TARGET_DIR": str(target), "LEANPLUG_FAULT": fault}
         words = ["cargo", "test", f"-j{options.jobs}", "--test", file, name, "--", "--exact"]
-        done = subprocess.run(words, cwd=copy / crate, env=env, capture_output=True, text=True)
+        done = within(words, cwd=copy / crate, env=env)
         if "\nrunning 1 test\n" not in done.stdout:
             sys.exit(f"{name} did not run:\n{done.stdout}{done.stderr}")
         lines = done.stdout.splitlines()

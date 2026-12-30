@@ -41,7 +41,7 @@ import time
 import faults
 import rights
 import toolchain
-from run_edits import LAKE, Lane, Program, built, by_module, named
+from run_edits import LAKE, LIMIT, Lane, Program, built, by_module, named
 
 TOML = 'name = "garden"\ndefaultTargets = ["Garden"]\n'
 LIB = '\n[[lean_lib]]\nname = "Garden"\n'
@@ -267,7 +267,7 @@ class Case:
     without which Lake can't build it: then nothing is built from nothing either, and the case is not judged. `because` names, by a
     change, modules that have to compile after it, each with a part of the reason that `leanplug` has to give, or none. `waits` names, by
     a change, modules that ran in the build after it before something else that they read changed: they do not start again in that
-    build, and `leanplug` has to say that the next one starts them."""
+    build, and `leanplug` has to say that the next one starts them. A build that takes more than `limit` seconds has gone wrong."""
 
     what: str
     files: dict
@@ -285,6 +285,7 @@ class Case:
     needs: tuple = ()
     because: dict = dataclasses.field(default_factory=dict)
     waits: dict = dataclasses.field(default_factory=dict)
+    limit: int = LIMIT
 
 
 OPENED = 'let h ← IO.FS.Handle.mk "{}" .read\n  discard <| h.{}\n'.format
@@ -1393,6 +1394,7 @@ class World:
             subprocess.run(["chmod", "-R", "u+rwX", one.tree], check=True)
         shutil.rmtree(one.dir / "elsewhere", ignore_errors=True)
         one.clear()
+        one.limit = case.limit
         outside = one.tree.parent / "outside"
         shutil.rmtree(outside, ignore_errors=True)
         toolchain = str(one.builds.toolchain)
