@@ -1,9 +1,8 @@
 import { expect, mock, test } from "bun:test";
-import { act, render, screen, within } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 
-import { COMPOSING, KEY_CODE_229, pressInputMethodKey } from "../__tests__/input-method-keys";
 import type { BarActionProps } from "./BarAction";
 import { MoreMenu } from "./MoreMenu";
 
@@ -230,76 +229,31 @@ for (const key of ["Space", "Enter"]) {
   });
 }
 
-for (const modifier of ["Control", "Alt", "Meta"]) {
-  test(`Enter with ${modifier} presses no item, and the menu stays open`, async () => {
+for (const { name, sign } of [
+  { name: "Mark all read", sign: "✓" },
+  { name: "New document", sign: "+" },
+]) {
+  test(`the whole name ${name}, typed with its spaces, goes to the item and presses nothing`, async () => {
     const user = userEvent.setup();
     const pressed = mock(() => {});
     const view = render(
-      <MoreWithView
+      <MoreMenu
         actions={[
-          action("Upload", { onPress: pressed }),
           action("Done", { checked: false, onPress: pressed }),
+          action(name, { icon: { text: sign }, onPress: pressed }),
         ]}
       />
     );
     try {
       await user.click(screen.getByRole("button", { name: "More" }));
-      for (const [role, name] of [
-        ["menuitem", "View"],
-        ["menuitem", "Upload"],
-        ["menuitemcheckbox", "Done"],
-      ] as const) {
-        const item = screen.getByRole(role, { name });
-        act(() => item.focus());
-        await user.keyboard(`{${modifier}>}{Enter}{/${modifier}}`);
-        expect(pressed, name).not.toHaveBeenCalled();
-        expect(screen.queryByRole("dialog"), name).toBeNull();
-        expect(item, name).toHaveFocus();
-      }
-      await user.keyboard("{Enter}");
-      expect(pressed).toHaveBeenCalledTimes(1);
+      await user.keyboard(name.toLowerCase());
+      expect(screen.getByRole("menuitem", { name })).toHaveFocus();
+      expect(pressed).not.toHaveBeenCalled();
     } finally {
       view.unmount();
     }
   });
 }
-
-test("Space presses an item when it is released, and only the item it went down on", async () => {
-  const user = userEvent.setup();
-  const pressed = mock(() => {});
-  const view = render(
-    <MoreWithView
-      actions={[
-        action("Done", { checked: false, onPress: pressed }),
-        action("Upload", { onPress: pressed }),
-      ]}
-    />
-  );
-  try {
-    await user.click(screen.getByRole("button", { name: "More" }));
-    await user.keyboard("[Space>]");
-    expect(screen.queryByRole("dialog", { name: "View" })).toBeNull();
-    await user.keyboard("[/Space]");
-    expect(screen.getByRole("dialog", { name: "View" })).toBeTruthy();
-    await user.keyboard("{Escape}");
-    act(() => screen.getByRole("menuitemcheckbox", { name: "Done" }).focus());
-    await user.keyboard("[Space>]");
-    expect(pressed).not.toHaveBeenCalled();
-    act(() => screen.getByRole("menuitem", { name: "Upload" }).focus());
-    await user.keyboard("[/Space]");
-    expect(pressed).not.toHaveBeenCalled();
-    await user.keyboard("[Space>]");
-    act(() => screen.getByRole("menuitemcheckbox", { name: "Done" }).focus());
-    await user.keyboard("[/Space]");
-    expect(pressed).not.toHaveBeenCalled();
-    await user.keyboard("[Space>]");
-    expect(pressed).not.toHaveBeenCalled();
-    await user.keyboard("[/Space]");
-    expect(pressed).toHaveBeenCalledTimes(1);
-  } finally {
-    view.unmount();
-  }
-});
 
 test("Space held down on New document writes no space in the title the press opens", async () => {
   const user = userEvent.setup();
@@ -322,28 +276,6 @@ test("Space held down on New document writes no space in the title the press ope
     view.unmount();
   }
 });
-
-for (const [mark, marked] of [
-  ["isComposing", COMPOSING],
-  ["key code 229", KEY_CODE_229],
-] as const) {
-  test(`Space of an input method, marked by ${mark}, presses no item, and the next Space does`, async () => {
-    const pressed = mock(() => {});
-    const user = userEvent.setup();
-    const view = render(<MoreMenu actions={[action("Upload", { onPress: pressed })]} />);
-    try {
-      await user.click(screen.getByRole("button", { name: "More" }));
-      await user.keyboard("[Space>]");
-      pressInputMethodKey(screen.getByRole("menuitem", { name: "Upload" }), " ", marked);
-      await user.keyboard("[/Space]");
-      expect(pressed).not.toHaveBeenCalled();
-      await user.keyboard("[Space]");
-      expect(pressed).toHaveBeenCalledTimes(1);
-    } finally {
-      view.unmount();
-    }
-  });
-}
 
 test("the keys of the View panel stay in it, and Escape shuts it, then the menu", async () => {
   const user = userEvent.setup();

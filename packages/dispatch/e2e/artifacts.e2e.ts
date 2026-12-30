@@ -901,6 +901,29 @@ test("a window the reader narrows moves a focused Upload into More and hands the
 });
 
 // SLOW(>=2s): it seeds an issue and loads its Artifacts tab.
+test("Space held on New document in More writes no space in the title that the press opens @webkit @firefox", async ({
+  page,
+}) => {
+  await createProject({ key: "HELD", name: "A held key" });
+  const issue = await createIssue({ project: "HELD", title: "A document to name" });
+  await page.setViewportSize({ height: 900, width: 1280 });
+  await page.goto(`/issues/${issue.key}/artifacts`);
+  await page.getByRole("button", { exact: true, name: "More" }).click();
+  await expect(page.getByRole("menuitem", { name: "New document" })).toBeFocused();
+  const title = page
+    .getByRole("form", { name: "New document" })
+    .getByRole("textbox", { exact: true, name: "Title" });
+
+  await page.keyboard.down("Space");
+  await expect(title).toBeFocused();
+  await page.keyboard.down("Space");
+  await page.keyboard.down("Space");
+  await page.keyboard.up("Space");
+  await page.keyboard.type("Test plan");
+  await expect(title).toHaveValue("Test plan");
+});
+
+// SLOW(>=2s): it seeds an issue and loads its Artifacts tab.
 test("Upload pressed with Enter hands the focus to New document when a message queued in the press's frame takes Upload away @webkit @firefox", async ({
   page,
 }) => {
