@@ -79,7 +79,7 @@ Only an accepted send moves the series, so a listener that is down or refuses th
 A probe that cannot start fires it: the process exits 1 where a session's first trade at the broker fails, or where it cannot connect to the hub.
 A scrape that fails for 2 minutes fires it although the probe sends.
 Look first at whether the probe's pod runs; the last line of an ended probe on standard error names why it ended.
-If the pod runs, each `send` line on its standard output has the send's `result`, with the listener's answer or the failure in `detail`.
+If the pod runs, each `send` line on its standard output has the send's `result`, and one that was not accepted has the listener's answer or the failure in `detail`.
 If those sends are `accepted`, look at the scrape.
 
 ## The rule tests

@@ -301,12 +301,8 @@ func CheckGrant(where, person, project string, job JobProjects, session FixedSes
 			return fmt.Errorf("exchange: %s: the person is required, since a token acts for someone unless its entry names a job list", where)
 		}
 	}
-	var names []string
-	switch {
-	case session == "":
-	case account && job.Listed():
-		names = session.Names()
-	default:
+	names := session.Names()
+	if len(names) > 1 && !(account && job.Listed()) {
 		names = []string{string(session)}
 	}
 	for i, name := range names {
