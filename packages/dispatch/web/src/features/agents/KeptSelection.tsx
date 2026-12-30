@@ -13,18 +13,9 @@ interface SelectionBefore {
   readonly words: string;
 }
 
-interface KeptSelectionProps {
-  readonly children: ReactNode;
-  readonly within: string;
-}
-
-function elementOf(node: Node): Element | null {
-  return node instanceof Element ? node : node.parentElement;
-}
-
-function isDrawn(node: Node, offset: number): boolean {
+function holds(node: Node, offset: number): boolean {
   const length = node instanceof CharacterData ? node.length : node.childNodes.length;
-  return node.isConnected && offset <= length && elementOf(node)?.checkVisibility?.() !== false;
+  return node.isConnected && offset <= length;
 }
 
 function wordsBetween({ anchorNode, anchorOffset, focusNode, focusOffset }: SelectionEnds): string {
@@ -35,24 +26,17 @@ function wordsBetween({ anchorNode, anchorOffset, focusNode, focusOffset }: Sele
   return range.toString();
 }
 
-export class KeptSelection extends Component<KeptSelectionProps, object, SelectionBefore | null> {
-  getSnapshotBeforeUpdate({ within }: Readonly<KeptSelectionProps>): SelectionBefore | null {
+export class KeptSelection extends Component<{ readonly children: ReactNode }> {
+  getSnapshotBeforeUpdate(): SelectionBefore | null {
     const selection = document.getSelection();
-    if (selection === null || selection.rangeCount !== 1 || selection.isCollapsed) return null;
+    if (selection === null || selection.isCollapsed) return null;
     const { anchorNode, anchorOffset, focusNode, focusOffset } = selection;
     if (anchorNode === null || focusNode === null) return null;
-    if (!elementOf(anchorNode)?.closest(within) || !elementOf(focusNode)?.closest(within)) {
-      return null;
-    }
     const ends = { anchorNode, anchorOffset, focusNode, focusOffset };
     return { active: document.activeElement, ends, words: wordsBetween(ends) };
   }
 
-  componentDidUpdate(
-    _props: Readonly<KeptSelectionProps>,
-    _state: Readonly<object>,
-    before: SelectionBefore | null
-  ): void {
+  componentDidUpdate(_props: unknown, _state: unknown, before: SelectionBefore | null): void {
     const selection = document.getSelection();
     if (before === null || selection === null) return;
     if (document.activeElement !== before.active) return;
@@ -62,7 +46,7 @@ export class KeptSelection extends Component<KeptSelectionProps, object, Selecti
       selection.anchorOffset === anchorOffset &&
       selection.focusNode === focusNode &&
       selection.focusOffset === focusOffset;
-    if (kept || !isDrawn(anchorNode, anchorOffset) || !isDrawn(focusNode, focusOffset)) return;
+    if (kept || !holds(anchorNode, anchorOffset) || !holds(focusNode, focusOffset)) return;
     if (wordsBetween(before.ends) !== before.words) return;
     selection.setBaseAndExtent(anchorNode, anchorOffset, focusNode, focusOffset);
   }
