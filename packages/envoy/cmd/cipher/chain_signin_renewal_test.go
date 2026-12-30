@@ -137,6 +137,50 @@ func TestIdentitySourceNamesTheSourceAfterASignInThisMachineCannotRenew(t *testi
 	}
 }
 
+func TestBoundDiscoverySkipsAnEndedSignInThatCannotRenew(t *testing.T) {
+	t.Parallel()
+	r, broker := signInRig(t, chainBinary(t))
+	broker.endEnrollment("signin-enrollment")
+	sock, _ := fakeHelperByOp(t, map[string]helper.Response{
+		"sign":         {OK: true, Proof: helperProof, EnrollmentID: helperEnrollment, SignerBinding: "fixture-helper"},
+		"sign-request": {OK: true, RequestObject: "helper-request-object", SignerBinding: "fixture-helper"},
+	})
+	r.env["AGENT_SECRETS_HELPER_SOCK"] = sock
+
+	binding, stderr := r.requireBindingReport(broker.URL(), "helper", "")
+	assertPassedOver(t, stderr, "; using the helper source")
+	use := append([]string{"TEST_KEY", "--identity-binding", binding}, useArgs[1:]...)
+	if code, stdout, _ := r.run(use...); code != 0 || strings.TrimSpace(stdout) != fmt.Sprint(len(chainValue)) ||
+		!slices.Equal(broker.requestsSignedBy(), []string{helperEnrollment}) || broker.selfReadCount() != 1 {
+		t.Fatalf("the selected helper did not serve the bound grant: exit %d", code)
+	}
+
+	withTheSignInsOwnClient(t, r)
+	brokerCalls := broker.callCount()
+	for _, enrollment := range []string{"signin-enrollment", ""} {
+		if enrollment == "" {
+			rewriteSignInFixture(t, r, func(record map[string]any) { delete(record, "enrollment_id") })
+		}
+		r.requireBindingReport(broker.URL(), "sign-in", enrollment)
+		if calls := broker.callCount() - brokerCalls; calls != 0 {
+			t.Fatalf("discovery with a configured sign-in client and enrollment %q made %d broker calls, want none", enrollment, calls)
+		}
+	}
+}
+
+func TestAnOlderHelperServesOrdinaryGrantsButCannotBind(t *testing.T) {
+	t.Parallel()
+	broker := newChainBroker(t, storeSettings("gcp", "agent-secrets-vm"))
+	r := newChainRig(t, chainBinary(t), broker)
+	r.env["AGENT_SECRETS_HELPER_SOCK"] = liveHelperSession(t)
+	r.mustUse()
+	code, stdout, stderr := r.run("identity", "--source", "--binding")
+	if code != 1 || stdout != "" || !strings.Contains(stderr, "the helper did not identify its signer") ||
+		!slices.Equal(broker.requestsSignedBy(), []string{helperEnrollment}) {
+		t.Fatalf("binding should refuse while ordinary use reaches the broker: exit %d", code)
+	}
+}
+
 func TestAPassedOverSignInIsNamedWhenTheNextSourceFails(t *testing.T) {
 	t.Parallel()
 	binary := chainBinary(t)
