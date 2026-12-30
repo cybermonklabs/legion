@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -30,7 +31,7 @@ const readWalkRuleRefusal = "the caller rule's own refusal"
 const readWalkNoSession = "the caller rule's 400 of a bearer that proves no session"
 
 func notTheCallerRulesRefusal(response *httptest.ResponseRecorder, route core.ApiRouteForTest) string {
-	code, _ := core.RenderCodeForTest(route.Version, core.CallerRuleRefusalCodeForTest(route.Caller), 0)
+	code, _, _, _ := apirefusal.RenderCode(core.ApiRouteRefusalFormForTest(route), core.CallerRuleRefusalCodeForTest(route.Caller), 0)
 	return apitest.NotTheGatesRefusal(response, code, "")
 }
 

@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -654,11 +655,11 @@ func checkV1AnswerStatus(t *testing.T, route core.ApiRouteForTest, drive apitest
 	facts := core.CallerKindFactsOfForTest(route.Caller.Kind)
 	refusesEarly := core.CallerKindFactsRefusesForTest(&facts) != nil || core.CallerKindFactsRefusesUnlistedForTest(&facts)
 	if want == http.StatusForbidden && refusesEarly && (!cut || !passesTheRule) {
-		code, _ = core.RenderCodeForTest(route.Version, core.CallerRuleRefusalCodeForTest(route.Caller), 0)
+		code, _, _, _ = apirefusal.RenderCode(core.ApiRouteRefusalFormForTest(route), core.CallerRuleRefusalCodeForTest(route.Caller), 0)
 	} else if cut && !testserver.RowAnswersAsOf(route) {
 		want, code = http.StatusBadRequest, contracts.DispatchAsOfNotServed
 		if core.ApiRouteDecodedForTest(route) {
-			code, _ = core.RenderCodeForTest(route.Version, apicode.QueryKeyUnknown, 0)
+			code, _, _, _ = apirefusal.RenderCode(core.ApiRouteRefusalFormForTest(route), apicode.QueryKeyUnknown, 0)
 		}
 	}
 	if drive.ReadOnlyRefused && credential.ReadOnly {

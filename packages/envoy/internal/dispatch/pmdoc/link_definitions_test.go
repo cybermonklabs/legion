@@ -34,6 +34,12 @@ func TestAWriteSpellsAReferenceLinkInline(t *testing.T) {
 			"> \\[Docs]: https://docs.example.com\n\n:::callout{#c1 kind=\"note\" title=\"Note\"}\n\\[INFO]: started\n:::\n",
 		},
 		{"a definition nothing uses beside a used one", "See [a][ref].\n\n[TODO]: fix\n[ref]: /u\nMore.\n", "See [a](/u).\n\n\\[TODO]: fix\n\nMore.\n"},
+		{"an address in the label of a definition nothing uses", "[https://a.test]: https://b.test\n", "\\[https://a.test]: https://b.test\n"},
+		{"words and an address in the label of a definition nothing uses", "[see https://x.test/1]: /u\n", "\\[see https://x.test/1]: /u\n"},
+		{
+			"addresses in the labels of definitions nothing uses beside a used one", "See [a][ref].\n\n[https://a.test]: https://b.test\n[see https://x.test/1]: /u\n[ref]: /u\n",
+			"See [a](/u).\n\n\\[https://a.test]: https://b.test\n\n\\[see https://x.test/1]: /u\n",
+		},
 		{"a definition nothing uses, of three lines", "[A *b*]:\n  </u v>\n  'title'\n", "\\[A \\*b\\*]: \\</u v> 'title'\n"},
 		{"a definition only a link in an image's description uses", "![[alt][ref]](/i.png)\n\n[ref]: /u\n", "![alt](/i.png)\n\n\\[ref]: /u\n"},
 		{"a definition only a picture in an image's description uses", "![![alt][ref]](/i.png)\n\n[ref]: /u\n", "![alt](/i.png)\n\n\\[ref]: /u\n"},
@@ -56,6 +62,9 @@ func TestAWriteSpellsAReferenceLinkInline(t *testing.T) {
 		{"a title in double quotes", "[a][ref]\n\n[ref]: /u \"title\"\n", "[a](/u \"title\")\n"},
 		{"a title in single quotes", "[a][ref]\n\n[ref]: /u 'title'\n", "[a](/u \"title\")\n"},
 		{"a title in parentheses", "[a][ref]\n\n[ref]: /u (title)\n", "[a](/u \"title\")\n"},
+		{"a title alone on the line below its address", "[x][a]\n\n[a]: /u\n\"Quoted\"\n", "[x](/u \"Quoted\")\n"},
+		{"a quoted phrase that opens the prose below an address", "[x][a]\n\n[a]: /u\n\"Quoted\" and more text\n", "[x](/u)\n\n\"Quoted\" and more text\n"},
+		{"such a phrase below an address in angle brackets", "[x][a]\n\n[a]: </u v>\n(Quoted) and more text\n", "[x](</u v>)\n\n(Quoted) and more text\n"},
 		{"a title of two lines in a paragraph", "[a][ref]\n\n[ref]: /u \"one\ntwo\"\n", "[a](/u \"one&#10;two\")\n"},
 		{"a title of two lines in a heading", "# [a][ref]\n\nText.\n\n[ref]: /u \"one\ntwo\"\n", "# [a](/u \"one&#10;two\")\n\nText.\n"},
 		{"a title of two lines around an image in a heading", "# [![a](/i.png)][r]\n\n[r]: /u \"one\ntwo\"\n", "# [![a](/i.png)](/u \"one&#10;two\")\n"},
@@ -115,6 +124,20 @@ func TestAWriteSpellsAReferenceLinkInline(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestATypedLineThatReadsAsADefinitionStaysText(t *testing.T) {
+	t.Parallel()
+	bold := Mark{Type: "strong", Attrs: MarkAttrs{Core: StrongAttrs{Marker: Some("*")}}}
+	storesAndReadsBack(t, []typedRow{
+		{"an address in its label", "x\n", []*Node{typedText("[https://a.test]: https://b.test")}, "\\[https://a.test]: https://b.test\n",
+			[]*Node{typedText("["), typedLink("https://a.test", "https://a.test"), typedText("]: "), typedLink("https://b.test", "https://b.test")}},
+		{"words and an address in its label", "x\n", []*Node{typedText("[see https://x.test/1]: /u")}, "\\[see https://x.test/1]: /u\n",
+			[]*Node{typedText("[see "), typedLink("https://x.test/1", "https://x.test/1"), typedText("]: /u")}},
+		{"bold text in its label", "x\n", []*Node{typedText("["), typedText("b", bold), typedText("]: /u")}, "\\[**b**]: /u\n",
+			[]*Node{typedText("["), typedText("b", bold), typedText("]: /u")}},
+	})
+	typedRow{"bold text in a line that defines nothing", "x\n", []*Node{typedText("["), typedText("b", bold), typedText("]: /u and more")}, "[**b**]: /u and more\n", nil}.stores(t)
 }
 
 func TestTextThatDefinesNoLinkIsWrittenAsItWas(t *testing.T) {
