@@ -246,6 +246,7 @@ func WithName(name string) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.name = name })
 }
 
+// WithConsumerNames selects how session consumers are named, including session-consumer reads on a service connection.
 func WithConsumerNames(mode consumernames.Mode) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.consumerNames = mode })
 }
@@ -404,6 +405,7 @@ type Client struct {
 	consumerAnswered            atomic.Bool
 	sessionReaderHandle         *SessionConsumers
 	sessionReaderOnce           sync.Once
+	sessionConsumers            atomic.Pointer[SessionConsumers]
 	deleteFinished              atomic.Pointer[func(sessionID string)]
 	beforeRequestWait           func(loss <-chan struct{})
 	replyWaitBegins             atomic.Pointer[func()]
@@ -2232,6 +2234,16 @@ func (c *Client) PublishStoredAck(ctx context.Context, subject string, item cont
 	return c.publishStoredAck(ctx, subject, item, msgID, nil, nil)
 }
 
+// PublishSessionCopy stores item on subject, a subject of one session's own, under msgID, and reports
+// whether the stream already held it. It refuses a copy that SessionCopyTooLarge would.
+func (c *Client) PublishSessionCopy(ctx context.Context, subject string, item contracts.Envelope, msgID string) (duplicate bool, err error) {
+	if err := c.SessionCopyTooLarge(item, msgID); err != nil {
+		return false, err
+	}
+	ack, err := c.PublishStoredAck(ctx, subject, item, msgID)
+	return ack.Duplicate, err
+}
+
 func (c *Client) PublishStoredAckKeptFor(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep Keep) (StoredAck, error) {
 	return c.publishStoredAck(ctx, subject, item, msgID, keep.header(), keep.OriginDropped)
 }
@@ -2245,7 +2257,7 @@ func (c *Client) PublishStoredEachWithin(ctx context.Context, item contracts.Env
 	if epoch > 0 && stream == ciCopyStream {
 		ack, err = c.publishFencedCICopy(ctx, item, msgID, epoch)
 	} else {
-		ack, err = c.publishAckOnAs(ctx, item, true, header, msgID)
+		ack, err = c.publishAckOnAs(ctx, item.Topic, item, true, header, msgID)
 	}
 	if err != nil {
 		return 0, err
@@ -2328,7 +2340,7 @@ func (c *Client) PublishStoredAs(ctx context.Context, subject string, item contr
 	return err
 }
 
-func (c *Client) publishJetStream(ctx context.Context, item contracts.Envelope, header nats.Header, msgID string) (StoredAck, error) {
+func (c *Client) publishJetStream(ctx context.Context, subject string, item contracts.Envelope, header nats.Header, msgID string) (StoredAck, error) {
 	data, err := json.Marshal(item)
 	if err != nil {
 		return StoredAck{}, err
@@ -2336,11 +2348,11 @@ func (c *Client) publishJetStream(ctx context.Context, item contracts.Envelope, 
 	if msgID == "" {
 		msgID = StoredMsgID(item)
 	}
-	msg := &nats.Msg{Subject: item.Topic, Data: data, Header: withMsgID(header, msgID)}
-	if err := ownTopicTooLarge(int64(len(data)), msg.Header, item.Topic, c.payloadLimit()); err != nil {
+	msg := &nats.Msg{Subject: subject, Data: data, Header: withMsgID(header, msgID)}
+	if err := ownTopicTooLarge(int64(len(data)), msg.Header, subject, c.payloadLimit()); err != nil {
 		return StoredAck{}, err
 	}
-	if err := checkSubject(item.Topic); err != nil {
+	if err := checkSubject(subject); err != nil {
 		return StoredAck{}, err
 	}
 	if err := c.lineFits(msg, muxReply); err != nil {

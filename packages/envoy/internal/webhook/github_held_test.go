@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -276,7 +277,7 @@ func TestACIDeliveryNamingNoPullRequestGoesOntoTheHeldRecords(t *testing.T) {
 	})
 }
 
-func TestHeldCIWritePrecedesOptionalCopy(t *testing.T) {
+func TestAHeldCIWriteFollowsTheCopyWhateverEitherAnswers(t *testing.T) {
 	held := []cistore.HeldRecord{{CIHead: contracts.CIHead{Owner: "example-org", Repo: "example-repo", Number: "7", SHA: heldSHA}, Decision: cistore.DecisionTransition, Changed: true}}
 	const topic = "envoy.ci.copies.example-org.example-repo.check_run.completed"
 	const receiptTopic = "envoy.ci.receipts.example-org.example-repo.check_run.completed"
@@ -303,12 +304,6 @@ func TestHeldCIWritePrecedesOptionalCopy(t *testing.T) {
 				t.Fatalf("status = %d, held calls = %d; want %d and one held call", response.Code, len(recorder.heldCalls), row.wantCode)
 			}
 			outcomes := linesStarting(lines, "github delivery outcome ")
-			if row.heldErr != nil && row.wantCode != http.StatusOK {
-				if len(publisher.published) != 0 || len(outcomes) != 0 {
-					t.Fatalf("store failure attempted %d publishes and logged %q", len(publisher.published), outcomes)
-				}
-				return
-			}
 			want := contracts.GitHubCIReceipt{
 				Repository:   contracts.GitHubCIReceiptRepository{FullName: "example-org/example-repo"},
 				HeadSHA:      heldSHA,
@@ -334,14 +329,18 @@ func TestHeldCIWritePrecedesOptionalCopy(t *testing.T) {
 			if failedTopic != "" {
 				copyLine = "github publish failed: "
 			}
-			recorded, copied := strings.Index(lines, "github recorded "), strings.Index(lines, copyLine)
-			if recorded < 0 || copied <= recorded {
-				t.Fatalf("held write must be logged before copy: %s", lines)
+			copied, recorded := strings.Index(lines, copyLine), strings.Index(lines, "github recorded ")
+			if copied < 0 || recorded <= copied {
+				t.Fatalf("the copy must be logged before the held write: %s", lines)
 			}
 			switch {
 			case failedTopic != "":
 				if len(outcomes) != 0 || !strings.Contains(lines, `delivery="d-held" event="check_run" topic=`+failedTopic) {
 					t.Fatalf("publish failure must name its delivery and topic without an outcome: %s", lines)
+				}
+			case row.wantCode != http.StatusOK:
+				if len(outcomes) != 0 {
+					t.Fatalf("a refused held write logged %q, want no outcome", outcomes)
 				}
 			case len(outcomes) != 1 || !strings.Contains(outcomes[0], `effect="ci-recorded" records=1`):
 				t.Fatalf("outcomes = %q, want one ci-recorded outcome with one held record", outcomes)

@@ -134,12 +134,12 @@ func (c *Client) publishFencedCICopy(ctx context.Context, item contracts.Envelop
 		}
 		header.Set(nats.ExpectedLastSubjSeqHdr, strconv.FormatUint(marker.sequence, 10))
 		header.Set(jetstream.ExpectedLastSubjSeqSubjHeader, marker.subject)
-		ack, err := c.publishAckOnAs(ctx, item, true, header, msgID)
+		ack, err := c.publishAckOnAs(ctx, item.Topic, item, true, header, msgID)
 		if ciCopyFenceErrorCode(err) == jetstream.JSErrCodeStreamWrongLastSequenceConstant {
 			if pause := c.ownClock().Sleep(ctx, time.Millisecond); pause != nil {
 				return StoredAck{}, err
 			}
-			ack, err = c.publishAckOnAs(ctx, item, true, header, msgID)
+			ack, err = c.publishAckOnAs(ctx, item.Topic, item, true, header, msgID)
 		}
 		switch ciCopyFenceErrorCode(err) {
 		case jetstream.JSErrCodeStreamWrongLastSequence, jetstream.JSErrCodeStreamWrongLastSequenceConstant:

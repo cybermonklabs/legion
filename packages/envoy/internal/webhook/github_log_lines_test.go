@@ -402,9 +402,12 @@ func TestGitHubCheckRunLineKeepsRecordObservationSeparateFromPublicationsAndErro
 		for _, call := range recorder.calls {
 			recorded = append(recorded, call.Number)
 		}
-		if !slices.Equal(recorded, []string{"42", "43"}) || len(publisher.published) != 0 {
-			t.Fatalf("Record calls = %v, published = %d, want [42 43] and no publish", recorded, len(publisher.published))
+		if !slices.Equal(recorded, []string{"42", "43"}) {
+			t.Fatalf("Record calls = %v, want [42 43]", recorded)
 		}
+		const receiptTopic = "envoy.ci.receipts.example-org.example-repo.check_run.completed"
+		const copyTopic = "envoy.ci.copies.example-org.example-repo.check_run.completed"
+		requireWebhookTopics(t, publisher.published, []string{receiptTopic, copyTopic, receiptTopic})
 		var got []map[string]any
 		for _, entry := range lines.Entries(t) {
 			if entry["event"] == "envoy.webhook" && entry["hook"] == hook {

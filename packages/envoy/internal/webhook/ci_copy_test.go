@@ -193,7 +193,7 @@ func createdCheckReceipt(delivery, head string) contracts.GitHubCIReceipt {
 }
 
 // copyEpochRead answers each read of the copy stream's identity with *epoch, the value the
-// test's cache holds: the tests that use it never replace the copy stream.
+// test's cache holds: a test that replaces the copy stream sets it to the new stream's.
 func copyEpochRead(epoch *int64) func(context.Context) (int64, error) {
 	return func(context.Context) (int64, error) { return *epoch, nil }
 }
@@ -984,7 +984,7 @@ func TestSignedCheckRunReadinessUsesTheSameGateWithAndWithoutAPullRequest(t *tes
 				copies         bool
 				topics         []string
 			}{
-				{"authorized", ciCopyStatusApp, true, []string{fixtureCreatedCheckReadiness, fixtureCreatedCheckReceipt, fixtureCreatedCheckCopy, fixtureCreatedCheckReceipt}},
+				{"authorized", ciCopyStatusApp, true, []string{fixtureCreatedCheckReceipt, fixtureCreatedCheckCopy, fixtureCreatedCheckReceipt, fixtureCreatedCheckReadiness}},
 				{"other_webhook", "5341240", true, []string{fixtureCreatedCheckReceipt, fixtureCreatedCheckCopy, fixtureCreatedCheckReceipt}},
 				{"copies_off", ciCopyStatusApp, false, nil},
 			} {
@@ -1009,11 +1009,11 @@ func TestSignedCheckRunReadinessUsesTheSameGateWithAndWithoutAPullRequest(t *tes
 					}
 					if setting.targetID == ciCopyStatusApp {
 						var readiness map[string]string
-						if err := json.Unmarshal([]byte(publisher.published[0].Payload), &readiness); err != nil || readiness["sha"] != run.head {
+						if err := json.Unmarshal([]byte(publisher.published[len(setting.topics)-1].Payload), &readiness); err != nil || readiness["sha"] != run.head {
 							t.Errorf("readiness payload = %v (%v), want head %s", readiness, err, run.head)
 						}
 					}
-					requireFixtureCopyReceipts(t, publisher.published[len(publisher.published)-3:], createdCheckReceipt(delivery, run.head))
+					requireFixtureCopyReceipts(t, publisher.published[:3], createdCheckReceipt(delivery, run.head))
 				})
 			}
 		})
@@ -1083,14 +1083,17 @@ type copyFailingPublisher struct {
 }
 
 func (p *copyFailingPublisher) PublishEachWithin(ctx context.Context, item contracts.Envelope, published func(topic string, duplicate, resent bool)) error {
-	if contracts.IsGithubCIKindSubject(item.Topic) {
+	if p.copyErr != nil && contracts.IsGithubCIKindSubject(item.Topic) {
 		return p.copyErr
 	}
 	return p.mockPublisher.PublishEachWithin(ctx, item, published)
 }
 
-func (p *copyFailingPublisher) PublishStoredEachWithin(context.Context, contracts.Envelope, string, string, func(string, bool, bool, int)) (uint64, error) {
-	return 0, p.copyErr
+func (p *copyFailingPublisher) PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, stream, key string, published func(string, bool, bool, int)) (uint64, error) {
+	if p.copyErr != nil {
+		return 0, p.copyErr
+	}
+	return p.mockPublisher.PublishStoredEachWithin(ctx, item, stream, key, published)
 }
 
 func (p *copyFailingPublisher) PublishStoredOnceWithin(_ context.Context, _ contracts.Envelope, stream string) (uint64, error) {
