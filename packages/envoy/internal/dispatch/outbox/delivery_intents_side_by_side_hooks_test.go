@@ -95,6 +95,7 @@ func TestASessionsIntentsRelaySideBySideAndReachItInOrder(t *testing.T) {
 						index+5, intentByID(t, rig.database, intent.ID), session)
 				}
 			}
+			testwait.Span(t, 300*time.Millisecond, "a claimed intent that sends before its turn shows it at the listener alone, and one that waits for its turn shows nothing")
 			if sends := listener.allSends(); len(sends) != 1 || sends[0].key != intents[0].DedupeID {
 				t.Fatalf("while the first send is held the listener took %v, want that send alone: "+
 					"the sends to one session go one after another, in the order of the writes", sends)
