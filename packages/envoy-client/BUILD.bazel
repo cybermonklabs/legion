@@ -579,9 +579,10 @@ envoy_bun_test(
 [
     envoy_bun_test(
         name = "bun_test_" + lane,
-        size = "small",
+        size = "medium" if lane == "ask_ref" else "small",
         srcs = [test],
-        bun_args = [test],
+        # The ask reference hooks boot and stop Dispatch. Each case sets its own five-second limit.
+        bun_args = (["--timeout", "60000"] if lane == "ask_ref" else []) + [test],
         candidates = _TEST_SUPPORT,
         data = _STALL_DATA,
         env = _STALL_ENV,

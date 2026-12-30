@@ -37,11 +37,11 @@ describe.skipIf(!dispatchStackEnabled)(
       useRowGuard(600_000);
       stack = await startDispatchStack({ work: directories.stack });
       await asPerson("POST", "/api/v1/projects", { key: PROJECT, name: "Route questions" });
-    }, 600_000);
+    });
 
     afterAll(async () => {
       await stack?.stop();
-    }, 60_000);
+    });
 
     async function cli(command: string, ...args: string[]): Promise<string> {
       const run = await runAs(SESSION, command, args);
@@ -181,7 +181,7 @@ describe.skipIf(!dispatchStackEnabled)(
       await editQuestionFile(key, id, REWORDED);
 
       await expectAsk(key, id, `${REWORDED}\n\nRef: ${ref}`, [ref]);
-    });
+    }, 5_000);
 
     test("--ref replaces the stored Ref line and its artifact edge", async () => {
       const { key } = await createIssue(PROJECT, "Change a route reference");
@@ -194,7 +194,7 @@ describe.skipIf(!dispatchStackEnabled)(
       await cli("edit-ask", "--ask", id, "--ref", second);
 
       await expectAsk(key, id, `${QUESTION}\n\nRef: ${second}`, [second]);
-    });
+    }, 5_000);
 
     test("an explicit reword and replacement still leave the Ref line removable", async () => {
       const { key } = await createIssue(PROJECT, "Reword and change a route reference");
@@ -207,7 +207,7 @@ describe.skipIf(!dispatchStackEnabled)(
 
       await cli("edit-ask", "--ask", id, "--clear-ref");
       await expectAsk(key, id, REWORDED, []);
-    });
+    }, 5_000);
 
     test("changing choices and a reference together updates both", async () => {
       const { key } = await createIssue(PROJECT, "Update choices and a reference in one edit");
@@ -226,7 +226,7 @@ describe.skipIf(!dispatchStackEnabled)(
       expect((await asPerson<AskRead>("GET", `/api/v1/asks/${id}`)).ask.options).toMatchObject([
         { label: "Trail" },
       ]);
-    });
+    }, 5_000);
 
     test("--clear-ref removes the attached reference and keeps an authored Ref line", async () => {
       const { key } = await createIssue(PROJECT, "Clear a route reference");
@@ -239,7 +239,7 @@ describe.skipIf(!dispatchStackEnabled)(
       await cli("edit-ask", "--ask", id, "--clear-ref");
 
       await expectAsk(key, id, authored, [manual]);
-    });
+    }, 5_000);
 
     test("clearing an attached reference preserves the same Ref line written by the author", async () => {
       const { key } = await createIssue(PROJECT, "Clear a reference already present in the text");
@@ -259,7 +259,7 @@ describe.skipIf(!dispatchStackEnabled)(
 
       await editQuestionFile(key, id, REWORDED);
       await expectAsk(key, id, REWORDED, []);
-    });
+    }, 5_000);
 
     test("edit-ask refuses --ref together with --clear-ref", async () => {
       const { key } = await createIssue(PROJECT, "Reject two ways to edit the reference");
@@ -272,7 +272,7 @@ describe.skipIf(!dispatchStackEnabled)(
       const output = run.stdout + run.stderr;
       expect(run.code, output).not.toBe(0);
       await expectAsk(key, id, `${QUESTION}\n\nRef: ${ref}`, [ref]);
-    });
+    }, 5_000);
 
     test("ask and edit-ask both refuse a ref whose document segment is missing", async () => {
       const { key } = await createIssue(PROJECT, "Reject a malformed route reference");
@@ -295,7 +295,7 @@ describe.skipIf(!dispatchStackEnabled)(
       const rows = await asPerson<AskRead["ask"][]>("GET", `/api/v1/issues/${key}/asks`);
       expect(rows.map((row) => row.id)).toEqual([id]);
       await expectAsk(key, id, `${QUESTION}\n\nRef: ${ref}`, [ref]);
-    });
+    }, 5_000);
 
     test("Dispatch refuses an attached block reference that cannot be indexed", async () => {
       const { key } = await createIssue(PROJECT, "Refuse an unindexable attachment");
@@ -304,7 +304,7 @@ describe.skipIf(!dispatchStackEnabled)(
         asPerson("POST", `/api/v1/issues/${key}/asks`, { question: QUESTION, ref })
       ).rejects.toThrow("400");
       expect(await asPerson<AskRead["ask"][]>("GET", `/api/v1/issues/${key}/asks`)).toEqual([]);
-    });
+    }, 5_000);
 
     test("edit-ask points reference edits at the document for a block-backed ask", async () => {
       const { key } = await createIssue(PROJECT, "Keep the block as the source of its question");
@@ -342,7 +342,7 @@ describe.skipIf(!dispatchStackEnabled)(
 
       await cli("edit-ask", "--ask", row.id, "--question", REWORDED);
       await expectAsk(key, row.id, REWORDED, []);
-    });
+    }, 5_000);
 
     test("question-file reword preserves a document-anchored ask and its reference edge", async () => {
       const { key, primary_artifact_id } = await createIssue(PROJECT, "Ask about a route passage");
@@ -366,7 +366,7 @@ describe.skipIf(!dispatchStackEnabled)(
       expect(after.ask.anchor).toEqual(before.ask.anchor);
       expect(after.ask.block_id ?? null).toBeNull();
       expect(after.mentions).toEqual(before.mentions);
-    });
+    }, 5_000);
 
     test("an older HTTP editor can reword an ask and keep its attached reference", async () => {
       const { key } = await createIssue(PROJECT, "Keep a reference through an older editor");
@@ -377,7 +377,7 @@ describe.skipIf(!dispatchStackEnabled)(
       await asPerson("PATCH", `/api/v1/asks/${id}`, { question: REWORDED });
 
       await expectAsk(key, id, `${REWORDED}\n\nRef: ${ref}`, [ref]);
-    });
+    }, 5_000);
 
     test("question-file reword preserves a legacy Ref footer and its exact artifact edge", async () => {
       const { key } = await createIssue(PROJECT, "Keep an older ask's route reference");
@@ -390,7 +390,7 @@ describe.skipIf(!dispatchStackEnabled)(
 
       const after = await expectAsk(key, id, `${REWORDED}\n\nRef: ${ref}`, [ref]);
       expect(after.mentions).toEqual(before.mentions);
-    });
+    }, 5_000);
 
     test("question-file reword replaces a nonterminal authored Ref line", async () => {
       const { key } = await createIssue(PROJECT, "Edit a reference written into an older ask");
@@ -402,7 +402,7 @@ describe.skipIf(!dispatchStackEnabled)(
       await editQuestionFile(key, id, REWORDED);
 
       await expectAsk(key, id, REWORDED, []);
-    });
+    }, 5_000);
 
     test("941 authored UTF-16 units fit with a reference that takes the stored question past 1000", async () => {
       const { key } = await createIssue(PROJECT, "Fit a question with a long route reference");
@@ -415,7 +415,7 @@ describe.skipIf(!dispatchStackEnabled)(
       const id = await ask(key, question, "--ref", ref);
 
       await expectAsk(key, id, stored, [ref]);
-    });
+    }, 5_000);
 
     test("967 authored UTF-16 units fit with two uploaded pictures", async () => {
       const { key } = await createIssue(PROJECT, "Fit a question with two route pictures");
@@ -437,7 +437,7 @@ describe.skipIf(!dispatchStackEnabled)(
         { name: "northern-ridge-at-sunset.png", versions: [{ number: 1, mime: "image/png" }] },
         { name: "southern-ridge-at-sunrise.png", versions: [{ number: 1, mime: "image/png" }] },
       ]);
-    });
+    }, 5_000);
 
     test("question-file reword preserves a structured Ref and two pinned pictures", async () => {
       const { key } = await createIssue(PROJECT, "Keep a route reference and its two photos");
@@ -459,7 +459,7 @@ describe.skipIf(!dispatchStackEnabled)(
       const withCitation = `${REWORDED} See ${southRef}@v1.`;
       await editQuestionFile(key, id, `${withCitation}\n\n![north.png](${northRef}@v1)`);
       await expectAsk(key, id, `${withCitation}${attachments}`, refs);
-    });
+    }, 5_000);
 
     test("the API accepts a 1000-unit raw question with a ref and refuses 1001 units", async () => {
       const { key } = await createIssue(PROJECT, "Measure a raw API question with a ref");
@@ -477,7 +477,7 @@ describe.skipIf(!dispatchStackEnabled)(
           ref,
         })
       ).rejects.toThrow("CAP_EXCEEDED");
-    });
+    }, 5_000);
 
     test("the API applies the UTF-16 cap to authored_question when question is shorter", async () => {
       const { key } = await createIssue(
@@ -493,7 +493,7 @@ describe.skipIf(!dispatchStackEnabled)(
           ref,
         })
       ).rejects.toThrow("CAP_EXCEEDED");
-    });
+    }, 5_000);
 
     test("1000 authored UTF-16 units fit and a refused 1001-unit ask stores no picture or version", async () => {
       const { key } = await createIssue(PROJECT, "Refuse a question before uploading pictures");
@@ -529,7 +529,7 @@ describe.skipIf(!dispatchStackEnabled)(
         expect(output).toContain("UTF-16");
         expect(await readArtifacts(key)).toEqual(before);
       }
-    });
+    }, 5_000);
 
     test.each([
       ["live", []],
@@ -617,7 +617,8 @@ describe.skipIf(!dispatchStackEnabled)(
         expect(await listAsks(), nearOutput).toEqual(asksBefore);
         expect(near.code, nearOutput).not.toBe(0);
         expect(nearOutput).toMatch(/CAP_EXCEEDED.*32001/s);
-      }
+      },
+      5_000
     );
 
     test("multipart upload with a stale picture pin leaves the artifact inventory unchanged", async () => {
@@ -632,11 +633,11 @@ describe.skipIf(!dispatchStackEnabled)(
       expect(stale.status, body).toBeLessThan(500);
 
       await expectNextPin();
-    });
+    }, 5_000);
 
     test("multipart upload with the next picture pin stores version 2", async () => {
       const { expectNextPin } = await bearingUpload("Keep the next bearing picture pin");
       await expectNextPin();
-    });
+    }, 5_000);
   }
 );
