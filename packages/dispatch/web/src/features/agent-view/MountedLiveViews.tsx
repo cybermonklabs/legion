@@ -24,6 +24,7 @@ import {
 } from "react";
 
 import { ARM_ON_PRESS } from "../../components/focus-place";
+import { refusedFor } from "../../components/held-press";
 import {
   focusVisibleRing,
   pressClearanceAcross,
@@ -88,7 +89,7 @@ function PaneControls({
           onClick={() => {
             if (next !== undefined) workspace.openAt(next, other);
           }}
-          refused={unavailable}
+          {...refusedFor(unavailable)}
           variant="secondary-compact"
         >
           ⊞
