@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -517,5 +518,65 @@ func TestAWriteThatIsTriedAgainMovesItsPlaceToItsNewBusyIssue(t *testing.T) {
 			end()
 			process.requireNobodyLeft()
 		})
+	}
+}
+
+func TestAWriterThatAgedWaitsForNoFurtherLockWithOneHeld(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name       string
+		aged, held bool
+		limited    bool
+	}{
+		{"it is young and holds a lock", false, true, true},
+		{"it is young and holds none", false, false, true},
+		{"it has aged and holds a lock", true, true, true},
+		{"it has aged and holds none", true, false, false},
+	} {
+		w := &turnWriter{queue: newTurnQueue(defaultTurnLimits), turn: &turn{aged: test.aged}, limits: defaultTurnLimits, request: &turnRequest{}, started: time.Now()}
+		if test.held {
+			w.firstHeld = time.Now()
+		}
+		left, limited := w.lineLeft(1)
+		if limited != test.limited || (left <= 0) != (test.aged) {
+			t.Errorf("%s: its next lock may keep it for %s (limited: %t), want a limit: %t", test.name, left, limited, test.limited)
+		}
+	}
+}
+
+func TestAPlaceKeptAtALockOfNoOwnerStaysGivenUpWhenItsWriterAges(t *testing.T) {
+	t.Parallel()
+	queue, lock := newTurnQueue(defaultTurnLimits), turnLock{advisory: turnTestLock("one project")}
+	kept := queue.join(nil)
+	if !queue.claim(kept, []turnLock{lock}, turnExclusive, 0) {
+		t.Fatal("the lock of an empty queue is busy")
+	}
+	kept.last = lock
+	queue.standAside(kept, lock)
+	queue.age(kept)
+	if left := len(queue.byLock); left != 0 {
+		t.Errorf("the writer stands at %d locks between its tries, want none", left)
+	}
+}
+
+func TestARequestTakesItsNumberUnderNoLockOfItsOwn(t *testing.T) {
+	t.Parallel()
+	call := &turnCall{}
+	alone, ofCall := &turnRequest{}, &turnRequest{call: call}
+	for name, take := range map[string]struct {
+		request *turnRequest
+		mu      *sync.Mutex
+	}{"a request": {alone, &alone.mu}, "a request of a call": {ofCall, &call.mu}} {
+		number := take.request.keptNumber(func() uint64 {
+			if !take.mu.TryLock() {
+				t.Errorf("%s holds its lock while it takes the queue's", name)
+			} else {
+				take.mu.Unlock()
+			}
+			return 7
+		})
+		if again := take.request.keptNumber(func() uint64 { return 8 }); number != 7 || again != 7 {
+			t.Errorf("%s has the numbers %d and %d, want 7 for both", name, number, again)
+		}
 	}
 }

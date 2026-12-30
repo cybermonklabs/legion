@@ -500,6 +500,27 @@ func TestAStateWriteClosesPastADocumentWhoseFailedRoomIsStillClosing(t *testing.
 	apitest.CloseCheckStatus(t, database, issue, "done", true)
 }
 
+func undoThatChangesNothing(_ *testing.T, process *turnProcess, issue string) (func(context.Context) error, func(*testing.T)) {
+	kept, sequence := 0, 0
+	undo := &core.GoingRouteMutation{
+		Item: issue, Sequence: &sequence,
+		BeforeIssue: func(ctx context.Context, tx pgx.Tx) error {
+			return tx.QueryRow(ctx, `select last_seq from issues where key = $1`, issue).Scan(&sequence)
+		},
+		Keep: func(context.Context, pgx.Tx, *goingplan.Effect, int) error {
+			kept++
+			return nil
+		},
+	}
+	return func(ctx context.Context) error {
+			return api.ServerKeepUnchangedGoingUndoForTest(process.served, ctx, undo)
+		}, func(t *testing.T) {
+			if kept != 1 {
+				t.Errorf("the undo was kept %d times, want once", kept)
+			}
+		}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestTheIssueWritesThatNoRouteWaitsForHoldNoConnection(t *testing.T) {
 	t.Parallel()
@@ -531,27 +552,7 @@ func TestTheIssueWritesThatNoRouteWaitsForHoldNoConnection(t *testing.T) {
 					return process.served.AskUses().SweepClosed(ctx, asking.ClosedIssue{Key: issue, Hold: core.HoldClosedIssueForTest(issue)}, model.Actor{Kind: "user", ID: "alice"})
 				}, func(*testing.T) {}
 			}},
-		{"an undo that finds nothing to change", comment,
-			func(_ *testing.T, process *turnProcess, issue string) (func(context.Context) error, func(*testing.T)) {
-				kept, sequence := 0, 0
-				undo := &core.GoingRouteMutation{
-					Item: issue, Sequence: &sequence,
-					BeforeIssue: func(ctx context.Context, tx pgx.Tx) error {
-						return tx.QueryRow(ctx, `select last_seq from issues where key = $1`, issue).Scan(&sequence)
-					},
-					Keep: func(context.Context, pgx.Tx, *goingplan.Effect, int) error {
-						kept++
-						return nil
-					},
-				}
-				return func(ctx context.Context) error {
-						return api.ServerKeepUnchangedGoingUndoForTest(process.served, ctx, undo)
-					}, func(t *testing.T) {
-						if kept != 1 {
-							t.Errorf("the undo was kept %d times, want once", kept)
-						}
-					}
-			}},
+		{"an undo that finds nothing to change", comment, undoThatChangesNothing},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()

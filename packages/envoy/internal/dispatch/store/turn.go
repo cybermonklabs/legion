@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgerrcode"
@@ -102,7 +104,7 @@ type turnRequest struct {
 	ownWait   time.Duration
 	call      *turnCall
 	mu        sync.Mutex
-	number    uint64
+	number    atomic.Uint64
 	waited    time.Duration
 	committed bool
 }
@@ -115,7 +117,7 @@ type (
 
 type turnCall struct {
 	mu     sync.Mutex
-	number uint64
+	number atomic.Uint64
 	waited time.Duration
 	place  *turn
 	queue  *turnQueue
@@ -153,14 +155,7 @@ func (c *turnCall) keepsPlace() bool {
 	return c.place != nil
 }
 
-func (c *turnCall) keptNumber(next func() uint64) uint64 {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.number == 0 {
-		c.number = next()
-	}
-	return c.number
-}
+func (c *turnCall) keptNumber(next func() uint64) uint64 { return keptNumberOf(&c.number, next) }
 
 // YieldTurnPlace lets each other write go before the write of ctx (WithTurnCall), until a try of it
 // finds a lock busy again. A caller that waits for something else between its tries calls it.
@@ -268,25 +263,31 @@ func (r *turnRequest) keptNumber(next func() uint64) uint64 {
 	case r.call != nil:
 		return r.call.keptNumber(next)
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.number == 0 {
-		r.number = next()
+	return keptNumberOf(&r.number, next)
+}
+
+func keptNumberOf(kept *atomic.Uint64, next func() uint64) uint64 {
+	if number := kept.Load(); number != 0 {
+		return number
 	}
-	return r.number
+	number := next()
+	if kept.CompareAndSwap(0, number) {
+		return number
+	}
+	return cmp.Or(kept.Load(), number)
 }
 
 func (r *turnRequest) noteCommit() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.committed = true
-	r.number = 0
+	r.number.Store(0)
 }
 
 func (r *turnRequest) noteWait(waited time.Duration) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	r.waited += waited
+	r.mu.Unlock()
 	if r.call != nil {
 		r.call.mu.Lock()
 		defer r.call.mu.Unlock()
@@ -503,6 +504,9 @@ func (w *turnWriter) releaseLeft() (time.Duration, bool) {
 func (w *turnWriter) lineLeft(locks int) (time.Duration, bool) {
 	if w.step != nil {
 		return w.partialLeft(locks)
+	}
+	if !w.firstHeld.IsZero() && w.queue.hasAged(w.turn) {
+		return 0, true
 	}
 	left, ends := w.ownWaitLeft()
 	if release, releases := w.releaseLeft(); releases && (!ends || release < left) {
