@@ -1,0 +1,43 @@
+name: Tester schedules
+run-name: 'INFRA-8612 main Claude compatibility · a4de762f7048e7dbe75f596426b2956a81f5b22b'
+on:
+  push:
+    branches: ['scratch/INFRA-8612-tester-d-claude-compat-a4de762f-30cb831d-ae88790c']
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.sha }}
+  cancel-in-progress: false
+jobs:
+  main-claude-compatibility:
+    runs-on: ubuntu-24.04
+    cache-mode: read
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 'ae88790c0dff5b9af517c11cfb9f5ef285ea13cd'
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+      - name: Prepare exact main suites against the D product
+        run: |
+          bash scripts/e2e/lib/main-claude-compatibility.sh 'a4de762f7048e7dbe75f596426b2956a81f5b22b' '1f0680d3d2524c24e46bdc4d5bf2830564ede248' "$RUNNER_TEMP/main-claude-proof"
+      - name: Install isolated frozen dependencies
+        run: bash "$RUNNER_TEMP/main-claude-proof/prepare-dependencies.sh"
+      - name: Run only the eleven unchanged main suites
+        run: |
+          set -o pipefail
+          bash "$RUNNER_TEMP/main-claude-proof/run-named-tests.sh" 2>&1 | tee "$RUNNER_TEMP/main-claude-proof/result.log"
+      - if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: tester-main-claude-compatibility
+          path: |
+            ${{ runner.temp }}/main-claude-proof/*.json
+            ${{ runner.temp }}/main-claude-proof/*.txt
+            ${{ runner.temp }}/main-claude-proof/*.sh
+            ${{ runner.temp }}/main-claude-proof/result.log
+          include-hidden-files: true
+          retention-days: 7
