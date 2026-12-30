@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -199,12 +200,12 @@ func (s *server) putIssueStepCommits(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if input.FixCheck != nil {
-		core.WarnOfALoneCR(r, "fix_check", *input.FixCheck)
+		apiform.WarnLoneCR(r.Context(), "fix_check", *input.FixCheck)
 	}
 	write := input.identityWrite()
 	write.StartCommit, write.EndCommit, write.FixCheck = input.StartCommit, input.EndCommit, input.FixCheck
 	unchanged := func(stored workflowstore.StepRead) bool {
-		return core.PutChangesNothing(input, commitsHeld(input, stored), core.NoSetterRecorded, "")
+		return apiform.ChangesNothing(input, commitsHeld(input, stored), apiform.NoSetterRecorded, "")
 	}
 	s.writeIssueStep(w, r, write, actor, key, assignee, apicode.StepNotFound, unchanged)
 }
@@ -386,11 +387,15 @@ func (s *server) readIssueSteps(ctx context.Context, key string) (model.IssueSte
 	if err != nil {
 		return model.IssueSteps{}, err
 	}
-	native, err := workflowstore.IssueNativeSteps(ctx, q, key, plans[key].Versions, core.ReferenceSeen(ctx))
+	versions := plans[key].Versions
+	if err := core.RedactVisiblePlanVersions(ctx, q, versions); err != nil {
+		return model.IssueSteps{}, err
+	}
+	native, err := workflowstore.IssueNativeSteps(ctx, q, key, versions, core.ReferenceSeen(ctx))
 	if err != nil {
 		return model.IssueSteps{}, err
 	}
-	read := core.IssueStepTasks(key, plans[key].Versions, steps)
+	read := core.IssueStepTasks(key, versions, steps)
 	tasks, recorded := make(map[string]int), make(map[string]bool)
 	for index, task := range read.Tasks {
 		tasks[task.Task] = index

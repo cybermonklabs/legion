@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
@@ -23,7 +22,7 @@ const ShareMessage = "dispatch: caller share"
 // requests, one series for each caller kind (caller_kind) and none for a caller's key.
 const CallerDatabaseSeconds = "envoy_dispatch_caller_database_seconds_total"
 
-const callerDatabaseSecondsHelp = "Database time of the server's requests, each request's db_ms, charged to its caller's kind: person, session, token or address"
+const callerDatabaseSecondsHelp = "Database time of the server's requests, each request's database time charged to its caller's kind: person, session, token or address"
 
 type chargeKind uint8
 
@@ -40,16 +39,14 @@ var chargeKindNames = [chargeKinds]string{"person", "session", "token", "address
 func (k chargeKind) String() string { return chargeKindNames[k] }
 
 func (c callerFacts) chargeKey(address string) (chargeKind, string) {
+	if c.actingSession != "" {
+		return chargeSession, Clip(c.actingSession)
+	}
 	switch c.kind {
 	case KindUser:
 		return chargePerson, Clip(c.id)
 	case KindSession:
 		return chargeSession, Clip(c.id)
-	case KindBrokerToken:
-		if c.brokerSession != "" {
-			return chargeSession, Clip(c.brokerSession)
-		}
-		return chargeAddress, Clip(address)
 	case KindToken, KindService:
 		if c.tokenID != "" {
 			return chargeToken, Clip(c.tokenID)
@@ -61,11 +58,12 @@ func (c callerFacts) chargeKey(address string) (chargeKind, string) {
 }
 
 // Shares is one server's ledger of the database time its requests spend, charged to each request's
-// caller when its access line is written (recorder.write): the time is the line's own db_ms, added
-// to the counter of the caller's kind (CallerDatabaseSeconds) and to the caller's time in the UTC
-// minute the line is written in, on the ledger's clock. Once a minute Run logs a line for each
-// caller that held more than a tenth of the minute that ended. It shows a caller's share and
-// refuses no request for it, and a charge sends no statement.
+// caller when its access line is written (recorder.write): each request's database time, which its
+// line writes cut to the millisecond as db_ms, is added to the counter of the caller's kind
+// (CallerDatabaseSeconds) and to the caller's time in the UTC minute the line is written in, on
+// the ledger's clock. Once a minute Run logs a line for each caller that held more than a tenth of
+// the minute that ended. It shows a caller's share and refuses no request for it, and a charge
+// sends no statement.
 //
 // It holds the current minute and the one before, no more, and a minute's map from caller to time
 // only until Run reports the minute, so its size is at most the callers of two minutes, at most
@@ -75,13 +73,12 @@ func (c callerFacts) chargeKey(address string) (chargeKind, string) {
 // other keep their own. A nil *Shares charges nothing and runs no loop, for a server a test
 // builds that reads no charge.
 type Shares struct {
-	clock    clock.Clock
-	seconds  [chargeKinds]*metrics.SecondsSeries
-	observed atomic.Bool
+	clock   clock.Clock
+	seconds [chargeKinds]*metrics.SecondsSeries
+	hooks   sharesHooks
 
 	mu      sync.Mutex
 	minutes []*heldMinute
-	observe func(kind, key string, milliseconds int64)
 }
 
 type chargedCaller struct {
@@ -91,8 +88,8 @@ type chargedCaller struct {
 
 type heldMinute struct {
 	start    time.Time
-	callers  map[chargedCaller]int64
-	total    int64
+	callers  map[chargedCaller]*time.Duration
+	total    time.Duration
 	reported bool
 }
 
@@ -107,39 +104,33 @@ func NewShares(registry *metrics.Registry, clk clock.Clock) *Shares {
 	return s
 }
 
-// OnChargeForTest hands observe each charge the ledger makes from now on, a charge of 0 ms
-// included, with its kind, key and time, for a test that holds every line a server writes to its
-// charge where the line's db_ms alone, often 0, cannot show it. observe runs under the ledger's
-// lock, so it must not call the ledger.
-func (s *Shares) OnChargeForTest(observe func(kind, key string, milliseconds int64)) {
-	s.mu.Lock()
-	s.observe = observe
-	s.observed.Store(observe != nil)
-	s.mu.Unlock()
-}
-
-func (s *Shares) charge(kind chargeKind, key string, milliseconds int64) {
+func (s *Shares) charge(kind chargeKind, key string, spent time.Duration) {
 	if s == nil {
 		return
 	}
-	s.seconds[kind].AddMilliseconds(milliseconds)
-	if milliseconds <= 0 && !s.observed.Load() {
+	s.seconds[kind].Add(spent)
+	if spent <= 0 && !s.hooks.observed() {
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.observe != nil {
-		s.observe(kind.String(), key, milliseconds)
-	}
-	if milliseconds <= 0 {
+	s.hooks.chargedLocked(kind, key, spent)
+	if spent <= 0 {
 		return
 	}
 	held := s.minuteLocked(minuteOf(s.clock.Now()))
 	if held.reported {
 		return
 	}
-	held.callers[chargedCaller{kind, key}] += milliseconds
-	held.total += milliseconds
+	caller := chargedCaller{kind, key}
+	charged, ok := held.callers[caller]
+	if !ok {
+		caller.key = strings.Clone(key)
+		charged = new(time.Duration)
+		held.callers[caller] = charged
+	}
+	*charged += spent
+	held.total += spent
 }
 
 func (s *Shares) minuteLocked(start time.Time) *heldMinute {
@@ -148,7 +139,7 @@ func (s *Shares) minuteLocked(start time.Time) *heldMinute {
 			return held
 		}
 	}
-	held := &heldMinute{start: start, callers: map[chargedCaller]int64{}}
+	held := &heldMinute{start: start, callers: map[chargedCaller]*time.Duration{}}
 	s.minutes = append(s.minutes, held)
 	slices.SortFunc(s.minutes, func(a, b *heldMinute) int { return a.start.Compare(b.start) })
 	if len(s.minutes) > 2 {
@@ -164,7 +155,9 @@ func (s *Shares) minuteLocked(start time.Time) *heldMinute {
 // one and the one before. A minute with no charge logs nothing. A boundary that passed while the
 // process could not run (a clock that jumped several minutes) logs each held minute that has
 // ended, oldest first, once, and then drops it. Once ctx ends it logs nothing more: the counter
-// holds the time of the minute it did not report.
+// holds the time of the minute it did not report. A line's db_ms and process_db_ms are the
+// caller's time and the minute's, cut to the millisecond, and its share is their ratio before the
+// cut.
 func (s *Shares) Run(ctx context.Context) {
 	if s == nil {
 		return
@@ -186,10 +179,10 @@ func (s *Shares) Run(ctx context.Context) {
 }
 
 type callerShare struct {
-	minute       time.Time
-	caller       chargedCaller
-	milliseconds int64
-	total        int64
+	minute time.Time
+	caller chargedCaller
+	spent  time.Duration
+	total  time.Duration
 }
 
 func (s *Shares) report() (next time.Time) {
@@ -210,13 +203,13 @@ func (s *Shares) report() (next time.Time) {
 	var lines []callerShare
 	for _, held := range ended {
 		first := len(lines)
-		for caller, milliseconds := range held.callers {
-			if milliseconds*10 > held.total {
-				lines = append(lines, callerShare{minute: held.start, caller: caller, milliseconds: milliseconds, total: held.total})
+		for caller, charged := range held.callers {
+			if spent := *charged; spent*10 > held.total {
+				lines = append(lines, callerShare{minute: held.start, caller: caller, spent: spent, total: held.total})
 			}
 		}
 		slices.SortFunc(lines[first:], func(a, b callerShare) int {
-			return cmp.Or(cmp.Compare(b.milliseconds, a.milliseconds), cmp.Compare(a.caller.kind, b.caller.kind), strings.Compare(a.caller.key, b.caller.key))
+			return cmp.Or(cmp.Compare(b.spent, a.spent), cmp.Compare(a.caller.kind, b.caller.kind), strings.Compare(a.caller.key, b.caller.key))
 		})
 	}
 	for _, line := range lines {
@@ -224,9 +217,9 @@ func (s *Shares) report() (next time.Time) {
 			"minute", line.minute.Format(time.RFC3339),
 			"caller_kind", line.caller.kind.String(),
 			"caller", line.caller.key,
-			"db_ms", line.milliseconds,
-			"share", strconv.FormatFloat(float64(line.milliseconds)/float64(line.total), 'f', 3, 64),
-			"process_db_ms", line.total,
+			"db_ms", line.spent.Milliseconds(),
+			"share", strconv.FormatFloat(float64(line.spent)/float64(line.total), 'f', 3, 64),
+			"process_db_ms", line.total.Milliseconds(),
 		)
 	}
 	return current.Add(time.Minute)

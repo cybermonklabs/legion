@@ -275,7 +275,8 @@ func TestALargeVersionWritesNoMentionRowAndItsDrainsOnlyTheChangedOnes(t *testin
 			name: "upgraded from original 20261205112557",
 			open: func(t testing.TB) *store.Store {
 				t.Helper()
-				return storetest.OpenFrom(t, processestest.UpgradedFromMain8684184eKey, processestest.MigrateUpgradedFromMain8684184e)
+				migrations := processestest.NewMigrations(storetest.WithBuildDeadline)
+				return storetest.OpenFrom(t, processestest.UpgradedFromMain8684184eKey, migrations.MigrateUpgradedFromMain8684184e)
 			},
 			sides: []*largeVersionSide{
 				{name: "served by this build alone", stage: func(t *testing.T, database *store.Store) {
@@ -1052,7 +1053,7 @@ func testQueuedComputedMentions(t *testing.T, deferred bool) {
 					replacement := refs.PlanReplaceFrom(held, "artifact", document, citations, &at)
 					counted := slices.Clone(replacement.Changed())
 					if cuts[i] != nil {
-						moved, err := refs.ExcerptsMoved(ctx, tx, document, version, replacement.Held(), cuts[i])
+						moved, _, err := refs.ExcerptsMoved(ctx, tx, document, version, replacement.Held(), cuts[i])
 						if err != nil {
 							return err
 						}
@@ -1138,4 +1139,86 @@ func replaceVersionRefsAndClear(ctx context.Context, tx pgx.Tx, artifactID strin
 		return changes, err
 	}
 	return changes, write(ctx, tx, clearOwed)
+}
+
+func TestAVersionWriteSendsEachNewOrChangedExcerptOnce(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	tracer := &statementTracer{}
+	service := blockIndexServiceOn(t, storetest.TracedStore(t, database, tracer))
+	const mark = "names an issue"
+	body := func(uncited, seventh string) string {
+		paragraphs := []string{uncited}
+		for i := 1; i <= 10; i++ {
+			paragraph := fmt.Sprintf("Paragraph %d %s: dispatch://CORE-%d.", i, mark, i)
+			if i == 7 {
+				paragraph = seventh + " " + mark + ": dispatch://CORE-7."
+			}
+			paragraphs = append(paragraphs, paragraph)
+		}
+		return strings.Join(paragraphs, "\n\n") + "\n"
+	}
+	var document string
+	for _, version := range []struct {
+		what  string
+		write func()
+		want  int
+	}{
+		{"the first version, which adds ten mentions,", func() {
+			document = writeIndexedDocument(t, database, service, "sent-once", body("An uncited paragraph.", "Paragraph 7"))
+			settle(t, database, document)
+		}, 10},
+		{"a version that changes no excerpt", func() {
+			uploadDocumentVersion(t, database, service, document, body("An uncited paragraph, edited.", "Paragraph 7"))
+		}, 0},
+		{"a version that rewrites one cited paragraph", func() {
+			uploadDocumentVersion(t, database, service, document, body("An uncited paragraph, edited.", "Paragraph 7, rewritten,"))
+		}, 1},
+	} {
+		since := tracer.mark()
+		version.write()
+		var sent []string
+		send := func(value string) {
+			if strings.Contains(value, mark) {
+				sent = append(sent, value)
+			}
+		}
+		tracer.mu.Lock()
+		for _, trip := range tracer.trips[since:] {
+			for _, statement := range trip.statements {
+				if !strings.Contains(statement.sql, "excerpt_text") {
+					continue
+				}
+				for _, arg := range statement.args {
+					switch values := arg.(type) {
+					case []string:
+						for _, value := range values {
+							send(value)
+						}
+					case []*string:
+						for _, value := range values {
+							if value != nil {
+								send(*value)
+							}
+						}
+					}
+				}
+			}
+		}
+		tracer.mu.Unlock()
+		slices.Sort(sent)
+		if once := slices.Compact(slices.Clone(sent)); len(sent) != version.want || len(once) != version.want {
+			t.Errorf("%s sends %d excerpts, %d of them different: %q; want %d, each once", version.what, len(sent), len(once), sent, version.want)
+		}
+		stored := readStoredRefs(t, database, document)
+		for i := 1; i <= 10; i++ {
+			var excerpt string
+			if held := stored[refs.Target{Kind: "issue", ID: fmt.Sprintf("CORE-%d", i)}].ExcerptText; held != nil {
+				excerpt = *held
+			}
+			if rewritten := i == 7 && version.want == 1; !strings.Contains(excerpt, mark) || strings.Contains(excerpt, "rewritten") != rewritten {
+				t.Errorf("after %s the mention of CORE-%d holds the excerpt %q; want its paragraph's, rewritten: %t", version.what, i, excerpt, rewritten)
+			}
+		}
+	}
 }

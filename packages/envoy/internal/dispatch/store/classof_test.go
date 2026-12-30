@@ -111,6 +111,7 @@ var statementClassesCorpus = []classRow{
 	{"update request_keys set id = search_coverage_issue_refresh('A-1')", Write},
 	{"with gone as (delete from request_keys returning id) insert into things select id from gone", Write},
 	{"with gone as (delete from request_keys returning id) insert into request_key_steps select id from gone", Bookkeeping},
+	{"with gone as (delete from request_invocation_steps returning id) insert into request_invocations select id from gone", Bookkeeping},
 	{"update request_keys set x = 1; copy things from stdin", Copy},
 	{"begin", Write},
 	{"select 'commit'; rollback to savepoint s; select 1", Write},

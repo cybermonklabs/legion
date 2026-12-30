@@ -328,9 +328,9 @@ func compareFreshNames(ctx context.Context, tools bazelTools, checkout string, m
 		}
 		if !slices.Equal(carried[d], fresh) {
 			return &refuse.Refusal{Kind: "bad-move-map", Subject: refuse.Path(d),
-				Reason: fmt.Sprintf("map %s moves a package to %s, whose last path element changes, and its BUILD.bazel holds the Go rules [%s] where native Gazelle writes [%s] for it fresh",
+				Reason: fmt.Sprintf("map %s moves a package to %s, whose last path element changes, and its BUILD.bazel holds the Go rules [%s] where native Gazelle writes [%s] for it fresh. Possible causes include a bazel_renames entry that is missing or wrong, and a carried Go rule that a fresh Gazelle run does not write; the two lists alone do not show which cause applies",
 					m.ID, refuse.Path(d), strings.Join(carried[d], ", "), strings.Join(fresh, ", ")),
-				Next: fmt.Sprintf("list in bazel_renames each target of %s whose name follows the old last path element, with the name Gazelle writes, and run the command again", refuse.Path(d))}
+				Next: fmt.Sprintf("if a bazel_renames entry is missing or wrong, list in bazel_renames each target of %s whose name follows the old last path element, with the name Gazelle writes, and run the command again; a rename may not repair a carried Go rule that a fresh Gazelle run does not write. There is no tested automatic recovery for a branch carried across a map that is already on main", refuse.Path(d))}
 		}
 	}
 	return nil

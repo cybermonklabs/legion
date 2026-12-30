@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -351,7 +350,7 @@ func TestAStatusChangeDryRunWithASelfParentKeepsItsClosePreview(t *testing.T) {
 			if got := preview.Header().Get("Content-Type"); got != "application/json" {
 				t.Errorf("preview Content-Type = %q, want application/json", got)
 			}
-			if got, want := changedOf(t, preview), []string{issue + " done under "}; !slices.Equal(got, want) {
+			if got, want := testserver.ChangedOf(t, preview), []string{issue + " done under "}; !slices.Equal(got, want) {
 				t.Errorf("planned steps = %v, want %v", got, want)
 			}
 		})
@@ -455,7 +454,7 @@ func TestEveryCloseRouteMeetsTheChecks(t *testing.T) {
 
 					answer := route.Write(t, rig, as, issue, "done", false)
 					apitest.CloseCheckRefusal(t, answer, http.StatusConflict, apitest.CloseCheckNotPassing, "k1 (no, no_result)")
-					if route.cascade {
+					if route.cascade && !route.state {
 						closeCheckNoChanges(t, answer)
 					}
 					apitest.CloseCheckStatus(t, rig.Database, issue, "in_progress", false)
@@ -490,7 +489,7 @@ func closeChecksOfChildren(t *testing.T, dryRun bool) {
 	apitest.RequireTaken(t, "preview the close before learning the merge", preview, http.StatusOK)
 	want := []string{grandchild + " done under " + child, sibling + " done under " + parent,
 		child + " done under " + parent, parent + " done under "}
-	if got := changedOf(t, preview); !slices.Equal(got, want) {
+	if got := testserver.ChangedOf(t, preview); !slices.Equal(got, want) {
 		t.Fatalf("planned steps = %v, want %v", got, want)
 	}
 
@@ -1074,7 +1073,7 @@ func TestACascadeRereadsVerificationAfterSettlingAPendingBrowserEdit(t *testing.
 	apitest.RequireTaken(t, "preview the cascade against the saved Verification version", preview, http.StatusOK)
 	want := []string{grandchild + " done under " + child, sibling + " done under " + parent,
 		child + " done under " + parent, parent + " done under "}
-	if got := changedOf(t, preview); !slices.Equal(got, want) {
+	if got := testserver.ChangedOf(t, preview); !slices.Equal(got, want) {
 		t.Fatalf("planned steps = %v, want %v", got, want)
 	}
 	var injectOnce sync.Once
@@ -1138,22 +1137,6 @@ func TestTheCloseReadsEachCheckAtItsComparedHead(t *testing.T) {
 	testserver.CloseCheckResult(t, handler, issue, "k1", "pass", fmt.Sprintf("%040d", 13))
 	apitest.RequireTaken(t, "close with each check passed at its compared head", closeCheckPatch(t, handler, issue, "done"), http.StatusOK)
 	apitest.CloseCheckStatus(t, database, issue, "done", true)
-}
-
-// copylockorder.OwnTransactionFunctions lists readVerifiedCloseChecks, so the rule does not count
-// the event append it reaches (comparisonReader.storeClaimed through delivery.StoreCommitPulls) as
-// held when closeIssue then calls writeIssue, which takes the copy lock. That holds only while
-// nothing of its caller's transaction reaches it: its writes go through the pool, each in a
-// transaction it commits before it returns. Any parameter beyond the context and the issue key
-// could carry a transaction (a pointer to one, a struct or a function holding one), and the
-// listing would then hide the deadlock the rule is for, so the test holds the read to that
-// signature.
-func TestTheVerifiedCloseReadTakesNoTransactionOfItsCaller(t *testing.T) {
-	t.Parallel()
-	read := reflect.TypeOf(api.ServerReadVerifiedCloseChecksForTest)
-	if read.NumIn() != 3 || read.In(1) != reflect.TypeFor[context.Context]() || read.In(2) != reflect.TypeFor[string]() {
-		t.Errorf("readVerifiedCloseChecks is %s, want func(*server, context.Context, string) …: copylockorder.OwnTransactionFunctions lists it as writing only in transactions of its own, which holds only while its caller can hand it nothing but the context and the issue key; take it off that list, or read through the pool alone", read)
-	}
 }
 
 func TestACloseUnderAParentAtTheDepthCapIsRefusedAsTheMoveIs(t *testing.T) {

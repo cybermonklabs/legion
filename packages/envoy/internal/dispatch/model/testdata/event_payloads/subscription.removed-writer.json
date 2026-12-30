@@ -1,0 +1,33 @@
+{
+  "type": "subscription.removed",
+  "payload": {
+    "session_id": "subscriber-session",
+    "by": {
+      "kind": "session",
+      "id": "subscriber-session",
+      "origin": {
+        "host": "devbox",
+        "machine": "example-machine",
+        "cwd": "/work/widgets",
+        "tmux": "work",
+        "pane": "%1",
+        "session_title": "Example subscriber"
+      },
+      "owner": "alice",
+      "service": "system:serviceaccount:example:worker",
+      "project": "ACME",
+      "act": {
+        "session": "subscriber-session",
+        "session_proven": true,
+        "scopes": ["person"]
+      },
+      "proven": true
+    },
+    "topics": [
+      "notifications.dispatch.issue.ACME-1.>",
+      "notifications.dispatch.issue.ACME.ACME-1.>"
+    ],
+    "request_event_id": 801,
+    "reported": true
+  }
+}

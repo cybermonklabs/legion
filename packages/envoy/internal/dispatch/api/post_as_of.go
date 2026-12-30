@@ -21,7 +21,7 @@ func messagesAtTheCut(ctx context.Context, reads []messageRead, at func(index in
 	var blocks []*model.ReplyBlock
 	visit := func(place string, message model.Message) {
 		if core.DeletedSinceTheCut(message.DeletedAt, cut) {
-			core.LeaveOut(ctx, place+"/body")
+			asof.LeaveOut(ctx, place+"/body")
 		}
 		core.LeaveOutUndatedAttempts(ctx, place, message.Deliveries, func(attempt model.MessageDelivery) string { return attempt.State }, undatedMessageAttempt)
 		places, blocks = append(places, place), append(blocks, message.ReplyBlock)
@@ -29,7 +29,7 @@ func messagesAtTheCut(ctx context.Context, reads []messageRead, at func(index in
 	for index, read := range reads {
 		thread := at(index)
 		visit(thread+"/message", read.Message.Message)
-		replyAt := core.ElementsOf(thread + "/replies")
+		replyAt := asof.ElementsOf(thread + "/replies")
 		for reply, shaped := range read.Replies {
 			visit(replyAt(reply), shaped.Message)
 		}

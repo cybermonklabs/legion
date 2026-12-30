@@ -216,6 +216,11 @@ func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessio
 	ctx, cancel := clock.WithShownTimeout(m.clk(), ctx, sessionConsumerCallTimeout)
 	defer cancel()
 	locked := bus.WithLockHeld(ctx)
+	evidence := m.expiryRelays().watchStop(sessionID)
+	defer func() {
+		evidence.release()
+		m.settleLateAnswers(locked, sessionID, evidence)
+	}()
 	m.awaitCreate(ctx, sessionID)
 	for {
 		_, absent, err := d.sessions.RefreshNewestFromLeader(locked, sessionID)
@@ -238,8 +243,9 @@ func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessio
 		if m.beforeConsumerDelete != nil {
 			m.beforeConsumerDelete(sessionID)
 		}
-		m.keepSettledPosition(locked, sessionID)
+		m.keepSettledPosition(locked, sessionID, evidence)
 		deleted, answered, err := m.consumers.DeleteAnswered(locked, sessionID, listed)
+		m.settleLateAnswers(locked, sessionID, evidence)
 		if deleted.Deleted {
 			m.outcomes.expired(sessionID, expirySessionGone, deleted.Owed)
 			endedByLapse(sessionID, absent)

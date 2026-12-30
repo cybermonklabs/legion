@@ -408,6 +408,11 @@ Every open ask is waiting on a person or on an agent, and a person can group the
   `dispatch edit-ask`. Either puts the ask back in front of them. Do not open a second ask.
 - A progress note on an ask, such as "checking the release branch, back shortly", goes with
   `--turn agent`. The ask then waits on you, and the person is not asked to act.
+- A question a person writes in the issue's conversation tree and asks of nobody waits on agents:
+  its `waiting_on` is `agent`, no person's Inbox counts it, and its `ask.opened` reaches the
+  session that holds the issue's claim, or the sessions the issue's spec credits where no session
+  claims it. Answer it in its thread with `dispatch comment --reply-to-ask`, which puts it in front
+  of the person it waits on, and close it with `dispatch resolve-ask` once your answer settles it.
 
 Close what you opened. When an ask's answer arrives some other way, or the question no longer
 matters, resolve it with `dispatch resolve-ask`, giving the reason.
@@ -469,13 +474,12 @@ reach every session that wrote the issue's spec, by the same mention rule.
 A comment can reach you more than once. When a mention's receipt times out, Dispatch records it as
 failed though it may have reached you, so the comment can arrive as the mention and also directly. A
 Retry of a mention also sends you the comment again, with a higher attempt number: that is a new
-request. Treat every other further copy as the same comment. While a new comment waits until its
+request. Every other further copy is the same comment. While a new comment waits until its
 mention has arrived or failed, its edit, resolution or reopening waits behind it.
 
-Do not act again on a comment or message ID that you have acted on, unless its edit time is later or its attempt number is higher.
-A higher number means a new request for the same post, as **Retry** sends.
+A higher attempt number means a new request for the same post, as **Retry** sends.
 The card shows the number as `attempt`; a card without one counts as attempt 1.
-Where you have seen a later edit time for this ID, an earlier one or none means an old text.
+Where you have seen a later edit time for a comment's ID, an earlier one or none means an old text.
 Read the comment by its ID before you act, also when the attempt number is higher.
 A comment that was never edited has no edit time.
 
@@ -488,8 +492,9 @@ A write suggests the project-qualified topic when the client can read your subsc
 
 If your connection to Envoy drops, or your session stops and is resumed, what was sent to you
 directly, what was sent to a role you hold, and what was published on an issue topic you follow in
-the meantime still arrives once you are back, each message once and in the order it was
-published, for up to 72 hours. A person's BTW that arrives late this way starts no side turn, so
+the meantime still arrives once you are back, in the order it was published, for up to 72 hours.
+Each message arrives once, except that a crash can make your session show one again ([Messages a session missed](/legion/dispatch/envoy/#messages-a-session-missed)).
+A person's BTW that arrives late this way starts no side turn, so
 answer it with `dispatch message` and its `--in-reply-to` if it still matters. Where your listener
 cannot keep a consumer for your session (its NATS user lacks the grant, or it is of an earlier
 release), a missed message is recovered from the stream instead, marked as published while your
