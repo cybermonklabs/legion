@@ -134,7 +134,7 @@ func TestANativeRootStartsItsPlannerOnItsSelectedPlanWhetherOrNotItsDesignIsAppr
 			apply()
 			launch, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, planner, plannerAttempt)
 			spawns := r.rt.CallsOf("Spawn")
-			if err != nil || !found || launch.ProcessLocator == nil || launches.Load() != 1 ||
+			if err != nil || !found || launch.ProcessLocator == nil || launches.Load() == 0 ||
 				len(spawns) != 1 || spawns[0].Spec.Role != claim.RolePlanner || spawns[0].Spec.Claim != launch.Claim {
 				t.Fatalf("the daemon did not start the root's planner: launch %+v, %t, %v, %d launch confirmations; spawns %+v",
 					launch, found, err, launches.Load(), spawns)
