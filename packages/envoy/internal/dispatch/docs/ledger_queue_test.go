@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -269,6 +270,19 @@ func TestALedgerForgetsATakeWhoseCommitStepRolledBack(t *testing.T) {
 			return nil
 		})
 	}
+	commitRefused := func(_ *testing.T, ctx context.Context, ledger *Ledger) error {
+		return ledger.CommitReading(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			for _, statement := range []string{
+				`create temporary table refused_commit (id int unique deferrable initially deferred) on commit drop`,
+				`insert into refused_commit values (1), (1)`,
+			} {
+				if _, err := tx.Exec(ctx, statement); err != nil {
+					return fmt.Errorf("make PostgreSQL refuse the rebuild's COMMIT: %w", err)
+				}
+			}
+			return nil
+		})
+	}
 	commitCanceled := func(_ *testing.T, ctx context.Context, ledger *Ledger) error {
 		ctx, cancel := context.WithCancel(ctx)
 		defer cancel()
@@ -305,6 +319,9 @@ func TestALedgerForgetsATakeWhoseCommitStepRolledBack(t *testing.T) {
 		}},
 		{name: "its COMMIT rolled back", wrap: unwrapped, commit: commitAborted, answered: func(err error) bool {
 			return errors.Is(err, pgx.ErrTxCommitRollback)
+		}},
+		{name: "PostgreSQL refused its COMMIT", wrap: unwrapped, commit: commitRefused, answered: func(err error) bool {
+			return store.ReadSQLState(err).Is(pgerrcode.UniqueViolation) && !pgconn.SafeToRetry(err)
 		}},
 		{name: "its COMMIT was never sent", wrap: unwrapped, commit: commitCanceled, answered: func(err error) bool {
 			return errors.Is(err, context.Canceled) && pgconn.SafeToRetry(err)
