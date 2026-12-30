@@ -60,6 +60,7 @@ SHARED_FILES = {
     '.github/scripts/build-service.sh',
     '.github/scripts/ci-build-and-test.sh',
     '.github/scripts/ci-disk-floor.py',
+    '.github/scripts/ci-affected-targets.sh',
     '.github/scripts/ci-selection-inputs.py',
     CI_TOOLS_READER,
     '.github/scripts/main-cache-parts.py',

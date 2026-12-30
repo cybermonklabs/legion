@@ -907,6 +907,255 @@ class RootModuleTest(RequiredFixture):
         self.assertFalse(log.exists())
 
 
+STEP_BAZEL_DIFF = r'''#!/usr/bin/env bash
+set -euo pipefail
+printf 'bazel-diff %s\n' "$*" >> "$STEP_LOG"
+case $1 in
+  generate-hashes)
+    tree=$(git -C "$3" rev-parse HEAD)
+    printf 'hashed %s\n' "$tree" >> "$STEP_LOG"
+    if [[ $tree == "${BAZEL_DIFF_FAILS:-none}" ]]; then exit 3; fi
+    printf '{"hashes": {}}\n' > "${@: -1}"
+    ;;
+  get-impacted-targets) printf '%s' "$IMPACTED" > "${@: -1}" ;;
+  *) exit 2 ;;
+esac
+'''
+
+STEP_COMPARISON = r'''
+ci_comparison_verify_bazel() { echo verify >> "$STEP_LOG"; }
+ci_comparison_traps() { echo traps >> "$STEP_LOG"; }
+ci_comparison_matches() { echo matches >> "$STEP_LOG"; return "${COMPARISON_MISMATCH:-0}"; }
+ci_comparison_paths() { echo paths >> "$STEP_LOG"; comparison_tree=$RUNNER_TEMP/comparison-tree; }
+ci_comparison_clean() { echo clean >> "$STEP_LOG"; }
+ci_comparison_close() { echo close >> "$STEP_LOG"; }
+ci_comparison_hash() { echo "ci_comparison_hash $*" >> "$STEP_LOG"; printf '{"hashes": {}}\n' > "${@: -1}"; }
+'''
+
+
+class AffectedTargetsStepTest(unittest.TestCase):
+    """The bazel-diff branch of "Select affected targets with bazel-diff", run from ci.yaml with a stub bazel-diff
+    and stub comparison helpers. Each expectation also holds for the step before ci-affected-targets.sh took its
+    calculation (9f34dcd's ci.yaml), so the extraction changes no selection, call or completion marker."""
+
+    FINE = '@go_module_proxy,@go_module_proxy_served,@go_module_proxy_go_licenses,@go_module_proxy_graph'
+    SCRATCH = '$RUNNER_TEMP/bazel-diff.X'
+    IMPACTED = '//pkg:x_test\n@@//pkg:lib\n'
+
+    def setUp(self):
+        work = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.root, self.runner, self.tools = work / 'repo', work / 'runner', work / 'bin'
+        for directory in (self.root, self.runner, self.tools):
+            directory.mkdir()
+        (self.tools / 'bazel-diff').write_text(STEP_BAZEL_DIFF)
+        (self.tools / 'bazel-diff').chmod(0o755)
+        (self.runner / 'main-comparison.sh').write_text(STEP_COMPARISON)
+        self.log = work / 'log'
+        self.env = {name: value for name, value in os.environ.items()
+                    if not name.startswith(('GITHUB_', 'LEGION_', 'RUNNER_', 'BAZEL', 'TESTED_')) and name != 'PWD'}
+        self.env.update(GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull, STEP_LOG=str(self.log),
+                        PATH=f'{self.tools}:{os.environ["PATH"]}', RUNNER_TEMP=str(self.runner),
+                        GITHUB_WORKSPACE=str(self.root), GITHUB_ENV=str(self.runner / 'env'),
+                        BAZEL=str(self.tools / 'bazel'), IMPACTED=self.IMPACTED)
+        self.git('init', '-q')
+        self.git('config', 'user.email', 'test@example.com')
+        self.git('config', 'user.name', 'test')
+        self.write('.bazelversion', '8.0.0\n')
+        self.write('MODULE.bazel', 'module(name = "fixture")\n')
+        self.write('.bazelrc', 'test --run_under=//tools:runner\n')
+        for path in ('BUILD.bazel', 'pkg/BUILD.bazel', 'tools/BUILD.bazel'):
+            self.write(path)
+        self.write('pkg/x.go', 'package x\n')
+        for name in ('ci-selection-inputs.py', 'ci-affected-targets.sh'):
+            self.write(f'.github/scripts/{name}', SCRIPT.with_name(name).read_text())
+        self.write('.github/scripts/ci-comparison.sh', STEP_COMPARISON)
+        self.base = self.commit()
+        steps = yaml.safe_load((WORKFLOWS / 'ci.yaml').read_text())['jobs']['ci']['steps']
+        self.step, = [step['run'] for step in steps if step.get('id') == 'affected']
+
+    def write(self, path, data=''):
+        (self.root / path).parent.mkdir(parents=True, exist_ok=True)
+        (self.root / path).write_text(data)
+
+    def git(self, *args):
+        return subprocess.check_output(['git', *args], env=self.env, cwd=self.root, text=True).strip()
+
+    def commit(self):
+        self.git('add', '-A')
+        self.git('commit', '-qm', 'fixture')
+        return self.git('rev-parse', 'HEAD')
+
+    def change(self, path, data):
+        self.write(path, data)
+        return self.commit()
+
+    def run_step(self, head, **given):
+        (self.runner / 'env').write_text('')
+        self.log.write_text('')
+        (self.runner / 'affected-targets.txt').unlink(missing_ok=True)
+        result = subprocess.run(['bash', '-c', self.step], cwd=self.root, text=True, capture_output=True,
+                                env=self.env | dict(LEGION_BASE_SHA=self.base, TESTED_SHA=head) | given)
+        log = self.log.read_text()
+        for path, name in ((self.runner, '$RUNNER_TEMP'), (self.tools, '$TOOLS'), (self.root, '$ROOT'),
+                           (self.base, 'BASE'), (head, 'HEAD')):
+            log = log.replace(str(path), name)
+        log = re.sub(r'bazel-diff\.[A-Za-z0-9]{8}', 'bazel-diff.X', log)
+        selected = self.runner / 'affected-targets.txt'
+        return result, log.splitlines(), selected.read_text() if selected.exists() else None
+
+    def marker(self, head):
+        return f'LEGION_SELECTION_COMPLETE={head}\n'
+
+    def base_hashes(self, command='bazel-diff', tree=None):
+        tree = tree or f'{self.SCRATCH}/base'
+        call = (f'{command} generate-hashes --workspacePath {tree} --bazelPath $TOOLS/bazel '
+                f'--bazelStartupOptions=--batch --bazelStartupOptions=--output_base={self.SCRATCH}/base-output '
+                f'--fineGrainedHashExternalRepos={{fine}} --bazelCommandOptions=--config=ci --partialGraph '
+                f'{self.SCRATCH}/base.json')
+        return [call] + (['hashed BASE'] if command == 'bazel-diff' else [])
+
+    def head_hashes(self):
+        return [f'bazel-diff generate-hashes --workspacePath $ROOT --bazelPath $TOOLS/bazel '
+                f'--fineGrainedHashExternalRepos={{fine}} --bazelCommandOptions=--config=ci --partialGraph '
+                f'--baseHashes {self.SCRATCH}/base.json --partialGraphRebuildPattern go.mod,go.sum,go.work.sum '
+                f'{self.SCRATCH}/head.json', 'hashed HEAD',
+                f'bazel-diff get-impacted-targets --startingHashes {self.SCRATCH}/base.json '
+                f'--finalHashes {self.SCRATCH}/head.json --targetType Rule --output $RUNNER_TEMP/affected-targets.txt']
+
+    def calls(self, *lines, fine=FINE):
+        return [line.format(fine=fine) for line in lines]
+
+    def assert_selected(self, result, selected, expected, message):
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertEqual(expected, selected)
+        self.assertIn(message, result.stdout)
+        self.assertIn(f'Selected {len(expected.splitlines())} affected target patterns.', result.stdout)
+        self.assertEqual(self.git('worktree', 'list', '--porcelain').count('worktree '), 1)
+
+    def test_both_workflows_hold_the_same_step(self):
+        steps = yaml.safe_load((WORKFLOWS / 'main-cache.yaml').read_text())['jobs']['select']['steps']
+        self.assertEqual([self.step], [step['run'] for step in steps if step.get('id') == 'affected'])
+
+    def test_a_change_takes_bazel_diffs_affected_rules(self):
+        head = self.change('pkg/x.go', 'package x // changed\n')
+        result, log, selected = self.run_step(head)
+        self.assert_selected(result, selected, self.IMPACTED, '')
+        self.assertEqual(self.calls(*self.base_hashes(), *self.head_hashes()), log)
+        self.assertEqual(self.marker(head), (self.runner / 'env').read_text())
+
+    def test_release_modules_hash_fine_grained_only_where_both_commits_declare_them(self):
+        declared = 'module(name = "fixture")\n# name = "legion_release_modules"\n'
+        head = self.change('MODULE.bazel', declared)
+        result, log, selected = self.run_step(head)
+        self.assert_selected(result, selected, self.IMPACTED, '')
+        self.assertEqual(self.calls(*self.base_hashes(), *self.head_hashes()), log)
+        self.base = head
+        head = self.change('pkg/x.go', 'package x // changed\n')
+        result, log, selected = self.run_step(head)
+        self.assert_selected(result, selected, self.IMPACTED, '')
+        fine = self.FINE + ',@legion_release_modules'
+        self.assertEqual(self.calls(*self.base_hashes(), *self.head_hashes(), fine=fine), log)
+
+    def test_an_affected_run_under_program_selects_every_target(self):
+        head = self.change('pkg/x.go', 'package x // changed\n')
+        result, log, selected = self.run_step(head, IMPACTED='//pkg:x_test\n@@//tools:runner\n')
+        self.assert_selected(result, selected, '//...\n',
+                             'The --run_under program changed (//tools:runner); select all targets.')
+        self.assertEqual(self.calls(*self.base_hashes(), *self.head_hashes()), log)
+        result, log, selected = self.run_step(head, IMPACTED='//tools:runner_lib\n')
+        self.assert_selected(result, selected, '//tools:runner_lib\n', '')
+
+    def test_a_run_under_program_that_cannot_be_resolved_selects_every_target(self):
+        self.base = self.change('.bazelrc', 'test --run_under=@runner//:run\n')
+        head = self.change('pkg/x.go', 'package x // changed\n')
+        result, log, selected = self.run_step(head)
+        self.assert_selected(result, selected, '//...\n', 'Cannot resolve the --run_under program; select all targets.')
+        self.assertEqual(self.calls(*self.base_hashes(), *self.head_hashes()), log)
+
+    def test_what_bazel_diff_cannot_compare_selects_every_target_without_it(self):
+        cases = [
+            ('a run with no passed comparison base', 'pkg/x.go', 'package x // changed\n',
+             {'LEGION_SELECT_ALL': 'none passed'},
+             'No comparison base whose run passed (none passed); select all targets.'),
+            ('another Bazel', '.bazelversion', '8.1.0\n', {},
+             'Bazel-diff cannot compare these workspaces with the same Bazel; select all targets.'),
+            ('a shared input', '.bazelrc', 'test --run_under=//tools:runner\n# changed\n', {},
+             'A shared input of every target changed (.bazelrc); select all targets.'),
+            ('a shared configuration that cannot be read', 'MODULE.bazel', 'module((\n', {},
+             'Cannot follow the shared Bazel configuration; select all targets.'),
+        ]
+        for name, path, data, given, message in cases:
+            with self.subTest(name):
+                self.git('reset', '-q', '--hard', self.base)
+                head = self.change(path, data)
+                result, log, selected = self.run_step(head, **given)
+                self.assert_selected(result, selected, '//...\n', message)
+                self.assertEqual([], log)
+                self.assertEqual(self.marker(head), (self.runner / 'env').read_text())
+
+    def test_a_base_without_a_module_selects_every_target(self):
+        self.git('rm', '-q', 'MODULE.bazel')
+        self.base = self.commit()
+        head = self.change('MODULE.bazel', 'module(name = "fixture")\n')
+        result, log, selected = self.run_step(head)
+        self.assert_selected(result, selected, '//...\n',
+                             'Bazel-diff cannot compare these workspaces with the same Bazel; select all targets.')
+        self.assertEqual([], log)
+
+    def test_a_failed_hash_fails_the_step_and_removes_the_base_worktree(self):
+        head = self.change('pkg/x.go', 'package x // changed\n')
+        for side, commit in (('base', self.base), ('head', head)):
+            with self.subTest(side):
+                result, log, _ = self.run_step(head, BAZEL_DIFF_FAILS=commit)
+                self.assertEqual(3, result.returncode, result.stdout + result.stderr)
+                self.assertEqual('', (self.runner / 'env').read_text())
+                self.assertEqual(self.git('worktree', 'list', '--porcelain').count('worktree '), 1)
+                self.assertEqual(f'hashed {side.upper()}', log[-1])
+
+    def comparison(self, **given):
+        state = self.runner / 'comparison'
+        state.mkdir(exist_ok=True)
+        (state / 'rules').write_text('//pkg:x_test\n')
+        return dict(LEGION_CI_COMPARISON=str(state), **given)
+
+    def test_main_cache_hashes_the_base_with_the_warm_comparison_and_marks_after_release(self):
+        head = self.change('pkg/x.go', 'package x // changed\n')
+        result, log, selected = self.run_step(head, **self.comparison(LEGION_MAIN_COMPARISON='true'))
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertEqual(self.IMPACTED, selected)
+        warm = self.base_hashes('ci_comparison_hash', '$RUNNER_TEMP/comparison-tree')
+        self.assertEqual(self.calls('traps', 'verify', 'matches', 'paths', 'clean', 'verify', *warm,
+                                    'verify', *self.head_hashes(), 'close'), log)
+        self.assertEqual('', (self.runner / 'env').read_text())
+
+    def test_main_cache_hashes_the_base_in_batch_mode_when_the_comparison_declines(self):
+        head = self.change('pkg/x.go', 'package x // changed\n')
+        result, log, selected = self.run_step(head, **self.comparison(LEGION_MAIN_COMPARISON='true',
+                                                                       COMPARISON_MISMATCH='1'))
+        self.assert_selected(result, selected, self.IMPACTED, '')
+        self.assertEqual(self.calls('traps', 'verify', 'matches', 'close', 'verify', *self.base_hashes(),
+                                    'verify', *self.head_hashes(), 'close'), log)
+        self.assertEqual('', (self.runner / 'env').read_text())
+
+    def test_a_pull_request_comparison_hashes_the_base_warm_and_marks_its_selection(self):
+        head = self.change('pkg/x.go', 'package x // changed\n')
+        result, log, selected = self.run_step(head, **self.comparison())
+        self.assert_selected(result, selected, self.IMPACTED, '')
+        warm = self.base_hashes('ci_comparison_hash', '$RUNNER_TEMP/comparison-tree')
+        self.assertEqual(self.calls('traps', 'matches', 'paths', 'clean', *warm, *self.head_hashes(), 'close'), log)
+        self.assertEqual(self.marker(head), (self.runner / 'env').read_text())
+
+    def test_a_trusted_checkout_without_the_helper_selects_every_target(self):
+        head = self.change('pkg/x.go', 'package x // changed\n')
+        trusted = self.runner / 'trusted'
+        trusted.mkdir()
+        result, log, selected = self.run_step(head, GITHUB_WORKSPACE=str(trusted))
+        self.assert_selected(result, selected, '//...\n',
+                             'The trusted checkout has no ci-affected-targets.sh; select all targets.')
+        self.assertEqual([], log)
+        self.assertEqual(self.marker(head), (self.runner / 'env').read_text())
+
+
 class SelectionGuardTest(RequiredFixture):
     def test_larger_tests_have_no_vets_or_omissions(self):
         self.write('packages/envoy/internal/dispatch/api/BUILD.bazel')
