@@ -27,8 +27,8 @@ type ListenerRecipientAuthorization func(context.Context, store.Queryer, model.A
 type ListenerItemSummary func(item contracts.Envelope, event, projected model.Event) (string, error)
 
 // ServeListenerSessionAccess answers listeners' session-use reports and recipient checks over
-// service until the returned stop is called. An allowed item is projected for its receiver on
-// requests, whose row policies decide what the receiver reads.
+// service until the returned stop is called. An allowed item with a payload is projected for its
+// receiver on requests, whose row policies decide what the receiver reads.
 func ServeListenerSessionAccess(ctx context.Context, service *envoybus.SessionAccess, system, requests *store.Store, authorize ListenerRecipientAuthorization, summarize ListenerItemSummary) (func(), error) {
 	if system == nil || system.Pool == nil || authorize == nil || summarize == nil {
 		return nil, errors.New("listener session access requires the system store, recipient authorization and the item summary")
@@ -39,7 +39,7 @@ func ServeListenerSessionAccess(ctx context.Context, service *envoybus.SessionAc
 	s := &server{deps: Deps{Store: requests, System: system}}
 	return service.Serve(ctx, func(ctx context.Context, request envoybus.SessionAccessRequest) (envoybus.SessionAccessAnswer, error) {
 		answer, err := listenerSessionAccess(ctx, system, authorize, request)
-		if err != nil || !answer.Allowed || request.Item == nil {
+		if err != nil || !answer.Allowed || request.Item == nil || request.Item.Payload == "" {
 			return answer, err
 		}
 		if request.Credential == nil {

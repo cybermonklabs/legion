@@ -16,19 +16,22 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// RecipientMayReadEnvelope authorizes a trusted Dispatch envelope against its authoritative stored row, and a
-// comment's or a message's receiving session against what the writer of that row may see.
+// RecipientMayReadEnvelope authorizes a trusted Dispatch envelope or payload-free issue question against its
+// authoritative stored row, and a comment's or a message's receiving session against what the writer of that row may see.
 func (deps Deps) RecipientMayReadEnvelope(ctx context.Context, q store.Queryer, actor model.Actor, item contracts.Envelope) (bool, error) {
 	if item.Source != "dispatch" {
 		return true, nil
 	}
 	required, err := deps.recipientAccessRequired(ctx, q)
-	if err != nil || !required {
+	if err != nil || (!required && item.Payload != "") {
 		return !required && err == nil, err
 	}
 	table, id, err := envelopeRecipientRow(item)
 	if err != nil {
 		return false, err
+	}
+	if item.Payload == "" && actor.Credential == nil {
+		return false, nil
 	}
 	target := envelopeTarget(table, item, actor.ID)
 	if table == "events" {
@@ -47,14 +50,16 @@ func roleThatAnswerNames(ctx context.Context, q store.Queryer, item contracts.En
 	if role == "" {
 		return "", nil
 	}
-	var event struct {
-		Type string `json:"type"`
-	}
-	if err := json.Unmarshal([]byte(item.Payload), &event); err != nil {
-		return "", fmt.Errorf("decode the event on role %s: %w", role, err)
-	}
-	if event.Type != "ask.answered" {
-		return "", nil
+	if item.Payload != "" {
+		var event struct {
+			Type string `json:"type"`
+		}
+		if err := json.Unmarshal([]byte(item.Payload), &event); err != nil {
+			return "", fmt.Errorf("decode the event on role %s: %w", role, err)
+		}
+		if event.Type != "ask.answered" {
+			return "", nil
+		}
 	}
 	target := "role:" + role
 	var named bool
@@ -66,7 +71,7 @@ func roleThatAnswerNames(ctx context.Context, q store.Queryer, item contracts.En
 				left join issues i on i.key = e.issue_key
 				left join artifacts ar on ar.id = e.artifact_id
 				left join issues ai on ai.key = ar.issue_key
-				where e.id = $1::bigint), false)`, eventID, target).Scan(&named)
+				where e.id = $1::bigint and e.type = 'ask.answered'), false)`, eventID, target).Scan(&named)
 	})
 	if err != nil {
 		return "", fmt.Errorf("read whether the answer of event %s names role %s: %w", eventID, role, err)
@@ -130,6 +135,13 @@ func (deps Deps) recipientAccessRequired(ctx context.Context, q store.Queryer) (
 }
 
 func envelopeRecipientRow(item contracts.Envelope) (string, string, error) {
+	if item.Payload == "" && item.PayloadSummary == "" && item.EventID == "" && item.SourceEventID == "" && item.Role == "" {
+		issue, legacy, ok := contracts.IssueEventKey(item.Topic)
+		project, valid := contracts.IssueProject(issue)
+		if ok && !legacy && valid && item.Topic == contracts.DispatchIssueSubject(project, issue, "issue.updated") {
+			return "issues", issue, nil
+		}
+	}
 	if eventID, err := strconv.ParseInt(item.SourceEventID, 10, 64); err == nil && eventID > 0 && item.EventID == "dispatch-"+item.SourceEventID {
 		return "events", item.SourceEventID, nil
 	}

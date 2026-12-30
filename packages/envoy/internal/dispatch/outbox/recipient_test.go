@@ -791,3 +791,48 @@ func TestSessionTransportQuotingReplyDeliveryHidesPrivateSource(t *testing.T) {
 		t.Fatalf("eligible member received %+v, want the quoted private source unchanged in the durable reply", copies[0])
 	}
 }
+
+func TestRecipientAuthorizationKeepsCommentIdentityWithoutPayload(t *testing.T) {
+	t.Parallel()
+	rig := newRoleRig(t)
+	ctx := t.Context()
+	if _, err := rig.database.Pool.Exec(ctx, `
+		insert into projects(key, name, default_assignee, visibility) values ('EXPIRY', 'Expiry', 'alice', 'private');
+		insert into issues(key, project_key, number, title, created_by, rank)
+			values ('EXPIRY-1', 'EXPIRY', 1, 'Stored comment', '{"kind":"user","id":"alice"}', 'U');
+		insert into people(email, member_kind) values ('recipient@example.com', 'full'), ('stranger@example.com', 'full');
+		insert into project_access(project_key, principal_kind, principal, added_by)
+			values ('EXPIRY', 'person', 'recipient@example.com', '{"kind":"user","id":"alice"}');
+		insert into agent_sessions(id, person, project_key, placed_by_broker, target_project_keys)
+			values ('expiry-comment-reader', 'recipient@example.com', 'EXPIRY', true, array['EXPIRY'])
+	`); err != nil {
+		t.Fatal(err)
+	}
+	comment := seedComment(t, rig.database, "EXPIRY-1", model.Actor{Kind: "system", ID: "dispatch"}, "Stored comment", nil)
+	item := contracts.Envelope{Source: "dispatch", EventID: "targeted-comment", Topic: contracts.LegacyAgentSubject("expiry-comment-reader"),
+		SourceEventID: bus.DispatchPostEventID(listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: comment})}
+	deps := rig.deps()
+	recipient := access.RecipientActor("expiry-comment-reader", "recipient@example.com", []string{"EXPIRY"}, true, "")
+	stranger := access.RecipientActor("expiry-comment-reader", "stranger@example.com", []string{"EXPIRY"}, true, "")
+	for _, row := range []struct {
+		name  string
+		actor model.Actor
+		want  bool
+	}{
+		{"readable stored comment", recipient, true},
+		{"a project listed without a current grant", stranger, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			allowed, err := deps.RecipientMayReadEnvelope(ctx, rig.database.Pool, row.actor, item)
+			if err != nil || allowed != row.want {
+				t.Fatalf("payload-free stored comment: allowed=%t (%v), want %t", allowed, err, row.want)
+			}
+		})
+	}
+	if _, err := rig.database.Pool.Exec(ctx, `delete from project_access where project_key = 'EXPIRY' and principal = 'recipient@example.com'`); err != nil {
+		t.Fatal(err)
+	}
+	if allowed, err := deps.RecipientMayReadEnvelope(ctx, rig.database.Pool, recipient, item); err != nil || allowed {
+		t.Fatalf("comment after grant revocation: allowed=%t (%v), want false", allowed, err)
+	}
+}
