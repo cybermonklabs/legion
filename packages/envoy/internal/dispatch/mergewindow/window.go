@@ -1112,6 +1112,16 @@ func PendingMergeability(number int) string {
 	return fmt.Sprintf("GitHub's mergeable answer of #%d", number)
 }
 
+// UnreadRankFact names the read that p's delivery rank waits on while it is not known: Rank.Unread,
+// or the delivery rank of p where Rank.Unread is empty. The window and the merge bot's answer of
+// whether it takes p (BotTake.Unread) both give this name, so a check run names the read once.
+func UnreadRankFact(p PullRequest) string {
+	if p.Rank.Unread != "" {
+		return p.Rank.Unread
+	}
+	return fmt.Sprintf("the delivery rank of #%d", p.Number)
+}
+
 func (w *window) addPeerUnread(f *facts, q question) string {
 	fact, cause := w.unreadFact(q.q)
 	p := w.prs[q.q]
@@ -1222,11 +1232,7 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 		return judgement{kind: unreadKind, unread: unread, subjectUnread: true}
 	}
 	if !p.Rank.Known {
-		reason := p.Rank.Unread
-		if reason == "" {
-			reason = fmt.Sprintf("the delivery rank of #%d", p.Number)
-		}
-		unread.add(reason, "", p.Number)
+		unread.add(UnreadRankFact(p), "", p.Number)
 	}
 	unread.add(w.readiness[i].Unread, w.readiness[i].Cause, p.Number)
 	subjectUnread := len(unread.names) > 0

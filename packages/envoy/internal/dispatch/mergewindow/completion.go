@@ -181,11 +181,7 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, trac
 			add(replayKey{kind: kind, name: r.Unread}, r.Cause, i)
 		}
 		if !p.Rank.Known {
-			name := p.Rank.Unread
-			if name == "" {
-				name = fmt.Sprintf("the delivery rank of #%d", p.Number)
-			}
-			add(replayKey{kind: replayRank, name: name}, "", i)
+			add(replayKey{kind: replayRank, name: UnreadRankFact(*p)}, "", i)
 		}
 		if w.stackFact(i) {
 			add(replayKey{kind: replayStack, name: fmt.Sprintf("the stack of #%d", p.Number)}, p.UnreadCauses[UnreadStack], i)
