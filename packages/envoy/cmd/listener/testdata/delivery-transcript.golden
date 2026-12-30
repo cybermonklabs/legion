@@ -2167,7 +2167,7 @@ kept notifications.envoy.kept.role.corpus-late: event=<the input> source_event=s
 kept notifications.envoy.kept.role.corpus-late: event=<the next copy> source_event=source-event payload=""
 kept notifications.envoy.kept.role.corpus-late: event=<the input> source_event=source-event payload={7702 x}
 stored notifications.agent.ses_corpus_holder: event=<the next copy> source=dispatch source_event=source-event topic=notifications.role.corpus-late key=envoy.role.forward.dispatch-<the next copy key> summary="the next copy" payload=""
-expiry notice notifications.envoy.kept.expired.corpus-late: {"event_id":"<the input>","source_event_id":"source-event","role":"corpus-late","attempt":1,"dedupe_key":"agent.takeover.<id>","sequence":5,"kept_at":<ms>,"dropped_at":<ms>}
+expiry notice notifications.envoy.kept.expired.corpus-late: {"event_id":"<the input>","source_event_id":"source-event","role":"corpus-late","dedupe_key":"agent.takeover.<id>","sequence":5,"kept_at":<ms>,"attempt":1,"dropped_at":<ms>,"cause":"too_large"}
 ERROR "listener ended a message whose copy is too large for the server's max payload" error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test origin_subject=notifications.envoy.kept.role.corpus-late path=drain role=corpus-late sequence=5 source_session= topic=notifications.role.corpus-late ts=<time>
 counter test_messages_delivered{delivery_status="delivered"} 2
 counter test_role_kept_expiry_notices{result="stored"} 1
@@ -2179,7 +2179,7 @@ kept notifications.envoy.kept.role.corpus-late: event=<the input> source_event=s
 kept notifications.envoy.kept.role.corpus-late: event=<the next copy> source_event=source-event payload=""
 kept notifications.envoy.kept.role.corpus-late: event=<the input> source_event=source-event payload={7703 x}
 stored notifications.agent.ses_corpus_holder: event=<the next copy> source=dispatch source_event=source-event topic=notifications.role.corpus-late key=envoy.role.forward.dispatch-<the next copy key> summary="the next copy" payload=""
-expiry notice notifications.envoy.kept.expired.corpus-late: {"event_id":"<the input>","source_event_id":"source-event","role":"corpus-late","attempt":1,"dedupe_key":"agent.takeover.<id>","sequence":5,"kept_at":<ms>,"dropped_at":<ms>}
+expiry notice notifications.envoy.kept.expired.corpus-late: {"event_id":"<the input>","source_event_id":"source-event","role":"corpus-late","dedupe_key":"agent.takeover.<id>","sequence":5,"kept_at":<ms>,"attempt":1,"dropped_at":<ms>,"cause":"too_large"}
 ERROR "listener ended a message whose copy is too large for the server's max payload" error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test origin_subject=notifications.envoy.kept.role.corpus-late path=drain role=corpus-late sequence=5 source_session= topic=notifications.role.corpus-late ts=<time>
 counter test_messages_delivered{delivery_status="delivered"} 2
 counter test_role_kept_expiry_notices{result="stored"} 1
@@ -2191,7 +2191,7 @@ kept notifications.envoy.kept.role.corpus-late: event=<the input> source_event=s
 kept notifications.envoy.kept.role.corpus-late: event=<the next copy> source_event=source-event payload=""
 kept notifications.envoy.kept.role.corpus-late: event=<the input> source_event=source-event payload={7704 x}
 stored notifications.agent.ses_corpus_holder: event=<the next copy> source=dispatch source_event=source-event topic=notifications.role.corpus-late key=envoy.role.forward.dispatch-<the next copy key> summary="the next copy" payload=""
-expiry notice notifications.envoy.kept.expired.corpus-late: {"event_id":"<the input>","source_event_id":"source-event","role":"corpus-late","attempt":1,"dedupe_key":"agent.takeover.<id>","sequence":5,"kept_at":<ms>,"dropped_at":<ms>}
+expiry notice notifications.envoy.kept.expired.corpus-late: {"event_id":"<the input>","source_event_id":"source-event","role":"corpus-late","dedupe_key":"agent.takeover.<id>","sequence":5,"kept_at":<ms>,"attempt":1,"dropped_at":<ms>,"cause":"too_large"}
 ERROR "listener ended a message whose copy is too large for the server's max payload" error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test origin_subject=notifications.envoy.kept.role.corpus-late path=drain role=corpus-late sequence=5 source_session= topic=notifications.role.corpus-late ts=<time>
 counter test_messages_delivered{delivery_status="delivered"} 2
 counter test_role_kept_expiry_notices{result="stored"} 1
@@ -2203,7 +2203,7 @@ kept notifications.envoy.kept.role.corpus-late: event=<the input> source_event=s
 kept notifications.envoy.kept.role.corpus-late: event=<the next copy> source_event=source-event payload=""
 kept notifications.envoy.kept.role.corpus-late: event=<the input> source_event=source-event payload={7721 x}
 stored notifications.agent.ses_corpus_holder: event=<the next copy> source=dispatch source_event=source-event topic=notifications.role.corpus-late key=envoy.role.forward.dispatch-<the next copy key> summary="the next copy" payload=""
-expiry notice notifications.envoy.kept.expired.corpus-late: {"event_id":"<the input>","source_event_id":"source-event","role":"corpus-late","attempt":1,"dedupe_key":"agent.takeover.<id>","sequence":5,"kept_at":<ms>,"dropped_at":<ms>}
+expiry notice notifications.envoy.kept.expired.corpus-late: {"event_id":"<the input>","source_event_id":"source-event","role":"corpus-late","dedupe_key":"agent.takeover.<id>","sequence":5,"kept_at":<ms>,"attempt":1,"dropped_at":<ms>,"cause":"too_large"}
 ERROR "listener ended a message whose copy is too large for the server's max payload" error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test origin_subject=notifications.envoy.kept.role.corpus-late path=drain role=corpus-late sequence=5 source_session= topic=notifications.role.corpus-late ts=<time>
 counter test_messages_delivered{delivery_status="delivered"} 2
 counter test_role_kept_expiry_notices{result="stored"} 1
@@ -2215,7 +2215,7 @@ kept notifications.envoy.kept.role.corpus-late: event=<the input> source_event=s
 kept notifications.envoy.kept.role.corpus-late: event=<the next copy> source_event=source-event payload=""
 kept notifications.envoy.kept.role.corpus-late: event=<the input> source_event=source-event payload={7722 x}
 stored notifications.agent.ses_corpus_holder: event=<the next copy> source=dispatch source_event=source-event topic=notifications.role.corpus-late key=envoy.role.forward.dispatch-<the next copy key> summary="the next copy" payload=""
-expiry notice notifications.envoy.kept.expired.corpus-late: {"event_id":"<the input>","source_event_id":"source-event","role":"corpus-late","attempt":1,"dedupe_key":"agent.takeover.<id>","sequence":5,"kept_at":<ms>,"dropped_at":<ms>}
+expiry notice notifications.envoy.kept.expired.corpus-late: {"event_id":"<the input>","source_event_id":"source-event","role":"corpus-late","dedupe_key":"agent.takeover.<id>","sequence":5,"kept_at":<ms>,"attempt":1,"dropped_at":<ms>,"cause":"too_large"}
 ERROR "listener ended a message whose copy is too large for the server's max payload" error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test origin_subject=notifications.envoy.kept.role.corpus-late path=drain role=corpus-late sequence=5 source_session= topic=notifications.role.corpus-late ts=<time>
 counter test_messages_delivered{delivery_status="delivered"} 2
 counter test_role_kept_expiry_notices{result="stored"} 1
@@ -2225,7 +2225,7 @@ walk 2: no error, end 0, forwarded 0, ended 0
 stored notifications.agent.ses_corpus_holder: event=<the input> source=dispatch source_event=source-event topic=notifications.role.corpus-late key=envoy.role.forward.dispatch-<the input key> summary="the input" payload={7723 x}
 kept notifications.envoy.kept.role.corpus-late: event=<the input> source_event=source-event payload=""
 kept notifications.envoy.kept.role.corpus-late: event=<the next copy> source_event=source-event payload=""
-expiry notice notifications.envoy.kept.expired.corpus-late: {"event_id":"<the input>","source_event_id":"source-event","role":"corpus-late","attempt":1,"dedupe_key":"dispatch-<the input key>","sequence":2,"kept_at":<ms>,"dropped_at":<ms>,"forward_unconfirmed":true}
+expiry notice notifications.envoy.kept.expired.corpus-late: {"event_id":"<the input>","source_event_id":"source-event","role":"corpus-late","dedupe_key":"dispatch-<the input key>","sequence":2,"kept_at":<ms>,"attempt":1,"dropped_at":<ms>,"forward_unconfirmed":true,"cause":"too_large"}
 stored notifications.agent.ses_corpus_holder: event=<the next copy> source=dispatch source_event=source-event topic=notifications.role.corpus-late key=envoy.role.forward.dispatch-<the next copy key> summary="the next copy" payload=""
 ERROR "listener ended a message whose copy is too large for the server's max payload" error=whether a frame stands was not settled: copy role corpus-late's message <the input> to its kept lane: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test origin_subject=notifications.envoy.kept.role.corpus-late path=drain role=corpus-late sequence=2 source_session= topic=notifications.role.corpus-late ts=<time>
 counter test_messages_delivered{delivery_status="delivered"} 1
@@ -2413,7 +2413,7 @@ walk 1: no error, end 0, forwarded 1, ended 1
 walk 2: no error, end 0, forwarded 0, ended 0
 kept notifications.envoy.kept.role.corpus-drain: event=<the input> source_event=source-event payload={7766 x}
 kept notifications.envoy.kept.role.corpus-drain: event=<the next copy> source_event=source-event payload=""
-expiry notice notifications.envoy.kept.expired.corpus-drain: {"event_id":"<the input>","source_event_id":"source-event","role":"corpus-drain","attempt":1,"dedupe_key":"dispatch-<the input key>","sequence":1,"kept_at":<ms>,"dropped_at":<ms>}
+expiry notice notifications.envoy.kept.expired.corpus-drain: {"event_id":"<the input>","source_event_id":"source-event","role":"corpus-drain","dedupe_key":"dispatch-<the input key>","sequence":1,"kept_at":<ms>,"attempt":1,"dropped_at":<ms>,"cause":"too_large"}
 stored notifications.agent.ses_corpus_holder: event=<the next copy> source=dispatch source_event=source-event topic=notifications.role.corpus-drain key=envoy.role.forward.dispatch-<the next copy key> summary="the next copy" payload=""
 ERROR "listener ended a message whose copy is too large for the server's max payload" error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test origin_subject=notifications.envoy.kept.role.corpus-drain path=drain role=corpus-drain sequence=1 source_session= topic=notifications.role.corpus-drain ts=<time>
 counter test_messages_delivered{delivery_status="delivered"} 1
@@ -2423,7 +2423,7 @@ walk 1: no error, end 0, forwarded 1, ended 1
 walk 2: no error, end 0, forwarded 0, ended 0
 kept notifications.envoy.kept.role.corpus-drain: event=<the input> source_event=source-event payload={7767 x}
 kept notifications.envoy.kept.role.corpus-drain: event=<the next copy> source_event=source-event payload=""
-expiry notice notifications.envoy.kept.expired.corpus-drain: {"event_id":"<the input>","source_event_id":"source-event","role":"corpus-drain","attempt":1,"dedupe_key":"dispatch-<the input key>","sequence":1,"kept_at":<ms>,"dropped_at":<ms>}
+expiry notice notifications.envoy.kept.expired.corpus-drain: {"event_id":"<the input>","source_event_id":"source-event","role":"corpus-drain","dedupe_key":"dispatch-<the input key>","sequence":1,"kept_at":<ms>,"attempt":1,"dropped_at":<ms>,"cause":"too_large"}
 stored notifications.agent.ses_corpus_holder: event=<the next copy> source=dispatch source_event=source-event topic=notifications.role.corpus-drain key=envoy.role.forward.dispatch-<the next copy key> summary="the next copy" payload=""
 ERROR "listener ended a message whose copy is too large for the server's max payload" error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test origin_subject=notifications.envoy.kept.role.corpus-drain path=drain role=corpus-drain sequence=1 source_session= topic=notifications.role.corpus-drain ts=<time>
 counter test_messages_delivered{delivery_status="delivered"} 1
@@ -2433,7 +2433,7 @@ walk 1: no error, end 0, forwarded 1, ended 1
 walk 2: no error, end 0, forwarded 0, ended 0
 kept notifications.envoy.kept.role.corpus-drain: event=<the input> source_event=source-event payload={7768 x}
 kept notifications.envoy.kept.role.corpus-drain: event=<the next copy> source_event=source-event payload=""
-expiry notice notifications.envoy.kept.expired.corpus-drain: {"event_id":"<the input>","source_event_id":"source-event","role":"corpus-drain","attempt":1,"dedupe_key":"dispatch-<the input key>","sequence":1,"kept_at":<ms>,"dropped_at":<ms>}
+expiry notice notifications.envoy.kept.expired.corpus-drain: {"event_id":"<the input>","source_event_id":"source-event","role":"corpus-drain","dedupe_key":"dispatch-<the input key>","sequence":1,"kept_at":<ms>,"attempt":1,"dropped_at":<ms>,"cause":"too_large"}
 stored notifications.agent.ses_corpus_holder: event=<the next copy> source=dispatch source_event=source-event topic=notifications.role.corpus-drain key=envoy.role.forward.dispatch-<the next copy key> summary="the next copy" payload=""
 ERROR "listener ended a message whose copy is too large for the server's max payload" error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test origin_subject=notifications.envoy.kept.role.corpus-drain path=drain role=corpus-drain sequence=1 source_session= topic=notifications.role.corpus-drain ts=<time>
 counter test_messages_delivered{delivery_status="delivered"} 1
@@ -2459,7 +2459,7 @@ walk 1: no error, end 0, forwarded 1, ended 1
 walk 2: no error, end 0, forwarded 0, ended 0
 kept notifications.envoy.kept.role.corpus-drain: event=<the input> source_event=source-event payload={7646 x}
 kept notifications.envoy.kept.role.corpus-drain: event=<the next copy> source_event=source-event payload=""
-expiry notice notifications.envoy.kept.expired.corpus-drain: {"event_id":"<the input>","source_event_id":"source-event","role":"corpus-drain","attempt":1,"dedupe_key":"dispatch-<the input key>","sequence":1,"kept_at":<ms>,"dropped_at":<ms>}
+expiry notice notifications.envoy.kept.expired.corpus-drain: {"event_id":"<the input>","source_event_id":"source-event","role":"corpus-drain","dedupe_key":"dispatch-<the input key>","sequence":1,"kept_at":<ms>,"attempt":1,"dropped_at":<ms>,"cause":"too_large"}
 stored notifications.agent.ses_corpus_holder: event=<the next copy> source=dispatch source_event=source-event topic=notifications.role.corpus-drain key=envoy.role.forward.dispatch-<the next copy key> summary="the next copy" payload=""
 ERROR "listener ended a message whose copy is too large for the server's max payload" error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test origin_subject=notifications.envoy.kept.role.corpus-drain path=drain role=corpus-drain sequence=1 source_session= topic=notifications.role.corpus-drain ts=<time>
 counter test_messages_delivered{delivery_status="delivered"} 1
@@ -2656,7 +2656,7 @@ stored notifications.agent.ses_corpus_holder: event=<the input> source=dispatch 
 kept notifications.envoy.kept.role.corpus-late: event=<the input> source_event=source-event payload=""
 kept notifications.envoy.kept.role.corpus-late: event=<the input> source_event=source-event payload=""
 kept notifications.envoy.kept.role.corpus-late: event=<the next copy> source_event=source-event payload=""
-expiry notice notifications.envoy.kept.expired.corpus-late: {"event_id":"<the input>","source_event_id":"source-event","role":"corpus-late","attempt":1,"dedupe_key":"dispatch-<the input key>","sequence":3,"kept_at":<ms>,"dropped_at":<ms>,"forward_unconfirmed":true}
+expiry notice notifications.envoy.kept.expired.corpus-late: {"event_id":"<the input>","source_event_id":"source-event","role":"corpus-late","dedupe_key":"dispatch-<the input key>","sequence":3,"kept_at":<ms>,"attempt":1,"dropped_at":<ms>,"forward_unconfirmed":true,"cause":"too_large"}
 stored notifications.agent.ses_corpus_holder: event=<the next copy> source=dispatch source_event=source-event topic=notifications.role.corpus-late key=envoy.role.forward.dispatch-<the next copy key> summary="the next copy" payload=""
 ERROR "listener ended a message whose copy is too large for the server's max payload" error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test origin_subject=notifications.envoy.kept.role.corpus-late path=drain role=corpus-late sequence=3 source_session= topic=notifications.role.corpus-late ts=<time>
 counter test_messages_delivered{delivery_status="delivered"} 1
@@ -2668,7 +2668,7 @@ stored notifications.agent.ses_corpus_holder: event=<the input> source=dispatch 
 kept notifications.envoy.kept.role.corpus-late: event=<the input> source_event=source-event payload=""
 kept notifications.envoy.kept.role.corpus-late: event=<the input> source_event=source-event payload=""
 kept notifications.envoy.kept.role.corpus-late: event=<the next copy> source_event=source-event payload=""
-expiry notice notifications.envoy.kept.expired.corpus-late: {"event_id":"<the input>","source_event_id":"source-event","role":"corpus-late","attempt":1,"dedupe_key":"dispatch-<the input key>","sequence":3,"kept_at":<ms>,"dropped_at":<ms>,"forward_unconfirmed":true}
+expiry notice notifications.envoy.kept.expired.corpus-late: {"event_id":"<the input>","source_event_id":"source-event","role":"corpus-late","dedupe_key":"dispatch-<the input key>","sequence":3,"kept_at":<ms>,"attempt":1,"dropped_at":<ms>,"forward_unconfirmed":true,"cause":"too_large"}
 stored notifications.agent.ses_corpus_holder: event=<the next copy> source=dispatch source_event=source-event topic=notifications.role.corpus-late key=envoy.role.forward.dispatch-<the next copy key> summary="the next copy" payload=""
 ERROR "listener ended a message whose copy is too large for the server's max payload" error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test origin_subject=notifications.envoy.kept.role.corpus-late path=drain role=corpus-late sequence=3 source_session= topic=notifications.role.corpus-late ts=<time>
 counter test_messages_delivered{delivery_status="delivered"} 1
@@ -2680,7 +2680,7 @@ stored notifications.agent.ses_corpus_holder: event=<the input> source=dispatch 
 kept notifications.envoy.kept.role.corpus-late: event=<the input> source_event=source-event payload=""
 kept notifications.envoy.kept.role.corpus-late: event=<the input> source_event=source-event payload=""
 kept notifications.envoy.kept.role.corpus-late: event=<the next copy> source_event=source-event payload=""
-expiry notice notifications.envoy.kept.expired.corpus-late: {"event_id":"<the input>","source_event_id":"source-event","role":"corpus-late","attempt":1,"dedupe_key":"dispatch-<the input key>","sequence":3,"kept_at":<ms>,"dropped_at":<ms>,"forward_unconfirmed":true}
+expiry notice notifications.envoy.kept.expired.corpus-late: {"event_id":"<the input>","source_event_id":"source-event","role":"corpus-late","dedupe_key":"dispatch-<the input key>","sequence":3,"kept_at":<ms>,"attempt":1,"dropped_at":<ms>,"forward_unconfirmed":true,"cause":"too_large"}
 stored notifications.agent.ses_corpus_holder: event=<the next copy> source=dispatch source_event=source-event topic=notifications.role.corpus-late key=envoy.role.forward.dispatch-<the next copy key> summary="the next copy" payload=""
 ERROR "listener ended a message whose copy is too large for the server's max payload" error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test origin_subject=notifications.envoy.kept.role.corpus-late path=drain role=corpus-late sequence=3 source_session= topic=notifications.role.corpus-late ts=<time>
 counter test_messages_delivered{delivery_status="delivered"} 1
@@ -2712,7 +2712,7 @@ stored notifications.agent.ses_corpus_holder: event=<the input> source=dispatch 
 kept notifications.envoy.kept.role.corpus-late: event=<the input> source_event=source-event payload=""
 kept notifications.envoy.kept.role.corpus-late: event=<the input> source_event=source-event payload=""
 kept notifications.envoy.kept.role.corpus-late: event=<the next copy> source_event=source-event payload=""
-expiry notice notifications.envoy.kept.expired.corpus-late: {"event_id":"<the input>","source_event_id":"source-event","role":"corpus-late","attempt":1,"dedupe_key":"dispatch-<the input key>","sequence":3,"kept_at":<ms>,"dropped_at":<ms>,"forward_unconfirmed":true}
+expiry notice notifications.envoy.kept.expired.corpus-late: {"event_id":"<the input>","source_event_id":"source-event","role":"corpus-late","dedupe_key":"dispatch-<the input key>","sequence":3,"kept_at":<ms>,"attempt":1,"dropped_at":<ms>,"forward_unconfirmed":true,"cause":"too_large"}
 stored notifications.agent.ses_corpus_holder: event=<the next copy> source=dispatch source_event=source-event topic=notifications.role.corpus-late key=envoy.role.forward.dispatch-<the next copy key> summary="the next copy" payload=""
 ERROR "listener ended a message whose copy is too large for the server's max payload" error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<the input> machine_id=test origin_subject=notifications.envoy.kept.role.corpus-late path=drain role=corpus-late sequence=3 source_session= topic=notifications.role.corpus-late ts=<time>
 counter test_messages_delivered{delivery_status="delivered"} 1
