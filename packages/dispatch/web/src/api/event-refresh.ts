@@ -792,7 +792,10 @@ function issueWriteTargets(
   const closed = event.type === "issue.closed";
   const ancestors = payloadStrings(event, "ancestors");
   const unlinked =
-    event.type === "issue.updated" && event.payload.parent === null && ancestors?.length === 0;
+    event.type === "issue.updated" &&
+    event.payload.parent === null &&
+    ancestors?.length === 0 &&
+    !moved("advances");
   const targets: RefreshTarget[] = [];
 
   if (changes === undefined || ancestors === undefined) {
@@ -1434,6 +1437,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
       if (ancestors !== undefined) {
         for (const ancestor of ancestors) {
           targets.push({ exact: true, queryKey: ["issue", ancestor] });
+          targets.push({ exact: true, queryKey: ["issue", ancestor, "full"] });
         }
       }
     }
@@ -1618,9 +1622,11 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   }
   if (event.type === "child.added" || event.type === "child.removed") {
     if (event.type === "child.removed") {
+      targets.push({ queryKey: ["issue", key, "coverage"] });
       for (const ancestor of payloadStrings(event, "ancestors") ?? []) {
         targets.push({ exact: true, queryKey: ["issue", ancestor] });
         targets.push({ exact: true, queryKey: ["issue", ancestor, "full"] });
+        targets.push({ queryKey: ["issue", ancestor, "coverage"] });
       }
     }
     targets.push(referencePanel(issueReference));

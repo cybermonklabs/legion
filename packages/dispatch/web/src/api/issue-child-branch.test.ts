@@ -114,7 +114,8 @@ describe("the child branches a live event reads again", () => {
     const client = new QueryClient();
     const root = ["issue", "ROOT-1"];
     const full = ["issue", "ROOT-1", "full"];
-    for (const queryKey of [root, full, ["issue", "OTHER-1"], ["issue", "ROOT-1", "coverage"]]) {
+    const coverage = ["issue", "ROOT-1", "coverage"];
+    for (const queryKey of [root, full, coverage, ["issue", "OTHER-1"]]) {
       client.setQueryData(queryKey, { parent: null });
     }
     const reads: string[] = [];
@@ -142,7 +143,7 @@ describe("the child branches a live event reads again", () => {
         .getQueryCache()
         .findAll({ queryKey: ["issue"] })
         .filter(({ state }) => state.isInvalidated);
-      expect(changed.map(({ queryKey }) => queryKey)).toEqual([root, full]);
+      expect(changed.map(({ queryKey }) => queryKey)).toEqual([root, full, coverage]);
     } finally {
       client.clear();
     }
