@@ -170,6 +170,31 @@ func TestASeedBatchThatAnInstallOvertakesReadsItsSourcesAgain(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it installs a process-wide block schema.
+func TestAnOvertakenSeedBatchSpendsItsPassesTime(t *testing.T) {
+	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
+	database, service := blockIndexService(t)
+	storeCodeComments(t, database)
+	checks := 0
+	OnTransactionSchemaCheckForTest(func() {
+		if checks++; checks == 1 {
+			if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, 1)); err != nil {
+				t.Errorf("install at a seed batch's commit: %v", err)
+			}
+		}
+	})
+	testcleanup.Add(t, func() { OnTransactionSchemaCheckForTest(nil) })
+	seeder := newOneSourceSeeder()
+	spent, err := service.seedOneSource(t.Context(), seeder, time.Nanosecond)
+	if err != nil || spent <= 0 || checks != 1 || seeder.seeded != 0 || seeder.done {
+		t.Fatalf("the pass spent %v over %d batches, seeded %d sources and is done %t (%v); want it to end after the overtaken batch with nothing seeded",
+			spent, checks, seeder.seeded, seeder.done, err)
+	}
+	if _, err := service.seedOneSource(t.Context(), seeder, 0); err != nil || !seeder.done {
+		t.Fatalf("the next pass is done %t (%v), want the whole seed", seeder.done, err)
+	}
+}
+
 // An index step that an install overtakes runs once and answers errIndexSchemaOvertaken in place
 // of what it made or refused, which its pass reads as work still owed; a step that no install
 // overtakes keeps its own answer.
