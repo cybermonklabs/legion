@@ -2,21 +2,28 @@ package main
 
 import (
 	"cmp"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-const sessionsPageTokenVersion = 1
+const (
+	sessionsPageTokenVersion = 1
+	sessionsPageCatchUp      = 2 * time.Second
+)
 
 var subagentTitle = regexp.MustCompile(`\(@[^)]+ subagent\)$`)
 
@@ -25,15 +32,31 @@ type sessionsPageToken struct {
 	After     string `json:"after"`
 	Selectors string `json:"selectors"`
 	Total     int    `json:"total"`
+	Stream    int64  `json:"stream,omitempty"`
+	Applied   uint64 `json:"applied,omitempty"`
 }
 
 type sessionsPage struct {
 	query   listenerwire.SessionsQuery
 	after   string
 	total   int
+	horizon kvwatch.Horizon
 	first   bool
 	matched int
 	last    string
+}
+
+func writeSessionsQueryRefusal(w http.ResponseWriter, err error) {
+	var refusal *listenerwire.SessionsQueryError
+	if !errors.As(err, &refusal) {
+		writeJSONError(w, listenerwire.FaultStatus, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusBadRequest, listenerwire.APIError{Code: refusal.Code, Error: refusal.Reason, Expected: []string{refusal.Key}})
+}
+
+func pageTokenRefusal(code, message string) *listenerwire.APIError {
+	return &listenerwire.APIError{Code: code, Error: message, Expected: []string{listenerwire.SessionsPageTokenKey}}
 }
 
 func sessionsPageOf(query listenerwire.SessionsQuery) (*sessionsPage, *listenerwire.APIError) {
@@ -47,12 +70,16 @@ func sessionsPageOf(query listenerwire.SessionsQuery) (*sessionsPage, *listenerw
 		err = json.Unmarshal(raw, &token)
 	}
 	if err != nil || token.Version != sessionsPageTokenVersion || token.After == "" || token.Total < 0 {
-		return nil, &listenerwire.APIError{Code: listenerwire.CodePageTokenInvalid, Error: "page_token is not a token a session list answered", Expected: []string{listenerwire.SessionsPageTokenKey}}
+		return nil, pageTokenRefusal(listenerwire.CodePageTokenInvalid, "page_token is not a token a session list answered")
 	}
 	if token.Selectors != sessionsSelectors(query) {
-		return nil, &listenerwire.APIError{Code: listenerwire.CodePageTokenFilters, Error: "page_token belongs to a session list read under other selectors", Expected: []string{listenerwire.SessionsPageTokenKey}}
+		return nil, pageTokenRefusal(listenerwire.CodePageTokenFilters, "page_token belongs to a session list read under other selectors")
 	}
 	page.after, page.total = token.After, token.Total
+	page.horizon = kvwatch.Horizon{Applied: token.Applied}
+	if token.Stream != 0 {
+		page.horizon.Stream = time.Unix(0, token.Stream)
+	}
 	return page, nil
 }
 
@@ -64,6 +91,27 @@ func sessionsSelectors(query listenerwire.SessionsQuery) string {
 
 func (p *sessionsPage) paged() bool {
 	return p.query.Limit > 0 || p.query.PageToken != ""
+}
+
+func (p *sessionsPage) awaitCopy(ctx context.Context, w http.ResponseWriter, sessions *session.SessionRegistry) bool {
+	err := sessions.WaitCopyHorizon(ctx, p.horizon)
+	switch {
+	case errors.Is(err, kvwatch.ErrStreamReplaced):
+		writeJSON(w, http.StatusBadRequest, *pageTokenRefusal(listenerwire.CodePageTokenInvalid,
+			"page_token belongs to a session list the listener no longer holds; read the list again from its first page"))
+		return false
+	case err != nil:
+		writeListRefilling(w)
+		return false
+	}
+	return true
+}
+
+func (p *sessionsPage) capacity(entries int) int {
+	if p.query.Limit > 0 {
+		return min(entries, p.query.Limit)
+	}
+	return entries
 }
 
 func (p *sessionsPage) rest(entries []session.ListEntry) []session.ListEntry {
@@ -120,8 +168,12 @@ func (p *sessionsPage) writeHeader(w http.ResponseWriter, r *http.Request) {
 	if !p.more() {
 		return
 	}
-	token, _ := json.Marshal(sessionsPageToken{Version: sessionsPageTokenVersion, After: p.last, Selectors: sessionsSelectors(p.query), Total: total})
+	token := sessionsPageToken{Version: sessionsPageTokenVersion, After: p.last, Selectors: sessionsSelectors(p.query), Total: total, Applied: p.horizon.Applied}
+	if !p.horizon.Stream.IsZero() {
+		token.Stream = p.horizon.Stream.UnixNano()
+	}
+	encoded, _ := json.Marshal(token)
 	next := p.query
-	next.PageToken = base64.RawURLEncoding.EncodeToString(token)
+	next.PageToken = base64.RawURLEncoding.EncodeToString(encoded)
 	w.Header().Add("Link", "<"+r.URL.EscapedPath()+"?"+next.Values().Encode()+`>; rel="next"`)
 }

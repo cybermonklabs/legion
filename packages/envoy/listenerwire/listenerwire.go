@@ -45,7 +45,7 @@
 // stops at a block's first empty line, past which nats-server appends a direct get's headers.
 //
 // It also holds GET /v1/sessions's query (SessionsQuery), which a client sends with
-// SessionsQuery.Values and the listener reads with ParseSessionsQuery, and reads a page's total and
+// SessionsQuery.Values and the listener reads with ParseSessionsRawQuery, and reads a page's total and
 // next link from the answer's header (SessionsTotal, SessionsNextPage).
 package listenerwire
 
