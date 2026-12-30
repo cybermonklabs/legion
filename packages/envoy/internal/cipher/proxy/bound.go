@@ -813,7 +813,9 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 			tape := &bodyTape{ReadCloser: r.Body}
 			r.Body = tape
 			checked := slackChecks(r, info.host, *secret)
-			if r.Body == io.ReadCloser(tape) {
+			// A check that refused can have read the body through the bytes an earlier check put in
+			// its place, so a refused call's body is the tape's replay: every byte the command sent.
+			if checked.why != "" || r.Body == io.ReadCloser(tape) {
 				r.Body = tape.replay()
 			}
 			if !tape.read && checked.why != "" {
