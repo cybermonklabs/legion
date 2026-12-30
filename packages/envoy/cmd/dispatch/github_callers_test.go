@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -51,6 +52,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+const historyKind = accesslog.HistoryCaller
+
 func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -64,6 +67,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		t.Fatalf("seed the running deploy run the job intake tracks: %v", err)
 	}
 	if _, err := database.Pool.Exec(t.Context(), `
+		update delivery_settings set population_authors = array['octocat'] where singleton;
 		insert into projects (key, name, default_assignee) values ('CALL', 'CALL', 'alice'), ('ARCH', 'ARCH', 'alice');
 		insert into projects (key, name, default_assignee, default_repo) values ('CIR', 'CIR', 'alice', '`+ciResultsRepo+`');
 		insert into architecture_sources (project_key, repo, branch, installation_id, created_by)
@@ -71,7 +75,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		insert into pull_request_reviews (repo, number, reviewer, review_id, state, commit_sha, submitted_at)
 		values ('acme/window', 5, 'alice', 1, 'APPROVED', 'sha5', now());
 	`); err != nil {
-		t.Fatalf("seed the projects, the architecture source and the approval: %v", err)
+		t.Fatalf("seed the population author, projects, architecture source and approval: %v", err)
 	}
 	_, natsURL := testnats.Start(t)
 	makeCIStateBucket(t, natsURL)
@@ -182,8 +186,9 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		t.Fatalf("decode the results read's Verification document %s", created)
 	}
 	if _, err := database.Pool.Exec(t.Context(), `
-		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at)
-		values ('acme/results', 3, $1, 'legion/work', 'main', 'open', $2, now(), now())
+		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at,
+			attribution_whole_read_at)
+		values ('acme/results', 3, $1, 'legion/work', 'main', 'open', $2, now(), now(), clock_timestamp())
 	`, fmt.Sprintf("%040d", 3), issue.Key); err != nil {
 		t.Fatalf("store the head of the issue's pull request: %v", err)
 	}
@@ -221,10 +226,11 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	}
 	if _, err := database.Pool.Exec(t.Context(), `
 		with heads as (
-			insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at)
-			values ('acme/results', 4, $1, 'legion/bot-work', 'main', 'open', $2, now(), now()),
-				('acme/bot-issue-results', 4, $1, 'legion/bot-work', 'main', 'open', $2, now(), now()),
-				($3, 4, $1, 'legion/bot-work', 'main', 'open', $2, now(), now())
+			insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at,
+				attribution_whole_read_at)
+			values ('acme/results', 4, $1, 'legion/bot-work', 'main', 'open', $2, now(), now(), clock_timestamp()),
+				('acme/bot-issue-results', 4, $1, 'legion/bot-work', 'main', 'open', $2, now(), now(), clock_timestamp()),
+				($3, 4, $1, 'legion/bot-work', 'main', 'open', $2, now(), now(), clock_timestamp())
 		)
 		insert into design_gate_publications(issue,published_at,open,open_present) values($2,now(),true,true)
 	`, botHead, botIssue.Key, stagingRepo); err != nil {
@@ -350,6 +356,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		}
 	}
 
+	readsHistory := map[string]bool{"github_intake": true}
 	for _, row := range []struct {
 		name, caller, kind string
 		drive              func(t *testing.T)
@@ -422,6 +429,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			evaluator.Pass(t.Context())
 		}},
 		{"github_intake", "the GitHub intake's handling of a merged pull request", "webhook_intake", func(t *testing.T) {
+			before := sentTo(intakePullRequest)
 			publishGitHubEvent(t, eventPublisher, contracts.GithubResourceSubject("acme", "deploy", "pr", "77"), map[string]string{
 				"kind": "pr", "action": "closed", "merged": "true", "repo": "acme/deploy", "number": "77", "author": "octocat",
 				"head_repo": "acme/deploy", "head_ref": "a-branch", "head_sha": fmt.Sprintf("%040d", 77),
@@ -430,6 +438,9 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 				events := consumer(bus.DispatchDeliveryDurable)
 				return events != nil && events.AckFloor.Consumer >= 1 && events.NumAckPending == 0 && kinds.rowTotal() > 0
 			})
+			if reads := sentTo(intakePullRequest) - before; reads == 0 {
+				t.Fatal("the GitHub intake read no merged pull request from GitHub")
+			}
 		}},
 		{"github_intake_ci_results", "the GitHub intake's read of a completed CI-results run (delivery.CIResults.Read, from readCIResultsRun)", "webhook_intake", func(t *testing.T) {
 			owner, name, _ := strings.Cut(ciResultsRepo, "/")
@@ -628,8 +639,17 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			if len(counted) == 0 {
 				t.Fatalf("%s made no call to GitHub the counter recorded", row.caller)
 			}
-			if _, own := counted[row.kind]; !own || len(counted) > 1 {
-				t.Errorf("%s's calls to GitHub counted under %v, want every one under %s", row.caller, counted, row.kind)
+			others := 0
+			for kind := range counted {
+				if kind != row.kind && kind != historyKind {
+					others++
+				}
+			}
+			if _, own := counted[row.kind]; !own || others > 0 {
+				t.Errorf("%s's calls to GitHub counted under %v, want every one under %s, or %s for a history read", row.caller, counted, row.kind, historyKind)
+			}
+			if _, read := counted[historyKind]; readsHistory[row.name] && !read {
+				t.Errorf("%s's calls to GitHub counted under %v; want its history read's under %s", row.caller, counted, historyKind)
 			}
 		})
 	}

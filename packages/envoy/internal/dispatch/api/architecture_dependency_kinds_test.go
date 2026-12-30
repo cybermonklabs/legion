@@ -501,15 +501,12 @@ func jsonTypeName(value any) string {
 }
 
 func alwaysWrittenFields(value any) []string {
-	structure := reflect.TypeOf(value)
 	var names []string
-	for index := range structure.NumField() {
-		tag := structure.Field(index).Tag.Get("json")
-		name, _, _ := strings.Cut(tag, ",")
-		if name == "-" || openAPIOmitsEmpty(tag) {
+	for key, field := range openAPIObjectFields(reflect.TypeOf(value)) {
+		if openAPIOmitsEmpty(field.Tag.Get("json")) {
 			continue
 		}
-		names = append(names, name)
+		names = append(names, key.Field)
 	}
 	return names
 }
@@ -517,8 +514,14 @@ func alwaysWrittenFields(value any) []string {
 func mainShapeProblems(answer any, shape map[string][]string, list string) []string {
 	var problems []string
 	if list != "" {
-		edgeFields, nodeFields := alwaysWrittenFields(graphEdgeRead{}), alwaysWrittenFields(model.GraphNode{})
+		queriedFields, edgeFields, nodeFields := alwaysWrittenFields(graphNodeRead{}), alwaysWrittenFields(graphEdgeRead{}), alwaysWrittenFields(model.GraphNode{})
 		object, _ := answer.(map[string]any)
+		queried, _ := object["node"].(map[string]any)
+		for _, field := range queriedFields {
+			if _, held := queried[field]; !held {
+				problems = append(problems, fmt.Sprintf("node lacks %s", field))
+			}
+		}
 		items, _ := object[list].([]any)
 		for index, item := range items {
 			edge, _ := item.(map[string]any)
@@ -692,14 +695,14 @@ func TestAClientOfMainReadsTheTreeAndTheReferencesAsBefore(t *testing.T) {
 		for _, row := range []struct {
 			name string
 			drop func(answer map[string]any)
-			want string
+			want []string
 		}{
 			{"the queried node's made_by", func(answer map[string]any) {
 				node, _ := answer["node"].(map[string]any)
 				delete(node, "made_by")
-			}, "node.made_by is missing"},
-			{"made_by of the second edge's node", func(answer map[string]any) { delete(edgeNode(answer, 1), "made_by") }, "edges[1].node lacks made_by"},
-			{"parent_version of the second edge's node", func(answer map[string]any) { delete(edgeNode(answer, 1), "parent_version") }, "edges[1].node lacks parent_version"},
+			}, []string{"node.made_by is missing", "node lacks made_by"}},
+			{"made_by of the second edge's node", func(answer map[string]any) { delete(edgeNode(answer, 1), "made_by") }, []string{"edges[1].node lacks made_by"}},
+			{"parent_version of the second edge's node", func(answer map[string]any) { delete(edgeNode(answer, 1), "parent_version") }, []string{"edges[1].node lacks parent_version"}},
 		} {
 			t.Run(row.name, func(t *testing.T) {
 				dropped := answer(t, shape)
@@ -709,8 +712,10 @@ func TestAClientOfMainReadsTheTreeAndTheReferencesAsBefore(t *testing.T) {
 				}
 				row.drop(dropped)
 				problems := mainShapeProblems(dropped, mainShape, "edges")
-				if !slices.ContainsFunc(problems, func(problem string) bool { return strings.HasPrefix(problem, row.want) }) {
-					t.Errorf("an answer without %s departs from main's by %q, want a problem that says %q", row.name, problems, row.want)
+				for _, want := range row.want {
+					if !slices.ContainsFunc(problems, func(problem string) bool { return strings.HasPrefix(problem, want) }) {
+						t.Errorf("an answer without %s departs from main's by %q, want a problem that says %q", row.name, problems, want)
+					}
 				}
 			})
 		}

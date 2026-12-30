@@ -211,11 +211,15 @@ stage_head() {
   sql "$1" "stage pull request $3 of $2" -v repo="$driven_repo" -v number="$3" -v sha="$4" \
     -v state="$5" -v issue="$2" -v title="$2 the ci-check acceptance run" <<'SQL'
 insert into pull_request_heads
-  (repo, number, head_sha, state, issue_key, attribution_source, title, attribution_rule, checked_at)
-values (:'repo', :'number', :'sha', :'state', :'issue', 'title_body', :'title', 14, now())
+  (repo, number, head_sha, state, issue_key, attribution_source, title, attribution_rule, checked_at,
+   attribution_whole_read_at)
+values (:'repo', :'number', :'sha', :'state', :'issue', 'title_body', :'title', 20, now(), clock_timestamp())
 on conflict (repo, number) do update set
   head_sha = excluded.head_sha, state = excluded.state, issue_key = excluded.issue_key,
-  title = excluded.title, attribution_rule = excluded.attribution_rule, checked_at = excluded.checked_at;
+  title = excluded.title, attribution_rule = excluded.attribution_rule, checked_at = excluded.checked_at,
+  attribution_whole_read_at = greatest(clock_timestamp(), pull_request_heads.attribution_whole_read_at + interval '1 microsecond'),
+  attribution_commit_trailer_keys = null, attribution_commit_keys = null, attribution_commit_keys_head = null,
+  attribution_history_decided = null;
 SQL
   pass "$1" "staged pull request $3 of $2, $5 at $4"
 }

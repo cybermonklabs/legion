@@ -62,7 +62,8 @@ The timeline history part (`telemetry_containers_8_test`) puts its own ClickHous
 On other hosts it logs why it uses the test's disk directory instead.
 Both routes use the same replicated fixture and table settings; other ClickHouse parts keep their existing storage.
 The health check follows the test directory's restore marker to the memory-backed data directory.
-An earlier marker cannot authorize a new restore; after falling back to disk, the launcher removes the old memory-backed marker link.
+An earlier marker cannot authorize a new restore.
+On fallback, the launcher replaces the old marker link with one for the fresh disk-backed runtime directory.
 
 Envoy's `tests3` accepts `TESTS3_WEED` as the runfiles path of `//bazel/seaweedfs:weed`, with that label in `data`.
 It also accepts the endpoint and supporting variables supplied by the `seaweedfs` service.
@@ -71,9 +72,24 @@ Without either opt-in, `tests3` keeps its container route.
 The migrated ClickHouse services in `//bazel/clickhouse` use a cached native backup of `events` and a startup file with its role definitions, grants and migration records.
 The `state_before_*` targets apply only the migrations older than their cutoff, and `state_ci_wait_volume` also loads the historical CI rows before taking the backup.
 `clickhouse_migrated` uses `//bazel/clickhouse:state_migrated`, and `clickhouse_before_starting_state` uses its cutoff fixture.
-Both set `TELEMETRY_CLICKHOUSE_STATE` so the first `telemetrytest.Start` keeps the restored store and `Migrate` skips migrations already applied.
-A later `Start` in the same binary, for example under `-test.count`, clears the store.
+`TELEMETRY_CLICKHOUSE_STATE` marks the restored store, so `Migrate` skips migrations already applied.
+`TELEMETRY_CLICKHOUSE_SERVICE` names the concrete single-server service to restart for later independent leases.
+Independent leases of a prebuilt service keep its declared backup's schema and migration history, but no table, user or other change from a preceding lease.
+The fixture holds one lease until its test cleanup ends.
+It refuses an overlapping direct or shared-store lease before resetting either the server or its streams.
+Later independent leases stop and start the owned single-server service through its controller, on the same endpoints.
+Each launch restores the shared native backup into a fresh private runtime directory, using the timeline launcher's directory when supplied.
+The launcher links the health check's fixed restore-marker path to that runtime directory and publishes the marker only after restoration succeeds.
+The restarted lease waits for its owned service's restore-aware health check before changing the store or its streams.
+Each lease recreates the notification streams.
+`WithoutCI` leaves the CI stream absent.
+For a prebuilt service, `KeepStore` explicitly keeps the preceding ClickHouse state instead of restoring the backup, without keeping its NATS streams.
+`EmptyStore` instead resets ClickHouse to an empty schema with no migration history.
+A proof of applying every version uses `EmptyStore` rather than inheriting already-recorded versions.
+The four-case `telemetry_containers_2_test` uses the expanded migrated service for its view cases and explicit empty stores for its no-CI migration case and both runner leases.
+Its migration cases still apply four complete cold chains, and the two-runner control requires a nonzero version count before comparing one versus two completed INSERTs per version.
 The `clickhouse` service starts empty and each test applies its migrations.
+Empty-server and two-replica fault restarts retain their data and never restore a fixture backup.
 After migrating and before taking the backup, the fixture builder disables `fsync_after_insert` and `fsync_part_directory` on the test store's MergeTree tables so test inserts do not wait for other writes on a shared disk.
 Production migrations keep the syncs that make acknowledged rows survive a crash.
 `state_github_use_volume` keeps the GitHub history and its comparison clock in `events`, so restoring the database restores the clock with the rows it describes.

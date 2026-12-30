@@ -64,7 +64,7 @@ What the right column shows follows the row:
 - A thread opens whole — every message in it, and the box to reply at the end. A thread anchored
   in a document opens inside that document, under the text it is anchored to.
 
-The Inbox selects its first row when it opens.
+The Inbox selects its first row when it opens, but does not automatically select a row whose answer or review you already recorded here while the list refreshes.
 Click a row to select it, or press `j` or `k`.
 The arrow keys do the same while the focus is in the list.
 If the selected row is still shown in the list, stepping from that row or its reading column moves keyboard focus to the destination.

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -1114,4 +1115,140 @@ func TestTheCloseReadsEachCheckAtItsComparedHead(t *testing.T) {
 	closeCheckResult(t, handler, issue, "k1", "pass", fmt.Sprintf("%040d", 13))
 	requireTaken(t, "close with each check passed at its compared head", closeCheckPatch(t, handler, issue, "done"), http.StatusOK)
 	closeCheckStatus(t, database, issue, "done", true)
+}
+
+func TestACloseRevalidatesTheHeadProofItsComparisonUsed(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name              string
+		initiallyUnproven bool
+		loseProof         bool
+	}{
+		{"stable proven head", false, false},
+		{"proven head loses only its proof", false, true},
+		{"comparison proves the initial unproven head before it loses proof", true, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var issue string
+			var prove atomic.Bool
+			github := resultsGitHubOptions(t, map[string]bool{closeCheckRepo: true}, nil, "main",
+				func(string, string) (int, string) { return http.StatusOK, "diverged" },
+				gitHubRoute{pattern: "GET /repos/{owner}/{repo}/pulls/{number}", handler: func(w http.ResponseWriter, r *http.Request) {
+					if r.PathValue("number") != "62" || !prove.Load() {
+						http.Error(w, "pull request detail unavailable", http.StatusBadGateway)
+						return
+					}
+					fmt.Fprintf(w, `{"number":62,"title":%q,"body":"","html_url":"https://github.com/acme/widgets/pull/62",
+						"state":"open","merged":false,"updated_at":"2026-11-05T07:15:08Z","commits":1,
+						"head":{"ref":"legion/x","sha":%q,"repo":{"full_name":"acme/widgets"}},"base":{"ref":"main"}}`,
+						issue+" the work", headCommit)
+				}},
+				gitHubRoute{pattern: "GET /repos/{owner}/{repo}/pulls/{number}/commits", handler: func(w http.ResponseWriter, _ *http.Request) {
+					fmt.Fprint(w, commitListAt(headCommit))
+				}})
+			handler, database, _, served := newRegisteredTestServer(t, github)
+			settlement := &afterCloseSettlementDocs{API: served.deps.Docs}
+			served.deps.Docs = settlement
+			issue = issueInRepository(t, handler, "PROOF", closeCheckRepo, row.name).Key
+			closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckOrdinary))
+			closeCheckStoredMerge(t, database, issue)
+			closeCheckResult(t, handler, issue, "k1", "pass", headCommit)
+			eventAt := time.Date(2026, 11, 5, 7, 15, 8, 0, time.UTC)
+			readAt := eventAt.Add(time.Minute)
+			head := delivery.PullRequestHead{
+				Repo: closeCheckRepo, Number: 62, HeadSHA: headCommit, HeadRef: "legion/x", BaseRef: "main", State: "open",
+				IssueKey: &issue, AttributionSource: "commit_message", AttributionComplete: true, Title: "Tidy the build",
+				URL: "https://github.com/" + closeCheckRepo + "/pull/62", EventAt: &eventAt, CheckedAt: &readAt,
+			}
+			if err := delivery.UpsertPullRequestHead(t.Context(), database.Pool, nil, head); err != nil {
+				t.Fatalf("store the proven head: %v", err)
+			}
+			cut := head
+			cut.IssueKey, cut.AttributionSource, cut.AttributionComplete, cut.CheckedAt, cut.FromEvent = nil, "none", false, nil, true
+			loseProof := func() {
+				t.Helper()
+				var before, after time.Time
+				var beforeRule, afterRule int
+				if err := database.Pool.QueryRow(t.Context(), `select checked_at, attribution_rule
+					from pull_request_heads where repo = $1 and number = 62`, closeCheckRepo).Scan(&before, &beforeRule); err != nil {
+					t.Fatal(err)
+				}
+				if err := delivery.UpsertPullRequestHead(t.Context(), database.Pool, nil, cut); err != nil {
+					t.Fatalf("write the incomplete copy: %v", err)
+				}
+				if err := database.Pool.QueryRow(t.Context(), `select checked_at, attribution_rule
+					from pull_request_heads where repo = $1 and number = 62`, closeCheckRepo).Scan(&after, &afterRule); err != nil {
+					t.Fatal(err)
+				}
+				if !before.Equal(after) || beforeRule != afterRule {
+					t.Fatalf("incomplete copy changed read time/rule: %s/%d -> %s/%d", before, beforeRule, after, afterRule)
+				}
+				if credit, proven := storedCredit(t, database, 62); credit != issue || proven {
+					t.Fatalf("incomplete copy left credit %q, proven %t; want %q, false", credit, proven, issue)
+				}
+			}
+			if row.initiallyUnproven {
+				loseProof()
+				prove.Store(true)
+			}
+			settled := false
+			settlement.after = func() {
+				settled = true
+				if _, proven := storedCredit(t, database, 62); !proven {
+					t.Fatal("the passing comparison did not prove #62 before confirmation")
+				}
+				if row.loseProof {
+					loseProof()
+					prove.Store(false)
+				}
+			}
+			response := closeCheckPatch(t, handler, issue, "done")
+			if !settled {
+				t.Fatal("close did not reach the settlement boundary")
+			}
+			if !row.loseProof {
+				requireTaken(t, "close with stable proof", response, http.StatusOK)
+				closeCheckStatus(t, database, issue, "done", true)
+				return
+			}
+			closeCheckRefusal(t, response, http.StatusServiceUnavailable, closeCheckUnreadable, "k1")
+			closeCheckStatus(t, database, issue, "triage", false)
+		})
+	}
+}
+
+func TestACloseConfirmsLinkedMergeProofsInTheirOriginalScope(t *testing.T) {
+	t.Parallel()
+	const merge = "1111111111111111111111111111111111111111"
+	const descendant = "2222222222222222222222222222222222222222"
+	for _, throughFork := range []bool{false, true} {
+		t.Run(fmt.Sprintf("read-through-fork=%t", throughFork), func(t *testing.T) {
+			handler, database, _ := resultsGitHubServed(t, map[string]bool{closeCheckRepo: true, parityParentRepo: true}, nil, "main",
+				func(base, head string) (int, string) {
+					if base == "main" && head == descendant || base == descendant && head == merge {
+						return http.StatusOK, "behind"
+					}
+					return http.StatusOK, "diverged"
+				})
+			issue := issueInRepository(t, handler, "LINKPROOF", closeCheckRepo, "A stable linked merge permits close").Key
+			closeCheckDocument(t, handler, issue, ciCheckBlock("k9", `when="after_merge"`))
+			writeKnownMergeOnBase(t, database, closeCheckRepo, 12, merge, issue, "main", merge)
+			recordAfterMerge(t, handler, issue, "k9", "tester", "pass", descendant)
+			linkPullRequests(t, handler, issue, "https://github.com/"+parityParentRepo+"/pull/5")
+			writeKnownMergeOnBase(t, database, parityParentRepo, 5, unheadedCommit, "", "main", secondUnheadedCommit)
+			if throughFork {
+				if _, err := database.Pool.Exec(t.Context(),
+					`update pull_request_heads set read_via = $1 where repo = $2 and number = 5`, closeCheckRepo, parityParentRepo); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				writeKnownMergeOnBase(t, database, strings.ToUpper(parityParentRepo), 5, linkedUnheadedCommit, "", "main", unprovenOlderMerge)
+			}
+			if stands := checkOf(t, readResults(t, handler, issue), "k9").PassStands; stands.Answer != model.PassStandsYes {
+				t.Fatalf("the unchanged comparison stands %+v, want yes", stands)
+			}
+			requireTaken(t, "close with stable linked merge proofs", closeCheckPatch(t, handler, issue, "done"), http.StatusOK)
+			closeCheckStatus(t, database, issue, "done", true)
+		})
+	}
 }

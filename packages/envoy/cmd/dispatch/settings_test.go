@@ -140,16 +140,17 @@ func rumFixtureSettings() map[string]string {
 
 func rumSettingReachesShell(setting, field string) func(*testing.T) {
 	return func(t *testing.T) {
+		people := peopleStore(t)
 		values := rumFixtureSettings()
 		boot, err := resolveBootConfig(bootEnvironment(values))
 		if err != nil {
 			t.Fatal("boot refused a complete RUM configuration")
 		}
-		if got := rumShellConfig(t, boot); len(got) != 5 || got[field] != values[setting] || got["proxy"] != "/api/v2/rum/forward" {
+		if got := rumShellConfig(t, boot, people); len(got) != 5 || got[field] != values[setting] || got["proxy"] != "/api/v2/rum/forward" {
 			t.Errorf("%s did not reach the dashboard shell as %s with the same-origin forward", setting, field)
 		}
 		missing := withOverrides(values, map[string]string{setting: " "})
-		assertRUMDisabled(t, bootEnvironment(missing), missing, []string{setting}, "")
+		assertRUMDisabled(t, bootEnvironment(missing), people, missing, []string{setting}, "")
 	}
 }
 
@@ -165,8 +166,9 @@ func rumSiteReachesIntake(t *testing.T) {
 	}
 	unsupported := rumFixtureSettings()
 	unsupported["DISPATCH_RUM_SITE"] = "datadog.example"
-	assertRUMDisabled(t, bootEnvironment(unsupported), unsupported, nil, "DISPATCH_RUM_SITE")
-	assertRUMDisabled(t, bootEnvironment(nil), nil, nil, "")
+	people := peopleStore(t)
+	assertRUMDisabled(t, bootEnvironment(unsupported), people, unsupported, nil, "DISPATCH_RUM_SITE")
+	assertRUMDisabled(t, bootEnvironment(nil), people, nil, nil, "")
 }
 
 func rumTestOriginReachesOnlyTheForward(t *testing.T) {
@@ -187,7 +189,7 @@ func rumTestOriginReachesOnlyTheForward(t *testing.T) {
 			if err != nil || boot.RUM == nil || boot.RUM.IntakeOrigin.String() != origin {
 				t.Fatal("the loopback test origin did not replace the intake origin")
 			}
-			got := rumShellConfig(t, boot)
+			got := rumShellConfig(t, boot, peopleStore(t))
 			if len(got) != 5 || got["proxy"] != "/api/v2/rum/forward" {
 				t.Fatal("the dashboard must still use the same-origin forward with a local intake")
 			}
@@ -207,7 +209,7 @@ func rumTestOriginReachesOnlyTheForward(t *testing.T) {
 		"DISPATCH_RUM_SITE":           "datadog.example",
 	})
 	assertRUMRefusal(t, bootEnvironment(partial), partial, setting)
-	assertRUMDisabled(t, envGetter(headerIdentityEnvironment(partial)), partial,
+	assertRUMDisabled(t, envGetter(headerIdentityEnvironment(partial)), peopleStore(t), partial,
 		[]string{"DISPATCH_RUM_APPLICATION_ID", "DISPATCH_RUM_CLIENT_TOKEN"}, "DISPATCH_RUM_SITE")
 	public := withOverrides(values, map[string]string{"DISPATCH_LISTEN_HOST": "0.0.0.0"})
 	assertRUMRefusal(t, envGetter(headerIdentityEnvironment(public)), public, setting)
@@ -236,7 +238,7 @@ func rumTestOriginReachesOnlyTheForward(t *testing.T) {
 	}
 }
 
-func assertRUMDisabled(t *testing.T, env settingValues, values map[string]string, missing []string, unsupported string) {
+func assertRUMDisabled(t *testing.T, env settingValues, people testPeople, values map[string]string, missing []string, unsupported string) {
 	t.Helper()
 	logged := &logtest.Recorder{}
 	restore := logtest.Swap(t, logged)
@@ -246,7 +248,7 @@ func assertRUMDisabled(t *testing.T, env settingValues, values map[string]string
 	if err != nil || boot.RUM != nil {
 		t.Fatal("boot must accept the settings with no RUM configuration")
 	}
-	if rumShell(t, boot) != rumShellHTML {
+	if rumShell(t, boot, people) != rumShellHTML {
 		t.Error("the dashboard must serve the original shell with RUM disabled")
 	}
 	records := logged.Records()
@@ -315,10 +317,10 @@ func assertRUMRefusal(t *testing.T, env settingValues, values map[string]string,
 
 const rumShellHTML = "<!doctype html><html><head></head><body></body></html>"
 
-func rumShell(t *testing.T, boot bootConfig) string {
+func rumShell(t *testing.T, boot bootConfig, people testPeople) string {
 	t.Helper()
 	path := writeFile(t, "index.html", rumShellHTML)
-	options := routes.AppContextOptions{WebDistDir: filepath.Dir(path)}
+	options := routes.AppContextOptions{WebDistDir: filepath.Dir(path), People: people}
 	url := "/"
 	if boot.DevSignIn {
 		options.ServerURL = devSignInOrigin
@@ -333,9 +335,9 @@ func rumShell(t *testing.T, boot bootConfig) string {
 	return response.Body.String()
 }
 
-func rumShellConfig(t *testing.T, boot bootConfig) map[string]string {
+func rumShellConfig(t *testing.T, boot bootConfig, people testPeople) map[string]string {
 	t.Helper()
-	_, after, open := strings.Cut(rumShell(t, boot), `<script id="dispatch-rum-config" type="application/json">`)
+	_, after, open := strings.Cut(rumShell(t, boot, people), `<script id="dispatch-rum-config" type="application/json">`)
 	data, _, close := strings.Cut(after, "</script>")
 	var config map[string]string
 	if !open || !close || json.Unmarshal([]byte(data), &config) != nil {
@@ -461,13 +463,16 @@ func appContextFor(t testing.TB, boot bootConfig, built routes.AppContextOptions
 
 type testPeople struct {
 	*peoplestore.PgPeopleStore
-	pool *store.Pool
+	database *store.Store
 }
 
 func peopleStore(t *testing.T) testPeople {
 	t.Helper()
-	pool := storetest.Open(t).Pool
-	return testPeople{PgPeopleStore: peoplestore.NewPgPeopleStore(pool, testSigningKey, nil), pool: pool}
+	return peopleStoreOn(storetest.Open(t), testSigningKey)
+}
+
+func peopleStoreOn(database *store.Store, keys auth.SigningKeys) testPeople {
+	return testPeople{PgPeopleStore: peoplestore.NewPgPeopleStore(database.Pool, keys, nil), database: database}
 }
 
 type currentSessions struct{}
@@ -506,18 +511,18 @@ func signInPool(t *testing.T, clientID, clientSecret string) *oidctest.Issuer {
 	return pool
 }
 
-func signInRouter(t *testing.T, boot bootConfig, people auth.PeopleStore) http.Handler {
+func signInRouter(t *testing.T, boot bootConfig, people testPeople) http.Handler {
 	t.Helper()
 	return signInRouterOn(t, boot, people, nil)
 }
 
-func signInRouterOn(t *testing.T, boot bootConfig, people auth.PeopleStore, cache *identity.Cache) http.Handler {
+func signInRouterOn(t *testing.T, boot bootConfig, people testPeople, cache *identity.Cache) http.Handler {
 	t.Helper()
 	flow := signInFlow(boot, oidc.WithWaitArm(testwait.BoundArm(t)))
 	if flow == nil {
 		t.Fatalf("boot configures no sign-in pool: %+v", boot)
 	}
-	return routerFor(t, boot, routes.AppContextOptions{SignIn: flow, People: people, Store: storetest.Open(t), IdentityCache: cache})
+	return routerFor(t, boot, routes.AppContextOptions{SignIn: flow, People: people, Store: people.database, IdentityCache: cache})
 }
 
 func startSignIn(t *testing.T, handler http.Handler) *httptest.ResponseRecorder {
@@ -582,7 +587,7 @@ func ageConfirmation(t *testing.T, people testPeople, email string) {
 	if err != nil || !found || membership.RefreshToken == "" {
 		t.Fatalf("the membership of %s: %+v, found %t, %v; want a refresh token", email, membership, found, err)
 	}
-	if _, err := people.pool.Exec(context.Background(), `update people set confirmed_at = now() - interval '2 hours' where email = $1`, email); err != nil {
+	if _, err := people.database.Pool.Exec(context.Background(), `update people set confirmed_at = now() - interval '2 hours' where email = $1`, email); err != nil {
 		t.Fatal(err)
 	}
 }

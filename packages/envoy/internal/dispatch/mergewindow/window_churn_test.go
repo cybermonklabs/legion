@@ -226,8 +226,47 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 	var mu sync.Mutex
 	var pausing *pausedWork
 	movedUnder := map[string]bool{}
+	type requestCost struct {
+		requests  int
+		questions int
+		pending   int
+		shapes    map[string]int
+		landings  map[[3]string]bool
+		protected map[[2]string]bool
+		bases     map[string]int
+	}
+	var phaseCosts map[string]*requestCost
 	if err := conflicts.PauseConflictWork(worker, func(req conflicts.Request, pending int) {
+		landings := make(map[[3]string]bool)
+		protected := make(map[[2]string]bool)
+		stacked := 0
+		for _, q := range req.Questions {
+			landings[[3]string{req.Base, q.Below, q.Head}] = true
+			protected[[2]string{req.Base, q.Protected}] = true
+			if q.Below != "" {
+				stacked++
+			}
+		}
+		kind := "evaluator"
+		if req.Deadline.IsZero() {
+			kind = "mover"
+		}
+		shape := fmt.Sprintf("questions=%d,pending=%d,landings=%d,protected=%d,stacked=%d", len(req.Questions), pending, len(landings), len(protected), stacked)
 		mu.Lock()
+		if phaseCosts != nil {
+			cost := phaseCosts[kind]
+			if cost == nil {
+				cost = &requestCost{shapes: make(map[string]int), landings: make(map[[3]string]bool), protected: make(map[[2]string]bool), bases: make(map[string]int)}
+				phaseCosts[kind] = cost
+			}
+			cost.requests++
+			cost.questions += len(req.Questions)
+			cost.pending += pending
+			cost.shapes[shape]++
+			cost.bases[req.Base]++
+			maps.Copy(cost.landings, landings)
+			maps.Copy(cost.protected, protected)
+		}
 		p := pausing
 		if p == nil || req.Base != p.base || pending == 0 {
 			mu.Unlock()
@@ -364,7 +403,9 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 		base = bases[pass-1]
 		admissions, judged = nil, map[int]bool{}
 		pausing = p
+		phaseCosts = make(map[string]*requestCost)
 		mu.Unlock()
+		statsBefore, statsBeforeOK := conflicts.Stats(worker, mergewindowtest.Repo)
 		before, heldBefore := answered.Load(), origin.Held()
 		started := time.Now()
 		done := make(chan struct{})
@@ -393,6 +434,27 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 		}
 		held := origin.Held() - heldBefore
 		took := time.Since(started)
+		statsAfter, statsAfterOK := conflicts.Stats(worker, mergewindowtest.Repo)
+		mu.Lock()
+		requests := make(map[string]any)
+		for kind, cost := range phaseCosts {
+			requests[kind] = map[string]any{
+				"requests": cost.requests, "questions": cost.questions, "pending": cost.pending,
+				"shapes": cost.shapes, "distinct_landing_keys": len(cost.landings),
+				"distinct_protected_keys": len(cost.protected), "requests_by_base": cost.bases,
+			}
+		}
+		phaseCosts = nil
+		mu.Unlock()
+		diagnostic, diagnosticErr := json.Marshal(map[string]any{
+			"pass": pass, "before_available": statsBeforeOK, "after_available": statsAfterOK,
+			"before": statsBefore, "after": statsAfter, "requests": requests,
+		})
+		if diagnosticErr != nil {
+			t.Logf("v377 churn diagnostic pass=%d error=%v", pass, diagnosticErr)
+		} else {
+			t.Logf("v377 churn diagnostic pass=%d data=%s", pass, diagnostic)
+		}
 		mu.Lock()
 		pausing = nil
 		admitted := numbers(admissions)

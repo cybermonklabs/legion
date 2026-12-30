@@ -459,11 +459,11 @@ func (h *handler) answerAll(ctx context.Context, req Request, put func(k int, a 
 		pause(req, len(prepared))
 	}
 	repo.enterBase(ctx, req.Base)
-	h.landAll(ctx, repo, req, prepared)
 	subBatches := min(len(prepared), h.parallel)
 	baseSize := len(prepared) / subBatches
 	extra := len(prepared) % subBatches
 	var wg sync.WaitGroup
+	preparation := h.prepareRequest(ctx, repo, req, prepared, &wg)
 	start := 0
 	for b := range subBatches {
 		size := baseSize
@@ -473,6 +473,12 @@ func (h *handler) answerAll(ctx context.Context, req Request, put func(k int, a 
 		batch := prepared[start : start+size]
 		start += size
 		wg.Go(func() {
+			if err := preparation.wait(ctx, req.Base, req.Questions, batch); err != nil {
+				for _, idx := range batch {
+					put(idx, errorAnswer(req.Questions[idx], err))
+				}
+				return
+			}
 			if err := h.acquire(ctx); err != nil {
 				for _, idx := range batch {
 					put(idx, errorAnswer(req.Questions[idx], err))
@@ -481,26 +487,6 @@ func (h *handler) answerAll(ctx context.Context, req Request, put func(k int, a 
 			}
 			defer h.release()
 			h.answerBatch(ctx, repo, req, batch, put)
-		})
-	}
-	wg.Wait()
-}
-
-func (h *handler) landAll(ctx context.Context, repo *repository, req Request, prepared []int) {
-	keys := make([]landingKey, len(prepared))
-	for k, idx := range prepared {
-		q := req.Questions[idx]
-		keys[k] = landingKey{base: req.Base, below: q.Below, head: q.Head}
-	}
-	_, missing := repo.landings.lookupBatch(keys)
-	var wg sync.WaitGroup
-	for _, key := range missing {
-		wg.Go(func() {
-			if h.acquire(ctx) != nil {
-				return
-			}
-			defer h.release()
-			repo.landOne(ctx, req.FetchToken, key)
 		})
 	}
 	wg.Wait()

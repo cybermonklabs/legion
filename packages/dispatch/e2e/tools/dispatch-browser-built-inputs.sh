@@ -29,6 +29,16 @@ done
 [ "${1:-}" = -- ] && [ "$#" -ge 2 ] && [ -n "$web_dist" ] && [ -n "$binaries" ] || usage
 shift
 
+if [ -n "${BUN_RUNNER_RUNFILE_ONLY_CHROMIUM_NETLINK:-}" ]; then
+  DISPATCH_E2E_CHROMIUM_NETLINK=$(resolve "$BUN_RUNNER_RUNFILE_ONLY_CHROMIUM_NETLINK")
+  export DISPATCH_E2E_CHROMIUM_NETLINK
+  unset DISPATCH_E2E_CHROMIUM_NETLINK_OWNED
+fi
+if [ -n "${BUN_RUNNER_RUNFILE_ONLY_PG_STALL_LIBRARY:-}" ]; then
+  DISPATCH_E2E_PG_STALL_LIBRARY=$(resolve "$BUN_RUNNER_RUNFILE_ONLY_PG_STALL_LIBRARY")
+  export DISPATCH_E2E_PG_STALL_LIBRARY
+fi
+
 connections=$("$binaries/connections")
 [[ $connections =~ ^[1-9][0-9]*$ ]] || {
   echo "dispatch-browser-built-inputs.sh: $binaries/connections printed '$connections', not a positive whole number" >&2

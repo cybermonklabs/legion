@@ -102,9 +102,12 @@ func (r *marksRig) exec(t *testing.T, sql string, args ...any) {
 
 func (r *marksRig) head(t *testing.T, repo string, number int, sha, state, issue string) {
 	t.Helper()
-	r.exec(t, `insert into pull_request_heads (repo, number, head_sha, state, issue_key, event_at)
-		values ($1, $2, $3, $4, nullif($5, ''), now())`, repo, number, sha, state, issue)
+	r.exec(t, `insert into pull_request_heads (repo, number, head_sha, state, issue_key, event_at, attribution_whole_read_at)
+		values ($1, $2, $3, $4, nullif($5, ''), now(), clock_timestamp())`, repo, number, sha, state, issue)
 }
+
+const movedHeadProof = `attribution_whole_read_at = clock_timestamp(), attribution_commit_trailer_keys = null,
+	attribution_commit_keys = null, attribution_commit_keys_head = null, attribution_history_decided = null`
 
 func (r *marksRig) link(t *testing.T, issue, url string) {
 	t.Helper()
@@ -333,7 +336,7 @@ func markRows() []markRow {
 			name: "a pull_request_heads row's head_sha updated marks its issue", issues: 1,
 			seed: func(t *testing.T, r *marksRig) { r.head(t, marksOwnRepo, 70, headCommit, "open", "ACME-1") },
 			write: func(t *testing.T, r *marksRig) {
-				r.exec(t, `update pull_request_heads set head_sha = $1 where number = 70`, newHeadCommit)
+				r.exec(t, `update pull_request_heads set head_sha = $1, `+movedHeadProof+` where number = 70`, newHeadCommit)
 			},
 			marked: []string{"ACME-1"},
 		},
@@ -357,7 +360,7 @@ func markRows() []markRow {
 			name: "a pull_request_heads row given to another issue marks both issues", issues: 2,
 			seed: func(t *testing.T, r *marksRig) { r.head(t, marksOwnRepo, 70, headCommit, "open", "ACME-1") },
 			write: func(t *testing.T, r *marksRig) {
-				r.exec(t, `update pull_request_heads set issue_key = 'ACME-2' where number = 70`)
+				r.exec(t, `update pull_request_heads set issue_key = 'ACME-2', attribution_whole_read_at = clock_timestamp() where number = 70`)
 			},
 			marked: []string{"ACME-1", "ACME-2"},
 		},
@@ -412,7 +415,7 @@ func markRows() []markRow {
 				r.link(t, "ACME-3", "https://github.com/Acme/Gadgets/pull/71")
 			},
 			write: func(t *testing.T, r *marksRig) {
-				r.exec(t, `update pull_request_heads set head_sha = $1 where number = 71`, newHeadCommit)
+				r.exec(t, `update pull_request_heads set head_sha = $1, `+movedHeadProof+` where number = 71`, newHeadCommit)
 			},
 			marked: []string{"ACME-2"}, unmarked: []string{"ACME-1", "ACME-3"},
 		},
@@ -470,7 +473,7 @@ func markRows() []markRow {
 				r.link(t, "ACME-2", "https://github.com/"+marksLinkedRepoCased+"/pull/71")
 			},
 			write: func(t *testing.T, r *marksRig) {
-				r.exec(t, `update pull_request_heads set head_sha = $1 where number = 71`, newHeadCommit)
+				r.exec(t, `update pull_request_heads set head_sha = $1, `+movedHeadProof+` where number = 71`, newHeadCommit)
 			},
 			marked: []string{"ACME-2"}, unmarked: []string{"ACME-1"},
 		},
@@ -483,7 +486,7 @@ func markRows() []markRow {
 				r.exec(t, `drop table repo_projects`)
 			},
 			write: func(t *testing.T, r *marksRig) {
-				r.exec(t, `update pull_request_heads set head_sha = $1`, newHeadCommit)
+				r.exec(t, `update pull_request_heads set head_sha = $1, `+movedHeadProof, newHeadCommit)
 			},
 			marked: []string{"ACME-1", "ACME-2"},
 		},
@@ -733,7 +736,7 @@ func markRows() []markRow {
 		})
 	}
 	for _, write := range []struct{ name, sql string }{
-		{"a merged linked pull request's head moves", `update pull_request_heads set head_sha = '` + newHeadCommit + `' where number = 71`},
+		{"a merged linked pull request's head moves", `update pull_request_heads set head_sha = '` + newHeadCommit + `', ` + movedHeadProof + ` where number = 71`},
 		{"a merged linked pull request is deleted", `delete from pull_request_heads where number = 71`},
 	} {
 		rows = append(rows, markRow{

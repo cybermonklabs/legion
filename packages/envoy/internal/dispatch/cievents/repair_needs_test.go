@@ -168,7 +168,7 @@ func TestAQuietHeadsOpenRunIsReadOnADoublingWaitAndGivesUpAt24Hours(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Contains(head.Missing, Gap{SuiteID: 507, Name: "job 7", Reason: GapRepairGaveUp}) {
+	if !slices.Contains(head.Missing, Gap{SuiteID: 507, Name: "job 7", Reason: GapRepairGaveUp, ObjectKind: contracts.GithubCheckRun, ObjectID: 7}) {
 		t.Errorf("after the give-up the head's gaps are %+v, want the %s gap of job 7 of suite 507", head.Missing, GapRepairGaveUp)
 	}
 }
@@ -671,5 +671,40 @@ func TestTheBudgetSpendsOnePerPageAndPutsNewNeedsFirst(t *testing.T) {
 		if strings.HasPrefix(name, "check_run 82") || name == "check_run 8198 need 4" || name == "check_run 8199 need 4" {
 			t.Errorf("the pass reads %s, which the budget leaves for a later pass", name)
 		}
+	}
+}
+
+func TestAbandonedMissingAttemptsRetainTheirSeparateReadIdentities(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	sha := headSHA(91)
+	w.openHead(testRepo, 91, sha)
+	w.attempt(attemptSeed{run: 691, attempt: 1, suite: 591, sha: sha, status: "completed",
+		startedAt: new(mins(0)), updatedAt: mins(5), firstStored: mins(0),
+		firstDelivery: new(mins(0)), lastDeliv: new(mins(5))})
+	w.attempt(attemptSeed{run: 691, attempt: 4, suite: 591, sha: sha, status: "completed",
+		startedAt: new(mins(20)), updatedAt: mins(25), firstStored: mins(20),
+		firstDelivery: new(mins(20)), lastDeliv: new(mins(25))})
+	for _, attempt := range []int{2, 3} {
+		w.attempt(attemptSeed{run: 691, attempt: attempt, sha: sha, stub: true, firstStored: mins(21),
+			readAt: new(mins(22)), readStatus: new(int32(502))})
+	}
+	head, err := Read(t.Context(), w.pool, testRepo, sha)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var attempts []int
+	for _, gap := range head.Missing {
+		if gap.Reason != GapRepairGaveUp {
+			continue
+		}
+		if gap.ObjectKind != contracts.GithubWorkflowRun || gap.ObjectID != 691 || gap.SuiteID != 591 {
+			t.Errorf("abandoned gap lost its workflow read identity: %+v", gap)
+		}
+		attempts = append(attempts, gap.Attempt)
+	}
+	slices.Sort(attempts)
+	if !slices.Equal(attempts, []int{2, 3}) {
+		t.Errorf("abandoned workflow reads name attempts %v, want separate attempts 2 and 3", attempts)
 	}
 }

@@ -349,6 +349,7 @@ test("an upload over a document carries the token the page read, and says what a
 test("the version history compares two versions of a document with the change view", async ({
   page,
 }) => {
+  const transport = await documentTransport(page, { holding: true });
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({
     project: "CORE",
@@ -377,8 +378,24 @@ test("the version history compares two versions of a document with the change vi
   await page.goto(`/issues/${issue.key}/artifacts/notes-md`);
   const compare = page.getByRole("region", { name: "Compare versions for notes.md" });
   await compare.getByRole("button", { name: "Show comparison" }).click();
-  await compare.getByRole("button", { name: "Compare notes.md from" }).click();
-  await page.getByRole("option", { name: /^Version 1(?: — |$)/ }).click();
+  const from = compare.getByRole("button", { name: "Compare notes.md from" });
+  await from.click();
+  const versions = page.getByRole("listbox", { name: "Compare notes.md from options" });
+  const firstVersion = versions.getByRole("option", { name: /^Version 1(?: — |$)/ });
+  await expect(firstVersion).toBeInViewport();
+  await expect(documentEditor(page)).toHaveCount(0);
+  await expect.poll(() => transport.clientFrames().length).toBeGreaterThan(0);
+  expect(await transport.release(), "the editor's initial connection was not held").toBe(1);
+  await expect(documentEditor(page)).toContainText("The ledger keeps seven leases.");
+  await expect(
+    from,
+    "the editor's reveal did not move the open list's anchor off screen"
+  ).not.toBeInViewport();
+  await expect(page.getByRole("combobox", { name: "Search versions" })).toBeFocused();
+  await page.keyboard.type("Version 1");
+  await expect(versions.getByRole("option")).toHaveCount(1);
+  await expect(firstVersion).toBeInViewport();
+  await firstVersion.click();
   await compare.getByRole("button", { name: "Compare notes.md to" }).click();
   await page.getByRole("option", { name: /^Version 2(?: — |$)/ }).click();
   const changed = compare.getByTestId("change-view").locator('[data-change="changed"]');
@@ -672,7 +689,7 @@ test("the artifacts tab filter narrows rows by name and kind", async ({ page }, 
 test.describe("with touch on, as on a phone", () => {
   test.use({ hasTouch: true });
 
-  // SLOW(>=2s): a real upload the live feed counts into the tab, and the keyboard tour of eleven
+  // SLOW(>=2s): a real upload the live feed counts into the tab, and the keyboard tour of every tab
   test("an uploaded document is linked from the Activity tab and counted on its own tab", async ({
     page,
   }, testInfo) => {
@@ -690,7 +707,6 @@ test.describe("with touch on, as on a phone", () => {
     await expect(page.getByRole("tab", { exact: true, name: "Artifacts 2" })).toBeVisible();
     const tablist = page.getByRole("tablist", { name: "Issue detail" });
     const tabs = tablist.getByRole("tab");
-    await expect(tabs).toHaveCount(11);
     const wholeInTablist = (tab: Locator) =>
       expect
         .poll(async () => {
@@ -713,19 +729,6 @@ test.describe("with touch on, as on a phone", () => {
         .toBe(true);
     const viewport = page.viewportSize();
     await page.setViewportSize({ height: viewport?.height ?? 800, width: 390 });
-    await expect(tabs).toHaveText([
-      "Dashboard",
-      "Spec",
-      "Verification",
-      "Plan",
-      "Steps",
-      "Conversation",
-      "Children",
-      "Artifacts 2",
-      "Activity",
-      "Decisions",
-      "Collaborators",
-    ]);
     const tops = await tabs.evaluateAll((nodes) =>
       nodes.map((node) => Math.round(node.getBoundingClientRect().top))
     );
@@ -734,28 +737,20 @@ test.describe("with touch on, as on a phone", () => {
     await expect(conversationTab).toHaveAttribute("aria-selected", "true");
     await wholeInTablist(conversationTab);
     await page.getByRole("tab", { name: "Spec" }).focus();
-    for (const label of [
-      "Verification",
-      "Plan",
-      "Steps",
-      "Conversation",
-      "Children",
-      "Artifacts 2",
-      "Activity",
-      "Decisions",
-      "Collaborators",
-    ] as const) {
-      await page.keyboard.press("ArrowRight");
-      const tab = page.getByRole("tab", { exact: true, name: label });
-      await expect(tab).toBeFocused();
-      await wholeInTablist(tab);
-      expect((await tab.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
-    }
     await page.keyboard.press("Home");
     const dashboardTab = page.getByRole("tab", { exact: true, name: "Dashboard" });
     await expect(dashboardTab).toBeFocused();
     await wholeInTablist(dashboardTab);
     expect((await dashboardTab.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+    for (const tab of (await tabs.all()).slice(1)) {
+      await page.keyboard.press("ArrowRight");
+      await expect(tab).toBeFocused();
+      await expect(tab).toHaveAttribute("aria-selected", "true");
+      await wholeInTablist(tab);
+      expect((await tab.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+    }
+    await page.keyboard.press("Home");
+    await expect(dashboardTab).toBeFocused();
     await page.keyboard.press("End");
     await expect(page.getByRole("tab", { exact: true, name: "Collaborators" })).toBeFocused();
     await page.setViewportSize({ height: viewport?.height ?? 800, width: viewport?.width ?? 1280 });

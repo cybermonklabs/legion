@@ -4,19 +4,25 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/shellword"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 func bodyLines(prefix string, edits map[int]string) string {
@@ -482,6 +488,218 @@ func TestARequestLandsEachLandingOnce(t *testing.T) {
 	}
 	if misses := conflicts.LandingMisses(changedHandler); misses != int64(len(landings)) {
 		t.Fatalf("LandingMisses = %d for %d questions, want %d: one per distinct landing", misses, len(questions), len(landings))
+	}
+}
+
+//nolint:paralleltest // t.Setenv changes the process-wide Git executable lookup.
+func TestRequiredLandingMaterializationIsRetryable(t *testing.T) {
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	fail := filepath.Join(t.TempDir(), "fail-squash")
+	script := fmt.Sprintf("#!/bin/sh\nfor arg do\n if [ \"$arg\" = commit-tree ] && [ -f %s ]; then\n  echo required-squash-failed >&2\n  exit 1\n fi\ndone\nexec %s \"$@\"\n", shellword.Word(fail), shellword.Word(realGit))
+	if err := testexec.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	for _, format := range []string{"sha1", "sha256"} {
+		t.Run(format, func(t *testing.T) {
+			t.Cleanup(func() { _ = os.Remove(fail) })
+			o := mergewindowtest.NewOriginFormat(t, format)
+			work := o.Clone(t)
+			base, head := o.SHA("main"), o.SHA("m_apart")
+			h := conflicts.NewHandler(t.TempDir(), o.URL(), 2)
+			server := httptest.NewServer(h)
+			defer server.Close()
+			oracle := httptest.NewServer(conflicts.NewUnchangedHandler(t.TempDir(), o.URL(), 2))
+			defer oracle.Close()
+			client := conflicts.NewClient(server.URL, server.Client())
+			unchanged := conflicts.NewClient(oracle.URL, oracle.Client())
+			ask := func(client *conflicts.Client, q conflicts.Question) conflicts.Answer {
+				t.Helper()
+				res, err := client.Conflicts(t.Context(), conflicts.Request{Repo: "o/r", Base: base, Questions: []conflicts.Question{q}})
+				if err != nil || len(res.Answers) != 1 {
+					t.Fatalf("question %+v: %+v, %v", q, res, err)
+				}
+				return res.Answers[0]
+			}
+			if err := os.WriteFile(fail, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			clean := conflicts.Question{Head: head, Protected: o.SHA("p11")}
+			if got := ask(client, clean); got.Verdict != conflicts.VerdictClean {
+				t.Fatalf("the tree-only clean proof required a squash: %+v", got)
+			}
+			if got := ask(unchanged, clean); got.Verdict != conflicts.VerdictError || !strings.Contains(got.Error, "required-squash-failed") {
+				t.Fatalf("the unchanged method did not retain its eager squash error: %+v", got)
+			}
+			required := conflicts.Question{Head: head, Protected: o.SHA("p12")}
+			stacked := conflicts.Question{Below: o.SHA("x_one"), Head: o.SHA("p50"), Protected: o.SHA("p11")}
+			for _, q := range []conflicts.Question{required, stacked} {
+				if got := ask(client, q); got.Verdict != conflicts.VerdictError || !strings.Contains(got.Error, "required-squash-failed") {
+					t.Fatalf("a required squash failure was lost for %+v: %+v", q, got)
+				}
+			}
+			if change, ok := conflicts.KeptLandingChange(t, h, "o/r", base, "", head); ok {
+				t.Fatalf("a failed materialization kept commit %s", change)
+			}
+			if err := os.Remove(fail); err != nil {
+				t.Fatal(err)
+			}
+			for _, q := range []conflicts.Question{clean, required, stacked} {
+				got, want := ask(client, q), ask(unchanged, q)
+				if got.Verdict == conflicts.VerdictError || !answersEqual([]conflicts.Answer{got}, []conflicts.Answer{want}) {
+					t.Fatalf("the retry of %+v:\n  changed:   %+v\n  unchanged: %+v", q, got, want)
+				}
+			}
+			tree := o.Git(t, work, "rev-parse", head+"^{tree}")
+			want := o.GitWithEnv(t, work, []string{
+				"GIT_AUTHOR_NAME=CI test", "GIT_AUTHOR_EMAIL=ci-test@example.com", "GIT_AUTHOR_DATE=2000-01-01T00:00:00Z",
+				"GIT_COMMITTER_NAME=CI test", "GIT_COMMITTER_EMAIL=ci-test@example.com", "GIT_COMMITTER_DATE=2000-01-01T00:00:00Z",
+			}, "commit-tree", "-p", base, "-m", "priority-conflicts", tree)
+			if got, ok := conflicts.KeptLandingChange(t, h, "o/r", base, "", head); !ok || got != want {
+				t.Fatalf("the required landing commit = %s (%t), want the original squash %s", got, ok, want)
+			}
+		})
+	}
+}
+
+//nolint:paralleltest // t.Setenv changes the process-wide Git executable lookup.
+func TestACanceledLandingMaterializationCanRetry(t *testing.T) {
+	o := mergewindowtest.NewOrigin(t)
+	base, head := o.SHA("main"), o.SHA("m_apart")
+	h := conflicts.NewHandler(t.TempDir(), o.URL(), 2)
+	completed := make(chan struct{}, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h.ServeHTTP(w, r)
+		completed <- struct{}{}
+	}))
+	defer server.Close()
+	oracle := httptest.NewServer(conflicts.NewUnchangedHandler(t.TempDir(), o.URL(), 2))
+	defer oracle.Close()
+	client := conflicts.NewClient(server.URL, server.Client())
+	unchanged := conflicts.NewClient(oracle.URL, oracle.Client())
+	askBoth(t, h, client, unchanged, "landing before a commit consumer", base, []conflicts.Question{{Head: head, Protected: o.SHA("p11")}}, 1)
+	testwait.Receive(t, "the initial clean request to finish", completed)
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	signals, gate, hold := filepath.Join(dir, "signals"), filepath.Join(dir, "gate"), filepath.Join(dir, "hold")
+	for _, fifo := range []string{signals, gate} {
+		if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	events, err := os.OpenFile(signals, os.O_RDWR|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer events.Close()
+	if deadline, ok := testwait.GiveUpAt(t); ok {
+		if err := events.SetReadDeadline(deadline); err != nil {
+			t.Fatal(err)
+		}
+	}
+	release, err := os.OpenFile(gate, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release.Close()
+	if err := os.WriteFile(hold, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	script := fmt.Sprintf("#!/bin/sh\nfor arg do\n if [ \"$arg\" = commit-tree ] && [ -f %s ]; then\n  printf S > %s\n  read -r line < %s || exit 1\n fi\ndone\nexec %s \"$@\"\n", shellword.Word(hold), shellword.Word(signals), shellword.Word(gate), shellword.Word(realGit))
+	if err := testexec.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	required := conflicts.Question{Head: head, Protected: o.SHA("p12")}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := client.Conflicts(ctx, conflicts.Request{Repo: "o/r", Base: base, Questions: []conflicts.Question{required}})
+		done <- err
+	}()
+	var signal [1]byte
+	if _, err := io.ReadFull(events, signal[:]); err != nil || signal[0] != 'S' {
+		t.Fatalf("the required materialization did not start: %q, %v", signal, err)
+	}
+	cancel()
+	if err := testwait.Receive(t, "the canceled materialization's caller", done); !errors.Is(err, context.Canceled) {
+		t.Fatalf("the canceled materialization = %v, want context.Canceled", err)
+	}
+	testwait.Receive(t, "the worker to finish the canceled materialization", completed)
+	if change, ok := conflicts.KeptLandingChange(t, h, "o/r", base, "", head); ok {
+		t.Fatalf("the canceled materialization kept commit %s", change)
+	}
+	if err := os.Remove(hold); err != nil {
+		t.Fatal(err)
+	}
+	got, want := askAll(t, client, base, required), askAll(t, unchanged, base, required)
+	if !answersEqual(got, want) {
+		t.Fatalf("the retry after cancellation:\n  changed:   %+v\n  unchanged: %+v", got, want)
+	}
+	if _, ok := conflicts.KeptLandingChange(t, h, "o/r", base, "", head); !ok {
+		t.Fatal("the successful retry kept no materialized commit")
+	}
+}
+
+func TestConcurrentStacksMaterializeTheirSharedLower(t *testing.T) {
+	t.Parallel()
+	o := mergewindowtest.NewOrigin(t)
+	work := o.Clone(t)
+	base, below := o.SHA("main"), o.SHA("x_one")
+	upper := o.Commit(t, work, below, "another upper layer", map[string]string{"upper.txt": "upper\n"})
+	h := conflicts.NewHandler(t.TempDir(), o.URL(), 4)
+	server := httptest.NewServer(h)
+	defer server.Close()
+	oracle := httptest.NewServer(conflicts.NewUnchangedHandler(t.TempDir(), o.URL(), 4))
+	defer oracle.Close()
+	client := conflicts.NewClient(server.URL, server.Client())
+	unchanged := conflicts.NewClient(oracle.URL, oracle.Client())
+	askBoth(t, h, client, unchanged, "lower without a commit consumer", base, []conflicts.Question{{Head: below, Protected: o.SHA("p11")}}, 1)
+	if change, ok := conflicts.KeptLandingChange(t, h, "o/r", base, "", below); ok {
+		t.Fatalf("the clean lower landing unnecessarily materialized %s", change)
+	}
+	questions := []conflicts.Question{
+		{Below: below, Head: o.SHA("p50"), Protected: o.SHA("p11")},
+		{Below: below, Head: upper, Protected: o.SHA("p14")},
+	}
+	type result struct {
+		response conflicts.Response
+		err      error
+	}
+	done := make(chan result, len(questions))
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for _, q := range questions {
+		wg.Go(func() {
+			<-start
+			res, err := client.Conflicts(t.Context(), conflicts.Request{Repo: "o/r", Base: base, Questions: []conflicts.Question{q}})
+			done <- result{res, err}
+		})
+	}
+	close(start)
+	for range questions {
+		got := testwait.Receive(t, "a concurrent upper stack's answer", done)
+		if got.err != nil || len(got.response.Answers) != 1 {
+			t.Fatalf("a concurrent stack: %+v, %v", got.response, got.err)
+		}
+		q := got.response.Answers[0].Question
+		want := askAll(t, unchanged, base, q)
+		if !answersEqual(got.response.Answers, want) {
+			t.Fatalf("a concurrent stack:\n  changed:   %+v\n  unchanged: %+v", got.response.Answers, want)
+		}
+	}
+	wg.Wait()
+	if _, ok := conflicts.KeptLandingChange(t, h, "o/r", base, "", below); !ok {
+		t.Fatal("the upper stacks have no materialized lower parent")
 	}
 }
 

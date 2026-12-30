@@ -104,6 +104,9 @@ Pass `--exact` after changing inputs that can affect the output of `write`.
 run that includes it passes `-timeout 20m` (`docs/testing/gos-package-deadline.md` at the
 repository root).
 
+The API tests that invoke the Dispatch CLI take its built bundle as an input.
+Run `bazel test //packages/envoy/internal/dispatch/api:api_dispatch_cli_test`, or, for direct `go test`, build `//packages/envoy-client:dispatch_cli_bundle` and set `LEGION_TEST_FIXTURE_DISPATCH_CLI` to the absolute path of its `dispatch.js`.
+
 Plain `go vet ./...` runs none of the code rules under `internal/lint`.
 `bash scripts/code-rules-vet.sh` uses the caller's Go caches: Go's vet key includes the analyzer binary's content, and the script adds the content of files the build leaves out because some analyzers read them too.
 The script needs `jq`, `shasum` and Python 3.
@@ -223,6 +226,9 @@ The existence probe cannot fetch: it runs without a promisor remote.
 If the batch fetch fails, each question fetches its own commits.
 A commit the origin no longer serves then fails only the questions that name it.
 The worker merges with `git merge-tree` and checks out no tree.
+Each kept landing retains the real merge's parent and tree.
+The existing conservative clean proof reads that tree without creating a synthetic commit; a stacked parent or a comparison that needs commit ancestry creates the original deterministic squash commit on demand.
+Concurrent consumers share that materialization, and a failed or canceled attempt keeps no commit and permits a later attempt.
 Every git it runs ignores the system and global configuration and its HOME, so no merge driver, hook or filter that a pull request's tree names can run.
 After every `maintainEvery` fetches, comparisons and forward-merge answers it runs a maintenance pass beside the questions: it rolls a clone's small promisor packs into one, choosing them as git's geometric repack does, and keeps the `keepFetchedRefs` fetched refs of the latest fetches, ordered by fetch time, never by a commit's own dates.
 The clone's own objects are only what its fetches brought. What its comparisons, landings, stagings and forward-merge answers write, and the blobs their merges fetch from the origin, go into a comparison store beside the clone (`comparison-objects/`), an object directory with the clone's objects as its alternate.

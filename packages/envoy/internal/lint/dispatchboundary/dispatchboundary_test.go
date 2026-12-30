@@ -30,3 +30,18 @@ func TestAllowanceNamesOneImportOrHandle(t *testing.T) {
 		}
 	}
 }
+
+func TestSharedPRTextAllowsOnlyTheContractPackage(t *testing.T) {
+	for _, tt := range []struct {
+		path string
+		want bool
+	}{
+		{internal + "prtext", true},
+		{internal + "prtext/sub", false},
+		{internal + "bus", false},
+	} {
+		if got := allowsImport(tt.path); got != tt.want {
+			t.Errorf("allowsImport(%q) = %t, want %t", tt.path, got, tt.want)
+		}
+	}
+}

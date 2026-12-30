@@ -126,7 +126,11 @@ func TestCommitKeysAreFiledOnlyUnderTheHeadTheyWereReadAt(t *testing.T) {
 				if got := r.PathValue("basehead"); got != "main..."+headReadX {
 					t.Errorf("compared %s, want main...%s", got, headReadX)
 				}
-				mustEncode(t, w, map[string]any{"total_commits": 1, "commits": []any{headReadCommit(headReadX, ownTrailer)}})
+				commits := []any{headReadCommit(headReadX, ownTrailer)}
+				if len(row.listed) > 1 {
+					commits = append([]any{headReadCommit(headReadFirst, "feat: start")}, commits...)
+				}
+				mustEncode(t, w, map[string]any{"total_commits": len(commits), "commits": commits})
 			})
 			client := fake.newTestClient()
 			switch row.writer {
@@ -318,7 +322,7 @@ func TestAStampAfterAnUnreadHeadMoveDoesNotKeepThePreviousHeadsRead(t *testing.T
 		t.Fatalf("#%d after the move GitHub refused is credited to %q, read %v, complete %v; want %s kept, unread and incomplete",
 			number, issue, read, complete, first)
 	}
-	if err := MarkPullRequestHeadChecked(ctx, pool, "acme/gadgets", number, time.Now()); err != nil {
+	if err := MarkPullRequestHeadChecked(ctx, silentLog, pool, "acme/gadgets", number, time.Now(), nil); err != nil {
 		t.Fatalf("stamp #%d, which the reconcile read and could not complete: %v", number, err)
 	}
 
@@ -346,9 +350,9 @@ func TestTheReconcileFillsTheReadInputsOfARowWrittenBeforeThem(t *testing.T) {
 	for _, number := range []int{filled, unreadable} {
 		if _, err := pool.Exec(ctx, `
 			insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source,
-				event_at, checked_at, facts_at, attribution_rule, attribution_complete)
+				event_at, checked_at, facts_at, attribution_rule, attribution_complete, attribution_whole_read_at)
 			values ('acme/gadgets', $1, $2, 'topic', 'main', 'open', $3, 'commit_message',
-				'2026-12-01T00:00:00Z', now(), now(), $4, true)`, number, headReadX, own, AttributionRuleVersion); err != nil {
+				'2026-12-01T00:00:00Z', now(), now(), $4, true, clock_timestamp())`, number, headReadX, own, AttributionRuleVersion); err != nil {
 			t.Fatalf("store #%d as a row a build before the read inputs wrote: %v", number, err)
 		}
 	}

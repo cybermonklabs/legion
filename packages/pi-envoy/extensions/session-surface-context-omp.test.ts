@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import { isSummarization } from "@legion/pi-shared/test/omp-harness";
 import {
   CONTEXT_INTERVAL_MS,
@@ -16,6 +16,10 @@ import {
 const { startSession } = createSurfaceFixture();
 
 let contextSessionPromise: Promise<SurfaceSession> | undefined;
+let activeContextSession: SurfaceSession | undefined;
+afterEach(async () => {
+  await activeContextSession?.release();
+});
 async function contextSession(): Promise<SurfaceSession> {
   contextSessionPromise ??= (async () => {
     const session = await startSession({
@@ -30,8 +34,13 @@ async function contextSession(): Promise<SurfaceSession> {
       ],
       env: { ENVOY_CONTEXT_FRAME_INTERVAL_MS: String(CONTEXT_INTERVAL_MS) },
     });
+    activeContextSession = session;
     await session.arm();
-    await session.until("the context frame the session's start was owed", () =>
+    await session.command({ type: "prompt", message: "Prepare the context frame cases." });
+    const warmup = await session.nextTurn("the context baseline's model request");
+    warmup.reply([text("Ready for the context frame cases.")]);
+    await session.settled();
+    await session.until("the completed warm-up turn's context frame", () =>
       contextFrames(session.frames).length > 0 ? true : undefined
     );
     return session;
@@ -39,7 +48,6 @@ async function contextSession(): Promise<SurfaceSession> {
   return contextSessionPromise;
 }
 
-// If this test fails because it is brittle, delete it.
 test.skipIf(skip)(
   "a turn publishes its frame as it starts, its figures go out once an interval at most, each held no longer than the interval it was read in, and the figure after the reply follows it",
   async () => {

@@ -52,7 +52,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				t.Errorf("DISPATCH_ADMINS=%q: err = %v, want a refusal naming %s and no value", value, err, place)
 			}
 		}
-		handler := routerFor(t, boot, routes.AppContextOptions{People: peopleStore(t), Store: storetest.Open(t)})
+		handler := routerFor(t, boot, routes.AppContextOptions{Store: storetest.Open(t)})
 		for login, status := range map[string]int{"admin@example.com": http.StatusOK, "member@example.com": http.StatusForbidden} {
 			request := httptest.NewRequest(http.MethodGet, "/api/v2/members", nil)
 			request.Header.Set("X-Dispatch-User", login)

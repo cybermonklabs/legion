@@ -18,7 +18,7 @@ workspace | released | graph | sums) ;;
 esac
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/go-module-proxy.XXXXXX")
-trap 'chmod -R u+w "$work" 2>/dev/null; rm -rf "$work"' EXIT
+trap 'if [ "$mode" != released ]; then chmod -R u+w "$work" 2>/dev/null; fi; rm -rf "$work"' EXIT
 
 if [ "$mode" = graph ]; then
   download_args=(all)
@@ -132,6 +132,6 @@ find . -path ./sumdb -prune -o -type f -name '*.info' -print | while IFS= read -
     echo "$who: $info names no Version" >&2
     exit 1
   }
-  mkdir -p "$out/${info%/*}"
+  [ -d "$out/${info%/*}" ] || mkdir -p "$out/${info%/*}"
   printf '{"Version":"%s"}\n' "$version" > "$out/$info"
 done

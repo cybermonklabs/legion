@@ -1,0 +1,33 @@
+-- 20261224055605_pull_request_heads_read_failed.up.sql
+--
+-- Records on a pull request's head row when the delivery reconcile's last read of it failed, so
+-- every process of this build that takes the reconcile's lease lists the rows in one order: the
+-- parent pull requests step and the head pass each list a row whose read failed after every row
+-- whose last read did not, the oldest failure first, so rows that fail at every pass leave each
+-- batch to the rest and are still read where it has room. It adds:
+--
+--   pull_request_heads.read_failed_at
+--                        the moment of the reconcile pass whose read of the row failed, written
+--                        only while the row is still at the head, read_via and read time
+--                        (checked_at) the pass listed, or whose read left the row unread because
+--                        GitHub did not answer its history, written on the row as that read left
+--                        it: only while it is still unread at the head and read_via the read
+--                        wrote. This build's writes that start the row's reads anew clear it: an
+--                        upsert of the row that lays a later read time or another head, a stamp
+--                        of it read, and a mark that leaves it unread; an upsert at the same head
+--                        that lays no read time, or keeps the row's, keeps it. A failure counts
+--                        only while it is later than the row's read time, or the row holds none.
+--
+-- The release before names the column in no statement: it never writes it, and its own selectors
+-- order the rows as they did. A stamp of the release before ends a failure through the read time
+-- it writes; its other writes keep the column, so a write of it that leaves a row unread, during a
+-- roll, counts again a failure the row held, until the row's next read.
+--
+-- The column is nullable with no default, a change to the catalog alone. The alter table takes
+-- ACCESS EXCLUSIVE on pull_request_heads, which the runner's transaction holds to the commit, and
+-- reads no row.
+--
+-- An image rollback leaves the column. The .down.sql drops it; an operator runs it on a lasting
+-- rollback, before the down files of 20261224055604, 20261224055603, 20261224055602 and
+-- 20261224055601.
+alter table pull_request_heads add column read_failed_at timestamptz;

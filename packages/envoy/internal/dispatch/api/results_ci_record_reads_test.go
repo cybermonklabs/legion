@@ -9,17 +9,21 @@ package api
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 type ciReadsRoute struct {
@@ -45,6 +49,20 @@ func (route ciReadsRoute) checks(t *testing.T, handler http.Handler, issue strin
 		checks[check.BlockID] = check
 	}
 	return checks
+}
+
+func (route ciReadsRoute) checksLogged(t *testing.T, handler http.Handler, logged *logtest.Buffer, issue string) (map[string]displaymodel.CheckBlock, []map[string]any, string) {
+	t.Helper()
+	mark := logged.Len()
+	checks := route.checks(t, handler, issue)
+	lines := logtest.JSONLines(t, logged.String()[mark:])
+	for _, line := range lines {
+		if id, _ := line["log_id"].(string); line["msg"] == accesslog.Message && line["path"] == route.path(issue) && id != "" {
+			return checks, lines, id
+		}
+	}
+	t.Fatalf("%s: the log holds no request line of the read naming a log_id:\n%s", route.name, logged.String()[mark:])
+	return nil, nil, ""
 }
 
 type gitHubCallKinds struct {
@@ -127,13 +145,17 @@ func (failingCIEvidence) Read(context.Context, string, string) (cievents.Head, e
 // On a server whose every read of its CI record fails (Deps.CIEvidence), c1, a check CI proves at
 // #70's head, reads unread for read_failed in both routes, its detail naming the head and the
 // read's error, with no result and a pass that stands unknown, never a pass and never a fail; GitHub
-// is asked for no CI in its place. Mutants: a failed read of the record taken for a head with no
-// runs (c1 absent; fails); a failed read answered from GitHub (a CI read of GitHub; fails).
+// is asked for no CI in its place; and the read writes the cause line of that read, naming the
+// record, the repository, the head and the error. Mutants: a failed read of the record taken for a
+// head with no runs (c1 absent; fails); a failed read answered from GitHub (a CI read of GitHub;
+// fails); the failed read writing no cause (no cause line; fails).
 func TestAFailedReadOfTheRecordReadsUnreadInBothRoutes(t *testing.T) {
 	t.Parallel()
 	options, github := resultsGitHubCountedOptions(t, map[string]bool{"acme/widgets": true}, nil, "main",
 		func(string, string) (int, string) { return http.StatusOK, "diverged" })
 	options.ciEvidence = failingCIEvidence{}
+	logged := &logtest.Buffer{}
+	options.logger = slog.New(slog.NewJSONHandler(logged, nil))
 	handler, database, _, served := newRegisteredTestServer(t, options)
 	probeGitHubOf(t, served, "acme/widgets")
 	issue := issueInRepository(t, handler, "RESCU", "acme/widgets", "A record that cannot be read")
@@ -141,7 +163,8 @@ func TestAFailedReadOfTheRecordReadsUnreadInBothRoutes(t *testing.T) {
 	head := ciRecordSHA(70)
 	writeHead(t, database, "acme/widgets", 70, head, "open", issue.Key)
 	for _, route := range ciReadsRoutes {
-		c1 := route.checks(t, handler, issue.Key)["c1"]
+		checks, lines, logID := route.checksLogged(t, handler, logged, issue.Key)
+		c1 := checks["c1"]
 		assertCI(t, c1, ciCheckRun, model.CIStateUnread, ciCaseReadFailed, ciUnconcludedLineOf("c1", ciCheckRun, ciCaseReadFailed))
 		for _, words := range []string{"Dispatch could not read its CI record of acme/widgets#70 at " + head, "the database did not answer"} {
 			if !strings.Contains(c1.CI.Detail, words) {
@@ -151,8 +174,68 @@ func TestAFailedReadOfTheRecordReadsUnreadInBothRoutes(t *testing.T) {
 		if len(c1.Results) != 0 || c1.PassStands.Answer != model.PassStandsUnknown {
 			t.Fatalf("%s: c1 holds %+v and pass_stands %+v, want no result and pass_stands unknown", route.name, c1.Results, c1.PassStands)
 		}
+		wantCause(t, lines, logID, causeWant{dependencyCIRecord, map[string]any{"repo": "acme/widgets", "commit": head}, "the database did not answer"})
 	}
 	requireNoCIReadOfGitHub(t, github, "the reads of a record that cannot be read")
+}
+
+type gapCIEvidence struct {
+	gap cievents.Gap
+}
+
+func (e gapCIEvidence) Read(context.Context, string, string) (cievents.Head, error) {
+	return cievents.Head{
+		Known: true,
+		Runs: []cievidence.CheckRun{{
+			ID: 411, AppID: 15368, AppSlug: "github-actions", Name: ciCheckRun, Status: cievidence.RunCompleted,
+			Conclusion: cievidence.ConclusionSuccess, CheckSuiteID: 41,
+		}},
+		Missing: []cievents.Gap{e.gap},
+	}, nil
+}
+
+// TestAFailedReadOfGitHubTheRecordHoldsIsTheCauseOfTheUnreadItLeaves: at #70's head Dispatch's CI
+// record holds a passing go-test run of GitHub Actions suite 41 and a gap of that suite. Where the
+// gap is a read of GitHub the record holds as failed, GitHub's 404 or 410 to a read of the suite or
+// the CI repair's read of it given up, c1 reads unread for read_failed in both routes and the read
+// writes a cause line naming the head's check runs, acme/widgets, the head and that failed read.
+// Control: where the gap is no failed read (suite 41 has not completed), c1 reads unread alike and
+// the read writes no such line. Mutant: the selection dropping the failed read (no line; fails).
+func TestAFailedReadOfGitHubTheRecordHoldsIsTheCauseOfTheUnreadItLeaves(t *testing.T) {
+	t.Parallel()
+	head := ciRecordSHA(70)
+	for _, row := range []struct {
+		reason, says string
+		failedRead   bool
+	}{
+		{cievents.GapGone, "GitHub answered 404 or 410 to a read of check suite 41", true},
+		{cievents.GapRepairGaveUp, "the CI repair gave up its read of check suite 41", true},
+		{cievents.GapSuiteRunning, "", false},
+	} {
+		t.Run(row.reason, func(t *testing.T) {
+			options, _ := resultsGitHubCountedOptions(t, map[string]bool{"acme/widgets": true}, nil, "main",
+				func(string, string) (int, string) { return http.StatusOK, "diverged" })
+			options.ciEvidence = gapCIEvidence{gap: cievents.Gap{SuiteID: 41, Reason: row.reason}}
+			logged := &logtest.Buffer{}
+			options.logger = slog.New(slog.NewJSONHandler(logged, nil))
+			handler, database, _, _ := newRegisteredTestServer(t, options)
+			issue := issueInRepository(t, handler, "RESGF", "acme/widgets", "A failed read the record holds")
+			uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciCheckBlock("c1", ciCheckKept))
+			writeHead(t, database, "acme/widgets", 70, head, "open", issue.Key)
+			fields := map[string]any{"repo": "acme/widgets", "commit": head}
+			for _, route := range ciReadsRoutes {
+				checks, lines, logID := route.checksLogged(t, handler, logged, issue.Key)
+				assertCI(t, checks["c1"], ciCheckRun, model.CIStateUnread, ciCaseReadFailed, ciUnconcludedLineOf("c1", ciCheckRun, ciCaseReadFailed))
+				if row.failedRead {
+					wantCause(t, lines, logID, causeWant{dependencyCheckRuns, fields, row.says})
+					continue
+				}
+				if found := causeLines(lines, logID, causeWant{dependencyCheckRuns, fields, ""}); len(found) != 0 {
+					t.Errorf("%s: a gap that is no failed read wrote the cause lines %v", route.name, found)
+				}
+			}
+		})
+	}
 }
 
 // TestAResultsReadLogsTheCIHeadsItRead: c1, a check CI proves, is read at three open heads: #70 at

@@ -8,6 +8,10 @@ bazel test //scripts:verification_results_test
 ```
 
 The target suite runs three independent tests, each with its own PostgreSQL database and declaration of every binary it runs.
+The action's deadline includes service shutdown and the shell verdict.
+The four independent child services start identity-checked shutdown together, and the script joins their stop jobs before deleting scratch or printing its final verdict.
+The driver's case summary alone is not the shell's final result.
+
 
 | Case | What it checks |
 | --- | --- |

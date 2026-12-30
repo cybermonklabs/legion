@@ -228,7 +228,12 @@ func KeptLandingChange(t testing.TB, h http.Handler, repo, base, below, head str
 		return "", false
 	}
 	l := e.Value.(memoEntry[landingKey, landing]).val
-	return l.change, l.change != ""
+	if l.commit == nil {
+		return "", false
+	}
+	l.commit.mu.Lock()
+	defer l.commit.mu.Unlock()
+	return l.commit.change, l.commit.change != ""
 }
 
 func ShortCircuitHits(h http.Handler) int64 {

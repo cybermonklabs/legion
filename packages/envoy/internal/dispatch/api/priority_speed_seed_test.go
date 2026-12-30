@@ -151,12 +151,6 @@ func seedSpeedCorpus(t *testing.T) speedCorpusShape {
 	for index, key := range projectKeys {
 		projects = append(projects, seededProject(key, projectCounts[index], at))
 	}
-	// The per-row triggers of priority_members and issue_resolved stand down while the COPY runs, as
-	// writeListCorpus's do: row by row they recompute each issue's chain once for every issue and
-	// tuple, most of the COPY's time. An AFTER trigger on a COPY runs once the rows are all in, so
-	// one recompute of issue_resolved over every issue afterwards writes what the triggers would
-	// have, and fillPriorityMembers below rebuilds priority_members from its sources either way.
-	// Neither touches a fill's record, so the server reads the same fills done as with the triggers.
 	ctx := context.Background()
 	setTriggers := func(action string) {
 		for _, statement := range []string{
@@ -202,7 +196,7 @@ var speedCountedTables = []string{
 	"priority_members", "priority_nodes", "priority_tuples", "project_access", "projects",
 }
 
-func holdSpeedCorpusStill(t *testing.T, database *store.Store) {
+func holdSpeedCorpusStill(t testing.TB, database *store.Store) {
 	t.Helper()
 	for _, table := range speedCountedTables {
 		if _, err := database.Pool.Exec(context.Background(),
@@ -248,7 +242,7 @@ func requirePriorityMembersRead(t testing.TB, s *server, members, fields bool, o
 	}
 }
 
-func settleSpeedCorpus(t *testing.T, database *store.Store) {
+func settleSpeedCorpus(t testing.TB, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
 	holdSpeedCorpusStill(t, database)
@@ -280,7 +274,7 @@ const speedCountedRelations = `
 	left join pg_stat_all_tables s on s.relid = c.oid
 	order by counted.tablename, c.oid`
 
-func unsettledSpeedRelations(t *testing.T, database *store.Store) ([]string, string) {
+func unsettledSpeedRelations(t testing.TB, database *store.Store) ([]string, string) {
 	t.Helper()
 	type relationState struct {
 		Table, Name    string
@@ -346,7 +340,7 @@ func settleKeywordTable(t *testing.T, database *store.Store) {
 	t.Logf("an index-only count of search_text_versions read 0 heap fetches after %d more vacuums", vacuums)
 }
 
-func speedHeapFetches(t *testing.T, database *store.Store, relation string) (string, float64) {
+func speedHeapFetches(t testing.TB, database *store.Store, relation string) (string, float64) {
 	t.Helper()
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)

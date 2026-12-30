@@ -21,23 +21,23 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestSearchReadsOnCorpus prints the shared buffers, hit and read, that each of the two statements
-// that can answer a full search of the present reads on a corpus copy: the fused statement, which
-// answers it with its meaning half (it holds an embedding distance, `<=>`), and the keyword
-// statement that runHedgedMeaningSearch starts beside it when the meaning half is slow, read from a
-// keywords_only search, which runs that same statement every time. It is the measurement of check
-// ce-placement-reads of dispatch://INFRA-5540 (root R10 with no reranker set):
-// scripts/search-reads-compare.sh copies this file into a base checkout, runs it from the base and
-// from this one against the same copy, and compares the two builds' numbers. It sets no bound of
-// its own and is env-gated, so CI never runs it. The search read split (search_split_test.go)
-// measures the weighted statements of a search at a cut and the related-item check, not these.
+// BenchmarkSearchReadsOnRestoredCorpus prints the shared buffers, hit and read, that each of the
+// two statements answering a full search reads on a restored corpus copy: the fused statement,
+// which answers with its meaning half (it holds an embedding distance, `<=>`), and the keyword
+// statement that runHedgedMeaningSearch starts beside it when the meaning half is slow, read from
+// a keywords_only search. scripts/search-reads-compare.sh copies this file into a base checkout,
+// invokes it explicitly with -test.run '^$' -test.bench '^BenchmarkSearchReadsOnRestoredCorpus$'
+// -test.benchtime=1x on both builds against the same copy, and compares their block counts.
+// Missing DISPATCH_BENCH_DATABASE_URL fails the benchmark rather than skipping.
 //
 // It names no statement builder, so it compiles on a base whose builders differ: it records the
 // SQL and arguments of every statement the server runs (storetest.TracedStore), takes the search
@@ -46,9 +46,9 @@ import (
 // transaction of the kind the server opens (repeatable read, read only) with the settings the
 // server sent on that statement's connection after it began its transaction (searchScanSettings
 // of searchMeaningScan or searchKeywordScan, and what readScan adds), recorded as sent, less the
-// statement timeout, which bounds the time and reads no block. Before each fused replay the test
-// reads back every setting of this build's own searchMeaningScan, and of searchKeywordScan before
-// each keyword replay, and stops on one that does not hold, so a replay at Postgres's or
+// statement timeout, which bounds the time and reads no block. Before each fused replay it reads
+// back every setting of this build's own searchMeaningScan, and of searchKeywordScan before each
+// keyword replay, and stops on one that does not hold, so a replay at Postgres's or
 // pgvector's defaults cannot be measured.
 //
 // The query embedder answers every query with one vector stored in the corpus, under the identity
@@ -59,74 +59,84 @@ import (
 // It prints only numbers and each query's class and salted SHA-256 (DISPATCH_READS_QUERY_SALT,
 // which the script gives both builds), never a query's words, an item's text, a statement or a
 // plan, so its output is safe to carry out of a copy of production.
-func TestSearchReadsOnCorpus(t *testing.T) {
-	t.Parallel()
+func BenchmarkSearchReadsOnRestoredCorpus(b *testing.B) {
 	databaseURL := os.Getenv("DISPATCH_BENCH_DATABASE_URL")
 	if databaseURL == "" {
-		t.Skip("DISPATCH_BENCH_DATABASE_URL must point at a restored corpus copy")
+		b.Fatal("DISPATCH_BENCH_DATABASE_URL must point at a restored corpus copy")
 	}
 	ctx := context.Background()
 	database, err := store.Open(ctx, databaseURL)
 	if err != nil {
-		t.Fatalf("open corpus database: %v", err)
+		b.Fatalf("open corpus database: %v", err)
 	}
-	testcleanup.Add(t, database.Pool.Close)
+	testcleanup.Add(b, database.Pool.Close)
 	if err := database.Migrate(ctx); err != nil {
-		t.Fatalf("migrate corpus database: %v", err)
+		b.Fatalf("migrate corpus database: %v", err)
 	}
 	if _, err := database.BuildSearchIndexes(ctx); err != nil {
-		t.Fatalf("build the search indexes on the corpus database: %v", err)
+		b.Fatalf("build the search indexes on the corpus database: %v", err)
 	}
 
 	recorder := &searchStatementRecorder{settings: map[*pgx.Conn][]string{}}
-	traced := storetest.TracedStore(t, database, recorder)
-	handler := newCorpusReadsHandler(t, traced, corpusQueryEmbedder(t, database))
-	if response := searchRequest(t, handler, url.Values{"q": {"reads"}, "keywords_only": {"true"}}.Encode()); response.Code != http.StatusOK {
-		t.Fatalf("the search that drains the queue: status=%d", response.Code)
+	traced := storetest.TracedStore(b, database, recorder)
+	handler := newCorpusReadsHandler(b, traced, corpusQueryEmbedder(b, database))
+	drainQuery := url.Values{"q": {"reads"}, "keywords_only": {"true"}}.Encode()
+	if response := dispatchRequest(b, handler, http.MethodGet, "/api/v1/search?"+drainQuery, nil, "alice"); response.Code != http.StatusOK {
+		b.Fatalf("the search that drains the queue: status=%d", response.Code)
 	}
 	if os.Getenv("DISPATCH_READS_ANALYZED") == "" {
 		if _, err := database.Pool.Exec(ctx, "analyze"); err != nil {
-			t.Fatalf("analyze the corpus database: %v", err)
+			b.Fatalf("analyze the corpus database: %v", err)
 		}
 	}
 
-	for _, query := range corpusReadsQueries(t, database) {
+	queries := corpusReadsQueries(b, database)
+	b.ResetTimer()
+	for range b.N {
+		measureCorpusSearchReads(b, database, recorder, handler, queries)
+	}
+}
+
+func measureCorpusSearchReads(tb testing.TB, database *store.Store, recorder *searchStatementRecorder, handler http.Handler, queries []corpusReadsQuery) {
+	tb.Helper()
+	for _, query := range queries {
 		for _, form := range []struct {
 			statement, keywordsOnly string
 			scan                    []string
 		}{{"fused", "false", searchMeaningScan}, {"keyword", "true", searchKeywordScan}} {
 			recorder.reset()
-			response := searchRequest(t, handler, url.Values{
+			searchQuery := url.Values{
 				"q": {query.text}, "limit": {"20"}, "keywords_only": {form.keywordsOnly},
-			}.Encode())
+			}.Encode()
+			response := dispatchRequest(tb, handler, http.MethodGet, "/api/v1/search?"+searchQuery, nil, "alice")
 			if response.Code != http.StatusOK {
-				t.Fatalf("the %s search of the %s query: status=%d", form.statement, query.class, response.Code)
+				tb.Fatalf("the %s search of the %s query: status=%d", form.statement, query.class, response.Code)
 			}
 			var body struct {
 				Degraded string `json:"degraded"`
 				Results  []any  `json:"results"`
 			}
 			if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
-				t.Fatalf("decode the %s search of the %s query: %v", form.statement, query.class, err)
+				tb.Fatalf("decode the %s search of the %s query: %v", form.statement, query.class, err)
 			}
 			if body.Degraded != "" {
-				t.Fatalf("the %s search of the %s query degraded (%s), so it did not run its own statement",
+				tb.Fatalf("the %s search of the %s query degraded (%s), so it did not run its own statement",
 					form.statement, query.class, body.Degraded)
 			}
 			if len(body.Results) == 0 {
-				t.Fatalf("the %s query has no hit on this database, so it measures no read", query.class)
+				tb.Fatalf("the %s query has no hit on this database, so it measures no read", query.class)
 			}
 			statements, err := recorder.searchStatements()
 			if err != nil {
-				t.Fatalf("the %s search of the %s query: %v", form.statement, query.class, err)
+				tb.Fatalf("the %s search of the %s query: %v", form.statement, query.class, err)
 			}
 			captured, ok := statements[form.statement]
 			if !ok {
-				t.Fatalf("the %s search of the %s query ran no %s statement; it ran %d search statements",
+				tb.Fatalf("the %s search of the %s query ran no %s statement; it ran %d search statements",
 					form.statement, query.class, form.statement, len(statements))
 			}
-			blocks := explainedBlocks(t, database, captured, form.statement, form.scan)
-			t.Logf("reads: statement=%s query=%s class=%s shared_hit=%d shared_read=%d total=%d rows=%d",
+			blocks := explainedBlocks(tb, database, captured, form.statement, form.scan)
+			tb.Logf("reads: statement=%s query=%s class=%s shared_hit=%d shared_read=%d total=%d rows=%d",
 				form.statement, query.hash, query.class, blocks.hit, blocks.read, blocks.hit+blocks.read, blocks.rows)
 		}
 	}
@@ -190,18 +200,18 @@ func (r *searchStatementRecorder) searchStatements() (map[string]corpusReadState
 
 type readBlocks struct{ hit, read, rows int64 }
 
-func explainedBlocks(t *testing.T, database *store.Store, statement corpusReadStatement, name string, scan []string) readBlocks {
-	t.Helper()
+func explainedBlocks(tb testing.TB, database *store.Store, statement corpusReadStatement, name string, scan []string) readBlocks {
+	tb.Helper()
 	var blocks readBlocks
 	for range 2 {
 		reading, err := explainOnce(database, statement, scan)
 		if err != nil {
-			t.Fatalf("the %s statement's replay: %v", name, err)
+			tb.Fatalf("the %s statement's replay: %v", name, err)
 		}
 		blocks = reading
 	}
 	if blocks.hit+blocks.read == 0 {
-		t.Fatalf("the %s statement's plan read no shared block, so it was not read", name)
+		tb.Fatalf("the %s statement's plan read no shared block, so it was not read", name)
 	}
 	return blocks
 }
@@ -314,27 +324,32 @@ func requireBM25PlanReset(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
-func newCorpusReadsHandler(t *testing.T, database *store.Store, embedder embed.Embedder) http.Handler {
-	t.Helper()
+func newCorpusReadsHandler(tb testing.TB, database *store.Store, embedder embed.Embedder) http.Handler {
+	tb.Helper()
 	broker := events.NewBroker()
 	documentService := docs.New(docs.Deps{
 		Store: database, Events: broker, Origins: testOrigins, Settle: time.Hour,
 	})
-	shutDownAtEnd(t, documentService)
+	shutdownCtx := testwait.Context(tb)
+	testcleanup.Add(tb, func() {
+		if err := docstest.Shutdown(tb, shutdownCtx, documentService); err != nil {
+			tb.Errorf("shutdown document service: %v", err)
+		}
+	})
 	deps, err := NewDeps(DepsInput{
 		Store:       database,
 		Identity:    headerIdentity(database),
-		AgentTokens: sharedAgentTokens(t, "agent-token"),
+		AgentTokens: sharedAgentTokens(tb, "agent-token"),
 		ServerURL:   "https://dispatch.example",
 		Docs:        documentService,
 		Events:      broker,
 		Embedder:    embedder,
 	})
 	if err != nil {
-		t.Fatalf("create corpus API dependencies: %v", err)
+		tb.Fatalf("create corpus API dependencies: %v", err)
 	}
 	mux := http.NewServeMux()
-	testcleanup.Add(t, Register(mux, t.Context(), deps).Wait)
+	testcleanup.Add(tb, Register(mux, tb.Context(), deps).Wait)
 	return mux
 }
 
@@ -354,26 +369,26 @@ func (e corpusEmbedder) Embed(_ context.Context, texts []string, _ embed.InputTy
 func (e corpusEmbedder) Identity() string     { return e.identity }
 func (e corpusEmbedder) Limits() embed.Limits { return new(embed.BedrockClient).Limits() }
 
-func corpusQueryEmbedder(t *testing.T, database *store.Store) embed.Embedder {
-	t.Helper()
+func corpusQueryEmbedder(tb testing.TB, database *store.Store) embed.Embedder {
+	tb.Helper()
 	ctx := context.Background()
 	var identity, text string
 	if err := database.Pool.QueryRow(ctx, `
 		select model from embeddings where embedding is not null
 		 group by model order by count(*) desc, model limit 1`).Scan(&identity); err != nil {
-		t.Fatalf("read the corpus's embedder identity: %v", err)
+		tb.Fatalf("read the corpus's embedder identity: %v", err)
 	}
 	if err := database.Pool.QueryRow(ctx, `
 		select embedding::text from embeddings where embedding is not null and model = $1
 		 order by kind, id limit 1`, identity).Scan(&text); err != nil {
-		t.Fatalf("read a stored vector: %v", err)
+		tb.Fatalf("read a stored vector: %v", err)
 	}
 	fields := strings.Split(strings.Trim(text, "[]"), ",")
 	vector := make([]float32, len(fields))
 	for index, field := range fields {
 		value, err := strconv.ParseFloat(strings.TrimSpace(field), 32)
 		if err != nil {
-			t.Fatalf("read a stored vector's value %d: %v", index, err)
+			tb.Fatalf("read a stored vector's value %d: %v", index, err)
 		}
 		vector[index] = float32(value)
 	}
@@ -382,8 +397,8 @@ func corpusQueryEmbedder(t *testing.T, database *store.Store) embed.Embedder {
 
 type corpusReadsQuery struct{ class, text, hash string }
 
-func corpusReadsQueries(t *testing.T, database *store.Store) []corpusReadsQuery {
-	t.Helper()
+func corpusReadsQueries(tb testing.TB, database *store.Store) []corpusReadsQuery {
+	tb.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
 		select word, ndoc from ts_stat($$
 		  select to_tsvector('simple', left(text, 2000)) from search_items tablesample system (1) repeatable (42)
@@ -392,7 +407,7 @@ func corpusReadsQueries(t *testing.T, database *store.Store) []corpusReadsQuery 
 		   and numnode(plainto_tsquery('english', word)) > 0
 		 order by ndoc desc, word`)
 	if err != nil {
-		t.Fatalf("read the corpus's words: %v", err)
+		tb.Fatalf("read the corpus's words: %v", err)
 	}
 	type counted struct {
 		word string
@@ -403,17 +418,17 @@ func corpusReadsQueries(t *testing.T, database *store.Store) []corpusReadsQuery 
 		return c, row.Scan(&c.word, &c.ndoc)
 	})
 	if err != nil {
-		t.Fatalf("read the corpus's words: %v", err)
+		tb.Fatalf("read the corpus's words: %v", err)
 	}
 	if len(words) < 40 {
-		t.Fatalf("the sample holds %d words, too few to choose five queries", len(words))
+		tb.Fatalf("the sample holds %d words, too few to choose five queries", len(words))
 	}
 	shared := 0
 	for shared < len(words) && words[shared].ndoc >= 2 {
 		shared++
 	}
 	if shared < 3 || shared == len(words) {
-		t.Fatalf("the sample holds %d words in two or more items and %d in one, too few to choose a medium and a rare word",
+		tb.Fatalf("the sample holds %d words in two or more items and %d in one, too few to choose a medium and a rare word",
 			shared, len(words)-shared)
 	}
 	common, medium, rare := words[0].word, words[shared/2].word, words[shared].word
@@ -432,7 +447,7 @@ func corpusReadsQueries(t *testing.T, database *store.Store) []corpusReadsQuery 
 	if salt == "" {
 		random := make([]byte, 16)
 		if _, err := rand.Read(random); err != nil {
-			t.Fatalf("draw a salt for the query hashes: %v", err)
+			tb.Fatalf("draw a salt for the query hashes: %v", err)
 		}
 		salt = hex.EncodeToString(random)
 	}

@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -278,6 +279,44 @@ func (c *memoCache[K, V]) putBatch(entries map[K]V) {
 	}
 }
 
+func (c *memoCache[K, V]) claimBatch(keys []K) (ready map[K]V, other map[K]*memoFlight[V], owned map[K]*memoFlight[V]) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	ready = make(map[K]V)
+	other = make(map[K]*memoFlight[V])
+	owned = make(map[K]*memoFlight[V])
+	for _, key := range keys {
+		if entry := c.items[key]; entry != nil {
+			c.lru.MoveToFront(entry)
+			ready[key] = entry.Value.(memoEntry[K, V]).val
+			continue
+		}
+		if _, ok := owned[key]; ok {
+			continue
+		}
+		if flight := c.inflight[key]; flight != nil {
+			other[key] = flight
+			continue
+		}
+		flight := &memoFlight[V]{done: make(chan struct{})}
+		c.inflight[key] = flight
+		owned[key] = flight
+		c.misses.Add(1)
+	}
+	return ready, other, owned
+}
+
+func (c *memoCache[K, V]) finishFlight(key K, flight *memoFlight[V], val V, err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.inflight, key)
+	if err == nil {
+		c.putLocked(key, val)
+	}
+	flight.val, flight.err = val, err
+	close(flight.done)
+}
+
 func (c *memoCache[K, V]) clear() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -405,7 +444,6 @@ func (r *repository) fetchMissing(ctx context.Context, via remote, shas []string
 		stdin.WriteString("^{commit}\n")
 	}
 
-	var refspecs []string
 	var toFetch []string
 	out, err := g.execute(ctx, stdin.Bytes(), false, "cat-file", "--batch-check=%(objecttype)")
 	if err == nil {
@@ -419,7 +457,6 @@ func (r *repository) fetchMissing(ctx context.Context, via remote, shas []string
 				if strings.TrimSpace(lines[i]) == "commit" {
 					r.recordHaveCommit(sha)
 				} else {
-					refspecs = append(refspecs, sha+":"+stamp+sha)
 					toFetch = append(toFetch, sha)
 				}
 			}
@@ -436,17 +473,16 @@ func (r *repository) fetchMissing(ctx context.Context, via remote, shas []string
 				if ctx.Err() != nil {
 					return false, ctx.Err()
 				}
-				refspecs = append(refspecs, sha+":"+stamp+sha)
 				toFetch = append(toFetch, sha)
 			} else {
 				r.recordHaveCommit(sha)
 			}
 		}
 	}
-	if len(refspecs) == 0 {
+	if len(toFetch) == 0 {
 		return false, nil
 	}
-	_, err = g.run(ctx, nil, append([]string{"fetch", "--no-tags", "--no-write-fetch-head", "--filter=blob:none", "--", "origin"}, refspecs...)...)
+	_, err = g.run(ctx, nil, append([]string{"fetch", "--no-tags", "--no-write-fetch-head", "--filter=blob:none", "--refmap=*:" + stamp + "*", "--", "origin"}, toFetch...)...)
 	if err == nil {
 		for _, sha := range toFetch {
 			r.recordHaveCommit(sha)
@@ -874,7 +910,7 @@ func (r *repository) judgeBatch(ctx context.Context, token, base string, questio
 			finish(i, judgeResult{verdict: VerdictChangeConflictsBase, files: l.conflicts})
 			continue
 		}
-		toCheck = append(toCheck, pendingStep{index: i, parent: l.parent, change: l.change})
+		toCheck = append(toCheck, pendingStep{index: i, parent: l.parent, tree: l.tree, commit: l.commit})
 	}
 	if len(toCheck) == 0 {
 		return
@@ -886,7 +922,7 @@ func (r *repository) judgeBatch(ctx context.Context, token, base string, questio
 			finish(item.index, judgeResult{err: err})
 			continue
 		}
-		if cd, err := r.changeDiff(ctx, g, item.parent, item.change); err == nil && cd.eligible {
+		if cd, err := r.changeDiff(ctx, g, item.parent, item.tree); err == nil && cd.eligible {
 			if ps, err := r.protSummary(ctx, g, item.parent, questions[item.index].Protected); err == nil && canShortCircuitClean(cd, ps) {
 				r.shortCircuits.Add(1)
 				finish(item.index, judgeResult{verdict: VerdictClean, files: []string{}})
@@ -897,6 +933,12 @@ func (r *repository) judgeBatch(ctx context.Context, token, base string, questio
 			finish(item.index, judgeResult{err: err})
 			continue
 		}
+		change, err := item.commit.materialize(ctx, g, item.parent, item.tree)
+		if err != nil {
+			finish(item.index, judgeResult{err: err})
+			continue
+		}
+		item.change = change
 		needMerge = append(needMerge, item)
 	}
 	if len(needMerge) == 0 {
@@ -1303,6 +1345,16 @@ func discardPackFile(path, trash string) error {
 }
 
 func (g *gitRunner) execute(ctx context.Context, stdin []byte, withRemote bool, args ...string) ([]byte, error) {
+	var input io.Reader
+	if stdin != nil {
+		input = bytes.NewReader(stdin)
+	}
+	var stdout bytes.Buffer
+	err := g.executeIO(ctx, input, &stdout, withRemote, args...)
+	return stdout.Bytes(), err
+}
+
+func (g *gitRunner) executeIO(ctx context.Context, stdin io.Reader, stdout io.Writer, withRemote bool, args ...string) error {
 	config := []string{"-c", "core.hooksPath=/dev/null", "-c", "merge.renormalize=false", "-c", "core.fsmonitor=false", "-c", "protocol.allow=never", "-c", "credential.helper=", "-c", "core.attributesFile=/dev/null", "-c", "gc.auto=0", "-c", "maintenance.auto=false"}
 	if withRemote {
 		config = append(config, "-c", "protocol.https.allow=always", "-c", "remote.origin.url="+g.repo.url, "-c", "remote.origin.promisor=true", "-c", "remote.origin.partialclonefilter=blob:none")
@@ -1332,24 +1384,22 @@ func (g *gitRunner) execute(ctx context.Context, stdin []byte, withRemote bool, 
 	if withRemote && g.via.proxy != nil {
 		authority, err := g.repo.proxyAuthority(g.via.proxy.CA)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		env = append(env, "HTTPS_PROXY="+g.via.proxy.URL, "GIT_SSL_CAINFO="+authority, "GIT_HTTP_PROXY_AUTHMETHOD=basic")
 		proxyPassword = g.via.proxy.password()
 	}
 	cmd.Env = env
-	if stdin != nil {
-		cmd.Stdin = bytes.NewReader(stdin)
-	}
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
+	cmd.Stdin = stdin
+	var stderr bytes.Buffer
+	cmd.Stdout = stdout
 	cmd.Stderr = &stderr
 	started := time.Now()
 	err := cmd.Run()
 	g.repo.recordGit(gitSubcommand(args), time.Since(started))
 	if err != nil {
 		if ctx.Err() != nil {
-			return stdout.Bytes(), ctx.Err()
+			return ctx.Err()
 		}
 		message := strings.TrimSpace(stderr.String())
 		for _, secret := range []string{g.via.token, auth, proxyPassword} {
@@ -1360,9 +1410,9 @@ func (g *gitRunner) execute(ctx context.Context, stdin []byte, withRemote bool, 
 		if len(message) > 2048 {
 			message = message[:2048]
 		}
-		return stdout.Bytes(), &gitError{cause: err, message: message}
+		return &gitError{cause: err, message: message}
 	}
-	return stdout.Bytes(), nil
+	return nil
 }
 
 func (g *gitRunner) run(ctx context.Context, stdin []byte, args ...string) ([]byte, error) {

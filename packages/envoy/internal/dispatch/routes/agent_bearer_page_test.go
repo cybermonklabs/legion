@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -629,6 +630,12 @@ func writeAfterProjectLoss(t *testing.T, bearer bool) {
 	if t.Failed() {
 		return
 	}
+	if err := rig.documents.IdleForTest(deadline); err != nil {
+		t.Fatalf("wait for the refused room's eviction: %v", err)
+	}
+	if rooms := rig.documents.ResidentRooms(); slices.Contains(rooms, rig.artifactID) {
+		t.Fatalf("the refused room of %s remains resident before reconnecting: %v", rig.artifactID, rooms)
+	}
 	reopened, scope := rig.openDocument(t, healthyHeader)
 	if scope != "read-write" {
 		t.Fatalf("the healthy peer reconnected as %q, want read-write", scope)
@@ -677,6 +684,7 @@ type agentBearerRig struct {
 	broker     *ciphertokentest.StubBroker
 	logged     *logtest.Buffer
 	database   *store.Store
+	documents  *docs.Service
 	events     *events.Broker
 	owner      *http.Cookie
 	other      *http.Cookie
@@ -748,7 +756,7 @@ func newAgentBearerRigWithCheck(t *testing.T, fake *clocktest.Fake, check time.D
 	server := httptest.NewServer(handler)
 	t.Cleanup(func() { testwait.Returns(t, "the rig's HTTP server to close", server.Close) })
 
-	rig := &agentBearerRig{handler: handler, server: server, broker: broker, logged: logged, database: database, events: ctx.apiDeps.Events}
+	rig := &agentBearerRig{handler: handler, server: server, broker: broker, logged: logged, database: database, documents: ctx.apiDeps.Docs.(*docs.Service), events: ctx.apiDeps.Events}
 	signIn := &signInRig{handler: handler, ctx: ctx, issuer: issuer}
 	for _, person := range []struct {
 		subject, email string

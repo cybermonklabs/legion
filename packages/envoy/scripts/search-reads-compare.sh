@@ -4,7 +4,7 @@ set -euo pipefail
 usage() {
   printf 'usage: DISPATCH_BENCH_DATABASE_URL=<copy> %s <base-checkout>\n' "$0"
   printf 'Compares the shared buffers that a full search'"'"'s two statements read, base checkout against this one, on one corpus copy.\n'
-  printf 'Both builds run this checkout'"'"'s TestSearchReadsOnCorpus; it prints numbers, query classes and salted query hashes only.\n'
+  printf 'Both builds run this checkout'"'"'s BenchmarkSearchReadsOnRestoredCorpus; it prints numbers, query classes and salted query hashes only.\n'
   printf 'Exit 1 when this checkout reads more blocks than the base for any statement and query, or the two read different queries.\n'
 }
 if [[ ${1:-} == --help || ${1:-} == -h ]]; then
@@ -45,12 +45,15 @@ cp "${head_envoy}/${probe}" "$base_probe"
 DISPATCH_READS_QUERY_SALT="$(python3 -c 'import secrets; print(secrets.token_hex(16))')"
 export DISPATCH_READS_QUERY_SALT
 
+readonly corpus_benchmark='^BenchmarkSearchReadsOnRestoredCorpus$'
+
 measure() {
   local name="$1" envoy="$2" analyzed="${3:-}"
-  if ! (cd "${envoy}/internal/dispatch/api" && DISPATCH_READS_ANALYZED="$analyzed" "${workdir}/${name}.test" -test.run '^TestSearchReadsOnCorpus$' -test.count=1 -test.timeout=30m -test.v) \
-    >"${workdir}/${name}.log" 2>&1; then
+  if ! (cd "${envoy}/internal/dispatch/api" && DISPATCH_READS_ANALYZED="$analyzed" "${workdir}/${name}.test" -test.run '^$' -test.bench "$corpus_benchmark" -test.benchtime=1x -test.count=1 -test.timeout=30m -test.v) \
+    >"${workdir}/${name}.log" 2>&1 ||
+    grep -q -- '--- SKIP:' "${workdir}/${name}.log"; then
     printf '%s did not finish its measurement; its last lines:\n' "$name" >&2
-    grep -v -E '^\s*$' "${workdir}/${name}.log" | grep -E -- '--- (FAIL|SKIP)|reads:|search_reads_corpus_test.go:|panic' | head -20 >&2
+    grep -v -E '^\s*$' "${workdir}/${name}.log" | grep -E -- '--- (FAIL|SKIP)|reads:|search_reads_corpus_test.go:|panic' | head -20 >&2 || true
     exit 1
   fi
   grep -o 'reads: .*' "${workdir}/${name}.log" >"${workdir}/${name}.reads" || true

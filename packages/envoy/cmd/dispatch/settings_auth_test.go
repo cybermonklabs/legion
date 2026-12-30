@@ -95,7 +95,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				handler.ServeHTTP(response, request)
 				return response
 			}
-			handler := signInRouter(t, boot, peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil))
+			handler := signInRouter(t, boot, peopleStoreOn(database, testSigningKey))
 			member := poolSignIn(t, handler, pool, "dispatch-members")
 			if member.Code != http.StatusFound || !sessionCookieSet(member) {
 				t.Fatalf("sign-in: the callback answered %d %s, want a signed-in redirect", member.Code, member.Body.String())
@@ -111,7 +111,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			if response := whoami(handler, member); response.Code != http.StatusOK || pool.Refreshes() != 1 {
 				t.Errorf("past the hour: whoami answered %d %s after %d refreshes, want 200 after one refresh with the opened token", response.Code, response.Body.String(), pool.Refreshes())
 			}
-			rotated := signInRouter(t, boot, peoplestore.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("rotated-signing-key"), nil))
+			rotated := signInRouter(t, boot, peopleStoreOn(database, auth.SingleSigningKey("rotated-signing-key")))
 			if response := whoami(rotated, member); response.Code != http.StatusUnauthorized || errorCode(response) != "NO_IDENTITY" || pool.Refreshes() != 1 {
 				t.Errorf("a refresh token sealed under another key: whoami answered %d %s after %d refreshes, want 401 NO_IDENTITY with the pool not asked", response.Code, response.Body.String(), pool.Refreshes())
 			}
@@ -127,8 +127,9 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	},
 	"DISPATCH_INSECURE_COOKIE": func(t *testing.T) {
 		pool := signInPool(t, "dispatch-client", "client-secret")
+		people := peopleStore(t)
 		for value, insecure := range map[string]bool{"": false, "1": true, "false": true} {
-			response := startSignIn(t, signInRouter(t, resolveWith(t, map[string]string{"DISPATCH_SIGNIN_ISSUER": pool.URL(), "DISPATCH_INSECURE_COOKIE": value}), peopleStore(t)))
+			response := startSignIn(t, signInRouter(t, resolveWith(t, map[string]string{"DISPATCH_SIGNIN_ISSUER": pool.URL(), "DISPATCH_INSECURE_COOKIE": value}), people))
 			cookies := response.Result().Cookies()
 			if len(cookies) != 1 || cookies[0].Secure == insecure {
 				t.Errorf("DISPATCH_INSECURE_COOKIE=%q: /auth/start set %v, want one state cookie with Secure %t", value, cookies, !insecure)

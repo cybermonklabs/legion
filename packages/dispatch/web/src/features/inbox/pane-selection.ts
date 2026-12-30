@@ -488,7 +488,7 @@ export function usePaneSelection({
     const visible = presented.current;
     const address = readAddress(visible);
     if (address === "listed") return;
-    const top = visible[0];
+    const top = visible.find(({ row }) => !answerRecorded(rowId(row)));
     if (
       address === "unlisted" &&
       filter.item === undefined &&
