@@ -520,9 +520,9 @@ func timeAPassOverStoredEvents(t *testing.T) {
 			Changed: []string{"issue", "generation", "source", "tasks"},
 		}},
 		model.Event{IssueKey: new("T-1"), Type: report.TaskChangedEvent, Actor: daemon, Payload: report.TaskChanged{Task: "work"}},
-		model.Event{IssueKey: new("T-1"), Type: "pull_request.finalized", Actor: daemon, Payload: map[string]any{
-			"repository": "acme/widgets", "number": 2, "state": "merged", "base": "main",
-			"head": strings.Repeat("b", 40), "merge": strings.Repeat("c", 40),
+		model.Event{IssueKey: new("T-1"), Type: "pull_request.finalized", Actor: daemon, Payload: model.PullRequestFinalizedEventPayload{
+			Repository: "acme/widgets", Number: 2, State: "merged", Base: "main",
+			Head: strings.Repeat("b", 40), Merge: strings.Repeat("c", 40),
 		}},
 	)
 

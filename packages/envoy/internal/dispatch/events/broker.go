@@ -471,7 +471,7 @@ func Quiet(e model.Event) bool {
 			return true
 		}
 	case model.CheckStateChangedEventType:
-		if quietCheckState(e.Payload) {
+		if quietCheckState(e) {
 			return true
 		}
 	case "artifact.version":
@@ -549,16 +549,9 @@ func quietAskResolution(payload any) bool {
 	}
 }
 
-func quietCheckState(payload any) bool {
-	switch state := payload.(type) {
-	case model.CheckStateChangedEventPayload:
-		return state.Quiet
-	case map[string]any:
-		quiet, _ := state["quiet"].(bool)
-		return quiet
-	default:
-		return false
-	}
+func quietCheckState(e model.Event) bool {
+	state, err := model.CheckStateChanged.Payload(e)
+	return err == nil && state.Quiet
 }
 
 func resolvedPriorityOnly(payload any) bool {

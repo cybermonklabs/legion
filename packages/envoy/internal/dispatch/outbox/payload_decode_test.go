@@ -384,6 +384,7 @@ func TestControllerSourceWithholdingReadsExactStoredMember(t *testing.T) {
 func TestUndecodedPayloadSummaryNamesNoMember(t *testing.T) {
 	t.Parallel()
 	for kind, want := range map[string]string{
+		"controller.feed":  "TEST controller feed",
 		"handoff.recorded": "TEST-1 handoff recorded",
 		"plan.recorded":    "TEST-1 plan recorded",
 		"step.recorded":    "TEST-1 step recorded",
@@ -399,6 +400,35 @@ func TestUndecodedPayloadSummaryNamesNoMember(t *testing.T) {
 			if item.PayloadSummary != want {
 				t.Errorf("%s %s: summary=%q, want %q", kind, raw, item.PayloadSummary, want)
 			}
+		}
+	}
+}
+
+func TestAStoredPayloadSummaryNamesItsMembers(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ kind, raw, want string }{
+		{"handoff.recorded", `{"handoff_id":"h-1","phase":"review","version":2}`, "TEST-1 handoff recorded: review version 2"},
+		{"plan.recorded", `{"id":"p-1","issue":"TEST-1","generation":1,"source":"default","version":null,"tasks":[],"changed":["source"]}`,
+			"TEST-1 plan recorded: generation 1 default"},
+		{"plan.recorded", `{"id":"p-1","issue":"TEST-1","generation":2,"source":"owner","version":3,"tasks":[],"changed":["version"]}`,
+			"TEST-1 plan recorded: generation 2 owner version 3"},
+		{"step.recorded", `{"id":"s-1","issue":"TEST-1","step":3,"kind":"step","role":"tester","result":"failed","returned_to":1,"changed":["result"]}`,
+			"TEST-1 step recorded: tester step 3 failed, back to step 1"},
+		{"step.recorded", `{"id":"s-1","issue":"TEST-1","step":0,"kind":"retro","role":"implementer","result":"","returned_to":null,"changed":["started_at"]}`,
+			"TEST-1 step recorded: retro started"},
+		{"controller.feed", `{"project":"TEST","text":"Created TEST-1: Test issue\nTEST-1 now serves board"}`,
+			"TEST controller feed: Created TEST-1: Test issue"},
+	} {
+		payload, err := model.DecodeEventPayload(tc.kind, []byte(tc.raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		item, err := envelope(model.Event{ID: 42, Type: tc.kind, IssueKey: new("TEST-1"), Project: "TEST", Payload: payload}, "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if item.PayloadSummary != tc.want {
+			t.Errorf("%s %s: summary=%q, want %q", tc.kind, tc.raw, item.PayloadSummary, tc.want)
 		}
 	}
 }
