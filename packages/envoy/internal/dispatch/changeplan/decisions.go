@@ -221,8 +221,11 @@ func (p *planner) target(asked intent) error {
 		return err
 	}
 	kept := 0
+	var shared []string
 	if err := p.keepMatching(candidates, func(key string) {
-		if _, child := p.children[key]; !child {
+		if _, child := p.children[key]; child {
+			shared = append(shared, key)
+		} else {
 			kept++
 		}
 		add(key)
@@ -237,10 +240,31 @@ func (p *planner) target(asked intent) error {
 		return ask("%sI found no issue in %s that fits. Which issues do you mean?", empty, filter.Project)
 	}
 	if kept == 0 {
-		p.empty = append(p.empty, "I found no issue in "+filter.Project+" that fits the issues you describe.")
+		also, err := p.alsoDescribed(shared)
+		if err != nil {
+			return err
+		}
+		if !also {
+			p.empty = append(p.empty, "I found no issue in "+filter.Project+" that fits the issues you describe.")
+		}
 	}
 	p.grouped = !pointed && !asked.mixed
 	return nil
+}
+
+func (p *planner) alsoDescribed(keys []string) (bool, error) {
+	if len(keys) == 0 {
+		return false, nil
+	}
+	questions := map[string]agentloop.Question{}
+	for _, key := range keys {
+		questions["also:"+key] = noul("Leave aside that issue `issues.%s` is a sub-issue that `request` asks to change. Is it also one of the further issues that `request` describes in words, such as by a label, a kind, a subject, a status, a priority or an assignee? Compare its labels, title, status, priority and assignee as they are now.", key)
+	}
+	found, err := p.decide(map[string]any{"issues": p.shown(keys)}, questions)
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(keys, func(key string) bool { return found["also:"+key].Noul > clearly }), nil
 }
 
 func (p *planner) settleTargets(shown []string) (others, parent bool, err error) {

@@ -47,6 +47,7 @@ func TestAnEmptyGroupIsSaidAndNeverReplacedByTheIssueItHangsOn(t *testing.T) {
 		listed      []Issue
 		yes         []string
 		choices     map[string]string
+		scores      map[string]float64
 		want        []string
 		notes       []string
 	}{
@@ -131,6 +132,20 @@ func TestAnEmptyGroupIsSaidAndNeverReplacedByTheIssueItHangsOn(t *testing.T) {
 			choices: map[string]string{"status:" + group: "done"},
 			want:    []string{`{"issue":"DEMO-4","status":"done"}`, `{"issue":"DEMO-5","status":"done"}`},
 		},
+		"a sub-issue that also fits the described group": {
+			words: "close DEMO-2's sub-issues and all docs issues", yes: []string{"op:status", "children", "others", "children:DEMO-2", "DEMO-4", "also:DEMO-4"},
+			children: []Issue{demo("DEMO-4", under(docs))}, listed: []Issue{demo("DEMO-4", under(docs))},
+			choices: map[string]string{"status:" + group: "done"},
+			want:    []string{`{"issue":"DEMO-4","status":"done"}`},
+		},
+		"a sub-issue that only perhaps fits the described group": {
+			words: "close DEMO-2's sub-issues and all security issues", yes: []string{"op:status", "children", "others", "children:DEMO-2", "DEMO-4"},
+			scores:   map[string]float64{"also:DEMO-4": 0.6},
+			children: []Issue{demo("DEMO-4", under(docs))}, listed: []Issue{demo("DEMO-4", under(docs))},
+			choices: map[string]string{"status:" + group: "done"},
+			want:    []string{`{"issue":"DEMO-4","status":"done"}`},
+			notes:   []string{"Left out: I found no issue in DEMO that fits the issues you describe"},
+		},
 		"a filter with no match beside a change that goes on": {
 			words: "make every security issue P1 and close DEMO-3", yes: []string{"op:priority", "op:status", "described", "others", "DEMO-3"},
 			listed:  []Issue{demo("DEMO-4", nil)},
@@ -186,7 +201,7 @@ func TestAnEmptyGroupIsSaidAndNeverReplacedByTheIssueItHangsOn(t *testing.T) {
 				issues = []Issue{demo("DEMO-2", nil), demo("DEMO-3", nil)}
 			}
 			source := hiding{scripted: scripted{
-				issues: board(issues...), listed: tc.listed, yes: yes, choices: tc.choices, notes: &notes,
+				issues: board(issues...), listed: tc.listed, yes: yes, choices: tc.choices, scores: tc.scores, notes: &notes,
 				under: map[string][]Issue{"DEMO-2": tc.children},
 			}, hidden: hidden}
 			if got := planned(t, source, Request{Words: tc.words, Issue: tc.page, Project: "DEMO"}); !slices.Equal(got, tc.want) {
@@ -200,6 +215,9 @@ func TestAnEmptyGroupIsSaidAndNeverReplacedByTheIssueItHangsOn(t *testing.T) {
 			for _, note := range notes {
 				if strings.Contains(note, "DEMO-9") || strings.Contains(note, "DEMO-3 has no") {
 					t.Errorf("note %q tells of an issue the request does not mean or the reader cannot see", note)
+				}
+				if empty := strings.Contains(note, "no blockers") || strings.Contains(note, "no sub-issue") || strings.Contains(note, "fits the issues you describe"); empty && !slices.Contains(tc.notes, note) {
+					t.Errorf("note %q says a group is empty, want only %q", note, tc.notes)
 				}
 			}
 		})
