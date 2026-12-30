@@ -298,7 +298,7 @@ func (h *DeliveryHub) dirtyIssueLocked(g *hubGeneration, key string, p0 bool, no
 
 func (h *DeliveryHub) dirtyBoardsShowingLocked(g *hubGeneration, project string, now time.Time) {
 	for _, view := range g.views {
-		if view.spec.kind == LegionBoardView && view.spec.project != project && (view.reading || view.showsProject(project)) {
+		if view.spec.kind == LegionBoardView && view.spec.project != project && view.showsProject(project) {
 			h.markDirtyLocked(g, view, now, deliveryMarkEvent)
 		}
 	}
