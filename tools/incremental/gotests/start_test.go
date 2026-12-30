@@ -447,10 +447,12 @@ func read(t *testing.T, name string) string {
 	return string(data)
 }
 `})
+	// A go command that is a bash script sets SHLVL where it is not set, and leaves it as it is where it is.
+	environ := append(h.environ(), "GOTESTS_PLUGIN=1", "SHLVL=1")
 	said := func(what string, args ...string) (all map[string]string) {
 		t.Helper()
 		cmd := exec.Command(args[0], args[1:]...)
-		cmd.Dir, cmd.Env = h.root, append(h.environ(), "GOTESTS_PLUGIN=1")
+		cmd.Dir, cmd.Env = h.root, environ
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("%s: %v\n%s", what, err, out)
 		}
@@ -465,7 +467,7 @@ func read(t *testing.T, name string) string {
 	}
 	// The engine hands over what it is told to, and here that is all.
 	engine := []string{program(t), "run", "--watch", "--store", t.TempDir(), "--root", h.root, "--accept", "plug-in"}
-	for _, one := range append(h.environ(), "GOTESTS_PLUGIN=1") {
+	for _, one := range environ {
 		name, _, _ := strings.Cut(one, "=")
 		engine = append(engine, "--give", name)
 	}
