@@ -129,10 +129,29 @@ func TestARoleReplacesTheEarlierOne(t *testing.T) {
 	require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/role", map[string]any{"role": "second"}, &said))
 	require.Equal(t, "first", said["released"])
 	require.Equal(t, []string{"second"}, p.registered(t).Roles)
+}
 
-	p.killProgram(t)
-	p.startProgram(t)
-	require.Equal(t, "second", p.described(t).Role)
+// The listener sees the earlier claim as alive for minutes, so to it the new program must be the same one.
+func TestARoleHoldsAfterARestart(t *testing.T) {
+	p := startPod(t, http.NotFoundHandler())
+	var said map[string]any
+	require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/role", map[string]any{"role": "lead"}, &said))
+	for _, conversation := range []string{hubSession, "conversation-2"} {
+		p.killProgram(t)
+		p.stop()
+		p.startAs(conversation)
+		p.startProgram(t)
+		testwait.Eventually(t, "the program to be connected", func() bool { return p.described(t).Connected })
+		// The answer comes after the registration, which claims the role again.
+		require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/subscribe", map[string]any{"topics": []string{team}}, &said))
+		require.NotContains(t, said, "registration_error")
+		require.Equal(t, "lead", p.described(t).Role, "the role is lost in %s", conversation)
+		status, answer := p.call(t, http.MethodGet, "/v1/roles/lead", nil)
+		require.Equal(t, http.StatusOK, status, "%s", answer)
+		var holder listenerwire.RoleHolder
+		require.NoError(t, json.Unmarshal(answer, &holder))
+		require.Equal(t, conversation, holder.Holder)
+	}
 }
 
 func TestTheInboxNamesTheSenderAndTheState(t *testing.T) {
