@@ -339,6 +339,8 @@ func parkStopActor(fact intake.DispatchIssue) string {
 		return record.StopActorController
 	case fact.ActorSession != "" && stopSeq(fact) > 0:
 		return record.StopActorOf("session", fact.ActorSession, false)
+	case !fact.DaemonActor:
+		return "app:control"
 	}
 	return record.StopActorUnnamed
 }
