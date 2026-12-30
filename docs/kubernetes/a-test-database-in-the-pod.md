@@ -110,6 +110,12 @@ Then:
   The DSN's own role is among what can be lost, and `start()` creates it again, so the server heals itself; a test's rows do not.
   Nothing here is a database to keep anything in.
 
+- A kill of the whole container can leave **a cluster that never starts again**:
+  the cluster also runs `full_page_writes=off`, so pages that were not on disk yet can be lost, and its crash recovery then stops at each start (`FATAL: invalid page in block …`, then `startup process failure`).
+  A start that finds this in the server's own output moves the cluster to `data.broken`, deletes it, starts a new empty one that serves the same DSN, and says so in one line of `$LEGION_TEST_PG_LOG` and of the `roles` container's log: `legion-testpg: the crash recovery of the cluster in <data directory> failed, so a new cluster replaced it and the databases it held are lost`.
+  A start that a bound cuts there goes on at the next tick.
+  A start that fails for any other reason keeps the cluster and its databases.
+
 - The daemon's **image probe proves it under the runtime a pod runs on**:
   for a deployment that sets the key, the probe Sandbox's `legion probe-image` carries `--test-postgres <its own
   volume>`, which runs `legion-testpg check` and `ensure`, makes and drops a database through the DSN every role is told, and stops the server.
