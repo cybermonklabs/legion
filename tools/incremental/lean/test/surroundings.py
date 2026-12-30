@@ -427,15 +427,17 @@ PEEKS = (
   Lean.logInfo m!"an older one: {{decide ((there.splitOn "{}").length > 1)}}"
 """
 ).format
-WAIT = """for _ in [0:600] do
-      if is_so then
-        break
-      is_so ← {}
-      if !is_so then
-        IO.sleep 100
-    unless is_so do
-      throwError "{}"
-""".format
+# Whether some process of this user has the file at this path open.
+IS_OPEN = """def isOpen (path : System.FilePath) : IO Bool := do
+  let there ← IO.FS.realPath path
+  for process in ← System.FilePath.readDir "/proc" do
+    if let .ok all ← (System.FilePath.readDir (process.path / "fd")).toBaseIO then
+      for one in all do
+        if let .ok led ← (IO.FS.realPath one.path).toBaseIO then
+          if led == there then
+            return true
+  return false
+"""
 
 
 def late(name, *peeks):
@@ -449,16 +451,30 @@ def peeks(what, steps, acts, **settings):
     return Case(what, files(**{"Garden/Late.lean": late("late_one", *acts)}, **looks_for("late_none")), steps(both), first=[fill], lake=False, found_by=("files",), **settings)
 
 
-def changes_meanwhile(what, look, was, change, place, because, **more):
-    """A case in which compile-time code of `Reader` looks at something and does not end before it is something else, and that of
-    `Writer`, once `Reader` has looked, renames a file to `place`, which no record tells. So that changes while `Reader` compiles,
-    whichever of the two is faster, and nothing else that `Reader` looks at does. Both do so only where `box/now` is there, and only
-    as long as `look` gives what it gave at first."""
-    begins = f"let look : IO String := {look}\n  let first ← look\n"
-    is_first = f'if first == "{was}" && (← System.FilePath.pathExists "box/now") then\n    let mut is_so := false\n    '
-    reader = WITH + begins + "  Lean.logInfo first\n  " + is_first + 'IO.FS.writeFile "box/read" ""\n    ' + WAIT("(· != first) <$> look", "nobody changed it")
-    writer = WITH + begins + "  " + is_first + WAIT('System.FilePath.pathExists "box/read"', "nobody looked at it")
-    writer += f'    IO.FS.writeFile "aside" "new"\n    IO.FS.rename "aside" "{place}"\n'
+def changes_meanwhile(what, look, was, change, place, because, fault="during", **more):
+    """A case in which compile-time code of `Reader` looks at something, opens `box/now` and does not end for 10 s, and that of
+    `Writer`, once somebody has `box/now` open, renames a file to `place`, which no record tells. So that changes while `Reader`
+    compiles, whichever of the two is faster. `Reader` writes nothing and looks once only, so that its record holds all that it did,
+    and nothing but that change can have it compile again. Both do so only where `box/now` is there, and only as long as `look`
+    gives what it gave at first."""
+    begins = f"run_cmd do\n  let look : IO String := {look}\n  let first ← look\n"
+    is_first = f'  if first == "{was}" && (← System.FilePath.pathExists "box/now") then\n'
+    reader = f'import Lean.Elab.Command\n\n{begins}  Lean.logInfo first\n{is_first}    let hand ← IO.FS.Handle.mk "box/now" .read\n    IO.sleep 10000\n    discard <| hand.getLine\n'
+    writer = f"""import Lean.Elab.Command
+
+{IS_OPEN}
+{begins}{is_first}    let mut is_so := false
+    for _ in [0:600] do
+      if is_so then
+        break
+      is_so ← isOpen "box/now"
+      if !is_so then
+        IO.sleep 100
+    unless is_so do
+      throwError "nobody opened it"
+    IO.FS.writeFile "aside" "new"
+    IO.FS.rename "aside" "{place}"
+"""
     return Case(
         what,
         files(**{"Garden/Reader.lean": reader, "Garden/Writer.lean": writer}) | more,
@@ -472,7 +488,7 @@ def changes_meanwhile(what, look, was, change, place, because, **more):
         kept={"nor now": ("Garden.A", "Garden.B", "Garden.Reader", "Garden.Writer")},
         # as in `written-beside`
         lake=False,
-        found_by=("during",),
+        found_by=(fault,),
     )
 
 
@@ -864,6 +880,8 @@ CASES = {
         write("late", "new"),
         "late",
         "",
+        # Lean's record says that nothing was there, so only what does not ask for it before the end misses the change.
+        fault="late",
     ),
     "outside": Case(
         "a module reads a file above the project",

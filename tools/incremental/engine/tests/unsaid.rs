@@ -5,7 +5,7 @@ mod common;
 
 use common::*;
 use incremental::drive::{End, drive};
-use incremental::message::{Answer, Asked, Complete, Ended, Question, Ran};
+use incremental::message::{Answer, Asked, Complete, Ended, Question, Ran, Seen, Unit};
 use incremental::place::Below;
 use incremental::world::World;
 use std::cell::{Cell, RefCell};
@@ -513,7 +513,7 @@ fn a_round_starts_only_who_did_not_run() {
                 }
                 asks(&scratch, name, &file("gives.src"))
             }
-            "moves" => Ran { complete: Complete::No("it moves a file".into()), ..moves(&scratch, name) },
+            "moves" | "partly" => Ran { complete: Complete::No("it moves a file".into()), ..moves(&scratch, name) },
             "unseen" => Ran { observed_by: None, ..moves(&scratch, name) },
             "itself" => {
                 let there = file("itself/new");
@@ -526,9 +526,12 @@ fn a_round_starts_only_who_did_not_run() {
             }
         }
     };
-    let each = ["moves", "unseen", "itself", "fails", "beside", "gives"];
+    let each = ["moves", "partly", "unseen", "itself", "fails", "beside", "gives"];
+    let list = vec![Seen::Got(own("list", "m"), Answer::Found("1".to_owned()))];
     let units = vec![
         unit("moves"),
+        // Nobody says what of this list a run used whose record may miss something.
+        Unit { sees: Some(list), ..unit("partly") },
         unit("unseen"),
         unit("itself"),
         unit("fails"),
@@ -542,7 +545,7 @@ fn a_round_starts_only_who_did_not_run() {
         scratch.write("gives.src", gives);
         scratch.write("each.src", each_src);
         count.set(count.get() + 1);
-        for name in ["moves", "unseen", "itself"] {
+        for name in ["moves", "partly", "unseen", "itself"] {
             scratch.write(&format!("{name}/old"), &count.get().to_string());
         }
         later();
@@ -556,8 +559,8 @@ fn a_round_starts_only_who_did_not_run() {
         let (ends, ran) = run(&turn.to_string(), &format!("{turn}"));
         let times = |name: &str| ran.iter().filter(|one| *one == name).count();
         let what = format!("turn {turn}: {ran:?} {ends:?}");
-        assert_eq!((each.map(times), times("lists")), ([1; 6], 1), "{what}");
-        assert!(["moves", "unseen", "itself"].iter().all(|name| matches!(ends[*name], End::Ran(..))), "{what}");
+        assert_eq!((each.map(times), times("lists")), ([1; 7], 1), "{what}");
+        assert!(each[..4].iter().all(|name| matches!(ends[*name], End::Ran(..))), "{what}");
         assert!(matches!(&ends["fails"], End::Failed(_, word) if word == "start 1"), "{what}");
         assert_eq!((scratch.read("out/lists"), scratch.read("out/beside")), (now(), before), "{what}");
         // With nothing given, and nothing changed that `beside` read but the directory.
