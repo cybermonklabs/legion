@@ -1,6 +1,7 @@
 import { afterEach, expect, jest, onTestFinished, spyOn, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { NoRelaySubjectError } from "@legion/envoy-client/relay-registration";
 import { createEnvoyClient, EnvoyApiError } from "@legion/envoy-client/transport";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -489,6 +490,179 @@ test("a host that stops while a 503 claim waits to be made again claims no more 
 
   expect(claims).toBe(1);
   expect(steps).not.toContain("stop");
+});
+
+const refusedConnection = (): Error =>
+  Object.assign(new TypeError("Unable to connect. Is the computer able to access the url?"), {
+    code: "ECONNREFUSED",
+  });
+const timedOutRequest = (): Error => new DOMException("The operation timed out.", "TimeoutError");
+const claimNotWritten = (): Response =>
+  Response.json(
+    { error: "envoy: the role claim was not written", code: "role_claim_not_written" },
+    { status: 503 }
+  );
+
+async function claimFailure(...answers: (() => Error | Response)[]): Promise<Error> {
+  const client = createEnvoyClient({
+    baseUrl: "http://listener.test",
+    fetch: async () => {
+      const answer = (answers.length > 1 ? answers.shift() : answers[0])?.();
+      if (answer instanceof Response) return answer;
+      throw answer;
+    },
+  });
+  let failure: Error | undefined;
+  void client
+    .setRole({ sessionID: "ses_claim", role: claimToken, retryUnansweredConditionally: true })
+    .catch((error: Error) => {
+      failure = error;
+    });
+  await turnsUntil("the claim to fail", () => failure !== undefined, {
+    each: () => jest.advanceTimersByTime(50),
+  });
+  if (failure === undefined) throw new Error("the claim did not fail");
+  return failure;
+}
+
+const DID_NOT_LAND: readonly (readonly [string, () => Promise<Error>])[] = [
+  ["a refused connection", () => claimFailure(refusedConnection)],
+  ["a request that timed out", () => claimFailure(timedOutRequest)],
+  [
+    "a refused connection after a claim that was not written",
+    () => claimFailure(claimNotWritten, refusedConnection),
+  ],
+  [
+    "a registration with no relay subject",
+    async () => new NoRelaySubjectError("this session has no relay subject"),
+  ],
+  ["a registration answered 503", async () => claimAnswered503()],
+];
+
+for (const [cause, failureOf] of DID_NOT_LAND) {
+  test(`a claim that met ${cause}, itself or as the cause of its failure, is made again after 1, 2, 4, 8, 16 and then 30 s, each failed try on one line with its reason`, async () => {
+    jest.useFakeTimers();
+    const failure = await failureOf();
+    const triedAt: number[] = [];
+    const reasons: string[] = [];
+    const lines: string[] = [];
+    let ended = false;
+    const claimed = claimRoleAgainOnBusy(
+      async () => {
+        triedAt.push(Date.now());
+        if (triedAt.length > 8) return;
+        const thrown =
+          triedAt.length % 2 === 0
+            ? new Error(`try ${triedAt.length} registered nothing`, { cause: failure })
+            : failure;
+        reasons.push(thrown.message);
+        throw thrown;
+      },
+      roleClaimWords(claimToken),
+      { log: (line) => lines.push(line) }
+    ).finally(() => {
+      ended = true;
+    });
+    await Promise.all([
+      claimed,
+      turnsUntil("the claim to end", () => ended, {
+        state: () => `${triedAt.length} tries`,
+        each: () => jest.advanceTimersToNextTimer(),
+      }),
+    ]);
+
+    expect(triedAt.slice(1).map((at, index) => at - (triedAt[index] ?? 0))).toEqual([
+      1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000, 30_000,
+    ]);
+    expect(lines).toHaveLength(reasons.length);
+    for (const [index, reason] of reasons.entries()) expect(lines[index]).toContain(reason);
+  });
+}
+
+for (const status of [400, 401, 403, 404, 409, 500]) {
+  test(`a claim whose registration was answered ${status} ends at its first try`, async () => {
+    const refused = new Error("the session is not registered", {
+      cause: new EnvoyApiError({
+        method: "POST",
+        url: "http://listener.test/v1/interests/subscribe",
+        status,
+        responseBody: JSON.stringify({ error: "envoy: the registration was refused" }),
+      }),
+    });
+    const lines: string[] = [];
+    let tries = 0;
+    await expect(
+      claimRoleAgainOnBusy(
+        async () => {
+          tries++;
+          throw refused;
+        },
+        roleClaimWords(claimToken),
+        { log: (line) => lines.push(line), firstDelayMs: 1 }
+      )
+    ).rejects.toBe(refused);
+    expect(tries).toBe(1);
+    expect(lines).toEqual([]);
+  });
+}
+
+function claimsAfterFailedRegistration(answer: (path: string, tries: number) => Response) {
+  const asked: string[] = [];
+  let tries = 0;
+  const client = createEnvoyClient({
+    baseUrl: "http://listener.test",
+    fetch: async (input) => {
+      const { pathname } = new URL(input.toString());
+      asked.push(pathname);
+      return answer(pathname, tries);
+    },
+  });
+  const claims: boolean[] = [];
+  const ended = claimRoleAgainOnBusy(
+    async (retryState) => {
+      if (++tries === 1) throw new NoRelaySubjectError("this session has no relay subject");
+      const { claimed } = await client.setRole({
+        sessionID: "ses_claim",
+        role: claimToken,
+        retryUnansweredConditionally: true,
+        retryState,
+      });
+      claims.push(claimed);
+    },
+    roleClaimWords(claimToken),
+    { log: () => {}, firstDelayMs: 1 }
+  );
+  return { asked, claims, ended };
+}
+
+test("a claim whose first try failed before it asked for the role asks, when made again, only for a role that no other session took", async () => {
+  const run = claimsAfterFailedRegistration((path) =>
+    path === "/v1/roles/set-if-holder"
+      ? Response.json(
+          { error: "the role is held", role: claimToken, holder: "ses_other" },
+          { status: 409 }
+        )
+      : Response.json({ error: "this claim takes the role" }, { status: 418 })
+  );
+  await run.ended;
+  expect(run.asked).toEqual(["/v1/roles/set-if-holder"]);
+  expect(run.claims).toEqual([false]);
+});
+
+test("a claim made again at a listener without conditional claims asks for one once", async () => {
+  const run = claimsAfterFailedRegistration((path, tries) => {
+    if (path === "/v1/roles/set-if-holder") return new Response(null, { status: 405 });
+    if (tries < 3) return Response.json({ error: "envoy: the bus is full" }, { status: 503 });
+    return Response.json({
+      session_id: "ses_claim",
+      machine_id: "test",
+      dir: "/work",
+      topics: [`notifications.role.${claimToken}`],
+    });
+  });
+  await run.ended;
+  expect(run.asked.filter((path) => path === "/v1/roles/set-if-holder")).toHaveLength(1);
+  expect(run.claims).toEqual([true]);
 });
 
 // If this test fails because it is brittle, delete it.
