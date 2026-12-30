@@ -203,8 +203,7 @@ function takesFocusedAppend(
   next: string
 ): field is HTMLTextAreaElement {
   return (
-    field !== null &&
-    field.isConnected &&
+    field?.isConnected === true &&
     field.ownerDocument.activeElement === field &&
     field.ownerDocument.hasFocus() &&
     field.ownerDocument.visibilityState !== "hidden" &&

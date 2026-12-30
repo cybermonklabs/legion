@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  A write keeps the whole count of an agent's open asks, last activity and unread replies, and the whole
+  roster, whoever makes it: the fourteen trigger functions behind these values run as the owner of the
+  tables. With the writer's rights they would count only the rows that row-level security shows the writer,
+  and PostgreSQL would refuse such a write to a server whose requests run as `dispatch_app`. No server's
+  requests do yet, so today every value stays as it was.
+
+  A write on a connection where another role has made temporary tables of the same names is refused. Open a new
+  connection after that refusal, because `SET ROLE` does not change who owns an existing temporary table.
+time: 2026-12-29T12:25:28Z
+custom:
+  Issue: INFRA-7293

@@ -88,7 +88,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
     A read-only editor's `setMarkdown`, the collab sync and the headless engine still read all of them.
 
 28. Editors that write no marks of Proof's own.
-    `src/lib.ts`'s `proofMarks` option (true by default): set to `false`, the editor installs neither `authoredTrackerPlugin`, nor `markPopoverPlugin` and `arrowCommentPlugin`, nor `dispatchActionBarPlugin`, and registers no popover hook.
+    `src/lib.ts`'s `proofMarks` option (true by default): set to `false`, the editor installs neither `authoredTrackerPlugin` nor `dispatchActionBarPlugin`.
     So it offers no Comment, Suggest or Ask on a selection and writes no mark from one, records no authorship on what a person types, and its `commentOnSelection` answers false; `CreateProofEditorOptions` and `commentOnSelection`'s comment say so.
     Dispatch sets it for a priority's description, which it saves as markdown; `tests/proof-marks.test.ts` holds both settings.
 
@@ -201,7 +201,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
     The direct `handleKeyDown` asks `menuKeyDown` before the ask guard; an Undo or Redo key goes before both, through the wrapper that 66 names.
     The handle adds `setInsertHost`, `resolvePendingPicture` (using the editor's `parserCtx`), `removePendingPicture` and `insertPendingPicture`.
     `src/lib.ts` re-exports `EditorInsertHost`, `FileInsertion`, `PendingPicture` and `RetryPlace`.
-    `src/lib.css` positions and styles the editor menu, its gutter buttons and the link address box (`.proof-link-box`).
+    `src/lib.css` positions the editor menu, its gutter buttons and the link address box (`.proof-link-box`), draws the link address box's frame, and keeps the touch spacing of the menu rows and of the link address box; the controls take their look from `@legion/design/dom` (97).
     `src/block-schema.ts` exports `elementVersions`, which `./link-box` reads to find whether the editor may create the link mark.
 
 66. Shared Undo in `src/lib.ts`, through `./shared-undo`.
@@ -247,6 +247,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
 71. `src/lib.ts` installs `caretThroughTheirChangesPlugin` from `./caret-through-their-changes`.
 
 72. `src/lib.ts` installs `caretBeforeEnterPlugin` from `./caret-before-enter`, and right after it `caretOnFocusPlugin` from `./caret-on-focus`.
+    Behind them it installs `breakBeforeTheLastKeymap` from `./break-before-the-last`.
 
 73. `src/dispatch-action-bar.ts` offers Define beside Comment, Suggest and Ask where the host passes `onDefine`, on every access and only for a selection that holds text: it writes no mark, calls `onDefine` through `ActionBarController.act` and keeps the bar hidden over that selection until it changes, while on a view only read its `mousedown` listener on the editable takes a press inside that selection as a press on words (`pressOnDefinedWords` from `./define-press`); `positionBar` keeps the bar inside the editor's own column where it fits there; and its exported `defineSelection`, which `src/lib.ts` exposes on the handle beside its `onDefine` option, reads the page's selection first (`selectionToDefine` from `./define-press`) and takes the same path, with `tests/define-selection.test.ts` holding both.
 
@@ -358,6 +359,15 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
 96. `src/lib.ts` installs `dispatchLinkOpenPlugin` when the host supplies an opener, in place of the fork's hover action card.
     The editor interprets the gesture and the host chooses the destination.
     `src/lib.css` omits the fork's hover action card styles.
+
+97. `src/dispatch-action-bar.ts` builds the selection bar's buttons with `createButton` from `@legion/design/dom` in the `selection-bar` look, and `src/lib.css` drops the rules that drew them (`.dispatch-action-bar button`, its `:hover` and its `[data-touch="true"]` form).
+    `src/lib.css` keeps the position and layer of the editor menu and its gutter buttons, takes the link address box's colours from the design roles `--color-surface`, `--color-text` and `--color-border`, and drops the rules that drew the menu, its items, the buttons, and the link address box's label, input and buttons.
+    For a coarse pointer it keeps the menu rows at least 44 px tall at every width, and from 48rem it puts 16 px between the link address box's field and its buttons, so their touch areas stay apart.
+
+98. The editor without the fork's mark popover.
+    `src/lib.ts` installs neither `markPopoverPlugin` nor `arrowCommentPlugin`, which the fork installs for an editor with no `onMarkClick` and no `onMarkHover`, and registers no `window.proof` hook.
+    The fork's `src/dispatch-popover-hook.ts` is not copied, `src/lib.css` omits the rules of the popover and of its strip on a phone, and `MarkAction` in `src/dispatch-marks.ts` omits the popover's acts.
+    The selection bar is the only thing that the editor offers on selected words.
 
 ## The two micromark copies
 

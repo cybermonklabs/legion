@@ -28,7 +28,7 @@ var myAgentRootIsDirect = `
 var (
 	myAgentDismissedRootsHead = inboxsql.MyAgentMarks + `
 	roots as (
-		select d.message_id as root_id, d.dismissed_at
+		select d.message_id as root_id, d.dismissed_at, d.muted
 		from user_agent_thread_dismissed d
 		where d.login = $1
 		  and ` + myAgentRootIsDirect
@@ -91,7 +91,7 @@ func (s *server) scanMyAgentRows(rows pgx.Rows, counted bool) ([]displaymodel.My
 		if counted {
 			extra = append(extra, &total)
 		}
-		row, err := scanMyAgentRow(rows, s.deps.Origins, extra...)
+		row, err := scanMyAgentRow(rows, s.Deps.Origins, extra...)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -111,7 +111,7 @@ func scanMyAgentRow(scanned pgx.Row, origins text.Origins, extra ...any) (displa
 	if err := scanned.Scan(append([]any{
 		&row.ThreadID, &session, &repliedAt, &row.DismissedAt, &subject,
 		&row.Reply.ID, &author, &body, &row.Reply.CreatedAt,
-		&row.UnreadCount, &row.UnreadReplyIDs,
+		&row.UnreadCount, &row.UnreadReplyIDs, &row.Muted,
 	}, extra...)...); err != nil {
 		return displaymodel.MyReplyRow{}, fmt.Errorf("scan my agent thread: %w", err)
 	}

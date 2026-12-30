@@ -53,6 +53,9 @@ if [[ $command == query ]]; then
   [[ $format == streamed_jsonproto && $(<"$query_file") == '//...' ]]
   read -r _ version < bazel/query-input.py
   printf '{"type":"RULE","rule":{"name":"//a:%s_test","ruleClass":"sh_test"}}\n' "$version"
+  if [[ ${MOVE_GRAPH:-} == "$version" ]]; then
+    printf '{"type":"RULE","rule":{"name":"//pkg:middle","ruleClass":"sh_test"}}\n'
+  fi
 fi
 STUB
 chmod +x "$work/bazel"
@@ -118,6 +121,7 @@ finding_base=$(git -C "$root" rev-parse HEAD)
 cat > "$root/bazel/test-inventory.sh" <<'INVENTORY'
 #!/usr/bin/env bash
 set -euo pipefail
+printf '%s:%s\n' "${PWD##*/}" "$(<bazel/slow_tests.py)" >> "$RULE_LOG.checker"
 rules= base_rules=
 while (( $# )); do
   case $1 in
@@ -144,24 +148,39 @@ echo "test inventory: complete"
 exit 1
 INVENTORY
 
+sed 's|bazel/sh/timed_service.bzl|bazel/sh/defs.bzl|' "$script_dir/bazel_patterns.py" > "$root/bazel/bazel_patterns.py"
+printf 'original\n' > "$root/bazel/slow_tests.py"
+git -C "$root" add bazel/slow_tests.py
 git -C "$root" commit -q -am "base with saved comparison graph support"
 base=$(git -C "$root" rev-parse HEAD)
+printf 'reviewed\n' > "$root/bazel/slow_tests.py"
+git -C "$root" commit -q -am "teach the checker to count moved shards"
+reviewed=$(git -C "$root" rev-parse HEAD)
+reviewed_blob=$(git -C "$root" rev-parse HEAD:bazel/slow_tests.py)
+printf 'candidate\n' > "$root/bazel/slow_tests.py"
+cp "$script_dir/bazel_patterns.py" "$root/bazel/"
 
 cat > "$root/bazel/test-inventory.sh" <<'INVENTORY'
 #!/usr/bin/env bash
 set -euo pipefail
+printf '%s:%s\n' "${PWD##*/}" "$(<bazel/slow_tests.py)" >> "$RULE_LOG.checker"
+printf '%s\n' "$#" > "$RULE_LOG.count"
+python3 -c 'import sys; sys.path.insert(0, "bazel"); import bazel_patterns'
+if [[ ${EDIT_DURING_INVENTORY:-} == yes ]]; then
+  printf 'changed\n' >> bazel/query-input.py
+fi
 "$BAZEL" build //a:tool
 : > "$LEGION_INVENTORY_FINDINGS"
 echo "test inventory: complete"
 INVENTORY
 printf '# candidate\n' > "$root/bazel/query-input.py"
 git -C "$root" commit -q -am "change the checker"
-printf '# dirty\n' > "$root/bazel/query-input.py"
 
 : > "$STUB_LOG"
 : > "$RULE_LOG"
 status=0
-output=$(env -u LEGION_TARGET_BAZEL -u LEGION_INVENTORY_BAZEL BAZEL="$work/bazel" LEGION_BASE_SHA="$base" \
+output=$(env -u LEGION_TARGET_BAZEL -u LEGION_INVENTORY_BAZEL -u PYTHONDONTWRITEBYTECODE -u PYTHONPYCACHEPREFIX \
+  BAZEL="$work/bazel" LEGION_BASE_SHA="$base" \
   bash "$root/bazel/check-inventory.sh" 2>&1) || status=$?
 
 commands() { awk -F '\t' -v tree="$1" '$1 == tree && $2 != "clean" { print $2 }' "$STUB_LOG" | LC_ALL=C sort | paste -sd ' ' -; }
@@ -171,6 +190,8 @@ scratch_cache() { [[ $1 == "$TMPDIR/"* ]] && echo true || echo false; }
 echo "case: a change to a checker file"
 check "the base tree's graph query and checker both run Bazel" "$(is "$(commands base-tree)" "build info query")"
 check "the current checker runs in the candidate checkout without querying again" "$(is "$(commands candidate)" build)"
+check "the clean candidate reuses both graphs from the reader that names bazel/sh/defs.bzl" "$(is "$(<"$RULE_LOG.count")" 4)"
+check "importing a checker module leaves no new files in the candidate" "$(is "$(git -C "$root" ls-files --others)" "")"
 check "the candidate's snapshot is queried and replayed" "$(is "$(commands head-tree)" "build info query")"
 check "both replays read the committed graphs for their own tree and the comparison base" \
   "$(is "$(LC_ALL=C sort "$RULE_LOG")" $'base-tree\t//a:base_test\t//a:base_test\nhead-tree\t//a:candidate_test\t//a:base_test')"
@@ -180,6 +201,83 @@ check "the candidate names the shared contents cache" "$(is "$(caches candidate)
 check "the candidate's snapshot names the shared contents cache" "$(is "$(caches head-tree)" shared)"
 check "a finding that names Bazel is the same finding in both trees" "$(is "$status" 0)"
 check "the base tree's contents cache is deleted" "$(is "$(ls -A "$TMPDIR")" "")"
+[[ $FAIL == 0 ]] || printf '%s\n' "$output"
+
+echo "case: the candidate has a pointer and the graph checkout can expand it"
+printf 'bazel/query-input.py filter=lfs\n' > "$root/.git/info/attributes"
+git -C "$root" config filter.lfs.smudge 'if test "${GIT_LFS_SKIP_SMUDGE:-}" = 1; then cat; else sed s/candidate/materialized/; fi'
+git -C "$root" config filter.lfs.clean 'sed s/materialized/candidate/'
+git -C "$root" diff --quiet HEAD --
+: > "$RULE_LOG"
+status=0
+output=$(env -u GIT_LFS_SKIP_SMUDGE -u LEGION_TARGET_BAZEL -u LEGION_INVENTORY_BAZEL BAZEL="$work/bazel" LEGION_BASE_SHA="$base" \
+  bash "$root/bazel/check-inventory.sh" 2>&1) || status=$?
+check "the graph checkout keeps the candidate pointer" "$(is "$(grep -c 'head-tree.*//a:candidate_test' "$RULE_LOG")" 1)"
+check "a filtered candidate uses a fresh graph" "$(is "$(<"$RULE_LOG.count")" 0)"
+check "the filtered candidate still passes inventory" "$(is "$status" 0)"
+rm "$root/.git/info/attributes"
+git -C "$root" config --remove-section filter.lfs
+
+echo "case: Bazel ignores directories, not files with the same names"
+mkdir -p "$root/bazel/node_modules" "$root/.jj" "$root/.worktrees"
+touch "$root/bazel/node_modules/input" "$root/.jj/input" "$root/.worktrees/input"
+status=0
+output=$(env -u LEGION_TARGET_BAZEL -u LEGION_INVENTORY_BAZEL BAZEL="$work/bazel" LEGION_BASE_SHA="$base" \
+  bash "$root/bazel/check-inventory.sh" 2>&1) || status=$?
+check "files under excluded directories allow reuse of both graphs" "$(is "$(<"$RULE_LOG.count")" 4)"
+check "the candidate with excluded directories passes" "$(is "$status" 0)"
+rm "$root/bazel/node_modules/input" "$root/.jj/input" "$root/.worktrees/input"
+rmdir "$root/bazel/node_modules" "$root/.jj" "$root/.worktrees"
+
+echo "case: an index flag can hide an edit from Git"
+for flag in assume-unchanged skip-worktree; do
+  git -C "$root" update-index "--$flag" bazel/query-input.py
+  printf 'changed\n' >> "$root/bazel/query-input.py"
+  git -C "$root" diff --quiet HEAD --
+  : > "$RULE_LOG.count"
+  status=0
+  output=$(env -u LEGION_TARGET_BAZEL -u LEGION_INVENTORY_BAZEL BAZEL="$work/bazel" LEGION_BASE_SHA="$base" \
+    bash "$root/bazel/check-inventory.sh" 2>&1) || status=$?
+  check "$flag prevents graph reuse" "$(is "$(<"$RULE_LOG.count")" 0)"
+  check "the candidate with $flag can still run its own query" "$(is "$status" 0)"
+  git -C "$root" update-index "--no-$flag" bazel/query-input.py
+  git -C "$root" restore -- bazel/query-input.py
+done
+
+echo "case: a file ignored by Git can change a Bazel glob"
+mkdir -p "$root/bazel/__pycache__"
+for extra in extra.LOCAL.foo_test.go bazel/__pycache__/example.pyc bazel/node_modules .jj .worktrees; do
+  printf '/%s\n' "$extra" >> "$root/.git/info/exclude"
+  touch "$root/$extra"
+  : > "$RULE_LOG.count"
+  status=0
+  output=$(env -u LEGION_TARGET_BAZEL -u LEGION_INVENTORY_BAZEL BAZEL="$work/bazel" LEGION_BASE_SHA="$base" \
+    bash "$root/bazel/check-inventory.sh" 2>&1) || status=$?
+  check "Git status ignores $extra" "$(is "$(git -C "$root" status --porcelain)" '')"
+  check "$extra prevents graph reuse" "$(is "$(<"$RULE_LOG.count")" 0)"
+  check "the candidate with $extra can still run its own query" "$(is "$status" 0)"
+  rm "$root/$extra"
+done
+
+echo "case: an edit during the candidate inventory invalidates the saved graph"
+status=0
+output=$(env -u LEGION_TARGET_BAZEL -u LEGION_INVENTORY_BAZEL BAZEL="$work/bazel" LEGION_BASE_SHA="$base" \
+  EDIT_DURING_INVENTORY=yes bash "$root/bazel/check-inventory.sh" 2>&1) || status=$?
+check "the candidate started with both saved graphs" "$(is "$(<"$RULE_LOG.count")" 4)"
+check "the checker refuses the stale result" "$(is "$status" 1)"
+check "the checker explains the change" "$(is "$(grep -c 'candidate changed during inventory' <<< "$output")" 1)"
+
+echo "case: the working tree no longer matches the captured candidate"
+printf '# dirty\n' > "$root/bazel/query-input.py"
+: > "$RULE_LOG"
+: > "$RULE_LOG.count"
+status=0
+output=$(env -u LEGION_TARGET_BAZEL -u LEGION_INVENTORY_BAZEL BAZEL="$work/bazel" LEGION_BASE_SHA="$base" \
+  bash "$root/bazel/check-inventory.sh" 2>&1) || status=$?
+check "the dirty candidate runs without saved graphs" "$(is "$(<"$RULE_LOG.count")" 0)"
+check "the committed replays still use the captured candidate and comparison base" \
+  "$(is "$(LC_ALL=C sort "$RULE_LOG")" $'base-tree\t//a:base_test\t//a:base_test\nhead-tree\t//a:candidate_test\t//a:base_test')"
+check "checking the working tree still succeeds" "$(is "$status" 0)"
 [[ $FAIL == 0 ]] || printf '%s\n' "$output"
 
 echo "case: an older base's checker uses the trusted compiler and queries its own comparison graph"
@@ -215,5 +313,145 @@ check "the check names the base whose inventory writes no records" "$(contains "
 check "no inventory runs" "$(is "$(grep -c '^::group::Test inventory on' <<< "$output" || true)" 0)"
 check "the check fails" "$(is "$status" 1)"
 [[ $FAIL == 0 ]] || printf '%s\n' "$output"
+
+echo "case: two moves between passed inventories"
+moves=$work/moves
+mkdir -p "$moves/bazel"
+cp "$script_dir/"{check-inventory.sh,bazel_patterns.py,ratchet_moves.py,size_ratchet.py,slow_tests.py} "$moves/bazel/"
+git -C "$moves" init -q
+git -C "$moves" config user.email test@example.com
+git -C "$moves" config user.name test
+cat > "$moves/bazel/test-inventory.sh" <<'INVENTORY'
+set -eu
+: > "$LEGION_INVENTORY_FINDINGS"
+if grep -q '^//pkg:last' bazel/test-size-exceptions.tsv; then
+  if grep -q 'middle' bazel/test-size-exceptions.tsv; then echo 'unresolved source: middle'; exit 1; fi
+  grep -Fxq $'//pkg:last\tmedium\tmoderate\t300\t//pkg:first' bazel/test-size-exceptions.tsv
+  grep -Fxq $'//pkg:last\t-\t-\tmoved from //pkg:first' bazel/slow-tests.tsv
+  echo checked >> "$RULE_LOG.moves"
+fi
+echo "test inventory: complete"
+INVENTORY
+move_row() {
+  printf '//pkg:%s\tmedium\tmoderate\t%s\t//pkg:%s\n' "$1" "${3:-300}" "$2" >> "$moves/bazel/test-size-exceptions.tsv"
+  printf '//pkg:%s\t-\t-\tmoved from //pkg:%s\n' "$1" "$2" >> "$moves/bazel/slow-tests.tsv"
+}
+move_commit() {
+  git -C "$moves" add bazel
+  git -C "$moves" commit -qm "$1"
+  git -C "$moves" rev-parse HEAD
+}
+move_check() {
+  : > "$RULE_LOG.moves"
+  status=0
+  output=$(env BAZEL="$work/bazel" LEGION_BASE_SHA="$move_base" GITHUB_REF=refs/heads/main \
+    GITHUB_EVENT_NAME="${1:-push}" LEGION_BASE_KIND=merged-range bash "$moves/bazel/check-inventory.sh" 2>&1) || status=$?
+  checked=$(wc -l < "$RULE_LOG.moves")
+}
+printf '# base\n' > "$moves/bazel/query-input.py"
+printf '//pkg:first\tmedium\tmoderate\t300\n' > "$moves/bazel/test-size-exceptions.tsv"
+: > "$moves/bazel/slow-tests.tsv"
+move_base=$(move_commit first)
+for mode in changed ambiguous missing paired; do
+  git -C "$moves" checkout -q --detach "$move_base"
+  : > "$moves/bazel/test-size-exceptions.tsv"
+  budget=300
+  if [[ $mode == changed ]]; then budget=250; fi
+  move_row middle first "$budget"
+  if [[ $mode == ambiguous ]]; then move_row duplicate first; fi
+  if [[ $mode == missing ]]; then : > "$moves/bazel/slow-tests.tsv"; fi
+  middle=$(move_commit middle)
+  printf '# candidate\n' > "$moves/bazel/query-input.py"
+  : > "$moves/bazel/test-size-exceptions.tsv"
+  : > "$moves/bazel/slow-tests.tsv"
+  move_row last middle
+  last=$(move_commit last)
+  move_check
+  if [[ $mode == paired ]]; then
+    check "both checkers see the original source after two moves" "$(is "$status:$checked" '0:2')"
+    check "the checked-out ledgers stay unchanged" "$(is "$(git -C "$moves" status --porcelain)" '')"
+  else
+    check "the $mode intermediate transfer stays refused" "$(is "$status:$checked" '1:0')"
+    check "the $mode transfer keeps the immediate source" "$(contains "$output" 'unresolved source: middle')"
+  fi
+done
+for graph in base candidate; do
+  MOVE_GRAPH=$graph move_check
+  check "a conflicting intermediate in the $graph graph stops the comparison" "$(is "$status:$checked" '1:0')"
+  check "the diagnostic identifies the intermediate" "$(contains "$output" 'intermediate test //pkg:middle')"
+done
+move_check pull_request
+check "a pull request cannot supply a transfer history" "$(is "$status:$checked" '1:0')"
+side=$(git -C "$moves" commit-tree "$last^{tree}" -p "$move_base" -p "$middle" -m side)
+git -C "$moves" checkout -q --detach "$side"
+move_check
+check "a move only in the second parent stays refused" "$(is "$status:$checked" '1:0')"
+
+: > "$moves/bazel/test-size-exceptions.tsv"
+: > "$moves/bazel/slow-tests.tsv"
+move_row first middle
+move_base=$(move_commit cycle-base)
+away=$(git -C "$moves" commit-tree "$middle^{tree}" -p "$move_base" -m away)
+back=$(git -C "$moves" commit-tree "$move_base^{tree}" -p "$away" -m back)
+git -C "$moves" checkout -q --detach "$back"
+move_check
+check "a transfer cycle with identical endpoints stops the comparison" "$(is "$status:$checked" '1:0')"
+check "the diagnostic names the cycle" "$(contains "$output" '//pkg:first -> //pkg:middle -> //pkg:first')"
+
+echo "case: only the reviewed moved-shard checker may replace the old one in both replays"
+shard_replay() {
+  sed -e "s/^  shard_base=.*/  shard_base=$1/" -e "s/^  shard_change=.*/  shard_change=$2/" \
+    -e "s/^  shard_blob=.*/  shard_blob=$3/" "$script_dir/check-inventory.sh" > "$root/bazel/check-inventory.sh"
+  : > "$RULE_LOG.checker"
+  status=0
+  output=$(env -u LEGION_TARGET_BAZEL -u LEGION_INVENTORY_BAZEL BAZEL="$work/bazel" LEGION_BASE_SHA="$base" \
+    bash "$root/bazel/check-inventory.sh" 2>&1) || status=$?
+  copies=$(LC_ALL=C sort "$RULE_LOG.checker")
+}
+shard_replay "$base" "$reviewed" "$reviewed_blob"
+check "both replays use the reviewed checker and the current inventory uses its own" \
+  "$(is "$status:$copies" $'0:base-tree:reviewed\ncandidate:candidate\nhead-tree:reviewed')"
+shard_replay "$old_base" "$reviewed" "$reviewed_blob"
+check "another comparison base keeps its own checker" \
+  "$(is "$status:$copies" $'0:base-tree:original\ncandidate:candidate\nhead-tree:original')"
+unrelated=$(git -C "$root" commit-tree -m 'unrelated checker' "$reviewed^{tree}")
+shard_replay "$base" "$unrelated" "$reviewed_blob"
+check "an unrelated change with the same checker does not replace the base checker" \
+  "$(is "$status:$copies" $'0:base-tree:original\ncandidate:candidate\nhead-tree:original')"
+shard_replay "$base" "$reviewed" "$(git -C "$root" rev-parse HEAD:bazel/slow_tests.py)"
+check "a wrong checker digest stops before either replay" "$(is "$status:$copies" '1:')"
+check "the error names the content mismatch" "$(contains "$output" 'does not match its reviewed contents')"
+shard_replay "$base" "$old_base" "$reviewed_blob"
+check "a missing checker stops before either replay" "$(is "$status:$copies" '1:')"
+check "the error names the missing checker" "$(contains "$output" 'could not read the merged slow-test checker')"
+shard_replay "$base" 0000000000000000000000000000000000000000 "$reviewed_blob"
+check "unavailable history stops the comparison" "$(is "$status:$copies" '1:')"
+check "the error names the unavailable history" "$(contains "$output" 'could not check the ancestry')"
+
+echo "case: a passed main inventory separates two moves of the same test budget"
+inventory_base() {
+  sed -e "s/^inventory_start=.*/inventory_start=${5:-$base}/" -e "s/^inventory_checked=.*/inventory_checked=$1/" \
+    -e '/^export LEGION_BASE_SHA=/q' "$script_dir/check-inventory.sh" > "$root/bazel/check-inventory.sh"
+  printf 'printf "%%s:%%s\\n" "$LEGION_BASE_SHA" "${base_rules:+saved}"\n' >> "$root/bazel/check-inventory.sh"
+  GITHUB_EVENT_NAME="$3" GITHUB_REF="$4" LEGION_BASE_SHA="$2" LEGION_BASE_KIND="${6:-merged-range}" \
+    bash "$root/bazel/check-inventory.sh" --base-rules "$RULE_LOG" | tail -n 1
+}
+main=refs/heads/main
+check "the next push checks from the passed inventory without the old base graph" \
+  "$(is "$(inventory_base "$reviewed" "$base" push "$main")" "$reviewed:")"
+check "a pull request keeps its base and graph" \
+  "$(is "$(inventory_base "$reviewed" "$base" pull_request "$main")" "$base:saved")"
+check "another branch keeps its base" \
+  "$(is "$(inventory_base "$reviewed" "$base" push refs/heads/other)" "$base:saved")"
+check "another kind of comparison keeps its base" \
+  "$(is "$(inventory_base "$reviewed" "$base" push "$main" "$base" pull-request)" "$base:saved")"
+check "a newer passed run keeps its base" \
+  "$(is "$(inventory_base "$reviewed" "$reviewed" push "$main")" "$reviewed:saved")"
+check "the checkpoint must follow the base on the first-parent chain" \
+  "$(is "$(inventory_base "$reviewed" "$unrelated" push "$main" "$unrelated")" "$unrelated:saved")"
+check "the checkpoint must precede the candidate on the first-parent chain" \
+  "$(is "$(inventory_base "$unrelated" "$base" push "$main")" "$base:saved")"
+check "the candidate cannot cover its own changes" \
+  "$(is "$(inventory_base "$(git -C "$root" rev-parse HEAD)" "$base" push "$main")" "$base:saved")"
 
 summary "check-inventory.sh"

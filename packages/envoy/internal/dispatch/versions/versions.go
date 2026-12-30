@@ -10,10 +10,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate"
 )
 
 type Querier interface {
@@ -316,7 +318,8 @@ func (f Form) CopyVersions(ctx context.Context, tx Copier, rows [][]any) error {
 }
 
 const DeleteVersionsOf = `
-	with gone as (delete from artifact_versions where artifact_id = $1 returning id)
+	with gone as (delete from artifact_versions where artifact_id = $1 returning id),
+	owed as (delete from public.artifact_version_pass_owed where artifact_id = $1)
 	delete from public.artifact_version_forms version_form using gone where version_form.version_id = gone.id`
 
 type Stored struct {
@@ -328,7 +331,7 @@ type Stored struct {
 }
 
 func (s Stored) Admit() error {
-	return pmdoc.AdmitDeclared(s.SchemaVersion)
+	return pmdoc.AdmitDeclared(s.SchemaVersion, s.Text)
 }
 
 func (s Stored) Tree() (*pmdoc.Node, error) {
@@ -389,8 +392,7 @@ func wrapReadError(err error) error {
 	if err == nil {
 		return nil
 	}
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "XX001" {
+	if sqlstate.Read(err).Is(pgerrcode.DataCorrupted) {
 		return fmt.Errorf("%w: %w", ErrCorruptVersion, err)
 	}
 	return err

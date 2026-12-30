@@ -6,19 +6,31 @@
       "reason": "this Claude Code session has no verified tmux pane and is not behind the Legion bridge",
       "kind": "turn",
       "seq": 1794614360000003,
-      "v": 1
+      "v": 1,
+      "transcriptSources": {
+        "kind": "incomplete",
+        "sessions": []
+      }
     },
     {
       "entries": [],
       "kind": "plan",
       "seq": 1794614360000001,
-      "v": 1
+      "v": 1,
+      "transcriptSources": {
+        "kind": "incomplete",
+        "sessions": []
+      }
     },
     {
       "kind": "subagents",
       "seq": 1794614360000002,
       "subagents": [],
-      "v": 1
+      "v": 1,
+      "transcriptSources": {
+        "kind": "incomplete",
+        "sessions": []
+      }
     },
     {
       "commands": [
@@ -320,7 +332,11 @@
       ],
       "kind": "commands",
       "seq": 1794614360000004,
-      "v": 1
+      "v": 1,
+      "transcriptSources": {
+        "kind": "incomplete",
+        "sessions": []
+      }
     },
     {
       "model": "anthropic/claude-opus-5-5",
@@ -343,7 +359,11 @@
       },
       "kind": "settings",
       "seq": 1794614360000005,
-      "v": 1
+      "v": 1,
+      "transcriptSources": {
+        "kind": "incomplete",
+        "sessions": []
+      }
     },
     {
       "kind": "message",
@@ -370,7 +390,11 @@
       "reason": "this Claude Code session has no verified tmux pane and is not behind the Legion bridge",
       "kind": "turn",
       "seq": 1794614360000007,
-      "v": 1
+      "v": 1,
+      "transcriptSources": {
+        "kind": "incomplete",
+        "sessions": []
+      }
     },
     {
       "kind": "message",
@@ -407,7 +431,11 @@
       },
       "kind": "settings",
       "seq": 1794614360000009,
-      "v": 1
+      "v": 1,
+      "transcriptSources": {
+        "kind": "incomplete",
+        "sessions": []
+      }
     },
     {
       "kind": "message",
@@ -481,7 +509,12 @@
             "toolCallId": "toolu_01FwugpZwCjbRBwdaY1fYo2A",
             "toolName": "Read",
             "type": "tool-call",
-            "title": "/legion/scratch/tmp/infra-1026-capture/work/present.txt"
+            "title": "/legion/scratch/tmp/infra-1026-capture/work/present.txt",
+            "kind": "read",
+            "view": {
+              "kind": "read",
+              "path": "/legion/scratch/tmp/infra-1026-capture/work/present.txt"
+            }
           }
         ],
         "role": "assistant",
@@ -496,6 +529,8 @@
       "kind": "tool-result",
       "result": {
         "at": 1794614361200,
+        "status": "completed",
+        "endedAt": 1794614361200,
         "isError": false,
         "output": "1\thello from present.txt\n2\t",
         "toolCallId": "toolu_01FwugpZwCjbRBwdaY1fYo2A",
@@ -520,14 +555,24 @@
             "toolCallId": "toolu_01FwugpZwCjbRBwdaY1fYo2A",
             "toolName": "Read",
             "type": "tool-call",
-            "title": "/legion/scratch/tmp/infra-1026-capture/work/present.txt"
+            "title": "/legion/scratch/tmp/infra-1026-capture/work/present.txt",
+            "kind": "read",
+            "view": {
+              "kind": "read",
+              "path": "/legion/scratch/tmp/infra-1026-capture/work/present.txt"
+            }
           },
           {
             "argsText": "{\n  \"file_path\": \"/legion/scratch/tmp/infra-1026-capture/work/missing.txt\"\n}",
             "toolCallId": "toolu_01VuHkzwLXgS4FMRQsMeT1tn",
             "toolName": "Read",
             "type": "tool-call",
-            "title": "/legion/scratch/tmp/infra-1026-capture/work/missing.txt"
+            "title": "/legion/scratch/tmp/infra-1026-capture/work/missing.txt",
+            "kind": "read",
+            "view": {
+              "kind": "read",
+              "path": "/legion/scratch/tmp/infra-1026-capture/work/missing.txt"
+            }
           }
         ],
         "role": "assistant",
@@ -542,6 +587,8 @@
       "kind": "tool-result",
       "result": {
         "at": 1794614361500,
+        "status": "failed",
+        "endedAt": 1794614361500,
         "isError": true,
         "output": "File does not exist. Note: your current working directory is /legion/scratch/tmp/infra-1026-capture/work.",
         "toolCallId": "toolu_01VuHkzwLXgS4FMRQsMeT1tn",
@@ -566,14 +613,24 @@
             "toolCallId": "toolu_01FwugpZwCjbRBwdaY1fYo2A",
             "toolName": "Read",
             "type": "tool-call",
-            "title": "/legion/scratch/tmp/infra-1026-capture/work/present.txt"
+            "title": "/legion/scratch/tmp/infra-1026-capture/work/present.txt",
+            "kind": "read",
+            "view": {
+              "kind": "read",
+              "path": "/legion/scratch/tmp/infra-1026-capture/work/present.txt"
+            }
           },
           {
             "argsText": "{\n  \"file_path\": \"/legion/scratch/tmp/infra-1026-capture/work/missing.txt\"\n}",
             "toolCallId": "toolu_01VuHkzwLXgS4FMRQsMeT1tn",
             "toolName": "Read",
             "type": "tool-call",
-            "title": "/legion/scratch/tmp/infra-1026-capture/work/missing.txt"
+            "title": "/legion/scratch/tmp/infra-1026-capture/work/missing.txt",
+            "kind": "read",
+            "view": {
+              "kind": "read",
+              "path": "/legion/scratch/tmp/infra-1026-capture/work/missing.txt"
+            }
           }
         ],
         "role": "assistant",
@@ -684,19 +741,31 @@
       "reason": "this Claude Code session has no verified tmux pane and is not behind the Legion bridge",
       "kind": "turn",
       "seq": 1794614360000023,
-      "v": 1
+      "v": 1,
+      "transcriptSources": {
+        "kind": "incomplete",
+        "sessions": []
+      }
     },
     {
       "entries": [],
       "kind": "plan",
       "seq": 1794614360000001,
-      "v": 1
+      "v": 1,
+      "transcriptSources": {
+        "kind": "incomplete",
+        "sessions": []
+      }
     },
     {
       "kind": "subagents",
       "seq": 1794614360000002,
       "subagents": [],
-      "v": 1
+      "v": 1,
+      "transcriptSources": {
+        "kind": "incomplete",
+        "sessions": []
+      }
     }
   ],
   "replay": {
@@ -733,14 +802,24 @@
               "toolCallId": "toolu_01FwugpZwCjbRBwdaY1fYo2A",
               "toolName": "Read",
               "type": "tool-call",
-              "title": "/legion/scratch/tmp/infra-1026-capture/work/present.txt"
+              "title": "/legion/scratch/tmp/infra-1026-capture/work/present.txt",
+              "kind": "read",
+              "view": {
+                "kind": "read",
+                "path": "/legion/scratch/tmp/infra-1026-capture/work/present.txt"
+              }
             },
             {
               "argsText": "{\n  \"file_path\": \"/legion/scratch/tmp/infra-1026-capture/work/missing.txt\"\n}",
               "toolCallId": "toolu_01VuHkzwLXgS4FMRQsMeT1tn",
               "toolName": "Read",
               "type": "tool-call",
-              "title": "/legion/scratch/tmp/infra-1026-capture/work/missing.txt"
+              "title": "/legion/scratch/tmp/infra-1026-capture/work/missing.txt",
+              "kind": "read",
+              "view": {
+                "kind": "read",
+                "path": "/legion/scratch/tmp/infra-1026-capture/work/missing.txt"
+              }
             }
           ],
           "role": "assistant",
@@ -754,6 +833,8 @@
         "kind": "tool-result",
         "result": {
           "at": 1794614361200,
+          "status": "completed",
+          "endedAt": 1794614361200,
           "isError": false,
           "output": "1\thello from present.txt\n2\t",
           "toolCallId": "toolu_01FwugpZwCjbRBwdaY1fYo2A",
@@ -766,6 +847,8 @@
         "kind": "tool-result",
         "result": {
           "at": 1794614361500,
+          "status": "failed",
+          "endedAt": 1794614361500,
           "isError": true,
           "output": "File does not exist. Note: your current working directory is /legion/scratch/tmp/infra-1026-capture/work.",
           "toolCallId": "toolu_01VuHkzwLXgS4FMRQsMeT1tn",
@@ -1131,6 +1214,10 @@
       }
     ],
     "session_id": "81654ded-6405-46e0-9c8e-e176dc7ef126",
-    "v": 1
+    "v": 1,
+    "transcriptSources": {
+      "kind": "incomplete",
+      "sessions": []
+    }
   }
 }

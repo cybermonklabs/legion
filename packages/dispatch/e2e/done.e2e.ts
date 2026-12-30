@@ -2,7 +2,8 @@
  *  changes, agreement marks and pagination read against a real server. */
 import type { Frame } from "@playwright/test";
 
-import { getAsk, listMyReplies } from "./api";
+import { answerAsk, createAsk, createIssue, createProject, getAsk, listMyReplies } from "./api";
+import { designFindings, NOTHING_READ } from "./design-audits";
 import {
   answerEvents,
   type DoneItems,
@@ -781,6 +782,40 @@ test("done members at 390x844 @phone @phone-only", async ({ browser }) => {
   await doneMembers(browser, PHONE);
 });
 
+// SLOW(>=2s): two questions asked and answered through the server, then Done drawn once.
+test("no press square of an answered row's Agree and Change answer covers the row's links", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Release train" });
+  const answered: string[] = [];
+  for (const question of ["Which release path?", "Which colour?"]) {
+    const ask = await createAsk(issue.key, {
+      options: [{ label: SHIP }, { label: HOLD }],
+      question,
+    });
+    await answerAsk(ask.id, { expected_edited_at: null, selected: [SHIP] });
+    answered.push(ask.id);
+  }
+  const { context, page } = await aliceAt(browser, WIDE, { hasTouch: true });
+  try {
+    await page.goto("/?show=done");
+    for (const id of answered) {
+      await expect(agreeOf(row(page, id))).toBeVisible();
+      await expect(changeOf(row(page, id))).toBeInViewport({ ratio: 1 });
+      const findings = await designFindings(page, `[data-inbox-row="${id}"]`, "presses");
+      expect(
+        findings.filter(
+          (finding) => finding.startsWith(NOTHING_READ) || finding.endsWith("'s press square")
+        ),
+        `the row of ${id}`
+      ).toEqual([]);
+    }
+  } finally {
+    await context.close();
+  }
+});
+
 // If this test fails because it is brittle, delete it.
 test("Done's Show more reaches the next answers and dismissed threads, even after an empty search result", async ({
   browser,
@@ -803,9 +838,7 @@ test("Done's Show more reaches the next answers and dismissed threads, even afte
         const url = new URL(request.url());
         return next === "answers"
           ? url.pathname === "/api/v1/me/answers" && url.searchParams.get("offset") === "50"
-          : url.pathname === "/api/v1/me/replies" &&
-              url.searchParams.get("state") === "dismissed" &&
-              url.searchParams.has("cursor");
+          : url.pathname === "/api/v2/me/inbox/dismissed" && url.searchParams.has("cursor");
       });
       await expect(showMore).toHaveText("Show more");
       await showMore.evaluate((button: HTMLElement) => button.focus({ preventScroll: true }));

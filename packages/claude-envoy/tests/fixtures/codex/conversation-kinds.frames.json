@@ -3,19 +3,31 @@
     "reported": false,
     "kind": "settings",
     "seq": 1794614360000001,
-    "v": 1
+    "v": 1,
+    "transcriptSources": {
+      "kind": "incomplete",
+      "sessions": []
+    }
   },
   {
     "entries": [],
     "kind": "plan",
     "seq": 1794614360000002,
-    "v": 1
+    "v": 1,
+    "transcriptSources": {
+      "kind": "incomplete",
+      "sessions": []
+    }
   },
   {
     "kind": "subagents",
     "seq": 1794614360000003,
     "subagents": [],
-    "v": 1
+    "v": 1,
+    "transcriptSources": {
+      "kind": "incomplete",
+      "sessions": []
+    }
   },
   {
     "kind": "message",
@@ -112,7 +124,11 @@
     "thinking": null,
     "kind": "settings",
     "seq": 1794614360000008,
-    "v": 1
+    "v": 1,
+    "transcriptSources": {
+      "kind": "incomplete",
+      "sessions": []
+    }
   },
   {
     "kind": "message",
@@ -1293,7 +1309,8 @@
           "argsText": "{}",
           "toolCallId": "context-remaining-call",
           "toolName": "get_context_remaining",
-          "type": "tool-call"
+          "type": "tool-call",
+          "kind": "other"
         }
       ],
       "role": "assistant",
@@ -1307,6 +1324,8 @@
     "kind": "tool-result",
     "result": {
       "at": 1794614356058,
+      "status": "completed",
+      "endedAt": 1794614356058,
       "isError": false,
       "output": "You have 10000 tokens left in this context window.",
       "toolCallId": "context-remaining-call",
@@ -1412,7 +1431,12 @@
           "toolCallId": "call_20",
           "toolName": "exec_command",
           "type": "tool-call",
-          "title": "echo step"
+          "title": "echo step",
+          "kind": "execute",
+          "view": {
+            "kind": "execute",
+            "command": "echo step"
+          }
         }
       ],
       "role": "assistant",
@@ -1467,6 +1491,8 @@
     "kind": "tool-result",
     "result": {
       "at": 1794614358858,
+      "status": "completed",
+      "endedAt": 1794614358858,
       "isError": false,
       "output": "Chunk ID: 26f548\nWall time: 0.0000 seconds\nProcess exited with code 0\nOriginal token count: 2\nOutput:\nstep\n",
       "toolCallId": "call_20",
@@ -1486,7 +1512,8 @@
           "argsText": "\"*** Begin Patch\\n*** End Patch\"",
           "toolCallId": "custom-call",
           "toolName": "apply_patch",
-          "type": "tool-call"
+          "type": "tool-call",
+          "kind": "edit"
         }
       ],
       "role": "assistant",
@@ -1500,6 +1527,8 @@
     "kind": "tool-result",
     "result": {
       "at": 1794614358860,
+      "status": "completed",
+      "endedAt": 1794614358860,
       "isError": false,
       "output": "No files changed.",
       "toolCallId": "custom-call",
@@ -1519,7 +1548,13 @@
           "argsText": "{\n  \"type\": \"exec\",\n  \"command\": [\n    \"/bin/sh\",\n    \"-lc\",\n    \"printf shell\"\n  ],\n  \"timeout_ms\": 1000,\n  \"working_directory\": \"/work/new-project\",\n  \"env\": {},\n  \"user\": null\n}",
           "toolCallId": "shell-call",
           "toolName": "local_shell",
-          "type": "tool-call"
+          "type": "tool-call",
+          "kind": "execute",
+          "view": {
+            "kind": "execute",
+            "command": "printf shell",
+            "cwd": "/work/new-project"
+          }
         }
       ],
       "role": "assistant",
@@ -1533,6 +1568,8 @@
     "kind": "tool-result",
     "result": {
       "at": 1794614358862,
+      "status": "completed",
+      "endedAt": 1794614358862,
       "isError": false,
       "output": "shell",
       "toolCallId": "shell-call",
@@ -1552,7 +1589,12 @@
           "argsText": "{\n  \"execution\": \"client\",\n  \"arguments\": {\n    \"query\": \"find the project tool\"\n  }\n}",
           "toolCallId": "search-call",
           "toolName": "tool_search",
-          "type": "tool-call"
+          "type": "tool-call",
+          "kind": "search",
+          "view": {
+            "kind": "search",
+            "query": "find the project tool"
+          }
         }
       ],
       "role": "assistant",
@@ -1566,6 +1608,8 @@
     "kind": "tool-result",
     "result": {
       "at": 1794614358864,
+      "status": "completed",
+      "endedAt": 1794614358864,
       "isError": false,
       "output": "{\"status\":\"completed\",\"execution\":\"client\",\"tools\":[{\"type\":\"function\",\"name\":\"project_lookup\",\"description\":\"Look up a project.\",\"parameters\":{\"type\":\"object\",\"properties\":{}}}]}",
       "toolCallId": "search-call",
@@ -1586,7 +1630,12 @@
           "toolCallId": "web-search",
           "toolName": "web_search",
           "type": "tool-call",
-          "title": "Codex rollout format"
+          "title": "Codex rollout format",
+          "kind": "fetch",
+          "view": {
+            "kind": "fetch",
+            "query": "Codex rollout format"
+          }
         }
       ],
       "role": "assistant",
@@ -1600,6 +1649,8 @@
     "kind": "tool-result",
     "result": {
       "at": 1794614358866,
+      "status": "completed",
+      "endedAt": 1794614358866,
       "isError": false,
       "output": "completed",
       "toolCallId": "web-search",
@@ -1619,7 +1670,8 @@
           "argsText": "{\n  \"revised_prompt\": \"A tiny blue square\"\n}",
           "toolCallId": "image-generation",
           "toolName": "image_generation",
-          "type": "tool-call"
+          "type": "tool-call",
+          "kind": "other"
         }
       ],
       "role": "assistant",
@@ -1633,6 +1685,8 @@
     "kind": "tool-result",
     "result": {
       "at": 1794614358868,
+      "status": "completed",
+      "endedAt": 1794614358868,
       "isError": false,
       "output": "[image]",
       "toolCallId": "image-generation",

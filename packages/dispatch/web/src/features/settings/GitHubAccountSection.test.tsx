@@ -7,6 +7,7 @@ import userEvent from "@testing-library/user-event";
 import { disarm } from "../../__tests__/armed-press";
 import { holdNotifications } from "../../__tests__/commits";
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { pressHeld } from "../../__tests__/held-press";
 import { ApiError, api } from "../../api/client";
 import type { AuthenticatedUser } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
@@ -78,6 +79,25 @@ test("Disconnect GitHub hands the focus on once its write lands", async () => {
   } finally {
     page.done();
     stopFocusFixup();
+    disconnect.mockRestore();
+  }
+});
+
+test("Disconnect GitHub, held while its write is out, keeps the focus, and a second press sends nothing", async () => {
+  const answer = Promise.withResolvers<GitHubAccountStatus>();
+  const disconnect = spyOn(api, "disconnectGitHubAccount").mockReturnValue(answer.promise);
+  const page = renderSection(new Promise(() => {}));
+  try {
+    const name = "Disconnect GitHub";
+    const pressed = await screen.findByRole("button", { name });
+    await pressHeld(userEvent.setup(), pressed, {
+      name,
+      sent: () => disconnect.mock.calls.length,
+    });
+    expect(pressed).toHaveAttribute("aria-busy", "true");
+  } finally {
+    await act(async () => answer.resolve(unlinked));
+    page.done();
     disconnect.mockRestore();
   }
 });

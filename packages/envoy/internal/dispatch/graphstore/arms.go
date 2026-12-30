@@ -2,7 +2,9 @@ package graphstore
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -20,23 +22,42 @@ type Claim struct {
 }
 
 func WriteArms(first int, nodes []Node, tuples []Tuple, claims []Claim) (string, []any, error) {
-	sql, params, _, err := writeArms(first, nodes, tuples, claims, true)
+	return WriteArmsWhere(first, nodes, tuples, claims, ConditionalTuples{})
+}
+
+// ConditionalTuples are relations a statement appends only where Where is true: an SQL condition over
+// the statement's own arms, so that what it reads and the append are one act.
+type ConditionalTuples struct {
+	Where  string
+	Tuples []Tuple
+}
+
+// WriteArmsWhere is WriteArms with conditional's tuples beside the others.
+func WriteArmsWhere(first int, nodes []Node, tuples []Tuple, claims []Claim, conditional ConditionalTuples) (string, []any, error) {
+	sql, params, _, err := writeArms(first, nodes, tuples, claims, conditional, true)
 	return sql, params, err
 }
 
 func WriteArmsUncaused(first int, nodes []Node, tuples []Tuple, claims []Claim) (string, []any, Uncaused, error) {
-	return writeArms(first, nodes, tuples, claims, false)
+	return writeArms(first, nodes, tuples, claims, ConditionalTuples{}, false)
 }
 
-func writeArms(first int, nodes []Node, tuples []Tuple, claims []Claim, states bool) (string, []any, Uncaused, error) {
-	if err := checkBaseValues(nodes, tuples, claims); err != nil {
+func writeArms(first int, nodes []Node, tuples []Tuple, claims []Claim, conditional ConditionalTuples, states bool) (string, []any, Uncaused, error) {
+	stated := slices.Concat(tuples, conditional.Tuples)
+	if err := checkBaseValues(nodes, stated, claims); err != nil {
 		return "", nil, Uncaused{}, err
 	}
-	if err := refusePointersInArms(tuples, claims); err != nil {
+	if err := refusePointersInArms(stated, claims); err != nil {
+		return "", nil, Uncaused{}, err
+	}
+	if err := refuseConversationInArms(nodes, tuples, claims); err != nil {
 		return "", nil, Uncaused{}, err
 	}
 	relations, values := splitTuples(tuples)
-	if len(nodes) == 0 && len(relations) == 0 && len(values) == 0 && len(claims) == 0 {
+	if _, attributes := splitTuples(conditional.Tuples); len(attributes) > 0 || len(conditional.Tuples) > 0 && conditional.Where == "" {
+		return "", nil, Uncaused{}, errors.New("graphstore: conditional tuples are relations with a condition")
+	}
+	if len(nodes) == 0 && len(stated) == 0 && len(claims) == 0 {
 		return "", nil, Uncaused{}, nil
 	}
 	var arms []string
@@ -77,6 +98,21 @@ func writeArms(first int, nodes []Node, tuples []Tuple, claims []Claim, states b
 )`
 		}, args)
 	}
+	if len(conditional.Tuples) > 0 {
+		args, err := tupleParams(conditional.Tuples)
+		if err != nil {
+			return "", nil, Uncaused{}, err
+		}
+		where := conditional.Where
+		if after != "" {
+			where = after + " and (" + where + ")"
+		}
+		add(func(at int) string {
+			return `graph_conditional_relations_appended as (
+	` + tupleInsert(at, where) + relationRepeatKey + `
+)`
+		}, args)
+	}
 	if len(values) > 0 {
 		args, err := tupleParams(values)
 		if err != nil {
@@ -96,6 +132,26 @@ func writeArms(first int, nodes []Node, tuples []Tuple, claims []Claim, states b
 		add(func(at int) string { return claimArms(at, after) }, args)
 	}
 	return strings.Join(arms, ",\n"), params, held, nil
+}
+
+func refuseConversationInArms(nodes []Node, tuples []Tuple, claims []Claim) error {
+	const how = "the arms of a caller's statement"
+	for index := range nodes {
+		if node := &nodes[index]; IsConversationKind(node.Kind) {
+			return conversationOutsideWrite(node.Kind, node.ID, how)
+		}
+	}
+	for index := range tuples {
+		if tuple := &tuples[index]; IsConversationKind(tuple.FromKind) {
+			return conversationOutsideWrite(tuple.FromKind, tuple.FromID, how)
+		}
+	}
+	for index := range claims {
+		if claim := &claims[index]; IsConversationKind(claim.FromKind) {
+			return conversationOutsideWrite(claim.FromKind, claim.FromID, how)
+		}
+	}
+	return nil
 }
 
 const nodesWrittenFirst = `(select count(*) from graph_nodes_written) >= 0`

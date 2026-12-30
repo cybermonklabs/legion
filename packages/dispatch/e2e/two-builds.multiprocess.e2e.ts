@@ -24,9 +24,14 @@ import {
   createProject,
   createProjectDocument,
   dashboardOrigin,
+  dismissInbox,
+  getAgentStates,
+  listMyReplies,
   patchIssue,
   publishAgentStreamFrame,
+  publishAgentStreamImagePiece,
   putArchitectureSource,
+  replyToMessageDelivery,
   syncArchitectureSource,
   uploadAgentPicture,
   uploadIssueFile,
@@ -39,21 +44,44 @@ import { seedFakeGithub } from "./fake-github-helpers";
 import { setModelRules } from "./fake-model-helpers";
 import { controlRow } from "./filters";
 import {
+  apiPinCookie,
   binaryB,
   type DispatchProcess,
+  pagePinCookie,
   pinnedTo,
   processPinCookie,
   processPinHeader,
   responseAttributionHeader,
   webDistOf,
 } from "./harness-processes";
+import { inboxPane, selectRow } from "./inbox-pane";
+import {
+  agentRowId,
+  asSession,
+  holdReadMarks,
+  replyRowId,
+  seedAgentThread,
+  seedCommentThread,
+  sessionActor,
+  THREAD_SESSION,
+} from "./inbox-threads";
 import { withIssuePage } from "./issue-page-option";
+import { answerTo, watchWrites } from "./keyed-writes";
 import { restoreProcesses, startProcess, stopProcess } from "./process-control";
 import { sql } from "./psql";
 import type { ProxiedRequest } from "./round-robin-proxy";
 import { liveWindowSeconds } from "./seed";
 import { navigateInApp } from "./sends";
-import { type Browser, expect, type Locator, type Page, type Request, test } from "./test";
+import {
+  type Browser,
+  type BrowserContext,
+  expect,
+  type Locator,
+  type Page,
+  type Request,
+  test,
+} from "./test";
+import { PNG_RED } from "./tiny-pictures";
 import {
   type Dist,
   distCommit,
@@ -63,7 +91,7 @@ import {
   readDist,
 } from "./two-builds-pair";
 import { type LazyPiece, lazyPieces, type WalkRoutePath, walkRoutes } from "./two-builds-routes";
-import { signIn } from "./users";
+import { asUser, signIn } from "./users";
 
 const webDists: Record<DispatchProcess, string> = { a: webDistOf("a"), b: webDistOf("b") };
 
@@ -102,6 +130,202 @@ test.beforeEach(async () => {
   expect((await fetch(new URL("/_proxy/reset", baseUrl), { method: "POST" })).status).toBe(204);
 });
 
+const mutePath = "/api/v2/me/inbox/mute";
+const dismissPath = "/api/v1/me/inbox/dismiss";
+const dismissedPath = "/api/v2/me/inbox/dismissed";
+
+async function hasPreparedDone(context: BrowserContext) {
+  const response = await context.request.get(new URL(dismissedPath, baseUrl).href, {
+    headers: pinnedTo("b"),
+  });
+  expect(
+    JSON.parse(response.headers()[responseAttributionHeader.toLowerCase()] ?? "{}")
+  ).toMatchObject({ process: "b" });
+  if (response.status() === 404) {
+    expect(await response.json()).toMatchObject({ code: "NO_ROUTE" });
+    return false;
+  }
+  expect(response.status()).toBe(200);
+  return true;
+}
+
+async function pinInbox(context: BrowserContext, page: DispatchProcess, api: DispatchProcess) {
+  await context.addCookies([
+    { name: pagePinCookie, url: baseUrl, value: page },
+    { name: apiPinCookie, url: baseUrl, value: api },
+  ]);
+}
+
+// SLOW(>=2s): Start the Inbox on both web builds, make real replies, and read their stored marks.
+test("a prepared earlier web client labels and restores a muted thread", async ({ browser }) => {
+  test.skip(
+    binaryB === undefined,
+    "Requires the earlier server executable as well as its web build"
+  );
+  expect(given.verdict.verdict).toBe("two builds");
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Release status" });
+  const root = await seedCommentThread(issue.key, "Replay window", "One hour.");
+  const agentRoot = await seedAgentThread({ body: "Is the rollout ready?", replies: ["Yes."] });
+  const current = await asUser(browser, "alice");
+  const earlier = await asUser(browser, "alice");
+  try {
+    await pinInbox(current, "a", "a");
+    await pinInbox(earlier, "b", "b");
+    test.skip(!(await hasPreparedDone(earlier)), "Process B predates the Inbox Mute preparation");
+    const page = await current.newPage();
+    await holdReadMarks(page);
+    await page.goto("/");
+    const reply = replyRowId(root);
+    const agent = agentRowId(agentRoot);
+    const producer = pinnedTo("b");
+    expect(
+      (await getAgentStates({ headers: producer }))[THREAD_SESSION.session_id]?.unread_replies
+    ).toBe(1);
+    for (const id of [reply, agent]) {
+      await selectRow(page, id);
+      const control = inboxPane(page).locator(`[data-inbox-mute="${id}"]`);
+      const answer = answerTo(page, "POST", mutePath);
+      await control.click();
+      await page.mouse.move(0, 0);
+      expect(await (await answer).json()).toMatchObject({ dismissed: 1 });
+    }
+
+    const writeReplies = async (body: string) => {
+      await createComment(
+        issue.key,
+        { body, reply_to: root },
+        { ...asSession(), headers: producer }
+      );
+      await replyToMessageDelivery(agentRoot, { attempt: 1, body }, sessionActor(), {
+        followUp: true,
+        headers: producer,
+      });
+    };
+    await writeReplies("A reply while muted.");
+    const { rows: dismissed } = await listMyReplies(
+      { kind: ["reply", "agent"], state: "dismissed" },
+      { headers: pinnedTo("a") }
+    );
+    expect(dismissed).toHaveLength(2);
+    for (const id of [root, agentRoot]) {
+      expect(dismissed?.find((row) => row.thread_id === id)).toMatchObject({
+        muted: true,
+        reply: { first_line: "A reply while muted." },
+        unread: false,
+        unread_count: 0,
+      });
+    }
+    expect(
+      (await getAgentStates({ headers: producer }))[THREAD_SESSION.session_id]?.unread_replies ?? 0
+    ).toBe(0);
+
+    const oldPage = await earlier.newPage();
+    await holdReadMarks(oldPage);
+    const document = await oldPage.goto("/?show=done");
+    expect(
+      JSON.parse(document?.headers()[responseAttributionHeader.toLowerCase()] ?? "{}")
+    ).toMatchObject({ process: "b" });
+    const oldRow = oldPage.locator(`[data-inbox-row="${reply}"]`);
+    await expect(oldRow).toBeVisible();
+    await expect(oldRow.getByText("Muted", { exact: true })).toBeVisible();
+    const restored = answerTo(oldPage, "POST", dismissPath);
+    await oldRow.getByRole("button", { name: /^Move to Inbox/ }).click();
+    const response = await restored;
+    expect(
+      JSON.parse(response.headers()[responseAttributionHeader.toLowerCase()] ?? "{}")
+    ).toMatchObject({ process: "b" });
+    expect(await response.json()).toMatchObject({ dismissed: 1 });
+    const restoredAgent = await dismissInbox(
+      { restore: true, threads: [agent] },
+      { headers: producer }
+    );
+    expect(restoredAgent.dismissed).toBe(1);
+    const restoredRows = await listMyReplies(
+      { kind: ["reply", "agent"], state: "inbox" },
+      { headers: pinnedTo("a") }
+    );
+    expect(restoredRows.rows?.map((row) => [row.thread_id, row.muted ?? false]).sort()).toEqual(
+      [
+        [root, false],
+        [agentRoot, false],
+      ].sort()
+    );
+    await writeReplies("A reply after Move to Inbox.");
+    const unread = await listMyReplies(
+      { kind: ["reply", "agent"], state: "unread" },
+      { headers: producer }
+    );
+    expect(unread.rows?.map((row) => row.thread_id).sort()).toEqual([root, agentRoot].sort());
+  } finally {
+    await earlier.close();
+    await current.close();
+  }
+});
+
+test("the original server refuses a valid Mute and its Inbox offers only Dismiss", async ({
+  browser,
+}) => {
+  test.skip(
+    binaryB === undefined,
+    "Requires the earlier server executable as well as its web build"
+  );
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Replay budget" });
+  const id = await seedCommentThread(issue.key, "How long is the replay?", "One hour.");
+  const alice = await asUser(browser, "alice");
+  try {
+    await pinInbox(alice, "a", "b");
+    test.skip(await hasPreparedDone(alice), "Process B already has the Inbox Mute preparation");
+    const page = await alice.newPage();
+    await holdReadMarks(page);
+    await page.goto("/");
+    const name = "How long is the replay?";
+    const row = page.locator(`[data-inbox-row="${replyRowId(id)}"]`);
+    await expect(row).toBeVisible();
+    await row.hover();
+    await expect(row.getByRole("button", { name: `Dismiss: ${name}` })).toBeVisible();
+    await expect(row.getByRole("button", { name: `Mute: ${name}` })).toHaveCount(0);
+    await selectRow(page, replyRowId(id));
+    await expect(inboxPane(page).getByRole("button", { name: `Dismiss: ${name}` })).toBeVisible();
+    await expect(inboxPane(page).getByRole("button", { name: `Mute: ${name}` })).toHaveCount(0);
+    const dismissed = watchWrites(page, "POST", dismissPath);
+    const muted = watchWrites(page, "POST", mutePath);
+    await row.focus();
+    await page.keyboard.press("m");
+    expect(muted).toEqual([]);
+    const earlier = await listMyReplies(
+      { kind: ["reply"], state: "inbox" },
+      { headers: pinnedTo("b") }
+    );
+    const drawn = earlier.rows?.find((thread) => thread.thread_id === id);
+    if (!drawn || typeof drawn.version !== "number") {
+      throw new Error("The original server did not return a drawn Reply version.");
+    }
+    const rowId = replyRowId(id);
+    const response = await alice.request.post(new URL(mutePath, baseUrl).href, {
+      data: { seen_replies: { [rowId]: { version: drawn.version } }, threads: [rowId] },
+      headers: { ...pinnedTo("b"), Origin: dashboardOrigin },
+    });
+    expect(response.status()).toBe(404);
+    expect(await response.json()).toMatchObject({ code: "NO_ROUTE" });
+    expect(
+      JSON.parse(response.headers()[responseAttributionHeader.toLowerCase()] ?? "{}")
+    ).toMatchObject({ process: "b" });
+    await expect(row).toBeVisible();
+    expect(dismissed).toEqual([]);
+    const inbox = await listMyReplies(
+      { kind: ["reply"], state: "inbox" },
+      { headers: pinnedTo("a") }
+    );
+    expect(inbox.rows?.map((thread) => thread.thread_id)).toEqual([id]);
+  } finally {
+    await alice.close();
+  }
+});
+
 const machine = "two-builds-host";
 
 const windowLayout = "b05b,80x24,0,0[80x12,0,0,0,80x11,0,13{40x11,0,13,1,39x11,41,13,2}]";
@@ -135,6 +359,7 @@ const shown = {
   document: "The handbook explains the rollout.",
   issue: "Roll out two builds",
   issueArtifact: "These notes track the rollout.",
+  picture: "The rollout page as I see it.",
   spec: "Both builds serve every page.",
 };
 
@@ -237,6 +462,7 @@ async function seedEveryRoute(): Promise<Seeded> {
     delivery: "steer",
     session_ids: [session.session_id],
   });
+  await publishAgentStreamImagePiece(session.session_id, "picture-1", PNG_RED);
   await publishAgentStreamFrame(
     session.session_id,
     {
@@ -263,6 +489,28 @@ async function seedEveryRoute(): Promise<Seeded> {
             streaming: false,
           },
           seq: 2,
+          v: 1,
+        },
+        {
+          kind: "message",
+          message: {
+            at: 3_000,
+            id: "u3000",
+            images: [
+              {
+                bytes: Buffer.byteLength(PNG_RED, "base64"),
+                cursor: "picture-1",
+                mimeType: "image/png",
+              },
+            ],
+            parts: [
+              { text: shown.picture, type: "text" },
+              { text: "[image]", type: "text" },
+            ],
+            role: "user",
+            streaming: false,
+          },
+          seq: 3,
           v: 1,
         },
       ],
@@ -294,6 +542,15 @@ interface Visit {
   readonly asks?: string;
   readonly after?: (page: Page) => Promise<void>;
   readonly outline?: true;
+  readonly addsNoAsset?: true;
+}
+
+const walkParts = ["the visits that load every asset", "the visits that add no asset"] as const;
+
+type WalkPart = (typeof walkParts)[number];
+
+function partOf(visit: Visit): WalkPart {
+  return visit.addsNoAsset ? "the visits that add no asset" : "the visits that load every asset";
 }
 
 function heading(page: Page, name: string): Locator {
@@ -337,16 +594,22 @@ const tooltipPopupChunk = /^\/assets\/TooltipPopup-[A-Za-z0-9_-]+\.js$/;
 
 const prListChunk = /^\/assets\/PRList-[A-Za-z0-9_-]+\.js$/;
 
+const threadsTabChunk = /^\/assets\/ThreadsTab-[A-Za-z0-9_-]+\.js$/;
+
+const agentImagesChunk = /^\/assets\/agent-images-[A-Za-z0-9_-]+\.js$/;
+
 function visits(seed: Seeded, dist: Dist): readonly Visit[] {
   const issue = `/issues/${seed.issue}`;
   const agent = `/agents/${session.session_id}`;
   const highlights = highlightsCode(dist);
+  const drawsPictures = [...dist.files.keys()].some((file) => agentImagesChunk.test(file));
   const maps = [...dist.files.keys()].some((file) => issueMapChunk.test(file));
   const keepsEdits = [...dist.files.keys()].some((file) => keptEditsChunk.test(file));
   const pipelinePage = [...dist.files.keys()].some((file) => pipelinePageChunk.test(file));
   const answersInBar = [...dist.files.keys()].some((file) => goingCardChunk.test(file));
   const tooltipPopup = [...dist.files.keys()].some((file) => tooltipPopupChunk.test(file));
   const prList = [...dist.files.keys()].some((file) => prListChunk.test(file));
+  const threadsTab = [...dist.files.keys()].some((file) => threadsTabChunk.test(file));
   return [
     {
       after: async (page) => {
@@ -362,6 +625,7 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: "/",
     },
     {
+      addsNoAsset: true,
       press: (page) => controlRow(page).getByRole("button", { exact: true, name: "New message" }),
       route: "/",
       shows: (page) => [
@@ -372,6 +636,7 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: "/",
     },
     {
+      addsNoAsset: true,
       route: "/answers",
       shows: (page) => [
         page
@@ -392,6 +657,7 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: "/unsent-edits",
     },
     {
+      addsNoAsset: true,
       route: "/unsent-edits/:artifactId",
       shows: (page) =>
         keepsEdits
@@ -403,12 +669,14 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: "/unsent-edits/00000000-0000-4000-8000-000000000000",
     },
     {
+      addsNoAsset: true,
       route: "/replies",
       shows: (page) => [heading(page, "Inbox")],
       url: "/replies",
     },
     { route: "/agents", shows: (page) => [heading(page, "Agents")], url: "/agents" },
     {
+      addsNoAsset: true,
       route: "/agents/workspace",
       shows: (page) => [page.getByText("Open an agent from Agents or the sidebar.")],
       url: "/agents/workspace",
@@ -441,6 +709,9 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
           .getByTestId("agent-message-assistant")
           .locator("li")
           .nth(agentReplyNotes - 1),
+        drawsPictures
+          ? page.getByRole("img", { name: /^PNG from the conversation/ })
+          : page.getByTestId("agent-message-user").filter({ hasText: shown.picture }),
       ],
       url: `${agent}/live`,
     },
@@ -470,8 +741,14 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       ],
       url: `/machines/${machine}`,
     },
-    { route: "/issues/:key/*", shows: (page) => [issueHeading(page, shown.issue)], url: issue },
     {
+      addsNoAsset: true,
+      route: "/issues/:key/*",
+      shows: (page) => [issueHeading(page, shown.issue)],
+      url: issue,
+    },
+    {
+      addsNoAsset: true,
       loads: ["dashboard"],
       route: "/issues/:key/*",
       shows: (page) => [
@@ -483,6 +760,7 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: `${issue}/dashboard`,
     },
     {
+      addsNoAsset: true,
       loads: ["editor"],
       route: "/issues/:key/*",
       shows: (page) => openDocument(page, shown.spec),
@@ -507,6 +785,15 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: `${issue}/conversation`,
     },
     {
+      loads: ["issue-threads"],
+      route: "/issues/:key/*",
+      shows: (page) =>
+        threadsTab
+          ? [page.getByRole("list", { name: "Threads" }).getByText(shown.comment)]
+          : [heading(page, "Page not found")],
+      url: `${issue}/threads?threads=1`,
+    },
+    {
       loads: ["issue-map"],
       route: "/issues/:key/*",
       shows: (page) => [
@@ -524,11 +811,13 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: `${issue}/children`,
     },
     {
+      addsNoAsset: true,
       route: "/issues/:key/*",
       shows: (page) => [page.getByTestId(`artifact-${seed.issueArtifact}`)],
       url: `${issue}/artifacts`,
     },
     {
+      addsNoAsset: true,
       loads: ["editor"],
       route: "/issues/:key/*",
       shows: (page) => openDocument(page, shown.issueArtifact),
@@ -545,6 +834,7 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: `${issue}/artifacts/${seed.issueFile}`,
     },
     {
+      addsNoAsset: true,
       route: "/issues/:key/*",
       shows: (page) => [page.getByRole("list", { name: "Issue activity" })],
       url: `${issue}/activity`,
@@ -579,6 +869,7 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: "/projects/CORE",
     },
     {
+      addsNoAsset: true,
       route: "/projects/:key/architecture",
       shows: (page) => [
         page.getByTestId("architecture-source").filter({ hasText: "acme/architecture/main" }),
@@ -586,6 +877,7 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: "/projects/CORE/architecture",
     },
     {
+      addsNoAsset: true,
       route: "/projects/:key/issues",
       shows: (page) => [
         page.locator("#project-issues-panel").getByText(shown.issue, { exact: true }).first(),
@@ -593,6 +885,7 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: "/projects/CORE/issues",
     },
     {
+      addsNoAsset: true,
       route: "/projects/:key/access",
       shows: (page) => [
         page
@@ -602,6 +895,7 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: "/projects/CORE/access",
     },
     {
+      addsNoAsset: true,
       route: "/projects/:key/documents",
       shows: (page) => [
         page.locator("#project-documents-panel").getByRole("listitem", { name: "handbook.md" }),
@@ -609,6 +903,7 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: "/projects/CORE/documents",
     },
     {
+      addsNoAsset: true,
       route: "/projects/:key/delivery",
       shows: (page) =>
         pipelinePage
@@ -621,6 +916,7 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: "/projects/CORE/delivery",
     },
     {
+      addsNoAsset: true,
       route: "/projects/:key/pipeline",
       shows: (page) =>
         pipelinePage
@@ -639,6 +935,7 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: `/projects/CORE/documents/${seed.document}`,
     },
     {
+      addsNoAsset: true,
       route: "/credentials/*",
       shows: (page) => [heading(page, "Inbox")],
       url: "/credentials/record-old-broker",
@@ -648,7 +945,12 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       shows: (page) => [heading(page, "Enter machine login code")],
       url: "/credentials/machine",
     },
-    { route: "/settings", shows: (page) => [heading(page, "Settings")], url: "/settings" },
+    {
+      addsNoAsset: true,
+      route: "/settings",
+      shows: (page) => [heading(page, "Settings")],
+      url: "/settings",
+    },
     {
       after: async (page) => {
         if (!prList) return;
@@ -674,7 +976,12 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       ],
       url: "/people/alice",
     },
-    { route: "*", shows: (page) => [heading(page, "Page not found")], url: "/no-such-page" },
+    {
+      addsNoAsset: true,
+      route: "*",
+      shows: (page) => [heading(page, "Page not found")],
+      url: "/no-such-page",
+    },
     {
       after: async (page) => {
         const search = searchBar(page);
@@ -813,10 +1120,11 @@ const missedReported = 20;
 async function walk(
   browser: Browser,
   pageProcess: DispatchProcess,
-  assetProcess: DispatchProcess
+  assetProcess: DispatchProcess,
+  part: WalkPart
 ): Promise<void> {
   const dist = given.dists[pageProcess];
-  const planned = walkOf(await seedEveryRoute(), dist);
+  const planned = walkOf(await seedEveryRoute(), dist).filter((visit) => partOf(visit) === part);
 
   const assetsFrom = `Dispatch ${assetProcess.toUpperCase()}`;
   const context = await browser.newContext();
@@ -945,10 +1253,11 @@ async function walk(
   expect
     .soft(
       failures,
-      `every route renders with its page from Dispatch ${pageProcess.toUpperCase()} and its ` +
-        `assets from ${assetsFrom}`
+      `${part} render with their page from Dispatch ${pageProcess.toUpperCase()} and each asset ` +
+        `from ${assetsFrom}`
     )
     .toEqual([]);
+  if (part === "the visits that add no asset") return;
   const missed = [...dist.files.keys()].filter(
     (file) =>
       /\.(js|css)$/.test(file) &&
@@ -978,27 +1287,27 @@ async function walk(
   }
   expect(
     missed,
-    `every script and stylesheet of ${dist.dir}/assets was answered 200 by ${assetsFrom}`
+    `every script and stylesheet of ${dist.dir}/assets was answered 200 by ${assetsFrom}, in the ` +
+      "visits without addsNoAsset"
   ).toEqual([]);
 }
 
 const walkTimeout = 300_000;
 
-// SLOW(>=2s): a walk of every route, one page load each, each waiting on its own content.
-test("every route renders with its page from Dispatch A and every asset from Dispatch B", async ({
-  browser,
-}) => {
-  test.setTimeout(walkTimeout);
-  await walk(browser, "a", "b");
-});
-
-// SLOW(>=2s): a walk of every route, one page load each, each waiting on its own content.
-test("every route renders with its page from Dispatch B and every asset from Dispatch A", async ({
-  browser,
-}) => {
-  test.setTimeout(walkTimeout);
-  await walk(browser, "b", "a");
-});
+for (const [pageProcess, assetProcess] of [
+  ["a", "b"],
+  ["b", "a"],
+] as const) {
+  for (const part of walkParts) {
+    // SLOW(>=2s): a walk of about half the visits, one page load each, waiting on its own content.
+    test(`${part} render with their page from Dispatch ${pageProcess.toUpperCase()} and each asset from Dispatch ${assetProcess.toUpperCase()}`, async ({
+      browser,
+    }) => {
+      test.setTimeout(walkTimeout);
+      await walk(browser, pageProcess, assetProcess, part);
+    });
+  }
+}
 
 async function focusedTab(
   browser: Browser,
@@ -1187,9 +1496,9 @@ async function roll(
     await expect
       .poll(liveEntries, { ...registry, message: "both processes are live before the stop" })
       .toEqual([from.dist.entry, to.dist.entry].sort());
-    const mark = (await proxied()).length;
     stopped = true;
     await stopProcess(outgoing);
+    const mark = (await proxied()).length;
     await expect
       .poll(liveEntries, { ...registry, message: `only ${survivorName} is live after the stop` })
       .toEqual([to.dist.entry]);

@@ -7,6 +7,7 @@ import {
   ApiError,
   busyRetryAfterMs,
   goesUnderKey,
+  INBOX_MUTE_PATH,
   isKeyCommitted,
   isKeyInFlight,
   isNotOfferedYet,
@@ -94,6 +95,13 @@ export class SendExpiredError extends SendAnewError {
   }
 }
 
+export const EXPIRED_INBOX_MUTE_NOTE =
+  "The mute is still unconfirmed. Its request key expired. Check Done before trying again from the current thread.";
+
+export function isExpiredInboxMute(path: string | undefined, refusal: unknown): boolean {
+  return path === INBOX_MUTE_PATH && refusal instanceof SendExpiredError;
+}
+
 export class WriteBoundError extends SendStoppedError {
   readonly boundMs: number;
 
@@ -146,6 +154,10 @@ export function endedWithoutVerdict(refusal: unknown): boolean {
   );
 }
 
+export function mayStandUnderAnotherKey(refusal: Error): boolean {
+  return unseenBefore.get(refusal) === "elsewhere";
+}
+
 export function unseenUnderANewKey(ending: unknown): Unseen | undefined {
   return endedWithoutVerdict(ending) && !(ending instanceof SendInterruptedError)
     ? "elsewhere"
@@ -168,7 +180,7 @@ export function retryNote(
   words?: RetryWords
 ): string {
   if (!keyed) return UNKEYED_RETRY_NOTE;
-  const elsewhere = unseenBefore.get(refusal) === "elsewhere";
+  const elsewhere = mayStandUnderAnotherKey(refusal);
   if (retriesUnderItsKey(refusal)) {
     return elsewhere ? (words?.perhaps ?? secondTimeNote(made)) : sameKeyRetryNote(made);
   }
@@ -349,6 +361,9 @@ export async function writeUnderKey<T>(
         });
       } catch (error) {
         if (isKeyCommitted(error) || error instanceof AnswerNotKeptError) return null;
+        if (error instanceof ApiError && error.status === 503 && error.code === "INBOX_MUTE_HELD") {
+          throw unseen === undefined ? error : endingOf(stoppedErrorFor(first ?? underKey), unseen);
+        }
         if (isNotOfferedYet(error) && unseen !== undefined) {
           throw endingOf(stoppedErrorFor(first ?? underKey), unseen);
         }

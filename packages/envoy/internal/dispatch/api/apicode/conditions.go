@@ -47,7 +47,7 @@ var (
 	//carry:part identity_conditions.go
 	PushSubscriptionMissing = Condition{"push subscription not held by the caller"}
 	// ThreadMissing is the {id} of a thread mark (PATCH and GET /api/v2/me/marks/thread/{id})
-	// that names no thread's root: no ask, no root comment and no root message.
+	// that names no visible thread root: no ask, root comment or root message.
 	ThreadMissing = Condition{"thread missing"}
 	//carry:part legion_conditions.go
 	//carry:part architecture_conditions.go
@@ -72,6 +72,10 @@ var (
 	// RequestKeyMalformed is the {key} of GET /api/v2/request-keys/{key}/received that is no
 	// Idempotency-Key: not 1 to IdempotencyKeyMax letters, digits, '.', '_', ':' or '-'.
 	RequestKeyMalformed = Condition{"request key malformed"}
+	// InvocationKeyMalformed is an invocation id or queried step_key outside the logical key grammar.
+	InvocationKeyMalformed = Condition{"invocation id or step key malformed"}
+	// InvocationQueryTooLarge is an invocation read naming more step_key values than its query bound.
+	InvocationQueryTooLarge = Condition{"invocation step query past its bound"}
 )
 
 // The conditions of a request's headers.
@@ -126,6 +130,10 @@ var (
 	MarkKindUnknown = Condition{"mark kind unknown"}
 	// MarkStateInvalid is a mark's set or a document mark's read_version the write refuses.
 	MarkStateInvalid = Condition{"mark state invalid"}
+	// InboxMuteInvalid is a mute request without named rows and their displayed replies, or with restore or filters.
+	InboxMuteInvalid = Condition{"inbox mute invalid"}
+	// InboxMuteDisabled refuses to create a mute while Inbox mute creation is held.
+	InboxMuteDisabled = Condition{"inbox mute creation disabled"}
 	//carry:part asks_conditions.go
 	//carry:part legion_conditions.go
 )
@@ -280,6 +288,29 @@ var (
 //carry:part graph_conditions.go
 //carry:part delivery_conditions.go
 //carry:part legion_conditions.go
+)
+
+// The conditions of the lists of issues' continuations (GET /api/v2/issues and GET
+// /api/v2/projects/{key}/issues).
+var (
+	// OffsetBesideContinuation is a query that holds the key offset, whatever its value, beside
+	// page_token or beside continuation=true.
+	OffsetBesideContinuation = Condition{"offset beside a continuation"}
+	// PageTokenUnreadable is a page_token that does not decode or whose version is not this
+	// server's, that names no continuation, or whose continuation is of another expiry, another
+	// route or another project path, or a place that is not above 0 and below the list's total.
+	PageTokenUnreadable = Condition{"page token unreadable"}
+	// ContinuationExpired is a page_token whose expiry, or whose continuation's expires_at, is at
+	// or before the database's now(), whose continuation names a project the caller does not see
+	// now, or whose continuation keeps an issue the caller may no longer read.
+	ContinuationExpired = Condition{"continuation expired"}
+	// ContinuationOfAnotherCaller is a page_token whose continuation another key owner made
+	// (requestKeyLogin).
+	ContinuationOfAnotherCaller = Condition{"continuation of another caller"}
+	// ContinuationOfOtherFilters is a page_token whose continuation's filter digest is not the
+	// request's: another filter value, another option moved or include, or one key's values in
+	// another order.
+	ContinuationOfOtherFilters = Condition{"continuation of other filters"}
 )
 
 // The conditions of what the caller's credential covers.

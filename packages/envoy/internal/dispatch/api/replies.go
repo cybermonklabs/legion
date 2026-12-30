@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,11 +19,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownhistory"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -57,11 +61,11 @@ const myRepliesPageRows = `
 	page as (
 		select p.thread_id, kept.kind, kept.replied_at, kept.dismissed_at, kept.last_reply_id,
 		       kept.issue_key, kept.artifact_id, kept.read_through, kept.project_key, kept.unread,
-		       kept.version
+		       kept.version, kept.muted
 		from picked p
 		join lateral (
 			select u.kind, u.replied_at, u.dismissed_at, u.last_reply_id, u.issue_key,
-			       u.artifact_id, u.read_through, u.project_key, u.unread, u.version
+			       u.artifact_id, u.read_through, u.project_key, u.unread, u.version, u.muted
 			from user_threads u
 			where u.login = $1 and u.thread_id = p.thread_id
 			offset 0
@@ -143,22 +147,17 @@ func parseThreadOwner(rawIssue, rawArtifact string) (issue string, artifact *str
 	issue = strings.TrimSpace(rawIssue)
 	rawArtifact = strings.TrimSpace(rawArtifact)
 	if issue != "" && rawArtifact != "" {
-		return "", nil, errorf(apicode.InvalidQuery, "name issue or artifact, not both")
+		return "", nil, core.Errorf(apicode.InvalidQuery, "name issue or artifact, not both")
 	}
 	if rawArtifact != "" {
 		parsed, err := uuid.Parse(rawArtifact)
 		if err != nil {
-			return "", nil, errorf(apicode.InvalidQuery, "artifact must be a document id")
+			return "", nil, core.Errorf(apicode.InvalidQuery, "artifact must be a document id")
 		}
 		canonical := parsed.String()
 		artifact = &canonical
 	}
 	return issue, artifact, nil
-}
-
-func parseMyRepliesOwner(r *http.Request) (issue string, artifact *string, err error) {
-	query := r.URL.Query()
-	return parseThreadOwner(query.Get("issue"), query.Get("artifact"))
 }
 
 const (
@@ -179,16 +178,16 @@ func parseThreadKinds(values []string) (reply, agent bool, err error) {
 		case myReplyKindAgent:
 			agent = true
 		default:
-			return false, false, errorf(apicode.InvalidQuery,
+			return false, false, core.Errorf(apicode.InvalidQuery,
 				"kind takes %s and %s", myReplyKindReply, myReplyKindAgent)
 		}
 	}
 	return reply, agent, nil
 }
 
-func parseMyRepliesKinds(r *http.Request) (reply, agent bool, err error) {
+func parseMyRepliesKinds(query url.Values) (reply, agent bool, err error) {
 	named := []string{}
-	for _, value := range strings.Split(r.URL.Query().Get("kind"), ",") {
+	for _, value := range strings.Split(query.Get("kind"), ",") {
 		if strings.TrimSpace(value) != "" {
 			named = append(named, value)
 		}
@@ -203,14 +202,14 @@ func parseMyRepliesKinds(r *http.Request) (reply, agent bool, err error) {
 	return reply, agent, nil
 }
 
-func parseMyRepliesState(r *http.Request) (state string, err error) {
-	switch value := strings.TrimSpace(r.URL.Query().Get("state")); value {
+func parseMyRepliesState(query url.Values) (state string, err error) {
+	switch value := strings.TrimSpace(query.Get("state")); value {
 	case "":
 		return myRepliesStateUnread, nil
 	case myRepliesStateUnread, myRepliesStateInbox, myRepliesStateDismissed:
 		return value, nil
 	default:
-		return "", errorf(apicode.InvalidQuery, "state is %s, %s or %s",
+		return "", core.Errorf(apicode.InvalidQuery, "state is %s, %s or %s",
 			myRepliesStateUnread, myRepliesStateInbox, myRepliesStateDismissed)
 	}
 }
@@ -226,7 +225,7 @@ func myRepliesCursorOf(row displaymodel.MyReplyRow) string {
 
 func parseMyRepliesCursor(raw string) (*myRepliesCursor, error) {
 	at, thread, found := strings.Cut(raw, ",")
-	refusal := errorf(apicode.InvalidQuery, "cursor is one this route answered in next_cursor")
+	refusal := core.Errorf(apicode.InvalidQuery, "cursor is one this route answered in next_cursor")
 	if !found {
 		return nil, refusal
 	}
@@ -239,12 +238,11 @@ func parseMyRepliesCursor(raw string) (*myRepliesCursor, error) {
 	return &myRepliesCursor{at: at, thread: thread}, nil
 }
 
-func parseMyRepliesPage(r *http.Request, state string) (limit *int, offset int, cursor *myRepliesCursor, err error) {
-	query := r.URL.Query()
+func parseMyRepliesPage(query url.Values, state string) (limit *int, offset int, cursor *myRepliesCursor, err error) {
 	if state == myRepliesStateDismissed {
 		for _, name := range []string{"limit", "offset"} {
 			if query.Has(name) {
-				return nil, 0, nil, errorf(apicode.InvalidQuery,
+				return nil, 0, nil, core.Errorf(apicode.InvalidQuery,
 					"%s is not a query parameter of state=%s, which pages with cursor, %d rows at a time",
 					name, myRepliesStateDismissed, myRepliesDismissedPage)
 			}
@@ -259,19 +257,19 @@ func parseMyRepliesPage(r *http.Request, state string) (limit *int, offset int, 
 		return &page, 0, cursor, nil
 	}
 	if query.Has("cursor") {
-		return nil, 0, nil, errorf(apicode.InvalidQuery,
+		return nil, 0, nil, core.Errorf(apicode.InvalidQuery,
 			"cursor is a query parameter of state=%s alone; this state pages with limit and offset",
 			myRepliesStateDismissed)
 	}
-	if value, present, valid := parseQueryInt(query, "limit", 1, myAnswersMaxLimit); present {
+	if value, present, valid := apiform.QueryInt(query, "limit", 1, ownhistory.MaxLimit); present {
 		if !valid {
-			return nil, 0, nil, errorf(apicode.InvalidQuery, "limit must be one integer from 1 to %d", myAnswersMaxLimit)
+			return nil, 0, nil, core.Errorf(apicode.InvalidQuery, "limit must be one integer from 1 to %d", ownhistory.MaxLimit)
 		}
 		limit = &value
 	}
-	if value, present, valid := parseQueryInt(query, "offset", 0, math.MaxInt); present {
+	if value, present, valid := apiform.QueryInt(query, "offset", 0, math.MaxInt); present {
 		if !valid {
-			return nil, 0, nil, errorf(apicode.InvalidQuery, "offset must be one non-negative integer")
+			return nil, 0, nil, core.Errorf(apicode.InvalidQuery, "offset must be one non-negative integer")
 		}
 		offset = value
 	}
@@ -279,40 +277,47 @@ func parseMyRepliesPage(r *http.Request, state string) (limit *int, offset int, 
 }
 
 func (s *server) listMyReplies(w http.ResponseWriter, r *http.Request) {
-	caller, ok := s.actingPerson(w, r)
+	query := r.URL.Query()
+	s.listMyRepliesInState(w, r, query, "")
+}
+
+func (s *server) listMyRepliesInState(w http.ResponseWriter, r *http.Request, query url.Values, state string) {
+	caller, ok := s.ActingPerson(w, r)
 	if !ok {
 		return
 	}
-	wantReply, wantAgent, err := parseMyRepliesKinds(r)
+	wantReply, wantAgent, err := parseMyRepliesKinds(query)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	state, err := parseMyRepliesState(r)
+	if state == "" {
+		state, err = parseMyRepliesState(query)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+	}
+	limit, offset, from, err := parseMyRepliesPage(query, state)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	limit, offset, from, err := parseMyRepliesPage(r, state)
+	issue, artifact, err := parseThreadOwner(query.Get("issue"), query.Get("artifact"))
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	issue, artifact, err := parseMyRepliesOwner(r)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	response, err := s.readMyReplies(r, caller, myRepliesRead{
 		reply: wantReply, agent: wantAgent, state: state,
-		limit: limit, offset: offset, from: from, issue: issue, artifact: artifact, trees: wantsDisplayTrees(r),
+		limit: limit, offset: offset, from: from, issue: issue, artifact: artifact, trees: texttrees.Wanted(r),
 	})
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	noteInboxRead(r.Context(), state, from != nil || offset > 0, response.Rows)
-	WriteJSON(w, http.StatusOK, response)
+	core.WriteJSON(w, http.StatusOK, response)
 }
 
 func noteInboxRead(ctx context.Context, state string, past bool, rows []displaymodel.MyReplyRow) {
@@ -364,27 +369,23 @@ func (s *server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 		after = nil
 	}
 	wantReply, wantAgent := read.reply, read.agent && read.issue == "" && read.artifact == nil
-	var credential model.Actor
-	if wantReply || after != nil {
-		var admitted bool
-		if credential, _, admitted = admittedCallerOf(r); !admitted {
-			return displaymodel.MyRepliesResponse{}, errNoAdmittedCaller
-		}
-	}
 
 	login := model.CanonicalLogin(caller.ID)
-	response := displaymodel.MyRepliesResponse{Rows: []displaymodel.MyReplyRow{}, Offset: offset}
+	response := displaymodel.MyRepliesResponse{
+		Rows: []displaymodel.MyReplyRow{}, Offset: offset, MuteHeld: new(!s.Deps.InboxMuteEnabled),
+	}
 	if limit != nil {
 		response.Limit = *limit
 	}
-	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := s.Deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return displaymodel.MyRepliesResponse{}, fmt.Errorf("read my replies: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	var visibility []byte
 	if wantReply || after != nil {
-		viewer, err := access.Resolve(ctx, tx, credential)
+		var viewer model.Viewer
+		ctx, viewer, err = core.SnapshotViewerOf(ctx, tx)
 		if err != nil {
 			return displaymodel.MyRepliesResponse{}, err
 		}
@@ -436,7 +437,7 @@ func (s *server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 		})
 	}
 	if wantAgent {
-		args := unreadDirectRepliesArgs(caller.ID, nil)
+		args := core.UnreadDirectRepliesArgs(caller.ID, nil)
 		pageQuery := myAgentPageQuery(state, from, counted)
 		if forward {
 			pageQuery = myAgentDismissedForwardQuery(from)
@@ -447,7 +448,7 @@ func (s *server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 			return err
 		})
 	}
-	if err := s.deps.Store.Pool.SendTxBatchInOneTrip(ctx, tx, &first).Close(); err != nil {
+	if err := s.Deps.Store.Pool.SendTxBatchInOneTrip(ctx, tx, &first).Close(); err != nil {
 		return displaymodel.MyRepliesResponse{}, err
 	}
 	response.Total = replyTotal + agentTotal
@@ -481,19 +482,19 @@ func (s *server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 	}
 	var second pgx.Batch
 	showGates := state == myRepliesStateInbox || state == myRepliesStateDismissed
-	gates, titles := queueMyReplyPageDetails(ctx, &second, rows, answered, showGates, s.deps.Origins)
-	if err := s.deps.Store.Pool.SendTxBatchInOneTrip(ctx, tx, &second).Close(); err != nil {
+	gates, titles := queueMyReplyPageDetails(ctx, &second, rows, answered, showGates, s.Deps.Origins)
+	if err := s.Deps.Store.Pool.SendTxBatchInOneTrip(ctx, tx, &second).Close(); err != nil {
 		return displaymodel.MyRepliesResponse{}, fmt.Errorf("read my replies' page details: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return displaymodel.MyRepliesResponse{}, fmt.Errorf("read my replies: %w", err)
 	}
 	response.Rows = append(response.Rows, rows...)
-	reader := s.readDisplayTrees(ctx, read.trees)
+	reader := s.ReadDisplayTrees(ctx, read.trees)
 	for _, gate := range gates {
-		registerApprovalGateTrees(reader, gate)
+		core.RegisterApprovalGateTrees(reader, gate)
 	}
-	reader.resolve()
+	reader.Resolve()
 	shapeMyReplyRows(response.Rows, gates, titles, read.trees)
 	return response, nil
 }
@@ -508,7 +509,7 @@ func shapeMyReplyRows(rows []displaymodel.MyReplyRow, gates map[string][]display
 			session.Name = delivery.SessionTitle(titles, session.ID)
 		}
 	}
-	shapeBuilt(trees, func(reader *displayTreeReader) {
+	texttrees.ShapeBuilt(trees, func(reader *texttrees.Reader) {
 		for index := range rows {
 			row := &rows[index]
 			kind := row.Kind
@@ -519,8 +520,8 @@ func shapeMyReplyRows(rows []displaymodel.MyReplyRow, gates map[string][]display
 			if row.Reply.Kind == "answer" {
 				mode = pmdoc.DisplayLatest
 			}
-			reader.firstLineIn(texttrees.ModeOfKind(kind), &row.SubjectTree, row.Subject, row.SubjectPiece)
-			reader.textIn(mode, &row.Reply.FirstLineTree, row.Reply.FirstLine)
+			reader.FirstLineIn(texttrees.ModeOfKind(kind), &row.SubjectTree, row.Subject, row.SubjectPiece)
+			reader.TextIn(mode, &row.Reply.FirstLineTree, row.Reply.FirstLine)
 		}
 	})
 	for index := range rows {
@@ -569,7 +570,7 @@ func (s *server) scanMyReplyRows(ctx context.Context, rows pgx.Rows) ([]displaym
 	read := []displaymodel.MyReplyRow{}
 	var answered map[string]struct{}
 	for rows.Next() {
-		row, answerWrite, err := scanMyReplyRow(ctx, rows, s.deps.Origins)
+		row, answerWrite, err := scanMyReplyRow(ctx, rows, s.Deps.Origins)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -604,7 +605,7 @@ func scanMyReplyRow(ctx context.Context, scanned pgx.Row, origins text.Origins) 
 		&subject, &subjectEditedAt, &subjectDeletedAt, &subjectDeletedBy,
 		&replyID, &answerWrite, &author, &body, &replyDeletedAt, &replyDeletedBy, &row.Reply.CreatedAt,
 		&row.Priority, &row.ResolvedPriority, &row.PriorityFrom, &projectKey, &readThrough, &row.Unread, &row.UnreadCount, &anchor,
-		&row.DismissedAt, &version, &rootAuthor, &askType, &rootScope, &replyScope,
+		&row.DismissedAt, &version, &rootAuthor, &askType, &rootScope, &replyScope, &row.Muted,
 	); err != nil {
 		return displaymodel.MyReplyRow{}, false, fmt.Errorf("scan my reply: %w", err)
 	}
@@ -635,14 +636,14 @@ func scanMyReplyRow(ctx context.Context, scanned pgx.Row, origins text.Origins) 
 		if err := json.Unmarshal(author, &row.Reply.Author); err != nil {
 			return displaymodel.MyReplyRow{}, false, fmt.Errorf("decode my reply author: %w", err)
 		}
-		body = shownCommentBody(ctx, row.Reply.Author, body)
+		body = core.ShownCommentBody(ctx, row.Reply.Author, body)
 	}
 	if rootAuthor != nil {
 		row.RootAuthor = &model.Actor{}
 		if err := json.Unmarshal(rootAuthor, row.RootAuthor); err != nil {
 			return displaymodel.MyReplyRow{}, false, fmt.Errorf("decode my reply root author: %w", err)
 		}
-		subject = shownCommentBody(ctx, *row.RootAuthor, subject)
+		subject = core.ShownCommentBody(ctx, *row.RootAuthor, subject)
 	}
 	row.Subject, row.SubjectPiece = refs.FirstLine(subject, origins)
 	if len(anchor) > 0 {
@@ -672,7 +673,7 @@ func queueMyReplyPageDetails(ctx context.Context, b *pgx.Batch, page []displaymo
 	queueMyReplyAnswers(b, page, answered, origins)
 	var gates map[string][]displaymodel.ApprovalGateLine
 	if len(issueKeys) != 0 {
-		gates = queueApprovalGates(ctx, b, issueKeys)
+		gates = core.QueueApprovalGates(ctx, b, issueKeys)
 	}
 	return gates, delivery.QueueSessionTitles(b, sessions)
 }
@@ -731,53 +732,53 @@ type threadReadInput struct {
 const threadReadMoves = `login = $1 and thread_id = $2 and read_through < least($3::text::timestamptz, now())`
 
 func (s *server) putThreadRead(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
+	actor, ok := s.ActingPerson(w, r)
 	if !ok {
 		return
 	}
-	if !requireUUIDPath(w, r, "thread", apicode.ThreadIDInput) {
+	if !core.RequireUUIDPath(w, r, "thread", apicode.ThreadIDInput) {
 		return
 	}
 	var input threadReadInput
-	if err := decodeJSON(r, &input); err != nil {
-		s.writeHandlerError(w, r, err)
+	if err := core.DecodeJSON(r, &input); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if input.ReadThrough == nil {
-		writeError(w, r, apicode.InvalidState, "read_through is required")
+		core.WriteError(w, r, apicode.InvalidState, "read_through is required")
 		return
 	}
-	if _, err := parseAgentStateCutoff(s.clock().Now(), "read_through", input.ReadThrough); err != nil {
-		s.writeHandlerError(w, r, err)
+	if _, err := parseAgentStateCutoff(s.Clock().Now(), "read_through", input.ReadThrough); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	tx, err := s.begin(r.Context())
+	tx, err := s.Begin(r.Context())
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(r.Context())
 	event, err := s.moveThreadReadIn(r.Context(), tx, actor, r.PathValue("id"), *input.ReadThrough)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if event != nil {
-		written, err := s.appendEvent(r.Context(), tx, *event)
+		written, err := s.AppendEvent(r.Context(), tx, *event)
 		if err == nil {
 			err = tx.Commit(r.Context())
 		}
 		if err != nil {
-			s.writeHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, err)
 			return
 		}
-		s.publish(r.Context(), written)
+		s.Publish(r.Context(), written)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *server) moveThreadReadIn(ctx context.Context, tx pgx.Tx, actor model.Actor, threadID, readThrough string) (*model.Event, error) {
-	if hidesID(ctx, threadID) {
+	if access.HidesID(ctx, threadID) {
 		return nil, nil
 	}
 	login := model.CanonicalLogin(actor.ID)
@@ -813,7 +814,7 @@ func (s *server) moveThreadReadIn(ctx context.Context, tx pgx.Tx, actor model.Ac
 		where `+threadReadMoves, login, threadID, readThrough); err != nil {
 		return nil, err
 	}
-	event := projectOwner(project).event(
+	event := core.ProjectOwner(project).Event(
 		"user_thread_state.updated", actor, model.UserThreadStateEventPayload{Login: login, ThreadID: threadID},
 	)
 	return &event, nil

@@ -243,7 +243,8 @@
 // that observation's observer was still open when the newest read ran, and observing again proves
 // nothing until that writer ends: the reader waits for a commit to be announced, which every
 // event write does (pg_notify on dispatch_events), with a bounded fallback for one that ends
-// unannounced, as a rollback does. Await runs the same cadence with its backoff as that fallback.
+// unannounced, as a rollback does. Await runs the same cadence with its backoff as that fallback,
+// and ends a backoff early when any caller's observation proves what it waits for.
 //
 // # Costs
 //
@@ -374,7 +375,11 @@ const (
 	// LagMeasurement is the message an observation logs with the horizon's lag. A dashboard reads
 	// its lag_ms field; rewording it is a contract change. A caller that passes over an observation
 	// (observe) logs it for that one too, with passed_over=true, so the gauge keeps reporting while
-	// observations stop answering.
+	// observations stop answering. Each line also carries, and clears, the longest call of each stage
+	// that has ended since the line before: acquire_max_ms, the wait for a connection; observe_max_ms,
+	// the statements with the release of that connection; and persist_max_ms, the write of H to
+	// event_horizon. They count the calls that failed, that their caller left and that were passed
+	// over, since a caller waited on those too, and a Reset clears none.
 	LagMeasurement = "dispatch: event horizon lag behind the head"
 )
 
@@ -468,6 +473,11 @@ type horizonQueries interface {
 // their caller's context and run their statements past any caller's cancellation (observe,
 // Mark), and its callers pass over an observation whose statements have run past
 // horizonObservationBound, which runs on beside the one they start and records nothing.
+//
+// Callers share an observation by a flight of its own and not by singleflight, which joins a caller to
+// whichever call runs: a caller here takes only an observation numbered after its own point, and none
+// that its starter abandoned or that ran past its bound, and Safe answers no horizon from one that
+// began before a Reset.
 type Horizon struct {
 	db      horizonQueries
 	acquire func(ctx context.Context) (HorizonConn, error)
@@ -526,8 +536,9 @@ type Horizon struct {
 	ended *horizonFlight
 	// safe is H. safeThrough is the number of the newest observation H covers: proven safe, or
 	// with an A at or below H when recorded or later. Both are this generation's.
-	safe        int64
-	safeThrough uint64
+	safe          int64
+	safeThrough   uint64
+	provenChanged chan struct{}
 	// safeAt is the created_at of the event at safe, as the observation that saw it read it.
 	safeAt time.Time
 	// newest is the highest A observed this generation (Gap), and recorded the number of the newest
@@ -568,6 +579,15 @@ type Horizon struct {
 	persistedAt     time.Time
 	persisting      bool
 	persistWarnedAt time.Time
+	longest         longestStages
+}
+
+type longestStages struct{ acquire, observe, persist time.Duration }
+
+func (h *Horizon) takeLongestLocked() longestStages {
+	longest := h.longest
+	h.longest = longestStages{}
+	return longest
 }
 
 // horizonObservation is one observation: its number, A, X, whether its own read of the event
@@ -723,9 +743,10 @@ func (h *Horizon) safeOf(ctx context.Context, own *ownRuns) (int64, error) {
 // again at once while the newest observation is the only one unproven (GapUnproven), which the
 // next one proves unless an event writer older than its observer is still open, and otherwise
 // after a backoff of 10 ms doubling to 250 ms (horizonBackoff) on the Horizon's clock, which runs
-// only while the caller waits. An immediate observation either proves the one before it, which
-// this call took or followed, and so returns, or finds an older event writer open and backs off:
-// two never follow each other without a proof.
+// only while the caller waits. A shared observation that proves what the call awaits ends its
+// backoff early. An immediate observation either proves the one before it, which this call took
+// or followed, and so returns, or finds an older event writer open and backs off: two never follow
+// each other without a proof.
 //
 // The observation has to start after the call: one already in flight took its snapshot before
 // the call and can miss an id committed just before it, so Await waits that one out rather than
@@ -792,19 +813,62 @@ func (h *Horizon) awaitOf(ctx context.Context, own *ownRuns) (int64, error) {
 			}
 			failed = err
 			if failingFor := now.Sub(failingSince); failingFor >= horizonAwaitFailFor {
-				return 0, fmt.Errorf("await event horizon: every observation failed for %s: %w", failingFor, err)
+				h.mu.Lock()
+				proven, safe := h.safeThrough > after, h.safe
+				h.mu.Unlock()
+				if ctx.Err() == nil {
+					if proven {
+						return safe, nil
+					}
+					return 0, fmt.Errorf("await event horizon: every observation failed for %s: %w", failingFor, err)
+				}
 			}
 		}
 		if !again && ctx.Err() == nil {
 			wait = horizonBackoff.Next(wait)
-			// A wait ctx ended ends the call below, with ctx's error.
-			_ = h.clock.Sleep(ctx, wait)
+			if safe, proven := h.awaitProgress(ctx, after, wait); proven && ctx.Err() == nil {
+				return safe, nil
+			}
 		}
 		if ctx.Err() != nil {
 			if failed != nil {
 				return 0, fmt.Errorf("await event horizon: %w (last observation: %v)", ctx.Err(), failed)
 			}
 			return 0, fmt.Errorf("await event horizon: %w", ctx.Err())
+		}
+	}
+}
+
+func (h *Horizon) awaitProgress(ctx context.Context, after uint64, wait time.Duration) (int64, bool) {
+	var timer clock.Timer
+	for {
+		if ctx.Err() != nil {
+			return 0, false
+		}
+		h.mu.Lock()
+		if h.safeThrough > after {
+			safe := h.safe
+			h.mu.Unlock()
+			return safe, true
+		}
+		if h.provenChanged == nil {
+			h.provenChanged = make(chan struct{})
+		}
+		changed := h.provenChanged
+		h.mu.Unlock()
+		if timer == nil {
+			timer = h.clock.NewTimer(wait)
+			defer timer.Stop()
+		}
+		select {
+		case <-changed:
+		case <-timer.C():
+			h.mu.Lock()
+			proven, safe := h.safeThrough > after, h.safe
+			h.mu.Unlock()
+			return safe, proven
+		case <-ctx.Done():
+			return 0, false
 		}
 	}
 }
@@ -1190,19 +1254,27 @@ func (h *Horizon) Reset() {
 func (h *Horizon) run(ctx context.Context, flight *horizonFlight) {
 	var observation horizonObservation
 	var oldest uint64
+	var took time.Duration
+	asked := h.clock.Now()
 	conn, err := h.acquire(ctx)
 	abandoned := err != nil && ctx.Err() != nil
+	h.mu.Lock()
+	acquired := h.clock.Now()
+	h.longest.acquire = max(h.longest.acquire, acquired.Sub(asked))
+	if err == nil {
+		flight.sentAt = acquired
+	}
+	h.mu.Unlock()
 	if err != nil {
 		err = fmt.Errorf("observe event horizon: %w", err)
 	} else {
-		h.mu.Lock()
-		flight.sentAt = h.clock.Now()
-		h.mu.Unlock()
 		bound := h.clock.AfterFunc(horizonObservationBound, func() { h.expire(flight) })
 		observation, oldest, err = h.take(context.WithoutCancel(ctx), conn)
 		bound.Stop()
+		took = h.clock.Now().Sub(acquired)
 	}
 	h.mu.Lock()
+	h.longest.observe = max(h.longest.observe, took)
 	passedOver := h.inFlight != flight
 	if !passedOver {
 		h.inFlight = nil
@@ -1216,12 +1288,18 @@ func (h *Horizon) run(ctx context.Context, flight *horizonFlight) {
 	var safe, toPersist int64
 	var toPersistAt time.Time
 	var generation uint64
-	// logLag is set when this observation logs the lag (see below), with the four values beside it.
+	// logLag is set when this observation logs the lag (see below), with the values beside it.
 	logLag := false
 	var lagMs, lagIDs, lagNewest, lagSafe int64
+	var longest longestStages
 	if err == nil && current {
 		observation.number, observation.at = flight.number, h.clock.Now()
+		through := h.safeThrough
 		h.record(observation, oldest)
+		if h.safeThrough > through && h.provenChanged != nil {
+			close(h.provenChanged)
+			h.provenChanged = nil
+		}
 		stalled, safe = h.stalled(observation.at), h.safe
 		if h.persist && !h.persisting && h.safe > h.persistedSafe && observation.at.Sub(h.persistedAt) >= horizonPersistEvery {
 			h.persisting, toPersist, toPersistAt, generation = true, h.safe, h.safeAt, h.generation
@@ -1233,6 +1311,7 @@ func (h *Horizon) run(ctx context.Context, flight *horizonFlight) {
 			// id stands above H. It is not the age of the event at H: with no write to hold it back
 			// that age grows while the lag is zero.
 			logLag, lagIDs, lagNewest, lagSafe = true, h.newest-h.safe, h.newest, h.safe
+			longest = h.takeLongestLocked()
 			if lagIDs > 0 && len(h.pending) > 0 {
 				lagMs = observation.at.Sub(h.pending[0].at).Milliseconds()
 			}
@@ -1255,7 +1334,8 @@ func (h *Horizon) run(ctx context.Context, flight *horizonFlight) {
 		go h.warnStall(*stalled, observation.at.Sub(stalled.at), safe)
 	}
 	if logLag {
-		h.log().Info(LagMeasurement, "lag_ms", lagMs, "lag_ids", lagIDs, "newest", lagNewest, "safe_horizon", lagSafe, "horizon", h.name)
+		h.log().Info(LagMeasurement, "lag_ms", lagMs, "lag_ids", lagIDs, "newest", lagNewest, "safe_horizon", lagSafe, "horizon", h.name,
+			"acquire_max_ms", longest.acquire.Milliseconds(), "observe_max_ms", longest.observe.Milliseconds(), "persist_max_ms", longest.persist.Milliseconds())
 	}
 	if toPersist > 0 {
 		h.writePersisted(toPersist, toPersistAt, generation)
@@ -1279,6 +1359,7 @@ func (h *Horizon) writePersisted(safe int64, safeAt time.Time, generation uint64
 		return
 	}
 	h.mu.Unlock()
+	asked := h.clock.Now()
 	ctx, cancel := context.WithTimeout(context.Background(), horizonPersistTimeout)
 	defer cancel()
 	batch := &pgx.Batch{}
@@ -1291,6 +1372,7 @@ func (h *Horizon) writePersisted(safe int64, safeAt time.Time, generation uint64
 	h.mu.Lock()
 	now := h.clock.Now()
 	h.persisting, h.persistedAt = false, now
+	h.longest.persist = max(h.longest.persist, now.Sub(asked))
 	warn := false
 	if err == nil && generation == h.generation {
 		h.persistedSafe = safe

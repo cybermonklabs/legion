@@ -46,7 +46,7 @@ func (r *issueRestore) writeDecisionsDocument(ctx context.Context) (int64, error
 		if err != nil {
 			return err
 		}
-		_, err = rewriteLive(doc, nil, func(live *pmdoc.Node) bool {
+		_, err = rewriteLive(doc, func(live *pmdoc.Node) bool {
 			next, took := withoutBlocksFilled(live, dropped)
 			if !took {
 				return false
@@ -131,7 +131,7 @@ func (r *issueRestore) writeSpec(ctx context.Context) (int64, error) {
 		if err != nil {
 			return err
 		}
-		_, err = rewriteLive(doc, nil, func(live *pmdoc.Node) bool {
+		_, err = rewriteLive(doc, func(live *pmdoc.Node) bool {
 			for _, block := range added {
 				id := block.ID()
 				if blockIDHeld(live, id) {
@@ -297,7 +297,7 @@ func (r *issueRestore) writePresentDocuments(ctx context.Context) error {
 			if err != nil {
 				return err
 			}
-			_, err = rewriteLive(doc, nil, func(live *pmdoc.Node) bool {
+			_, err = rewriteLive(doc, func(live *pmdoc.Node) bool {
 				return r.writePresent(id, live, edits, withAsk)
 			})
 			return err
@@ -575,7 +575,7 @@ func (r *issueRestore) movedBlockOf(ctx context.Context, restore *restoredBlock)
 		restore.shape = restoredShape{added: pointers}
 	}
 	// kept for one release: stored-ask-state
-	blocks, _ := readableAskBlocks(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{node}})
+	blocks := readableAskBlocks(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{node}})
 	read, err := readBlockAsks(ctx, r.tx, r.spec.id, nil, blocks, readCopiedAskSources)
 	if err != nil {
 		return nil, err

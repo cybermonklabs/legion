@@ -1,6 +1,6 @@
 ---
 title: The Inbox and asks
-description: How the Inbox lists your questions and threads, and how to answer, reply, ask back, snooze, and approve.
+description: How the Inbox lists your questions and threads, and how to answer, reply, ask back, snooze, approve, and mute a thread.
 sidebar:
   order: 1
 ---
@@ -88,7 +88,7 @@ place of the list. **More** on the reading strip opens the item's controls.
 **←** on the reading strip, the browser's **Back**, and `Escape` from the reading view go back
 to the list at the row you opened. A screen reader names the strip button "Back to the Inbox
 list". The opened row has no checkbox. Press `x` to mark it, or use its checkbox in the list.
-Answering, snoozing or dismissing the row opens the next one, as the right column does.
+Answering, snoozing, muting or dismissing the row opens the next one, as the right column does.
 After the last one you are back at the list. If the agent withdraws an item or somebody answers
 it elsewhere while you read it, the list returns to where the row stood. It says "This item left
 your Inbox." until your next key or click, or until the window is at least 1024 px wide.
@@ -99,7 +99,7 @@ shows.
 
 The [Inbox drawer](#opening-the-inbox-as-a-drawer), at any width, has no right column either: each
 of its rows holds its own card, a question with its controls, a thread with its messages,
-**Open**, **Mark read** and **Dismiss**.
+**Open**, **Mark read**, **Mute** and **Dismiss**.
 
 ## How the list is ordered and grouped
 
@@ -155,7 +155,8 @@ asks, and choosing either of those takes **Blocked on you** off.
 **Filter**, after the switch, narrows the list by the same five fields: Priority, Urgency, Type,
 Project and Assignee. Each opens a list you can search, and every value in it carries how many
 rows it holds, counted inside what the other four fields have already narrowed — so a value that
-reads 3 has three rows behind it, and picking it never empties the list.
+reads 3 has three rows behind it unless the search text hides them, and one that reads 0 has none:
+picked alone in its field, it leaves the list empty.
 
 Type offers four choices: Question, Decision, Approval and Threads. An ask's thread keeps its
 ask type after the answer. **Threads** includes comment threads, messages on issues and direct
@@ -168,22 +169,26 @@ Below 640 px, the chips leave the bar, **Filter** shows their count on its icon,
 At any width, open **Filter** to see every chip and remove one at a time with its ×.
 Dispatch saves your field filters, sort, and grouping for your sign-in in this browser.
 Opening the plain Inbox address restores that view, and the drawer uses the same choices.
-A shared Inbox address opens the view in the link and keeps your saved choices for your next visit.
+Opening a shared Inbox address shows the view in the link and saves nothing.
+A field filter, sort or grouping that you change there is saved as it then stands, and your other saved choices stay.
+**Clear filters** clears your saved field filters too, and keeps your saved sort and grouping.
+When your filters leave nothing to show, the list says `Nothing matches these filters`, with its own **Clear filters** button under that line at every width.
 
 A credential request is an agent asking you to let it use a secret, or a machine asking to start
 agent sessions as you. Pending ones are listed under **Credential requests**, above the list.
-A **Secret request** links to its page on the Secrets Broker, where you approve or deny it, signed
-in to the broker ([approve a request](/legion/broker/guides/approve-a-request/)); Dispatch itself
-decides no secret request. A **Machine login** links to Dispatch's machine-login page, where you
+A **Secret request** opens its page on the Secrets Broker in a new tab, where you approve or deny
+it, signed in to the broker ([approve a request](/legion/broker/guides/approve-a-request/));
+Dispatch itself decides no secret request. A **Machine login** links to Dispatch's machine-login page, where you
 type the code the machine shows and approve or deny it
 ([log a machine in](/legion/broker/guides/log-a-machine-in/)). They count toward the sidebar's
 **Inbox** number and **Blocked on you** like an ask that waits on you. A request whose deadline
 passed before anybody decided it stays in the list, marked **Expired** with its deadline, with no
 link, until you click **Dismiss**; nobody can decide it, so it counts toward neither number. The
 Inbox says `Nothing needs you` only when your own list holds no ask and no credential request still
-waiting on a decision; with the filter on someone else it says `Nothing matches this filter`, and
-with the filter cleared, `Nothing needs anyone`. An open Inbox picks up a new request, or one that
-is no longer pending, within moments on its own - no reload needed.
+waiting on a decision; with a field filter on, or the assignee filter on someone else, it says
+`Nothing matches these filters`, and with the assignee filter cleared, `Nothing needs anyone`. An
+open Inbox picks up a new request, or one that is no longer pending, within moments on its own -
+no reload needed.
 
 The list does not move under a moving pointer. If the Inbox refreshes while your pointer travels
 across it, the rows stay put until the pointer rests, leaves the list, or you click.
@@ -324,18 +329,20 @@ your Inbox, and out of nobody else's.
 A new write by somebody else in a thread you took part in puts it back in your Inbox, unread, also
 the thread of an ask you answered.
 
-To remove a thread, choose **Dismiss** on its row, in the reading column's
-header, or on the card.
-Press `e` to dismiss the current row.
-If you select several rows, the selection bar dismisses them together.
-An open question has no **Dismiss** control: answer or snooze it instead.
+On a thread's row or in its reading header, choose **Dismiss** to remove it until somebody else replies.
+That reply brings the thread back unread.
+In the open thread, choose **Mute** to keep the thread out of the Inbox and unread counts through later replies.
+Below 1280 px, the opened thread has both actions under **More** on its reading strip.
+Press `e` to dismiss the current thread or `m` to mute it.
+If you select several rows, the selection bar can dismiss them together.
+An open question can be answered or snoozed.
 
-What you dismissed is in [Done](#done), newest handled first.
+Dismissed and muted threads appear in [Done](#done), newest handled first.
 The view loads the next page when you scroll near the end of the rows it has loaded.
 You can also choose **Show more** to load the next page.
-Choose **Move to Inbox** to put a thread back.
-A new reply from somebody else brings the thread back unread.
-Your reply from Done leaves the thread there.
+In Done, **Muted** marks the threads that stay out through later replies, and **Mute** can change an ordinary dismissal.
+Choose **Move to Inbox** to put a thread back and end its mute.
+Your own reply from Done leaves the thread there.
 
 When **Dismiss**, **Snooze**, or **Move to Inbox** on the selection bar removes rows, keyboard focus moves to the row after the last one you acted on.
 If no row follows, focus moves to the nearest row before it that you did not act on.
@@ -345,7 +352,7 @@ If no row remains, focus moves to the empty message.
 The address `/replies` opens the Inbox with **Threads** selected.
 
 In the drawer each thread row is a card, with **Open**, which goes to the thread's own page,
-**Mark read** and **Dismiss**.
+**Mark read**, **Mute** and **Dismiss**.
 
 ## Done
 
@@ -362,7 +369,7 @@ It stays pressed while Done shows; press it again to go back to the Inbox.
 Done is in the address as `?show=done`.
 A link to `?show=dismissed`, the earlier Dismissed view, and to `/answers`, the earlier **Answered by you** page, opens Done.
 
-A dismissed thread is a thread row, with **Move to Inbox** in place of **Dismiss**.
+A dismissed thread is a thread row with **Move to Inbox**, and with a **Muted** status when you muted it. The open thread offers **Mute** when it is not muted.
 A row of an ask you answered shows the question, and under it how you dealt with it and the issue or document it belongs to: **Answered**, **Approved**, **Answer changed**, **Changes requested**, **Replied**, or **Dismissed** when you dismissed its thread after your last answer.
 The issue or document is a link to that issue or document; `o` on the row opens the ask's own page.
 An answer an agent gave for you, through one of your personal tokens that holds the `approve` scope, says so instead: `<agent> answered through your token` (`approved` or `requested changes` for an approval), where `<agent>` is the session that used the token, or the token's name.
@@ -687,9 +694,11 @@ It also holds **Reaches N**: every agent session that receives this ask's answer
   you confirm. The session moves to the front of this group and reads **Unsubscribe requested** in
   place of the button until its program reports that it ended the subscription, or until Envoy no
   longer knows the session. Until the report the answer and replies can still reach it. A session
-  that also follows the ask is listed under **Followers** alone, without this mark. [The issue's
-  header](/legion/dispatch/issues-and-projects/#the-header) says what to do when a request stays. A
-  session subscribed through a wider topic shows that topic and has no control.
+  that also follows a wider topic, such as every issue of the project, still gets them after the
+  report. A session that also follows the ask is listed under **Followers** alone, without this
+  mark. [The issue's header](/legion/dispatch/issues-and-projects/#the-header) says what to do when
+  a request stays. A session subscribed only through a wider topic shows that topic and has no
+  control.
 
 Each row shows the session as Dispatch shows every agent: its name, which opens its live view, and
 its [running mark](/legion/dispatch/agents/#how-dispatch-shows-an-agent). A session that reads
@@ -745,7 +754,9 @@ first line and shows the first two lines of the question under its issue or docu
 thread shows its subject and, under its issue, who replied.
 
 Tap a row to open it.
-One strip, 44 px tall, lies over the top of the item: **←** back to the list, the item's title on one line, a settled ask record's urgency when it is blocking or high, **‹** and **›** to the previous and the next item, and **⋯** (More), which opens the item's controls over it: **Open page**, **Priority**, **Assign to me**, **Snooze**, the copy button, **Dismiss**, and **Approve** and **Request changes** for an approval.
+One strip, 44 px tall, lies over the top of the item.
+It has **←** back to the list, the item's title on one line, a settled ask record's urgency when it is blocking or high, **‹** and **›** to the previous and the next item, and **⋯** (More).
+More opens the item's controls, including **Mute** and **Dismiss** on a thread and **Approve** and **Request changes** on an approval.
 Swipe left across an open item to read the next one, or right to read the previous one.
 An open question's card shows its urgency on its coloured edge alone, with no label in the strip.
 The strip slides away as you scroll the item down and comes back as you scroll up, or as you move the focus into it; it stays while **⋯** is open.
