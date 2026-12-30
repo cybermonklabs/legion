@@ -41,6 +41,9 @@ type MoveDecision struct {
 }
 
 // FirstListAfterMove preserves a stopped first write without skipping intervening copies.
+//
+// The first list always names Start, the last number of the log that is settled for the session: mail that the
+// log still holds after it would otherwise never come. StartKnown decides about the gap alone.
 func FirstListAfterMove(f MoveFacts) MoveDecision {
 	if f.Move == 0 {
 		return MoveDecision{}
@@ -67,10 +70,8 @@ func FirstListAfterMove(f MoveFacts) MoveDecision {
 			out.Place.LogSeq = 0
 		}
 	}
-	if f.StartKnown {
-		from := f.Start
-		out.From = &from
-	}
+	from := f.Start
+	out.From = &from
 	out.Gap = !f.StartKnown || f.Start.LogID != f.LogID || (f.LogFirst > f.Start.LogSeq && f.LogFirst-f.Start.LogSeq > 1)
 	return out
 }
