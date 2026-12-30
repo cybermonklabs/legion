@@ -29,7 +29,7 @@ func TestMeaningVectorIndexPassBuildsAfterPartitionListFailure(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, `create or replace function public.meaning_vectors_partition_name(p_key text) returns text
 		language plpgsql strict as $$
 		begin
-		  if current_query() like '%select p.key, public.meaning_vectors_partition_name(p.key)%' then
+		  if current_query() like '%select p.key, exists (select from pg_class c%' then
 		    raise exception 'controlled partition list failure';
 		  end if;
 		  return 'meaning_vectors_p_' || pg_catalog.lower(p_key);

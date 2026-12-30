@@ -83,7 +83,7 @@ func TestBM25IndexBuildUsesTheSharedConfiguration(t *testing.T) {
 		language sql immutable parallel safe as $$ select 'pg_catalog.simple'::regconfig $$`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.buildSearchIndexes(ctx, []SearchIndex{searchIndexes[1]}); err != nil {
+	if _, err := db.buildSearchIndexes(ctx, []SearchIndex{searchIndexNamed(t, "search_items_name_bm25_issue")}); err != nil {
 		t.Fatal(err)
 	}
 	var same, control bool

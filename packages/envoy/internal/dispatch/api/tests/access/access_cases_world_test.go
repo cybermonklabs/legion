@@ -15,7 +15,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
-	"sync"
 	"testing"
 
 	gws "github.com/gorilla/websocket"
@@ -129,14 +128,14 @@ type accessCaseWorld struct {
 	hidden, shown, absent       accessCasePlace
 	saved                       []accessCaseSaved
 	identities                  *strings.Replacer
-	reads                       *accessCaseReads
+	reads                       *apitest.AccessCaseReads
 	privateXIssue, publicXIssue string
 	live                        func(header http.Header) *testserver.SocketClient
 }
 
 func newAccessCaseWorld(t *testing.T) *accessCaseWorld {
 	t.Helper()
-	reads := &accessCaseReads{}
+	reads := &apitest.AccessCaseReads{}
 	stand := modeltest.New(t, modeltest.Rule{Contains: apitest.DefineMarker, Reply: modeltest.Reply{Text: accessCaseDefinition}})
 	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{
 		Store:         storetest.TracedStore(t, storetest.Open(t), reads),
@@ -499,46 +498,6 @@ func accessCaseReplacer(from, to accessCasePlace, extra []string) *strings.Repla
 	return strings.NewReplacer(pairs...)
 }
 
-type accessCaseReads struct {
-	mu   sync.Mutex
-	sent []apitest.SentStatement
-}
-
-type accessCaseHandlerStatements struct{}
-
-func (reads *accessCaseReads) Record(ctx context.Context, sql string, args []any) {
-	if ctx.Value(accessCaseHandlerStatements{}) != nil {
-		reads.mu.Lock()
-		reads.sent = append(reads.sent, apitest.SentStatement{Sql: sql, Args: args})
-		reads.mu.Unlock()
-	}
-}
-
-func (reads *accessCaseReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	reads.Record(ctx, data.SQL, data.Args)
-	return ctx
-}
-
-func (reads *accessCaseReads) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
-func (reads *accessCaseReads) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
-	return ctx
-}
-
-func (reads *accessCaseReads) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
-	reads.Record(ctx, data.SQL, data.Args)
-}
-
-func (reads *accessCaseReads) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
-
-func (reads *accessCaseReads) Take() []apitest.SentStatement {
-	reads.mu.Lock()
-	defer reads.mu.Unlock()
-	sent := reads.sent
-	reads.sent = nil
-	return sent
-}
-
 func accessCaseNamesHidden(statement apitest.SentStatement, names []string) (string, bool) {
 	for _, arg := range statement.Args {
 		var texts []string
@@ -570,7 +529,7 @@ func (world *accessCaseWorld) handlerReads(t *testing.T, method, pattern string,
 		}
 		own := route.Handler
 		route.Handler = func(w http.ResponseWriter, r *http.Request) {
-			own(w, r.WithContext(context.WithValue(r.Context(), accessCaseHandlerStatements{}, true)))
+			own(w, r.WithContext(context.WithValue(r.Context(), apitest.AccessCaseHandlerStatements{}, true)))
 		}
 		mux := http.NewServeMux()
 		mux.Handle(name, api.ServerRouteHandlerForTest(world.Served, route))

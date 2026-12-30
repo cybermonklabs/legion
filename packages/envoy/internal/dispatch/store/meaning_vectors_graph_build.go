@@ -28,8 +28,8 @@ const meaningVectorsIndexLockKey int64 = 0x4d56454349445842
 // build waits for a running partial graph build before it turns valid. The coordinator key cannot
 // serve for this: its holder's exclusive hold would keep the builds' own sessions from taking it.
 //
-// The reads that wait for each open transaction that may write an event pass over a session that
-// has the key and MaintenanceIndexBuildApplication (textVersionsOpenWritersQuery), so nothing that
+// The reads that wait for the open transactions of all clients, or count them, pass over a session
+// that has the key and MaintenanceIndexBuildApplication (WritingClientBackend), so nothing that
 // writes a row may be sent on such a connection.
 const MeaningGraphBuildsKey int64 = 0x4d47524150484244
 
@@ -333,12 +333,16 @@ type graphPass struct {
 }
 
 func (p *graphPass) launch(ctx context.Context, graph plannedGraph, done chan<- graphReturn) (graphLaunch, error) {
-	var fillDone, paused bool
-	if err := p.coordinator.QueryRow(ctx, `select done, paused from public.meaning_vectors_fill where singleton`).Scan(&fillDone, &paused); err != nil {
+	var fillDone, paused, skip bool
+	if err := p.coordinator.QueryRow(ctx, `select done, paused, `+meaningVectorPartitionTakesNoGraph+` from public.meaning_vectors_fill where singleton`,
+		graph.Partition).Scan(&fillDone, &paused, &skip); err != nil {
 		return graphLaunch{}, fmt.Errorf("read meaning vector fill: %w", err)
 	}
 	if !fillDone || paused {
 		return graphLaunch{stop: graphStopFill}, nil
+	}
+	if skip {
+		return graphLaunch{}, nil
 	}
 	build := graph.Index
 	table := pgx.Identifier{cmp.Or(build.Schema, "public"), build.Table}.Sanitize()

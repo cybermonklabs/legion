@@ -701,7 +701,7 @@ func TestARelayThatStartsBeforeTheAnswerKnowsItsNewHostsWord(t *testing.T) {
 				rig.requireOwed(t, "before the loss", lost)
 				if !row.away {
 					standIn = rig.attach(t, silent)
-					standIn.receive(t, 1)
+					standIn.reply(standIn.receive(t, 1)[0], bus.RelayReplyReceived)
 					rig.awaitStartJudged(t)
 				}
 				rig.ageOut(t, lost)
@@ -744,6 +744,7 @@ func TestARelayThatStartsBeforeTheAnswerKnowsItsNewHostsWord(t *testing.T) {
 					t.Fatalf("UNKNOWN: the frame before the answer is of %d, want %d", frame.seq, next)
 				}
 				if frame.msg.Header.Get(bus.RelayHeaderGap) == "" {
+					standIn.reply(frame, bus.RelayReplyReceived)
 					frame = rig.awaitNoticeFrame(t, standIn)
 				}
 				var told lossKey
@@ -850,12 +851,13 @@ func TestAListenerWhoseCopyOfTheEntryIsOldClearsNoLossOfAHostThatConfirms(t *tes
 	standIn := rig.attach(t, func(relayedFrame) []string { return nil })
 	rig.awaitReport(t)
 	rig.store(t, rig.inbox())
-	rig.store(t, rig.inbox())
-	frames := standIn.receive(t, 2)
-	if header := frames[0].msg.Header; header.Get(bus.RelayHeaderGap) != "true" || header.Get(bus.RelayHeaderGapStreamSeq) != "" {
+	first := standIn.receive(t, 1)[0]
+	if header := first.msg.Header; header.Get(bus.RelayHeaderGap) != "true" || header.Get(bus.RelayHeaderGapStreamSeq) != "" {
 		t.Fatalf("UNKNOWN: the first frame carries the headers %v, want a gap without a key", header)
 	}
-	requireFrameWithoutGap(t, frames[1])
+	standIn.reply(first, bus.RelayReplyReceived)
+	rig.store(t, rig.inbox())
+	requireFrameWithoutGap(t, standIn.receive(t, 1)[0])
 	rig.requireLoss(t, "to the host that follows one that showed nothing", expiryReturn{epoch: "epoch-2"}, lost)
 }
 
@@ -950,7 +952,7 @@ func TestAPositionReadAcrossAReplacedStreamSettlesNothing(t *testing.T) {
 			awaitSessionConsumerStored(t, testnats.Connect(t, url), rig.sessionID)
 			old := rig.streamID(t)
 			armed.Store(true)
-			rig.deps.consumers.keepSettledPosition(testwait.Context(t), rig.sessionID)
+			rig.judgeStop(t)
 			armed.Store(false)
 			if rig.streamID(t) == old {
 				t.Fatalf("UNKNOWN: the stream was read %d times, and never replaced", reads.Load())

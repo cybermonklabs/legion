@@ -50,6 +50,10 @@ const (
 	// MeaningReachMissing is a larger slice with no valid, ready and live graph: none is built, or
 	// the project has no partition and its copies sit in the default one.
 	MeaningReachMissing
+	// MeaningReachMoving is a slice of a project whose copies are on their way into or out of its
+	// partition (EnsureMeaningVectorPartitions), or whose partition was attached, detached or dropped
+	// after q's snapshot: no read of meaning_vectors on q finds all of them.
+	MeaningReachMoving
 )
 
 // MeaningReach is one slice's state and its copies: the partition's statistics' estimate, uncapped,
@@ -127,7 +131,11 @@ var meaningReachSQL = `select p.key, k.key,
          (select count(*) from (select from public.meaning_vectors v
                                  where (v.project_key = any($1::text[]) or $1::text[] is null)
                                    and v.project_key = p.key and v.kind = k.kind limit greatest(k.bound + 1, 0)) n)) as copies,
-       coalesce(g.built, false), coalesce(g.warm, false)
+       coalesce(g.built, false), coalesce(g.warm, false),
+       (select n.oid is distinct from c.oid or (n.oid is not null and pg_partition_root(n.oid) is null)
+            or (select s.oid from pg_class s where s.relnamespace = 'public'::regnamespace
+                   and s.relname = public.meaning_vectors_partition_name(p.key)) is distinct from c.oid
+          from (select to_regclass('public.' || public.meaning_vectors_partition_name(p.key))::oid as oid) n) as moving
   from unnest(coalesce($1::text[], array(select p.key from public.projects p))) as p(key)
   cross join unnest($2::text[], $3::text[], $4::bigint[]) as k(key, kind, bound)
   left join lateral (select c.oid, c.relname, c.relnamespace, c.reltuples
@@ -145,7 +153,8 @@ var meaningReachSQL = `select p.key, k.key,
 // (every project where projects is nil), by kind key and project, with each slice's copies
 // (meaningReachSQL): exactly where the slice is small enough for its kind (meaningSliceExact),
 // walked where it is larger and its graph is recorded warm, cold where its graph is built and not
-// recorded, and missing where it has none. Each kind's ExactBound is its bound, so a caller that
+// recorded, missing where it has none, and moving, whatever its size, where part of the project's
+// copies stands outside meaning_vectors. Each kind's ExactBound is its bound, so a caller that
 // lowers one passes a copy. A search reads it in its own transaction, so the graphs it walks are
 // the ones its snapshot's catalog names. The answer holds every project and kind asked for.
 func ReadMeaningReach(ctx context.Context, q Queryer, projects []string, kinds []MeaningGraphKind) (map[string]map[string]MeaningReach, error) {
@@ -163,10 +172,12 @@ func ReadMeaningReach(ctx context.Context, q Queryer, projects []string, kinds [
 	}
 	var project, key string
 	var copies int64
-	var built, warm bool
-	_, err = pgx.ForEachRow(rows, []any{&project, &key, &copies, &built, &warm}, func() error {
+	var built, warm, moving bool
+	_, err = pgx.ForEachRow(rows, []any{&project, &key, &copies, &built, &warm, &moving}, func() error {
 		state := MeaningReachMissing
 		switch {
+		case moving:
+			state = MeaningReachMoving
 		case meaningSliceExact(byKey[key], copies):
 			state = MeaningReachExact
 		case warm:
@@ -381,7 +392,7 @@ func PrewarmMeaningVectorBlocks(ctx context.Context, q Queryer, relation uint32,
 }
 
 // ReadMeaningVectorPrewarmReads answers what the backend of q, one connection, has read from
-// storage since it began: the bytes, and the time spent reading, which is zero unless
+// storage since it began: the bytes, and the time it waited for them, which is zero unless
 // track_io_timing is on. It first asks the backend to flush its own statistics, which it does once
 // that statement ends, since a backend otherwise flushes them at most once a second and may hold
 // them for seconds; so the reading counts every statement q ran before it.
