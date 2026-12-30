@@ -869,11 +869,8 @@ func TestAnOperatorTaskTakesThePlaceOfARelaunchSentenceDeliveryATurnTookWhoseRes
 	h.must(RequestDeliver{Claim: testToken, Task: task, Reason: "operator task"})
 
 	taken := h.records.of("supervise: the pending task was taken by a turn, so the newer task takes its place")
-	if len(taken) != 1 {
-		t.Fatalf("the operator's task logged %d lines that the taken delivery gives way to it, want one; log:\n%s", len(taken), h.logs.String())
-	}
-	if id, ok := taken[0].attr("taken"); !ok || id.String() != relaunch.ID {
-		t.Fatalf("the line names the taken delivery %v, want %s", id, relaunch.ID)
+	if len(taken) != 0 {
+		t.Errorf("the operator's task logged %d lines that the taken delivery gives way to it, want none", len(taken))
 	}
 	p := h.pending()
 	if p.ID == relaunch.ID || p.Relaunch() || p.Task != task || !p.ConfirmedAt.IsZero() {
@@ -882,7 +879,7 @@ func TestAnOperatorTaskTakesThePlaceOfARelaunchSentenceDeliveryATurnTookWhoseRes
 	if stored, held := h.store.delivery(testToken); !held || stored.ID != p.ID {
 		t.Fatalf("the store holds the delivery %+v (held %v), want the operator's task %s in the place of the retired relaunch delivery", stored, held, p.ID)
 	}
-	h.wantEndedTold(false, "", "once the operator's task took the place of the relaunch's delivery")
+	h.wantEndedTold(true, relaunch.ID, "once the operator's task took the place of the relaunch's delivery")
 	prompts := h.prompts()
 	if want := relaunchSentence(h.claim().EndedWork, true) + "\n\n" + task; len(prompts) != before+1 ||
 		prompts[before].DeliveryID != p.ID || prompts[before].Message != want {
