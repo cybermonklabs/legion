@@ -503,8 +503,12 @@ func (a *AgentListener) end(ctx context.Context, req agentwire.EndRequest) (agen
 			return agentwire.EndAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "invalid end offer %q", offer)
 		}
 	}
+	reason, known := goingFilingEndReason(req.Reason)
+	if !known {
+		return agentwire.EndAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "an end names a reason Dispatch writes, or none")
+	}
 	err := goingrun.Finish(a.storeContext(ctx), a.s.deps.Store.Pool, req.Run, req.LeaseToken, goingrun.End{
-		State: req.State, Reason: req.Reason, Offers: req.Offers, Issue: req.Issue,
+		State: req.State, Reason: reason, Offers: req.Offers, Issue: req.Issue,
 		Used: goingrun.Used{Calls: req.Used.Calls, WorkingMS: req.Used.WorkingMS, Tokens: req.Used.Tokens,
 			ModelMS: req.Used.ModelMS, PaceMS: req.Used.PaceMS, ToolMS: req.Used.ToolMS},
 	})

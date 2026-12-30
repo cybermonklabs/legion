@@ -25,6 +25,7 @@ const (
 	goingNewIssueNotFiled   = "NEW_ISSUE_NOT_FILED"
 	goingNewIssueDuplicate  = "NEW_ISSUE_DUPLICATE"
 	goingNewIssueSourceGone = "NEW_ISSUE_SOURCE_GONE"
+	goingNewIssueCode       = "NEW_ISSUE_"
 	goingNewIssueRepeat     = 30 * time.Second
 	goingNewIssueOnce       = "a run of the File line plans one new issue, once, and nothing else"
 	goingFilingKept         = "new_issue"
@@ -44,6 +45,16 @@ var goingNewIssueFields = []string{"title", "project", "parent", "priority", "la
 type goingFilingFailed struct{ code string }
 
 func (e goingFilingFailed) Error() string { return e.code + ": " + goingNewIssueEndWords[e.code] }
+
+func goingFilingEndReason(reason string) (string, bool) {
+	if !strings.HasPrefix(reason, goingNewIssueCode) {
+		return reason, true
+	}
+	if _, known := goingNewIssueEndWords[reason]; !known {
+		return "", false
+	}
+	return goingFilingFailed{code: reason}.Error(), true
+}
 
 type goingKeptFiling struct {
 	Spec    string   `json:"spec"`
@@ -88,11 +99,32 @@ func (w *changeWork) fileIssue(ctx context.Context, login string, plan *goingpla
 		if state != "" || err != nil {
 			return state, err
 		}
+	} else if err := w.keptSourcesHeld(ctx); err != nil {
+		return "", err
 	}
 	if err := w.carryFiling(ctx, login); err != nil {
 		return "", err
 	}
 	return w.endFiling(ctx)
+}
+
+func (w *changeWork) keptSourcesHeld(ctx context.Context) error {
+	pool := w.a.s.deps.Store.Pool
+	if key, err := goingFiledIssue(ctx, pool, w.run.ID); err != nil || key != "" {
+		return err
+	}
+	kept, err := goingKeptFilingOf(ctx, pool, w.run.ID)
+	if err != nil {
+		return err
+	}
+	gone, err := w.sourcesGone(ctx, kept.Sources)
+	if err != nil {
+		return err
+	}
+	if gone {
+		return goingFilingFailed{code: goingNewIssueSourceGone}
+	}
+	return nil
 }
 
 func (w *changeWork) proposeFiling(ctx context.Context, login string) (string, error) {

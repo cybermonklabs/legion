@@ -344,7 +344,7 @@ func changeEnding(err error) (state, reason string) {
 	var unfiled goingFilingFailed
 	switch {
 	case errors.As(err, &unfiled):
-		return agentwire.StateFailed, unfiled.Error()
+		return agentwire.StateFailed, unfiled.code
 	case errors.Is(err, context.DeadlineExceeded):
 		return agentwire.StateFailed, "MODEL_CALL_TIME: the change was not planned in time"
 	case errors.As(err, &fault):
