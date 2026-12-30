@@ -19,7 +19,7 @@ import (
 	pgquery "github.com/pganalyze/pg_query_go/v6"
 )
 
-var queryPrefix = regexp.MustCompile(`(?is)^(?:[\s(]+|--[^\n]*\n|/\*.*?\*/)*(?:select|with|update|insert|delete|merge|table)\b`)
+var queryPrefix = regexp.MustCompile(`(?is)^(?:[\s(]+|--[^\n]*\n|/\*.*?\*/)*(?:select|with|update|insert|delete|merge|copy|table)\b`)
 
 func previousReads(sources map[string]string, targets []columnChange) (map[column]string, error) {
 	fileset := token.NewFileSet()

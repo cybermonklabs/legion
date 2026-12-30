@@ -91,17 +91,16 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   A merged entry and its fixture are never renamed or deleted, and a change of what an entry means, a revert among them, is a new entry.
   An entry that changes a key another entry added must follow that entry: its branch stacks on the other's branch, and where its id is the earlier of the two, the script is run again for a new id.
 
-- The production daemon release checks new `.up.sql` files in `packages/daemon/internal/store/migrations` against SQL it can recover from the latest published `legion-v*` tag in the candidate's history.
-  A matching column drop or rename stops publication of the versioned daemon release and distribution image unless the release pair and migration have an accepted decision.
-  The check reports the migration, column and previous read.
-  It reads SQL string literals and Go constant expressions it can resolve within each package.
-  SQL assembled at runtime, SQL in other files, write-only column references and other schema changes fall outside this check.
-  Unqualified columns in queries that read several tables can match any of those tables.
-  To compare a different rollback image, run `CGO_ENABLED=1 go run ./packages/daemon/cmd/migration-rollback-check <previous-image-commit> <candidate-commit>` from the repository root.
-  `.github/daemon-rollback-allowances.json` records accepted one-way releases.
-  Each entry names the exact `previous` and `candidate` tags, the `migration` filename, and a `decision` link in the form `dispatch://ISSUE/ask/UUID` or `dispatch://ISSUE/comment/UUID` that records the acceptance.
-  Review the linked Dispatch record for acceptance when reviewing an entry.
-  The release check binds the reserved candidate tag to the candidate commit and reports any decision it uses.
+- Release Packages checks daemon archives, worker images, and distribution images before publication, including commit-tagged test images from manual runs.
+  The check compares the selected source with the previous published `legion-v*` release and refuses an image built without that release's history.
+  Among new migrations, it refuses drops or renames of tables and views, column drops or renames used by the previous build, type changes, constraints that could reject earlier writes, and statements it cannot classify.
+  It reports the migration and affected object, earlier query, or unsupported statement.
+  The static check reads SQL string literals and Go constant expressions it can resolve within each package.
+  Whenever there are new migrations, the check runs the previous daemon's store and record tests on its original PostgreSQL schema and again on that schema after applying the candidate migrations.
+  It refuses new or changed test failures and missing test results. It reports identical failures on both schemas as uncovered cases.
+  Tests that use the migrated template can exercise SQL assembled at runtime or stored outside Go source. The check reports how many passing tests used that template.
+  For a local comparison, run `CGO_ENABLED=1 go run ./packages/daemon/cmd/migration-rollback-check <previous-image-commit> <candidate-commit>` from the repository root.
+  Set `LEGION_TEST_PG_DSN` to an isolated PostgreSQL server and add `--replay` before the commit arguments to run the database tests locally.
 
 - When changing Bun or a pinned release tool, update its version and digest together.
 

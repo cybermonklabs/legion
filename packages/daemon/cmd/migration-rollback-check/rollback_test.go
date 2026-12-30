@@ -3,6 +3,7 @@
 package main
 
 import (
+	"io"
 	"reflect"
 	"strings"
 	"testing"
@@ -15,6 +16,9 @@ func TestRollbackColumnReads(t *testing.T) {
 		"store/reads.go": "package store\nconst read = fields + `claims c where c.token = $1`\n" +
 			"const other = `select o.old_column from other o where o.kind = 'unused'`\n" +
 			"const all = `select r.* from archive.records r`\n" +
+			"const save = `insert into inbox (delivery) values ($1) on conflict do update set received = $1`\n" +
+			"const update = `update inbox set sequence = $1`\n" +
+			"const copy = `copy audit (event) from stdin`\n" +
 			"// select unused from claims;\n",
 		"store/reads_test.go": "package store\nconst testRead = `select unused from claims`\n",
 		"record/v36_reads.go": "package record\n" +
@@ -62,6 +66,11 @@ alter table pull_requests drop column if exists forward_read;`,
 				"alter table claims add column extra text default 'alter table claims drop column step_suspended';",
 		},
 		{
+			name: "drops columns the old daemon only writes",
+			sql:  `alter table inbox drop delivery, drop received, drop sequence; alter table audit drop event;`,
+			want: []string{"public.inbox.delivery", "public.inbox.received", "public.inbox.sequence", "public.audit.event"},
+		},
+		{
 			name: "ignores an unread column and an identically named column on another table",
 			sql:  `alter table claims drop unused, drop old_column; alter table other drop suspended_by;`,
 		},
@@ -90,58 +99,111 @@ alter table pull_requests drop column if exists forward_read;`,
 
 func TestMalformedMigrationIsAnError(t *testing.T) {
 	t.Parallel()
-	if _, err := changesInMigration("alter table claims drop column"); err == nil || !strings.Contains(err.Error(), "syntax error") {
-		t.Fatalf("expected a PostgreSQL syntax error, got %v", err)
+	const sql = "alter table claims drop column"
+	if _, err := changesInMigration(sql); err == nil || !strings.Contains(err.Error(), "syntax error") || !strings.Contains(err.Error(), sql) {
+		t.Fatalf("expected a PostgreSQL syntax error naming %q, got %v", sql, err)
 	}
 }
 
-func TestReleaseAllowances(t *testing.T) {
+func TestMigrationRollbackDDL(t *testing.T) {
 	t.Parallel()
-	const migration = "20261225235301_claim_suspension_removed.up.sql"
-	const decision = "dispatch://TEST-1/ask/01234567-89ab-cdef-0123-456789abcdef"
-	const entry = `{"migration":"20261225235301_claim_suspension_removed.up.sql","previous":"legion-v35.5.0","candidate":"legion-v36.0.0","decision":"dispatch://TEST-1/ask/01234567-89ab-cdef-0123-456789abcdef"}`
 	for _, tc := range []struct {
-		name        string
-		content     string
-		migration   string
-		previousRef string
-		candidate   string
-		want        string
-		wantError   bool
+		name string
+		sql  string
+		want string
 	}{
-		{"unlisted", `[]`, migration, "refs/tags/legion-v35.5.0", "legion-v36.0.0", "", false},
-		{"accepted decision", "[" + entry + "]", migration, "refs/tags/legion-v35.5.0", "legion-v36.0.0", decision, false},
-		{"other migration", "[" + entry + "]", "20261225235258_idle_release_removed.up.sql", "refs/tags/legion-v35.5.0", "legion-v36.0.0", "", false},
-		{"other previous release", "[" + entry + "]", migration, "refs/tags/legion-v35.4.3", "legion-v36.0.0", "", false},
-		{"other candidate release", "[" + entry + "]", migration, "refs/tags/legion-v35.5.0", "legion-v36.0.1", "", false},
-		{"missing decision", "[" + strings.Replace(entry, decision, "", 1) + "]", migration, "refs/tags/legion-v35.5.0", "legion-v36.0.0", "", true},
-		{"issue link is not a decision", "[" + strings.Replace(entry, decision, "dispatch://TEST-1", 1) + "]", migration, "refs/tags/legion-v35.5.0", "legion-v36.0.0", "", true},
+		{"drop table", "drop table claims cascade;", "drops public.claims"},
+		{"rename table", "alter table claims rename to old_claims;", `renames public.claims to "old_claims"`},
+		{"drop view", "drop view dashboard.open_claims;", "drops dashboard.open_claims"},
+		{"rename view", "alter view dashboard.open_claims rename to history;", `renames dashboard.open_claims to "history"`},
+		{"change type", "alter table claims alter column session_agent type integer using length(session_agent);", "changes the type of public.claims.session_agent"},
+		{"required column", "alter table claims add column country text not null;", "adds a required column public.claims.country without a non-null default"},
+		{"null default", "alter table claims add column country text default null::text not null;", "adds a required column public.claims.country without a non-null default"},
+		{"set not null after backfill", "update claims set session_agent = ''; alter table claims alter column session_agent set not null;", "requires a non-null value for public.claims.session_agent"},
+		{"check constraint", "alter table claims add constraint enough check (length(session_agent) > 2) not valid;", "adds a CHECK constraint to public.claims"},
+		{"unique constraint", "alter table claims add constraint single_agent unique (session_agent);", "adds a UNIQUE constraint to public.claims"},
+		{"unique index", "create unique index single_agent on claims (session_agent);", "adds a UNIQUE index to public.claims"},
+		{"inline check", "alter table claims add column counter integer default 0 check (counter > 0);", "adds a CHECK constraint to public.claims"},
+		{"new table inline foreign key", "create table claim_notes (token text references claims(token));", "adds a FOREIGN KEY referencing public.claims"},
+		{"new table foreign key constraint", "create table claim_notes (token text, foreign key (token) references claims(token));", "adds a FOREIGN KEY referencing public.claims"},
+		{"new table self reference", "create table claim_notes (id bigint primary key, parent bigint references claim_notes(id));", ""},
+		{"procedural SQL", "do $$ begin execute 'drop table claims'; end $$;", "do $$ begin execute 'drop table claims'; end $$;"},
+		{"unknown DDL", "alter table claims enable row level security;", "alter table claims enable row level security;"},
+		{"add-only migration", "alter table outbox add column refusals integer not null default 0; alter table answer_questions add column forward_refusals integer not null default 0;", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			accepted, err := parseAllowances([]byte(tc.content))
-			if tc.wantError {
-				if err == nil || !strings.Contains(err.Error(), "Dispatch decision URL") {
-					t.Fatalf("want invalid decision URL error, got %v", err)
-				}
-				return
-			}
+			changes, err := changesInMigration(tc.sql)
+			var diagnostics []string
 			if err != nil {
-				t.Fatal(err)
+				diagnostics = append(diagnostics, err.Error())
 			}
-			if got := accepted.decisionFor(tc.migration, tc.previousRef, tc.candidate); got != tc.want {
-				t.Errorf("decision = %q, want %q", got, tc.want)
+			for _, change := range changes {
+				diagnostics = append(diagnostics, change.description())
+			}
+			got := strings.Join(diagnostics, "\n")
+			if tc.want == "" && got != "" || tc.want != "" && !strings.Contains(got, tc.want) {
+				t.Errorf("diagnostics = %q, want %q", got, tc.want)
 			}
 		})
 	}
 }
 
-func TestAllowanceFieldNamesMustBeExactAndUnique(t *testing.T) {
+func TestComparePublishedReplayRuns(t *testing.T) {
 	t.Parallel()
-	const entry = `{"migration":"20261225235301_claim_suspension_removed.up.sql","previous":"legion-v35.5.0","candidate":"legion-v36.0.0","decision":"dispatch://TEST-1/ask/01234567-89ab-cdef-0123-456789abcdef"`
-	for _, member := range []string{`"decision":null`, `"Decision":null`, `"migration":null`} {
-		if _, err := parseAllowances([]byte("[" + entry + "," + member + "}]")); err == nil ||
-			!strings.Contains(err.Error(), "unknown or repeated allowance field") {
-			t.Errorf("%s: wanted an unknown or repeated member error, got %v", member, err)
-		}
+	const store = "github.com/sjawhar/legion/daemon/internal/store"
+	const record = "github.com/sjawhar/legion/daemon/internal/record"
+	pass := `{"Package":"` + store + `","Test":"TestOldWrite","Action":"pass"}` + "\n"
+	clone := `{"Package":"` + store + `","Test":"TestOldWrite","Action":"output","Output":"template.go:99: rollback replay used a candidate-migrated clone"}` + "\n"
+	writeFailure := `{"Package":"` + store + `","Test":"TestOldWrite","Action":"fail"}` + "\n"
+	packages := `{"Package":"` + store + `","Action":"pass"}` + "\n" + `{"Package":"` + record + `","Action":"fail"}` + "\n"
+	oldFailure := func(message string) string {
+		return `{"Package":"` + record + `","Test":"TestExistingFailure","Action":"output","Output":"record_test.go:7: ` + message + `"}` + "\n" +
+			`{"Package":"` + record + `","Test":"TestExistingFailure","Action":"fail"}` + "\n"
+	}
+	recordPass := `{"Package":"` + record + `","Test":"TestOldRead","Action":"pass"}` + "\n"
+	recordClone := `{"Package":"` + record + `","Test":"TestOldRead","Action":"output","Output":"template.go:99: rollback replay used a candidate-migrated clone"}` + "\n"
+	base := pass + recordPass + oldFailure("missing relation at 127.0.0.1:20413 in 14.1ms") + packages
+	failure := oldFailure("missing relation at 127.0.0.1:40961 in 43.7ms")
+	progress := `{"Package":"` + record + `","Test":"TestExistingFailure","Action":"output","Output":"rollback replay applied candidate migrations: 1"}` + "\n"
+	good := clone + pass + recordClone + recordPass + progress + failure + packages
+	traceSummary := func(count string) string {
+		return `{"Package":"` + record + `","Action":"output","Output":"sqlcheck: ` + count +
+			` statements sent under a tree scope; 0 of them the daemon's reads of tree state across the project, or not classed"}` + "\n"
+	}
+	for _, tc := range []struct {
+		name, baseline, migrated, wantError, wantOutput string
+	}{
+		{"identical failure", base, good, "", "not covered: fails on the untouched v41.11.9 schema"},
+		{"identical failure with different trace counts", base + traceSummary("12"), good + traceSummary("16"), "", "not covered: fails on the untouched v41.11.9 schema"},
+		{"new failure", base, clone + writeFailure + recordClone + recordPass + failure + packages, store + "/TestOldWrite", ""},
+		{"changed failure", base, clone + pass + recordClone + recordPass + oldFailure("missing column") + packages, "failure changed", ""},
+		{"changed package failure", base, good + `{"Package":"` + record + `","Action":"output","Output":"testdb: drop the cloned database: lost connection"}` + "\n", "package failure changed", ""},
+		{"missing outcome", base, clone + pass + recordClone + recordPass + packages, "has no migrated result", ""},
+		{"no migrated clone", base, pass + recordPass + failure + packages, "no passing test against a candidate-migrated database", ""},
+		{"empty baseline", packages, good, "UNKNOWN", ""},
+		{"empty migrated run", base, packages, "UNKNOWN", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out strings.Builder
+			old, err := readReplayOutput(io.Discard, strings.NewReader(tc.baseline))
+			if err != nil {
+				t.Fatal(err)
+			}
+			new, err := readReplayOutput(io.Discard, strings.NewReader(tc.migrated))
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = compareReplay(&out, "v41.11.9", old, new)
+			const excluded = "TestMigrateAppliesNothingASecondTime not covered: asserts no newer migration exists"
+			if !strings.Contains(out.String(), excluded) {
+				t.Errorf("output did not explain the exact-catalog exclusion: %q", out.String())
+			}
+			if tc.wantError == "" && err != nil || tc.wantError != "" && (err == nil || !strings.Contains(err.Error(), tc.wantError)) {
+				t.Errorf("result = %v, want %q", err, tc.wantError)
+			}
+			if !strings.Contains(out.String(), tc.wantOutput) {
+				t.Errorf("output = %q, want %q", out.String(), tc.wantOutput)
+			}
+		})
 	}
 }

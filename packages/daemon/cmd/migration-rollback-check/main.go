@@ -5,6 +5,7 @@ package main
 import (
 	"archive/tar"
 	"bytes"
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -18,17 +19,26 @@ const daemon = "packages/daemon"
 const migrationFiles = ":(glob)" + daemon + "/internal/store/migrations/*.up.sql"
 
 func main() {
-	candidateTag := flag.String("candidate-release", "", "reserved Legion release tag at the candidate commit")
+	replay := flag.Bool("replay", false, "run previous daemon storage tests after applying the candidate migrations")
+	apply := flag.String("apply-migrations", "", "apply candidate migrations to the isolated test template given by the replay")
 	flag.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: migration-rollback-check [--candidate-release TAG] PREVIOUS_RELEASE CANDIDATE")
+		fmt.Fprintln(os.Stderr, "usage: migration-rollback-check [--replay] PREVIOUS_RELEASE CANDIDATE")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
-	if flag.NArg() != 2 {
+	if *apply != "" && flag.NArg() == 0 && !*replay {
+		exitOnError(applyReplayMigrations(context.Background(), os.Stdout, *apply))
+		return
+	}
+	if flag.NArg() != 2 || *apply != "" {
 		flag.Usage()
 		os.Exit(2)
 	}
-	if err := check(os.Stdout, flag.Arg(0), flag.Arg(1), *candidateTag); err != nil {
+	exitOnError(check(os.Stdout, flag.Arg(0), flag.Arg(1), *replay))
+}
+
+func exitOnError(err error) {
+	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
@@ -58,7 +68,7 @@ func commit(ref string) (string, error) {
 	return string(bytes.TrimSpace(output)), err
 }
 
-func check(out io.Writer, previousRef, candidateRef, candidateTag string) error {
+func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
 	previous, err := commit(previousRef)
 	if err != nil {
 		return fmt.Errorf("resolve previous daemon release %q: %w", previousRef, err)
@@ -67,22 +77,6 @@ func check(out io.Writer, previousRef, candidateRef, candidateTag string) error 
 	if err != nil {
 		return fmt.Errorf("resolve daemon release candidate %q: %w", candidateRef, err)
 	}
-	if candidateTag != "" {
-		if !releaseTag.MatchString(candidateTag) {
-			return fmt.Errorf("invalid candidate release tag %q", candidateTag)
-		}
-		tagged, err := commit("refs/tags/" + candidateTag)
-		if err != nil {
-			return fmt.Errorf("resolve reserved candidate release %q: %w", candidateTag, err)
-		}
-		if tagged != candidate {
-			return fmt.Errorf("candidate release tag %s points to %s, not candidate %s", candidateTag, tagged, candidate)
-		}
-	}
-	accepted, err := candidateAllowances(candidate)
-	if err != nil {
-		return fmt.Errorf("read %s from %s: %w", allowancesFile, candidate, err)
-	}
 	if _, err := git("merge-base", "--is-ancestor", previous, candidate); err != nil {
 		return fmt.Errorf("previous release %s must be an ancestor of candidate %s: %w", previous, candidate, err)
 	}
@@ -90,12 +84,9 @@ func check(out io.Writer, previousRef, candidateRef, candidateTag string) error 
 	if err != nil {
 		return err
 	}
-	type migration struct {
-		path    string
-		changes []columnChange
-	}
-	var migrations []migration
+	var loaded []migration
 	var targets []columnChange
+	var problems []error
 	for filename := range strings.SplitSeq(string(bytes.TrimSuffix(paths, []byte{0})), "\x00") {
 		if filename == "" {
 			continue
@@ -106,15 +97,28 @@ func check(out io.Writer, previousRef, candidateRef, candidateTag string) error 
 		}
 		changes, err := changesInMigration(string(sql))
 		if err != nil {
-			return fmt.Errorf("parse migration %s: %w", filename, err)
+			problems = append(problems, fmt.Errorf("migration %s: %w", filename, err))
 		}
-		migrations = append(migrations, migration{filename, changes})
+		loaded = append(loaded, migration{filename, changes})
 		targets = append(targets, changes...)
 	}
-	fmt.Fprintf(out, "Daemon rollback check compared %s with %s: %d new migrations, %d column drops or renames\n", previous, candidate, len(migrations), len(targets))
-	if len(targets) == 0 {
-		return nil
+	fmt.Fprintf(out, "Daemon rollback check compared %s with %s: %d new migrations, %d schema changes to check\n", previous, candidate, len(loaded), len(targets))
+	if len(targets) > 0 {
+		problems = append(problems, checkReferences(previous, loaded, targets))
 	}
+	if replay && len(loaded) > 0 {
+		release := strings.TrimPrefix(previousRef, "refs/tags/legion-")
+		problems = append(problems, replayMigrations(out, previous, release, candidate, len(loaded)))
+	}
+	return errors.Join(problems...)
+}
+
+type migration struct {
+	path    string
+	changes []columnChange
+}
+
+func checkReferences(previous string, loaded []migration, targets []columnChange) error {
 	sources, err := daemonSources(previous)
 	if err != nil {
 		return fmt.Errorf("read previous daemon source at %s: %w", previous, err)
@@ -124,18 +128,14 @@ func check(out io.Writer, previousRef, candidateRef, candidateTag string) error 
 		return err
 	}
 	var problems []error
-	for _, m := range migrations {
-		decision := accepted.decisionFor(m.path, previousRef, candidateTag)
+	for _, m := range loaded {
 		for _, change := range m.changes {
 			source := reads[change.column]
-			if source == "" {
-				continue
+			if source != "" {
+				problems = append(problems, fmt.Errorf("%s: %s (previous release uses it at %s)", m.path, change.description(), source))
+			} else if change.risk != "" {
+				problems = append(problems, fmt.Errorf("%s: %s", m.path, change.description()))
 			}
-			if decision != "" {
-				fmt.Fprintf(out, "%s: %s (previous release reads it at %s; accepted by %s)\n", m.path, change.description(), source, decision)
-				continue
-			}
-			problems = append(problems, fmt.Errorf("%s: %s (previous release reads it at %s)", m.path, change.description(), source))
 		}
 	}
 	return errors.Join(problems...)
