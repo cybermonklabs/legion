@@ -114,11 +114,10 @@ func (s *Server) RequirePlanDocumentWrite(r *http.Request, tx pgx.Tx, artifact m
 	if !ok {
 		return ErrNoAdmittedCaller
 	}
-	project, _, err := s.CallerProject(r)
+	writer, err := s.issueWriterAs(r, caller, author)
 	if err != nil {
 		return err
 	}
-	writer := IssueWriter{Actor: author, Caller: caller, Credential: caller.Credential, CallerProject: project}
 	managed, err := PlanDocumentWriteRefusal(ctx, tx, writer, artifact)
 	if !managed {
 		return err

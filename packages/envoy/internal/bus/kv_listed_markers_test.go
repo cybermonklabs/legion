@@ -6,20 +6,28 @@ import (
 	"github.com/nats-io/nats.go"
 )
 
-func TestListedEntriesKeepsTheDeleteRevisionReadByTheList(t *testing.T) {
+func TestHeldEntriesGivesTheDeletionOfAListedKey(t *testing.T) {
 	_, kv := leaderReadBucket(t, "listed_markers")
 	written, err := kv.PutWithin(t.Context(), "ONE", []byte("private"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	put, err := kv.NewestFromLeader(t.Context(), "ONE")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := kv.DeleteWithin(t.Context(), "ONE"); err != nil {
 		t.Fatal(err)
 	}
-	_, entries, err := kv.ListedEntries(t.Context(), ">")
+	held, err := kv.HeldEntries(t.Context(), ">")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 1 || entries[0].Key() != "ONE" || entries[0].Operation() != nats.KeyValueDelete || entries[0].Revision() != written+1 {
-		t.Fatalf("listed entries = %v, want ONE's delete marker at revision %d", entries, written+1)
+	marker := held.Deleted["ONE"]
+	if len(held.Entries) != 0 || len(held.Deleted) != 1 || marker == nil || marker.Operation() != nats.KeyValueDelete || marker.Revision() != written+1 {
+		t.Fatalf("HeldEntries = %+v, want ONE's deletion at revision %d alone", held, written+1)
+	}
+	if !marker.Created().After(put.Created()) {
+		t.Errorf("the deletion was made at %v, want a time after its key's at %v", marker.Created(), put.Created())
 	}
 }
