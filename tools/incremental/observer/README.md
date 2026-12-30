@@ -54,6 +54,30 @@ for the others.
 What this does not tell: what a unit left in the memory of the process, such as a module that it loaded. The plug-in has to
 ask a question for that.
 
+### Units at work at the same time
+
+A place has many names: through a link, over `..`, from an open directory, by a second name of the file. A question keeps the
+path that the unit used. Who changed what goes by the place itself: the device and the inode of its directory, and the last
+name (`src/name.rs`). So what one unit does under one name closes the answers that another one got under any other.
+
+**A look at a place that the unit itself made or changed is its own only while no other unit has touched that place since.**
+Else the record has the gap `moved`. No question can say it: what one unit made and another one took away is "nothing", and that
+is true at the next start as well. A unit that finds what it had left is kept, so two units can use one lock file in turn.
+
+The gap `moved` also stands for these, since nobody can tell what the unit saw:
+
+- Another unit changed a place while the call that asked for it was under way, or was about to change it when it was asked. The
+  recorder answers before the kernel makes the call. `/proc/<thread>/syscall` says where a thread waits, and for one that runs
+  only that it runs, so one that computes for more than 2 ms after its look counts as still in it.
+- Another unit moved the directory in which the unit works or that it has open, or took it away.
+- A file has its old content again, with another time, after another unit wrote to it.
+
+So these units are not kept, or not each time:
+
+- **A unit that waits in a loop for a file that another one makes**, such as a socket or a "ready" file of a server. It saw
+  "nothing" and then the file. Let it wait for something of its own (a pipe, an answer), or make both one unit.
+- **Two units that write to one file or list one directory in which both make files.** Give each a directory of its own.
+
 ## What the client has to say
 
 None of it is about a language (`Settings`):
@@ -185,6 +209,10 @@ input, and asks the record. Its control takes every call that `src/world.rs` rea
 from the recorder (`--blind`). For each, at least one case has to fail. `tests/marks.rs` does the same for units with a toy
 worker.
 
+`tests/pairs.rs` lets two units work at once in one small tree, by written cases and by chance. What it knows is simple: a unit
+whose record is whole and still holds has to see the same when it runs alone. `PAIRS=20000 PAIRS_FROM=1 cargo test --test
+pairs by_chance` takes other pairs than the 400 of each run, and says for each one that fails how to run it again.
+
 ## What it does not do
 
 - **x86-64 Linux only.** The call numbers and the filter in `src/filter.rs` are of that machine, and `src/trace.rs` reads
@@ -196,5 +224,10 @@ worker.
   macOS a plug-in has to vouch for its own records (`observed_by: plug-in`).
 - A thread that rewrites a path in the work's memory between the recorder's read of it and the kernel's would deceive the
   recorder. Nobody has tried that here.
+- **What comes and goes while a unit runs, by somebody who is not watched.** Three things leave no trace: a file made where
+  nothing was and gone again before the unit ends; a name that comes to a listed directory and goes within one tick of the
+  clock; and a file that has its old content again at the end, where the unit read it in between.
+- **A file with two names, and a directory that is mounted at two places.** A program that compares inodes sees that two paths
+  are one thing. For directories the record asks for each link on the way, which says it. For these two no question does.
 - Where the work mounts something or takes another root (`mount`, `chroot`), a path does not mean to it what it means
   to the recorder, which reads paths from outside. That is a named gap, and the record is incomplete.
