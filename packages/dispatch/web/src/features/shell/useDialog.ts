@@ -463,11 +463,9 @@ export interface PackageDialogOptions {
   initialFocusRef?: RefObject<HTMLElement | null>;
   onClose: () => void;
   open?: boolean;
-  restoreFocusTo?: () => HTMLElement | null | undefined;
 }
 
 export interface PackageDialogHandle {
-  element: HTMLElement | null;
   popup: {
     initialFocus?: RefObject<HTMLElement | null>;
     ref: (element: HTMLElement | null) => void;
@@ -515,7 +513,6 @@ export function usePackageDialog({
   initialFocusRef,
   onClose,
   open = true,
-  restoreFocusTo,
 }: PackageDialogOptions): PackageDialogHandle {
   const [popup, setPopup] = useState<HTMLElement | null>(null);
   const container = open ? popup : null;
@@ -523,8 +520,6 @@ export function usePackageDialog({
   containerRef.current = container;
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
-  const restoreFocusToRef = useRef(restoreFocusTo);
-  restoreFocusToRef.current = restoreFocusTo;
   const openerRef = useOpener(open);
   useKeymap(DIALOG_SCOPE, open ? [closeKey(containerRef, onCloseRef)] : []);
   useFocusBackFromOutsidePress(container);
@@ -553,12 +548,11 @@ export function usePackageDialog({
     });
     return () => {
       window.cancelAnimationFrame(firstFrame);
-      giveFocusBack(container, record, restoreFocusToRef.current?.());
+      giveFocusBack(container, record, undefined);
     };
   }, [container]);
 
   return {
-    element: container,
     popup: { initialFocus: initialFocusRef, ref: setPopup },
     root: {
       onOpenChange: (next, details) => {
