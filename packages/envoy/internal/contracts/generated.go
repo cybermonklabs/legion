@@ -92,12 +92,12 @@ func ControllerRoleToken(project string) string {
 }
 
 // MessageNotSentPrefix opens the error of the 503 POST /v1/messages/send and POST
-// /v1/messages/publish answer for a message the bus refused before it sent anything, because the
-// deployed stream does not capture a topic this build stores (bus.ErrSubjectNotDeployed): nothing
-// was stored, and the same message may be sent again once the stream captures the topic. Generated
-// from MESSAGE_NOT_SENT_PREFIX in packages/contracts, which envoy-client's transport reads to tell
-// this answer from a 5xx after which the message may have been stored, so the listener and the
-// client cannot word it apart.
+// /v1/messages/publish answer for a message that was refused before anything was sent: the deployed
+// stream does not capture a topic this build stores (bus.ErrSubjectNotDeployed), or the listener is
+// at the end of its stop. Nothing was stored, and the same message may be sent again once the stream
+// captures the topic or a listener runs. Generated from MESSAGE_NOT_SENT_PREFIX in
+// packages/contracts, which envoy-client's transport reads to tell this answer from a 5xx after which
+// the message may have been stored, so the listener and the client cannot word it apart.
 const MessageNotSentPrefix = "envoy: the message was not sent, and may be sent again later"
 
 // DeliveryDuplicateWindow is how long a repeated delivery is recognised as a duplicate, by the
@@ -469,8 +469,8 @@ const DispatchEventBodyMax = 32000
 
 // DispatchEventTypes is every event type Dispatch writes to its log, sorted: the members of the
 // DispatchEvent union. Generated from DISPATCH_EVENT_TYPES in packages/contracts, which the
-// TypeScript compiler holds to that union, so a Go reader that sorts every type, as the keyword
-// fill's inventory test (internal/dispatch/textversions) does, learns of a new type from it.
+// TypeScript compiler holds to that union, so a Go reader of every type learns of a new type from
+// it.
 var DispatchEventTypes = []string{
 	"access_group.changed",
 	"architecture.sync_failed",
@@ -765,6 +765,22 @@ const StepTaskRule = "lowercase letters, digits and hyphens, starting with a let
 // Dispatch route, reader and writer of a commit to them, so client and server cannot drift.
 const CommitIDPattern = "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
 const CommitIDRule = "40 lowercase hex characters, or 64 for a SHA-256 repository"
+
+// CommitIDSHA1 and CommitIDSHA256 are git's names of the object formats that name a commit in SHA-1
+// and in SHA-256. Generated from COMMIT_ID_SHA1 and COMMIT_ID_SHA256 in packages/contracts.
+const CommitIDSHA1 = "sha1"
+const CommitIDSHA256 = "sha256"
+
+// CommitIDFormats holds each object format that CommitIDPattern takes, by git's name of it and the
+// count of hexadecimal digits in its ids. Generated from COMMIT_ID_FORMATS in packages/contracts,
+// from which CommitIDPattern and CommitIDRule are made too.
+var CommitIDFormats = []struct {
+	Name      string
+	HexLength int
+}{
+	{"sha1", 40},
+	{"sha256", 64},
+}
 
 // ProjectNameMax is the longest project name, in UTF-16 units, that POST /api/v1/projects
 // accepts. Generated from PROJECT_NAME_MAX in packages/contracts so the server's refusal, the

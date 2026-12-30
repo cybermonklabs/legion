@@ -35,3 +35,40 @@ test("Alt+Enter opens the caret's link once and leaves the editor text alone", a
     { openLink: (target) => void destinations.push(target) }
   );
 });
+
+test("a linked picture opens its link by a click, in a new tab with Ctrl or Cmd, and a picture without a usable link opens nothing", async () => {
+  const opened: [string, boolean][] = [];
+  await withMarksEditor(
+    'See [![web](w.png)](https://u.com "t"), [![issue](i.png)](dispatch://CORE-2), ![plain](p.png) and [![script](s.png)](javascript:alert(1)).',
+    ({ view }) => {
+      const picture = (alt: string) => {
+        const image = view.dom.querySelector(`img[alt="${alt}"]`);
+        if (image === null) throw new Error(`the fixture drew no ${alt} picture`);
+        return image;
+      };
+      for (const alt of ["web", "issue", "plain", "script"]) {
+        for (const gesture of [{}, { ctrlKey: true, detail: 1 }, { detail: 1, metaKey: true }]) {
+          picture(alt).dispatchEvent(
+            new window.MouseEvent("click", { bubbles: true, cancelable: true, ...gesture })
+          );
+        }
+      }
+      expect(opened).toEqual([
+        ["https://u.com", false],
+        ["https://u.com", true],
+        ["https://u.com", true],
+        ["dispatch://CORE-2", false],
+        ["dispatch://CORE-2", true],
+        ["dispatch://CORE-2", true],
+      ]);
+      expect(picture("issue").closest("a")?.getAttribute("href")).toBe("/issues/CORE-2");
+      expect(picture("plain").closest("a")).toBeNull();
+      expect(picture("script").closest("a")).toBeNull();
+    },
+    {
+      nativeLinkPath: (reference) =>
+        reference === "dispatch://CORE-2" ? "/issues/CORE-2" : undefined,
+      openLink: (target, { newTab }) => void opened.push([target, newTab]),
+    }
+  );
+});

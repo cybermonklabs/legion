@@ -2,6 +2,61 @@
 set -euo pipefail
 
 usage='usage: ask-comparison-run.sh 1 | 2 | 3 | database today | database tenfold'
+case ${1:-} in
+  help | -h | --help)
+    printf '%s\n\n' "$usage"
+    cat <<'HELP'
+Measures what comparing a new question with the answered ones costs between two builds of Dispatch,
+with loadgen ask-comparison. ask-comparison-job.yaml runs it in a Kubernetes Job.
+
+  database today, database tenfold
+      makes that database and keeps it, and measures nothing; a run makes the one it needs if it is
+      not kept yet
+  1   20 questions each at the head, the merge base and the negative control, on today's number of
+      answered questions
+  2   200 questions each at the head and the merge base, at 180 a minute, on ten times that number
+  3   5,000 questions a side at 180 a minute on each database, then 1,000 at the head at 18 a minute
+      on today's, each judged; it begins with 200 at the negative control, and stops if those are
+      not slow
+
+It reads these variables:
+
+  ASK_LOAD_COMMIT    the commit whose driver, seed and script run
+  ASK_HEAD_COMMIT    the build of Dispatch that compares
+  ASK_BASE_COMMIT    the build that it is measured against; the seed's migrations must be this one's
+  ASK_RUN            the run's name
+  ASK_BUCKET         gs://<bucket>/<path> that the results and the databases go under
+  ASK_EMBED_DELAYS   the gs:// file of the times for stub-embed
+  ASK_VERDICTS       the gs:// file of the verdicts for stub-model
+  ASK_REPO           the repository to clone (this one)
+  ASK_WORK           the directory to work in (/scratch)
+
+The machine must give it 20 CPUs: 16 for Dispatch and PostgreSQL, 4 for the driver and the stand-ins.
+
+Each database is kept twice under $ASK_BUCKET/databases/<name>-<merge base>/: before.tar from before
+a server started on it, and after.tar from after the merge base's first start, once the database was
+quiet and owed its server nothing. Every part of a run starts from a fresh after.tar.
+Before that first start, the script empties the queues of texts to index for references, since the
+seed has indexed them: a server would index each one again, for hours on the larger database. Each
+Dispatch runs with DISPATCH_VERSION_PASS=off, so none packs the seeded document versions beside a
+measurement.
+
+The negative control is the head with ask-comparison-negative-control.patch, which makes a create
+wait for its comparison. The script stops before it builds or seeds anything when that patch is
+missing or does not apply.
+
+Each block is saved under $ASK_BUCKET/$ASK_RUN/<part>/ as soon as it ends, so a start with the same
+name goes on after the last pair of blocks that is whole, or after the last block of the head where
+the merge base is not measured. The same name with another commit is refused. A block that failed is
+kept under failed/, and the report counts those.
+
+Exit 0: every part passed. Exit 1: a measurement failed. Exit 3: a part is outside its bounds.
+Exit 4: it could not measure, for example because the node stayed busy. The Job starts it again
+after 4 or a lost node, and never after 1 or 3.
+HELP
+    exit 0
+    ;;
+esac
 readonly embed_address=127.0.0.1:8443 model_address=127.0.0.1:8444 embed_deployment=example-embed
 readonly embedder=azure:$embed_address/$embed_deployment
 readonly block_most=1000 first_start_seconds=10800 start_seconds=900

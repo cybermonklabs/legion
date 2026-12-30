@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -257,7 +258,7 @@ func (f askComparisonFixture) runBlock(t *testing.T, fake *fakeAskComparisonDisp
 	var stderr, stdout bytes.Buffer
 	opts, code := askComparisonBlockArgs([]string{"-side", side, "-build", "example-build", "-creates", strconv.Itoa(creates), "-rate", "180", "-url", fake.URL,
 		"-pg-file", askComparisonFile(t, "pg", f.pg+"\n"), "-token-file", askComparisonFile(t, "token", "example-token\n"),
-		"-log", fake.log, "-embedder", askComparisonTestEmbedder, "-model-url", fake.URL, "-out", out}, &stderr)
+		"-log", fake.log, "-embedder", askComparisonTestEmbedder, "-model-url", fake.URL, "-out", out}, io.Discard, &stderr)
 	if code >= 0 {
 		t.Fatalf("the arguments of a block exited %d: %s", code, stderr.String())
 	}
@@ -399,7 +400,7 @@ func TestAskComparisonSaysWhatAReadyDatabaseHolds(t *testing.T) {
 	pg, out := askComparisonFile(t, "pg", f.pg+"\n"), filepath.Join(t.TempDir(), "ready.json")
 	ready := func() (int, string) {
 		var stdout, stderr bytes.Buffer
-		opts, code := askComparisonReadyArgs([]string{"-pg-file", pg, "-embedder", askComparisonTestEmbedder, "-out", out}, &stderr)
+		opts, code := askComparisonReadyArgs([]string{"-pg-file", pg, "-embedder", askComparisonTestEmbedder, "-out", out}, io.Discard, &stderr)
 		if code < 0 {
 			code = runAskComparisonReady(t.Context(), opts, askComparisonClocks{run: movingClock(t)}, &stdout, &stderr)
 		}
@@ -593,8 +594,8 @@ func TestAskComparisonRefusesWrongArguments(t *testing.T) {
 		args []string
 		want string
 	}{
-		{nil, "usage: loadgen ask-comparison ready"},
-		{[]string{"measure"}, "usage: loadgen ask-comparison ready"},
+		{nil, "usage: loadgen ask-comparison (ready"},
+		{[]string{"measure"}, "usage: loadgen ask-comparison (ready"},
 		{[]string{"ready", "-pg-file", pg, "-out", "ready.json"}, "-embedder and -out are required"},
 		{block("-side", "tail"), `-side must be one of head, base, control, not "tail"`},
 		{block("-creates", "0"), "-creates must be more than 0"},
@@ -610,6 +611,16 @@ func TestAskComparisonRefusesWrongArguments(t *testing.T) {
 		var stdout, stderr bytes.Buffer
 		if code := runAskComparison(c.args, &stdout, &stderr); code != 2 || !strings.Contains(stderr.String(), c.want) {
 			t.Errorf("%q exited %d, want 2 and %q: %s", c.args, code, c.want, stderr.String())
+		}
+	}
+}
+
+func TestEachAskComparisonStepDescribesItsFlags(t *testing.T) {
+	t.Parallel()
+	for step, flag := range map[string]string{"ready": "-quiet-wait", "block": "-creates", "report": "-judge"} {
+		var stdout, stderr bytes.Buffer
+		if code := runAskComparison([]string{step, "-h"}, &stdout, &stderr); code != 0 || stderr.Len() != 0 || !strings.Contains(stdout.String(), "\n  "+flag) {
+			t.Errorf("ask-comparison %s -h: exit %d, stdout %q, stderr %q; want exit 0 and its flags on stdout alone", step, code, &stdout, &stderr)
 		}
 	}
 }

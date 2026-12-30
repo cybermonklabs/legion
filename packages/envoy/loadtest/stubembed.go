@@ -404,7 +404,7 @@ func (h *stubEmbedHosts) Set(value string) error {
 }
 
 func stubEmbedArgs(args []string) (stubEmbedOptions, error) {
-	fs := flag.NewFlagSet("stub-embed", flag.ExitOnError)
+	fs := newCommandFlagSet("stub-embed", flag.ExitOnError)
 	listen := fs.String("listen", "127.0.0.1:8443", "address to serve https on")
 	var key string
 	var keyGiven removedFlag
@@ -421,12 +421,6 @@ func stubEmbedArgs(args []string) (stubEmbedOptions, error) {
 		stubEmbedDrawSecondApart+": as "+stubEmbedDrawByText+", but a search's second call takes another time its text fixes\n"+
 		stubEmbedDrawBySearch+": both calls of one search share one time, drawn at random for each search\n")
 	delayDocuments := fs.Bool("delay-documents", false, "answer each document call after a draw of -query-delays too, for a measurement whose requests wait for one, as a comparison of a new question with the stored ones does")
-	fs.Usage = func() {
-		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen stub-embed -key-file <path> [-listen 127.0.0.1:8443] [-cert-out <pem>] [-host <name or ip>]... [-throttle-every 0] [-query-delays <file> [-query-delay-draw each-call] [-delay-documents]]")
-		_, _ = fmt.Fprintln(fs.Output(), "Serves Azure's embeddings route over https with a certificate it generates: point Dispatch's")
-		_, _ = fmt.Fprintln(fs.Output(), "DISPATCH_AZURE_EMBED_ENDPOINT at it and its SSL_CERT_FILE at -cert-out, so Dispatch trusts it.")
-		fs.PrintDefaults()
-	}
 	if err := parseArgs(fs, args); err != nil {
 		return stubEmbedOptions{}, err
 	}

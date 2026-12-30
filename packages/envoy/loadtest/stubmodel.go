@@ -160,17 +160,10 @@ func readStubModelTally(ctx context.Context, client *http.Client, base string) (
 }
 
 func stubModelArgs(args []string) (stubModelOptions, error) {
-	fs := flag.NewFlagSet("stub-model", flag.ExitOnError)
+	fs := newCommandFlagSet("stub-model", flag.ExitOnError)
 	listen := fs.String("listen", "127.0.0.1:8444", "address to serve http on")
 	keyFile := fs.String("key-file", "", "file holding the X-Api-Key header every call must carry (required)")
 	verdicts := fs.String("verdicts", "", "file of verdicts, one a line: the microseconds it takes and yes or no, for whether it names the first earlier question; the calls take them in order, and begin again after the last (required)")
-	fs.Usage = func() {
-		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen stub-model -key-file <path> -verdicts <file> [-listen 127.0.0.1:8444]")
-		_, _ = fmt.Fprintln(fs.Output(), "Serves Anthropic's messages route over http, for the model that compares a new question with")
-		_, _ = fmt.Fprintln(fs.Output(), "the answered ones: point DISPATCH_ASK_COMPARE_MODEL_ENDPOINT at it. GET /verdicts counts the")
-		_, _ = fmt.Fprintln(fs.Output(), "calls, and those whose verdict named a question.")
-		fs.PrintDefaults()
-	}
 	if err := parseArgs(fs, args); err != nil {
 		return stubModelOptions{}, err
 	}

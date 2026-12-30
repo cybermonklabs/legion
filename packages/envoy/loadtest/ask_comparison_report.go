@@ -140,7 +140,7 @@ type askComparisonReportOptions struct {
 }
 
 func runAskComparisonReport(args []string, stdout, stderr io.Writer) int {
-	opts, code := askComparisonReportArgs(args, stderr)
+	opts, code := askComparisonReportArgs(args, stdout, stderr)
 	if code >= 0 {
 		return code
 	}
@@ -182,7 +182,7 @@ func runAskComparisonReport(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func askComparisonReportArgs(args []string, stderr io.Writer) (opts askComparisonReportOptions, code int) {
+func askComparisonReportArgs(args []string, stdout, stderr io.Writer) (opts askComparisonReportOptions, code int) {
 	opts.sides = map[string]int{}
 	fs := flag.NewFlagSet("ask-comparison report", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -211,16 +211,13 @@ func askComparisonReportArgs(args []string, stderr io.Writer) (opts askCompariso
 		return nil
 	})
 	fs.StringVar(&opts.out, "out", "", "a file for the report as JSON")
-	fs.Usage = func() {
-		_, _ = fmt.Fprint(stderr, askComparisonUsage)
-		fs.PrintDefaults()
-	}
+	fs.Usage = askComparisonFlagsUsage(fs)
 	refuse := func(err error) (askComparisonReportOptions, int) {
 		_, _ = fmt.Fprintf(stderr, "loadgen ask-comparison report: %v\n", err)
 		return opts, 2
 	}
 	if err := parseArgs(fs, args); errors.Is(err, flag.ErrHelp) {
-		return opts, 0
+		return opts, showAskComparisonHelp(fs, stdout)
 	} else if err != nil {
 		return opts, 2
 	}

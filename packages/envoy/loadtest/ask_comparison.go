@@ -43,20 +43,27 @@ const (
 	askComparisonQuietWait = 15 * time.Minute
 )
 
-const askComparisonUsage = `usage: loadgen ask-comparison ready [flags]
-       loadgen ask-comparison block [flags]
-       loadgen ask-comparison report [flags] <block.json>...
+const askComparisonSynopsis = "(ready | block | report <block.json>...) [flags]"
 
-ready waits until a database is quiet, checks that a comparison can find its answered questions and
+const askComparisonHelp = `ready waits until a database is quiet, checks that a comparison can find its answered questions and
 that a server would find no vector to make, and writes how many questions and open issues it holds.
 block asks questions of one Dispatch at a steady rate and writes what they cost to a file. At the
 head it compares each question with the answered ones first, as dispatch ask does. To the merge base
 and to the negative control it sends the same creates alone.
 report puts the blocks of each side together, prints them, and judges them.
+Each of the three describes its flags with -h.
 
 Exit 1: the measurement failed. Exit 2: the arguments are wrong. Exit 3: -judge found a time or a
-share outside its bound.
-`
+share outside its bound.`
+
+const askComparisonUsage = "usage: loadgen ask-comparison " + askComparisonSynopsis + "\n\n" + askComparisonHelp + "\n"
+
+func runAskComparisonCommand(args []string) error {
+	if err := flaglessHelp("ask-comparison", args); err != nil {
+		return err
+	}
+	return commandExit(runAskComparison(args, os.Stdout, os.Stderr))
+}
 
 func runAskComparison(args []string, stdout, stderr io.Writer) int {
 	if len(args) > 0 {
@@ -65,13 +72,13 @@ func runAskComparison(args []string, stdout, stderr io.Writer) int {
 		clocks := askComparisonClocks{run: clock.Real(), question: clock.Real}
 		switch args[0] {
 		case "ready":
-			opts, code := askComparisonReadyArgs(args[1:], stderr)
+			opts, code := askComparisonReadyArgs(args[1:], stdout, stderr)
 			if code >= 0 {
 				return code
 			}
 			return runAskComparisonReady(ctx, opts, clocks, stdout, stderr)
 		case "block":
-			opts, code := askComparisonBlockArgs(args[1:], stderr)
+			opts, code := askComparisonBlockArgs(args[1:], stdout, stderr)
 			if code >= 0 {
 				return code
 			}
@@ -82,6 +89,19 @@ func runAskComparison(args []string, stdout, stderr io.Writer) int {
 	}
 	_, _ = fmt.Fprint(stderr, askComparisonUsage)
 	return 2
+}
+
+func askComparisonFlagsUsage(fs *flag.FlagSet) func() {
+	return func() {
+		_, _ = fmt.Fprint(fs.Output(), askComparisonUsage, "\nflags of ", fs.Name(), ":\n")
+		fs.PrintDefaults()
+	}
+}
+
+func showAskComparisonHelp(fs *flag.FlagSet, stdout io.Writer) int {
+	fs.SetOutput(stdout)
+	fs.Usage()
+	return 0
 }
 
 type askComparisonOptions struct {
@@ -98,10 +118,7 @@ type askComparisonOptions struct {
 
 func (opts *askComparisonOptions) databaseFlags(fs *flag.FlagSet, stderr io.Writer) (pgFile *string) {
 	fs.SetOutput(stderr)
-	fs.Usage = func() {
-		_, _ = fmt.Fprint(stderr, askComparisonUsage)
-		fs.PrintDefaults()
-	}
+	fs.Usage = askComparisonFlagsUsage(fs)
 	fs.StringVar(&opts.embedder, "embedder", "", "the identity of the embedder that Dispatch runs with, azure:<endpoint host>/<deployment>")
 	fs.DurationVar(&opts.quietWait, "quiet-wait", askComparisonQuietWait, "the most the command waits for the database to be quiet")
 	fs.StringVar(&opts.out, "out", "", "the file that the result is written to as JSON")
@@ -120,12 +137,12 @@ func (opts *askComparisonOptions) checkDatabaseFlags(fs *flag.FlagSet) error {
 	return nil
 }
 
-func askComparisonReadyArgs(args []string, stderr io.Writer) (opts askComparisonOptions, code int) {
+func askComparisonReadyArgs(args []string, stdout, stderr io.Writer) (opts askComparisonOptions, code int) {
 	fs := flag.NewFlagSet("ask-comparison ready", flag.ContinueOnError)
 	pgFile := opts.databaseFlags(fs, stderr)
 	err := parseArgs(fs, args)
 	if errors.Is(err, flag.ErrHelp) {
-		return opts, 0
+		return opts, showAskComparisonHelp(fs, stdout)
 	}
 	if err == nil {
 		err = opts.checkDatabaseFlags(fs)
@@ -140,7 +157,7 @@ func askComparisonReadyArgs(args []string, stderr io.Writer) (opts askComparison
 	return opts, -1
 }
 
-func askComparisonBlockArgs(args []string, stderr io.Writer) (opts askComparisonOptions, code int) {
+func askComparisonBlockArgs(args []string, stdout, stderr io.Writer) (opts askComparisonOptions, code int) {
 	fs := flag.NewFlagSet("ask-comparison block", flag.ContinueOnError)
 	pgFile := opts.databaseFlags(fs, stderr)
 	fs.StringVar(&opts.side, "side", "", "whose creates these are: "+strings.Join(askComparisonSides, ", ")+"; only the head compares each question first")
@@ -158,7 +175,7 @@ func askComparisonBlockArgs(args []string, stderr io.Writer) (opts askComparison
 		return opts, 2
 	}
 	if err := parseArgs(fs, args); errors.Is(err, flag.ErrHelp) {
-		return opts, 0
+		return opts, showAskComparisonHelp(fs, stdout)
 	} else if err != nil {
 		return refuse(err)
 	}
