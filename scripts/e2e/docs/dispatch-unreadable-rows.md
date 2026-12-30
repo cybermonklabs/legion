@@ -94,7 +94,7 @@ A step fails when `go test` fails, when a test or a subtest it runs prints no `-
 Each `go test` gives an empty `-skip`, so a `-skip` in the caller's `GOFLAGS` leaves out no comparison of a group whose `--- PASS` line still prints.
 
 The script builds the checkout's `envoy-dispatch` unless `DISPATCH_BIN` supplies it, and each `go test` builds the `dev-oidc-issuer` of the tree it runs in.
-It reads the merge base of the checkout's `HEAD` with `main` from `origin`, fetches it from `origin` only if the checkout lacks it ([`lib/merge-base.sh`](./lib/merge-base.md#libmerge-basesh)), and builds it as the base, in a directory of its own, so `HEAD` must be on `origin` and must not be its own merge base with `main`.
+It reads the merge base of the checkout's `HEAD` with `main` from `origin`, fetches it from `origin` only if the checkout lacks it (`lib/merge-base.sh`), and builds it as the base, in a directory of its own, so `HEAD` must be on `origin` and must not be its own merge base with `main`.
 It needs Go, Python 3, libpq, Git and tar.
 
 It never runs on push or on a pull request and is not a required check.

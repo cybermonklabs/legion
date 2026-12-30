@@ -30,7 +30,7 @@ It wants `404 NO_ROUTE` for the check from the base build, and a read-only refus
 
 The run is [`lib/dispatch-live-test.sh`](./lib/dispatch-live-test.md#libdispatch-live-testsh)'s.
 The script builds the checkout's `envoy-dispatch` unless `DISPATCH_BIN` supplies it, and the test builds the checkout's `dev-oidc-issuer`.
-By default it reads the merge base of `main` and the checkout's commit with git ([`lib/merge-base.sh`](./lib/merge-base.md#libmerge-basesh)), fetches that commit from `origin` only if the checkout lacks it, and builds it in a directory of its own.
+By default it reads the merge base of `main` and the checkout's commit with git (`lib/merge-base.sh`), fetches that commit from `origin` only if the checkout lacks it, and builds it in a directory of its own.
 Set `BASE_COMMIT` to build a different commit or `BASE_BIN` to supply the base binary without reading, fetching or building it.
 It needs Go, Python 3 and libpq; building the base also needs Git and tar.
 
