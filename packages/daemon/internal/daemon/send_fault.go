@@ -30,7 +30,7 @@ func (r *outbox) settleSendFault(ctx context.Context, tx pgx.Tx, row record.Outb
 	case errors.As(cause, &undecided):
 		met = &record.SendFault{Fault: record.FaultUndecided, Role: undecided.Role, Answer: undecided.Answer, Since: now}
 		if undecided.AfterMS > 0 {
-			met.NotBefore = undecided.NotBefore(now)
+			met.NotBefore = undecided.NotBefore(r.now().UTC())
 		}
 	}
 	return r.records.SettleSendFault(ctx, tx, row.ID, row.LeaseToken, met)

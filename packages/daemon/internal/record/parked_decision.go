@@ -183,7 +183,7 @@ func forgottenDecision(key string, mark DecisionMark) string {
 }
 
 func forgottenApproval(key, root string, run uint64, approval KeptApproval) string {
-	return fmt.Sprintf("%s %s approval %s %d/%d run %d of %s", key, root, approval.Step.OrSpec(), approval.Approved, approval.Latest, run, approval.Artifact)
+	return fmt.Sprintf("%s %s approval %s run %d %d/%d of %s", key, root, approval.Step.OrSpec(), run, approval.Approved, approval.Latest, approval.Artifact)
 }
 
 // MarkKeptForgotten records what the daemon forgot for the catch-up of root under key, which was sent in
