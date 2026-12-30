@@ -120,6 +120,32 @@ func decodeProfiles(data []byte) (*profilesFile, error) {
 	return file, nil
 }
 
+// checkSingleProfilesMember keeps the typed profiles and their written members aligned.
+// Legacy JSON merging can retain fields from an earlier list in reused slice elements.
+func checkSingleProfilesMember(data []byte) error {
+	dec := jsontext.NewDecoder(bytes.NewReader(data), json.DefaultOptionsV1())
+	if _, err := dec.ReadToken(); err != nil {
+		return err
+	}
+	seen := false
+	for dec.PeekKind() != '}' {
+		name, err := dec.ReadToken()
+		if err != nil {
+			return err
+		}
+		if strings.EqualFold(name.String(), "profiles") {
+			if seen {
+				return errors.New(`"profiles" is written more than once`)
+			}
+			seen = true
+		}
+		if err := dec.SkipValue(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // writtenMembers records members even when their value is null, which matters for login aliases.
 // It reads tokens because a map would hide a repeated proxy key.
 func writtenMembers(data []byte, profiles []profileEntry) error {

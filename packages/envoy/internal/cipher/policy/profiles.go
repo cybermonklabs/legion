@@ -190,7 +190,8 @@ type profileEntry struct {
 // aliasOverrides, whatever the value, an empty one or a null included; and a proxy key that
 // names one of the file's declared kinds or holds a proxy block (checkProxy). Each legacy block
 // gives its profile a derived kind whose name must be distinct from every declared kind.
-// An entry can write the proxy key only once, including case variants.
+// The file's profiles member and each entry's proxy member may occur only once, including
+// case variants.
 // A block's hosts follow the rules host grammar (rulehost.Refusal).
 // Who decides a request, and the guidance the judge reads whole, are the source key's tags, not
 // fields of the block. Each refusal names the kind or the profile by its index and name and the
@@ -203,6 +204,9 @@ type profileEntry struct {
 func ParseProfiles(data []byte) (Profiles, error) {
 	file, err := decodeProfiles(data)
 	if err != nil {
+		return Profiles{}, err
+	}
+	if err := checkSingleProfilesMember(data); err != nil {
 		return Profiles{}, err
 	}
 	kinds, entries, namespaces := file.Kinds, *file.Profiles, file.Namespaces

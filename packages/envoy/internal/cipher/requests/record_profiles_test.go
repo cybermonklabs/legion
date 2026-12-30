@@ -135,11 +135,13 @@ func TestLegacyProxyGrantReleasesAfterAddingNamedKind(t *testing.T) {
 	if got := after.Secrets["AUTO_TOKEN"].ProfileDigest; got != digest {
 		t.Errorf("AUTO_TOKEN's served digest after the roll = %q; want its recorded digest %q", got, digest)
 	}
-	if got := release("after the policy roll", legacyGrant, "AUTO_TOKEN", "legacy.example.test", "auto-v1"); got != legacyPlaceholder {
+	reloadedLegacyPlaceholder := release("after the policy roll", legacyGrant, "AUTO_TOKEN", "legacy.example.test", "auto-v1")
+	if got := reloadedLegacyPlaceholder; got != legacyPlaceholder {
 		t.Errorf("the original AUTO_TOKEN grant released a different placeholder after the policy roll: %q, want %q", got, legacyPlaceholder)
 	}
-	if values, version, err := m.AirlockValues(t.Context(), legacyGrant); err != nil || version != after.Version || values["AUTO_TOKEN"].Slots[SlotValue] != "auto-v1" {
-		t.Fatalf("AirlockValues of the original AUTO_TOKEN grant = %+v under %q, %v; want its stored value under the new policy %q", values, version, err, after.Version)
+	legacyValues, version, err := m.AirlockValues(t.Context(), legacyGrant)
+	if err != nil || version != after.Version || legacyValues["AUTO_TOKEN"].Slots[SlotValue] != "auto-v1" {
+		t.Fatalf("AirlockValues of the original AUTO_TOKEN grant = %+v under %q, %v; want its stored value under the new policy %q", legacyValues, version, err, after.Version)
 	}
 
 	_, namedGrant := grantOf(t, m, enr, key, "read the kube endpoint", "KUBE_READ_TOKEN")
@@ -152,22 +154,33 @@ func TestLegacyProxyGrantReleasesAfterAddingNamedKind(t *testing.T) {
 	if binding := rules.Lookup("KUBE_READ_TOKEN"); binding == nil || binding.Kind != "kuberead" {
 		t.Fatalf("the proxy binding for KUBE_READ_TOKEN = %+v; want the declared kind kuberead", binding)
 	}
-	for _, row := range []struct {
-		host, method string
-		allowed      bool
-	}{
-		{"kube.example.test", "GET", true},
-		{"kube.example.test", "POST", false},
-		{"legacy.example.test", "GET", false},
-	} {
-		request := &proxyrules.Request{
-			ConnectHost: row.host, ConnectPort: 443, SNI: row.host, HostHeader: row.host,
-			Method: row.method, Path: "/api/pods", RawPath: "/api/pods",
-			Headers: [][2]string{{"Authorization", "Bearer " + placeholder}},
-		}
-		grant := proxyrules.Grant{Secret: "KUBE_READ_TOKEN", Placeholder: placeholder}
-		if ok, why := proxyrules.Decide(rules, grant, values["KUBE_READ_TOKEN"].Slots[SlotValue], request); ok != row.allowed {
-			t.Errorf("kuberead decision on %s %s = %t (%q); want %t", row.method, row.host, ok, why, row.allowed)
+	type decision struct {
+		host, method, path string
+		allowed            bool
+	}
+	check := func(name, placeholder, value string, rows []decision) {
+		t.Helper()
+		grant := proxyrules.Grant{Secret: name, Placeholder: placeholder}
+		for _, row := range rows {
+			request := &proxyrules.Request{
+				ConnectHost: row.host, ConnectPort: 443, SNI: row.host, HostHeader: row.host,
+				Method: row.method, Path: row.path, RawPath: row.path,
+				Headers: [][2]string{{"Authorization", "Bearer " + placeholder}},
+			}
+			if ok, why := proxyrules.Decide(rules, grant, value, request); ok != row.allowed {
+				t.Errorf("%s decision on %s %s%s = %t (%q); want %t", name, row.method, row.host, row.path, ok, why, row.allowed)
+			}
 		}
 	}
+	check("AUTO_TOKEN", reloadedLegacyPlaceholder, legacyValues["AUTO_TOKEN"].Slots[SlotValue], []decision{
+		{"legacy.example.test", "GET", "/v1/items", true},
+		{"legacy.example.test", "GET", "/api/pods", false},
+		{"legacy.example.test", "POST", "/v1/items", false},
+	})
+	check("KUBE_READ_TOKEN", placeholder, values["KUBE_READ_TOKEN"].Slots[SlotValue], []decision{
+		{"kube.example.test", "GET", "/api/pods", true},
+		{"kube.example.test", "POST", "/api/pods", false},
+		{"legacy.example.test", "GET", "/api/pods", false},
+		{"kube.example.test", "GET", "/v1/items", false},
+	})
 }
