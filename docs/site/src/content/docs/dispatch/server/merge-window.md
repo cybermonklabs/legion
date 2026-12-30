@@ -66,9 +66,12 @@ The intake settles a review of a repository outside the window before it decodes
 NATS advances a durable's acknowledgement floor only on subjects that the durable takes, and the stream also carries other lanes.
 A caught-up delivery durable can therefore stay below the stream's last sequence, so the repair pass also takes a bound durable with nothing pending or unacknowledged as caught up.
 A partial read moves `read_at` to the pass's start where the delivery durable counts as caught up at the repository's turn, also while reads stay owed: a read that a pull request has owed for longer than `GitHubReadBound` makes only that pull request unread.
+A failed read moves `read_at` in the same way, whether it is a repair read, the read of a head that an issue link owes, or a complete read, and the work it failed stays owed.
+A failed complete read leaves `read_at` where a gap in the window's events was recorded after the last complete read, or where the queue read found GitHub's base other than the recorded one, since events of the repository may then be lost; a push to the base that the window applied does not.
 A partial read that leaves more pull requests owed than one pass reads, or that finds the durable behind, has the next pass read the repository whole (`repair_passes`), and that complete read renews `read_at`.
 A repair read that fails brings no complete read forward.
-A complete read ends each repair owed before it began whose pull request it read; a repair owed again during the read, and one of a pull request that the read passed over (one that GitHub reports as needing a review or with changes requested, where the merge bot is off), stay owed.
+A read ends a repair owed before it began only for a pull request it read whole: GitHub's answer and the head row are written, and for an approved pull request Dispatch answered its CI record of the head (a head with no record yet counts; a failed read of the record does not).
+A repair owed again during the read, one of a pull request that the read passed over (one that GitHub reports as needing a review or with changes requested, where the merge bot is off), and one of a pull request that the read left part unread stay owed.
 The `dispatch: merge window repository repair` line's `left` field lists what a partial read left: `repairs_past_bound` (more pull requests owed than `windowRepairReads`), `repair_read_failed`, or `events_behind` (events not applied through the pass's start), the only one of them that leaves `read_at`.
 The window uses a conflict result only at the pull request’s current head and base commit.
 An `UNKNOWN` answer leaves that pull request’s conflict result unread.
@@ -106,6 +109,8 @@ On 2026-12-07 GitHub's dry run (`rateLimit(dryRun: true)`) priced a list page of
 GitHub's review aggregate, effective rules and check rollup can lag a delivered change, so after one the readiness reader can keep the affected facts unread although its reads succeed.
 A readiness repair or sweep that writes late can clear the retry mark that a newer read set.
 This does no harm: no admission reads the mark, and the next sweep reads the pull request again.
+The first sweep that lists every open pull request records the repository's coverage also where GitHub's answer left a pull request out.
+For such a pull request, that sweep removes the positive evidence from an observation older than the sweep (its review, conflict result and check sets), so the pull request stays unread on its own until a read answers it.
 
 ### The `merge-window` check run
 
