@@ -440,6 +440,13 @@ export function createDeliveryCoordinator(
               await settle(saved.outcome);
               return;
             }
+            if (request.command === undefined && decision.kind !== "handled") {
+              await persist({
+                kind: "passed-over",
+                shown: false,
+                reason: "message recorded before its conversation effect",
+              });
+            }
             const row =
               decision.kind === "handled" && decision.command !== undefined
                 ? { kind: "absent" as const }
