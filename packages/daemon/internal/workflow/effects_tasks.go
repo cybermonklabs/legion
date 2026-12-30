@@ -480,7 +480,7 @@ func (e *Engine) resumeTaskNaming(ctx context.Context, tx pgx.Tx, s TaskScope, r
 	return resumeText(s.issue, at), head, nil
 }
 
-const baseMergeRun = "Test the head merged with the tip of the pull request's base branch, read at the round's start once that tip carries each needed child's merge, in a checkout of your own outside the issue's workspace that you never push; record each result at the head with an `--observed` line naming that base commit, a carried pass too; size the round over the whole tested tree's difference."
+const baseMergeRun = "Test the head merged with the tip of the pull request's base branch, read at the round's start once that tip carries each needed child's merge, in a checkout of your own outside the issue's workspace that you never push; record each result at the head with an `--observed` line naming that base commit, or, for a carried pass, name that commit in its `--reason`; size the round over the whole tested tree's difference."
 
 func (e *Engine) withBaseMergeRun(ctx context.Context, tx pgx.Tx, issue record.Issue, at phase.Phase, work string) (string, error) {
 	if at != phase.Testing {
