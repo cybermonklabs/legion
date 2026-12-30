@@ -168,7 +168,7 @@ func listenerClient(transport http.RoundTripper) *http.Client {
 }
 
 func sessionClient(getenv func(string) string, own string) (*cipherclient.Client, error) {
-	subject, err := cipherclient.MachineIdentity(getenv)
+	subject, err := cipherclient.OwnKeyIdentity(getenv, "envoy-probe")
 	if err != nil {
 		return nil, err
 	}

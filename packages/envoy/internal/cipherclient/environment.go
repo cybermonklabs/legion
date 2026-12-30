@@ -100,6 +100,24 @@ func MachineIdentity(getenv func(string) string) (Source, error) {
 	return machineIdentity(getenv, HTTPClient())
 }
 
+// OwnKeyIdentity is MachineIdentity for a program that proves its trades with a key of its own.
+// It refuses the pane and device-login identities, whose trades the broker takes only with the
+// pane's registered key and session or with the login's own key.
+func OwnKeyIdentity(getenv func(string) string, program string) (Source, error) {
+	kind := strings.TrimSpace(getenv(IdentityVar))
+	var names string
+	switch kind {
+	case IdentityPane:
+		names = "this tmux pane's own session, whose trade the broker takes only with the key and session the Legion daemon registered for the pane"
+	case IdentityDeviceLogin:
+		names = "this machine's device login, whose trade must be proved with the login's own key"
+	default:
+		return MachineIdentity(getenv)
+	}
+	return nil, fmt.Errorf("%s=%s names %s, and %s proves its trades with a key of its own; unset it for %s, or name %s, %s, %s or %s",
+		IdentityVar, kind, names, program, program, IdentityKubernetes, IdentityMetadata, IdentityPool, IdentityGitHubActions)
+}
+
 func machineIdentity(getenv func(string) string, client *http.Client) (Source, error) {
 	kind := strings.TrimSpace(getenv(IdentityVar))
 	switch kind {

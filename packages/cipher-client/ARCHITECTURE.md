@@ -19,7 +19,7 @@ This package has no `AGENTS.md` or `README.md`.
 
 - Proof: the one RFC 9449 signer, which also signs the broker's own session proof.
 
-- Wire names and environment: the names the exchange is spoken in, and the variables a deployment sets, which the Go client reads too, apart from the device login's file and `PERSON_SIGNIN_TRADE`, so a deployment writes one set of values.
+- Wire names and environment: the names the exchange is spoken in, and the variables a deployment sets, which the Go client reads too, so a deployment writes one set of values.
 
 It depends on `@legion/contracts`, `jose` and `openid-client`.
 
@@ -28,6 +28,9 @@ It depends on `@legion/contracts`, `jose` and `openid-client`.
 - Both halves replay one wire corpus, `packages/envoy/internal/cipherclient/testdata/wire.json`: the whole of what a request carries and what a client may read from an answer.
   So a field one client starts to send or read fails its own suite, and a field added to the corpus fails the other client's until it follows.
   The signer mirrors `packages/envoy/internal/dpopproof`, the wire names `packages/envoy/internal/cipher/oauthwire`, and the pool, person and GitHub Actions sources port the Go client's.
+
+- Both halves read and write the device-login file one way, which `packages/envoy/internal/cipherclient/testdata/device-login-files.json` holds them to, and take the same lock beside it before a refresh, so a Go process and a Bun process on one machine never spend one refresh token twice.
+  A refresh token the broker replaced works for five minutes; spent after that, it ends every refresh token of the login.
 
 - Each exchange identity is read when it is traded, not once at start, because the grant issues no refresh token.
   A token-file session takes no part in the exchange or its renewal loop.
@@ -41,8 +44,8 @@ It depends on `@legion/contracts`, `jose` and `openid-client`.
 
 ## Decisions
 
-- The device login is the one identity source the Go client has no counterpart of.
-  It makes the login the Go helper makes, so a machine with no Go binary and no systemd can make one.
+- This package alone makes a device login (`dispatch login --device`).
+  It makes the login the Go helper makes, so a machine with no Go binary and no systemd can make one; the Go client reads, refreshes and trades a login this package made.
 
 - The metadata source never uses `fetch` or a global agent: those can follow proxy variables, and a proxy would be handed the machine's identity token.
 

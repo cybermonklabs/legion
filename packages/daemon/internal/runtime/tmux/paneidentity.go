@@ -51,7 +51,7 @@ type paneBroker struct {
 
 func newPaneBroker(environ []string, log *slog.Logger) (*paneBroker, error) {
 	getenv := environValue(environ)
-	identity, err := cipherclient.MachineIdentity(getenv)
+	identity, err := cipherclient.OwnKeyIdentity(getenv, "the Legion daemon's pane registration")
 	if err != nil {
 		return nil, err
 	}

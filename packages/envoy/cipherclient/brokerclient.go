@@ -74,6 +74,12 @@ func MachineIdentity(getenv func(string) string) (Source, error) {
 	return internal.MachineIdentity(getenv)
 }
 
+// OwnKeyIdentity is MachineIdentity for a program that proves its trades with a key of its own:
+// it refuses the pane and device-login identities, naming program in the refusal.
+func OwnKeyIdentity(getenv func(string) string, program string) (Source, error) {
+	return internal.OwnKeyIdentity(getenv, program)
+}
+
 func MachineKey(getenv func(string) string) (*ecdsa.PrivateKey, error) {
 	return internal.MachineKey(getenv)
 }
