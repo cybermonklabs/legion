@@ -90,8 +90,9 @@
 -- the controller, and the second clears the three columns on every row that holds any of them.
 -- Each prints UPDATE <n>, and a rerun prints UPDATE 0 and changes nothing.
 --
--- Before you pin the earlier image, stop and ask the Legion owner for the four reads that the way
--- back below names, and for how to drain the rows they return.
+-- Before you run either update below, stop and ask the Legion owner for the four reads of this
+-- release's rollback and for how to drain the rows they return. Run the updates only once all four
+-- reads return no row.
 --
 -- -- Once the four reads of this release's rollback return no row.
 -- update outbox set payload = payload - 'review' - 'artifact'
