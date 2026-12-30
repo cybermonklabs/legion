@@ -1,0 +1,25 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "githubreceipts",
+    srcs = ["reader.go"],
+    importpath = "github.com/sjawhar/envoy/githubreceipts",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/dispatchlog",
+        "//packages/envoy/githubrate",
+    ],
+)
+
+go_test(
+    name = "githubreceipts_test",
+    size = "small",
+    srcs = ["reader_test.go"],
+    data = glob(["testdata/**"]),
+    embed = [":githubreceipts"],
+    deps = [
+        "//packages/envoy/githubrate",
+        "//packages/envoy/internal/logging",
+        "//packages/envoy/internal/logtest",
+    ],
+)

@@ -84,6 +84,12 @@ var (
 	// a Google login that needs a new sign-in or a GitHub App GitHub refuses. Its returned error
 	// carries the minter's own message, which never holds the stored value or a token.
 	ErrMintFailed = errors.New("the broker could not mint a token from this secret")
+	// ErrAccountTokenLive means the account already has a live token. The error includes its expiry.
+	ErrAccountTokenLive = errors.New("a token for this Google service account is live")
+	// ErrAccountTokenPending means another release reserved the account and has not committed a token.
+	ErrAccountTokenPending = errors.New("a token mint for this Google service account is reserved")
+	// ErrDuplicateGoogleAccount means a request names more than one secret of a protected account.
+	ErrDuplicateGoogleAccount = errors.New("multiple names use one protected Google service account")
 	// ErrRequestPending means this session already has a person deciding one of the requested
 	// names. Its returned error names that pending request.
 	ErrRequestPending      = errors.New("a request for one or more of these secrets is already pending")
@@ -168,6 +174,7 @@ var refusals = []error{
 	ErrNotYours, ErrNotOwner, ErrNotApprover, ErrTerminal, ErrScopeChanged, ErrExpired, ErrNotExpired, ErrGrantNotLive, ErrGrantChainInvalid,
 	ErrSecretNotInStore, ErrMixedApprovers, ErrGrantRequiresLifetime, ErrReplacedGrantUnknown, ErrReplacedGrantNeverEnds, ErrSuccessorNotLater, ErrMintFailed,
 	ErrRequestPending, ErrPendingRequestLimit, ErrTargetRefused, ErrTargetRepositoriesRefused, ErrSessionIDInvalid, ErrActionSessionIDInvalid, ErrAirlockNoNames, ErrAirlockValueShape, ErrMintedOnly,
+	ErrAccountTokenLive, ErrAccountTokenPending, ErrDuplicateGoogleAccount,
 }
 
 // IsRefusal reports whether err is one of this package's own refusals, as against a read that
@@ -445,6 +452,15 @@ type Machine struct {
 	// token of its own ServiceAccount and follows its tier, as a secret of any other type does.
 	// Empty holds no secret to it.
 	AzureLoginSecret string
+	// GoogleMintSources is BROKER_SERVICE_ACCOUNT_MINT_SOURCES
+	// (policy.Configuration.GoogleMintSources), the map the Google minter reads too
+	// (secrets.GoogleServiceAccount.MintSources): each name to the account the minter impersonates
+	// before it mints the name's target token. A release of a google-service-account name with an
+	// entry reads that account's live token record before it mints, as it reads its target's
+	// (reserveGoogleToken): a live token of the source account refuses the release
+	// ErrAccountTokenLive, and a mint of it in progress ErrAccountTokenPending, tagged or not, as an
+	// untagged alias of a held account is refused. Nil names no minting source.
+	GoogleMintSources map[string]string
 	// Subjects reads a launcher credential's subject and spells a pod's principal, each as its
 	// identity provider writes it (the identity registry): a machine's own session proves the
 	// service Exchange lists its account for (serviceOf), names the projects and the person its
@@ -1134,6 +1150,11 @@ func (m *Machine) createDeciding(ctx context.Context, principal SessionPrincipal
 		names, target, facts = []string{chosen}, narrowing.target(), candidateFacts
 		lifetime = defaultLifetime(set, names, obj.LifetimeSeconds)
 		answer.FromContext(ctx).NoteSecrets(chosen)
+	}
+	if _, err := checkGoogleAccountBundle(ctx, m.Store.Pool, set, names, func() (policy.Requester, error) {
+		return m.requesterFor(ctx, m.Store.Pool, principal, enr, facts)
+	}); err != nil {
+		return Request{}, err
 	}
 	judgeBounded := false
 	var judgeLifetimeErr error
@@ -2224,10 +2245,12 @@ func (m *Machine) dismissApproves(ctx context.Context, login string, facts rowFa
 
 // ExpirePending expires every pending request past its deadline, writing the state transition,
 // its audit row, its record's expired event and the wake its session is owed together. It answers
-// how many it expired. An expiry is no decision of the policy's, so its transaction, of the pool's
-// default, takes no fence.
+// how many it expired. An expiry is no decision of the policy's, so its transaction takes no fence.
+// The transaction asks for READ COMMITTED by name, since endPending reads each wake's session in a
+// statement after the expiry's, which must see an adoption the expiry waited on
+// (endedRequestWakesQuery).
 func (m *Machine) ExpirePending(ctx context.Context, now time.Time) (int, error) {
-	tx, err := m.Store.Pool.Begin(ctx)
+	tx, err := m.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return 0, err
 	}
@@ -2330,23 +2353,27 @@ const pendingRecordsQuery = `select r.id::text, cr.body, cr.created_at from requ
 	join credential_requests cr on cr.id = r.record_id where r.state = 'pending'`
 
 // endPending ends, as end says, every request scope and arg select that is still pending, in tx, a
-// transaction its caller has just begun for this alone and hands over: it records in tx the wake
-// that each ended request's session is owed, commits tx, or rolls it back where one of these
-// failed, and logs one grant-log line per request once tx has committed, since one audit row was
-// written per request. It answers how many requests it ended. Its callers are ExpirePending, whose
-// transaction takes no fence, and denyUndecidable, whose transaction beginFenced began.
+// READ COMMITTED transaction its caller has just begun for this alone and hands over: it records
+// in tx the wake that each ended request's session is owed (endedRequestWakes), commits tx, or
+// rolls it back where one of these failed, and logs one grant-log line per request once tx has
+// committed, since one audit row was written per request. It answers how many requests it ended.
+// Its callers are ExpirePending, whose transaction takes no fence, and denyUndecidable, whose
+// transaction beginFenced began.
 func (m *Machine) endPending(ctx context.Context, tx pgx.Tx, scope pendingScope, arg any, now time.Time, end requestEnd) (int, error) {
 	defer tx.Rollback(ctx)
 	ended, err := endPendingRequests(ctx, tx, scope, arg, end)
 	if err != nil {
 		return 0, err
 	}
-	for _, r := range ended {
-		if m.Wakes == nil || r.SessionID == "" {
-			continue
-		}
-		if err := m.Wakes.Record(ctx, tx, r.SessionID, r.ID, end.State, now); err != nil {
+	if m.Wakes != nil {
+		owed, err := endedRequestWakes(ctx, tx, ended)
+		if err != nil {
 			return 0, err
+		}
+		for _, w := range owed {
+			if err := m.Wakes.Record(ctx, tx, w.SessionID, w.RequestID, end.State, now); err != nil {
+				return 0, err
+			}
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -3159,6 +3186,14 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 		if err := currentPolicyAdmits(requested, set, requester, who, parsed.Approver, lifetime); err != nil && !errors.As(err, &denied) {
 			return Decision{}, false, err
 		}
+		if approve && mayGrant && denied == nil {
+			duplicate, err := checkGoogleAccountBundle(ctx, tx, set, identifiers, func() (policy.Requester, error) { return requester, nil })
+			if errors.Is(err, ErrDuplicateGoogleAccount) {
+				denied = &policyDenial{name: duplicate, reason: err.Error()}
+			} else if err != nil {
+				return Decision{}, false, err
+			}
+		}
 	}
 	switch {
 	case who.isJudge() && !held:
@@ -3427,7 +3462,7 @@ func currentPolicyAdmits(requested []requestedSecret, set *policy.Set, requester
 				return fmt.Errorf("%w: %s is withheld from this session, and the judge settles no withheld name", record.ErrNotApprover, g.name)
 			}
 			if set.Secrets[g.name].PersonApprovesEveryRelease() {
-				return fmt.Errorf("%w: a person approves every release of %s, an administrator's or an Anthropic federation secret", record.ErrNotApprover, g.name)
+				return fmt.Errorf("%w: %s requires a person's approval", record.ErrNotApprover, g.name)
 			}
 		}
 	}

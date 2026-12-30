@@ -1,4 +1,4 @@
--- 20261229060000_trigger_functions_closed.up.sql: no other role can bind a trigger function of Dispatch any more.
+-- 20261229060000_trigger_functions_closed.up.sql: PUBLIC can bind no trigger function of Dispatch any more.
 --
 -- PostgreSQL asks for EXECUTE on a trigger's function when the trigger is made, not when it fires. A role that may
 -- execute one of these functions can bind it to a table of its own, whose column types bring that role's casts, and
@@ -7,7 +7,8 @@
 -- writer's rights.
 --
 -- It is a migration of its own because it has to be committed before the next one,
--- 20261229060001_check_scope_trigger_owners, looks for bindings: from its commit on nobody makes a new one.
+-- 20261229060001_check_scope_trigger_owners, looks for bindings: from its commit on only a role that holds EXECUTE by
+-- name makes a new one, and the next migration refuses beside such a right.
 --
 -- Only the rights of functions change. That locks no table, and an image rollback needs nothing.
 

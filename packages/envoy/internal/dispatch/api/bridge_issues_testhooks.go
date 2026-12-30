@@ -25,6 +25,8 @@ type BroadcastForTest = broadcast
 
 var ControllerRuleFaultsForTest = controllerRuleFaults
 
+const ConversationViewForTest = conversationView
+
 const DefaultIssueStreamBlockCapForTest = defaultIssueStreamBlockCap
 
 const DefaultIssueStreamBlockSizeForTest = defaultIssueStreamBlockSize
@@ -315,7 +317,7 @@ var PriorityReadSelectForTest = priorityReadSelect
 
 var PrioritySummaryQueryForTest = prioritySummaryQuery
 
-const ProjectListQueryForTest = projectListQuery
+var ProjectListQueryForTest = projectListQuery
 
 type PutNewIssueSettingsInputForTest = putNewIssueSettingsInput
 
@@ -338,6 +340,10 @@ func ReplayRecoveredForTest[T core.RecoveryPoint](
 }
 
 var RunParentStatusRepairAtBootForTest = runParentStatusRepairAtBoot
+
+var ServerConversationWriteAdmittedForTest = (*server).conversationWriteAdmitted
+
+var ServerAskUsesForTest = (*server).AskUses
 
 var ServerDeliveryIssueFactsForTest = (*server).DeliveryIssueFacts
 
@@ -381,8 +387,6 @@ func ServerPutNewIssueSettingsFuncForTest(v *server) func(w http.ResponseWriter,
 
 var ServerQueryListingAtCutForTest = (*server).queryListingAtCut
 
-var ServerQueueRouteRosterForTest = (*server).QueueRouteRoster
-
 var ServerReadIssueForTest = (*server).readIssue
 
 var ServerReadIssuePageByKeysForTest = (*server).readIssuePageByKeys
@@ -408,12 +412,6 @@ var ServerScanIssueSummariesForTest = (*server).scanIssueSummaries
 var ServerShapeComponentsReasonsForTest = (*server).shapeComponentsReasons
 
 var ServerSinceHorizonForTest = (*server).SinceHorizon
-
-func ServerStatusChangeAfterStepForTest(v *server) *func(ctx context.Context, step int) {
-	return &v.StatusChangeAfterStep
-}
-
-var ServerSweepClosedIssueAsksTxForTest = (*server).SweepClosedIssueAsksTx
 
 var ServerWriteIssueForTest = (*server).WriteIssue
 

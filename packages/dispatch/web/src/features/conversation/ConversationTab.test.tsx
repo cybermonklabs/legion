@@ -44,6 +44,7 @@ import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerRequests } from "../../__tests__/network";
 import { ownReplies } from "../../__tests__/own-replies";
 import { pauseRead, resumeReads } from "../../__tests__/paused-read";
+import { answerRegistry } from "../../__tests__/registry-states";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { answerIssueStates, answerThreadReads } from "../../__tests__/send-answers";
 import { heldDraftWords, sentRequest, stopReplySend } from "../../__tests__/stop-late-write";
@@ -871,6 +872,89 @@ test("a failed mention says why, when Dispatch first tried it and when it stoppe
   } finally {
     view.unmount();
     stub.restore();
+  }
+});
+
+test("a mention's delivery line links its session only once the delivery found it, the agent list holds it or Dispatch has a record of it", async () => {
+  const sent = (session: string, over: Partial<CommentDelivery>): CommentDelivery =>
+    mentionAttempt({ session_id: null, target: `session:${session}`, ...over });
+  const stub = stubLists({
+    agents: [agent("listed", "Listed")],
+    comments: [
+      comment("comment-1", {
+        body: "Over to you all",
+        deliveries: [
+          sent("waiting", { state: "pending" }),
+          sent("nobody", { error: "no live session nobody" }),
+          sent("recorded", { error: "no live session recorded" }),
+          sent("listed", { state: "pending" }),
+          sent("found", { session_id: "found", state: "queued" }),
+        ],
+      }),
+    ],
+  });
+  const known = stubKnownSessions(async (sessions) => ({
+    sessions: sessions
+      .filter((session) => session === "recorded")
+      .map((session) => ({ session_id: session, title: null })),
+  }));
+  const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
+  try {
+    const list = await screen.findByRole("list", { name: "Mention deliveries" });
+    const names = () =>
+      within(list)
+        .getAllByRole("listitem")
+        .map((row) => {
+          const name = row.querySelector<HTMLElement>("[data-agent-name]");
+          const link = name?.querySelector("a")?.getAttribute("href");
+          return [name?.textContent, name?.querySelector('[role="img"]') !== null, link];
+        });
+    await waitFor(() =>
+      expect(names()).toEqual([
+        ["session:waiting…", true, undefined],
+        ["session:nobody…", true, undefined],
+        ["session:recorded…", true, "/agents/recorded/live"],
+        ["Listed", true, "/agents/listed/live"],
+        ["session:found…", true, "/agents/found/live"],
+      ])
+    );
+  } finally {
+    view.unmount();
+    stub.restore();
+    known.mockRestore();
+  }
+});
+
+test("a delivery line links a session Dispatch has a record of while the agent list cannot be read", async () => {
+  const stub = stubLists({
+    comments: [
+      comment("comment-1", {
+        deliveries: ["nobody", "recorded"].map((session) =>
+          mentionAttempt({ session_id: null, state: "pending", target: `session:${session}` })
+        ),
+      }),
+    ],
+  });
+  answerRegistry(new Error("the listener is down"));
+  const known = stubKnownSessions(async (sessions) => ({
+    sessions: sessions
+      .filter((session) => session === "recorded")
+      .map((session) => ({ session_id: session, title: null })),
+  }));
+  const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
+  try {
+    const list = await screen.findByRole("list", { name: "Mention deliveries" });
+    await waitFor(() =>
+      expect(
+        within(list)
+          .getAllByRole("link")
+          .map((link) => link.getAttribute("href"))
+      ).toEqual(["/agents/recorded/live"])
+    );
+  } finally {
+    view.unmount();
+    stub.restore();
+    known.mockRestore();
   }
 });
 

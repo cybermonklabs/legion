@@ -17,16 +17,19 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 func IssueStatusOrderSQL(column string, placeOutside bool) string {
@@ -472,7 +475,7 @@ func NormalizeLabels(values []string, limit labelLimit) ([]string, error) {
 		}
 	}
 	if counted > contracts.MaxIssueLabels {
-		return nil, CountExceededError(apicode.LabelsInput, "labels", counted, contracts.MaxIssueLabels)
+		return nil, apiform.CountExceeded(apicode.LabelsInput, "labels", counted, contracts.MaxIssueLabels)
 	}
 	labels := make([]string, 0, len(values))
 	seen := make(map[string]struct{}, len(values))
@@ -492,7 +495,7 @@ func NormalizeLabels(values []string, limit labelLimit) ([]string, error) {
 	return labels, nil
 }
 
-func ComponentsReasonOf(reader *DisplayTreeReader, issue *displaymodel.IssueSummary) {
+func ComponentsReasonOf(reader *texttrees.Reader, issue *displaymodel.IssueSummary) {
 	if issue.Components.Mode == "none" {
 		reader.TextOf(&issue.ComponentsReasonTree, issue.Components.Reason)
 	}
@@ -679,7 +682,7 @@ type IssuePullRequest struct {
 }
 
 type IssueOpenAsk struct {
-	ShapedAsk `dispatch:"private"`
+	displaymodel.ShapedAsk
 	LastReply *model.AskLastReply `json:"last_reply"`
 }
 
@@ -844,7 +847,7 @@ func issueRowColumns(parent, priority string, atCut bool) string {
 }
 
 func issueRowRoleDocument(role string, atCut bool) string {
-	document := roleDocumentFrom("a", "", "i.key", role) + roleHolderFirst
+	document := RoleDocumentFrom("a", "", "i.key", role) + RoleHolderFirst
 	if atCut {
 		document = ` from artifacts a where a.issue_key = i.key and ` + inboxsql.DocumentRolePredicate("a", role)
 	}

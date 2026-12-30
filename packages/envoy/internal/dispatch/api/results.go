@@ -26,9 +26,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 type checkBlockRef struct {
@@ -210,7 +212,7 @@ func (s *server) refreshResultPreview(ctx context.Context, request *resultReques
 
 func refuseMissingNegativeControl(blockID string, input core.ResultWrite) error {
 	if input.Verdict == "pass" && strings.TrimSpace(input.NegativeControl) == "" {
-		return core.Errorf(apicode.NegativeControlRequired,
+		return core.InputErrorf("negative_control", apicode.NegativeControlRequired,
 			"negative_control is required: a pass of %s states a negative_control that breaks the behaviour proved: remove its rule or property, or give an input that rule must refuse. Merely wrong, empty or missing input is insufficient", blockID)
 	}
 	return nil
@@ -230,7 +232,7 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 		return refused(err)
 	}
 	input.RunBranch = branch
-	core.WarnOfALoneCR(r, "screenshots", input.Screenshots...)
+	apiform.WarnLoneCR(r.Context(), "screenshots", input.Screenshots...)
 	actor, ok := s.RequireActor(w, r, input.Actor)
 	if !ok {
 		return resultRequest{}, false
@@ -260,8 +262,8 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 	}
 
 	var checkRepo *string
-	if input.CarriedFrom == nil && s.Deps.ResultsGitHubForAPI() != nil {
-		checkRepo = core.CheckIssueRepository(r.Context(), pool, check.IssueKey).Repo
+	if input.CarriedFrom == nil {
+		checkRepo = s.resultCheckRepository(r.Context(), pool, check.IssueKey)
 	}
 	request := resultRequest{
 		issueKey: issueKey, input: input, callerProject: callerProject, actor: actor, check: check,
@@ -292,6 +294,13 @@ func (s *server) resolveResultRequestCommit(ctx context.Context, request *result
 		}
 	}
 	return resolved, err
+}
+
+func (s *server) resultCheckRepository(ctx context.Context, q core.Queryer, checkIssue string) *string {
+	if s.Deps.ResultsGitHubForAPI() == nil {
+		return nil
+	}
+	return core.CheckIssueRepository(ctx, q, checkIssue).Repo
 }
 
 // refuseUncoveredCheck asks, for a result on a check of the issue checkIssue, whether the
@@ -505,9 +514,8 @@ func (s *server) recordResultUnderOwnerLocks(
 	if err != nil {
 		return recordedCheckResult{}, err
 	}
-	if (!recordingOpen || !checkOpen) && resolved.Attributes.When != core.CheckWhenAfterMerge && resolved.Attributes.When != core.CheckWhenDefaultBranch {
-		return recordedCheckResult{}, core.Errorf(apicode.IssueClosed,
-			"issue is closed: only a result for a check whose when is after_merge or default_branch is recorded there, and %s is %s", check.BlockID, resolved.Attributes.When)
+	if err := refuseResultOnClosedIssue(recordingOpen, checkOpen, check.BlockID, resolved.Attributes.When); err != nil {
+		return recordedCheckResult{}, err
 	}
 	if err := refuseMissingNegativeControl(check.BlockID, input); err != nil {
 		return recordedCheckResult{}, err
@@ -594,7 +602,7 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	trees := s.ReadDisplayTrees(r.Context(), core.WantsDisplayTrees(r))
+	trees := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 	body, _, err := s.ReadIssueChecksView(r.Context(), issueKey, at, credential.ReadOnly, nil, trees, view)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -607,7 +615,7 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, body)
 }
 
-func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, readOnly bool, gate *core.CiGate, trees *core.DisplayTreeReader) (core.IssueCheckResults, *core.ComparisonReader, error) {
+func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, readOnly bool, gate *core.CiGate, trees *texttrees.Reader) (core.IssueCheckResults, *core.ComparisonReader, error) {
 	return s.ReadIssueChecksView(ctx, issueKey, at, readOnly, gate, trees, core.ResultsView{})
 }
 
@@ -625,9 +633,17 @@ func resultRunBranch(run, reported string) (string, error) {
 	return reported, nil
 }
 
-func issuesOpenForResult(ctx context.Context, tx pgx.Tx, issueKey, checkIssueKey string) (bool, bool, error) {
+func refuseResultOnClosedIssue(recordingOpen, checkOpen bool, blockID, when string) error {
+	if (!recordingOpen || !checkOpen) && when != core.CheckWhenAfterMerge && when != core.CheckWhenDefaultBranch {
+		return core.Errorf(apicode.IssueClosed,
+			"issue is closed: only a result for a check whose when is after_merge or default_branch is recorded there, and %s is %s", blockID, when)
+	}
+	return nil
+}
+
+func issuesOpenForResult(ctx context.Context, q core.Queryer, issueKey, checkIssueKey string) (bool, bool, error) {
 	open := map[string]bool{}
-	rows, err := tx.Query(ctx, `select key, closed_at is null from issues where key = any($1)`,
+	rows, err := q.Query(ctx, `select key, closed_at is null from issues where key = any($1)`,
 		[]string{issueKey, checkIssueKey})
 	if err != nil {
 		return false, false, fmt.Errorf("read whether %s and %s are open: %w", issueKey, checkIssueKey, err)

@@ -259,7 +259,7 @@ func TestTheApprovalChecksOwnRunIsNoCIEvidence(t *testing.T) {
 			issue := testserver.IssueInRepository(t, handler, "RESAP", "acme/widgets", "The approval check's own run")
 			apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
 				apitest.CiCheckBlock("c1", `negative_control="`+apitest.CiCheckNegativeControl+`" ci_check="`+ciApprovalCheck.Name+`"`))
-			apitest.StoreCIChecksMap(t, database, "acme/widgets", ciMapCommit, nil, map[string]int64{ciApprovalCheck.Name: ciApprovalCheck.AppID}, nil)
+			apitest.StoreCIChecksMap(t, database, "acme/widgets", apitest.CiMapCommit, nil, map[string]int64{ciApprovalCheck.Name: ciApprovalCheck.AppID}, nil)
 			apitest.WriteHead(t, database, "acme/widgets", 7, apitest.HeadCommit, "open", issue.Key)
 			run := apitest.CompletedRun(81, ciApprovalCheck.Name, "success")
 			run["app"] = map[string]any{"id": ciApprovalCheck.AppID, "slug": "legion-verification"}

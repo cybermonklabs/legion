@@ -56,6 +56,7 @@ var packageFixtures struct {
 }
 
 func TestMain(m *testing.M) {
+	setupBiomeTool()
 	code := testwait.Run(m)
 	if packageFixtures.dir != "" {
 		_ = os.RemoveAll(packageFixtures.dir)

@@ -124,10 +124,7 @@ func (startup *startupState) openDatabase() {
 		searchIndexesInBackground = buildSearchIndexesAtBoot(ctx, database, &startup.runner, boot.SearchIndexBackground)
 	}
 
-	if boot.CreateStaged {
-		pmdoc.CreateStagedForTest()
-		slog.Warn(createStagedLine, "setting", "DISPATCH_TEST_CREATE_STAGED=1")
-	}
+	applyStagedSetting(boot)
 	if err := schemanodes.InstallFromStore(poolguard.WithTransactionTracking(ctx), database.Pool); err != nil {
 		slog.Error("dispatch: install the block schema from the store", "error", err)
 		startup.exitBoot()
@@ -297,8 +294,6 @@ func explainMigrateError(err error) error {
 
 const dashboardPublishTimeout = 60 * time.Second
 
-const createStagedLine = "dispatch: this test process creates the elements its block schema stages for the next version"
-
 const searchFillDeferredLine = "dispatch: the keyword fill is deferred; this process fills no keyword table"
 
 var searchFillTables = [...]string{"search_text_versions", "search_text_versions_fill"}
@@ -310,8 +305,6 @@ const (
 	searchFillTableStatementMargin = time.Second
 	searchFillTableClientMargin    = 4 * time.Second
 )
-
-const searchFillTableLockTimeoutFloor = time.Millisecond
 
 func searchFillBounds(lock time.Duration) searchFillReadBounds {
 	if lock <= 0 {
