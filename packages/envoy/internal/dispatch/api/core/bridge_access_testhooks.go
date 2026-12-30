@@ -117,7 +117,7 @@ type LegionIssueWaitingLineForTest = legionIssueWaitingLine
 
 type LegionIssueWaitingOnForTest = legionIssueWaitingOn
 
-var ListAnswerSightForTest = listAnswerSight
+var ListAnswerSightForTest = ListAnswerSight
 
 var LiveRefusalForTest = LiveRefusal
 
