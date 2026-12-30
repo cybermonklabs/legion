@@ -243,6 +243,10 @@ func TestComparePublishedReplayRuns(t *testing.T) {
 	failure := oldFailure("missing relation at 127.0.0.1:40961 in 43.7ms")
 	progress := `{"Package":"` + record + `","Test":"TestExistingFailure","Action":"output","Output":"rollback replay applied candidate migrations: 1"}` + "\n"
 	accepted := `{"Package":"` + record + `","Test":"TestExistingFailure","Action":"output","Output":"rollback replay accepted trigger rollback_probe on public.rollback_probes: the previous release's schema has no public.rollback_probes"}` + "\n"
+	processLog := func(clock string) string {
+		return `{"Package":"` + record + `","Test":"TestExistingFailure","Action":"output","Output":"` + clock + ` INFO outbox notice queued row=2 kind=goal-check issue=LEGION-801\n"}` + "\n" +
+			`{"Package":"` + record + `","Test":"TestExistingFailure","Action":"output","Output":"` + clock + ` ERROR outbox notice queued outside a commit scope: its line was written at once callers=\"[noticelog.go:36]\"\n"}` + "\n"
+	}
 	good := clone + pass + recordClone + recordPass + progress + failure + packages
 	traceSummary := func(count string) string {
 		return `{"Package":"` + record + `","Action":"output","Output":"sqlcheck: ` + count +
@@ -262,6 +266,8 @@ func TestComparePublishedReplayRuns(t *testing.T) {
 		{"identical failure", base, good, "", "not covered: fails on the untouched v41.11.9 schema"},
 		{"identical failure with different trace counts", base + traceSummary("12"), good + traceSummary("16"), "", "not covered: fails on the untouched v41.11.9 schema"},
 		{"identical failure with catalog acceptances", base, clone + pass + recordClone + recordPass + progress + accepted + failure + packages, "", "not covered: fails on the untouched v41.11.9 schema"},
+		{"identical failure with process log lines from parallel tests", processLog("2026/12/30 18:06:14") + base, clone + pass + recordClone + recordPass + progress + failure + processLog("2026/12/30 18:19:09.123456") + packages, "", "not covered: fails on the untouched v41.11.9 schema"},
+		{"changed failure beside process log lines", processLog("2026/12/30 18:06:14") + base, clone + pass + recordClone + recordPass + processLog("2026/12/30 18:19:09") + oldFailure("missing column") + packages, "failure changed", ""},
 		{"new failure", base, clone + writeFailure + recordClone + recordPass + failure + packages, store + "/TestOldWrite", ""},
 		{"changed failure", base, clone + pass + recordClone + recordPass + oldFailure("missing column") + packages, "failure changed", ""},
 		{"ordered historical failure", historicalBase, historicalMigrated + historicalFailure("d.task_launch") + failedStorePackages, "", "TestTheUpgradeMarksEachRetiredClaimAsOneWhoseEndKeptItsTask not covered: fails on the untouched v41.11.9 schema"},
