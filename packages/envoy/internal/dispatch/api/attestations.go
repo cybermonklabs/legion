@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -54,7 +55,7 @@ func (input attestationInput) write(r *http.Request) (workflowstore.AttestationW
 		Issue: r.PathValue("key"), Generation: generation, Task: r.PathValue("task"), Attester: r.PathValue("attester"),
 		TaskBlockID: input.TaskBlockID, AttesterBlockID: input.AttesterBlockID,
 		Place: place, Step: *input.Step, Entry: *input.Entry, Attempt: *input.Attempt,
-		SourceHead: *input.SourceHead, ReadHead: *input.ReadHead, Verdict: *input.Verdict, Report: deref(input.Report),
+		SourceHead: *input.SourceHead, ReadHead: *input.ReadHead, Verdict: *input.Verdict, Report: core.Deref(input.Report),
 	}, nil
 }
 
@@ -68,30 +69,30 @@ func (s *server) putIssuePullRequestAttestation(w http.ResponseWriter, r *http.R
 
 func (s *server) recordIssueAttestation(w http.ResponseWriter, r *http.Request, named bool) {
 	key := r.PathValue("key")
-	if !s.requireIssueV2(w, r, key) {
+	if !s.RequireIssueV2(w, r, key) {
 		return
 	}
-	input := v2Body[attestationInput](r)
-	actor, ok := s.requireActor(w, r, input.Actor)
+	input := core.V2Body[attestationInput](r)
+	actor, ok := s.RequireActor(w, r, input.Actor)
 	if !ok {
 		return
 	}
 	write, err := input.write(r)
 	if err != nil {
-		writeError(w, r, apicode.StepInput, err.Error())
+		core.WriteError(w, r, apicode.StepInput, err.Error())
 		return
 	}
 	if named {
 		number, err := strconv.Atoi(r.PathValue("number"))
 		if err != nil || number < 1 {
-			writeError(w, r, apicode.StepInput, "pull_request must be a whole number from 1")
+			core.WriteError(w, r, apicode.StepInput, "pull_request must be a whole number from 1")
 			return
 		}
 		write.PullRequest = &workflowstore.StepPullRequest{Repo: r.PathValue("owner") + "/" + r.PathValue("repo"), Number: number}
 	}
-	tx, err := s.begin(r.Context())
+	tx, err := s.Begin(r.Context())
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(r.Context())
@@ -103,32 +104,32 @@ func (s *server) recordIssueAttestation(w http.ResponseWriter, r *http.Request, 
 	written, err := workflowstore.PutAttestation(r.Context(), tx, write, actor, time.Now())
 	switch {
 	case errors.Is(err, workflowstore.ErrAttestationInput):
-		writeError(w, r, apicode.StepInput, err.Error())
+		core.WriteError(w, r, apicode.StepInput, err.Error())
 		return
 	case err != nil:
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if err := tx.Commit(r.Context()); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, written.Record())
+	core.WriteJSON(w, http.StatusOK, written.Record())
 }
 
 func (s *server) listIssueAttestations(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
-	if !s.requireIssueV2(w, r, key) {
+	if !s.RequireIssueV2(w, r, key) {
 		return
 	}
-	attestations, err := workflowstore.IssueAttestations(r.Context(), s.deps.Store.Pool, key)
+	attestations, err := workflowstore.IssueAttestations(r.Context(), s.Deps.Store.Pool, key)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	records := make([]model.AttestationRecord, len(attestations))
 	for index, attestation := range attestations {
 		records[index] = attestation.Record()
 	}
-	WriteJSON(w, http.StatusOK, model.IssueAttestations{Issue: key, Attestations: records})
+	core.WriteJSON(w, http.StatusOK, model.IssueAttestations{Issue: key, Attestations: records})
 }
