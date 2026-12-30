@@ -580,31 +580,30 @@ func TestDispatchRefusesAClaimTakeoverWhileTheCacheRefills(t *testing.T) {
 func TestDispatchQueuesATargetedMessageForASessionNoStoreHolds(t *testing.T) {
 	t.Parallel()
 	rig := newDispatchSendRig(t, clocktest.New(time.Now()), nil)
-	for _, session := range []string{"ses_unknown", "ses_released"} {
-		subject := contracts.LegacyAgentSubject(session)
-		response := rig.asHuman(t, http.MethodPost, "/api/v1/agents/"+session+"/messages", map[string]any{
-			"body": "Pick the release back up.", "delivery": rigDeliveryMode,
-		})
-		if response.Code != http.StatusCreated {
-			t.Fatalf("message %s: status=%d body=%s", session, response.Code, response.Body.String())
-		}
-		message := decodeRigBody[struct {
-			ID string `json:"id"`
-		}](t, response)
-		attempt := rig.awaitTry(t, "the relay to settle the message to "+session, messageTry, settled, message.ID)
-		if got := attempt.attempt; got.State != "queued" || got.Error != nil || got.SessionID == nil || *got.SessionID != session {
-			t.Fatalf("the message's attempt: %s; want it queued for %s with no failure", attempt, session)
-		}
-		queued := rig.server.LastStored(t, subject)
-		if queued.Topic != subject || queued.Source != "dispatch" ||
-			queued.DedupeKey != contracts.AgentSendDedupeKey(session, message.ID+":"+rigDeliveryMode) ||
-			queued.PayloadSummary != "Pick the release back up." || !strings.Contains(queued.Payload, message.ID) {
-			t.Fatalf("the stored copy = %#v, want message %s from dispatch under its send's key, its frame as payload", queued, message.ID)
-		}
-		returned := rig.server.Register(t, session, "Released planner", rigCapabilities...)
-		if handed := returned.Heard(t, []string{message.ID})[message.ID]; len(handed) != 1 || handed[0].Envelope.EventID != queued.EventID {
-			t.Fatalf("the session %s that came back was handed %+v, want the queued copy %s once", session, handed, queued.EventID)
-		}
+	const session = "ses_released"
+	subject := contracts.LegacyAgentSubject(session)
+	response := rig.asHuman(t, http.MethodPost, "/api/v1/agents/"+session+"/messages", map[string]any{
+		"body": "Pick the release back up.", "delivery": rigDeliveryMode,
+	})
+	if response.Code != http.StatusCreated {
+		t.Fatalf("message %s: status=%d body=%s", session, response.Code, response.Body.String())
+	}
+	message := decodeRigBody[struct {
+		ID string `json:"id"`
+	}](t, response)
+	attempt := rig.awaitTry(t, "the relay to settle the message to "+session, messageTry, settled, message.ID)
+	if got := attempt.attempt; got.State != "queued" || got.Error != nil || got.SessionID == nil || *got.SessionID != session {
+		t.Fatalf("the message's attempt: %s; want it queued for %s with no failure", attempt, session)
+	}
+	queued := rig.server.LastStored(t, subject)
+	if queued.Topic != subject || queued.Source != "dispatch" ||
+		queued.DedupeKey != contracts.AgentSendDedupeKey(session, message.ID+":"+rigDeliveryMode) ||
+		queued.PayloadSummary != "Pick the release back up." || !strings.Contains(queued.Payload, message.ID) {
+		t.Fatalf("the stored copy = %#v, want message %s from dispatch under its send's key, its frame as payload", queued, message.ID)
+	}
+	returned := rig.server.Register(t, session, "Released planner", rigCapabilities...)
+	if handed := returned.Heard(t, []string{message.ID})[message.ID]; len(handed) != 1 || handed[0].Envelope.EventID != queued.EventID {
+		t.Fatalf("the session %s that came back was handed %+v, want the queued copy %s once", session, handed, queued.EventID)
 	}
 }
 

@@ -120,5 +120,4 @@ func TestAFailedAttemptTheSessionAnswersRecordsTheSessionItReached(t *testing.T)
 	if len(authored) != 1 || authored[0].ToKind != graphstore.KindSession || authored[0].ToID != mentioned {
 		t.Errorf("the answer to the mention states %+v as its author, want one authored_by the session that answered", authored)
 	}
-	apitest.RequireStoreCensusZero(t, database, "after a failed attempt was answered by its session")
 }

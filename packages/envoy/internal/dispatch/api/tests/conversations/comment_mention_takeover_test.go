@@ -36,6 +36,8 @@ type takeOverTries struct {
 
 const takeOverTryStep = time.Millisecond
 
+const retriedTakeOverWindow = 3 * time.Second
+
 func takeOverServer(t *testing.T) (*apitest.TakeOverListener, *takeOverTries, http.Handler, *store.Store) {
 	t.Helper()
 	listener := apitest.StartTakeOverListener(t)
@@ -207,7 +209,7 @@ func TestACommentMentioningSeveralEndedSessionsAnswersWithinOneTakeOverWindow(t 
 	}))
 	defer listener.Close()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
-		EnvoyURL: listener.URL, Clock: clock, TakeoverWindow: api.ListenerTakeoverWindowForTest,
+		EnvoyURL: listener.URL, Clock: clock, TakeoverWindow: retriedTakeOverWindow,
 	})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Ended sessions", "before")
 
@@ -401,9 +403,9 @@ func TestACommentDuringAListenerTakeOverReachesThePrimaryDocumentAuthorOnce(t *t
 // relay's first try of it (intentShouldRetry), and settles the attempt with the last try's
 // answer. Those tries are the relay's, made after the comment's 201 and paced by the intent's
 // own next_attempt_at on the database's clock, not by any timer of the server's, and the outbox
-// publishes the session's own copy once it is failed. The server runs the window every
-// deployment runs, on a fake clock the wait for the attempt moves through the window of every
-// call the stand-in holds (settledCommentDeliveriesOn).
+// publishes the session's own copy once it is failed. The server runs on a fake clock the wait
+// for the attempt moves through the window of every call the stand-in holds
+// (settledCommentDeliveriesOn).
 func TestAMentionWhoseSendsTheListenerRefusesSettlesFailedAfterTheTakeOverWindow(t *testing.T) {
 	t.Parallel()
 	clock := clocktest.New(time.Now())
@@ -432,7 +434,7 @@ func TestAMentionWhoseSendsTheListenerRefusesSettlesFailedAfterTheTakeOverWindow
 	}))
 	defer listener.Close()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
-		EnvoyURL: listener.URL, Clock: clock, TakeoverWindow: api.ListenerTakeoverWindowForTest,
+		EnvoyURL: listener.URL, Clock: clock, TakeoverWindow: retriedTakeOverWindow,
 	})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Refused sends", "before")
 

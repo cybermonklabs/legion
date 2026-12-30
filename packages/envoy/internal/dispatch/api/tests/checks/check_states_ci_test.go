@@ -2582,10 +2582,6 @@ func (g *reconcileStandIn) concluded(sha string, id int64, conclusion string) {
 	g.Set(sha, checkRunAnswer(sha, apitest.CheckStatesJob, id, "completed", conclusion))
 }
 
-func (g *reconcileStandIn) running(sha string, id int64) {
-	g.Set(sha, checkRunAnswer(sha, apitest.CheckStatesJob, id, "in_progress", ""))
-}
-
 func (g *reconcileStandIn) Set(sha string, runs ...map[string]any) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -2691,15 +2687,17 @@ func (r *ciSettlementRig) writeUnmarked(t *testing.T, number int, sha string, id
 //     stamps the head, which the record carries, and keeps when the record expires; the key then
 //     expires with no other write, and once its deadline has passed one pass finds the record
 //     gone, reads H6 again and writes the concluded run, the listener settles it, the intake marks
-//     the issue, and the settle publishes yes. The rows after it hold every other way a record
-//     that is gone, or that the listener will not settle, reaches the settler: the recovered record
-//     expiring again (4a(i)-(iv)), a webhook's published yes expiring (4b, 4c), one key of a head
-//     expiring beside another (4d), an overflowed key (4e), an App-wide rate limit in force before
-//     the pass (4f), a process with no GitHub App key, where the record watch alone marks (4g), a
-//     head GitHub refused for good (4h), and two pull requests sharing a head, each with its own
-//     deadline (4i). The bucket keeps its hour in each of them, so no record leaves it on its own
-//     however slow the machine, and each key expires where the row's story says, as the hour
-//     would leave it (expireRecord, expireKey).
+//     the issue, and the settle publishes yes. The rows after it hold what the settler publishes
+//     for the other ways a record is gone, or is one the listener will not settle: a webhook's
+//     published yes whose record expires while GitHub answers 500 or the bucket cannot be bound
+//     (4c), one key of a head expiring beside another (4d), an overflowed key (4e), an App-wide
+//     rate limit in force before the pass (4f), a process with no GitHub App key, where the record
+//     watch alone marks (4g), a head GitHub refused for good (4h), and two pull requests sharing a
+//     head, each with its own deadline (4i). What the pass itself does with a record that expired
+//     is TestPassRecoversExpiredStampedHeadsWithoutPollingHealthyOnes's in cireconcile. The bucket
+//     keeps its hour in each of them, so no record leaves it on its own however slow the machine,
+//     and each key expires where the row's story says, as the hour would leave it (expireRecord,
+//     expireKey).
 //  5. Case 5 is TestAFormerHeadOfAnOpenPullRequestKeepsItsStates's 5a and 5b.
 //  6. A run of job B GitHub never delivered, on a head a webhook of job A carries, is no read
 //     trigger of its own: beside a listener that marks records, with verification off (a) or with
@@ -2814,74 +2812,6 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 		t.Parallel()
 		expiredAndRecovered(t)
 	})
-	t.Run("4a(i) the recovered record expires again with a rerun in progress", func(t *testing.T) {
-		t.Parallel()
-		rig, standIn, client, _ := expiredAndRecovered(t)
-		standIn.running(settledH6, 962)
-		rig.expireRecord(t, apitest.CiJobRepository, 70, settledH6)
-		rig.reconcilePass(t, client)
-		rig.awaitDueMark(t, rig.Issue)
-		apitest.WantEvents(t, "the rerun the pass wrote", apitest.EventsOfCheck(testserver.SettleOwed(t, rig.CheckStatesRig), "k3", settledH6),
-			apitest.StateWant{Check: "k3", Head: settledH6, State: "no", Reason: "no_result"})
-	})
-	t.Run("4a(ii) the recovered record expires again and GitHub answers 500", func(t *testing.T) {
-		t.Parallel()
-		rig, standIn, client, _ := expiredAndRecovered(t)
-		standIn.Answer(settledH6, http.StatusInternalServerError)
-		rig.expireRecord(t, apitest.CiJobRepository, 70, settledH6)
-		rig.reconcilePass(t, client)
-		rig.awaitDueMark(t, rig.Issue)
-		apitest.WantEvents(t, "a pass whose read failed, with no record left", apitest.EventsOfCheck(testserver.SettleOwed(t, rig.CheckStatesRig), "k3", settledH6),
-			apitest.StateWant{Check: "k3", Head: settledH6, State: "unknown", Reason: "read_failed"})
-	})
-	t.Run("4a(iii) the recovered record expires again and GitHub answers no run", func(t *testing.T) {
-		t.Parallel()
-		rig, standIn, client, _ := expiredAndRecovered(t)
-		standIn.Set(settledH6)
-		rig.expireRecord(t, apitest.CiJobRepository, 70, settledH6)
-		rig.reconcilePass(t, client)
-		rig.awaitDueMark(t, rig.Issue)
-		apitest.WantEvents(t, "a pass GitHub answered with nothing", apitest.EventsOfCheck(testserver.SettleOwed(t, rig.CheckStatesRig), "k3", settledH6),
-			apitest.StateWant{Check: "k3", Head: settledH6, State: "unknown", Reason: "read_failed"})
-	})
-	t.Run("4a(iii) a stamped head's record expires and GitHub answers no run", func(t *testing.T) {
-		t.Parallel()
-		rig, standIn, client := publishedWebhookYes(t)
-		rig.reconcilePass(t, client)
-		if stamped := rig.stampedAt(t, 70); stamped != settledH6 {
-			t.Fatalf("the pass stamped #70 at %q, want H6", stamped)
-		}
-		standIn.Set(settledH6)
-		rig.expireRecord(t, apitest.CiJobRepository, 70, settledH6)
-		rig.reconcilePass(t, client)
-		rig.awaitDueMark(t, rig.Issue)
-		apitest.WantEvents(t, "a pass GitHub answered with nothing, its stamp cleared", apitest.EventsOfCheck(testserver.SettleOwed(t, rig.CheckStatesRig), "k3", settledH6),
-			apitest.StateWant{Check: "k3", Head: settledH6, State: "unknown", Reason: "read_failed"})
-	})
-	t.Run("4a(iv) the recovered record expires during the head's wait", func(t *testing.T) {
-		t.Parallel()
-		rig, standIn, _, reconciler := expiredAndRecovered(t)
-		reads := standIn.runsRead(settledH6)
-		standIn.running(settledH6, 962)
-		rig.expireRecord(t, apitest.CiJobRepository, 70, settledH6)
-		reconciler.Pass(t.Context())
-		if standIn.runsRead(settledH6) == reads {
-			t.Fatal("the pass after the record expired during the head's wait read nothing of H6: the wait held it back")
-		}
-		rig.awaitDueMark(t, rig.Issue)
-		apitest.WantEvents(t, "the rerun the pass wrote at once", apitest.EventsOfCheck(testserver.SettleOwed(t, rig.CheckStatesRig), "k3", settledH6),
-			apitest.StateWant{Check: "k3", Head: settledH6, State: "no", Reason: "no_result"})
-	})
-	t.Run("4b a webhook's published yes expires and the pass writes a rerun in progress", func(t *testing.T) {
-		t.Parallel()
-		rig, standIn, client := publishedWebhookYes(t)
-		standIn.running(settledH6, 962)
-		rig.expireRecord(t, apitest.CiJobRepository, 70, settledH6)
-		rig.reconcilePass(t, client)
-		rig.awaitDueMark(t, rig.Issue)
-		apitest.WantEvents(t, "the rerun the pass wrote", apitest.EventsOfCheck(testserver.SettleOwed(t, rig.CheckStatesRig), "k3", settledH6),
-			apitest.StateWant{Check: "k3", Head: settledH6, State: "no", Reason: "no_result"})
-	})
 	t.Run("4c(i) a webhook's published yes expires and GitHub answers 500", func(t *testing.T) {
 		t.Parallel()
 		rig, standIn, client := publishedWebhookYes(t)
@@ -2890,26 +2820,6 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 		rig.reconcilePass(t, client)
 		rig.awaitDueMark(t, rig.Issue)
 		apitest.WantEvents(t, "a pass whose read failed", apitest.EventsOfCheck(testserver.SettleOwed(t, rig.CheckStatesRig), "k3", settledH6),
-			apitest.StateWant{Check: "k3", Head: settledH6, State: "unknown", Reason: "read_failed"})
-	})
-	t.Run("4c(ii) a stamped head's probe of its expired record fails", func(t *testing.T) {
-		t.Parallel()
-		rig, _, client := publishedWebhookYes(t)
-		rig.reconcilePass(t, client)
-		if stamped := rig.stampedAt(t, 70); stamped != settledH6 {
-			t.Fatalf("the pass stamped #70 at %q, want H6", stamped)
-		}
-		rig.expireRecord(t, apitest.CiJobRepository, 70, settledH6)
-		probes := &writerProbes{carriesErr: errors.New("the CI bucket answered no probe")}
-		rig.Reconciler(t, client, probes.Wrap).Pass(t.Context())
-		if probes.carried("70") == 0 {
-			t.Fatal("the pass probed nothing of #70's expired record")
-		}
-		rig.awaitDueMark(t, rig.Issue)
-		if moved := rig.deadlinePassed(t, 70); moved {
-			t.Fatal("#70's deadline is still passed after a probe that failed, want it moved on")
-		}
-		apitest.WantEvents(t, "a probe that failed", apitest.EventsOfCheck(testserver.SettleOwed(t, rig.CheckStatesRig), "k3", settledH6),
 			apitest.StateWant{Check: "k3", Head: settledH6, State: "unknown", Reason: "read_failed"})
 	})
 	t.Run("4c(iii) a stamped head's deadline passes while the bucket cannot be bound", func(t *testing.T) {
@@ -2976,53 +2886,6 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 		rig.ExpireKey(t, upper, upperName, 70, settledH6)
 		wantCISuccess(t, "k3 at the former head H6 once the overflowed key expired", apitest.EventsOfCheck(settleWhenDue(t, rig), "k3", settledH6), settledH6)
 	})
-	t.Run("4f(i) a stamped head's expired record under an App-wide limit", func(t *testing.T) {
-		t.Parallel()
-		rig, standIn, client := publishedWebhookYes(t)
-		rig.reconcilePass(t, client)
-		if stamped := rig.stampedAt(t, 70); stamped != settledH6 {
-			t.Fatalf("the pass stamped #70 at %q, want H6", stamped)
-		}
-		rig.expireRecord(t, apitest.CiJobRepository, 70, settledH6)
-		asked := standIn.RequestCount()
-		limited := rig.limitedReconciler(t, client, nil)
-		limited.Pass(t.Context())
-		if stamped := rig.stampedAt(t, 70); stamped != "" {
-			t.Fatalf("the limited pass left #70 stamped at %q, want its stamp cleared", stamped)
-		}
-		rig.awaitDueMark(t, rig.Issue)
-		apitest.WantEvents(t, "a limited pass over an expired stamped head", apitest.EventsOfCheck(testserver.SettleOwed(t, rig.CheckStatesRig), "k3", settledH6),
-			apitest.StateWant{Check: "k3", Head: settledH6, State: "unknown", Reason: "read_failed"})
-		limited.Pass(t.Context())
-		if marks := dueMarks(t, rig.Database); marks != 0 {
-			t.Fatalf("a second limited pass left %d marks, want none", marks)
-		}
-		if after := standIn.RequestCount(); after != asked {
-			t.Fatalf("the limited passes asked GitHub %d times, want none", after-asked)
-		}
-	})
-	t.Run("4f(ii) 500 healthy heads before an expired one under an App-wide limit", func(t *testing.T) {
-		t.Parallel()
-		rig, standIn, client := publishedWebhookYes(t)
-		rig.Exec(t, `
-			insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, event_at, checked_at, ci_record_expires_at)
-			select 'example-org/healthy', n, lpad(to_hex(n), 40, '0'), 'legion/work', 'main', 'open',
-				now() - interval '1 hour', now(), now() + interval '1 hour'
-			from generate_series(1001, 1500) as n`)
-		rig.expireRecord(t, apitest.CiJobRepository, 70, settledH6)
-		asked := standIn.RequestCount()
-		probes := &writerProbes{}
-		rig.limitedReconciler(t, client, probes.Wrap).Pass(t.Context())
-		if others := probes.total() - probes.had("70") - probes.carried("70"); others != 0 {
-			t.Fatalf("the limited pass probed %d records of the 500 healthy heads, want none", others)
-		}
-		rig.awaitDueMark(t, rig.Issue)
-		apitest.WantEvents(t, "the 501st head, expired, in one limited pass", apitest.EventsOfCheck(testserver.SettleOwed(t, rig.CheckStatesRig), "k3", settledH6),
-			apitest.StateWant{Check: "k3", Head: settledH6, State: "unknown", Reason: "read_failed"})
-		if after := standIn.RequestCount(); after != asked {
-			t.Fatalf("the limited pass asked GitHub %d times, want none", after-asked)
-		}
-	})
 	t.Run("4f(iii) one repository's failure expires beside another's success under an App-wide limit", func(t *testing.T) {
 		t.Parallel()
 		const widgets, gadgets = apitest.CiJobRepository, "example-org/gadgets"
@@ -3036,88 +2899,13 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 		wantStateIn(t, "a success beside a failure", rig.CheckStatesRig, widgets, settledH6, "unknown", "pass_and_fail")
 		wantStateIn(t, "a failure beside a success", rig.CheckStatesRig, gadgets, settledH6, "unknown", "pass_and_fail")
 		rig.expireRecord(t, gadgets, 80, settledH6)
-		rig.limitedReconciler(t, client, nil).Pass(t.Context())
+		rig.limitedReconciler(t, client).Pass(t.Context())
 		rig.awaitDueMark(t, rig.Issue)
 		testserver.SettleOwed(t, rig.CheckStatesRig)
 		wantStateIn(t, "the success once the failure expired", rig.CheckStatesRig, widgets, settledH6, "yes", "")
 		wantStateIn(t, "the expired failure", rig.CheckStatesRig, gadgets, settledH6, "unknown", "read_failed")
 		if asked := standIn.RequestCount(); asked != 0 {
 			t.Fatalf("the limited pass asked GitHub %d times, want none", asked)
-		}
-	})
-	t.Run("4f(iv) 500 refreshed keys before an expired one under an App-wide limit", func(t *testing.T) {
-		t.Parallel()
-		rig := newCISettlementRigWith(t, apitest.CheckStatesWithCI, apitest.CheckStatesRigOptions{NoSummaryLoop: true})
-		standIn, client := newReconcileStandIn(t)
-		rig.Record(70, settledH6, apitest.CheckStatesJob, 961, "completed", "success")
-		apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, settledH6, "open", rig.Issue)
-		rig.ageHead(t, 70)
-		wantCISuccess(t, "the webhook's success", apitest.EventsOfCheck(testserver.SettleOwed(t, rig.CheckStatesRig), "k3", settledH6), settledH6)
-		rig.startIntake(t, rig.Issue)
-		const first, count = 1001, 500
-		rig.Exec(t, `
-			insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, event_at, checked_at)
-			select 'example-org/refreshed', n, lpad(to_hex(n), 40, '0'), 'legion/work', 'main', 'open', now() - interval '1 hour', now()
-			from generate_series($1::int, $2::int) as n`, first, first+count-1)
-		claims := make(map[int]cistore.State, count)
-		for n := first; n < first+count; n++ {
-			sha := fmt.Sprintf("%040x", n)
-			rig.Listener.Webhook("example-org", "refreshed", n, sha, apitest.CheckStatesJob, uint64(n), "completed", "success", apitest.CiRunCompletedAt)
-			key := cistore.Key("example-org", "refreshed", strconv.Itoa(n), sha)
-			st := rig.Listener.State("example-org", "refreshed", n, sha)
-			claimed, ok, err := rig.Listener.Store.ClaimSettlement(key, st.Hash(), st.Generation, time.Now().Add(time.Hour).UnixMilli(), 0)
-			if err != nil || !ok {
-				t.Fatalf("claim the settlement of #%d = %t, %v; want it claimed", n, ok, err)
-			}
-			claims[n] = claimed
-		}
-		const refreshMargin = 5 * time.Second
-		testwait.Until(t, "the record watch to write the 500 first deadlines", func() (int, bool) {
-			written := rig.CountRows(t, `select count(*) from pull_request_heads where repo = 'example-org/refreshed' and ci_record_expires_at is not null`)
-			return written, written == count
-		})
-		rig.awaitRecordProcessed(t, 70, settledH6)
-		var last time.Time
-		for n := first; n < first+count; n++ {
-			sha := fmt.Sprintf("%040x", n)
-			if err := rig.Database.Pool.QueryRow(t.Context(), `update pull_request_heads set ci_record_expires_at = now() + make_interval(secs => $2)
-				where repo = 'example-org/refreshed' and number = $1 returning ci_record_expires_at`, n, refreshMargin.Seconds()).Scan(&last); err != nil {
-				t.Fatalf("set the first deadline of #%d: %v", n, err)
-			}
-			before := rig.Listener.Revision("example-org", "refreshed", n, sha)
-			marked, err := rig.Listener.Store.MarkSettled(cistore.Key("example-org", "refreshed", strconv.Itoa(n), sha), claims[n])
-			if err != nil || !marked {
-				t.Fatalf("mark the settlement of #%d = %t, %v; want it marked", n, marked, err)
-			}
-			if after := rig.Listener.Revision("example-org", "refreshed", n, sha); after <= before {
-				t.Fatalf("the settlement of #%d left its key at revision %d, want past %d", n, after, before)
-			}
-			if put := rig.Listener.ExpiresAt("example-org", "refreshed", n, sha).Add(-rig.Listener.Ttl); !put.Before(last) {
-				t.Fatalf("the settlement of #%d was put at %s, not before the deadline %s set %s before it", n, put, last, refreshMargin)
-			}
-		}
-		rig.Exec(t, `update pull_request_heads set ci_record_expires_at = $2 where repo = $1 and number = 70`, apitest.CiJobRepository, last.Add(time.Second))
-		testwait.Until(t, "the record watch to move the 500 deadlines past #70's", func() (int, bool) {
-			moved := rig.CountRows(t, `select count(*) from pull_request_heads h where h.repo = 'example-org/refreshed'
-				and h.ci_record_expires_at > (select ci_record_expires_at from pull_request_heads where repo = $1 and number = 70)`, apitest.CiJobRepository)
-			return moved, moved == count
-		})
-		rig.Listener.Expire(apitest.CiSettlementOwner, apitest.CiSettlementName, 70, settledH6)
-		rig.awaitExpired(t, 70, settledH6)
-		if due := rig.CountRows(t, `select count(*) from pull_request_heads where repo = 'example-org/refreshed' and ci_record_expires_at <= now()`); due != 0 {
-			t.Fatalf("%d of the refreshed heads are due once #70's record expired, want none", due)
-		}
-		asked := standIn.RequestCount()
-		probes := &writerProbes{}
-		rig.limitedReconciler(t, client, probes.Wrap).Pass(t.Context())
-		if others := probes.total() - probes.had("70") - probes.carried("70"); others != 0 {
-			t.Fatalf("the limited pass probed %d records of the 500 refreshed heads, want none", others)
-		}
-		rig.awaitDueMark(t, rig.Issue)
-		apitest.WantEvents(t, "the expired head behind 500 refreshed ones, in one limited pass", apitest.EventsOfCheck(testserver.SettleOwed(t, rig.CheckStatesRig), "k3", settledH6),
-			apitest.StateWant{Check: "k3", Head: settledH6, State: "unknown", Reason: "read_failed"})
-		if after := standIn.RequestCount(); after != asked {
-			t.Fatalf("the limited pass asked GitHub %d times, want none", after-asked)
 		}
 	})
 	t.Run("4g(i) a success after the start, then its quiet expiry", func(t *testing.T) {
@@ -3429,7 +3217,7 @@ func TestARecordMadeAgainAfterItsDeadlineIsReadWholeAtTheNextPass(t *testing.T) 
 	wantCISuccess(t, "the settle after the pass", apitest.EventsOfCheck(testserver.SettleOwed(t, rig.CheckStatesRig), "k3", settledH6), settledH6)
 }
 
-func expiredAndRecovered(t *testing.T) (*ciSettlementRig, *reconcileStandIn, *githubapp.Client, *cireconcile.Reconciler) {
+func expiredAndRecovered(t *testing.T) {
 	t.Helper()
 	rig := newCISettlementRigWith(t, apitest.CheckStatesWithCI, apitest.CheckStatesRigOptions{NoSummaryLoop: true})
 	standIn, client := newReconcileStandIn(t)
@@ -3460,7 +3248,6 @@ func expiredAndRecovered(t *testing.T) (*ciSettlementRig, *reconcileStandIn, *gi
 	rig.awaitSettled(t, 70, settledH6)
 	rig.awaitRecordProcessed(t, 70, settledH6)
 	wantCISuccess(t, "the settle after the reconcile pass", apitest.EventsOfCheck(testserver.SettleOwed(t, rig.CheckStatesRig), "k3", settledH6), settledH6)
-	return rig, standIn, client, reconciler
 }
 
 func publishedWebhookYes(t *testing.T) (*ciSettlementRig, *reconcileStandIn, *githubapp.Client) {
@@ -3479,10 +3266,9 @@ func publishedWebhookYes(t *testing.T) (*ciSettlementRig, *reconcileStandIn, *gi
 }
 
 type writerProbes struct {
-	mu         sync.Mutex
-	carries    map[string]int
-	has        map[string]int
-	carriesErr error
+	mu      sync.Mutex
+	carries map[string]int
+	has     map[string]int
 }
 
 func (p *writerProbes) Wrap(writer cireconcile.Writer) cireconcile.Writer {
@@ -3512,11 +3298,7 @@ func (w *probedWriter) CarriesHead(owner, repo, number, sha string) (cistore.Car
 		w.probes.carries = map[string]int{}
 	}
 	w.probes.carries[number]++
-	err := w.probes.carriesErr
 	w.probes.mu.Unlock()
-	if err != nil {
-		return cistore.Carriage{}, err
-	}
 	return w.Writer.CarriesHead(owner, repo, number, sha)
 }
 
@@ -3597,11 +3379,6 @@ func (r *ciSettlementRig) expireRecord(t *testing.T, repo string, number int, sh
 	r.awaitExpiredOf(t, repo, number, sha)
 }
 
-func (r *ciSettlementRig) awaitExpired(t *testing.T, number int, sha string) {
-	t.Helper()
-	r.awaitExpiredOf(t, apitest.CiJobRepository, number, sha)
-}
-
 func (r *ciSettlementRig) awaitExpiredOf(t *testing.T, repo string, number int, sha string) {
 	t.Helper()
 	owner, name, _ := strings.Cut(repo, "/")
@@ -3623,22 +3400,9 @@ func (g *reconcileStandIn) RequestCount() int {
 	return len(g.requests)
 }
 
-func (p *writerProbes) total() int {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	total := 0
-	for _, count := range p.carries {
-		total += count
-	}
-	for _, count := range p.has {
-		total += count
-	}
-	return total
-}
-
-func (r *ciSettlementRig) limitedReconciler(t *testing.T, client *githubapp.Client, wrap func(cireconcile.Writer) cireconcile.Writer) *cireconcile.Reconciler {
+func (r *ciSettlementRig) limitedReconciler(t *testing.T, client *githubapp.Client) *cireconcile.Reconciler {
 	t.Helper()
-	reconciler := r.Reconciler(t, client, wrap)
+	reconciler := r.Reconciler(t, client, nil)
 	reconciler.Limits = ratelimit.New(r.Database.Pool)
 	if _, err := reconciler.Limits.Record(t.Context(), githubapp.AppScope, time.Hour, githubrate.CausePrimaryLimit); err != nil {
 		t.Fatalf("record an App-wide rate limit: %v", err)

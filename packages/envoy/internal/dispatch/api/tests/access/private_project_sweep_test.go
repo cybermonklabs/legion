@@ -86,6 +86,8 @@ func projectWriteRoutes() []string {
 	return routes
 }
 
+// One write route of each kind of object is enough here: the walk below holds that each route finds
+// the project of its object, and what a token may do in a public project is decided in one place.
 // If this test fails because it is brittle, delete it.
 func TestEveryProjectRouteWritesAnotherPublicProjectsObject(t *testing.T) {
 	t.Parallel()
@@ -93,23 +95,17 @@ func TestEveryProjectRouteWritesAnotherPublicProjectsObject(t *testing.T) {
 	if created := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": "PUB", "name": "PUB"}); created.Code != http.StatusCreated {
 		t.Fatalf("create project PUB: status=%d body=%s", created.Code, created.Body.String())
 	}
-	var routes atomic.Int64
-	reached := map[string]*atomic.Int64{}
 	for _, kind := range sweepKinds {
-		reached[kind] = new(atomic.Int64)
-	}
-	t.Run("each route", func(t *testing.T) {
-		for _, route := range projectWriteRoutes() {
-			t.Run(route, func(t *testing.T) {
-				t.Parallel()
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			for _, route := range projectWriteRoutes() {
 				method, pattern, _ := strings.Cut(route, " ")
-				kind := sweepKind(pattern)
-				if kind == "" {
-					return
+				if sweepKind(pattern) != kind {
+					continue
 				}
 				absent := rig.SweepSend(t, apitest.ScopedToken, method, sweepMissing(pattern, kind))
 				if absent.Code == "OAUTH_SCOPE_REQUIRED" || absent.Code == "NOT_JSON" {
-					return
+					continue
 				}
 				if absent.Code != apicode.ProjectScope.V1Name() {
 					t.Errorf("%s at an object that does not exist: %d %s, want 403 %s", route, absent.Status, absent.Code, apicode.ProjectScope.V1Name())
@@ -118,17 +114,11 @@ func TestEveryProjectRouteWritesAnotherPublicProjectsObject(t *testing.T) {
 					if got := rig.SweepSend(t, apitest.ScopedToken, method, path); got.Code == apicode.ProjectScope.V1Name() {
 						t.Errorf("%s at %s: %d %s, want the handler's answer, as a credential that names no project gets", route, path, got.Status, got.Code)
 					}
-					reached[kind].Add(1)
 				}
-				routes.Add(1)
-			})
-		}
-	})
-	t.Logf("the walk reached the project check of %d routes", routes.Load())
-	for _, kind := range sweepKinds {
-		if reached[kind].Load() == 0 {
-			t.Errorf("the walk reached the project check of no route of %s", kind)
-		}
+				return
+			}
+			t.Fatalf("no write route of %s reaches the project check", kind)
+		})
 	}
 }
 

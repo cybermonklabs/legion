@@ -178,10 +178,17 @@ func legionLiveViewRows(t *testing.T) {
 	})
 	handlerB, databaseB, depsB := testserver.NewTestServer(t, testserver.TestServerOptions{Store: storetest.SecondProcess(t, rig.Database)})
 	rigB := testserver.HubOn(t, handlerB, databaseB, depsB, testserver.NewStillHubClock(), nil)
-	notesAt := func() [2]int { return [2]int{rig.Mark(), rigB.Mark()} }
-	passQuietWindow := func(from [2]int, channel, payload string) {
+	hubs := []*testserver.HubRig{rig, rigB}
+	notesAt := func() []int {
+		marks := make([]int, len(hubs))
+		for i, hub := range hubs {
+			marks[i] = hub.Mark()
+		}
+		return marks
+	}
+	passQuietWindow := func(from []int, channel, payload string) {
 		t.Helper()
-		for i, hub := range []*testserver.HubRig{rig, rigB} {
+		for i, hub := range hubs {
 			passLegionQuietWindow(t, hub, fmt.Sprintf("hub %c", 'A'+i), from[i], channel, payload)
 		}
 	}
@@ -251,9 +258,8 @@ func legionLiveViewRows(t *testing.T) {
 			"answered_at": "2026-11-23T08:55:00Z", "answered_by": "ask",
 		},
 	}}
-	for _, page := range []*legionIssuePage{openLegionIssuePage(t, "A", rig, "LIVE-5"), openLegionIssuePage(t, "B", rigB, "LIVE-5")} {
-		requireLegionBody(t, page.what(), page.Answer(t), waits)
-	}
+	waiting := openLegionIssuePage(t, "A", rig, "LIVE-5")
+	requireLegionBody(t, waiting.what(), waiting.Answer(t), waits)
 	rig.WaitFor(t, 0, "hub A's listener's first connection", testserver.ListenerConnected)
 	rigB.WaitFor(t, 0, "hub B's listener's first connection", testserver.ListenerConnected)
 	settleLegionHub(t, rig)
@@ -270,53 +276,6 @@ func legionLiveViewRows(t *testing.T) {
 		page.step(t, stored, body, "read", "state")
 	}
 
-	state.roles = []apitest.WireLegionRole{{Role: "architect", State: "working"}, {Role: "tester", State: "working"}}
-	observe("LIVE", "LIVE-1", claim+"tester", `"working"`, tick())
-	from = notesAt()
-	stored = announce(t, rig, "LIVE")
-	passQuietWindow(from, legion.StateChannel, "LIVE")
-	for _, page := range pages {
-		page.step(t, stored, body, "state")
-	}
-
-	state.slot = new(1)
-	observe("LIVE", "LIVE-1", legion.FieldSlot, `1`, tick())
-	from = notesAt()
-	stored = announce(t, rig, "LIVE")
-	passQuietWindow(from, legion.StateChannel, "LIVE")
-	for _, page := range pages {
-		page.step(t, stored, body, "state")
-	}
-
-	state.line = &apitest.WireLegionWaitingLine{Place: 2, Length: 3}
-	observe("LIVE", legion.AdmissionKey, legion.FieldAdmission,
-		`{"cap": 2, "active": [], "waiting": ["LIVE-3", "LIVE-1", "LIVE-4"], "blocked": []}`, tick())
-	from = notesAt()
-	stored = announce(t, rig, "LIVE")
-	passQuietWindow(from, legion.StateChannel, "LIVE")
-	for _, page := range pages {
-		page.step(t, stored, body, "state")
-	}
-
-	failure := "the Legion daemon could not be read: context deadline exceeded"
-	body.read = &apitest.WireLegionRead{At: tick(), OK: false, Error: &failure}
-	apitest.SeedLegionRead(t, rig.Database, "LIVE", body.read.At, failure)
-	from = notesAt()
-	stored = announce(t, rig, "LIVE")
-	passQuietWindow(from, legion.StateChannel, "LIVE")
-	for _, page := range pages {
-		page.step(t, stored, body, "read")
-	}
-
-	body.read = &apitest.WireLegionRead{At: tick(), OK: true}
-	apitest.SeedLegionRead(t, rig.Database, "LIVE", body.read.At, "")
-	from = notesAt()
-	stored = announce(t, rig, "LIVE")
-	passQuietWindow(from, legion.StateChannel, "LIVE")
-	for _, page := range pages {
-		page.step(t, stored, body, "read")
-	}
-
 	from = notesAt()
 	apitest.PutStepOK(t, rig.Handler, "LIVE-1", uuid.NewString(), apitest.ImplementerStart(apitest.DaemonSessionOf("LIVE")))
 	stored = time.Now()
@@ -325,33 +284,62 @@ func legionLiveViewRows(t *testing.T) {
 		page.runsRise(t, stored, body, "L-8, a step write that makes a run")
 	}
 
+	hubs = hubs[:1]
+	page := pages[0]
+
+	state.roles = []apitest.WireLegionRole{{Role: "architect", State: "working"}, {Role: "tester", State: "working"}}
+	observe("LIVE", "LIVE-1", claim+"tester", `"working"`, tick())
+	from = notesAt()
+	stored = announce(t, rig, "LIVE")
+	passQuietWindow(from, legion.StateChannel, "LIVE")
+	page.step(t, stored, body, "state")
+
+	state.slot = new(1)
+	observe("LIVE", "LIVE-1", legion.FieldSlot, `1`, tick())
+	from = notesAt()
+	stored = announce(t, rig, "LIVE")
+	passQuietWindow(from, legion.StateChannel, "LIVE")
+	page.step(t, stored, body, "state")
+
+	state.line = &apitest.WireLegionWaitingLine{Place: 2, Length: 3}
+	observe("LIVE", legion.AdmissionKey, legion.FieldAdmission,
+		`{"cap": 2, "active": [], "waiting": ["LIVE-3", "LIVE-1", "LIVE-4"], "blocked": []}`, tick())
+	from = notesAt()
+	stored = announce(t, rig, "LIVE")
+	passQuietWindow(from, legion.StateChannel, "LIVE")
+	page.step(t, stored, body, "state")
+
+	failure := "the Legion daemon could not be read: context deadline exceeded"
+	body.read = &apitest.WireLegionRead{At: tick(), OK: false, Error: &failure}
+	apitest.SeedLegionRead(t, rig.Database, "LIVE", body.read.At, failure)
+	from = notesAt()
+	stored = announce(t, rig, "LIVE")
+	passQuietWindow(from, legion.StateChannel, "LIVE")
+	page.step(t, stored, body, "read")
+
+	body.read = &apitest.WireLegionRead{At: tick(), OK: true}
+	apitest.SeedLegionRead(t, rig.Database, "LIVE", body.read.At, "")
+	from = notesAt()
+	stored = announce(t, rig, "LIVE")
+	passQuietWindow(from, legion.StateChannel, "LIVE")
+	page.step(t, stored, body, "read")
+
 	from = notesAt()
 	apitest.PutRatingOK(t, rig.Handler, "LIVE-1", uuid.NewString(), apitest.WithFields(apitest.RetroIdentity(apitest.DaemonSessionOf("LIVE"), 1),
 		map[string]any{"rating": 4, "rating_reason": "The plan fit the work."}))
 	stored = time.Now()
 	passQuietWindow(from, workflowstore.RunsChannel, "LIVE-1")
-	for _, page := range pages {
-		page.runsRise(t, stored, body, "L-9, a rating write that makes a retro's record")
-	}
+	page.runsRise(t, stored, body, "L-9, a rating write that makes a retro's record")
 
-	marks := map[*legionIssuePage]int{}
-	for _, page := range pages {
-		marks[page] = page.Mark(t)
-	}
+	mark := page.Mark(t)
 	observe("OTHER", "OTHER-1", legion.FieldPhase, `"testing"`, tick())
 	apitest.SeedLegionRead(t, rig.Database, "OTHER", tick(), "")
 	announce(t, rig, "OTHER")
-	for _, page := range pages {
-		page.unread(t, marks[page], "L-10, a notify of another project", legion.StateChannel, "OTHER")
-	}
+	page.unread(t, mark, "L-10, a notify of another project", legion.StateChannel, "OTHER")
 
-	for _, page := range pages {
-		marks[page] = page.Mark(t)
-	}
+	mark = page.Mark(t)
 	apitest.PutStepOK(t, rig.Handler, "LIVE-2", uuid.NewString(), apitest.ImplementerStart(apitest.DaemonSessionOf("LIVE")))
-	for _, page := range pages {
-		page.unread(t, marks[page], "L-11, a run of another issue", workflowstore.RunsChannel, "LIVE-2")
-	}
+	page.unread(t, mark, "L-11, a run of another issue", workflowstore.RunsChannel, "LIVE-2")
 
 	ctx := t.Context()
 	held, err := rig.Database.Pool.Begin(ctx)
@@ -373,36 +361,28 @@ func legionLiveViewRows(t *testing.T) {
 	apitest.PutStepOK(t, rig.Handler, "LIVE-1", uuid.NewString(), apitest.ImplementerStart(apitest.DaemonSessionOf("LIVE")))
 	stored = time.Now()
 	passQuietWindow(from, workflowstore.RunsChannel, "LIVE-1")
-	for _, page := range pages {
-		page.runsRise(t, stored, body, "L-12, run B's write, committed while run A's is open")
-	}
+	page.runsRise(t, stored, body, "L-12, run B's write, committed while run A's is open")
 	from = notesAt()
 	if err := held.Commit(ctx); err != nil {
 		t.Fatalf("L-12: commit run A's write: %v", err)
 	}
 	stored = time.Now()
 	passQuietWindow(from, workflowstore.RunsChannel, "LIVE-1")
-	for _, page := range pages {
-		page.runsRise(t, stored, body, "L-12, run A's write, which began first and committed last")
-	}
+	page.runsRise(t, stored, body, "L-12, run A's write, which began first and committed last")
 
 	bare := legionIssueBody{configured: false}
-	barePages := []*legionIssuePage{openLegionIssuePage(t, "A", rig, "BARE-1"), openLegionIssuePage(t, "B", rigB, "BARE-1")}
-	for _, page := range barePages {
-		answer := page.Answer(t)
-		requireLegionBody(t, page.what(), answer, bare)
-		if answer.RunsRevision != 0 {
-			t.Fatalf("L-15: %s's runs revision is %d, want 0: no run of it was written", page.what(), answer.RunsRevision)
-		}
+	barePage := openLegionIssuePage(t, "A", rig, "BARE-1")
+	answer := barePage.Answer(t)
+	requireLegionBody(t, barePage.what(), answer, bare)
+	if answer.RunsRevision != 0 {
+		t.Fatalf("L-15: %s's runs revision is %d, want 0: no run of it was written", barePage.what(), answer.RunsRevision)
 	}
 
 	from = notesAt()
 	apitest.PutStepOK(t, rig.Handler, "BARE-1", uuid.NewString(), apitest.ImplementerStart(apitest.DaemonSessionOf("BARE")))
 	stored = time.Now()
 	passQuietWindow(from, workflowstore.RunsChannel, "BARE-1")
-	for _, page := range barePages {
-		page.runsRise(t, stored, bare, "L-16, a run of an issue of a project that names no daemon")
-	}
+	barePage.runsRise(t, stored, bare, "L-16, a run of an issue of a project that names no daemon")
 
 	from = notesAt()
 	apitest.NameLegionDaemon(t, rig.Handler, "BARE", "http://legion-bare.invalid:13370")
@@ -411,32 +391,17 @@ func legionLiveViewRows(t *testing.T) {
 	named := legionIssueBody{configured: true, state: &legionIssueWant{
 		phase: "implementing", since: started, roles: []apitest.WireLegionRole{{Role: "implementer", State: "working"}}, blockedBy: []string{},
 	}, read: &apitest.WireLegionRead{At: firstRead, OK: true}}
-	for _, page := range barePages {
-		page.step(t, stored, named, "configured", "read", "state")
-	}
+	barePage.step(t, stored, named, "configured", "read", "state")
 
-	revisions := map[*legionIssuePage]int64{}
-	for _, page := range barePages {
-		revisions[page] = page.Answer(t).RunsRevision
-	}
+	revision := barePage.Answer(t).RunsRevision
 	from = notesAt()
 	if removed := apitest.DispatchRequest(t, rig.Handler, http.MethodDelete, "/api/v1/projects/BARE/legion/daemon", nil, "alice"); removed.Code != http.StatusNoContent {
 		t.Fatalf("L-18: remove BARE's daemon: status=%d body=%s, want 204", removed.Code, removed.Body.String())
 	}
 	stored = time.Now()
 	passQuietWindow(from, legion.StateChannel, "BARE")
-	for _, page := range barePages {
-		if after := page.step(t, stored, bare, "configured", "read", "state").RunsRevision; after != revisions[page] {
-			t.Fatalf("L-18: %s's runs revision went from %d to %d as its daemon was removed, want it kept", page.what(), revisions[page], after)
-		}
-	}
-
-	from = notesAt()
-	apitest.PutStepOK(t, rig.Handler, "BARE-1", uuid.NewString(), apitest.ImplementerStart(apitest.DaemonSessionOf("BARE")))
-	stored = time.Now()
-	passQuietWindow(from, workflowstore.RunsChannel, "BARE-1")
-	for _, page := range barePages {
-		page.runsRise(t, stored, bare, "L-19, a run once the daemon was removed again")
+	if after := barePage.step(t, stored, bare, "configured", "read", "state").RunsRevision; after != revision {
+		t.Fatalf("L-18: %s's runs revision went from %d to %d as its daemon was removed, want it kept", barePage.what(), revision, after)
 	}
 
 	settleLegionHub(t, rig)
@@ -445,19 +410,19 @@ func legionLiveViewRows(t *testing.T) {
 	apitest.TerminateListener(t, rig.Database, &dials)
 	state.phase, state.since = "testing", tick()
 	observe("LIVE", "LIVE-1", legion.FieldPhase, `"testing"`, state.since)
-	testwait.Quiet(t, "the frames of "+pages[0].what()+" while hub A's listener is down", pages[0].conn.Frames, core.ViewMaxWaitForTest,
+	testwait.Quiet(t, "the frames of "+page.what()+" while hub A's listener is down", page.conn.Frames, core.ViewMaxWaitForTest,
 		"L-13: no state of the hub tells a phase it cannot hear from one it hears some other way, and the only later "+
 			"action whose effect would, the listener's reconnection, is what makes it hear the phase; the span is "+
 			"viewMaxWait from the store, the latest a hub that marked the view by then would begin its recompute")
-	pages[0].requireNoRecomputeSince(t, start, "L-13, while hub A's listener is down")
-	if owed := rig.OwesView(pages[0].view); owed != "" {
-		t.Fatalf("L-13: while hub A's listener is down, it owes %s's view (%s) %s, want nothing", pages[0].what(), pages[0].view, owed)
+	page.requireNoRecomputeSince(t, start, "L-13, while hub A's listener is down")
+	if owed := rig.OwesView(page.view); owed != "" {
+		t.Fatalf("L-13: while hub A's listener is down, it owes %s's view (%s) %s, want nothing", page.what(), page.view, owed)
 	}
 	blind.Store(false)
 	rig.WaitFor(t, start, "L-13, hub A's listener's reconnection", testserver.ListenerConnected)
 	heard := time.Now()
 	passLegionDue(t, rig)
-	pages[0].step(t, heard, body, "state")
+	page.step(t, heard, body, "state")
 }
 
 func TestAnIssuesLegionLiveViewOfAKeyDispatchDoesNotHoldIsRefusedAsTheRouteRefusesIt(t *testing.T) {

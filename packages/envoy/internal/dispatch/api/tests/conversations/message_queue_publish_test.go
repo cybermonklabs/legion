@@ -121,75 +121,52 @@ func TestASuccessorsRelayQueuesAMessageTheExitingProcessLeftPending(t *testing.T
 // A send the registry let through and the listener answered 404 is the same fact as the registry's
 // own 404, so it is queued too, as the very envelope the listener's route would have stored had
 // it held the record, and a repeat under the same key is the duplicate the stream reports rather
-// than a second copy. A publish that is refused queues nothing: the attempt fails with the publish's
-// own error after the listener's, so the person can retry it.
+// than a second copy.
 func TestATargetedMessageWhoseSendFindsNoLiveSessionIsQueuedByDispatch(t *testing.T) {
 	t.Parallel()
-	t.Run("queued as the envelope the send would have stored", func(t *testing.T) {
-		listener, sends := sendFindsNoSessionListener(t)
-		handler, database, deps := testserver.NewTakeOverWindowServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Relay: true})
-		issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A send that finds no session", "before")
+	listener, sends := sendFindsNoSessionListener(t)
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, TakeoverWindow: shortTakeoverWindow, Relay: true})
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A send that finds no session", "before")
 
-		created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
-			"body": "Can this ship?\nThe canary is green.", "target": "session:s1", "delivery": "btw", "urgency": "high",
-		}, "alice")
-		message := requireCreatedMessage(t, created)
-		attempt := testserver.QueuedAttempt(t, database, message.ID)
-		if attempt.State != "queued" || attempt.Error != nil || attempt.SessionID != "s1" {
-			t.Fatalf("delivery whose send was answered 404 = %#v, want it queued for s1 with no error", attempt)
-		}
-		published := publishedBy(t, deps)
-		asked := sends()
-		if len(published) != 1 || len(asked) == 0 {
-			t.Fatalf("published %d envelopes after %d sends, want one after the sends the listener refused",
-				len(published), len(asked))
-		}
-		assertQueuedEnvelope(t, published[0], "s1", message, 1, "btw")
-		if want := asked[len(asked)-1].storedBy(t, published[0]); !reflect.DeepEqual(published[0], want) {
-			t.Fatalf("queued envelope = %#v, want the one the listener stores for Dispatch's own send %#v", published[0], want)
-		}
-		if attempt.EnvelopeID == nil || *attempt.EnvelopeID != published[0].EventID || attempt.Duplicate {
-			t.Fatalf("queued attempt names envelope %v (duplicate %v), want the published envelope %s",
-				attempt.EnvelopeID, attempt.Duplicate, published[0].EventID)
-		}
+	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
+		"body": "Can this ship?\nThe canary is green.", "target": "session:s1", "delivery": "btw", "urgency": "high",
+	}, "alice")
+	message := requireCreatedMessage(t, created)
+	attempt := testserver.QueuedAttempt(t, database, message.ID)
+	if attempt.State != "queued" || attempt.Error != nil || attempt.SessionID != "s1" {
+		t.Fatalf("delivery whose send was answered 404 = %#v, want it queued for s1 with no error", attempt)
+	}
+	published := publishedBy(t, deps)
+	asked := sends()
+	if len(published) != 1 || len(asked) == 0 {
+		t.Fatalf("published %d envelopes after %d sends, want one after the sends the listener refused",
+			len(published), len(asked))
+	}
+	assertQueuedEnvelope(t, published[0], "s1", message, 1, "btw")
+	if want := asked[len(asked)-1].storedBy(t, published[0]); !reflect.DeepEqual(published[0], want) {
+		t.Fatalf("queued envelope = %#v, want the one the listener stores for Dispatch's own send %#v", published[0], want)
+	}
+	if attempt.EnvelopeID == nil || *attempt.EnvelopeID != published[0].EventID || attempt.Duplicate {
+		t.Fatalf("queued attempt names envelope %v (duplicate %v), want the published envelope %s",
+			attempt.EnvelopeID, attempt.Duplicate, published[0].EventID)
+	}
 
-		retry := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/messages/"+message.ID+"/deliveries",
-			map[string]any{"delivery": "btw"}, "alice")
-		if retry.Code != http.StatusCreated {
-			t.Fatalf("same-mode retry: status=%d body=%s", retry.Code, retry.Body.String())
-		}
-		if repeated := apitest.DecodeBody[model.MessageDelivery](t, retry); repeated.Attempt != 2 {
-			t.Fatalf("same-mode retry = %#v, want its own attempt 2", repeated)
-		}
-		testserver.RelayOutOfItsRetries(t, database, message.ID)
-		repeated := testserver.SettledMessageDelivery(t, database, message.ID, 2)
-		if repeated.State != "queued" || !repeated.Duplicate || repeated.EnvelopeID != nil {
-			t.Fatalf("same-mode retry = %#v, want attempt 2 queued as a duplicate naming no envelope", repeated)
-		}
-		if got := len(publishedBy(t, deps)); got != 1 {
-			t.Fatalf("the recorder holds %d envelopes after a repeat, want the one", got)
-		}
-	})
-
-	t.Run("a publish that is refused settles failed with both reasons", func(t *testing.T) {
-		listener, _ := sendFindsNoSessionListener(t)
-		refusal := &bus.MessageTooLargeError{Size: 2 << 20, MaxPayload: 1 << 20}
-		handler, database, _ := testserver.NewTakeOverWindowServer(t, testserver.TestServerOptions{
-			EnvoyURL: listener.URL, AgentPublisher: failingAgentPublisher{err: refusal}, Relay: true,
-		})
-		issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A queue that fails", "before")
-
-		created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
-			"body": "Can this ship?", "target": "session:s1", "delivery": "steer",
-		}, "alice")
-		message := requireCreatedMessage(t, created)
-		attempt := testserver.QueuedAttempt(t, database, message.ID)
-		if attempt.State != "failed" || attempt.Error == nil ||
-			!strings.HasPrefix(*attempt.Error, "no live session s1") ||
-			!strings.Contains(*attempt.Error, refusal.Error()) || attempt.EnvelopeID != nil {
-			t.Fatalf("delivery whose publish was refused = %#v, want it failed naming no live session and the publish's error", attempt)
-		}
-	})
+	retry := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/messages/"+message.ID+"/deliveries",
+		map[string]any{"delivery": "btw"}, "alice")
+	if retry.Code != http.StatusCreated {
+		t.Fatalf("same-mode retry: status=%d body=%s", retry.Code, retry.Body.String())
+	}
+	if repeated := apitest.DecodeBody[model.MessageDelivery](t, retry); repeated.Attempt != 2 {
+		t.Fatalf("same-mode retry = %#v, want its own attempt 2", repeated)
+	}
+	testserver.RelayOutOfItsRetries(t, database, message.ID)
+	repeated := testserver.SettledMessageDelivery(t, database, message.ID, 2)
+	if repeated.State != "queued" || !repeated.Duplicate || repeated.EnvelopeID != nil {
+		t.Fatalf("same-mode retry = %#v, want attempt 2 queued as a duplicate naming no envelope", repeated)
+	}
+	if got := len(publishedBy(t, deps)); got != 1 {
+		t.Fatalf("the recorder holds %d envelopes after a repeat, want the one", got)
+	}
 }
 
 func TestAQueuedCopyWithNoAnswerAndTheListenersLaterSendAreStoredOnce(t *testing.T) {

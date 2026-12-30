@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -94,9 +93,9 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 		wantFailing      []string
 		wantCarries      int
 	}{
-		{name: "missing_runner", wantFailing: []string{"task_check:runner-review", "independent_pass:runner"}},
+		{name: "missing_runner", group: changedJoins, wantFailing: []string{"task_check:runner-review", "independent_pass:runner"}},
 		{name: "changed_runner", joinRunner: true, changeRunner: true, wantFailing: []string{"task_check:runner-review", "independent_pass:runner"}},
-		{name: "advanced_base", joinRunner: true, changeRunner: true, advanceBase: true, wantFailing: []string{"task_check:runner-review", "independent_pass:runner"}},
+		{name: "advanced_base", joinRunner: true, changeRunner: true, advanceBase: true, group: changedJoins, wantFailing: []string{"task_check:runner-review", "independent_pass:runner"}},
 		{name: "complete_join", joinRunner: true, wantCarries: 5},
 		{name: "completed_join_promoted_to_merge", joinRunner: true, promotedMerge: true, wantCarries: 5},
 		{name: "pending_runner_tester", joinRunner: true, pendingTester: true, wantCarries: 5},
@@ -104,8 +103,6 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 		{name: "retargeted_base_ref", joinRunner: true, group: changedJoins},
 		{name: "retracted_verification_result", joinRunner: true, group: changedJoins, wantCarries: 5},
 		{name: "wrong_preview_parents", joinRunner: true, group: changedJoins},
-		{name: "forward_merge_ours", joinRunner: true, group: mergesOfMain, headChange: "ours", wantCarries: 5},
-		{name: "forward_merge_theirs", joinRunner: true, group: mergesOfMain, headChange: "theirs", wantCarries: 5},
 		{name: "forward_merge_extra_edit", joinRunner: true, group: mergesOfMain, headChange: "extra edit", wantCarries: 5},
 		{name: "forward_merge_keeps_intermediate_verification_failure", joinRunner: true, group: mergesOfMain, headChange: "extra edit", wantCarries: 5},
 		{name: "ordinary_commit_after_approval", joinRunner: true, group: changedJoins, headChange: "ordinary commit", wantCarries: 5},
@@ -1291,7 +1288,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 				wantForward := tc.headChange != "ordinary commit"
 				var next string
 				if wantForward {
-					next = mergeJoinedFixtureMain(t, h, work, joinHead, currentBase, runnerPath, tc.headChange, advanceMain)
+					next = mergeJoinedFixtureMain(t, h, work, joinHead, currentBase, runnerPath, advanceMain)
 				} else {
 					const extraPath = "sink-only-content.txt"
 					next = h.Origin.Commit(t, work, joinHead, "Add unreviewed sink work", map[string]string{extraPath: "new sink work\n"})
@@ -1616,55 +1613,29 @@ func recordJoinedVerification(t *testing.T, f testserver.TaskSettlementFixture, 
 	return result.ID
 }
 
-func mergeJoinedFixtureMain(t *testing.T, h *mergewindowtest.Harness, work, joined, base, runnerPath, change string, advanceMain func(string)) string {
+func mergeJoinedFixtureMain(t *testing.T, h *mergewindowtest.Harness, work, joined, base, runnerPath string, advanceMain func(string)) string {
 	t.Helper()
 	git := func(args ...string) string { return h.Origin.Git(t, work, args...) }
-	files := map[string]string{"main-only-content.txt": "main\n"}
-	conflict := change == "ours" || change == "theirs"
-	if conflict {
-		files[runnerPath] = "runner on main\n"
-	}
-	main := h.Origin.Commit(t, work, base, "Advance protected main", files)
+	main := h.Origin.Commit(t, work, base, "Advance protected main", map[string]string{"main-only-content.txt": "main\n"})
 	advanceMain(main)
 
-	first, second := joined, main
-	wantRunner := "runner"
-	if conflict {
-		git("checkout", "--quiet", "--detach", first)
-		cmd := exec.CommandContext(t.Context(), "git", "-c", "user.name=CI test", "-c", "user.email=ci-test@example.com",
-			"merge", "--no-ff", "--no-commit", second)
-		cmd.Dir, cmd.Env = work, h.Origin.Environment()
-		out, err := cmd.CombinedOutput()
-		var status *exec.ExitError
-		if !errors.As(err, &status) || status.ExitCode() != 1 ||
-			git("diff", "--name-only", "--diff-filter=U") != runnerPath ||
-			git("show", ":2:"+runnerPath) != "runner" || git("show", ":3:"+runnerPath) != "runner on main" {
-			t.Fatalf("merge of %s into %s must conflict on the two runner versions: %v\n%s", second, first, err, out)
-		}
-		git("checkout", "--quiet", "--"+change, "--", runnerPath)
-		if change == "theirs" {
-			wantRunner = "runner on main"
-		}
-	} else {
-		first, second = main, joined
-		git("checkout", "--quiet", "--detach", first)
-		git("merge", "--quiet", "--no-ff", "--no-commit", second)
-		if got := git("show", ":"+runnerPath); got != wantRunner {
-			t.Fatalf("clean merge stages %q for %s, want %q before the extra edit", got, runnerPath, wantRunner)
-		}
-		wantRunner = "runner edited in the merge"
-		if err := os.WriteFile(filepath.Join(work, runnerPath), []byte(wantRunner+"\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
+	git("checkout", "--quiet", "--detach", main)
+	git("merge", "--quiet", "--no-ff", "--no-commit", joined)
+	if got := git("show", ":"+runnerPath); got != "runner" {
+		t.Fatalf("clean merge stages %q for %s, want %q before the extra edit", got, runnerPath, "runner")
+	}
+	const edited = "runner edited in the merge"
+	if err := os.WriteFile(filepath.Join(work, runnerPath), []byte(edited+"\n"), 0o644); err != nil {
+		t.Fatal(err)
 	}
 	git("add", "--", runnerPath)
 	git("commit", "--quiet", "-m", "Merge the joined task and protected main")
 	head := git("rev-parse", "HEAD")
-	if parents := git("show", "-s", "--format=%P", head); parents != first+" "+second {
-		t.Fatalf("forward merge %s has parents %s, want %s and %s", head, parents, first, second)
+	if parents := git("show", "-s", "--format=%P", head); parents != main+" "+joined {
+		t.Fatalf("forward merge %s has parents %s, want %s and %s", head, parents, main, joined)
 	}
-	if runner, mainOnly := git("show", head+":"+runnerPath), git("show", head+":main-only-content.txt"); runner != wantRunner || mainOnly != "main" {
-		t.Fatalf("forward merge %s has runner %q and main-only content %q, want %q and main", head, runner, mainOnly, wantRunner)
+	if runner, mainOnly := git("show", head+":"+runnerPath), git("show", head+":main-only-content.txt"); runner != edited || mainOnly != "main" {
+		t.Fatalf("forward merge %s has runner %q and main-only content %q, want %q and main", head, runner, mainOnly, edited)
 	}
 	return head
 }

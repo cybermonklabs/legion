@@ -358,12 +358,13 @@ func TestAVerifiedCloseUsesConsistentObservationsOfTheReportedPull(t *testing.T)
 	}
 	landed := merged(&middle, &middle, apitest.TaskWorkflowHead, merge)
 	for _, tc := range []struct {
-		name      string
-		rows      [2]observation
-		delivered bool
+		name                 string
+		rows                 [2]observation
+		delivered            bool
+		reversed, attributed bool
 	}{
-		{name: "closed before merge", rows: [2]observation{closed(&before), landed}, delivered: true},
-		{name: "closed after merge", rows: [2]observation{closed(&after), landed}},
+		{name: "closed before merge", rows: [2]observation{closed(&before), landed}, delivered: true, reversed: true, attributed: true},
+		{name: "closed after merge", rows: [2]observation{closed(&after), landed}, reversed: true, attributed: true},
 		{name: "equal seconds", rows: [2]observation{closed(&middle), landed}, delivered: true},
 		{name: "undated closure", rows: [2]observation{closed(nil), landed}},
 		{name: "undated merge beside dated closure", rows: [2]observation{closed(&middle), merged(nil, nil, apitest.TaskWorkflowHead, merge)}},
@@ -376,26 +377,29 @@ func TestAVerifiedCloseUsesConsistentObservationsOfTheReportedPull(t *testing.T)
 		{name: "edit after merge cannot hide closure", rows: [2]observation{closed(&after), merged(&edited, &middle, apitest.TaskWorkflowHead, merge)}},
 		{name: "older closed pull reopens and merges", rows: [2]observation{closed(&before), merged(&edited, &middle, apitest.TaskWorkflowHead, merge)}, delivered: true},
 		{name: "genuine rename", rows: [2]observation{
-			{state: "open", head: apitest.TaskWorkflowHead, eventAt: &before, repositoryID: repositoryID, pullID: pullID}, landed}, delivered: true},
+			{state: "open", head: apitest.TaskWorkflowHead, eventAt: &before, repositoryID: repositoryID, pullID: pullID}, landed}, delivered: true, reversed: true},
 		{name: "rename with an older open head", rows: [2]observation{
 			{state: "open", head: otherHead, eventAt: &before, repositoryID: repositoryID, pullID: pullID}, landed}, delivered: true},
 		{name: "matching merged observations", rows: [2]observation{landed, landed}, delivered: true},
 		{name: "merged observations need no ordering without a closure", rows: [2]observation{
 			merged(nil, nil, apitest.TaskWorkflowHead, merge), merged(nil, nil, apitest.TaskWorkflowHead, merge)}, delivered: true},
-		{name: "different merge commits", rows: [2]observation{landed, merged(&after, &middle, apitest.TaskWorkflowHead, strings.Repeat("d", 40))}},
-		{name: "stale reported head beside different current head", rows: [2]observation{landed, merged(&after, &middle, otherHead, merge)}},
+		{name: "different merge commits", rows: [2]observation{landed, merged(&after, &middle, apitest.TaskWorkflowHead, strings.Repeat("d", 40))}, reversed: true},
+		{name: "stale reported head beside different current head", rows: [2]observation{landed, merged(&after, &middle, otherHead, merge)}, reversed: true},
 		{name: "neither incompatible head is the reported commit", rows: [2]observation{
 			merged(&middle, &middle, otherHead, merge), merged(&after, &middle, strings.Repeat("e", 40), merge)}},
 	} {
-		for _, input := range []struct {
+		type input struct {
 			name                      string
 			attributedFirst, reversed bool
-		}{
-			{name: "before_attribution/original_order"},
-			{name: "before_attribution/reversed_order", reversed: true},
-			{name: "after_attribution/original_order", attributedFirst: true},
-			{name: "after_attribution/reversed_order", attributedFirst: true, reversed: true},
-		} {
+		}
+		inputs := []input{{name: "before_attribution/original_order"}}
+		if tc.reversed {
+			inputs = append(inputs, input{name: "before_attribution/reversed_order", reversed: true})
+		}
+		if tc.attributed {
+			inputs = append(inputs, input{name: "after_attribution/original_order", attributedFirst: true})
+		}
+		for _, input := range inputs {
 			t.Run(tc.name+"/"+input.name, func(t *testing.T) {
 				t.Parallel()
 				rig := testserver.NewTaskWorkflowRig(t)

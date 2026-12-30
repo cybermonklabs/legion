@@ -501,9 +501,11 @@ func job(id, body string) string {
 
 const linuxMatrix = "    strategy:\n      matrix:\n        os: [linux]\n"
 
+// Each row has its own commit, since Dispatch keeps a commit's workflow file once it has read it.
 func TestANameThatOnlyStartsWithAJobsNameIsNoLegOfIt(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
+	rig := testserver.NewSpecResultsRig(t)
+	for index, row := range []struct {
 		name, workflow string
 	}{
 		{name: "the job build has no matrix", workflow: "jobs:\n" + job("build", "")},
@@ -518,10 +520,16 @@ func TestANameThatOnlyStartsWithAJobsNameIsNoLegOfIt(t *testing.T) {
 		{name: "a file that does not read as a workflow file", workflow: "jobs: [\n"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			rig := testserver.NewSpecResultsRig(t)
-			rig.Github.Workflows[apitest.SpecResultsCommit][apitest.SpecResultsWorkflowPath] = row.workflow
-			rig.RefusedWith(t, rig.Post(t, apitest.SpecResultsProject, rig.CheckRunNamed(51, "build (linux)"), apitest.PassOf(buildCheck)), http.StatusConflict, "CHECK_NOT_THIS_JOBS")
+			commit, checkRun := fmt.Sprintf("%040x", index+1), int64(51+index)
+			rig.Github.CheckRuns[checkRun] = apitest.SpecCheckRunAnswer{Name: "build (linux)", HeadSHA: commit}
+			rig.Github.Files[commit] = apitest.SpecResultsFiles
+			rig.Github.Workflows[commit] = map[string]string{apitest.SpecResultsWorkflowPath: row.workflow}
+			token := rig.Token(func(answer *ciphertoken.Introspection) {
+				answer.CI.CheckRunID, answer.CI.SHA, answer.CI.JobWorkflowSHA = fmt.Sprint(checkRun), commit, commit
+			})
+			body := apitest.PassOf(buildCheck)
+			body["commit"] = commit
+			rig.RefusedWith(t, rig.Post(t, apitest.SpecResultsProject, token, body), http.StatusConflict, "CHECK_NOT_THIS_JOBS")
 		})
 	}
 }
@@ -761,8 +769,11 @@ func TestARepositorySpelledWithCapitalsIsTheProjectsRepository(t *testing.T) {
 	}
 }
 
+// The rows share one rig and run in this order, since Dispatch keeps each answer GitHub gave it: a
+// row after one whose check run or files GitHub showed no longer asks for them.
 func TestGitHubUnreadableIsAServiceError(t *testing.T) {
 	t.Parallel()
+	rig := testserver.NewSpecResultsRig(t)
 	for _, row := range []struct {
 		name   string
 		setUp  func(*apitest.SpecGitHub)
@@ -780,8 +791,7 @@ func TestGitHubUnreadableIsAServiceError(t *testing.T) {
 		{name: "a workflow file the commit does not hold", setUp: func(g *apitest.SpecGitHub) { g.Workflows = nil }, status: http.StatusConflict, code: "WORKFLOW_NOT_SHOWN"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			rig := testserver.NewSpecResultsRig(t)
+			rig.Github.CheckRunStatus, rig.Github.FilesStatus, rig.Github.WorkflowStatus = 0, 0, 0
 			row.setUp(rig.Github)
 			rig.RefusedWith(t, rig.Post(t, apitest.SpecResultsProject, rig.CheckRunNamed(61, "build (linux)"), apitest.PassOf(buildCheck)), row.status, row.code)
 		})

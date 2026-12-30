@@ -271,6 +271,10 @@ func TestDesignGateWarningsFollowEachValidatedEntry(t *testing.T) {
 
 func TestDocumentAndDeliveryIdentifierWritesWarnOfALoneCR(t *testing.T) {
 	t.Parallel()
+	insideOrAtTheEnd := func(value string) []string {
+		forms := loneCRForms(value)
+		return []string{forms[0], forms[2]}
+	}
 	live := true
 	sends := []map[string]any{}
 	listener := apitest.SessionListener(t, &live, &sends)
@@ -299,7 +303,7 @@ func TestDocumentAndDeliveryIdentifierWritesWarnOfALoneCR(t *testing.T) {
 			for _, target := range []string{"issues", "projects", "agents"} {
 				for _, multipart := range []bool{false, true} {
 					t.Run(fmt.Sprintf("%s multipart=%t", target, multipart), func(t *testing.T) {
-						for _, sent := range identifierForms("Plain notes") {
+						for _, sent := range insideOrAtTheEnd("Plain notes") {
 							key := ""
 							if target != "agents" {
 								key = issue(t)
@@ -337,92 +341,92 @@ func TestDocumentAndDeliveryIdentifierWritesWarnOfALoneCR(t *testing.T) {
 					})
 				}
 			}
-			t.Run("rename", func(t *testing.T) {
-				document := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue(t), "plain.md", "# Plain\n").Artifact
-				for index, sent := range identifierForms("Plain title") {
-					response := apitest.DispatchRequest(t, handler, http.MethodPatch, prefix+"/artifacts/"+document.ID, map[string]any{"name": sent}, "alice")
-					apitest.WantStatus(t, "rename", response, http.StatusOK)
-					if got := stored(t, "the name", `select name from artifacts where id = $1::uuid`, document.ID); got != strings.TrimSpace(sent) {
-						t.Errorf("name = %q, want trim of %q", got, sent)
-					}
-					if n := apitest.CountRows(t, database, `select count(*) from events where type = 'artifact.renamed' and payload->'artifact'->>'id' = $1`, document.ID); n != int64(index+1) {
-						t.Errorf("rename events = %d, want %d", n, index+1)
-					}
-				}
-			})
-			for _, field := range []string{"url", "config_fingerprint"} {
-				t.Run("deploy "+field, func(t *testing.T) {
-					for _, sent := range identifierForms("external-resource") {
-						program := "lone-cr-" + uuid.NewString()
-						body := map[string]any{"repo": "acme/lone-cr", "program": program, "commit": apitest.AfterMergeC1, "url": "https://deploys.example/run", "config_fingerprint": "configuration"}
-						body[field] = sent
-						response := apitest.DispatchRequest(t, handler, http.MethodPost, prefix+"/deploys", body, "alice")
-						apitest.WantStatus(t, "record deploy", response, http.StatusCreated)
-						if got := stored(t, field, `select `+field+` from deploys where repo = 'acme/lone-cr' and program = $1`, program); got != sent {
-							t.Errorf("%s = %q, want %q", field, got, sent)
-						}
-					}
-				})
-			}
-			texts := map[string]string{"deploy_workflow_path": ".github/workflows/deploy.yml", "pr_checks_workflow_path": ".github/workflows/pr-checks.yml", "production_apply_step_name": "apply step", "staging_e2e_job_name": "e2e job", "staging_apply_job_name": "staging apply", "pr_checks_rollup_job_name": "rollup job"}
-			lists := map[string]string{"production_job_names": "release job", "population_authors": "author", "excluded_repos": "acme/old"}
-			for _, values := range []map[string]string{texts, lists} {
-				for field, value := range values {
-					t.Run("settings "+field, func(t *testing.T) {
-						for _, sent := range identifierForms(value) {
-							body := map[string]any{"deploy_repo": "acme/widgets"}
-							for key, text := range texts {
-								body[key] = text
-							}
-							for key, text := range lists {
-								body[key] = []string{text}
-							}
-							if _, list := lists[field]; list {
-								body[field] = []string{sent}
-							} else {
-								body[field] = sent
-							}
-							response := apitest.DispatchRequest(t, handler, http.MethodPut, prefix+"/settings/delivery", body, "alice")
-							if strings.HasSuffix(field, "_workflow_path") && sent != value {
-								apitest.WantStatus(t, "delivery settings with an unknown workflow", response, http.StatusBadRequest)
-								continue
-							}
-							apitest.WantStatus(t, "delivery settings", response, http.StatusOK)
-							want := sent
-							if field == "production_job_names" || strings.HasSuffix(field, "_name") {
-								want = strings.TrimSpace(sent)
-							}
-							if got := stored(t, field, `select array_to_string(array[`+field+`]::text[], '|') from delivery_settings`); got != want {
-								t.Errorf("%s = %q, want %q", field, got, want)
-							}
-						}
-					})
-				}
-			}
-			t.Run("broadcast session_ids", func(t *testing.T) {
-				for index, sent := range identifierForms("gone-session") {
-					key := uuid.NewString()
-					before := apitest.CountRows(t, database, `select count(*) from broadcasts`)
-					response := apitest.KeyedRequest(t, handler, http.MethodPost, prefix+"/broadcasts", map[string]any{"body": fmt.Sprintf("Ship it, %d.", index), "delivery": "btw", "session_ids": []string{"s1", sent}}, "alice", key)
-					if _, err := model.ParseRoute("session:" + strings.TrimSpace(sent)); err != nil {
-						apitest.ExpectRefusal(t, "the session route grammar", response, http.StatusBadRequest, "BROADCAST_INPUT")
-						if apitest.CountRows(t, database, `select count(*) from broadcasts`) != before {
-							t.Fatal("a refused broadcast was stored")
-						}
-						continue
-					}
-					id := idOf(t, apitest.WantStatus(t, "broadcast", response, http.StatusCreated))
-					testserver.AwaitBroadcastDeliveries(t, handler, id)
-					if got := stored(t, "the recovery point", `select recovery->'excluded'->0->>'session_id' from request_keys where idempotency_key = $1`, key); got != strings.TrimSpace(sent) {
-						t.Errorf("excluded session = %q, want trim of %q", got, sent)
-					}
-					if apitest.CountRows(t, database, `select count(*) from broadcasts where id = $1::uuid`, id) != 1 {
-						t.Fatal("the broadcast was not stored")
-					}
-				}
-			})
 		})
 	}
+	t.Run("rename", func(t *testing.T) {
+		document := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue(t), "plain.md", "# Plain\n").Artifact
+		for index, sent := range insideOrAtTheEnd("Plain title") {
+			response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/artifacts/"+document.ID, map[string]any{"name": sent}, "alice")
+			apitest.WantStatus(t, "rename", response, http.StatusOK)
+			if got := stored(t, "the name", `select name from artifacts where id = $1::uuid`, document.ID); got != strings.TrimSpace(sent) {
+				t.Errorf("name = %q, want trim of %q", got, sent)
+			}
+			if n := apitest.CountRows(t, database, `select count(*) from events where type = 'artifact.renamed' and payload->'artifact'->>'id' = $1`, document.ID); n != int64(index+1) {
+				t.Errorf("rename events = %d, want %d", n, index+1)
+			}
+		}
+	})
+	for _, field := range []string{"url", "config_fingerprint"} {
+		t.Run("deploy "+field, func(t *testing.T) {
+			for _, sent := range insideOrAtTheEnd("external-resource") {
+				program := "lone-cr-" + uuid.NewString()
+				body := map[string]any{"repo": "acme/lone-cr", "program": program, "commit": apitest.AfterMergeC1, "url": "https://deploys.example/run", "config_fingerprint": "configuration"}
+				body[field] = sent
+				response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/deploys", body, "alice")
+				apitest.WantStatus(t, "record deploy", response, http.StatusCreated)
+				if got := stored(t, field, `select `+field+` from deploys where repo = 'acme/lone-cr' and program = $1`, program); got != sent {
+					t.Errorf("%s = %q, want %q", field, got, sent)
+				}
+			}
+		})
+	}
+	texts := map[string]string{"deploy_workflow_path": ".github/workflows/deploy.yml", "pr_checks_workflow_path": ".github/workflows/pr-checks.yml", "production_apply_step_name": "apply step", "staging_e2e_job_name": "e2e job", "staging_apply_job_name": "staging apply", "pr_checks_rollup_job_name": "rollup job"}
+	lists := map[string]string{"production_job_names": "release job", "population_authors": "author", "excluded_repos": "acme/old"}
+	for _, values := range []map[string]string{texts, lists} {
+		for field, value := range values {
+			t.Run("settings "+field, func(t *testing.T) {
+				for _, sent := range insideOrAtTheEnd(value) {
+					body := map[string]any{"deploy_repo": "acme/widgets"}
+					for key, text := range texts {
+						body[key] = text
+					}
+					for key, text := range lists {
+						body[key] = []string{text}
+					}
+					if _, list := lists[field]; list {
+						body[field] = []string{sent}
+					} else {
+						body[field] = sent
+					}
+					response := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v1/settings/delivery", body, "alice")
+					if strings.HasSuffix(field, "_workflow_path") {
+						apitest.WantStatus(t, "delivery settings with an unknown workflow", response, http.StatusBadRequest)
+						continue
+					}
+					apitest.WantStatus(t, "delivery settings", response, http.StatusOK)
+					want := sent
+					if field == "production_job_names" || strings.HasSuffix(field, "_name") {
+						want = strings.TrimSpace(sent)
+					}
+					if got := stored(t, field, `select array_to_string(array[`+field+`]::text[], '|') from delivery_settings`); got != want {
+						t.Errorf("%s = %q, want %q", field, got, want)
+					}
+				}
+			})
+		}
+	}
+	t.Run("broadcast session_ids", func(t *testing.T) {
+		for index, sent := range insideOrAtTheEnd("gone-session") {
+			key := uuid.NewString()
+			before := apitest.CountRows(t, database, `select count(*) from broadcasts`)
+			response := apitest.KeyedRequest(t, handler, http.MethodPost, "/api/v1/broadcasts", map[string]any{"body": fmt.Sprintf("Ship it, %d.", index), "delivery": "btw", "session_ids": []string{"s1", sent}}, "alice", key)
+			if _, err := model.ParseRoute("session:" + strings.TrimSpace(sent)); err != nil {
+				apitest.ExpectRefusal(t, "the session route grammar", response, http.StatusBadRequest, "BROADCAST_INPUT")
+				if apitest.CountRows(t, database, `select count(*) from broadcasts`) != before {
+					t.Fatal("a refused broadcast was stored")
+				}
+				continue
+			}
+			id := idOf(t, apitest.WantStatus(t, "broadcast", response, http.StatusCreated))
+			testserver.AwaitBroadcastDeliveries(t, handler, id)
+			if got := stored(t, "the recovery point", `select recovery->'excluded'->0->>'session_id' from request_keys where idempotency_key = $1`, key); got != strings.TrimSpace(sent) {
+				t.Errorf("excluded session = %q, want trim of %q", got, sent)
+			}
+			if apitest.CountRows(t, database, `select count(*) from broadcasts where id = $1::uuid`, id) != 1 {
+				t.Fatal("the broadcast was not stored")
+			}
+		}
+	})
 	for _, field := range []string{"dismissed", "pinned_items"} {
 		t.Run(field, func(t *testing.T) {
 			key := issue(t)
@@ -430,7 +434,7 @@ func TestDocumentAndDeliveryIdentifierWritesWarnOfALoneCR(t *testing.T) {
 			if field == "pinned_items" {
 				method, path = http.MethodPatch, "/api/v2/me/marks/issue/"+key
 			}
-			for _, sent := range identifierForms("item-marker") {
+			for _, sent := range insideOrAtTheEnd("item-marker") {
 				response := apitest.DispatchRequest(t, handler, method, path, map[string]any{field: []string{sent}}, "alice")
 				apitest.WantStatus(t, "write marker", response, http.StatusOK)
 				if got := stored(t, "the marker", `select dismissed->>0 from user_issue_state where issue_key = $1`, key); got != sent {

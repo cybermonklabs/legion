@@ -412,11 +412,15 @@ func setAbortOtherWrites(t *testing.T, database *store.Store, artifactID string)
 // transaction and announces {r,v,p,g} on dispatch_doc_head; no-write operations leave the row
 // alone; a transaction that rolls back leaves a standing row, history, checkpoint and
 // notifications unchanged, whether its row's write or another of its writes failed; and a removal
-// cleans up removed rows older than one day while keeping younger ones.
+// cleans up removed rows older than one day while keeping younger ones. Each row has a document of
+// its own on the one server of its group; a row that needs another kind of server makes its own.
 //
-//nolint:paralleltest // its upload rebuild rows each build a history of about a million items
+//nolint:paralleltest // its upload rebuild rows each write a history of about a million items, and the server reads it back
 func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.T) {
 	ctx := testwait.Context(t)
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
+	apitest.CreateArtifactIssue(t, handler)
+	nearCap := makeNearCapHistory(t, "Before.\n")
 
 	newDocument := func(t *testing.T, handler http.Handler, issueKey, name, content string) model.Artifact {
 		t.Helper()
@@ -464,8 +468,7 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 	})
 
 	t.Run("parked append", func(t *testing.T) {
-		handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
-		issue := apitest.CreateArtifactIssue(t, handler)
+		issue := apitest.TitleIssue(t, handler, "Room state")
 		art := newDocument(t, handler, issue.Key, "parked.md", "Base.\n")
 		clearRoomState(t, database, art.ID)
 		listener := listenDocChannels(t, database)
@@ -495,8 +498,7 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 	})
 
 	t.Run("append outside a ledger", func(t *testing.T) {
-		handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
-		issue := apitest.CreateArtifactIssue(t, handler)
+		issue := apitest.TitleIssue(t, handler, "Room state")
 		art := newDocument(t, handler, issue.Key, "no-ledger.md", "Seed.\n")
 		clearRoomState(t, database, art.ID)
 		listener := listenDocChannels(t, database)
@@ -527,8 +529,7 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 	})
 
 	t.Run("api edit", func(t *testing.T) {
-		handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
-		issue := apitest.CreateArtifactIssue(t, handler)
+		issue := apitest.TitleIssue(t, handler, "Room state")
 		art := newDocument(t, handler, issue.Key, "api-edit.md", "Alpha.\n")
 		clearRoomState(t, database, art.ID)
 		listener := listenDocChannels(t, database)
@@ -580,10 +581,8 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 	})
 
 	t.Run("upload rebuild", func(t *testing.T) {
-		handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
-		issue := apitest.CreateArtifactIssue(t, handler)
+		issue := apitest.TitleIssue(t, handler, "Room state")
 		art := newDocument(t, handler, issue.Key, "upload-rebuild.md", "Before.\n")
-		nearCap := makeNearCapHistory(t, "Before.\n")
 		if _, err := database.Pool.Exec(ctx, `update doc_updates set update = $2 where artifact_id = $1`, art.ID, nearCap); err != nil {
 			t.Fatalf("seed near-cap history: %v", err)
 		}
@@ -613,8 +612,7 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 	})
 
 	t.Run("prune", func(t *testing.T) {
-		handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
-		issue := apitest.CreateArtifactIssue(t, handler)
+		issue := apitest.TitleIssue(t, handler, "Room state")
 		art := newDocument(t, handler, issue.Key, "prune.md", "First.\n")
 		versioned := docs.NewPgVersioned(database)
 		if _, err := versioned.AppendUpdate(ctx, art.ID, makeDocUpdate(t, 52, "Second.\n")); err != nil {
@@ -693,8 +691,7 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 	})
 
 	t.Run("history delete", func(t *testing.T) {
-		handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
-		issue := apitest.CreateArtifactIssue(t, handler)
+		issue := apitest.TitleIssue(t, handler, "Room state")
 		art := newDocument(t, handler, issue.Key, "delete-history.md", "Delete me.\n")
 		clearRoomState(t, database, art.ID)
 		listener := listenDocChannels(t, database)
@@ -723,8 +720,7 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 	})
 
 	t.Run("removal", func(t *testing.T) {
-		handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
-		issue := apitest.CreateArtifactIssue(t, handler)
+		issue := apitest.TitleIssue(t, handler, "Room state")
 
 		docA := apitest.EmptyDocument(t, handler, issue.Key, "untouched-no-row.md")
 		clearRoomState(t, database, docA.ID)
@@ -759,8 +755,7 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 	})
 
 	t.Run("removal cleanup", func(t *testing.T) {
-		handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
-		issue := apitest.CreateArtifactIssue(t, handler)
+		issue := apitest.TitleIssue(t, handler, "Room state")
 		oldDoc := apitest.EmptyDocument(t, handler, issue.Key, "old-removed.md")
 		youngDoc := apitest.EmptyDocument(t, handler, issue.Key, "young-removed.md")
 		triggerDoc := apitest.EmptyDocument(t, handler, issue.Key, "trigger-removed.md")
@@ -791,8 +786,7 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 	})
 
 	t.Run("snapshot", func(t *testing.T) {
-		handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
-		issue := apitest.CreateArtifactIssue(t, handler)
+		issue := apitest.TitleIssue(t, handler, "Room state")
 		art := newDocument(t, handler, issue.Key, "snapshot.md", "Snapshot text.\n")
 		headBefore := readHeadVersion(t, ctx, database, art.ID)
 		requireRoomState(t, "document creation before snapshot", readRoomState(t, database, art.ID), 0, headBefore, false)
@@ -810,8 +804,7 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 	})
 
 	t.Run("compaction", func(t *testing.T) {
-		handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
-		issue := apitest.CreateArtifactIssue(t, handler)
+		issue := apitest.TitleIssue(t, handler, "Room state")
 		art := newDocument(t, handler, issue.Key, "compaction.md", "Line one.\n")
 		edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+art.ID+"/edits", map[string]any{
 			"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": "Line two.\n"}},
@@ -839,9 +832,8 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 	})
 
 	t.Run("recovery by a snapshot", func(t *testing.T) {
-		handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
 		installRollbackTriggers(t, database)
-		issue := apitest.CreateArtifactIssue(t, handler)
+		issue := apitest.TitleIssue(t, handler, "Room state")
 		art := newDocument(t, handler, issue.Key, "recovery.md", "Keep.\n")
 		versioned := docs.NewPgVersioned(database)
 		if _, err := versioned.AppendUpdate(ctx, art.ID, makeDocUpdate(t, 72, "Pruned.\n")); err != nil {
@@ -879,6 +871,9 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 	})
 
 	t.Run("rollback", func(t *testing.T) {
+		handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
+		installRollbackTriggers(t, database)
+		apitest.CreateArtifactIssue(t, handler)
 		assertUnchangedAfterRollback := func(t *testing.T, what string, database *store.Store, listener *docNotifyListener, artID string, rowBefore roomStateRow, headBefore int64, countBefore int) {
 			t.Helper()
 			requireDeferredRollback(t, database)
@@ -956,9 +951,7 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 
 		t.Run("parked append", func(t *testing.T) {
 			eachCause(t, func(t *testing.T, arm func(*testing.T, *store.Store, string)) {
-				handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
-				installRollbackTriggers(t, database)
-				issue := apitest.CreateArtifactIssue(t, handler)
+				issue := apitest.TitleIssue(t, handler, "Room state")
 				art := newDocument(t, handler, issue.Key, "rb-parked.md", "Initial.\n")
 				rowBefore := standRoomState(t, ctx, database, art.ID)
 				listener := listenDocChannels(t, database)
@@ -976,9 +969,7 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 
 		t.Run("append outside a ledger", func(t *testing.T) {
 			eachCause(t, func(t *testing.T, arm func(*testing.T, *store.Store, string)) {
-				handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
-				installRollbackTriggers(t, database)
-				issue := apitest.CreateArtifactIssue(t, handler)
+				issue := apitest.TitleIssue(t, handler, "Room state")
 				art := newDocument(t, handler, issue.Key, "rb-no-ledger.md", "Initial.\n")
 				rowBefore := standRoomState(t, ctx, database, art.ID)
 				listener := listenDocChannels(t, database)
@@ -1004,9 +995,7 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 
 		t.Run("api edit", func(t *testing.T) {
 			eachCause(t, func(t *testing.T, arm func(*testing.T, *store.Store, string)) {
-				handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
-				installRollbackTriggers(t, database)
-				issue := apitest.CreateArtifactIssue(t, handler)
+				issue := apitest.TitleIssue(t, handler, "Room state")
 				art := newDocument(t, handler, issue.Key, "rb-edit.md", "Initial.\n")
 				rowBefore := standRoomState(t, ctx, database, art.ID)
 				listener := listenDocChannels(t, database)
@@ -1047,11 +1036,8 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 
 		t.Run("upload rebuild", func(t *testing.T) {
 			eachCause(t, func(t *testing.T, arm func(*testing.T, *store.Store, string)) {
-				handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
-				installRollbackTriggers(t, database)
-				issue := apitest.CreateArtifactIssue(t, handler)
+				issue := apitest.TitleIssue(t, handler, "Room state")
 				art := newDocument(t, handler, issue.Key, "rb-upload.md", "Before.\n")
-				nearCap := makeNearCapHistory(t, "Before.\n")
 				if _, err := database.Pool.Exec(ctx, `update doc_updates set update = $2 where artifact_id = $1`, art.ID, nearCap); err != nil {
 					t.Fatalf("seed near-cap history: %v", err)
 				}
@@ -1073,9 +1059,7 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 
 		t.Run("prune tx 1", func(t *testing.T) {
 			eachCause(t, func(t *testing.T, arm func(*testing.T, *store.Store, string)) {
-				handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
-				installRollbackTriggers(t, database)
-				issue := apitest.CreateArtifactIssue(t, handler)
+				issue := apitest.TitleIssue(t, handler, "Room state")
 				art := newDocument(t, handler, issue.Key, "rb-prune1.md", "First.\n")
 				versioned := docs.NewPgVersioned(database)
 				if _, err := versioned.AppendUpdate(ctx, art.ID, makeDocUpdate(t, 83, "Second.\n")); err != nil {
@@ -1095,9 +1079,7 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 		})
 
 		t.Run("prune tx 2", func(t *testing.T) {
-			handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
-			installRollbackTriggers(t, database)
-			issue := apitest.CreateArtifactIssue(t, handler)
+			issue := apitest.TitleIssue(t, handler, "Room state")
 			art := newDocument(t, handler, issue.Key, "rb-prune2.md", "First.\n")
 			versioned := docs.NewPgVersioned(database)
 			if _, err := versioned.AppendUpdate(ctx, art.ID, makeDocUpdate(t, 85, "Second.\n")); err != nil {
@@ -1131,9 +1113,7 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 
 		t.Run("history delete", func(t *testing.T) {
 			eachCause(t, func(t *testing.T, arm func(*testing.T, *store.Store, string)) {
-				handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
-				installRollbackTriggers(t, database)
-				issue := apitest.CreateArtifactIssue(t, handler)
+				issue := apitest.TitleIssue(t, handler, "Room state")
 				art := newDocument(t, handler, issue.Key, "rb-delete.md", "Keep.\n")
 				rowBefore := standRoomState(t, ctx, database, art.ID)
 				listener := listenDocChannels(t, database)
@@ -1151,9 +1131,7 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 
 		t.Run("removal", func(t *testing.T) {
 			eachCause(t, func(t *testing.T, arm func(*testing.T, *store.Store, string)) {
-				handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
-				installRollbackTriggers(t, database)
-				issue := apitest.CreateArtifactIssue(t, handler)
+				issue := apitest.TitleIssue(t, handler, "Room state")
 				art := apitest.EmptyDocument(t, handler, issue.Key, "rb-removal.md")
 				rowBefore := standRoomState(t, ctx, database, art.ID)
 				listener := listenDocChannels(t, database)

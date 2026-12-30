@@ -333,7 +333,6 @@
 ["TestTenOpenHeadsInThreeRepositoriesAreEachASubject"]	300
 ["TestTermsMdItselfMayChangeADefinition"]	300
 ["TestTheAcceptanceCarryUsesOnlyARepositoryContentsToken"]	300
-["TestTheAnswerCarryApprovesNoVersionThatBreaksTheFormForEachFixture"]	300
 ["TestTheAnswerCarryApprovesNoVersionThatDefinesATermTwice"]	300
 ["TestTheAnswerCarryLetsNoSecondDefinitionOfAListedTermThrough"]	300
 ["TestTheAssigneeRecordsAnAcceptanceOfAPullRequest"]	300
@@ -421,7 +420,6 @@
 ["TestTheRequestReadsAnAddressAgainstThePageOfItsDocument"]	300
 ["TestTheRequestReadsEachFormOfANameAsAWholeWord"]	300
 ["TestTheRequestTakesAProcedureOfOneInstructionInTwentyWords"]	300
-["TestTheRestoreCarryApprovesNoVersionThatBreaksTheFormForEachFixture"]	300
 ["TestTheResultsReadCarriesEachResultsObservedTree"]	300
 ["TestTheRolesOfAHeadAreThePassesAtThatHead"]	300
 ["TestTheRootsTermsMdComesFirstInTheList"]	300

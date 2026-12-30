@@ -93,8 +93,9 @@ func TestTheEventFeedReplaysAResumeAtTheBoundInFullThenStreamsLive(t *testing.T)
 		t.Fatalf("events_start = %+v on a resume %d events behind, want it complete from %d", start, api.MaxLiveReplayForTest, since)
 	}
 	for want := since + 1; want <= backlog; want++ {
-		if id := testserver.NextEventID(t, client, "events"); id != want {
-			t.Fatalf("the replay sent event %d, want %d", id, want)
+		frame, ok := client.Next(t, "a replayed event").(core.LiveEventFrame)
+		if !ok || frame.Sub != "events" || frame.ID != strconv.FormatInt(want, 10) {
+			t.Fatalf("the replay sent %+v, want event %d", frame, want)
 		}
 	}
 	apitest.RenameIssue(t, rig.Handler, issue, "Renamed after the replay")
