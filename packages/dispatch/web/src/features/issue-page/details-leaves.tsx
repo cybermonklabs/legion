@@ -3,12 +3,7 @@ import { flushSync } from "react-dom";
 
 import { StatusGlyph } from "../../components/list/status";
 import { pageRowBorder } from "../../theme/classes";
-import {
-  pageInkText,
-  pageMutedText,
-  pageQuietText,
-  pressClearanceRow,
-} from "../../theme/shell-classes";
+import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { IssueLine } from "./BlockedByControl";
 import { DETAILS_ROW_ATTRIBUTE, DETAILS_ROW_REQUEST_EVENT, type DetailsRow } from "./details-rows";
 import { authorText, MARGIN_SECTION_NAMES, type MarginSection, pageChrome } from "./page-structure";
@@ -186,7 +181,6 @@ export const STATUS_ROW_GLYPH = <StatusGlyph decorative status="in_progress" tes
 
 export function Row({
   children,
-  clearsPresses = false,
   glyph,
   label,
   row,
@@ -195,7 +189,6 @@ export function Row({
   wide = false,
 }: {
   children: ReactNode;
-  clearsPresses?: boolean;
   glyph?: ReactNode;
   label?: ReactNode;
   row?: DetailsRow;
@@ -207,7 +200,7 @@ export function Row({
     <div
       className={`grid min-w-0 gap-2.5 border-b py-2 text-sm leading-5 ${
         wide ? "grid-cols-1" : "grid-cols-[112px_minmax(0,1fr)]"
-      } ${clearsPresses ? `${pressClearanceRow} ` : ""}${pageRowBorder}`}
+      } ${pageRowBorder}`}
       data-details-property={typeof label === "string" ? label : (row ?? testId)}
       data-testid={testId}
       {...(row === undefined ? {} : { [DETAILS_ROW_ATTRIBUTE]: row })}
