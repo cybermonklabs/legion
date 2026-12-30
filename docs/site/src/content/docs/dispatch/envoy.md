@@ -291,14 +291,17 @@ Each CI record has a bound of 384 KiB. A write that would take a record past it 
 run list compressed, as `packed_runs`: every check run with its result, its link, its times and its
 attempt. The record drops no run, so a run that a later one replaced keeps its own result and link
 where a further re-run makes it current again. A packed record says `runs_whole` false beside the
-list and holds a suite `packed_runs` that never completes, so a Dispatch or a listener that cannot
-read the list decides and settles nothing from the record, while that listener still records the
-head's deliveries. A record has no whole run list where it holds that suite and no packed list that
+list and holds a suite `packed_runs` that never completes. So a listener that cannot read the list
+settles nothing from the record, while it still records the head's deliveries, and a Dispatch that
+cannot read it takes no CI result from the record. One reader needs no list: where CI events do not
+serve Dispatch, its merge window reads the newest run of each check name, which the record holds
+beside the list. A record has no whole run list where it holds that suite and no packed list that
 can be read, where an entry of the list names no run, where the list takes more than 4 MiB unpacked,
 and where an earlier build dropped the runs of a suite and marked it `trimmed_attempt` or
-`trimmed_through`. Dispatch then decides nothing from the record, and a completed suite that lacks
-its runs holds the head, until a listing of the head brings the runs back. Until then this listener
-writes the suite `packed_runs` in the record, so that no earlier listener settles what is left.
+`trimmed_through`. Dispatch then takes no CI result from the record, though that merge window still
+reads its newest run of each check name, and a completed suite that lacks its runs holds the head,
+until a listing of the head brings the runs back. Until then this listener writes the suite
+`packed_runs` in the record, so that no earlier listener settles what is left.
 
 A head's settlement has a bound of its own, 983,040 bytes, and lists each current run and the id of
 each replaced one. A head with several thousand check runs can pass it while its packed record still

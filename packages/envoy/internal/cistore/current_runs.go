@@ -106,16 +106,16 @@ func projectedOf(st State, all []*Check) runView {
 	var superseded []checkRunID
 	acrossRuns := false
 	for _, run := range all {
-		conflicting, named := renamed[run.CheckRunID]
-		if run.AppID == "" || named {
-			selected = append(selected, projectedRun{Check: run, unresolved: conflicting})
+		was, named := renamed[run.CheckRunID]
+		if was.replaced {
+			superseded = append(superseded, run.CheckRunID)
 			continue
 		}
-		if posted := postedRun(run); posted || run.AppID != contracts.GithubActionsAppID {
-			key := [3]string{run.Name, run.AppID}
-			if posted {
-				key[2] = run.SuiteID
-			}
+		if run.AppID == "" || named {
+			selected = append(selected, projectedRun{Check: run, unresolved: was.conflicting})
+			continue
+		}
+		if key, byName := replacementKey(run); byName {
 			if i, held := newest[key]; held {
 				superseded = append(superseded, selected[i].CheckRunID)
 				selected[i].Check = run
@@ -152,33 +152,86 @@ func projectedOf(st State, all []*Check) runView {
 	return runView{runs: kept, superseded: superseded, acrossRuns: acrossRuns}
 }
 
-func renamedRuns(st State, all []*Check) map[checkRunID]bool {
+func replacementKey(run *Check) (key [3]string, byName bool) {
+	posted := postedRun(run)
+	if run.AppID == "" || run.AppID == contracts.GithubActionsAppID && !posted {
+		return key, false
+	}
+	key = [3]string{run.Name, run.AppID}
+	if posted {
+		key[2] = run.SuiteID
+	}
+	return key, true
+}
+
+type renamedRun struct {
+	conflicting bool
+	replaced    bool
+}
+
+func renamedRuns(st State, all []*Check) map[checkRunID]renamedRun {
 	if len(all) == st.runCount() && !st.holdsRows() {
 		return nil
 	}
-	names := make(map[checkRunID]string, len(all))
-	renamed := map[checkRunID]bool{}
+	copies := renamedCopies(st)
+	if len(copies) == 0 {
+		return nil
+	}
+	newest := map[[3]string]checkRunID{}
+	for _, run := range all {
+		if _, named := copies[run.CheckRunID]; named {
+			continue
+		}
+		if key, byName := replacementKey(run); byName {
+			newest[key] = max(newest[key], run.CheckRunID)
+		}
+	}
+	renamed := make(map[checkRunID]renamedRun, len(copies))
+	for id, held := range copies {
+		last := slices.MaxFunc(held, copyOrder)
+		renamed[id] = renamedRun{
+			conflicting: slices.ContainsFunc(held, func(run Check) bool {
+				return run.Conclusion != last.Conclusion && progressOrder(run, last) == 0
+			}),
+			replaced: !slices.ContainsFunc(held, func(run Check) bool {
+				key, byName := replacementKey(&run)
+				return !byName || newest[key] <= id
+			}),
+		}
+	}
+	return renamed
+}
+
+func renamedCopies(st State) map[checkRunID][]Check {
+	names := map[checkRunID]string{}
+	renamed := map[checkRunID][]Check{}
 	for run := range st.copies() {
 		if first, held := names[run.CheckRunID]; !held {
 			names[run.CheckRunID] = run.Name
 		} else if first != run.Name {
-			renamed[run.CheckRunID] = false
+			renamed[run.CheckRunID] = nil
 		}
 	}
 	if len(renamed) == 0 {
 		return nil
 	}
-	copies := map[checkRunID][]Check{}
 	for run := range st.copies() {
-		if _, named := renamed[run.CheckRunID]; named {
-			copies[run.CheckRunID] = append(copies[run.CheckRunID], run)
+		if held, named := renamed[run.CheckRunID]; named {
+			renamed[run.CheckRunID] = append(held, run)
 		}
 	}
-	for id, held := range copies {
-		newest := slices.MaxFunc(held, copyOrder)
-		renamed[id] = slices.ContainsFunc(held, func(run Check) bool {
-			return run.Conclusion != newest.Conclusion && progressOrder(run, newest) == 0
-		})
+	for id, held := range renamed {
+		var known Check
+		for _, run := range held {
+			known = known.placedBy(run)
+		}
+		if known.AppID == contracts.GithubActionsAppID && !postedRun(&known) {
+			delete(renamed, id)
+			continue
+		}
+		for i, run := range held {
+			held[i] = run.placedBy(known)
+		}
 	}
 	return renamed
 }
@@ -186,7 +239,8 @@ func renamedRuns(st State, all []*Check) map[checkRunID]bool {
 func (s State) copies() iter.Seq[Check] {
 	return func(yield func(Check) bool) {
 		each := func(run Check) bool {
-			return run.CheckRunID == 0 || run.AppID == contracts.GithubActionsAppID || yield(run)
+			job := run.AppID == contracts.GithubActionsAppID && run.URL != "" && !postedRun(&run)
+			return run.CheckRunID == 0 || job || yield(run)
 		}
 		for run := range s.eachRun() {
 			if !each(run) {

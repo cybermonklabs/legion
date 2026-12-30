@@ -526,22 +526,97 @@ func (p orderPublishers) Publish(env contracts.Envelope) error {
 	return nil
 }
 
+func postedRunAt(h head, name string, id uint64, conclusion, at string) contracts.CIObservation {
+	run := appRunAt(h, name, id, contracts.GithubActionsAppID, conclusion, at)
+	run.SuiteID, run.URL = "501", fmt.Sprintf("https://github.com/example-org/example-repo/runs/%d", id)
+	return run
+}
+
+type renameOrders struct {
+	name     string
+	run      func(h head, name string, id uint64, conclusion, at string) contracts.CIObservation
+	foreign  string
+	newer    []contracts.CIObservation
+	unlisted bool
+	allTimes bool
+}
+
 func TestNoOrderOfARenameHidesAFailure(t *testing.T) {
 	t.Parallel()
 	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
+	reported := func(h head, name string, id uint64, conclusion, at string) contracts.CIObservation {
+		return appRunAt(h, name, id, reportedApp, conclusion, at)
+	}
+	unlinked := func(h head, name string, id uint64, conclusion, at string) contracts.CIObservation {
+		run := postedRunAt(h, name, id, conclusion, at)
+		if name == "lint" {
+			run.URL = ""
+		}
+		return run
+	}
+	for _, kind := range []struct {
+		name string
+		run  func(h head, name string, id uint64, conclusion, at string) contracts.CIObservation
+		lone bool
+	}{{"a run of another App", reported, false}, {"a run that a workflow posted", postedRunAt, false}, {"a posted run without its link under one new name", unlinked, true}} {
+		newer := func(id uint64, name string) contracts.CIObservation {
+			return kind.run(h, name, id, "success", "15:50")
+		}
+		for _, tc := range []renameOrders{
+			{name: "alone", foreign: "test", allTimes: true},
+			{name: "beside another App's run of its new name", foreign: "lint", unlisted: true},
+			{name: "below a newer run of its first name", foreign: "test", newer: []contracts.CIObservation{newer(104, "test")}},
+			{name: "below a newer run of its new name", foreign: "test", newer: []contracts.CIObservation{newer(104, "lint")}},
+			{name: "below newer runs of two of its names", foreign: "test", newer: []contracts.CIObservation{newer(104, "lint"), newer(105, "test")}},
+			{name: "below newer runs of each name", foreign: "lint", newer: []contracts.CIObservation{newer(104, "test"), newer(105, "vet"), newer(106, "lint")}},
+			{name: "below a newer run that left its new name", foreign: "test", newer: []contracts.CIObservation{newer(104, "test"), newer(105, "lint"), newer(105, "docs")}},
+		} {
+			if kind.lone && len(tc.newer) > 0 {
+				continue
+			}
+			tc.run, tc.allTimes = kind.run, tc.allTimes && !kind.lone
+			t.Run(kind.name+" "+tc.name, func(t *testing.T) {
+				t.Parallel()
+				tc.hideNoFailure(t, h)
+			})
+		}
+	}
+}
+
+func (tc renameOrders) hideNoFailure(t *testing.T, h head) {
 	const erase, reads = 5, 8
-	failed, other := appRunAt(h, "test", 101, reportedApp, "failure", "15:10"), appRunAt(h, "test", 103, "271000", "success", "15:25")
+	longest := 4
+	failed, other := tc.run(h, "test", 101, "failure", "15:10"), appRunAt(h, tc.foreign, 103, "271000", "success", "15:25")
+	newest := map[uint64]contracts.CIObservation{}
+	renamed := map[uint64]bool{}
+	for _, run := range tc.newer {
+		_, held := newest[run.CheckRunID]
+		newest[run.CheckRunID], renamed[run.CheckRunID] = run, held
+	}
+	stands := func(name string, renamedToo bool) bool {
+		for id, run := range newest {
+			if run.CheckName == name && (renamedToo || !renamed[id]) {
+				return true
+			}
+		}
+		return false
+	}
+	allTimes := [][3]string{{"15:20", "15:20", "15:20"}, {"15:20", "15:30", "15:40"}, {"15:20", "15:30", "15:30"}, {"15:20", "15:20", "15:30"}}
+	if !tc.allTimes {
+		allTimes, longest = allTimes[:2], 3
+	}
 	orders := 0
-	for _, times := range [][3]string{{"15:20", "15:20", "15:20"}, {"15:20", "15:30", "15:30"}, {"15:20", "15:20", "15:30"}, {"15:20", "15:30", "15:40"}} {
+	for _, times := range allTimes {
 		for _, results := range [][3]string{{"success", "success", "success"}, {"failure", "success", "success"}, {"success", "failure", "success"}, {"success", "success", "failure"}} {
+			names := []string{"test", "lint", "vet"}
 			steps := []contracts.CIObservation{failed, other}
-			for i, name := range []string{"test", "lint", "vet"} {
-				steps = append(steps, appRunAt(h, name, 102, reportedApp, results[i], times[i]))
+			for i, name := range names {
+				steps = append(steps, tc.run(h, name, 102, results[i], times[i]))
 			}
 			var walk func(taken []int)
 			walk = func(taken []int) {
 				st := State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha, Checks: map[string]Check{}, RunsWhole: true}
-				s, last := &Store{clock: clock.Real()}, 0
+				s, last, covered := &Store{clock: clock.Real()}, 0, true
 				for _, step := range taken {
 					if step == erase {
 						st.Runs, st.RunsWhole = nil, false
@@ -549,12 +624,22 @@ func TestNoOrderOfARenameHidesAFailure(t *testing.T) {
 					}
 					s.applyCheckRun(&st, steps[step])
 					if step > 1 {
-						last = max(last, step)
+						last, covered = max(last, step), covered && stands(names[step-2], false)
 					}
 				}
 				if last > 0 {
 					orders++
-					s.wholeListing(HeadListing{Runs: []contracts.CIObservation{failed, other, steps[last]}})(&st)
+					listing := []contracts.CIObservation{failed, other}
+					for _, run := range tc.newer {
+						s.applyCheckRun(&st, run)
+					}
+					for _, run := range newest {
+						listing = append(listing, run)
+					}
+					if !tc.unlisted {
+						listing = append(listing, steps[last])
+					}
+					s.wholeListing(HeadListing{Runs: listing})(&st)
 					sum := SummaryOf(st)
 					for range reads {
 						if again := SummaryOf(st); !reflect.DeepEqual(again, sum) {
@@ -562,14 +647,18 @@ func TestNoOrderOfARenameHidesAFailure(t *testing.T) {
 						}
 					}
 					runs, incomplete := listedRuns(sum), saysIncomplete(sum)
-					if last > 2 && runs[101].Conclusion != "failure" || !incomplete && runs[102].Conclusion != steps[last].Conclusion {
+					replaced := slices.Contains(sum.SupersededRunIDs, 102)
+					if last > 2 && !stands("test", true) && runs[101].Conclusion != "failure" || !incomplete && !replaced && runs[102].Conclusion != steps[last].Conclusion {
 						t.Fatalf("times %v, results %v, steps %v: the report lists %+v with %v replaced, incomplete %t; want failed run 101, and run 102 as %q or the report incomplete", times, results, taken, sum.CheckRunDetails, sum.SupersededRunIDs, incomplete, steps[last].Conclusion)
 					}
-					if incomplete && times[0] < times[1] && times[1] < times[2] {
+					if replaced && !stands(names[last-2], true) || covered && !replaced {
+						t.Fatalf("times %v, results %v, steps %v: the report lists %+v with %v replaced; want run 102 replaced once a newer run stands under each of its names, and never without one under its last name %q", times, results, taken, sum.CheckRunDetails, sum.SupersededRunIDs, names[last-2])
+					}
+					if incomplete && !tc.unlisted && times[0] < times[1] && times[1] < times[2] {
 						t.Fatalf("times %v, results %v, steps %v: the report is incomplete, though the times order every name of run 102", times, results, taken)
 					}
 				}
-				if len(taken) == 4 {
+				if len(taken) == longest {
 					return
 				}
 				for step := range erase + 1 {
@@ -582,6 +671,61 @@ func TestNoOrderOfARenameHidesAFailure(t *testing.T) {
 		}
 	}
 	t.Logf("%d orders", orders)
+}
+
+func TestARenamedRunThatAWorkflowPostedHidesNoFailure(t *testing.T) {
+	t.Parallel()
+	const suite, ended = "501", "2026-11-19T15:21:00Z"
+	for i, tc := range []struct {
+		name     string
+		newName  string
+		renamed  uint64
+		unlinked bool
+	}{
+		{"the failed run is renamed to an earlier name", "lint", 101, false},
+		{"the failed run is renamed to a later name", "vet", 101, false},
+		{"the passed run is renamed to an earlier name", "lint", 102, false},
+		{"the passed run is renamed to a later name", "vet", 102, false},
+		{"the failed run is renamed to an earlier name without its link", "lint", 101, true},
+		{"the failed run is renamed to a later name without its link", "vet", 101, true},
+		{"the passed run is renamed to an earlier name without its link", "lint", 102, true},
+		{"the passed run is renamed to a later name without its link", "vet", 102, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, h := newMissedRig(t), missedHead(4700+i)
+			r.attempt(h, suite, 1, "2026-11-19T15:00:00Z")
+			posted := map[uint64]contracts.CIObservation{
+				101: postedReport(h, "test", 101, suite, "failure", "10:00"),
+				102: postedReport(h, "test", 102, suite, "success", "20:00"),
+			}
+			r.record(concludedRun(h, "build", 100, suite, "success", "01:00", "02:00"), posted[101], posted[102])
+			renamed := posted[tc.renamed]
+			if renamed.CheckName = tc.newName; tc.unlinked {
+				renamed.URL = ""
+			}
+			r.record(renamed, completedSuite(h, suite, 3, ended))
+			sum := r.wantSettled(h, 1, RunCounts{Passed: 2, Failed: 1}, "a posted run that was renamed")
+			if listedRuns(sum)[101].Conclusion != "failure" || slices.Contains(sum.SupersededRunIDs, 101) {
+				t.Fatalf("the settlement lists %+v with %v replaced, want failed run 101", sum.CheckRunDetails, sum.SupersededRunIDs)
+			}
+		})
+	}
+}
+
+func TestARenamedRunThatNewerRunsReplacedUnderEachNameHoldsNothing(t *testing.T) {
+	t.Parallel()
+	const app = "271000"
+	r, h := newMissedRig(t), missedHead(4710)
+	queued, running := appRunAt(h, "test", 101, app, "", "15:10"), appRunAt(h, "lint", 101, app, "", "15:11")
+	queued.Status, queued.CompletedAt = "queued", ""
+	running.Status, running.CompletedAt = "in_progress", ""
+	r.record(queued)
+	r.record(running)
+	r.record(appRunAt(h, "test", 102, app, "success", "15:20"), appRunAt(h, "lint", 103, app, "success", "15:21"), appRunAt(h, "build", 104, app, "failure", "15:22"))
+	sum := r.wantSettled(h, 1, RunCounts{Passed: 2, Failed: 1}, "beside an unfinished run that newer runs replaced under both of its names")
+	if !slices.Equal(sum.SupersededRunIDs, []uint64{101}) {
+		t.Fatalf("runs %v are replaced, want run 101", sum.SupersededRunIDs)
+	}
 }
 
 func TestEveryOrderOfStepsReportsEachStoredRunAndSettles(t *testing.T) {
