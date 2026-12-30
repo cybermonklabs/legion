@@ -333,7 +333,8 @@ def suite_cases(root):
     if len(cases) != len(list(root.iter("testcase"))):
         raise ValueError("test.xml has a test case outside a suite")
     marked = any(
-        any(child.tag == "testcase" and child.get("name") == suite.get("name") for child in suite)
+        [(child.get("name"), "classname" in child.attrib) for child in suite if child.tag == "testcase"]
+        == [(suite.get("name"), False)]
         and any(child.tag == "system-out" and GENERATED_LOG_MARKER in (child.text or "") for child in suite)
         for suite in root.iter("testsuite")
     )
