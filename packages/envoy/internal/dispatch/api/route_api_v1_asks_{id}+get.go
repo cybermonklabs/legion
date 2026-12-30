@@ -17,7 +17,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Description: "Read one ask with its replies, edit history, answers and followers, plus claimant (the session holding its issue's claim) and route (its issue's route), whom a person's answer and replies also reach, and route_holder (the live session that route reaches now: the session itself or the role's holder); each is null when absent, route_holder also when nobody holds the route or the Envoy listener did not answer, and all are null on a project document's ask." +
 		" answers lists user-authored answers in write order, oldest first.",
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&server{Server: apiMoveServer}).getAsk(arg0, arg1)
+		serve := (&server{Server: apiMoveServer}).getAsk
+		serve(arg0, arg1)
 	},
 	Successor: core.SuccessorIs(http.MethodGet, "/asks/{id}"),
 	ID:        &core.IdRoute{Kind: "ask", NotFound: apicode.NotFound},
