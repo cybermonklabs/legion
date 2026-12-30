@@ -68,8 +68,10 @@ def plan(packages):
     return parts + ['other'] if parts else []
 
 
-def assign(label, parts):
+def assign(label, parts, *, separate_listener):
     package = label[2:].partition(':')[0]
+    if separate_listener and package == PROGRAMS + '/listener':
+        return 'api'
     if 'layout' in parts and label.startswith(('//packages/dispatch:e2e_layout_shard_',
                                                '//packages/dispatch:e2e_multiprocess_dashboard_')):
         return 'layout'
@@ -94,13 +96,15 @@ def divide(labels, parts):
         sys.exit('Expected distinct parts and a part for the remaining tests.')
     if len(set(labels)) != len(labels):
         sys.exit('Duplicate target in the required selection.')
+    separate_listener = ('programs' in parts and 'api' in parts and
+                         any(label.startswith(f'//{PROGRAMS}/dispatch:') for label in labels))
     buckets = {name: [] for name in parts}
     for label in labels:
         match = re.fullmatch(r'//([a-zA-Z0-9_./+-]*):([^\s:*]+)', label)
         if (not match or '...' in match[1] or match[2] in ('all', 'all-targets') or
                 any(segment in ('', '.', '..') for segment in match[1].split('/') if match[1])):
             sys.exit(f'Expected an explicit test label, got {label!r}.')
-        buckets[assign(label, parts)].append(label)
+        buckets[assign(label, parts, separate_listener=separate_listener)].append(label)
     return buckets
 
 
