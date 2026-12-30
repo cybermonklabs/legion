@@ -226,6 +226,10 @@ func eventLogRecordVisibility(ctx context.Context, caller model.Actor, arguments
 // and the others what became of a message: its deletion, delivery, acceptance or withdrawal.
 const directConversationEventSQL = `(e.issue_key is null and e.type like 'message.%')`
 
+func directConversationEvent(event model.Event) bool {
+	return event.IssueKey == nil && strings.HasPrefix(event.Type, "message.")
+}
+
 // directConversationEventsText is what the event log's routes say of the person rule they hold a
 // reader to (directConversationEventVisibleSQL).
 const directConversationEventsText = "A credential that names a person and lacks the person scope - a personal token " +
