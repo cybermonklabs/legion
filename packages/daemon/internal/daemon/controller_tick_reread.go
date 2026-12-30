@@ -20,6 +20,9 @@ func (w *workflowRuntime) applyControllerTick(ctx context.Context, at time.Time)
 	if _, err := intake.ApplyFact(ctx, w.pool, "controller", eventID, fact, w.handlers...); err != nil {
 		w.log.Warn("apply the controller wake tick failed", "error", err)
 	}
+	if w.logCapabilities != nil {
+		w.logCapabilities()
+	}
 	w.queueBasisSeedsOfOtherProjects(ctx)
 	if w.taskIssues != nil {
 		w.taskIssues.requestRoster()

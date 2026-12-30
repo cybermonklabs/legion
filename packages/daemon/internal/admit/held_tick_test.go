@@ -39,7 +39,22 @@ func registerControllerFor(t *testing.T, pool *pgxpool.Pool, project string) {
 	}
 }
 
-func TestHeldAndBlockedIssuesRemainInStateAfterATickWithoutANotice(t *testing.T) {
+func tickReadingOf(t *testing.T, pool *pgxpool.Pool, admission *Admission) tickReading {
+	t.Helper()
+	var reading tickReading
+	inTx(t, pool, func(tx pgx.Tx) {
+		read, err := admission.tickRead(context.Background(), tx, func() (*passJudgement, error) {
+			return (&operation{Admission: admission}).finalJudgement(context.Background(), tx)
+		})
+		if err != nil {
+			t.Fatalf("read the tick's rows: %v", err)
+		}
+		reading = read
+	})
+	return reading
+}
+
+func TestTheTickReadsEachHeldIssueAsTheStateDoes(t *testing.T) {
 	t.Parallel()
 	const parked, parkedMember = "LEGION-PARKED", "LEGION-PARKED-MEMBER"
 	const gated, gatedChild = "LEGION-GATED", "LEGION-GATED-CHILD"
@@ -77,14 +92,21 @@ func TestHeldAndBlockedIssuesRemainInStateAfterATickWithoutANotice(t *testing.T)
 	seedMirror(t, pool, blocker, "in_progress")
 
 	tick(t, pool, admission, "tick-held")
-
 	assertControllerNotices(t, pool, nil)
+
+	reading := tickReadingOf(t, pool, admission)
+	wantBlocked := []record.BlockedIssue{{Issue: blockedRoot, BlockedBy: []string{blocker}}}
 	wantHeld := []record.HeldIssue{
 		{Issue: gatedChild, Reason: record.HeldDesignGate, HeldBy: []string{gated}},
 		{Issue: parkedMember, Reason: record.HeldTreeParked, HeldBy: []string{parked}},
 		{Issue: triagedMember, Reason: record.HeldUnclassified},
 	}
-	wantBlocked := []record.BlockedIssue{{Issue: blockedRoot, BlockedBy: []string{blocker}}}
+	if !reflect.DeepEqual(reading.blocked, wantBlocked) || !reflect.DeepEqual(reading.held, wantHeld) {
+		t.Fatalf("the tick read the blocked rows %#v and the held rows %#v, want %#v and %#v: one held row for each issue nothing starts",
+			reading.blocked, reading.held, wantBlocked, wantHeld)
+	}
+
+	var held map[string]record.HeldReason
 	inTx(t, pool, func(tx pgx.Tx) {
 		state, err := projection.Project(context.Background(), projection.Inputs{
 			Tx: tx, Store: record.NewStore(), Project: testProject,
@@ -97,15 +119,27 @@ func TestHeldAndBlockedIssuesRemainInStateAfterATickWithoutANotice(t *testing.T)
 			t.Fatalf("state held = %#v and blocked = %#v, want %#v and %#v",
 				state.Admission.Held, state.Admission.Blocked, wantHeld, wantBlocked)
 		}
+		held = make(map[string]record.HeldReason, len(state.Admission.Held))
+		for _, row := range state.Admission.Held {
+			held[row.Issue] = row.Reason
+		}
 	})
+	for _, row := range reading.held {
+		if got := held[row.Issue]; got != row.Reason {
+			t.Fatalf("the state holds %s for %q and the tick for %q: one issue reads one word wherever it is read", row.Issue, got, row.Reason)
+		}
+	}
 
 	other := newAdmissionForProject(t, otherProject, 1, nil, log)
 	registerControllerFor(t, pool, otherProject)
 	seedSlottedForProject(t, pool, otherProject, otherRoot, "A")
 
 	tick(t, pool, other, "tick-other")
-
 	assertControllerNotices(t, pool, nil)
+
+	if otherReading := tickReadingOf(t, pool, other); len(otherReading.held) != 0 || len(otherReading.blocked) != 0 {
+		t.Fatalf("the tick of a project holding nothing read the held rows %#v and the blocked rows %#v, want none", otherReading.held, otherReading.blocked)
+	}
 	inTx(t, pool, func(tx pgx.Tx) {
 		state, err := projection.Project(context.Background(), projection.Inputs{
 			Tx: tx, Store: record.NewStore(), Project: otherProject,
