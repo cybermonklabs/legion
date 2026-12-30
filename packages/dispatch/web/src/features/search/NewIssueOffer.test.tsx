@@ -3,6 +3,7 @@ import { screen } from "@testing-library/react";
 
 import { realClock } from "../../__tests__/fake-clock";
 import { ApiError, api } from "../../api/client";
+import type { SearchResult } from "../../api/types";
 import {
   type Bar,
   flush,
@@ -146,6 +147,38 @@ test("the notice of a filed issue offers Undo, and says so once the run closes i
     await flush();
     expect(said()).toContain("Filed DEMO-31 and closed it again.");
     expect(screen.queryByRole("option", { name: "Open DEMO-31" })).toBeNull();
+  } finally {
+    bar.restore();
+  }
+});
+
+test("the notice of a filed issue keeps the same Undo button once the search finds the issue it filed", async () => {
+  const bar = openBar();
+  const filed: SearchResult = {
+    href: "/issues/DEMO-31",
+    id: "DEMO-31",
+    kind: "issue",
+    owner: {
+      key: "DEMO-31",
+      kind: "issue",
+      status: "triage",
+      title: "Write down the sextant rota",
+    },
+    rank: 1,
+    snippet: "Write down the sextant rota",
+  };
+
+  try {
+    await fileIt(bar);
+    const undo = screen.getByRole("button", { name: "Undo" });
+    await bar.searchAgain([filed]);
+    expect(screen.queryByRole("option", { name: FILE_ROW })).toBeNull();
+    expect(screen.getAllByRole("option").map((one) => one.textContent ?? "")).toContain(
+      "DEMO-31Write down the sextant rotaTriageissueWrite down the sextant rota"
+    );
+    expect(undo.isConnected).toBe(true);
+    expect(screen.getByRole("button", { name: "Undo" })).toBe(undo);
+    expect(said()).toContain("Filed “Write down the sextant rota” DEMO-31.");
   } finally {
     bar.restore();
   }
