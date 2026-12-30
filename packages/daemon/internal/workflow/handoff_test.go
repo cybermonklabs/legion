@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -345,7 +346,7 @@ func TestAHandoffCompletionsResultNamesTheStartItQueued(t *testing.T) {
 		{name: "the implementer queues the tester", at: phase.Implementing, role: claim.RoleImplementer, want: []claim.Role{claim.RoleTester}},
 		{name: "the tester queues the reviewer", at: phase.Testing, role: claim.RoleTester, want: []claim.Role{claim.RoleReviewer}},
 		{name: "a review round still waits", at: phase.Reviewing, role: claim.RoleReviewer},
-		{name: "a child architect revival is not the next worker", at: phase.Reviewing, role: claim.RoleReviewer, child: true},
+		{name: "a review leaves the child architect's queued retry in place", at: phase.Reviewing, role: claim.RoleReviewer, child: true},
 		{name: "the next step waits for its busy agent", at: phase.Planning, role: claim.RolePlanner, busy: true},
 		{name: "a parent with an open child starts its retro", at: phase.Testing, role: claim.RoleTester, want: []claim.Role{claim.RoleImplementer}, openChild: true},
 		{name: "a merged pull request skips the merger", at: phase.Retro, role: claim.RoleImplementer, merged: true},
@@ -392,6 +393,14 @@ func TestAHandoffCompletionsResultNamesTheStartItQueued(t *testing.T) {
 			}
 			seedPhase(t, pool, row)
 			engine := testEngine(config.DesignGateRootIssues, nil)
+			var retry []record.SuperviseRequest
+			if tc.child {
+				recordChildArchitectFailure(t, pool, engine, key)
+				retry = []record.SuperviseRequest{childArchitectRetry(1, 1)}
+				if starts := superviseRowsOf(t, pool, key, "start"); !reflect.DeepEqual(starts, retry) {
+					t.Fatalf("starts after the architect failed = %+v, want its retry %+v", starts, retry)
+				}
+			}
 			got := complete(t, pool, engine, "completed", intake.HandoffComplete{
 				Generation: run.Ref.Generation(), Issue: key, Task: run.Ref.Task().String(), Role: tc.role, Claim: run.Claim, Entry: run.Entry.Entry,
 				Commit: pr.HeadSHA, Verdict: "pass", HandoffRecord: "handoff", HandoffVersion: 1,
@@ -407,12 +416,8 @@ func TestAHandoffCompletionsResultNamesTheStartItQueued(t *testing.T) {
 				if len(starts) != 1 || starts[0].Role != tc.want[0] || starts[0].Task == "" {
 					t.Fatalf("queued starts = %+v, want the next worker %s's task", starts, tc.want)
 				}
-			} else if tc.child {
-				if len(starts) != 1 || starts[0].Role != claim.RoleArchitect || starts[0].Task != "" {
-					t.Fatalf("queued starts = %+v, want only the child's architect revival", starts)
-				}
-			} else if len(starts) != 0 {
-				t.Fatalf("waiting completion queued starts: %+v", starts)
+			} else if !reflect.DeepEqual(starts, retry) {
+				t.Fatalf("starts after completion = %+v, want the starts already queued %+v", starts, retry)
 			}
 			if tc.busy {
 				if got := tasksOf(t, pool, engine, key)["y"]; got.StepWait != record.StepWaitAgent {
