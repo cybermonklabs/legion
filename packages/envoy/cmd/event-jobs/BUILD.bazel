@@ -205,7 +205,7 @@ go_test(
             anchored(cases),
         ] + (["-test.parallel=2"] if is_reader else []),
         data = (["leanreader/Reader.lean"] if is_reader else []) + LEAN_FIXTURE_DATA,
-        tags = ["x86_64"] + (["cpu:2"] if is_reader else []),
+        tags = ["cpu:2", "x86_64"],
         target_compatible_with = [
             "@platforms//cpu:x86_64",
             "@platforms//os:linux",
