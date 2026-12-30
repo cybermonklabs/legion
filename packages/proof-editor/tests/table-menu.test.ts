@@ -62,61 +62,53 @@ test("B1: the Edit table button is outside the table and level with the caret's 
   });
 });
 
+function buttonWithoutRoom(
+  view: EditorView,
+  { caretLeft, scrollLeft, width }: { caretLeft: number; scrollLeft: number; width: number }
+): { left: number; right: number } {
+  const container = view.dom.parentElement;
+  const clip = container?.parentElement;
+  const table = view.dom.querySelector("table");
+  const firstCell = table?.rows[2].cells[0];
+  const button = tableButton(view);
+  if (!container || !clip || !table || !firstCell || !button) {
+    throw new Error("missing the table, first cell, button or its ancestors");
+  }
+  container.getBoundingClientRect = () => new window.DOMRect(50, 20, 200, 150);
+  table.getBoundingClientRect = () => new window.DOMRect(50, 35, 200, 120);
+  Object.defineProperty(table, "scrollLeft", { value: scrollLeft });
+  clip.getBoundingClientRect = () => new window.DOMRect(25, 0, 225, 170);
+  clip.style.overflowX = "hidden";
+  Object.defineProperty(clip, "clientLeft", { value: 4 });
+  firstCell.getBoundingClientRect = () => new window.DOMRect(51 - scrollLeft, 87, 100, 30);
+  Object.defineProperty(firstCell, "clientLeft", { value: 1 });
+  firstCell.style.paddingLeft = "12px";
+  Object.defineProperty(button, "offsetWidth", { value: width });
+  view.coordsAtPos = () => ({ bottom: 110, left: caretLeft, right: caretLeft, top: 90 });
+  view.dispatch(view.state.tr);
+  const left = 50 + Number.parseFloat(button.style.left);
+  return { left, right: left + width };
+}
+
 test("B1: without room, Edit table ends at the first cell's text", async () => {
   await inBodyCell(({ view }) => {
-    const container = view.dom.parentElement;
-    const clip = container?.parentElement;
-    const table = view.dom.querySelector("table");
-    const firstCell = table?.rows[2].cells[0];
-    const button = tableButton(view);
-    if (!container || !clip || !table || !firstCell || !button) {
-      throw new Error("missing the table, first cell, button or its ancestors");
-    }
-    const width = 28;
-    container.getBoundingClientRect = () => new window.DOMRect(50, 20, 200, 150);
-    table.getBoundingClientRect = () => new window.DOMRect(50, 35, 200, 120);
-    clip.getBoundingClientRect = () => new window.DOMRect(25, 0, 225, 170);
-    clip.style.overflowX = "hidden";
-    Object.defineProperty(clip, "clientLeft", { value: 4 });
-    firstCell.getBoundingClientRect = () => new window.DOMRect(51, 87, 100, 30);
-    Object.defineProperty(firstCell, "clientLeft", { value: 1 });
-    firstCell.style.paddingLeft = "12px";
-    Object.defineProperty(button, "offsetWidth", { value: width });
-    view.coordsAtPos = () => ({ bottom: 110, left: 70, right: 70, top: 90 });
-    view.dispatch(view.state.tr);
-    const buttonLeft = 50 + Number.parseFloat(button.style.left);
-    const buttonRight = buttonLeft + width;
+    const { left, right } = buttonWithoutRoom(view, { caretLeft: 70, scrollLeft: 0, width: 28 });
     const textLeft = 51 + 1 + 12;
-    expect(buttonRight).toBe(textLeft);
+    expect(right).toBe(textLeft);
     const pressX = textLeft + 5;
-    expect(pressX >= buttonLeft && pressX < buttonRight).toBe(false);
+    expect(pressX >= left && pressX < right).toBe(false);
   });
 });
 
 for (const [caret, caretLeft, buttonRight] of [
-  ["leaves the caret alone", 180, 63],
+  ["leaves the caret alone", 180, 64],
   ["gives way to a caret at the table's edge", 55, 55],
   ["stays beside the table with the caret scrolled past its edge", -20, 50],
 ] as const) {
   test(`B1: without room, Edit table of a table scrolled sideways ${caret}`, async () => {
     await inBodyCell(({ view }) => {
-      const container = view.dom.parentElement;
-      const table = view.dom.querySelector("table");
-      const firstCell = table?.rows[2].cells[0];
-      const button = tableButton(view);
-      if (!container || !table || !firstCell || !button) {
-        throw new Error("missing the table, first cell, button or container");
-      }
-      container.getBoundingClientRect = () => new window.DOMRect(50, 20, 200, 150);
-      table.getBoundingClientRect = () => new window.DOMRect(50, 35, 200, 120);
-      Object.defineProperty(table, "scrollLeft", { value: 300 });
-      firstCell.getBoundingClientRect = () => new window.DOMRect(-250, 87, 100, 30);
-      Object.defineProperty(firstCell, "clientLeft", { value: 1 });
-      firstCell.style.paddingLeft = "12px";
-      Object.defineProperty(button, "offsetWidth", { value: 48 });
-      view.coordsAtPos = () => ({ bottom: 110, left: caretLeft, right: caretLeft, top: 90 });
-      view.dispatch(view.state.tr);
-      expect(50 + Number.parseFloat(button.style.left) + 48).toBe(buttonRight);
+      const { right } = buttonWithoutRoom(view, { caretLeft, scrollLeft: 300, width: 48 });
+      expect(right).toBe(buttonRight);
     });
   });
 }

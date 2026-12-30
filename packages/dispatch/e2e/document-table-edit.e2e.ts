@@ -34,6 +34,12 @@ const tableChord = (page: Page) => page.keyboard.press("ControlOrMeta+/");
 const tableButton = (page: Page) => page.getByRole("button", { name: "Edit table", exact: true });
 const tableMenu = (page: Page) => page.getByRole("menu", { name: "Edit table", exact: true });
 const table = (page: Page) => documentEditor(page).locator("table");
+
+async function tableButtonBox(page: Page) {
+  const box = await tableButton(page).boundingBox();
+  if (box === null) throw new Error("the button has no layout");
+  return box;
+}
 const cell = (page: Page, row: number, col: number) =>
   table(page).locator("tr").nth(row).locator("th, td").nth(col);
 
@@ -564,9 +570,9 @@ test("table menu: a window narrowed across 768 px keeps the button off the cell'
   const text = cell(page, 1, 0).locator("p");
   await placeCaret(page, "after", "A one");
   const place = async () => {
-    const button = await tableButton(page).boundingBox();
+    const button = await tableButtonBox(page);
     const words = await text.boundingBox();
-    if (button === null || words === null) throw new Error("the button or the text has no layout");
+    if (words === null) throw new Error("the text has no layout");
     const covered = Math.floor(button.x + button.width - words.x);
     return { covers: Math.max(0, covered), width: button.width };
   };
@@ -595,17 +601,13 @@ test.describe("with touch on", () => {
       await openDocument(page, seeded);
       const text = cell(page, 1, 0).locator("p");
       await placeCaret(page, "after", "A one");
-      const button = async () => {
-        const box = await tableButton(page).boundingBox();
-        if (box === null) throw new Error("the button has no layout");
-        return box;
-      };
-      await expect.poll(async () => (await button()).width).toBe(from < 1280 ? 44 : 28);
+      const width = async () => (await tableButtonBox(page)).width;
+      await expect.poll(width).toBe(from < 1280 ? 44 : 28);
       await page.setViewportSize({ height: 900, width: to });
-      await expect.poll(async () => (await button()).width).toBe(to < 1280 ? 44 : 28);
+      await expect.poll(width).toBe(to < 1280 ? 44 : 28);
       const words = await text.boundingBox();
       if (words === null) throw new Error("the text has no layout");
-      const { height, y } = await button();
+      const { height, y } = await tableButtonBox(page);
       await page.touchscreen.tap(words.x + 1, y + height / 2);
       await expect
         .poll(() => text.evaluate(() => document.getSelection()?.anchorOffset), {
@@ -626,8 +628,7 @@ async function openWideTable(page: Page, press: "click" | "tap") {
   await openDocument(page, await spec.seed(specWithTable(wideRows, alignment)));
   await cell(page, 1, 0).locator("p")[press]();
   await expect(tableButton(page)).toBeVisible();
-  const unscrolled = await tableButton(page).boundingBox();
-  if (unscrolled === null) throw new Error("the button has no layout");
+  const unscrolled = await tableButtonBox(page);
   await cell(page, 1, 7).locator("p")[press]();
   await expectCaretIn(cell(page, 1, 7));
   await expect(cell(page, 1, 0)).not.toBeInViewport();
@@ -636,7 +637,7 @@ async function openWideTable(page: Page, press: "click" | "tap") {
 
 async function expectButtonInReach(page: Page, press: "click" | "tap") {
   const { x } = await openWideTable(page, press);
-  await expect.poll(async () => (await tableButton(page).boundingBox())?.x).toBe(x);
+  await expect.poll(async () => (await tableButtonBox(page)).x).toBe(x);
   await tableButton(page)[press]();
   await item(tableMenu(page), "Delete column")[press]();
   await expectGrid(
@@ -673,8 +674,7 @@ test("table menu: the button gives way to a caret at the cut edge of a wide tabl
   await expect(tableButton(page)).toBeInViewport();
   await expect
     .poll(async () => {
-      const button = await tableButton(page).boundingBox();
-      if (button === null) throw new Error("the button has no layout");
+      const button = await tableButtonBox(page);
       return Math.max(0, Math.floor(button.x + button.width - (await caret())));
     })
     .toBe(0);
