@@ -42,6 +42,7 @@ TESTS = {
         ("lean", "cost", WHILE + "a_source_after_it_decided"),
         ("lean", "cost", WHILE + "an_import_after_it_decided"),
     ],
+    "guessed-toolchain-unseen": [("lean", "cost", WHILE + "the_toolchain_that_comes_back_later")],
     "guessed-tools": [("lean", "cost", WHILE + "a_header")],
     "guessed-toolchain": [
         ("lean", "cost", WHILE + "the_toolchain_before_it_decides"),
@@ -54,6 +55,12 @@ TESTS = {
         ("engine", "plugin", "a_unit_that_was_kept_before_another_one_made_what_it_reads"),
     ],
 }
+
+# The tests that pass with the fault too, since another check holds. The gate compares the files of the toolchain, and that saves
+# no result by itself: before a record is written the plug-in looks at the stamps of these files once more (`Lake::vouch`), and
+# keeps none of what compiled where one of them changed. So the comparison is a second line of defence. With both taken away
+# (`guessed-toolchain-unseen`) the result is wrong.
+HELD = {"guessed-toolchain": [("lean", "cost", WHILE + "the_toolchain_that_comes_back_later")]}
 
 
 def main():
@@ -88,6 +95,11 @@ def main():
             print(f"{'ok ' if is_right else 'NOT'} {fault}: {name}: without it {'passes' if good else 'FAILS'}, with it fails {len(found)} of {options.rounds}")
             for place in sorted({place.split("panicked at ")[-1][:300] for place in found}):
                 print(f"      {place}", flush=True)
+    for fault, tests in HELD.items():
+        for crate, file, name in tests:
+            passed = sum(run(crate, file, name, fault)[0] for _ in range(options.rounds))
+            wrong += passed != options.rounds
+            print(f"{'ok ' if passed == options.rounds else 'NOT'} {fault}: {name}: another check holds, with it passes {passed} of {options.rounds}")
     sys.exit(1 if wrong else 0)
 
 

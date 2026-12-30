@@ -758,6 +758,23 @@ mod a_project_that_changes_while_lake_loads_it {
         toolchain("toolchain-decided", DECIDED);
     }
 
+    /// The toolchain changes after the guess, a module compiles, and then the old bytes of the toolchain are there again. By its
+    /// digest it is the one of before, and what the other one made is not to be taken for a result of it.
+    #[test]
+    fn by_the_toolchain_that_comes_back_later() {
+        for at in [GUESSED, DECIDED] {
+            let file = |project: &Project| project.0.join("toolchain/Init.olean");
+            let writes = |project: &Project| vec![(file(project), "as it was!".to_owned())];
+            let (first, project) = both("comes-back", |project| project.write("Use.M3", TEXT), at, writes);
+            assert_eq!(names(&first.ran), ["Use.M3"]);
+            fs::write(file(&project), "as it came").unwrap();
+            // Lake says the same digest, with the times of now.
+            project.has(4);
+            let (next, said) = project.run_while(None, &Vec::new(), false);
+            assert_eq!(names(&next.ran), ["Use.M3"], "another toolchain made what it has: {said}");
+        }
+    }
+
     /// A file in a directory in which the C compiler looks for headers.
     #[test]
     fn by_a_header() {

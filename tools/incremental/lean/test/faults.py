@@ -260,6 +260,13 @@ FAULTS = {
         "a run goes on where a file of the toolchain was written while Lake loaded the project",
         [("plug.rs", "self.0.project.toolchain_files.found_another() {", 'self.0.project.toolchain_files.found_another().filter(|_| !crate::fault("guessed-toolchain")) {')],
     ),
+    "guessed-toolchain-unseen": (
+        "the same, and at the end of the run nobody sees that either, so what compiled is taken for a result of the old toolchain",
+        [
+            ("plug.rs", '!crate::fault("guessed-toolchain")) {', '!crate::fault("guessed-toolchain") && !crate::fault("guessed-toolchain-unseen")) {'),
+            ("plug.rs", '.filter(|_| !crate::fault("toolchain"))?', '.filter(|_| !crate::fault("toolchain") && !crate::fault("guessed-toolchain-unseen"))?'),
+        ],
+    ),
     "guessed-tools": (
         "a run goes on where a file that says what the C compiler is was written while Lake loaded the project",
         [("plug.rs", "if let Some(path) = native::found_another() {", 'if let Some(path) = native::found_another().filter(|_| !crate::fault("guessed-tools")) {')],
