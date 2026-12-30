@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -73,6 +74,21 @@ func TestThePlanHolderOfAPrivateProjectSelectsItsPlan(t *testing.T) {
 		selected := apitest.DecodeBody[model.PlanRecord](t, apitest.WantStatus(t, "select the new text of the private project's plan", selectText(attempt), http.StatusOK))
 		if selected.Version == nil || *selected.Version != 2 || len(selected.Tasks) != 1 || selected.Tasks[0].Text != newText {
 			t.Errorf("the holder selected %+v, want version 2 with the text %q", selected, newText)
+		}
+		step := func() *httptest.ResponseRecorder {
+			request := rig.RequestFor(t, http.MethodPut, "/plans/"+planID, rig.Daemon, map[string]any{
+				"source": "owner", "plan_group": "owner", "generation": 1, "tasks": []any{}, "artifact_id": document.ID, "previous_version": 1, "version": 2,
+				"plan_attempt": attempt, "architect_session": "session-architect",
+			})
+			request.Header.Set(contracts.IdempotencyKeyHeader, "the-plan-of-the-private-project")
+			request.Header.Set(contracts.DispatchInvocationIDHeader, "plan-text-edit")
+			request.Header.Set(contracts.DispatchInvocationDigestHeader, strings.Repeat("a", 64))
+			return rig.Serve(request)
+		}
+		stored := apitest.WantStatus(t, "send the selection as a step", step(), http.StatusOK)
+		repeated := apitest.WantStatus(t, "repeat the step", step(), http.StatusOK)
+		if apitest.Replayed(stored) || !apitest.Replayed(repeated) {
+			t.Errorf("the repeat was answered with headers %v, want the stored answer", repeated.Header())
 		}
 	})
 }
