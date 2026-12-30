@@ -421,6 +421,11 @@ func ghRelayStandIn(args []string) int {
 			return fail(err)
 		}
 	}
+	if legacy := os.Getenv("GH_STANDIN_RELAY_LEGACY_MARKER"); legacy != "" && !guardREST && !guardGraphQL {
+		if err := os.WriteFile(legacy, nil, 0o600); err != nil {
+			return fail(err)
+		}
+	}
 	observation := ghRelayObservation{ConfigDir: configDir, RoutedDir: os.Getenv("LEGION_GH_ROUTED_DIR"), Socket: settings.Socket,
 		Config: string(config), Debug: os.Getenv("GH_DEBUG"), Session: os.Getenv("DISPATCH_SESSION_ID"), Proxy: os.Getenv("HTTPS_PROXY"), Roots: os.Getenv("SSL_CERT_FILE")}
 	observation.HostsLink, _ = os.Readlink(filepath.Join(configDir, "hosts.yml"))

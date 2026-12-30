@@ -17,6 +17,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
+var errGitHubSessionLegacy = errors.New("the worker's role keeps its owner credential route")
+
 type gitHubSession struct {
 	dir        string
 	keyDir     string
@@ -26,9 +28,13 @@ type gitHubSession struct {
 	enrollment string
 	step       string
 	ready      bool
+	legacy     bool
+	served     bool
 	cancel     context.CancelFunc
 	done       chan struct{}
 }
+
+func (g *gitHubSession) legacyRoute() string { return shimwire.GitHubCipherLegacyRoute(g.dir) }
 
 func (g *gitHubSession) prepare(cfg Config) error {
 	launchFile := shimwire.EnvValue(cfg.Env, shimwire.GitHubCipherLaunchFile)
@@ -74,8 +80,10 @@ func (g *gitHubSession) prepare(cfg Config) error {
 	if err != nil {
 		return err
 	}
-	g.dir, err = os.MkdirTemp(base, "legion-gh-")
-	return err
+	if g.dir, err = os.MkdirTemp(base, "legion-gh-"); err != nil {
+		return err
+	}
+	return os.WriteFile(g.legacyRoute(), nil, 0o600)
 }
 
 func (g *gitHubSession) stop() error {
@@ -85,9 +93,14 @@ func (g *gitHubSession) stop() error {
 		g.cancel, g.done = nil, nil
 	}
 	g.enrollment, g.step = "", ""
-	g.ready = false
+	g.ready, g.legacy = false, false
 	for _, name := range []string{"github.sock", "hosts.yml", "config.yml"} {
 		if err := os.Remove(filepath.Join(g.dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	if g.served {
+		if err := os.Remove(g.legacyRoute()); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
 	}
@@ -98,6 +111,7 @@ func (g *gitHubSession) close() {
 	if g.dir != "" {
 		_ = g.stop()
 		_ = os.RemoveAll(g.dir)
+		_ = os.Remove(g.legacyRoute())
 	}
 	if g.tmux && g.keyDir != "" {
 		_ = os.RemoveAll(g.keyDir)
@@ -122,6 +136,9 @@ func (s *shim) githubSessionStep(frame shimwire.GitHubSessionStep) error {
 	if err != nil || strings.TrimSpace(string(enrollment)) != frame.EnrollmentID {
 		return errors.New("the GitHub step does not identify this enrolled worker session")
 	}
+	if g.enrollment == frame.EnrollmentID && g.step == frame.StepID && g.legacy {
+		return nil
+	}
 	if g.enrollment == frame.EnrollmentID && g.step == frame.StepID && g.ready {
 		select {
 		case <-g.done:
@@ -143,12 +160,22 @@ func (s *shim) githubSessionStep(frame shimwire.GitHubSessionStep) error {
 			s.out.reconnect()
 		}
 	}()
-	if err := <-ready; errors.Is(err, runtime.ErrGitHubCipherUnreachable) {
+	switch err := <-ready; {
+	case errors.Is(err, runtime.ErrGitHubCipherUnreachable):
 		return err
-	} else if err != nil {
+	case errors.Is(err, errGitHubSessionLegacy):
+		if err := os.WriteFile(g.legacyRoute(), nil, 0o600); err != nil {
+			return err
+		}
+		g.legacy = true
+		return nil
+	case err != nil:
 		return errors.Join(err, g.stop())
 	}
-	g.ready = true
+	g.ready, g.served = true, true
+	if err := os.Remove(g.legacyRoute()); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return errors.Join(err, g.stop())
+	}
 	return nil
 }
 
@@ -197,6 +224,8 @@ func (s *shim) runGitHubSession(ctx context.Context, session string, started cha
 		switch {
 		case err == nil && string(data) == "unreachable\n" && ctx.Err() == nil:
 			started <- runtime.ErrGitHubCipherUnreachable
+		case err == nil && string(data) == "legacy\n" && ctx.Err() == nil:
+			started <- errGitHubSessionLegacy
 		case err == nil && string(data) == "ready\n" && ctx.Err() == nil:
 			started <- nil
 			select {

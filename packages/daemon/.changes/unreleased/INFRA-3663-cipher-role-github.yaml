@@ -1,7 +1,9 @@
 kind: Added
 body: |-
     Legion can route managed GitHub CLI calls through a Cipher session for the current role in new Kubernetes workers and tmux panes.
-    During a Cipher connection outage, Legion delivers the task and retries session setup. Managed GitHub CLI calls report the outage.
+    During a Cipher connection outage, Legion delivers the task and retries session setup.
+    Until a worker's first Cipher session is ready, and while Cipher serves its role no session, managed GitHub CLI calls use the owner credential the launch provisioned.
+    After that, managed GitHub CLI calls report a Cipher outage.
     A GitHub permission refusal does not start a pod-wide GitHub quota wait.
 time: 2026-12-29T15:18:34Z
 custom:

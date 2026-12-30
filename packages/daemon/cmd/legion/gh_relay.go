@@ -126,14 +126,16 @@ func (r *ghRelays) child(environ []string, kind ghCallKind) ([]string, error) {
 		configDir: dir, socket: socket, transport: transport, roots: roots, quota: ghRoutedQuota(environ, routed, r.call.sinkRoot, transport), cancel: cancel, done: make(chan struct{})}
 	if sessionDir := r.call.env[shimwire.GitHubCipherDir]; sessionDir != "" && !child.quota.viaAirlock &&
 		envValue(environ, "GH_TOKEN") == "" && envValue(environ, "GITHUB_TOKEN") == "" {
-		child.cipherDir = sessionDir
 		child.ownerDir = ghOwnerBundleDir(r.call.env["LEGION_GH_OWNERS_DIR"], routed)
 		if child.ownerDir != "" {
 			child.ownerToken, _ = ghconfig.DirToken(child.ownerDir)
 		}
-		child.cipher = &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, "unix", filepath.Join(sessionDir, "github.sock"))
-		}, DisableCompression: true}
+		if child.ownerToken == "" || !ghLegacyRoute(sessionDir) {
+			child.cipherDir = sessionDir
+			child.cipher = &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(ctx, "unix", filepath.Join(sessionDir, "github.sock"))
+			}, DisableCompression: true}
+		}
 	}
 	child.server = &http.Server{
 		Handler:     child,
@@ -159,6 +161,11 @@ func (r *ghRelays) child(environ []string, kind ghCallKind) ([]string, error) {
 func (r *ghRelay) environment() []string {
 	return append(slices.Clone(r.environ),
 		ghRoutedDirVar+"="+envValue(r.environ, "GH_CONFIG_DIR"), "GH_CONFIG_DIR="+r.configDir)
+}
+
+func ghLegacyRoute(sessionDir string) bool {
+	info, err := os.Lstat(shimwire.GitHubCipherLegacyRoute(sessionDir))
+	return err == nil && info.Mode().IsRegular()
 }
 
 func (r *ghRelays) helpEnviron(environ []string) ([]string, error) {

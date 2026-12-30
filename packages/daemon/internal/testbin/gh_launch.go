@@ -95,8 +95,8 @@ func (p *GitHubLaunchProbe) Check(t *testing.T, argv, env []string, boot, tmuxKe
 	})
 	t.Run("another session", func(t *testing.T) {
 		got := p.run(t, argv, env, boot, tmuxKeyDigest, "f24ec593-f64d-4806-90b8-91db0956e8c5")
-		if got.routeError() == nil || !errors.Is(got.shim, errLaunchRoleStep) || got.command == nil || got.socket != 0 || got.direct != 0 {
-			t.Fatalf("the wrong session must fail the routing assertion with neither route receiving a request, got %v", got.routeError())
+		if got.routeError() == nil || !errors.Is(got.shim, errLaunchRoleStep) || got.command == nil || got.socket != 0 || got.direct != 1 {
+			t.Fatalf("the wrong session must fail the routing assertion with zero socket requests and the first launch's one direct CONNECT, got %v", got.routeError())
 		}
 	})
 }

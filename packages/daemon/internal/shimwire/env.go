@@ -12,6 +12,10 @@ const (
 	GitHubCipherLaunchFile = "LEGION_GH_CIPHER_LAUNCH_FILE"
 )
 
+// GitHubCipherLegacyRoute is the marker beside a session directory that keeps managed gh on the
+// launch's owner credential until the worker's first Cipher GitHub session is ready.
+func GitHubCipherLegacyRoute(sessionDir string) string { return sessionDir + ".legacy" }
+
 type TmuxGitHubLaunch struct {
 	EnrollmentID string `json:"enrollment_id"`
 	Key          []byte `json:"key"`

@@ -189,20 +189,22 @@ func TestAgentGhRoutesManagedRequestsThroughCipher(t *testing.T) {
 		explicitToken = "ghs_example_org_explicit"
 	)
 	for _, tc := range []struct {
-		name           string
-		status         int
-		unreachable    bool
-		write          bool
-		explicitEnv    string
-		explicitHeader bool
-		rotateAt       string
-		wantDirect     string
-		want           string
+		name             string
+		status           int
+		unreachable      bool
+		write            bool
+		explicitEnv      string
+		explicitHeader   bool
+		rotateAt         string
+		legacyBeforeSend bool
+		wantDirect       string
+		want             string
 	}{
 		{name: "signed session", status: http.StatusOK, want: proxiedReply},
 		{name: "owner token refresh between child start and send", status: http.StatusOK, rotateAt: "before-send", want: proxiedReply},
 		{name: "owner token refresh before the child reads hosts.yml", status: http.StatusOK, rotateAt: "before-read", want: proxiedReply},
 		{name: "policy refused", status: http.StatusForbidden},
+		{name: "policy refused after the legacy route marker appeared", status: http.StatusForbidden, legacyBeforeSend: true},
 		{name: "ambiguous upstream failure", status: http.StatusBadGateway},
 		{name: "Cipher unavailable before a read", status: http.StatusBadGateway, unreachable: true},
 		{name: "explicit GH_TOKEN", status: http.StatusOK, explicitEnv: "GH_TOKEN", wantDirect: "token ghs_example_org_explicit", want: directReply},
@@ -243,6 +245,10 @@ func TestAgentGhRoutesManagedRequestsThroughCipher(t *testing.T) {
 			t.Cleanup(func() { _ = os.RemoveAll(dir) })
 			env["LEGION_GH_CIPHER_DIR"] = dir
 			env["LEGION_ROLE"] = "implementer"
+			if tc.legacyBeforeSend {
+				env["GH_STANDIN_RELAY_LEGACY_MARKER"] = dir + ".legacy"
+				t.Cleanup(func() { _ = os.Remove(dir + ".legacy") })
+			}
 			if err := os.WriteFile(filepath.Join(dir, "hosts.yml"), []byte("github.com:\n    user: x-access-token\n    oauth_token: "+sessionMarker+"\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}
@@ -289,6 +295,9 @@ func TestAgentGhRoutesManagedRequestsThroughCipher(t *testing.T) {
 				if err != nil || token != "ghs_refreshed_owner" {
 					t.Fatalf("the child did not refresh the target owner's bundle: %v", err)
 				}
+			}
+			if _, err := os.Lstat(dir + ".legacy"); tc.legacyBeforeSend && err != nil {
+				t.Fatalf("the stand-in wrote no legacy route marker before it sent: %v", err)
 			}
 			explicit := tc.explicitEnv != "" || tc.explicitHeader
 			select {
@@ -365,6 +374,53 @@ func TestAgentGhDoesNotBypassCipherWithAnUnreachableMarker(t *testing.T) {
 			t.Fatalf("gh with an unreachable marker = exit %d, direct requests %d, stderr %q, want a Cipher error and no direct request", run.code, len(direct), run.stderr)
 		}
 	}
+	legacy := dir + ".legacy"
+	removeLegacy := func(t *testing.T) {
+		t.Cleanup(func() {
+			if err := os.Remove(legacy); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	t.Run("first launch on the owner route", func(t *testing.T) {
+		if err := os.WriteFile(legacy, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		removeLegacy(t)
+		run := ghRelayRun(t, env, "api", uri[1:])
+		direct := upstream.relayTake()
+		if run.code != 0 || len(direct) != 1 || direct[0].uri != uri || direct[0].auth != "token ghs_example_org_write" {
+			t.Fatalf("gh before the first Cipher session = exit %d, requests %d, stderr %q, want one request with the target owner's token", run.code, len(direct), run.stderr)
+		}
+	})
+	t.Run("a legacy route marker that is not a regular file", func(t *testing.T) {
+		if err := os.Mkdir(legacy, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		removeLegacy(t)
+		checkUnavailable(t)
+	})
+	t.Run("a legacy route marker without the owner's provisioned credential", func(t *testing.T) {
+		if err := os.WriteFile(legacy, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		removeLegacy(t)
+		owner := ghconfig.Dir(env["LEGION_GH_OWNERS_DIR"], "example-org")
+		moved := filepath.Join(t.TempDir(), "example-org")
+		if err := os.Rename(owner, moved); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			_ = os.Remove(owner)
+			if err := os.Rename(moved, owner); err != nil {
+				t.Error(err)
+			}
+		})
+		if err := os.Symlink(moved, owner); err != nil {
+			t.Fatal(err)
+		}
+		checkUnavailable(t)
+	})
 	t.Run("no session credential", checkUnavailable)
 
 	const marker, proxied = "github-session-fixture-marker", `{"source":"cipher"}`

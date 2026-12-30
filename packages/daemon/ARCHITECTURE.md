@@ -560,7 +560,13 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A change or end of the role records the exact step that Cipher must retire.
   Each task assignment records its resolved GitHub role before delivery.
   When Cipher is unreachable, an assignment that changes a possibly active role waits for Cipher to authorize the new role.
-  An outage on the first assignment or a confirmed enrollment end leaves the worker able to receive its task without GitHub access.
+  An outage on the first assignment or a confirmed enrollment end leaves the worker able to receive its task.
+  A launch that enables the route starts with a marker beside its session's runtime directory.
+  The worker shim keeps the marker through every failed session start, such as a dial failure, a refusal or a helper crash, until a session is ready.
+  After that, the marker stands only while Cipher serves the worker's role no session.
+  While that marker stands, `legion gh` sends a command with the target owner's provisioned credential, as a launch without the route does, when that credential holds a token.
+  `legion gh` chooses a command's route before its first request, so no request goes on both routes.
+  Without the marker, a Cipher outage leaves managed `gh` without GitHub access.
   The existing caller credentials and Airlock grants keep their own routes.
   The jj overlay and `legion git` write commit attribution.
 
