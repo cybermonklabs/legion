@@ -84,7 +84,7 @@ export {
   ListboxSearch,
   type ListboxSearchProps,
 } from "./Listbox";
-export { holdModal, innermostModal, moveAcrossModal, usePopupLayer, watchModals } from "./layers";
+export { innermostModal, moveAcrossModal, usePopupLayer, watchModals } from "./layers";
 export {
   Menu,
   MenuCheckboxItem,
@@ -123,6 +123,7 @@ export {
   PopoverTrigger,
   type PopoverTriggerProps,
 } from "./Popover";
+export { holdPageModal } from "./page-modal";
 export {
   scrollPanelToShow,
   scrollToShow,
