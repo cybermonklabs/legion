@@ -524,3 +524,15 @@ test("T18 a throwing finalize releases the borrowed host and reports once", asyn
   expect(probe.reference.deref()).toBeUndefined();
   expect(ids(stream.replay(SESSION).frames)).toEqual([]);
 });
+
+test("exception 25: a streaming row that ends without its message end publishes one settled frame", () => {
+  const { published, stream } = fixture();
+  stream.record(SUBJECT, assistant(10, "still streaming"), true);
+  const before = published.length;
+  stream.finishLive(SUBJECT);
+  const settled = published.slice(before).filter((frame) => frame.kind === "message");
+  expect(settled.map((frame) => frame.kind === "message" && frame.message.streaming)).toEqual([
+    false,
+  ]);
+  expect(message(stream.replay(SESSION).frames, "a10").message.streaming).toBe(false);
+});
