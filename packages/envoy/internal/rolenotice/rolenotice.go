@@ -93,7 +93,7 @@ const (
 	DeliveryMode Reason = "delivery_mode"
 	// KeyConflict: the message's key names a withdrawn forward for another role.
 	KeyConflict Reason = "key_conflict"
-	// TooLarge: the message fits the bus only without the header that names where it was first published.
+	// TooLarge: the message no longer fits the bus with the data Envoy adds when it sends it to a session.
 	TooLarge Reason = "too_large"
 	// RecipientRefused: the session that held the role took the message and refused it.
 	RecipientRefused Reason = listenerwire.ReasonRecipientRefused
@@ -181,7 +181,7 @@ func (d Drop) causeText() string {
 	case KeyConflict:
 		return "Envoy could not send this copy because its key names a withdrawn forward for another role." + d.earlierForward()
 	case TooLarge:
-		return "Envoy adds a header that names where the message was first published. With that header, the message is too large for the message bus, so Envoy could not send it." + d.earlierForward()
+		return "Envoy adds data to a message when it sends the message to a session. With that data, the message is too large for the message bus, so Envoy could not send it." + d.earlierForward()
 	case DeliveryMode:
 		return d.modeText()
 	case RecipientRefused:
