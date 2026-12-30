@@ -143,6 +143,10 @@ const rankTaskBinding = -1
 // readAttributionInputs). The walk of the stored rows holds a pull request whose head is in
 // another repository to nobody by it, as a read of GitHub does (headInOwnRepository,
 // AttributePullRequests).
+//
+// CommitListCut is whether the commit list CommitKeys come from was cut (githubapp.CommitList.Cut),
+// and nil where no read said, as for a row an earlier build wrote. The walk of the stored rows gives
+// it to a head row whose credit it moves (storedCommitListRead), and never takes nil for a whole list.
 type AttributionInputs struct {
 	TitleOnlyKeys     []string
 	TitleKeys         []string
@@ -151,6 +155,7 @@ type AttributionInputs struct {
 	CommitKeys        []string
 	BodyTrailerKeys   []string
 	CommitTrailerKeys []string
+	CommitListCut     *bool
 	HeadRepo          *string
 	pull              PullRequestKey
 	ids               pullIdentity
@@ -205,6 +210,7 @@ type attributionFacts struct {
 	Body           string
 	HeadRef        string
 	CommitMessages []string
+	commitListCut  *bool
 	body           *attributiontext.BodyInputs
 	commits        *commitKeys
 	pull           PullRequestKey
@@ -243,6 +249,7 @@ func attributionInputsFrom(facts attributionFacts) AttributionInputs {
 		CommitKeys:        attributiontext.Keys(facts.CommitMessages...),
 		BodyTrailerKeys:   attributiontext.TrailerKeys(body.Trailers...),
 		CommitTrailerKeys: commitTrailerKeys(facts.CommitMessages),
+		CommitListCut:     facts.commitListCut,
 		pull:              facts.pull,
 		ids:               facts.ids,
 	}
@@ -507,7 +514,7 @@ func attributionBatchQuery() string {
 		with recursive batch as (
 			select repo, number, url, issue_key, updated_at, attribution_title_keys, attribution_cited_issues,
 				attribution_branch_keys, attribution_commit_keys, attribution_body_trailer_keys,
-				attribution_commit_trailer_keys, attribution_head_repo, attribution_title_only_keys, ` + attributionInputsUnread + ` as unread
+				attribution_commit_trailer_keys, attribution_head_repo, attribution_title_only_keys, attribution_commit_list_cut, ` + attributionInputsUnread + ` as unread
 			from delivery_pull_requests
 			where attribution_title_keys is not null
 			order by attribution_checked_at nulls first, repo, number
@@ -535,9 +542,9 @@ func attributionBatchQuery() string {
 			select distinct on (pr_repo, pr_number) pr_repo, pr_number, key, rank, n
 			from judged order by pr_repo, pr_number, n, key collate "C"
 		)
-		select src.repo, src.number, src.url, src.issue_key, src.updated_at, src.unread, src.attribution_head_repo, src.attribution_cited_issues,
+		select src.repo, src.number, src.url, src.issue_key, src.updated_at, src.unread, src.attribution_head_repo, src.attribution_cited_issues, src.attribution_commit_list_cut,
 			p.key, p.source, p.rank, p.n, f.key, f.rank, f.n,
-			h.repo, h.issue_key, h.state, h.head_ref, h.attribution_complete, ` + headRowIDs + `, r.repo, r.issue_key,
+			h.repo, h.issue_key, h.state, h.head_ref, h.attribution_complete, h.attribution_source, h.commit_list_read, ` + headRowIDs + `, r.repo, r.issue_key,
 			u.repo is not null
 		from batch src
 			left join unidentified u on u.repo = src.repo and u.number = src.number
@@ -558,7 +565,7 @@ func spellingOrder(column, anchor string) string {
 
 func followedHeadJoin(alias string) string {
 	return `left join lateral (
-				select h.repo, h.issue_key, h.attribution_source, h.state, h.head_ref, h.attribution_complete, h.reopen_event_at,
+				select h.repo, h.issue_key, h.attribution_source, h.commit_list_read, h.state, h.head_ref, h.attribution_complete, h.reopen_event_at,
 					h.pull_request_id, h.pull_repository_id, h.held_repository_id
 				from pull_request_heads h
 				where lower(h.repo) = lower(` + alias + `.repo) and h.number = ` + alias + `.number

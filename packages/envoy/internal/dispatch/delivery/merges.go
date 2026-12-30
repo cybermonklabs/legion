@@ -310,7 +310,7 @@ func headForRefresh(ctx context.Context, q store.Queryer, repo string, number in
 	var head PullRequestHead
 	err := row.Scan(&head.Repo, &head.Number, &head.HeadSHA, &head.HeadRef,
 		&head.BaseRef, &head.State, &head.IssueKey, &head.EventAt, &head.MergeCommitSHA, &head.MergedAt,
-		&head.AttributionComplete)
+		&head.AttributionComplete, &head.AttributionSource)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return PullRequestHead{}, false, nil
 	}
@@ -322,7 +322,7 @@ func headForRefresh(ctx context.Context, q store.Queryer, repo string, number in
 
 const headForRefreshQuery = `
 	select repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at,
-		merge_commit_sha, merged_at, attribution_complete
+		merge_commit_sha, merged_at, attribution_complete, attribution_source
 	from pull_request_heads where repo = $1 and number = $2`
 
 const headForRefreshWriterRead = storedHeadsWith + headForRefreshQuery

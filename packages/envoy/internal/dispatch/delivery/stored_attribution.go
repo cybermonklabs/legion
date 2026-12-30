@@ -62,8 +62,8 @@ func (a *Attributor) AttributePullRequests(ctx context.Context, pool *store.Pool
 		for _, j := range judged {
 			if j.write == writeMoveHead {
 				issue, source := j.verdict()
-				batch.Queue("move the head row", `update pull_request_heads set issue_key = $3, attribution_source = $4 where repo = $1 and number = $2`,
-					j.head.repo, j.number, issue, string(source))
+				batch.Queue("move the head row", `update pull_request_heads set issue_key = $3, attribution_source = $4, commit_list_read = $5 where repo = $1 and number = $2`,
+					j.head.repo, j.number, issue, string(source), storedCommitListRead(j.listCut))
 			}
 		}
 		batch.Queue("write the stored rows", writeStoredRows,
@@ -102,6 +102,7 @@ type storedJudgement struct {
 	unread         bool
 	headRepo       *string
 	cited          []string
+	listCut        *bool
 	readAt         time.Time
 	picked, passed *attributionCandidate
 	head           *followedHead
@@ -126,7 +127,21 @@ type followedHead struct {
 	issue            *string
 	complete         bool
 	source           attributionSource
+	listRead         *string
 	ids              string
+}
+
+// restsOnACutList answers whether the head row's credit came from a commit list that was cut, the
+// one credit a source of a higher rank must replace on the row even where it names the same issue.
+func (h followedHead) restsOnACutList() bool {
+	return h.source == sourceCommitMessage && h.listRead != nil && *h.listRead == commitListMergedCut
+}
+
+func storedCommitListRead(cut *bool) *string {
+	if cut == nil {
+		return nil
+	}
+	return new(commitListReadOf("merged", *cut))
 }
 
 type ownerRow struct {
@@ -167,12 +182,12 @@ func (a *Attributor) judgeStoredPullRequests(ctx context.Context, tx pgx.Tx, lim
 		j := storedJudgement{mover: -1}
 		var pickedKey, pickedSource, passedKey, headRepo, headState, headRef *string
 		var pickedRank, pickedN, passedRank, passedN *int
-		var headIssue *string
+		var headIssue, headSource, headListRead *string
 		var headComplete *bool
 		var headIDs string
-		if err := rows.Scan(&j.repo, &j.number, &j.url, &j.issue, &j.readAt, &j.unread, &j.headRepo, &j.cited,
+		if err := rows.Scan(&j.repo, &j.number, &j.url, &j.issue, &j.readAt, &j.unread, &j.headRepo, &j.cited, &j.listCut,
 			&pickedKey, &pickedSource, &pickedRank, &pickedN, &passedKey, &passedRank, &passedN,
-			&headRepo, &headIssue, &headState, &headRef, &headComplete, &headIDs, &j.owner.repo, &j.owner.issue, &j.unidentified); err != nil {
+			&headRepo, &headIssue, &headState, &headRef, &headComplete, &headSource, &headListRead, &headIDs, &j.owner.repo, &j.owner.issue, &j.unidentified); err != nil {
 			return nil, fmt.Errorf("judge stored pull requests: %w", err)
 		}
 		if pickedKey != nil {
@@ -182,7 +197,8 @@ func (a *Attributor) judgeStoredPullRequests(ctx context.Context, tx pgx.Tx, lim
 			j.passed = &attributionCandidate{key: *passedKey, rank: *passedRank, n: *passedN}
 		}
 		if headRepo != nil {
-			j.head = &followedHead{repo: *headRepo, state: *headState, ref: *headRef, issue: headIssue, complete: *headComplete, ids: headIDs}
+			j.head = &followedHead{repo: *headRepo, state: *headState, ref: *headRef, issue: headIssue, complete: *headComplete,
+				source: attributionSource(*headSource), listRead: headListRead, ids: headIDs}
 		}
 		j.write, j.followed = j.wants()
 		judged = append(judged, j)
@@ -225,7 +241,7 @@ func lockStoredPullRequests(ctx context.Context, tx pgx.Tx, judged []storedJudge
 	heads := map[pullRequestKey]followedHead{}
 	if len(headRepos) > 0 {
 		rows, err := tx.Query(ctx, `
-			select h.repo, h.number, h.issue_key, h.state, h.attribution_complete, h.attribution_source, `+headRowIDs+` from pull_request_heads h
+			select h.repo, h.number, h.issue_key, h.state, h.attribution_complete, h.attribution_source, h.commit_list_read, `+headRowIDs+` from pull_request_heads h
 			join unnest($1::text[], $2::int[]) as locked(repo, number) on h.repo = locked.repo and h.number = locked.number
 			order by h.repo collate "C", h.number
 			for no key update of h`, headRepos, headNumbers)
@@ -235,7 +251,7 @@ func lockStoredPullRequests(ctx context.Context, tx pgx.Tx, judged []storedJudge
 		for rows.Next() {
 			var k pullRequestKey
 			var head followedHead
-			if err := rows.Scan(&k.repo, &k.number, &head.issue, &head.state, &head.complete, &head.source, &head.ids); err != nil {
+			if err := rows.Scan(&k.repo, &k.number, &head.issue, &head.state, &head.complete, &head.source, &head.listRead, &head.ids); err != nil {
 				rows.Close()
 				return fmt.Errorf("lock the head rows stored pull requests follow: %w", err)
 			}
@@ -297,6 +313,7 @@ func lockStoredPullRequests(ctx context.Context, tx pgx.Tx, judged []storedJudge
 			}
 			j.outdated = !sameText(j.head.issue, head.issue) || j.head.ids != head.ids
 			j.head.issue, j.head.state, j.head.complete = head.issue, head.state, head.complete
+			j.head.source, j.head.listRead = head.source, head.listRead
 			if head.source == sourceTaskBinding && head.issue != nil {
 				j.picked = &attributionCandidate{key: *head.issue, source: sourceTaskBinding, rank: rankTaskBinding, held: true}
 			}
@@ -393,7 +410,7 @@ func (j storedJudgement) wants() (storedWrite, *string) {
 	if j.unread {
 		return writeNothing, nil
 	}
-	to, _ := j.verdict()
+	to, source := j.verdict()
 	switch {
 	case j.head == nil && !j.isOwner():
 		if !sameText(j.issue, j.owner.issue) {
@@ -403,7 +420,8 @@ func (j storedJudgement) wants() (storedWrite, *string) {
 		if !sameText(j.issue, to) && !j.keepsIssue() {
 			return writeMoveUnheaded, nil
 		}
-	case j.isOwner() && j.head.state == "merged" && !j.outdated && !sameText(j.head.issue, to) && !j.keepsIssue():
+	case j.isOwner() && j.head.state == "merged" && !j.outdated && !j.keepsIssue() &&
+		(!sameText(j.head.issue, to) || (source != sourceCommitMessage && j.head.restsOnACutList())):
 		return writeMoveHead, nil
 	case (j.head.complete || j.head.state == "merged") && !sameText(j.issue, j.head.issue):
 		return writeFollow, j.head.issue
@@ -423,6 +441,9 @@ func (j storedJudgement) moveEvents() []model.Event {
 		return nil
 	}
 	to, source := j.verdict()
+	if sameText(from, to) {
+		return nil
+	}
 	ref := ""
 	if j.head != nil {
 		ref = j.head.ref

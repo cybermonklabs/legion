@@ -1136,7 +1136,7 @@ func TestAMergeJudgedOutsideThePopulationDeletesNoNewerRow(t *testing.T) {
 						"message": "feat: a widget", "author": map[string]any{"date": "2024-01-01T00:00:00Z"},
 					}}})
 				})
-				return NewAttributor().storeMergedDelivery(ctx, clock.Real(), pool, fake.newTestClient(), settings, deployMergePayload(42), 42, nil)
+				return NewAttributor().storeMergedDelivery(ctx, clock.Real(), pool, fake.newTestClient(), settings, deployMergePayload(42), 42, githubapp.CommitList{})
 			}
 			saved := settings
 			if row.savedDeployRepo != "" {

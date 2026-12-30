@@ -27,7 +27,7 @@ import (
 
 // recordPullRequestHead records payload as the listener's envelope, with GitHub's ids where the
 // payload names none (withTestIDs).
-func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]string, number int) ([]string, error) {
+func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]string, number int) (githubapp.CommitList, error) {
 	return in.pullRequestWriter().recordPullRequestHead(ctx, withTestIDs(payload, payload["repo"], number), number)
 }
 

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -584,7 +585,7 @@ func TestACompletionOfTextOlderThanTheHeadRowDoesNotMoveItBack(t *testing.T) {
 	m.refresh(number)
 	before := m.moves()
 	if _, err := NewAttributor().completePullRequest(m.ctx, clock.Real(), m.pool, client, "acme", "gadgets", "acme/gadgets", number,
-		fetched, pull.commits, nil); err != nil {
+		fetched, githubapp.CommitList{Messages: pull.commits}, nil); err != nil {
 		t.Fatalf("complete #%d with the text fetched before the edit: %v", number, err)
 	}
 	m.credited(number, "the completion", m.issues.own)

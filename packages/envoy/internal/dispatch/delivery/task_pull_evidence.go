@@ -50,7 +50,7 @@ func (a *Attributor) ReadOriginalTaskPull(ctx context.Context, pool *store.Pool,
 		head.CheckedAt = nil
 	}
 	if attributed.complete {
-		facts.CommitMessages, facts.commits = attributed.messages, attributed.commits
+		facts.CommitMessages, facts.commits = attributed.list.Messages, attributed.commits
 		head.attributionCheck = &headAttributionCheck{attributor: a, facts: facts, headRepo: headRepo}
 	}
 	return head, nil

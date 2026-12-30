@@ -515,12 +515,12 @@ func TestFetchCommitMessagesAsksForATokenPerPage(t *testing.T) {
 		}
 		mustEncode(t, w, commits)
 	})
-	messages, err := fetchCommitMessages(t.Context(), clock.Real(), fake.newTestClient(), "acme", "widgets", 7)
+	list, err := fetchCommitMessages(t.Context(), clock.Real(), fake.newTestClient(), "acme", "widgets", 7)
 	if err != nil {
 		t.Fatalf("fetchCommitMessages across a token's expiry: %v", err)
 	}
-	if len(messages) != 105 || expired.Load() != 0 {
-		t.Fatalf("read %d commit messages, want 105; %d requests carried an expired token, want none", len(messages), expired.Load())
+	if len(list.Messages) != 105 || expired.Load() != 0 {
+		t.Fatalf("read %d commit messages, want 105; %d requests carried an expired token, want none", len(list.Messages), expired.Load())
 	}
 }
 
@@ -558,8 +558,9 @@ func TestCommitMessageReadsAsksGitHubOnceForEachKey(t *testing.T) {
 		{number: 8, refused: true},
 	} {
 		read := func() ([]string, error) {
-			return memo.readAt(t.Context(), clock.Real(), client, token, "acme", "widgets", row.number,
+			list, err := memo.readAt(t.Context(), clock.Real(), client, token, "acme", "widgets", row.number,
 				commitHead{sha: "head", base: "main", baseRead: true})
+			return list.Messages, err
 		}
 		first, firstErr := read()
 		if !slices.Equal(first, row.want) || (firstErr != nil) != row.refused {

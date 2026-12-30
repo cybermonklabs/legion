@@ -216,6 +216,7 @@ go_test(
         "close_facts_test.go",
         "commit_held_test.go",
         "commit_id_forms_test.go",
+        "commit_list_read_test.go",
         "commit_pull_holds_test.go",
         "commit_pull_reads_test.go",
         "conclusion_readers_test.go",

@@ -533,12 +533,18 @@ var ErrCommitPageUndecodable = errors.New("decode commits")
 // included but not a token mint that failed before it.
 // FirstPageOnly is true only for a nonempty list whose commits all came from its first page:
 // an empty continuation probe counts in Pages but cannot mix commits from another head.
+// Cut is that GitHub or the read's page limit left out commits: a pull request's own list holds as
+// many as GitHub lists of any pull request (pullRequestCommitsListed), or a comparison fewer than
+// the total GitHub names. A pull request of exactly that many commits reads as cut.
 type CommitList struct {
 	Messages      []string
 	Last          string
 	Pages         int
 	FirstPageOnly bool
+	Cut           bool
 }
+
+const pullRequestCommitsListed = 250
 
 type listedCommit struct {
 	SHA    string `json:"sha"`
@@ -557,12 +563,14 @@ func (l *CommitList) add(commits []listedCommit) {
 // PullRequestCommits reads the commits GitHub lists for pull request number, the commits of its
 // current head, at most maxPages pages of 100.
 func (c *Client) PullRequestCommits(ctx context.Context, owner, repo string, number, maxPages int, limit int64, token func() (string, error), retry PageRetry) (CommitList, error) {
-	return c.readCommits(ctx, RepoPath(owner, repo)+fmt.Sprintf("/pulls/%d/commits", number), fmt.Sprintf("PR #%d", number), maxPages, limit, token, retry,
+	list, err := c.readCommits(ctx, RepoPath(owner, repo)+fmt.Sprintf("/pulls/%d/commits", number), fmt.Sprintf("PR #%d", number), maxPages, limit, token, retry,
 		func(body []byte) ([]listedCommit, error) {
 			var commits []listedCommit
 			err := json.Unmarshal(body, &commits)
 			return commits, err
 		})
+	list.Cut = len(list.Messages) >= pullRequestCommitsListed
+	return list, err
 }
 
 // CompareCommits reads the commits of head that base does not hold, GitHub's three-dot comparison
@@ -572,14 +580,19 @@ func (c *Client) PullRequestCommits(ctx context.Context, owner, repo string, num
 // for pages, and answers at most 250 commits otherwise.
 func (c *Client) CompareCommits(ctx context.Context, owner, repo, base, head string, maxPages int, limit int64, token func() (string, error), retry PageRetry) (CommitList, error) {
 	path := RepoPath(owner, repo) + "/compare/" + url.PathEscape(base) + "..." + url.PathEscape(head)
-	return c.readCommits(ctx, path, base+"..."+head, maxPages, limit, token, retry,
+	total := 0
+	list, err := c.readCommits(ctx, path, base+"..."+head, maxPages, limit, token, retry,
 		func(body []byte) ([]listedCommit, error) {
 			var comparison struct {
 				Commits []listedCommit `json:"commits"`
+				Total   int            `json:"total_commits"`
 			}
 			err := json.Unmarshal(body, &comparison)
+			total = comparison.Total
 			return comparison.Commits, err
 		})
+	list.Cut = len(list.Messages) < total
+	return list, err
 }
 
 func (c *Client) readCommits(ctx context.Context, path, what string, maxPages int, limit int64, token func() (string, error), retry PageRetry, decode func([]byte) ([]listedCommit, error)) (CommitList, error) {
