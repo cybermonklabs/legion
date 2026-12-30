@@ -282,12 +282,12 @@ export function useDraftUploadWithCounter<Draft = void>({
     owner: ArtifactOwner,
     draft: Draft,
     uploadSource?: UploadSource,
-    press = upload.mutate
+    ending?: unknown
   ): Promise<void> => {
     add(files.length, draft);
     for (const file of files) {
       const base = await captureUploadBase(owner, file);
-      press({ base, draft, file, owner, uploadSource });
+      upload.anew({ base, draft, file, owner, uploadSource }, ending);
     }
   };
   const take = (
@@ -334,7 +334,7 @@ export function useDraftUploadWithCounter<Draft = void>({
           ? upload.stopped((variables) => variables === last)
           : undefined;
         if (stopped === undefined) {
-          void send([last.file], last.owner, last.draft, last.uploadSource, upload.anew);
+          void send([last.file], last.owner, last.draft, last.uploadSource, upload.error);
           return;
         }
         add(1, last.draft);
@@ -401,6 +401,7 @@ export interface ArtifactUpload {
   confirm(): void;
   dropTarget: ArtifactDropTarget;
   error: unknown;
+  errorPassed: boolean;
   fileInputRef: RefObject<HTMLInputElement | null>;
   isError: boolean;
   isPending: boolean;
@@ -449,7 +450,9 @@ export function useArtifactUpload(
   const [{ file: pendingFile, summary }, setStaged] = useState(NOTHING_STAGED);
   const setSummary = (value: string) => setStaged(({ file }) => ({ file, summary: value }));
   const [isDragging, setIsDragging] = useState(false);
+  const [passedError, setPassedError] = useState<Error | null>(null);
   const chosenBase = useRef<Promise<UploadBase> | undefined>(undefined);
+  const pressedFile = useRef<File | undefined>(undefined);
   const pressGuard = useSubmitGuard();
   const upload = useKeyedWrite<UploadResult, UploadPress, WritePress>({
     method: "POST",
@@ -481,8 +484,8 @@ export function useArtifactUpload(
       : upload.stopped((variables) => variables.file === pendingFile);
   const send = async (file: File, base: UploadBase | Promise<UploadBase>): Promise<void> => {
     const said = summary.trim();
-    const press = upload.variables?.file === file ? upload.anew : upload.mutate;
-    press({ base: await base, file, name, summary: said === "" ? undefined : said });
+    const ending = upload.variables?.file === file ? upload.error : undefined;
+    upload.anew({ base: await base, file, name, summary: said === "" ? undefined : said }, ending);
   };
   const receive = (file: File | undefined) => {
     if (file === undefined || refusal !== null) {
@@ -494,7 +497,10 @@ export function useArtifactUpload(
       void send(file, base);
     } else {
       chosenBase.current = base;
-      setStaged((current) => ({ file, summary: upload.isPending ? "" : current.summary }));
+      const pressed = pressedFile.current;
+      pressedFile.current = undefined;
+      setPassedError(upload.error);
+      setStaged((current) => ({ file, summary: current.file === pressed ? "" : current.summary }));
     }
   };
 
@@ -510,6 +516,7 @@ export function useArtifactUpload(
         return;
       }
       pressGuard.guard(() => {
+        pressedFile.current = file;
         const stopped = upload.stopped((variables) => variables.file === file);
         const chosen = chosenBase.current;
         chosenBase.current = undefined;
@@ -535,6 +542,7 @@ export function useArtifactUpload(
       },
     },
     error: upload.error,
+    errorPassed: upload.error !== null && upload.error === passedError,
     fileInputRef,
     isError: upload.isError,
     isPending: upload.isPending,
@@ -665,10 +673,11 @@ export function ArtifactUploadStatus({ upload }: { upload: ArtifactUpload }): Re
     );
   }
   if (upload.isError) {
-    if (upload.pendingFile !== null && !staged) return null;
+    if (upload.pendingFile !== null && !staged && upload.errorPassed) return null;
+    const name = staged ? undefined : upload.refusedFile?.name;
     const stopped = endedUnseen(upload)
       ? stoppedWriteNote(
-          "the upload",
+          name ? `the upload of ${name}` : "the upload",
           "stored",
           staged
             ? { again: "Upload", method: upload.method, stopped: upload.error }
@@ -679,7 +688,7 @@ export function ArtifactUploadStatus({ upload }: { upload: ArtifactUpload }): Re
       : undefined;
     return (
       <p className={`w-full wrap-anywhere text-sm ${dangerText}`} role="alert">
-        {stopped ?? uploadErrorMessage(upload.error)}
+        {stopped ?? `${name ? `${name}: ` : ""}${uploadErrorMessage(upload.error)}`}
       </p>
     );
   }
