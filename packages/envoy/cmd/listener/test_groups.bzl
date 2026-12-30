@@ -43,6 +43,7 @@ def listener_notice_previous(name):
             ["patch --batch --forward --fuzz=0 -p1 -d \"$$work\" < $(location %s)" % patch] +
             ["cp \"$$work/%s\" $(location %s_restored/%s)" % (source, name, source) for source in restored],
         ),
+        tags = ["no-remote-exec"],
     )
     go_library(
         name = name + "_lib",

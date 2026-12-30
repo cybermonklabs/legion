@@ -70,6 +70,7 @@ def apply_control(ctx, patch, files, source_repo = ""):
         inputs = patched.keys() + [patch],
         outputs = patched.values(),
         env = {"PATH": "/usr/bin:/bin"},
+        execution_requirements = {"no-remote-exec": "1"},
         mnemonic = "ControlPatch",
         progress_message = "Applying control %s for %s" % (control, ctx.label),
     )
