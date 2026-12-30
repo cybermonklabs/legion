@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/testforeigndelivery"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
@@ -809,7 +810,7 @@ func TestRunnerConsumerUsesDispatchGrantWithoutDelete(t *testing.T) {
 		t.Fatal(err)
 	}
 	seed, public := testnats.User(t)
-	grant := natsgrant.Dispatch("runner-consumer-test")
+	grant := natsgrant.Dispatch("runner-consumer-test", natslayout.StoreAccountWords())
 	server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.Grant{
 		Publish:   testnats.GrantRules{Allow: grant.Publish, Deny: grant.PublishDeny},
 		Subscribe: testnats.GrantRules{Allow: grant.Subscribe, Deny: grant.SubscribeDeny},

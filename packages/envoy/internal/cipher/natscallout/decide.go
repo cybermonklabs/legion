@@ -160,11 +160,11 @@ func credentialKind(req Request) string {
 func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 	switch entry.Kind {
 	case config.NATSDispatch:
-		return withPublish(natsgrant.Dispatch(entry.MachineID), natsgrant.PrivateProjectsWrite())
+		return withPublish(natsgrant.Dispatch(entry.MachineID, natslayout.StoreAccountWords()), natsgrant.PrivateProjectsWrite())
 	case config.NATSListener:
-		return withPublish(natsgrant.Listener(entry.MachineID), natsgrant.PrivateProjectsRead())
+		return withPublish(natsgrant.Listener(entry.MachineID, natslayout.StoreAccountWords()), natsgrant.PrivateProjectsRead())
 	case config.NATSWebhookListener:
-		return withPublish(natsgrant.WebhookListener(entry.MachineID), natsgrant.PrivateProjectsRead())
+		return withPublish(natsgrant.WebhookListener(entry.MachineID, natslayout.StoreAccountWords()), natsgrant.PrivateProjectsRead())
 	case config.NATSIntakeReceiver:
 		return natsgrant.IntakeReceiver()
 	case config.NATSBrokerWake:
