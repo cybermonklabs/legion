@@ -1499,7 +1499,6 @@ export function ProofDocument({
               <AskBlockCard
                 ask={blockAsks.find((candidate) => candidate.block_id === blockId)}
                 host={host}
-                hostedCard={hostedBlockCard}
                 inBody={false}
                 key={host.key}
                 owner={blockOwner}
