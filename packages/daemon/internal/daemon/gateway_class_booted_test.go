@@ -218,22 +218,9 @@ func (r *markBoot) waitRecorded(key string) {
 	})
 }
 
-const stateChangedWhileReading = `{"error":"state changed while reading"}`
-
 func (r *markBoot) readState() (api.State, bool) {
 	r.t.Helper()
-	status, body := r.d.request(http.MethodGet, "/legion/v1/state", nil, true)
-	if status == http.StatusServiceUnavailable && strings.TrimSpace(string(body)) == stateChangedWhileReading {
-		return api.State{}, false
-	}
-	if status != http.StatusOK {
-		r.t.Fatalf("GET the state = %d; body %s", status, body)
-	}
-	var state api.State
-	if err := json.Unmarshal(body, &state); err != nil {
-		r.t.Fatalf("decode the state %s: %v", body, err)
-	}
-	return state, true
+	return r.d.readState(true)
 }
 
 func (r *markBoot) state() api.State {

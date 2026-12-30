@@ -948,6 +948,14 @@ func TestTaskCustodyResumesOnlyTheIssueExplicitlyResumed(t *testing.T) {
 		oldSibling, newSibling, siblingTeam, oldNested)
 }
 
+func (q *taskIssueQueue) applyLifecycle(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint) (bool, error) {
+	change, fact, err := intake.ReadTaskIssueLifecycle(ctx, q.work.dispatch.IssueEvent, hint)
+	if err != nil {
+		return false, err
+	}
+	return q.applyLifecycleEvent(ctx, snapshot, hint, change, fact)
+}
+
 func TestTaskStopRequiresPersonTodoForARoot(t *testing.T) {
 	const root = "LEGION-896"
 	for _, tc := range []struct {

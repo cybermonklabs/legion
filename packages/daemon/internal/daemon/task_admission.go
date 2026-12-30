@@ -335,17 +335,23 @@ func (w *workflowRuntime) recordListedPriorities(ctx context.Context, tx pgx.Tx,
 	return nil
 }
 
-func (w *workflowRuntime) recordEventPriorities(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint) error {
+func (w *workflowRuntime) recordEventPriorities(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint, lifecycleFact *intake.DispatchIssue) error {
 	if !hint.Priority || !claim.KeyOfProject(w.dispatchProject, hint.Issue) {
 		return nil
 	}
-	fact, err := intake.ReadTaskIssueFact(ctx, w.dispatch.IssueEvent, hint)
-	if err != nil {
-		return err
-	}
-	issue, ok := fact.(intake.DispatchIssue)
-	if !ok {
-		return fmt.Errorf("Dispatch event %d of %s carries no issue", hint.Event, hint.Issue)
+	var issue intake.DispatchIssue
+	if lifecycleFact != nil {
+		issue = *lifecycleFact
+	} else {
+		fact, err := intake.ReadTaskIssueFact(ctx, w.dispatch.IssueEvent, hint)
+		if err != nil {
+			return err
+		}
+		var ok bool
+		issue, ok = fact.(intake.DispatchIssue)
+		if !ok {
+			return fmt.Errorf("Dispatch event %d of %s carries no issue", hint.Event, hint.Issue)
+		}
 	}
 	if snapshot.Revision > issue.Seq {
 		current, err := w.dispatch.IssueRow(ctx, hint.Issue)

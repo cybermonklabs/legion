@@ -1299,12 +1299,18 @@ const liveEventIDs = 1_000_001
 
 func (b *liveDispatch) storeNext(event map[string]any) (stored json.RawMessage, eventID string) {
 	b.t.Helper()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	stored, id := b.storeNextLocked(event)
+	return stored, fmt.Sprintf("dispatch-%d", id)
+}
+
+func (b *liveDispatch) storeNextLocked(event map[string]any) (json.RawMessage, int64) {
+	b.t.Helper()
 	key, _ := event["issue_key"].(string)
 	if project, _ := event["project"].(string); key == "" && project == "" {
 		b.t.Fatalf("store a Dispatch event that names neither an issue nor a project: %v", event)
 	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
 	id := b.nextEventIDLocked()
 	numbered := maps.Clone(event)
 	numbered["id"] = id
@@ -1313,7 +1319,7 @@ func (b *liveDispatch) storeNext(event map[string]any) (stored json.RawMessage, 
 		b.t.Fatalf("encode the Dispatch event of %s: %v", key, err)
 	}
 	b.putEvent(key, id, stored)
-	return stored, fmt.Sprintf("dispatch-%d", id)
+	return stored, id
 }
 
 func (b *liveDispatch) skipEventID() int64 {
