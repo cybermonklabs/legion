@@ -455,6 +455,10 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	// it (refuseChanged), before anything the body decides. The caller decides the rest on the values
 	// it answers and sends nothing of the values read before.
 	afterBody := func(slot string) (requests.AirlockSecret, bool) {
+		// MUTANT: the values the request started with are sent, with no read after its body.
+		if true {
+			return *secret, true
+		}
 		read := chosen
 		read.slot = slot
 		again, ok := s.valuesAfterBody(r, info, read, refuse)
