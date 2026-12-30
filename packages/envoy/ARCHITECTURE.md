@@ -759,8 +759,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - With no layout step, the hub's render and Cipher's placement are the single-account ones: the render declares no account and carries no step tag, and every client but the hold census's user sits in the account `BROKER_NATS_ACCOUNT` names.
 
 - At the step `session` a client sits in `$G` until `BROKER_NATS_OWN_ACCOUNT_KINDS` names its kind, and then in the kind's own account: `SESSION` for the sessions, `CLIENTS` for the listeners, Dispatch, the daemons and most services, and an account to itself for the others.
+  A kind may carry a moment there, at which all of it changes over or goes back: the auth service chooses the account by its own clock, and no login that it gives lasts beyond the moment, so the hub ends each of them there.
+  A session on the path `native` needs the sessions, the listener kinds and Dispatch in their own accounts, and one of them that goes back at a moment counts as gone from the auth service's start on.
   The users that the hub's file names stay in `$G`, and the operator and reader user of each other store account sit in that account and its reader account from the first day.
-  Whoever hears a message that no store keeps changes over before whoever sends it, so a setting that names a listener kind or Dispatch without `session` stops the auth service at its start.
+  Whoever hears a message that no store keeps changes over before whoever sends it, so a setting by which a listener kind or Dispatch has changed over without `session`, before or after any of its moments, stops the auth service at its start.
 
 - `$G` is the one account in which stores and programs stand together, so nothing in the declaration keeps a consumer that a client makes in `$G` from delivering into a store there; the server's own check does.
   A server that starts with other accounts beside `$G` gives `$G` its stores only if its entry says `jetstream: enabled`, and the render's own check refuses a text in which an account with stores lacks that line.
