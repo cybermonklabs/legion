@@ -217,7 +217,7 @@ func readEnrollment(path, file string) (string, error) {
 	return id, nil
 }
 
-var errSignInSelectionChanged = errors.New("the selected sign-in changed before the broker request")
+var errSignInSelectionChanged = errors.New("the selected sign-in changed")
 
 func signInSource(base cipheraddr.Address, passOver bool, stderr io.Writer, revision string) signerSource {
 	store := cipherclient.SignIns(homeGetenv)
