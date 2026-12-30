@@ -13,8 +13,10 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -329,6 +331,9 @@ func (s *server) stopSelectedTask(w http.ResponseWriter, r *http.Request, req Ta
 			s.writeFailure(w, r, http.StatusForbidden, "GRANT_REVOKED", grantRevoked)
 			return true
 		}
+		if s.stopNotTaken(w, r, req.Issue) {
+			return true
+		}
 		closed, err := client.CloseTaskRelease(ctx, req.Issue, slot.Key, dispatch.TaskReleaseClose{
 			TeamRun: slot.TeamRun, Attempt: slot.Attempt,
 		})
@@ -347,6 +352,23 @@ func (s *server) stopSelectedTask(w http.ResponseWriter, r *http.Request, req Ta
 		return true
 	}
 	s.writeRefusal(w, r, intake.TaskNotFound(req.Issue, req.Task, tasks))
+	return true
+}
+
+func (s *server) stopNotTaken(w http.ResponseWriter, r *http.Request, issue string) bool {
+	group, err := store.ReadOnly(r.Context(), s.pool, "read the experiment group of an issue whose task is stopped", func(ctx context.Context, tx pgx.Tx) (record.Assignment, error) {
+		rows, err := s.records.AssignmentsFor(ctx, tx, []string{issue})
+		return experiment.GroupOf(rows[issue]), err
+	})
+	if err != nil {
+		s.logRequestFailure(r, err, "api: read the experiment group of the issue whose task is stopped", "issue", issue)
+		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the experiment group of "+issue)
+		return true
+	}
+	if config.PlanGroup(group.Plan) != config.PlanGroupDefault {
+		return false
+	}
+	s.writeRefusal(w, r, intake.TaskNotStopped(issue, group))
 	return true
 }
 
