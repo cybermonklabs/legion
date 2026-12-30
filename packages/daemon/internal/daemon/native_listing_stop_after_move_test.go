@@ -69,6 +69,71 @@ func (r listedProofRig) mirrorBlocker(blocker string) {
 	}
 }
 
+func (r listedProofRig) mirrored() string {
+	r.t.Helper()
+	var status string
+	if err := r.w.pool.QueryRow(context.Background(), `select coalesce((select status from dispatch_issues where key = $1), '')`, writeChild).Scan(&status); err != nil {
+		r.t.Fatalf("read the mirrored status of %s: %v", writeChild, err)
+	}
+	return status
+}
+
+type listedProofHistory struct {
+	dispatch.Client
+	mu     sync.Mutex
+	calls  int
+	during func()
+	pages  []func(dispatch.EventPage) (dispatch.EventPage, error)
+}
+
+func (h *listedProofHistory) EventsPage(ctx context.Context, key string, after int64) (dispatch.EventPage, error) {
+	page, err := h.Client.EventsPage(ctx, key, after)
+	if key != writeChild || err != nil {
+		return page, err
+	}
+	h.mu.Lock()
+	call := h.calls
+	h.calls++
+	h.mu.Unlock()
+	if call == 0 && h.during != nil {
+		h.during()
+	}
+	if call < len(h.pages) {
+		return h.pages[call](page)
+	}
+	return page, nil
+}
+
+func listedProofPage(page dispatch.EventPage, keep func(int64) bool) (dispatch.EventPage, error) {
+	kept := dispatch.EventPage{Last: page.Last, More: page.More}
+	for _, raw := range page.Events {
+		var head struct {
+			Seq int64 `json:"seq"`
+		}
+		if err := json.Unmarshal(raw, &head); err != nil {
+			return dispatch.EventPage{}, err
+		}
+		if keep(head.Seq) {
+			kept.Events = append(kept.Events, raw)
+		}
+	}
+	return kept, nil
+}
+
+func listedProofWithout(seq int64) func(dispatch.EventPage) (dispatch.EventPage, error) {
+	return func(page dispatch.EventPage) (dispatch.EventPage, error) {
+		return listedProofPage(page, func(at int64) bool { return at != seq })
+	}
+}
+
+func listedProofThrough(seq int64, more bool) func(dispatch.EventPage) (dispatch.EventPage, error) {
+	return func(page dispatch.EventPage) (dispatch.EventPage, error) {
+		kept, err := listedProofPage(page, func(at int64) bool { return at <= seq })
+		kept.Last, kept.More = seq, more
+		return kept, err
+	}
+}
+
 func listedProofComment(seq int64) json.RawMessage {
 	return issueEvent(writeChild, seq, "message.created", listedProofPerson, map[string]any{"body": "a note"})
 }
@@ -452,11 +517,18 @@ func TestAStopNoticeToADoneIssueWaitsOnlyForAMoveItsRecordHasNotTaken(t *testing
 		t.Parallel()
 		r := newListedProofRig(t, moveThenNotice(), done)
 		r.listOnly(5, false, writeChild)
-		if pending := r.child(); pending.LastDispatchSeq != done.LastDispatchSeq || pending.Generation != done.Generation || !r.retainedWork().Settle {
-			t.Fatalf("%s after the listing at 5 = cursor %d, generation %d, retained work owed %t; want the move at 5 left to the admission pass",
-				writeChild, pending.LastDispatchSeq, pending.Generation, r.retainedWork().Settle)
+		if pending := r.child(); pending.LastDispatchSeq != done.LastDispatchSeq || pending.Generation != done.Generation || !r.retainedWork().Settle || r.mirrored() != "todo" {
+			t.Fatalf("%s after the listing at 5 = cursor %d, generation %d, retained work owed %t, mirrored at %q; want the move at 5 left to the admission pass and the mirror at todo",
+				writeChild, pending.LastDispatchSeq, pending.Generation, r.retainedWork().Settle, r.mirrored())
 		}
 		r.notice(6)
+		if got := r.child(); got.StoppedBy != listedProofSource || got.StopSeq != 6 || got.Generation != done.Generation || got.LastDispatchSeq != done.LastDispatchSeq ||
+			got.ReadmittedSeq != 0 || r.starts() != 0 || r.receipt() != 9 || !r.taken(6) {
+			t.Fatalf("%s after its notice at 6 = stopped by %q at %d, generation %d, cursor %d, re-admitted at %d, %d start rows, receipt %d, notice at 6 taken %t; "+
+				"want generation %d held by %s at its notice at 6 at once, at cursor %d, with no readmission and no start",
+				writeChild, got.StoppedBy, got.StopSeq, got.Generation, got.LastDispatchSeq, got.ReadmittedSeq, r.starts(), r.receipt(), r.taken(6),
+				done.Generation, listedProofSource, done.LastDispatchSeq)
+		}
 		r.settle()
 		testwait.Eventually(t, "the issue worker runs what the admission pass hands it", idle(r))
 		for _, after := range []string{"the admission pass", "the listing at 7"} {
@@ -496,4 +568,74 @@ func TestAStopNoticeToADoneIssueWaitsOnlyForAMoveItsRecordHasNotTaken(t *testing
 				writeChild, got.StoppedBy, got.Generation, moved.Generation, endSessionRows(t, r.w, writeChild), ends, r.taken(6), r.queue.owesRetry())
 		}
 	})
+
+	t.Run("the record takes a done observation at 4 while the notice at 6 reads its history", func(t *testing.T) {
+		t.Parallel()
+		r := newListedProofRig(t, moveThenNotice(), done)
+		r.w.dispatch = &listedProofHistory{Client: r.w.dispatch, during: func() {
+			if _, err := r.w.pool.Exec(t.Context(), `update issues set last_dispatch_seq = 4 where key = $1`, writeChild); err != nil {
+				t.Errorf("commit the done observation of %s at 4: %v", writeChild, err)
+			}
+		}}
+		waited(t, r, 6)
+		if got := r.child(); got.LastDispatchSeq != 4 {
+			t.Fatalf("%s after its notice at 6 = cursor %d; want the done observation at 4 taken while the notice read its history", writeChild, got.LastDispatchSeq)
+		}
+		r.listing(5, false)
+		r.listing(7, false)
+		held(t, r, "the listings at 5 and 7", done.Generation+1, false)
+	})
+
+	t.Run("a listing at 5 re-admits it while the notice at 6 reads its history", func(t *testing.T) {
+		t.Parallel()
+		r := newListedProofRig(t, moveThenNotice(), done)
+		r.w.dispatch = &listedProofHistory{Client: r.w.dispatch, during: func() { r.listing(5, false) }}
+		r.notice(6)
+		held(t, r, "its notice at 6", done.Generation+1, false)
+	})
+
+	t.Run("a person's todo at 7 re-admits it while the notice at 6 reads its history", func(t *testing.T) {
+		t.Parallel()
+		r := newListedProofRig(t, []json.RawMessage{
+			listedProofMove(3, listedProofPerson, record.DoneStatus, false),
+			listedProofComment(4),
+			listedProofMove(5, dispatch.Actor{Kind: "session", ID: "a-session"}, "in_progress", false),
+			listedProofNotice(6, 9),
+			listedProofMove(7, listedProofPerson, "todo", false),
+		}, done)
+		r.w.dispatch = &listedProofHistory{Client: r.w.dispatch, during: func() { r.listing(7, false) }}
+		r.notice(6)
+		if got := r.child(); got.StoppedBy != "" || got.Generation != done.Generation+1 || got.ReadmittedSeq != 7 || !r.taken(6) || r.queue.owesRetry() {
+			t.Fatalf("%s after its notice at 6 = stopped by %q, generation %d, re-admitted at %d, notice taken %t, a retry owed %t; want the run the person's todo at 7 opened (generation %d), the notice outdated by it",
+				writeChild, got.StoppedBy, got.Generation, got.ReadmittedSeq, r.taken(6), r.queue.owesRetry(), done.Generation+1)
+		}
+	})
+
+	failedPage := func(dispatch.EventPage) (dispatch.EventPage, error) {
+		return dispatch.EventPage{}, errors.New("dispatch: the read of the page timed out")
+	}
+	for _, tc := range []struct {
+		name  string
+		pages []func(dispatch.EventPage) (dispatch.EventPage, error)
+		fails bool
+	}{
+		{name: "the history before the notice has a gap at the move", pages: []func(dispatch.EventPage) (dispatch.EventPage, error){listedProofWithout(5)}, fails: true},
+		{name: "a short page of the history ends before the move", pages: []func(dispatch.EventPage) (dispatch.EventPage, error){listedProofThrough(4, false)}, fails: true},
+		{name: "a full page of the history reaches the move, and the page after it fails",
+			pages: []func(dispatch.EventPage) (dispatch.EventPage, error){listedProofThrough(5, true), failedPage}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newListedProofRig(t, moveThenNotice(), done)
+			r.w.dispatch = &listedProofHistory{Client: r.w.dispatch, pages: tc.pages}
+			err := r.queue.applyStopReached(t.Context(), intake.IssueHint{Issue: writeChild, Kind: intake.StopReachedEventType, Event: 1006, Revision: 6})
+			if got := r.child(); (err != nil) != tc.fails || got.StoppedBy != "" || got.Generation != done.Generation || r.taken(6) {
+				t.Fatalf("%s after its notice at 6 = error %v, stopped by %q, generation %d, notice taken %t; want the notice left untaken (an error: %t)",
+					writeChild, err, got.StoppedBy, got.Generation, r.taken(6), tc.fails)
+			}
+			if tc.fails {
+				waited(t, r, 6)
+			}
+		})
+	}
 }
