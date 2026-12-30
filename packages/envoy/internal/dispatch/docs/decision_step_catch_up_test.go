@@ -120,7 +120,7 @@ func previousBuildAnswer(ask, selected string) func(ctx context.Context, tx pgx.
 			return model.Event{}, err
 		}
 		return model.Event{Type: "ask.answered", Actor: catchUpAlice, Payload: model.AskAnsweredEventPayload{
-			AskEventPayload: model.NewAskEventPayload(answered, model.ReferenceChanges{}, ""),
+			AskEventPayload: model.NewAskEventPayload(answered.Wire(), model.ReferenceChanges{}, ""),
 		}}, nil
 	}
 }
@@ -161,7 +161,7 @@ func retractAsThisBuild(t *testing.T, database *store.Store, issue, ask string) 
 	}
 	appended, err := events.NewBroker().Append(ctx, tx, model.Event{
 		IssueKey: &issue, Type: "ask.resolved", Actor: SettlementActor,
-		Payload: model.NewAskEventPayload(retracted, model.ReferenceChanges{}, ""),
+		Payload: model.NewAskEventPayload(retracted.Wire(), model.ReferenceChanges{}, ""),
 	})
 	if err != nil {
 		t.Fatalf("append the ask.resolved: %v", err)

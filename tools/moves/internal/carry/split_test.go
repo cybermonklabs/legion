@@ -375,6 +375,7 @@ func runCarryCmd(t *testing.T, cmd *exec.Cmd) outcome {
 	})),
 		"HOME="+home,
 		"XDG_CONFIG_HOME="+filepath.Join(home, "config"),
+		"GOENV=off",
 		"XDG_STATE_HOME="+filepath.Join(home, "state"),
 		"XDG_CACHE_HOME="+filepath.Join(home, "cache"),
 	)

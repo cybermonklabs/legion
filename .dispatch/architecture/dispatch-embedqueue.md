@@ -9,6 +9,8 @@ depends_on:
   dispatch-platform: build
   dispatch-store: build
   dispatch-text: build
+  dispatch-upkeep: build
+  dispatch-versions: build
   envoy: build
   pgmigrate: build
 paths: [packages/envoy/internal/dispatch/embedqueue, packages/envoy/internal/dispatch/embed, packages/envoy/cmd/dispatch/settings_embedder.go, packages/envoy/cmd/dispatch/settings_embedder_test.go]

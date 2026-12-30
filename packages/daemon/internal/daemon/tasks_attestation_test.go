@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -266,14 +267,26 @@ Review the exact tested joined head.
 //nolint:paralleltest // intake.UseTestHooks sets the process's hooks.
 func TestTheDaemonStopsItsTaskConfirmationBeforeClosingItsStore(t *testing.T) {
 	r, _ := newTypedPlanRig(t)
-	held := make(chan context.Context, 1)
+	architect := r.token(claim.RoleArchitect)
+	// The architect's own first delivery refuses another while it is pending, and its confirmation is not
+	// the one this test holds.
+	r.worker(claim.RoleArchitect).awaitAlone(1)
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the architect to end its first turn", func() bool {
+		held := r.d.claim(architect)
+		return held.Pending == nil && !held.InTurn
+	})
+	type heldConfirmation struct {
+		ctx      context.Context
+		delivery string
+	}
+	held := make(chan heldConfirmation, 1)
 	cancelled := make(chan time.Time, 1)
 	release := make(chan struct{})
 	defer close(release)
-	restore := intake.UseTestHooks(intake.TestHooks{BeforeTransaction: func(ctx context.Context, _, _ string, fact intake.Fact) error {
+	restore := intake.UseTestHooks(intake.TestHooks{BeforeTransaction: func(ctx context.Context, _, eventID string, fact intake.Fact) error {
 		confirmed, ok := fact.(intake.TaskConfirmed)
-		if ok && confirmed.Issue == r.key && confirmed.Role == claim.RoleImplementer {
-			held <- ctx
+		if ok && confirmed.Issue == r.key && confirmed.Role == claim.RoleArchitect {
+			held <- heldConfirmation{ctx: ctx, delivery: strings.TrimPrefix(eventID, "task-confirmed:"+string(architect)+":")}
 			select {
 			case <-ctx.Done():
 				cancelled <- time.Now()
@@ -284,39 +297,20 @@ func TestTheDaemonStopsItsTaskConfirmationBeforeClosingItsStore(t *testing.T) {
 	}})
 	defer restore()
 
-	artifact := r.document("plan.md", `:::plan_task{#a role="implementer" merges="false"}
-Implement the change.
-:::
-`)
-	if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
-		t.Fatalf("register the shutdown test's native plan = %d %s, want 200", status, body)
+	// Dispatch confirms the launch of a plan's task. The daemon itself confirms only a task of no launch, as
+	// an operator's is.
+	if status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(architect)+"/deliver",
+		api.DeliverRequest{Task: "Look at the tree."}, true); status != http.StatusOK {
+		t.Fatalf("deliver the architect an operator's task = %d %s, want 200", status, body)
 	}
-	approveTypedPlan(r)
-	var worker *stepClaimant
-	var prompt shimwire.Prompt
-	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the native implementer's delivery", func() bool {
-		r.attach()
-		for _, c := range r.claims {
-			if c.issue != r.key || c.role != claim.RoleImplementer {
-				continue
-			}
-			select {
-			case prompt = <-c.prompts:
-				worker = c
-				return true
-			default:
-			}
-		}
-		return false
-	})
-	if worker.role != claim.RoleImplementer || prompt.DeliveryID == "" {
-		t.Fatalf("the first prompt was %+v for %s, want an implementer delivery", prompt, worker.role)
+	confirmation := testwait.Receive(t, "the architect's confirmation before its first store read", held)
+	if confirmation.delivery == "" {
+		t.Fatal("the held confirmation names no delivery")
 	}
-	ctx := testwait.Receive(t, "the implementer's confirmation before its first store read", held)
 	stopBegan := time.Now()
 	r.d.stop()
 	neededNoBudget(t, r.logs.String())
-	if err := ctx.Err(); err != context.Canceled {
+	if err := confirmation.ctx.Err(); err != context.Canceled {
 		t.Fatalf("the daemon stopped before cancelling its held task confirmation: %v", err)
 	}
 	cancelledAt := testwait.Receive(t, "the held confirmation to observe shutdown cancellation", cancelled)
@@ -327,7 +321,7 @@ Implement the change.
 	if stoppedAt == nil || cancelledAt.Truncate(time.Microsecond).After(*stoppedAt) {
 		t.Fatalf("the confirmation observed cancellation at %v, want it before the boot's store shutdown stamp %v", cancelledAt, stoppedAt)
 	}
-	if applied, err := r.confirmations.read(worker.token, prompt.DeliveryID); applied != 0 || err != nil {
+	if applied, err := r.confirmations.read(architect, confirmation.delivery); applied != 0 || err != nil {
 		t.Fatalf("the stopped daemon reported %d results (%v) for the cancelled confirmation", applied, err)
 	}
 }

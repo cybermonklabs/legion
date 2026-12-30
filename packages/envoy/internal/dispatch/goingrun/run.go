@@ -160,10 +160,13 @@ func Create(ctx context.Context, tx pgx.Tx, run NewRun, grant Grant) (Run, error
 	if err := writeGoingRunInteraction(ctx, tx, written.ID, run.Login, project, written.Conversation, written.CreatedAt); err != nil {
 		return Run{}, err
 	}
-	if _, err := tx.Exec(ctx, `
-		insert into going_run_grants (run_id, kind, login, generation, expires_at, token_id)
-		values ($1::uuid, $2, $3, $4, $5, $6::uuid)
-	`, written.ID, grant.Kind, grant.Login, grant.Generation, grant.Expires, grant.Token); err != nil {
+	if err := store.AsOwner(ctx, tx, store.OwnerRecordsGoingRunGrant, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
+			insert into going_run_grants (run_id, kind, login, generation, expires_at, token_id)
+			values ($1::uuid, $2, $3, $4, $5, $6::uuid)
+		`, written.ID, grant.Kind, grant.Login, grant.Generation, grant.Expires, grant.Token)
+		return err
+	}); err != nil {
 		return Run{}, fmt.Errorf("record the run's grant: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `select pg_notify($1, $2)`, RunsChannel, written.ID); err != nil {
