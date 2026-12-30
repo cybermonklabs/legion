@@ -21,23 +21,28 @@ export -f variant
 fault() { variant "$1" "s/^  pure val FAULT = \"none\"\$/  pure val FAULT = \"$1\"/" "$2"; }
 export -f fault
 # one FILE MODULE NAMES-REGEX: passed and failed runs by name, in one line each.
-one() { "$q" test "$1" --main "$2" --match "$3" --seed 0x91 --max-samples "${N:-1}" 2>&1; }
+# The runner gives the output out only at the end, so each command has a limit below the job's own.
+export LIMIT=${LIMIT:-1500}
+one() { timeout -k 10 "$LIMIT" "$q" test "$1" --main "$2" --match "$3" --seed 0x91 --max-samples "${N:-1}" 2>&1 || { local e=$?; [ $e -lt 124 ] || echo "STOPPED after $LIMIT seconds"; return $e; }; }
 export -f one
 
-# Each line of a table: fault, run, "red" or "green". The run must be red or green on the fault's copy.
-row() {
-  IFS=$'\t' read -r f run want <<< "$1"
+# Each line of a table: fault, run, "red" or "green", module. The run must be red or green on the fault's copy.
+# One call takes all runs of a fault and module, since each call reads and checks the whole file again.
+group() {
+  IFS=$'\t' read -r f mod <<< "$1"
   fault "$f" "$M" || { echo "BAD $f no copy"; return; }
-  out=$(one "$work/v/$f/way_a.qnt" "${MOD:-wayAReadService}" "^$run\$"); e=$?
-  if grep -qE "error: (parsing|typechecking)|QNT[0-4]" <<< "$out" && ! grep -qE '1 (passing|failed)' <<< "$out"; then got=broken
-  elif grep -q '1 failed' <<< "$out" && [ $e -ne 0 ]; then got=red
-  elif grep -q '1 passing' <<< "$out" && [ $e -eq 0 ]; then got=green
-  else got=none; fi
-  why=$(grep -oE 'QNT[0-9]+[^$]{0,120}' <<< "$out" | head -1)
-  [ "$got" = "$want" ] && echo "OK $f $run $got $why" || { echo "WRONG $f $run want=$want got=$got $why"; head -c 1500 <<< "$out"; }
+  rows=$(awk -F'\t' -v f="$f" -v m="$mod" '$1 == f && ($4 == "" ? "wayAReadService" : $4) == m {print $2 "\t" $3}' "$R")
+  out=$(one "$work/v/$f/way_a.qnt" "$mod" "^($(cut -f1 <<< "$rows" | paste -sd '|'))\$")
+  while IFS=$'\t' read -r run want; do
+    if grep -qE "^ *[0-9]+\) $run failed" <<< "$out"; then got=red
+    elif grep -qE "ok $run passed" <<< "$out"; then got=green
+    else got=none; fi
+    [ "$got" = "$want" ] && echo "OK $f $run $got" || echo "WRONG $f $run want=$want got=$got"
+  done <<< "$rows"
+  grep -oE '(QNT[0-9]+).{0,110}' <<< "$out" | sort | uniq -c | sed "s/^/ERRORS $f /" | head -4
 }
-export -f row
-table() { export M=$1; xargs -d '\n' -P "${P:-6}" -I{} bash -c 'row "$1"' _ {} < "$2" > "$work/table.out" 2>&1; sort "$work/table.out"; echo "rows=$(wc -l < "$2") ok=$(grep -c '^OK' "$work/table.out") wrong=$(grep -cE '^(WRONG|BAD)' "$work/table.out")"; [ "$(grep -c '^OK' "$work/table.out")" = "$(wc -l < "$2")" ]; }
+export -f group
+table() { export M=$1 R=$2; awk -F'\t' '{print $1 "\t" ($4 == "" ? "wayAReadService" : $4)}' "$2" | sort -u | xargs -d '\n' -P "${P:-6}" -I{} bash -c 'group "$1"' _ {} > "$work/table.out" 2>&1; sort "$work/table.out"; echo "rows=$(wc -l < "$2") ok=$(grep -c '^OK' "$work/table.out") wrong=$(grep -cE '^(WRONG|BAD)' "$work/table.out")"; [ "$(grep -c '^OK' "$work/table.out")" = "$(wc -l < "$2")" ]; }
 
 rig() { # FILE: the other modules' literal cases
   local bad=0 mod
@@ -51,12 +56,13 @@ single() { # FILE: cases of the two modes of single writes
   local bad=0 mode
   for mode in single single-own; do variant $mode "s/^  pure val MODE = \"batch\"\$/  pure val MODE = \"$mode\"/" "$1" || return 1
     echo "--- $mode"; one "$work/v/$mode/way_a.qnt" wayARuns 'CaseSingle$' || bad=1; done; return $bad; }
-search() { local main=$1 inv=$2; shift 2; "$q" run "$m" --main "$main" --invariant "$inv" --max-steps "${STEPS:-40}" --max-samples "${SAMPLES:-10000}" --seed "${SEED:-0x91}" "$@"; }
+search() { local main=$1 inv=$2; shift 2; timeout -k 10 "$LIMIT" "$q" run "$m" --main "$main" --invariant "$inv" --max-steps "${STEPS:-40}" --max-samples "${SAMPLES:-10000}" --seed "${SEED:-0x91}" "$@"; }
 
-step typecheck "$q" typecheck "$m" || exit 1
+step typecheck timeout -k 10 "$LIMIT" "$q" typecheck "$m" || exit 1
 new='^rs(SignInPresenceFirst|SignInStored|SignInChangedNoPresence|LateSignInAfterEnd|ListBetweenPresence|PresenceNotConfirmed|EndNotRenewed)CaseTest$'
 seen=(--witnesses 'rsg.signed != Set()' 'log.first.to(log.last).exists(q => rsOwnEnd(ent(q)))' 'rsg.signed.exists(x => rs.presence.keys().exists(s => rs.presence.get(s) == x._1 and rs.last.request.requestId == x._1 and Set("changed", "no_list").contains(rs.last.answer.status)))')
 for want in "$@"; do
+  [ $SECONDS -lt "${TOTAL:-5400}" ] || { echo "=== $want exit=not-started seconds=0"; rc=1; continue; }
   case $want in
     new) step new one "$m" wayAReadService "$new" || rc=1 ;;
     cases) step cases one "$m" wayAReadService '^rs.*CaseTest$' || rc=1 ;;
