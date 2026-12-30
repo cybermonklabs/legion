@@ -37,7 +37,7 @@ func ownerRulesOf(route core.ApiRoute) func(context.Context) context.Context {
 	}
 }
 
-var everyRouteOwnerRules = []store.OwnerRule{store.OwnerReadsAccess, store.OwnerFiltersIssueKeys}
+var everyRouteOwnerRules = []store.OwnerRule{store.OwnerReadsAccess, store.OwnerFiltersIssueKeys, store.OwnerRecordsSessionUse}
 
 func (s *server) reportsContextEnd(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {

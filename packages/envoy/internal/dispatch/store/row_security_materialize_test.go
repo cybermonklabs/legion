@@ -42,6 +42,7 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 			}
 			return RowSecuritySessionTuplesDownSQL()
 		}},
+		{"20261229080305_error_author_unmarked", RowSecurityErrorAuthorMarkSQL, RowSecurityErrorAuthorMarkDownSQL},
 	} {
 		for _, direction := range []string{"up", "down"} {
 			render := stage.up
@@ -55,6 +56,11 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 			matchContentMigration(t, "migrations/"+stage.name+"."+direction+".sql", sql)
 		}
 	}
+	rooms, err := RowSecurityDocumentRoomsSQL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	matchContentMigration(t, "migrations/20261229080306_doc_room_state_keys.up.sql", rooms)
 	matchCoverageStamps(t)
 	matchIssueListStamps(t)
 }

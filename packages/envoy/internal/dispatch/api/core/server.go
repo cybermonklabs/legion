@@ -840,6 +840,16 @@ func (s *Server) RecordedActor(r *http.Request, caller model.Actor, present bool
 	return caller.Recorded(), nil
 }
 
+func (s *Server) judgedActor(r *http.Request, caller model.Actor, present bool, supplied *model.Actor) (model.Actor, error) {
+	if !present {
+		var err error
+		if caller, err = s.JudgedSessionActor(r, caller, supplied); err != nil {
+			return model.Actor{}, err
+		}
+	}
+	return caller.Recorded(), nil
+}
+
 // credentialProvesSession is whether the request's credential proved a session of its own - a
 // broker-issued token, which the broker binds to one session - rather than a caller that must
 // name its session in the body.
@@ -872,6 +882,17 @@ func actScopes(credential *model.Credential) []string {
 }
 
 func (s *Server) BearerSessionActor(r *http.Request, authenticated model.Actor, supplied *model.Actor) (model.Actor, error) {
+	actor, err := s.JudgedSessionActor(r, authenticated, supplied)
+	if err != nil {
+		return model.Actor{}, err
+	}
+	if err := s.recordNamedSession(r.Context(), authenticated, actor.ID); err != nil {
+		return model.Actor{}, err
+	}
+	return actor, nil
+}
+
+func (s *Server) JudgedSessionActor(r *http.Request, authenticated model.Actor, supplied *model.Actor) (model.Actor, error) {
 	var q Queryer
 	if s.Deps.Store != nil {
 		q = s.Deps.Store.Pool
@@ -1273,6 +1294,11 @@ func (s *Server) actingPersonFrom(r *http.Request, actor model.Actor) (model.Act
 	if err != nil {
 		return model.Actor{}, err
 	}
+	if person.Act != nil && strings.TrimSpace(sent) != "" {
+		if err := s.recordNamedSession(r.Context(), actor, person.Act.Session); err != nil {
+			return model.Actor{}, err
+		}
+	}
 	if GoingMutation(r.Context()) != nil && actor.Act != nil && actor.Act.Agent == model.ActAgentCommandBar {
 		person.Act = actor.Act
 	}
@@ -1341,11 +1367,29 @@ func personActor(caller model.Actor, session string) model.Actor {
 }
 
 func (s *Server) ActSessionFromBody(w http.ResponseWriter, r *http.Request, actor model.Actor, supplied *model.Actor) (model.Actor, bool) {
-	acting, err := apiform.ActingSession(r.Context(), actor, supplied, s.mayNameSession)
+	acting, err := s.actingSession(r, actor, supplied)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 	}
 	return acting, err == nil
+}
+
+func (s *Server) actingSession(r *http.Request, actor model.Actor, supplied *model.Actor) (model.Actor, error) {
+	acting, err := apiform.ActingSession(r.Context(), actor, supplied, s.mayNameSession)
+	if err != nil {
+		return model.Actor{}, err
+	}
+	if acting.Act == nil || supplied == nil || supplied.Kind != "session" || strings.TrimSpace(supplied.ID) == "" {
+		return acting, nil
+	}
+	caller, _, ok := AdmittedCallerOf(r)
+	if !ok {
+		return model.Actor{}, ErrNoAdmittedCaller
+	}
+	if err := s.recordNamedSession(r.Context(), caller, acting.Act.Session); err != nil {
+		return model.Actor{}, err
+	}
+	return acting, nil
 }
 
 func ActSessionOf(ctx context.Context, q Queryer, actor model.Actor, supplied *model.Actor) (model.Actor, error) {
@@ -1736,7 +1780,7 @@ func (s *Server) PollClock() clock.Clock {
 	return clock.Real()
 }
 
-// begin opens a transaction of the shared pool. Under a boundedTransaction context it sets
+// begin opens a transaction of the shared pool. Under a BoundedTransaction context it sets
 // Postgres's limits before it answers (limitToTransactionBound), so they hold from before the
 // caller's first lock.
 func (s *Server) Begin(ctx context.Context) (pgx.Tx, error) {

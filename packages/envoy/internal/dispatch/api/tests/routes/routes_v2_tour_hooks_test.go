@@ -83,6 +83,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 				var before map[string]string
 				var proofsBefore map[apitest.DpopProof]bool
 				var ownersBefore map[string]bool
+				var sessionsBefore map[string]string
 				if write {
 					testserver.AwaitBackgroundWrites(t, tour.Served)
 					testserver.AwaitRelayAndOutboxIdle(t, tour.Database)
@@ -90,6 +91,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 						t.Fatalf("stamp the personal tokens' last use: %v", err)
 					}
 					before, proofsBefore, ownersBefore = apitest.DatabaseFingerprint(t, tour.Database), apitest.DpopProofRows(t, tour.Database), apitest.SessionOwnerRows(t, tour.Database)
+					sessionsBefore = apitest.AgentSessionRows(t, tour.Database)
 				}
 				response := tour.Serve(sending)
 				refusal := apitest.DecodeBody[core.QueryKeyUnknownBody](t, response)
@@ -100,7 +102,9 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 				if write {
 					testserver.AwaitBackgroundWrites(t, tour.Served)
 					testserver.AwaitRelayAndOutboxIdle(t, tour.Database)
-					for _, problem := range apitest.RefusedWriteProblems(before, apitest.DatabaseFingerprint(t, tour.Database),
+					after := apitest.DatabaseFingerprint(t, tour.Database)
+					apitest.AllowTheUseOf(tour.WriterSession(request), before, after, sessionsBefore, apitest.AgentSessionRows(t, tour.Database))
+					for _, problem := range apitest.RefusedWriteProblems(before, after,
 						proofsBefore, apitest.DpopProofRows(t, tour.Database), ownersBefore, apitest.SessionOwnerRows(t, tour.Database), proof, carried,
 						tour.ExpectedTie(request.As.Token)) {
 						t.Errorf("%s with an undeclared key %s", step.NameMethod(), problem)

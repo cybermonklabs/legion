@@ -130,6 +130,7 @@ go_test(
         "response_compression_test.go",
         "rewrite_define_hooks_test.go",
         "rewrite_define_test.go",
+        "room_state_keys_test.go",
         "room_state_test.go",
         "safe_delete_room_head_test.go",
         "safe_delete_test_hooks_test.go",

@@ -72,7 +72,7 @@ func (s *server) actsAsSession(r *http.Request, supplied *model.Actor) bool {
 	if !ok || human {
 		return false
 	}
-	_, err := s.BearerSessionActor(r, caller, supplied)
+	_, err := s.JudgedSessionActor(r, caller, supplied)
 	return err == nil
 }
 

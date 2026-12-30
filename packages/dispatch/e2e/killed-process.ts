@@ -44,6 +44,8 @@ export async function forgetKilledProcess(
       returning instance
     ), ranks as (
       delete from server_process_rank_lock_order r using removed where r.instance = removed.instance
+    ), recording as (
+      delete from server_process_session_recording s using removed where s.instance = removed.instance
     ), keywords as (
       delete from server_process_keyword_spec_vectors k using removed where k.instance = removed.instance
     )
