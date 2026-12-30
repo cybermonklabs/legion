@@ -59,9 +59,30 @@
 // The programs write their lines and records to standard error. A program's marks and the
 // listener's process records each come every 60 seconds, so the 5 minutes on each side hold some of
 // both: an entry kept after the day bounds the tail of a lifetime that still runs, and one kept
-// before the day shows a loss at its start. The log store keeps an entry for 30 days, so the copy
-// is made within that time. Where the day of empty_instance.sql is not the measured day, it has a
-// copy of its own.
+// before the day shows a loss at its start. The log store is the _Default Cloud Logging bucket of
+// the project that runs the envoy cluster. As read on 2026-12-21 it keeps an entry for 30 days, so
+// the copy is made within that time. Where the day of empty_instance.sql is not the measured day,
+// it has a copy of its own.
+//
+// # Event lines
+//
+// eventline/lines.go defines each line and its keys. These programs write them:
+//   - envoy.delivery: the listener, at each outcome of a delivery to a session or a role.
+//   - envoy.durable_ack: at each answer to the server for a message of a durable. The listener for
+//     listener-<machine> and listener-ci-repairs, Dispatch for its own durables, and the daemon for
+//     legion-go-<project>-*.
+//   - envoy.webhook: the listener or the intake receiver, at its answer to a webhook.
+//   - envoy.deregistration: the listener, at the answer of the session delete route.
+//   - envoy.session_start: the listener, at a registration that starts a session.
+//   - envoy.session_end: the listener, at a stop, where the reaper ends a session, and at the
+//     delete of the consumer of a session that lapsed.
+//   - envoy.role_send: the listener where a send enters, and Dispatch's outbox where it settles a
+//     role route.
+//   - envoy.jetstream_api_error: the listener, Dispatch, the intake receiver and the daemon, at a
+//     call that a server answers with an error. jetstream_api_errors.sql names the answers that get
+//     none.
+//   - envoy.mark: each of these four programs, first at its start and then every 60 seconds. The
+//     listener's first mark comes once its read of the role claims has ended.
 //
 // # Census records
 //
@@ -90,9 +111,11 @@
 //
 // At the rates of December 2026, a day has about 6 to 7 million lines and 1.9 million registration
 // records, about 8 GiB, which costs about $4. The lines of the durable dispatch-ci come on top:
-// about 2 million, 2 GiB and $1. The GKE logging agent keeps up with 100 KiB a second on each node.
-// At ten times the load, the listeners of one node can pass that, and the agent can then drop
-// lines. line_gaps.sql and record_gaps_tails.sql show such a loss within their limits.
+// about 2 million, 2 GiB and $1. Those of dispatch-ci-receipts and dispatch-ci-notifications are in
+// neither figure. The GKE logging agent keeps up with 100 KiB a second on each node. At ten times
+// the load, the cost is about $40 a day, and the listeners of one node can pass that rate, so that
+// the agent can drop lines. line_gaps.sql and record_gaps_tails.sql show such a loss within their
+// limits.
 //
 // # stream: the read of the day's part of the stream
 //
@@ -207,14 +230,16 @@
 // after the stream loses data.
 //
 // Three numbers come from the servers' metrics and stream information:
-//   - Messages stored each minute: at each minute's end, max by (stream_name)(nats_stream_last_seq)
-//     for ENVOY_NOTIFICATIONS, less the highest value of every earlier minute, and never below 0.
-//     It is never a rate of one series and never a sum across copies, since each copy of the stream
-//     has a series of its own. A minute with no fresh sample is unread, and the next read minute's
-//     rise covers both. The first minute takes the minute before the window as its baseline. A
-//     stream made again or restored is missed, and so is a purge past its end.
+//   - Messages stored each minute: at each minute's end, max by
+//     (stream_name)(nats_stream_last_seq{namespace="envoy",stream_name="ENVOY_NOTIFICATIONS"}),
+//     less the highest value of every earlier minute, and never below 0. It is never a rate of one
+//     series and never a sum across copies, since each copy of the stream has a series of its own.
+//     A minute with no fresh sample is unread, and the next read minute's rise covers both. The
+//     first minute takes the minute before the window as its baseline. A stream made again or
+//     restored is missed, and so is a purge past its end.
 //   - Connections an hour: the rise of each server's nats_varz_total_connections. A reconnect is a
-//     new connection there, so the number holds both.
+//     new connection there, so the number holds both. nats_varz_connections gives the connections
+//     that are open.
 //   - Writes to each key-value bucket: the rise of the last sequence of the bucket's stream.
 package queries
 
