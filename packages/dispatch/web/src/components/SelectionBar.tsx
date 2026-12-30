@@ -738,7 +738,7 @@ function DrawnBar({
   useFootInset(ref, atFoot, "page", roomProperty);
   useFloatEdges(ref, phone === undefined);
   const [more, setMore] = useState<"closed" | "notice" | "actions">("closed");
-  const overflowContent = useRef<HTMLDivElement>(null);
+  const overflowContent = useRef<HTMLDivElement | null>(null);
   const pendingOverflowPress = useRef<{
     selector: string;
     activate?: (button: HTMLElement) => void;
@@ -765,12 +765,28 @@ function DrawnBar({
     }),
     [more, overflowButton]
   );
-  useLayoutEffect(() => {
+  // The shared popover draws the panel's content through a portal, a pass after the panel opens,
+  // so a press asked for while the panel was closed waits until its content mounts.
+  const runPendingOverflowPress = useCallback(() => {
     const press = pendingOverflowPress.current;
-    if (press === null || more === "closed") return;
+    if (press === null || overflowContent.current === null) return;
     pendingOverflowPress.current = null;
     overflowButton(press.selector, press.activate);
-  }, [more, overflowButton]);
+  }, [overflowButton]);
+  const holdOverflowContent = useCallback(
+    (node: HTMLDivElement | null) => {
+      overflowContent.current = node;
+      runPendingOverflowPress();
+    },
+    [runPendingOverflowPress]
+  );
+  useLayoutEffect(() => {
+    if (more === "closed") {
+      pendingOverflowPress.current = null;
+      return;
+    }
+    runPendingOverflowPress();
+  }, [more, runPendingOverflowPress]);
   const overflowAction = phone?.overflowAction;
   const overflowActions = phone?.overflowActions;
   const overflowPress = useRef<{ id: string; press: WritePress; trigger: HTMLElement } | null>(
@@ -890,7 +906,7 @@ function DrawnBar({
               stacked
             >
               {(close) => (
-                <div className="contents" ref={overflowContent}>
+                <div className="contents" ref={holdOverflowContent}>
                   {hasPhoneNotice ? (
                     <p className={dangerText} role="alert">
                       {notice}
