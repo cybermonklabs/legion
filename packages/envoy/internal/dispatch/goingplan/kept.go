@@ -67,11 +67,48 @@ func observeKept(ctx context.Context, lookups Lookups, call goingapi.Call, opera
 			before, after = issueValues(&issue, shown.Fields), keptAfter(&issue, shown.Fields, call.Body)
 		}
 	}
+	if err := keptNamed(ctx, lookups, call.Body); err != nil {
+		return Observation{}, err
+	}
 	var err error
 	if shown.Before, err = json.Marshal(before); err != nil {
 		return Observation{}, err
 	}
 	return observationAfter(shown, after)
+}
+
+func keptNamed(ctx context.Context, lookups Lookups, body map[string]any) error {
+	var keys []string
+	name := func(value any) {
+		if key, ok := value.(string); ok {
+			keys = append(keys, key)
+		}
+		list, _ := value.([]any)
+		for _, item := range list {
+			if key, ok := item.(string); ok {
+				keys = append(keys, key)
+			}
+		}
+	}
+	for member, field := range keptMembers {
+		if field == "parent" || field == "blocked_by" {
+			name(body[member])
+		}
+	}
+	if rank, ok := body["rank"].(map[string]any); ok {
+		name(rank["before"])
+		name(rank["after"])
+	}
+	slices.Sort(keys)
+	for _, key := range slices.Compact(keys) {
+		if _, made := issueRef(key); made {
+			continue
+		}
+		if _, err := readPlanIssue(ctx, lookups, key); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func keptProject(ctx context.Context, lookups Lookups, call goingapi.Call) (string, error) {
@@ -109,7 +146,7 @@ func keptVisible(ctx context.Context, lookups Lookups, row Row, call goingapi.Ca
 	if item != row.Item || issue != row.Issue {
 		return refusal("the target does not exist or is not available to this person")
 	}
-	return nil
+	return keptNamed(ctx, lookups, call.Body)
 }
 
 func keptFields(body map[string]any) []string {
