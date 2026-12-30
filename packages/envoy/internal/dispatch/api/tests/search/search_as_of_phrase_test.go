@@ -136,6 +136,7 @@ const cutReadsBound = 1.5
 
 // phraseFilled is the full phrase corpus's template (searchcorpus.PhraseFilled). The case
 // requires a server restored from //bazel/postgres:search_corpus_snapshot (FromArchive).
+// The race copy writes a smaller corpus through its own test server, on the real clock.
 func phraseFilled(t *testing.T) storetest.Filled {
 	return searchcorpus.PhraseFilled(phraseServer(t), searchcorpus.WaitClock{})
 }

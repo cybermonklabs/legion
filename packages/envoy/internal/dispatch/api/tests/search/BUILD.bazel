@@ -43,6 +43,7 @@ go_test(
         "search_as_of_keyword_reads_test.go",
         "search_as_of_model_test.go",
         "search_as_of_oracle_test.go",
+        "search_as_of_phrase_race_test.go",
         "search_as_of_phrase_test.go",
         "search_as_of_posts_test.go",
         "search_as_of_reads_test.go",

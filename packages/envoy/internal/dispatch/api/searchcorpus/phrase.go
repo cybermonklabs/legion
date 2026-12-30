@@ -48,8 +48,8 @@ const (
 // PhraseWords are the words of the phrase the case searches for.
 var PhraseWords = [3]string{"copper", "lantern", "whistle"}
 
-// PhraseSizes is how much of the corpus a write writes. The measured case writes the full corpus
-// (PhraseFull).
+// PhraseSizes is how much of the corpus a write writes: the full corpus (PhraseFull), or the race
+// build's copy, which writes fewer of each.
 type PhraseSizes struct {
 	Chaff, Filler, EditsAfter int
 }
