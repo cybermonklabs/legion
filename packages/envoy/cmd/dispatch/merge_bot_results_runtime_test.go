@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/cirecord"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -434,56 +435,69 @@ func runtimeResultsWarmRecord(t *testing.T) {
 		})
 		return marker
 	}
-	passes := windowPasses()
-	steps := runtimeResultsStepsAfterFirstGroup(h.process.Output.String(), head)
-	wake()
-	testwait.Until(t, "the learned record dependencies to reach a completed judging pass", func() (withOutput[string], bool) {
-		alive()
-		count := windowPasses()
-		readSteps := runtimeResultsStepsAfterFirstGroup(h.process.Output.String(), head)
-		return readWith(fmt.Sprintf("passes=%d steps=%d", count, readSteps), h.process.Output), count > passes && readSteps >= steps+2
-	})
+	// A pass commits its answer before it logs its end, so the first end after a wake can be of a pass
+	// that read the window before the wake. The pass of the second end began after the first end.
+	wholePass := func(what string) {
+		t.Helper()
+		for range 2 {
+			passes := windowPasses()
+			wake()
+			testwait.Until(t, "a window pass that began after "+what, func() (withOutput[string], bool) {
+				alive()
+				count := windowPasses()
+				return readWith(fmt.Sprintf("passes=%d want more than %d", count, passes), h.process.Output), count > passes
+			})
+		}
+	}
+	wholePass("the first passing answer")
 	judged := len(passLines())
 	before = botRecordsPasses("the pass that learned the record dependencies", judged)
-	passes = windowPasses()
-	wake()
-	testwait.Until(t, "a quiet window pass to reuse the warmed answer", func() (withOutput[string], bool) {
-		alive()
-		count := windowPasses()
-		return readWith(fmt.Sprintf("passes=%d", count), h.process.Output), count > passes
-	})
+	wholePass("the learned record dependencies")
 	quietLines := len(passLines())
 	stable := botRecordsPasses("the quiet pass", quietLines)
 	quiet := quietLines - judged
 	h.assert("warm-record-quiet-answer", check, nil, stable == before && quiet == 0,
 		fmt.Sprintf("judgement before=%d after a quiet pass=%d; judging passes during it=%d", before, stable, quiet))
 
-	output := h.process.Output.String()
-	readStart := len(output)
+	readStart := len(h.process.Output.String())
 	written := h.failRecordedRun(3, "go-checks")
 	h.t.Logf("warm-record-write: folded_pr=3 head=%s judgement_before=%d run=%d", head, before, written.CheckRunID)
-	wake()
 	runtimeWrite(t, h.trace+"/warm-record-write.json", runtimeJSON(t, map[string]any{
 		"record": cirecord.RevisionKey(runtimeOwner, runtimeName, "3", head), "observation": written, "judgement_before": before,
 	}))
-	steps = runtimeResultsStepsAfterFirstGroup(output, head)
-	var after int64
-	var changed bool
-	lastWake := steps
-	testwait.Until(t, "a changed window judgement after the folded record write, or ten gate reads at #1's head", func() (withOutput[string], bool) {
-		alive()
-		var err error
-		after, err = records.LatestJudgement(t.Context(), runtimeRepo)
-		output := h.process.Output.String()
-		plan := planAt(output[readStart:], lower)
-		changed = err == nil && after > before && plan["conclusion"] == "failure" && plan["title"] == "Held by #1"
-		if readSteps := runtimeResultsStepsAfterFirstGroup(output, head); !changed && readSteps > lastWake {
-			lastWake = readSteps
-			wake()
+	testwait.Until(t, "Dispatch's watch of the CI records to be sent the write", func() (string, bool) {
+		consumers, err := envoybustest.ListConsumers(t.Context(), listings.conn, "KV_"+cievidence.BucketName)
+		if err != nil {
+			return err.Error(), false
 		}
-		return readWith(fmt.Sprintf("judgement=%d want greater than %d lower=%v error=%v", after, before, plan, err), h.process.Output),
-			changed || runtimeResultsStepsAfterFirstGroup(output, head) >= steps+runtimeResultsSteps
+		var watches []string
+		pending := uint64(0)
+		for _, info := range consumers {
+			if info.Config.HeadersOnly {
+				watches = append(watches, info.Name)
+				pending += info.NumPending
+			}
+		}
+		return fmt.Sprintf("watches of the records' revisions %v, writes not sent to them %d", watches, pending), len(watches) > 0 && pending == 0
 	})
+	wholePass("the folded record write")
+	after, changed := before, false
+	if len(passLines()) > quietLines || *mergeBotRuntimeControl != "results-warm-record-no-digest" {
+		passes := windowPasses()
+		wake()
+		testwait.Until(t, "the judgement of the folded record write", func() (withOutput[string], bool) {
+			alive()
+			var err error
+			after, err = records.LatestJudgement(t.Context(), runtimeRepo)
+			plan := planAt(h.process.Output.String()[readStart:], lower)
+			changed = err == nil && after > before && plan["conclusion"] == "failure" && plan["title"] == "Held by #1"
+			if count := windowPasses(); !changed && count > passes {
+				passes = count
+				wake()
+			}
+			return readWith(fmt.Sprintf("judgement=%d want greater than %d lower=%v error=%v", after, before, plan, err), h.process.Output), changed
+		})
+	}
 	h.expect("warm-record-rejudges-and-releases-rank", check, []string{"results-warm-record-no-digest"}, changed,
 		fmt.Sprintf("judgement %d -> %d; lower=%v", before, after, planAt(h.process.Output.String(), lower)))
 
