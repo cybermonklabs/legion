@@ -11,7 +11,7 @@ type ReferenceTarget struct {
 	Kind         string              `json:"kind"`
 	Name         string              `json:"name"`
 	Gone         bool                `json:"gone"`
-	Status       string              `json:"status,omitempty" description:"the issue's status, for a member naming an issue that is not gone"`
+	Status       string              `json:"status,omitempty" closedset:"issue_status" description:"the issue's status, for a member naming an issue that is not gone"`
 	Ambiguous    bool                `json:"ambiguous,omitempty"`
 	EditedAt     *time.Time          `json:"edited_at,omitempty"`
 	DeletedAt    *time.Time          `json:"deleted_at,omitempty"`

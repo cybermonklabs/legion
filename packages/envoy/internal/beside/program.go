@@ -118,7 +118,9 @@ func Run(ctx context.Context, s Settings) error {
 		l.say(one)
 	}
 	go l.mail.Run(ctx)
+	viewed := make(chan struct{})
 	go func() {
+		defer close(viewed)
 		if err := acprelay.Serve(ctx, l.hub, session, dial, s.Log); ctx.Err() == nil {
 			s.Log.Error("Dispatch cannot view the agent", "error", err)
 		}
@@ -126,7 +128,10 @@ func Run(ctx context.Context, s Settings) error {
 	go l.keepRegistered(ctx)
 	agent.link = l
 	close(agent.joined)
-	return <-ended
+	err = <-ended
+	// Dispatch still gets the agent's last words.
+	<-viewed
+	return err
 }
 
 func (s Settings) namesFile(session string) string {

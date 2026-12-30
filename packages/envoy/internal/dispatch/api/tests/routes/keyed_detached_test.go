@@ -47,7 +47,7 @@ func TestAKeyedWriteSlowerThanItsClientFinishesAndIsReplayed(t *testing.T) {
 	running := make(chan struct{})
 	release, releaseOnce := apitest.HeldUntilReleased(t)
 	options := testserver.TestServerOptions{Clock: clocktest.New(apitest.FakeClockEpoch)}
-	rig := newWritingRigWith(t, options, func(run int32, w http.ResponseWriter, r *http.Request, write rigWrite) {
+	rig := testserver.NewWritingRigWith(t, options, func(run int32, w http.ResponseWriter, r *http.Request, write testserver.RigWrite) {
 		if run == 1 {
 			close(running)
 			select {
@@ -406,7 +406,7 @@ func TestAKeyedCloseWhoseSettlementIsHeldOnTheIssuesOwnerLockEndsAtItsRunsBound(
 	fake := clocktest.New(apitest.FakeClockEpoch)
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Clock: fake, Settle: apitest.PastTheRun})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Closed while its owner lock is held", "Context\n")
-	apitest.SettleDocumentNow(t, deps.Docs.(*docs.Service), database, issue.PrimaryArtifactID)
+	apitest.SettleNow(t, deps.Docs.(*docs.Service), database, issue.PrimaryArtifactID)
 	ctx := context.Background()
 	if _, err := database.Pool.Exec(ctx,
 		`insert into doc_settlements_pending (artifact_id) values ($1)`, issue.PrimaryArtifactID); err != nil {
@@ -452,49 +452,32 @@ func TestAKeyedCloseWhoseSettlementIsHeldOnTheIssuesOwnerLockEndsAtItsRunsBound(
 	}
 }
 
-type closeCommitHold struct {
-	docs.API
-	joins     atomic.Int32
-	committed chan struct{}
-	release   chan struct{}
-}
-
-func (h *closeCommitHold) Join(ctx context.Context, tx pgx.Tx) (context.Context, *docs.Ledger) {
-	if h.joins.Add(1) == 2 {
-		close(h.committed)
-		<-h.release
-	}
-	return h.API.Join(ctx, tx)
-}
-
 func TestAKeyedCloseWhoseSweepIsHeldOnTheIssuesOwnerLockEndsAtItsRunsBound(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(apitest.FakeClockEpoch)
-	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Clock: fake, Settle: apitest.PastTheRun})
+	sweep := &apitest.StatementHook{Request: "the close", SQL: "select closed_at is not null from issues where key = $1"}
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Clock: fake, Settle: apitest.PastTheRun, Tracer: sweep})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Swept while its row is held", "Context\n")
-	apitest.SettleDocumentNow(t, deps.Docs.(*docs.Service), database, issue.PrimaryArtifactID)
+	apitest.SettleNow(t, deps.Docs.(*docs.Service), database, issue.PrimaryArtifactID)
 	ctx := context.Background()
-	hold := &closeCommitHold{API: deps.Docs, committed: make(chan struct{}), release: make(chan struct{})}
-	api.ServerDepsForTest(served).Docs = hold
-	releaseHold := sync.OnceFunc(func() { close(hold.release) })
-	testcleanup.Add(t, releaseHold)
+	held := make(chan pgx.Tx, 1)
+	sweep.Before = sync.OnceFunc(func() {
+		holder, err := database.Pool.Begin(ctx)
+		if err == nil {
+			err = store.LockOwner(ctx, holder, store.IssueOwner(issue.Key))
+		}
+		if err != nil {
+			t.Errorf("hold the issue's owner lock before the sweep: %v", err)
+		}
+		held <- holder
+	})
 
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		answered <- apitest.KeyedRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"status": "done"}, "alice", "close-swept")
+		answered <- apitest.KeyedRequest(t, sweep.On(handler), http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"status": "done"}, "alice", "close-swept")
 	}()
-	testwait.Receive(t, "the close to commit", hold.committed)
-	holder, err := database.Pool.Begin(ctx)
-	if err != nil {
-		releaseHold()
-		t.Fatalf("begin the holder's transaction: %v", err)
-	}
+	holder := testwait.Receive(t, "the close to commit and its sweep to begin", held)
 	defer func() { _ = holder.Rollback(ctx) }()
-	if err := store.LockOwner(ctx, holder, store.IssueOwner(issue.Key)); err != nil {
-		releaseHold()
-		t.Fatalf("hold the issue's owner lock: %v", err)
-	}
-	releaseHold()
 	apitest.WaitForDatabaseLocks(t, holder, 1)
 	bound := apitest.FakeClockEpoch.Add(contracts.IdempotencyRunLimit)
 	fake.AwaitArmedAt(t, "the close's run bound", bound)

@@ -146,7 +146,7 @@ func (h *Hub) hello() acp.InitializeResponse {
 			PromptCapabilities: h.program.AgentCapabilities.PromptCapabilities,
 			Meta: metaOf(legionacp.KeyExtensions, legionacp.ExtensionSet{
 				Version:  legionacp.Version,
-				Requests: []string{legionacp.KeyActingFor, legionacp.KeyAccess},
+				Requests: []string{legionacp.KeyAccess},
 				Update:   []string{legionacp.KeyLine, legionacp.KeyTurn},
 				Methods:  []string{legionacp.MethodAttach, legionacp.MethodSessionHistory},
 				Prompt:   []string{}, NewSession: []string{}, LoadSession: []string{}, Notifications: []string{},

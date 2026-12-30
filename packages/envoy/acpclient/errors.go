@@ -37,6 +37,9 @@ var (
 	// ErrIdle answers Steer where no turn runs. The agent consumed nothing, so the caller can
 	// send the same blocks with Prompt.
 	ErrIdle = errors.New("acpclient: no turn is running")
+	// ErrHeld answers Steer where the message may not start a turn either, as after a person's stop. The
+	// agent consumed nothing. Offer the message again when a turn begins or ends.
+	ErrHeld = errors.New("acpclient: the agent does not take the message now")
 	// ErrNeverTaken answers Prompt and Steer where Legion's launcher refuses the message for good: a
 	// person took it back, or it would put the agent into plan mode. A repeat gets the same answer.
 	ErrNeverTaken = errors.New("acpclient: the message never goes into the conversation")

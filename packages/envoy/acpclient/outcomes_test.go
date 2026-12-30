@@ -23,6 +23,8 @@ func TestSteerReadsEveryOutcome(t *testing.T) {
 	}{
 		{name: "injected", answer: `{"outcome":"injected"}`},
 		{name: "promptRequired", answer: `{"outcome":"promptRequired","reason":"noRunningTurn"}`, want: ErrIdle},
+		{name: "promptRequired without a reason", answer: `{"outcome":"promptRequired"}`, want: ErrIdle},
+		{name: "promptRequired, and a stop holds it", answer: `{"outcome":"promptRequired","reason":"stopped"}`, want: ErrHeld},
 		{name: "failed", answer: `{"outcome":"failed"}`, want: ErrSteerRefused},
 		{name: "startedNewTurn", answer: `{"outcome":"startedNewTurn"}`, want: ErrSteerStartedTurn},
 		{name: "one this package does not know", answer: `{"outcome":"queuedForLater"}`, want: ErrSteerUnknown},
@@ -49,7 +51,7 @@ func TestSteerReadsEveryOutcome(t *testing.T) {
 				t.Fatalf("Steer answered %q = %v, want %v", tc.answer, err, tc.want)
 			}
 			// Each name is its own: no other answer may read as this one.
-			for _, other := range []error{ErrIdle, ErrSteerRefused, ErrSteerStartedTurn, ErrSteerUnknown} {
+			for _, other := range []error{ErrIdle, ErrHeld, ErrSteerRefused, ErrSteerStartedTurn, ErrSteerUnknown} {
 				if other != tc.want && errors.Is(err, other) {
 					t.Errorf("Steer answered %q reads as %v as well as %v", tc.answer, other, tc.want)
 				}
