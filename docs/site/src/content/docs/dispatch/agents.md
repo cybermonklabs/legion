@@ -232,7 +232,8 @@ Each send gets a row above the broadcast box: `Queued`, `Sending to N…`, `Sent
 draft**, which puts the message and the selection back in the box. Once
 Dispatch has made the broadcast, its row says so at once, and then how its delivery stands:
 `Sent to N agents — delivering to N agents…` while recipients are still being reached, then
-`— delivered`, or `— not delivered to N` when some could not be.
+`Sent to N agents` alone, with `— not delivered to N agents` when some could not be reached. `Sent`
+says that Dispatch handed the message over, not that an agent has read it.
 
 A broadcast is sent the same way as a message to one agent: under one key, tried again until
 Dispatch confirms it, so it is made once however many tries reach Dispatch, and kept through a
