@@ -65,7 +65,9 @@ A job killed before it can upload anything has no record.
 An absent artifact or an artifact without `ci-failed-targets.json` means the result is unknown, not an empty failure list.
 
 Version 1 records `producer`, `run_id`, `head_sha` and `base_sha` (null if the job did not find a base).
-For the producer `github-actions`, `run_id` is `<repository>/<run ID>/<attempt>/<job>`; the parts of a push to `main` share it, and the artifact's name tells them apart.
+For the producer `github-actions`, `run_id` is `<repository>/<run ID>/<attempt>/<job><suffix>`.
+The suffix is everything after `bazel-bep` in the artifact name, or empty for `bazel-bep` itself.
+For example, on a push to `main`, the record in `bazel-bep-layout` has a `run_id` that ends in `/main-cache-layout`.
 Readers must match the producer, run and revision and reject versions they do not know.
 The reader rejects a stream whose Bazel `COMMIT_SHA` metadata disagrees with `head_sha`.
 `command` identifies `build` or `test`, or is null if that command did not start.
