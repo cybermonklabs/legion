@@ -16,6 +16,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/nats-io/nuid"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/consumernames"
@@ -123,6 +124,7 @@ type SessionConsumers struct {
 	pendingMu                  sync.Mutex
 	pending                    map[string]uint64
 	unansweredRequeues         map[string]unansweredRequeue
+	unansweredFilters          map[string]unansweredFilter
 	createFault                func(consumer string) error
 	updateFault                func(consumer string) error
 	deleteAnswerFault          func(consumer string) error
@@ -283,6 +285,7 @@ type SessionConsumerStart struct {
 	CreatedAt      time.Time
 	Created        bool
 	Updated        bool
+	OvertookUpdate bool
 	StartSeq       uint64
 	Gap            bool
 	Clamped        bool
@@ -349,8 +352,8 @@ func (s *SessionConsumers) startFor(name string, startSeq, kept uint64, wasStopp
 
 func (s *SessionConsumers) updateFound(ctx context.Context, sessionID, name string, info *jetstream.ConsumerInfo, filters []string) (SessionConsumerStart, error) {
 	s.setPendingStart(name, 0)
-	changed, err := s.update(ctx, sessionID, name, info, filters)
-	return SessionConsumerStart{Name: name, CreatedAt: info.Created, StartSeq: info.Config.OptStartSeq, AckFloor: ackFloor(info), Updated: changed}.withPrior(info), err
+	updated, err := s.update(ctx, sessionID, name, info, filters)
+	return SessionConsumerStart{Name: name, CreatedAt: info.Created, StartSeq: info.Config.OptStartSeq, AckFloor: ackFloor(info), Updated: updated.made, OvertookUpdate: updated.overtook}.withPrior(info), err
 }
 
 func (s *SessionConsumers) Prepare(ctx context.Context, sessionID string, subjects []string, startSeq, kept uint64, wasStopped bool) (SessionConsumerStart, *SessionConsumerCreate, error) {
@@ -492,6 +495,76 @@ func answeredOrTimedOut(err error) bool {
 		!errors.Is(err, ErrReconnecting) && !errors.Is(err, ErrRequestLostWithConnection)
 }
 
+const filterUpdateMark = "filter update "
+
+type unansweredFilter struct {
+	filters []string
+	mark    string
+}
+
+func (u unansweredFilter) shownBy(config jetstream.ConsumerConfig) bool {
+	if u.mark != "" {
+		return config.Description == u.mark
+	}
+	return slices.Equal(config.FilterSubjects, u.filters)
+}
+
+func (s *SessionConsumers) filterUnanswered(name string) unansweredFilter {
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	return s.unansweredFilters[name]
+}
+
+func (s *SessionConsumers) setFilterUnanswered(name string, sent unansweredFilter) {
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	if sent.filters == nil {
+		delete(s.unansweredFilters, name)
+		return
+	}
+	if s.unansweredFilters == nil {
+		s.unansweredFilters = map[string]unansweredFilter{}
+	}
+	s.unansweredFilters[name] = sent
+}
+
+func (s *SessionConsumers) settleFilter(name string, found jetstream.ConsumerConfig) (unanswered, overtook bool) {
+	sent := s.filterUnanswered(name)
+	if sent.filters == nil || !sent.shownBy(found) {
+		return sent.filters != nil, false
+	}
+	s.setFilterUnanswered(name, unansweredFilter{})
+	return false, sent.mark != ""
+}
+
+func (s *SessionConsumers) sendUpdate(ctx context.Context, name string, config jetstream.ConsumerConfig) (*jetstream.ConsumerInfo, bool, error) {
+	before := s.filterUnanswered(name)
+	sent := unansweredFilter{filters: config.FilterSubjects, mark: before.mark}
+	if before.filters != nil && !slices.Equal(before.filters, sent.filters) {
+		sent.mark = filterUpdateMark + nuid.Next()
+	}
+	if sent.mark != "" {
+		config.Description = sent.mark
+	}
+	s.setFilterUnanswered(name, sent)
+	info, err := s.upsert(ctx, name, config, "update")
+	switch {
+	case err == nil:
+		s.setFilterUnanswered(name, unansweredFilter{})
+	case updateNotMade(err):
+		s.setFilterUnanswered(name, before)
+	}
+	return info, sent.mark != "", err
+}
+
+func updateNotMade(err error) bool {
+	if errors.Is(err, ErrConsumerNotGranted) || errors.Is(err, ErrTooLarge) || RequestUnsent(err) {
+		return true
+	}
+	var refused *jetstream.APIError
+	return errors.As(err, &refused) && !errors.Is(err, ErrConsumerWriteUnconfirmed)
+}
+
 func keepFailed(err error) (SessionConsumerStart, recreateCause, *judgedEnd, error) {
 	if errors.Is(err, jetstream.ErrConsumerDoesNotExist) {
 		return SessionConsumerStart{}, recreateConsumerGone, nil, nil
@@ -510,7 +583,7 @@ func (s *SessionConsumers) requeueUnacked(ctx context.Context, name string, foun
 		if fault == nil || !fault() {
 			short.AckWait = requeueAckWait
 		}
-		info, err = s.upsert(ctx, name, short, "update")
+		info, _, err = s.sendUpdate(ctx, name, short)
 	}
 	if err == nil && info.NumWaiting == 0 {
 		if hold == nil {
@@ -521,7 +594,7 @@ func (s *SessionConsumers) requeueUnacked(ctx context.Context, name string, foun
 	}
 	restore, cancel := clock.WithShownTimeout(s.client.ownClock(), context.WithoutCancel(ctx), SessionConsumerCallTimeout)
 	defer cancel()
-	restored, restoreErr := s.upsert(restore, name, config, "update")
+	restored, _, restoreErr := s.sendUpdate(restore, name, config)
 	err = namedOn(ctx, s.client.Connection(), err)
 	if failed := errors.Join(err, restoreErr); failed != nil {
 		if answeredOrTimedOut(err) && answeredOrTimedOut(restoreErr) {
@@ -615,12 +688,13 @@ func (s *SessionConsumers) keepAtFloor(ctx context.Context, sessionID, name stri
 	redeliver := info.NumAckPending > 0
 	earlier := s.takeUnansweredRequeue(name)
 	config, changed := s.updated(info.Config, filters)
+	unanswered, _ := s.settleFilter(name, info.Config)
 	switch {
 	case !redeliver:
 		if _, err := s.update(ctx, sessionID, name, info, filters); err != nil {
 			return keepFailed(err)
 		}
-	case changed || !earlier.of(info):
+	case changed || unanswered || !earlier.of(info):
 		requeued, err := s.requeueUnacked(ctx, name, info, config)
 		if err != nil {
 			return keepFailed(err)
@@ -774,6 +848,7 @@ func (s *SessionConsumers) deleteSession(ctx context.Context, sessionID string, 
 	if info == nil {
 		read, err := s.info(ctx, name)
 		if errors.Is(err, ErrSessionConsumerNotFound) {
+			s.setFilterUnanswered(name, unansweredFilter{})
 			floor, err := s.recordDroppedStart(ctx, sessionID, name)
 			return SessionConsumerDelete{Floor: floor}, err
 		}
@@ -948,7 +1023,7 @@ func (s *SessionConsumers) KeepListed(ctx context.Context, sessionID string, sub
 	if info == nil || info.Name != name || info.NumAckPending != 0 {
 		return SessionConsumerStart{}, false, nil
 	}
-	if _, changed := s.updated(info.Config, filters); changed {
+	if _, changed := s.updated(info.Config, filters); changed || s.filterUnanswered(name).filters != nil {
 		return SessionConsumerStart{}, false, nil
 	}
 	if _, pending := s.pendingStart(name); pending {
@@ -1201,28 +1276,35 @@ func (s *SessionConsumers) applySettings(config *jetstream.ConsumerConfig, filte
 	config.FilterSubjects = filters
 }
 
-func (s *SessionConsumers) update(ctx context.Context, sessionID, name string, info *jetstream.ConsumerInfo, filters []string) (bool, error) {
+type filterUpdate struct {
+	made     bool
+	overtook bool
+}
+
+func (s *SessionConsumers) update(ctx context.Context, sessionID, name string, info *jetstream.ConsumerInfo, filters []string) (filterUpdate, error) {
 	next, changed := s.updated(info.Config, filters)
-	if !changed {
-		return false, nil
+	unanswered, settled := s.settleFilter(name, info.Config)
+	if !changed && !unanswered {
+		return filterUpdate{overtook: settled}, nil
 	}
 	passedOver, err := s.passedOverBy(ctx, name, info, filters, max(info.Delivered.Stream, ackFloor(info))+1)
 	if err != nil {
-		return false, err
+		return filterUpdate{}, err
 	}
 	s.pendingMu.Lock()
 	fault := s.updateFault
 	s.pendingMu.Unlock()
 	if fault != nil {
 		if err := fault(name); err != nil {
-			return false, err
+			return filterUpdate{}, err
 		}
 	}
-	if _, err := s.upsert(ctx, name, next, "update"); err != nil {
-		return false, err
+	_, overtook, err := s.sendUpdate(ctx, name, next)
+	if err != nil {
+		return filterUpdate{}, err
 	}
 	s.reportNarrowed(sessionID, passedOver)
-	return true, nil
+	return filterUpdate{made: true, overtook: overtook || settled}, nil
 }
 
 func (s *SessionConsumers) SetNarrowed(narrowed func(sessionID string, passedOver map[string]uint64, confirmed bool)) {
@@ -1388,6 +1470,9 @@ func (s *SessionConsumers) pendingOn(ctx context.Context, name string, subjects 
 func (s *SessionConsumers) updated(current jetstream.ConsumerConfig, filters []string) (jetstream.ConsumerConfig, bool) {
 	if s.fresh != nil {
 		create := s.freshConfig(current.Durable, current.Metadata[SessionIDMetadataKey], current.OptStartSeq, filters)
+		if strings.HasPrefix(current.Description, filterUpdateMark) {
+			create.Description = current.Description
+		}
 		return CorrectedConfig(current, create)
 	}
 	next := current
@@ -1575,7 +1660,11 @@ func (s *SessionConsumers) createUnlessFaulted(ctx context.Context, name string,
 			return nil, err
 		}
 	}
-	return s.upsert(ctx, name, config, "create")
+	info, err := s.upsert(ctx, name, config, "create")
+	if err == nil {
+		s.setFilterUnanswered(name, unansweredFilter{})
+	}
+	return info, err
 }
 
 func (c *SessionConsumerCreate) send(ctx context.Context) (SessionConsumerStart, error) {
@@ -1797,10 +1886,12 @@ func (s *SessionConsumers) delete(ctx context.Context, name string) (bool, error
 	}
 	if response.Error != nil {
 		if response.Error.ErrorCode == jetstream.JSErrCodeConsumerNotFound {
+			s.setFilterUnanswered(name, unansweredFilter{})
 			return false, nil
 		}
 		return false, fmt.Errorf("bus: delete session consumer %s: %w", name, response.Error)
 	}
+	s.setFilterUnanswered(name, unansweredFilter{})
 	return true, nil
 }
 

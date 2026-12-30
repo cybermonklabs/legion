@@ -909,6 +909,27 @@ func leaveOneUnconfirmed(t *testing.T, owner *Client, consumers *SessionConsumer
 	return held
 }
 
+func requirePutBack(t *testing.T, consumers *SessionConsumers, session string, filters []string, start SessionConsumerStart, held uint64) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	testwait.Until(t, "the unconfirmed message to come, with a restart after each pull that it did not come to", func() (string, bool) {
+		pull := pullSession(t, consumers, session)
+		came, err := pull.AwaitRequeued(ctx, start)
+		if err != nil {
+			t.Fatalf("await the message that the restart had the server put back: %v", err)
+		}
+		if came > 0 {
+			requireNext(t, pull, held, "the unconfirmed message, which the server put back")
+			return "it came", true
+		}
+		pull.Stop()
+		if start, err = consumers.RestartAtFloor(ctx, session, filters); err != nil {
+			t.Fatalf("restart again: %v", err)
+		}
+		return "it did not come", false
+	})
+}
+
 func TestARestartWhoseTwoUpdatesWereAnsweredTooLateLeavesTheNextOneNothingToSend(t *testing.T) {
 	t.Parallel()
 	const session = "ses_answered_too_late"
@@ -956,7 +977,7 @@ func TestARestartWhoseTwoUpdatesWereAnsweredTooLateLeavesTheNextOneNothingToSend
 	if len(written) != 0 {
 		t.Fatalf("the next restart wrote the consumers %q, want no write: the server had made both updates, and a list whose update always outlasts its call would be written without end", written)
 	}
-	requireNext(t, pullSession(t, consumers, session), held, "the unconfirmed message, which the restart before had the server put back")
+	requirePutBack(t, consumers, session, filters, start, held)
 }
 
 func TestARestartAfterOneWhoseSecondUpdateWasLostSendsThatUpdateAlone(t *testing.T) {
@@ -996,7 +1017,161 @@ func TestARestartAfterOneWhoseSecondUpdateWasLostSendsThatUpdateAlone(t *testing
 		t.Fatalf("the next restart sent %d updates, want the lost one alone: the consumer still has the short ack wait, so the server has put the message back", sent)
 	}
 	requireAckWait(t, consumers, session, consumers.ackWait)
-	requireNext(t, pullSession(t, consumers, session), held, "the unconfirmed message, which the restart before had the server put back")
+	requirePutBack(t, consumers, session, filters, start, held)
+}
+
+var twoFollows = []string{"notifications.team.late-left", "notifications.team.late-kept"}
+
+func giveUpUpdate(t *testing.T, fake *clocktest.Fake, sent func(), update func(ctx context.Context) error) {
+	t.Helper()
+	call, cancel := clock.WithShownTimeout(fake, testwait.Context(t), SessionConsumerCallTimeout)
+	defer cancel()
+	ended := make(chan error, 1)
+	go func() { ended <- update(call) }()
+	sent()
+	fake.Advance(SessionConsumerCallTimeout)
+	if err := testwait.Receive(t, "the update to end with its call", ended); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("the update that got no answer = %v, want the end of its call", err)
+	}
+}
+
+func TestAPlanTheConsumerStillShowsIsSentWhileAnEarlierUpdateIsUnanswered(t *testing.T) {
+	t.Parallel()
+	const session = "ses_late_update"
+	ctx := testwait.Context(t)
+	uri := testnats.URL(t)
+	relay := testnats.StartUnansweredRelayOn(t, uri, consumerAPI("CREATE", fixedName(t, session)))
+	fake := clocktest.New(time.Now())
+	_, consumers := sessionConsumersThrough(t, uri, relay.URL(), WithClock(fake))
+	if _, err := consumers.Ensure(ctx, session, twoFollows, 0); err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+	followed := consumerInfo(t, consumers, session).Config.FilterSubjects
+
+	release := make(chan struct{})
+	unhold := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(unhold)
+	relay.HoldNext(release)
+	giveUpUpdate(t, fake, func() {
+		testwait.Until(t, "the update without the left topic to be sent", func() (int, bool) {
+			sent := relay.Sent()
+			return sent, sent == 1
+		})
+	}, func(call context.Context) error { return consumers.UpdateFilter(call, session, twoFollows[1:]) })
+
+	land := sync.OnceFunc(func() {
+		unhold()
+		testwait.Until(t, "the held update to land", func() ([]string, bool) {
+			shown := consumerInfo(t, consumers, session).Config.FilterSubjects
+			return shown, len(shown) < len(followed)
+		})
+	})
+	consumers.SetUpdateFault(func(string) error {
+		land()
+		return nil
+	})
+	start, err := consumers.Ensure(ctx, session, twoFollows, 0)
+	if err != nil {
+		t.Fatalf("ensure the topic followed again: %v", err)
+	}
+	land()
+	if shown := consumerInfo(t, consumers, session).Config.FilterSubjects; !slices.Equal(shown, followed) {
+		t.Fatalf("the consumer filters on %v once the update that got no answer has landed, want %v: the call after it answered that the topics are in place", shown, followed)
+	}
+	if !start.Updated || !start.OvertookUpdate {
+		t.Fatalf("Ensure over an unanswered update = %+v, want it to say that it sent an update over that one", start)
+	}
+	again, err := consumers.Ensure(ctx, session, twoFollows, 0)
+	if sent := relay.Sent(); err != nil || again.Updated || again.OvertookUpdate || sent != 2 {
+		t.Fatalf("Ensure of the same topics once more = %+v, %v, with %d updates sent since the first; want the held one and the one over it alone", again, err, sent)
+	}
+}
+
+func TestAnUpdateOverAnUnansweredOneIsInPlaceOnceTheConsumerShowsIt(t *testing.T) {
+	t.Parallel()
+	const session = "ses_late_update_over"
+	ctx := testwait.Context(t)
+	uri := testnats.URL(t)
+	hold := testnats.StartReplyHold(t, uri)
+	fake := clocktest.New(time.Now())
+	owner, consumers := sessionConsumersThrough(t, uri, hold.URL(), WithClock(fake))
+	if _, err := consumers.Ensure(ctx, session, twoFollows, 0); err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+	name := fixedName(t, session)
+	consumers.setFilterUnanswered(name, unansweredFilter{filters: SessionConsumerFilters(SessionOwnSubjects(session), twoFollows[1:])})
+
+	held := hold.Hold(consumerAPI("CREATE", name))
+	giveUpUpdate(t, fake, func() {
+		testwait.Receive(t, "the server's answer to the update to be withheld", held.Withheld())
+	}, func(call context.Context) error { return consumers.UpdateFilter(call, session, twoFollows) })
+	hold.Release()
+
+	calls := spyOnConsumerCalls(t, owner.Connection())
+	start, err := consumers.Ensure(ctx, session, twoFollows, 0)
+	if err != nil || start.Updated || !start.OvertookUpdate {
+		t.Fatalf("Ensure once the server had made the update = %+v, %v; want the topics in place by an update sent over an unanswered one", start, err)
+	}
+	calls.settle(t, owner.Connection())
+	calls.mu.Lock()
+	written := slices.Clone(calls.creates)
+	calls.mu.Unlock()
+	if len(written) != 0 {
+		t.Fatalf("Ensure wrote the consumers %q, want no write: where each update outlasts its call, every registration would be refused", written)
+	}
+}
+
+func TestAFilterUpdateIsSentOnceForAChangeAndNeverForARepeat(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"fixed", "fresh"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			var owner *Client
+			var consumers *SessionConsumers
+			if mode == "fresh" {
+				owner, consumers, _ = freshSessionConsumersOnStream(t)
+			} else {
+				owner, consumers = sessionConsumersOnStream(t)
+			}
+			ctx := testwait.Context(t)
+			session := "ses_one_update_" + mode
+			created, err := consumers.Ensure(ctx, session, twoFollows[:1], 0)
+			if err != nil {
+				t.Fatalf("ensure: %v", err)
+			}
+			calls := spyOnConsumerCalls(t, owner.Connection())
+			for _, step := range []struct {
+				what       string
+				follows    []string
+				unanswered []string
+				want       int
+			}{
+				{what: "a repeat of the first topics", follows: twoFollows[:1]},
+				{what: "a topic more", follows: twoFollows, want: 1},
+				{what: "a repeat with the topic more", follows: twoFollows},
+				{what: "a topic less", follows: twoFollows[1:], want: 1},
+				{what: "a repeat with the topic less", follows: twoFollows[1:]},
+				{what: "the same topics over an unanswered update to others", follows: twoFollows[1:], unanswered: twoFollows, want: 1},
+				{what: "a repeat after the answer to that update", follows: twoFollows[1:]},
+			} {
+				if step.unanswered != nil {
+					consumers.setFilterUnanswered(created.Name, unansweredFilter{filters: SessionConsumerFilters(SessionOwnSubjects(session), step.unanswered)})
+				}
+				calls.reset()
+				start, err := consumers.Ensure(ctx, session, step.follows, 0)
+				if err != nil {
+					t.Fatalf("%s: %v", step.what, err)
+				}
+				calls.settle(t, owner.Connection())
+				calls.mu.Lock()
+				written := len(calls.creates)
+				calls.mu.Unlock()
+				if written != step.want || start.Updated != (step.want == 1) {
+					t.Fatalf("%s sent %d updates and answered %+v, want %d updates", step.what, written, start, step.want)
+				}
+			}
+		})
+	}
 }
 
 func TestAPullHandsOnReturnedMessagesInStreamOrderWhateverOrderTheyReachedTheQueue(t *testing.T) {

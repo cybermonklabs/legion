@@ -3,12 +3,14 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -318,6 +320,58 @@ func anotherTaskRepairUnanswered(t *testing.T) {
 		t.Fatalf("the plant did not take: the second listener's repair sent no create of the consumer of %s", r.s.id)
 	}
 	r.next(t, "a second listener's repair whose consumer create went unanswered", true, func() { awaitPulled(t, r.a.consumers, []string{r.s.id}) })
+}
+
+func TestAFollowMadeAgainOutlastsTheUnansweredUpdateThatLeftIt(t *testing.T) {
+	t.Parallel()
+	const left, kept = "notifications.team.late-left", "notifications.team.late-kept"
+	s := newCauseSession(t, "late_update", left, kept)
+	url := testnats.URL(t)
+	relay := testnats.StartUnansweredRelayOn(t, url, "$JS.API.CONSUMER.CREATE."+bus.Stream+"."+s.consumer)
+	c := newCauseCaseOn(t, url, causeRigConfig{deliveryURL: relay.URL()}, heartbeatWireSubject)
+	c.keep(t, s)
+	followed := c.a.filters(t, s.id)
+
+	release := make(chan struct{})
+	unhold := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(unhold)
+	relay.HoldNext(release)
+	calling, hangUp := context.WithCancel(testwait.Context(t))
+	defer hangUp()
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		c.a.sendWithContext(calling, http.MethodPost, "/v1/interests/unsubscribe", `{"session_id":"`+s.id+`","topics":["`+left+`"]}`, nil)
+	}()
+	testwait.Until(t, "the update without the left topic to be sent", func() (int, bool) {
+		sent := relay.Sent()
+		return sent, sent == 1
+	})
+	hangUp()
+	testwait.Receive(t, "the unsubscribe to end with its caller", ended)
+	if got := c.a.filters(t, s.id); !slices.Equal(got, followed) {
+		t.Fatalf("the plant did not take: the consumer of %s filters on %v before the held update landed, want %v", s.id, got, followed)
+	}
+
+	land := sync.OnceFunc(func() {
+		unhold()
+		testwait.Until(t, "the held update to land", func() ([]string, bool) {
+			got := c.a.filters(t, s.id)
+			return got, len(got) < len(followed)
+		})
+	})
+	consumers := c.a.deps.consumers.consumers
+	consumers.SetUpdateFault(func(string) error {
+		land()
+		return nil
+	})
+	c.register(t, s, "the registration that follows the left topic again", wantFullPath)
+	consumers.SetUpdateFault(nil)
+	land()
+	if got := c.a.filters(t, s.id); !slices.Equal(got, followed) {
+		t.Fatalf("the consumer of %s filters on %v once the update that got no answer has landed, want %v: the registration after it was answered 200 for %s", s.id, got, followed, left)
+	}
+	c.fullThenUnchanged(t, s, "a registration whose update overtook an unanswered one")
 }
 
 func TestATaskWithoutTheDurableBindingRunsTheFullPath(t *testing.T) {

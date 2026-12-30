@@ -25,12 +25,16 @@ func TestPrivateDependencyFramesRequireTheirTargetProjectAndExactPayload(t *test
 		{name: "public project reader", projects: []string{"AA"}},
 		{name: "empty scope"},
 		{name: "wrong target", projects: []string{"BB"}, alter: func(item *contracts.Envelope) { item.Payload = strings.ReplaceAll(item.Payload, "BB-1", "AA-1") }},
-		{name: "source field added", projects: []string{"BB"}, alter: func(item *contracts.Envelope) { item.Payload = strings.TrimSuffix(item.Payload, "}") + `,"source_issue":"AA-1"}` }},
+		{name: "source field added", projects: []string{"BB"}, alter: func(item *contracts.Envelope) {
+			item.Payload = strings.TrimSuffix(item.Payload, "}") + `,"source_issue":"AA-1"}`
+		}},
 		{name: "wrong receipt", projects: []string{"BB"}, alter: func(item *contracts.Envelope) { item.EventID = "dispatch-72" }},
 		{name: "wrong trace receipt", projects: []string{"BB"}, alter: func(item *contracts.Envelope) { item.TraceID = "dispatch-72" }},
 		{name: "wrong source receipt", projects: []string{"BB"}, alter: func(item *contracts.Envelope) { item.SourceEventID = "72" }},
 		{name: "wrong dedupe receipt", projects: []string{"BB"}, alter: func(item *contracts.Envelope) { item.DedupeKey = "dispatch-72:dependency:BB-1" }},
-		{name: "duplicate project", projects: []string{"BB"}, alter: func(item *contracts.Envelope) { item.Payload = strings.TrimSuffix(item.Payload, "}") + `,"project":"BB"}` }},
+		{name: "duplicate project", projects: []string{"BB"}, alter: func(item *contracts.Envelope) {
+			item.Payload = strings.TrimSuffix(item.Payload, "}") + `,"project":"BB"}`
+		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			item := base
