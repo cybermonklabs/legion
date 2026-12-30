@@ -429,7 +429,9 @@ yet.
 Set `BROKER_NATS_ACCESS_LIST_KEYS` to require Dispatch's applied signed access list at session sign-in.
 Each entry is standard base64 of a P-256 public key's PKIX DER bytes, separated by commas or whitespace.
 During key rotation, list both public keys until every stored record verifies under the replacement.
-The setting requires `BROKER_PROJECT_ACCESS_URL`, `BROKER_PROJECT_ACCESS_TOKEN_FILE` and the NATS auth service.
+The setting requires `BROKER_PROJECT_ACCESS_URL` and `BROKER_PROJECT_ACCESS_TOKEN_FILE`.
+A broker without `BROKER_NATS_URLS` takes it too, and needs it where a listener asks that broker before it serves a session on `legacy`.
+Such a broker judges the listener's question by the list that the auth processes at the hub apply, and without the keys it lets the listener serve somebody whom that list refuses.
 Leaving it unset means this stack uses no signed access list; an outage never changes that choice.
 
 The login reads `dispatch_access_state` beside its existing path statement, on legacy, native and an old program's two-subscribe path.
@@ -452,14 +454,15 @@ Their login ends no later than ten minutes after the database's last usable requ
 A lost contact refuses them as `access_contact_lost`.
 Full-member public-only sessions and project-free platform services retain their existing rules.
 
-With `BROKER_NATS_ACCESS_LIST_KEYS` set, each broker process asks Dispatch for the list itself, by `POST /api/v2/access/list`.
+With `BROKER_NATS_ACCESS_LIST_KEYS` set, each broker process at the hub asks Dispatch for the list itself, by `POST /api/v2/access/list`.
 It waits up to 2 seconds between two questions, as the signed answer says, and gives up a question after 3 seconds.
 The processes share the one applied list in the login's database, so an answer to any of them counts for all.
+A process without `BROKER_NATS_URLS` never asks for the list, and reads the one that the others applied.
 Where the broker cuts connections (`BROKER_NATS_SERVER_NAMES`), a process that applies a new list has the cut begin at once for each right that the list takes away.
 Such a connection ends within ten seconds of the change in Dispatch, while Dispatch, the login's database and the hub's servers answer.
 That holds from ten minutes after the last auth pod without `BROKER_NATS_ACCESS_LIST_KEYS` has ended, since such a pod lets sessions in without the list, each for up to ten minutes.
 Without that cut, the connection stays until its login ends, and the stored cuts begin once the cut is set up.
-The start logs `Dispatch's access list` with `state=on` and `cut=true` or `cut=false`, and with `state=off` where the setting is unset.
+The start logs `Dispatch's access list` with `state=on` and `cut=true` or `cut=false`, with `state=read` in a process without `BROKER_NATS_URLS`, and with `state=off` where the setting is unset.
 
 **While Dispatch gives no usable answer,** the last applied list goes on counting:
 

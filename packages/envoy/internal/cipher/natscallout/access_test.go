@@ -112,7 +112,7 @@ func TestEveryMailPathIsJudgedByTheAppliedList(t *testing.T) {
 				t.Parallel()
 				s := row.session(t)
 				lists := listAnswer("a-list", nil, nil)
-				_, err := Decide(t.Context(), Deps{Introspect: introspector(s), Paths: judgedPath(admission, row.state), Member: memberIs(row.member, row.unread),
+				_, err := Decide(t.Context(), Deps{Introspect: introspector(s), Paths: judgedPath(admission, row.state), EachMember: true, Member: memberIs(row.member, row.unread),
 					NativeGrant: fixtureNativeGrant, Lists: lists}, nil, s.request(t, "nonce"))
 				if row.want == "" {
 					require.NoError(t, err)
@@ -148,7 +148,7 @@ func TestALoginThatDependsOnTheContactEndsWithIt(t *testing.T) {
 				request := s.requestAt(t, "nonce", now)
 				var lasts []time.Duration
 				decision, err := Decide(t.Context(), Deps{Introspect: introspector(s), Now: func() time.Time { return now },
-					Paths: judgedPath(admission, applied(keepsTheProject, row.left, row.list)), Member: memberIs("", errors.New("a job has no person")), NativeGrant: fixtureNativeGrant,
+					Paths: judgedPath(admission, applied(keepsTheProject, row.left, row.list)), EachMember: true, Member: memberIs("", errors.New("a job has no person")), NativeGrant: fixtureNativeGrant,
 					Lists: func(_ context.Context, _ string, _ sessionlist.List, span time.Duration) (string, []string, error) {
 						lasts = append(lasts, span)
 						return "a-list", nil, nil
@@ -174,7 +174,7 @@ func TestALoginThatDependsOnTheContactEndsWithIt(t *testing.T) {
 				now := time.Now()
 				s := newJobSession(t, "ses_a", 15*time.Minute, ciphertoken.ProjectScopeNamed, "ACME")
 				_, err := Decide(t.Context(), Deps{Introspect: introspector(s), Now: func() time.Time { return now }, Paths: judgedPath(admission, applied(keepsTheProject, left, private)),
-					Member: memberIs("", errors.New("a job has no person")), NativeGrant: fixtureNativeGrant, Lists: listAnswer("a-list", nil, nil)}, nil, s.requestAt(t, "nonce", now))
+					EachMember: true, Member: memberIs("", errors.New("a job has no person")), NativeGrant: fixtureNativeGrant, Lists: listAnswer("a-list", nil, nil)}, nil, s.requestAt(t, "nonce", now))
 				requirePathRefusal(t, err, "ses_a", labelAccessContactLost)
 			})
 		}
@@ -197,7 +197,7 @@ func TestTheEndOfADependentLoginIsToldByTheHubsClock(t *testing.T) {
 				s := newJobSession(t, "ses_a", 15*time.Minute, ciphertoken.ProjectScopeNamed, "ACME")
 				request := s.requestAt(t, "nonce", now)
 				request.IssuedAt = hub
-				decision, err := Decide(t.Context(), Deps{Introspect: introspector(s), Now: func() time.Time { return now }, Member: memberIs("", errors.New("a job has no person")),
+				decision, err := Decide(t.Context(), Deps{Introspect: introspector(s), Now: func() time.Time { return now }, EachMember: true, Member: memberIs("", errors.New("a job has no person")),
 					Paths: judgedPath(sessionpath.Admission{Path: sessionpath.Legacy}, applied(keepsTheProject, left, acme(accesswire.Private, jobService)))}, nil, request)
 				require.NoError(t, err)
 				ends, live := loginEnd(request.IssuedAt, now, decision)
@@ -227,7 +227,7 @@ func TestAListThatChangedIsJudgedAgainInTheSameSignIn(t *testing.T) {
 			var held []sessionlist.List
 			var lasts []time.Duration
 			decision, err := Decide(t.Context(), Deps{Introspect: introspector(s), Now: func() time.Time { return now },
-				Paths: judgedPath(sessionpath.Admission{Path: sessionpath.Native}, before), Member: memberIs(rights.MemberFull, nil), NativeGrant: fixtureNativeGrant,
+				Paths: judgedPath(sessionpath.Admission{Path: sessionpath.Native}, before), EachMember: true, Member: memberIs(rights.MemberFull, nil), NativeGrant: fixtureNativeGrant,
 				Lists: func(_ context.Context, _ string, list sessionlist.List, span time.Duration) (string, []string, error) {
 					held, lasts = append(held, list), append(lasts, span)
 					if list.Judged != row.after.Hash {
@@ -283,7 +283,7 @@ func TestALoginIsRecordedWithTheKindByWhichItWasLetIn(t *testing.T) {
 				}
 				var held []rights.Member
 				decision, err := Decide(t.Context(), Deps{Introspect: introspector(s), Paths: judgedPath(admission, applied(before, 10*time.Minute, row.read)),
-					Member: memberIs(row.kept, nil), NativeGrant: fixtureNativeGrant, Label: readLabel(label),
+					EachMember: true, Member: memberIs(row.kept, nil), NativeGrant: fixtureNativeGrant, Label: readLabel(label),
 					Lists: func(_ context.Context, _ string, list sessionlist.List, _ time.Duration) (string, []string, error) {
 						if list.Judged != last.Hash {
 							return "", nil, &people.Changed{State: *last}
@@ -309,7 +309,7 @@ func TestAListThatKeepsChangingEndsWithTheTimeOfOneStore(t *testing.T) {
 	s := newJobSession(t, "ses_a", 15*time.Minute, ciphertoken.ProjectScopeNamed, "ACME")
 	state := applied(keepsTheProject, 10*time.Minute, acme(accesswire.Public))
 	_, err := Decide(t.Context(), Deps{Introspect: introspector(s), Paths: judgedPath(sessionpath.Admission{Path: sessionpath.Native}, state),
-		Member: memberIs("", errors.New("a job has no person")), NativeGrant: fixtureNativeGrant,
+		EachMember: true, Member: memberIs("", errors.New("a job has no person")), NativeGrant: fixtureNativeGrant,
 		Lists: func(ctx context.Context, _ string, _ sessionlist.List, _ time.Duration) (string, []string, error) {
 			if err := ctx.Err(); err != nil {
 				return "", nil, err

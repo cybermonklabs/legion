@@ -89,19 +89,36 @@ func newSessionPaths(pool *pgxpool.Pool, schema string, settings config.NATSSess
 }
 
 func (p *sessionPaths) withDispatch(cfg config.Config, client *projectaccess.Client) {
-	if cfg.NATS.AccessKeys == nil {
-		return
-	}
-	access := &people.Access{Keys: *cfg.NATS.AccessKeys, CutOn: cfg.NATS.ServerNames != nil}
-	p.store.Access, p.lists.Access = access, access
-	domains := cfg.WorkspaceDomains()
-	p.member = func(ctx context.Context, person string) (rights.Member, error) {
-		kind, err := client.MemberKindOrKept(ctx, person)
-		if err != nil {
-			return rights.MemberUnknown, err
+	if client != nil {
+		domains := cfg.WorkspaceDomains()
+		p.member = func(ctx context.Context, person string) (rights.Member, error) {
+			kind, err := client.MemberKindOrKept(ctx, person)
+			if err != nil {
+				return rights.MemberUnknown, err
+			}
+			return projectaccess.ClassifyMember(kind, person, domains)
 		}
-		return projectaccess.ClassifyMember(kind, person, domains)
 	}
+	if cfg.NATS.AccessKeys != nil {
+		access := &people.Access{Keys: *cfg.NATS.AccessKeys, CutOn: cfg.NATS.ServerNames != nil}
+		p.store.Access, p.lists.Access = access, access
+	}
+}
+
+func (p sessionPaths) memberKinds() (member sessionpath.MemberOf, each bool) {
+	return p.member, p.store.Access != nil
+}
+
+func (p sessionPaths) checkJudges(hub *natscallout.Deps) error {
+	switch {
+	case p.store.Access == nil:
+		return nil
+	case p.member == nil:
+		return errors.New(config.NATSAccessKeysVariable + " is set, but this broker cannot ask Dispatch what kind of member a person is, so it could judge nobody by the list")
+	case hub != nil && (hub.Member == nil || !hub.EachMember):
+		return errors.New(config.NATSAccessKeysVariable + " is set, but the sign-in at the hub does not ask what kind of member each person is, so it could judge nobody by the list")
+	}
+	return nil
 }
 
 func (p sessionPaths) reading(ctx context.Context) func(error) {
@@ -116,7 +133,7 @@ func (p sessionPaths) reading(ctx context.Context) func(error) {
 }
 
 func (p sessionPaths) inTokens() oauth.PathSettings {
-	return oauth.PathSettings{
+	settings := oauth.PathSettings{
 		Tell: func(ctx context.Context, r sessionpath.TokenRequest) (sessionpath.Told, error) {
 			reading := p.reading(ctx)
 			told, err := p.store.Tell(ctx, p.rules, r)
@@ -128,8 +145,11 @@ func (p sessionPaths) inTokens() oauth.PathSettings {
 		Hub:         config.NATSAuthReader(),
 		ListDiffers: p.listDiffers,
 		Install:     p.text,
-		Member:      p.member,
 	}
+	if member, each := p.memberKinds(); each {
+		settings.Member = member
+	}
+	return settings
 }
 
 func (p sessionPaths) standing(ask func(context.Context, sessionpath.Rules, sessionpath.Login) (sessionpath.Standing, error)) func(context.Context, sessionpath.Login) (sessionpath.Standing, error) {
