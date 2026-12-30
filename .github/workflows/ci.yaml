@@ -33,6 +33,9 @@ jobs:
     timeout-minutes: 6
     outputs:
       parts: ${{ steps.plan.outputs.parts }}
+      attempt: ${{ steps.plan.outputs.attempt }}
+      merge: ${{ steps.merge.outputs.merge }}
+      base: ${{ steps.merge.outputs.base }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         env: &planner-checkout
@@ -43,24 +46,13 @@ jobs:
           fetch-depth: 2
           sparse-checkout: .github/scripts
           persist-credentials: false
-      - name: Verify the merge and check whether the planner changed
+      - name: Choose the tested merge and check whether the planner changed
         id: merge
         working-directory: source
         env:
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: |
-          set -euo pipefail
-          read -r head base proposed extra <<< "$(git rev-list --parents -1 HEAD)"
-          if [[ $GITHUB_REF != "refs/pull/$PR_NUMBER/merge" || $head != "$GITHUB_SHA" ||
-                -z $base || -z $proposed || $proposed != "$PR_HEAD" || -n $extra ]]; then
-            echo '::error::Expected the exact GitHub merge commit and pull request head.'
-            exit 1
-          fi
-          if ! git diff-tree -r --quiet --no-renames "$base" "$head" -- \
-            .github/scripts/ci-{package-parts,required}.py .github/changelog-packages; then
-            printf 'helper_ref=%s\n' "$base" >> "$GITHUB_OUTPUT"
-          fi
+        run: python3 -I .github/scripts/ci-merge.py choose
       - name: Get the original helpers when the merge has different files
         if: steps.merge.outputs.helper_ref != ''
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -75,19 +67,20 @@ jobs:
         working-directory: source
         env:
           HELPER_REF: ${{ steps.merge.outputs.helper_ref }}
+          BASE: ${{ steps.merge.outputs.base }}
+          MERGE: ${{ steps.merge.outputs.merge }}
           GIT_NO_LAZY_FETCH: '1'
         run: |
           set -euo pipefail
-          base=$(git rev-parse HEAD^1)
           repository=.
           if [[ -n $HELPER_REF ]]; then repository=$GITHUB_WORKSPACE/helpers; fi
           trusted=$(mktemp -d "$RUNNER_TEMP/prepare-packages.XXXXXXXX")
           mkdir "$trusted/scripts"
           for helper in scripts/ci-package-parts.py scripts/ci-required.py changelog-packages; do
-            git -C "$repository" cat-file blob "$base:.github/$helper" > "$trusted/$helper"
+            git -C "$repository" cat-file blob "$BASE:.github/$helper" > "$trusted/$helper"
           done
-          parts=$(python3 -I "$trusted/scripts/ci-package-parts.py" plan "$base" "$GITHUB_SHA")
-          printf 'parts=%s\n' "$parts" >> "$GITHUB_OUTPUT"
+          parts=$(python3 -I "$trusted/scripts/ci-package-parts.py" plan "$BASE" "$MERGE")
+          printf 'parts=%s\nattempt=%s\n' "$parts" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
   ci:
     # GitHub evaluates a name only when the job runs; a skipped draft must not post a passing `ci`.
@@ -115,10 +108,17 @@ jobs:
     steps: &package_steps
       - name: Check package job results
         id: package-check
-        if: always() && github.job == 'ci' && env.LEGION_PACKAGE_TESTS == 'required'
+        if: always() && env.LEGION_PACKAGE_TESTS == 'required'
         working-directory: .
         run: |
           set -euo pipefail
+          if [[ $GITHUB_JOB == package-part ]]; then
+            if [[ ${LEGION_PLAN_ATTEMPT:-} != "$GITHUB_RUN_ATTEMPT" ]]; then
+              echo '::error::This attempt has no matching package plan. To retry, re-run all jobs.'
+              exit 1
+            fi
+            exit 0
+          fi
           expected=skipped
           if [[ -n ${LEGION_PACKAGE_PARTS:-} ]]; then expected=success; fi
           if [[ ${LEGION_PLAN_RESULT:-} != success || ${LEGION_PART_RESULT:-} != "$expected" ]]; then
@@ -198,6 +198,8 @@ jobs:
           PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PUSH_HEAD: ${{ github.event.after }}
+          CI_MERGE: ${{ needs.prepare-packages.outputs.merge }}
+          CI_MERGE_BASE: ${{ needs.prepare-packages.outputs.base }}
         run: |
           set -euo pipefail
           head=$(git rev-parse HEAD)
@@ -206,15 +208,14 @@ jobs:
             git -c protocol.version=2 fetch --no-tags --unshallow --filter=blob:none origin "$@"
           }
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            if [[ "$GITHUB_REF" != "refs/pull/$PR_NUMBER/merge" || "$head" != "$GITHUB_SHA" ]]; then
-              echo '::error::Expected the GitHub pull request merge commit; resolve any merge conflict shown on the pull request.' >&2
-              exit 1
-            fi
-            fetch_history "$head"
-            parents=$(git show -s --format=%P "$head")
-            read -r base pr_parent extra <<< "$parents"
-            if [[ -z "$base" || -z "$pr_parent" || "$pr_parent" != "$PR_HEAD" || -n "$extra" ]]; then
-              echo '::error::Expected the pull request head as the second parent of the GitHub merge commit; resolve any merge conflict shown on the pull request.' >&2
+            pair=$(python3 -I .github/scripts/ci-merge.py checkout)
+            read -r head base <<< "$pair"
+            found=$(git rev-parse HEAD "$head^1" "$head^2" "$head^{tree}" 2>/dev/null | tr '\n' ' ' || true)
+            changes=$(git status --porcelain --ignored)
+            tree=$(git rev-parse "$GITHUB_SHA^{tree}")
+            if [[ "$head" != "$GITHUB_SHA" ]]; then tree=$(git merge-tree --write-tree --no-messages "$base" "$PR_HEAD") || tree=conflict; fi
+            if [[ "$found" != "$head $base $PR_HEAD $tree " || -n "$changes" ]]; then
+              printf '::error::The tested merge %s is not the pull request head %s merged into %s, or its checkout has changes.\n' "$head" "$PR_HEAD" "$base" >&2
               exit 1
             fi
             git update-ref "refs/remotes/origin/$PR_BASE_REF" "$base"
@@ -1055,6 +1056,7 @@ jobs:
     timeout-minutes: 100
     env:
       LEGION_PACKAGE_TESTS: required
+      LEGION_PLAN_ATTEMPT: ${{ needs.prepare-packages.outputs.attempt }}
       LEGION_PACKAGE_PARTS: ${{ needs.prepare-packages.outputs.parts }}
       LEGION_PACKAGE_PART: ${{ matrix.part }}
       LEGION_REPORT_SUFFIX: -part-${{ github.run_attempt }}-${{ matrix.part }}

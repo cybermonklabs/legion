@@ -534,6 +534,7 @@ func TestAPausedRelayCountsASecondDeliveryNumberedOneWithoutASecondReceipt(t *te
 	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
 	rig.register(t, sessionID)
 	first := rig.awaitStarted(t, sessionID)
+	rig.answerFirst(t, standIn, sessionID)
 	unanswered, unansweredSeq := storeAs(t, rig.relayRig, sessionID, "manual-")
 	answered, answeredSeq := storeAs(t, rig.relayRig, sessionID, "manual-")
 	frames := standIn.receive(t, 2)
@@ -542,7 +543,7 @@ func TestAPausedRelayCountsASecondDeliveryNumberedOneWithoutASecondReceipt(t *te
 		t.Fatalf("the messages are at %d and %d, want both above the first start's boundary %d", unansweredSeq, answeredSeq, first.boundary)
 	}
 	standIn.reply(frames[1], bus.RelayReplyReceived)
-	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeReceived): 1})
+	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeReceived): 2})
 
 	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
 	expireReceiptWait(t, rig.fake)
@@ -550,19 +551,19 @@ func TestAPausedRelayCountsASecondDeliveryNumberedOneWithoutASecondReceipt(t *te
 	rig.fake.AwaitArmedAt(t, "the relay's pause backoff in waitPause", deadline)
 	leavePullWaiting(t, rig.harness.client.Conn, sessionID)
 	rig.followDuringPause(t, sessionID, pauseFollowedTopic)
-	copies := standIn.receive(t, 2)
-	requireFrames(t, copies, unanswered, answered)
-	for _, copied := range copies {
+	for _, item := range []contracts.Envelope{unanswered, answered} {
+		copied := standIn.receive(t, 1)[0]
+		requireFrames(t, []relayedFrame{copied}, item)
 		if got := copied.msg.Header.Get(bus.RelayHeaderDelivered); got != "1" {
 			t.Fatalf("the copy of %s after the recreation carries %s %q, want 1", copied.item.EventID, bus.RelayHeaderDelivered, got)
 		}
 		standIn.reply(copied, bus.RelayReplyReceived)
 		standIn.reply(copied, bus.RelayReplyDone)
 	}
-	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeDone): 2})
-	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeRedelivered): 2, outcomeSeries(outcomeSent): 4})
+	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeDone): 3})
+	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeRedelivered): 2, outcomeSeries(outcomeSent): 5})
 	requireCounts(t, rig.met, outcomeCounts{
-		outcomeSeries(outcomeReceived): 1, handoverReceiptsMetric: 1, openReceiptsMetric: 0, openReceiptsTotalMetric: 0,
+		outcomeSeries(outcomeReceived): 2, handoverReceiptsMetric: 1, openReceiptsMetric: 0, openReceiptsTotalMetric: 0,
 	})
 	if view, _ := rig.relayOf(sessionID); view.boundary < answeredSeq {
 		t.Fatalf("after the recreation the relay's boundary is %d, want it at or above %d", view.boundary, answeredSeq)
@@ -626,14 +627,15 @@ func TestARecreationRaisesTheBoundary(t *testing.T) {
 
 	leavePullWaiting(t, rig.harness.client.Conn, sessionID)
 	rig.followDuringPause(t, sessionID, pauseFollowedTopic)
-	frames := standIn.receive(t, 2)
-	requireFrames(t, frames, unanswered.item, late)
+	firstCopy := standIn.receive(t, 1)[0]
+	requireFrames(t, []relayedFrame{firstCopy}, unanswered.item)
 	if view, _ := rig.relayOf(sessionID); view.boundary < lateSeq {
 		t.Fatalf("after the recreation the relay's boundary is %d, want it raised to the stream's last sequence, at or above %d", view.boundary, lateSeq)
 	}
-	for _, frame := range frames {
-		standIn.reply(frame, bus.RelayReplyReceived)
-	}
+	standIn.reply(firstCopy, bus.RelayReplyReceived)
+	lateFrame := standIn.receive(t, 1)[0]
+	requireFrames(t, []relayedFrame{lateFrame}, late)
+	standIn.reply(lateFrame, bus.RelayReplyReceived)
 	awaitCounts(t, rig.met, outcomeCounts{handoverReceiptsMetric: 2})
 	requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeReceived): 0})
 	requireRewinds(t, rig.relayRig, sessionID, relayRewindWakeFilterChanged.String())
@@ -1056,6 +1058,7 @@ func TestAReceiptForAForgottenTokenCountsOnceAndAcksNothing(t *testing.T) {
 	standIn := startSessionStandIn(t, rig.url, sessionID, answerByPrefix)
 	rig.register(t, sessionID)
 	rig.awaitStarted(t, sessionID)
+	rig.answerFirst(t, standIn, sessionID)
 	probed, probedSeq := storeAs(t, rig.relayRig, sessionID, "silent-")
 	probe := standIn.receive(t, 1)
 	requireFrames(t, probe, probed)
@@ -1073,8 +1076,8 @@ func TestAReceiptForAForgottenTokenCountsOnceAndAcksNothing(t *testing.T) {
 
 	standIn.reply(unanswered, bus.RelayReplyReceived)
 	standIn.reply(unanswered, bus.RelayReplyDone)
-	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeDone): 1})
-	requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeReceived): 1, openReceiptsMetric: 0, awaitingReceiptMetric: 1})
+	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeDone): 2})
+	requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeReceived): 2, openReceiptsMetric: 0, awaitingReceiptMetric: 1})
 	awaitAckState(t, rig.consumers, sessionID, 2, probedSeq-1)
 }
 
@@ -1610,16 +1613,17 @@ func TestACompletedOutOfOrderIdentitySurvivesAConsumerRestart(t *testing.T) {
 	standIn.silent.Store(false)
 	leavePullWaiting(t, rig.harness.client.Conn, sessionID)
 	rig.followDuringPause(t, sessionID, pauseFollowedTopic)
-	frames := standIn.receive(t, 2)
-	requireFrames(t, frames, unanswered, outOfOrder)
+	again := standIn.receive(t, 1)
+	requireFrames(t, again, unanswered)
+	standIn.reply(again[0], bus.RelayReplyReceived)
+	requireFrames(t, standIn.receive(t, 1), outOfOrder)
 	view := rig.awaitRelay(t, sessionID, "drop the done ranges at or below the restart's floor", func(view relayView) bool {
 		return slices.Equal(view.done, []seqRange{{outOfOrderSeq, outOfOrderSeq}})
 	})
 	if !slices.Equal(view.identities, []uint64{unansweredSeq}) {
 		t.Fatalf("after the restart the relay holds unsettled messages %v, want %d alone", view.identities, unansweredSeq)
 	}
-	standIn.reply(frames[0], bus.RelayReplyReceived)
-	standIn.reply(frames[0], bus.RelayReplyDone)
+	standIn.reply(again[0], bus.RelayReplyDone)
 	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeDone): 3})
 	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeRedelivered): 2})
 	requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeReceived): 2, handoverReceiptsMetric: 1})
@@ -2458,10 +2462,11 @@ func TestTheAwaitingReceiptGaugeCountsDistinctMessagesNotCopies(t *testing.T) {
 	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
 	rig.register(t, sessionID)
 	rig.awaitStarted(t, sessionID)
+	rig.answerFirst(t, standIn, sessionID)
 	first, _ := storeAs(t, rig.relayRig, sessionID, "manual-")
 	second, _ := storeAs(t, rig.relayRig, sessionID, "manual-")
 	requireFrames(t, standIn.receive(t, 2), first, second)
-	awaitCounts(t, rig.met, outcomeCounts{awaitingReceiptMetric: 2, outcomeSeries(outcomeSent): 2})
+	awaitCounts(t, rig.met, outcomeCounts{awaitingReceiptMetric: 2, outcomeSeries(outcomeSent): 3})
 	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
 	expireReceiptWait(t, rig.fake)
 	deadline := rig.fake.Now().Add(relayPauseFirst)
@@ -2469,13 +2474,13 @@ func TestTheAwaitingReceiptGaugeCountsDistinctMessagesNotCopies(t *testing.T) {
 	rig.fake.Set(deadline)
 	probe := standIn.receive(t, 1)
 	requireFrames(t, probe, first)
-	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeSent): 3, outcomeSeries(outcomeRedelivered): 1})
+	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeSent): 4, outcomeSeries(outcomeRedelivered): 1})
 	requireCounts(t, rig.met, outcomeCounts{awaitingReceiptMetric: 2})
 	standIn.reply(probe[0], bus.RelayReplyReceived)
 	awaitCounts(t, rig.met, outcomeCounts{awaitingReceiptMetric: 1, openReceiptsMetric: 1})
 	copies := standIn.receive(t, 2)
 	requireFrames(t, copies, first, second)
-	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeSent): 5, outcomeSeries(outcomeRedelivered): 3})
+	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeSent): 6, outcomeSeries(outcomeRedelivered): 3})
 	requireCounts(t, rig.met, outcomeCounts{awaitingReceiptMetric: 1})
 	standIn.reply(copies[1], bus.RelayReplyDone)
 	awaitCounts(t, rig.met, outcomeCounts{awaitingReceiptMetric: 0, openReceiptsMetric: 1})
@@ -2928,8 +2933,8 @@ func ownSubjectRefusalRow(reason string) func(t *testing.T) {
 		case withheldAnotherSessionForm:
 			subject, header = formSubject(t, "INFRA", other), natsgo.Header{}
 		case withheldSessionList:
-			subject, header = bus.ListTopicPrefix+sessionID, natsgo.Header{}
-			addStreamSubject(t, rig.harness.client.JS(), bus.ListTopicPrefix+">")
+			subject, header = native.SessionListPrefix+sessionID, natsgo.Header{}
+			addStreamSubject(t, rig.harness.client.JS(), native.SessionListPrefix+">")
 			rig.awaitStarted(t, sessionID)
 			filterOnLists(t, rig.sessionConsumerRig, sessionID, subject)
 		case bus.LaneRefusedHeaderBlock:
@@ -3382,7 +3387,7 @@ func TestACopyRefusedByItsSubjectIsTheSessionsOutcome(t *testing.T) {
 	const sessionID = "ses_outcome_subject_line"
 	for _, row := range []struct{ name, subject, reason string }{
 		{"another session's form", formSubject(t, "INFRA", "ses_outcome_subject_line_other"), withheldAnotherSessionForm},
-		{"the session's list", bus.ListTopicPrefix + sessionID, withheldSessionList},
+		{"the session's list", native.SessionListPrefix + sessionID, withheldSessionList},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			lines := eventlinetest.Install(t, eventline.Listener, "refused-by-subject", time.Hour)
@@ -3390,7 +3395,7 @@ func TestACopyRefusedByItsSubjectIsTheSessionsOutcome(t *testing.T) {
 			startSessionStandIn(t, rig.url, sessionID, answerDone)
 			rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", "notifications.dispatch.>"))
 			if row.reason == withheldSessionList {
-				addStreamSubject(t, rig.harness.client.JS(), bus.ListTopicPrefix+">")
+				addStreamSubject(t, rig.harness.client.JS(), native.SessionListPrefix+">")
 				rig.awaitStarted(t, sessionID)
 				filterOnLists(t, rig.sessionConsumerRig, sessionID, row.subject)
 			}

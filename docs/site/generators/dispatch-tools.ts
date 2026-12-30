@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-import { dispatchToolSpecs } from "../../../packages/contracts/src/dispatch-tools.ts";
+import { dispatchToolSpecs } from "../../../packages/contracts/src/dispatch-tools/catalogue.ts";
 import {
   COMMANDS_OUTSIDE_THE_SPECS,
   commandFlagTable,
@@ -62,7 +62,9 @@ writePage({
   title: "The dispatch command",
   description: "Dispatch shell commands, flags and examples.",
   sources: [
-    "packages/contracts/src/dispatch-tools.ts",
+    "packages/contracts/src/dispatch-tools/catalogue.ts",
+    "packages/contracts/src/dispatch-tools/shared.ts",
+    "packages/contracts/src/dispatch-route-tools/writes-fields.ts",
     "packages/envoy-client/src/dispatch-command.ts",
     "packages/envoy-client/src/dispatch-proxy-command.ts",
     "packages/envoy-client/src/dispatch-login-command.ts",
