@@ -1719,6 +1719,22 @@ def test_what_is_left_by_a_name_is_so_after_the_time_between_two_stages(
     assert stage(other.asks)["files"] == ["table.txt"]
 
 
+def test_a_time_between_two_stages_in_which_no_code_ran_takes_nothing(
+    root: pathlib.Path,
+    stage: Finish,
+    load: Callable[..., types.ModuleType],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tables = load(textwrap.dedent(WAYS["a dictionary"]) + "def asks_nothing(): return 1\n")
+    reach = _stage._kept._reach
+    is_of_project = reach._is_of_project
+    monkeypatch.setattr(reach, "_is_of_project", lambda f: f != __file__ and is_of_project(f))
+    stage(tables.use)
+    watch.before_stages(str(root), str(root / ".scratch"))
+    assert stage(tables.asks_nothing)["files"] == []
+    assert stage(tables.use)["files"] == ["table.txt"]
+
+
 def test_a_stage_that_forks_gets_all(
     root: pathlib.Path, stage: Finish, load: Callable[..., types.ModuleType]
 ) -> None:

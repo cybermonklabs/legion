@@ -138,16 +138,15 @@ class Kept:
     def _is_importing(self) -> bool:
         return any(map(_is_being_imported, self._spaces().values()))
 
-    def imported(self, name: str, *, is_between: bool = False) -> None:
-        """The import system is done with this module. What is held between two stages is none's."""
+    def imported(self, name: str) -> None:
+        """The import system is done with this module."""
         module: Any = sys.modules.get(name)
         if not issubclass(type(module), types.ModuleType):
             return
         space = names_in(module)
         if isinstance(file := space.get("__file__"), str) and self._is_of_project(file):
-            if not is_between:
-                self._for_imports.add(whole(file))
-                self._has_imported = True
+            self._for_imports.add(whole(file))
+            self._has_imported = True
             self._reach.imported(space)
 
     def is_new(self) -> bool:
