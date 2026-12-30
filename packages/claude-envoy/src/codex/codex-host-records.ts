@@ -292,6 +292,7 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
   const now = options.now ?? Date.now
   const thread = options.thread ?? binding.sessionId
   let threads: readonly string[] = [thread]
+  const openedAt = Date.now()
   const rollouts = createCodexRecordRows({ ...options, thread, threads: () => threads })
   const contexts = new Map<string, readonly CodexInboxItem[]>()
   const copiedContexts = new Map<string, readonly CodexInboxItem[] | undefined>()
@@ -418,7 +419,18 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
   }
 
   const shownRows = (view: RecordView | undefined): Promise<HostRead<readonly CodexRecordRow[]>> =>
-    rollouts.rows(view === undefined ? [] : recordedRows(view))
+    rollouts
+      .rows(view === undefined ? [] : recordedRows(view))
+      .then((read) =>
+        read.kind === "found"
+          ? {
+              ...read,
+              value: read.value.filter(
+                ({ at, key }) => at >= openedAt || !key.includes(`-${thread}.jsonl:`),
+              ),
+            }
+          : read,
+      )
 
   const threadRecord = (named: string): HostRecord =>
     hostRecord(binding, "session-thread", { thread: named }, now())
