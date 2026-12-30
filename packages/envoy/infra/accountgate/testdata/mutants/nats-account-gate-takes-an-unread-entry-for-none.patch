@@ -1,0 +1,14 @@
+# nats-account-gate-takes-an-unread-entry-for-none: an entry that cannot be read holds no server.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateCompareWaitsForARollThatASettingHolds
+--- a/packages/envoy/infra/accountgate/roll.go
++++ b/packages/envoy/infra/accountgate/roll.go
+@@ -103,6 +103,6 @@
+ 		return false, fmt.Errorf("the ConfigMap %s/%s: %w", hub.Namespace, topology.LackingServers, kubeclient.WithoutAddress(err))
+ 	}
+ 	first, count := kubeclient.DeclaredRange(hub)
+-	reasons, unread := topology.StopsRestarts(held.Data, kubeclient.DeclaredServers(hub.Name, first, count))
+-	return len(reasons) > 0 || unread != nil, nil
++	reasons, _ := topology.StopsRestarts(held.Data, kubeclient.DeclaredServers(hub.Name, first, count))
++	return len(reasons) > 0, nil
+ }

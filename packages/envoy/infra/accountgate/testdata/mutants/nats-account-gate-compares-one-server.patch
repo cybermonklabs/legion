@@ -1,0 +1,15 @@
+# nats-account-gate-compares-one-server: one server of three is read.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateCompareRefusesAServerThatRunsOtherAccounts
+# must fail: TestAccountGateCompareCommandReadsTheServersAndSignsInNowhere
+--- a/packages/envoy/infra/accountgate/compare.go
++++ b/packages/envoy/infra/accountgate/compare.go
+@@ -26,7 +26,7 @@
+ 		return nil, fmt.Errorf("the StatefulSet %s/%s: %w", h.Namespace, h.StatefulSet, kubeclient.WithoutAddress(err))
+ 	}
+ 	first, count := kubeclient.DeclaredRange(held)
+-	return kubeclient.DeclaredServers(h.StatefulSet, first, count), nil
++	return kubeclient.DeclaredServers(h.StatefulSet, first, min(count, 1)), nil
+ }
+ 
+ func (h Hub) monitored(ctx context.Context, client kubernetes.Interface, names []string, port int) ([]natscensus.MonitoredServer, error) {

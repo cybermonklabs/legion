@@ -69,3 +69,12 @@ func Open(kubeconfig string) (kubernetes.Interface, error) {
 	}
 	return client, nil
 }
+
+// InCluster is a client that acts as the ServiceAccount of the pod that this process runs in.
+func InCluster() (kubernetes.Interface, error) {
+	config, err := rest.InClusterConfig()
+	if err != nil {
+		return nil, errors.New("this process runs in no pod with a ServiceAccount's token")
+	}
+	return kubernetes.NewForConfig(config)
+}

@@ -6,6 +6,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test
 go_library(
     name = "provider",
     srcs = [
+        "account_gate.go",
         "census_gate.go",
         "digest_function.go",
         "integers.go",
@@ -15,6 +16,8 @@ go_library(
     importpath = "github.com/sjawhar/envoy/infra/provider",
     visibility = ["//visibility:public"],
     deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/infra/accountgate",
         "//packages/envoy/infra/aws",
         "//packages/envoy/infra/census",
         "//packages/envoy/infra/core",
@@ -33,6 +36,7 @@ go_test(
     name = "provider_test",
     size = "small",  # keep
     srcs = [
+        "account_gate_test.go",
         "automation_fixtures_test.go",
         "automation_rpc_fixtures_test.go",
         "census_gate_run_test.go",
@@ -43,14 +47,17 @@ go_test(
         "provider_test.go",
     ],
     check = "//packages/envoy/infra/scripts:component_inputs_check",  # keep
+    data = glob(["testdata/**"]),
     deadline = 60,  # keep
     embed = [":provider"],
     deps = [
         "//packages/envoy/infra/core",
+        "//packages/envoy/infra/internal/accountgatetest",
         "//packages/envoy/infra/internal/censusfixturetest",
         "//packages/envoy/infra/internal/pulumitest",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/natslayout",
+        "//packages/envoy/natsproof",
         "@com_github_blang_semver//:semver",
         "@com_github_pulumi_pulumi_go_provider//:pulumi-go-provider",
         "@com_github_pulumi_pulumi_go_provider//infer",

@@ -58,8 +58,9 @@ func refuseClusteredHubSecret(value pulumi.StringInput, name, input string) pulu
 }
 
 func newClusteredHubKubernetes(ctx *pulumi.Context, comp *ClusteredNatsHub, name string, args *ClusteredNatsHubArgs, s clusteredHubSettings) error {
+	kubeconfig := refuseClusteredHubSecret(args.Kubeconfig, name, "kubeconfig")
 	provider, err := kubernetes.NewProvider(ctx, s.name+"-kubernetes", &kubernetes.ProviderArgs{
-		Kubeconfig:             refuseClusteredHubSecret(args.Kubeconfig, name, "kubeconfig"),
+		Kubeconfig:             kubeconfig,
 		EnableServerSideApply:  pulumi.Bool(true),
 		EnableConfigMapMutable: pulumi.Bool(true),
 		EnableSecretMutable:    pulumi.Bool(true),
@@ -88,6 +89,11 @@ func newClusteredHubKubernetes(ctx *pulumi.Context, comp *ClusteredNatsHub, name
 	if s.privateProjects {
 		chartOpts = append(chartOpts, pulumi.DependsOn([]pulumi.Resource{policy}))
 	}
+	withdraw, err := withdrawProofsFirst(ctx, name, s.namespace, kubeconfig)
+	if err != nil {
+		return err
+	}
+	chartOpts = append(chartOpts, pulumi.Transforms([]pulumi.ResourceTransform{withdraw}))
 	if err := newClusteredHubChart(ctx, s, clusteredHubChartValues(s), chartOpts...); err != nil {
 		return err
 	}

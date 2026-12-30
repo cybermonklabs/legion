@@ -1,0 +1,14 @@
+# nats-proof-withdrawal-leaves-the-second-proof: the proof of the kinds stands after a withdrawal.
+# package: ./natsproof/
+# must fail: TestAccountGateCompareWithdrawalTakesBothProofsAndStopsARunInFlight
+--- a/packages/envoy/natsproof/natsproof.go
++++ b/packages/envoy/natsproof/natsproof.go
+@@ -205,7 +205,7 @@
+ 	if !touched {
+ 		return nil
+ 	}
+-	if _, err := takeOut(ctx, proofs, object, LayoutKey, ApartKey); err != nil {
++	if _, err := takeOut(ctx, proofs, object, LayoutKey); err != nil {
+ 		return fmt.Errorf("natsproof: withdraw the proofs from %s: %w", ProofsConfigMap, err)
+ 	}
+ 	return nil
