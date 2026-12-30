@@ -219,6 +219,10 @@ type Deps struct {
 	// neither Clock nor LiveSocketClock, so a test that holds a socket's reads or moves the
 	// server's clock still has its sockets pinged on the wall clock.
 	LiveSocketPingClock clock.Clock
+	// SocketAccessClock is what the check of what open sockets may see runs on. Nil is
+	// clock.Real(), as a deployment leaves it; only a test sets another. It is not Clock, so a test
+	// that moves the server's clock from one timer to the next meets none of this check's.
+	SocketAccessClock clock.Clock
 	// GoingStreamPollClock is what an open going stream's poll runs on: the wait of goingStreamPoll
 	// between two reads of the record for the frames its run stored since the last
 	// (streamGoingAnswer). Nil is clock.Real(), as a deployment leaves it; only a test sets
