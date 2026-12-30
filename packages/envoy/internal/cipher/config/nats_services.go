@@ -105,7 +105,7 @@ func (s NATSService) Users() []string {
 	case NATSOperator:
 		return append([]string{natscred.ServiceUser, natscred.HoldCensusUser}, natslayout.OperatorUsers()...)
 	case NATSJSRead:
-		return natslayout.ReaderUsers()
+		return append([]string{natscred.ServiceUser}, natslayout.JSReadUsers()...)
 	default:
 		return []string{s.User()}
 	}
@@ -116,7 +116,7 @@ func (s NATSService) HasUser(user string) bool {
 	case NATSOperator:
 		return user == natscred.ServiceUser || user == natscred.HoldCensusUser || natslayout.IsOperatorUser(user)
 	case NATSJSRead:
-		return natslayout.IsReaderUser(user)
+		return user == natscred.ServiceUser || natslayout.IsReaderUser(user)
 	default:
 		return user == s.User()
 	}

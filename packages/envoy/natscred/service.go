@@ -44,7 +44,8 @@ const HoldCensusUser = "hold-census"
 const OperatorUserPrefix = "operator-"
 
 // ReaderUserPrefix begins the CONNECT user of the diagnostic reader of each store account of the
-// account layout but the global one, jsread-<account word>, whose streams ServiceUser reads.
+// account layout, jsread-<account word>, which the auth service admits once the readers have changed
+// over into their accounts. Until then a reader connects as ServiceUser.
 const ReaderUserPrefix = "jsread-"
 
 // IsServiceUser reports whether user is a CONNECT user that a service presents beside its

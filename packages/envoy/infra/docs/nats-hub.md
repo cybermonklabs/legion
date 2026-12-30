@@ -1906,8 +1906,10 @@ The auth service places a client in `$G` until its setting names the client's ki
 
 - `SESSION` for the sessions, an account with no store.
 - `CLIENTS` for the listeners, Dispatch, the daemons and most services. It has no store and imports the calls on the stores that these programs make, from `$G` and from the other store accounts.
-- An account to itself for `clickhouse` (`CLICKHOUSE`), `intake-receiver` (`INTAKE`), `broker-wake` (`BROKER_WAKE`) and `topology` (`TOPOLOGY`), and `READER_NOTIFICATIONS` for the `jsread` and `stepdown` users that read `$G`.
-- The operator's users of a held hub and the reader users of the other store accounts have one place each as soon as the hub has the step ([Broker service identities](nats-permissions.md#broker-service-identities)).
+- An account to itself for `clickhouse` (`CLICKHOUSE`), `intake-receiver` (`INTAKE`), `broker-wake` (`BROKER_WAKE`) and `topology` (`TOPOLOGY`), and `READER_NOTIFICATIONS` for `stepdown`.
+- `READER_<account word>` for the `jsread` user of each account that holds stores: `jsread-notifications` in `READER_NOTIFICATIONS` reads the stores of `$G`, and each of the others reads those of its account ([JetStream reader](nats-permissions.md#jetstream-reader)).
+
+The operator's users of a held hub have one place each as soon as the hub has the step, whatever the setting names ([Broker service identities](nats-permissions.md#broker-service-identities)).
 
 The intake receiver's two stores, `ENVOY_INTAKE_DELIVERIES` and `OBJ_envoy_intake_bodies` as `internal/intake/stores` declares them, are in `$G`, which exports the GitHub and Slack delivery publishes, the body store's chunks and metadata, and the receiver's JetStream API calls to `INTAKE` alone, each under its own name.
 `CATCHUP_STORE`, catch-up's storage identity's account, has no JetStream either: each of catch-up's storage calls is a same-name service import into it from the account that holds the call's target, and its own stores, `ENVOY_CATCHUP_REQUESTS`, `KV_envoy_transfers` and `KV_envoy_sender_budget`, sit in `STORE`, crossing into no account but `CATCHUP_STORE`, none into `CLIENTS`.
@@ -1940,6 +1942,8 @@ The way there, each step after the one before it has ended on every server or ev
 `daemon` can be named at any time after step 2. A daemon that is named before the listeners does not hear `notifications.github.repository_cache` until they are named too, and reads the repository again after its own time limits.
 Name `jsread` before `topology`, and `topology` before the provisioning job creates a store that has an account of its own.
 The auth service does not start with `topology` named and `jsread` missing: a reader in `$G` does not reach the stores that the job then makes.
+Whoever reads the stores through a `jsread` entry, a service or an agent, has to change the user name at the moment the setting names `jsread`: from then on `service` is refused, and one connection for each `jsread-<account word>` reads what `service` read before.
+Those users are refused until then.
 The other kinds do not depend on each other.
 
 The way back is the same in the other direction: take the listener kinds and Dispatch out of the setting, then `session`, and only then the step off the hub, since nothing in `$G` reaches the stores in the other accounts.
