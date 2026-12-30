@@ -936,7 +936,7 @@ def check(graph, base, previous_graph, problems, preloaded=None, rejected=frozen
                 comparisons = direct
             elif comparisons:
                 comparisons = {max(comparisons, key=lambda command: command[1])}
-            problems.extend(set(current["problems"]) - set(prior["problems"]))
+            problems.extend(current["problems"] if path in changed else set(current["problems"]) - set(prior["problems"]))
             compare_sources(
                 path, prior["calls"], current["calls"], sorted(comparisons), caps, problems,
                 table_bounds=old_tables.get(path),

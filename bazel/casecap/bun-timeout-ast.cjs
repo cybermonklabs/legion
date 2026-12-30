@@ -112,6 +112,11 @@ function scan(file, text) {
       return calleeBinding(expr.expression);
     return undefined;
   }
+  function setterIn(node) {
+    return ts.isCallExpression(node) && ["setDefaultTimeout", "jest.setTimeout"].includes(callee(node.expression))
+      ? node
+      : ts.forEachChild(node, setterIn);
+  }
   function modifierArguments(node) {
     const head = ts.skipOuterExpressions(node.expression);
     return ts.isCallExpression(head) ? head.arguments : [];
@@ -467,98 +472,12 @@ function scan(file, text) {
     ts.isSatisfiesExpression(node) ||
     ts.isNonNullExpression(node) ||
     ts.isTypeAssertionExpression(node);
-  let references = null;
-  function usesOf(own) {
-    if (!references) {
-      references = new Map();
-      const index = (node) => {
-        if (ts.isIdentifier(node) && !named(node)) {
-          const found = symbol(node);
-          if (found) {
-            if (!references.has(found)) references.set(found, []);
-            references.get(found).push(node);
-          }
-        }
-        ts.forEachChild(node, index);
-      };
-      index(source);
-    }
-    return references.get(own) ?? [];
-  }
-  // Whether a value reaches a call this reader reads. A registration function the file hands to
-  // an object, an array, a return or a parameter registers rows no comparison can see, so the
-  // site is recorded instead of passed over.
-  function calledHere(node, seen = new Set()) {
+  function calledAtOnce(node) {
     let current = node;
-    while (current.parent && transparent(current.parent) && current.parent.expression === current)
-      current = current.parent;
+    while (transparent(current.parent)) current = current.parent;
     const parent = current.parent;
-    if (!parent) return false;
-    if (ts.isCallExpression(parent) && parent.expression === current) return true;
-    if ((ts.isPropertyAccessExpression(parent) || ts.isElementAccessExpression(parent)) && parent.expression === current) {
-      // Another modifier of the same chain is read where the chain is called; `.call`, `.bind`
-      // or any other member hands the function on.
-      const [head, ...chain] = calleeBinding(parent)?.name?.split(".") ?? [];
-      return (
-        ["test", "it", "describe"].includes(head) &&
-        chain.length > 0 &&
-        chain.every((member) => registrationModifiers.has(member)) &&
-        calledHere(parent, seen)
-      );
-    }
-    if (
-      ts.isVariableDeclaration(parent) &&
-      parent.initializer === current &&
-      ts.isIdentifier(parent.name) &&
-      parent.parent.flags & ts.NodeFlags.Const &&
-      !parent.parent.parent.modifiers?.some((item) => item.kind === ts.SyntaxKind.ExportKeyword)
-    ) {
-      const own = symbol(parent.name);
-      if (!own || seen.has(own) || assigned.has(own)) return false;
-      seen.add(own);
-      return usesOf(own).every((use) => use === parent.name || calledHere(use, seen));
-    }
-    return false;
-  }
-  // The top-level declarations a call reads, named in its diagnostic: where this reader cannot
-  // compare the call itself, an edit to what it reads is still a changed reading. A long reading
-  // is cut and carries the digest of the whole, so an edit past the cut still changes it.
-  function reading(node) {
-    const read = bindingsOf(node, [...node.arguments, ...modifierArguments(node), node.expression]);
-    if (read === null) return ", reading code this scan cannot enumerate";
-    if (!read.length) return "";
-    const text = read.map((part) => part.getText(source).replace(/\s+/g, " ")).join(" ");
-    return text.length <= 240
-      ? `, reading ${text}`
-      : `, reading ${text.slice(0, 240)}… (sha256 ${digest(text).slice(0, 12)})`;
-  }
-  // A call that reaches Bun's registration API where this reader cannot tell what it registers,
-  // or under which name. It inherits the default in force where it stands, which the comparison
-  // can still read: so the site is compared under that default instead of read as nothing.
-  // `names` says it may register a case under a name the source does not spell.
-  function unresolvedRow(node, label, scopes, names = true) {
-    if (names) computedNames = true;
-    const identity = [...scopes, label];
-    const seen = JSON.stringify(["unresolved row", ...identity]);
-    const ordinal = (occurrence.get(seen) ?? 0) + 1;
-    occurrence.set(seen, ordinal);
-    const bindings = bindingsOf(node);
-    calls.push({
-      kind: "unresolved row",
-      table: false,
-      computed: true,
-      key: JSON.stringify([...identity, ordinal]),
-      id: [file, ...identity],
-      raw: null,
-      literal: null,
-      resolved: null,
-      preloadMode: null,
-      map: null,
-      line: lineOf(node),
-      text: digest([node, ...(bindings ?? [])].map((part) => part.getText(source)).join("\0")),
-      rawText: null,
-      plain: false,
-    });
+    if (ts.isCallExpression(parent)) return parent.expression === current;
+    return ts.isPropertyAccessExpression(parent) && registrationModifiers.has(parent.name.text) && calledAtOnce(parent);
   }
   function inspect(node, scopes = [], dirty = false) {
     if (!ts.isCallExpression(node))
@@ -576,13 +495,9 @@ function scan(file, text) {
     }
     const unresolved = root === computedMember || members.includes(computedMember);
     if (binding?.computedNamespace || unresolved) {
-      const call = unresolved ? `: ${node.getText(source).replace(/\s+/g, " ")}${reading(node)}` : "";
-      problems.push(`${file}:${lineOf(node)}: computed Bun test method is not allowed${call}`);
+      if (unresolved) computedNames = true;
+      problems.push(`${file}:${lineOf(node)}: computed Bun test method is not allowed`);
     }
-    // A row, hook or default under an unresolved member is still recorded below by its root; a
-    // namespace or Jest member that cannot be resolved records nothing there.
-    if (unresolved && (root === computedMember || root === "jest"))
-      unresolvedRow(node, node.expression.getText(source).replace(/\s+/g, " "), scopes, root !== "jest");
     if (!roots.has(root) || (root === "jest" && jestHelpers.has(modifier)))
       return ts.forEachChild(node, (child) => inspect(child, scopes, dirty));
     if (
@@ -591,14 +506,14 @@ function scan(file, text) {
       api !== "jest.setTimeout" &&
       !(["test", "it", "describe"].includes(root) && members.every((member) => registrationModifiers.has(member)))
     ) {
-      const call = node.getText(source).replace(/\s+/g, " ");
-      problems.push(`${file}:${lineOf(node)}: unknown Bun test method: ${call}${reading(node)}`);
+      problems.push(`${file}:${lineOf(node)}: unknown Bun test method: ${node.expression.getText(source).replace(/\s+/g, " ")}`);
       return ts.forEachChild(node, (child) => inspect(child, scopes, dirty));
     }
     if (factories.has(members.at(-1)) && !binding.factoryApplied) {
-      // A factory whose result this reader follows to its call is read there. One the file hands
-      // on registers where, and under which name, no scan can say.
-      if (!calledHere(node)) unresolvedRow(node, node.getText(source).replace(/\s+/g, " "), scopes);
+      if (!calledAtOnce(node)) {
+        computedNames = true;
+        problems.push(`${file}:${lineOf(node)}: call ${node.getText(source).replace(/\s+/g, " ")} where it is made: this scan cannot follow it further`);
+      }
       return ts.forEachChild(node, (child) => inspect(child, scopes, dirty));
     }
     const [title, body, third] = node.arguments;
@@ -670,6 +585,9 @@ function scan(file, text) {
     modifiers.forEach((arg) => {
       inspect(arg, scopes, dirty);
     });
+    const setter = setterIn(node.expression);
+    if (setter)
+      problems.push(`${file}:${lineOf(setter)}: set the Bun default in a statement of its own, not in a modifier's arguments`);
     if (kind === "describe") {
       if (operand)
         problems.push(
