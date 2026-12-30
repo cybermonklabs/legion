@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Legion takes Dispatch's notice of a stop that leaves out both `by` and `by_seq`, which name the
+  stopped issue above and the sequence of its stop. Both can be missing where the daemon may not know
+  that issue. The notice stops the issue as a stop by an issue of another project does, and the same
+  moves to `todo` resume it. A text that names whose stop it is says that Dispatch does not show it.
+  A notice with only one of the two fields, or with an empty one, is refused, as before.
+time: 2026-12-29T06:11:09Z
+custom:
+    Issue: INFRA-10021
