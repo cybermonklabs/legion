@@ -7,19 +7,19 @@ import type { InboxGroup } from "./grouping";
 export const GROUP_PAGE = 50;
 
 export function groupItems({
-  children,
   folded,
   group,
   held,
   onShowMore,
   onToggleFold,
+  rows,
 }: {
-  children: readonly ReactNode[];
   folded: boolean;
   group: InboxGroup;
   held: number;
   onShowMore: (key: string) => void;
   onToggleFold: (key: string) => void;
+  rows: readonly ReactNode[];
 }): ReactNode[] {
   const heading =
     group.label === undefined ? null : (
@@ -33,7 +33,7 @@ export function groupItems({
     );
   return [
     heading,
-    ...children,
+    ...rows,
     held > 0 && !folded ? (
       <li key={`more-${group.key}`}>
         <Button data-inbox-show-more={group.key} onClick={() => onShowMore(group.key)}>

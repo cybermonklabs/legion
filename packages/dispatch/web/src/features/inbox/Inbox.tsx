@@ -5089,7 +5089,6 @@ function InboxBody({
           <ul className="space-y-3">
             {drawn.flatMap(({ band, rows: visible }, index) =>
               groupItems({
-                children: visible.map((row) => renderRow(band.key, row)),
                 folded: folded.has(band.key),
                 group:
                   phonePage && handset && index === 0 && !folded.has(band.key)
@@ -5108,6 +5107,7 @@ function InboxBody({
                   }
                   toggleFold(key);
                 },
+                rows: visible.map((row) => renderRow(band.key, row)),
               })
             )}
           </ul>

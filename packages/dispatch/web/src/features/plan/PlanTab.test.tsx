@@ -768,6 +768,46 @@ test("a task's address lands on its Plan card, with the task's name above its ru
 });
 
 test.each([
+  { path: "/issues/CORE-1/plan", opens: "pressed by hand", foot: 40 },
+  { path: "/issues/CORE-1/plan?task=t1", opens: "below the window", foot: 5000 },
+])("runs that open $opens are what the page lands on", async ({ path, foot }) => {
+  const listSteps = spyOn(api, "listSteps").mockResolvedValue({
+    issue: "CORE-1",
+    tasks: [
+      {
+        ...defaultFlow,
+        document: currentDocument,
+        task: "t1",
+        steps: [stepRecord({ id: "run", plan_document: currentDocument, task: "t1" })],
+      },
+    ],
+  });
+  const box = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    return this.tagName === "SUMMARY" ? new DOMRect(0, foot - 20, 100, 20) : new DOMRect();
+  });
+  const landings: Element[] = [];
+  const scroll = spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (
+    this: Element
+  ) {
+    landings.push(this);
+  });
+  try {
+    renderTab(publishedPlan, blocks, path);
+    const card = await screen.findByTestId("plan-task");
+    const name = within(card).getByText("Steps and runs", { exact: true });
+    if (path.endsWith("/plan")) await userEvent.click(name);
+    await screen.findByRole("table", { name: "Steps of task t1" });
+    await waitFor(() => expect(landings.at(-1)).toBe(name.parentElement as Element));
+  } finally {
+    scroll.mockRestore();
+    box.mockRestore();
+    listSteps.mockRestore();
+  }
+});
+
+test.each([
   {
     read: new ApiError(503, { code: "UNAVAILABLE", error: "blocks unavailable" }),
     notice: "plan-error",

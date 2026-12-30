@@ -157,12 +157,10 @@ function useDocumentCreate({
 
 export function useNewDocument({
   documents,
-  opener,
   owner,
   refusal,
 }: {
   readonly documents: readonly Pick<Artifact, "kind" | "name" | "slug">[];
-  readonly opener: () => HTMLElement | null;
   readonly owner: DocumentOwner;
   readonly refusal: BarActionRefusal | undefined;
 }): { action: BarActionProps; form: DocumentFormProps } {
@@ -179,7 +177,7 @@ export function useNewDocument({
       onPress: form.open ? form.onCancel : start,
       refusal,
     },
-    form: { ...form, opener },
+    form,
   };
 }
 

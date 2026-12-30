@@ -571,7 +571,6 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
   const opener = useCallback(() => barActionOrMoreIn(tab.current, NEW_DOCUMENT_LABEL), []);
   const newDocument = useNewDocument({
     documents: orderedArtifacts,
-    opener,
     owner: { issue: issueKey ?? "" },
     refusal,
   });
@@ -617,7 +616,7 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
         }}
       />
       {}
-      <DocumentForm {...newDocument.form} />
+      <DocumentForm {...newDocument.form} opener={opener} />
       <ArtifactUploadStaging handBack={uploadAction} upload={upload} />
       {refusal === undefined ? null : (
         <p className={`text-xs ${textMutedOnSurface}`} id={refusal.id}>

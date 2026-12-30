@@ -90,6 +90,13 @@ function Pointers({
 
 type RunAddress = { arrival: string; readerMoved: boolean };
 
+function namedInWindow(disclosure: HTMLElement): boolean {
+  const covered =
+    Number.parseFloat(getComputedStyle(document.documentElement).scrollPaddingBottom) || 0;
+  const name = disclosure.querySelector("summary") ?? disclosure;
+  return name.getBoundingClientRect().bottom <= window.innerHeight - covered;
+}
+
 function RunDisclosure({
   addressPosition,
   addressReplaced = false,
@@ -131,7 +138,7 @@ function RunDisclosure({
     if (openedBy === "address" && addressPosition === undefined) return;
     const landing =
       addressedTask === undefined
-        ? (container.closest<HTMLElement>("[data-plan-task]") ?? container)
+        ? container
         : [...container.querySelectorAll<HTMLElement>("[data-step-task]")].find(
             (section) => section.dataset.stepTask === addressedTask
           );
@@ -149,7 +156,12 @@ function RunDisclosure({
       return;
     }
     if (placement !== "loading" || (addressPosition !== undefined && addressedTask === undefined)) {
-      landing.scrollIntoView?.({ block: "start" });
+      const card =
+        addressPosition !== undefined && addressedTask === undefined
+          ? container.closest("[data-plan-task]")
+          : null;
+      card?.scrollIntoView?.({ block: "start" });
+      if (card === null || !namedInWindow(container)) landing.scrollIntoView?.({ block: "start" });
     }
     if (placement === "ready" || addressPosition !== undefined) return;
     const readerMoved = (scrolled: boolean) => {
@@ -282,7 +294,7 @@ function Tasks({
     for (const task of tasks) refs.push(task.reference, ...task.serves, ...task.needs);
     return referenceTargetsQuery(refs);
   }, [tasks]);
-  const named = useQuery({ ...names, ...EVENT_FRESH }).data;
+  const { data: named, isLoading: namesLoading } = useQuery({ ...names, ...EVENT_FRESH });
   const targets = useMemo(
     () => new Map(named?.targets.map((target) => [target.ref, target])),
     [named]
@@ -337,7 +349,11 @@ function Tasks({
   const loadingRuns = query.data === undefined && !query.isError;
   // The editor above the cards can gain its height after the runs arrive.
   const placement = (addressed: boolean) =>
-    loadingRuns ? "loading" : addressed && documentPending ? "before-text" : "ready";
+    loadingRuns
+      ? "loading"
+      : addressed && (documentPending || namesLoading)
+        ? "before-text"
+        : "ready";
   const variant = query.data === undefined ? null : stepVariant(query.data);
   const other = (
     <RunDisclosure

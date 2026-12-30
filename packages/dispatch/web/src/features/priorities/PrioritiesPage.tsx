@@ -14,6 +14,7 @@ import { EmptyState } from "../../components/EmptyState";
 import { focusLost, landWhole } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { armBarFor } from "../../components/narrow-bar";
+import { PageTitle } from "../../components/PageHeader";
 import { QueryError } from "../../components/QueryError";
 import { Tabs, tabButtonId } from "../../components/Tabs";
 import { useIsHuman } from "../../hooks/useIsHuman";
@@ -24,7 +25,6 @@ import {
   useAddressUpdate,
   usePageAddress,
 } from "../../lib/page-address";
-import { textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { type IssueListing, useListingRead } from "../project/issues-table-data";
 import { runningIssueStatuses } from "../project/issues-table-model";
 import { importWhenOnline } from "../shell/DeploymentResilience";
@@ -183,11 +183,7 @@ export function PrioritiesPage(): ReactNode {
   return (
     <section>
       <header className="flex flex-wrap items-center gap-2 md:min-h-12 md:flex-nowrap">
-        <h1
-          className={`min-w-0 break-words text-xl font-semibold md:shrink-0 ${textPrimaryOnCanvas}`}
-        >
-          Priorities
-        </h1>
+        <PageTitle className="md:shrink-0">Priorities</PageTitle>
         <div className="min-w-0 max-w-full">
           <Tabs
             activeTab={tab}

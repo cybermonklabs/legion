@@ -56,10 +56,11 @@ function CellContent({ cell }: { readonly cell: RevocableCell }): ReactNode {
   return (
     <>
       {cell.text}
-      {cell.under.map((line) => (
+      {cell.under.map((line, index) => (
         <span
           className={`block text-xs font-normal ${line.mono === true ? "font-mono " : ""}${textSecondaryOnSurface}`}
-          key={line.text}
+          // biome-ignore lint/suspicious/noArrayIndexKey: two lines can hold the same words, and their order is fixed.
+          key={index}
           title={line.title}
         >
           {line.text}

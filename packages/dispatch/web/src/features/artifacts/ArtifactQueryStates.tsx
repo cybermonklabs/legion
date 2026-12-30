@@ -1,7 +1,6 @@
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
-import { ApiError } from "../../api/client";
 import { QueryError } from "../../components/QueryError";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { linkHoverText, linkText, textPrimaryOnCanvas } from "../../theme/shell-classes";
@@ -14,12 +13,8 @@ interface ArtifactQueryState {
 }
 
 export interface ArtifactQueryStatesProps {
-  children?: ReactNode;
   query: ArtifactQueryState;
   loadingLabel: string;
-  notFoundLabel: string;
-  notFoundTo: string;
-  notFoundLinkText: string;
   errorMessage: string;
 }
 
@@ -49,23 +44,12 @@ export function ArtifactNotFound({
 }
 
 export function ArtifactQueryStates({
-  children,
   query,
   loadingLabel,
-  notFoundLabel,
-  notFoundTo,
-  notFoundLinkText,
   errorMessage,
 }: ArtifactQueryStatesProps): ReactNode {
   if (query.isPending) {
     return <p className={textMutedOnCanvas}>{loadingLabel}</p>;
-  }
-  if (query.error instanceof ApiError && query.error.status === 404) {
-    return (
-      <ArtifactNotFound label={notFoundLabel} linkText={notFoundLinkText} to={notFoundTo}>
-        {children}
-      </ArtifactNotFound>
-    );
   }
   return (
     <QueryError

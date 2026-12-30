@@ -19,12 +19,12 @@ function drawGroup({
   render(
     <ul>
       {groupItems({
-        children: [],
         folded,
         group: { key: "band-1", label, rows: [] },
         held,
         onShowMore: (key) => shown.push(key),
         onToggleFold: () => undefined,
+        rows: [],
       })}
     </ul>
   );

@@ -1,7 +1,7 @@
 import { Button } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-import { Link, useParams } from "react-router-dom";
+import { useParams } from "react-router-dom";
 import { api } from "../../api/client";
 import { broadcastQuery } from "../../api/queries";
 import { useReadBound } from "../../api/read-bound";
@@ -17,6 +17,7 @@ import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { armHeldClick } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
+import { PageHeader } from "../../components/PageHeader";
 import { LabelPill } from "../../components/Pill";
 import { useHoldUntilDrawn } from "../../components/useHoldUntilDrawn";
 import { useNavigationState } from "../../lib/page-address";
@@ -25,8 +26,6 @@ import {
   borderDefault,
   card,
   dangerText,
-  linkHoverText,
-  linkText,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
@@ -213,13 +212,10 @@ export function BroadcastPage(): ReactNode {
   const broadcastMode = deliveryMode(sent.delivery) ?? "steer";
   return (
     <section aria-label="Broadcast">
-      <header className={`mb-4 border-b pb-4 ${borderDefault}`}>
-        <Link className={`text-sm ${linkText} ${linkHoverText}`} to="/agents/broadcasts">
-          ← All broadcasts
-        </Link>
-        <h1 className={`mt-1 min-w-0 break-words text-xl font-semibold ${textPrimaryOnCanvas}`}>
-          Broadcast to {recipients.length} {recipients.length === 1 ? "agent" : "agents"}
-        </h1>
+      <PageHeader
+        back={{ to: "/agents/broadcasts", words: "All broadcasts" }}
+        title={`Broadcast to ${recipients.length} ${recipients.length === 1 ? "agent" : "agents"}`}
+      >
         <p className={`mt-1 flex flex-wrap items-center gap-2 text-sm ${textMutedOnCanvas}`}>
           <LabelPill>{capabilityLabel(sent.delivery)}</LabelPill>
           <AgentName actor={sent.author} inline />
@@ -252,7 +248,7 @@ export function BroadcastPage(): ReactNode {
             . Nothing was sent to them.
           </p>
         )}
-      </header>
+      </PageHeader>
       {recipients.length === 0 ? (
         <EmptyState label="Broadcast empty state" message="This broadcast reached no agent." />
       ) : (

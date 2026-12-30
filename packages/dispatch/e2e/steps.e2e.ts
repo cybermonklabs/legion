@@ -162,6 +162,64 @@ test("Plan opens only the addressed task and lists each run of its steps @phone"
   await expect(other.getByRole("table")).toHaveCount(0);
 });
 
+// SLOW(>=2s): Opens the runs of one task by hand and then by its address.
+test("a task that serves many requirements shows its runs when they open @phone", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 664, width: 390 });
+  await createProject({ key: "MANY", name: "Many requirements" });
+  const issue = await createIssue({ project: "MANY", title: "One task serves them all" });
+  const served = Array.from({ length: 14 }, (_, index) => `r${index + 1}`);
+  const serves = served.map((id) => `dispatch://${issue.key}/artifact/plan-md#b-${id}`).join(" ");
+  const { artifact } = await createIssueArtifact(issue.key, {
+    content: [
+      ...served.map(
+        (id) =>
+          `:::requirement{#${id}}\nRequirement ${id} keeps what the reader opened inside the window of a phone.\n:::`
+      ),
+      ...["t1", "t2"].map(
+        (id) => `:::plan_task{#${id} serves="${serves}"}\nMeet every requirement, part ${id}.\n:::`
+      ),
+    ].join("\n\n"),
+    name: "plan.md",
+  });
+  await putPlan(
+    issue.key,
+    [
+      { id: "t1", needs: [], steps: ["implementer"] },
+      { id: "t2", needs: ["t1"], steps: ["implementer"] },
+    ],
+    artifact.id
+  );
+  await putStep(issue.key, crypto.randomUUID(), {
+    agent: `legion-many-${issue.key.toLowerCase()}-implementer`,
+    ended_at: at("09:40"),
+    generation: 1,
+    kind: "step",
+    result: "passed",
+    role: "implementer",
+    started_at: at("09:00"),
+    step: 1,
+    task: "t1",
+    type: "implementation",
+  });
+  const task = page.getByRole("tabpanel", { name: "Plan" }).locator('[data-plan-task="t1"]');
+  const runs = task.getByText("Steps and runs", { exact: true });
+  const table = task.getByRole("table", { name: "Steps of task t1" });
+  const landed = async () => {
+    await expect(table).toBeVisible();
+    await expect(task.getByTestId("plan-task-serves")).toContainText("Requirement r14 keeps");
+    await expect
+      .poll(() => runs.evaluate((element) => Math.round(element.getBoundingClientRect().top)))
+      .toBe(16);
+  };
+  await page.goto(`/issues/${issue.key}/plan`);
+  await runs.click();
+  await landed();
+  await page.goto(`/issues/${issue.key}/plan?task=t1`);
+  await landed();
+});
+
 async function historicalTask(steps = ["reviewer"]) {
   await createProject({ key: "HIST", name: "Historical runs" });
   const issue = await createIssue({ project: "HIST", title: "A task left the current Plan" });
