@@ -377,7 +377,7 @@ var capabilityMatrixMessagesCases = []capabilityMatrixCase{
 	{tool: "dispatch_message", state: "delivery-reply-to-a-missing-message",
 		targets: map[string]string{"in_reply_to": capabilityMissingID}, withheld: matrixPostBody,
 		want:      matrixMessagesWant(matrixIssuesGate, wantTargetNotReadable(), map[string]apitest.MatrixWant{"browser": apitest.WantDenied("REPLY_FORBIDDEN")}),
-		delegated: new(wantTargetNotReadable())},
+		delegated: new(wantTargetNotReadable()), restricted: new(wantTargetNotReadable())},
 	matrixLaterPostReply,
 	{tool: "dispatch_message", state: "persons-reply-in-a-targeted-thread",
 		targets: map[string]string{"issue": matrixMessagedKey(matrixMessagedIssue)}, policy: map[string]any{"in_reply_to": matrixMessageID(matrixTargetedIssueMessage)},

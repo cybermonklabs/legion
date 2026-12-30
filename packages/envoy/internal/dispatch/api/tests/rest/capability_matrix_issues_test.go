@@ -359,15 +359,14 @@ func TestCapabilityClosePreflightRedactsUnreadableDerivedChildren(t *testing.T) 
 		newer         bool
 		managed       bool
 		staleSequence bool
-		status        int
 		code          string
 	}{
-		{name: "no-verification", status: http.StatusOK},
-		{name: "live-verification", document: true, status: http.StatusConflict, code: "ISSUE_CHECKS_NOT_PASSING"},
-		{name: "approved-verification", document: true, approved: true, status: http.StatusConflict, code: "ISSUE_CHECKS_NOT_PASSING"},
-		{name: "unreadable-approved-verification", document: true, approved: true, newer: true, status: http.StatusConflict, code: "DOC_NEWER_CONTENT"},
-		{name: "legion-managed-child-before-verification", managed: true, status: http.StatusForbidden, code: "STATUS_WRITE_NOT_PERMITTED"},
-		{name: "named-stale-sequence-before-hidden-child", managed: true, staleSequence: true, status: http.StatusConflict, code: "ISSUE_CHANGED"},
+		{name: "no-verification", code: "PARENT_STATUS_CONFLICT"},
+		{name: "live-verification", document: true, code: "PARENT_STATUS_CONFLICT"},
+		{name: "approved-verification", document: true, approved: true, code: "PARENT_STATUS_CONFLICT"},
+		{name: "unreadable-approved-verification", document: true, approved: true, newer: true, code: "PARENT_STATUS_CONFLICT"},
+		{name: "legion-managed-child-before-verification", managed: true, code: "PARENT_STATUS_CONFLICT"},
+		{name: "named-stale-sequence-before-hidden-child", managed: true, staleSequence: true, code: "ISSUE_CHANGED"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			family := capabilityMatrixFamilies["issues"]
@@ -424,26 +423,20 @@ func TestCapabilityClosePreflightRedactsUnreadableDerivedChildren(t *testing.T) 
 				t.Errorf("the derived close names command %q, want dispatch_issue_update", answer.Command)
 			}
 			step := apitest.OneStep(t, row.name, answer)
-			want := wantTargetWritable()
-			if row.staleSequence {
-				want = apitest.WantDenied("ISSUE_CHANGED")
-				if answer.Decision != "denied" || len(answer.Gaps) != 0 || step.Verdict != "denied" ||
-					step.Method != http.MethodPatch || step.Route != "/api/v2/issues/{key}" || step.Path != "/api/v2/issues/"+parent ||
-					step.Code != "ISSUE_CHANGED" || step.Reason != "" || step.Input != "" {
-					t.Errorf("the named stale-sequence capability answered %+v, want denied ISSUE_CHANGED before derived-child visibility", answer)
-				}
-			} else {
-				apitest.RequireUnreadableStep(t, "the private child's close preflight", answer, http.MethodPatch, "/api/v2/issues/{key}")
+			if answer.Decision != "denied" || len(answer.Gaps) != 0 || step.Verdict != "denied" ||
+				step.Method != http.MethodPatch || step.Route != "/api/v2/issues/{key}" || step.Path != "/api/v2/issues/"+parent ||
+				step.Code != row.code || step.Reason != "" || step.Input != "" {
+				t.Errorf("the derived close's check answered %+v, want denied %s", answer, row.code)
 			}
 			call := rig.MakeCall(t, rig.class, "dispatch_issue_update", callArguments(targets, policy), nil)
-			if call.Method != http.MethodPatch || call.Path != "/api/v2/issues/"+parent || call.Status != row.status || call.Code != row.code {
+			if call.Method != http.MethodPatch || call.Path != "/api/v2/issues/"+parent || call.Status != http.StatusConflict || call.Code != row.code {
 				t.Fatalf("the paired derived close took %s %s and answered %d %s, want PATCH /api/v2/issues/%s answering %d %s",
-					call.Method, call.Path, call.Status, call.Body, parent, row.status, row.code)
+					call.Method, call.Path, call.Status, call.Body, parent, http.StatusConflict, row.code)
 			}
-			if row.managed && !row.staleSequence && !strings.Contains(call.Body, child+" stays ") {
-				t.Errorf("the paired write did not retain its derived-child authorization refusal: %s", call.Body)
+			if strings.Contains(call.Body, matrixIssuesPrivate) {
+				t.Errorf("the refused close names the hidden child or its project: %s", call.Body)
 			}
-			apitest.RequireStepAsCall(t, row.name, step, call, want)
+			apitest.RequireStepAsCall(t, row.name, step, call, apitest.WantDenied(row.code))
 		})
 	}
 }
@@ -794,7 +787,8 @@ var capabilityMatrixIssuesCases = []capabilityMatrixCase{
 		want: matrixIssuesWant(apitest.WantAllowed(), nil)},
 	{tool: "dispatch_issue_update", state: "priority-2-to-0",
 		targets: map[string]string{"issue": matrixIssue(matrixPriorityTwo)}, policy: map[string]any{"priority": 0},
-		want: matrixIssuesWant(apitest.WantDenied("OAUTH_SCOPE_REQUIRED"), map[string]apitest.MatrixWant{"browser": apitest.WantAllowed()})},
+		want:       matrixIssuesWant(apitest.WantDenied("OAUTH_SCOPE_REQUIRED"), map[string]apitest.MatrixWant{"browser": apitest.WantAllowed()}),
+		restricted: new(apitest.WantDenied("PROJECT_SCOPE"))},
 	{tool: "dispatch_issue_update", state: "under-a-done-parent",
 		targets: map[string]string{"issue": matrixIssue(matrixMovedUnderDone)}, policy: map[string]any{"parent": matrixIssue(matrixDoneParent)},
 		want: matrixIssuesWant(apitest.WantDenied("PARENT_STATUS_CONFLICT"), nil)},
@@ -875,9 +869,10 @@ var capabilityMatrixIssuesCases = []capabilityMatrixCase{
 		targets: map[string]string{"issue": matrixIssue(matrixClosed)}, policy: map[string]any{"after": matrixIssue(matrixOwnP0), "before": matrixIssue(matrixPriorityTwo)},
 		want: matrixIssuesWant(apitest.WantAllowed(), nil)},
 	{tool: "dispatch_issue_update", state: "close-at-priority-0-moved-next-to-itself",
-		targets: map[string]string{"issue": matrixIssue(matrixMovedClose)},
-		policy:  map[string]any{"status": "done", "priority": 0, "before": matrixIssue(matrixMovedClose)},
-		want:    matrixIssuesWant(apitest.WantDenied("OAUTH_SCOPE_REQUIRED"), map[string]apitest.MatrixWant{"browser": wantCloseMoveAtCall(http.StatusBadRequest)})},
+		targets:    map[string]string{"issue": matrixIssue(matrixMovedClose)},
+		policy:     map[string]any{"status": "done", "priority": 0, "before": matrixIssue(matrixMovedClose)},
+		want:       matrixIssuesWant(apitest.WantDenied("OAUTH_SCOPE_REQUIRED"), map[string]apitest.MatrixWant{"browser": wantCloseMoveAtCall(http.StatusBadRequest)}),
+		restricted: new(apitest.WantDenied("PROJECT_SCOPE"))},
 	{tool: "dispatch_issue_update", state: "close-moved-to-a-valid-place",
 		targets: map[string]string{"issue": matrixIssue(matrixValidMoveClose)},
 		policy:  map[string]any{"status": "done", "after": matrixIssue(matrixOwnP0), "before": matrixIssue(matrixPriorityTwo)},

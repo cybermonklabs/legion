@@ -242,12 +242,6 @@ func wantTargetHidden() apitest.MatrixWant {
 	return want
 }
 
-func wantTargetWritable() apitest.MatrixWant {
-	want := wantTargetNotReadable()
-	want.Writable = true
-	return want
-}
-
 func wantGap(reason string) apitest.MatrixWant { return apitest.MatrixWant{Gap: reason} }
 
 var matrixDelegatedAllowed = apitest.WantAllowed()

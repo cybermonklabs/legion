@@ -16,7 +16,6 @@ type MatrixWant struct {
 	Verdict, Code, Reason, Gap, Message, Input string
 	CallCode                                   string
 	Status                                     int
-	Writable                                   bool
 }
 
 func WantAllowed() MatrixWant { return MatrixWant{Verdict: "allowed"} }
@@ -59,7 +58,7 @@ func RequireStepAsCall(t *testing.T, what string, step CapabilityStepForTest, ca
 		}
 	case "at-call":
 		succeeded := call.Status >= http.StatusOK && call.Status < http.StatusMultipleChoices
-		if step.Reason == "TARGET_NOT_READABLE" && !want.Writable && call.Status != http.StatusNotFound && !succeeded {
+		if step.Reason == "TARGET_NOT_READABLE" && call.Status != http.StatusNotFound && !succeeded {
 			t.Errorf("%s: the step is at-call TARGET_NOT_READABLE, and its call answered %d %s", what, call.Status, call.Body)
 		}
 		refused := call.Status >= http.StatusBadRequest && call.Status < http.StatusInternalServerError

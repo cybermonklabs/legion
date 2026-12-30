@@ -658,9 +658,8 @@ func TestResultCheckMappedRefusalsRespectTheOriginalViewer(t *testing.T) {
 	for _, schemas := range []struct {
 		name          string
 		parent, child int
-		hidden        bool
 	}{
-		{name: "different newer schemas", parent: pmdoc.SchemaVersion() + 2, child: pmdoc.SchemaVersion() + 1, hidden: true},
+		{name: "different newer schemas", parent: pmdoc.SchemaVersion() + 2, child: pmdoc.SchemaVersion() + 1},
 		{name: "identical newer schemas", parent: pmdoc.SchemaVersion() + 1, child: pmdoc.SchemaVersion() + 1},
 	} {
 		t.Run(schemas.name, func(t *testing.T) {
@@ -696,14 +695,12 @@ func TestResultCheckMappedRefusalsRespectTheOriginalViewer(t *testing.T) {
 						t.Fatalf("read the paired call's refusal: %v", err)
 					}
 					if call.Status != http.StatusConflict || call.Code != "DOC_NEWER_CONTENT" ||
-						!strings.Contains(refusal.Error, fmt.Sprintf("the version declares schema version %d,", schemas.parent)) ||
+						!strings.Contains(refusal.Error, fmt.Sprintf("the version declares schema version %d,", schemas.child)) ||
 						!strings.Contains(refusal.Error, fmt.Sprintf("this build reads schema version %d and below", pmdoc.SchemaVersion())) {
-						t.Fatalf("the paired call answered %d %s, want 409 DOC_NEWER_CONTENT for the private parent's schema %d",
-							call.Status, call.Body, schemas.parent)
+						t.Fatalf("the paired call answered %d %s, want 409 DOC_NEWER_CONTENT for the child's own schema %d",
+							call.Status, call.Body, schemas.child)
 					}
-					if schemas.hidden {
-						apitest.RequireUnreadableStep(t, route.name, answer, http.MethodPost, route.pattern)
-					} else if answer.Decision != "denied" || len(answer.Gaps) != 0 ||
+					if answer.Decision != "denied" || len(answer.Gaps) != 0 ||
 						step.Method != http.MethodPost || step.Route != route.pattern ||
 						step.Path != strings.ReplaceAll(route.pattern, "{key}", child) ||
 						step.Verdict != "denied" || step.Code != refusal.Code || step.Message != refusal.Error {
