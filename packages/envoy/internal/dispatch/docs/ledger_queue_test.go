@@ -126,7 +126,7 @@ func TestPendingSiblingSourcesKeepTheirOwnerAndRetractionRules(t *testing.T) {
 	}
 	block := askBlock{id: "same-block", question: "Ship it?", urgency: "med", options: []model.AskOption{}}
 	author := model.Actor{Kind: "user", ID: "alice"}
-	var queued []model.Ask
+	var queued []asks.Ask
 	for _, document := range []string{first, second, other} {
 		ask, err := openBlockAsk(ctx, tx, service.events, document, block, author)
 		if err != nil {

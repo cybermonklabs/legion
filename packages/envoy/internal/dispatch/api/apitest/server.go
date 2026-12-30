@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -488,6 +489,10 @@ func (FailingLoadStore) DocumentStamps(context.Context, []string) ([]docs.Docume
 }
 
 func (FailingLoadStore) LoadDocument(context.Context, string) (docs.LoadedDocument, error) {
+	return docs.LoadedDocument{}, errors.New("persistence unavailable")
+}
+
+func (FailingLoadStore) LoadForEdit(context.Context, string, crdt.ClientID) (docs.LoadedDocument, error) {
 	return docs.LoadedDocument{}, errors.New("persistence unavailable")
 }
 

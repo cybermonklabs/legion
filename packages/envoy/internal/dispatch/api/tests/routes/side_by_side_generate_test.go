@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 )
@@ -514,7 +515,7 @@ func sideBySideRefusals(mount callerMount) []sidebyside.Refusal {
 	route := mount.route
 	refusals := map[string]sidebyside.Refusal{}
 	add := func(code apicode.Code) {
-		name, status, answers := core.CodePairForTest(route.Version, code)
+		name, status, answers := apirefusal.VersionPair(core.ApiRouteRefusalFormForTest(route), code)
 		if answers && !code.StatusFromCall() {
 			refusals[name] = sidebyside.Refusal{Status: status, Code: name}
 		}
