@@ -274,7 +274,7 @@ func createProofEventContract(fixture *createProofFixture) {
 	name := strings.Replace(strings.Replace(fixture.Route, "/api/v1", "", 1), "/api/v2", "", 1)
 	switch name {
 	case "POST /agents/{session_id}/artifacts":
-		fixture.EventAbsence = "agent_artifacts.go: artifactTarget.ownsEvents returns false for a session; artifacts.go: storeArtifact skips queueStampedEvent"
+		fixture.EventAbsence = "agent_artifacts.go: artifactTarget.ownsEvents returns false for a session; artifacts.go: storeArtifact skips QueueStampedEvent"
 	case "POST /me/agent-tokens":
 		fixture.EventAbsence = "agent_tokens.go: createAgentTokenFrom inserts agent_tokens or agent_read_tokens and commits without appending an event"
 	case "POST /me/push-subscriptions":
@@ -286,24 +286,24 @@ func createProofEventContract(fixture *createProofFixture) {
 	case "POST /going-runs":
 		fixture.EventAbsence = "going_run_stream.go: createGoingRun calls goingrun.Create and NotifyRunChanged; no worker executes the queued fixture run"
 	case "PUT /going-runs/{id}/plan-review":
-		fixture.EventAbsence = "going_plan_review.go: keepGoingReview calls UpdateReview, RecordPlanReview and PlanFrame/ResumePlan/FinishPlanReview; these write Going rows and frames, not Dispatch events; commandTourRun starts no executor"
+		fixture.EventAbsence = "going_plan_review.go: keepGoingReview calls UpdateReview, RecordPlanReview and PlanFrame/ResumePlan/FinishPlanReview; these write Going rows and frames, not Dispatch events; CommandTourRun starts no executor"
 	case "POST /definitions":
 		fixture.EventAbsence = "definitions.go: define/recordDefineUse and definition_run.go: runDefinition/finishDefinition write definition/model-call rows; sendSystemFrame is a listener frame, not an events append"
 	case "PUT /issues/{key}/attestations/{generation}/{task}/{attester}/{place}", "PUT /issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}":
-		fixture.EventAbsence = "attestations.go: recordIssueAttestation calls workflowstore.PutAttestation with NoEvent and commits without commitRecordWrite"
+		fixture.EventAbsence = "attestations.go: recordIssueAttestation calls workflowstore.PutAttestation, which appends no event, and commits without commitRecordWrite"
 	case "POST /projects/{key}/results":
 		fixture.EventAbsence = "spec_results.go: recordSpecCheckResult calls specresults.Insert, which inserts spec_check_results without a Dispatch event"
 	case "POST /deploys":
 		fixture.EventAbsence = "results_deploys.go: recordDeploy calls delivery.RecordDeploy; delivery/deploys.go: appendDeployWritten appends only on associated projects, and events.AppendOnProjects returns no events for the pre-request empty project set; deploy.recorded belongs to the separate RunDeployFanOut worker, which this tour does not run"
 		fixture.Before = createProofBeforeDeploy
 	case "POST /issues/{key}/lenses":
-		fixture.EventAbsence = "reasoning_routes.go: invokeLensFrom (v2_lenses.go: invokeLensV2) calls writeReasoningNodes with graphstore.NoEvent and commits without an append"
+		fixture.EventAbsence = "reasoning_routes.go: invokeLensFrom (v2_lenses.go: invokeLensV2) calls WriteReasoningNodes with graphstore.NoEvent and commits without an append"
 	case "POST /issues/{key}/nodes/{id}/findings":
-		fixture.EventAbsence = "reasoning_routes.go: addLensFinding calls writeReasoningNodes with graphstore.NoEvent and commits without an append"
+		fixture.EventAbsence = "reasoning_routes.go: addLensFinding calls WriteReasoningNodes with graphstore.NoEvent and commits without an append"
 	case "POST /issues/{key}/risks":
-		fixture.EventAbsence = "reasoning_routes.go: writeRisk calls writeReasoningNodes with graphstore.NoEvent and commits without an append"
+		fixture.EventAbsence = "reasoning_routes.go: writeRisk calls WriteReasoningNodes with graphstore.NoEvent and commits without an append"
 	case "POST /issues/{key}/constraints":
-		fixture.EventAbsence = "constraint_routes.go: writeConstraint calls writeReasoningNodes with graphstore.NoEvent and commits without an append"
+		fixture.EventAbsence = "constraint_routes.go: writeConstraint calls WriteReasoningNodes with graphstore.NoEvent and commits without an append"
 	case "PUT /results/{id}/supersession":
 		fixture.Before = func(t *testing.T, tour *testserver.RouteTour, request testserver.TourRequest) func(*testing.T, *httptest.ResponseRecorder, []createProofRow, []createProofEvent) {
 			body := createProofObject(t, request.Body)

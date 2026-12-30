@@ -77,7 +77,7 @@ var createProofAuxiliary = []createProofTables{
 	{"a trigger writes it from a row that the case counts", []string{
 		"person_answers", "issue_sessions", "issue_last_event", "issue_resolved", "issue_folds", "user_threads",
 		"artifact_version_counts", "ask_block*", "comment_block*", "message_block*", "comment_list_marks", "comment_watermarks",
-		"question_*_revisions", "issue_list_times", "workflow_step_order", "workflow_step_groups", "workflow_step_counts",
+		"question_*_revisions", "issue_list_times", "workflow_step_order",
 	}},
 	{"a projection of a document or a reference", []string{
 		"document_block*", "document_indexed_versions", "document_search", "artifact_version_forms", "file_text",

@@ -271,7 +271,7 @@ func issueRelationCreateProofFixtures() []createProofFixture {
 				Route: route, Variant: relation.variant, Status: http.StatusOK, Stores: map[string]int{relation.table: 1}, Setup: relation.setup,
 			}
 			if relation.changed == "" {
-				fixture.EventAbsence = "issue_design_gates.go: writeDesignGates publishes the gates without an event, and the request changes nothing else"
+				fixture.EventAbsence = "issue_design_gates.go: WriteDesignGates publishes the gates without an event, and the request changes nothing else"
 			} else {
 				fixture.ExpectEvents = func(t *testing.T, tour *testserver.RouteTour, request testserver.TourRequest) createProofEventBuilder {
 					t.Helper()
