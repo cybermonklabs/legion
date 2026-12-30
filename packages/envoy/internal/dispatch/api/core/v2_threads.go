@@ -55,30 +55,23 @@ func MessageWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
 const MessageThreadText = "Each thread is one row: its root message's own fields at top level, with the root's delivery " +
 	"attempts in deliveries, and replies, every message replying to it, oldest first, each with its own attempts."
 
-func (s *Server) ReadHeldV2(ctx context.Context, id, what, exists string, missing error, more ...any) error {
-	held, err := HeldV2(ctx, s.Deps.Store.Pool, id, what, exists, more...)
+func (s *Server) RequireHeldV2(w http.ResponseWriter, r *http.Request, id, what, exists string, missing error) bool {
+	held, err := HeldV2(r.Context(), s.Deps.Store.Pool, id, what, exists)
 	if err != nil {
-		return err
+		s.WriteHandlerError(w, r, err)
+		return false
 	}
 	if !held {
-		return missing
+		s.WriteHandlerError(w, r, missing)
 	}
-	return nil
+	return held
 }
 
-func (s *Server) RequireHeldV2(w http.ResponseWriter, r *http.Request, id, what, exists string, missing error, more ...any) bool {
-	refusal := s.ReadHeldV2(r.Context(), id, what, exists, missing, more...)
-	if refusal != nil {
-		s.WriteHandlerError(w, r, refusal)
-	}
-	return refusal == nil
-}
-
-func HeldV2(ctx context.Context, q Queryer, id, what, exists string, more ...any) (held bool, err error) {
+func HeldV2(ctx context.Context, q Queryer, id, what, exists string) (held bool, err error) {
 	if _, err := uuid.Parse(id); err != nil || access.HidesID(ctx, id) {
 		return false, nil
 	}
-	if err := q.QueryRow(ctx, exists, append([]any{id}, more...)...).Scan(&held); err != nil {
+	if err := q.QueryRow(ctx, exists, id).Scan(&held); err != nil {
 		return false, fmt.Errorf("read whether the %s exists: %w", what, err)
 	}
 	return held, nil
