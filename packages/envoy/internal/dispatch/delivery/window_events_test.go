@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -520,7 +521,7 @@ func TestMergeWindowEventsJournalACheckRunsTimeAfterASlowRead(t *testing.T) {
 	}).Pool
 	since := journalLastID(t, ctx, pool)
 	slow := slowCIRecords{CIRecords: records, wait: func() {
-		testwait.Span(t, 3*bound, "the wait is the read that the journal's transaction sits idle for")
+		testwait.Span(t, 3*bound, "the CI read takes longer than the transaction's idle bound")
 	}}
 	if err := RecordWindowEvents(ctx, short, nil, []string{repo}, map[string]string{"kind": "checks", "repo": repo, "number": "7", "sha": head},
 		map[string]json.RawMessage{"check_runs": json.RawMessage(`[{"name":"lint","id":300,"conclusion":"success"}]`)}, "", slow); err != nil {
@@ -534,17 +535,17 @@ func TestMergeWindowEventsJournalACheckRunsTimeAfterASlowRead(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	message, end := fake.WithTimeout(ctx, intakeMessageTimeout)
 	defer end()
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(ctx)
 	var logs lockedBuffer
-	_, err = windowJournal(message, tx, slowCIRecords{CIRecords: records, wait: func() { fake.Advance(intakeMessageTimeout) }}, slog.New(slog.NewTextHandler(&logs, nil)), windowEnvelope{
-		repo:   repo,
-		p:      map[string]string{"kind": "checks", "repo": repo, "number": "7", "sha": head},
-		fields: map[string]json.RawMessage{"check_runs": json.RawMessage(`[{"name":"lint","id":300,"conclusion":"success"}]`)},
-	}, "", nil)
+	runs, err := windowLegacyCheckRuns(message, pool, repo, slowCIRecords{CIRecords: records, wait: func() { fake.Advance(intakeMessageTimeout) }},
+		slog.New(slog.NewTextHandler(&logs, nil)), map[string]string{"kind": "checks", "repo": repo, "number": "7", "sha": head},
+		map[string]json.RawMessage{"check_runs": json.RawMessage(`[{"name":"lint","id":300,"conclusion":"success"}]`)})
+	if err == nil {
+		err = applyWindowSourceTx(message, pool, runs, mergewindow.ApprovalCheck{}, windowSource{
+			repo:   repo,
+			p:      map[string]string{"kind": "checks", "repo": repo, "number": "7", "sha": head},
+			fields: map[string]json.RawMessage{"check_runs": json.RawMessage(`[{"name":"lint","id":300,"conclusion":"success"}]`)},
+		}, nil)
+	}
 	if err == nil {
 		t.Fatal("the journal of a message whose limit ended while its CI record was read succeeded")
 	}
