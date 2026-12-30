@@ -567,7 +567,7 @@ var foundNoneCalls = map[string]foundNoneCall{
 		return true
 	},
 	"selects": func(ctx context.Context, n *Names, c caller) bool {
-		if sel, err := n.Select(ctx, foundNoneLogical, nil); err == nil && sel.Record.Current == "" {
+		if sel, err := n.Select(ctx, foundNoneLogical); err == nil && sel.Record.Current == "" {
 			c.says()
 		}
 		return true

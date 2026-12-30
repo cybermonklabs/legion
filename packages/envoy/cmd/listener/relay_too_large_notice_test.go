@@ -31,7 +31,7 @@ func TestTheNoticeOfAFrameTooLargeToPublishFitsWhateverTheMessageHolds(t *testin
 
 	long := strings.Repeat("x", 4000)
 	item := listenerTestEnvelope("notifications.team."+strings.Repeat("t", contracts.SubjectMaxBytes-len("notifications.team.")), "relay-too-large-worst")
-	item.EventID, item.SourceSession, item.PayloadSummary = long, long, long
+	item.EventID, item.SourceSession, item.PayloadSummary, item.Payload = long, long, long, ""
 	fixed := len(marshalListenerEnvelope(t, item))
 	item.Payload = `{"repo":"owner/` + strings.Repeat("r", maxPayload-fixed-len(`,"payload":"{\"repo\":\"owner/\"}"`)) + `"}`
 	data := marshalListenerEnvelope(t, item)

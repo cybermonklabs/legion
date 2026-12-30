@@ -88,7 +88,7 @@ func TestTheReviewHashIsTheVersionsUTF8Bytes(t *testing.T) {
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		t.Fatal(err)
 	}
-	if payload.ContentSHA256 == nil || *payload.ContentSHA256 != reviewTextHash(approvedUTF8) || payload.ContentSHA256Source == nil || *payload.ContentSHA256Source != "insert" {
+	if hash, source := payload.ContentSHA256.Value, payload.ContentSHA256Source.Value; hash == nil || *hash != reviewTextHash(approvedUTF8) || source == nil || *source != "insert" {
 		t.Fatalf("event pin = %#v", payload)
 	}
 }
