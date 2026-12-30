@@ -1300,12 +1300,15 @@ type Config struct {
 	// alone; empty, it holds for every session. BROKER_NATS_NEW_SESSION_PATH, legacy by default or
 	// native, is the path of a new session whose program can run it. BROKER_NATS_NATIVE_INSTALL is one
 	// line with the versions of the programs that can run native, which the listener tells the owner of
-	// an older one. The broker refuses to start where native is offered and it has no grant for a
-	// session on native or no install line, where new sessions get native and it is not offered to
-	// every session, and where session ids are named and native is not offered; with restore, only
-	// a value that is wrong on its own is refused. A broker without BROKER_NATS_URLS takes the four
-	// too, for the tokens that it gives out: each copy that gives out tokens needs the same four
-	// values, since a new session's token names a path before the hub has stored one.
+	// an older one. It comes with the first offer of native and stays: while it is empty, a listener is
+	// told that a session whose path cannot be read is on legacy. The broker refuses to start where
+	// native is offered and it has no grant for a session on native or no install line, where new
+	// sessions get native and it is not offered to every session, and where session ids are named and
+	// native is not offered; with restore, only a value that is wrong on its own is refused. A broker
+	// without BROKER_NATS_URLS takes the four too, for the tokens that it gives out: each copy that gives
+	// out tokens needs the same four values, the same BROKER_NATS_LOGIN_DATABASE_URL and the same entries
+	// in BROKER_EXCHANGE_INTROSPECTORS, since a new session's token names a path before the hub has
+	// stored one.
 	NATS NATSCallout
 	// BROKER_NATS_HOLD_READERS: comma-separated google:<service-account-email> entries admitted
 	// only on literal GET /v1/nats-hold. Empty or unset admits none. Every entry uses the

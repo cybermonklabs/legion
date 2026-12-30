@@ -18,10 +18,10 @@ var (
 // SessionCaller takes for a session's, whatever the connection proves and before the session's mail
 // path is asked for. It is nil where the hub goes on to the path. A held person and a name that no NATS
 // subject can hold are two of the reasons, and an answer that holds no longer than took, the time since
-// the token was asked about, is another (Exhausted). The hub's auth service and the broker's word of a
-// listener that serves a session both ask it, so that a listener keeps no path for a session that the
-// hub would turn away. A token whose entry leaves the hub out is not live to the hub, which so never
-// comes to ask this.
+// the token was asked about, is another (Exhausted). The hub's auth service asks it, and so does the
+// broker for a listener's question about the path, so that a listener neither keeps a path for a
+// session that the hub would turn away nor is told the only path of one. A token whose entry leaves the
+// hub out is not live to the hub, which so never comes to ask this.
 func HubRefusal(answer Introspection, took time.Duration) error {
 	switch {
 	case answer.ExpiresAt <= 0:

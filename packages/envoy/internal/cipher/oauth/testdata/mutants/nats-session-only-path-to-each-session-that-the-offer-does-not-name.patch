@@ -1,0 +1,32 @@
+# nats-session-only-path-to-each-session-that-the-offer-does-not-name: a stack that offers native to one session says of each other one that it can be on legacy alone.
+# package: ./cmd/cipherd/
+# must fail: TestTheOnlyPathIsNamedWhileThePathsDatabaseIsAway
+--- a/packages/envoy/internal/cipher/oauth/session_path.go
++++ b/packages/envoy/internal/cipher/oauth/session_path.go
+@@ -46,6 +46,7 @@
+ 	// Install is one line with the versions of the programs that can run sessionpath.Native. A stack has it
+ 	// from its first offer of that path on and never drops it, so while it is empty no session is on that path.
+ 	Install string
++	Offers  func(string) bool
+ }
+ 
+ const pathReadLimit = time.Second
+@@ -176,7 +177,7 @@
+ 	}
+ 	stored, differs, unread := p.storedPath(ctx, answer, login, read)
+ 	answer.StoredPath, answer.StoredPathPlace = stored.Path, stored.Place
+-	if unread && p.paths.Install == "" && !refused && answer.Path.Path != string(sessionpath.Native) {
++	if unread && (p.paths.Install == "" || !p.paths.Offers(answer.Session)) && !refused && answer.Path.Path != string(sessionpath.Native) {
+ 		answer.OnlyPath = string(sessionpath.Legacy)
+ 	}
+ 	if notASession != nil {
+--- a/packages/envoy/cmd/cipherd/session_paths_boot.go
++++ b/packages/envoy/cmd/cipherd/session_paths_boot.go
+@@ -106,6 +106,7 @@
+ 		Hub:         config.NATSAuthReader(),
+ 		ListDiffers: p.listDiffers,
+ 		Install:     p.text,
++		Offers:      func(session string) bool { return len(p.rules.OfferedTo) == 0 || p.rules.Offers(session) },
+ 	}
+ }
+ 

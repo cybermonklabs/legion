@@ -552,13 +552,18 @@ type Introspection struct {
 	// StoredPath is the mail path of the token's session as it is stored now, not as the token was
 	// told: legacy, native, none for a session without one, or unknown where it cannot be read and
 	// while a restore of the sessions' paths is not finished. Only an introspection that asks for
-	// it (FormPath) is answered it, and StoredPathPlace, PathProblem, PathInstall and ListDiffers
-	// beside it.
+	// it (FormPath) is answered it, and StoredPathPlace, OnlyPath, PathProblem, PathInstall and
+	// ListDiffers beside it.
 	StoredPath string `json:"envoy_stored_path,omitempty"`
 	// StoredPathPlace is how many times the session's path was changed until StoredPath was read, 0 for
 	// a session that never moved. Nil says that it is not known: with unknown, and from a broker built
 	// before the member.
 	StoredPathPlace *int64 `json:"envoy_stored_path_place,omitempty"`
+	// OnlyPath is the one path that the session can be on, legacy, beside unknown alone: the path could
+	// not be read or a restore is not finished, the stack has never offered native, and nothing about
+	// the token keeps a listener from serving its session. It is absent where any of that is not so,
+	// where the stored word is one that the broker does not know, and from a broker built before it.
+	OnlyPath string `json:"envoy_only_path,omitempty"`
 	// PathProblem is why the hub gives the session's program no mail with this token now:
 	// program_too_old, not_moved, try_again or another_list, and absent where it names no reason.
 	PathProblem string `json:"envoy_path_problem,omitempty"`

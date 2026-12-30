@@ -1,0 +1,14 @@
+# nats-session-only-path-with-each-unknown: a stored word that this release does not know reads as a path that could not be read, so a listener serves a session that is on a later path.
+# package: ./internal/cipher/api/
+# must fail: TestTheOnlyPathIsNamedWhereThePathsCannotBeRead/never_offered/later/told_legacy
+--- a/packages/envoy/internal/cipher/oauth/session_path.go
++++ b/packages/envoy/internal/cipher/oauth/session_path.go
+@@ -206,7 +206,7 @@
+ 		if ctx.Err() == nil {
+ 			slog.Error("broker: an introspection could not read its session's mail path", "session", answer.Session, "error", err)
+ 		}
+-		return unknown, nil, !errors.Is(err, sessionpath.ErrUnknownPath)
++		return unknown, nil, true || errors.Is(err, sessionpath.ErrUnknownPath)
+ 	}
+ 	if stored.Path != string(sessionpath.Native) || stored.Problem != "" || stored.Refused {
+ 		return stored, nil, stored.Path == sessionpath.StoredUnknown
