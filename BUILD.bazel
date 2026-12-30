@@ -29,20 +29,30 @@ tool_harness_test(
     tools = ["pyyaml"],
 )
 
-# keep
-tool_harness_test(
-    name = "check_release_credentials_test",
-    size = "medium",
-    src = ".github/scripts/check-release-credentials.test.sh",
-    data = [
-        ".github/scripts/check-release-credentials.sh",
-        ".github/scripts/shell_commands.py",
-        ".github/scripts/workflow_conditions.py",
-        ".github/workflows/dispatch-ci-inputs.yaml",
-        "//bazel/sh:test-lib.sh",
-    ],
-    tools = ["pyyaml"],
-)
+# Each part writes every fixture of the test but makes only every eighth of its
+# check runs, so no part makes them all one after another.
+_CHECK_RELEASE_CREDENTIALS_PARTS = 8
+
+[
+    tool_harness_test(
+        name = "check_release_credentials_test_part_%d" % part,
+        size = "small",
+        src = ".github/scripts/check-release-credentials.test.sh",
+        args = ["%d/%d" % (part, _CHECK_RELEASE_CREDENTIALS_PARTS)],
+        data = [
+            ".github/scripts/check-release-credentials.sh",
+            ".github/scripts/shell_commands.py",
+            ".github/scripts/workflow_conditions.py",
+            ".github/workflows/dispatch-ci-inputs.yaml",
+            "//bazel/sh:test-lib.sh",
+        ],
+        tools = ["pyyaml"],
+    )
+    for part in range(
+        1,
+        _CHECK_RELEASE_CREDENTIALS_PARTS + 1,
+    )
+]
 
 # keep
 tool_harness_test(

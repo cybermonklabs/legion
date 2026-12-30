@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -910,8 +911,9 @@ func CaptureRead() Permissions {
 }
 
 // CalloutUserLife is the longest the hub's auth callout keeps a user it admits, whatever its
-// credential allows. nats-server closes a connection when its user ends.
-const CalloutUserLife = 900 * time.Second
+// credential allows. nats-server closes a connection when its user ends, so a service's keeper logs
+// in again before then; natscred.LoginLife holds the one value both read.
+const CalloutUserLife = natscred.LoginLife
 
 // ShortestCalloutLife is the shortest life that the hub's auth callout draws for a service's login with
 // left to live, which is CalloutUserLife or the rest of its token, whichever is less. The callout draws
