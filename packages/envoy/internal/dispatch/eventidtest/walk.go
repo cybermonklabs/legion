@@ -38,7 +38,19 @@ type Visitor struct {
 // and constant ts_stat and ts_rewrite queries it holds. Missing dynamic-SQL handling is an error,
 // not evidence that an unread body is clear.
 func Walk(sql string, visitor Visitor) error {
-	err := walkSQL(sql, &visitor)
+	return (*ParseCache)(nil).Walk(sql, visitor)
+}
+
+// ParseCache keeps successful parses of nested SQL and PL/pgSQL for a series of walks.
+// Each walk still reads its own statements and calls its visitor at each occurrence.
+// A zero ParseCache is ready to use. Use the cache from one goroutine at a time.
+type ParseCache struct {
+	sql, routines parsedTrees
+}
+
+// Walk reads sql as Walk does, reusing immutable parse trees for nested text.
+func (p *ParseCache) Walk(sql string, visitor Visitor) error {
+	err := p.walkSQL(sql, &visitor, parseSQLJSON)
 	var callback *visitorError
 	if errors.As(err, &callback) {
 		return callback.err

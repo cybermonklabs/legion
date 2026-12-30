@@ -19,12 +19,12 @@ type parsedStatement struct {
 	length   int
 }
 
-func walkSQL(sql string, visitor *Visitor) error {
-	statements, err := parseStatements(sql)
+func (p *ParseCache) walkSQL(sql string, visitor *Visitor, parse func(string) (string, error)) error {
+	statements, err := parseStatements(sql, parse)
 	if err != nil {
 		return err
 	}
-	walker := sqlWalker{visitor: visitor}
+	walker := sqlWalker{visitor: visitor, parses: p}
 	for _, statement := range statements {
 		walker.statement, walker.location = statementText(sql, statement)
 		if err := walker.walkSQLValue(statement.stmt); err != nil {
@@ -57,6 +57,36 @@ func parsePLpgSQLJSON(source string) (string, error) {
 	return parseWithRecovery(pgparser.ParsePlPgSqlToJSON, source)
 }
 
+type parsedTrees map[string]string
+
+func (trees *parsedTrees) parse(source string, parse func(string) (string, error)) (string, error) {
+	if tree, ok := (*trees)[source]; ok {
+		return tree, nil
+	}
+	tree, err := parse(source)
+	if err == nil {
+		if *trees == nil {
+			*trees = make(parsedTrees)
+		}
+		(*trees)[source] = tree
+	}
+	return tree, err
+}
+
+func (p *ParseCache) nestedSQL(sql string) (string, error) {
+	if p == nil {
+		return parseSQLJSON(sql)
+	}
+	return p.sql.parse(sql, parseSQLJSON)
+}
+
+func (p *ParseCache) routine(source string) (string, error) {
+	if p == nil {
+		return parsePLpgSQLJSON(source)
+	}
+	return p.routines.parse(source, parsePLpgSQLJSON)
+}
+
 func parseWithRecovery(parse func(string) (string, error), input string) (tree string, err error) {
 	defer func() {
 		if value := recover(); value != nil {
@@ -66,8 +96,8 @@ func parseWithRecovery(parse func(string) (string, error), input string) (tree s
 	return parse(input)
 }
 
-func parseStatements(sql string) ([]parsedStatement, error) {
-	tree, err := parseSQLJSON(sql)
+func parseStatements(sql string, parse func(string) (string, error)) ([]parsedStatement, error) {
+	tree, err := parse(sql)
 	if err != nil {
 		return nil, err
 	}
@@ -115,12 +145,13 @@ type sqlWalker struct {
 	integerVars map[string]bool
 	visitor     *Visitor
 	plpgsqlTree json.RawMessage
+	parses      *ParseCache
 }
 
 // readNestedSQL walks the nested text sql. An ordinary error leaves the caller free to choose its
 // fallback; a parserPanicError must be returned without retrying or reporting unreadable SQL.
 func (w *sqlWalker) readNestedSQL(sql string) error {
-	walk := func() error { return walkSQL(sql, w.visitor) }
+	walk := func() error { return w.parses.walkSQL(sql, w.visitor, w.parses.nestedSQL) }
 	if w.visitor.NestedSQL == nil {
 		return walk()
 	}
@@ -444,7 +475,7 @@ func rowtypeDeclarationsAsRecord(body string) (string, error) {
 // readPLpgSQL parses source, a CREATE FUNCTION of one PL/pgSQL routine whose body is body, then
 // reports a record default the tree leaves out and walks the rest of the tree.
 func (w *sqlWalker) readPLpgSQL(source, body string) error {
-	tree, err := parsePLpgSQLJSON(source)
+	tree, err := w.parses.routine(source)
 	if err != nil {
 		if isFatalParserError(err) {
 			return err
@@ -729,7 +760,7 @@ func (w *sqlWalker) readDynamicExpression(raw json.RawMessage, execute bool) err
 	if !ok {
 		return w.unreadable("unreadable execute", "", nil, execute)
 	}
-	value, ok, err := selectedValue(rawString(fields["query"]))
+	value, ok, err := w.selectedValue(rawString(fields["query"]))
 	if err != nil {
 		return err
 	}
@@ -737,7 +768,7 @@ func (w *sqlWalker) readDynamicExpression(raw json.RawMessage, execute bool) err
 	if ok && !readable && execute {
 		statement, readable = w.formatOfIntegers(value)
 		if !readable {
-			statement, readable, err = formatOfSessionNames(value)
+			statement, readable, err = w.formatOfSessionNames(value)
 			if err != nil {
 				return err
 			}
@@ -846,8 +877,8 @@ func routineParts(raw json.RawMessage) (language string, bodies []string, asLoca
 // else, false where it is not: another target, or any FROM, WHERE, GROUP BY, HAVING, WINDOW, ORDER
 // BY, LIMIT, OFFSET, DISTINCT, locking clause or set operation, each of which PostgreSQL runs with
 // the expression and none of which the walker reads.
-func selectedValue(expression string) (json.RawMessage, bool, error) {
-	statements, err := parseStatements("select " + expression)
+func (w *sqlWalker) selectedValue(expression string) (json.RawMessage, bool, error) {
+	statements, err := parseStatements("select "+expression, w.parses.nestedSQL)
 	if isFatalParserError(err) {
 		return nil, false, err
 	}
@@ -946,7 +977,7 @@ func formatCall(value json.RawMessage) (string, []json.RawMessage, bool) {
 
 const sessionNamePlaceholder = "eventidtest_session_name"
 
-func formatOfSessionNames(value json.RawMessage) (string, bool, error) {
+func (w *sqlWalker) formatOfSessionNames(value json.RawMessage) (string, bool, error) {
 	template, args, ok := formatCall(value)
 	if !ok {
 		return "", false, nil
@@ -969,15 +1000,15 @@ func formatOfSessionNames(value json.RawMessage) (string, bool, error) {
 	if !ok || specifiers != len(args) {
 		return "", false, nil
 	}
-	owners, err := sessionNamesOnlyOwnSettings(statement)
+	owners, err := w.sessionNamesOnlyOwnSettings(statement)
 	if err != nil || !owners {
 		return "", false, err
 	}
 	return statement, true, nil
 }
 
-func sessionNamesOnlyOwnSettings(statement string) (bool, error) {
-	tree, err := parseSQLJSON(statement)
+func (w *sqlWalker) sessionNamesOnlyOwnSettings(statement string) (bool, error) {
+	tree, err := w.parses.nestedSQL(statement)
 	if err != nil {
 		if isFatalParserError(err) {
 			return false, err

@@ -9,14 +9,10 @@ import (
 	"fmt"
 	"io/fs"
 	"regexp"
-	"runtime"
 	"slices"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/eventidtest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus/censustest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -44,9 +40,13 @@ type sqlProjectionReport struct {
 }
 
 func inspectSQLForProjectionWrites(sql string) (sqlProjectionReport, error) {
+	return inspectProjectionSQL(sql, eventidtest.Walk)
+}
+
+func inspectProjectionSQL(sql string, walk func(string, eventidtest.Visitor) error) (sqlProjectionReport, error) {
 	columns := censustest.ProjectedColumns()
 	var out sqlProjectionReport
-	err := eventidtest.Walk(sql, eventidtest.Visitor{
+	err := walk(sql, eventidtest.Visitor{
 		SQLNodes: map[string]func(json.RawMessage) error{
 			"InsertStmt": func(body json.RawMessage) error {
 				if table, ok := projectedTargetRelation(body, "relation", columns); ok {
@@ -654,16 +654,12 @@ func inspectEachSQL(t *testing.T, texts []string) func(sql string) (sqlProjectio
 	t.Helper()
 	distinct := slices.Compact(slices.Sorted(slices.Values(texts)))
 	inspections := make([]sqlInspection, len(distinct))
-	var next atomic.Int64
-	var workers sync.WaitGroup
-	for range min(runtime.GOMAXPROCS(0), apitest.ApiTestParallelism, len(distinct)) {
-		workers.Go(func() {
-			for i := int(next.Add(1)) - 1; i < len(distinct); i = int(next.Add(1)) - 1 {
-				inspections[i].report, inspections[i].err = inspectSQLForProjectionWrites(distinct[i])
-			}
-		})
-	}
-	testwait.Returns(t, "PostgreSQL's parser to read each SQL text", workers.Wait)
+	testwait.Returns(t, "PostgreSQL's parser to read each SQL text", func() {
+		var parses eventidtest.ParseCache
+		for i, sql := range distinct {
+			inspections[i].report, inspections[i].err = inspectProjectionSQL(sql, parses.Walk)
+		}
+	})
 	return func(sql string) (sqlProjectionReport, error) {
 		i, found := slices.BinarySearch(distinct, sql)
 		if !found {

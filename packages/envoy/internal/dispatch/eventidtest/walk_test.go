@@ -74,6 +74,32 @@ func TestWalkKeepsNestedCallbackErrors(t *testing.T) {
 	}
 }
 
+func TestRepeatedParsesStillCallEachVisitor(t *testing.T) {
+	t.Parallel()
+	const sql = `do $$ begin execute 'delete from comments'; end $$`
+	var parses ParseCache
+	deletes := 0
+	if err := parses.Walk(sql, Visitor{
+		SQLNodes: map[string]func(json.RawMessage) error{
+			"DeleteStmt": func(json.RawMessage) error {
+				deletes++
+				return nil
+			},
+		},
+	}); err != nil || deletes != 1 {
+		t.Fatalf("first walk visited %d deletes, want 1, with error %v", deletes, err)
+	}
+	want := errors.New("reject the repeated delete")
+	err := parses.Walk(sql, Visitor{
+		SQLNodes: map[string]func(json.RawMessage) error{
+			"DeleteStmt": func(json.RawMessage) error { return want },
+		},
+	})
+	if err != want {
+		t.Fatalf("second walk returned %v, want the second visitor's error", err)
+	}
+}
+
 func TestWalkLeavesOutANestedTextThatTheVisitorHasRead(t *testing.T) {
 	t.Parallel()
 	deletes := 0
