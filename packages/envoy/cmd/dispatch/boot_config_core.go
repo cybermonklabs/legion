@@ -39,7 +39,7 @@ import (
 
 func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	refuseTestSettings(env, problems)
-	for _, name := range blankFileSettings(env) {
+	for _, name := range blankFileSettings(env, settings()) {
 		problems.add(name, "empty", blankFileSetting(name))
 	}
 	if problems.stop() {
@@ -361,10 +361,8 @@ func natsReplicas(env settingValues) (int, error) {
 }
 
 func resolveNATSCredential(env settingValues) (cred natscred.Credential, seedRead bool, err *settingFileError) {
-	for _, name := range []string{natscred.NkeySeedFileEnvVar, natscred.NkeySeedEnvVar, natscred.ServiceTokenFileEnvVar} {
-		if env.blank(name) {
-			return natscred.Credential{}, false, blankFileSetting(name)
-		}
+	if err := refuseBlankFileSettings(env, natsSettings.Settings); err != nil {
+		return natscred.Credential{}, false, err
 	}
 	if service := natscred.EnvironmentCredential(env.lookup); service.ServiceTokenFileSet || service.ServiceGoogleAudienceSet {
 		service.ServiceTokenFile = strings.TrimSpace(service.ServiceTokenFile)

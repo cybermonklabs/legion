@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"math/big"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -396,6 +397,23 @@ func TestTheSeedFileAndTheEmbedKeyFileGetOneAnswer(t *testing.T) {
 			t.Fatalf("seedErr = %q, embedErr = %q; want identical form %q", seedErr.Error(), embedErr.Error(), want)
 		}
 	})
+}
+
+//nolint:paralleltest // it adds a row to the package's NATS settings (natsSettings).
+func TestASubcommandRefusesEachBlankNATSFileSettingInTheTable(t *testing.T) {
+	const added = "NATS_EXAMPLE_FILE"
+	declared := natsSettings.Settings
+	t.Cleanup(func() { natsSettings.Settings = declared })
+	natsSettings.Settings = append(slices.Clone(declared), setting{Name: added})
+	for _, name := range []string{"NATS_NKEY_SEED_FILE", "NATS_NKEY_SEED", "NATS_SERVICE_TOKEN_FILE", added} {
+		env := bootEnvironment(nil)
+		env[added] = settingValue{}
+		env[name] = settingValue{value: " ", set: true}
+		_, err := subcommandBusCredential(env)
+		if want := name + " is set but empty"; err == nil || err.Error() != want {
+			t.Errorf("%s set to white space: err = %v, want %q", name, err, want)
+		}
+	}
 }
 
 // redeliver-webhooks reads NATS_NKEY_SEED_FILE once through Dispatch's settings table and hands

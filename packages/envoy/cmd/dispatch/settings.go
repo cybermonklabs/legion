@@ -163,16 +163,16 @@ func warnRetiredSettings(env settingValues) {
 	}
 }
 
-func refuseBlankFileSettings(env settingValues) error {
-	if blank := blankFileSettings(env); len(blank) > 0 {
+func refuseBlankFileSettings(env settingValues, rows []setting) *settingFileError {
+	if blank := blankFileSettings(env, rows); len(blank) > 0 {
 		return blankFileSetting(blank[0])
 	}
 	return nil
 }
 
-func blankFileSettings(env settingValues) []string {
+func blankFileSettings(env settingValues, rows []setting) []string {
 	var blank []string
-	for _, row := range settings() {
+	for _, row := range rows {
 		names := []string{row.Name}
 		switch {
 		case row.File:

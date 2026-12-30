@@ -7,7 +7,7 @@ import (
 	"github.com/sjawhar/envoy/natscred"
 )
 
-var _ = declareSettingGroup(settingGroup{
+var natsSettings = declareSettingGroup(settingGroup{
 	Order: 40,
 	Settings: []setting{
 		{Name: "NATS_URLS", Default: "`envoy.natsUrls` from `envoy.json`", Required: "no",
