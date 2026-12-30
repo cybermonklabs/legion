@@ -1302,7 +1302,8 @@ func upgrading(r *http.Request) bool {
 // answers the name's values as this read holds them, which is all the request may send, and
 // whether the request may go on.
 func (s *Server) valuesAfterBody(r *http.Request, info connInfo, chosen pair, refuse func(int, string, string)) (requests.AirlockSecret, bool) {
-	if expires := info.grant.Expires; expires != nil && !s.clock.Now().Before(*expires) {
+	// MUTANT: the grant's own end is not read after the body.
+	if expires := info.grant.Expires; false && expires != nil && !s.clock.Now().Before(*expires) {
 		refuse(http.StatusProxyAuthRequired, codeGrantNotLive, requests.ErrGrantNotLive.Error())
 		return requests.AirlockSecret{}, false
 	}
