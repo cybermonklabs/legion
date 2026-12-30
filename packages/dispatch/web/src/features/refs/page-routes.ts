@@ -256,8 +256,12 @@ export function threadsTabRoute(pathname: string, search: string): boolean {
   return threadsTabOn(search) && parseIssuePath(pathname)?.kind === "threads";
 }
 
-export function unknownToShell(pathname: string, newPage = false, search = ""): boolean {
+export function unknownToShell(pathname: string, search: string, newPage = false): boolean {
   return !newPage && !threadsTabOn(search) && parseIssuePath(pathname)?.kind === "threads";
+}
+
+export function marginlessThreads(pathname: string, newPage = false): boolean {
+  return !newPage && parseIssuePath(pathname)?.kind === "threads";
 }
 
 export function parseProjectPath(pathname: string, search = ""): ProjectRoute | undefined {
@@ -374,7 +378,7 @@ export function buildProjectPath(route: ProjectRoute): string {
 }
 
 export function routeHasMargin(pathname: string, search = ""): boolean {
-  if (unknownToShell(pathname)) return false;
+  if (marginlessThreads(pathname)) return false;
   return (
     parseIssuePath(pathname, search) !== undefined ||
     parseProjectPath(pathname, search)?.kind === "document"

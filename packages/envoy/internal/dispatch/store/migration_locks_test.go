@@ -249,6 +249,12 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261228224100_graph_tuples_requirement_check_in": {
 			"graph_tuples": {"ShareUpdateExclusiveLock"},
 		},
+		"20261229070214_artifact_reviews_person_newest": {
+			"artifact_reviews": {"ShareUpdateExclusiveLock"},
+		},
+		"20261229070231_artifact_reviews_parent_owner": {
+			"artifact_reviews": {"ShareUpdateExclusiveLock"},
+		},
 		"20261229230807_workflow_step_aggregate_views": {},
 	}
 
@@ -487,6 +493,9 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			if err := tx.Commit(ctx); err != nil {
 				t.Fatalf("commit %s: %v", m.Name, err)
 			}
+			if err := pgmigrate.Record(ctx, runnerConn, versionTable, m); err != nil {
+				t.Fatalf("record applied %s: %v", m.Name, err)
+			}
 			continue
 		}
 
@@ -574,6 +583,9 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			t.Fatalf("apply %s: %v", m.Name, execErr)
 		}
 		checkLocks(m, observed, wantAbove, hasWant)
+		if err := pgmigrate.Record(ctx, runnerConn, versionTable, m); err != nil {
+			t.Fatalf("record applied %s: %v", m.Name, err)
+		}
 	}
 }
 

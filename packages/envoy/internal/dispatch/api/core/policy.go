@@ -85,8 +85,8 @@ type Freshness int
 type Deadline int
 
 // JudgeAdmission admits the Dispatch judge's credential to a route: the judge's read-only,
-// project-free credential calls only the GET routes that state one, and the limited-token gate
-// answers it 401 on every other route.
+// project-free credential calls only the GET routes that state one and the caller-introspection
+// routes, and the limited-token gate answers it 401 on every other route.
 type JudgeAdmission struct {
 	Slug string
 }

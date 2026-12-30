@@ -70,11 +70,11 @@ func TestNewIssueSettingsNameASessionOnlyToWhoeverSeesIt(t *testing.T) {
 			}
 		}
 	}
-	f.Rig.Served.NewIssueOverride.Store(&named)
+	f.Rig.Served.Hooks.NewIssueOverride.Store(&named)
 	if got := apitest.DecodeBody[core.NewIssueSettings](t, asPerson(apitest.SightOutsider)(paths[0])); got != withheld {
 		t.Errorf("a person off the project reads %+v from one process's own setting, want %+v", got, withheld)
 	}
-	f.Rig.Served.NewIssueOverride.Store(nil)
+	f.Rig.Served.Hooks.NewIssueOverride.Store(nil)
 	f.HiddenNoLonger(t)
 	for _, reader := range readers {
 		want, err := json.Marshal(reader.public)

@@ -20,7 +20,7 @@ func TestDispatchArtifactEventsProjectVersionAuthors(t *testing.T) {
 		{"artifact.removed", `{"artifact":` + artifact + `}`},
 	} {
 		t.Run(example.kind, func(t *testing.T) {
-			projection := ProjectableDispatchEvent(example.kind)
+			projection := ProjectableDispatchRelationships(example.kind)
 			if !DispatchWorkflowActorScoped(example.kind) || !projection.NeedsPayload() {
 				t.Fatal("the actor and version authors must use recipient visibility")
 			}

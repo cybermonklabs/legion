@@ -231,27 +231,19 @@ func CallersStatements(batch *pgx.Batch) ([]*pgx.QueuedQuery, bool) {
 	return slices.DeleteFunc(slices.Clone(batch.QueuedQueries), added), true
 }
 
-var roleStatements = append(slices.Clone(settingsSQL[:]), switchToOwnerSQL, switchBackSQL, requestViewerStateSQL)
+var roleStatements = slices.Concat(settingsSQL[:], []string{switchToOwnerSQL, switchBackSQL}, observerStatements)
 
 func (p *Pool) sendViewed(ctx context.Context, settings *viewerSettings, queued []*pgx.QueuedQuery) (pgx.BatchResults, error) {
-	added := []*pgx.QueuedQuery{settings.statement()}
-	observe := requestViewerObserverOf(ctx)
-	if observe != nil {
-		added = append(added, &pgx.QueuedQuery{SQL: requestViewerStateSQL})
-	}
-	batch := &pgx.Batch{QueuedQueries: append(added, queued...)}
+	observation, readObservation := observeViewedBatch(ctx, queued[0].SQL)
+	batch := &pgx.Batch{QueuedQueries: slices.Concat([]*pgx.QueuedQuery{settings.statement()}, observation, queued)}
 	results := p.pool.SendBatch(ctx, batch)
 	if _, err := results.Exec(); err != nil {
 		_ = results.Close()
 		return nil, err
 	}
-	if observe != nil {
-		state, err := scanRequestViewerState(results.QueryRow(), queued[0].SQL)
-		if err != nil {
-			_ = results.Close()
-			return nil, err
-		}
-		observe(ctx, state)
+	if err := readObservation(results); err != nil {
+		_ = results.Close()
+		return nil, err
 	}
 	return results, nil
 }
