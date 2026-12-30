@@ -1,0 +1,87 @@
+//go:build testhooks
+
+package core
+
+import (
+	"time"
+
+	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/going/agentwire"
+)
+
+// What the tests of going alone borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.
+
+var AgentListenerClaimChangeForTest = (*AgentListener).claimChange
+
+var AgentListenerClaimForTest = (*AgentListener).claim
+
+var AgentListenerClaimOneForTest = (*AgentListener).claimOne
+
+func AgentListenerDecisionTimeForTest(v *AgentListener) *time.Duration { return &v.decisionTime }
+
+var AgentListenerHoldChangeForTest = (*AgentListener).holdChange
+
+var AgentListenerPlanChangesForTest = (*AgentListener).planChanges
+
+func AgentListenerRowTimeForTest(v *AgentListener) *time.Duration { return &v.rowTime }
+
+var AgentListenerWorkChangeForTest = (*AgentListener).workChange
+
+type AgentResponseForTest = AgentResponse
+
+const ChangeOnlyReplyForTest = changeOnlyReply
+
+type ChangeWorkFieldsForTest struct {
+	A   *AgentListener
+	Run agentwire.ClaimedRun
+}
+
+var ChangeWorkReadForTest = (*changeWork).read
+
+var ChangeWorkReplyForTest = (*changeWork).reply
+
+var CheckGoingArgumentsForTest = CheckGoingArguments
+
+type DeciderFieldsForTest struct {
+	Model   agentloop.Model
+	Timeout time.Duration
+}
+
+const GoingCallTimeForTest = GoingCallTime
+
+type GoingDocumentBaseForTest = goingDocumentBase
+
+var GoingEndReasonForTest = goingEndReason
+
+type GoingGrantEndedForTest = GoingGrantEnded
+
+const GoingGrantSessionEndedForTest = goingGrantSessionEnded
+
+const GoingGrantSignInExpiredForTest = goingGrantSignInExpired
+
+var GoingKeepLinkWordsForTest = goingKeepLinkWords
+
+const GoingReplyFrameForTest = goingReplyFrame
+
+type GoingRosterForTest = goingRoster
+
+var GoingRowCheckRefusalForTest = goingRowCheckRefusal
+
+const GoingRowRefusedWordsForTest = goingRowRefusedWords
+
+const GoingRowUnwrittenWordsForTest = goingRowUnwrittenWords
+
+var GoingVisibilityActorForTest = goingVisibilityActor
+
+func NewChangeWorkForTest(f ChangeWorkFieldsForTest) *changeWork {
+	return &changeWork{a: f.A, run: f.Run}
+}
+
+func NewDeciderForTest(f DeciderFieldsForTest) *Decider {
+	return &Decider{ModelForAPI: f.Model, Timeout: f.Timeout}
+}
+
+var ServerChangePlannerForTest = (*Server).changePlanner
+
+var ServerConfirmGoingApprovalForTest = (*Server).confirmGoingApproval

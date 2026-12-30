@@ -77,6 +77,7 @@ COPY packages/pi-legion/package.json packages/pi-legion/package.json
 COPY packages/pi-shared/package.json packages/pi-shared/package.json
 COPY packages/claude-envoy/package.json packages/claude-envoy/package.json
 COPY plugins/pi-dispatch/package.json plugins/pi-dispatch/package.json
+COPY plugins/host-abi/package.json plugins/host-abi/package.json
 COPY packages/proof-editor/package.json packages/proof-editor/package.json
 COPY packages/proof-editor/proof-sdk-*.tgz packages/proof-editor/
 COPY packages/design/package.json packages/design/package.json
@@ -1436,4 +1437,9 @@ RUN --network=none \
     --mount=type=bind,source=packages/daemon/docker/gh-routing_test.sh,target=/tmp/gh-routing_test.sh \
     bash /tmp/gh-routing_test.sh
 USER 1000:1000
+COPY --chmod=0644 packages/daemon/docker/fonts/local.conf /etc/fonts/local.conf
+RUN --network=none \
+    --mount=type=tmpfs,target=/tmp/fontconfig-cache \
+    --mount=type=bind,source=packages/daemon/docker/fonts/check.sh,target=/tmp/fonts-check.sh \
+    XDG_CACHE_HOME=/tmp/fontconfig-cache sh /tmp/fonts-check.sh
 ENTRYPOINT ["legion"]
