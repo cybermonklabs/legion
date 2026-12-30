@@ -45,6 +45,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   For a push to `main`, the `select` job of `main-cache.yaml` compares the new tip with the latest successful run of that workflow in its first-parent history that has the inventory inputs.
   If none is found, it checks the inventory against the previous tip and selects all targets.
   `.github/scripts/main-cache-parts.py` divides the selection by directory.
+  Dispatch telemetry runs with the server tests so they share the ClickHouse setup.
+  Envoy load tests run with the scenarios that build the listener and Dispatch binaries.
   The Dispatch layout suite and its shards run with `design`, `envoy-client` and `proof-editor`, apart from the other Dispatch web tests.
   The agent-session tests and `//scripts:e2e_control_runs` run together so Bazel can reuse their validation results.
   One `main-cache` job builds and tests each nonempty part.
