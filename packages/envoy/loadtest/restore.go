@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	_ "embed"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -23,6 +24,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 )
+
+//go:embed request-roles.sql
+var requestRolesSQL string
 
 const restoreManifestFile = "manifest.json"
 
@@ -373,8 +377,10 @@ func restoreDump(ctx context.Context, dsn string, opts restoreOptions, logger *l
 		return copySource{}, err
 	}
 	var extensions []string
+	var policies bool
 	for _, toc := range tocs {
 		extensions = append(extensions, toc.extensions...)
+		policies = policies || toc.policies
 	}
 	slices.Sort(extensions)
 	extensions = slices.Compact(extensions)
@@ -384,6 +390,11 @@ func restoreDump(ctx context.Context, dsn string, opts restoreOptions, logger *l
 	}
 	if len(missing) > 0 {
 		return copySource{}, fmt.Errorf("the target's server offers no extension %s, which the dump creates", strings.Join(missing, ", "))
+	}
+	if policies {
+		if err := makeRequestRoles(ctx, conn); err != nil {
+			return copySource{}, err
+		}
 	}
 	for _, part := range sortedKeys(tocs) {
 		if len(tocs[part].extensions) == 0 {
@@ -441,11 +452,13 @@ func sectionSuffix(section string) string {
 var (
 	tocExtension        = regexp.MustCompile(`^\d+; \d+ \d+ EXTENSION - (\S+)`)
 	tocExtensionComment = regexp.MustCompile(`^\d+; \d+ \d+ COMMENT - EXTENSION \S+`)
+	tocPolicy           = regexp.MustCompile(`^\d+; \d+ \d+ POLICY `)
 )
 
 type dumpTOC struct {
 	extensionList, restList string
 	extensions              []string
+	policies                bool
 }
 
 func readDumpTOCs(ctx context.Context, dir string, m *dumpManifest, listDir string) (map[string]dumpTOC, error) {
@@ -477,6 +490,7 @@ func readDumpTOC(ctx context.Context, path, base string) (dumpTOC, error) {
 			toc.extensions = append(toc.extensions, tocExtension.FindStringSubmatch(line)[1])
 		case tocExtensionComment.MatchString(line):
 		default:
+			toc.policies = toc.policies || tocPolicy.MatchString(line)
 			restLines = append(restLines, line)
 		}
 	}
@@ -501,6 +515,16 @@ func missingExtensions(ctx context.Context, conn *pgx.Conn, names []string) ([]s
 		return nil, fmt.Errorf("read the target's available extensions: %w", err)
 	}
 	return missing, nil
+}
+
+// makeRequestRoles makes the roles that a Dispatch dump's row policies name, where the server
+// lacks them. Roles belong to the whole server, so a second restore into it finds them made. Only a
+// restore of a dump with a policy calls it, because it needs a login that may create roles.
+func makeRequestRoles(ctx context.Context, conn *pgx.Conn) error {
+	if _, err := conn.Exec(ctx, requestRolesSQL); err != nil {
+		return fmt.Errorf("make the roles that the dump's policies name: %w", err)
+	}
+	return nil
 }
 
 func copyPartInto(ctx context.Context, conn *pgx.Conn, path string, step dumpLoadStep) error {
