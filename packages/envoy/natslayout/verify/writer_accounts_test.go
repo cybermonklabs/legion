@@ -2,42 +2,39 @@ package verify
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/natslayout/reviewed"
 )
 
 func TestEachRowNamesTheAccountsOfItsWriters(t *testing.T) {
-	roles := []string{reviewed.IdentityRoleStorage, reviewed.IdentityRoleMove}
-	unplaced := []string{reviewed.IdentityMarkOwner, reviewed.IdentityEndTool, reviewed.IdentitySessionMove}
+	withoutPlacement := map[string][]string{
+		reviewed.IdentityRoleStorage: {natslayout.RoleAccount},
+		reviewed.IdentityRoleMove:    {natslayout.RoleAccount},
+		reviewed.IdentityMarkOwner:   nil,
+		reviewed.IdentityEndTool:     nil,
+		reviewed.IdentitySessionMove: nil,
+	}
 	for _, step := range []natslayout.Step{natslayout.StepFirstHold, natslayout.StepContainment} {
-		placements := productionInput(t, step).Layout.Placements
+		layout := productionInput(t, step).Layout
 		for _, family := range reviewed.Families() {
-			if family.Class == reviewed.ClassNoCrossing {
-				continue
-			}
 			var want []string
 			for _, writer := range family.Writers {
-				var accounts []string
-				for _, placement := range placements {
-					if slices.Contains(identities(placement.Occupant), writer) {
-						accounts = append(accounts, placement.Account)
-					}
-				}
-				switch {
-				case slices.Contains(unplaced, writer):
+				accounts := accountsOf(layout, writer)
+				if known, ok := withoutPlacement[writer]; ok {
 					require.Empty(t, accounts, "%s: %s has a place now", step, writer)
-				case slices.Contains(roles, writer):
-					require.Empty(t, accounts, "%s: %s has a place now", step, writer)
-					accounts = []string{natslayout.RoleAccount}
-				case writer == reviewed.IdentityHeldOperator:
-					capture := family.CaptureAccount[string(step)]
-					require.Contains(t, accounts, capture, "%s: no operator of a hold stands beside the store of %s", step, family.Pattern)
-					accounts = []string{capture}
-				default:
+					accounts = known
+				} else if writer == reviewed.IdentityHeldOperator {
+					store := accountHolding(layout, streamOf(family.Pattern))
+					require.Contains(t, accounts, store, "%s: no operator of a hold stands beside the store of %s", step, family.Pattern)
+					accounts = []string{store}
+				} else {
 					require.NotEmpty(t, accounts, "%s: no account holds %s, a writer of %s", step, writer, family.Pattern)
 				}
 				want = append(want, accounts...)
@@ -47,4 +44,37 @@ func TestEachRowNamesTheAccountsOfItsWriters(t *testing.T) {
 			require.Equal(t, slices.Compact(want), got, "%s: the accounts of the writers of %s", step, family.Pattern)
 		}
 	}
+}
+
+func accountsOf(layout natslayout.Layout, identity string) []string {
+	var accounts []string
+	for _, placement := range layout.Placements {
+		if slices.Contains(identities(placement.Occupant), identity) {
+			accounts = append(accounts, placement.Account)
+		}
+	}
+	return accounts
+}
+
+func streamOf(pattern string) string {
+	if key, ok := strings.CutPrefix(pattern, kvKeys); ok {
+		bucket, _, _ := strings.Cut(key, ".")
+		return kvStream + bucket
+	}
+	if pattern == bus.MailboxHoldBarrier {
+		return native.MailboxStream
+	}
+	return bus.Stream
+}
+
+func accountHolding(layout natslayout.Layout, stream string) string {
+	for _, account := range layout.StoreAccounts() {
+		if slices.Contains(account.JetStream.Streams, stream) {
+			return account.Name
+		}
+	}
+	if layout.Step == natslayout.StepFirstHold {
+		return natslayout.JetStreamAccount
+	}
+	return natslayout.StoreAccount
 }

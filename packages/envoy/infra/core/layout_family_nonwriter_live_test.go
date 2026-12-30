@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/natslayout/reviewed"
@@ -171,7 +172,8 @@ func TestANonWriterInCLIENTSIsRefusedByItsOwnGrant(t *testing.T) {
 			sides, added := storeSides(t, natsLayout(t, step), bus.Stream, "KV_"+bus.PrivateProjectsBucket)
 			r := startStepRig(t, step, nil, "", added...)
 			side := static(t, r.s.url, sides[bus.Stream].name, sides[bus.Stream].seed)
-			notifications := createIn(t, side.Conn, bus.Stream, bus.StreamCarriedSubjects()...)
+			captures := append(bus.StreamCarriedSubjects(), native.NoticePrefix+">")
+			notifications := createIn(t, side.Conn, bus.Stream, captures...)
 			keySide := static(t, r.s.url, sides["KV_"+bus.PrivateProjectsBucket].name, sides["KV_"+bus.PrivateProjectsBucket].seed)
 			privateProjects := createIn(t, keySide.Conn, "KV_"+bus.PrivateProjectsBucket, "$KV."+bus.PrivateProjectsBucket+".>")
 			grants := clientsGrants(t, r, step)
@@ -201,7 +203,7 @@ func TestANonWriterInCLIENTSIsRefusedByItsOwnGrant(t *testing.T) {
 								require.True(t, natsserver.SubjectMatchesFilter(subject, "$KV."+bus.PrivateProjectsBucket+".>"), "no fixture captures %s", subject)
 								stream = privateProjects
 							} else {
-								require.True(t, bus.StreamCaptures(subject), "the notification stream does not capture %s", subject)
+								require.True(t, slices.ContainsFunc(captures, func(pattern string) bool { return natsserver.SubjectMatchesFilter(subject, pattern) }), "the notification stream does not capture %s", subject)
 							}
 							before := streamMsgs(t, stream)
 							requireRefusedBeside(t, conns[g.name].Conn, subject, []byte("non-writer"), natsgo.ErrPermissionViolation, func(t *testing.T) {

@@ -23,6 +23,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -243,15 +244,15 @@ func TestGitHubHandler(t *testing.T) {
 			wantTopics:    []string{"notifications.github.sjawhar.legion.issue.42.sub_issue"},
 		},
 		{
-			name:          "a push publishes its original and cache notification",
+			name:          "push event — publishes 1 envelope",
 			method:        "POST",
 			body:          pushEvent,
 			delivery:      "d-4",
 			event:         "push",
 			secret:        "s",
 			wantStatus:    200,
-			wantPublished: 2,
-			wantTopics:    []string{"notifications.github.sjawhar.legion.push.branch.main", "notifications.github.repository_cache"},
+			wantPublished: 1,
+			wantTopics:    []string{"notifications.github.sjawhar.legion.push.branch.main"},
 		},
 		{
 			name:          "check_run records without publishing a raw observation",
@@ -657,7 +658,7 @@ func TestAGitHubDeliveryTheFullStreamRefusedIsStoredOnARedeliveryOnceTheStreamHa
 	bustest.FillStream(t, client)
 
 	push := []byte(`{"ref":"refs/heads/main","repository":{"name":"legion","owner":{"login":"sjawhar"},"full_name":"sjawhar/legion"}}`)
-	handler := GitHubHandler("s", "@legion", "", client, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
+	handler := GitHubHandler("s", "@legion", "", client, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithRepositoryCache(true))
 	for attempt := range 2 {
 		if rec := serveSigned(handler, "push", delivery, push, "", ""); rec.Code != http.StatusServiceUnavailable {
 			t.Fatalf("attempt %d with a full stream answered %d %q, want 503", attempt+1, rec.Code, rec.Body.String())
@@ -894,7 +895,7 @@ func TestGitHubHandlerCIRecordsObservations(t *testing.T) {
 		if rr.Code != 200 {
 			t.Fatalf("status = %d, want 200", rr.Code)
 		}
-		if len(pub.published) != 2 || len(rec.calls) != 0 {
+		if len(pub.published) != 1 || len(rec.calls) != 0 {
 			t.Fatalf("non-CI published=%d recorded=%d", len(pub.published), len(rec.calls))
 		}
 	})
@@ -1219,9 +1220,27 @@ func largePushPayload(t *testing.T, commits int) []byte {
 	return body
 }
 
-func TestGitHubHandlerPublishesOnlyRepositoryCacheFieldsOnTheDaemonSubject(t *testing.T) {
+func TestGitHubHandlerPublishesOnlyRepositoryCacheFieldsOnTheDaemonSubjectAndOnlyWhenEnabled(t *testing.T) {
 	t.Parallel()
 	const subject = "notifications.github.repository_cache"
+	deliver := func(t *testing.T, event, body string, options ...GitHubOption) (projected, others []contracts.Envelope, answer string) {
+		t.Helper()
+		pub := &mockPublisher{}
+		handler := GitHubHandler("s", "@legion", "", pub, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), append(options, WithBodies(true))...)
+		rec := serveSigned(handler, event, "cache-coverage", []byte(body), "", "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body)
+		}
+		for _, item := range pub.published {
+			if item.Topic == subject {
+				projected = append(projected, item)
+				continue
+			}
+			item.EventID, item.TraceID, item.IssuedAt = "", "", 0
+			others = append(others, item)
+		}
+		return projected, others, rec.Body.String()
+	}
 	for _, row := range []struct {
 		name  string
 		event string
@@ -1236,23 +1255,13 @@ func TestGitHubHandlerPublishesOnlyRepositoryCacheFieldsOnTheDaemonSubject(t *te
 		{"description edit", "repository", `{"action":"edited","repository":{"full_name":"acme/widgets","id":541},"changes":{"description":{"from":"private-description"}}}`, ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			body := []byte(row.body)
-			pub := &mockPublisher{}
-			handler := GitHubHandler("s", "@legion", "", pub, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithBodies(true))
-			req := httptest.NewRequest(http.MethodPost, "/webhook/github", bytes.NewReader(body))
-			req.Header.Set("X-GitHub-Delivery", "cache-coverage")
-			req.Header.Set("X-GitHub-Event", row.event)
-			req.Header.Set("X-Hub-Signature-256", githubSign("s", body))
-			rec := httptest.NewRecorder()
-			handler.ServeHTTP(rec, req)
-			if rec.Code != http.StatusOK {
-				t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body)
+			projected, others, answer := deliver(t, row.event, row.body, WithRepositoryCache(true))
+			unsetProjected, unsetOthers, unsetAnswer := deliver(t, row.event, row.body)
+			if len(unsetProjected) != 0 {
+				t.Errorf("unset, the handler published %d cache notifications, want none", len(unsetProjected))
 			}
-			var projected []contracts.Envelope
-			for _, item := range pub.published {
-				if item.Topic == subject {
-					projected = append(projected, item)
-				}
+			if !reflect.DeepEqual(unsetOthers, others) || unsetAnswer != answer {
+				t.Errorf("unset, the handler published %+v and answered %q, want what it publishes beside the notification, %+v, and %q", unsetOthers, unsetAnswer, others, answer)
 			}
 			if row.want == "" {
 				if len(projected) != 0 {
@@ -1298,8 +1307,8 @@ func TestGitHubHandlerPublishesAPushOfSeveralMegabytes(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body = %s", rr.Code, rr.Body.String())
 	}
-	if len(pub.published) != 2 {
-		t.Fatalf("published %d envelopes, want the push and the cache notification", len(pub.published))
+	if len(pub.published) != 1 {
+		t.Fatalf("published = %d, want 1", len(pub.published))
 	}
 	var payload map[string]string
 	if err := json.Unmarshal([]byte(pub.published[0].Payload), &payload); err != nil {

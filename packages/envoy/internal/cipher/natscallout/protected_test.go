@@ -283,8 +283,10 @@ func TestAScopedDaemonReadsEachSubjectOfItsWakesThroughItsOwnReader(t *testing.T
 
 	type reader struct{ name, subject string }
 	readersOf := func(project, token string) []reader {
-		wake := "notifications.legion." + token + ".wake"
-		return []reader{{"legion-go-" + project + "-wake-project", wake}, {"legion-go-" + project + "-wake-project%2", "private." + project + "." + wake}}
+		return []reader{
+			{"legion-go-" + project + "-wake-project", "notifications.legion." + token + ".wake"},
+			{"legion-go-" + project + "-private-wake", "private." + project + ".notifications.legion.wake"},
+		}
 	}
 	configOf := func(name, subject string) jetstream.ConsumerConfig {
 		return jetstream.ConsumerConfig{Durable: name, FilterSubject: subject, AckPolicy: jetstream.AckExplicitPolicy}
@@ -316,6 +318,8 @@ func TestAScopedDaemonReadsEachSubjectOfItsWakesThroughItsOwnReader(t *testing.T
 		before := positions(own)
 		for i, r := range own {
 			subject, body := create(r.name, own[1-i].subject)
+			daemon.refused(t, subject, body)
+			subject, body = create(own[0].name+"%2", r.subject)
 			daemon.refused(t, subject, body)
 			for _, verb := range []string{"DELETE", "PAUSE", "RESET"} {
 				daemon.refused(t, "$JS.API.CONSUMER."+verb+"."+bus.Stream+"."+r.name, nil)

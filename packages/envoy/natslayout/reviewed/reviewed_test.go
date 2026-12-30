@@ -201,11 +201,6 @@ func namesEachWakeWriter(family Family) error {
 	if !sameSet(family.Writers, want) {
 		return fmt.Errorf("the row %s names the writers %q, not %q", family.Pattern, family.Writers, want)
 	}
-	for _, step := range steps {
-		if accounts := family.WriterAccounts[step]; !sameSet(accounts, []string{"CLIENTS", "FANOUT", "ROLE"}) {
-			return fmt.Errorf("the row %s puts its writers in %q at %s, not CLIENTS, FANOUT and ROLE", family.Pattern, accounts, step)
-		}
-	}
 	return nil
 }
 
@@ -333,9 +328,8 @@ func TestCatchupsRecordsHaveTheirRows(t *testing.T) {
 }
 
 // The denies (natsgrant.ProtectedFamilies) and this table each hold a list of writers, written apart.
-// Each row that differs, or that one of the two lacks, is named here, but for a store's hold barrier:
-// this table judges a store by one row for all its keys, so only the deny knows the barrier. The
-// store of role claims has no row at all, and its denies are the only guard of its keys.
+// Each row that differs, or that one of the two lacks, is named here, but for a store's hold barrier,
+// which only the denies name.
 func TestBothTablesNameTheSameWriters(t *testing.T) {
 	const unused = "role storage has a crossing that no program uses, and each login is denied the family"
 	wanted := map[string]string{

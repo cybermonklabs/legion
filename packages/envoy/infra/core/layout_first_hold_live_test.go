@@ -153,7 +153,7 @@ func TestEveryClosedListFamilyAndLegionLaneStillLands(t *testing.T) {
 	sides, added := storeSides(t, natsLayout(t, natslayout.StepFirstHold), streams...)
 	r := startStepRig(t, natslayout.StepFirstHold, nil, "", append(added, writer)...)
 	side := static(t, r.s.url, sides[bus.Stream].name, sides[bus.Stream].seed)
-	notifications := createIn(t, side.Conn, bus.Stream, bus.StreamCarriedSubjects()...)
+	notifications := createIn(t, side.Conn, bus.Stream, append(bus.StreamCarriedSubjects(), native.NoticePrefix+">")...)
 	stores := map[string]jetstream.Stream{}
 	for _, bucket := range buckets {
 		stores["$KV."+bucket+".>"] = createIn(t, side.Conn, "KV_"+bucket, "$KV."+bucket+".>")
@@ -1215,7 +1215,7 @@ func TestEachImportCarriesOnlyItsDeclaredOperation(t *testing.T) {
 				var subjects []string
 				switch {
 				case stream == bus.Stream:
-					subjects = append(bus.StreamCarriedSubjects(), native.BrokerWakePrefix+">")
+					subjects = append(bus.StreamCarriedSubjects(), native.BrokerWakePrefix+">", native.NoticePrefix+">")
 				case strings.HasPrefix(stream, "KV_"):
 					subjects = []string{"$KV." + strings.TrimPrefix(stream, "KV_") + ".>"}
 				case strings.HasPrefix(stream, "OBJ_"):
