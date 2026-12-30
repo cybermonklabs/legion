@@ -1949,15 +1949,6 @@ func (row statusChangeKeyRow) pointKeys() []string {
 	return keys
 }
 
-func requireEachClosedOnce(t *testing.T, database *store.Store, keys ...string) {
-	t.Helper()
-	for _, key := range keys {
-		if closed := apitest.IssueEventCount(t, database, key, "issue.closed"); closed != 1 {
-			t.Errorf("%s holds %d issue.closed events, want one", key, closed)
-		}
-	}
-}
-
 func unlinkComment(key, named string) string {
 	return optionComment(key, fmt.Sprintf("Dispatch removed this issue from %s, because alice's status change of %s passed `unlink_children`.", named, named))
 }
@@ -2081,7 +2072,7 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 		rig.RequireIssue(t, named, "done", "")
 		rig.RequireIssue(t, first, "todo", "")
 		rig.RequireIssue(t, second, "todo", "")
-		requireEachClosedOnce(t, rig.Database, named)
+		apitest.RequireEachClosedOnce(t, rig.Database, named)
 		comments := []string{
 			unlinkComment(first, named), unlinkComment(second, named),
 			namedComment(named, "alice", "`unlink_children`", removedLine(first, named), removedLine(second, named)),
@@ -2129,7 +2120,7 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 				t.Errorf("a stopped run went on and answered %d %s, want 409", stopped.Code, stopped.Body.String())
 			}
 		}
-		requireEachClosedOnce(t, rig.Database, append([]string{named}, children...)...)
+		apitest.RequireEachClosedOnce(t, rig.Database, append([]string{named}, children...)...)
 		requireComments(t, rig.Database, append([]string{named}, children...),
 			movedComment(children[0], "todo", "done", named), movedComment(children[1], "todo", "done", named),
 			movedComment(children[2], "todo", "done", named),
@@ -2176,7 +2167,7 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 			wantChange{second, "done", named, seq[second], seq[second] + 2},
 			wantChange{named, "done", "", seq[named] + 2, seq[named] + 3},
 		))
-		requireEachClosedOnce(t, rig.Database, named, first, second)
+		apitest.RequireEachClosedOnce(t, rig.Database, named, first, second)
 	})
 
 	t.Run("a repeat of a call that finished is answered from its point with no fence, after the close's sweep", func(t *testing.T) {
@@ -2199,7 +2190,7 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 			t.Error("the repeat of the finished call is not marked replayed")
 		}
 		rig.requireSweptOnce(t, named, ask)
-		requireEachClosedOnce(t, rig.Database, named)
+		apitest.RequireEachClosedOnce(t, rig.Database, named)
 	})
 
 	t.Run("a marked point with no answer is answered from the point after another writer's write", func(t *testing.T) {
@@ -2331,7 +2322,7 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 					t.Errorf("the stopped run went on and answered %d %s, want 409", stopped.Code, stopped.Body.String())
 				}
 				rig.requireSweptOnce(t, named, ask)
-				requireEachClosedOnce(t, rig.Database, named, child)
+				apitest.RequireEachClosedOnce(t, rig.Database, named, child)
 			})
 		}
 	})
@@ -2371,7 +2362,7 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 				if stopped := resume(); stopped.Code != http.StatusConflict {
 					t.Errorf("the stopped run went on and answered %d %s, want 409", stopped.Code, stopped.Body.String())
 				}
-				requireEachClosedOnce(t, rig.Database, named)
+				apitest.RequireEachClosedOnce(t, rig.Database, named)
 			})
 		}
 	})
@@ -2519,7 +2510,7 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 		if held := rig.keyRow(t, "repeat-settled"); held.attempt != 2 {
 			t.Errorf("the key holds attempt %d, want the takeover's 2", held.attempt)
 		}
-		requireEachClosedOnce(t, rig.Database, named, child)
+		apitest.RequireEachClosedOnce(t, rig.Database, named, child)
 
 		stale := rig.File(t, "Issue whose settled close is stale", "in_progress", "")
 		staleSeq := apitest.IssueLastSeq(t, rig.Database, stale)

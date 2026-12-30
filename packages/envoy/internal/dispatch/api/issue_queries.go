@@ -1056,7 +1056,7 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 	}
 	read.issue.ExternalLinks = links
 	read.referencedByCount = issueCounts[read.issue.Key]
-	if err := core.HideUnseenIssueKeys(ctx, s.Deps.Store.Pool, []*[]string{&read.issue.UnmetBlockers}); err != nil {
+	if err := core.HideUnseenIssueKeys(ctx, s.Deps.Store.Pool, []*[]string{&read.issue.UnmetBlockers, &read.blocks}); err != nil {
 		return issueRead{}, err
 	}
 	if err := withoutUnseenPlanNeeds(ctx, s.Deps.Store.Pool, read.planNeeds, read.planNeededBy); err != nil {
