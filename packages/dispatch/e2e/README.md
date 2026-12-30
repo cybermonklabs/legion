@@ -39,10 +39,6 @@ when the run ends, a Ctrl-C included, and exits with its own status.
 
 For a spec you add or change, run the Bazel target that owns it at the proposed head.
 
-Dispatch answers a send when it has saved the message, and its relay sends the message to the session after that.
-A row that expects a sent message polls `getSentMessages` (`e2e/agents.ts`) with `expect.poll`.
-A row that saves a message and expects that none is sent first waits until the delivery shows its state, because an empty list also passes before the relay has tried.
-
 `bazel test //packages/dispatch:e2e_full_suite` runs the numbered real and stub groups.
 Their assignments are in `browser-groups.bzl`; standalone targets such as
 `//packages/dispatch:e2e_chromium_bus` are declared separately in `BUILD.bazel`.
