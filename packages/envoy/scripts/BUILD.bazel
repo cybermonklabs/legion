@@ -70,6 +70,25 @@ harness_test(
     tags = ["block-network"],
 )
 
+tool_harness_test(
+    name = "legacy_subjects_gate_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "packages/envoy/scripts",
+        "legacy_subjects_gate_test",
+    ],
+    data = [
+        "legacy_subjects_gate_test.py",
+        "lib/legacy-subjects-gate-callout-publishers.json",
+        "lib/legacy-subjects-gate-forms.jq",
+        "lib/legacy-subjects-gate-judge.jq",
+        "lib/legacy-subjects-gate-publishers.jq",
+    ],
+    tags = ["block-network"],
+    tools = ["jq"],
+)
+
 sh_binary(
     name = "e2e_local_runner",
     srcs = ["e2e-local-bazel.sh"],

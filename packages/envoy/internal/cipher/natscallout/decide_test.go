@@ -40,8 +40,10 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/natslevel"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -69,7 +71,7 @@ func newSession(t testing.TB, id string, life time.Duration) *session {
 	require.NoError(t, err)
 	sum, err := (&jose.JSONWebKey{Key: key.Public()}).Thumbprint(crypto.SHA256)
 	require.NoError(t, err)
-	return &session{
+	s := &session{
 		id: id, key: key, token: "access-token-of-" + id,
 		answer: oauthwire.Introspection{
 			Active: true, Session: id, Person: "person@example.com",
@@ -79,6 +81,15 @@ func newSession(t testing.TB, id string, life time.Duration) *session {
 			ValidFor:   new(int64(8)),
 		},
 	}
+	s.authorize(t, native.TokenAnswer{Scope: ciphertoken.ProjectScopePerson, OnBehalfOf: "person:person@example.com"})
+	return s
+}
+
+func (s *session) authorize(t testing.TB, authority native.TokenAnswer) {
+	t.Helper()
+	var err error
+	s.answer.Authority, err = native.EncodeTokenAnswer(authority)
+	require.NoError(t, err)
 }
 
 const jobService = "system:serviceaccount:example-ns:example-job"
@@ -88,6 +99,7 @@ func newJobSession(t testing.TB, id string, life time.Duration, scope string, pr
 	s := newSession(t, id, life)
 	s.answer.Person, s.answer.Service = "", jobService
 	s.answer.ProjectScope, s.answer.Projects = scope, projects
+	s.authorize(t, native.TokenAnswer{Scope: scope, Projects: projects, OnBehalfOf: "service:" + jobService})
 	return s
 }
 
@@ -207,9 +219,7 @@ func TestASessionTokenGetsItsOwnChannel(t *testing.T) {
 				req.Received = now
 				decision, err := Decide(t.Context(), deps, nil, req)
 				require.NoError(t, err)
-				want, err := natsgrant.Session("ses_a")
-				require.NoError(t, err)
-				require.Equal(t, want, decision.Grant)
+				require.Equal(t, sessionAnswer(t, a), decision.Grant)
 				require.Equal(t, "session/ses_a", decision.Name)
 				require.Equal(t, lived.want(now, a), decision.Expires, "the user expires %s after its decision", decision.Expires.Sub(now))
 				require.Contains(t, decision.Grant.Subscribe, "notifications.envoy.deliver.ses_a")
@@ -228,12 +238,13 @@ func TestASessionsNameHasAByteLimitAlone(t *testing.T) {
 		name    string
 		id      string
 		refused bool
+		roles   bool
 	}{
-		{name: "the most bytes", id: strings.Repeat("s", most)},
+		{name: "the most bytes", id: strings.Repeat("s", most), roles: true},
 		{name: "one byte more", id: strings.Repeat("s", most+1), refused: true},
 		{name: "the most bytes in half the characters", id: strings.Repeat("é", most/2)},
 		{name: "one byte more in half the characters", id: strings.Repeat("é", most/2) + "s", refused: true},
-		{name: "a person's pod", id: oauthwire.PersonPodSessionPrefix + "00000000-0000-7000-8000-000000000000"},
+		{name: "a person's pod", id: oauthwire.PersonPodSessionPrefix + "00000000-0000-7000-8000-000000000000", roles: true},
 		{name: "a name the broker stores no more", id: unprintable},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -257,6 +268,9 @@ func TestASessionsNameHasAByteLimitAlone(t *testing.T) {
 			require.NoError(t, err)
 			grant, err := natsgrant.Session(row.id)
 			require.NoError(t, err)
+			if row.roles {
+				grant = sessionAnswer(t, s)
+			}
 			placed, err := Decide(t.Context(), deps, nil, inAnAccount(short.request(t, "nonce")))
 			require.NoError(t, err)
 			require.NotEmpty(t, placed.Account)
@@ -286,9 +300,7 @@ func TestAJobsSessionTokenGetsItsOwnChannel(t *testing.T) {
 				req.Received = now
 				decision, err := Decide(t.Context(), deps, nil, req)
 				require.NoError(t, err)
-				want, err := natsgrant.Session("ses_job")
-				require.NoError(t, err)
-				require.Equal(t, want, decision.Grant)
+				require.Equal(t, sessionAnswer(t, job), decision.Grant)
 				require.Equal(t, "session/ses_job", decision.Name)
 				require.Equal(t, lived.want(now, job), decision.Expires, "the user expires %s after its decision", decision.Expires.Sub(now))
 			})
@@ -476,7 +488,9 @@ func TestProofFrontierGuardRefusesInvalidProgrammaticScopes(t *testing.T) {
 func TestNoAnswerButTheTopologyServicesCreatesOrChangesAStream(t *testing.T) {
 	t.Parallel()
 	const topologyAccount = "system:serviceaccount:example-ns:example-topology"
-	services := append(slices.Clone(exampleServices), config.NATSService{Kind: config.NATSTopology, Account: inCluster(topologyAccount), AllProjects: true})
+	roleLogins, err := config.ParseNATSServices("role-service/-/*="+roleServiceAccount+" role-storage/-/*="+roleServiceAccount, boot.Settings{})
+	require.NoError(t, err)
+	services := slices.Concat(exampleServices, []config.NATSService{{Kind: config.NATSTopology, Account: inCluster(topologyAccount), AllProjects: true}}, roleLogins, catchupLogins(t))
 	now := time.Now()
 	a := newSession(t, "ses_a", 15*time.Minute)
 	tokens := map[string]platformToken{
@@ -488,10 +502,25 @@ func TestNoAnswerButTheTopologyServicesCreatesOrChangesAStream(t *testing.T) {
 		"jsread-token":           {account: jsreadAccount, issued: now, expiry: now.Add(time.Hour)},
 		"topology-token":         {account: topologyAccount, issued: now, expiry: now.Add(time.Hour)},
 	}
-	deps := Deps{Introspect: introspector(a), ServiceToken: serviceTokens(tokens), StreamsOperatorMade: true}
 	requests := map[string]Request{"session": a.request(t, "nonce")}
 	for raw := range tokens {
 		requests[raw] = serviceRequest(raw)
+	}
+	tokens["role-token"] = platformToken{account: roleServiceAccount, issued: now, expiry: now.Add(time.Hour)}
+	tokens["catchup-token"] = platformToken{account: catchupAccount, issued: now, expiry: now.Add(time.Hour)}
+	deps := Deps{Introspect: introspector(a), ServiceToken: serviceTokens(tokens), StreamsOperatorMade: true}
+	settingOff := deps
+	settingOff.StreamsOperatorMade = false
+	for user, raw := range map[string]string{
+		natscred.RoleServiceUser: "role-token", natscred.RoleStorageUser: "role-token",
+		natscred.CatchupStoreUser: "catchup-token", natscred.CatchupAnswerUser: "catchup-token",
+	} {
+		requests[user] = requestAs(user, raw)
+		on, err := Decide(t.Context(), deps, services, requests[user])
+		require.NoError(t, err, user)
+		off, err := Decide(t.Context(), settingOff, services, requests[user])
+		require.NoError(t, err, user)
+		require.Equal(t, off.Grant, on.Grant, "%s's grant changed with the setting, although it holds no stream call", user)
 	}
 	calls := []string{"$JS.API.STREAM.CREATE.>", "$JS.API.STREAM.UPDATE.>", "$JS.API.STREAM.DELETE.>", "$JS.API.STREAM.RESTORE.>"}
 	var offenders []string
@@ -889,6 +918,28 @@ func TestAConsumerDrillServiceIsAnsweredWithTheDrillGrant(t *testing.T) {
 	require.Equal(t, Decision{Name: "consumer-drill/" + account, Grant: natsgrant.ConsumerDrill(), Expires: expires}, decision)
 }
 
+func TestTheRoleServicesStorageIsAnsweredWithItsGrantInItsOwnAccount(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	const account = "system:serviceaccount:example-ns:example-roles"
+	services, err := config.ParseNATSServices("jsread/-/*="+account+" role-storage/-/*="+account, boot.Settings{})
+	require.NoError(t, err)
+	expires := now.Add(natsgrant.MailLoginLife)
+	deps := Deps{Now: func() time.Time { return now }, ServiceToken: serviceTokens(map[string]platformToken{
+		"roles-token": {account: account, issued: now, expiry: now.Add(time.Hour)},
+	})}
+	storage := serviceRequest("roles-token")
+	storage.User, storage.Received = natscred.RoleStorageUser, now
+	for step, tag := range stepTags {
+		storage.ServerTags = []string{tag}
+		decision, err := Decide(t.Context(), deps, services, storage)
+		require.NoError(t, err)
+		require.Equal(t, Decision{Name: "role-storage/" + account, Grant: natsgrant.RoleStorage(), Expires: expires, Account: natslayout.RoleAccount}, decision, step)
+	}
+	_, err = Decide(t.Context(), deps, services[:1], storage)
+	requireNotListed(t, err, "service not listed: "+account+" as user role-storage")
+}
+
 func TestTheStepDownUserAndTheServiceUserPickTheirOwnEntryOfOneAccount(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
@@ -1083,6 +1134,8 @@ func TestRefusals(t *testing.T) {
 	}}
 	publicForPerson := newJobSession(t, "ses_public_person", 15*time.Minute, ciphertoken.ProjectScopePublic, "PRIVA")
 	publicForPerson.answer.Person = "person@example.com"
+	approveOnly := newSession(t, "ses_approver", 15*time.Minute)
+	approveOnly.answer.Scope = ciphertoken.ScopeApprove
 	kinds := slices.Sorted(maps.Keys(ciphertokentest.NarrowedAnswers(t, "", "", 0)))
 	narrowed := make([]*session, 0, len(kinds))
 	for _, kind := range kinds {
@@ -1095,7 +1148,7 @@ func TestRefusals(t *testing.T) {
 		"two-hours-token": {account: daemonAccount, issued: now, expiry: now.Add(2 * time.Hour)},
 		"held-token":      {account: "system:serviceaccount:example-ns:held-daemon", issued: now, expiry: now.Add(time.Hour)},
 	}
-	introspected := append([]*session{a, expired, dotted, foreign, unbounded, readOnly, publicForPerson, held, lapsed,
+	introspected := append([]*session{a, expired, dotted, foreign, unbounded, readOnly, approveOnly, publicForPerson, held, lapsed,
 		noValidity, negative, excessive, expiring, unboundedZero, heldNoValidity}, narrowed...)
 	deps := Deps{Introspect: introspector(introspected...), ServiceToken: serviceTokens(tokens)}
 	unreachable := Deps{Introspect: func(context.Context, string) (oauthwire.Introspection, error) {
@@ -1134,6 +1187,7 @@ func TestRefusals(t *testing.T) {
 		{"a proof of another key", deps, nil, otherKey.request(t, "nonce"), labelKeyMismatch, "key mismatch"},
 		{"a live token that is no session's credential", deps, nil, foreign.request(t, "nonce"), labelNotASession, "token is no session's credential"},
 		{"a read-only token", deps, nil, readOnly.request(t, "nonce"), labelNotASession, "token is no session's credential"},
+		{"an approve-only token, whose context id is its person's", deps, nil, approveOnly.request(t, "nonce"), labelNotASession, "token is no session's credential"},
 		{"a public token beside a person", deps, nil, publicForPerson.request(t, "nonce"), labelNotASession, "token is no session's credential"},
 		{"a proof that is no base64url", deps, nil, badSig, labelProofInvalid, "proof invalid: jws"},
 		{"a token that names no expiry", deps, nil, unbounded.request(t, "nonce"), labelNoExpiry, "token names no expiry"},
@@ -1483,7 +1537,7 @@ func TestTheOperatorsGrantIsTheHoldsPhase(t *testing.T) {
 				req  Request
 				want Decision
 			}{
-				{"a session", sessionReq, Decision{Name: "session/ses_a", Grant: must(natsgrant.Session("ses_a")), Expires: now.Add(10 * time.Minute)}},
+				{"a session", sessionReq, Decision{Name: "session/ses_a", Grant: natsgrant.ForCallout(sessionAnswer(t, a)), Expires: now.Add(10 * time.Minute)}},
 				{"a listener", serviceRequest("listener-token"), Decision{Name: "listener/example-hub", Grant: natsgrant.ForCallout(listenerAnswer("example-hub")), Owner: natsgrant.SessionListenerOwner("example-hub"), Families: natsgrant.FamilyGrantListener, Expires: now.Add(time.Hour)}},
 				{"the hold probe", serviceRequest("probe-token"), Decision{Name: "probe/" + probeAccount, Grant: natsgrant.HoldProbe(), Expires: now.Add(time.Hour)}},
 			}
