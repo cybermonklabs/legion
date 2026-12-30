@@ -735,7 +735,11 @@ export default function ThreadsTab({
           pending={list.loadingMore}
           variant="link"
         >
-          {list.loadingMore ? "Loading more threads…" : `Show more (${list.left} left)`}
+          {list.loadingMore
+            ? "Loading more threads…"
+            : list.left === undefined
+              ? "Show more"
+              : `Show more (${list.left} left)`}
         </Button>
         {list.moreFailed ? (
           <span className={`text-sm ${dangerText}`} role="alert">

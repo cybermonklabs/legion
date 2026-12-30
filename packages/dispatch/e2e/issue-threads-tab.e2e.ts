@@ -569,7 +569,7 @@ async function showRows(page: Page, count: number): Promise<void> {
   for (let drawn = 20; drawn < count; drawn += 20) {
     await expect(rows).toHaveCount(drawn);
     await list(page)
-      .getByRole("button", { name: /^Show more \(/u })
+      .getByRole("button", { name: /^Show more/u })
       .click();
   }
   await expect(rows).toHaveCount(count);
@@ -591,7 +591,7 @@ async function seedMirrors(
 }
 
 // SLOW(>=2s): it seeds 45 threads, three pages of the list.
-test("the Threads tab draws 20 threads at a time with a control that says how many are left, and a press draws the next ones below without moving the rows on the screen", async ({
+test("the Threads tab draws 20 threads at a time with a control that names no count while an older page is unread, and a press draws the next ones below without moving the rows on the screen", async ({
   browser,
 }) => {
   const { key, newest } = await seedMirrors(45);
@@ -602,7 +602,7 @@ test("the Threads tab draws 20 threads at a time with a control that says how ma
     await page.goto(threadsAt(key));
     const rows = list(page).locator("[data-inbox-row]");
     await expect(rows).toHaveCount(20);
-    const more = list(page).getByRole("button", { name: "Show more (25 left)" });
+    const more = list(page).getByRole("button", { exact: true, name: "Show more" });
     await expect(more).toBeVisible();
     await more.scrollIntoViewIfNeeded();
     await nextFrames(page);
@@ -616,7 +616,7 @@ test("the Threads tab draws 20 threads at a time with a control that says how ma
       tops
     );
     await expect(row(page, nth(newest, 20))).toBeAttached();
-    await list(page).getByRole("button", { name: "Show more (5 left)" }).click();
+    await list(page).getByRole("button", { exact: true, name: "Show more" }).click();
     await expect(rows).toHaveCount(45);
     await expect(list(page).getByRole("button", { name: /^Show more/u })).toHaveCount(0);
   } finally {
@@ -638,7 +638,7 @@ test("the address of a thread past the first 20 rows opens that thread at once, 
       pane(page).getByText("Mirror 5 caught up after the restart.").first()
     ).toBeVisible();
     await expect(list(page).locator("[data-inbox-row]")).toHaveCount(20);
-    await expect(list(page).getByRole("button", { name: "Show more (25 left)" })).toBeVisible();
+    await expect(list(page).getByRole("button", { exact: true, name: "Show more" })).toBeVisible();
   } finally {
     await alice.close();
   }
@@ -725,7 +725,9 @@ test("a first load of the Threads tab reads one page of each kind of thread, no 
         row(page, ask.id, { ask: ask.id }),
         "the ask is the newest thread"
       ).toBeVisible();
-      await expect(list(page).getByRole("button", { name: "Show more (82 left)" })).toBeVisible();
+      await expect(
+        list(page).getByRole("button", { exact: true, name: "Show more" })
+      ).toBeVisible();
     });
     const bytes = (await Promise.all(sizes)).reduce((sum, size) => sum + size, 0);
     const routes = JSON.stringify(traffic.byRoute());
@@ -933,7 +935,7 @@ test("on a phone Back returns to the list's place and to the row that was opened
     await page.setViewportSize({ height: 900, width: 1440 });
     await page.goto(threadsAt(issue.key));
     await expect(list(page).locator("[data-inbox-row]")).toHaveCount(20);
-    const more = list(page).getByRole("button", { name: "Show more (32 left)" });
+    const more = list(page).getByRole("button", { exact: true, name: "Show more" });
     await expect(more).toBeVisible();
     await more.scrollIntoViewIfNeeded();
     await nextFrames(page);
@@ -951,7 +953,7 @@ test("on a phone Back returns to the list's place and to the row that was opened
     await page.unroute(nextPage);
     await more.click();
     await expect(list(page).locator("[data-inbox-row]")).toHaveCount(40);
-    await expect(list(page).getByRole("button", { name: "Show more (12 left)" })).toBeVisible();
+    await expect(list(page).getByRole("button", { exact: true, name: "Show more" })).toBeVisible();
     await expect(list(page).getByRole("alert")).toHaveCount(0);
 
     await page.setViewportSize({ height: 844, width: 390 });

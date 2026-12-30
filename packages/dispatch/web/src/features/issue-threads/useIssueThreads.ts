@@ -142,7 +142,7 @@ export interface IssueThreadList {
   readonly detailFailed: boolean;
   readonly partFailed: boolean;
   readonly error: boolean;
-  readonly left: number;
+  readonly left: number | undefined;
   readonly loadingMore: boolean;
   readonly moreFailed: boolean;
   readonly more: (() => void) | undefined;
@@ -466,20 +466,18 @@ export function useIssueThreads(
     failed: moreFailed,
     fetchNext,
   });
-  const remaining = streamReads.reduce(
-    (sum, read) => sum + (read.hasNextPage ? (read.data?.pages.at(-1)?.remaining ?? 0) : 0),
-    0
-  );
-  const left = steady.length - paged.rows.length + (merged?.unreached ?? 0) + remaining;
+  const olderUnread = streamReads.some((read) => read.hasNextPage);
+  const drawnLeft = steady.length - paged.rows.length + (merged?.unreached ?? 0);
   const closed = useSteadyClosed(commentSources, closedRootKey, holding, open);
   return {
     closed,
     detailFailed: rootReads.some((read) => read.isError && read.data === undefined),
     error: failed,
-    left,
+    left: olderUnread ? undefined : drawnLeft,
     loadingMore: loadingMore || (paged.wanting && !moreFailed),
     moreFailed,
-    more: left > 0 && (!paged.wanting || moreFailed) ? paged.showMore : undefined,
+    more:
+      (olderUnread || drawnLeft > 0) && (!paged.wanting || moreFailed) ? paged.showMore : undefined,
     partFailed: !failed && lost > 0,
     refreshFailed: !failed && lost === 0 && stale,
     pending: merged === undefined && !failed,

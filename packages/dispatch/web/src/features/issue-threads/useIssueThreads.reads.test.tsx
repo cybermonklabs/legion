@@ -213,7 +213,7 @@ test("a first page whose threads the daemon started still offers the next page, 
   expect(document.querySelector("[data-issue-threads-empty]")?.textContent).toBe(
     "No threads in what is loaded"
   );
-  expect(screen.getByRole("button", { name: "Show more (10 left)" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Show more" })).toBeTruthy();
   expect(screen.queryByText("No threads on this issue yet.")).toBeNull();
 });
 
@@ -865,7 +865,7 @@ test("a read with no press that fails, after a refetch pushed the last row onto 
     expect(next.mock.calls.length, "the failed read is not tried again by itself").toBe(tried);
 
     next.mockResolvedValue({ before: null, remaining: 0, threads: [commentThread("c-3", 3)] });
-    act(() => screen.getByRole("button", { name: /^Show more \(/u }).click());
+    act(() => screen.getByRole("button", { name: /^Show more/u }).click());
     await waitFor(() => expect(screen.queryByText("Could not load more threads.")).toBeNull());
     expect(next.mock.calls.length).toBe(tried + 1);
     expect(
@@ -897,7 +897,7 @@ test("Show more pressed while a refresh of the list is in flight keeps the refre
       void client.invalidateQueries({ queryKey: issueCommentThreadsQuery(ISSUE.key).queryKey });
     });
     await waitFor(() => expect(reads).toHaveBeenCalledTimes(1));
-    act(() => screen.getByRole("button", { name: /^Show more \(/u }).click());
+    act(() => screen.getByRole("button", { name: /^Show more/u }).click());
     await act(async () => {
       refreshed.resolve({
         before: CURSOR,
@@ -973,7 +973,7 @@ test("a page of older threads keeps every entry already drawn as the same object
   expect(list.current.rows[1]).toBe(drawn[1]);
 });
 
-test("the list draws 20 threads and says how many are left, reads no older page before a press, a new thread at the top moves no drawn row out, and a press draws the next threads below the drawn ones", async () => {
+test("the list draws 20 threads and names no count while an older page is unread, reads no older page before a press, a new thread at the top moves no drawn row out, and a press draws the next threads below the drawn ones", async () => {
   const older = spyOn(api, "listCommentThreads").mockResolvedValue({
     before: null,
     remaining: 0,
@@ -986,7 +986,7 @@ test("the list draws 20 threads and says how many are left, reads no older page 
     expect(list.current.rows.map(entryRecord)).toEqual(
       Array.from({ length: 20 }, (_, index) => `c-${index}`)
     );
-    expect(list.current.left).toBe(15);
+    expect(list.current.left, "a count while an older page is unread").toBeUndefined();
 
     await act(async () => {
       client.setQueryData(
@@ -999,7 +999,7 @@ test("the list draws 20 threads and says how many are left, reads no older page 
       "live",
       ...Array.from({ length: 20 }, (_, index) => `c-${index}`),
     ]);
-    expect(list.current.left).toBe(15);
+    expect(list.current.left).toBeUndefined();
     expect(older).not.toHaveBeenCalled();
 
     await act(async () => list.current.more?.());
@@ -1014,7 +1014,7 @@ test("the list draws 20 threads and says how many are left, reads no older page 
   }
 });
 
-test("a press whose page holds only threads the daemon started ends the list and takes the control away, though the server's count said more", async () => {
+test("while an older page is unread Show more names no count, since the server counts threads the daemon started that the tab leaves out, and a press draws the threads the page holds", async () => {
   const daemon = (index: number) => {
     const thread = commentThread(`daemon-${index}`, 10 - index);
     return {
@@ -1028,27 +1028,62 @@ test("a press whose page holds only threads the daemon started ends the list and
   const older = spyOn(api, "listCommentThreads").mockResolvedValue({
     before: null,
     remaining: 0,
-    threads: [daemon(0), daemon(1), daemon(2)],
+    threads: [
+      commentThread("old-0", 10),
+      daemon(1),
+      commentThread("old-2", 8),
+      commentThread("old-3", 7),
+      commentThread("old-4", 6),
+    ],
   });
   try {
-    const client = seededClient({
-      comments: Array.from({ length: 20 }, (_, index) => commentThread(`c-${index}`, 59 - index)),
-      more: true,
+    const client = seededClient({});
+    client.setQueryData(issueCommentThreadsQuery(ISSUE.key).queryKey, {
+      pageParams: [null],
+      pages: [
+        {
+          before: CURSOR,
+          remaining: 5,
+          threads: Array.from({ length: 20 }, (_, index) =>
+            commentThread(`c-${index}`, 59 - index)
+          ),
+        },
+      ],
     });
     const list = hookOf("all", client);
     expect(list.current.rows).toHaveLength(20);
-    expect(list.current.left).toBe(10);
+    expect(
+      list.current.left,
+      "a count of the server's 5, of which the tab draws 4"
+    ).toBeUndefined();
     expect(list.current.more).toBeFunction();
 
     await act(async () => list.current.more?.());
     await waitFor(() => expect(older).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(list.current.loadingMore).toBe(false));
-    expect(list.current.rows).toHaveLength(20);
+    expect(list.current.rows).toHaveLength(24);
     expect(list.current.left).toBe(0);
     expect(list.current.more).toBeUndefined();
   } finally {
     older.mockRestore();
   }
+});
+
+test("with every page read, Show more counts the threads left to draw", () => {
+  const client = seededClient({
+    comments: Array.from({ length: 25 }, (_, index) => commentThread(`c-${index}`, 59 - index)),
+  });
+  const list = hookOf("all", client).current;
+  expect(list.rows).toHaveLength(20);
+  expect(list.left).toBe(5);
+  render(
+    <MemoryRouter initialEntries={[`/issues/${ISSUE.key}/threads?threads=1`]}>
+      <QueryClientProvider client={client}>
+        <ThreadsTab issueKey={ISSUE.key} record={undefined} title={ISSUE.title} />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  expect(screen.getByRole("button", { name: "Show more (5 left)" })).toBeTruthy();
 });
 
 test("Retry after one failed read keeps the rows the other reads returned and the failure line until the read answers", async () => {
@@ -1540,7 +1575,7 @@ function drawThreadsTab(count: number): void {
 }
 
 function showMore(): void {
-  const more = screen.getByRole("button", { name: /^Show more \(/ });
+  const more = screen.getByRole("button", { name: /^Show more/u });
   act(() => more.click());
 }
 
@@ -2106,7 +2141,7 @@ test("a refresh that fails while Show more waits keeps its line, Retry and no re
       void client.invalidateQueries({ queryKey: key });
     });
     await waitFor(() => expect(reads).toHaveBeenCalledTimes(1));
-    act(() => screen.getByRole("button", { name: /^Show more \(/u }).click());
+    act(() => screen.getByRole("button", { name: /^Show more/u }).click());
     await act(async () => refreshed.reject(absent()));
     await rowDrawn("reply:c-2");
     const asked = reads.mock.calls.map(([, input]) => input?.before ?? "first");
