@@ -7,7 +7,6 @@ import (
 	"maps"
 	"reflect"
 	"slices"
-	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -33,9 +32,10 @@ type FactAgents func(context.Context) ([]claim.Token, error)
 // later observations. A nil observation asks it to check for that launch's
 // final totals when they are kept.
 type FactTotals struct {
-	Boundary  time.Time
-	Snapshot  func() (FactReads, FactPendingFinals)
-	AfterRead func(record.LaunchKey, func(context.Context, *record.LaunchRead))
+	Boundary      time.Time
+	Snapshot      func() (FactReads, FactPendingFinals)
+	ReadingLaunch func(claim.Token) uint64
+	AfterRead     func(record.LaunchKey, func(context.Context, *record.LaunchRead))
 }
 
 type appliedFact struct {
@@ -77,13 +77,8 @@ func (e *Engine) ReadFact(ctx context.Context, pool store.TxPool, fact intake.Fa
 			return withoutTaskWorkers(ctx, tx, agents)
 		})
 	})
-	if sample != nil {
-		if !sample.Boundary.IsZero() {
-			boundary = sample.Boundary
-		}
-		if sample.Snapshot != nil {
-			sample.Snapshot = sync.OnceValues(sample.Snapshot)
-		}
+	if sample != nil && !sample.Boundary.IsZero() {
+		boundary = sample.Boundary
 	}
 	return withAppliedFact(ctx, fact, pool, sample, boundary)
 }
@@ -164,6 +159,17 @@ func usedRead(reads FactReads, key record.LaunchKey) *record.LaunchRead {
 		return nil
 	}
 	return &read
+}
+
+func sampledLaunchAt(reads FactReads, agent claim.Token, boundary time.Time) uint64 {
+	var generation uint64
+	for key, read := range reads {
+		if key.Claim == agent && !read.StableSince.IsZero() &&
+			!boundary.Before(read.StableSince) && !boundary.After(read.At) {
+			generation = max(generation, key.Generation)
+		}
+	}
+	return generation
 }
 
 func (e *Engine) keepStartTotals(ctx context.Context, tx pgx.Tx, ref record.StepRef, start *record.StepRecord) error {
@@ -460,14 +466,32 @@ func (e *Engine) writeCounts(ctx context.Context, tx pgx.Tx, run record.Run, bef
 	if err != nil {
 		return err
 	}
+	reads, pending := factTotals(ctx)
+	generation := sampledLaunchAt(reads, agent, boundary)
+	sampled := generation != 0
+	if !sampled && applied.totals != nil && applied.totals.ReadingLaunch != nil {
+		generation = applied.totals.ReadingLaunch(agent)
+	}
+	provisional := false
+	if generation != 0 && generation < now.Generation &&
+		(generation >= run.StartTotals.FromZero || run.StartTotals.Live && generation == run.StartTotals.Generation) {
+		now.Generation, now.Live, starting = generation, true, false
+		provisional = !sampled
+		if provisional {
+			if launch := now.At(generation); launch != nil {
+				launch.Final = nil
+			}
+			pending = maps.Clone(pending)
+			delete(pending, record.LaunchKey{Claim: agent, Generation: generation})
+		}
+	}
 	if profile := runProfile(*run.StartTotals, now); profile != "" {
 		write.Profile = &profile
 	}
 	if e.cfg.ReadTotals == nil {
 		return nil
 	}
-	reads, pending := factTotals(ctx)
-	if now.Live && e.cfg.FinalWriteCovers != nil {
+	if !provisional && now.Live && e.cfg.FinalWriteCovers != nil {
 		key := record.LaunchKey{Claim: agent, Generation: now.Generation}
 		if !pending[key] && e.cfg.FinalWriteCovers(key, boundary) {
 			refreshed := make(FactPendingFinals, len(pending)+1)
@@ -478,7 +502,7 @@ func (e *Engine) writeCounts(ctx context.Context, tx pgx.Tx, run record.Run, bef
 	}
 	spans, used, awaits := stepSpans(agent, *run.StartTotals, now, starting, reads, pending, boundary)
 	setModel, answers, _ := countStep(spans)
-	if setModel != "" {
+	if setModel != "" && !provisional {
 		write.SetModel = &setModel
 	}
 	write.Answers = answers
@@ -493,7 +517,7 @@ func (e *Engine) writeCounts(ctx context.Context, tx pgx.Tx, run record.Run, bef
 	if applied.totals != nil && applied.totals.AfterRead != nil && now.Live && !pending[key] &&
 		(now.Generation >= began.FromZero || began.Live && now.Generation == began.Generation) {
 		if _, sampled := reads[key]; !sampled && spans[len(spans)-1].end == nil {
-			awaitRead = &record.AwaitedEnd{Span: len(spans) - 1, Generation: now.Generation}
+			awaitRead = &record.AwaitedEnd{Span: len(spans) - 1, Generation: now.Generation, LiveReadOnly: provisional}
 		}
 	}
 	if count, ok := lateCountOf(run.Ref.Issue(), *write, spans, awaits, startGeneration, awaitRead); ok {

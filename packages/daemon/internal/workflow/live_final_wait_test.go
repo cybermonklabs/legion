@@ -591,12 +591,12 @@ func TestAnEndFactKeepsTheLiveFinalMarkedByItsRead(t *testing.T) {
 	if !called {
 		t.Fatal("ReadFact did not read the step agent")
 	}
-	var awaited []int64
-	if err := pool.QueryRow(t.Context(), `select awaits from step_late_counts where agent = $1`, string(agent)).Scan(&awaited); err != nil {
+	var waiting record.LateCount
+	if err := pool.QueryRow(t.Context(), `select count from step_late_counts where agent = $1`, string(agent)).Scan(&waiting); err != nil {
 		t.Fatalf("read the end's late count: %v", err)
 	}
-	if !slices.Equal(awaited, []int64{2}) {
-		t.Fatalf("the end awaits generations %v, want [2]", awaited)
+	if len(waiting.Awaits) != 1 || waiting.Awaits[0].Generation != 2 {
+		t.Fatalf("the end awaits %v, want only generation 2", waiting.Awaits)
 	}
 }
 
@@ -726,15 +726,15 @@ func TestAnEndFactAwaitsTheFinalOfALaunchSupersededAfterSampling(t *testing.T) {
 		}
 		return nil
 	})
-	var awaited []int64
-	err = pool.QueryRow(ctx, `select awaits from step_late_counts where id = $1 and issue = $2 and agent = $3`,
-		stepID, issue, string(agent)).Scan(&awaited)
+	var waiting record.LateCount
+	err = pool.QueryRow(ctx, `select count from step_late_counts where id = $1 and issue = $2 and agent = $3`,
+		stepID, issue, string(agent)).Scan(&waiting)
 	if err != nil && err != pgx.ErrNoRows {
 		t.Fatalf("read the late count of step %s: %v", stepID, err)
 	}
-	if !slices.Equal(awaited, []int64{3}) {
-		t.Errorf("step %s awaits launches %v after settlement with answers %v, want only launch 3",
-			stepID, awaited, before[0].Answers)
+	if len(waiting.Awaits) != 1 || waiting.Awaits[0].Generation != 3 {
+		t.Errorf("step %s awaits %v after settlement with answers %v, want only generation 3",
+			stepID, waiting.Awaits, before[0].Answers)
 	}
 
 	if err := store.Transact(ctx, pool, engine.CountLateFinal); err != nil {

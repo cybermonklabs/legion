@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -95,6 +96,7 @@ func (w *workflowRuntime) collectFactTotals(issue string, discover workflow.Fact
 	var mu sync.Mutex
 	reads := workflow.FactReads{}
 	pending := workflow.FactPendingFinals{}
+	reading := map[claim.Token]uint64{}
 	onRead := map[record.LaunchKey][]func(context.Context, *record.LaunchRead){}
 	var finished bool
 	go func() {
@@ -114,7 +116,11 @@ func (w *workflowRuntime) collectFactTotals(issue string, discover workflow.Fact
 		if len(agents) == 0 {
 			return
 		}
-		w.readTotals(ctx, agents, &factTotalsObserver{boundary: boundary, observe: func(key record.LaunchKey, read *record.LaunchRead) {
+		w.readTotals(ctx, agents, &factTotalsObserver{issue: issue, boundary: boundary, started: func(key record.LaunchKey) {
+			mu.Lock()
+			reading[key.Claim] = key.Generation
+			mu.Unlock()
+		}, observe: func(key record.LaunchKey, read *record.LaunchRead) func() {
 			mu.Lock()
 			listeners := onRead[key]
 			delete(onRead, key)
@@ -124,8 +130,10 @@ func (w *workflowRuntime) collectFactTotals(issue string, discover workflow.Fact
 				reads[key] = *read
 			}
 			mu.Unlock()
-			for _, notify := range listeners {
-				notify(ctx, read)
+			return func() {
+				for _, notify := range listeners {
+					notify(ctx, read)
+				}
 			}
 		}})
 	}()
@@ -135,6 +143,11 @@ func (w *workflowRuntime) collectFactTotals(issue string, discover workflow.Fact
 			mu.Lock()
 			defer mu.Unlock()
 			return maps.Clone(reads), maps.Clone(pending)
+		},
+		ReadingLaunch: func(agent claim.Token) uint64 {
+			mu.Lock()
+			defer mu.Unlock()
+			return reading[agent]
 		},
 		AfterRead: func(key record.LaunchKey, use func(context.Context, *record.LaunchRead)) {
 			mu.Lock()
@@ -174,18 +187,35 @@ func (w *workflowRuntime) discoverFactAgents(ctx context.Context, issue string, 
 	}
 }
 
-func (w *workflowRuntime) keepObservedTotals(ctx context.Context, key record.LaunchKey, read record.LaunchRead) {
+func (w *workflowRuntime) keepObservedTotals(ctx context.Context, key record.LaunchKey, read record.LaunchRead, project string,
+	observed *factTotalsObserver, keepNewest bool,
+) {
 	ctx, cancel := context.WithTimeout(ctx, keepFinalBound)
 	defer cancel()
 	profile := ""
-	if r := w.outboxWake.Load(); r != nil && r.supervisor != nil {
+	if r := w.outboxWake.Load(); keepNewest && r != nil && r.supervisor != nil {
 		if machine, ok := r.supervisor.supervisedMachine(key.Claim); ok {
 			profile = machine.LaunchProfileAt(key.Generation)
 		}
 	}
-	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return record.KeepLaunchRead(ctx, tx, key, read, profile)
-	}); err != nil {
+	keep := func(ctx context.Context, tx pgx.Tx) error {
+		if observed != nil {
+			if err := record.KeepAwaitedEndRead(ctx, tx, project, observed.issue, observed.boundary, key, read); err != nil {
+				return err
+			}
+		}
+		if keepNewest {
+			return record.KeepLaunchRead(ctx, tx, key, record.LaunchRead{Totals: read.Totals, At: read.At}, profile)
+		}
+		return nil
+	}
+	var err error
+	if observed == nil {
+		err = store.Transact(ctx, w.pool, keep)
+	} else {
+		err = store.TransactScoped(ctx, w.pool, "keep the model read of an ended step", treelock.ForIssues(observed.issue), keep)
+	}
+	if err != nil {
 		w.log.Warn("workflow: a launch's model totals were not kept", "claim", string(key.Claim), "generation", key.Generation, "error", err)
 	}
 }
@@ -202,14 +232,17 @@ type modelTotalsObservation struct {
 }
 
 type modelTotalsFlight struct {
-	done     chan struct{}
-	canceled bool
+	done        chan struct{}
+	requestedAt time.Time
+	canceled    bool
 	modelTotalsObservation
 }
 
 type factTotalsObserver struct {
+	issue    string
 	boundary time.Time
-	observe  func(record.LaunchKey, *record.LaunchRead)
+	started  func(record.LaunchKey)
+	observe  func(record.LaunchKey, *record.LaunchRead) func()
 }
 
 func (w *workflowRuntime) readSharedModelTotals(ctx context.Context, clock supervise.Clock, token claim.Token, conn runtime.Conn, boundary time.Time) (modelTotalsObservation, bool) {
@@ -221,6 +254,7 @@ func (w *workflowRuntime) readSharedModelTotals(ctx context.Context, clock super
 		current, joined := w.modelTotalsStreams.LoadOrStore(stream, &modelTotalsFlight{done: make(chan struct{})})
 		flight := current.(*modelTotalsFlight)
 		if !joined {
+			flight.requestedAt = clock.Now()
 			totals, err := conn.ModelTotals(ctx)
 			flight.modelTotalsObservation = modelTotalsObservation{totals: totals, err: err, at: clock.Now()}
 			flight.canceled = err != nil && (errors.Is(err, context.Cause(ctx)) || errors.Is(err, ctx.Err()))
@@ -234,7 +268,8 @@ func (w *workflowRuntime) readSharedModelTotals(ctx context.Context, clock super
 		select {
 		case <-flight.done:
 			sample := flight.modelTotalsObservation
-			if flight.canceled || !sample.totals.ObservedAt.IsZero() && sample.totals.ObservedAt.Before(boundary) {
+			if flight.canceled || sample.err == nil && flight.requestedAt.Before(boundary) ||
+				!sample.totals.ObservedAt.IsZero() && sample.totals.ObservedAt.Before(boundary) {
 				continue
 			}
 			return sample, false
@@ -253,9 +288,10 @@ func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token, 
 	clock := w.readClock()
 	started := clock.Now()
 	type launchRead struct {
-		token      claim.Token
-		generation uint64
-		conn       runtime.Conn
+		token         claim.Token
+		generation    uint64
+		conn          runtime.Conn
+		authenticated bool
 		modelTotalsObservation
 	}
 	var launches []*launchRead
@@ -275,7 +311,13 @@ func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token, 
 			gone = append(gone, record.LaunchKey{Claim: agent, Generation: view.Generation})
 			continue
 		}
-		launches = append(launches, &launchRead{token: agent, generation: view.Generation, conn: conn})
+		authenticated, hasGeneration := conn.(interface{ Generation() uint64 })
+		current, _ := sup.supervisedMachine(agent)
+		matching := hasGeneration && current == machine && authenticated.Generation() == view.Generation
+		if matching && observed != nil && observed.started != nil {
+			observed.started(record.LaunchKey{Claim: agent, Generation: view.Generation})
+		}
+		launches = append(launches, &launchRead{token: agent, generation: view.Generation, conn: conn, authenticated: matching})
 	}
 	under := sup.finals.underWay(agents)
 	reads := workflow.FactReads{}
@@ -298,15 +340,26 @@ func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token, 
 				key := record.LaunchKey{Claim: launch.token, Generation: launch.totals.Generation}
 				switch {
 				case launch.err == nil:
-					sample := &record.LaunchRead{Totals: launch.totals.Totals, At: launch.at}
+					read := record.LaunchRead{Totals: launch.totals.Totals, At: launch.at}
+					var notify func()
+					var receipt *factTotalsObserver
 					if launch.totals.Covers(observed.boundary) {
-						observed.observe(key, sample)
+						if key.Generation == launch.generation {
+							read.StableSince = launch.totals.StableSince
+							if launch.authenticated {
+								receipt = observed
+							}
+						}
+						notify = observed.observe(key, &read)
 					}
-					if owner {
-						w.keepObservedTotals(ctx, key, *sample)
+					if owner || receipt != nil {
+						w.keepObservedTotals(ctx, key, read, sup.dispatchProject, receipt, owner)
+					}
+					if notify != nil {
+						notify()
 					}
 				case launch.totals.Covers(observed.boundary) && finalsFollow(launch.err):
-					observed.observe(key, nil)
+					observed.observe(key, nil)()
 				}
 			})
 		}
@@ -317,7 +370,7 @@ func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token, 
 		noteFinal := func(key record.LaunchKey) {
 			pending[key] = true
 			if observed != nil {
-				observed.observe(key, nil)
+				observed.observe(key, nil)()
 			}
 		}
 		for _, write := range under {

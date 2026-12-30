@@ -29,6 +29,7 @@ type LateCount struct {
 	Starts          int64        `json:"starts,omitempty"`
 	StartGeneration uint64       `json:"startGeneration,omitempty"`
 	AwaitRead       *AwaitedEnd  `json:"awaitRead,omitempty"`
+	EndRead         *LaunchRead  `json:"endRead,omitempty"`
 	StartReadAt     time.Time    `json:"startReadAt,omitzero"`
 	EndReadAt       *time.Time   `json:"endReadAt,omitempty"`
 	EndBoundary     time.Time    `json:"endBoundary,omitzero"`
@@ -71,8 +72,9 @@ type CountSpan struct {
 }
 
 type AwaitedEnd struct {
-	Span       int    `json:"span"`
-	Generation uint64 `json:"generation"`
+	Span         int    `json:"span"`
+	Generation   uint64 `json:"generation"`
+	LiveReadOnly bool   `json:"liveReadOnly,omitempty"`
 }
 
 func (s *Postgres) KeepLateCount(ctx context.Context, tx pgx.Tx, count LateCount) error {
@@ -83,16 +85,26 @@ func (s *Postgres) KeepLateCount(ctx context.Context, tx pgx.Tx, count LateCount
 	if err != nil {
 		return fmt.Errorf("keep the late count of %s: %w", count.Record.ID, err)
 	}
+	protected := !count.EndBoundary.IsZero()
 	awaits := make([]int64, 0, len(count.Awaits))
 	for _, awaited := range count.Awaits {
 		if awaited.Generation == 0 || awaited.Generation > math.MaxInt64 {
 			return fmt.Errorf("keep the late count of %s: generation %d names no launch", count.Record.ID, awaited.Generation)
 		}
-		awaits = append(awaits, int64(awaited.Generation))
+		if !protected {
+			awaits = append(awaits, int64(awaited.Generation))
+		}
 	}
-	if _, err := tx.Exec(ctx, `insert into step_late_counts (id, project, issue, agent, awaits, count) values ($1, $2, $3, $4, $5, $6)
-		on conflict (id) do update set awaits = excluded.awaits, count = excluded.count`,
-		count.Record.ID, count.Project, count.Issue, count.Record.Agent, awaits, encoded); err != nil {
+	if _, err := tx.Exec(ctx, `insert into step_late_counts (id, project, issue, agent, awaits, count, kept_at)
+		values ($1, $2, $3, $4, $5,
+			case when $7 then $6::jsonb || jsonb_build_object('keptAt', now()) else $6::jsonb end,
+			case when $7 then 'infinity'::timestamptz else now() end)
+		on conflict (id) do update set awaits = excluded.awaits,
+			count = case when $7 then jsonb_set(excluded.count, '{keptAt}',
+				coalesce(step_late_counts.count->'keptAt', to_jsonb(step_late_counts.kept_at))) else excluded.count end,
+			kept_at = case when $7 then excluded.kept_at
+				else coalesce((step_late_counts.count->>'keptAt')::timestamptz, step_late_counts.kept_at) end`,
+		count.Record.ID, count.Project, count.Issue, count.Record.Agent, awaits, encoded, protected); err != nil {
 		return fmt.Errorf("keep the late count of %s: %w", count.Record.ID, err)
 	}
 	return nil
@@ -119,8 +131,26 @@ func (s *Postgres) LateCountOfRun(ctx context.Context, tx pgx.Tx, project string
 	return count, matches, nil
 }
 
+// KeepAwaitedEndRead preserves a covering authenticated read for the exact end that awaits it.
+func KeepAwaitedEndRead(ctx context.Context, tx pgx.Tx, project, issue string, boundary time.Time, key LaunchKey, read LaunchRead) error {
+	encodedBoundary, err := boundary.MarshalText()
+	if err != nil {
+		return err
+	}
+	encoded, err := json.Marshal(read)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `update step_late_counts set count = jsonb_set(count, '{endRead}', $6::jsonb)
+		where project = $1 and issue = $2 and agent = $3 and count->>'endBoundary' = $4
+		and (count #>> '{awaitRead,generation}')::bigint = $5 and not (count ? 'endRead')`,
+		project, issue, string(key.Claim), string(encodedBoundary), int64(key.Generation), encoded)
+	return err
+}
+
 func (s *Postgres) DropStaleLateCounts(ctx context.Context, tx pgx.Tx, project string) ([]LateCount, error) {
-	rows, err := tx.Query(ctx, `delete from step_late_counts where project = $1 and kept_at < now() - make_interval(secs => $2) returning count`,
+	rows, err := tx.Query(ctx, `delete from step_late_counts where project = $1
+		and coalesce((count->>'keptAt')::timestamptz, kept_at) < now() - make_interval(secs => $2) returning count`,
 		project, LateCountKept.Seconds())
 	if err != nil {
 		return nil, fmt.Errorf("drop the late counts older than %s: %w", LateCountKept, err)
@@ -147,11 +177,16 @@ func (s *Postgres) PendingLateCounts(ctx context.Context, tx pgx.Tx, project str
 	}
 	rows, err := tx.Query(ctx, `select pending.count from step_late_counts pending
 		where pending.project = $1 and (
-			(cardinality(pending.awaits) = 0 and pending.count ? 'starts'
-				and not (pending.count ?| array['startGeneration', 'awaitRead']))
+			pending.count ? 'endRead'
+			or (cardinality(pending.awaits) = 0 and pending.count ? 'starts'
+				and not (pending.count ?| array['startGeneration', 'awaitRead', 'boundaryAwaits']))
 			or exists (
 				select 1 from claim_launches launch where launch.claim = pending.agent
-				and launch.generation = any(pending.awaits) and launch.final is not null
+				and launch.final is not null and (
+					launch.generation = any(pending.awaits)
+					or launch.generation = (pending.count #>> '{awaitRead,generation}')::bigint
+					or pending.count->'boundaryAwaits' @> jsonb_build_array(jsonb_build_object('generation', launch.generation))
+				)
 			)
 		) order by pending.id for update`, project)
 	if err != nil {

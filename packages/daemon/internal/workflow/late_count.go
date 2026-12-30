@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -37,7 +38,11 @@ func (e *Engine) keepLateEnd(ctx context.Context, tx pgx.Tx, ref record.StepRef,
 	}
 	awaited := *count.AwaitRead
 	count.AwaitRead = nil
+	count.EndRead = nil
 	if read == nil {
+		if awaited.LiveReadOnly {
+			return false, e.store.DropLateCount(ctx, tx, id)
+		}
 		count.Awaits = append(count.Awaits, awaited)
 		return true, e.store.KeepLateCount(ctx, tx, count)
 	}
@@ -70,9 +75,12 @@ func (e *Engine) dropStaleLateCounts(ctx context.Context, tx pgx.Tx) error {
 		return err
 	}
 	for _, count := range dropped {
-		spans, missing, err := e.applyCommittedFinals(ctx, tx, count)
+		spans, missing, err := e.applyCommittedEnds(ctx, tx, &count)
 		if err != nil {
 			return err
+		}
+		if count.AwaitRead != nil {
+			missing = append(missing, *count.AwaitRead)
 		}
 		if len(missing) == 0 {
 			written, reason, err := e.writeLateAnswers(ctx, tx, count, spans)
@@ -100,16 +108,20 @@ func (e *Engine) logDroppedCount(ctx context.Context, count record.LateCount, me
 	})
 }
 
-func (e *Engine) applyCommittedFinals(ctx context.Context, tx pgx.Tx, count record.LateCount) ([]launchSpan, []record.AwaitedEnd, error) {
+func (e *Engine) applyCommittedEnds(ctx context.Context, tx pgx.Tx, count *record.LateCount) ([]launchSpan, []record.AwaitedEnd, error) {
 	spans := make([]launchSpan, len(count.Spans))
 	for i, span := range count.Spans {
 		spans[i] = launchSpan{setModel: span.SetModel, start: span.Start, end: span.End}
 	}
-	if len(count.Awaits) == 0 {
+	awaits := count.Awaits
+	if count.AwaitRead != nil {
+		awaits = slices.Concat(awaits, []record.AwaitedEnd{*count.AwaitRead})
+	}
+	if len(awaits) == 0 {
 		return spans, nil, nil
 	}
-	earliest := count.Awaits[0].Generation
-	for _, awaited := range count.Awaits {
+	earliest := awaits[0].Generation
+	for _, awaited := range awaits {
 		earliest = min(earliest, awaited.Generation)
 	}
 	launches, err := e.store.AgentLaunches(ctx, tx, claim.Token(count.Record.Agent), earliest)
@@ -117,31 +129,57 @@ func (e *Engine) applyCommittedFinals(ctx context.Context, tx pgx.Tx, count reco
 		return nil, nil, err
 	}
 	var missing []record.AwaitedEnd
-	for _, awaited := range count.Awaits {
+	for _, awaited := range awaits {
 		if awaited.Span < 0 || awaited.Span >= len(spans) {
 			return nil, nil, fmt.Errorf("resolve the stale late count of %s: it awaits span %d of %d",
 				count.Record.ID, awaited.Span, len(spans))
 		}
 		launch := launches.At(awaited.Generation)
-		if launch == nil || launch.Final == nil {
-			missing = append(missing, awaited)
+		readPending := count.AwaitRead != nil && *count.AwaitRead == awaited
+		span := &spans[awaited.Span]
+		var read *record.LaunchRead
+		final := true
+		if launch != nil {
+			read = launch.Final
+		}
+		if readPending && count.EndRead != nil {
+			read, final = count.EndRead, false
+		}
+		if read == nil {
+			if !readPending {
+				missing = append(missing, awaited)
+			}
 			continue
 		}
-		span := &spans[awaited.Span]
-		if count.EndBoundary.IsZero() || !launch.Final.FinalCovers(count.EndBoundary) {
+		covers := !count.EndBoundary.IsZero() && read.FinalCovers(count.EndBoundary)
+		if readPending {
+			if final && (awaited.LiveReadOnly || !covers) {
+				continue
+			}
+			if span.start != nil && !readFollows(record.LaunchRead{Totals: *span.start, At: count.StartReadAt}, *read) {
+				if !final {
+					span.end = &shimwire.Totals{Unavailable: true}
+				}
+				continue
+			}
+			count.AwaitRead, count.EndRead = nil, nil
+			count.SetModelWritten = false
+			if count.StartGeneration == awaited.Generation {
+				count.EndReadAt = &read.At
+			}
+		} else if !covers {
 			span.end = &shimwire.Totals{Unavailable: true}
 			continue
 		}
-		final := launch.Final.Totals
-		span.end = &final
-		if final.SetModel != "" {
-			span.setModel = final.SetModel
+		span.end = &read.Totals
+		if read.Totals.SetModel != "" {
+			span.setModel = read.Totals.SetModel
 		}
 		e.logUsedRead(ctx, stepRead{
 			step: count.Record.ID, issue: count.Issue,
 			place:     record.StepPlace{Task: count.Record.Task, Kind: count.Record.Kind, Place: count.Record.Step},
 			startedAt: count.StartedAt, side: "end", key: record.LaunchKey{Claim: claim.Token(count.Record.Agent), Generation: awaited.Generation},
-			read: *launch.Final, final: true, endedBy: count.EndedBy,
+			read: *read, final: final, endedBy: count.EndedBy,
 		})
 	}
 	return spans, missing, nil
@@ -242,13 +280,14 @@ func (e *Engine) CountStoredFinals(ctx context.Context, tx pgx.Tx) error {
 }
 
 func (e *Engine) settleCount(ctx context.Context, tx pgx.Tx, count record.LateCount) error {
-	spans, missing, err := e.applyCommittedFinals(ctx, tx, count)
+	awaitedRead := count.AwaitRead != nil
+	spans, missing, err := e.applyCommittedEnds(ctx, tx, &count)
 	if err != nil {
 		return err
 	}
 	waiting := count.StartGeneration != 0 || count.AwaitRead != nil || len(missing) > 0
 	if waiting && !countsUnavailable(spans) {
-		if len(missing) == len(count.Awaits) {
+		if len(missing) == len(count.Awaits) && awaitedRead == (count.AwaitRead != nil) {
 			return nil
 		}
 		for i, span := range spans {

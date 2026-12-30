@@ -698,7 +698,18 @@ func (c *Conn) dispatch(frame shimwire.Frame) {
 	case shimwire.WorkspaceWorkResult:
 		c.answerShim(frame.ID, frame)
 	case shimwire.ModelTotalsResult:
-		c.answerShim(frame.ID, modelTotalsReply{ModelTotalsResult: frame, stableSince: c.totalsStableSince(), observedAt: time.Now()})
+		observedAt := time.Now()
+		stableSince := c.totalsStableSince()
+		if frame.StableFor > 0 && !c.firstReplyAt.IsZero() {
+			workerBound := observedAt.Add(-frame.StableFor)
+			if workerBound.Before(c.firstReplyAt) {
+				workerBound = c.firstReplyAt
+			}
+			if workerBound.Before(stableSince) {
+				stableSince = workerBound
+			}
+		}
+		c.answerShim(frame.ID, modelTotalsReply{ModelTotalsResult: frame, stableSince: stableSince, observedAt: observedAt})
 	case shimwire.ModelTotalsFinal:
 		if err := frame.Validate(); err != nil {
 			c.log.Warn("worker-stream: dropped a model_totals_final frame that is not valid", "claim", c.claim, "error", err)

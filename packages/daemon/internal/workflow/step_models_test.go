@@ -417,7 +417,8 @@ func TestAStaleCountRecoversAfterItsCountTransactionRollsBack(t *testing.T) {
 		t.Fatalf("the count transaction returned %v, want the interruption", err)
 	}
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		_, err := tx.Exec(t.Context(), `update step_late_counts set kept_at = now() - make_interval(secs => $1)`, record.LateCountKept.Seconds()+1)
+		_, err := tx.Exec(t.Context(), `update step_late_counts set count = jsonb_set(count, '{keptAt}',
+			to_jsonb(now() - make_interval(secs => $1)))`, record.LateCountKept.Seconds()+1)
 		return err
 	})
 	err = store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -729,7 +730,8 @@ func TestAStartOfALateCountDropsAndReportsAnEarlierStaleCount(t *testing.T) {
 		if err := record.NewStore().KeepLateCount(t.Context(), tx, stale); err != nil {
 			return err
 		}
-		_, err := tx.Exec(t.Context(), `update step_late_counts set kept_at = now() - make_interval(secs => $1)`, record.LateCountKept.Seconds()+1)
+		_, err := tx.Exec(t.Context(), `update step_late_counts set count = jsonb_set(count, '{keptAt}',
+			to_jsonb(now() - make_interval(secs => $1)))`, record.LateCountKept.Seconds()+1)
 		return err
 	})
 	write := record.StepRecord{ID: "25f62afd-6a38-5b4e-b39c-d02c62e3eac4", Task: "default", Step: 2,
