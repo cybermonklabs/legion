@@ -438,16 +438,16 @@ func (l *Ledger) PendingIssue(key string) bool {
 	return pending
 }
 
-func (l *Ledger) PendingArtifact(refKey string) (string, string, bool) {
+func (l *Ledger) PendingArtifact(refKey string) (string, string, string, bool) {
 	if l == nil {
-		return "", "", false
+		return "", "", "", false
 	}
 	for id, address := range l.artifacts {
 		if address.RefKey == refKey {
-			return id, address.Ref, true
+			return id, address.Ref, address.Project, true
 		}
 	}
-	return "", "", false
+	return "", "", "", false
 }
 
 func (l *Ledger) PendingMarkdown(artifactID string) (string, bool) {
