@@ -171,9 +171,6 @@ func (s *DispatchSessionAccess) request(ctx context.Context, request DispatchSes
 		return DispatchSessionAccessAnswer{}, err
 	}
 	question := &nats.Msg{Subject: s.subject, Data: data}
-	if err := s.client.checkSend(question); err != nil {
-		return DispatchSessionAccessAnswer{}, err
-	}
 	asking, cancel := clock.WithShownTimeout(s.client.ownClock(), ctx, dispatchSessionAccessTimeout)
 	defer cancel()
 	message, err := askOnOwnReply(asking, s.client, repliesUnder(s.replies), question)

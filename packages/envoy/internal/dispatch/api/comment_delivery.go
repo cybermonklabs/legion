@@ -70,20 +70,21 @@ func resolvedMention(target, delivery string, found deliveryTarget) ResolvedMent
 }
 
 type sendOutcome struct {
-	envelopeID  *string
-	duplicate   bool
-	queued      bool
-	kept        bool
-	failure     string
-	refused     *ResolvedMention
-	reached     string
-	roleNotKept bool
-	notSent     bool
-	unanswered  bool
-	undecided   bool
-	sendMade    bool
-	destination string
-	answer      *rolesend.Answer
+	envelopeID      *string
+	duplicate       bool
+	queued          bool
+	queueUnanswered bool
+	kept            bool
+	failure         string
+	refused         *ResolvedMention
+	reached         string
+	roleNotKept     bool
+	notSent         bool
+	unanswered      bool
+	undecided       bool
+	sendMade        bool
+	destination     string
+	answer          *rolesend.Answer
 }
 
 func (outcome sendOutcome) observeDelivered(fence model.Fence) {

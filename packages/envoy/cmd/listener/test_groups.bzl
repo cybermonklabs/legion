@@ -354,6 +354,7 @@ GROUPS = [
         "TestAnEdgeSessionStaysRegisteredThroughARepositoryOutage",
         "TestAnEdgeShowsALegionAgentOnlyOfASessionOfItsIssuesProject",
         "TestAnExceptionAboutATakeoverCopyNamesTheMessagesOwnKey",
+        "TestAnExceptionTheStreamGaveNoAnswerToIsSentAgainAndStoredOnce",
         "TestAnExpiryNoticeReachesDispatchWhenAListenerStopsBetweenItsWrites",
         "TestAnIdentityTokenOfASilentIssuerIsAnswered503",
         "TestAnIdentityTokenTheListenerCouldNotCheckIsNoRefusal",

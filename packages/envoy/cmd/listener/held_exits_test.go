@@ -53,8 +53,8 @@ func heldExitsBinary(t *testing.T) string {
 //
 // A reconnect that finds the store converted exits through exitListener, which writes none of the
 // queue and exits at once after the listener's own line of the error: once in the start, which waits
-// for its first read of the private projects with its main client's and its role lane's connections
-// open while its session consumers' connection is cut, and once after /v1 serves.
+// for its read of ClickHouse's durable with its main client's connection open while its session
+// consumers' connection is cut, and once after /v1 serves.
 //
 // The event Log's writer is held from the Log's start (listenertest.EventLogWriterHold), so every
 // line and record of the run waits in its queue. Each end comes only once the queue is seen to hold
@@ -90,13 +90,13 @@ func TestEachExitWithItsEventLogHeldEndsByItsBound(t *testing.T) {
 		t.Parallel()
 		srv, uri := testnats.Start(t)
 		admin := createSelectionBucket(t, uri, "")
-		relay := testnats.StartUnansweredRelayOn(t, uri, "$JS.API.STREAM.INFO.KV_"+bus.PrivateProjectsBucket)
+		relay := testnats.StartUnansweredRelayOn(t, uri, "$JS.API.CONSUMER.INFO."+bus.Stream+"."+bus.ClickHouseDurable)
 		relay.Arm(1)
 		l := startHeldExitsListener(t, binary, relay.URL(), "held-exits-start-up", false)
-		testwait.Until(t, "the start to wait for its first read of the private projects", func() (int, bool) { return relay.Sent(), relay.Sent() > 0 })
+		testwait.Until(t, "the start to wait for its read of ClickHouse's durable", func() (int, bool) { return relay.Sent(), relay.Sent() > 0 })
 		open := listenerConnections(t, srv)
-		if !slices.Contains(open, "envoy-role-lane") || !slices.ContainsFunc(open, func(name string) bool { return strings.HasPrefix(name, "envoy-listener ") }) {
-			t.Fatalf("UNKNOWN: the start waits with the connections %v open, want its main client's and its role lane's", open)
+		if !slices.ContainsFunc(open, func(name string) bool { return strings.HasPrefix(name, "envoy-listener ") }) {
+			t.Fatalf("UNKNOWN: the start waits with the connections %v open, want its main client's", open)
 		}
 		awaitLineAndRecordHeld(t, l)
 		markTheCutoverDone(t, admin)

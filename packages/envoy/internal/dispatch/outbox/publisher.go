@@ -1642,8 +1642,8 @@ func readTaskDependentIssues(ctx context.Context, db store.Queryer, sources, own
 }
 
 func taskDependentDestination(source contracts.Envelope, sourceID int64, target taskDependentIssue) (destination, error) {
-	typeName := report.TaskDependencyChangedEvent
-	payload, err := json.Marshal(report.TaskDependencyWake{ID: sourceID, IssueKey: target.issue, Project: target.project, Type: typeName})
+	wake := report.NewTaskDependencyWake(sourceID, target.issue, target.project)
+	payload, err := json.Marshal(wake)
 	if err != nil {
 		return destination{}, fmt.Errorf("encode task dependency wake for %s: %w", target.issue, err)
 	}
@@ -1651,7 +1651,7 @@ func taskDependentDestination(source contracts.Envelope, sourceID int64, target 
 		EventID:        source.EventID,
 		Source:         source.Source,
 		SourceEventID:  source.SourceEventID,
-		Topic:          contracts.DispatchIssueSubject(target.project, target.issue, typeName),
+		Topic:          contracts.DispatchIssueSubject(target.project, target.issue, wake.Type),
 		DedupeKey:      source.DedupeKey + ":dependency:" + target.issue,
 		IssuedAt:       source.IssuedAt,
 		Payload:        string(payload),

@@ -40,6 +40,10 @@ func askOnOwnReply(ctx context.Context, client *Client, prefix replyPrefix, requ
 			if conn == nil {
 				return nil, ErrReconnecting
 			}
+			limit, _ := client.payloadLimitOf(conn)
+			if err := payloadTooLarge(int64(MessageBytes(request)), limit); err != nil {
+				return nil, err
+			}
 			return askOnce(ctx, conn, prefix(conn), request)
 		})
 	})
