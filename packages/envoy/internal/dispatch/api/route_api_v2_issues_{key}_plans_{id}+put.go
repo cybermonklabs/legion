@@ -11,7 +11,7 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		OwnerRules: []store.OwnerRule{store.OwnerDerivesIssueEvents, store.OwnerFiltersIssueKeys, store.OwnerRecordsIssueWrites, store.OwnerStoresPullRequestHeads, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
+		OwnerRules: []store.OwnerRule{store.OwnerDerivesIssueEvents, store.OwnerFiltersIssueKeys, store.OwnerHoldsWorkflowNode, store.OwnerRecordsIssueWrites, store.OwnerStoresPullRequestHeads, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
 		Method:     http.MethodPut, Pattern: "/issues/{key}/plans/{id}", Caller: core.CallerRule{Kind: core.CallerIssuePlanForAPI, Record: "a plan"}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightPathForAPI,
 		Description: "Select a task plan under the original issue. Each runnable task has one role. " +

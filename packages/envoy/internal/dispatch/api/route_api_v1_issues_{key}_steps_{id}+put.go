@@ -8,9 +8,11 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
+	OwnerRules:  []store.OwnerRule{store.OwnerHoldsWorkflowNode},
 	Method:      http.MethodPut,
 	Pattern:     "/api/v1/issues/{key}/steps/{id}",
 	Caller:      core.CallerRule{Kind: core.CallerStepWriterForAPI, Record: "a step record"},

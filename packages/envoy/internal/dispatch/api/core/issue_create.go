@@ -913,7 +913,7 @@ func isExternalImportCollision(err error) bool {
 }
 
 func externalImportMismatch(ref string, holder importHolder, project string) error {
-	linked := hiddenIssueHolder
+	linked := HiddenIssueHolder
 	if !holder.hidden {
 		linked = fmt.Sprintf("%s of project %s", holder.key, holder.project)
 	}

@@ -5,11 +5,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPut, Pattern: "/issues/{key}/steps/{id}/experiment", Caller: core.CallerRule{Kind: core.CallerLegionDaemonForAPI, Record: "a step record"}, Versions: core.OnlyV2ForAPI,
+		OwnerRules: []store.OwnerRule{store.OwnerHoldsWorkflowNode},
+		Method:     http.MethodPut, Pattern: "/issues/{key}/steps/{id}/experiment", Caller: core.CallerRule{Kind: core.CallerLegionDaemonForAPI, Record: "a step record"}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightPathForAPI,
 		Description: "Write the experiment and the variant of a run's issue, a bearer naming its session in actor: experiment is the experiment a " +
 			"draw put the issue in and variant the variant it drew there, each a name of 1 to 32 characters of a-z, " +

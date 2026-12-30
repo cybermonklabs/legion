@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"slices"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -18,6 +19,19 @@ type IssueKeyProjection struct {
 func (p *IssueKeyProjection) Issue(issue *model.Issue) {
 	p.Fields = append(p.Fields, &issue.Parent, &issue.PriorityFrom, &issue.Components.InheritedFrom)
 	p.Lists = append(p.Lists, &issue.BlockedBy, &issue.Needs, &issue.UnmetBlockers)
+}
+
+// Summary adds the issues that a listed issue names.
+func (p *IssueKeyProjection) Summary(issue *displaymodel.IssueSummary) {
+	p.Fields = append(p.Fields, &issue.Parent, &issue.PriorityFrom, &issue.Components.InheritedFrom)
+	p.Lists = append(p.Lists, &issue.BlockedBy, &issue.Needs)
+}
+
+// CollectIssueSummary collects the projects of a listed issue and of each issue that it names.
+func CollectIssueSummary(ctx context.Context, issue *displaymodel.IssueSummary) {
+	var named IssueKeyProjection
+	named.Summary(issue)
+	CollectIssueKeys(ctx, append(named.Keys(), issue.Key)...)
 }
 
 func (p IssueKeyProjection) Keys() []string {
@@ -87,7 +101,20 @@ func (p IssueKeyProjection) Withhold(withheld func(key string) bool) {
 	}
 }
 
+var unreadPriorities = map[string]string{"advances": `[]`, "advances_revision": `0`}
+
+func hidesPriorities(ctx context.Context) bool { return !ViewerFrom(ctx).Open }
+
+// WithholdPriorities empties an issue's priorities for a limited member. A priority belongs to no project, and a revision
+// would tell that there is one.
+func WithholdPriorities(ctx context.Context, advances *[]model.IssueAdvance, revision *int64) {
+	if hidesPriorities(ctx) {
+		*advances, *revision = []model.IssueAdvance{}, 0
+	}
+}
+
 func ProjectWrittenIssue(ctx context.Context, q store.Queryer, issue *model.Issue) {
+	WithholdPriorities(ctx, &issue.Advances, &issue.AdvancesRevision)
 	var projection IssueKeyProjection
 	projection.Issue(issue)
 	projection.Apply(ctx, q, true)

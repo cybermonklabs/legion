@@ -126,6 +126,8 @@ func (s *Server) JudgeIssueWrite(ctx context.Context, q Queryer, caller RuleCall
 	if err != nil {
 		return nil, err
 	}
+	WithholdPriorities(ctx, &before.Advances, &before.AdvancesRevision)
+	heldAdvances, shownRevision := ownAdvances(before.Advances), before.AdvancesRevision
 	if before, err = s.OwnerIssueRead(ctx, q, before); err != nil {
 		return nil, err
 	}
@@ -218,10 +220,8 @@ func (s *Server) JudgeIssueWrite(ctx context.Context, q Queryer, caller RuleCall
 			return nil, err
 		}
 	}
-	var heldAdvances []string
-	if input.Advances != nil {
-		heldAdvances = ownAdvances(before.Advances)
-		if err := refuseAdvancesRevision(heldAdvances, before.AdvancesRevision, input.AdvancesRevision, read.advances); err != nil {
+	if input.Advances != nil && !hidesPriorities(ctx) {
+		if err := refuseAdvancesRevision(heldAdvances, shownRevision, input.AdvancesRevision, read.advances); err != nil {
 			return nil, err
 		}
 	}

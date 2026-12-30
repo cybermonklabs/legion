@@ -53,14 +53,13 @@ const (
 
 func priorityBacklogTerms(stated string) string {
 	return `backlog_keys as (
-		select distinct s.key
+		select distinct s.key, i.project_key as project
 		from ` + stated + `
 		where i.closed_at is null
 			and i.status in (` + store.QuoteLiterals(core.PriorityBacklogStatusesForTest) + `)
 	), backlog_stated as materialized (
-		select s.key, s.priority
-		from members_seed s
-		where s.key in (select key from backlog_keys)
+		select s.key, s.priority, k.project
+		from members_seed s join backlog_keys k on k.key = s.key
 	), backlog_above as (
 		select k.key, i.parent_key as above, 1 as depth
 		from backlog_keys k join issues i on i.key = k.key
@@ -74,7 +73,7 @@ func priorityBacklogTerms(stated string) string {
 		from backlog_above a
 		join members_seed up on up.key = a.above
 	), backlog_origins as (
-		select r.key, r.priority
+		select r.key, r.priority, r.project
 		from backlog_stated r
 		left join backlog_carried c on c.key = r.key and c.priority = r.priority
 		where c.key is null
@@ -121,7 +120,7 @@ var priorityReadParts = priorityBacklogTerms(`members_seed s join member_issue i
 		select key from backlog_listed
 	), ` + core.IssueAdvancesTermsForTest + api.PriorityReadSelectForTest(
 	`(
-			select m.priority, i.status,
+			select m.priority, i.status, i.project_key as project,
 			       count(*) filter (where i.closed_at is null) as open,
 			       count(*) filter (where i.closed_at is null and i.claimed_by is not null) as claimed,
 			       coalesce(sum(open_asks.total) filter (where i.closed_at is null), 0)::bigint as asks,
@@ -134,12 +133,13 @@ var priorityReadParts = priorityBacklogTerms(`members_seed s join member_issue i
 				where a.state = 'open' and a.issue_key in (select key from member_issue)
 				group by a.issue_key
 			) open_asks on open_asks.issue_key = i.key
-			group by m.priority, i.status
+			group by m.priority, i.status, i.project_key
 		 ) counted`,
 	`
-			select m.priority, max(member_event.created_at) as newest_at
+			select m.priority, max(member_event.created_at) as newest_at, jsonb_agg(distinct i.project_key) as projects
 			from members m
 			join member_event on member_event.key = m.key
+			join member_issue i on i.key = m.key
 			group by m.priority`,
 	`(
 			           select * from unplaced

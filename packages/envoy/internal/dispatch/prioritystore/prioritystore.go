@@ -45,6 +45,9 @@ type Node struct {
 	MadeAt                                time.Time
 	MadeBy                                model.Actor
 	SourceEvent                           int64
+	Project                               *string  `json:"-"`
+	Owner                                 *string  `json:"-"`
+	Parties                               []string `json:"-"`
 }
 
 type Attributes struct {

@@ -5,11 +5,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPut, Pattern: "/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}", Caller: core.CallerRule{Kind: core.CallerLegionDaemonForAPI, Record: "an attestation record"},
+		OwnerRules: []store.OwnerRule{store.OwnerHoldsWorkflowNode},
+		Method:     http.MethodPut, Pattern: "/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}", Caller: core.CallerRule{Kind: core.CallerLegionDaemonForAPI, Record: "an attestation record"},
 		Sight: core.SightPathForAPI,
 		Description: "Write the attestation of {task} by step {place} of {attester} in {generation}, under the " +
 			"attested task's own pull request {owner}/{repo} #{number}. Dispatch stores the repository in lowercase. " +

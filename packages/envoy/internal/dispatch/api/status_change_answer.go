@@ -36,6 +36,7 @@ func (s *server) projectStatusChangeKeys(ctx context.Context, issue *model.Issue
 	changed = slices.Clone(changed)
 	var projection core.IssueKeyProjection
 	if issue != nil {
+		core.WithholdPriorities(ctx, &issue.Advances, &issue.AdvancesRevision)
 		projection.Issue(issue)
 	}
 	keys := make([]string, 0, len(changed))
@@ -44,6 +45,7 @@ func (s *server) projectStatusChangeKeys(ctx context.Context, issue *model.Issue
 		keys = append(keys, entry.Key)
 		projection.Fields = append(projection.Fields, &entry.Parent)
 		if entry.Issue != nil {
+			core.WithholdPriorities(ctx, &entry.Issue.Advances, &entry.Issue.AdvancesRevision)
 			projection.Issue(entry.Issue)
 		}
 	}

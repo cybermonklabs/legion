@@ -36,6 +36,12 @@ func CollectContentProtection(ctx context.Context, source displaymodel.SearchPro
 	held.add(source)
 }
 
+// CopiesContent reports whether ctx's request collects the protection of what it reads.
+func CopiesContent(ctx context.Context) bool {
+	_, copying := ctx.Value(contentProtectionKey{}).(*contentProtection)
+	return copying
+}
+
 func CollectIssueKeys(ctx context.Context, keys ...string) {
 	for _, key := range keys {
 		project := LegionProjectOf(key)

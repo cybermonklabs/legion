@@ -249,8 +249,13 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 	}
 	var claimed *claimConflict
 	if errors.As(err, &claimed) {
+		named, err := s.namedClaimConflict(r.Context(), *claimed)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
 		code, status := RefusalPair(r, apicode.IssueClaimed)
-		WriteJSON(w, status, IssueClaimedError{Claim: &claimed.claim, Code: code, Error: claimed.Error()})
+		WriteJSON(w, status, IssueClaimedError{Claim: &named.claim, Code: code, Error: named.Error()})
 		return
 	}
 	var fileBase *fileBaseMismatch

@@ -32,7 +32,7 @@ func (s *Server) redactHiddenActors(ctx context.Context, encoded []byte) ([]byte
 }
 
 // HideSessionActors has next's JSON answer leave out each agent and each post that its reader does not see. An answer
-// that hides them itself passes unread (passProjectedAnswer).
+// that hides them itself passes unread (PassProjectedAnswer).
 func (s *Server) HideSessionActors(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx := context.WithValue(r.Context(), askedPostsKey{}, &askedPosts{})
@@ -50,6 +50,7 @@ type actorAnswer struct {
 	status    int
 	decided   bool
 	projected bool
+	tagsBody  bool
 	held      *bytes.Buffer
 }
 
@@ -139,7 +140,7 @@ func (w *actorAnswer) finish() {
 		header.Del("ETag")
 		header.Del("Cache-Control")
 		w.server.WriteHandlerError(w.ResponseWriter, w.request, fmt.Errorf("hide the session actors of %s: %w", w.request.URL.Path, err))
-	case changed && w.status == http.StatusOK && header.Get("ETag") != "" && w.retagged(redacted):
+	case (changed || w.tagsBody) && w.status == http.StatusOK && header.Get("ETag") != "" && w.retagged(redacted):
 	default:
 		if changed {
 			header.Del("Content-Length")
@@ -187,16 +188,35 @@ func (w *actorAnswer) retagged(redacted []byte) bool {
 	return false
 }
 
-func passProjectedAnswer(w http.ResponseWriter) {
+func actorAnswerBelow(w http.ResponseWriter) *actorAnswer {
 	for {
 		if answer, ok := w.(*actorAnswer); ok {
-			answer.projected = true
-			return
+			return answer
 		}
 		wrapped, ok := w.(interface{ Unwrap() http.ResponseWriter })
 		if !ok {
-			return
+			return nil
 		}
 		w = wrapped.Unwrap()
 	}
+}
+
+// PassProjectedAnswer has HideSessionActors send w's answer as it is written. The writer has hidden in it what its reader
+// does not see.
+func PassProjectedAnswer(w http.ResponseWriter) {
+	if answer := actorAnswerBelow(w); answer != nil {
+		answer.projected = true
+	}
+}
+
+// BodyNotModified is AnswerNotModified for a tag of the body as its handler built it. What a reader may see of that body can
+// change while the body stays, so for a reader from whom a row can be hidden the tag is made and compared after the hiding.
+func BodyNotModified(w http.ResponseWriter, r *http.Request, etag string) bool {
+	answer := actorAnswerBelow(w)
+	if answer == nil || !ViewerHidesRows(withAnswerViewer(r.Context())) {
+		return AnswerNotModified(w, r, etag)
+	}
+	answer.tagsBody = true
+	w.Header().Set("ETag", etag)
+	return false
 }

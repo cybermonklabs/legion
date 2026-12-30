@@ -287,6 +287,10 @@ func (s *server) answerContendedClaim(w http.ResponseWriter, r *http.Request, ke
 	}
 	message := "the claim on " + key + " changed twice while this request ran, so nothing was applied; read the issue and try again"
 	if current != nil {
+		if current.Actor, err = s.NamedActor(r.Context(), current.Actor); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
 		message = core.ClaimHolder(current.Actor, "") + " holds the claim on " + key +
 			" as of this read; it changed twice while this request ran, so nothing was applied — read the issue and try again"
 	}

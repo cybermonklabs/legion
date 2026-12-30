@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
@@ -123,10 +124,12 @@ func (stream *issueStream) run(ctx context.Context, bound time.Duration) (string
 		if err := ctx.Err(); err != nil {
 			return accesslog.StreamEndTimeout, err
 		}
+		var q store.Queryer = read.Tx()
 		if last {
 			release()
+			q = stream.s.Deps.Store.Pool
 		}
-		if err := stream.write(ctx, issues, last); err != nil {
+		if err := stream.write(ctx, q, issues, last); err != nil {
 			return accesslog.StreamEndWrite, err
 		}
 		if err := ctx.Err(); err != nil {
@@ -191,9 +194,11 @@ func (stream *issueStream) nextRun(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
-func (stream *issueStream) write(ctx context.Context, issues []displaymodel.IssueSummary, last bool) error {
+func (stream *issueStream) write(ctx context.Context, q store.Queryer, issues []displaymodel.IssueSummary, last bool) error {
 	out := &stream.encoder
 	out.out = out.out[:0]
+	hides := core.ViewerHidesRows(ctx)
+	var texts [][]byte
 	for index := range issues {
 		if stream.opened {
 			out.out = append(out.out, ',')
@@ -201,10 +206,20 @@ func (stream *issueStream) write(ctx context.Context, issues []displaymodel.Issu
 			out.out = append(out.out, '[')
 			stream.opened = true
 		}
+		start := len(out.out)
 		writeIssueSummaryJSON(out, &issues[index])
 		if out.err != nil {
 			return fmt.Errorf("encode the issue %s of a streamed listing: %w", issues[index].Key, out.err)
 		}
+		if hides {
+			texts = append(texts, out.out[start:])
+		}
+	}
+	if len(texts) > 0 {
+		if err := core.HideAgents(ctx, q, texts); err != nil {
+			return fmt.Errorf("hide the agents of a streamed listing: %w", err)
+		}
+		out.out = append(out.out[:1], bytes.Join(texts, []byte(","))...)
 	}
 	switch {
 	case !last:
@@ -217,6 +232,7 @@ func (stream *issueStream) write(ctx context.Context, issues []displaymodel.Issu
 		return err
 	}
 	if !stream.began {
+		core.PassProjectedAnswer(stream.w)
 		stream.w.Header().Set("Content-Type", "application/json")
 		stream.w.WriteHeader(http.StatusOK)
 		stream.began = true
