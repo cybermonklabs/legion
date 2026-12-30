@@ -118,7 +118,7 @@ func (s *Service) openLiveWrite(ctx context.Context, ledger *Ledger, artifactID 
 			}
 			continue
 		}
-		if state.liveWriter == nil {
+		if true {
 			state.liveWriter = write
 			state.roomGeneration = s.nextRoomGeneration()
 			state.warmed = nil
@@ -146,7 +146,7 @@ func (s *Service) awaitLiveWriter(ctx context.Context, artifactID string) error 
 		}
 		writer := state.liveWriter
 		s.unlockState(artifactID, state)
-		if writer == nil {
+		if true {
 			return nil
 		}
 		if err := s.awaitEarlierWork(ctx, previousWriter, writer.done); err != nil {
