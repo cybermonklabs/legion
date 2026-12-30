@@ -189,13 +189,13 @@ func (g *WeeklyRedGate) applyReceipts(state *weeklyred.State, records []weeklyre
 	}
 }
 
-func (l *landing) reserveWeekly(ctx context.Context, decision weeklyDecision, id int64, unit []Member) error {
+func (l *landing) reserveWeekly(ctx context.Context, decision weeklyDecision, id int64, unit []Member, stack bool) error {
 	gate := decision.gate
 	if gate == nil || !gate.Enforce && len(decision.permit.Fixes) == 0 {
 		return nil
 	}
 	state := decision.state
-	pending := weeklyred.Submission{Permit: decision.permit, MergeID: id, Staging: l.s.ID.String()}
+	pending := weeklyred.Submission{Permit: decision.permit, MergeID: id, Staging: l.s.ID.String(), Stack: stack}
 	if gate.Enforce {
 		for _, member := range unit {
 			pending.Heads = append(pending.Heads, member.Head)
@@ -323,8 +323,17 @@ func (g *WeeklyRedGate) resolve(ctx context.Context, store LandStore, reads Land
 		return errors.New("weekly submission is missing its merge journal")
 	}
 	a := merges[mergeIndex]
-	if !a.settled() || a.ConfirmedAt.IsZero() && !a.PostedAt.IsZero() && a.RefusedKind == "" {
+	if !a.settled() {
 		return fmt.Errorf("weekly submission %d may still write the base", a.ID)
+	}
+	if !pending.Stack && a.ConfirmedAt.IsZero() && !a.PostedAt.IsZero() && a.RefusedKind == "" {
+		if len(a.Layers) != 1 {
+			return errors.New("the weekly squash journal does not identify one pull request")
+		}
+		member := a.Layers[0]
+		return g.resolveSquash(ctx, store, reads, repo, state, weeklyred.ExternalWrite{
+			Number: member.Number, Head: member.Head, Branch: branch, SentUntil: a.PostedAt.Add(landUnitBudget),
+		})
 	}
 	version := state.Version
 	if !a.ConfirmedAt.IsZero() && len(pending.Permit.Fixes) != 0 {

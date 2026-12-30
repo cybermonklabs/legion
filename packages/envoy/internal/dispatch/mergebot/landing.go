@@ -394,7 +394,7 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 	if err != nil {
 		return false, "", err
 	}
-	if err := l.reserveWeekly(ctx, weekly, id, unit); err != nil {
+	if err := l.reserveWeekly(ctx, weekly, id, unit, stack); err != nil {
 		return false, "", err
 	}
 	for _, m := range unit {

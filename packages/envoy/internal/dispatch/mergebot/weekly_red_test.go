@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/weeklyred"
@@ -462,6 +463,53 @@ func TestWeeklyRedCheckCreateRecovery(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestWeeklyRedReconcilesTheBotJournal(t *testing.T) {
+	for _, tc := range []struct {
+		name                             string
+		action                           string
+		stack, stackCall, merged, admits bool
+	}{
+		{"definitely unsent stack", mergebot.MergeFailurePosted, true, false, false, true},
+		{"stack settled after losing reply", mergebot.MergeFailurePosted, true, true, false, true},
+		{"stack still pending", mergebot.MergeSuccessPosted, true, true, false, false},
+		{"uncertain synchronous squash", mergebot.MergeFailurePosted, false, false, false, false},
+		{"synchronous squash seen after losing reply", mergebot.MergeFailurePosted, false, false, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := oneWeeklyRed(nil)
+			state.Reds = nil
+			state.Pending = &weeklyred.Submission{Staging: "01234567-89ab-cdef-0123-456789abcdef", MergeID: 1, Stack: tc.stack}
+			state.Pending.Permit.Base = "base"
+			store := &weeklyTestStore{state: state}
+			journal := weeklyJournal{row: mergebot.MergeAction{ID: 1, Action: tc.action, PostedAt: state.Latest, StackCall: tc.stackCall,
+				Layers: []mergebot.MergeLayer{{Number: 1, Head: "head-1"}}}}
+			remote := &landingGitHub{main: "base", members: 2, pulls: map[int]*landingPull{1: {head: "head-1", base: botBranch}, 2: {head: "head-2", base: botBranch}},
+				runs: make(map[postedRun]int64), commits: make(map[string]mergebot.Commit)}
+			if tc.merged {
+				remote.apply(1)
+			}
+			gate := &mergebot.WeeklyRedGate{Store: store, Enforce: true, MaxAge: 8 * 24 * time.Hour}
+			wrote := false
+			request := mergebot.WeeklyExternal{Repo: stagingRepo, Number: 2, Head: "head-2", Branch: botBranch, Base: remote.main,
+				WriteReserved: func(context.Context) error { wrote = true; remote.apply(2); return nil },
+			}
+			err := gate.MergeExternal(t.Context(), journal, remote, request)
+			if (err == nil) != tc.admits || wrote != tc.admits {
+				t.Fatalf("admission after journal read = %v, wrote=%t, want admission=%t", err, wrote, tc.admits)
+			}
+		})
+	}
+}
+
+type weeklyJournal struct {
+	mergebot.LandStore
+	row mergebot.MergeAction
+}
+
+func (j weeklyJournal) Merges(context.Context, string, uuid.UUID) ([]mergebot.MergeAction, error) {
+	return []mergebot.MergeAction{j.row}, nil
 }
 
 type timedWeeklyStore struct {

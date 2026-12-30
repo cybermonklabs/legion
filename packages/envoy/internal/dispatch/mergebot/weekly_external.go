@@ -130,10 +130,14 @@ func verifyExternal(ctx context.Context, reads LandReads, request WeeklyExternal
 
 func (g *WeeklyRedGate) resolveExternal(ctx context.Context, store LandStore, reads LandReads, repo string, state *weeklyred.State) error {
 	pending := state.Pending.External
-	version := state.Version
 	if !pending.Sent {
-		return g.release(ctx, repo, state, version)
+		return g.release(ctx, repo, state, state.Version)
 	}
+	return g.resolveSquash(ctx, store, reads, repo, state, *pending)
+}
+
+func (g *WeeklyRedGate) resolveSquash(ctx context.Context, store LandStore, reads LandReads, repo string, state *weeklyred.State, pending weeklyred.ExternalWrite) error {
+	version := state.Version
 	pr, err := reads.PullRequest(ctx, repo, pending.Number)
 	if err != nil {
 		return err
@@ -148,7 +152,7 @@ func (g *WeeklyRedGate) resolveExternal(ctx context.Context, store LandStore, re
 				return g.release(ctx, repo, state, version)
 			}
 		}
-		return fmt.Errorf("TRAIN pull request #%d may still write the base", pending.Number)
+		return fmt.Errorf("the squash of pull request #%d may still write the base", pending.Number)
 	}
 	permit := state.Pending.Permit
 	squash, reason, err := squashOn(ctx, reads, repo, permit.Base, pending.Number, pr.MergeCommit)
@@ -156,10 +160,10 @@ func (g *WeeklyRedGate) resolveExternal(ctx context.Context, store LandStore, re
 		return err
 	}
 	if pr.Head != pending.Head || pr.Base != pending.Branch {
-		reason = "TRAIN's pull request merged at a different head or branch"
+		reason = "the pull request merged at a different head or branch"
 	}
 	if reason == "" && permit.Tree != "" && squash.Tree != permit.Tree {
-		reason = "TRAIN's squash did not produce the proved tree"
+		reason = "the squash did not produce the proved tree"
 	}
 	if reason == "" && len(permit.Fixes) != 0 {
 		head, err := reads.BranchHead(ctx, repo, pending.Branch)

@@ -151,6 +151,7 @@ type Permit struct {
 type Submission struct {
 	Permit    Permit
 	Staging   string
+	Stack     bool
 	MergeID   int64
 	Heads     []string
 	StatusID  string

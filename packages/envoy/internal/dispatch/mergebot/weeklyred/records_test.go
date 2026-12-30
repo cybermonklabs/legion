@@ -161,3 +161,21 @@ func TestWeeklyRecordWithoutCompletenessKeepsItsRed(t *testing.T) {
 		t.Fatalf("the absent completeness result must hold admission and preserve its red: %+v", record)
 	}
 }
+
+func TestMalformedWeeklyTupleKeepsOtherFailuresFromTheAttempt(t *testing.T) {
+	malformed := strings.Replace(failureAttempt, `]]`, `],["service","TestUnparseable"]]`, 1)
+	payload := fixtureStart + `"` + label + `":{"attempts":[` + malformed + `]}}}`
+	record, err := ReadRecord("week-1", fixtureTime, strings.NewReader(payload))
+	if err == nil || record.Complete || len(record.Reds) != 1 || record.Reds[0] != redCase {
+		t.Fatalf("one malformed tuple must hold admission without discarding other failures: %+v, %v", record, err)
+	}
+}
+
+func TestRepeatedFailureDetailsCannotFillASecondCase(t *testing.T) {
+	missing := strings.Replace(failureAttempt, `"executed":1`, `"executed":2`, 1)
+	missing = strings.Replace(missing, `]]`, `],["service","TestRed","`+strings.Repeat("0", 64)+`"]]`, 1)
+	record := fixtureRecord(t, "week-1", fixtureStart+`"`+label+`":{"attempts":[`+missing+`]}}}`)
+	if record.Complete || len(record.Reds) != 1 || record.Reds[0] != redCase {
+		t.Fatalf("multiple details for the red must leave the missing case unverified: %+v", record)
+	}
+}

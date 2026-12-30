@@ -98,7 +98,8 @@ func ReadRecord(id string, created time.Time, r io.Reader) (Record, error) {
 			case "INCOMPLETE", "REMOTE_FAILURE", "FAILED_TO_BUILD", "TOOL_HALTED_BEFORE_TESTING", "NO_STATUS":
 				result.Complete = false
 			}
-			if attempt.Counts != nil && len(attempt.Failures) < *attempt.Counts.Executed-*attempt.Counts.Passed {
+			if attempt.Counts != nil && (len(reds) < *attempt.Counts.Executed-*attempt.Counts.Passed ||
+				len(attempt.Failures) == 0 && *attempt.Counts.Executed != *attempt.Counts.Passed) {
 				result.Complete = false
 			}
 		}
@@ -153,10 +154,12 @@ func (a attempt) reds(label string, seen map[attemptIdentity]bool) ([]Key, error
 
 func (a attempt) caseReds(key Key) ([]Key, error) {
 	reds := make([]Key, 0, len(a.Failures))
+	var malformed bool
 	seen := make(map[Key]bool, len(a.Failures))
 	for _, failure := range a.Failures {
 		if len(failure) != 3 || failure[1] == "" || !validDigest(failure[2]) {
-			return nil, errors.New("invalid failed case tuple")
+			malformed = true
+			continue
 		}
 		key.Classname, key.Name = failure[0], failure[1]
 		if seen[key] {
@@ -164,6 +167,9 @@ func (a attempt) caseReds(key Key) ([]Key, error) {
 		}
 		seen[key] = true
 		reds = append(reds, key)
+	}
+	if malformed {
+		return reds, errors.New("invalid failed case tuple")
 	}
 	return reds, nil
 }

@@ -253,6 +253,7 @@ merge_bot_stagings owned repositories
 merge_bot_tells link repositories
 merge_bot_tree_checks link repositories
 merge_bot_tree_claims server repositories
+merge_bot_weekly_reds server repositories
 merge_group_cancel_calls server repositories
 merge_group_cancel_events server repositories
 merge_group_cancel_runs server repositories
