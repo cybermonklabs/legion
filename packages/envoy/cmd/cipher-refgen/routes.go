@@ -136,7 +136,7 @@ var credentialLabels = map[string]string{
 	"signInAuth":        "Broker sign-in session",
 	"operatorAuth":      "NATS writer hold operator's platform token",
 	"sessionMoveAuth":   "Platform token of the operator or of a session-move entry",
-	"holdReadAuth":      "NATS writer hold operator or read-only Google caller",
+	"holdReadAuth":      "NATS writer hold operator or listed reader",
 }
 
 func (g *graph) readAuthClasses(routes []route) ([]authClass, error) {

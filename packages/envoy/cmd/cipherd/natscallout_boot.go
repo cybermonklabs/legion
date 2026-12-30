@@ -60,6 +60,7 @@ func holdRoutes(cfg config.Config, login *loginDatabase, services []config.NATSS
 	hold := api.NATSHold{
 		Store: natshold.Store{Pool: login.Pool, Schema: login.Schema}, Keys: cfg.NATS.HoldSigningKeys, RowFloor: floor,
 		Readers: cfg.NATSHoldReaders, HoldRead: cfg.NATS.HoldRead,
+		ClusterReaders: cfg.NATSHoldClusterReaders, ClusterReaderToken: tokens.Verify,
 	}
 	if len(cfg.NATSHoldReaders) > 0 {
 		hold.ReaderToken = natscallout.PlatformTokens{Verifiers: apiCallers}.Verify

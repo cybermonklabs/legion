@@ -1373,6 +1373,16 @@ type Config struct {
 	// Needs BROKER_GOOGLE_OIDC_AUDIENCE; a verified email token for that audience reads only a
 	// verified hold row, never records, cutovers, writes, another broker API or a NATS service.
 	NATSHoldReaders []identity.Account
+	// BROKER_NATS_HOLD_CLUSTER_READERS: whitespace-separated
+	// system:serviceaccount:<namespace>:<name>=<issuer name> entries admitted only on literal GET
+	// /v1/nats-hold. Empty or unset admits none. Each entry names one issuer of
+	// BROKER_K8S_OIDC_ISSUER, also where that holds one alone: the same account name in another
+	// cluster is another ServiceAccount. An entry of another form, an account named twice, and an
+	// entry that names no issuer, two issuers or an unknown one refuse startup. Needs
+	// BROKER_NATS_K8S_AUDIENCE, and so the NATS auth service; a token for that audience reads only
+	// a verified hold row, never records, cutovers, writes or another broker API, and signs in to
+	// NATS only where BROKER_NATS_SERVICES lists its account.
+	NATSHoldClusterReaders []api.HoldClusterReader
 	// BROKER_LEASE_SECONDS: an enrollment's lease. A session renews it while it runs; one whose
 	// lease runs out is no longer enrolled and its calls are refused. Time while no broker was
 	// serving is not counted against it: a lease that ran out then stays live until a broker serves
@@ -3535,6 +3545,9 @@ func Load(getenv func(string) string) (Config, error) {
 			return Config{}, fmt.Errorf("BROKER_ACTOR_PILOT must not be listed in BROKER_NATS_HOLD_READERS")
 		}
 		callerKinds[reader.Kind] = true
+	}
+	if cfg.NATSHoldClusterReaders, err = parseNATSHoldClusterReaders(getenv("BROKER_NATS_HOLD_CLUSTER_READERS"), cfg.Identity); err != nil {
+		return Config{}, err
 	}
 	for _, edge := range cfg.NATS.edgeEntries() {
 		callerKinds[edge.Account.Kind] = true

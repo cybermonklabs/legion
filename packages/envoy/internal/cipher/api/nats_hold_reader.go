@@ -22,8 +22,20 @@ func (s *server) holdReadCaller(w http.ResponseWriter, r *http.Request) (caller,
 		return caller{}, false
 	}
 	hold := s.deps.NATSHold
+	refusal := operatorErr
+	if len(hold.ClusterReaders) > 0 {
+		verified, err := verifyPlatformToken(r, hold.ClusterReaderToken)
+		if errors.Is(err, oidc.ErrIssuerUnavailable) {
+			s.refuseHoldCaller(w, "verify the hold reader's platform token", err)
+			return caller{}, false
+		}
+		if err == nil && slices.Contains(hold.ClusterReaders, HoldClusterReader{Account: verified.Account, Issuer: verified.Issuer}) {
+			return caller{holdReader: verified.Account.Address}, true
+		}
+		refusal = errNotHoldReader
+	}
 	if hold.ReaderToken == nil || len(hold.Readers) == 0 {
-		s.refuseHoldCaller(w, "verify the operator's platform token", operatorErr)
+		s.refuseHoldCaller(w, "", refusal)
 		return caller{}, false
 	}
 	keysDeadline, release := identityKeysContext(r.Context())

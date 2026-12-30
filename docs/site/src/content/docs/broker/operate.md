@@ -455,7 +455,8 @@ The answer has the time from which the end counts (`ended_at`) and the number th
 `broker_nats_callout_decisions_total`, and the routes of the operator and of the move tool answer it
 403 `service_ended`. **The broker's other HTTP routes do not ask that.** They take such a token until
 it runs out, up to an hour, and a pod that still runs gets new ones: delete the pod as well. An ended
-account of `BROKER_NATS_HOLD_READERS` also goes on reading the writer hold. Before you
+account of `BROKER_NATS_HOLD_READERS` also goes on reading the writer hold, and so does an ended pod
+of an account of `BROKER_NATS_HOLD_CLUSTER_READERS`. Before you
 end the last good pod of the broker, start another one: an ended one cuts nothing.
 A Kubernetes account is refused with `kubernetes_account`: its good pods would stay out with the bad
 one until each has a new token, which takes most of an hour, so end the one pod. While the ends cannot
@@ -2108,6 +2109,16 @@ account as a VM service. The remaining fleet settings are optional, subject to t
   `BROKER_GOOGLE_OIDC_AUDIENCE` on `GET /v1/nats-hold` alone, and is answered only a row the
   hold's signing keys verify. It gets no other broker route, no write and no NATS grant. The broker
   refuses to start with the `BROKER_ACTOR_PILOT` account in this list.
+- `BROKER_NATS_HOLD_CLUSTER_READERS`: whitespace-separated
+  `system:serviceaccount:<namespace>:<name>=<issuer name>` entries, for the Kubernetes accounts
+  that read the same row, such as the one of a scheduled `envoy-infra topology check`. Each entry
+  names one issuer of `BROKER_K8S_OIDC_ISSUER`, also where that setting holds one alone, and the
+  account of the same name in another cluster is refused. The account presents its token for
+  `BROKER_NATS_K8S_AUDIENCE` on `GET /v1/nats-hold` alone, and is answered only a row the hold's
+  signing keys verify. The entry gives it no other broker route, no write and no NATS grant. Unset
+  or empty, no Kubernetes account but the operator reads the row. The broker refuses to start with
+  an entry of another form, an account listed twice, or an entry that names no issuer, more than one
+  or an unknown one.
 - `BROKER_VM_SERVICES`: whitespace-separated `<service>=<service account email>` entries. Use a
   dedicated user-managed account for each fleet: the broker refuses a project's default Compute
   Engine or App Engine account, which every workload in the project runs as by default. Without a

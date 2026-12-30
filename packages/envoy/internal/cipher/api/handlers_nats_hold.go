@@ -26,7 +26,8 @@ import (
 // NATSHold is what the NATS writer hold's routes need: the store of the tables they write
 // (internal/cipher/natshold, made by internal/cipher/logindb), the operator's public keys every write
 // must be signed by, the one writer they admit, the operator entry of BROKER_NATS_SERVICES, and
-// the Google callers of BROKER_NATS_HOLD_READERS, which they admit on GET /v1/nats-hold alone.
+// the readers of BROKER_NATS_HOLD_READERS and BROKER_NATS_HOLD_CLUSTER_READERS, which they admit on
+// GET /v1/nats-hold alone.
 // The routes are the only writer of those tables a deployment runs: the operator's commands
 // (envoy-infra hold, through internal/holdrecord) call them, and the auth service reads the hold
 // row they write at every decision while BROKER_NATS_HOLD_READ is true.
@@ -35,7 +36,11 @@ type NATSHold struct {
 	Readers []identity.Account
 	// ReaderToken verifies the API audience, not a NATS service audience.
 	ReaderToken func(context.Context, string) (identity.Caller, error)
-	HoldRead    bool
+	// ClusterReaders present a token that ClusterReaderToken verifies for the NATS audiences, as
+	// OperatorToken does.
+	ClusterReaders     []HoldClusterReader
+	ClusterReaderToken func(context.Context, string) (identity.Caller, error)
+	HoldRead           bool
 	// Keys are BROKER_NATS_HOLD_SIGNING_KEYS. A write whose signature none of them verifies is
 	// 400 bad_signature, so with none every write is.
 	Keys []ed25519.PublicKey
@@ -56,6 +61,12 @@ type NATSHold struct {
 	// process trusts a row the other has moved past. cmd/cipherd makes one; nil gives the routes a
 	// floor of their own, as a test that runs no view does.
 	RowFloor *signedrecord.Floor
+}
+
+// HoldClusterReader is one ServiceAccount of the cluster whose issuer BROKER_K8S_OIDC_ISSUER names Issuer.
+type HoldClusterReader struct {
+	Account identity.Account
+	Issuer  string
 }
 
 // longestOperatorToken is the longest life the operator's or the move tool's token may have from its
