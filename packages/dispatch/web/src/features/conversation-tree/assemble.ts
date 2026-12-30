@@ -110,7 +110,7 @@ function finish(draft: Draft, depth: number): TreeRow {
       kind: "answer",
       node,
       parent: draft.parent,
-      person: answer?.by.kind === "user",
+      person: answer?.by?.kind === "user",
       state: isRemoved(node.state) ? node.state : "live",
       text: answer?.text ?? "",
       tree: answer?.text_tree,

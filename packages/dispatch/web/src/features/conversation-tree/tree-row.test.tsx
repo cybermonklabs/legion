@@ -283,3 +283,23 @@ test("a question whose resolution is null stands open, and a resolution whose pa
     asks.mockRestore();
   }
 });
+
+test("an answer whose author has the wrong shape shows its time and words and no name", async () => {
+  const question = treeNode({ id: IDS.q2, kind: "ask", text: "Which order?" });
+  const node = {
+    ...question,
+    answer: { at: "2026-12-20T11:00:00Z", by: null, selected: [], text: "Oldest first." },
+  } as unknown as ConversationNode;
+  const asks = spyOn(api, "listIssueAsks").mockResolvedValue([]);
+  const view = drawnRow([node], answerRowId(rowIdOf("ask", IDS.q2)));
+  try {
+    const by = view.container.querySelector('[data-tree-field="by"]');
+    expect(by?.querySelector("time")).not.toBeNull();
+    expect(by?.textContent).not.toContain("·");
+    expect(by?.textContent?.trim()).toBe(by?.querySelector("time")?.textContent?.trim());
+    await waitFor(() => expect(view.container.textContent).toContain("Oldest first."));
+  } finally {
+    view.unmount();
+    asks.mockRestore();
+  }
+});

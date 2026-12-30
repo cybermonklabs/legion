@@ -4,8 +4,8 @@ import { api, type WriteBounds, type WriteRequest } from "../../api/client";
 import type { DisplayTree } from "../../api/types";
 
 export interface NodeAnswer {
-  readonly by: Actor;
-  readonly at: string;
+  readonly by?: Actor;
+  readonly at?: string;
   readonly first_at?: string;
   readonly selected: readonly string[];
   readonly text: string;
