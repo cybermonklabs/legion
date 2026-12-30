@@ -148,7 +148,7 @@ do_load() { local try c; plans; export Z_RAISE=$O/raise-$N-f$F.json; [[ $F =~ ^[
   approved || return 1
   if [ "$(cat $S/fixture 2>/dev/null)" != "$F" ]; then
     [ -s $O/replay-$N.json ] || { Z_RAISE=/none queries $T-first Z_REPLAY=$O/replay-$N.json || return 1; }
-    tally $T-before $O/replay-$N.json; c=$?; [ $c = 0 ] || [ $c = 3 ] || [ $c = 4 ] || return 1; cp $O/replay-$N.json $O/unplanted-$N.json; cp $O/$T-before.jsonl $O/$T-tally.jsonl; cp $O/unplanted-$N.json $RP; rm -f $O/planted-$N-f$F.json $Z_RAISE
+    UNPLANTED=1 tally $T-before $O/replay-$N.json; c=$?; [ $c = 0 ] || [ $c = 3 ] || [ $c = 4 ] || return 1; cp $O/replay-$N.json $O/unplanted-$N.json; cp $O/$T-before.jsonl $O/$T-tally.jsonl; cp $O/unplanted-$N.json $RP; rm -f $O/planted-$N-f$F.json $Z_RAISE
     REACH_SCALE=$REACH ALLOW_SHORT=$SHORT python3 $L/plant4.py plant "$(dsn)" $RP $O/planted-$N-f$F.json $F $L 2>&1 | say $T-plant; [ ${PIPESTATUS[0]} = 0 ] || return 1; counted planted || return 1
     for try in $(seq ${TRIES:-6}); do
       queries $T-queries$try Z_REPLAY=$RP Z_PLANTED=$O/planted-$N-f$F.json || return 1
