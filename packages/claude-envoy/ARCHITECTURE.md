@@ -57,7 +57,6 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A command runs on when its session is left, so all deliveries of one process share the commands that it runs: one that comes again waits for its own result, and only a command that no process runs any more is answered as not known.
   A message that a dead process or silent records kept from Claude Code for a minute after its take is late, by the host's saved time of the take.
   Late words show as a card; a late command does not run.
-  Where the save before a write comes late, the server ends the delivery and says so to the mod (`ended`), which forgets the message, so that its card can be written.
   If its record is still `queued`, its person is told that it did not run and can be sent as a new message.
   If `started` may have been saved, the person is told that its result is not known.
   Time spent only behind a running turn does not count.
@@ -69,6 +68,10 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A `/clear` takes them into the new session: its record holds them before the old one lets them go, so a kill between the two can show a card twice and loses none.
   At a `/resume` they stay with their session, and each try to show one compares its session with the one that runs, so a try that a switch overtakes shows nothing.
   A card whose Stop told its person that the outcome is not known ends there, so no later start and no other session shows it.
+  Before the mod writes a person's message, in their own words or as a card, it asks the server (`attributeRow` in `src/mod-session.ts`).
+  The server answers `ended` where the save before the write comes late, or where a Stop has ended the card, and the mod then forgets the message.
+  A late message comes again as a card; one that a Stop ended does not.
+  Another agent's card asks nothing, so it is written again after a Stop.
 
 - An abort during the start, or the launcher's answer that another process has the session, closes the session's records at once; otherwise only `shutdown` closes them after the start, once it has given the last saves their time.
   The last saves and that close share one limit, `SHUTDOWN_SETTLE_MS`: a store step that still runs has that long to finish, whoever called the store, and no step starts after it.

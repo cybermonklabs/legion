@@ -270,7 +270,10 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     }
     if (recordName === undefined) return { key: eventId, isRecorded: false }
     const id = message.kind === "card" ? message.dispatchMessageId : undefined
-    return recordedName(eventId, id, recordName)
+    return {
+      ...recordedName(eventId, id, recordName),
+      ...(attributionToken === undefined ? {} : { token: attributionToken }),
+    }
   }
 
   const remember = async (

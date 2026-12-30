@@ -359,6 +359,7 @@ interface ChannelNotificationOf<Block> {
   readonly inputUuid?: string
   readonly repeats?: string
   readonly cameByMove?: true
+  readonly mayWrite?: () => Promise<void>
 }
 
 export type ChannelNotification = ChannelNotificationOf<ModContentBlock>
@@ -394,7 +395,7 @@ export function terminalNotifier(
 ): ChannelNotifier {
   return {
     notification: async (
-      { content, blocks, eventId, dispatchMessageId, status },
+      { content, blocks, eventId, dispatchMessageId, mayWrite, status },
       _relayDeliveryKey,
       checkRecipient,
     ) => {
@@ -419,6 +420,7 @@ export function terminalNotifier(
         text: content,
         ...(eventId === undefined ? {} : { eventId }),
         ...(dispatchMessageId === undefined ? {} : { dispatchMessageId }),
+        ...(mayWrite === undefined ? {} : { mayWrite }),
         ...(verified ? { serverVerifiedAbsent: true as const } : {}),
       })
       const { end } = answer

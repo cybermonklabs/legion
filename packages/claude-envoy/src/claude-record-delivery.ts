@@ -1093,6 +1093,12 @@ export function createClaudeRecordDelivery(
         return outcome
       }
 
+      const mayWrite = async (): Promise<void> => {
+        await Promise.all(stops)
+        check()
+        if (runtime.wasStopped(identity)) throw new Error("a Stop ended this message")
+      }
+
       const refuse = async (
         delivery: DispatchDelivery,
         reason: string,
@@ -1260,7 +1266,7 @@ export function createClaudeRecordDelivery(
           content,
           identity,
           ...(eventId === undefined ? {} : { eventId }),
-          ...(candidate === undefined ? {} : { messageId: candidate.id }),
+          ...(candidate === undefined ? {} : { messageId: candidate.id, mayWrite }),
           ...(first === undefined || !isBridged ? {} : { repeats: first }),
           ...(inputUuid === undefined ? {} : { inputUuid }),
           ...(isTargetedPost(target) && whole.payloadShownAsText === undefined

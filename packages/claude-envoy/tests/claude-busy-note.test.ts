@@ -26,7 +26,7 @@ import {
   createClaudeRecordRuntime,
   recordClaudeGap,
 } from "../src/claude-record-delivery"
-import { takeOverClaudeRecords } from "../src/claude-record-takeover"
+import { personIdentity, takeOverClaudeRecords } from "../src/claude-record-takeover"
 import { claudeRowText } from "../src/claude-rows"
 import { createClaudeStop } from "../src/claude-stop"
 import { terminalNotifier } from "../src/envoy-channel-server"
@@ -176,9 +176,9 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
       const uuid = await (options.append?.(store) ?? store())
       return { uuid, message: { ...message, isMeta: true, role: "user" } }
     },
-    async submit({ text, wait }) {
+    async submit({ asUser, text, wait }) {
       if (wait !== false) {
-        return options.isIdle === true ? await enter(text, "prompt") : { text }
+        return options.isIdle === true ? await enter(text, "prompt", asUser) : { text }
       }
       const { promise, resolve } = Promise.withResolvers<SubmitResult>()
       prompts.push({
@@ -194,7 +194,11 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
     storeDelete: async () => undefined,
     storeKeys: async () => [],
   }
-  const enter = async (text: string, door: "delivery" | "prompt"): Promise<SubmitResult> => {
+  const enter = async (
+    text: string,
+    door: "delivery" | "prompt",
+    asUser?: true,
+  ): Promise<SubmitResult> => {
     const uuid = crypto.randomUUID()
     const claim = writer.claimRow([{ type: "text", text }])
     if (claim === undefined) throw new Error("the plugin awaits no row with these words")
@@ -209,7 +213,7 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
     const row = { sessionId, uuid, text }
     const started = { type: "user", sessionId, uuid, origin: OWN }
     if (door === "delivery") await at.add(storedRow("2.1.358", "post", row))
-    else if (token === undefined) await at.add(storedRow("2.1.358", "prompt", row))
+    else if (asUser !== true) await at.add(storedRow("2.1.358", "prompt", row))
     else await at.add({ ...started, message: { role: "user", content: text } })
     writer.rowStored(claim, uuid)
     known.push(uuid)
@@ -849,6 +853,28 @@ test.each([
     expect(await running.outcomes()).toEqual(["conversation"])
   },
 )
+
+test.each([
+  ["a person's message that shows as a card stays away", WORDS, 1],
+  ["an agent's card comes again", CARD_WORDS, 2],
+] as const)("after a Stop of the turn that it started, %s", async (_, words, rows) => {
+  const at = await conversation()
+  const running = busyProcess(at, IDLE)
+  if (words === WORDS) {
+    const identity = personIdentity(binding, FIRST, 1, "steer")
+    const tried = { identity, acceptedAt: running.runtime.now() }
+    await running.runtime.append([running.runtime.record("acceptance-attempt", tried)])
+    running.send(FIRST)
+  } else void running.card(words).catch(() => undefined)
+  await until("the prompt's row", () => running.known.length === 1)
+  const [started = ""] = running.known
+  running.writer.turnStarted(TURN)
+  at.takeBack(started)
+  await running.stop()
+  await running.writer.promptEnters()
+  const shown = (await at.showing(words)).map(({ text }) => text.includes("\n  mark: "))
+  expect(shown).toEqual(Array.from({ length: rows }, () => true))
+})
 
 test("a gap's notice that waits at an Escape is recorded only once a request carries it", async () => {
   const at = await conversation()
