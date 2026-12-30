@@ -540,8 +540,8 @@ const UPLOAD_GLYPH = textGlyph("↑");
 const UPLOAD_LABEL = "Upload";
 
 export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): ReactNode {
-  const { pathname } = usePageAddress();
-  const route = unknownToShell(pathname) ? undefined : parseIssuePath(pathname);
+  const { pathname, search } = usePageAddress();
+  const route = unknownToShell(pathname, search) ? undefined : parseIssuePath(pathname);
   const issueKey = route?.key;
   const [filter, setFilter] = useCappedAddressParam("q");
   const closedRefusalId = useId();
@@ -593,7 +593,7 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
   if (artifacts.isPending) {
     return <p className={`pt-3 text-sm ${textMutedOnSurface}`}>Loading artifacts…</p>;
   }
-  if (artifacts.isError) {
+  if (artifacts.data === undefined) {
     return <p className={`pt-3 text-sm ${dangerText}`}>{ARTIFACTS_NOT_LOADED}</p>;
   }
 
@@ -634,6 +634,13 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
       ) : references.data === undefined ? null : (
         <References issueKey={issueKey} references={references.data} />
       )}
+      {artifacts.isError ? (
+        <QueryError
+          message={ARTIFACTS_NOT_LOADED}
+          onRetry={() => void artifacts.refetch()}
+          retrying={artifacts.isFetching}
+        />
+      ) : null}
       <ArtifactDropZone upload={upload}>
         {visibleArtifacts.length === 0 ? (
           <p

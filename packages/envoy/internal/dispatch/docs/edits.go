@@ -15,7 +15,6 @@ import (
 	"strings"
 	"time"
 	"unicode"
-	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
@@ -717,6 +716,11 @@ func documentTokens(tree pmdoc.ValidDocument) treeTokens {
 		return true
 	})
 	return tokens
+}
+
+// ValidateEditPrecondition is the refusal of a malformed precondition.
+func ValidateEditPrecondition(precondition model.EditPrecondition) error {
+	return validateEditPrecondition(precondition)
 }
 
 func validateEditPrecondition(precondition model.EditPrecondition) error {
@@ -1894,7 +1898,9 @@ func runBatchWithFootnotes(start *batchTree, ops []model.EditOp, validate operat
 	}, nil
 }
 
-func hasTableAnchorMutation(ops []model.EditOp) bool {
+// HasTableAnchorMutation is whether ops delete a table's row or column, whose anchors ApplyOps
+// checks before it checks the precondition.
+func HasTableAnchorMutation(ops []model.EditOp) bool {
 	for _, op := range ops {
 		if op.Op == "delete_row" || op.Op == "delete_column" {
 			return true
@@ -2005,7 +2011,7 @@ func (s *Service) prevalidateTableEditAnchor(ctx context.Context, artifactID str
 }
 
 var tableAnchorRecordsQuery = `
-		select anchor->>'mark_id' from asks
+		select anchor->>'mark_id' from ` + asksAnchorTarget.from + `
 		where ` + asksAnchorTarget.anchoredOn() + ` and anchor->>'mark_id' = any($2::text[])
 		union
 		select anchor->>'mark_id' from comments
@@ -2122,7 +2128,7 @@ func (s *Service) validateTableEditAnchors(ctx context.Context, artifactID strin
 
 var activeTableAnchorsQuery = `
 		select 'ask', id::text, anchor->>'mark_id'
-		from asks
+		from ` + asksAnchorTarget.from + `
 		where ` + asksAnchorTarget.anchoredOn() + ` and ` + asksAnchorTarget.open + ` and anchor->>'mark_id' = any($2::text[])
 		union all
 		select 'comment', id::text, anchor->>'mark_id'
@@ -3203,7 +3209,7 @@ func withoutDroppedEdgeSpace(find, with string, at pmdoc.TextblockAt, r pmdoc.Ra
 }
 
 func matchedText(at pmdoc.TextblockAt, r pmdoc.Range) string {
-	var text strings.Builder
+	var matched strings.Builder
 	pos := at.Content.From
 	for _, child := range at.Node.Children {
 		if pos >= r.To {
@@ -3211,7 +3217,7 @@ func matchedText(at pmdoc.TextblockAt, r pmdoc.Range) string {
 		}
 		if child.Type != "text" {
 			if pos >= r.From {
-				text.WriteRune('\uFFFC')
+				matched.WriteRune('\uFFFC')
 			}
 			pos++
 			continue
@@ -3221,12 +3227,12 @@ func matchedText(at pmdoc.TextblockAt, r pmdoc.Range) string {
 				break
 			}
 			if pos >= r.From {
-				text.WriteRune(char)
+				matched.WriteRune(char)
 			}
-			pos += utf16.RuneLen(char)
+			pos += text.RuneUnits16(char)
 		}
 	}
-	return text.String()
+	return matched.String()
 }
 
 func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget, backs blockReadBacks) (*pmdoc.Node, error) {

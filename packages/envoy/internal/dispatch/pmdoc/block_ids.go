@@ -7,9 +7,11 @@ import (
 	"sync"
 
 	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-const BlockIDAttr = "blockId"
+const BlockIDAttr = text.BlockIDAttr
 
 var blockIDGenerator = struct {
 	sync.RWMutex
@@ -62,7 +64,7 @@ func newBlockID() string {
 }
 
 func EnsureBlockIDs(tree *Node) bool {
-	return EnsureBlockIDsCount(tree) > 0
+	return ensureBlockIDs(tree, mintBlockID) > 0
 }
 
 func RepeatedBlockID(live, next, named *Node) error {
@@ -118,8 +120,13 @@ func BlockIDRepairCount(tree *Node) (repairs int) {
 	return repairs
 }
 
-func EnsureBlockIDsCount(tree *Node) (stamped int) {
-	return ensureBlockIDs(tree, mintBlockID)
+// EnsureBlockIDsWith gives each block that lacks an id of its own the next id of mint,
+// or a random one where mint is nil, and counts them.
+func EnsureBlockIDsWith(tree *Node, mint func() string) (stamped int) {
+	if mint == nil {
+		mint = mintBlockID
+	}
+	return ensureBlockIDs(tree, mint)
 }
 
 func ensureBlockIDs(tree *Node, mint func() string) (stamped int) {

@@ -72,6 +72,11 @@ func (r *sizedRig) handOver(t *testing.T, role, previous, successor string) {
 func handOverMail(t *testing.T, client *bus.Client, cfg listenerDeliveryHandlerConfig, role, previous, successor string) {
 	t.Helper()
 	registerScoped(t, cfg.known, "person:ada@example.com", nil, previous, successor)
+	passHandover(t, client, cfg, role, previous, successor)
+}
+
+func passHandover(t *testing.T, client *bus.Client, cfg listenerDeliveryHandlerConfig, role, previous, successor string) {
+	t.Helper()
 	subject := bus.HandoverSubject(role, previous, successor)
 	record := bus.TakeoverRecord{Role: role, Previous: previous, ClaimedAt: cfg.now().UnixMilli(), FloorMissed: true}
 	if err := client.WriteHandoverRecord(testwait.Context(t), subject, record); err != nil {
@@ -602,6 +607,7 @@ func TestARoleMessageWhoseHeaderAloneNamesItsProjectEndsAndTellsItsSender(t *tes
 		{"from a session, to a role nobody holds", "agent", sizedSender, "", false, 1},
 		{"from no session", "agent", "", "", true, 0},
 		{"under a publisher's source", "dispatch", sizedSender, "", true, 0},
+		{"under a program's source", "program", sizedSender, "", true, 0},
 		{"with a role mark whose project no reader finds", "agent", sizedSender, "PRIV." + role + ".x", true, 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {

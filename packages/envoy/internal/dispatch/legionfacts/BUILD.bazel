@@ -113,9 +113,9 @@ go_test(
     services = ["postgres_dispatch"],
     shards = 2,  # keep
     deps = [
+        "//packages/envoy/cipheroauth",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
-        "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/dispatch/benchtime",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/events",

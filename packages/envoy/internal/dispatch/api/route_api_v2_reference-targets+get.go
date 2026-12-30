@@ -4,14 +4,15 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodGet, Pattern: "/reference-targets", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Sight: sightUntilPrivate,
-		Read:  s.declaredRead("GET /api/v1/reference-targets"),
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/reference-targets", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightUntilPrivateForAPI,
+		Read:  s.DeclaredRead("GET /api/v1/reference-targets"),
 		Description: fmt.Sprintf("What many dispatch:// references point at, in one read: ref=<dispatch ref> once per "+
 			"reference, at most %d of them; more than that is 400 CAP_EXCEEDED naming the cap. One member per ref in "+
 			"the request's order (a reference named twice answered twice): "+
@@ -33,8 +34,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"A caller that sent Dispatch-Trees: 1 is also given text_tree "+
 			"on each member whose kind is block: the block's whole text as the tree a reader is shown, links and references "+
 			"kept and nothing cut, a typed block's being of what stands between its opening line and its closing one, read "+
-			"by the block's kind as GET /api/v1/reference-targets reads it. A member naming an interaction, a lens, a "+
-			"risk, a constraint or a lens kind that is not gone is also given name_tree, its name as the tree a reader is "+
+			"by the block's kind as GET /api/v1/reference-targets reads it. A member naming an ask, a comment, a "+
+			"message, a check result, an interaction, a lens, a risk, a constraint or a lens kind that is not gone is also given name_tree, its name as the tree a reader is "+
 			"shown. No ref is 400 INVALID_REFERENCE, as is a "+
 			"reference the grammar cannot read, naming it, and so is a reference to a party (a person, an agent's "+
 			"session or a role), which the grammar reads but the reference graph holds no node for; any other "+
@@ -46,12 +47,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"to %d (default %d, so one read of at most the cap is one page) and offset page the members; "+
 			"total the count of refs named. The answer carries an ETag over the page, each tree, each ambiguous, each "+
 			"issue's status, author, ask_part and document_name included; If-None-Match answers 304. This answers no "+
-			"edges: GET /api/v2/references reads one node's edges.", referenceTargetsMax, referenceTargetsMax, referenceTargetsMax),
-		Handler:  s.listReferenceTargetsV2,
-		Resource: "reference-targets", Kind: kindCollection,
+			"edges: GET /api/v2/references reads one node's edges.", core.ReferenceTargetsMax, core.ReferenceTargetsMax, core.ReferenceTargetsMax),
+		Handler:  (&server{Server: s}).listReferenceTargetsV2,
+		Resource: "reference-targets", Kind: core.KindCollectionForAPI,
 		Query:    referenceTargetsV2Query{},
-		List:     listBounds{Default: referenceTargetsMax, Max: referenceTargetsMax},
-		Shape:    routeShape{Status: http.StatusOK, Response: page[displaymodel.ReferenceTarget]{}},
-		Refusals: listRefusals(referenceInvalidRefusal, valuePastBoundRefusal),
+		List:     core.ListBoundsForAPI{Default: core.ReferenceTargetsMax, Max: core.ReferenceTargetsMax},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[displaymodel.ReferenceTarget]{}},
+		Refusals: core.ListRefusals(referenceInvalidRefusal, core.ValuePastBoundRefusal),
 	}
 })

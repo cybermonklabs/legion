@@ -110,6 +110,33 @@ func TestStandInDefinitionsReadBackAsTheLabelsTheyStandFor(t *testing.T) {
 	}
 }
 
+func TestStandInDefinitionBudgetCountsEscapedLabelsBeforeConstruction(t *testing.T) {
+	t.Parallel()
+	const markdown = "Read the indexed note."
+	labels := []string{"a]b", "a b", "a\tb", "a\u2003b", "&amp;", "\\", "\xff"}
+	const want = markdown + "\n\n[^a\\]b]: x\n\n[^a&#32;b]: x\n\n[^a&#9;b]: x\n\n[^a&#8195;b]: x\n\n[^\\&amp;]: x\n\n[^\\\\]: x\n\n[^�]: x"
+	size, fits := standInDefinitionsSize(markdown, labels)
+	if !fits || size != len(want) {
+		t.Fatalf("temporary definition budget = %d, fits %v; want %d", size, fits, len(want))
+	}
+	if got := WithStandInDefinitions(markdown, labels); got != want {
+		t.Fatalf("stand-ins = %q; want %q", got, want)
+	}
+	left := len(`a&#8195;b`)
+	var escaped strings.Builder
+	if !writeEscapedFootnoteLabel(&escaped, "a\u2003b", &left) || left != 0 || escaped.String() != "a&#8195;b" {
+		t.Fatalf("exact escaped label = %q, bytes left %d", escaped.String(), left)
+	}
+	left = len(`a&#8195;b`) - 1
+	if writeEscapedFootnoteLabel(nil, "a\u2003b", &left) {
+		t.Fatal("the escaped label fits a budget one byte short")
+	}
+	left = 1
+	if writeEscapedFootnoteLabel(nil, "\u2003", &left) {
+		t.Fatal("an expanding label crossed the remaining integer allowance")
+	}
+}
+
 func TestATextWritesTheDefinedLabelsItsCallsHoldUpToCase(t *testing.T) {
 	t.Parallel()
 	doc := &Node{Type: "doc", Children: []*Node{

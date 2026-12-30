@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestADecisionThatFailedOnTheReleasesWaitAloneIsLoggedBelowError(t *testing.T) {
@@ -39,6 +41,43 @@ func TestADecisionThatFailedOnTheReleasesWaitAloneIsLoggedBelowError(t *testing.
 			lines := strings.Split(strings.TrimSpace(logs.String()), "\n")
 			if len(lines) != 1 || !strings.Contains(lines[0], "level="+tc.level+" ") {
 				t.Fatalf("decisionFailed wrote %q, want one line at %s", lines, tc.level)
+			}
+		})
+	}
+}
+
+func TestAnEventWhoseDecisionEndsInALaunchWaitIsLoggedAsAWarning(t *testing.T) {
+	t.Parallel()
+	const failed = "supervise: an event failed"
+	for _, tc := range []struct {
+		name  string
+		ended error
+		level string
+	}{
+		{"a launch wait alone", fmt.Errorf("the launch gate did not confirm the start: %w", supervise.ErrLaunchWaits), "WARN"},
+		{"a launch wait joined to a fault", errors.Join(supervise.ErrLaunchWaits, errors.New("the store did not answer")), "ERROR"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newBootRig(t, 1, &outboxClaimStore{})
+			logs, log := debugLog()
+			r.sup.log = log
+			r.rt.OnSpawn = func(context.Context) error { return tc.ended }
+			token := r.claims[0].Token
+			m, ok := r.sup.Machine(token)
+			if !ok || r.s.releaseUnfinishedClaim(context.Background(), token, m) != releaseQueued {
+				t.Fatal("the restored launch did not reach the queued state")
+			}
+			if !r.sup.post(token, supervise.RequestSpawn{Claim: token, Unfinished: true}) {
+				t.Fatal("the supervisor did not take the start event")
+			}
+			done := make(chan struct{})
+			r.sup.drained(token, done)
+			testwait.Receive(t, "the start event to be decided", done)
+			lines := strings.Split(strings.TrimSpace(logs.String()), "\n")
+			if len(lines) != 1 || !strings.Contains(lines[0], `msg="`+failed+`"`) || !strings.Contains(lines[0], "claim="+string(token)) ||
+				!strings.Contains(lines[0], "level="+tc.level+" ") {
+				t.Fatalf("the supervisor wrote %q, want one %s line of %q naming %s", lines, tc.level, failed, token)
 			}
 		})
 	}

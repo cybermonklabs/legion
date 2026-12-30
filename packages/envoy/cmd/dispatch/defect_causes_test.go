@@ -16,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -42,7 +43,7 @@ type defectsEntry struct {
 		Kind string `json:"kind"`
 		ID   string `json:"id"`
 	} `json:"node"`
-	Shaped []model.DecisionLink `json:"shaped"`
+	Shaped []displaymodel.DecisionLink `json:"shaped"`
 	raw    string
 }
 
@@ -66,7 +67,7 @@ func (entry defectsEntry) shaped() string {
 }
 
 func (entry defectsEntry) shapes(target string) bool {
-	return slices.ContainsFunc(entry.Shaped, func(link model.DecisionLink) bool {
+	return slices.ContainsFunc(entry.Shaped, func(link displaymodel.DecisionLink) bool {
 		return link.To.Kind+":"+link.To.ID == target
 	})
 }
@@ -290,7 +291,7 @@ func TestTheThreeDefectsOfTheFirstFilingAreGoneFromTheModel(t *testing.T) {
 		if built != checkout {
 			defer func() {
 				t.Errorf("the commit rule: the run checked the build %s, a build of the commit %q, and not of %s, the commit this checkout's HEAD stands on: "+
-					"it records no pass. Build this checkout with -ldflags \"-X main.buildCommit=%s\" and name that build in %s",
+					"it records no pass. Build this checkout with -tags testhooks -ldflags \"-X main.buildCommit=%s\" and name that build in %s",
 					base, built, checkout, checkout, defectsServerBinaryEnv)
 			}()
 		}

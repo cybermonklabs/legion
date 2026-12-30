@@ -17,6 +17,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 var exchangeTestHeader = ExchangeHeader{Base: "tx-41", Document: "CORE-1/spec"}
@@ -534,15 +535,15 @@ func TestExchangeInventoryCoversEverySchemaBlockAndAttribute(t *testing.T) {
 				return strings.HasPrefix(line, ExchangeFormat+" ")
 			}),
 			"a line shaped as an opening line": slices.ContainsFunc(codeLines, func(line string) bool {
-				colons := colonRun(line)
+				colons := text.ColonRun(line)
 				return colons > exchangeLeastColons && strings.HasPrefix(line[colons:], exchangeNodeMarker+" ")
 			}),
 			"a line shaped as a children line": slices.ContainsFunc(codeLines, func(line string) bool {
-				colons := colonRun(line)
+				colons := text.ColonRun(line)
 				return colons > exchangeLeastColons && line[colons:] == exchangeChildrenMarker
 			}),
 			"a line shaped as a closing line": slices.ContainsFunc(codeLines, func(line string) bool {
-				return colonLine(line) > exchangeLeastColons
+				return text.ClosingColons(line) > exchangeLeastColons
 			}),
 		} {
 			if !held {
@@ -551,8 +552,8 @@ func TestExchangeInventoryCoversEverySchemaBlockAndAttribute(t *testing.T) {
 		}
 
 		exchange, _ := roundTripExchange(t, "the schema fixture", fixture)
-		if _, rest, _ := strings.Cut(exchange, "\n"); colonRun(rest) != 9 {
-			t.Errorf("the first block opens with %d colons, want 9: one more than N, which is one more than the longest run of colons opening a body's line", colonRun(rest))
+		if _, rest, _ := strings.Cut(exchange, "\n"); text.ColonRun(rest) != 9 {
+			t.Errorf("the first block opens with %d colons, want 9: one more than N, which is one more than the longest run of colons opening a body's line", text.ColonRun(rest))
 		}
 	})
 }

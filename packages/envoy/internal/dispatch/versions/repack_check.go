@@ -307,8 +307,21 @@ func copyRepackDocuments(ctx context.Context, source *repackSource, scratch *pgx
 		return err
 	}
 	storedBytes := repackStoredBytes
-	if slices.Contains(formColumns, "task_run_starts") {
-		storedBytes += ` + coalesce(pg_catalog.pg_column_size(f.task_run_starts)::bigint, 0)`
+	for _, optional := range []struct {
+		held        []string
+		alias, size string
+		columns     []string
+	}{
+		{versionColumns, "v", "octet_length", []string{"project_key", "owner", "writer_project", "writer_person", "writer_origin", "recipient_project"}},
+		{versionColumns, "v", "pg_column_size", []string{"parties"}},
+		{formColumns, "f", "octet_length", []string{"project_key", "owner"}},
+		{formColumns, "f", "pg_column_size", []string{"task_run_starts", "parties"}},
+	} {
+		for _, name := range optional.columns {
+			if slices.Contains(optional.held, name) {
+				storedBytes += ` + coalesce(pg_catalog.` + optional.size + `(` + optional.alias + `.` + name + `)::bigint, 0)`
+			}
+		}
 	}
 	artifactStatement := `select ` + artifactList + ` from public.artifacts t where t.id = $1::uuid`
 	sizesStatement := `select v.number, ` + storedBytes + `

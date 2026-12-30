@@ -185,17 +185,19 @@ commit statuses and attestations (`appauth.readPermissions`), cut down the same 
 itself reads GitHub with the implement App too, for a launch's role file and skills and for the
 rate reading below. It reads no merge state, no merge queue, no conflict of a pull request and no
 blocker's pull request.
-Each launch gets its role file, `.legion/roles/<role>.md`, at its repository's default-branch commit: it reads the branch's head, then the file at that commit.
+Each launch uses its repository role file, `.legion/roles/<role>.md`, at the default-branch commit the daemon knows.
+The daemon rechecks that head on demand after a branch push or after 30 minutes without a check.
+It rechecks a repository's default branch on demand after a rename, transfer or default branch edit notification, or after 24 hours without a check.
+The daemon logs a warning if its broker grant cannot subscribe to the cache notifications and continues to recheck on demand.
 A 404 for a role file whose message is GitHub's `Not Found` means the repository holds none for that role; a 404 saying GitHub knows no such commit, as it can answer just after a push, is read once more a few seconds later, and a second such answer fails the launch, which the daemon retries.
 A 404 with any other message gives the launch no file and logs a warning, and the daemon keeps no copy of it, so the next launch reads the file again.
 The controller's launch also reads the `.omp/skills` and `.claude/skills` directories of the project's default repository at that commit, when it reads its role file at a commit it holds no skills of.
-Nothing else reads GitHub on a timer but the rate reading below; the GitHub API use messages below run each minute and call GitHub nothing.
+The GitHub API use messages below run each minute and make no GitHub requests.
 Whether the merge happens is GitHub's to decide, under the rules that repository sets.
 
-The daemon hears no GitHub event and reads no pull request from GitHub to decide its workflow: a
-pull request's state reaches it only through Dispatch, in the issue's workflow snapshot
-(`pull_requests[]`, `checks[]` and `ci_failures[]`) and the events that make the daemon read that
-snapshot again. The implementer's completion reads no pull request either.
+The daemon takes pull request state for its workflow from the issue's Dispatch snapshot
+(`pull_requests[]`, `checks[]` and `ci_failures[]`) and the events that make it read that snapshot again.
+The implementer's completion also reads no pull request from GitHub.
 
 The daemon also logs a rate reading: one `github_rate_reading` line for each installation GitHub lists for each App the daemon can list.
 The daemon lists installations with the App's key, or through Cipher for an App on `token_command` that sets `app_operations_url`.
@@ -230,14 +232,13 @@ rename pass, which reads a configured pair's installations), `credential_refresh
 runtime's refresh of the pods' and panes' credentials), `orphan_sweep` (the repository cache pass
 after boot and at each orphan sweep tick), `controller_credential`
 (the API's build of an operator-run controller's GitHub credential),
-`token_identity`, `leak_check`, `rate_reading`, and
-`other` for a call no code path names). A read inside a code path that names a narrower kind keeps
-it: a launch's role file read
-counts as `role_file`. Only the calls made with an installation's token reach `core_own` and
-`graphql_own`; calls under an App's own credential are reported separately. The
-first call of each code path that still counts under `other` logs one `github_call_untagged` line
-at WARN, naming the request's method and path, the installation and the code that made the call,
-so the path can be given a kind of its own.
+`token_identity`, `leak_check`, and `rate_reading`).
+A call without an explicit caller is grouped under `source:<function>` when Legion can identify the initiating function, or `UNKNOWN` otherwise.
+A narrower explicit caller takes precedence, so a launch's role file read counts as `role_file`.
+Only calls made with an installation's token reach `core_own` and `graphql_own`.
+Calls under an App's own credential are reported separately.
+The counter logs `github_call_untagged` warnings for up to 64 call paths without an explicit caller.
+Each warning names the request's method, path, installation and caller stack.
 
 The GraphQL points of the daemon's own calls are recorded by the same kinds:
 `graphql_points_own`, how far each answer raised GitHub's used count over the largest the daemon's
@@ -334,11 +335,12 @@ An installation that leaves the set, one whose last release is more than 7 days 
 App's list no longer holds, gets one last message with `leaving: true`. Each message carries the
 installation's live rate windows as the daemon's own answers from GitHub named them, one for each
 resource and reset with the largest used count those answers gave for that reset, the daemon's
-calls since that scope's last message by caller kind (each kind of the rate reading's list above,
-`other` among them, and `token_mint`, each with no calls where it made none), rate resource and
+calls since that scope's last message by caller kind, rate resource and
 status class (`2xx`, `304`, `3xx`, `4xx`, `5xx`, or `error` for no answer), and each secondary
 limit the daemon met since then as a hold of
-cause `secondary_limit`. It makes no call to GitHub. Its subjects are
+cause `secondary_limit`.
+The caller list includes `token_mint` and an empty `other` row.
+It makes no call to GitHub. Its subjects are
 `notifications.envoy.github_rate.<account>._` for an installation,
 `notifications.envoy.github_rate._app.<app id>` for an App and
 `notifications.envoy.github_rate._none.legion-daemon` for the daemon's own scope. Its `program` and
@@ -1094,6 +1096,9 @@ What each part is for:
   implementer, the tester and the reviewer. `hooks: []` runs none.
 - **`provider_keys`** (optional) maps a variable Oh My Pi reads to a key of the providers Secret
   ([below](#secrets-and-files)); each pod gets those keys alone, in Oh My Pi's environment.
+- **`model_key_command`** (optional) names the shell command that prints a gateway credential for Claude Code roles.
+  Give it a command such as `cat /path/to/key`.
+  Claude Code runs the helper when it needs to refresh the credential.
 - **`runtime.kubernetes.pod.env`** (and **`runtime.tmux.pane_env`** under the tmux runtime) holds
   your own variables for every agent, and `OTEL_RESOURCE_ATTRIBUTES` is composed rather than
   refused.
@@ -1183,6 +1188,7 @@ What each part is for:
   seeds for the agents and for the daemon's own connection, each in a file only its owner can read.
 - **`consumer_names`** (optional) is how the daemon names its durable consumers,
   `legion-go-<project>-dispatch`, `-wake`, `-kept`, the five more that `scoped_nats_intake` opens
+  (`-project`, `-project-access`, `-private-dispatch`, `-private-project` and `-private-wake`)
   and the hand-off consumer `legion-go-<token>-answers`, where `<token>` is the project's letters
   and digits in lower case.
   `fixed` (the default) keeps those names.
@@ -1202,7 +1208,7 @@ What each part is for:
   `daemon/-/-` with `scoped_nats_intake: true`.
   A scoped daemon reads public Dispatch events, the shared wake and the notices Envoy stores for it.
   It reads private intake only for its account's exchange projects.
-  The scoped grant does not let the daemon delete either name of its project wake consumer.
+  Of the two consumers of its own project's wakes, one for each subject, the scoped grant lets the daemon delete neither.
   The daemon reads the file again at each connect. The key outranks the variable
   `NATS_DAEMON_SERVICE_TOKEN_FILE`. Either one beside a setting of the daemon's own seed
   (`nats_daemon_nkey_seed_file`, `NATS_DAEMON_NKEY_SEED_FILE`, `NATS_DAEMON_NKEY_SEED`) refuses
@@ -1261,6 +1267,7 @@ What each part is for:
   decimals allowed. The merge puts the issue in `verifying`, and the issue closes when its checks
   pass, as [the close](/legion/legion/concepts/#the-close) says),
   `goal_check_interval_minutes` (60: how many minutes apart the daemon wakes a root's architect for a goal check while the root's goal is open; positive decimals allowed),
+  `stalled_tree_notice_hours` (a positive number of hours without movement before the daemon tells the registered controller, default 6. An invalid value uses the default and logs a warning),
   `pod_update_max_open_rounds` (how many issues may hold an open pod-update round at once) and
   `pod_update_rounds_per_minute` (how many rounds one sweep opens), each a positive integer whose
   absent key is no limit at all, `controller_wake_interval_seconds` (3600), and the supervision
@@ -1368,10 +1375,10 @@ What each part is for:
   fixed paths, and Claude Code's pin but no Claude Code, whose licence grants no redistribution.
   Such a role's pod installs the pinned Claude Code at every launch, verifies it against the pin,
   and runs `legion claude-bridge -- claude -p …` with it in place of Oh My Pi; a fetch that fails
-  or does not verify fails that launch, and the pod needs to reach the npm registry. Give that
-  role its model route yourself, as you do Oh My Pi's: `ANTHROPIC_API_KEY` through `provider_keys`,
-  and `ANTHROPIC_BASE_URL` and `ANTHROPIC_MODEL` in `runtime.kubernetes.pod.env`. The repository's
-  `docs/deployment.md` ("Phase workers on Claude Code") and `docs/kubernetes/configuration.md` cover the rest.
+  or does not verify fails that launch, and the pod needs to reach the npm registry.
+  Give the role its model route through `ANTHROPIC_BASE_URL` and `ANTHROPIC_MODEL` in `runtime.kubernetes.pod.env`.
+  Use `model_key_command` for a rotating credential or `provider_keys` for `ANTHROPIC_API_KEY`.
+  See `docs/deployment.md` ("Phase workers on Claude Code") and `docs/kubernetes/configuration.md`.
 - **`role_config_files`** (optional) gives one role Oh My Pi settings overlays no other role gets,
   for example a model fallback chain for the roles whose output a machine checks:
 
@@ -1434,7 +1441,6 @@ What each part is for:
 - **`controller_turn_bound_minutes`** is accepted and ignored: the daemon logs one line naming it.
 - **`worker_silence_minutes`** is accepted and ignored: the daemon logs one line naming it.
 - **`worker_background_hours`** is accepted and ignored: the daemon logs one line naming it.
-- **`stalled_tree_notice_hours`** is accepted and ignored: the daemon logs one line naming it.
 
 The loader refuses any key it does not know, naming it, and refuses `omp_invocation` and
 `omp_launch_prefix` under Kubernetes, since every pod runs the image's Oh My Pi.
@@ -2219,7 +2225,8 @@ Closing the terminal leaves the project without one, and the daemon logs
   (the notices Envoy stores for the project's daemon on `notifications.envoy.kept.daemon.<project>.>`).
   [Envoy](/legion/dispatch/envoy/#notices-of-a-role-message-envoy-did-not-deliver) says what the
   notices carry and what the daemon does with each.
-  With `scoped_nats_intake` there is a line for each of the five more consumers the daemon opens.
+  With `scoped_nats_intake` there is a line for each of the five more consumers the daemon opens
+  (`-project`, `-project-access`, `-private-dispatch`, `-private-project` and `-private-wake`).
   Each line counts waiting messages, including messages delivered and awaiting acknowledgement,
   messages awaiting delivery and events the daemon will acknowledge without acting on.
   It also gives the age of the oldest waiting message (`oldest unknown` when that message is not known).

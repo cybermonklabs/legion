@@ -1,10 +1,13 @@
 package bus
 
 import (
+	"encoding/json"
 	"slices"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -93,6 +96,61 @@ func TestAConsumerStartsAtTheFirstMessageOfItsOwnAgentSubjectInEitherForm(t *tes
 	}
 	if !start.Created || start.StartSeq != first {
 		t.Fatalf("Ensure = %+v, want created at the new-form message %d", start, first)
+	}
+}
+
+func TestAConsumerHoldsAMessageStoredAfterItsSubjectWasFoundEmpty(t *testing.T) {
+	t.Parallel()
+	owner, _ := sessionConsumersOnStream(t)
+	const session = "ses_stored_meanwhile"
+	own := SessionOwnSubjects(session)
+	publishStored(t, owner, "notifications.github.o.r.push", "before the session")
+	var mu sync.Mutex
+	var asked []string
+	var stored uint64
+	relay := testnats.StartPublishRewriteRelayOn(t, owner.Connection().ConnectedUrl(), streamInfoSubject, func(data []byte) ([]byte, error) {
+		var request struct {
+			Filter string `json:"subjects_filter"`
+		}
+		if len(data) > 0 {
+			if err := json.Unmarshal(data, &request); err != nil {
+				return nil, err
+			}
+		}
+		if !slices.Contains(own, request.Filter) {
+			return data, nil
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if asked = append(asked, request.Filter); len(asked) == 2 {
+			ack, err := owner.JS().Publish(own[0], []byte("stored after the empty answer"))
+			if err != nil {
+				return nil, err
+			}
+			stored = ack.Sequence
+		}
+		return data, nil
+	})
+	consumers, err := ConnectSessionConsumers([]string{relay.URL()}, 0, nil, answered(t)...)
+	if err != nil {
+		t.Fatalf("connect session consumers: %v", err)
+	}
+	t.Cleanup(consumers.Close)
+	consumers.ackWait = pastTheDeadline(t)
+	start, err := consumers.Ensure(testwait.Context(t), session, own[:1], 0)
+	if err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Equal(asked, own) {
+		t.Errorf("the first registration asked the stream about %q, want each of the session's own subjects once, %q", asked, own)
+	}
+	if !start.Created || start.StartSeq > stored {
+		t.Fatalf("Ensure = %+v, want created at or before the message %d stored after its subject was found empty", start, stored)
+	}
+	if msg := next(t, pullSession(t, consumers, session)); msg.StreamSeq != stored {
+		t.Errorf("delivered %d, want %d", msg.StreamSeq, stored)
 	}
 }
 
