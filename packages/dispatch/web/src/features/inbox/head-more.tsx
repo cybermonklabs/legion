@@ -1,4 +1,4 @@
-import { type ReactNode, useId, useRef, useState } from "react";
+import { type ReactNode, useContext, useId, useRef, useState } from "react";
 
 import { CopyButton } from "../../components/CopyButton";
 import { dsGhostControl, dsPageGhostControl, MoreIcon } from "../../components/design-controls";
@@ -15,6 +15,7 @@ import { CopyRefButton } from "../refs/CopyRefButton";
 import type { DispatchReferenceRoute } from "../refs/routes";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
 import { type AssignFacts, HeadAssign } from "./AssignToMe";
+import { HeadActsContext } from "./head-acts";
 
 function answerControlNear(
   from: HTMLElement | null,
@@ -36,7 +37,7 @@ function answerControlNear(
 }
 
 export function AskMoreMenu({
-  acts,
+  actsOf,
   askId,
   assign,
   label,
@@ -50,7 +51,7 @@ export function AskMoreMenu({
   reviews,
   sessionAuthor,
 }: {
-  acts?: (onPress: () => void) => ReactNode;
+  actsOf?: string;
   askId?: string;
   assign?: AssignFacts;
   label: string;
@@ -72,6 +73,7 @@ export function AskMoreMenu({
   const [statusHost, setStatusHost] = useState<HTMLSpanElement | null>(null);
   const [failureHost, setFailureHost] = useState<HTMLSpanElement | null>(null);
   const tooltips = useTooltips();
+  const headActs = useContext(HeadActsContext);
   const shutAndHandOn = (to: HTMLElement | undefined) => {
     setOpen(false);
     (to ?? trigger.current)?.focus({ preventScroll: true });
@@ -157,7 +159,7 @@ export function AskMoreMenu({
             </RefusalHost.Provider>
           </span>
         )}
-        {acts?.(() => shutAndHandOn(undefined))}
+        {actsOf === undefined ? null : headActs(actsOf, () => shutAndHandOn(undefined))}
         {onSkipToAnswer === undefined ? null : (
           // biome-ignore lint/plugin/native-control: a row of the More menu above, drawn as its Open page link is; the design MenuItem stands only in the design Menu
           <button

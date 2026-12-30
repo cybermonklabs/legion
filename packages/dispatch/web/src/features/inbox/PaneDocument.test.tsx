@@ -267,6 +267,7 @@ function anchoredRead(): CommentRead {
     edited_at: null,
     id,
     issue_key: "CORE-1",
+    suggestion: null,
   });
   return {
     comment: turn("comment-1", "The retry budget"),

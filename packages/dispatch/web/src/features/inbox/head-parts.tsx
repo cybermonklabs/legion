@@ -461,9 +461,7 @@ export function HeadControlsPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
         {actsOf === undefined || actsInMenu ? null : headActs(actsOf)}
         <AskMoreMenu
           {...more}
-          acts={
-            actsOf === undefined || !actsInMenu ? undefined : (onPress) => headActs(actsOf, onPress)
-          }
+          actsOf={actsInMenu ? actsOf : undefined}
           assign={assign?.inMenu === true ? assign.facts : undefined}
           refusalIn={refusalHost}
         />
