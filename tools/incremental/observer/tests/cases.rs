@@ -482,6 +482,7 @@ fn cases() -> Vec<Case> {
         odd("a path that is not UTF-8, in a directory of its own", &["own-ff", "{d}/t"], Want::Same),
         odd("a link of its own to a path that is not UTF-8", &["own-link-ff", "{d}/t", "{d}"], gap("name: "))
             .setup(|d| fs::write(d.join(OsStr::from_bytes(b"\xff")), "old").unwrap()),
+        odd("the same, and nothing is there", &["own-link-ff", "{d}/t", "{d}"], gap("name: ")),
         // The kernel seems to have none, so the program reads the file in the plain way.
         odd("a file by a program that would like io_uring", &["uring-or-read", "{d}/a"], changed("file a"))
             .setup(old())
