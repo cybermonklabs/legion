@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  `/api/v1` answers `403 RUN_REPORT_FORBIDDEN` and `409 RUN_REPORT_CONFLICT` where it answered
+  500 INTERNAL. Both codes were in `/api/v2` alone, so a `/api/v1` route that met either refusal
+  wrote a code its version does not answer, which Dispatch renders as 500 INTERNAL. The `/api/v1`
+  plan write met both once Dispatch records the issue's plan task: a plan of tasks from a writer
+  that is not the task's current holder, and any plan of tasks while the task has no current holder.
+time: 2026-12-30T18:22:00Z
+custom:
+    Issue: v1-run-report-codes
