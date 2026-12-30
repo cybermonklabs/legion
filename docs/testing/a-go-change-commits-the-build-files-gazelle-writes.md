@@ -15,7 +15,7 @@ A file needs a tag set when its `//go:build` line names the tag without `!`, oth
 The lines form one block right after the `load` statements, one tag per line in sorted order, so two changes that each add a tag to a package touch different lines.
 A tag declared in a package holds for every package below it too.
 rules_go compiles a tagged file only where its tag is set: by `.bazelrc`'s `--config=<tag>` for each tag a bazel test runs under; `.bazelrc` names the tags a go vet target or the host go sets instead.
-Without the line Gazelle leaves the file out of every target's `srcs`, so Bazel compiles it nowhere.
+Without the line Gazelle leaves the file out of the `srcs` it writes, so Bazel compiles it nowhere; a `go_test` with `glob_test_srcs = True` (`bazel/go/defs.bzl`) takes every `*_test.go` file of its folder, and rules_go still compiles it only where its tag is set.
 `//:gazelle_test` checks the Go `BUILD.bazel` files and `bazel/test-inventory.sh` checks that the graph covers the test sources.
 
 The derived vets of a module read their build-tag sets off these declarations and the files' own build constraints (`bazel/go/vet_tags_repository.bzl`), so a new tag edits no list the module shares.
