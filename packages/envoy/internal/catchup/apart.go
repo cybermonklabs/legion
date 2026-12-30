@@ -17,7 +17,12 @@ import (
 // giving it a share of the queue, so ApartFor has to be longer than the hub keeps a connection that is dead.
 const ApartFor = 91 * time.Second
 
+// begin subscribes to list first, so that a refusal of the heartbeats is the last error of the connection, by which
+// subscribed goes. list has the queue from the start: a share of it that a dead connection takes costs a repeat.
 func (s *Service) begin(p *logins) error {
+	if err := s.subscribeCalls(p); err != nil {
+		return err
+	}
 	s.mu.Lock()
 	if s.logins == nil {
 		s.apartUntil = s.clock.Now().Add(ApartFor)

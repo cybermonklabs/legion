@@ -840,6 +840,74 @@ tests:
       - {eval_time: 10m, alertname: envoy_catchup_away, exp_alerts: []}
       - {eval_time: 20m, alertname: envoy_catchup_away, exp_alerts: []}
 
+  # From 30s on the replica with the duty cannot compare the list of one session. The other one serves 0.
+  - name: 'envoy_catchup_lists_uncompared: one session for 10 minutes'
+    interval: 30s
+    input_series:
+      - series: 'envoy_catchup_lists_uncompared{pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0 1x24'
+      - series: 'envoy_catchup_lists_uncompared{pod="envoy-catchup-1",instance="10.0.0.32:8080"}'
+        values: '0x25'
+    promql_expr_test:
+      - expr: max(envoy_catchup_lists_uncompared)
+        eval_time: 10m30s
+        exp_samples:
+          - labels: '{}'
+            value: 1
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_catchup_lists_uncompared, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_catchup_lists_uncompared, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_catchup_lists_uncompared, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_catchup_lists_uncompared, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_catchup_lists_uncompared, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_catchup_lists_uncompared, exp_alerts: []}
+      - {eval_time: 3m, alertname: envoy_catchup_lists_uncompared, exp_alerts: []}
+      - {eval_time: 3m30s, alertname: envoy_catchup_lists_uncompared, exp_alerts: []}
+      - {eval_time: 4m, alertname: envoy_catchup_lists_uncompared, exp_alerts: []}
+      - {eval_time: 4m30s, alertname: envoy_catchup_lists_uncompared, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_catchup_lists_uncompared, exp_alerts: []}
+      - {eval_time: 5m30s, alertname: envoy_catchup_lists_uncompared, exp_alerts: []}
+      - {eval_time: 6m, alertname: envoy_catchup_lists_uncompared, exp_alerts: []}
+      - {eval_time: 6m30s, alertname: envoy_catchup_lists_uncompared, exp_alerts: []}
+      - {eval_time: 7m, alertname: envoy_catchup_lists_uncompared, exp_alerts: []}
+      - {eval_time: 7m30s, alertname: envoy_catchup_lists_uncompared, exp_alerts: []}
+      - {eval_time: 8m, alertname: envoy_catchup_lists_uncompared, exp_alerts: []}
+      - {eval_time: 8m30s, alertname: envoy_catchup_lists_uncompared, exp_alerts: []}
+      - {eval_time: 9m, alertname: envoy_catchup_lists_uncompared, exp_alerts: []}
+      - {eval_time: 9m30s, alertname: envoy_catchup_lists_uncompared, exp_alerts: []}
+      - {eval_time: 10m, alertname: envoy_catchup_lists_uncompared, exp_alerts: []}
+      - eval_time: 10m30s
+        alertname: envoy_catchup_lists_uncompared
+        exp_alerts:
+          - exp_annotations:
+              owner: catchup
+              summary: For 10 minutes the read service has not been able to compare the lists of some sessions with the log, so the service can refuse these sessions a sign-in or a change of what they follow.
+
+  # Three sessions are left for nine and a half minutes, and then each of them is compared.
+  - name: 'envoy_catchup_lists_uncompared: three sessions that are compared in time'
+    interval: 30s
+    input_series:
+      - series: 'envoy_catchup_lists_uncompared{pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0 3x18 0x21'
+      - series: 'envoy_catchup_lists_uncompared{pod="envoy-catchup-1",instance="10.0.0.32:8080"}'
+        values: '0x40'
+    promql_expr_test:
+      - expr: max(envoy_catchup_lists_uncompared)
+        eval_time: 9m30s
+        exp_samples:
+          - labels: '{}'
+            value: 3
+      - expr: max(envoy_catchup_lists_uncompared)
+        eval_time: 10m30s
+        exp_samples:
+          - labels: '{}'
+            value: 0
+    alert_rule_test:
+      - {eval_time: 9m30s, alertname: envoy_catchup_lists_uncompared, exp_alerts: []}
+      - {eval_time: 10m, alertname: envoy_catchup_lists_uncompared, exp_alerts: []}
+      - {eval_time: 10m30s, alertname: envoy_catchup_lists_uncompared, exp_alerts: []}
+      - {eval_time: 20m, alertname: envoy_catchup_lists_uncompared, exp_alerts: []}
+
   # Of 1,000 heartbeats in 5 minutes, 50 did not get through, 10 in each of the five ways. The one
   # whose answer the server refused counts as a heartbeat by its outcome, stands.
   - name: 'envoy_catchup_heartbeats_refused: 5 percent'
