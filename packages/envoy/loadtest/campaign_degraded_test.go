@@ -122,7 +122,7 @@ func TestBusySearchesSpendTheOutsideShapeBudget(t *testing.T) {
 
 func TestPaidCampaignNeedsBothCountedDryRunHalvesAndEveryReading(t *testing.T) {
 	t.Parallel()
-	for _, broken := range []string{"complete", "missing alone", "missing shared", "not counted", "deciding reading", "void reading", "outside share", "no search route"} {
+	for _, broken := range []string{"complete", "missing alone", "missing shared", "not counted", "deciding reading", "void reading", "outside share", "no search route", "restarts without a record", "no planned step"} {
 		t.Run(broken, func(t *testing.T) {
 			t.Parallel()
 			tc := newTestCampaign(t, nil)
@@ -180,7 +180,17 @@ func TestPaidCampaignNeedsBothCountedDryRunHalvesAndEveryReading(t *testing.T) {
 				if half == "shared" {
 					name, c = "seed-shared", shapeShared
 				}
-				sum := shapesSummary{Shapes: []shapeResult{{Name: name, Case: c, Runs: []shapeRun{{Dir: dir, Counted: broken != "not counted"}}}}}
+				run := shapeRun{Dir: dir, Counted: broken != "not counted", Record: shapeRunRecord{Kind: shapeKindFirst},
+					Planned: []string{shapeRecordFile, afterHourFile, "prewarm-restart.json", "prewarm-restart-2.json"}}
+				if half == "alone" {
+					switch broken {
+					case "restarts without a record":
+						run.Lacks = run.Planned[2:]
+					case "no planned step":
+						run.Planned = nil
+					}
+				}
+				sum := shapesSummary{Shapes: []shapeResult{{Name: name, Case: c, Runs: []shapeRun{run}}}}
 				file := filepath.Join(dir, shapesReportFile)
 				if err := writeIndentedJSON(file, sum); err != nil {
 					t.Fatal(err)
@@ -197,13 +207,15 @@ func TestPaidCampaignNeedsBothCountedDryRunHalvesAndEveryReading(t *testing.T) {
 				t.Fatalf("%s: %v, creates %v; want refusal before any create", broken, err, tc.cluster.creates)
 			}
 			for _, want := range map[string][]string{
-				"missing alone":    {"alone half", "ep-32-cache", "shapes-report"},
-				"missing shared":   {"shared half", "seed-shared", "shapes-report"},
-				"not counted":      {"alone half", "ep-32-cache", "counted"},
-				"deciding reading": {"alone half", "ep-32-cache", "family.search.read.p95"},
-				"void reading":     {"alone half", "ep-32-cache", "void.disk.write_limit"},
-				"no search route":  {"alone half", "ep-32-cache", "route.*.p99"},
-				"outside share":    {"alone", "ep-32-cache", "busy"},
+				"missing alone":             {"alone half", "ep-32-cache", "shapes-report"},
+				"missing shared":            {"shared half", "seed-shared", "shapes-report"},
+				"not counted":               {"alone half", "ep-32-cache", "counted"},
+				"deciding reading":          {"alone half", "ep-32-cache", "family.search.read.p95"},
+				"void reading":              {"alone half", "ep-32-cache", "void.disk.write_limit"},
+				"no search route":           {"alone half", "ep-32-cache", "route.*.p99"},
+				"outside share":             {"alone", "ep-32-cache", "busy"},
+				"restarts without a record": {"alone half", "ep-32-cache", "prewarm-restart.json, prewarm-restart-2.json"},
+				"no planned step":           {"alone half", "ep-32-cache", "nothing names its planned steps"},
 			}[broken] {
 				if !strings.Contains(err.Error(), want) {
 					t.Errorf("%s: the refusal %q does not name %q", broken, err, want)

@@ -36,8 +36,10 @@ shape_long_run() {
     mkdir -p "$dir"
     jq -n --argjson t "$from" --argjson w "$window" '{window_start: ($t + $w[0] | todateiso8601), window_end: ($t + $w[1] | todateiso8601)}' >"$dir/meta.json"
     jq -n --arg s "$step" '{step: $s, request_line_p95: {search: 0.8}}' >"$dir/judge-input.json"
-    jq -n --arg s "$step" '{config: {step: $s}}' >"$dir/summary.json"
+    jq -n --arg s "$step" '{config: {step: $s}, mix: {mix_sha256: "mix", copy_sha256: "copy", corpus_multiple: 1, rate_multiple: 1, session_multiple: 1, entries: []}}' >"$dir/summary.json"
   done
+  jq -nc --argjson t "$from" '{address: "10.0.0.1:8766", pod: "dispatch-5d9c", start_time: ($t - 7200 | todateiso8601),
+    scrapes: [range(-3610; 0; 5) | {at: ($t + . | todateiso8601), series: {requests_count: (. + 4000)}}]}' >"$fake/runner/work/steps/shape/envoy-processes.jsonl"
   shape_long_log "$sessions" "$rebuilds" "$from" >"$fake/followlog.dispatch-5d9c"
   run_cluster_override "$code" shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]}" "${production_flags[@]}" --drop-neighbours --prewarm "$prewarm" \
     --prewarm-duration 1m --prewarm-at 30s --prewarm-past-60 "${long_steps[0]}" --prewarm-past-60-size 3m --prewarm-scope-bytes 10000000000
@@ -113,14 +115,18 @@ shape_long_kept() {
     fail "shape.json does not hold the run's $rebuilds rebuilds, its restart steps ${long_steps[*]} and their exits: $(jq -c '{index_upkeep: (.index_upkeep | {in_build, started: (.started | length)}), prewarm_steps, prewarm_rate_exit, void_step, steps, warmup}' "$got/shape.json")"
   mkdir -p "$report/run"
   find "$got" -maxdepth 1 -type f ! -name .sums -exec cp -- {} "$report/run/" \;
-  jq '. + {layout: "A", server_commit: "c0ffee0"}' "$got/run.json" >"$report/run/run.json"
+  jq -e '.void.server_metrics.gaps == []' "$got/judge-input.json" >/dev/null ||
+    fail "the measured step's judge-input.json holds no reading of its servers' metrics: $(jq -c .void "$got/judge-input.json")"
+  jq --slurpfile s "$got/shape.json" '. + {layout: "A", server_commit: "c0ffee0", production_settings: [$s[0].production_env | to_entries[] | {name: .key, rule: "the run gave it"} + .value]}' "$got/run.json" >"$report/run/run.json"
   jq -n '{monthly_usd: {zonal: {total: 500}, regional: {total: 1000}}}' >"$report/run/price.json"
-  jq -n --slurpfile m "$got/meta.json" '{schema: 1, run: {window: {from: $m[0].window_start, to: $m[0].window_end}}, measures: [
-    {id: "db.cpu.p95_1m", gated: true, value: 0.5, limit: 1, state: "pass"}, {id: "family.search.read.p95", gated: true, value: 0.5, limit: 1, state: "pass"}]}' >"$report/run/report.json"
+  "$long_loadgen" judge -step "$report/run" -vcpus 96 >"$report/judged" 2>&1 || true
+  [ -s "$report/run/report.json" ] || fail "loadgen judge wrote no report of the measured step: $(tail -n 5 "$report/judged")"
   "$long_loadgen" shapes-report -recall-not-gating -rehearsal "a trial that replays no hour" -run "long:alone:$report/run" -alone-extra "$report/run/price.json" -out "$report/out" >"$report/said" 2>&1 || true
   jq -e --argjson n "$rebuilds" --arg ids "${long_steps[*]}" '.shapes[0].runs[0] | ([.prewarm[].step] | sort) == ($ids | split(" ") | sort) and all(.prewarm[]; .restart_to_ready_s >= 0)
     and (.index_upkeep.rebuilds | length) == $n and all(.index_upkeep.rebuilds[]; .ended.outcome == "completed")' "$report/out/shapes.json" >/dev/null ||
     fail "shapes-report does not read the restart steps ${long_steps[*]} and the $rebuilds rebuilds of the run: $(cat "$report/said"); $(jq -c '.shapes[0].runs[0] | {prewarm, upkeep: (.index_upkeep.rebuilds | length)}' "$report/out/shapes.json" 2>/dev/null)"
+  jq -e '.shapes[0].runs[0] | (.not_counted // "") == "" and any(.lines[]; .id == "void.server_metrics" and .state == "pass")' "$report/out/shapes.json" >/dev/null ||
+    fail "the report of the run finds no version pass or no reading of its servers' metrics in what the run recorded: $(jq -c '.shapes[0].runs[0] | {not_counted, void_reasons}' "$report/out/shapes.json" 2>/dev/null)"
 }
 
 shape_long_sessions() {

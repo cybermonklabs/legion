@@ -1579,10 +1579,11 @@ case $verb in
     fi
     if [ -n "${FAKE_REAL_LOADGEN:-}" ] && [ "$ctr" = runner ]; then
       case $c in
-        "/work/loadgen prewarm-rate "* | "/work/loadgen prewarm-report "* | "/work/loadgen job-files "* | 'sh -c cd "/work/steps/'* | \
+        "/work/loadgen prewarm-rate "* | "/work/loadgen prewarm-report "* | "/work/loadgen job-files "* | "/work/loadgen judge-input -step /work/steps/shape "* | 'sh -c cd "/work/steps/'* | \
           "tar -C /work/steps/"* | "cat /work/steps/"*)
           case $c in
             "/work/loadgen prewarm-"*) printf '%s\n' "$c" >>"$FAKE_DIR/prewarm-runs" ;;
+            "/work/loadgen judge-input "*) printf '%s\n' "$c" >>"$FAKE_DIR/judge-input-runs" ;;
             'sh -c cd '*) printf '%s\n' "${cmd[*]:4}" >>"$FAKE_DIR/job-files-runs" ;;
             "/work/loadgen job-files "*)
               if [ -n "${FAKE_HANDOVER_FAIL:-}" ]; then
@@ -3153,7 +3154,7 @@ if [ "${FAKE_LOADGEN_FAIL:-}" = "$1" ]; then
   exit 1
 fi
 if [ -n "${FAKE_REAL_LOADGEN:-}" ]; then
-  case $1 in prewarm-rate | prewarm-report | job-files | upkeep-lines | kept-lines) exec "$FAKE_REAL_LOADGEN" "$@" ;; esac
+  case $1 in prewarm-rate | prewarm-report | judge-input | job-files | upkeep-lines | kept-lines) exec "$FAKE_REAL_LOADGEN" "$@" ;; esac
 fi
 out="" prev=""
 for a in "$@"; do
@@ -8775,10 +8776,16 @@ part_tenfold() {
 local mix_args dump_args fimg fake_args
 tenfold_case "$tmp/root-tenfold"
 local before=0 from
+run_cluster_override 'up_run() { note "the run starts"; exit 0; }' tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${dump_args[@]}" "${fake_args[@]}" "${mix_args[@]}"
+{ ((RC == 0)) && [ "$(grep -nE 'will hold no value of DISPATCH_VERSION_PASS|the run starts' "$tmp/out" | sed -E 's/.*(will hold no value|the run starts).*/\1/' | paste -sd'|')" = "will hold no value|the run starts" ]; } ||
+  fail "tenfold with no value of the version pass does not say so once before it makes anything (exit $RC): $(tail -n 5 "$tmp/out")"
+tenfold_case "$tmp/root-tenfold"
 [ ! -f "$fake/kubectl.log" ] || before=$(wc -l <"$fake/kubectl.log")
-run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" \
-  --private-projects none --public-projects "$public_projects" "${fake_args[@]}" "${mix_args[@]}"
+FAKE_BUILD_SETTINGS=DISPATCH_VERSION_PASS run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" \
+  --private-projects none --public-projects "$public_projects" "${fake_args[@]}" "${mix_args[@]}" --production-env DISPATCH_VERSION_PASS=off
 ((RC == 0)) || fail "tenfold exited $RC: $(cat "$tmp/out")"
+jq -e '.version_pass == {flag: "--production-env", value: "off", set: true}' "$fake/runner/work/steps/tf/layout.json" >/dev/null ||
+  fail "tenfold's replay does not record the version pass with its value and that the build took it: $(jq -c .version_pass "$fake/runner/work/steps/tf/layout.json")"
 from=$(awk -v b="$before" 'NR > b && index($0, "scale deployment listener --replicas 0") { print NR; exit }' "$fake/kubectl.log")
 [ -n "$from" ] || fail "tenfold's restore did not stop the listener: $(listener_lines "$before")"
 listener_up_before_dispatch "$from" ||
@@ -8807,7 +8814,8 @@ down_at=$(grep -n -- 'delete ' "$fake/kubectl.log" | tail -n1 | cut -d: -f1)
   fail "tenfold's order is not restore, copy, replay-mix, down (lines $restore_at, $mult_at, $run_at, $down_at)"
 ! grep -qE '/work/loadgen judge( |$)' "$fake/kubectl.log" "$fake/runner-starts" 2>/dev/null ||
   fail "tenfold ran loadgen judge; the judge runs in the issue pod, not in the Job"
-grep -q 'loadgen judge-input' "$fake/kubectl.log" || fail "tenfold did not leave the judge's input in the Job's log (judge-input)"
+{ grep -qE '^scrape-tf .* -out /work/steps/tf/envoy-processes\.jsonl$' "$fake/runner-starts" && grep -qF -- 'judge-input -step /work/steps/tf ' "$fake/judge-input-runs"; } ||
+  fail "tenfold's measured step does not record its servers' metrics: $(grep '^scrape-' "$fake/runner-starts"); $(cat "$fake/judge-input-runs")"
 grep -q 'job-files' "$fake/kubectl.log" || fail "tenfold did not run job-files to write the run's files to the Job's log"
 pass "tenfold runs up, restore, copy, replay-mix and down in order on the copy's Postgres pod with the claim of production's size at multiple 7 and the copy choosing its multiple from production's counts, writes the database's CPU, leaves the judge's input in the Job's log and runs no judge"
 }
@@ -9687,7 +9695,8 @@ jq -e '. == {layout: "split",
   deployments: [{name: "dispatch", roles: ["api", "rooms"], replicas: 2, cpu: "8", memory: "16Gi", pools: {DISPATCH_POOL_SIZE_SHARED: "48"}},
     {name: "dispatch-worker", roles: ["worker"], replicas: 1, cpu: "4", memory: "8Gi", pools: {}}],
   pods: [{pod: "dispatch-a1", deployment: "dispatch", roles: ["api", "rooms"]}, {pod: "dispatch-a2", deployment: "dispatch", roles: ["api", "rooms"]},
-    {pod: "dispatch-worker-w1", deployment: "dispatch-worker", roles: ["worker"]}]}' "$run_dir/steps/lj/layout.json" >/dev/null ||
+    {pod: "dispatch-worker-w1", deployment: "dispatch-worker", roles: ["worker"]}],
+  version_pass: {flag: null, value: null, set: false, why: "neither --production-env nor --dispatch-env gives DISPATCH_VERSION_PASS, so the servers run the default of their build"}}' "$run_dir/steps/lj/layout.json" >/dev/null ||
   fail "layout.json does not give the layout, each Deployment and each pod's Deployment and roles: $(cat "$run_dir/steps/lj/layout.json" 2>/dev/null)"
 cmp -s "$run_dir/steps/lj/layout.json" "$fake/runner/work/steps/lj/layout.json" || fail "layout.json did not reach the runner's step directory"
 grep -qF '"pod":"dispatch-worker-w1","container":"envoy-dispatch","usage_usec":1,' "$fake/runner/work/steps/lj/cgroup.jsonl" 2>/dev/null ||
@@ -12208,10 +12217,10 @@ pass "a stop step may carry server settings (stop:NAME=VALUE): after a step with
 }
 
 readonly production_settings=(DISPATCH_MEANING_GRAPH_BUILD_MEMORY DISPATCH_MEANING_GRAPH_BUILD_CPUS DISPATCH_MEANING_GRAPH_BUILD_WORKERS
-  DISPATCH_INDEX_UPKEEP_TABLES DISPATCH_MEANING_PREWARM_SCOPE DISPATCH_MEANING_PREWARM_SESSIONS)
+  DISPATCH_INDEX_UPKEEP_TABLES DISPATCH_MEANING_PREWARM_SCOPE DISPATCH_MEANING_PREWARM_SESSIONS DISPATCH_VERSION_PASS)
 readonly production_flags=(--production-env DISPATCH_MEANING_GRAPH_BUILD_MEMORY=96GB --production-env DISPATCH_MEANING_GRAPH_BUILD_CPUS=6
   --production-env DISPATCH_MEANING_GRAPH_BUILD_WORKERS=0 --production-env 'DISPATCH_INDEX_UPKEEP_TABLES=public.meaning_vectors_p_*'
-  --production-env DISPATCH_MEANING_PREWARM_SCOPE=graphs --production-env DISPATCH_MEANING_PREWARM_SESSIONS=3)
+  --production-env DISPATCH_MEANING_PREWARM_SCOPE=graphs --production-env DISPATCH_MEANING_PREWARM_SESSIONS=3 --production-env DISPATCH_VERSION_PASS=off)
 
 part_shape_production_env() {
 
@@ -12219,7 +12228,7 @@ local run_dir first serves pair want f
 export FAKE_BUILD_SETTINGS="${production_settings[*]}"
 shape_prewarm_run "$tmp/root-shape-production" "" restart:DISPATCH_MEANING_PREWARM_SESSIONS=3 "${production_flags[@]}"
 want=$(jq -cn '{DISPATCH_MEANING_GRAPH_BUILD_MEMORY: "96GB", DISPATCH_MEANING_GRAPH_BUILD_CPUS: "6", DISPATCH_MEANING_GRAPH_BUILD_WORKERS: "0",
-  DISPATCH_INDEX_UPKEEP_TABLES: "public.meaning_vectors_p_*", DISPATCH_MEANING_PREWARM_SCOPE: "graphs", DISPATCH_MEANING_PREWARM_SESSIONS: "3"}')
+  DISPATCH_INDEX_UPKEEP_TABLES: "public.meaning_vectors_p_*", DISPATCH_MEANING_PREWARM_SCOPE: "graphs", DISPATCH_MEANING_PREWARM_SESSIONS: "3", DISPATCH_VERSION_PASS: "off"}')
 first=$(kline 'set env deployment/dispatch DISPATCH_MEANING_VECTOR_ARMS=on DISPATCH_ARMS_NOTE=a=b ')
 serves=$(kline 'scale deployment dispatch --replicas 1')
 in_order "first-start=$first" "serves=$serves"
@@ -12244,7 +12253,7 @@ pass "shape sets each --production-env on Dispatch before its first start, where
 part_shape_production_env_unlisted() {
 
 local run_dir name
-export FAKE_BUILD_SETTINGS="DISPATCH_MEANING_GRAPH_BUILD_MEMORY DISPATCH_MEANING_GRAPH_BUILD_CPUS DISPATCH_MEANING_GRAPH_BUILD_WORKERS DISPATCH_INDEX_UPKEEP_TABLES DISPATCH_MEANING_PREWARM_SCOPE"
+export FAKE_BUILD_SETTINGS="DISPATCH_MEANING_GRAPH_BUILD_MEMORY DISPATCH_MEANING_GRAPH_BUILD_CPUS DISPATCH_MEANING_GRAPH_BUILD_WORKERS DISPATCH_INDEX_UPKEEP_TABLES DISPATCH_MEANING_PREWARM_SCOPE DISPATCH_VERSION_PASS"
 shape_prewarm_run "$tmp/root-shape-production-unlisted" "" restart:DISPATCH_MEANING_PREWARM_SESSIONS=3 "${production_flags[@]}"
 unset FAKE_BUILD_SETTINGS
 ! grep -qF DISPATCH_MEANING_PREWARM_SESSIONS "$fake/kubectl.log" ||
