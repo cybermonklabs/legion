@@ -1958,11 +1958,30 @@ release render after it each roll the pods, by the same depends-on order, also w
 grants change no deny: a reload proves neither that every server took the held grants nor that it
 gave them back.
 
+`syncAlways` is the sixth exception.
+nats-server 2.15.4 refuses a whole reload that adds or removes `sync_interval: always`, logging `config reload not supported for SyncAlways` (`server/reload.go:2680-2689`).
+The hub therefore writes the annotation `envoy-infra.sjawhar.dev/sync-interval: always` on its pods only while the input is true, so turning it on or off rolls the pods, by the same depends-on order as the session user's roll ([Synced writes](#synced-writes)).
+
 A change of a user's allow alone, or of the name of a user with no deny, leaves the lines, the
 digest and the pods as they were, and the reloader applies it. A
 `gcp:NatsHub` needs none of this: its configuration is the instance template's `user-data`
 (`gcp/natshub.go:807`), and the group replaces its VM on a new template (`PROACTIVE`, `REPLACE`,
 `RECREATE`: `gcp/natshub.go:834-840`), so any configuration change restarts its server already.
+
+### Synced writes
+
+`syncAlways: true` sets JetStream's `sync_interval: always` on every server of the hub.
+Unset or `false`, the hub renders no `sync_interval`, and nats-server syncs its files to disk every 2 minutes.
+
+- Without it, an acknowledged write survives the crash of a server's process.
+  A server whose machine fails can lose what it wrote since its last sync.
+- With it, a server syncs each write of a replicated store's Raft log to disk: the leader before it sends the write, a follower before it answers.
+  So an acknowledged write to a store of three copies is on disk on two of the three servers, and survives the failure of one server's machine.
+- It makes every write slower.
+- On a hub with more than one server, turn it on only with a nats-server build that repairs the truncate at a start after a kill.
+  The releases of `sjawhar/nats-server` up to `release-v2.15-2026-12-30.1` don't.
+
+A change of the input restarts the hub's pods one at a time ([A reload, not a replacement](#a-reload-not-a-replacement)).
 
 ### The account layout
 
