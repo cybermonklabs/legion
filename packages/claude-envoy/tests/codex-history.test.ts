@@ -659,14 +659,12 @@ test("the live view keeps no more of a result it may redraw as failed than a fra
       ]
     }).flat()
     await writeFile(path, rollout(lines))
-    Bun.gc(true)
-    const before = heapStats().heapSize
     const host = viewer()
     try {
       await host.watch()
       await host.follow(path, join(directory, "inbox"))
       Bun.gc(true)
-      return heapStats().heapSize - before
+      return heapStats().heapSize
     } finally {
       await host.stop()
     }
