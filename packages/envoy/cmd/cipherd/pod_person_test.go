@@ -393,6 +393,144 @@ func TestManagedPersonPodRenewalRechecksTheGuardAfterTheEnrollmentRowWait(t *tes
 	}
 }
 
+// TestManagedPersonPodRenewalLetsGoOfTheRowWhenItsCheckStalls: a managed Pod's renewal stalls,
+// after its lease write and before COMMIT, in a refresh of the broker's token for the worker,
+// which ignores the renewal's context. A transaction that takes the enrollment's row for share,
+// as a request's creation does, must have the row within 10s of the stall while the renewal is
+// still stalled, so the database, not the renewal, let go of the row. The renewal must then
+// answer an error, leaving the lease and the token ratchet as they were. Once the refresh no
+// longer stalls, the Pod renews again.
+func TestManagedPersonPodRenewalLetsGoOfTheRowWhenItsCheckStalls(t *testing.T) {
+	t.Parallel()
+	b := startManagedPersonPodBroker(t, nil)
+	var armed atomic.Bool
+	var stalledAt time.Time
+	stalled, released := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(released) })
+	t.Cleanup(release)
+	b.google.mu.Lock()
+	b.google.expiry = func(path string) time.Time {
+		if !strings.Contains(path, podPersonClusterReader) {
+			return time.Now().Add(time.Hour)
+		}
+		if armed.CompareAndSwap(true, false) {
+			stalledAt = time.Now()
+			close(stalled)
+			<-released
+		}
+		return time.Now()
+	}
+	b.google.mu.Unlock()
+	pod := b.enrol(b.oldToken, b.live.podUID)
+	renewPath := "/v1/enrollments/" + pod.enrollmentID + "/renew"
+	body, err := json.Marshal(map[string]string{"pod_token": b.oldToken})
+	if err != nil {
+		t.Fatal(err)
+	}
+	db := connectToBroker(t, b.databaseURL)
+	monitor := connectToBroker(t, b.databaseURL)
+	var timeouts []string
+	if err := monitor.QueryRow(t.Context(), `select array[current_setting('transaction_timeout'), current_setting('idle_in_transaction_session_timeout'), current_setting('statement_timeout')]`).Scan(&timeouts); err != nil {
+		t.Fatalf("read the timeouts the broker's database gives a session: %v", err)
+	}
+	if !slices.Equal(timeouts, []string{"0", "0", "0"}) {
+		t.Fatalf("the broker's database gives a session the transaction, idle-in-transaction and statement timeouts %q; want none, so that only the renewal's own limit can end its session", timeouts)
+	}
+	type held struct {
+		lease   time.Time
+		ratchet *time.Time
+	}
+	read := func() held {
+		var row held
+		if err := monitor.QueryRow(t.Context(), `select lease_expires_at, pod_token_renewed_at from enrollments where id=$1`, pod.enrollmentID).Scan(&row.lease, &row.ratchet); err != nil {
+			t.Fatalf("read the enrollment's lease and token ratchet: %v", err)
+		}
+		return row
+	}
+	before := read()
+	proofHeader, err := proof.Sign(pod.key, pod.enrollmentID, http.MethodPost, b.base+renewPath, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	type renewed struct {
+		status int
+		body   []byte
+		err    error
+	}
+	armed.Store(true)
+	done := make(chan renewed, 1)
+	go func() {
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, b.base+renewPath, bytes.NewReader(body))
+		if err != nil {
+			done <- renewed{err: err}
+			return
+		}
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("Proof", proofHeader)
+		answer, err := brokerHTTP.Do(request)
+		if err != nil {
+			done <- renewed{err: err}
+			return
+		}
+		defer answer.Body.Close()
+		payload, err := io.ReadAll(answer.Body)
+		done <- renewed{answer.StatusCode, payload, err}
+	}()
+	var early renewed
+	if !testwait.Until(t, "the renewal to stall in a refresh of the broker's token for the worker, or to answer", func() (bool, bool) {
+		select {
+		case <-stalled:
+			return true, true
+		case early = <-done:
+			return false, true
+		default:
+			return false, false
+		}
+	}) {
+		t.Fatalf("the renewal answered %d %s, error %v before it refreshed the broker's token for the worker; want it to stall in that refresh", early.status, early.body, early.err)
+	}
+	waiter, err := db.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = waiter.Rollback(context.Background()) })
+	if _, err := waiter.Exec(t.Context(), `select set_config('lock_timeout', '0', true), set_config('statement_timeout', '0', true)`); err != nil {
+		t.Fatalf("lift the waiter's own timeouts: %v", err)
+	}
+	waited := make(chan error, 1)
+	go func() {
+		_, err := waiter.Exec(t.Context(), `select 1 from enrollments where id=$1 for share`, pod.enrollmentID)
+		waited <- err
+	}()
+	taken, proceeded := testwait.Within(waited, time.Until(stalledAt.Add(10*time.Second)))
+	if !proceeded {
+		t.Fatalf("a transaction that takes the enrollment's row for share still waited %s after the renewal stalled in a refresh of the broker's token for the worker; want it to have the row within 10s of the stall, the renewal's limit on holding the row plus a margin",
+			time.Since(stalledAt).Round(time.Millisecond))
+	}
+	if taken != nil {
+		t.Fatalf("take the enrollment's row for share: %v", taken)
+	}
+	select {
+	case early = <-done:
+		t.Fatalf("the renewal answered %d %s, error %v before the waiter had the row; want it still stalled in the refresh, so that the database let go of the row", early.status, early.body, early.err)
+	default:
+	}
+	if err := waiter.Rollback(t.Context()); err != nil {
+		t.Fatalf("roll the waiter back: %v", err)
+	}
+	release()
+	got := testwait.Receive(t, "the renewal that stalled", done)
+	after := read()
+	ratchetKept := (after.ratchet == nil) == (before.ratchet == nil) && (after.ratchet == nil || after.ratchet.Equal(*before.ratchet))
+	if got.err != nil || got.status == http.StatusOK || !after.lease.Equal(before.lease) || !ratchetKept {
+		t.Fatalf("the renewal that stalled answered %d %s, error %v, and moved the lease from %s to %s and the token ratchet from %v to %v; want an error answer and both unchanged",
+			got.status, got.body, got.err, before.lease, after.lease, before.ratchet, after.ratchet)
+	}
+	if status, answer := b.signed(pod, renewPath, map[string]string{"pod_token": b.oldToken}); status != http.StatusOK || !read().lease.After(before.lease) {
+		t.Fatalf("the renewal once the refresh no longer stalls answered %d %s; want 200 and a later lease", status, answer)
+	}
+}
+
 func TestManagedPersonPodOrdinaryNamespaceEnrollment(t *testing.T) {
 	t.Parallel()
 	t.Run("person", func(t *testing.T) { ordinaryNamespaceEnrollment(t, "", false) })
@@ -918,6 +1056,7 @@ type managedPersonPodBroker struct {
 	live                       managedFixture
 	oldToken, replacementToken string
 	tokens                     *sync.Map
+	google                     *fakeGoogle
 }
 
 func startManagedPersonPodBroker(t *testing.T, rows []memory.Secret, extraEnv ...string) managedPersonPodBroker {
@@ -1006,7 +1145,7 @@ func startManagedPersonPodBrokerWithCutover(t *testing.T, legacyCutover *time.Ti
 	return managedPersonPodBroker{
 		podBroker: podBroker{t: t, base: "http://" + broker.Addr, issuer: issuer, key: clusterKey, audience: personPodAudience},
 		process:   broker, secrets: secrets, databaseURL: databaseURL, state: state, live: live,
-		oldToken: oldToken, replacementToken: replacementToken, tokens: tokens,
+		oldToken: oldToken, replacementToken: replacementToken, tokens: tokens, google: google,
 	}
 }
 
