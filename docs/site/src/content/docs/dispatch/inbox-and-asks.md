@@ -522,6 +522,14 @@ options is left and the box holds your text, **Answer** stays refused until you 
 change the text, so the edit never sends your answer in one press. If someone answered or closed
 the ask before you, the card says so and offers no retry.
 
+Where Dispatch refuses an answer, a question back or a reply for any other reason, the card gives
+Dispatch's reason and keeps your pick and your text, with **Retry** where sending the same words
+again can work.
+
+In the Inbox's right column, an ask written in a document opens with that document under its
+question. If Dispatch cannot read the document, the card says it could not open it, with **Retry**,
+and still takes your answer.
+
 ### The card's other actions
 
 The left half of one button is the card's action.

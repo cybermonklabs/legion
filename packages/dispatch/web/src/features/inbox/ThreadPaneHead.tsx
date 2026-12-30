@@ -43,6 +43,7 @@ function RowThreadHead({
       key={thread.thread_id}
       kind={threadType(thread)}
       mark={mark}
+      ofAsk={thread.kind === "ask"}
       openPage={threadPagePath({ sectionBlockId, thread })}
       opening={opening}
       owner={row.kind === "agent" ? { session: row.session } : threadOwner(row)}

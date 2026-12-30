@@ -17,6 +17,7 @@ import { artifactQueryOptions, artifactReviewsQuery, whoAmIQuery } from "../../a
 import type { Artifact, ArtifactReview, AskApproval, InboxRow } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { QueryError } from "../../components/QueryError";
+import { StripMeasure } from "../../components/strip-text";
 import { pagePaneBg } from "../../theme/classes";
 import { pageMutedText } from "../../theme/shell-classes";
 import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
@@ -48,7 +49,7 @@ import { InboxOpenContext, type InboxOpenTiming, useInboxOpenResult } from "./in
 import { type InboxListRow, rowApprovalGate, rowId } from "./list-row";
 import { DocumentLoading, DocumentPane, PaneFrame, useSettledOnDocument } from "./PaneDocument";
 import { holdSection, type SectionHold } from "./pane-placement";
-import { ApprovalLines, askPagePath } from "./ReadingPaneHead";
+import { ApprovalLines, askPagePath, waitingRequestLead } from "./ReadingPaneHead";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { isUnassigned } from "./sections";
 import { ThreadPane } from "./ThreadPane";
@@ -209,6 +210,8 @@ function markedWords(
     : `${named}: ${counted(approved)}`;
 }
 
+const NEXT_CHANGE = "Next change";
+
 function MarkingLine({
   changes,
   mark,
@@ -250,19 +253,30 @@ function MarkingLine({
       </div>
     );
   }
+  const offered = onNextChange !== undefined;
+  const against = mark.read === "settled" ? mark.approved?.version : undefined;
+  const mayOffer = offered || (against !== undefined && against !== version);
   return (
     <p
       // biome-ignore lint/plugin/literal-style: the change line stands at z-[5], over the document's own positioned blocks and under the head's first line (z-10), whose menus must open over it
-      className={`mb-2 flex flex-wrap items-center gap-x-2 text-xs ${pageMutedText} ${onNextChange === undefined ? "" : `sticky top-[var(--pane-head-line,0px)] z-[5] py-1 ${pagePaneBg}`}`}
+      className={`mb-2 flex items-center gap-x-2 text-xs ${pageMutedText} ${mayOffer ? "min-h-9 touch-floor:min-h-11" : ""} ${offered ? `sticky top-[var(--pane-head-line,0px)] z-[5] ${pagePaneBg}` : ""}`}
       data-approval-marking=""
-      data-pane-stuck-line={onNextChange === undefined ? undefined : ""}
+      data-pane-stuck-line={offered ? "" : undefined}
     >
-      {markedWords(name, version, mark, counted)}
-      {onNextChange === undefined ? null : (
-        <Button onClick={onNextChange} variant="ghost">
-          Next change
-        </Button>
-      )}
+      <span className="min-w-0 break-words">{markedWords(name, version, mark, counted)}</span>
+      {mayOffer ? (
+        <span className="inline-grid shrink-0 *:col-start-1 *:row-start-1">
+          <StripMeasure
+            className="whitespace-nowrap border-x border-transparent px-3 text-sm font-medium"
+            text={NEXT_CHANGE}
+          />
+          {offered ? (
+            <Button onClick={onNextChange} variant="ghost">
+              {NEXT_CHANGE}
+            </Button>
+          ) : null}
+        </span>
+      ) : null}
     </p>
   );
 }
@@ -489,6 +503,7 @@ function ApprovalBody({
             afterDocument={approval.artifact_id}
             documents={failed ? undefined : documents}
             gate={gate}
+            waitingLead={waitingRequestLead(ask, documents)}
           />
         }
         ask={ask}
@@ -497,7 +512,7 @@ function ApprovalBody({
           <div data-inbox-approval-content="">
             <ApprovalDocumentFloor per={ask.id} settled={pickLanded || pickFailed}>
               {onPhone && documents.length > 1 ? (
-                <div className="mb-3 flex flex-wrap empty:hidden">
+                <div className="mb-3 flex flex-wrap">
                   <RequestAwaits documents={documents} />
                 </div>
               ) : null}

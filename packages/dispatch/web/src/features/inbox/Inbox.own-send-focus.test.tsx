@@ -101,7 +101,7 @@ test("a later refused Retry of an older question back does not inherit an Answer
       await refusal.promise.catch(() => undefined);
     });
     const alert = await card.findByRole("alert");
-    expect(alert).toHaveTextContent("Could not send your clarification.");
+    expect(alert).toHaveTextContent("Dispatch refused this comment.");
     await user.click(card.getByRole("radio", { name: "Ship" }));
     await user.clear(card.getByLabelText("Your answer"));
     await user.click(card.getByRole("button", { name: "Answer" }));
@@ -131,7 +131,7 @@ test("a later refused Retry of an older question back does not inherit an Answer
     await afterFrameAndTasks();
     await afterFrameAndTasks();
     expect(rowIds()).toEqual([first.id, second.id]);
-    expect(card.getByRole("alert")).toHaveTextContent("Could not send your clarification.");
+    expect(card.getByRole("alert")).toHaveTextContent("Dispatch refused this comment again.");
     expect(card.getByRole("button", { name: "Retry" })).toBeInTheDocument();
     expect(field).toHaveFocus();
     expect(createComment.mock.calls.map(([issue, input]) => [issue, input])).toEqual([

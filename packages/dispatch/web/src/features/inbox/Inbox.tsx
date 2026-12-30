@@ -235,7 +235,7 @@ import {
   withRemembered,
 } from "./remembered-view";
 import { ReadingPane } from "./ReadingPane";
-import { ApprovalLines, askPagePath } from "./ReadingPaneHead";
+import { ApprovalLines, askPagePath, waitingRequestLead } from "./ReadingPaneHead";
 import {
   INBOX_REPLY_BOX,
   PANE_SCROLLER_SELECTOR,
@@ -588,7 +588,9 @@ const InboxCardRow = memo(function InboxCardRow({
         <AskCard
           approvalAwaits={ask.approval === undefined || requestAwaitsDecision(requestDocuments)}
           approvalState={
-            gate === undefined || gate.length === 0 ? undefined : <ApprovalLines gate={gate} />
+            gate === undefined || gate.length === 0 ? undefined : (
+              <ApprovalLines gate={gate} waitingLead={waitingRequestLead(ask, requestDocuments)} />
+            )
           }
           ask={ask}
           head={{

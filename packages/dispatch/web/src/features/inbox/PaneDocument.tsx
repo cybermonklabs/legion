@@ -1,5 +1,5 @@
 import { foldAnchor } from "@legion/proof-editor/fold-anchor";
-import { useQuery } from "@tanstack/react-query";
+import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Component,
   type ReactNode,
@@ -15,6 +15,7 @@ import { artifactQueryOptions, issueQuery, whoAmIQuery } from "../../api/queries
 import type { Artifact, AuthenticatedUser } from "../../api/types";
 import { ARM_ON_PRESS, focusLost, focusNoScroll } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { QueryError } from "../../components/QueryError";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "../doc/block-id";
 import {
@@ -173,8 +174,14 @@ export interface DocumentAtBlock {
   readonly sectionBlockId: string | undefined;
   readonly showsDocument: boolean;
   readonly releasePlacement: () => void;
+  readonly retry: () => void;
+  readonly retrying: boolean;
   readonly skipToBlock: () => void;
   readonly user: AuthenticatedUser | undefined;
+}
+
+function failedUnread(read: Pick<UseQueryResult, "data" | "isFetched">): boolean {
+  return read.isFetched && read.data === undefined;
 }
 
 function useDocumentAtBlock({
@@ -216,7 +223,7 @@ function useDocumentAtBlock({
   const artifact = artifactQuery.data;
   const [unavailable, setUnavailable] = useState<string | undefined>(undefined);
   const failed =
-    artifactQuery.isLoadingError || textQuery.isLoadingError || unavailable === artifactId;
+    failedUnread(artifactQuery) || failedUnread(textQuery) || unavailable === artifactId;
   const showsDocument = !failed && artifact !== undefined;
 
   useEffect(() => {
@@ -296,6 +303,16 @@ function useDocumentAtBlock({
     }
   }, [blockId]);
 
+  const queryClient = useQueryClient();
+  const retry = () => {
+    setUnavailable(undefined);
+    void queryClient.refetchQueries({
+      predicate: ({ state }) => state.status === "error",
+      queryKey: ["artifact", artifactId],
+      type: "active",
+    });
+  };
+
   const releasePlacement = useCallback(() => {
     placement.current?.hold.release();
     cancelBlockScroll();
@@ -309,7 +326,11 @@ function useDocumentAtBlock({
     isClosed: issue.data !== undefined && issue.data.closed_at !== null,
     onUnavailable: () => setUnavailable(artifactId),
     releasePlacement,
-    ready: settled && artifact !== undefined && user !== undefined && textQuery.data !== undefined,
+    ready:
+      failed ||
+      (settled && artifact !== undefined && user !== undefined && textQuery.data !== undefined),
+    retry,
+    retrying: artifactQuery.isFetching || textQuery.isFetching,
     scroller,
     sectionBar,
     sectionBlockId,
@@ -412,27 +433,33 @@ export function DocumentPane({
     openAt,
   });
   const { artifact, blockFound, failed, user } = document;
+  const saysUnread = failed && hostedBlockId !== undefined;
   const fallsBack =
-    failed ||
+    (failed && !saysUnread) ||
     (blockFound === false && (anchoredThread !== undefined || hostedBlockId !== undefined));
 
   const body = (): ReactNode => {
     if (fallsBack) {
       return fallback;
     }
-    const drawn =
-      !document.ready || artifact === undefined || user === undefined ? (
-        <DocumentLoading name={loadingName} />
-      ) : (
-        <PaneDocument
-          anchoredThread={anchoredThread}
-          artifact={artifact}
-          document={document}
-          hostedBlockId={hostedBlockId}
-          onAskAnswered={onAskAnswered}
-          user={user}
-        />
-      );
+    const drawn = saysUnread ? (
+      <QueryError
+        message={`Could not open ${artifact?.name ?? loadingName}.`}
+        onRetry={document.retry}
+        retrying={document.retrying}
+      />
+    ) : !document.ready || artifact === undefined || user === undefined ? (
+      <DocumentLoading name={loadingName} />
+    ) : (
+      <PaneDocument
+        anchoredThread={anchoredThread}
+        artifact={artifact}
+        document={document}
+        hostedBlockId={hostedBlockId}
+        onAskAnswered={onAskAnswered}
+        user={user}
+      />
+    );
     const wrapped = around === undefined ? drawn : around(drawn, document);
     return paneBody === undefined ? (
       wrapped

@@ -1,16 +1,19 @@
+// Package inboxsql holds the SQL fragments the Inbox's one read (package inbox) and the older reads
+// of package api share: which threads are a person's and which agent conversations hold a reply for
+// them. Both read through these fragments, so the two cannot drift.
 package inboxsql
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 // ReplyIsNotOpenAskFor excludes the thread of an ask already listed for its recipient.
 func ReplyIsNotOpenAskFor(thread, login string) string {
 	return `not exists (
-		select 1 from asks a` + AskedOfPersonJoins + `
-		where a.id = ` + thread + ` and ` + InboxOpenAsk + `
-		  and ` + AskedOfPersonExpression + ` = ` + login + `
+		select 1 from ` + askrows.Judged(askrows.ID, askrows.Open, askrows.IssueOpen, askrows.Person) + ` a
+		where a.id = ` + thread + ` and a.open and a.issue_open and a.person = ` + login + `
 	  )`
 }
 
@@ -43,14 +46,14 @@ var (
 )
 
 // MyRepliesPageRestFor is what every state selects over the rows the cut kept. The unread count
-// reads an ask's answer as a write in its thread as the ask's node holds it (asks.NodeAnswererOf,
-// asks.NodeAnsweredAtOf), as every read of an answer reads it (R3). A row carries the priority its
+// reads an ask's answer as a write in its thread as the ask's node holds it (askrows.AnsweredBy,
+// askrows.AnsweredAt), as every read of an answer reads it. A row carries the priority its
 // issue resolves to and its source beside the issue's own (refs.IssuePriorityTerms), climbed once
 // for the page from the issues of its rows (`subjects`), never once per row. The subjects keep the
 // issue of every row, an issue twice where two of its threads are on the page: the terms answer
 // one row per issue whatever they start from, and a distinct here is a sort the planner may put
 // over the page, which no Reply read may make (replies_plan_test.go). An ask's thread carries its
-// ask's type (AskThreadTypeOf). The subject and newest write resolve against documents for
+// ask's type (askrows.Type). The subject and newest write resolve against documents for
 // the reader whose credential param binds.
 func MyRepliesPageRestFor(param string) string {
 	return `
@@ -67,7 +70,7 @@ func MyRepliesPageRestFor(param string) string {
 	)
 	select p.thread_id::text, p.kind,
 	       case p.kind
-	         when 'ask' then ` + AskItemRefExpression + `
+	         when 'ask' then ` + askrows.ItemRoute + `
 	         when 'comment' then case
 	           when i.key is not null then '/issues/' || i.key || '/comments/' || p.thread_id::text
 	           else '/projects/' || ar.project_key || '/documents/' || ar.slug || '?comment=' || p.thread_id::text
@@ -104,8 +107,8 @@ func MyRepliesPageRestFor(param string) string {
 	-- person may dismiss any thread they wrote in (PATCH /api/v2/me/marks/thread/{id} under the
 	-- version GET of that mark answers), and a row's reply time is never null.
 	left join lateral (
-		select a.id, a.question, a.anchor, a.created_at, a.author, ` + AskThreadTypeOf("a") + ` as ask_type
-		from asks a where p.kind = 'ask' and a.id = p.thread_id
+		select a.id, a.question, a.anchor, a.created_at, a.author, a.type as ask_type
+		from ` + askrows.Judged(askrows.ID, askrows.Question, askrows.Anchor, askrows.CreatedAt, askrows.Author, askrows.Type) + ` a where p.kind = 'ask' and a.id = p.thread_id
 		offset 0
 	) a on true
 	left join lateral (
@@ -140,10 +143,9 @@ func MyRepliesPageRestFor(param string) string {
 			select c.created_at, c.author from comments c
 			where p.kind = 'ask' and c.ask_id = p.thread_id
 			union all
-			select ` + asks.NodeAnsweredAtOf("ac") + `,
-			       jsonb_build_object('kind', 'user', 'id', ` + asks.NodeAnswererOf("ac") + `)
-			from asks ac
-			where p.kind = 'ask' and ac.id = p.thread_id and ` + asks.NodeAnswererOf("ac") + ` is not null
+			select ac.answered_at, jsonb_build_object('kind', 'user', 'id', ac.answered_by)
+			from ` + askrows.Judged(askrows.ID, askrows.AnsweredAt, askrows.AnsweredBy) + ` ac
+			where p.kind = 'ask' and ac.id = p.thread_id and ac.answered_by is not null
 			union all
 			select c.created_at, c.author from comments c
 			where p.kind = 'comment' and (c.id = p.thread_id or c.reply_to = p.thread_id)
@@ -159,4 +161,10 @@ func MyRepliesPageRestFor(param string) string {
 	left join issues i on i.key = p.issue_key
 	` + refs.IssuePriorityJoin + `
 	left join artifacts ar on ar.id = p.artifact_id`
+}
+
+// ThreadVisible limits a stored thread to projects the viewer can read. Use the project of the
+// thread itself for reads and for read or dismissal selectors.
+func ThreadVisible(project, viewer string) string {
+	return access.ProjectClause(project, viewer)
 }

@@ -478,7 +478,7 @@ test("an options-only answer the server refuses keeps its question in the column
     await card.getByRole("radio", { exact: true, name: "Ledger first" }).click();
     await card.getByRole("button", { exact: true, name: "Answer" }).click();
 
-    await expect(card.getByRole("alert")).toContainText("Could not save your answer.");
+    await expect(card.getByRole("alert")).toContainText("expected_edited_at is required");
     await expect(card.getByRole("alert").getByRole("button", { name: "Retry" })).toBeVisible();
     await expect(block).toContainText(DECISION_QUESTION);
     await expect(page).toHaveURL(inboxAt(seed.decisionAskId));
@@ -1477,9 +1477,10 @@ test("an approval whose Verification changed since its request is approved from 
       );
 
       const specLine = head.locator("[data-inbox-approval-line] [data-inbox-approval-state]");
-      await expect(specLine, "the card's approval line does not show the approved spec").toHaveText(
-        "Approved v1"
-      );
+      await expect(
+        specLine,
+        "the card's approval line does not show that the request waits"
+      ).toHaveText("Awaiting approval");
       await (await openCardMore(head)).locator("[data-ask-reviews]").click();
       const reviews = page.getByRole("dialog", { name: "Reviews" });
       await expect(reviews, "More's Reviews does not open the Reviews dialog").toBeVisible();

@@ -72,7 +72,7 @@ export function answerFailure(
         };
     }
   }
-  return { message: "Could not save your answer.", retryable: true };
+  return { message: apiErrorMessage(error, "Could not save your answer."), retryable: true };
 }
 
 export function clarificationFailure(clarification: {
@@ -84,6 +84,6 @@ export function clarificationFailure(clarification: {
       clarification,
       ASK_FORM_WORDS.stopped.clarification,
       ASK_FORM_WORDS.stopped.clarification_done
-    ) ?? ASK_FORM_WORDS.clarification_failed
+    ) ?? apiErrorMessage(clarification.error, ASK_FORM_WORDS.clarification_failed)
   );
 }
