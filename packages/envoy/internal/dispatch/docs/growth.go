@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"sync"
 
+	"github.com/reearth/ygo/crdt"
+
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
