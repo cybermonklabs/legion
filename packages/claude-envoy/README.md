@@ -737,7 +737,7 @@ LEGION_TEST_CODEX=/path/to/codex bun test --parallel=2 --timeout=150000 --preloa
 ```
 
 `scripts/check-codex-shared.sh <case>` runs the shared app-server checks with pinned Codex binaries.
-In CI, `bun_test_codex_shared_<case>` runs four of them, `delivered`, `isolated`, `listed` and `stopped`, on the version in `.codex-pin`; `BUILD.bazel` says why the script alone runs the others.
+In CI, `bun_test_codex_shared_<case>` runs four of them, `delivered`, `isolated`, `listed` and `stopped`, on the version in `.codex-pin`. The script alone runs the others.
 Set `LEGION_TEST_PG_DSN` to a test Postgres server.
 The check creates and drops its own database through the shared Dispatch fixture.
 Before the first case it builds natsd, fixturebuckets, the listener and the Dispatch server from this checkout, and the plugin from the plugin source, and hands their directories to each case's `bun test` as `LEGION_ENVOY_STACK_BIN` and `LEGION_TEST_CODEX_SHARED_PLUGIN`, so no case's 60 s setup bound counts a build.

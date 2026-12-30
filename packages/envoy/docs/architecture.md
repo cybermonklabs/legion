@@ -1869,7 +1869,7 @@ An overlap between leased pods can last a few seconds after the lease's bucket w
 Both then handle the durable's messages, and both relay.
 A relay start that finds a message awaiting acknowledgement while the other relay's pull request waits makes the session's consumer again at its acknowledgement floor, which ends the other relay's pull.
 So the two can take the consumer from each other, send waiting messages again and change their arrival order.
-The session's plugin drops repeats by message identity.
+The session's bounded delivery ledger drops repeats by message identity.
 
 A change from owned to not owned also sets a loss latch beside the changed flag: a repeated `false` sets no second loss, and a later `true` does not clear it.
 The relay loop, once it has checked that the listener is not stopping, takes and clears the latch with its batch of notices.
