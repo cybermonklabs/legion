@@ -660,7 +660,14 @@ export function AskBody({
                 type="submit"
                 wordsMark={marks?.pageChrome}
               >
-                {ASK_APPROVAL_WORDS.send_changes}
+                {inFoot ? (
+                  <>
+                    {ASK_APPROVAL_WORDS.send_changes_short}
+                    <span className="max-md:sr-only">{ASK_APPROVAL_WORDS.send_changes_rest}</span>
+                  </>
+                ) : (
+                  ASK_APPROVAL_WORDS.send_changes
+                )}
               </RefusableButton>
               {menu.splitButton({ look: "card", menuOnly: true })}
             </>
