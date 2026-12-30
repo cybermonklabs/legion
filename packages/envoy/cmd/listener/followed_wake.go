@@ -226,7 +226,7 @@ func followedWakeRefusal(cfg listenerDeliveryHandlerConfig, project wakeProject,
 			if unread != nil {
 				return unread
 			}
-			return errFollowerMayNotRead
+			return nil
 		}
 	}
 	return nil
