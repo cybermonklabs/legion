@@ -125,6 +125,7 @@ func (l *launcher) serve(conn net.Conn) {
 				l.mu.Lock()
 			}
 			l.write(conn, asked.ID, answer)
+		case "$/cancel_request":
 		default:
 			l.t.Errorf("a viewer sent %s", asked.Method)
 		}
