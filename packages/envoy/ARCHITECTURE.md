@@ -801,6 +801,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A list, its position and stay, its answer gap and its loss notices cross the host boundary in one durable save, so a restart cannot keep the replacement list while losing its warning.
   The host supplies the saved start of possible missing mail before mail opens; a later heartbeat cannot narrow a loss that is already open.
   The host marks a waiting follow whose topic it had before, and the library uses that mark up only in the save that tells the agent of the loss, so a topic lost with its list is told also where no saved list proves it.
+  The repeats of one list call are one call: the first answer that settles anything ends it, whichever of them it answers, and settles only what that one carried.
+  So the loop hands on the answer to each of them until the call is over, and one that it gives up counts as answered with nothing.
+  That a list was lost is a mark of the library alone: it has the host save the mark before it asks for the topics or sends them, and ends it with a word of its own once the session's own mailbox has been read to its end, or together with the gap that the list's answer names.
+  No other save ends it, since a crash after such a save would leave the agent without the topics that collected nothing.
   Only a heartbeat that confirms the host's saved number and write advances the evidence times, since fan-out may not yet have read a newly stored list.
 
 - `attributiontext` owns the public pull-request attribution inputs that Dispatch reads.

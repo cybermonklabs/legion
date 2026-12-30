@@ -164,7 +164,7 @@ func TestFollows_FO4_TheHostKnowsFewerTopics(t *testing.T) {
 		w := newFollowWorld()
 		w.disk.saved = followed{}
 		w.core.known, w.core.latest = followed{}, followed{}
-		w.plays(t, "the service has no list any more", "the list is answered", "the host knows no list")
+		w.plays(t, "the service has no list any more", "the list is answered", "the host saves", "the host knows no list")
 		w.sees(t, "start", "gone")
 		if !slices.Equal(w.calls[:2], []string{"start", "start, whole []"}) {
 			t.Errorf("the calls are %q, want an empty whole list once the host has saved that its follows are gone", w.calls)
@@ -174,7 +174,7 @@ func TestFollows_FO4_TheHostKnowsFewerTopics(t *testing.T) {
 		t.Parallel()
 		w := newFollowWorld()
 		w.disk.saved = followed{}
-		w.plays(t, "the service has no list any more", "the list is answered", "the host knows no list", "the program starts again", "the list is answered", "the host knows no list")
+		w.plays(t, "the service has no list any more", "the list is answered", "the host saves", "the host knows no list", "the program starts again", "the list is answered", "the host knows no list")
 		w.sees(t, "start; start", "gone; gone")
 	})
 }
@@ -182,7 +182,7 @@ func TestFollows_FO4_TheHostKnowsFewerTopics(t *testing.T) {
 func TestFollows_FO6_TwoWholeLists(t *testing.T) {
 	t.Parallel()
 	w := newFollowWorld()
-	w.plays(t, "the service has no list any more", "the list is answered", "the host gives its list")
+	w.plays(t, "the service has no list any more", "the list is answered", "the host saves", "the host gives its list")
 	w.has, w.topics, w.wants[topicB], w.wholeWanted = true, []string{topicB}, true, false
 	w.plays(t, "the list is answered")
 	if w.air != nil {
@@ -252,7 +252,7 @@ func TestFollows_TheHostIsAskedForItsListOnceItHasSaved(t *testing.T) {
 func TestFollows_FO9_AnEarlierHeartbeatShowsNoList(t *testing.T) {
 	t.Parallel()
 	w := newFollowWorld()
-	w.plays(t, "the service has no list any more", "a heartbeat goes out", "the list is answered", "the host gives its list", "the list is answered", "the heartbeat is answered")
+	w.plays(t, "the service has no list any more", "a heartbeat goes out", "the list is answered", "the host saves", "the host gives its list", "the list is answered", "the heartbeat is answered")
 	w.sees(t, "start; start, whole [c]", "followed c")
 }
 
@@ -365,7 +365,7 @@ func TestFollows_FO17_ATopicThatCannotBeJudged(t *testing.T) {
 
 	w = newFollowWorld()
 	w.unjudged[topicC] = true
-	w.plays(t, "the service has no list any more", "the list is answered", "the host gives its list", "the list is answered", "the host saves")
+	w.plays(t, "the service has no list any more", "the list is answered", "the host saves", "the host gives its list", "the list is answered", "the host saves")
 	if !w.core.listed {
 		t.Error("a topic of the whole list that cannot be judged holds up the sign-in")
 	}
@@ -388,7 +388,7 @@ func TestFollows_FO19_TheWholeListIsTooLong(t *testing.T) {
 	w := newFollowWorld()
 	w.disk.saved.topics = []string{topicC, topicA, topicB}
 	w.wants[topicA], w.wants[topicB], w.room = true, true, 2
-	w.plays(t, "the service has no list any more", "the list is answered", "the host gives its list", "the list is answered", "the host saves")
+	w.plays(t, "the service has no list any more", "the list is answered", "the host saves", "the host gives its list", "the list is answered", "the host saves")
 	w.sees(t, "start; start, whole [c a b]", "followed c; followed a; refused b: list_full")
 	w.follows(t, topicA, true)
 	w.follows(t, topicB, false)
@@ -644,7 +644,7 @@ func TestFollows_FO29_AnswerGapAndMarkAreOneSave(t *testing.T) {
 			for w.news != nil {
 				w.saves()
 			}
-			w.core.listWasAsked = true
+			w.core.listWasAsked, w.core.recoveries, w.core.recovering = true, 1, 1
 			w.core.owes = followNeed{true, w.core.calls}
 			r := w.core.next(w.now).list
 			if r == nil {
@@ -657,12 +657,12 @@ func TestFollows_FO29_AnswerGapAndMarkAreOneSave(t *testing.T) {
 			if n == nil || n.list == nil || n.gap == nil || n.gap.GapID != g.GapID || !n.followsSlept || !n.listAskIsOver {
 				t.Fatalf("gap not atomic with adopted list and mark: %+v", n)
 			}
-			if !slices.Contains(w.core.mail().answerGaps, g.GapID) || w.core.mail().slept {
-				t.Fatal("pending answer gap not known, or page can end mark")
+			if !slices.Contains(w.core.mail().answerGaps, g.GapID) || !w.core.mail().slept {
+				t.Fatal("pending answer gap not known, or a new gap loses the mark")
 			}
-			w.core.firstPage(false, w.now)
-			if !w.core.listWasAsked {
-				t.Fatal("page cleared pending mark")
+			w.core.recordIsRead(true)
+			if len(w.core.news) != 1 {
+				t.Fatal("the closing word goes beside a pending answer gap")
 			}
 			w.core.isPutOff(n.number, w.now)
 			again := w.core.next(w.now.Add(5 * time.Second)).news
@@ -742,58 +742,6 @@ func TestFollows_LO12_SearchRecoveryBoundaries(t *testing.T) {
 		if w.wrong != "" {
 			t.Errorf("%v: %s; calls=%q heard=%q saved=%+v latest=%+v known=%+v", events, w.wrong, w.calls, w.heard, w.disk.saved, w.core.latest, w.core.known)
 		}
-	}
-}
-
-func TestFollows_FO5_ASecondRecoverySavesTheMarkAgain(t *testing.T) {
-	for _, stage := range []string{"marker", "whole", "host", "adoption"} {
-		t.Run(stage, func(t *testing.T) {
-			w := signsIn(t)
-			f := w.core
-			f.listWasAsked = true
-			switch stage {
-			case "marker":
-				has := f.latest
-				f.tell(followNews{listWasAsked: true, marker: &has})
-			case "whole":
-				f.sendsWhole(f.latest.topics, w.now)
-			case "host":
-				f.asksHost = true
-			case "adoption":
-				f.adoption = &followAdoption{result: &native.SessionListResult{List: &native.SessionList{SessionListBase: *f.base}}}
-				f.asksHost = true
-			}
-			f.sleptGapIsSaved(w.now)
-			if !f.listWasAsked {
-				t.Fatal("second recovery lost its in-memory mark")
-			}
-			d := f.next(w.now)
-			if d.news == nil || !d.news.listWasAsked || d.list != nil {
-				t.Fatalf("renewed mark must save before an unsent whole: %+v", d)
-			}
-			before := f.known
-			before.wasAsked = false
-			crashed := newFollows(followSearchLimits(), false, before, nil)
-			if crashed.listWasAsked {
-				t.Fatal("crash before renewed save invented durable mark")
-			}
-			f.isSaved(d.news.number, w.now)
-			before.wasAsked = true
-			crashed = newFollows(followSearchLimits(), false, before, nil)
-			if !crashed.listWasAsked {
-				t.Fatal("crash after renewed save lost durable mark")
-			}
-		})
-	}
-}
-
-func TestFollows_FO31_CompletionSaveStopsSleptBeforeItFinishes(t *testing.T) {
-	w := signsIn(t)
-	f := w.core
-	f.listWasAsked = true
-	f.firstPage(false, w.now)
-	if !f.listWasAsked || f.mail().slept {
-		t.Fatal("pending completion save tags an unrelated later gap")
 	}
 }
 

@@ -88,11 +88,9 @@ func TestFollows_FO6_WhatProvesThatATopicIsBack(t *testing.T) {
 					f := startsWith(t, saved, disk...)
 					if isWhole {
 						d := f.hearsAt(boxStart, native.SessionListResult{Status: native.SessionListStatusNoList, CameBy: answer.CameBy})
-						if d.asksHost {
+						if d = f.hasSaved(t, d); d.asksHost {
 							f.hostList([]followChange{c}, true, boxStart)
 							d = f.next(boxStart)
-						} else {
-							d = f.hasSaved(t, d)
 						}
 						if d.list == nil || !d.list.Whole {
 							t.Fatalf("after no_list %+v goes, want the whole list", d.list)
@@ -278,8 +276,8 @@ func TestFollows_EN3_TheEndNamesTheListOfALateAnswer(t *testing.T) {
 	for name, answer := range map[string]*native.SessionList{"a lower number": listIn("l1", 20, 0), "another log": listIn("l2", 40, 0), "another stay": listIn("l1", 40, 7)} {
 		t.Run(name, func(t *testing.T) {
 			base := listIn("l1", 30, 0).SessionListBase
-			f := startsWith(t, followed{at: &base, listID: "l1:30", topics: []string{topicC}, wasAsked: true})
-			f.end(boxStart)
+			f := startsWith(t, followed{at: &base, topics: []string{topicC}, wasAsked: true})
+			f.end(boxStart.Add(10 * time.Second))
 			d := f.hears(native.SessionListStatusChanged, answer)
 			if d.asksHost || d.news != nil || d.list == nil || d.list.End != answer.ListID {
 				t.Fatalf("after the end %+v goes, want the end of the list %s alone", d, answer.ListID)

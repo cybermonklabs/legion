@@ -244,11 +244,12 @@ func TestBox_RD3_APageWithoutProgress(t *testing.T) {
 	}{{stands, errNoProgress}, {other, errOtherStore}, {unnamed, errNoMailbox}} {
 		b := newBox(t)
 		b.start(40)
+		number, copies := b.number, slices.Clone(b.copies)
 		if _, err := b.page(run.page, &after, time.Time{}, b.holds); !errors.Is(err, run.want) {
 			t.Errorf("the page is read with %v, want %v", err, run.want)
 		}
-		if b.number != spotOf(40) || len(b.copies) != 0 {
-			t.Errorf("a page that cannot be read moved the number to %+v and left %+v", b.number, b.copies)
+		if b.number != number || !slices.Equal(b.copies, copies) {
+			t.Errorf("a page that cannot be read makes of %+v and %+v this: %+v and %+v", number, copies, b.number, b.copies)
 		}
 	}
 }
