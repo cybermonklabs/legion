@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -108,6 +109,16 @@ func (p *outcomesProof) session(t *testing.T, id string, rule listenertest.Rule,
 
 func outcomeSnapshot(t *testing.T, l *listenertest.Listener) outcomeCounts {
 	t.Helper()
+	ctx, cancel := liveRequestContext(t)
+	defer cancel()
+	counts, err := readOutcomes(ctx, l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return counts
+}
+
+func readOutcomes(ctx context.Context, l *listenertest.Listener) (outcomeCounts, error) {
 	series := []string{handoverReceiptsMetric, openReceiptsTotalMetric, openReceiptsMetric, awaitingReceiptMetric,
 		moveSeries(moveMachine), moveSeries(moveBinding), moveSeries("other"), refusalSeries("other"), expirySeries("other")}
 	for _, value := range deliveryOutcomeValues {
@@ -119,23 +130,30 @@ func outcomeSnapshot(t *testing.T, l *listenertest.Listener) outcomeCounts {
 	for _, value := range deliveryExpiryReasons {
 		series = append(series, expirySeries(value))
 	}
-	text := processMetrics(l.Port)(t)
+	text, err := readMetrics(ctx, l.Port)
+	if err != nil {
+		return nil, err
+	}
 	got := outcomeCounts{}
 	for _, key := range series {
 		value, exists := bodySeriesValue(text, key)
 		if !exists {
-			t.Fatalf("the listener serves no %s", key)
+			return nil, fmt.Errorf("the listener serves no %s", key)
 		}
 		got[key] = value
 	}
-	return got
+	return got, nil
 }
 
 func (p *outcomesProof) delta(t *testing.T, l *listenertest.Listener, before, want outcomeCounts) {
 	t.Helper()
 	published := []string{outcomeSeries(outcomeSent), outcomeSeries(outcomeRedelivered)}
+	ctx := testwait.ReadingContext(t)
 	testwait.Until(t, fmt.Sprintf("listener port %d's sent and redelivered to grow by %g and %g", l.Port, want[published[0]], want[published[1]]), func() (string, bool) {
-		now := outcomeSnapshot(t, l)
+		now, err := readOutcomes(ctx, l)
+		if err != nil {
+			return err.Error(), false
+		}
 		var short []string
 		for _, key := range published {
 			if grown := now[key] - before[key]; grown < want[key] {
@@ -181,8 +199,13 @@ func requireALineForEachCount(t *testing.T, l *listenertest.Listener) {
 	for _, value := range deliveryExpiryReasons {
 		series = append(series, expirySeries(value))
 	}
+	ctx := testwait.ReadingContext(t)
 	testwait.Until(t, fmt.Sprintf("listener port %d's envoy.delivery lines to name each outcome it counted since its start, once", l.Port), func() (string, bool) {
-		counted, lines := outcomeSnapshot(t, l), deliveryLineCounts(l)
+		counted, err := readOutcomes(ctx, l)
+		if err != nil {
+			return err.Error(), false
+		}
+		lines := deliveryLineCounts(l)
 		var differ []string
 		for _, key := range series {
 			if counted[key] != lines[key] {
@@ -199,10 +222,14 @@ func (p *outcomesProof) received(t *testing.T, l *listenertest.Listener, before 
 	type counts struct {
 		Frames int
 		Sent   float64
+		Err    error
 	}
+	ctx := testwait.ReadingContext(t)
 	return testwait.Until(t, fmt.Sprintf("the stand-in to receive every frame listener port %d counted sent", l.Port), func() (counts, bool) {
-		now := counts{Frames: stand.Frames(), Sent: processSeries(t, l, sent) - before[sent]}
-		return now, now.Sent == float64(now.Frames)
+		frames := stand.Frames()
+		total, err := readSeries(ctx, l, sent)
+		now := counts{Frames: frames, Sent: total - before[sent], Err: err}
+		return now, err == nil && now.Sent == float64(now.Frames)
 	}).Frames
 }
 
@@ -563,10 +590,7 @@ func (p *outcomesProof) stopSession(t *testing.T, id string, owed float64) {
 
 func awaitAtLeast(t *testing.T, l *listenertest.Listener, series string, want float64) float64 {
 	t.Helper()
-	return testwait.Until(t, fmt.Sprintf("%s on port %d to reach %g", series, l.Port, want), func() (float64, bool) {
-		got := processSeries(t, l, series)
-		return got, got >= want
-	})
+	return awaitSeries(t, l, series, fmt.Sprintf("%s on port %d to reach %g", series, l.Port, want), func(got float64) bool { return got >= want })
 }
 
 func (p *outcomesProof) neverAnswers(t *testing.T) {

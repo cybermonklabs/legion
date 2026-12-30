@@ -399,18 +399,42 @@ func requireOwnershipRecords(t *testing.T, listener *listenertest.Listener, ids 
 
 func processSeries(t *testing.T, listener *listenertest.Listener, series string) float64 {
 	t.Helper()
-	text := processMetrics(listener.Port)(t)
-	value, exists := bodySeriesValue(text, series)
-	if !exists {
-		t.Fatalf("listener on port %d serves no %s", listener.Port, series)
+	ctx, cancel := liveRequestContext(t)
+	defer cancel()
+	value, err := readSeries(ctx, listener, series)
+	if err != nil {
+		t.Fatal(err)
 	}
 	return value
 }
 
+func readSeries(ctx context.Context, listener *listenertest.Listener, series string) (float64, error) {
+	text, err := readMetrics(ctx, listener.Port)
+	if err != nil {
+		return 0, err
+	}
+	value, exists := bodySeriesValue(text, series)
+	if !exists {
+		return 0, fmt.Errorf("listener on port %d serves no %s", listener.Port, series)
+	}
+	return value, nil
+}
+
+type seriesReading struct {
+	Value float64
+	Err   error
+}
+
+func awaitSeries(t *testing.T, listener *listenertest.Listener, series, what string, holds func(float64) bool) float64 {
+	t.Helper()
+	ctx := testwait.ReadingContext(t)
+	return testwait.Until(t, what, func() (seriesReading, bool) {
+		value, err := readSeries(ctx, listener, series)
+		return seriesReading{Value: value, Err: err}, err == nil && holds(value)
+	}).Value
+}
+
 func waitProcessSeries(t *testing.T, listener *listenertest.Listener, series string, want float64) {
 	t.Helper()
-	testwait.Until(t, fmt.Sprintf("%s to read %g", series, want), func() (float64, bool) {
-		got := processSeries(t, listener, series)
-		return got, got == want
-	})
+	awaitSeries(t, listener, series, fmt.Sprintf("%s to read %g", series, want), func(got float64) bool { return got == want })
 }
