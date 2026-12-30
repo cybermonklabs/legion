@@ -94,6 +94,7 @@ go_test(
         "render_test.go",
         "report_orders_test.go",
         "reporting_test.go",
+        "reread_test.go",
         "retained_status_record_test.go",
         "revisions_test.go",
         "rewatch_bench_test.go",
