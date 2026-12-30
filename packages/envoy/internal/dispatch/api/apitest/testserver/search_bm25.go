@@ -190,22 +190,13 @@ func ExplainBM25ReadOnCurrentItems(t testing.TB, ctx context.Context, database *
 	}
 	_, names := core.SearchParametersBm25ReadForTest(parameters, path)
 	var raw []byte
-	if err := tx.QueryRow(ctx, explain+Bm25ReadText(t, read, parameters, engine, names)).Scan(&raw); err != nil {
+	if err := tx.QueryRow(ctx, explain+read, core.SearchBM25ReadArgumentsForTest(parameters, engine, names)...).Scan(&raw); err != nil {
 		t.Fatalf("explain the bm25 read for %q: %v", (*core.SearchParametersTextForTest(&parameters)), err)
 	}
 	if _, err := tx.Exec(ctx, core.SearchBM25ReadPlanResetForTest); err != nil {
 		t.Fatalf("%s: %v", core.SearchBM25ReadPlanResetForTest, err)
 	}
 	return explaintest.OnePlan(t, raw)
-}
-
-func Bm25ReadText(tb testing.TB, statement string, parameters core.SearchParametersForTest, engine core.SearchEngineForTest, names bool) string {
-	tb.Helper()
-	text, err := core.SearchBM25ReadTextForTest(statement, parameters, engine, names)
-	if err != nil {
-		tb.Fatalf("write the bm25 read for %q: %v", (*core.SearchParametersTextForTest(&parameters)), err)
-	}
-	return text
 }
 
 func ReadBM25ForTest(ctx context.Context, tx pgx.Tx, parameters core.SearchParametersForTest, bound time.Duration) (core.SearchBM25ReadForTest, error) {

@@ -99,7 +99,7 @@ func NewSearchBM25ReadForTest(f SearchBM25ReadFieldsForTest) *searchBM25Read {
 }
 
 func NewSearchEngineForTest(f SearchEngineFieldsForTest) *searchEngine {
-	return &searchEngine{conditions: f.Conditions, ranked: f.Ranked}
+	return &searchEngine{ranked: f.Ranked}
 }
 
 func NewSearchStatementsForTest(f SearchStatementsFieldsForTest) *searchStatements {
@@ -259,6 +259,8 @@ func SearchBM25ParamsMustOfForTest(v searchBM25Params) int { return v.must }
 
 func SearchBM25ParamsViewerOfForTest(v searchBM25Params) int { return v.viewer }
 
+func SearchBM25ParamsWordsOfForTest(v searchBM25Params) int { return v.words }
+
 const SearchBM25PathsForTest = searchBM25Paths
 
 var SearchBM25PlanSettingsForTest = searchBM25PlanSettings
@@ -307,8 +309,6 @@ var SearchBM25ReadParamsForTest = searchBM25ReadParams
 
 var SearchBM25ReadSQLForTest = searchBM25ReadSQL
 
-var SearchBM25ReadTextForTest = searchBM25ReadText
-
 var SearchBM25TermsScoreForTest = searchBM25TermsScore
 
 var SearchBM25TextScoreForTest = searchBM25TextScore
@@ -338,8 +338,7 @@ const SearchEmbedTimeoutForTest = searchEmbedTimeout
 const SearchEmbedWaitReserveForTest = searchEmbedWaitReserve
 
 type SearchEngineFieldsForTest struct {
-	Conditions string
-	Ranked     string
+	Ranked string
 }
 
 type SearchEngineForTest = searchEngine
@@ -384,6 +383,8 @@ const SearchMeaningUnindexedKindsForTest = searchMeaningUnindexedKinds
 
 const SearchMessageKindForTest = searchMessageKind
 
+const SearchIssueKindForTest = searchIssueKind
+
 const SearchNoKindForTest = SearchNoKind
 
 const SearchOneProjectForTest = searchOneProject
@@ -409,6 +410,8 @@ const SearchOwnWindowDocumentWindowsForTest = searchOwnWindowDocumentWindows
 var SearchParamForTest = searchParam
 
 func SearchParametersAuthorForTest(v *SearchParameters) *string { return &v.Author }
+
+var SearchParametersBuiltinReadForTest = SearchParameters.builtinRead
 
 var SearchParametersFilteredForTest = SearchParameters.filtered
 
@@ -495,6 +498,8 @@ func SearchStatementsBm25CountSeveralUntilForTest(v *searchStatements) string {
 func SearchStatementsBm25CountUntilForTest(v *searchStatements) string { return v.bm25CountUntil }
 
 func SearchStatementsBm25ReadForTest(v *searchStatements) [2]string { return v.bm25Read }
+
+func SearchStatementsBuiltinReadForTest(v *searchStatements) [2][2]string { return v.builtinRead }
 
 func SearchStatementsBm25ReadNamesForTest(v *searchStatements) [2]bool { return v.bm25ReadNames }
 
@@ -671,13 +676,13 @@ var (
 	FillRelatedItemsForTest                  = fillRelatedItems
 	NearCopyDecimalForTest                   = nearCopyDecimal
 	ProjectedSearchSnippetSQLForTest         = projectedSearchSnippetSQL
-	ReadBM25AsForTest                        = readBM25As
 	ReadRelatedTermCountsForTest             = readRelatedTermCounts
 	RelatedAskStatesForTest                  = relatedAskStates
 	RelatedKeywordMatchesQueryForTest        = relatedKeywordMatchesQuery
 	RelatedMatchArgumentsForTest             = relatedMatchArguments
 	RelatedMatchKeywordsForTest              = relatedMatchKeywords
 	RelatedMatchesArgumentsForTest           = relatedMatches.arguments
+	RelatedMeaningScopedExcludingForTest     = relatedMeaningScopedStatement.excluding
 	RelatedMeaningScopedQueryForTest         = relatedMeaningScopedStatement.plain
 	RelatedOpenerForTest                     = relatedOpener
 	RelatedPickFoundForTest                  = (*relatedPick).found

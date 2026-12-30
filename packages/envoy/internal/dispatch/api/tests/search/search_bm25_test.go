@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestBM25CountsOnlyConversationFilesTheViewerMayRead(t *testing.T) {
@@ -657,68 +656,4 @@ func requireWholeAnswer(t *testing.T, whole apitest.StatementAnswer) {
 		t.Errorf("the whole answer holds %d rows, but its reachable says %d", len(whole.Items), whole.Reachable)
 	}
 	apitest.RequireNoItemTwice(t, "the whole answer", whole.Items)
-}
-
-func TestTheRankedReadsTextIsWhatPgxWritesForItsArguments(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	sent := new(storetest.SentStatements)
-	connection, err := storetest.SentStore(t, storetest.Open(t), sent).Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer connection.Release()
-	until := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
-	who, viewer := model.Actor{Kind: "user", ID: "o'hara"}, model.Viewer{Person: "o'hara@d.example", Open: true}
-	engine := *core.NewSearchEngineForTest(core.SearchEngineFieldsForTest{Ranked: `'it''s' & 'a\b' & '$1'`, Conditions: `'"plain"' & 'wörd'`})
-	for name, parameters := range map[string]core.SearchParametersForTest{
-		"every project":              *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Who: who, Viewer: viewer}),
-		"one project, filtered":      *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Project: "OPEN", Status: "todo", Author: "o'hara", Who: who, Viewer: viewer}),
-		"several projects, an until": *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Projects: []string{"OPEN", `a"b\c`}, Until: &until, Who: who, Viewer: viewer}),
-	} {
-		for path := range core.SearchStatementsBm25ReadForTest(core.SearchParametersStatementsForTest(parameters)) {
-			read, names := core.SearchParametersBm25ReadForTest(parameters, core.SearchBM25PathForTest(path))
-			before := len(sent.Statements())
-			rows, err := connection.Query(ctx, read, append([]any{pgx.QueryExecModeSimpleProtocol}, core.SearchBM25ReadArgumentsForTest(parameters, engine, names)...)...)
-			if err == nil {
-				rows.Close()
-			}
-			wrote := sent.Statements()[before:]
-			if text := testserver.Bm25ReadText(t, read, parameters, engine, names); len(wrote) != 1 || wrote[0].SQL != text {
-				t.Errorf("%s, path %d: pgx sent %d statements (%v), want this one text:\n%s\nit sent:\n%v", name, path, len(wrote), err, text, wrote)
-			}
-		}
-	}
-}
-
-func TestASearchSendsItsRankedReadWithoutAPrepare(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	sent := new(storetest.SentStatements)
-	tx, err := storetest.SentStore(t, storetest.Open(t), sent).Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	const viewer = `o''hara@d.example`
-	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Who: model.Actor{Kind: "user", ID: "o'hara"}, Viewer: model.Viewer{Person: "o'hara@d.example", Open: true}})
-	engine := *core.NewSearchEngineForTest(core.SearchEngineFieldsForTest{Ranked: `'plain'`, Conditions: `'plain'`})
-	before := sent.RoundTripCount()
-	_, ran, err := core.ReadBM25AsForTest(ctx, tx, parameters, engine)
-	reads := 0
-	for _, trip := range sent.RoundTripsSince(before) {
-		for _, text := range trip.Prepared {
-			if strings.Contains(text, viewer) {
-				t.Errorf("the search prepared a text that no other search sends: %.200s", text)
-			}
-		}
-		for _, statement := range trip.Statements {
-			if strings.Contains(statement.SQL, viewer) {
-				reads++
-			}
-		}
-	}
-	if !ran || reads != 1 {
-		t.Errorf("the search sent its ranked read %d times (ran %t, %v), want once", reads, ran, err)
-	}
 }
