@@ -330,6 +330,45 @@ func TestTheMergeReportBoundsPublisherWritesThroughItsFinalClose(t *testing.T) {
 	t.Fatal("merges.json omitted the publisher-tail attempt")
 }
 
+// The records of the sender and of the merges driver count the deliveries that send a made-up pull
+// request id, since the copy holds none for the head: those of the events that carry the pull
+// request, and no other event's.
+func TestTheRecordsCountTheDeliveriesWithMadeUpIDs(t *testing.T) {
+	t.Parallel()
+	held := prHead{Repo: "acme/widgets", Number: 1, SHA: strings.Repeat("a", 40), State: "open", RepositoryID: 11, PullRequestID: 12}
+	bare := prHead{Repo: "acme/widgets", Number: 2, SHA: strings.Repeat("b", 40), State: "open", RepositoryID: 11}
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer listener.Close()
+	from := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	atOnce := func(context.Context, time.Time) bool { return true }
+	for _, tc := range []struct {
+		event  string
+		head   prHead
+		madeUp bool
+	}{{"pull_request", held, false}, {"pull_request", bare, true}, {"pull_request_review", bare, true}, {"check_run", bare, false}} {
+		run := webhookRun{plan: webhookPlan{sent: []webhookPlanned{{tc.event, "completed", 1}}, total: 1}, replicas: [][]prHead{{tc.head}},
+			copies: 1, run: 1, seed: 7, inflight: 1 << 20, poster: webhookPoster{client: listener.Client(), listener: listener.URL, secret: "s"}, sleep: atOnce}
+		rec := &webhooksRecord{Answered: map[string]int{}, statuses: map[string]*webhooksSent{}}
+		run.send(t.Context(), from, from.Add(time.Minute), rec)
+		want := 0
+		if tc.madeUp {
+			want = rec.Deliveries
+		}
+		if rec.Deliveries == 0 || rec.MadeUpIDs != want {
+			t.Errorf("%d deliveries of %s about #%d count %d with made-up ids, want %d", rec.Deliveries, tc.event, tc.head.Number, rec.MadeUpIDs, want)
+		}
+	}
+	_, publish := capturedPublishes()
+	driver := &mergesDriver{perDay: 86_400 * 60, seed: 7, workflowPath: ".github/workflows/deploy.yml", heads: []prHead{held, bare},
+		authors: []string{"alice"}, tell: toldNothing, publish: publish, ackWait: time.Second}
+	if rec := driver.run(t.Context(), from, from.Add(5*time.Second), atOnce); rec.Merges < 2 || rec.MadeUpIDs != rec.Merges/2 {
+		t.Errorf("%d merges, every second one of a head without ids, count %d with made-up ids, want %d", rec.Merges, rec.MadeUpIDs, rec.Merges/2)
+	}
+}
+
 func TestTheWebhookCommandWaitsForItsProbeAndPersistsTheJoinedTail(t *testing.T) {
 	t.Parallel()
 	doc, _, err := readMixFile(mixFixtureFile)
