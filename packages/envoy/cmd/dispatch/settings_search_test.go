@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -116,10 +117,10 @@ func TestTheBootRefusesTheHedgeBesideTheVectorArms(t *testing.T) {
 func TestTheBootHoldsTheMeaningSlotsToTheSharedPool(t *testing.T) {
 	t.Parallel()
 	const slots, pool, roles = "DISPATCH_MEANING_SLOTS", "DISPATCH_POOL_SIZE_SHARED", "DISPATCH_ROLES"
-	fits := defaultSharedPoolSize / core.MeaningSlotConnections
+	fits := (defaultSharedPoolSize - store.IndexBuildConnections) / core.MeaningSlotConnections
 	over := strconv.Itoa(fits + 1)
-	enough := (fits + 1) * core.MeaningSlotConnections
-	defaults := core.DefaultMeaningSlots * core.MeaningSlotConnections
+	enough := (fits+1)*core.MeaningSlotConnections + store.IndexBuildConnections
+	defaults := core.DefaultMeaningSlots*core.MeaningSlotConnections + store.IndexBuildConnections
 	for _, row := range []struct {
 		name            string
 		env             map[string]string
@@ -131,6 +132,9 @@ func TestTheBootHoldsTheMeaningSlotsToTheSharedPool(t *testing.T) {
 		{name: "one slot more in a pool of one connection too few", env: map[string]string{slots: over, pool: strconv.Itoa(enough - 1)}, refused: true},
 		{name: "one slot more in a pool that serves it", env: map[string]string{slots: over, pool: strconv.Itoa(enough)}},
 		{name: "one slot more in a process that searches nothing", env: map[string]string{slots: over, roles: "worker"}},
+		{name: "one slot more in a process that builds no index", env: map[string]string{slots: over, roles: "api,rooms"}},
+		{name: "a pool that serves one slot more only where no index builds", env: map[string]string{
+			slots: over, pool: strconv.Itoa(enough - store.IndexBuildConnections), roles: "api,rooms"}},
 		{name: "the default slots in a pool that serves them", env: map[string]string{pool: strconv.Itoa(defaults)}},
 		{name: "the default slots in a smaller pool", env: map[string]string{pool: strconv.Itoa(defaults - 1)}, warned: true},
 		{name: "the default slots in a smaller pool of a process that searches nothing", env: map[string]string{pool: strconv.Itoa(defaults - 1), roles: "worker"}},
@@ -145,6 +149,37 @@ func TestTheBootHoldsTheMeaningSlotsToTheSharedPool(t *testing.T) {
 			}
 			if warned := len(logged.Records()) == 1; warned != row.warned {
 				t.Errorf("%v: the boot logged %d lines, want a warning %t", row.env, len(logged.Records()), row.warned)
+			}
+		})
+	}
+}
+
+// TestTheDefaultMeaningSlotsFitTheDefaultPoolOfEveryRoleSet: with neither setting given, no role set
+// is refused or warned. The most slots the boot then accepts is a fifth of the shared pool the
+// process opens, 48 connections, or 42 where the roles include worker.
+func TestTheDefaultMeaningSlotsFitTheDefaultPoolOfEveryRoleSet(t *testing.T) {
+	t.Parallel()
+	const slots, roles = "DISPATCH_MEANING_SLOTS", "DISPATCH_ROLES"
+	for set, most := range map[string]int{
+		"api": 9, "api,rooms": 9, "api,worker": 8, "all": 8, "rooms": 0, "worker": 0, "rooms,worker": 0,
+	} {
+		t.Run(set, func(t *testing.T) {
+			t.Parallel()
+			logged := &logtest.Recorder{}
+			problems := settingProblems{logger: slog.New(logged)}
+			collectBootConfig(bootEnvironment(map[string]string{roles: set}), &problems)
+			if problems.first() != nil || len(logged.Records()) != 0 {
+				t.Errorf("the boot refuses %v and logged %d lines, want neither", problems.first(), len(logged.Records()))
+			}
+			if most == 0 {
+				return
+			}
+			for count, refuses := range map[int]bool{most: false, most + 1: true} {
+				problems := settingProblems{logger: slog.New(&logtest.Recorder{})}
+				collectBootConfig(bootEnvironment(map[string]string{roles: set, slots: strconv.Itoa(count)}), &problems)
+				if refused := problems.has(slots); refused != refuses {
+					t.Errorf("%d slots: refused %t (%v), want %t", count, refused, problems.first(), refuses)
+				}
 			}
 		})
 	}

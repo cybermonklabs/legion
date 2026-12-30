@@ -117,6 +117,8 @@ func failUnderLockTimeout(t *testing.T, store *Store, hold string, statements ..
 	}
 }
 
+var listedRetiredIndexes = []string{retiredGraph, "public.embeddings_window_embedded", "public.embeddings_window_unembedded", "public.delivery_run_jobs_failed", "public.issues_in_flight", "public.user_threads_unread", "public.user_threads_dismissed"}
+
 func TestIndexRetiredAnswersForTheAllKindGraphAlone(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{
@@ -128,7 +130,7 @@ func TestIndexRetiredAnswersForTheAllKindGraphAlone(t *testing.T) {
 			t.Errorf("IndexRetired(%q) = true; want false", name)
 		}
 	}
-	want := []string{retiredGraph, "public.embeddings_window_embedded", "public.embeddings_window_unembedded", "public.delivery_run_jobs_failed", "public.issues_in_flight", "public.user_threads_unread", "public.user_threads_dismissed"}
+	want := slices.Clone(listedRetiredIndexes)
 	listed := RetiredIndexes()
 	if !slices.Equal(listed, want) {
 		t.Fatalf("RetiredIndexes() = %q; want %q", listed, want)
@@ -904,8 +906,8 @@ func TestIndexRetiredAnswersForEachMeaningVectorPartitionsAllKindGraph(t *testin
 			t.Errorf("IndexRetired(%q) = true; want false", name)
 		}
 	}
-	if listed, want := RetiredIndexes(), withNarrowInboxIndexes(retiredGraph); !slices.Equal(listed, want) {
-		t.Fatalf("RetiredIndexes() = %q; want %q", listed, want)
+	if listed := RetiredIndexes(); !slices.Equal(listed, listedRetiredIndexes) {
+		t.Fatalf("RetiredIndexes() = %q; want %q", listed, listedRetiredIndexes)
 	}
 }
 

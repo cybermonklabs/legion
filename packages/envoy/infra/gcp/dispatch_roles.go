@@ -202,7 +202,7 @@ type dispatchPoolRow struct {
 }
 
 var dispatchPoolTable = [...]dispatchPoolRow{
-	{"shared", roles.All, true, dispatchSharedPoolSetting, 48, 4, func(s *DispatchPoolSizesArgs) **int { return &s.Shared }},
+	{"shared", roles.All, true, dispatchSharedPoolSetting, 48, 3, func(s *DispatchPoolSizesArgs) **int { return &s.Shared }},
 	{"health", roles.All, false, "", 1, 0, nil},
 	{"health retirement", roles.All, false, "", 1, 0, nil},
 	{"registry", roles.All, false, "", 1, 0, nil},

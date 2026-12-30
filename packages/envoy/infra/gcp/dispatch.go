@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/statetoken"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/principal"
 	"github.com/sjawhar/envoy/internal/weborigin"
@@ -1056,12 +1057,17 @@ func refuseDispatchMeaningSlotConnections(s dispatchSettings) error {
 		return nil
 	}
 	shared := dispatchPoolTable[slices.IndexFunc(dispatchPoolTable[:], func(row dispatchPoolRow) bool { return row.name == "shared" })]
-	size := shared.defaultSize
+	size, mask := shared.defaultSize, roles.All
 	for _, role := range s.roles {
-		if override := shared.override(role.poolSizes); role.hasAPI() && override != nil {
+		if !role.hasAPI() {
+			continue
+		}
+		mask = role.roles
+		if override := shared.override(role.poolSizes); override != nil {
 			size = *override
 		}
 	}
+	size -= shared.indexBuildsShare(mask)
 	if *s.meaningSlots > size/dispatchMeaningSlotConnections {
 		return core.InputErrorf("meaningSlots", "meaningSlots %d is too many for the %d connections of pool %s (%s) where api runs: the holder of a slot can have %d at once",
 			*s.meaningSlots, size, shared.name, shared.setting, dispatchMeaningSlotConnections)

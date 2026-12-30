@@ -1336,10 +1336,10 @@ A server process that runs `all` at the default pool sizes has a ceiling of `Con
 The HNSW freeze runs in `worker`, and uses one lease reservation and those direct work connections.
 Those direct connections and the background index builds' pool remain unscaled even in a budgeted test process, and the lease pool's test minimum is four.
 Count serving, surge and terminating Dispatch processes together when sizing a roll, and with `DISPATCH_MIGRATE_STEP=on` the `envoy-dispatch migrate` process beside them.
-Two kinds of connection are outside `ConnectionsPerProcess`, four at most across the deployment.
+Two kinds of connection are outside `ConnectionsPerProcess`, five at most across the deployment at the default `DISPATCH_MEANING_GRAPH_BUILD_CPUS`.
 While a process migrates a pending version, the migration runner's lock watch dials one of them beside the migration's own connection; one process migrates at a time.
-A concurrent index build that a stopping process leaves running keeps its backend past the process: at most one for each of the search, meaning-vector and owed index builds.
-A PostgreSQL instance permits as many Dispatch processes at this ceiling as `ConnectionsPerProcess` fits whole into `max_connections` less `superuser_reserved_connections` and those four: `floor((max_connections - superuser_reserved_connections - 4) / ConnectionsPerProcess)`.
+A concurrent index build that a stopping process leaves running keeps its backend past the process: at most one for each of the search and owed index builds, and two for each CPU of `DISPATCH_MEANING_GRAPH_BUILD_CPUS` (1 by default) for the meaning graphs.
+A PostgreSQL instance permits as many Dispatch processes at this ceiling as `ConnectionsPerProcess` fits whole into `max_connections` less `superuser_reserved_connections` and those five: `floor((max_connections - superuser_reserved_connections - 5) / ConnectionsPerProcess)`.
 
 What a reader sees while two servers are serving:
 
@@ -1463,12 +1463,13 @@ The legacy CI reconcile and verify count as started in a process that watches th
 
 A process counts each pool and listener once if any of its roles opens it.
 The floor is the smallest size Dispatch accepts; a dash means the size is fixed.
-In a process whose roles include `worker`, the owed, search and meaning-vector index builds take their sessions and lock watches from a pool of their own, two connections for each build, and `DISPATCH_POOL_SIZE_SHARED` counts those six, whether it is set or left at its default: the shared pool is the size less six, so the two pools together hold the size the shared pool alone holds in any other process, and the size's floor there is 10.
+In a process whose roles include `worker`, the background index builds have a pool of six connections of their own: the owed and search index builds take their sessions and lock watches from it, and the meaning graph pass takes its one session from it, while the graph builds that the pass starts run on the shared pool and leave two of its connections to all other callers.
+`DISPATCH_POOL_SIZE_SHARED` counts those six, whether it is set or left at its default: the shared pool is the size less six, so the two pools together hold the size the shared pool alone holds in any other process, and the size's floor there is 9: 3 for the shared pool and those six.
 A process whose roles leave out `worker`, such as `envoy-dispatch migrate` run with `DISPATCH_ROLES=api`, builds the search indexes on the shared pool.
 
 | Pool or listener | Roles | Default connections | Floor | Setting | PostgreSQL `application_name` before prefixing |
 | --- | --- | ---: | ---: | --- | --- |
-| Shared | Every role | 48, or 42 with `worker`, beside the background index builds' 6 | 4, or 10 with `worker` | `DISPATCH_POOL_SIZE_SHARED` | The configured name, if any |
+| Shared | Every role | 48, or 42 with `worker`, beside the background index builds' 6 | 3, or 9 with `worker` | `DISPATCH_POOL_SIZE_SHARED` | The configured name, if any |
 | Health | Every role | 1 | — | — | `dispatch-health` |
 | Health retirement | Every role | 1 | — | — | The `dispatch-health` backend of a failed health connection, still closing beside its replacement |
 | Registry | Every role | 1 | — | — | `dispatch-registry` |

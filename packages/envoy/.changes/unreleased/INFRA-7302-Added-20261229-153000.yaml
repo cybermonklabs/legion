@@ -8,8 +8,11 @@ body: |-
   bytes of the names in `other_headers`, not 192.
   `DISPATCH_MEANING_SLOTS` (default `4`, at least `2`), read at boot, sets how many meaning slots a
   process has; related-item checks use at most all but one of them, as before. A process whose roles
-  include `api` refuses to start where five connections for each slot are more than
-  `DISPATCH_POOL_SIZE_SHARED`; with the setting unset it starts and logs one warning instead.
+  include `api` refuses to start where five connections for each slot are more than its shared pool
+  has: `DISPATCH_POOL_SIZE_SHARED`, less the 6 of the background index builds where the roles also
+  include `worker`. So at the default pool size a process takes at most 8 slots with `worker` and 9
+  without it. With the setting unset it starts, and logs one warning where the default slots do not
+  fit. The defaults, 4 slots and 48 connections, fit for every set of roles and need no change.
   `GET /api/v1/search` describes the number of slots of the process that answers.
   `envoy-infra:gcp:Dispatch` renders the setting from its new optional input `meaningSlots`, and
   refuses a number that Dispatch would refuse.

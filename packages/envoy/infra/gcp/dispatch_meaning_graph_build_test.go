@@ -94,7 +94,7 @@ func TestTheMeaningInputsTakeWhatDispatchTakesAtBoot(t *testing.T) {
 			a.MeaningPrewarmSessions = pulumi.IntRef(1)
 		}},
 		{"the least meaning slots", func(a *gcp.DispatchArgs) { a.MeaningSlots = pulumi.IntRef(2) }},
-		{"the most meaning slots the default pool serves", func(a *gcp.DispatchArgs) { a.MeaningSlots = pulumi.IntRef(9) }},
+		{"the most meaning slots the default pool serves", func(a *gcp.DispatchArgs) { a.MeaningSlots = pulumi.IntRef(8) }},
 		{"more meaning slots in a larger pool where api runs", func(a *gcp.DispatchArgs) {
 			*a = *dispatchRoleArgs()
 			a.Roles[0].PoolSizes = &gcp.DispatchPoolSizesArgs{Shared: pulumi.IntRef(55)}
@@ -102,7 +102,7 @@ func TestTheMeaningInputsTakeWhatDispatchTakesAtBoot(t *testing.T) {
 		}},
 		{"meaning slots beside a small pool where api does not run", func(a *gcp.DispatchArgs) {
 			*a = *dispatchRoleArgs()
-			a.Roles[1].PoolSizes = &gcp.DispatchPoolSizesArgs{Shared: pulumi.IntRef(4)}
+			a.Roles[1].PoolSizes = &gcp.DispatchPoolSizesArgs{Shared: pulumi.IntRef(9)}
 			a.MeaningSlots = pulumi.IntRef(9)
 		}},
 		{"values with whitespace at either end", func(a *gcp.DispatchArgs) {
@@ -165,8 +165,13 @@ func TestTheMeaningInputsRefuseWhatDispatchRefusesAtBoot(t *testing.T) {
 			func(a *gcp.DispatchArgs) { a.MeaningPrewarmSessions = pulumi.IntRef(0) }},
 		{"one meaning slot", "meaningSlots", "meaningSlots 1 must be at least 2",
 			func(a *gcp.DispatchArgs) { a.MeaningSlots = pulumi.IntRef(1) }},
-		{"more meaning slots than the default pool serves", "meaningSlots", "meaningSlots 10 is too many for the 48 connections of pool shared",
-			func(a *gcp.DispatchArgs) { a.MeaningSlots = pulumi.IntRef(10) }},
+		{"more meaning slots than the default pool serves", "meaningSlots", "meaningSlots 9 is too many for the 42 connections of pool shared",
+			func(a *gcp.DispatchArgs) { a.MeaningSlots = pulumi.IntRef(9) }},
+		{"more meaning slots than the default pool serves where api runs without worker", "meaningSlots", "meaningSlots 10 is too many for the 48 connections of pool shared",
+			func(a *gcp.DispatchArgs) {
+				*a = *dispatchRoleArgs()
+				a.MeaningSlots = pulumi.IntRef(10)
+			}},
 		{"more meaning slots than the pool where api runs serves", "meaningSlots", "meaningSlots 4 is too many for the 19 connections of pool shared",
 			func(a *gcp.DispatchArgs) {
 				*a = *dispatchRoleArgs()

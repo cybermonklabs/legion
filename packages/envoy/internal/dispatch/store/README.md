@@ -551,7 +551,7 @@ pg_textsearch 1.5.1 holds interrupts during its serial heap scan, so `pg_cancel_
 A stop, restart or failover of the server, a lock wait past the build's bound and the build's own error can also leave an INVALID index, which the next try drops and builds again.
 Once a search index CREATE has been sent, process shutdown leaves its backend to finish rather than cancelling it, and the lock and the keys the build took stay held on its own connection until the backend finishes the index and ends, so every other process's try finds them held until then.
 Break no read of that statement, because pgx then sends a cancel request, which stops the build and can leave its index INVALID.
-Until its backend ends or its process exits, such a build holds a connection above `store.ConnectionsPerProcess`: one for the search indexes, and at most twice `DISPATCH_MEANING_GRAPH_BUILD_CPUS` for the meaning graphs.
+Past its process's exit, the backend of such a build is a connection above `store.ConnectionsPerProcess`: one for the search indexes, and at most twice `DISPATCH_MEANING_GRAPH_BUILD_CPUS` for the meaning graphs.
 Keep `client_connection_check_interval = 0` and `client_min_messages = error` on that build's session: a backend that detects its departed client by polling or sending a notice aborts before commit.
 A concurrent build's SHARE UPDATE EXCLUSIVE lock permits ordinary reads and writes but delays vacuum, `ANALYZE`, other builds and conflicting DDL.
 
@@ -676,8 +676,8 @@ For each partial event index serving a shadow, keep a predicate the shadow's con
 
 No server runs a statement as `dispatch_app` yet: each request works on the system pool as the login that owns the tables, and the server's own access checks decide what an answer shows.
 `Open` gives that pool the whole shared pool (`DISPATCH_POOL_SIZE_SHARED`, less `IndexBuildConnections` where the roles include `worker`), so a server that opens a request pool must first give its system pool the smaller part that `divideShared` names.
-That server must then check each size against the part that it bounds: the floor of 4 (`minimumPoolSizes`) against the system part, where the meaning graphs build, and `DISPATCH_MEANING_SLOTS` against the request part, where searches read.
-In a system part of fewer than 4 connections, no meaning graph builds.
+That server must then check each size against the part that it bounds: the floor of 3 (`minimumPoolSizes`) against the system part, where the meaning graphs build, and `DISPATCH_MEANING_SLOTS` against the request part, where searches read.
+In a system part of fewer than 3 connections, no meaning graph builds.
 
 On a deployment whose service login is `NOCREATEROLE`, a database administrator creates `dispatch_app` and `dispatch_row_limited` and grants `dispatch_app` to the service login (`WITH SET TRUE, INHERIT FALSE`) before the migrations run.
 Dump the database with `pg_dump --enable-row-security` as a login that does not own the tables: `pg_dump` switches row security off by default, and PostgreSQL then refuses such a login the table `issues`.

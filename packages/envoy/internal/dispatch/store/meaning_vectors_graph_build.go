@@ -280,7 +280,7 @@ const (
 	graphStopSearchBuild = "the search index build holds its advisory lock (store.SearchIndexLockKey)"
 )
 
-const graphPassReserve = 3
+const graphPassReserve = 2
 
 func noGraphBuildWatch(context.Context) (*pgx.Conn, func(), error) {
 	return nil, nil, errors.New("the shared pool is too small for a lock watch beside each meaning graph build")
@@ -288,7 +288,11 @@ func noGraphBuildWatch(context.Context) (*pgx.Conn, func(), error) {
 
 func (s *Store) runMeaningGraphBuilds(ctx context.Context, budget GraphBuildBudget, prepare func(context.Context, *pgx.Conn) ([]MeaningGraphBuild, error)) (built []string, err error) {
 	budget = budget.resolved()
-	pooled, err := s.acquireIndexBuildSession(ctx, s.Pool, meaningVectorsIndexLockKey, ErrMeaningVectorIndexBuildHeld)
+	conns, err := s.backgroundBuildConns()
+	if err != nil {
+		return nil, err
+	}
+	pooled, err := s.acquireIndexBuildSession(ctx, conns, meaningVectorsIndexLockKey, ErrMeaningVectorIndexBuildHeld)
 	if err != nil {
 		return nil, err
 	}
@@ -311,6 +315,9 @@ func (s *Store) runMeaningGraphBuilds(ctx context.Context, budget GraphBuildBudg
 	locking.WatchConn = s.indexBuildWatchConn(s.Pool)
 	locking.IndexBuildTimeout = budget.lockTimeout
 	spare := int(s.Pool.Stat().MaxConns()) - graphPassReserve
+	if conns == connAcquirer(s.Pool) {
+		spare--
+	}
 	budget.inFlight = min(budget.inFlight, spare)
 	if spare < 2*budget.inFlight {
 		locking.WatchConn = noGraphBuildWatch

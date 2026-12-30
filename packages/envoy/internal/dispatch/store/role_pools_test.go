@@ -269,9 +269,9 @@ func TestOpenGivesThePoolOfEveryRequestTheWholeSharedSize(t *testing.T) {
 	dsn := testDatabaseURL(t)
 	api, rooms, worker := roles.Of(roles.API), roles.Of(roles.Rooms), roles.Of(roles.Worker)
 	for _, set := range []roles.Set{api, rooms, worker, api | rooms, api | worker, rooms | worker, roles.All} {
-		byDefault, smallest := int32(48), 4
+		byDefault, smallest := int32(48), 3
 		if set.Has(roles.Worker) {
-			byDefault, smallest = 42, 10
+			byDefault, smallest = 42, 9
 		}
 		for _, tc := range []struct {
 			name  string
@@ -279,7 +279,7 @@ func TestOpenGivesThePoolOfEveryRequestTheWholeSharedSize(t *testing.T) {
 			want  int32
 		}{
 			{"default", PoolSizes{}, byDefault},
-			{"smallest", PoolSizes{Shared: new(smallest)}, 4},
+			{"smallest", PoolSizes{Shared: new(smallest)}, 3},
 		} {
 			t.Run(set.String()+"/"+tc.name, func(t *testing.T) {
 				pool := openRolePoolStore(t, dsn, WithRoles(set), WithPoolSizes(tc.sizes)).Pool
@@ -302,11 +302,14 @@ func TestTheSharedPoolIsDividedByWhatAProcessServes(t *testing.T) {
 		{roles.Of(roles.API, roles.Rooms), 48, 35, 13},
 		{roles.Of(roles.Rooms), 48, 35, 13},
 		{roles.Of(roles.API, roles.Rooms), 4, 2, 2},
+		{roles.Of(roles.API, roles.Rooms), 3, 1, 2},
 		{roles.Of(roles.API, roles.Worker), 102, 70, 26},
 		{roles.All, 10, 2, 2},
+		{roles.All, 9, 1, 2},
 		{roles.All, 22, 12, 4},
 		{roles.Of(roles.Worker), 48, 2, 40},
 		{roles.Of(roles.Worker), 10, 2, 2},
+		{roles.Of(roles.Worker), 9, 2, 1},
 	} {
 		if request, system := SharedPartsFor(tc.set, PoolSizes{Shared: new(tc.shared)}); request != tc.request || system != tc.system {
 			t.Errorf("%s with a shared pool of %d: %d for requests and %d for the server's own work, want %d and %d",
@@ -317,16 +320,16 @@ func TestTheSharedPoolIsDividedByWhatAProcessServes(t *testing.T) {
 
 func TestAPoolSizeBelowItsFloorOrForAPoolTheRolesDoNotOpenIsRefused(t *testing.T) {
 	t.Parallel()
-	workerShared := []string{"background index builds", "10 or more", "unset it"}
+	workerShared := []string{"background index builds", "9 or more", "unset it"}
 	for _, tc := range []struct {
 		kind  poolKind
 		set   roles.Set
 		floor int
 		words []string
 	}{
-		{sharedPool, roles.All, 10, workerShared},
-		{sharedPool, roles.Of(roles.Worker), 10, workerShared},
-		{sharedPool, roles.Of(roles.API), 4, nil},
+		{sharedPool, roles.All, 9, workerShared},
+		{sharedPool, roles.Of(roles.Worker), 9, workerShared},
+		{sharedPool, roles.Of(roles.API), 3, nil},
 		{roomsPool, roles.All, 1, nil},
 		{roomAppendsPool, roles.All, 1, nil},
 		{compactionPool, roles.All, 1, nil},
