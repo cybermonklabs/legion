@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -200,6 +201,27 @@ func ProjectNearCopyParents(ctx context.Context, q store.Queryer, checks []model
 	for i := range checks {
 		if parent := checks[i].Parent; parent != nil && hidden[*parent] {
 			checks[i].Parent = nil
+		}
+	}
+	return nil
+}
+
+// ProjectNearCopyChecks leaves out of each check the parent and the asker that ctx's reader may not see.
+func ProjectNearCopyChecks(ctx context.Context, q store.Queryer, checks []model.NearCopyCheck) error {
+	if err := ProjectNearCopyParents(ctx, q, checks); err != nil {
+		return err
+	}
+	actors := make([]model.Actor, len(checks))
+	for index, check := range checks {
+		actors[index] = model.Actor{Kind: check.ActorKind, ID: check.ActorID}
+	}
+	hides, err := HiddenActorsOf(ctx, q, actors...)
+	if err != nil {
+		return err
+	}
+	for i := range checks {
+		if check := &checks[i]; hides(actors[i]) {
+			check.ActorKind, check.ActorID = "system", contracts.DispatchHiddenWorkflowActorID
 		}
 	}
 	return nil
