@@ -124,10 +124,12 @@ Each package below belongs to one part or is shared by several; its line names t
   `.github/workflows/worker-image.yaml` publishes the Legion worker payload as a separate distribution image so another image can copy it onto its own base.
   `.github/workflows/release-envoy-listener.yaml` releases the Envoy image, which holds the listener, the role service `envoy-role-service`, the Dispatch server with the web app's build, the broker and `agent-secrets`.
   `.github/workflows/release-envoy-infra.yaml` releases the Pulumi plugin of `packages/envoy/infra` and publishes the PostgreSQL fixture for Kubernetes load tests.
-  A run whose source `release.yaml`'s `admission` job finds to be a strict ancestor of a newer main push with a non-completed run ends in that job, outside every queue; `.github/workflows/release-plan-reserve.yaml` holds `release-production` with `queue: max` while a read-only job checks that again and freezes the seven automatic-version plans and a dependency-free job reserves their exact source tags.
+  Automatic runs of `release.yaml` go one after another, and no newer push stops one that has started.
+  `docs/kubernetes/how-it-is-built--and-the-iteration-rule.md` says which run waits meanwhile, which changes it carries, what that costs, and how manual builds stay apart.
+  `.github/workflows/release-plan-reserve.yaml` holds `release-production` with `queue: max`, which the AWS provider's reservation shares, while a read-only job freezes the seven automatic-version plans and a dependency-free job reserves their exact source tags.
   Builds run concurrently outside that lock.
   Each signer's `publish` job holds a queue of its own (`release-publish-worker`, `release-publish-listener`, `release-publish-infra`) and revalidates its exact tag and public-release coverage before each versioned write it makes.
-  The worker image's commit and version tags, the Legion release and distribution image, the Listener's commit indexes and the PostgreSQL fixture are written once per commit or per version, outside every queue; the worker and Listener jobs run their own exact-tag check first.
+  The worker image's commit and version tags, the Legion release and distribution image, the Listener's commit indexes and the PostgreSQL fixture are written once per commit or per version, outside the signers' queues; the worker and Listener jobs run their own exact-tag check first.
   A skipped plugin supplies its previous public version; a superseded or deferred plugin cannot be embedded in a Legion release or worker image.
   Bare tags, drafts and prereleases reserve names but never establish that changes shipped.
   Proven workflow drift defers an automatic family; other reservation refusals fail.
@@ -154,7 +156,14 @@ The root notes are:
 - `.dispatch/architecture/session-scripts.md`: the scripts under `scripts/sessions` that read agent sessions and their archive, which no package holds.
 
 When a component's code layout or dependencies change, update the front matter (`paths`, `parent`, `depends_on`) of its `.dispatch/architecture/<id>.md` note in the same pull request.
-Write `depends_on` on one line, giving each edge its kind, as in `{a: build, b: runtime}` or `{}`.
+Write each edge of `depends_on` on a line of its own, sorted by target, with its kind, or write `depends_on: {}` where there is none:
+
+```yaml
+depends_on:
+  contracts: build
+  daemon: runtime
+```
+
 An edge is `build` where the note's code imports or may import the target's code.
 An edge is `runtime` where the component reaches the target only as it runs: events, HTTP calls, a deploy, a wire contract.
 An edge of both kinds is `build`.

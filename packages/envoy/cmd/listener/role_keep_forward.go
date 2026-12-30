@@ -179,8 +179,17 @@ func forwardKeptCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, rol
 	return held, sequence, true, err
 }
 
+func readForwardedFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, holder string, forward contracts.Envelope, seq uint64) (contracts.Envelope, bus.StoredMessage, error) {
+	subject := contracts.LegacyAgentSubject(holder)
+	frame, stored, err := readStoredFrame(ctx, cfg.client, cfg.takeoverFaults, subject, forward, seq)
+	if errors.Is(err, nats.ErrMsgNotFound) && !sequenceGone(ctx, cfg.client, seq) {
+		err = fmt.Errorf("%w: %w", &bus.UnreadableSubjectError{Stream: bus.Stream, Subject: subject}, err)
+	}
+	return frame, stored, err
+}
+
 func keyTakenByAnother(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, holder string, keep bus.Keep, forward contracts.Envelope, seq uint64) (bool, error) {
-	held, stored, err := readStoredFrame(ctx, cfg.client, cfg.takeoverFaults, contracts.LegacyAgentSubject(holder), forward, seq)
+	held, stored, err := readForwardedFrame(ctx, cfg, holder, forward, seq)
 	if err != nil {
 		return false, err
 	}
@@ -197,7 +206,7 @@ func keyTakenByAnother(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 func forwardPastLateFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, holder string, walked bus.Keep, forward contracts.Envelope, msgID string, seq uint64) (contracts.Envelope, uint64, error) {
 	subject := contracts.LegacyAgentSubject(holder)
 	for {
-		frame, stored, err := readStoredFrame(ctx, cfg.client, cfg.takeoverFaults, subject, forward, seq)
+		frame, stored, err := readForwardedFrame(ctx, cfg, holder, forward, seq)
 		if err != nil {
 			return contracts.Envelope{}, 0, err
 		}
@@ -215,10 +224,9 @@ func forwardPastLateFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig
 			return frame, seq, err
 		}
 		frame.HolderEpoch = forward.HolderEpoch
-		frame, keep := sentAgain(frame, bus.ForwardKeep(walked.Origin, stored.Keep), cfg.now())
+		frame, walked = sentAgain(frame, keepPastWithdrawn(cfg, originCopyDrain, walked, stored), cfg.now())
 		forward, msgID = frame, withdrawnForwardMsgID(msgID, seq)
-		keep.OriginDropped = walked.OriginDropped
-		ack, err := cfg.forwardAndWait(ctx, subject, forward, msgID, roleForwardBound(), keep)
+		ack, err := cfg.forwardAndWait(ctx, subject, forward, msgID, roleForwardBound(), walked)
 		if err != nil || !ack.Duplicate {
 			return forward, ack.Sequence, err
 		}

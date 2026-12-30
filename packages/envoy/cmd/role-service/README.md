@@ -1,7 +1,8 @@
 # Role service
 
-`envoy-role-service` takes role sends over NATS and passes each on to one Envoy listener.
-It stores nothing: it has no JetStream call, no database and no file of its own.
+`envoy-role-service` answers role sends and the calls of a role's holder over NATS.
+It serves the roles of each group whose record names it ("Which side serves a role"), and keeps their holders and their messages in stores of their own on NATS.
+A send for any other role it passes on to one Envoy listener.
 `packages/envoy/ARCHITECTURE.md` says what it is for and what crosses its boundary.
 `--help` prints its settings.
 
@@ -17,6 +18,8 @@ A bad value ends the start with exit code 2 and names the setting.
 | `NATS_SERVICE_GOOGLE_AUDIENCE` | Unset | The audience of the service's Google identity token. Set this or the file, not both. |
 | `ENVOY_ALLOW_REMOTE_NATS` | Unset | `1` allows a NATS server on another machine. |
 | `ENVOY_ROLE_LISTEN_ADDR` | `:9040` | The `host:port` of the HTTP routes. |
+| `ENVOY_SENDER_MESSAGES_PER_MINUTE` | `0` | How many messages one session may send in a minute to the roles that this service serves; `0` is no limit. |
+| `ENVOY_SENDER_MESSAGE_BURST` | The rate | How many of them it may send at once. Set it only beside a rate. |
 | `ENVOY_ROLE_TRUSTED_SCOPES` | `[]` | The scope of each daemon and operator that sends as itself, as a JSON array ("A service that sends as itself"). |
 
 ### A service that sends as itself
@@ -36,12 +39,12 @@ Each states its scope in `authority`, with `on_behalf_of` as the last member: `<
   The auth service gives the right to send only to a daemon whose entry is `daemon/-/-`, for each project of its account.
   NATS refuses the publish of any other daemon: its NATS client reports `Permissions Violation for Publish`, the send gets no answer, and this service logs nothing.
   The same entry lets a daemon ask who holds a role, but this release of the service answers no such question.
-  This route stores no new copy of a daemon's message.
-  Where nobody holds the role live, it answers `refused` unless the listener already keeps that message from a try by its own route.
+  Where a listener serves the role, a daemon's hand-over stores no new copy of its message.
+  If nobody holds that role live, the answer is `refused` unless the listener already keeps that message from a try by its own route.
   That repeat is answered `stored` with the kept copy's event id.
   The listener knows it by its key and its words, where the copy names the daemon's own session or none.
   While the listener cannot read the role's kept messages, the answer is `unavailable`, and the daemon tries again.
-  It also gets no receipt when the holder has taken the message, unlike a message that the daemon sends by the listener's own route.
+  A hand-over also asks for no receipt when the holder has taken the message, unlike a message that the daemon sends by the listener's own route.
 
 - **An operator** needs a row too, but no entry of the auth service lets an operator publish a send.
 
@@ -70,7 +73,8 @@ A hub with no auth callout gets no role service: there each client could speak f
 
 | Program | Entry | What it adds |
 | --- | --- | --- |
-| The role service | `role-service/-/*=<account>` | It takes sends, hands them over and answers them. |
+| The role service | `role-service/-/*=<account>` | It takes sends and calls, hands sends over and answers them. |
+| The role service's stores | `role-storage/-/*=<account>`, for the same token | It keeps holders and messages, pushes to a holder, and wakes an agent. |
 | A Dispatch | `dispatch/<machine id>/*=<account>`, the entry that it has already | It may send as `dispatch`, `<machine id>`. A machine id that holds a dot gives no right to send. |
 | A Legion daemon | `daemon/-/-=<account>`. With `daemon/-/*` it cannot send. `daemon/-/-` also lets the daemon read the events of private projects only where they are its own. | It may send as `daemon`, `<project token>`, for each project of its account, once it has its row in `ENVOY_ROLE_TRUSTED_SCOPES` too. |
 | A listener | `listener/<machine id>/*=<account>` or `webhook-listener/<machine id>/*=<account>`, the entry that it has already | It takes hand-overs. |
@@ -81,12 +85,19 @@ Move in this order, so that each program finds what it uses:
 
 1. The auth service, first with the new release and then with the new entries.
 
+   Only from login level 2 on is every other login denied the role service's stores (`packages/envoy/natslevel/records/2.json`): below it, an auth service of an older release can still answer a sign-in, without those denies.
+   A deployment that relies on these denies needs its hub's `loginLevel` at 2 or more.
+   `packages/envoy/infra/docs/nats-hub.md`, "The login level", says how to raise it and what to check first.
+
 2. The listeners.
    Wait until one has `envoy_listener_role_pass_subscribed` at 1.
    The Envoy image's label `org.cybermonklabs.envoy.role-rules` tells a deployment beforehand what the image's listener does with role sends, so that it can refuse one that takes no hand-overs: `0` takes them, and an image with no label does not.
    The release whose listener promises more raises the value (`rolerules.RoleRules`, which lists what each value promises), with the label in `docker/Dockerfile`.
 
 3. The role service.
+   Make its stores first, and with them the record of each group, which names the listener ("Which side serves a role").
+   The service is not ready before it has opened each store.
+   It is ready without a group's record, but then each send to a role of that group hears `unavailable`.
    Wait until `/readyz` answers 200.
 
 4. The programs that send to it.
@@ -100,21 +111,62 @@ Go back in the other order:
 3. The listeners.
 
 4. The auth service, first its entries and then its release.
-   Take `role-service/-/*=…` out of `BROKER_NATS_SERVICES` **before** the auth service goes back.
-   A release from before the role service refuses to start on that entry, and while the auth service is down, no program that signs in through it can connect to NATS.
+   Take `role-service/-/*=…` and `role-storage/-/*=…` out of `BROKER_NATS_SERVICES` **before** the auth service goes back.
+   A release from before the role service refuses to start on either entry, and while the auth service is down, no program that signs in through it can connect to NATS.
+   A hub at login level 2 takes no answer from a release that offers only lower levels, and "The login level" says when a level may go down again.
    Where `BROKER_NATS_LOGIN_DATABASE_URL` is set, never take the auth service below the release that knows this setting ([The login's own database](../../infra/docs/nats-hub.md#the-logins-own-database)): an older one reads its own database, and so knows neither the newest hold nor a session's stored path.
    Once a stack has offered `native`, never go below the release that stores the sessions' paths ([A session's mail path](../../infra/docs/nats-hub.md#a-sessions-mail-path)): an older one ignores a stored `native` path and gives the session rights on the wrong side.
 
-## Connection
+## Connections and stores
 
-The service connects to NATS as the CONNECT user `role-service`, with its token as the password.
-It connects in the background and again after each loss, and renews the connection before its token expires.
-The auth service ends each connection of this service 10 minutes after its sign-in at the latest (`natsgrant.MailLoginLife`), whatever the token's expiry, so the service signs in again at least that often.
-While it does, about a second, it takes no send, and a caller finds no role service unless a second process runs.
-A send that is running then still gets its answer once the connection is back: the listener's, or `unavailable`, `maybe_stored` where that answer was lost.
-Only where the connection stays away for longer than `native.RolePassWait` and one second after the send arrived does the caller get no answer, and the log says `role send's answer was not sent`.
-A write that NATS does not take for 5 seconds, half of the time that an answer has, ends the connection, so that the service can connect again and still send the answer.
+The service connects to NATS with its token as the password: as the CONNECT user `role-service` where the requests come, and as `role-storage` to its stores.
+The hub ends each connection 10 minutes after its sign-in at the latest (`natsgrant.MailLoginLife`), whatever the token's expiry, and no connection is made again in place.
+The auth service sets that end by its own clock, so the service also takes a connection that has up to 10 seconds more.
+Once half of the time that the hub leaves is over, the service opens two new connections with an engine of their own, reads the waiting mail once, and takes the requests there.
+That first pass gets 3 minutes, and at most half of the time that the old connections have left.
+What it has not read by then, the passes after the change read.
+The old ones take nothing new, answer what they have begun, and close.
+After a loss, the service opens new ones at once, and tries again every 2 seconds.
+A write that NATS does not take for 5 seconds ends the connection, so that the service can open a new one.
+A caller that gets no answer asks again under the same id: on a hub of several servers, one of them can drop a call that is on its way while a connection changes.
 It needs no listener to start, and the two can start in either order.
+
+The service creates no store.
+A new process takes no request before it has opened every store, so each request goes to a replica that stands beside it.
+While a bucket or a stream is missing or has a form that could lose a message, `/readyz` answers 503 and names it, and so does an error in the log.
+A connection that the hub never ends, or ends later than that, counts as a missing store.
+The process looks again every 2 seconds, and starts once the store is right.
+
+A process that has started and then cannot reach a store answers each call and each send `unavailable`.
+It hands no send to a listener then: only the stores say which side serves a role, and a message that a listener stores for a role of this service reaches nobody.
+
+## Which side serves a role
+
+The roles are in two groups, the small one, whose record lists its roles, and the rest.
+Each group's record (`roles.Group`) names a side:
+
+- `listener`: this service passes a send on to a listener, and each call about a role hears `unavailable`, so that its caller asks the listener.
+
+- `moving`, or no record: neither side takes anything, and each send and each call about a role hears `unavailable`.
+
+- `service`: this service serves the group.
+
+A replica may use the answer for 10 seconds, and an act ends 30 seconds after that read.
+
+Two calls are about no single role.
+`successors` gets its answer whatever the records say.
+`holders` lists the roles of the groups that this service serves, and hears `unavailable` while one of the two records is missing.
+
+Outside a hold, the grants of this repository let only the service's own login `role-storage` write a group's record or delete a key of the role stores, and the service writes such a record only to put back a spoiled value.
+So the step that makes the stores, and whoever moves a group or deletes a key, needs a login that has these rights.
+
+Write a group's record with `nats kv create` or `nats kv update`, which name the revision that they replace.
+The service takes a record that `nats kv put` wrote for one that the hub was made to store, and puts the last good one back.
+If the key had no good record before, the service deletes that one, and every send to a role of the group hears `unavailable`.
+
+Delete a key of the role stores with `nats stream purge KV_<bucket> --subject '$KV.<bucket>.<key>'`.
+`nats kv del` writes a marker, which the service takes for one that the hub was made to store, and `nats kv purge` writes one that these stores refuse.
+Note the time of a deleted lease as `leases_lost_at` in the record of the role's group, with `nats kv update`.
 
 ## Sends
 
@@ -146,7 +198,11 @@ A request with any other reply subject gets no answer, and no listener is asked.
 The caller's inbox beside that prefix is refused too, because what reads it may take any message for the confirmation of a write.
 `projects` in a request decides nothing.
 
-The listener's answer becomes the send's answer:
+Where this service serves the role, it stores the message and answers `delivered`, with the holder, if an agent that runs holds the role and may see it, and else `stored`.
+Three sends are kept only for a holder that runs: a `connected_only` one, a daemon's, and an operator's that names no session to tell of its end.
+To anyone else they are `refused`, as a listener refuses them, but a daemon's is `stored` for an agent that is suspended.
+
+Where a listener serves the role, its answer becomes the send's answer:
 
 | Listener | Send answer |
 | --- | --- |
@@ -200,12 +256,28 @@ That answer is also given where NATS cannot read that record and another hand-ov
 A kept message that had not reached the holder yet can arrive after newer ones once NATS reads the lane again.
 For a message that it forwards, the listener logs `listener role send does not wait for its role's kept messages: NATS lists a kept message, of this role or another, and cannot read it`: check the storage of the stream's leader.
 
+## Calls of a role's holder
+
+Beside the sends, the service answers `claim`, `read`, `catchup`, `receipt`, `refuse` and `release` on `envoy.roles.v1.<call>.session.<session>.<context>`, `read` from a daemon and from Dispatch too, `holders` from Dispatch alone, and `successors` from a listener and from `catchup`.
+On a hub neither of the last two hears an answer to `successors` yet, since no grant lets the service publish into their inboxes.
+The requests and the answers are in `packages/envoy/listenerwire/native` (`role_calls.go`, `leaseread.go` and `role_chain.go`).
+Each call states the caller's scope in the header `Envoy-Role-Authority`.
+
+| What the service meets | What the caller hears |
+| --- | --- |
+| A request or a header that it cannot read, or a scope that is not the session's | `unavailable` with a wait of 60 seconds, and an error in the log. The caller keeps its role |
+| A daemon whose scope is not its row in `ENVOY_ROLE_TRUSTED_SCOPES`, or a Dispatch that states another scope than its one | `not_allowed` to a `read`, and an error in the log |
+| No connection to its stores, or 256 calls under way | `unavailable` with a wait of 5 seconds |
+| A role that a listener serves, or one that moves | `unavailable` with a wait of 5 seconds |
+
 ## HTTP routes
 
 - `GET /healthz`: 200 while the process runs.
 
 - `GET /readyz`: 200 while the service is connected to NATS and NATS has taken its subscriptions, else 503 with the reason in `error`, and 503 once it stops.
-  It does not look for a listener.
+  A new process subscribes once it has opened its stores, and until then names the store that it waits for.
+  A process that has started stays ready when it loses its stores.
+  It looks for no listener.
   `NATS refused a subscription of the service` stays until the service signs in with the right: check its entry `role-service/-/*` in `BROKER_NATS_SERVICES` and the release of the auth service.
   The service asks again with each new connection, so 10 minutes later at the latest.
 
@@ -232,11 +304,13 @@ The log line of a send has the same `caller_kind`, `outcome` and `reason`, and t
 | `unavailable`, `no_connection` | This service lost NATS before it handed the send over. | Check the NATS server and this service's log. |
 | `unavailable`, `too_many_sends` | 32 sends ran in this process already. | With `no_answer` beside it, repair the slow listener. Alone, run more processes of this service. |
 | `unavailable`, `unreadable_answer` | A listener's answer, a refusal among them, is one that this release cannot read or pass on. | Compare the releases of the two. |
-| `unavailable`, `sender_rate_limited` | One sender spent its limit at the listener. | Find the `caller` in the log. The service itself needs nothing. |
+| `unavailable`, `stores_unavailable` | The service could not read or write what the send needs, the role moves, or its clock and the stores' are more than 10 seconds apart. | Read the warning or the error of the same time in this service's log, and check NATS. The callers repeat the send under the same id. |
+| `unavailable`, `sender_rate_limited` | One sender spent its limit, here or at the listener. | Find the `caller` in the log. The service itself needs nothing. |
 | `unavailable`, `listener_unavailable` | The listener answered `503`: it is at its own bound, it stops, NATS did not answer it, or the stream is full and refused to keep a message of Dispatch. | Read which in the listener's log line. A few at a listener's restart are normal. |
 | `unavailable`, `listener_maybe_stored` | NATS did not confirm the listener's write, the listener kept the message and could not tell whether the role's new holder has it, or the stream knows the message and no copy of it can be read. | Check JetStream, and read the listener's `kept role drain` lines for the role. The callers repeat the send under the same id. |
 | `unavailable`, `listener_failed` | The listener answered another `5xx`, such as `500` for a role record that it cannot read and `504` for a message that was not stored in time. | Read the listener's log line. `listener role send ended behind an older message that is kept for its role` names the event that is in the way (`older_event_id`, `older_sequence`) and its age: read the listeners' `kept role drain` lines for that role. `listener role send ended because it could not read its role's kept messages` has NATS's error: check JetStream. |
 | `unavailable`, `listener_publish_denied` | NATS denied the listener's own publish. | Check the listener's entry in `BROKER_NATS_SERVICES` and the release of the auth service. |
+| `ended`, `expired` or `recipient_refused` | A repeat of a send whose message has ended since: nobody confirmed it for 72 hours, or its holder refused it. | Nothing here. |
 | `error`, `invalid_request` | The request, its envelope or its id is wrong, or its source is not the caller's own. | Correct the caller's program. The log's `error` says what is wrong. |
 | `error`, `foreign_reply` | The reply subject is not the caller's own, so nothing was answered. | Find the subject in the log, and look at that caller: a wrong program, or an attempt to make this service publish elsewhere. |
 | `error`, `listener_refused` | The listener refused with a status that the send answer has no reason for. | Read `listener_status` and `error` in the log. |
@@ -249,17 +323,33 @@ The log line of a send has the same `caller_kind`, `outcome` and `reason`, and t
 | `refused`, `too_large` | The message does not fit. | Nothing here. The caller sends less. |
 | `refused`, `key_taken` | Another sender's message has this id. | Nothing here. The caller uses a new id. |
 
+The engine has these series, and each replica reports its own:
+
+| Series | Meaning |
+| --- | --- |
+| `envoy_role_service_pass_completed_timestamp_seconds` | When the last whole minute pass ended. It stands still while a pass fails, and the log says why. |
+| `envoy_role_service_oldest_unread_seconds` | The age of the oldest unread role message. |
+| `envoy_role_service_live_oldest_unread_seconds` | The age of the oldest one that a holder that runs may see. Above an hour, that agent's library is stuck, or the session does not know that it holds the role. |
+| `envoy_role_service_suspended_oldest_unread_seconds` | The age of the oldest one whose holder is suspended. |
+| `envoy_role_service_unreadable_copies` | Role messages that cannot be read. Each keeps its place until an operator deletes it, and the log names its role. |
+| `envoy_role_service_unreadable_records_total` | Reads of a lease, a link, a suspended role's key, an outcome or a group's record that the store cannot return, that has no good value left, or that this release cannot decode. Every act on that role hears `unavailable` until an operator deletes the key, which the log names. |
+| `envoy_role_service_foreign_messages_total` | Messages that this service did not store: replaced by the last good value of a record, or deleted from a mailbox. Look in NATS for the client that has answers of the server sent to these subjects. |
+| `envoy_role_service_copies_passed_over_total` | How often a page left such a message out. |
+| `envoy_role_service_messages_ended_total` | Messages that ended, by `how`: `receipt`, `refusal` or `age`. |
+| `envoy_role_service_clock_difference_seconds` | How far this replica's clock and the stores' are apart. Above 10 seconds it answers no claim, release or send, and ends nothing by its age. |
+| `envoy_role_service_group_side` | 1 for the side that each group's record names. |
+
 ## Logs
 
 Logs are JSON on standard error.
-Each send that the service finds no fault in writes one line `role send`, with `publication_id`, `caller_kind`, `caller`, `outcome`, `reason` and `elapsed`.
-Its `handover` is `answered` (with `listener_status`), `no_listener`, `no_answer`, `unreadable_answer`, or `none` where nothing was handed over.
+Each send that the service finds no fault in writes one line `role send`, with `publication_id`, `caller_kind`, `caller`, `outcome` and `reason`.
+The line of a hand-over has `elapsed` too, and its `handover` is `answered` (with `listener_status`), `no_listener`, `no_answer`, `unreadable_answer`, or `none` where nothing was handed over.
 A send that the service turned away before that writes one line `role send refused`, with the same fields but the last two, and with an `error` where the reason alone does not say what is wrong.
 No line holds an envelope, a token or a value of an `authority` other than the caller's name.
 
 ## Stop
 
 SIGTERM or SIGINT turns `/readyz` to 503 and ends the subscription, so another process of the service takes the next send.
-Each send that runs gets its answer, which takes at most `native.RolePassWait`.
-The process then exits 0, at most two seconds later than that, so give it a stop limit of 15 seconds or more.
+Each send and call that runs gets its answer, for which the service waits at most `native.RolePassWait` and two seconds.
+The process then exits 0, so give it a stop limit of 15 seconds or more.
 A second signal ends it at once.

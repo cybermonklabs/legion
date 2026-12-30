@@ -34,6 +34,8 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testpg"
 	"github.com/sjawhar/envoy/internal/testport"
@@ -92,7 +94,9 @@ func startPrograms(t *testing.T) *programs {
 	p.key = p.issuer.PublishKey(t, "cluster-key")
 	keys := testnats.NewCalloutKeys(t)
 	adminSeed, adminKey := testnats.User(t)
-	p.hub = testnats.StartWithCallout(t, keys, testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}})
+	cluster := testnats.StartClusterWithCallout(t, 3, keys,
+		testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}})
+	p.hub = cluster.Servers[0].URL()
 	admin, err := testnats.ConnectSeed(t, p.hub, adminSeed)
 	require.NoError(t, err)
 	t.Cleanup(admin.Close)
@@ -101,6 +105,12 @@ func startPrograms(t *testing.T) *programs {
 	p.stream, err = admin.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
 	require.NoError(t, bustest.ProvisionPrivateProjects(p.stream, 1))
+	for name, config := range rolestoretest.Configs() {
+		if _, err := p.stream.StreamInfo(name); errors.Is(err, nats.ErrStreamNotFound) {
+			rolestoretest.Make(t, cluster, admin, config)
+		}
+	}
+	rolestoretest.Serve(t, admin, roles.Group{Side: roles.GroupListener}, roles.Group{Side: roles.GroupListener})
 
 	p.startAuthService(t, keys)
 	p.open = p.newSession(t, "ses_open", openWorkerAccount, daemonAccount)
@@ -166,6 +176,7 @@ func (p *programs) startAuthService(t *testing.T, keys testnats.CalloutKeys) {
 		"BROKER_NATS_XKEY_SEED_FILE=" + filepath.Join(p.dir, "xkey.seed"),
 		"BROKER_NATS_SERVICES=" + strings.Join([]string{
 			"role-service/-/*=" + roleServiceAccount,
+			"role-storage/-/*=" + roleServiceAccount,
 			"listener/" + listenerMachine + "/*=" + listenerAccount,
 			"dispatch/" + dispatchIdentity + "/*=" + dispatchAccount,
 			"daemon/-/-=" + daemonAccount,

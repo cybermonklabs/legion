@@ -2,7 +2,7 @@
 
 `@legion/envoy-client` is the TypeScript layer through which every agent host reaches the Envoy listener and Dispatch.
 pi-envoy, pi-dispatch, pi-legion, pi-shared and claude-envoy (the Claude Code and Codex hosts) build on it, so no host keeps its own envelope parser, delivery protocol or Dispatch client.
-`README.md` says how each part behaves; this package has no `AGENTS.md`.
+This package has no `AGENTS.md`.
 
 ## Parts
 
@@ -21,6 +21,8 @@ pi-envoy, pi-dispatch, pi-legion, pi-shared and claude-envoy (the Claude Code an
 
 - Credentials: `@legion/cipher-client` exchanges a machine's identity or presents a token written by the session runtime.
   In token-file mode, each HTTP request and each new NATS connection takes its own snapshot of the file; no client-side renewal runs on a live connection.
+  Every Dispatch and listener HTTP attempt, including the local proxy's upstream request, disables connection reuse: Bun can replay an idempotent request after a kept connection breaks, but its one-use proof is already spent.
+  Only an explicit retry in the client or proxy can send another attempt, with a fresh proof and the original idempotency key where the write has one.
 
 - The Envoy tools' descriptions, one wording for every host; the Envoy skill (`skills/envoy/` at the repository root) supplies the working guidance they leave out.
 
@@ -32,6 +34,9 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 
 - A host answers the relay `done` only once it wrote, skipped or refused a frame, or told someone it failed; otherwise it answers `nak` and the frame stays on the stream.
   The consumer redelivers what is not acknowledged, so the delivery ledger records what the host wrote and keeps a frame from showing twice.
+
+- A frame that tells of a gap or a replaced stream moves the session's saved place at once only where the host answers that it stored the notice.
+  A place saved before the notice would lose it at a kill, so a host that only holds the notice in memory, or cannot tell, answers nothing, and the place moves with the next message that it writes.
 
 - A host with durable records makes the effect durable, commits its completion record, then answers the relay `done`.
   A conversation effect names its original session, journal incarnation and exact saved entry or byte range.
@@ -110,59 +115,100 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 ## Role mail
 
 `RoleMail` holds one `RoleActor` for each role of the session, and the session's heartbeat.
-An actor carries out what `step` (`role.ts`) says, and `step` joins three parts: the lease (who holds the role), the hand-over (what the host has of its mail) and the wait (one open call or pause).
-Each part knows only the ones after it.
+An actor carries out what `step` (`role.ts`) says, and `step` joins two parts: the lease (who holds the role) and the hand-over (what the host has of its mail).
+Three parts know nothing of a role, so that session mail can use them as they are.
+The row (`row.ts`) alone decides which item the host gets next and when: 16 open at most, in the order that its caller names, and again 5 seconds after a "not now".
+The loop (`actor.ts`) decides nothing: it takes one event at a time, carries out the acts in order, holds one timer and drops the requests that nobody waits for any more.
+The watch (`standstill.ts`) alone decides when a wait counts as a standstill, when the host hears of it and when the log gets its line.
+What ends a message is not shared: the hand-over keeps the pages, the order by stored number and a receipt or a refusal for each copy.
+The lease imports nothing of the hand-over: `step` tells it in `Beside` whether the host is done, whether something is owed, and by when a release has to go.
+An event only changes what is known, and calls go out at the next `time` event, so a second word that the host says inside a callback counts before anything is sent.
 `step` and what it joins get the time and the random numbers as arguments and reach nothing outside, so a test can play any order of events.
 The target `native_lint` refuses them the usual globals and imports that would, by a rule in `biome.json`; its list is not complete, and it cannot name `Math.random`.
-`native-lease-orders.test.ts` plays every short order of events against the lease and a small role service.
-It does not ask how long the waits are, but for the first one of a pending role, nor that the mailbox is read again after the same epoch is granted once more.
+`native-role-orders.test.ts` plays every order of two events after each of 28 starts on a real `RoleActor`, against a small role service (`test/native/role-orders/`).
+Its judge sees the calls, the answers, the host's words, the clock and that service, and nothing of the state of the library, so it does not follow a change of the lease.
+It ends the program with the same `endTimes` and `hasEnded` as `RoleMail`.
+`LEGION_TEST_ROLE_DEPTH=3` plays the orders of three events, which take minutes.
+`native-role-mail-runs.test.ts` plays the scripts and faults of `packages/contracts/fixtures/envoy-native/role-mail-runs.json`, which the Go library plays too, on a model of the role service (`test/native/role-mail-runs/`).
+It judges a run by what the host is called with, what goes out and what is left in the mailbox.
+Clients that break one rule each at the edge of the library (`broken-clients.ts`) show that the judge finds what it is for.
+It also plays the host's words for one role in every order, as the block `words` of that file says.
+`LEGION_TEST_EVERY_CALL=1 bun test --timeout 600000 src/__tests__/native-role-mail-runs.test.ts` plays each fault at every call that goes out, and not only at those that the file names, and adds the longer orders of the words.
+The Bazel targets do not pass that variable on, since the full set takes longer than a small test may.
+The host in these runs makes one claim by force of two calls, `holder` and then `take`, so it takes nothing where the holder is its own session and process.
+The case tests (`native-role-cases*.test.ts`) use `RoleMail` and `RoleWire` alone, on the same driven clock.
+Their mailbox service extends the lease model of the orders tests, adding pages, liveness and scheduled faults rather than another set of lease rules.
 `RoleWire` is the one way out to the services.
-What stands behind it, the connection with its rights, is not written here yet.
+`RoleLinks` keeps the active NATS connection and replaces it when its sign-in changes.
+The replacement listens on its context's live and reply subjects before the first heartbeat and role claims.
+It reports the initial disconnected state before it dials, bounds a sign-in attempt to 20 seconds, and varies repeated pauses up to 30 seconds.
+The old connection keeps the session's heartbeat while a replacement sign-in waits, but sends no role call under ended rights.
+A connection whose sign-in states no rights stays open without a role call, since the renewal of its token runs on it and nobody else renews one; the first token that states rights replaces it.
+A token from a file states none and is not renewed, so its connection closes.
+`brokerSignIn` gives each connection a broker credential of its own, whose tokens all state the rights that the connection's context names, so what it presents, renews and drops is one token.
+It discards a dial that completes after those rights changed, and an old connection redials only with a token of its own rights until the replacement stands.
+A hub that refuses every dial has one token dropped until a connection stands, however many credentials the dials take.
+A sign-in becomes the current one only after its last callback has returned; until then whoever holds the connection closes it.
+Role calls carry the shared authority header and a context-bound role reply address.
+Heartbeats have no NATS reply subject: the service answers their request id on the context's catchup inbox.
+Replies enter the library asynchronously, never from inside a send.
+The wire reports a lost connection only after a running `send` returns, never from inside that call.
+The wire records the capabilities of each presence it writes, not those of a later callback value.
+Presence text is made well-formed, stripped of control characters and cut at whole UTF-8 characters to fit the shared bounds.
+Only an invalid session or process identity prevents presence; logs name a changed field and its byte length, never its text.
+The hub tests use a driven clock and an in-memory NATS hub.
+`bun_test_native_roles_hub` exercises the native session grant against three pinned NATS servers, including a server loss and a change of rights.
 
-`step` has nine duties towards the lease, which the lease does not check:
+### The lease
 
-- It keeps one call open at most: `nextCall` says what goes while none is open, and `again` what goes in place of an open one that had no answer.
+The lease keeps what happened, and works out the rest in one place.
+A conclusion such as "lost" or "a `read` is due" is right only until the next event, and an answer to one call must not wipe out what is known of another.
 
-- Before that it asks `kept`, which keeps an epoch whose release has not gone out once the host wants the role again.
+| Fact | What alone changes it |
+| --- | --- |
+| The host's last word, with a number | A new word. The answer to a claim that went out for that number ends it, and so does `not_allowed`, whichever call brings it |
+| Each claim that is out, from the moment it is sent | Its own definite answer, or a `read` that settles it. `unavailable` is no answer: the service can have stored the claim all the same |
+| Each release that is out, and that one went out for this epoch | An answer that ends the epoch, or a later claim that is answered `held` |
+| Who has the role, as the service said last | An answer that counts. One with an epoch counts if none before had a higher one. One without counts only if its call went out after the library first heard of the newest epoch, and after each call that has said something of the holder since |
+| The highest epoch that is over | It only rises, and no answer makes a hold of it again |
+| The rights refuse the role | New rights alone. The mode of a release is a fact of its own: a refusal makes it `release`, and a hand-back after that counts again |
+| Why a `read` is due: a loss, a refusal, a heartbeat, a question of the host | For each reason, a definite answer to a `read` that went out later. The answer to a claim that counts ends the loss and the heartbeat too |
+| How long each kind of call pauses, and since when it has had no answer | Its own kind of call alone |
+| What the host heard last, and after which of its words | A word to the host |
+| The program's end, with its bounds | `close`. A second one can only shorten it. `RoleMail` keeps it, and every role reads it there: a role goes into its ending with the first event after it, whichever that is, and has not ended before |
 
-- It says `putOff` where the service answers `unavailable`, so that this try no longer counts as one that can still arrive.
+Four functions work out the rest: `nextCall` which call goes and when to look again, `canStillWin` whether a claim can still make the session a holder, `isGivenBack` whether the role is surely gone, and `concluded` what the host hears.
+The lease also answers whether a holder call can still go before a deadline, from the same scheduling rules as `nextCall`.
+The program's end uses that answer, not another approximation of its calls and pauses.
+The hand-over follows the epoch of the lease: a new one means that the mailbox is read from the start.
+`LeaseChange.mail` says how a hold ends: at `lose` the host gets nothing more, and at `drop` what is owed is forgotten too, since another session has the role.
 
-- It asks `concluded` in each step, and at the time that the lease's `holderBy` names, since `nextCall` does not give that time.
-  That says what needs no further answer: a role that is gone, or a loss of which nobody could say within 5 seconds who has the role now.
+- One call about the holder is open at a time, for 5 seconds at most.
+  A `read` goes beside it after a `superseded`, and a `read` or a release does while the program ends.
+  A claim that waits behind a call has not gone out, so it cannot win and nothing waits for it.
 
-- It passes on only the answer to the call that is open now.
-  An answer to an older one tells of a time before what the lease knows.
-  A `superseded` ends an open soft claim that way: the lease then names no open call, and the `read` goes at once.
+- A claim that went out can win until it is settled: by its own answer, by a `read` that went out at least 5 seconds later (10 at the end of the program), or, where it is the only one, by a `read` that names a new epoch of this session.
+  `release` answers `taken` only then.
+  When another claim goes out, requests older than 12 minutes leave the wire, but the newest unsettled one stays as the doubt for them all.
+  That entry settles by a later look alone, never by the rule for a single claim's newly named epoch.
 
-- It passes on no answer to a call that went out under older rights.
-  New rights keep the epoch, so the epoch alone does not show it.
+- An epoch of this session that is not over is a whole hold, however the library heard of it.
+  Where the host wants the role, it hears `held`, its mail is read, and a soft claim follows, so that the service knows where to push.
+  No mail goes to the host before it has heard `held` since it last let the role go, lost it or was refused.
 
-- It passes on an answer that names no epoch (`superseded`, `claimAgain`, `notAllowed`) only where the epoch it was asked under is the one that the lease holds now.
+- A role that is let go and wanted again before a release has gone out is held all the while, so the host hears `held` at once.
+  After a release has gone out, only an answer to a claim says that it is still held.
 
-- It says in `settled` whether the host has answered its open calls and the service the receipts for them.
-  Only the release of a role that the host lets go waits for that, also under an epoch that a late claim brings it meanwhile.
-  A role that the rights refuse goes at once.
+- While a release has no answer no claim goes, since a claim would renew the epoch, and the late release would then free the role.
+  Where every try was told to wait, nothing can come late, so the claim goes at once and the role stays held.
 
-- It acts on `mail`: at `hold` it reads the mailbox from the start under the epoch of the lease, and at `lose` it gives the host nothing more.
-  At `drop` it also forgets the receipts that are owed, since another session has the role.
+- A claim by force that named no epoch does not go twice.
+  A `read` goes in its place, and that one ends the wish too where it names a holder.
 
-- What is still to be asked about a role stays in its lease until a definite answer ends it.
-  So no lost answer, new connection or change of rights can drop it.
-  A question of the host asks for a read of its own, since a claim that is granted settles what the library wanted to know and not what the host did.
+- After a `superseded` the host hears within 5 seconds that the role is lost, with the holder if a `read` has named one by then.
 
-- Each word of the host is a wish of its own, also the same word again.
-  Only a definite answer to a claim that went out for that wish ends it, or `not_allowed`, whichever call brings that.
-  In place of a claim by force that named no epoch and had no answer goes a `read`, and that one ends the wish too where it names another holder.
-  Neither the answer to an older claim, nor the word `lost`, nor new rights end it: another session can have taken the role and let it go since the older claim went out, and then nobody would have the role.
-
-- An epoch that a `superseded` has ended never holds again, also where the answer to an older claim still brings it.
-  Each new holder gets a higher one, and the host would take mail for a role that another session has.
-  One that a `not_allowed` has ended holds again only where the rights come back before its release has gone out.
-
-- After a `superseded` the `read` goes at once, also beside a soft claim that has no answer yet.
-  That claim can be the one that won the role anew, and its answer can be lost: after 5 seconds the host would hear `lost`, and the role would be given back.
-  Where the host has let the role go, the `read` waits up to 5 seconds for the call that is open.
-  A `read` that names this session is the definite answer that ends those 5 seconds, so a claim that has no answer after it is repeated as any other.
+- The library's own waits end at 24 to 30 seconds, and a wait that the service named holds back its own kind of call alone.
+  A new word of the host ends a wait of the library for the claim, and never one that the service named.
 
 - A claim names the session before until the role is held for the first time, whatever the host has said or heard since, and never after that.
   Else the direct mail of that session would never come to this one.
@@ -176,41 +222,51 @@ What stands behind it, the connection with its rights, is not written here yet.
 
 - Each call to the service counts its own time without an answer.
   An answer to another call is no progress for it: the heartbeat's `read` is answered every 90 seconds also while no mail comes and no receipt is taken.
+  A `held` is no progress for the mail either, so a role that is won again and again without a page stands still.
+  Calls that have had no answer for two minutes after a named pause are an error of their own.
   A role that loses its connection or its rights waits from that moment, also with no call open: the next connection has to claim it again, and until then another session can take it.
 
 - The host's calls outlive a hold of the role, since a host can take minutes for one.
   They count among the 16 of the next hold, and a receipt for one names the epoch that is held when it goes.
+  One that is open for two minutes is a line in the log also after its hold.
 
 - After a lost connection, a change of rights or a new hold, no message is given from memory: another session can have handled it meanwhile, so only a new read says what is unread.
   A copy that the host had put off leaves its place in the row, so that nothing stored after it is given before the read has reached it.
   A gap stays, since it speaks of the mailbox and names no message.
+  It too waits for that read, since another session can have the role by then and saves it itself.
+
+- An event of the connection, the heartbeat or the end reaches every role before any role acts on it.
+  So where a callback of one role brings a newer event, all roles still hear both, in the same order, and none acts on the older one alone.
 
 - Only the step for the time gives the host an item, one at most, and the actor asks for that step once it has taken in every event that has come.
+  The item is alone in its step: where a step calls the service, tells the host a word or writes a line to the log, the item waits for the next one.
+  So a release, a close or a lost connection that comes from inside one of these counts before the item goes.
+  Calls wait in the same way for a word that follows from the lease.
   Else an item could start behind one that the host has just put off, also where it answers several from inside one call.
+  A promise that `give` returns can have failed already and says so only later, so the next item waits for a timer of 0 ms.
 
 - The host's calls and its answers are plain function calls, and an answer is taken in before `answer` returns.
   So whatever the host is given after its "not now" was started with that answer known.
   The Go library, whose host answers from another thread, gives a number for this; here a host has nothing to compare.
 
-- A release that goes again, and one for an epoch that a late claim brings, has the mode of the host's last word on the role.
-  Else a role that the host handed back would be free for every session at once, or one that it released would be kept for this session.
-  A role that the rights refuse goes by `release` whatever the host said, since a hand-back would keep it for a session that may not have it.
-
 - A claim can reach the service a little more than 10 minutes after it was sent, since a connection of the service lives that long at most.
   Heartbeats are 90 seconds apart, so the session looks for 12 minutes, at each heartbeat, for a lease that it does not know of, and keeps or releases it.
+  It looks on each new connection too, where no claim goes, since one that breaks every 80 seconds never comes to a regular heartbeat.
   After a change of rights it claims again at each heartbeat for those 12 minutes, since a late claim of the old rights would send the pushes to a name on which nobody listens.
 
 - What the host has handled is owed until its receipt is answered or an answer names another holder.
   The word that an epoch is over says nothing about a message, so its receipt goes again under the next epoch of this session.
+  Once the program ends, no claim goes out any more.
+  Where something is owed, or the host has let the role go, a `read` goes at once and again each second, as long as the library does not know who has the role or a claim can still win.
+  A receipt that has had no answer more than once goes again at once too, since its next try could come after the end.
+  If the whole connection is gone, unsent work stays until the final bound in case it returns.
+  If only role rights are down while the heartbeat still stands, the roles leave the presence its reserved share.
 
-- Nothing goes out under an epoch that is known as lost, neither a receipt nor a release.
-  While a claim without an answer can have won a new one, a role on its way out asks `read` and nothing else.
-  Else it is gone, and needs no release.
-  An epoch that an answer then names is a full hold, so the release waits under it for the host's open calls.
+- Nothing goes out under an epoch that is over, neither a receipt nor a release.
 
 - Before a role goes, each message that the host is done with has had its receipt or refusal under the epoch that goes, also where a late claim has just brought that epoch.
   Else the service gives the message to the next holder again.
-  It waits 10 seconds for them at most, and not at all where the rights refuse the role.
+  It waits 10 seconds for them at most, less where the program ends sooner, and not at all where the rights refuse the role.
   Behind a `read` or a claim without an answer it waits 5 seconds at most, and behind a pause that was named for another call not at all.
   On a new connection the release waits up to 5 seconds for their answers, since one that overtakes them has the same effect.
 
@@ -226,14 +282,20 @@ What stands behind it, the connection with its rights, is not written here yet.
   A wait that the service names holds back the regular heartbeat too, up to those 30 seconds.
   The read service relies on that when it judges after an absence of its own which sessions are gone.
 
+- The host's `log`, `tell` and `tellSession` can throw, and no role stops for that.
+
 - A session whose sign-in states no rights makes no call for a role, and its mail stays with the listener.
-  A token that comes from a file states none.
 
 - The end of a program releases no role, so that mail that waits wakes the next start.
   The end of its presence goes last, and after it nothing.
   A presence that had no answer when the end began can still be written after that end, so the end goes once more when it is answered or its time for an answer is over.
 
 - A message reaches the host with the envelope that the library has read, so that no host takes for mail what the library refuses.
+  A host's `never` supplies no arbitrary reason: it becomes `host_refused`, or `agent_input_refused` with the instruction's refusal case.
+  A message that cannot be read is refused as `unreadable`, and the host hears its id once during a hold, with no content.
+  Each time a message is due for the host, also after it was put off, the library checks its payload's delivery mode against the capabilities of the last presence written.
+  The wire supplies those capabilities through the required `RoleMailOptions.capabilities` callback.
+  A missing capability or an unreadable delivery request ends that copy as `host_refused` and holds up no later copy.
 
 ## Decisions
 
@@ -249,7 +311,7 @@ What stands behind it, the connection with its rights, is not written here yet.
 
 ## Build and deploy
 
-It has no release of its own: the plugins inline it in their bundles (`README.md`).
+It has no release of its own: the plugins inline it in their bundles.
 `scripts/build-dispatch-cli.sh` bundles the `dispatch` command for pi-envoy, for pi-dispatch and for Envoy's Dispatch builds (`packages/envoy/scripts/build-dispatch-build.sh`); claude-envoy bundles it in its own build.
 The one Bazel label for the `dispatch` command is pi-dispatch's bundle (`//plugins/pi-dispatch:dispatch_cli_bundle`), so the Dispatch merge bot's targets and the tests under `scripts/` that run the command use the same build.
 Run the suite through the package's `test` script, which sets the guard; the package's `bunfig.toml` loads the row-deadline preload for every `bun test` here.

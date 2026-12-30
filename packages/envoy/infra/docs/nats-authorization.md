@@ -116,7 +116,9 @@ block:
 
 `issuer` and `xkey` are the callout's. `auth_users` is the key of every keyed user, in order, and
 is never given: the server sends a keyed user it does not list to the auth service, even one whose
-nkey signature is valid, and the auth service knows no static client.
+nkey signature is valid, and the auth service knows no static client. On a clustered hub with
+`loginLevel` one name follows the keys, `envoy-login-level-<n>`, which admits nobody
+([The login level](nats-hub.md#the-login-level)).
 The authorization block sets `timeout: 2`, so the server waits at most 2 s for the auth service's answer to a client.
 The explicit value keeps that bound when the client port uses TLS, whose implicit authorization timeout is the TLS timeout plus one second.
 Within that bound the auth service must answer within 1.5 s.
@@ -170,6 +172,10 @@ process runs, since nats.go answers a PING from its read loop (nats.go v1.55.0 `
 called at `nats.go:4278`, from `parser.go:324`). Neither the ping nor the pod's readiness takes such a replica out of the queue
 group: a queue subscriber leaves the group only when the service itself unsubscribes or closes its
 connection, so the auth service must do that when its handler stops answering.
+
+The read service relies on the same bound: a replica joins its queue 91 s after it lost a connection
+(`catchup.ApartFor`), when the hub has dropped the dead one. `core/nats_ping_test.go` fails where these
+two options would hold a dead client for as long.
 
 The two options apply to every client connection on the server. A client whose event loop blocks,
 or whose link stalls, keeps its connection through any stall shorter than 40 s, and is closed as
@@ -226,11 +232,12 @@ request that carries the tag, is later work. The comment line says only what the
 stays true then. With `accountLayout` the layout step's lines end the text in their place: the
 step's tag `envoy-layout-<step>` in one `server_tags` line, beside `envoy-private-projects` with
 `privateProjects` ([The account layout](nats-hub.md#the-account-layout)). With neither, no
-line holds `server_tags`.
+line holds `server_tags`. On a clustered hub with `loginLevel` the line
+`server_metadata: {"envoy-login-level": "<n>"}` comes last, and each server reports it at `/varz`.
 `core/nats_server_tags_test.go` reads the tag off a request an in-process server sends.
 
 `core.Authorization.CalloutLines()` holds the callout's pod-roll lines: the `auth_callout` block,
-the ping lines and the server tags' lines, `privateProjects`' and the layout step's, or `""` without a callout.
+the ping lines, the server tags' lines, `privateProjects`' and the layout step's, and the login level's line, or `""` without a callout.
 It excludes the reloadable `authorization.timeout` line.
 `gcp:ClusteredNatsHub` reloads that line without rolling its pods or closing established connections.
 Its write deadline remains 10 seconds, with no `write_deadline` or `write_timeout` in the render.

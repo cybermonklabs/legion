@@ -104,7 +104,7 @@ func TestAKeptEventThatMayBeStoredAlreadyIsAnsweredMaybeStoredWhereNATSCannotRea
 		damage func(rig *passRig, reads *bustest.UnreadableReads)
 	}{
 		{"the forward that NATS names as stored cannot be read", func(_ *passRig, reads *bustest.UnreadableReads) {
-			reads.Fail(bustest.NextRead, contracts.LegacyAgentSubject(passHolder), -1)
+			reads.Fail(bustest.SequenceRead, "", -1)
 		}},
 		{"the forward's answer is lost, and then the lane cannot be read", losesTheForwardAndThen(bus.KeptRoleSubject(passRole))},
 		{"the forward's answer is lost, and then the lane's cursor cannot be read", losesTheForwardAndThen(bus.KeptRoleCursorSubject(passRole))},

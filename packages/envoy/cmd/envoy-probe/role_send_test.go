@@ -164,6 +164,9 @@ func (r *roleSendRig) startRoleService(t *testing.T) (stop func()) {
 		t.Fatalf("connect as the role service: %v", err)
 	}
 	t.Cleanup(conn.Close)
+	if _, err := conn.RequestWithContext(soon(t), natsgrant.LoginSubject, nil); err != nil {
+		t.Fatalf("ask about the role service's login: %v", err)
+	}
 	logger := slog.New(slog.DiscardHandler)
 	sends := server.NewSends(metrics.New())
 	endpoint, err := server.Serve(conn, server.NewPass(conn, logger, sends), nil, sends, logger)

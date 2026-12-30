@@ -220,6 +220,66 @@ describe("inbound delivery policy", () => {
       replyWith(envelope({ source: "dispatch", source_session: "ses_dispatch" }))
     ).toBeUndefined();
   });
+
+  describe("the replies on a card", () => {
+    const agent = "01a0cccc-dddd-7eee-ffff-0123456789ab";
+    const card = (sent: Partial<Envelope>): string =>
+      renderInbound(JSON.stringify(envelope(sent)), reader).content;
+
+    test("a daemon's card names the daemon and offers no reply, which nobody would read", () => {
+      const daemon = decode(card({ source_session: "legion-daemon:INFRA" }));
+      expect(daemon).toMatchObject({ envoy: { from: "legion-daemon:INFRA" } });
+      expect(daemon).not.toHaveProperty("envoy.reply_with");
+
+      const posing = card({
+        source_session: "legion-daemon:INFRA",
+        sender: { session_id: agent, title: "Reviewer", roles: ["legion-reviewer"] },
+        expects_reply: "required",
+      });
+      expect(decode(posing)).toMatchObject({ envoy: { from: "legion-daemon:INFRA (Reviewer)" } });
+      for (const address of ["envoy_send", "envoy_publish", "legion-reviewer", agent]) {
+        expect(posing).not.toContain(address);
+      }
+    });
+
+    test("a session's card offers its replies, also when its id or title looks like a daemon's", () => {
+      expect(decode(card({ source_session: "legion-daemonic-session" }))).toMatchObject({
+        envoy: { reply_with: { args: { session_id: "legion-daemonic-session" } } },
+      });
+      expect(
+        decode(
+          card({
+            source_session: agent,
+            sender: { session_id: agent, title: "legion-daemon:INFRA", roles: ["legion-reviewer"] },
+          })
+        )
+      ).toMatchObject({
+        envoy: {
+          from: `${agent} (legion-daemon:INFRA)`,
+          reply_with: { tool: "envoy_send", args: { session_id: agent } },
+          reply_role: {
+            tool: "envoy_publish",
+            args: { topic: "notifications.role.legion-reviewer" },
+          },
+        },
+      });
+    });
+
+    test("a daemon's Dispatch comment keeps the command that answers in its thread", () => {
+      const daemon = "legion-daemon:DSP";
+      const raised = JSON.parse(
+        dispatchEvent("comment.created", comment, { kind: "session", id: daemon })
+      );
+      expect(decode(card({ ...raised, source_session: daemon }))).toMatchObject({
+        envoy: {
+          from: daemon,
+          reply_with: {
+            command: "dispatch comment --issue DSP-1 --body ... --reply-to comment-1",
+          },
+        },
+      });
+    });
+  });
 });
 
 describe("renderInbound dispatch events", () => {

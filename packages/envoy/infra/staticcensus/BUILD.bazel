@@ -8,6 +8,7 @@ go_test(
     deps = [
         "//packages/envoy/infra/core",
         "//packages/envoy/natslayout",
+        "//packages/envoy/natslevel",
         "//packages/envoy/staticcensus",
         "@com_github_nats_io_nkeys//:nkeys",
         "@com_github_stretchr_testify//require",

@@ -7,15 +7,151 @@ import (
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/roleframe"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
+
+type rulesBothWays struct {
+	sessionID string
+	sessions  *session.SessionRegistry
+}
+
+func newRulesBothWays(t *testing.T, sessionID string) rulesBothWays {
+	t.Helper()
+	client := bustest.HeldClient(t, testnats.URL(t))
+	sessions, err := session.OpenSessionRegistry(testwait.Context(t), bustest.Fixture(client.Connection()), session.WithSessionReplicas(1))
+	if err != nil {
+		t.Fatalf("open the session registry: %v", err)
+	}
+	t.Cleanup(sessions.StopWatch)
+	if err := sessions.WaitForCacheReady(testwait.Context(t)); err != nil {
+		t.Fatalf("warm the session registry: %v", err)
+	}
+	if err := sessions.Put(sessionID, session.SessionEntry{MachineID: "test-machine", Projects: []string{"PRIV"}, BrokerToken: true}); err != nil {
+		t.Fatalf("register %s: %v", sessionID, err)
+	}
+	return rulesBothWays{sessionID: sessionID, sessions: sessions}
+}
+
+func requireRecordedVerdict(t *testing.T, rule string, relays *sessionRelays, sessionID string, msg bus.SessionMessage, live frameVerdict) {
+	t.Helper()
+	stored := bus.StoredMessage{Subject: msg.Subject, Data: msg.Data, Keep: bus.KeepOf(msg.Subject, msg.Header)}
+	var facts session.ExpiryAccessFacts
+	if err := json.Unmarshal(mustJSON(t, relays.expiryAccessFacts(sessionID, stored)), &facts); err != nil {
+		t.Fatalf("read the recorded facts: %v", err)
+	}
+	if sessionNamedBy(msg.Subject) == "" {
+		if shared := relays.expiryAccessFacts("", stored); !shared.Equal(facts) {
+			t.Errorf("%s: the walk reads the facts %+v of a message on %s, and the search of %s reads %+v", rule, shared, msg.Subject, sessionID, facts)
+		}
+	}
+	live.projected = nil
+	if recorded := relays.expiryVerdict(sessionID, facts); recorded != live {
+		t.Errorf("%s judges the live frame {action %d, reason %q, answered %t} and the recorded facts %+v {action %d, reason %q, answered %t}",
+			rule, live.action, live.reason, live.answered, facts, recorded.action, recorded.reason, recorded.answered)
+	}
+}
+
+func (r rulesBothWays) edge(t *testing.T, repositories *edgeRepositories, projects []string, subject string, data []byte) frameVerdict {
+	t.Helper()
+	return r.message(t, repositories, projects, bus.SessionMessage{Subject: subject, Data: data})
+}
+
+func (r rulesBothWays) message(t *testing.T, repositories *edgeRepositories, projects []string, msg bus.SessionMessage) frameVerdict {
+	t.Helper()
+	read := repositories
+	if read == nil {
+		read = &edgeRepositories{now: time.Now}
+	}
+	delivery := &sessionDelivery{}
+	delivery.admissions.admit(r.sessionID, projects)
+	requireRecordedVerdict(t, "the edge rule", &sessionRelays{delivery: delivery, repositories: read}, r.sessionID, msg,
+		edgeFrameVerdict(read, projects, messageScope(r.sessionID, msg)))
+	for name, list := range map[string]*privateProjects{
+		"PUB private": listedCopy("PUB"), "PRIV private": listedCopy("PRIV"), "no project private": listedCopy(), "no list read": newPrivateProjects(nil, logging.New("test")),
+	} {
+		relays := &sessionRelays{sessions: r.sessions, private: list}
+		requireRecordedVerdict(t, "the private rule with "+name, relays, r.sessionID, msg, relays.privateWithholds(r.sessionID, msg))
+	}
+	return edgeFrameVerdict(repositories, projects, messageScope(r.sessionID, msg))
+}
+
+func TestADispatchEventsReferencesAreRecordedAsItsFrameIsJudged(t *testing.T) {
+	t.Parallel()
+	const session = "ses_v"
+	rules := newRulesBothWays(t, session)
+	for _, tc := range []struct {
+		name, kind, payload string
+		want                frameVerdict
+	}{
+		{"a comment with one field under two keys", "comment.created", `{"id":"c-1","body":"one","Body":"two"}`, frameDrops(withheldAmbiguousKey)},
+		{"an issue with a parent of another project", "issue.updated", `{"status":"in_progress","parent":"PUB-2"}`, framePasses()},
+		{"an issue with a parent of its own project", "issue.updated", `{"status":"in_progress","parent":"PRIV-2"}`, framePasses()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			subject := "notifications.dispatch.issue.PRIV.PRIV-1." + tc.kind
+			verdict := rules.edge(t, nil, []string{"PRIV"}, subject, routed(t, issueEvent("PRIV", tc.kind, json.RawMessage(tc.payload)), subject, ""))
+			if verdict.action != tc.want.action || verdict.reason != tc.want.reason {
+				t.Errorf("the live frame is judged {action %d, reason %q}, want {action %d, reason %q}", verdict.action, verdict.reason, tc.want.action, tc.want.reason)
+			}
+		})
+	}
+}
+
+func TestAFrameThatNamesNoReadableProjectIsJudgedAlikeLiveAndFromItsRecord(t *testing.T) {
+	t.Parallel()
+	const session = "ses_unplaced"
+	rules := newRulesBothWays(t, session)
+	own := contracts.LegacyAgentSubject(session)
+	const form = "notifications.dispatch.agent.PRIV." + session
+	event := func(topic, fields string) []byte {
+		payload := `{"type":"comment.created","issue_key":"PRIV-1","actor":{"kind":"user","id":"alice"},"payload":{"id":"c-1","body":"one","Body":"two"}}`
+		return []byte(`{"topic":"` + topic + `","source":"dispatch",` + fields + `"payload":` + mustJSONString(t, payload) + `}`)
+	}
+	announcement := []byte(`{"topic":"` + dispatchStartedSubject + `","source":"dispatch","payload":` +
+		mustJSONString(t, `{"commit":"abc123","started_at":"2026-12-21T00:00:00Z"}`) + `}`)
+	for _, row := range []struct {
+		name, subject string
+		data          []byte
+		private       string
+		edge, shared  frameVerdict
+	}{
+		{"a person's direct message to its own session", own, marshalListenerEnvelope(t, personsMessage(t, session, "", own)), "PUB", framePasses(), framePasses()},
+		{"a person's direct message on its session's own form under a held project", form, marshalListenerEnvelope(t, personsMessage(t, session, "", form)), "PUB", framePasses(), framePasses()},
+		{"Dispatch's announcement of its start", dispatchStartedSubject, announcement, "PUB", frameDrops(withheldDispatchProjectUnread), framePasses()},
+		{"an event with an unreadable role, for a reader of every private project", own, event(own, `"role":"PRIV.a","Role":"PRIV.b",`), "PRIV",
+			frameDrops(withheldAmbiguousKey), framePasses()},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if edge := rules.edge(t, nil, []string{"PRIV"}, row.subject, row.data); edge != row.edge {
+				t.Errorf("an edge listener judges the frame {action %d, reason %q}, want {action %d, reason %q}", edge.action, edge.reason, row.edge.action, row.edge.reason)
+			}
+			relays := &sessionRelays{sessions: rules.sessions, private: listedCopy(row.private)}
+			if shared := relays.privateWithholds(session, bus.SessionMessage{Subject: row.subject, Data: row.data}); shared != row.shared {
+				t.Errorf("a shared listener judges the frame {action %d, reason %q}, want {action %d, reason %q}", shared.action, shared.reason, row.shared.action, row.shared.reason)
+			}
+		})
+	}
+	const otherIssue = "notifications.dispatch.issue.PUB.PUB-1.comment.created"
+	if verdict := edgeFrameVerdict(nil, []string{"PRIV"}, storedScope(session, otherIssue, event(otherIssue, ""))); verdict != frameDrops(withheldAmbiguousKey) {
+		t.Errorf("an event that cannot be cut, on the subject of a project its reader lacks, is judged {action %d, reason %q}, want reason %q", verdict.action, verdict.reason, withheldAmbiguousKey)
+	}
+}
 
 func TestEdgeFrameVerdict(t *testing.T) {
 	t.Parallel()
 	const session = "ses_v"
+	rules := newRulesBothWays(t, session)
 	own := contracts.LegacyAgentSubject(session)
 	ownNew := contracts.AgentSubject("PRIV", session)
 	otherAgent := contracts.LegacyAgentSubject("ses_other")
@@ -78,15 +214,18 @@ func TestEdgeFrameVerdict(t *testing.T) {
 		{"a send on the session's Dispatch form of no project whose topic is its agent subject of no project passes", "notifications.dispatch.agent._." + session, ownNoProject, "", framePasses()},
 		{"the session's notice of the token's project passes", "notifications.envoy.notice.PRIV." + session, own, "", framePasses()},
 		{"the session's notice of a project the token does not list is withheld", "notifications.envoy.notice.PUB." + session, own, "", frameDrops(withheldProjectNotHeld)},
+		{"the session's notice of no project passes", "notifications.envoy.notice._." + session, own, "", framePasses()},
 		{"another session's Dispatch form is withheld", "notifications.dispatch.agent.PRIV.ses_other", contracts.AgentSubject("PRIV", "ses_other"), "", frameDrops(withheldAnotherSessionForm)},
 		{"a subject under Dispatch's form that names no session is withheld", ownDispatch + ".extra", own, "", frameDrops(withheldAnotherSessionForm)},
 		{"the session's own list is withheld", bus.ListTopicPrefix + session, own, "", frameDrops(withheldProjectNotHeld)},
 		{"a frame on the session's own subject whose topic is its agent subject of no project is withheld", own, ownNoProject, "", frameDrops(withheldProjectNotHeld)},
 		{"a frame on the session's own subject whose topic is another session's agent subject of no project is withheld", own, contracts.AgentSubject(contracts.NoProject, "ses_other"), "", frameDrops(withheldProjectNotHeld)},
+		{"a frame on the session's agent subject with an empty project is withheld", contracts.AgentTopicPrefix + "." + session, own, "", frameDrops(withheldProjectNotHeld)},
 		{"a frame stored on the session's agent subject of no project is withheld", ownNoProject, ownNoProject, "", frameDrops(withheldProjectNotHeld)},
+		{"a frame stored on the session's agent subject of no project whose topic is its agent subject is withheld", ownNoProject, own, "", frameDrops(withheldProjectNotHeld)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			verdict := edgeFrameVerdict(nil, projects, storedScope(session, tc.subject, frame(tc.topic, tc.role)))
+			verdict := rules.edge(t, nil, projects, tc.subject, frame(tc.topic, tc.role))
 			if verdict != tc.want {
 				t.Fatalf("edgeFrameVerdict(subject=%q, topic=%q, role=%q) = {action %d, reason %q}, want {action %d, reason %q}",
 					tc.subject, tc.topic, tc.role, verdict.action, verdict.reason, tc.want.action, tc.want.reason)
@@ -134,13 +273,13 @@ func TestEdgeFrameVerdict(t *testing.T) {
 			{"an alias frame must have a topic", legacy, "", "", false},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				if got := edgeFrameVerdict(nil, projects, storedScope(session, tc.subject, frame(tc.topic, tc.role))); (got.action == framePass) != tc.allow {
+				if got := rules.edge(t, nil, projects, tc.subject, frame(tc.topic, tc.role)); (got.action == framePass) != tc.allow {
 					t.Errorf("edgeFrameVerdict(%q, topic %q, role %q) = %+v, allow = %t", tc.subject, tc.topic, tc.role, got, tc.allow)
 				}
 			})
 		}
 		data := []byte(`{"topic":"notifications.agent.subagent~c2VzX3Y~child","source":"human"}`)
-		if got := edgeFrameVerdict(nil, projects, storedScope(session, legacy, data)); got.action == framePass {
+		if got := rules.edge(t, nil, projects, legacy, data); got.action == framePass {
 			t.Errorf("edgeFrameVerdict accepted a non-agent source on an alias")
 		}
 	})
@@ -149,6 +288,7 @@ func TestEdgeFrameVerdict(t *testing.T) {
 func TestEdgeFrameVerdictReadsEachFieldByItsExactKey(t *testing.T) {
 	t.Parallel()
 	const session = "ses_v"
+	rules := newRulesBothWays(t, session)
 	own := contracts.LegacyAgentSubject(session)
 	const privRole, pubRole = "legion-priv-priv-1-tester", "legion-pub-pub-1-tester"
 	privLane, pubLane := contracts.RoleTopicPrefix+privRole, contracts.RoleTopicPrefix+pubRole
@@ -362,7 +502,7 @@ func TestEdgeFrameVerdictReadsEachFieldByItsExactKey(t *testing.T) {
 					t.Fatalf("encoding/json reads the frame's %s as %q, want %q: the frame does not split the readers as the row says", check.what, check.got, check.want)
 				}
 			}
-			verdict := edgeFrameVerdict(repositories, projects, storedScope(session, tc.subject, tc.data))
+			verdict := rules.edge(t, repositories, projects, tc.subject, tc.data)
 			if verdict != tc.want {
 				t.Fatalf("edgeFrameVerdict(subject=%q, %s) = {action %d, reason %q, answered %t}, want {action %d, reason %q, answered %t}",
 					tc.subject, tc.data[:min(len(tc.data), 200)], verdict.action, verdict.reason, verdict.answered, tc.want.action, tc.want.reason, tc.want.answered)
@@ -402,6 +542,7 @@ func TestEdgeFrameVerdictReadsTheMergeStateFormsRepositoryFromItsSeventhAndEight
 func TestEdgeFrameVerdictTellsARoleAsTheRelayDoes(t *testing.T) {
 	t.Parallel()
 	const session = "ses_v"
+	rules := newRulesBothWays(t, session)
 	own := contracts.LegacyAgentSubject(session)
 	const privRole, pubRole = "legion-priv-priv-1-tester", "legion-pub-pub-1-tester"
 	const otherIssue = "notifications.dispatch.issue.PUB.PUB-1.comment.created"
@@ -450,7 +591,7 @@ func TestEdgeFrameVerdictTellsARoleAsTheRelayDoes(t *testing.T) {
 			case tc.role != "" && (err != nil || frame.Role != tc.role):
 				t.Fatalf("roleframe.Read = {role %q}, %v; want role %q", frame.Role, err, tc.role)
 			}
-			verdict := edgeFrameVerdict(nil, projects, storedScope(session, own, tc.data))
+			verdict := rules.edge(t, nil, projects, own, tc.data)
 			if verdict != tc.want {
 				t.Fatalf("edgeFrameVerdict(subject=%q) = {action %d, reason %q}, want {action %d, reason %q}",
 					own, verdict.action, verdict.reason, tc.want.action, tc.want.reason)
@@ -462,6 +603,7 @@ func TestEdgeFrameVerdictTellsARoleAsTheRelayDoes(t *testing.T) {
 func TestEdgeFrameVerdictCountsARoleMarkOnlyOnAnAgentSubject(t *testing.T) {
 	t.Parallel()
 	const session = "ses_v"
+	rules := newRulesBothWays(t, session)
 	own := contracts.LegacyAgentSubject(session)
 	const privRole, pubRole = "legion-priv-priv-1-tester", "legion-pub-pub-1-tester"
 	privLane, pubLane := contracts.RoleTopicPrefix+privRole, contracts.RoleTopicPrefix+pubRole
@@ -542,10 +684,56 @@ func TestEdgeFrameVerdictCountsARoleMarkOnlyOnAnAgentSubject(t *testing.T) {
 			if got, err := roleframe.Read(tc.data); err != nil || got.Role != tc.role {
 				t.Fatalf("roleframe.Read = {role %q}, %v; want role %q: the frame is not the role message the row says", got.Role, err, tc.role)
 			}
-			verdict := edgeFrameVerdict(nil, projects, storedScope(session, own, tc.data))
+			verdict := rules.edge(t, nil, projects, own, tc.data)
 			if verdict != tc.want {
 				t.Fatalf("edgeFrameVerdict(subject=%q, %s) = {action %d, reason %q}, want {action %d, reason %q}",
 					own, tc.data, verdict.action, verdict.reason, tc.want.action, tc.want.reason)
+			}
+		})
+	}
+}
+
+// TestEdgeFrameVerdictOfARolesCopyFromAFormerHoldersFormOfNoProject holds the edge's rule on a role's
+// copy whose topic is the former holder's agent subject of no project: the role's new holder gets it when
+// the copy was first read on that same session's own form, and only for the token's role and project. The
+// record of an expired message is judged the same.
+func TestEdgeFrameVerdictOfARolesCopyFromAFormerHoldersFormOfNoProject(t *testing.T) {
+	t.Parallel()
+	const reader, previous = "ses_v", "ses_w"
+	const privRole, pubRole = "legion-priv-priv-1-tester", "legion-pub-pub-1-tester"
+	rules := newRulesBothWays(t, reader)
+	own, topic := contracts.LegacyAgentSubject(reader), contracts.AgentSubject(contracts.NoProject, previous)
+	form := formSubject(t, contracts.NoProject, previous)
+	notHeld := frameDrops(withheldProjectNotHeld)
+	for _, row := range []struct {
+		name, origin, role, project string
+		want                        frameVerdict
+	}{
+		{"first read on the former holder's form", form, privRole, "PRIV", framePasses()},
+		{"first read on another session's form", formSubject(t, contracts.NoProject, "ses_x"), privRole, "PRIV", notHeld},
+		{"first read on the agent subject itself", topic, privRole, "PRIV", notHeld},
+		{"with no first subject named", "", privRole, "PRIV", notHeld},
+		{"for another project's role", form, pubRole, "PRIV", notHeld},
+		{"of another project's event", form, privRole, "PUB", notHeld},
+		{"for no role", form, "", "PRIV", notHeld},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			event, err := json.Marshal(issueEvent(row.project, "comment.created", comment(row.project+"-1", "The build is green.")))
+			if err != nil {
+				t.Fatal(err)
+			}
+			fields := map[string]string{"source": "dispatch", "topic": topic, "payload": string(event)}
+			if row.role != "" {
+				fields["role"] = row.role
+			}
+			data, err := json.Marshal(fields)
+			if err != nil {
+				t.Fatal(err)
+			}
+			msg := bus.SessionMessage{Subject: own, Header: natsgo.Header{native.HeaderOriginSubject: {row.origin}}, Data: data}
+			if verdict := rules.message(t, nil, []string{"PRIV"}, msg); verdict != row.want {
+				t.Fatalf("edgeFrameVerdict(origin=%q, %s) = {action %d, reason %q}, want {action %d, reason %q}",
+					row.origin, data, verdict.action, verdict.reason, row.want.action, row.want.reason)
 			}
 		})
 	}

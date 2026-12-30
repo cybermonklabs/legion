@@ -3,7 +3,7 @@
 # must fail: TestASessionsRoleSubjectsNameItsVerifiedAuthority/legion-role-whose-owner-the-authority-alone-names
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -373,6 +374,9 @@
+@@ -415,6 +415,9 @@
  	if err := json.Unmarshal(authority, &stated); err != nil {
  		return grant, err
  	}
