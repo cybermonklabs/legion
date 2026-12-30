@@ -275,8 +275,8 @@ candidate_matches_head() {
   local extra
   [[ $(git rev-parse --verify HEAD) == "$head" ]] &&
     git diff --quiet "$head" -- &&
-    extra=$(git ls-files --others --exclude=node_modules --exclude=/.jj --exclude=/.worktrees \
-      --exclude='**/__pycache__/*.pyc') && [[ -z $extra ]]
+    extra=$(git ls-files --others --exclude=node_modules/ --exclude=/.jj/ --exclude=/.worktrees/) &&
+    [[ -z $extra ]]
 }
 
 candidate_scratch=$(mktemp -d)

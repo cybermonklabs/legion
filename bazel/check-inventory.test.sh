@@ -197,16 +197,31 @@ check "a finding that names Bazel is the same finding in both trees" "$(is "$sta
 check "the base tree's contents cache is deleted" "$(is "$(ls -A "$TMPDIR")" "")"
 [[ $FAIL == 0 ]] || printf '%s\n' "$output"
 
-echo "case: an ignored source changes the candidate graph"
-printf '*.LOCAL.*\n' >> "$root/.git/info/exclude"
-touch "$root/extra.LOCAL.foo_test.go"
+echo "case: Bazel ignores directories, not files with the same names"
+mkdir -p "$root/bazel/node_modules" "$root/.jj" "$root/.worktrees"
+touch "$root/bazel/node_modules/input" "$root/.jj/input" "$root/.worktrees/input"
 status=0
 output=$(env -u LEGION_TARGET_BAZEL -u LEGION_INVENTORY_BAZEL BAZEL="$work/bazel" LEGION_BASE_SHA="$base" \
   bash "$root/bazel/check-inventory.sh" 2>&1) || status=$?
-check "Git status ignores the extra source" "$(is "$(git -C "$root" status --porcelain)" '')"
-check "the ignored source prevents graph reuse" "$(is "$(<"$RULE_LOG.count")" 0)"
-check "the candidate can still run its own query" "$(is "$status" 0)"
-rm "$root/extra.LOCAL.foo_test.go"
+check "files under excluded directories allow reuse of both graphs" "$(is "$(<"$RULE_LOG.count")" 4)"
+check "the candidate with excluded directories passes" "$(is "$status" 0)"
+rm "$root/bazel/node_modules/input" "$root/.jj/input" "$root/.worktrees/input"
+rmdir "$root/bazel/node_modules" "$root/.jj" "$root/.worktrees"
+
+echo "case: a file ignored by Git can change a Bazel glob"
+mkdir -p "$root/bazel/__pycache__"
+for extra in extra.LOCAL.foo_test.go bazel/__pycache__/example.pyc bazel/node_modules .jj .worktrees; do
+  printf '/%s\n' "$extra" >> "$root/.git/info/exclude"
+  touch "$root/$extra"
+  : > "$RULE_LOG.count"
+  status=0
+  output=$(env -u LEGION_TARGET_BAZEL -u LEGION_INVENTORY_BAZEL BAZEL="$work/bazel" LEGION_BASE_SHA="$base" \
+    bash "$root/bazel/check-inventory.sh" 2>&1) || status=$?
+  check "Git status ignores $extra" "$(is "$(git -C "$root" status --porcelain)" '')"
+  check "$extra prevents graph reuse" "$(is "$(<"$RULE_LOG.count")" 0)"
+  check "the candidate with $extra can still run its own query" "$(is "$status" 0)"
+  rm "$root/$extra"
+done
 
 echo "case: an edit during the candidate inventory invalidates the saved graph"
 status=0
