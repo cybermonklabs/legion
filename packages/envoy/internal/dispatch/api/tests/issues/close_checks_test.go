@@ -351,7 +351,7 @@ func TestAStatusChangeDryRunWithASelfParentKeepsItsClosePreview(t *testing.T) {
 			if got := preview.Header().Get("Content-Type"); got != "application/json" {
 				t.Errorf("preview Content-Type = %q, want application/json", got)
 			}
-			if got, want := changedOf(t, preview), []string{issue + " done under "}; !slices.Equal(got, want) {
+			if got, want := testserver.ChangedOf(t, preview), []string{issue + " done under "}; !slices.Equal(got, want) {
 				t.Errorf("planned steps = %v, want %v", got, want)
 			}
 		})
