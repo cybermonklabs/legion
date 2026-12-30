@@ -430,13 +430,17 @@ func checkHeader(header []string) error {
 func (a Authorization) render(header []string) string {
 	var b strings.Builder
 	b.WriteString(a.headerText(header))
+	a.writeAuthorization(&b)
+	return b.String()
+}
+
+func (a Authorization) writeAuthorization(b *strings.Builder) {
 	b.WriteString("authorization {\n  users: [\n")
-	a.writeUsers(&b, "    ")
+	a.writeUsers(b)
 	block, tail, timeout := a.calloutParts()
 	b.WriteString("  ]\n" + block + timeout + "}\n")
-	a.writeFallback(&b)
+	a.writeFallback(b)
 	b.WriteString(tail)
-	return b.String()
 }
 
 func (a Authorization) headerText(header []string) string {
@@ -450,7 +454,7 @@ func (a Authorization) headerText(header []string) string {
 	return b.String()
 }
 
-func (a Authorization) writeUsers(b *strings.Builder, indent string) {
+func (a Authorization) writeUsers(b *strings.Builder) {
 	for _, u := range a.Users {
 		if u.NKey == "" {
 			continue
@@ -462,8 +466,8 @@ func (a Authorization) writeUsers(b *strings.Builder, indent string) {
 		if a.StaticUsersTCPOnly {
 			user = append(user, Field{"allowed_connection_types", []string{"STANDARD"}})
 		}
-		b.WriteString(indent + "# " + u.Name + "\n")
-		b.WriteString(indent + PyJSON(user, PyJSONOptions{SortKeys: true}) + "\n")
+		b.WriteString("    # " + u.Name + "\n")
+		b.WriteString("    " + PyJSON(user, PyJSONOptions{SortKeys: true}) + "\n")
 	}
 }
 

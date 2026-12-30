@@ -1,8 +1,8 @@
-# nats-dispatch-control-import-dropped: the containment cut crosses only the control store's info into CLIENTS, so Dispatch's leader read of a stored message gets no responder.
+# nats-dispatch-control-import-dropped: the step session crosses only the control store's info into CLIENTS, so Dispatch's leader read of a stored message gets no responder.
 # package: ./natslayout/
 # must fail: TestTheControlStoreCrossesIntoCLIENTSAsDispatchsTwoReadsAlone
 # package: ./infra/core/
-# must fail: TestDispatchReadsTheControlStoreThroughCLIENTS/containment
+# must fail: TestDispatchReadsTheControlStoreThroughCLIENTS/session
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
 @@ -249,7 +249,7 @@

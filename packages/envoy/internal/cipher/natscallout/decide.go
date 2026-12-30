@@ -31,7 +31,8 @@ import (
 // connection gets no label. While Label answers no label but how the last read of the key ended, only
 // the operator is admitted: a connection without its labels could not be found and ended.
 // NativeGrant is the grant of a session on sessionpath.Native, and without it such a session is
-// refused.
+// refused. Changed are the kinds of client that stand in their own accounts on a hub whose render
+// names a layout step; every other client of such a hub stands in the global account.
 type Deps struct {
 	Introspect       func(ctx context.Context, token string) (oauthwire.Introspection, error)
 	ServiceToken     func(ctx context.Context, raw string) (identity.Caller, error)
@@ -45,6 +46,7 @@ type Deps struct {
 	Metrics          *Metrics
 	Hold             *HoldView
 	ClickHouseIssuer string
+	Changed          natslayout.Kinds
 }
 
 func (d Deps) now() time.Time {
@@ -139,6 +141,7 @@ const (
 	labelUserJWTInvalid    = "user_jwt_invalid"
 	labelLayoutUnknown     = "layout_unknown"
 	labelOperatorNotHeld   = "operator_user_not_held"
+	labelReaderNotPlaced   = "reader_user_not_placed"
 	labelPathGetNewToken   = "path_get_new_token"
 	labelPathNotMoved      = "path_not_moved"
 	labelPathTryAgain      = "path_try_again"
@@ -266,21 +269,14 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, us
 	var account string
 	switch user {
 	case natscred.ServiceUser:
+		account = layout.Place(natslayout.Occupant{Kind: natsgrant.KindOperator, User: user}, deps.Changed)
 		switch {
 		case err != nil:
 			phase = natsgrant.OperatorPhaseReleased
-		case held && layout.Step != natslayout.StepNone:
+		case held && account == natslayout.ClientsAccount:
 			phase = natsgrant.OperatorPhasePrepare
 		}
 		grant = natsgrant.Operator(phase)
-		if held && layout.Step == natslayout.StepNone {
-			rows, err := globalSourceRows()
-			if err != nil {
-				return Decision{}, refuse(labelLayoutUnknown, layoutUnknownReason).because(err)
-			}
-			grant = withPublish(grant, rows)
-		}
-		account = layout.Place(natslayout.Occupant{Kind: natsgrant.KindOperator, User: user})
 	case natscred.HoldCensusUser:
 		if !held {
 			return Decision{}, refuse(labelOperatorNotHeld, operatorNotHeldReason(user)).because(err)
@@ -291,7 +287,7 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, us
 		if !held || !declared {
 			return Decision{}, refuse(labelOperatorNotHeld, operatorNotHeldReason(user)).because(err)
 		}
-		grant, account = withPublish(natsgrant.OperatorHeldIn(store.JetStream.Streams), moveRows(layout, store.Name)), store.Name
+		grant, account = natsgrant.OperatorHeldIn(store.JetStream.Streams), store.Name
 	}
 	grant, err = scopeGrant(entry, grant)
 	if err != nil {
@@ -318,8 +314,8 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, us
 // that can wait (answerDeadline): an answer that ran out while either was read admits nobody, since
 // the decision's 1.5 s budget is longer than an answer of one second holds. The grant it answers is
 // not yet checked, nor its user's end told by the hub's clock: every answer passes the guard and
-// loginEnd in admit (callout.go), whatever decided it. Each answer it admits is placed in the
-// account the layout step of req's server gives its occupant (requestLayout).
+// loginEnd in admit (callout.go), whatever decided it. Each answer it admits is placed by the layout
+// step of req's server (requestLayout) and the kinds that have changed over (Deps.Changed).
 func Decide(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
 	layout, refused := requestLayout(req)
 	if refused != nil {
@@ -327,12 +323,7 @@ func Decide(ctx context.Context, deps Deps, services []config.NATSService, req R
 	}
 	switch credentialKind(req) {
 	case credentialSession:
-		decision, err := decideSession(ctx, deps, req)
-		if err != nil {
-			return Decision{}, err
-		}
-		decision.Account = layout.Place(natslayout.Occupant{Kind: natslayout.KindSession})
-		return decision, nil
+		return decideSession(ctx, deps, req, layout.Place(natslayout.Occupant{Kind: natslayout.KindSession}, deps.Changed))
 	case credentialService:
 		return decideService(ctx, deps, services, req, layout)
 	case credentialClickHouse:
@@ -340,7 +331,7 @@ func Decide(ctx context.Context, deps Deps, services []config.NATSService, req R
 		if err != nil {
 			return Decision{}, err
 		}
-		decision.Account = layout.Place(natslayout.Occupant{Kind: natsgrant.KindClickHouse, User: natscred.ClickHouseUser})
+		decision.Account = layout.Place(natslayout.Occupant{Kind: natsgrant.KindClickHouse, User: natscred.ClickHouseUser}, deps.Changed)
 		return outsideTheHold(ctx, deps, decision)
 	}
 	return Decision{}, refuse(labelNoCredential, "no credential this hub admits")
@@ -419,7 +410,7 @@ func parseSessionLife(value string) time.Duration {
 	return life
 }
 
-func decideSession(ctx context.Context, deps Deps, req Request) (Decision, error) {
+func decideSession(ctx context.Context, deps Deps, req Request, account string) (Decision, error) {
 	sent := deps.clock().Now()
 	answer, err := deps.Introspect(ctx, req.Token)
 	if err != nil {
@@ -487,6 +478,7 @@ func decideSession(ctx context.Context, deps Deps, req Request) (Decision, error
 	if refused := valid.refusal(deps.clock().Now()); refused != nil {
 		return Decision{}, refused
 	}
+	decision.Account = account
 	return onStoredPath(ctx, deps, valid, decision)
 }
 
@@ -574,8 +566,11 @@ func decideServiceEntry(ctx context.Context, deps Deps, entry config.NATSService
 	if err != nil {
 		return Decision{}, err
 	}
-	return outsideTheHold(ctx, deps, Decision{Name: entry.Name(), Grant: grant, Expires: caller.Expiry,
-		Account: layout.Place(natslayout.Occupant{Kind: string(entry.Kind), User: req.User})})
+	account := layout.Place(natslayout.Occupant{Kind: string(entry.Kind), User: req.User}, deps.Changed)
+	if entry.Kind == config.NATSJSRead && req.User != natscred.ServiceUser && account == layout.CalloutAccount {
+		return Decision{}, refuse(labelReaderNotPlaced, "reader_user_not_placed: the user "+req.User+" reads one store account, which its server's layout step does not declare")
+	}
+	return outsideTheHold(ctx, deps, Decision{Name: entry.Name(), Grant: grant, Expires: caller.Expiry, Account: account})
 }
 
 func entryGrant(deps Deps, entry config.NATSService, issuer, clientName string) (natsgrant.Permissions, error) {
