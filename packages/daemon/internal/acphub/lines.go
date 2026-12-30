@@ -41,7 +41,7 @@ func newLines(dir string) *lines {
 	return &lines{dir: dir, most: keptBytes / keptParts, parts: []*part{{}}}
 }
 
-func (l *lines) make() (*os.File, error) {
+func (l *lines) newFile() (*os.File, error) {
 	file, err := os.CreateTemp(l.dir, "lines-")
 	if err != nil {
 		return nil, err
@@ -104,7 +104,7 @@ func (l *lines) write(line []byte) error {
 	p := l.newestPart()
 	begin := p.begin(p.last() + 1)
 	if p.file == nil || begin > 0 && begin+int64(len(line)) > l.most {
-		file, err := l.make()
+		file, err := l.newFile()
 		if err != nil {
 			return err
 		}
