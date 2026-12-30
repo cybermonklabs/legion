@@ -346,7 +346,10 @@ func TestDialReplyPathWaitsForNoTryOfTheBackground(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(rp.Close)
 	t.Cleanup(release)
-	testnats.RequireLockHeld(t, rp.client.Conn)
+	for range 50 {
+		testnats.RequireLockHeld(t, rp.client.Conn)
+		testwait.Pause(time.Millisecond)
+	}
 }
 
 func TestDialReplyPathWaitsFiveSecondsAtMostForItsFirstProbe(t *testing.T) {
