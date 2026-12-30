@@ -217,6 +217,7 @@ go_test(
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/api/apitest",
         "//packages/envoy/internal/dispatch/api/apitest/testserver",
+        "//packages/envoy/internal/dispatch/api/callerheadertest",
         "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/api/github",
         "//packages/envoy/internal/dispatch/app",
@@ -251,7 +252,6 @@ go_test(
         "//packages/envoy/internal/dispatch/modeltest",
         "//packages/envoy/internal/dispatch/outbox",
         "//packages/envoy/internal/dispatch/platform/apiform",
-        "//packages/envoy/internal/dispatch/platform/ownhistory",
         "//packages/envoy/internal/dispatch/platform/routing",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/pmdoc/pmdoctest",
@@ -291,6 +291,6 @@ go_test(
 )
 
 test_parts(
-    capped_parts = ["no_database_test"],
-    long_parts = ["no_database_test"],
+    capped_parts = ["route_tour_test"],
+    long_parts = ["route_tour_test"],
 )
