@@ -152,10 +152,12 @@ namespace) may less than the client, which can then not say what that one may. T
 
 A process starts with the client's identity, limits and priority. The identity and the limits are in every record. The
 priority (`{"host":"nice"}`: the niceness, the way of being scheduled with its priority, and the priority for the disk) is a
-question only where the work asks for its own or sets it, since `renice` changes it between two runs: by `getpriority` and
+question only where a unit asks for its own or sets it, since `renice` changes it between two runs: by `getpriority` and
 `setpriority`, `nice` (which the C library makes of those two), the `sched_get*` and `sched_set*` calls for a priority,
-`ioprio_get`, and `/proc/self/stat` and `/proc/self/sched`. No way to ask for it is left out. The priority of another
-process, also of one of the work's, and of a group of processes is a gap: somebody can change it at any moment.
+`ioprio_get`, and `/proc/self/stat` and `/proc/self/sched`. No way to ask for it is left out. A process that the unit started has
+the priority of who started it, or one that the unit gave it, so the same question stands for that. It does not say that somebody
+outside changed the priority of such a process while it ran. The priority of any other process, also of one that another unit
+started, and of a group of processes is a gap.
 
 Whether the machine has an address is the question `{"host":"address 10.0.0.5"}`, `here` or `not here`. A unit has it that
 gives a socket that address (`bind`), whether it got it or not, or that calls a server of its own through it. For `127.0.0.1`

@@ -2027,11 +2027,16 @@ impl World {
         self.state().spans.fork(tid);
     }
 
-    /// A priority is asked for, or set, which works or not by the one before. A process starts with the client's, so its own
-    /// is a fact of the machine (`nice`); its threads are the same process. Another process's is never kept, also where that
-    /// is one of the work's: somebody can change it at any moment.
+    /// A priority is asked for, or set, which works or not by the one before. A process starts with the priority of who started
+    /// it, so the client's (`nice`) stands for that of a unit's own processes. Another unit's process can have been given another
+    /// one, and a stranger's can be any.
     fn priority(&self, tid: i32, who: i32) {
-        if who == 0 || mem::group(who) == mem::group(tid) {
+        let is_its_own = || {
+            let mut state = self.state();
+            let (mine, its) = (state.spans.target(tid), state.spans.target(who));
+            state.spans.is_own(its, mine)
+        };
+        if who == 0 || mem::group(who) == mem::group(tid) || mem::whose(who) == Whose::Work && is_its_own() {
             self.host(tid, "nice");
         } else {
             self.gap(tid, "process", "it asks for the priority of another process".to_owned());

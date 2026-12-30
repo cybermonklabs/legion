@@ -5,7 +5,7 @@ use crate::Want;
 use std::fs;
 use std::os::unix::net::UnixListener;
 
-/// What the record says where the work asks for the priority of another process, which is never kept.
+/// What the record says where the work asks for the priority of a process that is not its own, which is never kept.
 const PRIORITY: &str = "process: it asks for the priority of another process";
 
 /// The question where it asks for its own.
@@ -93,12 +93,23 @@ pub fn cases() -> Vec<Case> {
         odd("whether another thread lives", &["probe", "tkill", &me], gap("process: it asks for a process")),
         odd("whether another group lives", &["probe", "killpg", &me], gap("process: it asks for a process")),
         odd("the same of itself and of its child", &["probe-own"], Want::Same),
-        sh(
-            "the priority of its own child",
-            &format!("sleep 5 & {} probe getpriority $!; kill $!", super::ODD),
-            gap(PRIORITY),
+        // Its own child has the priority of who started it, or the one that the work gave it.
+        has(
+            sh(
+                "the priority of its own child",
+                &format!("sleep 5 & {} probe getpriority $!; kill $!", super::ODD),
+                Want::Same,
+            ),
+            NICE,
         ),
-        sh("the priority of its own child in /proc", "sleep 5 & cat /proc/$!/stat > /dev/null; kill $!", gap(PRIORITY)),
+        has(
+            sh(
+                "the priority of its own child in /proc",
+                "sleep 5 & cat /proc/$!/stat > /dev/null; kill $!",
+                Want::Same,
+            ),
+            NICE,
+        ),
         odd(
             "the priority of its group",
             &["own-priority", "group"],
