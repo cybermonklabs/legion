@@ -110,6 +110,9 @@ The parent-status rule also covers child status and root backlog moves in listed
 
 A write to a project's object by a broker token of project scope `named`, or of results alone, that names one project is refused where its target resolves to no project, or to nothing.
 A personal token that lists one project, or a person's own broker token of project scope `person`, is not refused there.
+A `named` token whose one project the broker says it lost (`omitted_projects`) stays held to that rule: it is refused each write of the whole deployment, and it reaches public projects alone.
+A restricted member's token that lost every project that it listed reaches no project, whatever its project scope.
+Judge such a token by the lost list and never by its empty one, because an empty list also belongs to an account that never had a project and writes the whole deployment as its service.
 The project check gives a missing target and an out-of-list private target one refusal, so the refusal itself does not disclose that private object.
 Check the body's project, parent and dependency targets before resolving an imported issue or running a near-copy check, so a rejected private target neither exposes an existing issue nor leaves a check record.
 The check also comes before a `PATCH` settles the documents of an issue that it closes, so a key that the body adds gets one answer, private or missing, whatever else the body holds.

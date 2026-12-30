@@ -4,10 +4,13 @@ package core
 
 import (
 	"container/list"
+	"context"
 
 	"sync"
 
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -161,7 +164,9 @@ type ParentStatusConflictIssueForTest = parentStatusConflictIssue
 
 var ProjectKeptIssueKeysForTest = ProjectKeptIssueKeys
 
-var ReadCreateParentForTest = readCreateParent
+func ReadCreateParentForTest(ctx context.Context, q Queryer, caller, parent string) (string, *string, error) {
+	return readCreateParent(ctx, q, TiedTo(caller), parent)
+}
 
 var ReadNoHistoryForTest = ReadNoHistory
 
@@ -217,10 +222,14 @@ var SpecFormRefusalHeldToForTest = (*specFormRefusal).heldTo
 
 var SpecFormResultSummaryForForTest = specFormResult.SummaryFor
 
-var ValidateIssueParentForTest = validateIssueParent
+func ValidateIssueParentForTest(ctx context.Context, q Queryer, key, caller, parent string) error {
+	return validateIssueParent(ctx, q, key, TiedTo(caller), parent)
+}
 
 var VerifyServiceTokenForTest = verifyServiceToken
 
-var WriteBlockedByForTest = writeBlockedBy
+func WriteBlockedByForTest(ctx context.Context, tx pgx.Tx, issue, project, caller string, waits IssueWaitsInput) error {
+	return writeBlockedBy(ctx, tx, issue, project, TiedTo(caller), waits)
+}
 
 type WriteScopeForTest = writeScope

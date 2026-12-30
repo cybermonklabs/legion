@@ -87,7 +87,7 @@ func (s *Server) RequirePlanDocumentWrite(r *http.Request, tx pgx.Tx, artifact m
 	if !ok {
 		return ErrNoAdmittedCaller
 	}
-	project, _, err := s.CallerProject(r)
+	project, err := s.CallerProject(r)
 	if err != nil {
 		return err
 	}
