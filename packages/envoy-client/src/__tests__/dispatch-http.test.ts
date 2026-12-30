@@ -2743,7 +2743,9 @@ describe("DispatchClient waits out Retry-After", () => {
       input,
       undefined,
       quotedKey,
-      reply === "quoted echo" ? { body: JSON.stringify(input), session: "ses_checker" } : undefined
+      reply === "quoted echo"
+        ? { body: JSON.stringify(input), session: "ses_checker", recovering: false }
+        : undefined
     );
 
     if (reply === "correction" || reply === "quoted echo") {
