@@ -392,8 +392,9 @@ func (r *WindowReconcile) Run(ctx context.Context, leases, repairLeases, sweepLe
 // it did not end stays owed. The deadline at a read ends the refresh: every unconfirmed approval
 // of the repositories after it has its reviews marked unread as well. Any other failure of one
 // read leaves the other reads to run. Every call it makes to GitHub is counted under the window's
-// caller (mergewindow.GitHubCaller). Run calls it under the lease; a caller that runs no Run, a
-// test harness, may call it directly.
+// caller (mergewindow.GitHubCaller), but for the REST reads that ask for the first time whether a
+// pull request merges without a conflict (MergeableReadCaller). Run calls it under the lease; a
+// caller that runs no Run, a test harness, may call it directly.
 func (r *WindowReconcile) Refresh(ctx context.Context) error {
 	if r == nil || len(r.repos) == 0 {
 		return nil

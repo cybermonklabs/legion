@@ -106,6 +106,10 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		return paths[path]
 	}
 	server := githubtest.Serve(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/repos/acme/opened/pulls/3" {
+			_, _ = fmt.Fprint(w, `{"number":3,"state":"open","mergeable":null,"head":{"sha":"sha3"},"base":{"ref":"main","repo":{"full_name":"acme/opened"}}}`)
+			return
+		}
 		if !ciResults.serve(w, r) && !serveWindowQueue(w, r) {
 			fake.serve(w, r)
 		}
@@ -428,6 +432,18 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		}},
 		{"merge_window_refresh", "the merge window reconcile's refresh (delivery.WindowReconcile.Refresh)", "merge_window", func(t *testing.T) {
 			_ = window.Refresh(t.Context())
+		}},
+		{"merge_window_mergeable", "the merge window's first question about an opened pull request (delivery.WindowReconcile.Refresh)", "merge_window_mergeable", func(t *testing.T) {
+			if _, err := database.Pool.Exec(t.Context(), `
+				insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state) values ('acme/opened', 3, 'sha3', 'branch-3', 'main', 'open');
+				insert into pull_request_window_facts (repo, number, head_sha) values ('acme/opened', 3, 'sha3')`); err != nil {
+				t.Fatalf("seed the opened pull request: %v", err)
+			}
+			opened := delivery.NewWindowReconcile(database.Pool, appCtx.GitHub(), cievents.StoreReader{Queryer: database.Pool}, []string{"acme/opened"}, nil).
+				WithMergeableReadSince(time.Now(), time.Minute)
+			if err := opened.Refresh(t.Context()); err != nil {
+				t.Fatalf("refresh the opened pull request: %v", err)
+			}
 		}},
 		{"merge_window_evaluator", "the merge window evaluator's pass (mergewindow.Evaluator.Pass)", "merge_window", func(t *testing.T) {
 			evaluator := &mergewindow.Evaluator{

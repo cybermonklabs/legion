@@ -568,6 +568,16 @@ func (g *windowOffGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		kind, data := g.graphQL(query.Query, query.Variables)
 		label += " (" + kind + ")"
 		answer = `{"data":{` + data + `,"rateLimit":{"cost":1}}}`
+	case "GET " + windowOffRepoPath + "/pulls/7", "GET " + windowOffRepoPath + "/pulls/8":
+		head, mergeable := windowOffHead, "null"
+		if g.broker != nil {
+			head, mergeable = g.broker.head, "true"
+			if strings.HasSuffix(label, "/8") {
+				head = g.broker.peer
+			}
+		}
+		answer = fmt.Sprintf(`{"number":%s,"state":"open","mergeable":%s,"head":{"sha":%q},"base":{"ref":"main","repo":{"full_name":%q}}}`,
+			label[len(label)-1:], mergeable, head, windowOffRepo)
 	case "GET " + windowOffRepoPath + "/rules/branches/main":
 		answer = `[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"build"}]}}]`
 		if g.broker != nil {

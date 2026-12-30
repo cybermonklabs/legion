@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The merge window asks GitHub by one REST read, and no longer by a GraphQL query, whether a pull request that was just opened has a conflict.
+  When the read fails, the query follows at once.
+  These reads count under the caller `merge_window_mergeable`.
+time: 2026-12-30T04:00:00Z
+custom:
+  Issue: merge-window-first-mergeable

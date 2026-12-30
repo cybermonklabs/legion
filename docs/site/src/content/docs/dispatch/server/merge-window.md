@@ -73,6 +73,11 @@ A caught-up delivery durable can therefore stay below the stream's last sequence
 The window keys its own `mergeable` answers by head and base branch name, not by the base commit, so after a push to the base each of them is GitHub's at the old base.
 GitHub can answer `mergeable` with `UNKNOWN` while it computes the merges after such a push, so a complete read after a push to the default branch that leaves a pull request with no stored answer at its head owes more, up to `windowUnknownReads` at that base.
 Only a pull request that the complete read itself wrote counts as unanswered (`mergeable_read_at`): the read can pass over one with no approval, and counting that one would add reads that answer nothing.
+GitHub mostly has no answer in the first seconds of a pull request, and the first question makes it compute one.
+So where a refresh has at most `windowFirstMergeableReads` pull requests of a repository to ask about, and GitHub answered none of them before, it asks by one REST read for each.
+Otherwise one GraphQL query asks about all of them.
+When a REST read fails, the same refresh asks by that query about each pull request that has no answer yet.
+A secondary rate limit holds the query too, so the question then waits for a later refresh.
 Where many are unanswered, a complete read takes fewer queries than owed direct reads, because the open list answers 100 pull requests in a query and a direct read answers 20.
 One measurement found 87 of 100 open pull requests `UNKNOWN` 12 seconds after a push to the base, and none 78 seconds after it.
 

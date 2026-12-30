@@ -2,15 +2,19 @@ package delivery
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
@@ -26,13 +30,21 @@ func writeWindowMergeableRead(ctx context.Context, tx pgx.Tx, repo string, numbe
 	return err
 }
 
-const windowMergeableReads = 20
+const (
+	windowMergeableReads      = 20
+	windowFirstMergeableReads = 5
+)
+
+// MergeableReadCaller is the caller kind of the REST reads that ask GitHub for the first time
+// whether a pull request merges without a conflict (githubrate.WithCaller).
+const MergeableReadCaller = "merge_window_mergeable"
 
 type windowMergeableTarget struct {
-	repo   string
-	number int
-	head   string
-	base   string
+	repo     string
+	number   int
+	head     string
+	base     string
+	answered bool
 }
 
 func (r *WindowReconcile) WithMergeableReadSince(since time.Time, liveWindow time.Duration) *WindowReconcile {
@@ -62,7 +74,7 @@ func (r *WindowReconcile) readStaleMergeability(ctx context.Context, cost *windo
 				join server_process_mergeable_barriers b on b.instance = p.instance
 				where p.heartbeat_at > now() - make_interval(secs => $4))) as read_since
 		)
-		select f.repo, h.number, h.head_sha, h.base_ref
+		select f.repo, h.number, h.head_sha, h.base_ref, f.mergeable_read_at is not null
 		from pull_request_heads h
 		join pull_request_window_facts f on lower(f.repo) = lower(h.repo) and f.number = h.number
 		left join merge_window_mergeable_attempts a on a.repo = f.repo and a.number = f.number
@@ -82,7 +94,7 @@ func (r *WindowReconcile) readStaleMergeability(ctx context.Context, cost *windo
 	}
 	targets, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (windowMergeableTarget, error) {
 		var target windowMergeableTarget
-		err := row.Scan(&target.repo, &target.number, &target.head, &target.base)
+		err := row.Scan(&target.repo, &target.number, &target.head, &target.base, &target.answered)
 		return target, err
 	})
 	if err != nil {
@@ -133,6 +145,13 @@ func (r *WindowReconcile) readMergeableTargets(ctx context.Context, repo windowR
 		repo.full, numbers, heads); err != nil {
 		return fmt.Errorf("record mergeability attempts: %w", err)
 	}
+	if len(targets) <= windowFirstMergeableReads && !slices.ContainsFunc(targets, func(target windowMergeableTarget) bool { return target.answered }) {
+		left, err := r.readFirstMergeables(ctx, repo, targets)
+		if err != nil || len(left) == 0 {
+			return err
+		}
+		targets = left
+	}
 	vars := map[string]any{"owner": repo.owner, "name": repo.name}
 	var declared, fields strings.Builder
 	for i, target := range targets {
@@ -172,6 +191,55 @@ func (r *WindowReconcile) readMergeableTargets(ctx context.Context, repo windowR
 		}
 	}
 	return errors.Join(failed...)
+}
+
+func (r *WindowReconcile) readFirstMergeables(ctx context.Context, repo windowRepo, targets []windowMergeableTarget) ([]windowMergeableTarget, error) {
+	ctx = githubrate.WithCaller(ctx, MergeableReadCaller)
+	token, err := r.github.RepositoryToken(ctx, repo.owner, repo.name)
+	if err != nil {
+		return nil, err
+	}
+	for i, target := range targets {
+		started, err := r.windowClock(ctx)
+		if err != nil {
+			return nil, err
+		}
+		answer, err := r.askMergeable(ctx, token, repo, target)
+		if err != nil {
+			r.logger.Warn("dispatch: merge window: the first read of a pull request's mergeability failed; a query asks for each one left",
+				"repo", repo.full, "number", target.number, "left", len(targets)-i, "error", err)
+			return targets[i:], nil
+		}
+		if err := r.writeMergeableTarget(ctx, target, answer, started); err != nil {
+			return nil, err
+		}
+	}
+	return nil, nil
+}
+
+func (r *WindowReconcile) askMergeable(ctx context.Context, token string, repo windowRepo, target windowMergeableTarget) (string, error) {
+	path := githubapp.RepoPath(repo.owner, repo.name) + "/pulls/" + strconv.Itoa(target.number)
+	body, status, header, err := r.github.Read(githubapp.Unconditional(ctx), token, path)
+	if err == nil {
+		err = githubapp.CheckRepositoryResponse(status, header, body, repo.full, path)
+	}
+	if err != nil {
+		return "", err
+	}
+	var pull pullRequestPayload
+	if err := json.Unmarshal(body, &pull); err != nil {
+		return "", fmt.Errorf("decode GET %s: %w", path, err)
+	}
+	if _, err := repo.spelledAs(pull.Base.Repo.FullName); err != nil {
+		return "", err
+	}
+	if pull.Number != target.number || pull.State != "open" || pull.Head.SHA != target.head || pull.Base.Ref != target.base || pull.Mergeable == nil {
+		return mergewindow.MergeableUnknown, nil
+	}
+	if *pull.Mergeable {
+		return mergewindow.MergeableYes, nil
+	}
+	return mergewindow.MergeableConflicting, nil
 }
 
 func (r *WindowReconcile) writeMergeableTarget(ctx context.Context, target windowMergeableTarget, answer string, started time.Time) error {

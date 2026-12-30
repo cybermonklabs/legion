@@ -161,6 +161,7 @@ export const CENSUS_ROWS: Readonly<Record<string, readonly string[]>> = {
   merge_state: ["merge_state"],
   merge_window_pass: ["merge_window"],
   merge_window_list: ["merge_window", "merge_window_list"],
+  merge_window_mergeable: ["merge_window_mergeable"],
   merge_window_refresh: ["merge_window"],
   merge_window_evaluator: ["merge_window"],
   github_intake: ["webhook_intake"],

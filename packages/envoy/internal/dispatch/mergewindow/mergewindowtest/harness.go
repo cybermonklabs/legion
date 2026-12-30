@@ -530,9 +530,13 @@ func (g *GitHub) pullAnswer(w http.ResponseWriter, path string) {
 		if !p.UpdatedAt.IsZero() {
 			updated = p.UpdatedAt.UTC().Format(time.RFC3339)
 		}
+		var mergeable any
+		if p.Mergeable == "MERGEABLE" || p.Mergeable == "CONFLICTING" {
+			mergeable = p.Mergeable == "MERGEABLE"
+		}
 		g.encode(w, http.StatusOK, map[string]any{
 			"id": PullRequestID(n), "number": n, "title": p.Title, "body": p.Body, "html_url": fmt.Sprintf("https://github.com/%s/pull/%d", Repo, n),
-			"state": "open", "merged": false, "updated_at": updated,
+			"state": "open", "merged": false, "mergeable": mergeable, "updated_at": updated,
 			"changed_files": changed,
 			"head":          map[string]any{"ref": p.HeadRef, "sha": p.Head, "repo": headRepo},
 			"base":          map[string]any{"ref": p.BaseRef, "repo": map[string]any{"id": RepositoryID, "full_name": Repo}},

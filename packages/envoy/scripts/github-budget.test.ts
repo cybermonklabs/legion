@@ -429,9 +429,6 @@ describe("the table", () => {
         most: 850,
         caller: "merge_window",
       });
-      given.events.installations.A.rest.counts.merge_window_mergeable = counted(39, {
-        caller: "merge_window_mergeable",
-      });
       given.hour.installations.A.graphql.requests.merge_window = 40 + 85 + 2200;
     });
     expect(row(stdout, "A", "GraphQL", "merge_window_start_read").slice(0, 4)).toEqual([
@@ -441,18 +438,26 @@ describe("the table", () => {
       "850",
     ]);
     expect(row(stdout, "A", "GraphQL", "merge_window_list")[3]).toBe("3,420");
-    expect(row(stdout, "A", "REST", "merge_window_mergeable").slice(0, 4)).toEqual([
-      "merge_window_mergeable",
-      "merge_window_mergeable",
-      "39",
-      "390",
-    ]);
     expect(stdout).not.toContain("not in the census");
     const mistyped = await table((given) => {
       given.events.installations.A.graphql.counts.merge_window_refreshes = counted(40);
     });
     expect(mistyped).toMatchObject({ code: 2 });
     expect(mistyped.stderr).toContain("merge_window_refreshes");
+  });
+
+  test("counts the first questions about mergeable once, by their own count", async () => {
+    const { stdout, stderr } = await table((given) => {
+      given.events.installations.A.rest.counts.merge_window_mergeable = counted(39);
+    });
+    expect(stderr).toBe("");
+    expect(row(stdout, "A", "REST", "merge_window_mergeable").slice(0, 4)).toEqual([
+      "merge_window_mergeable",
+      "merge_window_mergeable",
+      "39",
+      "390",
+    ]);
+    expect(stdout.match(/\| merge_window_mergeable \| merge_window_mergeable \|/g)).toHaveLength(2);
   });
 
   test("takes the own count of a census row that is new", async () => {
