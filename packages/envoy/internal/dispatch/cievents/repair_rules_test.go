@@ -93,8 +93,6 @@ func withPlaces(rule recoveryRule, places int) recoveryRule {
 	return rule
 }
 
-// The bytes of one published message in its short form. Nobody measured a status, which has the most
-// bytes that another kind has.
 var messageBytes = [...]int{workflowRun: 1618, checkSuite: 1561, checkRun: 1603, workflowJob: 1402, commitStatus: 1618}
 
 func withMostPublished(rule recoveryRule, most int) recoveryRule {

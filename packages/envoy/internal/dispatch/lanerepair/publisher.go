@@ -40,12 +40,10 @@ func (f StreamFill) Reached(percent int64) bool {
 // Readers, and publishes the answers on the CI lane through Bus. It is the one Dispatch file that
 // reaches the hub for a repair, under its file-local bus allowance.
 type Publisher struct {
-	GitHub  *githubapp.Client
-	Bus     *bus.Client
-	Readers map[string]Reader
-	Now     func() time.Time
-	// RawStream selects the read boundary, not the transport for published answers.
-	// Receipt recovery defaults to the dedicated copy stream.
+	GitHub    *githubapp.Client
+	Bus       *bus.Client
+	Readers   map[string]Reader
+	Now       func() time.Time
 	RawStream string
 }
 

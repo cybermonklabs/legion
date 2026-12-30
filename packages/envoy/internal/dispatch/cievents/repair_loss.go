@@ -39,8 +39,6 @@ func LogCIReceiptWindowIncomplete(log *slog.Logger, epoch int64, first, last uin
 		"stream_epoch", epoch, "first_seq", first, "last_seq", last)
 }
 
-// The two copy consumers use the same broker durable name on different streams,
-// but their database positions must not share a row during the cutover.
 func copyPositionKey(stream string) string {
 	if stream == bus.Stream {
 		return bus.DispatchCIDurable
@@ -130,9 +128,6 @@ const pendingInterior = `select p.stream_epoch, coalesce(c.through_seq,0), coale
 		and d.raw_stream=$2
 		and d.raw_seq > d.claimed_through and d.raw_seq > d.answered_through and not d.recovery_checked)`
 
-// The operator records a gap before issuing the purge. Only use a recorded
-// range after the copy stream confirms the entire range has left its prefix.
-// This also finds purges committed before this intake created its checkpoint.
 const uncapturedPurgeGaps = `from ci_event_gaps g
 	where g.operator_purge and g.first_seq > 0 and g.last_seq >= g.first_seq
 	and not exists (select 1 from ci_loss_recovery l where
@@ -168,8 +163,6 @@ const rangeReceipts = `with page as materialized (
 	order by r.raw_seq, coalesce(r.receipt_seq,0), r.delivery_guid limit $7
 )` + receiptsOnThePage + ` order by p.raw_seq, coalesce(p.receipt_seq,0), p.delivery_guid`
 
-// One head after the other: the oldest receipts of all the heads together take a read of every receipt
-// that they owe, 0.5 seconds for 475 heads, and those of one head after the other 6 milliseconds.
 const askedReceipts = `with page as materialized (
 	select r.*, h.place from unnest($9::text[], $10::text[]) with ordinality h(repo, head_sha, place)
 	cross join lateral (select * from ci_receipt_debts r
@@ -823,8 +816,6 @@ func (s *RepairStep) readReceiptCoverage(ctx context.Context) (receiptCoverage, 
 		where durable=$1 and worker=0 and stream_epoch=$2 and consumer_created=$3 and last_applied_seq >= $4)`,
 		cievidence.ReceiptsDurable, after.Epoch, consumer.Created, int64(before.LastSeq)).Scan(&r.caughtUp)
 	if r.caughtUp {
-		// The receipt tail observed with this clock sample is committed. New
-		// receipts do not move this pass's coverage cutoff.
 		r.coveredAt = before.Now
 	}
 	return r, err

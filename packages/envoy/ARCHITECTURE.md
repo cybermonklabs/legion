@@ -656,6 +656,17 @@ The three share one module, which pins their dependency versions, and one image;
   A pass publishes the stored answers of earlier passes in portions until none is left: with one portion a pass would store more answers than the next one publishes.
   A claim whose lease is over is given back with no look into the stream, because the answer and the end of its claim are stored in one transaction, before the answer is published.
   A search there would read the answers of the whole outage for each claim that a deploy cut.
+  The receipts of several commits are read one commit after the other, because the oldest receipts of all of them together make PostgreSQL read every receipt that they owe: 0.5 seconds for 475 commits, and 6 milliseconds one after the other.
+  A turn that its kind of object cannot use is lost, because a kind that kept its turns would take many requests in a row once it has something to send again.
+  The byte limits of a pass count each message with its envelope and are checked before a request, so the last answer can go over them.
+  The model counts a commit status with the most bytes of any other kind, because nobody has measured one.
+
+- The loss recovery takes each sequence from the stream that it belongs to (`internal/dispatch/cievents/repair_loss.go`).
+  The two consumers of the webhook copies have one durable name on two streams, so each has its own row in `ci_event_positions`: one row would mix the sequences of both streams.
+  `Publisher.RawStream` names the stream that gives a read its boundary, for the recovery the stream of the copies, and not the stream that the answers go to.
+  A receipt that names no stream is older than the stream of the copies, and the intake accepts it only from the notification stream, so its sequence is one of that stream.
+  An operator's gap is recorded before the purge and does not prove that the purge succeeded, so its range counts as lost only when all of it lies before the first message of the stream.
+  The receipts count as covered up to the time that the broker gave with the end of their stream, because every receipt up to that end is committed: a later receipt does not move that time in the same pass.
 
 - A review's decision reads a commit's CI record as of one moment, since results that are committed between two statements can hide a check that was pending all the time.
   Its transaction stays `READ COMMITTED`, because it waits for locks after that read and must then see what was committed meanwhile, so it reads with `cievents.ReadEvidence`, which is one statement.

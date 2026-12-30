@@ -69,10 +69,8 @@ func needRoom(m needMoment) int {
 }
 
 const (
-	objectsPerPage = 100
-	// GitHub answers a page of 100 suites with up to 7.3 MiB, and one of 30 with up to 2.2 MiB.
-	suitesPerPage = 30
-	// GitHub answered 2 of 16 pages of 100 jobs with a 502 after 10 seconds, and none of 16 pages of 30.
+	objectsPerPage          = 100
+	suitesPerPage           = 30
 	jobsPerPage             = 30
 	statusesPerQuery        = 20
 	statusQueriesPerPass    = 13
@@ -149,8 +147,6 @@ type repairTurns struct {
 	lost, openHeads int
 }
 
-// A turn that its kind cannot use is lost. If it were kept, that kind would take many requests in a row
-// once it has something to send again.
 func (t repairTurns) next(has turnOffer, openOfSix int) (turn repairTurn, after repairTurns, ok bool) {
 	needsTurn := t.lost > 0
 	switch lost := has.openHead || has.oldest; {
@@ -185,9 +181,6 @@ func restGoesNext(restSends, graphQLSends, restWentLast bool) bool {
 	return restSends && !(graphQLSends && restWentLast)
 }
 
-// The bytes after which a pass asks GitHub for no further lost object, or for no further need, of an
-// installation. They count each message as it is published, with its envelope. Each is checked before a
-// request, so the last answer can go over it.
 const (
 	lostBytesPerPass = 6_000_000
 	needBytesPerPass = 4_000_000

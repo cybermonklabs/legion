@@ -47,7 +47,7 @@ func applyReceipt(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) 
 	}
 	rawStream := r.RawStream
 	if rawStream == "" {
-		rawStream = bus.Stream // Decode accepts the legacy receipt only on this transport.
+		rawStream = bus.Stream
 	}
 	var claimed int64
 	err := tx.QueryRow(ctx, `insert into ci_receipt_debts
