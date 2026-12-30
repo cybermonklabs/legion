@@ -480,6 +480,9 @@ func (w *workflowRuntime) reconcileListingWithOptions(parent context.Context, is
 	reconcile := watch != nil
 	for _, summary := range scope {
 		fact := intake.ListedIssue(summary)
+		if recorded := records[summary.Key]; recorded != nil && fact.Parent == "" && recorded.TaskRootNeedsHistory(fact.Seq) {
+			fact.TaskRootHistory = &intake.TaskRootHistoryRead{After: recorded.LastDispatchSeq, Through: fact.Seq} // WIPPROBE
+		}
 		if watch != nil {
 			if read, ok := watch.reads[summary.Key]; ok && read.Seq == fact.Seq {
 				fact.Links, fact.LinksKnown = read.Links, read.LinksKnown
