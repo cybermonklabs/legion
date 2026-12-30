@@ -1487,9 +1487,10 @@ A search filtered by status, author or date first counts the passing windows of 
 The count lists each project's items by an index that starts with the project, and stops after `FilteredPassRows` of them; keep its test that an item is live inside that limit, because the items of deleted documents and comments would otherwise use it up.
 Only a complete count shows that a short walk missed nothing, and only by the windows' ids, because equal counts prove no equal rows.
 
-In a filtered search of issues, asks or messages, a vector read by its item costs as much as 2.0 to 3.8 rows that a walk hands up, measured on 30 December 2026 in projects of 10,396 and 103,960 issues, 21,454 and 214,537 asks, and 53,000 and 525,642 messages.
+In a filtered search of issues, asks or messages, a vector read by its item costs as much as 2.0 to 3.8 vectors that a walk tests, measured on 30 December 2026 in projects of 10,396 and 103,960 issues, 21,454 and 214,537 asks, and 53,000 and 525,642 messages.
 `meaningKeptVectorWalkRows` holds that cost as 3, so measure it again when the vectors' width, their storage or the statement that reads them changes.
 Issues filtered by dates alone cost more than that, because no index holds an issue's last change and the list reads every issue of the project.
+A deleted message keeps its item, and a list counts that item for its bound before the read of the rows drops it, so among many deleted messages the search passes to the walk a little earlier.
 
 Read a project's items by author or date with a range over the index's columns (`meaningItemsOfAuthor`, `meaningItemsWritten`), not with one test for the project and one for the kind.
 The primary key of `search_items` starts with the kind, and PostgreSQL chose it for two separate tests where one author wrote most items: it read the items of every project and then dropped the others.

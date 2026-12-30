@@ -6,6 +6,10 @@ body: |-
   items passed, read every vector of the project. The list stops at the number of vectors with
   which such a walk costs as much, and past it the search walks as before. The search record holds
   one more `filtered_pass` step, for the list that ended worst or took the longest.
+  The second that a search gives the walks of graphs not recorded warm now starts again whenever a
+  read that is no walk ends (a list, a count or an exact read), in every search that reads through
+  the vector arms, also one without a filter and one at a past time. The exact read that a walk
+  sends does not start it again.
 time: 2026-12-30T03:40:13Z
 custom:
   Issue: INFRA-7302
