@@ -107,7 +107,7 @@ func (s *Service) lostAtStoredHead(ctx context.Context, rooms store.Queryer, wri
 	}
 	doc := newDocumentCopy()
 	if len(loaded.Update) > 0 {
-		if err := crdt.ApplyUpdateV1(doc, loaded.Update, nil); err != nil {
+		if err := decodeStoredState(doc, loaded.Update); err != nil {
 			return nil, fmt.Errorf("decode the stored document: %w", err)
 		}
 	}

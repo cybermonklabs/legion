@@ -298,6 +298,113 @@ func TestAnInterruptedListingResumesAtItsFirstUnfinishedPage(t *testing.T) {
 	}
 }
 
+func runManualSweep(t *testing.T, sweeper *redeliver.Sweeper, since time.Duration) redeliver.Report {
+	t.Helper()
+	report, err := sweeper.SweepSince(t.Context(), since, false)
+	if err != nil {
+		t.Fatalf("sweep given a window: %v", err)
+	}
+	return report
+}
+
+func TestASweepGivenAWindowListsToItsOwnBoundAndLeavesTheCursor(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.sweep()
+	cursor := h.cursor()
+	h.clock.Advance(redeliver.Interval)
+	now := h.clock.Now()
+	h.deliverAt("guid-too-old", "check_run", http.StatusServiceUnavailable, now.Add(-130*time.Minute))
+	h.deliverEvenly(300, "check_run", now.Add(-125*time.Minute), now.Add(-110*time.Minute))
+	older := h.deliverAt("guid-110m", "check_run", http.StatusServiceUnavailable, now.Add(-110*time.Minute))
+	h.deliverEvenly(300, "check_run", now.Add(-109*time.Minute), now.Add(-90*time.Minute))
+	newer := h.deliverAt("guid-90m", "check_run", http.StatusServiceUnavailable, now.Add(-90*time.Minute))
+	h.deliverEvenly(300, "check_run", now.Add(-89*time.Minute), now)
+
+	runManualSweep(t, h.sweeper(), 2*time.Hour)
+	if got, want := h.requests(), []int64{newer.ID, older.ID}; !slices.Equal(got, want) {
+		t.Fatalf("the sweep over two hours requested %v, want %v: both failures inside its window and none before it", got, want)
+	}
+	if got := h.cursor(); !got.Equal(cursor) {
+		t.Fatalf("the sweep given a window moved the cursor from %s to %s", cursor.Format(time.RFC3339), got.Format(time.RFC3339))
+	}
+}
+
+func TestASweepGivenAWindowThatStopsAtItsCapKeepsWhereItStopped(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	now := h.clock.Now()
+	var burst []int64
+	for i := range 600 {
+		at := now.Add(-25*time.Minute + time.Duration(i)*100*time.Millisecond)
+		if i%3 == 0 {
+			burst = append(burst, h.deliverAt(fmt.Sprintf("guid-burst-%03d", i), "check_run", http.StatusServiceUnavailable, at).ID)
+			continue
+		}
+		h.deliverAt(fmt.Sprintf("guid-fine-%03d", i), "check_run", http.StatusOK, at)
+	}
+	for range 5 {
+		sweeper := h.sweeper()
+		sweeper.MaxRequests = 50
+		if _, err := sweeper.SweepSince(t.Context(), 30*time.Minute, false); err != nil {
+			t.Fatalf("sweep given a window: %v", err)
+		}
+		h.clock.Advance(30 * time.Minute)
+	}
+	requests := h.requests()
+	for _, id := range burst {
+		if n := requested(requests, id); n != 1 {
+			t.Fatalf("the burst's delivery %d was asked for %d times, want once", id, n)
+		}
+	}
+	for _, key := range h.keys() {
+		if key == "cursor" || key == "listing" {
+			t.Fatalf("the sweeps given a window wrote %s, the running sweep's own", key)
+		}
+	}
+}
+
+func TestASweepGivenAWindowStoppedBeforeItsFirstPageKeepsItsWindow(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	failed := h.fail("guid-held-over", http.StatusServiceUnavailable, 25*time.Minute)
+	h.putHold(h.clock.Now().Add(10 * time.Minute))
+	if report := runManualSweep(t, h.sweeper(), 30*time.Minute); report.RateLimitedUntil.IsZero() || h.webhook.Listings() != 0 {
+		t.Fatalf("the sweep inside its limit listed %d pages: %+v", h.webhook.Listings(), report)
+	}
+	h.clock.Advance(30 * time.Minute)
+	runManualSweep(t, h.sweeper(), 30*time.Minute)
+	if got, want := h.requests(), []int64{failed.ID}; !slices.Equal(got, want) {
+		t.Fatalf("the sweep after the held one requested %v, want %v: the failure the held sweep's window owed", got, want)
+	}
+	if slices.Contains(h.keys(), "since") {
+		t.Fatal("the sweep that read the owed window left the progress in the bucket")
+	}
+}
+
+func TestASweepGivenAWindowWhoseRecordScanFailsKeepsItsWindow(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	older := h.fail("guid-older", http.StatusServiceUnavailable, 26*time.Minute)
+	newer := h.fail("guid-newer", http.StatusServiceUnavailable, 25*time.Minute)
+	if _, err := h.state.Put("guid.guid-garbled", []byte("not a record")); err != nil {
+		t.Fatalf("write the garbled record: %v", err)
+	}
+	capped := h.sweeper()
+	capped.MaxRequests = 1
+	if _, err := capped.SweepSince(t.Context(), 30*time.Minute, false); err == nil {
+		t.Fatal("the sweep whose record scan met a garbled record returned no error")
+	}
+	if err := h.state.Delete("guid.guid-garbled"); err != nil {
+		t.Fatalf("delete the garbled record: %v", err)
+	}
+	h.clock.Advance(30 * time.Minute)
+	runManualSweep(t, h.sweeper(), 30*time.Minute)
+	if got, want := h.requests(), []int64{older.ID, newer.ID}; !slices.Equal(got, want) {
+		t.Fatalf("requests %v, want %v: both failures the failed sweep's window still owed, oldest first", got, want)
+	}
+}
+
 func TestTheFirstSweepListsTheSeventyTwoHoursGitHubKeeps(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

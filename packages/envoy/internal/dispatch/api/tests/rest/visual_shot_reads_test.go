@@ -33,6 +33,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -412,7 +413,7 @@ func liveAnswer(t *testing.T, client *testserver.SocketClient, sub string) {
 			if frame.Sub == sub {
 				return
 			}
-		case core.LiveError:
+		case dispatchwire.LiveError:
 			if frame.Sub == sub || frame.Sub == "" {
 				t.Fatalf("the live view %s was refused: %s %s", sub, frame.Code, frame.Message)
 			}

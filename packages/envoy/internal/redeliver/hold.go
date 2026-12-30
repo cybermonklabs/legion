@@ -95,6 +95,19 @@ func (s *Sweeper) readHold() (hold, uint64, error) {
 	return readState[hold](s.state, s.key(holdKey), "hold")
 }
 
+func (s *Sweeper) mayAsk(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	_, err := overReconnectsWithin(ctx, s.state, connectionLost, func() (struct{}, error) {
+		return struct{}{}, s.limitHeld(ctx)
+	})
+	if err != nil {
+		return err
+	}
+	return ctx.Err()
+}
+
 func (s *Sweeper) limitHeld(ctx context.Context) error {
 	if s.Holder != "" {
 		held, holding, err := s.leased(ctx)
@@ -105,7 +118,7 @@ func (s *Sweeper) limitHeld(ctx context.Context) error {
 			return &lostLease{holder: held.Holder, until: held.Until}
 		}
 	}
-	current, _, err := readLeaderState[hold](ctx, s.state, s.key(holdKey), "hold")
+	current, _, err := readLeaderState[hold](ctx, s.state.KeyValue, s.key(holdKey), "hold")
 	if err != nil {
 		return err
 	}
@@ -113,7 +126,7 @@ func (s *Sweeper) limitHeld(ctx context.Context) error {
 		return &heldLimit{until: current.Until}
 	}
 	if s.Gate {
-		gate, _, err := readLeaderState[GateState](ctx, s.state, s.key(gateKey), "gate")
+		gate, _, err := readLeaderState[GateState](ctx, s.state.KeyValue, s.key(gateKey), "gate")
 		if err != nil {
 			return err
 		}
@@ -199,7 +212,7 @@ func gateSendBound() time.Duration {
 // ReadGate answers hook's gate in kv and the revision it was read at, the zero GateState at
 // revision zero where kv holds none.
 func ReadGate(kv bus.KeyValue, hook string) (GateState, uint64, error) {
-	gate, revision, err := readState[GateState](kv, (&Sweeper{Hook: hook}).key(gateKey), "gate")
+	gate, revision, err := readState[GateState](bucket{KeyValue: kv}, (&Sweeper{Hook: hook}).key(gateKey), "gate")
 	if err != nil {
 		return GateState{}, 0, fmt.Errorf("read the redelivery gate: %w", bucketErr(err))
 	}
@@ -211,7 +224,7 @@ func ReadGate(kv bus.KeyValue, hook string) (GateState, uint64, error) {
 // beat answers an error bus.IsCASConflict reads true of, so a Dispatch that lost the lease cannot
 // open a gate its successor wrote after it. It answers the revision written.
 func WriteGate(kv bus.KeyValue, hook string, gate GateState, revision uint64) (uint64, error) {
-	written, err := writeState(kv, (&Sweeper{Hook: hook}).key(gateKey), gate, revision)
+	written, err := writeState(bucket{KeyValue: kv}, (&Sweeper{Hook: hook}).key(gateKey), gate, revision)
 	if err != nil {
 		return 0, fmt.Errorf("write the redelivery gate: %w", bucketErr(err))
 	}
@@ -302,7 +315,7 @@ func (s *Sweeper) settleVoid(ctx context.Context, now time.Time) {
 // answers the hold kv keeps after it. A hand-back calls it once no request sent under the gate can
 // still be in flight, so a limit whose strike the bucket refused still holds the sweep it hands to.
 func SettleOwed(ctx context.Context, kv bus.KeyValue, hook string) (Hold, error) {
-	kept, err := (&Sweeper{Hook: hook, state: kv}).strikeHold(ctx, func(current hold) (hold, bool) {
+	kept, err := (&Sweeper{Hook: hook, state: bucket{KeyValue: kv}}).strikeHold(ctx, func(current hold) (hold, bool) {
 		return current.settled(time.Now().Add(time.Hour))
 	})
 	if err != nil {
@@ -317,7 +330,11 @@ func (s *Sweeper) strikeHold(ctx context.Context, revise func(hold) (hold, bool)
 	for range stateWriteTries {
 		var current hold
 		var revision uint64
-		if current, revision, err = readLeaderState[hold](ctx, s.state, key, "hold"); err != nil {
+		_, err = overReconnectsWithin(ctx, s.state, connectionLost, func() (struct{}, error) {
+			current, revision, err = readLeaderState[hold](ctx, s.state.KeyValue, key, "hold")
+			return struct{}{}, err
+		})
+		if err != nil {
 			return hold{}, err
 		}
 		next, write := revise(current)
@@ -330,11 +347,17 @@ func (s *Sweeper) strikeHold(ctx context.Context, revise func(hold) (hold, bool)
 		}
 		switch {
 		case next.empty() && revision != 0:
-			err = s.state.DeleteWithin(ctx, key, jetstream.LastRevision(revision))
+			_, err = overReconnectsWithin(ctx, s.state, neverSent, func() (struct{}, error) {
+				return struct{}{}, s.state.DeleteWithin(ctx, key, jetstream.LastRevision(revision))
+			})
 		case revision == 0:
-			_, err = s.state.CreateWithin(ctx, key, data)
+			_, err = overReconnectsWithin(ctx, s.state, neverSent, func() (uint64, error) {
+				return s.state.CreateWithin(ctx, key, data)
+			})
 		default:
-			_, err = s.state.UpdateWithin(ctx, key, data, revision)
+			_, err = overReconnectsWithin(ctx, s.state, neverSent, func() (uint64, error) {
+				return s.state.UpdateWithin(ctx, key, data, revision)
+			})
 		}
 		if !bus.IsCASConflict(err) {
 			return next, err
@@ -384,7 +407,7 @@ func holdUntil(until time.Time) func(hold) (hold, bool) {
 }
 
 func (s *Sweeper) clearHold(ctx context.Context, start hold) {
-	current, revision, err := readLeaderState[hold](ctx, s.state, s.key(holdKey), "hold")
+	current, revision, err := readLeaderState[hold](ctx, s.state.KeyValue, s.key(holdKey), "hold")
 	if err == nil && (revision == 0 || current.empty() || !current.Until.Equal(start.Until) || !current.StruckAt.Equal(start.StruckAt) ||
 		current.Strikes != start.Strikes || len(current.Owed) > 0) {
 		return
@@ -421,7 +444,7 @@ type Hold struct {
 func CarryHold(ctx context.Context, kv bus.KeyValue, hook string, from Hold) (Hold, bool, error) {
 	wrote := false
 	from.Owed = nil
-	kept, err := (&Sweeper{Hook: hook, state: kv}).strikeHold(ctx, func(current hold) (hold, bool) {
+	kept, err := (&Sweeper{Hook: hook, state: bucket{KeyValue: kv}}).strikeHold(ctx, func(current hold) (hold, bool) {
 		next, changed := current.carried(hold(from))
 		wrote = changed
 		return next, changed

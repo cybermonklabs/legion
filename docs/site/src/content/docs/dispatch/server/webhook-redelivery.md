@@ -15,7 +15,29 @@ JetStream suppresses another copy of an envelope that reached `ENVOY_NOTIFICATIO
 CI references and receipts also use the webhook secret in their message IDs, so a secret change can produce a distinct message.
 
 A delivery that the listener refused with a 4xx is asked for again too, because what the listener cannot take now it may take later.
-If no attempt is `OK`, the next request becomes due after nine tenths of an interval that doubles from 2 minutes up to 60 minutes, or sooner for a `pull_request` or a `workflow_run` near the end of its 72 hours.
+If no attempt is `OK`, the next request becomes due after nine tenths of an interval that doubles from 2 minutes up to 60 minutes.
+The interval doubles up to 12 hours while the listener's last answer is a 422, because the listener then refuses the delivery's content and a repeat seldom helps.
+Near the end of its 72 hours a delivery becomes due sooner, unless it is a CI result (`check_run`, `check_suite` or `workflow_job`) whose last answer was not a 422.
+
+A sweep asks for due deliveries in this order:
+
+1. Every event that is not a CI result, because nothing else brings back what such an event changes.
+
+2. The CI results.
+
+3. Every delivery whose last answer was a 422, whatever its event.
+
+In each group, a delivery that no sweep has asked for comes before one that a sweep has.
+Among equals, the oldest comes first.
+CI results that no sweep has asked for are the exception: those with 24 hours or less left come first, the oldest first, and then the others, the newest first, so that a backlog does not hold back the result of a job that just ended.
+
+One pass sends at most 300 requests.
+If a request is still due then, the next pass starts at once, and otherwise after about two minutes.
+When a pass finds its NATS connection down, it waits for the next one, for at most two minutes in all, and then goes on.
+A pass that gives up keeps what it has done, and the next pass takes up the rest.
+The line `webhook redelivery sweep` that ends a pass gives the number of due and expired deliveries of each group, in `due_events`, `due_ci_results`, `due_answered_422` and the three `expired_` attributes beside them.
+Its `open_answered_422` is the number of open deliveries whose last answer was a 422 at `open_answered_422_at`, when the same process last read every record.
+
 The sweep skips a delivery whose GUID the bucket cannot hold as a key, because an error there would fail every sweep for as long as GitHub lists the delivery.
 A delivery that waits for its next request can have left the part of the listing that a sweep reads, so the sweep reads its own index of due deliveries too.
 While it owes older pages, the listener's sweeps take turns between the newest attempts and those pages, so that neither takes the whole listing budget sweep after sweep.
@@ -37,11 +59,20 @@ envoy-listener redeliver-webhooks --since 72h --dry-run   # preview what would b
 envoy-listener redeliver-webhooks --since 72h             # request redeliveries under the sweep's rules
 ```
 
-The command lists attempts in the requested window and considers records for the selected hook that are still open, including those from before the window.
-One run asks for a limited number of redeliveries.
+The manual sweep keeps its listing progress separate from the listener's automatic sweep.
+It lists attempts in the requested window and considers the selected hook's open records, including records from before the window.
 `complete=false` means work remains.
 Run it again after `rate_limited_until` when the summary gives one, or after the `until` in the budget warning when `budget_stop=true`.
-The manual sweep keeps its listing progress separate from the listener's automatic sweep.
+
+To work through a backlog from the automatic sweep's saved position, run:
+
+```bash
+envoy-listener redeliver-webhooks --continuous
+```
+
+The command takes the hook's sweep lease and keeps it between passes.
+It shares the automatic sweep's cursor and rate holds.
+It exits successfully after a complete pass that leaves no request claim running.
 
 A dry run sends no redelivery requests and writes no sweep records.
 Each page it lists uses one request from the App's GitHub REST budget.

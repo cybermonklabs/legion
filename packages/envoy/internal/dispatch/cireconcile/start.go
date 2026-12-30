@@ -452,19 +452,29 @@ func (entry rollupError) failure() error {
 	return errors.New("CI rollup query: " + githubapp.ShownBody(reason))
 }
 
-func rollupQuery(heads []rollupHead) (string, map[string]any) {
+type rollupVariables struct {
+	heads []rollupHead
+}
+
+func (v rollupVariables) MarshalJSON() ([]byte, error) {
+	values := make(map[string]string, 3*len(v.heads))
+	for i, head := range v.heads {
+		index := strconv.Itoa(i)
+		values["o"+index], values["n"+index], values["s"+index] = head.owner, head.name, head.sha
+	}
+	return json.Marshal(values)
+}
+
+func rollupQuery(heads []rollupHead) (string, rollupVariables) {
 	var parameters, fields strings.Builder
-	variables := make(map[string]any, 3*len(heads))
-	for i, head := range heads {
+	for i := range heads {
 		if i > 0 {
 			parameters.WriteString(", ")
 		}
 		fmt.Fprintf(&parameters, "$o%[1]d: String!, $n%[1]d: String!, $s%[1]d: GitObjectID!", i)
 		fmt.Fprintf(&fields, " h%[1]d: repository(owner: $o%[1]d, name: $n%[1]d) { object(oid: $s%[1]d) { ... on Commit { statusCheckRollup { state } } } }", i)
-		index := strconv.Itoa(i)
-		variables["o"+index], variables["n"+index], variables["s"+index] = head.owner, head.name, head.sha
 	}
-	return "query(" + parameters.String() + ") {" + fields.String() + " }", variables
+	return "query(" + parameters.String() + ") {" + fields.String() + " }", rollupVariables{heads: heads}
 }
 
 type rollupField struct {

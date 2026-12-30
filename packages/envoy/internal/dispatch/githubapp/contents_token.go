@@ -18,6 +18,12 @@ type scopedRepository struct {
 	FullName string `json:"full_name"`
 }
 
+type scopedMintBody struct {
+	Permissions   map[string]string `json:"permissions"`
+	Repositories  []string          `json:"repositories,omitempty"`
+	RepositoryIDs []int64           `json:"repository_ids,omitempty"`
+}
+
 type scopedToken struct {
 	token        string
 	expires      time.Time
@@ -107,7 +113,7 @@ func (c *Client) installationScopedToken(ctx context.Context, id int64, owner, r
 	if err := json.Unmarshal(body, &intended); err != nil || intended.ID <= 0 || !strings.EqualFold(intended.FullName, owner+"/"+repo) {
 		return scopedToken{}, errors.New("GitHub did not confirm the configured repository's identity")
 	}
-	minted, err := c.mintScoped(ctx, id, jwt, owner+"/"+repo, map[string]any{"repository_ids": [1]int64{intended.ID}}, map[string]string{permission: access}, intended)
+	minted, err := c.mintScoped(ctx, id, jwt, owner+"/"+repo, scopedMintBody{RepositoryIDs: []int64{intended.ID}}, map[string]string{permission: access}, intended)
 	if err != nil {
 		return scopedToken{}, err
 	}
@@ -115,8 +121,8 @@ func (c *Client) installationScopedToken(ctx context.Context, id int64, owner, r
 	return minted, nil
 }
 
-func (c *Client) mintScoped(ctx context.Context, id int64, jwt, repository string, selector map[string]any, asked map[string]string, intended scopedRepository) (scopedToken, error) {
-	selector["permissions"] = asked
+func (c *Client) mintScoped(ctx context.Context, id int64, jwt, repository string, selector scopedMintBody, asked map[string]string, intended scopedRepository) (scopedToken, error) {
+	selector.Permissions = asked
 	encoded, err := json.Marshal(selector)
 	if err != nil {
 		return scopedToken{}, err

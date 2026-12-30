@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `envoy-listener redeliver-webhooks --continuous` runs the same passes as the automatic sweep. It exits successfully after a complete pass leaves no claim running.
+  It holds the hook's sweep lease between passes. If it loses the lease, it sends no more requests until it takes the lease again. After SIGTERM, the next sweep resumes from the saved position.
+  `redeliver-webhooks` refuses an argument that is no flag. It ignored such a word and each flag after it, so `--since 72h true --dry-run` sent requests.
+time: 2026-12-30T07:00:00Z
+custom:
+  Issue: INFRA-7885

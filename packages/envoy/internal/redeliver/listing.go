@@ -1,10 +1,13 @@
 package redeliver
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/url"
 	"slices"
 	"time"
 
@@ -80,11 +83,20 @@ type segment struct {
 	head    bool
 	stored  bool
 	answers bool
+	mixed   bool
 	judged  int64
 	late    *lateness
 }
 
+func mixedPage(link string) bool {
+	page, err := url.Parse(link)
+	return err == nil && page.Query().Get("cursor") != "" && page.Query().Get("status") == ""
+}
+
 func (s segment) status() githubapp.DeliveryStatus {
+	if s.mixed {
+		return ""
+	}
 	if s.answers {
 		return githubapp.Successes
 	}
@@ -113,61 +125,74 @@ func underBudgetFloor(rate githubapp.RateHeaders) bool {
 	return rate.HasRemaining && rate.Remaining < budgetFloor(rate.Limit)
 }
 
-type candidateOrder uint8
-
-const (
-	fromHead candidateOrder = iota
-	fromRetry
-	fromBacklog
-	fromIndexedBacklog
-)
-
 type deliveryCandidate struct {
 	attempt githubapp.Delivery
 	first   time.Time
 	below   *lateAttempt
-	order   candidateOrder
+	asked   bool
 	ready   bool
 }
 
-func recoveryPriority(event string) bool {
-	return event == "pull_request" || event == "workflow_run"
-}
-
-func retryDeadline(event string, first time.Time) (deadline time.Time, priority bool) {
-	if !recoveryPriority(event) {
+func retryDeadline(attempt githubapp.Delivery, first time.Time) (time.Time, bool) {
+	if ciResult(attempt.Event) && !unprocessable(attempt) {
 		return time.Time{}, false
 	}
 	return first.Add(retention - Interval), true
 }
 
-func compareCandidates(a, b deliveryCandidate) int {
-	if pa, pb := recoveryPriority(a.attempt.Event), recoveryPriority(b.attempt.Event); pa != pb {
-		if pa {
-			return -1
-		}
-		return 1
-	} else if pa {
-		if order := a.first.Compare(b.first); order != 0 {
-			return order
-		}
+func ciResult(event string) bool {
+	return event == "check_run" || event == "check_suite" || event == "workflow_job"
+}
+
+func unprocessable(attempt githubapp.Delivery) bool {
+	return groupOf(attempt.Event, attempt.StatusCode) == unprocessableGroup
+}
+
+type deliveryGroup int
+
+const (
+	eventGroup deliveryGroup = iota
+	ciResultGroup
+	unprocessableGroup
+)
+
+func groupOf(event string, status int) deliveryGroup {
+	switch {
+	case status == http.StatusUnprocessableEntity:
+		return unprocessableGroup
+	case ciResult(event):
+		return ciResultGroup
 	}
-	if a.order != b.order {
-		return int(a.order) - int(b.order)
+	return eventGroup
+}
+
+const lastChance = 24 * time.Hour
+
+func compareCandidates(a, b deliveryCandidate, now time.Time) int {
+	group := func(d deliveryCandidate) deliveryGroup { return groupOf(d.attempt.Event, d.attempt.StatusCode) }
+	newestFirst := func(d deliveryCandidate) bool {
+		return group(d) == ciResultGroup && !d.asked && now.Before(d.first.Add(retention-lastChance))
 	}
-	if a.order == fromBacklog {
+	age := a.first.Compare(b.first)
+	if newestFirst(a) && newestFirst(b) {
+		age = -age
+	}
+	return cmp.Or(
+		cmp.Compare(group(a), group(b)),
+		falseFirst(a.asked, b.asked),
+		falseFirst(newestFirst(a), newestFirst(b)),
+		age,
+	)
+}
+
+func falseFirst(a, b bool) int {
+	switch {
+	case a == b:
 		return 0
-	}
-	if order := b.attempt.DeliveredAt.Compare(a.attempt.DeliveredAt); order != 0 {
-		return order
-	}
-	if a.attempt.ID > b.attempt.ID {
-		return -1
-	}
-	if a.attempt.ID < b.attempt.ID {
+	case a:
 		return 1
 	}
-	return 0
+	return -1
 }
 
 type sweepRun struct {
@@ -196,6 +221,8 @@ type sweepRun struct {
 	answersRead     bool
 	answersStop     string
 	answersHeld     bool
+	mixedBound      time.Time
+	mixedHeadRead   bool
 }
 
 func (s *Sweeper) newRun(ctx context.Context) *sweepRun {
@@ -337,6 +364,9 @@ func later(a, b time.Time) time.Time {
 
 func (r *sweepRun) readListing(head segment, due []openRecord, heldAnswers answersProgress) (bool, error) {
 	var listErr error
+	if r.s.EventWait > 0 {
+		r.awaiting = r.awaited(due)
+	}
 	if r.progress.OlderFirst && len(r.owed) > 0 {
 		limited, err := r.readOldest()
 		if limited {
@@ -345,6 +375,19 @@ func (r *sweepRun) readListing(head segment, due []openRecord, heldAnswers answe
 		listErr = err
 	}
 	if listErr == nil {
+		if r.s.EventWait > 0 && !heldAnswers.owes() {
+			head.mixed = len(r.awaiting) > 0
+			pendingMixed := slices.ContainsFunc(r.owed, func(owed stretch) bool { return mixedPage(owed.Next) })
+			if head.mixed && !pendingMixed {
+				for _, request := range r.awaiting {
+					head.bound = earliest(head.bound, later(request.since.Add(-listingLookback), r.now.Add(-retention)))
+				}
+				if heldAnswers.held() {
+					head.bound = earliest(head.bound, later(heldAnswers.Top.Add(-listingLookback), r.now.Add(-retention)))
+				}
+				r.report.Since = earliest(r.report.Since, head.bound)
+			}
+		}
 		limited, err := r.read(head)
 		if limited {
 			return true, err
@@ -354,13 +397,18 @@ func (r *sweepRun) readListing(head segment, due []openRecord, heldAnswers answe
 		}
 		listErr = err
 	}
+	if head.mixed && listErr == nil {
+		if limited, err := r.readOwed(); limited || err != nil {
+			return limited, err
+		}
+	}
 	awaiting := r.awaited(due)
 	if len(awaiting) > 0 || heldAnswers.held() {
-		if limited, err := r.readAnswers(awaiting, heldAnswers); limited || err != nil {
+		if limited, err := r.readAnswers(awaiting, heldAnswers, head.mixed); limited || err != nil {
 			return limited, errors.Join(listErr, err)
 		}
 	}
-	if listErr != nil {
+	if listErr != nil || head.mixed {
 		return false, listErr
 	}
 	return r.readOwed()
@@ -393,7 +441,7 @@ func (r *sweepRun) read(seg segment) (limited bool, err error) {
 				return false, err
 			}
 		}
-		if err := r.s.limitHeld(r.ctx); err != nil {
+		if err := r.s.mayAsk(r.ctx); err != nil {
 			if r.s.stoppedAtLimit(r.ctx, &r.report, err) {
 				return true, nil
 			}
@@ -404,7 +452,7 @@ func (r *sweepRun) read(seg segment) (limited bool, err error) {
 			r.progress.OlderFirst = false
 		}
 		r.report.ListingRequests++
-		if seg.answers {
+		if seg.answers || seg.mixed {
 			r.report.AnswerRequests++
 		}
 		page, err := r.s.GitHub.DeliveryPage(r.ctx, status, link)
@@ -415,16 +463,26 @@ func (r *sweepRun) read(seg segment) (limited bool, err error) {
 			r.s.Logger.Warn("webhook redelivery cannot take up the listing an earlier sweep left unfinished; it reads on from the newest attempts instead",
 				append(r.s.hookAttrs(), "bound", seg.bound.Format(time.RFC3339), "error", err)...)
 			r.giveUp()
-			seg = segment{from: r.headLast, bound: r.owed[0].Bound, judged: r.owed[0].Judged}
-			link = seg.from
+			seg = segment{from: r.headLast, bound: r.owed[0].Bound, judged: r.owed[0].Judged, mixed: !r.manual && mixedPage(r.headLast)}
+			link, status = seg.from, seg.status()
+			if r.manual {
+				status = ""
+			}
 			continue
 		}
 		if err != nil {
 			return false, r.listingFailed(seg, err)
 		}
-		if seg.head && link == "" && len(page.Attempts) > 0 && !seg.ends(page.Attempts[0]) {
-			newest := page.Attempts[0]
-			r.judged = &judgedAttempt{ID: newest.ID, DeliveredAt: newest.DeliveredAt}
+		if seg.head && link == "" {
+			for _, newest := range page.Attempts {
+				if seg.ends(newest) {
+					break
+				}
+				if r.manual || newest.StatusCode >= http.StatusBadRequest {
+					r.judged = &judgedAttempt{ID: newest.ID, DeliveredAt: newest.DeliveredAt}
+					break
+				}
+			}
 		}
 		reached, finished, limited, err := r.decidePage(page.Attempts, seg)
 		if limited || err != nil {
@@ -443,6 +501,10 @@ func (r *sweepRun) read(seg segment) (limited bool, err error) {
 			r.advance(seg, finished, page.Next, ended)
 		}
 		if ended {
+			if seg.mixed && !r.unfinished {
+				r.mixedBound = earliest(r.mixedBound, seg.bound)
+				r.mixedHeadRead = r.mixedHeadRead || seg.head
+			}
 			if seg.head {
 				r.headLast = link
 				if r.manual && !r.unfinished {
@@ -467,10 +529,6 @@ func (r *sweepRun) decidePage(attempts []githubapp.Delivery, seg segment) (reach
 	}
 	var failures []deliveryCandidate
 	var redelivered []string
-	order := fromBacklog
-	if seg.head {
-		order = fromHead
-	}
 	for _, attempt := range attempts {
 		if seg.ends(attempt) {
 			reached = true
@@ -490,13 +548,16 @@ func (r *sweepRun) decidePage(attempts []githubapp.Delivery, seg segment) (reach
 			}
 			continue
 		}
+		if seg.mixed && !r.manual && attempt.StatusCode < http.StatusBadRequest {
+			continue
+		}
 		r.report.Listed++
 		if i, seen := failed[guid]; seen {
 			failures[i].first = earliest(failures[i].first, attempt.DeliveredAt)
 		} else {
 			failed[guid] = len(failures)
 			failures = append(failures, deliveryCandidate{
-				attempt: attempt, first: attempt.DeliveredAt, below: seg.late.below(attempt), order: order,
+				attempt: attempt, first: attempt.DeliveredAt, below: seg.late.below(attempt),
 			})
 		}
 	}
@@ -555,24 +616,36 @@ func (r *sweepRun) discover(candidate deliveryCandidate) (left bool, err error) 
 	}
 	first := firstDeliveredAt(current, time.Time{})
 	candidate.first = earliest(first, candidate.first)
+	candidate.asked = current.asked()
 	live := current.InFlight && r.s.now().Before(current.claimEndsAt())
 	newestUnclaimed := candidate.attempt.ID > current.Delivery.ID &&
 		!current.InFlight && current.LastAttemptAt.IsZero() && current.Attempts+current.Refusals == 0 && current.Seen == 0
-	if !r.dryRun && !current.closed() && (!current.open() || candidate.first.Before(first) || newestUnclaimed) {
+	rescheduled := current.open() && candidate.attempt.DeliveredAt.After(current.Delivery.DeliveredAt) &&
+		unprocessable(candidate.attempt) != unprocessable(current.Delivery)
+	if !current.closed() && (!current.open() || candidate.first.Before(first) || newestUnclaimed || rescheduled) {
 		if live {
 			r.report.Complete, left = false, true
 		} else {
-			if !current.open() || newestUnclaimed {
+			if rescheduled {
+				if requests := current.Attempts + current.Refusals; requests > 0 {
+					current.NextAttemptAt = candidate.nextAttemptAt(current.LastAttemptAt, requests, r.s.now())
+				}
+				current.InFlight, current.ClaimedAt = false, time.Time{}
+				current.Awaiting, current.Unanswered = time.Time{}, time.Time{}
+			}
+			if !current.open() || newestUnclaimed || rescheduled {
 				current.Delivery = candidate.attempt
 			}
 			current.FirstDeliveredAt = candidate.first
-			if _, written, err := r.s.writeRecord(guid, &current, revision, r.now); !written {
-				if err != nil && !errors.Is(err, errNotWritten) {
-					return true, err
+			if !r.dryRun {
+				if _, written, err := r.s.writeRecord(guid, &current, revision, r.now); !written {
+					if err != nil && !errors.Is(err, errNotWritten) {
+						return true, err
+					}
+					r.report.Complete = false
+					r.decided[guid] = true
+					return true, nil
 				}
-				r.report.Complete = false
-				r.decided[guid] = true
-				return true, nil
 			}
 		}
 	}
@@ -600,7 +673,7 @@ func (r *sweepRun) enqueue(candidate deliveryCandidate) {
 			(candidate.attempt.DeliveredAt.Equal(queued.attempt.DeliveredAt) && candidate.attempt.ID > queued.attempt.ID) {
 			queued.attempt, queued.below = candidate.attempt, candidate.below
 		}
-		queued.order = min(queued.order, candidate.order)
+		queued.asked = queued.asked || candidate.asked
 		if candidate.ready && !queued.ready && !r.due[guid] {
 			r.ready++
 		}
@@ -622,18 +695,24 @@ func (r *sweepRun) requestDue(unlisted []openRecord) (limited bool, err error) {
 		if _, queued := r.queued[open.guid]; !queued && !r.canKey(open.guid) {
 			continue
 		}
-		order := fromIndexedBacklog
-		if open.record.Attempts+open.record.Refusals > 0 || open.record.InFlight {
-			order = fromRetry
+		if _, queued := r.queued[open.guid]; queued {
+			continue
 		}
 		r.enqueue(deliveryCandidate{
 			attempt: open.record.Delivery,
 			first:   firstDeliveredAt(open.record, time.Time{}),
-			order:   order,
+			asked:   open.record.asked(),
+			ready:   !r.now.Before(r.s.attention(open.record)) && !r.now.Before(open.record.NextAttemptAt),
 		})
 	}
 	now := r.s.now()
 	expired := func(candidate deliveryCandidate) bool { return !now.Before(candidate.first.Add(retention)) }
+	r.report.Due = &KindCounts{}
+	for _, candidate := range r.queue {
+		if candidate.ready && !expired(candidate) && !r.decided[candidate.attempt.GUID] {
+			r.report.Due.add(candidate.attempt.Event, candidate.attempt.StatusCode)
+		}
+	}
 	slices.SortStableFunc(r.queue, func(a, b deliveryCandidate) int {
 		if ea, eb := expired(a), expired(b); ea != eb {
 			if ea {
@@ -641,7 +720,7 @@ func (r *sweepRun) requestDue(unlisted []openRecord) (limited bool, err error) {
 			}
 			return -1
 		}
-		return compareCandidates(a, b)
+		return compareCandidates(a, b, now)
 	})
 	for _, candidate := range r.queue {
 		guid := candidate.attempt.GUID
@@ -650,6 +729,7 @@ func (r *sweepRun) requestDue(unlisted []openRecord) (limited bool, err error) {
 		}
 		if (r.requests >= r.maxRequests() || r.budgetHalted()) && !r.delivered[guid] && !expired(candidate) {
 			r.report.Complete = false
+			r.report.Capped = r.report.Capped || candidate.ready
 			continue
 		}
 		if _, limited, err := r.act(candidate, r.delivered[guid]); limited || err != nil {
@@ -662,7 +742,7 @@ func (r *sweepRun) requestDue(unlisted []openRecord) (limited bool, err error) {
 		}
 	}
 	if r.budgetHalted() {
-		r.report.Complete = false
+		r.report.Complete, r.report.Capped = false, false
 	}
 	return false, nil
 }
@@ -795,7 +875,7 @@ func (r *sweepRun) readOwed() (limited bool, err error) {
 
 func (r *sweepRun) readOldest() (bool, error) {
 	owed := r.owed[r.reading()]
-	return r.read(segment{from: owed.Next, bound: later(owed.Bound, r.now.Add(-retention)), stored: true, judged: owed.Judged})
+	return r.read(segment{from: owed.Next, bound: later(owed.Bound, r.now.Add(-retention)), stored: true, judged: owed.Judged, mixed: !r.manual && mixedPage(owed.Next)})
 }
 
 func (r *sweepRun) reading() int { return len(r.owed) - 1 }

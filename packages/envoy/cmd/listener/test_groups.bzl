@@ -10,7 +10,7 @@ one part each so that their independent NATS servers can run in separate
 CI jobs.
 """
 
-load("//bazel/go:defs.bzl", "anchored", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test_part")
 
 def listener_test_parts(name, cases, parts, services = None, case_caps = None):
     for index in range(parts):
@@ -23,6 +23,40 @@ def listener_test_parts(name, cases, parts, services = None, case_caps = None):
             services = services,
             shared = True,
         )
+
+def listener_notice_previous(name):
+    """Build listener_lib's program with the oversized-notice code that testdata/notice-before-projection.patch restores.
+
+    Args:
+      name: the test-only listener binary.
+    """
+    current = native.existing_rule("listener_lib")
+    restored = ["relay_socket_notice.go", "relay_too_large.go"]
+    patch = "testdata/notice-before-projection.patch"
+    native.genrule(
+        name = name + "_sources",
+        srcs = restored + [patch],
+        outs = [name + "_restored/" + source for source in restored],
+        cmd = " && ".join(
+            ["work=$$(mktemp -d)", "trap 'rm -rf \"$$work\"' EXIT"] +
+            ["cp $(location %s) \"$$work/\"" % source for source in restored] +
+            ["patch --batch --forward --fuzz=0 -p1 -d \"$$work\" < $(location %s)" % patch] +
+            ["cp \"$$work/%s\" $(location %s_restored/%s)" % (source, name, source) for source in restored],
+        ),
+    )
+    go_library(
+        name = name + "_lib",
+        testonly = True,
+        srcs = native.glob(["*.go"], exclude = ["*_test.go"] + restored) + [":" + name + "_sources"],
+        importpath = current["importpath"],
+        deps = current["deps"],
+    )
+    go_binary(
+        name = name,
+        testonly = True,
+        embed = [":" + name + "_lib"],
+        race = "off",
+    )
 
 GROUPS = [
     [
@@ -445,11 +479,11 @@ GROUPS = [
         "TestRoleSetHandlerSoftClaim",
         "TestRoleSetHandler_Validation",
         "TestRunSelfHealthMonitor_DoesNotTerminateOnSustainedConnectedTransientFailure",
+        "TestRunSelfHealthMonitor_KeepsADisconnectedListenerRunning",
         "TestRunSelfHealthMonitor_LeavesAMissingRoleBucketToTheOperator",
         "TestRunSelfHealthMonitor_MovesADeadInterestRegistryToTheLiveConnection",
         "TestRunSelfHealthMonitor_RetriesPastTransientFailures",
         "TestRunSelfHealthMonitor_ShutdownCutRebuildLogsNoError",
-        "TestRunSelfHealthMonitor_TerminatesAfterSustainedDisconnection",
         "TestSendAnswersServiceUnavailableWhenTheBusRefusesThePublish",
         "TestSendHandlerAllowsAdvertisedFrameModeAndUntaggedSends",
         "TestSendHandlerRefusesTargetThatDoesNotAdvertiseFrameMode",
@@ -1282,8 +1316,6 @@ GROUPS = [
         "TestRoleSetConcurrentClaimsOfOneRoleAnswerOnlyWhatTheRouteDocuments",
         "TestRoleSetHandlerSoftClaimPredecessorInstance",
         "TestRoleSetHandler_SetsRole",
-        "TestRunSelfHealthMonitor_CountsADisconnectedProbeAfterARebuild",
-        "TestRunSelfHealthMonitor_DisconnectedFailuresDoNotAccumulateAcrossRecoveries",
         "TestRunSelfHealthMonitor_ExitsAfterThreeRebuildsThatLeaveAFault",
         "TestRunSelfHealthMonitor_KeepsRunningThroughFaultsEachRebuildRepairs",
         "TestRunSelfHealthMonitor_RebuildsTerminalWatcher",
@@ -1448,6 +1480,7 @@ GROUPS = [
         "TestUnwiredRepositoryWarningReadsEachRepositoryOncePerAge",
         "TestValidateListenerAPIAuth",
         "TestWakeReportsEndWithTheListenerAndAreCappedInFlight",
+        "TestAWakePastTheFirstTriesAtOnceIsStoredOnceNATSAnswers",
         "TestWhatADuplicateReadsOfTheKeptLane",
     ],
 ]

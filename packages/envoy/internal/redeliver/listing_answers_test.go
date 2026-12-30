@@ -730,7 +730,7 @@ type okReads struct {
 
 func (g *okReads) DeliveryPage(ctx context.Context, status githubapp.DeliveryStatus, link string) (githubapp.DeliveryPage, error) {
 	page, err := g.GitHub.DeliveryPage(ctx, status, link)
-	if status == githubapp.Successes {
+	if status == githubapp.Successes || status == "" {
 		g.pages++
 		for _, attempt := range page.Attempts {
 			if g.oldest.IsZero() || attempt.DeliveredAt.Before(g.oldest) {

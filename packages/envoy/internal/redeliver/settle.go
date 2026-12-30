@@ -19,7 +19,7 @@ import (
 // (recordOutcome). A GUID with no record, or a closed one, writes nothing, nor does a GUID the
 // bucket cannot key. now is the caller's clock, which the record's index entry is judged by.
 func Settle(kv bus.KeyValue, hook, guid string, now time.Time, logger *slog.Logger) (bool, error) {
-	s := &Sweeper{Hook: hook, state: kv, Logger: logger}
+	s := &Sweeper{Hook: hook, state: bucket{KeyValue: kv}, Logger: logger}
 	if s.keyRefusal(guid, now) != nil {
 		return false, nil
 	}

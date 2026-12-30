@@ -44,13 +44,25 @@ func (e *lostLease) Error() string {
 	return "the webhook redelivery lease is " + e.holder + "'s until " + e.until.Format(time.RFC3339)
 }
 
+func (s *Sweeper) tryLease(ctx context.Context) (lease, bool, error) {
+	type answer struct {
+		lease
+		held bool
+	}
+	got, err := overReconnects(s.state, connectionLost, func() (answer, error) {
+		current, held, err := s.leased(ctx)
+		return answer{current, held}, err
+	})
+	return got.lease, got.held, err
+}
+
 func (s *Sweeper) leased(ctx context.Context) (lease, bool, error) {
 	key := s.key(leaseKey)
 	var err error
 	for range stateWriteTries {
 		var current lease
 		var revision uint64
-		if current, revision, err = readLeaderState[lease](ctx, s.state, key, "lease"); err != nil {
+		if current, revision, err = readLeaderState[lease](ctx, s.state.KeyValue, key, "lease"); err != nil {
 			return lease{}, false, err
 		}
 		now := s.now()
@@ -91,7 +103,7 @@ func (s *Sweeper) releaseLease(ctx context.Context) {
 	releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), leaseReleaseBound)
 	defer cancel()
 	key := s.key(leaseKey)
-	current, revision, err := readLeaderState[lease](releaseCtx, s.state, key, "lease")
+	current, revision, err := readLeaderState[lease](releaseCtx, s.state.KeyValue, key, "lease")
 	if err == nil && (revision == 0 || current.Holder != s.Holder) {
 		return
 	}

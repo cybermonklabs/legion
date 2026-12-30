@@ -49,7 +49,7 @@ func (r *sweepRun) awaited(due []openRecord) map[string]awaitedRequest {
 	awaiting := map[string]awaitedRequest{}
 	for _, open := range due {
 		since := open.record.awaitingSince(r.now)
-		if since.IsZero() || r.decided[open.guid] {
+		if since.IsZero() || r.decided[open.guid] || r.s.EventWait > 0 && r.now.Before(r.s.attention(open.record)) {
 			continue
 		}
 		if i, queued := r.queued[open.guid]; queued {
@@ -67,7 +67,7 @@ func (r *sweepRun) awaited(due []openRecord) map[string]awaitedRequest {
 	return awaiting
 }
 
-func (r *sweepRun) readAnswers(awaiting map[string]awaitedRequest, held answersProgress) (limited bool, err error) {
+func (r *sweepRun) readAnswers(awaiting map[string]awaitedRequest, held answersProgress, mixed bool) (limited bool, err error) {
 	r.awaiting, r.answersHeld = awaiting, held.held()
 	if len(awaiting) == 0 {
 		r.saveAnswers(answersProgress{})
@@ -93,6 +93,16 @@ func (r *sweepRun) readAnswers(awaiting map[string]awaitedRequest, held answersP
 	if r.answers.back.IsZero() && !back.IsZero() {
 		newest.Bound = earliest(newest.Bound, back.Add(-listingLookback))
 		r.answers.back, r.answers.low = r.answers.at, newest.Bound
+	}
+	if mixed {
+		if r.mixedHeadRead && !r.mixedBound.After(later(newest.Bound, floor)) {
+			r.answers.newest, r.answers.at = true, r.now
+			if !r.answers.back.IsZero() {
+				r.answers.back = r.now
+			}
+			r.saveAnswers(answersProgress{Top: r.now})
+		}
+		return false, nil
 	}
 	stretches := append(owed, newest)
 	stretches = keepAnswers(stretches)

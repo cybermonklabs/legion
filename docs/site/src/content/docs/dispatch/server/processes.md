@@ -19,9 +19,12 @@ Do not roll Dispatch back past `legion-envoy-v56.2.3` (`d9a8040c67e0`), the depl
 A build without cybermonklabs/legion#14683 (`660e5bce`) takes the owner lock of an issue that a write names before it looks for that issue, so beside a release whose create no longer locks the issue it creates, a request answers "not found" where it would wait for that issue's create, and a new issue's child skips the P0 permission check (Owner locks, under [Two builds at once](#two-builds-at-once)).
 A release before `legion-envoy-v51.5.9` also reads tables that migration `20261228100954_drop_finished_fill_tables` drops, so on this schema it does not start or never becomes ready.
 `legion-envoy-v51.5.9` is the first release that runs none of the ten one-time fills.
-Do not roll Dispatch back to a release from `legion-envoy-v59.8.0` (`9c78591d`) up to the last release before the one that puts the create and the board move back in the [published lock order](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/advisorystore/README.md#the-lock-order): cybermonklabs/legion#13801 (`993265ea`) makes a create take its project's rank lock before its project-owner locks.
-Concurrent creates can deadlock when that build serves beside a build that takes project owners before rank.
-PostgreSQL then aborts one request with `40P01`, and that request answers 500.
+Do not deploy a release with cybermonklabs/legion#6846 where a build with #13801's admission regression serves.
+Where a release with #6846 serves, in production or on staging, do not deploy such a build, and do not roll back to one.
+These are the builds with source change `993265ea`, first released as `legion-envoy-v59.8.0` (`9c78591d`), and each untagged or otherwise composed build that behaves the same.
+Such a build stays excluded there until its own deployment release record links an independent check, at its actual source, that it finds each named issue before it locks it: a task write's path issue, a task take's `team_issue` and an issue update's `folded_into`.
+A missing or incomplete record allows no such build, also after the first repaired release.
+Where no release with #6846 serves, this rule forbids none of these builds.
 A build whose keyed layer lets an unresolved caller reach the handler can run a write without recording its key, so retrying a lost answer can write twice.
 A priority change of an existing issue must take the dependency lock as well as its owner lock, because another writer can change the dependency graph while the priority write decides.
 
@@ -129,6 +132,7 @@ The maintenance sweep needs a timer because neither a deadline passing nor a pro
 **Each process holds its own database connections.**
 A process opens only the pools and listeners of its roles, at the default sizes or those its `DISPATCH_POOL_SIZE_*` settings give; [Roles](/legion/dispatch/running-dispatch/#roles) gives each pool's roles, default size and floor, and each role set's connections at the default sizes.
 The [operating limits](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) give the default pool sizes and the maximum connections of a process that runs all three roles.
+When clients leave while their requests' statements run, a process can hold more sessions than that until those statements end ([Dropped requests](/legion/dispatch/server/dropped-requests/)).
 
 Before scaling or rolling, size `max_connections` for every process that can hold connections at the same time.
 Include surge pods, terminating pods, PostgreSQL's reserved slots and other database clients.
@@ -184,6 +188,12 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   The background refresh revisits previously checked merged pull requests to collect the IDs.
   Verified close may return `CLOSE_DELIVERY_MISSING` until that refresh reaches the pull request.
   A report from a build that checks identity at acceptance uses the IDs recorded at acceptance.
+  A close holds deploy advisory keys, not deploy rows, until its commit, so an older fan-out may hold a deploy row while it waits for the issue owner.
+  For a live check with no program, the close also holds the sampled program's shared key when the repository has exactly one program, because an older recorder takes only that program's exclusive key before changing a deploy's commit and time.
+  Such a check has no standing pass when the repository has no program or several programs.
+  An older recorder can still insert a program that has never been recorded.
+  A PATCH that closes an issue holds the same keys, and so does each step of a status change for the issue that it closes.
+  `PUT /api/v2/issues/{key}/state` closes all its issues in one transaction, and holds the keys of all their checks until it commits.
 
 - **Query values and opaque tokens** (a cursor, a `kind`, an enum value in a query): reader-first.
   The release that reads a new value or token shape ships before the release that sends or mints it, so an older server does not have to guess what the new value means.
@@ -209,7 +219,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   A session that takes or answers a direct post of that build at a message route gets the same answer, kept under no key, so that its next try can reach that build; with no process of that build left, the session's tries end without it.
   Once a project is private, a session that only the shared token names gets `404 MESSAGE_NOT_FOUND` there instead, as it does for a direct message that this build holds.
 
-- **Stored documents.**
+- **Stored documents: the block schema.**
 
   - Stage a new element for reading before creation, so a build still serving beside its writer can preserve it.
     The manifest's `since`, `creatable_since` and, for issue-tree needs, `issue_tree_creatable_since` define that boundary.
@@ -247,15 +257,16 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   Deploy an encoding-changing ygo upgrade with no incompatible server running: once the new writer starts, a server that cannot decode its updates is already too old for reader-first staging to protect it.
   A two-build test of already deployed encodings does not prove that upgrade safe.
 
-- **Stored documents.**
+- **Stored documents: the room-state row.**
   The build before writes no `doc_room_state` row, so while both serve, the row can name another head than the stored history has; this build's readers then read the stored history (`docs.ReadRoomHead` answers `Recorded` false).
   Keep the bounds rule (`historyReplaced`) beside the generation while such a build serves: it catches that build's rebuilds and history deletes, and its prunes while the head stays below a room's.
-  One case stays: that build prunes and appends back to exactly the row's head, which no bound can tell, until this build prunes, rebuilds or deletes the history.
+  One case stays: that build prunes and appends back to exactly the row's head, which no bound can tell.
+  `docs.ReadRoomHead` then answers `Recorded` true with the generation from before that prune, until this build prunes, rebuilds or deletes the history.
   The build before drops `g`, the generation, from a `dispatch_doc_head` payload, and this build reads a payload without it as the build before's.
+  A sender announces each new head on `dispatch_doc_changed` too, because earlier builds hear of a change only there.
   Both builds lock a document's room on one key, `hashtext` of the document, so this build's transaction locks and the build before's session locks exclude each other.
 
-- **Stored versions.**
-  Read version text only through `internal/dispatch/versions`: a delta row holds no `markdown`.
+- Read version text only through `internal/dispatch/versions`: a delta row holds no `markdown`.
   Put each new compatibility registration in a table of its own without a foreign key to `server_processes`, as version forms and rank lock order are, because a new column or such a key would lock the registry and wait for heartbeats.
   Keep version-form metadata separate from `artifact_versions` to avoid an `ALTER TABLE` lock that queues behind older readers; a foreign key would also lock that existing table.
 
@@ -296,7 +307,8 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   Both builds must take the same owner lock before reading an issue, document or project for a write, so each decides from the other's committed changes.
   A browser edit's append takes the document's room lock alone.
   A build that changes how it serialises an owner's writers registers a new protocol and keeps taking what the protocols still live take.
-  From the rollback floor on, a write that names an issue in its path or body reads without a lock that the issue exists, and answers a missing one before it takes that issue's owner lock (`refuseMissingIssue` and `readPatchIssues` in `internal/dispatch/api`).
+  From the rollback floor on, a write that names an issue in its path or body reads without a lock that the issue exists, and answers a missing one before it takes that issue's owner lock (`refuseMissingIssue` and `readPatchIssues` in `internal/dispatch/api`), except in a build with #13801's admission regression ([Running more than one process](#running-more-than-one-process)).
+  Such a build can lock a task write's path issue, a task take's `team_issue` and an issue update's `folded_into` before it finds that they exist.
 
 - **Board moves between equal neighbours.**
   Try a project's rank key without waiting while holding issue owner locks; on contention, roll back before waiting for that key, so a rank-first writer cannot complete a lock cycle.
@@ -311,17 +323,32 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   Once the migration has applied, a protocol-0 server that publishes its web files is refused at that publish, before such writes; one that does not (no web files, or a build before `0136`) can still write before its registration is refused.
   The guard's registry window is the time before a silent process can be pruned plus the hour in which a departed build still counts.
   A passing guard is not proof that an old process ended: it can miss a process cut off for more than about 70 minutes, a slow boot after its publish window, a process with no retained dashboard row, or a build whose dashboard row a protocol-1 build stored first.
-  Keep `owner_lock_fleet`, `owner_lock_fleet_read` and `owner_lock_legacy_mark` until a release after the gate-retirement release, because an earlier `owner_lock` call already in flight can resume after the migration and still need them.
+  Migration `20261229070052_owner_lock_gate_contract` removes `owner_lock_fleet`, `owner_lock_fleet_read` and `owner_lock_legacy_mark`.
+  It first waits for transactions that could still execute the pre-retirement body of `owner_lock`; an absent registry row or expired heartbeat does not prove that a call ended.
+  The wait counts transactions whose start PostgreSQL hides, but not a visible transaction that began after the recorded upper bound on retirement's commit.
+  It takes no lock on `server_processes` or `dashboard_builds`.
+  After five minutes, cancellation or a failed observation, the migration refuses without drops or a recorded contract version.
+  Let the transactions its error lists finish, then retry the same migrate or boot command.
+  An older `dispatch-migrate` reading this migration from an external directory requires the recorded retirement and no other open user transaction in that database, including one whose start PostgreSQL hides.
+  Otherwise its SQL guard refuses before any drop; use the current runner or let those transactions finish and retry.
+  An isolated fresh copy needs no newer tool.
 
 
 - **Operator commands.**
-  Run subcommands from an image at or above the rollback floor: they do not register, so fleet admission cannot exclude an unsafe operator binary.
+  Run subcommands from an image at or above the rollback floor because they do not register and fleet admission cannot exclude an unsafe operator binary.
   The one exception is `legion-envoy-v51.1.1`, whose own `migrate` runs while that release finishes the one-time fills of an older database ([Migrations](/legion/dispatch/running-dispatch/#migrations)).
-  A deployment step also needs an image that implements the subcommand; an older image exits 2 rather than serving.
-  Run `census` with `--store` for the [graph-store census](/legion/dispatch/server/store-census/); its no-flag form exits 2 and is not a migration check.
-  Run a file move only after the server rollout completes; `replaceUnderHold` lets an apply finish before that, so it cannot establish this ordering.
-  A restore that turns the bucket off instead runs with every server stopped ([Moving uploaded files to the bucket](/legion/dispatch/server/moving-uploaded-files/)).
-  Do not infer a file-backfill Job's completion from an apply returning when that Job carries `pulumi.com/skipAwait=true`.
+  A deployment step also needs an image that implements the subcommand.
+  An older image exits 2.
+  Run `census` with `--store` for the [graph-store census](/legion/dispatch/server/store-census/).
+  Its no-flag form exits 2 and does not check migrations.
+  Use the deployment's `backfill-files` Job only for a file move or restore.
+  Run that Job separately from schema migration.
+  Do not start the deployment's file-backfill Job while the rollout is on hold.
+  The apply can finish under a hold before the rollout is complete.
+  For a move, wait for the rollout to finish and confirm every serving process has the bucket configured.
+  To turn the bucket off, stop every server and run the restore with the bucket still configured for the command ([Moving uploaded files to the bucket](/legion/dispatch/server/moving-uploaded-files/)).
+  Confirm the restore Job succeeded before starting servers without the bucket setting.
+  Track Job completion separately because the deployment apply can finish before the Job does.
 
 In a same-source comparison, keep the control server unstamped: if both servers register the same commit, neither exercises paths that distinguish builds.
 For native two-build evidence, join each ordinary current consumption record to its build receipt by run, component, path and SHA-256, compare the receipt's commit with the commit checked out for the run, and reject a receipt with nonempty tree status.
@@ -332,10 +359,6 @@ The stamp is a commit that no release has, so every row still tells this tree fr
 
 A protection in the server's code, such as a generation, a hold or a lock, works fully only after builds that lack it have left, so avoid changing the guarded shape during the release that introduces it.
   For example, a build older than a loop's check of its lease generation ([Dispatch's architecture record](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/ARCHITECTURE.md)) neither advances nor checks one for that loop, so while a roll from it runs, a late write of its processes, or of a process that one of them took a lease from, still commits.
-
-Generation 9's retention durable covers every notification subject, including the GitHub continuous integration references and receipts that sessions read on their usual consumer.
-Generation 10 keeps the stream's `allow_batched` as the stream holds it, which a writer of generation 9 drops, and its retention durable `keep-to-max-age-g10` replaces `keep-to-max-age-g9`.
-An owning build leaves a stream stamped with a higher generation than its own as it is (`keepStream`).
 
 ## Native GitHub cost receipts
 

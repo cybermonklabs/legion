@@ -8,42 +8,62 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"text/tabwriter"
 	"time"
+
+	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/fileerr"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/redeliver"
 	"github.com/sjawhar/envoy/natscred"
 )
 
 const redeliverWebhooksCommand = "redeliver-webhooks"
 
+var errRedeliveryNATSClosed = errors.New("the NATS connection that holds the sweep's state is closed for good; run the command again")
+
+func redeliveryClientOptions(lookup func(string) (string, bool)) []bus.ConnectOption {
+	return []bus.ConnectOption{bus.WithEnvironment(lookup), bus.WithPromptReconnect(), bus.WithName("envoy-listener " + redeliverWebhooksCommand)}
+}
+
 func runRedeliverWebhooks(ctx context.Context, args []string, lookup func(string) (string, bool), out io.Writer) int {
 	flags := flag.NewFlagSet(redeliverWebhooksCommand, flag.ContinueOnError)
 	flags.SetOutput(out)
 	flags.Usage = func() {
 		fmt.Fprintln(out, "usage: envoy-listener redeliver-webhooks --since <duration> [--dry-run]")
+		fmt.Fprintln(out, "       envoy-listener redeliver-webhooks --continuous")
 		fmt.Fprintln(out, "Connects to NATS_URLS with the listener's NATS credentials and webhook redelivery settings.")
 		fmt.Fprintln(out, "Each page listed spends one request from the App's GitHub REST budget.")
 		flags.PrintDefaults()
 	}
 	since := flags.Duration("since", 0, "list failed deliveries this far back (GitHub keeps 72h)")
 	dryRun := flags.Bool("dry-run", false, "report decisions without requesting redelivery or writing sweep records (still opens the bucket and records GitHub rate limits)")
+	continuous := flags.Bool("continuous", false, "continue the listener's sweep under its hook lease until a complete pass leaves no claim running")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
 		}
 		return 2
 	}
-	if *since <= 0 {
-		fmt.Fprintln(out, "redeliver-webhooks: --since is required, for example --since 72h")
+	if flags.NArg() != 0 {
+		fmt.Fprintf(out, "redeliver-webhooks: unexpected argument %q: a flag after it is not read\n", flags.Arg(0))
 		return 2
 	}
-	if flags.NArg() != 0 {
-		fmt.Fprintf(out, "redeliver-webhooks: unexpected arguments %q\n", flags.Args())
+	if *continuous {
+		incompatible := false
+		flags.Visit(func(f *flag.Flag) { incompatible = incompatible || f.Name != "continuous" })
+		if incompatible {
+			fmt.Fprintln(out, "redeliver-webhooks: --continuous takes neither --since nor --dry-run")
+			return 2
+		}
+	} else if *since <= 0 {
+		fmt.Fprintln(out, "redeliver-webhooks: --since is required, for example --since 72h")
 		return 2
 	}
 	for _, name := range []string{
@@ -90,13 +110,21 @@ func runRedeliverWebhooks(ctx context.Context, args []string, lookup func(string
 		fmt.Fprintf(out, "redeliver-webhooks: connect NATS: %v\n", err)
 		return 1
 	}
-	client, err := bus.Connect(urls, bus.WithEnvironment(lookup), bus.WithName("envoy-listener "+redeliverWebhooksCommand), credential)
+	client, err := bus.Connect(urls, append(redeliveryClientOptions(lookup), credential)...)
 	if err != nil {
 		fmt.Fprintf(out, "redeliver-webhooks: connect NATS: %v\n", err)
 		return 1
 	}
 	defer client.Close()
 	sweeper := newWebhookRedeliverySweeper(settings, client, replicas, logger)
+	if *continuous {
+		sweeper.Holder = redeliverWebhooksCommand + "/" + id.New()
+		if err := runRedeliveryContinuously(ctx, sweeper, client.Conn); err != nil {
+			fmt.Fprintf(out, "redeliver-webhooks: %v\n", err)
+			return 1
+		}
+		return 0
+	}
 	sweeper.Gate = false
 	report, err := sweeper.SweepSince(ctx, *since, *dryRun)
 	writeRedeliveryReport(out, report)
@@ -109,6 +137,32 @@ func runRedeliverWebhooks(ctx context.Context, args []string, lookup func(string
 		return 1
 	}
 	return 0
+}
+
+func runRedeliveryContinuously(ctx context.Context, sweeper *redeliver.Sweeper, conn *nats.Conn) error {
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	closed := conn.StatusChanged(nats.CLOSED)
+	defer conn.RemoveStatusListener(closed)
+	go func() {
+		select {
+		case <-closed:
+			cancel(errRedeliveryNATSClosed)
+		case <-ctx.Done():
+		}
+	}()
+	if conn.IsClosed() {
+		cancel(errRedeliveryNATSClosed)
+	}
+	if err := sweeper.RunUntilComplete(ctx, listenerWebhookRedeliveryInterval); err != nil {
+		if cause := context.Cause(ctx); cause != nil {
+			return cause
+		}
+		return err
+	}
+	return nil
 }
 
 func redeliveryNATSCredential(lookup func(string) (string, bool)) (bus.DialOption, error) {

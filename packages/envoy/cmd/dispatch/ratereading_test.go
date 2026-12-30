@@ -507,8 +507,8 @@ func TestRateReadingIsOneJSONLine(t *testing.T) {
 	coreReset := time.Unix(github.coreReset, 0).UTC().Format(time.RFC3339)
 	graphQLReset := time.Unix(github.graphQLReset, 0).UTC().Format(time.RFC3339)
 	wantOwn := []map[int64][2]map[string]int{
-		{101: {{"api": 1, rateReadingCaller: 2}, {githubrate.Other: 1}}, 102: {{rateReadingCaller: 2}, {}}},
-		{101: {{"api": 1, rateReadingCaller: 3}, {githubrate.Other: 1}}, 102: {{rateReadingCaller: 3}, {}}},
+		{101: {{"api": 1, rateReadingCaller: 2}, {"UNKNOWN": 1}}, 102: {{rateReadingCaller: 2}, {}}},
+		{101: {{"api": 1, rateReadingCaller: 3}, {"UNKNOWN": 1}}, 102: {{rateReadingCaller: 3}, {}}},
 	}
 	for index, line := range lines {
 		pass, installation := index/3, github.installations[index%3]
@@ -1544,8 +1544,11 @@ func TestTheServersRateReadingCountsEachCallerUnderItsKind(t *testing.T) {
 	if own["api"] != 3 || own["proxy"] != 1 {
 		t.Errorf("the reading counts %v calls of the API and %v of the GitHub proxy, want the settings save's repository and two workflow reads and the proxy's one: %v", own["api"], own["proxy"], own)
 	}
-	if _, untagged := own[githubrate.Other]; untagged {
-		t.Errorf("the reading counts calls no caller tagged: %v", own)
+	for kind := range own {
+		if kind == githubrate.Other || kind == "UNKNOWN" || strings.HasPrefix(kind, "source:") {
+			t.Errorf("the reading counts calls no caller tagged: %v", own)
+			break
+		}
 	}
 }
 

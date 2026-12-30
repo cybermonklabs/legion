@@ -72,10 +72,10 @@ func WithApp(ctx context.Context, app string) context.Context {
 }
 
 type Call struct {
-	Installation, Resource, Caller, StatusClass string
-	Status                                      int
-	Duration                                    time.Duration
-	Points                                      int
+	Installation, Resource, Caller, Method, StatusClass string
+	Status                                              int
+	Duration                                            time.Duration
+	Points                                              int
 }
 
 const tokenLife = 2 * time.Hour
@@ -218,7 +218,7 @@ type countingTransport struct {
 
 func (t countingTransport) RoundTrip(request *http.Request) (*http.Response, error) {
 	counted := Counted(request.Context())
-	span := &callSpan{free: request.URL.Path == t.rateLimit}
+	span := &callSpan{free: request.URL.Path == t.rateLimit, caller: requestCaller(request.Context())}
 	if counted {
 		span.quota = t.counter.quota.Load()
 	}
@@ -262,6 +262,7 @@ func (t countingTransport) RoundTrip(request *http.Request) (*http.Response, err
 }
 
 type callSpan struct {
+	caller         string
 	sent, answered time.Time
 	free           bool
 	incomplete     bool
@@ -403,7 +404,7 @@ func (c *Counter) SecondaryUntil(installation string) time.Time {
 
 func (c *Counter) count(request *http.Request, response *http.Response, took time.Duration, span *callSpan, paid bool, kind LimitKind, digest bearerDigest) {
 	ctx := request.Context()
-	call := Call{Installation: None, Resource: None, Caller: CallerOf(ctx), StatusClass: StatusError, Duration: took}
+	call := Call{Installation: None, Resource: None, Caller: span.caller, Method: requestMethod(request), StatusClass: StatusError, Duration: took}
 	var headers http.Header
 	if response != nil {
 		headers = response.Header
@@ -461,10 +462,8 @@ func (c *Counter) count(request *http.Request, response *http.Response, took tim
 		}
 	}
 	if paid {
-		if call.Caller == Other {
-			if caller, _ := ctx.Value(callerKey{}).(string); caller == "" {
-				c.reportUntagged(request, call.Installation)
-			}
+		if CallerOf(ctx) == Other {
+			c.reportUntagged(request, call.Installation)
 		}
 		if record := c.recorder.Load(); record != nil {
 			(*record)(call)

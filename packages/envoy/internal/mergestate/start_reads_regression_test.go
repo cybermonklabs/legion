@@ -323,8 +323,8 @@ func TestAMainRewriteOfAReturnedTopicRecordLeavesItsReadOwed(t *testing.T) {
 	r := newPacedRig(t)
 	lookups := 0
 	listener, reads, discoveries := returnedTopic(t, r, canonical, &lookups)
-	if dropped, beyond := rewriteAsMain(t, r.bucket, topic), fieldsBeyondMain(); !slices.Equal(dropped, beyond) {
-		t.Fatalf("control: the rewrite dropped %v, want the fields this version adds to main's, %v", dropped, beyond)
+	if dropped := rewriteAsMain(t, r.bucket, topic); !slices.Equal(dropped, []string{"incarnation"}) {
+		t.Fatalf("control: the rewrite dropped %v, want [incarnation]", dropped)
 	}
 	r.scansUntil(listener, r.at()+2*time.Minute)
 	if got, found := queriesNaming(r, canonical)-reads, lookups-discoveries; got != 1 || found != 1 {

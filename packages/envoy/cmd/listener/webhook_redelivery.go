@@ -191,7 +191,7 @@ func redeliveryState(client *bus.Client, replicas int) func(context.Context) (bu
 	return func(ctx context.Context) (bus.KeyValue, error) {
 		conn := client.ConnectedConn()
 		if conn == nil {
-			return bus.KeyValue{}, errors.New("NATS is not connected, so the sweep's state cannot be opened yet")
+			return bus.KeyValue{}, bus.ErrReconnecting
 		}
 		return redeliver.OpenState(ctx, conn, client.JS(), replicas)
 	}
@@ -209,6 +209,7 @@ func newWebhookRedeliverySweeper(settings *webhookRedelivery, client *bus.Client
 		Gate:      true,
 		EventWait: webhookRedeliveryEventWait,
 		Open:      open,
+		AwaitNATS: client.AwaitConnected,
 		Logger:    logger,
 		Requests:  settings.requests,
 		Sweeps:    settings.sweeps,

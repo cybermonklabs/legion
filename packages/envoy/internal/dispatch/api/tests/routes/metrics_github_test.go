@@ -239,12 +239,12 @@ func TestGitHubQuotaDispatchExport(t *testing.T) {
 	send(200, "/repos/fixture/private", "fixture-invalid-token", "core", 99, 100, reset)
 	send(200, "/repos/fixture/private", "fixture-first-token", "private-resource-label", 99, 100, reset)
 	windows, _, _, _ := counter.Snapshot("101")
-	if len(windows) != 2 || !windows[0].Reset.Equal(reset) || windows[0].Own[githubrate.Other] != 4 ||
-		!windows[1].Reset.Equal(otherReset) || windows[1].Own[githubrate.Other] != 2 {
-		t.Errorf("core windows = %+v, want four calls on the first reset (including the idle answer) and two on the second", windows)
+	if len(windows) != 2 || !windows[0].Reset.Equal(reset) || windows[0].Own["UNKNOWN"] != 4 ||
+		!windows[1].Reset.Equal(otherReset) || windows[1].Own["UNKNOWN"] != 2 {
+		t.Errorf("core windows = %+v, want four UNKNOWN calls on the first reset (including the idle answer) and two on the second", windows)
 	}
-	if own, _ := counter.Own("101"); own[githubrate.Other] != 6 {
-		t.Errorf("legacy core count = %v, want the sum of both live windows", own)
+	if own, _ := counter.Own("101"); len(own) != 1 || own["UNKNOWN"] != 6 {
+		t.Errorf("core counts for requests without a caller = %v, want all six under UNKNOWN and no named caller", own)
 	}
 
 	first := `{installation="101",resource="core",source="response",window_slot="0"}`
@@ -565,7 +565,7 @@ func TestGitHubQuotaRefusalAcrossRegistrationExpiry(t *testing.T) {
 	if got, want := counter.SecondaryUntil("101"), arrived.Add(time.Minute); !got.Equal(want) {
 		t.Errorf("secondary hold ends at %v, want %v (based on the live registration before reading)", got, want)
 	}
-	if own, _ := counter.Own("101"); own[githubrate.Other] != 0 {
+	if own, _ := counter.Own("101"); len(own) != 0 {
 		t.Errorf("legacy counter attributed the reply to the expired registration: %v", own)
 	}
 	text := scrapeGitHubQuota(t, registry)
