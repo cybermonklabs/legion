@@ -88,11 +88,11 @@ func CutClosedViewerForTest(begin string) (string, bool) {
 	return strings.CutSuffix(begin, strings.TrimPrefix(closed, "begin"))
 }
 
-// InstallsRequestViewerForTest reports whether sql is a statement that the request pool adds to a
-// caller's transaction: it installs a viewer, or gives the transaction to the owner or back to the
-// request role.
+// InstallsRequestViewerForTest reports whether sql is a statement that puts a viewer in a caller's
+// transaction, as the request pool and SetViewer do, or that gives the transaction to the owner or
+// back to the request role.
 func InstallsRequestViewerForTest(sql string) bool {
-	return sql == settingsSQL[asRequestRole] || sql == switchToOwnerSQL || sql == switchBackSQL
+	return sql == settingsSQL[asRequestRole] || sql == settingsSQL[asOwnerForTest] || sql == switchToOwnerSQL || sql == switchBackSQL
 }
 
 // AcquireAllIdleForTest returns the request pool's idle connections for a timing test's inspection
