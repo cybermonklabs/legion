@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A Dispatch suggestion card keeps the name of the person who accepted or rejected the suggestion when someone later reopens or resolves its thread.
+time: 2026-12-30T07:53:30Z
+custom:
+  Issue: INFRA-9221

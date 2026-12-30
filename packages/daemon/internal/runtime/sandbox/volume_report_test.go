@@ -47,7 +47,7 @@ func (v *volumeSeam) took(t *testing.T, what string) volumeReport {
 }
 
 func volumeLaunchers(seam runtime.VolumeReported) *launchers {
-	return newLaunchers(testLeakCheck, nil, nil, nil, nil, seam, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	return newLaunchers(testLeakCheck, nil, nil, nil, nil, seam, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
 }
 
 func TestTheLauncherServesAVolumeReportAndHandsItToTheSeam(t *testing.T) {
@@ -173,7 +173,7 @@ func TestAVolumeReportTheFramesRuleRefusesIsDroppedAndLeavesTheConnection(t *tes
 	t.Parallel()
 	logs := &bytes.Buffer{}
 	seam := newVolumeSeam()
-	launchers := newLaunchers(testLeakCheck, nil, nil, nil, nil, seam.reported, slog.New(slog.NewTextHandler(logs, nil)))
+	launchers := newLaunchers(testLeakCheck, nil, nil, nil, nil, seam.reported, nil, slog.New(slog.NewTextHandler(logs, nil)))
 	session := launchers.accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod-uid", LauncherID: "launcher"})
 	server, peer := net.Pipe()
 	t.Cleanup(func() { _ = server.Close(); _ = peer.Close() })

@@ -47,7 +47,11 @@ def plan(packages):
             return ['tools', 'programs', 'other']
         if {'', 'scripts', API} <= packages:
             return ['tools', 'other']
-        if PROGRAMS + '/cipherd' in packages and touches('packages/daemon'):
+        cipher_daemon = PROGRAMS + '/cipherd' in packages and touches('packages/daemon')
+        if (dispatch and not cipher_daemon and PROGRAMS + '/listener' not in packages and
+                {ENVOY, ENVOY + '/internal/dispatch/delivery'} <= packages):
+            return ['programs', 'vets', 'other']
+        if cipher_daemon:
             return ['tools', 'other']
         if {PROGRAMS + '/listener', CLIENT, BUS} <= packages:
             return ['tools', 'other']
@@ -94,7 +98,11 @@ def assign(label, parts, *, separate_listener, listener_on_tools, share_tools):
     if listener_on_tools and package == PROGRAMS + '/listener':
         return 'tools'
     if separate_listener and package == PROGRAMS + '/listener':
-        return 'api'
+        return 'api' if 'api' in parts else 'vets'
+    if package in {'', 'scripts'} and set(parts) == {
+        'layout', 'web', 'scripts', 'infra', 'tools', 'programs', 'api', 'events', 'vets', 'other',
+    }:
+        return 'vets'
     if 'layout' in parts and label.startswith(('//packages/dispatch:e2e_layout_shard_',
                                                '//packages/dispatch:e2e_multiprocess_dashboard_')):
         return 'layout'
@@ -126,7 +134,7 @@ def divide(labels, parts):
         sys.exit('Expected distinct parts and a part for the remaining tests.')
     if len(set(labels)) != len(labels):
         sys.exit('Duplicate target in the required selection.')
-    separate_listener = ('programs' in parts and 'api' in parts and
+    separate_listener = ('programs' in parts and ('api' in parts or 'vets' in parts) and
                          any(label.startswith(f'//{PROGRAMS}/dispatch:') for label in labels))
     listener_on_tools = (set(parts) == {'tools', 'other'} and
                          {CLIENT, BUS, API} <= {label[2:].partition(':')[0] for label in labels})
