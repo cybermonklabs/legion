@@ -1759,7 +1759,7 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 		}
 	}
 	parameters.noteShape(ctx, shape)
-	var words json.RawMessage
+	var words rankedWords
 	var beside *nearestBeside
 	var page *plannedRead
 	var wordsEnded, pagePlanned, pageStarted time.Duration
@@ -1770,7 +1770,7 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 		}
 		defer beside.end(ctx)
 		step := SearchTraceOf(ctx).startRead(searchStepWordsRead)
-		words, err = s.rankWordsAtACut(ctx, tx, parameters)
+		words, err = s.rankWordsAtACut(ctx, tx, parameters, parameters.Kinds|1<<searchDocumentKind)
 		step.finishRead(ctx, SearchFailed(ctx, SearchEndedAt(err, bound)), "")
 		if err != nil {
 			return displaymodel.SearchResponse{}, SearchEndedAt(err, bound)
@@ -1826,6 +1826,9 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 			tx, page = read.tx, read.page
 			pagePlanned, pagePlannedBy = read.at.pagePlanned, "the second"
 		}
+		if parameters.Kinds&(1<<searchDocumentKind) == 0 {
+			words = words.withDocuments(read.documents)
+		}
 		pageStarted = time.Since(beside.started)
 		defer func() {
 			slog.InfoContext(ctx, "dispatch search: two connections at a past time", "text", parameters.Text, "words_ended", wordsEnded.String(),
@@ -1833,7 +1836,7 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 				"nearest_ended", read.at.nearest.String(), "page_planned", pagePlanned.String(), "page_planned_by", pagePlannedBy,
 				"page_started", pageStarted.String(), "page_ended", time.Since(beside.started).String())
 		}()
-		rows, err = page.runWithin(ctx, left, words, read.held)
+		rows, err = page.runWithin(ctx, left, words.encoded(), read.held)
 	} else if parameters.Versions != nil {
 		rows, err = s.queryAtACut(ctx, tx, left, statement, arguments)
 	} else {

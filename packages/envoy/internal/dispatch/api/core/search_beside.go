@@ -59,9 +59,10 @@ func searchAsOfNearestHeldQuery(versions store.TextVersions, kinds SearchKinds) 
 		searchAsOfMeaningPage(searchAsOfLiteral(versions), true, kinds.exclusion(), searchMeaningSeenParam, kinds.candidateKinds())
 }
 
-// nearestBeside reads the texts nearest to the query's vector on a connection of its own, while the
-// search's first connection reads the words. The page's statement needs both. The connection that
-// ends first plans it while the other still reads, and runs it.
+// nearestBeside reads, on a connection of its own, the documents that hold the words and the texts
+// nearest to the query's vector, while the search's first connection reads the words of every other
+// kind. The page's statement needs all of them. The connection that ends first plans it while the
+// other still reads, and runs it.
 type nearestBeside struct {
 	pagePlanned atomic.Bool
 	started     time.Time
@@ -71,11 +72,12 @@ type nearestBeside struct {
 }
 
 type nearestRead struct {
-	held json.RawMessage
-	tx   pgx.Tx
-	page *plannedRead
-	err  error
-	at   nearestTimes
+	documents rankedWords
+	held      json.RawMessage
+	tx        pgx.Tx
+	page      *plannedRead
+	err       error
+	at        nearestTimes
 }
 
 // nearestTimes is when each part of the second connection's work ended, from the start of the read.
@@ -124,6 +126,12 @@ func (s *Server) readNearest(ctx context.Context, beside *nearestBeside, snapsho
 	if _, read.err = bare.Unwrapped().Exec(ctx, `set transaction snapshot '`+snapshot+`'`); read.err != nil {
 		return read
 	}
+	if parameters.Kinds&(1<<searchDocumentKind) == 0 {
+		if read.documents, read.err = s.rankWordsAtACut(ctx, tx, parameters, searchDocumentsAlone); read.err != nil {
+			return read
+		}
+	}
+	read.at.documents = time.Since(beside.started)
 	scope := meaningEveryProject
 	if parameters.Project != "" {
 		scope = meaningOneProject
