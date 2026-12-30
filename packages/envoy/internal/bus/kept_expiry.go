@@ -251,6 +251,25 @@ func KeptAttemptMsgID(dedupeKey, role string, attempt int) string {
 	return id + keptAttemptSeparator + strconv.Itoa(attempt)
 }
 
+// CutKeptMsgID splits an id that KeptAttemptMsgID made for role, whatever its attempt, into its
+// dedupe key and what was put behind the id. The nonce of a copy that waited is no part of either.
+func CutKeptMsgID(msgID, role string) (dedupeKey, rest string, ok bool) {
+	msgID = OriginalKeptMsgID(msgID)
+	lane := KeptMsgID("", role)
+	at := strings.LastIndex(msgID, lane)
+	if at < 0 {
+		return "", "", false
+	}
+	rest = msgID[at+len(lane):]
+	if attempt, again := strings.CutPrefix(rest, keptAttemptSeparator); again {
+		rest = strings.TrimLeft(attempt, "0123456789")
+		if rest == attempt {
+			return "", "", false
+		}
+	}
+	return msgID[:at], rest, true
+}
+
 func KeptCopyAttempt(msgID, dedupeKey, role string) int {
 	msgID = OriginalKeptMsgID(msgID)
 	rest, ok := strings.CutPrefix(msgID, KeptMsgID(dedupeKey, role))
