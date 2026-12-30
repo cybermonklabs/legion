@@ -213,25 +213,21 @@ type CatchupStorageCall struct {
 	Response     topology.ResponseType
 }
 
-// Inputs are what a step's declaration takes beyond itself: the edge machines whose inbox prefixes
-// the delivery exports name, the context source's crossings and fan-out's readers, which the
-// topology's rows give (TopologyInputs), catch-up's live subjects, and catch-up's storage calls
-// with the subjects each of catch-up's target streams captures beyond those this module declares,
-// by the stream's name.
+// Inputs supplies edge-machine inboxes, context-source crossings, fan-out readers, and catch-up
+// storage calls. TopologyInputs derives production values from topology and the storage grant.
+// CatchupStreamSubjects supplies additional capture-validation facts, not stream provisioning.
 type Inputs struct {
 	EdgeMachines          []string
 	ContextSourceServices []ContextService
 	ContextSourceStreams  []ContextStream
 	FanoutReaders         []Reader
-	CatchupLiveSubjects   []string
 	CatchupStorageCalls   []CatchupStorageCall
 	CatchupStreamSubjects map[string][]string
 }
 
 // Layout is one step's declaration: its accounts in render order, the account the callout places
 // an occupant it has no placement for in, each occupant's placement, the stores the step moves,
-// the listed disjoint pairs, and the context source, readers and catch-up live subjects it was
-// built from.
+// the listed disjoint pairs, and the context source and readers it was built from.
 type Layout struct {
 	Step                  Step
 	CalloutAccount        string
@@ -242,7 +238,6 @@ type Layout struct {
 	ContextSourceServices []ContextService
 	ContextSourceStreams  []ContextStream
 	FanoutReaders         []Reader
-	CatchupLiveSubjects   []string
 }
 
 // Place is the account the layout places o in: its placement's, else CalloutAccount, which is ""

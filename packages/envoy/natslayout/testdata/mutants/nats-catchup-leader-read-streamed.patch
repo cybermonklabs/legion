@@ -1,0 +1,16 @@
+# nats-catchup-leader-read-streamed: the derivation takes a stream's info and its stored-message get, which answer once, as streams of answers.
+# package: ./natslayout/
+# must fail: TestEachCatchupStorageCallTakesItsResponseFromTheCall/stream-info
+# must fail: TestEachCatchupStorageCallTakesItsResponseFromTheCall/leader-get
+# must fail: TestTopologyInputsDerivesCatchupStorageCallsFromTheProductionGrant
+--- a/packages/envoy/natslayout/catchup.go
++++ b/packages/envoy/natslayout/catchup.go
+@@ -56,7 +56,7 @@
+ 	case strings.HasPrefix(operation, "CONSUMER.MSG.NEXT."):
+ 		return topology.ResponseStream, nil
+ 	case strings.HasPrefix(operation, "STREAM.INFO."), strings.HasPrefix(operation, "STREAM.MSG.GET."):
+-		return topology.ResponseSingleton, nil
++		return topology.ResponseStream, nil
+ 	case strings.HasPrefix(operation, "DIRECT.GET.") && strings.Count(operation, ".") > 2:
+ 		// With no subject after its stream, a direct get can be a batch, which answers more than once.
+ 		return topology.ResponseSingleton, nil
