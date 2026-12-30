@@ -734,6 +734,77 @@ func TestABoundGrantRechecksTheHelperAfterTheLaunchDiagnostic(t *testing.T) {
 	}
 }
 
+type replaceSignInOnLaunchDiagnostic struct {
+	selected, replacement string
+}
+
+func (w replaceSignInOnLaunchDiagnostic) Write(p []byte) (int, error) {
+	if bytes.HasPrefix(p, []byte("agent-secrets: TEST_KEY from ")) {
+		if err := os.Rename(w.replacement, w.selected); err != nil {
+			return 0, err
+		}
+	}
+	return os.Stderr.Write(p)
+}
+
+func TestABoundGrantRechecksTheSignInAfterTheLaunchDiagnostic(t *testing.T) {
+	const selectedVar = "AGENT_SECRETS_TEST_SELECTED_SIGN_IN"
+	const replacementVar = "AGENT_SECRETS_TEST_REPLACEMENT_SIGN_IN"
+	if replacement := os.Getenv(replacementVar); replacement != "" {
+		args := os.Args[slices.Index(os.Args, "--")+1:]
+		os.Exit(cmdExec(args, os.Stdout, replaceSignInOnLaunchDiagnostic{
+			selected: os.Getenv(selectedVar), replacement: replacement,
+		}))
+	}
+
+	t.Parallel()
+	rig, broker := signInRig(t, chainBinary(t))
+	const enrollment = "signin-enrollment"
+	binding, _ := rig.requireBindingReport(broker.URL(), "sign-in", enrollment)
+	fresh := newChainRig(t, "", nil)
+	writeSignInFixture(t, fresh, "ada@example.com")
+	recordPath := func(r *chainRig) string {
+		t.Helper()
+		paths, err := filepath.Glob(filepath.Join(r.state, "agent-secrets", "signins", "*.json"))
+		if err != nil || len(paths) != 1 {
+			t.Fatalf("found %d sign-in records, want one: %v", len(paths), err)
+		}
+		return paths[0]
+	}
+	selected, replacement := recordPath(rig), recordPath(fresh)
+	freshRecord, err := os.ReadFile(replacement)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rig.binary = binary
+	rig.env[selectedVar] = selected
+	rig.env[replacementVar] = replacement
+	childStarted := filepath.Join(t.TempDir(), "child-started")
+	code, stdout, stderr := rig.run("-test.run=^TestABoundGrantRechecksTheSignInAfterTheLaunchDiagnostic$", "--",
+		"TEST_KEY", "--identity-binding", binding, "--", "sh", "-c", `: > "$1"; test -n "$TEST_KEY"`, "sh", childStarted)
+
+	broker.mu.Lock()
+	releasedTo := slices.Clone(broker.releasedTo)
+	broker.mu.Unlock()
+	if !slices.Equal(releasedTo, []string{enrollment}) {
+		t.Fatalf("broker released to %v, want one release to the selected sign-in", releasedTo)
+	}
+	if current, err := os.ReadFile(selected); err != nil || !bytes.Equal(current, freshRecord) {
+		t.Fatalf("launch diagnostic did not replace the selected sign-in record: %v", err)
+	}
+	if code != 1 || stdout != "" || !strings.Contains(stderr, "the selected sign-in changed") {
+		t.Errorf("a sign-in replacement during the launch diagnostic was not refused: exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	if _, err := os.Stat(childStarted); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the child started after the launch diagnostic replaced the sign-in: file status %v", err)
+	}
+}
+
 var bindingReportDigest = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 func bindingFixtureDigest(value string) string {
