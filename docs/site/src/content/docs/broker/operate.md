@@ -439,8 +439,9 @@ It counts as `project_list,changed`, not a refusal.
 
 A person's member kind is classified from Dispatch's existing person answer.
 `full` is full; `restricted` is limited; `none` is full only for a valid address on an exact configured Workspace domain.
-While Dispatch cannot be asked, its last answer about the person counts here for one hour, whatever kind it names.
-Without such an answer, or with a kind that the broker does not know, the sign-in is refused as `path_try_again`.
+While Dispatch cannot be asked, the sign-in is judged by the kind that Dispatch last answered about that person, `full`, `restricted` or `none` alike, for less than an hour.
+Without such an answer, or with an unknown kind, it is refused as `path_try_again`, and never judged as a limited member's.
+The broker logs one WARN line a minute for each person whom it judges so, with the kind and the time of the answer.
 The young answer and the kept answer use the same cache as the hold gate, without another Dispatch question in the ordinary case.
 A person whom the applied list limits counts as limited at once, whatever the kept answer says.
 The way back to full waits for the next answer about the person, at most 30 seconds.

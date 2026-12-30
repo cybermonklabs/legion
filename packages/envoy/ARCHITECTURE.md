@@ -909,7 +909,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Requested keys include verified issuer omissions beside retained keys and never grant omitted authority.
   `projectaccess.ClassifyMember` gives admission and the member-word writer one interpretation of Dispatch's member kind.
   A `none` answer is full only for a valid address on an exact configured Workspace domain; other `none` answers and restricted members are limited.
-  An unanswered or unknown kind establishes no membership, and the existing kept-full evidence keeps its own bound.
+  An unknown kind establishes no membership.
+  While Dispatch cannot be asked, the hub's sign-in (`projectaccess.Client.MemberKindOrKept`) judges by the kind Dispatch last answered, whichever it is, for less than `projectaccess.KeptAnswerTTL`.
+  An answer that no write kept stands there over an older kept one, and without either the sign-in is refused and tried again, never judged as a limited member's.
+  Every other reader of the member kind (`MemberKind`) serves a kept full alone.
   Old stored facts without a kind are compared as a full member's, but a personless session has no member kind to lose.
   Every admitted person's connection carries its own keyed member label, on either mail path; a connection from an older login has none.
   A personless session carries no member label.
@@ -936,7 +939,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Dispatch losses are semantic events rather than permanently ended credentials, since current rights permit a lifted hold or regained project.
   Resolution reads current retained authority and rights in one repeatable-read snapshot; only a matching list id identifies the admitted authority.
   Each connection's keyed member label supplies its full or limited kind; absent kind counts as full, and the shared held row supplies no connection's kind.
-  The label and the held list carry the kind by the list that let the login in, so a person whom that list limits is recorded as limited while the kept answer still says full.
+  The label and the held list carry the kind by the list that let the login in, so a person whom that list limits is recorded as limited while the kept answer still says full, and one whom Dispatch last answered restricted is recorded as limited while Dispatch is away.
   A missing list still holds every project, while present rights decide which are lost; old-path project authority is excluded only with a positive path label.
   Completion names its own events, checks that the rights hash and contact epoch still stand, and changes no held list.
   The closer accepts pure predicates but retains authenticated candidate selection, connection ages and server coverage.
