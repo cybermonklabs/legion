@@ -146,7 +146,10 @@ test("a copy of commented text above the original leaves the comment on the orig
 
     await selectEditorText(page, "gamma.");
     await page.keyboard.press("ControlOrMeta+C");
-    await documentEditor(page).locator("p").first().click({ position: { x: 1, y: 10 } });
+    await documentEditor(page)
+      .locator("p")
+      .first()
+      .click({ position: { x: 1, y: 10 } });
     await page.keyboard.press("ControlOrMeta+V");
     await expect(documentEditor(page)).toContainText("gamma.Intro.");
     await placeCaret(page, "before", "gamma.", documentEditor(page).locator("p").nth(2));
