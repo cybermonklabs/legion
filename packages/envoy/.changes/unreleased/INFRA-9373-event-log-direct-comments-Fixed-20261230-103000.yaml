@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Dispatch's event log and its live socket now hold a direct message that a later release wrote as a
+  comment to the rule of every direct message. A personal token or an agent's own token without the
+  person scope reads no such event of a conversation with another person's session. This matters while
+  the two releases run side by side, and after a return to this one.
+time: 2026-12-30T10:30:00Z
+custom:
+    Issue: INFRA-9373
