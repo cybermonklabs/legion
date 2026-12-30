@@ -774,7 +774,7 @@ func TestTheFirstRunOrdersFractionalStartsInYearZero(t *testing.T) {
 	put(t, pool, startOf(later, second.Add(120*time.Millisecond)), minute(0))
 	put(t, pool, startOf(earlier, second.Add(100*time.Millisecond)), minute(1))
 
-	first, err := IssuesFirstStepReads(t.Context(), pool, []string{earlier.Issue}, nil, 1)
+	first, err := IssuesFirstStepReads(t.Context(), pool, []string{earlier.Issue}, nil, 1, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -823,7 +823,7 @@ func TestTheFirstRunReadFillsOldRunsAndFollowsLateStartsAndRemovedLinks(t *testi
 	}
 	want := func(count int, firstID string) {
 		t.Helper()
-		found, err := IssuesFirstStepReads(ctx, pool, []string{late.Issue}, nil, 1)
+		found, err := IssuesFirstStepReads(ctx, pool, []string{late.Issue}, nil, 1, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -875,7 +875,7 @@ func TestTheFirstRunReadCountsConcurrentWritesInItsSnapshot(t *testing.T) {
 	defer func() { _ = reader.Rollback(ctx) }()
 	read := func(q store.Queryer, want int) {
 		t.Helper()
-		found, err := IssuesFirstStepReads(ctx, q, []string{first.Issue}, nil, 1)
+		found, err := IssuesFirstStepReads(ctx, q, []string{first.Issue}, nil, 1, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -943,7 +943,7 @@ func TestDistinctStepWritesOnOneIssueCommitIndependently(t *testing.T) {
 			}
 			wantFirst := func(stage string, limit, wantCount int, wantIDs ...string) {
 				t.Helper()
-				found, err := IssuesFirstStepReads(ctx, pool, []string{runA.Issue}, nil, limit)
+				found, err := IssuesFirstStepReads(ctx, pool, []string{runA.Issue}, nil, limit, nil)
 				if err != nil {
 					t.Fatalf("%s: read with cap %d: %v", stage, limit, err)
 				}
