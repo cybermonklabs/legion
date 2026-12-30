@@ -360,6 +360,47 @@ func TestARetroThatStartsAsItsIssueClosesOutlivesTheClosesStops(t *testing.T) {
 	}
 }
 
+func TestARetroThatWaitsItsTurnAsItsIssueClosesStartsAtThatTurn(t *testing.T) {
+	t.Parallel()
+	for name, root := range map[string]string{"a root": "", "a child": closedRetroRoot} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			p := newRetroRig(t)
+			if root != "" {
+				p.asChildOf(root)
+			}
+			clock := &heldClock{at: time.Now().UTC()}
+			p.sup.deps.Clock, p.sup.deps.WakePace, p.sup.deps.TaskStartDue = clock, parkedFor(clock, time.Minute), p.w.taskStartDue
+			p.w.life = p.ctx
+			p.deliverSettled()
+			machine, unpin, found, err := p.sup.MachineOf(p.ctx, p.launch().Claim)
+			if err != nil || !found {
+				t.Fatalf("the paced retro's claim: found %t, %v", found, err)
+			}
+			unpin()
+			waiting := machine.View().WakeWaiting
+			if waiting == nil {
+				t.Fatal("the retro waits for no turn before the close")
+			}
+			p.takeTheVerifiedClose()
+			suspensions := p.runTheClosesStops()
+			p.sup.takeOverMove(p.ctx, p.issue, true)
+			machine.Wait()
+			if spawns := len(p.rt.CallsOf("Spawn")); suspensions != 0 || spawns != 0 {
+				t.Fatalf("before its turn the retro has %d processes and %d suspensions of its pod, want none", spawns, suspensions)
+			}
+			clock.advance(waiting.At.Sub(clock.Now()))
+			if fired := clock.fireAt(waiting.At); fired != 1 {
+				t.Fatalf("the turn fired %d timers, want one: the close dropped the retro's place in the pacing", fired)
+			}
+			testwait.Receive(t, "the turn to read the closed issue", p.applied)
+			if spawns := len(p.rt.CallsOf("Spawn")); spawns != 1 {
+				t.Fatalf("the turn after the close started %d processes, want the retro's one", spawns)
+			}
+		})
+	}
+}
+
 func (p *pacedLaunchRig) secondLaunchWaits() {
 	p.t.Helper()
 	launch, at := p.launch(), time.Now().UTC()
