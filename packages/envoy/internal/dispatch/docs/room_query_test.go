@@ -448,6 +448,42 @@ func TestAPublishedWritesLossIsJudgedAtTheStoredHeadAfterTheOtherProcessFlushes(
 	}
 }
 
+func TestALossStaysUnknownWhenTheQuestionAfterTheCommitDoesNotGetOut(t *testing.T) {
+	t.Parallel()
+	pair := newQueryProcesses(t)
+	taskA, artifactID := pair.taskA, pair.artifactID
+	edit := startEditInFlight(t, taskA, artifactID, model.EditOp{Op: "replace", Find: "Alpha paragraph.", With: "Alpha paragraph, extended."})
+	if err := edit.ledger.Commit(context.Background()); err != nil {
+		t.Fatalf("commit the agent's edit: %v", err)
+	}
+	if lost, known := edit.ledger.LostOps(artifactID); !known || len(lost) != 0 {
+		t.Fatalf("with every process answering, the verdict = %v (known %t), want nothing lost", lost, known)
+	}
+	judged := func(answers bool) (lost []int, known bool) {
+		write := edit.ledger.liveWriteFor(artifactID)
+		write.lost, write.lostVerdict = nil, false
+		if !answers {
+			taskA.roomSyncSender.turn <- struct{}{}
+			defer func() { <-taskA.roomSyncSender.turn }()
+		}
+		taskA.recordPublishedLoss(write, nil)
+		return edit.ledger.LostOps(artifactID)
+	}
+	pair.heldEditOnB(t, 1, model.Actor{Kind: "user", ID: "bob"}, withoutFirstTopLevelBlock)
+
+	if lost, known := judged(false); known {
+		t.Errorf("while task B holds bob's delete and the question does not get out, the verdict = %v, want none", lost)
+	}
+
+	pair.gateB.release()
+	waitForLandedAppends(t, pair.taskB, artifactID)
+	for _, answers := range []bool{false, true} {
+		if lost, known := judged(answers); !known || !reflect.DeepEqual(lost, []int{0}) {
+			t.Errorf("with bob's delete stored and the question out %t, the verdict = %v (known %t), want [0]", answers, lost, known)
+		}
+	}
+}
+
 func committedEdit(t *testing.T, service *Service, artifactID string, op model.EditOp) (lost []int, verdict bool) {
 	t.Helper()
 	ctx := context.Background()

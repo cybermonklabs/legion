@@ -127,40 +127,52 @@ func scanRoomQueryMembers(row pgx.Row) (roomMembersRead, error) {
 }
 
 func (r *roomQueries) ask(ctx context.Context, q store.Queryer, room, kind string) (answers []roomAnswer, asked bool, err error) {
-	answers, members, _, err := r.askMembers(ctx, q, room, kind)
-	self := r.service.processID
-	return answers, slices.ContainsFunc(members, func(member string) bool { return member != self }), err
+	result, err := r.askMembers(ctx, q, room, kind)
+	return result.answers, r.othersIn(result.members), err
 }
 
-func (r *roomQueries) askMembers(ctx context.Context, q store.Queryer, room, kind string) (answers []roomAnswer, members, unanswered []string, err error) {
+func (r *roomQueries) othersIn(members []string) bool {
+	self := r.service.processID
+	return slices.ContainsFunc(members, func(member string) bool { return member != self })
+}
+
+func (r *roomQueries) askMembers(ctx context.Context, q store.Queryer, room, kind string) (roomQueryResult, error) {
 	read, err := readRoomQueryMembers(ctx, q, room, kind == roomQueryFlush)
 	if err != nil {
-		return nil, nil, nil, err
+		return roomQueryResult{}, err
 	}
 	return r.askRead(ctx, read, room, kind)
 }
 
-func (r *roomQueries) askRead(ctx context.Context, read roomMembersRead, room, kind string) (answers []roomAnswer, members, unanswered []string, err error) {
+type roomQueryResult struct {
+	answers    []roomAnswer
+	members    []string
+	unanswered []string
+	sent       bool
+}
+
+func (r *roomQueries) askRead(ctx context.Context, read roomMembersRead, room, kind string) (roomQueryResult, error) {
 	self := r.service.processID
-	members = read.members
+	members := read.members
 	others := slices.DeleteFunc(slices.Clone(members), func(member string) bool { return member == self })
 	if len(others) == 0 {
-		return nil, members, nil, nil
+		return roomQueryResult{members: members}, nil
 	}
+	result := roomQueryResult{members: members, unanswered: others}
 	if read.locked {
 		r.service.log().Error("dispatch: a document room flush was asked for while holding the document's advisory lock, which every other process's append waits on; the flush is skipped",
 			"room", room)
-		return nil, members, others, nil
+		return result, nil
 	}
 	if !slices.Contains(members, self) {
 		r.service.log().Warn("dispatch: this process's room-sync listener is not connected, so it cannot hear the other processes answer a document room query; it goes on without them",
 			"room", room, "kind", kind, "members", others)
-		return nil, members, others, nil
+		return result, nil
 	}
 	query := roomQuery{ID: uuid.NewString(), Sender: self, Room: room, Kind: kind}
 	payload, err := json.Marshal(query)
 	if err != nil {
-		return nil, members, others, fmt.Errorf("encode a document room query: %w", err)
+		return result, fmt.Errorf("encode a document room query: %w", err)
 	}
 	pending := &pendingRoomQuery{waiting: make(map[string]*roomAnswerParts, len(others)), done: make(chan struct{})}
 	for _, member := range others {
@@ -179,39 +191,40 @@ func (r *roomQueries) askRead(ctx context.Context, read roomMembersRead, room, k
 		return r.service.roomSyncSender.Notify(ctx, documentQueryChannel, string(payload))
 	}); err != nil {
 		if ctx.Err() != nil {
-			return nil, members, others, ctx.Err()
+			return result, ctx.Err()
 		}
 		if kind == roomQueryHolds && errors.Is(err, store.ErrLimitReached) {
-			return nil, members, others, err
+			return result, err
 		}
 		r.service.log().Warn("dispatch: send a document room query to the other processes; going on without their answers",
 			"room", room, "kind", kind, "error", err)
-		return nil, members, others, nil
+		return result, nil
 	}
+	result.sent = true
 	timer := r.service.clock.NewTimer(r.answerWait())
 	defer timer.Stop()
 	select {
 	case <-pending.done:
 	case <-timer.C():
 	case <-ctx.Done():
-		return nil, members, others, ctx.Err()
+		return result, ctx.Err()
 	}
 	r.mu.Lock()
-	answers = pending.answers
-	missing := slices.Collect(maps.Keys(pending.waiting))
+	result.answers = pending.answers
+	result.unanswered = slices.Collect(maps.Keys(pending.waiting))
 	r.mu.Unlock()
-	if len(missing) > 0 {
-		slices.Sort(missing)
+	if len(result.unanswered) > 0 {
+		slices.Sort(result.unanswered)
 		r.service.log().Warn("dispatch: other processes did not answer a document room query in time; going on without them",
-			"room", room, "kind", kind, "members", missing, "waited", r.service.clock.Now().Sub(started))
+			"room", room, "kind", kind, "members", result.unanswered, "waited", r.service.clock.Now().Sub(started))
 	}
-	for _, answer := range answers {
+	for _, answer := range result.answers {
 		if answer.tooLarge {
 			r.service.log().Warn("dispatch: another process's room holds more not-yet-stored updates than one query shares; judging without them",
 				"room", room, "process", answer.process, "limit_bytes", roomShareLimit)
 		}
 	}
-	return answers, members, missing, nil
+	return result, nil
 }
 
 func (r *roomQueries) answer(_ context.Context, payload string) {

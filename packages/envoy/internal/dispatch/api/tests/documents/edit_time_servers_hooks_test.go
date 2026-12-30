@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -106,21 +105,6 @@ func listenToQuestions(t *testing.T, database *store.Store, application string) 
 		<-ended
 	})
 	return questions
-}
-
-type editAnswer struct {
-	edit timedEdit
-	err  error
-}
-
-func (r *editRig) sends(t *testing.T, document editedDocument, edit editRequest) <-chan editAnswer {
-	t.Helper()
-	answered := make(chan editAnswer, 1)
-	go func() {
-		timed, err := r.try(t, document, edit)
-		answered <- editAnswer{edit: timed, err: err}
-	}()
-	return answered
 }
 
 func replaces(find, with string) []model.EditOp {
@@ -309,28 +293,6 @@ func (h *heldPage) requireStored(t *testing.T, want, gone string) {
 	}
 }
 
-func (r *editRig) sendsBehindTheLock(t *testing.T, document editedDocument, edit editRequest, meanwhile func()) error {
-	t.Helper()
-	ctx := context.Background()
-	holder, err := r.database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the transaction that holds the issue's lock: %v", err)
-	}
-	testcleanup.Add(t, func() { _ = holder.Rollback(ctx) })
-	if err := store.LockOwner(ctx, holder, store.IssueOwner(document.issue)); err != nil {
-		t.Fatal(err)
-	}
-	answered := r.sends(t, document, edit)
-	if early, ended, _ := storetest.AwaitOwnerLockWaiter(t, r.database, "the edit", answered); ended {
-		t.Fatalf("the edit ended (%v) while another transaction held its issue's lock", early.err)
-	}
-	meanwhile()
-	if err := holder.Commit(ctx); err != nil {
-		t.Fatalf("release the issue's lock: %v", err)
-	}
-	return testwait.Receive(t, "the answer to the edit that waited for its issue's lock", answered).err
-}
-
 func TestAnEditStoresTheTextTheOtherServerHeld(t *testing.T) {
 	t.Parallel()
 	t.Run("held when the edit asks", func(t *testing.T) {
@@ -394,7 +356,7 @@ func TestAnEditStoresTheTextTheOtherServerHeld(t *testing.T) {
 			}
 			before := versions()
 
-			err := rig.sendsBehindTheLock(t, document, edit, func() { held.replaces(t, "The first place.", test.typed) })
+			err := rig.sendsBehindTheLock(t, document, edit, func() { held.replaces(t, "The first place.", test.typed) }).err
 
 			if !test.guarded {
 				if err != nil {
@@ -425,13 +387,14 @@ func startSilentServer(t *testing.T, database *store.Store, asking *clocktest.Fa
 	return silentServer{id: id, database: database, clock: asking, questions: listenToQuestions(t, database, docs.ListenerApplicationPrefix+id)}
 }
 
-func (s silentServer) staysSilentUntil(t *testing.T, copied <-chan error) error {
+func (s silentServer) staysSilentUntil(t *testing.T, copied <-chan error) (asked []string, err error) {
 	t.Helper()
 	for {
 		select {
 		case err := <-copied:
-			return err
+			return asked, err
 		case question := <-s.questions:
+			asked = append(asked, question.Kind)
 			s.clock.AwaitArmedAt(t, "the wait for the silent server's answer to the question "+question.Kind, s.clock.Now().Add(roomQuestionWait))
 			s.clock.Advance(roomQuestionWait)
 		}
@@ -542,7 +505,11 @@ func TestAWriteAsksAgainAfterASilenceUnlessItsAnswerNamesTheLoss(t *testing.T) {
 	comment := func(t *testing.T, server *editServer, id string) model.Comment {
 		t.Helper()
 		response := apitest.DispatchRequest(t, server.handler, http.MethodGet, "/api/v1/comments/"+id, nil, "alice")
-		return apitest.DecodeBody[struct{ Comment model.Comment }](t, response).Comment
+		read := apitest.DecodeBody[struct{ Comment model.Comment }](t, apitest.WantStatus(t, "read the comment", response, http.StatusOK)).Comment
+		if read.ID != id {
+			t.Fatalf("the comment %s reads as %+v", id, read)
+		}
+		return read
 	}
 	for _, test := range []struct {
 		name     string
@@ -602,14 +569,25 @@ func TestAWriteAsksAgainAfterASilenceUnlessItsAnswerNamesTheLoss(t *testing.T) {
 				return apitest.CountRows(t, database, "select count(*) from artifact_versions where artifact_id = $1", write.document.id)
 			}
 			before := versions()
+			var unanswered []string
 			var questions func() []string
 
-			answer := answerAfterTheWait(t, held, write.send, func(copied <-chan error) error { return silent.staysSilentUntil(t, copied) }, func() {
+			answer := answerAfterTheWait(t, held, write.send, func(copied <-chan error) (err error) {
+				unanswered, err = silent.staysSilentUntil(t, copied)
+				return err
+			}, func() {
 				questions = silent.answersEach(t)
 				held.deletes(t, write.deleted)
 			})
 
 			asked := questions()
+			wantUnanswered := []string{"flush"}
+			if test.answered {
+				wantUnanswered = []string{"flush", "flush"}
+			}
+			if !slices.Equal(unanswered, wantUnanswered) {
+				t.Errorf("the silent server heard %q before the write's copy, want %q", unanswered, wantUnanswered)
+			}
 			if test.answered {
 				var body struct {
 					LostOps []int `json:"lost_ops"`
@@ -622,8 +600,8 @@ func TestAWriteAsksAgainAfterASilenceUnlessItsAnswerNamesTheLoss(t *testing.T) {
 				}
 				return
 			}
-			if !strings.Contains(answer.body, apicode.EditLostToConcurrentChange.V1Name()) || answer.status == http.StatusOK {
-				t.Errorf("the answer is %+v, want the refusal %s", answer, apicode.EditLostToConcurrentChange.V1Name())
+			if !strings.Contains(answer.body, apicode.EditLostToConcurrentChange.V1Name()) || answer.status != http.StatusConflict {
+				t.Errorf("the answer is %+v, want 409 %s", answer, apicode.EditLostToConcurrentChange.V1Name())
 			}
 			if !slices.Equal(asked, []string{"share"}) {
 				t.Errorf("after its copy the write asked %q, want one share before the commit", asked)
@@ -819,14 +797,7 @@ func TestAFailedRoomQuestionAnswersUnavailableAndReleasesTheTurn(t *testing.T) {
 				}
 				fault := &roomQuestionFault{err: errors.New("the rooms pool cannot acquire a connection"), statement: statement}
 				ctx := context.WithValue(testwait.Context(t), roomQuestionFaultKey{}, fault)
-				body := map[string]any{"actor": apitest.SessionActor(), "ops": replaces("The first place.", "The first place again.")}
-				if conditional {
-					body["precondition"] = map[string]any{"blocks": guard}
-				}
-				request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v1/artifacts/"+document.id+"/edits", body, "").WithContext(ctx)
-				request.Header.Set("Authorization", "Bearer agent-token")
-				response := httptest.NewRecorder()
-				server.handler.ServeHTTP(response, request)
+				response := server.answer(t, ctx, document, replaces("The first place.", "The first place again."), guard)
 				if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), `"DOC_SERVICE_UNAVAILABLE"`) {
 					t.Fatalf("the failed room question returned status=%d body=%s, want 503 DOC_SERVICE_UNAVAILABLE", response.Code, response.Body.String())
 				}

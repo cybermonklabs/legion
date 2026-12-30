@@ -28,7 +28,7 @@ func (s *Service) askBeforeLock(ctx context.Context, artifactID string) error {
 	})); err != nil {
 		return err
 	}
-	_, _, _, err := s.roomQueries.askRead(ctx, read, artifactID, roomQueryFlush)
+	_, err := s.roomQueries.askRead(ctx, read, artifactID, roomQueryFlush)
 	return err
 }
 
@@ -40,8 +40,8 @@ func (s *Service) flushOtherRooms(ctx context.Context, ledger *Ledger, artifactI
 			return false, err
 		}
 	}
-	_, _, unanswered, err := s.roomQueries.askRead(ctx, read, artifactID, roomQueryFlush)
-	return len(unanswered) > 0 && !read.locked, err
+	asked, err := s.roomQueries.askRead(ctx, read, artifactID, roomQueryFlush)
+	return len(asked.unanswered) > 0 && !read.locked, err
 }
 
 func (s *Service) readStoredHeadAndDeletes(ctx context.Context, artifactID string) (head, deletes int64, err error) {
@@ -88,7 +88,8 @@ func (s *Service) recordPublishedLoss(write *liveWrite, written *crdt.Doc) {
 		s.log().Warn("dispatch: reach the document store to judge a published write's text", "room", write.artifactID, "error", err)
 		return
 	}
-	_, others, err := s.roomQueries.ask(ctx, rooms, write.artifactID, roomQueryFlush)
+	asked, err := s.roomQueries.askMembers(ctx, rooms, write.artifactID, roomQueryFlush)
+	others := s.roomQueries.othersIn(asked.members)
 	if err != nil {
 		s.log().Warn("dispatch: ask the other processes to store their rooms' updates before judging a published write's text",
 			"room", write.artifactID, "error", err)
@@ -97,6 +98,9 @@ func (s *Service) recordPublishedLoss(write *liveWrite, written *crdt.Doc) {
 	lost, err := s.lostAtStoredHead(ctx, rooms, write, others, written)
 	if err != nil {
 		s.log().Warn("dispatch: read a published write's text back from the document", "room", write.artifactID, "error", LoggedError(err))
+		return
+	}
+	if others && !asked.sent && len(lost) == 0 {
 		return
 	}
 	write.lost, write.lostVerdict = lost, true
