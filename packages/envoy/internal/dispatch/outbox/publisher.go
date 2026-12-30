@@ -1547,7 +1547,7 @@ func readTaskGrantWakeTargets(ctx context.Context, db store.Queryer, eventIDs []
 		join workflow_task_attempts a on a.issue_key = e.issue_key and a.id = slot.attempt
 		join issues team on team.key = a.task->>'team_issue' and team.project_key = a.team_project
 		where e.id = any($1::bigint[]) and slot.closed_at is null and not slot.cancelled
-		  and team.key <> source.key
+		  and team.key <> source.key and (team.project_key = source.project_key or (select visibility from projects where key = source.project_key) <> 'private')
 	`, eventIDs)
 	if err != nil {
 		return nil, fmt.Errorf("read task grant wake destinations: %w", err)
