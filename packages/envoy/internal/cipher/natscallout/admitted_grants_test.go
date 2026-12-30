@@ -113,9 +113,10 @@ func TestEveryAdmittedKindIsDeniedTheBarriers(t *testing.T) {
 
 // At each step and in each hold phase, no client this service places in CLIENTS publishes on
 // catch-up's session subjects, a session's own among them: an allow entry that meets them outside a
-// deny covering that meeting is refused. The clients are the service user of every kind that has a
-// grant at the hub, a session and ClickHouse's reader, each as this service answers it. Each grant
-// that this service admits with no step, wherever a step would place its client, is held to the same.
+// deny covering that meeting is refused. The clients are the user of every kind that has a grant at
+// the hub, once its kind has changed over, a session and ClickHouse's reader, each as this service
+// answers it. Each grant that this service admits with no step, wherever a step would place its
+// client, is held to the same.
 func TestNoAdmittedKindPublishesACatchupSession(t *testing.T) {
 	t.Parallel()
 	requireNoCatchupSession := func(t *testing.T, grant natsgrant.Permissions, whose string) {
@@ -131,7 +132,7 @@ func TestNoAdmittedKindPublishesACatchupSession(t *testing.T) {
 	kinds := hubServiceKinds(t)
 	occupants := []natslayout.Occupant{sessionOccupant, clickHouseOccupant}
 	for _, kind := range kinds {
-		occupants = append(occupants, serviceOccupant(kind))
+		occupants = append(occupants, movedOccupant(kind))
 	}
 	for step, tag := range stepTags {
 		t.Run(step, func(t *testing.T) {
