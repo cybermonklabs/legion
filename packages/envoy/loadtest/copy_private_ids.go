@@ -29,6 +29,86 @@ var copyIDNoWord = regexp.MustCompile(`[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]
 
 var copyIDHex = regexp.MustCompile(`^[0-9a-f]{7,}$`)
 
+var copyAddressRest = regexp.MustCompile(`^[\pL\pN._%+'-]*@`)
+
+const (
+	copyLoginValue   = `%[1]s`
+	copyLoginList    = `array_to_string(%[1]s, ' ')`
+	copyLoginActor   = `case when %[1]s ->> 'kind' = 'user' then %[1]s ->> 'id' end, %[1]s ->> 'owner'`
+	copyLoginActors  = `jsonb_path_query_array(%[1]s, '$[*] ? (@.kind == "user").id'), jsonb_path_query_array(%[1]s, '$[*].owner')`
+	copyLoginActorID = `case when t.actor_kind = 'user' then %[1]s end`
+	copyLoginParties = `regexp_replace(array_to_string(%[1]s, ' '), '\mperson:|\msession:\S*', '', 'g')`
+	copyLoginReviews = `jsonb_path_query_array(%[1]s, '$.**.login'), jsonb_path_query_array(%[1]s, '$.**.reviewer')`
+	copyLoginOwners  = `regexp_replace(%[1]s, '(^|\s)[^@\s]+(?=\s|$)', ' ', 'g')`
+)
+
+// copyLogins names, by table, each column that holds a person's login, with the SQL of the logins
+// in it; a rule's ActorCols hold actors (copyLoginActor) where it names no other form, and
+// copyAnswerers holds the rest. The id rule compares these alone without regard to case, as the
+// server does (model.CanonicalLogin), and any other word as it is written.
+var copyLogins = map[string]map[string]string{
+	"access_group_members":         {"person": copyLoginValue},
+	"access_groups":                {"owner": copyLoginValue},
+	"answer_agreements":            {"login": copyLoginValue},
+	"architecture_sources":         {"created_by": copyLoginActor},
+	"artifact_versions":            {"authors": copyLoginActors},
+	"asks":                         {"asked_of": copyLoginValue, "asked_of_by": copyLoginValue},
+	"broadcasts":                   {"author": copyLoginActor},
+	"ci_check_maps":                {"status_creator_login": copyLoginValue},
+	"core_outage_items":            {"assignee": copyLoginValue},
+	"decision_keeps":               {"kept_by": copyLoginValue},
+	"delivery_pull_requests":       {"author": copyLoginValue},
+	"delivery_session_groups":      {"created_by": copyLoginActor, "updated_by": copyLoginActor},
+	"delivery_settings":            {"population_authors": copyLoginList, "updated_by": copyLoginActor},
+	"deploys":                      {"recorded_by": copyLoginActor},
+	"doc_pending_authors":          {"actor": copyLoginActor, "actor_id": copyLoginActorID},
+	"doc_settlements_pending":      {"last_actor": copyLoginActor, "last_person": copyLoginActor},
+	"going_requests":               {"author": copyLoginActor, "card_person": copyLoginValue},
+	"graph_nodes":                  {"id": `case when t.kind = 'person' then %[1]s end`, "parties": copyLoginParties},
+	"graph_tuples":                 {"from_id": `case when t.from_kind = 'person' then %[1]s end`, "to_id": `case when t.to_kind = 'person' or t.kind = 'recorded_as' then %[1]s end`},
+	"issues":                       {"assignee": copyLoginValue},
+	"item_person_mentions":         {"login": copyLoginValue},
+	"legion_settings":              {"created_by": copyLoginActor},
+	"merge_window_code_owners":     {"content": copyLoginOwners},
+	"near_copy_checks":             {"actor_id": copyLoginActorID},
+	"new_issue_settings":           {"updated_by": copyLoginActor},
+	"people":                       {"email": copyLoginValue, "name": copyLoginValue},
+	"priority_nodes":               {"attributes": `%[1]s ->> 'owner'`, "made_by": copyLoginActor},
+	"priority_tuples":              {"to_id": `case when t.to_kind = 'person' or t.kind = 'owner' then %[1]s end`},
+	"project_access":               {"added_by": copyLoginActor, "principal": `case when t.principal_kind = 'person' then %[1]s end`},
+	"project_access_changes":       {"owner": copyLoginValue, "principal": copyLoginValue},
+	"project_privacy_preparations": {"asked_by": copyLoginValue},
+	"projects":                     {"default_assignee": copyLoginValue, "owner": copyLoginValue},
+	"pull_request_reviews":         {"reviewer": copyLoginValue},
+	"pull_request_window_facts":    {"approval_history": copyLoginReviews, "github_readiness": copyLoginReviews},
+	"related_checks":               {"actor_id": copyLoginActorID},
+	"repo_projects":                {"created_by": copyLoginActor},
+	"search_records":               {"caller_id": `case when t.caller_kind <> 'session' then %[1]s end`},
+	"session_owners":               {"login": copyLoginValue},
+	"spec_sources":                 {"created_by": copyLoginActor},
+	"user_agent_pin":               {"login": copyLoginValue},
+	"user_agent_read":              {"login": copyLoginValue},
+	"user_agent_reply_read":        {"login": copyLoginValue},
+	"user_agent_state":             {"login": copyLoginValue},
+	"user_agent_thread_dismissed":  {"login": copyLoginValue},
+	"user_ask_snooze":              {"login": copyLoginValue},
+	"user_document_reads":          {"login": copyLoginValue},
+	"user_issue_state":             {"login": copyLoginValue},
+	"user_threads":                 {"login": copyLoginValue},
+	"write_suggestions":            {"actor_id": copyLoginActorID},
+}
+
+// copyOneReader names the tables whose row only the person it names may read, on public content too.
+// So such a row proves no login public, and the id rule replaces a private login in it whatever the
+// row belongs to.
+var copyOneReader = map[string]bool{
+	"answer_agreements":   true,
+	"user_ask_snooze":     true,
+	"user_document_reads": true,
+	"user_issue_state":    true,
+	"user_threads":        true,
+}
+
 type copyIDTable struct {
 	name            string
 	columns         []copyRepoColumn
@@ -36,10 +116,14 @@ type copyIDTable struct {
 	private, public string
 }
 
+// copyPrivateIDs holds the made-up word of each private word; the spellings of one word in several
+// letter cases share it, each in its own case. A spelling of a private login that the copy keeps as
+// text has its made-up word in addresses, for an address alone.
 type copyPrivateIDs struct {
 	seed      uint64
 	keep      map[string]bool
 	words     map[string]string
+	addresses map[string]string
 	keys      map[string]string
 	taken     map[string]bool
 	roles     map[string]string
@@ -346,6 +430,26 @@ func (t copyIDTable) text() string {
 	return "concat_ws(' ', " + strings.Join(parts, ", ") + ")"
 }
 
+func (t copyIDTable) logins() string {
+	var parts []string
+	for _, c := range t.columns {
+		form := copyLogins[t.name][c.name]
+		if form == "" && slices.Contains(copyRules[t.name].ActorCols, c.name) {
+			form = copyLoginActor
+		}
+		if form != "" {
+			parts = append(parts, fmt.Sprintf(form, "t."+quoteIdent(c.name)))
+		}
+	}
+	if answerer, ok := copyAnswerers[t.name]; ok {
+		parts = append(parts, answerer.login)
+	}
+	if len(parts) == 0 {
+		return "''"
+	}
+	return "concat_ws(' ', " + strings.Join(parts, ", ") + ")"
+}
+
 func (t copyIDTable) countWords() string {
 	return fmt.Sprintf("select w.word, count(*) from %s t cross join lateral regexp_split_to_table(%s, '[^[:alnum:]]+') w(word) where w.word = any($1::text[])",
 		quoteIdent(t.name), t.text())
@@ -390,7 +494,7 @@ func (t copyIDTable) publicWords(ctx context.Context, tx pgx.Tx, words, privateP
 func (t copyIDTable) rewritten() string {
 	where := t.private
 	if !t.holds {
-		where = "exists (select 1 from regexp_split_to_table(" + t.text() + ", '[^[:alnum:]]+') w(word) where w.word = any($1::text[]))"
+		where = "exists (select 1 from regexp_split_to_table(" + t.text() + ", '[^[:alnum:]]+') w(word) where w.word = any($1::text[]) or w.word = any($2::text[]) and strpos(" + t.text() + ", '@') > 0)"
 	}
 	return fmt.Sprintf("select t.tableoid as rel, t.ctid as tid from %s t where %s", quoteIdent(t.name), where)
 }
@@ -439,11 +543,67 @@ func eachWord(s string, fn func(word string)) {
 	}
 }
 
+func bareWord(word string) bool {
+	return utf8.RuneCountInString(word) < 2 || !strings.ContainsFunc(word, func(r rune) bool { return !unicode.IsDigit(r) })
+}
+
 func (x *copyPrivateIDs) keptWord(word string) bool {
-	if utf8.RuneCountInString(word) < 2 || x.keep[word] {
-		return true
+	return x.keep[word] || bareWord(word)
+}
+
+// readLogins answers, by lower case, the spellings that any table's logins have of each word of a
+// login that private rows hold, counted by table in private. It adds them to words, or takes all out
+// where a public row's login has one. It groups each table once and folds the case here, so the
+// database lowers no row and the plan has parallel workers.
+func (x *copyPrivateIDs) readLogins(ctx context.Context, tx pgx.Tx, tables []copyIDTable, private map[string]map[string]int64, words map[string]bool) (map[string][]string, error) {
+	spellings := map[string][]string{}
+	for _, logins := range private {
+		for login := range logins {
+			eachWord(login, func(word string) {
+				if !bareWord(word) {
+					spellings[strings.ToLower(word)] = nil
+				}
+			})
+		}
 	}
-	return !strings.ContainsFunc(word, func(r rune) bool { return !unicode.IsDigit(r) })
+	public := map[string]bool{}
+	for _, t := range tables {
+		logins := t.logins()
+		if logins == "''" || len(spellings) == 0 {
+			continue
+		}
+		held, err := countedWords(ctx, tx, fmt.Sprintf("select %s, count(*) from %s t", logins, quoteIdent(t.name)))
+		if err != nil {
+			return nil, fmt.Errorf("read the logins of %s: %w", t.name, err)
+		}
+		for login, count := range held {
+			eachWord(login, func(word string) {
+				lower := strings.ToLower(word)
+				if _, ok := spellings[lower]; !ok {
+					return
+				}
+				if !slices.Contains(spellings[lower], word) {
+					spellings[lower] = append(spellings[lower], word)
+				}
+				if t.holds && !copyOneReader[t.name] && count > private[t.name][login] {
+					public[lower] = true
+				}
+			})
+		}
+	}
+	for login, spelled := range spellings {
+		for _, word := range spelled {
+			if public[login] {
+				delete(words, word)
+			} else if !x.keptWord(word) {
+				words[word] = true
+			}
+		}
+		if public[login] {
+			delete(spellings, login)
+		}
+	}
+	return spellings, nil
 }
 
 func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects []string, repos []copyRename, seed uint64, checkpoint *copyScrubCheckpoint) (*copyPrivateIDs, error) {
@@ -460,7 +620,7 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 		return nil, err
 	}
 	tables := copyIDTables(schema, byTable)
-	x := &copyPrivateIDs{seed: seed, keep: maps.Clone(copyServerVocabulary), words: map[string]string{}, keys: map[string]string{}, taken: map[string]bool{}}
+	x := &copyPrivateIDs{seed: seed, keep: maps.Clone(copyServerVocabulary), words: map[string]string{}, addresses: map[string]string{}, keys: map[string]string{}, taken: map[string]bool{}}
 	x.keep["author"] = true
 	rows, err := pool.Query(ctx, `
 		select n.attributes->>'role' from workflow_nodes n where jsonb_typeof(n.attributes->'role') = 'string'
@@ -536,17 +696,20 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 		privateKeys[key] = true
 	}
 
-	words := map[string]bool{}
+	words, logins := map[string]bool{}, map[string]map[string]int64{}
 	for _, t := range tables {
 		if !t.holds {
 			continue
 		}
-		rows, err := pool.Query(ctx, fmt.Sprintf("select distinct %s from %s t where %s", t.text(), quoteIdent(t.name), t.private), privateProjects)
+		rows, err := pool.Query(ctx, fmt.Sprintf("select %s, %s, count(*) from %s t where %s group by 1, 2", t.text(), t.logins(), quoteIdent(t.name), t.private), privateProjects)
 		if err != nil {
 			return nil, fmt.Errorf("read the private words of %s: %w", t.name, err)
 		}
-		var value string
-		if _, err := pgx.ForEachRow(rows, []any{&value}, func() error {
+		logins[t.name] = map[string]int64{}
+		var value, login string
+		var count int64
+		if _, err := pgx.ForEachRow(rows, []any{&value, &login, &count}, func() error {
+			logins[t.name][login] += count
 			eachWord(value, func(word string) {
 				x.taken[strings.ToLower(word)] = true
 				if !x.keptWord(word) {
@@ -593,11 +756,15 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 	if err := allowScanWorkers(ctx, tx); err != nil {
 		return nil, err
 	}
+	spelledLogins, err := x.readLogins(ctx, tx, tables, logins, words)
+	if err != nil {
+		return nil, err
+	}
 	for _, t := range tables {
 		if len(words) == 0 {
 			break
 		}
-		if !t.holds {
+		if !t.holds || copyOneReader[t.name] {
 			continue
 		}
 		public, err := t.publicWords(ctx, tx, slices.Sorted(maps.Keys(words)), privateProjects)
@@ -609,13 +776,23 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 		}
 	}
 	private := slices.Sorted(maps.Keys(words))
+	drawn := map[string][]string{}
 	for _, word := range private {
 		if !privateKeys[word] {
-			image, err := x.image(word)
-			if err != nil {
-				return nil, err
+			drawn[strings.ToLower(word)] = append(drawn[strings.ToLower(word)], word)
+		}
+	}
+	for login, spellings := range spelledLogins {
+		for _, word := range spellings {
+			if !words[word] || privateKeys[word] {
+				x.addresses[word] = ""
+				drawn[login] = append(drawn[login], word)
 			}
-			x.words[word] = image
+		}
+	}
+	for _, word := range slices.Sorted(maps.Keys(drawn)) {
+		if err := x.draw(slices.Sorted(slices.Values(drawn[word]))); err != nil {
+			return nil, err
 		}
 	}
 	rows, err = tx.Query(ctx, `select key from projects where key = any($1::text[]) order by key`, privateProjects)
@@ -745,7 +922,38 @@ func (x *copyPrivateIDs) imageCandidate(word string, attempt uint64) string {
 	return b.String()
 }
 
-func (x *copyPrivateIDs) image(word string) (string, error) {
+func (x *copyPrivateIDs) draw(spellings []string) error {
+	word := spellings[0]
+	if last := spellings[len(spellings)-1]; copyIDHex.MatchString(last) {
+		word = last
+	}
+	image, err := x.image(word, spellings...)
+	if err != nil {
+		return err
+	}
+	for _, spelling := range spellings {
+		if _, ok := x.addresses[spelling]; ok {
+			x.addresses[spelling] = inCaseOf(image, spelling)
+		} else {
+			x.words[spelling] = inCaseOf(image, spelling)
+		}
+	}
+	return nil
+}
+
+func inCaseOf(image, spelling string) string {
+	out, like := []rune(image), []rune(spelling)
+	for i, r := range out {
+		if unicode.IsUpper(like[min(i, len(like)-1)]) {
+			out[i] = unicode.ToUpper(r)
+		} else {
+			out[i] = unicode.ToLower(r)
+		}
+	}
+	return string(out)
+}
+
+func (x *copyPrivateIDs) image(word string, spellings ...string) (string, error) {
 	for extra := range 9 {
 		candidate := word
 		if extra > 0 {
@@ -754,7 +962,11 @@ func (x *copyPrivateIDs) image(word string) (string, error) {
 		}
 		for attempt := uint64(0); attempt < 128; attempt++ {
 			image := x.imageCandidate(candidate, attempt)
-			if !x.taken[strings.ToLower(image)] {
+			written := map[string]bool{}
+			for _, spelling := range spellings {
+				written[inCaseOf(image, spelling)] = true
+			}
+			if len(written) == len(spellings) && !x.taken[strings.ToLower(image)] {
 				x.taken[strings.ToLower(image)] = true
 				return image, nil
 			}
@@ -792,9 +1004,12 @@ func (x *copyPrivateIDs) projectKeyImage(key string) (string, error) {
 
 func (x *copyPrivateIDs) avoidHeld(ctx context.Context, tx pgx.Tx, tables []copyIDTable) error {
 	for range 8 {
-		images := map[string]string{}
-		for word, image := range x.words {
-			images[image] = word
+		images, spellings := map[string]string{}, map[string][]string{}
+		for _, made := range []map[string]string{x.words, x.addresses} {
+			for word, image := range made {
+				images[image] = word
+				spellings[strings.ToLower(word)] = append(spellings[strings.ToLower(word)], word)
+			}
 		}
 		for word, image := range x.keys {
 			images[image] = word
@@ -828,12 +1043,8 @@ func (x *copyPrivateIDs) avoidHeld(ctx context.Context, tx pgx.Tx, tables []copy
 					return err
 				}
 				x.keys[word] = replacement
-			} else {
-				replacement, err := x.image(word)
-				if err != nil {
-					return err
-				}
-				x.words[word] = replacement
+			} else if err := x.draw(slices.Sorted(slices.Values(spellings[strings.ToLower(word)]))); err != nil {
+				return err
 			}
 		}
 	}
@@ -856,7 +1067,7 @@ func (x *copyPrivateIDs) key(key string) string {
 }
 
 func (x *copyPrivateIDs) text(s string) string {
-	if len(x.words) == 0 && len(x.roles) == 0 {
+	if len(x.words) == 0 && len(x.addresses) == 0 && len(x.roles) == 0 {
 		return s
 	}
 	var b strings.Builder
@@ -869,6 +1080,8 @@ func (x *copyPrivateIDs) text(s string) string {
 			}
 			word := part[start:end]
 			if image, ok := x.words[word]; ok {
+				word = image
+			} else if image, ok := x.addresses[word]; ok && copyAddressRest.MatchString(part[end:]) {
 				word = image
 			}
 			b.WriteString(word)
@@ -1231,20 +1444,26 @@ func (x *copyPrivateIDs) value(c copyRepoColumn, v any) (any, bool, error) {
 }
 
 func (x *copyPrivateIDs) rewriteRows(ctx context.Context, tx pgx.Tx, tables []copyIDTable, privateProjects, words []string) error {
-	origins := len(x.words) == 0 && len(x.keys) == 0 && len(x.roles) == 0
+	addresses := slices.Sorted(maps.Keys(x.addresses))
+	origins := len(x.words) == 0 && len(addresses) == 0 && len(x.keys) == 0 && len(x.roles) == 0
 	var updates []string
 	for n, t := range tables {
 		columns := slices.DeleteFunc(slices.Clone(t.columns), func(c copyRepoColumn) bool {
 			return copyBranchColumn(t.name, c.name) || origins && c.typ != "json" && c.typ != "jsonb"
 		})
-		if len(columns) == 0 || !t.holds && len(words) == 0 {
+		if len(columns) == 0 || !t.holds && len(words) == 0 && len(addresses) == 0 {
 			continue
 		}
-		found, args := fmt.Sprintf("loadtest_id_found_%d", n), []any{words}
+		found, query, args := fmt.Sprintf("loadtest_id_found_%d", n), t.rewritten(), []any{words, addresses}
 		if t.holds {
 			args = []any{privateProjects}
 		}
-		if tag, err := tx.Exec(ctx, fmt.Sprintf("create temp table %s on commit drop as %s", found, t.rewritten()), args...); err != nil {
+		if copyOneReader[t.name] {
+			named := copyIDTable{name: t.name, columns: t.columns}
+			query += " union " + strings.NewReplacer("$1", "$2", "$2", "$3").Replace(named.rewritten())
+			args = append(args, words, addresses)
+		}
+		if tag, err := tx.Exec(ctx, fmt.Sprintf("create temp table %s on commit drop as %s", found, query), args...); err != nil {
 			return fmt.Errorf("find the rows of %s the id rule rewrites: %w", t.name, err)
 		} else if tag.RowsAffected() == 0 {
 			continue
