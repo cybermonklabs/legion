@@ -835,20 +835,20 @@ html[data-issue-page-drawn]
   .proof-typed-block-ask > [data-dispatch-ask-question] > [data-ask-question] {
     height: var(--ask-question-target, var(--ask-question-height, auto));
   }
+}
 
-  .proof-typed-block-ask
-    > [data-dispatch-ask-question]
-    > [data-ask-question][data-ask-wording="saved"] {
-    height: auto;
-  }
+.proof-typed-block-ask
+  > [data-dispatch-ask-question]
+  > [data-ask-question][data-ask-wording="saved"] {
+  height: auto;
+}
 
-  .proof-typed-block-ask
-    > [data-dispatch-ask-question]
-    > [data-ask-question][data-ask-wording="saved"]
-    .dispatch-markdown
-    > :last-child {
-    margin-bottom: 0;
-  }
+.proof-typed-block-ask
+  > [data-dispatch-ask-question]
+  > [data-ask-question][data-ask-wording="saved"]
+  .dispatch-markdown
+  > :last-child {
+  margin-bottom: 0;
 }
 
 :is(.dispatch-markdown, .dispatch-doc[data-read-only="true"])

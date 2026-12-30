@@ -179,6 +179,7 @@ interface Sample {
   readonly optionWords?: string;
   readonly rich?: boolean;
   readonly answer: number | null;
+  readonly answerCaret?: number | null;
   readonly scrollY: number;
   readonly pane: number | null;
   readonly question: number | null;
@@ -217,6 +218,7 @@ function startSampler(page: Page, opened: Opened, askId: string): Promise<void> 
         const options = [...(card?.querySelectorAll("fieldset") ?? [])].find(
           (set) => set.querySelector("[data-ask-option]") !== null
         );
+        const answer = card?.querySelector("[data-ask-answer]");
         const inBlock = frame !== card;
         const slot = inBlock
           ? frame?.querySelector("[data-dispatch-ask-question] [data-ask-question]")
@@ -244,7 +246,13 @@ function startSampler(page: Page, opened: Opened, askId: string): Promise<void> 
           shown?.querySelector(`a[href="${runLink}"]`)?.textContent === "audit report" &&
           shown.querySelector("code")?.textContent === "flip-audit";
         samples.push({
-          answer: topOf(card?.querySelector("[data-ask-answer]")),
+          answer: topOf(answer),
+          answerCaret:
+            answer instanceof HTMLTextAreaElement &&
+            document.activeElement === answer &&
+            answer.selectionStart === answer.selectionEnd
+              ? answer.selectionStart
+              : null,
           asked:
             (inBlock && !original ? "" : (slot?.textContent?.trim() ?? "")) ||
             (card?.querySelector("[data-ask-question]")?.textContent?.trim() ?? ""),
@@ -1067,6 +1075,7 @@ for (const scenario of [
     const [first, second] = before.options ?? [];
     if (first === undefined || second === undefined) throw new Error("the question has no options");
     const savedWords = "The mirror must match the current export.";
+    const firstSaved = "Keep the export running until the mirror matches.";
     const shorter = `${FIRST_LINE}\n${MARKER}, check the mirror. ${savedWords}\n${details}\n${REF_LINE}\n${PICTURE_LINE}\n${FAILED_PICTURE}`;
     const long = `${second.description ?? ""}${LONGER.repeat(4)}`;
     const saved = optionsOnly
@@ -1074,7 +1083,14 @@ for (const scenario of [
       : taller
         ? `${shorter}\n\n${PARAGRAPHS.join("\n\n")}\n\n${REWRITTEN_PARAGRAPHS.join("\n\n")}`
         : shorter;
-    const reply = rewriteText(saved, [first, { ...second, description: long }], before.multiple);
+    const reply = rewriteText(
+      saved,
+      [
+        switchMotion ? { ...first, description: firstSaved } : first,
+        { ...second, description: long },
+      ],
+      before.multiple
+    );
     const marker = optionsOnly ? PARAGRAPHS[0] : MARKER;
     const pauseAfter = reply.indexOf(marker) + marker.length;
     expect(pauseAfter).toBeGreaterThan(marker.length);
@@ -1120,7 +1136,15 @@ for (const scenario of [
       } else {
         await expect(slot).toContainText(marker);
       }
-      if (switchMotion) await page.emulateMedia({ reducedMotion: "reduce" });
+      const caret = 12;
+      if (switchMotion) {
+        await answer.evaluate((field: HTMLTextAreaElement, offset) => {
+          field.focus({ preventScroll: true });
+          field.setSelectionRange(offset, offset);
+        }, caret);
+        await expect(answer).toBeFocused();
+        await page.emulateMedia({ reducedMotion: "reduce" });
+      }
       await expect
         .poll(releaseModelCalls, { message: "the real model response reaches its hold" })
         .toBe(1);
@@ -1159,6 +1183,38 @@ for (const scenario of [
         )
         .toBe(true);
       expect(await answer.evaluate((node, original) => node === original, composer)).toBe(true);
+      if (switchMotion) {
+        const shortOption = opened.card.getByText(firstSaved, { exact: true });
+        const longOption = opened.card.getByText(long, { exact: true });
+        await expect(slot).toBeVisible();
+        await expect(slot).toContainText(savedWords);
+        await expect(shortOption).toBeVisible();
+        await expect(longOption).toBeVisible();
+        await expect(opened.question).not.toContainText(savedWords);
+        const beforeSwitch = (await samplesOf(page)).length;
+        await page.emulateMedia({ reducedMotion: "no-preference" });
+        await expect
+          .poll(() =>
+            page.evaluate(
+              (from) =>
+                window.__placeSamples
+                  ?.slice(from)
+                  .filter((sample) => !sample.reduced && sample.original).length ?? 0,
+              beforeSwitch
+            )
+          )
+          .toBeGreaterThanOrEqual(3);
+        await expect(
+          shortOption,
+          "the saved first description stays visible after the motion switch"
+        ).toBeVisible();
+        await expect(
+          longOption,
+          "the saved second description stays visible after the motion switch"
+        ).toBeVisible();
+        await expect(opened.question).toBeHidden();
+        await expect(opened.question).not.toContainText(savedWords);
+      }
       const heldFrames = (await samplesOf(page)).length;
       editor.release();
       await expect(slot).toHaveCount(0);
@@ -1217,6 +1273,23 @@ for (const scenario of [
         }),
         "question height stays fixed through hand-back and after it"
       ).toBe(true);
+      if (switchMotion) {
+        const settled = samples.slice(replaced, last + 1);
+        expect(
+          settled.every(
+            (sample) => sample.optionWords?.includes(firstSaved) && sample.optionWords.includes(long)
+          ),
+          "both saved descriptions stay drawn in every frame through hand-back"
+        ).toBe(true);
+        expect(
+          Math.abs(largestMove(samples, replaced + 1, last, ["question", "options", "answer"]).px),
+          "the question and controls keep their positions after the saved frame"
+        ).toBeLessThanOrEqual(STILL_PX);
+        expect(
+          settled.every((sample) => sample.answerCaret === caret),
+          "the answer composer keeps focus and its caret through hand-back"
+        ).toBe(true);
+      }
       for (const sample of samples.slice(replaced, last + 1)) expect(sample.rich).toBe(true);
       if (!switchMotion && !optionsOnly && !noDraft) {
         await page.reload();
@@ -1319,14 +1392,9 @@ test("a margin question follows a same-label link edit after Rewrite and reopen"
   await seedProject();
   const label = "audit report";
   const originalUrl = "https://example.com/audit/original";
-  const rewriteUrl = "https://example.com/audit/rewritten";
   const editedUrl = "https://example.com/audit/edited";
   const seeded = await seedBlock(`${questionOf(PARAGRAPHS)}\nRead the [${label}](${originalUrl}).`);
-  await setModelRules([
-    rewriteRule(
-      await keptRewrite(seeded.askId, (body) => rewritten(body).replace(originalUrl, rewriteUrl))
-    ),
-  ]);
+  await setModelRules([rewriteRule(await keptRewrite(seeded.askId, rewritten))]);
   const alice = await asUser(browser, "alice", { viewport: VIEWPORT });
   try {
     const page = await alice.newPage();
@@ -1338,16 +1406,18 @@ test("a margin question follows a same-label link edit after Rewrite and reopen"
     await pressRewrite(page, seeded.askId);
     await expect(badgeOf(opened.frame)).toHaveText("Rewritten", { timeout: 30_000 });
     await expect(editorLink).toBeVisible();
-    await expect(editorLink).toHaveAttribute("href", rewriteUrl);
-    await expect(marginLink).toHaveAttribute("href", rewriteUrl);
+    await expect(opened.question).toContainText(MARKER);
+    await expect(editorLink).toHaveAttribute("href", originalUrl);
+    await expect(marginLink).toHaveAttribute("href", originalUrl);
     const before = await askNow(seeded.askId);
-    expect(before.rewrite?.block_receipt?.saved).toContain(rewriteUrl);
+    expect(before.rewrite?.block_receipt?.saved).toContain(MARKER);
+    expect(before.rewrite?.block_receipt?.saved).toContain(originalUrl);
 
     await selectEditorQuote(page, label);
     await page.keyboard.press("ControlOrMeta+k");
     const linkBox = page.getByRole("dialog", { name: "Link address", exact: true });
     const address = linkBox.getByLabel("Address", { exact: true });
-    await expect(address).toHaveValue(rewriteUrl);
+    await expect(address).toHaveValue(originalUrl);
     await address.fill(editedUrl);
     await linkBox.getByRole("button", { name: "Apply", exact: true }).click();
     await expect(editorLink).toHaveAttribute("href", editedUrl);

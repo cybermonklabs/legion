@@ -252,7 +252,12 @@ export function useBlockQuestionPlacement({
     slot: HTMLElement;
     at: string | undefined;
   }>();
-  const [prepared, setPrepared] = useState<string>();
+  const [prepared, setPrepared] = useState<{
+    askId: string;
+    slot: HTMLElement;
+    runAt: string;
+    saved: string;
+  }>();
   const lastRead = useRef<
     | {
         askId: string;
@@ -301,15 +306,25 @@ export function useBlockQuestionPlacement({
     savedReceipt !== undefined
       ? receiptDrawn
       : !legacy || (legacyDrawn && optionsMatch(editor, ask, comparable));
-  const prepare = returning && reducedMotion && !ready ? savedReceipt?.saved : undefined;
-  const preparing = prepare !== undefined && prepared !== prepare;
+  const savedRunAt = savedReceipt?.run_at;
+  const savedWords = savedReceipt?.saved;
+  const preparedForReceipt =
+    prepared?.askId === ask.id &&
+    prepared.slot === slot &&
+    prepared.runAt === savedRunAt &&
+    prepared.saved === savedWords;
+  const preparing =
+    returning && reducedMotion && !ready && !preparedForReceipt && savedReceipt !== undefined;
   useLayoutEffect(() => {
-    if (prepare === undefined) return undefined;
-    return renderWithEngine(prepare, undefined, "space", "text", ({ pending }) => {
-      if (!pending) setPrepared(prepare);
+    if (!preparing || slot === null || savedRunAt === undefined || savedWords === undefined) {
+      return undefined;
+    }
+    return renderWithEngine(savedWords, undefined, "space", "text", ({ pending }) => {
+      if (!pending) setPrepared({ askId: ask.id, slot, runAt: savedRunAt, saved: savedWords });
     });
-  }, [prepare]);
-  const paintSaved = returning && reducedMotion && savedReceipt !== undefined && !preparing;
+  }, [ask.id, preparing, savedRunAt, savedWords, slot]);
+  const paintSaved =
+    returning && (preparedForReceipt || (reducedMotion && savedReceipt !== undefined && ready));
   const holding =
     slot !== null &&
     (original !== undefined ||
@@ -354,6 +369,7 @@ export function useBlockQuestionPlacement({
       setReleased(undefined);
     } else if (growing) {
       setReleased(undefined);
+      setPrepared(undefined);
       setHeld((last) => {
         if (runAt === undefined) return undefined;
         const prior =
@@ -417,11 +433,12 @@ export function useBlockQuestionPlacement({
   }, [box, frame, optionBox]);
 
   const handingBack = returning && ready;
+  const instantResize = reducedMotion || paintSaved;
   useLayoutEffect(() => {
     if (box === null || frame === null || slot === null || !box.isConnected) return undefined;
     const drawing = box.firstElementChild;
     if (drawing === null) return undefined;
-    if (reducedMotion && handingBack) {
+    if (instantResize && handingBack) {
       setHeld(undefined);
       setReleased({ askId: ask.id, slot, at });
       return undefined;
@@ -436,14 +453,14 @@ export function useBlockQuestionPlacement({
       if (editor === null) return;
       const height = handingBack
         ? drawnHeight(editor, current.width)
-        : growing || (returning && !reducedMotion)
+        : growing || (returning && !instantResize)
           ? Math.max(current.height, drawing.getBoundingClientRect().height)
           : paintSaved || !returning
             ? drawing.getBoundingClientRect().height
             : current.height;
       if (height > 0) {
         box.style.setProperty("--ask-question-target", `${height}px`);
-        if (reducedMotion) {
+        if (instantResize) {
           box.style.setProperty("--ask-question-height", `${height}px`);
           previousQuestionStep.current = 0;
         } else {
@@ -458,7 +475,7 @@ export function useBlockQuestionPlacement({
       }
       if (optionBox !== null && options !== null) {
         const wanted = options.getBoundingClientRect().height;
-        if (reducedMotion) {
+        if (instantResize) {
           if (!paintSaved) optionBox.style.height = `${wanted}px`;
           previousOptionStep.current = 0;
         } else {
@@ -499,10 +516,10 @@ export function useBlockQuestionPlacement({
     frame,
     growing,
     handingBack,
+    instantResize,
     optionBox,
     options,
     paintSaved,
-    reducedMotion,
     returning,
     slot,
   ]);
