@@ -56,6 +56,8 @@ _LANE_PROJECTS = {
 
 _RUNNER_PROJECTS = {
     "e2e/cross-build-run.sh": ["chromium"],
+    "e2e/going-agent-background-ci.sh": ["chromium"],
+    "e2e/going-agent-fast-tier-ci.sh": ["chromium"],
     "e2e/going-agent-place-ci.sh": ["chromium"],
     "e2e/going-card-ci.sh": ["chromium"],
     "e2e/going-card-row-ci.sh": [
@@ -85,6 +87,7 @@ _RUNNER_PROJECTS = {
         "chromium",
         "iphone",
     ],
+    "e2e/going-plan-split-ci.sh": ["chromium"],
     "e2e/going-reopen-ci.sh": ["chromium"],
     "e2e/going-stop-ci.sh": [
         "chromium",

@@ -886,7 +886,7 @@ func TestWhatThePlannerWroteFromAReadReachesOnlyAReaderWhoStillSeesIt(t *testing
 	if _, said := runTells(t, w, replied, true); strings.Contains(said, title) {
 		t.Errorf("after alice lost VAULT the run whose planner read %s and replied tells %s", private, said)
 	}
-	if code, said := runTells(t, w, proposed, false); code != http.StatusNotFound || strings.Contains(said, title) {
-		t.Errorf("after alice lost VAULT the plan made from a read of %s answers HTTP %d and the run tells %s, want 404 and no %q", private, code, said, title)
+	if code, said := runTells(t, w, proposed, false); code != http.StatusOK || strings.Contains(said, title) {
+		t.Errorf("after alice lost VAULT the plan made from a read of %s answers HTTP %d and the run tells %s, want the plan without %q", private, code, said, title)
 	}
 }

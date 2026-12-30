@@ -15,7 +15,7 @@ const frameEnd = "end"
 const framePlan = "plan"
 const frameRow = "row"
 
-var workerFrames = []string{"reply", "text", "call", "block"}
+var workerFrames = []string{"reply", "text", "call", "block", "replace"}
 
 var serverFrames = []string{framePlan, frameRow, frameEnd}
 

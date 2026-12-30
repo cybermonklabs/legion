@@ -143,7 +143,8 @@ func TestAnIssueMovedToAProjectItsReaderCannotSeeWithholdsWhatWasReadOfIt(t *tes
 	if _, said := runTells(t, w, path, true); !strings.Contains(said, title) {
 		t.Fatalf("control: before the move the run tells alice %s; want %q", said, title)
 	}
-	apitest.SeedExec(t, w.Db, "move the issue to MOAT", `update issues set key = 'MOAT-50', project_key = 'MOAT', number = 50 where key = $1`, moving)
+	apitest.SeedExec(t, w.Db, "move the issue to MOAT", `with resolved as (delete from issue_resolved where issue_key = $1), state as (delete from user_issue_state where issue_key = $1)
+		update issues set key = 'MOAT-50', project_key = 'MOAT', number = 50 where key = $1`, moving)
 	apitest.RequireCommandStatus(t, "alice still reads "+staying, apitest.DispatchRequest(t, w.Alice, http.MethodGet, "/api/v2/issues/"+staying, nil, ""), http.StatusOK)
 	if _, said := runTells(t, w, path, true); strings.Contains(said, title) {
 		t.Errorf("after %s moved to MOAT, which alice cannot see, the run that read it tells her %s; want %q withheld", moving, said, title)
@@ -277,7 +278,7 @@ func TestAPlanThatNamesAListedProjectByItsNameIsWithheldOnceItsReaderLosesIt(t *
 		t.Fatalf("control: while alice sees VAULT the plan answers HTTP %d and the run tells %s; want %q", code, said, name)
 	}
 	w.LeaveVault(t, private)
-	if code, said := runTells(t, w, path, false); code != http.StatusNotFound || strings.Contains(said, name) {
-		t.Errorf("after alice lost VAULT the plan that names it as %q answers HTTP %d and the run tells %s; want 404 and no %q", name, code, said, name)
+	if code, said := runTells(t, w, path, false); code != http.StatusOK || strings.Contains(said, name) {
+		t.Errorf("after alice lost VAULT the plan that names it as %q answers HTTP %d and the run tells %s; want the plan without %q", name, code, said, name)
 	}
 }

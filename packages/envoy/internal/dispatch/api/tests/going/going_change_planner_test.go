@@ -622,7 +622,8 @@ func TestThePlannerKeepsWhatItReadOfFiveThousandIssues(t *testing.T) {
 	if names < 5000 || !strings.Contains(said, words) {
 		t.Errorf("the planner kept %d names in %d bytes, and the run tells %s; want every key it read and its reply", names, size, said)
 	}
-	apitest.SeedExec(t, w.Db, "move "+moved+" to MOAT", `update issues set key = 'MOAT-100', project_key = 'MOAT', number = 100 where key = $1`, moved)
+	apitest.SeedExec(t, w.Db, "move "+moved+" to MOAT", `with resolved as (delete from issue_resolved where issue_key = $1), state as (delete from user_issue_state where issue_key = $1)
+		update issues set key = 'MOAT-100', project_key = 'MOAT', number = 100 where key = $1`, moved)
 	if _, said := runTells(t, w, path, true); strings.Contains(said, words) {
 		t.Errorf("after %s moved to MOAT, which alice cannot see, the run that read it among 5000 tells her %s; want %q withheld", moved, said, words)
 	}
@@ -723,8 +724,8 @@ func TestARunMayRepeatANameThatStoodInTextItsReaderMayRead(t *testing.T) {
 			}
 		}
 		code, said := runTells(t, w, proposed, false)
-		if lost && (code != http.StatusNotFound || strings.Contains(said, title)) {
-			t.Errorf("after alice lost VAULT the plan made from the report answers HTTP %d and the run tells %s, want 404 and no %q", code, said, title)
+		if lost && (code != http.StatusOK || strings.Contains(said, title)) {
+			t.Errorf("after alice lost VAULT the plan made from the report answers HTTP %d and the run tells %s, want the plan without %q", code, said, title)
 		}
 		if !lost && (code != http.StatusOK || !strings.Contains(said, title)) {
 			t.Errorf("the plan that renames %s to the report's title answers HTTP %d and the run tells %s, want the plan with %q", renamed, code, said, title)
