@@ -298,6 +298,41 @@ func TestBackendsAreTheBackendsInUse(t *testing.T) {
 	}
 }
 
+func TestModelKeyCommandConfig(t *testing.T) {
+	const command = "cat /var/run/operator/token"
+	const role = "worker_backends: {reviewer: claude}\n"
+	const provider = "provider_keys: {ANTHROPIC_API_KEY: ANTHROPIC_API_KEY_TEST}\n"
+	for _, tc := range []struct {
+		name, auth, wantCommand, wantError string
+	}{
+		{"project Claude", "model_key_command: " + command + "\n", command, ""},
+		{"native sign-in", "", "", ""},
+		{"environment key", provider, "", ""},
+		{"empty", "model_key_command: '   '\n", "", "model_key_command must not be empty"},
+		{"null", "model_key_command:\n", "", "model_key_command must not be empty"},
+		{"credential", "model_key_command: sk-ant-api03-fakeA1B2C3D4E5F6G7H8I9J0\n", "", "model_key_command must be the command that prints the credential"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := LoadForValidation(writeConfigFile(t, minimalFile+role+tc.auth), noEnv)
+			if tc.wantError == "" {
+				if err != nil {
+					t.Fatal("loading the Claude configuration failed")
+				}
+				if cfg.ModelKeyCommand != tc.wantCommand {
+					t.Error("the loaded Claude configuration held the wrong model key command")
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantError) {
+				t.Fatalf("expected a configuration refusal containing %q (refused: %t)", tc.wantError, err != nil)
+			}
+			if strings.Contains(err.Error(), "sk-ant-api03-") {
+				t.Error("the refusal contains the credential")
+			}
+		})
+	}
+}
+
 func TestWorkerBackendsRefusals(t *testing.T) {
 	for _, tc := range []struct {
 		name, line, want string
