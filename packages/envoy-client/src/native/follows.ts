@@ -7,6 +7,7 @@ import type {
 import { type NamedList, newRemovals, stillTold, type ToldRemovals } from "./removals";
 import {
   isAnswerBeingSaved,
+  isNoticeBeingSaved,
   isOfKnownTopic,
   isRemovalBeingSaved,
   listAt,
@@ -45,7 +46,16 @@ export interface ListCall extends Omit<SessionListChange, "request_id"> {
   readonly signIn: boolean;
   readonly debts: ListDebts;
   readonly changes: readonly PendingChange[];
+  /** The newest word on each topic that waited when this call went out. */
+  readonly waited: readonly string[];
+  readonly notices: SavedNotices;
 }
+
+/** By topic: the notice of the service that the host has saved and the service has not heard so. */
+export type SavedNotices = ReadonlyMap<
+  string,
+  { readonly notice: number; readonly isMove: boolean }
+>;
 
 export interface TakenList {
   readonly list: SessionList;
@@ -67,7 +77,7 @@ export interface Follows extends NewsQueue {
   /** The sign-in that the newest try carries: with another one a list takes the place of those that are out. */
   readonly signInOut?: number;
   readonly trying: ReadonlySet<string>;
-  readonly listAnswers: number;
+  readonly saved: SavedNotices;
   readonly savedNews: number;
   readonly answeredCall: number;
   readonly otherList?: { readonly after: number; readonly listSeq: bigint | null };
@@ -87,7 +97,7 @@ export interface Follows extends NewsQueue {
 }
 
 /** What had been answered and saved when a call went out: its answer is older than all that came since. */
-export type ListMoment = Pick<Follows, "listAnswers" | "savedNews">;
+export type ListMoment = Pick<Follows, "answeredCall" | "savedNews">;
 
 export function newFollows(options: SessionMailOptions): Follows {
   return change(
@@ -103,11 +113,10 @@ export function newFollows(options: SessionMailOptions): Follows {
         ? {}
         : { pathChangeSaved: options.pathChangeSaved }),
       changes: new Map(),
-      saved: new Set(),
+      saved: new Map(),
       isNew: options.isNew,
       version: 0,
       calls: 0,
-      listAnswers: 0,
       savedNews: 0,
       answeredCall: 0,
       news: [],
@@ -161,7 +170,7 @@ export function signIn(state: Follows, why: "rights" | "log" | "start"): Follows
   return {
     ...rest,
     ...(why === "log" || base === undefined ? {} : { base }),
-    ...(why === "start" && firstList !== undefined ? { firstList } : {}),
+    ...(why === "rights" || firstList === undefined ? {} : { firstList }),
     debtCount: state.debtCount + 1,
     debts: { ...state.debts, [why === "rights" ? "rights" : "start"]: state.debtCount + 1 },
   };
@@ -175,7 +184,10 @@ export const isSignInOwed = (state: Follows): boolean =>
 
 export const isRecoveryOpen = (state: Follows): boolean => state.listAsk !== undefined;
 
-export function nextList(state: Follows, now: number): ListCall | undefined {
+export const isListWanted = (state: Follows): boolean =>
+  nextList(retryList(state), Infinity) !== undefined;
+
+function nextList(state: Follows, now: number): ListCall | undefined {
   if (
     state.endIsOut ||
     state.open !== undefined ||
@@ -185,6 +197,7 @@ export function nextList(state: Follows, now: number): ListCall | undefined {
     return undefined;
   const lost = state.lostList;
   const signIn = isSignInOwed(state);
+  const notices = new Map([...state.saved].filter(([topic]) => !isNoticeBeingSaved(state, topic)));
   let changes = (lost?.changes ?? []).filter(({ topic, id }) =>
     isPartOf(state.changes.get(topic), id)
   );
@@ -200,7 +213,7 @@ export function nextList(state: Follows, now: number): ListCall | undefined {
       const ends = splitting.filter((word) => word.kind === "unfollow");
       changes = ends.length > 0 ? ends : splitting.slice(0, 1);
     }
-    if (changes.length === 0 && state.saved.size === 0 && state.otherList === undefined)
+    if (changes.length === 0 && notices.size === 0 && state.otherList === undefined)
       return undefined;
   }
   const start = state.debts.start !== undefined;
@@ -225,8 +238,10 @@ export function nextList(state: Follows, now: number): ListCall | undefined {
       : {}),
     add: (lost?.base ?? null) === null ? followed : (listOnceSaved(state)?.topics ?? []),
     remove: changes.filter((word) => word.kind === "unfollow").map((word) => word.topic),
-    saved: [...state.saved],
+    saved: [...notices.keys()],
+    notices,
     changes,
+    waited: [...state.changes.values()].map(({ id }) => id),
   };
 }
 
@@ -286,13 +301,20 @@ export const endedBy = (state: Follows, removals: readonly TakenOff[]): readonly
 function heard(state: Follows, word: Extract<HeartbeatMail, { readonly state: "known" }>): Follows {
   if (state.lostList !== undefined) return state;
   const isAsking = state.hostQuestion !== undefined;
-  if (!isAsking && state.base !== undefined && state.base.log_id !== word.log_id)
-    return signIn(state, "log");
+  const named = isAsking ? state : underLog(state, word.log_id);
+  if (named !== state) return named;
   const next = isAsking ? state : withNumber(state, word);
-  return state.debts.start === undefined &&
-    (word.replaces_wanted || (word.list_seq === null && state.base === undefined))
-    ? signIn(next, "start")
-    : next;
+  return state.debts.start === undefined && word.replaces_wanted ? signIn(next, "start") : next;
+}
+
+/** Another log than that of the library's list asks for a sign-in, once: from then on there is no list to compare. */
+export function underLog(state: Follows, log: string): Follows {
+  const isOther =
+    state.lostList === undefined &&
+    state.answeredCall > 0 &&
+    state.base !== undefined &&
+    state.base.log_id !== log;
+  return isOther ? signIn(state, "log") : state;
 }
 
 function withNumber(state: Follows, { list_seq }: Pick<NamedList, "list_seq">): Follows {
@@ -312,8 +334,8 @@ export function heartbeat(
   sent: ListMoment,
   word: Extract<HeartbeatMail, { readonly state: "known" }>
 ): Follows {
-  if (state.endIsOut || sent.listAnswers !== state.listAnswers) return state;
-  const told = stillTold(state.told, word.taken_off, sent.savedNews);
+  if (state.endIsOut || sent.answeredCall !== state.answeredCall) return state;
+  const told = stillTold(state.told, word, sent.savedNews);
   const takenOff = newRemovals(told, word.taken_off).filter(
     ({ topic }) => !state.trying.has(topic)
   );
@@ -335,7 +357,11 @@ export function tell(
   return {
     ...state,
     told: next,
-    saved: new Set([...state.saved].filter((topic) => told.has(topic) || !state.told.has(topic))),
+    saved: new Map(
+      [...state.saved].filter(
+        ([topic, { notice }]) => told.has(topic) || state.told.get(topic)?.notice !== notice
+      )
+    ),
   };
 }
 

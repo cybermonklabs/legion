@@ -23,6 +23,7 @@ import {
   listAt,
   listBase,
   listOnceSaved,
+  movedBy,
   queueNews,
   type SavedList,
   type SessionNews,
@@ -41,7 +42,7 @@ export function takeAnswer(
   answer: SessionListResult | "list_too_large",
   now: number,
   random: () => number,
-  saving?: number
+  saving: number | undefined
 ): Follows {
   if (state.endIsOut || call.version !== state.version || call.call <= state.answeredCall)
     return state;
@@ -84,7 +85,6 @@ function counted(state: Follows): Follows {
     ...rest,
     answeredCall: state.calls,
     trying: new Set(),
-    listAnswers: state.listAnswers + 1,
   };
 }
 
@@ -103,7 +103,7 @@ function splitCall(state: Follows, call: ListCall): Follows {
   );
 }
 
-function askWhole(state: Follows, { base, whole }: ListCall, saving?: number): Follows {
+function askWhole(state: Follows, { base, whole }: ListCall, saving: number | undefined): Follows {
   if (whole) return state;
   const { isPastGaps, ...rest } = signIn(state, "start");
   const next: Follows = {
@@ -124,7 +124,7 @@ function takeChanged(
   state: Follows,
   call: ListCall,
   { list }: Exclude<Taken, Stored>,
-  saving?: number
+  saving: number | undefined
 ): Follows {
   const { base, whole, start, savedNews } = call;
   const taken = { list, savedNews };
@@ -132,17 +132,11 @@ function takeChanged(
   const isLost = base !== null && (isOther ? whole : list.list_seq < base.list_seq);
   const isByMark = !isLost && isOther && start && !whole && state.listWasAsked;
   if (!isLost && !isByMark) return afterList(state, taken, whole && base === null);
-  const news = withoutEnd(state, saving);
-  return {
-    ...state,
-    news,
-    ...(news.length < state.news.length ? { isPastGaps: true } : {}),
-    hostQuestion: { taken, isByMark },
-  };
+  return { ...state, news: withoutEnd(state, saving), hostQuestion: { taken, isByMark } };
 }
 
 /** The queue without an end of the mark, unless the host is writing it already. */
-const withoutEnd = (state: Follows, saving?: number): Follows["news"] =>
+const withoutEnd = (state: Follows, saving: number | undefined): Follows["news"] =>
   state.news.filter(({ id, news }) => !news.listAskIsOver || id === saving);
 
 export function afterList(
@@ -150,7 +144,7 @@ export function afterList(
   { list, savedNews }: TakenList,
   addsBack: boolean
 ): Follows {
-  const told = stillTold(state.told, list.taken_off, savedNews, list);
+  const told = stillTold(state.told, list, savedNews);
   const removals = newRemovals(told, list.taken_off);
   const news = {
     answered: endedBy(state, removals),
@@ -192,7 +186,7 @@ function takeStored(
   random: () => number
 ): Follows {
   const { list } = answer;
-  const told = stillTold(state.told, list.taken_off, call.savedNews, list, call.add);
+  const told = stillTold(state.told, list, call.savedNews, call.add);
   const removals = newRemovals(told, list.taken_off);
   const adopted = tell(adopt(state, list, true), told, removals, list);
   const { changes, answered, made } = settle(state, call, answer, now, random);
@@ -209,9 +203,12 @@ function takeStored(
           : { rights: state.debts.rights }),
       },
       changes,
-      saved: new Set([...adopted.saved].filter((topic) => !call.saved.includes(topic))),
+      saved: new Map(
+        [...adopted.saved].filter(
+          ([topic, { notice }]) => call.notices.get(topic)?.notice !== notice
+        )
+      ),
       isNew: false,
-      split: state.split.filter((id) => !answered.includes(id)),
     },
     {
       answered: [...new Set([...answered, ...endedBy(state, removals)])],
@@ -265,9 +262,14 @@ function settle(
       );
     } else if (current?.id === word.id) changes.set(word.topic, { ...current, until });
   }
-  if (!isRestore(call)) return { changes, answered, made };
+  if (!call.whole) return { changes, answered, made };
+  const known = listOnceSaved(state)?.topics ?? [];
   for (const topic of later.topics) {
-    if (wordsOnceSaved(state, topic).length > 0) continue;
+    const left = wordsOnceSaved(state, topic).at(-1);
+    const current = changes.get(topic);
+    if (left?.kind === "follow" && call.waited.includes(left.id) && current?.id === left.id)
+      changes.set(topic, { ...current, until });
+    if (left !== undefined || !isRestore(call) || !known.includes(topic)) continue;
     const open = changes.get(topic);
     const word: TopicChange = { id: `${list.list_id}/${topic}`, topic, kind: "follow" };
     made.push(word);
@@ -346,10 +348,9 @@ function differences(
       !isAdding(topic)
   );
   const moved = new Set(stored?.answer.added);
-  const toldMoves = state.news.flatMap(({ news }) =>
-    news.takenOn.filter(({ reason }) => reason === "move").map(({ topic }) => topic)
-  );
-  for (const topic of [...state.saved, ...toldMoves]) moved.delete(topic);
+  const savedMoves = [...state.saved].filter(([, { isMove }]) => isMove).map(([topic]) => topic);
+  for (const topic of [...savedMoves, ...state.news.flatMap(({ news }) => movedBy(news))])
+    moved.delete(topic);
   const come = [...now].filter(
     (topic) =>
       !removedNow.has(topic) &&

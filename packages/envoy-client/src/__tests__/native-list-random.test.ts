@@ -91,6 +91,8 @@ test.each<{ readonly name: string; readonly order: readonly Event[] }>([
   {
     name: "a stop after the host has said that its follows are gone",
     order: [
+      ...CALL,
+      ...SAVE,
       "both stores come back under another name",
       ...BEAT,
       ...NOT_KNOWN,

@@ -7,10 +7,12 @@ import {
   hostList,
   knownMail,
   list,
+  nextList,
   remembered,
   saved,
   send,
   stored,
+  takeAnswer,
   wholeListAfterMark,
 } from "../../test/native/follows-bench";
 import {
@@ -19,11 +21,9 @@ import {
   heartbeat,
   isHostAsked,
   newFollows,
-  nextList,
   retryList,
   signIn,
 } from "../native/follows";
-import { takeAnswer } from "../native/list-answer";
 import { saveNews } from "../native/list-save";
 import type { TopicChange } from "../native/session-news";
 

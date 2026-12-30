@@ -8,9 +8,10 @@ import {
   HIGH,
   hostList,
   knownMail,
-  type ListAnswer,
   list,
+  type ListAnswer,
   marks,
+  nextList,
   pageEnded,
   remembered,
   restarted,
@@ -18,6 +19,7 @@ import {
   send,
   signed,
   stored,
+  takeAnswer,
   unfollow,
   wholeListAfterMark,
 } from "../../test/native/follows-bench";
@@ -28,12 +30,10 @@ import {
   heartbeat,
   isHostAsked,
   newFollows,
-  nextList,
   reconnect,
   retryList,
   signIn,
 } from "../native/follows";
-import { takeAnswer } from "../native/list-answer";
 import { askEndFailed, endAsk, pastGaps, saveNews } from "../native/list-save";
 
 describe("sign-in and recovery", () => {
@@ -228,7 +228,7 @@ describe("sign-in and recovery", () => {
     expect(
       heartbeat(
         state,
-        { ...state, listAnswers: state.listAnswers - 1 },
+        { ...state, answeredCall: state.answeredCall - 1 },
         knownMail({
           log_id: "l1",
           list_seq: 10n,
