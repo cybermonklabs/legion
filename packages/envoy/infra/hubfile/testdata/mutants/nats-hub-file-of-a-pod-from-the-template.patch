@@ -3,7 +3,13 @@
 # must fail: TestTheHubsFileFollowsTheRoll
 --- a/packages/envoy/infra/hubfile/hubfile.go
 +++ b/packages/envoy/infra/hubfile/hubfile.go
-@@ -95,7 +95,7 @@
+@@ -90,12 +90,12 @@
+ 	r := reader{client: client, namespace: namespace, statefulSet: statefulSet, read: map[string]map[string]string{}}
+ 	files := map[string]File{}
+ 	for _, name := range census.DeclaredServers(statefulSet, first, count) {
+-		pod, err := client.CoreV1().Pods(namespace).Get(ctx, name, metav1.GetOptions{})
++		_, err := client.CoreV1().Pods(namespace).Get(ctx, name, metav1.GetOptions{})
+ 		if apierrors.IsNotFound(err) {
  			continue
  		}
  		if err == nil {

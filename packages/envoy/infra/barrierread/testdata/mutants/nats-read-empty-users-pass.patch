@@ -6,7 +6,7 @@
 # must fail: TestTheReadRefusesAnAuthConfWithNoUser/account-without-users
 --- a/packages/envoy/infra/barrierread/read.go
 +++ b/packages/envoy/infra/barrierread/read.go
-@@ -147,10 +147,6 @@
+@@ -148,10 +148,6 @@
  	if err != nil {
  		return Result{}, invalidAuthConf(object, err)
  	}

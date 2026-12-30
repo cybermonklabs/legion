@@ -3,7 +3,7 @@
 # must fail: TestTheReadRefusesAStaticUserThatCanPublishABarrier
 --- a/packages/envoy/infra/barrierread/read.go
 +++ b/packages/envoy/infra/barrierread/read.go
-@@ -151,7 +151,7 @@
+@@ -152,7 +152,7 @@
  		return Result{}, &Refusal{Rule: RuleAuthConfNoUser, Object: object,
  			message: "the hub's auth.conf declares no user, in its authorization block or in any account, where every hub's render declares one"}
  	}
