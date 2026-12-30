@@ -91,14 +91,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 0
-          filter: blob:none
           persist-credentials: false
-      - name: Read the contract entries' merge order
-        id: contract_order
-        run: |
-          stamp=$(bash scripts/daemon-contract-order.sh --stamp HEAD)
-          echo "stamp=$stamp" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: packages/daemon/go.mod
@@ -110,7 +103,7 @@ jobs:
           VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).legion.version }}
           PI_LEGION_VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).pi_legion.resolved_version }}
           PI_ENVOY_VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).pi_envoy.resolved_version }}
-          LEGION_CONTRACT_ORDER: ${{ steps.contract_order.outputs.stamp }}
+          LEGION_CONTRACT_ORDER: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).contract_order }}
           TARGET: ${{ matrix.target }}
         run: .github/scripts/release-build-legion.sh build "$TARGET"
 
@@ -120,7 +113,7 @@ jobs:
           VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).legion.version }}
           PI_LEGION_VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).pi_legion.resolved_version }}
           PI_ENVOY_VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).pi_envoy.resolved_version }}
-          LEGION_CONTRACT_ORDER: ${{ steps.contract_order.outputs.stamp }}
+          LEGION_CONTRACT_ORDER: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).contract_order }}
         run: .github/scripts/release-smoke-legion.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -391,8 +384,8 @@ jobs:
         with:
           ref: ${{ env.RELEASE_SHA }}
           path: .release-source
-          fetch-depth: 0
-          filter: blob:none
+          fetch-depth: ${{ github.event_name == 'push' && 1 || 0 }}
+          filter: ${{ github.event_name == 'workflow_dispatch' && 'blob:none' || '' }}
           persist-credentials: false
       - uses: ./.github/actions/install-changie
         if: github.event_name == 'workflow_dispatch'
@@ -440,6 +433,7 @@ jobs:
           printf 'pi_legion=%s\npi_envoy=%s\n' "$PI_LEGION" "$PI_ENVOY" >> "$GITHUB_OUTPUT"
       - name: Read the contract rank
         id: contract_order
+        if: github.event_name == 'workflow_dispatch'
         run: |
           stamp=$(bash scripts/daemon-contract-order.sh --stamp "$RELEASE_SHA")
           printf 'stamp=%s\n' "$stamp" >> "$GITHUB_OUTPUT"
@@ -466,7 +460,7 @@ jobs:
             dev.legion.omp-version=${{ steps.image.outputs.omp_version }}
           build-args: |
             LEGION_REVISION=${{ env.RELEASE_SHA }}
-            LEGION_CONTRACT_ORDER=${{ steps.contract_order.outputs.stamp }}
+            LEGION_CONTRACT_ORDER=${{ github.event_name == 'push' && fromJSON(env.RELEASE_PLAN).contract_order || steps.contract_order.outputs.stamp }}
             PI_LEGION_VERSION=${{ steps.image.outputs.pi_legion }}
             PI_ENVOY_VERSION=${{ steps.image.outputs.pi_envoy }}
       - id: archive
@@ -542,7 +536,7 @@ jobs:
           source-directory: .release-source
           save-repository-cache: 'false'
       - name: Read the contract rank
-        if: *has_dist_recipe
+        if: github.event_name == 'workflow_dispatch' && steps.dist_recipe.outputs.present == 'true'
         id: contract_order
         run: |
           stamp=$(bash scripts/daemon-contract-order.sh --stamp "$RELEASE_SHA")
@@ -568,7 +562,7 @@ jobs:
           outputs: type=local,dest=${{ runner.temp }}/dist-input
           build-args: |
             LEGION_REVISION=${{ env.RELEASE_SHA }}
-            LEGION_CONTRACT_ORDER=${{ steps.contract_order.outputs.stamp }}
+            LEGION_CONTRACT_ORDER=${{ github.event_name == 'push' && fromJSON(env.RELEASE_PLAN).contract_order || steps.contract_order.outputs.stamp }}
             PI_LEGION_VERSION=${{ github.event_name == 'push' && fromJSON(env.RELEASE_PLAN).pi_legion.resolved_version || needs.worker_image_test.outputs.pi_legion }}
             PI_ENVOY_VERSION=${{ github.event_name == 'push' && fromJSON(env.RELEASE_PLAN).pi_envoy.resolved_version || needs.worker_image_test.outputs.pi_envoy }}
       - name: Build and check the distribution image
