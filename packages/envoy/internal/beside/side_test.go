@@ -70,7 +70,7 @@ func (p *pod) sendEvent(t *testing.T, e listenerwire.Envelope, change func(event
 	require.NoError(t, err)
 }
 
-func delivery(mode string, more map[string]any) func(map[string]any) {
+func asDelivery(mode string, more map[string]any) func(map[string]any) {
 	return func(event map[string]any) {
 		event["delivery"] = map[string]any{"mode": mode, "attempt": 2}
 		for key, value := range more {
@@ -93,9 +93,9 @@ func TestASideQuestionIsAnsweredByACopy(t *testing.T) {
 		writer  string
 		want    string
 	}{
-		{"a person's message", false, delivery("btw", nil), "person:ana@example.com", "POST /api/v2/messages/d1/replies {" + self + `,"attempt":2,` + answer + "}"},
-		{"a comment", false, delivery("btw", map[string]any{"comment_id": "c1", "target": "role:builder"}), "", "POST /api/v2/comments/c1/replies {" + self + `,"attempt":2,"target":"role:builder",` + answer + "}"},
-		{"an agent that has no copies", true, delivery("btw", nil), "", "POST /api/v2/messages/d1/replies {" + self + `,"attempt":2,"error":"this agent cannot answer a side question"}`},
+		{"a person's message", false, asDelivery("btw", nil), "person:ana@example.com", "POST /api/v2/messages/d1/replies {" + self + `,"attempt":2,` + answer + "}"},
+		{"a comment", false, asDelivery("btw", map[string]any{"comment_id": "c1", "target": "role:builder"}), "", "POST /api/v2/comments/c1/replies {" + self + `,"attempt":2,"target":"role:builder",` + answer + "}"},
+		{"an agent that has no copies", true, asDelivery("btw", nil), "", "POST /api/v2/messages/d1/replies {" + self + `,"attempt":2,"error":"this agent cannot answer a side question"}`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			dispatch := &dispatched{known: []*StoredMessage{forHub("d1", "Which branch is this?")}}
@@ -138,7 +138,7 @@ func TestAPersonsCommandRunsOnce(t *testing.T) {
 			return nil, nil // it runs, and its answer comes later
 		}
 	})
-	p.sendEvent(t, fromPerson(t, "d1", "ana@example.com", "!git status"), delivery("steer", nil))
+	p.sendEvent(t, fromPerson(t, "d1", "ana@example.com", "!git status"), asDelivery("steer", nil))
 	saved := "PUT /api/v2/messages/d1/deliveries/2/state {" + self + `,"state":"saved"}`
 	testwait.Eventually(t, "Dispatch to hear that the command runs", func() bool { return len(dispatch.wrote()) == 1 })
 	wantWrite(t, saved, dispatch.wrote()[0])
@@ -161,7 +161,7 @@ func TestAPersonsCommandRunsOnce(t *testing.T) {
 func TestACommandThatNoPersonConfirmsGoesInAsWords(t *testing.T) {
 	p := startPod(t, http.NotFoundHandler())
 	p.begin()
-	p.sendEvent(t, fromPerson(t, "d1", "ana@example.com", "!git status"), delivery("steer", nil))
+	p.sendEvent(t, fromPerson(t, "d1", "ana@example.com", "!git status"), asDelivery("steer", nil))
 	p.awaitWaiting(t, 1)
 	p.save()
 	p.awaitConfirmed(t)
