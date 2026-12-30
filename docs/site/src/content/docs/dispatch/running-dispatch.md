@@ -53,9 +53,13 @@ When neither `NATS_URLS` nor `DISPATCH_NATS_DISABLED=1` is set, Dispatch reads t
 from `envoy.natsUrls` in `${XDG_CONFIG_HOME:-~/.config}/legion/envoy.json`, the file agents use,
 whatever that file's `envoy.enabled` says, so set one of them explicitly.
 With NATS on, set `ENVOY_MACHINE_ID` to the machine id Dispatch's NATS grant is built for: the hub's `dispatchMachineId` user or the broker's `dispatch/<machine id>` entry, which is its listener's machine id, and envoy-infra's `gcp:Dispatch` and `aws:Dispatch` set it only with `ownReplyInbox`.
+`gcp:Dispatch` sets it to its `hostname`, and `aws:Dispatch` to its component name.
 Unset, Dispatch starts and sends each event by a single publish, with no fast batch, and takes the answers under `_INBOX.`; it logs one Warn line, and `/healthz` reports `outbox_one_at_a_time` `true`.
 Against a NATS server that grants nothing, any id serves that holds no wildcard, space, percent sign, double quote or character that does not print, such as a control character or U+200B, and no byte that is not UTF-8, and whose durable name `listener-<machine id>` is within NATS's 255-byte limit; Dispatch refuses any other id at startup, and `envoy-dispatch config check` and `migrate` refuse it too.
 A grant made by hand must admit `_INBOX_envoy.dispatch.<machine id>.>` as one subscribe entry and hold no subscribe deny that overlaps it: nats-server 2.15.4 refuses a subscription only for a deny that covers all of it, so a deny of a part passes both probes and can still drop the stream's answers.
+In that entry, write each `.`, `/` or `\` of the machine id as `%2E`, `%2F` or `%5C`: the id `host.example` needs `_INBOX_envoy.dispatch.host%2Eexample.>`.
+With `ENVOY_MACHINE_ID` unset, give a grant made by hand `_INBOX.>` as one subscribe entry.
+If `noAuthUser` names Dispatch's user, every client that connects without a NATS credential shares Dispatch's grant, its inbox included.
 A Dispatch that reaches NATS only through a SOCKS5 proxy, such as a tailnet sidecar's, sets
 `ENVOY_NATS_SOCKS5_PROXY` to the proxy's `host:port` (for example `127.0.0.1:1055`) with
 `ENVOY_ALLOW_REMOTE_NATS=1`, and every NATS connection then goes through the proxy, which is
@@ -80,6 +84,14 @@ The topology Job (`envoy-infra topology apply`) makes that bucket from its table
 A missing redelivery bucket does not end Dispatch's boot.
 It fails the sweep's open, and the next sweep tries again.
 The error names the bucket's stream and the topology Job; Dispatch creates nothing while it waits.
+
+Set the broker's `BROKER_NATS_STREAMS_OPERATOR_MADE=true` only after every program beside the NATS auth service starts with `ENVOY_STREAMS_OPERATOR_MADE=1`.
+The auth service then removes stream create, update, delete and restore permissions from every client's grant but the operator's and the topology Job's, the session listener's among them.
+The topology Job keeps the create and update of the streams in its table, by name.
+The two audit drills, `audit-drill` and `audit-drill-control`, keep the delete of `audit/drill`, a stream that cannot exist.
+From then on the topology Job still makes the redelivery bucket, but no program's start makes a missing notification stream, whichever step an error names.
+So the hub must hold every store that a running program needs before you turn the setting on.
+The [hub guide](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/docs/nats-hub.md#the-auth-service) says how to make such a store later ("The stores that the Job does not make").
 
 People sign in through a Cognito sign-in pool or with Google directly by default, and Dispatch
 names each person by their lowercase email. `DISPATCH_IDENTITY=iap` names people from the
@@ -612,6 +624,7 @@ server out of service.
 During an outage the deploy order is the only guard against a release whose grant lacks the
 outbox's inbox: a server that cannot reach NATS has sent no subscription and serves. A server
 started during the outage is not ready until its first confirmation after NATS returns.
+For `gcp:Dispatch` at one replica or with `replaceUnderHold`, and a single-task `aws:Dispatch` on a tailnet, the old process stops before the new one starts, so no check can keep the earlier release serving: the NATS server must grant the outbox's inbox before a release that uses it rolls out.
 
 Use `GET /healthz` for dependency and build diagnostics. Before a step-on server opens
 application routes, `/healthz` and those routes answer `503 NOT_READY`, a body with none of the
@@ -822,6 +835,7 @@ counts.
 
 `GET /metrics` needs no credential either, so whoever reaches the server's HTTP port can read it.
 It serves counters, gauges and histograms in the Prometheus text format.
+No deployment configuration in this repository scrapes it.
 [Server metrics](/legion/dispatch/server/metrics/) says how to combine a series across processes and when a series has no sample.
 `envoy_dispatch_outbox_publish_failures_total` counts each destination of an event publish that
 was not reached, labelled `reason`. `denied` is a publish NATS refused under the server's own
@@ -888,7 +902,8 @@ Four more counters count events worth watching.
 `envoy_dispatch_document_replacements_unguarded_total` counts the whole-document uploads that
 replaced a document without naming the version they replace, which Dispatch takes unchecked until
 every client names one, and `envoy_dispatch_file_replacements_unguarded_total` counts the same for
-files and pictures. `envoy_dispatch_result_roles_named_total` counts the result writes whose body
+files and pictures, the dashboard's own uploads included.
+`envoy_dispatch_result_roles_named_total` counts the result writes whose body
 named a role, labelled `held`: `yes` where that role is the one Dispatch recorded, `no` where it is
 not. `envoy_dispatch_search_record_failures_total` counts the search records that could not be
 stored; the loss changes no search's answer. The first two log the artifact and the document or
@@ -917,7 +932,7 @@ No label holds a repository, a path or a token.
 
 The `github_api_rate_limit_*` series show the budgets of GitHub's installations as one process saw them:
 
-- A `window_slot` is local to its process, so never join two processes by a slot.
+- A `window_slot` is local to its process and is used again for a later reset, so read it together with `github_api_rate_limit_reset_timestamp_seconds` and the scrape target.
 
 - An absent `github_api_rate_limit_refusals_total` series is no zero, and a refusal before the first scrape opens it above 0.
   A check for zero refusals must therefore also read `github_api_rate_limit_last_refusal_timestamp_seconds` or the `github_quota_refusal` log lines.
@@ -1005,8 +1020,8 @@ its first reading, and after GitHub no longer has the repository it read before.
   worker's token mints), `merge_group_cancel` (the cancel worker), `merge_bot` (the merge bot's reads, and in the metrics its writes too), `merge_state` (the merge-state reader: its queries of pull requests' `mergeable`, and
   for a topic record its reads of an installation's repositories), `webhook_intake` (the delivery
   intakes), `results` (results reads, including check-run listings only in legacy serving),
-  `proxy` (the GitHub proxy), `api` (every other route of the API), `rate_reading` (the reading
-  itself) and `other` (a call no part of Dispatch names, which none makes).
+  `proxy` (the GitHub proxy), `api` (every other route of the API) and `rate_reading` (the reading itself).
+  A call without an explicit caller is grouped under `source:<function>` when Dispatch can identify the initiating function, or `UNKNOWN` otherwise.
   `webhook_redelivery` appears only if the sweep calls GitHub with an installation's token; today
   it calls with the App's own credential alone. The merge-group cancel calls with the cancel
   App's tokens, so its calls count under the cancel App's installations, which the reading never
@@ -1016,8 +1031,8 @@ its first reading, and after GitHub no longer has the repository it read before.
   The account link's calls (`githuboauth`) count in neither own count: GitHub charges none of them
   to an installation, since its `/user` read spends the person's own limit and its token requests
   and revocation the App's OAuth client's.
-  The first counted call from each code path that names no kind logs a JSON `github_call_untagged`
-  warning with the request's method, path, installation and caller stack.
+  The counter logs `github_call_untagged` warnings for up to 64 call paths without an explicit caller.
+  Each warning names the request's method, path, installation and caller stack.
 - `graphql_points_own` and `graphql_points_bound`: the GraphQL points of this server's own calls
   since the counter's last reset, by the part of Dispatch that made them. `graphql_points_own`
   holds the measured points: how far each answer raised GitHub's used count over the largest that
@@ -1640,10 +1655,10 @@ files and configuration that its servers will use:
    to change it). It does not wait for server registration.
 
 With the step off or unset, a server runs migrations and release passes before it listens.
-Concurrent migration runners take turns so a migration applies once.
 A migration baseline takes the place of the files it covers on an empty database only.
 A database that records no version runs the newest baseline and then each file the baseline does not cover; a database that records any version applies each file it lacks and never runs a baseline.
 The files a baseline covers stay in the release.
+Concurrent migration runners take turns so a migration applies once.
 Each attempt waits for a lock up to the [default migration lock timeout](/legion/dispatch/reference/limits/).
 If a lock holder outlasts the migration's attempts, the run fails and names the migration and what it waited on; let the holder finish and try again.
 A failed release pass fails `migrate` or that start in the same way, and during a roll the earlier version keeps serving.
@@ -1832,7 +1847,7 @@ is. Dispatch judges every recorded migration again before each one it applies, s
 finds such a row only then, because another server recorded it meanwhile, stops before that
 migration and keeps the ones it applied. A refused database that ran another branch's or an earlier
 commit's migration, or an edit of one, and need not keep its data, such as a test or preview database, is reset: drop it,
-create it empty, install the `vector` extension and create the role `dispatch_reader` where the server's login may not, and migrate it from the release's newest baseline, with `envoy-dispatch migrate`
+create it empty, install the `vector` extension and create the roles `dispatch_reader`, `dispatch_app` and `dispatch_row_limited` where the server's login may not, let that login take `dispatch_app` (`GRANT dispatch_app TO <login> WITH SET TRUE, INHERIT FALSE`), and migrate it from the release's newest baseline, with `envoy-dispatch migrate`
 or a start with the step off. This includes a
 fresh preview or development database that a newer build created, where that build recorded as
 applied a text that the older build's file neither is nor names: the older build refuses it, and you
