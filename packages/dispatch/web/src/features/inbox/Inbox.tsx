@@ -5004,7 +5004,7 @@ function InboxBody({
           <DismissedWindow
             box={mode === "columns" ? listScroller : scroller}
             handle={dismissedWindow}
-            hidden={mode === "reading" && selectedRow !== undefined}
+            hidden={(mode === "reading" || listHidden) && selectedRow !== undefined}
             nextCursor={threads.nextCursor}
             onNearEnd={threads.showMore}
             renderRow={(row) => renderRow(ALL_GROUP_KEY, row)}

@@ -1,4 +1,9 @@
-import { useVirtualizer, useWindowVirtualizer, type Virtualizer } from "@tanstack/react-virtual";
+import {
+  observeElementRect,
+  useVirtualizer,
+  useWindowVirtualizer,
+  type Virtualizer,
+} from "@tanstack/react-virtual";
 import {
   type CSSProperties,
   createContext,
@@ -63,7 +68,14 @@ export function useBoxWindow({
 }: RowWindowOptions & {
   readonly scroller: RefObject<HTMLElement | null>;
 }): Virtualizer<HTMLElement, Element> {
-  return useVirtualizer({ ...options, getScrollElement: () => scroller.current });
+  return useVirtualizer({
+    ...options,
+    getScrollElement: () => scroller.current,
+    observeElementRect: (instance, report) =>
+      observeElementRect(instance, (rect) => {
+        if (rect.height > 0) report(rect);
+      }),
+  });
 }
 
 export function usePageWindow(options: RowWindowOptions): Virtualizer<Window, Element> {

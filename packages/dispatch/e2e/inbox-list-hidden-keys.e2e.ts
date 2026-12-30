@@ -3,6 +3,7 @@ import { setLiveSessions } from "./agents";
 import { createAsk, createIssue, createProject } from "./api";
 import { seedDismissedThreads } from "./dismissed-seed";
 import { listTrigger, pickFromList } from "./filters";
+import { nextFrames } from "./frames";
 import { inboxPane, inboxRow, paneScroller, selectedRow, selectRow } from "./inbox-pane";
 import { asSession, replyRowId, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
 import { expect, type Locator, type Page, test } from "./test";
@@ -219,7 +220,7 @@ test("in Done with the list hidden j and k open the next and the previous item w
   await seedDismissedThreads({ count: 3, issueKey: issue.key, prefix: "Drill" });
   const rows = await openWithListHidden(page, "/?show=done", 3);
 
-  await expect(page.locator("[data-inbox-row]"), "the hidden list draws no row").toHaveCount(0);
+  await nextFrames(page);
   for (const [key, at] of [
     ["j", 1],
     ["j", 2],
@@ -237,4 +238,62 @@ test("in Done with the list hidden j and k open the next and the previous item w
   await page.keyboard.press("Escape");
   await expectListShown(page);
   await expect(inboxRow(page, rows[1] ?? ""), "the open item's row has the focus").toBeFocused();
+});
+
+// SLOW(>=2s): forty dismissed threads seeded, then the list of Done hidden and shown.
+test("in Done the list stands where the reader left it after it is hidden and shown", async ({
+  page,
+}) => {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "HIDE", name: "Hide" });
+  const issue = await createIssue({ project: "HIDE", title: "Lease drill" });
+  await seedDismissedThreads({ count: 40, issueKey: issue.key, prefix: "Drill" });
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await page.goto("/?show=done");
+  const rows = page.locator("[data-inbox-row]");
+  await expect(selectedRow(page), "the list is drawn").toBeVisible();
+  await rows.nth(20).evaluate((row) => row.scrollIntoView({ block: "center" }));
+  await nextFrames(page);
+  const open = await rows.evaluateAll((all) =>
+    all.find((row) => row.getBoundingClientRect().top > 400)?.getAttribute("data-inbox-row")
+  );
+  const row = inboxRow(page, open ?? "");
+  await row.locator("time").first().click();
+  await expect(row).toHaveAttribute("data-inbox-selected", "true");
+  await nextFrames(page);
+  const top = () => row.evaluate((one) => Math.round(one.getBoundingClientRect().top));
+  const before = await top();
+
+  await listButton(page, "Hide the list").click();
+  await expectListHidden(page);
+  await nextFrames(page);
+  await listButton(page, "Show the list").click();
+  await expectListShown(page);
+  await nextFrames(page);
+  expect(await top(), "the open row is where the reader left it").toBe(before);
+});
+
+// SLOW(>=2s): three dismissed threads and one open question seeded, then Done left and opened again with Back.
+test("with the list hidden j opens the next item of Done after Back returns to it from the Inbox", async ({
+  page,
+}) => {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "HIDE", name: "Hide" });
+  const issue = await createIssue({ project: "HIDE", title: "Lease drill" });
+  await seedDismissedThreads({ count: 3, issueKey: issue.key, prefix: "Drill" });
+  const ask = await createAsk(issue.key, { question: "Keep the lease?" }, asSession());
+  const rows = await openWithListHidden(page, "/?show=done", 3);
+  const dismiss = (at: number) => inboxPane(page).locator(`[data-inbox-dismiss="${rows[at]}"]`);
+
+  await page.keyboard.press("g");
+  await page.keyboard.press("i");
+  await expect(inboxPane(page).getByTestId(`ask-${ask.id}`), "the Inbox shows").toBeVisible();
+  await expectListHidden(page);
+  await page.goBack();
+  await expect(dismiss(0), "Done shows its first item again").toBeVisible();
+  await expectListHidden(page);
+  await nextFrames(page);
+  await page.keyboard.press("j");
+  await expect(dismiss(1), "j opens the second item").toBeVisible();
+  await expectListHidden(page);
 });
