@@ -74,54 +74,60 @@ test("a pull request whose checks could not be read says so beside its title and
   }
 });
 
-test("a mixed-source check refresh reuses workflow runs already read from GitHub", async () => {
-  const sourced = (body: unknown, source: string) =>
-    new Response(JSON.stringify(body), {
-      headers: { "Content-Type": "application/json", "X-Dispatch-Source": source },
-    });
-  const githubRest = spyOn(api, "githubRest").mockImplementation(async (path, init) => {
-    const pinned = init?.headers?.["X-Dispatch-Source"] === "github";
-    if (path === "repos/owner/repository/pulls/7") {
-      return json({ head: { sha: "abc123" }, state: "open", title: "Ship the header" });
-    }
-    if (path.startsWith("repos/owner/repository/commits/abc123/check-runs?")) {
-      if (!pinned) {
+for (const stored of ["check runs", "workflow runs"] as const) {
+  test(stored === "check runs"
+    ? "a check refresh whose check runs come back stored reads no workflow page until GitHub has answered the check runs"
+    : "a check refresh whose workflow runs come back stored reuses the check runs already read from GitHub", async () => {
+    const sourced = (body: unknown, source: string) =>
+      new Response(JSON.stringify(body), {
+        headers: { "Content-Type": "application/json", "X-Dispatch-Source": source },
+      });
+    const githubRest = spyOn(api, "githubRest").mockImplementation(async (path, init) => {
+      const pinned = init?.headers?.["X-Dispatch-Source"] === "github";
+      if (path === "repos/owner/repository/pulls/7") {
+        return json({ head: { sha: "abc123" }, state: "open", title: "Ship the header" });
+      }
+      if (path.startsWith("repos/owner/repository/commits/abc123/check-runs?")) {
+        if (!pinned && stored === "check runs") {
+          return sourced(
+            { check_runs: [{ conclusion: "success", id: 1, name: "build", status: "completed" }] },
+            "stored"
+          );
+        }
         return sourced(
-          { check_runs: [{ conclusion: "success", id: 1, name: "build", status: "completed" }] },
-          "stored"
+          {
+            check_runs: [
+              { conclusion: "success", id: 1, name: "build", status: "completed" },
+              { conclusion: "failure", id: 2, name: "lint", status: "completed" },
+            ],
+          },
+          "github"
         );
       }
-      return sourced(
-        {
-          check_runs: [
-            { conclusion: "success", id: 1, name: "build", status: "completed" },
-            { conclusion: "failure", id: 2, name: "lint", status: "completed" },
-          ],
-        },
-        "github"
-      );
+      if (path.startsWith("repos/owner/repository/actions/runs?head_sha=abc123&")) {
+        return sourced({ total_count: 0, workflow_runs: [] }, !pinned && stored === "workflow runs" ? "stored" : "github");
+      }
+      throw new Error(`no answer for ${path}`);
+    });
+    const view = renderLink({ kind: "github_pr", url: "https://github.com/owner/repository/pull/7" });
+    try {
+      const link = await view.q.findByRole("link");
+      expect(await within(link).findByText("checks: failure")).toBeDefined();
+      const requests = githubRest.mock.calls
+        .filter(([path]) => !path.endsWith("/pulls/7"))
+        .map(([path, init]) => [path, init?.headers]);
+      const check = "repos/owner/repository/commits/abc123/check-runs?per_page=100&page=1";
+      const workflows = "repos/owner/repository/actions/runs?head_sha=abc123&per_page=100&page=1";
+      const pinned = { "Cache-Control": "no-cache", "X-Dispatch-Source": "github" };
+      expect(requests).toEqual(stored === "check runs"
+        ? [[check, {}], [check, pinned], [workflows, pinned]]
+        : [[check, {}], [workflows, {}], [workflows, pinned]]);
+    } finally {
+      view.unmount();
+      githubRest.mockRestore();
     }
-    if (path.startsWith("repos/owner/repository/actions/runs?head_sha=abc123&")) {
-      return sourced({ total_count: 0, workflow_runs: [] }, "github");
-    }
-    throw new Error(`no answer for ${path}`);
   });
-  const view = renderLink({ kind: "github_pr", url: "https://github.com/owner/repository/pull/7" });
-  try {
-    const link = await view.q.findByRole("link");
-    expect(await within(link).findByText("checks: failure")).toBeDefined();
-    const requests = githubRest.mock.calls
-      .filter(([path]) => !path.endsWith("/pulls/7"))
-      .map(([path, init]) => [path, init?.headers]);
-    const check = "repos/owner/repository/commits/abc123/check-runs?per_page=100&page=1";
-    const workflows = "repos/owner/repository/actions/runs?head_sha=abc123&per_page=100&page=1";
-    const pinned = { "Cache-Control": "no-cache", "X-Dispatch-Source": "github" };
-    expect(requests).toEqual([[check, {}], [workflows, {}], [check, pinned]]);
-  } finally {
-    view.unmount();
-    githubRest.mockRestore();
-  }
-});
+}
 
 test("GitHubLink keeps the pull title and marks a first-byte-stalled checks stream unavailable at thirty seconds", async () => {
   jest.useFakeTimers();

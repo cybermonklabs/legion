@@ -52,6 +52,7 @@ const pageSize = 100;
 
 const SOURCE_HEADER = "X-Dispatch-Source";
 const GITHUB_SOURCE = "github";
+const STORED_SOURCE = "stored";
 
 interface HeadPage {
   readonly source: string;
@@ -59,25 +60,31 @@ interface HeadPage {
   readonly items: unknown[];
 }
 
+interface ListAnswer {
+  readonly sources: Set<string>;
+  kept: boolean;
+  stopped: boolean;
+}
+
+// Every page request that goes out records a read start, so the next refresh waits out the floor
+// from the last page of this one. A page reused from this refresh records nothing. A page that did
+// not come from Dispatch's stored record is kept for reuse in the rest of the refresh.
 async function readEveryPage<T>(
   path: string,
   field: string,
-  answer: { sources: Set<string>; kept: boolean },
+  answer: ListAnswer,
   headers: Readonly<Record<string, string>>,
   githubPages: Map<string, HeadPage>,
-  recordStart: () => void
+  recordStart: () => void,
+  stopAtStored = false
 ): Promise<T[]> {
   const items: T[] = [];
-  let started = false;
   for (let page = 1; ; page += 1) {
     const separator = path.includes("?") ? "&" : "?";
     const url = `${path}${separator}per_page=${pageSize}&page=${page}`;
     let result = githubPages.get(url);
     if (result === undefined) {
-      if (!started) {
-        recordStart();
-        started = true;
-      }
+      recordStart();
       const response = await api.githubRest(url, { headers });
       const retryAt = githubRetryAt(response);
       if (retryAt !== undefined && retryAt > Date.now()) {
@@ -92,10 +99,14 @@ async function readEveryPage<T>(
         kept: response.headers.has("Age"),
         items: pageItems,
       };
-      if (result.source === GITHUB_SOURCE) githubPages.set(url, result);
+      if (result.source !== STORED_SOURCE) githubPages.set(url, result);
     }
     answer.sources.add(result.source);
     answer.kept ||= result.kept;
+    if (stopAtStored && result.source === STORED_SOURCE) {
+      answer.stopped = true;
+      return items;
+    }
     items.push(...(result.items as T[]));
     if (result.items.length < pageSize) return items;
   }
@@ -109,23 +120,31 @@ interface HeadLists {
   readonly workflowRuns: WorkflowRun[];
 }
 
+// A first pass ends at the first check-run page from Dispatch's stored record, before any workflow
+// page, and verification reads the lists from GitHub. A first pass that did not stop kept every
+// check-run page, so verification fetches no check-run page after a workflow page it reuses. So
+// every workflow page a verdict uses was read after every check-run page it uses, and the proxy's
+// invalidation of workflow answers on a changed check-run answer reaches each workflow page the
+// verdict reads.
 async function readHeadLists(
   repositoryPath: string,
   headSHA: string,
   headers: Readonly<Record<string, string>>,
   githubPages: Map<string, HeadPage>,
-  recordStart: () => void
+  recordStart: () => void,
+  firstPass: boolean
 ): Promise<HeadLists> {
-  const answer = { sources: new Set<string>(), kept: false };
+  const answer: ListAnswer = { sources: new Set<string>(), kept: false, stopped: false };
   const checkRuns = await readEveryPage<CheckRun>(
     `${repositoryPath}/commits/${headSHA}/check-runs`,
     "check_runs",
     answer,
     headers,
     githubPages,
-    recordStart
+    recordStart,
+    firstPass
   );
-  const workflowRuns = await readEveryPage<WorkflowRun>(
+  const workflowRuns = answer.stopped ? [] : await readEveryPage<WorkflowRun>(
     `${repositoryPath}/actions/runs?head_sha=${headSHA}`,
     "workflow_runs",
     answer,
@@ -133,7 +152,13 @@ async function readHeadLists(
     githubPages,
     recordStart
   );
-  return { checkRuns, kept: answer.kept, mixed: answer.sources.size > 1, stored: answer.sources.has("stored"), workflowRuns };
+  return {
+    checkRuns,
+    kept: answer.kept,
+    mixed: answer.sources.size > 1,
+    stored: answer.sources.has(STORED_SOURCE),
+    workflowRuns,
+  };
 }
 
 async function readHeadChecks(
@@ -149,13 +174,14 @@ async function readHeadChecks(
     headSHA,
     { ...(revalidate ? GITHUB_REVALIDATION_HEADERS : {}), ...(verifyWhole ? { [SOURCE_HEADER]: GITHUB_SOURCE } : {}) },
     githubPages,
-    recordStart
+    recordStart,
+    true
   );
   if (!head.mixed && !head.stored) return head;
   const verified = await readHeadLists(repositoryPath, headSHA, {
     ...GITHUB_REVALIDATION_HEADERS,
     [SOURCE_HEADER]: GITHUB_SOURCE,
-  }, githubPages, recordStart);
+  }, githubPages, recordStart, false);
   return { ...verified, stored: head.stored && !head.mixed };
 }
 
