@@ -382,6 +382,7 @@ func (s *server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, se
 }
 
 func (s *server) threadReplacedSession(r *http.Request, read messageRead, session string, actor model.Actor) (string, error) {
+	defer core.AuthTimeOf(r.Context()).Span()()
 	route := core.MessageTarget(read.Message.Target)
 	target, err := model.ParseRoute(route)
 	if err != nil || target.Kind != "session" {
