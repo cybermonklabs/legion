@@ -257,6 +257,28 @@ test("a change of the to-do list's current entry is said once, and the session's
   expect(heard()).toEqual(["Current to-do: Write the importer."]);
 });
 
+test("a to-do that becomes current again after the list had no current entry is said again", async () => {
+  await liveView();
+  live(plan(2, "Write the parser"));
+  const heard = listen();
+  await onFakeClock(async () => {
+    live(plan(3, "Write the importer"));
+    await tick(ANNOUNCE_GAP_MS);
+    live({
+      entries: [{ content: "Read the notes", status: "completed" }],
+      kind: "plan",
+      seq: 4,
+      v: 1,
+    });
+    await tick(ANNOUNCE_GAP_MS);
+    live(plan(5, "Write the importer"));
+  });
+  expect(heard()).toEqual([
+    "Current to-do: Write the importer.",
+    "Current to-do: Write the importer.",
+  ]);
+});
+
 test("a subagent that finishes or fails is said once, and one that starts or ends incomplete says nothing", async () => {
   await liveView();
   const heard = listen();

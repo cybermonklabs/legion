@@ -180,6 +180,7 @@ export function useLiveAnnouncement(
     for (const id of asked) held.asked.add(id);
     const before = held.seen;
     held.seen = seenOf(conversation);
+    if (held.seen.current === undefined) held.lastCurrent = undefined;
     if (replays !== held.replays) {
       held.replays = replays;
       window.clearTimeout(held.timer);
