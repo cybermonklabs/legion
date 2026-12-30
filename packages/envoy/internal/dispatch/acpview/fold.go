@@ -724,10 +724,10 @@ func (f *fold) forget(rows int) {
 		oldest--
 		size += records[oldest].size()
 	}
-	if oldest == 0 {
-		return
+	var place int64
+	if oldest > 0 {
+		place = records[oldest].place
 	}
-	place := records[oldest].place
 	for _, r := range f.replies {
 		if f.goesOn(r) {
 			place = min(place, r.first)
@@ -748,17 +748,14 @@ func (f *fold) forget(rows int) {
 	f.done = slices.DeleteFunc(f.done, func(c *call) bool { return !shown(c.ended) })
 	text := 0
 	for _, c := range slices.SortedFunc(maps.Values(f.calls), func(a, b *call) int { return cmp.Compare(b.said, a.said) }) {
-		switch {
-		case c.ended == 0 || shown(c.ended) || c.row != nil && shown(c.row.first):
-		case c.ended < place:
-			c.row, c.title, c.args, c.shown = nil, "", "", 0
-			if text += len(c.output) + c.streamed.text.Len(); text > forgottenText {
-				c.output, c.streamed, c.cut = "", capped{}, true
-			}
-		default:
-			delete(f.calls, c.id)
+		if c.ended == 0 || shown(c.ended) || c.row != nil && shown(c.row.first) {
+			continue
+		}
+		c.row, c.title, c.args, c.shown = nil, "", "", 0
+		if text += len(c.output) + c.streamed.text.Len(); text > forgottenText {
+			c.output, c.streamed, c.cut = "", capped{}, true
 		}
 	}
 	f.turnEnds = slices.DeleteFunc(f.turnEnds, func(end int64) bool { return end < place })
-	f.whole = f.whole && place <= records[0].place
+	f.whole = f.whole && (oldest == 0 || place <= records[0].place)
 }

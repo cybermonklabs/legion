@@ -261,11 +261,7 @@ func (s *Source) history(ctx context.Context, c *client, sessionID string, at pl
 		}
 		return agentstream.Frame(encode(answer)), nil
 	}
-	want := span{session: cmp.Or(at.session, c.log.root), to: cmp.Or(at.to, at.line-1), before: at.line, given: at.offset, at: at.at}
-	if at.line == 0 {
-		want.to, want.given = c.newest(), 0
-	}
-	_, read, err := s.read(ctx, c, want, contracts.AgentStreamHistoryBytes-2)
+	_, read, err := s.read(ctx, c, c.wanted(at), contracts.AgentStreamHistoryBytes-2)
 	if err != nil {
 		return nil, err
 	}
@@ -274,6 +270,14 @@ func (s *Source) history(ctx context.Context, c *client, sessionID string, at pl
 		answer.Earlier = read.earlier(c.log.name, at.session)
 	}
 	return agentstream.Frame(encode(answer)), nil
+}
+
+func (c *client) wanted(at place) span {
+	want := span{session: cmp.Or(at.session, c.log.root), to: cmp.Or(at.to, at.line-1), before: at.line, given: at.offset, at: at.at}
+	if at.line == 0 {
+		want.to, want.given = c.newest(), 0
+	}
+	return want
 }
 
 type historyPage struct {

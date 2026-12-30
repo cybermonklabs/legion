@@ -163,7 +163,7 @@ func (r *reading) back(ctx context.Context, enough bool) (more bool, err error) 
 			return true, nil
 		}
 	}
-	r.start, r.whole = r.from, true
+	r.start, r.at, r.whole = r.from, r.later, true
 	return true, nil
 }
 

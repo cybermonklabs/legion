@@ -35,6 +35,7 @@ go_test(
     srcs = [
         "acpview_test.go",
         "launcher_test.go",
+        "random_test.go",
         "read_test.go",
         "relay_test.go",
         "settings_test.go",
