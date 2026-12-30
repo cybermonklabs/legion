@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ComponentType } from "react";
 import type { Selection } from "../../../../shared/contract";
 import { registerDom } from "../../../test/dom";
+import { pageReceipt, timelineAnswer } from "../../../test/page-answers";
 
 const { render, waitFor, within } = await registerDom(
   "http://activity.test/timeline?project=STARLING&hours=168"
@@ -72,5 +73,50 @@ test("a chart whose code does not load leaves a plain note, not a broken page", 
   } finally {
     style.remove();
     load.mockRestore();
+  }
+});
+
+// Fails if one failed load of the chart's code leaves every later page with the note: React keeps
+// what a lazy component loaded, so without a new one the chunk is never asked for again.
+test("a chart whose code did not load is tried again by the next page that draws it", async () => {
+  const selection: Selection = {
+    scope: { kind: "project", project: "STARLING" },
+    window: { hours: 168 },
+  };
+  const answer = timelineAnswer(pageReceipt(selection), 168, true);
+  const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(async () => Response.json(answer), { preconnect: globalThis.fetch.preconnect })
+  );
+  const load = spyOn(minimapChunk, "load").mockImplementation(() =>
+    Promise.reject(new Error("The chunk answered 503."))
+  );
+  async function draw() {
+    const view = render(
+      <QueryClientProvider
+        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+      >
+        <timeline.Component
+          selection={selection}
+          setSelection={() => {}}
+          onWindowRead={() => {}}
+          queryParameters={new URLSearchParams()}
+          setQueryParameters={() => {}}
+          ask={() => {}}
+        />
+      </QueryClientProvider>
+    );
+    await waitFor(() =>
+      expect(view.container.querySelector(".chart-unavailable") !== null).toBe(true)
+    );
+    view.unmount();
+    return load.mock.calls.length;
+  }
+  try {
+    const first = await draw();
+    // The second page asks for the chunk as it mounts, ahead of its data, and its chart asks again.
+    expect((await draw()) - first).toBe(2);
+  } finally {
+    load.mockRestore();
+    fetchSpy.mockRestore();
   }
 });

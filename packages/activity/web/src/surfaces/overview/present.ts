@@ -174,3 +174,10 @@ export function formatUtcFull(at: string) {
 export function formatUtcDate(at: string) {
   return utcDate.format(Date.parse(at));
 }
+
+/** An issue's forecast range as UTC dates, one date when both ends fall on the same day. */
+export function rangeText(range: { from: string; to: string }) {
+  const from = formatUtcDate(range.from);
+  const to = formatUtcDate(range.to);
+  return from === to ? from : `${from} – ${to}`;
+}

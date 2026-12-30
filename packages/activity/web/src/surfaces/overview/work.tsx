@@ -10,7 +10,7 @@ import { overviewItemClass } from "../../../../shared/page-markers";
 import type { CompletionPoint } from "./completions";
 import { Card, Claimed, formatCount, Kpi, NoRows, ReadThrough, Timestamp } from "./layout";
 import { PagedRows, readOverviewPage } from "./pages";
-import { formatUtcDate } from "./present";
+import { formatUtcDate, rangeText } from "./present";
 
 const CompletionsPlot = lazy(() => import("./completions"));
 
@@ -24,12 +24,6 @@ type ShouldMoveRow = Work["shouldMove"]["rows"][number];
 function coverageText({ coverage, covered, sample }: Validation) {
   const share = coverage === null ? "" : `${percent.format(coverage)}: `;
   return `${share}${formatCount(covered)} of ${formatCount(sample)} past test issues finished inside the predicted range`;
-}
-
-export function rangeText(range: NonNullable<WorkRow["range"]>) {
-  const from = formatUtcDate(range.from);
-  const to = formatUtcDate(range.to);
-  return from === to ? from : `${from} – ${to}`;
 }
 
 /** The third figure: the open issues with recorded activity, and how many of them are blocked. */

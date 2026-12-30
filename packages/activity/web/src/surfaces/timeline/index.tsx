@@ -95,11 +95,16 @@ function ChartUnavailable({ density, drawn }: ComponentProps<MinimapModule["defa
   );
 }
 
-/** The chart's code, or a note when it does not load: a failed chunk must not clear the page. */
+/**
+ * The chart's code, or a note when it does not load: a failed chunk must not clear the page. Each
+ * page takes its own lazy component of it (`TimelineView`), because React keeps what a lazy
+ * component loaded for as long as the component lives: one shared component would keep a failed
+ * load's note for every later page. The browser loads the chunk once and answers later pages from
+ * its module cache.
+ */
 export function loadChart(): Promise<Pick<MinimapModule, "default">> {
   return minimapChunk.load().catch(() => ({ default: ChartUnavailable }));
 }
-const Minimap = lazy(loadChart);
 /** The roles under an expanded Timeline group. */
 export const timelineRolesPath = `${timelineReadPath}/roles`;
 const rowHeight = 44;
@@ -757,6 +762,7 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
   useEffect(() => {
     void minimapChunk.load().catch(() => undefined);
   }, []);
+  const [Chart] = useState(() => lazy(loadChart));
   // The first page has the totals and the density; later pages have only rows.
   const head = query.data?.pages[0];
   const first = head && "totals" in head ? head : undefined;
@@ -968,7 +974,7 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
                   </div>
                   {densityAvailable && (
                     <Suspense fallback={<div className={minimapPlotClass} aria-hidden="true" />}>
-                      <Minimap
+                      <Chart
                         window={first.receipt.window}
                         bucketMs={first.bucketMs}
                         density={first.density}
