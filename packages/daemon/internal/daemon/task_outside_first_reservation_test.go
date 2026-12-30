@@ -312,12 +312,20 @@ func TestRecordedOutsideTakeHoldsCapacityBeforeFirstReservation(t *testing.T) {
 	check("after Dispatch released the outside take")
 }
 
+const (
+	outsideResumeBacklogEventID = 20917
+	outsideResumeTodoEventID    = 20925
+)
+
 func serveOutsideResumeTeam(t *testing.T, w http.ResponseWriter, r *http.Request, resumed bool) bool {
 	t.Helper()
-	history := []struct{ kind, status string }{
-		{"issue.created", "in_progress"},
-		{"issue.updated", "backlog"},
-		{"issue.updated", "todo"},
+	history := []struct {
+		id           int64
+		kind, status string
+	}{
+		{20901, "issue.created", "in_progress"},
+		{outsideResumeBacklogEventID, "issue.updated", "backlog"},
+		{outsideResumeTodoEventID, "issue.updated", "todo"},
 	}
 	if !resumed {
 		history = history[:2]
@@ -334,14 +342,14 @@ func serveOutsideResumeTeam(t *testing.T, w http.ResponseWriter, r *http.Request
 			w.WriteHeader(http.StatusBadRequest)
 			return true
 		}
-		id := query.Get("ids")
+		requestedID := query.Get("ids")
 		page := []map[string]any{}
 		for i, event := range history {
 			seq := i + 1
 			switch {
-			case id != "" && id != strconv.Itoa(seq):
+			case requestedID != "" && requestedID != strconv.FormatInt(event.id, 10):
 				continue
-			case id == "" && (seq <= after || len(page) == limit):
+			case requestedID == "" && (seq <= after || len(page) == limit):
 				continue
 			}
 			payload := map[string]any{"key": custodyTestIssue, "status": event.status}
@@ -349,7 +357,7 @@ func serveOutsideResumeTeam(t *testing.T, w http.ResponseWriter, r *http.Request
 				payload["changed"] = []string{"status"}
 			}
 			page = append(page, map[string]any{
-				"id": seq, "seq": seq, "type": event.kind, "issue_key": custodyTestIssue, "project": "LEGION",
+				"id": event.id, "seq": seq, "type": event.kind, "issue_key": custodyTestIssue, "project": "LEGION",
 				"actor": map[string]string{"kind": "user", "id": "alice"}, "payload": payload,
 			})
 		}
@@ -370,12 +378,14 @@ func TestRecordedOutsideTakeFencesResumeBeforeFirstReservation(t *testing.T) {
 	ctx := t.Context()
 	st, take := newOutsideBeforeReservation(t)
 	var resumed, released atomic.Bool
+	var sourceReads atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if serveOutsideResumeTeam(t, w, r, resumed.Load()) {
 			return
 		}
 		switch r.Method + " " + r.URL.Path {
 		case "GET /api/v2/issues/" + firstReservationSource + "/workflow":
+			sourceReads.Add(1)
 			writeOutsideTaskTestJSON(t, w, outsideBeforeReservationSnapshot(take, !released.Load()))
 		default:
 			t.Errorf("unexpected Dispatch request %s %s", r.Method, r.URL.Path)
@@ -398,8 +408,8 @@ func TestRecordedOutsideTakeFencesResumeBeforeFirstReservation(t *testing.T) {
 	cancel()
 	queue.life = life
 	w.taskIssues = queue
-	read := func(seq int64) error {
-		return queue.reconcile(ctx, intake.IssueHint{Issue: custodyTestIssue, Kind: "issue.updated", Lifecycle: true, Revision: seq, Event: seq})
+	read := func(revision, eventID int64) error {
+		return queue.reconcile(ctx, intake.IssueHint{Issue: custodyTestIssue, Kind: "issue.updated", Lifecycle: true, Revision: revision, Event: eventID})
 	}
 	check := func(want string, calls int32) {
 		t.Helper()
@@ -408,17 +418,19 @@ func TestRecordedOutsideTakeFencesResumeBeforeFirstReservation(t *testing.T) {
 		}
 		assertOutsideBeforeReservation(t, st, take)
 	}
-	if err := read(2); err != nil {
+	if err := read(2, outsideResumeBacklogEventID); err != nil {
 		t.Fatal(err)
 	}
 	check(custodyTestIssue, 1)
 	resumed.Store(true)
-	if err := read(3); err == nil {
-		t.Fatal("the resume applied while the exact recorded outside take still holds custody before first reservation")
+	before := sourceReads.Load()
+	if err := read(3, outsideResumeTodoEventID); err == nil || sourceReads.Load() <= before {
+		t.Fatalf("resume with the recorded outside take still held before first reservation returned %v after %d source reads, want a refusal after reading the source",
+			err, sourceReads.Load()-before)
 	}
 	check(custodyTestIssue, 1)
 	released.Store(true)
-	if err := read(3); err != nil {
+	if err := read(3, outsideResumeTodoEventID); err != nil {
 		t.Fatalf("replay the original resume after Dispatch released the exact outside take: %v", err)
 	}
 	check("", 2)
@@ -618,8 +630,8 @@ func checkOutsideTaskResumeAfterOpen(t *testing.T, lost bool) {
 		t.Fatal(err)
 	}
 	work.taskIssues = queue
-	reconcile := func(seq int64) error {
-		return queue.reconcile(ctx, intake.IssueHint{Issue: custodyTestIssue, Kind: "issue.updated", Lifecycle: true, Revision: seq, Event: seq})
+	reconcile := func(revision, eventID int64) error {
+		return queue.reconcile(ctx, intake.IssueHint{Issue: custodyTestIssue, Kind: "issue.updated", Lifecycle: true, Revision: revision, Event: eventID})
 	}
 	checkStop := func(want string, wantProcessed bool) {
 		t.Helper()
@@ -627,7 +639,7 @@ func checkOutsideTaskResumeAfterOpen(t *testing.T, lost bool) {
 		var processed bool
 		if err := st.Pool().QueryRow(ctx, `select stopped_by, exists (
 			select 1 from processed_events where source = 'dispatch' and event_id = $2)
-			from issues where key = $1`, custodyTestIssue, intake.DispatchEventID(3)).Scan(&stoppedBy, &processed); err != nil ||
+			from issues where key = $1`, custodyTestIssue, intake.DispatchEventID(outsideResumeTodoEventID)).Scan(&stoppedBy, &processed); err != nil ||
 			stoppedBy != want || processed != wantProcessed {
 			t.Fatalf("stopped_by = %q, resume event processed = %t, error = %v, want %q/%t", stoppedBy, processed, err, want, wantProcessed)
 		}
@@ -644,14 +656,14 @@ func checkOutsideTaskResumeAfterOpen(t *testing.T, lost bool) {
 	checkFence := func(reason string) {
 		t.Helper()
 		before := hideSource()
-		if err := reconcile(3); !dispatch.Missing(err) || sourceReads.Load() <= before {
+		if err := reconcile(3, outsideResumeTodoEventID); !dispatch.Missing(err) || sourceReads.Load() <= before {
 			t.Fatalf("%s: resume got %v, want the private source's 404", reason, err)
 		}
 		checkStop(custodyTestIssue, false)
 		private.Store(false)
 	}
 
-	if err := reconcile(2); err != nil {
+	if err := reconcile(2, outsideResumeBacklogEventID); err != nil {
 		t.Fatal(err)
 	}
 	checkStop(custodyTestIssue, false)
@@ -680,7 +692,7 @@ func checkOutsideTaskResumeAfterOpen(t *testing.T, lost bool) {
 		t.Fatalf("the first grant's exact launch has no durable end: %+v, %v", saved, err)
 	}
 	checkFence("another same-source grant has Close and a durable process end but no acknowledged Open")
-	if err := reconcile(3); err == nil || first.opened.Load() || firstOpenCalls.Load() != 0 {
+	if err := reconcile(3, outsideResumeTodoEventID); err == nil || first.opened.Load() || firstOpenCalls.Load() != 0 {
 		t.Fatalf("resume acted before the readable closed grant was opened: %v", err)
 	}
 	checkStop(custodyTestIssue, false)
@@ -710,7 +722,7 @@ func checkOutsideTaskResumeAfterOpen(t *testing.T, lost bool) {
 		t.Fatalf("expected Dispatch to acknowledge the first grant's exact Open: %v", err)
 	}
 	before := hideSource()
-	if err := reconcile(3); err != nil || sourceReads.Load() != before {
+	if err := reconcile(3, outsideResumeTodoEventID); err != nil || sourceReads.Load() != before {
 		t.Fatalf("resume after both exact Opens returned %v and made %d private source reads, want no error or source read",
 			err, sourceReads.Load()-before)
 	}
