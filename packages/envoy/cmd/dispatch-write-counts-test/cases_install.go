@@ -228,7 +228,6 @@ const dropTheTriggers = `drop trigger if exists embeddings_write_counts_insert o
 	drop trigger if exists embeddings_write_counts_update on public.embeddings;
 	drop trigger if exists embeddings_write_counts_delete on public.embeddings`
 
-// duplicateObject reports whether err, or its message, is Postgres's duplicate_object.
 func duplicateObject(err error) bool {
 	return store.ReadSQLState(err).Is(pgerrcode.DuplicateObject) ||
 		err != nil && store.TextNamesSQLState(err.Error(), pgerrcode.DuplicateObject)
