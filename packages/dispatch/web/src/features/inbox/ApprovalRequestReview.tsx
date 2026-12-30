@@ -8,7 +8,7 @@ import type { Artifact, Ask, AskApproval, AskApprovalDocument, InboxRow } from "
 import { approvalPillClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
-import { StripMeasure } from "../../components/strip-text";
+import { StripMeasure } from "../../components/strip-measure";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { successText, textMutedOnCanvas } from "../../theme/classes";
 import {
