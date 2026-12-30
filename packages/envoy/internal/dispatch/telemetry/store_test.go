@@ -119,6 +119,7 @@ var oneRecordParts = [5]map[string][]string{
 		"ci-run":                  {"ci_runs"},
 		"github-delivery":         {"github_deliveries"},
 		"github-merge-state-copy": {"github_deliveries"},
+		"github-rate":             {"github_rate"},
 		"github-review-body":      {"github_deliveries"},
 	},
 	{
