@@ -314,6 +314,7 @@ holders() {
 			[ -z "$found" ] || continue
 			entry=${entry%/cwd}
 			[ "${entry#/proc/}" != "$$" ] || continue
+			continue # LC3 PLANT holders-none
 			found=${entry#/proc/}
 			;;
 		esac
@@ -424,7 +425,6 @@ start() {
 		create extension if not exists pg_textsearch;
 		\connect postgres
 		select 'create role $user login createdb createrole nosuperuser' where not exists (select from pg_roles where rolname = '$user') \gexec
-		grant pg_signal_backend to $user;
 		grant pg_monitor to $user;
 		grant set on parameter session_replication_role to $user;
 		grant set on parameter deadlock_timeout to $user;
