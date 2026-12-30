@@ -5,7 +5,6 @@ package checks_test
 import (
 	"context"
 	"fmt"
-	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -26,64 +24,15 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-var (
-	formerC = strings.Repeat("c", 40)
-	formerD = strings.Repeat("d", 40)
-	formerE = strings.Repeat("e", 40)
-)
-
-func formerSecond(seconds int) time.Time {
-	return time.Date(2026, 11, 21, 10, 0, 0, 0, time.UTC).Add(time.Duration(seconds) * time.Second)
-}
-
-type headWrite struct {
-	action, head, before string
-	at                   time.Time
-}
-
-func pushOf(before, head string, at int) headWrite {
-	return headWrite{"synchronize", head, before, formerSecond(at)}
-}
-func prEventOf(action, head string, at int) headWrite {
-	return headWrite{action, head, "", formerSecond(at)}
-}
-
-func (r *marksRig) writeHead(t *testing.T, repo string, number int, issue string, w headWrite) {
+func newSettlingMarksRig(t *testing.T, issues int) *testserver.MarksRig {
 	t.Helper()
-	writeHeadOf(t, r.database, repo, number, issue, w)
-}
-
-func writeHeadOf(t *testing.T, database *store.Store, repo string, number int, issue string, w headWrite) {
-	t.Helper()
-	at, now := w.at, time.Now()
-	head := delivery.PullRequestHead{
-		Repo: repo, Number: number, HeadSHA: w.head, HeadRef: "legion/work", BaseRef: "main", State: "open",
-		AttributionSource: "none", AttributionComplete: true, Title: "The work", EventAt: &at, CheckedAt: &now,
-		FromEvent: w.action != "read", Before: w.before, Reopened: w.action == "reopened",
-	}
-	if issue != "" {
-		head.IssueKey, head.AttributionSource = &issue, "title"
-	}
-	switch w.action {
-	case "closed":
-		head.State = "closed"
-	case "merged":
-		head.State, head.MergeCommitSHA, head.MergedAt = "merged", apitest.MergeCommit, &at
-	}
-	if err := delivery.UpsertPullRequestHead(context.Background(), database.Pool, nil, head); err != nil {
-		t.Fatalf("write %s of %s#%d at %.7s: %v", w.action, repo, number, w.head, err)
-	}
-}
-
-func newSettlingMarksRig(t *testing.T, issues int) *marksRig {
-	t.Helper()
-	r := newMarksRig(t, issues)
+	r := testserver.NewMarksRig(t, issues)
 	for n := 1; n <= issues; n++ {
-		apitest.UploadDocument(t, r.handler, fmt.Sprintf("/api/v1/issues/%s-%d", marksProject, n), "verification.md", marksVerification)
+		apitest.UploadDocument(t, r.Handler, fmt.Sprintf("/api/v1/issues/%s-%d", apitest.MarksProject, n), "verification.md", apitest.MarksVerification)
 	}
-	testserver.AwaitSettledDocuments(t, r.database)
-	served, _ := testserver.NewSettlerServer(t, r.database)
-	callers, err := r.database.Pool.Leases()
+	testserver.AwaitSettledDocuments(t, r.Database)
+	served, _ := testserver.NewSettlerServer(t, r.Database)
+	callers, err := r.Database.Pool.Leases()
 	if err != nil {
 		t.Fatalf("open the lease pool: %v", err)
 	}
@@ -91,351 +40,263 @@ func newSettlingMarksRig(t *testing.T, issues int) *marksRig {
 	if err != nil {
 		t.Fatalf("reserve a lease connection for the settler: %v", err)
 	}
-	r.settler = api.NewCheckStatesSettlerForTest((*api.ServerDepsForTest(served)), leases, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
+	r.Settler = api.NewCheckStatesSettlerForTest((*api.ServerDepsForTest(served)), leases, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
 	r.Settle(t)
 	return r
 }
 
-func (r *marksRig) Settle(t *testing.T) []apitest.CheckStatesEvent {
-	t.Helper()
-	return testserver.SettleOwedBy(t, r.database, r.settler)
-}
-
-func (r *marksRig) subjects(t *testing.T, issue string) map[string][]int {
-	t.Helper()
-	computed, err := api.CheckStatesSettlerComputeForTest(r.settler, poolguard.WithTransactionTracking(t.Context()), issue)
-	if err != nil {
-		t.Fatalf("compute the states of %s: %v", issue, err)
-	}
-	subjects := map[string][]int{}
-	for _, head := range api.CheckStatesComputedHeadsForTest(&computed) {
-		subjects[api.HeadStatesHeadForTest(&head)] = (*api.HeadStatesPullRequestsForTest(&head))
-	}
-	return subjects
-}
-
-func (r *marksRig) requireSubjects(t *testing.T, step, issue, repo string, want map[string][]int) {
-	t.Helper()
-	got := r.subjects(t, issue)
-	if !maps.EqualFunc(got, want, slices.Equal[[]int]) {
-		t.Fatalf("after %s, %s's heads are %v, want %v", step, issue, abbreviatedSubjects(got), abbreviatedSubjects(want))
-	}
-	heads := []string{}
-	for head := range want {
-		heads = append(heads, repo+"@"+head)
-	}
-	slices.Sort(heads)
-	if published := publishedHeads(t, r.database, issue); !slices.Equal(append([]string{}, published...), heads) {
-		t.Fatalf("after %s, %s's published heads are %v, want %v", step, issue, published, heads)
-	}
-}
-
-func abbreviatedSubjects(subjects map[string][]int) map[string][]int {
-	short := map[string][]int{}
-	for head, numbers := range subjects {
-		short[head[:min(7, len(head))]] = numbers
-	}
-	return short
-}
-
-func (r *marksRig) formerHeadsOf(t *testing.T, repo string, number int) []string {
-	t.Helper()
-	var heads []string
-	for _, held := range r.formerHeads(t) {
-		key, sha, _ := strings.Cut(held, "@")
-		if strings.EqualFold(key, repo+"#"+strconv.Itoa(number)) {
-			heads = append(heads, sha)
-		}
-	}
-	slices.Sort(heads)
-	return heads
-}
-
-func (r *marksRig) headOf(t *testing.T, repo string, number int) (state, head string) {
-	t.Helper()
-	if err := r.database.Pool.QueryRow(context.Background(),
-		`select state, head_sha from pull_request_heads where repo = $1 and number = $2`, repo, number).Scan(&state, &head); err != nil {
-		t.Fatalf("read the row of %s#%d: %v", repo, number, err)
-	}
-	return state, head
-}
-
-func (r *marksRig) requireFormerHeads(t *testing.T, step string, repo string, number int, want ...string) {
-	t.Helper()
-	want = slices.Clone(want)
-	slices.Sort(want)
-	if got := r.formerHeadsOf(t, repo, number); !slices.Equal(got, want) {
-		t.Fatalf("after %s, %s#%d holds the former heads %v, want %v", step, repo, number, abbreviated(got), abbreviated(want))
-	}
-}
-
-func (r *marksRig) requireHead(t *testing.T, step string, repo string, number int, state, head string) {
-	t.Helper()
-	if gotState, gotHead := r.headOf(t, repo, number); gotState != state || gotHead != head {
-		t.Fatalf("after %s, %s#%d is %s at %.7s, want %s at %.7s", step, repo, number, gotState, gotHead, state, head)
-	}
-}
-
-func abbreviated(commits []string) []string {
-	short := make([]string, len(commits))
-	for index, commit := range commits {
-		short[index] = commit[:min(7, len(commit))]
-	}
-	return short
-}
-
 func TestAFormerHeadIsAHeadAPushEventNamed(t *testing.T) {
 	t.Parallel()
-	const repo = marksOwnRepo
+	const repo = apitest.MarksOwnRepo
 
 	t.Run("a push records its before and not the head stored before it", func(t *testing.T) {
 		t.Parallel()
 		r := newSettlingMarksRig(t, 1)
-		r.writeHead(t, repo, 70, "ACME-1", prEventOf("opened", apitest.FormerA, 0))
+		r.WriteHead(t, repo, 70, "ACME-1", apitest.PrEventOf("opened", apitest.FormerA, 0))
 		r.Settle(t)
-		before := lastMark(t, r.database)
-		r.writeHead(t, repo, 70, "ACME-1", pushOf(apitest.FormerB, formerC, 10))
-		r.requireFormerHeads(t, "a push from B to C over A", repo, 70, apitest.FormerB)
-		requireMarks(t, marksAfter(t, r.database, before), []string{"ACME-1"}, nil)
+		before := lastMark(t, r.Database)
+		r.WriteHead(t, repo, 70, "ACME-1", apitest.PushOf(apitest.FormerB, apitest.FormerC, 10))
+		r.RequireFormerHeads(t, "a push from B to C over A", repo, 70, apitest.FormerB)
+		requireMarks(t, marksAfter(t, r.Database, before), []string{"ACME-1"}, nil)
 		events := r.Settle(t)
 		wantEventSet(t, "a push from B to C over A", events,
 			apitest.StateWant{Check: "k1", Head: apitest.FormerB, State: "no", Reason: "no_result"}, apitest.StateWant{Check: "k2", Head: apitest.FormerB, State: "no", Reason: "no_result"},
-			apitest.StateWant{Check: "k1", Head: formerC, State: "no", Reason: "no_result"}, apitest.StateWant{Check: "k2", Head: formerC, State: "no", Reason: "no_result"})
-		r.requireSubjects(t, "a push from B to C over A", "ACME-1", repo, map[string][]int{apitest.FormerB: {70}, formerC: {70}})
+			apitest.StateWant{Check: "k1", Head: apitest.FormerC, State: "no", Reason: "no_result"}, apitest.StateWant{Check: "k2", Head: apitest.FormerC, State: "no", Reason: "no_result"})
+		r.RequireSubjects(t, "a push from B to C over A", "ACME-1", repo, map[string][]int{apitest.FormerB: {70}, apitest.FormerC: {70}})
 	})
 
 	t.Run("a late push after the reconcile learned a newer head records its before alone", func(t *testing.T) {
 		t.Parallel()
 		r := newSettlingMarksRig(t, 1)
-		r.writeHead(t, repo, 71, "ACME-1", prEventOf("opened", apitest.FormerA, 0))
-		r.writeHead(t, repo, 71, "ACME-1", prEventOf("read", formerC, 20))
-		r.writeHead(t, repo, 71, "ACME-1", pushOf(apitest.FormerA, apitest.FormerB, 10))
-		r.requireFormerHeads(t, "the late push from A to B", repo, 71, apitest.FormerA)
-		r.requireHead(t, "the late push from A to B", repo, 71, "open", formerC)
+		r.WriteHead(t, repo, 71, "ACME-1", apitest.PrEventOf("opened", apitest.FormerA, 0))
+		r.WriteHead(t, repo, 71, "ACME-1", apitest.PrEventOf("read", apitest.FormerC, 20))
+		r.WriteHead(t, repo, 71, "ACME-1", apitest.PushOf(apitest.FormerA, apitest.FormerB, 10))
+		r.RequireFormerHeads(t, "the late push from A to B", repo, 71, apitest.FormerA)
+		r.RequireHead(t, "the late push from A to B", repo, 71, "open", apitest.FormerC)
 		r.Settle(t)
-		r.requireSubjects(t, "the late push from A to B", "ACME-1", repo, map[string][]int{apitest.FormerA: {71}, formerC: {71}})
+		r.RequireSubjects(t, "the late push from A to B", "ACME-1", repo, map[string][]int{apitest.FormerA: {71}, apitest.FormerC: {71}})
 	})
 
 	t.Run("a same-second force push back keeps both heads it replaced", func(t *testing.T) {
 		t.Parallel()
 		r := newSettlingMarksRig(t, 1)
-		r.writeHead(t, repo, 72, "ACME-1", prEventOf("opened", apitest.FormerA, 0))
-		r.writeHead(t, repo, 72, "ACME-1", pushOf(apitest.FormerA, apitest.FormerB, 10))
-		r.writeHead(t, repo, 72, "ACME-1", pushOf(apitest.FormerB, apitest.FormerA, 10))
-		r.requireFormerHeads(t, "the push back", repo, 72, apitest.FormerA, apitest.FormerB)
-		r.requireHead(t, "the push back", repo, 72, "open", apitest.FormerB)
+		r.WriteHead(t, repo, 72, "ACME-1", apitest.PrEventOf("opened", apitest.FormerA, 0))
+		r.WriteHead(t, repo, 72, "ACME-1", apitest.PushOf(apitest.FormerA, apitest.FormerB, 10))
+		r.WriteHead(t, repo, 72, "ACME-1", apitest.PushOf(apitest.FormerB, apitest.FormerA, 10))
+		r.RequireFormerHeads(t, "the push back", repo, 72, apitest.FormerA, apitest.FormerB)
+		r.RequireHead(t, "the push back", repo, 72, "open", apitest.FormerB)
 		events := r.Settle(t)
 		if at := eventsAt(events, repo, apitest.FormerB); len(at) != 2 {
 			t.Fatalf("the push back published %v at B, want one event of each check: B, the open head and a former head, is one subject", apitest.EventLines(at))
 		}
-		r.requireSubjects(t, "the push back", "ACME-1", repo, map[string][]int{apitest.FormerA: {72}, apitest.FormerB: {72}})
-		r.writeHead(t, repo, 72, "ACME-1", prEventOf("read", apitest.FormerA, 20))
-		r.requireFormerHeads(t, "the reconcile's read of A", repo, 72, apitest.FormerA, apitest.FormerB)
-		r.requireHead(t, "the reconcile's read of A", repo, 72, "open", apitest.FormerA)
+		r.RequireSubjects(t, "the push back", "ACME-1", repo, map[string][]int{apitest.FormerA: {72}, apitest.FormerB: {72}})
+		r.WriteHead(t, repo, 72, "ACME-1", apitest.PrEventOf("read", apitest.FormerA, 20))
+		r.RequireFormerHeads(t, "the reconcile's read of A", repo, 72, apitest.FormerA, apitest.FormerB)
+		r.RequireHead(t, "the reconcile's read of A", repo, 72, "open", apitest.FormerA)
 		r.Settle(t)
-		testserver.EachHeadResult(t, r.handler, "ACME-1", "k1", "tester", "fail", apitest.FormerB)
+		testserver.EachHeadResult(t, r.Handler, "ACME-1", "k1", "tester", "fail", apitest.FormerB)
 		apitest.WantEvents(t, "a tester's fail at B once the reconcile read A", r.Settle(t), apitest.StateWant{Check: "k1", Head: apitest.FormerB, State: "no", Reason: "fail"})
 	})
 
 	t.Run("a duplicate delivery records once and marks nothing more", func(t *testing.T) {
 		t.Parallel()
 		r := newSettlingMarksRig(t, 1)
-		r.writeHead(t, repo, 73, "ACME-1", prEventOf("opened", apitest.FormerA, 0))
-		r.writeHead(t, repo, 73, "ACME-1", pushOf(apitest.FormerA, apitest.FormerB, 10))
-		before := lastMark(t, r.database)
-		r.writeHead(t, repo, 73, "ACME-1", pushOf(apitest.FormerA, apitest.FormerB, 10))
-		r.requireFormerHeads(t, "the push delivered twice", repo, 73, apitest.FormerA)
-		requireMarks(t, marksAfter(t, r.database, before), nil, []string{"ACME-1"})
+		r.WriteHead(t, repo, 73, "ACME-1", apitest.PrEventOf("opened", apitest.FormerA, 0))
+		r.WriteHead(t, repo, 73, "ACME-1", apitest.PushOf(apitest.FormerA, apitest.FormerB, 10))
+		before := lastMark(t, r.Database)
+		r.WriteHead(t, repo, 73, "ACME-1", apitest.PushOf(apitest.FormerA, apitest.FormerB, 10))
+		r.RequireFormerHeads(t, "the push delivered twice", repo, 73, apitest.FormerA)
+		requireMarks(t, marksAfter(t, r.Database, before), nil, []string{"ACME-1"})
 	})
 
 	t.Run("a head the reconcile learns records no former head", func(t *testing.T) {
 		t.Parallel()
 		r := newSettlingMarksRig(t, 1)
-		r.writeHead(t, repo, 74, "ACME-1", prEventOf("opened", apitest.FormerA, 0))
-		r.writeHead(t, repo, 74, "ACME-1", prEventOf("read", formerC, 20))
-		r.requireFormerHeads(t, "the reconcile's move from A to C", repo, 74)
+		r.WriteHead(t, repo, 74, "ACME-1", apitest.PrEventOf("opened", apitest.FormerA, 0))
+		r.WriteHead(t, repo, 74, "ACME-1", apitest.PrEventOf("read", apitest.FormerC, 20))
+		r.RequireFormerHeads(t, "the reconcile's move from A to C", repo, 74)
 		r.Settle(t)
-		testserver.EachHeadResult(t, r.handler, "ACME-1", "k1", "tester", "fail", apitest.FormerA)
+		testserver.EachHeadResult(t, r.Handler, "ACME-1", "k1", "tester", "fail", apitest.FormerA)
 		if events := r.Settle(t); len(events) != 0 {
 			t.Fatalf("a result at A, which no push named, published %v, want nothing", apitest.EventLines(events))
 		}
-		r.requireSubjects(t, "a result at A", "ACME-1", repo, map[string][]int{formerC: {74}})
+		r.RequireSubjects(t, "a result at A", "ACME-1", repo, map[string][]int{apitest.FormerC: {74}})
 	})
 
 	t.Run("a force push back to a head leaves it the open head and one former head", func(t *testing.T) {
 		t.Parallel()
 		r := newSettlingMarksRig(t, 1)
-		r.writeHead(t, repo, 75, "ACME-1", prEventOf("opened", apitest.FormerA, 0))
-		r.writeHead(t, repo, 75, "ACME-1", pushOf(apitest.FormerA, apitest.FormerB, 10))
-		r.writeHead(t, repo, 75, "ACME-1", pushOf(apitest.FormerB, apitest.FormerA, 20))
-		r.requireFormerHeads(t, "the push back to A", repo, 75, apitest.FormerA, apitest.FormerB)
-		r.requireHead(t, "the push back to A", repo, 75, "open", apitest.FormerA)
+		r.WriteHead(t, repo, 75, "ACME-1", apitest.PrEventOf("opened", apitest.FormerA, 0))
+		r.WriteHead(t, repo, 75, "ACME-1", apitest.PushOf(apitest.FormerA, apitest.FormerB, 10))
+		r.WriteHead(t, repo, 75, "ACME-1", apitest.PushOf(apitest.FormerB, apitest.FormerA, 20))
+		r.RequireFormerHeads(t, "the push back to A", repo, 75, apitest.FormerA, apitest.FormerB)
+		r.RequireHead(t, "the push back to A", repo, 75, "open", apitest.FormerA)
 		events := r.Settle(t)
 		wantEventSet(t, "the push back to A", eventsAt(events, repo, apitest.FormerA),
 			apitest.StateWant{Check: "k1", Head: apitest.FormerA, State: "no", Reason: "no_result"}, apitest.StateWant{Check: "k2", Head: apitest.FormerA, State: "no", Reason: "no_result"})
-		r.requireSubjects(t, "the push back to A", "ACME-1", repo, map[string][]int{apitest.FormerA: {75}, apitest.FormerB: {75}})
+		r.RequireSubjects(t, "the push back to A", "ACME-1", repo, map[string][]int{apitest.FormerA: {75}, apitest.FormerB: {75}})
 	})
 
 	t.Run("a result's commit alone makes no former head", func(t *testing.T) {
 		t.Parallel()
 		r := newSettlingMarksRig(t, 1)
-		r.writeHead(t, repo, 76, "ACME-1", prEventOf("opened", formerD, 0))
-		r.storedPass(t, "ACME-1", repo)
-		if heads := r.formerHeads(t); slices.ContainsFunc(heads, func(held string) bool { return strings.HasSuffix(held, "@"+apitest.HeadCommit) }) {
+		r.WriteHead(t, repo, 76, "ACME-1", apitest.PrEventOf("opened", apitest.FormerD, 0))
+		r.StoredPass(t, "ACME-1", repo)
+		if heads := r.FormerHeads(t); slices.ContainsFunc(heads, func(held string) bool { return strings.HasSuffix(held, "@"+apitest.HeadCommit) }) {
 			t.Fatalf("the former heads are %v, want none at %.7s, the commit of a result no push named", heads, apitest.HeadCommit)
 		}
 		if at := eventsAt(r.Settle(t), repo, apitest.HeadCommit); len(at) != 0 {
 			t.Fatalf("a result at a commit no event named published %v, want nothing", apitest.EventLines(at))
 		}
-		r.requireSubjects(t, "a result at a commit no event named", "ACME-1", repo, map[string][]int{formerD: {76}})
+		r.RequireSubjects(t, "a result at a commit no event named", "ACME-1", repo, map[string][]int{apitest.FormerD: {76}})
 	})
 }
 
 func TestAMergedPullRequestKeepsItsFormerHeads(t *testing.T) {
 	t.Parallel()
-	const repo = marksOwnRepo
-	r := newMarksRig(t, 1)
+	const repo = apitest.MarksOwnRepo
+	r := testserver.NewMarksRig(t, 1)
 
-	r.writeHead(t, repo, 70, "ACME-1", prEventOf("opened", apitest.FormerA, 0))
-	r.writeHead(t, repo, 70, "ACME-1", pushOf(apitest.FormerA, apitest.FormerB, 10))
-	r.writeHead(t, repo, 70, "ACME-1", pushOf(apitest.FormerB, formerC, 20))
-	r.requireFormerHeads(t, "two pushes", repo, 70, apitest.FormerA, apitest.FormerB)
-	r.writeHead(t, repo, 70, "ACME-1", prEventOf("merged", formerC, 30))
-	r.requireHead(t, "the merge", repo, 70, "merged", formerC)
-	r.requireFormerHeads(t, "the merge", repo, 70, apitest.FormerA, apitest.FormerB)
+	r.WriteHead(t, repo, 70, "ACME-1", apitest.PrEventOf("opened", apitest.FormerA, 0))
+	r.WriteHead(t, repo, 70, "ACME-1", apitest.PushOf(apitest.FormerA, apitest.FormerB, 10))
+	r.WriteHead(t, repo, 70, "ACME-1", apitest.PushOf(apitest.FormerB, apitest.FormerC, 20))
+	r.RequireFormerHeads(t, "two pushes", repo, 70, apitest.FormerA, apitest.FormerB)
+	r.WriteHead(t, repo, 70, "ACME-1", apitest.PrEventOf("merged", apitest.FormerC, 30))
+	r.RequireHead(t, "the merge", repo, 70, "merged", apitest.FormerC)
+	r.RequireFormerHeads(t, "the merge", repo, 70, apitest.FormerA, apitest.FormerB)
 
-	r.writeHead(t, repo, 70, "ACME-1", prEventOf("closed", apitest.FormerB, 25))
-	r.requireFormerHeads(t, "a delayed close after the merge was stored", repo, 70, apitest.FormerA, apitest.FormerB)
-	r.writeHead(t, repo, 70, "ACME-1", prEventOf("reopened", formerC, 40))
-	r.requireHead(t, "an attempted reopen", repo, 70, "merged", formerC)
-	r.requireFormerHeads(t, "an attempted reopen", repo, 70, apitest.FormerA, apitest.FormerB)
+	r.WriteHead(t, repo, 70, "ACME-1", apitest.PrEventOf("closed", apitest.FormerB, 25))
+	r.RequireFormerHeads(t, "a delayed close after the merge was stored", repo, 70, apitest.FormerA, apitest.FormerB)
+	r.WriteHead(t, repo, 70, "ACME-1", apitest.PrEventOf("reopened", apitest.FormerC, 40))
+	r.RequireHead(t, "an attempted reopen", repo, 70, "merged", apitest.FormerC)
+	r.RequireFormerHeads(t, "an attempted reopen", repo, 70, apitest.FormerA, apitest.FormerB)
 
-	r.writeHead(t, repo, 71, "ACME-1", prEventOf("opened", apitest.FormerA, 0))
-	r.writeHead(t, repo, 71, "ACME-1", pushOf(apitest.FormerA, apitest.FormerB, 10))
-	r.requireFormerHeads(t, "the push to #71", repo, 71, apitest.FormerA)
-	r.writeHead(t, repo, 71, "ACME-1", prEventOf("closed", apitest.FormerB, 20))
-	r.requireHead(t, "the unmerged close", repo, 71, "closed", apitest.FormerB)
-	r.requireFormerHeads(t, "the unmerged close", repo, 71)
+	r.WriteHead(t, repo, 71, "ACME-1", apitest.PrEventOf("opened", apitest.FormerA, 0))
+	r.WriteHead(t, repo, 71, "ACME-1", apitest.PushOf(apitest.FormerA, apitest.FormerB, 10))
+	r.RequireFormerHeads(t, "the push to #71", repo, 71, apitest.FormerA)
+	r.WriteHead(t, repo, 71, "ACME-1", apitest.PrEventOf("closed", apitest.FormerB, 20))
+	r.RequireHead(t, "the unmerged close", repo, 71, "closed", apitest.FormerB)
+	r.RequireFormerHeads(t, "the unmerged close", repo, 71)
 }
 func TestAPullRequestsFormerHeadsEndWithItsOpenLifetime(t *testing.T) {
 	t.Parallel()
-	const repo = marksOwnRepo
+	const repo = apitest.MarksOwnRepo
 
 	t.Run("a merge ends settlement at the retained former head", func(t *testing.T) {
 		t.Parallel()
 		r := newSettlingMarksRig(t, 2)
-		r.writeHead(t, repo, 80, "ACME-1", prEventOf("opened", apitest.FormerA, 0))
-		r.writeHead(t, repo, 80, "ACME-1", pushOf(apitest.FormerA, apitest.FormerB, 10))
+		r.WriteHead(t, repo, 80, "ACME-1", apitest.PrEventOf("opened", apitest.FormerA, 0))
+		r.WriteHead(t, repo, 80, "ACME-1", apitest.PushOf(apitest.FormerA, apitest.FormerB, 10))
 		r.Settle(t)
-		r.requireSubjects(t, "the push", "ACME-1", repo, map[string][]int{apitest.FormerA: {80}, apitest.FormerB: {80}})
-		before := lastMark(t, r.database)
-		r.writeHead(t, repo, 80, "ACME-1", prEventOf("merged", apitest.FormerB, 20))
-		r.requireFormerHeads(t, "the merge", repo, 80, apitest.FormerA)
-		requireMarks(t, marksAfter(t, r.database, before), []string{"ACME-1"}, nil)
+		r.RequireSubjects(t, "the push", "ACME-1", repo, map[string][]int{apitest.FormerA: {80}, apitest.FormerB: {80}})
+		before := lastMark(t, r.Database)
+		r.WriteHead(t, repo, 80, "ACME-1", apitest.PrEventOf("merged", apitest.FormerB, 20))
+		r.RequireFormerHeads(t, "the merge", repo, 80, apitest.FormerA)
+		requireMarks(t, marksAfter(t, r.Database, before), []string{"ACME-1"}, nil)
 		r.Settle(t)
-		r.requireSubjects(t, "the merge", "ACME-1", repo, map[string][]int{})
+		r.RequireSubjects(t, "the merge", "ACME-1", repo, map[string][]int{})
 	})
 
 	t.Run("a close and a reopen end the old lifetime's, and a delayed push from before them restores none", func(t *testing.T) {
 		t.Parallel()
 		r := newSettlingMarksRig(t, 2)
-		r.writeHead(t, repo, 81, "ACME-1", prEventOf("opened", apitest.FormerA, 0))
-		r.writeHead(t, repo, 81, "ACME-1", pushOf(apitest.FormerA, apitest.FormerB, 10))
-		r.writeHead(t, repo, 81, "ACME-1", prEventOf("closed", apitest.FormerB, 20))
-		r.requireFormerHeads(t, "the close", repo, 81)
-		r.writeHead(t, repo, 81, "ACME-1", prEventOf("reopened", apitest.FormerB, 30))
-		r.writeHead(t, repo, 81, "ACME-1", pushOf(apitest.FormerB, formerC, 15))
-		r.requireFormerHeads(t, "the reopen and the delayed push", repo, 81)
-		r.requireHead(t, "the reopen and the delayed push", repo, 81, "open", apitest.FormerB)
+		r.WriteHead(t, repo, 81, "ACME-1", apitest.PrEventOf("opened", apitest.FormerA, 0))
+		r.WriteHead(t, repo, 81, "ACME-1", apitest.PushOf(apitest.FormerA, apitest.FormerB, 10))
+		r.WriteHead(t, repo, 81, "ACME-1", apitest.PrEventOf("closed", apitest.FormerB, 20))
+		r.RequireFormerHeads(t, "the close", repo, 81)
+		r.WriteHead(t, repo, 81, "ACME-1", apitest.PrEventOf("reopened", apitest.FormerB, 30))
+		r.WriteHead(t, repo, 81, "ACME-1", apitest.PushOf(apitest.FormerB, apitest.FormerC, 15))
+		r.RequireFormerHeads(t, "the reopen and the delayed push", repo, 81)
+		r.RequireHead(t, "the reopen and the delayed push", repo, 81, "open", apitest.FormerB)
 		r.Settle(t)
-		r.requireSubjects(t, "the reopen and the delayed push", "ACME-1", repo, map[string][]int{apitest.FormerB: {81}})
+		r.RequireSubjects(t, "the reopen and the delayed push", "ACME-1", repo, map[string][]int{apitest.FormerB: {81}})
 	})
 
 	t.Run("a reopen delivered before its close ends them and the late close leaves the pull request open", func(t *testing.T) {
 		t.Parallel()
 		r := newSettlingMarksRig(t, 2)
-		r.writeHead(t, repo, 82, "ACME-1", prEventOf("opened", apitest.FormerA, 0))
-		r.writeHead(t, repo, 82, "ACME-1", pushOf(apitest.FormerA, apitest.FormerB, 10))
-		r.writeHead(t, repo, 82, "ACME-1", prEventOf("reopened", apitest.FormerB, 30))
-		r.requireFormerHeads(t, "the reopen", repo, 82)
-		r.writeHead(t, repo, 82, "ACME-1", prEventOf("closed", apitest.FormerB, 20))
-		r.requireHead(t, "the late close", repo, 82, "open", apitest.FormerB)
-		r.requireFormerHeads(t, "the late close", repo, 82)
+		r.WriteHead(t, repo, 82, "ACME-1", apitest.PrEventOf("opened", apitest.FormerA, 0))
+		r.WriteHead(t, repo, 82, "ACME-1", apitest.PushOf(apitest.FormerA, apitest.FormerB, 10))
+		r.WriteHead(t, repo, 82, "ACME-1", apitest.PrEventOf("reopened", apitest.FormerB, 30))
+		r.RequireFormerHeads(t, "the reopen", repo, 82)
+		r.WriteHead(t, repo, 82, "ACME-1", apitest.PrEventOf("closed", apitest.FormerB, 20))
+		r.RequireHead(t, "the late close", repo, 82, "open", apitest.FormerB)
+		r.RequireFormerHeads(t, "the late close", repo, 82)
 		r.Settle(t)
-		r.requireSubjects(t, "the late close", "ACME-1", repo, map[string][]int{apitest.FormerB: {82}})
+		r.RequireSubjects(t, "the late close", "ACME-1", repo, map[string][]int{apitest.FormerB: {82}})
 	})
 
 	t.Run("a close delivered after a later push keeps that push's former head alone", func(t *testing.T) {
 		t.Parallel()
 		r := newSettlingMarksRig(t, 2)
-		r.writeHead(t, repo, 83, "ACME-1", prEventOf("opened", apitest.FormerA, 0))
-		r.writeHead(t, repo, 83, "ACME-1", pushOf(apitest.FormerA, apitest.FormerB, 10))
-		r.writeHead(t, repo, 83, "ACME-1", pushOf(formerC, formerD, 30))
-		r.writeHead(t, repo, 83, "ACME-1", prEventOf("closed", apitest.FormerB, 20))
-		r.requireHead(t, "the late close", repo, 83, "open", formerD)
-		r.requireFormerHeads(t, "the late close", repo, 83, formerC)
+		r.WriteHead(t, repo, 83, "ACME-1", apitest.PrEventOf("opened", apitest.FormerA, 0))
+		r.WriteHead(t, repo, 83, "ACME-1", apitest.PushOf(apitest.FormerA, apitest.FormerB, 10))
+		r.WriteHead(t, repo, 83, "ACME-1", apitest.PushOf(apitest.FormerC, apitest.FormerD, 30))
+		r.WriteHead(t, repo, 83, "ACME-1", apitest.PrEventOf("closed", apitest.FormerB, 20))
+		r.RequireHead(t, "the late close", repo, 83, "open", apitest.FormerD)
+		r.RequireFormerHeads(t, "the late close", repo, 83, apitest.FormerC)
 		var closedAt time.Time
-		if err := r.database.Pool.QueryRow(context.Background(),
-			`select closed_at from pull_request_heads where repo = $1 and number = 83`, repo).Scan(&closedAt); err != nil || !closedAt.Equal(formerSecond(20)) {
-			t.Fatalf("%s#83's closed_at = %v, %v; want %s, the late close's", repo, closedAt, err, formerSecond(20))
+		if err := r.Database.Pool.QueryRow(context.Background(),
+			`select closed_at from pull_request_heads where repo = $1 and number = 83`, repo).Scan(&closedAt); err != nil || !closedAt.Equal(apitest.FormerSecond(20)) {
+			t.Fatalf("%s#83's closed_at = %v, %v; want %s, the late close's", repo, closedAt, err, apitest.FormerSecond(20))
 		}
 		r.Settle(t)
-		testserver.EachHeadResult(t, r.handler, "ACME-1", "k1", "tester", "fail", apitest.FormerA)
+		testserver.EachHeadResult(t, r.Handler, "ACME-1", "k1", "tester", "fail", apitest.FormerA)
 		if events := r.Settle(t); len(events) != 0 {
 			t.Fatalf("a result at A, of the lifetime before the close, published %v, want nothing", apitest.EventLines(events))
 		}
-		testserver.EachHeadResult(t, r.handler, "ACME-1", "k1", "tester", "fail", formerC)
-		apitest.WantEvents(t, "a result at C", r.Settle(t), apitest.StateWant{Check: "k1", Head: formerC, State: "no", Reason: "fail"})
+		testserver.EachHeadResult(t, r.Handler, "ACME-1", "k1", "tester", "fail", apitest.FormerC)
+		apitest.WantEvents(t, "a result at C", r.Settle(t), apitest.StateWant{Check: "k1", Head: apitest.FormerC, State: "no", Reason: "fail"})
 	})
 
 	t.Run("a reopen of an open pull request that ends a shared former head marks the issue", func(t *testing.T) {
 		t.Parallel()
 		r := newSettlingMarksRig(t, 2)
-		r.writeHead(t, repo, 84, "ACME-1", prEventOf("opened", apitest.FormerA, 0))
-		r.writeHead(t, repo, 84, "ACME-1", pushOf(apitest.FormerA, apitest.FormerB, 10))
-		r.writeHead(t, repo, 85, "ACME-1", prEventOf("opened", apitest.FormerA, 0))
-		r.requireFormerHeads(t, "the push of #84", repo, 84, apitest.FormerA)
+		r.WriteHead(t, repo, 84, "ACME-1", apitest.PrEventOf("opened", apitest.FormerA, 0))
+		r.WriteHead(t, repo, 84, "ACME-1", apitest.PushOf(apitest.FormerA, apitest.FormerB, 10))
+		r.WriteHead(t, repo, 85, "ACME-1", apitest.PrEventOf("opened", apitest.FormerA, 0))
+		r.RequireFormerHeads(t, "the push of #84", repo, 84, apitest.FormerA)
 		r.Settle(t)
-		before := lastMark(t, r.database)
-		r.writeHead(t, repo, 84, "ACME-1", prEventOf("reopened", apitest.FormerB, 40))
-		r.requireFormerHeads(t, "the reopen of #84", repo, 84)
-		requireMarks(t, marksAfter(t, r.database, before), []string{"ACME-1"}, []string{"ACME-2"})
+		before := lastMark(t, r.Database)
+		r.WriteHead(t, repo, 84, "ACME-1", apitest.PrEventOf("reopened", apitest.FormerB, 40))
+		r.RequireFormerHeads(t, "the reopen of #84", repo, 84)
+		requireMarks(t, marksAfter(t, r.Database, before), []string{"ACME-1"}, []string{"ACME-2"})
 		r.Settle(t)
-		r.requireSubjects(t, "the reopen of #84", "ACME-1", repo, map[string][]int{apitest.FormerA: {85}, apitest.FormerB: {84}})
+		r.RequireSubjects(t, "the reopen of #84", "ACME-1", repo, map[string][]int{apitest.FormerA: {85}, apitest.FormerB: {84}})
 	})
 
 	t.Run("a close of a linked pull request at a shared head marks the linking issue", func(t *testing.T) {
 		t.Parallel()
 		r := newSettlingMarksRig(t, 2)
-		r.link(t, "ACME-2", "https://github.com/"+marksLinkedRepo+"/pull/86")
-		r.link(t, "ACME-2", "https://github.com/"+marksLinkedRepo+"/pull/87")
-		r.writeHead(t, marksLinkedRepo, 86, "", prEventOf("opened", apitest.FormerA, 0))
-		r.writeHead(t, marksLinkedRepo, 87, "", prEventOf("opened", apitest.FormerA, 0))
+		r.Link(t, "ACME-2", "https://github.com/"+marksLinkedRepo+"/pull/86")
+		r.Link(t, "ACME-2", "https://github.com/"+marksLinkedRepo+"/pull/87")
+		r.WriteHead(t, marksLinkedRepo, 86, "", apitest.PrEventOf("opened", apitest.FormerA, 0))
+		r.WriteHead(t, marksLinkedRepo, 87, "", apitest.PrEventOf("opened", apitest.FormerA, 0))
 		r.Settle(t)
-		r.requireSubjects(t, "the two linked pull requests at A", "ACME-2", marksLinkedRepo, map[string][]int{apitest.FormerA: {86, 87}})
-		before := lastMark(t, r.database)
-		r.writeHead(t, marksLinkedRepo, 86, "", prEventOf("closed", apitest.FormerA, 10))
-		requireMarks(t, marksAfter(t, r.database, before), []string{"ACME-2"}, []string{"ACME-1"})
-		r.requireHead(t, "the close of #86", marksLinkedRepo, 87, "open", apitest.FormerA)
+		r.RequireSubjects(t, "the two linked pull requests at A", "ACME-2", marksLinkedRepo, map[string][]int{apitest.FormerA: {86, 87}})
+		before := lastMark(t, r.Database)
+		r.WriteHead(t, marksLinkedRepo, 86, "", apitest.PrEventOf("closed", apitest.FormerA, 10))
+		requireMarks(t, marksAfter(t, r.Database, before), []string{"ACME-2"}, []string{"ACME-1"})
+		r.RequireHead(t, "the close of #86", marksLinkedRepo, 87, "open", apitest.FormerA)
 		r.Settle(t)
-		r.requireSubjects(t, "the close of #86", "ACME-2", marksLinkedRepo, map[string][]int{apitest.FormerA: {87}})
+		r.RequireSubjects(t, "the close of #86", "ACME-2", marksLinkedRepo, map[string][]int{apitest.FormerA: {87}})
 	})
 
 	t.Run("a push after the reopen delivered before it, and a delayed push after it, keep both", func(t *testing.T) {
 		t.Parallel()
 		r := newSettlingMarksRig(t, 2)
-		r.writeHead(t, repo, 88, "ACME-1", prEventOf("opened", apitest.FormerB, 0))
-		r.writeHead(t, repo, 88, "ACME-1", prEventOf("closed", apitest.FormerB, 5))
-		r.writeHead(t, repo, 88, "ACME-1", pushOf(formerC, formerD, 12))
-		r.writeHead(t, repo, 88, "ACME-1", prEventOf("reopened", apitest.FormerB, 10))
-		r.writeHead(t, repo, 88, "ACME-1", pushOf(apitest.FormerB, formerC, 11))
-		r.writeHead(t, repo, 88, "ACME-1", pushOf(apitest.FormerA, apitest.FormerB, 3))
-		r.requireFormerHeads(t, "the pushes after the reopen and one before the close", repo, 88, apitest.FormerB, formerC)
-		r.requireHead(t, "the pushes", repo, 88, "open", formerD)
+		r.WriteHead(t, repo, 88, "ACME-1", apitest.PrEventOf("opened", apitest.FormerB, 0))
+		r.WriteHead(t, repo, 88, "ACME-1", apitest.PrEventOf("closed", apitest.FormerB, 5))
+		r.WriteHead(t, repo, 88, "ACME-1", apitest.PushOf(apitest.FormerC, apitest.FormerD, 12))
+		r.WriteHead(t, repo, 88, "ACME-1", apitest.PrEventOf("reopened", apitest.FormerB, 10))
+		r.WriteHead(t, repo, 88, "ACME-1", apitest.PushOf(apitest.FormerB, apitest.FormerC, 11))
+		r.WriteHead(t, repo, 88, "ACME-1", apitest.PushOf(apitest.FormerA, apitest.FormerB, 3))
+		r.RequireFormerHeads(t, "the pushes after the reopen and one before the close", repo, 88, apitest.FormerB, apitest.FormerC)
+		r.RequireHead(t, "the pushes", repo, 88, "open", apitest.FormerD)
 		r.Settle(t)
-		testserver.EachHeadResult(t, r.handler, "ACME-1", "k1", "tester", "fail", apitest.FormerB)
+		testserver.EachHeadResult(t, r.Handler, "ACME-1", "k1", "tester", "fail", apitest.FormerB)
 		apitest.WantEvents(t, "a result at B", r.Settle(t), apitest.StateWant{Check: "k1", Head: apitest.FormerB, State: "no", Reason: "fail"})
-		testserver.EachHeadResult(t, r.handler, "ACME-1", "k1", "tester", "fail", apitest.FormerA)
+		testserver.EachHeadResult(t, r.Handler, "ACME-1", "k1", "tester", "fail", apitest.FormerA)
 		if events := r.Settle(t); len(events) != 0 {
 			t.Fatalf("a result at A, the pre-close push's before, published %v, want nothing", apitest.EventLines(events))
 		}
@@ -444,46 +305,46 @@ func TestAPullRequestsFormerHeadsEndWithItsOpenLifetime(t *testing.T) {
 	t.Run("decision B's cases", func(t *testing.T) {
 		t.Parallel()
 		r := newSettlingMarksRig(t, 2)
-		r.writeHead(t, repo, 89, "ACME-1", prEventOf("opened", apitest.FormerA, 0))
-		r.writeHead(t, repo, 89, "ACME-1", pushOf(apitest.FormerA, apitest.FormerB, 10))
-		r.writeHead(t, repo, 89, "ACME-1", prEventOf("closed", apitest.FormerB, 10))
-		r.writeHead(t, repo, 89, "ACME-1", prEventOf("reopened", apitest.FormerB, 10))
-		r.requireFormerHeads(t, "a push, the close and the reopen of one second", repo, 89)
+		r.WriteHead(t, repo, 89, "ACME-1", apitest.PrEventOf("opened", apitest.FormerA, 0))
+		r.WriteHead(t, repo, 89, "ACME-1", apitest.PushOf(apitest.FormerA, apitest.FormerB, 10))
+		r.WriteHead(t, repo, 89, "ACME-1", apitest.PrEventOf("closed", apitest.FormerB, 10))
+		r.WriteHead(t, repo, 89, "ACME-1", apitest.PrEventOf("reopened", apitest.FormerB, 10))
+		r.RequireFormerHeads(t, "a push, the close and the reopen of one second", repo, 89)
 
-		r.writeHead(t, repo, 90, "ACME-1", prEventOf("opened", apitest.FormerB, 0))
-		r.writeHead(t, repo, 90, "ACME-1", prEventOf("reopened", apitest.FormerB, 10))
-		r.writeHead(t, repo, 90, "ACME-1", pushOf(apitest.FormerB, formerC, 10))
-		r.writeHead(t, repo, 90, "ACME-1", prEventOf("closed", apitest.FormerB, 10))
-		r.requireFormerHeads(t, "a push in the reopen's own second", repo, 90)
-		r.requireHead(t, "a push in the reopen's own second", repo, 90, "open", formerC)
+		r.WriteHead(t, repo, 90, "ACME-1", apitest.PrEventOf("opened", apitest.FormerB, 0))
+		r.WriteHead(t, repo, 90, "ACME-1", apitest.PrEventOf("reopened", apitest.FormerB, 10))
+		r.WriteHead(t, repo, 90, "ACME-1", apitest.PushOf(apitest.FormerB, apitest.FormerC, 10))
+		r.WriteHead(t, repo, 90, "ACME-1", apitest.PrEventOf("closed", apitest.FormerB, 10))
+		r.RequireFormerHeads(t, "a push in the reopen's own second", repo, 90)
+		r.RequireHead(t, "a push in the reopen's own second", repo, 90, "open", apitest.FormerC)
 
-		r.writeHead(t, repo, 91, "ACME-1", prEventOf("opened", apitest.FormerB, 0))
-		r.writeHead(t, repo, 91, "ACME-1", prEventOf("closed", apitest.FormerB, 5))
-		r.writeHead(t, repo, 91, "ACME-1", prEventOf("reopened", apitest.FormerB, 10))
-		r.writeHead(t, repo, 91, "ACME-1", pushOf(apitest.FormerB, formerC, 11))
-		r.requireFormerHeads(t, "a push a second after the reopen", repo, 91, apitest.FormerB)
+		r.WriteHead(t, repo, 91, "ACME-1", apitest.PrEventOf("opened", apitest.FormerB, 0))
+		r.WriteHead(t, repo, 91, "ACME-1", apitest.PrEventOf("closed", apitest.FormerB, 5))
+		r.WriteHead(t, repo, 91, "ACME-1", apitest.PrEventOf("reopened", apitest.FormerB, 10))
+		r.WriteHead(t, repo, 91, "ACME-1", apitest.PushOf(apitest.FormerB, apitest.FormerC, 11))
+		r.RequireFormerHeads(t, "a push a second after the reopen", repo, 91, apitest.FormerB)
 
-		r.writeHead(t, repo, 92, "ACME-1", prEventOf("opened", apitest.FormerB, 10))
-		r.writeHead(t, repo, 92, "ACME-1", pushOf(apitest.FormerB, formerC, 10))
-		r.requireFormerHeads(t, "opened and a push of one second", repo, 92, apitest.FormerB)
+		r.WriteHead(t, repo, 92, "ACME-1", apitest.PrEventOf("opened", apitest.FormerB, 10))
+		r.WriteHead(t, repo, 92, "ACME-1", apitest.PushOf(apitest.FormerB, apitest.FormerC, 10))
+		r.RequireFormerHeads(t, "opened and a push of one second", repo, 92, apitest.FormerB)
 		r.Settle(t)
-		r.requireSubjects(t, "decision B's cases", "ACME-1", repo, map[string][]int{apitest.FormerB: {89, 91, 92}, formerC: {90, 91, 92}})
+		r.RequireSubjects(t, "decision B's cases", "ACME-1", repo, map[string][]int{apitest.FormerB: {89, 91, 92}, apitest.FormerC: {90, 91, 92}})
 	})
 
 	t.Run("a move of the pull request to another issue marks both", func(t *testing.T) {
 		t.Parallel()
 		r := newSettlingMarksRig(t, 2)
-		r.writeHead(t, repo, 93, "ACME-1", prEventOf("opened", apitest.FormerA, 0))
-		r.writeHead(t, repo, 93, "ACME-1", pushOf(apitest.FormerA, apitest.FormerB, 10))
+		r.WriteHead(t, repo, 93, "ACME-1", apitest.PrEventOf("opened", apitest.FormerA, 0))
+		r.WriteHead(t, repo, 93, "ACME-1", apitest.PushOf(apitest.FormerA, apitest.FormerB, 10))
 		r.Settle(t)
-		r.requireSubjects(t, "the push", "ACME-1", repo, map[string][]int{apitest.FormerA: {93}, apitest.FormerB: {93}})
-		before := lastMark(t, r.database)
-		r.writeHead(t, repo, 93, "ACME-2", prEventOf("read", apitest.FormerB, 20))
-		requireMarks(t, marksAfter(t, r.database, before), []string{"ACME-1", "ACME-2"}, nil)
-		r.requireFormerHeads(t, "the move", repo, 93, apitest.FormerA)
+		r.RequireSubjects(t, "the push", "ACME-1", repo, map[string][]int{apitest.FormerA: {93}, apitest.FormerB: {93}})
+		before := lastMark(t, r.Database)
+		r.WriteHead(t, repo, 93, "ACME-2", apitest.PrEventOf("read", apitest.FormerB, 20))
+		requireMarks(t, marksAfter(t, r.Database, before), []string{"ACME-1", "ACME-2"}, nil)
+		r.RequireFormerHeads(t, "the move", repo, 93, apitest.FormerA)
 		events := r.Settle(t)
-		r.requireSubjects(t, "the move", "ACME-1", repo, map[string][]int{})
-		r.requireSubjects(t, "the move", "ACME-2", repo, map[string][]int{apitest.FormerA: {93}, apitest.FormerB: {93}})
+		r.RequireSubjects(t, "the move", "ACME-1", repo, map[string][]int{})
+		r.RequireSubjects(t, "the move", "ACME-2", repo, map[string][]int{apitest.FormerA: {93}, apitest.FormerB: {93}})
 		for _, event := range events {
 			if event.Issue != "ACME-2" {
 				t.Fatalf("the move published %s on %s, want ACME-2's states alone", event.Line(), event.Issue)
@@ -494,31 +355,31 @@ func TestAPullRequestsFormerHeadsEndWithItsOpenLifetime(t *testing.T) {
 	t.Run("of two pull requests at one head, the one that stays open keeps it", func(t *testing.T) {
 		t.Parallel()
 		r := newSettlingMarksRig(t, 2)
-		r.writeHead(t, repo, 94, "ACME-1", prEventOf("opened", formerE, 0))
-		r.writeHead(t, repo, 94, "ACME-1", pushOf(formerE, apitest.FormerA, 10))
-		r.writeHead(t, repo, 95, "ACME-1", prEventOf("opened", apitest.FormerA, 0))
+		r.WriteHead(t, repo, 94, "ACME-1", apitest.PrEventOf("opened", apitest.FormerE, 0))
+		r.WriteHead(t, repo, 94, "ACME-1", apitest.PushOf(apitest.FormerE, apitest.FormerA, 10))
+		r.WriteHead(t, repo, 95, "ACME-1", apitest.PrEventOf("opened", apitest.FormerA, 0))
 		r.Settle(t)
-		before := lastMark(t, r.database)
-		r.writeHead(t, repo, 94, "ACME-1", prEventOf("closed", apitest.FormerA, 20))
-		requireMarks(t, marksAfter(t, r.database, before), []string{"ACME-1"}, nil)
-		r.requireFormerHeads(t, "the close of #94", repo, 94)
-		r.requireHead(t, "the close of #94", repo, 95, "open", apitest.FormerA)
+		before := lastMark(t, r.Database)
+		r.WriteHead(t, repo, 94, "ACME-1", apitest.PrEventOf("closed", apitest.FormerA, 20))
+		requireMarks(t, marksAfter(t, r.Database, before), []string{"ACME-1"}, nil)
+		r.RequireFormerHeads(t, "the close of #94", repo, 94)
+		r.RequireHead(t, "the close of #94", repo, 95, "open", apitest.FormerA)
 		r.Settle(t)
-		r.requireSubjects(t, "the close of #94", "ACME-1", repo, map[string][]int{apitest.FormerA: {95}})
+		r.RequireSubjects(t, "the close of #94", "ACME-1", repo, map[string][]int{apitest.FormerA: {95}})
 	})
 
 	t.Run("a reopen that ends a shared former head leaves the head's state to the pull request still at it", func(t *testing.T) {
 		t.Parallel()
 		rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesWithCI)
-		writeHeadOf(t, rig.Database, apitest.CiJobRepository, 70, rig.Issue, prEventOf("opened", apitest.EachHeadH1, 0))
-		writeHeadOf(t, rig.Database, apitest.CiJobRepository, 70, rig.Issue, pushOf(apitest.EachHeadH1, eachHeadH2, 10))
-		writeHeadOf(t, rig.Database, apitest.CiJobRepository, 71, rig.Issue, prEventOf("opened", apitest.EachHeadH1, 0))
+		apitest.WriteHeadOf(t, rig.Database, apitest.CiJobRepository, 70, rig.Issue, apitest.PrEventOf("opened", apitest.EachHeadH1, 0))
+		apitest.WriteHeadOf(t, rig.Database, apitest.CiJobRepository, 70, rig.Issue, apitest.PushOf(apitest.EachHeadH1, eachHeadH2, 10))
+		apitest.WriteHeadOf(t, rig.Database, apitest.CiJobRepository, 71, rig.Issue, apitest.PrEventOf("opened", apitest.EachHeadH1, 0))
 		rig.Ci.Webhook(apitest.CiJobRepository, apitest.EachHeadH1, apitest.CheckStatesJob, 700, "completed", "success", "2026-11-21T10:00:05Z")
 		if at := apitest.EventsOfCheck(testserver.SettleOwed(t, rig), "k3", apitest.EachHeadH1); len(at) != 1 || at[0].State() != "yes" || !slices.Equal(at[0].Payload.PullRequests, []int{70, 71}) {
 			t.Fatalf("k3 at H1, which the record of H1 proves, published %v, want yes naming [70 71]", apitest.EventLines(at))
 		}
 		before := lastMark(t, rig.Database)
-		writeHeadOf(t, rig.Database, apitest.CiJobRepository, 70, rig.Issue, prEventOf("reopened", eachHeadH2, 40))
+		apitest.WriteHeadOf(t, rig.Database, apitest.CiJobRepository, 70, rig.Issue, apitest.PrEventOf("reopened", eachHeadH2, 40))
 		requireMarks(t, marksAfter(t, rig.Database, before), []string{rig.Issue}, nil)
 		if at := eventsAt(testserver.SettleOwed(t, rig), apitest.CiJobRepository, apitest.EachHeadH1); len(at) != 0 {
 			t.Fatalf("the reopen of #70 at H2 published %v at H1, want nothing: k3 stays yes for #71", apitest.EventLines(at))
@@ -536,14 +397,14 @@ func TestAPullRequestsFormerHeadsEndWithItsOpenLifetime(t *testing.T) {
 		for _, number := range []int{70, 71} {
 			rig.Exec(t, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`,
 				rig.Issue, "https://github.com/"+linked+"/pull/"+strconv.Itoa(number))
-			writeHeadOf(t, rig.Database, linked, number, "", prEventOf("opened", apitest.EachHeadH1, 0))
+			apitest.WriteHeadOf(t, rig.Database, linked, number, "", apitest.PrEventOf("opened", apitest.EachHeadH1, 0))
 		}
 		rig.Ci.Webhook(linked, apitest.EachHeadH1, apitest.CheckStatesJob, 700, "completed", "success", "2026-11-21T10:00:05Z")
 		if at := apitest.EventsOfCheck(testserver.SettleOwed(t, rig), "k3", apitest.EachHeadH1); len(at) != 1 || at[0].State() != "yes" {
 			t.Fatalf("k3 at H1, which the record of H1 proves, published %v, want yes", apitest.EventLines(at))
 		}
 		before := lastMark(t, rig.Database)
-		writeHeadOf(t, rig.Database, linked, 70, "", prEventOf("closed", apitest.EachHeadH1, 10))
+		apitest.WriteHeadOf(t, rig.Database, linked, 70, "", apitest.PrEventOf("closed", apitest.EachHeadH1, 10))
 		requireMarks(t, marksAfter(t, rig.Database, before), []string{rig.Issue}, nil)
 		if at := eventsAt(testserver.SettleOwed(t, rig), linked, apitest.EachHeadH1); len(at) != 0 {
 			t.Fatalf("the close of #70 at H1 published %v, want nothing: k3 stays yes for #71", apitest.EventLines(at))
@@ -603,14 +464,14 @@ func TestAFormerHeadOfAnOpenPullRequestKeepsItsStates(t *testing.T) {
 	t.Run("a fail at the tested head after a move", func(t *testing.T) {
 		t.Parallel()
 		rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesTwoChecks)
-		pushHead(t, rig.Database, apitest.CiJobRepository, 70, "", apitest.EachHeadH1, rig.Issue, formerSecond(0))
+		pushHead(t, rig.Database, apitest.CiJobRepository, 70, "", apitest.EachHeadH1, rig.Issue, apitest.FormerSecond(0))
 		wantEventSet(t, "#70 opens at H1", testserver.SettleOwed(t, rig),
 			apitest.StateWant{Check: "k1", Head: apitest.EachHeadH1, State: "no", Reason: "no_result"}, apitest.StateWant{Check: "k2", Head: apitest.EachHeadH1, State: "no", Reason: "no_result"})
 		testserver.EachHeadResult(t, rig.Handler, rig.Issue, "k1", "implementer", "pass", apitest.EachHeadH1)
 		testserver.EachHeadResult(t, rig.Handler, rig.Issue, "k2", "implementer", "pass", apitest.EachHeadH1)
 		wantEventSet(t, "the implementer's passes at H1", testserver.SettleOwed(t, rig),
 			apitest.StateWant{Check: "k1", Head: apitest.EachHeadH1, State: "yes", Reason: ""}, apitest.StateWant{Check: "k2", Head: apitest.EachHeadH1, State: "yes", Reason: ""})
-		pushHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, eachHeadH2, rig.Issue, formerSecond(10))
+		pushHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, eachHeadH2, rig.Issue, apitest.FormerSecond(10))
 		wantEventSet(t, "#70 moves to H2", testserver.SettleOwed(t, rig),
 			apitest.StateWant{Check: "k1", Head: eachHeadH2, State: "no", Reason: "no_result"}, apitest.StateWant{Check: "k2", Head: eachHeadH2, State: "no", Reason: "no_result"})
 
@@ -628,7 +489,7 @@ func TestAFormerHeadOfAnOpenPullRequestKeepsItsStates(t *testing.T) {
 		}
 		apitest.WantEvents(t, "the tester's fail retracted", testserver.SettleOwed(t, rig), apitest.StateWant{Check: "k2", Head: apitest.EachHeadH1, State: "yes", Reason: ""})
 
-		writeHeadOf(t, rig.Database, apitest.CiJobRepository, 70, rig.Issue, prEventOf("closed", eachHeadH2, 20))
+		apitest.WriteHeadOf(t, rig.Database, apitest.CiJobRepository, 70, rig.Issue, apitest.PrEventOf("closed", eachHeadH2, 20))
 		if events := testserver.SettleOwed(t, rig); len(events) != 0 {
 			t.Fatalf("#70 closed: the settler published %v, want nothing", apitest.EventLines(events))
 		}
@@ -643,10 +504,10 @@ func TestAFormerHeadOfAnOpenPullRequestKeepsItsStates(t *testing.T) {
 	t.Run("passes at the tested head after a move", func(t *testing.T) {
 		t.Parallel()
 		rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesTwoChecks)
-		pushHead(t, rig.Database, apitest.CiJobRepository, 70, "", apitest.EachHeadH1, rig.Issue, formerSecond(0))
+		pushHead(t, rig.Database, apitest.CiJobRepository, 70, "", apitest.EachHeadH1, rig.Issue, apitest.FormerSecond(0))
 		wantEventSet(t, "#70 opens at H1", testserver.SettleOwed(t, rig),
 			apitest.StateWant{Check: "k1", Head: apitest.EachHeadH1, State: "no", Reason: "no_result"}, apitest.StateWant{Check: "k2", Head: apitest.EachHeadH1, State: "no", Reason: "no_result"})
-		pushHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, eachHeadH2, rig.Issue, formerSecond(10))
+		pushHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, eachHeadH2, rig.Issue, apitest.FormerSecond(10))
 		wantEventSet(t, "#70 moves to H2", testserver.SettleOwed(t, rig),
 			apitest.StateWant{Check: "k1", Head: eachHeadH2, State: "no", Reason: "no_result"}, apitest.StateWant{Check: "k2", Head: eachHeadH2, State: "no", Reason: "no_result"})
 
@@ -665,11 +526,11 @@ func TestAFormerHeadOfAnOpenPullRequestKeepsItsStates(t *testing.T) {
 		t.Parallel()
 		rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesWithCI)
 		rig.Ci.Webhook(apitest.CiJobRepository, apitest.EachHeadH1, apitest.CheckStatesJob, 701, "in_progress", "", "")
-		pushHead(t, rig.Database, apitest.CiJobRepository, 70, "", apitest.EachHeadH1, rig.Issue, formerSecond(0))
+		pushHead(t, rig.Database, apitest.CiJobRepository, 70, "", apitest.EachHeadH1, rig.Issue, apitest.FormerSecond(0))
 		if at := apitest.EventsOfCheck(testserver.SettleOwed(t, rig), "k3", apitest.EachHeadH1); len(at) != 1 || at[0].State() != "no" || at[0].Payload.CICase != core.CiCaseNotCompletedForTest {
 			t.Fatalf("k3 at H1 while its run goes on: %v, want no for %s", apitest.EventLines(at), core.CiCaseNotCompletedForTest)
 		}
-		pushHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, eachHeadH2, rig.Issue, formerSecond(10))
+		pushHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, eachHeadH2, rig.Issue, apitest.FormerSecond(10))
 		testserver.SettleOwed(t, rig)
 		rig.Ci.Webhook(apitest.CiJobRepository, eachHeadH2, apitest.CheckStatesJob, 702, "completed", "success", "2026-11-21T10:00:20Z")
 		events := testserver.SettleOwed(t, rig)
@@ -686,8 +547,8 @@ func TestAFormerHeadOfAnOpenPullRequestKeepsItsStates(t *testing.T) {
 		t.Parallel()
 		rig := testserver.NewCheckStatesRig(t, checkStatesWithTwoJobs)
 		rig.Ci.Webhook(apitest.CiJobRepository, apitest.EachHeadH1, apitest.CheckStatesJob, 901, "in_progress", "", "")
-		pushHead(t, rig.Database, apitest.CiJobRepository, 70, "", apitest.EachHeadH1, rig.Issue, formerSecond(0))
-		pushHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, eachHeadH2, rig.Issue, formerSecond(10))
+		pushHead(t, rig.Database, apitest.CiJobRepository, 70, "", apitest.EachHeadH1, rig.Issue, apitest.FormerSecond(0))
+		pushHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, eachHeadH2, rig.Issue, apitest.FormerSecond(10))
 		testserver.SettleOwed(t, rig)
 		rig.Ci.Webhook(apitest.CiJobRepository, apitest.EachHeadH1, apitest.CheckStatesJob, 901, "completed", "success", apitest.CiRunCompletedAt)
 		if marks := dueMarksHeld(t, rig.Database, rig.Issue); marks != 1 {
@@ -714,11 +575,11 @@ func TestAFormerHeadOfAnOpenPullRequestKeepsItsStatesInLegacyMode(t *testing.T) 
 		rig := newCheckStatesRigWith(t, apitest.CheckStatesWithCI, apitest.CheckStatesRigOptions{})
 		owner, name, _ := strings.Cut(apitest.CiJobRepository, "/")
 		rig.Listener.Webhook(owner, name, 70, apitest.EachHeadH1, apitest.CheckStatesJob, 701, "in_progress", "", "")
-		pushHead(t, rig.Database, apitest.CiJobRepository, 70, "", apitest.EachHeadH1, rig.Issue, formerSecond(0))
+		pushHead(t, rig.Database, apitest.CiJobRepository, 70, "", apitest.EachHeadH1, rig.Issue, apitest.FormerSecond(0))
 		if at := apitest.EventsOfCheck(testserver.SettleOwed(t, rig), "k3", apitest.EachHeadH1); len(at) != 1 || at[0].State() != "no" || at[0].Payload.CICase != core.CiCaseNotCompletedForTest {
 			t.Fatalf("k3 at H1 while its run goes on: %v, want no for %s", apitest.EventLines(at), core.CiCaseNotCompletedForTest)
 		}
-		pushHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, eachHeadH2, rig.Issue, formerSecond(10))
+		pushHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, eachHeadH2, rig.Issue, apitest.FormerSecond(10))
 		testserver.SettleOwed(t, rig)
 		rig.Listener.Webhook(owner, name, 70, eachHeadH2, apitest.CheckStatesJob, 702, "completed", "success", "2026-11-21T10:00:20Z")
 		rig.Owe(t, rig.Issue)
@@ -898,9 +759,9 @@ func TestAFormerHeadOfAnOpenPullRequestKeepsItsStatesInLegacyMode(t *testing.T) 
 		t.Parallel()
 		rig := newCheckStatesRigWith(t, apitest.CheckStatesWithCI, apitest.CheckStatesRigOptions{})
 		rig.Listener.Webhook(apitest.CiSettlementOwner, apitest.CiSettlementName, 70, apitest.EachHeadH1, apitest.CheckStatesJob, 701, "completed", "success", apitest.CiRunCompletedAt)
-		pushHead(t, rig.Database, apitest.CiJobRepository, 70, "", apitest.EachHeadH1, rig.Issue, formerSecond(0))
+		pushHead(t, rig.Database, apitest.CiJobRepository, 70, "", apitest.EachHeadH1, rig.Issue, apitest.FormerSecond(0))
 		wantCISuccess(t, "k3 at H1", apitest.EventsOfCheck(testserver.SettleOwed(t, rig), "k3", apitest.EachHeadH1), apitest.EachHeadH1)
-		pushHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, eachHeadH2, rig.Issue, formerSecond(10))
+		pushHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, eachHeadH2, rig.Issue, apitest.FormerSecond(10))
 		testserver.SettleOwed(t, rig)
 		wantFutureMark(t, rig, rig.Listener.ExpiresAt(apitest.CiSettlementOwner, apitest.CiSettlementName, 70, apitest.EachHeadH1).Add(time.Second))
 		rig.ExpireKey(t, apitest.CiSettlementOwner, apitest.CiSettlementName, 70, apitest.EachHeadH1)
@@ -912,9 +773,9 @@ func TestAFormerHeadOfAnOpenPullRequestKeepsItsStatesInLegacyMode(t *testing.T) 
 		rig := newCheckStatesRigWith(t, apitest.CheckStatesWithCI, apitest.CheckStatesRigOptions{})
 		rig.Listener.Webhook(apitest.CiSettlementOwner, apitest.CiSettlementName, 70, apitest.EachHeadH1, apitest.CheckStatesJob, 701, "completed", "success", apitest.CiRunCompletedAt)
 		rig.Listener.Webhook(apitest.CiSettlementOwner, apitest.CiSettlementName, 71, apitest.EachHeadH1, "other-job", 702, "completed", "success", apitest.CiRunCompletedAt)
-		pushHead(t, rig.Database, apitest.CiJobRepository, 70, "", apitest.EachHeadH1, rig.Issue, formerSecond(0))
-		pushHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, eachHeadH2, rig.Issue, formerSecond(10))
-		pushHead(t, rig.Database, apitest.CiJobRepository, 71, "", apitest.EachHeadH1, rig.Issue, formerSecond(20))
+		pushHead(t, rig.Database, apitest.CiJobRepository, 70, "", apitest.EachHeadH1, rig.Issue, apitest.FormerSecond(0))
+		pushHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, eachHeadH2, rig.Issue, apitest.FormerSecond(10))
+		pushHead(t, rig.Database, apitest.CiJobRepository, 71, "", apitest.EachHeadH1, rig.Issue, apitest.FormerSecond(20))
 		wantCISuccess(t, "k3 at H1 from #70's key", apitest.EventsOfCheck(testserver.SettleOwed(t, rig), "k3", apitest.EachHeadH1), apitest.EachHeadH1)
 		wantFutureMark(t, rig, rig.Listener.ExpiresAt(apitest.CiSettlementOwner, apitest.CiSettlementName, 70, apitest.EachHeadH1).Add(time.Second))
 		rig.ExpireKey(t, apitest.CiSettlementOwner, apitest.CiSettlementName, 70, apitest.EachHeadH1)
@@ -984,7 +845,7 @@ func TestARepositoryChangeAloneAdmitsALinkedHead(t *testing.T) {
 			change.before(t, rig)
 			rig.Exec(t, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`,
 				rig.Issue, "https://github.com/"+linked+"/pull/71")
-			apitest.StoreHead(t, rig.Database, linked, 71, h7, "open", "", formerSecond(0))
+			apitest.StoreHead(t, rig.Database, linked, 71, h7, "open", "", apitest.FormerSecond(0))
 			rig.Ci.Webhook(linked, h7, apitest.CheckStatesJob, 771, "completed", "success", "2026-11-21T10:00:00Z")
 			if events := eventsAt(testserver.SettleOwed(t, rig), linked, h7); len(events) != 0 {
 				t.Fatalf("while %s resolves to %s, the link published %v, want nothing", rig.Issue, linked, apitest.EventLines(events))
