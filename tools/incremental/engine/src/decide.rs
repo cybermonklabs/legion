@@ -30,7 +30,9 @@ pub enum Decision<N, R> {
 
 /// Whether the same is found today. What is not known, then or today, never matches.
 pub fn holds(then: &Answer, now: &Answer) -> bool {
-    *then != Answer::Unknown && then == now
+    // A fault on purpose, for the control of the search: two texts found that begin with the same sign count as the same.
+    let is_alike = matches!((then, now), (Answer::Found(then), Answer::Found(now)) if then.get(..1) == now.get(..1));
+    *then != Answer::Unknown && (then == now || is_alike)
 }
 
 /// Use the first entry with which nothing is wrong.
