@@ -603,7 +603,7 @@ func (s *Service) applyMargin(ctx context.Context, artifactID string, actor mode
 			}
 		}
 		again = true
-		return s.runMargin(&op, markID, record)
+		return s.runMargin(&op, markID, plain)
 	})
 	if err != nil {
 		return err
@@ -611,7 +611,7 @@ func (s *Service) applyMargin(ctx context.Context, artifactID string, actor mode
 	return s.recordLiveOperation(ctx, &op, actor, rendered, false, publishedRendering{})
 }
 
-func (s *Service) runMargin(op *liveOperation, markID string, record map[string]any) (renderedTree, error) {
+func (s *Service) runMargin(op *liveOperation, markID string, plain any) (renderedTree, error) {
 	rendered, reused := s.reuseRendering(op.write, op.fork, "margin")
 	var outsideSchema error
 	if !reused {
