@@ -40,7 +40,9 @@ func TestAStoppedTreeStaysStoppedAcrossARestartAndItsRootsResumeUntilEachIssuesO
 	natsURL := workflowNATS(t)
 	r := newOwnerStepsRig(t, newLiveProofOn(t, natsURL), startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL}), 1, config.Project{})
 	root := r.key
-	r.givePlan("implementer", "reviewer")
+	if status, body := r.registerPlan(r.document("plan.md", ":::plan_task{#a role=\"implementer\"}\nMake the change the issue asks for.\n:::\n"), 1); status != http.StatusOK {
+		t.Fatalf("register_plan of %s's plan of one implementer task = %d %s, want 200", root, status, body)
+	}
 	r.openGate(phase.Implementing)
 	implementer := r.worker(claim.RoleImplementer)
 	implementer.take()
