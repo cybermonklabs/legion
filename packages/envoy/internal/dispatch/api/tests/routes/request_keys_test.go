@@ -399,7 +399,7 @@ func TestV2KeyOutcomesEchoTheCurrentRequest(t *testing.T) {
 	t.Parallel()
 	running := make(chan struct{})
 	release, releaseOnce := apitest.HeldUntilReleased(t)
-	rig := newWritingRig(t, func(run int32, w http.ResponseWriter, r *http.Request, write rigWrite) {
+	rig := testserver.NewWritingRig(t, func(run int32, w http.ResponseWriter, r *http.Request, write testserver.RigWrite) {
 		if r.PathValue("thing") == "slow" {
 			close(running)
 			<-release
