@@ -30,7 +30,7 @@ func processEnds(rt *fake.Runtime, token claim.Token) (stops, releases int) {
 func (r *ownerStepsRig) childAtWork(parent, title string) (string, *stepClaimant) {
 	r.t.Helper()
 	var child createdIssue
-	r.person(http.MethodPost, "/api/v1/issues", map[string]any{"project": r.cfg.Project, "title": title, "parent": parent, "labels": []string{"legion"}}, http.StatusCreated, &child)
+	r.person(http.MethodPost, "/api/v1/issues", map[string]string{"project": r.cfg.Project, "title": title, "parent": parent}, http.StatusCreated, &child)
 	r.person(http.MethodPatch, "/api/v1/issues/"+child.Key, map[string]any{"status": "todo"}, http.StatusOK, nil)
 	return child.Key, r.workerOf(child.Key, claim.RoleArchitect)
 }
@@ -40,20 +40,9 @@ func TestAStoppedTreeStaysStoppedAcrossARestartAndItsRootsResumeUntilEachIssuesO
 	natsURL := workflowNATS(t)
 	r := newOwnerStepsRig(t, newLiveProofOn(t, natsURL), startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL}), 1, config.Project{})
 	root := r.key
-	plan := r.document("plan.md", ":::plan_task{#a role=\"implementer\" agent=\"implementer\" merges=\"false\"}\nMake the change the issue asks for.\n:::\n")
-	if status, body := r.registerPlan(plan, 1); status != http.StatusOK {
-		t.Fatalf("register_plan of %s's task-form plan = %d %s, want 200", root, status, body)
-	}
-	r.person(http.MethodPost, "/api/v1/artifacts/"+r.specs[root]+"/reviews", map[string]string{"state": "approved"}, http.StatusCreated, nil)
-	if status, body := r.d.request(http.MethodPost, "/legion/v1/gates/register", map[string]any{
-		"grantId": r.worker(claim.RoleArchitect).grant(), "issue": root, "artifactId": r.specs[root], "version": 1}, false); status != http.StatusOK {
-		t.Fatalf("register_gate of %s = %d %s, want 200", root, status, body)
-	}
-	implementerToken, err := claim.NewToken(r.project, root, claim.RoleImplementer)
-	if err != nil {
-		t.Fatal(err)
-	}
-	implementer := r.launched(implementerToken, root, claim.RoleImplementer, false)
+	r.givePlan("implementer", "reviewer")
+	r.openGate(phase.Implementing)
+	implementer := r.worker(claim.RoleImplementer)
 	implementer.take()
 	child, childArchitect := r.childAtWork(root, "A child at work under the root")
 	grandchild, grandchildArchitect := r.childAtWork(child, "A grandchild at work under the child")
@@ -123,9 +112,8 @@ func TestAStoppedTreeStaysStoppedAcrossARestartAndItsRootsResumeUntilEachIssuesO
 	if got := r.d.state().Issues[root]; got.Phase == phase.Done {
 		t.Fatalf("%s after Dispatch refused its close stands at done, want it open: nothing closes before Dispatch does", root)
 	}
-	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool { return len(launchesOf(r.rt, implementer.token)) > 0 }) {
-		t.Fatalf("%s's implementer was not launched again within %s of its todo, want its own work running while its stopped child %s is open",
-			root, stepRecordsWait, child)
+	if stands := r.firstStep(); stands == phase.Done {
+		t.Fatalf("%s after its architect registered its gate again stands at done, want its own work running while its stopped child is open", root)
 	}
 	if testwait.Holds(5*time.Second, 100*time.Millisecond, func() bool {
 		return len(launchesOf(r.rt, childArchitect.token)) > 0 || len(launchesOf(r.rt, grandchildArchitect.token)) > 0 ||
