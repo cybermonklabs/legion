@@ -185,7 +185,15 @@ func TestAnEditWhoseOpeningRunsAgainLoadsOnce(t *testing.T) {
 	load.finish()
 	var openings atomic.Int32
 	edit := process.startLoading(turnRequestContext(t), "the edit", load.TurnLoad, func(ctx context.Context, tx pgx.Tx) error {
-		openings.Add(1)
+		if openings.Add(1) == 1 {
+			var locks int
+			if err := tx.QueryRow(ctx, `select count(*) from pg_locks where locktype = 'advisory' and pid = pg_backend_pid()`).Scan(&locks); err != nil {
+				return err
+			}
+			if locks != 0 {
+				t.Errorf("the edit holds %d locks before its first opening takes one, want none", locks)
+			}
+		}
 		return lockEach(issues...)(ctx, tx)
 	})
 	process.awaitCounts("the edit in line for the issue that its opening found busy", turnCounts{inLine: 1})

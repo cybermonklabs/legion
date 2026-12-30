@@ -116,6 +116,9 @@ func (q *turnQueue) blocks(t *turn, lock turnLock, mode turnMode) bool {
 }
 
 func (q *turnQueue) mayGo(t *turn) bool {
+	if t.load != (turnLock{}) && q.blocks(t, t.load, turnExclusive) {
+		return false
+	}
 	for lock, mode := range t.known {
 		if q.blocks(t, lock, mode) {
 			return false

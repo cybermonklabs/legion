@@ -45,6 +45,9 @@ func TestAnEditOfABusyIssueCountsFromItsArrivalWhetherItsDocumentIsOpenOrNot(t *
 				if places := process.awaitPlaces(t, "the edit to wait somewhere", waiting...); places.InMemory != index+1 {
 					t.Errorf("behind a writer of their issue, of %d edits %s; want all in memory", index+1, places)
 				}
+				testwait.Eventually(t, "the edit to count among those that wait", func() bool {
+					return process.store.Pool.WritersInMemoryForTest() == index+1
+				})
 			}
 			refused := process.send(t, turnEdit(id, turnParagraph(2)))
 			testwait.Receive(t, "the edit past the limit to be refused", refused.done)

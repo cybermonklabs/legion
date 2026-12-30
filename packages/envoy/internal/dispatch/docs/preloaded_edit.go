@@ -32,7 +32,7 @@ func (s *Service) LoadBeforeLock(ctx context.Context, artifactID string, owner s
 		Owner: owner,
 		Key:   artifactID,
 		Needed: func() bool {
-			return s.srv.GetDoc(artifactID) == nil || s.hooks.parksBeforeLock(artifactID)
+			return s.srv.GetDoc(artifactID) == nil
 		},
 		Load: func(ctx context.Context) error {
 			defer s.hooks.parkBeforeLock(s.logger, artifactID)

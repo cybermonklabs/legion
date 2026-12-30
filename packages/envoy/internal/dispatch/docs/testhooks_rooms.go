@@ -514,16 +514,6 @@ func (h *testHooks) awaitPersistenceHold(ctx context.Context, artifactID string)
 	}
 }
 
-func (h *testHooks) parksBeforeLock(artifactID string) bool {
-	if h == nil {
-		return false
-	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	pause := h.pauses[livePauseKey{artifactID: artifactID, point: PauseBeforeLock}]
-	return pause != nil && !pause.taken
-}
-
 func (h *testHooks) parkBeforeLock(logger *slog.Logger, artifactID string) {
 	h.parkLiveWrite(logger, artifactID, PauseBeforeLock)
 }

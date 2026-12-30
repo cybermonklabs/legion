@@ -73,7 +73,9 @@ func (p *turnProcess) counts() turnCounts {
 			seen[writer] = true
 			switch writer.state {
 			case turnWaiting:
-				counts.inMemory++
+				if len(writer.waits) == len(writer.order) {
+					counts.inMemory++
+				}
 			case turnInLine:
 				counts.inLine++
 			case turnWorking:
@@ -785,7 +787,7 @@ func TestWritersThatShareOneOwnerAndTakeAnotherAloneNeverStopEachOther(t *testin
 		t.Fatal("no issue after the first has a lock key before its own")
 	}
 	process := newTurnProcess(t, database, "turn-alone", defaultTurnLimits)
-	other := newTurnProcess(t, database, "turn-shared", defaultTurnLimits)
+	other := newTurnProcess(t, database, "turn-shares-one", defaultTurnLimits)
 	held, err := database.Pool.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)

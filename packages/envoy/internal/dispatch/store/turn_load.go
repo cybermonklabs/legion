@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -43,10 +44,11 @@ func (w *turnWriter) loadFirst(ctx context.Context) error {
 	}
 	w.queue.startLoad(w.turn)
 	began := time.Now()
-	err := w.load.Load(ctx)
-	w.started = w.started.Add(time.Since(began))
-	w.queue.giveBack(w.turn)
-	return err
+	defer func() {
+		w.started = w.started.Add(time.Since(began))
+		w.queue.giveBack(w.turn)
+	}()
+	return w.load.Load(ctx)
 }
 
 func (q *turnQueue) learnLoad(t *turn, load *TurnLoad) {
@@ -65,9 +67,15 @@ func (q *turnQueue) startLoad(t *turn) {
 	for _, lock := range t.order {
 		t.waits[lock] = true
 	}
+	var passed []turnLock
 	for _, behind := range q.byLock[t.load] {
-		q.wakeOn(behind.order)
+		for _, lock := range behind.order {
+			if !slices.Contains(passed, lock) {
+				passed = append(passed, lock)
+			}
+		}
 	}
+	q.wakeOn(passed)
 }
 
 func (q *turnQueue) standsAside(t *turn, lock turnLock) bool {

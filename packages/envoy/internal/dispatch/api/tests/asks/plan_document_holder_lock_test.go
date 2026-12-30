@@ -281,64 +281,68 @@ func TestWritesThatLockAPlanAndItsHolderInCrossedOrderBothEnd(t *testing.T) {
 
 func TestAPlanUploadFollowsTheHolderThatItFindsAfterItsWait(t *testing.T) {
 	t.Parallel()
-	rig := newPlanHolderRig(t, "The original plan.")
-	first, next := rig.team(t, "Weathered copper kettle"), rig.team(t, "Migrating geese at dusk")
-	attempt := rig.take(t, first)
-
 	t.Run("to the issue of a new holder", func(t *testing.T) {
+		t.Parallel()
 		const text = "Written for the new holder."
+		rig := newPlanHolderRig(t, "The original plan.")
+		first, next := rig.team(t, "Weathered copper kettle"), rig.team(t, "Migrating geese at dusk")
+		attempt := rig.take(t, first)
 		heldFirst := rig.hold(t, first.issue)
 		answered := rig.upload(t, text)
 		rig.awaitInMemory(t, "the upload", answered)
 		rig.giveBack(t, first, attempt)
-		attempt = rig.take(t, next)
+		rig.take(t, next)
 		heldNext := rig.hold(t, next.issue)
 		commitHeld(t, heldFirst)
-		rig.awaitInMemory(t, "the upload", answered)
+		testwait.Eventually(t, "the upload to wait for the issue of the new holder", func() bool {
+			return rig.Database.Pool.WritersWaitingForOwnerForTest(store.IssueOwner(next.issue)) == 1
+		})
 		commitHeld(t, heldNext)
 		rig.requireUploaded(t, text, answered)
 	})
 
-	refused := func(t *testing.T, text, code string, status int, change func(t *testing.T, held pgx.Tx)) {
-		t.Helper()
-		before := apitest.UploadedVersionCount(t, rig.Database, rig.plan.ID)
-		held := rig.hold(t, next.issue)
-		answered := rig.upload(t, text)
-		rig.awaitInMemory(t, "the upload", answered)
-		change(t, held)
-		commitHeld(t, held)
-		response := testwait.Receive(t, "the upload to answer once the holder's issue is free", answered)
-		if refusal := apitest.DecodeBody[apitest.ApiErrorBody](t, response); response.Code != status || refusal.Code != code {
-			t.Errorf("the upload got %d %+v, want %d %s", response.Code, refusal, status, code)
-		}
-		if after := apitest.UploadedVersionCount(t, rig.Database, rig.plan.ID); after != before {
-			t.Errorf("the refused upload left %d versions of the plan, want the %d before it", after, before)
-		}
-		if stored := apitest.StoredDocumentText(t, rig.Database, rig.plan.ID); strings.Contains(stored, text) {
-			t.Errorf("the stored plan after the refused upload = %q, want it without %q", stored, text)
-		}
-	}
-
-	t.Run("and is refused where the plan's own issue closed", func(t *testing.T) {
-		refused(t, "Written after the plan's issue closed.", "ISSUE_CLOSED", http.StatusConflict, func(t *testing.T, _ pgx.Tx) {
-			apitest.SeedExec(t, rig.Database, "close the plan's issue", `update issues set status = 'done', closed_at = now() where key = $1`, rig.Issue.Key)
-		})
-		apitest.SeedExec(t, rig.Database, "open the plan's issue again", `update issues set status = 'in_progress', closed_at = null where key = $1`, rig.Issue.Key)
-	})
-
-	t.Run("and is refused where the holder gave the plan back", func(t *testing.T) {
-		refused(t, "Written after the plan went back.", "STATE_STALE", http.StatusConflict, func(t *testing.T, _ pgx.Tx) {
-			rig.giveBack(t, next, attempt)
-		})
-	})
-
-	t.Run("and is refused where another session became the holder's architect", func(t *testing.T) {
-		rig.take(t, next)
-		refused(t, "Written by an architect who was replaced.", "ROLE_HOLDER_FORBIDDEN", http.StatusForbidden, func(t *testing.T, held pgx.Tx) {
-			if _, err := held.Exec(testwait.Context(t), `update issue_role_session_holders set session = 'session-architect-new'
-				where issue_key = $1 and role = 'architect'`, next.issue); err != nil {
-				t.Fatalf("replace the architect of the plan's holder: %v", err)
+	for _, change := range []struct {
+		name, text, code string
+		status           int
+		make             func(t *testing.T, rig planHolderRig, holder planHolder, attempt string, held pgx.Tx)
+	}{
+		{"and is refused where the plan's own issue closed", "Written after the plan's issue closed.", "ISSUE_CLOSED", http.StatusConflict,
+			func(t *testing.T, rig planHolderRig, _ planHolder, _ string, _ pgx.Tx) {
+				apitest.SeedExec(t, rig.Database, "close the plan's issue", `update issues set status = 'done', closed_at = now() where key = $1`, rig.Issue.Key)
+			}},
+		{"and is refused where the holder gave the plan back", "Written after the plan went back.", "STATE_STALE", http.StatusConflict,
+			func(t *testing.T, rig planHolderRig, holder planHolder, attempt string, _ pgx.Tx) {
+				rig.giveBack(t, holder, attempt)
+			}},
+		{"and is refused where another session became the holder's architect", "Written by an architect who was replaced.", "ROLE_HOLDER_FORBIDDEN", http.StatusForbidden,
+			func(t *testing.T, _ planHolderRig, holder planHolder, _ string, held pgx.Tx) {
+				if _, err := held.Exec(testwait.Context(t), `update issue_role_session_holders set session = 'session-architect-new'
+					where issue_key = $1 and role = 'architect'`, holder.issue); err != nil {
+					t.Fatalf("replace the architect of the plan's holder: %v", err)
+				}
+			}},
+	} {
+		t.Run(change.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPlanHolderRig(t, "The original plan.")
+			holder := rig.team(t, "Weathered copper kettle")
+			attempt := rig.take(t, holder)
+			before := apitest.UploadedVersionCount(t, rig.Database, rig.plan.ID)
+			held := rig.hold(t, holder.issue)
+			answered := rig.upload(t, change.text)
+			rig.awaitInMemory(t, "the upload", answered)
+			change.make(t, rig, holder, attempt, held)
+			commitHeld(t, held)
+			response := testwait.Receive(t, "the upload to answer once the holder's issue is free", answered)
+			if refusal := apitest.DecodeBody[apitest.ApiErrorBody](t, response); response.Code != change.status || refusal.Code != change.code {
+				t.Errorf("the upload got %d %+v, want %d %s", response.Code, refusal, change.status, change.code)
+			}
+			if after := apitest.UploadedVersionCount(t, rig.Database, rig.plan.ID); after != before {
+				t.Errorf("the refused upload left %d versions of the plan, want the %d before it", after, before)
+			}
+			if stored := apitest.StoredDocumentText(t, rig.Database, rig.plan.ID); strings.Contains(stored, change.text) {
+				t.Errorf("the stored plan after the refused upload = %q, want it without %q", stored, change.text)
 			}
 		})
-	})
+	}
 }

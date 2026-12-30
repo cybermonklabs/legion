@@ -362,6 +362,9 @@ func (w *turnWriter) try(ctx context.Context, inLine bool) (_ pgx.Tx, elsewhere 
 	if len(known) > 0 && !inLine && !w.queue.claimKnown(w.turn, false) {
 		return nil, turnLock{}, errTurnBusy
 	}
+	if w.load != nil && len(known) == 1 && !inLine {
+		known = nil
+	}
 	opened, err := w.pool.conn.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return nil, turnLock{}, err

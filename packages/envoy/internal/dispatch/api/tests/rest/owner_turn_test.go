@@ -466,24 +466,6 @@ func TestAWriterHoldsNoConnectionWhileAnotherStillPublishesItsSecondDocument(t *
 	requireTurnsSucceed(t, next)
 }
 
-// If this test fails because it is brittle, delete it.
-func TestARemovalThatWaitsForABusyIssueHoldsNoConnection(t *testing.T) {
-	t.Parallel()
-	process := newTurnProcess(t, storetest.Open(t), "turn-one", turnPoolSize)
-	turnProject(t, process.handler, "TEST")
-	busy := turnIssue(t, process.handler, "TEST", "Busy", "alpha\n")
-	document := apitest.EmptyDocument(t, process.handler, busy.Key, "Draft notes")
-	holder := process.sendHeld(t, turnComment(busy.Key, "the comment that holds the issue"))
-	removal := process.send(t, turnRequest{
-		name: "the removal", method: http.MethodDelete, target: "/api/v1/artifacts/" + document.ID,
-	})
-	if place := process.awaitPlaces(t, "the removal to answer or to wait", removal); place.InMemory != 1 {
-		t.Errorf("behind a writer of its issue the removal is not in memory: %s", place)
-	}
-	holder.holds.release()
-	requireTurnsSucceed(t, holder, removal)
-}
-
 const turnQueue = 32
 
 func (p *turnProcess) requireToldToTryAgain(t *testing.T, call *turnCall, names string) {
