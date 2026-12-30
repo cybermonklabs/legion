@@ -111,9 +111,7 @@ func settleKeptForward(ctx context.Context, deps Deps, tx pgx.Tx, post listenerw
 	if len(settled) > 0 {
 		if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 			for _, one := range settled {
-				receipt := attempts.owner
-				receipt.Type, receipt.Actor, receipt.Payload = attempts.receiptType, graphWriter, one.payload
-				if err := deps.Broker.QueueAppend(b, receipt, func(written model.Event) { receipts = append(receipts, written) }); err != nil {
+				if err := deps.Broker.QueueAppend(b, one.receipt, func(written model.Event) { receipts = append(receipts, written) }); err != nil {
 					return err
 				}
 				if err := graphstore.QueueReached(b, model.DeliveryStateSent, notice.Session, graphWriter, one.createdAt, graphstore.LatestEvent); err != nil {
@@ -123,7 +121,7 @@ func settleKeptForward(ctx context.Context, deps Deps, tx pgx.Tx, post listenerw
 			return nil
 		}); err != nil {
 			return nil, false, fmt.Errorf("append the %s receipts of %s %s's attempts and record the session %s they reached: %w",
-				attempts.receiptType, post.Kind, post.ID, notice.Session, err)
+				settled[0].receipt.Type, post.Kind, post.ID, notice.Session, err)
 		}
 	}
 	slog.Info("dispatch outbox: a copy the listener kept of a delivery for a role reached the role's session; its unanswered attempts are settled delivered",

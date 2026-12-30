@@ -43,12 +43,14 @@ go_test(
         "delivery_intent_test.go",
         "event_body_test.go",
         "event_payloads_test.go",
+        "event_post_test.go",
         "issue_relations_test.go",
         "node_changed_payload_test.go",
         "person_words_test.go",
         "reference_changes_test.go",
         "stand_in_test.go",
         "units16_cases_test.go",
+        "work_event_payloads_test.go",
     ],
     # It skips model_check_states_test's tests, which that target runs, so a run of the package
     # runs each once.
@@ -86,8 +88,6 @@ exports_files(
     ],
 )
 
-# Each event type's recorded payloads, which the test of a writer holds the stored payload to
-# (payloadcases).
 filegroup(
     name = "event_payload_recordings",
     srcs = glob(["testdata/event_payloads/*.json"]),
@@ -107,4 +107,11 @@ go_test_part(
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/model/model_check_states_test.tsv",
     data = ["//packages/contracts:check_state_contract"],
+)
+
+# keep
+filegroup(
+    name = "reads_contracts",
+    srcs = ["model.go"],
+    visibility = ["//packages/contracts:__pkg__"],
 )
