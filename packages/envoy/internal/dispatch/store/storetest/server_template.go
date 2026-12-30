@@ -96,7 +96,7 @@ func BuildBazelTemplate(socketDir string) (string, error) {
 	return name, nil
 }
 
-var templateForm = strings.Join(slices.Concat([]string{testdb.WithoutJIT("<template>")}, templateSteps, searchIndexStatements(), retiredIndexSteps(), []string{textTreePartitionStep, facts.HandWrittenRows}), "\n")
+var templateForm = strings.Join(slices.Concat([]string{testdb.WithoutJIT("<template>")}, templateSteps, searchIndexStatements(), retiredIndexSteps(), []string{textTreePartitionStep, facts.HandWrittenRows, guardPrototype}), "\n")
 
 var textTreePartitionStep = fmt.Sprintf("partition text_trees for version %d", pmdoc.DisplayTreeVersion)
 

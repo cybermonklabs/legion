@@ -1519,6 +1519,9 @@ var migratedTemplates = func() *templateLadder {
 		if _, err := database.BuildSearchIndexes(context.Background()); err != nil {
 			t.Fatalf("build the search indexes on the head template: %v", err)
 		}
+		if _, err := database.Pool.Exec(context.Background(), guardPrototypeOfTheHead); err != nil {
+			t.Fatalf("load the guard prototype: %v", err)
+		}
 	}
 	if withoutOwableIndexes {
 		ladder.atEach = dropOwableIndexesOfTemplate
@@ -2865,3 +2868,86 @@ func TestTheChangedAtFillHoldsOffNoReadOfLegionCurrent(t *testing.T) {
 		})
 	}
 }
+
+const guardPrototypeOfTheHead = `-- A prototype for the list of work in plan.md, part 1 of 2: comments and questions.
+-- Load it into the test template on a branch that nobody merges. It loads without part 2 (guard-prototype-bar.sql).
+-- At the end of each transaction it guards author, time, documents and state of questions, and author, time and documents of comments.
+-- It fills nothing. The two CHECK constraints of asks that tie the state to the answer stay.
+create function public.copied_document(p_kind text, p_id text, p_relation text) returns uuid language sql stable as $$
+  select a.id from public.artifacts a where a.ref_key = (
+    select f.to_id from (
+      select distinct on (t.to_id) t.to_id, t.asserted from public.graph_tuples t
+      where t.from_kind = p_kind and t.from_id = p_id and t.kind = p_relation and t.to_kind = 'artifact'
+      order by t.to_id, t.seq desc) f
+    where f.asserted)
+$$;
+create function public.comment_copies(p_id uuid) returns table(author jsonb, created_at timestamptz, artifact_id uuid, quoted_id uuid) language sql stable as $$
+  select n.made_by, n.made_at, public.copied_document('comment', n.id, 'owned_by'), public.copied_document('comment', n.id, 'anchored_to')
+  from public.graph_nodes n where n.kind = 'comment' and n.id = p_id::text
+$$;
+create function public.ask_copies(p_id uuid) returns table(author jsonb, created_at timestamptz, state text, artifact_id uuid, block_artifact_id uuid, quoted_id uuid) language sql stable as $$
+  select n.made_by, n.made_at,
+    coalesce((select case when t.asserted then t.to_id end from public.graph_tuples t
+      where t.from_kind = 'ask' and t.from_id = n.id and t.kind = 'answer_state' and t.to_kind = 'value' order by t.seq desc limit 1), 'open'),
+    public.copied_document('ask', n.id, 'owned_by'), d.block, case when d.block is null then public.copied_document('ask', n.id, 'anchored_to') end
+  from public.graph_nodes n cross join lateral (select public.copied_document('ask', n.id, 'part_of') as block offset 0) d
+  where n.kind = 'ask' and n.id = p_id::text
+$$;
+create function public.guard_comment(p_id uuid) returns void language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+declare held public.comments; stated record;
+begin
+  select * into held from public.comments where id = p_id for no key update;
+  if not found then return; end if;
+  select * into stated from public.comment_copies(p_id);
+  if not found then raise exception 'comment % has no node', p_id using errcode = 'check_violation', constraint = 'comments_follow_graph'; end if;
+  if (held.author, held.created_at, held.artifact_id, (held.anchor->>'artifact_id')::uuid) is distinct from (stated.author, stated.created_at, stated.artifact_id, stated.quoted_id) then
+    raise exception 'comment % differs from the graph: author %, time %, document %, quoted %', p_id, held.author is not distinct from stated.author, held.created_at is not distinct from stated.created_at,
+      held.artifact_id is not distinct from stated.artifact_id, (held.anchor->>'artifact_id')::uuid is not distinct from stated.quoted_id using errcode = 'check_violation', constraint = 'comments_follow_graph';
+  end if;
+end $$;
+create function public.guard_ask(p_id uuid) returns void language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+declare held public.asks; stated record; quoted uuid;
+begin
+  select * into held from public.asks where id = p_id for no key update;
+  if not found then return; end if;
+  select * into stated from public.ask_copies(p_id);
+  if not found then raise exception 'question % has no node', p_id using errcode = 'check_violation', constraint = 'asks_follow_graph'; end if;
+  quoted := case when held.block_artifact_id is null then (held.anchor->>'artifact_id')::uuid end;
+  if (held.author, held.created_at, held.state, held.artifact_id, held.block_artifact_id, quoted) is distinct from (stated.author, stated.created_at, stated.state, stated.artifact_id, stated.block_artifact_id, stated.quoted_id) then
+    raise exception 'question % differs from the graph: author %, time %, state %, document %, block %, quoted %', p_id, held.author is not distinct from stated.author, held.created_at is not distinct from stated.created_at, held.state is not distinct from stated.state,
+      held.artifact_id is not distinct from stated.artifact_id, held.block_artifact_id is not distinct from stated.block_artifact_id, quoted is not distinct from stated.quoted_id using errcode = 'check_violation', constraint = 'asks_follow_graph';
+  end if;
+end $$;
+create function public.guard_item(p_kind text, p_id text) returns void language plpgsql as $$
+begin
+  if p_kind = 'comment' then perform public.guard_comment(p_id::uuid); elsif p_kind = 'ask' then perform public.guard_ask(p_id::uuid); end if;
+end $$;
+create function public.guard_row() returns trigger language plpgsql as $$ begin perform public.guard_item(tg_argv[0], new.id::text); return null; end $$;
+create function public.guard_node() returns trigger language plpgsql as $$
+begin
+  perform public.guard_item(old.kind, old.id);
+  if tg_op = 'UPDATE' then perform public.guard_item(new.kind, new.id); end if;
+  return null;
+end $$;
+create function public.guard_fact() returns trigger language plpgsql as $$
+begin
+  if tg_op <> 'INSERT' then perform public.guard_item(old.from_kind, old.from_id); end if;
+  if tg_op <> 'DELETE' then perform public.guard_item(new.from_kind, new.from_id); end if;
+  return null;
+end $$;
+create constraint trigger item_guard_insert after insert on public.comments deferrable initially deferred for each row execute function public.guard_row('comment');
+create constraint trigger item_guard_update after update on public.comments deferrable initially deferred for each row
+  when ((old.id, old.author, old.created_at, old.artifact_id, old.anchor->>'artifact_id') is distinct from (new.id, new.author, new.created_at, new.artifact_id, new.anchor->>'artifact_id')) execute function public.guard_row('comment');
+create constraint trigger item_guard_insert after insert on public.asks deferrable initially deferred for each row execute function public.guard_row('ask');
+create constraint trigger item_guard_update after update on public.asks deferrable initially deferred for each row
+  when ((old.id, old.author, old.created_at, old.state, old.artifact_id, old.block_artifact_id, old.anchor->>'artifact_id') is distinct from (new.id, new.author, new.created_at, new.state, new.artifact_id, new.block_artifact_id, new.anchor->>'artifact_id')) execute function public.guard_row('ask');
+create constraint trigger item_guard_update after update on public.graph_nodes deferrable initially deferred for each row
+  when ((old.kind in ('comment', 'ask') or new.kind in ('comment', 'ask')) and (old.kind, old.id, old.made_by, old.made_at) is distinct from (new.kind, new.id, new.made_by, new.made_at)) execute function public.guard_node();
+create constraint trigger item_guard_delete after delete on public.graph_nodes deferrable initially deferred for each row when (old.kind in ('comment', 'ask')) execute function public.guard_node();
+create constraint trigger item_guard_insert after insert on public.graph_tuples deferrable initially deferred for each row
+  when (new.from_kind in ('comment', 'ask') and new.kind in ('owned_by', 'part_of', 'anchored_to', 'answer_state')) execute function public.guard_fact();
+create constraint trigger item_guard_update after update on public.graph_tuples deferrable initially deferred for each row
+  when ((old.from_kind in ('comment', 'ask') and old.kind in ('owned_by', 'part_of', 'anchored_to', 'answer_state')) or (new.from_kind in ('comment', 'ask') and new.kind in ('owned_by', 'part_of', 'anchored_to', 'answer_state'))) execute function public.guard_fact();
+create constraint trigger item_guard_delete after delete on public.graph_tuples deferrable initially deferred for each row
+  when (old.from_kind in ('comment', 'ask') and old.kind in ('owned_by', 'part_of', 'anchored_to', 'answer_state')) execute function public.guard_fact();
+`
