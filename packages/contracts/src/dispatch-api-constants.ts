@@ -481,8 +481,9 @@ export const REFERENCE_TARGETS_MAX = 256;
  * `IDEMPOTENCY_REPLAYED_HEADER`; the same key with a different request is
  * `422 IDEMPOTENCY_KEY_REUSED`; the same key while the first still holds it is
  * `409 IDEMPOTENCY_KEY_IN_FLIGHT` with `Retry-After: 1`, which a client asks again after. Some
- * answers, such as most 5xx, are not stored (`storedAnswer`), so the next attempt runs the request
- * again - unless the first attempt's write committed, for which most routes answer
+ * answers, such as most 5xx and `409 STALE_EPOCH`, are not stored (`storedAnswer`), so the next
+ * attempt runs the request again - unless the first attempt's write committed, for which most
+ * routes answer
  * `409 IDEMPOTENCY_KEY_COMMITTED`. A repeat of a `POST /api/v1/definitions` that committed its
  * definition is answered that definition instead, without another model call.
  * On the comment, message, ask and result writes that hide unreadable rows, a repeat first passes
@@ -602,7 +603,8 @@ export const RESULT_CARRY_REASON_MAX = 300;
  * verdict, so this rule does not retry it. Any other answer outside those outage statuses is
  * Dispatch's verdict, which this rule does not retry, also where the key keeps no answer, as for a
  * 401 and for `403 ISSUE_CREATE_SCOPE_REQUIRED`, which wrote nothing and whose missing grant can be
- * turned on. The page and the `dispatch` command both retry by this rule. The page
+ * turned on, and as for `409 STALE_EPOCH`, whose repeat is checked against the Legion fence again.
+ * The page and the `dispatch` command both retry by this rule. The page
  * first takes a Define's 5xx that names a code of Dispatch's own (`INTERNAL`, `DEFINE_NO_MODEL`) as
  * Dispatch's refusal, before consulting this rule.
  */

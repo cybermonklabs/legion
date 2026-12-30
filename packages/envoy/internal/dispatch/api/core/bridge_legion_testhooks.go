@@ -72,4 +72,6 @@ const ViewReadsLegionForTest = viewReadsLegion
 
 var VisibleArtifactAttributionForTest = VisibleArtifactAttribution
 
+const RaiseOutcomeInputForTest = raiseOutcomeInput
+
 const RaiseOutcomeRefusedForTest = raiseOutcomeRefused

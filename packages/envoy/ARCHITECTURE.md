@@ -271,6 +271,9 @@ The three share one module, which pins their dependency versions, and one image;
 - No document room writer holds a session advisory lock on a pooled connection, which a transaction pooler cannot keep: a snapshot, a history delete, a compaction and a room's batch of browser updates take a transaction lock in their own transaction (a routine compaction only tries for it, and leaves a busy document to a later pass), and a prune, whose two transactions share one lock, holds its session lock on a connection of its own, one prune at a time in a process.
   The lock key is `hashtext` of the room, the key the build before takes, so the writers of both builds exclude each other.
   A transaction lock passes on at the commit, so a writer's versions are in flight on its room's cursor across the commit, and a decision under the document's lock waits until every recording lands or drops; each recording keeps the cursor that received it, including one transferred from a load.
+  A commit that fails its room does so before it lets go of the room's state, which a waiting request takes after the document's lock, so a request that waited behind that commit is refused and keeps no block id that the store does not hold.
+  A browser's own save takes only the document's lock and can fail the room later, while a request is between its read of the document and its flush.
+  The save marks the room failed before its edit leaves the queue, so the request looks for that mark after its flush and is refused.
   A room's batch sends its writes before it takes its room's state, since a write can wait for a lock for much longer than the commit's bound, up to the role's statement timeout, and a stopping process needs the state to close the room's sockets; the batch holds the state for its commit alone, under a bound of its own, so a dead connection cannot keep it.
 
 - A setting is a row in its `cmd/dispatch/settings_<feature>.go`, never an `os.Getenv`: the configuration reference is generated from that table.
@@ -1016,6 +1019,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Two layers still choose by the path: the access log, for the query keys that its line records and the answers that name their line to a browser, and the slow-write test hook, for the write that a test armed.
 
 - A Legion daemon's write whose epoch is below its project's fence, or that names none once the fence is above 0, is refused before the write has any effect, the raise of the fence excepted.
+  A daemon's write is a request to a route of any method but `GET`, whose credential proves the daemon's own session, or proves another session's and names the daemon in `act`; the session that the credential proves stays the author.
+  A write with such a borrowed credential records whose session it proves only after the first check, in a transaction that checks the fence, because that record decides who may read the session.
+  It can wait there for another write of the same person's sessions, so Dispatch asks the broker again before the handler runs, and refuses a token whose authority is no longer the one that the layers outside the check judged.
+  The spent proof of a token, and the record of the daemon's own session, precede the check and are stored at any epoch.
   A refusal of a layer outside that check comes first, the early part of the route's caller gate among them, and stores nothing of the write at any epoch.
   `POST /api/v2/me/capability-checks` names no fence rule for a step: the check is itself a write, so a daemon's epoch is judged before any step is, and no command raises a fence.
   Each transaction that the store's pool opens for a daemon write other than the raise, and in which the write wrote, checks the fence again before it commits.

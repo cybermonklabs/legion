@@ -356,8 +356,8 @@ func TestControllerReplacementDoesNotDiscardRateLimit(t *testing.T) {
 	if recordErr != nil {
 		t.Fatalf("recording the rate limit failed: %v", recordErr)
 	}
-	if !marked {
-		t.Fatal("the rate-limit record did not run the ordinary before-commit step")
+	if marked {
+		t.Fatal("the rate-limit record ran the ordinary before-commit step")
 	}
 	if _, found, err := limits.Get(context.Background(), "controller-replacement-test"); err != nil || !found {
 		t.Fatalf("rate limit found=%t error=%v; want the recorded limit", found, err)

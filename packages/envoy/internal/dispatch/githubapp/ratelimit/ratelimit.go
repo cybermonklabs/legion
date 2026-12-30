@@ -294,11 +294,10 @@ func heldByREST(newUntil string) string {
 // Record records that GitHub asked for wait before the next request under scope, from every
 // transport, for cause. The limit ends at the later of now() plus wait and a limit already
 // recorded: two processes meeting one limit moments apart never shorten it. It writes in a
-// transaction of its own, as every write a keyed request makes is: a request whose GitHub call
-// meets a limit is one, and the transaction's commit step marks that request's Idempotency-Key
-// committed with the write. It returns the hold that holds every transport, the one it set or
-// extended, with the write's cause, process and start where it sets that end (heldBy), whose hold
-// its caller reports (HoldOf).
+// transaction of its own without marking the request's Idempotency-Key committed: the limit
+// records why a GitHub call could not finish, not the request's own write. It returns the hold
+// that holds every transport, the one it set or extended, with the write's cause, process and
+// start where it sets that end (heldBy), whose hold its caller reports (HoldOf).
 //
 // Record, RecordRESTPrimary and Strike each add one to shared_until_writes. Migration
 // 20261222194400's trigger makes a write that does not, one of an earlier release that knows
@@ -334,11 +333,11 @@ func (s *Store) RecordRESTPrimary(ctx context.Context, scope string, wait time.D
 }
 
 // record runs statement, one write of a limit that returns its row, for Record and
-// RecordRESTPrimary. The rate limit is independent of the settings write, so the controller
-// binding's request-write check does not apply to it; the ordinary keyed-write commit step still
-// does.
+// RecordRESTPrimary. The limit holds whatever becomes of the request whose call met it, so its
+// transaction takes neither the controller binding's request-write check nor the ordinary
+// keyed-write commit step; the Legion fence's step still runs (store.WithoutBeforeCommit).
 func (s *Store) record(ctx context.Context, scope string, wait time.Duration, cause Cause, statement string) (Limit, error) {
-	ctx = store.WithoutRequestWriteCommit(ctx)
+	ctx = store.WithoutBeforeCommit(ctx)
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return Limit{}, fmt.Errorf("record the GitHub rate limit of %s: %w", scope, err)

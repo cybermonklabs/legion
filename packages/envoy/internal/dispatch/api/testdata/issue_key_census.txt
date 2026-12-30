@@ -1388,6 +1388,7 @@ core.ProjectControllerInput actor.service none
 core.ProjectControllerInput revision none
 core.ProjectControllerInput session none
 core.ProjectControllerInput status_session none
+core.PutLegionFenceInput epoch none
 api.projectDefaultAssigneeInput assignee none
 api.projectDefaultRepositoryInput actor.act.agent none
 api.projectDefaultRepositoryInput actor.act.run none
@@ -1451,7 +1452,6 @@ api.putArchitectureSourceInput actor.project none
 api.putArchitectureSourceInput actor.proven none
 api.putArchitectureSourceInput actor.service none
 api.putArchitectureSourceInput branch none
-api.putLegionFenceInput epoch none
 api.putLegionSettingInput actor.act.agent none
 api.putLegionSettingInput actor.act.run none
 api.putLegionSettingInput actor.act.scopes[] none

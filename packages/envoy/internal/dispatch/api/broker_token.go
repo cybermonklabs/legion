@@ -5,14 +5,12 @@ import (
 	"errors"
 
 	"net/http"
-	"reflect"
 
 	"time"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -22,6 +20,7 @@ func (s *server) decideBrokerToken(handler http.HandlerFunc) http.HandlerFunc {
 			handler(w, r)
 			return
 		}
+		r = core.WithBorrowedToken(r)
 		timed := core.AuthTimeOf(r.Context())
 		timed.Start()
 		timed.Name(core.CredentialBrokerToken, nil, r)
@@ -99,8 +98,8 @@ func (s *server) recheckBrokerWriter(r *http.Request, q core.Queryer, prior mode
 	if err != nil {
 		return s.VerifyRefusal(r.Context(), err)
 	}
-	if !reflect.DeepEqual(core.BrokerSessionActor(caller), prior) {
-		return core.Errorf(apicode.BrokerTokenNotASession, "the secrets broker no longer attests the same session authority")
+	if err := core.CheckBrokerAuthority(core.BrokerSessionActor(caller), prior); err != nil {
+		return err
 	}
 	return core.CheckBrokerSessionAssignment(r.Context(), q, caller)
 }

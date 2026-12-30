@@ -1,0 +1,656 @@
+//go:build testhooks
+
+package legion_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"reflect"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
+	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func borrowedOperations(prefix string, scene apitest.DelegationScene) []apitest.DelegationOperation {
+	operations := delegationOperations(prefix, scene)
+	suffix := "/reply"
+	if prefix == "/api/v2" {
+		suffix = "/replies"
+	}
+	operations = append(operations,
+		apitest.DelegationOperation{Name: "own conversation reply", Method: http.MethodPost, Path: prefix + "/messages/" + scene.Conversation + suffix,
+			Kind: "message", Event: "message.answered", Body: map[string]any{"attempt": 1, "body": "The subject answers its conversation."}},
+		apitest.DelegationOperation{Name: "own conversation follow-up", Method: http.MethodPost, Path: prefix + "/messages/" + scene.Conversation + suffix + "?follow_up=true",
+			Kind: "message", Event: "message.answered", Body: map[string]any{"attempt": 1, "body": "The subject adds to its conversation."}})
+	markdown, file, related := "/markdown/round-trip", "/markdown/file-round-trip", "/related"
+	if prefix == "/api/v2" {
+		markdown, file, related = "/markdown-round-trips", "/markdown-file-round-trips", "/related-searches"
+	}
+	result := apitest.ResultBody("k1", "pass", apitest.HeadCommit, map[string]any{"observed": "The computation answers without recording."})
+	delete(result, "role")
+	if prefix == "/api/v2" {
+		operations = append(operations, apitest.DelegationOperation{Name: "capability check", Method: http.MethodPost, Path: prefix + "/me/capability-checks",
+			Kind: "capability", Body: map[string]any{"command": "dispatch_comment", "targets": map[string]any{"issue": scene.Issue}}})
+	}
+	return append(operations,
+		apitest.DelegationOperation{Name: "markdown round trip", Method: http.MethodPost, Path: prefix + markdown,
+			Kind: "markdown", Body: map[string]any{"markdown": "A **text** answer."}},
+		apitest.DelegationOperation{Name: "file round trip", Method: http.MethodPost, Path: prefix + file,
+			Kind: "file", Body: map[string]any{"file": "QSAgdGV4dC4K"}},
+		apitest.DelegationOperation{Name: "related search", Method: http.MethodPost, Path: prefix + "/projects/ACME" + related,
+			Kind: "related", Body: map[string]any{"title": "", "text": "", "keywords_only": true}},
+		apitest.DelegationOperation{Name: "project delivery rank", Method: http.MethodPost, Path: prefix + "/projects/ACME/delivery-rank",
+			Kind: "rank", Body: map[string]any{"returned": []string{}, "starting": []string{scene.Issue}}},
+		apitest.DelegationOperation{Name: "delivery rank order", Method: http.MethodPost, Path: prefix + "/delivery-rank",
+			Kind: "rank-order", Body: map[string]any{"issues": []string{scene.Issue}}},
+		apitest.DelegationOperation{Name: "result dry run", Method: http.MethodPost, Path: prefix + "/issues/" + scene.Issue + "/results/dry-run",
+			Kind: "dry-run", Body: result})
+}
+
+func borrowedScene(t *testing.T, rig *testserver.DelegationAPIRig, project apitest.ProjectFixture, operation string) apitest.DelegationScene {
+	t.Helper()
+	scene := rig.Scene(t, project)
+	if operation == "result dry run" {
+		apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+project.Issue, "verification.md", apitest.TwoChecks)
+	}
+	if operation == "project delivery rank" {
+		apitest.StoreRankOrder(t, rig.Database, project.Key, "board_rank_alone")
+	}
+	if operation == "own conversation follow-up" {
+		first := apitest.BearerRequest(t, rig.Handler, http.MethodPost, "/api/v1/messages/"+scene.Conversation+"/reply", map[string]any{
+			"actor": model.Actor{Kind: "session", ID: rig.Subject}, "attempt": 1, "body": "The subject's first answer.",
+		})
+		apitest.RequireDelegationStatus(t, "the first answer before the follow-up", first, http.StatusCreated)
+	}
+	return scene
+}
+
+func borrowedOperationAnswer(t *testing.T, rig *testserver.DelegationAPIRig, operation apitest.DelegationOperation, response *httptest.ResponseRecorder) {
+	t.Helper()
+	if operation.Event != "" {
+		rig.RequireRecordedOperation(t, operation, response)
+		return
+	}
+	apitest.RequireDelegationStatus(t, operation.Name, response, http.StatusOK)
+	switch operation.Kind {
+	case "markdown", "file":
+		answer := apitest.DecodeBody[core.MarkdownRoundTripResponseForTest](t, response)
+		want := "A **text** answer."
+		if operation.Kind == "file" {
+			want = "A  text."
+		}
+		if strings.TrimSpace(answer.Markdown) != want {
+			t.Fatalf("round trip = %q, want %q", answer.Markdown, want)
+		}
+	case "related":
+		answer := apitest.DecodeBody[struct {
+			Outcome string `json:"outcome"`
+		}](t, response)
+		if answer.Outcome == "" {
+			t.Fatalf("related computation has no outcome: %s", response.Body.String())
+		}
+	case "capability":
+		if answer := apitest.DecodeBody[struct {
+			Decision string `json:"decision"`
+		}](t, response); answer.Decision != "allowed" {
+			t.Fatalf("the check of a comment answered %s, want it allowed", response.Body.String())
+		}
+	case "rank":
+		issue := operation.Body["starting"].([]string)[0]
+		testserver.RequireDeliveryRank(t, response, "ACME", []deliveryrank.BandEntries{{Band: "all", Returned: []string{}, Starting: []string{issue}}})
+	case "rank-order":
+		answer := apitest.DecodeBody[api.DeliveryRankOrderForTest](t, response)
+		issue := operation.Body["issues"].([]string)[0]
+		if len(answer.Order) != 1 || answer.Order[0].Issue != issue {
+			t.Fatalf("rank order = %+v, want only %s", answer.Order, issue)
+		}
+	case "dry-run":
+		want := "- Check k1 (before_merge): pass at " + apitest.HeadCommit + ", recorded with no role of the issue. The computation answers without recording."
+		if answer := apitest.DecodeBody[apitest.ResultDryRun](t, response); answer.Line != want {
+			t.Fatalf("dry run = %q, want %q", answer.Line, want)
+		}
+	default:
+		t.Fatalf("no assertion for %s", operation.Name)
+	}
+}
+
+func borrowedRouteInventory(t *testing.T) {
+	t.Helper()
+	mounted, covered := map[string]bool{}, map[string]bool{}
+	mux := http.NewServeMux()
+	for _, route := range testserver.ReadOnlyTable() {
+		if route.Method == http.MethodGet || !core.AdmitsDelegationForTest(core.ApiRoutePolicyForTest(route), route.Method) {
+			continue
+		}
+		name := route.Method + " " + route.Pattern
+		mounted[name] = true
+		mux.HandleFunc(name, func(w http.ResponseWriter, _ *http.Request) {
+			covered[name] = true
+			w.WriteHeader(http.StatusNoContent)
+		})
+	}
+	id := "00000000-0000-0000-0000-000000000001"
+	scene := apitest.DelegationScene{
+		ProjectFixture:  apitest.ProjectFixture{Key: "ACME", Issue: "ACME-1", Document: id, Comment: id},
+		DocumentComment: id, Mentioned: id, Delivered: id, Conversation: id,
+	}
+	for _, version := range []string{"v1", "v2"} {
+		for _, operation := range borrowedOperations("/api/"+version, scene) {
+			response := httptest.NewRecorder()
+			mux.ServeHTTP(response, httptest.NewRequest(operation.Method, operation.Path, nil))
+			if response.Code != http.StatusNoContent {
+				t.Errorf("case %s (%s %s) names no admitted route", operation.Name, operation.Method, operation.Path)
+			}
+		}
+	}
+	for name := range mounted {
+		if !covered[name] {
+			t.Errorf("admitted route %s has no borrowed epoch case", name)
+		}
+	}
+}
+
+func borrowedRequest(t *testing.T, rig *testserver.DelegationAPIRig, operation apitest.DelegationOperation, epoch, key string) *http.Request {
+	t.Helper()
+	request := rig.Caller.Presenting(t, operation.Method, operation.Path, rig.Token, operation.Body)
+	if epoch != "" {
+		request.Header.Set(contracts.LegionEpochHeader, epoch)
+	}
+	if key != "" {
+		request.Header.Set(contracts.IdempotencyKeyHeader, key)
+	}
+	return request
+}
+
+func borrowedRaise(t *testing.T, rig *testserver.DelegationAPIRig, version string, epoch int64) {
+	t.Helper()
+	request := rig.Caller.Presenting(t, http.MethodPut, "/api/"+version+"/projects/ACME/legion/fence",
+		rig.BrokerFixture.Daemon.AccessToken, map[string]any{"epoch": epoch})
+	requireFenceAnswer(t, "the daemon's raise", rig.Serve(request), "ACME", epoch)
+}
+
+func borrowedTie(t *testing.T, rig *testserver.DelegationAPIRig, want bool) {
+	t.Helper()
+	var tied bool
+	if err := rig.Database.Pool.QueryRow(t.Context(), `select exists (select from session_owners where session_id = $1 and login = $2)`, rig.Subject, rig.Person).Scan(&tied); err != nil {
+		t.Fatal(err)
+	}
+	records := &rig.Served.SessionRecords
+	core.SessionRecordsMuForTest(records).Lock()
+	element := core.SessionRecordsItemsForTest(records)[rig.Subject]
+	remembered := element != nil && core.SessionRecordPersonForTest(element.Value.(*core.SessionRecordForTest)) == rig.Person
+	core.SessionRecordsMuForTest(records).Unlock()
+	if tied != want || remembered != want {
+		t.Errorf("the subject's tie: database=%t memory=%t; want both %t", tied, remembered, want)
+	}
+}
+
+func borrowedSnapshot(t *testing.T, rig *testserver.DelegationAPIRig) map[string]string {
+	t.Helper()
+	testserver.SettlePendingDocuments(t, rig.Database, rig.Served)
+	testserver.AwaitBackgroundWrites(t, rig.Served)
+	state := apitest.DatabaseFingerprint(t, rig.Database)
+	delete(state, "dpop_proofs")
+	return state
+}
+
+func borrowedUnchanged(t *testing.T, rig *testserver.DelegationAPIRig, before map[string]string, tieMayStay bool) {
+	t.Helper()
+	after := borrowedSnapshot(t, rig)
+	if tieMayStay {
+		before = maps.Clone(before)
+		delete(before, "session_owners")
+		delete(after, "session_owners")
+	}
+	for table, prior := range before {
+		if after[table] != prior {
+			t.Errorf("the refused write changed %s: before=%s after=%s", table, prior, after[table])
+		}
+	}
+}
+
+func borrowedComputationUnchanged(t *testing.T, rig *testserver.DelegationAPIRig, before map[string]string, operation apitest.DelegationOperation, key string) {
+	t.Helper()
+	mux := http.NewServeMux()
+	routes := map[string]core.ApiRouteForTest{}
+	for _, route := range api.ServerRoutesForTest(rig.Served) {
+		name := route.Method + " " + route.Pattern
+		routes[name] = route
+		mux.HandleFunc(name, func(http.ResponseWriter, *http.Request) {})
+	}
+	_, name := mux.Handler(httptest.NewRequest(operation.Method, operation.Path, nil))
+	route, mounted := routes[name]
+	if !mounted {
+		t.Fatalf("no route serves %s %s", operation.Method, operation.Path)
+	}
+	if core.KeyedMethodForTest(route) {
+		if count := delegationKeyCount(t, rig.Database, key); count != 1 {
+			t.Errorf("the admitted computation stored %d request keys for %q, want one", count, key)
+		}
+		before = maps.Clone(before)
+		delete(before, "request_keys")
+	}
+	borrowedUnchanged(t, rig, before, true)
+}
+
+func TestABorrowedTokensWriteIsTheDaemons(t *testing.T) {
+	t.Parallel()
+	borrowedRouteInventory(t)
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			t.Parallel()
+			shared := testserver.NewDelegationAPIRig(t)
+			project := testserver.SeedProject(t, shared.BrokerTokenRig, "ACME", "Borrowed token fence")
+			for index, template := range borrowedOperations("/api/"+version, apitest.DelegationScene{}) {
+				t.Run(template.Name, func(t *testing.T) {
+					borrowedRaise(t, shared, version, 2)
+					key := fmt.Sprintf("borrowed-%s-%d", version, index)
+					rig := delegationSecondSubject(t, shared, key, ciphertest.DelegationAccount)
+					scene := borrowedScene(t, rig, project, template.Name)
+					operation := borrowedOperations("/api/"+version, scene)[index]
+					borrowedTie(t, rig, false)
+					for _, row := range []struct{ name, epoch, code string }{
+						{"below", "ACME/1", contracts.StaleEpochCode},
+						{"missing", "", contracts.StaleEpochCode},
+						{"above", "ACME/3", contracts.EpochNotRaisedCode},
+					} {
+						t.Run(row.name, func(t *testing.T) {
+							borrowedTie(t, rig, false)
+							before := borrowedSnapshot(t, rig)
+							response := rig.Serve(borrowedRequest(t, rig, operation, row.epoch, key+"-"+row.name))
+							borrowedUnchanged(t, rig, before, false)
+							borrowedTie(t, rig, false)
+							requireFenceRefusal(t, operation.Name, response, http.StatusConflict, row.code, "")
+						})
+					}
+					t.Run("at the fence after refusal", func(t *testing.T) {
+						var before map[string]string
+						if operation.Event == "" {
+							before = borrowedSnapshot(t, rig)
+						}
+						response := rig.Serve(borrowedRequest(t, rig, operation, "ACME/2", key+"-below"))
+						borrowedOperationAnswer(t, rig, operation, response)
+						borrowedTie(t, rig, true)
+						if operation.Event == "" {
+							borrowedComputationUnchanged(t, rig, before, operation, key+"-below")
+						}
+					})
+					t.Run("fence zero without a header", func(t *testing.T) {
+						apitest.SeedExec(t, rig.Database, "restore the fence to zero", `delete from legion_fences where project_key = 'ACME'`)
+						fresh := delegationSecondSubject(t, shared, key+"-zero", ciphertest.DelegationAccount)
+						scene := borrowedScene(t, fresh, project, template.Name)
+						operation := borrowedOperations("/api/"+version, scene)[index]
+						borrowedTie(t, fresh, false)
+						var before map[string]string
+						if operation.Event == "" {
+							before = borrowedSnapshot(t, fresh)
+						}
+						borrowedOperationAnswer(t, fresh, operation, fresh.Serve(borrowedRequest(t, fresh, operation, "", key+"-zero")))
+						if operation.Event == "" {
+							borrowedComputationUnchanged(t, fresh, before, operation, key+"-zero")
+						}
+						borrowedTie(t, fresh, true)
+					})
+				})
+			}
+		})
+	}
+}
+
+func TestTheSessionsOwnTokenIgnoresTheFence(t *testing.T) {
+	t.Parallel()
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewDelegationAPIRig(t)
+			project := testserver.SeedProject(t, rig.BrokerTokenRig, "ACME", "The session's own token")
+			borrowedRaise(t, rig, version, 2)
+			borrowedTie(t, rig, false)
+			own, caller := delegationOrdinarySubjectToken(t, rig)
+			operation := delegationOperations("/api/"+version, apitest.DelegationScene{ProjectFixture: project})[0]
+			response := rig.Serve(caller.Presenting(t, operation.Method, operation.Path, own, operation.Body))
+			apitest.RequireDelegationStatus(t, operation.Name, response, http.StatusCreated)
+			borrowedTie(t, rig, true)
+			var actor, act string
+			if err := rig.Database.Pool.QueryRow(t.Context(), `select actor->>'id', coalesce(actor->'act'->>'session', '') from events where type = $1 order by id desc limit 1`, operation.Event).Scan(&actor, &act); err != nil {
+				t.Fatal(err)
+			}
+			if actor != rig.Subject || act != "" {
+				t.Errorf("the write is stored as %q acting as %q, want the session alone", actor, act)
+			}
+		})
+	}
+}
+
+func TestAReadWithABorrowedTokenRecordsItsSession(t *testing.T) {
+	t.Parallel()
+	for _, version := range []string{"v1", "v2"} {
+		for _, method := range []string{http.MethodGet, http.MethodHead} {
+			t.Run(version+"/"+method, func(t *testing.T) {
+				t.Parallel()
+				rig := testserver.NewDelegationAPIRig(t)
+				project := testserver.SeedProject(t, rig.BrokerTokenRig, "ACME", "Borrowed read")
+				borrowedRaise(t, rig, version, 2)
+				borrowedTie(t, rig, false)
+				read := apitest.DelegationOperation{Method: method, Path: "/api/" + version + "/issues/" + project.Issue}
+				apitest.RequireDelegationStatus(t, "a read that names no epoch", rig.Serve(borrowedRequest(t, rig, read, "", "")), http.StatusOK)
+				borrowedTie(t, rig, true)
+			})
+		}
+	}
+}
+
+func TestABorrowedTokenRaisesNoFence(t *testing.T) {
+	t.Parallel()
+	for _, version := range []string{"v1", "v2"} {
+		for _, gate := range []string{"the raise gate", "an outer permission layer"} {
+			t.Run(version+"/"+gate, func(t *testing.T) {
+				t.Parallel()
+				rig := testserver.NewDelegationAPIRig(t)
+				testserver.SeedProject(t, rig.BrokerTokenRig, "ACME", "Borrowed raise refused")
+				borrowedRaise(t, rig, version, 2)
+				before, err := legion.ReadFence(t.Context(), rig.Database.Pool, "ACME")
+				if err != nil {
+					t.Fatal(err)
+				}
+				borrowedTie(t, rig, false)
+				state := borrowedSnapshot(t, rig)
+				path := "/api/" + version + "/projects/ACME/legion/fence"
+				request := borrowedRequest(t, rig, apitest.DelegationOperation{Method: http.MethodPut, Path: path, Body: map[string]any{"epoch": 3}}, "ACME/2", "borrowed-raise")
+				response := httptest.NewRecorder()
+				if gate == "an outer permission layer" {
+					rig.Handler.ServeHTTP(response, request)
+					requireDelegationRefusal(t, "a borrowed token's raise", response)
+				} else {
+					found := false
+					for _, route := range api.ServerRoutesForTest(rig.Served) {
+						if route.Method != http.MethodPut || route.Pattern != "/api/"+version+"/projects/{key}/legion/fence" {
+							continue
+						}
+						found = true
+						route.DelegationRead = true
+						mux := http.NewServeMux()
+						mux.HandleFunc(route.Method+" "+route.Pattern, api.ServerRouteHandlerForTest(rig.Served, route))
+						mux.ServeHTTP(response, request)
+						break
+					}
+					if !found {
+						t.Fatal("the server mounts no raise route")
+					}
+					requireFenceRefusal(t, "a borrowed token admitted by the outer delegation layer", response, http.StatusForbidden, "FENCE_WRITER", "")
+				}
+				after, err := legion.ReadFence(t.Context(), rig.Database.Pool, "ACME")
+				if err != nil || !reflect.DeepEqual(before, after) {
+					t.Fatalf("borrowed raise changed the fence: before=%+v after=%+v error=%v", before, after, err)
+				}
+				borrowedUnchanged(t, rig, state, false)
+				borrowedTie(t, rig, false)
+			})
+		}
+	}
+}
+
+func TestABorrowedWriteRefusedOutsideTheFenceLeavesNoTie(t *testing.T) {
+	t.Parallel()
+	for _, version := range []string{"v1", "v2"} {
+		for _, gate := range []string{"scope", "project"} {
+			t.Run(version+"/"+gate, func(t *testing.T) {
+				t.Parallel()
+				rig := testserver.NewDelegationAPIRig(t)
+				testserver.SeedProject(t, rig.BrokerTokenRig, "ACME", "Borrowed outer refusal")
+				other := testserver.SeedProject(t, rig.BrokerTokenRig, "OTHER", "Outside the borrowed project")
+				borrowedRaise(t, rig, version, 2)
+				operation := apitest.DelegationOperation{Method: http.MethodPost, Path: "/api/" + version + "/issues",
+					Body: map[string]any{"project": "ACME", "title": "A borrowed token cannot create an issue"}}
+				if gate == "project" {
+					operation.Path = "/api/" + version + "/issues/" + other.Issue + "/comments"
+					operation.Body = map[string]any{"body": "Outside the delegated project."}
+				}
+				borrowedTie(t, rig, false)
+				before := borrowedSnapshot(t, rig)
+				response := rig.Serve(borrowedRequest(t, rig, operation, "ACME/2", "borrowed-outer"))
+				requireDelegationRefusal(t, gate+" refusal", response)
+				borrowedUnchanged(t, rig, before, false)
+				borrowedTie(t, rig, false)
+			})
+		}
+	}
+}
+
+func TestAStaleBorrowedWriteNamesItsCaller(t *testing.T) {
+	// Not parallel: CaptureLog changes the process's log outputs.
+	rig := testserver.NewDelegationAPIRig(t)
+	project := testserver.SeedProject(t, rig.BrokerTokenRig, "ACME", "Borrowed refusal access log")
+	borrowedRaise(t, rig, "v1", 2)
+	operation := delegationOperations("/api/v1", apitest.DelegationScene{ProjectFixture: project})[0]
+	logged := apitest.CaptureLog(t)
+	response := rig.Serve(borrowedRequest(t, rig, operation, "ACME/1", "borrowed-logged"))
+	requireFenceRefusal(t, "the stale borrowed write", response, http.StatusConflict, contracts.StaleEpochCode, "")
+	lines := apitest.AccessLines(t, logged)
+	if len(lines) != 1 {
+		t.Fatalf("one stale write logged %d access lines: %s", len(lines), logged.String())
+	}
+	apitest.Carries(t, lines[0], "caller_kind=session", "caller=legion-daemon:ACME", "credential=broker-token:"+rig.Person, "status=409")
+}
+
+func TestARaiseOvertakesABorrowedTokensWrite(t *testing.T) {
+	t.Parallel()
+	for _, version := range []string{"v1", "v2"} {
+		for _, point := range []string{"before the tie commits", "after the tie commits"} {
+			t.Run(version+"/"+point, func(t *testing.T) {
+				t.Parallel()
+				rig := testserver.NewDelegationAPIRig(t)
+				project := testserver.SeedProject(t, rig.BrokerTokenRig, "ACME", "Borrowed commit race")
+				scene := rig.Scene(t, project)
+				operation := delegationOperations("/api/"+version, scene)[0]
+				borrowedRaise(t, rig, version, 2)
+				borrowedTie(t, rig, false)
+				before := borrowedSnapshot(t, rig)
+				delete(before, "legion_fences")
+				check, gate := &fenceBarrier{}, &fenceBarrier{}
+				rig.Served.AfterFenceCheck = check.pass
+				hold, err := rig.Database.Pool.Begin(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				testcleanup.Add(t, func() { _ = hold.Rollback(context.Background()) })
+				var holder uint32
+				if err := hold.QueryRow(t.Context(), `select pg_backend_pid()`).Scan(&holder); err != nil {
+					t.Fatal(err)
+				}
+				if err := rig.Deps.Events.LockOwners(t.Context(), hold, model.Event{IssueKey: &project.Issue}); err != nil {
+					t.Fatal(err)
+				}
+				var tieReached <-chan struct{}
+				var releaseTie func()
+				if point == "after the tie commits" {
+					tieReached, releaseTie = gate.arm(t)
+					rig.Served.AfterFenceGate = gate.pass
+				}
+				reached, release := check.arm(t)
+				answered := sentThrough(rig.Handler, borrowedRequest(t, rig, operation, "ACME/2", "borrowed-race"))
+				testwait.Receive(t, "the borrowed write's first fence check", reached)
+				if point == "before the tie commits" {
+					borrowedRaise(t, rig, version, 3)
+					release()
+				} else {
+					release()
+					testwait.Receive(t, "the tie's fenced transaction", tieReached)
+					releaseTie()
+					borrowedWaitForLock(t, rig, hold, holder, answered)
+					borrowedTie(t, rig, true)
+					borrowedRaise(t, rig, version, 3)
+				}
+				if err := hold.Rollback(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				response := testwait.Receive(t, "the borrowed write", answered)
+				requireFenceRefusal(t, point, response, http.StatusConflict, contracts.StaleEpochCode, "")
+				borrowedUnchanged(t, rig, before, point == "after the tie commits")
+				borrowedTie(t, rig, point == "after the tie commits")
+				if point == "before the tie commits" {
+					retry := rig.Serve(borrowedRequest(t, rig, operation, "ACME/3", "borrowed-race"))
+					borrowedOperationAnswer(t, rig, operation, retry)
+					borrowedTie(t, rig, true)
+				}
+			})
+		}
+	}
+}
+
+func TestABorrowedTokenRevokedWhileTheSessionsRecordWaits(t *testing.T) {
+	t.Parallel()
+	for _, version := range []string{"v1", "v2"} {
+		for _, change := range []string{"revoked", "authority narrowed", "unchanged"} {
+			t.Run(version+"/"+change, func(t *testing.T) {
+				t.Parallel()
+				rig := testserver.NewDelegationAPIRig(t)
+				project := testserver.SeedProject(t, rig.BrokerTokenRig, "ACME", "Borrowed token rechecked")
+				scene := rig.Scene(t, project)
+				operation := delegationOperations("/api/"+version, scene)[0]
+				borrowedRaise(t, rig, version, 2)
+				const narrowerPerson = "borrowed-narrowed@example.com"
+				apitest.SeedExec(t, rig.Database, "a person with no project access", `insert into people (email, member_kind) values ($1, 'restricted')`, narrowerPerson)
+				fake := clocktest.New(time.Now())
+				fixture := rig.BrokerFixture.Broker
+				var narrow atomic.Bool
+				var introspections atomic.Int64
+				proxy := apitest.StandInProxy(t, fixture.URL)
+				proxy.ModifyResponse = func(response *http.Response) error {
+					if response.Request.URL.Path != ciphertoken.IntrospectPath {
+						return nil
+					}
+					introspections.Add(1)
+					if !narrow.Load() {
+						return nil
+					}
+					var answer map[string]any
+					err := json.NewDecoder(response.Body).Decode(&answer)
+					_ = response.Body.Close()
+					if err != nil {
+						return err
+					}
+					answer["person"] = narrowerPerson
+					body, err := json.Marshal(answer)
+					if err != nil {
+						return err
+					}
+					response.Body = io.NopCloser(bytes.NewReader(body))
+					response.ContentLength = -1
+					response.Header.Del("Content-Length")
+					return nil
+				}
+				broker := httptest.NewServer(proxy)
+				testcleanup.Add(t, broker.Close)
+				verifier, err := ciphertoken.New(ciphertoken.Options{
+					BrokerURL: broker.URL,
+					Account:   ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", apitest.AccountTokenFile(t, fixture.UIToken)),
+					Origins:   []string{apitest.TestServerURL}, Replay: dpopreplay.NewDPoPProofs(rig.Database.Pool), Address: auth.ForwardedAddress,
+					ServesDelegation: true, Now: fake.Now,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				rig.Served.Deps.BrokerTokens = verifier
+				borrowedTie(t, rig, false)
+				before := borrowedSnapshot(t, rig)
+				hold, err := rig.Database.Pool.Begin(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				testcleanup.Add(t, func() { _ = hold.Rollback(context.Background()) })
+				var holder uint32
+				if err := hold.QueryRow(t.Context(), `select pg_backend_pid()`).Scan(&holder); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := hold.Exec(t.Context(), `select pg_advisory_xact_lock(hashtext($1), hashtext($2::text))`,
+					accessrule.SessionOwnerLock, rig.Person); err != nil {
+					t.Fatal(err)
+				}
+				answered := sentThrough(rig.Handler, borrowedRequest(t, rig, operation, "ACME/2", "borrowed-rechecked"))
+				borrowedWaitForLock(t, rig, hold, holder, answered)
+				switch change {
+				case "revoked":
+					form := url.Values{"token": {rig.Token}, "client_id": {ciphertoken.ExchangeClientID}}
+					request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, fixture.URL+"/v1/oauth/revoke", strings.NewReader(form.Encode()))
+					if err != nil {
+						t.Fatal(err)
+					}
+					request.Header.Set("Authorization", "Bearer "+fixture.UIToken)
+					request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+					revoked, err := http.DefaultClient.Do(request)
+					if err != nil {
+						t.Fatal(err)
+					}
+					_ = revoked.Body.Close()
+					if revoked.StatusCode != http.StatusOK {
+						t.Fatalf("revoke the borrowed token: status=%d; want 200", revoked.StatusCode)
+					}
+					if fixture.Introspect(t, rig.Token).Active {
+						t.Fatal("the revoked token remains active at the broker")
+					}
+				case "authority narrowed":
+					narrow.Store(true)
+				}
+				fake.Set(fake.Now().Add(9 * time.Second))
+				if err := hold.Rollback(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				response := testwait.Receive(t, "the rechecked borrowed write", answered)
+				if count := introspections.Load(); count != 2 {
+					t.Errorf("the ownership wait cost %d introspections, want the initial answer and its refresh", count)
+				}
+				if change != "unchanged" {
+					borrowedUnchanged(t, rig, before, true)
+				}
+				borrowedTie(t, rig, true)
+				switch change {
+				case "revoked":
+					requireFenceRefusal(t, "the token revoked during its tie", response, http.StatusUnauthorized, "BROKER_TOKEN_NOT_ACTIVE", "")
+				case "authority narrowed":
+					requireFenceRefusal(t, "authority narrowed during its tie", response, http.StatusUnauthorized, "BROKER_TOKEN_NOT_A_SESSION", "")
+				case "unchanged":
+					borrowedOperationAnswer(t, rig, operation, response)
+				}
+			})
+		}
+	}
+}
+
+func borrowedWaitForLock(t *testing.T, rig *testserver.DelegationAPIRig, hold pgx.Tx, holder uint32, answered <-chan *httptest.ResponseRecorder) {
+	t.Helper()
+	testwait.UntilBeforeAnswer(t, "the borrowed request to wait on the held lock", "the borrowed write", answered, func() (bool, bool) {
+		var waits bool
+		err := hold.QueryRow(t.Context(), `select exists (
+			select from pg_locks where locktype = 'advisory' and not granted and $1 = any(pg_blocking_pids(pid))
+		)`, holder).Scan(&waits)
+		return waits, err == nil && waits
+	})
+}

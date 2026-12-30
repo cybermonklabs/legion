@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  A comment, an ask or a named version no longer keeps the id of a block that Dispatch never stored.
+  A write to a document can fail at its commit after it has changed the open document. A request that
+  waited behind that write could then read the open document before Dispatch dropped it. Dispatch now
+  marks the open document as failed before the waiting request can read it. A browser's own save can
+  also fail after such a request read the document, so an ask and a named version now check for that
+  before they are stored. The request answers `503`, and a repeat works on the document as it is
+  stored.
+
+  A keyed run report whose GitHub call meets a rate limit no longer loses its `Idempotency-Key`. The
+  record of the limit marked the key committed, so a repeat after the limit answered
+  `409 KEY_COMMITTED`. The repeat now runs the request.
+time: 2026-12-29T08:30:00Z
+custom:
+  Issue: INFRA-7307
