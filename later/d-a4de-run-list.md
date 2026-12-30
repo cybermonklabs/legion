@@ -3,7 +3,7 @@
 Written against spec v52 and Verification v45. It is not a pass of a whole check: each check named here also has runs that later parts deliver.
 
 - **State on 30 December:** the review of this head asks for changes, so it does not merge as it is. [The architect's plan](dispatch://INFRA-8612/comment/e7c4ea20-c1a8-431f-8f37-69a56ae32798) leads to the next head.
-- **Results:** each row in the tables "First", "Then" and "Claude Code" has run. Red are `expiry/unread-losses`, whose cause is open, and the `/clear` row on Claude Code, by a fault that main has too. The runs, the controls and what they cannot show are in [the evidence, "Part D at `a4de762f`"](dispatch://INFRA-8612/artifact/tester-runs-md).
+- **Results:** each row in the tables "First", "Then" and "Claude Code" has run. Red are `expiry/unread-losses`, by a fault of the listener that part D does not change, and the `/clear` row on Claude Code, by a fault that main has too. The runs, the controls and what they cannot show are in [the evidence, "Part D at `a4de762f`"](dispatch://INFRA-8612/artifact/tester-runs-md).
 - **Product:** `a4de762f7048e7dbe75f596426b2956a81f5b22b` (#16935), on part C's `d8a888da`.
 - **Product with a hold on the record store:** `b7f270fa06ef507e443e24704b68a6e5399b035b`. It is the product and one patch, which can stop the store at a named step. Rows that kill a host at such a step need it.
 - **Driver:** `30cb831d0a8f316223c2942ec2ea4e527e7540fa` for the first two batches and the containers, and `dfdfda0decbea4421404a695a700f27ecad0b7eb` for all others. The second one repairs four hook rows, which were red through their own fault.
@@ -54,18 +54,18 @@ The `/clear` row goes on to a fault that main has too: a session that comes back
 
 ## Added after the third review
 
-[The review of `a4de762f`](https://github.com/cybermonklabs/legion/pull/16935#pullrequestreview-6556321728) found five cases that no row above drives. The plan names one more, and one combination was missing from the tables above. "Case" is the review's number.
+[The review of `a4de762f`](https://github.com/cybermonklabs/legion/pull/16935#pullrequestreview-6556321728) found five cases that no row above drives. The plan names one more, and one combination was missing from the tables above. "Case" is the review's number. All of these rows have run, and each case of the review is red on a real Codex.
 
-| Row | Case | Expected at `a4de762f` | State |
+| Row | Case | Result at `a4de762f` | Run |
 | --- | --- | --- | --- |
-| `handled/worker-plugin-restart`: Codex as a Legion worker, a card waits in Codex's queue, a kill, the same card again | 1 | red | written |
-| `upgrade/source-event-under-another-envelope`: a GitHub and a Slack event that today's release showed, again in another envelope | 2 | red | being written |
-| `upgrade/queue-history-unreadable-once`: a queued message of today's release, its history unreadable at the first start only | 3 | red | being written |
-| `follows/resume-hook-cut`: the prompt hook ends between its two writes | 4 | red | being written |
-| `handled/new-thread-role-waiting`: with a role, mail waits in Codex and in the plugin at `/new`. A card that Codex had for the older session must show there only | 5 | red | runs in [52698613097](https://github.com/cybermonklabs/legion/actions/runs/52698613097) |
-| `handled/worker-killed-before-the-add`: a person's message to a Legion worker, killed before the plugin adds it to Codex | step 3 of the plan | red | being written |
-| `handled/new-thread-role-person`, `handled/new-thread-role-moved-kill`: a person's, a direct and a topic message through `/new` with a role; the same with a kill during the move | none | green | run in 52698613097 |
-| An archived and a deleted thread in a pod with mail still in its queue | decision 3 of the plan | open | to be written |
+| `handled/worker-plugin-restart`: Codex as a Legion worker, a card waits in Codex's queue, a kill, the same card again | 1 | red | [52700554863](https://github.com/cybermonklabs/legion/actions/runs/52700554863) |
+| `upgrade/source-event-under-another-envelope`: a GitHub and a Slack event that today's release showed, again in another envelope | 2 | red | [52703797539](https://github.com/cybermonklabs/legion/actions/runs/52703797539) |
+| `upgrade/queue-history-unreadable-once`: a queued message of today's release, its history unreadable at the first start only | 3 | red | [52707421382](https://github.com/cybermonklabs/legion/actions/runs/52707421382) |
+| `follows/resume-hook-cut`: the prompt hook ends between its two writes | 4 | red | [52709613702](https://github.com/cybermonklabs/legion/actions/runs/52709613702) |
+| `handled/new-thread-role-waiting`: with a role, mail waits in Codex and in the plugin at `/new`. A card that Codex had for the older session must show there only | 5 | red | [52698613097](https://github.com/cybermonklabs/legion/actions/runs/52698613097) |
+| `handled/worker-killed-before-the-add`: a person's message to a Legion worker, killed before the plugin adds it to Codex | step 3 of the plan | red | [52703797539](https://github.com/cybermonklabs/legion/actions/runs/52703797539) |
+| `handled/new-thread-role-person`, `handled/new-thread-role-moved-kill`: a person's, a direct and a topic message through `/new` with a role; the same with a kill during the move | none | green | [52698613097](https://github.com/cybermonklabs/legion/actions/runs/52698613097) |
+| `handled/pod-thread-archived-queued`, `handled/pod-thread-deleted-queued`: an archived and a deleted thread in a pod with mail still in its queue | decision 3 of the plan | green | [52703797539](https://github.com/cybermonklabs/legion/actions/runs/52703797539) |
 
 A topic message that the plugin moved at `/new` can show again once a person goes back to the older session. The plan allows it, so the three `/new` rows note it and do not judge it.
 
