@@ -160,6 +160,7 @@ func (r pullRig) pulls(t *testing.T, consumers string) *sentPulls {
 	asked := &sentPulls{inbox: map[string]int{}, consumer: map[string]int{}}
 	const next = "$JS.API.CONSUMER.MSG.NEXT." + notificationStream + "."
 	if _, err := r.admin.Conn().Subscribe(next+consumers, func(pull *nats.Msg) {
+		time.Sleep(50 * time.Millisecond)
 		asked.mu.Lock()
 		defer asked.mu.Unlock()
 		asked.inbox[pull.Reply]++
