@@ -195,6 +195,7 @@ func TestARequestThatCannotBeRead(t *testing.T) {
 		{"/unsubscribe", map[string]any{"topics": []string{""}}},
 		{"/subscribe", map[string]any{"topics": []string{"not a topic"}}},
 		{"/subscribe", map[string]any{"topics": []string{"a.>.b"}}},
+		{"/subscribe", map[string]any{"topics": []string{team, "notifications.role.lead"}}},
 	} {
 		var said map[string]any
 		require.Equal(t, http.StatusBadRequest, p.ask(t, http.MethodPost, row.path, row.body, &said), "%v", row)

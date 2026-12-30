@@ -194,6 +194,11 @@ func (l *link) subscribe(ctx context.Context, topics []string) (any, error) {
 	if len(topics) == 0 {
 		return nil, &fault{http.StatusBadRequest, "invalid", "name at least one topic"}
 	}
+	for _, topic := range topics {
+		if strings.HasPrefix(topic, contracts.RoleTopicPrefix) {
+			return nil, &fault{http.StatusBadRequest, "invalid", topic + " is a role's topic, and its mail goes to who has the role: take the role"}
+		}
+	}
 	l.changing.Lock()
 	defer l.changing.Unlock()
 	added, already := []string{}, []string{}
