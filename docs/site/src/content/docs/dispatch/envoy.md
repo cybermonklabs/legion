@@ -118,6 +118,9 @@ A receipt names its copy by sequence and by the epoch of the `ENVOY_CI_COPIES` s
 The listener takes the epoch before it publishes the copy, and after the stream acknowledges the copy it asks the stream's leader for the epoch again.
 It stores the receipt only when that answer is the epoch it took before the publish.
 When the answer is another epoch or no stream, or the read fails, the delivery gets a 503 and that attempt stores no receipt; `envoy-dispatch redeliver-webhooks` asks GitHub to send failed deliveries again.
+The listener stores the copy, its receipt and the CI lane's message before it writes its own CI records and before it notifies any session.
+So a delivery whose record write is refused with a 503, and that GitHub never sends again, is still whole in Dispatch.
+When the copy, the receipt or the lane's message is not stored, the listener still writes its records and publishes the delivery's envelopes, and then answers with the error of the store.
 
 This check has a limit after a recreation.
 A reply to a stream delete is evidence only about the server that sent it: a member that sees no group leader can send it, and so can the metadata leader when every peer of the group is offline, and nothing retires every former replica.
@@ -254,10 +257,10 @@ the same fields, plus `number`, that record's pull request, and `held="true"`; a
 already holds the run changes nothing and logs no line, and a record past its bounds keeps none
 of it: its refusal logs `github ci record refused` (or `github ci suite record refused`), the line
 the webhook-refused alarm counts. The delivery goes on to the commit's other records and then to
-any envelope and configured CI copy. While the listener's copy of the CI records cannot be served
+any envelope. While the listener's copy of the CI records cannot be served
 (until it has read them whole after a start, or after it has stopped following them for longer
 than its 2-minute stale bound), the delivery gets a 503 (`github ci record failed`, or
-`github ci suite record failed` for a suite) and publishes neither an envelope nor a CI copy.
+`github ci suite record failed` for a suite) and publishes no envelope, but its CI copy is stored.
 The redelivery sweep, where Dispatch runs one, asks for it again if the App's webhook sent it.
 A `workflow_run` delivery that names no pull request goes onto the same records with what it
 says of its check suite: the event that started its run, its workflow file, its run id and its
