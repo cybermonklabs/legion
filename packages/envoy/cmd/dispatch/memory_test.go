@@ -160,22 +160,23 @@ func TestColdReadCacheEvictionPlateaus(t *testing.T) {
 	memory.env = []string{"DISPATCH_PPROF_PORT=0"}
 	reader := memory.start(t)
 	memory.env = nil
-	var listening []string
+	var address string
+	var listening bool
 	testwait.Eventually(t, "the reader's line naming its profiler's address, or its exit", func() bool {
-		listening = pprofListening.FindStringSubmatch(reader.output.String())
+		address, listening = pprofListeningAddress(reader.output.String())
 		select {
 		case <-reader.exited:
 			return true
 		default:
-			return listening != nil
+			return listening
 		}
 	})
-	if listening == nil {
+	if !listening {
 		t.Fatalf("the reader logged no line naming its profiler's address:\n%s", reader.outputTail())
 	}
 	cache := func() docs.ReadCacheFigures {
 		t.Helper()
-		response, err := http.Get("http://" + listening[1] + "/debug/vars")
+		response, err := http.Get("http://" + address + "/debug/vars")
 		if err != nil {
 			t.Fatalf("GET /debug/vars on the reader's profiler: %v", err)
 		}
@@ -945,7 +946,7 @@ func TestVersionsPastTheDecodeCapRebuildTheDocument(t *testing.T) {
 	stored := func() (versions, updates []string) {
 		t.Helper()
 		if err := memory.database.Pool.QueryRow(ctx, `select
-			array(select markdown from artifact_versions where artifact_id = $1 order by number),
+			array(select case when markdown is not null then markdown else artifact_version_text(artifact_id, number) end from artifact_versions where artifact_id = $1 order by number),
 			array(select version::text || ':' || md5(update) from doc_updates where artifact_id = $1 order by version)
 		`, artifactID).Scan(&versions, &updates); err != nil {
 			t.Fatalf("read the document's saved versions and update fingerprints: %v", err)

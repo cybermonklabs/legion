@@ -23,6 +23,7 @@ import {
 const WHOLE_SECONDS = /^[0-9]+$/;
 const POSTGRES_URL = /^postgres(?:ql)?:\/\//;
 const A2_DEPTH = 5;
+const SEARCH_ATTEMPTS = 3;
 const COVERAGE_INTERVAL_MS = 5000;
 const DEFAULT_COVERAGE_WAIT_SECONDS = 600;
 const SEARCH_TEXT_PATTERN = "((?:[A-Za-z0-9.-]+_){16})";
@@ -123,9 +124,17 @@ type A1Judgement =
       readonly category: Category;
     };
 
+interface Searched {
+  readonly answer: unknown;
+  readonly degraded: boolean;
+  readonly attempts: number;
+}
+
 interface PairFound {
   readonly shared: number | null;
   readonly position: number | null;
+  readonly degraded: boolean;
+  readonly attempts: number;
 }
 
 type PairResult =
@@ -223,6 +232,15 @@ function sharedLexemes(lexemes: Lexemes): number {
   return new Set(lexemes.query.filter((lexeme) => issue.has(lexeme))).size;
 }
 
+async function searchPatiently(search: () => Promise<unknown>): Promise<Searched> {
+  for (let attempts = 1; ; attempts += 1) {
+    const answer = await search();
+    const parsed = SearchAnswer.safeParse(answer);
+    const degraded = parsed.success && Object.hasOwn(parsed.data, "degraded");
+    if (!degraded || attempts === SEARCH_ATTEMPTS) return { answer, degraded, attempts };
+  }
+}
+
 function judgeA1(response: unknown): A1Judgement {
   const answer = SearchAnswer.parse(response);
   const degraded = Object.hasOwn(answer, "degraded");
@@ -269,21 +287,28 @@ async function checkPair(
   lexer: Lexer | undefined
 ): Promise<PairResult> {
   const shared = await sharedCount(pair, dispatch, lexer);
+  let searched: Searched;
   let position: number | null;
   try {
-    position = searchPosition(await dispatch.search(pair.query, { limit: A2_DEPTH }), pair.key);
+    searched = await searchPatiently(() => dispatch.search(pair.query, { limit: A2_DEPTH }));
+    position = searchPosition(searched.answer, pair.key);
   } catch (error) {
     return { key: pair.key, verdict: "unavailable", found: null, category: errorCategory(error) };
   }
+  const { degraded, attempts } = searched;
   if (typeof shared !== "number") {
     return {
       key: pair.key,
       verdict: "unavailable",
-      found: { shared: null, position },
+      found: { shared: null, position, degraded, attempts },
       category: shared,
     };
   }
-  return { key: pair.key, verdict: judgeA2Pair(shared, position), found: { shared, position } };
+  return {
+    key: pair.key,
+    verdict: judgeA2Pair(shared, position),
+    found: { shared, position, degraded, attempts },
+  };
 }
 
 function judgeA2(pairs: readonly Pick<PairResult, "verdict">[]): Verdict {
@@ -337,15 +362,19 @@ function countsLine(counts: CoverageCounts): string {
   );
 }
 
+function searchedLine(found: PairFound): string {
+  return `degraded=${found.degraded ? "yes" : "no"} attempts=${found.attempts}`;
+}
+
 function formatPair(pair: PairResult): string {
   if (pair.verdict !== "unavailable") {
     const { shared, position } = pair.found;
-    return `A2 ${pair.key} shared=${shared} position=${position ?? "none"} ${pair.verdict}`;
+    return `A2 ${pair.key} shared=${shared} position=${position ?? "none"} ${searchedLine(pair.found)} ${pair.verdict}`;
   }
   if (pair.found === null) return `A2 ${pair.key} unavailable: ${pair.category}`;
   const shared = pair.found.shared ?? "unchecked";
   const position = pair.found.position ?? "none";
-  return `A2 ${pair.key} shared=${shared} position=${position} unavailable: ${pair.category}`;
+  return `A2 ${pair.key} shared=${shared} position=${position} ${searchedLine(pair.found)} unavailable: ${pair.category}`;
 }
 
 function formatCoverage(result: CoverageResult): string[] {
@@ -368,8 +397,11 @@ async function checkA1(
   out: (line: string) => void
 ): Promise<Verdict> {
   let judgement: A1Judgement;
+  let attempts: number;
   try {
-    judgement = judgeA1(await dispatch.search(query));
+    const searched = await searchPatiently(() => dispatch.search(query));
+    attempts = searched.attempts;
+    judgement = judgeA1(searched.answer);
   } catch (error) {
     out(`A1 unavailable: ${errorCategory(error)}`);
     return "unavailable";
@@ -377,7 +409,7 @@ async function checkA1(
   const degraded = judgement.degraded ? "yes" : "no";
   const verdict =
     judgement.verdict === "unavailable" ? `unavailable: ${judgement.category}` : judgement.verdict;
-  out(`A1 degraded=${degraded} results=${judgement.results} ${verdict}`);
+  out(`A1 degraded=${degraded} results=${judgement.results} attempts=${attempts} ${verdict}`);
   return judgement.verdict;
 }
 
