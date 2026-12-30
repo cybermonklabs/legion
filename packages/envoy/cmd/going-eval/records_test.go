@@ -73,7 +73,7 @@ func TestEachSessionOfARunIsKept(t *testing.T) {
 }
 
 func TestTheLogsOfTheServerCodeTheRunnerCallsGoToItsLogFile(t *testing.T) {
-	out, before := t.TempDir(), slog.Default()
+	out, before, output, flags := t.TempDir(), slog.Default(), log.Writer(), log.Flags()
 	logs, err := logTo(out)
 	if err != nil {
 		t.Fatal(err)
@@ -83,7 +83,7 @@ func TestTheLogsOfTheServerCodeTheRunnerCallsGoToItsLogFile(t *testing.T) {
 	if err := logs.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if slog.Default() != before || log.Writer() != os.Stderr || log.Flags() != log.LstdFlags {
+	if slog.Default() != before || log.Writer() != output || log.Flags() != flags {
 		t.Error("the logs still go to the closed log file")
 	}
 	data, err := os.ReadFile(filepath.Join(out, "runner.log"))
