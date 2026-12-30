@@ -1260,6 +1260,12 @@ store account's word to `ListenerPermissions`, and so to `ListenerHostPermission
 every hub with a `listener`, `listenerMachineId` or `dispatchMachineId` user and replaces such a
 hub's VM once, with the outage below, and a hub with none of them keeps its VM. A clustered hub
 reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
+The release that declares today's stores in the global account takes the words `legacy`,
+`roleclaims`, `cistate`, `presence` and `redelivery` out of those account replies, since the five
+accounts that they named are gone. It changes the rendered users of the same hubs and replaces such
+a hub's VM once, with the outage below. An upgrade that takes both releases at once replaces the VM
+once. A clustered hub reloads its users instead
+([A reload, not a replacement](#a-reload-not-a-replacement)).
 The cloud-config is the instance
 template's `user-data`, and a template cannot change. The group then replaces its VM at once
 (`PROACTIVE`, minimal action `REPLACE`), deleting it before it creates the next (`RECREATE`, no

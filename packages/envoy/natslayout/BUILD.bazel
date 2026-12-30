@@ -8,6 +8,7 @@ go_library(
         "catchup.go",
         "declared.go",
         "graph_digest.go",
+        "kinds.go",
         "layout.go",
         "prepare_conf.go",
         "step.go",
@@ -19,6 +20,7 @@ go_library(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/intake/stores",
+        "//packages/envoy/legiontasks",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/natscred",
@@ -45,7 +47,7 @@ go_test(
         "//packages/envoy/infra/core:testdata/authorization-callout-before-timeout.golden",  # keep
         "//packages/envoy/infra/core:testdata/authorization-callout-private.golden",  # keep
         "//packages/envoy/infra/core:testdata/authorization-callout-private-before-timeout.golden",  # keep
-        "//packages/envoy/infra/core:testdata/authorization-containment.golden",  # keep
+        "//packages/envoy/infra/core:testdata/authorization-session.golden",  # keep
         "//packages/envoy/infra/core:testdata/authorization-no-callout-before-timeout.golden",  # keep
     ],
     embed = [":natslayout"],
@@ -83,7 +85,7 @@ go_tagged_test(
         "//packages/envoy/infra/core:testdata/authorization-callout-before-timeout.golden",
         "//packages/envoy/infra/core:testdata/authorization-callout-private.golden",
         "//packages/envoy/infra/core:testdata/authorization-callout-private-before-timeout.golden",
-        "//packages/envoy/infra/core:testdata/authorization-containment.golden",
+        "//packages/envoy/infra/core:testdata/authorization-session.golden",
         "//packages/envoy/infra/core:testdata/authorization-no-callout-before-timeout.golden",
         "//packages/envoy/natslayout/conforacletest",
         "@bubblewrap//:bwrap",

@@ -605,13 +605,13 @@ func main() {
 	if cfg.NATS.Enabled() {
 		slog.Info("NATS auth service", "state", "on", "services", len(cfg.NATS.Services), "edge_listeners", len(edgeListeners), "account", cfg.NATS.Account,
 			"clickhouse", cfg.NATS.ClickHouseIssuer != "", "legion_projects", cfg.NATS.Protected.Projects(),
-			"listener_machine_ids", cfg.NATS.Protected.ListenerMachineIDs())
+			"listener_machine_ids", cfg.NATS.Protected.ListenerMachineIDs(), "own_account_kinds", cfg.NATS.OwnAccountKinds.String())
 		deps := natscallout.Deps{
 			Introspect: natsIntrospect(provider, natsMetrics), ServiceToken: natsTokens.Verify,
 			DaemonProjects: identities.Registry.ProjectsForAccount,
 			Paths:          paths.atTheHub, NativeGrant: nativeGrant(), Label: login.connectionLabel,
 			Log: slog.Default(), Metrics: natsMetrics,
-			ClickHouseIssuer: cfg.NATS.ClickHouseIssuer,
+			ClickHouseIssuer: cfg.NATS.ClickHouseIssuer, Changed: cfg.NATS.OwnAccountKinds,
 		}
 		if cfg.NATS.HoldRead {
 			holdPool, err := login.OpenPool("the hold read", cfg.NATS.HoldPoolSize, natshold.Store{Schema: login.Schema}.PrepareRead)
@@ -808,8 +808,8 @@ func fatal(err error) {
 // openStore opens the broker's database as cfg says, signing each new connection in with the
 // minter databaseSignIn answers, which for an IAM-form BROKER_DATABASE_URL loads the AWS
 // configuration before the database is opened. It migrates nothing: the server migrates after
-// this, and the end-sessions, versions, revoke-dispatch-signins, old-sessions, issuer-keys,
-// policy-head and policy-addresses subcommands must not. All eight open the store here, so each
+// this, and the end-sessions, versions, revoke-dispatch-signins, old-sessions, native-sessions,
+// issuer-keys, policy-head and policy-addresses subcommands must not. All nine open the store here, so each
 // subcommand reaches the same database and signs in to it the same way as the server.
 func openStore(ctx context.Context, cfg config.Config) (*store.Store, error) {
 	opts, err := signInOptions(ctx, cfg.DatabaseIAM)
@@ -2027,8 +2027,8 @@ func checkSignInClient(ctx context.Context, signIn approval.SignIn, arm oidc.Wai
 
 // endSessionsCommand and versionsCommand are subcommands the broker takes in place of serving;
 // the others are `revoke-dispatch-signins` (revokeDispatchSignInsCommand), `old-sessions`
-// (oldSessionsCommand, old_sessions.go), `issuer-keys`
-// (issuerKeysCommand, issuer_keys.go), `profiles check` (profilesCommand, profilescheck.go),
+// (oldSessionsCommand, old_sessions.go), `native-sessions` (nativeSessionsCommand,
+// native_sessions.go), `issuer-keys` (issuerKeysCommand, issuer_keys.go), `profiles check` (profilesCommand, profilescheck.go),
 // `approvals count` (approvalsCommand, approvals.go), `policy-config` (policyConfigCommand,
 // policyconfig.go), `policy-head` (policyHeadCommand, policyhead.go) and `policy-addresses`
 // (policyAddressesCommand, policyaddresses.go).
@@ -2067,6 +2067,11 @@ func runSubcommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 			return 2
 		}
 		return oldSessions(ctx, stdout, stderr)
+	case nativeSessionsCommand:
+		if !noArgument(args, stderr) {
+			return 2
+		}
+		return nativeSessions(ctx, stdout, stderr)
 	case profilesCommand:
 		if len(args) < 2 || args[1] != profilesCheckCommand {
 			fmt.Fprintln(stderr, profilesCheckUsage)
@@ -2092,8 +2097,8 @@ func runSubcommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 			removedAirlockCheckCommand, profilesCheckForm)
 		return 2
 	}
-	fmt.Fprintf(stderr, "broker: unknown subcommand %q; the subcommands are %s <login>, %s, %s, %s, %s add|activate <id>|list, %s, %s, %s, %s, %s and %s, and broker with no argument serves\n",
-		args[0], endSessionsCommand, versionsCommand, revokeDispatchSignInsCommand, oldSessionsCommand, issuerKeysCommand, profilesCheckForm, approvalsCountForm, policyConfigForm, policyHeadForm, judgeDispatchCheckCommand, policyAddressesForm)
+	fmt.Fprintf(stderr, "broker: unknown subcommand %q; the subcommands are %s <login>, %s, %s, %s, %s, %s add|activate <id>|list, %s, %s, %s, %s, %s and %s, and broker with no argument serves\n",
+		args[0], endSessionsCommand, versionsCommand, revokeDispatchSignInsCommand, oldSessionsCommand, nativeSessionsCommand, issuerKeysCommand, profilesCheckForm, approvalsCountForm, policyConfigForm, policyHeadForm, judgeDispatchCheckCommand, policyAddressesForm)
 	return 2
 }
 
