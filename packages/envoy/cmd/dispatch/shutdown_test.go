@@ -1441,12 +1441,11 @@ const dispatchTestAgentToken = "shutdown-test-token"
 
 type dispatchProcess struct {
 	*cmdtest.Process
-	port          int
-	database      string
-	databaseURL   string
-	budget        int
-	earlierBuild  bool
-	pageCreatable int
+	port         int
+	database     string
+	databaseURL  string
+	budget       int
+	earlierBuild bool
 }
 
 type outputs []labelledProcess
@@ -2003,9 +2002,6 @@ func (p *dispatchProcess) openEditorAs(t *testing.T, login, artifactID, want str
 
 func (p *dispatchProcess) documentURL(artifactID string) string {
 	query := schemapage.Query()
-	if p.pageCreatable > 0 {
-		query = schemapage.QueryCreating(p.pageCreatable)
-	}
 	return "ws://127.0.0.1:" + strconv.Itoa(p.port) + "/ws/doc/" + artifactID + "?" + query
 }
 
