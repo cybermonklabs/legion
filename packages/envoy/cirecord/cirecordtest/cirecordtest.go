@@ -65,6 +65,10 @@ func WithSummaryObserver(observer cistore.SummaryObserver) Option {
 	return cistore.WithSummaryObserver(observer)
 }
 
+func SettlementReady(st cistore.State) bool {
+	return cistore.SettlementReady(st)
+}
+
 func StartSummaryLoop(ctx context.Context, store *Store, pub Publisher, debounce time.Duration, tick time.Duration, held *metrics.Gauge, logger *logging.Logger) <-chan struct{} {
 	return cistore.StartSummaryLoop(ctx, store, pub, debounce, tick, held, logger)
 }

@@ -46,8 +46,7 @@ func InBlocksUnchecked(ctx context.Context, q store.Queryer, artifactID string, 
 // OpenRequestUnchecked reads the open approval request that names one of the documents, or nil: the newest
 // of several.
 func OpenRequestUnchecked(ctx context.Context, q store.Queryer, artifactIDs ...string) (*Ask, error) {
-	ask, err := Scan(q.QueryRow(ctx, `select `+Columns+` from asks a where `+openRequestOf+`
-		order by a.created_at desc, a.id desc limit 1`, artifactIDs))
+	ask, err := Scan(q.QueryRow(ctx, `select `+Columns+` from asks a where `+openRequestOf+newestRequest, artifactIDs))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}

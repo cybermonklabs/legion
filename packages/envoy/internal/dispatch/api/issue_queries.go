@@ -141,6 +141,7 @@ var listingValuesWalked = core.ListingValues{
 	Parent:          `i.parent_key`,
 	PriorityColumns: refs.IssuePriorityColumns,
 	RepoColumns:     refs.IssueRepoColumns,
+	RankRevision:    store.StoredIssueRankRevision("i.key"),
 	Joins: core.IssueComponentsJoin + `
 	` + refs.IssueRepoJoin + `
 	` + refs.IssuePriorityJoin,
@@ -1113,7 +1114,7 @@ func (s *server) readIssueDetails(ctx context.Context, who model.Actor, read *is
 func issueOpenAsksOf(listed []asks.Shown, reader *texttrees.Reader) []core.IssueOpenAsk {
 	openAsks := make([]core.IssueOpenAsk, len(listed))
 	for index, read := range listed {
-		openAsks[index].ShapedAsk.Ask, openAsks[index].LastReply = read.Ask, read.LastReply
+		openAsks[index].ShapedAsk.Ask, openAsks[index].LastReply = read.Wire(), read.LastReply
 		reader.ShapeAsk(&openAsks[index].ShapedAsk)
 	}
 	return openAsks
