@@ -50,12 +50,17 @@ func TestANativeIssueStoppedNotificationAppliesTheStopOnceThroughTheIssueWorker(
 	var mu sync.Mutex
 	var history []json.RawMessage
 	var revision int64
+	status := "in_progress"
 	served := false
 	cutoverBoard(r, func(w http.ResponseWriter, req *http.Request) bool {
 		mu.Lock()
 		defer mu.Unlock()
 		if cutoverSnapshot(req, key) {
-			writeCutoverSnapshot(t, w, r.cfg.Project, key, revision)
+			w.Header().Set("Content-Type", "application/json")
+			if err := json.NewEncoder(w).Encode(dispatch.WorkflowSnapshot{Issue: key, Project: r.cfg.Project, Revision: revision,
+				Open: true, Status: status, Labeled: true}); err != nil {
+				t.Errorf("write workflow snapshot for %s: %v", key, err)
+			}
 			return true
 		}
 		after := req.URL.Query().Get("after")
@@ -153,6 +158,9 @@ func TestANativeIssueStoppedNotificationAppliesTheStopOnceThroughTheIssueWorker(
 	// The recipient's person resumed it and it runs again: only the stop fence can now tell a replay
 	// of the stop already applied from a stop not yet seen.
 	keep(r.issueUpdated(key, "todo", 3))
+	mu.Lock()
+	status = "todo"
+	mu.Unlock()
 	r.seed("the resume of "+key, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `update issues set stopped_by = '', status = 'in_progress', phase = $2 where key = $1`, key, string(phase.Implementing))
 		return err

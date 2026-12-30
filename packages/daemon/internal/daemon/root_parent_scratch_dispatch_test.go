@@ -1277,7 +1277,6 @@ func TestNativeIndependentRootOrderedOwnWriteEntries(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			t.Run("a readable park before an unavailable page holds the root and spends nothing", func(t *testing.T) {
-				t.Parallel()
 				events := []json.RawMessage{
 					parentRootOrderMove(3, dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(writeChild)}, "todo", writeRoot, "status"),
 					parentRootOrderMove(4, nativePerson, "backlog", writeRoot, "status"),

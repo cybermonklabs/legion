@@ -123,8 +123,8 @@ func TestAFreshLinkedRootRecoversItsMissedStopBeforeUnlinking(t *testing.T) {
 				if err := r.deliver(unlink); err != nil {
 					t.Fatalf("%s: the last event: %v", when, err)
 				}
-				if !r.marks(unlink) {
-					t.Fatalf("%s left the last event at %d unprocessed", when, unlink)
+				if r.marks(unlink) == tc.unlinked {
+					t.Fatalf("%s: the last event at %d is processed %t, want %t", when, unlink, tc.unlinked, !tc.unlinked)
 				}
 			}
 
@@ -138,8 +138,12 @@ func TestAFreshLinkedRootRecoversItsMissedStopBeforeUnlinking(t *testing.T) {
 				}
 			}
 			r.show(unlink)
+			seen := unlink
+			if tc.unlinked {
+				seen = 1
+			}
 			deliver("the first delivery")
-			check("the first delivery", unlink, parent)
+			check("the first delivery", seen, parent)
 			if tc.stop == 0 {
 				return
 			}
@@ -154,7 +158,7 @@ func TestAFreshLinkedRootRecoversItsMissedStopBeforeUnlinking(t *testing.T) {
 						t.Fatalf("%s: %+v: %v", when, hint, err)
 					}
 				}
-				check(when, unlink, parent)
+				check(when, seen, parent)
 			}
 			again("a repeated read")
 			r.reconstruct()

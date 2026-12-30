@@ -523,32 +523,40 @@ func TestAMissedClosedPeriodSettlesAsItsEventsDoInOrder(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			history := append(slices.Clone(first), tc.later...)
-			rig := func() missedReopenRig {
+			rig := func(t *testing.T) missedReopenRig {
 				r := newMissedOrderRig(t, tc.open, history)
 				if tc.unbound {
 					r.served.Parent = nil
 				}
 				return r
 			}
-			ordered := rig()
-			start := readIssue(t, ordered.w.pool, writeChild).LastDispatchSeq + 1
-			for seq := start; seq <= int64(len(history)); seq++ {
-				ordered.show(seq)
-				ordered.deliver(seq)
+			var start int64
+			var want string
+			if !t.Run("each event delivered in order", func(t *testing.T) {
+				r := rig(t)
+				start = readIssue(t, r.w.pool, writeChild).LastDispatchSeq + 1
+				for seq := start; seq <= int64(len(history)); seq++ {
+					r.show(seq)
+					r.deliver(seq)
+				}
+				want = r.custody()
+			}) {
+				return
 			}
-			want := ordered.custody()
-			late := rig()
-			late.show(int64(len(history)))
-			late.deliver(tc.read)
-			if got := late.custody(); got != want {
-				t.Errorf("the read of %d alone left\n%s\nwant what each event leaves in order:\n%s", tc.read, got, want)
-			}
-			for seq := start; seq <= int64(len(history)); seq++ {
-				late.deliver(seq)
-			}
-			if got := late.custody(); got != want {
-				t.Errorf("the later delivery of each event left\n%s\nwant what each event leaves in order:\n%s", got, want)
-			}
+			t.Run("one late read", func(t *testing.T) {
+				r := rig(t)
+				r.show(int64(len(history)))
+				r.deliver(tc.read)
+				if got := r.custody(); got != want {
+					t.Errorf("the read of %d alone left\n%s\nwant what each event leaves in order:\n%s", tc.read, got, want)
+				}
+				for seq := start; seq <= int64(len(history)); seq++ {
+					r.deliver(seq)
+				}
+				if got := r.custody(); got != want {
+					t.Errorf("the later delivery of each event left\n%s\nwant what each event leaves in order:\n%s", got, want)
+				}
+			})
 		})
 	}
 }
