@@ -375,6 +375,68 @@ function note(page: Page): Locator {
   return page.locator("[data-issue-threads-pane-note]");
 }
 
+// SLOW(>=2s): another page of the same reader moves the issue page to the outline and back.
+test("another tab's switch of the issue page to the outline and back remounts the Threads tab at its open thread and leaves the focus out of its Reply", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
+  const mine = await createComment(issue.key, { body: "Should the mirror keep its own clock?" });
+  await createComment(
+    issue.key,
+    { body: "Its own clock, one per mirror.", reply_to: mine.id },
+    asSession()
+  );
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await page.goto(threadsAt(issue.key, mine.id));
+    const reply = pane(page).getByRole("textbox", { name: "Reply" });
+    await expect(reply).toBeVisible();
+    await expect(reply).not.toBeFocused();
+    await page.locator("#issue-threads-panel").evaluate((element) => {
+      element.setAttribute("data-before-the-swap", "");
+    });
+    await page.evaluate(() => {
+      document.addEventListener("focusin", (event) => {
+        if (!(event.target instanceof Element)) return;
+        if (event.target.closest("textarea, [contenteditable]") === null) return;
+        const html = document.documentElement;
+        html.dataset.focusedText = `${html.dataset.focusedText ?? ""}${event.target.getAttribute("aria-label") ?? event.target.tagName};`;
+      });
+    });
+
+    const other = await alice.newPage();
+    await other.goto(`/issues/${issue.key}/spec`);
+    for (const choice of ["outline", "tabs"]) {
+      await other.evaluate((value) => {
+        window.localStorage.setItem("dispatch.issue.page:alice", value);
+      }, choice);
+      if (choice === "outline") {
+        await expect(page.locator("#issue-threads-panel")).toHaveCount(0);
+      }
+    }
+    await expect(reply).toBeVisible();
+    await expect(
+      page.locator("#issue-threads-panel[data-before-the-swap]"),
+      "the Threads tab was not mounted again"
+    ).toHaveCount(0);
+    await nextFrames(page);
+    await expect(reply).not.toBeFocused();
+    expect(
+      await page.evaluate(() => document.activeElement?.closest("textarea, [contenteditable]")),
+      "the focus is in a text box"
+    ).toBeNull();
+    expect(
+      await page.evaluate(() => document.documentElement.dataset.focusedText ?? ""),
+      "the focus went into a text box after the swap"
+    ).toBe("");
+  } finally {
+    await alice.close();
+  }
+});
+
 // SLOW(>=2s): it seeds two issues and opens six addresses, each a page load.
 test("a thread's address opens only a thread of its issue: a reply's address opens its thread in its place, another issue's thread says where it is, an unknown one says it is not here, and a failed read says so", async ({
   browser,
