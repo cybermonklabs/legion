@@ -142,6 +142,9 @@ func TestParkWriterProcess(t *testing.T) {
 }
 
 func runParkWriter(trace, end string) error {
+	if _, err := syscall.Setsid(); err != nil {
+		return fmt.Errorf("detach the writer from its role process group: %w", err)
+	}
 	until := time.Now().Add(testwait.DefaultSpan)
 	if end != "" {
 		parsed, err := time.Parse(time.RFC3339Nano, end)
