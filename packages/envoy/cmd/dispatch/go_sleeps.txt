@@ -6,7 +6,6 @@ main_test.go 3 pending
 multiprocess_test.go 22 pending
 nats_unreachable_test.go 3 pending
 one_answer_test.go 5 pending
-person_drop_test.go 1 pending
 restore_approvals_test.go 4 pending
 settings_decisions_step_test.go 2 pending
 stream_owner_multiprocess_test.go 1 pending

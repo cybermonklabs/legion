@@ -1,0 +1,51 @@
+load("//bazel/bun:defs.bzl", "bun_test")
+load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
+
+_SRCS = glob(
+    [
+        ".codex-plugin/**",
+        "skills/.gitkeep",
+        "package.json",
+    ],
+)
+
+_PACK_DATA = _SRCS + [
+    "README.md",
+    "//:bun_install_inputs",
+    "//scripts:fronted-pack-skills.sh",
+    "//scripts:plugin-skills.ts",
+    "//skills:tree",
+]
+
+bun_test(
+    name = "bun_test_pack",
+    size = "small",
+    srcs = ["test/pack.test.ts"],
+    bun_args = [
+        "--timeout",
+        "50000",
+        "test/pack.test.ts",
+    ],
+    data = _PACK_DATA,
+    script = None,
+    tools = ["tar"],
+)
+
+exports_files(
+    ["package.json"],
+    visibility = ["//visibility:public"],
+)
+
+filegroup(
+    name = "changelog",
+    srcs = [".changie.yaml"] + glob(
+        [".changes/unreleased/**"],
+        allow_empty = True,
+    ),
+    visibility = ["//visibility:private"],
+)
+
+all_files()
+
+workspace_sources(name = "tree")

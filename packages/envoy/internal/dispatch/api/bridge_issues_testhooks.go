@@ -25,6 +25,8 @@ type BroadcastForTest = broadcast
 
 var ControllerRuleFaultsForTest = controllerRuleFaults
 
+const ConversationViewForTest = conversationView
+
 const DefaultIssueStreamBlockCapForTest = defaultIssueStreamBlockCap
 
 const DefaultIssueStreamBlockSizeForTest = defaultIssueStreamBlockSize
@@ -133,6 +135,8 @@ var IssuePriorityFilterTermsAtCutForTest = issuePriorityFilterTermsAtCut
 type IssuePullRequestV2ForTest = issuePullRequestV2
 
 var IssueRowsQueryForTest = issueRowsQuery
+
+var IssueRunFillForTest = (*issueRun).fill
 
 func IssueRunPartsForTest(v *issueRun) [][issueFactCount]core.IssueFactRows { return v.parts }
 
@@ -337,7 +341,15 @@ func ReplayRecoveredForTest[T core.RecoveryPoint](
 
 var RunParentStatusRepairAtBootForTest = runParentStatusRepairAtBoot
 
+var ServerConversationWriteAdmittedForTest = (*server).conversationWriteAdmitted
+
 var ServerAskUsesForTest = (*server).AskUses
+
+var ServerConfiguredNewIssueForTest = (*server).configuredNewIssue
+
+func ServerDeleteNewIssueSettingsFuncForTest(v *server) func(w http.ResponseWriter, r *http.Request) {
+	return v.deleteNewIssueSettings
+}
 
 var ServerDeliveryIssueFactsForTest = (*server).DeliveryIssueFacts
 
@@ -373,13 +385,13 @@ var ServerLoadIssueWithProgressForTest = (*server).LoadIssueWithProgress
 
 func ServerPriorityPageOffForTest(v *server) *bool { return &v.PriorityPageOff }
 
+var ServerPublishPendingRankOrderForTest = (*server).publishPendingRankOrder
+
 func ServerPutNewIssueSettingsFuncForTest(v *server) func(w http.ResponseWriter, r *http.Request) {
 	return v.putNewIssueSettings
 }
 
 var ServerQueryListingAtCutForTest = (*server).queryListingAtCut
-
-var ServerQueueRouteRosterForTest = (*server).QueueRouteRoster
 
 var ServerReadIssueForTest = (*server).readIssue
 
@@ -406,10 +418,6 @@ var ServerScanIssueSummariesForTest = (*server).scanIssueSummaries
 var ServerShapeComponentsReasonsForTest = (*server).shapeComponentsReasons
 
 var ServerSinceHorizonForTest = (*server).SinceHorizon
-
-func ServerStatusChangeAfterStepForTest(v *server) *func(ctx context.Context, step int) {
-	return &v.StatusChangeAfterStep
-}
 
 var ServerWriteIssueForTest = (*server).WriteIssue
 

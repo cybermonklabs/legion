@@ -46,6 +46,9 @@ go_library(
         "//packages/envoy/commitid",
         "//packages/envoy/dispatchbody",
         "//packages/envoy/dispatchbody/lineending",
+        "//packages/envoy/dispatchwire",
+        "//packages/envoy/dispatchwire/invocations",
+        "//packages/envoy/dispatchwire/issues",
         "//packages/envoy/dispatchwire/live",
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/envoybus",
@@ -69,6 +72,7 @@ go_library(
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/api/github",
+        "//packages/envoy/internal/dispatch/apirefusal",
         "//packages/envoy/internal/dispatch/architecture",
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/asks",
@@ -88,6 +92,7 @@ go_library(
         "//packages/envoy/internal/dispatch/deliveryrank",
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/docs/roombus",
         "//packages/envoy/internal/dispatch/draftstream",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/embed",
@@ -102,6 +107,7 @@ go_library(
         "//packages/envoy/internal/dispatch/goingrun",
         "//packages/envoy/internal/dispatch/goingtools",
         "//packages/envoy/internal/dispatch/graphstore",
+        "//packages/envoy/internal/dispatch/graphstore/conversationnodes",
         "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/inbox",
         "//packages/envoy/internal/dispatch/inbox/inboxsql",
@@ -141,7 +147,6 @@ go_library(
         "//packages/envoy/internal/dispatch/sessionanswers",
         "//packages/envoy/internal/dispatch/specform",
         "//packages/envoy/internal/dispatch/specresults",
-        "//packages/envoy/internal/dispatch/specsource",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/accessrule",
         "//packages/envoy/internal/dispatch/store/dpopreplay",
@@ -204,6 +209,17 @@ filegroup(
     name = "search_origin_baselines",
     srcs = glob(["testdata/search_task_origins/**"]),
     visibility = ["//packages/envoy/internal/dispatch/pmdoc:__pkg__"],
+)
+
+exports_files(
+    [
+        "handler_errors.go",
+        "legion_fence.go",
+        "route_api_v2_projects_{key}_legion_fence+put.go",
+        "route_callers.go",
+        "server.go",
+    ],
+    visibility = ["//packages/envoy/internal/dispatch/legion/fencemodel:__pkg__"],
 )
 
 # keep

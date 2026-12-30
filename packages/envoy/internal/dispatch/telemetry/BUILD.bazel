@@ -268,6 +268,7 @@ CONTAINER_PARTS = {
     ],
     "telemetry_containers_github_rate_contract_test": [
         "TestAGithubRateFieldOutOfItsContractMakesTheRowMalformed",
+        "TestGitHubOutboxCallsByMethod",
         "TestGithubUseViewsReadAMinuteInParts",
         "TestOneRecordPart2",
         "TestOneRecordPart3",
@@ -282,6 +283,7 @@ CONTAINER_PARTS = {
     ],
     "telemetry_containers_4_test": [
         "TestALaterBootsSnapshotOutranksAnEarlierOneAtTheSameEventID",
+        "TestTheNextPassCorrectsSnapshotRowsOfOneInstant",
     ],
     "telemetry_containers_github_use_copied_message_test": [
         "TestGithubUseViewsCountACopiedMessageOnce",
@@ -423,7 +425,13 @@ CONTAINER_PARTS = {
         "TestAReadersConditionsSeeNoHiddenRowOfAProjectPublicView",
     ],
     "telemetry_containers_public_view_isolation_derived_test": [
-        "TestADerivedPublicViewReturnsItsPublicRowsAlone",
+        "TestADerivedPublicViewOfIssuesReturnsItsPublicRowsAlone",
+    ],
+    "telemetry_containers_public_view_isolation_derived_ci_test": [
+        "TestADerivedPublicViewOfCIReturnsItsPublicRowsAlone",
+    ],
+    "telemetry_containers_public_view_isolation_github_use_test": [
+        "TestAGithubUseViewReturnsItsPublicRowsAlone",
     ],
     "telemetry_containers_public_view_isolation_repository_test": [
         "TestAPublicViewOfARepositorysCIReturnsItsSourcesRows",
@@ -445,6 +453,8 @@ _PART_BUDGETS = {
     "telemetry_containers_public_view_isolation_test": ("small", 60),
     "telemetry_containers_public_view_isolation_projects_test": ("small", 60),
     "telemetry_containers_public_view_isolation_derived_test": ("small", 60),
+    "telemetry_containers_public_view_isolation_derived_ci_test": ("small", 60),
+    "telemetry_containers_public_view_isolation_github_use_test": ("small", 60),
     "telemetry_containers_public_view_isolation_repository_test": ("small", 60),
     "telemetry_containers_bus_writer_test": ("small", 60),
     "telemetry_containers_check_attempt_request_test": ("small", 60),
@@ -571,6 +581,8 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_public_view_isolation_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_public_view_isolation_projects_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_public_view_isolation_derived_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_public_view_isolation_derived_ci_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_public_view_isolation_github_use_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_public_view_isolation_repository_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_bus_writer_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_check_attempt_request_test": _EXPANDED_MIGRATED_CLICKHOUSE,
@@ -780,8 +792,6 @@ go_test(
         "//packages/envoy/githubrateevents",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/displaymodel",
-        "//packages/envoy/internal/dispatch/mergebot/mergebotstore",
-        "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/outbox",
         "//packages/envoy/internal/dispatch/telemetry/telemetrytest",

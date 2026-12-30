@@ -40,6 +40,7 @@ func checkFoldedHistory(t *testing.T, part int) {
 	for index := part; index < len(fixtures); index += 2 {
 		fixture := fixtures[index]
 		t.Run(fixture.Name, func(t *testing.T) {
+			t.Parallel()
 			history := documentHistory(t, fixture.update, fixtures[(index+1)%len(fixtures)].update)
 			artifactID := createDocument(t, database, "history")
 			for _, update := range history {
