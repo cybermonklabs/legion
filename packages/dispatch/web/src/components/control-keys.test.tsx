@@ -1,7 +1,8 @@
 import { expect, mock, spyOn, test } from "bun:test";
+import { holdModal } from "@legion/design/ui";
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 
 import { layOutBar } from "../__tests__/chips-line";
 import { installResizeObserver } from "../__tests__/scroll-box";
@@ -29,6 +30,22 @@ function Scoped({
 }): ReactNode {
   useKeymapScope(scope);
   return children;
+}
+
+function OpenModal({
+  children,
+  label,
+}: {
+  readonly children?: ReactNode;
+  readonly label: string;
+}): ReactNode {
+  const modal = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => (modal.current === null ? undefined : holdModal(modal.current)), []);
+  return (
+    <div aria-label={label} aria-modal="true" ref={modal} role="dialog">
+      {children}
+    </div>
+  );
 }
 
 function KeyedRow({
@@ -262,7 +279,8 @@ test("neither key acts while the reader types", async () => {
 
 test("each scope's bar registers its own actions, the drawer's the Inbox's, and a bar with no scope none", () => {
   const registeredBy = (keyScope?: ControlRowScope) => {
-    const view = render(<KeyedRow keyScope={keyScope} />);
+    const bar = <KeyedRow keyScope={keyScope} />;
+    const view = render(keyScope === "dialog" ? <OpenModal label="Drawer">{bar}</OpenModal> : bar);
     try {
       return registered();
     } finally {
@@ -354,7 +372,7 @@ test("on a narrow bar with no View menu, Shift+V does not apply", () => {
   }
 });
 
-test("a press reaches the drawer's bar alone, and no bar while another dialog stands over the drawer", async () => {
+test("a press reaches the drawer's bar alone, also beside a closed dialog, and no bar while another dialog is open over the drawer", async () => {
   const user = userEvent.setup();
   const page = (over: boolean, under: "agents" | "inbox") => (
     <KeymapProvider>
@@ -363,10 +381,11 @@ test("a press reaches the drawer's bar alone, and no bar while another dialog st
           <KeyedRow keyScope={under} />
         </section>
         <Scoped scope="dialog">
-          <div aria-label="Drawer" aria-modal="true" role="dialog">
+          <OpenModal label="Drawer">
             <KeyedRow keyScope="dialog" />
-            {over ? <div aria-label="Compose" aria-modal="true" role="dialog" /> : null}
-          </div>
+            {over ? <OpenModal label="Compose" /> : null}
+          </OpenModal>
+          <div aria-label="Closed" aria-modal="true" hidden role="dialog" />
         </Scoped>
       </Scoped>
     </KeymapProvider>

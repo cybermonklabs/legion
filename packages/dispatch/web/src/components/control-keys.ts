@@ -1,3 +1,4 @@
+import { innermostModal } from "@legion/design/ui";
 import { type RefObject, useLayoutEffect } from "react";
 
 import { type KeyBinding, useKeymap } from "../features/shell/keymap";
@@ -18,8 +19,6 @@ const ROW_ACTIONS: Record<ControlRowScope, { readonly display?: string; readonly
     inbox: { display: "inbox.display", filter: "inbox.filter" },
     project: { display: "project.display", filter: "project.filter" },
   };
-
-const MODAL = '[aria-modal="true"]';
 
 export const DISPLAY_IN_MORE = "data-display-in-more";
 
@@ -161,8 +160,7 @@ export function useControlRowKeys(
     when: () => {
       const row = rowRef.current;
       if (row === null || (controlIn(row, name) ?? moreHolding(row, name)) === null) return false;
-      if (scope !== "dialog") return true;
-      return [...document.querySelectorAll(MODAL)].every((dialog) => dialog.contains(row));
+      return scope !== "dialog" || innermostModal()?.contains(row) === true;
     },
   });
   const bindings: KeyBinding[] = [];
