@@ -9,6 +9,7 @@ import { useTooltipsOn } from "./TooltipsOff";
 type OwnLookVariant = "secondary-compact" | "secondary-small" | "link" | "link-danger";
 export type ButtonVariant = StandardButtonVariant | OwnLookVariant | "inline";
 export type TextVariant = "text" | "text-muted" | "text-inherit";
+export type IconButtonVariant = StandardButtonVariant | "secondary-small";
 
 const COMPACT_SECONDARY =
   "min-h-11 shrink-0 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 border-border-strong text-text-muted not-aria-disabled:hover:border-accent aria-disabled:text-text-disabled";
@@ -54,7 +55,7 @@ type InlinePresentation =
 type PressButtonProps = Omit<PressProps, "type" | "variant"> & { readonly children: ReactNode } & (
     | {
         readonly square: true;
-        readonly variant?: StandardButtonVariant;
+        readonly variant?: IconButtonVariant;
         readonly presentation?: never;
         readonly surface?: never;
         readonly type?: "button" | "submit";
@@ -129,7 +130,8 @@ export function PressButton(all: PressButtonProps) {
         onClick={(event) => {
           if (held) {
             event.preventDefault();
-            if (type === "submit") event.currentTarget.form?.reportValidity();
+            const form = type === "submit" ? event.currentTarget.form : null;
+            if (form !== null && !form.noValidate) form.reportValidity();
             return;
           }
           onClick?.(event);
