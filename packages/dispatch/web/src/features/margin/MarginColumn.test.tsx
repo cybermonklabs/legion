@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter, type NavigateFunction, useNavigate } from "react-router-dom";
@@ -30,11 +31,13 @@ function drawnFallback(
   Object.defineProperty(window, "innerWidth", { configurable: true, value: viewport });
   try {
     const view = render(
-      <MemoryRouter initialEntries={[path]}>
-        <MarginSlotProvider drawer={drawer}>
-          <MarginColumnFallback {...props} />
-        </MarginSlotProvider>
-      </MemoryRouter>
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter initialEntries={[path]}>
+          <MarginSlotProvider drawer={drawer}>
+            <MarginColumnFallback {...props} />
+          </MarginSlotProvider>
+        </MemoryRouter>
+      </QueryClientProvider>
     );
     const drawn = view.container.firstElementChild?.cloneNode(true) ?? null;
     view.unmount();
@@ -74,13 +77,16 @@ function marginNeeded(
   moves: () => void = () => {}
 ): { first: boolean; after: boolean } {
   const restoreViewport = stubViewport(viewport);
+  const client = new QueryClient();
   const wrapper = ({ children }: { children: ReactNode }) => (
-    <MemoryRouter initialEntries={[path]}>
-      <MarginSlotProvider drawer={drawer}>
-        <Steering />
-        {children}
-      </MarginSlotProvider>
-    </MemoryRouter>
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={[path]}>
+        <MarginSlotProvider drawer={drawer}>
+          <Steering />
+          {children}
+        </MarginSlotProvider>
+      </MemoryRouter>
+    </QueryClientProvider>
   );
   const hook = renderHook(() => useMarginNeeded(useMarginLayout({})), { wrapper });
   try {

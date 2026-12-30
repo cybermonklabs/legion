@@ -17,7 +17,9 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -218,6 +220,8 @@ func TestAHoldersOwnProjectAndOwnerCountBesideItsStoredRow(t *testing.T) {
 	t.Parallel()
 	w := newAgentWorld(t, func(*agentWorld) {})
 	apitest.SeedExec(t, w.Rig.Database, "an agent with its own row alone", `insert into agent_sessions (id, project_key) values ($1, $2)`, ownRowOnly, apitest.SightHidden)
+	w.placeApart(t, storedApart, apitest.SightHidden, apitest.SightSeen)
+	w.placeApart(t, workedApart, apitest.SightSeen, apitest.SightHidden)
 	for _, row := range []struct {
 		name, session, project, owner, reader string
 		named                                 bool
@@ -230,6 +234,9 @@ func TestAHoldersOwnProjectAndOwnerCountBesideItsStoredRow(t *testing.T) {
 		{"no stored row and a hidden project, for the limited reader", unplaced, apitest.SightHidden, apitest.SightRestricted, apitest.SightRestricted, false},
 		{"a stored row in a hidden project, for the limited reader", secretAgent, "", apitest.SightRestricted, apitest.SightRestricted, false},
 		{"its own row alone in a hidden project, for the limited reader", ownRowOnly, "", apitest.SightRestricted, apitest.SightRestricted, false},
+		{"a hidden stored project and work in a seen one", storedApart, "", "", apitest.SightOutsider, false},
+		{"a hidden stored project and work in a seen one, for the limited reader", storedApart, "", "", apitest.SightRestricted, false},
+		{"a seen stored project and work in a hidden one", workedApart, "", "", apitest.SightOutsider, false},
 	} {
 		title := agentTitles[row.session]
 		holder := map[string]any{"kind": "session", "id": row.session, "origin": agentOrigin(title)}
@@ -314,59 +321,63 @@ func TestAnAnswerIsJudgedHoweverItIsWritten(t *testing.T) {
 		}
 	}
 
-	for name, write := range map[string]func(http.ResponseWriter, *http.Request){
-		"under a request key, too large to keep": func(writer http.ResponseWriter, r *http.Request) {
+	for _, refused := range []struct {
+		name                  string
+		statesLength, problem bool
+		write                 func(http.ResponseWriter, *http.Request)
+	}{
+		{name: "under a request key, too large to keep", write: func(writer http.ResponseWriter, r *http.Request) {
 			answer := core.NewKeyedAnswerForTest(core.KeyedAnswerFieldsForTest{W: writer, Request: r})
 			begin(answer, "application/json", http.StatusConflict)
 			put(answer, head)
 			put(answer, tail)
 			core.KeyedAnswerDeliverForTest(answer)
-		},
-		"in pieces with a flush between them": func(writer http.ResponseWriter, _ *http.Request) {
+		}},
+		{name: "in pieces with a flush between them", write: func(writer http.ResponseWriter, _ *http.Request) {
 			begin(writer, "application/json; charset=utf-8", http.StatusConflict)
 			put(writer, head)
 			flush(writer)
 			put(writer, tail)
-		},
-		"with its length": func(writer http.ResponseWriter, _ *http.Request) {
+		}},
+		{name: "with its length", statesLength: true, write: func(writer http.ResponseWriter, _ *http.Request) {
 			writer.Header().Set("Content-Length", strconv.Itoa(len(whole)))
 			begin(writer, "application/json", http.StatusConflict)
 			put(writer, whole)
-		},
-		"copied from a reader": func(writer http.ResponseWriter, _ *http.Request) {
+		}},
+		{name: "copied from a reader", write: func(writer http.ResponseWriter, _ *http.Request) {
 			begin(writer, "application/json", http.StatusConflict)
 			if _, err := io.Copy(writer, io.LimitReader(strings.NewReader(whole), int64(len(whole)))); err != nil {
 				t.Errorf("copy an answer: %v", err)
 			}
-		},
-		"from another process": func(writer http.ResponseWriter, _ *http.Request) {
+		}},
+		{name: "from another process", write: func(writer http.ResponseWriter, _ *http.Request) {
 			apirefusal.Relay(writer, http.StatusConflict, []byte(whole))
-		},
-		"as a value": func(writer http.ResponseWriter, _ *http.Request) {
+		}},
+		{name: "as a value", write: func(writer http.ResponseWriter, _ *http.Request) {
 			core.WriteJSON(writer, http.StatusConflict, json.RawMessage(whole))
-		},
-		"as a problem with its length": func(writer http.ResponseWriter, _ *http.Request) {
+		}},
+		{name: "as a problem with its length", statesLength: true, problem: true, write: func(writer http.ResponseWriter, _ *http.Request) {
 			writer.Header().Set("Content-Length", strconv.Itoa(len(problem)))
 			begin(writer, apirefusal.ProblemContentType, http.StatusConflict)
 			put(writer, string(problem))
-		},
+		}},
 	} {
 		response := send(nil, func(writer http.ResponseWriter, r *http.Request, sent *httptest.ResponseRecorder) {
-			write(writer, r)
+			refused.write(writer, r)
 			if sent.Body.Len() != 0 || sent.Flushed {
-				t.Errorf("a refusal %s: %d bytes went out before the handler returned, flushed %t", name, sent.Body.Len(), sent.Flushed)
+				t.Errorf("a refusal %s: %d bytes went out before the handler returned, flushed %t", refused.name, sent.Body.Len(), sent.Flushed)
 			}
 		})
-		refusal := claimRefusalOf(t, "a refusal "+name, response, "ISSUE_CLAIMED")
+		refusal := claimRefusalOf(t, "a refusal "+refused.name, response, "ISSUE_CLAIMED")
 		if refusal.Claim.Actor != (model.Actor{Kind: "system", ID: "dispatch"}) || response.Body.Len() <= core.KeyedAnswerKeptForTest {
-			t.Errorf("a refusal %s: %d bytes with the holder %+v, want all of it and no holder named", name, response.Body.Len(), refusal.Claim.Actor)
+			t.Errorf("a refusal %s: %d bytes with the holder %+v, want all of it and no holder named", refused.name, response.Body.Len(), refusal.Claim.Actor)
 		}
-		requireNamesNoSecret(t, "a refusal "+name, response.Body.String())
-		if length := response.Header().Get("Content-Length"); (length != "") != strings.Contains(name, "length") || length != "" && length != strconv.Itoa(response.Body.Len()) {
-			t.Errorf("a refusal %s has Content-Length %q, want its %d bytes where the handler stated a length", name, length, response.Body.Len())
+		requireNamesNoSecret(t, "a refusal "+refused.name, response.Body.String())
+		if length := response.Header().Get("Content-Length"); (length != "") != refused.statesLength || length != "" && length != strconv.Itoa(response.Body.Len()) {
+			t.Errorf("a refusal %s has Content-Length %q, want its %d bytes where the handler stated a length", refused.name, length, response.Body.Len())
 		}
-		if strings.Contains(name, "problem") {
-			requireProblemOfItsError(t, "a refusal "+name, response)
+		if refused.problem {
+			requireProblemOfItsError(t, "a refusal "+refused.name, response)
 		}
 	}
 
@@ -396,6 +407,20 @@ func TestAnAnswerIsJudgedHoweverItIsWritten(t *testing.T) {
 		if response.Code != passes.status || response.Body.String() != whole {
 			t.Errorf("%s: %d with %d bytes, want %d with the bytes of the handler", name, response.Code, response.Body.Len(), passes.status)
 		}
+	}
+
+	frozen := send(nil, func(writer http.ResponseWriter, _ *http.Request, _ *httptest.ResponseRecorder) {
+		core.WriteJSON(writer, http.StatusConflict, json.RawMessage(strings.Replace(whole, "claimed this issue at noon; ask it", "claimed this issue at noon and is frozen", 1)))
+	})
+	if refusal := claimRefusalOf(t, "a refusal with a state in an unknown sentence", frozen, "ISSUE_CLAIMED"); !strings.HasSuffix(refusal.Error, " claimed this issue at noon") {
+		t.Errorf("a refusal with a state in an unknown sentence says %q, want nothing after the time of the claim", refusal.Error)
+	}
+
+	const setting = `{"session_id":"agent","envelope_id":"letter","attempt":"first","error":"too late"}`
+	if response := send(nil, func(writer http.ResponseWriter, _ *http.Request, _ *httptest.ResponseRecorder) {
+		core.WriteJSON(writer, http.StatusOK, json.RawMessage(setting))
+	}); strings.TrimSpace(response.Body.String()) != setting {
+		t.Errorf("an object whose attempt is no number: %s, want it as it was written: %s", response.Body, setting)
 	}
 
 	delivered := json.RawMessage(fmt.Sprintf(`{"deliveries":[{"attempt":1,"target":"role:%s","session_id":%q,"envelope_id":"envelope-1","error":null,"resolve_error":null}]}`, openRole, secretAgent))
@@ -634,6 +659,7 @@ func TestADeliverysReasonGoesOutWhereNothingInItIsHidden(t *testing.T) {
 		{"a hidden agent past the bound", toSecret, secretAgent, past, past},
 		{"a seen agent's own report", toSeen, seenAgent, report, withheld},
 		{"a seen agent in the listener's own words", toSeen, seenAgent, listener + unknown, listener + withheld},
+		{"a seen agent's own words in the form of a mode that it lacks", toSeen, seenAgent, "session " + seenAgent + " does not advertise /private/checkout", withheld},
 		{"a seen agent that is gone", toSeen, seenAgent, "no live session " + seenAgent, "no live session " + seenAgent},
 	})
 	for text, want := range map[string]string{unknown: withheld, listener + unknown: listener + withheld} {
@@ -650,6 +676,39 @@ func TestADeliverysReasonGoesOutWhereNothingInItIsHidden(t *testing.T) {
 		{"a readable agent in the listener's own words", toSeen, seenAgent, listener + "too many sends", listener + "too many sends"},
 		{"a readable agent whose reason names a hidden one", toSeen, seenAgent, "handed over: no live session " + secretAgent, withheld},
 	})
+	for _, form := range []string{
+		"publish legion hand-off to notifications.legion.{token}.agents.{agent}: bus: publish denied",
+		`publish denied to "notifications.agent.{agent}": nats: permissions violation`,
+		`publish denied to "notifications.agent.{project}.{agent}": nats: permissions violation`,
+		`publish denied to "notifications.dispatch.agent.{project}.{agent}": nats: permissions violation`,
+		`publish denied to "notifications.envoy.notice.{project}.{agent}": nats: permissions violation`,
+		`publish denied to "notifications.envoy.exceptions.notifications.agent.{project}.{agent}": nats: permissions violation`,
+		`publish denied to "notifications.envoy.resume.{agent}": nats: permissions violation`,
+		`publish denied to "notifications.envoy.takeover.reviewer.{agent}.turn-1": nats: permissions violation`,
+		`publish denied to "notifications.envoy.takeover.{project}.reviewer.` + seenAgent + `.handover-{agent}": nats: permissions violation`,
+		`publish denied to "envoy.private.direct_send.origin.{agent}.6f1c2b9a-4d3e-4f5a-8b7c-9d0e1f2a3b4a.1": nats: permissions violation`,
+		`request to "$JS.API.DIRECT.GET.KV_envoy_sessions.$KV.envoy_sessions.{agent}": timeout`,
+		`request to "$KV.envoy_interests.{agent}": timeout`,
+		`request to "$KV.legion_agents.session.{agent}": timeout`,
+		"read role holder session: read session {agent}: nats: timeout",
+		`publish denied to "notifications.role.{project}.reviewer": nats: permissions violation`,
+		`publish denied to "notifications.role.legion-{token}-tester": nats: permissions violation`,
+		`publish denied to "notifications.envoy.kept.role.legion-{token}-tester": nats: permissions violation`,
+		`publish denied to "notifications.envoy.kept.for.30.role.{project}.reviewer": nats: permissions violation`,
+	} {
+		naming := func(agent, project string) string {
+			return listener + strings.NewReplacer("{agent}", agent, "{project}", project, "{token}", strings.ToLower(project)).Replace(form)
+		}
+		shown, hidden, inHidden := naming(seenAgent, apitest.SightSeen), naming(secretAgent, apitest.SightHidden), naming(seenAgent, apitest.SightHidden)
+		judged([]reason{{"a readable agent with a reason about it", toSeen, seenAgent, shown, shown}, {"a readable agent with a reason about a hidden one", toSeen, seenAgent, hidden, withheld}})
+		if inHidden != shown {
+			judged([]reason{{"a readable agent with a reason about a hidden project", toSeen, seenAgent, inHidden, withheld}})
+		}
+		if strings.Contains(form, "{agent}") {
+			stored(toRole, nil, hidden)
+			reads("a role with a reason about a hidden agent", apitest.SightOutsider, toRole, "no holder for role "+openRole)
+		}
+	}
 }
 
 func TestAListOfPostsTellsOfTheirAgentsOnlyToWhoMaySeeThem(t *testing.T) {
@@ -735,7 +794,6 @@ func recipientsOf(t *testing.T, response *httptest.ResponseRecorder) model.Write
 	recipients := *answer.Recipients
 	recipients.EventIDs = nil
 	recipients.Items = slices.DeleteFunc(recipients.Items, func(item model.WriteRecipient) bool { return item.Kind == "person" })
-	slices.SortFunc(recipients.Items, func(x, y model.WriteRecipient) int { return strings.Compare(x.Kind+x.ID, y.Kind+y.ID) })
 	for index := range recipients.Items {
 		for attempt := range recipients.Items[index].Attempts {
 			recipients.Items[index].Attempts[attempt].ItemID = ""
@@ -744,22 +802,36 @@ func recipientsOf(t *testing.T, response *httptest.ResponseRecorder) model.Write
 	return recipients
 }
 
+func (w *agentWorld) commented(t *testing.T, login, route, key string, targets ...string) *httptest.ResponseRecorder {
+	t.Helper()
+	apitest.SeedExec(t, w.Rig.Database, "route the issue", `update issues set route = nullif($2, '') where key = $1`, w.Seen.Issue, route)
+	body := map[string]any{"body": "A word to who follows."}
+	if len(targets) != 0 {
+		mentions := make([]map[string]any, len(targets))
+		for index, target := range targets {
+			mentions[index] = map[string]any{"target": target}
+		}
+		body["mentions"], body["delivery"] = mentions, "steer"
+	}
+	return apitest.KeyedRequest(t, w.Rig.Handler, http.MethodPost, "/api/v1/issues/"+w.Seen.Issue+"/comments", body, login, key)
+}
+
+func (w *agentWorld) commentedTwice(t *testing.T, login, route, target string, between func()) map[string]*httptest.ResponseRecorder {
+	t.Helper()
+	key := uuid.NewString()
+	first := w.commented(t, login, route, key, target)
+	testserver.SettledCommentDeliveries(t, w.Rig.Database, apitest.DecodeBody[model.Comment](t, first).ID)
+	between()
+	again := w.commented(t, login, route, key, target)
+	if apitest.Replayed(first) || !apitest.Replayed(again) {
+		t.Fatalf("a comment to %s sent twice under one key: %s, want the first answer again", target, again.Body)
+	}
+	return map[string]*httptest.ResponseRecorder{"first": first, "again": again}
+}
+
 func TestAWriteNamesARecipientOnlyToWhoMaySeeIt(t *testing.T) {
 	t.Parallel()
 	w := newAgentWorld(t, func(w *agentWorld) { w.claimedBy(t, w.Seen.Issue, secretAgent) })
-	comment := func(login, route, key string, targets ...string) *httptest.ResponseRecorder {
-		t.Helper()
-		apitest.SeedExec(t, w.Rig.Database, "route the issue", `update issues set route = nullif($2, '') where key = $1`, w.Seen.Issue, route)
-		body := map[string]any{"body": "A word to who follows."}
-		if len(targets) != 0 {
-			mentions := make([]map[string]any, len(targets))
-			for index, target := range targets {
-				mentions[index] = map[string]any{"target": target}
-			}
-			body["mentions"], body["delivery"] = mentions, "steer"
-		}
-		return apitest.KeyedRequest(t, w.Rig.Handler, http.MethodPost, "/api/v1/issues/"+w.Seen.Issue+"/comments", body, login, key)
-	}
 	seen := model.WriteRecipient{Kind: "session", ID: seenAgent, State: "subscribed"}
 	for _, row := range []struct {
 		name, login, route string
@@ -779,7 +851,7 @@ func TestAWriteNamesARecipientOnlyToWhoMaySeeIt(t *testing.T) {
 		{"a limited member, by an open role", apitest.SightRestricted, "role:" + openRole, false,
 			[]model.WriteRecipient{{Kind: "role", ID: openRole, State: "will_keep"}, seen}},
 	} {
-		response := comment(row.login, row.route, "")
+		response := w.commented(t, row.login, row.route, "")
 		got := recipientsOf(t, response)
 		if got.Known != row.known || !reflect.DeepEqual(got.Items, row.want) {
 			t.Errorf("a comment of %s: %s, want known %t and %+v", row.name, response.Body, row.known, row.want)
@@ -792,26 +864,116 @@ func TestAWriteNamesARecipientOnlyToWhoMaySeeIt(t *testing.T) {
 		{"an open role", "role:" + openRole, "role:" + emptyRole},
 	} {
 		asTwin := strings.NewReplacer(secretAgent, noAgent, secretRole, noSuchRole, openRole, emptyRole)
-		key, twinKey := uuid.NewString(), uuid.NewString()
-		first, twin := comment(apitest.SightOutsider, "", key, row.target), comment(apitest.SightOutsider, "", twinKey, row.twin)
-		for _, id := range []string{apitest.DecodeBody[model.Comment](t, first).ID, apitest.DecodeBody[model.Comment](t, twin).ID} {
-			testserver.SettledCommentDeliveries(t, w.Rig.Database, id)
-		}
-		again, twinAgain := comment(apitest.SightOutsider, "", key, row.target), comment(apitest.SightOutsider, "", twinKey, row.twin)
-		if !apitest.Replayed(again) || !apitest.Replayed(twinAgain) {
-			t.Fatalf("%s named twice under one key: %s, want the first answer again", row.name, again.Body)
-		}
-		for what, pair := range map[string][2]*httptest.ResponseRecorder{"first": {first, twin}, "again": {again, twinAgain}} {
-			named, unknown := recipientsOf(t, pair[0]), recipientsOf(t, pair[1])
+		twins := w.commentedTwice(t, apitest.SightOutsider, "", row.twin, func() {})
+		for what, response := range w.commentedTwice(t, apitest.SightOutsider, "", row.target, func() {}) {
+			named, unknown := recipientsOf(t, response), recipientsOf(t, twins[what])
 			encoded, _ := json.Marshal(named)
 			want, _ := json.Marshal(unknown)
 			if len(named.Items) != 2 || asTwin.Replace(string(encoded)) != string(want) {
 				t.Errorf("%s that an outsider names itself, %s: %s, want what one that names nobody reads: %s", row.name, what, encoded, want)
 			}
-			requireNamesNoSecret(t, row.name+" that an outsider names itself, "+what, strings.NewReplacer(row.target, "", secretRole, "", secretAgent, "").Replace(pair[0].Body.String()))
-			if !strings.HasPrefix(row.target, "session:") && strings.Contains(pair[0].Body.String(), secretAgent) {
-				t.Errorf("%s that an outsider names itself, %s: %s, want its holder unnamed", row.name, what, pair[0].Body)
+			requireNamesNoSecret(t, row.name+" that an outsider names itself, "+what, strings.NewReplacer(row.target, "", secretRole, "", secretAgent, "").Replace(response.Body.String()))
+			if !strings.HasPrefix(row.target, "session:") && strings.Contains(response.Body.String(), secretAgent) {
+				t.Errorf("%s that an outsider names itself, %s: %s, want its holder unnamed", row.name, what, response.Body)
 			}
+		}
+	}
+}
+
+func TestARepeatNamesTheHolderThatTheRoleHasNow(t *testing.T) {
+	t.Parallel()
+	w := newAgentWorld(t, func(*agentWorld) {})
+	named := func(holder string) string {
+		if holder == secretAgent {
+			return ""
+		}
+		return holder
+	}
+	for _, row := range []struct{ name, before, after string }{
+		{"a hidden holder to a seen one", secretAgent, seenAgent},
+		{"a seen holder to a hidden one", seenAgent, secretAgent},
+	} {
+		sent := func(role, before, after string) map[string]*httptest.ResponseRecorder {
+			w.heldBy(role, before)
+			return w.commentedTwice(t, apitest.SightOutsider, "role:"+role, "role:"+role, func() { w.heldBy(role, after) })
+		}
+		answers, twins := sent(openRole, row.before, row.after), sent(emptyRole, named(row.before), named(row.after))
+		for what, holder := range map[string]string{"first": row.before, "again": row.after} {
+			requireNamesNoSecret(t, "a role that went from "+row.name+", "+what, answers[what].Body.String())
+			got, unheld := recipientsOf(t, answers[what]), recipientsOf(t, twins[what])
+			encoded, _ := json.Marshal(got)
+			want, _ := json.Marshal(unheld)
+			if strings.ReplaceAll(string(encoded), openRole, emptyRole) != string(want) {
+				t.Errorf("a role that went from %s, %s: %s, want what a role reads that nobody held in place of the hidden one: %s", row.name, what, encoded, want)
+			}
+			if len(got.Items) == 0 || got.Items[0].ID != openRole || core.Deref(got.Items[0].SessionID) != named(holder) {
+				t.Errorf("a role that went from %s, %s: %s, want its holder %q", row.name, what, encoded, named(holder))
+			}
+		}
+	}
+}
+
+func TestTheStoredProjectHidesAnAgentBesideTheProjectsThatItWorkedIn(t *testing.T) {
+	t.Parallel()
+	w := newAgentWorld(t, func(*agentWorld) {})
+	for session, project := range map[string]struct{ stored, worked string }{
+		storedApart: {apitest.SightHidden, apitest.SightSeen},
+		workedApart: {apitest.SightSeen, apitest.SightHidden},
+	} {
+		w.placeApart(t, session, project.stored, project.worked)
+		w.followedBy(session)
+		follower := []model.WriteRecipient{{Kind: "session", ID: session, State: "subscribed"}}
+		for login, want := range map[string][]model.WriteRecipient{apitest.SightControl: follower, apitest.SightOutsider: {}, apitest.SightRestricted: {}} {
+			if got := recipientsOf(t, w.commented(t, login, "", "")).Items; !reflect.DeepEqual(got, want) {
+				t.Errorf("a comment of %s with a follower stored in %s that worked in %s names %+v, want %+v", login, project.stored, project.worked, got, want)
+			}
+		}
+		for caller, told := range map[string]bool{session: true, seenAgent: false} {
+			viewer := model.Viewer{Session: caller, Sees: []string{apitest.SightSeen}, AnyPrivate: true}
+			seen, err := core.VisibleSessions(t.Context(), w.Rig.Database.Pool, viewer, []string{session})
+			if err != nil {
+				t.Fatal(err)
+			}
+			sight, err := core.ReadAgentSight(t.Context(), w.Rig.Database.Pool, viewer, []string{session})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if seen[session] != told || sight.Hides(session) == told {
+				t.Errorf("%s is told of the agent stored in %s that worked in %s: %t in a list and %t in an answer, want %t",
+					caller, project.stored, project.worked, seen[session], !sight.Hides(session), told)
+			}
+		}
+	}
+}
+
+func TestAnAnswerJudgesItsAgentsByTheAccessThatChoseItsRows(t *testing.T) {
+	t.Parallel()
+	hook := &apitest.AfterTheViewerRead{}
+	w := newTracedAgentWorld(t, hook, func(w *agentWorld) {
+		ask := testserver.SeededID(t, w.Rig, "ask", "/api/v1/issues/"+w.Seen.Issue+"/asks", map[string]any{"question": "Which agent takes it?", "asked_of": apitest.SightControl})
+		w.mentioned(t, "session:"+secretAgent, map[string]any{"body": "Can this one?", "delivery": "steer", "ask_id": ask})
+	})
+	hook.Act = func() {
+		apitest.AccessWrite(t, w.Rig.Database, "take "+apitest.SightHidden+" from the reader", func(tx pgx.Tx) error {
+			_, _, err := access.RemovePrincipal(context.Background(), tx, w.Rig.Deps.Events, apitest.SightHidden, access.PrincipalPerson, apitest.SightControl, model.Actor{Kind: "user", ID: "alice"})
+			return err
+		})
+	}
+	for _, path := range []string{"/api/v2/me/inbox", "/api/v1/inbox", "/api/v2/asks?include=thread"} {
+		testserver.SeedMember(t, w.Rig.Database, w.Rig.Deps, apitest.SightControl, "full", apitest.SightHidden)
+		if told := w.read(t, apitest.SightControl, path); !strings.Contains(told, secretTitle) {
+			t.Fatalf("GET %s as who sees the agent: %s, want its title", path, told)
+		}
+		hook.Ran.Store(false)
+		hook.Armed.Store(true)
+		during := w.read(t, apitest.SightControl, path)
+		if !hook.Ran.Load() {
+			t.Fatalf("GET %s read no access of its caller, so none ended", path)
+		}
+		after := w.read(t, apitest.SightControl, path)
+		requireNamesNoSecret(t, "GET "+path+" once the access ended", strings.ReplaceAll(after, secretAgent, ""))
+		if got, want := attemptsRead(t, during), attemptsRead(t, after); len(got) == 0 || !slices.Equal(got, want) {
+			t.Errorf("GET %s with an access that ended before its rows were read:\n%s\nwant what is read after it:\n%s", path, strings.Join(got, "\n"), strings.Join(want, "\n"))
 		}
 	}
 }

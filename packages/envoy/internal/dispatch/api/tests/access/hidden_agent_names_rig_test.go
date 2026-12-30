@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -29,17 +31,22 @@ const (
 	noAgent     = "session-of-NOBODY-0001"
 	unplaced    = "session-of-NOWHERE-0001"
 	ownRowOnly  = "session-of-OWNROW-0001"
+	storedApart = "session-of-STORED-APART-0001"
+	workedApart = "session-of-WORKED-APART-0001"
 	secretTitle = "harbour rebuild"
 	seenTitle   = "lighthouse repair"
 	strayTitle  = "quarry survey"
 	ownRowTitle = "granary repaint"
+	storedTitle = "orchard census"
+	workedTitle = "tannery audit"
 	secretRole  = "legion-hidden-tester"
 	openRole    = "reviewer"
 	noSuchRole  = "legion-nosuch-tester"
 	emptyRole   = "unheld-role"
 )
 
-var agentTitles = map[string]string{secretAgent: secretTitle, seenAgent: seenTitle, unplaced: strayTitle, ownRowOnly: ownRowTitle}
+var agentTitles = map[string]string{secretAgent: secretTitle, seenAgent: seenTitle, unplaced: strayTitle, ownRowOnly: ownRowTitle,
+	storedApart: storedTitle, workedApart: workedTitle}
 
 type agentListener struct {
 	mu        sync.Mutex
@@ -128,11 +135,16 @@ type agentWorld struct {
 
 func newAgentWorld(t *testing.T, whilePublic func(*agentWorld)) *agentWorld {
 	t.Helper()
+	return newTracedAgentWorld(t, nil, whilePublic)
+}
+
+func newTracedAgentWorld(t *testing.T, tracer pgx.QueryTracer, whilePublic func(*agentWorld)) *agentWorld {
+	t.Helper()
 	holders := map[string]string{secretRole: secretAgent, openRole: secretAgent}
 	world := &agentWorld{listener: &agentListener{holders: holders, interests: map[string][]string{}}}
 	server := httptest.NewServer(world.listener)
 	testcleanup.Add(t, server.Close)
-	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, EnvoyURL: server.URL, NoAgentPublisher: true})
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, EnvoyURL: server.URL, NoAgentPublisher: true, Tracer: tracer})
 	roles := apitest.HeldRoles{Holders: holders}
 	api.ServerDepsForTest(rig.Served).ResolveWriteDestinations = func(ctx context.Context, envoy func() context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
 		return outbox.SelectWriteDestinations(ctx, envoy, outbox.Deps{Store: rig.Database, RoleClaims: roles, Sessions: roles}, ids)
@@ -146,10 +158,7 @@ func newAgentWorld(t *testing.T, whilePublic func(*agentWorld)) *agentWorld {
 		}
 		world.tie(t, secretAgent, apitest.SightControl)
 		world.tie(t, seenAgent, apitest.SightControl)
-		world.listener.set(func(l *agentListener) {
-			follows := []string{"notifications.dispatch.issue." + f.Seen.Issue + ".>"}
-			l.interests = map[string][]string{secretAgent: follows, seenAgent: follows}
-		})
+		world.followedBy(secretAgent, seenAgent)
 		whilePublic(world)
 	})
 	return world
@@ -181,16 +190,39 @@ func inProblemForm(t *testing.T, rig *testserver.BrokerTokenRig, method, pattern
 	return mux
 }
 
+func (w *agentWorld) followedBy(sessions ...string) {
+	w.listener.set(func(l *agentListener) {
+		l.interests = map[string][]string{}
+		for _, session := range sessions {
+			l.interests[session] = []string{"notifications.dispatch.issue." + w.Seen.Issue + ".>"}
+		}
+	})
+}
+
+func (w *agentWorld) heldBy(role, session string) {
+	w.listener.set(func(l *agentListener) {
+		delete(l.holders, role)
+		if session != "" {
+			l.holders[role] = session
+		}
+	})
+}
+
 func (w *agentWorld) place(t *testing.T, session, project string) {
 	t.Helper()
-	apitest.SeedExec(t, w.Rig.Database, "place "+session+" in "+project, `
+	w.placeApart(t, session, project, project)
+}
+
+func (w *agentWorld) placeApart(t *testing.T, session, stored, worked string) {
+	t.Helper()
+	apitest.SeedExec(t, w.Rig.Database, "store "+session+" in "+stored+" with work in "+worked, `
 		with own as (
 			insert into agent_sessions (id, project_key) values ($1, $2)
 			on conflict (id) do update set project_key = excluded.project_key
 		), filled as (
 			insert into session_projects_filled (filled_at) select now() where not exists (select from session_projects_filled)
 		)
-		insert into session_projects (session_id, project_key) values ($1, $2)`, session, project)
+		insert into session_projects (session_id, project_key) values ($1, $3)`, session, stored, worked)
 }
 
 func (w *agentWorld) tie(t *testing.T, session, person string) {
