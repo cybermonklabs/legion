@@ -86,6 +86,9 @@ class Listener(Protocol):
     """Whether it hears imports and what the host's own code uses too."""
 
     def read(self, path: str) -> None: ...
+    def read_if_filled(self, path: str) -> None:
+        """Who reads it gives the same where nothing is there and where the file has nothing in it."""
+
     def load(self, path: str) -> None: ...
     def write(self, path: str, *, anew: bool) -> None: ...
     def append(self, path: str, *, is_log: bool) -> None:
@@ -151,6 +154,11 @@ _FINDS = importlib.machinery.FileFinder.find_spec.__code__
 _path_time: Callable[[str], os.stat_result] | None = None
 NOTHING, SOMETHING = 0, -1
 _OF_LOADERS = {"create_module", "exec_module", "load_module", "get_code", "get_source", "get_data"}
+# What SQLite reads with a database, and Python does not announce: the changes that a program made and
+# did not put into the database yet, and what it takes back of a change that was not done. Whether
+# they are there or not, since a program can leave one at any time and the database stays as it was.
+# The file with `-shm` is only an index of the first, and readers write into it.
+_BESIDE_A_DATABASE = "-wal", "-journal"
 KEEPS_COUNT = "resource_tracker import main"  # in the command of such a process
 
 
@@ -512,20 +520,39 @@ def _fails_for(path: str, flags: int, *, is_there: bool) -> str | None:
 def _hear_database(told: Listener, name: str) -> None:
     """Whoever opens it can read it and write it. The name can be an address with a mode, such as
     `file:words.db?mode=ro`."""
-    mode = "rwc"
+    mode, is_alone = "rwc", False
     if name.startswith("file:"):
         with quiet():
             from urllib.parse import parse_qs, unquote, urlsplit
 
             address = urlsplit(name)
-            name, (mode,) = unquote(address.path), parse_qs(address.query).get("mode", [mode])
+            given = parse_qs(address.query)
+            name, (mode,) = unquote(address.path), given.get("mode", [mode])
+            is_alone = given.get("immutable", ["0"])[-1].lower() in {"1", "true", "yes", "on"}
     if name in {"", ":memory:"} or mode == "memory":
         return
     path = whole(name)
-    if mode == "ro" or (mode == "rw" and there(path) is None):
+    is_absent = there(path) is None
+    is_read = mode == "ro" or (mode == "rw" and is_absent)
+    if is_read:
         told.read(path)
     else:
         told.write(path, anew=False)
+    if is_alone or (is_read and is_absent):
+        return
+    at = there(path, follow=False)
+    if at is not None and stat.S_ISLNK(at.st_mode):
+        with quiet():
+            path = os.path.realpath(path)  # beside the database itself, not beside the link
+    for end in _BESIDE_A_DATABASE:
+        beside = f"{path}{end}"
+        found = there(beside)
+        if found is None or not found.st_size:
+            told.read_if_filled(beside)
+        elif is_read:
+            told.read(beside)
+        if found is not None and not is_read:
+            told.write(beside, anew=False)
 
 
 def _hear_text(told: Listener, given: tuple[Any, ...]) -> None:

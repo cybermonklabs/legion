@@ -118,7 +118,7 @@ def compiled(where: pathlib.Path, text: str, *flags: str) -> str:
 
 def test_c_code_of_the_stage(stages: Stages) -> None:
     (one,) = stages("import sqlite3; sqlite3.connect('file:words.txt?mode=ro', uri=True).close()")
-    assert one["files"] == ["words.txt"]
+    assert one["files"] == ["words.txt", "words.txt-journal", "words.txt-wal"]
     assert one["missed"] == []
 
 

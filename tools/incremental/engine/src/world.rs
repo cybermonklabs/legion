@@ -569,10 +569,14 @@ impl Stamp {
         }
     }
 
-    /// Whether anything of it changed at or after this time. The other time says nothing, because anybody can set it.
+    /// Whether anything of it can have changed at or after this time. The other time says nothing, because anybody can set it.
     fn since(&self, time: SystemTime) -> bool {
-        let since = time.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
-        self.changed >= (since.as_secs().cast_signed(), i64::from(since.subsec_nanos()))
+        crate::clock::is_since(self.changed, time)
+    }
+
+    /// Whether what has this stamp can change again and keep it, where `looked` is from before the look that found it.
+    fn is_young(&self, looked: SystemTime) -> bool {
+        crate::clock::is_young(self.changed, looked)
     }
 
     /// Whether a file whose stamp is now `now`, with `links` links, has the content that it had with this stamp: the stamp is
@@ -2115,7 +2119,7 @@ impl World {
         let content = read()?;
         // The stamp and the content are of the same look, and the time that counts is that look's: a file that changed
         // within a tick of it can change again and keep its stamp.
-        if stamp == Stamp::of(&fs::metadata(path)?) && !stamp.since(looked - TICK) && !is_made_up() {
+        if stamp == Stamp::of(&fs::metadata(path)?) && !stamp.is_young(looked) && !is_made_up() {
             let known = Known { may, ..Known::content(stamp, content.clone()) };
             self.seen.borrow_mut().files.insert(path.to_owned(), known);
             self.learned.set(true);
@@ -2137,7 +2141,7 @@ impl World {
         };
         // As for the content, the stamp and the answer are of one look, and no later change can keep that stamp.
         let stamp = Stamp::of(&there);
-        let is_steady = || !stamp.since(looked - TICK) && fs::metadata(path).is_ok_and(|it| Stamp::of(&it) == stamp);
+        let is_steady = || !stamp.is_young(looked) && fs::metadata(path).is_ok_and(|it| Stamp::of(&it) == stamp);
         if matches!(&answer, Answer::Found(text) if text == "yes") && is_steady() {
             let mut seen = self.seen.borrow_mut();
             let fresh = Known { stamp, content: None, may: 0 };

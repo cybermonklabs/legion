@@ -2,7 +2,7 @@
 //! compile costs more than all else that this program does for it.
 
 use crate::toolchain::{Stamp, stamp_of};
-use incremental::clock::TICK;
+use incremental::clock::is_young;
 use incremental::world::copy;
 use std::collections::HashMap;
 use std::io;
@@ -43,25 +43,22 @@ impl Digests {
         #[cfg(test)]
         self.reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let digest = copy(path, None)?;
-        // As in `World::file`: a file that changed within a tick of the look can change again and keep its stamp.
-        if let Some(stamp) = stamp.filter(|stamp| stamp_of(path) == Some(*stamp) && !is_since(stamp, looked - TICK)) {
+        // As in `World::known`: a file that changed within a tick of the look can change again and keep its stamp. Who writes it
+        // can set the time of its bytes, and not that of its state.
+        if let Some(stamp) =
+            stamp.filter(|stamp| stamp_of(path) == Some(*stamp) && !is_young((stamp[5], stamp[6]), looked))
+        {
             *one = Some((stamp, digest.clone()));
         }
         Ok(digest)
     }
 }
 
-/// Whether anything of a file with this stamp changed at this time or later. Who writes it can set the time of its bytes, and
-/// not that of its state.
-fn is_since(stamp: &Stamp, time: SystemTime) -> bool {
-    let since = time.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
-    (stamp[5], stamp[6]) >= (since.as_secs().cast_signed(), i64::from(since.subsec_nanos()))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::project::sha256;
+    use incremental::clock::TICK;
     use std::fs::{self, File, FileTimes};
 
     fn scratch(name: &str) -> PathBuf {
@@ -79,7 +76,7 @@ mod tests {
     /// Writes a file and waits until its time is older than a tick.
     fn write(path: &Path, bytes: &[u8]) {
         fs::write(path, bytes).unwrap();
-        std::thread::sleep(3 * TICK);
+        std::thread::sleep(6 * TICK);
     }
 
     #[test]
@@ -132,7 +129,7 @@ mod tests {
             let bytes = [round.to_le_bytes(), (!round).to_le_bytes()];
             fs::write(&file, bytes[0]).unwrap();
             if is_kept {
-                std::thread::sleep(3 * TICK);
+                std::thread::sleep(6 * TICK);
             }
             assert_eq!(digests.of(&file).unwrap(), sha256(&bytes[0]), "round {round}");
             let before = reads(&digests);

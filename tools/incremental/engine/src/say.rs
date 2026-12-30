@@ -4,9 +4,9 @@
 //! not in part, and what a plug-in answered is shown only as the text that the plug-in gave for a reader.
 
 use crate::drive::End;
+use crate::engine::{Later, News};
 use crate::hidden::are_of_two_keys;
 use crate::message::{Answer, Observer, Question, Why};
-use crate::world::path_of;
 
 /// Who vouches that a unit is kept rightly.
 pub fn seen(by: Observer) -> &'static str {
@@ -43,23 +43,21 @@ pub fn because(why: &Why) -> String {
     }
 }
 
-/// Why the next run starts a unit that ran in this one and stays as it ended. `is_last` says that it had its second start.
-pub fn later(why: &Why, is_last: bool, starts: bool) -> String {
-    let next = if starts { "the next run starts it" } else { "the next run puts back what an earlier run made" };
-    if is_last {
-        return format!("it had two starts in this run and gets no third one: {next}, because {}", because(why));
-    }
-    let what = match why {
-        Why::Changed { question, then, now, .. } | Why::Used { question, then, now, .. }
-            if *then != Answer::Unknown && *now != Answer::Unknown =>
-        {
-            let name = path_of(question).map(str::to_owned);
-            let name = name.or_else(|| serde_json::to_string(question).ok()).unwrap_or_default();
-            format!("{name} changed after it had run")
+/// Why the next run starts a unit that ran in this one and stays as it ended, if there is a word to say. `is_last` says that it had its
+/// second start.
+pub fn later(later: &Later, is_last: bool) -> Option<String> {
+    let next = if later.starts { "the next run starts it" } else { "the next run puts back what an earlier run made" };
+    let once = "and nothing starts twice in one run for that";
+    Some(match &later.news {
+        News::Nothing => return None,
+        _ if is_last => {
+            let why = because(&later.why);
+            format!("it had two starts in this run and gets no third one: {next}, because {why}")
         }
-        _ => because(why),
-    };
-    format!("{what}, and nothing starts twice in one run for that: {next}")
+        News::Meanwhile(name) => format!("{name} changed while it ran: {next}"),
+        News::After(name) => format!("{name} changed after it had run, {once}: {next}"),
+        News::Why => format!("{}, {once}: {next}", because(&later.why)),
+    })
 }
 
 /// How the answer changed, where there is no text for a reader.

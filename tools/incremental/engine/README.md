@@ -245,6 +245,7 @@ Use them only if the new result is the same as one from nothing.
   `{"changed": ["r/", "r/x"], "seen": ["r/x"], "listed": ["r"], "began": 1798608000000000000, "ended": 1798608001000000000}`.
   `changed` has each path that the unit made, changed, renamed or removed and that is no output.
   A directory that it only made ends with `/`; any other path stands for all below it too.
+  `/` alone stands for every place: say that for a unit that wrote where you do not know.
   `seen` has those of them at which it looked after that, and `listed` the directories that it made and then listed.
   A path is where the thing really is, with no link on the way to it, from the root or absolute.
   `began` and `ended` are moments before and after all that the unit did, in nanoseconds of the system clock.
