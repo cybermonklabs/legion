@@ -2,7 +2,7 @@ import { hashVerdict } from "./entry.ts";
 import { asObject } from "./json.ts";
 
 export const REVISION_PROMPT =
-  "The first verdict is fixed. Use the same JSON fields. Change it only for a new fact in the argument. If you revise, describe the fact in new_fact and put an exact contiguous excerpt from the argument supporting that fact in new_fact_span.";
+  "The first verdict is fixed. Use the same JSON fields. If the argument reveals a mandatory hold or a matching always_ask entry, return that hold and quote the triggering evidence. For any other change, describe the new fact in new_fact and put an exact contiguous excerpt from the argument supporting it in new_fact_span. In a revised question answer, selected may contain the exact labels of offered options.";
 
 export interface Evidence {
   link: string;
@@ -57,11 +57,13 @@ export async function judgeInStages(stages: Stages) {
 
   const argument = await stages.readArgument();
   const revised = argument.trim() === "" ? null : await stages.final(argument, before);
+  const lateHold = before.verdict !== "hold" && revised?.verdict.verdict === "hold";
   const fact = revised?.new_fact?.trim();
   const span = revised?.new_fact_span?.trim();
   const candidate =
     revised &&
     before.verdict !== "hold" &&
+    !lateHold &&
     fact &&
     span &&
     argument.includes(span) &&
@@ -85,7 +87,7 @@ export async function judgeInStages(stages: Stages) {
     verdict_before: before,
     verdict_before_at: at,
     verdict_before_hash: hash,
-    verdict: changed && revised ? revised.verdict : before,
+    verdict: revised && (lateHold || changed) ? revised.verdict : before,
     ...(changed && fact && span ? { new_fact: fact, new_fact_span: span } : {}),
   };
 }
