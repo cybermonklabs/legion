@@ -342,8 +342,8 @@ func TestProjectReleaseBootLeavesTheNativeOwnerClaimToTaskCustody(t *testing.T) 
 			t.Errorf("boot queued %+v for %s, whose owner token belongs to task custody", starts, key)
 		}
 	}
-	want := record.ReleaseStoppedStart(keys[1], claim.RoleArchitect, "", 1)
-	want.ReleaseGeneration = 1
+	want := record.SuperviseRequest{Op: "start", Tree: keys[1], Role: claim.RoleArchitect, Generation: 1, RuleResume: true,
+		ReleaseGeneration: 1}
 	if starts := startRequestsOf(t, rig.pool, keys[1]); len(starts) != 1 || starts[0] != want {
 		t.Errorf("boot queued %+v for %s, want one retained architect restart %+v", starts, keys[1], want)
 	}
