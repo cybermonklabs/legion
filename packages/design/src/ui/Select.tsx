@@ -129,7 +129,7 @@ export function SelectPopup({
           {...props}
           {...PANEL_MARKER}
           {...usePaletteMark()}
-          finalFocus={finalFocus}
+          finalFocus={false}
           onKeyDown={(event) => {
             onKeyDown?.(event);
             stopPopupKey(event);
