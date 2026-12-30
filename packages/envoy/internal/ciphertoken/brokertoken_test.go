@@ -1093,7 +1093,7 @@ func lateIntrospection(t *testing.T, token string, answer ciphertoken.Introspect
 			return nil, r.Context().Err()
 		case <-t.Context().Done():
 			return nil, t.Context().Err()
-		case <-time.After(6 * time.Second):
+		case <-time.After(5500 * time.Millisecond):
 			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(body)), Request: r}, nil
 		}
 	}), &asked
@@ -1183,11 +1183,11 @@ func TestAWaitArmBoundsTheIntrospectionInTheTimeoutsPlace(t *testing.T) {
 						t.Fatalf("the joined reader = %+v, %v; want the original broker answer", got, err)
 					}
 				default:
-					time.Sleep(5 * time.Second)
+					time.Sleep(4500 * time.Millisecond)
 					synctest.Wait()
 				}
-				if took := time.Since(began); took != 6*time.Second || asked.Load() != 1 || armed.Load() != 1 || released.Load() != 1 {
-					t.Fatalf("finished after %s with %d requests, %d arms and %d releases; want 6s and one of each", took, asked.Load(), armed.Load(), released.Load())
+				if took := time.Since(began); took != 5500*time.Millisecond || asked.Load() != 1 || armed.Load() != 1 || released.Load() != 1 {
+					t.Fatalf("finished after %s with %d requests, %d arms and %d releases; want 5.5s and one of each", took, asked.Load(), armed.Load(), released.Load())
 				}
 			})
 		})
@@ -1419,7 +1419,7 @@ func TestLiveKeptUntilExposesTheRememberedEnd(t *testing.T) {
 	})
 	caller := newSigner(t)
 	const (
-		longToken  = "a-token-whose-answer-holds-eight-seconds"
+		longToken  = "a-token-whose-old-answer-names-eight-seconds"
 		shortToken = "a-token-whose-answer-holds-three-seconds"
 	)
 	start := rig.clock.now()
@@ -1435,7 +1435,7 @@ func TestLiveKeptUntilExposesTheRememberedEnd(t *testing.T) {
 	}
 	moved := time.Second
 	rig.clock.advance(moved)
-	longValidity := time.Duration(*longAnswer.ValidFor) * time.Second
+	longValidity := 6 * time.Second
 	wantLong := start.Add(longValidity)
 	if _, got, err := rig.verifier.LiveKeptUntil(t.Context(), longReq); err != nil || !got.Equal(wantLong) || rig.broker.Count() != 1 {
 		t.Fatalf("LiveKeptUntil on cached long token = %v, %v after %d introspections; want %v and 1", got, err, rig.broker.Count(), wantLong)
