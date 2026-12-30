@@ -33,8 +33,30 @@ type savedRequest struct {
 	receipt  string
 }
 
-func (r *runner) savedKeys() (keys []string, err error) {
-	files, err := os.ReadDir(r.settings.Saved)
+// UnsentReports counts the reports in a directory of saved requests that have no final answer. It
+// counts a file that cannot be read too. A directory that is not there holds none.
+func UnsentReports(directory string) (unsent int, err error) {
+	keys, err := savedKeys(directory)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return 0, err
+	}
+	for _, key := range keys {
+		if _, err := os.Stat(filepath.Join(directory, key+launcherwire.SavedAnswerSuffix)); err == nil {
+			continue
+		}
+		data, _ := os.ReadFile(filepath.Join(directory, key+launcherwire.SavedRequestSuffix))
+		request, _ := launcherwire.DecodeSavedRequest(data)
+		if _, wait := request.(launcherwire.SavedWait); !wait {
+			unsent++
+		}
+	}
+	return unsent, nil
+}
+
+func (r *runner) savedKeys() ([]string, error) { return savedKeys(r.settings.Saved) }
+
+func savedKeys(directory string) (keys []string, err error) {
+	files, err := os.ReadDir(directory)
 	if err != nil {
 		return nil, fmt.Errorf("read the saved requests: %w", err)
 	}
@@ -157,10 +179,7 @@ func (r *runner) holdsBack(key string) bool {
 	}
 	request, err := r.savedRequest(key)
 	if err != nil {
-		if !errors.Is(err, os.ErrNotExist) {
-			r.log.Error("the end of a turn does not wait for a saved request that cannot be read", "key", key, "error", err)
-		}
-		return false
+		return !errors.Is(err, os.ErrNotExist)
 	}
 	_, wait := request.request.(launcherwire.SavedWait)
 	r.mu.Lock()

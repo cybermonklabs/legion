@@ -456,6 +456,14 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 				})
 			}
 		}
+		if live && covered && kind == launchReplacement {
+			if why := r.keepsForReports(spec.Issue, string(pod.UID)); why != "" {
+				return fail("keep the live issue pod for its reports", &runtime.AwaitingPodRound{
+					Pod:    r.locatorFor(spec.Claim, spec.Role, pod.UID, spec.Generation),
+					Reason: why,
+				})
+			}
+		}
 		if err := r.releaseHolds("launch " + string(spec.Claim)); err != nil {
 			return runtime.Locator{}, err
 		}

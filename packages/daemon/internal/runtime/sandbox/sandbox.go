@@ -163,6 +163,7 @@ type Runtime struct {
 	stranded                 map[string]string
 	strandedGen              uint64
 	lostCreates              map[string]bool
+	reportsUnknown           map[string]time.Time
 	intendedEnds             map[string]intendedEnd
 	endReadings              map[string]endReading
 	taken                    map[string]sandboxTaken

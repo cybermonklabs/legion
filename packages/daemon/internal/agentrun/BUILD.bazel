@@ -48,6 +48,7 @@ go_test(
         "start_test.go",
         "stop_test.go",
         "turn_test.go",
+        "unsent_test.go",
     ],
     data = [
         "//packages/contracts:fixtures/launcher/lines.json",  # keep

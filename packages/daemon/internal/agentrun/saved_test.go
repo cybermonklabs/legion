@@ -860,13 +860,7 @@ func TestUnreadableReportHoldsTheTaskBack(t *testing.T) {
 			}
 			return func() error { return os.WriteFile(path, data, 0o600) }
 		},
-		"a directory that cannot be read": func(t *testing.T, r *rig, _ string) func() error {
-			kept := r.settings.Saved + ".kept"
-			if err := errors.Join(os.Rename(r.settings.Saved, kept), os.WriteFile(r.settings.Saved, nil, 0o600)); err != nil {
-				t.Fatal(err)
-			}
-			return func() error { return errors.Join(os.Remove(r.settings.Saved), os.Rename(kept, r.settings.Saved)) }
-		},
+		"a directory that cannot be read": func(_ *testing.T, r *rig, _ string) func() error { return r.hideSaved() },
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

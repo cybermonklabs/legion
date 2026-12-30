@@ -285,6 +285,18 @@ type IssuePodReplacer interface {
 	ReplaceIssuePod(ctx context.Context, issue, podUID string, due func(context.Context) error) error
 }
 
+// UnsentReportReader reads what the launchers of a pod said of the reports that wait on its disk.
+type UnsentReportReader interface {
+	UnsentReports(issue, podUID string) UnsentReports
+}
+
+// UnsentReports counts the saved reports without a final answer that end with the disk of a pod. Unknown
+// has one reason for each launcher whose reports are not in Count.
+type UnsentReports struct {
+	Count   int
+	Unknown []string
+}
+
 type LaunchSessionNamer interface {
 	LaunchSession(loc Locator) (session string, named bool)
 }
