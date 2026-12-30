@@ -15,7 +15,9 @@ usage: edit-time.sh <processor|any> [shapes] [runs] [operations] [profile]
   processor   a part of the processor's model name, such as 8481C, or any for a trial
   shapes      with commas: table, blocks, prose (these three by default), history,
               or the name of an archive of stored states in \$RT_INPUTS
-  runs        3 by default
+  runs        3 by default. An edit counts when the control writes right before and right after it
+              are quiet; the run takes up to four more to have that many that count, and else
+              prints the row as NOT-JUDGED
   operations  with commas: $default_operations
               (these by default), fresh
   profile     also writes a CPU profile of each run to $out
@@ -77,6 +79,7 @@ done
 
 model=$(sed -n '/^model name/{s/^[^:]*: *//p;q}' /proc/cpuinfo)
 echo "processor = $model"
+echo "processors of the machine = $(grep -c '^processor' /proc/cpuinfo)"
 if [[ $processor != any && $model != *"$processor"* ]]; then
   echo "edit-time.sh: this processor is no $processor" >&2
   exit 4

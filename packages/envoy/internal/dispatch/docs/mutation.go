@@ -119,6 +119,7 @@ func (op *liveOperation) abandon() {
 }
 
 func (op *liveOperation) change(mutate func() error) (*marginWatch, error) {
+	op.write.prepared = markedTree{}
 	unsubscribe := op.fork.OnUpdate(func(update []byte, _ any) {
 		op.updates = append(op.updates, append([]byte(nil), update...))
 	})
@@ -257,16 +258,20 @@ func (s *Service) reforkLiveOperation(ctx context.Context, op *liveOperation) er
 
 func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor model.Actor, opts liveWriteOptions, mutate func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error) (writtenOperation, error) {
 	fork, write := op.fork, op.write
-	startSchema := pmdoc.ServedSchema()
-	before, startErr := s.readForkTree(fork)
+	read := write.prepared
+	var startErr error
+	if read.tree.Node() == nil {
+		read, startErr = s.readMarkedTree(fork)
+	}
 	if startErr != nil && !errors.Is(startErr, ErrDocOutsideSchema) {
 		return writtenOperation{}, startErr
 	}
+	before := read.tree
 	var readTree *pmdoc.Node
 	if startErr == nil && len(write.updates) == 0 {
 		readTree = before.Node()
 	}
-	started := s.renderingBefore(write, before, startSchema, startErr)
+	started := s.renderingBefore(write, before, read.schema, startErr)
 	if opts.refuse != nil {
 		opts.refuse.previous = started
 	}
@@ -1810,14 +1815,17 @@ func (s *Service) prevalidationTree(ctx context.Context, artifactID string) (*pm
 	if live != nil {
 		return s.liveTree(live)
 	}
-	document, err := s.preloaded(ctx, write)
+	edit, err := s.preloaded(ctx, write)
 	if err != nil {
 		return nil, editLoadError(clientEndedLoad(ctx, err))
 	}
-	if document != nil {
-		return treeOf(document.Doc)
+	if edit == nil {
+		return s.storedTree(ctx, artifactID)
 	}
-	return s.storedTree(ctx, artifactID)
+	if read, _ := edit.prepared(); read.tree.Node() != nil {
+		return read.tree.Node(), nil
+	}
+	return treeOf(edit.loaded.Doc)
 }
 
 var (
