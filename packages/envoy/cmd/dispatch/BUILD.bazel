@@ -485,6 +485,7 @@ _DISPATCH_TEST_PARTS = [
         cases = [
             "TestDispatchShutdownEndsByTheExitDeadlineWhileALeasedPassWaitsOnTheStalledPublisher",
             "TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget",
+            "TestSettingsReachTheirReaders",
         ],
         rule = dict(
             name = "dispatch_process_bounds_test",
