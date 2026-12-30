@@ -6,6 +6,7 @@ export interface KeptRun {
   readonly draft?: string;
   readonly id: string;
   readonly login: string;
+  readonly notCarried?: readonly string[];
   readonly turns?: readonly string[];
   readonly typed: string;
 }

@@ -1160,7 +1160,7 @@ export function RunView({ children, model, viewRef }: RunViewProps): ReactNode {
       <RequestHeading corrections={model.corrections} now words={model.words} />
       <Steps model={model} />
       {model.carried === undefined ? null : (
-        <p className={`text-sm ${inlineWarningText}`} data-plan-carried="">
+        <p className={`min-w-0 break-words text-sm ${inlineWarningText}`} data-plan-carried="">
           {model.carried}
         </p>
       )}
