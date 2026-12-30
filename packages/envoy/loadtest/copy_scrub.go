@@ -209,12 +209,7 @@ var copyIssueReferences = map[string]bool{
 
 var copyIssueStateTypes = asof.IssueStateTypes()
 
-var copyTaskIssueReferences = map[string]bool{"team_issue": true, "child_issue": true}
-
 func issueReferencesKept(table, col, eventType string) map[string]bool {
-	if table == "workflow_task_attempts" && col == "task" {
-		return copyTaskIssueReferences
-	}
 	if table == "events" && col == "payload" && slices.Contains(copyIssueStateTypes, eventType) {
 		return copyIssueReferences
 	}
