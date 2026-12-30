@@ -54,9 +54,9 @@ function questionOf(paragraphs: readonly string[]): string {
   return `${FIRST_LINE}\n${first}\n\n${second}\n\n${third}\nThe run that found it: ${RUN_LINK}\n${REF_LINE}`;
 }
 
-async function seedBlock(question = questionOf(PARAGRAPHS)): Promise<Seeded> {
+async function seedBlock(question = questionOf(PARAGRAPHS), beforeBlock = ""): Promise<Seeded> {
   const options = OPTIONS.map((option) => `- ${option.label}: ${option.description}`).join("\n");
-  const spec = `# Flip audit\n\n${DEFINING_PARAGRAPH}\n\n:::ask{#${BLOCK} urgency="high" multiple="false"}\n${question}\n\n${options}\n:::\n`;
+  const spec = `# Flip audit\n\n${DEFINING_PARAGRAPH}\n\n${beforeBlock}:::ask{#${BLOCK} urgency="high" multiple="false"}\n${question}\n\n${options}\n:::\n`;
   const issue = await createIssue(
     { assignee: "alice", force: true, project: PROJECT, spec, title: "Flip audit" },
     asTester
@@ -116,7 +116,12 @@ interface Opened {
   readonly question: Locator;
 }
 
-async function openPlace(page: Page, place: Place, seeded: Seeded): Promise<Opened> {
+async function openPlace(
+  page: Page,
+  place: Place,
+  seeded: Seeded,
+  paneItem = seeded
+): Promise<Opened> {
   const cardOf = `[data-ask-card="${seeded.askId}"]`;
   if (place === "ask in no document") {
     await openSurface(page, "reading pane", seeded);
@@ -134,7 +139,7 @@ async function openPlace(page: Page, place: Place, seeded: Seeded): Promise<Open
   const blockFrame = `[data-proof-block-type="ask"]:has(${cardOf})`;
   const frameSelector =
     place === "reading pane" ? `[data-testid="inbox-pane"] ${blockFrame}` : blockFrame;
-  await openSurface(page, place === "reading pane" ? "reading pane" : "decision block", seeded);
+  await openSurface(page, place === "reading pane" ? "reading pane" : "decision block", paneItem);
   await page.setViewportSize(BLOCK_VIEWPORT);
   const frame = page.locator(frameSelector);
   await expect(frame, `the ${place} draws the decision block`).toHaveCount(1);
@@ -535,7 +540,7 @@ interface Expected {
 
 const UNMEASURABLE_GAP_MS = 50;
 
-function expectMeasured(samples: readonly Sample[], last: number): void {
+function expectMeasured(samples: readonly Pick<Sample, "t">[], last: number): void {
   const gaps = samples
     .slice(1, last + 1)
     .map((sample, index) => ({
@@ -2023,28 +2028,245 @@ for (const refused of [false, true]) {
   });
 }
 
-for (const action of ["Answer", "Close"] as const) {
-  // SLOW(>=2s): the write interrupts a draft while the model is still running.
+const PANE_SCROLLER = '[data-testid="inbox-pane-scroller"]';
+const BLOCK_QUESTION = ":scope > [data-dispatch-ask-question] > [data-ask-question]";
+
+function mountedBlock(place: "document page" | "reading pane"): string {
+  return `${place === "reading pane" ? `${PANE_SCROLLER} ` : ""}[data-dispatch-ask-block="${BLOCK}"]`;
+}
+
+interface MountedRewriteFrame {
+  readonly t: number;
+  readonly stage: string;
+  readonly address: string;
+  readonly mounted: boolean;
+  readonly source: "portal" | "editor" | null;
+  readonly busy: boolean;
+  readonly paintedWords: boolean;
+  readonly portalAttached: boolean;
+  readonly normalMotion: boolean;
+  readonly anchorTop: number | null;
+  readonly questionTop: number | null;
+  readonly questionHeight: number | null;
+  readonly optionsTop: number | null;
+  readonly answerTop: number | null;
+  readonly scrollTop: number | null;
+  readonly scrollMax: number | null;
+}
+
+declare global {
+  interface Window {
+    __mountedRewrite?: { stage: string; frames: MountedRewriteFrame[] };
+  }
+}
+
+function observeMountedRewrite(
+  page: Page,
+  place: "document page" | "reading pane",
+  words: string
+): Promise<void> {
+  return page.evaluate(
+    ({ blockSelector, paneSelector, questionSelector, words }) => {
+      const block = document.querySelector<HTMLElement>(blockSelector);
+      const documentRoot = block?.closest(".dispatch-doc");
+      const scroller = paneSelector
+        ? document.querySelector<HTMLElement>(paneSelector)
+        : document.scrollingElement;
+      if (documentRoot == null || scroller === null || !scroller.contains(documentRoot)) {
+        throw new Error("The decision document is outside the intended scroller.");
+      }
+      const address = () => location.pathname + location.search;
+      const originalAddress = address();
+      const frames: MountedRewriteFrame[] = [];
+      const observation = { stage: "before Rewrite", frames };
+      window.__mountedRewrite = observation;
+      const topOf = (node: Element | null | undefined) =>
+        node?.getBoundingClientRect().top ?? null;
+      const sample = (t: number) => {
+        const mounted =
+          address() === originalAddress &&
+          documentRoot.isConnected &&
+          scroller.contains(documentRoot);
+        const frame = mounted ? documentRoot.querySelector(blockSelector) : null;
+        const portal = frame?.querySelector<HTMLElement>(questionSelector) ?? null;
+        const editor =
+          frame?.querySelector<HTMLElement>(":scope > [data-proof-block-content]") ?? null;
+        const shown = [portal, editor].find(
+          (node) => node?.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+        );
+        const box = shown?.getBoundingClientRect();
+        const port = paneSelector ? scroller.getBoundingClientRect() : null;
+        let paintedWords = false;
+        if (shown && box && shown.textContent?.includes(words)) {
+          const walker = document.createTreeWalker(shown, NodeFilter.SHOW_TEXT);
+          for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+            const start = node.textContent?.indexOf(words) ?? -1;
+            if (start < 0) continue;
+            const range = document.createRange();
+            range.setStart(node, start);
+            range.setEnd(node, start + words.length);
+            paintedWords = Array.from(range.getClientRects()).some(
+              (rect) =>
+                rect.height > 0 &&
+                rect.bottom > Math.max(0, box.top, port?.top ?? 0) &&
+                rect.top < Math.min(innerHeight, box.bottom, port?.bottom ?? innerHeight)
+            );
+            if (paintedWords) break;
+          }
+        }
+        frames.push({
+          t,
+          stage: observation.stage,
+          address: address(),
+          mounted,
+          source: shown ? (shown === portal ? "portal" : "editor") : null,
+          portalAttached: portal !== null,
+          busy: portal?.getAttribute("aria-busy") === "true",
+          paintedWords,
+          normalMotion: !matchMedia("(prefers-reduced-motion: reduce)").matches,
+          anchorTop: topOf(frame),
+          questionTop: box?.top ?? null,
+          questionHeight: box?.height ?? null,
+          optionsTop: topOf(frame?.querySelector("fieldset:has([data-ask-option])")),
+          answerTop: topOf(frame?.querySelector("[data-ask-answer]")),
+          scrollTop: scroller.isConnected ? scroller.scrollTop : null,
+          scrollMax: scroller.isConnected ? scroller.scrollHeight - scroller.clientHeight : null,
+        });
+        requestAnimationFrame(sample);
+      };
+      const first = Promise.withResolvers<void>();
+      requestAnimationFrame((t) => {
+        sample(t);
+        first.resolve();
+      });
+      return first.promise;
+    },
+    {
+      blockSelector: mountedBlock(place),
+      paneSelector: place === "reading pane" ? PANE_SCROLLER : null,
+      questionSelector: BLOCK_QUESTION,
+      words,
+    }
+  );
+}
+
+function markMountedRewrite(page: Page, stage: string): Promise<void> {
+  return page.evaluate((stage) => {
+    if (window.__mountedRewrite === undefined) throw new Error("The frame sampler was lost.");
+    window.__mountedRewrite.stage = stage;
+  }, stage);
+}
+
+function mountedRewriteFrames(page: Page): Promise<MountedRewriteFrame[]> {
+  return page.evaluate(() => window.__mountedRewrite?.frames ?? []);
+}
+
+async function attachMountedRewrite(page: Page, name: string, marker: string): Promise<void> {
+  await test.info().attach(name, {
+    body: JSON.stringify({ address: page.url(), marker, frames: await mountedRewriteFrames(page) }),
+    contentType: "application/json",
+  });
+}
+
+function expectMountedPlacement(
+  before: MountedRewriteFrame,
+  after: MountedRewriteFrame,
+  keys: readonly (
+    | "anchorTop"
+    | "questionTop"
+    | "questionHeight"
+    | "optionsTop"
+    | "answerTop"
+    | "scrollTop"
+  )[],
+  label: string
+): void {
+  for (const key of keys) {
+    const from = before[key];
+    const to = after[key];
+    if (from === null || to === null) throw new Error(`${label} did not measure ${key}.`);
+    expect(Math.abs(to - from), `${label} moved ${key} by ${to - from} px`).toBeLessThanOrEqual(
+      STILL_PX
+    );
+  }
+}
+
+async function wheelMountedDecision(
+  page: Page,
+  place: "document page" | "reading pane",
+  delta: number
+): Promise<void> {
+  if (place === "reading pane") {
+    const port = await page.locator(PANE_SCROLLER).boundingBox();
+    if (port === null) throw new Error("The reading pane has no scrollport.");
+    await page.mouse.move(port.x + port.width - 24, port.y + port.height / 2);
+  } else {
+    await page.mouse.move(16, 600);
+  }
+  await page.mouse.wheel(0, delta);
+}
+
+const PANE_DECISION = "audit-count";
+const INTERRUPTION_LEAD = Array.from({ length: 16 }, () => PARAGRAPHS[1]).join("\n\n") + "\n\n";
+const HELD_DRAFT_END = "The ledger mirror still needs a final comparison.";
+
+for (const { action, place } of [
+  { action: "Answer", place: "document page" },
+  { action: "Close", place: "reading pane" },
+] as const) {
+  // SLOW(>=2s): scroll to the bottom of a grown draft held by the real model and interrupt it.
   test(`${action} gives a running decision Rewrite back to the editor`, async ({ browser }) => {
     await seedProject();
-    const seeded = await seedBlock();
-    const reply = await longerDescription(seeded.askId);
-    const pauseAfter = reply.indexOf(MARKER) + MARKER.length;
-    expect(pauseAfter).toBeGreaterThan(MARKER.length);
+    const paneDecision =
+      place === "reading pane"
+        ? `:::ask{#${PANE_DECISION} urgency="high" multiple="false"}\nWhich mirror count should the ledger team compare?\n\n${OPTIONS.map((option) => `- ${option.label}: ${option.description}`).join("\n")}\n:::\n\n`
+        : "";
+    const seeded = await seedBlock(questionOf(PARAGRAPHS), paneDecision + INTERRUPTION_LEAD);
+    const paneItem =
+      place === "reading pane"
+        ? { ...seeded, askId: (await indexedBlockAsk(seeded.issueKey, PANE_DECISION)).id }
+        : seeded;
+    const reply = await longerDescription(
+      seeded.askId,
+      (question) =>
+        `${rewritten(question)}\n\n${PARAGRAPHS[1]}\n\n${PARAGRAPHS[2]}\n\n${HELD_DRAFT_END}\n\nKeep this comparison with the audit.`
+    );
+    const pauseAfter = reply.indexOf(HELD_DRAFT_END) + HELD_DRAFT_END.length;
+    expect(pauseAfter).toBeGreaterThan(HELD_DRAFT_END.length);
     const rule = rewriteRule(reply);
     await setModelRules([{ ...rule, reply: { ...rule.reply, pauseAfter } }]);
     const alice = await asUser(browser, "alice", { viewport: VIEWPORT });
+    const page = await alice.newPage();
     try {
-      const page = await alice.newPage();
-      const opened = await openPlace(page, "document page", seeded);
-      await placeBeforePress(page, opened, "document page");
+      const opened = await openPlace(page, place, seeded, paneItem);
+      await page.setViewportSize({ ...BLOCK_VIEWPORT, height: 1_400 });
+      const frame = page.locator(mountedBlock(place));
+      const content = frame.locator(":scope > [data-proof-block-content]");
+      const portal = frame.locator(BLOCK_QUESTION);
+      const option = opened.card.locator("[data-ask-option]").first();
+      const submit = opened.card.locator("[data-ask-action]");
+      await expect(content).toHaveCount(1);
+      await expect(content).toBeVisible();
+      await option.evaluate((element: HTMLElement) => element.focus({ preventScroll: true }));
+      await expect(option).toBeFocused();
+      await observeMountedRewrite(page, place, HELD_DRAFT_END);
+      const original = (await mountedRewriteFrames(page))[0];
+      if (original?.questionHeight == null || original.scrollMax == null) {
+        throw new Error("The sampler missed the original question or its scroll range.");
+      }
+      await markMountedRewrite(page, "stream the held draft");
       await pressRewrite(page, seeded.askId);
-      await expect(opened.frame.locator("[data-dispatch-ask-question]")).toContainText(MARKER);
-      await expect(opened.question).toBeHidden();
+      await expect(portal).toContainText(MARKER);
+      await expect(portal).toContainText(HELD_DRAFT_END);
+      await expect(content).toBeHidden();
       const answerDraft = opened.card.locator("[data-ask-answer]");
       const words = "Keep the ledger mirror count with the decision.";
       await answerDraft.fill(words);
-      await answerDraft.evaluate((field: HTMLTextAreaElement) => field.setSelectionRange(9, 15));
+      if (action === "Answer") await option.check();
+      await answerDraft.evaluate((field: HTMLTextAreaElement) => {
+        field.focus({ preventScroll: true });
+        field.setSelectionRange(9, 15);
+      });
       await expect(answerDraft).toBeFocused();
       expect(
         await answerDraft.evaluate((field: HTMLTextAreaElement) => [
@@ -2052,9 +2274,42 @@ for (const action of ["Answer", "Close"] as const) {
           field.selectionEnd,
         ])
       ).toEqual([9, 15]);
+      await expect
+        .poll(() => portal.evaluate((box) => box.scrollHeight - box.clientHeight), {
+          timeout: DRAWING_MS,
+        })
+        .toBeLessThanOrEqual(STILL_PX);
+      await markMountedRewrite(page, "scroll to the end of the held draft");
+      await wheelMountedDecision(page, place, 10_000);
+      await page.waitForFunction(
+        ({ range, height, growth, still }) => {
+          const frames = window.__mountedRewrite?.frames.slice(-3) ?? [];
+          return (
+            frames.length === 3 &&
+            frames.every(
+              (frame) =>
+                frame.stage === "scroll to the end of the held draft" &&
+                frame.mounted &&
+                frame.source === "portal" &&
+                frame.busy &&
+                frame.paintedWords &&
+                (frame.questionHeight ?? 0) > height + growth &&
+                (frame.scrollTop ?? 0) > range + growth &&
+                Math.abs((frame.scrollMax ?? Infinity) - (frame.scrollTop ?? 0)) <= still
+            )
+          );
+        },
+        {
+          range: original.scrollMax,
+          height: original.questionHeight,
+          growth: STEP_PX,
+          still: STILL_PX,
+        }
+      );
+      if (action === "Answer") await expect(submit).toBeInViewport({ ratio: 1 });
+      await markMountedRewrite(page, action);
       if (action === "Answer") {
-        await opened.card.locator("[data-ask-option]").first().check();
-        await opened.card.locator("[data-ask-action]").click();
+        await submit.click();
       } else {
         await resolveAsk(
           seeded.askId,
@@ -2062,6 +2317,47 @@ for (const action of ["Answer", "Close"] as const) {
           asTester
         );
       }
+      await page.waitForFunction(() => {
+        const frames = window.__mountedRewrite?.frames.slice(-3) ?? [];
+        return (
+          frames.length === 3 &&
+          frames.every(
+            (frame) => !frame.mounted || (!frame.portalAttached && frame.source === "editor")
+          )
+        );
+      });
+      const frames = await mountedRewriteFrames(page);
+      const start = frames.findIndex((frame) => frame.stage === action);
+      const handBack = frames.findIndex(
+        (frame, index) => index >= start && (!frame.mounted || !frame.portalAttached)
+      );
+      expect(start, "the sampler saw the interruption").toBeGreaterThan(0);
+      expect(handBack, "the sampler saw the removal of the portal drawing").toBeGreaterThanOrEqual(
+        start
+      );
+      const before = frames[start - 1];
+      if (before?.scrollTop == null) {
+        throw new Error("The sampler missed the pre-interruption offset.");
+      }
+      expect(before).toMatchObject({
+        busy: true,
+        mounted: true,
+        paintedWords: true,
+        source: "portal",
+      });
+      const transition = frames.slice(start - 1, handBack + 3);
+      expect(transition.length).toBeGreaterThanOrEqual(handBack - start + 4);
+      expect(
+        transition.every((frame) => frame.mounted),
+        `${action} leaves the same ${place} document and scroller mounted`
+      ).toBe(true);
+      expect(frames[handBack], "editor wording is laid out on the removal frame").toMatchObject({
+        portalAttached: false,
+        source: "editor",
+      });
+      await expect(portal).toHaveCount(0);
+      await expect(content).toHaveCount(1);
+      await expect(content).toBeVisible();
       await expect
         .poll(async () => (await askNow(seeded.askId)).state)
         .toBe(action === "Answer" ? "answered" : "resolved");
@@ -2070,11 +2366,6 @@ for (const action of ["Answer", "Close"] as const) {
       } else {
         await expect(page.getByText(words, { exact: true }).first()).toBeVisible();
       }
-      const content = page.locator(
-        `[data-dispatch-ask-block="${BLOCK}"] > [data-proof-block-content]`
-      );
-      await expect(content).toHaveCount(1);
-      await expect(content).toBeVisible();
       expect(await releaseModelCalls()).toBe(1);
       await expect
         .poll(async () => (await askNow(seeded.askId)).rewrite?.state)
@@ -2082,12 +2373,185 @@ for (const action of ["Answer", "Close"] as const) {
       await expect(content).toBeVisible();
       for (const text of PARAGRAPHS) await expect(content).toContainText(text);
       expect((await getArtifactText(seeded.artifactId)).markdown).not.toContain(MARKER);
+
+      await markMountedRewrite(page, "measure the natural range after scrolling back");
+      await wheelMountedDecision(page, place, -10_000);
+      await expect
+        .poll(() => page.evaluate(() => window.__mountedRewrite?.frames.at(-1)?.scrollTop))
+        .toBe(0);
+      const natural = await settledValue(`${place} range after teardown`, async () => {
+        const current = await page.evaluate(() => window.__mountedRewrite?.frames.at(-1));
+        if (current?.mounted !== true || current.scrollMax === null) {
+          throw new Error("The sampler lost the document before measuring the natural range.");
+        }
+        return current.scrollMax;
+      });
+      expect(
+        before.scrollTop - natural,
+        "the held offset exceeds the post-teardown range"
+      ).toBeGreaterThan(STEP_PX);
+      expectMeasured(transition, transition.length - 1);
+      for (const frame of transition.slice(1)) {
+        expectMountedPlacement(before, frame, ["anchorTop", "questionTop", "scrollTop"], action);
+      }
+    } finally {
+      try {
+        await attachMountedRewrite(page, `${action} ${place} interruption frames`, HELD_DRAFT_END);
+      } finally {
+        await resetFakeModel();
+        await alice.close();
+      }
+    }
+  });
+}
+
+// SLOW(>=2s): pause a draft and hold the document room through the first visible saved wording.
+test("normal motion keeps decision placement on the first saved paint and editor hand-back", async ({
+  browser,
+}) => {
+  await seedProject();
+  const seeded = await seedBlock();
+  const savedWords = "use the final mirror count to decide";
+  const reply = await keptRewrite(
+    seeded.askId,
+    (question) =>
+      `${rewritten(question).replace(
+        REWRITTEN_PARAGRAPHS[0],
+        `${MARKER}, ${savedWords}. ${PARAGRAPHS[0]}`
+      )}\n\n${PARAGRAPHS[1]}\n\n${PARAGRAPHS[2]}`
+  );
+  const pauseAfter = reply.indexOf(MARKER) + MARKER.length;
+  expect(pauseAfter).toBeGreaterThan(MARKER.length);
+  const rule = rewriteRule(reply);
+  await setModelRules([{ ...rule, reply: { ...rule.reply, pauseAfter } }]);
+  const alice = await asUser(browser, "alice", { viewport: VIEWPORT });
+  const page = await alice.newPage();
+  try {
+    const room = await holdEditorMessages(page, seeded.artifactId);
+    await holdDraftAt(page, seeded.askId, MARKER);
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    const opened = await openPlace(page, "document page", seeded);
+    await page.setViewportSize({ ...BLOCK_VIEWPORT, height: 1_200 });
+    const frame = page.locator(mountedBlock("document page"));
+    const portal = frame.locator(BLOCK_QUESTION);
+    const option = opened.card.locator("[data-ask-option]").first();
+    await option.evaluate((element: HTMLElement) => element.focus({ preventScroll: true }));
+    await expect(option).toBeFocused();
+    await opened.question.evaluate((node) =>
+      window.scrollTo({
+        top: Math.max(0, window.scrollY + node.getBoundingClientRect().top - 115),
+        behavior: "instant",
+      })
+    );
+    await expect(opened.question).toBeInViewport({ ratio: 1 });
+    await expect(opened.card.locator("[data-ask-answer]")).toBeInViewport({ ratio: 1 });
+    await observeMountedRewrite(page, "document page", savedWords);
+    room.hold();
+    const at = await pressRewrite(page, seeded.askId);
+    await expect(portal).toBeVisible();
+    await expect(portal).toContainText(MARKER);
+    await expect(portal).not.toContainText(savedWords);
+    await page.waitForFunction(() => {
+      const current = window.__mountedRewrite?.frames.at(-1);
+      return current?.busy && current.source === "portal" && !current.paintedWords;
+    });
+    await markMountedRewrite(page, "finish the model while the room is held");
+    expect(await releaseModelCalls()).toBe(1);
+    await expect(badgeOf(opened.frame)).toHaveText("Rewritten", { timeout: 30_000 });
+    await expect.poll(room.queued).toBeGreaterThan(0);
+    await page.waitForFunction(() =>
+      window.__mountedRewrite?.frames.some((frame) => frame.paintedWords)
+    );
+    await expect(portal).toBeVisible();
+    await expect(opened.question).toHaveCount(1);
+    await expect(opened.question).toBeHidden();
+    await expect(opened.question).not.toContainText(savedWords);
+    const saved = await askNow(seeded.askId);
+    expect(saved.rewrite?.block_receipt?.run_at).toBe(at);
+    expect(saved.rewrite?.block_receipt?.saved).toContain(savedWords);
+
+    await markMountedRewrite(page, "deliver the held room update");
+    room.release();
+    await expect(opened.question).toBeVisible();
+    await expect(opened.question).toContainText(savedWords);
+    await expect(portal).toHaveCount(0);
+    await expect(option).toBeFocused();
+    await page.waitForFunction(() => {
+      const frames = window.__mountedRewrite?.frames.slice(-3) ?? [];
+      return (
+        frames.length === 3 &&
+        frames.every((frame) => frame.source === "editor" && frame.paintedWords)
+      );
+    });
+    const frames = await mountedRewriteFrames(page);
+    const modelReleased = frames.findIndex(
+      (frame) => frame.stage === "finish the model while the room is held"
+    );
+    const firstSaved = frames.findIndex((frame) => frame.paintedWords);
+    expect(modelReleased).toBeGreaterThan(0);
+    expect(firstSaved, "a frame painted the distinct saved wording").toBeGreaterThanOrEqual(
+      modelReleased
+    );
+    const handBack = frames.findIndex(
+      (frame, index) => index > firstSaved && frame.source === "editor"
+    );
+    expect(handBack, "the live editor takes over in a later frame").toBeGreaterThan(firstSaved);
+    const beforeSaved = frames[firstSaved - 1];
+    const firstPaint = frames[firstSaved];
+    const beforeHandBack = frames[handBack - 1];
+    const editorPaint = frames[handBack];
+    if (!beforeSaved || !firstPaint || !beforeHandBack || !editorPaint) {
+      throw new Error("The sampler missed a frame on either side of the two transitions.");
+    }
+    expect(firstPaint).toMatchObject({
+      paintedWords: true,
+      portalAttached: true,
+      source: "portal",
+      stage: "finish the model while the room is held",
+    });
+    expect(beforeSaved).toMatchObject({ paintedWords: false, source: "portal" });
+    expect(beforeHandBack).toMatchObject({ paintedWords: true, source: "portal" });
+    expect(editorPaint).toMatchObject({
+      paintedWords: true,
+      portalAttached: false,
+      source: "editor",
+      stage: "deliver the held room update",
+    });
+    const settled = frames.slice(modelReleased - 1, handBack + 3);
+    expect(settled.length).toBeGreaterThanOrEqual(handBack - modelReleased + 4);
+    expect(settled.every((frame) => frame.normalMotion && frame.mounted)).toBe(true);
+    expect(
+      frames.slice(firstSaved, handBack + 3).every((frame) => frame.paintedWords),
+      "the saved words stay visible through hand-back"
+    ).toBe(true);
+    expect(
+      (editorPaint.questionHeight ?? 0) - (beforeSaved.questionHeight ?? Infinity),
+      "the saved question needs more height than the held draft"
+    ).toBeGreaterThan(STEP_PX);
+    expectMeasured(settled, settled.length - 1);
+    const positions = [
+      "anchorTop",
+      "questionTop",
+      "questionHeight",
+      "optionsTop",
+      "answerTop",
+      "scrollTop",
+    ] as const;
+    expectMountedPlacement(beforeSaved, firstPaint, positions, "first visible saved wording");
+    expectMountedPlacement(beforeHandBack, editorPaint, positions, "editor hand-back");
+  } finally {
+    try {
+      await attachMountedRewrite(
+        page,
+        "normal-motion saved wording and editor hand-back frames",
+        savedWords
+      );
     } finally {
       await resetFakeModel();
       await alice.close();
     }
-  });
-}
+  }
+});
 
 // SLOW(>=2s): the model holds a tall draft while the browser changes its motion preference.
 test("changing the motion preference stops the decision question's active ease", async ({
