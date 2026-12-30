@@ -1,0 +1,14 @@
+# nats-path-line-used-since-the-failure: a token request's used time is told from its failure and not from its arrival.
+# package: ./internal/cipher/oauth/
+# must fail: TestATokenRequestWithoutAPathLogsItsTimeAndItsPool
+--- a/packages/envoy/internal/cipher/oauth/session_path.go
++++ b/packages/envoy/internal/cipher/oauth/session_path.go
+@@ -113,7 +113,7 @@
+ 		return nil
+ 	}
+ 	request := answer.FromContext(ctx)
+-	return append(unread.Fields(request.Arrived(clock.Real())), "pod_cluster_ms", request.PodClusterTime().Milliseconds())
++	return append(unread.Fields(clock.Real().Now()), "pod_cluster_ms", request.PodClusterTime().Milliseconds())
+ }
+ 
+ func programPaths(form url.Values) []sessionpath.Path {
