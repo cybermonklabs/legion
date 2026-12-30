@@ -40,7 +40,7 @@ func runAgent(ctx context.Context, _ []string, env settingValues, _, _ io.Writer
 		slog.Error("dispatch: the agent's start line carries no secret", "error", err)
 		return 1
 	}
-	writer, built := agentWriter(env)
+	writer, built := agentModelWriter(env)
 	if !built {
 		return 1
 	}
@@ -63,7 +63,7 @@ func runAgent(ctx context.Context, _ []string, env settingValues, _, _ io.Writer
 	return 0
 }
 
-func agentWriter(env settingValues) (*changeplan.Writer, bool) {
+func agentModelWriter(env settingValues) (*changeplan.Writer, bool) {
 	problems := settingProblems{logger: slog.Default(), firstOnly: true}
 	writing := resolveWritingSettings(env, env.get("DISPATCH_TEST_HOOKS") == "1", &problems)
 	if err := problems.first(); err != nil {
