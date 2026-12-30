@@ -8,7 +8,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/sjawhar/envoy/cipherclient"
+	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	dispatchcipher "github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -147,10 +147,7 @@ func agentSecretsURLRefusal(raw string) error {
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.Path != "" {
 		return fmt.Errorf("DISPATCH_AGENT_SECRETS_URL=%q (expected an absolute http(s) URL with no path)", redact.URL(raw))
 	}
-	if cipherclient.ProxiedLocalhost(raw) {
-		return fmt.Errorf("DISPATCH_AGENT_SECRETS_URL %w", cipherclient.ErrProxiedLocalhost)
-	}
-	return nil
+	return cipheraddr.New(raw).RefuseProxiedLocalhost("DISPATCH_AGENT_SECRETS_URL")
 }
 
 // proofOriginEntries reads DISPATCH_PROOF_ORIGINS: each comma-separated entry as the bare origin
