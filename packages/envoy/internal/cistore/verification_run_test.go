@@ -411,31 +411,41 @@ func TestAPendingMarkedVerificationRunHoldsNoSettlement(t *testing.T) {
 
 // During a cutover each listed App's newest Dispatch verification run is published by App. A new
 // conclusion of the older App's run, the same run id patched, re-arms the settled head, whether it
-// arrives after the settlement or while the settlement is published, so the next settlement names
-// the new conclusion with no new verify request (spec R25b, R27).
+// arrives after a settlement or while one is published, with or without a verify request, so the
+// next settlement names the new conclusion with no new verify request (spec R25b, R27).
 func TestANewConclusionOfAnAppsVerificationRunSettlesAgain(t *testing.T) {
 	t.Parallel()
-	for _, during := range []bool{false, true} {
-		name := "after the settlement"
-		if during {
-			name = "while the settlement is published"
-		}
-		t.Run(name, func(t *testing.T) {
+	const after, duringVerified, duringResettle = 0, 1, 2
+	for _, row := range []struct {
+		name string
+		when int
+	}{
+		{name: "after the settlement", when: after},
+		{name: "while the settlement is published", when: duringVerified},
+		{name: "while a settlement with no verify request is published", when: duringResettle},
+	} {
+		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			h := claimWindowHead(t, windowApp, WithVerificationApps([]string{windowApp, botApp}))
 			pinned := verificationObservation(3, "completed", "success", "2026-11-22T00:06:30Z", windowApp)
 			newer := verificationObservation(4, "completed", "failure", "2026-11-22T00:07:00Z", botApp)
 			patched := verificationObservation(3, "completed", "failure", "2026-11-22T00:09:00Z", windowApp)
+			repatched := verificationObservation(3, "completed", "success", "2026-11-22T00:10:00Z", windowApp)
 			h.observe(t, pinned)
 			h.observe(t, newer)
-			record := func() {
-				if _, err := h.s.Record(t.Context(), patched); err != nil {
-					t.Errorf("record the patched run: %v", err)
+			record := func(run contracts.CIObservation) func() {
+				return func() {
+					if _, err := h.s.Record(t.Context(), run); err != nil {
+						t.Errorf("record run %d %s: %v", run.CheckRunID, run.Conclusion, err)
+					}
 				}
 			}
-			if during {
+			duringPublication := func(run contracts.CIObservation) {
 				var once sync.Once
-				h.pub.onPublish = func(contracts.Envelope) { once.Do(record) }
+				h.pub.onPublish = func(contracts.Envelope) { once.Do(record(run)) }
+			}
+			if row.when == duringVerified {
+				duringPublication(patched)
 			}
 			h.answer(t, h.request, h.ciOK, h.window, pinned, newer)
 			h.pass()
@@ -446,22 +456,33 @@ func TestANewConclusionOfAnAppsVerificationRunSettlesAgain(t *testing.T) {
 			if first := h.settlement(t); !slices.Contains(first.CheckRunsByApp, pinnedRun) {
 				t.Fatalf("the first settlement names the check runs by App %+v, want %+v among them", first.CheckRunsByApp, pinnedRun)
 			}
-			if !during {
-				record()
+			if row.when != duringVerified {
+				record(patched)()
 			}
 			waitHeadCached(t, func(st State) bool {
 				return st.ChecksByApp[verificationName][windowApp].Conclusion == "failure" && st.Claim == nil
 			}, h.s)
-			h.pass()
-			if h.pub.count() != 2 {
-				t.Fatalf("the patched run published %d settlements in all, want 2", h.pub.count())
+			want, settlements := CheckRunRef{Name: verificationName, ID: 3, Conclusion: "failure", AppID: 5341305}, 2
+			if row.when == duringResettle {
+				duringPublication(repatched)
+				h.pass()
+				if h.pub.count() != 2 {
+					t.Fatalf("the patched run published %d settlements in all, want 2", h.pub.count())
+				}
+				waitHeadCached(t, func(st State) bool {
+					return st.ChecksByApp[verificationName][windowApp].Conclusion == "success" && st.Claim == nil
+				}, h.s)
+				want, settlements = CheckRunRef{Name: verificationName, ID: 3, Conclusion: "success", AppID: 5341305}, 3
 			}
-			patchedRun := CheckRunRef{Name: verificationName, ID: 3, Conclusion: "failure", AppID: 5341305}
-			if again := h.settlement(t); !slices.Contains(again.CheckRunsByApp, patchedRun) {
-				t.Fatalf("the second settlement names the check runs by App %+v, want %+v among them", again.CheckRunsByApp, patchedRun)
+			h.pass()
+			if h.pub.count() != settlements {
+				t.Fatalf("the last new conclusion published %d settlements in all, want %d", h.pub.count(), settlements)
+			}
+			if again := h.settlement(t); !slices.Contains(again.CheckRunsByApp, want) {
+				t.Fatalf("the last settlement names the check runs by App %+v, want %+v among them", again.CheckRunsByApp, want)
 			}
 			if revision, held := heldRequest(t, h.s); held {
-				t.Fatalf("the second settlement wrote a verify request at %d, want none", revision)
+				t.Fatalf("a later settlement wrote a verify request at %d, want none", revision)
 			}
 		})
 	}
