@@ -3,7 +3,7 @@
 # must fail: TestEachTakenListHasANewNumber
 --- a/packages/envoy/internal/catchup/calls/list.go
 +++ b/packages/envoy/internal/catchup/calls/list.go
-@@ -118,6 +118,9 @@
+@@ -125,6 +125,9 @@
  	}
  	switch decision.Status {
  	case native.SessionListStatusStored:

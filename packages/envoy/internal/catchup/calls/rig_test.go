@@ -309,6 +309,13 @@ func (r *rig) record(session string) stores.Session {
 	return record
 }
 
+func (r *rig) replaced(session string) stores.Replaced {
+	r.t.Helper()
+	_, replaced, err := r.store.ReadReplaced(testnats.Context(r.t), session)
+	require.NoError(r.t, err)
+	return replaced
+}
+
 func (r *rig) changeRecord(session string, change func(*stores.Session)) {
 	r.t.Helper()
 	ctx := testnats.Context(r.t)

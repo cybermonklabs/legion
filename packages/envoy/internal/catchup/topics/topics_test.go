@@ -229,3 +229,14 @@ func TestRightsThatOpenNoMailHaveNoProjects(t *testing.T) {
 		})
 	}
 }
+
+func TestATextLongerThanASubjectIsNotRead(t *testing.T) {
+	private := whole("PRIV")
+	allocations := func(times int) float64 {
+		text := strings.Repeat("notifications.envoy.exceptions.", times) + "notifications.dispatch.issue.PRIV.x"
+		require.Greater(t, len(text), native.SubjectMaxBytes)
+		named := []string{text}
+		return testing.AllocsPerRun(10, func() { Judge(own, ofACME, every, private, named) })
+	}
+	require.Equal(t, allocations(150), allocations(600))
+}

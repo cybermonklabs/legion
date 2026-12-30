@@ -3,7 +3,7 @@
 # must fail: TestAnUnreadListHoldsUpOnlyTopicsThatNeedIt
 --- a/packages/envoy/internal/catchup/topics/topics.go
 +++ b/packages/envoy/internal/catchup/topics/topics.go
-@@ -57,8 +57,6 @@
+@@ -60,8 +60,6 @@
  	switch {
  	case len(others) == 0:
  		return "open"

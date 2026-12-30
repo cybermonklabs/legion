@@ -191,6 +191,19 @@ func TestARefusedBuildOrStoreStopsTheMailAlone(t *testing.T) {
 	stops(h.run(runsAs{unready: true}), "store_settings")
 }
 
+func TestSignInsAloneCountWrongSettingsOfTheRecords(t *testing.T) {
+	const fresh = "ses_b"
+	h := startMailHub(t, fresh)
+	h.changes(recordsStream, func(config *jetstream.StreamConfig) { config.MaxMsgsPerSubject = 5 })
+	r := h.run(runsAs{unready: true})
+	b := h.session(fresh)
+	for before := range 3 {
+		refused := b.waits(startOn(nil))
+		requireWait(t, refused.RetryAfterMs, calls.RetryMin, calls.RetryMax)
+		require.EqualValues(t, before+1, r.metric(t, `envoy_catchup_cases_total{case="store_settings"}`))
+	}
+}
+
 func TestAHubWithoutTheSessionRecordsServesThePresencesAlone(t *testing.T) {
 	const session = "ses_a"
 	h := startMailHub(t, session)

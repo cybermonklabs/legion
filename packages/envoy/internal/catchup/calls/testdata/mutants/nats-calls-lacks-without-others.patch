@@ -5,7 +5,7 @@
 # must fail: TestEachLossIsToldOnce
 --- a/packages/envoy/internal/catchup/calls/answer.go
 +++ b/packages/envoy/internal/catchup/calls/answer.go
-@@ -73,7 +73,7 @@
+@@ -70,7 +70,7 @@
  	if lacks == nil {
  		return nil
  	}

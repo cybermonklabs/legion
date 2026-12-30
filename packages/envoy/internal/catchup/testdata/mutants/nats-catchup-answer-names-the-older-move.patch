@@ -3,7 +3,7 @@
 # must fail: TestWhichListIsTheFirstAfterAMove
 --- a/packages/envoy/internal/catchup/calls/list.go
 +++ b/packages/envoy/internal/catchup/calls/list.go
-@@ -143,7 +143,7 @@
+@@ -150,7 +150,7 @@
  		Current: lastEntry(at, stated), LastWrite: mailrules.LastListWrite(at.Newest), LogID: at.Log.Name, NewListID: c.listID,
  		AllSlicesPlaced: true, NewSession: unknownSession(at, numbers), At: c.settings.Clock.Now().UnixMilli(), OldTopics: came.old,
  		ContextID: c.caller.ContextID, WholeWanted: at.Mark, Rights: topics.Rights(at.Session, c.caller.Scope),

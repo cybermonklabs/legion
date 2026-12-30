@@ -3,7 +3,7 @@
 # must fail: TestAWholeListUndoesNoEnd
 --- a/packages/envoy/internal/catchup/calls/list.go
 +++ b/packages/envoy/internal/catchup/calls/list.go
-@@ -134,6 +134,9 @@
+@@ -141,6 +141,9 @@
  	}
  	change := c.change
  	change.Base, change.BaseWrite = at.Base, at.BaseWrite

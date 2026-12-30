@@ -3,7 +3,7 @@
 # must fail: TestASignInWritesItsPresenceOnlyBeforeItsList
 --- a/packages/envoy/internal/catchup/calls/list.go
 +++ b/packages/envoy/internal/catchup/calls/list.go
-@@ -38,6 +38,12 @@
+@@ -45,6 +45,12 @@
  		if err := c.queue(ctx, store, caller.Session); err != nil {
  			return native.SessionListResult{}, err
  		}

@@ -3,7 +3,7 @@
 # must fail: TestASignInThatWaitedBehindOthersComesBackSooner
 --- a/packages/envoy/internal/catchup/calls/list.go
 +++ b/packages/envoy/internal/catchup/calls/list.go
-@@ -48,7 +48,7 @@
+@@ -55,7 +55,7 @@
  		if overtaken(err) {
  			continue
  		}

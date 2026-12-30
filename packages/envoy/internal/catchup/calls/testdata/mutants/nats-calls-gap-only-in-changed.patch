@@ -3,7 +3,7 @@
 # must fail: TestALostBaseComesWithItsGap
 --- a/packages/envoy/internal/catchup/calls/list.go
 +++ b/packages/envoy/internal/catchup/calls/list.go
-@@ -186,7 +186,7 @@
+@@ -199,7 +199,7 @@
  		return native.SessionListResult{}, err
  	}
  	endsMark := noted.Mark != nil && written.Mark == nil

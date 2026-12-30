@@ -5,7 +5,7 @@
 # must fail: TestEachReasonOfATopic/every_project
 --- a/packages/envoy/internal/catchup/topics/topics.go
 +++ b/packages/envoy/internal/catchup/topics/topics.go
-@@ -45,7 +45,7 @@
+@@ -50,7 +50,7 @@
  		OwnSubagent:            subagent && parent == session,
  		Allowed:                allowed,
  		ProjectAccess:          accessTo(others, private),

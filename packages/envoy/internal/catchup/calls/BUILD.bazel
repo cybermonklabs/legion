@@ -26,6 +26,7 @@ go_library(
         "//packages/envoy/internal/catchup/mailrules",
         "//packages/envoy/internal/catchup/stores",
         "//packages/envoy/internal/catchup/topics",
+        "//packages/envoy/internal/cipher/exchange",
         "//packages/envoy/internal/visible",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/topology",

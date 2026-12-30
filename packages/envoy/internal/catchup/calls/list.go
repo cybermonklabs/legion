@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/mailrules"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/catchup/topics"
+	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -27,7 +28,10 @@ func (c *Calls) List(ctx context.Context, conn *nats.Conn, caller Caller, reques
 	if err != nil {
 		return native.SessionListResult{}, err
 	}
-	call := &listCall{Calls: c, store: store, conn: conn, caller: caller, request: request, change: changeOf(request), listID: newID(), writePresence: writePresence}
+	call := &listCall{
+		Calls: c, store: store, conn: conn, caller: caller, request: request, change: changeOf(request), listID: newID(),
+		names: slices.DeleteFunc(slices.Clone(request.Replaces), tooLongForAKey), writePresence: writePresence,
+	}
 	if code := mailrules.CheckListRequestSize(call.change); code != "" {
 		return native.SessionListResult{}, &Refused{Code: code}
 	}
@@ -71,10 +75,12 @@ func (c *Calls) queue(ctx context.Context, store *stores.Store, session string) 
 		case waiting.Err() != nil:
 			return &lists.TryAgain{Why: "the sign-in waited behind others", Err: err, Crowded: true}
 		case !errors.Is(err, stores.ErrNoPlace):
-			return &lists.TryAgain{Why: "the copy of the list is unread", Err: err}
+			return c.settings.Keeper.Failed(session, "the copy of the list is unread", err)
 		}
 	}
 }
+
+func tooLongForAKey(session string) bool { return len(session) > exchange.MaxSessionBytes }
 
 type listCall struct {
 	*Calls
@@ -85,6 +91,7 @@ type listCall struct {
 	change  mailrules.ListChange
 	record  moveRecord
 	listID  string
+	names   []string
 
 	writePresence func(context.Context) error
 	present       bool
@@ -165,7 +172,13 @@ func (c *listCall) take(ctx context.Context, at lists.State, came stay, decision
 		}
 		c.present = true
 	}
-	noted, err := c.note(ctx, at, came, decision)
+	var replaced stores.Replaced
+	if len(c.names) != 0 {
+		if replaced, err = c.settings.Keeper.Replaces(ctx, c.store, at.Session, c.names); err != nil {
+			return native.SessionListResult{}, err
+		}
+	}
+	noted, err := c.note(ctx, at, came, decision, replaced.Sessions)
 	if err != nil {
 		return native.SessionListResult{}, err
 	}
@@ -177,9 +190,11 @@ func (c *listCall) take(ctx context.Context, at lists.State, came stay, decision
 	if !c.request.Whole {
 		by.RestsOn = mailrules.HeartbeatListSequence(lastEntry(at, mailrules.ListRights{}))
 	}
-	written, err := c.settings.Keeper.Write(ctx, c.store, noted, lists.Next{
-		List: forms.Body(before(at), next, by), Kind: kindList, Why: lists.Change, Base: at.Base,
-	})
+	list := forms.Body(before(at), next, by)
+	if len(c.names) != 0 {
+		list.LeftOut, list.LeftOutSince = replaced.LeftOut, replaced.LeftOutSince
+	}
+	written, err := c.settings.Keeper.Write(ctx, c.store, noted, lists.Next{List: list, Kind: kindList, Why: lists.Change, Base: at.Base})
 	if err != nil {
 		return native.SessionListResult{}, err
 	}
@@ -195,7 +210,7 @@ func before(at lists.State) *listentry.List {
 	return &at.NewestList
 }
 
-func (c *listCall) note(ctx context.Context, at lists.State, came stay, decision mailrules.ListDecision) (lists.State, error) {
+func (c *listCall) note(ctx context.Context, at lists.State, came stay, decision mailrules.ListDecision, replaced []stores.ReplacedName) (lists.State, error) {
 	edit := func(record *stores.Session) error {
 		record.ContextID = c.caller.ContextID
 		if came.SetPlace {
@@ -209,10 +224,8 @@ func (c *listCall) note(ctx context.Context, at lists.State, came stay, decision
 		if c.request.Start && (c.request.Replaces != nil || decision.NewSession) {
 			record.StatedRecordsID = at.RecordAt.StoreID
 		}
-		for _, name := range c.request.Replaces {
-			if !slices.Contains(record.Unfinished, name) {
-				record.Unfinished = append(record.Unfinished, name)
-			}
+		if len(c.names) != 0 {
+			record.Unfinished = unfinished(at.Session, record.Unfinished, c.names, replaced)
 		}
 		return nil
 	}
@@ -220,7 +233,6 @@ func (c *listCall) note(ctx context.Context, at lists.State, came stay, decision
 		return c.settings.Keeper.NoteGap(ctx, c.store, at, *gap, edit)
 	}
 	next := at.Record
-	next.Unfinished = slices.Clone(at.Record.Unfinished)
 	if err := edit(&next); err != nil {
 		return at, err
 	}
@@ -228,6 +240,25 @@ func (c *listCall) note(ctx context.Context, at lists.State, came stay, decision
 		return at, nil
 	}
 	return c.settings.Keeper.Note(ctx, c.store, at, edit)
+}
+
+func unfinished(own string, standing, names []string, replaced []stores.ReplacedName) []string {
+	left := make(map[string]bool, len(replaced)+len(names))
+	for _, each := range replaced {
+		left[each.Session] = true
+	}
+	for _, name := range names {
+		left[name] = true
+	}
+	delete(left, own)
+	var out []string
+	for _, name := range slices.Concat(standing, names) {
+		if left[name] {
+			delete(left, name)
+			out = append(out, name)
+		}
+	}
+	return out
 }
 
 func (c *listCall) owedGap(at lists.State, came stay, decision mailrules.ListDecision) *mailrules.Gap {

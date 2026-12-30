@@ -3,7 +3,7 @@
 # must fail: TestWhatAFollowedTopicLeavesOut/public_project_of_others
 --- a/packages/envoy/internal/catchup/topics/topics.go
 +++ b/packages/envoy/internal/catchup/topics/topics.go
-@@ -46,7 +46,7 @@
+@@ -51,7 +51,7 @@
  		Allowed:                allowed,
  		ProjectAccess:          accessTo(others, private),
  		NoProjectTopic:         namesNone && !leavesProjectOpen(topic),

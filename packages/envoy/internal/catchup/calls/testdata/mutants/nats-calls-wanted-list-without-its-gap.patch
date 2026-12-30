@@ -3,7 +3,7 @@
 # must fail: TestAWantedWholeListComesWithItsGap
 --- a/packages/envoy/internal/catchup/calls/list.go
 +++ b/packages/envoy/internal/catchup/calls/list.go
-@@ -185,7 +185,7 @@
+@@ -198,7 +198,7 @@
  	if err != nil {
  		return native.SessionListResult{}, err
  	}

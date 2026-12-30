@@ -3,7 +3,7 @@
 # must fail: TestALostBaseComesWithItsGap
 --- a/packages/envoy/internal/catchup/calls/answer.go
 +++ b/packages/envoy/internal/catchup/calls/answer.go
-@@ -77,7 +77,7 @@
+@@ -74,7 +74,7 @@
  }
  
  func gapOf(gap *mailrules.Gap) *native.SessionMailPageGap {

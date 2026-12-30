@@ -3,9 +3,9 @@
 # must fail: TestASignInWritesItsPresenceOnlyBeforeItsList
 --- a/packages/envoy/internal/catchup/calls/list.go
 +++ b/packages/envoy/internal/catchup/calls/list.go
-@@ -197,7 +197,6 @@
+@@ -212,7 +212,6 @@
  
- func (c *listCall) note(ctx context.Context, at lists.State, came stay, decision mailrules.ListDecision) (lists.State, error) {
+ func (c *listCall) note(ctx context.Context, at lists.State, came stay, decision mailrules.ListDecision, replaced []stores.ReplacedName) (lists.State, error) {
  	edit := func(record *stores.Session) error {
 -		record.ContextID = c.caller.ContextID
  		if came.SetPlace {

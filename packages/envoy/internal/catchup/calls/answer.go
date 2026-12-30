@@ -89,6 +89,10 @@ func replacedOf(names []string) map[string]native.SessionReplaced {
 	}
 	replaced := make(map[string]native.SessionReplaced, len(names))
 	for _, name := range names {
+		if tooLongForAKey(name) {
+			replaced[name] = native.SessionReplaced{Status: native.SessionReplacedStatusUnknown}
+			continue
+		}
 		replaced[name] = native.SessionReplaced{Status: native.SessionReplacedStatusTryAgain, RetryAfterMs: retryAfterMs()}
 	}
 	return replaced

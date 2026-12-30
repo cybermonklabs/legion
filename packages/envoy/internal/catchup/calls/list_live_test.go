@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -341,6 +342,104 @@ func TestANameThatCannotBeJudgedKeepsNobodyOut(t *testing.T) {
 	require.Equal(t, record.Unfinished, r.record(session).Unfinished)
 	_, entry := r.entry(session)
 	require.False(t, entry.List.SignIn, "the repeat is no new sign-in")
+}
+
+func TestTheNewestNamesCountOverAllRequests(t *testing.T) {
+	r := startRig(t)
+	const session, newest = "ses_a", "ses_newest"
+	base := &r.signIn(session, ownTopic).SessionListBase
+	earlier := make([]string, 1000)
+	for i := range earlier {
+		earlier[i] = fmt.Sprintf("ses_%d", len(earlier)-i)
+	}
+	first := r.ask(session, native.SessionListStatusStored, native.SessionListRequest{Base: base, Replaces: earlier})
+	require.Zero(t, first.List.LeftOut)
+	require.Equal(t, earlier, r.record(session).Unfinished)
+	names := r.replaced(session).Sessions
+	require.Len(t, names, len(earlier))
+	since := names[0].Since
+
+	r.advance(time.Minute)
+	relay := testnats.StartUnansweredRelayOn(t, r.cluster.URLs()[0], recordsBucket+"session."+session)
+	relay.Arm(100)
+	request := native.SessionListRequest{Base: &first.List.SessionListBase, Replaces: []string{newest}}
+	r.startReplica(relay.URL()).refuses(session, request)
+	require.NotZero(t, relay.Sent())
+	require.Equal(t, newest, r.replaced(session).Sessions[0].Session)
+	require.Equal(t, earlier, r.record(session).Unfinished, "the call stopped between its two writes")
+
+	for range 2 {
+		got := r.ask(session, native.SessionListStatusStored, request).List
+		require.EqualValues(t, 1, got.LeftOut)
+		require.EqualValues(t, since, got.LeftOutSince)
+		require.Equal(t, append(slices.Clone(earlier[:999]), newest), r.record(session).Unfinished)
+		request.Base = &got.SessionListBase
+	}
+	later := r.ask(session, native.SessionListStatusStored, native.SessionListRequest{Base: request.Base}).List
+	require.EqualValues(t, 1, later.LeftOut, "each later list says it too")
+}
+
+func TestANameTooLongForAKeyIsUnknown(t *testing.T) {
+	r := startRig(t)
+	const session = "ses_a"
+	longest := strings.Repeat("s", 200)
+	tooLong := longest + "s"
+	none := r.ask(session, native.SessionListStatusNoList, startOn(nil))
+	request := wholeAfter(none, nil, ownTopic)
+	request.Replaces = []string{tooLong, longest}
+	got := r.ask(session, native.SessionListStatusStored, request)
+	require.Len(t, got.Replaced, 2)
+	require.Equal(t, native.SessionReplaced{Status: native.SessionReplacedStatusUnknown}, got.Replaced[tooLong])
+	require.Equal(t, native.SessionReplacedStatusTryAgain, got.Replaced[longest].Status)
+	require.Equal(t, []string{longest}, r.record(session).Unfinished)
+	names := r.replaced(session).Sessions
+	require.Len(t, names, 1)
+	require.Equal(t, longest, names[0].Session)
+	require.Equal(t, native.HeartbeatMailStateKnown, r.stands(session).State)
+}
+
+func TestAClosedValueTakesNoNameAndTheListIsStored(t *testing.T) {
+	r := startRig(t)
+	const session = "ses_a"
+	none := r.ask(session, native.SessionListStatusNoList, startOn(nil))
+	r.put(recordsBucket+"replaced."+session, []byte(`{"v":1,"sessions":[{"session":"ses_b","since":1}],"left_out":0,"closed_at":7}`))
+	closed := r.replaced(session)
+	request := wholeAfter(none, nil, ownTopic)
+	request.Replaces = []string{"ses_c", "ses_b"}
+	got := r.ask(session, native.SessionListStatusStored, request)
+	require.Equal(t, []string{ownTopic}, got.List.Topics)
+	require.Len(t, got.Replaced, 2)
+	for _, name := range request.Replaces {
+		require.Equal(t, native.SessionReplacedStatusTryAgain, got.Replaced[name].Status)
+	}
+	require.Equal(t, closed, r.replaced(session))
+	require.Equal(t, request.Replaces, r.record(session).Unfinished)
+}
+
+func TestNamesOfTwoCallsStandTogether(t *testing.T) {
+	r := startRig(t)
+	const session = "ses_a"
+	base := &r.signIn(session, ownTopic).SessionListBase
+	key := recordsBucket + "replaced." + session
+	relay := testnats.StartUnansweredRelayOn(t, r.cluster.URLs()[1], key)
+	release := make(chan struct{})
+	relay.HoldNext(release)
+	held := r.startReplica(relay.URL())
+	answered := make(chan error, 1)
+	go func() {
+		_, err := held.try(session, native.SessionListRequest{Base: base, Replaces: []string{"ses_c"}})
+		answered <- err
+	}()
+	testnats.AwaitSent(t, relay, 1, "the name", answered)
+	r.put(key, []byte(`{"v":1,"sessions":[{"session":"ses_b","since":1}],"left_out":0}`))
+	close(release)
+	require.NoError(t, testwait.Receive(t, "the answer to the list", answered))
+	names := r.replaced(session).Sessions
+	require.Len(t, names, 2)
+	require.Equal(t, "ses_c", names[0].Session)
+	require.Equal(t, "ses_b", names[1].Session)
+	require.EqualValues(t, 1, names[1].Since)
+	require.Equal(t, []string{"ses_c"}, r.record(session).Unfinished)
 }
 
 func TestASignInThatWaitedBehindOthersComesBackSooner(t *testing.T) {

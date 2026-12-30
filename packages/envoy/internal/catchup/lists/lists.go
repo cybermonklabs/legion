@@ -142,6 +142,9 @@ type Next struct {
 	Base *mailrules.LogPosition
 }
 
+// Failed is the error of a store that a call reads by itself. It counts what an operator has to hear of.
+func (k *Keeper) Failed(session, why string, err error) error { return k.failed(session, why, err) }
+
 func (k *Keeper) failed(session, why string, err error) error {
 	var again *TryAgain
 	switch {

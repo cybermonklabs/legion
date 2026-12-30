@@ -11,6 +11,7 @@ go_library(
         "last.go",
         "lists.go",
         "missing.go",
+        "names.go",
         "read.go",
         "record.go",
         "renew.go",
@@ -39,6 +40,7 @@ go_test(
     srcs = [
         "groups_test.go",
         "missing_test.go",
+        "names_test.go",
         "record_live_test.go",
         "renew_live_test.go",
         "rig_test.go",
