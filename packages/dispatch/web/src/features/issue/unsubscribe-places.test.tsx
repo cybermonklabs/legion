@@ -126,10 +126,11 @@ beforeEach(() => {
   const network = globalThis.fetch;
   const answered = (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
     if (init?.method !== "DELETE") return network(input, init);
+    const url = String(input);
     sent.push({
       keepalive: init.keepalive,
       key: new Headers(init.headers).get("Idempotency-Key"),
-      path: String(input),
+      path: url.startsWith(`${location.origin}/`) ? url.slice(location.origin.length) : url,
     });
     return answer();
   };

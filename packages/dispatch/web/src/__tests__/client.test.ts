@@ -1663,7 +1663,7 @@ test("raw send refuses only the document DELETE route", async () => {
   await api.unsubscribeIssueSession("CORE-1", "session-1", keyed("issue-unsubscribe"));
   expect(stub.requests.map(({ init, path }) => [init?.method, path])).toEqual([
     ["DELETE", `${location.origin}${artifact}/subscribers/session-1`],
-    ["DELETE", `${location.origin}/api/v1/issues/CORE-1/subscribers/session-1`],
+    ["DELETE", `${location.origin}/api/v2/issues/CORE-1/subscribers/session-1`],
   ]);
 });
 

@@ -66,7 +66,7 @@ const priorityScalarPatch = {
 } satisfies WireRequest;
 const unsubscribe = {
   origin: TEST_ORIGIN,
-  path: "/api/v1/issues/CORE-1/subscribers/session-1",
+  path: "/api/v2/issues/CORE-1/subscribers/session-1",
   method: "DELETE",
   login: "alice",
   body: null,
