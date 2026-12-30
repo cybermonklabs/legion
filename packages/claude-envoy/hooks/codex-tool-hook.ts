@@ -12,8 +12,8 @@ import {
   retryHookTake,
   takeInbox,
 } from "../src/codex/codex-inbox"
+import { isRootsHook, writeHookContext } from "../src/codex/codex-hook-output"
 import { processIdentity } from "../src/codex/codex-process-reads"
-import { rolloutThreadId } from "../src/codex/codex-rollout-name"
 import { codexProcessId, sharedCodexGeneration } from "../src/codex/codex-session-record"
 import {
   codexHookContextDigest,
@@ -70,9 +70,9 @@ async function postToolUse(text: string): Promise<void> {
   const sessionId = input.session_id
   const pluginData = pluginDataDirectory(process.env, "codex")
   if (typeof sessionId !== "string" || sessionId === "" || !pluginData) return
-  if ("agent_id" in input && typeof input.agent_id === "string" && input.agent_id !== "") return
   const rollout = "transcript_path" in input ? input.transcript_path : undefined
-  if (typeof rollout !== "string" || rolloutThreadId(rollout) !== sessionId.toLowerCase()) return
+  const agentId = "agent_id" in input ? input.agent_id : undefined
+  if (typeof rollout !== "string" || !isRootsHook(sessionId, rollout, agentId)) return
   const turnId = "turn_id" in input && typeof input.turn_id === "string" ? input.turn_id : undefined
   const toolUseId =
     "tool_use_id" in input && typeof input.tool_use_id === "string" ? input.tool_use_id : null
@@ -138,18 +138,10 @@ async function postToolUse(text: string): Promise<void> {
     }
   }
   const additionalContext = inboxContext(taken.map(({ item }) => item))
-  const context = JSON.stringify({
-    hookSpecificOutput: {
-      additionalContext,
-      hookEventName: "PostToolUse",
-    },
-  })
   let updateMark: string | undefined
   try {
     if (parent !== undefined) updateMark = readUpdateAnsweredMark(parent.updateDirectory)
-    if ((await Bun.write(Bun.stdout, context)) !== Buffer.byteLength(context)) {
-      throw new Error("The Codex hook context was not written in full")
-    }
+    await writeHookContext("PostToolUse", additionalContext)
   } catch (error) {
     await requeue()
     throw error

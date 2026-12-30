@@ -155,17 +155,9 @@ test.each([4_000, 5_000])(
 );
 
 test("a successful open restores an outage after its failed opening runtime closed", () => {
-  const told: string[] = [];
-  let now = 0;
-  const outage = recordsOutage({
-    show: (text) => told.push(text),
-    stopping: () => false,
-    now: () => now,
-  });
-  outage.openRefused(DOWN, PLACE, 0);
-  now = MINUTE + 1;
-  outage.openRefused(DOWN, PLACE, 0);
-  expect(told).toHaveLength(1);
+  const { openRefusedAt, outage, told } = tellerOnClock();
+  openRefusedAt(0);
+  expect(openRefusedAt(MINUTE + 1)).toBe(1);
   outage.close();
   outage.answered();
   expect(told).toHaveLength(2);

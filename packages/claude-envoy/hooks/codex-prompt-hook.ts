@@ -8,8 +8,8 @@ import {
   retryHookTake,
   takeInbox,
 } from "../src/codex/codex-inbox"
+import { isRootsHook, writeHookContext } from "../src/codex/codex-hook-output"
 import { processIdentity } from "../src/codex/codex-process-reads"
-import { rolloutThreadId } from "../src/codex/codex-rollout-name"
 import { isPersonsTurn } from "../src/codex/codex-rollouts"
 import { readServedCodexSession, serveCodexSession } from "../src/codex/codex-served-session"
 import { codexProcessId, recordOfProcess } from "../src/codex/codex-session-record"
@@ -25,10 +25,8 @@ const PromptInput = z.object({
 function ownPrompt(raw: unknown) {
   const { agent_id, cwd, session_id, transcript_path, turn_id } = PromptInput.parse(raw)
   const pluginData = pluginDataDirectory(process.env, "codex")
-  if (pluginData === undefined || agent_id !== undefined || transcript_path === null) {
-    return undefined
-  }
-  if (rolloutThreadId(transcript_path) !== session_id.toLowerCase()) return undefined
+  if (pluginData === undefined || transcript_path === null) return undefined
+  if (!isRootsHook(session_id, transcript_path, agent_id)) return undefined
   return { cwd, pluginData, session_id, transcript_path, turn_id }
 }
 
@@ -52,16 +50,8 @@ async function showStatusLines({ pluginData, session_id }: OwnPrompt): Promise<v
   const inbox = codexInboxDirectory(pluginData, session_id)
   const taken = await takeInbox(inbox, "prompt hook", HOOK_CONTEXT_MAX_BYTES)
   if (taken.length === 0) return
-  const output = JSON.stringify({
-    hookSpecificOutput: {
-      additionalContext: inboxContext(taken.map(({ item }) => item)),
-      hookEventName: "UserPromptSubmit",
-    },
-  })
   try {
-    if ((await Bun.write(Bun.stdout, output)) !== Buffer.byteLength(output)) {
-      throw new Error("the hook's output was not written in full")
-    }
+    await writeHookContext("UserPromptSubmit", inboxContext(taken.map(({ item }) => item)))
   } catch (error) {
     const returns = await Promise.allSettled(
       taken.map(async ({ name }) => retryHookTake(inbox, name)),
