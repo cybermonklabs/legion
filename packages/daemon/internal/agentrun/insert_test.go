@@ -198,6 +198,39 @@ func TestAJobStartsNoTurnAfterTheLastNewTry(t *testing.T) {
 	})
 }
 
+func TestAResultThatTheLauncherHeldWhenItDiedIsToldAsLostOnce(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := withJobs(t)
+		r.settings.NewTries = 0
+		r.launch()
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			if turn.Text() == "Fail." {
+				turn.Show()
+				return agentruntest.Overloaded()
+			}
+			return turn.Reply("Done.")
+		}
+		r.turn("m-1", "Fail.").next()
+		pass(time.Second)
+		r.jobEnds("job:call_1", result)
+		pass(time.Second)
+		r.dies()
+		pass(time.Second)
+		r.turn("m-2", "Go on.").next()
+		pass(time.Second)
+		wantPrompts(t, r, "Fail.", "Go on.", "call_1")
+		if lost := r.prompts()[2]; strings.Contains(lost, "BGW7A3F") {
+			t.Errorf("the turn after the restart has the job's result %q, which the launcher did not keep", lost)
+		}
+		r.dies()
+		pass(time.Second)
+		r.turn("m-3", "And on.").next()
+		pass(time.Second)
+		wantPrompts(t, r, "Fail.", "Go on.", "call_1", "And on.")
+	})
+}
+
 type subagents struct{ agentrun.Program }
 
 func (subagents) Capabilities() acp.ClientCapabilities {

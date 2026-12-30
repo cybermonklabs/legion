@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
@@ -17,8 +18,12 @@ import (
 // runs takes it with a steer. Else it starts a turn of its own, unless the journal counts failed turns
 // in a row: then the launcher's new try, or the next turn that another starts, takes it. Each item goes
 // in once.
+//
+// The journal holds the job's ID until the item is in the conversation. When the launcher starts with
+// an ID held, the result is gone with the launcher before it, and an item says so in its place.
 type item struct {
 	id     string
+	held   string
 	blocks []acp.ContentBlock
 	// turn is the turn that the runner began for the item, until it sent its prompt.
 	turn *turn
@@ -28,13 +33,28 @@ type item struct {
 	steered time.Time
 }
 
+// lostItems gives an item for each result that the journal holds from an earlier launcher.
+func lostItems(held []string) []*item {
+	items := make([]*item, 0, len(held))
+	for _, id := range held {
+		text := "The launcher of this agent restarted while it held the result of your background job " +
+			strings.TrimPrefix(id, "job:") + ", so that result may not have reached you. " +
+			"Look at what the job did, or start it again if you still need it."
+		items = append(items, &item{id: id + ":lost", held: id, blocks: []acp.ContentBlock{acp.TextBlock(text)}})
+	}
+	return items
+}
+
 // add keeps the result of a job until it is in the conversation. The runner holds r.mu.
 func (r *runner) add(job Job) {
 	if r.inserted[job.ID] || r.journal.Message(job.ID).State != journal.MessageUnknown ||
-		slices.ContainsFunc(r.items, func(it *item) bool { return it.id == job.ID }) {
+		slices.ContainsFunc(r.items, func(it *item) bool { return it.held == job.ID }) {
 		return
 	}
-	r.items = append(r.items, &item{id: job.ID, blocks: job.Blocks})
+	if err := r.journal.Hold(job.ID); err != nil {
+		r.log.Error("the journal does not hold the job's ID, so a restart can lose its result unsaid", "job", job.ID, "error", err)
+	}
+	r.items = append(r.items, &item{id: job.ID, held: job.ID, blocks: job.Blocks})
 	r.notify()
 }
 
@@ -137,6 +157,9 @@ func (r *runner) look(it *item, conversation string, since time.Time) {
 func (r *runner) went(it *item, steered bool) {
 	r.items = slices.DeleteFunc(r.items, func(other *item) bool { return other == it })
 	r.inserted[it.id] = true
+	if err := r.journal.Release(it.held); err != nil {
+		r.log.Error("the journal still holds the job's ID, so a restart says that its result may be lost", "job", it.held, "error", err)
+	}
 	if steered {
 		r.hub.Message(it.id, legionacp.ActorLegion, it.blocks)
 	}

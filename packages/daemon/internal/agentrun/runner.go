@@ -124,6 +124,9 @@ func run(ctx context.Context, settings Settings, program Program, host Host, dae
 		poked:    make(chan struct{}, 1),
 		lost:     make(chan error, 1),
 	}
+	if held, known := kept.Conversation(); known && held.ID == settings.Conversation {
+		r.items = lostItems(kept.Held())
+	}
 	r.hub = acphub.New(filepath.Dir(settings.Journal), asked{r}, settings.Log)
 	err = r.run(ctx, listener, clients)
 	return errors.Join(err, r.unsaved())
