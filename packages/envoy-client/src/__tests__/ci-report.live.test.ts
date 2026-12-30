@@ -207,10 +207,13 @@ describe.skipIf(!dispatchStackEnabled)(
         work: stackDirectory,
         resultsGateway(request, origin) {
           const url = new URL(request.url);
+          const headers = new Headers(request.headers);
+          // Bun decodes the upstream body before the fixture forwards it.
+          headers.set("Accept-Encoding", "identity");
           const forward = () =>
             fetch(new URL(url.pathname + url.search, origin), {
               method: request.method,
-              headers: request.headers,
+              headers,
               body: request.body,
               redirect: "manual",
             });
