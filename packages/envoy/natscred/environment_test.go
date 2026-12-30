@@ -47,6 +47,8 @@ func TestCredentialResolution(t *testing.T) {
 		{name: "an audience beside a seed", env: map[string]string{natscred.ServiceGoogleAudienceEnvVar: "envoy-nats", natscred.NkeySeedEnvVar: seed},
 			refuses: []string{natscred.ServiceGoogleAudienceEnvVar, natscred.NkeySeedEnvVar}},
 		{name: "an empty token file setting", env: map[string]string{natscred.ServiceTokenFileEnvVar: ""}, refuses: []string{natscred.ServiceTokenFileEnvVar}},
+		{name: "a token file setting of white space alone", env: map[string]string{natscred.ServiceTokenFileEnvVar: "  "},
+			refuses: []string{natscred.ServiceTokenFileEnvVar, "could not be read", "no such file or directory"}},
 		{name: "a token file that is not there", env: map[string]string{natscred.ServiceTokenFileEnvVar: filepath.Join(dir, "missing")},
 			refuses: []string{natscred.ServiceTokenFileEnvVar, "could not be read", "no such file or directory"}},
 		{name: "an empty audience", env: map[string]string{natscred.ServiceGoogleAudienceEnvVar: " "}, refuses: []string{natscred.ServiceGoogleAudienceEnvVar}},
@@ -83,12 +85,19 @@ func TestCredentialResolution(t *testing.T) {
 	}
 }
 
+// CredentialName, the listener's name for the NATS user a server refused (cmd/listener,
+// natsStart.refusedCredential and startFailureLine), names the user of each credential variable
+// the environment sets: a seed's public key, by file or by value, trimmed, with the file winning;
+// the service token file by its path as it is set, so white space around it is a file that could
+// not be read; the Google identity token by its audience, trimmed; no credential where none is
+// set; and an unusable credential by its refusal. It never names the seed or the token.
 func TestCredentialName(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
 	dir := t.TempDir()
-	seedFile, tokenFile := filepath.Join(dir, "seed"), filepath.Join(dir, "token")
+	seedFile, seedLineFile, tokenFile := filepath.Join(dir, "seed"), filepath.Join(dir, "seed-line"), filepath.Join(dir, "token")
 	require.NoError(t, os.WriteFile(seedFile, []byte(seed), 0o600))
+	require.NoError(t, os.WriteFile(seedLineFile, []byte(seed+"\n"), 0o600))
 	require.NoError(t, os.WriteFile(tokenFile, []byte("a.b.c"), 0o600))
 	for _, row := range []struct {
 		name     string
@@ -98,11 +107,17 @@ func TestCredentialName(t *testing.T) {
 	}{
 		{name: "none", want: "no credential"},
 		{name: "a seed", env: map[string]string{natscred.NkeySeedEnvVar: seed}, want: "nkey user " + public},
+		{name: "a seed with white space around it", env: map[string]string{natscred.NkeySeedEnvVar: " " + seed + " "}, want: "nkey user " + public},
+		{name: "a seed file whose line ends in a newline", env: map[string]string{natscred.NkeySeedFileEnvVar: seedLineFile}, want: "nkey user " + public},
 		{name: "a seed file wins", env: map[string]string{natscred.NkeySeedFileEnvVar: seedFile, natscred.NkeySeedEnvVar: "not-read"}, want: "nkey user " + public},
 		{name: "a service token file", env: map[string]string{natscred.ServiceTokenFileEnvVar: tokenFile}, want: "the service token " + natscred.ServiceTokenFileEnvVar + " names (" + tokenFile + ")"},
+		{name: "a service token file with white space before its path", env: map[string]string{natscred.ServiceTokenFileEnvVar: " " + tokenFile},
+			want: "an unusable credential (natscred: " + natscred.ServiceTokenFileEnvVar + " names a service token file that could not be read: open: no such file or directory)"},
 		{name: "an audience without a token request", env: map[string]string{natscred.ServiceGoogleAudienceEnvVar: " envoy-nats "}, want: "the Google identity token for the audience envoy-nats"},
 		{name: "an invalid seed", env: map[string]string{natscred.NkeySeedEnvVar: "not a seed"}, unusable: true},
 		{name: "an empty seed pointer wins", env: map[string]string{natscred.NkeySeedFileEnvVar: "", natscred.NkeySeedEnvVar: seed}, unusable: true},
+		{name: "an empty seed file setting", env: map[string]string{natscred.NkeySeedFileEnvVar: ""},
+			want: "an unusable credential (" + natscred.NkeySeedFileEnvVar + " is set but empty)"},
 		{name: "a missing token file", env: map[string]string{natscred.ServiceTokenFileEnvVar: filepath.Join(dir, "missing")}, unusable: true},
 		{name: "a blank audience", env: map[string]string{natscred.ServiceGoogleAudienceEnvVar: " "}, unusable: true},
 		{name: "two identities", env: map[string]string{natscred.ServiceTokenFileEnvVar: tokenFile, natscred.NkeySeedEnvVar: seed}, unusable: true},

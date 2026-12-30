@@ -215,7 +215,9 @@ export const natsStandInConnect = async (options: {
   if (!late) {
     if (natsState.failConnects > 0) {
       natsState.failConnects -= 1;
-      throw natsState.failError();
+      const failure = natsState.failError();
+      if (failure instanceof errors.AuthorizationError) connectWith("stand-in-nonce");
+      throw failure;
     }
     natsState.connectedNames.push(name);
     natsState.connects.push({ servers, authenticated: authenticator !== undefined });

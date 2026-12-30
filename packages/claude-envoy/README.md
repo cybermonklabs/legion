@@ -84,7 +84,14 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   gave the session (below, "Session title"); its `timeout` is 5 s, and it is a bundle of its own
   because Claude Code holds the prompt until it returns. At each turn's end (`Stop`),
   `dist/session-hook.js stop-open-asks` (20 s `timeout`) checks the session's open Dispatch asks
-  and continues the turn once when any is due (below, "Turn-end stale-ask check").
+  and continues the turn once when any is due (below, "Turn-end stale-ask check"). Before each
+  `AskUserQuestion` call (`PreToolUse`), `dist/session-hook.js no-native-ask` (20 s `timeout`)
+  turns the call down when the `dispatch` command would find Dispatch on in the directory the call
+  runs in, with the environment the `open-asks` hook hands the session's Bash (`DISPATCH_HOST` and
+  `ENVOY_CONFIG_FILE`, above), so the person sees no question form in Claude Code and the agent
+  reads one line that tells it to ask with `dispatch ask`, or in its reply if that says Dispatch
+  is off; where the command would find Dispatch off, the hook prints nothing and the tool works as
+  before.
 - The answers hook leaves an item with `targeted: true` out until this session has taken it.
   It filters the structured list after its read, including cached lists and detached refresh
   outcomes; it never edits rendered words.
@@ -581,7 +588,10 @@ and does not register.
 - The live view reads the session's transcript file into the frames the Agents page draws
   (`src/codex/codex-transcript.ts`, `src/codex/codex-agent-stream.ts`). While a subagent's row
   shows, it also reads that subagent's own rollout in the session's Codex home for its turn starts
-  and ends (`src/codex/codex-child-rollouts.ts`).
+  and ends (`src/codex/codex-child-rollouts.ts`). Once it finds that rollout, the row carries a
+  history cursor, and the subagent's pages hold the rows that the session's page would draw from
+  that rollout, less the records with an `ordinal` below the `subagent_history_start_ordinal` of
+  its first line, which Codex copied from the parent (`src/codex/codex-subagent-rollouts.ts`).
 - Agents reach Dispatch through the server's `dispatch` tool, which takes the command's words as
   `args` and its standard input as `stdin` and runs `dist/dispatch.js` as the session: Codex puts no
   plugin command on the shell's `PATH`, and its default sandbox keeps shell commands off the
@@ -881,7 +891,7 @@ CODEX_SMOKE_CONFIG="$HOME/.config/codex/smoke.toml" \
 The plugin ships the skills this section names.
 `claude-envoy:using-dispatch` explains the work record, `claude-envoy:asking-well` covers questions
 for a person, and `claude-envoy:dispatch-writing-specs` covers specs and plans.
-`claude-envoy:dispatch-decision-support` finds linked earlier answers and repository principles for the caller's ask, without choosing for the person.
+`claude-envoy:dispatch-decision-support` finds earlier answers and repository principles so callers can check whether they still need to ask.
 `claude-envoy:dispatch-first` is the injected routing text.
 `claude-envoy:envoy`, `claude-envoy:agent-secrets`, `claude-envoy:asd-ste100` and
 `claude-envoy:plain-words` cover messaging, credentials and writing.
