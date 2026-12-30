@@ -16,17 +16,21 @@ import (
 )
 
 type buildWatched struct {
-	listed  int
-	tokens  map[string]bool
-	runs    map[string]map[string]bool
-	changed map[string]bool
-	worker  map[string]map[string]*buildSeen
-	reads   map[string]buildReadMark
+	listed      int
+	tokens      map[string]bool
+	runs        map[string]map[string]bool
+	changed     map[string]bool
+	worker      map[string]map[string]*buildSeen
+	manager     map[string]map[string]BuildJob
+	workerLists map[string]bool
+	retired     map[string]bool
+	reads       map[string]buildReadMark
 }
 
 type buildSeen struct {
-	jobs map[string]BuildJob
-	pods map[string]BuildPod
+	jobs    map[string]BuildJob
+	deleted map[string]bool
+	pods    map[string]BuildPod
 }
 
 type buildReadMark struct {
@@ -35,8 +39,13 @@ type buildReadMark struct {
 }
 
 type buildObserved struct {
-	jobs []BuildJob
-	pods []BuildPod
+	jobs    []BuildJob
+	deleted map[string]bool
+	pods    []BuildPod
+}
+
+func buildListKey(cluster, resource string) string {
+	return cluster + "/" + resource
 }
 
 func buildRunKey(repo string, staging uuid.UUID, push int) string {
@@ -53,7 +62,8 @@ func (t *BuildTester) clock() clock.Clock {
 func (t *BuildTester) watchedLocked() *buildWatched {
 	if t.watched.tokens == nil {
 		t.watched = buildWatched{tokens: map[string]bool{}, runs: map[string]map[string]bool{}, changed: map[string]bool{},
-			worker: map[string]map[string]*buildSeen{}, reads: map[string]buildReadMark{}}
+			worker: map[string]map[string]*buildSeen{}, manager: map[string]map[string]BuildJob{}, workerLists: map[string]bool{},
+			reads: map[string]buildReadMark{}}
 	}
 	return &t.watched
 }
@@ -62,9 +72,11 @@ func (t *BuildTester) watchedLocked() *buildWatched {
 // worker, until ctx ends. Each change of a Job or pod of a run that Dispatch reads calls wake.
 // Before the worker watches open, it reads from the journal each run that has no result, so a
 // worker's delete of such a run's Job and pods keeps what Dispatch saw of them for the run's read.
-// After a lost connection, a watch reads its objects once and opens again after the last change
-// it delivered, or after that read where the cluster can no longer resume there. A watch that did
-// not open opens again from the same place, with no read.
+// Until each worker's first read of its Jobs and of its pods ends, a run whose Jobs ended with no
+// worker evidence waits, up to its Jobs' deadline and end grace; the end of each such first read
+// calls wake. After a lost connection, a watch reads its objects once and opens again after the
+// last change it delivered, or after that read where the cluster can no longer resume there. A
+// watch that did not open opens again from the same place, with no read.
 func (t *BuildTester) Watch(ctx context.Context, wake func()) {
 	query := func(resource string) BuildWatchQuery {
 		return BuildWatchQuery{Resource: resource, Label: t.Settings.TokenLabel}
@@ -82,6 +94,14 @@ func (t *BuildTester) Watch(ctx context.Context, wake func()) {
 }
 
 func (t *BuildTester) restoreRuns(ctx context.Context) bool {
+	t.mu.Lock()
+	t.watchedLocked().retired = map[string]bool{}
+	t.mu.Unlock()
+	defer func() {
+		t.mu.Lock()
+		t.watchedLocked().retired = nil
+		t.mu.Unlock()
+	}()
 	var wait time.Duration
 	for {
 		intents, err := t.Journal.UnfinishedBuildIntents(ctx)
@@ -89,8 +109,8 @@ func (t *BuildTester) restoreRuns(ctx context.Context) bool {
 			t.mu.Lock()
 			w := t.watchedLocked()
 			for _, e := range intents {
-				if e.Token != "" {
-					w.trackLocked(buildRunKey(e.Repo, e.Staging, e.Push), e.Token)
+				if key := buildRunKey(e.Repo, e.Staging, e.Push); e.Token != "" && !w.retired[key] {
+					w.trackLocked(key, e.Token)
 				}
 			}
 			t.mu.Unlock()
@@ -173,15 +193,22 @@ func (t *BuildTester) keepWatch(ctx context.Context, cluster string, manager boo
 func (t *BuildTester) observe(cluster, resource string, manager bool, batch BuildWatchBatch, wake func()) {
 	t.mu.Lock()
 	w := t.watchedLocked()
-	changed := manager && batch.Snapshot
+	list := buildListKey(cluster, resource)
+	first := !manager && batch.Snapshot && !w.workerLists[list]
+	changed := manager && batch.Snapshot || first
 	if changed {
 		w.listed++
+	}
+	if first {
+		w.workerLists[list] = true
 	}
 	for _, o := range batch.Objects {
 		if o.Token == "" {
 			continue
 		}
-		if !manager {
+		if manager {
+			w.seeManager(o)
+		} else {
 			w.see(cluster, resource, o)
 		}
 		if w.tokens[o.Token] {
@@ -194,6 +221,25 @@ func (t *BuildTester) observe(cluster, resource string, manager bool, batch Buil
 	}
 }
 
+func (w *buildWatched) seeManager(o BuildWatchObject) {
+	if o.Job == nil || o.Job.UID == "" {
+		return
+	}
+	jobs := w.manager[o.Token]
+	if o.Deleted && !w.tokens[o.Token] {
+		delete(jobs, o.Job.UID)
+		if len(jobs) == 0 {
+			delete(w.manager, o.Token)
+		}
+		return
+	}
+	if jobs == nil {
+		jobs = map[string]BuildJob{}
+		w.manager[o.Token] = jobs
+	}
+	jobs[o.Job.UID] = *o.Job
+}
+
 func (w *buildWatched) see(cluster, resource string, o BuildWatchObject) {
 	clusters := w.worker[o.Token]
 	if clusters == nil {
@@ -202,7 +248,7 @@ func (w *buildWatched) see(cluster, resource string, o BuildWatchObject) {
 	}
 	seen := clusters[cluster]
 	if seen == nil {
-		seen = &buildSeen{jobs: map[string]BuildJob{}, pods: map[string]BuildPod{}}
+		seen = &buildSeen{jobs: map[string]BuildJob{}, deleted: map[string]bool{}, pods: map[string]BuildPod{}}
 		clusters[cluster] = seen
 	}
 	gone := o.Deleted && !w.tokens[o.Token]
@@ -210,8 +256,12 @@ func (w *buildWatched) see(cluster, resource string, o BuildWatchObject) {
 	case resource == BuildWatchJobs && o.Job != nil && o.Job.UID != "":
 		if gone {
 			delete(seen.jobs, o.Job.UID)
+			delete(seen.deleted, o.Job.UID)
 		} else {
 			seen.jobs[o.Job.UID] = *o.Job
+			if o.Deleted {
+				seen.deleted[o.Job.UID] = true
+			}
 		}
 	case resource == BuildWatchPods && o.Pod != nil && o.Pod.UID != "":
 		old, known := seen.pods[o.Pod.UID]
@@ -266,6 +316,9 @@ func (t *BuildTester) forget(key string, run buildRunState) {
 }
 
 func (w *buildWatched) forgetLocked(key string) {
+	if w.retired != nil {
+		w.retired[key] = true
+	}
 	delete(w.reads, key)
 	for token := range w.runs[key] {
 		w.dropLocked(token)
@@ -277,6 +330,7 @@ func (w *buildWatched) dropLocked(token string) {
 	delete(w.tokens, token)
 	delete(w.changed, token)
 	delete(w.worker, token)
+	delete(w.manager, token)
 }
 
 func (t *BuildTester) retire(s Staging) {
@@ -299,8 +353,9 @@ func (t *BuildTester) due(key string, run buildRunState, now time.Time) (bool, t
 				observed[name] = map[string]buildObserved{}
 			}
 			observed[name][cluster] = buildObserved{
-				jobs: slices.SortedFunc(maps.Values(seen.jobs), func(a, b BuildJob) int { return strings.Compare(a.UID, b.UID) }),
-				pods: slices.SortedFunc(maps.Values(seen.pods), func(a, b BuildPod) int { return strings.Compare(a.UID, b.UID) }),
+				jobs:    slices.SortedFunc(maps.Values(seen.jobs), func(a, b BuildJob) int { return strings.Compare(a.UID, b.UID) }),
+				deleted: maps.Clone(seen.deleted),
+				pods:    slices.SortedFunc(maps.Values(seen.pods), func(a, b BuildPod) int { return strings.Compare(a.UID, b.UID) }),
 			}
 		}
 	}
@@ -345,6 +400,46 @@ func (t *BuildTester) setReadAgainAt(key string, at time.Time) {
 		mark.again = at
 		w.reads[key] = mark
 	}
+}
+
+func (t *BuildTester) workersListed() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	w := t.watchedLocked()
+	for cluster := range t.Workers {
+		if !w.workerLists[buildListKey(cluster, BuildWatchJobs)] || !w.workerLists[buildListKey(cluster, BuildWatchPods)] {
+			return false
+		}
+	}
+	return true
+}
+
+func (t *BuildTester) completedManagerJob(j *buildJobState) (BuildJob, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	job, seen := t.watchedLocked().manager[j.token][j.uid]
+	return job, seen && j.admitted && job.Complete
+}
+
+func deletedWorkerCopy(run buildRunState, observed map[string]map[string]buildObserved) (*buildJobState, string) {
+	for _, name := range run.order {
+		j := run.jobs[name]
+		seen, ok := observed[name][j.worker]
+		if !ok || !j.admitted || j.lost != "" {
+			continue
+		}
+		for _, job := range seen.jobs {
+			if seen.deleted[job.UID] && !job.Complete && job.Name == j.jobName && !workerPodEnded(j, seen, job.UID) {
+				return j, fmt.Sprintf("the worker copy %s of the Job on worker %s was deleted before it ended", job.UID, j.worker)
+			}
+		}
+	}
+	return nil, ""
+}
+
+func workerPodEnded(j *buildJobState, seen buildObserved, owner string) bool {
+	return slices.ContainsFunc(seen.pods, func(p BuildPod) bool { return p.OwnerUID == owner && p.terminal() }) ||
+		slices.ContainsFunc(j.workerPods[j.worker], func(p buildObservedPod) bool { return p.OwnerUID == owner && p.ended })
 }
 
 func (t *BuildTester) recordWorker(ctx context.Context, s Staging, push int, run buildRunState, observed map[string]map[string]buildObserved) (bool, error) {

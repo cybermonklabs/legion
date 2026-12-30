@@ -211,6 +211,9 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 	if run.lost != "" {
 		return t.cleanupLost(ctx, s, push.N, run, now)
 	}
+	if j, why := deletedWorkerCopy(run, observed); j != nil {
+		return t.lose(ctx, s, push.N, jobs, j, why, now)
+	}
 	for _, j := range jobs {
 		if !t.ended(seen, j) {
 			return pending(nil)
@@ -240,6 +243,10 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 		if why != "" {
 			if !managerJob.CompletedAt.IsZero() && now.Before(managerJob.CompletedAt.Add(t.Settings.EndGrace)) || t.changedSinceDue(run) {
 				return pending(j)
+			}
+			if limit := j.admittedAt.Add(t.Settings.Deadline + t.Settings.EndGrace); now.Before(limit) && !t.workersListed() {
+				t.setReadAgainAt(key, limit)
+				return BuildRead{Moved: moved, ReadAgainAt: limit}, nil
 			}
 			return t.lose(ctx, s, push.N, jobs, j, why, now)
 		}
@@ -448,7 +455,12 @@ func (t *BuildTester) readManagerJob(ctx context.Context, s Staging, push int, j
 	if err != nil {
 		return false, err
 	}
-	if len(byToken) != 1 || byToken[0].Name != j.jobName || byToken[0].UID != j.uid {
+	observed, completed := t.completedManagerJob(j)
+	var job BuildJob
+	switch {
+	case len(byToken) == 0 && completed:
+		job = observed
+	case len(byToken) != 1 || byToken[0].Name != j.jobName || byToken[0].UID != j.uid:
 		names := make([]string, len(byToken))
 		for i, b := range byToken {
 			names[i] = b.Name + "/" + b.UID
@@ -457,14 +469,19 @@ func (t *BuildTester) readManagerJob(ctx context.Context, s Staging, push int, j
 			return lose("the manager holds no Job with its run token")
 		}
 		return lose(fmt.Sprintf("the manager holds %d Jobs with its run token: %s", len(byToken), strings.Join(names, ", ")))
-	}
-	job, found, err := t.Manager.GetJob(ctx, j.jobName)
-	if err != nil {
-		return false, err
+	default:
+		var found bool
+		if job, found, err = t.Manager.GetJob(ctx, j.jobName); err != nil {
+			return false, err
+		}
+		if !found && !completed {
+			return lose("the Job is gone from the manager")
+		}
+		if !found {
+			job = observed
+		}
 	}
 	switch {
-	case !found:
-		return lose("the Job is gone from the manager")
 	case job.UID != j.uid:
 		return lose(fmt.Sprintf("the manager's Job %s has UID %s, and Dispatch created %s", j.jobName, job.UID, j.uid))
 	case job.Labels[t.Settings.TokenLabel] != j.token:
@@ -660,9 +677,14 @@ func (b *Bot) advanceMainBuild(ctx context.Context, store LandStore, repo string
 	if t == nil {
 		return errBuildTesterMissing
 	}
-	read, err := t.Read(ctx, s, push, now)
-	if err != nil {
-		return err
+	var read BuildRead
+	for range StagingTransitionsPerStep {
+		if read, err = t.Read(ctx, s, push, now); err != nil {
+			return err
+		}
+		if read.State != BuildPending || !read.Moved {
+			break
+		}
 	}
 	read = read.forDecision()
 	if err := t.recordBuildResult(ctx, s, push.N, read, now, true); err != nil {
